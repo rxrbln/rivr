@@ -167,6 +167,18 @@ void regalloc(MFunc& f, Target& T) {
     Vec<MInst> out;
     out.reserve(mb.insts.n);
     for (MInst m : mb.insts) {
+      // debug markers are no uses, their vregs map to the final location
+      if (m.flags & MF_DBG) {
+        for (u32 p = 0; p < dbgPieces(m); p++) {
+          if (dbgKind(m, p) != DK_REG || !isVreg(m.r[p])) continue;
+          u32 x = m.r[p] - VREG0;
+          if (assign[x] >= 0) m.r[p] = (u32)assign[x];
+          else if (spill[x] >= 0) { setDbgKind(m, p, DK_SPILL); m.r[p] = (u32)spill[x]; }
+          else setDbgKind(m, p, DK_NONE);
+        }
+        out.push(m);
+        continue;
+      }
       u32 k[RC_COUNT] = {};
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
         u32 r = m.r[j];

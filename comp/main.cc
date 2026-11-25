@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
   IRModule M;
   M.wordBits = T->is64 ? 64 : 32;
   M.bigEndian = T->bigEndian;
+  M.debug = debug;
   lowerModule(m, M);
   exitOnErrors();
   if (M.wordBits == 32)
@@ -120,6 +121,7 @@ int main(int argc, char** argv) {
   }
 
   Obj o;
+  o.ir = &M;
   o.funcs.resize(M.funcs.n);
   T->emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
   for (IRFunc* f : M.funcs) {
@@ -129,6 +131,8 @@ int main(int argc, char** argv) {
     if (dumpMir) printMFunc(*T, M, mf, stdout);
     regalloc(mf, *T);
     T->finalize(mf);
+    mf.cfaFromSP = mf.frameSize + T->cfaEntry;
+    if (debug) debugLocations(mf, *T);
     if (dumpAsm) printMFunc(*T, M, mf, stdout);
     T->emit(mf, o);
   }

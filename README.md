@@ -177,7 +177,22 @@ starting with `_` are exempt from the unused warnings.
   statement (spill code and epilogues inherit it). `gdb` can then break at
   `file.rv:LINE` and step by line, and `addr2line` or `llvm-symbolizer` map
   addresses back to source.
-- `.debug_info`: a compile unit with an entry for every emitted function.
+- `.debug_info`: a compile unit with an entry for every emitted function,
+  its return type, parameters and local variables. Types are described as
+  DWARF base types (integers, floats, `bool`), pointers and arrays.
+- `.debug_loc`: where each variable lives over which code range. Variables
+  in stack slots (arrays, address-taken scalars) have one location relative
+  to the frame base, the CFA. Lowering marks every assignment and loop phi
+  of an SSA variable with a debug marker. Markers are not uses, so `-g`
+  never changes the generated code (the test runner checks this), and a
+  marker of an eliminated value means "optimized out". After register
+  allocation a marker resolves to a register, a spill slot, a constant or
+  an address. A forward dataflow over the machine blocks carries the
+  location until its register is written, follows copies to another
+  register, and continues into blocks whose predecessors agree. Caller
+  saved registers end before a call, so a caller frame never shows a stale
+  value. On 32-bit targets a 64-bit integer is described as two word
+  pieces in memory order.
 - `.debug_frame`: a call frame description per function, from the
   prologue and epilogue each target generates (CFA, saved return address
   and callee-saved registers). Every epilogue is wrapped in
@@ -185,8 +200,12 @@ starting with `_` are exempt from the unused warnings.
 
 `make test` verifies the DWARF of `tests/debug.rv` with
 `llvm-dwarfdump --verify` on all targets. On a native host, `gdb` must
-also stop at a source line and backtrace through rivr frames. Variables
-and types are not described yet.
+also stop at a source line, backtrace through rivr frames with the right
+parameter values, and print locals and their types.
+
+Not described yet: lexical scopes (a shadowing variable of an inner block
+appears at function level), and values that only survive in a caller saved
+register across a call, which show as optimized out in the caller frame.
 
 ## Core language v0
 
@@ -264,7 +283,8 @@ fn i64 main() {
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
 | `codegen/elf.cc` | Static ELF32/ELF64 executable writer and linker |
-| `codegen/dwarf.*` | DWARF line table, compile unit and call frame information |
+| `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
+| `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |

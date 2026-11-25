@@ -24,6 +24,9 @@ enum class Op : u8 {
   Ext64, Trunc64,      // word to IT_I64 (sign) and back
   MulHU,               // high word of the unsigned word product
   CallHi,              // second result word of the preceding call
+  // debug info: the variable imm now has the value of args (lo, hi on 32-bit),
+  // no args means unavailable; not a use for dead code elimination
+  DbgValue,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -68,6 +71,23 @@ struct Block {
   }
 };
 
+// debug descriptions from the frontend, only with -g
+struct DbgType {
+  enum Kind : u8 { Base, Pointer, Array } kind = Base;
+  u8 encoding = 0;      // DW_ATE_*
+  u32 size = 0;
+  Sym name = 0;
+  u32 elem = 0;         // element type index for pointers and arrays
+  u64 count = 0;
+};
+struct DbgVar {
+  Sym name = 0;
+  u32 type = 0;         // DbgType index
+  Loc loc;
+  bool param = false;
+  i32 slot = -1;        // stack slot of variables in memory
+};
+
 struct Slot { u32 size, align; };
 
 struct IRFunc {
@@ -78,6 +98,8 @@ struct IRFunc {
   bool retVal = false;
   u8 retTy = IT_VOID;
   Vec<u8> paramTy;
+  Vec<DbgVar> dbgVars;  // by frontend variable id
+  i32 dbgRet = -1;       // DbgType of the result
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
@@ -98,6 +120,8 @@ struct IRModule {
   bool mainRet = false;
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
+  bool debug = false;
+  Vec<DbgType> dbgTypes;
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

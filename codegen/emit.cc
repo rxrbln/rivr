@@ -7,9 +7,9 @@
 void Emitter::fallthrough() {
   for (u32 b = 0; b < f.blocks.n; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!in.n || !isJump(in.back())) continue;
+    if (!in.n || (in.back().flags & MF_DBG) || !isJump(in.back())) continue;
     if (in.back().sym == b + 1) { in.pop(); continue; }
-    if (in.n >= 2 && isCondBr(in[in.n - 2]) && in[in.n - 2].sym == b + 1) {
+    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && isCondBr(in[in.n - 2]) && in[in.n - 2].sym == b + 1) {
       MInst& br = in[in.n - 2];
       invert(br);
       br.sym = in.back().sym;
@@ -38,7 +38,7 @@ void Emitter::run() {
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
         tmp.clear();
         dummy.clear();
-        encode(*list[k], state[k], pos);
+        if (!(list[k]->flags & MF_DBG)) encode(*list[k], state[k], pos);
         off[k] = pos;
         size[k] = tmp.n;
         pos += tmp.n;
@@ -48,7 +48,7 @@ void Emitter::run() {
     changed = false;
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
-      if (!isJump(m) && !isCondBr(m)) continue;
+      if ((m.flags & MF_DBG) || (!isJump(m) && !isCondBr(m))) continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
       if (need > state[i]) { state[i] = need; changed = true; }
     }
@@ -59,9 +59,41 @@ void Emitter::run() {
   rel = &o.relocs;
   ObjFunc& of = o.funcs[f.index];
   u32 lastLine = 0, lastFile = 0;
+  // variable ranges follow the markers and end at block boundaries
+  Vec<i32> open;
+  auto closeVar = [&](u32 v) {
+    if (v >= open.n || open[v] < 0) return;
+    of.vars[(u32)open[v]].end = o.text.n;
+    open[v] = -1;
+  };
+  Vec<u8> blockStart;
+  blockStart.resize(list.n + 1);
+  for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) blockStart[s] = 1;
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
     u32 before = o.text.n;
+    if (blockStart[k])
+      for (u32 v = 0; v < open.n; v++) closeVar(v);
+    if (m.flags & MF_DBG) {
+      closeVar(m.sym);
+      if (dbgPieces(m)) {
+        VarRange r{m.sym, before, before, (u8)dbgPieces(m), {0, 0}, {0, 0}, {0, 0}};
+        for (u32 p = 0; p < r.pieces; p++) {
+          r.kind[p] = (u8)dbgKind(m, p);
+          i64 val = p ? m.coff : m.imm;
+          switch (r.kind[p]) {
+          case DK_REG: r.reg[p] = m.r[p]; break;
+          case DK_SPILL: r.val[p] = f.slots[m.r[p]].offset - f.cfaFromSP; break;
+          case DK_SLOTADDR: r.val[p] = f.slots[(u32)val].offset - f.cfaFromSP; break;
+          default: r.val[p] = val;
+          }
+        }
+        if (open.n <= m.sym) { u32 n = open.n; open.resize(m.sym + 1); for (u32 v = n; v < open.n; v++) open[v] = -1; }
+        open[m.sym] = (i32)of.vars.n;
+        of.vars.push(r);
+      }
+      continue;
+    }
     // a row where the source line changes; one address keeps its last row
     if (m.line && (m.line != lastLine || m.file != lastFile)) {
       if (o.lines.n && o.lines.back().off == before) o.lines.back() = LineRow{before, m.file, m.line};
@@ -78,6 +110,8 @@ void Emitter::run() {
     if (m.cfi & CFI_RESTORE) of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
     if (m.cfi & CFI_RESTATE) of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
   }
+  for (u32 v = 0; v < open.n; v++) closeVar(v);
+  for (MSlot& s : f.slots) of.slotFb.push(s.offset - f.cfaFromSP);
   of.name = f.name;
   of.off = start;
   of.size = o.text.n - start;
@@ -92,6 +126,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
   for (u32 bi = 0; bi < f.blocks.n; bi++) {
     fprintf(out, ".Lb%u:\n", bi);
     for (MInst& m : f.blocks[bi].insts) {
+      if (m.flags & MF_DBG) { fprintf(out, "\t# dbg var %u, location %x\n", m.sym, m.aux); continue; }
       fprintf(out, "\t%s", T.opName(m.op));
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {

@@ -10,4 +10,4 @@ struct DebugSection {
 };
 
 // sections for the linked text at textVA
-void buildDwarf(Obj& o, Target& T, u64 textVA, Vec<DebugSection>& out);
+void buildDwarf(Obj& o, Target& T, u64 textVA, u64 roVA, Vec<DebugSection>& out);

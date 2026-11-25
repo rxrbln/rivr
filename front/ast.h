@@ -12,6 +12,7 @@ struct Type {
   u64 len = 0;
   Type* ptrTo = nullptr;  // cached pointer type
   Vec<Type*> arrays;      // cached array types of this element
+  u32 dbgIndex = 0;       // DbgType index + 1, with -g
   u64 size() const;
   u32 align() const;
   bool isInt() const { return kind == Int; }

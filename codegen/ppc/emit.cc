@@ -134,7 +134,7 @@ void PPC::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags = 0;
+      m.flags &= MF_DBG;
     }
   if (!F) return;
   Vec<MInst> pro;
@@ -195,7 +195,7 @@ void PPC::finalize32(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags = 0;
+      m.flags &= MF_DBG;
     }
   if (!F) return;
   Vec<MInst> pro;

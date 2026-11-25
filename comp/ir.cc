@@ -13,14 +13,15 @@ static const char* opNames[] = {
   "phi", "call", "syscall",
   "br", "condbr", "ret",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callhi",
+  "ext64", "trunc64", "mulhu", "callhi", "dbg",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
 
 bool isPure(Op o) {
   switch (o) {
-  case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: return false;
+  case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
+    return false;
   default: return true;
   }
 }
@@ -111,7 +112,16 @@ void irCleanup(IRFunc* f) {
   while (wl.n) {
     Inst* i = wl.back();
     wl.pop();
-    if (i->dead || i->users.n || !isPure(i->op)) continue;
+    if (i->dead || !isPure(i->op)) continue;
+    bool used = false;
+    for (Inst* u : i->users) used |= u->op != Op::DbgValue;
+    if (used) continue;
+    // debug markers of a dead value say the variable is unavailable
+    for (Inst* u : i->users) {
+      for (Inst* a : u->args) if (a != i) removeUser(a, u);
+      u->args.clear();
+    }
+    i->users.clear();
     for (Inst* a : i->args) wl.push(a);
     killInst(i);
   }

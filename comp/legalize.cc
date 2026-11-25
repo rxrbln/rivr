@@ -210,6 +210,12 @@ struct Legalizer {
     case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: return compare(i);
     case Op::Ext64: setPair(i, a, i->sign ? w(Op::ShrA, a, k(31)) : k(0)); return nullptr;
     case Op::Trunc64: return P(a).lo;
+    case Op::DbgValue: {
+      Pair p = P(a);
+      Inst* d = mk(Op::DbgValue, IT_VOID, p.lo, p.hi);
+      d->imm = i->imm;
+      return nullptr;
+    }
     case Op::Load: load(i); return nullptr;
     case Op::Store: store(i); return nullptr;
     case Op::Call: {

@@ -114,17 +114,28 @@ for TARGET in $TARGETS; do
 			pass=$((pass+1))
 		done
 
-		# debug info: valid DWARF everywhere, a source level backtrace natively
+		# debug info: valid DWARF everywhere, the same code as without -g,
+		# a source level backtrace with variables natively
 		if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
 			if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		fi
+		if [ -x $OUT/debug ] && command -v llvm-objcopy > /dev/null; then
+			$RIVR --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/nodebug
+			llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
+			llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
+			if cmp -s $OUT/debug.text $OUT/nodebug.text; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT debug (-g changes the code)"; fail=$((fail+1))
+			fi
+		fi
 		if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
-			gdb -batch -ex "break debug.rv:5" -ex run -ex bt $OUT/debug > $OUT/debug.gdb 2>&1
-			if grep -q "#0  inner .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:8" $OUT/debug.gdb \
-				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT debug (gdb backtrace)"; grep "^#" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+			gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
+			# outer's x was in a caller saved register, it must not show inner's value
+			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:8" $OUT/debug.gdb \
+				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb && ! grep -q "outer (x=6)" $OUT/debug.gdb \
+				&& grep -q "^y = 6$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		fi
 

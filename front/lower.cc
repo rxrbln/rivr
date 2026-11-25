@@ -222,6 +222,41 @@ struct Lower {
     while (k < b->insts.n && b->insts[k]->op == Op::Phi) k++;
     return k;
   }
+  // --- debug info, only with -g ---
+  u32 dbgType(Type* t) {
+    if (t->dbgIndex) return t->dbgIndex - 1;
+    DbgType d;
+    if (t->kind == Type::Ptr || t->kind == Type::Array) {
+      d.kind = t->kind == Type::Ptr ? DbgType::Pointer : DbgType::Array;
+      d.elem = dbgType(t->elem);
+      d.count = t->len;
+    } else {
+      d.name = strtab.intern(typeName(t));
+      d.encoding = t->kind == Type::Bool ? 0x02 : t->isFloat() ? 0x04 : t->sign ? 0x05 : 0x07;
+    }
+    d.size = (u32)t->size();
+    M.dbgTypes.push(d);
+    t->dbgIndex = M.dbgTypes.n;
+    return t->dbgIndex - 1;
+  }
+  bool described(u32 v) { return M.debug && v < fn->vars.n && !fn->vars[v]->mem; }
+  // the variable v has the value val from here on
+  void dbgValue(u32 v, Inst* val) {
+    if (!described(v)) return;
+    Inst* d = emit(Op::DbgValue, val);
+    d->ty = IT_VOID;
+    d->imm = v;
+  }
+  // the marker of a phi follows the phis of its block
+  void dbgPhi(u32 v, Block* b, Inst* phi) {
+    if (!described(v)) return;
+    Inst* d = mk(Op::DbgValue, b);
+    d->ty = IT_VOID;
+    d->imm = v;
+    addArg(d, phi);
+    b->insts.insert(phiEnd(b), d);
+  }
+
   Inst* newPhi(Block* b, u8 ty) {
     Inst* p = mk(Op::Phi, b);
     p->ty = ty;
@@ -247,12 +282,14 @@ struct Lower {
     if (!b->sealed) {
       val = newPhi(b, varTy[v]);
       b->incomplete.push(std::make_pair(v, val));
+      dbgPhi(v, b, val);
     } else if (b->preds.n == 1) {
       val = readVar(v, b->preds[0]);
     } else if (b->preds.n == 0) {
       val = undef(b, varTy[v]);
     } else {
       val = newPhi(b, varTy[v]);
+      dbgPhi(v, b, val);
       writeVar(v, b, val);
       val = addPhiOperands(v, val);
     }
@@ -576,6 +613,7 @@ struct Lower {
       Var* v = s->var;
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
+        if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
@@ -586,6 +624,7 @@ struct Lower {
       } else {
         Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
         writeVar(v->id, cur, val);
+        dbgValue(v->id, val);
       }
       break;
     }
@@ -601,6 +640,7 @@ struct Lower {
           val = rval(s->e);
         }
         writeVar(l->var->id, cur, val);
+        dbgValue(l->var->id, val);
       } else {
         Inst* a = addr(l);
         Inst* val;
@@ -678,6 +718,15 @@ struct Lower {
     nvars = fn->vars.n;
     varTy.clear();
     for (Var* v : fn->vars) varTy.push(ity(v->ty));
+    if (M.debug && fn->ret->kind != Type::Void) f->dbgRet = (i32)dbgType(fn->ret);
+    if (M.debug)
+      for (Var* v : fn->vars) {
+        DbgVar& d = f->dbgVars.add();
+        d.name = v->name;
+        d.type = dbgType(v->ty);
+        d.loc = v->loc;
+        d.param = v->param;
+      }
     slotOf.clear();
     slotOf.resize(nvars);
     loops.clear();
@@ -697,10 +746,12 @@ struct Lower {
       Var* v = fn->params[k].var;
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
+        if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         Inst* sa = slotAddr(v);
         store(sa, args[k], (u32)v->ty->size());
       } else {
         writeVar(v->id, cur, args[k]);
+        dbgValue(v->id, args[k]);
       }
     }
     stmt(fn->body);

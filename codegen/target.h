@@ -22,7 +22,17 @@ enum RegClass : u8 { RC_INT, RC_FP, RC_COUNT };
 enum MFlag : u8 {
   MF_FRAME = 1,  // imm is relative to stack slot 'sym'
   MF_INARG = 2,  // imm is relative to the incoming stack argument area
+  MF_DBG = 4,    // OP_DBG variable location marker, not an instruction
 };
+
+// Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |
+// pieces << 8 (2 pieces for a 64-bit value in words), pieces 0 = unavailable.
+// DK_REG pieces are in r[k], constants in imm (piece 1: coff), slot and
+// global addresses in imm. Register allocation turns vregs into DK_REG or
+// DK_SPILL (slot index in r[k]).
+const u16 OP_DBG = 0xffff;
+enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR, DK_GLOBAL };
+
 
 // call frame information recorded by finalize for .debug_frame
 enum CfiFlag : u8 {
@@ -49,6 +59,10 @@ struct MInst {
   i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
 };
 
+inline u32 dbgKind(const MInst& m, u32 k) { return (m.aux >> (4 * k)) & 15; }
+inline u32 dbgPieces(const MInst& m) { return (m.aux >> 8) & 3; }
+inline void setDbgKind(MInst& m, u32 k, u32 kind) { m.aux = (m.aux & ~(15u << (4 * k))) | kind << (4 * k); }
+
 struct MBlock {
   Vec<MInst> insts;
   Vec<u32> succs;
@@ -70,6 +84,7 @@ struct MFunc {
   bool hasCalls = false;
   RegSet usedRegs;
   i64 frameSize = 0;
+  i64 cfaFromSP = 0;         // CFA - SP in the body, frame base of debug info
   u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
@@ -97,6 +112,9 @@ struct Reloc {
 // debug info: a line table row and a call frame event, at text offsets
 struct LineRow { u32 off, file, line; };
 struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
+// a variable location over [start, end): per piece a DbgKind and its register
+// (DWARF number), frame base offset, constant or global index
+struct VarRange { u32 var, start, end; u8 pieces; u8 kind[2]; u32 reg[2]; i64 val[2]; };
 
 struct ObjFunc {
   Sym name = 0;
@@ -104,6 +122,8 @@ struct ObjFunc {
   bool emitted = false;
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;
+  Vec<VarRange> vars;
+  Vec<i64> slotFb;          // frame base offset of each stack slot
 };
 
 struct Obj {
@@ -115,6 +135,7 @@ struct Obj {
   Vec<u32> dataOff;
   Vec<Sym> dataName;
   Vec<LineRow> lines;
+  const IRModule* ir = nullptr;  // debug descriptions
 };
 
 struct Target {
@@ -156,4 +177,6 @@ Target* targetPPC64BE();
 Target* targetPPC32();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
+// variable locations for debug info, after finalize
+void debugLocations(MFunc& f, Target& T);
 bool writeElfExec(const char* path, Obj& o, Target& T, bool debug);

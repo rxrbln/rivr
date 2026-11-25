@@ -66,6 +66,28 @@ struct ISel {
     }
   }
 
+  // a variable location marker; constants and addresses need no code
+  void dbg(Inst* i) {
+    MInst m;
+    m.op = OP_DBG;
+    m.flags = MF_DBG;
+    m.sym = (u32)i->imm;
+    m.aux = i->args.n << 8;
+    for (u32 k = 0; k < i->args.n; k++) {
+      Inst* a = i->args[k];
+      u32 kind = DK_REG;
+      i64 val = 0;
+      if (a->op == Op::Const) { kind = isFloatTy(a->ty) ? DK_FCONST : DK_CONST; val = a->imm; }
+      else if (a->op == Op::Slot) { kind = DK_SLOTADDR; val = a->imm; }
+      else if (a->op == Op::Global) { kind = DK_GLOBAL; val = a->imm; }
+      else m.r[k] = v(a);
+      setDbgKind(m, k, kind);
+      if (k == 0) m.imm = val;
+      else m.coff = (i32)val;
+    }
+    put(m);
+  }
+
   void run() {
     mf.name = f.name;
     mf.index = f.index;
@@ -89,6 +111,7 @@ struct ISel {
         line = i->loc.line;
         file = i->loc.file;
         if (i == t) phiCopies(b);
+        if (i->op == Op::DbgValue) { dbg(i); continue; }
         inst(i);
       }
       for (Block* s : b->succs) cb->succs.push(s->id);

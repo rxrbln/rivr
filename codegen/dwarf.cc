@@ -14,7 +14,13 @@ enum {
   DW_TAG_compile_unit = 0x11, DW_TAG_subprogram = 0x2e,
   DW_AT_name = 0x03, DW_AT_stmt_list = 0x10, DW_AT_low_pc = 0x11, DW_AT_high_pc = 0x12,
   DW_AT_language = 0x13, DW_AT_comp_dir = 0x1b, DW_AT_producer = 0x25, DW_AT_decl_file = 0x3a,
-  DW_AT_decl_line = 0x3b, DW_AT_external = 0x3f,
+  DW_AT_decl_line = 0x3b, DW_AT_external = 0x3f, DW_AT_location = 0x02, DW_AT_byte_size = 0x0b,
+  DW_AT_encoding = 0x3e, DW_AT_type = 0x49, DW_AT_frame_base = 0x40, DW_AT_count = 0x37,
+  DW_TAG_formal_parameter = 0x05, DW_TAG_pointer_type = 0x0f, DW_TAG_array_type = 0x01,
+  DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
+  DW_FORM_data1 = 0x0b, DW_FORM_ref4 = 0x13, DW_FORM_exprloc = 0x18,
+  DW_OP_addr = 0x03, DW_OP_consts = 0x11, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91, DW_OP_piece = 0x93,
+  DW_OP_call_frame_cfa = 0x9c, DW_OP_implicit_value = 0x9e, DW_OP_stack_value = 0x9f,
   DW_FORM_addr = 0x01, DW_FORM_data2 = 0x05, DW_FORM_data4 = 0x06, DW_FORM_string = 0x08,
   DW_FORM_udata = 0x0f, DW_FORM_sec_offset = 0x17, DW_FORM_flag_present = 0x19,
   DW_LANG_C99 = 0x0c,
@@ -51,52 +57,196 @@ struct W {
   void lengthEnd(u32 at) { setN(&b[at], b.n - at - 4, 4, be); }
 };
 
+enum Abbrev : u32 {
+  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE,
+  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR,
+};
+
 void abbrev(Vec<u8>& out, bool be) {
   W w{out, be, 0};
-  w.uleb(1); w.uleb(DW_TAG_compile_unit); w.u8_(1);
-  w.uleb(DW_AT_producer); w.uleb(DW_FORM_string);
-  w.uleb(DW_AT_language); w.uleb(DW_FORM_data2);
-  w.uleb(DW_AT_name); w.uleb(DW_FORM_string);
-  w.uleb(DW_AT_comp_dir); w.uleb(DW_FORM_string);
-  w.uleb(DW_AT_low_pc); w.uleb(DW_FORM_addr);
-  w.uleb(DW_AT_high_pc); w.uleb(DW_FORM_data4);
-  w.uleb(DW_AT_stmt_list); w.uleb(DW_FORM_sec_offset);
-  w.uleb(0); w.uleb(0);
-  w.uleb(2); w.uleb(DW_TAG_subprogram); w.u8_(0);
-  w.uleb(DW_AT_name); w.uleb(DW_FORM_string);
-  w.uleb(DW_AT_decl_file); w.uleb(DW_FORM_udata);
-  w.uleb(DW_AT_decl_line); w.uleb(DW_FORM_udata);
-  w.uleb(DW_AT_low_pc); w.uleb(DW_FORM_addr);
-  w.uleb(DW_AT_high_pc); w.uleb(DW_FORM_data4);
-  w.uleb(DW_AT_external); w.uleb(DW_FORM_flag_present);
-  w.uleb(0); w.uleb(0);
+  auto start = [&](u32 code, u32 tag, bool kids) { w.uleb(code); w.uleb(tag); w.u8_(kids); };
+  auto attr = [&](u32 at, u32 form) { w.uleb(at); w.uleb(form); };
+  auto end = [&]() { w.uleb(0); w.uleb(0); };
+  start(AB_CU, DW_TAG_compile_unit, true);
+  attr(DW_AT_producer, DW_FORM_string);
+  attr(DW_AT_language, DW_FORM_data2);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_comp_dir, DW_FORM_string);
+  attr(DW_AT_low_pc, DW_FORM_addr);
+  attr(DW_AT_high_pc, DW_FORM_data4);
+  attr(DW_AT_stmt_list, DW_FORM_sec_offset);
+  end();
+  for (u32 typed = 0; typed < 2; typed++) {
+    start(typed ? AB_SUBT : AB_SUB, DW_TAG_subprogram, true);
+    attr(DW_AT_name, DW_FORM_string);
+    attr(DW_AT_decl_file, DW_FORM_udata);
+    attr(DW_AT_decl_line, DW_FORM_udata);
+    if (typed) attr(DW_AT_type, DW_FORM_ref4);
+    attr(DW_AT_low_pc, DW_FORM_addr);
+    attr(DW_AT_high_pc, DW_FORM_data4);
+    attr(DW_AT_frame_base, DW_FORM_exprloc);
+    attr(DW_AT_external, DW_FORM_flag_present);
+    end();
+  }
+  start(AB_BASE, DW_TAG_base_type, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_encoding, DW_FORM_data1);
+  attr(DW_AT_byte_size, DW_FORM_data1);
+  end();
+  start(AB_PTR, DW_TAG_pointer_type, false);
+  attr(DW_AT_byte_size, DW_FORM_data1);
+  attr(DW_AT_type, DW_FORM_ref4);
+  end();
+  start(AB_ARRAY, DW_TAG_array_type, true);
+  attr(DW_AT_type, DW_FORM_ref4);
+  end();
+  start(AB_RANGE, DW_TAG_subrange_type, false);
+  attr(DW_AT_count, DW_FORM_udata);
+  end();
+  // parameters and variables with a location list, a fixed location or none
+  static const u32 tags[2] = {DW_TAG_formal_parameter, DW_TAG_variable};
+  for (u32 t = 0; t < 2; t++)
+    for (u32 form = 0; form < 3; form++) {
+      start((t ? AB_VAR_LIST : AB_PARAM_LIST) + form, tags[t], false);
+      attr(DW_AT_name, DW_FORM_string);
+      attr(DW_AT_decl_file, DW_FORM_udata);
+      attr(DW_AT_decl_line, DW_FORM_udata);
+      attr(DW_AT_type, DW_FORM_ref4);
+      if (form == 0) attr(DW_AT_location, DW_FORM_sec_offset);
+      if (form == 1) attr(DW_AT_location, DW_FORM_exprloc);
+      end();
+    }
   w.uleb(0);
 }
 
-void info(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
-  W w{out, T.bigEndian, T.is64 ? 8u : 4u};
+struct Ctx {
+  Obj& o;
+  Target& T;
+  u64 textVA, roVA;
+  bool be;
+  u32 asz;
+};
+
+// one piece of a location: DW_OP_regx, a frame base offset, a constant or address
+void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
+  switch (r.kind[p]) {
+  case DK_REG: w.u8_(DW_OP_regx); w.uleb(c.T.dwarfReg(r.reg[p])); break;
+  case DK_SPILL: w.u8_(DW_OP_fbreg); w.sleb(r.val[p]); break;
+  case DK_CONST: w.u8_(DW_OP_consts); w.sleb(r.val[p]); w.u8_(DW_OP_stack_value); break;
+  case DK_FCONST: {
+    w.u8_(DW_OP_implicit_value);
+    w.uleb(size);
+    putN(w.b, (u64)r.val[p], size, c.be);
+    break;
+  }
+  case DK_SLOTADDR: w.u8_(DW_OP_fbreg); w.sleb(r.val[p]); w.u8_(DW_OP_stack_value); break;
+  case DK_GLOBAL:
+    w.u8_(DW_OP_addr);
+    w.addr(c.roVA + c.o.dataOff[(u32)r.val[p]]);
+    w.u8_(DW_OP_stack_value);
+    break;
+  }
+}
+
+// two word pieces in memory order: the high word first on big endian
+void location(W& w, Ctx& c, const VarRange& r, u32 size) {
+  if (r.pieces == 1) { piece(w, c, r, 0, size); return; }
+  for (u32 k = 0; k < 2; k++) {
+    u32 p = c.be ? 1 - k : k;
+    piece(w, c, r, p, 4);
+    w.u8_(DW_OP_piece);
+    w.uleb(4);
+  }
+}
+
+void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
+  Obj& o = c.o;
+  W w{out, c.be, c.asz}, lw{loc, c.be, c.asz};
+  const IRModule& M = *o.ir;
   u32 len = w.lengthStart();
   w.u16_(4);
   w.u32_(0);               // .debug_abbrev offset
   w.u8_(w.asz);
-  w.uleb(1);
+  w.uleb(AB_CU);
   w.str("rivr");
   w.u16_(DW_LANG_C99);
   w.str(srcFiles.n ? srcFiles.back().name : "");
   char* cwd = getcwd(nullptr, 0);
   w.str(cwd ? cwd : ".");
   free(cwd);
-  w.addr(textVA);
+  w.addr(c.textVA);
   w.u32_(o.text.n);
   w.u32_(0);               // .debug_line offset
-  for (ObjFunc& f : o.funcs) {
+
+  // types first, elements always precede the types built from them
+  Vec<u32> tref;
+  for (const DbgType& t : M.dbgTypes) {
+    tref.push(w.b.n - len);
+    switch (t.kind) {
+    case DbgType::Base:
+      w.uleb(AB_BASE); w.str(S(t.name)); w.u8_(t.encoding); w.u8_(t.size);
+      break;
+    case DbgType::Pointer:
+      w.uleb(AB_PTR); w.u8_(t.size); w.u32_(tref[t.elem]);
+      break;
+    case DbgType::Array:
+      w.uleb(AB_ARRAY); w.u32_(tref[t.elem]);
+      w.uleb(AB_RANGE); w.uleb(t.count);
+      w.u8_(0);
+      break;
+    }
+  }
+
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    ObjFunc& f = o.funcs[fi];
     if (!f.emitted) continue;
-    w.uleb(2);
+    const IRFunc& irf = *M.funcs[fi];
+    w.uleb(irf.dbgRet >= 0 ? AB_SUBT : AB_SUB);
     w.str(S(f.name));
     w.uleb(f.file + 1);
     w.uleb(f.line);
-    w.addr(textVA + f.off);
+    if (irf.dbgRet >= 0) w.u32_(tref[(u32)irf.dbgRet]);
+    w.addr(c.textVA + f.off);
     w.u32_(f.size);
+    w.uleb(1);
+    w.u8_(DW_OP_call_frame_cfa);
+    for (u32 vi = 0; vi < irf.dbgVars.n; vi++) {
+      const DbgVar& v = irf.dbgVars[vi];
+      u32 size = M.dbgTypes[v.type].size;
+      u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
+      bool ranges = false;
+      for (VarRange& r : f.vars) ranges |= r.var == vi && r.end > r.start;
+      w.uleb(v.slot >= 0 ? base + 1 : ranges ? base : base + 2);
+      w.str(S(v.name));
+      w.uleb(v.loc.file + 1);
+      w.uleb(v.loc.line);
+      w.u32_(tref[v.type]);
+      if (v.slot >= 0) {
+        // a stack slot, the same address in the whole function
+        Vec<u8> e;
+        W ew{e, c.be, c.asz};
+        ew.u8_(DW_OP_fbreg);
+        ew.sleb(f.slotFb[(u32)v.slot]);
+        w.uleb(e.n);
+        for (u8 b : e) w.u8_(b);
+      } else if (ranges) {
+        // DWARF 4 location list, addresses relative to the CU base
+        w.u32_(loc.n);
+        for (VarRange& r : f.vars) {
+          if (r.var != vi || r.end <= r.start) continue;
+          lw.addr(r.start);
+          lw.addr(r.end);
+          Vec<u8> e;
+          W ew{e, c.be, c.asz};
+          location(ew, c, r, size);
+          lw.u16_(e.n);
+          for (u8 b : e) lw.u8_(b);
+        }
+        lw.addr(0);
+        lw.addr(0);
+      }
+    }
+    w.u8_(0);
   }
   w.u8_(0);
   w.lengthEnd(len);
@@ -184,13 +334,16 @@ void frame(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
 
 } // namespace
 
-void buildDwarf(Obj& o, Target& T, u64 textVA, Vec<DebugSection>& out) {
+void buildDwarf(Obj& o, Target& T, u64 textVA, u64 roVA, Vec<DebugSection>& out) {
+  Ctx c{o, T, textVA, roVA, T.bigEndian, T.is64 ? 8u : 4u};
   DebugSection& ab = out.add();
   ab.name = ".debug_abbrev";
   abbrev(ab.data, T.bigEndian);
   DebugSection& in = out.add();
   in.name = ".debug_info";
-  info(in.data, o, T, textVA);
+  DebugSection& lc = out.add();
+  lc.name = ".debug_loc";
+  info(in.data, lc.data, c);
   DebugSection& ln = out.add();
   ln.name = ".debug_line";
   line(ln.data, o, T, textVA);

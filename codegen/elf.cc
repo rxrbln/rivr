@@ -70,7 +70,7 @@ bool writeElfExec(const char* path, Obj& o, Target& T, bool debug) {
     T.applyReloc(o, r, P, S);
   }
   Vec<DebugSection> dbg;
-  if (debug) buildDwarf(o, T, textVA, dbg);
+  if (debug) buildDwarf(o, T, textVA, roVA, dbg);
 
   // section headers in order; indices: 1 .text, 2 .rodata if present
   struct Sec { u32 name, type; u64 flags, addr, off, size; u32 link, info; u64 align, entsize; const Vec<u8>* data; };
