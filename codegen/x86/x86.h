@@ -14,6 +14,7 @@ enum Reg : u32 {
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
+  // integer operations: aux = 1 for the 32-bit form
   ADD, SUB, AND, OR, XOR, IMUL,          // d, d, b
   ADDI, SUBI, ANDI, ORI, XORI,           // d, d, imm
   IMUL3,                                 // d, a, imm

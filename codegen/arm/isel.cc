@@ -121,6 +121,25 @@ struct Sel : ISel {
     else put(mov(dst, reg(a)));
   }
 
+  // W register forms clear the upper half
+  ::Op ext32() override { return ::Op::ZExt; }
+  bool w32(MInst& m, bool last) override {
+    switch (m.op) {
+    case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL: case ADDI: case SUBI:
+      m.aux = 1;
+      return true;
+    case UBFM: {
+      // lsl #s is ubfm immr = -s mod 64, imms = 63 - s
+      u32 s = (64 - (u32)(m.imm & 63)) & 63;
+      if ((u32)(m.imm >> 8) != 63 - s || s >= 32) return false;
+      m.imm = ((32 - s) & 31) | (31 - s) << 8;
+      m.aux = 1;
+      return true;
+    }
+    default: return false;
+    }
+  }
+
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     if (isC(b) && addImm(b->imm)) {
       i64 c = sub ? -b->imm : b->imm;

@@ -47,6 +47,32 @@ struct ISel {
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
+  // 32-bit ALU forms of 64-bit targets: ext32 is the extension they produce
+  // (ZExt, SExt, or Const for none); w32 turns an instruction defining the
+  // result into its 32-bit form, a leading copy may stay as it is
+  virtual Op ext32() { return Op::Const; }
+  virtual bool w32(MInst& m, bool last) { return false; }
+
+  // the 32-bit extension that is the only user of i, if i has a 32-bit form
+  Inst* fuse32(Inst* i) {
+    if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W) return nullptr;
+    switch (i->op) {
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg: case Op::Not:
+    case Op::And: case Op::Or: case Op::Xor:
+      break;
+    // a 32-bit shift takes its count modulo 32
+    case Op::Shl: if (isC(i->args[1]) && (u64)i->args[1]->imm < 32) break; return nullptr;
+    default: return nullptr;
+    }
+    Inst* x = nullptr;
+    for (Inst* u : i->users) {
+      if (u->op == Op::DbgValue) continue;
+      if (x) return nullptr;
+      x = u;
+    }
+    return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb ? x : nullptr;
+  }
+
   virtual void entry() = 0;                    // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;   // dst = value of a
   virtual void inst(Inst* i) = 0;              // includes terminators
@@ -112,6 +138,24 @@ struct ISel {
         file = i->loc.file;
         if (i == t) phiCopies(b);
         if (i->op == Op::DbgValue) { dbg(i); continue; }
+        if (folded[i->id] == 2) continue;  // computed by its operand's 32-bit form
+        // i defines the extension's vreg; if a 32-bit form is missing, the
+        // extension still runs on that vreg
+        if (Inst* x = fuse32(i)) {
+          vr[i->id] = v(x);
+          u32 from = cb->insts.n;
+          inst(i);
+          bool ok = true;
+          for (u32 k = from; k < cb->insts.n; k++) {
+            MInst& m = cb->insts[k];
+            bool last = true;
+            for (u32 j = k + 1; j < cb->insts.n; j++)
+              if (cb->insts[j].nd && cb->insts[j].r[0] == vr[i->id]) last = false;
+            if (m.nd && m.r[0] == vr[i->id] && !w32(m, last)) ok = false;
+          }
+          if (ok) folded[x->id] = 2;
+          continue;
+        }
         inst(i);
       }
       for (Block* s : b->succs) cb->succs.push(s->id);

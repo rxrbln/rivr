@@ -33,6 +33,7 @@ const OpInfo info[OP_COUNT] = {
   {"feq", F_FP, 0x53, 2, 0x14}, {"flt", F_FP, 0x53, 1, 0x14}, {"fle", F_FP, 0x53, 0, 0x14},
   {"fcvt.f.f", F_FP, 0x53, 7, 0x08}, {"fcvt.f.i", F_FP, 0x53, 7, 0x1A}, {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
   {"fmv.f.x", F_FP, 0x53, 0, 0x1E}, {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
+  {"addw", F_R, 0x3b, 0, 0}, {"subw", F_R, 0x3b, 0, 0x20}, {"mulw", F_R, 0x3b, 0, 1}, {"slliw", F_SH, 0x1b, 1, 0},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
 };

@@ -185,14 +185,16 @@ struct A64Emitter : Emitter {
     });
   }
 
-  void addImm(bool sub, u32 rd, u32 rn, i64 v) {
+  void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false) {
     if (v < 0) { v = -v; sub = !sub; }
-    u32 base = sub ? 0xD1000000 : 0x91000000;
+    u32 base = (sub ? 0xD1000000 : 0x91000000) & (w32 ? 0x7fffffffu : ~0u);
     if (v < 4096) b32(base | (u32)v << 10 | rn << 5 | rd);
     else if (!(v & 0xfff) && (v >> 12) < 4096) b32(base | 1u << 22 | (u32)(v >> 12) << 10 | rn << 5 | rd);
     else {
       li(X15, (u64)v);
-      b32((sub ? 0xCB206000 : 0x8B206000) | X15 << 16 | rn << 5 | rd); // extended register, 31 = SP
+      // extended register (uxtx, or uxtw for W), 31 = SP
+      u32 x = w32 ? (sub ? 0x4B204000 : 0x0B204000) : (sub ? 0xCB206000 : 0x8B206000);
+      b32(x | X15 << 16 | rn << 5 | rd);
     }
   }
 
@@ -214,12 +216,12 @@ struct A64Emitter : Emitter {
     switch (m.op) {
     case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL:
     case SDIV: case UDIV: case LSLV: case LSRV: case ASRV: case RORV: case RORVW:
-      b32(rOps[m.op] | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
-    case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm); break;
+    case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
     case UBFM: case SBFM:
-      b32((m.op == UBFM ? 0xD3400000 : 0x93400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 |
-          E(m.r[1]) << 5 | E(m.r[0]));
+      b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |
+          (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case EXTR: {
       u32 n = E(m.r[1]);

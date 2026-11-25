@@ -244,6 +244,20 @@ struct Sel : ISel {
     put(j);
   }
 
+  // the W forms sign extend their 32-bit result
+  ::Op ext32() override { return ::Op::SExt; }
+  bool w32(MInst& m, bool last) override {
+    switch (m.op) {
+    case ADD: m.op = ADDW; return true;
+    case SUB: m.op = SUBW; return true;
+    case MUL: m.op = MULW; return true;
+    case ADDI: m.op = ADDIW; return true;
+    case SLLI: m.op = SLLIW; return true;
+    case P_MV: return !last;
+    default: return false;
+    }
+  }
+
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;

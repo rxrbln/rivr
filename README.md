@@ -105,9 +105,23 @@ Working end to end on all targets:
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, dominator-based common subexpression
-  elimination, and dead code removal. The default is still `-O0`.
+  elimination, demanded bits, and dead code removal. The default is still
+  `-O0`.
+- Narrow integers: `i8` to `i32` (and `u8` to `u32`) are kept sign or zero
+  extended in 64-bit registers. The demanded-bits pass removes an
+  extension when all users read only the bits it keeps: stores of that
+  size, rotates of that width, and wrapping arithmetic (`+ - * << & | ^ ~`
+  and negation) whose own result is only needed that narrow. Narrow
+  arithmetic then runs at word width, extended only where a full value is
+  needed (compares, division, right shifts, wider conversions, calls,
+  returns). An operation whose only user is a 32-bit extension is emitted
+  in the ISA's 32-bit form when that form performs the extension: x86-64
+  and AArch64 W registers zero extend, RISC-V `addw`/`subw`/`mulw`/`slliw`
+  sign extend. 8- and 16-bit ALU forms would not save instructions: x86's
+  keep the upper bits (and stall on partial registers), and the other ISAs
+  have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
-  fusion) and emission (branch relaxation by encoding)
+  fusion, 32-bit forms) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
   encoding: RISC-V 64, AArch64, x86-64 (two-address forms, fixed registers
   for division and shifts, variable-length encoding) and ppc64le
@@ -222,8 +236,6 @@ listing of the round loop:
 - Two of the nine loop-carried values are spilled (none before the
   allocator rewrite left any of them in registers), and rotating the
   values costs a move each.
-- `u32` operations use 64-bit instructions followed by a zero extension,
-  instead of 32-bit instructions that clear the upper half for free.
 - Rotates written as `x >> n | x << (32 - n)` are not recognized as such;
   `>>>` gives one `ror`.
 - Big-endian words are assembled from four byte loads instead of one load

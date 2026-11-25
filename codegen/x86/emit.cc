@@ -197,8 +197,8 @@ struct X64Emitter : Emitter {
     modmem(reg, base, disp);
   }
   static u32 sse(const MInst& m) { return m.aux & 1 ? 0xF2 : 0xF3; }
-  void aluImm(u32 ext, u32 r, i64 imm) {
-    rex(true, 0, r);
+  void aluImm(u32 ext, u32 r, i64 imm, bool w = true) {
+    rex(w, 0, r);
     if (fits8(imm)) { b8(0x83); modrr(ext, r); b8((u32)imm); }
     else { b8(0x81); modrr(ext, r); b32((u32)imm); }
   }
@@ -213,25 +213,25 @@ struct X64Emitter : Emitter {
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
-    case ADD: rr(0, true, {0x03}, r0, r2); break;
-    case SUB: rr(0, true, {0x2B}, r0, r2); break;
-    case AND: rr(0, true, {0x23}, r0, r2); break;
-    case OR: rr(0, true, {0x0B}, r0, r2); break;
-    case XOR: rr(0, true, {0x33}, r0, r2); break;
-    case IMUL: rr(0, true, {0x0F, 0xAF}, r0, r2); break;
+    case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
+    case SUB: rr(0, !m.aux, {0x2B}, r0, r2); break;
+    case AND: rr(0, !m.aux, {0x23}, r0, r2); break;
+    case OR: rr(0, !m.aux, {0x0B}, r0, r2); break;
+    case XOR: rr(0, !m.aux, {0x33}, r0, r2); break;
+    case IMUL: rr(0, !m.aux, {0x0F, 0xAF}, r0, r2); break;
     case ADDI: case SUBI: case ANDI: case ORI: case XORI: {
       static const u32 ext[] = {0, 5, 4, 1, 6};
       if (!fits32(m.imm)) fatal("internal: immediate out of range");
-      aluImm(ext[m.op - ADDI], r0, m.imm);
+      aluImm(ext[m.op - ADDI], r0, m.imm, !m.aux);
       break;
     }
     case IMUL3:
-      rex(true, r0, r1);
+      rex(!m.aux, r0, r1);
       if (fits8(m.imm)) { b8(0x6B); modrr(r0, r1); b8((u32)m.imm); }
       else { b8(0x69); modrr(r0, r1); b32((u32)m.imm); }
       break;
-    case NEG: rr(0, true, {0xF7}, 3, r0); break;
-    case NOT: rr(0, true, {0xF7}, 2, r0); break;
+    case NEG: rr(0, !m.aux, {0xF7}, 3, r0); break;
+    case NOT: rr(0, !m.aux, {0xF7}, 2, r0); break;
     case SHL: case SHR: case SAR: case ROL: case ROR: {
       static const u32 ext[] = {4, 5, 7, 0, 1};
       rr(0, !m.aux, {0xD3}, ext[m.op - SHL], r0);
@@ -268,7 +268,7 @@ struct X64Emitter : Emitter {
     case ST16: rm(0x66, false, {0x89}, r1, r0, m.imm); break;
     case ST32: rm(0, false, {0x89}, r1, r0, m.imm); break;
     case ST64: rm(0, true, {0x89}, r1, r0, m.imm); break;
-    case LEA: rm(0, true, {0x8D}, r0, r1, m.imm); break;
+    case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
     case JCC: {
       i64 d = dest(m) - here;
       if (st == 0) { b8(0x70 + (u32)m.imm); b8((u32)(d - 2)); }

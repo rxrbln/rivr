@@ -28,6 +28,7 @@ enum Op : u16 {
   FCVT_FF,                   // imm = dst fmt | src fmt << 4
   FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
   FMV_FX, FMV_XF,            // bit moves between register files
+  ADDW, SUBW, MULW, SLLIW,   // RV64 32-bit forms, sign extending
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT

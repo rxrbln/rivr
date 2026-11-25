@@ -317,6 +317,19 @@ struct Sel : ISel {
     put(mRR(op, v(i), ra));
   }
 
+  // 32-bit operations clear the upper half
+  ::Op ext32() override { return ::Op::ZExt; }
+  bool w32(MInst& m, bool last) override {
+    switch (m.op) {
+    case ADD: case SUB: case AND: case OR: case XOR: case IMUL: case ADDI: case SUBI: case ANDI: case ORI:
+    case XORI: case IMUL3: case NEG: case NOT: case SHLI: case LEA:
+      m.aux = 1;
+      return true;
+    case P_MV: return !last;
+    default: return false;
+    }
+  }
+
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;

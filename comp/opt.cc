@@ -4,8 +4,8 @@
 //
 // -O1 iterates to a fixpoint: constant folding and algebraic simplification,
 // folding of constant branches, merging of straight-line blocks, dominator
-// based common subexpression elimination, and dead code removal by
-// irCleanup. Instructions are never moved, so the order constraints of the
+// based common subexpression elimination, removal of extensions whose users
+// only read low bits, and dead code removal by irCleanup. Instructions are never moved, so the order constraints of the
 // backends (phis first, CallHi right after its call) stay intact.
 #include "simplify.h"
 
@@ -301,6 +301,52 @@ struct Opt {
     cseBlock(f->blocks[0]);
   }
 
+  // --- demanded bits ---
+
+  // low bits of operand k that user u needs, given its own demand du
+  u32 needs(Inst* u, u32 k, u32 du) {
+    u32 W = M.wordBits;
+    switch (u->op) {
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::And: case Op::Or: case Op::Xor:
+    case Op::Not: case Op::Neg: case Op::Phi:
+      return du;
+    case Op::Shl: return k ? W : du;
+    case Op::RotL: case Op::RotR: return k ? W : (u32)u->imm;
+    case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
+    case Op::Store: return k ? u->size * 8u : W;
+    case Op::DbgValue: return 0;
+    default: return W;
+    }
+  }
+
+  // Narrow values are kept sign or zero extended in registers. An extension
+  // whose users only read the bits it keeps is removed, so narrow arithmetic
+  // runs at word width and is extended where a full value is needed.
+  void narrow() {
+    Vec<u8> dem;
+    dem.resize(f->nextId);
+    dem.fill(0);
+    for (bool again = true; again;) {
+      again = false;
+      for (u32 b = f->blocks.n; b-- > 0;) {
+        Block* bb = f->blocks[b];
+        for (u32 j = bb->insts.n; j-- > 0;) {
+          Inst* i = bb->insts[j];
+          if (i->dead || i->ty != IT_W) continue;
+          u32 d = 0;
+          for (Inst* u : i->users) {
+            for (u32 k = 0; k < u->args.n && d < M.wordBits; k++)
+              if (u->args[k] == i) { u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits); if (n > d) d = n; }
+          }
+          if (d != dem[i->id]) { dem[i->id] = (u8)d; again = true; }
+        }
+      }
+    }
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts)
+        if (!i->dead && (i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
+  }
+
   void run() {
     for (u32 round = 0; round < 16; round++) {
       changed = false;
@@ -310,6 +356,8 @@ struct Opt {
       mergeBlocks();
       irCleanup(f);
       cse();
+      irCleanup(f);
+      narrow();
       irCleanup(f);
       if (!changed) break;
     }

@@ -12,6 +12,7 @@ enum Reg : u32 {
   V0 = 64, V30 = 94, V31 = 95,  // FP/SIMD registers as their own class
 };
 
+// integer operations: aux = 1 for the 32-bit (W register) form
 enum Op : u16 {
   // rd, rn, rm
   ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV, RORV, RORVW,
