@@ -61,7 +61,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
-| `arm64` | AArch64 | AAPCS64, static ELF, JIT |
+| `arm64` | AArch64 with NEON, optionally SVE | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF, JIT |
@@ -144,6 +144,15 @@ Working end to end on all targets:
     The register groups (LMUL 1 to 8) are as large as the function's
     vector values allow. Splats before the loop set `vl` to VLMAX first.
     The tests run at VLEN 128, 256 and 1024.
+  - AArch64 NEON, the baseline: 128-bit `ldr`/`str q`, no 64-bit
+    multiplication, rotates as `shl` and `sri`.
+  - AArch64 SVE (`--target-ext sve`): partial vectors through
+    `whilelt p0` and `cntp`, `ld1`/`st1` with `[xn, xm, lsl #size]`, the
+    destructive `mul`/`fdiv` after `movprfx`; rotates as shifts and `or`
+    (no SVE2). The tests run at 128, 256, 512 and 2048 bits.
+
+    Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
+    floats share the registers.
 - Byte access combining (`-O1`): an `|` of shifted byte loads from
   consecutive offsets of one base is one 16-, 32- or 64-bit load, and
   consecutive byte stores of `v >> 8k` are one wide store, if no store or
@@ -301,7 +310,8 @@ The run tests repeat in more modes:
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
-  (RISC-V Zba, Zbb and Zicclsm; qemu's default CPU implements them).
+  (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
+  implement them). `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
@@ -561,7 +571,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: units for AArch64 NEON and SVE, PowerPC
+- Vectors: units for PowerPC
   AltiVec/VSX, x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
   lane widths in a loop, no vector spills, and no vector types in the
   language yet.

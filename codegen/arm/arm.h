@@ -31,6 +31,7 @@ enum Op : u16 {
   // loads: rt, base, imm; stores: base, rt, imm
   LDRB, LDRH, LDRW, LDRX, LDRSB, LDRSH, LDRSW, STRB, STRH, STRW, STRX,
   LDRS, LDRD, STRS, STRD,   // FP loads and stores
+  LDRQ, STRQ,               // 128-bit vector loads and stores
   // scalar FP, imm = type field (0 S, 1 D, 3 H); conversions add flags
   FADD, FSUB, FMUL, FDIV,   // rd, rn, rm
   FNEG,                     // rd, rn
@@ -42,9 +43,27 @@ enum Op : u16 {
   BCC,      // imm = condition, sym = block
   CBNZ, CBZ,
   SVC,
+  // NEON, 128 bits; imm = lane size (0 B, 1 H, 2 S, 3 D; floats 0 S, 1 D)
+  VADD, VSUB, VMUL, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL, VFDIV,  // d, n, m
+  VNOT, VNEG, VFNEG,                                              // d, n
+  VSHL, VUSHR, VSSHR,       // d, n; imm = count, aux = lane bits
+  VSRI,                     // d, d, n: shift right and insert
+  VDUPR, VDUPE,             // d from a general register / element 0 of n
+  // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
+  WHILELT,                  // rem: p0 = lanes below rem
+  CNTP,                     // d = active lanes of p0
+  ZLD1, ZST1,               // like loads and stores, [xn] or [xn, xm, lsl #size]
+  ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL,             // d, n, m
+  ZNOT, ZNEG, ZFNEG,                                              // d, n under p0
+  ZMUL, ZFDIV,              // d, d, m under p0, after movprfx d, n
+  MOVPRFX,                  // d, n
+  ZLSL, ZLSR, ZASR,         // d, n; imm = count, aux = lane bits
+  ZDUPR, ZDUPE,             // d from a general register / element 0 of n
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
+
+enum Ext : u32 { EXT_SVE = 1 };
 
 enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }
@@ -85,6 +104,7 @@ struct ARM : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

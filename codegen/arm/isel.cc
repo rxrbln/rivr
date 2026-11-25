@@ -21,7 +21,9 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 static bool addImm(i64 v) { return v > -4096 && v < 4096; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool s) : ISel(m, fn, out), sve(s) {}
+
+  bool sve;  // SVE instead of NEON
 
   Vec<ArgLoc> plocs;
 
@@ -269,7 +271,113 @@ struct Sel : ISel {
     put(j);
   }
 
+  // --- vectors: NEON (128 bits) or SVE (scalable, predicate p0) ---
+  static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3; }
+  MInst vm(u16 op, u32 d, u32 n, u32 m, u32 size) { MInst x = mR(op, d, n, m); x.imm = size; return x; }
+  MInst vu(u16 op, u32 d, u32 n, u32 size) { MInst x = mI(op, d, n, size); return x; }
+
+  // an SVE access: [xn, xm, lsl #size] when the address has that form, else [xn]
+  void zmem(MInst& m, Inst* a, u32 bytes, u32 baseIdx) {
+    Addr r = address(a, bytes);
+    if (r.base && r.index && r.shift == lg(bytes) && !r.disp) {
+      m.r[baseIdx] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)baseIdx;
+      m.index = (u8)x;
+      m.shift = (u8)r.shift;
+    } else {
+      m.r[baseIdx] = reg(a);
+    }
+  }
+
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
+    bool fl = isVecFloat(t);
+    // NEON float size: 0 S, 1 D; SVE: the lane size
+    u32 fsz = sve ? sz : sz - 2;
+    switch (i->op) {
+    case ::Op::VLen: {
+      // lanes of imm bytes
+      sz = lg((u32)i->imm);
+      MInst w = mP(WHILELT);
+      w.nu = 1;
+      w.r[0] = reg(a);
+      w.imm = sz;
+      put(w);
+      MInst c = mP(CNTP);
+      c.nd = 1;
+      c.r[0] = v(i);
+      c.imm = sz;
+      put(c);
+      break;
+    }
+    case ::Op::VLoad:
+      if (sve) { MInst m = mI(ZLD1, v(i), 0, lg(i->size)); zmem(m, a, i->size, 1); put(m); }
+      else { MInst m = mI(LDRQ, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); }
+      break;
+    case ::Op::VStore: {
+      u32 rv = reg(b);
+      if (sve) { MInst m = mS(ZST1, 0, rv, lg(i->size)); zmem(m, a, i->size, 0); put(m); }
+      else { MInst m = mS(STRQ, 0, rv, 0); addrMode(a, m, 0, 16); put(m); }
+      break;
+    }
+    case ::Op::VSplat:
+      put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), reg(a), fl ? fsz : sz));
+      break;
+    case ::Op::VDone: break;
+    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor:
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
+      static const u16 neon[] = {VADD, VSUB, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL};
+      static const u16 z[] = {ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL};
+      u32 k = i->op == ::Op::Add ? 0 : i->op == ::Op::Sub ? 1 : i->op == ::Op::And ? 2 : i->op == ::Op::Or ? 3
+            : i->op == ::Op::Xor ? 4 : i->op == ::Op::FAdd ? 5 : i->op == ::Op::FSub ? 6 : 7;
+      u32 ra = reg(a), rb = reg(b);
+      put(vm(sve ? z[k] : neon[k], v(i), ra, rb, fl ? fsz : sz));
+      break;
+    }
+    case ::Op::Mul: case ::Op::FDiv: {
+      u32 ra = reg(a), rb = reg(b);
+      if (!sve) { put(vm(i->op == ::Op::Mul ? VMUL : VFDIV, v(i), ra, rb, fl ? fsz : sz)); break; }
+      // destructive under p0: movprfx d, a; op d, p0/m, d, b
+      put(vu(MOVPRFX, v(i), ra, 0));
+      put(vm(i->op == ::Op::Mul ? ZMUL : ZFDIV, v(i), v(i), rb, sz));
+      break;
+    }
+    case ::Op::Not: put(vu(sve ? ZNOT : VNOT, v(i), reg(a), sz)); break;
+    case ::Op::Neg: put(vu(sve ? ZNEG : VNEG, v(i), reg(a), sz)); break;
+    case ::Op::FNeg: put(vu(sve ? ZFNEG : VFNEG, v(i), reg(a), fsz)); break;
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      static const u16 neon[] = {VSHL, VUSHR, VSSHR}, z[] = {ZLSL, ZLSR, ZASR};
+      int k = (int)i->op - (int)::Op::Shl;
+      MInst m = vu(sve ? z[k] : neon[k], v(i), reg(a), (u32)b->imm);
+      m.aux = bits;
+      put(m);
+      break;
+    }
+    case ::Op::RotL: case ::Op::RotR: {
+      // NEON: shl, then shift right and insert the high bits
+      u32 l = (u32)b->imm & (bits - 1);
+      if (i->op == ::Op::RotR) l = (bits - l) & (bits - 1);
+      u32 ra = reg(a);
+      MInst s = vu(VSHL, v(i), ra, l);
+      s.aux = bits;
+      put(s);
+      MInst r = mR(VSRI, v(i), v(i), ra);
+      r.imm = bits - l;
+      r.aux = bits;
+      put(r);
+      break;
+    }
+    default: fatal("internal: no %s form of vector '%s'", sve ? "SVE" : "NEON", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -370,7 +478,16 @@ struct Sel : ISel {
 };
 
 void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  // vectors and floats share the v registers (z for SVE): vectors get v16-v27
+  bool vec = false;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts) vec |= isVecTy(i->ty);
+  if (vec) {
+    for (u32 r = 16; r < 28; r++) mf.order[RC_VEC].push(V0 + r);
+    for (u32 r : ri.order[RC_FP])
+      if (r < V0 + 16 || r >= V0 + 28) mf.order[RC_FP].push(r);
+  }
+  Sel s(m, f, mf, ext & EXT_SVE);
   s.run();
 }
 

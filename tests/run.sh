@@ -57,14 +57,18 @@ high_base() {
 	case $1 in ppc) echo 0xa0000000 ;; *) echo 0x4000000000 ;; esac
 }
 
-# targets with optional ISA extensions (--target-ext)
+# targets with optional ISA extensions (--target-ext), the vector length
+# variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64) return 0 ;; *) return 1 ;; esac
 }
 
 # qemu CPUs with other vector lengths, for the ext mode
 vector_cpus() {
-	case $1 in rv64) echo "rv64,v=true,zvbb=true,vlen=256 rv64,v=true,zvbb=true,vlen=1024" ;; esac
+	case $1 in
+	rv64) echo "rv64,v=true,zvbb=true,vlen=256 rv64,v=true,zvbb=true,vlen=1024" ;;
+	arm64) echo "max,sve-default-vector-length=16 max,sve-default-vector-length=256" ;;
+	esac
 }
 
 # clang triple of a target, for C code calling rivr objects
