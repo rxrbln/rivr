@@ -1,10 +1,10 @@
 // rivr - x86-64 instruction selection
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "x64.h"
+#include "x86.h"
 #include "codegen/isel.h"
 
-namespace x64 {
+namespace x86 {
 
 const u32 argRegs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 
@@ -424,9 +424,9 @@ struct Sel : ISel {
   }
 };
 
-void X64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.run();
 }
 
-} // namespace x64
+} // namespace x86

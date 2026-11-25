@@ -1,10 +1,10 @@
 // rivr - RISC-V 64 instruction selection
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "rv64.h"
+#include "riscv.h"
 #include "codegen/isel.h"
 
-namespace rv {
+namespace riscv {
 
 void li(Vec<MInst>& out, u32 rd, i64 v) {
   if (fits12(v)) { out.push(mI(ADDI, rd, ZERO, v)); return; }
@@ -314,9 +314,9 @@ struct Sel : ISel {
   }
 };
 
-void RV64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.run();
 }
 
-} // namespace rv
+} // namespace riscv

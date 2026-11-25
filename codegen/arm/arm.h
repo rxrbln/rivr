@@ -4,7 +4,7 @@
 #pragma once
 #include "codegen/target.h"
 
-namespace a64 {
+namespace arm {
 
 // x0..x30, SP and XZR share encoding 31 but are distinct here
 enum Reg : u32 {
@@ -74,8 +74,8 @@ template<class F> void liGen(u64 v, F cb) {
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
-struct ARM64 : Target {
-  ARM64();
+struct ARM : Target {
+  ARM();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
@@ -90,4 +90,4 @@ struct ARM64 : Target {
   u8 symKind(u16 op) override;
 };
 
-} // namespace a64
+} // namespace arm

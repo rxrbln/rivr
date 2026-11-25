@@ -1,7 +1,7 @@
 // rivr - PowerPC 64 instruction selection
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "ppc64.h"
+#include "ppc.h"
 #include "codegen/isel.h"
 
 namespace ppc {
@@ -365,7 +365,7 @@ struct Sel : ISel {
   }
 };
 
-void PPC64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.run();
 }

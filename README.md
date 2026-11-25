@@ -217,10 +217,10 @@ fn i64 main() {
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
 | `codegen/elf.cc` | Static ELF64 executable writer and linker |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
-| `codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
-| `codegen/arm64/` | AArch64 instruction selection, frame layout, encoding |
-| `codegen/x64/` | x86-64 instruction selection, frame layout, encoding |
-| `codegen/ppc64/` | ppc64le instruction selection, frame layout, encoding |
+| `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
+| `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
+| `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
+| `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `tests/lib/` | Runtime library in rivr and the per-target syscall layer |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`

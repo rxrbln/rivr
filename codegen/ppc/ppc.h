@@ -48,8 +48,8 @@ inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
-struct PPC64 : Target {
-  PPC64();
+struct PPC : Target {
+  PPC();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;

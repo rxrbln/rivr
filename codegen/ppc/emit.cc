@@ -1,7 +1,7 @@
 // rivr - PowerPC 64 frame layout, branch relaxation and binary encoding
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "ppc64.h"
+#include "ppc.h"
 #include "codegen/emit.h"
 
 namespace ppc {
@@ -19,7 +19,7 @@ static const char* names[OP_COUNT] = {
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
-PPC64::PPC64() {
+PPC::PPC() {
   name = "ppc64";
   elfMachine = 21; // EM_PPC64
   elfFlags = 2;    // ELFv2 ABI
@@ -45,7 +45,7 @@ PPC64::PPC64() {
   ri.scratch[RC_FP][1] = F31;
 }
 
-void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
@@ -76,21 +76,21 @@ void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   }
 }
 
-MInst PPC64::spillLoad(u32 reg, u32 slot) {
+MInst PPC::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LFD : LD, reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst PPC64::spillStore(u32 reg, u32 slot) {
+MInst PPC::spillStore(u32 reg, u32 slot) {
   MInst m = mS(ri.cls[reg] == RC_FP ? STFD : STD, R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-bool PPC64::isCopy(const MInst& m, u32& d, u32& s) {
+bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
@@ -99,7 +99,7 @@ bool PPC64::isCopy(const MInst& m, u32& d, u32& s) {
 
 // ELFv2 frame: back chain, CR, LR (written by callees), TOC save, then
 // the parameter save area, locals and saved registers
-void PPC64::finalize(MFunc& f) {
+void PPC::finalize(MFunc& f) {
   i64 off = 32 + alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -311,12 +311,12 @@ struct PpcEmitter : Emitter {
 };
 } // namespace
 
-void PPC64::emit(MFunc& f, Obj& o) {
+void PPC::emit(MFunc& f, Obj& o) {
   PpcEmitter e(f, o);
   e.run();
 }
 
-void PPC64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void PPC::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startOff = o.text.n;
   put32(o.text, dform(62, R1, R1, -32) | 1);  // stdu r1, -32(r1): frame for main's LR save
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
@@ -327,7 +327,7 @@ void PPC64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void PPC64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
   memcpy(&a, &o.text[r.off], 4);
   if (r.kind == REL_REL24) {
@@ -345,16 +345,16 @@ void PPC64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   memcpy(&o.text[r.off], &a, 4);
 }
 
-const char* PPC64::opName(u16 op) { return names[op]; }
+const char* PPC::opName(u16 op) { return names[op]; }
 
-const char* PPC64::regName(u32 r, char* buf) {
+const char* PPC::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "f%u", r - F0);
   else if (r < 32) snprintf(buf, 16, "r%u", r);
   else snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
-u8 PPC64::symKind(u16 op) {
+u8 PPC::symKind(u16 op) {
   if (op == P_J || op == BC) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
@@ -363,4 +363,4 @@ u8 PPC64::symKind(u16 op) {
 
 } // namespace ppc
 
-Target* targetPPC64() { return new ppc::PPC64(); }
+Target* targetPPC64() { return new ppc::PPC(); }

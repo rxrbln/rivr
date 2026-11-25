@@ -1,10 +1,10 @@
 // rivr - RISC-V 64 frame layout, branch relaxation and binary encoding
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "rv64.h"
+#include "riscv.h"
 #include "codegen/emit.h"
 
-namespace rv {
+namespace riscv {
 
 const OpInfo info[OP_COUNT] = {
   {"add", F_R, 0x33, 0, 0}, {"sub", F_R, 0x33, 0, 0x20}, {"sll", F_R, 0x33, 1, 0},
@@ -46,7 +46,7 @@ static const char* abiNames[32] = {
   "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 };
 
-RV64::RV64() {
+RISCV::RISCV() {
   name = "rv64";
   elfMachine = 243; // EM_RISCV
   elfFlags = 0;
@@ -72,7 +72,7 @@ RV64::RV64() {
   ri.scratch[RC_FP][1] = FT11;
 }
 
-void RV64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
@@ -102,28 +102,28 @@ void RV64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst RV64::spillLoad(u32 reg, u32 slot) {
+MInst RISCV::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? FLD : LD, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst RV64::spillStore(u32 reg, u32 slot) {
+MInst RISCV::spillStore(u32 reg, u32 slot) {
   MInst m = mS(ri.cls[reg] == RC_FP ? FSD : SD, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-bool RV64::isCopy(const MInst& m, u32& d, u32& s) {
+bool RISCV::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
 }
 
-void RV64::finalize(MFunc& f) {
+void RISCV::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -309,12 +309,12 @@ struct RvEmitter : Emitter {
 };
 } // namespace
 
-void RV64::emit(MFunc& f, Obj& o) {
+void RISCV::emit(MFunc& f, Obj& o) {
   RvEmitter e(f, o);
   e.run();
 }
 
-void RV64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void RISCV::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startOff = o.text.n;
   o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
   put32(o.text, encU(0x17, RA, 0));
@@ -325,7 +325,7 @@ void RV64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void RV64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 d = (i64)(S - P);
   if (d < INT32_MIN || d > INT32_MAX - 0x800) fatal("relocation out of range");
   i64 hi, lo;
@@ -339,22 +339,22 @@ void RV64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   memcpy(&o.text[r.off + 4], &b, 4);
 }
 
-const char* RV64::opName(u16 op) { return info[op].name; }
+const char* RISCV::opName(u16 op) { return info[op].name; }
 
-const char* RV64::regName(u32 r, char* buf) {
+const char* RISCV::regName(u32 r, char* buf) {
   if (r < 32) return abiNames[r];
   if (r >= F0 && r < F0 + 32) return fpNames[r - F0];
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
-u8 RV64::symKind(u16 op) {
+u8 RISCV::symKind(u16 op) {
   if (op == P_J || info[op].fmt == F_B) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }
 
-} // namespace rv
+} // namespace riscv
 
-Target* targetRV64() { return new rv::RV64(); }
+Target* targetRV64() { return new riscv::RISCV(); }

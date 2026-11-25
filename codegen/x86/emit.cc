@@ -1,10 +1,10 @@
 // rivr - x86-64 frame layout, branch relaxation and binary encoding
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "x64.h"
+#include "x86.h"
 #include "codegen/emit.h"
 
-namespace x64 {
+namespace x86 {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "imul", "addi", "subi", "andi", "ori", "xori", "imul3",
@@ -25,7 +25,7 @@ static const char* regNames[16] = {
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
-X64::X64() {
+X86::X86() {
   name = "x64";
   elfMachine = 62; // EM_X86_64
   pageSize = 4096;
@@ -48,7 +48,7 @@ X64::X64() {
   ri.scratch[RC_FP][1] = XMM15;
 }
 
-void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
@@ -88,7 +88,7 @@ void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
 }
 
-MInst X64::spillLoad(u32 reg, u32 slot) {
+MInst X86::spillLoad(u32 reg, u32 slot) {
   MInst m = mLd(LD64, reg, RSP, 0);
   if (ri.cls[reg] == RC_FP) { m.op = LDF; m.aux = 1; }
   m.flags = MF_FRAME;
@@ -96,7 +96,7 @@ MInst X64::spillLoad(u32 reg, u32 slot) {
   return m;
 }
 
-MInst X64::spillStore(u32 reg, u32 slot) {
+MInst X86::spillStore(u32 reg, u32 slot) {
   MInst m = mSt(ST64, RSP, reg, 0);
   if (ri.cls[reg] == RC_FP) { m.op = STF; m.aux = 1; }
   m.flags = MF_FRAME;
@@ -104,7 +104,7 @@ MInst X64::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
-bool X64::isCopy(const MInst& m, u32& d, u32& s) {
+bool X86::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
@@ -112,7 +112,7 @@ bool X64::isCopy(const MInst& m, u32& d, u32& s) {
 }
 
 // at entry rsp is 8 mod 16 because of the return address
-void X64::finalize(MFunc& f) {
+void X86::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -312,12 +312,12 @@ struct X64Emitter : Emitter {
 };
 } // namespace
 
-void X64::emit(MFunc& f, Obj& o) {
+void X86::emit(MFunc& f, Obj& o) {
   X64Emitter e(f, o);
   e.run();
 }
 
-void X64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void X86::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startOff = o.text.n;
   put8(o.text, 0xE8);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
@@ -329,29 +329,29 @@ void X64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void X64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 d = (i64)(S - P);
   if (!fits32(d)) fatal("relocation out of range");
   u32 v = (u32)d;
   memcpy(&o.text[r.off], &v, 4);
 }
 
-const char* X64::opName(u16 op) { return names[op]; }
+const char* X86::opName(u16 op) { return names[op]; }
 
-const char* X64::regName(u32 r, char* buf) {
+const char* X86::regName(u32 r, char* buf) {
   if (r < 16) return regNames[r];
   if (r >= XMM0 && r < XMM0 + 16) { snprintf(buf, 16, "xmm%u", r - XMM0); return buf; }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
-u8 X64::symKind(u16 op) {
+u8 X86::symKind(u16 op) {
   if (op == P_J || op == JCC) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }
 
-} // namespace x64
+} // namespace x86
 
-Target* targetX64() { return new x64::X64(); }
+Target* targetX64() { return new x86::X86(); }

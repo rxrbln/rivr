@@ -1,10 +1,10 @@
 // rivr - AArch64 instruction selection
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "arm64.h"
+#include "arm.h"
 #include "codegen/isel.h"
 
-namespace a64 {
+namespace arm {
 
 void li(Vec<MInst>& out, u32 rd, i64 v) {
   liGen((u64)v, [&](u16 op, u32 imm, u32 hw) {
@@ -325,9 +325,9 @@ struct Sel : ISel {
   }
 };
 
-void ARM64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.run();
 }
 
-} // namespace a64
+} // namespace arm

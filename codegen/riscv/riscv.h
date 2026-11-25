@@ -1,10 +1,10 @@
-// rivr - RISC-V 64 target (RV64IM)
+// rivr - RISC-V target (RV64IMFD; RV32 planned on the same code)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "codegen/target.h"
 
-namespace rv {
+namespace riscv {
 
 enum Reg : u32 {
   ZERO = 0, RA = 1, SP = 2, GP = 3, TP = 4, T0 = 5, T1 = 6, T2 = 7,
@@ -55,8 +55,8 @@ enum RelKind : u16 { REL_PCREL_PAIR };
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
-struct RV64 : Target {
-  RV64();
+struct RISCV : Target {
+  RISCV();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
@@ -71,4 +71,4 @@ struct RV64 : Target {
   u8 symKind(u16 op) override;
 };
 
-} // namespace rv
+} // namespace riscv

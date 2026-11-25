@@ -1,10 +1,10 @@
 // rivr - AArch64 frame layout, branch relaxation and binary encoding
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "arm64.h"
+#include "arm.h"
 #include "codegen/emit.h"
 
-namespace a64 {
+namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv",
@@ -34,7 +34,7 @@ static const struct { u32 op, size; } lsOps[] = {
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
 static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD; }
 
-ARM64::ARM64() {
+ARM::ARM() {
   name = "arm64";
   elfMachine = 183; // EM_AARCH64
   pageSize = 0x10000;
@@ -60,7 +60,7 @@ ARM64::ARM64() {
   ri.scratch[RC_FP][1] = V31;
 }
 
-void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
@@ -90,28 +90,28 @@ void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   }
 }
 
-MInst ARM64::spillLoad(u32 reg, u32 slot) {
+MInst ARM::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LDRD : LDRX, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst ARM64::spillStore(u32 reg, u32 slot) {
+MInst ARM::spillStore(u32 reg, u32 slot) {
   MInst m = mS(ri.cls[reg] == RC_FP ? STRD : STRX, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-bool ARM64::isCopy(const MInst& m, u32& d, u32& s) {
+bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
 }
 
-void ARM64::finalize(MFunc& f) {
+void ARM::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -282,12 +282,12 @@ struct A64Emitter : Emitter {
 };
 } // namespace
 
-void ARM64::emit(MFunc& f, Obj& o) {
+void ARM::emit(MFunc& f, Obj& o) {
   A64Emitter e(f, o);
   e.run();
 }
 
-void ARM64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void ARM::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startOff = o.text.n;
   o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
   put32(o.text, 0x94000000);
@@ -297,7 +297,7 @@ void ARM64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startSize = o.text.n - o.startOff;
 }
 
-void ARM64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
   memcpy(&a, &o.text[r.off], 4);
   if (r.kind == REL_CALL26) {
@@ -316,9 +316,9 @@ void ARM64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   memcpy(&o.text[r.off], &a, 4);
 }
 
-const char* ARM64::opName(u16 op) { return names[op]; }
+const char* ARM::opName(u16 op) { return names[op]; }
 
-const char* ARM64::regName(u32 r, char* buf) {
+const char* ARM::regName(u32 r, char* buf) {
   if (r == SP) return "sp";
   if (r == XZR) return "xzr";
   if (r >= V0 && r < V0 + 32) snprintf(buf, 16, "d%u", r - V0);
@@ -327,13 +327,13 @@ const char* ARM64::regName(u32 r, char* buf) {
   return buf;
 }
 
-u8 ARM64::symKind(u16 op) {
+u8 ARM::symKind(u16 op) {
   if (op == P_J || op == BCC || op == CBNZ || op == CBZ) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }
 
-} // namespace a64
+} // namespace arm
 
-Target* targetARM64() { return new a64::ARM64(); }
+Target* targetARM64() { return new arm::ARM(); }

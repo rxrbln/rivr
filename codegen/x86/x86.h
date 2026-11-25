@@ -4,7 +4,7 @@
 #pragma once
 #include "codegen/target.h"
 
-namespace x64 {
+namespace x86 {
 
 enum Reg : u32 {
   RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
@@ -57,8 +57,8 @@ inline MInst mRI(u32 d, i64 imm) { MInst m; m.op = MOVRI; m.nd = 1; m.r[0] = d; 
 inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
-struct X64 : Target {
-  X64();
+struct X86 : Target {
+  X86();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
@@ -73,4 +73,4 @@ struct X64 : Target {
   u8 symKind(u16 op) override;
 };
 
-} // namespace x64
+} // namespace x86
