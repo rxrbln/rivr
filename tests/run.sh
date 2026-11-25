@@ -60,14 +60,16 @@ high_base() {
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64|arm64|ppc) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x64) return 0 ;; *) return 1 ;; esac
 }
 
-# qemu CPUs with other vector lengths, for the ext mode
-vector_cpus() {
+# more runs of the vector test in the ext mode: extensions/qemu CPU, for
+# other vector lengths and other vector units
+vector_variants() {
 	case $1 in
-	rv64) echo "rv64,v=true,zvbb=true,vlen=256 rv64,v=true,zvbb=true,vlen=1024" ;;
-	arm64) echo "max,sve-default-vector-length=16 max,sve-default-vector-length=256" ;;
+	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
+	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
+	x64) echo "mmx/ 3dnow/phenom" ;;
 	esac
 }
 
@@ -100,7 +102,7 @@ run_test() {
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
-		[ "$MODE" = ext ] && flags="$flags --target-ext all"
+		[ "$MODE" = ext ] && flags="$flags --target-ext ${EXTS:-all}"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
@@ -222,11 +224,15 @@ for TARGET in $TARGETS; do
 			[ $TARGET = ppc ] && export QEMU_CPU=7400
 			run_all
 			[ $TARGET = ppc ] && export QEMU_CPU=g3
-			# scalable vectors at other vector lengths
-			for cpu in $(vector_cpus $TARGET); do
-				export QEMU_CPU=$cpu
-				if run_test tests/vector.rv vector-${cpu##*=}; then pass=$((pass+1)); else fail=$((fail+1)); fi
-				unset QEMU_CPU
+			k=0
+			for var in $(vector_variants $TARGET); do
+				k=$((k+1))
+				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
+				# a CPU model needs qemu, also for the host
+				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
+				if run_test tests/vector.rv vector-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+				[ -n "$cpu" ] && unset QEMU_CPU
+				RUN=$run0 EXTS=
 			done
 			echo "$TARGET $OPT ext: $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))

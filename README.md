@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE | AAPCS64, static ELF, JIT |
-| `x64` | x86-64 | System V AMD64, static ELF, JIT |
+| `x64` | x86-64 with SSE2, optionally AVX2, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -159,9 +159,18 @@ Working end to end on all targets:
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
   - 32-bit PowerPC AltiVec (`--target-ext altivec`, G4): aligned `lvx`/`stvx`
-    behind a runtime alignment check, integer lanes up to 32 bits without
-    multiplication, splats through an aligned stack slot. Floats stay
-    scalar, as AltiVec may flush denormals and has no IEEE division.
+    behind a runtime alignment check, integer lanes up to 32 bits, splats
+    through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
+    `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
+    `vmladduhm` and a zero addend.
+  - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
+    forms, `vpmulld`, `vpbroadcast`, `vzeroupper` after the loop.
+  - x86-64 MMX (`--target-ext mmx`) and 3DNow! (`--target-ext 3dnow`):
+    64-bit `mm0` to `mm7`, `emms`/`femms` after the loop, 3DNow!
+    `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
+
+  Vector float lanes follow the unit, not IEEE in every corner: AltiVec
+  may flush denormals, 3DNow! has no denormals, infinities or NaNs.
 
   On 32-bit targets, loop counters must be word-sized (`i32`): 64-bit ones
   are word pairs after legalization, which comes first. On 64-bit
@@ -324,7 +333,9 @@ The run tests repeat in more modes:
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
-  implement them; PowerPC AltiVec on a G4, qemu's 7400). `tests/vector.rv` also runs at other vector lengths.
+  implement them; PowerPC AltiVec on a G4, qemu's 7400; x86-64 AVX2 on
+  the host). `tests/vector.rv` also runs with x86 MMX on the host and
+  3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
@@ -584,7 +595,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: units for x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
+- Vectors: no AVX-512 (masks would give it partial vectors), no reductions, no mixed
   lane widths in a loop, no vector spills, and no vector types in the
   language yet.
 - Intervals are not split: a value lives in one register or in its spill

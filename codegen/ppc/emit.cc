@@ -23,7 +23,7 @@ static const char* names[OP_COUNT] = {
   "vmuluwm", "vslb", "vslh", "vslw", "vsld", "vsrb", "vsrh", "vsrw", "vsrd", "vsrab", "vsrah", "vsraw", "vsrad",
   "vrlb", "vrlh", "vrlw", "vrld", "vspltisb", "vspltish", "vspltisw", "vspltb", "vsplth", "vspltw",
   "lxvw4x", "lxvd2x", "stxvw4x", "stxvd2x", "xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp", "xvadddp", "xvsubdp",
-  "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx",
+  "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx", "vaddfp", "vsubfp", "vmaddfp", "vmladduhm",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -74,7 +74,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
     features |= FT_VEC;
     vec.bytes = 16;
     vec.regs = 16;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 2 ? (u32)VC_MUL : 0u);
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
 }
@@ -133,15 +133,16 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 }
 
 // AltiVec on 32-bit PowerPC (G4): aligned accesses, integer lanes up to 32
-// bits without multiplication; floats stay scalar (AltiVec may flush
-// denormals and has no IEEE division)
+// bits, 16-bit multiplication; f32 add, sub and mul (vmaddfp with -0),
+// no division; AltiVec may flush denormals
 bool PPC::enableExt(std::string_view name) {
   if (!w32 || (name != "all" && name != "altivec")) return false;
   features |= FT_VEC;
   vec.bytes = 16;
   vec.align = 16;
   vec.regs = 16;
-  for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_ROT;
+  for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
+  vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }
 
@@ -476,6 +477,10 @@ struct PpcEmitter : Emitter {
       break;
     }
     case MTVSRWZ: { u32 t = vsr(d); b32(31u << 26 | (t & 31) << 21 | (a & 31) << 16 | 243u << 1 | t >> 5); break; }
+    case VADDFP: case VSUBFP: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VADDFP ? 10u : 74u)); break;
+    // VA-form: vmaddfp computes A * C + B, vmladduhm A * B + C
+    case VMADDFP: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | 46u); break;
+    case VMLADDUHM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | 34u); break;
     case LVX: case STVX: {
       bool st = m.op == STVX;
       u32 vt = (st ? a : d) & 31, base = st ? d : a;

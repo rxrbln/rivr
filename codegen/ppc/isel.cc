@@ -410,6 +410,8 @@ struct Sel : ISel {
     }
   }
   u32 vsplti(u32 k, i64 c) { u32 t = newV(RC_VEC); put(mI((u16)(VSPLTISB + k), t, 0, c)); return t; }
+  // 0x80000000 in every word: -1 shifted by 31, the low bits of -1
+  u32 signMask() { u32 o = vsplti(2, -1), t = newV(RC_VEC); put(mR(VSLW, t, o, o)); return t; }
   // a shift count in every lane: vspltis with counts modulo the lane width
   u32 vcount(u32 k, u32 c) {
     if (k < 3) return vsplti(k, k == 2 && c >= 16 ? (i64)c - 32 : (i64)c);
@@ -453,7 +455,18 @@ struct Sel : ISel {
       put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3 : 1));
       break;
     }
-    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: case ::Op::Mul: {
+    // 16-bit products: a * b + 0
+    case ::Op::Mul:
+      if (k == 1) {
+        u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0);
+        MInst m = mR(VMLADDUHM, v(i), ra, rb);
+        m.nu = 3;
+        m.r[3] = z;
+        put(m);
+        break;
+      }
+      [[fallthrough]];
+    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: {
       u16 op = i->op == ::Op::Add ? (u16)(VADDUBM + k) : i->op == ::Op::Sub ? (u16)(VSUBUBM + k)
              : i->op == ::Op::And ? (u16)VAND : i->op == ::Op::Or ? (u16)VOR : i->op == ::Op::Xor ? (u16)VXOR : (u16)VMULUWM;
       u32 ra = reg(a), rb = reg(b);
@@ -473,10 +486,22 @@ struct Sel : ISel {
     }
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
       u32 ra = reg(a), rb = reg(b);
+      if (w32) {
+        // AltiVec: vaddfp, vsubfp, and a * b + -0 for products
+        if (i->op != ::Op::FMul) { put(mR(i->op == ::Op::FAdd ? VADDFP : VSUBFP, v(i), ra, rb)); break; }
+        MInst m = mR(VMADDFP, v(i), ra, rb);
+        m.nu = 3;
+        m.r[3] = signMask();
+        put(m);
+        break;
+      }
       put(mR((u16)((d64 ? XVADDDP : XVADDSP) + ((int)i->op - (int)::Op::FAdd)), v(i), ra, rb));
       break;
     }
-    case ::Op::FNeg: put(mI(d64 ? XVNEGDP : XVNEGSP, v(i), reg(a), 0)); break;
+    case ::Op::FNeg:
+      if (w32) { u32 ra = reg(a); put(mR(VXOR, v(i), ra, signMask())); break; }
+      put(mI(d64 ? XVNEGDP : XVNEGSP, v(i), reg(a), 0));
+      break;
     default: fatal("internal: no VSX form of vector '%s'", opName(i->op));
     }
   }

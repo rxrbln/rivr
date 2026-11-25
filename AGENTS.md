@@ -45,6 +45,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
   3DNow!, SSE, AVX, PowerPC AltiVec/VSX, Arm NEON.
+- During the bootstrap, IEEE edge cases (denormals, NaN details) do not
+  hold vectorization back: vector float lanes follow the unit.
 - Narrow integer arithmetic should run natively: no extensions where the
   value's users do not need them, 32-bit instruction forms where the ISA
   extends for free.

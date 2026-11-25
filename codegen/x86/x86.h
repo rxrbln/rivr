@@ -10,7 +10,13 @@ enum Reg : u32 {
   RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
   R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
   XMM0 = 64, XMM14 = 78, XMM15 = 79,  // SSE registers as their own class
+  MM0 = 80,                           // MMX mm0..mm7, vectors with the MMX unit
 };
+
+// vector operations: aux bits X_W (REX.W), X_VEX (VEX.256, three operands
+// d, a, b without the two-address copy) and X_MMX (mm registers, no prefix)
+enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4 };
+enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -41,12 +47,15 @@ enum Op : u16 {
   SYSCALL,
   // SSE2 vectors: two-address d, d, s (sseOps table order)
   PADDB, PADDW, PADDD, PADDQ, PSUBB, PSUBW, PSUBD, PSUBQ, PAND, POR, PXOR, PMULLW, PCMPEQD,
-  ADDPS, SUBPS, MULPS, DIVPS, ADDPD, SUBPD, MULPD, DIVPD, PUNPCKLBW, PUNPCKLWD, PUNPCKLQDQ,
+  ADDPS, SUBPS, MULPS, DIVPS, ADDPD, SUBPD, MULPD, DIVPD, PUNPCKLBW, PUNPCKLWD, PUNPCKLQDQ, PUNPCKLDQ,
+  PFADD, PFSUB, PFMUL,                   // 3DNow!, d, d, s
   PSLLW, PSRLW, PSRAW, PSLLD, PSRLD, PSRAD, PSLLQ, PSRLQ,  // d, d, imm
   MOVDQU_LD, MOVDQU_ST,                  // like the integer loads and stores
   MOVDQA, PSHUFD,                        // d, s / d, s, imm
   MOVQ_XG,                               // xmm d from general s, aux = 1 for 64 bits
   VZERO, VONES,                          // d: pxor d, d and pcmpeqd d, d without reading d
+  PMULLD, VPBROADCAST,                   // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
+  VZEROUPPER, EMMS, FEMMS,               // after vector code
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
@@ -75,6 +84,7 @@ struct X86 : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
+  bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

@@ -22,6 +22,14 @@ fn kern32w(*u32 c, *u32 a, *u32 b, i32 n) {
     i32 i = 0;
     while i < n { c[i] = (a[i] - b[i]) >>> 3; i += 1; }
 }
+fn kern16w(*u16 c, *u16 a, *u16 b, i32 n) {
+    i32 i = 0;
+    while i < n { c[i] = a[i] * b[i] + 7; i += 1; }
+}
+fn saxpyw(*f32 y, *f32 x, f32 s, i32 n) {
+    i32 i = 0;
+    while i < n { y[i] = s * x[i] - y[i]; i += 1; }
+}
 fn neg32(*i32 c, *i32 a, i64 n) {
     i64 i = 0;
     while i < n { c[i] = -a[i] >> 1; i += 1; }
@@ -140,6 +148,8 @@ fn main() {
             h = h * 7 + hash8(&c8[0], n);
             kern16(&c16[o], &a16[0], &b16[0], n);
             h = h * 7 + hash16(&c16[o], n);
+            kern16w(&c16[0], &a16[o], &b16[0], n as i32);
+            h = h * 7 + hash16(&c16[0], n);
             fill16(&c16[o], (n * 31 + o) as u16, n);
             h = h * 7 + hash16(&c16[0], 160);
             kern64(&c64[o], &a64[0], &a64[o], n);
@@ -149,6 +159,7 @@ fn main() {
             i = 0;
             while i < 160 { y[i] = 1.0; yd[i] = 2.0; i += 1; }
             saxpy(&y[o], &x[0], 1.5, n);
+            saxpyw(&y[0], &x[o], -0.25, n as i32);
             ddiv(&yd[0], &xd[o], 0.75, n);
             fillf(&x[o + 100], n as f32 * 0.5, n / 3);
             print_u64(h); putc(' ');

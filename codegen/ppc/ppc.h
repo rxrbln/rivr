@@ -58,6 +58,9 @@ enum Op : u16 {
   XXSPLTW, XXPERMDI,                     // d, b, imm / d, a, b, imm = dm
   MTVSRWZ,                               // vector d from general a, the word in element 1
   LVX, STVX,                             // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+  VADDFP, VSUBFP,                        // d, a, b (AltiVec f32)
+  VMADDFP,                               // d, a, c, b: a * c + b
+  VMLADDUHM,                             // d, a, b, c: a * b + c in 16-bit lanes
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };

@@ -18,8 +18,10 @@ static const char* names[OP_COUNT] = {
   "syscall",
   "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "pand", "por", "pxor", "pmullw", "pcmpeqd",
   "addps", "subps", "mulps", "divps", "addpd", "subpd", "mulpd", "divpd", "punpcklbw", "punpcklwd", "punpcklqdq",
+  "punpckldq", "pfadd", "pfsub", "pfmul",
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
+  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
@@ -69,6 +71,11 @@ X86::X86() {
   }
   ri.scratch[RC_FP][0] = XMM14;
   ri.scratch[RC_FP][1] = XMM15;
+  for (u32 r = 0; r < 8; r++) {
+    ri.cls[MM0 + r] = RC_VEC;
+    ri.callerSaved.set(MM0 + r);
+    ri.allocatable.set(MM0 + r);
+  }
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -125,6 +132,32 @@ MInst X86::spillStore(u32 reg, u32 slot) {
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
+}
+
+// vector units beyond the SSE2 baseline: AVX2 (256 bits, vpmulld), MMX
+// (64 bits in mm registers) and 3DNow! (MMX with f32 pairs, no division)
+bool X86::enableExt(std::string_view name) {
+  if (name == "all" || name == "avx2") {
+    ext = EXT_AVX2;
+    vec.bytes = 32;
+    vec.done = true;
+    vec.caps[2] |= VC_MUL;
+    return true;
+  }
+  if (name == "mmx" || name == "3dnow") {
+    ext = name == "mmx" ? EXT_MMX : EXT_3DNOW;
+    vec.bytes = 8;
+    vec.done = true;
+    vec.regs = 8;
+    vec.caps[0] = VC_ADD | VC_LOGIC;
+    vec.caps[1] = VC_INT | VC_MUL;
+    vec.caps[2] = VC_INT;
+    vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
+    vec.caps[4] = name == "3dnow" ? VC_FADD | VC_FMUL : 0;
+    vec.caps[5] = 0;
+    return true;
+  }
+  return false;
 }
 
 MInst X86::addIndex(u32 d, u32 base, u32 index, u32 shift) {
@@ -200,6 +233,26 @@ struct X64Emitter : Emitter {
     if (r != 0x40 || (byteRegs && ((reg >= 4 && reg < 8) || (base >= 4 && base < 8)))) b8(r);
   }
   void modrr(u32 reg, u32 rm) { b8(0xC0 | (reg & 7) << 3 | (rm & 7)); }
+  // a vector instruction: legacy (prefix, REX, 0F [38]) or 3-byte VEX.256
+  // with vvvv; map 1 is 0F, 2 is 0F38; MMX takes no prefix
+  void vx(const MInst& m, u32 pp, u32 map, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
+    u32 x = xreg != NONE ? xreg : 0;
+    if (m.aux & X_VEX) {
+      u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
+      b8(0xC4);
+      b8((~reg >> 3 & 1) << 7 | (~x >> 3 & 1) << 6 | (~rmr >> 3 & 1) << 5 | map);
+      b8((~vvvv & 15) << 3 | 1u << 2 | ppc);
+    } else {
+      if (pp && !(m.aux & X_MMX)) b8(pp);
+      rex(m.aux & X_W, reg, rmr, false, x);
+      b8(0x0F);
+      if (map == 2) b8(0x38);
+    }
+    b8(opc);
+    if (mem) modmem(reg, rmr, disp);
+    else modrr(reg, rmr);
+  }
+
   // the index of the memory operand being encoded, NONE without
   static const u32 NONE = ~0u;
   u32 xreg = NONE, xshift = 0;
@@ -247,7 +300,7 @@ struct X64Emitter : Emitter {
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ)) && r0 != r1)
+         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & X_VEX))) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
     case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
@@ -340,27 +393,44 @@ struct X64Emitter : Emitter {
     case P_FMV: rr(0, false, {0x0F, 0x28}, r0, r1); break;  // movaps
     case PADDB: case PADDW: case PADDD: case PADDQ: case PSUBB: case PSUBW: case PSUBD: case PSUBQ:
     case PAND: case POR: case PXOR: case PMULLW: case PCMPEQD: case ADDPS: case SUBPS: case MULPS: case DIVPS:
-    case ADDPD: case SUBPD: case MULPD: case DIVPD: case PUNPCKLBW: case PUNPCKLWD: case PUNPCKLQDQ: {
+    case ADDPD: case SUBPD: case MULPD: case DIVPD: case PUNPCKLBW: case PUNPCKLWD: case PUNPCKLQDQ: case PUNPCKLDQ: {
       static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
-                              0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C};
+                              0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
-      rr(m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, false, {0x0F, op[k]}, r0, r2);
+      vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, false);
+      break;
+    }
+    // 3DNow!: 0F 0F modrm, then the operation
+    case PFADD: case PFSUB: case PFMUL: {
+      static const u8 op[] = {0x9E, 0x9A, 0xB4};
+      vx(m, 0, 1, 0x0F, r0, 0, r2, false);
+      b8(op[m.op - PFADD]);
       break;
     }
     case PSLLW: case PSRLW: case PSRAW: case PSLLD: case PSRLD: case PSRAD: case PSLLQ: case PSRLQ: {
       static const u8 op[] = {0x71, 0x71, 0x71, 0x72, 0x72, 0x72, 0x73, 0x73}, ext[] = {6, 2, 4, 6, 2, 4, 6, 2};
       u32 k = m.op - PSLLW;
-      rr(0x66, false, {0x0F, op[k]}, ext[k], r0);
+      // VEX: the destination in vvvv
+      vx(m, 0x66, 1, op[k], ext[k], r0, m.aux & X_VEX ? r1 : r0, false);
       b8((u32)m.imm);
       break;
     }
-    case MOVDQU_LD: rm(0xF3, false, {0x0F, 0x6F}, r0, r1, m.imm); break;
-    case MOVDQU_ST: rm(0xF3, false, {0x0F, 0x7F}, r1, r0, m.imm); break;
-    case MOVDQA: rr(0x66, false, {0x0F, 0x6F}, r0, r1); break;
-    case PSHUFD: rr(0x66, false, {0x0F, 0x70}, r0, r1); b8((u32)m.imm); break;
-    case MOVQ_XG: rr(0x66, m.aux, {0x0F, 0x6E}, r0, r1); break;
-    case VZERO: rr(0x66, false, {0x0F, 0xEF}, r0, r0); break;
-    case VONES: rr(0x66, false, {0x0F, 0x76}, r0, r0); break;
+    case MOVDQU_LD: vx(m, m.aux & X_MMX ? 0 : 0xF3, 1, 0x6F, r0, 0, r1, true, m.imm); break;
+    case MOVDQU_ST: vx(m, m.aux & X_MMX ? 0 : 0xF3, 1, 0x7F, r1, 0, r0, true, m.imm); break;
+    case MOVDQA: vx(m, 0x66, 1, 0x6F, r0, 0, r1, false); break;
+    case PSHUFD: vx(m, 0x66, 1, 0x70, r0, 0, r1, false); b8((u32)m.imm); break;
+    case MOVQ_XG: vx(m, 0x66, 1, 0x6E, r0, 0, r1, false); break;
+    case VZERO: vx(m, 0x66, 1, 0xEF, r0, r0, r0, false); break;
+    case VONES: vx(m, 0x66, 1, 0x76, r0, r0, r0, false); break;
+    case PMULLD: vx(m, 0x66, 2, 0x40, r0, r1, r2, false); break;
+    case VPBROADCAST: {
+      u8 op = m.imm == 1 ? 0x78 : m.imm == 2 ? 0x79 : m.imm == 4 ? 0x58 : m.imm == 8 ? 0x59 : m.imm == 16 ? 0x18 : 0x19;
+      vx(m, 0x66, 2, op, r0, 0, r1, false);
+      break;
+    }
+    case VZEROUPPER: b8(0xC5); b8(0xF8); b8(0x77); break;
+    case EMMS: b8(0x0F); b8(0x77); break;
+    case FEMMS: b8(0x0F); b8(0x0E); break;
     case SYSCALL: b8(0x0F); b8(0x05); break;
     case P_MV: rr(0, true, {0x8B}, r0, r1); break;
     case P_LA:
@@ -412,6 +482,7 @@ const char* X86::opName(u16 op) { return names[op]; }
 const char* X86::regName(u32 r, char* buf) {
   if (r < 16) return regNames[r];
   if (r >= XMM0 && r < XMM0 + 16) { snprintf(buf, 16, "xmm%u", r - XMM0); return buf; }
+  if (r >= MM0 && r < MM0 + 8) { snprintf(buf, 16, "mm%u", r - MM0); return buf; }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
