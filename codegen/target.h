@@ -5,8 +5,19 @@
 #include "ir.h"
 
 // registers < VREG0 are physical, above are virtual
-const u32 VREG0 = 64;
+const u32 NPHYS = 128;
+const u32 VREG0 = NPHYS;
 inline bool isVreg(u32 r) { return r >= VREG0; }
+
+struct RegSet {
+  u64 w[NPHYS / 64] = {};
+  void set(u32 r) { w[r >> 6] |= 1ull << (r & 63); }
+  void clr(u32 r) { w[r >> 6] &= ~(1ull << (r & 63)); }
+  bool has(u32 r) const { return r < NPHYS && (w[r >> 6] >> (r & 63) & 1); }
+};
+
+// register files; a new class (vectors, f128 pairs) only needs RegInfo entries
+enum RegClass : u8 { RC_INT, RC_FP, RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1,  // imm is relative to stack slot 'sym'
@@ -21,7 +32,7 @@ struct MInst {
   u32 r[3] = {0, 0, 0};
   i64 imm = 0;
   u32 sym = 0;   // block, function, global or slot index
-  u32 aux = 0;   // implicit register argument count
+  u32 aux = 0;   // target specific, e.g. implicit argument register mask
 };
 
 struct MBlock {
@@ -37,19 +48,22 @@ struct MFunc {
   u32 nparams = 0;
   Vec<MBlock> blocks;
   u32 nvregs = VREG0;
+  Vec<u8> vclass;          // register class of each vreg
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
-  u64 usedRegs = 0;
+  RegSet usedRegs;
   i64 frameSize = 0;
+  u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
+  u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
 
 struct RegInfo {
-  Vec<u32> order;           // allocation preference
-  u64 allocatable = 0;
-  u64 callerSaved = 0;
-  u64 calleeSaved = 0;
-  u32 scratch[2] = {0, 0};  // reserved for spill code
+  Vec<u32> order[RC_COUNT];        // allocation preference per class
+  RegSet allocatable, callerSaved, calleeSaved;
+  u32 scratch[RC_COUNT][2] = {};   // reserved for spill code
+  u8 cls[NPHYS] = {};              // class of each physical register
+  u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
 };
 
 // relocation kinds are target specific, interpreted by Target::applyReloc
@@ -88,6 +102,7 @@ struct Target {
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
+  virtual u32 spillSize(u8 cls) { return 8; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;

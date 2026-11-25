@@ -77,15 +77,15 @@ void regalloc(MFunc& f, Target& T) {
   is.resize(nv); ie.resize(nv);
   is.fill(UINT32_MAX);
   auto ext = [&](u32 x, u32 p) { if (p < is[x]) is[x] = p; if (p > ie[x]) ie[x] = p; };
-  Fixed fixed[64];
-  i64 open[64], last[64];
-  for (u32 r = 0; r < 64; r++) open[r] = last[r] = -1;
+  Fixed fixed[NPHYS];
+  i64 open[NPHYS], last[NPHYS];
+  for (u32 r = 0; r < NPHYS; r++) open[r] = last[r] = -1;
   auto close = [&](u32 r) {
     if (open[r] < 0) return;
     fixed[r].r.push(Range{(u32)open[r], (u32)(last[r] > open[r] ? last[r] : open[r])});
     open[r] = last[r] = -1;
   };
-  auto alloc = [&](u32 r) { return r < 64 && (ri.allocatable >> r & 1); };
+  auto alloc = [&](u32 r) { return ri.allocatable.has(r); };
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
     for (u32 x = 0; x < nv; x++) {
@@ -102,18 +102,18 @@ void regalloc(MFunc& f, Target& T) {
         else if (alloc(u)) { if (open[u] < 0) open[u] = 2 * idx; last[u] = 2 * idx; }
       }
       if (clob)
-        for (u32 r = 0; r < 64; r++)
-          if (alloc(r) && (ri.callerSaved >> r & 1)) { close(r); fixed[r].r.push(Range{2 * idx + 1, 2 * idx + 1}); }
+        for (u32 r = 0; r < NPHYS; r++)
+          if (alloc(r) && ri.callerSaved.has(r)) { close(r); fixed[r].r.push(Range{2 * idx + 1, 2 * idx + 1}); }
       for (u32 d : defs) {
         if (isVreg(d)) ext(d - VREG0, 2 * idx + 1);
         else if (alloc(d)) { close(d); open[d] = last[d] = 2 * idx + 1; }
       }
     }
-    for (u32 r = 0; r < 64; r++) close(r);
+    for (u32 r = 0; r < NPHYS; r++) close(r);
   }
-  for (u32 r = 0; r < 64; r++) fixed[r].finish();
+  for (u32 r = 0; r < NPHYS; r++) fixed[r].finish();
 
-  // linear scan
+  // linear scan, each vreg only competes for registers of its class
   Vec<u32> order;
   for (u32 x = 0; x < nv; x++) if (is[x] != UINT32_MAX) order.push(x);
   msort(order, [&](u32 a, u32 b) { return is[a] < is[b]; });
@@ -121,21 +121,22 @@ void regalloc(MFunc& f, Target& T) {
   assign.resize(nv); spill.resize(nv);
   assign.fill(-1); spill.fill(-1);
   auto spillTo = [&](u32 x) {
-    f.slots.push(MSlot{8, 8, 0});
+    u32 sz = T.spillSize(f.vclass[x]);
+    f.slots.push(MSlot{sz, sz, 0});
     spill[x] = (i32)f.slots.n - 1;
   };
   Vec<u32> active;
-  u64 busy = 0;
+  RegSet busy;
   for (u32 x : order) {
     for (u32 k = 0; k < active.n;) {
       u32 y = active[k];
-      if (ie[y] < is[x]) { busy &= ~(1ull << assign[y]); active[k] = active.back(); active.pop(); }
+      if (ie[y] < is[x]) { busy.clr((u32)assign[y]); active[k] = active.back(); active.pop(); }
       else k++;
     }
+    u8 c = f.vclass[x];
     i32 pick = -1;
-    for (u32 r : ri.order) {
-      if (busy >> r & 1) continue;
-      if (fixed[r].conflicts(is[x], ie[x])) continue;
+    for (u32 r : ri.order[c]) {
+      if (busy.has(r) || fixed[r].conflicts(is[x], ie[x])) continue;
       pick = (i32)r;
       break;
     }
@@ -143,7 +144,7 @@ void regalloc(MFunc& f, Target& T) {
       i32 best = -1;
       for (u32 k = 0; k < active.n; k++) {
         u32 y = active[k];
-        if (ie[y] <= ie[x] || fixed[assign[y]].conflicts(is[x], ie[x])) continue;
+        if (f.vclass[y] != c || ie[y] <= ie[x] || fixed[assign[y]].conflicts(is[x], ie[x])) continue;
         if (best < 0 || ie[y] > ie[active[best]]) best = (i32)k;
       }
       if (best < 0) { spillTo(x); continue; }
@@ -155,24 +156,26 @@ void regalloc(MFunc& f, Target& T) {
       continue;
     }
     assign[x] = pick;
-    busy |= 1ull << pick;
+    busy.set((u32)pick);
     active.push(x);
   }
 
-  // rewrite operands, insert spill code
-  for (u32 x = 0; x < nv; x++) if (assign[x] >= 0) f.usedRegs |= 1ull << assign[x];
+  // rewrite operands, insert spill code; spilled operands use the scratch
+  // registers of their class, a spilled def the first one like its first use
+  for (u32 x = 0; x < nv; x++) if (assign[x] >= 0) f.usedRegs.set((u32)assign[x]);
   for (MBlock& mb : f.blocks) {
     Vec<MInst> out;
     out.reserve(mb.insts.n);
     for (MInst m : mb.insts) {
-      u32 k = 0;
+      u32 k[RC_COUNT] = {};
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
         u32 r = m.r[j];
         if (!isVreg(r)) continue;
         u32 x = r - VREG0;
         if (assign[x] >= 0) { m.r[j] = (u32)assign[x]; continue; }
-        if (k >= 2) fatal("internal: too many spilled operands");
-        u32 s = ri.scratch[k++];
+        u8 c = f.vclass[x];
+        if (k[c] >= 2) fatal("internal: too many spilled operands");
+        u32 s = ri.scratch[c][k[c]++];
         out.push(T.spillLoad(s, (u32)spill[x]));
         m.r[j] = s;
       }
@@ -183,8 +186,9 @@ void regalloc(MFunc& f, Target& T) {
         if (!isVreg(r)) continue;
         u32 x = r - VREG0;
         if (assign[x] >= 0) { m.r[j] = (u32)assign[x]; continue; }
-        m.r[j] = ri.scratch[0];
-        st = T.spillStore(ri.scratch[0], (u32)spill[x]);
+        u32 s = ri.scratch[f.vclass[x]][0];
+        m.r[j] = s;
+        st = T.spillStore(s, (u32)spill[x]);
         post = true;
       }
       u32 d, s;

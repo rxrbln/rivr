@@ -36,11 +36,11 @@ ARM64::ARM64() {
   baseAddr = 0x400000;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
-  for (u32 r : order) { ri.order.push(r); ri.allocatable |= 1ull << r; }
-  for (u32 r = 0; r <= 17; r++) ri.callerSaved |= 1ull << r;
-  for (u32 r = 19; r <= 28; r++) ri.calleeSaved |= 1ull << r;
-  ri.scratch[0] = X16;
-  ri.scratch[1] = X17;
+  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r = 0; r <= 17; r++) ri.callerSaved.set(r);
+  for (u32 r = 19; r <= 28; r++) ri.calleeSaved.set(r);
+  ri.scratch[RC_INT][0] = X16;
+  ri.scratch[RC_INT][1] = X17;
 }
 
 void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -99,7 +99,7 @@ void ARM64::finalize(MFunc& f) {
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < 32; r++)
-    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   i64 lrOff = -1;
   if (f.hasCalls) { lrOff = off; off += 8; }
   i64 F = alignUp(off, 16);

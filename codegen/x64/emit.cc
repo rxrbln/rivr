@@ -29,11 +29,11 @@ X64::X64() {
   pageSize = 4096;
   baseAddr = 0x400000;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
-  for (u32 r : order) { ri.order.push(r); ri.allocatable |= 1ull << r; }
-  for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11}) ri.callerSaved |= 1ull << r;
-  for (u32 r : {RBX, RBP, R12, R13, R14, R15}) ri.calleeSaved |= 1ull << r;
-  ri.scratch[0] = R10;
-  ri.scratch[1] = R11;
+  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11}) ri.callerSaved.set(r);
+  for (u32 r : {RBX, RBP, R12, R13, R14, R15}) ri.calleeSaved.set(r);
+  ri.scratch[RC_INT][0] = R10;
+  ri.scratch[RC_INT][1] = R11;
 }
 
 void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -103,7 +103,7 @@ void X64::finalize(MFunc& f) {
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < 16; r++)
-    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   i64 F = (off || f.hasCalls) ? (i64)alignUp(off + 8, 16) - 8 : 0;
   if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;

@@ -18,10 +18,11 @@ struct ISel {
   ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
   virtual ~ISel() {}
 
-  u32 newV() { return mf.nvregs++; }
+  u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   void put(const MInst& m) { cb->insts.push(m); }
-  u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(); return vr[i->id]; }
-  u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(); return ptmp[phi->id]; }
+  static u8 cls(Inst* i) { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
+  u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
   virtual void entry() = 0;                    // start of the entry block

@@ -17,7 +17,10 @@ enum class Op : u8 {
   Br, CondBr, Ret,
 };
 
-enum IType : u8 { IT_VOID, IT_W };
+// IT_W is the 64-bit integer/pointer word; floats are kept in their own width
+enum IType : u8 { IT_VOID, IT_W, IT_F16, IT_F32, IT_F64, IT_F128 };
+inline bool isFloatTy(u8 t) { return t >= IT_F16; }
+inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32 : t == IT_F64 ? 64 : 128; }
 
 struct Block;
 

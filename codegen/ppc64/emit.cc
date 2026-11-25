@@ -22,13 +22,13 @@ PPC64::PPC64() {
   elfFlags = 2;    // ELFv2 ABI
   pageSize = 0x10000;
   baseAddr = 0x10000000;
-  for (u32 r = 10; r >= 3; r--) { ri.order.push(r); ri.allocatable |= 1ull << r; }
-  for (u32 r = 14; r <= 31; r++) { ri.order.push(r); ri.allocatable |= 1ull << r; }
-  ri.callerSaved = 1ull << 0;
-  for (u32 r = 3; r <= 12; r++) ri.callerSaved |= 1ull << r;
-  for (u32 r = 14; r <= 31; r++) ri.calleeSaved |= 1ull << r;
-  ri.scratch[0] = R11;
-  ri.scratch[1] = R12;
+  for (u32 r = 10; r >= 3; r--) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r = 14; r <= 31; r++) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  ri.callerSaved.set(0);
+  for (u32 r = 3; r <= 12; r++) ri.callerSaved.set(r);
+  for (u32 r = 14; r <= 31; r++) ri.calleeSaved.set(r);
+  ri.scratch[RC_INT][0] = R11;
+  ri.scratch[RC_INT][1] = R12;
 }
 
 void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -90,7 +90,7 @@ void PPC64::finalize(MFunc& f) {
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < 32; r++)
-    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
