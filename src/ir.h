@@ -15,6 +15,11 @@ enum class Op : u8 {
   Load, Store,       // size in bytes, sign for loads
   Phi, Call, Syscall,
   Br, CondBr, Ret,
+  // floating point, width from the value type (ty, or the operand ty)
+  FAdd, FSub, FMul, FDiv, FNeg,
+  FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
+  IToF, FToI,          // sign: signed 64-bit integer side, FToI truncates
+  FConv,               // float to float of another width
 };
 
 // IT_W is the 64-bit integer/pointer word; floats are kept in their own width
@@ -62,6 +67,8 @@ struct IRFunc {
   u32 index = 0;
   u32 nparams = 0;
   bool retVal = false;
+  u8 retTy = IT_VOID;
+  Vec<u8> paramTy;
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
@@ -83,6 +90,7 @@ struct IRModule {
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
+inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 bool isPure(Op o);
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);

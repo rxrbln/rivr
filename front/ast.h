@@ -5,7 +5,7 @@
 #include "lex.h"
 
 struct Type {
-  enum Kind : u8 { Void, Bool, Int, Ptr, Array, Error } kind = Void;
+  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Error } kind = Void;
   u8 bits = 0;
   bool sign = false;
   Type* elem = nullptr;
@@ -16,11 +16,14 @@ struct Type {
   u32 align() const;
   bool isInt() const { return kind == Int; }
   bool isErr() const { return kind == Error; }
+  bool isFloat() const { return kind == Float; }
+  bool isNum() const { return kind == Int || kind == Float; }
 };
 
 struct Types {
   Arena A;
   Type *terr, *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
+  Type *tf16, *tf32, *tf64, *tf128;
   void init();
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
@@ -39,16 +42,16 @@ struct TypeExpr {
 struct Var;
 struct Func;
 
-enum class EK : u8 { Int, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast };
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast };
 
 struct Expr {
   EK k = EK::Int;
   Tok op = T_EOF;
-  bool neg = false;      // negated integer literal
+  bool neg = false;      // negated numeric literal
   u8 builtin = 0;        // 1: syscall
   Loc loc;
   Type* ty = nullptr;
-  u64 ival = 0;
+  u64 ival = 0;          // integer value, float bit pattern after sema
   Sym sym = 0;
   Expr *a = nullptr, *b = nullptr;
   Slice<Expr*> args;

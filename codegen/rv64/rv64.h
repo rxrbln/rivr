@@ -9,6 +9,7 @@ namespace rv {
 enum Reg : u32 {
   ZERO = 0, RA = 1, SP = 2, GP = 3, TP = 4, T0 = 5, T1 = 6, T2 = 7,
   S0 = 8, S1 = 9, A0 = 10, A7 = 17, S2 = 18, S11 = 27, T3 = 28, T6 = 31,
+  F0 = 64, FA0 = 74, FT10 = 94, FT11 = 95,  // f0..f31 as their own class
 };
 
 enum Op : u16 {
@@ -20,12 +21,22 @@ enum Op : u16 {
   SB, SH, SW, SD,
   BEQ, BNE, BLT, BGE, BLTU, BGEU,
   LUI, AUIPC, JAL, JALR, ECALL,
+  // F/D (and later Zfh/Q): imm holds the fmt field, conversions add flags
+  FLW, FLD, FSW, FSD,
+  FADD, FSUB, FMUL, FDIV, FSGNJN,
+  FEQ, FLT, FLE,             // int rd
+  FCVT_FF,                   // imm = dst fmt | src fmt << 4
+  FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
+  FMV_FX, FMV_XF,            // bit moves between register files
   // pseudo instructions
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
 
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_P };
+enum FpFmt : u8 { FMT_S = 0, FMT_D = 1, FMT_H = 2, FMT_Q = 3 };
+inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty == IT_F16 ? FMT_H : FMT_Q; }
+
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P };
 
 struct OpInfo { const char* name; u8 fmt, opc, f3, f7; };
 extern const OpInfo info[OP_COUNT];

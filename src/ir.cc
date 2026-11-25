@@ -12,6 +12,7 @@ static const char* opNames[] = {
   "load", "store",
   "phi", "call", "syscall",
   "br", "condbr", "ret",
+  "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -140,10 +141,15 @@ void irPrint(IRModule& m, FILE* out) {
       fputc('\n', out);
       for (Inst* i : b->insts) {
         fprintf(out, "  ");
-        if (i->ty != IT_VOID) fprintf(out, "%%%u = ", i->id);
+        if (i->ty != IT_VOID) fprintf(out, isFloatTy(i->ty) ? "%%%u:f%u = " : "%%%u = ", i->id, floatBits(i->ty));
         fprintf(out, "%s", opName(i->op));
         switch (i->op) {
-        case Op::Const: fprintf(out, " %lld", (long long)i->imm); break;
+        case Op::Const:
+          if (i->ty == IT_F64) { double d; memcpy(&d, &i->imm, 8); fprintf(out, " %.17g", d); }
+          else if (i->ty == IT_F32) { float fl; u32 u = (u32)i->imm; memcpy(&fl, &u, 4); fprintf(out, " %.9g", fl); }
+          else fprintf(out, " %lld", (long long)i->imm);
+          break;
+        case Op::IToF: case Op::FToI: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
         case Op::Arg: fprintf(out, " %lld", (long long)i->imm); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;

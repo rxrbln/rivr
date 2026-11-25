@@ -25,8 +25,20 @@ const OpInfo info[OP_COUNT] = {
   {"bge", F_B, 0x63, 5, 0}, {"bltu", F_B, 0x63, 6, 0}, {"bgeu", F_B, 0x63, 7, 0},
   {"lui", F_U, 0x37, 0, 0}, {"auipc", F_U, 0x17, 0, 0}, {"jal", F_JAL, 0x6f, 0, 0},
   {"jalr", F_JALR, 0x67, 0, 0}, {"ecall", F_SYS, 0x73, 0, 0},
+  {"flw", F_LD, 0x07, 2, 0}, {"fld", F_LD, 0x07, 3, 0}, {"fsw", F_S, 0x27, 2, 0}, {"fsd", F_S, 0x27, 3, 0},
+  // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
+  {"fadd", F_FP, 0x53, 7, 0x00}, {"fsub", F_FP, 0x53, 7, 0x01}, {"fmul", F_FP, 0x53, 7, 0x02},
+  {"fdiv", F_FP, 0x53, 7, 0x03}, {"fsgnjn", F_FP, 0x53, 1, 0x04},
+  {"feq", F_FP, 0x53, 2, 0x14}, {"flt", F_FP, 0x53, 1, 0x14}, {"fle", F_FP, 0x53, 0, 0x14},
+  {"fcvt.f.f", F_FP, 0x53, 7, 0x08}, {"fcvt.f.i", F_FP, 0x53, 7, 0x1A}, {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
+  {"fmv.f.x", F_FP, 0x53, 0, 0x1E}, {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
-  {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0},
+  {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
+};
+
+static const char* fpNames[32] = {
+  "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5",
+  "fa6", "fa7", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11",
 };
 
 static const char* abiNames[32] = {
@@ -47,6 +59,17 @@ RV64::RV64() {
   for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = T0;
   ri.scratch[RC_INT][1] = T1;
+  // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
+  static const u32 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
+                               8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
+  for (u32 r : forder) { ri.order[RC_FP].push(F0 + r); ri.allocatable.set(F0 + r); }
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[F0 + r] = RC_FP;
+    if (r == 8 || r == 9 || (r >= 18 && r <= 27)) ri.calleeSaved.set(F0 + r);
+    else ri.callerSaved.set(F0 + r);
+  }
+  ri.scratch[RC_FP][0] = FT10;
+  ri.scratch[RC_FP][1] = FT11;
 }
 
 void RV64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -54,12 +77,16 @@ void RV64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
+  // aux: bits 0-7 for a0-a7, bits 8-15 for fa0-fa7
   case P_ENTRY:
-    for (u32 k = 0; k < m.aux; k++) defs.push(A0 + k);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
   case P_CALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(A0 + k);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     defs.push(A0);
+    defs.push(FA0);
     clobber = true;
     break;
   case ECALL:
@@ -68,28 +95,29 @@ void RV64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(A0);
     break;
   case P_RET:
-    if (m.aux) uses.push(A0);
+    if (m.aux & 1) uses.push(A0);
+    if (m.aux & 2) uses.push(FA0);
     break;
   default: break;
   }
 }
 
 MInst RV64::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(LD, reg, SP, 0);
+  MInst m = mI(ri.cls[reg] == RC_FP ? FLD : LD, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst RV64::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(SD, SP, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_FP ? FSD : SD, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 bool RV64::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV) return false;
+  if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -104,7 +132,7 @@ void RV64::finalize(MFunc& f) {
   }
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < 32; r++)
+  for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   i64 raOff = -1;
   if (f.hasCalls) { raOff = off; off += 8; }
@@ -122,14 +150,14 @@ void RV64::finalize(MFunc& f) {
   Vec<MInst> pro;
   pro.push(mI(ADDI, SP, SP, -F));
   if (raOff >= 0) pro.push(mS(SD, SP, RA, raOff));
-  for (auto& s : saved) pro.push(mS(SD, SP, s.first, s.second));
+  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second));
   MBlock& e = f.blocks[0];
   for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
   for (MBlock& b : f.blocks)
     for (u32 k = 0; k < b.insts.n; k++) {
       if (b.insts[k].op != P_RET) continue;
       Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(LD, s.first, SP, s.second));
+      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second));
       if (raOff >= 0) epi.push(mI(LD, RA, SP, raOff));
       epi.push(mI(ADDI, SP, SP, F));
       for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
@@ -139,15 +167,19 @@ void RV64::finalize(MFunc& f) {
 
 // --- encoding ---
 
+// register numbers are masked to their 5-bit field, f0..f31 live at 64..95
 static u32 encR(const OpInfo& o, u32 rd, u32 rs1, u32 rs2) {
+  rd &= 31; rs1 &= 31; rs2 &= 31;
   return (u32)o.f7 << 25 | rs2 << 20 | rs1 << 15 | (u32)o.f3 << 12 | rd << 7 | o.opc;
 }
 static u32 encI(u32 opc, u32 f3, u32 rd, u32 rs1, i64 imm) {
+  rd &= 31; rs1 &= 31;
   return ((u32)imm & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | opc;
 }
-static u32 encS(u32 f3, u32 rs1, u32 rs2, i64 imm) {
+static u32 encS(u32 opc, u32 f3, u32 rs1, u32 rs2, i64 imm) {
   u32 i = (u32)imm;
-  return ((i >> 5) & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (i & 0x1f) << 7 | 0x23;
+  rs1 &= 31; rs2 &= 31;
+  return ((i >> 5) & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (i & 0x1f) << 7 | opc;
 }
 static u32 encB(u32 f3, u32 rs1, u32 rs2, i64 imm) {
   u32 i = (u32)imm;
@@ -194,7 +226,7 @@ struct RvEmitter : Emitter {
       b32(encI(in.opc, in.f3, m.r[0], T2, lo));
     } else {
       b32(encR(info[ADD], T2, T2, m.r[0]));
-      b32(encS(in.f3, T2, m.r[1], lo));
+      b32(encS(in.opc, in.f3, T2, m.r[1], lo));
     }
   }
 
@@ -209,7 +241,7 @@ struct RvEmitter : Emitter {
     case F_SH: b32(encI(in.opc, in.f3, m.r[0], m.r[1], ((i64)in.f7 << 6) | (m.imm & 63))); break;
     case F_S:
       if (!fits12(m.imm)) { bigImm(m); break; }
-      b32(encS(in.f3, m.r[0], m.r[1], m.imm));
+      b32(encS(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
     case F_B: {
       i64 d = dest(m) - here;
@@ -231,10 +263,25 @@ struct RvEmitter : Emitter {
     case F_JAL: b32(encJ(m.r[0], m.imm)); break;
     case F_JALR: b32(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
     case F_SYS: b32(0x00000073); break;
+    case F_FP: {
+      u32 fmt = (u32)m.imm & 3, rs2 = 0;
+      switch (m.op) {
+      case FCVT_FF: rs2 = (u32)(m.imm >> 4) & 3; break;
+      case FCVT_FI: case FCVT_IF: rs2 = 2 | ((u32)(m.imm >> 4) & 1); break;  // 64-bit integer side
+      case FMV_FX: case FMV_XF: break;
+      default: rs2 = m.r[2];
+      }
+      b32(0x53 | (m.r[0] & 31) << 7 | (u32)in.f3 << 12 | (m.r[1] & 31) << 15 | (rs2 & 31) << 20 |
+          ((u32)in.f7 << 2 | fmt) << 25);
+      break;
+    }
     case F_P:
       switch (m.op) {
       case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
+      case P_FMV:  // fsgnj.d copies all 64 bits, NaN boxed singles included
+        b32(0x53 | (m.r[0] & 31) << 7 | (m.r[1] & 31) << 15 | (m.r[1] & 31) << 20 | (0x04u << 2 | FMT_D) << 25);
+        break;
       case P_RET: b32(encI(0x67, 0, ZERO, RA, 0)); break;
       case P_J: {
         i64 d = dest(m) - here;
@@ -296,6 +343,7 @@ const char* RV64::opName(u16 op) { return info[op].name; }
 
 const char* RV64::regName(u32 r, char* buf) {
   if (r < 32) return abiNames[r];
+  if (r >= F0 && r < F0 + 32) return fpNames[r - F0];
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }

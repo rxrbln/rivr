@@ -4,6 +4,26 @@
 #pragma once
 #include "codegen/target.h"
 
+struct ArgLoc {
+  bool stack;
+  u32 reg;
+  i64 off;  // stack slot offset
+};
+
+// Integer and float arguments take the next register of their own sequence,
+// the rest go to consecutive 8-byte stack slots; returns the stack bytes.
+inline u32 assignArgs(const Vec<u8>& tys, const u32* iregs, u32 ni, const u32* fregs, u32 nf, Vec<ArgLoc>& out) {
+  u32 ki = 0, kf = 0, slots = 0;
+  for (u8 t : tys) {
+    ArgLoc l{false, 0, 0};
+    bool fp = isFloatTy(t);
+    if (fp ? kf < nf : ki < ni) l.reg = fp ? fregs[kf++] : iregs[ki++];
+    else { l.stack = true; l.off = 8 * slots++; }
+    out.push(l);
+  }
+  return 8 * slots;
+}
+
 // Walks the SSA IR block by block. Phis become a copy from a per-phi
 // temporary at block start; predecessors write the temporary before
 // their terminator, which avoids the lost copy and swap problems.

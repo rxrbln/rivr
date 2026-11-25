@@ -52,6 +52,7 @@ struct Lower {
   IRFunc* f = nullptr;
   Block* cur = nullptr;
   u32 nvars = 0;
+  Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
   struct LoopCtx { Block* head; Block* exit; };
   Vec<LoopCtx> loops;
@@ -102,6 +103,85 @@ struct Lower {
     return emit(op, a);
   }
 
+  // --- floating point ---
+  static u8 ity(Type* t) {
+    if (t->isFloat()) return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32 : t->bits == 64 ? IT_F64 : IT_F128;
+    return t->kind == Type::Void ? IT_VOID : IT_W;
+  }
+  u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
+  Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return i; }
+  // constants are folded at their own precision
+  static double fval(Inst* c) {
+    if (c->ty == IT_F32) { float f; u32 u = (u32)c->imm; memcpy(&f, &u, 4); return f; }
+    double d;
+    memcpy(&d, &c->imm, 8);
+    return d;
+  }
+  Inst* fconst(double v, u8 ty) {
+    if (ty == IT_F32) { float f = (float)v; u32 u; memcpy(&u, &f, 4); return fcnst(u, ty); }
+    u64 u;
+    memcpy(&u, &v, 8);
+    return fcnst(u, ty);
+  }
+  static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F32 || c->ty == IT_F64); }
+  Inst* fbin(Op op, Inst* a, Inst* b) {
+    u8 ty = a->ty;
+    if (foldable(a) && foldable(b)) {
+      if (ty == IT_F32) {
+        float x = (float)fval(a), y = (float)fval(b);
+        switch (op) {
+        case Op::FAdd: return fconst(x + y, ty);
+        case Op::FSub: return fconst(x - y, ty);
+        case Op::FMul: return fconst(x * y, ty);
+        case Op::FDiv: return fconst(x / y, ty);
+        case Op::FEq: return cnst(x == y);
+        case Op::FNe: return cnst(x != y);
+        case Op::FLt: return cnst(x < y);
+        case Op::FLe: return cnst(x <= y);
+        default: break;
+        }
+      } else {
+        double x = fval(a), y = fval(b);
+        switch (op) {
+        case Op::FAdd: return fconst(x + y, ty);
+        case Op::FSub: return fconst(x - y, ty);
+        case Op::FMul: return fconst(x * y, ty);
+        case Op::FDiv: return fconst(x / y, ty);
+        case Op::FEq: return cnst(x == y);
+        case Op::FNe: return cnst(x != y);
+        case Op::FLt: return cnst(x < y);
+        case Op::FLe: return cnst(x <= y);
+        default: break;
+        }
+      }
+    }
+    Inst* i = emit(op, a, b);
+    i->ty = isFCmp(op) ? (u8)IT_W : ty;
+    return i;
+  }
+  Inst* fneg(Inst* a) {
+    if (foldable(a)) return fcnst((u64)a->imm ^ (a->ty == IT_F32 ? 0x80000000ull : 0x8000000000000000ull), a->ty);
+    Inst* i = emit(Op::FNeg, a);
+    i->ty = a->ty;
+    return i;
+  }
+  Inst* farith(Tok op, Inst* a, Inst* b) {
+    switch (op) {
+    case T_PLUS: return fbin(Op::FAdd, a, b);
+    case T_MINUS: return fbin(Op::FSub, a, b);
+    case T_STAR: return fbin(Op::FMul, a, b);
+    case T_SLASH: return fbin(Op::FDiv, a, b);
+    default: fatal("internal: bad float operator");
+    }
+  }
+  // value conversions between integer and float, and between float widths
+  Inst* conv(Op op, Inst* a, u8 ty, bool sign) {
+    Inst* i = emit(op, a);
+    i->ty = ty;
+    i->sign = sign;
+    return i;
+  }
+
   // canonical register form of a narrow integer: sign or zero extended
   Inst* norm(Inst* v, Type* t) {
     if (!t->isInt() || t->bits >= 64) return v;
@@ -138,13 +218,15 @@ struct Lower {
     while (k < b->insts.n && b->insts[k]->op == Op::Phi) k++;
     return k;
   }
-  Inst* newPhi(Block* b) {
+  Inst* newPhi(Block* b, u8 ty) {
     Inst* p = mk(Op::Phi, b);
+    p->ty = ty;
     b->insts.insert(phiEnd(b), p);
     return p;
   }
-  Inst* undef(Block* b) {
+  Inst* undef(Block* b, u8 ty) {
     Inst* i = mk(Op::Const, b);
+    i->ty = ty;
     b->insts.insert(phiEnd(b), i);
     return i;
   }
@@ -159,14 +241,14 @@ struct Lower {
   Inst* readVarRec(u32 v, Block* b) {
     Inst* val;
     if (!b->sealed) {
-      val = newPhi(b);
+      val = newPhi(b, varTy[v]);
       b->incomplete.push(std::make_pair(v, val));
     } else if (b->preds.n == 1) {
       val = readVar(v, b->preds[0]);
     } else if (b->preds.n == 0) {
-      val = undef(b);
+      val = undef(b, varTy[v]);
     } else {
-      val = newPhi(b);
+      val = newPhi(b, varTy[v]);
       writeVar(v, b, val);
       val = addPhiOperands(v, val);
     }
@@ -185,7 +267,7 @@ struct Lower {
       if (same) return phi;
       same = op;
     }
-    if (!same) same = undef(phi->bb);
+    if (!same) same = undef(phi->bb, phi->ty);
     Vec<Inst*> users;
     for (Inst* u : phi->users) if (u != phi) users.push(u);
     for (Inst* a : phi->args) removeUser(a, phi);
@@ -209,6 +291,7 @@ struct Lower {
     Inst* i = emit(Op::Load, a);
     i->size = (u8)t->size();
     i->sign = t->isInt() && t->sign;
+    i->ty = ity(t);
     return i;
   }
   void store(Inst* a, Inst* v, u32 size) {
@@ -230,7 +313,7 @@ struct Lower {
       }
       return;
     }
-    u32 pv = nvars++;
+    u32 pv = newTemp(IT_W);
     writeVar(pv, cur, a);
     Inst* end = bin(Op::Add, a, cnst(size));
     Block* head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
@@ -266,6 +349,7 @@ struct Lower {
 
   // --- expressions ---
   Inst* arith(Tok op, Inst* a, Inst* b, Type* t) {
+    if (t->isFloat()) return farith(op, a, b);
     bool s = t->sign;
     switch (op) {
     case T_PLUS: return norm(bin(Op::Add, a, b), t);
@@ -283,7 +367,7 @@ struct Lower {
   }
 
   Inst* logic(Expr* e) {
-    u32 tv = nvars++;
+    u32 tv = newTemp(IT_W);
     Inst* a = rval(e->a);
     writeVar(tv, cur, a);
     Block* rhs = newBlock(false), *join = newBlock(false);
@@ -299,11 +383,45 @@ struct Lower {
     return readVar(tv, join);
   }
 
+  // only u64 needs the unsigned conversion, narrower ints are exact in i64
+  Inst* fcast(Inst* v, Type* from, Type* to) {
+    if (from->isFloat() && to->isFloat()) {
+      if (from->bits == to->bits) return v;
+      if (foldable(v)) return fconst(fval(v), ity(to));
+      return conv(Op::FConv, v, ity(to), true);
+    }
+    if (to->isFloat()) {
+      bool uns = from->isInt() && !from->sign && from->bits == 64;
+      if (isC(v) && to->bits == 32) {
+        float fl = uns ? (float)(u64)v->imm : (float)v->imm;
+        u32 u;
+        memcpy(&u, &fl, 4);
+        return fcnst(u, IT_F32);
+      }
+      if (isC(v)) return fconst(uns ? (double)(u64)v->imm : (double)v->imm, ity(to));
+      return conv(Op::IToF, v, ity(to), !uns);
+    }
+    // out of range float to integer conversions are target specific
+    bool uns = !to->sign && to->bits == 64;
+    return norm(conv(Op::FToI, v, IT_W, !uns), to);
+  }
+
   Inst* binary(Expr* e) {
     if (e->op == T_ANDAND || e->op == T_OROR) return logic(e);
     Type* t = e->a->ty;
     Inst* a = rval(e->a);
     Inst* b = rval(e->b);
+    if (t->isFloat()) {
+      switch (e->op) {
+      case T_EQ: return fbin(Op::FEq, a, b);
+      case T_NE: return fbin(Op::FNe, a, b);
+      case T_LT: return fbin(Op::FLt, a, b);
+      case T_LE: return fbin(Op::FLe, a, b);
+      case T_GT: return fbin(Op::FLt, b, a);
+      case T_GE: return fbin(Op::FLe, b, a);
+      default: return farith(e->op, a, b);
+      }
+    }
     bool u = !(t->isInt() && t->sign);
     switch (e->op) {
     case T_EQ: return bin(Op::Eq, a, b);
@@ -323,7 +441,7 @@ struct Lower {
     for (Inst* a : av) addArg(c, a);
     if (!e->builtin) {
       c->imm = e->fn->index;
-      c->ty = e->fn->ret->kind == Type::Void ? IT_VOID : IT_W;
+      c->ty = ity(e->fn->ret);
     }
     return c;
   }
@@ -331,6 +449,7 @@ struct Lower {
   Inst* cast(Expr* e) {
     Type* from = e->a->ty, *to = e->ty;
     Inst* v = rval(e->a);
+    if (from->isFloat() || to->isFloat()) return fcast(v, from, to);
     if (to->isInt() && to->bits < 64 && (from->isInt() || from->kind == Type::Bool)) {
       u32 fb = from->kind == Type::Bool ? 1 : from->bits;
       bool fs = from->isInt() && from->sign;
@@ -359,6 +478,7 @@ struct Lower {
   Inst* rval(Expr* e) {
     switch (e->k) {
     case EK::Int: return cnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival);
+    case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return g; }
     case EK::Name:
@@ -367,6 +487,7 @@ struct Lower {
     case EK::Unary: {
       Inst* a = rval(e->a);
       if (e->op == T_BANG) return bin(Op::Xor, a, cnst(1));
+      if (e->ty->isFloat()) return fneg(a);
       return norm(un(e->op == T_MINUS ? Op::Neg : Op::Not, a), e->ty);
     }
     case EK::Binary: return binary(e);
@@ -395,7 +516,7 @@ struct Lower {
           zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size);
         }
       } else {
-        Inst* val = s->e ? rval(s->e) : cnst(0);
+        Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
         writeVar(v->id, cur, val);
       }
       break;
@@ -484,7 +605,10 @@ struct Lower {
     f->index = fn->index;
     f->nparams = fn->params.n;
     f->retVal = fn->ret->kind != Type::Void;
+    f->retTy = ity(fn->ret);
     nvars = fn->vars.n;
+    varTy.clear();
+    for (Var* v : fn->vars) varTy.push(ity(v->ty));
     slotOf.clear();
     slotOf.resize(nvars);
     loops.clear();
@@ -493,6 +617,8 @@ struct Lower {
     for (u32 k = 0; k < fn->params.n; k++) {
       Inst* a = emit(Op::Arg);
       a->imm = k;
+      a->ty = ity(fn->params[k].var->ty);
+      f->paramTy.push(a->ty);
       args.push(a);
     }
     for (u32 k = 0; k < fn->params.n; k++) {

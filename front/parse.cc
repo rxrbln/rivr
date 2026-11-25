@@ -38,6 +38,7 @@ struct Parser {
     switch (tk.k) {
     case T_IDENT: snprintf(buf, sizeof buf, "identifier '%s'", S(tk.sym)); break;
     case T_INT: snprintf(buf, sizeof buf, "integer literal"); break;
+    case T_FLOAT: snprintf(buf, sizeof buf, "floating-point literal"); break;
     case T_STR: snprintf(buf, sizeof buf, "string literal"); break;
     case T_EOF: snprintf(buf, sizeof buf, "end of file"); break;
     default: snprintf(buf, sizeof buf, "'%s'", tokName(tk.k));
@@ -142,7 +143,7 @@ struct Parser {
     if (k == T_MINUS || k == T_BANG || k == T_TILDE) {
       i++;
       Expr* a = unary();
-      if (k == T_MINUS && a->k == EK::Int && !a->neg) { a->neg = true; a->loc = l; return a; }
+      if (k == T_MINUS && (a->k == EK::Int || a->k == EK::Float) && !a->neg) { a->neg = true; a->loc = l; return a; }
       Expr* e = mk(EK::Unary, l);
       e->op = k; e->a = a;
       return e;
@@ -181,6 +182,7 @@ struct Parser {
     Loc l = tk.loc;
     switch (tk.k) {
     case T_INT: { i++; Expr* e = mk(EK::Int, l); e->ival = tk.ival; return e; }
+    case T_FLOAT: { i++; Expr* e = mk(EK::Float, l); e->sym = tk.sym; return e; }
     case T_STR: { i++; Expr* e = mk(EK::Str, l); e->sym = tk.sym; return e; }
     case T_TRUE: case T_FALSE: { i++; Expr* e = mk(EK::Bool, l); e->ival = tk.k == T_TRUE; return e; }
     case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }

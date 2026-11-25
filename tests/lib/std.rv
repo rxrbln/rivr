@@ -52,3 +52,25 @@ fn println(i64 v) {
     print_i64(v);
     putc('\n');
 }
+
+// fixed point with 6 decimals like printf("%f"), for values below 2^64
+fn print_f64(f64 x) {
+    if (x != x) { puts("nan"); return; }
+    if (x < 0.0) { putc('-'); x = -x; }
+    if (x > 1.0e300 && x * 0.5 == x) { puts("inf"); return; }
+    if (x >= 18446744073709551616.0) { puts("big"); return; }
+    u64 ip = x as u64;
+    u64 fr = ((x - ip as f64) * 1000000.0 + 0.5) as u64;
+    if (fr >= 1000000) { ip += 1; fr -= 1000000; }
+    print_u64(ip);
+    putc('.');
+    u64 d = 100000;
+    while (d > 0) { putc((fr / d % 10) as u8 + '0'); d /= 10; }
+}
+
+fn print_f32(f32 x) print_f64(x as f64);
+
+fn printf_ln(f64 x) {
+    print_f64(x);
+    putc('\n');
+}

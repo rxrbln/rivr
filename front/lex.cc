@@ -4,7 +4,7 @@
 #include "lex.h"
 
 static const char* names[T_COUNT] = {
-  "end of file", "identifier", "integer", "string",
+  "end of file", "identifier", "integer", "float", "string",
   "fn", "const", "auto", "if", "else", "while", "return", "break", "continue",
   "true", "false", "as",
   "(", ")", "{", "}", "[", "]", ",", ";", ":",
@@ -74,6 +74,38 @@ struct Lexer {
     return (u8)c;
   }
 
+  // digits '.' digits [exponent] or digits exponent; the text (without '_')
+  // is kept so each float type can be parsed at its own precision
+  bool floatLit(Token& t) {
+    u32 j = i;
+    while (j < n && (isDigit(s[j]) || s[j] == '_')) j++;
+    bool frac = j + 1 < n && s[j] == '.' && isDigit(s[j + 1]);
+    auto expAt = [&](u32 k) {
+      return k + 1 < n && (s[k] == 'e' || s[k] == 'E') &&
+             (isDigit(s[k + 1]) || (k + 2 < n && (s[k + 1] == '+' || s[k + 1] == '-') && isDigit(s[k + 2])));
+    };
+    if (!frac && !expAt(j)) return false;
+    u32 start = i;
+    std::string text;
+    auto digits = [&]() { while (i < n && (isDigit(s[i]) || s[i] == '_')) { if (s[i] != '_') text += s[i]; i++; } };
+    digits();
+    if (frac) { text += s[i++]; digits(); }
+    if (expAt(i)) {
+      text += s[i++];
+      if (s[i] == '+' || s[i] == '-') text += s[i++];
+      digits();
+    }
+    if (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.')) {
+      errorAt(loc(i), "invalid suffix in floating-point literal");
+      while (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.')) i++;
+      t.bad = true;
+    }
+    t.k = T_FLOAT;
+    t.sym = strtab.intern(text);
+    t.len = i - start;
+    return true;
+  }
+
   void run(Vec<Token>& out) {
     static const struct { std::string_view s; Tok t; } kws[] = {
       {"fn", T_FN}, {"const", T_CONST}, {"auto", T_AUTO}, {"if", T_IF}, {"else", T_ELSE},
@@ -113,6 +145,12 @@ struct Lexer {
         if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) { base = 16; i += 2; }
         else if (c == '0' && i + 1 < n && s[i + 1] == 'b') { base = 2; i += 2; }
         else if (c == '0' && i + 1 < n && s[i + 1] == 'o') { base = 8; i += 2; }
+        if (base == 10 && floatLit(t)) {
+          t.bad = t.bad || afterBad;
+          afterBad = false;
+          out.push(t);
+          continue;
+        }
         u64 v = 0;
         bool any = false, ovf = false;
         while (i < n) {

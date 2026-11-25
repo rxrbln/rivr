@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
+#include <charconv>
 
 Types types;
 
@@ -9,7 +10,7 @@ u64 Type::size() const {
   switch (kind) {
   case Void: return 0;
   case Bool: return 1;
-  case Int: return bits / 8;
+  case Int: case Float: return bits / 8;
   case Ptr: return 8;
   case Array: return elem->size() * len;
   case Error: return 0;
@@ -32,6 +33,8 @@ void Types::init() {
   tbool = A.make<Type>(); tbool->kind = Type::Bool;
   ti8 = mkInt(8, true); ti16 = mkInt(16, true); ti32 = mkInt(32, true); ti64 = mkInt(64, true);
   tu8 = mkInt(8, false); tu16 = mkInt(16, false); tu32 = mkInt(32, false); tu64 = mkInt(64, false);
+  auto mkFloat = [&](u8 bits) { Type* t = A.make<Type>(); t->kind = Type::Float; t->bits = bits; t->sign = true; return t; };
+  tf16 = mkFloat(16); tf32 = mkFloat(32); tf64 = mkFloat(64); tf128 = mkFloat((u8)128);
 }
 
 Type* Types::ptr(Type* e) {
@@ -55,6 +58,7 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Error: snprintf(b, n, "<error>"); break;
   case Type::Bool: snprintf(b, n, "bool"); break;
   case Type::Int: snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits); break;
+  case Type::Float: snprintf(b, n, "f%u", t->bits); break;
   case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
   case Type::Array: {
     char e[96];
@@ -101,10 +105,14 @@ struct Sema {
       static const struct { std::string n; Type* Types::*t; } names[] = {
         {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
         {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
-        {"u64", &Types::tu64},
+        {"u64", &Types::tu64}, {"f32", &Types::tf32}, {"f64", &Types::tf64},
       };
       for (auto& n : names)
         if (S(te->name) == n.n) return types.*(n.t);
+      if (S(te->name) == std::string("f16") || S(te->name) == std::string("f128")) {
+        errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
+        return types.terr;
+      }
       errorAt(te->loc, "unknown type '%s'", S(te->name));
       return types.terr;
     }
@@ -127,7 +135,58 @@ struct Sema {
     return false;
   }
 
+  // float literal of type t: the bit pattern of the correctly rounded value
+  bool floatBits(std::string_view text, bool neg, Type* t, u64& out) {
+    const char* b = text.data(), *end = b + text.size();
+    if (t->bits == 32) {
+      float f = 0;
+      auto r = std::from_chars(b, end, f);
+      if (r.ec == std::errc::result_out_of_range) return false;
+      if (neg) f = -f;
+      u32 u;
+      memcpy(&u, &f, 4);
+      out = u;
+    } else {
+      double d = 0;
+      auto r = std::from_chars(b, end, d);
+      if (r.ec == std::errc::result_out_of_range) return false;
+      if (neg) d = -d;
+      memcpy(&out, &d, 8);
+    }
+    return true;
+  }
+
+  Type* floatLitType(Expr* e, Type* ex) {
+    Type* t = ex && ex->isFloat() ? ex : types.tf64;
+    if (!floatBits(S(e->sym), e->neg, t, e->ival))
+      errorAt(e->loc, "floating-point literal out of range for '%s'", typeName(t));
+    return t;
+  }
+
+  // an integer literal in float context becomes a float literal, if exact
+  Type* intToFloatLit(Expr* e, Type* t) {
+    u64 v = e->ival;
+    bool exact;
+    if (t->bits == 32) {
+      float f = (float)v;
+      exact = f < 18446744073709551616.0f && (u64)f == v;
+      if (e->neg) f = -f;
+      u32 u;
+      memcpy(&u, &f, 4);
+      e->ival = u;
+    } else {
+      double d = (double)v;
+      exact = d < 18446744073709551616.0 && (u64)d == v;
+      if (e->neg) d = -d;
+      memcpy(&e->ival, &d, 8);
+    }
+    if (!exact) errorAt(e->loc, "integer literal is not exactly representable as '%s'", typeName(t));
+    e->k = EK::Float;
+    return t;
+  }
+
   Type* litType(Expr* e, Type* ex) {
+    if (ex && ex->isFloat()) return intToFloatLit(e, ex);
     Type* t = ex && ex->isInt() ? ex : types.ti64;
     u64 v = e->ival;
     if (t->sign) {
@@ -143,7 +202,7 @@ struct Sema {
   // untyped literal expression, adopts the type of its context
   static bool isLit(Expr* e) {
     switch (e->k) {
-    case EK::Int: return true;
+    case EK::Int: case EK::Float: return true;
     case EK::Unary: return e->op != T_BANG && isLit(e->a);
     case EK::Binary:
       switch (e->op) {
@@ -156,6 +215,11 @@ struct Sema {
     }
   }
   static bool isZero(Expr* e) { return e->k == EK::Int && e->ival == 0; }
+  // a literal expression containing a float literal defaults to f64
+  static bool hasFloatLit(Expr* e) {
+    if (e->k == EK::Float) return true;
+    return (e->k == EK::Unary || e->k == EK::Binary) && (hasFloatLit(e->a) || (e->b && hasFloatLit(e->b)));
+  }
 
   Type* value(Expr* e, Type* ex) {
     Type* t = expr(e, ex);
@@ -208,6 +272,7 @@ struct Sema {
     }
     bool cmp = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
     Type* hint = cmp ? nullptr : ex;
+    if ((!hint || !hint->isNum()) && isLit(e->a) && isLit(e->b) && hasFloatLit(e)) hint = types.tf64;
     Type *ta, *tb;
     if (isLit(e->a) && !isLit(e->b)) { tb = value(e->b, hint); ta = value(e->a, tb); }
     else { ta = value(e->a, hint); tb = value(e->b, ta); }
@@ -218,11 +283,13 @@ struct Sema {
       return fail;
     }
     if (cmp) {
-      bool ok = ta->isInt() || ta->kind == Type::Ptr || (ta->kind == Type::Bool && (op == T_EQ || op == T_NE));
+      bool ok = ta->isNum() || ta->kind == Type::Ptr || (ta->kind == Type::Bool && (op == T_EQ || op == T_NE));
       if (!ok) errorAt(e->loc, "cannot compare values of type '%s'", typeName(ta));
       checkTautology(e, ta);
       return types.tbool;
     }
+    if (ta->isFloat() && (op == T_PLUS || op == T_MINUS || op == T_STAR || op == T_SLASH)) return ta;
+    if (ta->isFloat()) { errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta)); return types.terr; }
     if (!ta->isInt()) { errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta)); return types.terr; }
     checkDivisor(op, e->b);
     return ta;
@@ -263,6 +330,7 @@ struct Sema {
   static bool castable(Type* from, Type* to) {
     bool fi = from->isInt() || from->kind == Type::Bool;
     if (to->isInt() && fi) return true;
+    if ((to->isFloat() && from->isNum()) || (from->isFloat() && to->isNum())) return true;
     if (to->kind == Type::Ptr && from->kind == Type::Ptr) return true;
     if (to->kind == Type::Ptr && from->isInt() && from->bits == 64) return true;
     if (from->kind == Type::Ptr && to->isInt() && to->bits == 64) return true;
@@ -300,6 +368,7 @@ struct Sema {
     Type* t = types.terr;
     switch (e->k) {
     case EK::Int: t = litType(e, ex); break;
+    case EK::Float: t = floatLitType(e, ex); break;
     case EK::Bool: t = types.tbool; break;
     case EK::Str: t = types.ptr(types.tu8); break;
     case EK::Name:
@@ -312,6 +381,7 @@ struct Sema {
       } else {
         t = value(e->a, ex);
         if (bad(t)) break;
+        if (t->isFloat() && e->op == T_MINUS) break;
         if (!t->isInt()) { errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op)); t = types.terr; }
         else if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
       }
@@ -437,9 +507,10 @@ struct Sema {
         checkShift(s->e, lt);
       } else {
         same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
-        if (s->op != T_EOF && !bad(lt) && !lt->isInt())
-          errorAt(s->loc, "compound assignment on non-integer '%s'", typeName(lt));
-        checkDivisor(s->op, s->e);
+        bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
+        if (s->op != T_EOF && !bad(lt) && !lt->isInt() && !(lt->isFloat() && fop))
+          errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
+        if (lt->isInt()) checkDivisor(s->op, s->e);
       }
       break;
     }

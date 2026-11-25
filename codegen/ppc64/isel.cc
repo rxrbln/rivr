@@ -254,6 +254,7 @@ struct Sel : ISel {
       put(r);
       break;
     }
+    default: fatal("floating point is not implemented for this target yet");
     }
   }
 
