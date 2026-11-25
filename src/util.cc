@@ -78,7 +78,7 @@ Sym StrTab::intern(const char* s, u32 len) {
     u32 id = table[i];
     if (!id) break;
     Ent& e = ents[id - 1];
-    if (e.hash == h && e.len == len && !memcmp(e.s, s, len)) return id - 1;
+    if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len)) return id - 1;
   }
   char* c = (char*)mem.alloc(len + 1, 1);
   memcpy(c, s, len);

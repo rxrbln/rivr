@@ -74,13 +74,13 @@ struct Lexer {
   }
 
   void run(Vec<Token>& out) {
-    static const struct { const char* s; Tok t; } kws[] = {
+    static const struct { std::string_view s; Tok t; } kws[] = {
       {"fn", T_FN}, {"const", T_CONST}, {"auto", T_AUTO}, {"if", T_IF}, {"else", T_ELSE},
       {"while", T_WHILE}, {"return", T_RETURN}, {"break", T_BREAK}, {"continue", T_CONTINUE},
       {"true", T_TRUE}, {"false", T_FALSE}, {"as", T_AS},
     };
     // longest punctuators first
-    static const struct { const char* s; Tok t; } puncts[] = {
+    static const struct { std::string_view s; Tok t; } puncts[] = {
       {"<<=", T_SHLEQ}, {">>=", T_SHREQ},
       {"<<", T_SHL}, {">>", T_SHR}, {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE},
       {">=", T_GE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ},
@@ -103,7 +103,7 @@ struct Lexer {
         while (i < n && (isIdStart(s[i]) || isDigit(s[i]))) i++;
         t.k = T_IDENT;
         for (auto& k : kws)
-          if (strlen(k.s) == i - b && !memcmp(k.s, s + b, i - b)) t.k = k.t;
+          if (std::string_view(s + b, i - b) == k.s) t.k = k.t;
         if (t.k == T_IDENT) t.sym = strtab.intern(s + b, i - b);
       } else if (isDigit(c)) {
         int base = 10;
@@ -146,8 +146,8 @@ struct Lexer {
       } else {
         bool found = false;
         for (auto& p : puncts) {
-          u32 l = (u32)strlen(p.s);
-          if (i + l <= n && !memcmp(p.s, s + i, l)) { t.k = p.t; i += l; found = true; break; }
+          u32 l = (u32)p.s.size();
+          if (i + l <= n && std::string_view(s + i, l) == p.s) { t.k = p.t; i += l; found = true; break; }
         }
         if (!found) errorAt(t.loc, "unexpected character '%c'", c);
       }

@@ -102,6 +102,6 @@ Target* targetRV64();
 Target* targetARM64();
 Target* targetX64();
 Target* targetPPC64();
-Target* targetByName(const char* name);
+Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 bool writeElfExec(const char* path, Obj& o, Target& T);

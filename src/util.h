@@ -10,6 +10,8 @@
 #include <new>
 #include <utility>
 #include <type_traits>
+#include <string>
+#include <string_view>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -22,7 +24,8 @@ typedef int64_t i64;
 
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
-// growable array; T must be trivially relocatable (PODs, pointers, Vec)
+// growable array; T must be trivially relocatable (PODs, pointers, Vec),
+// which excludes std::string
 template<class T> struct Vec {
   T* p = nullptr;
   u32 n = 0, cap = 0;
@@ -150,7 +153,7 @@ struct StrTab {
   Vec<u32> table; // open addressing, id + 1
   Arena mem;
   Sym intern(const char* s, u32 len);
-  Sym intern(const char* s) { return intern(s, (u32)strlen(s)); }
+  Sym intern(std::string_view s) { return intern(s.data(), (u32)s.size()); }
   const char* str(Sym s) const { return ents[s].s; }
   u32 len(Sym s) const { return ents[s].len; }
   u32 size() const { return ents.n; }

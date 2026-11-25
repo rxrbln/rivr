@@ -34,23 +34,23 @@ static void usage() {
 
 int main(int argc, char** argv) {
   const char* out = nullptr;
-  const char* target = "rv64";
+  std::string target = "rv64";
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   Vec<const char*> inputs;
   for (int i = 1; i < argc; i++) {
-    const char* a = argv[i];
-    if (!strcmp(a, "-o") && i + 1 < argc) out = argv[++i];
-    else if (!strcmp(a, "-S")) dumpAsm = true;
-    else if (!strcmp(a, "--dump-ir")) dumpIr = true;
-    else if (!strcmp(a, "--dump-mir")) dumpMir = true;
-    else if (!strcmp(a, "--target") && i + 1 < argc) target = argv[++i];
+    std::string a = argv[i];
+    if (a == "-o" && i + 1 < argc) out = argv[++i];
+    else if (a == "-S") dumpAsm = true;
+    else if (a == "--dump-ir") dumpIr = true;
+    else if (a == "--dump-mir") dumpMir = true;
+    else if (a == "--target" && i + 1 < argc) target = argv[++i];
     else if (a[0] == '-') usage();
-    else inputs.push(a);
+    else inputs.push(argv[i]);
   }
   if (!inputs.n) usage();
 
   Target* T = targetByName(target);
-  if (!T) fatal("unknown target '%s'", target);
+  if (!T) fatal("unknown target '%s'", target.c_str());
 
   Module m;
   for (const char* path : inputs) {

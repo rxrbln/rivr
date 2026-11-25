@@ -89,13 +89,13 @@ struct Sema {
   Type* resolve(TypeExpr* te) {
     switch (te->k) {
     case TypeExpr::Name: {
-      static const struct { const char* n; Type* Types::*t; } names[] = {
+      static const struct { std::string n; Type* Types::*t; } names[] = {
         {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
         {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
         {"u64", &Types::tu64},
       };
       for (auto& n : names)
-        if (!strcmp(S(te->name), n.n)) return types.*(n.t);
+        if (S(te->name) == n.n) return types.*(n.t);
       errorAt(te->loc, "unknown type '%s'", S(te->name));
     }
     case TypeExpr::Ptr: return types.ptr(resolve(te->elem));
