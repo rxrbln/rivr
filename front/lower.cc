@@ -618,8 +618,43 @@ struct Lower {
     case EK::Index: case EK::Deref: return load(addr(e), e->ty);
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
+    case EK::If: case EK::Block: return valueOf(e->st);
     }
     return nullptr;
+  }
+
+  // value of a valued Block, If or tail expression; null if it diverges
+  Inst* valueOf(Stmt* s) {
+    switch (s->k) {
+    case SK::Expr: curLoc = s->loc; return rval(s->e);
+    case SK::Block: {
+      Inst* v = nullptr;
+      for (u32 k = 0; k < s->body.n; k++) {
+        if (k + 1 == s->body.n && s->tail) v = valueOf(s->body[k]);
+        else stmt(s->body[k]);
+      }
+      return v;
+    }
+    case SK::If: {
+      // the branch values meet in a temporary, like those of && and ||
+      curLoc = s->loc;
+      u32 tv = newTemp(ity(s->ty));
+      Inst* c = rval(s->e);
+      Block* th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+      condbr(c, th, el);
+      seal(th);
+      seal(el);
+      for (int k = 0; k < 2; k++) {
+        cur = k ? el : th;
+        if (Inst* v = valueOf(k ? s->else_ : s->then_)) writeVar(tv, cur, v);
+        br(join);
+      }
+      seal(join);
+      cur = join;
+      return readVar(tv, join);
+    }
+    default: fatal("internal: statement has no value");
+    }
   }
 
   // --- statements ---
@@ -775,8 +810,15 @@ struct Lower {
         dbgValue(v->id, args[k]);
       }
     }
-    stmt(fn->body);
+    // the value ending the body of a function with a result is returned
+    Inst* tail = nullptr;
+    if (fn->ret->kind != Type::Void && fn->body->tail) tail = valueOf(fn->body);
+    else stmt(fn->body);
     if (fn->body->k == SK::Block && fn->body->end.line) curLoc = fn->body->end;
+    if (tail && !cur->term()) {
+      Inst* r = emit(Op::Ret, toAbi(tail, fn->ret));
+      r->ty = IT_VOID;
+    }
     if (!cur->term()) {
       Inst* r = mainVoid ? emit(Op::Ret, cnst(0)) : emit(Op::Ret);
       r->ty = IT_VOID;

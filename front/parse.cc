@@ -10,6 +10,7 @@ struct Parser {
   u32 i = 0;
   bool panic = false;  // after an error, until resynchronized
   u32 stmtStart = 0;   // first token of the statement being parsed
+  Tok tailEnd = T_EOF;  // the next statement may give a value without ';' before this
 
   Parser(Vec<Token>& toks, Module& mod) : t(toks), m(mod), A(mod.A) {}
 
@@ -187,6 +188,8 @@ struct Parser {
     case T_TRUE: case T_FALSE: { i++; Expr* e = mk(EK::Bool, l); e->ival = tk.k == T_TRUE; return e; }
     case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
+    case T_LBRACE: { Expr* e = mk(EK::Block, l); e->st = block(); return e; }
+    case T_IF: { Expr* e = mk(EK::If, l); e->st = ifExpr(); return e; }
     default:
       err(l, "expected expression, found %s", desc(tk));
       return mk(EK::Int, l);
@@ -213,12 +216,23 @@ struct Parser {
     Vec<Stmt*> body;
     while (!is(T_RBRACE)) {
       if (is(T_EOF)) { err(cur().loc, "unexpected end of file, expected '}'"); break; }
+      tailEnd = T_RBRACE;
       body.push(stmtRecover());
     }
     s->end = cur().loc;
     accept(T_RBRACE);
     s->body = A.slice(body);
+    s->tail = body.n && valued(body.back());
     return s;
+  }
+
+  // the statement can give the value of its block
+  static bool valued(Stmt* s) {
+    switch (s->k) {
+    case SK::Expr: case SK::Block: return s->tail;
+    case SK::If: return s->then_->tail;
+    default: return false;
+    }
   }
 
   // binary operators that cannot start a statement
@@ -253,22 +267,46 @@ struct Parser {
     return e;
   }
 
-  // block or single statement, the latter gets its own scope
-  Stmt* body() {
-    if (is(T_LBRACE)) return block();
-    Stmt* b = mks(SK::Block, cur().loc);
-    Vec<Stmt*> one;
-    one.push(stmt());
-    b->body = A.slice(one);
+  Stmt* wrap(Stmt* one) {
+    Stmt* b = mks(SK::Block, one->loc);
+    Vec<Stmt*> v;
+    v.push(one);
+    b->body = A.slice(v);
+    b->tail = valued(one);
     return b;
   }
 
-  Stmt* ifStmt() {
+  // block or single statement, the latter gets its own scope; a single
+  // expression followed by end gives the value without ';'
+  Stmt* body(Tok end = T_EOF) {
+    if (is(T_LBRACE)) return block();
+    tailEnd = end;
+    return wrap(stmt());
+  }
+
+  Stmt* ifStmt(Tok end) {
     Stmt* s = mks(SK::If, cur().loc);
     expect(T_IF);
     s->e = cond();
-    s->then_ = body();
-    if (accept(T_ELSE)) s->else_ = body();
+    s->then_ = body(T_ELSE);
+    if (accept(T_ELSE)) s->else_ = body(end);
+    return s;
+  }
+
+  // if as a value: each branch is a block or a single expression
+  Stmt* exprBody() {
+    if (is(T_LBRACE)) return block();
+    Stmt* s = mks(SK::Expr, cur().loc);
+    s->e = expr();
+    s->tail = true;
+    return wrap(s);
+  }
+  Stmt* ifExpr() {
+    Stmt* s = mks(SK::If, cur().loc);
+    expect(T_IF);
+    s->e = cond();
+    s->then_ = exprBody();
+    if (accept(T_ELSE)) s->else_ = exprBody();
     return s;
   }
 
@@ -320,9 +358,11 @@ struct Parser {
 
   Stmt* stmt() {
     Loc l = cur().loc;
+    Tok end = tailEnd;
+    tailEnd = T_EOF;
     switch (cur().k) {
     case T_LBRACE: return block();
-    case T_IF: return ifStmt();
+    case T_IF: return ifStmt(end);
     case T_WHILE: {
       Stmt* s = mks(SK::While, l);
       i++;
@@ -358,6 +398,8 @@ struct Parser {
       } else {
         s = mks(SK::Expr, l);
         s->e = e;
+        // an expression ending its block without ';' is the block's value
+        if (end != T_EOF && is(end)) { s->tail = true; return s; }
       }
       expect(T_SEMI);
       return s;

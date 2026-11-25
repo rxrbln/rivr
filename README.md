@@ -339,6 +339,17 @@ fn i64 main() {
   `return`, and assignment including compound forms (`+=` ... `>>=`).
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
+- **Block values:** a block whose last expression has no `;` takes its
+  value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
+  function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
+- **`if` as a value:** `const i64 len = if r < 56 { 64 } else 128;` replaces
+  the ternary operator. Branches are blocks or single expressions and must
+  have the same type, and an untyped literal branch takes the type of the
+  other. An `else` is required. A branch that ends with `return`, `break` or
+  `continue` gives no value and fits any type. At the end of a block, an
+  `if` statement whose branches end in values is the block's value too, and
+  a single-expression `then` branch needs no `;` before `else`:
+  `fn u32 low(u32 x, bool b) { if (b) x & 0xff else 0 }`.
 - **Conditions:** with a block, the condition needs no parentheses
   (`if n < 2 { ... }`). Without one, it must be parenthesized
   (`if (n < 2) return n;`). If a binary operator follows the closing `)`, as

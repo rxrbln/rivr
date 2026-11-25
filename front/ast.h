@@ -43,8 +43,9 @@ struct TypeExpr {
 
 struct Var;
 struct Func;
+struct Stmt;
 
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast };
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block };
 
 struct Expr {
   EK k = EK::Int;
@@ -60,6 +61,7 @@ struct Expr {
   TypeExpr* te = nullptr;
   Var* var = nullptr;
   Func* fn = nullptr;
+  Stmt* st = nullptr;    // If and Block: the statement giving the value
 };
 
 enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block };
@@ -68,8 +70,10 @@ struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator
   bool mut = false;
+  bool tail = false;     // Block: the last statement gives its value; Expr: no ';'
   Loc loc;
   Sym name = 0;
+  Type* ty = nullptr;    // value type of a Block or If used as a value
   TypeExpr* te = nullptr;
   Expr *e = nullptr, *lhs = nullptr;
   Stmt *then_ = nullptr, *else_ = nullptr;

@@ -410,6 +410,10 @@ struct Sema {
         errorAt(e->loc, "cannot cast '%s' to '%s'", typeName(from), typeName(t));
       break;
     }
+    case EK::If: case EK::Block:
+      t = valueOf(e->st, ex);
+      if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
+      break;
     }
     e->ty = t;
     return t;
@@ -480,6 +484,66 @@ struct Sema {
     }
   }
 
+  // the value expression ending a block, if it is a plain expression
+  static Expr* tailExpr(Stmt* s) {
+    if (s->k == SK::Expr) return s->e;
+    if (s->k == SK::Block && s->tail) return tailExpr(s->body[s->body.n - 1]);
+    return nullptr;
+  }
+  static Loc tailLoc(Stmt* s) {
+    Expr* e = tailExpr(s);
+    return e ? e->loc : s->loc;
+  }
+
+  // statements of a block; with val, the type of its value, or null when
+  // control never reaches its end
+  Type* block(Stmt* s, bool val, Type* ex) {
+    u32 mark = scope.n;
+    bool dead = false, warned = false;
+    Type* t = nullptr;
+    for (u32 k = 0; k < s->body.n; k++) {
+      Stmt* b = s->body[k];
+      if (dead && !warned) { warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed"); warned = true; }
+      if (val && s->tail && k + 1 == s->body.n) t = valueOf(b, ex);
+      else stmt(b);
+      dead |= terminates(b);
+    }
+    scope.resize(mark);
+    if (val && !s->tail && !dead) {
+      errorAt(s->end.line ? s->end : s->loc, "block has no value, its last statement ends with ';' or is not an expression");
+      t = types.terr;
+    }
+    return t;
+  }
+
+  // type of a valued Block, If or tail expression, null if it diverges
+  Type* valueOf(Stmt* s, Type* ex) {
+    Type* t = types.terr;
+    switch (s->k) {
+    case SK::Expr: t = value(s->e, ex); break;
+    case SK::Block: t = block(s, true, ex); break;
+    case SK::If: {
+      same(s->e->loc, value(s->e, types.tbool), types.tbool);
+      if (!s->else_) {
+        valueOf(s->then_, ex);
+        errorAt(s->loc, "'if' used as a value needs an 'else'");
+        break;
+      }
+      // an untyped literal branch takes the type of the other one
+      Expr* te = tailExpr(s->then_), *ee = tailExpr(s->else_);
+      Type *tt, *et;
+      if (te && isLit(te) && !(ee && isLit(ee))) { et = valueOf(s->else_, ex); tt = valueOf(s->then_, et ? et : ex); }
+      else { tt = valueOf(s->then_, ex); et = valueOf(s->else_, tt ? tt : ex); }
+      t = tt ? tt : et;
+      if (tt && et) same(tailLoc(s->else_), et, tt);
+      break;
+    }
+    default: fatal("internal: statement has no value");
+    }
+    s->ty = t;
+    return t;
+  }
+
   void stmt(Stmt* s) {
     switch (s->k) {
     case SK::Let: {
@@ -546,17 +610,7 @@ struct Sema {
     case SK::Break: case SK::Continue:
       if (!loops) errorAt(s->loc, "'%s' outside of a loop", s->k == SK::Break ? "break" : "continue");
       break;
-    case SK::Block: {
-      u32 mark = scope.n;
-      bool dead = false, warned = false;
-      for (Stmt* b : s->body) {
-        if (dead && !warned) { warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed"); warned = true; }
-        stmt(b);
-        dead |= terminates(b);
-      }
-      scope.resize(mark);
-      break;
-    }
+    case SK::Block: block(s, false, nullptr); break;
     }
   }
 
@@ -599,7 +653,12 @@ struct Sema {
       fn = f;
       scope.clear();
       for (Param& p : f->params) scope.push(ScopeEnt{p.name, p.var});
-      stmt(f->body);
+      // the value ending the body of a function with a result is returned
+      if (f->ret->kind != Type::Void && f->body->tail) {
+        if (Type* t = valueOf(f->body, f->ret)) same(tailLoc(f->body), t, f->ret);
+      } else {
+        stmt(f->body);
+      }
       unusedVars(f);
     }
     // an object exports all its functions and needs no main

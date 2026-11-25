@@ -77,8 +77,7 @@ fn sha256(*u8 p, i64 n, *u8 out) {
     while i < r { tail[i] = p[full * 64 + i]; i += 1; }
     tail[r] = 0x80;
     i = r + 1;
-    i64 len = 64;
-    if r >= 56 { len = 128; }
+    const i64 len = if r < 56 { 64 } else 128;
     while i < len - 8 { tail[i] = 0; i += 1; }
     const u64 bits = n as u64 * 8;
     i = 0;
