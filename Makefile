@@ -4,9 +4,9 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -I. -Isrc -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
+CXXFLAGS += -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
 
-SRC := $(shell find src front codegen -name "*.cc" | sort)
+SRC := $(shell find comp front codegen -name "*.cc" | sort)
 OBJ := $(SRC:%.cc=build/%.o)
 
 all: build/rivr

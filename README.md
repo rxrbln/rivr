@@ -87,7 +87,7 @@ Working end to end on all targets:
   legalization pass (carry chains, branchless 64-bit shifts, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
-  (`src/prelude.cc`, with libgcc names).
+  (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
@@ -215,12 +215,12 @@ fn i64 main() {
 
 | File | Purpose |
 |------|---------|
-| `src/main.cc` | Compiler driver |
-| `src/util.*` | `Vec`, `Arena`, string interning |
-| `src/diag.*` | Errors, warnings, notes and their options |
-| `src/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
-| `src/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
-| `src/prelude.cc` | Runtime helpers in rivr for 32-bit targets |
+| `comp/main.cc` | Compiler driver |
+| `comp/util.*` | `Vec`, `Arena`, string interning |
+| `comp/diag.*` | Errors, warnings, notes and their options |
+| `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
+| `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
+| `comp/prelude.cc` | Runtime helpers in rivr for 32-bit targets |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
 | `front/lower.cc` | AST to SSA lowering |
@@ -235,8 +235,8 @@ fn i64 main() {
 | `tests/lib/` | Runtime library in rivr and the per-target syscall layer |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
-directories; shared core files stay in `src/`. Includes resolve against the
-project root and `src/` (`-I. -Isrc`), for example `front/ast.h`,
+directories; shared core files stay in `comp/`. Includes resolve against the
+project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 `codegen/target.h` or `ir.h`.
 
 ## Known limitations and next steps
