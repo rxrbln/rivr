@@ -1,0 +1,49 @@
+fn swap(a: *i64, b: *i64) {
+    let t = *a;
+    *a = *b;
+    *b = t;
+}
+fn sum(p: *i32, n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n { s += p[i] as i64; i += 1; }
+    return s;
+}
+fn fill(p: *u16, n: i64, v: u16) {
+    var i: i64 = 0;
+    while i < n { p[i] = v + i as u16; i += 1; }
+}
+fn main() {
+    var x: i64 = 3;
+    var y: i64 = 4;
+    swap(&x, &y);
+    println(x * 10 + y);
+    var a: [i32; 10];
+    var i: i64 = 0;
+    while i < 10 { a[i] = (i * i) as i32 - 20; i += 1; }
+    println(sum(&a[0], 10));
+    a[3] += 100;
+    println(a[3] as i64);
+    var big: [u16; 100];
+    println(big[99] as i64);
+    fill(&big[0], 100, 65530);
+    println(big[0] as i64);
+    println(big[99] as i64);
+    var m: [[u8; 4]; 4];
+    var r: i64 = 0;
+    while r < 4 {
+        var c: i64 = 0;
+        while c < 4 { m[r][c] = (r * 4 + c) as u8; c += 1; }
+        r += 1;
+    }
+    println(m[2][3] as i64 + m[3][0] as i64);
+    let pm: *[u8; 4] = &m[1];
+    println((*pm)[2] as i64);
+    let p: *u8 = &m[0][0];
+    println(p[15] as i64);
+    var cnt: i64 = 0;
+    let pc = &cnt;
+    *pc += 5;
+    *pc *= 3;
+    println(cnt);
+}

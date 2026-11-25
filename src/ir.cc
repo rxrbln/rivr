@@ -1,0 +1,164 @@
+// rivr - SSA IR utilities: use lists, cleanup, printing
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "ir.h"
+
+static const char* opNames[] = {
+  "const", "arg", "slot", "global",
+  "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
+  "neg", "not",
+  "eq", "ne", "lts", "les", "ltu", "leu",
+  "sext", "zext",
+  "load", "store",
+  "phi", "call", "syscall",
+  "br", "condbr", "ret",
+};
+
+const char* opName(Op o) { return opNames[(int)o]; }
+
+bool isPure(Op o) {
+  switch (o) {
+  case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: return false;
+  default: return true;
+  }
+}
+
+void addArg(Inst* i, Inst* a) {
+  i->args.push(a);
+  a->users.push(i);
+}
+
+void removeUser(Inst* v, Inst* user) {
+  for (u32 k = 0; k < v->users.n; k++)
+    if (v->users[k] == user) { v->users.erase(k); return; }
+}
+
+void replaceAllUses(Inst* old, Inst* nw) {
+  for (Inst* u : old->users)
+    for (Inst*& a : u->args)
+      if (a == old) { a = nw; nw->users.push(u); }
+  old->users.clear();
+}
+
+static void removePred(Block* s, Block* p) {
+  for (u32 k = s->preds.n; k-- > 0;) {
+    if (s->preds[k] != p) continue;
+    s->preds.erase(k);
+    for (Inst* i : s->insts) {
+      if (i->op != Op::Phi || i->dead) continue;
+      removeUser(i->args[k], i);
+      i->args.erase(k);
+    }
+  }
+}
+
+static void killInst(Inst* i) {
+  for (Inst* a : i->args) removeUser(a, i);
+  i->args.clear();
+  i->dead = true;
+}
+
+void irCleanup(IRFunc* f) {
+  // reachability from entry
+  for (Block* b : f->blocks) b->reachable = false;
+  Vec<Block*> work;
+  f->blocks[0]->reachable = true;
+  work.push(f->blocks[0]);
+  while (work.n) {
+    Block* b = work.back();
+    work.pop();
+    for (Block* s : b->succs)
+      if (!s->reachable) { s->reachable = true; work.push(s); }
+  }
+  for (Block* b : f->blocks) {
+    if (b->reachable) continue;
+    for (Block* s : b->succs)
+      if (s->reachable) removePred(s, b);
+    for (Inst* i : b->insts) killInst(i);
+  }
+  u32 nb = 0;
+  for (Block* b : f->blocks)
+    if (b->reachable) f->blocks[nb++] = b;
+  f->blocks.resize(nb);
+
+  // phis made trivial by removed predecessors
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->op != Op::Phi || i->dead) continue;
+        Inst* same = nullptr;
+        bool trivial = true;
+        for (Inst* a : i->args) {
+          if (a == i || a == same) continue;
+          if (same) { trivial = false; break; }
+          same = a;
+        }
+        if (!trivial || !same) continue;
+        killInst(i);
+        replaceAllUses(i, same);
+        changed = true;
+      }
+  }
+
+  // dead code elimination
+  Vec<Inst*> wl;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) wl.push(i);
+  work.clear();
+  while (wl.n) {
+    Inst* i = wl.back();
+    wl.pop();
+    if (i->dead || i->users.n || !isPure(i->op)) continue;
+    for (Inst* a : i->args) wl.push(a);
+    killInst(i);
+  }
+
+  // compact and renumber
+  u32 id = 0, bid = 0;
+  for (Block* b : f->blocks) {
+    b->id = bid++;
+    u32 k = 0;
+    for (Inst* i : b->insts)
+      if (!i->dead) { i->id = id++; b->insts[k++] = i; }
+    b->insts.resize(k);
+  }
+  f->nextId = id;
+}
+
+void irPrint(IRModule& m, FILE* out) {
+  for (IRFunc* f : m.funcs) {
+    fprintf(out, "fn %s(%u)%s {\n", S(f->name), f->nparams, f->retVal ? " -> w" : "");
+    for (u32 s = 0; s < f->slots.n; s++)
+      fprintf(out, "  slot%u: %u bytes, align %u\n", s, f->slots[s].size, f->slots[s].align);
+    for (Block* b : f->blocks) {
+      fprintf(out, "b%u:", b->id);
+      if (b->preds.n) {
+        fprintf(out, "  ; preds");
+        for (Block* p : b->preds) fprintf(out, " b%u", p->id);
+      }
+      fputc('\n', out);
+      for (Inst* i : b->insts) {
+        fprintf(out, "  ");
+        if (i->ty != IT_VOID) fprintf(out, "%%%u = ", i->id);
+        fprintf(out, "%s", opName(i->op));
+        switch (i->op) {
+        case Op::Const: fprintf(out, " %lld", (long long)i->imm); break;
+        case Op::Arg: fprintf(out, " %lld", (long long)i->imm); break;
+        case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
+        case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
+        case Op::SExt: case Op::ZExt: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::Load: fprintf(out, "%c%u", i->sign ? 's' : 'u', i->size * 8); break;
+        case Op::Store: fprintf(out, "%u", i->size * 8); break;
+        case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
+        default: break;
+        }
+        for (u32 k = 0; k < i->args.n; k++) fprintf(out, "%s%%%u", k ? ", " : " ", i->args[k]->id);
+        if (i->op == Op::Br) fprintf(out, " b%u", i->tgt[0]->id);
+        if (i->op == Op::CondBr) fprintf(out, ", b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
+        fputc('\n', out);
+      }
+    }
+    fprintf(out, "}\n\n");
+  }
+}

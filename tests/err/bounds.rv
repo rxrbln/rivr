@@ -1,0 +1,2 @@
+// error: index out of bounds
+fn main() { var a: [i64; 4]; a[4] = 1; }

@@ -1,0 +1,54 @@
+// rivr - minimal Linux runtime written in rivr
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn write(fd: i64, p: *u8, n: i64) -> i64 {
+    return syscall(64, fd, p, n);
+}
+
+fn exit(code: i64) {
+    syscall(93, code);
+}
+
+fn strlen(s: *u8) -> i64 {
+    var n: i64 = 0;
+    while s[n] != 0 { n += 1; }
+    return n;
+}
+
+fn puts(s: *u8) {
+    write(1, s, strlen(s));
+}
+
+fn putc(c: u8) {
+    var b: [u8; 1];
+    b[0] = c;
+    write(1, &b[0], 1);
+}
+
+fn print_u64(v: u64) {
+    var buf: [u8; 24];
+    var i: i64 = 24;
+    var x = v;
+    while true {
+        i -= 1;
+        buf[i] = (x % 10) as u8 + '0';
+        x /= 10;
+        if x == 0 { break; }
+    }
+    write(1, &buf[i], 24 - i);
+}
+
+fn print_i64(v: i64) {
+    if v < 0 {
+        putc('-');
+        print_u64(0 - v as u64);
+    } else {
+        print_u64(v as u64);
+    }
+}
+
+fn println(v: i64) {
+    print_i64(v);
+    putc('\n');
+}

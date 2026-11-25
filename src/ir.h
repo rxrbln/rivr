@@ -1,0 +1,92 @@
+// rivr - RISC-like SSA intermediate representation
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "util.h"
+
+// All integer values are machine words (64 bit). Narrow types exist only in
+// memory accesses and through explicit SExt/ZExt normalization.
+enum class Op : u8 {
+  Const, Arg, Slot, Global,
+  Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrL, ShrA,
+  Neg, Not,
+  Eq, Ne, LtS, LeS, LtU, LeU,
+  SExt, ZExt,        // imm = source bit width
+  Load, Store,       // size in bytes, sign for loads
+  Phi, Call, Syscall,
+  Br, CondBr, Ret,
+};
+
+enum IType : u8 { IT_VOID, IT_W };
+
+struct Block;
+
+struct Inst {
+  Op op;
+  u8 ty = IT_W;
+  u8 size = 0;
+  bool sign = false;
+  bool dead = false;
+  u32 id = 0;
+  i64 imm = 0;
+  Vec<Inst*> args;
+  Vec<Inst*> users;
+  Block* bb = nullptr;
+  Block* tgt[2] = {nullptr, nullptr};
+  Inst* fwd = nullptr;   // replacement of a removed phi
+};
+
+struct Block {
+  u32 id = 0;
+  Vec<Inst*> insts;
+  Vec<Block*> preds, succs;
+  // SSA construction state
+  bool sealed = false;
+  bool reachable = false;
+  Vec<Inst*> defs;
+  Vec<std::pair<u32, Inst*>> incomplete;
+  Inst* term() {
+    if (!insts.n) return nullptr;
+    Op o = insts.back()->op;
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret ? insts.back() : nullptr;
+  }
+};
+
+struct Slot { u32 size, align; };
+
+struct IRFunc {
+  Sym name = 0;
+  u32 index = 0;
+  u32 nparams = 0;
+  bool retVal = false;
+  Vec<Block*> blocks;
+  Vec<Slot> slots;
+  u32 nextId = 0;
+};
+
+struct Global {
+  Sym name = 0;
+  Vec<u8> data;
+  u32 align = 1;
+  bool ro = true;
+};
+
+struct IRModule {
+  Arena A;
+  Vec<IRFunc*> funcs;
+  Vec<Global> globals;
+  u32 mainIdx = 0;
+  bool mainRet = false;
+};
+
+inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
+bool isPure(Op o);
+const char* opName(Op o);
+void addArg(Inst* i, Inst* a);
+void removeUser(Inst* v, Inst* user);
+void replaceAllUses(Inst* old, Inst* nw);
+void irCleanup(IRFunc* f);
+void irPrint(IRModule& m, FILE* out);
+
+struct Module;
+void lowerModule(Module& m, IRModule& M);

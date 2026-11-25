@@ -1,0 +1,28 @@
+// rivr - lexer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "util.h"
+
+enum Tok : u16 {
+  T_EOF, T_IDENT, T_INT, T_STR,
+  T_FN, T_LET, T_VAR, T_IF, T_ELSE, T_WHILE, T_RETURN, T_BREAK, T_CONTINUE,
+  T_TRUE, T_FALSE, T_AS,
+  T_LPAREN, T_RPAREN, T_LBRACE, T_RBRACE, T_LBRACK, T_RBRACK,
+  T_COMMA, T_SEMI, T_COLON, T_ARROW,
+  T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT, T_AMP, T_PIPE, T_CARET, T_TILDE, T_BANG,
+  T_SHL, T_SHR, T_EQ, T_NE, T_LT, T_LE, T_GT, T_GE, T_ANDAND, T_OROR,
+  T_ASSIGN, T_PLUSEQ, T_MINUSEQ, T_STAREQ, T_SLASHEQ, T_PERCENTEQ,
+  T_AMPEQ, T_PIPEEQ, T_CARETEQ, T_SHLEQ, T_SHREQ,
+  T_COUNT
+};
+
+struct Token {
+  Tok k = T_EOF;
+  Loc loc;
+  u64 ival = 0;
+  Sym sym = 0;
+};
+
+const char* tokName(Tok t);
+void lexFile(u32 file, Vec<Token>& out);

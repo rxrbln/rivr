@@ -1,0 +1,108 @@
+// rivr - core language AST and types
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "lex.h"
+
+struct Type {
+  enum Kind : u8 { Void, Bool, Int, Ptr, Array } kind = Void;
+  u8 bits = 0;
+  bool sign = false;
+  Type* elem = nullptr;
+  u64 len = 0;
+  Type* ptrTo = nullptr;  // cached pointer type
+  Vec<Type*> arrays;      // cached array types of this element
+  u64 size() const;
+  u32 align() const;
+  bool isInt() const { return kind == Int; }
+};
+
+struct Types {
+  Arena A;
+  Type *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
+  void init();
+  Type* ptr(Type* e);
+  Type* array(Type* e, u64 n);
+};
+extern Types types;
+const char* typeName(Type* t);
+
+struct TypeExpr {
+  enum K : u8 { Name, Ptr, Array } k = Name;
+  Loc loc;
+  Sym name = 0;
+  TypeExpr* elem = nullptr;
+  u64 len = 0;
+};
+
+struct Var;
+struct Func;
+
+enum class EK : u8 { Int, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast };
+
+struct Expr {
+  EK k = EK::Int;
+  Tok op = T_EOF;
+  bool neg = false;      // negated integer literal
+  u8 builtin = 0;        // 1: syscall
+  Loc loc;
+  Type* ty = nullptr;
+  u64 ival = 0;
+  Sym sym = 0;
+  Expr *a = nullptr, *b = nullptr;
+  Slice<Expr*> args;
+  TypeExpr* te = nullptr;
+  Var* var = nullptr;
+  Func* fn = nullptr;
+};
+
+enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block };
+
+struct Stmt {
+  SK k = SK::Expr;
+  Tok op = T_EOF;        // compound assignment operator
+  bool mut = false;
+  Loc loc;
+  Sym name = 0;
+  TypeExpr* te = nullptr;
+  Expr *e = nullptr, *lhs = nullptr;
+  Stmt *then_ = nullptr, *else_ = nullptr;
+  Slice<Stmt*> body;
+  Var* var = nullptr;
+};
+
+struct Var {
+  Sym name = 0;
+  Loc loc;
+  Type* ty = nullptr;
+  bool mut = false;
+  bool mem = false;      // lives in a stack slot (array or address taken)
+  u32 id = 0;
+};
+
+struct Param {
+  Sym name;
+  Loc loc;
+  bool mut;
+  TypeExpr* te;
+  Var* var;
+};
+
+struct Func {
+  Sym name = 0;
+  Loc loc;
+  Slice<Param> params;
+  TypeExpr* retTe = nullptr;
+  Type* ret = nullptr;
+  Stmt* body = nullptr;
+  u32 index = 0;
+  Vec<Var*> vars;
+};
+
+struct Module {
+  Arena A;
+  Vec<Func*> funcs;
+};
+
+void parseTokens(Vec<Token>& toks, Module& m);
+void sema(Module& m);

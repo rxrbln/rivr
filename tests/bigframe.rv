@@ -1,0 +1,16 @@
+fn touch(p: *u8, n: i64) -> i64 {
+    var s: i64 = 0;
+    var i: i64 = 0;
+    while i < n { s += p[i] as i64; i += 1; }
+    return s;
+}
+fn main() {
+    var buf: [u8; 70000];
+    var x: i64 = 7;
+    let px = &x;
+    buf[0] = 1;
+    buf[69999] = 2;
+    buf[35000] = 3;
+    println(touch(&buf[0], 70000));
+    println(*px + buf[69999] as i64);
+}

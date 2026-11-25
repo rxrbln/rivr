@@ -1,0 +1,60 @@
+// rivr - RISC-V 64 target (RV64IM)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "../target.h"
+
+namespace rv {
+
+enum Reg : u32 {
+  ZERO = 0, RA = 1, SP = 2, GP = 3, TP = 4, T0 = 5, T1 = 6, T2 = 7,
+  S0 = 8, S1 = 9, A0 = 10, A7 = 17, S2 = 18, S11 = 27, T3 = 28, T6 = 31,
+};
+
+enum Op : u16 {
+  ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND,
+  MUL, MULH, DIV, DIVU, REM, REMU,
+  ADDI, SLTI, SLTIU, XORI, ORI, ANDI, ADDIW,
+  SLLI, SRLI, SRAI,
+  LB, LH, LW, LD, LBU, LHU, LWU,
+  SB, SH, SW, SD,
+  BEQ, BNE, BLT, BGE, BLTU, BGEU,
+  LUI, AUIPC, JAL, JALR, ECALL,
+  // pseudo instructions
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  OP_COUNT
+};
+
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_P };
+
+struct OpInfo { const char* name; u8 fmt, opc, f3, f7; };
+extern const OpInfo info[OP_COUNT];
+
+inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
+
+inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mB(u16 op, u32 a, u32 b, u32 blk) { MInst m; m.op = op; m.nu = 2; m.r[0] = a; m.r[1] = b; m.sym = blk; return m; }
+inline MInst mU(u16 op, u32 rd, i64 imm) { MInst m; m.op = op; m.nd = 1; m.r[0] = rd; m.imm = imm; return m; }
+inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+void li(Vec<MInst>& out, u32 rd, i64 v);
+const char* regName(u32 r, char* buf);
+
+struct RV64 : Target {
+  RV64();
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void print(IRModule& m, MFunc& f, FILE* out) override;
+};
+
+} // namespace rv

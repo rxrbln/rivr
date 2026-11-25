@@ -1,0 +1,32 @@
+fn main() {
+    let a: i64 = 1000;
+    let b: i64 = -7;
+    println(a + b);
+    println(a - b);
+    println(a * b);
+    println(a / b);
+    println(a % b);
+    println(-a / 7);
+    println(-a % 7);
+    println(a & 0xff);
+    println(a | 7);
+    println(a ^ b);
+    println(~a);
+    println(a << 20);
+    println(b >> 1);
+    println((b as u64 >> 60) as i64);
+    println(9223372036854775807);
+    println(-9223372036854775808);
+    println(0x123456789abcdef0);
+    println(1 + 2 * 3 - 4 / 2);
+    println((1 + 2) * (3 - 4));
+    let big: i64 = 0x7fff_ffff;
+    println(big + 1);
+    println(-2048);
+    println(2047);
+    println(2048);
+    println(-2049);
+    println(0x80000000);
+    println(0xfffff800);
+    println(0x7ffff800);
+}

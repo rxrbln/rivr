@@ -1,0 +1,4 @@
+fn main() {
+    puts("hello, rivr\n");
+    puts("tab\tand \"quotes\"\n");
+}

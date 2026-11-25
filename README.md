@@ -1,219 +1,163 @@
-# A simply minimal programming language for the future
+# rivr
 
-In a world where new hyped language compilers and runtime std libraries are implemented in 4GB of sources, it's time for a reset.
+A minimal native code generator and a lightweight C++/Rust-like systems
+programming language.
 
-At the foundation is Nýr, a portable micro-IR (µIR) designed for efficient and flexible code generation across RISC and CISC CPU ISAs. Built on top of Nýr is Nova, a new minimal high-level language that embraces modern programming principles. Together, Nýr and Nova represent a bold step toward a leaner, more elegant future in software development.
-Nava isn't just a language it's a philosophy: that the complexity of modern systems is not a necessity but a choice. Nava chooses minimalism, portability and readability.
+Copyright (C) 2026 René Rebe <rene@exactco.de>
+Licensed under the GNU General Public License, version 2 (GPL-2.0).
 
-# 🛰️ Nova Language Syntax Sheet
+## Goal
 
-Nova is a modern simplified C++ with a touch of Lua, designed for clarity and modern expression. It uses `fn` for function declarations, first class multiple return times and omits parentheses for conditional statements, and optional curly braces for single expression functions, too.
+- Small: the whole toolchain should stay within about 10x the size of LuaJIT
+  (LuaJIT is about 480 KB, so the budget is about 5 MB).
+- Native code for CISC and RISC CPUs, with SIMD ISA extensions supported later.
+- No dependency on an external assembler, linker or a large backend such as
+  LLVM.
 
----
+## Architecture
 
-## 📃 Comments
-
-```nova
-// Single-line comment
-
-/* 
-  Multi-line
-  comment 
-*/
-```
-
----
-
-## 🧠 Keywords
+Basically an ultra-minimal LLVM, built in layers:
 
 ```
-fn       if       else     for      return
-break    continue class    enum
-typeof   sizeof   switch   case
-import   template try      catch
+  high-level language
+        |  overlays: pre-processing passes for advanced features
+        v
+  core language (statically typed, small)
+        |  lowering
+        v
+  RISC-like SSA IR (target independent)
+        |  instruction selection, register allocation, encoding
+        v
+  machine code buffer --> ELF (AOT) / executable memory (JIT)
 ```
 
----
+- **High-level language:** what users write. Advanced features are not built
+  into the compiler core. They are overlays: pre-processing passes that
+  rewrite the source into the core language.
+- **Core language:** small and statically typed. It is the only language the
+  front-end proper type-checks and lowers.
+- **RISC-like SSA IR:** a load/store, three-address IR in SSA form with
+  simple, regular operations. It maps directly onto RISC targets; on CISC
+  (x86-64), instruction selection folds operations into memory operands and
+  addressing modes.
+- **Backends:** one per target ISA. Each emits machine code straight into a
+  buffer, with no external assembler.
 
-## 🔤 Literals
+## Design decisions
 
-```nova
-123         // integer
-3.14        // float
-"hello"     // string
-'c'         // char
-true, false // boolean
-null        // null value
+| Area             | Decision                                                      |
+|------------------|---------------------------------------------------------------|
+| Implementation   | Bootstrap compiler in lightweight C++ (C++17, no exceptions or RTTI, own containers), later self-hosted in rivr |
+| Compilation      | AOT and JIT share one backend that writes machine code to a buffer |
+| AOT output       | ELF relocatables and executables                               |
+| JIT              | The same code buffer, mapped executable and run in-process     |
+| Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
+| Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
+| Borrow checking  | No full borrow checker (a simple local one may come later)     |
+| SIMD             | Deferred: vectorization comes later                            |
+
+## Targets
+
+The backend is designed for both CISC and RISC from the start:
+
+- x86-64 (CISC)
+- AArch64 (RISC)
+- RISC-V 64 (RISC)
+- ppc64le (RISC)
+
+Non-native targets are tested with qemu user-mode emulation.
+
+## Status
+
+The bootstrap compiler is about 3300 lines of C++. Built with `-Os` and
+stripped, the binary is about 84 KB.
+
+Working end to end on RISC-V 64:
+
+- Lexer, recursive descent parser, and type checker for the core language (v0)
+- Lowering straight to SSA form (Braun et al.), with constant folding and
+  dead code elimination
+- A target-independent linear scan register allocator. It handles
+  calling-convention constraints and spills through reserved scratch registers.
+- RISC-V 64 (RV64IM) backend: instruction selection, frame layout, branch
+  relaxation, and direct binary encoding
+- A built-in linker that writes static ELF executables (no libc). The
+  runtime in `tests/lib/std.rv` is written in rivr and uses `syscall`.
+
+## Building and testing
+
+```
+make                  # builds build/rivr
+make test             # compiles tests/*.rv and runs them under qemu-riscv64
+build/rivr tests/lib/std.rv prog.rv -o prog
+build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
----
+Each test compares the exit code (a `// exit: N` comment, default 0) and,
+if a `tests/NAME.expect` file exists, the program's stdout. Tests in
+`tests/err/` must fail to compile with the message given in their
+`// error:` comment.
 
-## 🧮 Operators
+## Core language v0
 
-```nova
-+   -   *   /   %         // arithmetic
-==  !=  <   >   <=  >=    // comparison
-&&  ||  !                 // logical
-&   |   ^   ~   <<  >>    // bitwise
-=   +=  -=  *=  /=  ...   // assignment
 ```
+fn fib(n: i64) -> i64 {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
 
----
-
-## 🏗️ Functions
-
-```nova
-fn main() {
-  print("Hello, " + name)
+fn main() -> i64 {
+    var buf: [u8; 16];            // zero-initialized stack array
+    let p: *u8 = &buf[0];
+    var i: i64 = 0;
+    while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
+    syscall(64, 1, p, 10);        // write(1, buf, 10)
+    return fib(10);
 }
 ```
 
-*curly braces are optional for single expressions for functions, too*
+- **Types:** `i8` to `i64`, `u8` to `u64`, `bool`, pointers `*T`, and fixed
+  arrays `[T; N]`.
+- **Variables:** `let` is immutable, `var` is mutable. Types are inferred
+  from the initializer. Untyped integer literals take the type of their context.
+- **Statements:** `if` / `else if` / `else`, `while`, `break`, `continue`, `return`,
+  and assignment including compound forms (`+=` ... `>>=`).
+- **Operators:** Rust-like precedence. Comparisons cannot be chained,
+  `&&` and `||` short-circuit, and `as` is an explicit cast.
+- **Integer arithmetic:** wraps at the width of its type.
+- **Strings:** string literals have type `*u8` and are NUL-terminated
+  read-only data.
+- **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
-```nova
-fn main()
-  print("Hello, " + name)
-```
+## Source layout
 
-natively supports multiple return values just likr arguments, too
+| File | Purpose |
+|------|---------|
+| `src/util.*` | `Vec`, `Arena`, string interning, diagnostics |
+| `src/lex.*`, `src/parse.cc` | Lexer and parser for the core language |
+| `src/ast.h`, `src/sema.cc` | AST, types, name resolution and type checking |
+| `src/ir.*`, `src/lower.cc` | RISC-like SSA IR, AST to SSA lowering, cleanup |
+| `src/target.h`, `src/regalloc.cc` | Machine IR, target interface, register allocator |
+| `src/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
+| `src/elf.cc` | Static ELF64 executable writer |
 
-```nova
-fn int, int test(int x, int y)
-  return x, y
+## Known limitations and next steps
 
-int v, error = test(x, y)
-```
+- Block layout follows creation order. The long-range conditional branch
+  path exists in the encoder but no test reaches it yet. A reverse
+  postorder layout should come next.
+- No move coalescing: phi copies and calling-convention moves remain as
+  `mv` instructions.
+- No runtime bounds checks yet; only constant indices are checked at
+  compile time.
+- Not yet implemented: structs, globals, floats, and the ELF relocatable
+  and JIT outputs.
 
----
+## Open questions
 
-## 🔁 Control Structures
-
-### If/Else
-
-```nova
-if x > 0 {
-  print("Positive")
-} else {
-  print("Negative or zero")
-}
-```
-
-### For (one one way to loop)
-
-```nova
-for int i = 0; i < 10; ++i {
-  print(i)
-}
-```
-
-*for iterators and generators, too*
-
-```nova
-for string s = it.next() {
-  print(i)
-}
-```
-
----
-
-## 🧱 Data Structures
-
-Only one way to structure and object-oriented classes.
-
-### Class
-
-```nova
-class Vec2 {
-  float x,
-  i32 y,
-}
-```
-
-### Enum
-
-```nova
-enum Color {
-  Red,
-  Green,
-  Blue,
-}
-```
-
----
-
-## 🧩 Match Expression
-
-```nova
-switch color {
-  case Red:
-    print("Stop")
-  case Green:
-    print("Go")
-  default: 
-    print("Wait")
-}
-```
-
----
-
-## 📦 Modules
-
-Nova does not use a pre-processor and will find defines from module exports.
-
-```nova
-import math
-
-fn main() {
-  print(math.sqrt(16))
-}
-```
-
-## ⚠️ Exceptions
-
-Nova will support basic exception handling using `throw` and `catch`.
-
-### Throwing an Exception
-
-```nova
-fn risky()
-  throw "Something went wrong"
-```
-
-### Catching Exceptions
-
-```nova
-fn main() {
-  try
-    risky()
-  catch err
-    print("Error was: " + err)
-}
-```
-
-You can catch exceptions using a scoped `try`/`catch` block. The error object can be a string or structured data depending on the throw.
-
----
-
-## 🧬 Generics
-
-Nova will eventually support generics using the `template` keyword before `fn` or `class`.
-
-### Generic Function
-
-```nova
-template<T>
-fn T identity(T value) {
-  return value
-}
-```
-
-### Generic Class
-
-```nova
-template<T>
-class Box {
-  T value
-}
-```
-
-Generics allow type-safe, reusable code without sacrificing readability.
+- The order in which targets are brought up
+- Surface syntax details
+- Which features belong in the core language and which become overlays
+  (for example generics, traits, RAII/Drop, Option/Result)
+- How overlays are written (built-in passes, or user-definable in rivr)
+- How SIMD will be exposed, when that work starts
