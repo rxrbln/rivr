@@ -73,8 +73,8 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 10900 lines of C++, with four backend families. Built
-with `-Os` and stripped, the binary is about 263 KB.
+The bootstrap compiler is about 12400 lines of C++, with four backend families. Built
+with `-Os` and stripped, the binary is about 315 KB.
 
 Working end to end on all targets:
 
