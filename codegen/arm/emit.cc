@@ -8,8 +8,8 @@
 namespace arm {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv",
-  "addi", "subi", "ubfm", "sbfm", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
+  "addi", "subi", "ubfm", "sbfm", "extr", "movz", "movn", "movk", "cmp", "cmpi", "cset",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
@@ -20,7 +20,7 @@ static const char* names[OP_COUNT] = {
 // R-form base opcodes, rd | rn << 5 | rm << 16
 static const u32 rOps[] = {
   0x8B000000, 0xCB000000, 0x8A000000, 0xAA000000, 0xCA000000, 0xAA200000, 0x9B007C00,
-  0x9AC00C00, 0x9AC00800, 0x9AC02000, 0x9AC02400, 0x9AC02800,
+  0x9AC00C00, 0x9AC00800, 0x9AC02000, 0x9AC02400, 0x9AC02800, 0x9AC02C00, 0x1AC02C00,
 };
 
 // load/store: unsigned scaled immediate opcode and access size
@@ -41,6 +41,7 @@ ARM::ARM() {
   dwarfRA = 30;
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
+  rotWidths = 4 | 8;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
   pageSize = 0x10000;
@@ -212,7 +213,7 @@ struct A64Emitter : Emitter {
   void encode(const MInst& m, u8 st, i64 here) override {
     switch (m.op) {
     case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL:
-    case SDIV: case UDIV: case LSLV: case LSRV: case ASRV:
+    case SDIV: case UDIV: case LSLV: case LSRV: case ASRV: case RORV: case RORVW:
       b32(rOps[m.op] | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm); break;
@@ -220,6 +221,11 @@ struct A64Emitter : Emitter {
       b32((m.op == UBFM ? 0xD3400000 : 0x93400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 |
           E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case EXTR: {
+      u32 n = E(m.r[1]);
+      b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
+      break;
+    }
     case MOVZ: case MOVN: case MOVK: {
       u32 base = m.op == MOVZ ? 0xD2800000 : m.op == MOVN ? 0x92800000 : 0xF2800000;
       b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));

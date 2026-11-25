@@ -7,7 +7,18 @@
 static bool isC(Inst* i) { return i->op == Op::Const; }
 static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
 
-bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s) {
+bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm) {
+  if (op == Op::RotL || op == Op::RotR) {
+    if (isC(a) && isC(b)) {
+      i64 r = foldRot(op, a->imm, b->imm, imm);
+      s.k = a->ty == IT_W ? canonW(r, wordBits) : r;
+      s.known = true;
+      return true;
+    }
+    // a full-width rotate by a multiple of the width keeps the value
+    if (isC(b) && !(b->imm & (imm - 1)) && imm == (a->ty == IT_I64 ? 64 : wordBits)) { s.value = a; return true; }
+    return false;
+  }
   if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k)) { s.known = true; return true; }
   // float identities do not hold for NaN and signed zeros
   if (isFloatTy(a->ty) || a->ty == IT_I64) return false;

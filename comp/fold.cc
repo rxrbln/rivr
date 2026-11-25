@@ -8,6 +8,13 @@ i64 extConst(i64 v, u32 bits, bool sign) {
   return sign ? (i64)((u64)v << sh) >> sh : (i64)(((u64)v << sh) >> sh);
 }
 
+i64 foldRot(Op op, i64 a, i64 n, u32 w) {
+  u64 m = w == 64 ? ~0ull : (1ull << w) - 1, x = (u64)a & m;
+  u32 s = (u32)n & (w - 1);
+  if (op == Op::RotR) s = (w - s) & (w - 1);
+  return s ? (i64)(((x << s) | (x >> (w - s))) & m) : (i64)x;
+}
+
 double decodeFloat(u8 ty, i64 bits) {
   if (ty == IT_F32) { float f; u32 u = (u32)bits; memcpy(&f, &u, 4); return f; }
   double d;

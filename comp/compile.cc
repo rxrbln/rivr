@@ -52,6 +52,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
+  M.rotWidths = T.rotWidths;
   lowerModule(m, M);
   exitOnErrors();
   if (M.wordBits == 32)

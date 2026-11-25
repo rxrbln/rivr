@@ -208,7 +208,7 @@ struct Sema {
     case EK::Binary:
       switch (e->op) {
       case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT:
-      case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR:
+      case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: case T_ROTL: case T_ROTR:
         return isLit(e->a) && isLit(e->b);
       default: return false;
       }
@@ -262,13 +262,16 @@ struct Sema {
       same(e->b->loc, value(e->b, types.tbool), types.tbool);
       return types.tbool;
     }
-    if (op == T_SHL || op == T_SHR) {
+    // rotates take their count modulo the width, any count is valid
+    bool rot = op == T_ROTL || op == T_ROTR;
+    if (op == T_SHL || op == T_SHR || rot) {
+      const char* what = rot ? "rotate" : "shift";
       Type* ta = value(e->a, ex);
       Type* tb = value(e->b, nullptr);
-      if (!bad(tb) && !tb->isInt()) errorAt(e->b->loc, "shift amount must be an integer");
+      if (!bad(tb) && !tb->isInt()) errorAt(e->b->loc, "%s amount must be an integer", what);
       if (bad(ta)) return ta;
-      if (!ta->isInt()) { errorAt(e->a->loc, "shift of non-integer '%s'", typeName(ta)); return types.terr; }
-      checkShift(e->b, ta);
+      if (!ta->isInt()) { errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta)); return types.terr; }
+      if (!rot) checkShift(e->b, ta);
       return ta;
     }
     bool cmp = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
@@ -566,10 +569,12 @@ struct Sema {
       if (s->op != T_EOF)
         if (Var* v = rootVar(s->lhs)) v->read = true;
       if (lt->kind == Type::Array) { errorAt(s->lhs->loc, "cannot assign whole arrays"); lt = types.terr; }
-      if (s->op == T_SHL || s->op == T_SHR) {
+      bool rot = s->op == T_ROTL || s->op == T_ROTR;
+      if (s->op == T_SHL || s->op == T_SHR || rot) {
         Type* rt = value(s->e, nullptr);
-        if ((!bad(lt) && !lt->isInt()) || (!bad(rt) && !rt->isInt())) errorAt(s->loc, "shift needs integer operands");
-        checkShift(s->e, lt);
+        if ((!bad(lt) && !lt->isInt()) || (!bad(rt) && !rt->isInt()))
+          errorAt(s->loc, "%s needs integer operands", rot ? "rotate" : "shift");
+        if (!rot) checkShift(s->e, lt);
       } else {
         same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
         bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;

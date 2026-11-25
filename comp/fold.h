@@ -7,6 +7,8 @@
 // IT_W constants are kept sign extended from the word size
 inline i64 canonW(i64 v, u32 wordBits) { return wordBits == 32 ? (i64)(i32)(u32)v : v; }
 i64 extConst(i64 v, u32 bits, bool sign);
+// RotL or RotR of the low w bits of a, zero extended
+i64 foldRot(Op op, i64 a, i64 n, u32 w);
 
 // binary operation on constants of operand type ty; compares yield 0 or 1.
 // false when the result is not a constant (division by zero)

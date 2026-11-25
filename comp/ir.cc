@@ -6,6 +6,7 @@
 static const char* opNames[] = {
   "const", "arg", "slot", "global",
   "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
+  "rotl", "rotr",
   "neg", "not",
   "eq", "ne", "lts", "les", "ltu", "leu",
   "sext", "zext",
@@ -167,7 +168,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u", i->sign ? 's' : 'u', i->size * 8); break;
         case Op::Store: fprintf(out, "%u", i->size * 8); break;
         case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

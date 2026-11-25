@@ -9,7 +9,7 @@ namespace x86 {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "imul", "addi", "subi", "andi", "ori", "xori", "imul3",
-  "neg", "not", "shl", "shr", "sar", "shli", "shri", "sari", "cmp", "cmpi", "test",
+  "neg", "not", "shl", "shr", "sar", "rol", "ror", "shli", "shri", "sari", "roli", "rori", "cmp", "cmpi", "test",
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
   "cqo", "idiv", "div", "movi",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
@@ -33,6 +33,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
+  rotWidths = 4 | 8;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
   elfAbsWord = 1;  // R_X86_64_64
@@ -82,7 +83,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(R11);
     break;
   }
-  case SHL: case SHR: case SAR: uses.push(RCX); break;
+  case SHL: case SHR: case SAR: case ROL: case ROR: uses.push(RCX); break;
   case CQO: uses.push(RAX); defs.push(RDX); break;
   case IDIV: case DIV:
     uses.push(RAX); uses.push(RDX);
@@ -209,7 +210,7 @@ struct X64Emitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SARI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
     case ADD: rr(0, true, {0x03}, r0, r2); break;
@@ -231,14 +232,14 @@ struct X64Emitter : Emitter {
       break;
     case NEG: rr(0, true, {0xF7}, 3, r0); break;
     case NOT: rr(0, true, {0xF7}, 2, r0); break;
-    case SHL: case SHR: case SAR: {
-      static const u32 ext[] = {4, 5, 7};
-      rr(0, true, {0xD3}, ext[m.op - SHL], r0);
+    case SHL: case SHR: case SAR: case ROL: case ROR: {
+      static const u32 ext[] = {4, 5, 7, 0, 1};
+      rr(0, !m.aux, {0xD3}, ext[m.op - SHL], r0);
       break;
     }
-    case SHLI: case SHRI: case SARI: {
-      static const u32 ext[] = {4, 5, 7};
-      rr(0, true, {0xC1}, ext[m.op - SHLI], r0);
+    case SHLI: case SHRI: case SARI: case ROLI: case RORI: {
+      static const u32 ext[] = {4, 5, 7, 0, 1};
+      rr(0, !m.aux, {0xC1}, ext[m.op - SHLI], r0);
       b8((u32)m.imm);
       break;
     }

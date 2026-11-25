@@ -14,11 +14,12 @@ enum Reg : u32 {
 
 enum Op : u16 {
   // rd, rn, rm
-  ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV,
+  ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV, RORV, RORVW,
   // rd, rn, imm (31 is SP)
   ADDI, SUBI,
   // rd, rn, imm = immr | imms << 8
   UBFM, SBFM,
+  EXTR,     // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
   MOVZ, MOVN, MOVK,
   // cmp rn, rm / cmp rn, #imm

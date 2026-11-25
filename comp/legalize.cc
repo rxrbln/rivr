@@ -81,6 +81,34 @@ struct Legalizer {
     return call(helper(name), old->args.p, old->args.n, ty, old, nullptr);
   }
 
+  // the count is a word, lowering truncates it
+  void rotate(Inst* i) {
+    Pair x = P(i->args[0]);
+    Inst* amt = i->args[1];
+    bool right = i->op == Op::RotR;
+    if (amt->op == Op::Const) {
+      u32 s = (u32)amt->imm & 63;
+      if (right) s = (64 - s) & 63;
+      Inst* lo = x.lo, *hi = x.hi;
+      if (s >= 32) { std::swap(lo, hi); s -= 32; }
+      if (!s) { setPair(i, lo, hi); return; }
+      setPair(i, w(Op::Or, w(Op::Shl, lo, k(s)), w(Op::ShrL, hi, k(32 - s))),
+              w(Op::Or, w(Op::Shl, hi, k(s)), w(Op::ShrL, lo, k(32 - s))));
+      return;
+    }
+    // branchless: swap the words when s >= 32, then a funnel shift by s mod 32
+    Inst* s = w(Op::And, amt, k(63));
+    if (right) s = w(Op::And, w(Op::Neg, s), k(63));
+    Inst* m = w(Op::Neg, w(Op::And, w(Op::ShrL, s, k(5)), k(1)));
+    Inst* nm = w(Op::Not, m);
+    Inst* lo = w(Op::Or, w(Op::And, x.lo, nm), w(Op::And, x.hi, m));
+    Inst* hi = w(Op::Or, w(Op::And, x.hi, nm), w(Op::And, x.lo, m));
+    Inst* t = w(Op::And, s, k(31));
+    Inst* inv = w(Op::Xor, t, k(31));  // 31 - t, x >> (32 - t) is (x >> 1) >> (31 - t)
+    setPair(i, w(Op::Or, w(Op::Shl, lo, t), w(Op::ShrL, w(Op::ShrL, hi, k(1)), inv)),
+            w(Op::Or, w(Op::Shl, hi, t), w(Op::ShrL, w(Op::ShrL, lo, k(1)), inv)));
+  }
+
   void shift(Inst* i) {
     Pair a = P(i->args[0]);
     Inst* amt = i->args[1];
@@ -207,6 +235,7 @@ struct Legalizer {
       if (i->ty != IT_I64) return w(i->op, a, P(b).lo);
       shift(i);
       return nullptr;
+    case Op::RotL: case Op::RotR: rotate(i); return nullptr;
     case Op::DivS: callHelper("__divdi3", i, IT_I64); return nullptr;
     case Op::DivU: callHelper("__udivdi3", i, IT_I64); return nullptr;
     case Op::RemS: callHelper("__moddi3", i, IT_I64); return nullptr;

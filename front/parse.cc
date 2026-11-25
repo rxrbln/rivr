@@ -101,7 +101,7 @@ struct Parser {
     case T_PIPE: return 4;
     case T_CARET: return 5;
     case T_AMP: return 6;
-    case T_SHL: case T_SHR: return 7;
+    case T_SHL: case T_SHR: case T_ROTL: case T_ROTR: return 7;
     case T_PLUS: case T_MINUS: return 8;
     case T_STAR: case T_SLASH: case T_PERCENT: return 9;
     default: return 0;
@@ -239,6 +239,7 @@ struct Parser {
   static bool continuesExpr(Tok k) {
     switch (k) {
     case T_PLUS: case T_SLASH: case T_PERCENT: case T_PIPE: case T_CARET: case T_SHL: case T_SHR:
+    case T_ROTL: case T_ROTR:
     case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: case T_ANDAND: case T_OROR:
     case T_AS:
       return true;
@@ -322,6 +323,8 @@ struct Parser {
     case T_CARETEQ: return T_CARET;
     case T_SHLEQ: return T_SHL;
     case T_SHREQ: return T_SHR;
+    case T_ROTLEQ: return T_ROTL;
+    case T_ROTREQ: return T_ROTR;
     default: return T_EOF;
     }
   }

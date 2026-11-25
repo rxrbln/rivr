@@ -451,6 +451,21 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::RotL: case ::Op::RotR: {
+      // only rotate left exists: a right rotate by s is a left one by -s
+      u32 bits = (u32)i->imm;
+      bool w = bits == 32;
+      if (isC(b)) {
+        u32 s = (u32)b->imm & (bits - 1);
+        if (i->op == ::Op::RotR) s = (bits - s) & (bits - 1);
+        put(mI(w ? ROTLWI : ROTLDI, v(i), reg(a), s));
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        if (i->op == ::Op::RotR) { u32 t = newV(); put(mI(NEG, t, rb, 0)); rb = t; }
+        put(mR(w ? ROTLW : ROTLD, v(i), ra, rb));
+      }
+      break;
+    }
     case ::Op::Neg: put(mI(NEG, v(i), reg(a), 0)); break;
     case ::Op::Not: { u32 ra = reg(a); put(mR(NOR, v(i), ra, ra)); break; }
     case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:

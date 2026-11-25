@@ -11,7 +11,8 @@ struct Simplified {
   bool known = false;
   i64 k = 0;
 };
-bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s);
+// imm is the width of RotL and RotR
+bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm = 0);
 
 // pure instructions without memory access, equal ones compute the same value
 bool numberable(Inst* i);

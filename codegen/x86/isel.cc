@@ -378,6 +378,22 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::RotL: case ::Op::RotR: {
+      // the 32-bit forms clear the upper half, as RotL/RotR define
+      int k = (int)i->op - (int)::Op::RotL;
+      u32 ra = reg(a);
+      put(mMV(v(i), ra));
+      MInst m;
+      if (isC(b)) {
+        m = m2i((u16)(ROLI + k), v(i), b->imm & (i->imm - 1));
+      } else {
+        put(mMV(RCX, reg(b)));
+        m.op = (u16)(ROL + k); m.nd = 1; m.nu = 1; m.r[0] = v(i); m.r[1] = v(i);
+      }
+      m.aux = i->imm == 32;
+      put(m);
+      break;
+    }
     case ::Op::Neg: case ::Op::Not: {
       u32 ra = reg(a);
       put(mMV(v(i), ra));

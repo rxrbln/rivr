@@ -17,6 +17,7 @@ static const char* names[OP_COUNT] = {
   "fcfid", "fctidz", "mtvsrd", "mfvsrd",
   "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "slwi", "srwi", "srawi", "clrlwi",
   "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
+  "rotlw", "rotld", "rotlwi", "rotldi",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -29,6 +30,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   bigEndian = be;
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
+  rotWidths = 4 | 8;  // 64-bit rotates on 32-bit PowerPC become word pairs in legalization
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
@@ -360,6 +362,10 @@ struct PpcEmitter : Emitter {
     case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31)); break;
     case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824)); break;
     case CLRLWI: b32(rlwinm(a, d, 0, (u32)m.imm, 31)); break;
+    case ROTLW: b32(23u << 26 | a << 21 | d << 16 | b << 11 | 31u << 1); break;
+    case ROTLD: b32(30u << 26 | a << 21 | d << 16 | b << 11 | 8u << 1); break;
+    case ROTLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31)); break;
+    case ROTLDI: b32(rld(0, a, d, (u32)m.imm, 0)); break;
     case CMPW: b32(xform(0, d, a, 0)); break;       // L=0, cr0
     case CMPLW: b32(xform(0, d, a, 32)); break;
     case CMPWI: b32(dform(11, 0, d, m.imm)); break;

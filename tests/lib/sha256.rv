@@ -41,8 +41,8 @@ fn sha256_blocks(*u32 h, *u8 p, i64 n) {
         while i < 64 {
             const u32 x = w[i - 15];
             const u32 y = w[i - 2];
-            const u32 s0 = (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^ x >> 3;
-            const u32 s1 = (y >> 17 | y << 15) ^ (y >> 19 | y << 13) ^ y >> 10;
+            const u32 s0 = (x >>> 7) ^ (x >>> 18) ^ x >> 3;
+            const u32 s1 = (y >>> 17) ^ (y >>> 19) ^ y >> 10;
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
             i += 1;
         }
@@ -50,9 +50,9 @@ fn sha256_blocks(*u32 h, *u8 p, i64 n) {
         u32 e = h[4]; u32 f = h[5]; u32 g = h[6]; u32 hh = h[7];
         i = 0;
         while i < 64 {
-            const u32 S1 = (e >> 6 | e << 26) ^ (e >> 11 | e << 21) ^ (e >> 25 | e << 7);
+            const u32 S1 = (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
             const u32 t1 = hh + S1 + (e & f ^ ~e & g) + k[i] + w[i];
-            const u32 S0 = (a >> 2 | a << 30) ^ (a >> 13 | a << 19) ^ (a >> 22 | a << 10);
+            const u32 S0 = (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
             const u32 t2 = S0 + (a & b ^ a & c ^ b & c);
             hh = g; g = f; f = e; e = d + t1;
             d = c; c = b; b = a; a = t1 + t2;

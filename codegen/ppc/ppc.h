@@ -40,6 +40,8 @@ enum Op : u16 {
   XORIS,                                 // d, a, uimm
   FCTIWZ,                                // d, a in FPRs
   STWU,                                  // frame allocation
+  ROTLW, ROTLD,                          // d, a, b (rlwnm, rldcl), rotlw zero extends
+  ROTLWI, ROTLDI,                        // d, a, imm (rlwinm, rldicl)
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };

@@ -91,7 +91,7 @@ Working end to end on all targets:
   classes (integer and floating point). It handles calling-convention
   constraints and spills through reserved per-class scratch registers.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
-  legalization pass (carry chains, branchless 64-bit shifts, pair compares,
+  legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
@@ -200,24 +200,26 @@ algorithm in portable C, built with `cc -O2`, and also calls OpenSSL's
 1 KiB and for the whole buffer, then reports the best of 5 runs over
 64 MiB.
 
-On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
+On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5). The clock differed
+between sessions, so only ratios from the same run compare:
 
 | Implementation | MB/s | ns/block | vs C |
 |----------------|------|----------|------|
-| rivr `-O1` | 225 | 284 | 0.48x |
-| C, `cc -O2` | 465 | 138 | 1.00x |
-| OpenSSL (SHA-NI) | 2801 | 23 | 6.0x |
+| rivr `-O1`, `>>>` rotates | 139 | 461 | 0.44x |
+| rivr `-O1`, rotates as shifts and `or` | 121 | 526 | 0.38x |
+| C, `cc -O2` | 317 | 202 | 1.00x |
+| OpenSSL (SHA-NI) | 2430 | 26 | 7.6x |
 
-`-O0` runs as fast as `-O1`. The main costs, from the `-S` listing of the
-round loop:
+`-O0` runs as fast as `-O1`. The main remaining costs, from the `-S`
+listing of the round loop:
 
 - The nine loop-carried values are spilled: the loop header stores them to
   the frame, and every use reloads one through a scratch register and
   copies it again.
 - `u32` operations use 64-bit instructions followed by a zero extension,
   instead of 32-bit instructions that clear the upper half for free.
-- Rotates are not recognized: each one is a shift, shift, extend and or,
-  instead of one `ror`.
+- Rotates written as `x >> n | x << (32 - n)` are not recognized as such;
+  `>>>` gives one `ror`.
 - Big-endian words are assembled from four byte loads instead of one load
   and `bswap`. Array indices are computed with `shl` and `add`, instead of
   scaled-index addressing.
@@ -358,6 +360,13 @@ fn i64 main() {
 - **Operators:** Rust-like precedence. Comparisons cannot be chained,
   `&&` and `||` short-circuit, and `as` is an explicit cast.
 - **Integer arithmetic:** wraps at the width of its type.
+- **Rotates:** `x <<< n` and `x >>> n` rotate left and right at the width of
+  `x`'s type, also as `<<<=` and `>>>=`, with shift precedence. The count
+  may be any integer and is taken modulo the width, so negative counts
+  rotate the other way. x86-64, AArch64 and PowerPC have native 32- and
+  64-bit rotates (`rol`/`ror`, `ror`/`extr`, `rlwnm`/`rldcl`). 8- and 16-bit
+  rotates, and all rotates on RISC-V (without Zbb), become two shifts and an
+  `or` with counts below the width.
 - **Floating point:** IEEE 754 `+ - * /`, unary `-` and comparisons, with no
   `%` or bit operations. A comparison with NaN is false, except `!=`. Float
   literals (`1.5`, `2e-3`, `1_000.25`) default to `f64` and are rounded for

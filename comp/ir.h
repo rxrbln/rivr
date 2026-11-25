@@ -9,6 +9,7 @@
 enum class Op : u8 {
   Const, Arg, Slot, Global,
   Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrL, ShrA,
+  RotL, RotR,        // imm = width in bits, the result is zero extended from it
   Neg, Not,
   Eq, Ne, LtS, LeS, LtU, LeU,
   SExt, ZExt,        // imm = source bit width
@@ -126,6 +127,7 @@ struct IRModule {
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
+  u8 rotWidths = 0;       // RotL/RotR widths the target has, bit n for 8 << n
   bool debug = false;
   Vec<DbgType> dbgTypes;
 };

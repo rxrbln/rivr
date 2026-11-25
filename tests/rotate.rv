@@ -1,0 +1,59 @@
+// rotates <<< and >>> of every width with constant and variable counts,
+// counts beyond the width and negative counts (taken modulo the width)
+fn u64 mix(u64 h, u64 v) { (h ^ v) * 0x100000001b3 }
+fn u64 rots(i64 n) {
+    u64 h = 0xcbf29ce484222325;
+    const u8 a8 = 0x96;
+    const u16 a16 = 0xb5a3;
+    const u32 a32 = 0x89abcdef;
+    const u64 a64 = 0x0123456789abcdef;
+    const i8 s8 = -0x6b;
+    const i16 s16 = -0x1234;
+    const i32 s32 = -0x76543211;
+    const i64 s64 = -0x123456789abcdef1;
+    h = mix(h, (a8 <<< n) as u64); h = mix(h, (a8 >>> n) as u64);
+    h = mix(h, (a16 <<< n) as u64); h = mix(h, (a16 >>> n) as u64);
+    h = mix(h, (a32 <<< n) as u64); h = mix(h, (a32 >>> n) as u64);
+    h = mix(h, a64 <<< n); h = mix(h, a64 >>> n);
+    h = mix(h, (s8 <<< n) as u64); h = mix(h, (s8 >>> n) as u64);
+    h = mix(h, (s16 <<< n) as u64); h = mix(h, (s16 >>> n) as u64);
+    h = mix(h, (s32 <<< n) as u64); h = mix(h, (s32 >>> n) as u64);
+    h = mix(h, (s64 <<< n) as u64); h = mix(h, (s64 >>> n) as u64);
+    h
+}
+fn main() {
+    // variable counts
+    i64 n = -3;
+    u64 h = 0;
+    while n <= 70 { h = mix(h, rots(n)); n += 1; }
+    print_u64(h); putc('\n');
+    // constant counts, folded or immediate
+    const u32 x = 0x80000001;
+    println((x <<< 1) as i64);
+    println((x >>> 1) as i64);
+    println((x <<< 32) as i64);
+    println((x >>> 36) as i64);
+    const u64 y = 0x8000000000000001;
+    print_u64(y <<< 4); putc('\n');
+    print_u64(y >>> 4); putc('\n');
+    print_u64(y <<< 36); putc('\n');
+    const i32 z = -2;
+    println((z <<< 1) as i64);
+    println((z >>> 1) as i64);
+    const u8 b = 0x81;
+    println((b <<< 1) as i64 + (b >>> 1) as i64 * 1000);
+    // immediates on values the compiler does not know
+    u32 v = 0x12345678;
+    u64 w = 0xfedcba9876543210;
+    i64 k = 0;
+    while k < 3 {
+        v = (v <<< 7) ^ (v >>> 13) + 1;
+        w = (w >>> 17) ^ (w <<< 40) + 3;
+        v <<<= 3;
+        w >>>= 9;
+        k += 1;
+    }
+    println(v as i64);
+    print_u64(w); putc('\n');
+    println(1 <<< 65);
+}

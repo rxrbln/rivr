@@ -11,6 +11,7 @@ static const char* names[T_COUNT] = {
   "+", "-", "*", "/", "%", "&", "|", "^", "~", "!",
   "<<", ">>", "==", "!=", "<", "<=", ">", ">=", "&&", "||",
   "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+  "<<<", ">>>", "<<<=", ">>>=",
 };
 
 const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
@@ -114,6 +115,7 @@ struct Lexer {
     };
     // longest punctuators first
     static const struct { std::string_view s; Tok t; } puncts[] = {
+      {"<<<=", T_ROTLEQ}, {">>>=", T_ROTREQ}, {"<<<", T_ROTL}, {">>>", T_ROTR},
       {"<<=", T_SHLEQ}, {">>=", T_SHREQ},
       {"<<", T_SHL}, {">>", T_SHR}, {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE},
       {">=", T_GE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ},

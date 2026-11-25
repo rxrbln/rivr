@@ -18,8 +18,8 @@ enum Op : u16 {
   ADDI, SUBI, ANDI, ORI, XORI,           // d, d, imm
   IMUL3,                                 // d, a, imm
   NEG, NOT,                              // d, d
-  SHL, SHR, SAR,                         // d, d by cl
-  SHLI, SHRI, SARI,                      // d, d, imm
+  SHL, SHR, SAR, ROL, ROR,               // d, d by cl; rotates: aux = 1 for 32 bits
+  SHLI, SHRI, SARI, ROLI, RORI,          // d, d, imm
   CMP, CMPI, TEST,                       // a, b / a, imm / a
   SETCC, MOVZX8R,                        // d, imm = cc / d, d
   MOVSX8R, MOVSX16R, MOVSXDR, MOVZX16R, MOV32R,

@@ -61,7 +61,7 @@ struct Opt {
   }
 
   static bool binary(Op o) {
-    return (o >= Op::Add && o <= Op::ShrA) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
+    return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
            o == Op::MulHU;
   }
   static bool unary(Op o) {
@@ -94,7 +94,7 @@ struct Opt {
       Inst* a = i->args[0], *b = i->args[1];
       u8 rty = isCmp(i->op) || isFCmp(i->op) ? (u8)IT_W : i->ty;
       Simplified s;
-      if (simplifyBinary(i->op, a, b, M.wordBits, s)) {
+      if (simplifyBinary(i->op, a, b, M.wordBits, s, (u32)i->imm)) {
         if (s.value) replace(i, s.value);
         else toConst(i, s.k, rty);
         return true;
