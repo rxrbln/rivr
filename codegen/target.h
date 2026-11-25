@@ -48,6 +48,9 @@ struct MInst {
   u16 op = 0;
   u8 nd = 0, nu = 0;
   u8 flags = 0;
+  // indexed memory operand: r[index] << shift adds to the base r[base];
+  // index 0 means none, the index is the last use
+  u8 base = 0, index = 0, shift = 0;
   u32 r[3] = {0, 0, 0};
   i64 imm = 0;
   u32 sym = 0;   // block, function, global or slot index
@@ -168,6 +171,9 @@ struct Target {
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   virtual u32 spillSize(u8 cls) { return 8; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
+  // d = base + (index << shift), for indexed accesses with more spilled
+  // operands than scratch registers; only targets with indexed modes
+  virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;
   virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy) = 0;

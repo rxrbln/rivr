@@ -113,6 +113,16 @@ MInst X86::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+MInst X86::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  MInst m = mLd(LEA, d, base, 0);
+  m.nu = 2;
+  m.r[2] = index;
+  m.base = 1;
+  m.index = 2;
+  m.shift = (u8)shift;
+  return m;
+}
+
 bool X86::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
@@ -171,15 +181,25 @@ struct X64Emitter : Emitter {
   u8 padByte() override { return 0xCC; }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
-  void rex(bool w, u32 reg, u32 base, bool byteRegs = false) {
-    u8 r = 0x40 | (w ? 8 : 0) | ((reg >> 3) & 1) << 2 | ((base >> 3) & 1);
+  void rex(bool w, u32 reg, u32 base, bool byteRegs = false, u32 index = 0) {
+    u8 r = 0x40 | (w ? 8 : 0) | ((reg >> 3) & 1) << 2 | ((index >> 3) & 1) << 1 | ((base >> 3) & 1);
     if (r != 0x40 || (byteRegs && ((reg >= 4 && reg < 8) || (base >= 4 && base < 8)))) b8(r);
   }
   void modrr(u32 reg, u32 rm) { b8(0xC0 | (reg & 7) << 3 | (rm & 7)); }
+  // the index of the memory operand being encoded, NONE without
+  static const u32 NONE = ~0u;
+  u32 xreg = NONE, xshift = 0;
   void modmem(u32 reg, u32 base, i64 disp) {
     u32 mod = (disp == 0 && (base & 7) != 5) ? 0 : fits8(disp) ? 1 : 2;
-    b8(mod << 6 | (reg & 7) << 3 | (base & 7));
-    if ((base & 7) == 4) b8(0x24);
+    if (xreg != NONE) {
+      // SIB: base + index << scale, rsp cannot be an index
+      if ((xreg & 15) == 4) fatal("internal: rsp as index");
+      b8(mod << 6 | (reg & 7) << 3 | 4);
+      b8(xshift << 6 | (xreg & 7) << 3 | (base & 7));
+    } else {
+      b8(mod << 6 | (reg & 7) << 3 | (base & 7));
+      if ((base & 7) == 4) b8(0x24);
+    }
     if (mod == 1) b8((u32)disp);
     else if (mod == 2) b32((u32)disp);
   }
@@ -192,7 +212,7 @@ struct X64Emitter : Emitter {
   }
   void rm(u32 pre, bool w, std::initializer_list<u8> op, u32 reg, u32 base, i64 disp, bool byteRegs = false) {
     if (pre) b8(pre);
-    rex(w, reg, base, byteRegs);
+    rex(w, reg, base, byteRegs, xreg != NONE ? xreg : 0);
     for (u8 c : op) b8(c);
     modmem(reg, base, disp);
   }
@@ -210,6 +230,8 @@ struct X64Emitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
+    xreg = m.index ? m.r[m.index] : NONE;
+    xshift = m.shift;
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {

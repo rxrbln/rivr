@@ -152,7 +152,26 @@ Working end to end on all targets:
   keep the upper bits (and stall on partial registers), and the other ISAs
   have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
-  fusion, 32-bit forms) and emission (branch relaxation by encoding)
+  fusion, 32-bit forms, address modes) and emission (branch relaxation by
+  encoding)
+- Address modes: the instruction-selection driver decomposes every load and store address
+  into base (a value or a stack slot), index, shift and displacement. It
+  folds constant terms anywhere in an add chain, including `(i + c) << k`.
+  A backend only states what it encodes: the index shifts for an access
+  size, whether a displacement or a stack slot base can go with an index,
+  and which displacements fit.
+  - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
+    `rsp` bases. Sums and scaled indices also become three-address `lea`.
+  - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
+    without displacement; a stack slot base becomes a register.
+  - PowerPC: X-form `lwzx`/`stwx`/... without shift or displacement; an
+    unsupported shift stays one instruction whose result is the index.
+  - RISC-V: base + imm12 only, with the displacement folding.
+
+  The index is a regular operand (`MInst::base`, `index`, `shift`). When a
+  store's base, index and value are all spilled, more than the two scratch
+  registers, register allocation adds the index to the base first through
+  the target's `addIndex` hook (`lea`, `add ... lsl`, `add`).
 - Backends with instruction selection, frame layout and direct binary
   encoding: RISC-V 64, AArch64, x86-64 (two-address forms, fixed registers
   for division and shifts, variable-length encoding) and ppc64le
@@ -258,10 +277,10 @@ On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
 
 | Implementation | MB/s | ns/block | vs C |
 |----------------|------|----------|------|
-| rivr `-O1` | 369 | 173 | 0.80x |
-| rivr `-O0` | 360 | 178 | 0.78x |
-| C, `cc -O2` | 463 | 138 | 1.00x |
-| OpenSSL (SHA-NI) | 2799 | 23 | 6.0x |
+| rivr `-O1` | 441 | 145 | 0.95x-0.97x |
+| rivr `-O0` | 426 | 150 | 0.93x |
+| C, `cc -O2` | 455-465 | 138-141 | 1.00x |
+| OpenSSL (SHA-NI) | 2752 | 23 | 6.0x |
 
 How rivr `-O1` got there, as ratios to C from runs of the same session
 (the clock differed between sessions):
@@ -273,15 +292,14 @@ How rivr `-O1` got there, as ratios to C from runs of the same session
 | register allocation on live ranges with holes, copy hints, spill weights | 0.73x |
 | demanded bits (no zero extensions left in the loop) | 0.77x |
 | byte loads combined into a load and `bswap`, dead address arithmetic removed | 0.79x-0.80x |
+| scaled-index addressing and three-address `lea` | 0.95x-0.97x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 
 - Two of the nine loop-carried values are spilled, and rotating the
   values costs a move each (intervals are not split).
 - x86 two-address forms need a copy before each rotate of a value that
-  stays live.
-- Array elements are addressed with `shl`, `lea` and `add` instead of
-  scaled-index addressing.
+  stays live (BMI2 `rorx` would avoid it, but it is not baseline x86-64).
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

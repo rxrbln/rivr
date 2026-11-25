@@ -105,6 +105,12 @@ MInst PPC::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+// indexed forms take no shift
+MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  if (shift) fatal("internal: shifted index");
+  return mR(ADD, d, base, index);
+}
+
 bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
@@ -266,7 +272,11 @@ struct PpcEmitter : Emitter {
   }
 
   // D or DS form, indexed through r0 for large or misaligned offsets
+  // the index register of the access being encoded, NONE without
+  static const u32 NONE = ~0u;
+  u32 xreg = NONE;
   void mem(u32 dop, bool ds, u32 dsxo, u32 xxo, u32 rt, u32 ra, i64 d) {
+    if (xreg != NONE) { b32(xform(rt, ra, xreg, xxo)); return; }
     if (fits16(d) && (!ds || !(d & 3))) {
       if (ds) b32(dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | dsxo);
       else b32(dform(dop, rt, ra, d));
@@ -278,6 +288,7 @@ struct PpcEmitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    xreg = m.index ? m.r[m.index] : NONE;
     switch (m.op) {
     case ADD: b32(xform(d, a, b, 266)); break;
     case SUBF: b32(xform(d, a, b, 40)); break;

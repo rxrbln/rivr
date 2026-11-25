@@ -9,7 +9,7 @@ namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
-  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
@@ -111,6 +111,12 @@ MInst ARM::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  MInst m = mR(ADDLSL, d, base, index);
+  m.imm = shift;
+  return m;
+}
+
 bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
   if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
@@ -204,7 +210,9 @@ struct A64Emitter : Emitter {
     u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     u32 op = lsOps[k].op, sz = lsOps[k].size;
     i64 v = m.imm;
-    if (v >= 0 && v % sz == 0 && v / sz < 4096) b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
+    // register offset, shifted by the access size or not
+    if (m.index) b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
+    else if (v >= 0 && v % sz == 0 && v / sz < 4096) b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
     else if (v >= -256 && v < 256) b32((op & ~0x01000000u) | ((u32)v & 0x1ff) << 12 | rn << 5 | rt);
     else {
       li(X15, (u64)v);
@@ -223,6 +231,7 @@ struct A64Emitter : Emitter {
       b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case ADDLSL: b32(0x8B000000 | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case REV: case REVW: case REV16W: {
       static const u32 base[] = {0xDAC00C00, 0x5AC00800, 0x5AC00400};
       b32(base[m.op - REV] | E(m.r[1]) << 5 | E(m.r[0]));

@@ -387,6 +387,33 @@ void regalloc(MFunc& f, Target& T) {
         continue;
       }
       u32 k[RC_COUNT] = {};
+      // an indexed access with more spilled operands than scratch registers
+      // first adds the index to the base in the first one
+      if (m.index) {
+        u32 ns = 0;
+        for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) ns += spilled(m.r[j]) && ri.classOf(f, m.r[j]) == RC_INT;
+        if (ns > 2) {
+          if (m.index != m.nd + m.nu - 1) fatal("internal: the index is not the last use");
+          u32 rb[2];
+          for (u32 p = 0; p < 2; p++) {
+            u32 r = m.r[p ? m.index : m.base];
+            rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
+            if (!spilled(r)) continue;
+            MInst ld = T.spillLoad(rb[p], (u32)spill[r - VREG0]);
+            ld.line = m.line;
+            ld.file = m.file;
+            out.push(ld);
+          }
+          MInst add = T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift);
+          add.line = m.line;
+          add.file = m.file;
+          out.push(add);
+          m.r[m.base] = ri.scratch[RC_INT][0];
+          m.nu--;
+          m.index = m.base = m.shift = 0;
+          k[RC_INT] = 1;
+        }
+      }
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
         u32 r = m.r[j];
         if (!isVreg(r)) continue;

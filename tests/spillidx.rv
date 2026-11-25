@@ -1,0 +1,29 @@
+// an indexed store whose base, index and value are all spilled: register
+// allocation adds the index to the base first, as there are only two
+// scratch registers per class
+fn i64 id(i64 x) { return x; }
+fn *i64 pid(*i64 p) { return p; }
+fn main() {
+    [i64; 8] arr;
+    i64 a0 = id(1); i64 a1 = id(2); i64 a2 = id(3); i64 a3 = id(4);
+    i64 a4 = id(5); i64 a5 = id(6); i64 a6 = id(7); i64 a7 = id(8);
+    i64 a8 = id(9); i64 a9 = id(10); i64 b0 = id(11); i64 b1 = id(12);
+    i64 b2 = id(13); i64 b3 = id(14); i64 b4 = id(15); i64 b5 = id(16);
+    i64 b6 = id(17); i64 b7 = id(18); i64 b8 = id(19); i64 b9 = id(20);
+    i64 c0 = id(21); i64 c1 = id(22); i64 c2 = id(23); i64 c3 = id(24);
+    i64 c4 = id(25); i64 c5 = id(26); i64 c6 = id(27); i64 c7 = id(28);
+    i64 c8 = id(29); i64 c9 = id(30);
+    *i64 p = pid(&arr[0]);
+    i64 i = id(3);
+    i64 v = id(77);
+    id(0);
+    p[i] = v;
+    // two uses each make the values above dearer to spill than p, i and v
+    println(a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9);
+    println(b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9);
+    println(c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9);
+    println(a0 * a1 + a2 * a3 + a4 * a5 + a6 * a7 + a8 * a9);
+    println(b0 * b1 + b2 * b3 + b4 * b5 + b6 * b7 + b8 * b9);
+    println(c0 * c1 + c2 * c3 + c4 * c5 + c6 * c7 + c8 * c9);
+    println(arr[3]);
+}

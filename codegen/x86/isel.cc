@@ -209,17 +209,27 @@ struct Sel : ISel {
     }
   }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx) {
-    i64 off = 0;
-    if (a->op == ::Op::Add && cImm(a->args[1])) { off = a->args[1]->imm; a = a->args[0]; }
-    if (a->op == ::Op::Slot) {
+  // base + index * 1, 2, 4 or 8 + disp32, stack slots as rsp-relative bases
+  u32 indexShifts(u32 size) override { return 15; }
+  bool indexDisp() override { return true; }
+  bool dispOk(i64 d) override { return fits32(d); }
+
+  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
+  void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
+    if (r.slot >= 0) {
       m.r[baseIdx] = RSP;
       m.flags = MF_FRAME;
-      m.sym = (u32)a->imm;
+      m.sym = (u32)r.slot;
     } else {
-      m.r[baseIdx] = reg(a);
+      m.r[baseIdx] = reg(r.base);
     }
-    m.imm = off;
+    m.imm = r.disp;
+    if (!r.index) return;
+    u32 x = m.nd + m.nu++;
+    m.r[x] = reg(r.index);
+    m.base = (u8)baseIdx;
+    m.index = (u8)x;
+    m.shift = (u8)r.shift;
   }
 
   void load(Inst* i) {
@@ -227,7 +237,7 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
     if (isFloatTy(i->ty)) { m.op = LDF; m.aux = fprec(i->ty); }
-    addrMode(i->args[0], m, 1);
+    addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
@@ -237,7 +247,7 @@ struct Sel : ISel {
     MInst m = mSt(ops[k], 0, 0, 0);
     if (isFloatTy(i->args[1]->ty)) { m.op = STF; m.aux = fprec(i->args[1]->ty); }
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0);
+    addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
@@ -351,14 +361,21 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
-    case ::Op::Add:
-      if (cImm(b) || cImm(a)) {
+    case ::Op::Add: {
+      // three-address sums and scaled indices as lea
+      Addr r = address(i, 8);
+      if (r.index) {
+        MInst m = mLd(LEA, v(i), 0, 0);
+        setAddr(r, m, 1);
+        put(m);
+      } else if (cImm(b) || cImm(a)) {
         if (cImm(a)) std::swap(a, b);
         put(mLd(LEA, v(i), reg(a), b->imm));
       } else {
         alu(ADD, OP_COUNT, i, a, b, true);
       }
       break;
+    }
     case ::Op::Sub:
       if (isC(b) && fits32(-b->imm)) put(mLd(LEA, v(i), reg(a), -b->imm));
       else alu(SUB, OP_COUNT, i, a, b, false);

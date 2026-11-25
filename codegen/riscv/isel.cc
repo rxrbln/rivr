@@ -160,17 +160,19 @@ struct Sel : ISel {
   }
 
   // fold slot and constant offsets into the memory operand
-  void addrMode(Inst* a, MInst& m, u32 baseIdx) {
-    i64 off = 0;
-    if (a->op == ::Op::Add && cImm(a->args[1])) { off = a->args[1]->imm; a = a->args[0]; }
-    if (a->op == ::Op::Slot) {
+  // base + imm12 only, no indexed mode
+  bool dispOk(i64 d) override { return fits12(d); }
+
+  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+    Addr r = address(a, size);
+    if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
-      m.sym = (u32)a->imm;
+      m.sym = (u32)r.slot;
     } else {
-      m.r[baseIdx] = reg(a);
+      m.r[baseIdx] = reg(r.base);
     }
-    m.imm = off;
+    m.imm = r.disp;
   }
 
   void load(Inst* i) {
@@ -178,7 +180,7 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? FLW : FLD) : ops[i->sign][k];
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1);
+    addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
@@ -188,7 +190,7 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? FSW : FSD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0);
+    addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 

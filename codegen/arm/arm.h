@@ -22,6 +22,7 @@ enum Op : u16 {
   UBFM, SBFM,
   EXTR,     // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
   REV, REVW, REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
+  ADDLSL,   // rd, rn, rm, imm: rd = rn + (rm << imm)
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
   MOVZ, MOVN, MOVK,
   // cmp rn, rm / cmp rn, #imm
@@ -84,6 +85,7 @@ struct ARM : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

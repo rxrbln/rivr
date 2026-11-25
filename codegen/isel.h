@@ -47,6 +47,62 @@ struct ISel {
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
+  // --- addresses: base (a value or a stack slot) + (index << shift) + disp ---
+  struct Addr { Inst* base = nullptr; i32 slot = -1; Inst* index = nullptr; u32 shift = 0; i64 disp = 0; };
+
+  // what the target's loads and stores of size bytes take: index shifts
+  // (bit s for index << s, 0 for no indexed mode), whether a displacement
+  // or a stack slot base goes with an index, and which displacements fit
+  virtual u32 indexShifts(u32 size) { return 0; }
+  virtual bool indexDisp() { return false; }
+  virtual bool dispOk(i64 d) { return true; }
+
+  // constant terms of an add chain go to d while they fit
+  Inst* peel(Inst* a, i64& d) {
+    while (a->op == Op::Add && isC(a->args[1]) && dispOk(d + a->args[1]->imm)) { d += a->args[1]->imm; a = a->args[0]; }
+    return a;
+  }
+  // the address a as the target can encode it, for an access of size bytes
+  Addr address(Inst* a, u32 size) {
+    Addr r;
+    a = peel(a, r.disp);
+    if (a->op == Op::Slot) { r.slot = (i32)a->imm; return r; }
+    r.base = a;
+    u32 shifts = indexShifts(size);
+    if (!shifts || a->op != Op::Add) return r;
+    for (u32 k = 0; k < 2; k++) {
+      // a shifted operand is the index, a slot only a base
+      Inst* x = a->args[k], *b = a->args[1 - k];
+      u32 s = 0;
+      if (x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 32) { s = (u32)x->args[1]->imm; x = x->args[0]; }
+      else if (!k && a->args[1]->op == Op::Shl) continue;
+      // an unsupported shift stays an instruction, its result the index
+      if (!(shifts >> s & 1)) {
+        if (!(shifts & 1)) continue;
+        x = a->args[k];
+        s = 0;
+      }
+      if (x->op == Op::Slot) continue;
+      i64 d = r.disp;
+      // (j + c) << s is j << s plus c << s
+      if (x->op == Op::Add && isC(x->args[1]) && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
+        d += (i64)((u64)x->args[1]->imm << s);
+        x = x->args[0];
+      }
+      b = peel(b, d);
+      // without displacements a slot base becomes a register, sp + offset
+      bool slot = b->op == Op::Slot && indexDisp();
+      if (d && !indexDisp()) continue;
+      r.base = slot ? nullptr : b;
+      r.slot = slot ? (i32)b->imm : -1;
+      r.index = x;
+      r.shift = s;
+      r.disp = d;
+      return r;
+    }
+    return r;
+  }
+
   // 32-bit ALU forms of 64-bit targets: ext32 is the extension they produce
   // (ZExt, SExt, or Const for none); w32 turns an instruction defining the
   // result into its 32-bit form, a leading copy may stay as it is

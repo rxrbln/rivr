@@ -173,8 +173,8 @@ for TARGET in $TARGETS; do
 			gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
 			# outer's x was in a caller saved register, it must not show inner's value
 			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:8" $OUT/debug.gdb \
-				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb && ! grep -q "outer (x=6)" $OUT/debug.gdb \
-				&& grep -q "^y = 6$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
+				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
+				&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 			fi
 		fi
@@ -231,7 +231,7 @@ for TARGET in $TARGETS; do
 				ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
 				gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
 				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/debug-obj.gdb \
-					&& grep -q "^y = 6$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
+					&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
 					echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			fi
@@ -249,7 +249,7 @@ for TARGET in $TARGETS; do
 					--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
 					> $OUT/jit-debug.gdb 2>&1
 				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/jit-debug.gdb \
-					&& grep -q "^y = 6$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
+					&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
 					echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			fi

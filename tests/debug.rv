@@ -1,7 +1,7 @@
 // flags: -g
-// exit: 7
+// exit: 10
 fn i64 inner(i64 x) {
-    i64 y = x * 2;
+    i64 y = x * 3;
     return y + x - 2;
 }
 fn i64 outer(i64 x) {

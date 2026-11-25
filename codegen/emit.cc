@@ -131,6 +131,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
         fprintf(out, "%s%s", sep, T.regName(m.r[j], b));
+        if (m.index && j == m.index && m.shift) fprintf(out, " << %u", m.shift);
         sep = ", ";
         if (j + 1 == m.nd && m.nu) sep = " <- ";
       }

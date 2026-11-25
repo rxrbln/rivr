@@ -151,17 +151,25 @@ struct Sel : ISel {
     }
   }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx) {
-    i64 off = 0;
-    if (a->op == ::Op::Add && isC(a->args[1]) && fits16(a->args[1]->imm)) { off = a->args[1]->imm; a = a->args[0]; }
-    if (a->op == ::Op::Slot) {
+  // X-form: base + index, without shift or displacement
+  u32 indexShifts(u32 size) override { return 1; }
+  bool dispOk(i64 d) override { return fits16(d); }
+
+  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+    Addr r = address(a, size);
+    if (r.slot >= 0) {
       m.r[baseIdx] = R1;
       m.flags = MF_FRAME;
-      m.sym = (u32)a->imm;
+      m.sym = (u32)r.slot;
     } else {
-      m.r[baseIdx] = reg(a);
+      m.r[baseIdx] = reg(r.base);
     }
-    m.imm = off;
+    m.imm = r.disp;
+    if (!r.index) return;
+    u32 x = m.nd + m.nu++;
+    m.r[x] = reg(r.index);
+    m.base = (u8)baseIdx;
+    m.index = (u8)x;
   }
 
   void load(Inst* i) {
@@ -170,7 +178,7 @@ struct Sel : ISel {
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
     if (w32 && op == LWA) op = LWZ;
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1);
+    addrMode(i->args[0], m, 1, i->size);
     put(m);
     if (!isFloatTy(i->ty) && i->sign && k == 0) put(mI(EXTSB, v(i), v(i), 0));
   }
@@ -181,7 +189,7 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0);
+    addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
