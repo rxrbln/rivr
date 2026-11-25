@@ -11,12 +11,15 @@ enum Reg : u32 {
   R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
   XMM0 = 64, XMM14 = 78, XMM15 = 79,  // SSE registers as their own class
   MM0 = 80,                           // MMX mm0..mm7, vectors with the MMX unit
+  ZMM16 = 112,                        // AVX-512 zmm16..zmm31, vectors with that unit
 };
 
-// vector operations: aux bits X_W (REX.W), X_VEX (VEX.256, three operands
-// d, a, b without the two-address copy) and X_MMX (mm registers, no prefix)
-enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4 };
-enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4 };
+// vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
+// operands d, a, b without the two-address copy), X_MMX (mm registers, no
+// prefix), X_EVEX (EVEX.512, three operands), X_MASK (under k1, zeroing
+// for loads); the log2 lane bytes at X_LANE
+enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4, X_EVEX = 8, X_MASK = 16, X_LANE = 8 };
+enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4, EXT_AVX512 = 8 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -56,6 +59,11 @@ enum Op : u16 {
   VZERO, VONES,                          // d: pxor d, d and pcmpeqd d, d without reading d
   PMULLD, VPBROADCAST,                   // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
   VZEROUPPER, EMMS, FEMMS,               // after vector code
+  VPROLI,                                // AVX-512 rotate left: d, a, imm
+  VPBROADCASTG,                          // AVX-512: d from general s
+  CMOVCC,                                // d, d, s; imm = condition
+  BZHI,                                  // d, s, n: s with the bits from n up cleared
+  KMOVK1,                                // k1 from general s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };

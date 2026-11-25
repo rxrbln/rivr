@@ -23,7 +23,7 @@ static void usage() {
           "  --host-target print the target of this host for --jit\n"
           "  --target-ext LIST  enable optional ISA extensions of the target (comma\n"
           "                separated, or all): rv64 zba, zbb, zicclsm, v, zvbb; arm64 sve;\n"
-          "                ppc altivec; x64 avx2, mmx, 3dnow\n"
+          "                ppc altivec; x64 avx512, avx2, mmx, 3dnow\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, vec, all), to test the fallbacks"

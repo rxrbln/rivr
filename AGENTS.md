@@ -79,8 +79,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   never report stale results. `make test` covers all six targets at
   `-O0` and `-O1` (natively or under qemu) in all modes (plain, high image
   base, `soft` without target features, objects through `ld.lld` and C
-  callers, JIT and gdb on the host). Implement a feature completely before
-  asking for real hardware tests; small steps need no hardware validation.
+  callers, JIT and gdb on the host). During the initial bring-up, test the
+  host and one other target under qemu per step, rotating through the
+  others (`TARGETS="x64 arm64" make test`), instead of all six each time.
+  Implement a feature completely before asking for real hardware tests;
+  small steps need no hardware validation.
 - Commit each major step to the local git repository (never push unless
   asked) and update README.md in the same step. Commit messages end with
   the `Co-Authored-By:` trailer of the agent.

@@ -21,7 +21,7 @@ static const char* names[OP_COUNT] = {
   "punpckldq", "pfadd", "pfsub", "pfmul",
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
-  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms",
+  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "vpbroadcast.g", "cmov", "bzhi", "kmovq",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
@@ -75,6 +75,11 @@ X86::X86() {
     ri.cls[MM0 + r] = RC_VEC;
     ri.callerSaved.set(MM0 + r);
     ri.allocatable.set(MM0 + r);
+  }
+  for (u32 r = 0; r < 16; r++) {
+    ri.cls[ZMM16 + r] = RC_VEC;
+    ri.callerSaved.set(ZMM16 + r);
+    ri.allocatable.set(ZMM16 + r);
   }
 }
 
@@ -137,7 +142,20 @@ MInst X86::spillStore(u32 reg, u32 slot) {
 // vector units beyond the SSE2 baseline: AVX2 (256 bits, vpmulld), MMX
 // (64 bits in mm registers) and 3DNow! (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
-  if (name == "all" || name == "avx2") {
+  // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
+  // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic shift
+  if (name == "all" || name == "avx512") {
+    ext = EXT_AVX512;
+    vec.bytes = 64;
+    vec.partial = true;
+    vec.done = true;
+    vec.regs = 16;
+    vec.caps[0] = VC_ADD | VC_LOGIC;
+    vec.caps[1] = VC_INT | VC_MUL;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT;
+    return true;
+  }
+  if (name == "avx2") {
     ext = EXT_AVX2;
     vec.bytes = 32;
     vec.done = true;
@@ -213,7 +231,7 @@ void X86::finalize(MFunc& f) {
 // DWARF numbers rax rdx rcx rbx rsi rdi rbp rsp r8..r15, then rip 16, xmm0.. 17..
 u32 X86::dwarfReg(u32 r) {
   static const u8 gp[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
-  return r >= XMM0 ? 17 + r - XMM0 : gp[r];
+  return r >= ZMM16 ? 67 + r - ZMM16 : r >= XMM0 ? 17 + r - XMM0 : gp[r];
 }
 
 namespace {
@@ -235,8 +253,23 @@ struct X64Emitter : Emitter {
   void modrr(u32 reg, u32 rm) { b8(0xC0 | (reg & 7) << 3 | (rm & 7)); }
   // a vector instruction: legacy (prefix, REX, 0F [38]) or 3-byte VEX.256
   // with vvvv; map 1 is 0F, 2 is 0F38; MMX takes no prefix
+  // register numbers in EVEX: zmm16 and up, xmm, general
+  static u32 zi(u32 r) { return r >= ZMM16 ? 16 + r - ZMM16 : r >= XMM0 ? r - XMM0 : r; }
   void vx(const MInst& m, u32 pp, u32 map, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
     u32 x = xreg != NONE ? xreg : 0;
+    if (m.aux & X_EVEX) {
+      u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
+      u32 r = zi(reg), v = zi(vvvv), b = mem ? rmr : zi(rmr), xx = mem ? x : b >> 1;
+      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST;
+      b8(0x62);
+      b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
+      b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);
+      b8((zero ? 1u : 0u) << 7 | 2u << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
+      b8(opc);
+      if (mem) { dispN = 64; modmem(r, rmr, disp); dispN = 1; }
+      else modrr(r, b);
+      return;
+    }
     if (m.aux & X_VEX) {
       u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
       b8(0xC4);
@@ -256,8 +289,11 @@ struct X64Emitter : Emitter {
   // the index of the memory operand being encoded, NONE without
   static const u32 NONE = ~0u;
   u32 xreg = NONE, xshift = 0;
+  // EVEX scales an 8-bit displacement by the vector size (disp8 * N)
+  u32 dispN = 1;
   void modmem(u32 reg, u32 base, i64 disp) {
-    u32 mod = (disp == 0 && (base & 7) != 5) ? 0 : fits8(disp) ? 1 : 2;
+    u32 mod = (disp == 0 && (base & 7) != 5) ? 0 : disp % dispN == 0 && fits8(disp / dispN) ? 1 : 2;
+    if (mod == 1) disp /= dispN;
     if (xreg != NONE) {
       // SIB: base + index << scale, rsp cannot be an index
       if ((xreg & 15) == 4) fatal("internal: rsp as index");
@@ -300,7 +336,7 @@ struct X64Emitter : Emitter {
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & X_VEX))) && r0 != r1)
+         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
     case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
@@ -415,13 +451,25 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
-    case MOVDQU_LD: vx(m, m.aux & X_MMX ? 0 : 0xF3, 1, 0x6F, r0, 0, r1, true, m.imm); break;
-    case MOVDQU_ST: vx(m, m.aux & X_MMX ? 0 : 0xF3, 1, 0x7F, r1, 0, r0, true, m.imm); break;
+    // EVEX vmovdqu8/16 (F2), 32/64 (F3), W for 16 and 64
+    case MOVDQU_LD: case MOVDQU_ST: {
+      u32 lg = m.aux >> X_LANE & 3;
+      MInst e = m;
+      if (m.aux & X_EVEX) e.aux = (e.aux & ~X_W) | (lg & 1);
+      u32 pp = m.aux & X_MMX ? 0 : m.aux & X_EVEX && lg <= 1 ? 0xF2 : 0xF3;
+      if (m.op == MOVDQU_LD) vx(e, pp, 1, 0x6F, r0, 0, r1, true, m.imm);
+      else vx(e, pp, 1, 0x7F, r1, 0, r0, true, m.imm);
+      break;
+    }
     case MOVDQA: vx(m, 0x66, 1, 0x6F, r0, 0, r1, false); break;
     case PSHUFD: vx(m, 0x66, 1, 0x70, r0, 0, r1, false); b8((u32)m.imm); break;
     case MOVQ_XG: vx(m, 0x66, 1, 0x6E, r0, 0, r1, false); break;
     case VZERO: vx(m, 0x66, 1, 0xEF, r0, r0, r0, false); break;
-    case VONES: vx(m, 0x66, 1, 0x76, r0, r0, r0, false); break;
+    // EVEX compares write masks: all ones by vpternlogd 0xff instead
+    case VONES:
+      if (m.aux & X_EVEX) { vx(m, 0x66, 3, 0x25, r0, r0, r0, false); b8(0xFF); }
+      else vx(m, 0x66, 1, 0x76, r0, r0, r0, false);
+      break;
     case PMULLD: vx(m, 0x66, 2, 0x40, r0, r1, r2, false); break;
     case VPBROADCAST: {
       u8 op = m.imm == 1 ? 0x78 : m.imm == 2 ? 0x79 : m.imm == 4 ? 0x58 : m.imm == 8 ? 0x59 : m.imm == 16 ? 0x18 : 0x19;
@@ -429,6 +477,29 @@ struct X64Emitter : Emitter {
       break;
     }
     case VZEROUPPER: b8(0xC5); b8(0xF8); b8(0x77); break;
+    case VPROLI: vx(m, 0x66, 1, 0x72, 1, r0, r1, false); b8((u32)m.imm); break;
+    case VPBROADCASTG: {
+      u32 lg = m.aux >> X_LANE & 3;
+      vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B : 0x7C, r0, 0, r1, false);
+      break;
+    }
+    case CMOVCC: rr(0, true, {0x0F, (u8)(0x40 + m.imm)}, r0, r2); break;
+    // VEX.LZ.0F38.W1 F5: d = s with bits n and up cleared
+    case BZHI:
+      b8(0xC4);
+      b8((~r0 >> 3 & 1) << 7 | 1u << 6 | (~r1 >> 3 & 1) << 5 | 2);
+      b8(1u << 7 | (~r2 & 15) << 3);
+      b8(0xF5);
+      modrr(r0, r1);
+      break;
+    // VEX.L0.F2.0F.W1 92: kmovq k1, r64
+    case KMOVK1:
+      b8(0xC4);
+      b8(1u << 7 | 1u << 6 | (~r0 >> 3 & 1) << 5 | 1);
+      b8(1u << 7 | 15u << 3 | 3);
+      b8(0x92);
+      modrr(1, r0);
+      break;
     case EMMS: b8(0x0F); b8(0x77); break;
     case FEMMS: b8(0x0F); b8(0x0E); break;
     case SYSCALL: b8(0x0F); b8(0x05); break;
@@ -483,6 +554,7 @@ const char* X86::regName(u32 r, char* buf) {
   if (r < 16) return regNames[r];
   if (r >= XMM0 && r < XMM0 + 16) { snprintf(buf, 16, "xmm%u", r - XMM0); return buf; }
   if (r >= MM0 && r < MM0 + 8) { snprintf(buf, 16, "mm%u", r - MM0); return buf; }
+  if (r >= ZMM16 && r < ZMM16 + 16) { snprintf(buf, 16, "zmm%u", 16 + r - ZMM16); return buf; }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }

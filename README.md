@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE | AAPCS64, static ELF, JIT |
-| `x64` | x86-64 with SSE2, optionally AVX2, MMX, 3DNow! | System V AMD64, static ELF, JIT |
+| `x64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -169,6 +169,12 @@ Working end to end on all targets:
     `vmladduhm` and a zero addend.
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vzeroupper` after the loop.
+  - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
+    `zmm31` (apart from the float `xmm` registers) in EVEX forms with
+    compressed displacements, native `vprold`/`vprolq`, 64-bit
+    multiplication and arithmetic shifts. After the full vectors, the
+    remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
+    zero-masked loads and merge-masked stores, instead of the scalar loop.
   - x86-64 MMX (`--target-ext mmx`) and 3DNow! (`--target-ext 3dnow`):
     64-bit `mm0` to `mm7`, `emms`/`femms` after the loop, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
@@ -337,9 +343,9 @@ The run tests repeat in more modes:
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
-  implement them; PowerPC AltiVec on a G4, qemu's 7400; x86-64 AVX2 on
-  the host). `tests/vector.rv` also runs with x86 MMX on the host and
-  3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
+  implement them; PowerPC AltiVec on a G4, qemu's 7400; x86-64 AVX-512 on
+  the host). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
+  and 3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
@@ -397,6 +403,20 @@ The main remaining costs, from the `-S` listing of the round loop:
   values costs a move each (intervals are not split).
 - x86 two-address forms need a copy before each rotate of a value that
   stays live (BMI2 `rorx` would avoid it, but it is not baseline x86-64).
+
+Element-wise kernels over 4096 elements, 100000 times, on the same
+machine (ms, best of three; gcc with the same loops in C):
+
+| Kernel | rivr scalar | SSE2 | AVX2 | AVX-512 | gcc -O2 | gcc -O3 -march=native |
+|--------|------------:|-----:|-----:|--------:|--------:|----------------------:|
+| `u32` `((a + b) >>> 7) ^ a` | 107 | 35 | 15 | 14 | 29 | 7 |
+| `u8` `(a + b) ^ 0x5a` | 92 | 5 | 3 | 2 | 6 | 2 |
+| `u16` `a * b - (a >> 3)` | 116 | 14 | 7 | 4 | 11 | 4 |
+| `f32` `1.5 * a + b` | 151 | 20 | 10 | 6 | 21 | 6 |
+| `f64` `(a - b) * 0.75` | 149 | 43 | 39 | 39 | 44 | 38 |
+
+`a[i]` used twice is still loaded twice in the `u32` kernel: there is no
+redundancy elimination after vectorizing yet.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
@@ -599,7 +619,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: no AVX-512 (masks would give it partial vectors), no reductions, no mixed
+- Vectors: no reductions, no mixed
   lane widths in a loop, no vector spills, and no vector types in the
   language yet.
 - Intervals are not split: a value lives in one register or in its spill
