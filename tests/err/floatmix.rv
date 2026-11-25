@@ -1,0 +1,10 @@
+// error: mismatched operand types 'f32' and 'f64'
+// error: mismatched types: expected 'i64', found 'f64'
+// error: integer literal is not exactly representable as 'f32'
+fn main() {
+    f32 a = 1.0;
+    f64 b = 2.0;
+    f64 c = a + b;
+    i64 d = 1.5;
+    f32 e = 16777217;
+}

@@ -11,7 +11,10 @@ static const char* names[OP_COUNT] = {
   "neg", "extsb", "extsh", "extsw", "addi", "andi.", "ori", "oris", "li", "lis",
   "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr",
   "lbz", "lhz", "lha", "lwz", "lwa", "ld", "stb", "sth", "stw", "std",
-  "bc", "sc", "mflr", "mtlr", "stdu", "mr", "la", "b", "bl", "blr", "entry",
+  "bc", "sc", "mflr", "mtlr", "stdu",
+  "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fcmpu",
+  "fcfid", "fctidz", "mtvsrd", "mfvsrd",
+  "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
@@ -29,6 +32,17 @@ PPC64::PPC64() {
   for (u32 r = 14; r <= 31; r++) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R11;
   ri.scratch[RC_INT][1] = R12;
+  // f1..f13 volatile arguments, f14..f31 callee saved; f0 and f31 are spill scratch
+  for (u32 r = 13; r >= 1; r--) ri.order[RC_FP].push(F0 + r);
+  for (u32 r = 14; r <= 30; r++) ri.order[RC_FP].push(F0 + r);
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[F0 + r] = RC_FP;
+    if (r >= 1 && r <= 30) ri.allocatable.set(F0 + r);
+    if (r <= 13) ri.callerSaved.set(F0 + r);
+    else ri.calleeSaved.set(F0 + r);
+  }
+  ri.scratch[RC_FP][0] = F0;
+  ri.scratch[RC_FP][1] = F31;
 }
 
 void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -36,12 +50,16 @@ void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
+  // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13
   case P_ENTRY:
-    for (u32 k = 0; k < m.aux; k++) defs.push(R3 + k);
+    for (u32 k = 0; k < 21; k++)
+      if (m.aux >> k & 1) defs.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
   case P_CALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(R3 + k);
+    for (u32 k = 0; k < 21; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
     defs.push(R3);
+    defs.push(F1);
     clobber = true;
     break;
   case SC:
@@ -51,28 +69,29 @@ void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     clobber = true;
     break;
   case P_RET:
-    if (m.aux) uses.push(R3);
+    if (m.aux & 1) uses.push(R3);
+    if (m.aux & 2) uses.push(F1);
     break;
   default: break;
   }
 }
 
 MInst PPC64::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(LD, reg, R1, 0);
+  MInst m = mI(ri.cls[reg] == RC_FP ? LFD : LD, reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst PPC64::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(STD, R1, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_FP ? STFD : STD, R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 bool PPC64::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV) return false;
+  if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -88,8 +107,13 @@ void PPC64::finalize(MFunc& f) {
     off += s.size;
   }
   off = alignUp(off, 8);
+  // the callee saved f31 doubles as spill scratch
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+        if (m.r[j] == F31) f.usedRegs.set(F31);
   Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < 32; r++)
+  for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
@@ -112,14 +136,14 @@ void PPC64::finalize(MFunc& f) {
     pro.push(mS(STD, R1, R0, 16));
   }
   pro.push(mS(STDU, R1, R1, -F));
-  for (auto& s : saved) pro.push(mS(STD, R1, s.first, s.second));
+  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second));
   MBlock& e = f.blocks[0];
   for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
   for (MBlock& b : f.blocks)
     for (u32 k = 0; k < b.insts.n; k++) {
       if (b.insts[k].op != P_RET) continue;
       Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(LD, s.first, R1, s.second));
+      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second));
       epi.push(mI(ADDI, R1, R1, F));
       if (f.hasCalls) {
         epi.push(mI(LD, R0, R1, 16));
@@ -219,6 +243,7 @@ struct PpcEmitter : Emitter {
     case CMPDI: b32(dform(11, 1, d, m.imm)); break;
     case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
     case SETCR:
+      if (m.imm & 0x20) b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1); // cror eq, lt, eq
       b32(31u << 26 | d << 21 | 19u << 1);                                          // mfcr
       b32(21u << 26 | d << 21 | d << 16 | (u32)((m.imm & 3) + 1) << 11 | 31u << 6 | 31u << 1); // rlwinm
       if (m.imm & 0x10) b32(dform(26, d, d, 1));                                    // xori
@@ -234,6 +259,25 @@ struct PpcEmitter : Emitter {
     case STW: mem(36, false, 0, 151, a, d, m.imm); break;
     case STD: mem(62, true, 0, 149, a, d, m.imm); break;
     case STDU: mem(62, true, 1, 181, a, d, m.imm); break;
+    // FPRs at 64..95, register fields take the low 5 bits
+    case LFS: mem(48, false, 0, 535, d & 31, a, m.imm); break;
+    case LFD: mem(50, false, 0, 599, d & 31, a, m.imm); break;
+    case STFS: mem(52, false, 0, 663, a & 31, d, m.imm); break;
+    case STFD: mem(54, false, 0, 727, a & 31, d, m.imm); break;
+    case FADD: case FSUB: case FDIV: {
+      static const u32 xo[] = {21, 20, 0, 18};
+      b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | xo[m.op - FADD] << 1);
+      break;
+    }
+    case FMUL: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 6 | 25u << 1); break;
+    case FNEG: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 40u << 1); break;
+    case FRSP: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 12u << 1); break;
+    case FCMPU: b32(63u << 26 | (d & 31) << 16 | (a & 31) << 11); break;  // cr0
+    case FCFID: b32((m.imm & 1 ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 974u : 846u) << 1); break;
+    case FCTIDZ: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 943u : 815u) << 1); break;
+    case MTVSRD: b32(31u << 26 | (d & 31) << 21 | a << 16 | 179u << 1); break;
+    case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1); break;
+    case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
     case BC: {
       i64 dd = dest(m) - here;
       if (st == 0) { bc((u32)m.imm, dd); break; }
@@ -304,7 +348,8 @@ void PPC64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* PPC64::opName(u16 op) { return names[op]; }
 
 const char* PPC64::regName(u32 r, char* buf) {
-  if (r < 32) snprintf(buf, 16, "r%u", r);
+  if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "f%u", r - F0);
+  else if (r < 32) snprintf(buf, 16, "r%u", r);
   else snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }

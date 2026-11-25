@@ -31,9 +31,30 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
+  Vec<ArgLoc> plocs;
+
+  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
+  MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
+
+  // FPRs hold singles in double format, so f32 constants use the double bits
+  void fconst(u32 d, Inst* c) {
+    u64 bits = (u64)c->imm;
+    if (c->ty == IT_F32) {
+      float fl;
+      u32 u = (u32)bits;
+      memcpy(&fl, &u, 4);
+      double db = fl;
+      memcpy(&bits, &db, 8);
+    }
+    u32 t = newV();
+    li(cb->insts, t, (i64)bits);
+    put(mI(MTVSRD, d, t, 0));
+  }
+
   u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
+      if (isFloatTy(i->ty)) { u32 d = newV(RC_FP); fconst(d, i); return d; }
       u32 t = newV();
       li(cb->insts, t, i->imm);
       return t;
@@ -58,8 +79,9 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a)) li(cb->insts, dst, a->imm);
-    else put(mMV(dst, reg(a)));
+    if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
+    else if (isC(a)) li(cb->insts, dst, a->imm);
+    else put(mov(dst, reg(a)));
   }
 
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
@@ -108,35 +130,104 @@ struct Sel : ISel {
   void load(Inst* i) {
     static const u16 ops[2][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
-    MInst m = mI(ops[i->sign][k], v(i), 0, 0);
+    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
+    MInst m = mI(op, v(i), 0, 0);
     addrMode(i->args[0], m, 1);
     put(m);
-    if (i->sign && k == 0) put(mI(EXTSB, v(i), v(i), 0));
+    if (!isFloatTy(i->ty) && i->sign && k == 0) put(mI(EXTSB, v(i), v(i), 0));
   }
 
   void store(Inst* i) {
     static const u16 ops[4] = {STB, STH, STW, STD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
-    MInst m = mS(ops[k], 0, 0, 0);
+    bool f = isFloatTy(i->args[1]->ty);
+    MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     addrMode(i->args[0], m, 0);
     put(m);
   }
 
+  // ELFv2: argument k owns parameter save area doubleword k and, if an
+  // integer, r3+k; floats take the next of f1-f13 and skip their GPR
+  static bool locs(const Vec<u8>& tys, Vec<ArgLoc>& out) {
+    u32 kf = 0;
+    bool stack = false;
+    for (u32 k = 0; k < tys.n; k++) {
+      ArgLoc l{false, 0, 32 + 8 * (i64)k};
+      if (isFloatTy(tys[k]) ? kf < 13 : k < 8) l.reg = isFloatTy(tys[k]) ? F1 + kf++ : R3 + k;
+      else l.stack = stack = true;
+      out.push(l);
+    }
+    return stack;
+  }
+  static u32 argBit(u32 r) { return r >= F1 ? 1u << (8 + r - F1) : 1u << (r - R3); }
+
   void call(Inst* i) {
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    u32 n = av.n;
-    // ELFv2: a parameter save area covering all arguments once any is on the stack
-    for (u32 k = 8; k < n; k++) put(mS(STD, R1, av[k], 32 + 8 * k));
-    if (n > 8 && 8 * n > mf.outArgs) mf.outArgs = 8 * n;
-    for (u32 k = 0; k < n && k < 8; k++) put(mMV(R3 + k, av[k]));
+    Vec<u8> tys;
+    for (Inst* a : i->args) { av.push(reg(a)); tys.push(a->ty); }
+    Vec<ArgLoc> al;
+    // a parameter save area covering all arguments once any is on the stack
+    if (locs(tys, al) && 8 * av.n > mf.outArgs) mf.outArgs = 8 * av.n;
     MInst c = mP(P_CALL);
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) put(mS(fp(av[k]) ? STFD : STD, R1, av[k], al[k].off));
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) { put(mov(al[k].reg, av[k])); c.aux |= argBit(al[k].reg); }
     c.sym = (u32)i->imm;
-    c.aux = n < 8 ? n : 8;
     put(c);
     mf.hasCalls = true;
-    if (i->ty == IT_W && i->users.n) put(mMV(v(i), R3));
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), isFloatTy(i->ty) ? F1 : R3));
+  }
+
+  void fop(Inst* i) {
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 single = a->ty == IT_F32;
+    switch (i->op) {
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
+      u32 ra = reg(a), rb = reg(b);
+      MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
+      m.imm = single;
+      put(m);
+      break;
+    }
+    case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), 0)); break;
+    case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe: {
+      MInst c = mP(FCMPU);
+      c.nu = 2;
+      c.r[0] = reg(a);
+      c.r[1] = reg(b);
+      put(c);
+      // unordered leaves LT, GT and EQ clear; a <= b ors LT into EQ first
+      MInst s = mP(SETCR);
+      s.nd = 1;
+      s.r[0] = v(i);
+      s.imm = i->op == ::Op::FLt ? CR_LT : i->op == ::Op::FNe ? (CR_EQ | 0x10)
+            : i->op == ::Op::FLe ? (CR_EQ | 0x20) : CR_EQ;
+      put(s);
+      break;
+    }
+    case ::Op::IToF: {
+      u32 t = newV(RC_FP);
+      put(mI(MTVSRD, t, reg(a), 0));
+      put(mI(FCFID, v(i), t, (i->ty == IT_F32) | (i->sign ? 0 : 2)));
+      break;
+    }
+    case ::Op::FToI: {
+      u32 t = newV(RC_FP);
+      put(mI(FCTIDZ, t, reg(a), i->sign ? 0 : 2));
+      put(mI(MFVSRD, v(i), t, 0));
+      break;
+    }
+    // singles already are in double format
+    case ::Op::FConv:
+      if (i->ty == IT_F32) put(mI(FRSP, v(i), reg(a), 0));
+      else put(mov(v(i), reg(a)));
+      break;
+    default: fatal("internal: bad float operation");
+    }
   }
 
   // r0 also serves as temporary for large offsets, so it is written last
@@ -178,11 +269,18 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
     case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
-    case ::Op::Arg:
-      if (i->imm < 8) put(mMV(v(i), R3 + (u32)i->imm));
-      else { MInst m = mI(LD, v(i), R1, 32 + 8 * i->imm); m.flags = MF_INARG; put(m); }
+    case ::Op::Arg: {
+      ArgLoc& l = plocs[i->imm];
+      if (!l.stack) put(mov(v(i), l.reg));
+      else { MInst m = mI(isFloatTy(i->ty) ? LFD : LD, v(i), R1, l.off); m.flags = MF_INARG; put(m); }
       break;
-    case ::Op::Phi: put(mMV(v(i), tmp(i))); break;
+    }
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
+    case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
+    case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
+      fop(i);
+      break;
+    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
       if (isC(a)) std::swap(a, b);
       if (isC(b) && fits16(b->imm)) put(mI(ADDI, v(i), reg(a), b->imm));
@@ -250,17 +348,19 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      if (a) { copyTo(R3, a); r.aux = 1; }
+      if (a && isFloatTy(a->ty)) { copyTo(F1, a); r.aux = 2; }
+      else if (a) { copyTo(R3, a); r.aux = 1; }
       put(r);
       break;
     }
-    default: fatal("floating point is not implemented for this target yet");
     }
   }
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    e.aux = f.nparams < 8 ? f.nparams : 8;
+    locs(f.paramTy, plocs);
+    for (ArgLoc& l : plocs)
+      if (!l.stack) e.aux |= argBit(l.reg);
     put(e);
   }
 };

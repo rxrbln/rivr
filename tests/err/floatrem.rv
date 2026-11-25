@@ -1,0 +1,2 @@
+// error: operator '%' is not defined for 'f64'
+fn main() { f64 a = 1.5; f64 b = a % 2.0; }

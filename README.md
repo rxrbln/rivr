@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` (default) | RISC-V 64, RV64IM | LP64, static ELF |
+| `rv64` (default) | RISC-V 64, RV64IMFD | LP64D, static ELF |
 | `arm64` | AArch64 | AAPCS64, static ELF |
 | `x64` | x86-64 | System V AMD64, static ELF |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF |
@@ -70,16 +70,17 @@ otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 5400 lines of C++, with four backends. Built
-with `-Os` and stripped, the binary is about 125 KB.
+The bootstrap compiler is about 6700 lines of C++, with four backends. Built
+with `-Os` and stripped, the binary is about 163 KB.
 
 Working end to end on all four targets:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
 - Lowering straight to SSA form (Braun et al.), with constant folding and
   dead code elimination
-- A target-independent linear scan register allocator. It handles
-  calling-convention constraints and spills through reserved scratch registers.
+- A target-independent linear scan register allocator with register
+  classes (integer and floating point). It handles calling-convention
+  constraints and spills through reserved per-class scratch registers.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
@@ -167,8 +168,9 @@ fn i64 main() {
 - **Functions:** `fn type name(type a, type b) { ... }`. If the name follows
   `fn` directly, as in `fn main()`, the function returns nothing. The body
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
-- **Types:** `i8` to `i64`, `u8` to `u64`, `bool`, pointers `*T`, and fixed
-  arrays `[T; N]`.
+- **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
+  and fixed arrays `[T; N]`. `f16` and `f128` are reserved and reported as not
+  supported yet.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
 - **Type inference:** `auto name = expr;` takes the initializer's type.
@@ -189,6 +191,13 @@ fn i64 main() {
 - **Operators:** Rust-like precedence. Comparisons cannot be chained,
   `&&` and `||` short-circuit, and `as` is an explicit cast.
 - **Integer arithmetic:** wraps at the width of its type.
+- **Floating point:** IEEE 754 `+ - * /`, unary `-` and comparisons, with no
+  `%` or bit operations. A comparison with NaN is false, except `!=`. Float
+  literals (`1.5`, `2e-3`, `1_000.25`) default to `f64` and are rounded for
+  their actual type. An integer literal in float context becomes a float if
+  it is exactly representable. There are no implicit conversions: `as`
+  converts between integers and floats (truncating toward zero) and between
+  float widths.
 - **Strings:** string literals have type `*u8` and are NUL-terminated
   read-only data.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
@@ -228,8 +237,15 @@ project root and `src/` (`-I. -Isrc`), for example `front/ast.h`,
   `mv` instructions.
 - No runtime bounds checks yet; only constant indices are checked at
   compile time.
-- Not yet implemented: structs, globals, floats, and the ELF relocatable
-  and JIT outputs.
+- Float to integer conversion of out-of-range values or NaN is
+  target-specific for now.
+- RISC-V passes float arguments beyond `fa7` on the stack, not in free
+  integer registers as LP64D would.
+- `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and
+  a separate register class or register pairs for f128. The IR types, ISA
+  format fields and register-class tables are prepared for them.
+- Not yet implemented: structs, globals, and the ELF relocatable and JIT
+  outputs.
 
 ## Open questions
 

@@ -6,7 +6,10 @@
 
 namespace ppc {
 
-enum Reg : u32 { R0 = 0, R1 = 1, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31 };
+enum Reg : u32 {
+  R0 = 0, R1 = 1, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31,
+  F0 = 64, F1 = 65, F31 = 95,  // FPRs as their own class, singles in double format
+};
 
 // r[0] is always the destination, r[1], r[2] the sources
 enum Op : u16 {
@@ -18,13 +21,19 @@ enum Op : u16 {
   LI, LIS,                               // d, imm
   SLDI, SRDI, SRADI, CLRLDI,             // d, a, imm
   CMPD, CMPLD, CMPDI, CMPLDI,            // a, b / a, imm (cr0)
-  SETCR,                                 // d, imm = cr0 bit | invert << 4
+  SETCR,                                 // d, imm = cr0 bit | invert << 4 | (lt or eq) << 5
   LBZ, LHZ, LHA, LWZ, LWA, LD,           // d, base, imm
   STB, STH, STW, STD,                    // base, val, imm
   BC,                                    // imm = cr0 bit | if-true << 4, sym = block
   SC,
   MFLR, MTLR, STDU,                      // prologue/epilogue helpers
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  LFS, LFD, STFS, STFD,                  // like the integer loads and stores
+  FADD, FSUB, FMUL, FDIV,                // d, a, b; imm = 1 for single precision
+  FNEG, FRSP,                            // d, a
+  FCMPU,                                 // a, b into cr0
+  FCFID, FCTIDZ,                         // d, a in FPRs; imm = single | unsigned << 1
+  MTVSRD, MFVSRD,                        // bit moves between register files (POWER8)
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
 
