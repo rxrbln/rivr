@@ -34,7 +34,7 @@ struct Sel : ISel {
   Vec<ArgLoc> plocs;
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits12(i->imm); }
-  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
+  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0 && r < V0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
 
   // float constants go through an integer register
@@ -283,7 +283,71 @@ struct Sel : ISel {
     }
   }
 
+  // --- V: register groups of lmul registers (vtype code), vl from VLen ---
+  u32 lmul = 0;
+  static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3; }
+  static bool splat(Inst* x) { return x->op == ::Op::VSplat; }
+
+  // integer binary op: vv, or vx with a splat operand (r for the reversed one)
+  void vbin(Inst* i, u16 vv, u16 vx, u16 rvx, bool commut) {
+    Inst* a = i->args[0], *b = i->args[1];
+    if (splat(b)) { u32 ra = reg(a), rs = reg(b->args[0]); put(mR(vx, v(i), ra, rs)); return; }
+    if (splat(a) && (commut || rvx)) { u32 rb = reg(b), rs = reg(a->args[0]); put(mR(commut ? vx : rvx, v(i), rb, rs)); return; }
+    u32 ra = reg(a), rb = reg(b);
+    put(mR(vv, v(i), ra, rb));
+  }
+
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 bits = 8 * laneBytes(t);
+    switch (i->op) {
+    case ::Op::VLen: put(mI(VSETVLI, v(i), reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul)); break;  // ta, ma
+    case ::Op::VLoad: put(mI((u16)(VLE8 + lg(i->size)), v(i), reg(a), 0)); break;
+    case ::Op::VStore: { u32 ra = reg(a), rv = reg(b); put(mS((u16)(VSE8 + lg(i->size)), ra, rv, 0)); break; }
+    // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
+    // a physical def so it stays), vtype valid for the lane width
+    case ::Op::VSplat: {
+      u32 rs = reg(a);
+      put(mI(VSETVLI, T1, ZERO, 0xc0 | lg(laneBytes(t)) << 3 | lmul));
+      put(mI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0));
+      break;
+    }
+    case ::Op::VDone: break;
+    case ::Op::Add: vbin(i, VADD_VV, VADD_VX, 0, true); break;
+    case ::Op::Sub: vbin(i, VSUB_VV, VSUB_VX, VRSUB_VX, false); break;
+    case ::Op::And: vbin(i, VAND_VV, VAND_VX, 0, true); break;
+    case ::Op::Or: vbin(i, VOR_VV, VOR_VX, 0, true); break;
+    case ::Op::Xor: vbin(i, VXOR_VV, VXOR_VX, 0, true); break;
+    case ::Op::Mul: vbin(i, VMUL_VV, VMUL_VX, 0, true); break;
+    case ::Op::Not: put(mI(VXOR_VI, v(i), reg(a), -1)); break;
+    case ::Op::Neg: put(mI(VRSUB_VI, v(i), reg(a), 0)); break;
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      int k = (int)i->op - (int)::Op::Shl;
+      u32 ra = reg(a);
+      if (b->imm < 32) put(mI((u16)(VSLL_VI + k), v(i), ra, b->imm));
+      else put(mR((u16)(VSLL_VX + k), v(i), ra, reg(b)));
+      break;
+    }
+    case ::Op::RotL: case ::Op::RotR: {
+      u32 c = (u32)b->imm & (bits - 1);
+      if (i->op == ::Op::RotL) c = (bits - c) & (bits - 1);
+      put(mI(VROR_VI, v(i), reg(a), c));
+      break;
+    }
+    case ::Op::FAdd: case ::Op::FMul:
+      vbin(i, i->op == ::Op::FAdd ? VFADD_VV : VFMUL_VV, i->op == ::Op::FAdd ? VFADD_VF : VFMUL_VF, 0, true);
+      break;
+    case ::Op::FSub: vbin(i, VFSUB_VV, VFSUB_VF, VFRSUB_VF, false); break;
+    case ::Op::FDiv: vbin(i, VFDIV_VV, VFDIV_VF, VFRDIV_VF, false); break;
+    case ::Op::FNeg: { u32 ra = reg(a); put(mR(VFSGNJN_VV, v(i), ra, ra)); break; }
+    default: fatal("internal: no RVV form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -390,6 +454,17 @@ struct Sel : ISel {
 
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);
+  // the largest register groups the function's vector values fit in
+  u32 need = 2;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts) need += isVecTy(i->ty);
+  if (need > 2) {
+    static const u32 groups[4] = {31, 15, 7, 3};
+    u32 l = 3;
+    while (l && groups[l] < need) l--;
+    s.lmul = l;
+    for (u32 r = 1u << l; r < 32; r += 1u << l) mf.order[RC_VEC].push(V0 + r);
+  }
   s.run();
 }
 

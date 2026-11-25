@@ -32,6 +32,9 @@ struct Vectorizer {
   Vec<Inst*> vmap, splats, inG, inH, inV;  // by original id
   Block *G = nullptr, *VH = nullptr, *VB = nullptr;
   Loc loc;
+  // the vector body's scaled index and addresses, one per array
+  Inst* vScaled = nullptr;
+  Vec<Mem> vAddr;
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -225,6 +228,16 @@ struct Vectorizer {
   u32 log2S() const { return S == 1 ? 0 : S == 2 ? 1 : S == 4 ? 2 : 3; }
   Inst* scaled(Block* b, Inst* idx) { return S == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, log2S())); }
   Inst* addr(Block* b, const Mem& m, Inst* idx) {
+    if (b == VB)
+      for (const Mem& c : vAddr)
+        if (c.base == m.base && c.disp == m.disp) return c.op;
+    if (b == VB && idx && S > 1) {
+      if (!vScaled) vScaled = scaled(b, idx);
+      Inst* a = make(b, Op::Add, IT_W, use(m.base, b), vScaled);
+      if (m.disp) a = make(b, Op::Add, IT_W, a, k(b, m.disp));
+      vAddr.push(Mem{a, m.base, m.disp});
+      return a;
+    }
     Inst* a = use(m.base, b);
     if (idx) a = make(b, Op::Add, IT_W, a, scaled(b, idx));
     return m.disp ? make(b, Op::Add, IT_W, a, k(b, m.disp)) : a;

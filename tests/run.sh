@@ -62,6 +62,11 @@ has_ext() {
 	case $1 in rv64) return 0 ;; *) return 1 ;; esac
 }
 
+# qemu CPUs with other vector lengths, for the ext mode
+vector_cpus() {
+	case $1 in rv64) echo "rv64,v=true,zvbb=true,vlen=256 rv64,v=true,zvbb=true,vlen=1024" ;; esac
+}
+
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
 	case $1 in
@@ -79,7 +84,10 @@ clang_target() {
 # features, "ext" with all optional ISA extensions, "obj" for an object
 # linked by ld.lld or "jit" for in-process
 run_test() {
-	t=$1 n=$2 exe=$OUT/$2 what="$TARGET $OPT${MODE:+ $MODE}"
+	# every mode builds and runs its own executable
+	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
+	exe=$OUT/$n out=$OUT/$n
+	[ "$MODE" = obj ] && out=$exe.o
 	flags=$(sed -n 's,^// flags: *,,p' $t)
 	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
 	if [ "$MODE" = jit ]; then
@@ -90,7 +98,7 @@ run_test() {
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
 		[ "$MODE" = ext ] && flags="$flags --target-ext all"
 		[ "$MODE" = obj ] && flags="$flags -c"
-		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe${MODE:+.o} 2> $OUT/$n.cerr; then
+		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
 		if [ -s $OUT/$n.cerr ]; then
@@ -207,6 +215,12 @@ for TARGET in $TARGETS; do
 			pass=0 fail=0
 			MODE=ext
 			run_all
+			# scalable vectors at other vector lengths
+			for cpu in $(vector_cpus $TARGET); do
+				export QEMU_CPU=$cpu
+				if run_test tests/vector.rv vector-${cpu##*=}; then pass=$((pass+1)); else fail=$((fail+1)); fi
+				unset QEMU_CPU
+			done
 			echo "$TARGET $OPT ext: $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))
 		fi

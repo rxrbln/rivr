@@ -30,6 +30,16 @@ fn ddiv(*f64 y, *f64 x, f64 s, i64 n) {
     while i < n { y[i] = -(y[i] - s * x[i]) / 4.0; i += 1; }
 }
 
+// a stored splat, integer and float
+fn fill16(*u16 c, u16 v, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = v; i += 1; }
+}
+fn fillf(*f32 c, f32 v, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = v; i += 1; }
+}
+
 fn u64 hash32(*u32 p, i64 n) {
     u64 h = 0;
     i64 i = 0;
@@ -123,6 +133,8 @@ fn main() {
             h = h * 7 + hash8(&c8[0], n);
             kern16(&c16[o], &a16[0], &b16[0], n);
             h = h * 7 + hash16(&c16[o], n);
+            fill16(&c16[o], (n * 31 + o) as u16, n);
+            h = h * 7 + hash16(&c16[0], 160);
             kern64(&c64[o], &a64[0], &a64[o], n);
             h = h * 7 + hash64(&c64[o], n);
             neg32(&c32[0], &a32[o], n);
@@ -131,6 +143,7 @@ fn main() {
             while i < 160 { y[i] = 1.0; yd[i] = 2.0; i += 1; }
             saxpy(&y[o], &x[0], 1.5, n);
             ddiv(&yd[0], &xd[o], 0.75, n);
+            fillf(&x[o + 100], n as f32 * 0.5, n / 3);
             print_u64(h); putc(' ');
             printf_ln(sumf(&y[0], 160) + sumd(&yd[0], 160));
             o += 1;

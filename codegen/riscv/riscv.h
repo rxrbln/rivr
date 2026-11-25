@@ -10,6 +10,7 @@ enum Reg : u32 {
   ZERO = 0, RA = 1, SP = 2, GP = 3, TP = 4, T0 = 5, T1 = 6, T2 = 7,
   S0 = 8, S1 = 9, A0 = 10, A7 = 17, S2 = 18, S11 = 27, T3 = 28, T6 = 31,
   F0 = 64, FA0 = 74, FT10 = 94, FT11 = 95,  // f0..f31 as their own class
+  V0 = 96,                                  // RVV v0..v31, the vector class
 };
 
 enum Op : u16 {
@@ -34,6 +35,15 @@ enum Op : u16 {
   ROL, ROR, RORI, ROLW, RORW, RORIW, ANDN, ORN, XNOR, REV8, SEXTB, SEXTH, ZEXTH,
   // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2
   ADDUW, SH1ADD, SH2ADD, SH3ADD,
+  // V: vsetvli rd, rs1, imm = vtype; loads d, base and stores base, value
+  VSETVLI, VLE8, VLE16, VLE32, VLE64, VSE8, VSE16, VSE32, VSE64,
+  // d, vs2, vs1 / rs1 / imm (vi forms): the operation is vs2 op src
+  VADD_VV, VSUB_VV, VAND_VV, VOR_VV, VXOR_VV, VMUL_VV,
+  VADD_VX, VSUB_VX, VRSUB_VX, VAND_VX, VOR_VX, VXOR_VX, VMUL_VX, VSLL_VX, VSRL_VX, VSRA_VX,
+  VXOR_VI, VRSUB_VI, VSLL_VI, VSRL_VI, VSRA_VI, VROR_VI,
+  VFADD_VV, VFSUB_VV, VFMUL_VV, VFDIV_VV, VFSGNJN_VV,
+  VFADD_VF, VFSUB_VF, VFRSUB_VF, VFMUL_VF, VFDIV_VF, VFRDIV_VF,
+  VMV_V_X, VFMV_V_F,                        // d, scalar
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
@@ -43,9 +53,10 @@ enum FpFmt : u8 { FMT_S = 0, FMT_D = 1, FMT_H = 2, FMT_Q = 3 };
 inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty == IT_F16 ? FMT_H : FMT_Q; }
 
 // F_R1: R-type with one source and a fixed rs2 field
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1 };
+// F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU };
 // optional extensions
-enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2 };
+enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2, EXT_V = 4, EXT_ZVBB = 8 };
 
 struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1
 extern const OpInfo info[OP_COUNT];

@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm | LP64D, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
@@ -134,9 +134,16 @@ Working end to end on all targets:
   - Vector values have no spill slots yet, so the vectorizer limits the
     vector values live at once to the unit's registers.
 
-  Vector units so far: x86-64 SSE2 (the baseline: no byte shifts, no 32 and
-  64-bit multiplication, no 64-bit arithmetic right shift), on `xmm6` to
-  `xmm13` in functions with vectors, as floats share the `xmm` registers.
+  Vector units so far:
+  - x86-64 SSE2, the baseline: no byte shifts, no 32 and 64-bit
+    multiplication, no 64-bit arithmetic right shift. Functions with vectors
+    use `xmm6` to `xmm13` for them, as floats share the `xmm` registers.
+  - RISC-V V (`--target-ext v`, with Zvbb also `vror.vi`): partial vectors
+    through `vsetvli` (tail and mask agnostic), every integer lane width
+    and `f32`/`f64`. Operands that are splats use the `.vx`/`.vf` forms.
+    The register groups (LMUL 1 to 8) are as large as the function's
+    vector values allow. Splats before the loop set `vl` to VLMAX first.
+    The tests run at VLEN 128, 256 and 1024.
 - Byte access combining (`-O1`): an `|` of shifted byte loads from
   consecutive offsets of one base is one 16-, 32- or 64-bit load, and
   consecutive byte stores of `v >> 8k` are one wide store, if no store or
@@ -211,6 +218,7 @@ Working end to end on all targets:
   - Zicclsm: misaligned loads and stores to main memory work (perhaps
     slowly), so combined byte accesses stay wide, `lwu` and `rev8` for a
     big-endian word.
+  - V and Zvbb: scalable vectors for the loop vectorizer (above).
 
   Zbb's `clz`, `ctz`, `cpop`, `min` and `max` wait for IR operations and
   language builtins that use them.
@@ -553,7 +561,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: units for RISC-V V, AArch64 NEON and SVE, PowerPC
+- Vectors: units for AArch64 NEON and SVE, PowerPC
   AltiVec/VSX, x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
   lane widths in a loop, no vector spills, and no vector types in the
   language yet.

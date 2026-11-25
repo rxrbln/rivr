@@ -41,6 +41,23 @@ const OpInfo info[OP_COUNT] = {
   {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
   {"add.uw", F_R, 0x3b, 0, 0x04}, {"sh1add", F_R, 0x33, 2, 0x10}, {"sh2add", F_R, 0x33, 4, 0x10},
   {"sh3add", F_R, 0x33, 6, 0x10},
+  // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
+  {"vsetvli", F_VSET, 0x57, 7, 0},
+  {"vle8.v", F_VL, 0x07, 0, 0}, {"vle16.v", F_VL, 0x07, 5, 0}, {"vle32.v", F_VL, 0x07, 6, 0}, {"vle64.v", F_VL, 0x07, 7, 0},
+  {"vse8.v", F_VS, 0x27, 0, 0}, {"vse16.v", F_VS, 0x27, 5, 0}, {"vse32.v", F_VS, 0x27, 6, 0}, {"vse64.v", F_VS, 0x27, 7, 0},
+  {"vadd.vv", F_V, 0x57, 0, 0x00}, {"vsub.vv", F_V, 0x57, 0, 0x02}, {"vand.vv", F_V, 0x57, 0, 0x09},
+  {"vor.vv", F_V, 0x57, 0, 0x0a}, {"vxor.vv", F_V, 0x57, 0, 0x0b}, {"vmul.vv", F_V, 0x57, 2, 0x25},
+  {"vadd.vx", F_V, 0x57, 4, 0x00}, {"vsub.vx", F_V, 0x57, 4, 0x02}, {"vrsub.vx", F_V, 0x57, 4, 0x03},
+  {"vand.vx", F_V, 0x57, 4, 0x09}, {"vor.vx", F_V, 0x57, 4, 0x0a}, {"vxor.vx", F_V, 0x57, 4, 0x0b},
+  {"vmul.vx", F_V, 0x57, 6, 0x25}, {"vsll.vx", F_V, 0x57, 4, 0x25}, {"vsrl.vx", F_V, 0x57, 4, 0x28},
+  {"vsra.vx", F_V, 0x57, 4, 0x29},
+  {"vxor.vi", F_V, 0x57, 3, 0x0b}, {"vrsub.vi", F_V, 0x57, 3, 0x03}, {"vsll.vi", F_V, 0x57, 3, 0x25},
+  {"vsrl.vi", F_V, 0x57, 3, 0x28}, {"vsra.vi", F_V, 0x57, 3, 0x29}, {"vror.vi", F_V, 0x57, 3, 0x14},
+  {"vfadd.vv", F_V, 0x57, 1, 0x00}, {"vfsub.vv", F_V, 0x57, 1, 0x02}, {"vfmul.vv", F_V, 0x57, 1, 0x24},
+  {"vfdiv.vv", F_V, 0x57, 1, 0x20}, {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
+  {"vfadd.vf", F_V, 0x57, 5, 0x00}, {"vfsub.vf", F_V, 0x57, 5, 0x02}, {"vfrsub.vf", F_V, 0x57, 5, 0x27},
+  {"vfmul.vf", F_V, 0x57, 5, 0x24}, {"vfdiv.vf", F_V, 0x57, 5, 0x20}, {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
+  {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
 };
@@ -61,7 +78,21 @@ bool RISCV::enableExt(std::string_view name) {
   if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm") features |= FT_MISALIGNED;
-  return all || name == "zba" || name == "zbb" || name == "zicclsm";
+  // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64
+  if (all || name == "v" || name == "zvbb") {
+    ext |= EXT_V;
+    features |= FT_VEC;
+    vec.partial = true;
+    vec.regs = 31;
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+  }
+  // vector rotates
+  if (all || name == "zvbb") {
+    ext |= EXT_ZVBB;
+    for (u32 k = 0; k < 4; k++) vec.caps[k] |= VC_ROT;
+  }
+  return all || name == "zba" || name == "zbb" || name == "zicclsm" || name == "v" || name == "zvbb";
 }
 
 RISCV::RISCV() {
@@ -94,6 +125,12 @@ RISCV::RISCV() {
   }
   ri.scratch[RC_FP][0] = FT10;
   ri.scratch[RC_FP][1] = FT11;
+  // vectors: v0 stays free for masks, all are caller saved
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[V0 + r] = RC_VEC;
+    ri.callerSaved.set(V0 + r);
+    if (r) { ri.allocatable.set(V0 + r); ri.order[RC_VEC].push(V0 + r); }
+  }
 }
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -184,7 +221,8 @@ void RISCV::finalize(MFunc& f) {
 }
 
 // x0..x31 are 0..31, f0..f31 are 32..63
-u32 RISCV::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
+// v0..v31 are DWARF 96..127
+u32 RISCV::dwarfReg(u32 r) { return r >= V0 ? r : r >= F0 ? 32 + r - F0 : r; }
 
 // --- encoding ---
 
@@ -256,6 +294,18 @@ struct RvEmitter : Emitter {
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
     case F_R1: b32(encR(in, m.r[0], m.r[1], in.rs2)); break;
+    case F_VSET: b32((u32)(m.imm & 0x7ff) << 20 | (m.r[1] & 31) << 15 | 7u << 12 | (m.r[0] & 31) << 7 | 0x57); break;
+    // unit stride, unmasked
+    case F_VL: b32(1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
+    case F_VS: b32(1u << 25 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
+    case F_V: {
+      // vi forms take a 5-bit immediate, vror.vi bit 5 of its count in bit 26
+      u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
+      u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
+      b32((u32)in.f7 << 26 | hi | 1u << 25 | (m.r[1] & 31) << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
+      break;
+    }
+    case F_VU: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_I: case F_LD:
       if (!fits12(m.imm)) { bigImm(m); break; }
       b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));
@@ -367,6 +417,7 @@ const char* RISCV::opName(u16 op) { return info[op].name; }
 const char* RISCV::regName(u32 r, char* buf) {
   if (r < 32) return abiNames[r];
   if (r >= F0 && r < F0 + 32) return fpNames[r - F0];
+  if (r >= V0 && r < V0 + 32) { snprintf(buf, 16, "v%u", r - V0); return buf; }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
