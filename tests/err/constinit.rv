@@ -1,0 +1,2 @@
+// error: 'const' needs an initializer
+fn main() { const i64 x; }

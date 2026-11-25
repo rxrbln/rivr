@@ -283,7 +283,7 @@ struct Sema {
   void assignable(Expr* l) {
     switch (l->k) {
     case EK::Name:
-      if (!l->var->mut) errorAt(l->loc, "cannot assign to immutable '%s'", S(l->var->name));
+      if (!l->var->mut) errorAt(l->loc, "cannot assign to const '%s'", S(l->var->name));
       break;
     case EK::Index:
       if (l->a->ty->kind == Type::Array) assignable(l->a);
@@ -313,8 +313,8 @@ struct Sema {
         if (t && it != t) mismatch(s->e->loc, it, t);
         if (!t) t = it;
       } else {
-        if (!s->mut) errorAt(s->loc, "'let' needs an initializer");
-        if (!t) errorAt(s->loc, "type annotation needed for '%s'", S(s->name));
+        if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
+        if (!t) errorAt(s->loc, "'auto' needs an initializer");
       }
       s->var = newVar(s->name, s->loc, t, s->mut);
       break;

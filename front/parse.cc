@@ -175,21 +175,41 @@ struct Parser {
     }
   }
 
+  // skip over a type without diagnostics, false if it is not one
+  bool skipType() {
+    if (accept(T_STAR)) return skipType();
+    if (accept(T_LBRACK))
+      return skipType() && accept(T_SEMI) && accept(T_INT) && accept(T_RBRACK);
+    return accept(T_IDENT);
+  }
+
+  // C-like declaration: a type followed by a name and '=' or ';'
+  bool startsDecl() {
+    Tok k = cur().k;
+    if (k != T_IDENT && k != T_STAR && k != T_LBRACK) return false;
+    u32 save = i;
+    bool ok = skipType() && is(T_IDENT) && (t[i + 1].k == T_ASSIGN || t[i + 1].k == T_SEMI);
+    i = save;
+    return ok;
+  }
+
+  // [const] (type | auto) name [= expr];
+  Stmt* decl() {
+    Stmt* s = mks(SK::Let, cur().loc);
+    s->mut = !accept(T_CONST);
+    if (!accept(T_AUTO)) s->te = type();
+    s->loc = cur().loc;
+    s->name = expect(T_IDENT).sym;
+    if (accept(T_ASSIGN)) s->e = expr();
+    expect(T_SEMI);
+    return s;
+  }
+
   Stmt* stmt() {
     Loc l = cur().loc;
     switch (cur().k) {
     case T_LBRACE: return block();
     case T_IF: return ifStmt();
-    case T_LET: case T_VAR: {
-      Stmt* s = mks(SK::Let, l);
-      s->mut = cur().k == T_VAR;
-      i++;
-      s->name = expect(T_IDENT).sym;
-      if (accept(T_COLON)) s->te = type();
-      if (accept(T_ASSIGN)) s->e = expr();
-      expect(T_SEMI);
-      return s;
-    }
     case T_WHILE: {
       Stmt* s = mks(SK::While, l);
       i++;
@@ -210,7 +230,9 @@ struct Parser {
       expect(T_SEMI);
       return s;
     }
+    case T_CONST: case T_AUTO: return decl();
     default: {
+      if (startsDecl()) return decl();
       Expr* e = expr();
       Stmt* s;
       Tok op = compoundOp(cur().k);
@@ -234,23 +256,23 @@ struct Parser {
     Func* f = A.make<Func>();
     f->loc = cur().loc;
     expect(T_FN);
+    // no return type when the name is directly followed by '('
+    if (!(is(T_IDENT) && t[i + 1].k == T_LPAREN)) f->retTe = type();
     f->name = expect(T_IDENT).sym;
     expect(T_LPAREN);
     Vec<Param> ps;
     if (!is(T_RPAREN)) {
       do {
         Param p{};
-        p.mut = accept(T_VAR);
+        p.mut = !accept(T_CONST);
+        p.te = type();
         p.loc = cur().loc;
         p.name = expect(T_IDENT).sym;
-        expect(T_COLON);
-        p.te = type();
         ps.push(p);
       } while (accept(T_COMMA));
     }
     expect(T_RPAREN);
     f->params = A.slice(ps);
-    if (accept(T_ARROW)) f->retTe = type();
     f->body = block();
     return f;
   }

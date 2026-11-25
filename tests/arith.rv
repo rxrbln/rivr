@@ -1,6 +1,6 @@
 fn main() {
-    let a: i64 = 1000;
-    let b: i64 = -7;
+    const i64 a = 1000;
+    const i64 b = -7;
     println(a + b);
     println(a - b);
     println(a * b);
@@ -20,7 +20,7 @@ fn main() {
     println(0x123456789abcdef0);
     println(1 + 2 * 3 - 4 / 2);
     println((1 + 2) * (3 - 4));
-    let big: i64 = 0x7fff_ffff;
+    const i64 big = 0x7fff_ffff;
     println(big + 1);
     println(-2048);
     println(2047);

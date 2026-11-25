@@ -1,6 +1,6 @@
 fn main() {
-    var sum: i64 = 0;
-    var i: i64 = 0;
+    i64 sum = 0;
+    i64 i = 0;
     while i < 100 {
         i += 1;
         if i % 3 == 0 { continue; }
@@ -10,10 +10,10 @@ fn main() {
     println(sum);
     println(i);
     // nested loops, primes below 60
-    var n: i64 = 2;
+    i64 n = 2;
     while n < 60 {
-        var d: i64 = 2;
-        var prime = true;
+        i64 d = 2;
+        auto prime = true;
         while d * d <= n {
             if n % d == 0 { prime = false; break; }
             d += 1;
@@ -23,9 +23,9 @@ fn main() {
     }
     putc('\n');
     // swap through phis
-    var x: i64 = 1;
-    var y: i64 = 2;
-    var k: i64 = 0;
-    while k < 5 { let t = x; x = y; y = t; k += 1; }
+    i64 x = 1;
+    i64 y = 2;
+    i64 k = 0;
+    while k < 5 { const auto t = x; x = y; y = t; k += 1; }
     println(x * 10 + y);
 }

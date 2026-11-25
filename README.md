@@ -98,30 +98,42 @@ if a `tests/NAME.expect` file exists, the program's stdout. Tests in
 `tests/err/` must fail to compile with the message given in their
 `// error:` comment.
 
+`compile_flags.txt` gives clangd and other editor tooling the include paths.
+
 ## Core language v0
 
+Declarations are C-like, with the type first.
+
 ```
-fn fib(n: i64) -> i64 {
+fn i64 fib(i64 n) {
     if n < 2 { return n; }
     return fib(n - 1) + fib(n - 2);
 }
 
-fn main() -> i64 {
-    var buf: [u8; 16];            // zero-initialized stack array
-    let p: *u8 = &buf[0];
-    var i: i64 = 0;
+fn i64 main() {
+    [u8; 16] buf;                 // zero-initialized stack array
+    const *u8 p = &buf[0];
+    i64 i = 0;
     while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
     syscall(64, 1, p, 10);        // write(1, buf, 10)
     return fib(10);
 }
 ```
 
+- **Functions:** `fn type name(type a, type b) { ... }`. If the name follows
+  `fn` directly, as in `fn main()`, the function returns nothing.
 - **Types:** `i8` to `i64`, `u8` to `u64`, `bool`, pointers `*T`, and fixed
   arrays `[T; N]`.
-- **Variables:** `let` is immutable, `var` is mutable. Types are inferred
-  from the initializer. Untyped integer literals take the type of their context.
-- **Statements:** `if` / `else if` / `else`, `while`, `break`, `continue`, `return`,
-  and assignment including compound forms (`+=` ... `>>=`).
+- **Variables:** `type name = expr;`. Variables and parameters are mutable by
+  default; `const` makes them immutable and requires an initializer.
+- **Type inference:** `auto name = expr;` takes the initializer's type.
+  Variables declared without an initializer start at zero. Untyped integer
+  literals take the type of their context.
+- **Declaration or expression:** a statement is parsed as a declaration when
+  it starts with a type followed by a name and then `=` or `;`. So
+  `*u8 q = p;` declares `q`, while `*q = 1;` assigns through the pointer.
+- **Statements:** `if` / `else if` / `else`, `while`, `break`, `continue`,
+  `return`, and assignment including compound forms (`+=` ... `>>=`).
 - **Operators:** Rust-like precedence. Comparisons cannot be chained,
   `&&` and `||` short-circuit, and `as` is an explicit cast.
 - **Integer arithmetic:** wraps at the width of its type.

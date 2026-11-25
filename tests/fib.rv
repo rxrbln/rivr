@@ -1,13 +1,13 @@
-fn fib(n: i64) -> i64 {
+fn i64 fib(i64 n) {
     if n < 2 { return n; }
     return fib(n - 1) + fib(n - 2);
 }
-fn fact(n: u64) -> u64 {
+fn u64 fact(u64 n) {
     if n == 0 { return 1; }
     return n * fact(n - 1);
 }
 fn main() {
-    var i: i64 = 0;
+    i64 i = 0;
     while i <= 20 { print_i64(fib(i)); putc(' '); i += 1; }
     putc('\n');
     print_u64(fact(20)); putc('\n');

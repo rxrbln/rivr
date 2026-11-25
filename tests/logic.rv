@@ -1,14 +1,14 @@
-fn t(v: bool, c: u8) -> bool { putc(c); return v; }
+fn bool t(bool v, u8 c) { putc(c); return v; }
 fn main() {
     if t(true, 'a') && t(false, 'b') && t(true, 'c') { putc('X'); }
     putc('\n');
     if t(false, 'd') || t(true, 'e') || t(true, 'f') { putc('Y'); }
     putc('\n');
-    let x = t(false, 'g') && t(true, 'h');
-    let y = !x || t(false, 'i');
+    const auto x = t(false, 'g') && t(true, 'h');
+    const auto y = !x || t(false, 'i');
     println(x as i64 * 10 + y as i64);
-    var n: i64 = 0;
-    var i: i64 = 0;
+    i64 n = 0;
+    i64 i = 0;
     while i < 20 && n < 50 { n += i; i += 1; }
     println(n);
     if i == 10 { puts("ten\n"); } else if i == 11 { puts("eleven\n"); } else { puts("other\n"); }

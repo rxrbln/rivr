@@ -5,9 +5,9 @@
 
 static const char* names[T_COUNT] = {
   "end of file", "identifier", "integer", "string",
-  "fn", "let", "var", "if", "else", "while", "return", "break", "continue",
+  "fn", "const", "auto", "if", "else", "while", "return", "break", "continue",
   "true", "false", "as",
-  "(", ")", "{", "}", "[", "]", ",", ";", ":", "->",
+  "(", ")", "{", "}", "[", "]", ",", ";", ":",
   "+", "-", "*", "/", "%", "&", "|", "^", "~", "!",
   "<<", ">>", "==", "!=", "<", "<=", ">", ">=", "&&", "||",
   "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
@@ -75,14 +75,14 @@ struct Lexer {
 
   void run(Vec<Token>& out) {
     static const struct { const char* s; Tok t; } kws[] = {
-      {"fn", T_FN}, {"let", T_LET}, {"var", T_VAR}, {"if", T_IF}, {"else", T_ELSE},
+      {"fn", T_FN}, {"const", T_CONST}, {"auto", T_AUTO}, {"if", T_IF}, {"else", T_ELSE},
       {"while", T_WHILE}, {"return", T_RETURN}, {"break", T_BREAK}, {"continue", T_CONTINUE},
       {"true", T_TRUE}, {"false", T_FALSE}, {"as", T_AS},
     };
     // longest punctuators first
     static const struct { const char* s; Tok t; } puncts[] = {
       {"<<=", T_SHLEQ}, {">>=", T_SHREQ},
-      {"->", T_ARROW}, {"<<", T_SHL}, {">>", T_SHR}, {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE},
+      {"<<", T_SHL}, {">>", T_SHR}, {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE},
       {">=", T_GE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ},
       {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"&=", T_AMPEQ}, {"|=", T_PIPEEQ},
       {"^=", T_CARETEQ},

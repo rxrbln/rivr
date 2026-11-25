@@ -1,2 +1,2 @@
 // error: literal out of range for 'u8'
-fn main() { let x: u8 = 256; }
+fn main() { const u8 x = 256; }

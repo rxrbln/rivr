@@ -2,34 +2,34 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn write(fd: i64, p: *u8, n: i64) -> i64 {
+fn i64 write(i64 fd, *u8 p, i64 n) {
     return syscall(64, fd, p, n);
 }
 
-fn exit(code: i64) {
+fn exit(i64 code) {
     syscall(93, code);
 }
 
-fn strlen(s: *u8) -> i64 {
-    var n: i64 = 0;
+fn i64 strlen(*u8 s) {
+    i64 n = 0;
     while s[n] != 0 { n += 1; }
     return n;
 }
 
-fn puts(s: *u8) {
+fn puts(*u8 s) {
     write(1, s, strlen(s));
 }
 
-fn putc(c: u8) {
-    var b: [u8; 1];
+fn putc(u8 c) {
+    [u8; 1] b;
     b[0] = c;
     write(1, &b[0], 1);
 }
 
-fn print_u64(v: u64) {
-    var buf: [u8; 24];
-    var i: i64 = 24;
-    var x = v;
+fn print_u64(u64 v) {
+    [u8; 24] buf;
+    i64 i = 24;
+    auto x = v;
     while true {
         i -= 1;
         buf[i] = (x % 10) as u8 + '0';
@@ -39,7 +39,7 @@ fn print_u64(v: u64) {
     write(1, &buf[i], 24 - i);
 }
 
-fn print_i64(v: i64) {
+fn print_i64(i64 v) {
     if v < 0 {
         putc('-');
         print_u64(0 - v as u64);
@@ -48,7 +48,7 @@ fn print_i64(v: i64) {
     }
 }
 
-fn println(v: i64) {
+fn println(i64 v) {
     print_i64(v);
     putc('\n');
 }

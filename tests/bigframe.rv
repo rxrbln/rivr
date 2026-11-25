@@ -1,13 +1,13 @@
-fn touch(p: *u8, n: i64) -> i64 {
-    var s: i64 = 0;
-    var i: i64 = 0;
+fn i64 touch(*u8 p, i64 n) {
+    i64 s = 0;
+    i64 i = 0;
     while i < n { s += p[i] as i64; i += 1; }
     return s;
 }
 fn main() {
-    var buf: [u8; 70000];
-    var x: i64 = 7;
-    let px = &x;
+    [u8; 70000] buf;
+    i64 x = 7;
+    const auto px = &x;
     buf[0] = 1;
     buf[69999] = 2;
     buf[35000] = 3;
