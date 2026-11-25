@@ -136,16 +136,18 @@ fn main() -> i64 {
 | `src/main.cc` | Compiler driver |
 | `src/util.*` | `Vec`, `Arena`, string interning, diagnostics |
 | `src/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
-| `src/front/lex.*`, `src/front/parse.cc` | Lexer and parser for the core language |
-| `src/front/ast.h`, `src/front/sema.cc` | AST, types, name resolution and type checking |
-| `src/front/lower.cc` | AST to SSA lowering |
-| `src/codegen/target.h` | Machine IR, object model, target interface |
-| `src/codegen/regalloc.cc` | Target-independent linear scan register allocator |
-| `src/codegen/elf.cc` | Static ELF64 executable writer and linker |
-| `src/codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
+| `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
+| `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
+| `front/lower.cc` | AST to SSA lowering |
+| `codegen/target.h` | Machine IR, object model, target interface |
+| `codegen/regalloc.cc` | Target-independent linear scan register allocator |
+| `codegen/elf.cc` | Static ELF64 executable writer and linker |
+| `codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
 
-Includes are relative to `src/` (`-Isrc`), for example `front/ast.h` or
-`codegen/target.h`.
+The front-end and code generator live in the top-level `front/` and `codegen/`
+directories; shared core files stay in `src/`. Includes resolve against the
+project root and `src/` (`-I. -Isrc`), for example `front/ast.h`,
+`codegen/target.h` or `ir.h`.
 
 ## Known limitations and next steps
 

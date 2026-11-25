@@ -4,17 +4,17 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -Isrc -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
+CXXFLAGS += -I. -Isrc -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
 
-SRC := $(shell find src -name "*.cc" | sort)
-OBJ := $(SRC:src/%.cc=build/%.o)
+SRC := $(shell find src front codegen -name "*.cc" | sort)
+OBJ := $(SRC:%.cc=build/%.o)
 
 all: build/rivr
 
 build/rivr: $(OBJ)
 	$(CXX) $(LDFLAGS) -o $@ $^
 
-build/%.o: src/%.cc
+build/%.o: %.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
