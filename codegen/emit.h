@@ -1,0 +1,42 @@
+// rivr - target independent machine code emission driver
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+// Branch relaxation by encoding: every instruction is sized by encoding it
+// into a scratch buffer, branches start short and only ever grow.
+struct Emitter {
+  MFunc& f;
+  Obj& o;
+  Vec<MInst*> list;
+  Vec<u32> off, size, boff;
+  Vec<u8> state;
+  Vec<u8>* buf = nullptr;
+  Vec<Reloc>* rel = nullptr;
+
+  Emitter(MFunc& fn, Obj& ob) : f(fn), o(ob) {}
+  virtual ~Emitter() {}
+
+  virtual bool isJump(const MInst& m) = 0;
+  virtual bool isCondBr(const MInst& m) = 0;
+  virtual void invert(MInst& m) = 0;
+  virtual u8 relax(const MInst& m, i64 dist) = 0;  // encoding state needed for a branch distance
+  virtual void encode(const MInst& m, u8 state, i64 here) = 0;
+  virtual u32 funcAlign() { return 4; }
+  virtual u8 padByte() { return 0; }
+
+  void b8(u32 v) { buf->push((u8)v); }
+  void b16(u32 v) { put16(*buf, v); }
+  void b32(u32 v) { put32(*buf, v); }
+  void b64(u64 v) { put64(*buf, v); }
+  void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0) {
+    rel->push(Reloc{buf->n, kind, skind, sym, addend});
+  }
+  i64 dest(const MInst& m) { return boff[m.sym]; }
+
+  void fallthrough();
+  void run();
+};
+
+void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out);

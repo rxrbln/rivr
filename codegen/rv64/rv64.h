@@ -40,8 +40,9 @@ inline MInst mU(u16 op, u32 rd, i64 imm) { MInst m; m.op = op; m.nd = 1; m.r[0] 
 inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
+enum RelKind : u16 { REL_PCREL_PAIR };
+
 void li(Vec<MInst>& out, u32 rd, i64 v);
-const char* regName(u32 r, char* buf);
 
 struct RV64 : Target {
   RV64();
@@ -54,7 +55,9 @@ struct RV64 : Target {
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
-  void print(IRModule& m, MFunc& f, FILE* out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
 };
 
 } // namespace rv

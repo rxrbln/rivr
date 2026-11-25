@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rv64.h"
+#include "codegen/emit.h"
 
 namespace rv {
 
@@ -32,12 +33,6 @@ static const char* abiNames[32] = {
   "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
   "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 };
-
-const char* regName(u32 r, char* buf) {
-  if (r < 32) return abiNames[r];
-  snprintf(buf, 16, "v%u", r - VREG0);
-  return buf;
-}
 
 RV64::RV64() {
   name = "rv64";
@@ -170,189 +165,105 @@ static bool fitsJ(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
 static bool fitsB(i64 d) { return d >= -4096 && d < 4096; }
 
 namespace {
-struct Emitter {
-  RV64& T;
-  MFunc& f;
-  Obj& o;
-  Vec<MInst*> list;   // flattened instructions
-  Vec<u32> blockOf, size, off, boff;
-  Vec<u8> state;      // relaxation state of branches and jumps
+struct RvEmitter : Emitter {
+  RvEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
 
-  Emitter(RV64& t, MFunc& fn, Obj& ob) : T(t), f(fn), o(ob) {}
-
-  u32 baseSize(const MInst& m) {
-    const OpInfo& in = info[m.op];
-    switch (in.fmt) {
-    case F_LD: case F_S: case F_I: return fits12(m.imm) ? 4 : 12;
-    case F_P:
-      switch (m.op) {
-      case P_ENTRY: return 0;
-      case P_LA: case P_CALL: return 8;
-      default: return 4;
-      }
-    default: return 4;
-    }
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return info[m.op].fmt == F_B; }
+  void invert(MInst& m) override {
+    static const u16 inv[] = {BNE, BEQ, BGE, BLT, BGEU, BLTU};
+    m.op = inv[m.op - BEQ];
+  }
+  u8 relax(const MInst& m, i64 d) override {
+    if (m.op == P_J) return fitsJ(d) ? 0 : 1;
+    return fitsB(d) ? 0 : fitsJ(d - 4) ? 1 : 2;
   }
 
-  void layout() {
-    u32 pos = 0, k = 0;
-    for (u32 b = 0; b < f.blocks.n; b++) {
-      boff[b] = pos;
-      for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
-        MInst& m = *list[k];
-        u32 s = baseSize(m);
-        if (info[m.op].fmt == F_B) s = 4 + 4 * state[k];
-        else if (m.op == P_J) s = 4 + 4 * state[k];
-        off[k] = pos;
-        size[k] = s;
-        pos += s;
-      }
-    }
-    boff[f.blocks.n] = pos;
-  }
-
-  void relax() {
-    for (bool changed = true; changed;) {
-      changed = false;
-      layout();
-      for (u32 k = 0; k < list.n; k++) {
-        MInst& m = *list[k];
-        bool isB = info[m.op].fmt == F_B;
-        if (!isB && m.op != P_J) continue;
-        i64 d = (i64)boff[m.sym] - (i64)off[k];
-        u8 need;
-        if (isB) need = fitsB(d) ? 0 : fitsJ(d - 4) ? 1 : 2;
-        else need = fitsJ(d) ? 0 : 1;
-        if (need > state[k]) { state[k] = need; changed = true; }
-      }
-    }
-  }
-
-  void w(u32 v) { put32(o.text, v); }
-
+  // offsets beyond 12 bits go through t2
   void bigImm(const MInst& m) {
     i64 hi, lo;
     hiLo(m.imm, hi, lo);
     const OpInfo& in = info[m.op];
-    w(encU(0x37, T2, hi));
+    b32(encU(0x37, T2, hi));
     if (in.fmt == F_I) {
       if (m.op != ADDI) fatal("internal: large immediate for '%s'", in.name);
-      w(encI(0x13, 0, T2, T2, lo));
-      w(encR(info[ADD], m.r[0], m.r[1], T2));
+      b32(encI(0x13, 0, T2, T2, lo));
+      b32(encR(info[ADD], m.r[0], m.r[1], T2));
     } else if (in.fmt == F_LD) {
-      w(encR(info[ADD], T2, T2, m.r[1]));
-      w(encI(in.opc, in.f3, m.r[0], T2, lo));
+      b32(encR(info[ADD], T2, T2, m.r[1]));
+      b32(encI(in.opc, in.f3, m.r[0], T2, lo));
     } else {
-      w(encR(info[ADD], T2, T2, m.r[0]));
-      w(encS(in.f3, T2, m.r[1], lo));
+      b32(encR(info[ADD], T2, T2, m.r[0]));
+      b32(encS(in.f3, T2, m.r[1], lo));
     }
   }
 
-  void encode(u32 k) {
-    MInst& m = *list[k];
+  void encode(const MInst& m, u8 st, i64 here) override {
     const OpInfo& in = info[m.op];
-    i64 here = off[k];
     switch (in.fmt) {
-    case F_R: w(encR(in, m.r[0], m.r[1], m.r[2])); break;
+    case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
     case F_I: case F_LD:
       if (!fits12(m.imm)) { bigImm(m); break; }
-      w(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));
+      b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
-    case F_SH: w(encI(in.opc, in.f3, m.r[0], m.r[1], ((i64)in.f7 << 6) | (m.imm & 63))); break;
+    case F_SH: b32(encI(in.opc, in.f3, m.r[0], m.r[1], ((i64)in.f7 << 6) | (m.imm & 63))); break;
     case F_S:
       if (!fits12(m.imm)) { bigImm(m); break; }
-      w(encS(in.f3, m.r[0], m.r[1], m.imm));
+      b32(encS(in.f3, m.r[0], m.r[1], m.imm));
       break;
     case F_B: {
-      i64 d = (i64)boff[m.sym] - here;
-      if (state[k] == 0) { w(encB(in.f3, m.r[0], m.r[1], d)); break; }
+      i64 d = dest(m) - here;
+      if (st == 0) { b32(encB(in.f3, m.r[0], m.r[1], d)); break; }
       // inverted condition skips the long jump
-      if (state[k] == 1) {
-        w(encB(in.f3 ^ 1, m.r[0], m.r[1], 8));
-        w(encJ(ZERO, d - 4));
+      if (st == 1) {
+        b32(encB(in.f3 ^ 1, m.r[0], m.r[1], 8));
+        b32(encJ(ZERO, d - 4));
       } else {
         i64 hi, lo;
         hiLo(d - 4, hi, lo);
-        w(encB(in.f3 ^ 1, m.r[0], m.r[1], 12));
-        w(encU(0x17, T2, hi));
-        w(encI(0x67, 0, ZERO, T2, lo));
+        b32(encB(in.f3 ^ 1, m.r[0], m.r[1], 12));
+        b32(encU(0x17, T2, hi));
+        b32(encI(0x67, 0, ZERO, T2, lo));
       }
       break;
     }
-    case F_U: w(encU(in.opc, m.r[0], m.imm)); break;
-    case F_JAL: w(encJ(m.r[0], m.imm)); break;
-    case F_JALR: w(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
-    case F_SYS: w(0x00000073); break;
+    case F_U: b32(encU(in.opc, m.r[0], m.imm)); break;
+    case F_JAL: b32(encJ(m.r[0], m.imm)); break;
+    case F_JALR: b32(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
+    case F_SYS: b32(0x00000073); break;
     case F_P:
       switch (m.op) {
-      case P_MV: w(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
+      case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
-      case P_RET: w(encI(0x67, 0, ZERO, RA, 0)); break;
+      case P_RET: b32(encI(0x67, 0, ZERO, RA, 0)); break;
       case P_J: {
-        i64 d = (i64)boff[m.sym] - here;
-        if (state[k] == 0) { w(encJ(ZERO, d)); break; }
+        i64 d = dest(m) - here;
+        if (st == 0) { b32(encJ(ZERO, d)); break; }
         i64 hi, lo;
         hiLo(d, hi, lo);
-        w(encU(0x17, T2, hi));
-        w(encI(0x67, 0, ZERO, T2, lo));
+        b32(encU(0x17, T2, hi));
+        b32(encI(0x67, 0, ZERO, T2, lo));
         break;
       }
       case P_CALL:
-        o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, m.sym, 0});
-        w(encU(0x17, RA, 0));
-        w(encI(0x67, 0, RA, RA, 0));
+        reloc(REL_PCREL_PAIR, RS_FUNC, m.sym);
+        b32(encU(0x17, RA, 0));
+        b32(encI(0x67, 0, RA, RA, 0));
         break;
       case P_LA:
-        o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_DATA, m.sym, 0});
-        w(encU(0x17, m.r[0], 0));
-        w(encI(0x13, 0, m.r[0], m.r[0], 0));
+        reloc(REL_PCREL_PAIR, RS_DATA, m.sym);
+        b32(encU(0x17, m.r[0], 0));
+        b32(encI(0x13, 0, m.r[0], m.r[0], 0));
         break;
       }
       break;
     }
-  }
-
-  // drop jumps to the following block, invert branches over them
-  void fallthrough() {
-    for (u32 b = 0; b < f.blocks.n; b++) {
-      Vec<MInst>& in = f.blocks[b].insts;
-      if (!in.n || in.back().op != P_J) continue;
-      if (in.back().sym == b + 1) { in.pop(); continue; }
-      if (in.n >= 2 && info[in[in.n - 2].op].fmt == F_B && in[in.n - 2].sym == b + 1) {
-        MInst& br = in[in.n - 2];
-        static const u16 inv[] = {BNE, BEQ, BGE, BLT, BGEU, BLTU};
-        br.op = inv[br.op - BEQ];
-        br.sym = in.back().sym;
-        in.pop();
-      }
-    }
-  }
-
-  void run() {
-    fallthrough();
-    boff.resize(f.blocks.n + 1);
-    for (MBlock& b : f.blocks)
-      for (MInst& m : b.insts) list.push(&m);
-    size.resize(list.n);
-    off.resize(list.n);
-    state.resize(list.n);
-    relax();
-    while (o.text.n & 3) o.text.push((u8)0);
-    u32 start = o.text.n;
-    for (u32 k = 0; k < list.n; k++) {
-      u32 before = o.text.n;
-      encode(k);
-      if (o.text.n - before != size[k]) fatal("internal: size mismatch for '%s'", info[list[k]->op].name);
-    }
-    o.funcs[f.index].name = f.name;
-    o.funcs[f.index].off = start;
-    o.funcs[f.index].size = o.text.n - start;
   }
 };
 } // namespace
 
 void RV64::emit(MFunc& f, Obj& o) {
-  Emitter e(*this, f, o);
+  RvEmitter e(f, o);
   e.run();
 }
 
@@ -381,38 +292,19 @@ void RV64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   memcpy(&o.text[r.off + 4], &b, 4);
 }
 
-void RV64::print(IRModule& M, MFunc& f, FILE* out) {
-  char b0[16], b1[16], b2[16];
-  fprintf(out, "%s:\t# frame %lld\n", S(f.name), (long long)f.frameSize);
-  for (u32 b = 0; b < f.blocks.n; b++) {
-    fprintf(out, ".Lb%u:\n", b);
-    for (MInst& m : f.blocks[b].insts) {
-      const OpInfo& in = info[m.op];
-      const char* r0 = regName(m.r[0], b0), *r1 = regName(m.r[1], b1), *r2 = regName(m.r[2], b2);
-      const char* fl = m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]" : "";
-      fprintf(out, "\t%s\t", in.name);
-      switch (in.fmt) {
-      case F_R: fprintf(out, "%s, %s, %s", r0, r1, r2); break;
-      case F_I: case F_SH: fprintf(out, "%s, %s, %lld%s", r0, r1, (long long)m.imm, fl); break;
-      case F_LD: fprintf(out, "%s, %lld%s(%s)", r0, (long long)m.imm, fl, r1); break;
-      case F_S: fprintf(out, "%s, %lld%s(%s)", r1, (long long)m.imm, fl, r0); break;
-      case F_B: fprintf(out, "%s, %s, .Lb%u", r0, r1, m.sym); break;
-      case F_U: fprintf(out, "%s, 0x%llx", r0, (unsigned long long)m.imm); break;
-      case F_P:
-        switch (m.op) {
-        case P_MV: fprintf(out, "%s, %s", r0, r1); break;
-        case P_LA: fprintf(out, "%s, %s", r0, S(M.globals[m.sym].name)); break;
-        case P_J: fprintf(out, ".Lb%u", m.sym); break;
-        case P_CALL: fprintf(out, "%s", S(M.funcs[m.sym]->name)); break;
-        default: break;
-        }
-        break;
-      default: break;
-      }
-      fputc('\n', out);
-    }
-  }
-  fputc('\n', out);
+const char* RV64::opName(u16 op) { return info[op].name; }
+
+const char* RV64::regName(u32 r, char* buf) {
+  if (r < 32) return abiNames[r];
+  snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 RV64::symKind(u16 op) {
+  if (op == P_J || info[op].fmt == F_B) return SYM_BLOCK;
+  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
 }
 
 } // namespace rv

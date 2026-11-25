@@ -1,0 +1,70 @@
+// rivr - target independent instruction selection driver
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+// Walks the SSA IR block by block. Phis become a copy from a per-phi
+// temporary at block start; predecessors write the temporary before
+// their terminator, which avoids the lost copy and swap problems.
+struct ISel {
+  IRModule& M;
+  IRFunc& f;
+  MFunc& mf;
+  Vec<u32> vr, ptmp;
+  Vec<u8> folded;    // compares merged into their conditional branch
+  MBlock* cb = nullptr;
+
+  ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
+  virtual ~ISel() {}
+
+  u32 newV() { return mf.nvregs++; }
+  void put(const MInst& m) { cb->insts.push(m); }
+  u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(); return vr[i->id]; }
+  u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(); return ptmp[phi->id]; }
+  static bool isC(Inst* i) { return i->op == Op::Const; }
+
+  virtual void entry() = 0;                    // start of the entry block
+  virtual void copyTo(u32 dst, Inst* a) = 0;   // dst = value of a
+  virtual void inst(Inst* i) = 0;              // includes terminators
+
+  void phiCopies(Block* b) {
+    for (u32 si = 0; si < b->succs.n; si++) {
+      Block* s = b->succs[si];
+      bool dup = false;
+      for (u32 k = 0; k < si; k++) dup |= b->succs[k] == s;
+      if (dup) continue;
+      u32 pi = 0;
+      while (s->preds[pi] != b) pi++;
+      for (Inst* p : s->insts) {
+        if (p->op != Op::Phi) break;
+        copyTo(tmp(p), p->args[pi]);
+      }
+    }
+  }
+
+  void run() {
+    mf.name = f.name;
+    mf.index = f.index;
+    mf.nparams = f.nparams;
+    mf.blocks.resize(f.blocks.n);
+    for (Slot& s : f.slots) mf.slots.push(MSlot{s.size, s.align, 0});
+    vr.resize(f.nextId);
+    ptmp.resize(f.nextId);
+    folded.resize(f.nextId);
+    for (Block* b : f.blocks) {
+      cb = &mf.blocks[b->id];
+      if (b->id == 0) entry();
+      Inst* t = b->term();
+      if (t && t->op == Op::CondBr) {
+        Inst* c = t->args[0];
+        if (isCmp(c->op) && c->bb == b && c->users.n == 1) folded[c->id] = 1;
+      }
+      for (Inst* i : b->insts) {
+        if (i == t) phiCopies(b);
+        inst(i);
+      }
+      for (Block* s : b->succs) cb->succs.push(s->id);
+    }
+  }
+};

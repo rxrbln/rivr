@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "front/ast.h"
 #include "codegen/target.h"
+#include "codegen/emit.h"
 
 static char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");
@@ -27,7 +28,7 @@ static void usage() {
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture (rv64)\n");
+          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64\n");
   exit(1);
 }
 
@@ -48,9 +49,8 @@ int main(int argc, char** argv) {
   }
   if (!inputs.n) usage();
 
-  Target* T = nullptr;
-  if (!strcmp(target, "rv64")) T = targetRV64();
-  else fatal("unknown target '%s'", target);
+  Target* T = targetByName(target);
+  if (!T) fatal("unknown target '%s'", target);
 
   Module m;
   for (const char* path : inputs) {
@@ -74,10 +74,10 @@ int main(int argc, char** argv) {
   for (IRFunc* f : M.funcs) {
     MFunc mf;
     T->isel(M, *f, mf);
-    if (dumpMir) T->print(M, mf, stdout);
+    if (dumpMir) printMFunc(*T, M, mf, stdout);
     regalloc(mf, *T);
     T->finalize(mf);
-    if (dumpAsm) T->print(M, mf, stdout);
+    if (dumpAsm) printMFunc(*T, M, mf, stdout);
     T->emit(mf, o);
   }
   for (Global& g : M.globals) {

@@ -52,7 +52,8 @@ struct RegInfo {
   u32 scratch[2] = {0, 0};  // reserved for spill code
 };
 
-enum RelocKind : u16 { REL_PCREL_PAIR };
+// relocation kinds are target specific, interpreted by Target::applyReloc
+enum SymKind : u8 { SYM_NONE, SYM_BLOCK, SYM_FUNC, SYM_DATA };
 enum RelocSym : u8 { RS_FUNC, RS_DATA };
 
 struct Reloc {
@@ -92,9 +93,15 @@ struct Target {
   virtual void emit(MFunc& f, Obj& o) = 0;
   virtual void emitStart(Obj& o, u32 mainIdx, bool mainRet) = 0;
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
-  virtual void print(IRModule& m, MFunc& f, FILE* out) = 0;
+  virtual const char* opName(u16 op) = 0;
+  virtual const char* regName(u32 r, char* buf) = 0;
+  virtual u8 symKind(u16 op) = 0;
 };
 
 Target* targetRV64();
+Target* targetARM64();
+Target* targetX64();
+Target* targetPPC64();
+Target* targetByName(const char* name);
 void regalloc(MFunc& f, Target& T);
 bool writeElfExec(const char* path, Obj& o, Target& T);

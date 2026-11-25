@@ -1,0 +1,101 @@
+// rivr - target independent machine code emission driver
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/emit.h"
+
+// drop jumps to the following block, invert conditional branches over them
+void Emitter::fallthrough() {
+  for (u32 b = 0; b < f.blocks.n; b++) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    if (!in.n || !isJump(in.back())) continue;
+    if (in.back().sym == b + 1) { in.pop(); continue; }
+    if (in.n >= 2 && isCondBr(in[in.n - 2]) && in[in.n - 2].sym == b + 1) {
+      MInst& br = in[in.n - 2];
+      invert(br);
+      br.sym = in.back().sym;
+      in.pop();
+    }
+  }
+}
+
+void Emitter::run() {
+  fallthrough();
+  u32 nb = f.blocks.n;
+  boff.resize(nb + 1);
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) list.push(&m);
+  off.resize(list.n);
+  size.resize(list.n);
+  state.resize(list.n);
+  Vec<u8> tmp;
+  Vec<Reloc> dummy;
+  buf = &tmp;
+  rel = &dummy;
+  for (bool changed = true; changed;) {
+    u32 pos = 0, k = 0;
+    for (u32 b = 0; b < nb; b++) {
+      boff[b] = pos;
+      for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
+        tmp.clear();
+        dummy.clear();
+        encode(*list[k], state[k], pos);
+        off[k] = pos;
+        size[k] = tmp.n;
+        pos += tmp.n;
+      }
+    }
+    boff[nb] = pos;
+    changed = false;
+    for (u32 i = 0; i < list.n; i++) {
+      MInst& m = *list[i];
+      if (!isJump(m) && !isCondBr(m)) continue;
+      u8 need = relax(m, dest(m) - (i64)off[i]);
+      if (need > state[i]) { state[i] = need; changed = true; }
+    }
+  }
+  while (o.text.n % funcAlign()) o.text.push(padByte());
+  u32 start = o.text.n;
+  buf = &o.text;
+  rel = &o.relocs;
+  for (u32 k = 0; k < list.n; k++) {
+    u32 before = o.text.n;
+    encode(*list[k], state[k], off[k]);
+    if (o.text.n - before != size[k]) fatal("internal: instruction size changed during emission");
+  }
+  o.funcs[f.index].name = f.name;
+  o.funcs[f.index].off = start;
+  o.funcs[f.index].size = o.text.n - start;
+}
+
+void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
+  char b[16];
+  fprintf(out, "%s:\t# frame %lld\n", S(f.name), (long long)f.frameSize);
+  for (u32 bi = 0; bi < f.blocks.n; bi++) {
+    fprintf(out, ".Lb%u:\n", bi);
+    for (MInst& m : f.blocks[bi].insts) {
+      fprintf(out, "\t%s", T.opName(m.op));
+      const char* sep = "\t";
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
+        fprintf(out, "%s%s", sep, T.regName(m.r[j], b));
+        sep = ", ";
+        if (j + 1 == m.nd && m.nu) sep = " <- ";
+      }
+      if (m.imm || (m.flags & (MF_FRAME | MF_INARG)))
+        fprintf(out, "%s%lld%s", sep, (long long)m.imm,
+                m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]" : ""), sep = ", ";
+      switch (T.symKind(m.op)) {
+      case SYM_BLOCK: fprintf(out, "%s.Lb%u", sep, m.sym); break;
+      case SYM_FUNC: fprintf(out, "%s%s", sep, S(M.funcs[m.sym]->name)); break;
+      case SYM_DATA: fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)); break;
+      default: break;
+      }
+      fputc('\n', out);
+    }
+  }
+  fputc('\n', out);
+}
+
+Target* targetByName(const char* name) {
+  if (!strcmp(name, "rv64")) return targetRV64();
+  return nullptr;
+}

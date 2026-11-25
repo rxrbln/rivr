@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "rv64.h"
+#include "codegen/isel.h"
 
 namespace rv {
 
@@ -23,21 +24,9 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   if (lo) out.push(mI(ADDI, rd, rd, lo));
 }
 
-struct Sel {
-  IRModule& M;
-  IRFunc& f;
-  MFunc& mf;
-  Vec<u32> vr, ptmp;
-  Vec<u8> folded;
-  MBlock* cb = nullptr;
+struct Sel : ISel {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
-
-  u32 newV() { return mf.nvregs++; }
-  void put(const MInst& m) { cb->insts.push(m); }
-  u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(); return vr[i->id]; }
-  u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(); return ptmp[phi->id]; }
-  static bool isC(Inst* i) { return i->op == ::Op::Const; }
   static bool cImm(Inst* i) { return isC(i) && fits12(i->imm); }
 
   // constants and addresses are rematerialized at each use
@@ -68,7 +57,7 @@ struct Sel {
     }
   }
 
-  void copyTo(u32 dst, Inst* a) {
+  void copyTo(u32 dst, Inst* a) override {
     if (isC(a)) li(cb->insts, dst, a->imm);
     else put(mMV(dst, reg(a)));
   }
@@ -170,21 +159,6 @@ struct Sel {
     if (i->users.n) put(mMV(v(i), A0));
   }
 
-  void phiCopies(Block* b) {
-    for (u32 si = 0; si < b->succs.n; si++) {
-      Block* s = b->succs[si];
-      bool dup = false;
-      for (u32 k = 0; k < si; k++) dup |= b->succs[k] == s;
-      if (dup) continue;
-      u32 pi = 0;
-      while (s->preds[pi] != b) pi++;
-      for (Inst* p : s->insts) {
-        if (p->op != ::Op::Phi) break;
-        copyTo(tmp(p), p->args[pi]);
-      }
-    }
-  }
-
   void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
@@ -208,7 +182,7 @@ struct Sel {
     put(j);
   }
 
-  void inst(Inst* i) {
+  void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -261,33 +235,10 @@ struct Sel {
     }
   }
 
-  void run() {
-    mf.name = f.name;
-    mf.index = f.index;
-    mf.nparams = f.nparams;
-    mf.blocks.resize(f.blocks.n);
-    for (Slot& s : f.slots) mf.slots.push(MSlot{s.size, s.align, 0});
-    vr.resize(f.nextId);
-    ptmp.resize(f.nextId);
-    folded.resize(f.nextId);
-    for (Block* b : f.blocks) {
-      cb = &mf.blocks[b->id];
-      if (b->id == 0) {
-        MInst e = mP(P_ENTRY);
-        e.aux = f.nparams < 8 ? f.nparams : 8;
-        put(e);
-      }
-      Inst* t = b->term();
-      if (t && t->op == ::Op::CondBr) {
-        Inst* c = t->args[0];
-        if (isCmp(c->op) && c->bb == b && c->users.n == 1) folded[c->id] = 1;
-      }
-      for (Inst* i : b->insts) {
-        if (i == t) phiCopies(b);
-        inst(i);
-      }
-      for (Block* s : b->succs) cb->succs.push(s->id);
-    }
+  void entry() override {
+    MInst e = mP(P_ENTRY);
+    e.aux = f.nparams < 8 ? f.nparams : 8;
+    put(e);
   }
 };
 
