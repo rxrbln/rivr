@@ -1,0 +1,82 @@
+# rivr - guidance for agents
+
+Design and working decisions of the project owner, René Rebe. They are
+settled: follow them, do not re-ask. README.md describes the current state.
+
+## Design
+
+- rivr is a minimal native code generator, basically an ultra-minimal
+  LLVM, with a RISC-like internal SSA IR. On top sits a lightweight
+  C++/Rust-like language: a high-level language whose advanced features
+  are pre-processing overlays, lowered to a small statically typed core
+  language. New high-level features become overlays (desugaring) where
+  possible, so the core stays small.
+- Size budget: about 10x LuaJIT (about 5 MB) for the whole toolchain.
+- Targets CISC and RISC (x86-64, AArch64, RISC-V 64, PowerPC 64 LE/BE,
+  32-bit PowerPC), SIMD later.
+- Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
+  containers), later self-hosted in rivr.
+- C++-like semantics with RAII; no full borrow checker.
+- AOT and JIT are both first class and share as much code as possible:
+  one compile pipeline, one linker that places code at any address.
+- Own encoders and linker, no external assembler or LLVM: static ELF
+  executables, relocatable `.o` for the system linker (`-c`), JIT in
+  memory. Calling C from rivr (`extern`) is deliberately not added yet.
+- Debug information is part of the product: line table, call frames,
+  variables and types (DWARF), also for JIT code through gdb's JIT
+  interface. `-g` must never change the generated code.
+- The front end generates optimized IR: simplification and value
+  numbering while lowering, not only in later passes.
+- The generated code must be efficient. Measure against a system C
+  implementation (`make bench`, SHA-256 against `cc -O2` and OpenSSL) and
+  fix the code generator where rivr loses.
+- Operations are first class in the IR and the language, even where a
+  target lacks them: rotates are `<<<` and `>>>`, byte reversal is one
+  `Bswap` op. Targets declare features; one generic expansion pass
+  (`comp/expand.cc`) replaces what a target lacks (rotates, byte swaps,
+  misaligned accesses, multiplication, division; 64-bit integers on 32-bit
+  targets through legalization). No per-backend workarounds.
+- A byte swap is a swap instruction. Byte-reversed loads and stores are
+  only an optional fusion that a backend detects (PowerPC `lwbrx`), never
+  dedicated swapped load/store IR ops.
+- Wide loads and stores, including byte order swaps, are detected from
+  byte accesses in a generic optimization pass.
+- Narrow integer arithmetic should run natively: no extensions where the
+  value's users do not need them, 32-bit instruction forms where the ISA
+  extends for free.
+- Code generator parts are generic so backends re-use what they can
+  implement (instruction selection driver, register allocator, address
+  modes, expansion); backends only describe their capabilities and
+  encodings.
+- Language decisions so far: C-like declarations (type first), Rust-like
+  operator precedence, blocks take the value of their last expression,
+  `if` is an expression (`if r < 56 { 64 } else 128`) instead of a ternary
+  operator.
+
+## Working rules
+
+- Real, scalable solutions: no quick hacks, no faked results, no static
+  sized containers; size data dynamically from the start.
+- Do not assume. If something is unknown, ask; do not invent facts.
+- Small and efficient code. Comments minimal: none for trivial lines, a
+  one-line (at most two-line) comment for complex parts.
+- C++ style: `std::string` / `std::string_view` compared with `==`, never
+  `strcmp`, `memcmp` and friends. Never put `std::string` into rivr's
+  `Vec` (it relocates with realloc).
+- New files carry `Copyright (C) 2026 René Rebe <rene@exactco.de>` and
+  `SPDX-License-Identifier: GPL-2.0-only`; the project is GPL-2.
+- Tooling: bigger test harness tools in lightweight C++, not Python.
+- Environment: source `/etc/profile` for `PATH`. `/tmp` is noexec: keep
+  temporary files, scripts and test output in the project's `tmp/`, build
+  trees in `objs/`. Clean up stale logs and artifacts.
+- Verify for real: make sure changes are rebuilt and tests actually run;
+  never report stale results. `make test` covers all six targets at
+  `-O0` and `-O1` (natively or under qemu) in all modes (plain, high image
+  base, `soft` without target features, objects through `ld.lld` and C
+  callers, JIT and gdb on the host). Implement a feature completely before
+  asking for real hardware tests; small steps need no hardware validation.
+- Commit each major step to the local git repository (never push unless
+  asked) and update README.md in the same step. Commit messages end with
+  the `Co-Authored-By:` trailer of the agent.
+- Professional language, no slang.
+- Integrate, fix and document the findings of sub-agents.
