@@ -12,7 +12,9 @@ static const char* names[OP_COUNT] = {
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
   "cqo", "idiv", "div", "movi",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
-  "lea", "jcc", "syscall", "mov", "la", "jmp", "call", "ret", "entry",
+  "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "ucomi",
+  "cvtsi2f", "cvttf2si", "cvtf2f", "movq.fx", "movq.xf", "ldf", "stf",
+  "syscall", "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
 static const char* regNames[16] = {
@@ -34,6 +36,16 @@ X64::X64() {
   for (u32 r : {RBX, RBP, R12, R13, R14, R15}) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R10;
   ri.scratch[RC_INT][1] = R11;
+  // all SSE registers are caller saved in the System V ABI
+  for (u32 r = 8; r < 14; r++) ri.order[RC_FP].push(XMM0 + r);
+  for (u32 r = 8; r-- > 0;) ri.order[RC_FP].push(XMM0 + r);
+  for (u32 r = 0; r < 16; r++) {
+    ri.cls[XMM0 + r] = RC_FP;
+    ri.callerSaved.set(XMM0 + r);
+    if (r < 14) ri.allocatable.set(XMM0 + r);
+  }
+  ri.scratch[RC_FP][0] = XMM14;
+  ri.scratch[RC_FP][1] = XMM15;
 }
 
 void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -41,12 +53,16 @@ void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
+  // aux: bits 0-5 for the integer argument registers, bits 8-15 for xmm0-xmm7
   case P_ENTRY:
-    for (u32 k = 0; k < m.aux; k++) defs.push(argRegs[k]);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) defs.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
     break;
   case P_CALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(argRegs[k]);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
     defs.push(RAX);
+    defs.push(XMM0);
     clobber = true;
     break;
   case SYSCALL: {
@@ -65,7 +81,8 @@ void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(RAX); defs.push(RDX);
     break;
   case P_RET:
-    if (m.aux) uses.push(RAX);
+    if (m.aux & 1) uses.push(RAX);
+    if (m.aux & 2) uses.push(XMM0);
     break;
   default: break;
   }
@@ -73,6 +90,7 @@ void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 MInst X64::spillLoad(u32 reg, u32 slot) {
   MInst m = mLd(LD64, reg, RSP, 0);
+  if (ri.cls[reg] == RC_FP) { m.op = LDF; m.aux = 1; }
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -80,13 +98,14 @@ MInst X64::spillLoad(u32 reg, u32 slot) {
 
 MInst X64::spillStore(u32 reg, u32 slot) {
   MInst m = mSt(ST64, RSP, reg, 0);
+  if (ri.cls[reg] == RC_FP) { m.op = STF; m.aux = 1; }
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 bool X64::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV) return false;
+  if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -168,6 +187,7 @@ struct X64Emitter : Emitter {
     for (u8 c : op) b8(c);
     modmem(reg, base, disp);
   }
+  static u32 sse(const MInst& m) { return m.aux & 1 ? 0xF2 : 0xF3; }
   void aluImm(u32 ext, u32 r, i64 imm) {
     rex(true, 0, r);
     if (fits8(imm)) { b8(0x83); modrr(ext, r); b8((u32)imm); }
@@ -181,7 +201,7 @@ struct X64Emitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SARI)) && r0 != r1)
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SARI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
     case ADD: rr(0, true, {0x03}, r0, r2); break;
@@ -252,6 +272,25 @@ struct X64Emitter : Emitter {
       else { b8(0xE9); b32((u32)(d - 5)); }
       break;
     }
+    case FADD: case FSUB: case FMUL: case FDIV: {
+      static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E};
+      rr(sse(m), false, {0x0F, op[m.op - FADD]}, r0, r2);
+      break;
+    }
+    case FAND: case FANDN: case FOR: case FXOR: {
+      static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
+      rr(0x66, false, {0x0F, op[m.op - FAND]}, r0, r2);
+      break;
+    }
+    case UCOMI: rr(m.aux & 1 ? 0x66 : 0, false, {0x0F, 0x2E}, r0, r1); break;
+    case CVTSI2F: rr(sse(m), true, {0x0F, 0x2A}, r0, r1); break;
+    case CVTTF2SI: rr(sse(m), true, {0x0F, 0x2C}, r0, r1); break;
+    case CVTF2F: rr(sse(m), false, {0x0F, 0x5A}, r0, r1); break;   // prefix of the source
+    case MOVQ_FX: rr(0x66, true, {0x0F, 0x6E}, r0, r1); break;
+    case MOVQ_XF: rr(0x66, true, {0x0F, 0x7E}, r1, r0); break;
+    case LDF: rm(sse(m), false, {0x0F, 0x10}, r0, r1, m.imm); break;
+    case STF: rm(sse(m), false, {0x0F, 0x11}, r1, r0, m.imm); break;
+    case P_FMV: rr(0, false, {0x0F, 0x28}, r0, r1); break;  // movaps
     case SYSCALL: b8(0x0F); b8(0x05); break;
     case P_MV: rr(0, true, {0x8B}, r0, r1); break;
     case P_LA:
@@ -301,6 +340,7 @@ const char* X64::opName(u16 op) { return names[op]; }
 
 const char* X64::regName(u32 r, char* buf) {
   if (r < 16) return regNames[r];
+  if (r >= XMM0 && r < XMM0 + 16) { snprintf(buf, 16, "xmm%u", r - XMM0); return buf; }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }

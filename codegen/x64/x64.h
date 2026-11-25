@@ -9,6 +9,7 @@ namespace x64 {
 enum Reg : u32 {
   RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
   R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
+  XMM0 = 64, XMM14 = 78, XMM15 = 79,  // SSE registers as their own class
 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
@@ -28,12 +29,21 @@ enum Op : u16 {
   ST8, ST16, ST32, ST64,                 // base, val, disp
   LEA,                                   // d, base, disp
   JCC,                                   // imm = cc, sym = block
+  // scalar SSE, aux = precision (0 single F3, 1 double F2); two-address like ALU ops
+  FADD, FSUB, FMUL, FDIV,                // d, d, b
+  FAND, FANDN, FOR, FXOR,                // d, d, b (packed bit operations)
+  UCOMI,                                 // a, b
+  CVTSI2F, CVTTF2SI,                     // d, s with a 64-bit integer side
+  CVTF2F,                                // d, s; imm = source precision
+  MOVQ_FX, MOVQ_XF,                      // bit moves between register files
+  LDF, STF,                              // movss/movsd load and store
   SYSCALL,
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
 
-enum Cond : u8 { CB = 2, CBE = 6, CE = 4, CNE = 5, CL = 12, CLE = 14 };
+enum Cond : u8 { CB = 2, CAE = 3, CE = 4, CNE = 5, CBE = 6, CA = 7, CP = 10, CNP = 11, CL = 12, CLE = 14 };
+inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
 enum RelKind : u16 { REL_PC32 };
 
 extern const u32 argRegs[6];

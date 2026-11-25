@@ -13,9 +13,135 @@ static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
+  Vec<ArgLoc> plocs;
+
+  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0; }
+  MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
+  static MInst sse(u16 op, u32 d, u32 b, u32 prec) { MInst m = m2(op, d, b); m.aux = prec; return m; }
+  static MInst sse1(u16 op, u32 d, u32 s, u32 prec) { MInst m = mRR(op, d, s); m.aux = prec; return m; }
+
+  // float constants go through an integer register
+  void fconst(u32 d, Inst* c) {
+    u32 t = newV();
+    put(mRI(t, c->imm));
+    put(mRR(MOVQ_FX, d, t));
+  }
+  u32 fbits(u64 bits) {
+    u32 t = newV(), x = newV(RC_FP);
+    put(mRI(t, (i64)bits));
+    put(mRR(MOVQ_FX, x, t));
+    return x;
+  }
+
+  static u32 argBit(u32 r) {
+    if (r >= XMM0) return 1u << (8 + r - XMM0);
+    for (u32 k = 0; k < 6; k++)
+      if (argRegs[k] == r) return 1u << k;
+    return 0;
+  }
+  static u32 locs(const Vec<u8>& tys, Vec<ArgLoc>& out) {
+    static const u32 fregs[8] = {XMM0, XMM0 + 1, XMM0 + 2, XMM0 + 3, XMM0 + 4, XMM0 + 5, XMM0 + 6, XMM0 + 7};
+    return assignArgs(tys, argRegs, 6, fregs, 8, out);
+  }
+
+  // setcc on the flags of the last compare, zero extended
+  u32 flag(u8 cc) {
+    u32 t = newV();
+    MInst s = mP(SETCC);
+    s.nd = 1;
+    s.r[0] = t;
+    s.imm = cc;
+    put(s);
+    put(mRR(MOVZX8R, t, t));
+    return t;
+  }
+
+  void fop(Inst* i) {
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 p = fprec(a->ty);
+    switch (i->op) {
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
+      u32 ra = reg(a), rb = reg(b);
+      put(mov(v(i), ra));
+      put(sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p));
+      break;
+    }
+    case ::Op::FNeg: {
+      u32 ra = reg(a), mask = fbits(p ? 0x8000000000000000ull : 0x80000000ull);
+      put(mov(v(i), ra));
+      put(sse(FXOR, v(i), mask, p));
+      break;
+    }
+    // unordered sets ZF, PF and CF: a < b is b above a, equality also needs !PF
+    case ::Op::FLt: case ::Op::FLe: {
+      u32 ra = reg(a), rb = reg(b);
+      MInst c = mP(UCOMI);
+      c.nu = 2; c.r[0] = rb; c.r[1] = ra; c.aux = p;
+      put(c);
+      put(mMV(v(i), flag(i->op == ::Op::FLt ? CA : CAE)));
+      break;
+    }
+    case ::Op::FEq: case ::Op::FNe: {
+      u32 ra = reg(a), rb = reg(b);
+      MInst c = mP(UCOMI);
+      c.nu = 2; c.r[0] = ra; c.r[1] = rb; c.aux = p;
+      put(c);
+      bool eq = i->op == ::Op::FEq;
+      u32 x = flag(eq ? CE : CNE), y = flag(eq ? CNP : CP);
+      put(mMV(v(i), x));
+      put(m2(eq ? AND : OR, v(i), y));
+      break;
+    }
+    case ::Op::IToF: {
+      u32 q = fprec(i->ty), s = reg(a);
+      if (i->sign) { put(sse1(CVTSI2F, v(i), s, q)); break; }
+      // u64: halve with the low bit kept for rounding when the top bit is set, then select
+      u32 h = newV(), lo = newV(), big = newV(RC_FP), small = newV(RC_FP), m = newV(), xm = newV(RC_FP);
+      put(mMV(h, s));
+      put(m2i(SHRI, h, 1));
+      put(mMV(lo, s));
+      put(m2i(ANDI, lo, 1));
+      put(m2(OR, h, lo));
+      put(sse1(CVTSI2F, big, h, q));
+      put(sse(FADD, big, big, q));
+      put(sse1(CVTSI2F, small, s, q));
+      put(mMV(m, s));
+      put(m2i(SARI, m, 63));
+      put(mRR(MOVQ_FX, xm, m));
+      put(sse(FAND, big, xm, q));
+      put(sse(FANDN, xm, small, q));
+      put(sse(FOR, big, xm, q));
+      put(mov(v(i), big));
+      break;
+    }
+    case ::Op::FToI: {
+      u32 s = reg(a);
+      if (i->sign) { put(sse1(CVTTF2SI, v(i), s, p)); break; }
+      // u64: values from 2^63 convert as x - 2^63 and get the top bit back
+      u32 r0 = newV(), r1 = newV(), t = newV(RC_FP), top = newV();
+      u32 c = fbits(p ? 0x43E0000000000000ull : 0x5F000000ull);
+      put(sse1(CVTTF2SI, r0, s, p));
+      put(mov(t, s));
+      put(sse(FSUB, t, c, p));
+      put(sse1(CVTTF2SI, r1, t, p));
+      put(mMV(top, r0));
+      put(m2i(SARI, top, 63));
+      put(m2(AND, r1, top));
+      put(m2(OR, r0, r1));
+      put(mMV(v(i), r0));
+      break;
+    }
+    case ::Op::FConv: put(sse1(CVTF2F, v(i), reg(a), p)); break;
+    default: fatal("internal: bad float operation");
+    }
+  }
+
   u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
+      if (isFloatTy(i->ty)) { u32 d = newV(RC_FP); fconst(d, i); return d; }
       u32 t = newV();
       put(mRI(t, i->imm));
       return t;
@@ -40,11 +166,12 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a)) put(mRI(dst, a->imm));
-    else put(mMV(dst, reg(a)));
+    if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
+    else if (isC(a)) put(mRI(dst, a->imm));
+    else put(mov(dst, reg(a)));
   }
 
-  static bool cImm(Inst* i) { return isC(i) && fits32(i->imm); }
+  static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits32(i->imm); }
 
   // d = a op b in two-address form
   void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
@@ -99,6 +226,7 @@ struct Sel : ISel {
     static const u16 ops[2][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
+    if (isFloatTy(i->ty)) { m.op = LDF; m.aux = fprec(i->ty); }
     addrMode(i->args[0], m, 1);
     put(m);
   }
@@ -107,6 +235,7 @@ struct Sel : ISel {
     static const u16 ops[4] = {ST8, ST16, ST32, ST64};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mSt(ops[k], 0, 0, 0);
+    if (isFloatTy(i->args[1]->ty)) { m.op = STF; m.aux = fprec(i->args[1]->ty); }
     m.r[1] = reg(i->args[1]);
     addrMode(i->args[0], m, 0);
     put(m);
@@ -126,17 +255,24 @@ struct Sel : ISel {
 
   void call(Inst* i) {
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    u32 n = av.n;
-    for (u32 k = 6; k < n; k++) put(mSt(ST64, RSP, av[k], 8 * (k - 6)));
-    if (n > 6 && 8 * (n - 6) > mf.outArgs) mf.outArgs = 8 * (n - 6);
-    for (u32 k = 0; k < n && k < 6; k++) put(mMV(argRegs[k], av[k]));
+    Vec<u8> tys;
+    for (Inst* a : i->args) { av.push(reg(a)); tys.push(a->ty); }
+    Vec<ArgLoc> al;
+    u32 stack = locs(tys, al);
+    if (stack > mf.outArgs) mf.outArgs = stack;
     MInst c = mP(P_CALL);
+    for (u32 k = 0; k < av.n; k++) {
+      if (!al[k].stack) continue;
+      MInst s = mSt(ST64, RSP, av[k], al[k].off);
+      if (fp(av[k])) { s.op = STF; s.aux = 1; }
+      put(s);
+    }
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) { put(mov(al[k].reg, av[k])); c.aux |= argBit(al[k].reg); }
     c.sym = (u32)i->imm;
-    c.aux = n < 6 ? n : 6;
     put(c);
     mf.hasCalls = true;
-    if (i->ty == IT_W && i->users.n) put(mMV(v(i), RAX));
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), isFloatTy(i->ty) ? XMM0 : RAX));
   }
 
   // r10 is a spill scratch register too, so it is written last
@@ -186,11 +322,22 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
     case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
-    case ::Op::Arg:
-      if (i->imm < 6) put(mMV(v(i), argRegs[i->imm]));
-      else { MInst m = mLd(LD64, v(i), RSP, 8 + 8 * (i->imm - 6)); m.flags = MF_INARG; put(m); }
+    case ::Op::Arg: {
+      ArgLoc& l = plocs[i->imm];
+      if (!l.stack) { put(mov(v(i), l.reg)); break; }
+      // above the return address
+      MInst m = mLd(LD64, v(i), RSP, 8 + l.off);
+      if (isFloatTy(i->ty)) { m.op = LDF; m.aux = fprec(i->ty); }
+      m.flags = MF_INARG;
+      put(m);
       break;
-    case ::Op::Phi: put(mMV(v(i), tmp(i))); break;
+    }
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
+    case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
+    case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
+      fop(i);
+      break;
+    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
       if (cImm(b) || cImm(a)) {
         if (cImm(a)) std::swap(a, b);
@@ -260,17 +407,19 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      if (a) { copyTo(RAX, a); r.aux = 1; }
+      if (a && isFloatTy(a->ty)) { copyTo(XMM0, a); r.aux = 2; }
+      else if (a) { copyTo(RAX, a); r.aux = 1; }
       put(r);
       break;
     }
-    default: fatal("floating point is not implemented for this target yet");
     }
   }
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    e.aux = f.nparams < 6 ? f.nparams : 6;
+    locs(f.paramTy, plocs);
+    for (ArgLoc& l : plocs)
+      if (!l.stack) e.aux |= argBit(l.reg);
     put(e);
   }
 };
