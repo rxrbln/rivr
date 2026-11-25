@@ -129,7 +129,8 @@ fn i64 main() {
 ```
 
 - **Functions:** `fn type name(type a, type b) { ... }`. If the name follows
-  `fn` directly, as in `fn main()`, the function returns nothing.
+  `fn` directly, as in `fn main()`, the function returns nothing. The body
+  may be a single statement: `fn i64 sq(i64 x) return x * x;`.
 - **Types:** `i8` to `i64`, `u8` to `u64`, `bool`, pointers `*T`, and fixed
   arrays `[T; N]`.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
@@ -142,6 +143,13 @@ fn i64 main() {
   `*u8 q = p;` declares `q`, while `*q = 1;` assigns through the pointer.
 - **Statements:** `if` / `else if` / `else`, `while`, `break`, `continue`,
   `return`, and assignment including compound forms (`+=` ... `>>=`).
+- **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
+  or a single statement. A single statement gets its own scope.
+- **Conditions:** with a block, the condition needs no parentheses
+  (`if n < 2 { ... }`). Without one, it must be parenthesized
+  (`if (n < 2) return n;`). If a binary operator follows the closing `)`, as
+  in `if (a) && b { ... }`, the condition continues and a block is required.
+  An `else` binds to the nearest `if`.
 - **Operators:** Rust-like precedence. Comparisons cannot be chained,
   `&&` and `||` short-circuit, and `as` is an explicit cast.
 - **Integer arithmetic:** wraps at the width of its type.

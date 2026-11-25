@@ -1,0 +1,2 @@
+// error: put the condition in parentheses
+fn main() { i64 x = 1; if x x = 2; }

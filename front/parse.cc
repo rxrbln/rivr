@@ -150,12 +150,54 @@ struct Parser {
     return s;
   }
 
+  // binary operators that cannot start a statement
+  static bool continuesExpr(Tok k) {
+    switch (k) {
+    case T_PLUS: case T_SLASH: case T_PERCENT: case T_PIPE: case T_CARET: case T_SHL: case T_SHR:
+    case T_EQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: case T_ANDAND: case T_OROR:
+    case T_AS:
+      return true;
+    default: return false;
+    }
+  }
+
+  // a parenthesized condition may be followed by a single statement, an
+  // unparenthesized one needs a block
+  Expr* cond() {
+    if (is(T_LPAREN)) {
+      u32 j = i, depth = 0;
+      for (; j < t.n && t[j].k != T_EOF; j++) {
+        if (t[j].k == T_LPAREN) depth++;
+        else if (t[j].k == T_RPAREN && !--depth) break;
+      }
+      if (j + 1 < t.n && t[j].k == T_RPAREN && !continuesExpr(t[j + 1].k)) {
+        i++;
+        Expr* e = expr();
+        expect(T_RPAREN);
+        return e;
+      }
+    }
+    Expr* e = expr();
+    if (!is(T_LBRACE)) errorAt(cur().loc, "expected '{' after condition, or put the condition in parentheses");
+    return e;
+  }
+
+  // block or single statement, the latter gets its own scope
+  Stmt* body() {
+    if (is(T_LBRACE)) return block();
+    Stmt* b = mks(SK::Block, cur().loc);
+    Vec<Stmt*> one;
+    one.push(stmt());
+    b->body = A.slice(one);
+    return b;
+  }
+
   Stmt* ifStmt() {
     Stmt* s = mks(SK::If, cur().loc);
     expect(T_IF);
-    s->e = expr();
-    s->then_ = block();
-    if (accept(T_ELSE)) s->else_ = is(T_IF) ? ifStmt() : block();
+    s->e = cond();
+    s->then_ = body();
+    if (accept(T_ELSE)) s->else_ = body();
     return s;
   }
 
@@ -213,8 +255,8 @@ struct Parser {
     case T_WHILE: {
       Stmt* s = mks(SK::While, l);
       i++;
-      s->e = expr();
-      s->then_ = block();
+      s->e = cond();
+      s->then_ = body();
       return s;
     }
     case T_RETURN: {
@@ -273,7 +315,7 @@ struct Parser {
     }
     expect(T_RPAREN);
     f->params = A.slice(ps);
-    f->body = block();
+    f->body = body();
     return f;
   }
 
