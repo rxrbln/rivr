@@ -25,7 +25,7 @@ static void usage() {
           "                separated, or all): rv64 zba, zbb, zicclsm\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
-          "                misaligned, all), to test the fallbacks"
+          "                misaligned, vec, all), to test the fallbacks"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"

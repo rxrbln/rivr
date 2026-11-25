@@ -42,7 +42,7 @@ struct ISel {
   u32 line = 0;
   u32 file = 0;
   void put(MInst m) { m.line = line; m.file = file; cb->insts.push(m); }
-  static u8 cls(Inst* i) { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  static u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }

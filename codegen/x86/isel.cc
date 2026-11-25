@@ -340,7 +340,79 @@ struct Sel : ISel {
     }
   }
 
+  // --- SSE2 vectors, two-address like the integer operations ---
+  void vop(u16 op, u32 d, u32 s) { put(m2(op, d, s)); }
+  void vcopy(u32 d, u32 s) { put(mRR(MOVDQA, d, s)); }
+  void vshift(u16 op, u32 d, i64 n) { put(m2i(op, d, n)); }
+  // all ones
+  u32 ones() { u32 t = newV(RC_VEC); MInst m = mP(VONES); m.nd = 1; m.r[0] = t; put(m); return t; }
+
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1 : t == IT_V32 ? 2 : 3;  // integer lane index
+    bool fl = isVecFloat(t), f64 = t == IT_VF64;
+    switch (i->op) {
+    case ::Op::VLoad: { MInst m = mLd(MOVDQU_LD, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); break; }
+    case ::Op::VStore: { MInst m = mSt(MOVDQU_ST, 0, reg(b), 0); addrMode(a, m, 0, 16); put(m); break; }
+    case ::Op::VSplat:
+      if (fl) { put(mRRi(PSHUFD, v(i), reg(a), f64 ? 0x44 : 0)); break; }
+      { MInst m = mRR(MOVQ_XG, v(i), reg(a)); m.aux = k == 3; put(m); }
+      if (k == 0) vop(PUNPCKLBW, v(i), v(i));
+      if (k <= 1) vop(PUNPCKLWD, v(i), v(i));
+      if (k <= 2) put(mRRi(PSHUFD, v(i), v(i), 0));
+      else vop(PUNPCKLQDQ, v(i), v(i));
+      break;
+    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: case ::Op::Mul:
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      u16 op;
+      switch (i->op) {
+      case ::Op::Add: op = (u16)(PADDB + k); break;
+      case ::Op::Sub: op = (u16)(PSUBB + k); break;
+      case ::Op::And: op = PAND; break;
+      case ::Op::Or: op = POR; break;
+      case ::Op::Xor: op = PXOR; break;
+      case ::Op::Mul: op = PMULLW; break;
+      default: op = (u16)((f64 ? ADDPD : ADDPS) + ((int)i->op - (int)::Op::FAdd)); break;
+      }
+      u32 ra = reg(a), rb = reg(b);
+      vcopy(v(i), ra);
+      vop(op, v(i), rb);
+      break;
+    }
+    case ::Op::Not: { u32 ra = reg(a), o = ones(); vcopy(v(i), ra); vop(PXOR, v(i), o); break; }
+    // 0 - a; the result is defined before a's last use, so it is another register
+    case ::Op::Neg: {
+      u32 ra = reg(a);
+      MInst z = mP(VZERO);
+      z.nd = 1;
+      z.r[0] = v(i);
+      put(z);
+      vop((u16)(PSUBB + k), v(i), ra);
+      break;
+    }
+    case ::Op::FNeg: {
+      u32 ra = reg(a), m = ones();
+      vshift(f64 ? PSLLQ : PSLLD, m, f64 ? 63 : 31);
+      vcopy(v(i), ra);
+      vop(PXOR, v(i), m);
+      break;
+    }
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      static const u16 ops[3][4] = {{0, PSLLW, PSLLD, PSLLQ}, {0, PSRLW, PSRLD, PSRLQ}, {0, PSRAW, PSRAD, 0}};
+      u16 op = ops[(int)i->op - (int)::Op::Shl][k];
+      if (!op) fatal("internal: SSE2 shift of this lane width");
+      vcopy(v(i), reg(a));
+      vshift(op, v(i), b->imm);
+      break;
+    }
+    default: fatal("internal: no SSE2 form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -482,6 +554,15 @@ struct Sel : ISel {
 };
 
 void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+  // vectors and floats share the xmm registers: vectors get xmm6-xmm13
+  bool vec = false;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts) vec |= isVecTy(i->ty);
+  if (vec) {
+    for (u32 r = 6; r < 14; r++) mf.order[RC_VEC].push(XMM0 + r);
+    for (u32 r : ri.order[RC_FP])
+      if (r < XMM0 + 6 || r >= XMM0 + 14) mf.order[RC_FP].push(r);
+  }
   Sel s(m, f, mf);
   s.run();
 }

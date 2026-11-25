@@ -5,8 +5,9 @@
 // -O1 iterates to a fixpoint: constant folding and algebraic simplification,
 // folding of constant branches, merging of straight-line blocks, dominator
 // based common subexpression elimination, removal of extensions whose users
-// only read low bits, and dead code removal by irCleanup. Then byte loads
-// and stores of consecutive addresses combine into wide accesses. Instructions are never moved, so the order constraints of the
+// only read low bits, and dead code removal by irCleanup. Then element-wise
+// loops become vector loops (comp/vectorize.cc), and byte loads and stores
+// of consecutive addresses combine into wide accesses. Instructions are never moved, so the order constraints of the
 // backends (phis first, CallHi right after its call) stay intact.
 #include "simplify.h"
 
@@ -542,6 +543,7 @@ struct Opt {
       irCleanup(f);
       if (!changed) break;
     }
+    vectorize(M, f);
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
     irCleanup(f);
   }

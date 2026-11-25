@@ -16,8 +16,8 @@ struct RegSet {
   bool has(u32 r) const { return r < NPHYS && (w[r >> 6] >> (r & 63) & 1); }
 };
 
-// register files; a new class (vectors, f128 pairs) only needs RegInfo entries
-enum RegClass : u8 { RC_INT, RC_FP, RC_COUNT };
+// register files; a new class (f128 pairs) only needs RegInfo entries
+enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1,  // imm is relative to stack slot 'sym'
@@ -86,6 +86,7 @@ struct MFunc {
   u32 outArgs = 0;
   bool hasCalls = false;
   RegSet usedRegs;
+  Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
   i64 frameSize = 0;
   i64 cfaFromSP = 0;         // CFA - SP in the body, frame base of debug info
   u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
@@ -163,6 +164,7 @@ struct Target {
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   u8 abiExt = ABI_EXT_TYPE;
   u32 features = 0;  // Feature bits
+  VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
   u32 ext = 0;       // enabled optional ISA extensions, target specific bits
   RegInfo ri;
   virtual ~Target() {}

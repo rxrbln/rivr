@@ -280,7 +280,10 @@ void regalloc(MFunc& f, Target& T) {
   Vec<i32> assign, spill;
   assign.resize(nv); spill.resize(nv);
   assign.fill(-1); spill.fill(-1);
+  auto ord = [&](u8 c) -> const Vec<u32>& { return f.order[c].n ? f.order[c] : ri.order[c]; };
   auto spillTo = [&](u32 x) {
+    // scalable vectors have no fixed size spill slot yet
+    if (f.vclass[x] == RC_VEC) fatal("internal: vector register spill not supported yet");
     u32 sz = T.spillSize(f.vclass[x]);
     f.slots.push(MSlot{sz, sz, 0});
     spill[x] = (i32)f.slots.n - 1;
@@ -304,7 +307,7 @@ void regalloc(MFunc& f, Target& T) {
       else k++;
     }
     u8 c = f.vclass[x];
-    for (u32 r : ri.order[c]) {
+    for (u32 r : ord(c)) {
       u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
       freeUntil[r] = fx;
     }
@@ -324,17 +327,17 @@ void regalloc(MFunc& f, Target& T) {
       i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p : -1;
       if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end) pick = r;
     }
-    for (u32 r : ri.order[c])
+    for (u32 r : ord(c))
       if (pick < 0 && freeUntil[r] > end) pick = (i32)r;
     if (pick < 0) {
       // evict the cheapest register's intervals, or spill x
-      for (u32 r : ri.order[c]) cost[r] = fixed[r].r.n && ix.intersect(fixed[r]) != NONE ? -1 : 0;
+      for (u32 r : ord(c)) cost[r] = fixed[r].r.n && ix.intersect(fixed[r]) != NONE ? -1 : 0;
       for (u32 y : active)
         if (f.vclass[y] == c && cost[assign[y]] >= 0) cost[assign[y]] += weight[y];
       for (u32 y : inactive)
         if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE) cost[assign[y]] += weight[y];
       i32 best = -1;
-      for (u32 r : ri.order[c])
+      for (u32 r : ord(c))
         if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best])) best = (i32)r;
       if (best < 0 || cost[best] >= weight[x]) { spillTo(x); continue; }
       for (u32 k = 0; k < active.n;) {

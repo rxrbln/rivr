@@ -15,7 +15,12 @@ static const char* names[OP_COUNT] = {
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
   "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "ucomi",
   "cvtsi2f", "cvttf2si", "cvtf2f", "movq.fx", "movq.xf", "ldf", "stf",
-  "syscall", "mov", "la", "jmp", "call", "ret", "entry", "fmov",
+  "syscall",
+  "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "pand", "por", "pxor", "pmullw", "pcmpeqd",
+  "addps", "subps", "mulps", "divps", "addpd", "subpd", "mulpd", "divpd", "punpcklbw", "punpcklwd", "punpcklqdq",
+  "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
+  "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
+  "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
 static const char* regNames[16] = {
@@ -33,7 +38,16 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC;
+  // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
+  // no 64-bit arithmetic right shift
+  vec.bytes = 16;
+  vec.regs = 8;
+  vec.caps[0] = VC_ADD | VC_LOGIC;
+  vec.caps[1] = VC_INT | VC_MUL;
+  vec.caps[2] = VC_INT;
+  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
   elfAbsWord = 1;  // R_X86_64_64
@@ -124,7 +138,7 @@ MInst X86::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 }
 
 bool X86::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV && m.op != MOVDQA) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -232,7 +246,8 @@ struct X64Emitter : Emitter {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
-    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR)) && r0 != r1)
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
+         (m.op >= PADDB && m.op <= PSRLQ)) && r0 != r1)
       fatal("internal: two-address operands differ");
     switch (m.op) {
     case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
@@ -323,6 +338,29 @@ struct X64Emitter : Emitter {
     case LDF: rm(sse(m), false, {0x0F, 0x10}, r0, r1, m.imm); break;
     case STF: rm(sse(m), false, {0x0F, 0x11}, r1, r0, m.imm); break;
     case P_FMV: rr(0, false, {0x0F, 0x28}, r0, r1); break;  // movaps
+    case PADDB: case PADDW: case PADDD: case PADDQ: case PSUBB: case PSUBW: case PSUBD: case PSUBQ:
+    case PAND: case POR: case PXOR: case PMULLW: case PCMPEQD: case ADDPS: case SUBPS: case MULPS: case DIVPS:
+    case ADDPD: case SUBPD: case MULPD: case DIVPD: case PUNPCKLBW: case PUNPCKLWD: case PUNPCKLQDQ: {
+      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
+                              0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C};
+      u32 k = m.op - PADDB;
+      rr(m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, false, {0x0F, op[k]}, r0, r2);
+      break;
+    }
+    case PSLLW: case PSRLW: case PSRAW: case PSLLD: case PSRLD: case PSRAD: case PSLLQ: case PSRLQ: {
+      static const u8 op[] = {0x71, 0x71, 0x71, 0x72, 0x72, 0x72, 0x73, 0x73}, ext[] = {6, 2, 4, 6, 2, 4, 6, 2};
+      u32 k = m.op - PSLLW;
+      rr(0x66, false, {0x0F, op[k]}, ext[k], r0);
+      b8((u32)m.imm);
+      break;
+    }
+    case MOVDQU_LD: rm(0xF3, false, {0x0F, 0x6F}, r0, r1, m.imm); break;
+    case MOVDQU_ST: rm(0xF3, false, {0x0F, 0x7F}, r1, r0, m.imm); break;
+    case MOVDQA: rr(0x66, false, {0x0F, 0x6F}, r0, r1); break;
+    case PSHUFD: rr(0x66, false, {0x0F, 0x70}, r0, r1); b8((u32)m.imm); break;
+    case MOVQ_XG: rr(0x66, m.aux, {0x0F, 0x6E}, r0, r1); break;
+    case VZERO: rr(0x66, false, {0x0F, 0xEF}, r0, r0); break;
+    case VONES: rr(0x66, false, {0x0F, 0x76}, r0, r0); break;
     case SYSCALL: b8(0x0F); b8(0x05); break;
     case P_MV: rr(0, true, {0x8B}, r0, r1); break;
     case P_LA:

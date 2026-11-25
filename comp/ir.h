@@ -29,12 +29,28 @@ enum class Op : u8 {
   // debug info: the variable imm now has the value of args (lo, hi on 32-bit),
   // no args means unavailable; not a use for dead code elimination
   DbgValue,
+  // vectors: VLen(rem) is min(rem, lanes) lanes of imm bytes for the vector
+  // operations up to the next VLen (RVV vl, SVE predicate), on units with
+  // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
+  // (all of them on fixed width units); VSplat(x) puts x into every lane;
+  // VDone ends vector code on units that need it (MMX emms)
+  VLen, VLoad, VStore, VSplat, VDone,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
 // 32-bit targets that legalization splits into word pairs; floats keep their width
-enum IType : u8 { IT_VOID, IT_W, IT_I64, IT_F16, IT_F32, IT_F64, IT_F128 };
-inline bool isFloatTy(u8 t) { return t >= IT_F16; }
+enum IType : u8 {
+  IT_VOID, IT_W, IT_I64, IT_F16, IT_F32, IT_F64, IT_F128,
+  // vectors of a target's vector unit, fixed width or scalable (RVV, SVE):
+  // lanes of 8 to 64-bit integers, f32, f64
+  IT_V8, IT_V16, IT_V32, IT_V64, IT_VF32, IT_VF64,
+};
+inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
+inline bool isVecTy(u8 t) { return t >= IT_V8; }
+inline bool isVecFloat(u8 t) { return t >= IT_VF32; }
+inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16 ? 2 : t == IT_V32 || t == IT_VF32 ? 4 : 8; }
+// the scalar type of one lane
+inline u8 laneTy(u8 t) { return t == IT_VF32 ? (u8)IT_F32 : t == IT_VF64 ? (u8)IT_F64 : (u8)IT_W; }
 inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32 : t == IT_F64 ? 64 : 128; }
 
 struct Block;
@@ -128,9 +144,33 @@ enum Feature : u32 {
   FT_BSWAP = 16,       // byte reversal of 16 and 32 bits and words in registers
   FT_BSWAP_MEM = 32,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
   FT_MISALIGNED = 64,  // wide loads and stores at any address
-  FT_ALL = 127,
+  FT_VEC = 128,        // scalable vectors, the loop vectorizer targets them
+  FT_ALL = 255,
 };
 const char* featureName(u32 bit);
+
+// lane operations of a vector unit, per lane type
+enum VecCap : u32 {
+  VC_ADD = 1,      // add, sub, neg
+  VC_MUL = 2,
+  VC_LOGIC = 4,    // and, or, xor, not
+  VC_SHL = 8, VC_SHRL = 16, VC_SHRA = 32,  // by constants
+  VC_ROT = 64,     // rotates by constants; without, shifts and or
+  VC_FADD = 128,   // fadd, fsub, fneg
+  VC_FMUL = 256, VC_FDIV = 512,
+};
+const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
+const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
+
+// a target's vector unit, for the loop vectorizer
+struct VecUnit {
+  u32 bytes = 0;         // vector size, 0 for scalable (lanes known at run time)
+  bool partial = false;  // VLen: a last vector of fewer lanes, no scalar remainder
+  bool done = false;     // VDone after vector code
+  u32 regs = 0;          // vector registers for one loop's values
+  u32 align = 0;         // vector accesses need this alignment, 0 for any
+  u32 caps[6] = {};      // VecCap bits for IT_V8 .. IT_VF64
+};
 
 enum AbiExt : u8 { ABI_EXT_TYPE, ABI_EXT_NONE, ABI_EXT_SEXT32 };
 
@@ -144,6 +184,7 @@ struct IRModule {
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
   u32 features = 0;       // Feature bits of the target
+  VecUnit vec;            // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
 };
@@ -161,6 +202,8 @@ void removeEdge(Block* from, Block* to);
 void optimize(IRModule& m, IRFunc* f, u32 level);
 void irPrint(IRModule& m, FILE* out);
 void legalize(IRModule& m, IRFunc* f);
+// element-wise loops to scalable vector loops (-O1, FT_VEC)
+void vectorize(IRModule& m, IRFunc* f);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 // a Bswap the target performs within a load or within its stores

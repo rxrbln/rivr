@@ -41,6 +41,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   dedicated swapped load/store IR ops.
 - Wide loads and stores, including byte order swaps, are detected from
   byte accesses in a generic optimization pass.
+- SIMD: generic vector detection (the loop vectorizer) and vector IR,
+  designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
+  mapped as well to fixed width units wherever they exist: x86 MMX,
+  3DNow!, SSE, AVX, PowerPC AltiVec/VSX, Arm NEON.
 - Narrow integer arithmetic should run natively: no extensions where the
   value's users do not need them, 32-bit instruction forms where the ISA
   extends for free.

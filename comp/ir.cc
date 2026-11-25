@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall",
   "br", "condbr", "ret",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callhi", "dbg",
+  "ext64", "trunc64", "mulhu", "callhi", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -28,13 +28,16 @@ const char* featureName(u32 bit) {
   case FT_BSWAP: return "bswap";
   case FT_BSWAP_MEM: return "bswap-mem";
   case FT_MISALIGNED: return "misaligned";
+  case FT_VEC: return "vec";
   default: return "?";
   }
 }
 
 bool isPure(Op o) {
   switch (o) {
+  // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
+  case Op::VLen: case Op::VStore: case Op::VDone:
     return false;
   default: return true;
   }
@@ -167,7 +170,9 @@ void irPrint(IRModule& m, FILE* out) {
       fputc('\n', out);
       for (Inst* i : b->insts) {
         fprintf(out, "  ");
-        if (isFloatTy(i->ty)) fprintf(out, "%%%u:f%u = ", i->id, floatBits(i->ty));
+        static const char* vecNames[] = {"v8", "v16", "v32", "v64", "vf32", "vf64"};
+        if (isVecTy(i->ty)) fprintf(out, "%%%u:%s = ", i->id, vecNames[i->ty - IT_V8]);
+        else if (isFloatTy(i->ty)) fprintf(out, "%%%u:f%u = ", i->id, floatBits(i->ty));
         else if (i->ty == IT_I64) fprintf(out, "%%%u:i64 = ", i->id);
         else if (i->ty != IT_VOID) fprintf(out, "%%%u = ", i->id);
         fprintf(out, "%s", opName(i->op));
@@ -181,7 +186,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u", i->sign ? 's' : 'u', i->size * 8); break;
         case Op::Store: fprintf(out, "%u", i->size * 8); break;
         case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

@@ -63,6 +63,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
   M.features = features;
+  M.vec = T.vec;
   lowerModule(m, M);
   exitOnErrors();
   if (M.wordBits == 32)

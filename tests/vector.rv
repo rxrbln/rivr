@@ -1,0 +1,151 @@
+// element-wise loops the vectorizer turns into vector loops: every lane
+// type, lengths around the vector widths, misaligned, in-place and
+// overlapping arrays (a store ahead of a later load must stay scalar)
+fn kern32(*u32 c, *u32 a, *u32 b, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = ((a[i] + b[i]) >>> 7) ^ a[i]; i += 1; }
+}
+fn kern8(*u8 c, *u8 a, *u8 b, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = (a[i] + b[i]) ^ 0x5a; i += 1; }
+}
+fn kern16(*u16 c, *u16 a, *u16 b, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = a[i] * b[i] - (a[i] >> 3); i += 1; }
+}
+fn kern64(*u64 c, *u64 a, *u64 b, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = (a[i] << 5) + ~b[i] - (a[i] >> 7); i += 1; }
+}
+fn neg32(*i32 c, *i32 a, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = -a[i] >> 1; i += 1; }
+}
+fn saxpy(*f32 y, *f32 x, f32 s, i64 n) {
+    i64 i = 0;
+    while i < n { y[i] = s * x[i] + y[i]; i += 1; }
+}
+fn ddiv(*f64 y, *f64 x, f64 s, i64 n) {
+    i64 i = 0;
+    while i < n { y[i] = -(y[i] - s * x[i]) / 4.0; i += 1; }
+}
+
+fn u64 hash32(*u32 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+fn u64 hashi(*i32 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+fn u64 hash8(*u8 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+fn u64 hash16(*u16 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+fn u64 hash64(*u64 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i]; i += 1; }
+    h
+}
+fn f64 sumf(*f32 p, i64 n) {
+    f64 s = 0.0;
+    i64 i = 0;
+    while i < n { s = s * 0.5 + p[i] as f64; i += 1; }
+    s
+}
+fn f64 sumd(*f64 p, i64 n) {
+    f64 s = 0.0;
+    i64 i = 0;
+    while i < n { s = s * 0.5 + p[i]; i += 1; }
+    s
+}
+
+fn main() {
+    [u32; 160] a;
+    [u32; 160] b;
+    [u32; 160] c;
+    [u64; 160] a64;
+    [u64; 160] c64;
+    // own arrays per lane type, the results do not depend on byte order
+    [u8; 160] a8;
+    [u8; 160] b8;
+    [u8; 160] c8;
+    [u16; 160] a16;
+    [u16; 160] b16;
+    [u16; 160] c16;
+    [i32; 160] a32;
+    [i32; 160] c32;
+    [f32; 160] x;
+    [f32; 160] y;
+    [f64; 160] xd;
+    [f64; 160] yd;
+    i64 i = 0;
+    while i < 160 {
+        a[i] = (i * 2654435761) as u32;
+        b[i] = (i * 40503 + 7) as u32;
+        a64[i] = i as u64 * 0x9e3779b97f4a7c15;
+        a8[i] = (i * 77 + 3) as u8;
+        b8[i] = (i * 13) as u8;
+        a16[i] = (i * 40503) as u16;
+        b16[i] = (i * 997 + 1) as u16;
+        a32[i] = (i * 2654435761) as i32;
+        x[i] = i as f32 * 0.25 - 3.0;
+        xd[i] = i as f64 * 1.5 + 0.125;
+        i += 1;
+    }
+    // lengths around 2, 4, 8, 16 and 32 lanes, from aligned and misaligned starts
+    [i64; 20] len;
+    len[0] = 0; len[1] = 1; len[2] = 2; len[3] = 3; len[4] = 4; len[5] = 5; len[6] = 7; len[7] = 8;
+    len[8] = 9; len[9] = 15; len[10] = 16; len[11] = 17; len[12] = 31; len[13] = 32; len[14] = 33;
+    len[15] = 63; len[16] = 64; len[17] = 65; len[18] = 100; len[19] = 150;
+    u64 h = 0;
+    i64 k = 0;
+    while k < 20 {
+        const i64 n = len[k];
+        i64 o = 0;
+        while o < 3 {
+            kern32(&c[o], &a[o], &b[0], n);
+            h = h * 7 + hash32(&c[o], n);
+            kern8(&c8[0], &a8[0], &b8[o], n);
+            h = h * 7 + hash8(&c8[0], n);
+            kern16(&c16[o], &a16[0], &b16[0], n);
+            h = h * 7 + hash16(&c16[o], n);
+            kern64(&c64[o], &a64[0], &a64[o], n);
+            h = h * 7 + hash64(&c64[o], n);
+            neg32(&c32[0], &a32[o], n);
+            h = h * 7 + hashi(&c32[0], n);
+            i = 0;
+            while i < 160 { y[i] = 1.0; yd[i] = 2.0; i += 1; }
+            saxpy(&y[o], &x[0], 1.5, n);
+            ddiv(&yd[0], &xd[o], 0.75, n);
+            print_u64(h); putc(' ');
+            printf_ln(sumf(&y[0], 160) + sumd(&yd[0], 160));
+            o += 1;
+        }
+        k += 1;
+    }
+    // in place, store behind the loads (vector), store ahead (scalar)
+    i = 0;
+    while i < 160 { c[i] = a[i]; i += 1; }
+    kern32(&c[0], &c[0], &b[0], 150);
+    println(hash32(&c[0], 160) as i64);
+    kern32(&c[0], &c[1], &b[0], 150);
+    println(hash32(&c[0], 160) as i64);
+    kern32(&c[1], &c[0], &b[0], 150);
+    println(hash32(&c[0], 160) as i64);
+    kern32(&c[3], &c[0], &c[0], 150);
+    println(hash32(&c[0], 160) as i64);
+}

@@ -39,6 +39,14 @@ enum Op : u16 {
   MOVQ_FX, MOVQ_XF,                      // bit moves between register files
   LDF, STF,                              // movss/movsd load and store
   SYSCALL,
+  // SSE2 vectors: two-address d, d, s (sseOps table order)
+  PADDB, PADDW, PADDD, PADDQ, PSUBB, PSUBW, PSUBD, PSUBQ, PAND, POR, PXOR, PMULLW, PCMPEQD,
+  ADDPS, SUBPS, MULPS, DIVPS, ADDPD, SUBPD, MULPD, DIVPD, PUNPCKLBW, PUNPCKLWD, PUNPCKLQDQ,
+  PSLLW, PSRLW, PSRAW, PSLLD, PSRLD, PSRAD, PSLLQ, PSRLQ,  // d, d, imm
+  MOVDQU_LD, MOVDQU_ST,                  // like the integer loads and stores
+  MOVDQA, PSHUFD,                        // d, s / d, s, imm
+  MOVQ_XG,                               // xmm d from general s, aux = 1 for 64 bits
+  VZERO, VONES,                          // d: pxor d, d and pcmpeqd d, d without reading d
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
@@ -52,6 +60,7 @@ extern const u32 argRegs[6];
 inline MInst m2(u16 op, u32 d, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = d; m.r[2] = b; return m; }
 inline MInst m2i(u16 op, u32 d, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = d; m.imm = imm; return m; }
 inline MInst mRR(u16 op, u32 d, u32 s) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
+inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) { MInst m = mRR(op, d, s); m.imm = imm; return m; }
 inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = base; m.imm = disp; return m; }
 inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = disp; return m; }
 inline MInst mRI(u32 d, i64 imm) { MInst m; m.op = MOVRI; m.nd = 1; m.r[0] = d; m.imm = imm; return m; }

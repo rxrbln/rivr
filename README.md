@@ -109,6 +109,34 @@ Working end to end on all targets:
   of straight-line blocks, dominator-based common subexpression
   elimination, demanded bits, and dead code removal. Then byte accesses
   combine (below). The default is still `-O0`.
+- Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
+  `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
+  loop. Its body must be one block of loads and stores of one lane type
+  (8 to 64-bit integers, `f32`, `f64`), lane operations and the
+  increment, without calls or values carried between iterations. The IR
+  has vector types and `VLen`, `VLoad`, `VStore`, `VSplat`, `VDone`. Lane
+  operations are the scalar operations with a vector type. A target
+  describes its vector unit (`VecUnit`): the width (fixed, or scalable for
+  RVV and SVE), whether a last partial vector exists, the registers, the
+  alignment needed and the lane operations per lane type.
+  - Units with partial vectors strip-mine:
+    `while i < n { vl = VLen(n - i); ...; i += vl }`, with no scalar
+    remainder.
+  - Fixed width units run full vectors while one fits, then the original
+    loop for the remainder.
+  - Rotates the unit lacks become shifts and `or`; operations a unit lacks
+    otherwise keep the loop scalar.
+  - When arrays may overlap so that a store reaches a later element's
+    load, or the unit needs aligned accesses, a check before the loop runs
+    the scalar loop instead. Different stack slots and identical arrays
+    need no check; a store ahead of a load of the same array (`a[i + 1] =
+    a[i]`) is never vectorized.
+  - Vector values have no spill slots yet, so the vectorizer limits the
+    vector values live at once to the unit's registers.
+
+  Vector units so far: x86-64 SSE2 (the baseline: no byte shifts, no 32 and
+  64-bit multiplication, no 64-bit arithmetic right shift), on `xmm6` to
+  `xmm13` in functions with vectors, as floats share the `xmm` registers.
 - Byte access combining (`-O1`): an `|` of shifted byte loads from
   consecutive offsets of one base is one 16-, 32- or 64-bit load, and
   consecutive byte stores of `v >> 8k` are one wide store, if no store or
@@ -493,6 +521,7 @@ fn i64 main() {
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
+| `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
 | `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
@@ -524,6 +553,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
+- Vectors: units for RISC-V V, AArch64 NEON and SVE, PowerPC
+  AltiVec/VSX, x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
+  lane widths in a loop, no vector spills, and no vector types in the
+  language yet.
 - Intervals are not split: a value lives in one register or in its spill
   slot everywhere. Rotating loop-carried values (`b = a; c = b`) still
   cost one move each per iteration.
