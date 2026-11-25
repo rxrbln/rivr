@@ -1,0 +1,16 @@
+// error: undefined name 'y'
+// error: mismatched types: expected 'i32', found 'i64'
+// error: cannot assign to const 'c'
+// error: undefined function 'nothere'
+// error: 'f' takes 1 argument, 2 given
+// error: mismatched operand types 'i64' and 'i32'
+fn i32 f(i32 a) return a;
+fn main() {
+    i64 x = y + 1;
+    i32 z = x;
+    const i64 c = 3;
+    c = 4;
+    nothere(1);
+    f(1, 2);
+    x = x + z;
+}

@@ -9,6 +9,17 @@ RIVR=build/rivr
 TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64"}
 total_fail=0
 
+# every "// KIND: text" line of a test must match one reported diagnostic
+# of that kind, in order, and no other diagnostics of that kind may appear
+expect_diags() {
+	sed -n "s,^// $2: *,,p" $1 > $3.want
+	grep -E ": $2: " $3 | sed "s,^.*: $2: ,," > $3.got
+	[ $(wc -l < $3.want) = $(wc -l < $3.got) ] || return 1
+	while IFS= read -r w <&3 && IFS= read -r g <&4; do
+		case "$g" in *"$w"*) ;; *) return 1 ;; esac
+	done 3< $3.want 4< $3.got
+}
+
 runner() {
 	case $1 in
 	rv64) m=riscv64 ;;
@@ -29,8 +40,12 @@ for TARGET in $TARGETS; do
 	for t in tests/*.rv; do
 		n=$(basename $t .rv)
 		exe=$OUT/$n
-		if ! $RIVR --target $TARGET tests/lib/sys/$TARGET.rv tests/lib/std.rv $t -o $exe 2> $OUT/$n.cerr; then
+		flags=$(sed -n 's,^// flags: *,,p' $t)
+		if ! $RIVR --target $TARGET $flags tests/lib/sys/$TARGET.rv tests/lib/std.rv $t -o $exe 2> $OUT/$n.cerr; then
 			echo "FAIL $TARGET $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		if [ -s $OUT/$n.cerr ]; then
+			echo "FAIL $TARGET $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
@@ -47,13 +62,27 @@ for TARGET in $TARGETS; do
 	done
 
 	for t in tests/err/*.rv; do
+		[ -e "$t" ] || continue
 		n=err-$(basename $t .rv)
-		want=$(sed -n 's,^// error: *,,p' $t)
-		if $RIVR --target $TARGET $t -o $OUT/$n 2> $OUT/$n.cerr; then
+		flags=$(sed -n 's,^// flags: *,,p' $t)
+		if $RIVR --target $TARGET $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
 			echo "FAIL $TARGET $n (compiled, expected error)"; fail=$((fail+1)); continue
 		fi
-		if ! grep -qF "$want" $OUT/$n.cerr; then
-			echo "FAIL $TARGET $n (wrong error)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		if ! expect_diags $t error $OUT/$n.cerr; then
+			echo "FAIL $TARGET $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		pass=$((pass+1))
+	done
+
+	for t in tests/warn/*.rv; do
+		[ -e "$t" ] || continue
+		n=warn-$(basename $t .rv)
+		flags=$(sed -n 's,^// flags: *,,p' $t)
+		if ! $RIVR --target $TARGET $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
+			echo "FAIL $TARGET $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		if ! expect_diags $t warning $OUT/$n.cerr; then
+			echo "FAIL $TARGET $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		pass=$((pass+1))
 	done

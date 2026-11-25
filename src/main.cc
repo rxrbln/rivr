@@ -28,7 +28,15 @@ static void usage() {
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64\n");
+          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64\n"
+          "  -Wall         enable all warnings\n"
+          "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
+          "  -Werror       treat warnings as errors\n"
+          "  -w            disable all warnings\n"
+          "  --error-limit N  stop after N errors (default 20, 0 = no limit)\n"
+          "warnings: unused-variable, unused-parameter, unused-function, unused-value,\n"
+          "  unreachable-code, tautological-compare, shift-count-overflow,\n"
+          "  division-by-zero, shadow\n");
   exit(1);
 }
 
@@ -44,7 +52,9 @@ int main(int argc, char** argv) {
     else if (a == "--dump-ir") dumpIr = true;
     else if (a == "--dump-mir") dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
-    else if (a[0] == '-') usage();
+    else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
+    else if (diagOption(a)) continue;
+    else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);
   }
   if (!inputs.n) usage();
@@ -62,10 +72,13 @@ int main(int argc, char** argv) {
     lexFile(srcFiles.n - 1, toks);
     parseTokens(toks, m);
   }
+  exitOnErrors();
   sema(m);
+  exitOnErrors();
 
   IRModule M;
   lowerModule(m, M);
+  exitOnErrors();
   if (dumpIr) irPrint(M, stdout);
 
   Obj o;

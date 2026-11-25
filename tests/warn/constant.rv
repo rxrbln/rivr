@@ -1,0 +1,26 @@
+// warning: comparison of unsigned expression < 0 is always false
+// warning: comparison of unsigned expression >= 0 is always true
+// warning: comparison of unsigned expression < 0 is always false
+// warning: shift count 64 >= width of type 'i64'
+// warning: shift count 8 >= width of type 'u8'
+// warning: shift count is negative
+// warning: division by zero
+// warning: remainder by zero
+// warning: division by zero
+// warning: expression result unused
+fn main() {
+    u32 u = 5;
+    i64 s = 1;
+    u8 b = 1;
+    bool t1 = u < 0;
+    bool t2 = u >= 0;
+    bool t3 = 0 > u;
+    bool ok = s < 0;
+    s = s << 64;
+    b <<= 8;
+    s = s >> -1;
+    if (t1 || t2 || t3 || ok) s = s / 0;
+    s = s % 0;
+    s /= 0;
+    s + 1;
+}

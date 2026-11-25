@@ -53,7 +53,7 @@ struct Lexer {
     Loc l = loc(i);
     char c = s[i++];
     if (c != '\\') return (u8)c;
-    if (i >= n) errorAt(l, "bad escape");
+    if (i >= n) { errorAt(l, "incomplete escape sequence"); return 0; }
     c = s[i++];
     switch (c) {
     case 'n': return '\n';
@@ -65,12 +65,13 @@ struct Lexer {
     case '"': return '"';
     case 'x': {
       int h = i < n ? digitVal(s[i]) : -1, lo = i + 1 < n ? digitVal(s[i + 1]) : -1;
-      if (h < 0 || lo < 0) errorAt(l, "bad \\x escape");
+      if (h < 0 || lo < 0) { errorAt(l, "\\x escape needs two hex digits"); return 0; }
       i += 2;
       return (u8)(h * 16 + lo);
     }
     }
-    errorAt(l, "unknown escape '\\%c'", c);
+    errorAt(l, "unknown escape sequence '\\%c'", c);
+    return (u8)c;
   }
 
   void run(Vec<Token>& out) {
@@ -92,10 +93,12 @@ struct Lexer {
       {"|", T_PIPE}, {"^", T_CARET}, {"~", T_TILDE}, {"!", T_BANG}, {"<", T_LT}, {">", T_GT},
       {"=", T_ASSIGN},
     };
+    bool afterBad = false;
     for (;;) {
       skip();
       Token t;
       t.loc = loc(i);
+      u32 errs = errorCount();
       if (i >= n) { out.push(t); return; }
       char c = s[i];
       if (isIdStart(c)) {
@@ -111,36 +114,36 @@ struct Lexer {
         else if (c == '0' && i + 1 < n && s[i + 1] == 'b') { base = 2; i += 2; }
         else if (c == '0' && i + 1 < n && s[i + 1] == 'o') { base = 8; i += 2; }
         u64 v = 0;
-        bool any = false;
+        bool any = false, ovf = false;
         while (i < n) {
           if (s[i] == '_') { i++; continue; }
           int d = digitVal(s[i]);
           if (d < 0 || d >= base) break;
-          if (v > (UINT64_MAX - (u64)d) / (u64)base) errorAt(t.loc, "integer literal too large");
+          if (!ovf && v > (UINT64_MAX - (u64)d) / (u64)base) { errorAt(t.loc, "integer literal too large"); ovf = true; }
           v = v * base + d;
           any = true;
           i++;
         }
         if (!any) errorAt(t.loc, "malformed integer literal");
-        if (i < n && (isIdStart(s[i]) || isDigit(s[i]))) errorAt(loc(i), "invalid digit or suffix in literal");
+        if (i < n && (isIdStart(s[i]) || isDigit(s[i]))) {
+          errorAt(loc(i), "invalid digit or suffix in literal");
+          while (i < n && (isIdStart(s[i]) || isDigit(s[i]))) i++;
+        }
         t.k = T_INT;
         t.ival = v;
       } else if (c == '\'') {
         i++;
-        if (i >= n || s[i] == '\'' || s[i] == '\n') errorAt(t.loc, "empty character literal");
         t.k = T_INT;
-        t.ival = escape();
-        if (i >= n || s[i] != '\'') errorAt(t.loc, "unterminated character literal");
-        i++;
+        if (i >= n || s[i] == '\'' || s[i] == '\n') errorAt(t.loc, "empty character literal");
+        else t.ival = escape();
+        if (i < n && s[i] == '\'') i++;
+        else errorAt(t.loc, "unterminated character literal");
       } else if (c == '"') {
         i++;
         Vec<char> buf;
-        while (i < n && s[i] != '"') {
-          if (s[i] == '\n') errorAt(t.loc, "unterminated string literal");
-          buf.push((char)escape());
-        }
-        if (i >= n) errorAt(t.loc, "unterminated string literal");
-        i++;
+        while (i < n && s[i] != '"' && s[i] != '\n') buf.push((char)escape());
+        if (i < n && s[i] == '"') i++;
+        else errorAt(t.loc, "unterminated string literal");
         t.k = T_STR;
         t.sym = strtab.intern(buf.p ? buf.p : "", buf.n);
       } else {
@@ -149,8 +152,17 @@ struct Lexer {
           u32 l = (u32)p.s.size();
           if (i + l <= n && std::string_view(s + i, l) == p.s) { t.k = p.t; i += l; found = true; break; }
         }
-        if (!found) errorAt(t.loc, "unexpected character '%c'", c);
+        if (!found) {
+          if (c >= 32 && c < 127) errorAt(t.loc, "unexpected character '%c'", c);
+          else errorAt(t.loc, "unexpected byte 0x%02x", (u8)c);
+          i++;
+          afterBad = true;
+          continue;
+        }
       }
+      t.len = i - (t.loc.col - 1 + lineStart);
+      t.bad = afterBad || errorCount() != errs;
+      afterBad = false;
       out.push(t);
     }
   }

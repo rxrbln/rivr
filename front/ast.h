@@ -5,7 +5,7 @@
 #include "lex.h"
 
 struct Type {
-  enum Kind : u8 { Void, Bool, Int, Ptr, Array } kind = Void;
+  enum Kind : u8 { Void, Bool, Int, Ptr, Array, Error } kind = Void;
   u8 bits = 0;
   bool sign = false;
   Type* elem = nullptr;
@@ -15,11 +15,12 @@ struct Type {
   u64 size() const;
   u32 align() const;
   bool isInt() const { return kind == Int; }
+  bool isErr() const { return kind == Error; }
 };
 
 struct Types {
   Arena A;
-  Type *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
+  Type *terr, *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
   void init();
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
@@ -77,6 +78,9 @@ struct Var {
   Type* ty = nullptr;
   bool mut = false;
   bool mem = false;      // lives in a stack slot (array or address taken)
+  bool param = false;
+  bool read = false;     // value used
+  bool written = false;  // assigned after its declaration
   u32 id = 0;
 };
 
@@ -96,6 +100,7 @@ struct Func {
   Type* ret = nullptr;
   Stmt* body = nullptr;
   u32 index = 0;
+  bool used = false;
   Vec<Var*> vars;
 };
 

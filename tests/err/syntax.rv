@@ -1,0 +1,13 @@
+// error: expected expression, found ';'
+// error: expected ';', found identifier 'i64'
+// error: expected expression, found ')'
+// error: expected 'fn', found identifier 'i64'
+fn main() {
+    i64 a = ;
+    i64 b = 2
+    i64 c = 3;
+    c = ) + 1;
+    c = a + b;
+}
+i64 junk = 5;
+fn i64 g() return q;

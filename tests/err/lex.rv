@@ -1,0 +1,12 @@
+// error: unexpected character '$'
+// error: unterminated string literal
+// error: unknown escape sequence '\q'
+// error: invalid digit or suffix in literal
+// error: integer literal too large
+fn main() {
+    i64 a = 1 $ 2;
+    *u8 s = "open;
+    *u8 t = "x\q";
+    i64 b = 12abc;
+    u64 c = 99999999999999999999999;
+}

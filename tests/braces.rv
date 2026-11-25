@@ -1,4 +1,5 @@
 fn i64 sq(i64 x) return x * x;
+// flags: -Wno-unused-variable
 fn i64 abs(i64 x) if (x < 0) return -x; else return x;
 fn i64 sign(i64 x)
     if (x < 0) return -1;

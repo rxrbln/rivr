@@ -352,7 +352,7 @@ struct Lower {
       Inst* off = bin(Op::Mul, idx, sz);
       return bin(Op::Add, base, off);
     }
-    default: errorAt(e->loc, "internal: expression is not addressable");
+    default: fatal("internal: expression is not addressable");
     }
   }
 

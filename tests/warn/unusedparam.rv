@@ -1,0 +1,5 @@
+// flags: -Wunused-parameter -Wunused-function
+// warning: unused parameter 'y'
+// warning: unused function 'helper'
+fn i64 helper(i64 x, i64 y, i64 _z) return x;
+fn main() {}

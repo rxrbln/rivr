@@ -17,29 +17,6 @@ void fatal(const char* fmt, ...) {
   exit(1);
 }
 
-void errorAt(Loc l, const char* fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  if (l.file < srcFiles.n) {
-    SrcFile& f = srcFiles[l.file];
-    fprintf(stderr, "%s:%u:%u: error: ", f.name, l.line, l.col);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
-    const char* p = f.text, *end = f.text + f.len;
-    for (u32 line = 1; line < l.line && p < end; p++)
-      if (*p == '\n') line++;
-    const char* e = p;
-    while (e < end && *e != '\n') e++;
-    fprintf(stderr, "  %.*s\n  %*s^\n", (int)(e - p), p, (int)(l.col ? l.col - 1 : 0), "");
-  } else {
-    fprintf(stderr, "error: ");
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
-  }
-  va_end(ap);
-  exit(1);
-}
-
 Arena::~Arena() {
   for (u32 i = dtors.n; i-- > 0;) dtors[i].fn(dtors[i].obj);
   while (head) { Chunk* n = head->next; free(head); head = n; }

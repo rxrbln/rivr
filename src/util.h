@@ -166,7 +166,6 @@ inline const char* S(Sym s) { return strtab.str(s); }
 struct Loc { u32 file = 0, line = 0, col = 0; };
 struct SrcFile { const char* name; const char* text; u32 len; };
 extern Vec<SrcFile> srcFiles;
-[[noreturn]] void errorAt(Loc l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
 inline void put8(Vec<u8>& b, u64 v) { b.push((u8)v); }
 inline void put16(Vec<u8>& b, u64 v) { put8(b, v); put8(b, v >> 8); }

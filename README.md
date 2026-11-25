@@ -102,11 +102,47 @@ build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
 Each test compares the exit code (a `// exit: N` comment, default 0) and,
-if a `tests/NAME.expect` file exists, the program's stdout. Tests in
-`tests/err/` must fail to compile with the message given in their
-`// error:` comment.
+if a `tests/NAME.expect` file exists, the program's stdout. It must also
+compile without any diagnostics. Per-test compiler options go in a
+`// flags:` comment.
+
+Tests in `tests/err/` must fail to compile, and tests in `tests/warn/` must
+compile with warnings. Every `// error:` or `// warning:` comment must match
+a reported diagnostic of that kind, in order, and no other diagnostics of
+that kind may appear.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
+
+## Diagnostics
+
+Errors, warnings and notes are reported clang-style: `file:line:col`, the
+source line, and a caret. Output is colored on a terminal unless `NO_COLOR`
+is set. Compilation continues after errors and reports all of them:
+
+- The lexer skips bad characters and literals.
+- The parser recovers at the end of a statement (`;` or `}`), and at the next
+  `fn` at the top level. Errors in a statement where the lexer already
+  reported one are suppressed as follow-ons.
+- The type checker gives failed expressions an error type, which suppresses
+  follow-on errors.
+- Parsing, type checking and lowering each stop the compile once errors
+  were reported. `--error-limit N` (default 20, 0 for no limit) stops early.
+
+| Warning | Default | Reports |
+|---------|---------|---------|
+| `unused-variable` | on | locals never read, or only assigned |
+| `unused-value` | on | expression statements without effect |
+| `unreachable-code` | on | statements after `return`, `break`, `continue` |
+| `tautological-compare` | on | unsigned `x < 0` or `x >= 0` |
+| `shift-count-overflow` | on | constant shift amount negative or not below the width |
+| `division-by-zero` | on | constant zero divisor |
+| `unused-parameter` | off | parameters never used |
+| `unused-function` | off | functions never called |
+| `shadow` | off | a local hiding another local of the function |
+
+`-Wall` enables all warnings, and `-WNAME` or `-Wno-NAME` switches one.
+`-Werror` turns warnings into errors, and `-w` disables them. Names
+starting with `_` are exempt from the unused warnings.
 
 ## Core language v0
 
@@ -162,7 +198,8 @@ fn i64 main() {
 | File | Purpose |
 |------|---------|
 | `src/main.cc` | Compiler driver |
-| `src/util.*` | `Vec`, `Arena`, string interning, diagnostics |
+| `src/util.*` | `Vec`, `Arena`, string interning |
+| `src/diag.*` | Errors, warnings, notes and their options |
 | `src/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |

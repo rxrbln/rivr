@@ -8,15 +8,67 @@ struct Parser {
   Module& m;
   Arena& A;
   u32 i = 0;
+  bool panic = false;  // after an error, until resynchronized
+  u32 stmtStart = 0;   // first token of the statement being parsed
 
   Parser(Vec<Token>& toks, Module& mod) : t(toks), m(mod), A(mod.A) {}
 
   Token& cur() { return t[i]; }
+  Token& at(u32 k) { return t[k < t.n ? k : t.n - 1]; }
   bool is(Tok k) { return t[i].k == k; }
   bool accept(Tok k) { if (is(k)) { i++; return true; } return false; }
+
+  // in a statement the lexer already complained about, errors are follow-ons
+  bool lexBad() {
+    for (u32 k = stmtStart; k <= i && k < t.n; k++)
+      if (t[k].bad) return true;
+    return false;
+  }
+  void err(Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
+    if (!panic && !lexBad()) {
+      va_list ap;
+      va_start(ap, fmt);
+      verrorAt(l, fmt, ap);
+      va_end(ap);
+    }
+    panic = true;
+  }
+  const char* desc(Token& tk) {
+    static char buf[96];
+    switch (tk.k) {
+    case T_IDENT: snprintf(buf, sizeof buf, "identifier '%s'", S(tk.sym)); break;
+    case T_INT: snprintf(buf, sizeof buf, "integer literal"); break;
+    case T_STR: snprintf(buf, sizeof buf, "string literal"); break;
+    case T_EOF: snprintf(buf, sizeof buf, "end of file"); break;
+    default: snprintf(buf, sizeof buf, "'%s'", tokName(tk.k));
+    }
+    return buf;
+  }
+  // a missing token is reported but not consumed; closing tokens are
+  // expected right after the previous token
   Token& expect(Tok k) {
-    if (!is(k)) errorAt(cur().loc, "expected '%s', found '%s'", tokName(k), tokName(cur().k));
-    return t[i++];
+    if (is(k)) return t[i++];
+    Loc l = cur().loc;
+    if (i && (k == T_SEMI || k == T_RPAREN || k == T_RBRACK)) {
+      Token& p = at(i - 1);
+      l = p.loc;
+      l.col += p.len;
+    }
+    err(l, "expected '%s', found %s", tokName(k), desc(cur()));
+    return cur();
+  }
+
+  // skip to the end of the current statement: past ';' or before '}'
+  void sync() {
+    if (i && (at(i - 1).k == T_SEMI || at(i - 1).k == T_RBRACE)) return;
+    u32 depth = 0;
+    while (!is(T_EOF)) {
+      Tok k = cur().k;
+      if (k == T_LBRACE) depth++;
+      else if (k == T_RBRACE) { if (!depth) return; depth--; }
+      i++;
+      if ((k == T_SEMI && !depth) || (k == T_RBRACE && !depth)) return;
+    }
   }
   Expr* mk(EK k, Loc l) { Expr* e = A.make<Expr>(); e->k = k; e->loc = l; return e; }
   Stmt* mks(SK k, Loc l) { Stmt* s = A.make<Stmt>(); s->k = k; s->loc = l; return s; }
@@ -65,7 +117,7 @@ struct Parser {
       Loc lc = cur().loc;
       i++;
       Expr* r = binary(p + 1);
-      if (p == 3 && prec(cur().k) == 3) errorAt(cur().loc, "comparison operators cannot be chained");
+      if (p == 3 && prec(cur().k) == 3) err(cur().loc, "comparison operators cannot be chained");
       Expr* e = mk(EK::Binary, lc);
       e->op = op; e->a = l; e->b = r;
       l = e;
@@ -133,8 +185,24 @@ struct Parser {
     case T_TRUE: case T_FALSE: { i++; Expr* e = mk(EK::Bool, l); e->ival = tk.k == T_TRUE; return e; }
     case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
-    default: errorAt(l, "expected expression, found '%s'", tokName(tk.k));
+    default:
+      err(l, "expected expression, found %s", desc(tk));
+      return mk(EK::Int, l);
     }
+  }
+
+  // statement with error recovery, always makes progress
+  Stmt* stmtRecover() {
+    u32 before = i, outer = stmtStart;
+    stmtStart = i;
+    Stmt* s = stmt();
+    stmtStart = outer;
+    if (panic) {
+      sync();
+      if (i == before && !is(T_RBRACE) && !is(T_EOF)) i++;
+      panic = false;
+    }
+    return s;
   }
 
   Stmt* block() {
@@ -142,10 +210,10 @@ struct Parser {
     expect(T_LBRACE);
     Vec<Stmt*> body;
     while (!is(T_RBRACE)) {
-      if (is(T_EOF)) errorAt(cur().loc, "unexpected end of file, expected '}'");
-      body.push(stmt());
+      if (is(T_EOF)) { err(cur().loc, "unexpected end of file, expected '}'"); break; }
+      body.push(stmtRecover());
     }
-    i++;
+    accept(T_RBRACE);
     s->body = A.slice(body);
     return s;
   }
@@ -178,7 +246,7 @@ struct Parser {
       }
     }
     Expr* e = expr();
-    if (!is(T_LBRACE)) errorAt(cur().loc, "expected '{' after condition, or put the condition in parentheses");
+    if (!is(T_LBRACE)) err(cur().loc, "expected '{' after condition, or put the condition in parentheses");
     return e;
   }
 
@@ -230,7 +298,7 @@ struct Parser {
     Tok k = cur().k;
     if (k != T_IDENT && k != T_STAR && k != T_LBRACK) return false;
     u32 save = i;
-    bool ok = skipType() && is(T_IDENT) && (t[i + 1].k == T_ASSIGN || t[i + 1].k == T_SEMI);
+    bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI);
     i = save;
     return ok;
   }
@@ -299,7 +367,7 @@ struct Parser {
     f->loc = cur().loc;
     expect(T_FN);
     // no return type when the name is directly followed by '('
-    if (!(is(T_IDENT) && t[i + 1].k == T_LPAREN)) f->retTe = type();
+    if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = type();
     f->name = expect(T_IDENT).sym;
     expect(T_LPAREN);
     Vec<Param> ps;
@@ -319,12 +387,25 @@ struct Parser {
     return f;
   }
 
+  // 'fn' only appears at the top level, so it is the resync point
+  void skipToFn() {
+    while (!is(T_EOF) && !is(T_FN)) i++;
+    panic = false;
+  }
+
   void run() {
     while (!is(T_EOF)) {
-      if (!is(T_FN)) errorAt(cur().loc, "expected 'fn', found '%s'", tokName(cur().k));
+      if (!is(T_FN)) {
+        stmtStart = i;
+        err(cur().loc, "expected 'fn', found %s", desc(cur()));
+        skipToFn();
+        continue;
+      }
+      stmtStart = i;
       Func* f = func();
       f->index = m.funcs.n;
       m.funcs.push(f);
+      if (panic) skipToFn();
     }
   }
 };

@@ -12,6 +12,7 @@ u64 Type::size() const {
   case Int: return bits / 8;
   case Ptr: return 8;
   case Array: return elem->size() * len;
+  case Error: return 0;
   }
   return 0;
 }
@@ -19,13 +20,14 @@ u64 Type::size() const {
 u32 Type::align() const {
   switch (kind) {
   case Array: return elem->align();
-  case Void: return 1;
+  case Void: case Error: return 1;
   default: return (u32)size();
   }
 }
 
 void Types::init() {
   auto mkInt = [&](u8 bits, bool sign) { Type* t = A.make<Type>(); t->kind = Type::Int; t->bits = bits; t->sign = sign; return t; };
+  terr = A.make<Type>(); terr->kind = Type::Error;
   tvoid = A.make<Type>();
   tbool = A.make<Type>(); tbool->kind = Type::Bool;
   ti8 = mkInt(8, true); ti16 = mkInt(16, true); ti32 = mkInt(32, true); ti64 = mkInt(64, true);
@@ -33,11 +35,13 @@ void Types::init() {
 }
 
 Type* Types::ptr(Type* e) {
+  if (e->isErr()) return e;
   if (!e->ptrTo) { Type* t = A.make<Type>(); t->kind = Type::Ptr; t->elem = e; e->ptrTo = t; }
   return e->ptrTo;
 }
 
 Type* Types::array(Type* e, u64 n) {
+  if (e->isErr()) return e;
   for (Type* a : e->arrays) if (a->len == n) return a;
   Type* t = A.make<Type>();
   t->kind = Type::Array; t->elem = e; t->len = n;
@@ -48,6 +52,7 @@ Type* Types::array(Type* e, u64 n) {
 static void typeStr(Type* t, char* b, size_t n) {
   switch (t->kind) {
   case Type::Void: snprintf(b, n, "void"); break;
+  case Type::Error: snprintf(b, n, "<error>"); break;
   case Type::Bool: snprintf(b, n, "bool"); break;
   case Type::Int: snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits); break;
   case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
@@ -60,6 +65,7 @@ static void typeStr(Type* t, char* b, size_t n) {
   }
 }
 
+
 const char* typeName(Type* t) {
   static char bufs[4][128];
   static int k = 0;
@@ -68,6 +74,8 @@ const char* typeName(Type* t) {
   return b;
 }
 
+// Errors do not stop checking: a failed expression gets the error type,
+// which is compatible with everything and suppresses follow-on errors.
 struct Sema {
   Module& m;
   Vec<Func*> fnBySym;
@@ -75,10 +83,11 @@ struct Sema {
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
   int loops = 0;
-  Sym symSyscall;
+  Sym symSyscall, symMain;
 
-  Sema(Module& mod) : m(mod) { symSyscall = strtab.intern("syscall"); }
+  Sema(Module& mod) : m(mod) { symSyscall = strtab.intern("syscall"); symMain = strtab.intern("main"); }
 
+  static bool bad(Type* t) { return t->isErr(); }
   Func* findFn(Sym s) { return s < fnBySym.n ? fnBySym[s] : nullptr; }
   Var* lookup(Sym s) {
     for (u32 i = scope.n; i-- > 0;)
@@ -97,20 +106,25 @@ struct Sema {
       for (auto& n : names)
         if (S(te->name) == n.n) return types.*(n.t);
       errorAt(te->loc, "unknown type '%s'", S(te->name));
+      return types.terr;
     }
     case TypeExpr::Ptr: return types.ptr(resolve(te->elem));
     case TypeExpr::Array: {
       Type* e = resolve(te->elem);
-      if (!te->len) errorAt(te->loc, "array length must be positive");
-      if (e->size() * te->len > (1ull << 30)) errorAt(te->loc, "array too large");
+      if (bad(e)) return e;
+      if (!te->len) { errorAt(te->loc, "array length must be positive"); return types.terr; }
+      if (e->size() * te->len > (1ull << 30)) { errorAt(te->loc, "array too large"); return types.terr; }
       return types.array(e, te->len);
     }
     }
-    return nullptr;
+    return types.terr;
   }
 
-  void mismatch(Loc l, Type* got, Type* want) {
+  // false and an error when the types differ, unless one is already an error
+  bool same(Loc l, Type* got, Type* want) {
+    if (bad(got) || bad(want) || got == want) return true;
     errorAt(l, "mismatched types: expected '%s', found '%s'", typeName(want), typeName(got));
+    return false;
   }
 
   Type* litType(Expr* e, Type* ex) {
@@ -121,7 +135,7 @@ struct Sema {
       if (e->neg ? v > lim : v >= lim) errorAt(e->loc, "literal out of range for '%s'", typeName(t));
     } else {
       if (e->neg && v) errorAt(e->loc, "negative literal for unsigned type '%s'", typeName(t));
-      if (t->bits < 64 && (v >> t->bits)) errorAt(e->loc, "literal out of range for '%s'", typeName(t));
+      else if (t->bits < 64 && (v >> t->bits)) errorAt(e->loc, "literal out of range for '%s'", typeName(t));
     }
     return t;
   }
@@ -141,28 +155,55 @@ struct Sema {
     default: return false;
     }
   }
+  static bool isZero(Expr* e) { return e->k == EK::Int && e->ival == 0; }
 
   Type* value(Expr* e, Type* ex) {
     Type* t = expr(e, ex);
-    if (t->kind == Type::Array) errorAt(e->loc, "array cannot be used as a value");
-    if (t->kind == Type::Void) errorAt(e->loc, "void value used");
+    if (t->kind == Type::Array) { errorAt(e->loc, "array cannot be used as a value"); return e->ty = types.terr; }
+    if (t->kind == Type::Void) { errorAt(e->loc, "void value used"); return e->ty = types.terr; }
     return t;
   }
 
   bool isPlace(Expr* e) { return e->k == EK::Name || e->k == EK::Index || e->k == EK::Deref; }
 
+  void checkShift(Expr* amount, Type* t) {
+    if (amount->k != EK::Int || !t->isInt()) return;
+    if (amount->neg && amount->ival) warnAt(W_SHIFT_COUNT, amount->loc, "shift count is negative");
+    else if (amount->ival >= t->bits)
+      warnAt(W_SHIFT_COUNT, amount->loc, "shift count %llu >= width of type '%s'",
+             (unsigned long long)amount->ival, typeName(t));
+  }
+
+  void checkDivisor(Tok op, Expr* d) {
+    if ((op == T_SLASH || op == T_PERCENT) && isZero(d))
+      warnAt(W_DIVISION_BY_ZERO, d->loc, "%s by zero", op == T_SLASH ? "division" : "remainder");
+  }
+
+  // unsigned x < 0 and x >= 0 (also mirrored) do not depend on x
+  void checkTautology(Expr* e, Type* t) {
+    if (!t->isInt() || t->sign) return;
+    const char* res = nullptr;
+    if (isZero(e->b) && !isZero(e->a)) res = e->op == T_LT ? "false" : e->op == T_GE ? "true" : nullptr;
+    else if (isZero(e->a) && !isZero(e->b)) res = e->op == T_GT ? "false" : e->op == T_LE ? "true" : nullptr;
+    if (res)
+      warnAt(W_TAUTOLOGICAL_COMPARE, e->loc, "comparison of unsigned expression %s 0 is always %s",
+             tokName(isZero(e->b) ? e->op : e->op == T_GT ? T_LT : T_GE), res);
+  }
+
   Type* binary(Expr* e, Type* ex) {
     Tok op = e->op;
     if (op == T_ANDAND || op == T_OROR) {
-      if (value(e->a, types.tbool) != types.tbool) mismatch(e->a->loc, e->a->ty, types.tbool);
-      if (value(e->b, types.tbool) != types.tbool) mismatch(e->b->loc, e->b->ty, types.tbool);
+      same(e->a->loc, value(e->a, types.tbool), types.tbool);
+      same(e->b->loc, value(e->b, types.tbool), types.tbool);
       return types.tbool;
     }
     if (op == T_SHL || op == T_SHR) {
       Type* ta = value(e->a, ex);
       Type* tb = value(e->b, nullptr);
-      if (!ta->isInt()) errorAt(e->a->loc, "shift of non-integer '%s'", typeName(ta));
-      if (!tb->isInt()) errorAt(e->b->loc, "shift amount must be an integer");
+      if (!bad(tb) && !tb->isInt()) errorAt(e->b->loc, "shift amount must be an integer");
+      if (bad(ta)) return ta;
+      if (!ta->isInt()) { errorAt(e->a->loc, "shift of non-integer '%s'", typeName(ta)); return types.terr; }
+      checkShift(e->b, ta);
       return ta;
     }
     bool cmp = op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE;
@@ -170,13 +211,20 @@ struct Sema {
     Type *ta, *tb;
     if (isLit(e->a) && !isLit(e->b)) { tb = value(e->b, hint); ta = value(e->a, tb); }
     else { ta = value(e->a, hint); tb = value(e->b, ta); }
-    if (ta != tb) errorAt(e->loc, "mismatched operand types '%s' and '%s'", typeName(ta), typeName(tb));
+    Type* fail = cmp ? types.tbool : types.terr;
+    if (bad(ta) || bad(tb)) return fail;
+    if (ta != tb) {
+      errorAt(e->loc, "mismatched operand types '%s' and '%s'", typeName(ta), typeName(tb));
+      return fail;
+    }
     if (cmp) {
       bool ok = ta->isInt() || ta->kind == Type::Ptr || (ta->kind == Type::Bool && (op == T_EQ || op == T_NE));
       if (!ok) errorAt(e->loc, "cannot compare values of type '%s'", typeName(ta));
+      checkTautology(e, ta);
       return types.tbool;
     }
-    if (!ta->isInt()) errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta));
+    if (!ta->isInt()) { errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta)); return types.terr; }
+    checkDivisor(op, e->b);
     return ta;
   }
 
@@ -185,20 +233,28 @@ struct Sema {
       if (e->args.n < 1 || e->args.n > 7) errorAt(e->loc, "syscall takes 1 to 7 arguments");
       for (Expr* a : e->args) {
         Type* t = value(a, types.ti64);
-        if (!t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool)
+        if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool)
           errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
       }
       e->builtin = 1;
       return types.ti64;
     }
     Func* f = findFn(e->sym);
-    if (!f) errorAt(e->loc, "undefined function '%s'", S(e->sym));
-    if (e->args.n != f->params.n)
-      errorAt(e->loc, "'%s' takes %u arguments, %u given", S(f->name), f->params.n, e->args.n);
+    if (!f) {
+      errorAt(e->loc, "undefined function '%s'", S(e->sym));
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
+    if (f != fn) f->used = true;
+    if (e->args.n != f->params.n) {
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(f->name), f->params.n,
+              f->params.n == 1 ? "" : "s", e->args.n);
+      noteAt(f->loc, "'%s' declared here", S(f->name));
+    }
     for (u32 i = 0; i < e->args.n; i++) {
+      if (i >= f->params.n) { expr(e->args[i], nullptr); continue; }
       Type* pt = f->params[i].var->ty;
-      Type* t = value(e->args[i], pt);
-      if (t != pt) mismatch(e->args[i]->loc, t, pt);
+      same(e->args[i]->loc, value(e->args[i], pt), pt);
     }
     e->fn = f;
     return f->ret;
@@ -213,66 +269,74 @@ struct Sema {
     return from == to;
   }
 
+  Var* name(Expr* e) {
+    Var* v = lookup(e->sym);
+    if (!v) {
+      if (findFn(e->sym)) errorAt(e->loc, "function '%s' used as a value", S(e->sym));
+      else errorAt(e->loc, "undefined name '%s'", S(e->sym));
+    }
+    e->var = v;
+    return v;
+  }
+
+  Type* index(Expr* e, Type* bt) {
+    Type* t = types.terr;
+    if (bt->kind == Type::Array) {
+      if (!isPlace(e->a)) errorAt(e->a->loc, "indexed array is not a place");
+      t = bt->elem;
+    } else if (bt->kind == Type::Ptr) {
+      t = bt->elem;
+    } else if (!bad(bt)) {
+      errorAt(e->loc, "cannot index type '%s'", typeName(bt));
+    }
+    Type* it = value(e->b, nullptr);
+    if (!bad(it) && !it->isInt()) errorAt(e->b->loc, "index must be an integer");
+    if (bt->kind == Type::Array && e->b->k == EK::Int && (e->b->neg || e->b->ival >= bt->len))
+      errorAt(e->b->loc, "index out of bounds for '%s'", typeName(bt));
+    return t;
+  }
+
   Type* expr(Expr* e, Type* ex) {
-    Type* t = nullptr;
+    Type* t = types.terr;
     switch (e->k) {
     case EK::Int: t = litType(e, ex); break;
     case EK::Bool: t = types.tbool; break;
     case EK::Str: t = types.ptr(types.tu8); break;
-    case EK::Name: {
-      Var* v = lookup(e->sym);
-      if (!v) {
-        if (findFn(e->sym)) errorAt(e->loc, "function '%s' used as a value", S(e->sym));
-        errorAt(e->loc, "undefined name '%s'", S(e->sym));
-      }
-      e->var = v;
-      t = v->ty;
+    case EK::Name:
+      if (Var* v = name(e)) { v->read = true; t = v->ty; }
       break;
-    }
     case EK::Unary:
       if (e->op == T_BANG) {
-        t = value(e->a, types.tbool);
-        if (t != types.tbool) mismatch(e->a->loc, t, types.tbool);
+        same(e->a->loc, value(e->a, types.tbool), types.tbool);
+        t = types.tbool;
       } else {
         t = value(e->a, ex);
-        if (!t->isInt()) errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op));
-        if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
+        if (bad(t)) break;
+        if (!t->isInt()) { errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op)); t = types.terr; }
+        else if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
       }
       break;
     case EK::Binary: t = binary(e, ex); break;
     case EK::Call: t = call(e); break;
-    case EK::Index: {
-      Type* bt = expr(e->a, nullptr);
-      if (bt->kind == Type::Array) {
-        if (!isPlace(e->a)) errorAt(e->a->loc, "indexed array is not a place");
-      } else if (bt->kind != Type::Ptr) {
-        errorAt(e->loc, "cannot index type '%s'", typeName(bt));
-      }
-      Type* it = value(e->b, nullptr);
-      if (!it->isInt()) errorAt(e->b->loc, "index must be an integer");
-      if (bt->kind == Type::Array && e->b->k == EK::Int && (e->b->neg || e->b->ival >= bt->len))
-        errorAt(e->b->loc, "index out of bounds for '%s'", typeName(bt));
-      t = bt->elem;
-      break;
-    }
+    case EK::Index: t = index(e, expr(e->a, nullptr)); break;
     case EK::Deref: {
       Type* pt = value(e->a, nullptr);
-      if (pt->kind != Type::Ptr) errorAt(e->loc, "dereference of non-pointer '%s'", typeName(pt));
-      t = pt->elem;
+      if (pt->kind == Type::Ptr) t = pt->elem;
+      else if (!bad(pt)) errorAt(e->loc, "dereference of non-pointer '%s'", typeName(pt));
       break;
     }
     case EK::AddrOf: {
       Type* at = expr(e->a, nullptr);
       if (!isPlace(e->a)) errorAt(e->loc, "cannot take the address of this expression");
-      if (e->a->k == EK::Name) e->a->var->mem = true;
+      else if (e->a->k == EK::Name && e->a->var) e->a->var->mem = true;
       t = types.ptr(at);
       break;
     }
     case EK::Cast: {
-      Type* to = resolve(e->te);
+      t = resolve(e->te);
       Type* from = value(e->a, nullptr);
-      if (!castable(from, to)) errorAt(e->loc, "cannot cast '%s' to '%s'", typeName(from), typeName(to));
-      t = to;
+      if (!bad(t) && !bad(from) && !castable(from, t))
+        errorAt(e->loc, "cannot cast '%s' to '%s'", typeName(from), typeName(t));
       break;
     }
     }
@@ -280,27 +344,69 @@ struct Sema {
     return t;
   }
 
+  // assignment target: the variable or array written to is not read
+  Type* lvalue(Expr* l) {
+    if (l->k == EK::Name) {
+      Var* v = name(l);
+      if (v) v->written = true;
+      return l->ty = v ? v->ty : types.terr;
+    }
+    if (l->k == EK::Index) {
+      Expr* b = l->a;
+      bool arr = b->k == EK::Index || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Array);
+      return l->ty = index(l, arr ? lvalue(b) : expr(b, nullptr));
+    }
+    return expr(l, nullptr);
+  }
+
+  static Var* rootVar(Expr* l) {
+    while (l->k == EK::Index && l->a->ty && l->a->ty->kind == Type::Array) l = l->a;
+    return l->k == EK::Name ? l->var : nullptr;
+  }
+
   void assignable(Expr* l) {
     switch (l->k) {
     case EK::Name:
-      if (!l->var->mut) errorAt(l->loc, "cannot assign to const '%s'", S(l->var->name));
+      if (l->var && !l->var->mut) {
+        l->var->written = false;
+        errorAt(l->loc, "cannot assign to const '%s'", S(l->var->name));
+        noteAt(l->var->loc, "'%s' declared here", S(l->var->name));
+      }
       break;
     case EK::Index:
-      if (l->a->ty->kind == Type::Array) assignable(l->a);
+      if (l->a->ty && l->a->ty->kind == Type::Array) assignable(l->a);
       break;
     case EK::Deref: break;
     default: errorAt(l->loc, "invalid assignment target");
     }
   }
 
-  Var* newVar(Sym name, Loc l, Type* t, bool mut) {
+  Var* newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
+    if (warnEnabled(W_SHADOW))
+      if (Var* prev = lookup(nm)) {
+        warnAt(W_SHADOW, l, "declaration of '%s' shadows a previous local", S(nm));
+        noteAt(prev->loc, "previous declaration is here");
+      }
     Var* v = m.A.make<Var>();
-    v->name = name; v->loc = l; v->ty = t; v->mut = mut;
+    v->name = nm; v->loc = l; v->ty = t; v->mut = mut; v->param = param;
     v->mem = t->kind == Type::Array;
     v->id = fn->vars.n;
     fn->vars.push(v);
-    scope.push(ScopeEnt{name, v});
+    scope.push(ScopeEnt{nm, v});
     return v;
+  }
+
+  // control never reaches the statement following s
+  static bool terminates(Stmt* s) {
+    switch (s->k) {
+    case SK::Return: case SK::Break: case SK::Continue: return true;
+    case SK::Block:
+      for (Stmt* b : s->body)
+        if (terminates(b)) return true;
+      return false;
+    case SK::If: return s->else_ && terminates(s->then_) && terminates(s->else_);
+    default: return false;
+    }
   }
 
   void stmt(Stmt* s) {
@@ -309,51 +415,60 @@ struct Sema {
       Type* t = s->te ? resolve(s->te) : nullptr;
       if (s->e) {
         if (t && t->kind == Type::Array) errorAt(s->e->loc, "array initializers are not supported yet");
-        Type* it = value(s->e, t);
-        if (t && it != t) mismatch(s->e->loc, it, t);
-        if (!t) t = it;
+        Type* it = value(s->e, t && t->kind != Type::Array ? t : nullptr);
+        if (t) same(s->e->loc, it, t);
+        else t = it;
       } else {
         if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
-        if (!t) errorAt(s->loc, "'auto' needs an initializer");
+        if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
       }
-      s->var = newVar(s->name, s->loc, t, s->mut);
+      s->var = newVar(s->name, s->loc, t, s->mut, false);
       break;
     }
     case SK::Assign: {
-      Type* lt = expr(s->lhs, nullptr);
+      Type* lt = lvalue(s->lhs);
       assignable(s->lhs);
-      if (lt->kind == Type::Array) errorAt(s->lhs->loc, "cannot assign whole arrays");
+      if (s->op != T_EOF)
+        if (Var* v = rootVar(s->lhs)) v->read = true;
+      if (lt->kind == Type::Array) { errorAt(s->lhs->loc, "cannot assign whole arrays"); lt = types.terr; }
       if (s->op == T_SHL || s->op == T_SHR) {
-        if (!lt->isInt() || !value(s->e, nullptr)->isInt()) errorAt(s->loc, "shift needs integer operands");
+        Type* rt = value(s->e, nullptr);
+        if ((!bad(lt) && !lt->isInt()) || (!bad(rt) && !rt->isInt())) errorAt(s->loc, "shift needs integer operands");
+        checkShift(s->e, lt);
       } else {
-        Type* rt = value(s->e, lt);
-        if (rt != lt) mismatch(s->e->loc, rt, lt);
-        if (s->op != T_EOF && !lt->isInt()) errorAt(s->loc, "compound assignment on non-integer '%s'", typeName(lt));
+        same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
+        if (s->op != T_EOF && !bad(lt) && !lt->isInt())
+          errorAt(s->loc, "compound assignment on non-integer '%s'", typeName(lt));
+        checkDivisor(s->op, s->e);
       }
       break;
     }
     case SK::Expr:
-      if (s->e->k == EK::Call) expr(s->e, nullptr);
-      else value(s->e, nullptr);
+      if (s->e->k == EK::Call) {
+        expr(s->e, nullptr);
+      } else {
+        value(s->e, nullptr);
+        warnAt(W_UNUSED_VALUE, s->e->loc, "expression result unused");
+      }
       break;
     case SK::If:
-      if (value(s->e, types.tbool) != types.tbool) mismatch(s->e->loc, s->e->ty, types.tbool);
+      same(s->e->loc, value(s->e, types.tbool), types.tbool);
       stmt(s->then_);
       if (s->else_) stmt(s->else_);
       break;
     case SK::While:
-      if (value(s->e, types.tbool) != types.tbool) mismatch(s->e->loc, s->e->ty, types.tbool);
+      same(s->e->loc, value(s->e, types.tbool), types.tbool);
       loops++;
       stmt(s->then_);
       loops--;
       break;
     case SK::Return:
       if (fn->ret->kind == Type::Void) {
-        if (s->e) errorAt(s->e->loc, "'%s' does not return a value", S(fn->name));
+        if (s->e) { errorAt(s->e->loc, "'%s' does not return a value", S(fn->name)); expr(s->e, nullptr); }
+      } else if (!s->e) {
+        errorAt(s->loc, "'%s' must return a '%s'", S(fn->name), typeName(fn->ret));
       } else {
-        if (!s->e) errorAt(s->loc, "'%s' must return a '%s'", S(fn->name), typeName(fn->ret));
-        Type* t = value(s->e, fn->ret);
-        if (t != fn->ret) mismatch(s->e->loc, t, fn->ret);
+        same(s->e->loc, value(s->e, fn->ret), fn->ret);
       }
       break;
     case SK::Break: case SK::Continue:
@@ -361,25 +476,50 @@ struct Sema {
       break;
     case SK::Block: {
       u32 mark = scope.n;
-      for (Stmt* b : s->body) stmt(b);
+      bool dead = false, warned = false;
+      for (Stmt* b : s->body) {
+        if (dead && !warned) { warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed"); warned = true; }
+        stmt(b);
+        dead |= terminates(b);
+      }
       scope.resize(mark);
       break;
     }
     }
   }
 
+  void unusedVars(Func* f) {
+    for (Var* v : f->vars) {
+      if (S(v->name)[0] == '_' || v->read) continue;
+      if (v->param) {
+        if (!v->written) warnAt(W_UNUSED_PARAMETER, v->loc, "unused parameter '%s'", S(v->name));
+      } else if (v->written) {
+        warnAt(W_UNUSED_VARIABLE, v->loc, "variable '%s' set but not used", S(v->name));
+      } else {
+        warnAt(W_UNUSED_VARIABLE, v->loc, "unused variable '%s'", S(v->name));
+      }
+    }
+  }
+
   void run() {
     fnBySym.resize(strtab.size());
     for (Func* f : m.funcs) {
-      if (fnBySym[f->name]) errorAt(f->loc, "redefinition of '%s'", S(f->name));
-      fnBySym[f->name] = f;
+      if (Func* prev = findFn(f->name)) {
+        errorAt(f->loc, "redefinition of '%s'", S(f->name));
+        noteAt(prev->loc, "previous definition is here");
+      } else {
+        fnBySym[f->name] = f;
+      }
       fn = f;
       f->ret = f->retTe ? resolve(f->retTe) : types.tvoid;
-      if (f->ret->kind == Type::Array) errorAt(f->retTe->loc, "functions cannot return arrays yet");
+      if (f->ret->kind == Type::Array) { errorAt(f->retTe->loc, "functions cannot return arrays yet"); f->ret = types.terr; }
       for (Param& p : f->params) {
         Type* t = resolve(p.te);
-        if (t->kind == Type::Array) errorAt(p.te->loc, "array parameters are not supported, pass a pointer");
-        p.var = newVar(p.name, p.loc, t, p.mut);
+        if (t->kind == Type::Array) {
+          errorAt(p.te->loc, "array parameters are not supported, pass a pointer");
+          t = types.terr;
+        }
+        p.var = newVar(p.name, p.loc, t, p.mut, true);
       }
       scope.clear();
     }
@@ -388,11 +528,15 @@ struct Sema {
       scope.clear();
       for (Param& p : f->params) scope.push(ScopeEnt{p.name, p.var});
       stmt(f->body);
+      unusedVars(f);
     }
-    Func* mainFn = findFn(strtab.intern("main"));
-    if (!mainFn) fatal("no 'main' function");
+    for (Func* f : m.funcs)
+      if (!f->used && f->name != symMain && S(f->name)[0] != '_')
+        warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
+    Func* mainFn = findFn(symMain);
+    if (!mainFn) { errorAt(noLoc, "no 'main' function"); return; }
     if (mainFn->params.n) errorAt(mainFn->loc, "'main' takes no parameters");
-    if (mainFn->ret->kind != Type::Void && !mainFn->ret->isInt())
+    if (mainFn->ret->kind != Type::Void && !mainFn->ret->isInt() && !bad(mainFn->ret))
       errorAt(mainFn->loc, "'main' must return nothing or an integer");
   }
 };

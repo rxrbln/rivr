@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "util.h"
+#include "diag.h"
 
 enum Tok : u16 {
   T_EOF, T_IDENT, T_INT, T_STR,
@@ -22,6 +22,8 @@ struct Token {
   Loc loc;
   u64 ival = 0;
   Sym sym = 0;
+  u32 len = 0;  // source length, for locations after the token
+  bool bad = false;  // a lexer error was reported in or right before it
 };
 
 const char* tokName(Tok t);
