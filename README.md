@@ -64,6 +64,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `arm64` | AArch64 | AAPCS64, static ELF |
 | `x64` | x86-64 | System V AMD64, static ELF |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF |
+| `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF |
 
 All targets run the same test suite, natively on a matching host and
 otherwise under qemu user-mode emulation.
@@ -73,7 +74,7 @@ otherwise under qemu user-mode emulation.
 The bootstrap compiler is about 6700 lines of C++, with four backends. Built
 with `-Os` and stripped, the binary is about 163 KB.
 
-Working end to end on all four targets:
+Working end to end on all targets:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
 - Lowering straight to SSA form (Braun et al.), with constant folding and
@@ -87,7 +88,8 @@ Working end to end on all four targets:
   encoding: RISC-V 64, AArch64, x86-64 (two-address forms, fixed registers
   for division and shifts, variable-length encoding) and ppc64le
   (condition-register compares, DS-form offsets, ELFv2 frames)
-- A built-in linker that writes static ELF executables (no libc). The
+- A built-in linker that writes static ELF32 or ELF64 executables in either
+  byte order (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr. It sits on a per-target
   syscall layer, `tests/lib/sys/TARGET.rv`, and system calls return
   `-errno` on every target.

@@ -95,6 +95,8 @@ struct Target {
   u16 elfMachine = 0;
   u32 elfFlags = 0;
   u64 pageSize = 4096;
+  bool bigEndian = false;
+  bool is64 = true;      // ELF class and pointer size
   u64 baseAddr = 0x10000;
   RegInfo ri;
   virtual ~Target() {}
@@ -117,6 +119,7 @@ Target* targetRV64();
 Target* targetARM64();
 Target* targetX64();
 Target* targetPPC64();
+Target* targetPPC64BE();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 bool writeElfExec(const char* path, Obj& o, Target& T);

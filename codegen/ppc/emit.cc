@@ -19,8 +19,9 @@ static const char* names[OP_COUNT] = {
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
-PPC::PPC() {
-  name = "ppc64";
+PPC::PPC(bool be) {
+  name = be ? "ppc64be" : "ppc64";
+  bigEndian = be;
   elfMachine = 21; // EM_PPC64
   elfFlags = 2;    // ELFv2 ABI
   pageSize = 0x10000;
@@ -166,7 +167,7 @@ static u32 rld(u32 xo, u32 rs, u32 ra, u32 sh, u32 mb) {
 
 namespace {
 struct PpcEmitter : Emitter {
-  PpcEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian) : Emitter(fn, ob, bigEndian) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BC; }
@@ -312,24 +313,24 @@ struct PpcEmitter : Emitter {
 } // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o);
+  PpcEmitter e(f, o, bigEndian);
   e.run();
 }
 
 void PPC::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
   o.startOff = o.text.n;
-  put32(o.text, dform(62, R1, R1, -32) | 1);  // stdu r1, -32(r1): frame for main's LR save
+  putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1): frame for main's LR save
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
-  put32(o.text, 18u << 26 | 1);
-  if (!mainRet) put32(o.text, dform(14, R3, 0, 0));
-  put32(o.text, dform(14, R0, 0, 1));         // li r0, exit
-  put32(o.text, 0x44000002);
+  putN(o.text, 18u << 26 | 1, 4, bigEndian);
+  if (!mainRet) putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);
+  putN(o.text, dform(14, R0, 0, 1), 4, bigEndian);         // li r0, exit
+  putN(o.text, 0x44000002, 4, bigEndian);
   o.startSize = o.text.n - o.startOff;
 }
 
 void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
-  memcpy(&a, &o.text[r.off], 4);
+  a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_REL24) {
     i64 d = (i64)(S - P);
     if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
@@ -337,12 +338,12 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   } else {
     if (S > 0x7fff7fff) fatal("data address out of range");
     u32 b;
-    memcpy(&b, &o.text[r.off + 4], 4);
+    b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
     a |= (u32)((S + 0x8000) >> 16) & 0xffff;
     b |= (u32)S & 0xffff;
-    memcpy(&o.text[r.off + 4], &b, 4);
+    setN(&o.text[r.off + 4], b, 4, bigEndian);
   }
-  memcpy(&o.text[r.off], &a, 4);
+  setN(&o.text[r.off], a, 4, bigEndian);
 }
 
 const char* PPC::opName(u16 op) { return names[op]; }
@@ -363,4 +364,5 @@ u8 PPC::symKind(u16 op) {
 
 } // namespace ppc
 
-Target* targetPPC64() { return new ppc::PPC(); }
+Target* targetPPC64() { return new ppc::PPC(false); }
+Target* targetPPC64BE() { return new ppc::PPC(true); }

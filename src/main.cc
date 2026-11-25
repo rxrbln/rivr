@@ -28,7 +28,7 @@ static void usage() {
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64\n"
+          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64, ppc64be\n"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"

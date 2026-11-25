@@ -100,5 +100,6 @@ Target* targetByName(const std::string& name) {
   if (name == "arm64") return targetARM64();
   if (name == "x64") return targetX64();
   if (name == "ppc64") return targetPPC64();
+  if (name == "ppc64be") return targetPPC64BE();
   return nullptr;
 }

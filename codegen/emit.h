@@ -14,8 +14,9 @@ struct Emitter {
   Vec<u8> state;
   Vec<u8>* buf = nullptr;
   Vec<Reloc>* rel = nullptr;
+  bool be;
 
-  Emitter(MFunc& fn, Obj& ob) : f(fn), o(ob) {}
+  Emitter(MFunc& fn, Obj& ob, bool bigEndian = false) : f(fn), o(ob), be(bigEndian) {}
   virtual ~Emitter() {}
 
   virtual bool isJump(const MInst& m) = 0;
@@ -27,9 +28,9 @@ struct Emitter {
   virtual u8 padByte() { return 0; }
 
   void b8(u32 v) { buf->push((u8)v); }
-  void b16(u32 v) { put16(*buf, v); }
-  void b32(u32 v) { put32(*buf, v); }
-  void b64(u64 v) { put64(*buf, v); }
+  void b16(u32 v) { putN(*buf, v, 2, be); }
+  void b32(u32 v) { putN(*buf, v, 4, be); }
+  void b64(u64 v) { putN(*buf, v, 8, be); }
   void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0) {
     rel->push(Reloc{buf->n, kind, skind, sym, addend});
   }

@@ -1,7 +1,7 @@
-// rivr - static ELF64 executable writer and linker
+// rivr - static ELF executable writer and linker, ELF32/ELF64 in either byte order
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "target.h"
+#include "codegen/target.h"
 #include <sys/stat.h>
 
 namespace {
@@ -12,6 +12,16 @@ enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3 };
 enum { SHF_ALLOC = 2, SHF_EXECINSTR = 4 };
 enum { STB_LOCAL = 0, STB_GLOBAL = 1, STT_OBJECT = 1, STT_FUNC = 2 };
 
+// fields in target byte order; addresses, offsets and sizes are word sized
+struct Out {
+  Vec<u8> b;
+  bool be, is64;
+  void u8_(u64 v) { b.push((u8)v); }
+  void u16_(u64 v) { putN(b, v, 2, be); }
+  void u32_(u64 v) { putN(b, v, 4, be); }
+  void word(u64 v) { putN(b, v, is64 ? 8 : 4, be); }
+};
+
 u32 addStr(Vec<u8>& tab, const char* s) {
   u32 o = tab.n;
   while (*s) tab.push((u8)*s++);
@@ -19,34 +29,39 @@ u32 addStr(Vec<u8>& tab, const char* s) {
   return o;
 }
 
-void sym(Vec<u8>& st, u32 name, u8 info, u16 shndx, u64 value, u64 size) {
-  put32(st, name);
-  put8(st, info);
-  put8(st, 0);
-  put16(st, shndx);
-  put64(st, value);
-  put64(st, size);
+void sym(Out& st, u32 name, u8 info, u16 shndx, u64 value, u64 size) {
+  if (st.is64) {
+    st.u32_(name); st.u8_(info); st.u8_(0); st.u16_(shndx); st.word(value); st.word(size);
+  } else {
+    st.u32_(name); st.word(value); st.word(size); st.u8_(info); st.u8_(0); st.u16_(shndx);
+  }
 }
 
-void phdr(Vec<u8>& b, u32 type, u32 flags, u64 off, u64 va, u64 filesz, u64 memsz, u64 align) {
-  put32(b, type); put32(b, flags);
-  put64(b, off); put64(b, va); put64(b, va);
-  put64(b, filesz); put64(b, memsz); put64(b, align);
+// ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
+void phdr(Out& o, u32 type, u32 flags, u64 off, u64 va, u64 filesz, u64 memsz, u64 align) {
+  o.u32_(type);
+  if (o.is64) o.u32_(flags);
+  o.word(off); o.word(va); o.word(va); o.word(filesz); o.word(memsz);
+  if (!o.is64) o.u32_(flags);
+  o.word(align);
 }
 
-void shdr(Vec<u8>& b, u32 name, u32 type, u64 flags, u64 addr, u64 off, u64 size, u32 link, u32 info,
+void shdr(Out& o, u32 name, u32 type, u64 flags, u64 addr, u64 off, u64 size, u32 link, u32 info,
           u64 align, u64 entsize) {
-  put32(b, name); put32(b, type); put64(b, flags); put64(b, addr); put64(b, off);
-  put64(b, size); put32(b, link); put32(b, info); put64(b, align); put64(b, entsize);
+  o.u32_(name); o.u32_(type); o.word(flags); o.word(addr); o.word(off);
+  o.word(size); o.u32_(link); o.u32_(info); o.word(align); o.word(entsize);
 }
+
+void append(Vec<u8>& dst, const Vec<u8>& src) { for (u8 c : src) dst.push(c); }
 
 } // namespace
 
 bool writeElfExec(const char* path, Obj& o, Target& T) {
   u64 page = T.pageSize, base = T.baseAddr;
-  bool hasRo = o.rodata.n > 0;
+  bool hasRo = o.rodata.n > 0, is64 = T.is64, be = T.bigEndian;
   u64 textOff = page, textVA = base + textOff;
   u64 roOff = alignUp(textOff + o.text.n, page), roVA = base + roOff;
+  u32 ehsize = is64 ? 64 : 52, phsize = is64 ? 56 : 32, shsize = is64 ? 64 : 40, symsize = is64 ? 24 : 16;
 
   for (const Reloc& r : o.relocs) {
     u64 P = textVA + r.off;
@@ -54,7 +69,8 @@ bool writeElfExec(const char* path, Obj& o, Target& T) {
     T.applyReloc(o, r, P, S);
   }
 
-  Vec<u8> shstr, str, st;
+  Vec<u8> shstr, str;
+  Out st{Vec<u8>(), be, is64};
   shstr.push((u8)0);
   u32 nText = addStr(shstr, ".text"), nRo = addStr(shstr, ".rodata"), nSym = addStr(shstr, ".symtab"),
       nStr = addStr(shstr, ".strtab"), nShs = addStr(shstr, ".shstrtab");
@@ -72,52 +88,51 @@ bool writeElfExec(const char* path, Obj& o, Target& T) {
 
   u32 nph = hasRo ? 3 : 2;
   u32 nsh = hasRo ? 6 : 5;
-  Vec<u8> img;
-  // ELF header
-  const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0};
-  for (u8 c : ident) img.push(c);
-  put16(img, 2);              // ET_EXEC
-  put16(img, T.elfMachine);
-  put32(img, 1);
-  put64(img, textVA + o.startOff);
-  put64(img, 64);             // phoff
-  u32 shoffPos = img.n;
-  put64(img, 0);              // shoff, patched below
-  put32(img, T.elfFlags);
-  put16(img, 64); put16(img, 56); put16(img, nph); put16(img, 64); put16(img, nsh);
-  put16(img, nsh - 1);        // shstrndx
+  Out img{Vec<u8>(), be, is64};
+  const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, 0};
+  for (u8 c : ident) img.u8_(c);
+  img.u16_(2);              // ET_EXEC
+  img.u16_(T.elfMachine);
+  img.u32_(1);
+  img.word(textVA + o.startOff);
+  img.word(ehsize);         // phoff
+  u32 shoffPos = img.b.n;
+  img.word(0);              // shoff, patched below
+  img.u32_(T.elfFlags);
+  img.u16_(ehsize); img.u16_(phsize); img.u16_(nph); img.u16_(shsize); img.u16_(nsh);
+  img.u16_(nsh - 1);        // shstrndx
   phdr(img, PT_LOAD, PF_R | PF_X, textOff, textVA, o.text.n, o.text.n, page);
   if (hasRo) phdr(img, PT_LOAD, PF_R, roOff, roVA, o.rodata.n, o.rodata.n, page);
   phdr(img, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
 
-  padTo(img, textOff);
-  for (u8 c : o.text) img.push(c);
+  padTo(img.b, textOff);
+  append(img.b, o.text);
   if (hasRo) {
-    padTo(img, roOff);
-    for (u8 c : o.rodata) img.push(c);
+    padTo(img.b, roOff);
+    append(img.b, o.rodata);
   }
-  padTo(img, alignUp(img.n, 8));
-  u64 symOff = img.n;
-  for (u8 c : st) img.push(c);
-  u64 strOff = img.n;
-  for (u8 c : str) img.push(c);
-  u64 shsOff = img.n;
-  for (u8 c : shstr) img.push(c);
-  padTo(img, alignUp(img.n, 8));
-  u64 shoff = img.n;
-  for (u32 k = 0; k < 8; k++) img[shoffPos + k] = (u8)(shoff >> (8 * k));
+  padTo(img.b, alignUp(img.b.n, 8));
+  u64 symOff = img.b.n;
+  append(img.b, st.b);
+  u64 strOff = img.b.n;
+  append(img.b, str);
+  u64 shsOff = img.b.n;
+  append(img.b, shstr);
+  padTo(img.b, alignUp(img.b.n, 8));
+  u64 shoff = img.b.n;
+  setN(&img.b[shoffPos], shoff, is64 ? 8 : 4, be);
 
   u32 symIdx = hasRo ? 3 : 2;
   shdr(img, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   shdr(img, nText, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, textVA, textOff, o.text.n, 0, 0, 4, 0);
   if (hasRo) shdr(img, nRo, SHT_PROGBITS, SHF_ALLOC, roVA, roOff, o.rodata.n, 0, 0, 8, 0);
-  shdr(img, nSym, SHT_SYMTAB, 0, 0, symOff, st.n, symIdx + 1, nlocal, 8, 24);
+  shdr(img, nSym, SHT_SYMTAB, 0, 0, symOff, st.b.n, symIdx + 1, nlocal, 8, symsize);
   shdr(img, nStr, SHT_STRTAB, 0, 0, strOff, str.n, 0, 0, 1, 0);
   shdr(img, nShs, SHT_STRTAB, 0, 0, shsOff, shstr.n, 0, 0, 1, 0);
 
   FILE* fp = fopen(path, "wb");
   if (!fp) return false;
-  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
+  bool ok = fwrite(img.b.p, 1, img.b.n, fp) == img.b.n;
   ok &= fclose(fp) == 0;
   chmod(path, 0755);
   return ok;

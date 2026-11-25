@@ -299,7 +299,7 @@ void ARM::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
 
 void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
-  memcpy(&a, &o.text[r.off], 4);
+  a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_CALL26) {
     i64 d = (i64)(S - P);
     if (!fits26(d)) fatal("call relocation out of range");
@@ -309,11 +309,11 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     if (page < -(1 << 20) || page >= (1 << 20)) fatal("adrp relocation out of range");
     a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
     u32 b;
-    memcpy(&b, &o.text[r.off + 4], 4);
+    b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
     b |= (u32)(S & 0xfff) << 10;
-    memcpy(&o.text[r.off + 4], &b, 4);
+    setN(&o.text[r.off + 4], b, 4, bigEndian);
   }
-  memcpy(&o.text[r.off], &a, 4);
+  setN(&o.text[r.off], a, 4, bigEndian);
 }
 
 const char* ARM::opName(u16 op) { return names[op]; }

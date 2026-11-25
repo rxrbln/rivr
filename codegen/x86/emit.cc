@@ -333,7 +333,7 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 d = (i64)(S - P);
   if (!fits32(d)) fatal("relocation out of range");
   u32 v = (u32)d;
-  memcpy(&o.text[r.off], &v, 4);
+  setN(&o.text[r.off], v, 4, bigEndian);
 }
 
 const char* X86::opName(u16 op) { return names[op]; }

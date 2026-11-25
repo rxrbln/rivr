@@ -171,6 +171,18 @@ inline void put8(Vec<u8>& b, u64 v) { b.push((u8)v); }
 inline void put16(Vec<u8>& b, u64 v) { put8(b, v); put8(b, v >> 8); }
 inline void put32(Vec<u8>& b, u64 v) { put16(b, v); put16(b, v >> 16); }
 inline void put64(Vec<u8>& b, u64 v) { put32(b, v); put32(b, v >> 32); }
+// explicit byte order, independent of the host
+inline void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
+  for (u32 i = 0; i < bytes; i++) b.push((u8)(v >> (8 * (be ? bytes - 1 - i : i))));
+}
+inline u64 getN(const u8* p, u32 bytes, bool be) {
+  u64 v = 0;
+  for (u32 i = 0; i < bytes; i++) v |= (u64)p[i] << (8 * (be ? bytes - 1 - i : i));
+  return v;
+}
+inline void setN(u8* p, u64 v, u32 bytes, bool be) {
+  for (u32 i = 0; i < bytes; i++) p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
+}
 inline void padTo(Vec<u8>& b, u64 n) { while (b.n < n) b.push((u8)0); }
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }

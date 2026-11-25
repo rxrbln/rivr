@@ -331,12 +331,12 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 hi, lo;
   hiLo(d, hi, lo);
   u32 a, b;
-  memcpy(&a, &o.text[r.off], 4);
-  memcpy(&b, &o.text[r.off + 4], 4);
+  a = (u32)getN(&o.text[r.off], 4, bigEndian);
+  b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
   a = (a & 0xfff) | ((u32)hi & 0xfffff) << 12;
   b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
-  memcpy(&o.text[r.off], &a, 4);
-  memcpy(&o.text[r.off + 4], &b, 4);
+  setN(&o.text[r.off], a, 4, bigEndian);
+  setN(&o.text[r.off + 4], b, 4, bigEndian);
 }
 
 const char* RISCV::opName(u16 op) { return info[op].name; }
