@@ -22,7 +22,7 @@ static void usage() {
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
           "  --target-ext LIST  enable optional ISA extensions of the target (comma\n"
-          "                separated, or all): rv64 zba, zbb\n"
+          "                separated, or all): rv64 zba, zbb, zicclsm\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, all), to test the fallbacks"

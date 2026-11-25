@@ -1,0 +1,19 @@
+// and-not, or-not, xnor and narrow extensions of values the compiler does
+// not know (RISC-V Zbb andn/orn/xnor, sext.b, sext.h, zext.h)
+fn i64 id(i64 x) { return x; }
+fn main() {
+    const u64 a = id(0x0f0f_f0f0_1234_5678) as u64;
+    const u64 b = id(0x00ff_00ff_ff00_ff00) as u64;
+    print_u64(a & ~b); putc(' ');
+    print_u64(a | ~b); putc(' ');
+    print_u64(a ^ ~b); putc('\n');
+    const u16 h = id(0xfff0) as u16;
+    const u16 k = id(0x0123) as u16;
+    println((h + k) as i64);
+    println(((h + k) > 0x100) as i64);
+    const i16 s = id(0x7ff0) as i16;
+    const i8 c = id(0x70) as i8;
+    println((s + 0x20) as i64);
+    println((c + c) as i64);
+    println(((c + c) < 0) as i64);
+}

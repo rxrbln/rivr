@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally Zba and Zbb | LP64D, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm | LP64D, static ELF, JIT |
 | `arm64` | AArch64 | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
@@ -134,7 +134,8 @@ Working end to end on all targets:
   stores: a `Bswap` right after its single-use load, or one that is only
   stored; any other `Bswap` is expanded first. RISC-V has no guaranteed
   misaligned access, so combined accesses turn back into byte accesses
-  there; without Zbb it also has no rotates or byte reversal. `--no-feature LIST` (or `all`) drops
+  there unless Zicclsm is enabled; without Zbb it also has no rotates or
+  byte reversal. `--no-feature LIST` (or `all`) drops
   features to run the fallbacks on any target. 64-bit integers on 32-bit
   targets remain the job of legalization, which calls `__muldi3` for
   products when the target cannot multiply.
@@ -179,6 +180,9 @@ Working end to end on all targets:
     show that users read more than 32 bits (`Inst::lowBits`, from `-O1`).
   - Zba: `sh1add`/`sh2add`/`sh3add`, and `add.uw` as a one-instruction
     `u32` zero extension.
+  - Zicclsm: misaligned loads and stores to main memory work (perhaps
+    slowly), so combined byte accesses stay wide, `lwu` and `rev8` for a
+    big-endian word.
 
   Zbb's `clz`, `ctz`, `cpop`, `min` and `max` wait for IR operations and
   language builtins that use them.
@@ -261,7 +265,9 @@ The run tests repeat in more modes:
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
-  (RISC-V Zba and Zbb; qemu's default CPU implements them).
+  (RISC-V Zba, Zbb and Zicclsm; qemu's default CPU implements them).
+  `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
+  forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.

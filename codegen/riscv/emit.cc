@@ -59,7 +59,9 @@ bool RISCV::enableExt(std::string_view name) {
   bool all = name == "all";
   if (all || name == "zba") ext |= EXT_ZBA;
   if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
-  return all || name == "zba" || name == "zbb";
+  // misaligned loads and stores to main memory (RVA22U64), maybe slow
+  if (all || name == "zicclsm") features |= FT_MISALIGNED;
+  return all || name == "zba" || name == "zbb" || name == "zicclsm";
 }
 
 RISCV::RISCV() {
