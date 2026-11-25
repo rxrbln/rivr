@@ -1,6 +1,7 @@
 #!/bin/sh
 # rivr - test runner: compiles tests/*.rv for each target and optimization
-# level and runs them natively or under qemu user mode emulation
+# level and runs them natively or under qemu user mode emulation; also
+# linked at a high image base, and in-process with --jit on the host target
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -48,29 +49,53 @@ runner() {
 	if [ "$(uname -m)" = "$m" ]; then echo ""; else echo "qemu-$m"; fi
 }
 
-# compile, run and compare one program; returns non-zero on failure
+# image base above 4 GB (2 GB on 32-bit): the code must not depend on
+# low absolute addresses, like JIT code in a high mapping
+high_base() {
+	case $1 in ppc) echo 0xa0000000 ;; *) echo 0x4000000000 ;; esac
+}
+
+# compile, run and compare one program; returns non-zero on failure.
+# MODE is empty, "base" for a high image base or "jit" for in-process
 run_test() {
-	t=$1 n=$2 exe=$OUT/$2
+	t=$1 n=$2 exe=$OUT/$2 what="$TARGET $OPT${MODE:+ $MODE}"
 	flags=$(sed -n 's,^// flags: *,,p' $t)
-	if ! $RIVR --target $TARGET $OPT $flags tests/lib/sys/$TARGET.rv tests/lib/std.rv $t -o $exe 2> $OUT/$n.cerr; then
-		echo "FAIL $TARGET $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
+	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
+	if [ "$MODE" = jit ]; then
+		$RIVR --jit --target $TARGET $OPT $flags $srcs > $OUT/$n.out 2> $OUT/$n.err
+		code=$?
+	else
+		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
+		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe 2> $OUT/$n.cerr; then
+			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
+		fi
+		if [ -s $OUT/$n.cerr ]; then
+			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
+		fi
+		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
+		code=$?
 	fi
-	if [ -s $OUT/$n.cerr ]; then
-		echo "FAIL $TARGET $OPT $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
-	fi
-	$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
-	code=$?
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
-		echo "FAIL $TARGET $OPT $n (exit $code, expected $want)"; return 1
+		echo "FAIL $what $n (exit $code, expected $want)"; sed 's/^/  /' $OUT/$n.err | head -5; return 1
 	fi
 	exp=${t%.rv}.expect
 	if [ -f $exp ] && ! cmp -s $OUT/$n.out $exp; then
-		echo "FAIL $TARGET $OPT $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
+		echo "FAIL $what $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
 		return 1
 	fi
 	return 0
+}
+
+# all run tests in one MODE
+run_all() {
+	for t in tests/*.rv tests/opt/*.rv; do
+		[ -e "$t" ] || continue
+		n=$(basename $t .rv)
+		case $t in tests/opt/*) n=opt-$n ;; esac
+		if run_test $t $n; then pass=$((pass+1)); else fail=$((fail+1)); fi
+	done
 }
 
 for TARGET in $TARGETS; do
@@ -80,13 +105,8 @@ for TARGET in $TARGETS; do
 		rm -rf $OUT
 		mkdir -p $OUT
 		pass=0 fail=0
-
-		for t in tests/*.rv tests/opt/*.rv; do
-			[ -e "$t" ] || continue
-			n=$(basename $t .rv)
-			case $t in tests/opt/*) n=opt-$n ;; esac
-			if run_test $t $n; then pass=$((pass+1)); else fail=$((fail+1)); fi
-		done
+		MODE=
+		run_all
 
 		for t in tests/err/*.rv; do
 			[ -e "$t" ] || continue
@@ -141,6 +161,30 @@ for TARGET in $TARGETS; do
 
 		echo "$TARGET $OPT: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
+
+		pass=0 fail=0
+		MODE=base
+		run_all
+		echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
+		total_fail=$((total_fail+fail))
+
+		# the JIT runs on the host only
+		if [ -z "$RUN" ] && [ "$($RIVR --host-target)" = "$TARGET" ]; then
+			pass=0 fail=0
+			MODE=jit
+			run_all
+			if command -v gdb > /dev/null; then
+				gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
+					--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
+					> $OUT/jit-debug.gdb 2>&1
+				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/jit-debug.gdb \
+					&& grep -q "^y = 6$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			fi
+			echo "$TARGET $OPT jit: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		fi
 	done
 done
 

@@ -234,7 +234,8 @@ static u32 rld(u32 xo, u32 rs, u32 ra, u32 sh, u32 mb) {
 
 namespace {
 struct PpcEmitter : Emitter {
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian) : Emitter(fn, ob, bigEndian) {}
+  bool w32;
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32) : Emitter(fn, ob, bigEndian), w32(word32) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BC; }
@@ -381,8 +382,17 @@ struct PpcEmitter : Emitter {
     case MTLR: b32(0x7C0803A6 | d << 21); break;
     case P_MV: b32(xform(a, d, a, 444)); break;
     case P_LA:
-      reloc(REL_ADDR_HA_LO, RS_DATA, m.sym);
-      b32(dform(15, d, 0, 0));
+      if (w32) {
+        reloc(REL_ADDR_HA_LO, RS_DATA, m.sym);
+        b32(dform(15, d, 0, 0));
+        b32(dform(14, d, d, 0));
+        break;
+      }
+      // PC-relative: bcl 20,31 gets the address of the next instruction
+      b32(0x429F0005);
+      b32(0x7C0802A6 | d << 21);   // mflr d
+      reloc(REL_PCREL_HA_LO, RS_DATA, m.sym);
+      b32(dform(15, d, d, 0));
       b32(dform(14, d, d, 0));
       break;
     case P_J: b32(18u << 26 | ((u32)(dest(m) - here) & 0x3fffffc)); break;
@@ -398,7 +408,7 @@ struct PpcEmitter : Emitter {
 } // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian);
+  PpcEmitter e(f, o, bigEndian, w32);
   e.run();
 }
 
@@ -425,11 +435,17 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
     a |= (u32)d & 0x3fffffc;
   } else {
-    if (S > 0x7fff7fff) fatal("data address out of range");
+    // absolute 32-bit addresses wrap, PC-relative ones are from the mflr
+    u64 v = S;
+    if (r.kind == REL_PCREL_HA_LO) {
+      i64 d = (i64)(S - (P - 4));
+      if (d < INT32_MIN || d > INT32_MAX - 0x8000) fatal("data relocation out of range");
+      v = (u64)d;
+    }
     u32 b;
     b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-    a |= (u32)((S + 0x8000) >> 16) & 0xffff;
-    b |= (u32)S & 0xffff;
+    a |= (u32)((v + 0x8000) >> 16) & 0xffff;
+    b |= (u32)v & 0xffff;
     setN(&o.text[r.off + 4], b, 4, bigEndian);
   }
   setN(&o.text[r.off], a, 4, bigEndian);

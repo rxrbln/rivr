@@ -60,20 +60,21 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` (default) | RISC-V 64, RV64IMFD | LP64D, static ELF |
-| `arm64` | AArch64 | AAPCS64, static ELF |
-| `x64` | x86-64 | System V AMD64, static ELF |
-| `ppc64` | PowerPC 64 little endian | ELFv2, static ELF |
-| `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF |
-| `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU | SysV, static ELF32 |
+| `rv64` | RISC-V 64, RV64IMFD | LP64D, static ELF, JIT |
+| `arm64` | AArch64 | AAPCS64, static ELF, JIT |
+| `x64` | x86-64 | System V AMD64, static ELF, JIT |
+| `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
+| `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF, JIT |
+| `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU | SysV, static ELF32, JIT |
 
-All targets run the same test suite, natively on a matching host and
-otherwise under qemu user-mode emulation.
+The default target is the host (`rivr --host-target` prints it), or `rv64`
+on other hosts. All targets run the same test suite, natively on a
+matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 7500 lines of C++, with four backend families. Built
-with `-Os` and stripped, the binary is about 187 KB.
+The bootstrap compiler is about 9300 lines of C++, with four backend families. Built
+with `-Os` and stripped, the binary is about 230 KB.
 
 Working end to end on all targets:
 
@@ -110,6 +111,19 @@ Working end to end on all targets:
   runtime in `tests/lib/std.rv` is written in rivr. It sits on a per-target
   syscall layer, `tests/lib/sys/TARGET.rv`, and system calls return
   `-errno` on every target.
+- Static executables and JIT are two outputs of one pipeline. `compile()`
+  (`comp/compile.cc`) produces machine code, read-only data and
+  relocations in memory. `link()` (`codegen/link.cc`) places them at any
+  address. The static mode links at the image base and writes an ELF file.
+  `--jit` maps the code and data together, links them at the mapped
+  address, makes the code read-only and executable (never writable at the
+  same time), flushes the instruction cache, and calls `main` through the
+  host ABI. The process exits with `main`'s result, as the executable's
+  `_start` does.
+- Every target uses a PC-relative code model for calls and data (ppc64 uses
+  `bcl 20,31` for the current address; ppc32 uses absolute addresses,
+  which wrap in 32 bits). The code runs at any address, which
+  `--image-base` tests for the static mode.
 
 ## Building and testing
 
@@ -118,6 +132,7 @@ make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
+build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
@@ -125,6 +140,13 @@ Every test runs for each target at `-O0` and `-O1`. Each test compares the exit 
 if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
+
+The run tests repeat in two more modes:
+
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
+  every target. This checks the code model that the JIT relies on.
+- `jit`: in-process with `--jit`, on the host target. This mode also
+  includes the gdb check of JIT code.
 
 Tests in `tests/err/` must fail to compile, and tests in `tests/warn/` must
 compile with warnings. Every `// error:` or `// warning:` comment must match
@@ -203,6 +225,13 @@ starting with `_` are exempt from the unused warnings.
 also stop at a source line, backtrace through rivr frames with the right
 parameter values, and print locals and their types.
 
+With `--jit -g`, rivr builds the same ELF image at the run time addresses
+in memory and registers it through gdb's JIT interface
+(`__jit_debug_register_code`). `gdb --args rivr --jit -g prog.rv` can
+then set breakpoints in rivr source (with `set breakpoint pending on`),
+step through it, print variables, and backtrace through JIT frames into
+the host.
+
 Not described yet: lexical scopes (a shadowing variable of an inner block
 appears at function level), and values that only survive in a caller saved
 register across a call, which show as optimized out in the caller frame.
@@ -268,7 +297,8 @@ fn i64 main() {
 
 | File | Purpose |
 |------|---------|
-| `comp/main.cc` | Compiler driver |
+| `comp/main.cc` | Compiler driver: options, static or JIT output |
+| `comp/compile.*` | Compilation pipeline shared by both outputs |
 | `comp/util.*` | `Vec`, `Arena`, string interning |
 | `comp/diag.*` | Errors, warnings, notes and their options |
 | `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
@@ -282,7 +312,9 @@ fn i64 main() {
 | `front/lower.cc` | AST to SSA lowering |
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
-| `codegen/elf.cc` | Static ELF32/ELF64 executable writer and linker |
+| `codegen/link.*` | Layout and relocation at any address, shared by both outputs |
+| `codegen/elf.cc` | ELF32/ELF64 image writer: executables and JIT symbol files |
+| `codegen/jit.*` | Host detection, executable mapping, gdb JIT interface, calling `main` |
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations |
@@ -317,8 +349,16 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   format fields and register-class tables are prepared for them.
 - The 32-bit support (legalization, runtime helpers, ELF32, byte order) is
   target independent; RV32, ARM32 and i386 need only their backend parts.
-- Not yet implemented: structs, globals, and the ELF relocatable and JIT
-  outputs.
+- JIT, current scope:
+  - It runs a whole program: there are no calls from rivr into host
+    functions, and functions are not compiled one at a time.
+  - Errors still end the process (`fatal`, `exitOnErrors`).
+  - The string, source file and type tables are process-wide, so rivr
+    cannot run as an embedded library yet.
+  - It is tested natively on x86-64 only. On the other hosts it relies on
+    `__builtin___clear_cache` and the ABI code paths, including function
+    descriptors for ELFv1 ppc64 big endian, which have not run yet.
+- Not yet implemented: structs, globals, and ELF relocatable output.
 
 ## Open questions
 

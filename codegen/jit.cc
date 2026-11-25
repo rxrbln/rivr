@@ -1,0 +1,111 @@
+// rivr - in-process execution of compiled code
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Code and data share one mapping, so the PC-relative code model of all
+// targets reaches the data. The mapping is never writable and executable
+// at once: it is linked while writable, then protected.
+#include "codegen/jit.h"
+#include "comp/ir.h"
+#include <sys/mman.h>
+#include <unistd.h>
+
+const char* hostTarget() {
+#if defined(__x86_64__)
+  return "x64";
+#elif defined(__aarch64__) && defined(__AARCH64EL__)
+  return "arm64";
+#elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+  return "rv64";
+#elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
+  return "ppc64";
+#elif defined(__powerpc64__)
+  return "ppc64be";
+#elif defined(__powerpc__) && !defined(__NO_FPRS__)
+  return "ppc";
+#else
+  return nullptr;
+#endif
+}
+
+// GDB JIT interface, the names and layout are fixed by gdb
+extern "C" {
+struct jit_code_entry {
+  jit_code_entry* next_entry;
+  jit_code_entry* prev_entry;
+  const char* symfile_addr;
+  uint64_t symfile_size;
+};
+struct jit_descriptor {
+  uint32_t version;
+  uint32_t action_flag;
+  jit_code_entry* relevant_entry;
+  jit_code_entry* first_entry;
+};
+enum { JIT_NOACTION = 0, JIT_REGISTER_FN, JIT_UNREGISTER_FN };
+jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
+void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile("" ::: "memory"); }
+}
+
+static void gdbNotify(jit_code_entry* e, u32 action) {
+  __jit_debug_descriptor.relevant_entry = e;
+  __jit_debug_descriptor.action_flag = action;
+  __jit_debug_register_code();
+  __jit_debug_descriptor.action_flag = JIT_NOACTION;
+}
+
+void JitImage::load(Obj& o, Target& T, bool debug) {
+  u64 page = (u64)sysconf(_SC_PAGESIZE);
+  u64 roSize = alignUp(o.rodata.n, page);
+  size = alignUp(o.text.n, page) + roSize;
+  void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
+  base = (u8*)p;
+  L = layoutAt(o, (u64)(uintptr_t)base, page);
+  link(o, T, L);
+  memcpy(base, o.text.p, o.text.n);
+  if (o.rodata.n) memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+  u64 textSize = L.roVA - L.textVA;
+  if (mprotect(base, textSize, PROT_READ | PROT_EXEC) ||
+      (roSize && mprotect(base + textSize, roSize, PROT_READ)))
+    fatal("cannot protect JIT code");
+  __builtin___clear_cache((char*)base, (char*)base + o.text.n);
+  if (!debug) return;
+  buildElf(symfile, o, T, L, true);
+  jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
+                                         (const char*)symfile.p, symfile.n};
+  if (e->next_entry) e->next_entry->prev_entry = e;
+  __jit_debug_descriptor.first_entry = e;
+  entry = e;
+  gdbNotify(e, JIT_REGISTER_FN);
+}
+
+JitImage::~JitImage() {
+  if (entry) {
+    jit_code_entry* e = (jit_code_entry*)entry;
+    if (e->prev_entry) e->prev_entry->next_entry = e->next_entry;
+    else __jit_debug_descriptor.first_entry = e->next_entry;
+    if (e->next_entry) e->next_entry->prev_entry = e->prev_entry;
+    gdbNotify(e, JIT_UNREGISTER_FN);
+    delete e;
+  }
+  if (base) munmap(base, size);
+}
+
+// ELFv1 calls go through a function descriptor, rivr code needs no TOC
+#if defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
+template <class F> static F fnPtr(void* code) {
+  static thread_local void* desc[3];
+  desc[0] = code;
+  desc[1] = desc[2] = nullptr;
+  return (F)(void*)desc;
+}
+#else
+template <class F> static F fnPtr(void* code) { return (F)code; }
+#endif
+
+i64 jitCallMain(void* code, u8 retTy, bool is64) {
+  if (retTy == IT_VOID) { fnPtr<void (*)()>(code)(); return 0; }
+  if (retTy == IT_I64 && !is64) return fnPtr<long long (*)()>(code)();
+  return (i64)fnPtr<intptr_t (*)()>(code)();
+}

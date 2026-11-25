@@ -1,7 +1,7 @@
-// rivr - static ELF executable writer and linker, ELF32/ELF64 in either byte order
+// rivr - ELF image writer, ELF32/ELF64 in either byte order
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "codegen/target.h"
+#include "codegen/link.h"
 #include "codegen/dwarf.h"
 #include <sys/stat.h>
 
@@ -57,18 +57,12 @@ void append(Vec<u8>& dst, const Vec<u8>& src) { for (u8 c : src) dst.push(c); }
 
 } // namespace
 
-bool writeElfExec(const char* path, Obj& o, Target& T, bool debug) {
-  u64 page = T.pageSize, base = T.baseAddr;
-  bool hasRo = o.rodata.n > 0, is64 = T.is64, be = T.bigEndian;
-  u64 textOff = page, textVA = base + textOff;
-  u64 roOff = alignUp(textOff + o.text.n, page), roVA = base + roOff;
+// the file mirrors the memory layout from the text start on
+void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
+  u64 page = T.pageSize, textVA = L.textVA, roVA = L.roVA;
+  bool hasRo = o.rodata.n > 0, is64 = T.is64, be = T.bigEndian, hasStart = o.startSize > 0;
+  u64 textOff = page, roOff = textOff + (roVA - textVA);
   u32 ehsize = is64 ? 64 : 52, phsize = is64 ? 56 : 32, shsize = is64 ? 64 : 40, symsize = is64 ? 24 : 16;
-
-  for (const Reloc& r : o.relocs) {
-    u64 P = textVA + r.off;
-    u64 S = (r.skind == RS_FUNC ? textVA + o.funcs[r.sym].off : roVA + o.dataOff[r.sym]) + r.addend;
-    T.applyReloc(o, r, P, S);
-  }
   Vec<DebugSection> dbg;
   if (debug) buildDwarf(o, T, textVA, roVA, dbg);
 
@@ -94,7 +88,7 @@ bool writeElfExec(const char* path, Obj& o, Target& T, bool debug) {
     for (u32 g = 0; g < o.dataOff.n; g++, nlocal++)
       sym(st, addStr(str, S(o.dataName[g])), STB_LOCAL << 4 | STT_OBJECT, roIdx, roVA + o.dataOff[g],
           (g + 1 < o.dataOff.n ? o.dataOff[g + 1] : o.rodata.n) - o.dataOff[g]);
-  sym(st, addStr(str, "_start"), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + o.startOff, o.startSize);
+  if (hasStart) sym(st, addStr(str, "_start"), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + o.startOff, o.startSize);
   for (ObjFunc& f : o.funcs)
     if (f.emitted) sym(st, addStr(str, S(f.name)), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + f.off, f.size);
   u32 symIdx = secs.n;
@@ -110,7 +104,7 @@ bool writeElfExec(const char* path, Obj& o, Target& T, bool debug) {
   img.u16_(2);              // ET_EXEC
   img.u16_(T.elfMachine);
   img.u32_(1);
-  img.word(textVA + o.startOff);
+  img.word(hasStart ? textVA + o.startOff : 0);
   img.word(ehsize);         // phoff
   u32 shoffPos = img.b.n;
   img.word(0);              // shoff, patched below
@@ -137,10 +131,17 @@ bool writeElfExec(const char* path, Obj& o, Target& T, bool debug) {
   padTo(img.b, alignUp(img.b.n, 8));
   setN(&img.b[shoffPos], img.b.n, is64 ? 8 : 4, be);
   for (Sec& s : secs) shdr(img, s.name, s.type, s.flags, s.addr, s.off, s.size, s.link, s.info, s.align, s.entsize);
+  out = std::move(img.b);
+}
 
+bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
+  Layout L = layoutAt(o, base + T.pageSize, T.pageSize);
+  link(o, T, L);
+  Vec<u8> img;
+  buildElf(img, o, T, L, debug);
   FILE* fp = fopen(path, "wb");
   if (!fp) return false;
-  bool ok = fwrite(img.b.p, 1, img.b.n, fp) == img.b.n;
+  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
   ok &= fclose(fp) == 0;
   chmod(path, 0755);
   return ok;

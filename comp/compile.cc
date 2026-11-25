@@ -1,0 +1,96 @@
+// rivr - shared compilation pipeline of the static and the JIT mode
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "comp/compile.h"
+#include "front/ast.h"
+#include "codegen/emit.h"
+
+static char* readFile(const char* path, u32& len) {
+  FILE* f = fopen(path, "rb");
+  if (!f) fatal("cannot open '%s'", path);
+  Vec<char> buf;
+  char tmp[65536];
+  size_t n;
+  while ((n = fread(tmp, 1, sizeof tmp, f)) > 0)
+    for (size_t i = 0; i < n; i++) buf.push(tmp[i]);
+  fclose(f);
+  len = buf.n;
+  char* s = (char*)malloc(buf.n + 1);
+  if (buf.n) memcpy(s, buf.p, buf.n);
+  s[buf.n] = 0;
+  return s;
+}
+
+static void parseSource(Module& m, const char* name, const char* text, u32 len) {
+  SrcFile sf;
+  sf.name = name;
+  sf.text = text;
+  sf.len = len;
+  srcFiles.push(sf);
+  Vec<Token> toks;
+  lexFile(srcFiles.n - 1, toks);
+  parseTokens(toks, m);
+}
+
+void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
+  Module m;
+  // 32-bit targets get the runtime helpers for 64-bit integers
+  if (!T.is64) {
+    extern const char* prelude32;
+    parseSource(m, "<builtin>", prelude32, (u32)std::string_view(prelude32).size());
+  }
+  for (const char* path : inputs) {
+    u32 len;
+    const char* text = readFile(path, len);
+    parseSource(m, path, text, len);
+  }
+  exitOnErrors();
+  sema(m, T.is64 ? 8 : 4);
+  exitOnErrors();
+
+  M.wordBits = T.is64 ? 64 : 32;
+  M.bigEndian = T.bigEndian;
+  M.debug = opt.debug;
+  lowerModule(m, M);
+  exitOnErrors();
+  if (M.wordBits == 32)
+    for (IRFunc* f : M.funcs) legalize(M, f);
+  for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
+  if (opt.dumpIr) irPrint(M, stdout);
+
+  // only functions reachable from main are emitted
+  Vec<u8> live;
+  live.resize(M.funcs.n);
+  Vec<u32> work;
+  live[M.mainIdx] = 1;
+  work.push(M.mainIdx);
+  while (work.n) {
+    IRFunc* f = M.funcs[work.back()];
+    work.pop();
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (i->op == Op::Call && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+  }
+
+  o.ir = &M;
+  o.funcs.resize(M.funcs.n);
+  if (opt.startStub) T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
+  for (IRFunc* f : M.funcs) {
+    if (!live[f->index]) continue;
+    MFunc mf;
+    T.isel(M, *f, mf);
+    if (opt.dumpMir) printMFunc(T, M, mf, stdout);
+    regalloc(mf, T);
+    T.finalize(mf);
+    mf.cfaFromSP = mf.frameSize + T.cfaEntry;
+    if (opt.debug) debugLocations(mf, T);
+    if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
+    T.emit(mf, o);
+  }
+  for (Global& g : M.globals) {
+    padTo(o.rodata, alignUp(o.rodata.n, g.align));
+    o.dataOff.push(o.rodata.n);
+    o.dataName.push(g.name);
+    for (u8 c : g.data) o.rodata.push(c);
+  }
+}

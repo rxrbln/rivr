@@ -179,4 +179,3 @@ Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize
 void debugLocations(MFunc& f, Target& T);
-bool writeElfExec(const char* path, Obj& o, Target& T, bool debug);

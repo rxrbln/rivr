@@ -61,11 +61,16 @@ struct Sel : ISel {
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
+  // address of data; the 64-bit PC-relative sequence uses LR, saved like for calls
+  void la(u32 d, u32 sym) {
+    MInst m;
+    m.op = P_LA; m.nd = 1; m.r[0] = d; m.sym = sym;
+    put(m);
+    if (!w32) mf.hasCalls = true;
+  }
   void poolLoad(u32 d, u64 bits, bool single) {
     u32 t = newV();
-    MInst la;
-    la.op = P_LA; la.nd = 1; la.r[0] = t; la.sym = poolEntry(bits, single ? 4 : 8);
-    put(la);
+    la(t, poolEntry(bits, single ? 4 : 8));
     put(mI(single ? LFS : LFD, d, t, 0));
   }
 
@@ -103,9 +108,7 @@ struct Sel : ISel {
     }
     case ::Op::Global: {
       u32 t = newV();
-      MInst m;
-      m.op = P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
-      put(m);
+      la(t, (u32)i->imm);
       return t;
     }
     default: return v(i);

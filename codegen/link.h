@@ -1,0 +1,19 @@
+// rivr - placement and relocation of compiled code, shared by the static
+// executable writer and the JIT
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+// addresses of the code and the read-only data following it
+struct Layout { u64 textVA = 0, roVA = 0; };
+
+Layout layoutAt(const Obj& o, u64 textVA, u64 page);
+inline u64 funcAddr(const Obj& o, const Layout& L, u32 idx) { return L.textVA + o.funcs[idx].off; }
+// resolves all relocations of o for the layout
+void link(Obj& o, Target& T, const Layout& L);
+
+// a linked ELF image: executable with its _start stub, or a symbol file of
+// JIT code at its run time addresses
+void buildElf(Vec<u8>& img, Obj& o, Target& T, const Layout& L, bool debug);
+bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug);

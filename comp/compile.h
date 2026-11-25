@@ -1,0 +1,16 @@
+// rivr - shared compilation pipeline of the static and the JIT mode
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "comp/ir.h"
+#include "codegen/target.h"
+
+struct CompileOptions {
+  u32 optLevel = 0;
+  bool debug = false;
+  bool startStub = true;  // _start for executables, the JIT calls main itself
+  bool dumpIr = false, dumpMir = false, dumpAsm = false;
+};
+
+// source files to machine code and read-only data in o, which refers to M
+void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o);

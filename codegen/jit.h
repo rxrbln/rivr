@@ -1,0 +1,25 @@
+// rivr - in-process execution of compiled code
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/link.h"
+
+// the target name of this host, nullptr when rivr cannot run code here
+const char* hostTarget();
+
+// code and read-only data mapped into this process, linked at their
+// addresses; with debug info also registered with the GDB JIT interface
+struct JitImage {
+  u8* base = nullptr;
+  u64 size = 0;
+  Layout L;
+  Vec<u8> symfile;
+  void* entry = nullptr;   // gdb's jit_code_entry
+
+  ~JitImage();
+  void load(Obj& o, Target& T, bool debug);
+  void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
+};
+
+// calls a rivr main without parameters, the result widened per its type
+i64 jitCallMain(void* code, u8 retTy, bool is64);

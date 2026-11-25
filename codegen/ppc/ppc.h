@@ -46,7 +46,7 @@ enum Op : u16 {
 
 enum CrBit : u8 { CR_LT = 0, CR_GT = 1, CR_EQ = 2, CR_SO = 3 };
 const u32 LR_DWARF = 65;  // link register column
-enum RelKind : u16 { REL_REL24, REL_ADDR_HA_LO };
+enum RelKind : u16 { REL_REL24, REL_ADDR_HA_LO, REL_PCREL_HA_LO };
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
 inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }

@@ -1,36 +1,24 @@
-// rivr - compiler driver
+// rivr - compiler driver: static executables or in-process JIT execution
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "front/ast.h"
-#include "codegen/target.h"
-#include "codegen/emit.h"
-
-static char* readFile(const char* path, u32& len) {
-  FILE* f = fopen(path, "rb");
-  if (!f) fatal("cannot open '%s'", path);
-  Vec<char> buf;
-  char tmp[65536];
-  size_t n;
-  while ((n = fread(tmp, 1, sizeof tmp, f)) > 0)
-    for (size_t i = 0; i < n; i++) buf.push(tmp[i]);
-  fclose(f);
-  len = buf.n;
-  char* s = (char*)malloc(buf.n + 1);
-  if (buf.n) memcpy(s, buf.p, buf.n);
-  s[buf.n] = 0;
-  return s;
-}
+#include "comp/compile.h"
+#include "codegen/jit.h"
+#include "comp/diag.h"
 
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
           "  -o FILE       output executable (default a.out)\n"
-          "  -g            DWARF line table and call frame information\n"
+          "  --jit         compile into memory and run main, exits with its result\n"
+          "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64, ppc64be, ppc\n"
+          "  --target T    target architecture: rv64, arm64, x64, ppc64, ppc64be, ppc\n"
+          "                (default: this host, else rv64)\n"
+          "  --image-base A  load address of the executable image\n"
+          "  --host-target print the target of this host for --jit\n"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"
@@ -44,22 +32,26 @@ static void usage() {
 
 int main(int argc, char** argv) {
   const char* out = nullptr;
-  std::string target = "rv64";
-  bool dumpIr = false, dumpMir = false, dumpAsm = false;
-  u32 optLevel = 0;
-  bool debug = false;
+  const char* host = hostTarget();
+  std::string target = host ? host : "rv64";
+  bool jit = false, haveBase = false;
+  u64 base = 0;
+  CompileOptions opt;
   Vec<const char*> inputs;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "-o" && i + 1 < argc) out = argv[++i];
-    else if (a == "-S") dumpAsm = true;
-    else if (a == "--dump-ir") dumpIr = true;
-    else if (a == "--dump-mir") dumpMir = true;
+    else if (a == "--jit") jit = true;
+    else if (a == "--host-target") { if (!host) return 1; puts(host); return 0; }
+    else if (a == "-S") opt.dumpAsm = true;
+    else if (a == "--dump-ir") opt.dumpIr = true;
+    else if (a == "--dump-mir") opt.dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
+    else if (a == "--image-base" && i + 1 < argc) { base = strtoull(argv[++i], nullptr, 0); haveBase = true; }
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
-    else if (a == "-g") debug = true;
-    else if (a == "-O0") optLevel = 0;
-    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") optLevel = 1;
+    else if (a == "-g") opt.debug = true;
+    else if (a == "-O0") opt.optLevel = 0;
+    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") opt.optLevel = 1;
     else if (diagOption(a)) continue;
     else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);
@@ -68,84 +60,30 @@ int main(int argc, char** argv) {
 
   Target* T = targetByName(target);
   if (!T) fatal("unknown target '%s'", target.c_str());
-
-  Module m;
-  // 32-bit targets get the runtime helpers for 64-bit integers
-  if (!T->is64) {
-    extern const char* prelude32;
-    SrcFile sf;
-    sf.name = "<builtin>";
-    sf.text = prelude32;
-    sf.len = (u32)std::string_view(prelude32).size();
-    srcFiles.push(sf);
-    Vec<Token> toks;
-    lexFile(srcFiles.n - 1, toks);
-    parseTokens(toks, m);
-  }
-  for (const char* path : inputs) {
-    SrcFile sf;
-    sf.name = path;
-    sf.text = readFile(path, sf.len);
-    srcFiles.push(sf);
-    Vec<Token> toks;
-    lexFile(srcFiles.n - 1, toks);
-    parseTokens(toks, m);
-  }
-  exitOnErrors();
-  sema(m, T->is64 ? 8 : 4);
-  exitOnErrors();
+  if (jit && !host) fatal("--jit is not supported on this host");
+  if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
+  if (jit && (out || haveBase)) fatal("--jit writes no executable, -o and --image-base do not apply");
+  if (!haveBase) base = T->baseAddr;
+  if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
   IRModule M;
-  M.wordBits = T->is64 ? 64 : 32;
-  M.bigEndian = T->bigEndian;
-  M.debug = debug;
-  lowerModule(m, M);
-  exitOnErrors();
-  if (M.wordBits == 32)
-    for (IRFunc* f : M.funcs) legalize(M, f);
-  for (IRFunc* f : M.funcs) optimize(M, f, optLevel);
-  if (dumpIr) irPrint(M, stdout);
-
-  // only functions reachable from main are emitted
-  Vec<u8> live;
-  live.resize(M.funcs.n);
-  Vec<u32> work;
-  live[M.mainIdx] = 1;
-  work.push(M.mainIdx);
-  while (work.n) {
-    IRFunc* f = M.funcs[work.back()];
-    work.pop();
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (i->op == Op::Call && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
-  }
-
   Obj o;
-  o.ir = &M;
-  o.funcs.resize(M.funcs.n);
-  T->emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
-  for (IRFunc* f : M.funcs) {
-    if (!live[f->index]) continue;
-    MFunc mf;
-    T->isel(M, *f, mf);
-    if (dumpMir) printMFunc(*T, M, mf, stdout);
-    regalloc(mf, *T);
-    T->finalize(mf);
-    mf.cfaFromSP = mf.frameSize + T->cfaEntry;
-    if (debug) debugLocations(mf, *T);
-    if (dumpAsm) printMFunc(*T, M, mf, stdout);
-    T->emit(mf, o);
-  }
-  for (Global& g : M.globals) {
-    padTo(o.rodata, alignUp(o.rodata.n, g.align));
-    o.dataOff.push(o.rodata.n);
-    o.dataName.push(g.name);
-    for (u8 c : g.data) o.rodata.push(c);
-  }
+  opt.startStub = !jit;
+  compile(inputs, *T, opt, M, o);
 
-  if (out || !(dumpIr || dumpMir || dumpAsm)) {
+  if (jit) {
+    JitImage img;
+    img.load(o, *T, opt.debug);
+    // the program writes with system calls, ours must be out first
+    fflush(stdout);
+    fflush(stderr);
+    i64 r = jitCallMain(img.func(o, M.mainIdx), M.funcs[M.mainIdx]->retTy, T->is64);
+    delete T;
+    return (int)r;
+  }
+  if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out) out = "a.out";
-    if (!writeElfExec(out, o, *T, debug)) fatal("cannot write '%s'", out);
+    if (!writeElfExec(out, o, *T, base, opt.debug)) fatal("cannot write '%s'", out);
   }
   delete T;
   return 0;
