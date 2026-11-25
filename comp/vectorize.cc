@@ -29,12 +29,14 @@ struct Vectorizer {
   struct Mem { Inst* op; Inst* base; i64 disp; };
   Vec<Mem> mem;           // loads and stores in body order
   Vec<u8> role;           // by id: 1 lane value, 2 address, 3 increment
-  Vec<Inst*> vmap, splats, inG, inH, inV;  // by original id
-  Block *G = nullptr, *VH = nullptr, *VB = nullptr;
+  Vec<Inst*> vmap, splats, inG;  // by original id
+  Block* G = nullptr;  // the guard: checks and splats
   Loc loc;
-  // the vector body's scaled index and addresses, one per array
-  Inst* vScaled = nullptr;
-  Vec<Mem> vAddr;
+  // the scaled index and the addresses of the body being emitted, one per
+  // array and displacement
+  Block* bodyB = nullptr;
+  Inst* bodyIdx = nullptr, *bodyScaled = nullptr;
+  Vec<Mem> bodyAddr;
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -216,13 +218,11 @@ struct Vectorizer {
   // an invariant value in block b: constants, slots and globals of the loop are copied
   Inst* use(Inst* x, Block* b) {
     if (!inLoop(x)) return x;
-    Vec<Inst*>& c = b == G ? inG : b == VH ? inH : inV;
-    if (!c[x->id]) {
-      Inst* y = make(b, x->op, x->ty);
-      y->imm = x->imm;
-      c[x->id] = y;
-    }
-    return c[x->id];
+    if (b == G && inG[x->id]) return inG[x->id];
+    Inst* y = make(b, x->op, x->ty);
+    y->imm = x->imm;
+    if (b == G) inG[x->id] = y;
+    return y;
   }
   Inst* splat(Inst* x) {
     if (!splats[x->id]) splats[x->id] = make(G, Op::VSplat, lane, use(x, G));
@@ -231,20 +231,21 @@ struct Vectorizer {
   Inst* vec(Inst* x) { return laneValue(x) ? vmap[x->id] : splat(x); }
   u32 log2S() const { return S == 1 ? 0 : S == 2 ? 1 : S == 4 ? 2 : 3; }
   Inst* scaled(Block* b, Inst* idx) { return S == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, log2S())); }
-  Inst* addr(Block* b, const Mem& m, Inst* idx) {
-    if (b == VB)
-      for (const Mem& c : vAddr)
-        if (c.base == m.base && c.disp == m.disp) return c.op;
-    if (b == VB && idx && S > 1) {
-      if (!vScaled) vScaled = scaled(b, idx);
-      Inst* a = make(b, Op::Add, IT_W, use(m.base, b), vScaled);
-      if (m.disp) a = make(b, Op::Add, IT_W, a, k(b, m.disp));
-      vAddr.push(Mem{a, m.base, m.disp});
-      return a;
+  // the address of m's element idx + off; in a body once per array
+  Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
+    i64 disp = m.disp + off * (i64)S;
+    if (!idx) {
+      Inst* a = use(m.base, b);
+      return disp ? make(b, Op::Add, IT_W, a, k(b, disp)) : a;
     }
-    Inst* a = use(m.base, b);
-    if (idx) a = make(b, Op::Add, IT_W, a, scaled(b, idx));
-    return m.disp ? make(b, Op::Add, IT_W, a, k(b, m.disp)) : a;
+    if (b != bodyB || idx != bodyIdx) { bodyB = b; bodyIdx = idx; bodyScaled = nullptr; bodyAddr.clear(); }
+    for (const Mem& c : bodyAddr)
+      if (c.base == m.base && c.disp == disp) return c.op;
+    if (!bodyScaled) bodyScaled = scaled(b, idx);
+    Inst* a = make(b, Op::Add, IT_W, use(m.base, b), bodyScaled);
+    if (disp) a = make(b, Op::Add, IT_W, a, k(b, disp));
+    bodyAddr.push(Mem{a, m.base, disp});
+    return a;
   }
   const Mem* find(Inst* x) {
     for (const Mem& m : mem) if (m.op == x) return &m;
@@ -323,8 +324,8 @@ struct Vectorizer {
     return peak + splatsNeeded + 2 <= U.regs;
   }
 
-  // the vector form of lane operation x
-  Inst* laneInst(Inst* x) {
+  // the vector form of lane operation x in block b
+  Inst* laneInst(Block* b, Inst* x) {
     bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
     Inst* a = vec(x->args[0]);
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
@@ -332,14 +333,65 @@ struct Vectorizer {
       u32 bits = 8 * S, l = (u32)x->args[1]->imm & (bits - 1);
       if (x->op == Op::RotR) l = (bits - l) & (bits - 1);
       if (!l) return a;
-      Inst* hi = make(VB, Op::Shl, lane, a, k(VB, l));
-      Inst* lo = make(VB, Op::ShrL, lane, a, k(VB, bits - l));
-      return make(VB, Op::Or, lane, hi, lo);
+      Inst* hi = make(b, Op::Shl, lane, a, k(b, l));
+      Inst* lo = make(b, Op::ShrL, lane, a, k(b, bits - l));
+      return make(b, Op::Or, lane, hi, lo);
     }
-    Inst* b = x->args.n < 2 ? nullptr : count ? use(x->args[1], VB) : vec(x->args[1]);
-    Inst* v = make(VB, x->op, lane, a, b);
+    Inst* c = x->args.n < 2 ? nullptr : count ? use(x->args[1], b) : vec(x->args[1]);
+    Inst* v = make(b, x->op, lane, a, c);
     v->imm = x->imm;
     return v;
+  }
+
+  // one vector of the body for elements idx + off of vl lanes
+  void body(Block* b, Inst* idx, i64 off, Inst* vl) {
+    for (Inst* x : B->insts) {
+      if (x->dead) continue;
+      if (x->op == Op::Load) {
+        Inst* v = make(b, Op::VLoad, lane, addr(b, *find(x), idx, off), vl);
+        v->size = (u8)S;
+        vmap[x->id] = v;
+      } else if (x->op == Op::Store) {
+        Inst* st = make(b, Op::VStore, IT_VOID, addr(b, *find(x), idx, off), vec(x->args[1]), vl);
+        st->size = (u8)S;
+      } else if (role[x->id] == 1) {
+        vmap[x->id] = x->op == Op::SExt || x->op == Op::ZExt ? vec(x->args[0]) : laneInst(b, x);
+      }
+    }
+  }
+
+  // whether elements i .. i + count - 1 exist, as the scalar loop counts
+  Inst* fits(Block* b, Inst* i, u32 count) {
+    if (!count) return make(b, cmp->op, IT_W, i, use(n, b));
+    return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(b, Op::Add, IT_W, i, k(b, count)), use(n, b));
+  }
+
+  // a rotated loop of copies full vectors per step, or of one partial vector
+  // per step (copies 0): cur tests the first step; afterwards cur is the
+  // exit and i the index there
+  void loop(Block*& cur, Inst*& i, u32 copies) {
+    u32 lanes = U.bytes / S;
+    Block* b = block(), *exit = block();
+    condbr(cur, fits(cur, i, copies * lanes), b, exit);
+    Inst* vi = make(b, Op::Phi, IT_W);
+    Inst* vl;
+    if (copies) {
+      vl = k(b, lanes);
+      for (u32 j = 0; j < copies; j++) body(b, vi, (i64)j * lanes, vl);
+    } else {
+      vl = make(b, Op::VLen, IT_W, make(b, Op::Sub, IT_W, use(n, b), vi));
+      vl->imm = S;
+      body(b, vi, 0, vl);
+    }
+    Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : vl);
+    condbr(b, fits(b, vi1, copies * lanes), b, exit);
+    addArg(vi, i);
+    addArg(vi, vi1);
+    Inst* e = make(exit, Op::Phi, IT_W);
+    addArg(e, i);
+    addArg(e, vi1);
+    cur = exit;
+    i = e;
   }
 
   void transform() {
@@ -347,53 +399,33 @@ struct Vectorizer {
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inG.resize(f->nextId);
-    inH.resize(f->nextId);
-    inV.resize(f->nextId);
     G = block();
     Vec<Inst*> unsafe;
     checks(true, unsafe);
-    VH = block();
-    VB = block();
-    // vector header: lanes of this step, or whether a full vector fits
-    Inst* vi = make(VH, Op::Phi, IT_W);
-    Inst* vl;
-    Inst* vc;
-    if (U.partial) {
-      vc = make(VH, cmp->op, IT_W, vi, use(n, VH));
-      vl = make(VB, Op::VLen, IT_W, make(VB, Op::Sub, IT_W, use(n, VB), vi));
-      vl->imm = S;
+    Block* cur = block(), *start = cur;
+    Inst* i = use(i0, G);
+    // scalable: partial vectors per step; fixed width: four vectors per step,
+    // then one, then a partial vector (AVX-512 masks) or the scalar loop
+    if (!U.bytes) {
+      loop(cur, i, 0);
     } else {
-      u32 lanes = U.bytes / S;
-      vl = k(VB, lanes);
-      vc = make(VH, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(VH, Op::Add, IT_W, vi, k(VH, lanes)), use(n, VH));
-    }
-    // the vector body, in the order of the scalar one
-    for (Inst* x : B->insts) {
-      if (x->dead) continue;
-      if (x->op == Op::Load) {
-        Inst* v = make(VB, Op::VLoad, lane, addr(VB, *find(x), vi), vl);
-        v->size = (u8)S;
-        vmap[x->id] = v;
-      } else if (x->op == Op::Store) {
-        Inst* s = make(VB, Op::VStore, IT_VOID, addr(VB, *find(x), vi), vec(x->args[1]), vl);
-        s->size = (u8)S;
-      } else if (role[x->id] == 1) {
-        vmap[x->id] = x->op == Op::SExt || x->op == Op::ZExt ? vec(x->args[0]) : laneInst(x);
+      loop(cur, i, 4);
+      loop(cur, i, 1);
+      if (U.partial) {
+        Block* t = block(), *exit = block();
+        condbr(cur, fits(cur, i, 0), t, exit);
+        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, use(n, t), i));
+        vl->imm = S;
+        body(t, i, 0, vl);
+        br(t, exit);
+        cur = exit;
       }
     }
-    Inst* vi1 = make(VB, Op::Add, IT_W, vi, vl);
-    br(VB, VH);
-    // after the vector loop: done, the scalar remainder or the exit
+    if (U.done) make(cur, Op::VDone, IT_VOID);
     Block* after = U.partial ? X : H;
-    Block* out = after;
-    if (U.done) {
-      out = block();
-      make(out, Op::VDone, IT_VOID);
-      br(out, after);
-    }
-    condbr(VH, vc, VB, out);
+    br(cur, after);
 
-    // the guard enters the vector loop, or the scalar one if a check fails
+    // the guard enters the vector loops, or the scalar one if a check fails
     Inst* pt = P->term();
     for (u32 j = 0; j < 2; j++) if (pt->tgt[j] == H) pt->tgt[j] = G;
     for (Block*& s : P->succs) if (s == H) s = G;
@@ -405,16 +437,15 @@ struct Vectorizer {
     if (any) {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;
-      gb->tgt[1] = VH;
-      G->succs.push(VH);
-      VH->preds.push(G);
+      gb->tgt[1] = start;
+      G->succs.push(start);
+      start->preds.push(G);
     } else {
       removeEdge(G, H);
-      br(G, VH);
+      br(G, start);
     }
-    for (Block* p : VH->preds) addArg(vi, p == G ? use(i0, G) : vi1);
-    // the remainder loop continues from the vector loop's index
-    if (!U.partial) addArg(iv, vi);
+    // the scalar remainder continues from the vector loops' index
+    if (!U.partial) addArg(iv, i);
   }
 };
 

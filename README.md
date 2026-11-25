@@ -119,11 +119,15 @@ Working end to end on all targets:
   describes its vector unit (`VecUnit`): the width (fixed, or scalable for
   RVV and SVE), whether a last partial vector exists, the registers, the
   alignment needed and the lane operations per lane type.
+  - Every vector loop is rotated: a test before it, one conditional
+    branch at the end of its body.
   - Units with partial vectors strip-mine:
     `while i < n { vl = VLen(n - i); ...; i += vl }`, with no scalar
     remainder.
-  - Fixed width units run full vectors while one fits, then the original
-    loop for the remainder.
+  - Fixed width units run four full vectors per step while they fit,
+    then one, then the original loop for the remainder. The copies are
+    emitted one after another (the register need stays that of one) and
+    reach their elements through displacements.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
   - When arrays may overlap so that a store reaches a later element's
