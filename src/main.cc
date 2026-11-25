@@ -28,7 +28,7 @@ static void usage() {
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64, ppc64be\n"
+          "  --target T    target architecture: rv64 (default), arm64, x64, ppc64, ppc64be, ppc\n"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"
@@ -63,6 +63,18 @@ int main(int argc, char** argv) {
   if (!T) fatal("unknown target '%s'", target.c_str());
 
   Module m;
+  // 32-bit targets get the runtime helpers for 64-bit integers
+  if (!T->is64) {
+    extern const char* prelude32;
+    SrcFile sf;
+    sf.name = "<builtin>";
+    sf.text = prelude32;
+    sf.len = (u32)std::string_view(prelude32).size();
+    srcFiles.push(sf);
+    Vec<Token> toks;
+    lexFile(srcFiles.n - 1, toks);
+    parseTokens(toks, m);
+  }
   for (const char* path : inputs) {
     SrcFile sf;
     sf.name = path;
@@ -73,18 +85,37 @@ int main(int argc, char** argv) {
     parseTokens(toks, m);
   }
   exitOnErrors();
-  sema(m);
+  sema(m, T->is64 ? 8 : 4);
   exitOnErrors();
 
   IRModule M;
+  M.wordBits = T->is64 ? 64 : 32;
+  M.bigEndian = T->bigEndian;
   lowerModule(m, M);
   exitOnErrors();
+  if (M.wordBits == 32)
+    for (IRFunc* f : M.funcs) legalize(M, f);
   if (dumpIr) irPrint(M, stdout);
+
+  // only functions reachable from main are emitted
+  Vec<u8> live;
+  live.resize(M.funcs.n);
+  Vec<u32> work;
+  live[M.mainIdx] = 1;
+  work.push(M.mainIdx);
+  while (work.n) {
+    IRFunc* f = M.funcs[work.back()];
+    work.pop();
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (i->op == Op::Call && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+  }
 
   Obj o;
   o.funcs.resize(M.funcs.n);
-  T->emitStart(o, M.mainIdx, M.mainRet);
+  T->emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
   for (IRFunc* f : M.funcs) {
+    if (!live[f->index]) continue;
     MFunc mf;
     T->isel(M, *f, mf);
     if (dumpMir) printMFunc(*T, M, mf, stdout);

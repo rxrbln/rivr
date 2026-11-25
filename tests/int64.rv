@@ -1,0 +1,38 @@
+// exercises the 64-bit integer legalization of 32-bit targets
+fn u64 next(*u64 s) {
+    *s = *s * 6364136223846793005 + 1442695040888963407;
+    return *s;
+}
+
+fn main() {
+    u64 st = 12345;
+    u64 h = 0;
+    i64 k = 0;
+    while (k < 200) {
+        u64 a = next(&st);
+        u64 b = next(&st) >> (k % 64) as u64;
+        i64 sa = a as i64;
+        i64 sb = b as i64 | 1;
+        u32 n = (b % 64) as u32;
+        h = h * 31 + (a + b) + (a - b) + a * b + (a ^ b) + (a & b) + (a | b) + ~a;
+        h = h * 31 + (a << n as u64) + (a >> n as u64) + ((sa >> n as i64) as u64);
+        h = h * 31 + (a / (b | 1)) + (a % (b | 1)) + ((sa / sb) as u64) + ((sa % sb) as u64);
+        h = h * 31 + (a < b) as u64 + (sa < sb) as u64 * 2 + (a <= b) as u64 * 4 + (sa >= sb) as u64 * 8
+          + (a == b) as u64 * 16 + (sa != sb) as u64 * 32 + (sa > 0) as u64 * 64;
+        h = h * 31 + (a as u32) as u64 + (sa as i32) as i64 as u64 + (sa as i16 as i64) as u64;
+        h = h * 31 + (-sa) as u64 + (((sa >> 2) as f64) as i64) as u64 + ((b >> 12) as f64) as u64;
+        k += 1;
+    }
+    print_u64(h);
+    putc('\n');
+    [i64; 8] arr;
+    i64 i = 0;
+    while (i < 8) { arr[i] = (i - 4) * 0x1_0000_0001; i += 1; }
+    i64 s = 0;
+    i = 0;
+    while (i < 8) { s += arr[i] * arr[7 - i]; i += 1; }
+    println(s);
+    println(-9223372036854775807 - 1);
+    print_u64(0xffff_ffff_ffff_ffff / 3); putc('\n');
+    println(-7 / 2 * 1000 + -7 % 2);
+}

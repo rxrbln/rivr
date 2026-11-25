@@ -6,7 +6,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=build/rivr
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc"}
 total_fail=0
 
 # every "// KIND: text" line of a test must match one reported diagnostic
@@ -27,6 +27,7 @@ runner() {
 	x64) m=x86_64 ;;
 	ppc64) m=ppc64le ;;
 	ppc64be) m=ppc64 ;;
+	ppc) m=ppc; export QEMU_CPU=g3 ;;  # classic FPU without fcfid or VSX
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""; else echo "qemu-$m"; fi
 }

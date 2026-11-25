@@ -18,12 +18,17 @@ enum class Op : u8 {
   // floating point, width from the value type (ty, or the operand ty)
   FAdd, FSub, FMul, FDiv, FNeg,
   FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
-  IToF, FToI,          // sign: signed 64-bit integer side, FToI truncates
+  IToF, FToI,          // sign: signed integer side, FToI truncates
   FConv,               // float to float of another width
+  // 32-bit targets
+  Ext64, Trunc64,      // word to IT_I64 (sign) and back
+  MulHU,               // high word of the unsigned word product
+  CallHi,              // second result word of the preceding call
 };
 
-// IT_W is the 64-bit integer/pointer word; floats are kept in their own width
-enum IType : u8 { IT_VOID, IT_W, IT_F16, IT_F32, IT_F64, IT_F128 };
+// IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
+// 32-bit targets that legalization splits into word pairs; floats keep their width
+enum IType : u8 { IT_VOID, IT_W, IT_I64, IT_F16, IT_F32, IT_F64, IT_F128 };
 inline bool isFloatTy(u8 t) { return t >= IT_F16; }
 inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32 : t == IT_F64 ? 64 : 128; }
 
@@ -37,6 +42,8 @@ struct Inst {
   bool dead = false;
   u32 id = 0;
   i64 imm = 0;
+  u32 aux = 0;           // after legalization: Arg part (1 lo, 2 hi), Call 1 = word pair result
+  Vec<u8> argTy;         // after legalization: Call argument types before the split
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
@@ -87,6 +94,8 @@ struct IRModule {
   Vec<Global> globals;
   u32 mainIdx = 0;
   bool mainRet = false;
+  u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
+  bool bigEndian = false;
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
@@ -98,6 +107,7 @@ void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
 void irCleanup(IRFunc* f);
 void irPrint(IRModule& m, FILE* out);
+void legalize(IRModule& m, IRFunc* f);
 
 struct Module;
 void lowerModule(Module& m, IRModule& M);

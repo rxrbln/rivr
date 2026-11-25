@@ -317,7 +317,8 @@ void X86::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void X86::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
   put8(o.text, 0xE8);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});

@@ -287,7 +287,8 @@ void ARM::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void ARM::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
   o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
   put32(o.text, 0x94000000);

@@ -84,6 +84,7 @@ bool writeElfExec(const char* path, Obj& o, Target& T) {
           (g + 1 < o.dataOff.n ? o.dataOff[g + 1] : o.rodata.n) - o.dataOff[g]);
   sym(st, addStr(str, "_start"), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + o.startOff, o.startSize);
   for (ObjFunc& f : o.funcs)
+    if (f.emitted)
     sym(st, addStr(str, S(f.name)), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + f.off, f.size);
 
   u32 nph = hasRo ? 3 : 2;

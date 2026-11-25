@@ -65,6 +65,7 @@ void Emitter::run() {
   o.funcs[f.index].name = f.name;
   o.funcs[f.index].off = start;
   o.funcs[f.index].size = o.text.n - start;
+  o.funcs[f.index].emitted = true;
 }
 
 void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
@@ -101,5 +102,6 @@ Target* targetByName(const std::string& name) {
   if (name == "x64") return targetX64();
   if (name == "ppc64") return targetPPC64();
   if (name == "ppc64be") return targetPPC64BE();
+  if (name == "ppc") return targetPPC32();
   return nullptr;
 }

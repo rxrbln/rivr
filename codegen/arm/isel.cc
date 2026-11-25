@@ -313,6 +313,7 @@ struct Sel : ISel {
       put(r);
       break;
     }
+    default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }
 

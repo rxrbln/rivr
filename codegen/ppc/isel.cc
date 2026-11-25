@@ -29,15 +29,49 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  bool w32, be;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian)
+    : ISel(m, fn, out), w32(word32), be(bigEndian) {}
 
   Vec<ArgLoc> plocs;
+  Vec<u32> pfirst;     // 32-bit: first location index of each parameter
+  i32 cvtSlot = -1;    // 32-bit: stack slot for moves between register files
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
 
+  // classic 32-bit FPUs cannot move to and from GPRs, data goes through memory
+  u32 slot() {
+    if (cvtSlot < 0) { mf.slots.push(MSlot{8, 8, 0}); cvtSlot = (i32)mf.slots.n - 1; }
+    return (u32)cvtSlot;
+  }
+  MInst atSlot(MInst m, i64 off) { m.flags = MF_FRAME; m.sym = slot(); m.imm = off; return m; }
+
+  // constant pool entry in read-only data, deduplicated by width and bits
+  Vec<std::pair<u64, u32>> pool;
+  u32 poolEntry(u64 bits, u32 size) {
+    for (auto& p : pool)
+      if (p.first == bits && M.globals[p.second].data.n == size) return p.second;
+    Global& g = M.globals.add();
+    char nm[32];
+    snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
+    g.name = strtab.intern(nm);
+    g.align = size;
+    for (u32 k = 0; k < size; k++) g.data.push((u8)(bits >> (8 * (be ? size - 1 - k : k))));
+    pool.push(std::make_pair(bits, M.globals.n - 1));
+    return M.globals.n - 1;
+  }
+  void poolLoad(u32 d, u64 bits, bool single) {
+    u32 t = newV();
+    MInst la;
+    la.op = P_LA; la.nd = 1; la.r[0] = t; la.sym = poolEntry(bits, single ? 4 : 8);
+    put(la);
+    put(mI(single ? LFS : LFD, d, t, 0));
+  }
+
   // FPRs hold singles in double format, so f32 constants use the double bits
   void fconst(u32 d, Inst* c) {
+    if (w32) { poolLoad(d, (u64)c->imm, c->ty == IT_F32); return; }
     u64 bits = (u64)c->imm;
     if (c->ty == IT_F32) {
       float fl;
@@ -95,9 +129,9 @@ struct Sel : ISel {
     MInst m;
     m.r[0] = ra;
     if (isC(b) && (uns ? fitsU16(b->imm) : fits16(b->imm))) {
-      m.op = uns ? CMPLDI : CMPDI; m.nu = 1; m.imm = b->imm;
+      m.op = w32 ? (uns ? CMPLWI : CMPWI) : (uns ? CMPLDI : CMPDI); m.nu = 1; m.imm = b->imm;
     } else {
-      m.op = uns ? CMPLD : CMPD; m.nu = 2; m.r[1] = reg(b);
+      m.op = w32 ? (uns ? CMPLW : CMPW) : (uns ? CMPLD : CMPD); m.nu = 2; m.r[1] = reg(b);
     }
     put(m);
   }
@@ -131,6 +165,7 @@ struct Sel : ISel {
     static const u16 ops[2][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
+    if (w32 && op == LWA) op = LWZ;
     MInst m = mI(op, v(i), 0, 0);
     addrMode(i->args[0], m, 1);
     put(m);
@@ -162,7 +197,70 @@ struct Sel : ISel {
   }
   static u32 argBit(u32 r) { return r >= F1 ? 1u << (8 + r - F1) : 1u << (r - R3); }
 
+  // SysV 32-bit: words in r3-r10, 64-bit pairs in r3:r4 .. r9:r10 with the
+  // high word first, floats in f1-f8 as doubles; the rest goes to the
+  // argument area at 8(r1), pairs and doubles 8-byte aligned. A pair yields
+  // two locations, lo then hi, like the split arguments.
+  static u32 locs32(const Vec<u8>& tys, Vec<ArgLoc>& out, Vec<u32>* first) {
+    u32 g = 0, fr = 0, st = 0;
+    for (u8 t : tys) {
+      if (first) first->push(out.n);
+      if (t == IT_I64) {
+        g += g & 1;
+        if (g + 1 < 8) {
+          out.push(ArgLoc{false, R3 + g + 1, 0});
+          out.push(ArgLoc{false, R3 + g, 0});
+          g += 2;
+        } else {
+          g = 8;
+          st = (u32)alignUp(st, 8);
+          out.push(ArgLoc{true, 0, 8 + (i64)st + 4});
+          out.push(ArgLoc{true, 0, 8 + (i64)st});
+          st += 8;
+        }
+      } else if (isFloatTy(t)) {
+        u32 sz = t == IT_F32 ? 4 : 8;
+        if (fr < 8) out.push(ArgLoc{false, F1 + fr++, 0});
+        else { st = (u32)alignUp(st, sz); out.push(ArgLoc{true, 0, 8 + (i64)st}); st += sz; }
+      } else if (g < 8) {
+        out.push(ArgLoc{false, R3 + g++, 0});
+      } else {
+        out.push(ArgLoc{true, 0, 8 + (i64)st});
+        st += 4;
+      }
+    }
+    return (u32)alignUp(st, 8);
+  }
+
+  // stack argument store and load by type: words, singles, doubles
+  static u16 stOp(u8 ty) { return ty == IT_F32 ? STFS : ty == IT_F64 ? STFD : STW; }
+  static u16 ldOp(u8 ty) { return ty == IT_F32 ? LFS : ty == IT_F64 ? LFD : LWZ; }
+
+  void call32(Inst* i) {
+    Vec<u32> av;
+    Vec<u8> tys, wty;   // original and per-word types
+    for (Inst* a : i->args) av.push(reg(a));
+    if (i->argTy.n) for (u8 t : i->argTy) tys.push(t);
+    else for (Inst* a : i->args) tys.push(a->ty);
+    for (u8 t : tys) { wty.push(t == IT_I64 ? (u8)IT_W : t); if (t == IT_I64) wty.push(IT_W); }
+    Vec<ArgLoc> al;
+    u32 stack = locs32(tys, al, nullptr);
+    if (stack > mf.outArgs) mf.outArgs = stack;
+    MInst c = mP(P_CALL);
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) put(mS(stOp(wty[k]), R1, av[k], al[k].off));
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) { put(mov(al[k].reg, av[k])); c.aux |= argBit(al[k].reg); }
+    c.sym = (u32)i->imm;
+    put(c);
+    mf.hasCalls = true;
+    // a 64-bit result has its low word in r4, CallHi takes r3
+    bool pair = i->aux == 1;
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), isFloatTy(i->ty) ? F1 : pair ? R3 + 1 : R3));
+  }
+
   void call(Inst* i) {
+    if (w32) { call32(i); return; }
     Vec<u32> av;
     Vec<u8> tys;
     for (Inst* a : i->args) { av.push(reg(a)); tys.push(a->ty); }
@@ -209,13 +307,34 @@ struct Sel : ISel {
       put(s);
       break;
     }
-    case ::Op::IToF: {
+    // 32-bit: the double 2^52 + 2^31 + x (or 2^52 + x unsigned) built in memory
+    // minus the same constant without x gives x exactly
+    case ::Op::IToF: if (w32) {
+      u32 x = reg(a), lo = x, hi = newV();
+      if (i->sign) { lo = newV(); put(mI(XORIS, lo, x, 0x8000)); }
+      li(cb->insts, hi, 0x43300000);
+      put(atSlot(mS(STW, R1, hi, 0), be ? 0 : 4));
+      put(atSlot(mS(STW, R1, lo, 0), be ? 4 : 0));
+      u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
+      put(atSlot(mI(LFD, d, R1, 0), 0));
+      poolLoad(c, i->sign ? 0x4330000080000000ull : 0x4330000000000000ull, false);
+      put(mR(FSUB, r, d, c));
+      if (i->ty == IT_F32) put(mI(FRSP, v(i), r, 0));
+      break;
+    } else {
       u32 t = newV(RC_FP);
       put(mI(MTVSRD, t, reg(a), 0));
       put(mI(FCFID, v(i), t, (i->ty == IT_F32) | (i->sign ? 0 : 2)));
       break;
     }
-    case ::Op::FToI: {
+    // 32-bit: signed only, unsigned conversions are runtime helpers
+    case ::Op::FToI: if (w32) {
+      u32 t = newV(RC_FP);
+      put(mI(FCTIWZ, t, reg(a), 0));
+      put(atSlot(mS(STFD, R1, t, 0), 0));
+      put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0));
+      break;
+    } else {
       u32 t = newV(RC_FP);
       put(mI(FCTIDZ, t, reg(a), i->sign ? 0 : 2));
       put(mI(MFVSRD, v(i), t, 0));
@@ -254,7 +373,7 @@ struct Sel : ISel {
       b.imm = bit | (tr ? 0x10 : 0);
     } else {
       MInst m;
-      m.op = CMPDI; m.nu = 1; m.r[0] = reg(c); m.imm = 0;
+      m.op = w32 ? CMPWI : CMPDI; m.nu = 1; m.r[0] = reg(c); m.imm = 0;
       put(m);
       b.imm = CR_EQ;
     }
@@ -270,11 +389,16 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
     case ::Op::Arg: {
-      ArgLoc& l = plocs[i->imm];
-      if (!l.stack) put(mov(v(i), l.reg));
-      else { MInst m = mI(isFloatTy(i->ty) ? LFD : LD, v(i), R1, l.off); m.flags = MF_INARG; put(m); }
+      // split 64-bit parameters: aux 1 is the low, 2 the high word
+      ArgLoc& l = w32 ? plocs[pfirst[i->imm] + (i->aux == 2)] : plocs[i->imm];
+      if (!l.stack) { put(mov(v(i), l.reg)); break; }
+      u8 pt = f.paramTy[i->imm];
+      MInst m = mI(w32 ? ldOp(pt == IT_I64 ? (u8)IT_W : pt) : (u16)(isFloatTy(i->ty) ? LFD : LD), v(i), R1, l.off);
+      m.flags = MF_INARG;
+      put(m);
       break;
     }
+    case ::Op::CallHi: put(mov(v(i), R3)); break;
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
@@ -290,13 +414,15 @@ struct Sel : ISel {
       if (isC(b) && fits16(-b->imm)) put(mI(ADDI, v(i), reg(a), -b->imm));
       else rr(SUBF, i, b, a);
       break;
-    case ::Op::Mul: rr(MULLD, i, a, b); break;
-    case ::Op::DivS: rr(DIVD, i, a, b); break;
-    case ::Op::DivU: rr(DIVDU, i, a, b); break;
+    case ::Op::Mul: rr(w32 ? MULLW : MULLD, i, a, b); break;
+    case ::Op::DivS: rr(w32 ? DIVW : DIVD, i, a, b); break;
+    case ::Op::DivU: rr(w32 ? DIVWU : DIVDU, i, a, b); break;
+    case ::Op::MulHU: rr(MULHWU, i, a, b); break;
     case ::Op::RemS: case ::Op::RemU: {
       u32 ra = reg(a), rb = reg(b), q = newV(), p = newV();
-      put(mR(i->op == ::Op::RemS ? DIVD : DIVDU, q, ra, rb));
-      put(mR(MULLD, p, q, rb));
+      bool s = i->op == ::Op::RemS;
+      put(mR(w32 ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), q, ra, rb));
+      put(mR(w32 ? MULLW : MULLD, p, q, rb));
       put(mR(SUBF, v(i), p, ra));
       break;
     }
@@ -309,15 +435,16 @@ struct Sel : ISel {
     case ::Op::Xor: rr(XOR, i, a, b); break;
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
+      u32 bits = w32 ? 32 : 64;
       if (isC(b)) {
-        u32 s = (u32)(b->imm & 63);
+        u32 s = (u32)(b->imm & (bits - 1));
         if (!s) put(mMV(v(i), reg(a)));
-        else put(mI((u16)(SLDI + k), v(i), reg(a), s));
+        else put(mI((u16)((w32 ? SLWI : SLDI) + k), v(i), reg(a), s));
       } else {
-        // shift amounts are taken modulo 64 like on the other targets
+        // shift amounts are taken modulo the word size like on the other targets
         u32 ra = reg(a), rb = reg(b), t = newV();
-        put(mI(ANDI, t, rb, 63));
-        put(mR((u16)(SLD + k), v(i), ra, t));
+        put(mI(ANDI, t, rb, bits - 1));
+        put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, t));
       }
       break;
     }
@@ -339,7 +466,7 @@ struct Sel : ISel {
     case ::Op::SExt:
       put(mI(i->imm == 8 ? EXTSB : i->imm == 16 ? EXTSH : EXTSW, v(i), reg(a), 0));
       break;
-    case ::Op::ZExt: put(mI(CLRLDI, v(i), reg(a), 64 - i->imm)); break;
+    case ::Op::ZExt: put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm)); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Call: call(i); break;
@@ -348,17 +475,21 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      if (a && isFloatTy(a->ty)) { copyTo(F1, a); r.aux = 2; }
+      if (i->args.n == 2) { copyTo(R3 + 1, a); copyTo(R3, b); r.aux = 1 | 4; }  // lo, hi
+      else if (a && isFloatTy(a->ty)) { copyTo(F1, a); r.aux = 2; }
       else if (a) { copyTo(R3, a); r.aux = 1; }
       put(r);
       break;
     }
+    case ::Op::Ext64: case ::Op::Trunc64:
+    default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    locs(f.paramTy, plocs);
+    if (w32) locs32(f.paramTy, plocs, &pfirst);
+    else locs(f.paramTy, plocs);
     for (ArgLoc& l : plocs)
       if (!l.stack) e.aux |= argBit(l.reg);
     put(e);
@@ -366,7 +497,7 @@ struct Sel : ISel {
 };
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, w32, bigEndian);
   s.run();
 }
 

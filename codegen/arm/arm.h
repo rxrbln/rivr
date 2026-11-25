@@ -83,7 +83,7 @@ struct ARM : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
-  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;

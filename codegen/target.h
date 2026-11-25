@@ -78,7 +78,7 @@ struct Reloc {
   i64 addend;
 };
 
-struct ObjFunc { Sym name = 0; u32 off = 0, size = 0; };
+struct ObjFunc { Sym name = 0; u32 off = 0, size = 0; bool emitted = false; };
 
 struct Obj {
   Vec<u8> text;
@@ -108,7 +108,7 @@ struct Target {
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;
-  virtual void emitStart(Obj& o, u32 mainIdx, bool mainRet) = 0;
+  virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy) = 0;
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
   virtual const char* opName(u16 op) = 0;
   virtual const char* regName(u32 r, char* buf) = 0;
@@ -120,6 +120,7 @@ Target* targetARM64();
 Target* targetX64();
 Target* targetPPC64();
 Target* targetPPC64BE();
+Target* targetPPC32();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 bool writeElfExec(const char* path, Obj& o, Target& T);

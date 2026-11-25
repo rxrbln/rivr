@@ -33,6 +33,13 @@ enum Op : u16 {
   FCMPU,                                 // a, b into cr0
   FCFID, FCTIDZ,                         // d, a in FPRs; imm = single | unsigned << 1
   MTVSRD, MFVSRD,                        // bit moves between register files (POWER8)
+  // 32-bit words (classic 32-bit PowerPC)
+  MULLW, DIVW, DIVWU, MULHWU, SLW, SRW, SRAW,   // d, a, b
+  SLWI, SRWI, SRAWI, CLRLWI,             // d, a, imm
+  CMPW, CMPLW, CMPWI, CMPLWI,            // a, b / a, imm
+  XORIS,                                 // d, a, uimm
+  FCTIWZ,                                // d, a in FPRs
+  STWU,                                  // frame allocation
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
@@ -49,7 +56,10 @@ inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
 struct PPC : Target {
-  explicit PPC(bool bigEndian);
+  PPC(bool bigEndian, bool word32);
+  bool w32;  // classic 32-bit PowerPC with the SysV ABI
+  u32 spillSize(u8 cls) override { return cls == RC_INT && w32 ? 4 : 8; }
+  void finalize32(MFunc& f);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
@@ -57,7 +67,7 @@ struct PPC : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
-  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;

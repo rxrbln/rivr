@@ -65,14 +65,15 @@ Basically an ultra-minimal LLVM, built in layers:
 | `x64` | x86-64 | System V AMD64, static ELF |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF |
 | `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF |
+| `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU | SysV, static ELF32 |
 
 All targets run the same test suite, natively on a matching host and
 otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 6700 lines of C++, with four backends. Built
-with `-Os` and stripped, the binary is about 163 KB.
+The bootstrap compiler is about 7500 lines of C++, with four backend families. Built
+with `-Os` and stripped, the binary is about 187 KB.
 
 Working end to end on all targets:
 
@@ -82,6 +83,12 @@ Working end to end on all targets:
 - A target-independent linear scan register allocator with register
   classes (integer and floating point). It handles calling-convention
   constraints and spills through reserved per-class scratch registers.
+- 32-bit targets: `i64`/`u64` become word pairs in a target-independent
+  legalization pass (carry chains, branchless 64-bit shifts, pair compares,
+  loads and stores in target byte order). Division and 64-bit int/float
+  conversions call runtime helpers that are written in rivr
+  (`src/prelude.cc`, with libgcc names).
+- Functions that `main` cannot reach are not emitted.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
@@ -212,6 +219,8 @@ fn i64 main() {
 | `src/util.*` | `Vec`, `Arena`, string interning |
 | `src/diag.*` | Errors, warnings, notes and their options |
 | `src/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
+| `src/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
+| `src/prelude.cc` | Runtime helpers in rivr for 32-bit targets |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
 | `front/lower.cc` | AST to SSA lowering |
@@ -246,6 +255,8 @@ project root and `src/` (`-I. -Isrc`), for example `front/ast.h`,
 - `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and
   a separate register class or register pairs for f128. The IR types, ISA
   format fields and register-class tables are prepared for them.
+- The 32-bit support (legalization, runtime helpers, ELF32, byte order) is
+  target independent; RV32, ARM32 and i386 need only their backend parts.
 - Not yet implemented: structs, globals, and the ELF relocatable and JIT
   outputs.
 

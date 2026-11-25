@@ -11,7 +11,7 @@ u64 Type::size() const {
   case Void: return 0;
   case Bool: return 1;
   case Int: case Float: return bits / 8;
-  case Ptr: return 8;
+  case Ptr: return types.ptrBytes;
   case Array: return elem->size() * len;
   case Error: return 0;
   }
@@ -332,8 +332,8 @@ struct Sema {
     if (to->isInt() && fi) return true;
     if ((to->isFloat() && from->isNum()) || (from->isFloat() && to->isNum())) return true;
     if (to->kind == Type::Ptr && from->kind == Type::Ptr) return true;
-    if (to->kind == Type::Ptr && from->isInt() && from->bits == 64) return true;
-    if (from->kind == Type::Ptr && to->isInt() && to->bits == 64) return true;
+    if (to->kind == Type::Ptr && from->isInt() && from->bits == types.ptrBytes * 8) return true;
+    if (from->kind == Type::Ptr && to->isInt() && to->bits == types.ptrBytes * 8) return true;
     return from == to;
   }
 
@@ -612,8 +612,9 @@ struct Sema {
   }
 };
 
-void sema(Module& m) {
+void sema(Module& m, u32 ptrBytes) {
   types.init();
+  types.ptrBytes = ptrBytes;
   Sema s(m);
   s.run();
 }

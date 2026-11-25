@@ -1,4 +1,4 @@
-// rivr - PowerPC 64 frame layout, branch relaxation and binary encoding
+// rivr - PowerPC frame layout, branch relaxation and binary encoding (32/64-bit, BE/LE)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ppc.h"
@@ -14,16 +14,19 @@ static const char* names[OP_COUNT] = {
   "bc", "sc", "mflr", "mtlr", "stdu",
   "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fcmpu",
   "fcfid", "fctidz", "mtvsrd", "mfvsrd",
+  "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "slwi", "srwi", "srawi", "clrlwi",
+  "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
-PPC::PPC(bool be) {
-  name = be ? "ppc64be" : "ppc64";
+PPC::PPC(bool be, bool word32) : w32(word32) {
+  name = w32 ? "ppc" : be ? "ppc64be" : "ppc64";
   bigEndian = be;
-  elfMachine = 21; // EM_PPC64
-  elfFlags = 2;    // ELFv2 ABI
+  is64 = !w32;
+  elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
+  elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
   pageSize = 0x10000;
   baseAddr = 0x10000000;
   for (u32 r = 10; r >= 3; r--) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
@@ -60,6 +63,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
     defs.push(R3);
+    defs.push(R3 + 1);
     defs.push(F1);
     clobber = true;
     break;
@@ -72,20 +76,21 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_RET:
     if (m.aux & 1) uses.push(R3);
     if (m.aux & 2) uses.push(F1);
+    if (m.aux & 4) uses.push(R3 + 1);  // low word of a 32-bit pair
     break;
   default: break;
   }
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LFD : LD, reg, R1, 0);
+  MInst m = mI(ri.cls[reg] == RC_FP ? LFD : w32 ? LWZ : LD, reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst PPC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STFD : STD, R1, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_FP ? STFD : w32 ? STW : STD, R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -101,6 +106,7 @@ bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
 // ELFv2 frame: back chain, CR, LR (written by callees), TOC save, then
 // the parameter save area, locals and saved registers
 void PPC::finalize(MFunc& f) {
+  if (w32) { finalize32(f); return; }
   i64 off = 32 + alignUp(f.outArgs, 8);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -158,8 +164,74 @@ void PPC::finalize(MFunc& f) {
     }
 }
 
+// SysV 32-bit frame: back chain and the LR save word of callees, the
+// outgoing argument area, locals and saved registers (words, FPRs 8 bytes)
+void PPC::finalize32(MFunc& f) {
+  i64 off = 8 + alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+        if (m.r[j] == F31) f.usedRegs.set(F31);
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < NPHYS; r++) {
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    bool fp = ri.cls[r] == RC_FP;
+    off = alignUp(off, fp ? 8 : 4);
+    saved.push(std::make_pair(r, off));
+    off += fp ? 8 : 4;
+  }
+  bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
+  i64 F = leaf ? 0 : alignUp(off, 16);
+  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags = 0;
+    }
+  if (!F) return;
+  Vec<MInst> pro;
+  if (f.hasCalls) {
+    MInst mf = mP(MFLR);
+    mf.nd = 1;
+    mf.r[0] = R0;
+    pro.push(mf);
+    pro.push(mS(STW, R1, R0, 4));
+  }
+  pro.push(mS(STWU, R1, R1, -F));
+  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second));
+  MBlock& e = f.blocks[0];
+  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != P_RET) continue;
+      Vec<MInst> epi;
+      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second));
+      epi.push(mI(ADDI, R1, R1, F));
+      if (f.hasCalls) {
+        epi.push(mI(LWZ, R0, R1, 4));
+        MInst mt = mP(MTLR);
+        mt.nu = 1;
+        mt.r[0] = R0;
+        epi.push(mt);
+      }
+      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
+      k += epi.n;
+    }
+}
+
 static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }
 static u32 xform(u32 rt, u32 ra, u32 rb, u32 xo) { return 31u << 26 | rt << 21 | ra << 16 | rb << 11 | xo << 1; }
+static u32 rlwinm(u32 rs, u32 ra, u32 sh, u32 mb, u32 me) {
+  return 21u << 26 | rs << 21 | ra << 16 | (sh & 31) << 11 | (mb & 31) << 6 | (me & 31) << 1;
+}
 static u32 rld(u32 xo, u32 rs, u32 ra, u32 sh, u32 mb) {
   return 30u << 26 | rs << 21 | ra << 16 | (sh & 31) << 11 | ((mb & 31) << 1 | ((mb >> 5) & 1)) << 5 | xo << 2 |
          ((sh >> 5) & 1) << 1;
@@ -279,6 +351,24 @@ struct PpcEmitter : Emitter {
     case MTVSRD: b32(31u << 26 | (d & 31) << 21 | a << 16 | 179u << 1); break;
     case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1); break;
     case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
+    case MULLW: b32(xform(d, a, b, 235)); break;
+    case DIVW: b32(xform(d, a, b, 491)); break;
+    case DIVWU: b32(xform(d, a, b, 459)); break;
+    case MULHWU: b32(xform(d, a, b, 11)); break;
+    case SLW: b32(xform(a, d, b, 24)); break;
+    case SRW: b32(xform(a, d, b, 536)); break;
+    case SRAW: b32(xform(a, d, b, 792)); break;
+    case SLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31 - (u32)m.imm)); break;
+    case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31)); break;
+    case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824)); break;
+    case CLRLWI: b32(rlwinm(a, d, 0, (u32)m.imm, 31)); break;
+    case CMPW: b32(xform(0, d, a, 0)); break;       // L=0, cr0
+    case CMPLW: b32(xform(0, d, a, 32)); break;
+    case CMPWI: b32(dform(11, 0, d, m.imm)); break;
+    case CMPLWI: b32(dform(10, 0, d, m.imm)); break;
+    case XORIS: b32(dform(27, a, d, m.imm)); break;
+    case FCTIWZ: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 15u << 1); break;
+    case STWU: mem(37, false, 0, 183, a, d, m.imm); break;
     case BC: {
       i64 dd = dest(m) - here;
       if (st == 0) { bc((u32)m.imm, dd); break; }
@@ -317,11 +407,15 @@ void PPC::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void PPC::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
-  putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1): frame for main's LR save
+  // a frame for main to save its LR in
+  if (w32) putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
+  else putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1)
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
   putN(o.text, 18u << 26 | 1, 4, bigEndian);
+  if (mainTy == IT_I64) putN(o.text, 31u << 26 | 4 << 21 | 3 << 16 | 4 << 11 | 444 << 1, 4, bigEndian);  // mr r3, r4: low word
   if (!mainRet) putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);
   putN(o.text, dform(14, R0, 0, 1), 4, bigEndian);         // li r0, exit
   putN(o.text, 0x44000002, 4, bigEndian);
@@ -364,5 +458,6 @@ u8 PPC::symKind(u16 op) {
 
 } // namespace ppc
 
-Target* targetPPC64() { return new ppc::PPC(false); }
-Target* targetPPC64BE() { return new ppc::PPC(true); }
+Target* targetPPC64() { return new ppc::PPC(false, false); }
+Target* targetPPC64BE() { return new ppc::PPC(true, false); }
+Target* targetPPC32() { return new ppc::PPC(true, true); }

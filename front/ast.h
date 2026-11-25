@@ -24,6 +24,7 @@ struct Types {
   Arena A;
   Type *terr, *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
   Type *tf16, *tf32, *tf64, *tf128;
+  u32 ptrBytes = 8;  // target pointer size
   void init();
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
@@ -113,4 +114,4 @@ struct Module {
 };
 
 void parseTokens(Vec<Token>& toks, Module& m);
-void sema(Module& m);
+void sema(Module& m, u32 ptrBytes);

@@ -13,6 +13,38 @@ static i64 extConst(i64 v, u32 bits, bool sign) {
   return sign ? (i64)((u64)v << sh) >> sh : (i64)(((u64)v << sh) >> sh);
 }
 
+// 32-bit words fold with 32-bit semantics and stay sign extended
+static bool foldBin32(Op op, i64 a, i64 b, i64& r) {
+  u32 ua = (u32)a, ub = (u32)b;
+  i32 sa = (i32)ua, sb = (i32)ub;
+  u32 v;
+  switch (op) {
+  case Op::Add: v = ua + ub; break;
+  case Op::Sub: v = ua - ub; break;
+  case Op::Mul: v = ua * ub; break;
+  case Op::DivS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? ua : (u32)(sa / sb); break;
+  case Op::RemS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? 0 : (u32)(sa % sb); break;
+  case Op::DivU: if (!ub) return false; v = ua / ub; break;
+  case Op::RemU: if (!ub) return false; v = ua % ub; break;
+  case Op::And: v = ua & ub; break;
+  case Op::Or: v = ua | ub; break;
+  case Op::Xor: v = ua ^ ub; break;
+  case Op::Shl: v = ua << (ub & 31); break;
+  case Op::ShrL: v = ua >> (ub & 31); break;
+  case Op::ShrA: v = (u32)(sa >> (ub & 31)); break;
+  case Op::Eq: v = ua == ub; break;
+  case Op::Ne: v = ua != ub; break;
+  case Op::LtS: v = sa < sb; break;
+  case Op::LeS: v = sa <= sb; break;
+  case Op::LtU: v = ua < ub; break;
+  case Op::LeU: v = ua <= ub; break;
+  case Op::MulHU: v = (u32)(((u64)ua * ub) >> 32); break;
+  default: return false;
+  }
+  r = (i32)v;
+  return true;
+}
+
 static bool foldBin(Op op, i64 a, i64 b, i64& r) {
   u64 ua = (u64)a, ub = (u64)b;
   switch (op) {
@@ -81,12 +113,25 @@ struct Lower {
     cur->insts.push(i);
     return i;
   }
-  Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = v; return i; }
+  // word constants are kept sign extended from the word size
+  i64 canon(i64 v) { return M.wordBits == 32 ? (i64)(i32)(u32)v : v; }
+  Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return i; }
+  Inst* icnst(i64 v, u8 ty) {
+    if (ty != IT_I64) return cnst(v);
+    Inst* i = emit(Op::Const);
+    i->imm = v;
+    i->ty = IT_I64;
+    return i;
+  }
+  bool fold(Op op, Inst* a, Inst* b, i64& r) {
+    if (a->ty == IT_W && M.wordBits == 32) return foldBin32(op, a->imm, b->imm, r);
+    return foldBin(op, a->imm, b->imm, r);
+  }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
   Inst* bin(Op op, Inst* a, Inst* b) {
     i64 r;
-    if (isC(a) && isC(b) && foldBin(op, a->imm, b->imm, r)) return cnst(r);
+    if (isC(a) && isC(b) && fold(op, a, b, r)) return isCmp(op) ? cnst(r) : icnst(r, a->ty);
     if (isC(b) && b->imm == 0) {
       switch (op) {
       case Op::Add: case Op::Sub: case Op::Or: case Op::Xor:
@@ -96,16 +141,21 @@ struct Lower {
     }
     if (isC(b) && b->imm == 1 && (op == Op::Mul || op == Op::DivS || op == Op::DivU)) return a;
     if (op == Op::Mul && isC(b) && b->imm > 0 && isPow2((u64)b->imm)) return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
-    return emit(op, a, b);
+    Inst* i = emit(op, a, b);
+    if (!isCmp(op)) i->ty = a->ty;
+    return i;
   }
   Inst* un(Op op, Inst* a) {
-    if (isC(a)) return cnst(op == Op::Neg ? (i64)(0 - (u64)a->imm) : ~a->imm);
-    return emit(op, a);
+    if (isC(a)) return icnst(op == Op::Neg ? (i64)(0 - (u64)a->imm) : ~a->imm, a->ty);
+    Inst* i = emit(op, a);
+    i->ty = a->ty;
+    return i;
   }
 
   // --- floating point ---
-  static u8 ity(Type* t) {
+  u8 ity(Type* t) {
     if (t->isFloat()) return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32 : t->bits == 64 ? IT_F64 : IT_F128;
+    if (t->isInt() && t->bits == 64 && M.wordBits == 32) return IT_I64;
     return t->kind == Type::Void ? IT_VOID : IT_W;
   }
   u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
@@ -184,7 +234,7 @@ struct Lower {
 
   // canonical register form of a narrow integer: sign or zero extended
   Inst* norm(Inst* v, Type* t) {
-    if (!t->isInt() || t->bits >= 64) return v;
+    if (!t->isInt() || t->bits >= M.wordBits) return v;
     Op op = t->sign ? Op::SExt : Op::ZExt;
     if (isC(v)) return cnst(extConst(v->imm, t->bits, t->sign));
     if (v->op == op && v->imm <= t->bits) return v;
@@ -304,12 +354,14 @@ struct Lower {
     f->slots.push(Slot{sz, al});
     return f->slots.n - 1;
   }
+  // word sized stores, slot sizes are multiples of 8
   void zeroMem(Inst* a, u32 size) {
+    u32 wb = M.wordBits / 8;
     if (size <= 64) {
-      for (u32 o = 0; o < size; o += 8) {
+      for (u32 o = 0; o < size; o += wb) {
         Inst* p = bin(Op::Add, a, cnst(o));
         Inst* z = cnst(0);
-        store(p, z, 8);
+        store(p, z, wb);
       }
       return;
     }
@@ -325,8 +377,8 @@ struct Lower {
     seal(body);
     cur = body;
     Inst* z = cnst(0);
-    store(p, z, 8);
-    writeVar(pv, cur, bin(Op::Add, p, cnst(8)));
+    store(p, z, wb);
+    writeVar(pv, cur, bin(Op::Add, p, cnst(wb)));
     br(head);
     seal(head);
     seal(exit);
@@ -391,19 +443,21 @@ struct Lower {
       return conv(Op::FConv, v, ity(to), true);
     }
     if (to->isFloat()) {
-      bool uns = from->isInt() && !from->sign && from->bits == 64;
+      // unsigned conversion when the value fills its register
+      bool uns = from->isInt() && !from->sign && from->bits >= M.wordBits;
+      bool w32 = v->ty == IT_W && M.wordBits == 32;
       if (isC(v) && to->bits == 32) {
-        float fl = uns ? (float)(u64)v->imm : (float)v->imm;
+        float fl = uns ? (w32 ? (float)(u32)v->imm : (float)(u64)v->imm) : (float)v->imm;
         u32 u;
         memcpy(&u, &fl, 4);
         return fcnst(u, IT_F32);
       }
-      if (isC(v)) return fconst(uns ? (double)(u64)v->imm : (double)v->imm, ity(to));
+      if (isC(v)) return fconst(uns ? (w32 ? (double)(u32)v->imm : (double)(u64)v->imm) : (double)v->imm, ity(to));
       return conv(Op::IToF, v, ity(to), !uns);
     }
     // out of range float to integer conversions are target specific
-    bool uns = !to->sign && to->bits == 64;
-    return norm(conv(Op::FToI, v, IT_W, !uns), to);
+    bool uns = !to->sign && to->bits >= M.wordBits;
+    return norm(conv(Op::FToI, v, ity(to), !uns), to);
   }
 
   Inst* binary(Expr* e) {
@@ -436,12 +490,19 @@ struct Lower {
 
   Inst* call(Expr* e) {
     Vec<Inst*> av;
-    for (Expr* a : e->args) av.push(rval(a));
+    for (Expr* a : e->args) {
+      Inst* v = rval(a);
+      // system call arguments are words
+      if (e->builtin && v->ty == IT_I64) v = conv(Op::Trunc64, v, IT_W, false);
+      av.push(v);
+    }
     Inst* c = emit(e->builtin ? Op::Syscall : Op::Call);
     for (Inst* a : av) addArg(c, a);
     if (!e->builtin) {
       c->imm = e->fn->index;
       c->ty = ity(e->fn->ret);
+    } else if (ity(e->ty) == IT_I64) {
+      return conv(Op::Ext64, c, IT_I64, true);
     }
     return c;
   }
@@ -450,6 +511,17 @@ struct Lower {
     Type* from = e->a->ty, *to = e->ty;
     Inst* v = rval(e->a);
     if (from->isFloat() || to->isFloat()) return fcast(v, from, to);
+    // 64-bit integers on 32-bit targets
+    u8 ft = v->ty, tt = ity(to);
+    if (ft == IT_I64 && tt != IT_I64) {
+      v = isC(v) ? cnst(v->imm) : conv(Op::Trunc64, v, IT_W, false);
+      return to->isInt() ? norm(v, to) : v;
+    }
+    if (tt == IT_I64 && ft != IT_I64) {
+      bool s = from->isInt() && from->sign;
+      if (isC(v)) return icnst(s ? v->imm : (i64)(u32)v->imm, IT_I64);
+      return conv(Op::Ext64, v, IT_I64, s);
+    }
     if (to->isInt() && to->bits < 64 && (from->isInt() || from->kind == Type::Bool)) {
       u32 fb = from->kind == Type::Bool ? 1 : from->bits;
       bool fs = from->isInt() && from->sign;
@@ -467,6 +539,7 @@ struct Lower {
     case EK::Index: {
       Inst* base = e->a->ty->kind == Type::Array ? addr(e->a) : rval(e->a);
       Inst* idx = rval(e->b);
+      if (idx->ty == IT_I64) idx = isC(idx) ? cnst(idx->imm) : conv(Op::Trunc64, idx, IT_W, false);
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
       return bin(Op::Add, base, off);
@@ -477,7 +550,7 @@ struct Lower {
 
   Inst* rval(Expr* e) {
     switch (e->k) {
-    case EK::Int: return cnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival);
+    case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return g; }
