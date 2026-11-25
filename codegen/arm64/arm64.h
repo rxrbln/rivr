@@ -7,7 +7,10 @@
 namespace a64 {
 
 // x0..x30, SP and XZR share encoding 31 but are distinct here
-enum Reg : u32 { X0 = 0, X8 = 8, X15 = 15, X16 = 16, X17 = 17, X30 = 30, SP = 31, XZR = 32 };
+enum Reg : u32 {
+  X0 = 0, X8 = 8, X15 = 15, X16 = 16, X17 = 17, X30 = 30, SP = 31, XZR = 32,
+  V0 = 64, V30 = 94, V31 = 95,  // FP/SIMD registers as their own class
+};
 
 enum Op : u16 {
   // rd, rn, rm
@@ -23,14 +26,24 @@ enum Op : u16 {
   CSET,     // rd, imm = condition
   // loads: rt, base, imm; stores: base, rt, imm
   LDRB, LDRH, LDRW, LDRX, LDRSB, LDRSH, LDRSW, STRB, STRH, STRW, STRX,
+  LDRS, LDRD, STRS, STRD,   // FP loads and stores
+  // scalar FP, imm = type field (0 S, 1 D, 3 H); conversions add flags
+  FADD, FSUB, FMUL, FDIV,   // rd, rn, rm
+  FNEG,                     // rd, rn
+  FCMP,                     // rn, rm
+  FCVT,                     // rd, rn; imm = dst type | src type << 4
+  SCVTF, UCVTF,             // float from 64-bit int
+  FCVTZS, FCVTZU,           // 64-bit int from float, truncating
+  FMOV_FX, FMOV_XF,         // bit moves between register files
   BCC,      // imm = condition, sym = block
   CBNZ, CBZ,
   SVC,
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
 
-enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
+enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
+inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }
 enum RelKind : u16 { REL_CALL26, REL_ADRP_ADD };
 
 inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }

@@ -10,8 +10,10 @@ static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv",
   "addi", "subi", "ubfm", "sbfm", "movz", "movn", "movk", "cmp", "cmpi", "cset",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
+  "ldrs", "ldrd", "strs", "strd", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
+  "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
   "b.cc", "cbnz", "cbz", "svc",
-  "mov", "la", "b", "bl", "ret", "entry",
+  "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
 
 // R-form base opcodes, rd | rn << 5 | rm << 16
@@ -25,9 +27,12 @@ static const struct { u32 op, size; } lsOps[] = {
   {0x39400000, 1}, {0x79400000, 2}, {0xB9400000, 4}, {0xF9400000, 8},
   {0x39800000, 1}, {0x79800000, 2}, {0xB9800000, 4},
   {0x39000000, 1}, {0x79000000, 2}, {0xB9000000, 4}, {0xF9000000, 8},
+  {0xBD400000, 4}, {0xFD400000, 8}, {0xBD000000, 4}, {0xFD000000, 8},
 };
 
-static u32 E(u32 r) { return r == XZR ? 31 : r; }
+// 5-bit register field: XZR and SP are 31, v0..v31 live at 64..95
+static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
+static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD; }
 
 ARM64::ARM64() {
   name = "arm64";
@@ -41,6 +46,18 @@ ARM64::ARM64() {
   for (u32 r = 19; r <= 28; r++) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = X16;
   ri.scratch[RC_INT][1] = X17;
+  // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
+  for (u32 r = 16; r <= 29; r++) ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 8; r-- > 0;) ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 8; r <= 15; r++) ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[V0 + r] = RC_FP;
+    if (r < 30) ri.allocatable.set(V0 + r);
+    if (r >= 8 && r <= 15) ri.calleeSaved.set(V0 + r);
+    else ri.callerSaved.set(V0 + r);
+  }
+  ri.scratch[RC_FP][0] = V30;
+  ri.scratch[RC_FP][1] = V31;
 }
 
 void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -48,12 +65,16 @@ void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
+  // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7
   case P_ENTRY:
-    for (u32 k = 0; k < m.aux; k++) defs.push(X0 + k);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) defs.push(k < 8 ? X0 + k : V0 + k - 8);
     break;
   case P_CALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(X0 + k);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? X0 + k : V0 + k - 8);
     defs.push(X0);
+    defs.push(V0);
     clobber = true;
     break;
   case SVC:
@@ -62,28 +83,29 @@ void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(X0);
     break;
   case P_RET:
-    if (m.aux) uses.push(X0);
+    if (m.aux & 1) uses.push(X0);
+    if (m.aux & 2) uses.push(V0);
     break;
   default: break;
   }
 }
 
 MInst ARM64::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(LDRX, reg, SP, 0);
+  MInst m = mI(ri.cls[reg] == RC_FP ? LDRD : LDRX, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst ARM64::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(STRX, SP, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_FP ? STRD : STRX, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 bool ARM64::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV) return false;
+  if (m.op != P_MV && m.op != P_FMV) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -98,7 +120,7 @@ void ARM64::finalize(MFunc& f) {
   }
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < 32; r++)
+  for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
   i64 lrOff = -1;
   if (f.hasCalls) { lrOff = off; off += 8; }
@@ -116,14 +138,14 @@ void ARM64::finalize(MFunc& f) {
   Vec<MInst> pro;
   pro.push(mI(SUBI, SP, SP, F));
   if (lrOff >= 0) pro.push(mS(STRX, SP, X30, lrOff));
-  for (auto& s : saved) pro.push(mS(STRX, SP, s.first, s.second));
+  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second));
   MBlock& e = f.blocks[0];
   for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
   for (MBlock& b : f.blocks)
     for (u32 k = 0; k < b.insts.n; k++) {
       if (b.insts[k].op != P_RET) continue;
       Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(LDRX, s.first, SP, s.second));
+      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second));
       if (lrOff >= 0) epi.push(mI(LDRX, X30, SP, lrOff));
       epi.push(mI(ADDI, SP, SP, F));
       for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
@@ -172,7 +194,7 @@ struct A64Emitter : Emitter {
 
   void ldst(const MInst& m) {
     u32 k = m.op - LDRB;
-    bool st = m.op >= STRB;
+    bool st = isStore(m.op);
     u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     u32 op = lsOps[k].op, sz = lsOps[k].size;
     i64 v = m.imm;
@@ -208,8 +230,26 @@ struct A64Emitter : Emitter {
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case LDRB: case LDRH: case LDRW: case LDRX: case LDRSB: case LDRSH: case LDRSW:
     case STRB: case STRH: case STRW: case STRX:
+    case LDRS: case LDRD: case STRS: case STRD:
       ldst(m);
       break;
+    case FADD: case FSUB: case FMUL: case FDIV: {
+      static const u32 base[] = {0x1E202800, 0x1E203800, 0x1E200800, 0x1E201800};
+      b32(base[m.op - FADD] | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
+    case FNEG: b32(0x1E214000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
+    case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case SCVTF: case UCVTF: case FCVTZS: case FCVTZU: {
+      static const u32 base[] = {0x9E220000, 0x9E230000, 0x9E380000, 0x9E390000};
+      b32(base[m.op - SCVTF] | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
+    // single precision moves use W/S, everything else X/D
+    case FMOV_FX: b32(((m.imm & 3) == 0 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FMOV_XF: b32(((m.imm & 3) == 0 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case P_FMV: b32(0x1E604000 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case BCC: case CBNZ: case CBZ: {
       i64 d = dest(m) - here;
       auto enc = [&](u16 op, i64 imm, i64 dd) {
@@ -281,7 +321,8 @@ const char* ARM64::opName(u16 op) { return names[op]; }
 const char* ARM64::regName(u32 r, char* buf) {
   if (r == SP) return "sp";
   if (r == XZR) return "xzr";
-  if (r < 32) snprintf(buf, 16, "x%u", r);
+  if (r >= V0 && r < V0 + 32) snprintf(buf, 16, "d%u", r - V0);
+  else if (r < 32) snprintf(buf, 16, "x%u", r);
   else snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
