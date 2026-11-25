@@ -21,9 +21,17 @@ build/%.o: %.cc
 test: build/rivr
 	tests/run.sh
 
+# SHA-256 of tests/lib/sha256.rv against C (cc -O2) and OpenSSL on the host
+BENCH_OPT ?= -O1
+bench: build/rivr
+	@mkdir -p build/bench
+	build/rivr -c $(BENCH_OPT) tests/lib/sha256.rv -o build/bench/sha256-rv.o
+	$(CC) -O2 -Wall -o build/bench/sha256 tests/bench/sha256.c build/bench/sha256-rv.o -lcrypto
+	build/bench/sha256
+
 clean:
 	rm -rf build tmp
 
-.PHONY: all test clean
+.PHONY: all test bench clean
 
 -include $(OBJ:.o=.d)

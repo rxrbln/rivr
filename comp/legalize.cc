@@ -202,7 +202,11 @@ struct Legalizer {
       setPair(i, w(Op::Neg, x.lo), w(Op::Sub, w(Op::Neg, x.hi), w(Op::Ne, x.lo, k(0))));
       return nullptr;
     }
-    case Op::Shl: case Op::ShrL: case Op::ShrA: shift(i); return nullptr;
+    case Op::Shl: case Op::ShrL: case Op::ShrA:
+      // a word shift by a 64-bit amount only needs its low word
+      if (i->ty != IT_I64) return w(i->op, a, P(b).lo);
+      shift(i);
+      return nullptr;
     case Op::DivS: callHelper("__divdi3", i, IT_I64); return nullptr;
     case Op::DivU: callHelper("__udivdi3", i, IT_I64); return nullptr;
     case Op::RemS: callHelper("__moddi3", i, IT_I64); return nullptr;

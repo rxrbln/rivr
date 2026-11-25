@@ -153,6 +153,7 @@ build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
+make bench            # SHA-256 benchmark against C and OpenSSL on the host
 ```
 
 Every test runs for each target at `-O0` and `-O1`. Each test compares the exit code (a `// exit: N` comment, default 0) and,
@@ -186,6 +187,40 @@ Tests in `tests/opt/` run like the others. In addition, their own
 functions are checked in the `-O1` IR dump: every `// ir: text` must
 appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
 must match exactly N times.
+
+## Benchmark
+
+`tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr. The run test
+`tests/sha256.rv` checks it on every target with the standard vectors (one
+million `a` included) and a digest over all message lengths up to 200
+bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O1`) and
+links it into `tests/bench/sha256.c`. That driver contains the same
+algorithm in portable C, built with `cc -O2`, and also calls OpenSSL's
+`EVP_Digest`. It first checks that all digests agree for every length up to
+1 KiB and for the whole buffer, then reports the best of 5 runs over
+64 MiB.
+
+On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
+
+| Implementation | MB/s | ns/block | vs C |
+|----------------|------|----------|------|
+| rivr `-O1` | 225 | 284 | 0.48x |
+| C, `cc -O2` | 465 | 138 | 1.00x |
+| OpenSSL (SHA-NI) | 2801 | 23 | 6.0x |
+
+`-O0` runs as fast as `-O1`. The main costs, from the `-S` listing of the
+round loop:
+
+- The nine loop-carried values are spilled: the loop header stores them to
+  the frame, and every use reloads one through a scratch register and
+  copies it again.
+- `u32` operations use 64-bit instructions followed by a zero extension,
+  instead of 32-bit instructions that clear the upper half for free.
+- Rotates are not recognized: each one is a shift, shift, extend and or,
+  instead of one `ror`.
+- Big-endian words are assembled from four byte loads instead of one load
+  and `bswap`. Array indices are computed with `shl` and `add`, instead of
+  scaled-index addressing.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
@@ -354,7 +389,8 @@ fn i64 main() {
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
-| `tests/lib/` | Runtime library in rivr and the per-target syscall layer |
+| `tests/lib/` | Runtime library in rivr, the per-target syscall layer, SHA-256 |
+| `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `comp/`. Includes resolve against the

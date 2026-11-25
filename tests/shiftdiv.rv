@@ -28,4 +28,13 @@ fn main() {
     u32 sh = 3;
     u8 bb = 0xff;
     println((bb << sh as u8) as i64);
+    // word shifts by 64-bit amounts, as on 32-bit targets
+    u32 r = 0x8765_4321;
+    i64 t = 1;
+    u32 racc = 0;
+    while t < 32 {
+        racc = racc * 3 + (r >> t | r << 32 - t) + (r >> 5) + (r << 9);
+        t += 5;
+    }
+    println(racc as i64);
 }
