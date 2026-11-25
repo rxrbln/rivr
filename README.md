@@ -72,7 +72,7 @@ Non-native targets are tested with qemu user-mode emulation.
 The bootstrap compiler is about 3300 lines of C++. Built with `-Os` and
 stripped, the binary is about 84 KB.
 
-Working end to end on RISC-V 64 and AArch64:
+Working end to end on RISC-V 64, AArch64 and x86-64:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
 - Lowering straight to SSA form (Braun et al.), with constant folding and
@@ -82,7 +82,8 @@ Working end to end on RISC-V 64 and AArch64:
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
-  encoding: RISC-V 64 (RV64IM) and AArch64
+  encoding: RISC-V 64 (RV64IM), AArch64, and x86-64 (two-address forms,
+  fixed registers for division and shifts, variable-length encoding)
 - A built-in linker that writes static ELF executables (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr and uses `syscall`.
 
@@ -160,6 +161,7 @@ fn i64 main() {
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
 | `codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
 | `codegen/arm64/` | AArch64 instruction selection, frame layout, encoding |
+| `codegen/x64/` | x86-64 instruction selection, frame layout, encoding |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `src/`. Includes resolve against the

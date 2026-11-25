@@ -29,7 +29,7 @@ for TARGET in $TARGETS; do
 	for t in tests/*.rv; do
 		n=$(basename $t .rv)
 		exe=$OUT/$n
-		if ! $RIVR --target $TARGET tests/lib/std.rv $t -o $exe 2> $OUT/$n.cerr; then
+		if ! $RIVR --target $TARGET tests/lib/sys/$TARGET.rv tests/lib/std.rv $t -o $exe 2> $OUT/$n.cerr; then
 			echo "FAIL $TARGET $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
 		fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err

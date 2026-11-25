@@ -1,0 +1,317 @@
+// rivr - x86-64 frame layout, branch relaxation and binary encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "x64.h"
+#include "codegen/emit.h"
+
+namespace x64 {
+
+static const char* names[OP_COUNT] = {
+  "add", "sub", "and", "or", "xor", "imul", "addi", "subi", "andi", "ori", "xori", "imul3",
+  "neg", "not", "shl", "shr", "sar", "shli", "shri", "sari", "cmp", "cmpi", "test",
+  "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
+  "cqo", "idiv", "div", "movi",
+  "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
+  "lea", "jcc", "syscall", "mov", "la", "jmp", "call", "ret", "entry",
+};
+
+static const char* regNames[16] = {
+  "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+  "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+};
+
+static bool fits8(i64 v) { return v >= -128 && v <= 127; }
+static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
+
+X64::X64() {
+  name = "x64";
+  elfMachine = 62; // EM_X86_64
+  pageSize = 4096;
+  baseAddr = 0x400000;
+  static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
+  for (u32 r : order) { ri.order.push(r); ri.allocatable |= 1ull << r; }
+  for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11}) ri.callerSaved |= 1ull << r;
+  for (u32 r : {RBX, RBP, R12, R13, R14, R15}) ri.calleeSaved |= 1ull << r;
+  ri.scratch[0] = R10;
+  ri.scratch[1] = R11;
+}
+
+void X64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  switch (m.op) {
+  case P_ENTRY:
+    for (u32 k = 0; k < m.aux; k++) defs.push(argRegs[k]);
+    break;
+  case P_CALL:
+    for (u32 k = 0; k < m.aux; k++) uses.push(argRegs[k]);
+    defs.push(RAX);
+    clobber = true;
+    break;
+  case SYSCALL: {
+    static const u32 sysRegs[6] = {RDI, RSI, RDX, R10, R8, R9};
+    uses.push(RAX);
+    for (u32 k = 0; k < m.aux; k++) uses.push(sysRegs[k]);
+    defs.push(RAX);
+    defs.push(RCX);
+    defs.push(R11);
+    break;
+  }
+  case SHL: case SHR: case SAR: uses.push(RCX); break;
+  case CQO: uses.push(RAX); defs.push(RDX); break;
+  case IDIV: case DIV:
+    uses.push(RAX); uses.push(RDX);
+    defs.push(RAX); defs.push(RDX);
+    break;
+  case P_RET:
+    if (m.aux) uses.push(RAX);
+    break;
+  default: break;
+  }
+}
+
+MInst X64::spillLoad(u32 reg, u32 slot) {
+  MInst m = mLd(LD64, reg, RSP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst X64::spillStore(u32 reg, u32 slot) {
+  MInst m = mSt(ST64, RSP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool X64::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+// at entry rsp is 8 mod 16 because of the return address
+void X64::finalize(MFunc& f) {
+  i64 off = alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  off = alignUp(off, 8);
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < 16; r++)
+    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+  i64 F = (off || f.hasCalls) ? (i64)alignUp(off + 8, 16) - 8 : 0;
+  if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags = 0;
+    }
+  if (!F) return;
+  Vec<MInst> pro;
+  pro.push(m2i(SUBI, RSP, F));
+  for (auto& s : saved) pro.push(mSt(ST64, RSP, s.first, s.second));
+  MBlock& e = f.blocks[0];
+  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != P_RET) continue;
+      Vec<MInst> epi;
+      for (auto& s : saved) epi.push(mLd(LD64, s.first, RSP, s.second));
+      epi.push(m2i(ADDI, RSP, F));
+      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
+      k += epi.n;
+    }
+}
+
+namespace {
+struct X64Emitter : Emitter {
+  X64Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == JCC; }
+  void invert(MInst& m) override { m.imm ^= 1; }
+  u8 relax(const MInst& m, i64 d) override { return fits8(d - 2) ? 0 : 1; }
+  u32 funcAlign() override { return 16; }
+  u8 padByte() override { return 0xCC; }
+
+  // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
+  void rex(bool w, u32 reg, u32 base, bool byteRegs = false) {
+    u8 r = 0x40 | (w ? 8 : 0) | ((reg >> 3) & 1) << 2 | ((base >> 3) & 1);
+    if (r != 0x40 || (byteRegs && ((reg >= 4 && reg < 8) || (base >= 4 && base < 8)))) b8(r);
+  }
+  void modrr(u32 reg, u32 rm) { b8(0xC0 | (reg & 7) << 3 | (rm & 7)); }
+  void modmem(u32 reg, u32 base, i64 disp) {
+    u32 mod = (disp == 0 && (base & 7) != 5) ? 0 : fits8(disp) ? 1 : 2;
+    b8(mod << 6 | (reg & 7) << 3 | (base & 7));
+    if ((base & 7) == 4) b8(0x24);
+    if (mod == 1) b8((u32)disp);
+    else if (mod == 2) b32((u32)disp);
+  }
+  // [prefix] [rex] opcode bytes modrm
+  void rr(u32 pre, bool w, std::initializer_list<u8> op, u32 reg, u32 rm, bool byteRegs = false) {
+    if (pre) b8(pre);
+    rex(w, reg, rm, byteRegs);
+    for (u8 c : op) b8(c);
+    modrr(reg, rm);
+  }
+  void rm(u32 pre, bool w, std::initializer_list<u8> op, u32 reg, u32 base, i64 disp, bool byteRegs = false) {
+    if (pre) b8(pre);
+    rex(w, reg, base, byteRegs);
+    for (u8 c : op) b8(c);
+    modmem(reg, base, disp);
+  }
+  void aluImm(u32 ext, u32 r, i64 imm) {
+    rex(true, 0, r);
+    if (fits8(imm)) { b8(0x83); modrr(ext, r); b8((u32)imm); }
+    else { b8(0x81); modrr(ext, r); b32((u32)imm); }
+  }
+  void movImm(u32 r, i64 v) {
+    if (v >= 0 && v <= 0xffffffffll) { rex(false, 0, r); b8(0xB8 + (r & 7)); b32((u32)v); }
+    else if (fits32(v)) { rex(true, 0, r); b8(0xC7); modrr(0, r); b32((u32)v); }
+    else { rex(true, 0, r); b8(0xB8 + (r & 7)); b64((u64)v); }
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
+    if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SARI)) && r0 != r1)
+      fatal("internal: two-address operands differ");
+    switch (m.op) {
+    case ADD: rr(0, true, {0x03}, r0, r2); break;
+    case SUB: rr(0, true, {0x2B}, r0, r2); break;
+    case AND: rr(0, true, {0x23}, r0, r2); break;
+    case OR: rr(0, true, {0x0B}, r0, r2); break;
+    case XOR: rr(0, true, {0x33}, r0, r2); break;
+    case IMUL: rr(0, true, {0x0F, 0xAF}, r0, r2); break;
+    case ADDI: case SUBI: case ANDI: case ORI: case XORI: {
+      static const u32 ext[] = {0, 5, 4, 1, 6};
+      if (!fits32(m.imm)) fatal("internal: immediate out of range");
+      aluImm(ext[m.op - ADDI], r0, m.imm);
+      break;
+    }
+    case IMUL3:
+      rex(true, r0, r1);
+      if (fits8(m.imm)) { b8(0x6B); modrr(r0, r1); b8((u32)m.imm); }
+      else { b8(0x69); modrr(r0, r1); b32((u32)m.imm); }
+      break;
+    case NEG: rr(0, true, {0xF7}, 3, r0); break;
+    case NOT: rr(0, true, {0xF7}, 2, r0); break;
+    case SHL: case SHR: case SAR: {
+      static const u32 ext[] = {4, 5, 7};
+      rr(0, true, {0xD3}, ext[m.op - SHL], r0);
+      break;
+    }
+    case SHLI: case SHRI: case SARI: {
+      static const u32 ext[] = {4, 5, 7};
+      rr(0, true, {0xC1}, ext[m.op - SHLI], r0);
+      b8((u32)m.imm);
+      break;
+    }
+    case CMP: rr(0, true, {0x3B}, r0, r1); break;
+    case CMPI: aluImm(7, r0, m.imm); break;
+    case TEST: rr(0, true, {0x85}, r0, r0); break;
+    case SETCC: rr(0, false, {0x0F, (u8)(0x90 + m.imm)}, 0, r0, true); break;
+    case MOVZX8R: rr(0, false, {0x0F, 0xB6}, r0, r1, true); break;
+    case MOVSX8R: rr(0, true, {0x0F, 0xBE}, r0, r1); break;
+    case MOVSX16R: rr(0, true, {0x0F, 0xBF}, r0, r1); break;
+    case MOVSXDR: rr(0, true, {0x63}, r0, r1); break;
+    case MOVZX16R: rr(0, false, {0x0F, 0xB7}, r0, r1); break;
+    case MOV32R: rr(0, false, {0x8B}, r0, r1); break;
+    case CQO: b8(0x48); b8(0x99); break;
+    case IDIV: rr(0, true, {0xF7}, 7, r0); break;
+    case DIV: rr(0, true, {0xF7}, 6, r0); break;
+    case MOVRI: movImm(r0, m.imm); break;
+    case LD8U: rm(0, false, {0x0F, 0xB6}, r0, r1, m.imm); break;
+    case LD8S: rm(0, true, {0x0F, 0xBE}, r0, r1, m.imm); break;
+    case LD16U: rm(0, false, {0x0F, 0xB7}, r0, r1, m.imm); break;
+    case LD16S: rm(0, true, {0x0F, 0xBF}, r0, r1, m.imm); break;
+    case LD32U: rm(0, false, {0x8B}, r0, r1, m.imm); break;
+    case LD32S: rm(0, true, {0x63}, r0, r1, m.imm); break;
+    case LD64: rm(0, true, {0x8B}, r0, r1, m.imm); break;
+    case ST8: rm(0, false, {0x88}, r1, r0, m.imm, true); break;
+    case ST16: rm(0x66, false, {0x89}, r1, r0, m.imm); break;
+    case ST32: rm(0, false, {0x89}, r1, r0, m.imm); break;
+    case ST64: rm(0, true, {0x89}, r1, r0, m.imm); break;
+    case LEA: rm(0, true, {0x8D}, r0, r1, m.imm); break;
+    case JCC: {
+      i64 d = dest(m) - here;
+      if (st == 0) { b8(0x70 + (u32)m.imm); b8((u32)(d - 2)); }
+      else { b8(0x0F); b8(0x80 + (u32)m.imm); b32((u32)(d - 6)); }
+      break;
+    }
+    case P_J: {
+      i64 d = dest(m) - here;
+      if (st == 0) { b8(0xEB); b8((u32)(d - 2)); }
+      else { b8(0xE9); b32((u32)(d - 5)); }
+      break;
+    }
+    case SYSCALL: b8(0x0F); b8(0x05); break;
+    case P_MV: rr(0, true, {0x8B}, r0, r1); break;
+    case P_LA:
+      rex(true, r0, 0);
+      b8(0x8D);
+      b8(0x05 | (r0 & 7) << 3);  // rip relative
+      reloc(REL_PC32, RS_DATA, m.sym, -4);
+      b32(0);
+      break;
+    case P_CALL:
+      b8(0xE8);
+      reloc(REL_PC32, RS_FUNC, m.sym, -4);
+      b32(0);
+      break;
+    case P_RET: b8(0xC3); break;
+    case P_ENTRY: break;
+    }
+  }
+};
+} // namespace
+
+void X64::emit(MFunc& f, Obj& o) {
+  X64Emitter e(f, o);
+  e.run();
+}
+
+void X64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+  o.startOff = o.text.n;
+  put8(o.text, 0xE8);
+  o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+  put32(o.text, 0);
+  if (mainRet) { put8(o.text, 0x89); put8(o.text, 0xC7); }  // mov edi, eax
+  else { put8(o.text, 0x31); put8(o.text, 0xFF); }         // xor edi, edi
+  put8(o.text, 0xB8); put32(o.text, 60);                   // mov eax, exit
+  put8(o.text, 0x0F); put8(o.text, 0x05);
+  o.startSize = o.text.n - o.startOff;
+}
+
+void X64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  i64 d = (i64)(S - P);
+  if (!fits32(d)) fatal("relocation out of range");
+  u32 v = (u32)d;
+  memcpy(&o.text[r.off], &v, 4);
+}
+
+const char* X64::opName(u16 op) { return names[op]; }
+
+const char* X64::regName(u32 r, char* buf) {
+  if (r < 16) return regNames[r];
+  snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 X64::symKind(u16 op) {
+  if (op == P_J || op == JCC) return SYM_BLOCK;
+  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace x64
+
+Target* targetX64() { return new x64::X64(); }

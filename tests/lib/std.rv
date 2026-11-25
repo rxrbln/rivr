@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 fn i64 write(i64 fd, *u8 p, i64 n) {
-    return syscall(64, fd, p, n);
+    return sys_write(fd, p, n);
 }
 
 fn exit(i64 code) {
-    syscall(93, code);
+    sys_exit(code);
 }
 
 fn i64 strlen(*u8 s) {

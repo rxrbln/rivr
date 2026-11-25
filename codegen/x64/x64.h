@@ -1,0 +1,66 @@
+// rivr - x86-64 target
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace x64 {
+
+enum Reg : u32 {
+  RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
+  R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
+};
+
+// two-address operations have r[0] = def and r[1] = use of the same vreg
+enum Op : u16 {
+  ADD, SUB, AND, OR, XOR, IMUL,          // d, d, b
+  ADDI, SUBI, ANDI, ORI, XORI,           // d, d, imm
+  IMUL3,                                 // d, a, imm
+  NEG, NOT,                              // d, d
+  SHL, SHR, SAR,                         // d, d by cl
+  SHLI, SHRI, SARI,                      // d, d, imm
+  CMP, CMPI, TEST,                       // a, b / a, imm / a
+  SETCC, MOVZX8R,                        // d, imm = cc / d, d
+  MOVSX8R, MOVSX16R, MOVSXDR, MOVZX16R, MOV32R,
+  CQO, IDIV, DIV,
+  MOVRI,                                 // d, imm
+  LD8U, LD8S, LD16U, LD16S, LD32U, LD32S, LD64,   // d, base, disp
+  ST8, ST16, ST32, ST64,                 // base, val, disp
+  LEA,                                   // d, base, disp
+  JCC,                                   // imm = cc, sym = block
+  SYSCALL,
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  OP_COUNT
+};
+
+enum Cond : u8 { CB = 2, CBE = 6, CE = 4, CNE = 5, CL = 12, CLE = 14 };
+enum RelKind : u16 { REL_PC32 };
+
+extern const u32 argRegs[6];
+
+inline MInst m2(u16 op, u32 d, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = d; m.r[2] = b; return m; }
+inline MInst m2i(u16 op, u32 d, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = d; m.imm = imm; return m; }
+inline MInst mRR(u16 op, u32 d, u32 s) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
+inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = base; m.imm = disp; return m; }
+inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = disp; return m; }
+inline MInst mRI(u32 d, i64 imm) { MInst m; m.op = MOVRI; m.nd = 1; m.r[0] = d; m.imm = imm; return m; }
+inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+struct X64 : Target {
+  X64();
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+};
+
+} // namespace x64

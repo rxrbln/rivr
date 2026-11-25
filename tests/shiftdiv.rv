@@ -1,0 +1,31 @@
+fn main() {
+    const u64 x = 0x1234_5678_9abc_def0;
+    const i64 n = -0x1234_5678_9abc_def0;
+    i64 s = 0;
+    u64 h = 0;
+    while s < 64 {
+        h = h * 31 + (x << s as u64) + (x >> s as u64) + ((n >> s) as u64);
+        s += 7;
+    }
+    print_u64(h); putc('\n');
+    i64 a = -1000003;
+    i64 d = 1;
+    i64 acc = 0;
+    while d < 40 {
+        acc = acc * 7 + a / d + a % d;
+        u64 ua = a as u64;
+        acc += (ua / d as u64) as i64 + (ua % d as u64) as i64;
+        d += 3;
+    }
+    println(acc);
+    i32 k = -77;
+    i32 m = 5;
+    println((k / m) as i64);
+    println((k % m) as i64);
+    u8 b = 200;
+    u8 c = 7;
+    println((b / c) as i64 * 1000 + (b % c) as i64);
+    u32 sh = 3;
+    u8 bb = 0xff;
+    println((bb << sh as u8) as i64);
+}
