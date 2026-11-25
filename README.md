@@ -72,15 +72,17 @@ Non-native targets are tested with qemu user-mode emulation.
 The bootstrap compiler is about 3300 lines of C++. Built with `-Os` and
 stripped, the binary is about 84 KB.
 
-Working end to end on RISC-V 64:
+Working end to end on RISC-V 64 and AArch64:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
 - Lowering straight to SSA form (Braun et al.), with constant folding and
   dead code elimination
 - A target-independent linear scan register allocator. It handles
   calling-convention constraints and spills through reserved scratch registers.
-- RISC-V 64 (RV64IM) backend: instruction selection, frame layout, branch
-  relaxation, and direct binary encoding
+- Shared drivers for instruction selection (phi copies, compare and branch
+  fusion) and emission (branch relaxation by encoding)
+- Backends with instruction selection, frame layout and direct binary
+  encoding: RISC-V 64 (RV64IM) and AArch64
 - A built-in linker that writes static ELF executables (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr and uses `syscall`.
 
@@ -88,7 +90,8 @@ Working end to end on RISC-V 64:
 
 ```
 make                  # builds build/rivr
-make test             # compiles tests/*.rv and runs them under qemu-riscv64
+make test             # compiles tests/*.rv for every target, runs them under qemu
+TARGETS=arm64 make test               # restrict to some targets
 build/rivr tests/lib/std.rv prog.rv -o prog
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
@@ -154,7 +157,9 @@ fn i64 main() {
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
 | `codegen/elf.cc` | Static ELF64 executable writer and linker |
+| `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
 | `codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
+| `codegen/arm64/` | AArch64 instruction selection, frame layout, encoding |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `src/`. Includes resolve against the

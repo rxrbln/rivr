@@ -97,5 +97,6 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
 
 Target* targetByName(const char* name) {
   if (!strcmp(name, "rv64")) return targetRV64();
+  if (!strcmp(name, "arm64")) return targetARM64();
   return nullptr;
 }

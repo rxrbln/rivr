@@ -1,0 +1,80 @@
+// rivr - AArch64 target
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace a64 {
+
+// x0..x30, SP and XZR share encoding 31 but are distinct here
+enum Reg : u32 { X0 = 0, X8 = 8, X15 = 15, X16 = 16, X17 = 17, X30 = 30, SP = 31, XZR = 32 };
+
+enum Op : u16 {
+  // rd, rn, rm
+  ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV,
+  // rd, rn, imm (31 is SP)
+  ADDI, SUBI,
+  // rd, rn, imm = immr | imms << 8
+  UBFM, SBFM,
+  // rd, imm = imm16 | hw << 16; MOVK also reads rd
+  MOVZ, MOVN, MOVK,
+  // cmp rn, rm / cmp rn, #imm
+  CMP, CMPI,
+  CSET,     // rd, imm = condition
+  // loads: rt, base, imm; stores: base, rt, imm
+  LDRB, LDRH, LDRW, LDRX, LDRSB, LDRSH, LDRSW, STRB, STRH, STRW, STRX,
+  BCC,      // imm = condition, sym = block
+  CBNZ, CBZ,
+  SVC,
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  OP_COUNT
+};
+
+enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
+enum RelKind : u16 { REL_CALL26, REL_ADRP_ADD };
+
+inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+// emits movz/movn/movk for a 64-bit constant through cb(op, imm16, hw)
+template<class F> void liGen(u64 v, F cb) {
+  u32 c[4], zeros = 0, ones = 0;
+  for (u32 k = 0; k < 4; k++) {
+    c[k] = (v >> (16 * k)) & 0xffff;
+    zeros += c[k] == 0;
+    ones += c[k] == 0xffff;
+  }
+  bool inv = ones > zeros;
+  u32 skip = inv ? 0xffff : 0;
+  bool first = true;
+  for (u32 k = 0; k < 4; k++) {
+    if (c[k] == skip) continue;
+    if (first) cb(inv ? MOVN : MOVZ, inv ? ~c[k] & 0xffff : c[k], k);
+    else cb(MOVK, c[k], k);
+    first = false;
+  }
+  if (first) cb(inv ? MOVN : MOVZ, 0, 0);
+}
+
+void li(Vec<MInst>& out, u32 rd, i64 v);
+
+struct ARM64 : Target {
+  ARM64();
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+};
+
+} // namespace a64

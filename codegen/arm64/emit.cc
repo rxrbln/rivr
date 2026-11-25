@@ -1,0 +1,298 @@
+// rivr - AArch64 frame layout, branch relaxation and binary encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "arm64.h"
+#include "codegen/emit.h"
+
+namespace a64 {
+
+static const char* names[OP_COUNT] = {
+  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv",
+  "addi", "subi", "ubfm", "sbfm", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
+  "b.cc", "cbnz", "cbz", "svc",
+  "mov", "la", "b", "bl", "ret", "entry",
+};
+
+// R-form base opcodes, rd | rn << 5 | rm << 16
+static const u32 rOps[] = {
+  0x8B000000, 0xCB000000, 0x8A000000, 0xAA000000, 0xCA000000, 0xAA200000, 0x9B007C00,
+  0x9AC00C00, 0x9AC00800, 0x9AC02000, 0x9AC02400, 0x9AC02800,
+};
+
+// load/store: unsigned scaled immediate opcode and access size
+static const struct { u32 op, size; } lsOps[] = {
+  {0x39400000, 1}, {0x79400000, 2}, {0xB9400000, 4}, {0xF9400000, 8},
+  {0x39800000, 1}, {0x79800000, 2}, {0xB9800000, 4},
+  {0x39000000, 1}, {0x79000000, 2}, {0xB9000000, 4}, {0xF9000000, 8},
+};
+
+static u32 E(u32 r) { return r == XZR ? 31 : r; }
+
+ARM64::ARM64() {
+  name = "arm64";
+  elfMachine = 183; // EM_AARCH64
+  pageSize = 0x10000;
+  baseAddr = 0x400000;
+  static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+                              19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
+  for (u32 r : order) { ri.order.push(r); ri.allocatable |= 1ull << r; }
+  for (u32 r = 0; r <= 17; r++) ri.callerSaved |= 1ull << r;
+  for (u32 r = 19; r <= 28; r++) ri.calleeSaved |= 1ull << r;
+  ri.scratch[0] = X16;
+  ri.scratch[1] = X17;
+}
+
+void ARM64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  switch (m.op) {
+  case P_ENTRY:
+    for (u32 k = 0; k < m.aux; k++) defs.push(X0 + k);
+    break;
+  case P_CALL:
+    for (u32 k = 0; k < m.aux; k++) uses.push(X0 + k);
+    defs.push(X0);
+    clobber = true;
+    break;
+  case SVC:
+    for (u32 k = 0; k < m.aux; k++) uses.push(X0 + k);
+    uses.push(X8);
+    defs.push(X0);
+    break;
+  case P_RET:
+    if (m.aux) uses.push(X0);
+    break;
+  default: break;
+  }
+}
+
+MInst ARM64::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(LDRX, reg, SP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst ARM64::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(STRX, SP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool ARM64::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+void ARM64::finalize(MFunc& f) {
+  i64 off = alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  off = alignUp(off, 8);
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < 32; r++)
+    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+  i64 lrOff = -1;
+  if (f.hasCalls) { lrOff = off; off += 8; }
+  i64 F = alignUp(off, 16);
+  if (F > INT32_MAX) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags = 0;
+    }
+  if (!F) return;
+  Vec<MInst> pro;
+  pro.push(mI(SUBI, SP, SP, F));
+  if (lrOff >= 0) pro.push(mS(STRX, SP, X30, lrOff));
+  for (auto& s : saved) pro.push(mS(STRX, SP, s.first, s.second));
+  MBlock& e = f.blocks[0];
+  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != P_RET) continue;
+      Vec<MInst> epi;
+      for (auto& s : saved) epi.push(mI(LDRX, s.first, SP, s.second));
+      if (lrOff >= 0) epi.push(mI(LDRX, X30, SP, lrOff));
+      epi.push(mI(ADDI, SP, SP, F));
+      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
+      k += epi.n;
+    }
+}
+
+static bool fits19(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
+static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
+
+namespace {
+struct A64Emitter : Emitter {
+  A64Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ; }
+  void invert(MInst& m) override {
+    if (m.op == BCC) m.imm ^= 1;
+    else m.op = m.op == CBNZ ? CBZ : CBNZ;
+  }
+  u8 relax(const MInst& m, i64 d) override {
+    if (m.op == P_J) {
+      if (!fits26(d)) fatal("branch out of range in '%s'", S(f.name));
+      return 0;
+    }
+    return fits19(d) ? 0 : 1;
+  }
+
+  void li(u32 rd, u64 v) {
+    liGen(v, [&](u16 op, u32 imm, u32 hw) {
+      u32 base = op == MOVZ ? 0xD2800000 : op == MOVN ? 0x92800000 : 0xF2800000;
+      b32(base | hw << 21 | imm << 5 | rd);
+    });
+  }
+
+  void addImm(bool sub, u32 rd, u32 rn, i64 v) {
+    if (v < 0) { v = -v; sub = !sub; }
+    u32 base = sub ? 0xD1000000 : 0x91000000;
+    if (v < 4096) b32(base | (u32)v << 10 | rn << 5 | rd);
+    else if (!(v & 0xfff) && (v >> 12) < 4096) b32(base | 1u << 22 | (u32)(v >> 12) << 10 | rn << 5 | rd);
+    else {
+      li(X15, (u64)v);
+      b32((sub ? 0xCB206000 : 0x8B206000) | X15 << 16 | rn << 5 | rd); // extended register, 31 = SP
+    }
+  }
+
+  void ldst(const MInst& m) {
+    u32 k = m.op - LDRB;
+    bool st = m.op >= STRB;
+    u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
+    u32 op = lsOps[k].op, sz = lsOps[k].size;
+    i64 v = m.imm;
+    if (v >= 0 && v % sz == 0 && v / sz < 4096) b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
+    else if (v >= -256 && v < 256) b32((op & ~0x01000000u) | ((u32)v & 0x1ff) << 12 | rn << 5 | rt);
+    else {
+      li(X15, (u64)v);
+      b32((op & ~0x01000000u) | 0x00206800 | X15 << 16 | rn << 5 | rt);
+    }
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    switch (m.op) {
+    case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL:
+    case SDIV: case UDIV: case LSLV: case LSRV: case ASRV:
+      b32(rOps[m.op] | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm); break;
+    case UBFM: case SBFM:
+      b32((m.op == UBFM ? 0xD3400000 : 0x93400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 |
+          E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case MOVZ: case MOVN: case MOVK: {
+      u32 base = m.op == MOVZ ? 0xD2800000 : m.op == MOVN ? 0x92800000 : 0xF2800000;
+      b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));
+      break;
+    }
+    case CMP: b32(0xEB00001F | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
+    case CMPI:
+      if (m.imm < 0) b32(0xB100001F | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
+      else b32(0xF100001F | (u32)m.imm << 10 | E(m.r[0]) << 5);
+      break;
+    case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
+    case LDRB: case LDRH: case LDRW: case LDRX: case LDRSB: case LDRSH: case LDRSW:
+    case STRB: case STRH: case STRW: case STRX:
+      ldst(m);
+      break;
+    case BCC: case CBNZ: case CBZ: {
+      i64 d = dest(m) - here;
+      auto enc = [&](u16 op, i64 imm, i64 dd) {
+        u32 o19 = (u32)((dd >> 2) & 0x7ffff) << 5;
+        if (op == BCC) b32(0x54000000 | o19 | (u32)imm);
+        else b32((op == CBNZ ? 0xB5000000 : 0xB4000000) | o19 | E(m.r[0]));
+      };
+      if (st == 0) { enc(m.op, m.imm, d); break; }
+      // inverted condition skips an unconditional branch
+      enc(m.op == BCC ? BCC : m.op == CBNZ ? CBZ : CBNZ, m.imm ^ 1, 8);
+      b32(0x14000000 | (u32)(((d - 4) >> 2) & 0x3ffffff));
+      break;
+    }
+    case SVC: b32(0xD4000001); break;
+    case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
+    case P_LA:
+      reloc(REL_ADRP_ADD, RS_DATA, m.sym);
+      b32(0x90000000 | E(m.r[0]));
+      b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
+      break;
+    case P_J: b32(0x14000000 | (u32)(((dest(m) - here) >> 2) & 0x3ffffff)); break;
+    case P_CALL:
+      reloc(REL_CALL26, RS_FUNC, m.sym);
+      b32(0x94000000);
+      break;
+    case P_RET: b32(0xD65F03C0); break;
+    case P_ENTRY: break;
+    }
+  }
+};
+} // namespace
+
+void ARM64::emit(MFunc& f, Obj& o) {
+  A64Emitter e(f, o);
+  e.run();
+}
+
+void ARM64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+  o.startOff = o.text.n;
+  o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
+  put32(o.text, 0x94000000);
+  if (!mainRet) put32(o.text, 0xD2800000);    // movz x0, 0
+  put32(o.text, 0xD2800000 | 93 << 5 | X8);   // movz x8, exit
+  put32(o.text, 0xD4000001);
+  o.startSize = o.text.n - o.startOff;
+}
+
+void ARM64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 a;
+  memcpy(&a, &o.text[r.off], 4);
+  if (r.kind == REL_CALL26) {
+    i64 d = (i64)(S - P);
+    if (!fits26(d)) fatal("call relocation out of range");
+    a |= (u32)((d >> 2) & 0x3ffffff);
+  } else {
+    i64 page = (i64)(S >> 12) - (i64)(P >> 12);
+    if (page < -(1 << 20) || page >= (1 << 20)) fatal("adrp relocation out of range");
+    a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
+    u32 b;
+    memcpy(&b, &o.text[r.off + 4], 4);
+    b |= (u32)(S & 0xfff) << 10;
+    memcpy(&o.text[r.off + 4], &b, 4);
+  }
+  memcpy(&o.text[r.off], &a, 4);
+}
+
+const char* ARM64::opName(u16 op) { return names[op]; }
+
+const char* ARM64::regName(u32 r, char* buf) {
+  if (r == SP) return "sp";
+  if (r == XZR) return "xzr";
+  if (r < 32) snprintf(buf, 16, "x%u", r);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 ARM64::symKind(u16 op) {
+  if (op == P_J || op == BCC || op == CBNZ || op == CBZ) return SYM_BLOCK;
+  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace a64
+
+Target* targetARM64() { return new a64::ARM64(); }
