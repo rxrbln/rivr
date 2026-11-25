@@ -21,6 +21,7 @@ enum Op : u16 {
   // rd, rn, imm = immr | imms << 8
   UBFM, SBFM,
   EXTR,     // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
+  REV, REVW, REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
   MOVZ, MOVN, MOVK,
   // cmp rn, rm / cmp rn, #imm

@@ -485,8 +485,28 @@ struct Sel : ISel {
       put(mI(i->imm == 8 ? EXTSB : i->imm == 16 ? EXTSH : EXTSW, v(i), reg(a), 0));
       break;
     case ::Op::ZExt: put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm)); break;
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    // byte swaps exist only within loads and stores (see expand.cc)
+    case ::Op::Load: {
+      Inst* u = nullptr;
+      for (Inst* x : i->users) if (x->op != ::Op::DbgValue) u = x;
+      if (!(u && u->op == ::Op::Bswap && swapLoad(u))) load(i);
+      break;
+    }
+    case ::Op::Bswap: {
+      u32 k = i->imm == 16 ? 0 : i->imm == 32 ? 1 : 2;
+      if (swapLoad(i)) put(mI((u16)(LHBRX + k), v(i), reg(a->args[0]), 0));
+      else if (!swapStores(i)) fatal("internal: byte swap outside of a load or store");
+      break;
+    }
+    case ::Op::Store:
+      if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
+        u32 k = i->size == 2 ? 0 : i->size == 4 ? 1 : 2;
+        u32 ra = reg(a), rv = reg(b->args[0]);
+        put(mS((u16)(STHBRX + k), ra, rv, 0));
+      } else {
+        store(i);
+      }
+      break;
     case ::Op::Call: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }

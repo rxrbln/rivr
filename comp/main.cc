@@ -21,6 +21,9 @@ static void usage() {
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
+          "  --no-feature LIST  use the generic code instead of these target features\n"
+          "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
+          "                misaligned, all), to test the fallbacks"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"
@@ -51,6 +54,20 @@ int main(int argc, char** argv) {
     else if (a == "--dump-mir") opt.dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
     else if (a == "--image-base" && i + 1 < argc) { base = strtoull(argv[++i], nullptr, 0); haveBase = true; }
+    else if (a == "--no-feature" && i + 1 < argc) {
+      std::string_view list = argv[++i];
+      while (!list.empty()) {
+        size_t c = list.find(',');
+        std::string_view n = list.substr(0, c);
+        u32 bit = 0;
+        if (n == "all") bit = FT_ALL;
+        for (u32 b = 1; b < FT_ALL && !bit; b <<= 1)
+          if (n == featureName(b)) bit = b;
+        if (!bit) fatal("unknown feature '%.*s'", (int)n.size(), n.data());
+        opt.noFeatures |= bit;
+        list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
+      }
+    }
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "-O0") opt.optLevel = 0;

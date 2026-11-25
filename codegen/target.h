@@ -159,7 +159,7 @@ struct Target {
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   u8 abiExt = ABI_EXT_TYPE;
-  u8 rotWidths = 0;  // native rotate widths, bit n for 8 << n
+  u32 features = 0;  // Feature bits
   RegInfo ri;
   virtual ~Target() {}
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;

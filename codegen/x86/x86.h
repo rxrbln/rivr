@@ -18,7 +18,7 @@ enum Op : u16 {
   ADD, SUB, AND, OR, XOR, IMUL,          // d, d, b
   ADDI, SUBI, ANDI, ORI, XORI,           // d, d, imm
   IMUL3,                                 // d, a, imm
-  NEG, NOT,                              // d, d
+  NEG, NOT, BSWAP,                       // d, d
   SHL, SHR, SAR, ROL, ROR,               // d, d by cl; rotates: aux = 1 for 32 bits
   SHLI, SHRI, SARI, ROLI, RORI,          // d, d, imm
   CMP, CMPI, TEST,                       // a, b / a, imm / a

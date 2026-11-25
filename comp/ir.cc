@@ -7,7 +7,7 @@ static const char* opNames[] = {
   "const", "arg", "slot", "global",
   "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
   "rotl", "rotr",
-  "neg", "not",
+  "neg", "not", "bswap",
   "eq", "ne", "lts", "les", "ltu", "leu",
   "sext", "zext",
   "load", "store",
@@ -18,6 +18,19 @@ static const char* opNames[] = {
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
+
+const char* featureName(u32 bit) {
+  switch (bit) {
+  case FT_MUL: return "mul";
+  case FT_DIV: return "div";
+  case FT_ROT32: return "rot32";
+  case FT_ROT64: return "rot64";
+  case FT_BSWAP: return "bswap";
+  case FT_BSWAP_MEM: return "bswap-mem";
+  case FT_MISALIGNED: return "misaligned";
+  default: return "?";
+  }
+}
 
 bool isPure(Op o) {
   switch (o) {
@@ -168,7 +181,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u", i->sign ? 's' : 'u', i->size * 8); break;
         case Op::Store: fprintf(out, "%u", i->size * 8); break;
         case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

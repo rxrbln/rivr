@@ -9,7 +9,7 @@ namespace x86 {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "imul", "addi", "subi", "andi", "ori", "xori", "imul3",
-  "neg", "not", "shl", "shr", "sar", "rol", "ror", "shli", "shri", "sari", "roli", "rori", "cmp", "cmpi", "test",
+  "neg", "not", "bswap", "shl", "shr", "sar", "rol", "ror", "shli", "shri", "sari", "roli", "rori", "cmp", "cmpi", "test",
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
   "cqo", "idiv", "div", "movi",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
@@ -33,7 +33,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  rotWidths = 4 | 8;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
   elfAbsWord = 1;  // R_X86_64_64
@@ -232,6 +232,7 @@ struct X64Emitter : Emitter {
       break;
     case NEG: rr(0, !m.aux, {0xF7}, 3, r0); break;
     case NOT: rr(0, !m.aux, {0xF7}, 2, r0); break;
+    case BSWAP: rex(!m.aux, 0, r0); b8(0x0F); b8(0xC8 + (r0 & 7)); break;
     case SHL: case SHR: case SAR: case ROL: case ROR: {
       static const u32 ext[] = {4, 5, 7, 0, 1};
       rr(0, !m.aux, {0xD3}, ext[m.op - SHL], r0);

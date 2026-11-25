@@ -319,6 +319,8 @@ struct Sel : ISel {
       }
       break;
     }
+    // the W forms clear the upper half, a zero extended 16-bit value stays so
+    case ::Op::Bswap: put(mI(i->imm == 64 ? REV : i->imm == 32 ? REVW : REV16W, v(i), reg(a), 0)); break;
     case ::Op::Neg: put(mR(SUB, v(i), XZR, reg(a))); break;
     case ::Op::Not: put(mR(ORN, v(i), XZR, reg(a))); break;
     case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:

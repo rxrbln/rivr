@@ -117,6 +117,12 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   case Op::SExt: case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
   case Op::Ext64: r = sign ? a : (i64)(u32)a; return true;
   case Op::Trunc64: r = canonW(a, 32); return true;
+  case Op::Bswap: {
+    u64 v = 0;
+    for (u32 k = 0; k < (u32)imm / 8; k++) v = v << 8 | ((u64)a >> (8 * k) & 0xff);
+    r = srcTy == IT_W ? canonW((i64)v, wordBits) : (i64)v;
+    return true;
+  }
   case Op::FNeg:
     if (ty != IT_F32 && ty != IT_F64) return false;
     r = a ^ (ty == IT_F32 ? 0x80000000ll : INT64_MIN);

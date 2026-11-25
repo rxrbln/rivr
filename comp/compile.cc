@@ -32,12 +32,22 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len) 
   parseTokens(toks, m);
 }
 
+std::string preludeSoft(bool w64, bool mul, bool div);
+
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   Module m;
+  u32 features = T.features & ~opt.noFeatures;
   // 32-bit targets get the runtime helpers for 64-bit integers
   if (!T.is64) {
     extern const char* prelude32;
     parseSource(m, "<builtin>", prelude32, (u32)std::string_view(prelude32).size());
+  }
+  // and targets without multiplication or division those for words
+  if (!(features & FT_MUL) || !(features & FT_DIV)) {
+    std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV));
+    char* text = (char*)malloc(soft.size() + 1);
+    memcpy(text, soft.c_str(), soft.size() + 1);
+    parseSource(m, "<builtin>", text, (u32)soft.size());
   }
   for (const char* path : inputs) {
     u32 len;
@@ -52,12 +62,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
-  M.rotWidths = T.rotWidths;
+  M.features = features;
   lowerModule(m, M);
   exitOnErrors();
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);
   for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
+  for (IRFunc* f : M.funcs) expand(M, f);
   if (opt.dumpIr) irPrint(M, stdout);
 
   // a program emits the functions reachable from main, an object all of its

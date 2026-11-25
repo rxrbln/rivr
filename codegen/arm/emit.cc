@@ -9,7 +9,7 @@ namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
-  "addi", "subi", "ubfm", "sbfm", "extr", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "movz", "movn", "movk", "cmp", "cmpi", "cset",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
@@ -41,7 +41,7 @@ ARM::ARM() {
   dwarfRA = 30;
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
-  rotWidths = 4 | 8;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
   pageSize = 0x10000;
@@ -223,6 +223,11 @@ struct A64Emitter : Emitter {
       b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case REV: case REVW: case REV16W: {
+      static const u32 base[] = {0xDAC00C00, 0x5AC00800, 0x5AC00400};
+      b32(base[m.op - REV] | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
     case EXTR: {
       u32 n = E(m.r[1]);
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));

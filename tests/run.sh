@@ -1,7 +1,8 @@
 #!/bin/sh
 # rivr - test runner: compiles tests/*.rv for each target and optimization
 # level and runs them natively or under qemu user mode emulation; also
-# linked at a high image base, as objects linked by ld.lld, and in-process
+# linked at a high image base, without target features (generic expansion),
+# as objects linked by ld.lld, and in-process
 # with --jit on the host target
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -69,8 +70,8 @@ clang_target() {
 }
 
 # compile, run and compare one program; returns non-zero on failure.
-# MODE is empty, "base" for a high image base, "obj" for an object linked
-# by ld.lld or "jit" for in-process
+# MODE is empty, "base" for a high image base, "soft" without target
+# features, "obj" for an object linked by ld.lld or "jit" for in-process
 run_test() {
 	t=$1 n=$2 exe=$OUT/$2 what="$TARGET $OPT${MODE:+ $MODE}"
 	flags=$(sed -n 's,^// flags: *,,p' $t)
@@ -80,6 +81,7 @@ run_test() {
 		code=$?
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
+		[ "$MODE" = soft ] && flags="$flags --no-feature all"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe${MODE:+.o} 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
@@ -184,6 +186,13 @@ for TARGET in $TARGETS; do
 		MODE=base
 		run_all
 		echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
+		total_fail=$((total_fail+fail))
+
+		# every target feature replaced by the generic expansion
+		pass=0 fail=0
+		MODE=soft
+		run_all
+		echo "$TARGET $OPT soft: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr

@@ -73,8 +73,8 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 9600 lines of C++, with four backend families. Built
-with `-Os` and stripped, the binary is about 238 KB.
+The bootstrap compiler is about 10900 lines of C++, with four backend families. Built
+with `-Os` and stripped, the binary is about 263 KB.
 
 Working end to end on all targets:
 
@@ -95,7 +95,9 @@ Working end to end on all targets:
   When registers run out, the cheapest choice is spilled, with uses
   weighted by loop depth (natural loops of the retreating edges). Spilled
   values go through reserved per-class scratch registers, and a copy to
-  or from a spilled value becomes one load or store.
+  or from a spilled value becomes one load or store. Before allocation,
+  machine instructions whose results nobody reads are removed, like
+  address arithmetic that selection folded into load and store offsets.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
@@ -105,8 +107,37 @@ Working end to end on all targets:
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, dominator-based common subexpression
-  elimination, demanded bits, and dead code removal. The default is still
-  `-O0`.
+  elimination, demanded bits, and dead code removal. Then byte accesses
+  combine (below). The default is still `-O0`.
+- Byte access combining (`-O1`): an `|` of shifted byte loads from
+  consecutive offsets of one base is one 16-, 32- or 64-bit load, and
+  consecutive byte stores of `v >> 8k` are one wide store, if no store or
+  call (for stores: no load either) comes between them. When the byte
+  order is the opposite of the target's, the value goes through a `Bswap`
+  op, so `q[0] as u32 << 24 | ... | q[3] as u32` is a load and `bswap` on
+  x86-64, `rev` on AArch64 and a plain `lwz` on big-endian PowerPC. The
+  combined accesses may be misaligned and are marked so.
+- Target features and generic expansion (`comp/expand.cc`): every target
+  declares what it has (word multiplication and division, 32- and 64-bit
+  rotates, byte reversal in registers or only in loads and stores,
+  misaligned access). After optimization, on every function and at every
+  level, one target-independent pass replaces the rest. Rotates become
+  shifts with counts below the width, and byte swaps become shifts and masks. A
+  misaligned access becomes byte accesses, with a byte swap folded into
+  their order. A multiplication by a constant with up to four signed
+  powers of two becomes shifts and adds, and other multiplications call
+  `__muldi3`/`__mulsi3`. Division by a power of two becomes shifts, other
+  division and remainder call `__divdi3`, `__udivsi3` and so on. These
+  helpers are rivr code using only shifts, adds and compares (`comp/prelude.cc`),
+  compiled in only when needed, as local symbols. Byte reversal on PowerPC is only
+  fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
+  stores: a `Bswap` right after its single-use load, or one that is only
+  stored; any other `Bswap` is expanded first. RISC-V (RV64GC, without Zbb) has neither
+  rotates nor byte reversal, and no guaranteed misaligned access, so combined accesses
+  turn back into byte accesses there. `--no-feature LIST` (or `all`) drops
+  features to run the fallbacks on any target. 64-bit integers on 32-bit
+  targets remain the job of legalization, which calls `__muldi3` for
+  products when the target cannot multiply.
 - Narrow integers: `i8` to `i32` (and `u8` to `u32`) are kept sign or zero
   extended in 64-bit registers. The demanded-bits pass removes an
   extension when all users read only the bits it keeps: stores of that
@@ -195,6 +226,9 @@ The run tests repeat in more modes:
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
+- `soft`: with `--no-feature all` on every target, so multiplication,
+  division, rotates, byte swaps and misaligned accesses all go through the
+  generic expansion and its helpers.
 - `jit`: in-process with `--jit`, on the host target. This mode also
   includes the gdb check of JIT code.
 
@@ -220,26 +254,33 @@ algorithm in portable C, built with `cc -O2`, and also calls OpenSSL's
 1 KiB and for the whole buffer, then reports the best of 5 runs over
 64 MiB.
 
-On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5). The clock differed
-between sessions, so only ratios from the same run compare:
+On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
 
 | Implementation | MB/s | ns/block | vs C |
 |----------------|------|----------|------|
-| rivr `-O1`, `>>>` rotates | 139 | 461 | 0.44x |
-| rivr `-O1`, rotates as shifts and `or` | 121 | 526 | 0.38x |
-| C, `cc -O2` | 317 | 202 | 1.00x |
-| OpenSSL (SHA-NI) | 2430 | 26 | 7.6x |
+| rivr `-O1` | 369 | 173 | 0.80x |
+| rivr `-O0` | 360 | 178 | 0.78x |
+| C, `cc -O2` | 463 | 138 | 1.00x |
+| OpenSSL (SHA-NI) | 2799 | 23 | 6.0x |
 
-`-O0` runs as fast as `-O1`. The main remaining costs, from the `-S`
-listing of the round loop:
+How rivr `-O1` got there, as ratios to C from runs of the same session
+(the clock differed between sessions):
 
-- Two of the nine loop-carried values are spilled (none before the
-  allocator rewrite left any of them in registers), and rotating the
-  values costs a move each.
-- Rotates written as `x >> n | x << (32 - n)` are not recognized as such;
-  `>>>` gives one `ror`.
-- Big-endian words are assembled from four byte loads instead of one load
-  and `bswap`. Array indices are computed with `shl` and `add`, instead of
+| Step | vs C |
+|------|------|
+| rotates as shifts and `or` | 0.38x |
+| `>>>` rotates | 0.44x |
+| register allocation on live ranges with holes, copy hints, spill weights | 0.73x |
+| demanded bits (no zero extensions left in the loop) | 0.77x |
+| byte loads combined into a load and `bswap`, dead address arithmetic removed | 0.79x-0.80x |
+
+The main remaining costs, from the `-S` listing of the round loop:
+
+- Two of the nine loop-carried values are spilled, and rotating the
+  values costs a move each (intervals are not split).
+- x86 two-address forms need a copy before each rotate of a value that
+  stays live.
+- Array elements are addressed with `shl`, `lea` and `add` instead of
   scaled-index addressing.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
@@ -382,9 +423,9 @@ fn i64 main() {
   `x`'s type, also as `<<<=` and `>>>=`, with shift precedence. The count
   may be any integer and is taken modulo the width, so negative counts
   rotate the other way. x86-64, AArch64 and PowerPC have native 32- and
-  64-bit rotates (`rol`/`ror`, `ror`/`extr`, `rlwnm`/`rldcl`). 8- and 16-bit
-  rotates, and all rotates on RISC-V (without Zbb), become two shifts and an
-  `or` with counts below the width.
+  64-bit rotates (`rol`/`ror`, `ror`/`extr`, `rlwnm`/`rldcl`). The generic
+  expansion turns 8- and 16-bit rotates, and all rotates on RISC-V (without
+  Zbb), into two shifts and an `or` with counts below the width.
 - **Floating point:** IEEE 754 `+ - * /`, unary `-` and comparisons, with no
   `%` or bit operations. A comparison with NaN is false, except `!=`. Float
   literals (`1.5`, `2e-3`, `1_000.25`) default to `f64` and are rounded for
@@ -409,7 +450,8 @@ fn i64 main() {
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
-| `comp/prelude.cc` | Runtime helpers in rivr for 32-bit targets |
+| `comp/expand.cc` | Generic expansion of operations a target lacks |
+| `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
 | `front/lower.cc` | AST to SSA lowering |

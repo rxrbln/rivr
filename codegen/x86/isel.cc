@@ -407,6 +407,16 @@ struct Sel : ISel {
       put(m);
       break;
     }
+    case ::Op::Bswap: {
+      // 16 bits: the swapped word shifted down
+      put(mMV(v(i), reg(a)));
+      MInst m;
+      m.op = BSWAP; m.nd = 1; m.nu = 1; m.r[0] = v(i); m.r[1] = v(i);
+      m.aux = i->imm < 64;
+      put(m);
+      if (i->imm == 16) { MInst s = m2i(SHRI, v(i), 16); s.aux = 1; put(s); }
+      break;
+    }
     case ::Op::Neg: case ::Op::Not: {
       u32 ra = reg(a);
       put(mMV(v(i), ra));

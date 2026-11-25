@@ -1,0 +1,282 @@
+// rivr - generic expansion of operations a target lacks
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Runs on every function after optimization, so the front end and the
+// optimizer use rotates, byte swaps, wide accesses, multiplication and
+// division freely. What the target's Feature bits do not cover becomes
+// shifts and masks, byte accesses, shift-add sequences or calls to the
+// runtime helpers of the builtin soft prelude (libgcc names).
+#include "simplify.h"
+
+namespace {
+
+struct Expander {
+  IRModule& M;
+  IRFunc* f;
+  Vec<Inst*> out;  // rebuilt instruction list of the current block
+  Block* cur = nullptr;
+  Loc loc;
+  u32 W;
+
+  Expander(IRModule& m, IRFunc* fn) : M(m), f(fn), W(m.wordBits) {}
+
+  bool has(u32 ft) const { return M.features & ft; }
+
+  Inst* raw(Op op, Inst* a, Inst* b) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = IT_W;
+    i->id = f->nextId++;
+    i->bb = cur;
+    i->loc = loc;
+    if (a) addArg(i, a);
+    if (b) addArg(i, b);
+    out.push(i);
+    return i;
+  }
+  Inst* k(i64 v) { Inst* c = raw(Op::Const, nullptr, nullptr); c->imm = canonW(v, W); return c; }
+  // word operation, folded when its operands allow
+  Inst* w(Op op, Inst* a, Inst* b = nullptr) {
+    if (b) {
+      Simplified s;
+      if (simplifyBinary(op, a, b, W, s)) return s.value ? s.value : k(s.k);
+    } else if (a->op == Op::Const) {
+      i64 r;
+      if (foldUnary(op, IT_W, IT_W, a->imm, 0, false, W, r)) return k(r);
+    }
+    return raw(op, a, b);
+  }
+  Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
+  static u64 mask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+
+  u32 helper(const char* name) {
+    for (u32 n = 0; n < M.funcs.n; n++)
+      if (S(M.funcs[n]->name) == std::string_view(name)) return n;
+    fatal("internal: runtime helper '%s' missing", name);
+  }
+  Inst* call(const char* name, Inst* a, Inst* b) {
+    Inst* c = raw(Op::Call, a, b);
+    c->imm = helper(name);
+    return c;
+  }
+
+  // x << s | x >> (-s mod w) on the low w bits, counts stay below w
+  Inst* rotate(Inst* i) {
+    u32 wb = (u32)i->imm;
+    Inst* x = wb < W ? w(Op::And, i->args[0], k((i64)mask(wb))) : i->args[0];
+    Inst* s = w(Op::And, i->args[1], k(wb - 1));
+    Inst* r = w(Op::And, w(Op::Neg, s), k(wb - 1));
+    if (i->op == Op::RotR) std::swap(s, r);
+    Inst* v = w(Op::Or, w(Op::Shl, x, s), w(Op::ShrL, x, r));
+    return wb < W ? w(Op::And, v, k((i64)mask(wb))) : v;
+  }
+
+  Inst* bswap(Inst* x, u32 bytes) {
+    Inst* v = nullptr;
+    for (u32 j = 0; j < bytes; j++) {
+      Inst* b = w(Op::ShrL, x, k(8 * j));
+      if (!(j + 1 == bytes && 8 * bytes == W)) b = w(Op::And, b, k(0xff));
+      b = w(Op::Shl, b, k(8 * (bytes - 1 - j)));
+      v = v ? w(Op::Or, v, b) : b;
+    }
+    return v;
+  }
+
+  // a wide access as bytes, in target order or reversed
+  bool firstHigh(bool reversed) const { return M.bigEndian != reversed; }
+  Inst* loadBytes(Inst* addr, u32 bytes, bool reversed) {
+    Inst* v = nullptr;
+    for (u32 j = 0; j < bytes; j++) {
+      Inst* b = raw(Op::Load, at(addr, j), nullptr);
+      b->size = 1;
+      u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
+      b = w(Op::Shl, b, k(sh));
+      v = v ? w(Op::Or, v, b) : b;
+    }
+    return v;
+  }
+  void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed) {
+    for (u32 j = 0; j < bytes; j++) {
+      u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
+      Inst* s = raw(Op::Store, at(addr, j), w(Op::ShrL, val, k(sh)));
+      s->ty = IT_VOID;
+      s->size = 1;
+    }
+  }
+
+  static bool misaligned(Inst* m) { return (m->op == Op::Load || m->op == Op::Store) && m->aux == 1; }
+  static Inst* onlyUser(Inst* i) {
+    Inst* x = nullptr;
+    for (Inst* u : i->users) {
+      if (u->op == Op::DbgValue) continue;
+      if (x) return nullptr;
+      x = u;
+    }
+    return x;
+  }
+  // a misaligned load that its byte swap reads in reversed order
+  bool swappedLoad(Inst* ld, Inst* next) {
+    Inst* u = onlyUser(ld);
+    return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
+  }
+  // a byte swap whose stores all write its operand's bytes reversed
+  bool swappedStores(Inst* s) {
+    bool any = false;
+    for (Inst* u : s->users) {
+      if (u->op == Op::DbgValue) continue;
+      if (!(u->op == Op::Store && misaligned(u) && u->args[1] == s && u->args[0] != s && u->size * 8u == s->imm))
+        return false;
+      any = true;
+    }
+    return any;
+  }
+
+  // a product with a constant of at most four signed powers of two
+  Inst* mulConst(Inst* x, u64 c) {
+    i32 digit[65];
+    u32 n = 0, nz = 0;
+    for (u64 v = c; v; n++) {
+      i32 d = 0;
+      if (v & 1) { d = (v & 3) == 3 ? -1 : 1; v -= (u64)(i64)d; }
+      digit[n] = d;
+      nz += d != 0;
+      v >>= 1;
+    }
+    if (nz > 4) return nullptr;
+    Inst* acc = nullptr;
+    for (u32 j = 0; j < n; j++) {
+      if (!digit[j]) continue;
+      Inst* t = w(Op::Shl, x, k(j));
+      acc = !acc ? (digit[j] > 0 ? t : w(Op::Neg, t)) : w(digit[j] > 0 ? Op::Add : Op::Sub, acc, t);
+    }
+    return acc ? acc : k(0);
+  }
+
+  Inst* divide(Inst* i) {
+    Inst* a = i->args[0], *b = i->args[1];
+    bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
+    // signed divisors only as positive powers of two
+    u64 c = b->op == Op::Const && (!sign || b->imm > 0) ? (u64)b->imm & mask(W) : 0;
+    if (c == 1) return rem ? k(0) : a;
+    if (c && !(c & (c - 1))) {
+      u32 sh = 0;
+      while (!(c >> sh & 1)) sh++;
+      if (!sign) return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
+      // round toward zero: add c - 1 to negative dividends first
+      Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
+      Inst* q = w(Op::ShrA, w(Op::Add, a, bias), k(sh));
+      return rem ? w(Op::Sub, a, w(Op::Shl, q, k(sh))) : q;
+    }
+    static const char* names[2][4] = {
+      {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
+      {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
+    };
+    return call(names[W == 64][(rem ? 2 : 0) + !sign], a, b);
+  }
+
+  // the replacement of i, or null to keep it
+  Inst* expand(Inst* i, Inst* next) {
+    Inst* a = i->args.n ? i->args[0] : nullptr;
+    switch (i->op) {
+    case Op::RotL: case Op::RotR:
+      if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64))) return nullptr;
+      return rotate(i);
+    case Op::Bswap:
+      if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && onlyUser(a) == i)
+        return loadBytes(a->args[0], a->size, true);
+      if (!has(FT_MISALIGNED) && swappedStores(i)) return nullptr;
+      if (has(FT_BSWAP) || (has(FT_BSWAP_MEM) && (swapLoad(i) || swapStores(i)))) return nullptr;
+      return bswap(a, (u32)i->imm / 8);
+    case Op::Load:
+      if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next)) return nullptr;
+      return loadBytes(a, i->size, false);
+    case Op::Mul:
+    {
+      if (i->ty != IT_W || has(FT_MUL)) return nullptr;
+      Inst* x = i->args[0], *y = i->args[1];
+      if (x->op == Op::Const) std::swap(x, y);
+      if (y->op == Op::Const)
+        if (Inst* r = mulConst(x, (u64)y->imm & mask(W))) return r;
+      return call(W == 64 ? "__muldi3" : "__mulsi3", i->args[0], i->args[1]);
+    }
+    case Op::MulHU:
+      if (!has(FT_MUL)) fatal("internal: MulHU without multiplication");
+      return nullptr;
+    case Op::DivS: case Op::DivU: case Op::RemS: case Op::RemU:
+      if (i->ty != IT_W || has(FT_DIV)) return nullptr;
+      return divide(i);
+    default: return nullptr;
+    }
+  }
+
+  void run() {
+    Vec<Inst*> dead;
+    for (Block* b : f->blocks) {
+      cur = b;
+      out.clear();
+      for (u32 j = 0; j < b->insts.n; j++) {
+        Inst* i = b->insts[j];
+        if (i->dead) continue;
+        loc = i->loc;
+        // a misaligned store as bytes, of a stored byte swap's operand reversed
+        if (i->op == Op::Store && misaligned(i) && !has(FT_MISALIGNED)) {
+          Inst* v = i->args[1];
+          bool rev = v->op == Op::Bswap && v->imm == i->size * 8u;
+          storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev);
+          dead.push(i);
+          continue;
+        }
+        Inst* r = expand(i, j + 1 < b->insts.n ? b->insts[j + 1] : nullptr);
+        if (!r) { out.push(i); continue; }
+        replaceAllUses(i, r);
+        dead.push(i);
+      }
+      b->insts.clear();
+      for (Inst* i : out) b->insts.push(i);
+    }
+    for (Inst* i : dead) {
+      for (Inst* a : i->args) removeUser(a, i);
+      i->args.clear();
+      i->dead = true;
+    }
+    irCleanup(f);
+  }
+};
+
+} // namespace
+
+static Inst* nonDbgUser(Inst* i, u32& n) {
+  Inst* x = nullptr;
+  n = 0;
+  for (Inst* u : i->users)
+    if (u->op != Op::DbgValue) { x = u; n++; }
+  return x;
+}
+
+bool swapLoad(Inst* s) {
+  Inst* a = s->args[0];
+  u32 n;
+  if (a->op != Op::Load || a->sign || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb) return false;
+  if (nonDbgUser(a, n) != s || n != 1) return false;
+  // the swap directly follows its load, no store comes between
+  Block* b = a->bb;
+  for (u32 j = 0; j + 1 < b->insts.n; j++)
+    if (b->insts[j] == a) return b->insts[j + 1] == s;
+  return false;
+}
+
+bool swapStores(Inst* s) {
+  bool any = false;
+  for (Inst* u : s->users) {
+    if (u->op == Op::DbgValue) continue;
+    if (u->op != Op::Store || u->args[1] != s || u->args[0] == s || u->size * 8u != s->imm) return false;
+    any = true;
+  }
+  return any;
+}
+
+void expand(IRModule& m, IRFunc* f) {
+  Expander e(m, f);
+  e.run();
+}

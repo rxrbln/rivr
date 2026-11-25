@@ -214,6 +214,8 @@ struct Legalizer {
       return nullptr;
     }
     case Op::Mul: {
+      // without multiplication there is no MulHU either
+      if (!(M.features & FT_MUL)) { callHelper("__muldi3", i, IT_I64); return nullptr; }
       Pair x = P(a), y = P(b);
       Inst* cross = w(Op::Add, w(Op::Mul, x.lo, y.hi), w(Op::Mul, x.hi, y.lo));
       setPair(i, w(Op::Mul, x.lo, y.lo), w(Op::Add, w(Op::MulHU, x.lo, y.lo), cross));

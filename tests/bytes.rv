@@ -1,0 +1,70 @@
+// byte loads and stores that combine into wide accesses: big and little
+// endian orders of 16, 32 and 64 bits at misaligned addresses, and patterns
+// that must stay byte accesses (a gap, a wrong shift, a store in between)
+fn u32 be32(*u8 q) { q[0] as u32 << 24 | q[1] as u32 << 16 | q[2] as u32 << 8 | q[3] as u32 }
+fn u32 le32(*u8 q) { q[0] as u32 | q[1] as u32 << 8 | q[2] as u32 << 16 | q[3] as u32 << 24 }
+fn u16 be16(*u8 q) { q[0] as u16 << 8 | q[1] as u16 }
+fn u16 le16(*u8 q) { q[1] as u16 << 8 | q[0] as u16 }
+fn u64 be64(*u8 q) {
+    q[0] as u64 << 56 | q[1] as u64 << 48 | q[2] as u64 << 40 | q[3] as u64 << 32 |
+    q[4] as u64 << 24 | q[5] as u64 << 16 | q[6] as u64 << 8 | q[7] as u64
+}
+fn u64 le64(*u8 q) {
+    q[7] as u64 << 56 | q[6] as u64 << 48 | q[5] as u64 << 40 | q[4] as u64 << 32 |
+    q[3] as u64 << 24 | q[2] as u64 << 16 | q[1] as u64 << 8 | q[0] as u64
+}
+fn put_be32(*u8 q, u32 v) {
+    q[0] = (v >> 24) as u8; q[1] = (v >> 16) as u8; q[2] = (v >> 8) as u8; q[3] = v as u8;
+}
+fn put_le32(*u8 q, u32 v) {
+    q[3] = (v >> 24) as u8; q[2] = (v >> 16) as u8; q[1] = (v >> 8) as u8; q[0] = v as u8;
+}
+fn put_be64(*u8 q, u64 v) {
+    q[0] = (v >> 56) as u8; q[1] = (v >> 48) as u8; q[2] = (v >> 40) as u8; q[3] = (v >> 32) as u8;
+    q[4] = (v >> 24) as u8; q[5] = (v >> 16) as u8; q[6] = (v >> 8) as u8; q[7] = v as u8;
+}
+fn put_le16(*u8 q, u16 v) { q[0] = v as u8; q[1] = (v >> 8) as u8; }
+fn put_be16(*u8 q, u16 v) { q[0] = (v >> 8) as u8; q[1] = v as u8; }
+// not combinable: a gap, a wrong shift, a load between the stores
+fn u32 gap(*u8 q) { q[0] as u32 << 24 | q[1] as u32 << 16 | q[3] as u32 }
+fn u32 wrong(*u8 q) { q[0] as u32 << 16 | q[1] as u32 << 8 | q[2] as u32 << 4 | q[3] as u32 }
+fn u32 between(*u8 q, *u8 r) {
+    q[0] = 0x11;
+    q[1] = r[0];
+    q[2] = 0x33;
+    q[3] = 0x44;
+    le32(q)
+}
+fn dump(*u8 p, i64 n) {
+    i64 i = 0;
+    *u8 x = "0123456789abcdef";
+    while i < n { putc(x[(p[i] >> 4) as i64]); putc(x[(p[i] & 15) as i64]); i += 1; }
+    putc('\n');
+}
+fn main() {
+    [u8; 32] b;
+    i64 i = 0;
+    while i < 32 { b[i] = (i * 37 + 11) as u8; i += 1; }
+    // misaligned offsets
+    i64 o = 1;
+    while o < 4 {
+        print_u64(be32(&b[o]) as u64); putc(' ');
+        print_u64(le32(&b[o]) as u64); putc(' ');
+        print_u64(be16(&b[o]) as u64); putc(' ');
+        print_u64(le16(&b[o]) as u64); putc(' ');
+        print_u64(be64(&b[o])); putc(' ');
+        print_u64(le64(&b[o])); putc('\n');
+        o += 1;
+    }
+    [u8; 24] s;
+    put_be32(&s[1], 0x12345678);
+    put_le32(&s[5], 0x12345678);
+    put_be64(&s[9], 0x0123456789abcdef);
+    put_le16(&s[17], 0xbeef);
+    put_be16(&s[19], 0xbeef);
+    dump(&s[0], 24);
+    println(gap(&b[2]) as i64);
+    println(wrong(&b[2]) as i64);
+    println(between(&s[0], &s[3]) as i64);
+    println(between(&s[4], &s[5]) as i64);
+}

@@ -11,6 +11,7 @@ enum class Op : u8 {
   Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrL, ShrA,
   RotL, RotR,        // imm = width in bits, the result is zero extended from it
   Neg, Not,
+  Bswap,             // reverses the low imm / 8 bytes, zero extended
   Eq, Ne, LtS, LeS, LtU, LeU,
   SExt, ZExt,        // imm = source bit width
   Load, Store,       // size in bytes, sign for loads
@@ -116,6 +117,20 @@ struct Global {
 // how the calling convention passes integers narrower than a word: upper
 // bits unspecified (x86-64, AArch64), extended by type like rivr keeps them
 // (PowerPC), or by type but 32-bit values sign-extended (RV64)
+// target features; the generic expansion (comp/expand.cc) replaces what a
+// target lacks
+enum Feature : u32 {
+  FT_MUL = 1,          // word multiplication
+  FT_DIV = 2,          // word division and remainder
+  FT_ROT32 = 4,        // 32-bit rotates
+  FT_ROT64 = 8,        // 64-bit rotates of 64-bit words
+  FT_BSWAP = 16,       // byte reversal of 16 and 32 bits and words in registers
+  FT_BSWAP_MEM = 32,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
+  FT_MISALIGNED = 64,  // wide loads and stores at any address
+  FT_ALL = 127,
+};
+const char* featureName(u32 bit);
+
 enum AbiExt : u8 { ABI_EXT_TYPE, ABI_EXT_NONE, ABI_EXT_SEXT32 };
 
 struct IRModule {
@@ -127,7 +142,7 @@ struct IRModule {
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
-  u8 rotWidths = 0;       // RotL/RotR widths the target has, bit n for 8 << n
+  u32 features = 0;       // Feature bits of the target
   bool debug = false;
   Vec<DbgType> dbgTypes;
 };
@@ -145,6 +160,11 @@ void removeEdge(Block* from, Block* to);
 void optimize(IRModule& m, IRFunc* f, u32 level);
 void irPrint(IRModule& m, FILE* out);
 void legalize(IRModule& m, IRFunc* f);
+// replaces operations the target lacks with generic sequences or helper calls
+void expand(IRModule& m, IRFunc* f);
+// a Bswap the target performs within a load or within its stores
+bool swapLoad(Inst* bswap);
+bool swapStores(Inst* bswap);
 
 struct Module;
 void lowerModule(Module& m, IRModule& M);

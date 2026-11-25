@@ -54,6 +54,7 @@ RISCV::RISCV() {
   dwarfRA = RA;
   elfMachine = 243; // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
+  features = FT_MUL | FT_DIV;  // RV64GC: no Zbb rotates or byte reversal
   elfAbs32 = 1;     // R_RISCV_32
   elfAbsWord = 2;   // R_RISCV_64
   elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D

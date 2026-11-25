@@ -464,24 +464,17 @@ struct Lower {
     }
   }
 
-  // rotate of the type's width; the count is taken modulo the width
+  // rotate of the type's width, the count is taken modulo the width;
+  // targets without it get shifts from the generic expansion
   Inst* rot(Op op, Inst* a, Inst* b, Type* t) {
     u32 w = t->bits;
     if (b->ty == IT_I64) b = isC(b) ? cnst(b->imm) : conv(Op::Trunc64, b, IT_W, false);
-    if (M.rotWidths & (w / 8)) {
-      Simplified s;
-      if (simplifyBinary(op, a, b, M.wordBits, s, w)) return norm(s.value ? s.value : icnst(s.k, a->ty), t);
-      Inst* i = emit(op, a, b);
-      i->ty = a->ty;
-      i->imm = w;
-      return norm(vn(i), t);
-    }
-    // x << s | x >> (-s mod w) on the zero extended value, counts stay below w
-    Inst* x = t->sign && w < M.wordBits ? ext(Op::ZExt, a, w) : a;
-    Inst* s = bin(Op::And, b, cnst(w - 1));
-    Inst* r = bin(Op::And, un(Op::Neg, s), cnst(w - 1));
-    if (op == Op::RotR) std::swap(s, r);
-    return norm(bin(Op::Or, bin(Op::Shl, x, s), bin(Op::ShrL, x, r)), t);
+    Simplified s;
+    if (simplifyBinary(op, a, b, M.wordBits, s, w)) return norm(s.value ? s.value : icnst(s.k, a->ty), t);
+    Inst* i = emit(op, a, b);
+    i->ty = a->ty;
+    i->imm = w;
+    return norm(vn(i), t);
   }
 
   Inst* logic(Expr* e) {

@@ -18,6 +18,7 @@ static const char* names[OP_COUNT] = {
   "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "slwi", "srwi", "srawi", "clrlwi",
   "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
   "rotlw", "rotld", "rotlwi", "rotldi",
+  "lhbrx", "lwbrx", "ldbrx", "sthbrx", "stwbrx", "stdbrx",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -30,7 +31,8 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   bigEndian = be;
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
-  rotWidths = 4 | 8;  // 64-bit rotates on 32-bit PowerPC become word pairs in legalization
+  // 64-bit rotates of 32-bit PowerPC become word pairs in legalization
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)FT_ROT64) | FT_BSWAP_MEM | FT_MISALIGNED;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
@@ -366,6 +368,17 @@ struct PpcEmitter : Emitter {
     case ROTLD: b32(30u << 26 | a << 21 | d << 16 | b << 11 | 8u << 1); break;
     case ROTLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31)); break;
     case ROTLDI: b32(rld(0, a, d, (u32)m.imm, 0)); break;
+    // indexed with RA = 0: the address register is RB
+    case LHBRX: case LWBRX: case LDBRX: {
+      static const u32 xo[] = {790, 534, 532};
+      b32(xform(d, 0, a, xo[m.op - LHBRX]));
+      break;
+    }
+    case STHBRX: case STWBRX: case STDBRX: {
+      static const u32 xo[] = {918, 662, 660};
+      b32(xform(a, 0, d, xo[m.op - STHBRX]));
+      break;
+    }
     case CMPW: b32(xform(0, d, a, 0)); break;       // L=0, cr0
     case CMPLW: b32(xform(0, d, a, 32)); break;
     case CMPWI: b32(dform(11, 0, d, m.imm)); break;

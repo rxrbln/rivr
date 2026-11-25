@@ -103,9 +103,57 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
   }
 }
 
+// removes instructions whose defs are all vregs no other instruction reads,
+// like address arithmetic that selection folded into its loads; stores,
+// calls, branches and anything defining physical registers stay
+void deadDefs(MFunc& f, Target& T) {
+  u32 nv = f.nvregs - VREG0;
+  Vec<u32> uses;
+  uses.resize(nv);
+  uses.fill(0);
+  Vec<u32> us, ds;
+  bool clob;
+  for (MBlock& mb : f.blocks)
+    for (MInst& m : mb.insts) {
+      if (m.flags & MF_DBG) continue;
+      us.clear(); ds.clear();
+      T.operands(m, us, ds, clob);
+      for (u32 u : us) if (isVreg(u)) uses[u - VREG0]++;
+    }
+  for (bool again = true; again;) {
+    again = false;
+    for (u32 b = f.blocks.n; b-- > 0;) {
+      Vec<MInst>& is = f.blocks[b].insts;
+      u32 k = 0;
+      for (u32 j = 0; j < is.n; j++) {
+        MInst& m = is[j];
+        bool dead = false;
+        if (!(m.flags & MF_DBG) && m.nd) {
+          us.clear(); ds.clear();
+          T.operands(m, us, ds, clob);
+          dead = !clob && ds.n;
+          for (u32 d : ds) {
+            if (!isVreg(d)) { dead = false; break; }
+            u32 self = 0;
+            for (u32 u : us) self += u == d;
+            if (uses[d - VREG0] != self) dead = false;
+          }
+          if (dead) {
+            for (u32 u : us) if (isVreg(u)) uses[u - VREG0]--;
+            again = true;
+          }
+        }
+        if (!dead) is[k++] = m;
+      }
+      is.resize(k);
+    }
+  }
+}
+
 } // namespace
 
 void regalloc(MFunc& f, Target& T) {
+  deadDefs(f, T);
   const RegInfo& ri = T.ri;
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> first;

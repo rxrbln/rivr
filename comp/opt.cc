@@ -5,7 +5,8 @@
 // -O1 iterates to a fixpoint: constant folding and algebraic simplification,
 // folding of constant branches, merging of straight-line blocks, dominator
 // based common subexpression elimination, removal of extensions whose users
-// only read low bits, and dead code removal by irCleanup. Instructions are never moved, so the order constraints of the
+// only read low bits, and dead code removal by irCleanup. Then byte loads
+// and stores of consecutive addresses combine into wide accesses. Instructions are never moved, so the order constraints of the
 // backends (phis first, CallHi right after its call) stay intact.
 #include "simplify.h"
 
@@ -347,6 +348,182 @@ struct Opt {
         if (!i->dead && (i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
   }
 
+  // --- combining byte accesses ---
+
+  static Inst* addrBase(Inst* a, i64& off) {
+    off = 0;
+    while (a->op == Op::Add && isC(a->args[1])) { off += a->args[1]->imm; a = a->args[0]; }
+    return a;
+  }
+  // the only user besides debug markers
+  static Inst* soleUser(Inst* i) {
+    Inst* x = nullptr;
+    for (Inst* u : i->users) {
+      if (u->op == Op::DbgValue) continue;
+      if (x) return nullptr;
+      x = u;
+    }
+    return x;
+  }
+  Inst* insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = b;
+    i->loc = loc;
+    b->insts.insert(at, i);
+    changed = true;
+    return i;
+  }
+  static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::Call || i->op == Op::Syscall; }
+  // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big
+  // endian (8 (n - 1 - d)); order 1 for little, 2 for big endian
+  static u32 byteOrder(const i64* d, const u32* sh, u32 n) {
+    u32 seen = 0, le = 1, be = 2;
+    for (u32 k = 0; k < n; k++) {
+      if (d[k] < 0 || d[k] >= (i64)n || (seen >> d[k] & 1)) return 0;
+      seen |= 1u << d[k];
+      if (sh[k] != 8 * d[k]) le = 0;
+      if (sh[k] != 8 * (n - 1 - d[k])) be = 0;
+    }
+    return le | be;
+  }
+
+  // an or-tree of shifted byte loads from consecutive addresses is one wide
+  // load, byte swapped when its order is not the target's; it may be
+  // misaligned (aux 1), which the generic expansion handles
+  void combineLoads(Block* b) {
+    Vec<Inst*> leaves, stack;
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* r = b->insts[j];
+      if (r->dead || r->op != Op::Or || r->ty != IT_W) continue;
+      Inst* top = soleUser(r);
+      if (top && top->op == Op::Or && top->bb == b) continue;
+      leaves.clear();
+      stack.clear();
+      stack.push(r);
+      while (stack.n && leaves.n <= 8) {
+        Inst* x = stack.back();
+        stack.pop();
+        if (x->op == Op::Or && (x == r || (soleUser(x) && x->bb == b))) { stack.push(x->args[0]); stack.push(x->args[1]); }
+        else leaves.push(x);
+      }
+      u32 n = leaves.n;
+      if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits) continue;
+      Inst* ld[8], *base = nullptr;
+      i64 off[8], o0 = INT64_MAX;
+      u32 sh[8];
+      bool ok = true;
+      for (u32 k = 0; k < n && ok; k++) {
+        // zero extensions keep a shifted byte that fits their width
+        Inst* x = leaves[k];
+        u32 zw = 64;
+        sh[k] = 0;
+        for (; x->op == Op::ZExt; x = x->args[0]) if (x->imm < zw) zw = (u32)x->imm;
+        if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) { sh[k] = (u32)x->args[1]->imm; x = x->args[0]; }
+        for (; x->op == Op::ZExt; x = x->args[0]) if (x->imm < zw) zw = (u32)x->imm;
+        ok = x->op == Op::Load && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
+        if (!ok) break;
+        Inst* bs = addrBase(x->args[0], off[k]);
+        ok = !base || bs == base;
+        base = bs;
+        ld[k] = x;
+        if (off[k] < o0) o0 = off[k];
+      }
+      if (!ok) continue;
+      u32 first = 0;
+      for (u32 k = 0; k < n; k++) off[k] -= o0, first = off[k] ? first : k;
+      u32 order = byteOrder(off, sh, n);
+      if (!order) continue;
+      // no store or call from the first byte load on
+      bool started = false, clob = false;
+      for (u32 q = 0; q < j && !clob; q++) {
+        Inst* y = b->insts[q];
+        for (u32 k = 0; k < n && !started; k++) started = y == ld[k];
+        if (started && clobbers(y)) clob = true;
+      }
+      if (clob) continue;
+      Inst* l = insertAt(b, j++, Op::Load, IT_W, r->loc);
+      l->size = (u8)n;
+      l->aux = 1;
+      addArg(l, ld[first]->args[0]);
+      Inst* v = l;
+      if ((order == 2) != M.bigEndian) {
+        v = insertAt(b, j++, Op::Bswap, IT_W, r->loc);
+        v->imm = 8 * n;
+        addArg(v, l);
+      }
+      replace(r, v);
+    }
+  }
+
+  // consecutive byte stores of one value shifted by multiples of 8 are one
+  // wide store, of the byte swapped value when the order is not the target's
+  void combineStores(Block* b) {
+    Vec<Inst*> g;
+    for (u32 j = 0; j < b->insts.n; j++) {
+      Inst* s = b->insts[j];
+      if (s->dead || s->op != Op::Store || s->size != 1 || s->args[1]->ty != IT_W) continue;
+      auto source = [](Inst* st, u32& t) {
+        Inst* v = st->args[1];
+        t = 0;
+        if ((v->op == Op::ShrL || v->op == Op::ShrA) && isC(v->args[1]) && v->args[1]->imm >= 0 && v->args[1]->imm < 64) {
+          t = (u32)v->args[1]->imm;
+          v = v->args[0];
+        }
+        return v;
+      };
+      u32 t0;
+      Inst* v = source(s, t0);
+      i64 o;
+      Inst* base = addrBase(s->args[0], o);
+      g.clear();
+      g.push(s);
+      u32 last[8] = {j};
+      for (u32 q = j + 1; q < b->insts.n && g.n < 8; q++) {
+        Inst* y = b->insts[q];
+        if (y->dead) continue;
+        if (y->op == Op::Load || clobbers(y)) {
+          u32 t;
+          i64 oy;
+          if (y->op != Op::Store || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base) break;
+          last[g.n] = q;
+          g.push(y);
+        }
+      }
+      for (u32 n = 8; n >= 2; n /= 2) {
+        if (n > g.n || n * 8 > M.wordBits) continue;
+        i64 off[8], o0 = INT64_MAX;
+        u32 sh[8];
+        for (u32 k = 0; k < n; k++) {
+          source(g[k], sh[k]);
+          addrBase(g[k]->args[0], off[k]);
+          if (off[k] < o0) o0 = off[k];
+        }
+        u32 first = 0;
+        for (u32 k = 0; k < n; k++) off[k] -= o0, first = off[k] ? first : k;
+        u32 order = byteOrder(off, sh, n);
+        if (!order) continue;
+        // the wide store takes the place of the last byte store
+        u32 at = last[n - 1] + 1;
+        Inst* val = v;
+        if ((order == 2) != M.bigEndian) {
+          val = insertAt(b, at++, Op::Bswap, IT_W, s->loc);
+          val->imm = 8 * n;
+          addArg(val, v);
+        }
+        Inst* w = insertAt(b, at, Op::Store, IT_VOID, s->loc);
+        w->size = (u8)n;
+        w->aux = 1;
+        addArg(w, g[first]->args[0]);
+        addArg(w, val);
+        for (u32 k = 0; k < n; k++) kill(g[k]);
+        break;
+      }
+    }
+  }
+
   void run() {
     for (u32 round = 0; round < 16; round++) {
       changed = false;
@@ -361,6 +538,8 @@ struct Opt {
       irCleanup(f);
       if (!changed) break;
     }
+    for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
+    irCleanup(f);
   }
 };
 
