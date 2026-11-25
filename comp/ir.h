@@ -106,6 +106,9 @@ void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
 void irCleanup(IRFunc* f);
+// removes one CFG edge and the matching phi operands
+void removeEdge(Block* from, Block* to);
+void optimize(IRModule& m, IRFunc* f, u32 level);
 void irPrint(IRModule& m, FILE* out);
 void legalize(IRModule& m, IRFunc* f);
 

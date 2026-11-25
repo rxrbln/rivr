@@ -130,7 +130,8 @@ void irCleanup(IRFunc* f) {
 
 void irPrint(IRModule& m, FILE* out) {
   for (IRFunc* f : m.funcs) {
-    fprintf(out, "fn %s(%u)%s {\n", S(f->name), f->nparams, f->retVal ? " -> w" : "");
+    static const char* tyNames[] = {"void", "w", "i64", "f16", "f32", "f64", "f128"};
+    fprintf(out, "fn %s(%u)%s%s {\n", S(f->name), f->nparams, f->retVal ? " -> " : "", f->retVal ? tyNames[f->retTy] : "");
     for (u32 s = 0; s < f->slots.n; s++)
       fprintf(out, "  slot%u: %u bytes, align %u\n", s, f->slots[s].size, f->slots[s].align);
     for (Block* b : f->blocks) {
@@ -170,4 +171,19 @@ void irPrint(IRModule& m, FILE* out) {
     }
     fprintf(out, "}\n\n");
   }
+}
+
+void removeEdge(Block* from, Block* to) {
+  for (u32 k = 0; k < to->preds.n; k++) {
+    if (to->preds[k] != from) continue;
+    to->preds.erase(k);
+    for (Inst* i : to->insts) {
+      if (i->op != Op::Phi || i->dead) continue;
+      removeUser(i->args[k], i);
+      i->args.erase(k);
+    }
+    break;
+  }
+  for (u32 k = 0; k < from->succs.n; k++)
+    if (from->succs[k] == to) { from->succs.erase(k); break; }
 }

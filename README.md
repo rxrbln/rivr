@@ -89,6 +89,10 @@ Working end to end on all targets:
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
+- `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
+  simplification (shared with lowering), constant branch folding, merging
+  of straight-line blocks, dominator-based common subexpression
+  elimination, and dead code removal. The default is still `-O0`.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
@@ -106,12 +110,12 @@ Working end to end on all targets:
 ```
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
-TARGETS=arm64 make test               # restrict to some targets
+TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
-Each test compares the exit code (a `// exit: N` comment, default 0) and,
+Every test runs for each target at `-O0` and `-O1`. Each test compares the exit code (a `// exit: N` comment, default 0) and,
 if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
@@ -120,6 +124,11 @@ Tests in `tests/err/` must fail to compile, and tests in `tests/warn/` must
 compile with warnings. Every `// error:` or `// warning:` comment must match
 a reported diagnostic of that kind, in order, and no other diagnostics of
 that kind may appear.
+
+Tests in `tests/opt/` run like the others. In addition, their own
+functions are checked in the `-O1` IR dump: every `// ir: text` must
+appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
+must match exactly N times.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
@@ -219,6 +228,8 @@ fn i64 main() {
 | `comp/util.*` | `Vec`, `Arena`, string interning |
 | `comp/diag.*` | Errors, warnings, notes and their options |
 | `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
+| `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
+| `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/prelude.cc` | Runtime helpers in rivr for 32-bit targets |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
@@ -245,7 +256,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
 - No move coalescing: phi copies and calling-convention moves remain as
-  `mv` instructions.
+  `mv` instructions. They are now the main overhead: `-O1` makes 64-bit
+  code less than 1% smaller, and 32-bit PPC code about 5% smaller.
 - No runtime bounds checks yet; only constant indices are checked at
   compile time.
 - Float to integer conversion of out-of-range values or NaN is

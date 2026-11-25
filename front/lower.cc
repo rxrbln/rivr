@@ -7,75 +7,7 @@
 // in stack slots.
 #include "ast.h"
 #include "ir.h"
-
-static i64 extConst(i64 v, u32 bits, bool sign) {
-  u32 sh = 64 - bits;
-  return sign ? (i64)((u64)v << sh) >> sh : (i64)(((u64)v << sh) >> sh);
-}
-
-// 32-bit words fold with 32-bit semantics and stay sign extended
-static bool foldBin32(Op op, i64 a, i64 b, i64& r) {
-  u32 ua = (u32)a, ub = (u32)b;
-  i32 sa = (i32)ua, sb = (i32)ub;
-  u32 v;
-  switch (op) {
-  case Op::Add: v = ua + ub; break;
-  case Op::Sub: v = ua - ub; break;
-  case Op::Mul: v = ua * ub; break;
-  case Op::DivS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? ua : (u32)(sa / sb); break;
-  case Op::RemS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? 0 : (u32)(sa % sb); break;
-  case Op::DivU: if (!ub) return false; v = ua / ub; break;
-  case Op::RemU: if (!ub) return false; v = ua % ub; break;
-  case Op::And: v = ua & ub; break;
-  case Op::Or: v = ua | ub; break;
-  case Op::Xor: v = ua ^ ub; break;
-  case Op::Shl: v = ua << (ub & 31); break;
-  case Op::ShrL: v = ua >> (ub & 31); break;
-  case Op::ShrA: v = (u32)(sa >> (ub & 31)); break;
-  case Op::Eq: v = ua == ub; break;
-  case Op::Ne: v = ua != ub; break;
-  case Op::LtS: v = sa < sb; break;
-  case Op::LeS: v = sa <= sb; break;
-  case Op::LtU: v = ua < ub; break;
-  case Op::LeU: v = ua <= ub; break;
-  case Op::MulHU: v = (u32)(((u64)ua * ub) >> 32); break;
-  default: return false;
-  }
-  r = (i32)v;
-  return true;
-}
-
-static bool foldBin(Op op, i64 a, i64 b, i64& r) {
-  u64 ua = (u64)a, ub = (u64)b;
-  switch (op) {
-  case Op::Add: r = (i64)(ua + ub); return true;
-  case Op::Sub: r = (i64)(ua - ub); return true;
-  case Op::Mul: r = (i64)(ua * ub); return true;
-  case Op::DivS:
-    if (!b) return false;
-    r = (a == INT64_MIN && b == -1) ? a : a / b;
-    return true;
-  case Op::RemS:
-    if (!b) return false;
-    r = (a == INT64_MIN && b == -1) ? 0 : a % b;
-    return true;
-  case Op::DivU: if (!b) return false; r = (i64)(ua / ub); return true;
-  case Op::RemU: if (!b) return false; r = (i64)(ua % ub); return true;
-  case Op::And: r = a & b; return true;
-  case Op::Or: r = a | b; return true;
-  case Op::Xor: r = a ^ b; return true;
-  case Op::Shl: r = (i64)(ua << (b & 63)); return true;
-  case Op::ShrL: r = (i64)(ua >> (b & 63)); return true;
-  case Op::ShrA: r = a >> (b & 63); return true;
-  case Op::Eq: r = a == b; return true;
-  case Op::Ne: r = a != b; return true;
-  case Op::LtS: r = a < b; return true;
-  case Op::LeS: r = a <= b; return true;
-  case Op::LtU: r = ua < ub; return true;
-  case Op::LeU: r = ua <= ub; return true;
-  default: return false;
-  }
-}
+#include "fold.h"
 
 struct Lower {
   IRModule& M;
@@ -114,7 +46,7 @@ struct Lower {
     return i;
   }
   // word constants are kept sign extended from the word size
-  i64 canon(i64 v) { return M.wordBits == 32 ? (i64)(i32)(u32)v : v; }
+  i64 canon(i64 v) { return canonW(v, M.wordBits); }
   Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return i; }
   Inst* icnst(i64 v, u8 ty) {
     if (ty != IT_I64) return cnst(v);
@@ -123,10 +55,7 @@ struct Lower {
     i->ty = IT_I64;
     return i;
   }
-  bool fold(Op op, Inst* a, Inst* b, i64& r) {
-    if (a->ty == IT_W && M.wordBits == 32) return foldBin32(op, a->imm, b->imm, r);
-    return foldBin(op, a->imm, b->imm, r);
-  }
+  bool fold(Op op, Inst* a, Inst* b, i64& r) { return foldBinary(op, a->ty, a->imm, b->imm, M.wordBits, r); }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
   Inst* bin(Op op, Inst* a, Inst* b) {
@@ -146,7 +75,8 @@ struct Lower {
     return i;
   }
   Inst* un(Op op, Inst* a) {
-    if (isC(a)) return icnst(op == Op::Neg ? (i64)(0 - (u64)a->imm) : ~a->imm, a->ty);
+    i64 r;
+    if (isC(a) && foldUnary(op, a->ty, a->ty, a->imm, 0, false, M.wordBits, r)) return icnst(r, a->ty);
     Inst* i = emit(op, a);
     i->ty = a->ty;
     return i;
@@ -161,50 +91,14 @@ struct Lower {
   u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
   Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return i; }
   // constants are folded at their own precision
-  static double fval(Inst* c) {
-    if (c->ty == IT_F32) { float f; u32 u = (u32)c->imm; memcpy(&f, &u, 4); return f; }
-    double d;
-    memcpy(&d, &c->imm, 8);
-    return d;
-  }
-  Inst* fconst(double v, u8 ty) {
-    if (ty == IT_F32) { float f = (float)v; u32 u; memcpy(&u, &f, 4); return fcnst(u, ty); }
-    u64 u;
-    memcpy(&u, &v, 8);
-    return fcnst(u, ty);
-  }
+  static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
+  Inst* fconst(double v, u8 ty) { return fcnst((u64)encodeFloat(ty, v), ty); }
   static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F32 || c->ty == IT_F64); }
   Inst* fbin(Op op, Inst* a, Inst* b) {
     u8 ty = a->ty;
-    if (foldable(a) && foldable(b)) {
-      if (ty == IT_F32) {
-        float x = (float)fval(a), y = (float)fval(b);
-        switch (op) {
-        case Op::FAdd: return fconst(x + y, ty);
-        case Op::FSub: return fconst(x - y, ty);
-        case Op::FMul: return fconst(x * y, ty);
-        case Op::FDiv: return fconst(x / y, ty);
-        case Op::FEq: return cnst(x == y);
-        case Op::FNe: return cnst(x != y);
-        case Op::FLt: return cnst(x < y);
-        case Op::FLe: return cnst(x <= y);
-        default: break;
-        }
-      } else {
-        double x = fval(a), y = fval(b);
-        switch (op) {
-        case Op::FAdd: return fconst(x + y, ty);
-        case Op::FSub: return fconst(x - y, ty);
-        case Op::FMul: return fconst(x * y, ty);
-        case Op::FDiv: return fconst(x / y, ty);
-        case Op::FEq: return cnst(x == y);
-        case Op::FNe: return cnst(x != y);
-        case Op::FLt: return cnst(x < y);
-        case Op::FLe: return cnst(x <= y);
-        default: break;
-        }
-      }
-    }
+    i64 r;
+    if (foldable(a) && foldable(b) && foldBinary(op, ty, a->imm, b->imm, M.wordBits, r))
+      return isFCmp(op) ? cnst(r) : fcnst((u64)r, ty);
     Inst* i = emit(op, a, b);
     i->ty = isFCmp(op) ? (u8)IT_W : ty;
     return i;

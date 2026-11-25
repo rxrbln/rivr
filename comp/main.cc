@@ -25,6 +25,7 @@ static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
           "  -o FILE       output executable (default a.out)\n"
+          "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
   const char* out = nullptr;
   std::string target = "rv64";
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
+  u32 optLevel = 0;
   Vec<const char*> inputs;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -53,6 +55,8 @@ int main(int argc, char** argv) {
     else if (a == "--dump-mir") dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
+    else if (a == "-O0") optLevel = 0;
+    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") optLevel = 1;
     else if (diagOption(a)) continue;
     else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);
@@ -95,6 +99,7 @@ int main(int argc, char** argv) {
   exitOnErrors();
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);
+  for (IRFunc* f : M.funcs) optimize(M, f, optLevel);
   if (dumpIr) irPrint(M, stdout);
 
   // only functions reachable from main are emitted

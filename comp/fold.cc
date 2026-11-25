@@ -1,0 +1,151 @@
+// rivr - constant evaluation shared by lowering and the optimizer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "fold.h"
+
+i64 extConst(i64 v, u32 bits, bool sign) {
+  u32 sh = 64 - bits;
+  return sign ? (i64)((u64)v << sh) >> sh : (i64)(((u64)v << sh) >> sh);
+}
+
+double decodeFloat(u8 ty, i64 bits) {
+  if (ty == IT_F32) { float f; u32 u = (u32)bits; memcpy(&f, &u, 4); return f; }
+  double d;
+  memcpy(&d, &bits, 8);
+  return d;
+}
+
+i64 encodeFloat(u8 ty, double v) {
+  if (ty == IT_F32) { float f = (float)v; u32 u; memcpy(&u, &f, 4); return u; }
+  i64 b;
+  memcpy(&b, &v, 8);
+  return b;
+}
+
+static bool fold32(Op op, i64 a, i64 b, i64& r) {
+  u32 ua = (u32)a, ub = (u32)b;
+  i32 sa = (i32)ua, sb = (i32)ub;
+  u32 v;
+  switch (op) {
+  case Op::Add: v = ua + ub; break;
+  case Op::Sub: v = ua - ub; break;
+  case Op::Mul: v = ua * ub; break;
+  case Op::DivS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? ua : (u32)(sa / sb); break;
+  case Op::RemS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? 0 : (u32)(sa % sb); break;
+  case Op::DivU: if (!ub) return false; v = ua / ub; break;
+  case Op::RemU: if (!ub) return false; v = ua % ub; break;
+  case Op::And: v = ua & ub; break;
+  case Op::Or: v = ua | ub; break;
+  case Op::Xor: v = ua ^ ub; break;
+  case Op::Shl: v = ua << (ub & 31); break;
+  case Op::ShrL: v = ua >> (ub & 31); break;
+  case Op::ShrA: v = (u32)(sa >> (ub & 31)); break;
+  case Op::Eq: v = ua == ub; break;
+  case Op::Ne: v = ua != ub; break;
+  case Op::LtS: v = sa < sb; break;
+  case Op::LeS: v = sa <= sb; break;
+  case Op::LtU: v = ua < ub; break;
+  case Op::LeU: v = ua <= ub; break;
+  case Op::MulHU: v = (u32)(((u64)ua * ub) >> 32); break;
+  default: return false;
+  }
+  r = (i32)v;
+  return true;
+}
+
+static bool fold64(Op op, i64 a, i64 b, i64& r) {
+  u64 ua = (u64)a, ub = (u64)b;
+  switch (op) {
+  case Op::Add: r = (i64)(ua + ub); return true;
+  case Op::Sub: r = (i64)(ua - ub); return true;
+  case Op::Mul: r = (i64)(ua * ub); return true;
+  case Op::DivS: if (!b) return false; r = (a == INT64_MIN && b == -1) ? a : a / b; return true;
+  case Op::RemS: if (!b) return false; r = (a == INT64_MIN && b == -1) ? 0 : a % b; return true;
+  case Op::DivU: if (!b) return false; r = (i64)(ua / ub); return true;
+  case Op::RemU: if (!b) return false; r = (i64)(ua % ub); return true;
+  case Op::And: r = a & b; return true;
+  case Op::Or: r = a | b; return true;
+  case Op::Xor: r = a ^ b; return true;
+  case Op::Shl: r = (i64)(ua << (b & 63)); return true;
+  case Op::ShrL: r = (i64)(ua >> (b & 63)); return true;
+  case Op::ShrA: r = a >> (b & 63); return true;
+  case Op::Eq: r = a == b; return true;
+  case Op::Ne: r = a != b; return true;
+  case Op::LtS: r = a < b; return true;
+  case Op::LeS: r = a <= b; return true;
+  case Op::LtU: r = ua < ub; return true;
+  case Op::LeU: r = ua <= ub; return true;
+  default: return false;
+  }
+}
+
+// at the precision of the operands, f32 arithmetic is done in float
+template<class F> static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
+  switch (op) {
+  case Op::FAdd: r = encodeFloat(ty, x + y); return true;
+  case Op::FSub: r = encodeFloat(ty, x - y); return true;
+  case Op::FMul: r = encodeFloat(ty, x * y); return true;
+  case Op::FDiv: r = encodeFloat(ty, x / y); return true;
+  case Op::FEq: r = x == y; return true;
+  case Op::FNe: r = x != y; return true;
+  case Op::FLt: r = x < y; return true;
+  case Op::FLe: r = x <= y; return true;
+  default: return false;
+  }
+}
+
+bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r) {
+  if (ty == IT_F32) return foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r);
+  if (ty == IT_F64) return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
+  if (isFloatTy(ty)) return false;
+  if (ty == IT_W && wordBits == 32) return fold32(op, a, b, r);
+  return fold64(op, a, b, r);
+}
+
+bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, i64& r) {
+  bool w32 = wordBits == 32;
+  switch (op) {
+  case Op::Neg: r = srcTy == IT_W ? canonW((i64)(0 - (u64)a), wordBits) : (i64)(0 - (u64)a); return true;
+  case Op::Not: r = srcTy == IT_W ? canonW(~a, wordBits) : ~a; return true;
+  case Op::SExt: case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
+  case Op::Ext64: r = sign ? a : (i64)(u32)a; return true;
+  case Op::Trunc64: r = canonW(a, 32); return true;
+  case Op::FNeg:
+    if (ty != IT_F32 && ty != IT_F64) return false;
+    r = a ^ (ty == IT_F32 ? 0x80000000ll : INT64_MIN);
+    return true;
+  case Op::FConv:
+    if ((ty != IT_F32 && ty != IT_F64) || (srcTy != IT_F32 && srcTy != IT_F64)) return false;
+    r = encodeFloat(ty, decodeFloat(srcTy, a));
+    return true;
+  case Op::IToF: {
+    if (ty != IT_F32 && ty != IT_F64) return false;
+    // the word holds an unsigned value of its own width
+    u64 u = srcTy == IT_W && w32 ? (u64)(u32)a : (u64)a;
+    if (ty == IT_F32) {
+      float f = sign ? (float)a : (float)u;
+      u32 b;
+      memcpy(&b, &f, 4);
+      r = b;
+    } else {
+      r = encodeFloat(ty, sign ? (double)a : (double)u);
+    }
+    return true;
+  }
+  case Op::FToI: {
+    if (srcTy != IT_F32 && srcTy != IT_F64) return false;
+    double v = decodeFloat(srcTy, a);
+    u32 bits = ty == IT_W && w32 ? 32 : 64;
+    double lim = bits == 32 ? 4294967296.0 : 18446744073709551616.0;
+    if (sign) {
+      if (!(v >= -lim / 2 && v < lim / 2)) return false;
+      r = canonW((i64)v, bits == 32 ? 32 : 64);
+    } else {
+      if (!(v > -1.0 && v < lim)) return false;
+      r = canonW((i64)(u64)v, bits == 32 ? 32 : 64);
+    }
+    return true;
+  }
+  default: return false;
+  }
+}
