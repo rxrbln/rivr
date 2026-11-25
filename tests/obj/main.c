@@ -1,0 +1,21 @@
+// rivr - C calling a rivr object
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include <stdio.h>
+#include <stdbool.h>
+
+long add3(long a, long b, long c);
+long widen(int k);
+long widenu(unsigned k);
+int lowbyte(unsigned char c, short s);
+long pick(bool b, long x, long y);
+double scale(double x, float y, int k);
+long sum(const long* p, long n);
+unsigned char nth(long k);
+
+int main(void) {
+  long a[5] = {1, 2, 3, 4, 5};
+  printf("%ld %ld %ld %d\n", add3(1, -2, 40), widen(-5), widenu(0xfffffffbu), lowbyte(200, -300));
+  printf("%ld %ld %g %ld %c\n", pick(true, 7, 8), pick(false, 7, 8), scale(1.5, 2.0f, -3), sum(a, 5), nth(2));
+  return 0;
+}

@@ -112,14 +112,20 @@ struct Global {
   bool ro = true;
 };
 
+// how the calling convention passes integers narrower than a word: upper
+// bits unspecified (x86-64, AArch64), extended by type like rivr keeps them
+// (PowerPC), or by type but 32-bit values sign-extended (RV64)
+enum AbiExt : u8 { ABI_EXT_TYPE, ABI_EXT_NONE, ABI_EXT_SEXT32 };
+
 struct IRModule {
   Arena A;
   Vec<IRFunc*> funcs;
   Vec<Global> globals;
   u32 mainIdx = 0;
-  bool mainRet = false;
+  bool hasMain = false;
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
+  u8 abiExt = 0;          // AbiExt of the target
   bool debug = false;
   Vec<DbgType> dbgTypes;
 };

@@ -109,6 +109,11 @@ struct Reloc {
   i64 addend;
 };
 
+// an ELF relocation for a Reloc: the addend adds to the Reloc addend and
+// the referenced function or data; atLabel refers to a local label at the
+// Reloc offset instead (the low part of a RISC-V PC-relative pair)
+struct ElfReloc { u32 off; u32 type; i64 addend; bool atLabel; };
+
 // debug info: a line table row and a call frame event, at text offsets
 struct LineRow { u32 off, file, line; };
 struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
@@ -120,6 +125,7 @@ struct ObjFunc {
   Sym name = 0;
   u32 off = 0, size = 0;
   bool emitted = false;
+  bool local = false;       // not exported from an object, like built-in helpers
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;
   Vec<VarRange> vars;
@@ -151,6 +157,8 @@ struct Target {
   i32 cfaEntry = 0;
   bool raOnStack = false;
   u64 baseAddr = 0x10000;
+  u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  u8 abiExt = ABI_EXT_TYPE;
   RegInfo ri;
   virtual ~Target() {}
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
@@ -163,6 +171,8 @@ struct Target {
   virtual void emit(MFunc& f, Obj& o) = 0;
   virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy) = 0;
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
+  // ELF relocations of r in a relocatable object, see ElfReloc
+  virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
   virtual const char* opName(u16 op) = 0;
   virtual const char* regName(u32 r, char* buf) = 0;
   virtual u8 symKind(u16 op) = 0;

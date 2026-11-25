@@ -52,7 +52,10 @@ RISCV::RISCV() {
   dwarfSP = SP;
   dwarfRA = RA;
   elfMachine = 243; // EM_RISCV
-  elfFlags = 0;
+  abiExt = ABI_EXT_SEXT32;
+  elfAbs32 = 1;     // R_RISCV_32
+  elfAbsWord = 2;   // R_RISCV_64
+  elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
   pageSize = 4096;
   baseAddr = 0x10000;
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
@@ -359,3 +362,10 @@ u8 RISCV::symKind(u16 op) {
 } // namespace riscv
 
 Target* targetRV64() { return new riscv::RISCV(); }
+
+// auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
+void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.skind == RS_FUNC) { out.push(ElfReloc{r.off, 19, 0, false}); return; }
+  out.push(ElfReloc{r.off, 23, 0, false});      // R_RISCV_PCREL_HI20
+  out.push(ElfReloc{r.off + 4, 24, 0, true});   // R_RISCV_PCREL_LO12_I
+}

@@ -116,4 +116,5 @@ struct Module {
 };
 
 void parseTokens(Vec<Token>& toks, Module& m);
-void sema(Module& m, u32 ptrBytes);
+// a program needs main, an object exports all functions
+void sema(Module& m, u32 ptrBytes, bool program);

@@ -73,8 +73,8 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 9300 lines of C++, with four backend families. Built
-with `-Os` and stripped, the binary is about 230 KB.
+The bootstrap compiler is about 9600 lines of C++, with four backend families. Built
+with `-Os` and stripped, the binary is about 238 KB.
 
 Working end to end on all targets:
 
@@ -120,6 +120,24 @@ Working end to end on all targets:
   same time), flushes the instruction cache, and calls `main` through the
   host ABI. The process exits with `main`'s result, as the executable's
   `_start` does.
+- `-c` writes a relocatable ELF object for the system linker (GNU `ld`,
+  `ld.lld`, or `gcc` with libc). It contains unlinked code and data with
+  RELA relocations in each target's standard types, for example
+  `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21`, `R_RISCV_PCREL_HI20` with
+  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA`. With `-g`, the debug
+  sections carry relocations for their addresses and section offsets.
+  - An object exports all functions of its sources and needs no `main`, so
+    C code can call rivr functions as a library. The built-in 32-bit helpers
+    stay local symbols, so they cannot clash with libgcc.
+  - An object with `main` carries a weak `_start`, so it links standalone
+    into a static executable, while a C runtime's `_start` takes precedence.
+  - `main` without a result returns 0, also to a C runtime.
+- rivr functions follow each platform's C calling convention, including
+  how narrow integers are passed. x86-64 and AArch64 leave the upper bits
+  of narrow arguments unspecified, so rivr extends `i8`..`u32` and `bool`
+  parameters on entry. RV64 sign-extends 32-bit values, `u32` too, so
+  rivr converts `u32` arguments and results at calls, returns and entry.
+  PowerPC extends by type, which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address; ppc32 uses absolute addresses,
   which wrap in 32 bits). The code runs at any address, which
@@ -133,6 +151,7 @@ make test             # compiles tests/*.rv for every target, runs them under qe
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
+build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
@@ -141,10 +160,20 @@ if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
 
-The run tests repeat in two more modes:
+The run tests repeat in more modes:
 
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
   every target. This checks the code model that the JIT relies on.
+- `obj`: compiled with `-c` and linked by `ld.lld`, on every target. In
+  addition:
+  - clang compiles the freestanding C caller `tests/obj/check.c` for the
+    target. It calls the rivr library `tests/obj/lib.rv` with integer,
+    narrow, `bool`, float and pointer arguments, so this checks the C ABI
+    on all six targets.
+  - On the host, gcc links `tests/obj/main.c` with libc.
+  - The `-g` object `tests/debug.rv`, linked, must pass
+    `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
+    also pass the gdb check.
 - `jit`: in-process with `--jit`, on the host target. This mode also
   includes the gdb check of JIT code.
 
@@ -257,7 +286,8 @@ fn i64 main() {
 ```
 
 - **Functions:** `fn type name(type a, type b) { ... }`. If the name follows
-  `fn` directly, as in `fn main()`, the function returns nothing. The body
+  `fn` directly, as in `fn main()`, the function returns nothing (`main`
+  then exits with 0). The body
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
   and fixed arrays `[T; N]`. `f16` and `f128` are reserved and reported as not
@@ -312,9 +342,10 @@ fn i64 main() {
 | `front/lower.cc` | AST to SSA lowering |
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
-| `codegen/link.*` | Layout and relocation at any address, shared by both outputs |
-| `codegen/elf.cc` | ELF32/ELF64 image writer: executables and JIT symbol files |
+| `codegen/link.*` | Layout and relocation at any address, shared by executables and JIT |
+| `codegen/elf.cc` | ELF32/ELF64 writer: executables, JIT symbol files, relocatable objects |
 | `codegen/jit.*` | Host detection, executable mapping, gdb JIT interface, calling `main` |
+| `tests/obj/` | rivr library called from C: freestanding on every target, with libc natively |
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations |
@@ -358,7 +389,15 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - It is tested natively on x86-64 only. On the other hosts it relies on
     `__builtin___clear_cache` and the ABI code paths, including function
     descriptors for ELFv1 ppc64 big endian, which have not run yet.
-- Not yet implemented: structs, globals, and ELF relocatable output.
+- Objects, current scope:
+  - An object holds everything compiled into it, the runtime library
+    sources included. Two objects built from the same runtime sources
+    therefore define the same symbols twice.
+  - rivr cannot call C functions yet: there is no `extern`, and no calls
+    through PLT stubs or TOC-restoring `nop`s on ppc64.
+  - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
+    them.
+- Not yet implemented: structs, globals and writable data.
 
 ## Open questions
 

@@ -1,4 +1,5 @@
-// rivr - ELF image writer, ELF32/ELF64 in either byte order
+// rivr - ELF writer, ELF32/ELF64 in either byte order: static executables,
+// JIT symbol files and relocatable objects share sections and symbols
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/link.h"
@@ -7,11 +8,13 @@
 
 namespace {
 
+enum { ET_REL = 1, ET_EXEC = 2 };
 enum { PT_LOAD = 1, PT_GNU_STACK = 0x6474e551 };
 enum { PF_X = 1, PF_W = 2, PF_R = 4 };
-enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3 };
-enum { SHF_ALLOC = 2, SHF_EXECINSTR = 4 };
-enum { STB_LOCAL = 0, STB_GLOBAL = 1, STT_OBJECT = 1, STT_FUNC = 2 };
+enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4 };
+enum { SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
+enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
+enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
 
 // fields in target byte order; addresses, offsets and sizes are word sized
 struct Out {
@@ -30,108 +33,249 @@ u32 addStr(Vec<u8>& tab, const char* s) {
   return o;
 }
 
-void sym(Out& st, u32 name, u8 info, u16 shndx, u64 value, u64 size) {
-  if (st.is64) {
-    st.u32_(name); st.u8_(info); st.u8_(0); st.u16_(shndx); st.word(value); st.word(size);
-  } else {
-    st.u32_(name); st.word(value); st.word(size); st.u8_(info); st.u8_(0); st.u16_(shndx);
-  }
-}
-
-// ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
-void phdr(Out& o, u32 type, u32 flags, u64 off, u64 va, u64 filesz, u64 memsz, u64 align) {
-  o.u32_(type);
-  if (o.is64) o.u32_(flags);
-  o.word(off); o.word(va); o.word(va); o.word(filesz); o.word(memsz);
-  if (!o.is64) o.u32_(flags);
-  o.word(align);
-}
-
-void shdr(Out& o, u32 name, u32 type, u64 flags, u64 addr, u64 off, u64 size, u32 link, u32 info,
-          u64 align, u64 entsize) {
-  o.u32_(name); o.u32_(type); o.word(flags); o.word(addr); o.word(off);
-  o.word(size); o.u32_(link); o.u32_(info); o.word(align); o.word(entsize);
-}
-
 void append(Vec<u8>& dst, const Vec<u8>& src) { for (u8 c : src) dst.push(c); }
+
+struct Sec {
+  u32 name, type;
+  u64 flags, addr, off, size;
+  u32 link, info;
+  u64 align, entsize;
+  const Vec<u8>* data;  // nullptr: no file contents
+  bool fixed;           // loaded at off, the others follow in order
+};
+struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; };
+struct Seg { u32 type, flags; u64 off, va, size; };
+
+// sections and symbols of one ELF file; locals precede globals in .symtab
+struct ElfFile {
+  Target& T;
+  bool be, is64;
+  Vec<Sec> secs;
+  Vec<u8> shstr, str;
+  Vec<Sym> locals, globals;
+  Vec<Vec<u8>> owned;   // generated section contents
+
+  explicit ElfFile(Target& t) : T(t), be(t.bigEndian), is64(t.is64) {
+    shstr.push((u8)0);
+    str.push((u8)0);
+    secs.push(Sec{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr, false});
+  }
+  u16 section(const char* name, u32 type, u64 flags, u64 addr, u64 size, u64 align, const Vec<u8>* data) {
+    secs.push(Sec{addStr(shstr, name), type, flags, addr, 0, size, 0, 0, align, 0, data, false});
+    return (u16)(secs.n - 1);
+  }
+  u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size) {
+    locals.push(Sym{*name ? addStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size});
+    return locals.n;
+  }
+  // global symbol indices follow all locals, they are final after the last local
+  u32 global(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size) {
+    globals.push(Sym{addStr(str, name), (u8)(bind << 4 | type), shndx, value, size});
+    return globals.n - 1;
+  }
+  u32 globalIndex(u32 g) const { return 1 + locals.n + g; }
+
+  void symbol(Out& st, const Sym& s) {
+    if (is64) {
+      st.u32_(s.name); st.u8_(s.info); st.u8_(0); st.u16_(s.shndx); st.word(s.value); st.word(s.size);
+    } else {
+      st.u32_(s.name); st.word(s.value); st.word(s.size); st.u8_(s.info); st.u8_(0); st.u16_(s.shndx);
+    }
+  }
+  // ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
+  void phdr(Out& o, const Seg& s) {
+    o.u32_(s.type);
+    if (is64) o.u32_(s.flags);
+    o.word(s.off); o.word(s.va); o.word(s.va); o.word(s.size); o.word(s.size);
+    if (!is64) o.u32_(s.flags);
+    o.word(s.type == PT_LOAD ? T.pageSize : 16);
+  }
+
+  void finish(Vec<u8>& out, u16 type, u64 entry, const Vec<Seg>& segs) {
+    u32 ehsize = is64 ? 64 : 52, phsize = is64 ? 56 : 32, shsize = is64 ? 64 : 40;
+    Out st{Vec<u8>(), be, is64};
+    symbol(st, Sym{0, 0, 0, 0, 0});
+    for (Sym& s : locals) symbol(st, s);
+    for (Sym& s : globals) symbol(st, s);
+    u32 symIdx = secs.n;
+    for (Sec& s : secs) if (s.type == SHT_RELA) s.link = symIdx;
+    Sec& sy = secs[section(".symtab", SHT_SYMTAB, 0, 0, st.b.n, 8, &st.b)];
+    sy.link = symIdx + 1;
+    sy.info = 1 + locals.n;
+    sy.entsize = is64 ? 24 : 16;
+    section(".strtab", SHT_STRTAB, 0, 0, str.n, 1, &str);
+    u32 nShs = addStr(shstr, ".shstrtab");
+    secs.push(Sec{nShs, SHT_STRTAB, 0, 0, 0, shstr.n, 0, 0, 1, 0, &shstr, false});
+
+    Out img{Vec<u8>(), be, is64};
+    const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, 0};
+    for (u8 c : ident) img.u8_(c);
+    img.u16_(type);
+    img.u16_(T.elfMachine);
+    img.u32_(1);
+    img.word(entry);
+    img.word(segs.n ? ehsize : 0);  // phoff
+    u32 shoffPos = img.b.n;
+    img.word(0);                    // shoff, patched below
+    img.u32_(T.elfFlags);
+    img.u16_(ehsize); img.u16_(segs.n ? phsize : 0); img.u16_(segs.n); img.u16_(shsize); img.u16_(secs.n);
+    img.u16_(secs.n - 1);           // shstrndx
+    for (const Seg& s : segs) phdr(img, s);
+    for (Sec& s : secs) {
+      if (!s.fixed || !s.data) continue;
+      padTo(img.b, s.off);
+      append(img.b, *s.data);
+    }
+    for (Sec& s : secs) {
+      if (s.fixed || !s.type) continue;
+      padTo(img.b, alignUp(img.b.n, s.align < 8 ? 8 : s.align));
+      s.off = img.b.n;
+      if (s.data) append(img.b, *s.data);
+    }
+    padTo(img.b, alignUp(img.b.n, 8));
+    setN(&img.b[shoffPos], img.b.n, is64 ? 8 : 4, be);
+    for (Sec& s : secs) {
+      img.u32_(s.name); img.u32_(s.type); img.word(s.flags); img.word(s.addr); img.word(s.off);
+      img.word(s.size); img.u32_(s.link); img.u32_(s.info); img.word(s.align); img.word(s.entsize);
+    }
+    out = std::move(img.b);
+  }
+};
+
+// data objects and functions; local functions are not exported
+void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, u16 roIdx, u64 textVA, u64 roVA, Vec<u32>& funcSym) {
+  if (roIdx)
+    for (u32 g = 0; g < o.dataOff.n; g++)
+      e.local(S(o.dataName[g]), STT_OBJECT, roIdx, roVA + o.dataOff[g],
+              (g + 1 < o.dataOff.n ? o.dataOff[g + 1] : o.rodata.n) - o.dataOff[g]);
+  funcSym.resize(o.funcs.n);
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && o.funcs[i].local)
+      funcSym[i] = e.local(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size);
+}
+
+void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, u64 textVA, u8 startBind, Vec<u32>& funcSym) {
+  if (o.startSize) e.global("_start", startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && !o.funcs[i].local)
+      funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
+                                          textVA + o.funcs[i].off, o.funcs[i].size));
+}
+
+// one RELA entry: offset, symbol and type, addend
+void rela(Out& r, u64 off, u32 sym, u32 type, i64 addend) {
+  r.word(off);
+  if (r.is64) r.word((u64)sym << 32 | type);
+  else r.word(sym << 8 | (type & 0xff));
+  r.word((u64)addend);
+}
 
 } // namespace
 
 // the file mirrors the memory layout from the text start on
 void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
-  u64 page = T.pageSize, textVA = L.textVA, roVA = L.roVA;
-  bool hasRo = o.rodata.n > 0, is64 = T.is64, be = T.bigEndian, hasStart = o.startSize > 0;
-  u64 textOff = page, roOff = textOff + (roVA - textVA);
-  u32 ehsize = is64 ? 64 : 52, phsize = is64 ? 56 : 32, shsize = is64 ? 64 : 40, symsize = is64 ? 24 : 16;
+  ElfFile e(T);
+  u64 textOff = T.pageSize, roOff = textOff + (L.roVA - L.textVA);
+  bool hasRo = o.rodata.n > 0;
   Vec<DebugSection> dbg;
-  if (debug) buildDwarf(o, T, textVA, roVA, dbg);
+  if (debug) buildDwarf(o, T, L.textVA, L.roVA, dbg);
 
-  // section headers in order; indices: 1 .text, 2 .rodata if present
-  struct Sec { u32 name, type; u64 flags, addr, off, size; u32 link, info; u64 align, entsize; const Vec<u8>* data; };
-  Vec<Sec> secs;
-  Vec<u8> shstr, str;
-  shstr.push((u8)0);
-  secs.push(Sec{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr});
-  secs.push(Sec{addStr(shstr, ".text"), SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, textVA, textOff, o.text.n, 0, 0, 4, 0, nullptr});
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 16, &o.text);
+  e.secs[textIdx].fixed = true;
+  e.secs[textIdx].off = textOff;
   u16 roIdx = 0;
   if (hasRo) {
-    roIdx = (u16)secs.n;
-    secs.push(Sec{addStr(shstr, ".rodata"), SHT_PROGBITS, SHF_ALLOC, roVA, roOff, o.rodata.n, 0, 0, 8, 0, nullptr});
+    roIdx = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
+    e.secs[roIdx].fixed = true;
+    e.secs[roIdx].off = roOff;
   }
-  for (DebugSection& d : dbg) secs.push(Sec{addStr(shstr, d.name), SHT_PROGBITS, 0, 0, 0, d.data.n, 0, 0, 1, 0, &d.data});
+  for (DebugSection& d : dbg) e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
+  Vec<u32> funcSym;
+  addSymbols(e, o, textIdx, roIdx, L.textVA, L.roVA, funcSym);
+  addGlobals(e, o, textIdx, L.textVA, STB_GLOBAL, funcSym);
 
-  Out st{Vec<u8>(), be, is64};
-  str.push((u8)0);
-  sym(st, 0, 0, 0, 0, 0);
-  u32 nlocal = 1;
-  if (hasRo)
-    for (u32 g = 0; g < o.dataOff.n; g++, nlocal++)
-      sym(st, addStr(str, S(o.dataName[g])), STB_LOCAL << 4 | STT_OBJECT, roIdx, roVA + o.dataOff[g],
-          (g + 1 < o.dataOff.n ? o.dataOff[g + 1] : o.rodata.n) - o.dataOff[g]);
-  if (hasStart) sym(st, addStr(str, "_start"), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + o.startOff, o.startSize);
-  for (ObjFunc& f : o.funcs)
-    if (f.emitted) sym(st, addStr(str, S(f.name)), STB_GLOBAL << 4 | STT_FUNC, 1, textVA + f.off, f.size);
-  u32 symIdx = secs.n;
-  secs.push(Sec{addStr(shstr, ".symtab"), SHT_SYMTAB, 0, 0, 0, st.b.n, symIdx + 1, nlocal, 8, symsize, &st.b});
-  secs.push(Sec{addStr(shstr, ".strtab"), SHT_STRTAB, 0, 0, 0, str.n, 0, 0, 1, 0, &str});
-  u32 nShs = addStr(shstr, ".shstrtab");
-  secs.push(Sec{nShs, SHT_STRTAB, 0, 0, 0, shstr.n, 0, 0, 1, 0, &shstr});
+  Vec<Seg> segs;
+  segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
+  if (hasRo) segs.push(Seg{PT_LOAD, PF_R, roOff, L.roVA, o.rodata.n});
+  segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
+  e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
+}
 
-  u32 nph = hasRo ? 3 : 2;
-  Out img{Vec<u8>(), be, is64};
-  const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, 0};
-  for (u8 c : ident) img.u8_(c);
-  img.u16_(2);              // ET_EXEC
-  img.u16_(T.elfMachine);
-  img.u32_(1);
-  img.word(hasStart ? textVA + o.startOff : 0);
-  img.word(ehsize);         // phoff
-  u32 shoffPos = img.b.n;
-  img.word(0);              // shoff, patched below
-  img.u32_(T.elfFlags);
-  img.u16_(ehsize); img.u16_(phsize); img.u16_(nph); img.u16_(shsize); img.u16_(secs.n);
-  img.u16_(secs.n - 1);     // shstrndx
-  phdr(img, PT_LOAD, PF_R | PF_X, textOff, textVA, o.text.n, o.text.n, page);
-  if (hasRo) phdr(img, PT_LOAD, PF_R, roOff, roVA, o.rodata.n, o.rodata.n, page);
-  phdr(img, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
+// Unlinked code and data at address 0 with RELA relocations. Objects with
+// main carry a weak _start, so they link standalone and a C runtime's wins.
+void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
+  ElfFile e(T);
+  Vec<DebugSection> dbg;
+  if (debug) buildDwarf(o, T, 0, 0, dbg);
+  bool hasRo = o.rodata.n > 0;
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 16, &o.text);
+  u16 roIdx = hasRo ? e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata) : 0;
+  u16 dbgIdx[DS_COUNT] = {};
+  for (u32 k = 0; k < dbg.n; k++) dbgIdx[k] = e.section(dbg[k].name, SHT_PROGBITS, 0, 0, dbg[k].data.n, 1, &dbg[k].data);
+  e.section(".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 1, nullptr);
 
-  padTo(img.b, textOff);
-  append(img.b, o.text);
-  if (hasRo) {
-    padTo(img.b, roOff);
-    append(img.b, o.rodata);
+  // section symbols are relocation bases, then labels, data and functions
+  u32 textSym = e.local("", STT_SECTION, textIdx, 0, 0);
+  u32 roSym = hasRo ? e.local("", STT_SECTION, roIdx, 0, 0) : 0;
+  u32 dbgSym[DS_COUNT] = {};
+  for (u32 k = 0; k < dbg.n; k++) dbgSym[k] = e.local("", STT_SECTION, dbgIdx[k], 0, 0);
+  Vec<Vec<ElfReloc>> perReloc;
+  Vec<u32> label;
+  perReloc.resize(o.relocs.n);
+  label.resize(o.relocs.n);
+  char name[32];
+  for (u32 i = 0; i < o.relocs.n; i++) {
+    T.elfRelocs(o.relocs[i], perReloc[i]);
+    for (ElfReloc& x : perReloc[i])
+      if (x.atLabel && !label[i]) {
+        snprintf(name, sizeof name, ".Lpcrel_hi%u", i);
+        label[i] = e.local(name, STT_NOTYPE, textIdx, o.relocs[i].off, 0);
+      }
   }
-  // non-allocated sections follow the loaded image
-  for (Sec& s : secs) {
-    if (!s.data) continue;
-    padTo(img.b, alignUp(img.b.n, s.align < 8 ? 8 : s.align));
-    s.off = img.b.n;
-    append(img.b, *s.data);
+  Vec<u32> funcSym;
+  addSymbols(e, o, textIdx, roIdx, 0, 0, funcSym);
+  addGlobals(e, o, textIdx, 0, STB_WEAK, funcSym);
+
+  auto relaSec = [&](const char* nm, u16 target, Vec<u8>& data) {
+    if (!data.n) return;
+    u16 s = e.section(nm, SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
+    e.secs[s].info = target;
+    e.secs[s].entsize = e.is64 ? 24 : 12;
+  };
+  e.owned.resize(1 + DS_COUNT);  // sized up front, sections point into it
+  Out rt{Vec<u8>(), e.be, e.is64};
+  for (u32 i = 0; i < o.relocs.n; i++) {
+    const Reloc& r = o.relocs[i];
+    for (ElfReloc& x : perReloc[i]) {
+      if (x.atLabel) { rela(rt, x.off, label[i], x.type, 0); continue; }
+      bool fn = r.skind == RS_FUNC;
+      i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
+      rela(rt, x.off, fn ? funcSym[r.sym] : roSym, x.type, a);
+    }
   }
-  padTo(img.b, alignUp(img.b.n, 8));
-  setN(&img.b[shoffPos], img.b.n, is64 ? 8 : 4, be);
-  for (Sec& s : secs) shdr(img, s.name, s.type, s.flags, s.addr, s.off, s.size, s.link, s.info, s.align, s.entsize);
-  out = std::move(img.b);
+  e.owned[0] = std::move(rt.b);
+  relaSec(".rela.text", textIdx, e.owned[0]);
+  char rname[32];
+  for (u32 k = 0; k < dbg.n; k++) {
+    Out rd{Vec<u8>(), e.be, e.is64};
+    for (DwarfFix& f : dbg[k].fixes) {
+      u32 s = f.target == DS_TEXT ? textSym : f.target == DS_RODATA ? roSym : dbgSym[f.target];
+      rela(rd, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend);
+    }
+    e.owned[1 + k] = std::move(rd.b);
+    snprintf(rname, sizeof rname, ".rela%s", dbg[k].name);
+    relaSec(rname, dbgIdx[k], e.owned[1 + k]);
+  }
+  e.finish(out, ET_REL, 0, Vec<Seg>());
+}
+
+static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
+  FILE* fp = fopen(path, "wb");
+  if (!fp) return false;
+  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
+  ok &= fclose(fp) == 0;
+  if (exec) chmod(path, 0755);
+  return ok;
 }
 
 bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
@@ -139,10 +283,11 @@ bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
   link(o, T, L);
   Vec<u8> img;
   buildElf(img, o, T, L, debug);
-  FILE* fp = fopen(path, "wb");
-  if (!fp) return false;
-  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
-  ok &= fclose(fp) == 0;
-  chmod(path, 0755);
-  return ok;
+  return writeFile(path, img, true);
+}
+
+bool writeElfObject(const char* path, Obj& o, Target& T, bool debug) {
+  Vec<u8> img;
+  buildElfObject(img, o, T, debug);
+  return writeFile(path, img, false);
 }

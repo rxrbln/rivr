@@ -33,6 +33,9 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
+  abiExt = ABI_EXT_NONE;
+  elfAbs32 = 10;   // R_X86_64_32
+  elfAbsWord = 1;  // R_X86_64_64
   pageSize = 4096;
   baseAddr = 0x400000;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
@@ -361,3 +364,8 @@ u8 X86::symKind(u16 op) {
 } // namespace x86
 
 Target* targetX64() { return new x86::X86(); }
+
+// R_X86_64_PLT32 for calls, R_X86_64_PC32 for data
+void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  out.push(ElfReloc{r.off, r.skind == RS_FUNC ? 4u : 2u, 0, false});
+}

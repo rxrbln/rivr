@@ -1,7 +1,8 @@
 #!/bin/sh
 # rivr - test runner: compiles tests/*.rv for each target and optimization
 # level and runs them natively or under qemu user mode emulation; also
-# linked at a high image base, and in-process with --jit on the host target
+# linked at a high image base, as objects linked by ld.lld, and in-process
+# with --jit on the host target
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -55,8 +56,21 @@ high_base() {
 	case $1 in ppc) echo 0xa0000000 ;; *) echo 0x4000000000 ;; esac
 }
 
+# clang triple of a target, for C code calling rivr objects
+clang_target() {
+	case $1 in
+	rv64) echo riscv64-linux-gnu ;;
+	arm64) echo aarch64-linux-gnu ;;
+	x64) echo x86_64-linux-gnu ;;
+	ppc64) echo powerpc64le-linux-gnu ;;
+	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
+	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;
+	esac
+}
+
 # compile, run and compare one program; returns non-zero on failure.
-# MODE is empty, "base" for a high image base or "jit" for in-process
+# MODE is empty, "base" for a high image base, "obj" for an object linked
+# by ld.lld or "jit" for in-process
 run_test() {
 	t=$1 n=$2 exe=$OUT/$2 what="$TARGET $OPT${MODE:+ $MODE}"
 	flags=$(sed -n 's,^// flags: *,,p' $t)
@@ -66,11 +80,15 @@ run_test() {
 		code=$?
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
-		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe 2> $OUT/$n.cerr; then
+		[ "$MODE" = obj ] && flags="$flags -c"
+		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe${MODE:+.o} 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
 		if [ -s $OUT/$n.cerr ]; then
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
+		fi
+		if [ "$MODE" = obj ] && ! ld.lld -static -o $exe $exe.o 2> $OUT/$n.lerr; then
+			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
@@ -167,6 +185,50 @@ for TARGET in $TARGETS; do
 		run_all
 		echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
+
+		# relocatable objects: the programs through ld.lld, C calling a rivr
+		# library on every target, gcc and libc natively, and debug info
+		if command -v ld.lld > /dev/null; then
+			pass=0 fail=0
+			MODE=obj
+			run_all
+			if command -v clang > /dev/null; then
+				if clang --target=$(clang_target $TARGET) -O2 -ffreestanding -fno-pic -fno-stack-protector \
+						-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
+					&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
+					&& ld.lld -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
+					$RUN $OUT/check
+					code=$?
+					if [ $code = 0 ]; then pass=$((pass+1)); else
+						echo "FAIL $TARGET $OPT obj C ABI check $code"; fail=$((fail+1))
+					fi
+				else
+					echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
+				fi
+			fi
+			if [ -z "$RUN" ] && command -v cc > /dev/null; then
+				$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
+					&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
+				if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			fi
+			$RIVR -c -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
+				&& ld.lld -static -o $OUT/debug-obj $OUT/debug-obj.o
+			if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
+			fi
+			if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
+				ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
+				gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
+				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/debug-obj.gdb \
+					&& grep -q "^y = 6$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			fi
+			echo "$TARGET $OPT obj: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		fi
 
 		# the JIT runs on the host only
 		if [ -z "$RUN" ] && [ "$($RIVR --host-target)" = "$TARGET" ]; then

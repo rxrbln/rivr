@@ -9,6 +9,7 @@ struct CompileOptions {
   u32 optLevel = 0;
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
+  bool object = false;    // relocatable object: all functions, main optional
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
 };
 

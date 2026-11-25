@@ -17,3 +17,6 @@ void link(Obj& o, Target& T, const Layout& L);
 // JIT code at its run time addresses
 void buildElf(Vec<u8>& img, Obj& o, Target& T, const Layout& L, bool debug);
 bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
+// a relocatable object of unlinked code, with RELA relocations
+void buildElfObject(Vec<u8>& img, Obj& o, Target& T, bool debug);
+bool writeElfObject(const char* path, Obj& o, Target& T, bool debug);

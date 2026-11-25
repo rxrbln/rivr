@@ -40,6 +40,9 @@ ARM::ARM() {
   dwarfSP = 31;
   dwarfRA = 30;
   elfMachine = 183; // EM_AARCH64
+  abiExt = ABI_EXT_NONE;
+  elfAbs32 = 258;   // R_AARCH64_ABS32
+  elfAbsWord = 257; // R_AARCH64_ABS64
   pageSize = 0x10000;
   baseAddr = 0x400000;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
@@ -338,3 +341,9 @@ u8 ARM::symKind(u16 op) {
 } // namespace arm
 
 Target* targetARM64() { return new arm::ARM(); }
+
+void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_CALL26) { out.push(ElfReloc{r.off, 283, 0, false}); return; }
+  out.push(ElfReloc{r.off, 275, 0, false});      // R_AARCH64_ADR_PREL_PG_HI21
+  out.push(ElfReloc{r.off + 4, 277, 0, false});  // R_AARCH64_ADD_ABS_LO12_NC
+}

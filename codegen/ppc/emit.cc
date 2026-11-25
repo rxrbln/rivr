@@ -29,6 +29,8 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   bigEndian = be;
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
+  elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
+  elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
   pageSize = 0x10000;
   baseAddr = 0x10000000;
@@ -472,3 +474,18 @@ u8 PPC::symKind(u16 op) {
 Target* targetPPC64() { return new ppc::PPC(false, false); }
 Target* targetPPC64BE() { return new ppc::PPC(true, false); }
 Target* targetPPC32() { return new ppc::PPC(true, true); }
+
+// the 16-bit fields are the second halfword on big endian; the PC-relative
+// pair is relative to the mflr, 4 and 8 bytes before addis and addi, and
+// REL16 is relative to the field
+void ppc::PPC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  u32 h = bigEndian ? 2 : 0;
+  if (r.kind == REL_REL24) { out.push(ElfReloc{r.off, 10, 0, false}); return; }
+  if (r.kind == REL_PCREL_HA_LO) {
+    out.push(ElfReloc{r.off + h, 252, 4 + (i64)h, false});     // R_PPC64_REL16_HA
+    out.push(ElfReloc{r.off + 4 + h, 250, 8 + (i64)h, false}); // R_PPC64_REL16_LO
+    return;
+  }
+  out.push(ElfReloc{r.off + h, 6, 0, false});         // R_PPC_ADDR16_HA
+  out.push(ElfReloc{r.off + 4 + h, 4, 0, false});     // R_PPC_ADDR16_LO
+}

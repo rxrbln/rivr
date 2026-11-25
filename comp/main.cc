@@ -8,7 +8,9 @@
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
-          "  -o FILE       output executable (default a.out)\n"
+          "  -o FILE       output executable (default a.out) or object\n"
+          "  -c            relocatable ELF object (default FILE.o of the first input);\n"
+          "                all functions are exported, main is optional\n"
           "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
   const char* out = nullptr;
   const char* host = hostTarget();
   std::string target = host ? host : "rv64";
-  bool jit = false, haveBase = false;
+  bool jit = false, haveBase = false, object = false;
   u64 base = 0;
   CompileOptions opt;
   Vec<const char*> inputs;
@@ -42,6 +44,7 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "-o" && i + 1 < argc) out = argv[++i];
     else if (a == "--jit") jit = true;
+    else if (a == "-c") object = true;
     else if (a == "--host-target") { if (!host) return 1; puts(host); return 0; }
     else if (a == "-S") opt.dumpAsm = true;
     else if (a == "--dump-ir") opt.dumpIr = true;
@@ -62,13 +65,15 @@ int main(int argc, char** argv) {
   if (!T) fatal("unknown target '%s'", target.c_str());
   if (jit && !host) fatal("--jit is not supported on this host");
   if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
-  if (jit && (out || haveBase)) fatal("--jit writes no executable, -o and --image-base do not apply");
+  if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
+  if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
   if (!haveBase) base = T->baseAddr;
   if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
   IRModule M;
   Obj o;
   opt.startStub = !jit;
+  opt.object = object;
   compile(inputs, *T, opt, M, o);
 
   if (jit) {
@@ -81,7 +86,17 @@ int main(int argc, char** argv) {
     delete T;
     return (int)r;
   }
-  if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
+  if (object) {
+    std::string path;
+    if (out) path = out;
+    else {
+      std::string_view in = inputs[0];
+      if (size_t sl = in.rfind('/'); sl != std::string_view::npos) in.remove_prefix(sl + 1);
+      if (in.size() > 3 && in.substr(in.size() - 3) == ".rv") in.remove_suffix(3);
+      path = std::string(in) + ".o";
+    }
+    if (!writeElfObject(path.c_str(), o, *T, opt.debug)) fatal("cannot write '%s'", path.c_str());
+  } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out) out = "a.out";
     if (!writeElfExec(out, o, *T, base, opt.debug)) fatal("cannot write '%s'", out);
   }

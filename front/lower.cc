@@ -151,6 +151,7 @@ struct Lower {
   Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return vn(i); }
   // constants are folded at their own precision
   static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
+  bool mainVoid = false;
   Inst* fconst(double v, u8 ty) { return fcnst((u64)encodeFloat(ty, v), ty); }
   static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F32 || c->ty == IT_F64); }
   Inst* fbin(Op op, Inst* a, Inst* b) {
@@ -197,6 +198,21 @@ struct Lower {
     i->imm = t->bits;
     return vn(i);
   }
+
+  Inst* ext(Op op, Inst* v, u32 bits) {
+    Inst* i = emit(op, v);
+    i->imm = bits;
+    return vn(i);
+  }
+  bool rvU32(Type* t) { return M.abiExt == ABI_EXT_SEXT32 && t->isInt() && !t->sign && t->bits == 32 && M.wordBits == 64; }
+  // a narrow argument or result in the calling convention's form to rivr's
+  Inst* fromAbi(Inst* v, Type* t) {
+    if (rvU32(t)) return ext(Op::ZExt, v, 32);
+    if (M.abiExt != ABI_EXT_NONE) return v;
+    if (t->kind == Type::Bool) return ext(Op::ZExt, v, 8);
+    return norm(v, t);
+  }
+  Inst* toAbi(Inst* v, Type* t) { return rvU32(t) ? ext(Op::SExt, v, 32) : v; }
 
   void edge(Block* from, Block* to) { from->succs.push(to); to->preds.push(from); }
   void br(Block* t) {
@@ -518,10 +534,11 @@ struct Lower {
 
   Inst* call(Expr* e) {
     Vec<Inst*> av;
-    for (Expr* a : e->args) {
-      Inst* v = rval(a);
+    for (u32 k = 0; k < e->args.n; k++) {
+      Inst* v = rval(e->args[k]);
       // system call arguments are words
       if (e->builtin && v->ty == IT_I64) v = conv(Op::Trunc64, v, IT_W, false);
+      if (!e->builtin) v = toAbi(v, e->fn->params[k].var->ty);
       av.push(v);
     }
     Inst* c = emit(e->builtin ? Op::Syscall : Op::Call);
@@ -532,6 +549,8 @@ struct Lower {
     if (!e->builtin) {
       c->imm = e->fn->index;
       c->ty = ity(e->fn->ret);
+      // rivr callees return narrow results normalized, except RV64 u32
+      if (rvU32(e->fn->ret)) return fromAbi(c, e->fn->ret);
     } else if (ity(e->ty) == IT_I64) {
       return conv(Op::Ext64, c, IT_I64, true);
     }
@@ -692,7 +711,7 @@ struct Lower {
       break;
     }
     case SK::Return: {
-      Inst* v = s->e ? rval(s->e) : nullptr;
+      Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0) : nullptr;
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
       deadBlock();
@@ -713,8 +732,10 @@ struct Lower {
     f->loc = curLoc = fn->loc;
     f->index = fn->index;
     f->nparams = fn->params.n;
-    f->retVal = fn->ret->kind != Type::Void;
-    f->retTy = ity(fn->ret);
+    // main without a result exits with 0, also when a C runtime calls it
+    mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
+    f->retVal = fn->ret->kind != Type::Void || mainVoid;
+    f->retTy = mainVoid ? (u8)IT_W : ity(fn->ret);
     nvars = fn->vars.n;
     varTy.clear();
     for (Var* v : fn->vars) varTy.push(ity(v->ty));
@@ -740,7 +761,7 @@ struct Lower {
       a->imm = k;
       a->ty = ity(fn->params[k].var->ty);
       f->paramTy.push(a->ty);
-      args.push(a);
+      args.push(fromAbi(a, fn->params[k].var->ty));
     }
     for (u32 k = 0; k < fn->params.n; k++) {
       Var* v = fn->params[k].var;
@@ -757,9 +778,9 @@ struct Lower {
     stmt(fn->body);
     if (fn->body->k == SK::Block && fn->body->end.line) curLoc = fn->body->end;
     if (!cur->term()) {
-      Inst* r = emit(Op::Ret);
+      Inst* r = mainVoid ? emit(Op::Ret, cnst(0)) : emit(Op::Ret);
       r->ty = IT_VOID;
-      if (f->retVal) r->imm = 1; // missing return marker
+      if (f->retVal && !mainVoid) r->imm = 1; // missing return marker
     }
     irCleanup(f);
     for (Block* b : f->blocks) {
@@ -776,6 +797,6 @@ void lowerModule(Module& m, IRModule& M) {
   Sym mainSym = strtab.intern("main");
   for (Func* fn : m.funcs) {
     M.funcs.push(L.lowerFn(fn));
-    if (fn->name == mainSym) { M.mainIdx = fn->index; M.mainRet = fn->ret->kind != Type::Void; }
+    if (fn->name == mainSym) { M.mainIdx = fn->index; M.hasMain = true; }
   }
 }

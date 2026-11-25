@@ -1,0 +1,24 @@
+// rivr functions called from C: integer and float arguments, narrow
+// types, pointers and data; a library object without main
+fn i64 add3(i64 a, i64 b, i64 c) return a + b + c;
+fn i64 widen(i32 k) return k as i64;
+fn i64 widenu(u32 k) return k as i64;
+fn i32 lowbyte(u8 c, i16 s) return c as i32 + s as i32;
+fn i64 pick(bool b, i64 x, i64 y) {
+    if (b) return x;
+    return y;
+}
+fn f64 scale(f64 x, f32 y, i32 k) return x * y as f64 + k as f64;
+fn i64 sum(*i64 p, i64 n) {
+    i64 s = 0;
+    i64 i = 0;
+    while (i < n) {
+        s += p[i];
+        i += 1;
+    }
+    return s;
+}
+fn u8 nth(i64 k) {
+    *u8 s = "rivr";
+    return s[k];
+}

@@ -35,7 +35,17 @@ struct W {
   Vec<u8>& b;
   bool be;
   u32 asz;
+  Vec<DwarfFix>* fix = nullptr;
+  u64 textVA = 0, roVA = 0;
   void u8_(u64 v) { b.push((u8)v); }
+  // addresses in code or data and offsets into debug sections
+  void ref(u64 v, u32 size, u8 target, i64 addend) {
+    if (fix) fix->push(DwarfFix{b.n, (u8)size, target, addend});
+    putN(b, v, size, be);
+  }
+  void text(u64 off) { ref(textVA + off, asz, DS_TEXT, (i64)off); }
+  void ro(u64 off) { ref(roVA + off, asz, DS_RODATA, (i64)off); }
+  void secOff(u32 off, u8 sec) { ref(off, 4, sec, off); }
   void u16_(u64 v) { putN(b, v, 2, be); }
   void u32_(u64 v) { putN(b, v, 4, be); }
   void addr(u64 v) { putN(b, v, asz, be); }
@@ -142,7 +152,7 @@ void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
   case DK_SLOTADDR: w.u8_(DW_OP_fbreg); w.sleb(r.val[p]); w.u8_(DW_OP_stack_value); break;
   case DK_GLOBAL:
     w.u8_(DW_OP_addr);
-    w.addr(c.roVA + c.o.dataOff[(u32)r.val[p]]);
+    w.ro(c.o.dataOff[(u32)r.val[p]]);
     w.u8_(DW_OP_stack_value);
     break;
   }
@@ -159,13 +169,14 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
   }
 }
 
-void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
+void info(DebugSection& in, DebugSection& lc, Ctx& c) {
   Obj& o = c.o;
-  W w{out, c.be, c.asz}, lw{loc, c.be, c.asz};
+  Vec<u8>& loc = lc.data;
+  W w{in.data, c.be, c.asz, &in.fixes, c.textVA, c.roVA}, lw{loc, c.be, c.asz, &lc.fixes, c.textVA, c.roVA};
   const IRModule& M = *o.ir;
   u32 len = w.lengthStart();
   w.u16_(4);
-  w.u32_(0);               // .debug_abbrev offset
+  w.secOff(0, DS_ABBREV);
   w.u8_(w.asz);
   w.uleb(AB_CU);
   w.str("rivr");
@@ -174,9 +185,9 @@ void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
   char* cwd = getcwd(nullptr, 0);
   w.str(cwd ? cwd : ".");
   free(cwd);
-  w.addr(c.textVA);
+  w.text(0);
   w.u32_(o.text.n);
-  w.u32_(0);               // .debug_line offset
+  w.secOff(0, DS_LINE);
 
   // types first, elements always precede the types built from them
   Vec<u32> tref;
@@ -206,7 +217,7 @@ void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
     w.uleb(f.file + 1);
     w.uleb(f.line);
     if (irf.dbgRet >= 0) w.u32_(tref[(u32)irf.dbgRet]);
-    w.addr(c.textVA + f.off);
+    w.text(f.off);
     w.u32_(f.size);
     w.uleb(1);
     w.u8_(DW_OP_call_frame_cfa);
@@ -231,16 +242,15 @@ void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
         for (u8 b : e) w.u8_(b);
       } else if (ranges) {
         // DWARF 4 location list, addresses relative to the CU base
-        w.u32_(loc.n);
+        w.secOff(loc.n, DS_LOC);
         for (VarRange& r : f.vars) {
           if (r.var != vi || r.end <= r.start) continue;
           lw.addr(r.start);
           lw.addr(r.end);
-          Vec<u8> e;
-          W ew{e, c.be, c.asz};
-          location(ew, c, r, size);
-          lw.u16_(e.n);
-          for (u8 b : e) lw.u8_(b);
+          u32 at = loc.n;
+          lw.u16_(0);
+          location(lw, c, r, size);
+          setN(&loc[at], loc.n - at - 2, 2, c.be);
         }
         lw.addr(0);
         lw.addr(0);
@@ -252,8 +262,8 @@ void info(Vec<u8>& out, Vec<u8>& loc, Ctx& c) {
   w.lengthEnd(len);
 }
 
-void line(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
-  W w{out, T.bigEndian, T.is64 ? 8u : 4u};
+void line(DebugSection& s, Obj& o, Target& T, u64 textVA) {
+  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, textVA};
   u32 len = w.lengthStart();
   w.u16_(4);
   u32 hdr = w.lengthStart();
@@ -269,7 +279,7 @@ void line(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
   for (SrcFile& f : srcFiles) { w.str(f.name); w.uleb(0); w.uleb(0); w.uleb(0); }
   w.u8_(0);
   w.lengthEnd(hdr);
-  w.u8_(0); w.uleb(1 + w.asz); w.u8_(DW_LNE_set_address); w.addr(textVA);
+  w.u8_(0); w.uleb(1 + w.asz); w.u8_(DW_LNE_set_address); w.text(0);
   u64 addr = 0;
   u32 file = 1;
   i64 ln = 1;
@@ -296,8 +306,8 @@ void advance(W& w, u64 d) {
 }
 
 // one CIE with the entry state, then an FDE per function from its events
-void frame(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
-  W w{out, T.bigEndian, T.is64 ? 8u : 4u};
+void frame(DebugSection& s, Obj& o, Target& T, u64 textVA) {
+  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, textVA};
   u32 cie = w.lengthStart();
   w.u32_(0xffffffff);      // CIE id
   w.u8_(3);                // version
@@ -312,8 +322,8 @@ void frame(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
   for (ObjFunc& f : o.funcs) {
     if (!f.emitted) continue;
     u32 fde = w.lengthStart();
-    w.u32_(0);             // CIE offset
-    w.addr(textVA + f.off);
+    w.secOff(cie, DS_FRAME);
+    w.text(f.off);
     w.addr(f.size);
     u64 at = f.off;
     for (CfiEvent& e : f.cfi) {
@@ -336,18 +346,12 @@ void frame(Vec<u8>& out, Obj& o, Target& T, u64 textVA) {
 
 void buildDwarf(Obj& o, Target& T, u64 textVA, u64 roVA, Vec<DebugSection>& out) {
   Ctx c{o, T, textVA, roVA, T.bigEndian, T.is64 ? 8u : 4u};
-  DebugSection& ab = out.add();
-  ab.name = ".debug_abbrev";
-  abbrev(ab.data, T.bigEndian);
-  DebugSection& in = out.add();
-  in.name = ".debug_info";
-  DebugSection& lc = out.add();
-  lc.name = ".debug_loc";
-  info(in.data, lc.data, c);
-  DebugSection& ln = out.add();
-  ln.name = ".debug_line";
-  line(ln.data, o, T, textVA);
-  DebugSection& fr = out.add();
-  fr.name = ".debug_frame";
-  frame(fr.data, o, T, textVA);
+  // sized up front, references stay valid
+  out.resize(DS_COUNT);
+  static const char* const names[DS_COUNT] = {".debug_abbrev", ".debug_info", ".debug_loc", ".debug_line", ".debug_frame"};
+  for (u32 k = 0; k < DS_COUNT; k++) out[k].name = names[k];
+  abbrev(out[DS_ABBREV].data, T.bigEndian);
+  info(out[DS_INFO], out[DS_LOC], c);
+  line(out[DS_LINE], o, T, textVA);
+  frame(out[DS_FRAME], o, T, textVA);
 }

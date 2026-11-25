@@ -45,12 +45,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     parseSource(m, path, text, len);
   }
   exitOnErrors();
-  sema(m, T.is64 ? 8 : 4);
+  sema(m, T.is64 ? 8 : 4, !opt.object);
   exitOnErrors();
 
   M.wordBits = T.is64 ? 64 : 32;
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
+  M.abiExt = T.abiExt;
   lowerModule(m, M);
   exitOnErrors();
   if (M.wordBits == 32)
@@ -58,12 +59,14 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
   if (opt.dumpIr) irPrint(M, stdout);
 
-  // only functions reachable from main are emitted
+  // a program emits the functions reachable from main, an object all of its
+  // own and the built-in helpers they need
+  auto builtin = [&](const IRFunc* f) { return std::string_view(srcFiles[f->loc.file].name) == "<builtin>"; };
   Vec<u8> live;
   live.resize(M.funcs.n);
   Vec<u32> work;
-  live[M.mainIdx] = 1;
-  work.push(M.mainIdx);
+  for (IRFunc* f : M.funcs)
+    if (opt.object ? !builtin(f) : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
   while (work.n) {
     IRFunc* f = M.funcs[work.back()];
     work.pop();
@@ -74,7 +77,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);
-  if (opt.startStub) T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
+  if (opt.startStub && M.hasMain) T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
   for (IRFunc* f : M.funcs) {
     if (!live[f->index]) continue;
     MFunc mf;
@@ -86,6 +89,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.debug) debugLocations(mf, T);
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     T.emit(mf, o);
+    o.funcs[f->index].local = builtin(f);
   }
   for (Global& g : M.globals) {
     padTo(o.rodata, alignUp(o.rodata.n, g.align));

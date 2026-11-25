@@ -88,6 +88,7 @@ struct Sema {
   Vec<ScopeEnt> scope;
   int loops = 0;
   Sym symSyscall, symMain;
+  bool program = true;
 
   Sema(Module& mod) : m(mod) { symSyscall = strtab.intern("syscall"); symMain = strtab.intern("main"); }
 
@@ -601,20 +602,26 @@ struct Sema {
       stmt(f->body);
       unusedVars(f);
     }
-    for (Func* f : m.funcs)
-      if (!f->used && f->name != symMain && S(f->name)[0] != '_')
-        warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
+    // an object exports all its functions and needs no main
+    if (program)
+      for (Func* f : m.funcs)
+        if (!f->used && f->name != symMain && S(f->name)[0] != '_')
+          warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
     Func* mainFn = findFn(symMain);
-    if (!mainFn) { errorAt(noLoc, "no 'main' function"); return; }
+    if (!mainFn) {
+      if (program) errorAt(noLoc, "no 'main' function");
+      return;
+    }
     if (mainFn->params.n) errorAt(mainFn->loc, "'main' takes no parameters");
     if (mainFn->ret->kind != Type::Void && !mainFn->ret->isInt() && !bad(mainFn->ret))
       errorAt(mainFn->loc, "'main' must return nothing or an integer");
   }
 };
 
-void sema(Module& m, u32 ptrBytes) {
+void sema(Module& m, u32 ptrBytes, bool program) {
   types.init();
   types.ptrBytes = ptrBytes;
   Sema s(m);
+  s.program = program;
   s.run();
 }
