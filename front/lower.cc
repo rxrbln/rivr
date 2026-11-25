@@ -7,7 +7,7 @@
 // in stack slots.
 #include "ast.h"
 #include "ir.h"
-#include "fold.h"
+#include "simplify.h"
 
 struct Lower {
   IRModule& M;
@@ -45,41 +45,98 @@ struct Lower {
     cur->insts.push(i);
     return i;
   }
+
+  // --- value numbering while building: a pure instruction just emitted
+  // is dropped again when the block already computes the same value ---
+  struct VnEnt { u64 h; Inst* i; i32 next; };
+  Vec<VnEnt> vnEnts;
+  Vec<i32> vnHeads;
+  void vnReset() {
+    vnEnts.clear();
+    vnHeads.resize(1024);
+    vnHeads.fill(-1);
+  }
+  void vnGrow() {
+    u32 n = vnHeads.n * 2;
+    vnHeads.resize(n);
+    vnHeads.fill(-1);
+    for (u32 k = 0; k < vnEnts.n; k++) {
+      u32 b = (u32)(vnEnts[k].h & (n - 1));
+      vnEnts[k].next = vnHeads[b];
+      vnHeads[b] = (i32)k;
+    }
+  }
+  Inst* vn(Inst* i) {
+    u64 h = valueHash(i) ^ (u64)(uintptr_t)i->bb * 0x9E3779B97F4A7C15ull;
+    u32 mask = vnHeads.n - 1;
+    for (i32 e = vnHeads[h & mask]; e >= 0; e = vnEnts[e].next) {
+      Inst* x = vnEnts[e].i;
+      if (vnEnts[e].h != h || x->bb != i->bb || !valueEqual(x, i)) continue;
+      cur->insts.pop();
+      for (Inst* a : i->args) removeUser(a, i);
+      i->args.clear();
+      i->dead = true;
+      return x;
+    }
+    vnEnts.push(VnEnt{h, i, vnHeads[h & mask]});
+    vnHeads[h & mask] = (i32)vnEnts.n - 1;
+    if (vnEnts.n > 2 * vnHeads.n) vnGrow();
+    return i;
+  }
+
+  // --- stack slot memory within a block: store to load forwarding, loads
+  // reused, stores overwritten before any read dropped. Calls and accesses
+  // through other pointers forget or read everything. ---
+  struct MemEnt { u32 slot; i64 off; u32 size; Inst* val; Inst* store; };
+  Vec<MemEnt> mem;
+  Block* memBlock = nullptr;
+  void memSync() { if (memBlock != cur) { mem.clear(); memBlock = cur; } }
+  static bool slotLoc(Inst* a, u32& slot, i64& off) {
+    off = 0;
+    if (a->op == Op::Add && a->args[1]->op == Op::Const && a->args[0]->op == Op::Slot) {
+      off = a->args[1]->imm;
+      a = a->args[0];
+    }
+    if (a->op != Op::Slot) return false;
+    slot = (u32)a->imm;
+    return true;
+  }
+  void memReadAll() { for (MemEnt& e : mem) e.store = nullptr; }
+  static bool overlap(const MemEnt& e, u32 slot, i64 off, u32 size) {
+    return e.slot == slot && e.off < off + (i64)size && off < e.off + (i64)e.size;
+  }
   // word constants are kept sign extended from the word size
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
-  Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return i; }
+  Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return vn(i); }
   Inst* icnst(i64 v, u8 ty) {
     if (ty != IT_I64) return cnst(v);
     Inst* i = emit(Op::Const);
     i->imm = v;
     i->ty = IT_I64;
-    return i;
+    return vn(i);
   }
-  bool fold(Op op, Inst* a, Inst* b, i64& r) { return foldBinary(op, a->ty, a->imm, b->imm, M.wordBits, r); }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
   Inst* bin(Op op, Inst* a, Inst* b) {
-    i64 r;
-    if (isC(a) && isC(b) && fold(op, a, b, r)) return isCmp(op) ? cnst(r) : icnst(r, a->ty);
-    if (isC(b) && b->imm == 0) {
-      switch (op) {
-      case Op::Add: case Op::Sub: case Op::Or: case Op::Xor:
-      case Op::Shl: case Op::ShrL: case Op::ShrA: return a;
-      default: break;
-      }
+    Simplified s;
+    if (simplifyBinary(op, a, b, M.wordBits, s))
+      return s.value ? s.value : isCmp(op) ? cnst(s.k) : icnst(s.k, a->ty);
+    if (a->ty != IT_I64) {
+      if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm)) return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
+      // x - c is x + -c, so equal sums are numbered alike
+      if (op == Op::Sub && isC(b)) return bin(Op::Add, a, cnst((i64)(0 - (u64)b->imm)));
     }
-    if (isC(b) && b->imm == 1 && (op == Op::Mul || op == Op::DivS || op == Op::DivU)) return a;
-    if (op == Op::Mul && isC(b) && b->imm > 0 && isPow2((u64)b->imm)) return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
     Inst* i = emit(op, a, b);
     if (!isCmp(op)) i->ty = a->ty;
-    return i;
+    return vn(i);
   }
   Inst* un(Op op, Inst* a) {
     i64 r;
     if (isC(a) && foldUnary(op, a->ty, a->ty, a->imm, 0, false, M.wordBits, r)) return icnst(r, a->ty);
+    if (a->op == op) return a->args[0];  // -(-x), ~~x
     Inst* i = emit(op, a);
     i->ty = a->ty;
-    return i;
+    return vn(i);
   }
 
   // --- floating point ---
@@ -89,7 +146,7 @@ struct Lower {
     return t->kind == Type::Void ? IT_VOID : IT_W;
   }
   u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
-  Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return i; }
+  Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return vn(i); }
   // constants are folded at their own precision
   static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
   Inst* fconst(double v, u8 ty) { return fcnst((u64)encodeFloat(ty, v), ty); }
@@ -101,13 +158,14 @@ struct Lower {
       return isFCmp(op) ? cnst(r) : fcnst((u64)r, ty);
     Inst* i = emit(op, a, b);
     i->ty = isFCmp(op) ? (u8)IT_W : ty;
-    return i;
+    return vn(i);
   }
   Inst* fneg(Inst* a) {
     if (foldable(a)) return fcnst((u64)a->imm ^ (a->ty == IT_F32 ? 0x80000000ull : 0x8000000000000000ull), a->ty);
+    if (a->op == Op::FNeg) return a->args[0];
     Inst* i = emit(Op::FNeg, a);
     i->ty = a->ty;
-    return i;
+    return vn(i);
   }
   Inst* farith(Tok op, Inst* a, Inst* b) {
     switch (op) {
@@ -123,7 +181,7 @@ struct Lower {
     Inst* i = emit(op, a);
     i->ty = ty;
     i->sign = sign;
-    return i;
+    return vn(i);
   }
 
   // canonical register form of a narrow integer: sign or zero extended
@@ -135,7 +193,7 @@ struct Lower {
     if (v->op == Op::Load && v->size * 8u <= t->bits && v->sign == t->sign) return v;
     Inst* i = emit(op, v);
     i->imm = t->bits;
-    return i;
+    return vn(i);
   }
 
   void edge(Block* from, Block* to) { from->succs.push(to); to->preds.push(from); }
@@ -230,18 +288,55 @@ struct Lower {
   }
 
   // --- memory ---
-  Inst* slotAddr(Var* v) { Inst* s = emit(Op::Slot); s->imm = slotOf[v->id]; return s; }
+  Inst* slotAddr(Var* v) { Inst* s = emit(Op::Slot); s->imm = slotOf[v->id]; return vn(s); }
   Inst* load(Inst* a, Type* t) {
+    memSync();
+    u32 size = (u32)t->size(), sl;
+    i64 off;
+    bool known = slotLoc(a, sl, off);
+    if (known) {
+      for (MemEnt& e : mem) {
+        if (e.slot != sl || e.off != off || e.size != size || e.val->ty != ity(t)) continue;
+        // forwarded, so a pending store is not read by this load; a stored
+        // narrow value reads back sign or zero extended
+        return t->isInt() ? norm(e.val, t) : e.val;
+      }
+      for (MemEnt& e : mem)
+        if (overlap(e, sl, off, size)) e.store = nullptr;
+    } else {
+      memReadAll();
+    }
     Inst* i = emit(Op::Load, a);
-    i->size = (u8)t->size();
+    i->size = (u8)size;
     i->sign = t->isInt() && t->sign;
     i->ty = ity(t);
+    if (known) mem.push(MemEnt{sl, off, size, i, nullptr});
     return i;
   }
   void store(Inst* a, Inst* v, u32 size) {
+    memSync();
+    u32 sl;
+    i64 off;
+    bool known = slotLoc(a, sl, off);
+    if (known) {
+      for (u32 k = mem.n; k-- > 0;) {
+        MemEnt& e = mem[k];
+        if (!overlap(e, sl, off, size)) continue;
+        // overwritten before anything read it
+        if (e.store && e.off == off && e.size == size) {
+          for (Inst* x : e.store->args) removeUser(x, e.store);
+          e.store->args.clear();
+          e.store->dead = true;
+        }
+        mem.erase(k);
+      }
+    } else {
+      mem.clear();
+    }
     Inst* i = emit(Op::Store, a, v);
     i->ty = IT_VOID;
     i->size = (u8)size;
+    if (known) mem.push(MemEnt{sl, off, size, v, i});
   }
   u32 newSlot(Type* t) {
     u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
@@ -392,6 +487,9 @@ struct Lower {
     }
     Inst* c = emit(e->builtin ? Op::Syscall : Op::Call);
     for (Inst* a : av) addArg(c, a);
+    // the callee may read and write any slot whose address escaped
+    memSync();
+    mem.clear();
     if (!e->builtin) {
       c->imm = e->fn->index;
       c->ty = ity(e->fn->ret);
@@ -447,7 +545,7 @@ struct Lower {
     case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
-    case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return g; }
+    case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
     case EK::Name:
       if (e->var->mem) return load(slotAddr(e->var), e->ty);
       return readVar(e->var->id, cur);
@@ -579,6 +677,9 @@ struct Lower {
     slotOf.clear();
     slotOf.resize(nvars);
     loops.clear();
+    vnReset();
+    mem.clear();
+    memBlock = nullptr;
     cur = newBlock(true);
     Vec<Inst*> args;
     for (u32 k = 0; k < fn->params.n; k++) {

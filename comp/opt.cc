@@ -7,7 +7,7 @@
 // based common subexpression elimination, and dead code removal by
 // irCleanup. Instructions are never moved, so the order constraints of the
 // backends (phis first, CallHi right after its call) stay intact.
-#include "fold.h"
+#include "simplify.h"
 
 namespace {
 
@@ -87,52 +87,18 @@ struct Opt {
     return true;
   }
 
-  // integer identities; returns the replacement value or null
-  Inst* identity(Inst* i) {
-    Inst* a = i->args[0], *b = i->args[1];
-    if (i->ty == IT_I64 || isFloatTy(a->ty)) return nullptr;
-    switch (i->op) {
-    case Op::Add: case Op::Or: case Op::Xor:
-      if (isK(b, 0)) return a;
-      if (isK(a, 0)) return b;
-      break;
-    case Op::Sub: case Op::Shl: case Op::ShrL: case Op::ShrA:
-      if (isK(b, 0)) return a;
-      break;
-    case Op::Mul:
-      if (isK(b, 1)) return a;
-      if (isK(a, 1)) return b;
-      break;
-    case Op::DivS: case Op::DivU:
-      if (isK(b, 1)) return a;
-      break;
-    case Op::And:
-      if (isK(b, -1)) return a;
-      if (isK(a, -1)) return b;
-      if (a == b) return a;
-      break;
-    default: break;
-    }
-    if (i->op == Op::Or && a == b) return a;
-    return nullptr;
-  }
-
   bool simplifyInst(Inst* i) {
     i64 r;
     if (binary(i->op)) {
       Inst* a = i->args[0], *b = i->args[1];
       u8 rty = isCmp(i->op) || isFCmp(i->op) ? (u8)IT_W : i->ty;
-      if (isC(a) && isC(b) && foldBinary(i->op, a->ty, a->imm, b->imm, M.wordBits, r)) { toConst(i, r, rty); return true; }
-      if (Inst* x = identity(i)) { replace(i, x); return true; }
-      bool intOp = !isFloatTy(a->ty);
-      if (intOp && i->ty != IT_I64) {
-        // x * 0, x & 0, x - x, x ^ x are zero, compares of x with itself constant
-        if ((i->op == Op::Mul || i->op == Op::And) && (isK(a, 0) || isK(b, 0))) { toConst(i, 0, i->ty); return true; }
-        if ((i->op == Op::Sub || i->op == Op::Xor) && a == b) { toConst(i, 0, i->ty); return true; }
-        if (isCmp(i->op) && a == b) {
-          toConst(i, i->op == Op::Eq || i->op == Op::LeS || i->op == Op::LeU, IT_W);
-          return true;
-        }
+      Simplified s;
+      if (simplifyBinary(i->op, a, b, M.wordBits, s)) {
+        if (s.value) replace(i, s.value);
+        else toConst(i, s.k, rty);
+        return true;
+      }
+      if (!isFloatTy(a->ty) && i->ty != IT_I64) {
         // x - c becomes x + -c, so equal sums meet in CSE
         if (i->op == Op::Sub && isC(b)) {
           setArg(i, 1, constBefore(i, canonW((i64)(0 - (u64)b->imm), M.wordBits), b->ty));
@@ -298,41 +264,6 @@ struct Opt {
       if (b->id && idom[b->id] >= 0) kids[idom[b->id]].push(b);
   }
 
-  static bool cseable(Inst* i) {
-    if (i->dead || i->args.n > 2 || i->args.n == 0) return false;
-    return binary(i->op) || unary(i->op);
-  }
-  static bool commutative(Op o) {
-    switch (o) {
-    case Op::Add: case Op::Mul: case Op::And: case Op::Or: case Op::Xor: case Op::Eq: case Op::Ne:
-    case Op::MulHU: case Op::FAdd: case Op::FMul: case Op::FEq: case Op::FNe:
-      return true;
-    default: return false;
-    }
-  }
-  // constant operands compare by value, others by identity
-  static bool sameArg(Inst* a, Inst* b) {
-    if (a == b) return true;
-    return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
-  }
-  static u64 argKey(Inst* a) {
-    return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
-  }
-  static u64 hash(Inst* i) {
-    u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
-    u64 a0 = argKey(i->args[0]), a1 = i->args.n > 1 ? argKey(i->args[1]) : 0;
-    if (commutative(i->op) && a1 < a0) std::swap(a0, a1);
-    return h ^ a0 ^ (a1 * 31);
-  }
-  static bool equal(Inst* x, Inst* y) {
-    if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-        x->args.n != y->args.n)
-      return false;
-    if (x->args.n == 1) return sameArg(x->args[0], y->args[0]);
-    if (sameArg(x->args[0], y->args[0]) && sameArg(x->args[1], y->args[1])) return true;
-    return commutative(x->op) && sameArg(x->args[0], y->args[1]) && sameArg(x->args[1], y->args[0]);
-  }
-
   // chained hash table, scopes undo their insertions in LIFO order
   struct Entry { u64 h; Inst* i; i32 next; };
   Vec<Entry> ents;
@@ -342,11 +273,11 @@ struct Opt {
     u32 mark = ents.n;
     u32 mask = heads.n - 1;
     for (Inst* i : b->insts) {
-      if (!cseable(i)) continue;
-      u64 h = hash(i);
+      if (!numberable(i)) continue;
+      u64 h = valueHash(i);
       Inst* found = nullptr;
       for (i32 e = heads[h & mask]; e >= 0; e = ents[e].next)
-        if (ents[e].h == h && equal(ents[e].i, i)) { found = ents[e].i; break; }
+        if (ents[e].h == h && valueEqual(ents[e].i, i)) { found = ents[e].i; break; }
       if (found) { replace(i, found); continue; }
       ents.push(Entry{h, i, heads[h & mask]});
       heads[h & mask] = (i32)ents.n - 1;

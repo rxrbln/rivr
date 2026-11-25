@@ -1,0 +1,19 @@
+// rivr - algebraic simplification and value numbering keys, shared by IR
+// construction and the optimizer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "fold.h"
+
+// a binary operation that needs no instruction: an existing value or a constant
+struct Simplified {
+  Inst* value = nullptr;
+  bool known = false;
+  i64 k = 0;
+};
+bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s);
+
+// pure instructions without memory access, equal ones compute the same value
+bool numberable(Inst* i);
+u64 valueHash(Inst* i);
+bool valueEqual(Inst* x, Inst* y);

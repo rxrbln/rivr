@@ -78,8 +78,14 @@ with `-Os` and stripped, the binary is about 187 KB.
 Working end to end on all targets:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
-- Lowering straight to SSA form (Braun et al.), with constant folding and
-  dead code elimination
+- Lowering straight to SSA form (Braun et al.): scalar locals never touch
+  memory, unlike the alloca/load/store IR that clang and gcc emit and
+  clean up later. While building, the IR is also simplified with the rules
+  `-O1` uses (constant folding, algebraic identities), and identical pure
+  instructions in a block are numbered to one. Within a block, stack slot
+  stores are forwarded to later loads, repeated loads reuse the first, and
+  stores overwritten before any read are dropped. Calls and accesses
+  through other pointers make this conservative.
 - A target-independent linear scan register allocator with register
   classes (integer and floating point). It handles calling-convention
   constraints and spills through reserved per-class scratch registers.
@@ -229,6 +235,7 @@ fn i64 main() {
 | `comp/diag.*` | Errors, warnings, notes and their options |
 | `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
 | `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
+| `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/prelude.cc` | Runtime helpers in rivr for 32-bit targets |

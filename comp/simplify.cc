@@ -1,0 +1,88 @@
+// rivr - algebraic simplification and value numbering keys, shared by IR
+// construction and the optimizer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "simplify.h"
+
+static bool isC(Inst* i) { return i->op == Op::Const; }
+static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
+
+bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s) {
+  if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k)) { s.known = true; return true; }
+  // float identities do not hold for NaN and signed zeros
+  if (isFloatTy(a->ty) || a->ty == IT_I64) return false;
+  Inst* v = nullptr;
+  switch (op) {
+  case Op::Add: case Op::Or: case Op::Xor:
+    if (isK(b, 0)) v = a;
+    else if (isK(a, 0)) v = b;
+    break;
+  case Op::Sub: case Op::Shl: case Op::ShrL: case Op::ShrA:
+    if (isK(b, 0)) v = a;
+    break;
+  case Op::Mul:
+    if (isK(b, 1)) v = a;
+    else if (isK(a, 1)) v = b;
+    break;
+  case Op::DivS: case Op::DivU:
+    if (isK(b, 1)) v = a;
+    break;
+  case Op::And:
+    if (isK(b, -1) || a == b) v = a;
+    else if (isK(a, -1)) v = b;
+    break;
+  default: break;
+  }
+  if (op == Op::Or && a == b) v = a;
+  if (v) { s.value = v; return true; }
+  // results that do not depend on the operands
+  if ((op == Op::Mul || op == Op::And) && (isK(a, 0) || isK(b, 0))) { s.known = true; s.k = 0; return true; }
+  if ((op == Op::Sub || op == Op::Xor) && a == b) { s.known = true; s.k = 0; return true; }
+  if (isCmp(op) && a == b) { s.known = true; s.k = op == Op::Eq || op == Op::LeS || op == Op::LeU; return true; }
+  return false;
+}
+
+bool numberable(Inst* i) {
+  if (i->dead || i->args.n > 2) return false;
+  Op o = i->op;
+  if (o == Op::Const || o == Op::Slot || o == Op::Global) return true;
+  if (!i->args.n) return false;
+  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::FConv) || o == Op::Ext64 ||
+         o == Op::Trunc64 || o == Op::MulHU;
+}
+
+static bool commutative(Op o) {
+  switch (o) {
+  case Op::Add: case Op::Mul: case Op::And: case Op::Or: case Op::Xor: case Op::Eq: case Op::Ne:
+  case Op::MulHU: case Op::FAdd: case Op::FMul: case Op::FEq: case Op::FNe:
+    return true;
+  default: return false;
+  }
+}
+
+// constant operands compare by value, others by identity
+static bool sameArg(Inst* a, Inst* b) {
+  if (a == b) return true;
+  return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
+}
+static u64 argKey(Inst* a) {
+  return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
+}
+
+u64 valueHash(Inst* i) {
+  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
+  if (!i->args.n) return h;
+  u64 a0 = argKey(i->args[0]), a1 = i->args.n > 1 ? argKey(i->args[1]) : 0;
+  if (commutative(i->op) && a1 < a0) std::swap(a0, a1);
+  return h ^ a0 ^ (a1 * 31);
+}
+
+bool valueEqual(Inst* x, Inst* y) {
+  if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
+      x->args.n != y->args.n)
+    return false;
+  if (!x->args.n) return true;
+  if (x->args.n == 1) return sameArg(x->args[0], y->args[0]);
+  if (sameArg(x->args[0], y->args[0]) && sameArg(x->args[1], y->args[1])) return true;
+  return commutative(x->op) && sameArg(x->args[0], y->args[1]) && sameArg(x->args[1], y->args[0]);
+}
