@@ -1,0 +1,58 @@
+// rivr - PowerPC 64 little endian target (ELFv2 ABI)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace ppc {
+
+enum Reg : u32 { R0 = 0, R1 = 1, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31 };
+
+// r[0] is always the destination, r[1], r[2] the sources
+enum Op : u16 {
+  ADD, SUBF, MULLD, DIVD, DIVDU,         // d, a, b (subf: d = b - a)
+  AND, OR, XOR, NOR, SLD, SRD, SRAD,     // d, a, b
+  NEG, EXTSB, EXTSH, EXTSW,              // d, a
+  ADDI, ANDI,                            // d, a, imm
+  ORI, ORIS,                             // d, d, uimm
+  LI, LIS,                               // d, imm
+  SLDI, SRDI, SRADI, CLRLDI,             // d, a, imm
+  CMPD, CMPLD, CMPDI, CMPLDI,            // a, b / a, imm (cr0)
+  SETCR,                                 // d, imm = cr0 bit | invert << 4
+  LBZ, LHZ, LHA, LWZ, LWA, LD,           // d, base, imm
+  STB, STH, STW, STD,                    // base, val, imm
+  BC,                                    // imm = cr0 bit | if-true << 4, sym = block
+  SC,
+  MFLR, MTLR, STDU,                      // prologue/epilogue helpers
+  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY,
+  OP_COUNT
+};
+
+enum CrBit : u8 { CR_LT = 0, CR_GT = 1, CR_EQ = 2, CR_SO = 3 };
+enum RelKind : u16 { REL_REL24, REL_ADDR_HA_LO };
+
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mMV(u32 d, u32 s) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+void li(Vec<MInst>& out, u32 rd, i64 v);
+
+struct PPC64 : Target {
+  PPC64();
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, bool mainRet) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+};
+
+} // namespace ppc

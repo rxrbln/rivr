@@ -1,0 +1,321 @@
+// rivr - PowerPC 64 frame layout, branch relaxation and binary encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "ppc64.h"
+#include "codegen/emit.h"
+
+namespace ppc {
+
+static const char* names[OP_COUNT] = {
+  "add", "subf", "mulld", "divd", "divdu", "and", "or", "xor", "nor", "sld", "srd", "srad",
+  "neg", "extsb", "extsh", "extsw", "addi", "andi.", "ori", "oris", "li", "lis",
+  "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr",
+  "lbz", "lhz", "lha", "lwz", "lwa", "ld", "stb", "sth", "stw", "std",
+  "bc", "sc", "mflr", "mtlr", "stdu", "mr", "la", "b", "bl", "blr", "entry",
+};
+
+static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+
+PPC64::PPC64() {
+  name = "ppc64";
+  elfMachine = 21; // EM_PPC64
+  elfFlags = 2;    // ELFv2 ABI
+  pageSize = 0x10000;
+  baseAddr = 0x10000000;
+  for (u32 r = 10; r >= 3; r--) { ri.order.push(r); ri.allocatable |= 1ull << r; }
+  for (u32 r = 14; r <= 31; r++) { ri.order.push(r); ri.allocatable |= 1ull << r; }
+  ri.callerSaved = 1ull << 0;
+  for (u32 r = 3; r <= 12; r++) ri.callerSaved |= 1ull << r;
+  for (u32 r = 14; r <= 31; r++) ri.calleeSaved |= 1ull << r;
+  ri.scratch[0] = R11;
+  ri.scratch[1] = R12;
+}
+
+void PPC64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  switch (m.op) {
+  case P_ENTRY:
+    for (u32 k = 0; k < m.aux; k++) defs.push(R3 + k);
+    break;
+  case P_CALL:
+    for (u32 k = 0; k < m.aux; k++) uses.push(R3 + k);
+    defs.push(R3);
+    clobber = true;
+    break;
+  case SC:
+    // the kernel may clobber all volatile registers
+    for (u32 k = 0; k < m.aux; k++) uses.push(R3 + k);
+    defs.push(R3);
+    clobber = true;
+    break;
+  case P_RET:
+    if (m.aux) uses.push(R3);
+    break;
+  default: break;
+  }
+}
+
+MInst PPC64::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(LD, reg, R1, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst PPC64::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(STD, R1, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool PPC64::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+// ELFv2 frame: back chain, CR, LR (written by callees), TOC save, then
+// the parameter save area, locals and saved registers
+void PPC64::finalize(MFunc& f) {
+  i64 off = 32 + alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  off = alignUp(off, 8);
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < 32; r++)
+    if ((ri.calleeSaved >> r & 1) && (f.usedRegs >> r & 1)) { saved.push(std::make_pair(r, off)); off += 8; }
+  bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
+  i64 F = leaf ? 0 : alignUp(off, 16);
+  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags = 0;
+    }
+  if (!F) return;
+  Vec<MInst> pro;
+  if (f.hasCalls) {
+    MInst mf = mP(MFLR);
+    mf.nd = 1;
+    mf.r[0] = R0;
+    pro.push(mf);
+    pro.push(mS(STD, R1, R0, 16));
+  }
+  pro.push(mS(STDU, R1, R1, -F));
+  for (auto& s : saved) pro.push(mS(STD, R1, s.first, s.second));
+  MBlock& e = f.blocks[0];
+  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != P_RET) continue;
+      Vec<MInst> epi;
+      for (auto& s : saved) epi.push(mI(LD, s.first, R1, s.second));
+      epi.push(mI(ADDI, R1, R1, F));
+      if (f.hasCalls) {
+        epi.push(mI(LD, R0, R1, 16));
+        MInst mt = mP(MTLR);
+        mt.nu = 1;
+        mt.r[0] = R0;
+        epi.push(mt);
+      }
+      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
+      k += epi.n;
+    }
+}
+
+static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }
+static u32 xform(u32 rt, u32 ra, u32 rb, u32 xo) { return 31u << 26 | rt << 21 | ra << 16 | rb << 11 | xo << 1; }
+static u32 rld(u32 xo, u32 rs, u32 ra, u32 sh, u32 mb) {
+  return 30u << 26 | rs << 21 | ra << 16 | (sh & 31) << 11 | ((mb & 31) << 1 | ((mb >> 5) & 1)) << 5 | xo << 2 |
+         ((sh >> 5) & 1) << 1;
+}
+
+namespace {
+struct PpcEmitter : Emitter {
+  PpcEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == BC; }
+  void invert(MInst& m) override { m.imm ^= 0x10; }
+  u8 relax(const MInst& m, i64 d) override {
+    if (m.op == P_J) {
+      if (d < -(1 << 25) || d >= (1 << 25)) fatal("branch out of range in '%s'", S(f.name));
+      return 0;
+    }
+    return fits16(d) ? 0 : 1;
+  }
+
+  // r0 = v for a signed 32-bit v
+  void loadR0(i64 v) {
+    b32(dform(15, R0, 0, v >> 16));
+    b32(dform(24, R0, R0, v & 0xffff));
+  }
+
+  void bc(u32 imm, i64 d) {
+    u32 bo = (imm & 0x10) ? 12 : 4;
+    b32(16u << 26 | bo << 21 | (imm & 3) << 16 | ((u32)d & 0xfffc));
+  }
+
+  // D or DS form, indexed through r0 for large or misaligned offsets
+  void mem(u32 dop, bool ds, u32 dsxo, u32 xxo, u32 rt, u32 ra, i64 d) {
+    if (fits16(d) && (!ds || !(d & 3))) {
+      if (ds) b32(dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | dsxo);
+      else b32(dform(dop, rt, ra, d));
+      return;
+    }
+    loadR0(d);
+    b32(xform(rt, ra, R0, xxo));
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    switch (m.op) {
+    case ADD: b32(xform(d, a, b, 266)); break;
+    case SUBF: b32(xform(d, a, b, 40)); break;
+    case MULLD: b32(xform(d, a, b, 233)); break;
+    case DIVD: b32(xform(d, a, b, 489)); break;
+    case DIVDU: b32(xform(d, a, b, 457)); break;
+    // logical forms take the destination in the RA field
+    case AND: b32(xform(a, d, b, 28)); break;
+    case OR: b32(xform(a, d, b, 444)); break;
+    case XOR: b32(xform(a, d, b, 316)); break;
+    case NOR: b32(xform(a, d, b, 124)); break;
+    case SLD: b32(xform(a, d, b, 27)); break;
+    case SRD: b32(xform(a, d, b, 539)); break;
+    case SRAD: b32(xform(a, d, b, 794)); break;
+    case NEG: b32(xform(d, a, 0, 104)); break;
+    case EXTSB: b32(xform(a, d, 0, 954)); break;
+    case EXTSH: b32(xform(a, d, 0, 922)); break;
+    case EXTSW: b32(xform(a, d, 0, 986)); break;
+    case ADDI:
+      if (fits16(m.imm)) b32(dform(14, d, a, m.imm));
+      else { loadR0(m.imm); b32(xform(d, a, R0, 266)); }
+      break;
+    case ANDI: b32(dform(28, a, d, m.imm)); break;
+    case ORI: b32(dform(24, a, d, m.imm)); break;
+    case ORIS: b32(dform(25, a, d, m.imm)); break;
+    case LI: b32(dform(14, d, 0, m.imm)); break;
+    case LIS: b32(dform(15, d, 0, m.imm)); break;
+    case SLDI: b32(rld(1, a, d, (u32)m.imm, 63 - (u32)m.imm)); break;
+    case SRDI: b32(rld(0, a, d, 64 - (u32)m.imm, (u32)m.imm)); break;
+    case SRADI: {
+      u32 sh = (u32)m.imm;
+      b32(31u << 26 | a << 21 | d << 16 | (sh & 31) << 11 | 413u << 2 | ((sh >> 5) & 1) << 1);
+      break;
+    }
+    case CLRLDI: b32(rld(0, a, d, 0, (u32)m.imm)); break;
+    case CMPD: b32(xform(1, d, a, 0)); break;      // L=1, cr0
+    case CMPLD: b32(xform(1, d, a, 32)); break;
+    case CMPDI: b32(dform(11, 1, d, m.imm)); break;
+    case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
+    case SETCR:
+      b32(31u << 26 | d << 21 | 19u << 1);                                          // mfcr
+      b32(21u << 26 | d << 21 | d << 16 | (u32)((m.imm & 3) + 1) << 11 | 31u << 6 | 31u << 1); // rlwinm
+      if (m.imm & 0x10) b32(dform(26, d, d, 1));                                    // xori
+      break;
+    case LBZ: mem(34, false, 0, 87, d, a, m.imm); break;
+    case LHZ: mem(40, false, 0, 279, d, a, m.imm); break;
+    case LHA: mem(42, false, 0, 343, d, a, m.imm); break;
+    case LWZ: mem(32, false, 0, 23, d, a, m.imm); break;
+    case LWA: mem(58, true, 2, 341, d, a, m.imm); break;
+    case LD: mem(58, true, 0, 21, d, a, m.imm); break;
+    case STB: mem(38, false, 0, 215, a, d, m.imm); break;
+    case STH: mem(44, false, 0, 407, a, d, m.imm); break;
+    case STW: mem(36, false, 0, 151, a, d, m.imm); break;
+    case STD: mem(62, true, 0, 149, a, d, m.imm); break;
+    case STDU: mem(62, true, 1, 181, a, d, m.imm); break;
+    case BC: {
+      i64 dd = dest(m) - here;
+      if (st == 0) { bc((u32)m.imm, dd); break; }
+      // inverted condition skips an unconditional branch
+      bc((u32)m.imm ^ 0x10, 8);
+      b32(18u << 26 | ((u32)(dd - 4) & 0x3fffffc));
+      break;
+    }
+    case SC:
+      b32(0x44000002);
+      bc(CR_SO, 8);                  // bns: errors return -errno like on other targets
+      b32(xform(R3, R3, 0, 104));
+      break;
+    case MFLR: b32(0x7C0802A6 | d << 21); break;
+    case MTLR: b32(0x7C0803A6 | d << 21); break;
+    case P_MV: b32(xform(a, d, a, 444)); break;
+    case P_LA:
+      reloc(REL_ADDR_HA_LO, RS_DATA, m.sym);
+      b32(dform(15, d, 0, 0));
+      b32(dform(14, d, d, 0));
+      break;
+    case P_J: b32(18u << 26 | ((u32)(dest(m) - here) & 0x3fffffc)); break;
+    case P_CALL:
+      reloc(REL_REL24, RS_FUNC, m.sym);
+      b32(18u << 26 | 1);
+      break;
+    case P_RET: b32(0x4E800020); break;
+    case P_ENTRY: break;
+    }
+  }
+};
+} // namespace
+
+void PPC64::emit(MFunc& f, Obj& o) {
+  PpcEmitter e(f, o);
+  e.run();
+}
+
+void PPC64::emitStart(Obj& o, u32 mainIdx, bool mainRet) {
+  o.startOff = o.text.n;
+  put32(o.text, dform(62, R1, R1, -32) | 1);  // stdu r1, -32(r1): frame for main's LR save
+  o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
+  put32(o.text, 18u << 26 | 1);
+  if (!mainRet) put32(o.text, dform(14, R3, 0, 0));
+  put32(o.text, dform(14, R0, 0, 1));         // li r0, exit
+  put32(o.text, 0x44000002);
+  o.startSize = o.text.n - o.startOff;
+}
+
+void PPC64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 a;
+  memcpy(&a, &o.text[r.off], 4);
+  if (r.kind == REL_REL24) {
+    i64 d = (i64)(S - P);
+    if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
+    a |= (u32)d & 0x3fffffc;
+  } else {
+    if (S > 0x7fff7fff) fatal("data address out of range");
+    u32 b;
+    memcpy(&b, &o.text[r.off + 4], 4);
+    a |= (u32)((S + 0x8000) >> 16) & 0xffff;
+    b |= (u32)S & 0xffff;
+    memcpy(&o.text[r.off + 4], &b, 4);
+  }
+  memcpy(&o.text[r.off], &a, 4);
+}
+
+const char* PPC64::opName(u16 op) { return names[op]; }
+
+const char* PPC64::regName(u32 r, char* buf) {
+  if (r < 32) snprintf(buf, 16, "r%u", r);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 PPC64::symKind(u16 op) {
+  if (op == P_J || op == BC) return SYM_BLOCK;
+  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace ppc
+
+Target* targetPPC64() { return new ppc::PPC64(); }

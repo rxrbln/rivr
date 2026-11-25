@@ -1,0 +1,4 @@
+fn main() {
+    println(write(99, "x", 1));
+    println(write(1, "ok\n", 3));
+}

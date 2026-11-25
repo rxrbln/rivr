@@ -58,21 +58,22 @@ Basically an ultra-minimal LLVM, built in layers:
 
 ## Targets
 
-The backend is designed for both CISC and RISC from the start:
+| `--target` | Architecture | ABI and output |
+|------------|--------------|----------------|
+| `rv64` (default) | RISC-V 64, RV64IM | LP64, static ELF |
+| `arm64` | AArch64 | AAPCS64, static ELF |
+| `x64` | x86-64 | System V AMD64, static ELF |
+| `ppc64` | PowerPC 64 little endian | ELFv2, static ELF |
 
-- x86-64 (CISC)
-- AArch64 (RISC)
-- RISC-V 64 (RISC)
-- ppc64le (RISC)
-
-Non-native targets are tested with qemu user-mode emulation.
+All targets run the same test suite, natively on a matching host and
+otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 3300 lines of C++. Built with `-Os` and
-stripped, the binary is about 84 KB.
+The bootstrap compiler is about 5400 lines of C++, with four backends. Built
+with `-Os` and stripped, the binary is about 125 KB.
 
-Working end to end on RISC-V 64, AArch64 and x86-64:
+Working end to end on all four targets:
 
 - Lexer, recursive descent parser, and type checker for the core language (v0)
 - Lowering straight to SSA form (Braun et al.), with constant folding and
@@ -82,10 +83,13 @@ Working end to end on RISC-V 64, AArch64 and x86-64:
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion) and emission (branch relaxation by encoding)
 - Backends with instruction selection, frame layout and direct binary
-  encoding: RISC-V 64 (RV64IM), AArch64, and x86-64 (two-address forms,
-  fixed registers for division and shifts, variable-length encoding)
+  encoding: RISC-V 64, AArch64, x86-64 (two-address forms, fixed registers
+  for division and shifts, variable-length encoding) and ppc64le
+  (condition-register compares, DS-form offsets, ELFv2 frames)
 - A built-in linker that writes static ELF executables (no libc). The
-  runtime in `tests/lib/std.rv` is written in rivr and uses `syscall`.
+  runtime in `tests/lib/std.rv` is written in rivr. It sits on a per-target
+  syscall layer, `tests/lib/sys/TARGET.rv`, and system calls return
+  `-errno` on every target.
 
 ## Building and testing
 
@@ -93,7 +97,7 @@ Working end to end on RISC-V 64, AArch64 and x86-64:
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 TARGETS=arm64 make test               # restrict to some targets
-build/rivr tests/lib/std.rv prog.rv -o prog
+build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 ```
 
@@ -119,7 +123,7 @@ fn i64 main() {
     const *u8 p = &buf[0];
     i64 i = 0;
     while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
-    syscall(64, 1, p, 10);        // write(1, buf, 10)
+    syscall(64, 1, p, 10);        // write(1, buf, 10) on rv64 and arm64
     return fib(10);
 }
 ```
@@ -162,6 +166,8 @@ fn i64 main() {
 | `codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
 | `codegen/arm64/` | AArch64 instruction selection, frame layout, encoding |
 | `codegen/x64/` | x86-64 instruction selection, frame layout, encoding |
+| `codegen/ppc64/` | ppc64le instruction selection, frame layout, encoding |
+| `tests/lib/` | Runtime library in rivr and the per-target syscall layer |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `src/`. Includes resolve against the

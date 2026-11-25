@@ -99,5 +99,6 @@ Target* targetByName(const char* name) {
   if (!strcmp(name, "rv64")) return targetRV64();
   if (!strcmp(name, "arm64")) return targetARM64();
   if (!strcmp(name, "x64")) return targetX64();
+  if (!strcmp(name, "ppc64")) return targetPPC64();
   return nullptr;
 }
