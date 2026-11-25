@@ -44,6 +44,7 @@ struct Inst {
   i64 imm = 0;
   u32 aux = 0;           // after legalization: Arg part (1 lo, 2 hi), Call 1 = word pair result
   Vec<u8> argTy;         // after legalization: Call argument types before the split
+  Loc loc;               // source statement, for debug line tables
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
@@ -71,6 +72,7 @@ struct Slot { u32 size, align; };
 
 struct IRFunc {
   Sym name = 0;
+  Loc loc;
   u32 index = 0;
   u32 nparams = 0;
   bool retVal = false;

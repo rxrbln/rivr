@@ -73,6 +73,7 @@ struct Stmt {
   Expr *e = nullptr, *lhs = nullptr;
   Stmt *then_ = nullptr, *else_ = nullptr;
   Slice<Stmt*> body;
+  Loc end;               // closing brace of a block
   Var* var = nullptr;
 };
 

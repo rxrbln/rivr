@@ -15,6 +15,7 @@ struct Lower {
   Func* fn = nullptr;
   IRFunc* f = nullptr;
   Block* cur = nullptr;
+  Loc curLoc;     // statement being lowered, stamped on new instructions
   u32 nvars = 0;
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
@@ -36,6 +37,7 @@ struct Lower {
     i->op = op;
     i->id = f->nextId++;
     i->bb = b;
+    i->loc = curLoc;
     return i;
   }
   Inst* emit(Op op, Inst* a = nullptr, Inst* b = nullptr) {
@@ -568,6 +570,7 @@ struct Lower {
   void deadBlock() { cur = newBlock(true); }
 
   void stmt(Stmt* s) {
+    if (s->k != SK::Block) curLoc = s->loc;
     switch (s->k) {
     case SK::Let: {
       Var* v = s->var;
@@ -667,6 +670,7 @@ struct Lower {
     fn = fnc;
     f = M.A.make<IRFunc>();
     f->name = fn->name;
+    f->loc = curLoc = fn->loc;
     f->index = fn->index;
     f->nparams = fn->params.n;
     f->retVal = fn->ret->kind != Type::Void;
@@ -700,6 +704,7 @@ struct Lower {
       }
     }
     stmt(fn->body);
+    if (fn->body->k == SK::Block && fn->body->end.line) curLoc = fn->body->end;
     if (!cur->term()) {
       Inst* r = emit(Op::Ret);
       r->ty = IT_VOID;

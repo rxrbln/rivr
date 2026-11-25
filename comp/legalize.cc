@@ -18,6 +18,7 @@ struct Legalizer {
   Vec<Pair> parts;     // by instruction id
   Vec<Inst*> out;      // rebuilt instruction list of the current block
   Block* cur = nullptr;
+  Loc loc;             // of the instruction being expanded
 
   Legalizer(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
@@ -27,6 +28,7 @@ struct Legalizer {
     i->ty = ty;
     i->id = f->nextId++;
     i->bb = cur;
+    i->loc = loc;
     if (a) addArg(i, a);
     if (b) addArg(i, b);
     out.push(i);
@@ -240,7 +242,7 @@ struct Legalizer {
       for (Inst* i : b->insts)
         if (i->op == Op::Phi && i->ty == IT_I64) {
           Inst* lo = M.A.make<Inst>(), *hi = M.A.make<Inst>();
-          for (Inst* p : {lo, hi}) { p->op = Op::Phi; p->ty = IT_W; p->id = f->nextId++; p->bb = b; }
+          for (Inst* p : {lo, hi}) { p->op = Op::Phi; p->ty = IT_W; p->id = f->nextId++; p->bb = b; p->loc = i->loc; }
           setPair(i, lo, hi);
           phis.push(i);
         }
@@ -256,6 +258,7 @@ struct Legalizer {
           continue;
         }
         if (!usesI64(i)) { out.push(i); continue; }
+        loc = i->loc;
         Inst* r = expand(i);
         if (r) replaceAllUses(i, r);
         dead.push(i);

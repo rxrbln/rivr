@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "x86.h"
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 namespace x86 {
 
@@ -27,6 +28,10 @@ static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 X86::X86() {
   name = "x64";
+  dwarfSP = 7;
+  dwarfRA = 16;
+  cfaEntry = 8;
+  raOnStack = true;
   elfMachine = 62; // EM_X86_64
   pageSize = 4096;
   baseAddr = 0x400000;
@@ -134,20 +139,20 @@ void X86::finalize(MFunc& f) {
       m.flags = 0;
     }
   if (!F) return;
+  // the CFA is rsp + 8 at entry, above the return address
   Vec<MInst> pro;
-  pro.push(m2i(SUBI, RSP, F));
-  for (auto& s : saved) pro.push(mSt(ST64, RSP, s.first, s.second));
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
-      Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mLd(LD64, s.first, RSP, s.second));
-      epi.push(m2i(ADDI, RSP, F));
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
-    }
+  pro.push(cfiDef(m2i(SUBI, RSP, F), F + 8));
+  for (auto& s : saved) pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - 8));
+  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+    for (auto& s : saved) epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
+    epi.push(cfiDef(m2i(ADDI, RSP, F), 8));
+  });
+}
+
+// DWARF numbers rax rdx rcx rbx rsi rdi rbp rsp r8..r15, then rip 16, xmm0.. 17..
+u32 X86::dwarfReg(u32 r) {
+  static const u8 gp[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+  return r >= XMM0 ? 17 + r - XMM0 : gp[r];
 }
 
 namespace {

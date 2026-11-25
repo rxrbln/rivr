@@ -176,7 +176,10 @@ void regalloc(MFunc& f, Target& T) {
         u8 c = f.vclass[x];
         if (k[c] >= 2) fatal("internal: too many spilled operands");
         u32 s = ri.scratch[c][k[c]++];
-        out.push(T.spillLoad(s, (u32)spill[x]));
+        MInst ld = T.spillLoad(s, (u32)spill[x]);
+        ld.line = m.line;
+        ld.file = m.file;
+        out.push(ld);
         m.r[j] = s;
       }
       bool post = false;
@@ -189,6 +192,8 @@ void regalloc(MFunc& f, Target& T) {
         u32 s = ri.scratch[f.vclass[x]][0];
         m.r[j] = s;
         st = T.spillStore(s, (u32)spill[x]);
+        st.line = m.line;
+        st.file = m.file;
         post = true;
       }
       u32 d, s;

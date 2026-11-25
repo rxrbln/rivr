@@ -39,7 +39,9 @@ struct ISel {
   virtual ~ISel() {}
 
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
-  void put(const MInst& m) { cb->insts.push(m); }
+  u32 line = 0;
+  u32 file = 0;
+  void put(MInst m) { m.line = line; m.file = file; cb->insts.push(m); }
   static u8 cls(Inst* i) { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
@@ -68,6 +70,8 @@ struct ISel {
     mf.name = f.name;
     mf.index = f.index;
     mf.nparams = f.nparams;
+    mf.line = f.loc.line;
+    mf.file = f.loc.file;
     mf.blocks.resize(f.blocks.n);
     for (Slot& s : f.slots) mf.slots.push(MSlot{s.size, s.align, 0});
     vr.resize(f.nextId);
@@ -75,13 +79,15 @@ struct ISel {
     folded.resize(f.nextId);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
-      if (b->id == 0) entry();
+      if (b->id == 0) { line = mf.line; file = mf.file; entry(); }
       Inst* t = b->term();
       if (t && t->op == Op::CondBr) {
         Inst* c = t->args[0];
         if (isCmp(c->op) && c->bb == b && c->users.n == 1) folded[c->id] = 1;
       }
       for (Inst* i : b->insts) {
+        line = i->loc.line;
+        file = i->loc.file;
         if (i == t) phiCopies(b);
         inst(i);
       }

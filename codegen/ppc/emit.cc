@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ppc.h"
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 namespace ppc {
 
@@ -23,6 +24,8 @@ static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
 PPC::PPC(bool be, bool word32) : w32(word32) {
   name = w32 ? "ppc" : be ? "ppc64be" : "ppc64";
+  dwarfSP = R1;
+  dwarfRA = LR_DWARF;
   bigEndian = be;
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
@@ -140,29 +143,27 @@ void PPC::finalize(MFunc& f) {
     mf.nd = 1;
     mf.r[0] = R0;
     pro.push(mf);
-    pro.push(mS(STD, R1, R0, 16));
+    // the LR save word is in the caller's frame, above the CFA
+    pro.push(cfiSave(mS(STD, R1, R0, 16), LR_DWARF, 16));
   }
-  pro.push(mS(STDU, R1, R1, -F));
-  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second));
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
-      Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second));
-      epi.push(mI(ADDI, R1, R1, F));
-      if (f.hasCalls) {
-        epi.push(mI(LD, R0, R1, 16));
-        MInst mt = mP(MTLR);
-        mt.nu = 1;
-        mt.r[0] = R0;
-        epi.push(mt);
-      }
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
+  pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
+  for (auto& s : saved)
+    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
+  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
+    epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
+    if (f.hasCalls) {
+      epi.push(mI(LD, R0, R1, 16));
+      MInst mt = mP(MTLR);
+      mt.nu = 1;
+      mt.r[0] = R0;
+      epi.push(cfiRestore(mt, LR_DWARF));
     }
+  });
 }
+
+// r0..r31 are 0..31, f0..f31 32..63, the link register 65
+u32 PPC::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
 
 // SysV 32-bit frame: back chain and the LR save word of callees, the
 // outgoing argument area, locals and saved registers (words, FPRs 8 bytes)
@@ -203,28 +204,22 @@ void PPC::finalize32(MFunc& f) {
     mf.nd = 1;
     mf.r[0] = R0;
     pro.push(mf);
-    pro.push(mS(STW, R1, R0, 4));
+    pro.push(cfiSave(mS(STW, R1, R0, 4), LR_DWARF, 4));
   }
-  pro.push(mS(STWU, R1, R1, -F));
-  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second));
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
-      Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second));
-      epi.push(mI(ADDI, R1, R1, F));
-      if (f.hasCalls) {
-        epi.push(mI(LWZ, R0, R1, 4));
-        MInst mt = mP(MTLR);
-        mt.nu = 1;
-        mt.r[0] = R0;
-        epi.push(mt);
-      }
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
+  pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
+  for (auto& s : saved)
+    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
+  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
+    epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
+    if (f.hasCalls) {
+      epi.push(mI(LWZ, R0, R1, 4));
+      MInst mt = mP(MTLR);
+      mt.nu = 1;
+      mt.r[0] = R0;
+      epi.push(cfiRestore(mt, LR_DWARF));
     }
+  });
 }
 
 static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }

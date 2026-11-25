@@ -71,6 +71,7 @@ struct X86 : Target {
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
 };
 
 } // namespace x86

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "riscv.h"
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 namespace riscv {
 
@@ -48,6 +49,8 @@ static const char* abiNames[32] = {
 
 RISCV::RISCV() {
   name = "rv64";
+  dwarfSP = SP;
+  dwarfRA = RA;
   elfMachine = 243; // EM_RISCV
   elfFlags = 0;
   pageSize = 4096;
@@ -148,22 +151,19 @@ void RISCV::finalize(MFunc& f) {
     }
   if (!F) return;
   Vec<MInst> pro;
-  pro.push(mI(ADDI, SP, SP, -F));
-  if (raOff >= 0) pro.push(mS(SD, SP, RA, raOff));
-  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second));
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
-      Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second));
-      if (raOff >= 0) epi.push(mI(LD, RA, SP, raOff));
-      epi.push(mI(ADDI, SP, SP, F));
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
-    }
+  pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
+  if (raOff >= 0) pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
+  for (auto& s : saved)
+    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
+    if (raOff >= 0) epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
+    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  });
 }
+
+// x0..x31 are 0..31, f0..f31 are 32..63
+u32 RISCV::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
 
 // --- encoding ---
 

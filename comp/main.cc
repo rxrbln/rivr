@@ -25,6 +25,7 @@ static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
           "  -o FILE       output executable (default a.out)\n"
+          "  -g            DWARF line table and call frame information\n"
           "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
   std::string target = "rv64";
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   u32 optLevel = 0;
+  bool debug = false;
   Vec<const char*> inputs;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -55,6 +57,7 @@ int main(int argc, char** argv) {
     else if (a == "--dump-mir") dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
+    else if (a == "-g") debug = true;
     else if (a == "-O0") optLevel = 0;
     else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") optLevel = 1;
     else if (diagOption(a)) continue;
@@ -138,7 +141,7 @@ int main(int argc, char** argv) {
 
   if (out || !(dumpIr || dumpMir || dumpAsm)) {
     if (!out) out = "a.out";
-    if (!writeElfExec(out, o, *T)) fatal("cannot write '%s'", out);
+    if (!writeElfExec(out, o, *T, debug)) fatal("cannot write '%s'", out);
   }
   delete T;
   return 0;

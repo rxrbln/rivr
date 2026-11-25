@@ -215,6 +215,7 @@ struct Parser {
       if (is(T_EOF)) { err(cur().loc, "unexpected end of file, expected '}'"); break; }
       body.push(stmtRecover());
     }
+    s->end = cur().loc;
     accept(T_RBRACE);
     s->body = A.slice(body);
     return s;

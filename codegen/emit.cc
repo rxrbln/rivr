@@ -57,15 +57,33 @@ void Emitter::run() {
   u32 start = o.text.n;
   buf = &o.text;
   rel = &o.relocs;
+  ObjFunc& of = o.funcs[f.index];
+  u32 lastLine = 0, lastFile = 0;
   for (u32 k = 0; k < list.n; k++) {
+    const MInst& m = *list[k];
     u32 before = o.text.n;
-    encode(*list[k], state[k], off[k]);
+    // a row where the source line changes; one address keeps its last row
+    if (m.line && (m.line != lastLine || m.file != lastFile)) {
+      if (o.lines.n && o.lines.back().off == before) o.lines.back() = LineRow{before, m.file, m.line};
+      else o.lines.push(LineRow{before, m.file, m.line});
+      lastLine = m.line;
+      lastFile = m.file;
+    }
+    if (m.cfi & CFI_REMEMBER) of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
+    encode(m, state[k], off[k]);
     if (o.text.n - before != size[k]) fatal("internal: instruction size changed during emission");
+    u32 after = o.text.n;
+    if (m.cfi & CFI_DEF) of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
+    if (m.cfi & CFI_SAVE) of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
+    if (m.cfi & CFI_RESTORE) of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
+    if (m.cfi & CFI_RESTATE) of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
   }
-  o.funcs[f.index].name = f.name;
-  o.funcs[f.index].off = start;
-  o.funcs[f.index].size = o.text.n - start;
-  o.funcs[f.index].emitted = true;
+  of.name = f.name;
+  of.off = start;
+  of.size = o.text.n - start;
+  of.emitted = true;
+  of.line = f.line;
+  of.file = f.file;
 }
 
 void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {

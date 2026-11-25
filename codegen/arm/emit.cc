@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "arm.h"
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 namespace arm {
 
@@ -36,6 +37,8 @@ static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS ||
 
 ARM::ARM() {
   name = "arm64";
+  dwarfSP = 31;
+  dwarfRA = 30;
   elfMachine = 183; // EM_AARCH64
   pageSize = 0x10000;
   baseAddr = 0x400000;
@@ -136,22 +139,19 @@ void ARM::finalize(MFunc& f) {
     }
   if (!F) return;
   Vec<MInst> pro;
-  pro.push(mI(SUBI, SP, SP, F));
-  if (lrOff >= 0) pro.push(mS(STRX, SP, X30, lrOff));
-  for (auto& s : saved) pro.push(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second));
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
-      Vec<MInst> epi;
-      for (auto& s : saved) epi.push(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second));
-      if (lrOff >= 0) epi.push(mI(LDRX, X30, SP, lrOff));
-      epi.push(mI(ADDI, SP, SP, F));
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
-    }
+  pro.push(cfiDef(mI(SUBI, SP, SP, F), F));
+  if (lrOff >= 0) pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
+  for (auto& s : saved)
+    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
+    if (lrOff >= 0) epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
+    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  });
 }
+
+// x0..x30 and sp are 0..31, v0..v31 are 64..95
+u32 ARM::dwarfReg(u32 r) { return r >= V0 ? 64 + r - V0 : r; }
 
 static bool fits19(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
 static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }

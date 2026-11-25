@@ -49,6 +49,7 @@ struct Opt {
     k->imm = v;
     k->id = f->nextId++;
     k->bb = at->bb;
+    k->loc = at->loc;
     for (u32 j = 0; j < at->bb->insts.n; j++)
       if (at->bb->insts[j] == at) { at->bb->insts.insert(j, k); break; }
     return k;

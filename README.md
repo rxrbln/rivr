@@ -169,6 +169,25 @@ is set. Compilation continues after errors and reports all of them:
 `-Werror` turns warnings into errors, and `-w` disables them. Names
 starting with `_` are exempt from the unused warnings.
 
+## Debug information
+
+`-g` adds DWARF 4 to the executable on every target:
+
+- `.debug_line`: every machine instruction carries the source line of its
+  statement (spill code and epilogues inherit it). `gdb` can then break at
+  `file.rv:LINE` and step by line, and `addr2line` or `llvm-symbolizer` map
+  addresses back to source.
+- `.debug_info`: a compile unit with an entry for every emitted function.
+- `.debug_frame`: a call frame description per function, from the
+  prologue and epilogue each target generates (CFA, saved return address
+  and callee-saved registers). Every epilogue is wrapped in
+  remember/restore state, so backtraces also work after early returns.
+
+`make test` verifies the DWARF of `tests/debug.rv` with
+`llvm-dwarfdump --verify` on all targets. On a native host, `gdb` must
+also stop at a source line and backtrace through rivr frames. Variables
+and types are not described yet.
+
 ## Core language v0
 
 Declarations are C-like, with the type first.
@@ -244,7 +263,9 @@ fn i64 main() {
 | `front/lower.cc` | AST to SSA lowering |
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
-| `codegen/elf.cc` | Static ELF64 executable writer and linker |
+| `codegen/elf.cc` | Static ELF32/ELF64 executable writer and linker |
+| `codegen/dwarf.*` | DWARF line table, compile unit and call frame information |
+| `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |

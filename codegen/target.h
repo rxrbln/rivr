@@ -24,6 +24,15 @@ enum MFlag : u8 {
   MF_INARG = 2,  // imm is relative to the incoming stack argument area
 };
 
+// call frame information recorded by finalize for .debug_frame
+enum CfiFlag : u8 {
+  CFI_DEF = 1,       // after: CFA = SP + coff
+  CFI_SAVE = 2,      // after: creg saved at CFA + coff
+  CFI_RESTORE = 4,   // after: creg holds its value again
+  CFI_REMEMBER = 8,  // before: the state of the function body, an epilogue starts
+  CFI_RESTATE = 16,  // after: back to the remembered body state
+};
+
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
 struct MInst {
   u16 op = 0;
@@ -33,6 +42,11 @@ struct MInst {
   i64 imm = 0;
   u32 sym = 0;   // block, function, global or slot index
   u32 aux = 0;   // target specific, e.g. implicit argument register mask
+  u32 line = 0;  // source position for the line table
+  u32 file = 0;
+  u8 cfi = 0;    // CfiFlag events at this instruction
+  u16 creg = 0;  // DWARF register of a save or restore
+  i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
 };
 
 struct MBlock {
@@ -44,6 +58,8 @@ struct MSlot { u32 size, align; i64 offset; };
 
 struct MFunc {
   Sym name = 0;
+  u32 line = 0;            // function start, for the prologue
+  u32 file = 0;
   u32 index = 0;
   u32 nparams = 0;
   Vec<MBlock> blocks;
@@ -78,7 +94,17 @@ struct Reloc {
   i64 addend;
 };
 
-struct ObjFunc { Sym name = 0; u32 off = 0, size = 0; bool emitted = false; };
+// debug info: a line table row and a call frame event, at text offsets
+struct LineRow { u32 off, file, line; };
+struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
+
+struct ObjFunc {
+  Sym name = 0;
+  u32 off = 0, size = 0;
+  bool emitted = false;
+  u32 line = 0, file = 0;
+  Vec<CfiEvent> cfi;
+};
 
 struct Obj {
   Vec<u8> text;
@@ -88,6 +114,7 @@ struct Obj {
   Vec<u8> rodata;
   Vec<u32> dataOff;
   Vec<Sym> dataName;
+  Vec<LineRow> lines;
 };
 
 struct Target {
@@ -97,6 +124,11 @@ struct Target {
   u64 pageSize = 4096;
   bool bigEndian = false;
   bool is64 = true;      // ELF class and pointer size
+  // DWARF call frame description: stack pointer and return address columns,
+  // CFA = SP + cfaEntry at entry; x86 keeps the return address at CFA - 8
+  u32 dwarfSP = 0, dwarfRA = 0;
+  i32 cfaEntry = 0;
+  bool raOnStack = false;
   u64 baseAddr = 0x10000;
   RegInfo ri;
   virtual ~Target() {}
@@ -113,6 +145,7 @@ struct Target {
   virtual const char* opName(u16 op) = 0;
   virtual const char* regName(u32 r, char* buf) = 0;
   virtual u8 symKind(u16 op) = 0;
+  virtual u32 dwarfReg(u32 r) = 0;
 };
 
 Target* targetRV64();
@@ -123,4 +156,4 @@ Target* targetPPC64BE();
 Target* targetPPC32();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
-bool writeElfExec(const char* path, Obj& o, Target& T);
+bool writeElfExec(const char* path, Obj& o, Target& T, bool debug);

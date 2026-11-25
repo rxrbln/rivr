@@ -114,6 +114,20 @@ for TARGET in $TARGETS; do
 			pass=$((pass+1))
 		done
 
+		# debug info: valid DWARF everywhere, a source level backtrace natively
+		if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
+			if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
+			fi
+		fi
+		if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
+			gdb -batch -ex "break debug.rv:5" -ex run -ex bt $OUT/debug > $OUT/debug.gdb 2>&1
+			if grep -q "#0  inner .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:8" $OUT/debug.gdb \
+				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT debug (gdb backtrace)"; grep "^#" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+			fi
+		fi
+
 		echo "$TARGET $OPT: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 	done
