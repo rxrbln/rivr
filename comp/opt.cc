@@ -6,8 +6,9 @@
 // folding of constant branches, merging of straight-line blocks, dominator
 // based common subexpression elimination, removal of extensions whose users
 // only read low bits, and dead code removal by irCleanup. Then element-wise
-// loops become vector loops (comp/vectorize.cc), and byte loads and stores
-// of consecutive addresses combine into wide accesses. Instructions are never moved, so the order constraints of the
+// loops become vector loops (comp/vectorize.cc), repeated loads of a block
+// are removed, and byte loads and stores of consecutive addresses combine
+// into wide accesses. Instructions are never moved, so the order constraints of the
 // backends (phis first, CallHi right after its call) stay intact.
 #include "simplify.h"
 
@@ -353,6 +354,25 @@ struct Opt {
       }
   }
 
+  // --- redundant loads ---
+
+  // a load of the same address, size and lanes as an earlier one in the
+  // block, with no store, call or system call between, is that load
+  void loads(Block* b) {
+    Vec<Inst*> avail;
+    for (Inst* i : b->insts) {
+      if (i->dead) continue;
+      if (i->op == Op::Store || i->op == Op::VStore || i->op == Op::Call || i->op == Op::Syscall) { avail.clear(); continue; }
+      if (i->op != Op::Load && i->op != Op::VLoad) continue;
+      Inst* same = nullptr;
+      for (Inst* a : avail)
+        if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
+            a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
+      if (same) replace(i, same);
+      else avail.push(i);
+    }
+  }
+
   // --- combining byte accesses ---
 
   static Inst* addrBase(Inst* a, i64& off) {
@@ -544,7 +564,7 @@ struct Opt {
       if (!changed) break;
     }
     vectorize(M, f);
-    for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
+    for (Block* b : f->blocks) { loads(b); combineLoads(b); combineStores(b); }
     irCleanup(f);
   }
 };

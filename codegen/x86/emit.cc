@@ -447,7 +447,7 @@ struct X64Emitter : Emitter {
       static const u8 op[] = {0x71, 0x71, 0x71, 0x72, 0x72, 0x72, 0x73, 0x73}, ext[] = {6, 2, 4, 6, 2, 4, 6, 2};
       u32 k = m.op - PSLLW;
       // VEX: the destination in vvvv
-      vx(m, 0x66, 1, op[k], ext[k], r0, m.aux & X_VEX ? r1 : r0, false);
+      vx(m, 0x66, 1, op[k], ext[k], r0, m.aux & (X_VEX | X_EVEX) ? r1 : r0, false);
       b8((u32)m.imm);
       break;
     }

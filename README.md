@@ -107,7 +107,9 @@ Working end to end on all targets:
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, dominator-based common subexpression
-  elimination, demanded bits, and dead code removal. Then byte accesses
+  elimination, demanded bits, and dead code removal. Then loops are
+  vectorized (below), repeated loads in a block, scalar or vector with no
+  store, call or system call between, are removed, and byte accesses
   combine (below). The default is still `-O0`.
 - Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
@@ -409,14 +411,15 @@ machine (ms, best of three; gcc with the same loops in C):
 
 | Kernel | rivr scalar | SSE2 | AVX2 | AVX-512 | gcc -O2 | gcc -O3 -march=native |
 |--------|------------:|-----:|-----:|--------:|--------:|----------------------:|
-| `u32` `((a + b) >>> 7) ^ a` | 107 | 35 | 15 | 14 | 29 | 7 |
+| `u32` `((a + b) >>> 7) ^ a` | 105 | 36 | 14 | 9.6 | 29 | 5.8 |
 | `u8` `(a + b) ^ 0x5a` | 92 | 5 | 3 | 2 | 6 | 2 |
 | `u16` `a * b - (a >> 3)` | 116 | 14 | 7 | 4 | 11 | 4 |
 | `f32` `1.5 * a + b` | 151 | 20 | 10 | 6 | 21 | 6 |
 | `f64` `(a - b) * 0.75` | 149 | 43 | 39 | 39 | 44 | 38 |
 
-`a[i]` used twice is still loaded twice in the `u32` kernel: there is no
-redundancy elimination after vectorizing yet.
+The `u32` row is from 10x the repetitions, after the redundant load of
+`a[i]` was removed (AVX-512 14 ms before); SSE2 and AVX2 are limited by
+the rotate as two shifts and `or`.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
