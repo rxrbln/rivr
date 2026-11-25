@@ -1,8 +1,8 @@
 // rivr - compiler driver
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "ast.h"
-#include "target.h"
+#include "front/ast.h"
+#include "codegen/target.h"
 
 static char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");

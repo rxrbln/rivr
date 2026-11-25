@@ -4,9 +4,9 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-CXXFLAGS += -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
+CXXFLAGS += -Isrc -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
 
-SRC := $(wildcard src/*.cc src/*/*.cc)
+SRC := $(shell find src -name "*.cc" | sort)
 OBJ := $(SRC:src/%.cc=build/%.o)
 
 all: build/rivr

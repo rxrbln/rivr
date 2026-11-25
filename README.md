@@ -133,13 +133,19 @@ fn main() -> i64 {
 
 | File | Purpose |
 |------|---------|
+| `src/main.cc` | Compiler driver |
 | `src/util.*` | `Vec`, `Arena`, string interning, diagnostics |
-| `src/lex.*`, `src/parse.cc` | Lexer and parser for the core language |
-| `src/ast.h`, `src/sema.cc` | AST, types, name resolution and type checking |
-| `src/ir.*`, `src/lower.cc` | RISC-like SSA IR, AST to SSA lowering, cleanup |
-| `src/target.h`, `src/regalloc.cc` | Machine IR, target interface, register allocator |
-| `src/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
-| `src/elf.cc` | Static ELF64 executable writer |
+| `src/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
+| `src/front/lex.*`, `src/front/parse.cc` | Lexer and parser for the core language |
+| `src/front/ast.h`, `src/front/sema.cc` | AST, types, name resolution and type checking |
+| `src/front/lower.cc` | AST to SSA lowering |
+| `src/codegen/target.h` | Machine IR, object model, target interface |
+| `src/codegen/regalloc.cc` | Target-independent linear scan register allocator |
+| `src/codegen/elf.cc` | Static ELF64 executable writer and linker |
+| `src/codegen/rv64/` | RISC-V 64 instruction selection, frame layout, encoding |
+
+Includes are relative to `src/` (`-Isrc`), for example `front/ast.h` or
+`codegen/target.h`.
 
 ## Known limitations and next steps
 
