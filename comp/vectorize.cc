@@ -132,13 +132,17 @@ struct Vectorizer {
     n = cmp->args[1];
     i0 = iv->args[1 - pb];
     inc = iv->args[pb];
-    if (inc->op != Op::Add || inc->bb != B || inc->args[0] != iv || inc->args[1]->op != Op::Const || inc->args[1]->imm != 1)
+    // a 32-bit counter of a 64-bit target is extended after its increment;
+    // the vector loop stays below n, so it never needs that
+    Inst* step = inc;
+    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) step = inc->args[0];
+    if (step->op != Op::Add || step->bb != B || step->args[0] != iv || step->args[1]->op != Op::Const || step->args[1]->imm != 1)
       return false;
     for (Inst* x : X->insts)
       if (!x->dead && x->op == Op::Phi) return false;
     role.resize(f->nextId);
     role.fill(0);
-    role[inc->id] = 3;
+    role[inc->id] = role[step->id] = 3;
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : B->insts) {
       if (x->dead) continue;
@@ -158,8 +162,8 @@ struct Vectorizer {
         for (Inst* u : x->users) {
           if (dbg(u)) continue;
           if (!inLoop(u) && !constLike(x)) return false;
-          if (x == iv) { if (u != cmp && u != inc && role[u->id] != 2) return false; continue; }
-          if (x == inc) { if (u != iv) return false; continue; }
+          if (x == iv) { if (u != cmp && role[u->id] != 3 && role[u->id] != 2) return false; continue; }
+          if (role[x->id] == 3) { if (u != iv && u != inc) return false; continue; }
           if (role[x->id] == 2) {
             bool addr = (u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x);
             if (!addr && role[u->id] != 2) return false;

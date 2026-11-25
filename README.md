@@ -63,9 +63,9 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 | System V AMD64, static ELF, JIT |
-| `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
-| `ppc64be` | PowerPC 64 big endian | ELFv2, static ELF, JIT |
-| `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU | SysV, static ELF32, JIT |
+| `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
+| `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
+| `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -153,6 +153,19 @@ Working end to end on all targets:
 
     Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
     floats share the registers.
+  - PowerPC 64 (POWER8 VMX/VSX), the baseline: misaligned `lxvw4x`/`lxvd2x`
+    (their element order is the same for loads and stores, which
+    element-wise loops need only), native rotates `vrl*`, shift counts by
+    `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
+    floats. Vectors are `v2` to `v19`, apart from the FPRs.
+  - 32-bit PowerPC AltiVec (`--target-ext altivec`, G4): aligned `lvx`/`stvx`
+    behind a runtime alignment check, integer lanes up to 32 bits without
+    multiplication, splats through an aligned stack slot. Floats stay
+    scalar, as AltiVec may flush denormals and has no IEEE division.
+
+  On 32-bit targets, loop counters must be word-sized (`i32`): 64-bit ones
+  are word pairs after legalization, which comes first. On 64-bit
+  targets, `i32` counters (extended after the increment) vectorize too.
 - Byte access combining (`-O1`): an `|` of shifted byte loads from
   consecutive offsets of one base is one 16-, 32- or 64-bit load, and
   consecutive byte stores of `v >> 8k` are one wide store, if no store or
@@ -311,7 +324,7 @@ The run tests repeat in more modes:
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
-  implement them). `tests/vector.rv` also runs at other vector lengths.
+  implement them; PowerPC AltiVec on a G4, qemu's 7400). `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
@@ -571,8 +584,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: units for PowerPC
-  AltiVec/VSX, x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
+- Vectors: units for x86 AVX2, MMX and 3DNow! follow; no reductions, no mixed
   lane widths in a loop, no vector spills, and no vector types in the
   language yet.
 - Intervals are not split: a value lives in one register or in its spill

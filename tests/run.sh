@@ -60,7 +60,7 @@ high_base() {
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64|arm64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc) return 0 ;; *) return 1 ;; esac
 }
 
 # qemu CPUs with other vector lengths, for the ext mode
@@ -218,7 +218,10 @@ for TARGET in $TARGETS; do
 		if has_ext $TARGET; then
 			pass=0 fail=0
 			MODE=ext
+			# the G4 for AltiVec
+			[ $TARGET = ppc ] && export QEMU_CPU=7400
 			run_all
+			[ $TARGET = ppc ] && export QEMU_CPU=g3
 			# scalable vectors at other vector lengths
 			for cpu in $(vector_cpus $TARGET); do
 				export QEMU_CPU=$cpu

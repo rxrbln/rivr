@@ -19,6 +19,11 @@ static const char* names[OP_COUNT] = {
   "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
   "rotlw", "rotld", "rotlwi", "rotldi",
   "lhbrx", "lwbrx", "ldbrx", "sthbrx", "stwbrx", "stdbrx",
+  "vaddubm", "vadduhm", "vadduwm", "vaddudm", "vsububm", "vsubuhm", "vsubuwm", "vsubudm", "vand", "vor", "vxor", "vnor",
+  "vmuluwm", "vslb", "vslh", "vslw", "vsld", "vsrb", "vsrh", "vsrw", "vsrd", "vsrab", "vsrah", "vsraw", "vsrad",
+  "vrlb", "vrlh", "vrlw", "vrld", "vspltisb", "vspltish", "vspltisw", "vspltb", "vsplth", "vspltw",
+  "lxvw4x", "lxvd2x", "stxvw4x", "stxvd2x", "xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp", "xvadddp", "xvsubdp",
+  "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -56,6 +61,22 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   }
   ri.scratch[RC_FP][0] = F0;
   ri.scratch[RC_FP][1] = F31;
+  // v0..v19 volatile, v20..v31 callee saved; v2..v19 for vectors
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[V0 + r] = RC_VEC;
+    if (r < 20) ri.callerSaved.set(V0 + r);
+    else ri.calleeSaved.set(V0 + r);
+    if (r >= 2 && r < 20) { ri.allocatable.set(V0 + r); ri.order[RC_VEC].push(V0 + r); }
+  }
+  // POWER8 VMX and VSX, 128 bits, misaligned accesses: no 8 and 16-bit,
+  // no 64-bit multiplication; native rotates
+  if (!w32) {
+    features |= FT_VEC;
+    vec.bytes = 16;
+    vec.regs = 16;
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 2 ? (u32)VC_MUL : 0u);
+    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+  }
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -109,6 +130,19 @@ MInst PPC::spillStore(u32 reg, u32 slot) {
 MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   if (shift) fatal("internal: shifted index");
   return mR(ADD, d, base, index);
+}
+
+// AltiVec on 32-bit PowerPC (G4): aligned accesses, integer lanes up to 32
+// bits without multiplication; floats stay scalar (AltiVec may flush
+// denormals and has no IEEE division)
+bool PPC::enableExt(std::string_view name) {
+  if (!w32 || (name != "all" && name != "altivec")) return false;
+  features |= FT_VEC;
+  vec.bytes = 16;
+  vec.align = 16;
+  vec.regs = 16;
+  for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_ROT;
+  return true;
 }
 
 bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
@@ -175,7 +209,8 @@ void PPC::finalize(MFunc& f) {
 }
 
 // r0..r31 are 0..31, f0..f31 32..63, the link register 65
-u32 PPC::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
+// v0..v31 are DWARF 77..108
+u32 PPC::dwarfReg(u32 r) { return r >= V0 ? 77 + r - V0 : r >= F0 ? 32 + r - F0 : r; }
 
 // SysV 32-bit frame: back chain and the LR save word of callees, the
 // outgoing argument area, locals and saved registers (words, FPRs 8 bytes)
@@ -243,6 +278,9 @@ static u32 rld(u32 xo, u32 rs, u32 ra, u32 sh, u32 mb) {
   return 30u << 26 | rs << 21 | ra << 16 | (sh & 31) << 11 | ((mb & 31) << 1 | ((mb >> 5) & 1)) << 5 | xo << 2 |
          ((sh >> 5) & 1) << 1;
 }
+
+// the VSX register number of a v register or an FPR
+static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 
 namespace {
 struct PpcEmitter : Emitter {
@@ -361,7 +399,7 @@ struct PpcEmitter : Emitter {
     case FCMPU: b32(63u << 26 | (d & 31) << 16 | (a & 31) << 11); break;  // cr0
     case FCFID: b32((m.imm & 1 ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 974u : 846u) << 1); break;
     case FCTIDZ: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 943u : 815u) << 1); break;
-    case MTVSRD: b32(31u << 26 | (d & 31) << 21 | a << 16 | 179u << 1); break;
+    case MTVSRD: { u32 t = vsr(d); b32(31u << 26 | (t & 31) << 21 | a << 16 | 179u << 1 | t >> 5); break; }
     case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1); break;
     case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
     case MULLW: b32(xform(d, a, b, 235)); break;
@@ -383,6 +421,66 @@ struct PpcEmitter : Emitter {
     case LHBRX: case LWBRX: case LDBRX: {
       static const u32 xo[] = {790, 534, 532};
       b32(xform(d, 0, a, xo[m.op - LHBRX]));
+      break;
+    }
+    // VMX: VX-form 4 | d | a | b | xo on v registers
+    case VADDUBM: case VADDUHM: case VADDUWM: case VADDUDM: case VSUBUBM: case VSUBUHM: case VSUBUWM: case VSUBUDM:
+    case VAND: case VOR: case VXOR: case VNOR: case VMULUWM: case VSLB: case VSLH: case VSLW: case VSLD:
+    case VSRB: case VSRH: case VSRW: case VSRD: case VSRAB: case VSRAH: case VSRAW: case VSRAD:
+    case VRLB: case VRLH: case VRLW: case VRLD: {
+      static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137,
+                               260, 324, 388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196};
+      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | xo[m.op - VADDUBM]);
+      break;
+    }
+    case VSPLTISB: case VSPLTISH: case VSPLTISW: {
+      static const u16 xo[] = {780, 844, 908};
+      b32(4u << 26 | (d & 31) << 21 | ((u32)m.imm & 31) << 16 | xo[m.op - VSPLTISB]);
+      break;
+    }
+    case VSPLTB: case VSPLTH: case VSPLTW: {
+      static const u16 xo[] = {524, 588, 652};
+      b32(4u << 26 | (d & 31) << 21 | ((u32)m.imm & 31) << 16 | (a & 31) << 11 | xo[m.op - VSPLTB]);
+      break;
+    }
+    // VSX: 6-bit VSR numbers, v registers are VSRs 32-63, FPRs 0-31
+    case LXVW4X: case LXVD2X: case STXVW4X: case STXVD2X: {
+      static const u16 xo[] = {780, 844, 908, 972};
+      bool st = m.op >= STXVW4X;
+      u32 t = vsr(st ? a : d), base = st ? d : a;
+      // indexed: RA base, RB index; else RA 0, RB the address
+      u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
+      b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (u32)xo[m.op - LXVW4X] << 1 | t >> 5);
+      break;
+    }
+    case XVADDSP: case XVSUBSP: case XVMULSP: case XVDIVSP: case XVADDDP: case XVSUBDP: case XVMULDP: case XVDIVDP: {
+      u32 t = vsr(d), xa = vsr(a), xb = vsr(b), xo = 64 + 8 * (m.op - XVADDSP);
+      b32(60u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | xo << 3 | (xa >> 5) << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    case XVNEGSP: case XVNEGDP: case XSCVDPSPN: {
+      static const u16 xo[] = {441, 505, 267};
+      u32 t = vsr(d), xb = vsr(a);
+      b32(60u << 26 | (t & 31) << 21 | (xb & 31) << 11 | (u32)xo[m.op - XVNEGSP] << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    case XXSPLTW: {
+      u32 t = vsr(d), xb = vsr(a);
+      b32(60u << 26 | (t & 31) << 21 | ((u32)m.imm & 3) << 16 | (xb & 31) << 11 | 164u << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    case XXPERMDI: {
+      u32 t = vsr(d), xa = vsr(a), xb = vsr(b);
+      b32(60u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | ((u32)m.imm & 3) << 8 | 10u << 3 |
+          (xa >> 5) << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    case MTVSRWZ: { u32 t = vsr(d); b32(31u << 26 | (t & 31) << 21 | (a & 31) << 16 | 243u << 1 | t >> 5); break; }
+    case LVX: case STVX: {
+      bool st = m.op == STVX;
+      u32 vt = (st ? a : d) & 31, base = st ? d : a;
+      u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
+      b32(31u << 26 | vt << 21 | ra << 16 | rb << 11 | (st ? 231u : 103u) << 1);
       break;
     }
     case STHBRX: case STWBRX: case STDBRX: {
@@ -487,6 +585,7 @@ const char* PPC::opName(u16 op) { return names[op]; }
 
 const char* PPC::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "f%u", r - F0);
+  else if (r >= V0 && r < V0 + 32) snprintf(buf, 16, "vr%u", r - V0);
   else if (r < 32) snprintf(buf, 16, "r%u", r);
   else snprintf(buf, 16, "v%u", r - VREG0);
   return buf;

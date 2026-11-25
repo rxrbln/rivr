@@ -394,7 +394,95 @@ struct Sel : ISel {
     put(j);
   }
 
+  // --- POWER8 VMX/VSX vectors: element order of lxvw4x/lxvd2x is the same
+  // for loads and stores, which element-wise loops need only ---
+  static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3; }
+  void vmem(MInst& m, Inst* a, u32 baseIdx) {
+    Addr r = address(a, 16);
+    if (r.base && r.index && !r.disp) {
+      m.r[baseIdx] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)baseIdx;
+      m.index = (u8)x;
+    } else {
+      m.r[baseIdx] = reg(a);
+    }
+  }
+  u32 vsplti(u32 k, i64 c) { u32 t = newV(RC_VEC); put(mI((u16)(VSPLTISB + k), t, 0, c)); return t; }
+  // a shift count in every lane: vspltis with counts modulo the lane width
+  u32 vcount(u32 k, u32 c) {
+    if (k < 3) return vsplti(k, k == 2 && c >= 16 ? (i64)c - 32 : (i64)c);
+    u32 r = newV(), t = newV(RC_VEC);
+    put(mI(LI, r, 0, c));
+    put(mI(MTVSRD, t, r, 0));
+    put(mR(XXPERMDI, t, t, t));
+    return t;
+  }
+
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 k = lg(laneBytes(t)), bits = 8 * laneBytes(t);
+    bool d64 = laneBytes(t) == 8;
+    switch (i->op) {
+    case ::Op::VLoad: { MInst m = mI(w32 ? LVX : d64 ? LXVD2X : LXVW4X, v(i), 0, 0); vmem(m, a, 1); put(m); break; }
+    case ::Op::VStore: { MInst m = mS(w32 ? STVX : d64 ? STXVD2X : STXVW4X, 0, reg(b), 0); vmem(m, a, 0); put(m); break; }
+    case ::Op::VDone: break;
+    case ::Op::VSplat: {
+      u32 x = reg(a), tv = newV(RC_VEC);
+      if (w32) {
+        // AltiVec: through an aligned stack slot, the word in element 0
+        mf.slots.push(MSlot{16, 16, 0});
+        u32 sa = newV();
+        MInst ad = mI(ADDI, sa, R1, 0);
+        ad.flags = MF_FRAME;
+        ad.sym = mf.slots.n - 1;
+        put(ad);
+        put(mS(STW, sa, x, 0));
+        put(mI(LVX, tv, sa, 0));
+        put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 3 : k == 1 ? 1 : 0));
+        break;
+      }
+      if (t == IT_VF32) { put(mI(XSCVDPSPN, tv, x, 0)); put(mI(XXSPLTW, v(i), tv, 0)); break; }
+      if (t == IT_VF64) { MInst m = mR(XXPERMDI, v(i), x, x); put(m); break; }
+      if (k == 3) { put(mI(MTVSRD, tv, x, 0)); put(mR(XXPERMDI, v(i), tv, tv)); break; }
+      // the word lands in element 1 (big-endian numbering): its low byte, half or word
+      put(mI(MTVSRWZ, tv, x, 0));
+      put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3 : 1));
+      break;
+    }
+    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: case ::Op::Mul: {
+      u16 op = i->op == ::Op::Add ? (u16)(VADDUBM + k) : i->op == ::Op::Sub ? (u16)(VSUBUBM + k)
+             : i->op == ::Op::And ? (u16)VAND : i->op == ::Op::Or ? (u16)VOR : i->op == ::Op::Xor ? (u16)VXOR : (u16)VMULUWM;
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(op, v(i), ra, rb));
+      break;
+    }
+    case ::Op::Not: { u32 ra = reg(a); put(mR(VNOR, v(i), ra, ra)); break; }
+    case ::Op::Neg: { u32 ra = reg(a), z = vsplti(2, 0); put(mR((u16)(VSUBUBM + k), v(i), z, ra)); break; }
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: case ::Op::RotL: case ::Op::RotR: {
+      u32 c = (u32)b->imm & (bits - 1);
+      u16 op = i->op == ::Op::Shl ? (u16)(VSLB + k) : i->op == ::Op::ShrL ? (u16)(VSRB + k)
+             : i->op == ::Op::ShrA ? (u16)(VSRAB + k) : (u16)(VRLB + k);
+      if (i->op == ::Op::RotR) c = (bits - c) & (bits - 1);
+      u32 ra = reg(a), cv = vcount(k, c);
+      put(mR(op, v(i), ra, cv));
+      break;
+    }
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mR((u16)((d64 ? XVADDDP : XVADDSP) + ((int)i->op - (int)::Op::FAdd)), v(i), ra, rb));
+      break;
+    }
+    case ::Op::FNeg: put(mI(d64 ? XVNEGDP : XVNEGSP, v(i), reg(a), 0)); break;
+    default: fatal("internal: no VSX form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

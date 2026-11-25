@@ -17,6 +17,11 @@ fn kern64(*u64 c, *u64 a, *u64 b, i64 n) {
     i64 i = 0;
     while i < n { c[i] = (a[i] << 5) + ~b[i] - (a[i] >> 7); i += 1; }
 }
+// a word-sized counter on 32-bit targets, an extended one on 64-bit targets
+fn kern32w(*u32 c, *u32 a, *u32 b, i32 n) {
+    i32 i = 0;
+    while i < n { c[i] = (a[i] - b[i]) >>> 3; i += 1; }
+}
 fn neg32(*i32 c, *i32 a, i64 n) {
     i64 i = 0;
     while i < n { c[i] = -a[i] >> 1; i += 1; }
@@ -129,6 +134,8 @@ fn main() {
         while o < 3 {
             kern32(&c[o], &a[o], &b[0], n);
             h = h * 7 + hash32(&c[o], n);
+            kern32w(&c[0], &a[0], &b[0], n as i32);
+            h = h * 7 + hash32(&c[0], n);
             kern8(&c8[0], &a8[0], &b8[o], n);
             h = h * 7 + hash8(&c8[0], n);
             kern16(&c16[o], &a16[0], &b16[0], n);

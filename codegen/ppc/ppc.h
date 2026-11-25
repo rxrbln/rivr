@@ -9,6 +9,7 @@ namespace ppc {
 enum Reg : u32 {
   R0 = 0, R1 = 1, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31,
   F0 = 64, F1 = 65, F31 = 95,  // FPRs as their own class, singles in double format
+  V0 = 96,                     // VMX v0..v31 (VSX vs32..vs63), the vector class
 };
 
 // r[0] is always the destination, r[1], r[2] the sources
@@ -44,6 +45,19 @@ enum Op : u16 {
   ROTLWI, ROTLDI,                        // d, a, imm (rlwinm, rldicl)
   LHBRX, LWBRX, LDBRX,                   // d, address: byte-reversed loads
   STHBRX, STWBRX, STDBRX,                // address, val: byte-reversed stores
+  // VMX, VX-form d, a, b (vector table order)
+  VADDUBM, VADDUHM, VADDUWM, VADDUDM, VSUBUBM, VSUBUHM, VSUBUWM, VSUBUDM, VAND, VOR, VXOR, VNOR, VMULUWM,
+  VSLB, VSLH, VSLW, VSLD, VSRB, VSRH, VSRW, VSRD, VSRAB, VSRAH, VSRAW, VSRAD, VRLB, VRLH, VRLW, VRLD,
+  VSPLTISB, VSPLTISH, VSPLTISW,          // d, imm
+  VSPLTB, VSPLTH, VSPLTW,                // d, b, imm = element
+  // VSX, on vector class registers (VSRs 32-63) or FPRs (VSRs 0-31)
+  LXVW4X, LXVD2X,                        // d, base [, index]
+  STXVW4X, STXVD2X,                      // base, val [, index]
+  XVADDSP, XVSUBSP, XVMULSP, XVDIVSP, XVADDDP, XVSUBDP, XVMULDP, XVDIVDP,  // d, a, b
+  XVNEGSP, XVNEGDP, XSCVDPSPN,           // d, b
+  XXSPLTW, XXPERMDI,                     // d, b, imm / d, a, b, imm = dm
+  MTVSRWZ,                               // vector d from general a, the word in element 1
+  LVX, STVX,                             // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
@@ -70,6 +84,7 @@ struct PPC : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
