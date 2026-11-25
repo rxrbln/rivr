@@ -25,7 +25,11 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {}
+
+  u32 exts;  // Ext bits
+  bool zba() const { return exts & EXT_ZBA; }
+  bool zbb() const { return exts & EXT_ZBB; }
 
   Vec<ArgLoc> plocs;
 
@@ -150,16 +154,35 @@ struct Sel : ISel {
     }
   }
 
+  void zext32(u32 rd, u32 ra) {
+    if (zba()) { put(mR(ADDUW, rd, ra, ZERO)); return; }
+    u32 t = newV();
+    put(mI(SLLI, t, ra, 32));
+    put(mI(SRLI, rd, t, 32));
+  }
+
   void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d), ra = reg(a);
     if (sign && bits == 32) { put(mI(ADDIW, rd, ra, 0)); return; }
     if (!sign && bits == 8) { put(mI(ANDI, rd, ra, 255)); return; }
+    if (!sign && bits == 32) { zext32(rd, ra); return; }
+    if (zbb() && (bits == 16 || sign)) { put(mI(bits == 16 ? (sign ? SEXTH : ZEXTH) : SEXTB, rd, ra, 0)); return; }
     u32 t = newV();
     put(mI(SLLI, t, ra, 64 - bits));
     put(mI(sign ? SRAI : SRLI, rd, t, 64 - bits));
   }
 
-  // fold slot and constant offsets into the memory operand
+  // Zbb and-not, or-not, xnor: the operand of a Not
+  Inst* notOf(Inst* x) { return zbb() && x->op == ::Op::Not ? x->args[0] : nullptr; }
+  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+    Inst* y = notOf(b);
+    if (!y && (y = notOf(a))) std::swap(a, b);
+    if (!y) return false;
+    u32 ra = reg(a), ry = reg(y);
+    put(mR(op, v(d), ra, ry));
+    return true;
+  }
+
   // base + imm12 only, no indexed mode
   bool dispOk(i64 d) override { return fits12(d); }
 
@@ -277,7 +300,17 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
-    case ::Op::Add: rri(ADD, ADDI, i, a, b, true); break;
+    case ::Op::Add: {
+      // Zba: (x << 1, 2 or 3) + y
+      Inst* x = b->op == ::Op::Shl ? b : a, *y = x == b ? a : b;
+      if (zba() && x->op == ::Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 1 && x->args[1]->imm <= 3) {
+        u32 rx = reg(x->args[0]), ry = reg(y);
+        put(mR((u16)(SH1ADD + x->args[1]->imm - 1), v(i), rx, ry));
+      } else {
+        rri(ADD, ADDI, i, a, b, true);
+      }
+      break;
+    }
     case ::Op::Sub:
       if (isC(b) && fits12(-b->imm)) put(mI(ADDI, v(i), reg(a), -b->imm));
       else { u32 ra = reg(a), rb = reg(b); put(mR(SUB, v(i), ra, rb)); }
@@ -288,9 +321,33 @@ struct Sel : ISel {
       put(mR(ops[(int)i->op - (int)::Op::Mul], v(i), ra, rb));
       break;
     }
-    case ::Op::And: rri(AND, ANDI, i, a, b, true); break;
-    case ::Op::Or: rri(OR, ORI, i, a, b, true); break;
-    case ::Op::Xor: rri(XOR, XORI, i, a, b, true); break;
+    case ::Op::And: if (!logicNot(ANDN, i, a, b)) rri(AND, ANDI, i, a, b, true); break;
+    case ::Op::Or: if (!logicNot(ORN, i, a, b)) rri(OR, ORI, i, a, b, true); break;
+    case ::Op::Xor: if (!logicNot(XNOR, i, a, b)) rri(XOR, XORI, i, a, b, true); break;
+    // Zbb only, the generic expansion handles the others
+    case ::Op::RotL: case ::Op::RotR: {
+      u32 bits = (u32)i->imm;
+      // the W forms sign extend, RotL and RotR zero extend unless only the
+      // low 32 bits are read
+      bool w = bits == 32, left = i->op == ::Op::RotL, fix = w && !(i->lowBits && i->lowBits <= 32);
+      u32 d = fix ? newV() : v(i);
+      if (isC(b)) {
+        u32 s = (u32)b->imm & (bits - 1);
+        if (left) s = (bits - s) & (bits - 1);
+        put(mI(w ? RORIW : RORI, d, reg(a), s));
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        put(mR(w ? (left ? ROLW : RORW) : (left ? ROL : ROR), d, ra, rb));
+      }
+      if (fix) zext32(v(i), d);
+      break;
+    }
+    case ::Op::Bswap: {
+      u32 t = (u32)i->imm == 64 ? v(i) : newV();
+      put(mI(REV8, t, reg(a), 0));
+      if (i->imm < 64) put(mI(SRLI, v(i), t, 64 - i->imm));
+      break;
+    }
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       static const u16 rr[] = {SLL, SRL, SRA}, ri[] = {SLLI, SRLI, SRAI};
       int k = (int)i->op - (int)::Op::Shl;
@@ -332,7 +389,7 @@ struct Sel : ISel {
 };
 
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, ext);
   s.run();
 }
 

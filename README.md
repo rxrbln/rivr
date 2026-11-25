@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD | LP64D, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally Zba and Zbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian | ELFv2, static ELF, JIT |
@@ -132,9 +132,9 @@ Working end to end on all targets:
   compiled in only when needed, as local symbols. Byte reversal on PowerPC is only
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
   stores: a `Bswap` right after its single-use load, or one that is only
-  stored; any other `Bswap` is expanded first. RISC-V (RV64GC, without Zbb) has neither
-  rotates nor byte reversal, and no guaranteed misaligned access, so combined accesses
-  turn back into byte accesses there. `--no-feature LIST` (or `all`) drops
+  stored; any other `Bswap` is expanded first. RISC-V has no guaranteed
+  misaligned access, so combined accesses turn back into byte accesses
+  there; without Zbb it also has no rotates or byte reversal. `--no-feature LIST` (or `all`) drops
   features to run the fallbacks on any target. 64-bit integers on 32-bit
   targets remain the job of legalization, which calls `__muldi3` for
   products when the target cannot multiply.
@@ -166,7 +166,22 @@ Working end to end on all targets:
     without displacement; a stack slot base becomes a register.
   - PowerPC: X-form `lwzx`/`stwx`/... without shift or displacement; an
     unsupported shift stays one instruction whose result is the index.
-  - RISC-V: base + imm12 only, with the displacement folding.
+  - RISC-V: base + imm12 only, with the displacement folding; with Zba
+    the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`.
+- Optional ISA extensions, off by default so the code runs on the base
+  ISA, enabled with `--target-ext LIST` (or `all`). A target maps each
+  extension to the generic features it brings and to its own instruction
+  forms. RISC-V (both are mandatory in the RVA22U64 profile):
+  - Zbb: `rol`/`ror`/`rori` and their W forms, `rev8` for byte swaps (and
+    `srli` for 16 and 32 bits), `andn`/`orn`/`xnor` for an operand under
+    `~`, `sext.b`/`sext.h`/`zext.h`. The W rotates sign extend; the zero
+    extension a 32-bit rotate defines is only added when demanded bits
+    show that users read more than 32 bits (`Inst::lowBits`, from `-O1`).
+  - Zba: `sh1add`/`sh2add`/`sh3add`, and `add.uw` as a one-instruction
+    `u32` zero extension.
+
+  Zbb's `clz`, `ctz`, `cpop`, `min` and `max` wait for IR operations and
+  language builtins that use them.
 
   The index is a regular operand (`MInst::base`, `index`, `shift`). When a
   store's base, index and value are all spilled, more than the two scratch
@@ -245,6 +260,8 @@ The run tests repeat in more modes:
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
+- `ext`: with `--target-ext all` on targets with optional ISA extensions
+  (RISC-V Zba and Zbb; qemu's default CPU implements them).
 - `soft`: with `--no-feature all` on every target, so multiplication,
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.
@@ -442,8 +459,9 @@ fn i64 main() {
   may be any integer and is taken modulo the width, so negative counts
   rotate the other way. x86-64, AArch64 and PowerPC have native 32- and
   64-bit rotates (`rol`/`ror`, `ror`/`extr`, `rlwnm`/`rldcl`). The generic
-  expansion turns 8- and 16-bit rotates, and all rotates on RISC-V (without
-  Zbb), into two shifts and an `or` with counts below the width.
+  expansion turns 8- and 16-bit rotates, and all rotates on RISC-V without
+  Zbb, into two shifts and an `or` with counts below the width. A rotate
+  count only needs its low bits, so it is never extended.
 - **Floating point:** IEEE 754 `+ - * /`, unary `-` and comparisons, with no
   `%` or bit operations. A comparison with NaN is false, except `!=`. Float
   literals (`1.5`, `2e-3`, `1_000.25`) default to `f64` and are rounded for

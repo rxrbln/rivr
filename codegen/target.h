@@ -163,8 +163,12 @@ struct Target {
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   u8 abiExt = ABI_EXT_TYPE;
   u32 features = 0;  // Feature bits
+  u32 ext = 0;       // enabled optional ISA extensions, target specific bits
   RegInfo ri;
   virtual ~Target() {}
+  // enables an optional ISA extension by name ("all" for every one), with
+  // the features it brings; false if the target has no such extension
+  virtual bool enableExt(std::string_view name) { return false; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;

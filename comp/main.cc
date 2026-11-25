@@ -21,6 +21,8 @@ static void usage() {
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
+          "  --target-ext LIST  enable optional ISA extensions of the target (comma\n"
+          "                separated, or all): rv64 zba, zbb\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, all), to test the fallbacks"
@@ -42,7 +44,7 @@ int main(int argc, char** argv) {
   bool jit = false, haveBase = false, object = false;
   u64 base = 0;
   CompileOptions opt;
-  Vec<const char*> inputs;
+  Vec<const char*> inputs, exts;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "-o" && i + 1 < argc) out = argv[++i];
@@ -68,6 +70,7 @@ int main(int argc, char** argv) {
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
     }
+    else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "-O0") opt.optLevel = 0;
@@ -80,6 +83,13 @@ int main(int argc, char** argv) {
 
   Target* T = targetByName(target);
   if (!T) fatal("unknown target '%s'", target.c_str());
+  for (const char* e : exts)
+    for (std::string_view list = e; !list.empty();) {
+      size_t c = list.find(',');
+      std::string_view n = list.substr(0, c);
+      if (!T->enableExt(n)) fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
+      list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
+    }
   if (jit && !host) fatal("--jit is not supported on this host");
   if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
   if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");

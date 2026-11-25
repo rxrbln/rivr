@@ -57,6 +57,11 @@ high_base() {
 	case $1 in ppc) echo 0xa0000000 ;; *) echo 0x4000000000 ;; esac
 }
 
+# targets with optional ISA extensions (--target-ext)
+has_ext() {
+	case $1 in rv64) return 0 ;; *) return 1 ;; esac
+}
+
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
 	case $1 in
@@ -71,7 +76,8 @@ clang_target() {
 
 # compile, run and compare one program; returns non-zero on failure.
 # MODE is empty, "base" for a high image base, "soft" without target
-# features, "obj" for an object linked by ld.lld or "jit" for in-process
+# features, "ext" with all optional ISA extensions, "obj" for an object
+# linked by ld.lld or "jit" for in-process
 run_test() {
 	t=$1 n=$2 exe=$OUT/$2 what="$TARGET $OPT${MODE:+ $MODE}"
 	flags=$(sed -n 's,^// flags: *,,p' $t)
@@ -82,6 +88,7 @@ run_test() {
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
+		[ "$MODE" = ext ] && flags="$flags --target-ext all"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $exe${MODE:+.o} 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1
@@ -194,6 +201,15 @@ for TARGET in $TARGETS; do
 		run_all
 		echo "$TARGET $OPT soft: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
+
+		# with all optional ISA extensions (qemu's default CPUs have them)
+		if has_ext $TARGET; then
+			pass=0 fail=0
+			MODE=ext
+			run_all
+			echo "$TARGET $OPT ext: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		fi
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info

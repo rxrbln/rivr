@@ -312,7 +312,8 @@ struct Opt {
     case Op::Not: case Op::Neg: case Op::Phi:
       return du;
     case Op::Shl: return k ? W : du;
-    case Op::RotL: case Op::RotR: return k ? W : (u32)u->imm;
+    // a rotate count is taken modulo the width
+    case Op::RotL: case Op::RotR: return k ? (u->imm == 64 ? 6 : u->imm == 32 ? 5 : u->imm == 16 ? 4 : 3) : (u32)u->imm;
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
     case Op::Store: return k ? u->size * 8u : W;
     case Op::DbgValue: return 0;
@@ -344,8 +345,11 @@ struct Opt {
       }
     }
     for (Block* bb : f->blocks)
-      for (Inst* i : bb->insts)
-        if (!i->dead && (i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->ty != IT_W) continue;
+        i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
+        if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
+      }
   }
 
   // --- combining byte accesses ---

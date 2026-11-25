@@ -34,6 +34,13 @@ const OpInfo info[OP_COUNT] = {
   {"fcvt.f.f", F_FP, 0x53, 7, 0x08}, {"fcvt.f.i", F_FP, 0x53, 7, 0x1A}, {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
   {"fmv.f.x", F_FP, 0x53, 0, 0x1E}, {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
   {"addw", F_R, 0x3b, 0, 0}, {"subw", F_R, 0x3b, 0, 0x20}, {"mulw", F_R, 0x3b, 0, 1}, {"slliw", F_SH, 0x1b, 1, 0},
+  {"rol", F_R, 0x33, 1, 0x30}, {"ror", F_R, 0x33, 5, 0x30}, {"rori", F_SH, 0x13, 5, 0x18},
+  {"rolw", F_R, 0x3b, 1, 0x30}, {"rorw", F_R, 0x3b, 5, 0x30}, {"roriw", F_SH, 0x1b, 5, 0x18},
+  {"andn", F_R, 0x33, 7, 0x20}, {"orn", F_R, 0x33, 6, 0x20}, {"xnor", F_R, 0x33, 4, 0x20},
+  {"rev8", F_R1, 0x13, 5, 0x35, 0x18}, {"sext.b", F_R1, 0x13, 1, 0x30, 0x04}, {"sext.h", F_R1, 0x13, 1, 0x30, 0x05},
+  {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
+  {"add.uw", F_R, 0x3b, 0, 0x04}, {"sh1add", F_R, 0x33, 2, 0x10}, {"sh2add", F_R, 0x33, 4, 0x10},
+  {"sh3add", F_R, 0x33, 6, 0x10},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
 };
@@ -48,13 +55,20 @@ static const char* abiNames[32] = {
   "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
 };
 
+bool RISCV::enableExt(std::string_view name) {
+  bool all = name == "all";
+  if (all || name == "zba") ext |= EXT_ZBA;
+  if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
+  return all || name == "zba" || name == "zbb";
+}
+
 RISCV::RISCV() {
   name = "rv64";
   dwarfSP = SP;
   dwarfRA = RA;
   elfMachine = 243; // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
-  features = FT_MUL | FT_DIV;  // RV64GC: no Zbb rotates or byte reversal
+  features = FT_MUL | FT_DIV;  // RV64GC; Zbb adds rotates and byte reversal
   elfAbs32 = 1;     // R_RISCV_32
   elfAbsWord = 2;   // R_RISCV_64
   elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
@@ -239,6 +253,7 @@ struct RvEmitter : Emitter {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
+    case F_R1: b32(encR(in, m.r[0], m.r[1], in.rs2)); break;
     case F_I: case F_LD:
       if (!fits12(m.imm)) { bigImm(m); break; }
       b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));

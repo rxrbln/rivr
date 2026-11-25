@@ -29,6 +29,11 @@ enum Op : u16 {
   FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
   FMV_FX, FMV_XF,            // bit moves between register files
   ADDW, SUBW, MULW, SLLIW,   // RV64 32-bit forms, sign extending
+  // Zbb: rotates (W forms sign extend), and-not, or-not, xnor, byte
+  // reversal and narrow extensions
+  ROL, ROR, RORI, ROLW, RORW, RORIW, ANDN, ORN, XNOR, REV8, SEXTB, SEXTH, ZEXTH,
+  // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2
+  ADDUW, SH1ADD, SH2ADD, SH3ADD,
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
@@ -37,9 +42,12 @@ enum Op : u16 {
 enum FpFmt : u8 { FMT_S = 0, FMT_D = 1, FMT_H = 2, FMT_Q = 3 };
 inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty == IT_F16 ? FMT_H : FMT_Q; }
 
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P };
+// F_R1: R-type with one source and a fixed rs2 field
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1 };
+// optional extensions
+enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2 };
 
-struct OpInfo { const char* name; u8 fmt, opc, f3, f7; };
+struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1
 extern const OpInfo info[OP_COUNT];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
@@ -63,6 +71,7 @@ struct RISCV : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
