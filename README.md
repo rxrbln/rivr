@@ -88,8 +88,14 @@ Working end to end on all targets:
   stores overwritten before any read are dropped. Calls and accesses
   through other pointers make this conservative.
 - A target-independent linear scan register allocator with register
-  classes (integer and floating point). It handles calling-convention
-  constraints and spills through reserved per-class scratch registers.
+  classes (integer and floating point), on SSA-derived live ranges with
+  holes (Wimmer and Franz), so phi temporaries share registers with the
+  values they carry. Both sides of a copy prefer the same register, which
+  removes most phi and calling-convention moves. Intervals are not split.
+  When registers run out, the cheapest choice is spilled, with uses
+  weighted by loop depth (natural loops of the retreating edges). Spilled
+  values go through reserved per-class scratch registers, and a copy to
+  or from a spilled value becomes one load or store.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
@@ -213,9 +219,9 @@ between sessions, so only ratios from the same run compare:
 `-O0` runs as fast as `-O1`. The main remaining costs, from the `-S`
 listing of the round loop:
 
-- The nine loop-carried values are spilled: the loop header stores them to
-  the frame, and every use reloads one through a scratch register and
-  copies it again.
+- Two of the nine loop-carried values are spilled (none before the
+  allocator rewrite left any of them in registers), and rotating the
+  values costs a move each.
 - `u32` operations use 64-bit instructions followed by a zero extension,
   instead of 32-bit instructions that clear the upper half for free.
 - Rotates written as `x >> n | x << (32 - n)` are not recognized as such;
@@ -422,9 +428,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- No move coalescing: phi copies and calling-convention moves remain as
-  `mv` instructions. They are now the main overhead: `-O1` makes 64-bit
-  code less than 1% smaller, and 32-bit PPC code about 5% smaller.
+- Intervals are not split: a value lives in one register or in its spill
+  slot everywhere. Rotating loop-carried values (`b = a; c = b`) still
+  cost one move each per iteration.
 - No runtime bounds checks yet; only constant indices are checked at
   compile time.
 - Float to integer conversion of out-of-range values or NaN is

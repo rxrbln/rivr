@@ -2,17 +2,23 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Instruction i has use position 2i and def position 2i+1. Each vreg gets one
-// interval (hull of its live range). Physical registers used for calling
-// convention moves and clobbered by calls form fixed ranges that block
-// assignment. Spilled vregs are accessed through reserved scratch registers.
+// Instruction i has use position 2i and def position 2i+1. Each vreg gets an
+// interval of live ranges with holes, from block liveness (Wimmer and Franz:
+// "Linear Scan Register Allocation on SSA Form"), without splitting: a vreg
+// lives in one register or in its spill slot. Physical registers used for
+// calling convention moves and clobbered by calls form fixed ranges. Copies
+// make their operands prefer the same register, spill choice weighs uses by
+// loop depth. Spilled vregs are accessed through reserved scratch registers.
 #include "target.h"
 
 namespace {
 
+const u32 NONE = UINT32_MAX;
+
 struct Range { u32 s, e; };
 
-struct Fixed {
+// sorted, disjoint ranges
+struct Ranges {
   Vec<Range> r;
   void finish() {
     msort(r, [](const Range& a, const Range& b) { return a.s < b.s; });
@@ -23,15 +29,79 @@ struct Fixed {
     }
     r.resize(k);
   }
-  bool conflicts(u32 s, u32 e) const {
+  u32 start() const { return r[0].s; }
+  u32 end() const { return r[r.n - 1].e; }
+  bool covers(u32 p) const {
     u32 lo = 0, hi = r.n;
     while (lo < hi) {
       u32 mid = (lo + hi) / 2;
-      if (r[mid].e < s) lo = mid + 1; else hi = mid;
+      if (r[mid].e < p) lo = mid + 1; else hi = mid;
     }
-    return lo < r.n && r[lo].s <= e;
+    return lo < r.n && r[lo].s <= p;
+  }
+  // first position both cover, NONE if disjoint
+  u32 intersect(const Ranges& o) const {
+    u32 i = 0, j = 0;
+    while (i < r.n && j < o.r.n) {
+      const Range& a = r[i], &b = o.r[j];
+      if (a.e < b.s) i++;
+      else if (b.e < a.s) j++;
+      else return a.s > b.s ? a.s : b.s;
+    }
+    return NONE;
   }
 };
+
+// loop nesting depth of each block, from the natural loops of retreating edges
+void loopDepth(const MFunc& f, Vec<u32>& depth) {
+  u32 nb = f.blocks.n;
+  depth.resize(nb);
+  depth.fill(0);
+  if (!nb) return;
+  Vec<Vec<u32>> preds;
+  preds.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs) preds[s].push(b);
+  // iterative DFS; an edge to a block on the stack enters a loop header
+  Vec<u8> state;  // 0 new, 1 on stack, 2 done
+  state.resize(nb);
+  Vec<Vec<u32>> tails;
+  tails.resize(nb);
+  Vec<std::pair<u32, u32>> st;
+  st.push(std::make_pair(0u, 0u));
+  state[0] = 1;
+  while (st.n) {
+    auto& top = st.back();
+    const MBlock& mb = f.blocks[top.first];
+    if (top.second < mb.succs.n) {
+      u32 s = mb.succs[top.second++];
+      if (state[s] == 1) tails[s].push(top.first);
+      else if (!state[s]) { state[s] = 1; st.push(std::make_pair(s, 0u)); }
+    } else {
+      state[top.first] = 2;
+      st.pop();
+    }
+  }
+  // the loop of header h: blocks reaching a tail backwards without passing h
+  Vec<u32> mark, work;
+  mark.resize(nb);
+  mark.fill(NONE);
+  for (u32 h = 0; h < nb; h++) {
+    if (!tails[h].n) continue;
+    mark[h] = h;
+    depth[h]++;
+    work.clear();
+    for (u32 t : tails[h]) work.push(t);
+    while (work.n) {
+      u32 b = work.back();
+      work.pop();
+      if (mark[b] == h) continue;
+      mark[b] = h;
+      depth[b]++;
+      for (u32 p : preds[b]) if (mark[p] != h) work.push(p);
+    }
+  }
+}
 
 } // namespace
 
@@ -72,51 +142,93 @@ void regalloc(MFunc& f, Target& T) {
     }
   }
 
-  // intervals
-  Vec<u32> is, ie;
-  is.resize(nv); ie.resize(nv);
-  is.fill(UINT32_MAX);
-  auto ext = [&](u32 x, u32 p) { if (p < is[x]) is[x] = p; if (p > ie[x]) ie[x] = p; };
-  Fixed fixed[NPHYS];
-  i64 open[NPHYS], last[NPHYS];
-  for (u32 r = 0; r < NPHYS; r++) open[r] = last[r] = -1;
-  auto close = [&](u32 r) {
-    if (open[r] < 0) return;
-    fixed[r].r.push(Range{(u32)open[r], (u32)(last[r] > open[r] ? last[r] : open[r])});
-    open[r] = last[r] = -1;
-  };
+  Vec<u32> depth;
+  loopDepth(f, depth);
+
+  // live ranges by a backward walk of each block; spill weights; copy hints
+  Vec<Ranges> live;
+  live.resize(nv);
+  Vec<double> weight;
+  weight.resize(nv);
+  weight.fill(0);
+  Vec<std::pair<u32, u32>> copies;   // vreg, partner (vreg or physical)
+  Ranges fixed[NPHYS];
   auto alloc = [&](u32 r) { return ri.allocatable.has(r); };
+  Vec<u32> openEnd, opened;
+  openEnd.resize(nv);
+  openEnd.fill(NONE);
+  u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
-    for (u32 x = 0; x < nv; x++) {
-      if (lin[b * W + x / 64] >> (x % 64) & 1) ext(x, bs);
-      if (lout[b * W + x / 64] >> (x % 64) & 1) ext(x, be);
-    }
+    double freq = 1;
+    for (u32 d = 0; d < depth[b] && d < 8; d++) freq *= 8;
+    opened.clear();
+    for (u32 x = 0; x < nv; x++)
+      if (lout[b * W + x / 64] >> (x % 64) & 1) { openEnd[x] = be; opened.push(x); }
+    for (u32 r = 0; r < NPHYS; r++) fixEnd[r] = NONE;
     MBlock& mb = f.blocks[b];
-    for (u32 k = 0; k < mb.insts.n; k++) {
-      u32 idx = first[b] + k;
+    for (u32 k = mb.insts.n; k-- > 0;) {
+      u32 idx = first[b] + k, pu = 2 * idx, pd = pu + 1;
+      MInst& m = mb.insts[k];
       uses.clear(); defs.clear();
-      T.operands(mb.insts[k], uses, defs, clob);
-      for (u32 u : uses) {
-        if (isVreg(u)) ext(u - VREG0, 2 * idx);
-        else if (alloc(u)) { if (open[u] < 0) open[u] = 2 * idx; last[u] = 2 * idx; }
+      T.operands(m, uses, defs, clob);
+      u32 cd, cs;
+      if (T.isCopy(m, cd, cs) && cd != cs) {
+        if (isVreg(cd)) copies.push(std::make_pair(cd - VREG0, cs));
+        if (isVreg(cs)) copies.push(std::make_pair(cs - VREG0, cd));
+      }
+      for (u32 d : defs) {
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          weight[x] += freq;
+          if (openEnd[x] != NONE) { live[x].r.push(Range{pd, openEnd[x]}); openEnd[x] = NONE; }
+          else live[x].r.push(Range{pd, pd});
+        } else if (alloc(d)) {
+          fixed[d].r.push(Range{pd, fixEnd[d] != NONE ? fixEnd[d] : pd});
+          fixEnd[d] = NONE;
+        }
       }
       if (clob)
         for (u32 r = 0; r < NPHYS; r++)
-          if (alloc(r) && ri.callerSaved.has(r)) { close(r); fixed[r].r.push(Range{2 * idx + 1, 2 * idx + 1}); }
-      for (u32 d : defs) {
-        if (isVreg(d)) ext(d - VREG0, 2 * idx + 1);
-        else if (alloc(d)) { close(d); open[d] = last[d] = 2 * idx + 1; }
+          if (alloc(r) && ri.callerSaved.has(r)) fixed[r].r.push(Range{pd, pd});
+      for (u32 u : uses) {
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          weight[x] += freq;
+          if (openEnd[x] == NONE) { openEnd[x] = pu; opened.push(x); }
+        } else if (alloc(u) && fixEnd[u] == NONE) {
+          fixEnd[u] = pu;
+        }
       }
     }
-    for (u32 r = 0; r < NPHYS; r++) close(r);
+    for (u32 x : opened)
+      if (openEnd[x] != NONE) { live[x].r.push(Range{bs, openEnd[x]}); openEnd[x] = NONE; }
+    // physical registers are never live across blocks
+    for (u32 r = 0; r < NPHYS; r++)
+      if (fixEnd[r] != NONE) fixed[r].r.push(Range{bs, fixEnd[r]});
   }
+  for (u32 x = 0; x < nv; x++) live[x].finish();
   for (u32 r = 0; r < NPHYS; r++) fixed[r].finish();
 
-  // linear scan, each vreg only competes for registers of its class
+  // copy partners by vreg (CSR)
+  Vec<u32> hintAt, hints;
+  hintAt.resize(nv + 1);
+  hintAt.fill(0);
+  for (auto& c : copies) hintAt[c.first + 1]++;
+  for (u32 x = 0; x < nv; x++) hintAt[x + 1] += hintAt[x];
+  hints.resize(copies.n);
+  {
+    Vec<u32> fill;
+    fill.resize(nv);
+    for (u32 x = 0; x < nv; x++) fill[x] = hintAt[x];
+    for (auto& c : copies) hints[fill[c.first]++] = c.second;
+  }
+
+  // linear scan with active (live at the position) and inactive (in a hole)
+  // intervals; each vreg only competes for registers of its class
   Vec<u32> order;
-  for (u32 x = 0; x < nv; x++) if (is[x] != UINT32_MAX) order.push(x);
-  msort(order, [&](u32 a, u32 b) { return is[a] < is[b]; });
+  for (u32 x = 0; x < nv; x++) if (live[x].r.n) order.push(x);
+  msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
   Vec<i32> assign, spill;
   assign.resize(nv); spill.resize(nv);
   assign.fill(-1); spill.fill(-1);
@@ -125,44 +237,82 @@ void regalloc(MFunc& f, Target& T) {
     f.slots.push(MSlot{sz, sz, 0});
     spill[x] = (i32)f.slots.n - 1;
   };
-  Vec<u32> active;
-  RegSet busy;
+  Vec<u32> active, inactive;
+  u32 freeUntil[NPHYS];
+  double cost[NPHYS];
   for (u32 x : order) {
+    const Ranges& ix = live[x];
+    u32 pos = ix.start(), end = ix.end();
     for (u32 k = 0; k < active.n;) {
       u32 y = active[k];
-      if (ie[y] < is[x]) { busy.clr((u32)assign[y]); active[k] = active.back(); active.pop(); }
+      if (live[y].end() < pos) { active[k] = active.back(); active.pop(); }
+      else if (!live[y].covers(pos)) { inactive.push(y); active[k] = active.back(); active.pop(); }
+      else k++;
+    }
+    for (u32 k = 0; k < inactive.n;) {
+      u32 y = inactive[k];
+      if (live[y].end() < pos) { inactive[k] = inactive.back(); inactive.pop(); }
+      else if (live[y].covers(pos)) { active.push(y); inactive[k] = inactive.back(); inactive.pop(); }
       else k++;
     }
     u8 c = f.vclass[x];
-    i32 pick = -1;
     for (u32 r : ri.order[c]) {
-      if (busy.has(r) || fixed[r].conflicts(is[x], ie[x])) continue;
-      pick = (i32)r;
-      break;
+      u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
+      freeUntil[r] = fx;
     }
+    for (u32 y : active)
+      if (f.vclass[y] == c) freeUntil[assign[y]] = 0;
+    for (u32 y : inactive) {
+      if (f.vclass[y] != c) continue;
+      u32 r = (u32)assign[y];
+      if (!freeUntil[r]) continue;
+      u32 p = ix.intersect(live[y]);
+      if (p < freeUntil[r]) freeUntil[r] = p;
+    }
+    // a register free for the whole interval, a copy partner's first
+    i32 pick = -1;
+    for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
+      u32 p = hints[h];
+      i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p : -1;
+      if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end) pick = r;
+    }
+    for (u32 r : ri.order[c])
+      if (pick < 0 && freeUntil[r] > end) pick = (i32)r;
     if (pick < 0) {
+      // evict the cheapest register's intervals, or spill x
+      for (u32 r : ri.order[c]) cost[r] = fixed[r].r.n && ix.intersect(fixed[r]) != NONE ? -1 : 0;
+      for (u32 y : active)
+        if (f.vclass[y] == c && cost[assign[y]] >= 0) cost[assign[y]] += weight[y];
+      for (u32 y : inactive)
+        if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE) cost[assign[y]] += weight[y];
       i32 best = -1;
-      for (u32 k = 0; k < active.n; k++) {
+      for (u32 r : ri.order[c])
+        if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best])) best = (i32)r;
+      if (best < 0 || cost[best] >= weight[x]) { spillTo(x); continue; }
+      for (u32 k = 0; k < active.n;) {
         u32 y = active[k];
-        if (f.vclass[y] != c || ie[y] <= ie[x] || fixed[assign[y]].conflicts(is[x], ie[x])) continue;
-        if (best < 0 || ie[y] > ie[active[best]]) best = (i32)k;
+        if (assign[y] == best) { assign[y] = -1; spillTo(y); active[k] = active.back(); active.pop(); }
+        else k++;
       }
-      if (best < 0) { spillTo(x); continue; }
-      u32 y = active[best];
-      assign[x] = assign[y];
-      assign[y] = -1;
-      spillTo(y);
-      active[best] = x;
-      continue;
+      for (u32 k = 0; k < inactive.n;) {
+        u32 y = inactive[k];
+        if (assign[y] == best && ix.intersect(live[y]) != NONE) {
+          assign[y] = -1; spillTo(y); inactive[k] = inactive.back(); inactive.pop();
+        } else {
+          k++;
+        }
+      }
+      pick = best;
     }
     assign[x] = pick;
-    busy.set((u32)pick);
     active.push(x);
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch
   // registers of their class, a spilled def the first one like its first use
   for (u32 x = 0; x < nv; x++) if (assign[x] >= 0) f.usedRegs.set((u32)assign[x]);
+  auto spilled = [&](u32 r) { return isVreg(r) && assign[r - VREG0] < 0; };
+  auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
   for (MBlock& mb : f.blocks) {
     Vec<MInst> out;
     out.reserve(mb.insts.n);
@@ -177,6 +327,15 @@ void regalloc(MFunc& f, Target& T) {
           else setDbgKind(m, p, DK_NONE);
         }
         out.push(m);
+        continue;
+      }
+      // a copy with one side in memory is a single load or store
+      u32 cd, cs;
+      if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
+        MInst x = spilled(cs) ? T.spillLoad(loc(cd), (u32)spill[cs - VREG0]) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);
+        x.line = m.line;
+        x.file = m.file;
+        out.push(x);
         continue;
       }
       u32 k[RC_COUNT] = {};
