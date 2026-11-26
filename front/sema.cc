@@ -59,7 +59,10 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Void: snprintf(b, n, "void"); break;
   case Type::Error: snprintf(b, n, "<error>"); break;
   case Type::Bool: snprintf(b, n, "bool"); break;
-  case Type::Int: snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits); break;
+  case Type::Int:
+    if (t->ed) snprintf(b, n, "%s", S(t->ed->name));
+    else snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits);
+    break;
   case Type::Float: snprintf(b, n, "f%u", t->bits); break;
   case Type::Struct: snprintf(b, n, "%s", S(t->sd->name)); break;
   case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
@@ -87,6 +90,7 @@ struct Sema {
   Module& m;
   Vec<Func*> fnBySym;
   Vec<StructDecl*> structBySym;
+  Vec<EnumDecl*> enumBySym;
   Func* fn = nullptr;
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
@@ -139,6 +143,7 @@ struct Sema {
         return types.terr;
       }
       if (te->name < structBySym.n && structBySym[te->name]) return structBySym[te->name]->ty;
+      if (te->name < enumBySym.n && enumBySym[te->name]) return enumBySym[te->name]->ty;
       errorAt(te->loc, "unknown type '%s'", S(te->name));
       return types.terr;
     }
@@ -213,7 +218,8 @@ struct Sema {
 
   Type* litType(Expr* e, Type* ex) {
     if (ex && ex->isFloat()) return intToFloatLit(e, ex);
-    Type* t = ex && ex->isInt() ? ex : types.ti64;
+    // untyped literals do not become enums
+    Type* t = ex && ex->isArith() ? ex : types.ti64;
     u64 v = e->ival;
     if (t->sign) {
       u64 lim = 1ull << (t->bits - 1);
@@ -280,6 +286,49 @@ struct Sema {
     d->size = alignUp(off, d->align);
     d->state = 2;
   }
+  // Enum.Item becomes an integer literal of the enum type
+  Type* enumItem(Expr* e, EnumDecl* d) {
+    for (EnumItem& it : d->items)
+      if (it.name == e->sym) {
+        e->k = EK::Int;
+        e->neg = it.v < 0;
+        e->ival = it.v < 0 ? 0 - (u64)it.v : (u64)it.v;
+        return d->ty;
+      }
+    errorAt(e->loc, "enum '%s' has no item '%s'", S(d->name), S(e->sym));
+    return types.terr;
+  }
+
+  // an enum's type: an integer of its base type; item values, the next one
+  // past the previous, within that type
+  void enumType(EnumDecl* d) {
+    Type* b = d->base ? resolve(d->base) : types.ti32;
+    if (!bad(b) && !b->isArith()) { errorAt(d->base->loc, "an enum's base is an integer type, not '%s'", typeName(b)); b = types.ti32; }
+    if (bad(b)) b = types.ti32;
+    Type* t = types.A.make<Type>();
+    t->kind = Type::Int;
+    t->bits = b->bits;
+    t->sign = b->sign;
+    t->ed = d;
+    d->ty = t;
+    i64 next = 0;
+    for (u32 k = 0; k < d->items.n; k++) {
+      EnumItem& it = d->items[k];
+      for (u32 j = 0; j < k; j++)
+        if (d->items[j].name == it.name) errorAt(it.loc, "duplicate item '%s'", S(it.name));
+      if (it.value) {
+        Type* vt = value(it.value, types.ti64);
+        if (it.value->k != EK::Int) { if (!bad(vt)) errorAt(it.value->loc, "an enum item's value must be an integer literal"); }
+        else next = it.value->neg ? (i64)(0 - it.value->ival) : (i64)it.value->ival;
+      }
+      it.v = next;
+      bool fits = b->sign ? (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1))))
+                          : next >= 0 && (b->bits >= 64 || (u64)next >> b->bits == 0);
+      if (!fits) errorAt(it.loc, "item '%s' = %lld does not fit '%s'", S(it.name), (long long)next, typeName(b));
+      next++;
+    }
+  }
+
   // the field of e (struct or pointer to struct of type bt), e->ival its offset
   Type* field(Expr* e, Type* bt) {
     if (bad(bt)) return bt;
@@ -328,9 +377,9 @@ struct Sema {
       const char* what = rot ? "rotate" : "shift";
       Type* ta = value(e->a, ex);
       Type* tb = value(e->b, nullptr);
-      if (!bad(tb) && !tb->isInt()) errorAt(e->b->loc, "%s amount must be an integer", what);
+      if (!bad(tb) && !tb->isArith()) errorAt(e->b->loc, "%s amount must be an integer", what);
       if (bad(ta)) return ta;
-      if (!ta->isInt()) { errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta)); return types.terr; }
+      if (!ta->isArith()) { errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta)); return types.terr; }
       if (!rot) checkShift(e->b, ta);
       return ta;
     }
@@ -354,7 +403,7 @@ struct Sema {
     }
     if (ta->isFloat() && (op == T_PLUS || op == T_MINUS || op == T_STAR || op == T_SLASH)) return ta;
     if (ta->isFloat()) { errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta)); return types.terr; }
-    if (!ta->isInt()) { errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta)); return types.terr; }
+    if (!ta->isArith()) { errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta)); return types.terr; }
     checkDivisor(op, e->b);
     return ta;
   }
@@ -422,7 +471,7 @@ struct Sema {
       errorAt(e->loc, "cannot index type '%s'", typeName(bt));
     }
     Type* it = value(e->b, nullptr);
-    if (!bad(it) && !it->isInt()) errorAt(e->b->loc, "index must be an integer");
+    if (!bad(it) && !it->isArith()) errorAt(e->b->loc, "index must be an integer");
     if (bt->kind == Type::Array && e->b->k == EK::Int && (e->b->neg || e->b->ival >= bt->len))
       errorAt(e->b->loc, "index out of bounds for '%s'", typeName(bt));
     return t;
@@ -446,7 +495,7 @@ struct Sema {
         t = value(e->a, ex);
         if (bad(t)) break;
         if (t->isFloat() && e->op == T_MINUS) break;
-        if (!t->isInt()) { errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op)); t = types.terr; }
+        if (!t->isArith()) { errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op)); t = types.terr; }
         else if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
       }
       break;
@@ -478,7 +527,14 @@ struct Sema {
       if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
       if (t->kind == Type::Struct) { errorAt(e->loc, "struct values of blocks and 'if' are not supported yet"); t = types.terr; }
       break;
-    case EK::Field: t = field(e, expr(e->a, nullptr)); break;
+    case EK::Field:
+      // Enum.Item, unless a variable has the enum's name
+      if (e->a->k == EK::Name && !lookup(e->a->sym) && e->a->sym < enumBySym.n && enumBySym[e->a->sym]) {
+        t = enumItem(e, enumBySym[e->a->sym]);
+        break;
+      }
+      t = field(e, expr(e->a, nullptr));
+      break;
     case EK::ArrayLit:
       if (!ex || ex->kind != Type::Array) {
         errorAt(e->loc, "an array literal needs an array type from its declaration");
@@ -653,13 +709,13 @@ struct Sema {
       bool rot = s->op == T_ROTL || s->op == T_ROTR;
       if (s->op == T_SHL || s->op == T_SHR || rot) {
         Type* rt = value(s->e, nullptr);
-        if ((!bad(lt) && !lt->isInt()) || (!bad(rt) && !rt->isInt()))
+        if ((!bad(lt) && !lt->isArith()) || (!bad(rt) && !rt->isArith()))
           errorAt(s->loc, "%s needs integer operands", rot ? "rotate" : "shift");
         if (!rot) checkShift(s->e, lt);
       } else {
         same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
         bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
-        if (s->op != T_EOF && !bad(lt) && !lt->isInt() && !(lt->isFloat() && fop))
+        if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop))
           errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
         if (lt->isInt()) checkDivisor(s->op, s->e);
       }
@@ -727,6 +783,15 @@ struct Sema {
       d->ty->kind = Type::Struct;
       d->ty->sd = d;
     }
+    enumBySym.resize(strtab.size());
+    for (EnumDecl* d : m.enums) {
+      if (structBySym[d->name] || enumBySym[d->name]) {
+        errorAt(d->loc, "redefinition of type '%s'", S(d->name));
+        continue;
+      }
+      enumBySym[d->name] = d;
+      enumType(d);
+    }
     for (StructDecl* d : m.structs) layout(d);
     // module variables, constant initializers
     globalBySym.resize(strtab.size());
@@ -749,6 +814,8 @@ struct Sema {
       Var* v = m.A.make<Var>();
       v->name = s->name; v->loc = s->loc; v->ty = t; v->mut = s->mut;
       v->mem = v->global = v->read = true;
+      // a const scalar is a named constant
+      if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct) v->value = s->e;
       s->var = v;
       globalBySym[s->name] = v;
     }

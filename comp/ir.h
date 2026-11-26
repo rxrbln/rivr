@@ -91,9 +91,9 @@ struct Block {
 };
 
 // debug descriptions from the frontend, only with -g
-struct DbgMember { Sym name; u32 type; u64 off; };
+struct DbgMember { Sym name; u32 type; u64 off; };  // enumerators: off is the value
 struct DbgType {
-  enum Kind : u8 { Base, Pointer, Array, Struct } kind = Base;
+  enum Kind : u8 { Base, Pointer, Array, Struct, Enum } kind = Base;
   u8 encoding = 0;      // DW_ATE_*
   u32 size = 0;
   Sym name = 0;

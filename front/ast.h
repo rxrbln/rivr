@@ -5,6 +5,7 @@
 #include "lex.h"
 
 struct StructDecl;
+struct EnumDecl;
 
 struct Type {
   enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Error } kind = Void;
@@ -16,9 +17,11 @@ struct Type {
   Vec<Type*> arrays;      // cached array types of this element
   u32 dbgIndex = 0;       // DbgType index + 1, with -g
   StructDecl* sd = nullptr;  // Struct: its declaration and layout
+  EnumDecl* ed = nullptr;    // an enum: an Int of its base type, no arithmetic
   u64 size() const;
   u32 align() const;
   bool isInt() const { return kind == Int; }
+  bool isArith() const { return kind == Int && !ed; }  // an integer for arithmetic
   bool isErr() const { return kind == Error; }
   bool isFloat() const { return kind == Float; }
   bool isNum() const { return kind == Int || kind == Float; }
@@ -106,6 +109,21 @@ struct StructDecl {
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
 };
 
+struct EnumItem {
+  Sym name = 0;
+  Loc loc;
+  Expr* value = nullptr;  // explicit value, else the previous one plus 1
+  i64 v = 0;
+};
+
+struct EnumDecl {
+  Sym name = 0;
+  Loc loc;
+  TypeExpr* base = nullptr;  // i32 without
+  Slice<EnumItem> items;
+  Type* ty = nullptr;
+};
+
 struct Var {
   Sym name = 0;
   Loc loc;
@@ -117,6 +135,7 @@ struct Var {
   bool written = false;  // assigned after its declaration
   bool global = false;   // a module variable, id is its IR global after lowering
   u32 id = 0;
+  Expr* value = nullptr; // a const scalar global: its literal, used in place of loads
 };
 
 struct Param {
@@ -143,6 +162,7 @@ struct Module {
   Arena A;
   Vec<Func*> funcs;
   Vec<StructDecl*> structs;
+  Vec<EnumDecl*> enums;
   Vec<Stmt*> globals;  // top-level declarations (SK::Let)
 };
 

@@ -1,0 +1,20 @@
+Int_Glob: 5
+Bool_Glob: 1
+Ch_1_Glob: A
+Ch_2_Glob: B
+Arr_1_Glob[8]: 7
+Arr_2_Glob[8][7]: 2010
+Ptr_Glob->Discr: 0
+Ptr_Glob->Enum_Comp: 2
+Ptr_Glob->Int_Comp: 17
+Ptr_Glob->Str_Comp: DHRYSTONE PROGRAM, SOME STRING
+Next_Ptr_Glob->Discr: 0
+Next_Ptr_Glob->Enum_Comp: 1
+Next_Ptr_Glob->Int_Comp: 18
+Next_Ptr_Glob->Str_Comp: DHRYSTONE PROGRAM, SOME STRING
+Int_1_Loc: 5
+Int_2_Loc: 13
+Int_3_Loc: 7
+Enum_Loc: 1
+Str_1_Loc: DHRYSTONE PROGRAM, 1'ST STRING
+Str_2_Loc: DHRYSTONE PROGRAM, 2'ND STRING

@@ -548,6 +548,16 @@ fn i64 main() {
   assignment copy the whole struct. Struct parameters and results are not
   supported yet: pass a pointer. Debug information describes structs with
   their members.
+- **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
+  and 6; `enum u8 Mode { ... }` picks the base type, `i32` like C without.
+  Items are named through their enum, `Color.Red`. Each enum is its own
+  type: values of one enum compare with `==`, `!=` and the orderings, and
+  convert with `as` to and from integers, with no arithmetic and no
+  untyped literals in their place. The base type gives the size and the C
+  calling convention. Debug information describes enumerators, so gdb
+  prints names.
+- **Named constants:** a `const` scalar global with a literal value is
+  used as that value, not loaded.
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
   (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).

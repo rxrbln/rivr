@@ -1,0 +1,38 @@
+// enums: scoped items, implicit and explicit values, base types, enums in
+// structs and arrays, comparisons, casts to and from integers
+enum Color { Red, Green, Blue }
+enum u8 Mode { Off, On = 5, Auto, Max = 255 }
+enum i64 Big { Neg = -3, Zero = 0, Huge = 0x7fffffffffffffff }
+struct Pixel { Color c; Mode m; }
+[Color; 3] palette = [Color.Blue, Color.Red];
+
+fn Color next(Color c) {
+    if c == Color.Blue { return Color.Red; }
+    ((c as i32) + 1) as Color
+}
+
+fn *u8 name(Color c) {
+    if c == Color.Red { return "red"; }
+    if c == Color.Green { return "green"; }
+    "blue"
+}
+
+fn main() {
+    Color c = Color.Green;
+    i64 i = 0;
+    while i < 4 { puts(name(c)); putc(' '); c = next(c); i += 1; }
+    putc('\n');
+    println(Mode.Auto as i64 + Mode.Max as i64);
+    println(Big.Neg as i64);
+    println((Big.Huge as i64 > 0) as i64);
+    Pixel p;
+    p.m = Mode.On;
+    println((p.c == Color.Red) as i64 * 10 + (p.m > Mode.Off) as i64);
+    println(palette[0] as i64 * 100 + palette[1] as i64 * 10 + palette[2] as i64);
+    // the C sizes of the base types
+    [Pixel; 2] ps;
+    *u8 a = (&ps[0]) as *u8;
+    i64 k = 0;
+    while &a[k] != (&ps[1]) as *u8 { k += 1; }
+    println(k);
+}

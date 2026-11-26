@@ -474,9 +474,31 @@ struct Parser {
     return d;
   }
 
-  // 'fn' and 'struct' only appear at the top level, so they are resync points
+  // enum [base] Name { Item [= value], ... }
+  EnumDecl* enumDecl() {
+    EnumDecl* d = A.make<EnumDecl>();
+    expect(T_ENUM);
+    if (at(i + 1).k != T_LBRACE) d->base = type();
+    d->loc = cur().loc;
+    d->name = expect(T_IDENT).sym;
+    expect(T_LBRACE);
+    Vec<EnumItem> items;
+    while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
+      EnumItem it;
+      it.loc = cur().loc;
+      it.name = expect(T_IDENT).sym;
+      if (accept(T_ASSIGN)) it.value = expr();
+      items.push(it);
+      if (!accept(T_COMMA)) break;
+    }
+    expect(T_RBRACE);
+    d->items = A.slice(items);
+    return d;
+  }
+
+  // 'fn', 'struct' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_STRUCT)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_STRUCT) && !is(T_ENUM)) i++;
     panic = false;
   }
 
@@ -488,13 +510,18 @@ struct Parser {
         if (panic) skipToFn();
         continue;
       }
+      if (is(T_ENUM)) {
+        m.enums.push(enumDecl());
+        if (panic) skipToFn();
+        continue;
+      }
       if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
         m.globals.push(decl());
         if (panic) skipToFn();
         continue;
       }
       if (!is(T_FN)) {
-        err(cur().loc, "expected 'fn', 'struct' or a declaration, found %s", desc(cur()));
+        err(cur().loc, "expected 'fn', 'struct', 'enum' or a declaration, found %s", desc(cur()));
         skipToFn();
         continue;
       }

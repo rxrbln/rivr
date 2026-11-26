@@ -242,6 +242,16 @@ struct Lower {
   // --- debug info, only with -g ---
   u32 dbgType(Type* t) {
     if (t->dbgIndex) return t->dbgIndex - 1;
+    if (t->ed) {
+      DbgType d;
+      d.kind = DbgType::Enum;
+      d.name = t->ed->name;
+      d.size = (u32)t->size();
+      for (EnumItem& it : t->ed->items) d.members.push(DbgMember{it.name, 0, (u64)it.v});
+      M.dbgTypes.push(std::move(d));
+      t->dbgIndex = M.dbgTypes.n;
+      return t->dbgIndex - 1;
+    }
     if (t->kind == Type::Struct) {
       // the index first: members may point back to the struct
       M.dbgTypes.add();
@@ -693,6 +703,7 @@ struct Lower {
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
     case EK::Name:
+      if (e->var->value) return rval(e->var->value);
       if (e->var->mem) return load(slotAddr(e->var), e->ty);
       return readVar(e->var->id, cur);
     case EK::Unary: {

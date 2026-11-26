@@ -1,0 +1,229 @@
+// Dhrystone 2.1 (Reinhold P. Weicker), ported to rivr. The records come
+// from globals instead of malloc; only the first variant of the record
+// union is used, as in the original; Proc_3 drops its check of Ptr_Glob
+// against Null (rivr has no null literal yet). The final values are
+// printed as the original does, without its timing.
+const i64 RUNS = 2000;
+
+enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }
+
+struct Rec {
+    *Rec ptr_comp;
+    Enumeration discr;
+    Enumeration enum_comp;
+    i32 int_comp;
+    [u8; 31] str_comp;
+}
+
+*Rec ptr_glob;
+*Rec next_ptr_glob;
+i32 int_glob;
+i32 bool_glob;
+u8 ch_1_glob;
+u8 ch_2_glob;
+[i32; 50] arr_1_glob;
+[[i32; 50]; 50] arr_2_glob;
+Rec rec_1;
+Rec rec_2;
+
+fn str_copy(*u8 d, *u8 s) {
+    i64 i = 0;
+    while s[i] != 0 { d[i] = s[i]; i += 1; }
+    d[i] = 0;
+}
+
+fn i32 str_cmp(*u8 a, *u8 b) {
+    i64 i = 0;
+    while a[i] != 0 && a[i] == b[i] { i += 1; }
+    a[i] as i32 - b[i] as i32
+}
+
+fn proc_7(i32 int_1_par_val, i32 int_2_par_val, *i32 int_par_ref) {
+    const i32 int_loc = int_1_par_val + 2;
+    *int_par_ref = int_2_par_val + int_loc;
+}
+
+fn i32 func_3(Enumeration enum_par_val) {
+    const Enumeration enum_loc = enum_par_val;
+    if enum_loc == Enumeration.Ident_3 { return 1; }
+    return 0;
+}
+
+fn proc_6(Enumeration enum_val_par, *Enumeration enum_ref_par) {
+    *enum_ref_par = enum_val_par;
+    if func_3(enum_val_par) == 0 { *enum_ref_par = Enumeration.Ident_4; }
+    if enum_val_par == Enumeration.Ident_1 {
+        *enum_ref_par = Enumeration.Ident_1;
+    } else if enum_val_par == Enumeration.Ident_2 {
+        if int_glob > 100 { *enum_ref_par = Enumeration.Ident_1; } else { *enum_ref_par = Enumeration.Ident_4; }
+    } else if enum_val_par == Enumeration.Ident_3 {
+        *enum_ref_par = Enumeration.Ident_2;
+    } else if enum_val_par == Enumeration.Ident_5 {
+        *enum_ref_par = Enumeration.Ident_3;
+    }
+}
+
+fn proc_3(**Rec ptr_ref_par) {
+    *ptr_ref_par = ptr_glob.ptr_comp;
+    proc_7(10, int_glob, &ptr_glob.int_comp);
+}
+
+fn proc_1(*Rec ptr_val_par) {
+    *Rec next_record = ptr_val_par.ptr_comp;
+    *ptr_val_par.ptr_comp = *ptr_glob;
+    ptr_val_par.int_comp = 5;
+    next_record.int_comp = ptr_val_par.int_comp;
+    next_record.ptr_comp = ptr_val_par.ptr_comp;
+    proc_3(&next_record.ptr_comp);
+    if next_record.discr == Enumeration.Ident_1 {
+        next_record.int_comp = 6;
+        proc_6(ptr_val_par.enum_comp, &next_record.enum_comp);
+        next_record.ptr_comp = ptr_glob.ptr_comp;
+        proc_7(next_record.int_comp, 10, &next_record.int_comp);
+    } else {
+        *ptr_val_par = *ptr_val_par.ptr_comp;
+    }
+}
+
+fn proc_2(*i32 int_par_ref) {
+    i32 int_loc = *int_par_ref + 10;
+    Enumeration enum_loc = Enumeration.Ident_2;
+    while true {
+        if ch_1_glob == 'A' {
+            int_loc -= 1;
+            *int_par_ref = int_loc - int_glob;
+            enum_loc = Enumeration.Ident_1;
+        }
+        if enum_loc == Enumeration.Ident_1 { break; }
+    }
+}
+
+fn proc_4() {
+    const i32 bool_loc = (ch_1_glob == 'A') as i32;
+    bool_glob = bool_loc | bool_glob;
+    ch_2_glob = 'B';
+}
+
+fn proc_5() {
+    ch_1_glob = 'A';
+    bool_glob = 0;
+}
+
+fn proc_8(*i32 arr_1_par_ref, *[i32; 50] arr_2_par_ref, i32 int_1_par_val, i32 int_2_par_val) {
+    const i32 int_loc = int_1_par_val + 5;
+    arr_1_par_ref[int_loc] = int_2_par_val;
+    arr_1_par_ref[int_loc + 1] = arr_1_par_ref[int_loc];
+    arr_1_par_ref[int_loc + 30] = int_loc;
+    i32 int_index = int_loc;
+    while int_index <= int_loc + 1 {
+        arr_2_par_ref[int_loc][int_index] = int_loc;
+        int_index += 1;
+    }
+    arr_2_par_ref[int_loc][int_loc - 1] += 1;
+    arr_2_par_ref[int_loc + 20][int_loc] = arr_1_par_ref[int_loc];
+    int_glob = 5;
+}
+
+fn Enumeration func_1(u8 ch_1_par_val, u8 ch_2_par_val) {
+    const u8 ch_1_loc = ch_1_par_val;
+    const u8 ch_2_loc = ch_1_loc;
+    if ch_2_loc != ch_2_par_val { return Enumeration.Ident_1; }
+    ch_1_glob = ch_1_loc;
+    Enumeration.Ident_2
+}
+
+fn i32 func_2(*u8 str_1_par_ref, *u8 str_2_par_ref) {
+    i32 int_loc = 2;
+    u8 ch_loc = 0;
+    while int_loc <= 2 {
+        if func_1(str_1_par_ref[int_loc], str_2_par_ref[int_loc + 1]) == Enumeration.Ident_1 {
+            ch_loc = 'A';
+            int_loc += 1;
+        }
+    }
+    if ch_loc >= 'W' && ch_loc < 'Z' { int_loc = 7; }
+    if ch_loc == 'R' { return 1; }
+    if str_cmp(str_1_par_ref, str_2_par_ref) > 0 {
+        int_loc += 7;
+        int_glob = int_loc;
+        return 1;
+    }
+    0
+}
+
+fn line(*u8 name, i64 v) {
+    puts(name);
+    println(v);
+}
+
+fn main() {
+    [u8; 31] str_1_loc;
+    [u8; 31] str_2_loc;
+    next_ptr_glob = &rec_2;
+    ptr_glob = &rec_1;
+    ptr_glob.ptr_comp = next_ptr_glob;
+    ptr_glob.discr = Enumeration.Ident_1;
+    ptr_glob.enum_comp = Enumeration.Ident_3;
+    ptr_glob.int_comp = 40;
+    str_copy(&ptr_glob.str_comp[0], "DHRYSTONE PROGRAM, SOME STRING");
+    str_copy(&str_1_loc[0], "DHRYSTONE PROGRAM, 1'ST STRING");
+    arr_2_glob[8][7] = 10;
+
+    i32 int_1_loc = 0;
+    i32 int_2_loc = 0;
+    i32 int_3_loc = 0;
+    Enumeration enum_loc = Enumeration.Ident_1;
+    i64 run_index = 1;
+    while run_index <= RUNS {
+        proc_5();
+        proc_4();
+        int_1_loc = 2;
+        int_2_loc = 3;
+        str_copy(&str_2_loc[0], "DHRYSTONE PROGRAM, 2'ND STRING");
+        enum_loc = Enumeration.Ident_2;
+        bool_glob = (func_2(&str_1_loc[0], &str_2_loc[0]) == 0) as i32;
+        while int_1_loc < int_2_loc {
+            int_3_loc = 5 * int_1_loc - int_2_loc;
+            proc_7(int_1_loc, int_2_loc, &int_3_loc);
+            int_1_loc += 1;
+        }
+        proc_8(&arr_1_glob[0], &arr_2_glob[0], int_1_loc, int_3_loc);
+        proc_1(ptr_glob);
+        u8 ch_index = 'A';
+        while ch_index <= ch_2_glob {
+            if enum_loc == func_1(ch_index, 'C') {
+                proc_6(Enumeration.Ident_1, &enum_loc);
+                str_copy(&str_2_loc[0], "DHRYSTONE PROGRAM, 3'RD STRING");
+                int_2_loc = run_index as i32;
+                int_glob = run_index as i32;
+            }
+            ch_index += 1;
+        }
+        int_2_loc = int_2_loc * int_1_loc;
+        int_1_loc = int_2_loc / int_3_loc;
+        int_2_loc = 7 * (int_2_loc - int_3_loc) - int_1_loc;
+        proc_2(&int_1_loc);
+        run_index += 1;
+    }
+
+    line("Int_Glob: ", int_glob as i64);
+    line("Bool_Glob: ", bool_glob as i64);
+    puts("Ch_1_Glob: "); putc(ch_1_glob); putc('\n');
+    puts("Ch_2_Glob: "); putc(ch_2_glob); putc('\n');
+    line("Arr_1_Glob[8]: ", arr_1_glob[8] as i64);
+    line("Arr_2_Glob[8][7]: ", arr_2_glob[8][7] as i64);
+    line("Ptr_Glob->Discr: ", ptr_glob.discr as i64);
+    line("Ptr_Glob->Enum_Comp: ", ptr_glob.enum_comp as i64);
+    line("Ptr_Glob->Int_Comp: ", ptr_glob.int_comp as i64);
+    puts("Ptr_Glob->Str_Comp: "); puts(&ptr_glob.str_comp[0]); putc('\n');
+    line("Next_Ptr_Glob->Discr: ", next_ptr_glob.discr as i64);
+    line("Next_Ptr_Glob->Enum_Comp: ", next_ptr_glob.enum_comp as i64);
+    line("Next_Ptr_Glob->Int_Comp: ", next_ptr_glob.int_comp as i64);
+    puts("Next_Ptr_Glob->Str_Comp: "); puts(&next_ptr_glob.str_comp[0]); putc('\n');
+    line("Int_1_Loc: ", int_1_loc as i64);
+    line("Int_2_Loc: ", int_2_loc as i64);
+    line("Int_3_Loc: ", int_3_loc as i64);
+    line("Enum_Loc: ", enum_loc as i64);
+    puts("Str_1_Loc: "); puts(&str_1_loc[0]); putc('\n');
+    puts("Str_2_Loc: "); puts(&str_2_loc[0]); putc('\n');
+}

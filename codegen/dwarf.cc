@@ -20,11 +20,12 @@ enum {
   DW_TAG_formal_parameter = 0x05, DW_TAG_pointer_type = 0x0f, DW_TAG_array_type = 0x01,
   DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
   DW_TAG_structure_type = 0x13, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
+  DW_TAG_enumeration_type = 0x04, DW_TAG_enumerator = 0x28, DW_AT_const_value = 0x1c,
   DW_FORM_data1 = 0x0b, DW_FORM_ref4 = 0x13, DW_FORM_exprloc = 0x18,
   DW_OP_addr = 0x03, DW_OP_consts = 0x11, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91, DW_OP_piece = 0x93,
   DW_OP_call_frame_cfa = 0x9c, DW_OP_implicit_value = 0x9e, DW_OP_stack_value = 0x9f,
   DW_FORM_addr = 0x01, DW_FORM_data2 = 0x05, DW_FORM_data4 = 0x06, DW_FORM_string = 0x08,
-  DW_FORM_udata = 0x0f, DW_FORM_sec_offset = 0x17, DW_FORM_flag_present = 0x19,
+  DW_FORM_udata = 0x0f, DW_FORM_sec_offset = 0x17, DW_FORM_flag_present = 0x19, DW_FORM_sdata = 0x0d,
   DW_LANG_C99 = 0x0c,
   DW_LNS_copy = 1, DW_LNS_advance_pc = 2, DW_LNS_advance_line = 3, DW_LNS_set_file = 4,
   DW_LNE_end_sequence = 1, DW_LNE_set_address = 2,
@@ -72,7 +73,7 @@ struct W {
 };
 
 enum Abbrev : u32 {
-  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR,
+  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR, AB_ENUM, AB_ENUMERATOR,
   AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR,
 };
 
@@ -125,6 +126,14 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_name, DW_FORM_string);
   attr(DW_AT_type, DW_FORM_ref4);
   attr(DW_AT_data_member_location, DW_FORM_udata);
+  end();
+  start(AB_ENUM, DW_TAG_enumeration_type, true);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_byte_size, DW_FORM_udata);
+  end();
+  start(AB_ENUMERATOR, DW_TAG_enumerator, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_const_value, DW_FORM_sdata);
   end();
   start(AB_GVAR, DW_TAG_variable, false);
   attr(DW_AT_name, DW_FORM_string);
@@ -227,6 +236,11 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
     case DbgType::Array:
       w.uleb(AB_ARRAY); ref(t.elem);
       w.uleb(AB_RANGE); w.uleb(t.count);
+      w.u8_(0);
+      break;
+    case DbgType::Enum:
+      w.uleb(AB_ENUM); w.str(S(t.name)); w.uleb(t.size);
+      for (const DbgMember& mb : t.members) { w.uleb(AB_ENUMERATOR); w.str(S(mb.name)); w.sleb((i64)mb.off); }
       w.u8_(0);
       break;
     case DbgType::Struct:

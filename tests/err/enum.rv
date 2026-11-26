@@ -1,0 +1,21 @@
+// error: redefinition of type 'Color'
+// error: duplicate item 'A'
+// error: item 'Big' = 300 does not fit 'u8'
+// error: an enum's base is an integer type, not 'f64'
+// error: mismatched types: expected 'Color', found 'i64'
+// error: arithmetic on non-integer type 'Color'
+// error: enum 'Color' has no item 'Purple'
+// error: '-' needs an integer operand
+// error: mismatched operand types 'Color' and 'Shade'
+enum Color { Red, Green }
+enum Color { Blue }
+enum Shade { A, A }
+enum u8 Small { Big = 300 }
+enum f64 Bad { X }
+fn main() {
+    Color c = 1;
+    Color d = Color.Red + Color.Green;
+    Color e = Color.Purple;
+    i64 n = -(Color.Red);
+    bool b = Color.Red == Shade.A;
+}
