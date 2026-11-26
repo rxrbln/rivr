@@ -206,6 +206,7 @@ struct IRModule {
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;
+  Vec<u8> escapes;        // by global: its address may be in other hands (escapeAnalysis)
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
@@ -216,6 +217,13 @@ void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
 void irCleanup(IRFunc* f);
+// whether the address of x (a Slot or Global) may reach other code: all
+// values derived from it by adding integers must be addresses of loads and
+// stores into it, or compared
+bool addressEscapes(Inst* x);
+// IRModule::escapes for every global: exported ones of an object (other
+// code can take their address) and those whose address escapes anywhere
+void escapeAnalysis(IRModule& m, bool program);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
 void optimize(IRModule& m, IRFunc* f, u32 level);

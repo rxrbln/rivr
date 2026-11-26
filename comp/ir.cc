@@ -43,6 +43,56 @@ bool isPure(Op o) {
   }
 }
 
+// whether x's arithmetic (no loads, they read stored addresses, which have
+// escaped already) may contain the address of a slot or global
+static bool hasAddress(Inst* x, u32 depth) {
+  if (x->op == Op::Slot || x->op == Op::Global) return true;
+  if (x->op == Op::Const || x->op == Op::Load || x->op == Op::Arg || x->op == Op::Call) return false;
+  if (depth > 16) return true;
+  for (Inst* a : x->args)
+    if (hasAddress(a, depth + 1)) return true;
+  return false;
+}
+
+bool addressEscapes(Inst* x) {
+  Vec<Inst*> work;
+  work.push(x);
+  while (work.n) {
+    Inst* v = work.back();
+    work.pop();
+    for (Inst* u : v->users) {
+      switch (u->op) {
+      case Op::DbgValue: case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU:
+        break;
+      case Op::Load: case Op::VLoad:
+        if (u->args[0] != v) return true;
+        break;
+      case Op::Store: case Op::VStore:
+        if (u->args[0] != v || u->args[1] == v) return true;
+        break;
+      // within the object: plus or minus an integer free of addresses
+      case Op::Add: case Op::Sub: {
+        Inst* other = u->args[0] == v ? u->args[1] : u->args[0];
+        if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other, 0)) return true;
+        work.push(u);
+        break;
+      }
+      default: return true;
+      }
+    }
+  }
+  return false;
+}
+
+void escapeAnalysis(IRModule& m, bool program) {
+  m.escapes.resize(m.globals.n);
+  for (u32 g = 0; g < m.globals.n; g++) m.escapes[g] = !program && m.globals[g].exported;
+  for (IRFunc* f : m.funcs)
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Global && !m.escapes[(u32)i->imm] && addressEscapes(i)) m.escapes[(u32)i->imm] = 1;
+}
+
 void addArg(Inst* i, Inst* a) {
   i->args.push(a);
   a->users.push(i);

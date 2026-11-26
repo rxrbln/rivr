@@ -1214,6 +1214,21 @@ struct Opt {
     return nullptr;
   }
   static bool sameObject(Inst* a, Inst* b) { return a->op == b->op && a->imm == b->imm; }
+  // by slot: its address escapes; computed by loads()
+  Vec<u8> slotEscapes;
+  void slotEscapeAnalysis() {
+    slotEscapes.resize(f->slots.n);
+    slotEscapes.fill(0);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Slot && !slotEscapes[(u32)i->imm] && addressEscapes(i)) slotEscapes[(u32)i->imm] = 1;
+  }
+  // an object no pointer of other code or of unknown origin can reach
+  bool privateObject(Inst* obj) {
+    if (!obj) return false;
+    if (obj->op == Op::Slot) return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
+    return obj->imm < M.escapes.n && !M.escapes[(u32)obj->imm];
+  }
   bool readOnly(Inst* obj) { return obj && obj->op == Op::Global && M.globals[(u32)obj->imm].sect == Global::RODATA; }
 
   // whether a store of n bytes at address s (n 0: unknown) may write the
@@ -1222,6 +1237,8 @@ struct Opt {
     Inst* os = object(s), *ol = object(l);
     if (readOnly(ol)) return false;
     if (os && ol && !sameObject(os, ol)) return false;
+    // an address of unknown origin never points into a private object
+    if ((!os && privateObject(ol)) || (!ol && privateObject(os))) return false;
     i64 ds, dl;
     Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
     bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
@@ -1233,9 +1250,15 @@ struct Opt {
   // the value a load of l's size reads where store s wrote v: v itself for
   // word and float accesses, else extended like the load; null if the
   // types differ. The load becomes the extension in place.
-  bool forward(Inst* l, Inst* s) {
+  bool forwards(Inst* l, Inst* s) {
     Inst* v = s->args[1];
     if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load) return false;
+    if (isFloatTy(l->ty) || isFloatTy(v->ty)) return l->ty == v->ty;
+    return l->ty == IT_W && v->ty == IT_W;
+  }
+  bool forward(Inst* l, Inst* s) {
+    Inst* v = s->args[1];
+    if (!forwards(l, s)) return false;
     if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
       if (l->ty != v->ty) return false;
       replace(l, v);
@@ -1264,60 +1287,111 @@ struct Opt {
   // and a load of what an available store wrote is the stored value.
   // Blocks in reverse postorder take what all predecessors provide; a
   // predecessor not visited yet (a loop's back edge) provides nothing.
+  // the transfer of block b on the available accesses av; with apply,
+  // loads are replaced (the analysis only follows what would happen)
+  void transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) {
+    const u32 CAP = 128;
+    for (Inst* i : b->insts) {
+      if (i->dead) continue;
+      // calls write globals by name, but no slot whose address stays here
+      if (i->op == Op::Call || i->op == Op::Syscall) {
+        keep.clear();
+        for (Inst* x : av) {
+          Inst* o = object(x->args[0]);
+          if (readOnly(o) || (o && o->op == Op::Slot && privateObject(o))) keep.push(x);
+        }
+        std::swap(av, keep);
+        continue;
+      }
+      if (i->op == Op::Store || i->op == Op::VStore) {
+        keep.clear();
+        for (Inst* x : av)
+          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x))) keep.push(x);
+        std::swap(av, keep);
+        if (i->op == Op::Store && av.n < CAP) av.push(i);
+        continue;
+      }
+      if (i->op != Op::Load && i->op != Op::VLoad) continue;
+      Inst* same = nullptr, *st = nullptr;
+      for (Inst* a : av) {
+        if (a->op == Op::Store) {
+          if (forwards(i, a)) { st = a; break; }
+          continue;
+        }
+        if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
+            a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
+      }
+      if (st) { if (apply) forward(i, st); continue; }
+      if (same) { if (apply) replace(i, same); continue; }
+      if (av.n < CAP) av.push(i);
+    }
+  }
+
+  // A load of the same address, size and lanes as one available on every
+  // path to it (no store that may alias, no call in between) is that load,
+  // and a load of what an available store wrote is the stored value. The
+  // available accesses are a forward dataflow to its fixpoint (Kildall):
+  // a block takes what all its visited predecessors provide, so a value
+  // loaded before a loop that does not overwrite it stays available in it;
+  // the replacements follow from the converged sets.
   void loads() {
     dominators();
-    Vec<Vec<Inst*>> out;
-    out.resize(f->blocks.n);
+    slotEscapeAnalysis();
+    u32 nb = f->blocks.n;
+    Vec<Vec<Inst*>> in, out;
+    in.resize(nb);
+    out.resize(nb);
     Vec<u8> done;
-    done.resize(f->blocks.n);
+    done.resize(nb);
     Vec<Inst*> av, keep;
+    auto meet = [&](Block* b, bool pessimistic) {
+      av.clear();
+      bool first = true;
+      for (Block* p : b->preds) {
+        if (!done[p->id]) {
+          if (pessimistic) { av.clear(); return; }
+          continue;
+        }
+        if (first) { for (Inst* x : out[p->id]) av.push(x); first = false; continue; }
+        keep.clear();
+        for (Inst* x : av)
+          for (Inst* y : out[p->id])
+            if (x == y) { keep.push(x); break; }
+        std::swap(av, keep);
+      }
+    };
+    bool stable = false;
+    for (u32 pass = 0; pass < 16 && !stable; pass++) {
+      stable = true;
+      for (Block* b : rpo) {
+        meet(b, false);
+        transferLoads(b, av, keep, false);
+        bool same = done[b->id] && av.n == out[b->id].n;
+        for (u32 k = 0; same && k < av.n; k++) same = av[k] == out[b->id][k];
+        if (!same) {
+          stable = false;
+          out[b->id].clear();
+          for (Inst* x : av) out[b->id].push(x);
+          done[b->id] = 1;
+        }
+      }
+    }
+    // the entry sets; without convergence the pessimistic ones
+    for (Block* b : rpo) {
+      if (!stable) done[b->id] = 0;
+      meet(b, !stable);
+      for (Inst* x : av) in[b->id].push(x);
+      if (!stable) {
+        transferLoads(b, av, keep, false);
+        out[b->id].clear();
+        for (Inst* x : av) out[b->id].push(x);
+        done[b->id] = 1;
+      }
+    }
     for (Block* b : rpo) {
       av.clear();
-      bool all = b->preds.n > 0;
-      for (Block* p : b->preds) all &= done[p->id] != 0;
-      if (all) {
-        for (Inst* x : out[b->preds[0]->id]) av.push(x);
-        for (u32 k = 1; k < b->preds.n; k++) {
-          keep.clear();
-          for (Inst* x : av)
-            for (Inst* y : out[b->preds[k]->id])
-              if (x == y) { keep.push(x); break; }
-          std::swap(av, keep);
-        }
-      }
-      for (Inst* i : b->insts) {
-        if (i->dead) continue;
-        if (i->op == Op::Call || i->op == Op::Syscall) {
-          keep.clear();
-          for (Inst* x : av) if (readOnly(object(x->args[0]))) keep.push(x);
-          std::swap(av, keep);
-          continue;
-        }
-        if (i->op == Op::Store || i->op == Op::VStore) {
-          keep.clear();
-          for (Inst* x : av)
-            if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x))) keep.push(x);
-          std::swap(av, keep);
-          if (i->op == Op::Store && av.n < 64) av.push(i);
-          continue;
-        }
-        if (i->op != Op::Load && i->op != Op::VLoad) continue;
-        Inst* same = nullptr;
-        bool done = false;
-        for (Inst* a : av) {
-          if (a->op == Op::Store) {
-            if (forward(i, a)) { done = true; break; }
-            continue;
-          }
-          if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
-              a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
-        }
-        if (done) continue;
-        if (same) replace(i, same);
-        else if (av.n < 64) av.push(i);
-      }
-      for (Inst* x : av) out[b->id].push(x);
-      done[b->id] = 1;
+      for (Inst* x : in[b->id]) av.push(x);
+      transferLoads(b, av, keep, true);
     }
   }
 

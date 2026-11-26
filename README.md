@@ -160,11 +160,20 @@ Working end to end on all targets:
   exits).
 - Redundant loads (`-O1`, in the fixpoint and after vectorizing): a load
   of the same address, size and lanes as one available on every path to
-  it is that load. Blocks in reverse postorder take the loads all
-  predecessors provide (none over a loop's back edge). A call ends all but
-  loads of read-only data; a store ends the loads it may alias: different
-  stack slots and globals never alias, accesses to one at constant offsets
-  only when their bytes overlap, and nothing writes read-only data. A
+  it is that load. The available loads and stores are a forward dataflow
+  to its fixpoint (Kildall): a block takes what all its visited
+  predecessors provide, so a value loaded or stored before a loop that
+  does not overwrite it stays available in the loop. A store ends the
+  loads it may alias: different stack slots and globals never alias,
+  accesses to one at constant offsets only when their bytes overlap,
+  nothing writes read-only data, and an address of unknown origin never
+  points into a private object. A call ends all but loads of read-only
+  data and of private slots.
+- Escape analysis: a slot or global is private when every value derived
+  from its address by adding integers free of other addresses is only
+  the address of loads and stores into it, or compared. In a program
+  globals are private unless their address escapes somewhere; in an
+  object every exported global escapes, other code may take its address. A
   load of what an available store wrote is the stored value, extended
   like the load.
 - Stack slots to values (`-O1`): a slot only loaded and stored at its own
