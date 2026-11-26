@@ -1,7 +1,7 @@
 // exit: 49
 // ir-count: 0 load
-// ir-count: 8 store
-// (fwd and bytes, then their copies inlined into main)
+// ir-count: 0 store
+// (x becomes a value, the array is only written)
 fn i64 fwd() {
     i64 x = 5;
     *i64 px = &x;

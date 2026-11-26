@@ -145,7 +145,19 @@ Working end to end on all targets:
   predecessors provide (none over a loop's back edge). A call ends all but
   loads of read-only data; a store ends the loads it may alias: different
   stack slots and globals never alias, accesses to one at constant offsets
-  only when their bytes overlap, and nothing writes read-only data. Then loops are
+  only when their bytes overlap, and nothing writes read-only data. A
+  load of what an available store wrote is the stored value, extended
+  like the load.
+- Stack slots to values (`-O1`): a slot only loaded and stored at its own
+  address, in one size and kind of value, so its address does not escape
+  (after inlining, locals passed by pointer to inlined functions), becomes
+  an SSA value: the stores define it, the SSA repair joins them with phis.
+  Its variable is then described by debug markers at the stores. A slot
+  that is only written (nothing reads it, its address does not escape)
+  loses its stores. Both slots shrink to nothing in the frame.
+- A sign-extending load whose users read no more than the loaded bits
+  zero extends instead, the plain form on every target (`movl` instead of
+  `movslq`, `lhz` instead of `lha`). Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
@@ -452,7 +464,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 62.5 M | 35562 | 0.53x |
+| rivr `-O1` | 69.6 M | 39617 | 0.58x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -465,6 +477,8 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | inlining | 0.37x |
 | direct branches for conditions, jump threading | 0.48x |
 | redundant loads across blocks, slot and global alias analysis | 0.53x |
+| loop rotation | 0.53x |
+| store to load forwarding, stack slots to values | 0.58x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 

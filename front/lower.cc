@@ -803,8 +803,12 @@ struct Lower {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
           store(a, val, (u32)v->ty->size());
-        } else {
+        } else if (v->ty->kind == Type::Array || v->ty->kind == Type::Struct) {
           zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size);
+        } else {
+          // a scalar: one zero of its type, like its other stores
+          Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
+          store(slotAddr(v), z, (u32)v->ty->size());
         }
       } else {
         Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);

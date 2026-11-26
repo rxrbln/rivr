@@ -358,6 +358,7 @@ struct Opt {
     u8 ty;
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u8> def;
+    Inst* none = nullptr;  // the value before any definition, if there is one
     Repair(Opt& op, u8 t) : o(op), ty(t) {
       u32 n = o.f->blocks.n;
       for (u32 k = 0; k < n; k++) o.f->blocks[k]->id = k;
@@ -377,8 +378,11 @@ struct Opt {
         chain.push(p);
         at = p;
       }
+      if (!v && !at->preds.n) {
+        if (!none) fatal("internal: SSA repair without a reaching definition");
+        v = none;
+      }
       if (!v) {
-        if (!at->preds.n) fatal("internal: SSA repair without a reaching definition");
         if (!phi[at->id]) {
           Inst* x = o.M.A.make<Inst>();
           x->op = Op::Phi;
@@ -545,6 +549,144 @@ struct Opt {
       r.define(Tp, map[i->id]);
       r.rewrite(i);
     }
+  }
+
+  // --- stack slots to SSA values ---
+
+  // A slot only loaded and stored at its address, in one size and one kind
+  // of value (its address does not escape), holds an SSA value: its
+  // stores define it, its loads use what reaches them, the SSA repair joins
+  // them with phis, slots start zeroed. A variable kept in it is described
+  // by markers at the stores instead.
+  void promote() {
+    u32 ns = f->slots.n;
+    Vec<u8> bad, kind, sizes;
+    bad.resize(ns);
+    kind.resize(ns);
+    sizes.resize(ns);
+    Vec<Vec<Inst*>> acc;
+    acc.resize(ns);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != Op::Slot) continue;
+        u32 s = (u32)i->imm;
+        for (Inst* u : i->users) {
+          if (u->op == Op::DbgValue) continue;
+          Inst* v = u->op == Op::Store ? u->args[1] : u;
+          u32 size = u->size;
+          bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size &&
+                    size <= f->slots[s].size &&
+                    (isFloatTy(v->ty) ? floatBits(v->ty) == size * 8 : v->ty == IT_W && size * 8 <= M.wordBits);
+          if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size)) ok = false;
+          if (!ok) { bad[s] = 1; continue; }
+          kind[s] = (u8)(v->ty + 1);
+          sizes[s] = (u8)size;
+          acc[s].push(u);
+        }
+      }
+    for (u32 s = 0; s < ns; s++) {
+      if (bad[s] || !acc[s].n) continue;
+      u8 ty = (u8)(kind[s] - 1);
+      dominators();
+      Repair r(*this, ty);
+      Block* entry = f->blocks[0];
+      Inst* zero = M.A.make<Inst>();
+      zero->op = Op::Const;
+      zero->ty = ty;
+      zero->id = f->nextId++;
+      zero->bb = entry;
+      zero->loc = f->loc;
+      entry->insts.insert(0, zero);
+      r.none = zero;
+      // in block order: the last store of each block defines its end
+      Vec<u8> mark;
+      mark.resize(f->nextId);
+      for (Inst* a : acc[s]) mark[a->id] = 1;
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (i->id < mark.n && mark[i->id] && i->op == Op::Store) r.define(b, i->args[1]);
+      Vec<i32> vars;
+      if (M.debug)
+        for (u32 v = 0; v < f->dbgVars.n; v++)
+          if (f->dbgVars[v].slot == (i32)s) { vars.push((i32)v); f->dbgVars[v].slot = -1; }
+      for (Block* b : f->blocks) {
+        Inst* cur = nullptr;
+        for (u32 k = 0; k < b->insts.n; k++) {
+          Inst* i = b->insts[k];
+          // a phi the repair inserts here shifts the instructions
+          if (i->dead || i->id >= mark.n || !mark[i->id] || (i->op != Op::Load && i->op != Op::Store)) continue;
+          if (i->op == Op::Store) {
+            cur = i->args[1];
+            for (i32 v : vars) {
+              Inst* d = M.A.make<Inst>();
+              d->op = Op::DbgValue;
+              d->ty = IT_VOID;
+              d->imm = v;
+              d->id = f->nextId++;
+              d->bb = b;
+              d->loc = i->loc;
+              addArg(d, cur);
+              b->insts.insert(++k, d);
+            }
+            kill(i);
+            continue;
+          }
+          Inst* v = cur ? cur : r.atEntry(b);
+          if (i->size * 8u >= M.wordBits || isFloatTy(ty)) replace(i, v);
+          else toExt(i, v);
+        }
+      }
+      f->slots[s].size = 0;
+      f->slots[s].align = 1;
+      changed = true;
+    }
+  }
+
+  // A slot that is only written, at its address plus constants (nothing
+  // reads it, its address does not escape), needs none of its stores.
+  void deadSlots() {
+    u32 ns = f->slots.n;
+    Vec<u8> bad;
+    bad.resize(ns);
+    Vec<Vec<Inst*>> stores;
+    stores.resize(ns);
+    Vec<Inst*> work;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != Op::Slot) continue;
+        u32 s = (u32)i->imm;
+        work.clear();
+        work.push(i);
+        while (work.n && !bad[s]) {
+          Inst* a = work.back();
+          work.pop();
+          for (Inst* u : a->users) {
+            if (u->op == Op::DbgValue) continue;
+            if (u->op == Op::Add && u->args[0] == a && isC(u->args[1])) work.push(u);
+            else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a) stores[s].push(u);
+            else { bad[s] = 1; break; }
+          }
+        }
+      }
+    for (u32 s = 0; s < ns; s++) {
+      if (bad[s] || !stores[s].n) continue;
+      for (Inst* st : stores[s]) if (!st->dead) kill(st);
+      if (M.debug)
+        for (DbgVar& v : f->dbgVars) if (v.slot == (i32)s) v.slot = -1;
+      f->slots[s].size = 0;
+      f->slots[s].align = 1;
+    }
+  }
+
+  // a load whose users read no more than its bytes zero extends, the plain
+  // form on every target
+  void narrowLoads() {
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Load && i->sign && i->ty == IT_W && i->lowBits && i->lowBits <= i->size * 8u) {
+          i->sign = false;
+          changed = true;
+        }
   }
 
   // --- loop rotation ---
@@ -824,8 +966,38 @@ struct Opt {
   }
   static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
 
+  // the value a load of l's size reads where store s wrote v: v itself for
+  // word and float accesses, else extended like the load; null if the
+  // types differ. The load becomes the extension in place.
+  bool forward(Inst* l, Inst* s) {
+    Inst* v = s->args[1];
+    if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load) return false;
+    if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
+      if (l->ty != v->ty) return false;
+      replace(l, v);
+      return true;
+    }
+    if (l->ty != IT_W || v->ty != IT_W) return false;
+    if (l->size * 8u >= M.wordBits) { replace(l, v); return true; }
+    toExt(l, v);
+    return true;
+  }
+  // a narrow load becomes the extension of v from the load's width
+  void toExt(Inst* l, Inst* v) {
+    for (Inst* a : l->args) removeUser(a, l);
+    l->args.clear();
+    l->op = l->sign ? Op::SExt : Op::ZExt;
+    l->imm = l->size * 8;
+    l->size = 0;
+    l->sign = false;
+    l->aux = 0;
+    addArg(l, v);
+    changed = true;
+  }
+
   // A load of the same address, size and lanes as one available on every
-  // path to it (no store that may alias, no call in between) is that load.
+  // path to it (no store that may alias, no call in between) is that load,
+  // and a load of what an available store wrote is the stored value.
   // Blocks in reverse postorder take what all predecessors provide; a
   // predecessor not visited yet (a loop's back edge) provides nothing.
   void loads() {
@@ -862,13 +1034,21 @@ struct Opt {
           for (Inst* x : av)
             if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x))) keep.push(x);
           std::swap(av, keep);
+          if (i->op == Op::Store && av.n < 64) av.push(i);
           continue;
         }
         if (i->op != Op::Load && i->op != Op::VLoad) continue;
         Inst* same = nullptr;
-        for (Inst* a : av)
+        bool done = false;
+        for (Inst* a : av) {
+          if (a->op == Op::Store) {
+            if (forward(i, a)) { done = true; break; }
+            continue;
+          }
           if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
               a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
+        }
+        if (done) continue;
         if (same) replace(i, same);
         else if (av.n < 64) av.push(i);
       }
@@ -1066,9 +1246,13 @@ struct Opt {
       irCleanup(f);
       loads();
       irCleanup(f);
+      promote();
+      deadSlots();
+      irCleanup(f);
       thread();
       irCleanup(f);
       narrow();
+      narrowLoads();
       irCleanup(f);
       if (!changed) break;
     }

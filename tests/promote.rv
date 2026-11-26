@@ -1,0 +1,27 @@
+// locals whose address only reaches inlined code become values: loops,
+// several stores per block, narrow and float slots, a phi over two paths
+fn set32(*i32 p, i32 v) { *p = v; }
+fn add8(*u8 p, u8 v) { *p += v; }
+fn scale(*f64 p) { *p = *p * 1.5; }
+fn swap(*i64 a, *i64 b) { i64 t = *a; *a = *b; *b = t; }
+
+fn main() {
+    i32 a;
+    u8 b = 250;
+    f64 c = 2.0;
+    i64 x = 1;
+    i64 y = 2;
+    i64 i = 0;
+    while i < 10 {
+        set32(&a, a * 3 - 7);
+        add8(&b, 3);
+        if i & 1 == 1 { scale(&c); } else { swap(&x, &y); }
+        swap(&x, &y);
+        x += i;
+        i += 1;
+    }
+    println(a as i64);
+    println(b as i64);
+    printf_ln(c);
+    println(x * 100 + y);
+}
