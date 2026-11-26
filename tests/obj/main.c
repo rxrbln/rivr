@@ -16,6 +16,9 @@ struct Rec { unsigned char a; unsigned long b; unsigned short c; unsigned char d
 long rec(struct Rec* r);
 extern long total;
 long addTotal(long v);
+extern long* totalPtr;
+extern long (*const fnTab[2])(long, long);
+extern const char* const libName;
 
 int main(void) {
   long a[5] = {1, 2, 3, 4, 5};
@@ -27,5 +30,7 @@ int main(void) {
   total = 37;
   long t = addTotal(5);
   printf("%ld %ld\n", t, total);
+  *totalPtr = 3;
+  printf("%ld %ld %s\n", total, fnTab[0](4, 5), libName);
   return 0;
 }

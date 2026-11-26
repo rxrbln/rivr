@@ -6,7 +6,7 @@
 
 // the debug sections in order, then the sections they may refer to
 // fixes also refer to the code and the data sections, in Global::Sect order
-enum DwarfSec : u8 { DS_ABBREV, DS_INFO, DS_LOC, DS_LINE, DS_FRAME, DS_RANGES, DS_COUNT, DS_TEXT = DS_COUNT, DS_RODATA, DS_DATA, DS_BSS };
+enum DwarfSec : u8 { DS_ABBREV, DS_INFO, DS_LOC, DS_LINE, DS_FRAME, DS_RANGES, DS_COUNT, DS_TEXT = DS_COUNT, DS_RODATA, DS_DATA, DS_BSS, DS_RELRO };
 
 // an address or section offset at off: the target section plus addend,
 // a relocation in an object file

@@ -162,10 +162,14 @@ struct IRFunc {
 
 // read-only (string literals, const), initialized writable, or zeroed (bss:
 // size bytes, no data); user globals are exported from objects
+// an address in a global's data: of function or global index, plus addend
+struct GlobalRef { u32 off; bool func; u32 index; i64 addend; };
+// RELRO: read-only data holding addresses (relocated, .data.rel.ro in objects)
 struct Global {
-  enum Sect : u8 { RODATA, DATA, BSS };
+  enum Sect : u8 { RODATA, DATA, BSS, RELRO };
   Sym name = 0;
   Vec<u8> data;
+  Vec<GlobalRef> refs;
   u32 align = 1;
   u8 sect = RODATA;
   u64 size = 0;

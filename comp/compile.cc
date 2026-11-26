@@ -83,6 +83,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   Vec<u32> work;
   for (IRFunc* f : M.funcs)
     if (opt.object ? !builtin(f) : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
+  // and those whose addresses are in data
+  for (const Global& g : M.globals)
+    for (const GlobalRef& r : g.refs)
+      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
   while (work.n) {
     IRFunc* f = M.funcs[work.back()];
     work.pop();
@@ -118,10 +122,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       o.bss += g.size;
       continue;
     }
-    Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : o.data;
+    Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : g.sect == Global::RELRO ? o.relro : o.data;
     padTo(sec, alignUp(sec.n, g.align));
     o.dataOff.push(sec.n);
     o.dataSize.push(g.data.n);
+    for (const GlobalRef& r : g.refs)
+      o.dataRelocs.push(DataReloc{g.sect, sec.n + r.off, r.func ? (u8)RS_FUNC : (u8)RS_DATA, r.index, r.addend});
     for (u8 c : g.data) sec.push(c);
   }
 }

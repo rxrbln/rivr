@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
 #include <charconv>
+#include <cmath>
 
 Types types;
 
@@ -163,15 +164,241 @@ struct Sema {
   Var* lookup(Sym s) {
     for (u32 i = scope.n; i-- > 0;)
       if (scope[i].name == s) return scope[i].var;
-    return s < globalBySym.n ? globalBySym[s] : nullptr;
+    Var* g = s < globalBySym.n ? globalBySym[s] : nullptr;
+    if (g) global(g);
+    return g;
   }
 
-  // literals, negated ones and array literals of them
-  static bool constant(Expr* e) {
-    if (e->k == EK::Int || e->k == EK::Float || e->k == EK::Bool) return true;
-    if (e->k != EK::ArrayLit) return false;
-    for (Expr* x : e->args) if (!constant(x)) return false;
+  // a module variable, checked on first use: constant initializers may use
+  // others; its own address only with a declared type
+  void global(Var* v) {
+    if (v->state == 2) return;
+    if (v->state == 1) {
+      if (!v->ty) { errorAt(v->loc, "the type of '%s' depends on its own initializer", S(v->name)); v->ty = types.terr; }
+      return;
+    }
+    v->state = 1;
+    Stmt* s = v->decl;
+    Func* outer = fn;
+    fn = nullptr;
+    Type* t = s->te ? resolve(s->te) : nullptr;
+    if (t) v->ty = t;
+    if (s->e) {
+      u32 mark = errorCount();
+      Type* it = init(s->e, t);
+      if (t) same(s->e->loc, it, t);
+      else t = it;
+      constInit(s->e, mark);
+    } else {
+      if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
+      if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
+    }
+    fn = outer;
+    v->ty = t;
+    // a const scalar is a named constant
+    if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct && !t->vol) v->value = s->e;
+    v->state = 2;
+  }
+
+  // --- constant expressions ---
+  // a value of its expression's type: integers wrapped to their width (signed
+  // ones sign extended), floats as their bits, bools 0 or 1; or an address
+  // constant of global g, function f or string str (neither), plus v bytes
+  struct CVal { u64 v = 0; bool addr = false; Var* g = nullptr; Func* f = nullptr; Sym str = 0; };
+  bool cfail = false;  // an error was reported while evaluating
+  bool cerror(Loc l, const char* msg) {
+    errorAt(l, "%s in a constant expression", msg);
+    cfail = true;
+    return false;
+  }
+  static u64 wrap(u64 v, Type* t) {
+    if (t->kind == Type::Bool) return v != 0;
+    u32 w = t->kind == Type::Ptr || t->kind == Type::Fn ? types.ptrBytes * 8 : t->isInt() ? t->bits : 64;
+    if (w >= 64) return v;
+    u32 sh = 64 - w;
+    return t->sign && t->isInt() ? (u64)((i64)(v << sh) >> sh) : (v << sh) >> sh;
+  }
+  static double fval(u64 v, Type* t) {
+    if (t->bits == 32) { float f; u32 u = (u32)v; memcpy(&f, &u, 4); return f; }
+    double d;
+    memcpy(&d, &v, 8);
+    return d;
+  }
+  // a double rounded to t, exact for f64
+  static u64 fbits(double d, Type* t) {
+    if (t->bits == 32) { float f = (float)d; u32 u; memcpy(&u, &f, 4); return u; }
+    u64 u;
+    memcpy(&u, &d, 8);
+    return u;
+  }
+  bool eval(Expr* e, CVal& c) {
+    Type* t = e->ty;
+    if (!t || bad(t)) return false;
+    t = t->plain();
+    switch (e->k) {
+    case EK::Int: c.v = wrap(e->neg ? 0 - e->ival : e->ival, t); return true;
+    case EK::Float: case EK::Bool: c.v = e->ival; return true;
+    case EK::Str: c.addr = true; c.str = e->sym; return true;
+    case EK::Addr: c.addr = true; c.g = e->var; c.f = e->fn; c.str = e->sym; c.v = e->ival; return true;
+    case EK::Name:
+      if (e->fn) { c.addr = true; c.f = e->fn; return true; }
+      return e->var && e->var->value && eval(e->var->value, c);
+    case EK::AddrOf: return place(e->a, c);
+    case EK::Unary:
+      if (!eval(e->a, c) || c.addr) return false;
+      if (e->op == T_BANG) c.v = !c.v;
+      else if (t->isFloat()) c.v ^= t->bits == 32 ? 0x80000000ull : 1ull << 63;
+      else c.v = wrap(e->op == T_MINUS ? 0 - c.v : ~c.v, t);
+      return true;
+    case EK::Binary: return binaryConst(e, t, c);
+    case EK::Cast: return castConst(e, t, c);
+    default: return false;
+    }
+  }
+  // the address of a place within a global or an address constant
+  bool place(Expr* p, CVal& c) {
+    switch (p->k) {
+    case EK::Name:
+      if (!p->var || !p->var->global) return false;
+      c.addr = true;
+      c.g = p->var;
+      return true;
+    case EK::Field:
+      if (p->a->ty->kind == Type::Ptr ? !eval(p->a, c) || !c.addr : !place(p->a, c)) return false;
+      c.v += p->ival;
+      return true;
+    case EK::Index: {
+      Type* at = p->a->ty->plain();
+      if (at->kind == Type::Array ? !place(p->a, c) : !eval(p->a, c) || !c.addr) return false;
+      CVal i;
+      if (!eval(p->b, i) || i.addr) return false;
+      // a literal index is checked already
+      if (at->kind == Type::Array && i.v >= at->len && p->b->k != EK::Int) {
+        errorAt(p->b->loc, "index out of bounds for '%s'", typeName(at));
+        cfail = true;
+        return false;
+      }
+      c.v += i.v * p->ty->size();
+      return true;
+    }
+    case EK::Deref: return eval(p->a, c) && c.addr;
+    default: return false;
+    }
+  }
+  bool binaryConst(Expr* e, Type* t, CVal& c) {
+    CVal a, b;
+    if (!eval(e->a, a) || !eval(e->b, b) || a.addr || b.addr) return false;
+    Type* ot = e->a->ty->plain();
+    Tok op = e->op;
+    if (op == T_ANDAND || op == T_OROR) { c.v = op == T_ANDAND ? a.v && b.v : a.v || b.v; return true; }
+    if (op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
+      int r;  // -1, 0, 1, 2 unordered
+      if (ot->isFloat()) {
+        double x = fval(a.v, ot), y = fval(b.v, ot);
+        r = x < y ? -1 : x > y ? 1 : x == y ? 0 : 2;
+      } else if (ot->isInt() || ot->kind == Type::Bool) {
+        r = a.v == b.v ? 0 : (ot->sign ? (i64)a.v < (i64)b.v : a.v < b.v) ? -1 : 1;
+      } else {
+        return false;
+      }
+      c.v = op == T_EQ ? r == 0 : op == T_NE ? r != 0 : op == T_LT ? r == -1 : op == T_LE ? r == -1 || r == 0
+          : op == T_GT ? r == 1 : r == 1 || r == 0;
+      return true;
+    }
+    // f32 operations in float precision
+    if (t->isFloat()) {
+      if (t->bits == 32) {
+        float x = (float)fval(a.v, t), y = (float)fval(b.v, t);
+        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y : op == T_STAR ? x * y : x / y, t);
+      } else {
+        double x = fval(a.v, t), y = fval(b.v, t);
+        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y : op == T_STAR ? x * y : x / y, t);
+      }
+      return true;
+    }
+    if (!t->isInt()) return false;
+    u32 w = t->bits;
+    switch (op) {
+    case T_PLUS: c.v = wrap(a.v + b.v, t); return true;
+    case T_MINUS: c.v = wrap(a.v - b.v, t); return true;
+    case T_STAR: c.v = wrap(a.v * b.v, t); return true;
+    case T_AMP: c.v = a.v & b.v; return true;
+    case T_PIPE: c.v = a.v | b.v; return true;
+    case T_CARET: c.v = a.v ^ b.v; return true;
+    // division by zero and the overflowing division trap or differ by target
+    case T_SLASH: case T_PERCENT: {
+      if (!b.v) return cerror(e->b->loc, "division by zero");
+      if (!t->sign) { c.v = op == T_SLASH ? a.v / b.v : a.v % b.v; return true; }
+      i64 x = (i64)a.v, y = (i64)b.v;
+      if (y == -1 && x == (i64)wrap(1ull << (w - 1), t)) return cerror(e->loc, "overflow of a division");
+      c.v = wrap(op == T_SLASH ? (u64)(x / y) : (u64)(x % y), t);
+      return true;
+    }
+    // shift counts beyond the width differ by target
+    case T_SHL: case T_SHR:
+      if ((e->b->ty->sign && (i64)b.v < 0) || b.v >= w) return cerror(e->b->loc, "shift count out of range");
+      c.v = op == T_SHL ? wrap(a.v << b.v, t) : t->sign ? (u64)((i64)a.v >> b.v) : a.v >> b.v;
+      return true;
+    // the count modulo the width, negative ones rotate the other way
+    case T_ROTL: case T_ROTR: {
+      u64 m = w == 64 ? ~0ull : (1ull << w) - 1, x = a.v & m;
+      u32 s = (u32)b.v & (w - 1);
+      if (op == T_ROTR) s = (w - s) & (w - 1);
+      c.v = wrap(s ? ((x << s) | (x >> (w - s))) & m : x, t);
+      return true;
+    }
+    default: return false;
+    }
+  }
+  bool castConst(Expr* e, Type* to, CVal& c) {
+    if (!eval(e->a, c)) return false;
+    Type* from = e->a->ty->plain();
+    if (c.addr) return to->kind == Type::Ptr || to->kind == Type::Fn || to->isInt();
+    if (from->isFloat() && to->isFloat()) { c.v = fbits(fval(c.v, from), to); return true; }
+    if (to->isFloat()) {
+      if (to->bits == 32) {
+        float f = from->sign ? (float)(i64)c.v : (float)c.v;
+        u32 u;
+        memcpy(&u, &f, 4);
+        c.v = u;
+      } else {
+        c.v = fbits(from->sign ? (double)(i64)c.v : (double)c.v, to);
+      }
+      return true;
+    }
+    // toward zero; out of range values and NaN convert by target
+    if (from->isFloat()) {
+      double d = fval(c.v, from), lim = ldexp(1.0, to->bits - (to->sign ? 1 : 0));
+      if (!(to->sign ? d >= -lim && d < lim : d > -1.0 && d < lim)) {
+        errorAt(e->loc, "'%s' value out of range of '%s' in a constant expression", typeName(from), typeName(to));
+        cfail = true;
+        return false;
+      }
+      c.v = to->sign ? wrap((u64)(i64)d, to) : (u64)d;
+      return true;
+    }
+    c.v = wrap(c.v, to);
     return true;
+  }
+  // e becomes the literal or address constant c
+  static void fold(Expr* e, const CVal& c) {
+    Type* t = e->ty->plain();
+    if (c.addr) { e->k = EK::Addr; e->var = c.g; e->fn = c.f; e->sym = c.str; e->ival = c.v; return; }
+    if (t->isFloat()) { e->k = EK::Float; e->ival = c.v; return; }
+    if (t->kind == Type::Bool) { e->k = EK::Bool; e->ival = c.v; return; }
+    e->k = EK::Int;
+    e->neg = t->sign && t->isInt() && (i64)c.v < 0;
+    e->ival = e->neg ? 0 - c.v : c.v;
+  }
+  // a global's initializer: constant expressions, folded; not reported
+  // again after errors since mark
+  void constInit(Expr* e, u32 mark) {
+    if (e->k == EK::ArrayLit) { for (Expr* x : e->args) constInit(x, mark); return; }
+    if (!e->ty || bad(e->ty)) return;
+    CVal c;
+    cfail = false;
+    if (eval(e, c)) fold(e, c);
+    else if (!cfail && errorCount() == mark) errorAt(e->loc, "a global's initializer must be a constant expression");
   }
   // the type of an initializer for t (null for auto)
   Type* init(Expr* e, Type* t) {
@@ -369,8 +596,10 @@ struct Sema {
   }
   // Enum.Item becomes an integer literal of the enum type
   Type* enumItem(Expr* e, EnumDecl* d) {
+    if (!d->valued) enumValues(d);
     for (EnumItem& it : d->items)
       if (it.name == e->sym) {
+        if (!it.done) { errorAt(e->loc, "'%s.%s' is used before its value is known", S(d->name), S(it.name)); return types.terr; }
         e->k = EK::Int;
         e->neg = it.v < 0;
         e->ival = it.v < 0 ? 0 - (u64)it.v : (u64)it.v;
@@ -380,8 +609,7 @@ struct Sema {
     return types.terr;
   }
 
-  // an enum's type: an integer of its base type; item values, the next one
-  // past the previous, within that type
+  // an enum's type: an integer of its base type
   void enumType(EnumDecl* d) {
     Type* b = d->base ? resolve(d->base) : types.ti32;
     if (!bad(b) && !b->isArith()) { errorAt(d->base->loc, "an enum's base is an integer type, not '%s'", typeName(b)); b = types.ti32; }
@@ -392,20 +620,34 @@ struct Sema {
     t->sign = b->sign;
     t->ed = d;
     d->ty = t;
+  }
+  // item values: constants, else the next one past the previous, within the
+  // base type; evaluated on first use
+  void enumValues(EnumDecl* d) {
+    d->valued = true;
+    Type* b = d->ty;
     i64 next = 0;
     for (u32 k = 0; k < d->items.n; k++) {
       EnumItem& it = d->items[k];
       for (u32 j = 0; j < k; j++)
         if (d->items[j].name == it.name) errorAt(it.loc, "duplicate item '%s'", S(it.name));
       if (it.value) {
+        u32 mark = errorCount();
         Type* vt = value(it.value, types.ti64);
-        if (it.value->k != EK::Int) { if (!bad(vt)) errorAt(it.value->loc, "an enum item's value must be an integer literal"); }
-        else next = it.value->neg ? (i64)(0 - it.value->ival) : (i64)it.value->ival;
+        CVal c;
+        cfail = false;
+        if (!bad(vt) && (!vt->isInt() || !eval(it.value, c) || c.addr)) {
+          if (!cfail && errorCount() == mark) errorAt(it.value->loc, "an enum item's value must be an integer constant");
+        } else if (!bad(vt)) {
+          fold(it.value, c);
+          next = (i64)c.v;
+        }
       }
       it.v = next;
+      it.done = true;
       bool fits = b->sign ? (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1))))
                           : next >= 0 && (b->bits >= 64 || (u64)next >> b->bits == 0);
-      if (!fits) errorAt(it.loc, "item '%s' = %lld does not fit '%s'", S(it.name), (long long)next, typeName(b));
+      if (!fits) errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
       next++;
     }
   }
@@ -644,6 +886,7 @@ struct Sema {
       break;
     }
     case EK::If: case EK::Block:
+      if (!fn) { errorAt(e->loc, "a global's initializer must be a constant expression"); break; }
       t = valueOf(e->st, ex);
       if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
       if (t->kind == Type::Struct) { errorAt(e->loc, "struct values of blocks and 'if' are not supported yet"); t = types.terr; }
@@ -671,6 +914,7 @@ struct Sema {
       t = litType(e, ex);
       break;
     }
+    case EK::Addr: t = e->ty; break;
     case EK::ArrayLit:
       if (!ex || ex->kind != Type::Array) {
         errorAt(e->loc, "an array literal needs an array type from its declaration");
@@ -914,12 +1158,14 @@ struct Sema {
     }
   }
 
-  // the value of a case label: an integer, enum or bool constant
-  static bool labelValue(Expr* e, i64& v) {
-    if (e->k == EK::Name && e->var && e->var->value) e = e->var->value;
-    if (e->k == EK::Int) { v = e->neg ? (i64)(0 - e->ival) : (i64)e->ival; return true; }
-    if (e->k == EK::Bool) { v = (i64)e->ival; return true; }
-    return false;
+  // the value of a case label: an integer, enum or bool constant, folded
+  bool labelValue(Expr* e, i64& v) {
+    CVal c;
+    cfail = false;
+    if (!eval(e, c) || c.addr) return false;
+    fold(e, c);
+    v = (i64)c.v;
+    return true;
   }
   void switchStmt(Stmt* s) {
     Type* t = value(s->e, nullptr);
@@ -934,10 +1180,11 @@ struct Sema {
         def = &c;
       }
       for (Expr* l : c.labels) {
+        u32 mark = errorCount();
         Type* lt = value(l, bad(t) ? nullptr : t);
         if (bad(t) || !same(l->loc, lt, t)) continue;
         i64 v;
-        if (!labelValue(l, v)) { errorAt(l->loc, "a case label must be a constant"); continue; }
+        if (!labelValue(l, v)) { if (!cfail && errorCount() == mark) errorAt(l->loc, "a case label must be a constant"); continue; }
         labs.push(Lab{v, l});
       }
       stmt(c.body);
@@ -988,33 +1235,21 @@ struct Sema {
       enumBySym[d->name] = d;
       enumType(d);
     }
-    for (StructDecl* d : m.structs) layout(d);
-    // module variables, constant initializers
+    // module variables, checked after the types and function signatures
     globalBySym.resize(strtab.size());
     for (Stmt* s : m.globals) {
-      Type* t = s->te ? resolve(s->te) : nullptr;
-      if (s->e) {
-        Type* it = init(s->e, t);
-        if (t) same(s->e->loc, it, t);
-        else t = it;
-        if (!constant(s->e)) errorAt(s->e->loc, "a global's initializer must be constant: literals and array literals");
-      } else {
-        if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
-        if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
-      }
       if (Var* prev = globalBySym[s->name]) {
         errorAt(s->loc, "redefinition of '%s'", S(s->name));
         noteAt(prev->loc, "previous definition is here");
         continue;
       }
       Var* v = m.A.make<Var>();
-      v->name = s->name; v->loc = s->loc; v->ty = t; v->mut = s->mut;
+      v->name = s->name; v->loc = s->loc; v->mut = s->mut; v->decl = s;
       v->mem = v->global = v->read = true;
-      // a const scalar is a named constant
-      if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct && !t->vol) v->value = s->e;
       s->var = v;
       globalBySym[s->name] = v;
     }
+    for (StructDecl* d : m.structs) layout(d);
     for (Func* f : m.funcs) {
       if (Func* prev = findFn(f->name)) {
         errorAt(f->loc, "redefinition of '%s'", S(f->name));
@@ -1043,6 +1278,11 @@ struct Sema {
       f->ty = types.fn(f->ret->plain(), pts);
       scope.clear();
     }
+    for (EnumDecl* d : m.enums)
+      if (d->ty && !d->valued) enumValues(d);
+    fn = nullptr;
+    for (Stmt* s : m.globals)
+      if (s->var) global(s->var);
     for (Func* f : m.funcs) {
       fn = f;
       scope.clear();

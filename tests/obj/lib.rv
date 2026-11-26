@@ -82,3 +82,7 @@ fn f64 takeSU(SU s) { s.x as f64 + s.u.b[0] as f64 * 10.0 + s.u.b[1] as f64 * 10
 fn UF makeUF(f32 x) { UF u; u.b[0] = x; u.b[1] = x * 2.0; u }
 fn UD makeUD(f64 x) { UD u; u.d = x; u }
 fn SU makeSU(f32 x) { SU s; s.x = x; s.u.b[0] = x + 1.0; s.u.b[1] = x + 2.0; s }
+// addresses in data, relocated by the linker (.data.rel.ro when constant)
+*i64 totalPtr = &total;
+const [fn i64(i64, i64); 2] fnTab = [mulAdd, mulAdd];
+const *u8 libName = "rivr";

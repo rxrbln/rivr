@@ -1,0 +1,48 @@
+// constant expressions in initializers, enum values and case labels, and
+// addresses in initialized data: globals, their elements and fields,
+// strings and functions
+const i64 N = 4 * 8 + 1;
+enum Size { Small = N as i32, Big = sizeof(Pair) as i32 * 2 }
+struct Pair { i64 a; i64 b; }
+const u32 MASK = (1 << 12) - 1 | 0x8000_0000;
+const u8 WRAP = (200 + 100) as u8;
+const i8 NEG = -(1 << 6) * 2;
+const f64 HALF = 1.0 / 2.0;
+const f32 THIRD = 1.0 / 3.0;
+const i32 TRUNC = -7.9 as i32;
+const bool BIG = N > 32 && sizeof(Pair) == 16;
+[i64; 4] tab = [N, N * 2, -N, (N <<< 60) >> 2];
+i64 counter = 7;
+*i64 pc = &counter;
+const *i64 pt = &tab[2];
+Pair pair;
+*i64 pb = &pair.b;
+[*u8; 2] names = ["one", "two"];
+fn i64 twice(i64 x) { x * 2 }
+fn i64 thrice(i64 x) { x * 3 }
+const [fn i64(i64); 2] ops = [twice, thrice];
+fn i64(i64) op = thrice;
+// a pointer to itself, and to a later global
+*u8 self = &self as *u8;
+*i64 later = &last;
+i64 last = 5;
+
+fn main() {
+    println(N + Size.Small as i64 * 100 + Size.Big as i64 * 10000);
+    println(MASK as i64 + WRAP as i64 + NEG as i64);
+    println((HALF * 4.0) as i64 + (THIRD * 3.0 == 1.0) as i64 * 10 + TRUNC as i64 * 100 + BIG as i64 * 1000);
+    println(tab[0] + tab[1] * 100 + tab[2] * 10000);
+    println(tab[3]);
+    *pc += 1;
+    i64 s = 0;
+    switch counter {
+        case N - 25: s = 1;
+        case N - 24: s = 2;
+        default: s = 3;
+    }
+    println(s + *pt * 10);
+    *pb = 9;
+    println(pair.b + names[1][1] as i64 * 10 + names[0][2] as i64 * 10000);
+    println(ops[0](5) + ops[1](5) * 100 + op(7) * 10000);
+    println((self == &self as *u8) as i64 + *later * 10);
+}

@@ -1,0 +1,15 @@
+// exit: 42
+// named address constants are used in place: a call through a constant
+// function value is direct, a constant pointer an address without a load
+// ir-count: 0 callind
+// ir: call twice
+// ir-count: 1 global cell
+// ir-count: 1 loads64
+const i64 K = 3 * 7;
+fn i64 twice(i64 x) { x * 2 }
+const fn i64(i64) F = twice;
+i64 cell = K;
+const *i64 P = &cell;
+fn i64 main() {
+    F(*P)
+}

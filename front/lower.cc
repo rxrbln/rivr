@@ -526,34 +526,49 @@ struct Lower {
     for (Inst* v : vs) addArg(r, v);
   }
 
-  // the bytes of a constant initializer at out[at], in target byte order
-  void encode(Expr* e, Type* t, Vec<u8>& out, u64 at) {
+  // the bytes of a constant initializer at g.data[at], in target byte
+  // order; addresses are references, linked later
+  void encode(Expr* e, Type* t, u32 gi, u64 at) {
     if (e->k == EK::ArrayLit) {
-      for (u32 k = 0; k < e->args.n; k++) encode(e->args[k], t->elem, out, at + k * t->elem->size());
+      for (u32 k = 0; k < e->args.n; k++) encode(e->args[k], t->elem, gi, at + k * t->elem->size());
       return;
     }
+    if (e->k == EK::Addr) {
+      bool fn = e->fn;
+      u32 idx = fn ? e->fn->index : e->var ? e->var->id : strIndex(e->sym);
+      M.globals[gi].refs.push(GlobalRef{(u32)at, fn, idx, (i64)e->ival});
+      return;
+    }
+    Vec<u8>& out = M.globals[gi].data;
     u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
     u32 n = (u32)t->size();
     for (u32 j = 0; j < n; j++) out[at + j] = (u8)(v >> (8 * (M.bigEndian ? n - 1 - j : j)));
   }
-  // module variables: const ones read-only, initialized ones writable, the
-  // rest zeroed
+  static bool hasAddr(Expr* e) {
+    if (e->k == EK::Addr) return true;
+    if (e->k == EK::ArrayLit) for (Expr* x : e->args) if (hasAddr(x)) return true;
+    return false;
+  }
+  // module variables: const ones read-only (relocated with addresses),
+  // initialized ones writable, the rest zeroed; numbered first, as data may
+  // hold the address of a later one
   void globals(Module& m) {
+    for (Stmt* s : m.globals)
+      if (s->var) { s->var->id = M.globals.n; M.globals.add(); }
     for (Stmt* s : m.globals) {
       Var* v = s->var;
       if (!v) continue;
-      Global& g = M.globals.add();
+      Global& g = M.globals[v->id];
       g.name = v->name;
       g.align = v->ty->align();
       g.exported = true;
       g.size = v->ty->size();
-      g.sect = !v->mut ? Global::RODATA : s->e ? Global::DATA : Global::BSS;
+      g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA : Global::BSS;
       if (g.sect != Global::BSS) {
         g.data.resize((u32)g.size);
         g.data.fill(0);
-        if (s->e) encode(s->e, v->ty, g.data, 0);
+        if (s->e) encode(s->e, v->ty, v->id, 0);
       }
-      v->id = M.globals.n - 1;
       if (M.debug) M.dbgGlobals.push(DbgGlobal{v->name, dbgType(v->ty), v->loc, v->id});
     }
   }
@@ -906,6 +921,12 @@ struct Lower {
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
+    case EK::Addr: {
+      Inst* g = emit(e->fn ? Op::Func : Op::Global);
+      g->imm = e->fn ? e->fn->index : e->var ? e->var->id : strIndex(e->sym);
+      g = vn(g);
+      return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
+    }
     case EK::Name:
       if (e->fn) { Inst* g = emit(Op::Func); g->imm = e->fn->index; return vn(g); }
       if (e->var->value) return rval(e->var->value);

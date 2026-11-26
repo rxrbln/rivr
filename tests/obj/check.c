@@ -58,6 +58,9 @@ double takeSU(struct SU s);
 union UF makeUF(float x);
 union UD makeUD(double x);
 struct SU makeSU(float x);
+extern long long* totalPtr;
+extern long long (*const fnTab[2])(long long, long long);
+extern const char* const libName;
 
 // called from rivr; data through the TOC pointer on ppc64
 static long long scaleBy = 2;
@@ -139,6 +142,7 @@ int check(void) {
   if (rud.d != 2.5) return 40;
   struct SU rsu = makeSU(1.0f * k);
   if (rsu.x != 1.0f || rsu.u.b[0] != 2.0f || rsu.u.b[1] != 3.0f) return 41;
+  if (totalPtr != &total || fnTab[1](2 * k, 3) != 7 || libName[3] != 'r') return 42;
   return 0;
 }
 

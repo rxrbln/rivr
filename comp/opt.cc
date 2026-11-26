@@ -912,6 +912,9 @@ struct Opt {
     if (mainEntry) {
       const Global& gl = M.globals[km.obj];
       for (u32 k = 0; k < (u32)size; k++) init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k] : 0;
+      // addresses are known after linking
+      for (const GlobalRef& r : gl.refs)
+        for (u32 k = 0; k < M.wordBits / 8; k++) init[r.off + k] = -1;
     }
     u32 nb = f->blocks.n;
     Vec<Vec<i16>> out;
@@ -1379,7 +1382,11 @@ struct Opt {
     if (obj->op == Op::Slot) return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
     return obj->imm < M.escapes.n && !M.escapes[(u32)obj->imm];
   }
-  bool readOnly(Inst* obj) { return obj && obj->op == Op::Global && M.globals[(u32)obj->imm].sect == Global::RODATA; }
+  bool readOnly(Inst* obj) {
+    if (!obj || obj->op != Op::Global) return false;
+    u8 s = M.globals[(u32)obj->imm].sect;
+    return s == Global::RODATA || s == Global::RELRO;
+  }
 
   // whether a store of n bytes at address s (n 0: unknown) may write the
   // bytes a load of m bytes at address l reads

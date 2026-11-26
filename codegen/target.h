@@ -145,12 +145,17 @@ struct ObjFunc {
   Vec<i64> slotFb;          // frame base offset of each stack slot
 };
 
+// an address word in a data section (Global::Sect) at off
+struct DataReloc { u8 sect; u64 off; u8 skind; u32 sym; i64 addend; };
+
 struct Obj {
   Vec<u8> text;
   Vec<Reloc> relocs;
+  Vec<DataReloc> dataRelocs;
   Vec<ObjFunc> funcs;
   u32 startOff = 0, startSize = 0;
   Vec<u8> rodata, data;  // read-only and writable data
+  Vec<u8> relro;         // read-only data with addresses, after rodata
   u64 bss = 0;           // zeroed bytes after the writable data
   // per global: Global::Sect, offset in that section, size, exported
   Vec<u8> dataSec;

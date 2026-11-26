@@ -742,8 +742,8 @@ fn i64 main() {
   `continue`, `return`, and assignment including compound forms (`+=` ...
   `>>=`).
 - **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
-  default: stmts }` on integers, enums and bools. Labels are constants
-  (literals, enum items, named constants, `sizeof`), each at most once.
+  default: stmts }` on integers, enums and bools. Labels are constant
+  expressions, each value at most once.
   There is no fallthrough: a case runs its statements, in a scope of their
   own, and the switch ends; `break` leaves the switch early, `continue`
   goes to the enclosing loop. Without `default` no case may match.
@@ -795,15 +795,36 @@ fn i64 main() {
   reference and returns them through memory. Results of up to eight
   pieces come back as the call's value and `CallRes` pieces.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
-  and 6; `enum u8 Mode { ... }` picks the base type, `i32` like C without.
+  and 6 (explicit values are constant expressions); `enum u8 Mode { ... }`
+  picks the base type, `i32` like C without.
   Items are named through their enum, `Color.Red`. Each enum is its own
   type: values of one enum compare with `==`, `!=` and the orderings, and
   convert with `as` to and from integers, with no arithmetic and no
   untyped literals in their place. The base type gives the size and the C
   calling convention. Debug information describes enumerators, so gdb
   prints names.
-- **Named constants:** a `const` scalar global with a literal value is
-  used as that value, not loaded.
+- **Named constants:** a `const` scalar global is used as its value, not
+  loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
+  function value is called directly).
+- **Constant expressions:** global initializers, enum values and case
+  labels are evaluated at compile time: literals, named constants, enum
+  items, `sizeof`/`alignof`, the arithmetic, bit, shift, rotate, compare
+  and logical operators, and `as` between numbers, in the semantics of
+  the running code (integers wrap at their type's width, `f32` arithmetic
+  in single precision). What differs between targets at run time is an
+  error: division by zero, the overflowing `MIN / -1`, shift counts beyond
+  the width, and float to integer conversions out of range. Globals are
+  checked on first use, so they may use later ones; a cycle is an error.
+- **Addresses in initializers:** `*i64 p = &counter;`, `&tab[3]`,
+  `&s.field`, string literals and function names (`[fn i64(i64); 2] ops =
+  [twice, thrice];`), also cast with `as`, initialize pointers and
+  function values. They are relocations: the linker or the JIT writes the
+  address. Constant data with addresses goes to `.data.rel.ro` (read-only
+  in executables and JIT memory, relocated by the dynamic linker for
+  position-independent programs), writable data to `.data`; objects
+  carry `R_X86_64_64`, `R_AARCH64_ABS64`, `R_RISCV_64`, `R_PPC64_ADDR64`
+  and `R_PPC_ADDR32`. A global whose address is in data escapes, so the
+  optimizer keeps its accesses.
 - **Sizes:** `sizeof(T)` and `alignof(T)` give the size and alignment in
   bytes of a type, or of a variable's type (`sizeof(buf)`), as an untyped
   integer literal: constants anywhere, global initializers and enum values
@@ -826,8 +847,8 @@ fn i64 main() {
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
   (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).
-  Initializers are constant: literals, negated literals and array
-  literals. Objects export globals as data symbols, so C reads and writes
+  Initializers are constant expressions and array literals of them.
+  Objects export globals as data symbols, so C reads and writes
   them (the `obj` tests do on every target). Executables get a read-write
   segment, the JIT a read-write mapping. Debug information describes
   globals, so gdb prints them.
@@ -953,8 +974,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- Not yet implemented: constant expressions and pointers (addresses) in
-  global initializers, struct literals, struct values of blocks and `if`.
+- Not yet implemented: struct literals, struct values of blocks and `if`,
+  constant expressions as array lengths.
 
 ## Open questions
 

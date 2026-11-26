@@ -110,6 +110,10 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
 void escapeAnalysis(IRModule& m, bool program) {
   m.escapes.resize(m.globals.n);
   for (u32 g = 0; g < m.globals.n; g++) m.escapes[g] = !program && m.globals[g].exported;
+  // an address in data escapes
+  for (const Global& g : m.globals)
+    for (const GlobalRef& r : g.refs)
+      if (!r.func) m.escapes[r.index] = 1;
   for (IRFunc* f : m.funcs)
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)

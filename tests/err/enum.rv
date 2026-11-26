@@ -1,7 +1,7 @@
 // error: redefinition of type 'Color'
+// error: an enum's base is an integer type, not 'f64'
 // error: duplicate item 'A'
 // error: item 'Big' = 300 does not fit 'u8'
-// error: an enum's base is an integer type, not 'f64'
 // error: mismatched types: expected 'Color', found 'i64'
 // error: arithmetic on non-integer type 'Color'
 // error: enum 'Color' has no item 'Purple'

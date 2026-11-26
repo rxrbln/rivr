@@ -67,7 +67,9 @@ struct Stmt;
 // Field: a.sym, through a pointer too; ival is the field offset after sema
 // ArrayLit: [args], an array of the type its context gives
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf };
+// Addr: an address constant after sema, of global var, function fn or
+// string sym, plus ival bytes
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr };
 
 struct Expr {
   EK k = EK::Int;
@@ -139,6 +141,7 @@ struct EnumItem {
   Loc loc;
   Expr* value = nullptr;  // explicit value, else the previous one plus 1
   i64 v = 0;
+  bool done = false;  // v is known
 };
 
 struct EnumDecl {
@@ -147,6 +150,7 @@ struct EnumDecl {
   TypeExpr* base = nullptr;  // i32 without
   Slice<EnumItem> items;
   Type* ty = nullptr;
+  bool valued = false;  // items evaluated or in progress
 };
 
 struct Var {
@@ -161,6 +165,8 @@ struct Var {
   bool global = false;   // a module variable, id is its IR global after lowering
   u32 id = 0;
   Expr* value = nullptr; // a const scalar global: its literal, used in place of loads
+  Stmt* decl = nullptr;  // a global's declaration, checked on first use
+  u8 state = 0;          // global: 0 unchecked, 1 in progress, 2 done
 };
 
 struct Param {

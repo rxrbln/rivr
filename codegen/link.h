@@ -5,13 +5,17 @@
 #pragma once
 #include "codegen/target.h"
 
-// addresses of the code, the read-only data following it, the writable data
-// on the next page and the zeroed data after that
-struct Layout { u64 textVA = 0, roVA = 0, dataVA = 0, bssVA = 0; };
+// addresses of the code, the read-only data following it (relocated data
+// last), the writable data on the next page and the zeroed data after that
+struct Layout { u64 textVA = 0, roVA = 0, relroVA = 0, dataVA = 0, bssVA = 0; };
 
+// bytes of read-only data, the relocated ones included
+inline u64 roBytes(const Obj& o) { return o.relro.n ? alignUp(o.rodata.n, 16) + o.relro.n : o.rodata.n; }
 Layout layoutAt(const Obj& o, u64 textVA, u64 page);
 inline u64 funcAddr(const Obj& o, const Layout& L, u32 idx) { return L.textVA + o.funcs[idx].off; }
-inline u64 sectAddr(const Layout& L, u8 sect) { return sect == Global::RODATA ? L.roVA : sect == Global::DATA ? L.dataVA : L.bssVA; }
+inline u64 sectAddr(const Layout& L, u8 sect) {
+  return sect == Global::RODATA ? L.roVA : sect == Global::DATA ? L.dataVA : sect == Global::RELRO ? L.relroVA : L.bssVA;
+}
 inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) { return sectAddr(L, o.dataSec[g]) + o.dataOff[g]; }
 // resolves all relocations of o for the layout
 void link(Obj& o, Target& T, const Layout& L);

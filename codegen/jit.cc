@@ -56,7 +56,7 @@ static void gdbNotify(jit_code_entry* e, u32 action) {
 
 void JitImage::load(Obj& o, Target& T, bool debug) {
   u64 page = (u64)sysconf(_SC_PAGESIZE);
-  u64 roSize = alignUp(o.rodata.n, page);
+  u64 roSize = alignUp(roBytes(o), page);
   // writable and zeroed data stay read-write, the mapping is zeroed
   size = alignUp(o.text.n, page) + roSize + alignUp(alignUp(o.data.n, 16) + o.bss, page);
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -66,6 +66,7 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   link(o, T, L);
   memcpy(base, o.text.p, o.text.n);
   if (o.rodata.n) memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+  if (o.relro.n) memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
   if (o.data.n) memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
   u64 textSize = L.roVA - L.textVA;
   if (mprotect(base, textSize, PROT_READ | PROT_EXEC) ||
