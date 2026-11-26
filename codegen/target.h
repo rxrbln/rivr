@@ -23,6 +23,7 @@ enum MFlag : u8 {
   MF_FRAME = 1,  // imm is relative to stack slot 'sym'
   MF_INARG = 2,  // imm is relative to the incoming stack argument area
   MF_DBG = 4,    // OP_DBG variable location marker, not an instruction
+  MF_DATA = 8,   // the memory operand is global 'sym' plus imm, without a base register
 };
 
 // Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |

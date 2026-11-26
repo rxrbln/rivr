@@ -12,7 +12,7 @@ static const char* names[OP_COUNT] = {
   "neg", "not", "bswap", "shl", "shr", "sar", "rol", "ror", "shli", "shri", "sari", "roli", "rori", "cmp", "cmpi", "test",
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
   "cqo", "idiv", "div", "movi",
-  "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64",
+  "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64", "sti8", "sti16", "sti32", "sti64",
   "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "ucomi",
   "cvtsi2f", "cvttf2si", "cvtf2f", "movq.fx", "movq.xf", "ldf", "stf",
   "syscall",
@@ -215,7 +215,7 @@ void X86::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_DBG | MF_DATA;
     }
   if (!F) return;
   // the CFA is rsp + 8 at entry, above the return address
@@ -291,7 +291,17 @@ struct X64Emitter : Emitter {
   u32 xreg = NONE, xshift = 0;
   // EVEX scales an 8-bit displacement by the vector size (disp8 * N)
   u32 dispN = 1;
+  // MF_DATA: the global dataSym plus disp, RIP relative; tail immediate
+  // bytes follow the displacement
+  bool data = false;
+  u32 dataSym = 0, tail = 0;
   void modmem(u32 reg, u32 base, i64 disp) {
+    if (data) {
+      b8((reg & 7) << 3 | 5);
+      reloc(REL_PC32, RS_DATA, dataSym, disp - 4 - (i64)tail);
+      b32(0);
+      return;
+    }
     u32 mod = (disp == 0 && (base & 7) != 5) ? 0 : disp % dispN == 0 && fits8(disp / dispN) ? 1 : 2;
     if (mod == 1) disp /= dispN;
     if (xreg != NONE) {
@@ -335,6 +345,11 @@ struct X64Emitter : Emitter {
     u32 r0 = m.r[0], r1 = m.r[1], r2 = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
+    data = m.flags & MF_DATA;
+    dataSym = m.sym;
+    tail = 0;
+    // a store to a global keeps its value in r[0]
+    if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF)) { r1 = r0; r0 = 0; }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
          (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC) && r0 != r1)
       fatal("internal: two-address operands differ");
@@ -395,6 +410,10 @@ struct X64Emitter : Emitter {
     case ST16: rm(0x66, false, {0x89}, r1, r0, m.imm); break;
     case ST32: rm(0, false, {0x89}, r1, r0, m.imm); break;
     case ST64: rm(0, true, {0x89}, r1, r0, m.imm); break;
+    case STI8: tail = 1; rm(0, false, {0xC6}, 0, r0, m.imm); b8(m.aux); break;
+    case STI16: tail = 2; rm(0x66, false, {0xC7}, 0, r0, m.imm); b16(m.aux); break;
+    case STI32: tail = 4; rm(0, false, {0xC7}, 0, r0, m.imm); b32(m.aux); break;
+    case STI64: tail = 4; rm(0, true, {0xC7}, 0, r0, m.imm); b32(m.aux); break;
     case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
     case JCC: {
       i64 d = dest(m) - here;

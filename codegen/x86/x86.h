@@ -36,7 +36,8 @@ enum Op : u16 {
   CQO, IDIV, DIV,
   MOVRI,                                 // d, imm
   LD8U, LD8S, LD16U, LD16S, LD32U, LD32S, LD64,   // d, base, disp
-  ST8, ST16, ST32, ST64,                 // base, val, disp
+  ST8, ST16, ST32, ST64,                 // base, val, disp; MF_DATA: val, disp
+  STI8, STI16, STI32, STI64,             // base, disp, aux = immediate (sign extended to 64 bits)
   LEA,                                   // d, base, disp
   JCC,                                   // imm = cc, sym = block
   // scalar SSE, aux = precision (0 single F3, 1 double F2); two-address like ALU ops

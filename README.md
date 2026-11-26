@@ -104,6 +104,11 @@ Working end to end on all targets:
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
+- x86-64 selection: a compare with zero is `test r, r`; a store of a
+  constant that fits takes it as an immediate (`movb $7, (mem)`); loads
+  and stores of a global plus a constant are RIP relative
+  (`mov g(%rip), %r`, generic machine flag `MF_DATA`) instead of an `lea`
+  and an access through it. RISC-V and AArch64 store their zero register.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
@@ -464,7 +469,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 69.6 M | 39617 | 0.58x |
+| rivr `-O1` | 73.7 M | 41951 | 0.62x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -479,6 +484,7 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | redundant loads across blocks, slot and global alias analysis | 0.53x |
 | loop rotation | 0.53x |
 | store to load forwarding, stack slots to values | 0.58x |
+| x86-64: `test`, stores of immediates, RIP-relative globals | 0.62x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 

@@ -187,12 +187,14 @@ struct Sel : ISel {
     put(m2(rr, v(d), rb));
   }
 
+  // a compare with 0 is a test: the same flags for every condition
   void cmp(Inst* a, Inst* b) {
     u32 ra = reg(a);
     MInst m;
     m.op = CMP;
     m.r[0] = ra;
-    if (cImm(b)) { m.op = CMPI; m.nu = 1; m.imm = b->imm; }
+    if (cImm(b) && !b->imm) { m.op = TEST; m.nu = 1; }
+    else if (cImm(b)) { m.op = CMPI; m.nu = 1; m.imm = b->imm; }
     else { m.nu = 2; m.r[1] = reg(b); }
     put(m);
   }
@@ -215,6 +217,16 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits32(d); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
+  // a scalar access: a global plus a displacement is RIP relative, without
+  // a base register (MF_DATA); false for other addresses
+  bool dataAddr(Inst* a, MInst& m, u32 size) {
+    Addr r = address(a, size);
+    if (r.index || !r.base || r.base->op != ::Op::Global) return false;
+    m.flags = MF_DATA;
+    m.sym = (u32)r.base->imm;
+    m.imm = r.disp;
+    return true;
+  }
   void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
     if (r.slot >= 0) {
       m.r[baseIdx] = RSP;
@@ -237,7 +249,8 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
     if (isFloatTy(i->ty)) { m.op = LDF; m.aux = fprec(i->ty); }
-    addrMode(i->args[0], m, 1, i->size);
+    if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
+    else addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
@@ -245,8 +258,27 @@ struct Sel : ISel {
     static const u16 ops[4] = {ST8, ST16, ST32, ST64};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mSt(ops[k], 0, 0, 0);
-    if (isFloatTy(i->args[1]->ty)) { m.op = STF; m.aux = fprec(i->args[1]->ty); }
-    m.r[1] = reg(i->args[1]);
+    Inst* val = i->args[1];
+    bool f = isFloatTy(val->ty);
+    if (f) { m.op = STF; m.aux = fprec(val->ty); }
+    // a constant that fits the store's immediate needs no register
+    if (!f && isC(val) && (i->size < 8 || fits32(val->imm))) {
+      static const u16 imms[4] = {STI8, STI16, STI32, STI64};
+      m.op = imms[k];
+      m.aux = (u32)val->imm;
+      m.nu = 1;
+      if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
+      else addrMode(i->args[0], m, 0, i->size);
+      put(m);
+      return;
+    }
+    if (dataAddr(i->args[0], m, i->size)) {
+      m.r[0] = reg(val);
+      m.nu = 1;
+      put(m);
+      return;
+    }
+    m.r[1] = reg(val);
     addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
