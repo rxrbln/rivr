@@ -1,0 +1,324 @@
+// rivr - C calling conventions of the targets
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Where every argument and result goes, scalars and aggregates, after the
+// psABI of each target: System V x86-64 (eightbyte classes INTEGER, SSE,
+// MEMORY), AAPCS64 (homogeneous float aggregates, composites up to 16 bytes
+// in registers, larger by reference, x8 for indirect results), RISC-V
+// LP64D (flattened structs of one or two fields in float registers, the
+// integer convention otherwise, half in a register and half on the stack
+// at the end), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
+// in r3+k, homogeneous float aggregates in f1-f13) and 32-bit PowerPC
+// System V (aggregates by reference and returned through memory).
+#include "abi.h"
+
+namespace {
+
+struct Abi {
+  const IRModule& M;
+  AbiSig& sig;
+  u32 g = 0, fr = 0, st = 0;  // next integer and float register, stack bytes
+  u32 dw = 0;                 // ELFv2 parameter save area doubleword
+  bool anyStack = false;
+
+  Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {}
+
+  u32 ngpr() const { return M.cc == CC_SYSV_X64 ? 6 : 8; }
+  u32 nfpr() const { return M.cc == CC_ELFV2 ? 13 : 8; }
+  static u32 words(u32 size) { return (size + 7) / 8; }
+
+  void loc(Vec<ArgLoc>& out, bool stack, bool fp, u32 reg, i32 off) {
+    ArgLoc l;
+    l.stack = stack;
+    l.fp = fp;
+    l.reg = (u16)reg;
+    l.off = off;
+    out.push(l);
+    anyStack |= stack;
+  }
+  void stackSlot(u32 bytes, bool fp) {
+    loc(sig.locs, true, fp, 0, (i32)st);
+    st += bytes;
+  }
+  static AbiPiece piece(u8 ty, u8 size, bool sign, u32 off) { return AbiPiece{ty, size, sign, 0, off}; }
+
+  // --- aggregates ---
+
+  // all leaves floats of one size, at most max of them, tiling the aggregate
+  static u32 homogeneous(const AbiArg& a, u32 max) {
+    u32 n = a.leaves.n;
+    if (!n || n > max || a.leaves[0].kind != AK_FLOAT) return 0;
+    u32 s = a.leaves[0].size;
+    for (u32 k = 0; k < n; k++)
+      if (a.leaves[k].kind != AK_FLOAT || a.leaves[k].size != s || a.leaves[k].off != k * s) return 0;
+    return n * s == a.size ? n : 0;
+  }
+  static u8 floatTy(u32 size) { return size == 4 ? (u8)IT_F32 : (u8)IT_F64; }
+  // the memory image as words, the last one partial
+  void imageWords(const AbiArg& a, AbiPart& p) {
+    u32 n = words(a.size);
+    for (u32 k = 0; k < n; k++) {
+      AbiPiece x = piece(IT_W, 8, false, 8 * k);
+      // big-endian ELFv2 aggregates below a doubleword are right-justified
+      if (M.cc == CC_ELFV2 && M.bigEndian && a.size < 8) x.shift = (u8)(8 * (8 - a.size));
+      p.pieces.push(x);
+    }
+  }
+  // x86-64 eightbyte classes: SSE when only floats are in it
+  void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
+    ni = nf = 0;
+    for (u32 e = 0; e < words(a.size); e++) {
+      bool any = false, intg = false;
+      u32 bytes = 0, first = ~0u;
+      for (const AbiLeaf& l : a.leaves) {
+        if (l.off < 8 * e || l.off >= 8 * e + 8) continue;
+        any = true;
+        intg |= l.kind != AK_FLOAT;
+        bytes += l.size;
+        if (first == ~0u) first = l.off;
+      }
+      if (!any || intg) { p.pieces.push(piece(IT_W, 8, false, 8 * e)); ni++; continue; }
+      p.pieces.push(piece(bytes <= 4 && first == 8 * e ? (u8)IT_F32 : (u8)IT_F64, bytes <= 4 && first == 8 * e ? 4 : 8, false, 8 * e));
+      nf++;
+    }
+  }
+  // RISC-V: one float field, two floats, or a float and an integer
+  bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
+    u32 n = a.leaves.n, nf = 0;
+    if (!n || n > 2) return false;
+    for (const AbiLeaf& l : a.leaves) {
+      if (l.kind == AK_FLOAT) nf++;
+      if (l.size > 8) return false;
+    }
+    if (!nf || nf > ffree || n - nf > gfree) return false;
+    for (const AbiLeaf& l : a.leaves) {
+      if (l.kind == AK_FLOAT) p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
+      else p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
+    }
+    return true;
+  }
+
+  // --- parameters ---
+
+  void param(const AbiArg& a, AbiPart& p) {
+    if (a.ty != IT_VOID) { scalar(a.ty, p); return; }
+    switch (M.cc) {
+    case CC_SYSV_X64: {
+      u32 ni = 0, nf = 0;
+      if (a.size <= 16) x64Classes(a, p, ni, nf);
+      if (a.size > 16 || g + ni > 6 || fr + nf > 8) {
+        p.pieces.clear();
+        imageWords(a, p);
+        for (u32 k = 0; k < p.pieces.n; k++) stackSlot(8, false);
+        return;
+      }
+      for (AbiPiece& x : p.pieces) place(isFloatTy(x.ty));
+      return;
+    }
+    case CC_AAPCS64: {
+      if (u32 n = homogeneous(a, 4)) {
+        if (fr + n <= 8) {
+          for (u32 k = 0; k < n; k++) { p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off)); place(true); }
+          return;
+        }
+        fr = 8;
+        imageWords(a, p);
+        for (u32 k = 0; k < p.pieces.n; k++) stackSlot(8, false);
+        return;
+      }
+      if (a.size > 16) { indirect(p); return; }
+      imageWords(a, p);
+      if (g + p.pieces.n <= 8) { for (u32 k = 0; k < p.pieces.n; k++) place(false); return; }
+      g = 8;
+      for (u32 k = 0; k < p.pieces.n; k++) stackSlot(8, false);
+      return;
+    }
+    case CC_LP64D:
+      if (lp64dFlat(a, p, 8 - (g < 8 ? g : 8), 8 - (fr < 8 ? fr : 8))) {
+        for (AbiPiece& x : p.pieces) place(isFloatTy(x.ty));
+        return;
+      }
+      if (a.size > 16) { indirect(p); return; }
+      imageWords(a, p);
+      for (u32 k = 0; k < p.pieces.n; k++) place(false);
+      return;
+    case CC_ELFV2: {
+      u32 n = homogeneous(a, 8), dw0 = dw;
+      if (n) {
+        // members beyond f13 go to their place in the save area
+        for (u32 k = 0; k < n; k++) {
+          const AbiLeaf& l = a.leaves[k];
+          p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
+          if (fr < 13) loc(sig.locs, false, true, fr++, 0);
+          else {
+            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + l.off));
+            sig.locs.back().single = l.size == 4;
+          }
+        }
+        dw += words(a.size);
+        return;
+      }
+      imageWords(a, p);
+      for (u32 k = 0; k < p.pieces.n; k++) {
+        if (dw < 8) loc(sig.locs, false, false, dw, 0);
+        else loc(sig.locs, true, false, 0, (i32)(32 + 8 * dw));
+        dw++;
+      }
+      return;
+    }
+    default:  // CC_PPC32
+      indirect(p);
+      return;
+    }
+  }
+  // a pointer to a copy
+  void indirect(AbiPart& p) {
+    p.indirect = true;
+    scalar(IT_W, p);
+  }
+  // the next register of a class, else a stack word
+  void place(bool fp) {
+    if (fp ? fr < nfpr() : g < ngpr()) { loc(sig.locs, false, fp, fp ? fr++ : g++, 0); return; }
+    stackSlot(8, fp);
+  }
+  void scalar(u8 ty, AbiPart& p) {
+    bool fp = isFloatTy(ty);
+    AbiPiece x = piece(ty, ty == IT_F32 ? 4 : 8, false, 0);
+    switch (M.cc) {
+    case CC_LP64D:
+      // floats past the float registers take integer registers
+      if (fp && fr >= 8 && g < 8) { x.ty = IT_W; p.pieces.push(x); place(false); return; }
+      p.pieces.push(x);
+      place(fp);
+      return;
+    case CC_ELFV2:
+      p.pieces.push(x);
+      if (fp ? fr < 13 : dw < 8) loc(sig.locs, false, fp, fp ? fr++ : dw, 0);
+      else loc(sig.locs, true, fp, 0, (i32)(32 + 8 * dw));
+      dw++;
+      return;
+    case CC_PPC32:
+      p.pieces.push(x);
+      ppc32(ty);
+      return;
+    default:
+      p.pieces.push(x);
+      place(fp);
+    }
+  }
+  // words in r3-r10, 64-bit pairs in an aligned register pair with the
+  // high word first, floats in f1-f8; the rest at 8(r1), pairs and doubles
+  // 8-byte aligned; a pair gives two locations, low word first
+  void ppc32(u8 t) {
+    if (t == IT_I64) {
+      g += g & 1;
+      if (g + 1 < 8) {
+        loc(sig.locs, false, false, g + 1, 0);
+        loc(sig.locs, false, false, g, 0);
+        g += 2;
+      } else {
+        g = 8;
+        st = (u32)alignUp(st, 8);
+        loc(sig.locs, true, false, 0, (i32)(8 + st + 4));
+        loc(sig.locs, true, false, 0, (i32)(8 + st));
+        st += 8;
+      }
+    } else if (isFloatTy(t)) {
+      u32 sz = t == IT_F32 ? 4 : 8;
+      if (fr < 8) loc(sig.locs, false, true, fr++, 0);
+      else { st = (u32)alignUp(st, sz); loc(sig.locs, true, true, 0, (i32)(8 + st)); st += sz; }
+    } else if (g < 8) {
+      loc(sig.locs, false, false, g++, 0);
+    } else {
+      loc(sig.locs, true, false, 0, (i32)(8 + st));
+      st += 4;
+    }
+  }
+
+  // --- results ---
+
+  // registers of a returned aggregate, false for memory (sret)
+  bool retAggregate(const AbiArg& a, AbiPart& p) {
+    switch (M.cc) {
+    case CC_SYSV_X64: {
+      if (a.size > 16) return false;
+      u32 ni, nf;
+      x64Classes(a, p, ni, nf);
+      return true;
+    }
+    case CC_AAPCS64:
+      if (u32 n = homogeneous(a, 4)) {
+        for (u32 k = 0; k < n; k++) p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off));
+        return true;
+      }
+      if (a.size > 16) return false;
+      imageWords(a, p);
+      return true;
+    case CC_LP64D:
+      if (lp64dFlat(a, p, 2, 2)) return true;
+      if (a.size > 16) return false;
+      imageWords(a, p);
+      return true;
+    case CC_ELFV2:
+      if (u32 n = homogeneous(a, 8)) {
+        for (u32 k = 0; k < n; k++) p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off));
+        return true;
+      }
+      if (a.size > 16) return false;
+      imageWords(a, p);
+      return true;
+    default:
+      return false;
+    }
+  }
+  void run(const Vec<AbiArg>& params, const AbiArg& ret) {
+    // the result's registers, or a hidden pointer to its memory first
+    if (ret.ty == IT_VOID && ret.size) {
+      if (!retAggregate(ret, sig.ret)) {
+        sig.ret.pieces.clear();
+        sig.sret = true;
+        sig.retPtr = M.cc == CC_SYSV_X64;
+        sig.locFirst.push(sig.locs.n);
+        // AAPCS64 passes it in x8, outside the argument registers
+        if (M.cc == CC_AAPCS64) loc(sig.locs, false, false, 8, 0);
+        else { AbiPart tmp; scalar(IT_W, tmp); }
+      }
+    } else if (ret.ty != IT_VOID) {
+      sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F32 ? 4 : 8, false, 0));
+    }
+    for (const AbiArg& a : params) {
+      AbiPart& p = sig.params.add();
+      u32 at = sig.locs.n;
+      param(a, p);
+      // a location per piece, two for a 64-bit piece of a 32-bit target
+      u32 k = at;
+      for (AbiPiece& x : p.pieces) {
+        sig.locFirst.push(k);
+        k += x.ty == IT_I64 && M.wordBits == 32 ? 2 : 1;
+      }
+    }
+    if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
+    else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
+    else sig.argStack = st;
+    // result words: integers and floats in their result registers
+    u32 ri = 0, rf = 0;
+    if (sig.retPtr) loc(sig.rets, false, false, ri++, 0);
+    for (AbiPiece& x : sig.ret.pieces) {
+      if (x.ty == IT_I64 && M.wordBits == 32) {
+        loc(sig.rets, false, false, 1, 0);
+        loc(sig.rets, false, false, 0, 0);
+        continue;
+      }
+      bool fp = isFloatTy(x.ty);
+      loc(sig.rets, false, fp, fp ? rf++ : ri++, 0);
+    }
+  }
+};
+
+} // namespace
+
+void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig) {
+  Abi a(M, sig);
+  a.run(params, ret);
+}

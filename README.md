@@ -755,9 +755,27 @@ fn i64 main() {
   to structs pass to and from C (the `obj` tests check it on every
   target). `n.key` reads a field, also through pointers (`p.next.key`, no
   `->`). Struct variables start zeroed like arrays; initialization and
-  assignment copy the whole struct. Struct parameters and results are not
-  supported yet: pass a pointer. Debug information describes structs with
-  their members.
+  assignment copy the whole struct. Structs pass to and return from
+  functions by value (`fn V add(V p, V q)`, `make().x`), as copies, in the
+  target's C calling convention, so C calls them too (the `obj` tests
+  check every class of aggregate on every target against clang). Debug
+  information describes structs with their members.
+- **Calling conventions** (`comp/abi.cc`): one place decides where every
+  argument and result goes, scalars and aggregates, and the backends take
+  its register and stack locations. System V x86-64 classifies eightbytes
+  (INTEGER, SSE, MEMORY on the stack, results through a hidden pointer
+  that comes back in `rax`); AAPCS64 passes homogeneous float aggregates
+  of up to four members in `v` registers, composites up to 16 bytes in
+  `x` registers and larger ones by reference, results through `x8`;
+  RISC-V LP64D flattens structs of one or two fields into float registers
+  (float and integer mixed), uses the integer convention otherwise (the
+  last register and the stack shared) and passes floats past `fa7` in
+  integer registers; 64-bit PowerPC ELFv2 maps arguments to the parameter
+  save area (doubleword k in `r3+k`, aggregates as their memory image,
+  right-justified below 8 bytes on big endian) with float aggregates of up
+  to eight members in `f1-f13`; 32-bit PowerPC passes aggregates by
+  reference and returns them through memory. Results of up to eight
+  pieces come back as the call's value and `CallRes` pieces.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
   and 6; `enum u8 Mode { ... }` picks the base type, `i32` like C without.
   Items are named through their enum, `Color.Red`. Each enum is its own
@@ -851,6 +869,7 @@ fn i64 main() {
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
 | `comp/switch.cc` | Switches to compare trees and jump tables |
+| `comp/abi.cc` | The targets' C calling conventions, scalars and aggregates |
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
 | `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
@@ -893,8 +912,6 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   compile time.
 - Float to integer conversion of out-of-range values or NaN is
   target-specific for now.
-- RISC-V passes float arguments beyond `fa7` on the stack, not in free
-  integer registers as LP64D would.
 - `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and
   a separate register class or register pairs for f128. The IR types, ISA
   format fields and register-class tables are prepared for them.
@@ -917,9 +934,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     through PLT stubs or TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- Not yet implemented: struct parameters and results by value (each C
-  calling convention has its own rules), constant expressions and
-  pointers (addresses) in global initializers, struct literals.
+- Not yet implemented: constant expressions and pointers (addresses) in
+  global initializers, struct literals, struct values of blocks and `if`.
 
 ## Open questions
 

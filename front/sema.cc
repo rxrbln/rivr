@@ -941,16 +941,18 @@ struct Sema {
       }
       fn = f;
       f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
-      if (f->ret->kind == Type::Array || f->ret->kind == Type::Struct) {
-        errorAt(f->retTe->loc, "functions cannot return %s yet", f->ret->kind == Type::Array ? "arrays" : "structs");
+      if (f->ret->kind == Type::Array) {
+        errorAt(f->retTe->loc, "functions cannot return arrays, return a struct or pass a pointer");
         f->ret = types.terr;
       }
+      if (f->ret->kind == Type::Struct) complete(f->ret);
       for (Param& p : f->params) {
         Type* t = resolve(p.te);
-        if (t->kind == Type::Array || t->kind == Type::Struct) {
-          errorAt(p.te->loc, "%s parameters are not supported, pass a pointer", t->kind == Type::Array ? "array" : "struct");
+        if (t->kind == Type::Array) {
+          errorAt(p.te->loc, "array parameters are not supported, pass a pointer or a struct");
           t = types.terr;
         }
+        complete(t);
         p.var = newVar(p.name, p.loc, t, p.mut, true);
       }
       scope.clear();
@@ -959,7 +961,12 @@ struct Sema {
       fn = f;
       scope.clear();
       for (Param& p : f->params) scope.push(ScopeEnt{p.name, p.var});
-      // the value ending the body of a function with a result is returned
+      // the value ending the body of a function with a result is returned;
+      // a struct by an expression of its own
+      if (f->ret->kind == Type::Struct && f->body->tail) {
+        Stmt* last = f->body->k == SK::Block ? f->body->body[f->body->body.n - 1] : f->body;
+        if (last->k != SK::Expr) errorAt(last->loc, "a struct result ends the body only as an expression, else use 'return'");
+      }
       if (f->ret->kind != Type::Void && f->body->tail) {
         if (Type* t = valueOf(f->body, f->ret)) same(tailLoc(f->body), t, f->ret);
       } else {

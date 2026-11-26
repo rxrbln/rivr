@@ -8,6 +8,7 @@
 #include "ast.h"
 #include "ir.h"
 #include "simplify.h"
+#include "abi.h"
 
 struct Lower {
   IRModule& M;
@@ -387,9 +388,102 @@ struct Lower {
   // --- memory ---
   Inst* slotAddr(Var* v) {
     if (v->global) { Inst* g = emit(Op::Global); g->imm = v->id; return vn(g); }
+    return slotAt(slotOf[v->id]);
+  }
+  Inst* slotAt(u32 slot) {
     Inst* s = emit(Op::Slot);
-    s->imm = slotOf[v->id];
+    s->imm = slot;
     return vn(s);
+  }
+
+  // --- calling convention (comp/abi.cc) ---
+  Vec<AbiSig> sigs;
+  Vec<u8> sigDone;
+  Inst* sretPtr = nullptr;  // the hidden result pointer of this function
+
+  // scalar fields of an aggregate at their offsets
+  void abiLeaves(Type* t, u32 base, Vec<AbiLeaf>& out) {
+    switch (t->kind) {
+    case Type::Struct: for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, out); break;
+    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), out); break;
+    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT}); break;
+    case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT}); break;
+    case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT}); break;
+    case Type::Ptr: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT}); break;
+    default: break;
+    }
+  }
+  // the conventions classify aggregates of up to 64 bytes by their fields
+  void abiArg(Type* t, AbiArg& a) {
+    if (t->kind != Type::Struct) { a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t); return; }
+    a.size = (u32)t->size();
+    if (a.size <= 64) abiLeaves(t, 0, a.leaves);
+  }
+  AbiSig& sigOf(Func* g) {
+    if (sigs.n < mod.funcs.n) { sigs.resize(mod.funcs.n); sigDone.resize(mod.funcs.n); }
+    AbiSig& s = sigs[g->index];
+    if (sigDone[g->index]) return s;
+    sigDone[g->index] = 1;
+    Vec<AbiArg> ps;
+    for (Param& p : g->params) abiArg(p.var->ty, ps.add());
+    AbiArg r;
+    if (g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main") r.ty = IT_W;
+    else abiArg(g->ret, r);
+    abiSignature(M, ps, r, s);
+    return s;
+  }
+  // a piece of the aggregate at a, and back
+  Inst* loadPiece(Inst* a, const AbiPiece& x) {
+    memSync();
+    memReadAll();
+    Inst* i = emit(Op::Load, x.off ? bin(Op::Add, a, cnst(x.off)) : a);
+    i->size = x.size;
+    i->sign = x.sign;
+    i->ty = x.ty;
+    return x.shift ? bin(Op::ShrL, i, cnst(x.shift)) : i;
+  }
+  void storePiece(Inst* a, Inst* v, const AbiPiece& x) {
+    if (x.shift) v = bin(Op::Shl, v, cnst(x.shift));
+    store(x.off ? bin(Op::Add, a, cnst(x.off)) : a, v, x.size);
+  }
+  // a value as another type of the same bits (a float in an integer register)
+  Inst* bits(Inst* v, u8 ty, u32 size) {
+    Inst* a = slotAt(newSlot(types.tu64));
+    store(a, v, size);
+    AbiPiece x{ty, (u8)size, false, 0, 0};
+    return loadPiece(a, x);
+  }
+  // the pieces of an argument of type t from expression e
+  void argPieces(Expr* e, Type* t, const AbiPart& p, Vec<Inst*>& out) {
+    if (t->kind != Type::Struct) {
+      Inst* v = toAbi(rval(e), t);
+      const AbiPiece& x = p.pieces[0];
+      out.push(x.ty != v->ty ? bits(v, x.ty, x.size) : v);
+      return;
+    }
+    // a copy: by reference, or loaded in pieces within its padded slot
+    Inst* src = addr(e);
+    Inst* tmp = slotAt(newSlot(t));
+    copyMem(tmp, src, t, e->ty);
+    if (p.indirect) { out.push(tmp); return; }
+    for (const AbiPiece& x : p.pieces) out.push(loadPiece(tmp, x));
+  }
+  // the pieces of a returned aggregate at address src
+  void retPieces(Inst* src, Type* t, Type* from) {
+    AbiSig& s = sigOf(fn);
+    if (s.sret) {
+      copyMem(sretPtr, src, t, from);
+      Inst* r = s.retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
+      r->ty = IT_VOID;
+      return;
+    }
+    Inst* tmp = slotAt(newSlot(t));
+    copyMem(tmp, src, t, from);
+    Vec<Inst*> vs;
+    for (const AbiPiece& x : s.ret.pieces) vs.push(loadPiece(tmp, x));
+    Inst* r = emit(Op::Ret);
+    r->ty = IT_VOID;
+    for (Inst* v : vs) addArg(r, v);
   }
 
   // the bytes of a constant initializer at out[at], in target byte order
@@ -653,29 +747,52 @@ struct Lower {
     }
   }
 
+  // a call's value; for an aggregate result the address of a copy
   Inst* call(Expr* e) {
     Vec<Inst*> av;
-    for (u32 k = 0; k < e->args.n; k++) {
-      Inst* v = rval(e->args[k]);
+    if (e->builtin) {
       // system call arguments are words
-      if (e->builtin && v->ty == IT_I64) v = conv(Op::Trunc64, v, IT_W, false);
-      if (!e->builtin) v = toAbi(v, e->fn->params[k].var->ty);
-      av.push(v);
+      for (Expr* a : e->args) {
+        Inst* v = rval(a);
+        av.push(v->ty == IT_I64 ? conv(Op::Trunc64, v, IT_W, false) : v);
+      }
+      Inst* c = emit(Op::Syscall);
+      for (Inst* a : av) addArg(c, a);
+      memSync();
+      mem.clear();
+      return ity(e->ty) == IT_I64 ? conv(Op::Ext64, c, IT_I64, true) : c;
     }
-    Inst* c = emit(e->builtin ? Op::Syscall : Op::Call);
+    Func* g = e->fn;
+    AbiSig& s = sigOf(g);
+    Inst* res = nullptr;
+    if (s.sret) { res = slotAt(newSlot(g->ret)); av.push(res); }
+    for (u32 k = 0; k < e->args.n; k++) argPieces(e->args[k], g->params[k].var->ty, s.params[k], av);
+    Inst* c = emit(Op::Call);
     for (Inst* a : av) addArg(c, a);
+    c->imm = g->index;
     // the callee may read and write any slot whose address escaped
     memSync();
     mem.clear();
-    if (!e->builtin) {
-      c->imm = e->fn->index;
-      c->ty = ity(e->fn->ret);
+    if (g->ret->kind != Type::Struct) {
+      c->ty = ity(g->ret);
       // rivr callees return narrow results normalized, except RV64 u32
-      if (rvU32(e->fn->ret)) return fromAbi(c, e->fn->ret);
-    } else if (ity(e->ty) == IT_I64) {
-      return conv(Op::Ext64, c, IT_I64, true);
+      return rvU32(g->ret) ? fromAbi(c, g->ret) : c;
     }
-    return c;
+    if (s.sret) { c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID; return res; }
+    // the result pieces, the first the call's value, into a copy
+    const Vec<AbiPiece>& ps = s.ret.pieces;
+    c->ty = ps.n ? ps[0].ty : (u8)IT_VOID;
+    Vec<Inst*> rs;
+    rs.push(c);
+    for (u32 k = 1; k < ps.n; k++) {
+      Inst* r = emit(Op::CallRes, c);
+      r->imm = k;
+      r->ty = ps[k].ty;
+      rs.push(r);
+    }
+    res = slotAt(newSlot(g->ret));
+    for (u32 k = 0; k < ps.n; k++) storePiece(res, rs[k], ps[k]);
+    return res;
   }
 
   Inst* cast(Expr* e) {
@@ -720,6 +837,7 @@ struct Lower {
   Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return slotAddr(e->var);
+    case EK::Call: return call(e);
     case EK::Deref: return rval(e->a);
     // through a pointer, or within a struct in memory
     case EK::Field: {
@@ -956,6 +1074,7 @@ struct Lower {
       break;
     }
     case SK::Return: {
+      if (s->e && fn->ret->kind == Type::Struct) { retPieces(addr(s->e), fn->ret, s->e->ty); deadBlock(); break; }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0) : nullptr;
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
@@ -1002,30 +1121,65 @@ struct Lower {
     mem.clear();
     memBlock = nullptr;
     cur = newBlock(true);
-    Vec<Inst*> args;
-    for (u32 k = 0; k < fn->params.n; k++) {
+    // the parameters as the calling convention passes them
+    AbiSig& sig = sigOf(fn);
+    for (ArgLoc& l : sig.locs) f->locs.push(l);
+    for (ArgLoc& l : sig.rets) f->rets.push(l);
+    for (u32 x : sig.locFirst) f->locFirst.push(x);
+    f->argStack = sig.argStack;
+    Vec<Inst*> pargs;
+    auto arg = [&](u8 ty) {
       Inst* a = emit(Op::Arg);
-      a->imm = k;
-      a->ty = ity(fn->params[k].var->ty);
-      f->paramTy.push(a->ty);
-      args.push(fromAbi(a, fn->params[k].var->ty));
-    }
+      a->imm = f->paramTy.n;
+      a->ty = ty;
+      f->paramTy.push(ty);
+      return a;
+    };
+    sretPtr = sig.sret ? arg(IT_W) : nullptr;
+    for (AbiPart& p : sig.params)
+      for (AbiPiece& x : p.pieces) pargs.push(arg(x.ty));
+    f->nparams = f->paramTy.n;
+    u32 q = 0;
     for (u32 k = 0; k < fn->params.n; k++) {
       Var* v = fn->params[k].var;
+      const AbiPart& p = sig.params[k];
+      if (v->ty->kind == Type::Struct) {
+        slotOf[v->id] = newSlot(v->ty);
+        if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+        Inst* sa = slotAddr(v);
+        if (p.indirect) copyMem(sa, pargs[q++], v->ty, v->ty);
+        else for (const AbiPiece& x : p.pieces) storePiece(sa, pargs[q++], x);
+        continue;
+      }
+      Inst* a = pargs[q++];
+      if (a->ty != ity(v->ty)) a = bits(a, ity(v->ty), p.pieces[0].size);
+      a = fromAbi(a, v->ty);
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         Inst* sa = slotAddr(v);
-        store(sa, args[k], (u32)v->ty->size(), v->ty->vol);
+        store(sa, a, (u32)v->ty->size(), v->ty->vol);
       } else {
-        writeVar(v->id, cur, args[k]);
-        dbgValue(v->id, args[k]);
+        writeVar(v->id, cur, a);
+        dbgValue(v->id, a);
       }
     }
     // the value ending the body of a function with a result is returned
     Inst* tail = nullptr;
-    if (fn->ret->kind != Type::Void && fn->body->tail) tail = valueOf(fn->body);
-    else stmt(fn->body);
+    if (fn->ret->kind == Type::Struct && fn->body->tail) {
+      // an aggregate ending the body is returned like with return
+      Stmt* b = fn->body;
+      Expr* e = b->k == SK::Block ? nullptr : b->e;
+      if (b->k == SK::Block) {
+        for (u32 k = 0; k + 1 < b->body.n; k++) stmt(b->body[k]);
+        e = b->body[b->body.n - 1]->e;
+      }
+      if (!cur->term()) retPieces(addr(e), fn->ret, e->ty);
+    } else if (fn->ret->kind != Type::Void && fn->body->tail) {
+      tail = valueOf(fn->body);
+    } else {
+      stmt(fn->body);
+    }
     if (fn->body->k == SK::Block && fn->body->end.line) curLoc = fn->body->end;
     if (tail && !cur->term()) {
       Inst* r = emit(Op::Ret, toAbi(tail, fn->ret));

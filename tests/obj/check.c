@@ -16,6 +16,35 @@ long long rec(struct Rec* r);
 extern long long total;
 long long addTotal(long long v);
 
+struct I2 { long long a, b; };
+struct I3 { long long a, b, c; };
+struct F2 { float a, b; };
+struct D2 { double a, b; };
+struct FI { float f; int i; };
+struct DI { double d; long long i; };
+struct C3 { unsigned char a, b, c; };
+struct H4 { float a, b, c, d; };
+long long takeI2(struct I2 s);
+long long takeI3(struct I3 s);
+double takeF2(struct F2 s);
+double takeD2(struct D2 s);
+long long takeFI(struct FI s);
+double takeDI(struct DI s);
+long long takeC3(struct C3 s);
+double takeH4(struct H4 s);
+double lateD(double a, double b, double c, double d, double e, double f, double g, double h, struct D2 s, double z);
+long long lateI(long long a, long long b, long long c, long long d, long long e, long long f, long long g, struct I2 s, long long z);
+long long mixed(struct C3 c, double x, struct I3 m, struct F2 f, int k);
+double tenD(double a, double b, double c, double d, double e, double f, double g, double h, double i, float j);
+struct I2 makeI2(long long x);
+struct I3 makeI3(long long x);
+struct F2 makeF2(float x);
+struct D2 makeD2(double x);
+struct FI makeFI(float x);
+struct DI makeDI(double x);
+struct C3 makeC3(unsigned char x);
+struct H4 makeH4(float x);
+
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
 
@@ -37,6 +66,43 @@ int check(void) {
   if (total != 5 || addTotal(10 * k) != 15) return 10;
   total = 100;
   if (addTotal(1) != 101) return 11;
+  // structs by value, set field by field
+  struct I2 i2; i2.a = 1 * k; i2.b = 2;
+  struct I3 i3; i3.a = 1 * k; i3.b = 2; i3.c = 3;
+  struct F2 f2; f2.a = 1.0f * k; f2.b = 2.0f;
+  struct D2 d2; d2.a = 1.0 * k; d2.b = 2.0;
+  struct FI fi; fi.f = 1.0f * k; fi.i = 2;
+  struct DI di; di.d = 1.0 * k; di.i = 2;
+  struct C3 c3; c3.a = 1 * k; c3.b = 2; c3.c = 3;
+  struct H4 h4; h4.a = 1.0f * k; h4.b = 2.0f; h4.c = 3.0f; h4.d = 4.0f;
+  if (takeI2(i2) != 21) return 12;
+  if (takeI3(i3) != 321) return 13;
+  if (takeF2(f2) != 21.0) return 14;
+  if (takeD2(d2) != 21.0) return 15;
+  if (takeFI(fi) != 21) return 16;
+  if (takeDI(di) != 21.0) return 17;
+  if (takeC3(c3) != 321) return 18;
+  if (takeH4(h4) != 4321.0) return 19;
+  if (lateD(1, 2, 3, 4, 5, 6, 7, 8 * k, d2, 9) != 9 + 10 + 200 + 9000) return 20;
+  if (lateI(1, 2, 3, 4, 5, 6, 7 * k, i2, 9) != 8 + 10 + 200 + 9000) return 21;
+  if (mixed(c3, 4.0 * k, i3, f2, 5) != 321 + 4000 + 3210000 + 210000000 + 5) return 22;
+  struct I2 ri2 = makeI2(5 * k);
+  if (ri2.a != 5 || ri2.b != 10) return 23;
+  struct I3 ri3 = makeI3(5 * k);
+  if (ri3.a != 5 || ri3.b != 10 || ri3.c != 15) return 24;
+  struct F2 rf2 = makeF2(1.5f * k);
+  if (rf2.a != 1.5f || rf2.b != 3.0f) return 25;
+  struct D2 rd2 = makeD2(1.5 * k);
+  if (rd2.a != 1.5 || rd2.b != 3.0) return 26;
+  struct FI rfi = makeFI(1.5f * k);
+  if (rfi.f != 1.5f || rfi.i != 7) return 27;
+  struct DI rdi = makeDI(1.5 * k);
+  if (rdi.d != 1.5 || rdi.i != -9) return 28;
+  struct C3 rc3 = makeC3(5 * k);
+  if (rc3.a != 5 || rc3.b != 6 || rc3.c != 7) return 29;
+  struct H4 rh4 = makeH4(1.5f * k);
+  if (rh4.a != 1.5f || rh4.b != 2.5f || rh4.c != 3.5f || rh4.d != 4.5f) return 30;
+  if (tenD(1 * k, 2, 3, 4, 5, 6, 7, 8, 9, 0.5f) != 1 + 80 + 900 + 500) return 31;
   return 0;
 }
 

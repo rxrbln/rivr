@@ -25,8 +25,6 @@ struct Sel : ISel {
 
   bool sve;  // SVE instead of NEON
 
-  Vec<ArgLoc> plocs;
-
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
 
@@ -37,12 +35,11 @@ struct Sel : ISel {
     put(mI(FMOV_FX, d, t, ftype(c->ty)));
   }
 
-  static u32 argBit(u32 r) { return r >= V0 ? 1u << (8 + r - V0) : 1u << (r - X0); }
-  static u32 locs(const Vec<u8>& tys, Vec<ArgLoc>& out) {
-    static const u32 iregs[8] = {X0, X0 + 1, X0 + 2, X0 + 3, X0 + 4, X0 + 5, X0 + 6, X0 + 7};
-    static const u32 fregs[8] = {V0, V0 + 1, V0 + 2, V0 + 3, V0 + 4, V0 + 5, V0 + 6, V0 + 7};
-    return assignArgs(tys, iregs, 8, fregs, 8, out);
-  }
+  // P_ENTRY and P_CALL aux: bits 0-7 x0-x7, 8-15 v0-v7, 16 x8 (indirect result)
+  static u32 argBit(u32 r) { return r >= V0 ? 1u << (8 + r - V0) : 1u << (r == X8 ? 16 : r - X0); }
+  // arguments and results: x0-x7 (x8), v0-v7; P_RET aux bits 0-1 x, 8-11 v
+  static u32 argReg(const ArgLoc& l) { return l.fp ? V0 + l.reg : X0 + l.reg; }
+  static u32 retBit(const ArgLoc& l) { return l.fp ? 1u << (8 + l.reg) : 1u << l.reg; }
 
   void fop(Inst* i) {
     Inst* a = i->args[0];
@@ -224,21 +221,20 @@ struct Sel : ISel {
   }
 
   void call(Inst* i) {
+    IRFunc* g = callee(i);
     Vec<u32> av;
-    Vec<u8> tys;
-    for (Inst* a : i->args) { av.push(reg(a)); tys.push(a->ty); }
-    Vec<ArgLoc> al;
-    u32 stack = locs(tys, al);
-    if (stack > mf.outArgs) mf.outArgs = stack;
+    for (Inst* a : i->args) av.push(reg(a));
+    const Vec<ArgLoc>& al = g->locs;
+    if (g->argStack > mf.outArgs) mf.outArgs = g->argStack;
     MInst c = mP(P_CALL);
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) put(mS(fp(av[k]) ? STRD : STRX, SP, av[k], al[k].off));
     for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) { put(mov(al[k].reg, av[k])); c.aux |= argBit(al[k].reg); }
+      if (!al[k].stack) { put(mov(argReg(al[k]), av[k])); c.aux |= argBit(argReg(al[k])); }
     c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), isFloatTy(i->ty) ? V0 : X0));
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g->rets[0])));
   }
 
   void syscall(Inst* i) {
@@ -386,9 +382,10 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
     case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
+    case ::Op::CallRes: put(mov(v(i), argReg(callee(i->args[0])->rets[(u32)i->imm]))); break;
     case ::Op::Arg: {
-      ArgLoc& l = plocs[i->imm];
-      if (!l.stack) put(mov(v(i), l.reg));
+      const ArgLoc& l = paramLoc(i);
+      if (!l.stack) put(mov(v(i), argReg(l)));
       else { MInst m = mI(isFloatTy(i->ty) ? LDRD : LDRX, v(i), SP, l.off); m.flags = MF_INARG; put(m); }
       break;
     }
@@ -485,8 +482,7 @@ struct Sel : ISel {
     }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      if (a && isFloatTy(a->ty)) { copyTo(V0, a); r.aux = 2; }
-      else if (a) { copyTo(X0, a); r.aux = 1; }
+      for (u32 k = 0; k < i->args.n; k++) { copyTo(argReg(f.rets[k]), i->args[k]); r.aux |= retBit(f.rets[k]); }
       put(r);
       break;
     }
@@ -496,9 +492,8 @@ struct Sel : ISel {
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    locs(f.paramTy, plocs);
-    for (ArgLoc& l : plocs)
-      if (!l.stack) e.aux |= argBit(l.reg);
+    for (ArgLoc& l : f.locs)
+      if (!l.stack) e.aux |= argBit(argReg(l));
     put(e);
   }
 };

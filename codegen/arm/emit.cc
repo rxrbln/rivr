@@ -47,6 +47,7 @@ ARM::ARM() {
   dwarfRA = 30;
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
+  cc = CC_AAPCS64;
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
@@ -83,16 +84,18 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
-  // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7
+  // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
   case P_ENTRY:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) defs.push(k < 8 ? X0 + k : V0 + k - 8);
+    for (u32 k = 0; k < 17; k++)
+      if (m.aux >> k & 1) defs.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
     break;
   case P_CALL:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? X0 + k : V0 + k - 8);
+    for (u32 k = 0; k < 17; k++)
+      if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
+    // results: x0, x1, v0-v3
     defs.push(X0);
-    defs.push(V0);
+    defs.push(X0 + 1);
+    for (u32 k = 0; k < 4; k++) defs.push(V0 + k);
     clobber = true;
     break;
   case SVC:
@@ -101,8 +104,8 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(X0);
     break;
   case P_RET:
-    if (m.aux & 1) uses.push(X0);
-    if (m.aux & 2) uses.push(V0);
+    for (u32 k = 0; k < 12; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? X0 + k : V0 + k - 8);
     break;
   default: break;
   }

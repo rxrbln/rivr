@@ -43,6 +43,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
   pageSize = 0x10000;
+  cc = w32 ? CC_PPC32 : CC_ELFV2;
   baseAddr = 0x10000000;
   for (u32 r = 10; r >= 3; r--) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
   for (u32 r = 14; r <= 31; r++) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
@@ -93,9 +94,10 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_CALL:
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
+    // results: r3, r4, f1-f8
     defs.push(R3);
     defs.push(R3 + 1);
-    defs.push(F1);
+    for (u32 k = 0; k < 8; k++) defs.push(F1 + k);
     clobber = true;
     break;
   case SC:
@@ -105,9 +107,8 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     clobber = true;
     break;
   case P_RET:
-    if (m.aux & 1) uses.push(R3);
-    if (m.aux & 2) uses.push(F1);
-    if (m.aux & 4) uses.push(R3 + 1);  // low word of a 32-bit pair
+    for (u32 k = 0; k < 21; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
   default: break;
   }

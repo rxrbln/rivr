@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall",
   "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callhi", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst",
+  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }

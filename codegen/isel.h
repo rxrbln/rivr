@@ -4,26 +4,6 @@
 #pragma once
 #include "codegen/target.h"
 
-struct ArgLoc {
-  bool stack;
-  u32 reg;
-  i64 off;  // stack slot offset
-};
-
-// Integer and float arguments take the next register of their own sequence,
-// the rest go to consecutive 8-byte stack slots; returns the stack bytes.
-inline u32 assignArgs(const Vec<u8>& tys, const u32* iregs, u32 ni, const u32* fregs, u32 nf, Vec<ArgLoc>& out) {
-  u32 ki = 0, kf = 0, slots = 0;
-  for (u8 t : tys) {
-    ArgLoc l{false, 0, 0};
-    bool fp = isFloatTy(t);
-    if (fp ? kf < nf : ki < ni) l.reg = fp ? fregs[kf++] : iregs[ki++];
-    else { l.stack = true; l.off = 8 * slots++; }
-    out.push(l);
-  }
-  return 8 * slots;
-}
-
 // Walks the SSA IR block by block. Phis become a copy from a per-phi
 // temporary at block start; predecessors write the temporary before
 // their terminator, which avoids the lost copy and swap problems.
@@ -46,6 +26,9 @@ struct ISel {
   void put(MInst m) { m.line = line; m.file = file; m.site = site; cb->insts.push(m); }
   static u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
+  // the calling convention's location of a parameter word (comp/abi.cc)
+  const ArgLoc& paramLoc(Inst* arg) { return f.locs[f.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }
+  IRFunc* callee(Inst* call) { return M.funcs[(u32)call->imm]; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 

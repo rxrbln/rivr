@@ -1,16 +1,16 @@
 // error: redefinition of struct 'P'
 // error: duplicate field 'x'
 // error: struct 'Loop' contains itself
-// error: struct parameters are not supported, pass a pointer
-// error: functions cannot return structs yet
+// error: array parameters are not supported, pass a pointer or a struct
+// error: functions cannot return arrays, return a struct or pass a pointer
 // error: struct 'P' has no field 'z'
 // error: field access on non-struct type 'i64'
 // error: arithmetic on non-integer type 'P'
 struct P { i64 x; i64 x; }
 struct Loop { i64 a; Loop self; }
 struct P { i64 y; }
-fn byval(P p) {}
-fn P make() {}
+fn byval([i64; 2] a) {}
+fn [i64; 2] make() {}
 fn main() {
     P p;
     p.z = 1;

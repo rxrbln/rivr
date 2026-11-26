@@ -58,7 +58,7 @@ struct Legalizer {
     fatal("internal: runtime helper '%s' missing", name);
   }
 
-  // call with 64-bit arguments split, result split into Call and CallHi
+  // call with 64-bit arguments split, result split into Call and CallRes
   Inst* call(u32 fn, Inst* const* args, u32 n, u8 ty, Inst* old, Inst* templ) {
     Vec<Inst*> words;
     for (u32 j = 0; j < n; j++) {
@@ -69,10 +69,11 @@ struct Legalizer {
     c->imm = fn;
     for (u32 j = 0; j < n; j++) c->argTy.push(args[j]->ty);
     for (Inst* a : words) addArg(c, a);
-    // the pair result is marked, CallHi may become dead
+    // the pair result is marked, CallRes may become dead
     if (ty == IT_I64) {
       c->aux = 1;
-      Inst* hi = w(Op::CallHi, c);
+      Inst* hi = w(Op::CallRes, c);
+      hi->imm = 1;
       setPair(old, c, hi);
     }
     return c;

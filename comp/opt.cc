@@ -9,7 +9,7 @@
 // loops become vector loops (comp/vectorize.cc), repeated loads of a block
 // are removed, and byte loads and stores of consecutive addresses combine
 // into wide accesses. Instructions are never moved, so the order constraints of the
-// backends (phis first, CallHi right after its call) stay intact.
+// backends (phis first, CallRes right after its call) stay intact.
 #include "simplify.h"
 
 namespace {

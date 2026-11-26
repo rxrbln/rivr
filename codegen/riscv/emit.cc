@@ -102,6 +102,7 @@ RISCV::RISCV() {
   dwarfRA = RA;
   elfMachine = 243; // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
+  cc = CC_LP64D;
   features = FT_MUL | FT_DIV;  // RV64GC; Zbb adds rotates and byte reversal
   elfAbs32 = 1;     // R_RISCV_32
   elfAbsWord = 2;   // R_RISCV_64
@@ -148,7 +149,9 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     defs.push(A0);
+    defs.push(A0 + 1);
     defs.push(FA0);
+    defs.push(FA0 + 1);
     clobber = true;
     break;
   case ECALL:
@@ -157,8 +160,8 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(A0);
     break;
   case P_RET:
-    if (m.aux & 1) uses.push(A0);
-    if (m.aux & 2) uses.push(FA0);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
   default: break;
   }

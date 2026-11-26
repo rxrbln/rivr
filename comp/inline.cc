@@ -103,7 +103,7 @@ struct Inliner {
           Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
           j->tgt[0] = cont;
           nb->insts.push(j);
-          rets.push(std::make_pair(nb, i->args.n ? i->args[0] : nullptr));
+          rets.push(std::make_pair(nb, i));
           continue;
         }
         Inst* c = make(f, nb, i->op, i->ty, loc);
@@ -133,16 +133,26 @@ struct Inliner {
       cont->preds.push(r.first);
     }
 
-    // the call's value: the returned one, a phi of several
-    Inst* val = nullptr;
-    if (call->users.n && rets.n) {
-      val = rets.n == 1 ? im[rets[0].second->id] : nullptr;
-      if (!val) {
-        val = make(f, cont, Op::Phi, call->ty, call->loc);
-        for (auto& r : rets) addArg(val, im[r.second->id]);
-        cont->insts.insert(0, val);
-      }
+    // the call's value and further result pieces (CallRes): the returned
+    // ones, phis of several
+    u32 nphi = 0;
+    auto result = [&](u32 k, u8 ty) {
+      if (rets.n == 1) return im[rets[0].second->args[k]->id];
+      Inst* p = make(f, cont, Op::Phi, ty, call->loc);
+      for (auto& r : rets) addArg(p, im[r.second->args[k]->id]);
+      cont->insts.insert(nphi++, p);
+      return p;
+    };
+    Vec<Inst*> pieces;
+    for (Inst* u : call->users)
+      if (u->op == Op::CallRes) pieces.push(u);
+    for (Inst* u : pieces) {
+      if (rets.n) replaceAllUses(u, result((u32)u->imm, u->ty));
+      removeUser(call, u);
+      u->args.clear();
+      u->dead = true;
     }
+    Inst* val = call->users.n && rets.n ? result(0, call->ty) : nullptr;
     for (Inst* a : call->args) removeUser(a, call);
     call->args.clear();
     if (val) replaceAllUses(call, val);

@@ -176,6 +176,7 @@ struct Target {
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   u8 abiExt = ABI_EXT_TYPE;
+  u8 cc = CC_SYSV_X64;  // CallConv
   u32 features = 0;  // Feature bits
   VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
   u32 ext = 0;       // enabled optional ISA extensions, target specific bits

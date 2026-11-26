@@ -62,6 +62,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
+  M.cc = T.cc;
   M.features = features;
   M.vec = T.vec;
   lowerModule(m, M);

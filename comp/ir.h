@@ -30,7 +30,7 @@ enum class Op : u8 {
   // 32-bit targets
   Ext64, Trunc64,      // word to IT_I64 (sign) and back
   MulHU,               // high word of the unsigned word product
-  CallHi,              // second result word of the preceding call
+  CallRes,             // result piece imm (1 and up) of the preceding call
   // debug info: the variable imm now has the value of args (lo, hi on 32-bit),
   // no args means unavailable; not a use for dead code elimination
   DbgValue,
@@ -124,6 +124,13 @@ struct InlineSite { u32 callee; Loc call; u32 parent; };
 
 struct Slot { u32 size, align; };
 
+// where an argument or result word goes in the C calling convention
+// (comp/abi.cc): the reg-th argument or result register of its class
+// (float with fp), or the stack argument area at off (single, 4 bytes:
+// a float member of an aggregate's memory image)
+struct ArgLoc { bool stack = false; bool fp = false, single = false; u16 reg = 0; i32 off = 0; };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32 };
+
 struct IRFunc {
   Sym name = 0;
   Loc loc;
@@ -132,6 +139,11 @@ struct IRFunc {
   bool retVal = false;
   u8 retTy = IT_VOID;
   Vec<u8> paramTy;
+  // calling convention: locations of the parameter words (locFirst[k] is
+  // the first of Arg k), the result words, the stack argument bytes
+  Vec<ArgLoc> locs, rets;
+  Vec<u32> locFirst;
+  u32 argStack = 0;
   Vec<DbgVar> dbgVars;  // by frontend variable id
   i32 dbgRet = -1;       // DbgType of the result
   Vec<Block*> blocks;
@@ -207,6 +219,7 @@ struct IRModule {
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
+  u8 cc = 0;              // CallConv of the target
   u32 features = 0;       // Feature bits of the target
   VecUnit vec;            // the target's vector unit (FT_VEC)
   bool debug = false;
