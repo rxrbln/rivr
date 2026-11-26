@@ -8,4 +8,6 @@ fn i64 outer(i64 x) {
     i64 r = inner(x);
     return r;
 }
-fn i64 main() return outer(3);
+fn i64 main() return outer(seed);
+// not a constant, so inlined code remains at -O1
+i64 seed = 3;

@@ -1,0 +1,65 @@
+// inlining: several returns, loops, address-taken locals and arrays in the
+// callee, nested inlining, void callees, recursion (never inlined), and an
+// 'inline' hint on a function too large for automatic inlining
+fn i64 clamp(i64 v, i64 lo, i64 hi) {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    v
+}
+
+fn i64 sum_to(i64 n) {
+    i64 s = 0;
+    i64 i = 1;
+    while i <= n { s += i; i += 1; }
+    s
+}
+
+fn set(*i64 p, i64 v) { *p = v; }
+
+fn i64 via_slot(i64 v) {
+    i64 t = v;
+    set(&t, t * 2);
+    [i64; 4] a = [t, t + 1];
+    a[3] = a[0] + a[1];
+    a[3]
+}
+
+fn i64 fact(i64 n) { if n <= 1 { 1 } else { n * fact(n - 1) } }
+fn bool odd(i64 n) { if n == 0 { false } else { even(n - 1) } }
+fn bool even(i64 n) { if n == 0 { true } else { odd(n - 1) } }
+
+i64 calls;
+fn count() { calls += 1; }
+
+inline fn i64 mix(i64 x) {
+    i64 h = x;
+    i64 k = 0;
+    while k < 8 {
+        h = h * 31 + k;
+        h = h ^ (h >> 7);
+        if h < 0 { h = 0 - h; }
+        h += clamp(h & 255, 10, 200);
+        k += 1;
+    }
+    h = h * 3 + via_slot(h & 15);
+    h = h ^ (h >> 11);
+    h
+}
+
+fn main() {
+    i64 r = 0;
+    i64 i = 0;
+    while i < 20 {
+        r += clamp(i * 7 - 30, 0, 50);
+        count();
+        i += 1;
+    }
+    println(r);
+    println(sum_to(100) + sum_to(10));
+    println(via_slot(5));
+    println(fact(10));
+    println(odd(7) as i64 * 10 + even(7) as i64);
+    println(calls);
+    println(mix(1) & 0xffffff);
+    println(mix(12345) & 0xffffff);
+}

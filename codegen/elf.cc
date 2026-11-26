@@ -211,7 +211,8 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
   if (hasRo) segs.push(Seg{PT_LOAD, PF_R, roOff, L.roVA, o.rodata.n});
   // writable data and the zeroed rest in memory
-  if (hasData) segs.push(Seg{PT_LOAD, PF_R | PF_W, dataOff, L.dataVA, o.data.n, (L.bssVA - L.dataVA) + o.bss});
+  // without file bytes (only .bss) at offset 0, within the file and page aligned like dataVA
+  if (hasData) segs.push(Seg{PT_LOAD, PF_R | PF_W, o.data.n ? dataOff : 0, L.dataVA, o.data.n, (L.bssVA - L.dataVA) + o.bss});
   segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
   e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
 }

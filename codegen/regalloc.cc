@@ -386,6 +386,7 @@ void regalloc(MFunc& f, Target& T) {
         MInst x = spilled(cs) ? T.spillLoad(loc(cd), (u32)spill[cs - VREG0]) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);
         x.line = m.line;
         x.file = m.file;
+        x.site = m.site;
         out.push(x);
         continue;
       }
@@ -405,11 +406,13 @@ void regalloc(MFunc& f, Target& T) {
             MInst ld = T.spillLoad(rb[p], (u32)spill[r - VREG0]);
             ld.line = m.line;
             ld.file = m.file;
+            ld.site = m.site;
             out.push(ld);
           }
           MInst add = T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift);
           add.line = m.line;
           add.file = m.file;
+          add.site = m.site;
           out.push(add);
           m.r[m.base] = ri.scratch[RC_INT][0];
           m.nu--;
@@ -428,6 +431,7 @@ void regalloc(MFunc& f, Target& T) {
         MInst ld = T.spillLoad(s, (u32)spill[x]);
         ld.line = m.line;
         ld.file = m.file;
+        ld.site = m.site;
         out.push(ld);
         m.r[j] = s;
       }
@@ -443,6 +447,7 @@ void regalloc(MFunc& f, Target& T) {
         st = T.spillStore(s, (u32)spill[x]);
         st.line = m.line;
         st.file = m.file;
+        st.site = m.site;
         post = true;
       }
       u32 d, s;

@@ -104,6 +104,15 @@ Working end to end on all targets:
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
+- Inlining (`-O1`, `comp/inline.cc`): bottom-up over the call graph's
+  strongly connected components, so callees are complete before their
+  callers and recursion is never inlined. A call becomes a copy of the
+  callee's IR when the callee is small (cost up to 40, roughly its
+  instructions), when a program calls it only once (objects export every
+  function, so there only the size counts), or when it is declared
+  `inline fn`. A caller grows to a cost of at most 4000 (20000 for
+  `inline`). Inlined code keeps its source lines under an inline site and
+  its variables, for debug information. `-O0` never inlines.
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, dominator-based common subexpression
@@ -415,16 +424,17 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 37.7 M | 21442 | 0.31x |
+| rivr `-O1` | 44.4 M | 25243 | 0.37x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
 
-Against the same C (no inlining, byte loops) rivr runs at 0.62x. Its
-known gaps: `&&` in conditions computes a boolean before branching,
-loads in a loop body repeat the loop test's load, scalar loops are not
-rotated (two branches per iteration), `i32` loads sign-extend, no store
-to load forwarding.
+How rivr `-O1` got there, as ratios to gcc `-O2`:
+
+| Step | vs gcc `-O2` |
+|------|--------------|
+| port as is | 0.31x |
+| inlining | 0.37x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 
@@ -505,6 +515,12 @@ starting with `_` are exempt from the unused warnings.
   saved registers end before a call, so a caller frame never shows a stale
   value. On 32-bit targets a 64-bit integer is described as two word
   pieces in memory order.
+- Inlined code: a `DW_TAG_inlined_subroutine` per inline site, nested as
+  the calls were inlined, with the code addresses it covers
+  (`.debug_ranges`), the call's file and line, and the callee's parameters
+  and variables. It refers to an abstract `DW_TAG_subprogram` of the
+  callee, also when the callee is not emitted on its own. gdb shows
+  inlined calls as frames of their own, with parameter values.
 - `.debug_frame`: a call frame description per function, from the
   prologue and epilogue each target generates (CFA, saved return address
   and callee-saved registers). Every epilogue is wrapped in
@@ -513,7 +529,8 @@ starting with `_` are exempt from the unused warnings.
 `make test` verifies the DWARF of `tests/debug.rv` with
 `llvm-dwarfdump --verify` on all targets. On a native host, `gdb` must
 also stop at a source line, backtrace through rivr frames with the right
-parameter values, and print locals and their types.
+parameter values, and print locals and their types: at `-O0` real call
+frames, at `-O1` the same frames inlined into `main`.
 
 With `--jit -g`, rivr builds the same ELF image at the run time addresses
 in memory and registers it through gdb's JIT interface
@@ -550,6 +567,8 @@ fn i64 main() {
   `fn` directly, as in `fn main()`, the function returns nothing (`main`
   then exits with 0). The body
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
+  `inline fn` asks `-O1` to inline the function's calls whatever its size
+  (except recursive ones).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
   fixed arrays `[T; N]` and structs. `f16` and `f128` are reserved and reported as not
   supported yet.
@@ -643,6 +662,7 @@ fn i64 main() {
 | `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
 | `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
+| `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |

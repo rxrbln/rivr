@@ -107,7 +107,11 @@ struct DbgVar {
   Loc loc;
   bool param = false;
   i32 slot = -1;        // stack slot of variables in memory
+  u32 site = 0;         // the inline site the variable belongs to, 0 for the function's own
 };
+
+// a call that was inlined: the callee, the call's position, the enclosing site
+struct InlineSite { u32 callee; Loc call; u32 parent; };
 
 struct Slot { u32 size, align; };
 
@@ -124,6 +128,8 @@ struct IRFunc {
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
+  bool inlineHint = false;
+  Vec<InlineSite> sites;  // Loc::site - 1
 };
 
 // read-only (string literals, const), initialized writable, or zeroed (bss:
@@ -209,6 +215,9 @@ void irCleanup(IRFunc* f);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
 void optimize(IRModule& m, IRFunc* f, u32 level);
+// inlines calls bottom-up over the call graph (-O1); program: no exported
+// functions besides main, a function called once is inlined at any size
+void inlineCalls(IRModule& m, bool program);
 void irPrint(IRModule& m, FILE* out);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)

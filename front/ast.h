@@ -155,6 +155,7 @@ struct Func {
   Stmt* body = nullptr;
   u32 index = 0;
   bool used = false;
+  bool inlineHint = false;  // 'inline fn'
   Vec<Var*> vars;
 };
 

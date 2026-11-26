@@ -66,6 +66,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.vec = T.vec;
   lowerModule(m, M);
   exitOnErrors();
+  if (opt.optLevel) inlineCalls(M, !opt.object);
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);
   for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);

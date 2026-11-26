@@ -57,6 +57,7 @@ struct MInst {
   u32 aux = 0;   // target specific, e.g. implicit argument register mask
   u32 line = 0;  // source position for the line table
   u32 file = 0;
+  u32 site = 0;  // inline site, Loc::site
   u8 cfi = 0;    // CfiFlag events at this instruction
   u16 creg = 0;  // DWARF register of a save or restore
   i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
@@ -120,6 +121,8 @@ struct ElfReloc { u32 off; u32 type; i64 addend; bool atLabel; };
 
 // debug info: a line table row and a call frame event, at text offsets
 struct LineRow { u32 off, file, line; };
+// text covered by the code of an inline site (IRFunc::sites, 1-based)
+struct SiteRange { u32 site, start, end; };
 struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
 // a variable location over [start, end): per piece a DbgKind and its register
 // (DWARF number), frame base offset, constant or global index
@@ -133,6 +136,7 @@ struct ObjFunc {
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;
   Vec<VarRange> vars;
+  Vec<SiteRange> sites;
   Vec<i64> slotFb;          // frame base offset of each stack slot
 };
 

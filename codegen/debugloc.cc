@@ -51,6 +51,7 @@ MInst marker(u32 var, const DLoc& l, const MInst& at) {
   m.coff = l.coff;
   m.line = at.line;
   m.file = at.file;
+  m.site = at.site;
   return m;
 }
 

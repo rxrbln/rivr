@@ -877,6 +877,7 @@ struct Lower {
     f->loc = curLoc = fn->loc;
     f->index = fn->index;
     f->nparams = fn->params.n;
+    f->inlineHint = fn->inlineHint;
     // main without a result exits with 0, also when a C runtime calls it
     mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
     f->retVal = fn->ret->kind != Type::Void || mainVoid;

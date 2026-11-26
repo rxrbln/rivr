@@ -4,7 +4,8 @@
 //
 // DWARF 4 .debug_line/.debug_info/.debug_abbrev and a .debug_frame with
 // one FDE per function, for ELF32 and ELF64 in either byte order. Static
-// executables need no relocations, addresses are final here.
+// executables need no relocations, addresses are final here. Inlined code
+// is a DW_TAG_inlined_subroutine with .debug_ranges, its variables inside.
 #include "codegen/dwarf.h"
 #include "codegen/link.h"
 #include <unistd.h>
@@ -21,6 +22,8 @@ enum {
   DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
   DW_TAG_structure_type = 0x13, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
   DW_TAG_enumeration_type = 0x04, DW_TAG_enumerator = 0x28, DW_AT_const_value = 0x1c,
+  DW_TAG_inlined_subroutine = 0x1d, DW_AT_inline = 0x20, DW_AT_abstract_origin = 0x31, DW_AT_ranges = 0x55,
+  DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_INL_inlined = 1,
   DW_FORM_data1 = 0x0b, DW_FORM_ref4 = 0x13, DW_FORM_exprloc = 0x18,
   DW_OP_addr = 0x03, DW_OP_consts = 0x11, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91, DW_OP_piece = 0x93,
   DW_OP_call_frame_cfa = 0x9c, DW_OP_implicit_value = 0x9e, DW_OP_stack_value = 0x9f,
@@ -74,7 +77,7 @@ struct W {
 
 enum Abbrev : u32 {
   AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR, AB_ENUM, AB_ENUMERATOR,
-  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR,
+  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR, AB_ABSTRACT, AB_INLINED,
 };
 
 void abbrev(Vec<u8>& out, bool be) {
@@ -143,6 +146,18 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_external, DW_FORM_flag_present);
   attr(DW_AT_location, DW_FORM_exprloc);
   end();
+  start(AB_ABSTRACT, DW_TAG_subprogram, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_decl_file, DW_FORM_udata);
+  attr(DW_AT_decl_line, DW_FORM_udata);
+  attr(DW_AT_inline, DW_FORM_data1);
+  end();
+  start(AB_INLINED, DW_TAG_inlined_subroutine, true);
+  attr(DW_AT_abstract_origin, DW_FORM_ref4);
+  attr(DW_AT_ranges, DW_FORM_sec_offset);
+  attr(DW_AT_call_file, DW_FORM_udata);
+  attr(DW_AT_call_line, DW_FORM_udata);
+  end();
   // parameters and variables with a location list, a fixed location or none
   static const u32 tags[2] = {DW_TAG_formal_parameter, DW_TAG_variable};
   for (u32 t = 0; t < 2; t++)
@@ -199,10 +214,96 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
   }
 }
 
-void info(DebugSection& in, DebugSection& lc, Ctx& c) {
+// a function's variables and its inline sites, nested as they were inlined
+struct FuncInfo {
+  W& w;
+  W& lw;
+  Ctx& c;
+  const IRModule& M;
+  const IRFunc& irf;
+  ObjFunc& f;
+  const Vec<u32>& tref;
+  const Vec<u32>& abstractRef;
+  W& rw;
+  Vec<Vec<std::pair<u32, u32>>> ranges;  // by site: text covered, descendants included
+  Vec<Vec<u32>> kids;                    // by site (0 the function): inner sites
+
+  void var(u32 vi) {
+    const DbgVar& v = irf.dbgVars[vi];
+    u32 size = M.dbgTypes[v.type].size;
+    u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
+    bool any = false;
+    for (VarRange& r : f.vars) any |= r.var == vi && r.end > r.start;
+    w.uleb(v.slot >= 0 ? base + 1 : any ? base : base + 2);
+    w.str(S(v.name));
+    w.uleb(v.loc.file + 1);
+    w.uleb(v.loc.line);
+    w.u32_(tref[v.type]);
+    if (v.slot >= 0) {
+      // a stack slot, the same address in the whole function
+      Vec<u8> e;
+      W ew{e, c.be, c.asz};
+      ew.u8_(DW_OP_fbreg);
+      ew.sleb(f.slotFb[(u32)v.slot]);
+      w.uleb(e.n);
+      for (u8 b : e) w.u8_(b);
+    } else if (any) {
+      // DWARF 4 location list, addresses relative to the CU base
+      Vec<u8>& loc = lw.b;
+      w.secOff(loc.n, DS_LOC);
+      for (VarRange& r : f.vars) {
+        if (r.var != vi || r.end <= r.start) continue;
+        lw.addr(r.start);
+        lw.addr(r.end);
+        u32 at = loc.n;
+        lw.u16_(0);
+        location(lw, c, r, size);
+        setN(&loc[at], loc.n - at - 2, 2, c.be);
+      }
+      lw.addr(0);
+      lw.addr(0);
+    }
+  }
+
+  void scope(u32 s) {
+    for (u32 vi = 0; vi < irf.dbgVars.n; vi++)
+      if (irf.dbgVars[vi].site == s) var(vi);
+    for (u32 k : kids[s]) {
+      if (!ranges[k].n) continue;  // no code left
+      const InlineSite& is = irf.sites[k - 1];
+      w.uleb(AB_INLINED);
+      w.u32_(abstractRef[is.callee]);
+      w.secOff(rw.b.n, DS_RANGES);
+      for (auto& r : ranges[k]) { rw.addr(r.first); rw.addr(r.second); }
+      rw.addr(0);
+      rw.addr(0);
+      w.uleb(is.call.file + 1);
+      w.uleb(is.call.line);
+      scope(k);
+      w.u8_(0);
+    }
+  }
+
+  void run() {
+    u32 ns = irf.sites.n + 1;
+    ranges.resize(ns);
+    kids.resize(ns);
+    for (u32 k = 1; k < ns; k++) kids[irf.sites[k - 1].parent].push(k);
+    for (SiteRange& r : f.sites)
+      for (u32 s = r.site; s; s = irf.sites[s - 1].parent) {
+        auto& v = ranges[s];
+        if (v.n && v.back().second == r.start) v.back().second = r.end;
+        else v.push(std::make_pair(r.start, r.end));
+      }
+    scope(0);
+  }
+};
+
+void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   Obj& o = c.o;
   Vec<u8>& loc = lc.data;
   W w{in.data, c.be, c.asz, &in.fixes, &c.L, &c.o}, lw{loc, c.be, c.asz, &lc.fixes, &c.L, &c.o};
+  W rw{rg.data, c.be, c.asz, &rg.fixes, &c.L, &c.o};
   const IRModule& M = *o.ir;
   u32 len = w.lengthStart();
   w.u16_(4);
@@ -264,6 +365,22 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
     w.global(g.global);
   }
 
+  // the functions inlined into emitted code, inlined subroutines refer to them
+  Vec<u32> abstractRef;
+  abstractRef.resize(M.funcs.n);
+  for (u32 fi = 0; fi < o.funcs.n; fi++)
+    if (o.funcs[fi].emitted)
+      for (const InlineSite& s : M.funcs[fi]->sites) {
+        if (abstractRef[s.callee]) continue;
+        const IRFunc& g = *M.funcs[s.callee];
+        abstractRef[s.callee] = w.b.n - len;
+        w.uleb(AB_ABSTRACT);
+        w.str(S(g.name));
+        w.uleb(g.loc.file + 1);
+        w.uleb(g.loc.line);
+        w.u8_(DW_INL_inlined);
+      }
+
   for (u32 fi = 0; fi < o.funcs.n; fi++) {
     ObjFunc& f = o.funcs[fi];
     if (!f.emitted) continue;
@@ -277,41 +394,8 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
     w.u32_(f.size);
     w.uleb(1);
     w.u8_(DW_OP_call_frame_cfa);
-    for (u32 vi = 0; vi < irf.dbgVars.n; vi++) {
-      const DbgVar& v = irf.dbgVars[vi];
-      u32 size = M.dbgTypes[v.type].size;
-      u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
-      bool ranges = false;
-      for (VarRange& r : f.vars) ranges |= r.var == vi && r.end > r.start;
-      w.uleb(v.slot >= 0 ? base + 1 : ranges ? base : base + 2);
-      w.str(S(v.name));
-      w.uleb(v.loc.file + 1);
-      w.uleb(v.loc.line);
-      w.u32_(tref[v.type]);
-      if (v.slot >= 0) {
-        // a stack slot, the same address in the whole function
-        Vec<u8> e;
-        W ew{e, c.be, c.asz};
-        ew.u8_(DW_OP_fbreg);
-        ew.sleb(f.slotFb[(u32)v.slot]);
-        w.uleb(e.n);
-        for (u8 b : e) w.u8_(b);
-      } else if (ranges) {
-        // DWARF 4 location list, addresses relative to the CU base
-        w.secOff(loc.n, DS_LOC);
-        for (VarRange& r : f.vars) {
-          if (r.var != vi || r.end <= r.start) continue;
-          lw.addr(r.start);
-          lw.addr(r.end);
-          u32 at = loc.n;
-          lw.u16_(0);
-          location(lw, c, r, size);
-          setN(&loc[at], loc.n - at - 2, 2, c.be);
-        }
-        lw.addr(0);
-        lw.addr(0);
-      }
-    }
+    FuncInfo fn{w, lw, c, M, irf, f, tref, abstractRef, rw, {}, {}};
+    fn.run();
     w.u8_(0);
   }
   w.u8_(0);
@@ -404,10 +488,10 @@ void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out) {
   Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
   // sized up front, references stay valid
   out.resize(DS_COUNT);
-  static const char* const names[DS_COUNT] = {".debug_abbrev", ".debug_info", ".debug_loc", ".debug_line", ".debug_frame"};
+  static const char* const names[DS_COUNT] = {".debug_abbrev", ".debug_info", ".debug_loc", ".debug_line", ".debug_frame", ".debug_ranges"};
   for (u32 k = 0; k < DS_COUNT; k++) out[k].name = names[k];
   abbrev(out[DS_ABBREV].data, T.bigEndian);
-  info(out[DS_INFO], out[DS_LOC], c);
+  info(out[DS_INFO], out[DS_LOC], out[DS_RANGES], c);
   line(out[DS_LINE], o, T, L);
   frame(out[DS_FRAME], o, T, L);
 }

@@ -41,7 +41,8 @@ struct ISel {
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
-  void put(MInst m) { m.line = line; m.file = file; cb->insts.push(m); }
+  u32 site = 0;
+  void put(MInst m) { m.line = line; m.file = file; m.site = site; cb->insts.push(m); }
   static u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
@@ -183,7 +184,7 @@ struct ISel {
     folded.resize(f.nextId);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
-      if (b->id == 0) { line = mf.line; file = mf.file; entry(); }
+      if (b->id == 0) { line = mf.line; file = mf.file; site = 0; entry(); }
       Inst* t = b->term();
       if (t && t->op == Op::CondBr) {
         Inst* c = t->args[0];
@@ -192,6 +193,7 @@ struct ISel {
       for (Inst* i : b->insts) {
         line = i->loc.line;
         file = i->loc.file;
+        site = i->loc.site;
         if (i == t) phiCopies(b);
         if (i->op == Op::DbgValue) { dbg(i); continue; }
         if (folded[i->id] == 2) continue;  // computed by its operand's 32-bit form

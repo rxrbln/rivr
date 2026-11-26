@@ -105,6 +105,10 @@ void Emitter::run() {
     encode(m, state[k], off[k]);
     if (o.text.n - before != size[k]) fatal("internal: instruction size changed during emission");
     u32 after = o.text.n;
+    if (m.site && after > before) {
+      if (of.sites.n && of.sites.back().site == m.site && of.sites.back().end == before) of.sites.back().end = after;
+      else of.sites.push(SiteRange{m.site, before, after});
+    }
     if (m.cfi & CFI_DEF) of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
     if (m.cfi & CFI_SAVE) of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
     if (m.cfi & CFI_RESTORE) of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});

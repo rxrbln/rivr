@@ -430,6 +430,7 @@ struct Parser {
 
   Func* func() {
     Func* f = A.make<Func>();
+    f->inlineHint = accept(T_INLINE);
     f->loc = cur().loc;
     expect(T_FN);
     // no return type when the name is directly followed by '('
@@ -498,7 +499,7 @@ struct Parser {
 
   // 'fn', 'struct' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_STRUCT) && !is(T_ENUM)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_ENUM)) i++;
     panic = false;
   }
 
@@ -520,7 +521,7 @@ struct Parser {
         if (panic) skipToFn();
         continue;
       }
-      if (!is(T_FN)) {
+      if (!is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN)) {
         err(cur().loc, "expected 'fn', 'struct', 'enum' or a declaration, found %s", desc(cur()));
         skipToFn();
         continue;
