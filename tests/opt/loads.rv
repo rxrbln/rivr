@@ -1,7 +1,7 @@
 // exit: 25
 // loads are reused across blocks: a store through an unknown pointer
 // keeps read-only data, a store to another global keeps a global
-// ir-count: 6 load
+// ir-count: 5 load
 i64 g = 2;
 i64 h;
 const [i64; 2] K = [3, 4];

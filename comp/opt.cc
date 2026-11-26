@@ -91,8 +91,33 @@ struct Opt {
     return true;
   }
 
+  // the n bytes of read-only data at global g + off in target byte order,
+  // false outside its data
+  bool rodata(u32 g, i64 off, u32 n, u64& v) {
+    const Global& gl = M.globals[g];
+    if (gl.sect != Global::RODATA || off < 0 || (u64)off + n > gl.data.n || n > 8) return false;
+    v = 0;
+    for (u32 k = 0; k < n; k++) {
+      u64 b = gl.data[(u32)off + (M.bigEndian ? k : n - 1 - k)];
+      v = v << 8 | b;
+    }
+    return true;
+  }
+  // a load of read-only data at a constant address is its value
+  bool foldLoad(Inst* i) {
+    i64 off;
+    Inst* b = addrBase(i->args[0], off);
+    u64 v;
+    if (b->op != Op::Global || !rodata((u32)b->imm, off, i->size, v)) return false;
+    if (isFloatTy(i->ty)) { toConst(i, (i64)v, i->ty); return true; }
+    if (i->ty != IT_W) return false;
+    toConst(i, extConst((i64)v, i->size * 8, i->sign), IT_W);
+    return true;
+  }
+
   bool simplifyInst(Inst* i) {
     i64 r;
+    if (i->op == Op::Load) return foldLoad(i);
     if (binary(i->op)) {
       Inst* a = i->args[0], *b = i->args[1];
       u8 rty = isCmp(i->op) || isFCmp(i->op) ? (u8)IT_W : i->ty;
@@ -401,10 +426,11 @@ struct Opt {
       if (at != b && !def[b->id] && b->preds.n == 1) end[b->id] = v;
       return v;
     }
-    // the uses of v outside the defining blocks
-    void rewrite(Inst* v) {
+    // the uses of v outside the defining blocks and the blocks in skip
+    void rewrite(Inst* v, const Vec<u8>* skip = nullptr) {
       Vec<Inst*> us;
-      for (Inst* u : v->users) us.push(u);
+      for (Inst* u : v->users)
+        if (!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id]) us.push(u);
       for (Inst* u : us) {
         if (u->dead || u->op == Op::Phi) continue;
         if (def[u->bb->id]) continue;
@@ -759,6 +785,234 @@ struct Opt {
     N->insts.push(j);
     N->succs.push(H);
     return N;
+  }
+
+  // --- complete unrolling by evaluation ---
+
+  // A value while a loop is evaluated: unknown, a constant, or the address
+  // of a global plus an offset.
+  struct EVal { u8 k = 0; u32 g = 0; i64 v = 0; };
+  enum : u8 { EV_NONE, EV_CONST, EV_ADDR };
+
+  // x's value, from env for loop values (in[block id]) and from its operands
+  // outside; depth bounds the walk over invariant address arithmetic
+  EVal evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth = 0) {
+    if (in[x->bb->id]) return x->id < env.n ? env[x->id] : EVal();
+    EVal r;
+    if (isC(x) && !isFloatTy(x->ty)) { r.k = EV_CONST; r.v = x->imm; return r; }
+    if (x->op == Op::Global) { r.k = EV_ADDR; r.g = (u32)x->imm; return r; }
+    if (x->op == Op::Add && depth < 8) {
+      EVal a = evalOf(x->args[0], in, env, depth + 1), b = evalOf(x->args[1], in, env, depth + 1);
+      return add(a, b);
+    }
+    return r;
+  }
+  EVal add(EVal a, EVal b) {
+    EVal r;
+    if (a.k == EV_CONST && b.k == EV_CONST) { r.k = EV_CONST; r.v = canonW(a.v + b.v, M.wordBits); }
+    else if (a.k == EV_ADDR && b.k == EV_CONST) { r = a; r.v += b.v; }
+    else if (a.k == EV_CONST && b.k == EV_ADDR) { r = b; r.v += a.v; }
+    return r;
+  }
+  // the value instruction i computes from its operands' values
+  EVal evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env) {
+    EVal r;
+    auto arg = [&](u32 k) { return evalOf(i->args[k], in, env); };
+    if (isC(i) && !isFloatTy(i->ty)) { r.k = EV_CONST; r.v = i->imm; return r; }
+    if (i->op == Op::Global) { r.k = EV_ADDR; r.g = (u32)i->imm; return r; }
+    if (i->op == Op::Add) return add(arg(0), arg(1));
+    if (i->op == Op::Load && i->ty == IT_W) {
+      EVal a = arg(0);
+      u64 v;
+      if (a.k == EV_ADDR && rodata(a.g, a.v, i->size, v)) { r.k = EV_CONST; r.v = extConst((i64)v, i->size * 8, i->sign); }
+      return r;
+    }
+    if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
+      EVal a = arg(0), b = arg(1);
+      if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v)) r.k = EV_CONST;
+      return r;
+    }
+    if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
+      EVal a = arg(0);
+      if (a.k == EV_CONST && foldUnary(i->op, i->ty, i->args[0]->ty, a.v, i->imm, i->sign, M.wordBits, r.v)) r.k = EV_CONST;
+    }
+    return r;
+  }
+
+  // A loop whose exit evaluation decides, from the values entering it,
+  // within a budget of iterations and instructions, runs those iterations
+  // as straight code: each iteration's path through the loop is copied with
+  // its branches decided (GCC's loop_niter_by_eval, generalized to paths).
+  // The SSA repair joins the copies' values for uses after the loop.
+  bool unroll(Block* H) {
+    const u32 MAXIT = 128, MAXINSTS = 600;
+    Vec<Block*> latches, outside;
+    for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    if (latches.n != 1 || outside.n != 1) return false;
+    Block* P = outside[0], *L = latches[0];
+    Vec<u8> in;
+    in.resize(f->blocks.n);
+    in[H->id] = 1;
+    Vec<Block*> work;
+    if (!in[L->id]) { in[L->id] = 1; work.push(L); }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* p : b->preds) if (!in[p->id]) { in[p->id] = 1; work.push(p); }
+    }
+    Vec<Block*> loop;
+    for (u32 k = 0; k < in.n; k++) if (in[k]) loop.push(f->blocks[k]);
+    // the iterations' paths: blocks and the block each one came from
+    Vec<EVal> env, phis;
+    env.resize(f->nextId);
+    Vec<Block*> path;
+    Vec<u32> starts;
+    Block* exitFrom = nullptr, *exitTo = nullptr;
+    u32 insts = 0;
+    for (u32 it = 0; it < MAXIT && !exitTo; it++) {
+      starts.push(path.n);
+      Block* from = it ? L : P, *b = H;
+      for (;;) {
+        if (path.n > MAXINSTS) return false;
+        path.push(b);
+        u32 pk = 0;
+        while (b->preds[pk] != from) pk++;
+        phis.clear();
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Phi) phis.push(evalOf(i->args[pk], in, env));
+        u32 q = 0;
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue) continue;
+          if (i->op == Op::Phi) { env[i->id] = phis[q++]; continue; }
+          if (++insts > MAXINSTS) return false;
+          if (i->op == Op::Call || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
+          env[i->id] = evalInst(i, in, env);
+        }
+        Inst* t = b->term();
+        if (!t || t->op == Op::Ret) return false;
+        Block* next = t->tgt[0];
+        if (t->op == Op::CondBr) {
+          EVal c = evalOf(t->args[0], in, env);
+          if (c.k != EV_CONST) return false;
+          next = t->tgt[c.v ? 0 : 1];
+        }
+        if (next == H) { if (b != L) return false; break; }
+        if (!in[next->id]) { exitFrom = b; exitTo = next; break; }
+        from = b;
+        b = next;
+      }
+    }
+    if (!exitTo) return false;
+    starts.push(path.n);
+
+    // values used after the loop, defined in each copy
+    Vec<Inst*> outsideUsed;
+    for (u32 k = 0; k < f->blocks.n; k++) {
+      if (!in[k]) continue;
+      for (Inst* i : f->blocks[k]->insts) {
+        if (i->dead || i->op == Op::DbgValue || i == f->blocks[k]->term()) continue;
+        bool out = false;
+        for (Inst* u : i->users) out |= !in[u->bb->id];
+        if (out) outsideUsed.push(i);
+      }
+    }
+    Vec<Vec<std::pair<Block*, Inst*>>> defs;
+    defs.resize(outsideUsed.n);
+    Vec<i32> slotOf;
+    slotOf.resize(f->nextId);
+    slotOf.fill(-1);
+    for (u32 k = 0; k < outsideUsed.n; k++) slotOf[outsideUsed[k]->id] = (i32)k;
+    Vec<Inst*> map;
+    map.resize(f->nextId);
+    auto mapped = [&](Inst* a) { return in[a->bb->id] && map[a->id] ? map[a->id] : a; };
+    Block* prev = P, *at = P;
+    Vec<Inst*> vals;
+    for (u32 it = 0; it + 1 < starts.n; it++) {
+      Block* from = it ? L : P;
+      for (u32 j = starts[it]; j < starts[it + 1]; j++) {
+        Block* b = path[j];
+        Block* nb = blockAfter(at);
+        at = nb;
+        u32 pk = 0;
+        while (b->preds[pk] != from) pk++;
+        // phis first, all from the values before this block
+        vals.clear();
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Phi) vals.push(from == P ? i->args[pk] : mapped(i->args[pk]));
+        u32 q = 0;
+        for (Inst* i : b->insts) {
+          if (i->dead) continue;
+          Inst* c;
+          if (i->op == Op::Phi) c = vals[q++];
+          else if (i == b->term()) break;
+          else {
+            c = clone(i, nb);
+            for (Inst* a : i->args) addArg(c, mapped(a));
+            c->tgt[0] = c->tgt[1] = nullptr;
+          }
+          map.resize(f->nextId);
+          map[i->id] = c;
+          if (slotOf[i->id] >= 0) defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
+        }
+        // the jump from the previous copy
+        Inst* pt = prev->term();
+        if (prev == P) {
+          for (u32 q2 = 0; q2 < 2; q2++) if (pt->tgt[q2] == H) pt->tgt[q2] = nb;
+          removeEdge(P, H);
+        } else {
+          pt->tgt[0] = nb;
+        }
+        prev->succs.push(nb);
+        nb->preds.push(prev);
+        Inst* j2 = M.A.make<Inst>();
+        j2->op = Op::Br;
+        j2->ty = IT_VOID;
+        j2->id = f->nextId++;
+        j2->bb = nb;
+        j2->loc = b->term()->loc;
+        nb->insts.push(j2);
+        prev = nb;
+        from = b;
+      }
+    }
+    // the last copy continues at the exit with the exit edge's phi values
+    u32 xk = 0;
+    while (exitTo->preds[xk] != exitFrom) xk++;
+    for (Inst* x : exitTo->insts)
+      if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[xk]));
+    prev->term()->tgt[0] = exitTo;
+    prev->succs.push(exitTo);
+    exitTo->preds.push(prev);
+    // the original loop has no way in left; its edges out go
+    for (Block* b : loop)
+      for (u32 s = b->succs.n; s-- > 0;) {
+        Block* t = b->succs[s];
+        bool inside = false;
+        for (Block* x : loop) inside |= x == t;
+        if (!inside) removeEdge(b, t);
+      }
+    for (u32 k = 0; k < outsideUsed.n; k++) {
+      Inst* v = outsideUsed[k];
+      Repair r(*this, v->ty);
+      for (auto& d : defs[k]) r.define(d.first, d.second);
+      Vec<u8> skip;
+      skip.resize(f->blocks.n);
+      for (Block* b : loop) skip[b->id] = 1;
+      r.rewrite(v, &skip);
+    }
+    changed = true;
+    return true;
+  }
+
+  void unrollLoops() {
+    Vec<Block*> heads;
+    for (Block* b : f->blocks) heads.push(b);
+    // a header removed with an unrolled loop is no longer reachable
+    for (Block* h : heads) {
+      if (!h->reachable) continue;
+      dominators();
+      if (order[h->id] >= 0 && unroll(h)) irCleanup(f);
+    }
   }
 
   // A loop tested at its top, header H of phis and a few operations that
@@ -1258,14 +1512,108 @@ struct Opt {
     }
   }
 
+  // A run of stores of integer constants at one base plus constants, with
+  // no other memory access between, writes known bytes: they are stored
+  // again with the fewest wide stores (later stores override earlier ones),
+  // at the run's last store. Without misaligned accesses only aligned ones.
+  void combineConstStores(Block* b) {
+    u32 wb = M.wordBits / 8;
+    Vec<Inst*> run;
+    Vec<i16> bytes;
+    for (u32 j = 0; j <= b->insts.n; j++) {
+      Inst* s = j < b->insts.n ? b->insts[j] : nullptr;
+      if (s && s->dead) continue;
+      i64 o;
+      bool cst = s && s->op == Op::Store && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
+      Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
+      i64 o0;
+      if (cst && run.n && base == addrBase(run[0]->args[0], o0)) { run.push(s); continue; }
+      bool mem = s && (s->op == Op::Load || s->op == Op::VLoad || clobbers(s) || s->op == Op::VStore);
+      if (!s || mem) {
+        if (run.n > 1) j = flushConst(b, run, bytes, j);
+        run.clear();
+        if (cst) run.push(s);
+      }
+    }
+  }
+  // the stores of run as wide ones; returns the scan position after them
+  u32 flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
+    u32 wb = M.wordBits / 8;
+    i64 lo = INT64_MAX, hi = INT64_MIN, o;
+    Inst* base = addrBase(run[0]->args[0], o);
+    for (Inst* s : run) {
+      addrBase(s->args[0], o);
+      if (o < lo) lo = o;
+      if (o + s->size > hi) hi = o + s->size;
+    }
+    if (hi - lo > 4096) return j;
+    bytes.resize((u32)(hi - lo));
+    bytes.fill(-1);
+    for (Inst* s : run) {
+      addrBase(s->args[0], o);
+      for (u32 k = 0; k < s->size; k++) {
+        u32 sh = M.bigEndian ? 8 * (s->size - 1 - k) : 8 * k;
+        bytes[(u32)(o - lo) + k] = (i16)((u64)s->args[1]->imm >> sh & 255);
+      }
+    }
+    // alignment of the base, for targets without misaligned accesses
+    u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M.globals[(u32)base->imm].align : 1;
+    bool mis = M.features & FT_MISALIGNED;
+    Vec<std::pair<i64, u32>> plan;
+    for (u32 k = 0; k < bytes.n;) {
+      if (bytes[k] < 0) { k++; continue; }
+      u32 n = wb;
+      for (; n > 1; n /= 2) {
+        bool ok = k + n <= bytes.n;
+        for (u32 q = 0; ok && q < n; q++) ok = bytes[k + q] >= 0;
+        if (ok && !mis) ok = balign >= n && (lo + k) % n == 0;
+        if (ok) break;
+      }
+      plan.push(std::make_pair((i64)k, n));
+      k += n;
+    }
+    if (plan.n >= run.n) return j;
+    u32 at = 0;
+    while (b->insts[at] != run.back()) at++;
+    at++;
+    for (auto& p : plan) {
+      u64 v = 0;
+      for (u32 q = 0; q < p.second; q++) {
+        u32 k = M.bigEndian ? q : p.second - 1 - q;
+        v = v << 8 | (u64)bytes[(u32)p.first + k];
+      }
+      i64 off = lo + p.first;
+      Inst* a = base;
+      if (off) {
+        Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+        c->imm = off;
+        a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc);
+        addArg(a, base);
+        addArg(a, c);
+      }
+      Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+      c->imm = canonW(extConst((i64)v, p.second * 8, false), M.wordBits);
+      Inst* w = insertAt(b, at++, Op::Store, IT_VOID, run.back()->loc);
+      w->size = (u8)p.second;
+      w->aux = mis && (balign < p.second || off % p.second) ? 1 : 0;
+      addArg(w, a);
+      addArg(w, c);
+    }
+    for (Inst* s : run) kill(s);
+    return at;
+  }
+
   void run() {
     fixpoint();
     vectorize(M, f);
+    unrollLoops();
+    irCleanup(f);
+    fixpoint();
     rotateLoops();
     irCleanup(f);
     fixpoint();
     loads();
-    for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
+    for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
     splitCritical();
     irCleanup(f);

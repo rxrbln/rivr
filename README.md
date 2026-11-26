@@ -138,6 +138,16 @@ Working end to end on all targets:
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
   values meet the original's. Loop headers are left to the vectorizer.
+- Complete unrolling by evaluation (`-O1`, after vectorizing): a loop
+  whose values entering it decide when it exits is evaluated iteration by
+  iteration, following each iteration's path through the loop (GCC's
+  `loop_niter_by_eval`, generalized to paths): constants, addresses of
+  globals plus offsets, and loads of read-only data at such addresses.
+  When an exit is decided within 128 iterations and 600 instructions, the
+  iterations' paths become straight code with their branches decided, and
+  the SSA repair gives later uses the last copy's values. A copy of a
+  constant string thereby becomes stores of constants. Loads of read-only
+  data at constant addresses fold to their values anywhere.
 - Loop rotation (`-O1`, after vectorizing): a loop tested at its top,
   whose header has phis and at most 16 operations without side effects,
   gets a copy of the header at its end. The header runs once as the guard,
@@ -245,6 +255,11 @@ Working end to end on all targets:
   On 32-bit targets, loop counters must be word-sized (`i32`): 64-bit ones
   are word pairs after legalization, which comes first. On 64-bit
   targets, `i32` counters (extended after the increment) vectorize too.
+- Constant stores combine (`-O1`): a run of stores of integer constants
+  at one base plus constants, with no other memory access between, is a
+  map of known bytes (later stores override earlier ones), stored again
+  with the fewest word or narrower stores; only aligned ones on targets
+  without misaligned accesses.
 - Byte access combining (`-O1`): an `|` of shifted byte loads from
   consecutive offsets of one base is one 16-, 32- or 64-bit load, and
   consecutive byte stores of `v >> 8k` are one wide store, if no store or
@@ -473,7 +488,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 75.6 M | 43009 | 0.64x |
+| rivr `-O1` | 125.2 M | 71253 | 1.05x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -490,12 +505,14 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | store to load forwarding, stack slots to values | 0.58x |
 | x86-64: `test`, stores of immediates, RIP-relative globals | 0.62x |
 | constants folded into displacements only of sums nothing else needs | 0.64x |
+| complete unrolling by evaluation, read-only loads folded, constant stores combined | 1.05x |
 
-Hardware counters (100 million runs, `perf stat`) show where the rest
-goes: rivr executes 522 instructions per run at 7.1 per cycle (73 cycles),
-gcc `-O2` 149 at 3.0 (49 cycles). The difference is the byte loops of the
-string functions, which gcc replaces by a few wide stores for constant
-strings and libc's vector `strcmp`. Store to load forwarding conflicts
+Hardware counters (100 million runs, `perf stat`) before unrolling: rivr
+executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`
+149 at 3.0 (49 cycles). The difference was the byte loops of the string
+functions, which gcc replaces by a few wide stores for constant strings
+and libc's vector `strcmp`. Unrolling the copies of constant strings
+brought rivr to 311 instructions and 46 cycles. Store to load forwarding conflicts
 are rare in rivr's code (2.3 million, gcc's 236 million); removing the
 record copy of `Proc_1` altogether saves 2 cycles per run.
 
