@@ -8,6 +8,7 @@
 // memory accesses and through explicit SExt/ZExt normalization.
 enum class Op : u8 {
   Const, Arg, Slot, Global,
+  Func,              // address of function imm
   Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrL, ShrA,
   RotL, RotR,        // imm = width in bits, the result is zero extended from it
   Neg, Not,
@@ -16,6 +17,7 @@ enum class Op : u8 {
   SExt, ZExt,        // imm = source bit width
   Load, Store,       // size in bytes, sign for loads
   Phi, Call, Syscall,
+  CallInd,           // call of function address args[0], signature M.sigs[imm]
   Br, CondBr, Ret,
   // multi-way branches, their targets are the block's successors in order:
   // Switch(v, c1, ..., cn) goes to succs[k] for v == ck, else succs[0]
@@ -102,7 +104,9 @@ struct Block {
 // debug descriptions from the frontend, only with -g
 struct DbgMember { Sym name; u32 type; u64 off; };  // enumerators: off is the value
 struct DbgType {
-  enum Kind : u8 { Base, Pointer, Array, Struct, Enum, Volatile } kind = Base;
+  // Function: a subroutine type, result elem (when count is 1), the
+  // parameters' types in members
+  enum Kind : u8 { Base, Pointer, Array, Struct, Enum, Volatile, Function } kind = Base;
   u8 encoding = 0;      // DW_ATE_*
   u32 size = 0;
   Sym name = 0;
@@ -129,6 +133,13 @@ struct Slot { u32 size, align; };
 // (float with fp), or the stack argument area at off (single, 4 bytes:
 // a float member of an aggregate's memory image)
 struct ArgLoc { bool stack = false; bool fp = false, single = false; u16 reg = 0; i32 off = 0; };
+// a signature's locations of the parameter words (locFirst[k] is the
+// first of Arg k), the result words, the stack argument bytes
+struct CallSig {
+  Vec<ArgLoc> locs, rets;
+  Vec<u32> locFirst;
+  u32 argStack = 0;
+};
 enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32 };
 
 struct IRFunc {
@@ -139,11 +150,7 @@ struct IRFunc {
   bool retVal = false;
   u8 retTy = IT_VOID;
   Vec<u8> paramTy;
-  // calling convention: locations of the parameter words (locFirst[k] is
-  // the first of Arg k), the result words, the stack argument bytes
-  Vec<ArgLoc> locs, rets;
-  Vec<u32> locFirst;
-  u32 argStack = 0;
+  CallSig abi;           // calling convention
   Vec<DbgVar> dbgVars;  // by frontend variable id
   i32 dbgRet = -1;       // DbgType of the result
   Vec<Block*> blocks;
@@ -226,9 +233,11 @@ struct IRModule {
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;
   Vec<u8> escapes;        // by global: its address may be in other hands (escapeAnalysis)
+  Vec<CallSig> sigs;      // signatures of indirect calls
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
+inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 bool isPure(Op o);
 inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }

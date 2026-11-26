@@ -7,7 +7,7 @@
 namespace ppc {
 
 enum Reg : u32 {
-  R0 = 0, R1 = 1, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31,
+  R0 = 0, R1 = 1, R2 = 2, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31,
   F0 = 64, F1 = 65, F31 = 95,  // FPRs as their own class, singles in double format
   V0 = 96,                     // VMX v0..v31 (VSX vs32..vs63), the vector class
 };
@@ -63,6 +63,7 @@ enum Op : u16 {
   VMLADDUHM,                             // d, a, b, c: a * b + c in 16-bit lanes
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                           // d = address of block sym (bcl, uses LR) / mtctr s, bctr
+  P_CALLR, P_LAF,                        // call s (ELFv2: in r12, r2 kept) / d = address of function sym
   OP_COUNT
 };
 

@@ -1,0 +1,57 @@
+// function values: in variables, struct fields and arrays, passed,
+// returned, compared and cast; calls through them with structs, floats
+// and stack arguments
+struct V { f64 x; f64 y; }
+struct Ops { fn i64(i64, i64) op; fn(*i64) bump; i64 bias; }
+
+fn i64 add(i64 a, i64 b) { a + b }
+fn i64 sub(i64 a, i64 b) { a - b }
+fn i64 mul(i64 a, i64 b) { a * b }
+fn i64 low(i64 a, i64 b) { if a < b { a } else b }
+fn inc(*i64 p) { *p += 1; }
+fn i64 apply(fn i64(i64, i64) f, i64 a, i64 b) { f(a, b) }
+fn fn i64(i64, i64) choose(i64 k) {
+    if k == 0 { return add; }
+    if k == 1 { return sub; }
+    mul
+}
+fn V twist(V v, f64 k) { V r; r.x = v.y * k; r.y = v.x; r }
+fn f64 nine(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, i64 j, i64 k, i64 l, i64 m, i64 n, i64 o, i64 p) {
+    a + i * 10.0 + (j + p * 100) as f64 * 1000.0
+}
+// recursive through a global function value, set at run time
+fn i64(i64) next;
+fn i64 fact(i64 n) {
+    if n <= 1 { return 1; }
+    n * next(n - 1)
+}
+
+fn main() {
+    fn i64(i64, i64) f = add;
+    println(f(2, 3) + apply(sub, 10, 4) * 100);
+    [fn i64(i64, i64); 4] ops = [add, sub, mul, low];
+    i64 s = 0;
+    i64 i = 0;
+    while i < 8 { s = s * 10 + ops[i % 4](i + 3, 2) % 10; i += 1; }
+    println(s);
+    Ops t;
+    t.op = choose(2);
+    t.bump = inc;
+    t.bias = 5;
+    t.bump(&t.bias);
+    println(t.op(t.bias, 7) + choose(1)(9, 4) * 1000);
+    println((f == add) as i64 + (f != sub) as i64 * 10 + (t.op == mul) as i64 * 100);
+    *u8 raw = add as *u8;
+    fn i64(i64, i64) back = raw as fn i64(i64, i64);
+    println(back(20, 22));
+    fn V(V, f64) tw = twist;
+    V v;
+    v.x = 1.5;
+    v.y = 2.0;
+    V w = tw(tw(v, 3.0), 0.5);
+    println((w.x * 100.0) as i64 * 1000 + (w.y * 10.0) as i64);
+    fn f64(f64, f64, f64, f64, f64, f64, f64, f64, f64, i64, i64, i64, i64, i64, i64, i64) nn = nine;
+    println(nn(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3, 0, 0, 0, 0, 0, 4) as i64);
+    next = fact;
+    println(next(10) + (next == fact) as i64);
+}

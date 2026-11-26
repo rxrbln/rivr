@@ -271,6 +271,21 @@ struct Lower {
       t->dbgIndex = M.dbgTypes.n;
       return t->dbgIndex - 1;
     }
+    // a function value: a pointer to its subroutine type
+    if (t->kind == Type::Fn) {
+      DbgType fd;
+      fd.kind = DbgType::Function;
+      if (t->elem->kind != Type::Void) { fd.elem = dbgType(t->elem); fd.count = 1; }
+      for (Type* p : t->params) fd.members.push(DbgMember{0, dbgType(p), 0});
+      M.dbgTypes.push(std::move(fd));
+      DbgType d;
+      d.kind = DbgType::Pointer;
+      d.elem = M.dbgTypes.n - 1;
+      d.size = (u32)t->size();
+      M.dbgTypes.push(std::move(d));
+      t->dbgIndex = M.dbgTypes.n;
+      return t->dbgIndex - 1;
+    }
     if (t->kind == Type::Struct) {
       // the index first: members may point back to the struct
       M.dbgTypes.add();
@@ -424,13 +439,34 @@ struct Lower {
     AbiSig& s = sigs[g->index];
     if (sigDone[g->index]) return s;
     sigDone[g->index] = 1;
-    Vec<AbiArg> ps;
-    for (Param& p : g->params) abiArg(p.var->ty, ps.add());
-    AbiArg r;
-    if (g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main") r.ty = IT_W;
-    else abiArg(g->ret, r);
-    abiSignature(M, ps, r, s);
+    bool mainVoid = g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main";
+    signature(g->ty, mainVoid, s);
     return s;
+  }
+  void signature(Type* ft, bool retWord, AbiSig& s) {
+    Vec<AbiArg> ps;
+    for (Type* p : ft->params) abiArg(p, ps.add());
+    AbiArg r;
+    if (retWord) r.ty = IT_W;
+    else abiArg(ft->elem, r);
+    abiSignature(M, ps, r, s);
+  }
+  // the signature of calls through a function type, its locations in
+  // M.sigs; arena allocated, nested calls add more while one is in use
+  Vec<AbiSig*> typeSigs;
+  u32 sigOfType(Type* ft) {
+    if (!ft->sigIndex) {
+      AbiSig& s = *M.A.make<AbiSig>();
+      typeSigs.push(&s);
+      signature(ft, false, s);
+      CallSig& c = M.sigs.add();
+      for (ArgLoc& l : s.locs) c.locs.push(l);
+      for (ArgLoc& l : s.rets) c.rets.push(l);
+      for (u32 x : s.locFirst) c.locFirst.push(x);
+      c.argStack = s.argStack;
+      ft->sigIndex = M.sigs.n;
+    }
+    return ft->sigIndex - 1;
   }
   // a piece of the aggregate at a, and back
   Inst* loadPiece(Inst* a, const AbiPiece& x) {
@@ -762,21 +798,25 @@ struct Lower {
       mem.clear();
       return ity(e->ty) == IT_I64 ? conv(Op::Ext64, c, IT_I64, true) : c;
     }
-    Func* g = e->fn;
-    AbiSig& s = sigOf(g);
+    // direct, or through a function value (its target first)
+    Type* ft = e->fn ? e->fn->ty : e->a->ty->plain();
+    u32 si = e->fn ? 0 : sigOfType(ft);
+    AbiSig& s = e->fn ? sigOf(e->fn) : *typeSigs[si];
+    Type* ret = ft->elem;
+    if (!e->fn) av.push(rval(e->a));
     Inst* res = nullptr;
-    if (s.sret) { res = slotAt(newSlot(g->ret)); av.push(res); }
-    for (u32 k = 0; k < e->args.n; k++) argPieces(e->args[k], g->params[k].var->ty, s.params[k], av);
-    Inst* c = emit(Op::Call);
+    if (s.sret) { res = slotAt(newSlot(ret)); av.push(res); }
+    for (u32 k = 0; k < e->args.n; k++) argPieces(e->args[k], ft->params[k], s.params[k], av);
+    Inst* c = emit(e->fn ? Op::Call : Op::CallInd);
     for (Inst* a : av) addArg(c, a);
-    c->imm = g->index;
+    c->imm = e->fn ? e->fn->index : si;
     // the callee may read and write any slot whose address escaped
     memSync();
     mem.clear();
-    if (g->ret->kind != Type::Struct) {
-      c->ty = ity(g->ret);
+    if (ret->kind != Type::Struct) {
+      c->ty = ity(ret);
       // rivr callees return narrow results normalized, except RV64 u32
-      return rvU32(g->ret) ? fromAbi(c, g->ret) : c;
+      return rvU32(ret) ? fromAbi(c, ret) : c;
     }
     if (s.sret) { c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID; return res; }
     // the result pieces, the first the call's value, into a copy
@@ -790,7 +830,7 @@ struct Lower {
       r->ty = ps[k].ty;
       rs.push(r);
     }
-    res = slotAt(newSlot(g->ret));
+    res = slotAt(newSlot(ret));
     for (u32 k = 0; k < ps.n; k++) storePiece(res, rs[k], ps[k]);
     return res;
   }
@@ -863,6 +903,7 @@ struct Lower {
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
     case EK::Name:
+      if (e->fn) { Inst* g = emit(Op::Func); g->imm = e->fn->index; return vn(g); }
       if (e->var->value) return rval(e->var->value);
       if (e->var->mem) return load(slotAddr(e->var), e->ty);
       return readVar(e->var->id, cur);
@@ -1123,10 +1164,10 @@ struct Lower {
     cur = newBlock(true);
     // the parameters as the calling convention passes them
     AbiSig& sig = sigOf(fn);
-    for (ArgLoc& l : sig.locs) f->locs.push(l);
-    for (ArgLoc& l : sig.rets) f->rets.push(l);
-    for (u32 x : sig.locFirst) f->locFirst.push(x);
-    f->argStack = sig.argStack;
+    for (ArgLoc& l : sig.locs) f->abi.locs.push(l);
+    for (ArgLoc& l : sig.rets) f->abi.rets.push(l);
+    for (u32 x : sig.locFirst) f->abi.locFirst.push(x);
+    f->abi.argStack = sig.argStack;
     Vec<Inst*> pargs;
     auto arg = [&](u8 ty) {
       Inst* a = emit(Op::Arg);

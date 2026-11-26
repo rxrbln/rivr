@@ -71,12 +71,13 @@ enum Op : u16 {
   KMOVK1,                                // k1 from general s
   LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
+  P_CALLR, P_LAF,                        // call *s / d = address of function sym
   OP_COUNT
 };
 
 enum Cond : u8 { CB = 2, CAE = 3, CE = 4, CNE = 5, CBE = 6, CA = 7, CP = 10, CNP = 11, CL = 12, CLE = 14 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
-enum RelKind : u16 { REL_PC32 };
+enum RelKind : u16 { REL_PC32, REL_CALL32 };
 
 extern const u32 argRegs[6];
 

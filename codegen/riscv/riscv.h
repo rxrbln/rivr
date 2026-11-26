@@ -48,6 +48,7 @@ enum Op : u16 {
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
+  P_CALLR, P_LAF,                           // jalr s / d = address of function sym
   OP_COUNT
 };
 
@@ -73,7 +74,7 @@ inline MInst mU(u16 op, u32 rd, i64 imm) { MInst m; m.op = op; m.nd = 1; m.r[0] 
 inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
-enum RelKind : u16 { REL_PCREL_PAIR };
+enum RelKind : u16 { REL_PCREL_PAIR, REL_CALL_PAIR };
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 

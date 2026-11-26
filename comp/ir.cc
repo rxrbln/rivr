@@ -4,14 +4,14 @@
 #include "ir.h"
 
 static const char* opNames[] = {
-  "const", "arg", "slot", "global",
+  "const", "arg", "slot", "global", "func",
   "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
   "rotl", "rotr",
   "neg", "not", "bswap",
   "eq", "ne", "lts", "les", "ltu", "leu",
   "sext", "zext",
   "load", "store",
-  "phi", "call", "syscall",
+  "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
   "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst",
@@ -36,7 +36,7 @@ const char* featureName(u32 bit) {
 bool isPure(Op o) {
   switch (o) {
   // VLen sets the lanes of the following vector operations
-  case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
+  case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
   case Op::Switch: case Op::JumpTable:
   case Op::VLen: case Op::VStore: case Op::VDone:
     return false;
@@ -55,7 +55,7 @@ static bool hasAddress(Inst* x) {
     Inst* v = work.back();
     work.pop();
     if (v->op == Op::Slot || v->op == Op::Global) return true;
-    if (v->op == Op::Const || v->op == Op::Load || v->op == Op::Arg || v->op == Op::Call) continue;
+    if (v->op == Op::Const || v->op == Op::Load || v->op == Op::Arg || isCall(v->op) || v->op == Op::Func) continue;
     bool dup = false;
     for (Inst* s2 : seen) dup |= s2 == v;
     if (dup) continue;
@@ -262,7 +262,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
-        case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
+        case Op::Call: case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
         default: break;
         }
         for (u32 k = 0; k < i->args.n; k++) fprintf(out, "%s%%%u", k ? ", " : " ", i->args[k]->id);

@@ -94,10 +94,10 @@ struct Sel : ISel {
       put(m);
       return t;
     }
-    case ::Op::Global: {
+    case ::Op::Global: case ::Op::Func: {
       u32 t = newV();
       MInst m;
-      m.op = P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
+      m.op = i->op == ::Op::Func ? P_LAF : P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
       put(m);
       return t;
     }
@@ -221,20 +221,23 @@ struct Sel : ISel {
   }
 
   void call(Inst* i) {
-    IRFunc* g = callee(i);
+    const CallSig& g = callSig(i);
+    // an indirect call's target comes first
+    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    const Vec<ArgLoc>& al = g->locs;
-    if (g->argStack > mf.outArgs) mf.outArgs = g->argStack;
-    MInst c = mP(P_CALL);
+    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    const Vec<ArgLoc>& al = g.locs;
+    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) put(mS(fp(av[k]) ? STRD : STRX, SP, av[k], al[k].off));
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) { put(mov(argReg(al[k]), av[k])); c.aux |= argBit(argReg(al[k])); }
-    c.sym = (u32)i->imm;
+    if (first) { c.nu = 1; c.r[0] = tgt; }
+    else c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g->rets[0])));
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g.rets[0])));
   }
 
   void syscall(Inst* i) {
@@ -381,8 +384,8 @@ struct Sel : ISel {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
-    case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
-    case ::Op::CallRes: put(mov(v(i), argReg(callee(i->args[0])->rets[(u32)i->imm]))); break;
+    case ::Op::Const: case ::Op::Slot: case ::Op::Global: case ::Op::Func: break;
+    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) put(mov(v(i), argReg(l)));
@@ -454,7 +457,7 @@ struct Sel : ISel {
     case ::Op::ZExt: put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
-    case ::Op::Call: call(i); break;
+    case ::Op::Call: case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
@@ -482,7 +485,7 @@ struct Sel : ISel {
     }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) { copyTo(argReg(f.rets[k]), i->args[k]); r.aux |= retBit(f.rets[k]); }
+      for (u32 k = 0; k < i->args.n; k++) { copyTo(argReg(f.abi.rets[k]), i->args[k]); r.aux |= retBit(f.abi.rets[k]); }
       put(r);
       break;
     }
@@ -492,7 +495,7 @@ struct Sel : ISel {
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.locs)
+    for (ArgLoc& l : f.abi.locs)
       if (!l.stack) e.aux |= argBit(argReg(l));
     put(e);
   }

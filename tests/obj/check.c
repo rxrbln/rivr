@@ -36,6 +36,9 @@ double lateD(double a, double b, double c, double d, double e, double f, double 
 long long lateI(long long a, long long b, long long c, long long d, long long e, long long f, long long g, struct I2 s, long long z);
 long long mixed(struct C3 c, double x, struct I3 m, struct F2 f, int k);
 double tenD(double a, double b, double c, double d, double e, double f, double g, double h, double i, float j);
+long long callback(long long (*f)(long long), long long x);
+double callbackD2(struct D2 (*f)(struct D2, double), struct D2 d);
+long long (*pickFn(void))(long long, long long);
 struct I2 makeI2(long long x);
 struct I3 makeI3(long long x);
 struct F2 makeF2(float x);
@@ -44,6 +47,11 @@ struct FI makeFI(float x);
 struct DI makeDI(double x);
 struct C3 makeC3(unsigned char x);
 struct H4 makeH4(float x);
+
+// called from rivr; data through the TOC pointer on ppc64
+static long long scaleBy = 2;
+static long long twice(long long x) { return scaleBy * x; }
+static struct D2 swapD2(struct D2 d, double k) { struct D2 r; r.a = d.b * k; r.b = d.a; return r; }
 
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -103,6 +111,9 @@ int check(void) {
   struct H4 rh4 = makeH4(1.5f * k);
   if (rh4.a != 1.5f || rh4.b != 2.5f || rh4.c != 3.5f || rh4.d != 4.5f) return 30;
   if (tenD(1 * k, 2, 3, 4, 5, 6, 7, 8, 9, 0.5f) != 1 + 80 + 900 + 500) return 31;
+  if (callback(twice, 20 * k) != 41) return 32;
+  if (callbackD2(swapD2, d2) != 6.0 + 10.0) return 33;
+  if (pickFn()(6 * k, 7) != 43) return 34;
   return 0;
 }
 

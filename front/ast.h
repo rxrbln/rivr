@@ -8,11 +8,13 @@ struct StructDecl;
 struct EnumDecl;
 
 struct Type {
-  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Error } kind = Void;
+  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Fn, Error } kind = Void;
   u8 bits = 0;
   bool sign = false;
-  Type* elem = nullptr;
+  Type* elem = nullptr;   // Fn: the result type
   u64 len = 0;
+  Vec<Type*> params;      // Fn: parameter types
+  u32 sigIndex = 0;       // Fn: IRModule::sigs index + 1 after lowering
   Type* ptrTo = nullptr;  // cached pointer type
   Vec<Type*> arrays;      // cached array types of this element
   u32 dbgIndex = 0;       // DbgType index + 1, with -g
@@ -43,16 +45,19 @@ struct Types {
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
   Type* volat(Type* t);
+  Type* fn(Type* ret, const Vec<Type*>& params);  // interned, equal ones are one
+  Vec<Type*> fns;
 };
 extern Types types;
 const char* typeName(Type* t);
 
 struct TypeExpr {
-  enum K : u8 { Name, Ptr, Array, Volatile } k = Name;
+  enum K : u8 { Name, Ptr, Array, Volatile, Fn } k = Name;
   Loc loc;
   Sym name = 0;
-  TypeExpr* elem = nullptr;
+  TypeExpr* elem = nullptr;   // Fn: the result type, null for none
   u64 len = 0;
+  Slice<TypeExpr*> params;
 };
 
 struct Var;
@@ -174,6 +179,7 @@ struct Func {
   bool used = false;
   bool inlineHint = false;  // 'inline fn'
   Vec<Var*> vars;
+  Type* ty = nullptr;  // its function type
 };
 
 struct Module {

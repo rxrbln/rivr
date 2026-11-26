@@ -18,7 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve",
   "whilelt", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "adr", "br",
+  "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
 
@@ -89,7 +89,7 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     for (u32 k = 0; k < 17; k++)
       if (m.aux >> k & 1) defs.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
     break;
-  case P_CALL:
+  case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 17; k++)
       if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
     // results: x0, x1, v0-v3
@@ -367,8 +367,9 @@ struct A64Emitter : Emitter {
     }
     case SVC: b32(0xD4000001); break;
     case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
-    case P_LA:
-      reloc(REL_ADRP_ADD, RS_DATA, m.sym);
+    case P_CALLR: b32(0xD63F0000 | E(m.r[0]) << 5); break;
+    case P_LA: case P_LAF:
+      reloc(REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(0x90000000 | E(m.r[0]));
       b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
       break;
@@ -439,7 +440,7 @@ const char* ARM::regName(u32 r, char* buf) {
 
 u8 ARM::symKind(u16 op) {
   if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == ADRB) return SYM_BLOCK;
-  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }

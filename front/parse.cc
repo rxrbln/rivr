@@ -84,6 +84,16 @@ struct Parser {
     } else if (accept(T_VOLATILE)) {
       te->k = TypeExpr::Volatile;
       te->elem = type();
+    } else if (accept(T_FN)) {
+      // fn R(A, B): a function's address, R absent for none
+      te->k = TypeExpr::Fn;
+      if (!is(T_LPAREN)) te->elem = type();
+      expect(T_LPAREN);
+      Vec<TypeExpr*> ps;
+      if (!is(T_RPAREN))
+        do ps.push(type()); while (accept(T_COMMA));
+      expect(T_RPAREN);
+      te->params = A.slice(ps);
     } else if (accept(T_LBRACK)) {
       te->k = TypeExpr::Array;
       te->elem = type();
@@ -172,15 +182,19 @@ struct Parser {
         x->a = e;
         x->sym = expect(T_IDENT).sym;
         e = x;
-      } else if (is(T_LPAREN) && e->k == EK::Name) {
+      } else if (is(T_LPAREN)) {
+        // a name calls a function or a function value; other callees are a
+        Expr* x = e;
+        if (e->k != EK::Name) { x = mk(EK::Call, cur().loc); x->a = e; }
         i++;
-        e->k = EK::Call;
+        x->k = EK::Call;
         Vec<Expr*> args;
         if (!is(T_RPAREN)) {
           do args.push(expr()); while (accept(T_COMMA));
         }
         expect(T_RPAREN);
-        e->args = A.slice(args);
+        x->args = A.slice(args);
+        e = x;
       } else {
         return e;
       }
@@ -362,6 +376,13 @@ struct Parser {
   // skip over a type without diagnostics, false if it is not one
   bool skipType() {
     if (accept(T_STAR) || accept(T_VOLATILE)) return skipType();
+    if (accept(T_FN)) {
+      if (!is(T_LPAREN) && !skipType()) return false;
+      if (!accept(T_LPAREN)) return false;
+      if (accept(T_RPAREN)) return true;
+      do if (!skipType()) return false; while (accept(T_COMMA));
+      return accept(T_RPAREN);
+    }
     if (accept(T_LBRACK))
       return skipType() && accept(T_SEMI) && accept(T_INT) && accept(T_RBRACK);
     return accept(T_IDENT);
@@ -370,7 +391,7 @@ struct Parser {
   // C-like declaration: a type followed by a name and '=' or ';'
   bool startsDecl() {
     Tok k = cur().k;
-    if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE) return false;
+    if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN) return false;
     u32 save = i;
     bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI);
     i = save;

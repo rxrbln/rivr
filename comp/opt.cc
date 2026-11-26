@@ -119,6 +119,15 @@ struct Opt {
   bool simplifyInst(Inst* i) {
     i64 r;
     if (i->op == Op::Load) return foldLoad(i);
+    // a call of a known function is direct (the types match, so the convention)
+    if (i->op == Op::CallInd && i->args[0]->op == Op::Func) {
+      Inst* t = i->args[0];
+      i->op = Op::Call;
+      i->imm = t->imm;
+      removeUser(t, i);
+      i->args.erase(0);
+      return true;
+    }
     // lane masks are no scalar truth values
     if (isVecTy(i->ty) && isCmp(i->op)) return false;
     if (binary(i->op)) {
@@ -866,7 +875,7 @@ struct Opt {
   // its constant offset in it when known (-1 otherwise)
   bool writes(Inst* i, bool slot, u32 obj, i64& off) {
     off = -1;
-    if (i->op == Op::Call || i->op == Op::Syscall) return !slot;
+    if (isCall(i->op) || i->op == Op::Syscall) return !slot;
     if (i->op != Op::Store && i->op != Op::VStore) return false;
     Inst* o = object(i->args[0]);
     if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj) return false;
@@ -899,7 +908,7 @@ struct Opt {
     for (IRFunc* g : M.funcs)
       for (Block* b : g->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call && (u32)i->imm == M.mainIdx) mainEntry = false;
+          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) mainEntry = false;
     if (mainEntry) {
       const Global& gl = M.globals[km.obj];
       for (u32 k = 0; k < (u32)size; k++) init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k] : 0;
@@ -1004,7 +1013,7 @@ struct Opt {
           if (i->dead || i->op == Op::DbgValue) continue;
           if (i->op == Op::Phi) { env[i->id] = phis[q++]; continue; }
           if (++insts > MAXINSTS) return false;
-          if (i->op == Op::Call || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
+          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
           env[i->id] = evalInst(i, in, env);
         }
         Inst* t = b->term();
@@ -1438,7 +1447,7 @@ struct Opt {
       if (i->dead) continue;
       // calls write globals by name, but no slot whose address stays here;
       // volatile accesses order those of memory other hands may reach
-      if (i->op == Op::Call || i->op == Op::Syscall || i->vol) {
+      if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
         keep.clear();
         for (Inst* x : av) {
           Inst* o = object(x->args[0]);
@@ -1568,7 +1577,7 @@ struct Opt {
     changed = true;
     return i;
   }
-  static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::Call || i->op == Op::Syscall || i->vol; }
+  static bool clobbers(Inst* i) { return i->op == Op::Store || isCall(i->op) || i->op == Op::Syscall || i->vol; }
   // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big
   // endian (8 (n - 1 - d)); order 1 for little, 2 for big endian
   static u32 byteOrder(const i64* d, const u32* sh, u32 n) {

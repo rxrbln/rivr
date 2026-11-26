@@ -88,7 +88,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     work.pop();
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (i->op == Op::Call && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
   }
 
   o.ir = &M;

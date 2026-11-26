@@ -27,8 +27,9 @@ struct ISel {
   static u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
   // the calling convention's location of a parameter word (comp/abi.cc)
-  const ArgLoc& paramLoc(Inst* arg) { return f.locs[f.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }
-  IRFunc* callee(Inst* call) { return M.funcs[(u32)call->imm]; }
+  const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }
+  // the signature of a direct or indirect (target args[0]) call
+  const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
@@ -191,6 +192,7 @@ struct ISel {
       if (a->op == Op::Const) { kind = isFloatTy(a->ty) ? DK_FCONST : DK_CONST; val = a->imm; }
       else if (a->op == Op::Slot) { kind = DK_SLOTADDR; val = a->imm; }
       else if (a->op == Op::Global) { kind = DK_GLOBAL; val = a->imm; }
+      else if (a->op == Op::Func) { kind = DK_FUNC; val = a->imm; }
       else m.r[k] = v(a);
       setDbgKind(m, k, kind);
       if (k == 0) m.imm = val;

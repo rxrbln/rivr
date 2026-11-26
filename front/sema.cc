@@ -11,7 +11,7 @@ u64 Type::size() const {
   case Void: return 0;
   case Bool: return 1;
   case Int: case Float: return bits / 8;
-  case Ptr: return types.ptrBytes;
+  case Ptr: case Fn: return types.ptrBytes;
   case Array: return elem->size() * len;
   case Struct: return sd->size;
   case Error: return 0;
@@ -53,6 +53,7 @@ Type* Types::volat(Type* t) {
     Type* q = A.make<Type>();
     q->kind = t->kind; q->bits = t->bits; q->sign = t->sign; q->elem = t->elem; q->len = t->len;
     q->sd = t->sd; q->ed = t->ed;
+    for (Type* p : t->params) q->params.push(p);
     q->vol = true;
     q->base = t;
     t->volTo = q;
@@ -66,6 +67,20 @@ bool Type::anyVol() const {
   if (kind == Struct)
     for (Field& f : sd->fields) if (f.ty && f.ty->anyVol()) return true;
   return false;
+}
+
+Type* Types::fn(Type* ret, const Vec<Type*>& ps) {
+  for (Type* f : fns) {
+    bool same = f->elem == ret && f->params.n == ps.n;
+    for (u32 k = 0; same && k < ps.n; k++) same = f->params[k] == ps[k];
+    if (same) return f;
+  }
+  Type* t = A.make<Type>();
+  t->kind = Type::Fn;
+  t->elem = ret;
+  for (Type* p : ps) t->params.push(p);
+  fns.push(t);
+  return t;
 }
 
 Type* Types::array(Type* e, u64 n) {
@@ -90,6 +105,19 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Float: snprintf(b, n, "f%u", t->bits); break;
   case Type::Struct: snprintf(b, n, "%s", S(t->sd->name)); break;
   case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
+  case Type::Fn: {
+    size_t k = (size_t)snprintf(b, n, "fn");
+    if (t->elem->kind != Type::Void && k + 1 < n) { b[k++] = ' '; typeStr(t->elem, b + k, n - k); k += strlen(b + k); }
+    for (u32 j = 0; j < t->params.n && k + 2 < n; j++) {
+      b[k++] = j ? ',' : '(';
+      if (j && k + 1 < n) b[k++] = ' ';
+      typeStr(t->params[j], b + k, n - k);
+      k += strlen(b + k);
+    }
+    if (!t->params.n && k + 1 < n) b[k++] = '(';
+    if (k + 1 < n) { b[k++] = ')'; b[k] = 0; }
+    break;
+  }
   case Type::Array: {
     char e[96];
     typeStr(t->elem, e, sizeof e);
@@ -178,6 +206,21 @@ struct Sema {
     }
     case TypeExpr::Ptr: return types.ptr(resolve(te->elem));
     case TypeExpr::Volatile: return types.volat(resolve(te->elem));
+    case TypeExpr::Fn: {
+      Type* r = te->elem ? resolve(te->elem)->plain() : types.tvoid;
+      Vec<Type*> ps;
+      for (TypeExpr* p : te->params) {
+        Type* t = resolve(p)->plain();
+        if (t->kind == Type::Array) { errorAt(p->loc, "array parameters are not supported, pass a pointer or a struct"); return types.terr; }
+        if (bad(t)) return t;
+        complete(t);
+        ps.push(t);
+      }
+      if (bad(r)) return r;
+      if (r->kind == Type::Array) { errorAt(te->elem->loc, "functions cannot return arrays, return a struct or pass a pointer"); return types.terr; }
+      complete(r);
+      return types.fn(r, ps);
+    }
     case TypeExpr::Array: {
       Type* e = resolve(te->elem);
       if (bad(e)) return e;
@@ -434,7 +477,7 @@ struct Sema {
       return fail;
     }
     if (cmp) {
-      bool ok = ta->isNum() || ta->kind == Type::Ptr || (ta->kind == Type::Bool && (op == T_EQ || op == T_NE));
+      bool ok = ta->isNum() || ta->kind == Type::Ptr || ((ta->kind == Type::Bool || ta->kind == Type::Fn) && (op == T_EQ || op == T_NE));
       if (!ok) errorAt(e->loc, "cannot compare values of type '%s'", typeName(ta));
       checkTautology(e, ta);
       return types.tbool;
@@ -446,7 +489,36 @@ struct Sema {
     return ta;
   }
 
+  // a call of a function value: its type gives parameters and result
+  Type* callValue(Expr* e) {
+    Type* ft = value(e->a, nullptr);
+    if (bad(ft)) { for (Expr* a : e->args) expr(a, nullptr); return ft; }
+    if (ft->kind != Type::Fn) {
+      errorAt(e->a->loc, "call of '%s', not a function", typeName(ft));
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
+    if (e->args.n != ft->params.n)
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", typeName(ft), ft->params.n, ft->params.n == 1 ? "" : "s", e->args.n);
+    for (u32 k = 0; k < e->args.n; k++) {
+      if (k >= ft->params.n) { expr(e->args[k], nullptr); continue; }
+      same(e->args[k]->loc, value(e->args[k], ft->params[k]), ft->params[k]);
+    }
+    return ft->elem;
+  }
+
   Type* call(Expr* e) {
+    if (e->a) return callValue(e);
+    // a variable of a function type is called through
+    if (Var* v = lookup(e->sym))
+      if (v->ty->plain()->kind == Type::Fn || !findFn(e->sym)) {
+        Expr* n = m.A.make<Expr>();
+        n->k = EK::Name;
+        n->loc = e->loc;
+        n->sym = e->sym;
+        e->a = n;
+        return callValue(e);
+      }
     if (e->sym == symSyscall && !findFn(e->sym)) {
       if (e->args.n < 1 || e->args.n > 7) errorAt(e->loc, "syscall takes 1 to 7 arguments");
       for (Expr* a : e->args) {
@@ -483,6 +555,10 @@ struct Sema {
     if (to->isInt() && fi) return true;
     if ((to->isFloat() && from->isNum()) || (from->isFloat() && to->isNum())) return true;
     if (to->kind == Type::Ptr && from->kind == Type::Ptr) return true;
+    // function addresses: to and from pointers, words, other function types
+    bool tf = to->kind == Type::Fn, ff = from->kind == Type::Fn;
+    if ((tf || ff) && (to->kind == Type::Ptr || from->kind == Type::Ptr || tf == ff)) return true;
+    if ((tf && from->isInt() && from->bits == types.ptrBytes * 8) || (ff && to->isInt() && to->bits == types.ptrBytes * 8)) return true;
     if (to->kind == Type::Ptr && from->isInt() && from->bits == types.ptrBytes * 8) return true;
     if (from->kind == Type::Ptr && to->isInt() && to->bits == types.ptrBytes * 8) return true;
     return from->plain() == to->plain();
@@ -523,6 +599,13 @@ struct Sema {
     case EK::Bool: t = types.tbool; break;
     case EK::Str: t = types.ptr(types.tu8); break;
     case EK::Name:
+      // a function as a value is its address
+      if (!lookup(e->sym) && findFn(e->sym)) {
+        e->fn = findFn(e->sym);
+        if (e->fn != fn) e->fn->used = true;
+        t = e->fn->ty;
+        break;
+      }
       if (Var* v = name(e)) { v->read = true; t = v->ty; }
       break;
     case EK::Unary:
@@ -955,6 +1038,9 @@ struct Sema {
         complete(t);
         p.var = newVar(p.name, p.loc, t, p.mut, true);
       }
+      Vec<Type*> pts;
+      for (Param& p : f->params) pts.push(p.var->ty->plain());
+      f->ty = types.fn(f->ret->plain(), pts);
       scope.clear();
     }
     for (Func* f : m.funcs) {

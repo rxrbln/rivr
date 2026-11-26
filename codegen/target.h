@@ -36,7 +36,7 @@ const u16 OP_DBG = 0xffff;
 // a jump table entry, 4 bytes in the code: the offset of block sym from
 // block aux (the table's own block, placed after the function's code)
 const u16 OP_TABLE = 0xfffe;
-enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR, DK_GLOBAL };
+enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR, DK_GLOBAL, DK_FUNC };
 
 
 // call frame information recorded by finalize for .debug_frame

@@ -60,7 +60,7 @@ const OpInfo info[OP_COUNT] = {
   {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
-  {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0},
+  {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
 };
 
 static const char* fpNames[32] = {
@@ -145,7 +145,7 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
-  case P_CALL:
+  case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     defs.push(A0);
@@ -376,13 +376,14 @@ struct RvEmitter : Emitter {
         b32(encI(0x67, 0, ZERO, T2, lo));
         break;
       }
+      case P_CALLR: b32(encI(0x67, 0, RA, m.r[0], 0)); break;
       case P_CALL:
-        reloc(REL_PCREL_PAIR, RS_FUNC, m.sym);
+        reloc(REL_CALL_PAIR, RS_FUNC, m.sym);
         b32(encU(0x17, RA, 0));
         b32(encI(0x67, 0, RA, RA, 0));
         break;
-      case P_LA:
-        reloc(REL_PCREL_PAIR, RS_DATA, m.sym);
+      case P_LA: case P_LAF:
+        reloc(REL_PCREL_PAIR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(encU(0x17, m.r[0], 0));
         b32(encI(0x13, 0, m.r[0], m.r[0], 0));
         break;
@@ -436,7 +437,7 @@ const char* RISCV::regName(u32 r, char* buf) {
 
 u8 RISCV::symKind(u16 op) {
   if (op == P_J || op == P_LAB || info[op].fmt == F_B) return SYM_BLOCK;
-  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }
@@ -447,7 +448,7 @@ Target* targetRV64() { return new riscv::RISCV(); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.skind == RS_FUNC) { out.push(ElfReloc{r.off, 19, 0, false}); return; }
+  if (r.kind == REL_CALL_PAIR) { out.push(ElfReloc{r.off, 19, 0, false}); return; }  // R_RISCV_CALL
   out.push(ElfReloc{r.off, 23, 0, false});      // R_RISCV_PCREL_HI20
   out.push(ElfReloc{r.off + 4, 24, 0, true});   // R_RISCV_PCREL_LO12_I
 }

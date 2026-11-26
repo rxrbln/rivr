@@ -256,7 +256,7 @@ struct Legalizer {
     }
     case Op::Load: load(i); return nullptr;
     case Op::Store: store(i); return nullptr;
-    case Op::Call: {
+    case Op::Call: case Op::CallInd: {
       Inst* c = call((u32)i->imm, i->args.p, i->args.n, i->ty, i, i);
       return i->ty == IT_I64 ? nullptr : c;
     }

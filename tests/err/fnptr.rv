@@ -1,0 +1,16 @@
+// error: call of 'i64', not a function
+// error: 'fn i64(i64)' takes 1 argument, 2 given
+// error: mismatched types: expected 'fn i64(i64)', found 'fn i64(i64, i64)'
+// error: mismatched types: expected 'i64', found 'f64'
+// error: cannot compare values of type 'fn i64(i64)'
+fn i64 one(i64 a) { a }
+fn i64 two(i64 a, i64 b) { a + b }
+fn main() {
+    i64 n = 1;
+    n(2);
+    fn i64(i64) f = one;
+    f(1, 2);
+    fn i64(i64) g = two;
+    f(1.5);
+    bool b = f < one;
+}

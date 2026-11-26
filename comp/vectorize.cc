@@ -149,7 +149,7 @@ struct Vectorizer {
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : B->insts) {
       if (x->dead) continue;
-      if (x->op == Op::Call || x->op == Op::Syscall || x->op == Op::Phi) return false;
+      if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Phi) return false;
       if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x))) return false;
     }
     if (!mem.n) return false;
@@ -569,7 +569,7 @@ struct EarlyExit {
       for (Inst* x : b->insts) {
         if (x->dead) continue;
         if (x->op == Op::Phi && x != iv) return false;
-        if (x->op == Op::Store || x->op == Op::Call || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore) return false;
+        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore) return false;
         if (x->op != Op::Load) continue;
         if (x->vol) return false;
         if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S)) return false;

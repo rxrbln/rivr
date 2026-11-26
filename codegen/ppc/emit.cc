@@ -24,7 +24,7 @@ static const char* names[OP_COUNT] = {
   "vrlb", "vrlh", "vrlw", "vrld", "vspltisb", "vspltish", "vspltisw", "vspltb", "vsplth", "vspltw",
   "lxvw4x", "lxvd2x", "stxvw4x", "stxvd2x", "xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp", "xvadddp", "xvsubdp",
   "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx", "vaddfp", "vsubfp", "vmaddfp", "vmladduhm",
-  "lab", "jr",
+  "lab", "jr", "callr", "laf",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -91,7 +91,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1) defs.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
-  case P_CALL:
+  case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
     // results: r3, r4, f1-f8
@@ -518,9 +518,18 @@ struct PpcEmitter : Emitter {
     case MFLR: b32(0x7C0802A6 | d << 21); break;
     case MTLR: b32(0x7C0803A6 | d << 21); break;
     case P_MV: b32(xform(a, d, a, 444)); break;
-    case P_LA:
+    // ELFv2: the callee may set up its TOC from r12 and change r2
+    case P_CALLR:
+      if (w32) { b32(0x7C0903A6 | d << 21); b32(0x4E800421); break; }  // mtctr, bctrl
+      b32(xform(d, R12, d, 444));         // mr r12, d
+      b32(0x7C0903A6 | R12 << 21);        // mtctr r12
+      b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
+      b32(0x4E800421);                    // bctrl
+      b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
+      break;
+    case P_LA: case P_LAF:
       if (w32) {
-        reloc(REL_ADDR_HA_LO, RS_DATA, m.sym);
+        reloc(REL_ADDR_HA_LO, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(dform(15, d, 0, 0));
         b32(dform(14, d, d, 0));
         break;
@@ -528,7 +537,7 @@ struct PpcEmitter : Emitter {
       // PC-relative: bcl 20,31 gets the address of the next instruction
       b32(0x429F0005);
       b32(0x7C0802A6 | d << 21);   // mflr d
-      reloc(REL_PCREL_HA_LO, RS_DATA, m.sym);
+      reloc(REL_PCREL_HA_LO, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(dform(15, d, d, 0));
       b32(dform(14, d, d, 0));
       break;
@@ -609,7 +618,7 @@ const char* PPC::regName(u32 r, char* buf) {
 
 u8 PPC::symKind(u16 op) {
   if (op == P_J || op == BC || op == P_LAB) return SYM_BLOCK;
-  if (op == P_CALL) return SYM_FUNC;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
 }

@@ -56,7 +56,7 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
 bool numberable(Inst* i) {
   if (i->dead || i->args.n > 2) return false;
   Op o = i->op;
-  if (o == Op::Const || o == Op::Slot || o == Op::Global) return true;
+  if (o == Op::Const || o == Op::Slot || o == Op::Global || o == Op::Func) return true;
   if (!i->args.n) return false;
   return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::FConv) || o == Op::Ext64 ||
          o == Op::Trunc64 || o == Op::MulHU;

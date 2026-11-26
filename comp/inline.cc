@@ -23,7 +23,7 @@ u32 cost(IRFunc* f) {
       if (i->dead) continue;
       switch (i->op) {
       case Op::DbgValue: case Op::Const: case Op::Arg: case Op::Slot: case Op::Global: case Op::Br: case Op::Phi: break;
-      case Op::Call: c += 1 + i->args.n; break;
+      case Op::Call: case Op::CallInd: c += 1 + i->args.n; break;
       default: c++;
       }
     }

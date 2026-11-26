@@ -83,9 +83,9 @@ struct Sel : ISel {
     put(j);
   }
   // address of data; the 64-bit PC-relative sequence uses LR, saved like for calls
-  void la(u32 d, u32 sym) {
+  void la(u32 d, u32 sym, bool func = false) {
     MInst m;
-    m.op = P_LA; m.nd = 1; m.r[0] = d; m.sym = sym;
+    m.op = func ? P_LAF : P_LA; m.nd = 1; m.r[0] = d; m.sym = sym;
     put(m);
     if (!w32) mf.hasCalls = true;
   }
@@ -127,9 +127,9 @@ struct Sel : ISel {
       put(m);
       return t;
     }
-    case ::Op::Global: {
+    case ::Op::Global: case ::Op::Func: {
       u32 t = newV();
-      la(t, (u32)i->imm);
+      la(t, (u32)i->imm, i->op == ::Op::Func);
       return t;
     }
     default: return v(i);
@@ -234,20 +234,23 @@ struct Sel : ISel {
   // the locations are the callee's: a 32-bit pair's low word in r4 comes
   // first, CallRes takes the high word from r3
   void call(Inst* i) {
-    IRFunc* g = callee(i);
+    const CallSig& g = callSig(i);
+    // an indirect call's target comes first
+    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    const Vec<ArgLoc>& al = g->locs;
-    if (g->argStack > mf.outArgs) mf.outArgs = g->argStack;
-    MInst c = mP(P_CALL);
+    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    const Vec<ArgLoc>& al = g.locs;
+    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) put(mS(stackOp(al[k], i->args[k]->ty, false), R1, av[k], al[k].off));
+      if (al[k].stack) put(mS(stackOp(al[k], i->args[k + first]->ty, false), R1, av[k], al[k].off));
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) { put(mov(argReg(al[k]), av[k])); c.aux |= argBit(argReg(al[k])); }
-    c.sym = (u32)i->imm;
+    if (first) { c.nu = 1; c.r[0] = tgt; }
+    else c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g->rets[0])));
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g.rets[0])));
   }
 
   void fop(Inst* i) {
@@ -473,7 +476,7 @@ struct Sel : ISel {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
-    case ::Op::Const: case ::Op::Slot: case ::Op::Global: break;
+    case ::Op::Const: case ::Op::Slot: case ::Op::Global: case ::Op::Func: break;
     case ::Op::Arg: {
       // split 64-bit parameters: aux 1 is the low, 2 the high word
       const ArgLoc& l = paramLoc(i);
@@ -483,7 +486,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), argReg(callee(i->args[0])->rets[(u32)i->imm]))); break;
+    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
@@ -589,14 +592,14 @@ struct Sel : ISel {
         store(i);
       }
       break;
-    case ::Op::Call: call(i); break;
+    case ::Op::Call: case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) { copyTo(argReg(f.rets[k]), i->args[k]); r.aux |= argBit(argReg(f.rets[k])); }
+      for (u32 k = 0; k < i->args.n; k++) { copyTo(argReg(f.abi.rets[k]), i->args[k]); r.aux |= argBit(argReg(f.abi.rets[k])); }
       put(r);
       break;
     }
@@ -607,7 +610,7 @@ struct Sel : ISel {
 
   void entry() override {
     MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.locs)
+    for (ArgLoc& l : f.abi.locs)
       if (!l.stack) e.aux |= argBit(argReg(l));
     put(e);
   }

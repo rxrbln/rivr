@@ -760,6 +760,16 @@ fn i64 main() {
   target's C calling convention, so C calls them too (the `obj` tests
   check every class of aggregate on every target against clang). Debug
   information describes structs with their members.
+- **Function values:** `fn i64(i64, i64) op = add;` holds a function's
+  address (`fn(*i64)` for one without a result), in variables, struct
+  fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
+  call through it, in the same calling convention, so C function pointers
+  pass both ways (C callbacks on ELFv2 get their address in `r12`, and
+  `r2` is restored after the call). Function types are equal when their
+  results and parameters are; values compare with `==` and `!=` and cast
+  with `as` to and from pointers, words and other function types. A call
+  through a known function becomes a direct one (`-O1`). Debug
+  information describes them as pointers to subroutine types.
 - **Calling conventions** (`comp/abi.cc`): one place decides where every
   argument and result goes, scalars and aggregates, and the backends take
   its register and stack locations. System V x86-64 classifies eightbytes
@@ -930,8 +940,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - An object holds everything compiled into it, the runtime library
     sources included. Two objects built from the same runtime sources
     therefore define the same symbols twice.
-  - rivr cannot call C functions yet: there is no `extern`, and no calls
-    through PLT stubs or TOC-restoring `nop`s on ppc64.
+  - rivr calls C functions only through function values C passes in:
+    there is no `extern`, and no direct calls through PLT stubs or
+    TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - Not yet implemented: constant expressions and pointers (addresses) in
