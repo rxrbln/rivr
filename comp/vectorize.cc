@@ -630,7 +630,44 @@ struct EarlyExit {
       for (Inst* y : x->args)
         if (laneValue(y) && last[y->id] == j) { live--; last[y->id] = ~0u; }
     }
-    return peak + nsplat + 3 <= U.regs;
+    return peak + nsplat + 3 <= U.regs && !recentlyStored();
+  }
+
+  // the slot or global an address points into, else its base
+  static Inst* root(Inst* a, bool& object) {
+    for (u32 d = 0; d < 16 && a->op == Op::Add; d++) {
+      if (a->args[1]->op == Op::Slot || a->args[1]->op == Op::Global) { a = a->args[1]; break; }
+      a = a->args[0];
+    }
+    object = a->op == Op::Slot || a->op == Op::Global;
+    return a;
+  }
+  // A store narrower than a vector into an array the loop reads, among the
+  // instructions just before the loop (on its dominator path): its data is
+  // likely still in the store buffer, and a vector load spanning several
+  // such stores cannot take it from there (no store to load forwarding) but
+  // waits for them, while each scalar load lies within one store.
+  bool recentlyStored() {
+    const u32 WINDOW = 256;
+    Vec<Block*> rpo;
+    Vec<i32> order, idom;
+    dominatorTree(f, rpo, order, idom);
+    u32 seen = 0;
+    for (Block* b = P;; b = f->blocks[(u32)idom[b->id]]) {
+      for (u32 j = b->insts.n; j-- > 0 && seen < WINDOW;) {
+        Inst* s = b->insts[j];
+        if (s->dead || s->op == Op::DbgValue) continue;
+        seen++;
+        if ((s->op != Op::Store && s->op != Op::VStore) || (s->op == Op::Store && s->size >= U.bytes)) continue;
+        bool so, mo;
+        Inst* rs = root(s->args[0], so);
+        for (const Mem& m : mem) {
+          Inst* rm = root(m.base, mo);
+          if (rs == rm || (so && mo && rs->op == rm->op && rs->imm == rm->imm)) return true;
+        }
+      }
+      if (seen >= WINDOW || !b->id || idom[b->id] < 0) return false;
+    }
   }
 
   // --- transformation ---

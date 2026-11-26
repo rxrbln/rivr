@@ -274,57 +274,9 @@ struct Opt {
   Vec<i32> order, idom;     // by block id
   Vec<Vec<Block*>> kids;    // dominator tree
 
-  void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
-    // explicit stack, deep CFGs must not overflow the native stack
-    Vec<std::pair<Block*, u32>> st;
-    st.push(std::make_pair(b, 0u));
-    seen[b->id] = 1;
-    while (st.n) {
-      auto& top = st.back();
-      if (top.second < top.first->succs.n) {
-        Block* s = top.first->succs[top.second++];
-        if (!seen[s->id]) { seen[s->id] = 1; st.push(std::make_pair(s, 0u)); }
-      } else {
-        out.push(top.first);
-        st.pop();
-      }
-    }
-  }
-
-  // Cooper, Harvey, Kennedy: "A Simple, Fast Dominance Algorithm"
   void dominators() {
+    dominatorTree(f, rpo, order, idom);
     u32 nb = f->blocks.n;
-    for (u32 k = 0; k < nb; k++) f->blocks[k]->id = k;
-    Vec<u8> seen;
-    seen.resize(nb);
-    Vec<Block*> po;
-    postorder(f->blocks[0], seen, po);
-    rpo.clear();
-    for (u32 k = po.n; k-- > 0;) rpo.push(po[k]);
-    order.resize(nb);
-    order.fill(-1);
-    for (u32 k = 0; k < rpo.n; k++) order[rpo[k]->id] = (i32)k;
-    idom.resize(nb);
-    idom.fill(-1);
-    idom[0] = 0;
-    for (bool again = true; again;) {
-      again = false;
-      for (u32 k = 1; k < rpo.n; k++) {
-        Block* b = rpo[k];
-        i32 nd = -1;
-        for (Block* p : b->preds) {
-          if (idom[p->id] < 0) continue;
-          if (nd < 0) { nd = (i32)p->id; continue; }
-          i32 x = (i32)p->id, y = nd;
-          while (x != y) {
-            while (order[x] > order[y]) x = idom[x];
-            while (order[y] > order[x]) y = idom[y];
-          }
-          nd = x;
-        }
-        if (nd >= 0 && idom[b->id] != nd) { idom[b->id] = nd; again = true; }
-      }
-    }
     kids.clear();
     kids.resize(nb);
     for (Block* b : rpo)

@@ -224,6 +224,9 @@ bool addressEscapes(Inst* x);
 // IRModule::escapes for every global: exported ones of an object (other
 // code can take their address) and those whose address escapes anywhere
 void escapeAnalysis(IRModule& m, bool program);
+// block ids become positions; rpo in reverse postorder, order[id] its
+// position there (-1 unreachable), idom[id] the immediate dominator
+void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
 void optimize(IRModule& m, IRFunc* f, u32 level);

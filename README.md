@@ -202,7 +202,11 @@ Working end to end on all targets:
   every target), so it never faults where the scalar loop would not.
   `tests/vsearch.rv` places strings right before a page without access.
   On 1000-byte strings `str_len` and `str_cmp` run 7.9 times (SSE2) and
-  15.7 times (AVX2) faster than the scalar loops.
+  15.7 times (AVX2) faster than the scalar loops. A loop whose arrays a
+  store narrower than a vector wrote among the 256 instructions before it
+  (on its dominator path) stays scalar: that data is likely still in the
+  store buffer, and a vector load spanning several such stores cannot
+  take it from there but waits for them.
 - Vector values may cross blocks: every backend copies them for phis
   (`movdqa`, `orr`, `vmv<n>r.v` of the whole register group, `vor`).
   Rotation shares the header's operations on invariants instead of
@@ -516,7 +520,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 106.5 M | 60617 | 0.89x |
+| rivr `-O1` | 130.9 M | 74503 | 1.10x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -535,6 +539,7 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | constants folded into displacements only of sums nothing else needs | 0.64x |
 | complete unrolling by evaluation, read-only loads folded, constant stores combined | 1.05x |
 | early exit vectorization of `str_cmp` | 0.89x |
+| escape analysis, available loads to a fixpoint, no vector loads of just stored data | 1.10x |
 
 Hardware counters (100 million runs, `perf stat`) before unrolling: rivr
 executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`
