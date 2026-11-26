@@ -599,20 +599,85 @@ struct Opt {
 
   // --- redundant loads ---
 
-  // a load of the same address, size and lanes as an earlier one in the
-  // block, with no store, call or system call between, is that load
-  void loads(Block* b) {
-    Vec<Inst*> avail;
-    for (Inst* i : b->insts) {
-      if (i->dead) continue;
-      if (i->op == Op::Store || i->op == Op::VStore || i->op == Op::Call || i->op == Op::Syscall) { avail.clear(); continue; }
-      if (i->op != Op::Load && i->op != Op::VLoad) continue;
-      Inst* same = nullptr;
-      for (Inst* a : avail)
-        if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
-            a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
-      if (same) replace(i, same);
-      else avail.push(i);
+  // the stack slot or global an address points into, null if unknown
+  static Inst* object(Inst* a) {
+    for (u32 d = 0; d < 16; d++) {
+      if (a->op == Op::Slot || a->op == Op::Global) return a;
+      if (a->op != Op::Add) return nullptr;
+      // pointer plus integer: the pointer is the operand with an object
+      Inst* x = object(a->args[1]);
+      if (x) return x;
+      a = a->args[0];
+    }
+    return nullptr;
+  }
+  static bool sameObject(Inst* a, Inst* b) { return a->op == b->op && a->imm == b->imm; }
+  bool readOnly(Inst* obj) { return obj && obj->op == Op::Global && M.globals[(u32)obj->imm].sect == Global::RODATA; }
+
+  // whether a store of n bytes at address s (n 0: unknown) may write the
+  // bytes a load of m bytes at address l reads
+  bool mayAlias(Inst* s, u32 n, Inst* l, u32 m) {
+    Inst* os = object(s), *ol = object(l);
+    if (readOnly(ol)) return false;
+    if (os && ol && !sameObject(os, ol)) return false;
+    i64 ds, dl;
+    Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
+    bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
+    if (n && same) return ds < dl + (i64)m && dl < ds + (i64)n;
+    return true;
+  }
+  static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
+
+  // A load of the same address, size and lanes as one available on every
+  // path to it (no store that may alias, no call in between) is that load.
+  // Blocks in reverse postorder take what all predecessors provide; a
+  // predecessor not visited yet (a loop's back edge) provides nothing.
+  void loads() {
+    dominators();
+    Vec<Vec<Inst*>> out;
+    out.resize(f->blocks.n);
+    Vec<u8> done;
+    done.resize(f->blocks.n);
+    Vec<Inst*> av, keep;
+    for (Block* b : rpo) {
+      av.clear();
+      bool all = b->preds.n > 0;
+      for (Block* p : b->preds) all &= done[p->id] != 0;
+      if (all) {
+        for (Inst* x : out[b->preds[0]->id]) av.push(x);
+        for (u32 k = 1; k < b->preds.n; k++) {
+          keep.clear();
+          for (Inst* x : av)
+            for (Inst* y : out[b->preds[k]->id])
+              if (x == y) { keep.push(x); break; }
+          std::swap(av, keep);
+        }
+      }
+      for (Inst* i : b->insts) {
+        if (i->dead) continue;
+        if (i->op == Op::Call || i->op == Op::Syscall) {
+          keep.clear();
+          for (Inst* x : av) if (readOnly(object(x->args[0]))) keep.push(x);
+          std::swap(av, keep);
+          continue;
+        }
+        if (i->op == Op::Store || i->op == Op::VStore) {
+          keep.clear();
+          for (Inst* x : av)
+            if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x))) keep.push(x);
+          std::swap(av, keep);
+          continue;
+        }
+        if (i->op != Op::Load && i->op != Op::VLoad) continue;
+        Inst* same = nullptr;
+        for (Inst* a : av)
+          if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
+              a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
+        if (same) replace(i, same);
+        else if (av.n < 64) av.push(i);
+      }
+      for (Inst* x : av) out[b->id].push(x);
+      done[b->id] = 1;
     }
   }
 
@@ -803,6 +868,8 @@ struct Opt {
       irCleanup(f);
       cse();
       irCleanup(f);
+      loads();
+      irCleanup(f);
       thread();
       irCleanup(f);
       narrow();
@@ -810,7 +877,8 @@ struct Opt {
       if (!changed) break;
     }
     vectorize(M, f);
-    for (Block* b : f->blocks) { loads(b); combineLoads(b); combineStores(b); }
+    loads();
+    for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
     irCleanup(f);
   }
 };

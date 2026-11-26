@@ -1,0 +1,27 @@
+// exit: 25
+// loads are reused across blocks: a store through an unknown pointer
+// keeps read-only data, a store to another global keeps a global
+// ir-count: 9 load
+i64 g = 2;
+i64 h;
+const [i64; 2] K = [3, 4];
+fn i64 unknown(*i64 p, i64 x) {
+    i64 a = g;
+    if x > 0 { *p = 5; }
+    a + g
+}
+fn i64 rodata(*i64 p, i64 i) {
+    i64 a = K[i];
+    *p = 1;
+    a + K[i]
+}
+fn i64 other(i64 x) {
+    i64 a = g;
+    h = x;
+    if x > 1 { a += g; }
+    a + g + h
+}
+fn i64 main() {
+    i64 t = 0;
+    unknown(&t, 1) + rodata(&t, 1) + other(3) + t + h
+}

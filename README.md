@@ -125,9 +125,15 @@ Working end to end on all targets:
   constant, or the predecessor's own branch condition, also through
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
-  values meet the original's. Loop headers are left to the vectorizer. Then loops are
-  vectorized (below), repeated loads in a block, scalar or vector with no
-  store, call or system call between, are removed, and byte accesses
+  values meet the original's. Loop headers are left to the vectorizer.
+- Redundant loads (`-O1`, in the fixpoint and after vectorizing): a load
+  of the same address, size and lanes as one available on every path to
+  it is that load. Blocks in reverse postorder take the loads all
+  predecessors provide (none over a loop's back edge). A call ends all but
+  loads of read-only data; a store ends the loads it may alias: different
+  stack slots and globals never alias, accesses to one at constant offsets
+  only when their bytes overlap, and nothing writes read-only data. Then loops are
+  vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
@@ -433,7 +439,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 57.0 M | 32468 | 0.48x |
+| rivr `-O1` | 62.5 M | 35562 | 0.53x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -445,6 +451,7 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | port as is | 0.31x |
 | inlining | 0.37x |
 | direct branches for conditions, jump threading | 0.48x |
+| redundant loads across blocks, slot and global alias analysis | 0.53x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 
