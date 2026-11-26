@@ -104,6 +104,10 @@ Working end to end on all targets:
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
+- Address selection folds the constant of a sum into a displacement
+  only when the sum feeds nothing but addresses. A sum that is computed
+  anyway, like an induction variable's next value `i + 1`, is the index
+  itself, so `i` does not stay live beside it (no copy per iteration).
 - x86-64 selection: a compare with zero is `test r, r`; a store of a
   constant that fits takes it as an immediate (`movb $7, (mem)`); loads
   and stores of a global plus a constant are RIP relative
@@ -469,7 +473,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 73.7 M | 41951 | 0.62x |
+| rivr `-O1` | 75.6 M | 43009 | 0.64x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -485,6 +489,15 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | loop rotation | 0.53x |
 | store to load forwarding, stack slots to values | 0.58x |
 | x86-64: `test`, stores of immediates, RIP-relative globals | 0.62x |
+| constants folded into displacements only of sums nothing else needs | 0.64x |
+
+Hardware counters (100 million runs, `perf stat`) show where the rest
+goes: rivr executes 522 instructions per run at 7.1 per cycle (73 cycles),
+gcc `-O2` 149 at 3.0 (49 cycles). The difference is the byte loops of the
+string functions, which gcc replaces by a few wide stores for constant
+strings and libc's vector `strcmp`. Store to load forwarding conflicts
+are rare in rivr's code (2.3 million, gcc's 236 million); removing the
+record copy of `Proc_1` altogether saves 2 cycles per run.
 
 The main remaining costs, from the `-S` listing of the round loop:
 

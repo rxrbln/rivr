@@ -63,6 +63,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
 
 - Real, scalable solutions: no quick hacks, no faked results, no static
   sized containers; size data dynamically from the start.
+- Algorithms are implemented scientifically correct: the generic,
+  scalable algorithm from the literature (and cited where it comes from),
+  sound for every input, not a shortcut that only covers the cases at
+  hand or a benchmark. Diagnose with measurements (hardware counters,
+  experiments) before changing code, not from guesses.
 - Do not assume. If something is unknown, ask; do not invent facts.
 - Small and efficient code. Comments minimal: none for trivial lines, a
   one-line (at most two-line) comment for complex parts.

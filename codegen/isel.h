@@ -58,15 +58,31 @@ struct ISel {
   virtual bool indexDisp() { return false; }
   virtual bool dispOk(i64 d) { return true; }
 
-  // constant terms of an add chain go to d while they fit
-  Inst* peel(Inst* a, i64& d) {
-    while (a->op == Op::Add && isC(a->args[1]) && dispOk(d + a->args[1]->imm)) { d += a->args[1]->imm; a = a->args[0]; }
+  // x only feeds addresses: additions, and memory accesses at x (debug
+  // markers aside); else x is computed anyway, and folding its constant
+  // into a displacement would keep its operand live as well
+  static bool onlyAddresses(Inst* x) {
+    for (Inst* u : x->users) {
+      if (u->op == Op::DbgValue || u->op == Op::Add) continue;
+      bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
+      if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) return false;
+    }
+    return true;
+  }
+  // constant terms of an add chain go to d while they fit; below the top
+  // (the value an address or lea computes) only of sums nothing else needs
+  Inst* peel(Inst* a, i64& d, bool top = false) {
+    while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && dispOk(d + a->args[1]->imm)) {
+      top = false;
+      d += a->args[1]->imm;
+      a = a->args[0];
+    }
     return a;
   }
   // the address a as the target can encode it, for an access of size bytes
   Addr address(Inst* a, u32 size) {
     Addr r;
-    a = peel(a, r.disp);
+    a = peel(a, r.disp, true);
     if (a->op == Op::Slot) { r.slot = (i32)a->imm; return r; }
     r.base = a;
     u32 shifts = indexShifts(size);
@@ -85,8 +101,9 @@ struct ISel {
       }
       if (x->op == Op::Slot) continue;
       i64 d = r.disp;
-      // (j + c) << s is j << s plus c << s
-      if (x->op == Op::Add && isC(x->args[1]) && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
+      // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
+      // (an induction variable's next value): then j would stay live too
+      if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
         d += (i64)((u64)x->args[1]->imm << s);
         x = x->args[0];
       }
