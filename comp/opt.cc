@@ -547,6 +547,202 @@ struct Opt {
     }
   }
 
+  // --- loop rotation ---
+
+  Inst* clone(Inst* i, Block* b) {
+    Inst* c = M.A.make<Inst>();
+    c->op = i->op;
+    c->ty = i->ty;
+    c->size = i->size;
+    c->sign = i->sign;
+    c->imm = i->imm;
+    c->aux = i->aux;
+    c->loc = i->loc;
+    c->id = f->nextId++;
+    c->bb = b;
+    for (u32 t = 0; t < 2; t++) c->tgt[t] = i->tgt[t];
+    b->insts.push(c);
+    return c;
+  }
+  Block* blockAfter(Block* after) {
+    Block* b = M.A.make<Block>();
+    b->sealed = b->reachable = true;
+    u32 at = 0;
+    while (f->blocks[at] != after) at++;
+    f->blocks.insert(at + 1, b);
+    return b;
+  }
+
+  // the predecessors ps of H jump to a new block that jumps to H; its phis
+  // merge what they passed to H's phis
+  Block* funnel(Block* H, const Vec<Block*>& ps) {
+    Block* N = blockAfter(ps[ps.n - 1]);
+    auto member = [&](Block* b) { for (Block* p : ps) if (p == b) return true; return false; };
+    Vec<u32> idx;
+    for (u32 k = 0; k < H->preds.n; k++) if (member(H->preds[k])) idx.push(k);
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi) continue;
+      Inst* m = M.A.make<Inst>();
+      m->op = Op::Phi;
+      m->ty = x->ty;
+      m->id = f->nextId++;
+      m->bb = N;
+      m->loc = x->loc;
+      N->insts.push(m);
+      for (u32 k : idx) addArg(m, x->args[k]);
+      addArg(x, m);
+    }
+    for (u32 k : idx) {
+      Block* p = H->preds[k];
+      Inst* pt = p->term();
+      for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == H) pt->tgt[q] = N;
+      for (Block*& s : p->succs) if (s == H) s = N;
+      N->preds.push(p);
+    }
+    // H's operands of the funneled edges, highest index first
+    for (u32 j = idx.n; j-- > 0;) {
+      u32 k = idx[j];
+      H->preds.erase(k);
+      for (Inst* x : H->insts)
+        if (!x->dead && x->op == Op::Phi) { removeUser(x->args[k], x); x->args.erase(k); }
+    }
+    H->preds.push(N);
+    Inst* j = M.A.make<Inst>();
+    j->op = Op::Br;
+    j->ty = IT_VOID;
+    j->id = f->nextId++;
+    j->bb = N;
+    j->loc = H->term()->loc;
+    j->tgt[0] = H;
+    N->insts.push(j);
+    N->succs.push(H);
+    return N;
+  }
+
+  // A loop tested at its top, header H of phis and a few operations that
+  // branches into the loop or out of it, gets a copy H2 of the test at its
+  // end: H runs once as the guard, H2 branches back into the loop, so an
+  // iteration takes one branch instead of a branch and a jump.
+  bool rotate(Block* H) {
+    Inst* t = H->term();
+    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0]) return false;
+    Vec<Block*> latches, outside;
+    for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    if (!latches.n || !outside.n) return false;
+    // the loop: blocks that reach a latch without passing H
+    Vec<u8> in;
+    in.resize(f->blocks.n);
+    in[H->id] = 1;
+    Vec<Block*> work;
+    for (Block* l : latches) if (!in[l->id]) { in[l->id] = 1; work.push(l); }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* p : b->preds) if (!in[p->id]) { in[p->id] = 1; work.push(p); }
+    }
+    u32 bk = in[t->tgt[0]->id] ? 0 : 1;
+    Block* B = t->tgt[bk], *X = t->tgt[1 - bk];
+    if (!in[B->id] || in[X->id] || B == H) return false;
+    u32 ops = 0;
+    for (Inst* i : H->insts) {
+      if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue) continue;
+      if (!isPure(i->op) || ++ops > 16) return false;
+    }
+    if (outside.n > 1) funnel(H, outside);
+    Block* L = latches.n > 1 ? funnel(H, latches) : latches[0];
+    u32 lk = 0;
+    while (H->preds[lk] != L) lk++;
+
+    // H2 copies H with phis of one operand, the latch's: a value of H the
+    // latch passes is that of the iteration ending, which the repair finds
+    Block* H2 = blockAfter(L);
+    Vec<Inst*> map;
+    map.resize(f->nextId);
+    for (Inst* i : H->insts) {
+      if (i->dead) continue;
+      map.resize(f->nextId + 1);
+      map[i->id] = clone(i, H2);
+    }
+    auto mapped = [&](Inst* a) { return a->bb == H && a->id < map.n && map[a->id] ? map[a->id] : a; };
+    for (Inst* i : H->insts) {
+      if (i->dead) continue;
+      if (i->op == Op::Phi) addArg(map[i->id], i->args[lk]);
+      else for (Inst* a : i->args) addArg(map[i->id], mapped(a));
+    }
+    // the targets of H2 take what H passed them
+    for (Block* s : {B, X}) {
+      u32 hs = 0;
+      while (s->preds[hs] != H) hs++;
+      for (Inst* x : s->insts)
+        if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[hs]));
+      s->preds.push(H2);
+      H2->succs.push(s);
+    }
+    // the latch continues at H2
+    Inst* lt = L->term();
+    removeEdge(L, H);
+    for (u32 q = 0; q < 2; q++) if (lt->tgt[q] == H) lt->tgt[q] = H2;
+    L->succs.push(H2);
+    H2->preds.push(L);
+    for (Inst* i : H->insts) {
+      if (i->dead || i == t || i->op == Op::DbgValue) continue;
+      bool outsideUse = false;
+      for (Inst* u : i->users) outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
+      if (!outsideUse) continue;
+      Repair r(*this, i->ty);
+      r.define(H, i);
+      r.define(H2, map[i->id]);
+      r.rewrite(i);
+    }
+    changed = true;
+    return true;
+  }
+
+  // An edge from a branch to a block with phis gets a block of its own, so
+  // the phi copies run only on that edge (loop exits after rotation).
+  void splitCritical() {
+    Vec<Block*> blocks;
+    for (Block* b : f->blocks) blocks.push(b);
+    for (Block* S : blocks) {
+      if (S->preds.n < 2) continue;
+      bool phis = false;
+      for (Inst* i : S->insts) phis |= !i->dead && i->op == Op::Phi;
+      if (!phis) continue;
+      for (u32 k = 0; k < S->preds.n; k++) {
+        Block* p = S->preds[k];
+        Inst* pt = p->term();
+        if (p->succs.n < 2 || pt->tgt[0] == pt->tgt[1]) continue;
+        Block* E = M.A.make<Block>();
+        E->sealed = E->reachable = true;
+        u32 at = 0;
+        while (f->blocks[at] != S) at++;
+        f->blocks.insert(at, E);
+        Inst* j = M.A.make<Inst>();
+        j->op = Op::Br;
+        j->ty = IT_VOID;
+        j->id = f->nextId++;
+        j->bb = E;
+        j->loc = pt->loc;
+        j->tgt[0] = S;
+        E->insts.push(j);
+        for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == S) pt->tgt[q] = E;
+        for (Block*& s : p->succs) if (s == S) s = E;
+        S->preds[k] = E;
+        E->preds.push(p);
+        E->succs.push(S);
+      }
+    }
+  }
+
+  void rotateLoops() {
+    Vec<Block*> heads;
+    for (Block* b : f->blocks) heads.push(b);
+    for (Block* h : heads) {
+      dominators();
+      if (order[h->id] >= 0) rotate(h);
+    }
+  }
+
   // --- demanded bits ---
 
   // low bits of operand k that user u needs, given its own demand du
@@ -857,7 +1053,7 @@ struct Opt {
     }
   }
 
-  void run() {
+  void fixpoint() {
     for (u32 round = 0; round < 16; round++) {
       changed = false;
       simplify();
@@ -876,9 +1072,18 @@ struct Opt {
       irCleanup(f);
       if (!changed) break;
     }
+  }
+
+  void run() {
+    fixpoint();
     vectorize(M, f);
+    rotateLoops();
+    irCleanup(f);
+    fixpoint();
     loads();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); }
+    irCleanup(f);
+    splitCritical();
     irCleanup(f);
   }
 };

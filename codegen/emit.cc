@@ -3,13 +3,57 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/emit.h"
 
-// drop jumps to the following block, invert conditional branches over them
+// Branches to a block of only a jump go to its target, such blocks nobody
+// reaches any more are dropped, then jumps to the following block (past
+// empty ones) disappear and conditional branches over one are inverted.
+// Every transfer is explicit before this, so only jumps reach a block.
+// Debug markers are no instructions here, -g keeps the code.
 void Emitter::fallthrough() {
-  for (u32 b = 0; b < f.blocks.n; b++) {
+  u32 nb = f.blocks.n;
+  auto real = [&](u32 b, MInst** last) {
+    u32 n = 0;
+    for (MInst& m : f.blocks[b].insts)
+      if (!(m.flags & MF_DBG)) { n++; *last = &m; }
+    return n;
+  };
+  Vec<i32> to;
+  to.resize(nb);
+  for (u32 b = 0; b < nb; b++) {
+    MInst* last = nullptr;
+    to[b] = b && real(b, &last) == 1 && isJump(*last) ? (i32)last->sym : -1;
+  }
+  auto final = [&](u32 b) {
+    u32 x = b;
+    for (u32 k = 0; k < nb && to[x] >= 0; k++) x = (u32)to[x];
+    return to[x] >= 0 ? b : x;  // a cycle of jumps stays
+  };
+  Vec<u32> refs;
+  refs.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    for (MInst& m : f.blocks[b].insts)
+      if (!(m.flags & MF_DBG) && (isJump(m) || isCondBr(m))) { m.sym = final(m.sym); refs[m.sym]++; }
+  for (u32 b = 1; b < nb; b++) {
+    if (to[b] < 0 || refs[b]) continue;
+    Vec<MInst>& in = f.blocks[b].insts;
+    u32 k = 0;
+    for (MInst& m : in)
+      if (m.flags & MF_DBG) in[k++] = m;
+    in.resize(k);
+  }
+  // the block that follows b in the code, past empty ones
+  auto next = [&](u32 b) {
+    u32 x = b + 1;
+    MInst* last;
+    while (x < nb && !real(x, &last)) x++;
+    return x;
+  };
+  for (u32 b = 0; b < nb; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
     if (!in.n || (in.back().flags & MF_DBG) || !isJump(in.back())) continue;
-    if (in.back().sym == b + 1) { in.pop(); continue; }
-    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && isCondBr(in[in.n - 2]) && in[in.n - 2].sym == b + 1) {
+    u32 nx = next(b);
+    if (in.back().sym == nx || in.back().sym == b + 1) { in.pop(); continue; }
+    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && isCondBr(in[in.n - 2]) &&
+        (in[in.n - 2].sym == nx || in[in.n - 2].sym == b + 1)) {
       MInst& br = in[in.n - 2];
       invert(br);
       br.sym = in.back().sym;

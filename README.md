@@ -104,6 +104,9 @@ Working end to end on all targets:
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - Functions that `main` cannot reach are not emitted.
+- Emission bypasses blocks of only a jump (branches go to its target,
+  blocks nobody reaches disappear) before it drops jumps to the following
+  block and inverts conditional branches over it.
 - Inlining (`-O1`, `comp/inline.cc`): bottom-up over the call graph's
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
@@ -126,6 +129,16 @@ Working end to end on all targets:
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
   values meet the original's. Loop headers are left to the vectorizer.
+- Loop rotation (`-O1`, after vectorizing): a loop tested at its top,
+  whose header has phis and at most 16 operations without side effects,
+  gets a copy of the header at its end. The header runs once as the guard,
+  the copy branches back into the loop, so an iteration takes one
+  conditional branch instead of a branch and a jump. Several entries or
+  latches are funneled into one block each first; the SSA repair merges
+  the header's values and the copy's where they meet. The fixpoint runs
+  again afterwards. Last, edges from a branch into a block with phis get
+  blocks of their own, so the phi copies only run on that edge (loop
+  exits).
 - Redundant loads (`-O1`, in the fixpoint and after vectorizing): a load
   of the same address, size and lanes as one available on every path to
   it is that load. Blocks in reverse postorder take the loads all
