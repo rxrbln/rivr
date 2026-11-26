@@ -64,6 +64,7 @@ struct Inst {
   u8 size = 0;
   bool sign = false;
   bool dead = false;
+  bool vol = false;      // Load, Store: volatile, kept as written and ordered with all memory accesses
   u32 id = 0;
   i64 imm = 0;
   u32 aux = 0;           // after legalization: Arg part (1 lo, 2 hi), Call 1 = word pair result
@@ -96,11 +97,11 @@ struct Block {
 // debug descriptions from the frontend, only with -g
 struct DbgMember { Sym name; u32 type; u64 off; };  // enumerators: off is the value
 struct DbgType {
-  enum Kind : u8 { Base, Pointer, Array, Struct, Enum } kind = Base;
+  enum Kind : u8 { Base, Pointer, Array, Struct, Enum, Volatile } kind = Base;
   u8 encoding = 0;      // DW_ATE_*
   u32 size = 0;
   Sym name = 0;
-  u32 elem = 0;         // element type index for pointers and arrays
+  u32 elem = 0;         // element type index for pointers and arrays, the qualified type
   u64 count = 0;
   Vec<DbgMember> members;
 };
@@ -212,6 +213,7 @@ struct IRModule {
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
 bool isPure(Op o);
+inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);

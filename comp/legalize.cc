@@ -174,6 +174,7 @@ struct Legalizer {
     Inst* a4 = w(Op::Add, a, k(4));
     Inst* first = w(Op::Load, a), *second = w(Op::Load, a4);
     first->size = second->size = 4;
+    first->vol = second->vol = i->vol;
     if (M.bigEndian) setPair(i, second, first);
     else setPair(i, first, second);
   }
@@ -184,6 +185,7 @@ struct Legalizer {
     Inst* s1 = mk(Op::Store, IT_VOID, a, M.bigEndian ? v.hi : v.lo);
     Inst* s2 = mk(Op::Store, IT_VOID, a4, M.bigEndian ? v.lo : v.hi);
     s1->size = s2->size = 4;
+    s1->vol = s2->vol = i->vol;
   }
 
   bool usesI64(Inst* i) {

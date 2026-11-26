@@ -22,7 +22,7 @@ enum {
   DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
   DW_TAG_structure_type = 0x13, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
   DW_TAG_enumeration_type = 0x04, DW_TAG_enumerator = 0x28, DW_AT_const_value = 0x1c,
-  DW_TAG_inlined_subroutine = 0x1d, DW_AT_inline = 0x20, DW_AT_abstract_origin = 0x31, DW_AT_ranges = 0x55,
+  DW_TAG_volatile_type = 0x35, DW_TAG_inlined_subroutine = 0x1d, DW_AT_inline = 0x20, DW_AT_abstract_origin = 0x31, DW_AT_ranges = 0x55,
   DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_INL_inlined = 1,
   DW_FORM_data1 = 0x0b, DW_FORM_ref4 = 0x13, DW_FORM_exprloc = 0x18,
   DW_OP_addr = 0x03, DW_OP_consts = 0x11, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91, DW_OP_piece = 0x93,
@@ -77,7 +77,7 @@ struct W {
 
 enum Abbrev : u32 {
   AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR, AB_ENUM, AB_ENUMERATOR,
-  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR, AB_ABSTRACT, AB_INLINED,
+  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR, AB_ABSTRACT, AB_INLINED, AB_VOLATILE,
 };
 
 void abbrev(Vec<u8>& out, bool be) {
@@ -151,6 +151,9 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_decl_file, DW_FORM_udata);
   attr(DW_AT_decl_line, DW_FORM_udata);
   attr(DW_AT_inline, DW_FORM_data1);
+  end();
+  start(AB_VOLATILE, DW_TAG_volatile_type, false);
+  attr(DW_AT_type, DW_FORM_ref4);
   end();
   start(AB_INLINED, DW_TAG_inlined_subroutine, true);
   attr(DW_AT_abstract_origin, DW_FORM_ref4);
@@ -333,6 +336,9 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
       break;
     case DbgType::Pointer:
       w.uleb(AB_PTR); w.u8_(t.size); ref(t.elem);
+      break;
+    case DbgType::Volatile:
+      w.uleb(AB_VOLATILE); ref(t.elem);
       break;
     case DbgType::Array:
       w.uleb(AB_ARRAY); ref(t.elem);

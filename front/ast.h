@@ -18,6 +18,13 @@ struct Type {
   u32 dbgIndex = 0;       // DbgType index + 1, with -g
   StructDecl* sd = nullptr;  // Struct: its declaration and layout
   EnumDecl* ed = nullptr;    // an enum: an Int of its base type, no arithmetic
+  // volatile: every access of an object of this type happens as written;
+  // base is the unqualified type of a qualified one (arrays: their elements)
+  bool vol = false;
+  Type* base = nullptr;
+  Type* volTo = nullptr;
+  Type* plain() { return base ? base : this; }
+  bool anyVol() const;  // volatile, or holds volatile elements or fields
   u64 size() const;
   u32 align() const;
   bool isInt() const { return kind == Int; }
@@ -35,12 +42,13 @@ struct Types {
   void init();
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
+  Type* volat(Type* t);
 };
 extern Types types;
 const char* typeName(Type* t);
 
 struct TypeExpr {
-  enum K : u8 { Name, Ptr, Array } k = Name;
+  enum K : u8 { Name, Ptr, Array, Volatile } k = Name;
   Loc loc;
   Sym name = 0;
   TypeExpr* elem = nullptr;

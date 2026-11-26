@@ -251,6 +251,15 @@ struct Lower {
   // --- debug info, only with -g ---
   u32 dbgType(Type* t) {
     if (t->dbgIndex) return t->dbgIndex - 1;
+    if (t->vol) {
+      u32 e = dbgType(t->plain());
+      DbgType d;
+      d.kind = DbgType::Volatile;
+      d.elem = e;
+      M.dbgTypes.push(std::move(d));
+      t->dbgIndex = M.dbgTypes.n;
+      return t->dbgIndex - 1;
+    }
     if (t->ed) {
       DbgType d;
       d.kind = DbgType::Enum;
@@ -416,15 +425,18 @@ struct Lower {
   }
   // an array literal into memory at a, the rest of the array zeroed first
   void storeLit(Inst* a, Expr* e, Type* t) {
-    if (e->k != EK::ArrayLit) { store(a, rval(e), (u32)t->size()); return; }
+    if (e->k != EK::ArrayLit) { store(a, rval(e), (u32)t->size(), t->vol); return; }
     for (u32 k = 0; k < e->args.n; k++)
       storeLit(k ? bin(Op::Add, a, cnst((i64)(k * t->elem->size()))) : a, e->args[k], t->elem);
   }
+  // a volatile access is never forwarded or removed, and nothing is
+  // forwarded across it (like a call)
   Inst* load(Inst* a, Type* t) {
     memSync();
     u32 size = (u32)t->size(), sl;
     i64 off;
-    bool known = slotLoc(a, sl, off);
+    if (t->vol) mem.clear();
+    bool known = !t->vol && slotLoc(a, sl, off);
     if (known) {
       for (MemEnt& e : mem) {
         if (e.slot != sl || e.off != off || e.size != size || e.val->ty != ity(t)) continue;
@@ -441,14 +453,16 @@ struct Lower {
     i->size = (u8)size;
     i->sign = t->isInt() && t->sign;
     i->ty = ity(t);
+    i->vol = t->vol;
     if (known) mem.push(MemEnt{sl, off, size, i, nullptr});
     return i;
   }
-  void store(Inst* a, Inst* v, u32 size) {
+  void store(Inst* a, Inst* v, u32 size, bool vol = false) {
     memSync();
     u32 sl;
     i64 off;
-    bool known = slotLoc(a, sl, off);
+    if (vol) mem.clear();
+    bool known = !vol && slotLoc(a, sl, off);
     if (known) {
       for (u32 k = mem.n; k-- > 0;) {
         MemEnt& e = mem[k];
@@ -467,6 +481,7 @@ struct Lower {
     Inst* i = emit(Op::Store, a, v);
     i->ty = IT_VOID;
     i->size = (u8)size;
+    i->vol = vol;
     if (known) mem.push(MemEnt{sl, off, size, v, i});
   }
   u32 newSlot(Type* t) {
@@ -475,13 +490,13 @@ struct Lower {
     return f->slots.n - 1;
   }
   // word sized stores, slot sizes are multiples of 8
-  void zeroMem(Inst* a, u32 size) {
+  void zeroMem(Inst* a, u32 size, bool vol) {
     u32 wb = M.wordBits / 8;
     if (size <= 64) {
       for (u32 o = 0; o < size; o += wb) {
         Inst* p = bin(Op::Add, a, cnst(o));
         Inst* z = cnst(0);
-        store(p, z, wb);
+        store(p, z, wb, vol);
       }
       return;
     }
@@ -497,7 +512,7 @@ struct Lower {
     seal(body);
     cur = body;
     Inst* z = cnst(0);
-    store(p, z, wb);
+    store(p, z, wb, vol);
     writeVar(pv, cur, bin(Op::Add, p, cnst(wb)));
     br(head);
     seal(head);
@@ -689,14 +704,16 @@ struct Lower {
   }
 
   // struct copy in chunks of its alignment, at most a word; struct sizes
-  // are multiples of their alignment
-  void copyMem(Inst* dst, Inst* src, Type* t) {
+  // are multiples of their alignment; volatile parts make all accesses so
+  void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
     u32 chunk = t->align() < M.wordBits / 8 ? t->align() : M.wordBits / 8;
     Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16 : chunk == 4 ? types.tu32 : types.tu64;
+    bool dv = t->anyVol();
+    if (from->anyVol()) ct = types.volat(ct);
     for (u64 off = 0; off < t->size(); off += chunk) {
       Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;
       Inst* d = off ? bin(Op::Add, dst, cnst((i64)off)) : dst;
-      store(d, load(s, ct), chunk);
+      store(d, load(s, ct), chunk, dv);
     }
   }
 
@@ -794,21 +811,21 @@ struct Lower {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         if (s->e && s->e->k == EK::ArrayLit) {
-          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size);
+          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
           storeLit(slotAddr(v), s->e, v->ty);
         } else if (s->e && v->ty->kind == Type::Struct) {
           Inst* src = addr(s->e);
-          copyMem(slotAddr(v), src, v->ty);
+          copyMem(slotAddr(v), src, v->ty, s->e->ty);
         } else if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
-          store(a, val, (u32)v->ty->size());
+          store(a, val, (u32)v->ty->size(), v->ty->vol);
         } else if (v->ty->kind == Type::Array || v->ty->kind == Type::Struct) {
-          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size);
+          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
         } else {
           // a scalar: one zero of its type, like its other stores
           Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
-          store(slotAddr(v), z, (u32)v->ty->size());
+          store(slotAddr(v), z, (u32)v->ty->size(), v->ty->vol);
         }
       } else {
         Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
@@ -832,7 +849,7 @@ struct Lower {
         dbgValue(l->var->id, val);
       } else if (l->ty->kind == Type::Struct) {
         Inst* src = addr(s->e);
-        copyMem(addr(l), src, l->ty);
+        copyMem(addr(l), src, l->ty, s->e->ty);
       } else {
         Inst* a = addr(l);
         Inst* val;
@@ -843,7 +860,7 @@ struct Lower {
         } else {
           val = rval(s->e);
         }
-        store(a, val, (u32)l->ty->size());
+        store(a, val, (u32)l->ty->size(), l->ty->vol);
       }
       break;
     }
@@ -941,7 +958,7 @@ struct Lower {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         Inst* sa = slotAddr(v);
-        store(sa, args[k], (u32)v->ty->size());
+        store(sa, args[k], (u32)v->ty->size(), v->ty->vol);
       } else {
         writeVar(v->id, cur, args[k]);
         dbgValue(v->id, args[k]);

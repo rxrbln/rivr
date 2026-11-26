@@ -24,6 +24,7 @@ enum MFlag : u8 {
   MF_INARG = 2,  // imm is relative to the incoming stack argument area
   MF_DBG = 4,    // OP_DBG variable location marker, not an instruction
   MF_DATA = 8,   // the memory operand is global 'sym' plus imm, without a base register
+  MF_VOL = 16,   // a volatile access: kept even when its result is unused
 };
 
 // Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |

@@ -747,6 +747,21 @@ fn i64 main() {
   prints names.
 - **Named constants:** a `const` scalar global with a literal value is
   used as that value, not loaded.
+- **Volatile:** `volatile T` qualifies a type: every read and write of an
+  object of it happens as written, for device registers and memory others
+  change. `*volatile u32 reg = 0x10000000 as *volatile u32;` points to a
+  device register, `volatile u32 status;` is a volatile global or local
+  (never kept in a register), `const volatile` read-only data that is still
+  read. `volatile [u8; 4]` is an array of volatile elements, and the fields
+  of a volatile struct are volatile. Values read are not volatile; a
+  pointer converts to one to the volatile type, not back (only with `as`).
+  The optimizations never remove, merge, forward, fold, vectorize or
+  evaluate a volatile access, and keep them in order with all accesses of
+  memory that other code or devices may reach (stronger than C, so a
+  buffer written before a volatile doorbell store is in memory); widths
+  stay as written, except 64-bit accesses on 32-bit PowerPC, which are two
+  32-bit ones. CPU memory barriers for weakly ordered targets are not
+  emitted. Debug information has `DW_TAG_volatile_type`.
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
   (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).

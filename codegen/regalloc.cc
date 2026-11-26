@@ -105,7 +105,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
 
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,
-// calls, branches and anything defining physical registers stay
+// calls, branches, volatile accesses and anything defining physical registers stay
 void deadDefs(MFunc& f, Target& T) {
   u32 nv = f.nvregs - VREG0;
   Vec<u32> uses;
@@ -128,7 +128,7 @@ void deadDefs(MFunc& f, Target& T) {
       for (u32 j = 0; j < is.n; j++) {
         MInst& m = is[j];
         bool dead = false;
-        if (!(m.flags & MF_DBG) && m.nd) {
+        if (!(m.flags & (MF_DBG | MF_VOL)) && m.nd) {
           us.clear(); ds.clear();
           T.operands(m, us, ds, clob);
           dead = !clob && ds.n;

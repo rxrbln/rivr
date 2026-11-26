@@ -105,6 +105,7 @@ struct Opt {
   }
   // a load of read-only data at a constant address is its value
   bool foldLoad(Inst* i) {
+    if (i->vol) return false;
     i64 off;
     Inst* b = addrBase(i->args[0], off);
     u64 v;
@@ -554,7 +555,7 @@ struct Opt {
           if (u->op == Op::DbgValue) continue;
           Inst* v = u->op == Op::Store ? u->args[1] : u;
           u32 size = u->size;
-          bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size &&
+          bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size && !u->vol &&
                     size <= f->slots[s].size &&
                     (isFloatTy(v->ty) ? floatBits(v->ty) == size * 8 : v->ty == IT_W && size * 8 <= M.wordBits);
           if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size)) ok = false;
@@ -643,7 +644,7 @@ struct Opt {
           for (Inst* u : a->users) {
             if (u->op == Op::DbgValue) continue;
             if (u->op == Op::Add && u->args[0] == a && isC(u->args[1])) work.push(u);
-            else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a) stores[s].push(u);
+            else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a && !u->vol) stores[s].push(u);
             else { bad[s] = 1; break; }
           }
         }
@@ -677,6 +678,7 @@ struct Opt {
     c->ty = i->ty;
     c->size = i->size;
     c->sign = i->sign;
+    c->vol = i->vol;
     c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;
@@ -785,7 +787,7 @@ struct Opt {
     if (isC(i) && !isFloatTy(i->ty)) { r.k = EV_CONST; r.v = i->imm; return r; }
     if (i->op == Op::Global || i->op == Op::Slot) { r.k = EV_ADDR; r.slot = i->op == Op::Slot; r.g = (u32)i->imm; return r; }
     if (i->op == Op::Add) return add(arg(0), arg(1));
-    if (i->op == Op::Load && i->ty == IT_W) {
+    if (i->op == Op::Load && i->ty == IT_W && !i->vol) {
       EVal a = arg(0);
       u64 v;
       if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
@@ -1419,12 +1421,14 @@ struct Opt {
     const u32 CAP = 128;
     for (Inst* i : b->insts) {
       if (i->dead) continue;
-      // calls write globals by name, but no slot whose address stays here
-      if (i->op == Op::Call || i->op == Op::Syscall) {
+      // calls write globals by name, but no slot whose address stays here;
+      // volatile accesses order those of memory other hands may reach
+      if (i->op == Op::Call || i->op == Op::Syscall || i->vol) {
         keep.clear();
         for (Inst* x : av) {
           Inst* o = object(x->args[0]);
-          if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b))) keep.push(x);
+          if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) || (i->vol && o && o->op == Op::Global && privateObject(o)))
+            keep.push(x);
         }
         std::swap(av, keep);
         continue;
@@ -1549,7 +1553,7 @@ struct Opt {
     changed = true;
     return i;
   }
-  static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::Call || i->op == Op::Syscall; }
+  static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::Call || i->op == Op::Syscall || i->vol; }
   // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big
   // endian (8 (n - 1 - d)); order 1 for little, 2 for big endian
   static u32 byteOrder(const i64* d, const u32* sh, u32 n) {
@@ -1596,7 +1600,7 @@ struct Opt {
         for (; x->op == Op::ZExt; x = x->args[0]) if (x->imm < zw) zw = (u32)x->imm;
         if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) { sh[k] = (u32)x->args[1]->imm; x = x->args[0]; }
         for (; x->op == Op::ZExt; x = x->args[0]) if (x->imm < zw) zw = (u32)x->imm;
-        ok = x->op == Op::Load && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
+        ok = x->op == Op::Load && !x->vol && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
         if (!ok) break;
         Inst* bs = addrBase(x->args[0], off[k]);
         ok = !base || bs == base;
@@ -1637,7 +1641,7 @@ struct Opt {
     Vec<Inst*> g;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* s = b->insts[j];
-      if (s->dead || s->op != Op::Store || s->size != 1 || s->args[1]->ty != IT_W) continue;
+      if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W) continue;
       auto source = [](Inst* st, u32& t) {
         Inst* v = st->args[1];
         t = 0;
@@ -1660,7 +1664,7 @@ struct Opt {
         if (y->op == Op::Load || clobbers(y)) {
           u32 t;
           i64 oy;
-          if (y->op != Op::Store || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base) break;
+          if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base) break;
           last[g.n] = q;
           g.push(y);
         }
@@ -1734,7 +1738,7 @@ struct Opt {
       Inst* s = j < b->insts.n ? b->insts[j] : nullptr;
       if (s && s->dead) continue;
       i64 o;
-      bool cst = s && s->op == Op::Store && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
+      bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
       Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
       i64 o0;
       if (cst && run.n && base == addrBase(run[0]->args[0], o0)) { run.push(s); continue; }

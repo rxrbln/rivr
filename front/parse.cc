@@ -81,6 +81,9 @@ struct Parser {
     if (accept(T_STAR)) {
       te->k = TypeExpr::Ptr;
       te->elem = type();
+    } else if (accept(T_VOLATILE)) {
+      te->k = TypeExpr::Volatile;
+      te->elem = type();
     } else if (accept(T_LBRACK)) {
       te->k = TypeExpr::Array;
       te->elem = type();
@@ -349,7 +352,7 @@ struct Parser {
 
   // skip over a type without diagnostics, false if it is not one
   bool skipType() {
-    if (accept(T_STAR)) return skipType();
+    if (accept(T_STAR) || accept(T_VOLATILE)) return skipType();
     if (accept(T_LBRACK))
       return skipType() && accept(T_SEMI) && accept(T_INT) && accept(T_RBRACK);
     return accept(T_IDENT);
@@ -358,7 +361,7 @@ struct Parser {
   // C-like declaration: a type followed by a name and '=' or ';'
   bool startsDecl() {
     Tok k = cur().k;
-    if (k != T_IDENT && k != T_STAR && k != T_LBRACK) return false;
+    if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE) return false;
     u32 save = i;
     bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI);
     i = save;

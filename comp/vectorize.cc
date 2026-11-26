@@ -150,7 +150,7 @@ struct Vectorizer {
     for (Inst* x : B->insts) {
       if (x->dead) continue;
       if (x->op == Op::Call || x->op == Op::Syscall || x->op == Op::Phi) return false;
-      if ((x->op == Op::Load || x->op == Op::Store) && !access(x)) return false;
+      if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x))) return false;
     }
     if (!mem.n) return false;
     for (Inst* x : B->insts) {
@@ -571,6 +571,7 @@ struct EarlyExit {
         if (x->op == Op::Phi && x != iv) return false;
         if (x->op == Op::Store || x->op == Op::Call || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore) return false;
         if (x->op != Op::Load) continue;
+        if (x->vol) return false;
         if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S)) return false;
         S = x->size;
         lane = S == 1 ? (u8)IT_V8 : S == 2 ? (u8)IT_V16 : S == 4 ? (u8)IT_V32 : (u8)IT_V64;

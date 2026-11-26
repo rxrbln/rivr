@@ -81,11 +81,12 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
       switch (u->op) {
       case Op::DbgValue: case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU:
         break;
+      // volatile accesses: memory others (devices) may access as well
       case Op::Load: case Op::VLoad:
-        if (u->args[0] != v && escape(u)) return true;
+        if ((u->args[0] != v || u->vol) && escape(u)) return true;
         break;
       case Op::Store: case Op::VStore:
-        if ((u->args[0] != v || u->args[1] == v) && escape(u)) return true;
+        if ((u->args[0] != v || u->args[1] == v || u->vol) && escape(u)) return true;
         break;
       // within the object: plus or minus an integer free of addresses
       case Op::Add: case Op::Sub: {
@@ -200,7 +201,7 @@ void irCleanup(IRFunc* f) {
   while (wl.n) {
     Inst* i = wl.back();
     wl.pop();
-    if (i->dead || !isPure(i->op)) continue;
+    if (i->dead || !isPure(i)) continue;
     bool used = false;
     for (Inst* u : i->users) used |= u->op != Op::DbgValue;
     if (used) continue;
@@ -258,8 +259,8 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
         case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: fprintf(out, "%lld", (long long)i->imm); break;
-        case Op::Load: fprintf(out, "%c%u", i->sign ? 's' : 'u', i->size * 8); break;
-        case Op::Store: fprintf(out, "%u", i->size * 8); break;
+        case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
+        case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Call: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
         default: break;
         }

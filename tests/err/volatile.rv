@@ -1,0 +1,9 @@
+// error: mismatched types: expected '*u32', found '*volatile u32'
+// error: mismatched types: expected '**volatile u32', found '**u32'
+fn main() {
+    [u32; 2] a;
+    *volatile u32 p = &a[0];
+    *u32 q = p;
+    *u32 r = &a[1];
+    **volatile u32 pp = &r;
+}

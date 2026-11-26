@@ -109,6 +109,7 @@ struct Inliner {
         Inst* c = make(f, nb, i->op, i->ty, loc);
         c->size = i->size;
         c->sign = i->sign;
+        c->vol = i->vol;
         c->imm = i->imm;
         c->aux = i->aux;
         for (u8 t : i->argTy) c->argTy.push(t);

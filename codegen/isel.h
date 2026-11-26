@@ -243,7 +243,10 @@ struct ISel {
           if (ok) folded[x->id] = 2;
           continue;
         }
+        u32 from = cb->insts.n;
         inst(i);
+        if (i->vol)
+          for (u32 k = from; k < cb->insts.n; k++) cb->insts[k].flags |= MF_VOL;
       }
       for (Block* s : b->succs) cb->succs.push(s->id);
     }

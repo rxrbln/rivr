@@ -45,6 +45,29 @@ Type* Types::ptr(Type* e) {
   return e->ptrTo;
 }
 
+// a volatile array is an array of volatile elements
+Type* Types::volat(Type* t) {
+  if (t->vol || t->isErr() || t->kind == Type::Void) return t;
+  if (t->kind == Type::Array) return array(volat(t->elem), t->len);
+  if (!t->volTo) {
+    Type* q = A.make<Type>();
+    q->kind = t->kind; q->bits = t->bits; q->sign = t->sign; q->elem = t->elem; q->len = t->len;
+    q->sd = t->sd; q->ed = t->ed;
+    q->vol = true;
+    q->base = t;
+    t->volTo = q;
+  }
+  return t->volTo;
+}
+
+bool Type::anyVol() const {
+  if (vol) return true;
+  if (kind == Array) return elem->anyVol();
+  if (kind == Struct)
+    for (Field& f : sd->fields) if (f.ty && f.ty->anyVol()) return true;
+  return false;
+}
+
 Type* Types::array(Type* e, u64 n) {
   if (e->isErr()) return e;
   for (Type* a : e->arrays) if (a->len == n) return a;
@@ -55,6 +78,7 @@ Type* Types::array(Type* e, u64 n) {
 }
 
 static void typeStr(Type* t, char* b, size_t n) {
+  if (t->vol && n > 9) { memcpy(b, "volatile ", 9); b += 9; n -= 9; }
   switch (t->kind) {
   case Type::Void: snprintf(b, n, "void"); break;
   case Type::Error: snprintf(b, n, "<error>"); break;
@@ -148,6 +172,7 @@ struct Sema {
       return types.terr;
     }
     case TypeExpr::Ptr: return types.ptr(resolve(te->elem));
+    case TypeExpr::Volatile: return types.volat(resolve(te->elem));
     case TypeExpr::Array: {
       Type* e = resolve(te->elem);
       if (bad(e)) return e;
@@ -160,8 +185,15 @@ struct Sema {
   }
 
   // false and an error when the types differ, unless one is already an error
+  // values are unqualified; a pointer converts to one to the volatile type
+  static bool convertible(Type* got, Type* want) {
+    got = got->plain();
+    want = want->plain();
+    if (got == want) return true;
+    return got->kind == Type::Ptr && want->kind == Type::Ptr && want->elem->vol && want->elem->plain() == got->elem->plain();
+  }
   bool same(Loc l, Type* got, Type* want) {
-    if (bad(got) || bad(want) || got == want) return true;
+    if (bad(got) || bad(want) || convertible(got, want)) return true;
     errorAt(l, "mismatched types: expected '%s', found '%s'", typeName(want), typeName(got));
     return false;
   }
@@ -253,11 +285,12 @@ struct Sema {
     return (e->k == EK::Unary || e->k == EK::Binary) && (hasFloatLit(e->a) || (e->b && hasFloatLit(e->b)));
   }
 
+  // the value read from a volatile place is not volatile
   Type* value(Expr* e, Type* ex) {
-    Type* t = expr(e, ex);
+    Type* t = expr(e, ex ? ex->plain() : nullptr);
     if (t->kind == Type::Array) { errorAt(e->loc, "array cannot be used as a value"); return e->ty = types.terr; }
     if (t->kind == Type::Void) { errorAt(e->loc, "void value used"); return e->ty = types.terr; }
-    return t;
+    return t->plain();
   }
 
   bool isPlace(Expr* e) { return e->k == EK::Name || e->k == EK::Index || e->k == EK::Deref || e->k == EK::Field; }
@@ -335,7 +368,7 @@ struct Sema {
     Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
     if (st->kind != Type::Struct) { errorAt(e->loc, "field access on non-struct type '%s'", typeName(bt)); return types.terr; }
     for (Field& f : st->sd->fields)
-      if (f.name == e->sym) { e->ival = f.off; return f.ty; }
+      if (f.name == e->sym) { e->ival = f.off; return st->vol ? types.volat(f.ty) : f.ty; }
     errorAt(e->loc, "struct '%s' has no field '%s'", S(st->sd->name), S(e->sym));
     return types.terr;
   }
@@ -391,7 +424,7 @@ struct Sema {
     else { ta = value(e->a, hint); tb = value(e->b, ta); }
     Type* fail = cmp ? types.tbool : types.terr;
     if (bad(ta) || bad(tb)) return fail;
-    if (ta != tb) {
+    if (!convertible(ta, tb) && !convertible(tb, ta)) {
       errorAt(e->loc, "mismatched operand types '%s' and '%s'", typeName(ta), typeName(tb));
       return fail;
     }
@@ -447,7 +480,7 @@ struct Sema {
     if (to->kind == Type::Ptr && from->kind == Type::Ptr) return true;
     if (to->kind == Type::Ptr && from->isInt() && from->bits == types.ptrBytes * 8) return true;
     if (from->kind == Type::Ptr && to->isInt() && to->bits == types.ptrBytes * 8) return true;
-    return from == to;
+    return from->plain() == to->plain();
   }
 
   Var* name(Expr* e) {
@@ -605,7 +638,7 @@ struct Sema {
       }
     Var* v = m.A.make<Var>();
     v->name = nm; v->loc = l; v->ty = t; v->mut = mut; v->param = param;
-    v->mem = t->kind == Type::Array || t->kind == Type::Struct;
+    v->mem = t->kind == Type::Array || t->kind == Type::Struct || t->vol;
     v->id = fn->vars.n;
     fn->vars.push(v);
     scope.push(ScopeEnt{nm, v});
@@ -815,7 +848,7 @@ struct Sema {
       v->name = s->name; v->loc = s->loc; v->ty = t; v->mut = s->mut;
       v->mem = v->global = v->read = true;
       // a const scalar is a named constant
-      if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct) v->value = s->e;
+      if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct && !t->vol) v->value = s->e;
       s->var = v;
       globalBySym[s->name] = v;
     }
@@ -827,7 +860,7 @@ struct Sema {
         fnBySym[f->name] = f;
       }
       fn = f;
-      f->ret = f->retTe ? resolve(f->retTe) : types.tvoid;
+      f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
       if (f->ret->kind == Type::Array || f->ret->kind == Type::Struct) {
         errorAt(f->retTe->loc, "functions cannot return %s yet", f->ret->kind == Type::Array ? "arrays" : "structs");
         f->ret = types.terr;
