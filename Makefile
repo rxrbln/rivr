@@ -28,6 +28,7 @@ bench: build/rivr
 	build/rivr -c $(BENCH_OPT) tests/lib/sha256.rv -o build/bench/sha256-rv.o
 	$(CC) -O2 -Wall -o build/bench/sha256 tests/bench/sha256.c build/bench/sha256-rv.o -lcrypto
 	build/bench/sha256
+	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/dhrystone.sh
 
 clean:
 	rm -rf build tmp

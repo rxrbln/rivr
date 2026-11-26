@@ -1,0 +1,39 @@
+#!/bin/bash
+# rivr - Dhrystone 2.1: the rivr port against gcc, best of three runs
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+RUNS=${RUNS:-100000000}
+RIVR=${RIVR:-build/rivr}
+OPT=${BENCH_OPT:--O1}
+CC=${CC:-gcc}
+D=build/bench
+mkdir -p $D
+sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
+$RIVR $OPT tests/lib/sys/x64.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
+$CC -O2 -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc || exit 1
+$CC -O2 -fno-inline -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc-noinline || exit 1
+$CC -O2 -fno-inline -w -DRUNS=$RUNS -DBYTE_STR tests/bench/dhrystone.c -o $D/dhry-cc-bytestr || exit 1
+
+best() {
+	local b=0
+	for i in 1 2 3; do
+		local t0=$(date +%s%N)
+		$1 > $D/out || { echo "$1 failed" >&2; exit 1; }
+		local t=$(( $(date +%s%N) - t0 ))
+		[ $b = 0 -o $t -lt $b ] && b=$t
+	done
+	# Arr_2_Glob[8][7] counts the runs (RUNS + 10)
+	cmp -s <(sed "s/^\(Arr_2_Glob\[8\]\[7\]: \)$((RUNS + 10))$/\12010/" $D/out) tests/dhrystone.expect \
+		|| { echo "$1: wrong final values" >&2; exit 1; }
+	echo $b
+}
+
+ref=$(best $D/dhry-cc) || exit 1
+printf "%-22s %10s %12s %8s %8s\n" "" "ms" "Dhry/s" "DMIPS" "vs gcc"
+for p in "rivr $OPT:dhry-rivr" "gcc -O2:dhry-cc" "gcc -O2 -fno-inline:dhry-cc-noinline" \
+	"  + byte string loops:dhry-cc-bytestr"; do
+	t=$(best $D/${p#*:}) || exit 1
+	awk -v n="${p%%:*}" -v t=$t -v r=$RUNS -v ref=$ref 'BEGIN {
+		d = r / (t / 1e9); printf "%-22s %10.1f %12.0f %8.0f %7.2fx\n", n, t / 1e6, d, d / 1757, ref / t }'
+done
+rm -f $D/out

@@ -321,7 +321,7 @@ build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
-make bench            # SHA-256 benchmark against C and OpenSSL on the host
+make bench            # SHA-256 against C and OpenSSL, Dhrystone against gcc
 ```
 
 Every test runs for each target at `-O0` and `-O1`. Each test compares the exit code (a `// exit: N` comment, default 0) and,
@@ -399,6 +399,32 @@ How rivr `-O1` got there, as ratios to C from runs of the same session
 | demanded bits (no zero extensions left in the loop) | 0.77x |
 | byte loads combined into a load and `bswap`, dead address arithmetic removed | 0.79x-0.80x |
 | scaled-index addressing and three-address `lea` | 0.95x-0.97x |
+
+### Dhrystone
+
+`tests/dhrystone.rv` is Dhrystone 2.1 in rivr: records from globals
+instead of `malloc`, `Enumeration` an enum, the string functions as byte
+loops in rivr. The run test checks the original's final values on every
+target. `tests/bench/dhrystone.c` is the C original in one file (only
+the final output adapted); it prints the same values. `make bench` runs
+`tests/bench/dhrystone.sh`: 100 million runs, best of three, the final
+values checked. gcc `-O2` inlines the small procedures, which Dhrystone's
+rules forbid, and turns `strcpy` of constants into a few stores, so
+`-fno-inline` and the port's byte loops (`BYTE_STR`) show the code
+generator against code generator. DMIPS are Dhrystones per second / 1757.
+
+| Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
+|-------|--------------|-------|--------------|
+| rivr `-O1` | 37.7 M | 21442 | 0.31x |
+| gcc `-O2` | 120.6 M | 68664 | 1.00x |
+| gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
+| gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
+
+Against the same C (no inlining, byte loops) rivr runs at 0.62x. Its
+known gaps: `&&` in conditions computes a boolean before branching,
+loads in a loop body repeat the loop test's load, scalar loops are not
+rotated (two branches per iteration), `i32` loads sign-extend, no store
+to load forwarding.
 
 The main remaining costs, from the `-S` listing of the round loop:
 
