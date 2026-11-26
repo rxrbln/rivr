@@ -18,6 +18,7 @@ enum {
   DW_AT_encoding = 0x3e, DW_AT_type = 0x49, DW_AT_frame_base = 0x40, DW_AT_count = 0x37,
   DW_TAG_formal_parameter = 0x05, DW_TAG_pointer_type = 0x0f, DW_TAG_array_type = 0x01,
   DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
+  DW_TAG_structure_type = 0x13, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
   DW_FORM_data1 = 0x0b, DW_FORM_ref4 = 0x13, DW_FORM_exprloc = 0x18,
   DW_OP_addr = 0x03, DW_OP_consts = 0x11, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91, DW_OP_piece = 0x93,
   DW_OP_call_frame_cfa = 0x9c, DW_OP_implicit_value = 0x9e, DW_OP_stack_value = 0x9f,
@@ -68,7 +69,7 @@ struct W {
 };
 
 enum Abbrev : u32 {
-  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE,
+  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER,
   AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR,
 };
 
@@ -112,6 +113,15 @@ void abbrev(Vec<u8>& out, bool be) {
   end();
   start(AB_RANGE, DW_TAG_subrange_type, false);
   attr(DW_AT_count, DW_FORM_udata);
+  end();
+  start(AB_STRUCT, DW_TAG_structure_type, true);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_byte_size, DW_FORM_udata);
+  end();
+  start(AB_MEMBER, DW_TAG_member, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_type, DW_FORM_ref4);
+  attr(DW_AT_data_member_location, DW_FORM_udata);
   end();
   // parameters and variables with a location list, a fixed location or none
   static const u32 tags[2] = {DW_TAG_formal_parameter, DW_TAG_variable};
@@ -189,8 +199,11 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
   w.u32_(o.text.n);
   w.secOff(0, DS_LINE);
 
-  // types first, elements always precede the types built from them
+  // types first; references are patched afterwards, as a struct may point
+  // back to itself
   Vec<u32> tref;
+  Vec<std::pair<u32, u32>> refs;  // position, type index
+  auto ref = [&](u32 type) { refs.push(std::make_pair(w.b.n, type)); w.u32_(0); };
   for (const DbgType& t : M.dbgTypes) {
     tref.push(w.b.n - len);
     switch (t.kind) {
@@ -198,15 +211,21 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
       w.uleb(AB_BASE); w.str(S(t.name)); w.u8_(t.encoding); w.u8_(t.size);
       break;
     case DbgType::Pointer:
-      w.uleb(AB_PTR); w.u8_(t.size); w.u32_(tref[t.elem]);
+      w.uleb(AB_PTR); w.u8_(t.size); ref(t.elem);
       break;
     case DbgType::Array:
-      w.uleb(AB_ARRAY); w.u32_(tref[t.elem]);
+      w.uleb(AB_ARRAY); ref(t.elem);
       w.uleb(AB_RANGE); w.uleb(t.count);
+      w.u8_(0);
+      break;
+    case DbgType::Struct:
+      w.uleb(AB_STRUCT); w.str(S(t.name)); w.uleb(t.size);
+      for (const DbgMember& mb : t.members) { w.uleb(AB_MEMBER); w.str(S(mb.name)); ref(mb.type); w.uleb(mb.off); }
       w.u8_(0);
       break;
     }
   }
+  for (auto& r : refs) setN(&w.b[r.first], tref[r.second], 4, w.be);
 
   for (u32 fi = 0; fi < o.funcs.n; fi++) {
     ObjFunc& f = o.funcs[fi];

@@ -4,8 +4,10 @@
 #pragma once
 #include "lex.h"
 
+struct StructDecl;
+
 struct Type {
-  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Error } kind = Void;
+  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Error } kind = Void;
   u8 bits = 0;
   bool sign = false;
   Type* elem = nullptr;
@@ -13,6 +15,7 @@ struct Type {
   Type* ptrTo = nullptr;  // cached pointer type
   Vec<Type*> arrays;      // cached array types of this element
   u32 dbgIndex = 0;       // DbgType index + 1, with -g
+  StructDecl* sd = nullptr;  // Struct: its declaration and layout
   u64 size() const;
   u32 align() const;
   bool isInt() const { return kind == Int; }
@@ -45,7 +48,8 @@ struct Var;
 struct Func;
 struct Stmt;
 
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block };
+// Field: a.sym, through a pointer too; ival is the field offset after sema
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field };
 
 struct Expr {
   EK k = EK::Int;
@@ -80,6 +84,25 @@ struct Stmt {
   Slice<Stmt*> body;
   Loc end;               // closing brace of a block
   Var* var = nullptr;
+};
+
+// C layout: fields at their natural alignment, size a multiple of the largest
+struct Field {
+  Sym name = 0;
+  Loc loc;
+  TypeExpr* te = nullptr;
+  Type* ty = nullptr;
+  u64 off = 0;
+};
+
+struct StructDecl {
+  Sym name = 0;
+  Loc loc;
+  Slice<Field> fields;
+  Type* ty = nullptr;
+  u64 size = 0;
+  u32 align = 1;
+  u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
 };
 
 struct Var {
@@ -117,6 +140,7 @@ struct Func {
 struct Module {
   Arena A;
   Vec<Func*> funcs;
+  Vec<StructDecl*> structs;
 };
 
 void parseTokens(Vec<Token>& toks, Module& m);

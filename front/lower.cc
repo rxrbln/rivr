@@ -242,6 +242,19 @@ struct Lower {
   // --- debug info, only with -g ---
   u32 dbgType(Type* t) {
     if (t->dbgIndex) return t->dbgIndex - 1;
+    if (t->kind == Type::Struct) {
+      // the index first: members may point back to the struct
+      M.dbgTypes.add();
+      t->dbgIndex = M.dbgTypes.n;
+      Vec<DbgMember> ms;
+      for (Field& fl : t->sd->fields) ms.push(DbgMember{fl.name, dbgType(fl.ty), fl.off});
+      DbgType& d = M.dbgTypes[t->dbgIndex - 1];
+      d.kind = DbgType::Struct;
+      d.name = t->sd->name;
+      d.size = (u32)t->size();
+      d.members = std::move(ms);
+      return t->dbgIndex - 1;
+    }
     DbgType d;
     if (t->kind == Type::Ptr || t->kind == Type::Array) {
       d.kind = t->kind == Type::Ptr ? DbgType::Pointer : DbgType::Array;
@@ -252,7 +265,7 @@ struct Lower {
       d.encoding = t->kind == Type::Bool ? 0x02 : t->isFloat() ? 0x04 : t->sign ? 0x05 : 0x07;
     }
     d.size = (u32)t->size();
-    M.dbgTypes.push(d);
+    M.dbgTypes.push(std::move(d));
     t->dbgIndex = M.dbgTypes.n;
     return t->dbgIndex - 1;
   }
@@ -597,10 +610,27 @@ struct Lower {
     return v;
   }
 
+  // struct copy in chunks of its alignment, at most a word; struct sizes
+  // are multiples of their alignment
+  void copyMem(Inst* dst, Inst* src, Type* t) {
+    u32 chunk = t->align() < M.wordBits / 8 ? t->align() : M.wordBits / 8;
+    Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16 : chunk == 4 ? types.tu32 : types.tu64;
+    for (u64 off = 0; off < t->size(); off += chunk) {
+      Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;
+      Inst* d = off ? bin(Op::Add, dst, cnst((i64)off)) : dst;
+      store(d, load(s, ct), chunk);
+    }
+  }
+
   Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return slotAddr(e->var);
     case EK::Deref: return rval(e->a);
+    // through a pointer, or within a struct in memory
+    case EK::Field: {
+      Inst* base = e->a->ty->kind == Type::Ptr ? rval(e->a) : addr(e->a);
+      return e->ival ? bin(Op::Add, base, cnst((i64)e->ival)) : base;
+    }
     case EK::Index: {
       Inst* base = e->a->ty->kind == Type::Array ? addr(e->a) : rval(e->a);
       Inst* idx = rval(e->b);
@@ -630,7 +660,7 @@ struct Lower {
     }
     case EK::Binary: return binary(e);
     case EK::Call: return call(e);
-    case EK::Index: case EK::Deref: return load(addr(e), e->ty);
+    case EK::Index: case EK::Deref: case EK::Field: return load(addr(e), e->ty);
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
     case EK::If: case EK::Block: return valueOf(e->st);
@@ -683,7 +713,10 @@ struct Lower {
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
-        if (s->e) {
+        if (s->e && v->ty->kind == Type::Struct) {
+          Inst* src = addr(s->e);
+          copyMem(slotAddr(v), src, v->ty);
+        } else if (s->e) {
           Inst* val = rval(s->e);
           Inst* a = slotAddr(v);
           store(a, val, (u32)v->ty->size());
@@ -710,6 +743,9 @@ struct Lower {
         }
         writeVar(l->var->id, cur, val);
         dbgValue(l->var->id, val);
+      } else if (l->ty->kind == Type::Struct) {
+        Inst* src = addr(s->e);
+        copyMem(addr(l), src, l->ty);
       } else {
         Inst* a = addr(l);
         Inst* val;

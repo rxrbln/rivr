@@ -524,7 +524,7 @@ fn i64 main() {
   then exits with 0). The body
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
-  and fixed arrays `[T; N]`. `f16` and `f128` are reserved and reported as not
+  fixed arrays `[T; N]` and structs. `f16` and `f128` are reserved and reported as not
   supported yet.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
@@ -538,6 +538,15 @@ fn i64 main() {
   `return`, and assignment including compound forms (`+=` ... `>>=`).
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
+- **Structs:** `struct Node { i64 key; [u8; 4] tag; *Node next; }` at the
+  top level, fields declared type first. The layout is C's (every field at
+  its natural alignment, the size a multiple of the largest), so pointers
+  to structs pass to and from C (the `obj` tests check it on every
+  target). `n.key` reads a field, also through pointers (`p.next.key`, no
+  `->`). Struct variables start zeroed like arrays; initialization and
+  assignment copy the whole struct. Struct parameters and results are not
+  supported yet: pass a pointer. Debug information describes structs with
+  their members.
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
   function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
@@ -656,7 +665,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     through PLT stubs or TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- Not yet implemented: structs, globals and writable data.
+- Not yet implemented: globals and writable data, struct parameters and
+  results by value (each C calling convention has its own rules).
 
 ## Open questions
 

@@ -1,5 +1,6 @@
 // rivr functions called from C: integer and float arguments, narrow
-// types, pointers and data; a library object without main
+// types, pointers, data and structs; a library object without main
+struct Rec { u8 a; u64 b; u16 c; [u8; 3] d; i32 e; }
 fn i64 add3(i64 a, i64 b, i64 c) return a + b + c;
 fn i64 widen(i32 k) return k as i64;
 fn i64 widenu(u32 k) return k as i64;
@@ -21,4 +22,9 @@ fn i64 sum(*i64 p, i64 n) {
 fn u8 nth(i64 k) {
     *u8 s = "rivr";
     return s[k];
+}
+// fields at the offsets C gives them, one written back
+fn i64 rec(*Rec r) {
+    r.e = r.a as i32 * 2;
+    r.a as i64 + r.b as i64 + r.c as i64 * 1000 + r.d[2] as i64 * 100000
 }

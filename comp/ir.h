@@ -91,13 +91,15 @@ struct Block {
 };
 
 // debug descriptions from the frontend, only with -g
+struct DbgMember { Sym name; u32 type; u64 off; };
 struct DbgType {
-  enum Kind : u8 { Base, Pointer, Array } kind = Base;
+  enum Kind : u8 { Base, Pointer, Array, Struct } kind = Base;
   u8 encoding = 0;      // DW_ATE_*
   u32 size = 0;
   Sym name = 0;
   u32 elem = 0;         // element type index for pointers and arrays
   u64 count = 0;
+  Vec<DbgMember> members;
 };
 struct DbgVar {
   Sym name = 0;

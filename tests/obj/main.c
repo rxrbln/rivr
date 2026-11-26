@@ -12,10 +12,15 @@ long pick(bool b, long x, long y);
 double scale(double x, float y, int k);
 long sum(const long* p, long n);
 unsigned char nth(long k);
+struct Rec { unsigned char a; unsigned long b; unsigned short c; unsigned char d[3]; int e; };
+long rec(struct Rec* r);
 
 int main(void) {
   long a[5] = {1, 2, 3, 4, 5};
   printf("%ld %ld %ld %d\n", add3(1, -2, 40), widen(-5), widenu(0xfffffffbu), lowbyte(200, -300));
   printf("%ld %ld %g %ld %c\n", pick(true, 7, 8), pick(false, 7, 8), scale(1.5, 2.0f, -3), sum(a, 5), nth(2));
+  struct Rec r = {3, 40, 5, {0, 0, 7}, 0};
+  long v = rec(&r);
+  printf("%ld %d\n", v, r.e);
   return 0;
 }

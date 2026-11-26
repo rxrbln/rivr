@@ -1,0 +1,62 @@
+// structs: C layout with padding, nesting, arrays in and of structs,
+// pointers followed by '.', copies by initialization and assignment
+struct Pad { u8 a; u64 b; u16 c; }
+struct Vec2 { f64 x; f64 y; }
+struct Box { Vec2 lo; Vec2 hi; [u8; 3] tag; i32 id; }
+struct Node { i64 key; *Node next; }
+
+fn i64 off(*u8 base, *u8 at) { at as i64 - base as i64 }
+
+fn f64 area(*Box b) { (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y) }
+
+fn grow(*Box b, f64 d) {
+    b.lo.x -= d;
+    b.lo.y -= d;
+    b.hi.x += d;
+    b.hi.y += d;
+    b.tag[2] += 1;
+}
+
+fn i64 sum(*Node n) {
+    i64 s = 0;
+    while n as i64 != 0 { s += n.key; n = n.next; }
+    s
+}
+
+fn main() {
+    // layout like C: offsets 0, 8, 16, size 24
+    [Pad; 2] p;
+    println(off(&p[0].a, (&p[0].b) as *u8));
+    println(off(&p[0].a, (&p[0].c) as *u8));
+    println(off(&p[0].a, &p[1].a));
+    Box b;
+    println(off((&b) as *u8, &b.tag[0]));
+    println(off((&b) as *u8, (&b.id) as *u8));
+    b.hi.x = 3.0;
+    b.hi.y = 2.0;
+    b.id = -7;
+    printf_ln(area(&b));
+    grow(&b, 0.5);
+    printf_ln(area(&b));
+    println(b.tag[2] as i64 * 100 + b.id as i64);
+    // copies are independent
+    Box c = b;
+    c.lo.x = 10.0;
+    b.id = 42;
+    printf_ln(c.lo.x + b.lo.x);
+    println(c.id as i64);
+    c = b;
+    println(c.id as i64);
+    // a list on the stack
+    [Node; 5] ns;
+    i64 i = 0;
+    while i < 5 {
+        ns[i].key = i * i + 1;
+        if i < 4 { ns[i].next = &ns[i + 1]; }
+        i += 1;
+    }
+    println(sum(&ns[0]));
+    *Node q = &ns[1];
+    q.next.next.key += 100;
+    println(ns[3].key + sum(q));
+}

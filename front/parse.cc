@@ -163,6 +163,12 @@ struct Parser {
         x->b = expr();
         expect(T_RBRACK);
         e = x;
+      } else if (is(T_DOT)) {
+        Expr* x = mk(EK::Field, cur().loc);
+        i++;
+        x->a = e;
+        x->sym = expect(T_IDENT).sym;
+        e = x;
       } else if (is(T_LPAREN) && e->k == EK::Name) {
         i++;
         e->k = EK::Call;
@@ -435,21 +441,46 @@ struct Parser {
     return f;
   }
 
-  // 'fn' only appears at the top level, so it is the resync point
+  // struct Name { type field; ... }
+  StructDecl* structDecl() {
+    StructDecl* d = A.make<StructDecl>();
+    expect(T_STRUCT);
+    d->loc = cur().loc;
+    d->name = expect(T_IDENT).sym;
+    expect(T_LBRACE);
+    Vec<Field> fs;
+    while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
+      Field f;
+      f.te = type();
+      f.loc = cur().loc;
+      f.name = expect(T_IDENT).sym;
+      expect(T_SEMI);
+      fs.push(f);
+    }
+    expect(T_RBRACE);
+    d->fields = A.slice(fs);
+    return d;
+  }
+
+  // 'fn' and 'struct' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_STRUCT)) i++;
     panic = false;
   }
 
   void run() {
     while (!is(T_EOF)) {
+      stmtStart = i;
+      if (is(T_STRUCT)) {
+        m.structs.push(structDecl());
+        if (panic) skipToFn();
+        continue;
+      }
       if (!is(T_FN)) {
-        stmtStart = i;
-        err(cur().loc, "expected 'fn', found %s", desc(cur()));
+        err(cur().loc, "expected 'fn' or 'struct', found %s", desc(cur()));
         skipToFn();
         continue;
       }
-      stmtStart = i;
       Func* f = func();
       f->index = m.funcs.n;
       m.funcs.push(f);

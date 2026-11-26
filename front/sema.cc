@@ -13,6 +13,7 @@ u64 Type::size() const {
   case Int: case Float: return bits / 8;
   case Ptr: return types.ptrBytes;
   case Array: return elem->size() * len;
+  case Struct: return sd->size;
   case Error: return 0;
   }
   return 0;
@@ -21,6 +22,7 @@ u64 Type::size() const {
 u32 Type::align() const {
   switch (kind) {
   case Array: return elem->align();
+  case Struct: return sd->align;
   case Void: case Error: return 1;
   default: return (u32)size();
   }
@@ -59,6 +61,7 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Bool: snprintf(b, n, "bool"); break;
   case Type::Int: snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits); break;
   case Type::Float: snprintf(b, n, "f%u", t->bits); break;
+  case Type::Struct: snprintf(b, n, "%s", S(t->sd->name)); break;
   case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
   case Type::Array: {
     char e[96];
@@ -83,6 +86,7 @@ const char* typeName(Type* t) {
 struct Sema {
   Module& m;
   Vec<Func*> fnBySym;
+  Vec<StructDecl*> structBySym;
   Func* fn = nullptr;
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
@@ -114,6 +118,7 @@ struct Sema {
         errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
         return types.terr;
       }
+      if (te->name < structBySym.n && structBySym[te->name]) return structBySym[te->name]->ty;
       errorAt(te->loc, "unknown type '%s'", S(te->name));
       return types.terr;
     }
@@ -229,7 +234,42 @@ struct Sema {
     return t;
   }
 
-  bool isPlace(Expr* e) { return e->k == EK::Name || e->k == EK::Index || e->k == EK::Deref; }
+  bool isPlace(Expr* e) { return e->k == EK::Name || e->k == EK::Index || e->k == EK::Deref || e->k == EK::Field; }
+
+  // C layout of a struct, its by-value field types laid out first
+  void complete(Type* t) {
+    while (t->kind == Type::Array) t = t->elem;
+    if (t->kind == Type::Struct) layout(t->sd);
+  }
+  void layout(StructDecl* d) {
+    if (d->state == 2) return;
+    if (d->state == 1) { errorAt(d->loc, "struct '%s' contains itself", S(d->name)); return; }
+    d->state = 1;
+    u64 off = 0;
+    for (u32 k = 0; k < d->fields.n; k++) {
+      Field& f = d->fields[k];
+      for (u32 j = 0; j < k; j++)
+        if (d->fields[j].name == f.name) errorAt(f.loc, "duplicate field '%s'", S(f.name));
+      f.ty = resolve(f.te);
+      complete(f.ty);
+      u32 al = f.ty->align();
+      if (al > d->align) d->align = al;
+      f.off = alignUp(off, al);
+      off = f.off + f.ty->size();
+    }
+    d->size = alignUp(off, d->align);
+    d->state = 2;
+  }
+  // the field of e (struct or pointer to struct of type bt), e->ival its offset
+  Type* field(Expr* e, Type* bt) {
+    if (bad(bt)) return bt;
+    Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
+    if (st->kind != Type::Struct) { errorAt(e->loc, "field access on non-struct type '%s'", typeName(bt)); return types.terr; }
+    for (Field& f : st->sd->fields)
+      if (f.name == e->sym) { e->ival = f.off; return f.ty; }
+    errorAt(e->loc, "struct '%s' has no field '%s'", S(st->sd->name), S(e->sym));
+    return types.terr;
+  }
 
   void checkShift(Expr* amount, Type* t) {
     if (amount->k != EK::Int || !t->isInt()) return;
@@ -416,7 +456,9 @@ struct Sema {
     case EK::If: case EK::Block:
       t = valueOf(e->st, ex);
       if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
+      if (t->kind == Type::Struct) { errorAt(e->loc, "struct values of blocks and 'if' are not supported yet"); t = types.terr; }
       break;
+    case EK::Field: t = field(e, expr(e->a, nullptr)); break;
     }
     e->ty = t;
     return t;
@@ -431,14 +473,21 @@ struct Sema {
     }
     if (l->k == EK::Index) {
       Expr* b = l->a;
-      bool arr = b->k == EK::Index || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Array);
+      bool arr = b->k == EK::Index || b->k == EK::Field || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Array);
       return l->ty = index(l, arr ? lvalue(b) : expr(b, nullptr));
+    }
+    // a field of a struct variable writes the variable, through a pointer not
+    if (l->k == EK::Field) {
+      Expr* b = l->a;
+      bool val = b->k == EK::Field || b->k == EK::Index || (b->k == EK::Name && lookup(b->sym) && lookup(b->sym)->ty->kind == Type::Struct);
+      return l->ty = field(l, val ? lvalue(b) : expr(b, nullptr));
     }
     return expr(l, nullptr);
   }
 
   static Var* rootVar(Expr* l) {
-    while (l->k == EK::Index && l->a->ty && l->a->ty->kind == Type::Array) l = l->a;
+    while ((l->k == EK::Index || l->k == EK::Field) && l->a->ty && (l->a->ty->kind == Type::Array || l->a->ty->kind == Type::Struct))
+      l = l->a;
     return l->k == EK::Name ? l->var : nullptr;
   }
 
@@ -454,6 +503,9 @@ struct Sema {
     case EK::Index:
       if (l->a->ty && l->a->ty->kind == Type::Array) assignable(l->a);
       break;
+    case EK::Field:
+      if (l->a->ty && l->a->ty->kind == Type::Struct) assignable(l->a);
+      break;
     case EK::Deref: break;
     default: errorAt(l->loc, "invalid assignment target");
     }
@@ -467,7 +519,7 @@ struct Sema {
       }
     Var* v = m.A.make<Var>();
     v->name = nm; v->loc = l; v->ty = t; v->mut = mut; v->param = param;
-    v->mem = t->kind == Type::Array;
+    v->mem = t->kind == Type::Array || t->kind == Type::Struct;
     v->id = fn->vars.n;
     fn->vars.push(v);
     scope.push(ScopeEnt{nm, v});
@@ -634,6 +686,19 @@ struct Sema {
 
   void run() {
     fnBySym.resize(strtab.size());
+    structBySym.resize(strtab.size());
+    for (StructDecl* d : m.structs) {
+      if (structBySym[d->name]) {
+        errorAt(d->loc, "redefinition of struct '%s'", S(d->name));
+        noteAt(structBySym[d->name]->loc, "previous definition is here");
+        continue;
+      }
+      structBySym[d->name] = d;
+      d->ty = types.A.make<Type>();
+      d->ty->kind = Type::Struct;
+      d->ty->sd = d;
+    }
+    for (StructDecl* d : m.structs) layout(d);
     for (Func* f : m.funcs) {
       if (Func* prev = findFn(f->name)) {
         errorAt(f->loc, "redefinition of '%s'", S(f->name));
@@ -643,11 +708,14 @@ struct Sema {
       }
       fn = f;
       f->ret = f->retTe ? resolve(f->retTe) : types.tvoid;
-      if (f->ret->kind == Type::Array) { errorAt(f->retTe->loc, "functions cannot return arrays yet"); f->ret = types.terr; }
+      if (f->ret->kind == Type::Array || f->ret->kind == Type::Struct) {
+        errorAt(f->retTe->loc, "functions cannot return %s yet", f->ret->kind == Type::Array ? "arrays" : "structs");
+        f->ret = types.terr;
+      }
       for (Param& p : f->params) {
         Type* t = resolve(p.te);
-        if (t->kind == Type::Array) {
-          errorAt(p.te->loc, "array parameters are not supported, pass a pointer");
+        if (t->kind == Type::Array || t->kind == Type::Struct) {
+          errorAt(p.te->loc, "%s parameters are not supported, pass a pointer", t->kind == Type::Array ? "array" : "struct");
           t = types.terr;
         }
         p.var = newVar(p.name, p.loc, t, p.mut, true);

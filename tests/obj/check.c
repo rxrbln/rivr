@@ -11,6 +11,8 @@ long long pick(_Bool b, long long x, long long y);
 double scale(double x, float y, int k);
 long long sum(const long long* p, long long n);
 unsigned char nth(long long k);
+struct Rec { unsigned char a; unsigned long long b; unsigned short c; unsigned char d[3]; int e; };
+long long rec(struct Rec* r);
 
 // a value the compiler cannot see, so arguments really pass in registers
 static volatile int opaque = 1;
@@ -26,6 +28,8 @@ int check(void) {
   if (scale(1.5, 2.0f, -3 * k) != 0.0) return 6;
   if (sum(a, 5) != 15) return 7;
   if (nth(2 * k) != 'v') return 8;
+  struct Rec r = {3 * k, 40, 5, {0, 0, 7}, 0};
+  if (rec(&r) != 3 + 40 + 5000 + 700000 || r.e != 6) return 9;
   return 0;
 }
 
