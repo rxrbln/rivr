@@ -44,19 +44,36 @@ bool isPure(Op o) {
 }
 
 // whether x's arithmetic (no loads, they read stored addresses, which have
-// escaped already) may contain the address of a slot or global
-static bool hasAddress(Inst* x, u32 depth) {
-  if (x->op == Op::Slot || x->op == Op::Global) return true;
-  if (x->op == Op::Const || x->op == Op::Load || x->op == Op::Arg || x->op == Op::Call) return false;
-  if (depth > 16) return true;
-  for (Inst* a : x->args)
-    if (hasAddress(a, depth + 1)) return true;
+// escaped already) may contain the address of a slot or global: a walk over
+// operands with a visited set (phis form cycles), within a budget
+static bool hasAddress(Inst* x) {
+  const u32 BUDGET = 256;
+  Vec<Inst*> work, seen;
+  work.push(x);
+  while (work.n) {
+    Inst* v = work.back();
+    work.pop();
+    if (v->op == Op::Slot || v->op == Op::Global) return true;
+    if (v->op == Op::Const || v->op == Op::Load || v->op == Op::Arg || v->op == Op::Call) continue;
+    bool dup = false;
+    for (Inst* s2 : seen) dup |= s2 == v;
+    if (dup) continue;
+    if (seen.n >= BUDGET) return true;
+    seen.push(v);
+    for (Inst* a : v->args) work.push(a);
+  }
   return false;
 }
 
-bool addressEscapes(Inst* x) {
+bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
   Vec<Inst*> work;
   work.push(x);
+  bool esc = false;
+  auto escape = [&](Inst* u) {
+    esc = true;
+    if (uses) uses->push(u);
+    return !uses;
+  };
   while (work.n) {
     Inst* v = work.back();
     work.pop();
@@ -65,23 +82,27 @@ bool addressEscapes(Inst* x) {
       case Op::DbgValue: case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU:
         break;
       case Op::Load: case Op::VLoad:
-        if (u->args[0] != v) return true;
+        if (u->args[0] != v && escape(u)) return true;
         break;
       case Op::Store: case Op::VStore:
-        if (u->args[0] != v || u->args[1] == v) return true;
+        if ((u->args[0] != v || u->args[1] == v) && escape(u)) return true;
         break;
       // within the object: plus or minus an integer free of addresses
       case Op::Add: case Op::Sub: {
         Inst* other = u->args[0] == v ? u->args[1] : u->args[0];
-        if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other, 0)) return true;
+        if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other)) {
+          if (escape(u)) return true;
+          break;
+        }
         work.push(u);
         break;
       }
-      default: return true;
+      default:
+        if (escape(u)) return true;
       }
     }
   }
-  return false;
+  return esc;
 }
 
 void escapeAnalysis(IRModule& m, bool program) {

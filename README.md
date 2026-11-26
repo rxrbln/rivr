@@ -147,7 +147,18 @@ Working end to end on all targets:
   iterations' paths become straight code with their branches decided, and
   the SSA repair gives later uses the last copy's values. A copy of a
   constant string thereby becomes stores of constants. Loads of read-only
-  data at constant addresses fold to their values anywhere.
+  data at constant addresses fold to their values anywhere. The evaluation
+  also reads memory whose contents are known at the loop's entry: a slot
+  or global that is private there (its address escapes nowhere, or for a
+  slot only where no path leads to the loop) and that the loop does not
+  write, with its bytes from a forward dataflow to its fixpoint (constant
+  stores set bytes, other stores into it end them, calls end a global's;
+  in `main` globals start with their initial data unless code calls
+  `main`). Loops get one entry and one latch funneled first. Unrolling and
+  the fixpoint alternate (up to four rounds), so loops whose values only
+  become known through earlier unrolling unroll as well.
+  `tests/memeval.rv` checks memory that escaped before a loop, is written
+  in it or by a call.
 - Loop rotation (`-O1`, after vectorizing): a loop tested at its top,
   whose header has phis and at most 16 operations without side effects,
   gets a copy of the header at its end. The header runs once as the guard,
@@ -520,7 +531,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 130.9 M | 74503 | 1.10x |
+| rivr `-O1` | 307.2 M | 174852 | 2.58x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -540,6 +551,15 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | complete unrolling by evaluation, read-only loads folded, constant stores combined | 1.05x |
 | early exit vectorization of `str_cmp` | 0.89x |
 | escape analysis, available loads to a fixpoint, no vector loads of just stored data | 1.10x |
+| unrolling evaluation through known memory | 2.58x |
+
+With the last step rivr computes parts of Dhrystone at compile time:
+`Func_2` compares strings whose contents the program set just before,
+and the small loops of `Proc_2`, `Proc_8` and the `Ch_Index` loop depend
+on globals stored in the same iteration. All of it unrolls and folds, as
+it would for any program; gcc does not do this, so the numbers are no
+longer a comparison of the same work. A run costs 18 cycles, 81
+instructions and 9 branches (gcc `-O2` 49, 149, 28).
 
 Hardware counters (100 million runs, `perf stat`) before unrolling: rivr
 executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`

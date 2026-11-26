@@ -1,0 +1,59 @@
+// loops over memory whose contents are known (constant stores, initial
+// data of globals in main) unroll by evaluation; memory that escaped before
+// the loop, is written in it or by a call, must be read as it is
+i64 glob = 7;
+[u8; 8] tab = [1, 2, 3, 0, 5, 6, 7, 8];
+i64 hits;
+
+fn i64 len(*u8 s) {
+    i64 i = 0;
+    while s[i] != 0 { i += 1; }
+    i
+}
+
+// recursive, never inlined: the array's address escapes to it
+fn fill(*u8 p, i64 n) {
+    if n > 0 {
+        p[n - 1] = 'x';
+        fill(p, n - 1);
+    }
+}
+
+fn bump(i64 n) {
+    if n > 0 { glob += 1; bump(n - 1); }
+}
+
+fn i64 count(i64 lim) {
+    i64 c = 0;
+    i64 i = 0;
+    while i < glob && i < lim { c += i; i += 1; }
+    c
+}
+
+fn main() {
+    // known: constant stores before the loop
+    [u8; 16] a;
+    a[0] = 'a'; a[1] = 'b'; a[2] = 'c';
+    println(len(&a[0]));
+    // escaped before the loop, written by the callee
+    [u8; 16] b;
+    fill(&b[0], 5);
+    println(len(&b[0]));
+    // written in the loop
+    [u8; 16] c;
+    c[0] = 1;
+    i64 i = 0;
+    while c[i] != 0 { if i < 9 { c[i + 1] = 1; } i += 1; }
+    println(i);
+    // initial data of globals in main
+    println(len(&tab[0]) * 10 + count(100));
+    // a call writes a global
+    bump(3);
+    println(count(100));
+    // escaped after the loop only
+    [u8; 16] d;
+    d[0] = 'q';
+    i64 n = len(&d[0]);
+    fill(&d[0], 3);
+    println(n * 100 + len(&d[0]));
+}

@@ -745,7 +745,8 @@ struct Opt {
 
   // A value while a loop is evaluated: unknown, a constant, or the address
   // of a global plus an offset.
-  struct EVal { u8 k = 0; u32 g = 0; i64 v = 0; };
+  // the address of a global, or of a slot with slot set
+  struct EVal { u8 k = 0; bool slot = false; u32 g = 0; i64 v = 0; };
   enum : u8 { EV_NONE, EV_CONST, EV_ADDR };
 
   // x's value, from env for loop values (in[block id]) and from its operands
@@ -754,10 +755,19 @@ struct Opt {
     if (in[x->bb->id]) return x->id < env.n ? env[x->id] : EVal();
     EVal r;
     if (isC(x) && !isFloatTy(x->ty)) { r.k = EV_CONST; r.v = x->imm; return r; }
-    if (x->op == Op::Global) { r.k = EV_ADDR; r.g = (u32)x->imm; return r; }
+    if (x->op == Op::Global || x->op == Op::Slot) { r.k = EV_ADDR; r.slot = x->op == Op::Slot; r.g = (u32)x->imm; return r; }
     if (x->op == Op::Add && depth < 8) {
       EVal a = evalOf(x->args[0], in, env, depth + 1), b = evalOf(x->args[1], in, env, depth + 1);
       return add(a, b);
+    }
+    // a phi before the loop whose operands all have one value
+    if (x->op == Op::Phi && depth < 8 && x->args.n) {
+      EVal a = evalOf(x->args[0], in, env, depth + 1);
+      for (u32 k = 1; k < x->args.n && a.k; k++) {
+        EVal b = evalOf(x->args[k], in, env, depth + 1);
+        if (b.k != a.k || b.slot != a.slot || b.g != a.g || b.v != a.v) a = EVal();
+      }
+      return a;
     }
     return r;
   }
@@ -773,12 +783,15 @@ struct Opt {
     EVal r;
     auto arg = [&](u32 k) { return evalOf(i->args[k], in, env); };
     if (isC(i) && !isFloatTy(i->ty)) { r.k = EV_CONST; r.v = i->imm; return r; }
-    if (i->op == Op::Global) { r.k = EV_ADDR; r.g = (u32)i->imm; return r; }
+    if (i->op == Op::Global || i->op == Op::Slot) { r.k = EV_ADDR; r.slot = i->op == Op::Slot; r.g = (u32)i->imm; return r; }
     if (i->op == Op::Add) return add(arg(0), arg(1));
     if (i->op == Op::Load && i->ty == IT_W) {
       EVal a = arg(0);
       u64 v;
-      if (a.k == EV_ADDR && rodata(a.g, a.v, i->size, v)) { r.k = EV_CONST; r.v = extConst((i64)v, i->size * 8, i->sign); }
+      if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
+        r.k = EV_CONST;
+        r.v = extConst((i64)v, i->size * 8, i->sign);
+      }
       return r;
     }
     if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
@@ -793,6 +806,136 @@ struct Opt {
     return r;
   }
 
+  // --- memory known at a loop's entry ---
+
+  // The bytes of a private slot or global the loop does not write, as they
+  // are at the end of its preheader: a forward dataflow to its fixpoint,
+  // one byte map per block (-1 unknown; the meet keeps equal bytes).
+  // Constant stores into it set bytes, other stores into it end them,
+  // calls end a global's (callees write it by name). At the entry of main
+  // globals hold their initial data, unless code calls main.
+  struct KnownMem { bool slot; u32 obj; bool ok; Vec<i16> bytes; };
+  Vec<KnownMem> knownMem;
+  Block* evalP = nullptr;
+  const Vec<Block*>* evalLoop = nullptr;
+
+  bool known(const EVal& a, u32 n, u64& v) {
+    KnownMem* km = nullptr;
+    for (KnownMem& k : knownMem)
+      if (k.slot == a.slot && k.obj == a.g) km = &k;
+    if (!km) {
+      knownMem.add();
+      km = &knownMem.back();
+      km->slot = a.slot;
+      km->obj = a.g;
+      km->ok = memoryAt(*km);
+    }
+    if (!km->ok || a.v < 0 || (u64)a.v + n > km->bytes.n) return false;
+    v = 0;
+    for (u32 k = 0; k < n; k++) {
+      i16 b = km->bytes[(u32)a.v + (M.bigEndian ? k : n - 1 - k)];
+      if (b < 0) return false;
+      v = v << 8 | (u64)b;
+    }
+    return true;
+  }
+  // whether the store or call i may change object (slot, obj); off is
+  // its constant offset in it when known (-1 otherwise)
+  bool writes(Inst* i, bool slot, u32 obj, i64& off) {
+    off = -1;
+    if (i->op == Op::Call || i->op == Op::Syscall) return !slot;
+    if (i->op != Op::Store && i->op != Op::VStore) return false;
+    Inst* o = object(i->args[0]);
+    if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj) return false;
+    i64 d;
+    Inst* b = addrBase(i->args[0], d);
+    if (i->op == Op::Store && b == o) off = d;
+    return true;
+  }
+  // a slot whose address escapes only where no path leads to the loop: it
+  // is private there (flow sensitive, for slots of this function)
+  bool privateAtLoop(u32 slot) {
+    Vec<Inst*> esc;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Slot && (u32)i->imm == slot) addressEscapes(i, &esc);
+    Vec<u8> reach;
+    reach.resize(f->blocks.n);
+    Vec<Block*> work;
+    for (Inst* u : esc)
+      if (!reach[u->bb->id]) { reach[u->bb->id] = 1; work.push(u->bb); }
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* s : b->succs) if (!reach[s->id]) { reach[s->id] = 1; work.push(s); }
+    }
+    if (reach[evalP->id]) return false;
+    for (Block* b : *evalLoop) if (reach[b->id]) return false;
+    return true;
+  }
+  bool memoryAt(KnownMem& km) {
+    bool priv = km.slot ? km.obj < slotEscapes.n && (!slotEscapes[km.obj] || privateAtLoop(km.obj))
+                        : km.obj < M.escapes.n && !M.escapes[km.obj];
+    u64 size = km.slot ? f->slots[km.obj].size : M.globals[km.obj].size;
+    if (!priv || size > 4096 || !size) return false;
+    i64 off;
+    for (Block* b : *evalLoop)
+      for (Inst* i : b->insts)
+        if (!i->dead && writes(i, km.slot, km.obj, off)) return false;
+    // initial data of a global at main's entry
+    Vec<i16> init;
+    init.resize((u32)size);
+    init.fill(-1);
+    bool mainEntry = !km.slot && M.hasMain && f->index == M.mainIdx;
+    for (IRFunc* g : M.funcs)
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Call && (u32)i->imm == M.mainIdx) mainEntry = false;
+    if (mainEntry) {
+      const Global& gl = M.globals[km.obj];
+      for (u32 k = 0; k < (u32)size; k++) init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k] : 0;
+    }
+    u32 nb = f->blocks.n;
+    Vec<Vec<i16>> out;
+    out.resize(nb);
+    Vec<u8> done;
+    done.resize(nb);
+    Vec<i16> st;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (Block* b : rpo) {
+        st.clear();
+        if (b == f->blocks[0]) for (i16 x : init) st.push(x);
+        bool first = st.n == 0;
+        for (Block* p : b->preds) {
+          if (!done[p->id]) continue;
+          if (first) { for (i16 x : out[p->id]) st.push(x); first = false; continue; }
+          for (u32 k = 0; k < st.n; k++) if (st[k] != out[p->id][k]) st[k] = -1;
+        }
+        if (first) { st.resize((u32)size); st.fill(-1); }
+        for (Inst* i : b->insts) {
+          if (i->dead || !writes(i, km.slot, km.obj, off)) continue;
+          bool cst = i->op == Op::Store && off >= 0 && isC(i->args[1]) && !isFloatTy(i->args[1]->ty);
+          if (off < 0 || (u64)off + i->size > size) { st.fill(-1); continue; }
+          for (u32 k = 0; k < i->size; k++) {
+            u32 sh = M.bigEndian ? 8 * (i->size - 1 - k) : 8 * k;
+            st[(u32)off + k] = cst ? (i16)((u64)i->args[1]->imm >> sh & 255) : (i16)-1;
+          }
+        }
+        bool same = done[b->id];
+        for (u32 k = 0; same && k < st.n; k++) same = st[k] == out[b->id][k];
+        if (!same) {
+          out[b->id].clear();
+          for (i16 x : st) out[b->id].push(x);
+          done[b->id] = 1;
+          changed = true;
+        }
+      }
+    }
+    for (i16 x : out[evalP->id]) km.bytes.push(x);
+    return true;
+  }
+
   // A loop whose exit evaluation decides, from the values entering it,
   // within a budget of iterations and instructions, runs those iterations
   // as straight code: each iteration's path through the loop is copied with
@@ -802,7 +945,17 @@ struct Opt {
     const u32 MAXIT = 128, MAXINSTS = 600;
     Vec<Block*> latches, outside;
     for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
-    if (latches.n != 1 || outside.n != 1) return false;
+    if (!latches.n || !outside.n) return false;
+    // one entry and one latch, funneled
+    if (outside.n > 1 || latches.n > 1) {
+      if (outside.n > 1) funnel(H, outside);
+      if (latches.n > 1) funnel(H, latches);
+      dominators();
+      latches.clear();
+      outside.clear();
+      for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+      if (latches.n != 1 || outside.n != 1) return false;
+    }
     Block* P = outside[0], *L = latches[0];
     Vec<u8> in;
     in.resize(f->blocks.n);
@@ -816,6 +969,9 @@ struct Opt {
     }
     Vec<Block*> loop;
     for (u32 k = 0; k < in.n; k++) if (in[k]) loop.push(f->blocks[k]);
+    knownMem.clear();
+    evalP = P;
+    evalLoop = &loop;
     // the iterations' paths: blocks and the block each one came from
     Vec<EVal> env, phis;
     env.resize(f->nextId);
@@ -958,15 +1114,19 @@ struct Opt {
     return true;
   }
 
-  void unrollLoops() {
+  bool unrollLoops() {
+    bool any = false;
     Vec<Block*> heads;
     for (Block* b : f->blocks) heads.push(b);
-    // a header removed with an unrolled loop is no longer reachable
+    // a header removed with an unrolled loop is no longer reachable; the
+    // copy's loads of read-only data fold before the next loop's evaluation
     for (Block* h : heads) {
       if (!h->reachable) continue;
       dominators();
-      if (order[h->id] >= 0 && unroll(h)) irCleanup(f);
+      slotEscapeAnalysis();
+      if (order[h->id] >= 0 && unroll(h)) { irCleanup(f); simplify(); irCleanup(f); any = true; }
     }
+    return any;
   }
 
   // A loop tested at its top, header H of phis and a few operations that
@@ -1642,9 +1802,13 @@ struct Opt {
   void run() {
     fixpoint();
     vectorize(M, f);
-    unrollLoops();
-    irCleanup(f);
-    fixpoint();
+    // unrolled code simplified may decide further loops
+    for (u32 round = 0; round < 4; round++) {
+      bool any = unrollLoops();
+      irCleanup(f);
+      fixpoint();
+      if (!any) break;
+    }
     rotateLoops();
     irCleanup(f);
     fixpoint();

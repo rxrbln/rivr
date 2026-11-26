@@ -219,8 +219,8 @@ void replaceAllUses(Inst* old, Inst* nw);
 void irCleanup(IRFunc* f);
 // whether the address of x (a Slot or Global) may reach other code: all
 // values derived from it by adding integers must be addresses of loads and
-// stores into it, or compared
-bool addressEscapes(Inst* x);
+// stores into it, or compared; with uses, the escaping uses are collected instead
+bool addressEscapes(Inst* x, Vec<Inst*>* uses = nullptr);
 // IRModule::escapes for every global: exported ones of an object (other
 // code can take their address) and those whose address escapes anywhere
 void escapeAnalysis(IRModule& m, bool program);
