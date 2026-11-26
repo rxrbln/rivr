@@ -112,7 +112,8 @@ struct Stmt {
   Var* var = nullptr;
 };
 
-// C layout: fields at their natural alignment, size a multiple of the largest
+// C layout: fields at their natural alignment (a union's all at 0), size a
+// multiple of the largest
 struct Field {
   Sym name = 0;
   Loc loc;
@@ -129,6 +130,8 @@ struct StructDecl {
   u64 size = 0;
   u32 align = 1;
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
+  bool isUnion = false;
+  const char* what() const { return isUnion ? "union" : "struct"; }
 };
 
 struct EnumItem {

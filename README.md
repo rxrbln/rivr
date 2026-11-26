@@ -728,7 +728,7 @@ fn i64 main() {
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
-  fixed arrays `[T; N]` and structs. `f16` and `f128` are reserved and reported as not
+  fixed arrays `[T; N]`, structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
@@ -760,6 +760,13 @@ fn i64 main() {
   target's C calling convention, so C calls them too (the `obj` tests
   check every class of aggregate on every target against clang). Debug
   information describes structs with their members.
+- **Unions:** `union Bits { f64 d; u64 u; [u32; 2] w; }` declares fields
+  that share their storage, all at offset 0, as in C: the size is the
+  largest field's, rounded up to the largest alignment. Reading another
+  field than the one written reinterprets the bytes. Unions are aggregates
+  like structs: fields, nesting, copies, parameters and results by value
+  in the C calling convention (the `obj` tests check unions against
+  clang), and `DW_TAG_union_type` in debug information.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
@@ -775,10 +782,11 @@ fn i64 main() {
   its register and stack locations. System V x86-64 classifies eightbytes
   (INTEGER, SSE, MEMORY on the stack, results through a hidden pointer
   that comes back in `rax`); AAPCS64 passes homogeneous float aggregates
-  of up to four members in `v` registers, composites up to 16 bytes in
+  of up to four members in `v` registers (a union counts as its largest
+  member), composites up to 16 bytes in
   `x` registers and larger ones by reference, results through `x8`;
   RISC-V LP64D flattens structs of one or two fields into float registers
-  (float and integer mixed), uses the integer convention otherwise (the
+  (float and integer mixed, never with a union), uses the integer convention otherwise (the
   last register and the stack shared) and passes floats past `fa7` in
   integer registers; 64-bit PowerPC ELFv2 maps arguments to the parameter
   save area (doubleword k in `r3+k`, aggregates as their memory image,

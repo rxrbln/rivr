@@ -106,7 +106,7 @@ struct DbgMember { Sym name; u32 type; u64 off; };  // enumerators: off is the v
 struct DbgType {
   // Function: a subroutine type, result elem (when count is 1), the
   // parameters' types in members
-  enum Kind : u8 { Base, Pointer, Array, Struct, Enum, Volatile, Function } kind = Base;
+  enum Kind : u8 { Base, Pointer, Array, Struct, Union, Enum, Volatile, Function } kind = Base;
   u8 encoding = 0;      // DW_ATE_*
   u32 size = 0;
   Sym name = 0;

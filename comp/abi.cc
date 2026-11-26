@@ -10,7 +10,8 @@
 // integer convention otherwise, half in a register and half on the stack
 // at the end), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
 // in r3+k, homogeneous float aggregates in f1-f13) and 32-bit PowerPC
-// System V (aggregates by reference and returned through memory).
+// System V (aggregates by reference and returned through memory). Union
+// fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
 namespace {
@@ -45,14 +46,23 @@ struct Abi {
 
   // --- aggregates ---
 
-  // all leaves floats of one size, at most max of them, tiling the aggregate
-  static u32 homogeneous(const AbiArg& a, u32 max) {
-    u32 n = a.leaves.n;
-    if (!n || n > max || a.leaves[0].kind != AK_FLOAT) return 0;
-    u32 s = a.leaves[0].size;
-    for (u32 k = 0; k < n; k++)
-      if (a.leaves[k].kind != AK_FLOAT || a.leaves[k].size != s || a.leaves[k].off != k * s) return 0;
-    return n * s == a.size ? n : 0;
+  // n members of s bytes: all leaves floats of one size, covering the
+  // aggregate without padding, at most max members (union members overlap,
+  // the largest counts, as in clang's isHomogeneousAggregate)
+  static u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
+    if (!a.leaves.n || a.leaves[0].kind != AK_FLOAT) return 0;
+    s = a.leaves[0].size;
+    u32 n = a.size / s;
+    if (n > max || n * s != a.size) return 0;
+    u64 covered = 0;
+    for (const AbiLeaf& l : a.leaves) {
+      if (l.kind != AK_FLOAT || l.size != s || l.off % s) return 0;
+      covered |= 1ull << (l.off / s);
+    }
+    return covered == (1ull << n) - 1 ? n : 0;
+  }
+  void floatPieces(u32 n, u32 s, AbiPart& p) {
+    for (u32 k = 0; k < n; k++) p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
   static u8 floatTy(u32 size) { return size == 4 ? (u8)IT_F32 : (u8)IT_F64; }
   // the memory image as words, the last one partial
@@ -65,7 +75,8 @@ struct Abi {
       p.pieces.push(x);
     }
   }
-  // x86-64 eightbyte classes: SSE when only floats are in it
+  // x86-64 eightbyte classes: SSE when only floats are in it, a float when
+  // nothing follows one at its start
   void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
     ni = nf = 0;
     for (u32 e = 0; e < words(a.size); e++) {
@@ -75,18 +86,19 @@ struct Abi {
         if (l.off < 8 * e || l.off >= 8 * e + 8) continue;
         any = true;
         intg |= l.kind != AK_FLOAT;
-        bytes += l.size;
-        if (first == ~0u) first = l.off;
+        if (l.off + l.size - 8 * e > bytes) bytes = l.off + l.size - 8 * e;
+        if (l.off < first) first = l.off;
       }
       if (!any || intg) { p.pieces.push(piece(IT_W, 8, false, 8 * e)); ni++; continue; }
       p.pieces.push(piece(bytes <= 4 && first == 8 * e ? (u8)IT_F32 : (u8)IT_F64, bytes <= 4 && first == 8 * e ? 4 : 8, false, 8 * e));
       nf++;
     }
   }
-  // RISC-V: one float field, two floats, or a float and an integer
+  // RISC-V: one float field, two floats, or a float and an integer; never
+  // with a union
   bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
     u32 n = a.leaves.n, nf = 0;
-    if (!n || n > 2) return false;
+    if (!n || n > 2 || a.unions) return false;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) nf++;
       if (l.size > 8) return false;
@@ -117,9 +129,11 @@ struct Abi {
       return;
     }
     case CC_AAPCS64: {
-      if (u32 n = homogeneous(a, 4)) {
+      u32 s;
+      if (u32 n = homogeneous(a, 4, s)) {
         if (fr + n <= 8) {
-          for (u32 k = 0; k < n; k++) { p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off)); place(true); }
+          floatPieces(n, s, p);
+          for (u32 k = 0; k < n; k++) place(true);
           return;
         }
         fr = 8;
@@ -144,16 +158,15 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) place(false);
       return;
     case CC_ELFV2: {
-      u32 n = homogeneous(a, 8), dw0 = dw;
+      u32 s, n = homogeneous(a, 8, s), dw0 = dw;
       if (n) {
         // members beyond f13 go to their place in the save area
+        floatPieces(n, s, p);
         for (u32 k = 0; k < n; k++) {
-          const AbiLeaf& l = a.leaves[k];
-          p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
           if (fr < 13) loc(sig.locs, false, true, fr++, 0);
           else {
-            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + l.off));
-            sig.locs.back().single = l.size == 4;
+            loc(sig.locs, true, true, 0, (i32)(32 + 8 * dw0 + k * s));
+            sig.locs.back().single = s == 4;
           }
         }
         dw += words(a.size);
@@ -247,27 +260,25 @@ struct Abi {
       x64Classes(a, p, ni, nf);
       return true;
     }
-    case CC_AAPCS64:
-      if (u32 n = homogeneous(a, 4)) {
-        for (u32 k = 0; k < n; k++) p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off));
-        return true;
-      }
+    case CC_AAPCS64: {
+      u32 s;
+      if (u32 n = homogeneous(a, 4, s)) { floatPieces(n, s, p); return true; }
       if (a.size > 16) return false;
       imageWords(a, p);
       return true;
+    }
     case CC_LP64D:
       if (lp64dFlat(a, p, 2, 2)) return true;
       if (a.size > 16) return false;
       imageWords(a, p);
       return true;
-    case CC_ELFV2:
-      if (u32 n = homogeneous(a, 8)) {
-        for (u32 k = 0; k < n; k++) p.pieces.push(piece(floatTy(a.leaves[k].size), a.leaves[k].size, false, a.leaves[k].off));
-        return true;
-      }
+    case CC_ELFV2: {
+      u32 s;
+      if (u32 n = homogeneous(a, 8, s)) { floatPieces(n, s, p); return true; }
       if (a.size > 16) return false;
       imageWords(a, p);
       return true;
+    }
     default:
       return false;
     }

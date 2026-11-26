@@ -1,0 +1,12 @@
+// error: redefinition of struct 'U'
+// error: union 'Rec' contains itself
+// error: union 'U' has no field 'c'
+// error: mismatched types: expected 'U', found 'i64'
+union U { i64 a; f64 b; }
+union Rec { i64 a; Rec r; }
+struct U { i64 x; }
+fn main() {
+    U u;
+    u.c = 1;
+    u = 5;
+}

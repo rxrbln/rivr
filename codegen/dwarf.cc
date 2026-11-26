@@ -20,7 +20,7 @@ enum {
   DW_AT_encoding = 0x3e, DW_AT_type = 0x49, DW_AT_frame_base = 0x40, DW_AT_count = 0x37,
   DW_TAG_formal_parameter = 0x05, DW_TAG_pointer_type = 0x0f, DW_TAG_array_type = 0x01,
   DW_TAG_subrange_type = 0x21, DW_TAG_base_type = 0x24, DW_TAG_variable = 0x34,
-  DW_TAG_structure_type = 0x13, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
+  DW_TAG_structure_type = 0x13, DW_TAG_union_type = 0x17, DW_TAG_member = 0x0d, DW_AT_data_member_location = 0x38,
   DW_TAG_enumeration_type = 0x04, DW_TAG_enumerator = 0x28, DW_AT_const_value = 0x1c,
   DW_TAG_volatile_type = 0x35, DW_TAG_subroutine_type = 0x15, DW_AT_prototyped = 0x27, DW_TAG_inlined_subroutine = 0x1d, DW_AT_inline = 0x20, DW_AT_abstract_origin = 0x31, DW_AT_ranges = 0x55,
   DW_AT_call_file = 0x58, DW_AT_call_line = 0x59, DW_INL_inlined = 1,
@@ -77,7 +77,7 @@ struct W {
 
 enum Abbrev : u32 {
   AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR, AB_ENUM, AB_ENUMERATOR,
-  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR, AB_ABSTRACT, AB_INLINED, AB_VOLATILE, AB_SUBR, AB_SUBR_T, AB_FPARAM,
+  AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR, AB_ABSTRACT, AB_INLINED, AB_VOLATILE, AB_SUBR, AB_SUBR_T, AB_FPARAM, AB_UNION,
 };
 
 void abbrev(Vec<u8>& out, bool be) {
@@ -121,10 +121,12 @@ void abbrev(Vec<u8>& out, bool be) {
   start(AB_RANGE, DW_TAG_subrange_type, false);
   attr(DW_AT_count, DW_FORM_udata);
   end();
-  start(AB_STRUCT, DW_TAG_structure_type, true);
-  attr(DW_AT_name, DW_FORM_string);
-  attr(DW_AT_byte_size, DW_FORM_udata);
-  end();
+  for (u32 u = 0; u < 2; u++) {
+    start(u ? AB_UNION : AB_STRUCT, u ? DW_TAG_union_type : DW_TAG_structure_type, true);
+    attr(DW_AT_name, DW_FORM_string);
+    attr(DW_AT_byte_size, DW_FORM_udata);
+    end();
+  }
   start(AB_MEMBER, DW_TAG_member, false);
   attr(DW_AT_name, DW_FORM_string);
   attr(DW_AT_type, DW_FORM_ref4);
@@ -370,8 +372,8 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
       for (const DbgMember& mb : t.members) { w.uleb(AB_ENUMERATOR); w.str(S(mb.name)); w.sleb((i64)mb.off); }
       w.u8_(0);
       break;
-    case DbgType::Struct:
-      w.uleb(AB_STRUCT); w.str(S(t.name)); w.uleb(t.size);
+    case DbgType::Struct: case DbgType::Union:
+      w.uleb(t.kind == DbgType::Union ? AB_UNION : AB_STRUCT); w.str(S(t.name)); w.uleb(t.size);
       for (const DbgMember& mb : t.members) { w.uleb(AB_MEMBER); w.str(S(mb.name)); ref(mb.type); w.uleb(mb.off); }
       w.u8_(0);
       break;

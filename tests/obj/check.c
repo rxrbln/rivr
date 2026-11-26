@@ -47,6 +47,17 @@ struct FI makeFI(float x);
 struct DI makeDI(double x);
 struct C3 makeC3(unsigned char x);
 struct H4 makeH4(float x);
+union UF { float a; float b[2]; };
+union UD { double d; long long i; };
+union UFD { float f; double d; };
+struct SU { float x; union UF u; };
+double takeUF(union UF u);
+long long takeUD(union UD u);
+double takeUFD(union UFD u);
+double takeSU(struct SU s);
+union UF makeUF(float x);
+union UD makeUD(double x);
+struct SU makeSU(float x);
 
 // called from rivr; data through the TOC pointer on ppc64
 static long long scaleBy = 2;
@@ -114,6 +125,20 @@ int check(void) {
   if (callback(twice, 20 * k) != 41) return 32;
   if (callbackD2(swapD2, d2) != 6.0 + 10.0) return 33;
   if (pickFn()(6 * k, 7) != 43) return 34;
+  union UF uf; uf.b[0] = 1.0f * k; uf.b[1] = 2.0f;
+  union UD ud; ud.i = 41 * k;
+  union UFD ufd; ufd.d = 1.5 * k;
+  struct SU su; su.x = 1.0f * k; su.u.b[0] = 2.0f; su.u.b[1] = 3.0f;
+  if (takeUF(uf) != 21.0) return 35;
+  if (takeUD(ud) != 42) return 36;
+  if (takeUFD(ufd) != 3.0) return 37;
+  if (takeSU(su) != 321.0) return 38;
+  union UF ruf = makeUF(1.5f * k);
+  if (ruf.b[0] != 1.5f || ruf.b[1] != 3.0f) return 39;
+  union UD rud = makeUD(2.5 * k);
+  if (rud.d != 2.5) return 40;
+  struct SU rsu = makeSU(1.0f * k);
+  if (rsu.x != 1.0f || rsu.u.b[0] != 2.0f || rsu.u.b[1] != 3.0f) return 41;
   return 0;
 }
 

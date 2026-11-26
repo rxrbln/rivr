@@ -293,7 +293,7 @@ struct Lower {
       Vec<DbgMember> ms;
       for (Field& fl : t->sd->fields) ms.push(DbgMember{fl.name, dbgType(fl.ty), fl.off});
       DbgType& d = M.dbgTypes[t->dbgIndex - 1];
-      d.kind = DbgType::Struct;
+      d.kind = t->sd->isUnion ? DbgType::Union : DbgType::Struct;
       d.name = t->sd->name;
       d.size = (u32)t->size();
       d.members = std::move(ms);
@@ -416,11 +416,15 @@ struct Lower {
   Vec<u8> sigDone;
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
-  // scalar fields of an aggregate at their offsets
-  void abiLeaves(Type* t, u32 base, Vec<AbiLeaf>& out) {
+  // scalar fields of an aggregate at their offsets, overlapping in unions
+  void abiLeaves(Type* t, u32 base, AbiArg& a) {
+    Vec<AbiLeaf>& out = a.leaves;
     switch (t->kind) {
-    case Type::Struct: for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, out); break;
-    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), out); break;
+    case Type::Struct:
+      a.unions |= t->sd->isUnion;
+      for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, a);
+      break;
+    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a); break;
     case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT}); break;
     case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT}); break;
     case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT}); break;
@@ -432,7 +436,7 @@ struct Lower {
   void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) { a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t); return; }
     a.size = (u32)t->size();
-    if (a.size <= 64) abiLeaves(t, 0, a.leaves);
+    if (a.size <= 64) abiLeaves(t, 0, a);
   }
   AbiSig& sigOf(Func* g) {
     if (sigs.n < mod.funcs.n) { sigs.resize(mod.funcs.n); sigDone.resize(mod.funcs.n); }

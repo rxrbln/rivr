@@ -517,10 +517,11 @@ struct Parser {
     return f;
   }
 
-  // struct Name { type field; ... }
+  // struct Name { type field; ... }, union likewise
   StructDecl* structDecl() {
     StructDecl* d = A.make<StructDecl>();
-    expect(T_STRUCT);
+    d->isUnion = accept(T_UNION);
+    if (!d->isUnion) expect(T_STRUCT);
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
     expect(T_LBRACE);
@@ -560,16 +561,16 @@ struct Parser {
     return d;
   }
 
-  // 'fn', 'struct' and 'enum' only appear at the top level, so they are resync points
+  // 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_ENUM)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM)) i++;
     panic = false;
   }
 
   void run() {
     while (!is(T_EOF)) {
       stmtStart = i;
-      if (is(T_STRUCT)) {
+      if (is(T_STRUCT) || is(T_UNION)) {
         m.structs.push(structDecl());
         if (panic) skipToFn();
         continue;
@@ -585,7 +586,7 @@ struct Parser {
         continue;
       }
       if (!is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN)) {
-        err(cur().loc, "expected 'fn', 'struct', 'enum' or a declaration, found %s", desc(cur()));
+        err(cur().loc, "expected 'fn', 'struct', 'union', 'enum' or a declaration, found %s", desc(cur()));
         skipToFn();
         continue;
       }

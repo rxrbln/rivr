@@ -350,7 +350,7 @@ struct Sema {
   }
   void layout(StructDecl* d) {
     if (d->state == 2) return;
-    if (d->state == 1) { errorAt(d->loc, "struct '%s' contains itself", S(d->name)); return; }
+    if (d->state == 1) { errorAt(d->loc, "%s '%s' contains itself", d->what(), S(d->name)); return; }
     d->state = 1;
     u64 off = 0;
     for (u32 k = 0; k < d->fields.n; k++) {
@@ -361,8 +361,8 @@ struct Sema {
       complete(f.ty);
       u32 al = f.ty->align();
       if (al > d->align) d->align = al;
-      f.off = alignUp(off, al);
-      off = f.off + f.ty->size();
+      f.off = d->isUnion ? 0 : alignUp(off, al);
+      if (f.off + f.ty->size() > off) off = f.off + f.ty->size();
     }
     d->size = alignUp(off, d->align);
     d->state = 2;
@@ -414,10 +414,10 @@ struct Sema {
   Type* field(Expr* e, Type* bt) {
     if (bad(bt)) return bt;
     Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
-    if (st->kind != Type::Struct) { errorAt(e->loc, "field access on non-struct type '%s'", typeName(bt)); return types.terr; }
+    if (st->kind != Type::Struct) { errorAt(e->loc, "field access on '%s', not a struct or union", typeName(bt)); return types.terr; }
     for (Field& f : st->sd->fields)
       if (f.name == e->sym) { e->ival = f.off; return st->vol ? types.volat(f.ty) : f.ty; }
-    errorAt(e->loc, "struct '%s' has no field '%s'", S(st->sd->name), S(e->sym));
+    errorAt(e->loc, "%s '%s' has no field '%s'", st->sd->what(), S(st->sd->name), S(e->sym));
     return types.terr;
   }
 
@@ -970,7 +970,7 @@ struct Sema {
     structBySym.resize(strtab.size());
     for (StructDecl* d : m.structs) {
       if (structBySym[d->name]) {
-        errorAt(d->loc, "redefinition of struct '%s'", S(d->name));
+        errorAt(d->loc, "redefinition of %s '%s'", d->what(), S(d->name));
         noteAt(structBySym[d->name]->loc, "previous definition is here");
         continue;
       }
