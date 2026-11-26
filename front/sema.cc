@@ -152,22 +152,27 @@ struct Sema {
     return value(e, t);
   }
 
+  // the type named s, null if s names none
+  Type* named(Sym s) {
+    static const struct { std::string n; Type* Types::*t; } names[] = {
+      {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
+      {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
+      {"u64", &Types::tu64}, {"f32", &Types::tf32}, {"f64", &Types::tf64},
+    };
+    for (auto& n : names)
+      if (S(s) == n.n) return types.*(n.t);
+    if (s < structBySym.n && structBySym[s]) return structBySym[s]->ty;
+    if (s < enumBySym.n && enumBySym[s]) return enumBySym[s]->ty;
+    return nullptr;
+  }
   Type* resolve(TypeExpr* te) {
     switch (te->k) {
     case TypeExpr::Name: {
-      static const struct { std::string n; Type* Types::*t; } names[] = {
-        {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
-        {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
-        {"u64", &Types::tu64}, {"f32", &Types::tf32}, {"f64", &Types::tf64},
-      };
-      for (auto& n : names)
-        if (S(te->name) == n.n) return types.*(n.t);
+      if (Type* t = named(te->name)) return t;
       if (S(te->name) == std::string("f16") || S(te->name) == std::string("f128")) {
         errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
         return types.terr;
       }
-      if (te->name < structBySym.n && structBySym[te->name]) return structBySym[te->name]->ty;
-      if (te->name < enumBySym.n && enumBySym[te->name]) return enumBySym[te->name]->ty;
       errorAt(te->loc, "unknown type '%s'", S(te->name));
       return types.terr;
     }
@@ -266,7 +271,7 @@ struct Sema {
   // untyped literal expression, adopts the type of its context
   static bool isLit(Expr* e) {
     switch (e->k) {
-    case EK::Int: case EK::Float: return true;
+    case EK::Int: case EK::Float: case EK::SizeOf: return true;
     case EK::Unary: return e->op != T_BANG && isLit(e->a);
     case EK::Binary:
       switch (e->op) {
@@ -568,6 +573,21 @@ struct Sema {
       }
       t = field(e, expr(e->a, nullptr));
       break;
+    // a size or alignment in bytes, of a type or a variable's type, is an
+    // untyped integer literal
+    case EK::SizeOf: {
+      Type* st = nullptr;
+      Var* v = e->te->k == TypeExpr::Name && !named(e->te->name) ? lookup(e->te->name) : nullptr;
+      if (v) { v->read = true; st = v->ty; }
+      else st = resolve(e->te);
+      if (bad(st)) break;
+      complete(st);
+      e->k = EK::Int;
+      e->neg = false;
+      e->ival = e->op == T_SIZEOF ? st->size() : st->align();
+      t = litType(e, ex);
+      break;
+    }
     case EK::ArrayLit:
       if (!ex || ex->kind != Type::Array) {
         errorAt(e->loc, "an array literal needs an array type from its declaration");

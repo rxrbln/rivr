@@ -747,6 +747,10 @@ fn i64 main() {
   prints names.
 - **Named constants:** a `const` scalar global with a literal value is
   used as that value, not loaded.
+- **Sizes:** `sizeof(T)` and `alignof(T)` give the size and alignment in
+  bytes of a type, or of a variable's type (`sizeof(buf)`), as an untyped
+  integer literal: constants anywhere, global initializers and enum values
+  included.
 - **Volatile:** `volatile T` qualifies a type: every read and write of an
   object of it happens as written, for device registers and memory others
   change. `*volatile u32 reg = 0x10000000 as *volatile u32;` points to a

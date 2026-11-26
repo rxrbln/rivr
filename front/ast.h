@@ -61,7 +61,8 @@ struct Stmt;
 
 // Field: a.sym, through a pointer too; ival is the field offset after sema
 // ArrayLit: [args], an array of the type its context gives
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit };
+// SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf };
 
 struct Expr {
   EK k = EK::Int;

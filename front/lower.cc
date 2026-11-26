@@ -761,7 +761,7 @@ struct Lower {
     case EK::Cast: return cast(e);
     case EK::If: case EK::Block: return valueOf(e->st);
     // declarations store array literals element by element
-    case EK::ArrayLit: fatal("internal: array literal as a value");
+    case EK::ArrayLit: case EK::SizeOf: fatal("internal: array literal or sizeof as a value");
     }
     return nullptr;
   }

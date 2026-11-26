@@ -211,6 +211,15 @@ struct Parser {
       return e;
     }
     case T_IF: { Expr* e = mk(EK::If, l); e->st = ifExpr(); return e; }
+    case T_SIZEOF: case T_ALIGNOF: {
+      i++;
+      Expr* e = mk(EK::SizeOf, l);
+      e->op = tk.k;
+      expect(T_LPAREN);
+      e->te = type();
+      expect(T_RPAREN);
+      return e;
+    }
     default:
       err(l, "expected expression, found %s", desc(tk));
       return mk(EK::Int, l);
