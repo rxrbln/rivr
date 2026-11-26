@@ -24,6 +24,7 @@ static const char* names[OP_COUNT] = {
   "vrlb", "vrlh", "vrlw", "vrld", "vspltisb", "vspltish", "vspltisw", "vspltb", "vsplth", "vspltw",
   "lxvw4x", "lxvd2x", "stxvw4x", "stxvd2x", "xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp", "xvadddp", "xvsubdp",
   "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx", "vaddfp", "vsubfp", "vmaddfp", "vmladduhm",
+  "lab", "jr",
   "mr", "la", "b", "bl", "blr", "entry", "fmr",
 };
 
@@ -531,6 +532,15 @@ struct PpcEmitter : Emitter {
       b32(dform(14, d, d, 0));
       break;
     case P_J: b32(18u << 26 | ((u32)(dest(m) - here) & 0x3fffffc)); break;
+    case P_LAB: {
+      i64 off = dest(m) - (here + 4);
+      b32(0x429F0005);             // bcl 20,31: LR = the next instruction
+      b32(0x7C0802A6 | d << 21);   // mflr d
+      b32(dform(15, d, d, (off + 0x8000) >> 16));
+      b32(dform(14, d, d, off));
+      break;
+    }
+    case P_JR: b32(0x7C0903A6 | d << 21); b32(0x4E800420); break;  // mtctr, bctr
     case P_CALL:
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
@@ -597,7 +607,7 @@ const char* PPC::regName(u32 r, char* buf) {
 }
 
 u8 PPC::symKind(u16 op) {
-  if (op == P_J || op == BC) return SYM_BLOCK;
+  if (op == P_J || op == BC || op == P_LAB) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

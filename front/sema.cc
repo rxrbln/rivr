@@ -118,7 +118,7 @@ struct Sema {
   Func* fn = nullptr;
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
-  int loops = 0;
+  int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   Sym symSyscall, symMain;
   bool program = true;
 
@@ -674,6 +674,24 @@ struct Sema {
         if (terminates(b)) return true;
       return false;
     case SK::If: return s->else_ && terminates(s->then_) && terminates(s->else_);
+    // every way through, the default included, ends without a break out
+    case SK::Switch: {
+      bool def = false;
+      for (Case& c : s->cases) {
+        def |= !c.labels.n;
+        if (!terminates(c.body) || breaksOut(c.body)) return false;
+      }
+      return def;
+    }
+    default: return false;
+    }
+  }
+  // a break in s leaves the switch s is in (not one of a nested loop or switch)
+  static bool breaksOut(Stmt* s) {
+    switch (s->k) {
+    case SK::Break: return true;
+    case SK::Block: for (Stmt* b : s->body) if (breaksOut(b)) return true; return false;
+    case SK::If: return breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
     default: return false;
     }
   }
@@ -790,9 +808,12 @@ struct Sema {
     case SK::While:
       same(s->e->loc, value(s->e, types.tbool), types.tbool);
       loops++;
+      breaks++;
       stmt(s->then_);
       loops--;
+      breaks--;
       break;
+    case SK::Switch: switchStmt(s); break;
     case SK::Return:
       if (fn->ret->kind == Type::Void) {
         if (s->e) { errorAt(s->e->loc, "'%s' does not return a value", S(fn->name)); expr(s->e, nullptr); }
@@ -803,10 +824,49 @@ struct Sema {
       }
       break;
     case SK::Break: case SK::Continue:
-      if (!loops) errorAt(s->loc, "'%s' outside of a loop", s->k == SK::Break ? "break" : "continue");
+      if (s->k == SK::Break ? !breaks : !loops)
+        errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
       break;
     case SK::Block: block(s, false, nullptr); break;
     }
+  }
+
+  // the value of a case label: an integer, enum or bool constant
+  static bool labelValue(Expr* e, i64& v) {
+    if (e->k == EK::Name && e->var && e->var->value) e = e->var->value;
+    if (e->k == EK::Int) { v = e->neg ? (i64)(0 - e->ival) : (i64)e->ival; return true; }
+    if (e->k == EK::Bool) { v = (i64)e->ival; return true; }
+    return false;
+  }
+  void switchStmt(Stmt* s) {
+    Type* t = value(s->e, nullptr);
+    if (!bad(t) && !t->isInt() && t->kind != Type::Bool) { errorAt(s->e->loc, "switch on '%s', not an integer, enum or bool", typeName(t)); t = types.terr; }
+    struct Lab { i64 v; Expr* e; };
+    Vec<Lab> labs;
+    Case* def = nullptr;
+    breaks++;
+    for (Case& c : s->cases) {
+      if (!c.labels.n) {
+        if (def) { errorAt(c.loc, "more than one 'default'"); noteAt(def->loc, "previous 'default' is here"); }
+        def = &c;
+      }
+      for (Expr* l : c.labels) {
+        Type* lt = value(l, bad(t) ? nullptr : t);
+        if (bad(t) || !same(l->loc, lt, t)) continue;
+        i64 v;
+        if (!labelValue(l, v)) { errorAt(l->loc, "a case label must be a constant"); continue; }
+        labs.push(Lab{v, l});
+      }
+      stmt(c.body);
+    }
+    breaks--;
+    // stable: of equal labels the first in the source comes first
+    msort(labs, [](const Lab& a, const Lab& b) { return a.v < b.v; });
+    for (u32 k = 1; k < labs.n; k++)
+      if (labs[k].v == labs[k - 1].v) {
+        errorAt(labs[k].e->loc, "duplicate case label");
+        noteAt(labs[k - 1].e->loc, "previous label is here");
+      }
   }
 
   void unusedVars(Func* f) {

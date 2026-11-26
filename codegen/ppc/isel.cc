@@ -61,6 +61,29 @@ struct Sel : ISel {
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
+  // the table holds the targets' offsets from its start; its address
+  // comes from LR, saved like for calls
+  void jumpTable(Inst* i) {
+    u32 t = newV(), s = newV(), e = newV(), q = newV();
+    MInst l = mP(P_LAB);
+    l.nd = 1;
+    l.r[0] = t;
+    l.sym = table(i->bb);
+    put(l);
+    mf.hasCalls = true;
+    put(mI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2));
+    MInst ld = mI(w32 ? LWZ : LWA, e, t, 0);
+    ld.nu = 2;
+    ld.r[2] = s;
+    ld.base = 1;
+    ld.index = 2;
+    put(ld);
+    put(mR(ADD, q, t, e));
+    MInst j = mP(P_JR);
+    j.nu = 1;
+    j.r[0] = q;
+    put(j);
+  }
   // address of data; the 64-bit PC-relative sequence uses LR, saved like for calls
   void la(u32 d, u32 sym) {
     MInst m;
@@ -634,6 +657,7 @@ struct Sel : ISel {
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
+    case ::Op::JumpTable: jumpTable(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       if (i->args.n == 2) { copyTo(R3 + 1, a); copyTo(R3, b); r.aux = 1 | 4; }  // lo, hi

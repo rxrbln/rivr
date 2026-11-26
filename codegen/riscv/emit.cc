@@ -60,6 +60,7 @@ const OpInfo info[OP_COUNT] = {
   {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
+  {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0},
 };
 
 static const char* fpNames[32] = {
@@ -355,6 +356,14 @@ struct RvEmitter : Emitter {
         b32(0x53 | (m.r[0] & 31) << 7 | (m.r[1] & 31) << 15 | (m.r[1] & 31) << 20 | (0x04u << 2 | FMT_D) << 25);
         break;
       case P_RET: b32(encI(0x67, 0, ZERO, RA, 0)); break;
+      case P_JR: b32(encI(0x67, 0, ZERO, m.r[0], 0)); break;
+      case P_LAB: {
+        i64 hi, lo;
+        hiLo(dest(m) - here, hi, lo);
+        b32(encU(0x17, m.r[0], hi));
+        b32(encI(0x13, 0, m.r[0], m.r[0], lo));
+        break;
+      }
       case P_J: {
         i64 d = dest(m) - here;
         if (st == 0) { b32(encJ(ZERO, d)); break; }
@@ -423,7 +432,7 @@ const char* RISCV::regName(u32 r, char* buf) {
 }
 
 u8 RISCV::symKind(u16 op) {
-  if (op == P_J || info[op].fmt == F_B) return SYM_BLOCK;
+  if (op == P_J || op == P_LAB || info[op].fmt == F_B) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

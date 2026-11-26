@@ -1,0 +1,106 @@
+// switch: no fallthrough, several labels per case, enum and bool labels,
+// break leaves the switch, continue the loop; dense cases become jump
+// tables, sparse ones compare trees, also of 64-bit values on 32-bit targets
+enum Op { Add, Sub, Mul, Div, Neg, Nop }
+const i64 TEN = 10;
+
+fn i64 eval(Op op, i64 a, i64 b) {
+    switch op {
+    case Op.Add: return a + b;
+    case Op.Sub: return a - b;
+    case Op.Mul: return a * b;
+    case Op.Div:
+        if b == 0 { break; }
+        return a / b;
+    case Op.Neg: return -a;
+    default:
+    }
+    0
+}
+
+// dense: a jump table (recursive, never inlined: x stays unknown)
+fn i64 dense(i64 x, i64 d) {
+    if d > 0 { return dense(x, d - 1); }
+    i64 r = 0;
+    switch x {
+    case 0: r = 100;
+    case 1: r = 101;
+    case 2, 3: r = 102;
+    case 4: r = 104;
+    case 5: r = 105;
+    case 7: r = 107;
+    case 8: r = 108;
+    case 9: r = 109;
+    case TEN: r = 110;
+    default: r = -1;
+    }
+    r
+}
+
+// sparse: a compare tree, ranges of one target merged
+fn i32 sparse(u32 x, i64 d) {
+    if d > 0 { return sparse(x, d - 1); }
+    switch x {
+    case 1, 2, 3, 4: return 1;
+    case 1000: return 2;
+    case 0x7fffffff: return 3;
+    case 0xffffffff: return 4;
+    case 70000: return 5;
+    }
+    0
+}
+
+fn i64 wide(i64 x, i64 d) {
+    if d > 0 { return wide(x, d - 1); }
+    switch x {
+    case -1: return 1;
+    case 0x100000000: return 2;
+    case 0x100000001: return 3;
+    case -0x8000000000000000: return 4;
+    case 0x7fffffffffffffff: return 5;
+    case 5: return 6;
+    }
+    0
+}
+
+fn i64 flag(bool b) {
+    switch b {
+    case true: return 1;
+    case false: return 2;
+    }
+    0
+}
+
+fn main() {
+    println(eval(Op.Add, 6, 7) + eval(Op.Sub, 6, 7) * 10 + eval(Op.Mul, 6, 7) * 100 + eval(Op.Div, 42, 6) * 10000);
+    println(eval(Op.Div, 1, 0) + eval(Op.Neg, 5, 0) + eval(Op.Nop, 1, 1));
+    i64 s = 0;
+    i64 i = -3;
+    while i < 14 { s = s * 3 + dense(i, 1); i += 1; }
+    println(s);
+    i64 t = 0;
+    [u32; 12] xs = [0, 1, 2, 4, 5, 999, 1000, 1001, 0x7fffffff, 0x80000000, 0xffffffff, 70000];
+    i = 0;
+    while i < 12 { t = t * 10 + sparse(xs[i], 1) as i64; i += 1; }
+    println(t);
+    [i64; 9] ws = [-1, 0x100000000, 0x100000001, 0x100000002, -0x8000000000000000, 0x7fffffffffffffff, 5, 0, 1];
+    t = 0;
+    i = 0;
+    while i < 9 { t = t * 10 + wide(ws[i], 1); i += 1; }
+    println(t + flag(true) * 1000000000000 + flag(false) * 10000000000000);
+    // break leaves the switch, continue the loop
+    i64 n = 0;
+    i = 0;
+    while i < 10 {
+        i += 1;
+        switch i % 3 {
+        case 0: continue;
+        case 1:
+            if i > 5 { break; }
+            n += 100;
+        default: n += 1;
+        }
+        n += 1000;
+    }
+    println(n);
+}

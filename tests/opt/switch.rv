@@ -1,0 +1,14 @@
+// exit: 7
+// a dense switch is a jump table; on a constant (after inlining into
+// main) it is a jump to its case: only pick's own body has a table
+// ir-count: 1 jumptable
+fn i64 pick(i64 x) {
+    switch x {
+    case 1: return 3;
+    case 2, 4: return 7;
+    case 3: return 5;
+    case 5: return 1;
+    default: return 0;
+    }
+}
+fn i64 main() { pick(2) }

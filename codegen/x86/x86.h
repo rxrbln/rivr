@@ -69,6 +69,7 @@ enum Op : u16 {
   CMOVCC,                                // d, d, s; imm = condition
   BZHI,                                  // d, s, n: s with the bits from n up cleared
   KMOVK1,                                // k1 from general s
+  LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };

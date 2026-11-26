@@ -12,7 +12,7 @@ static const char* opNames[] = {
   "sext", "zext",
   "load", "store",
   "phi", "call", "syscall",
-  "br", "condbr", "ret",
+  "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
   "ext64", "trunc64", "mulhu", "callhi", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst",
 };
@@ -37,6 +37,7 @@ bool isPure(Op o) {
   switch (o) {
   // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
+  case Op::Switch: case Op::JumpTable:
   case Op::VLen: case Op::VStore: case Op::VDone:
     return false;
   default: return true;
@@ -267,6 +268,8 @@ void irPrint(IRModule& m, FILE* out) {
         for (u32 k = 0; k < i->args.n; k++) fprintf(out, "%s%%%u", k ? ", " : " ", i->args[k]->id);
         if (i->op == Op::Br) fprintf(out, " b%u", i->tgt[0]->id);
         if (i->op == Op::CondBr) fprintf(out, ", b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
+        if (i->op == Op::Switch || i->op == Op::JumpTable)
+          for (u32 k = 0; k < i->bb->succs.n; k++) fprintf(out, "%sb%u", k ? ", " : " -> ", i->bb->succs[k]->id);
         fputc('\n', out);
       }
     }
@@ -325,6 +328,34 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
       if (nd >= 0 && idom[b->id] != nd) { idom[b->id] = nd; again = true; }
     }
   }
+}
+
+void moveEdge(Block* p, Block* from, Block* to) {
+  for (u32 k = 0; k < from->preds.n; k++) {
+    if (from->preds[k] != p) continue;
+    from->preds.erase(k);
+    for (Inst* i : from->insts) {
+      if (i->op != Op::Phi || i->dead) continue;
+      removeUser(i->args[k], i);
+      i->args.erase(k);
+    }
+    break;
+  }
+  for (Block*& s : p->succs) if (s == from) { s = to; break; }
+  if (Inst* t = p->term())
+    for (u32 q = 0; q < 2; q++) if (t->tgt[q] == from) { t->tgt[q] = to; break; }
+  to->preds.push(p);
+}
+
+Block* decided(Inst* t, i64 v) {
+  if (t->op == Op::CondBr) return t->tgt[v ? 0 : 1];
+  if (t->op == Op::Switch) {
+    for (u32 k = 1; k < t->args.n; k++)
+      if (t->args[k]->imm == v) return t->bb->succs[k];
+    return t->bb->succs[0];
+  }
+  if (t->op == Op::JumpTable) return v >= 0 && (u64)v < t->bb->succs.n ? t->bb->succs[(u32)v] : nullptr;
+  return t->tgt[0];
 }
 
 void removeEdge(Block* from, Block* to) {

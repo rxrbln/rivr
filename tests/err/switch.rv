@@ -1,0 +1,22 @@
+// error: a case label must be a constant
+// error: more than one 'default'
+// error: duplicate case label
+// error: switch on 'f64', not an integer, enum or bool
+// error: 'continue' outside of a loop
+// error: mismatched types: expected 'Color', found 'i64'
+enum Color { Red, Green }
+fn main() {
+    i64 x = 1;
+    i64 y = 2;
+    switch x {
+    case 1, 2: x = 3;
+    case 2: x = 4;
+    case y: x = 5;
+    default:
+    default:
+    }
+    switch 1.5 { default: }
+    switch x { case 1: continue; }
+    Color c = Color.Red;
+    switch c { case Color.Green: case 1: }
+}

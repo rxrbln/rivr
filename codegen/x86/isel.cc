@@ -696,6 +696,28 @@ struct Sel : ISel {
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
+    // the table holds the targets' offsets from its start
+    case ::Op::JumpTable: {
+      u32 t = newV(), e = newV();
+      MInst l = mP(LEAB);
+      l.nd = 1;
+      l.r[0] = t;
+      l.sym = table(i->bb);
+      put(l);
+      MInst ld = mLd(LD32S, e, t, 0);
+      ld.nu = 2;
+      ld.r[2] = reg(a);
+      ld.base = 1;
+      ld.index = 2;
+      ld.shift = 2;
+      put(ld);
+      put(m2(ADD, e, t));
+      MInst j = mP(JMPR);
+      j.nu = 1;
+      j.r[0] = e;
+      put(j);
+      break;
+    }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       if (a && isFloatTy(a->ty)) { copyTo(XMM0, a); r.aux = 2; }

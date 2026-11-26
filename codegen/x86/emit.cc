@@ -22,6 +22,7 @@ static const char* names[OP_COUNT] = {
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
   "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq",
+  "leab", "jmpr",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
@@ -415,6 +416,8 @@ struct X64Emitter : Emitter {
     case STI32: tail = 4; rm(0, false, {0xC7}, 0, r0, m.imm); b32(m.aux); break;
     case STI64: tail = 4; rm(0, true, {0xC7}, 0, r0, m.imm); b32(m.aux); break;
     case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
+    case LEAB: rex(true, r0, 0); b8(0x8D); b8((r0 & 7) << 3 | 5); b32((u32)(dest(m) - (here + 7))); break;
+    case JMPR: rex(false, 0, r0); b8(0xFF); modrr(4, r0); break;
     case JCC: {
       i64 d = dest(m) - here;
       if (st == 0) { b8(0x70 + (u32)m.imm); b8((u32)(d - 2)); }
@@ -583,7 +586,7 @@ const char* X86::regName(u32 r, char* buf) {
 }
 
 u8 X86::symKind(u16 op) {
-  if (op == P_J || op == JCC) return SYM_BLOCK;
+  if (op == P_J || op == JCC || op == LEAB) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

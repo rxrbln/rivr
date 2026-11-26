@@ -138,6 +138,20 @@ Working end to end on all targets:
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
   values meet the original's. Loop headers are left to the vectorizer.
+- Switches: a `Switch` terminator in the IR, its targets the block's
+  successors, so a switch on a constant folds to a jump (also inside
+  unrolling by evaluation). The generic expansion turns each into a
+  binary search tree of compares over clusters of its cases: ranges of
+  consecutive values with one target, and jump tables for at least 4 cases
+  filling at least 10% of their entries, chosen by the dynamic program of
+  Kannan and Proebsting (the fewest clusters, as in LLVM). The tree tracks
+  the bounds its compares establish, so leaves check only what is unknown.
+  A jump table holds 32-bit offsets of the targets from the table, after
+  the function's code (no relocations, also in objects and the JIT); the
+  backends load the table address PC-relative (`lea`, `adr`,
+  `auipc`/`addi`, `bcl`/`mflr`), the entry, and jump through a register.
+  On 32-bit targets a 64-bit value switches on its high word, then on its
+  low word.
 - Complete unrolling by evaluation (`-O1`, after vectorizing): a loop
   whose values entering it decide when it exits is evaluated iteration by
   iteration, following each iteration's path through the loop (GCC's
@@ -724,8 +738,15 @@ fn i64 main() {
 - **Declaration or expression:** a statement is parsed as a declaration when
   it starts with a type followed by a name and then `=` or `;`. So
   `*u8 q = p;` declares `q`, while `*q = 1;` assigns through the pointer.
-- **Statements:** `if` / `else if` / `else`, `while`, `break`, `continue`,
-  `return`, and assignment including compound forms (`+=` ... `>>=`).
+- **Statements:** `if` / `else if` / `else`, `while`, `switch`, `break`,
+  `continue`, `return`, and assignment including compound forms (`+=` ...
+  `>>=`).
+- **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
+  default: stmts }` on integers, enums and bools. Labels are constants
+  (literals, enum items, named constants, `sizeof`), each at most once.
+  There is no fallthrough: a case runs its statements, in a scope of their
+  own, and the switch ends; `break` leaves the switch early, `continue`
+  goes to the enclosing loop. Without `default` no case may match.
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
 - **Structs:** `struct Node { i64 key; [u8; 4] tag; *Node next; }` at the
@@ -829,6 +850,7 @@ fn i64 main() {
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
+| `comp/switch.cc` | Switches to compare trees and jump tables |
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
 | `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |

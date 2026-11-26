@@ -33,6 +33,9 @@ enum MFlag : u8 {
 // global addresses in imm. Register allocation turns vregs into DK_REG or
 // DK_SPILL (slot index in r[k]).
 const u16 OP_DBG = 0xffff;
+// a jump table entry, 4 bytes in the code: the offset of block sym from
+// block aux (the table's own block, placed after the function's code)
+const u16 OP_TABLE = 0xfffe;
 enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR, DK_GLOBAL };
 
 

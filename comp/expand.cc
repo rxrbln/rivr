@@ -277,6 +277,7 @@ bool swapStores(Inst* s) {
 }
 
 void expand(IRModule& m, IRFunc* f) {
+  lowerSwitches(m, f);
   Expander e(m, f);
   e.run();
 }

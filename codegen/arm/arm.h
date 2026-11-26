@@ -59,6 +59,7 @@ enum Op : u16 {
   MOVPRFX,                  // d, n
   ZLSL, ZLSR, ZASR,         // d, n; imm = count, aux = lane bits
   ZDUPR, ZDUPE,             // d from a general register / element 0 of n
+  ADRB, BRR,                // d = address of block sym / br to n
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };

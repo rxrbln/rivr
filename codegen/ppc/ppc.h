@@ -62,6 +62,7 @@ enum Op : u16 {
   VMADDFP,                               // d, a, c, b: a * c + b
   VMLADDUHM,                             // d, a, b, c: a * b + c in 16-bit lanes
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
+  P_LAB, P_JR,                           // d = address of block sym (bcl, uses LR) / mtctr s, bctr
   OP_COUNT
 };
 

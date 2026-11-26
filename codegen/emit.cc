@@ -10,6 +10,9 @@
 // Debug markers are no instructions here, -g keeps the code.
 void Emitter::fallthrough() {
   u32 nb = f.blocks.n;
+  // table entries are no instructions of the target
+  auto jump = [&](const MInst& m) { return m.op != OP_TABLE && isJump(m); };
+  auto cond = [&](const MInst& m) { return m.op != OP_TABLE && isCondBr(m); };
   auto real = [&](u32 b, MInst** last) {
     u32 n = 0;
     for (MInst& m : f.blocks[b].insts)
@@ -20,7 +23,7 @@ void Emitter::fallthrough() {
   to.resize(nb);
   for (u32 b = 0; b < nb; b++) {
     MInst* last = nullptr;
-    to[b] = b && real(b, &last) == 1 && isJump(*last) ? (i32)last->sym : -1;
+    to[b] = b && real(b, &last) == 1 && jump(*last) ? (i32)last->sym : -1;
   }
   auto final = [&](u32 b) {
     u32 x = b;
@@ -31,7 +34,7 @@ void Emitter::fallthrough() {
   refs.resize(nb);
   for (u32 b = 0; b < nb; b++)
     for (MInst& m : f.blocks[b].insts)
-      if (!(m.flags & MF_DBG) && (isJump(m) || isCondBr(m))) { m.sym = final(m.sym); refs[m.sym]++; }
+      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m))) { m.sym = final(m.sym); refs[m.sym]++; }
   for (u32 b = 1; b < nb; b++) {
     if (to[b] < 0 || refs[b]) continue;
     Vec<MInst>& in = f.blocks[b].insts;
@@ -49,10 +52,10 @@ void Emitter::fallthrough() {
   };
   for (u32 b = 0; b < nb; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!in.n || (in.back().flags & MF_DBG) || !isJump(in.back())) continue;
+    if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back())) continue;
     u32 nx = next(b);
     if (in.back().sym == nx || in.back().sym == b + 1) { in.pop(); continue; }
-    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && isCondBr(in[in.n - 2]) &&
+    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && cond(in[in.n - 2]) &&
         (in[in.n - 2].sym == nx || in[in.n - 2].sym == b + 1)) {
       MInst& br = in[in.n - 2];
       invert(br);
@@ -82,7 +85,8 @@ void Emitter::run() {
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
         tmp.clear();
         dummy.clear();
-        if (!(list[k]->flags & MF_DBG)) encode(*list[k], state[k], pos);
+        if (list[k]->op == OP_TABLE) b32(0);
+        else if (!(list[k]->flags & MF_DBG)) encode(*list[k], state[k], pos);
         off[k] = pos;
         size[k] = tmp.n;
         pos += tmp.n;
@@ -92,7 +96,7 @@ void Emitter::run() {
     changed = false;
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
-      if ((m.flags & MF_DBG) || (!isJump(m) && !isCondBr(m))) continue;
+      if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m))) continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
       if (need > state[i]) { state[i] = need; changed = true; }
     }
@@ -146,7 +150,8 @@ void Emitter::run() {
       lastFile = m.file;
     }
     if (m.cfi & CFI_REMEMBER) of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
-    encode(m, state[k], off[k]);
+    if (m.op == OP_TABLE) b32((u32)(boff[m.sym] - boff[m.aux]));
+    else encode(m, state[k], off[k]);
     if (o.text.n - before != size[k]) fatal("internal: instruction size changed during emission");
     u32 after = o.text.n;
     if (m.site && after > before) {
@@ -175,6 +180,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
     fprintf(out, ".Lb%u:\n", bi);
     for (MInst& m : f.blocks[bi].insts) {
       if (m.flags & MF_DBG) { fprintf(out, "\t# dbg var %u, location %x\n", m.sym, m.aux); continue; }
+      if (m.op == OP_TABLE) { fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux); continue; }
       fprintf(out, "\t%s", T.opName(m.op));
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {

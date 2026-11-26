@@ -81,7 +81,14 @@ struct Expr {
   Stmt* st = nullptr;    // If and Block: the statement giving the value
 };
 
-enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block };
+enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch };
+
+// a switch case: its constant labels (none for default) and its body
+struct Case {
+  Loc loc;
+  Slice<Expr*> labels;
+  Stmt* body = nullptr;
+};
 
 struct Stmt {
   SK k = SK::Expr;
@@ -95,6 +102,7 @@ struct Stmt {
   Expr *e = nullptr, *lhs = nullptr;
   Stmt *then_ = nullptr, *else_ = nullptr;
   Slice<Stmt*> body;
+  Slice<Case> cases;     // Switch: on e, without fallthrough
   Loc end;               // closing brace of a block
   Var* var = nullptr;
 };

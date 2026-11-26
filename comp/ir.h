@@ -17,6 +17,11 @@ enum class Op : u8 {
   Load, Store,       // size in bytes, sign for loads
   Phi, Call, Syscall,
   Br, CondBr, Ret,
+  // multi-way branches, their targets are the block's successors in order:
+  // Switch(v, c1, ..., cn) goes to succs[k] for v == ck, else succs[0]
+  // (constants ck, until the generic expansion); JumpTable(i) to succs[i]
+  // for 0 <= i < succs.n (bounds checked before)
+  Switch, JumpTable,
   // floating point, width from the value type (ty, or the operand ty)
   FAdd, FSub, FMul, FDiv, FNeg,
   FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
@@ -90,7 +95,7 @@ struct Block {
   Inst* term() {
     if (!insts.n) return nullptr;
     Op o = insts.back()->op;
-    return o == Op::Br || o == Op::CondBr || o == Op::Ret ? insts.back() : nullptr;
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable ? insts.back() : nullptr;
   }
 };
 
@@ -231,6 +236,14 @@ void escapeAnalysis(IRModule& m, bool program);
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
+// moves one edge p -> from to p -> to at the same successor position (a
+// Switch keeps its order); from loses the edge's phi operands, to's phis
+// are the caller's
+void moveEdge(Block* p, Block* from, Block* to);
+// the target of terminator t when its condition (Switch: value) is v
+Block* decided(Inst* t, i64 v);
+// Switch terminators become compare trees and jump tables (comp/switch.cc)
+void lowerSwitches(IRModule& m, IRFunc* f);
 void optimize(IRModule& m, IRFunc* f, u32 level);
 // inlines calls bottom-up over the call graph (-O1); program: no exported
 // functions besides main, a function called once is inlined at any size

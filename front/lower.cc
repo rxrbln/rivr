@@ -802,6 +802,63 @@ struct Lower {
   // --- statements ---
   void deadBlock() { cur = newBlock(true); }
 
+  // a Switch terminator of cur on word v; a 64-bit value on a 32-bit
+  // target switches on its high word, then on the low word
+  typedef std::pair<i64, Block*> CaseTo;
+  void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
+    if (v->ty == IT_I64) {
+      Inst* lo = conv(Op::Trunc64, v, IT_W, false);
+      Inst* hi = conv(Op::Trunc64, bin(Op::ShrL, v, cnst(32)), IT_W, false);
+      msort(cs, [](const CaseTo& a, const CaseTo& b) { return (u64)a.first >> 32 < (u64)b.first >> 32; });
+      Block* from = cur;
+      Vec<CaseTo> outer, inner;
+      for (u32 k = 0; k < cs.n;) {
+        u64 h = (u64)cs[k].first >> 32;
+        inner.clear();
+        for (; k < cs.n && (u64)cs[k].first >> 32 == h; k++) inner.push(CaseTo{(i64)(i32)(u32)cs[k].first, cs[k].second});
+        Block* b = newBlock(true);
+        outer.push(CaseTo{(i64)(i32)(u32)h, b});
+        cur = b;
+        switchTo(lo, inner, def);
+      }
+      cur = from;
+      switchTo(hi, outer, def);
+      return;
+    }
+    Vec<Inst*> ks;
+    for (CaseTo& c : cs) ks.push(cnst(c.first));
+    Inst* sw = emit(Op::Switch, v);
+    sw->ty = IT_VOID;
+    edge(cur, def);
+    for (u32 k = 0; k < cs.n; k++) {
+      addArg(sw, ks[k]);
+      edge(cur, cs[k].second);
+    }
+  }
+  void switchStmt(Stmt* s) {
+    Inst* v = rval(s->e);
+    Block* join = newBlock(false), *def = join;
+    Vec<Block*> bodies;
+    Vec<CaseTo> cs;
+    for (Case& c : s->cases) {
+      Block* b = newBlock(false);
+      bodies.push(b);
+      if (!c.labels.n) def = b;
+      for (Expr* l : c.labels) cs.push(CaseTo{rval(l)->imm, b});
+    }
+    switchTo(v, cs, def);
+    for (u32 k = 0; k < bodies.n; k++) {
+      seal(bodies[k]);
+      cur = bodies[k];
+      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join});
+      stmt(s->cases[k].body);
+      br(join);
+      loops.pop();
+    }
+    seal(join);
+    cur = join;
+  }
+
   void stmt(Stmt* s) {
     if (s->k != SK::Block) curLoc = s->loc;
     switch (s->k) {
@@ -905,6 +962,7 @@ struct Lower {
       deadBlock();
       break;
     }
+    case SK::Switch: switchStmt(s); break;
     case SK::Break: br(loops.back().exit); deadBlock(); break;
     case SK::Continue: br(loops.back().head); deadBlock(); break;
     case SK::Block:

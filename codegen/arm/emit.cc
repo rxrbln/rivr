@@ -18,6 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve",
   "whilelt", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
+  "adr", "br",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
 
@@ -369,6 +370,13 @@ struct A64Emitter : Emitter {
       b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
       break;
     case P_J: b32(0x14000000 | (u32)(((dest(m) - here) >> 2) & 0x3ffffff)); break;
+    case ADRB: {
+      i64 d = dest(m) - here;
+      if (d < -(1 << 20) || d >= (1 << 20)) fatal("function too large for a jump table address");
+      b32(0x10000000 | ((u32)d & 3) << 29 | ((u32)(d >> 2) & 0x7ffff) << 5 | E(m.r[0]));
+      break;
+    }
+    case BRR: b32(0xD61F0000 | E(m.r[0]) << 5); break;
     case P_CALL:
       reloc(REL_CALL26, RS_FUNC, m.sym);
       b32(0x94000000);
@@ -427,7 +435,7 @@ const char* ARM::regName(u32 r, char* buf) {
 }
 
 u8 ARM::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == CBNZ || op == CBZ) return SYM_BLOCK;
+  if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == ADRB) return SYM_BLOCK;
   if (op == P_CALL) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

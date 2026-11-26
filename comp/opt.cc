@@ -188,6 +188,7 @@ struct Opt {
   void foldBranches() {
     for (Block* b : f->blocks) {
       Inst* t = b->term();
+      if (t && t->op == Op::Switch) { foldSwitch(b, t); continue; }
       if (!t || t->op != Op::CondBr) continue;
       Inst* c = t->args[0];
       Block* keep, *drop;
@@ -202,6 +203,30 @@ struct Opt {
       t->tgt[1] = nullptr;
       changed = true;
     }
+  }
+
+  // a switch on a constant, or with one target, is a jump
+  void foldSwitch(Block* b, Inst* t) {
+    Block* keep = nullptr;
+    if (isC(t->args[0])) keep = decided(t, t->args[0]->imm);
+    else {
+      bool one = true;
+      for (Block* s : b->succs) one &= s == b->succs[0];
+      if (one) keep = b->succs[0];
+    }
+    if (!keep) return;
+    Vec<Block*> ss;
+    for (Block* s : b->succs) ss.push(s);
+    bool kept = false;
+    for (Block* s : ss) {
+      if (s == keep && !kept) { kept = true; continue; }
+      removeEdge(b, s);
+    }
+    for (Inst* a : t->args) removeUser(a, t);
+    t->args.clear();
+    t->op = Op::Br;
+    t->tgt[0] = keep;
+    changed = true;
   }
 
   // a block ending in a jump to its only successor, which has no other
@@ -255,8 +280,8 @@ struct Opt {
         for (Block* q : S->preds) already |= q == p;
         if (already && phis) continue;
         Inst* pt = p->term();
-        for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == X) pt->tgt[q] = S;
-        for (Block*& s : p->succs) if (s == X) s = S;
+        for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == X) { pt->tgt[q] = S; break; }
+        for (Block*& s : p->succs) if (s == X) { s = S; break; }
         X->preds.erase(k);
         S->preds.push(p);
         for (Inst* i : S->insts)
@@ -511,11 +536,7 @@ struct Opt {
     S->preds.push(Tp);
     Tp->succs.push(S);
     // p's edge moves from T to Tp
-    Inst* pt = p->term();
-    removeEdge(p, T);
-    for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == T) pt->tgt[q] = Tp;
-    p->succs.push(Tp);
-    Tp->preds.push(p);
+    moveEdge(p, T, Tp);
     u32 at = 0;
     while (f->blocks[at] != p) at++;
     f->blocks.insert(at + 1, Tp);
@@ -987,12 +1008,12 @@ struct Opt {
           env[i->id] = evalInst(i, in, env);
         }
         Inst* t = b->term();
-        if (!t || t->op == Op::Ret) return false;
+        if (!t || t->op == Op::Ret || t->op == Op::JumpTable) return false;
         Block* next = t->tgt[0];
-        if (t->op == Op::CondBr) {
+        if (t->op == Op::CondBr || t->op == Op::Switch) {
           EVal c = evalOf(t->args[0], in, env);
           if (c.k != EV_CONST) return false;
-          next = t->tgt[c.v ? 0 : 1];
+          next = decided(t, c.v);
         }
         if (next == H) { if (b != L) return false; break; }
         if (!in[next->id]) { exitFrom = b; exitTo = next; break; }
@@ -1053,15 +1074,13 @@ struct Opt {
           if (slotOf[i->id] >= 0) defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
         }
         // the jump from the previous copy
-        Inst* pt = prev->term();
         if (prev == P) {
-          for (u32 q2 = 0; q2 < 2; q2++) if (pt->tgt[q2] == H) pt->tgt[q2] = nb;
-          removeEdge(P, H);
+          moveEdge(P, H, nb);
         } else {
-          pt->tgt[0] = nb;
+          prev->term()->tgt[0] = nb;
+          prev->succs.push(nb);
+          nb->preds.push(prev);
         }
-        prev->succs.push(nb);
-        nb->preds.push(prev);
         Inst* j2 = M.A.make<Inst>();
         j2->op = Op::Br;
         j2->ty = IT_VOID;
@@ -1185,11 +1204,7 @@ struct Opt {
       H2->succs.push(s);
     }
     // the latch continues at H2
-    Inst* lt = L->term();
-    removeEdge(L, H);
-    for (u32 q = 0; q < 2; q++) if (lt->tgt[q] == H) lt->tgt[q] = H2;
-    L->succs.push(H2);
-    H2->preds.push(L);
+    moveEdge(L, H, H2);
     for (Inst* i : H->insts) {
       if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id]) continue;
       bool outsideUse = false;
@@ -1217,7 +1232,7 @@ struct Opt {
       for (u32 k = 0; k < S->preds.n; k++) {
         Block* p = S->preds[k];
         Inst* pt = p->term();
-        if (p->succs.n < 2 || pt->tgt[0] == pt->tgt[1]) continue;
+        if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1])) continue;
         Block* E = M.A.make<Block>();
         E->sealed = E->reachable = true;
         u32 at = 0;
@@ -1232,7 +1247,7 @@ struct Opt {
         j->tgt[0] = S;
         E->insts.push(j);
         for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == S) pt->tgt[q] = E;
-        for (Block*& s : p->succs) if (s == S) s = E;
+        for (Block*& s : p->succs) if (s == S) { s = E; break; }
         S->preds[k] = E;
         E->preds.push(p);
         E->succs.push(S);

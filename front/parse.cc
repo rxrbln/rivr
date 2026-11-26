@@ -410,6 +410,36 @@ struct Parser {
       expect(T_SEMI);
       return s;
     }
+    // switch e { case 1, 2: stmts  default: stmts }, no fallthrough
+    case T_SWITCH: {
+      Stmt* s = mks(SK::Switch, l);
+      i++;
+      s->e = cond();
+      expect(T_LBRACE);
+      Vec<Case> cs;
+      while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
+        Case c;
+        c.loc = cur().loc;
+        if (!accept(T_DEFAULT)) {
+          expect(T_CASE);
+          Vec<Expr*> ls;
+          do ls.push(expr()); while (accept(T_COMMA));
+          c.labels = A.slice(ls);
+        }
+        expect(T_COLON);
+        Stmt* b = mks(SK::Block, cur().loc);
+        Vec<Stmt*> body;
+        while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) body.push(stmtRecover());
+        b->body = A.slice(body);
+        b->end = cur().loc;
+        c.body = b;
+        cs.push(c);
+      }
+      s->end = cur().loc;
+      expect(T_RBRACE);
+      s->cases = A.slice(cs);
+      return s;
+    }
     case T_BREAK: case T_CONTINUE: {
       Stmt* s = mks(cur().k == T_BREAK ? SK::Break : SK::Continue, l);
       i++;

@@ -47,6 +47,7 @@ enum Op : u16 {
   VMV1R_V,                                  // d, s; imm = registers - 1 (whole group, any vl)
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
+  P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
   OP_COUNT
 };
 

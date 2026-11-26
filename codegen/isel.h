@@ -33,6 +33,7 @@ struct ISel {
   MFunc& mf;
   Vec<u32> vr, ptmp;
   Vec<u8> folded;    // compares merged into their conditional branch
+  Vec<u32> tables;   // by block: the block of its jump table's entries
   MBlock* cb = nullptr;
 
   ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
@@ -160,6 +161,21 @@ struct ISel {
     return n;
   }
 
+  // the block of b's jump table, its entries the successors' offsets
+  u32 table(Block* b) {
+    u32 t = tables[b->id];
+    MBlock& tb = mf.blocks[t];
+    if (!tb.insts.n)
+      for (Block* s : b->succs) {
+        MInst m;
+        m.op = OP_TABLE;
+        m.sym = s->id;
+        m.aux = t;
+        tb.insts.push(m);
+      }
+    return t;
+  }
+
   void phiCopies(Block* b) {
     for (u32 si = 0; si < b->succs.n; si++) {
       Block* s = b->succs[si];
@@ -206,7 +222,12 @@ struct ISel {
     mf.nparams = f.nparams;
     mf.line = f.loc.line;
     mf.file = f.loc.file;
-    mf.blocks.resize(f.blocks.n);
+    // jump tables follow the code
+    tables.resize(f.blocks.n);
+    u32 nb = f.blocks.n;
+    for (Block* b : f.blocks)
+      if (b->term() && b->term()->op == Op::JumpTable) tables[b->id] = nb++;
+    mf.blocks.resize(nb);
     for (Slot& s : f.slots) mf.slots.push(MSlot{s.size, s.align, 0});
     vr.resize(f.nextId);
     ptmp.resize(f.nextId);
