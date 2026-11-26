@@ -33,8 +33,11 @@ enum class Op : u8 {
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units); VSplat(x) puts x into every lane;
-  // VDone ends vector code on units that need it (MMX emms)
-  VLen, VLoad, VStore, VSplat, VDone,
+  // VDone ends vector code on units that need it (MMX emms); compares of
+  // vectors give lane masks (all ones or zero) of the operand type, VAll(m)
+  // is 1 when every lane of m is nonzero, VFirst(m) the index of m's first
+  // zero lane (only defined when there is one)
+  VLen, VLoad, VStore, VSplat, VDone, VAll, VFirst,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -172,6 +175,7 @@ enum VecCap : u32 {
   VC_ROT = 64,     // rotates by constants; without, shifts and or
   VC_FADD = 128,   // fadd, fsub, fneg
   VC_FMUL = 256, VC_FDIV = 512,
+  VC_CMP = 1024,   // eq lane masks and VAll, for early exit loops
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

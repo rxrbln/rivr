@@ -116,6 +116,7 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
+    if (isVecTy(a->ty)) { u32 s = reg(a); put(mR(VOR, dst, s, s)); return; }
     if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
     else if (isC(a)) li(cb->insts, dst, a->imm);
     else put(mov(dst, reg(a)));
@@ -474,6 +475,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not: { u32 ra = reg(a); put(mR(VNOR, v(i), ra, ra)); break; }
+    case ::Op::Phi: { u32 t = tmp(i); put(mR(VOR, v(i), t, t)); break; }
     case ::Op::Neg: { u32 ra = reg(a), z = vsplti(2, 0); put(mR((u16)(VSUBUBM + k), v(i), z, ra)); break; }
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: case ::Op::RotL: case ::Op::RotR: {
       u32 c = (u32)b->imm & (bits - 1);

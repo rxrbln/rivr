@@ -74,6 +74,7 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
+    if (isVecTy(a->ty)) { put(mI(VMV1R_V, dst, reg(a), (1 << lmul) - 1)); return; }
     if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
     else if (isC(a)) li(cb->insts, dst, a->imm);
     else put(mov(dst, reg(a)));
@@ -305,6 +306,8 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::VLen: put(mI(VSETVLI, v(i), reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul)); break;  // ta, ma
     case ::Op::VLoad: put(mI((u16)(VLE8 + lg(i->size)), v(i), reg(a), 0)); break;
+    // the whole register group, whatever vl is
+    case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
     case ::Op::VStore: { u32 ra = reg(a), rv = reg(b); put(mS((u16)(VSE8 + lg(i->size)), ra, rv, 0)); break; }
     // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
     // a physical def so it stays), vtype valid for the lane width

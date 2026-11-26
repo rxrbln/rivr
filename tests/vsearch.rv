@@ -1,0 +1,74 @@
+// search loops with early exits (vectorized where the unit has lane
+// compares): string compare and length, bounded searches of halves and
+// words, and strings ending right before a page without access, which a
+// vector load must never touch
+fn i32 str_cmp(*u8 a, *u8 b) {
+    i64 i = 0;
+    while a[i] != 0 && a[i] == b[i] { i += 1; }
+    a[i] as i32 - b[i] as i32
+}
+
+fn i64 str_len(*u8 s) {
+    i64 i = 0;
+    while s[i] != 0 { i += 1; }
+    i
+}
+
+fn i64 find16(*u16 p, i64 n, u16 x) {
+    i64 i = 0;
+    while i < n && p[i] != x { i += 1; }
+    i
+}
+
+fn i64 find32(*u32 p, i64 n, u32 x) {
+    i64 i = 0;
+    while i < n && p[i] != x { i += 1; }
+    i
+}
+
+fn main() {
+    println(str_cmp("DHRYSTONE PROGRAM, 1'ST STRING", "DHRYSTONE PROGRAM, 2'ND STRING") as i64);
+    println(str_cmp("abc", "abc") as i64);
+    println(str_cmp("", "x") as i64);
+    // differences at every position up to 70, also across vectors
+    [u8; 80] a;
+    [u8; 80] b;
+    i64 sum = 0;
+    i64 at = 0;
+    while at < 70 {
+        i64 i = 0;
+        while i < 72 { a[i] = (i % 37 + 1) as u8; b[i] = a[i]; i += 1; }
+        a[72] = 0;
+        b[72] = 0;
+        b[at] = 99;
+        sum += str_cmp(&a[0], &b[0]) as i64 * (at + 1) + str_len(&a[at]);
+        at += 1;
+    }
+    println(sum);
+    [u16; 100] w;
+    [u32; 100] d;
+    i64 i = 0;
+    while i < 100 { w[i] = (i * 3) as u16; d[i] = (i * 7) as u32; i += 1; }
+    println(find16(&w[0], 100, 201) * 1000 + find16(&w[0], 100, 7) + find16(&w[0], 50, 297));
+    println(find32(&d[0], 100, 693) * 1000 + find32(&d[0], 33, 693) + find32(&d[0], 0, 0));
+    // strings ending at the last byte before 64 KiB without access (a
+    // multiple of every target's page size)
+    *u8 m = sys_mmap(131072, 3);
+    sys_mprotect(&m[65536], 65536, 0);
+    *u8 m2 = sys_mmap(131072, 3);
+    sys_mprotect(&m2[65536], 65536, 0);
+    i64 total = 0;
+    i64 n = 0;
+    while n <= 100 {
+        *u8 s = &m[65535 - n];
+        *u8 t = &m2[65535 - n];
+        i64 j = 0;
+        while j < n { s[j] = (j % 26 + 'a') as u8; t[j] = s[j]; j += 1; }
+        s[n] = 0;
+        t[n] = 0;
+        total += str_len(s) + str_cmp(s, t) as i64;
+        if n > 0 { t[n - 1] = 'A'; total += str_cmp(s, t) as i64; }
+        n += 1;
+    }
+    println(total);
+}

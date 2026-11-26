@@ -44,6 +44,7 @@ enum Op : u16 {
   VFADD_VV, VFSUB_VV, VFMUL_VV, VFDIV_VV, VFSGNJN_VV,
   VFADD_VF, VFSUB_VF, VFRSUB_VF, VFMUL_VF, VFDIV_VF, VFRDIV_VF,
   VMV_V_X, VFMV_V_F,                        // d, scalar
+  VMV1R_V,                                  // d, s; imm = registers - 1 (whole group, any vl)
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT

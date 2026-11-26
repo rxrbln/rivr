@@ -166,6 +166,7 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
+    if (isVecTy(a->ty)) { vcopy(dst, reg(a)); return; }
     if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
     else if (isC(a)) put(mRI(dst, a->imm));
     else put(mov(dst, reg(a)));
@@ -332,11 +333,28 @@ struct Sel : ISel {
     if (i->users.n) put(mMV(v(i), RAX));
   }
 
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
+  // VAll: the byte sign bits of the mask, ZF when all are set (a compare,
+  // no register result the allocator could find dead)
+  void allLanes(Inst* c, u32 g) {
+    lane = 0;
+    put(vm(mRR(PMOVMSKB, g, reg(c->args[0]))));
+    MInst m = mP(CMPI);
+    m.nu = 1;
+    m.r[0] = g;
+    m.imm = avx() ? -1 : 0xFFFF;
+    m.aux = avx() ? 1 : 0;  // 32-bit form for the 32 sign bits of a ymm
+    put(m);
+  }
+
   void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst j = mP(JCC);
     j.sym = t->tgt[0]->id;
-    if (folded[c->id]) {
+    if (folded[c->id] && c->op == ::Op::VAll) {
+      allLanes(c, newV());
+      j.imm = CE;
+    } else if (folded[c->id]) {
       cmp(c->args[0], c->args[1]);
       j.imm = cond(c->op);
     } else {
@@ -396,12 +414,19 @@ struct Sel : ISel {
     vcopy(d, a);
     put(vm(m2i(op, d, n)));
   }
+  // a vector not whose only user is an and in its block: part of a pandn
+  bool andNot(Inst* x) {
+    if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    for (Inst* u : x->users)
+      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1]) return true;
+    return false;
+  }
   u32 vconst(u16 op) { u32 t = newV(RC_VEC); MInst m = mP(op); m.nd = 1; m.r[0] = t; put(vm(m)); return t; }
 
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1 : t == IT_V32 ? 2 : 3;  // integer lane index
     bool fl = isVecFloat(t), f64 = t == IT_VF64;
     lane = i->op == ::Op::VLen ? 0 : laneBytes(t) == 1 ? 0 : laneBytes(t) == 2 ? 1 : laneBytes(t) == 4 ? 2 : 3;
@@ -411,6 +436,7 @@ struct Sel : ISel {
     case ::Op::VLoad: { MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 1, 16); put(m); break; }
     case ::Op::VStore: { MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 0, 16); put(m); break; }
     case ::Op::VDone: if (unit) put(mP(avx() || evex() ? VZEROUPPER : unit & EXT_3DNOW ? FEMMS : EMMS)); break;
+    case ::Op::Phi: vcopy(v(i), tmp(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {
       u32 rem = reg(a), vl = v(i), ones = newV(), m = newV();
@@ -478,11 +504,45 @@ struct Sel : ISel {
                    : (u16)((f64 ? ADDPD : ADDPS) + ((int)i->op - (int)::Op::FAdd));
         break;
       }
+      // ~x & y is pandn
+      if (i->op == ::Op::And && (andNot(a) || andNot(b))) {
+        Inst* nx = andNot(a) ? a : b, *y = nx == a ? b : a;
+        u32 rx = reg(nx->args[0]), ry = reg(y);
+        vbin(PANDN, v(i), rx, ry);
+        break;
+      }
       u32 ra = reg(a), rb = reg(b);
       vbin(op, v(i), ra, rb);
       break;
     }
-    case ::Op::Not: { u32 ra = reg(a), o = vconst(VONES); vbin(PXOR, v(i), ra, o); break; }
+    case ::Op::Not: {
+      if (andNot(i)) break;  // in the and's pandn
+      u32 ra = reg(a), o = vconst(VONES);
+      vbin(PXOR, v(i), ra, o);
+      break;
+    }
+    case ::Op::Eq: {
+      static const u16 ops[3] = {PCMPEQB, PCMPEQW, PCMPEQD};
+      if (k > 2 || fl) fatal("internal: x86 vector compare of this lane type");
+      u32 ra = reg(a), rb = reg(b);
+      vbin(ops[k], v(i), ra, rb);
+      break;
+    }
+    case ::Op::VAll:
+      if (!folded[i->id]) { allLanes(i, newV()); put(mMV(v(i), flag(CE))); }
+      break;
+    // the lowest clear sign bit of the bytes, in lanes
+    case ::Op::VFirst: {
+      u32 g = newV();
+      u32 lb = laneBytes(a->ty);
+      put(vm(mRR(PMOVMSKB, g, reg(a))));
+      MInst n = mRR(NOT, g, g);
+      n.aux = 1;
+      put(n);
+      put(mRR(BSF, v(i), g));
+      if (lb > 1) put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2 : 3));
+      break;
+    }
     // 0 - a; the zero is defined before a's last use, so it is another register
     case ::Op::Neg: { u32 ra = reg(a), z = vconst(VZERO); vbin((u16)(PSUBB + k), v(i), z, ra); break; }
     case ::Op::FNeg: {
@@ -511,7 +571,11 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VLen) { vinst(i); return; }
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+        i->op == ::Op::VFirst) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

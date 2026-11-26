@@ -13,7 +13,8 @@
 //     while i + lanes <= n { vector body; i += lanes }  scalar loop
 // A check before the loop runs the scalar loop instead when arrays may
 // overlap so that a store reaches a later element's load, or when the unit
-// needs aligned accesses and an array is not aligned.
+// needs aligned accesses and an array is not aligned. Search loops that
+// leave on lane conditions get a vector loop ahead of them (EarlyExit).
 #include "fold.h"
 
 namespace {
@@ -449,6 +450,333 @@ struct Vectorizer {
   }
 };
 
+// A search loop whose iterations leave on conditions, like
+//   while a[i] != 0 && a[i] == b[i] { i += 1 }
+// a chain of blocks that each exit on a condition, with loads of base +
+// i * S, lane operations, equality compares and bounds i < n: a vector loop
+// goes ahead of it while every lane of every condition continues; at a
+// lane that stops, the original loop runs from that lane's index and
+// leaves; where a vector is not safe it runs one iteration and returns. The original loop also runs the first iteration, so all
+// loads of the previous index happened (or were read by a vector): vector
+// loads within the page of that element cannot fault where the scalar loop
+// does not. Lanes past the exit only read memory of a page already read.
+struct EarlyExit {
+  IRModule& M;
+  IRFunc* f;
+  const VecUnit& U;
+  Block *H = nullptr, *L = nullptr, *P = nullptr;
+  Vec<Block*> chain;
+  Vec<u8> in;
+  Inst *iv = nullptr, *inc = nullptr;
+  u32 S = 0;
+  u8 lane = IT_VOID;
+  Vec<u8> role;  // 1 lane value, 2 address, 3 increment, 4 bound compare
+  struct Mem { Inst* op; Inst* base; i64 disp; };
+  Vec<Mem> mem;
+  Vec<Inst*> vmap, splats, inP;
+  static const u32 PAGE = 4096;  // the smallest page of every target
+
+  EarlyExit(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
+
+  static bool isC(Inst* x) { return x->op == Op::Const; }
+  bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
+  static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
+  bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
+  u32 caps() const { return U.caps[lane - IT_V8]; }
+
+  bool address(Inst* a, Inst*& base, i64& disp) {
+    disp = 0;
+    while (a->op == Op::Add && isC(a->args[1]) && inLoop(a)) { disp += a->args[1]->imm; role[a->id] = 2; a = a->args[0]; }
+    if (a->op != Op::Add || !inLoop(a)) return false;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* t = a->args[k], *b = a->args[1 - k];
+      bool idx = S == 1 ? t == iv : t->op == Op::Shl && t->args[0] == iv && isC(t->args[1]) && (1ull << t->args[1]->imm) == S;
+      if (!idx || !invariant(b)) continue;
+      role[a->id] = 2;
+      if (t != iv) role[t->id] = 2;
+      base = b;
+      return true;
+    }
+    return false;
+  }
+
+  bool laneOp(Inst* x) {
+    u32 c = caps();
+    switch (x->op) {
+    case Op::Add: case Op::Sub: case Op::Neg: return x->ty == IT_W && (c & VC_ADD);
+    case Op::And: case Op::Or: case Op::Xor: case Op::Not: return x->ty == IT_W && (c & VC_LOGIC);
+    case Op::Eq: case Op::Ne: return (c & VC_CMP) && (c & VC_LOGIC);
+    case Op::SExt: case Op::ZExt: return x->imm >= 8 * S;
+    default: return false;
+    }
+  }
+  bool laneValue(Inst* x) { return inLoop(x) && (role[x->id] == 1 || x->op == Op::Load); }
+  bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
+
+  bool analyze(Block* h) {
+    H = h;
+    for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
+    if (H->preds.n != 2 || !U.bytes || U.partial || U.align) return false;
+    // the loop: blocks reaching the latch without passing H
+    for (u32 k = 0; k < 2; k++) {
+      Block* p = H->preds[k];
+      in.resize(f->blocks.n);
+      in.fill(0);
+      in[H->id] = 1;
+      Vec<Block*> work;
+      work.push(p);
+      in[p->id] = 1;
+      bool entry = false;
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        if (b == f->blocks[0]) entry = true;
+        for (Block* q : b->preds) if (!in[q->id]) { in[q->id] = 1; work.push(q); }
+      }
+      if (!entry) { L = p; P = H->preds[1 - k]; break; }
+    }
+    if (!L || in[P->id]) return false;
+    // a chain from H to L, each block leaving the loop or going on
+    for (Block* b = H;;) {
+      if (chain.n > 8) return false;
+      chain.push(b);
+      Inst* t = b->term();
+      if (!t) return false;
+      if (b == L) { if (t->op != Op::Br || t->tgt[0] != H) return false; break; }
+      if (t->op != Op::CondBr) return false;
+      u32 k = in[t->tgt[0]->id] ? 0 : 1;
+      Block* next = t->tgt[k];
+      if (!in[next->id] || in[t->tgt[1 - k]->id] || next == H || next->preds.n != 1) return false;
+      b = next;
+    }
+    u32 nloop = 0;
+    for (u8 x : in) nloop += x;
+    if (nloop != chain.n) return false;
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi) continue;
+      if (iv || x->ty != IT_W) return false;
+      iv = x;
+    }
+    if (!iv) return false;
+    u32 pl = H->preds[0] == L ? 0 : 1;
+    inc = iv->args[pl];
+    if (inc->op != Op::Add || inc->args[0] != iv || !isC(inc->args[1]) || inc->args[1]->imm != 1 || !inLoop(inc)) return false;
+    role.resize(f->nextId);
+    role.fill(0);
+    role[inc->id] = 3;
+    // loads fix the lane size
+    for (Block* b : chain)
+      for (Inst* x : b->insts) {
+        if (x->dead) continue;
+        if (x->op == Op::Phi && x != iv) return false;
+        if (x->op == Op::Store || x->op == Op::Call || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore) return false;
+        if (x->op != Op::Load) continue;
+        if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S)) return false;
+        S = x->size;
+        lane = S == 1 ? (u8)IT_V8 : S == 2 ? (u8)IT_V16 : S == 4 ? (u8)IT_V32 : (u8)IT_V64;
+        if (U.bytes < 2 * S || !(caps() & VC_CMP)) return false;
+        Mem a{x, nullptr, 0};
+        if (!address(x->args[0], a.base, a.disp)) return false;
+        mem.push(a);
+      }
+    if (!mem.n) return false;
+    for (Block* b : chain)
+      for (Inst* x : b->insts) {
+        if (x->dead || x == iv || role[x->id] || x->op == Op::DbgValue || constLike(x) || x->op == Op::Load) continue;
+        if (x == b->term()) continue;
+        // i < n against an invariant n: a bound, checked for the whole vector
+        if ((x->op == Op::LtS || x->op == Op::LtU) && x->args[0] == iv && invariant(x->args[1])) { role[x->id] = 4; continue; }
+        if (!laneOp(x)) return false;
+        role[x->id] = 1;
+      }
+    // operands within roles; conditions are compares or bounds
+    for (Block* b : chain)
+      for (Inst* x : b->insts) {
+        if (x->dead || x->op == Op::DbgValue) continue;
+        if (role[x->id] == 1)
+          for (Inst* a : x->args) if (!operand(a)) return false;
+        for (Inst* u : x->users) {
+          if (u->op == Op::DbgValue || !inLoop(u)) continue;
+          if (x == iv) { if (u != inc && role[u->id] != 2 && role[u->id] != 4) return false; continue; }
+          if (role[x->id] == 2 && u->op != Op::Load && role[u->id] != 2) return false;
+          if ((role[x->id] == 1 || x->op == Op::Load) && role[u->id] != 1 && u->op != Op::CondBr) return false;
+          if (role[x->id] == 4 && u->op != Op::CondBr) return false;
+        }
+        if (x->op == Op::CondBr) {
+          Inst* c = x->args[0];
+          if (!inLoop(c) || (role[c->id] != 4 && !((c->op == Op::Eq || c->op == Op::Ne) && role[c->id] == 1))) return false;
+        }
+      }
+    // vector registers: the peak of lane values live in body order, the
+    // splats throughout, the continue mask and two temporaries
+    Vec<Inst*> order;
+    for (Block* b : chain)
+      for (Inst* x : b->insts)
+        if (!x->dead && x->op != Op::DbgValue) order.push(x);
+    Vec<u32> last;
+    last.resize(f->nextId);
+    Vec<u8> inv;
+    inv.resize(f->nextId);
+    u32 nsplat = 0, live = 0, peak = 0;
+    for (u32 j = 0; j < order.n; j++)
+      for (Inst* y : order[j]->args) {
+        if (laneValue(y)) last[y->id] = j;
+        else if (role[order[j]->id] == 1 && !inv[y->id]) { inv[y->id] = 1; nsplat++; }
+      }
+    for (u32 j = 0; j < order.n; j++) {
+      Inst* x = order[j];
+      if (laneValue(x)) live++;
+      if (live > peak) peak = live;
+      for (Inst* y : x->args)
+        if (laneValue(y) && last[y->id] == j) { live--; last[y->id] = ~0u; }
+    }
+    return peak + nsplat + 3 <= U.regs;
+  }
+
+  // --- transformation ---
+
+  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = b;
+    i->loc = H->term()->loc;
+    for (Inst* x : {a, c}) if (x) addArg(i, x);
+    // before P's terminator, at the end elsewhere
+    if (b == P) b->insts.insert(b->insts.n - 1, i);
+    else b->insts.push(i);
+    return i;
+  }
+  Inst* k(Block* b, i64 v) { Inst* c = make(b, Op::Const, IT_W); c->imm = canonW(v, M.wordBits); return c; }
+  Block* blockAfter(Block* after) {
+    Block* b = M.A.make<Block>();
+    b->sealed = b->reachable = true;
+    u32 at = 0;
+    while (f->blocks[at] != after) at++;
+    f->blocks.insert(at + 1, b);
+    return b;
+  }
+  void edge(Block* a, Block* b) { a->succs.push(b); b->preds.push(a); }
+  void condbr(Block* a, Inst* c, Block* t, Block* e) {
+    Inst* x = make(a, Op::CondBr, IT_VOID, c);
+    x->tgt[0] = t;
+    x->tgt[1] = e;
+    edge(a, t);
+    edge(a, e);
+  }
+  // an invariant in P: constants, slots and globals of the loop are copied
+  Inst* inv(Inst* x) {
+    if (!inLoop(x)) return x;
+    if (inP[x->id]) return inP[x->id];
+    Inst* y = make(P, x->op, x->ty);
+    y->imm = x->imm;
+    return inP[x->id] = y;
+  }
+  Inst* vec(Inst* x) {
+    if (laneValue(x)) return vmap[x->id];
+    if (!splats[x->id]) splats[x->id] = make(P, Op::VSplat, lane, inv(x));
+    return splats[x->id];
+  }
+  Inst* elem(Block* b, const Mem& m, Inst* idx) {
+    Inst* s = S == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, S == 2 ? 1 : S == 4 ? 2 : 3));
+    Inst* a = make(b, Op::Add, IT_W, inv(m.base), s);
+    return m.disp ? make(b, Op::Add, IT_W, a, k(b, m.disp)) : a;
+  }
+
+  void transform() {
+    u32 lanes = U.bytes / S;
+    vmap.resize(f->nextId);
+    splats.resize(f->nextId);
+    inP.resize(f->nextId);
+    Block* V = blockAfter(L);
+    // the latch goes to the vector loop
+    removeEdge(L, H);
+    L->term()->tgt[0] = V;
+    edge(L, V);
+    Inst* vi = make(V, Op::Phi, IT_W);
+    addArg(vi, inc);
+    // a branch per check: bounds i < n of all lanes, then every array's
+    // vector within the page of the previous element, else the scalar step
+    Block* cur = V;
+    auto check = [&](Inst* ok) {
+      Block* next = blockAfter(cur);
+      condbr(cur, ok, next, H);
+      addArg(iv, vi);
+      cur = next;
+    };
+    for (Block* b : chain) {
+      Inst* t = b->term();
+      if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
+      Inst* c = t->args[0];
+      if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
+      Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+      check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
+    }
+    for (u32 j = 0; j < mem.n; j++) {
+      bool seen = false;
+      for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
+      if (seen) continue;
+      Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
+      Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
+      check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
+    }
+    // the body continues in the last check's block
+    Block* VB = cur;
+    Inst* all = body(VB, vi);
+    Inst* go = make(VB, Op::VAll, IT_W, all);
+    Inst* vn = make(VB, Op::Add, IT_W, vi, k(VB, lanes));
+    addArg(vi, vn);
+    // a lane that stops: the scalar step at its index leaves the loop, as
+    // every lane before it continues on all conditions (no stores); the
+    // mask is computed again there, vector values stay in their block
+    Block* VX = blockAfter(VB);
+    condbr(VB, go, V, VX);
+    Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi)));
+    Inst* j = make(VX, Op::Br, IT_VOID);
+    j->tgt[0] = H;
+    edge(VX, H);
+    addArg(iv, at);
+  }
+
+  // the vector body in block b for elements idx..: loads, lane operations,
+  // and the and of the conditions' continue masks
+  Inst* body(Block* VB, Inst* vi) {
+    Inst* lanesK = k(VB, U.bytes / S);
+    Inst* all = nullptr;
+    for (Block* b : chain)
+      for (Inst* x : b->insts) {
+        if (x->dead) continue;
+        if (x->op == Op::Load) {
+          bool seen = false;
+          for (const Mem& m : mem)
+            if (m.op == x) {
+              Inst* v = make(VB, Op::VLoad, lane, elem(VB, m, vi), lanesK);
+              v->size = (u8)S;
+              vmap[x->id] = v;
+              seen = true;
+            }
+          if (!seen) fatal("internal: early exit load missing");
+        } else if (role[x->id] == 1) {
+          if (x->op == Op::SExt || x->op == Op::ZExt) { vmap[x->id] = vec(x->args[0]); continue; }
+          if (x->op == Op::Eq || x->op == Op::Ne) {
+            Inst* e = make(VB, Op::Eq, lane, vec(x->args[0]), vec(x->args[1]));
+            vmap[x->id] = x->op == Op::Ne ? make(VB, Op::Not, lane, e) : e;
+            continue;
+          }
+          vmap[x->id] = make(VB, x->op, lane, vec(x->args[0]), x->args.n > 1 ? vec(x->args[1]) : nullptr);
+        } else if (x->op == Op::CondBr) {
+          Inst* c = x->args[0];
+          bool onTrue = in[x->tgt[0]->id];
+          if (role[c->id] == 4) continue;
+          Inst* m = onTrue ? vmap[c->id] : make(VB, Op::Not, lane, vmap[c->id]);
+          all = all ? make(VB, Op::And, lane, all, m) : m;
+        }
+      }
+    return all;
+  }
+};
+
 } // namespace
 
 void vectorize(IRModule& m, IRFunc* f) {
@@ -459,6 +787,17 @@ void vectorize(IRModule& m, IRFunc* f) {
   for (Block* h : heads) {
     Vectorizer v(m, f);
     if (v.analyze(h) && v.feasible()) { v.transform(); any = true; }
+  }
+  // search loops on units with lane compares
+  bool cmp = false;
+  for (u32 c : m.vec.caps) cmp |= (c & VC_CMP) != 0;
+  if (cmp) {
+    heads.clear();
+    for (Block* b : f->blocks) heads.push(b);
+    for (Block* h : heads) {
+      EarlyExit e(m, f);
+      if (e.analyze(h)) { e.transform(); any = true; }
+    }
   }
   if (any) irCleanup(f);
 }

@@ -179,6 +179,25 @@ Working end to end on all targets:
   `movslq`, `lhz` instead of `lha`). Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
+- Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
+  compares `VC_CMP`: SSE2 and AVX2 so far): a search loop, a chain of
+  blocks that each leave the loop on a condition, with loads of
+  `base + i * S`, lane operations, equality compares and bounds `i < n`
+  (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
+  of it. It continues while every lane of every condition continues
+  (lane masks, `VAll`); at a lane that stops, the original loop runs from
+  that lane's index (`VFirst`) and leaves; where a vector is not safe it
+  runs one iteration and returns. The original loop runs the first
+  iteration, so every load of the previous index has happened; a vector is
+  only loaded within the page of that element (4 KiB, the smallest page of
+  every target), so it never faults where the scalar loop would not.
+  `tests/vsearch.rv` places strings right before a page without access.
+  On 1000-byte strings `str_len` and `str_cmp` run 7.9 times (SSE2) and
+  15.7 times (AVX2) faster than the scalar loops.
+- Vector values may cross blocks: every backend copies them for phis
+  (`movdqa`, `orr`, `vmv<n>r.v` of the whole register group, `vor`).
+  Rotation shares the header's operations on invariants instead of
+  copying them, the guard dominates the loop.
 - Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
   loop. Its body must be one block of loads and stores of one lane type
@@ -488,7 +507,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 125.2 M | 71253 | 1.05x |
+| rivr `-O1` | 106.5 M | 60617 | 0.89x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -506,6 +525,7 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 | x86-64: `test`, stores of immediates, RIP-relative globals | 0.62x |
 | constants folded into displacements only of sums nothing else needs | 0.64x |
 | complete unrolling by evaluation, read-only loads folded, constant stores combined | 1.05x |
+| early exit vectorization of `str_cmp` | 0.89x |
 
 Hardware counters (100 million runs, `perf stat`) before unrolling: rivr
 executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`
@@ -513,8 +533,16 @@ executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`
 functions, which gcc replaces by a few wide stores for constant strings
 and libc's vector `strcmp`. Unrolling the copies of constant strings
 brought rivr to 311 instructions and 46 cycles. Store to load forwarding conflicts
-are rare in rivr's code (2.3 million, gcc's 236 million); removing the
+were rare in rivr's code (2.3 million, gcc's 236 million); removing the
 record copy of `Proc_1` altogether saves 2 cycles per run.
+
+Vectorizing `str_cmp` cuts the instructions to 233 per run but costs
+cycles (53): `Func_2` compares `Str_2_Loc`, written by four word stores
+just before, and a 16-byte load spanning several stores cannot take
+their data from the store buffer (4.0 forwarding conflicts per run
+instead of 0.9, `ls_bad_status2.stli_other`). The byte loads of the
+scalar loop each lie within one store and forward. `--no-feature vec`
+keeps the scalar search loops (44 cycles per run).
 
 The main remaining costs, from the `-S` listing of the round loop:
 

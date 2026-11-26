@@ -21,7 +21,7 @@ static const char* names[OP_COUNT] = {
   "punpckldq", "pfadd", "pfsub", "pfmul",
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
-  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "vpbroadcast.g", "cmov", "bzhi", "kmovq",
+  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov",
 };
 
@@ -45,9 +45,9 @@ X86::X86() {
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
   vec.regs = 8;
-  vec.caps[0] = VC_ADD | VC_LOGIC;
-  vec.caps[1] = VC_INT | VC_MUL;
-  vec.caps[2] = VC_INT;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
+  vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
+  vec.caps[2] = VC_INT | VC_CMP;
   vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   abiExt = ABI_EXT_NONE;
@@ -386,7 +386,7 @@ struct X64Emitter : Emitter {
       break;
     }
     case CMP: rr(0, true, {0x3B}, r0, r1); break;
-    case CMPI: aluImm(7, r0, m.imm); break;
+    case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
     case TEST: rr(0, true, {0x85}, r0, r0); break;
     case SETCC: rr(0, false, {0x0F, (u8)(0x90 + m.imm)}, 0, r0, true); break;
     case MOVZX8R: rr(0, false, {0x0F, 0xB6}, r0, r1, true); break;
@@ -497,6 +497,10 @@ struct X64Emitter : Emitter {
     }
     case VZEROUPPER: b8(0xC5); b8(0xF8); b8(0x77); break;
     case VPROLI: vx(m, 0x66, 1, 0x72, 1, r0, r1, false); b8((u32)m.imm); break;
+    case PCMPEQB: case PCMPEQW: vx(m, 0x66, 1, m.op == PCMPEQB ? 0x74 : 0x75, r0, r1, r2, false); break;
+    case PMOVMSKB: vx(m, 0x66, 1, 0xD7, r0, 0, r1, false); break;
+    case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
+    case BSF: rr(0, false, {0x0F, 0xBC}, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;
       vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B : 0x7C, r0, 0, r1, false);

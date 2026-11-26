@@ -63,7 +63,7 @@ has_ext() {
 	case $1 in rv64|arm64|ppc|x64) return 0 ;; *) return 1 ;; esac
 }
 
-# more runs of the vector test in the ext mode: extensions/qemu CPU, for
+# more runs of the vector tests in the ext mode: extensions/qemu CPU, for
 # other vector lengths and other vector units
 vector_variants() {
 	case $1 in
@@ -230,7 +230,9 @@ for TARGET in $TARGETS; do
 				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
 				# a CPU model needs qemu, also for the host
 				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
-				if run_test tests/vector.rv vector-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+				for vt in vector vsearch; do
+					if run_test tests/$vt.rv $vt-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+				done
 				[ -n "$cpu" ] && unset QEMU_CPU
 				RUN=$run0 EXTS=
 			done

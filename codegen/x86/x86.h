@@ -61,6 +61,10 @@ enum Op : u16 {
   PMULLD, VPBROADCAST,                   // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
   VZEROUPPER, EMMS, FEMMS,               // after vector code
   VPROLI,                                // AVX-512 rotate left: d, a, imm
+  PCMPEQB, PCMPEQW,                      // like PCMPEQD
+  PMOVMSKB,                              // general d from the byte sign bits of s
+  PANDN,                                 // d, d, s: ~d & s
+  BSF,                                   // d, s: index of the lowest set bit (s nonzero)
   VPBROADCASTG,                          // AVX-512: d from general s
   CMOVCC,                                // d, d, s; imm = condition
   BZHI,                                  // d, s, n: s with the bits from n up cleared

@@ -118,6 +118,7 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
+    if (isVecTy(a->ty)) { vmove(dst, reg(a)); return; }
     if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
     else if (isC(a)) li(cb->insts, dst, a->imm);
     else put(mov(dst, reg(a)));
@@ -291,6 +292,8 @@ struct Sel : ISel {
     }
   }
 
+  // a vector register copy: orr of the source with itself
+  void vmove(u32 d, u32 s) { put(vm(sve ? ZORR : VORR, d, s, s, 0)); }
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -329,6 +332,7 @@ struct Sel : ISel {
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), reg(a), fl ? fsz : sz));
       break;
     case ::Op::VDone: break;
+    case ::Op::Phi: vmove(v(i), tmp(i)); break;
     case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor:
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
       static const u16 neon[] = {VADD, VSUB, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL};

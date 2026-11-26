@@ -87,6 +87,8 @@ struct ISel {
     r.base = a;
     u32 shifts = indexShifts(size);
     if (!shifts || a->op != Op::Add) return r;
+    // a sum with a constant left whole (needed elsewhere) is the base
+    if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm)) return r;
     for (u32 k = 0; k < 2; k++) {
       // a shifted operand is the index, a slot only a base
       Inst* x = a->args[k], *b = a->args[1 - k];
@@ -150,6 +152,13 @@ struct ISel {
   virtual void entry() = 0;                    // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;   // dst = value of a
   virtual void inst(Inst* i) = 0;              // includes terminators
+  // a condition its branch computes itself (compares; targets add theirs)
+  virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
+  static u32 realUsers(Inst* x) {
+    u32 n = 0;
+    for (Inst* u : x->users) n += u->op != Op::DbgValue;
+    return n;
+  }
 
   void phiCopies(Block* b) {
     for (u32 si = 0; si < b->succs.n; si++) {
@@ -173,6 +182,9 @@ struct ISel {
     m.flags = MF_DBG;
     m.sym = (u32)i->imm;
     m.aux = i->args.n << 8;
+    // a condition folded into its branch has no register: unavailable
+    for (Inst* a : i->args)
+      if (folded[a->id] == 1) { m.aux = 0; put(m); return; }
     for (u32 k = 0; k < i->args.n; k++) {
       Inst* a = i->args[k];
       u32 kind = DK_REG;
@@ -205,7 +217,7 @@ struct ISel {
       Inst* t = b->term();
       if (t && t->op == Op::CondBr) {
         Inst* c = t->args[0];
-        if (isCmp(c->op) && c->bb == b && c->users.n == 1) folded[c->id] = 1;
+        if (foldsBranch(c) && c->bb == b && realUsers(c) == 1) folded[c->id] = 1;
       }
       for (Inst* i : b->insts) {
         line = i->loc.line;

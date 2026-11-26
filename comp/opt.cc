@@ -118,6 +118,8 @@ struct Opt {
   bool simplifyInst(Inst* i) {
     i64 r;
     if (i->op == Op::Load) return foldLoad(i);
+    // lane masks are no scalar truth values
+    if (isVecTy(i->ty) && isCmp(i->op)) return false;
     if (binary(i->op)) {
       Inst* a = i->args[0], *b = i->args[1];
       u8 rty = isCmp(i->op) || isFCmp(i->op) ? (u8)IT_W : i->ty;
@@ -1051,17 +1053,25 @@ struct Opt {
 
     // H2 copies H with phis of one operand, the latch's: a value of H the
     // latch passes is that of the iteration ending, which the repair finds
+    // H dominates the loop and what follows it once it is the guard, so
+    // its operations on invariants (no memory access) are shared, not copied
     Block* H2 = blockAfter(L);
     Vec<Inst*> map;
     map.resize(f->nextId);
+    Vec<u8> shared;
+    shared.resize(f->nextId);
     for (Inst* i : H->insts) {
       if (i->dead) continue;
+      bool inv = i->op != Op::Phi && i != t && i->op != Op::DbgValue && isPure(i->op) && i->op != Op::Load &&
+                 i->op != Op::VLoad;
+      for (Inst* a : i->args) inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= in.n || !in[a->bb->id]);
+      if (inv) { shared[i->id] = 1; map[i->id] = i; continue; }
       map.resize(f->nextId + 1);
       map[i->id] = clone(i, H2);
     }
     auto mapped = [&](Inst* a) { return a->bb == H && a->id < map.n && map[a->id] ? map[a->id] : a; };
     for (Inst* i : H->insts) {
-      if (i->dead) continue;
+      if (i->dead || shared[i->id]) continue;
       if (i->op == Op::Phi) addArg(map[i->id], i->args[lk]);
       else for (Inst* a : i->args) addArg(map[i->id], mapped(a));
     }
@@ -1081,7 +1091,7 @@ struct Opt {
     L->succs.push(H2);
     H2->preds.push(L);
     for (Inst* i : H->insts) {
-      if (i->dead || i == t || i->op == Op::DbgValue) continue;
+      if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id]) continue;
       bool outsideUse = false;
       for (Inst* u : i->users) outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
       if (!outsideUse) continue;

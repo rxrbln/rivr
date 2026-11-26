@@ -57,7 +57,7 @@ const OpInfo info[OP_COUNT] = {
   {"vfdiv.vv", F_V, 0x57, 1, 0x20}, {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
   {"vfadd.vf", F_V, 0x57, 5, 0x00}, {"vfsub.vf", F_V, 0x57, 5, 0x02}, {"vfrsub.vf", F_V, 0x57, 5, 0x27},
   {"vfmul.vf", F_V, 0x57, 5, 0x24}, {"vfdiv.vf", F_V, 0x57, 5, 0x20}, {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
-  {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
+  {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
 };
