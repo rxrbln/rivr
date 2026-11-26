@@ -1,7 +1,7 @@
 // error: expected expression, found ';'
 // error: expected ';', found identifier 'i64'
 // error: expected expression, found ')'
-// error: expected 'fn' or 'struct', found identifier 'i64'
+// error: expected 'fn', 'struct' or a declaration, found 'return'
 fn main() {
     i64 a = ;
     i64 b = 2
@@ -9,5 +9,5 @@ fn main() {
     c = ) + 1;
     c = a + b;
 }
-i64 junk = 5;
+return 5;
 fn i64 g() return q;

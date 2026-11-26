@@ -368,7 +368,8 @@ must match exactly N times.
 
 ## Benchmark
 
-`tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr. The run test
+`tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round
+constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
 million `a` included) and a digest over all message lengths up to 200
 bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O1`) and
@@ -547,6 +548,16 @@ fn i64 main() {
   assignment copy the whole struct. Struct parameters and results are not
   supported yet: pass a pointer. Debug information describes structs with
   their members.
+- **Globals:** top-level declarations like local ones:
+  `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
+  (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).
+  Initializers are constant: literals, negated literals and array
+  literals. Objects export globals as data symbols, so C reads and writes
+  them (the `obj` tests do on every target). Executables get a read-write
+  segment, the JIT a read-write mapping. Debug information describes
+  globals, so gdb prints them.
+- **Array literals:** `[u8; 5] a = [1, 2, 3];` initializes an array, the
+  missing elements zero; for locals the elements may be any expressions.
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
   function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
@@ -665,8 +676,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     through PLT stubs or TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- Not yet implemented: globals and writable data, struct parameters and
-  results by value (each C calling convention has its own rules).
+- Not yet implemented: struct parameters and results by value (each C
+  calling convention has its own rules), constant expressions and
+  pointers (addresses) in global initializers, struct literals.
 
 ## Open questions
 

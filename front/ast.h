@@ -49,7 +49,8 @@ struct Func;
 struct Stmt;
 
 // Field: a.sym, through a pointer too; ival is the field offset after sema
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field };
+// ArrayLit: [args], an array of the type its context gives
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit };
 
 struct Expr {
   EK k = EK::Int;
@@ -114,6 +115,7 @@ struct Var {
   bool param = false;
   bool read = false;     // value used
   bool written = false;  // assigned after its declaration
+  bool global = false;   // a module variable, id is its IR global after lowering
   u32 id = 0;
 };
 
@@ -141,6 +143,7 @@ struct Module {
   Arena A;
   Vec<Func*> funcs;
   Vec<StructDecl*> structs;
+  Vec<Stmt*> globals;  // top-level declarations (SK::Let)
 };
 
 void parseTokens(Vec<Token>& toks, Module& m);

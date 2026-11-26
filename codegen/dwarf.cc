@@ -6,6 +6,7 @@
 // one FDE per function, for ELF32 and ELF64 in either byte order. Static
 // executables need no relocations, addresses are final here.
 #include "codegen/dwarf.h"
+#include "codegen/link.h"
 #include <unistd.h>
 
 namespace {
@@ -37,15 +38,17 @@ struct W {
   bool be;
   u32 asz;
   Vec<DwarfFix>* fix = nullptr;
-  u64 textVA = 0, roVA = 0;
+  const Layout* L = nullptr;
+  const Obj* o = nullptr;
   void u8_(u64 v) { b.push((u8)v); }
   // addresses in code or data and offsets into debug sections
   void ref(u64 v, u32 size, u8 target, i64 addend) {
     if (fix) fix->push(DwarfFix{b.n, (u8)size, target, addend});
     putN(b, v, size, be);
   }
-  void text(u64 off) { ref(textVA + off, asz, DS_TEXT, (i64)off); }
-  void ro(u64 off) { ref(roVA + off, asz, DS_RODATA, (i64)off); }
+  void text(u64 off) { ref(L->textVA + off, asz, DS_TEXT, (i64)off); }
+  // the address of global g, relocated against its section
+  void global(u32 g) { ref(dataAddr(*o, *L, g), asz, (u8)(DS_RODATA + o->dataSec[g]), (i64)o->dataOff[g]); }
   void secOff(u32 off, u8 sec) { ref(off, 4, sec, off); }
   void u16_(u64 v) { putN(b, v, 2, be); }
   void u32_(u64 v) { putN(b, v, 4, be); }
@@ -69,7 +72,7 @@ struct W {
 };
 
 enum Abbrev : u32 {
-  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER,
+  AB_CU = 1, AB_SUB, AB_SUBT, AB_BASE, AB_PTR, AB_ARRAY, AB_RANGE, AB_STRUCT, AB_MEMBER, AB_GVAR,
   AB_PARAM_LIST, AB_PARAM_EXPR, AB_PARAM, AB_VAR_LIST, AB_VAR_EXPR, AB_VAR,
 };
 
@@ -123,6 +126,14 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_type, DW_FORM_ref4);
   attr(DW_AT_data_member_location, DW_FORM_udata);
   end();
+  start(AB_GVAR, DW_TAG_variable, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_decl_file, DW_FORM_udata);
+  attr(DW_AT_decl_line, DW_FORM_udata);
+  attr(DW_AT_type, DW_FORM_ref4);
+  attr(DW_AT_external, DW_FORM_flag_present);
+  attr(DW_AT_location, DW_FORM_exprloc);
+  end();
   // parameters and variables with a location list, a fixed location or none
   static const u32 tags[2] = {DW_TAG_formal_parameter, DW_TAG_variable};
   for (u32 t = 0; t < 2; t++)
@@ -142,7 +153,7 @@ void abbrev(Vec<u8>& out, bool be) {
 struct Ctx {
   Obj& o;
   Target& T;
-  u64 textVA, roVA;
+  const Layout& L;
   bool be;
   u32 asz;
 };
@@ -162,7 +173,7 @@ void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
   case DK_SLOTADDR: w.u8_(DW_OP_fbreg); w.sleb(r.val[p]); w.u8_(DW_OP_stack_value); break;
   case DK_GLOBAL:
     w.u8_(DW_OP_addr);
-    w.ro(c.o.dataOff[(u32)r.val[p]]);
+    w.global((u32)r.val[p]);
     w.u8_(DW_OP_stack_value);
     break;
   }
@@ -182,7 +193,7 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
 void info(DebugSection& in, DebugSection& lc, Ctx& c) {
   Obj& o = c.o;
   Vec<u8>& loc = lc.data;
-  W w{in.data, c.be, c.asz, &in.fixes, c.textVA, c.roVA}, lw{loc, c.be, c.asz, &lc.fixes, c.textVA, c.roVA};
+  W w{in.data, c.be, c.asz, &in.fixes, &c.L, &c.o}, lw{loc, c.be, c.asz, &lc.fixes, &c.L, &c.o};
   const IRModule& M = *o.ir;
   u32 len = w.lengthStart();
   w.u16_(4);
@@ -226,6 +237,18 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
     }
   }
   for (auto& r : refs) setN(&w.b[r.first], tref[r.second], 4, w.be);
+
+  // globals at their addresses
+  for (const DbgGlobal& g : M.dbgGlobals) {
+    w.uleb(AB_GVAR);
+    w.str(S(g.name));
+    w.uleb(g.loc.file + 1);
+    w.uleb(g.loc.line);
+    w.u32_(tref[g.type]);
+    w.uleb(1 + w.asz);
+    w.u8_(DW_OP_addr);
+    w.global(g.global);
+  }
 
   for (u32 fi = 0; fi < o.funcs.n; fi++) {
     ObjFunc& f = o.funcs[fi];
@@ -281,8 +304,8 @@ void info(DebugSection& in, DebugSection& lc, Ctx& c) {
   w.lengthEnd(len);
 }
 
-void line(DebugSection& s, Obj& o, Target& T, u64 textVA) {
-  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, textVA};
+void line(DebugSection& s, Obj& o, Target& T, const Layout& L) {
+  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, &L, &o};
   u32 len = w.lengthStart();
   w.u16_(4);
   u32 hdr = w.lengthStart();
@@ -325,8 +348,8 @@ void advance(W& w, u64 d) {
 }
 
 // one CIE with the entry state, then an FDE per function from its events
-void frame(DebugSection& s, Obj& o, Target& T, u64 textVA) {
-  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, textVA};
+void frame(DebugSection& s, Obj& o, Target& T, const Layout& L) {
+  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, &L, &o};
   u32 cie = w.lengthStart();
   w.u32_(0xffffffff);      // CIE id
   w.u8_(3);                // version
@@ -363,14 +386,14 @@ void frame(DebugSection& s, Obj& o, Target& T, u64 textVA) {
 
 } // namespace
 
-void buildDwarf(Obj& o, Target& T, u64 textVA, u64 roVA, Vec<DebugSection>& out) {
-  Ctx c{o, T, textVA, roVA, T.bigEndian, T.is64 ? 8u : 4u};
+void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out) {
+  Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
   // sized up front, references stay valid
   out.resize(DS_COUNT);
   static const char* const names[DS_COUNT] = {".debug_abbrev", ".debug_info", ".debug_loc", ".debug_line", ".debug_frame"};
   for (u32 k = 0; k < DS_COUNT; k++) out[k].name = names[k];
   abbrev(out[DS_ABBREV].data, T.bigEndian);
   info(out[DS_INFO], out[DS_LOC], c);
-  line(out[DS_LINE], o, T, textVA);
-  frame(out[DS_FRAME], o, T, textVA);
+  line(out[DS_LINE], o, T, L);
+  frame(out[DS_FRAME], o, T, L);
 }

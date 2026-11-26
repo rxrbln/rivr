@@ -5,7 +5,12 @@ struct Vec2 { f64 x; f64 y; }
 struct Box { Vec2 lo; Vec2 hi; [u8; 3] tag; i32 id; }
 struct Node { i64 key; *Node next; }
 
-fn i64 off(*u8 base, *u8 at) { at as i64 - base as i64 }
+// the distance in bytes, by pointer comparisons only (any pointer size)
+fn i64 off(*u8 base, *u8 at) {
+    i64 k = 0;
+    while &base[k] != at { k += 1; }
+    k
+}
 
 fn f64 area(*Box b) { (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y) }
 
@@ -17,9 +22,10 @@ fn grow(*Box b, f64 d) {
     b.tag[2] += 1;
 }
 
+// the last node points to itself
 fn i64 sum(*Node n) {
-    i64 s = 0;
-    while n as i64 != 0 { s += n.key; n = n.next; }
+    i64 s = n.key;
+    while n.next != n { n = n.next; s += n.key; }
     s
 }
 
@@ -52,7 +58,7 @@ fn main() {
     i64 i = 0;
     while i < 5 {
         ns[i].key = i * i + 1;
-        if i < 4 { ns[i].next = &ns[i + 1]; }
+        ns[i].next = if i < 4 { &ns[i + 1] } else { &ns[i] };
         i += 1;
     }
     println(sum(&ns[0]));

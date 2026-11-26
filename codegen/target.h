@@ -141,8 +141,12 @@ struct Obj {
   Vec<Reloc> relocs;
   Vec<ObjFunc> funcs;
   u32 startOff = 0, startSize = 0;
-  Vec<u8> rodata;
-  Vec<u32> dataOff;
+  Vec<u8> rodata, data;  // read-only and writable data
+  u64 bss = 0;           // zeroed bytes after the writable data
+  // per global: Global::Sect, offset in that section, size, exported
+  Vec<u8> dataSec;
+  Vec<u64> dataOff, dataSize;
+  Vec<u8> dataExport;
   Vec<Sym> dataName;
   Vec<LineRow> lines;
   const IRModule* ir = nullptr;  // debug descriptions

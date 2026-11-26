@@ -195,6 +195,18 @@ struct Parser {
     case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
     case T_LBRACE: { Expr* e = mk(EK::Block, l); e->st = block(); return e; }
+    case T_LBRACK: {
+      i++;
+      Expr* e = mk(EK::ArrayLit, l);
+      Vec<Expr*> el;
+      while (!is(T_RBRACK) && !is(T_EOF)) {
+        el.push(expr());
+        if (!accept(T_COMMA)) break;
+      }
+      expect(T_RBRACK);
+      e->args = A.slice(el);
+      return e;
+    }
     case T_IF: { Expr* e = mk(EK::If, l); e->st = ifExpr(); return e; }
     default:
       err(l, "expected expression, found %s", desc(tk));
@@ -476,8 +488,13 @@ struct Parser {
         if (panic) skipToFn();
         continue;
       }
+      if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
+        m.globals.push(decl());
+        if (panic) skipToFn();
+        continue;
+      }
       if (!is(T_FN)) {
-        err(cur().loc, "expected 'fn' or 'struct', found %s", desc(cur()));
+        err(cur().loc, "expected 'fn', 'struct' or a declaration, found %s", desc(cur()));
         skipToFn();
         continue;
       }

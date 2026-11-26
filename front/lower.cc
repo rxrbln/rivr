@@ -357,7 +357,50 @@ struct Lower {
   }
 
   // --- memory ---
-  Inst* slotAddr(Var* v) { Inst* s = emit(Op::Slot); s->imm = slotOf[v->id]; return vn(s); }
+  Inst* slotAddr(Var* v) {
+    if (v->global) { Inst* g = emit(Op::Global); g->imm = v->id; return vn(g); }
+    Inst* s = emit(Op::Slot);
+    s->imm = slotOf[v->id];
+    return vn(s);
+  }
+
+  // the bytes of a constant initializer at out[at], in target byte order
+  void encode(Expr* e, Type* t, Vec<u8>& out, u64 at) {
+    if (e->k == EK::ArrayLit) {
+      for (u32 k = 0; k < e->args.n; k++) encode(e->args[k], t->elem, out, at + k * t->elem->size());
+      return;
+    }
+    u64 v = e->k == EK::Int && e->neg ? 0 - e->ival : e->ival;
+    u32 n = (u32)t->size();
+    for (u32 j = 0; j < n; j++) out[at + j] = (u8)(v >> (8 * (M.bigEndian ? n - 1 - j : j)));
+  }
+  // module variables: const ones read-only, initialized ones writable, the
+  // rest zeroed
+  void globals(Module& m) {
+    for (Stmt* s : m.globals) {
+      Var* v = s->var;
+      if (!v) continue;
+      Global& g = M.globals.add();
+      g.name = v->name;
+      g.align = v->ty->align();
+      g.exported = true;
+      g.size = v->ty->size();
+      g.sect = !v->mut ? Global::RODATA : s->e ? Global::DATA : Global::BSS;
+      if (g.sect != Global::BSS) {
+        g.data.resize((u32)g.size);
+        g.data.fill(0);
+        if (s->e) encode(s->e, v->ty, g.data, 0);
+      }
+      v->id = M.globals.n - 1;
+      if (M.debug) M.dbgGlobals.push(DbgGlobal{v->name, dbgType(v->ty), v->loc, v->id});
+    }
+  }
+  // an array literal into memory at a, the rest of the array zeroed first
+  void storeLit(Inst* a, Expr* e, Type* t) {
+    if (e->k != EK::ArrayLit) { store(a, rval(e), (u32)t->size()); return; }
+    for (u32 k = 0; k < e->args.n; k++)
+      storeLit(k ? bin(Op::Add, a, cnst((i64)(k * t->elem->size()))) : a, e->args[k], t->elem);
+  }
   Inst* load(Inst* a, Type* t) {
     memSync();
     u32 size = (u32)t->size(), sl;
@@ -664,6 +707,8 @@ struct Lower {
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
     case EK::If: case EK::Block: return valueOf(e->st);
+    // declarations store array literals element by element
+    case EK::ArrayLit: fatal("internal: array literal as a value");
     }
     return nullptr;
   }
@@ -713,7 +758,10 @@ struct Lower {
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
-        if (s->e && v->ty->kind == Type::Struct) {
+        if (s->e && s->e->k == EK::ArrayLit) {
+          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size);
+          storeLit(slotAddr(v), s->e, v->ty);
+        } else if (s->e && v->ty->kind == Type::Struct) {
           Inst* src = addr(s->e);
           copyMem(slotAddr(v), src, v->ty);
         } else if (s->e) {
@@ -887,6 +935,7 @@ struct Lower {
 
 void lowerModule(Module& m, IRModule& M) {
   Lower L(M, m);
+  L.globals(m);
   Sym mainSym = strtab.intern("main");
   for (Func* fn : m.funcs) {
     M.funcs.push(L.lowerFn(fn));

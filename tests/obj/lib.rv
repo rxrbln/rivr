@@ -28,3 +28,6 @@ fn i64 rec(*Rec r) {
     r.e = r.a as i32 * 2;
     r.a as i64 + r.b as i64 + r.c as i64 * 1000 + r.d[2] as i64 * 100000
 }
+// data that C reads and writes
+i64 total = 5;
+fn i64 addTotal(i64 v) { total += v; total }

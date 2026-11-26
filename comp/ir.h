@@ -126,12 +126,18 @@ struct IRFunc {
   u32 nextId = 0;
 };
 
+// read-only (string literals, const), initialized writable, or zeroed (bss:
+// size bytes, no data); user globals are exported from objects
 struct Global {
+  enum Sect : u8 { RODATA, DATA, BSS };
   Sym name = 0;
   Vec<u8> data;
   u32 align = 1;
-  bool ro = true;
+  u8 sect = RODATA;
+  u64 size = 0;
+  bool exported = false;
 };
+struct DbgGlobal { Sym name; u32 type; Loc loc; u32 global; };
 
 // how the calling convention passes integers narrower than a word: upper
 // bits unspecified (x86-64, AArch64), extended by type like rivr keeps them
@@ -189,6 +195,7 @@ struct IRModule {
   VecUnit vec;            // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
+  Vec<DbgGlobal> dbgGlobals;
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

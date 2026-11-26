@@ -11,8 +11,8 @@ namespace {
 enum { ET_REL = 1, ET_EXEC = 2 };
 enum { PT_LOAD = 1, PT_GNU_STACK = 0x6474e551 };
 enum { PF_X = 1, PF_W = 2, PF_R = 4 };
-enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4 };
-enum { SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
+enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8 };
+enum { SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
 enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
 enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
 
@@ -44,7 +44,7 @@ struct Sec {
   bool fixed;           // loaded at off, the others follow in order
 };
 struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; };
-struct Seg { u32 type, flags; u64 off, va, size; };
+struct Seg { u32 type, flags; u64 off, va, size, mem = 0; };  // mem: memory size above size
 
 // sections and symbols of one ELF file; locals precede globals in .symtab
 struct ElfFile {
@@ -86,7 +86,7 @@ struct ElfFile {
   void phdr(Out& o, const Seg& s) {
     o.u32_(s.type);
     if (is64) o.u32_(s.flags);
-    o.word(s.off); o.word(s.va); o.word(s.va); o.word(s.size); o.word(s.size);
+    o.word(s.off); o.word(s.va); o.word(s.va); o.word(s.size); o.word(s.mem > s.size ? s.mem : s.size);
     if (!is64) o.u32_(s.flags);
     o.word(s.type == PT_LOAD ? T.pageSize : 16);
   }
@@ -142,20 +142,22 @@ struct ElfFile {
   }
 };
 
-// data objects and functions; local functions are not exported
-void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, u16 roIdx, u64 textVA, u64 roVA, Vec<u32>& funcSym) {
-  if (roIdx)
-    for (u32 g = 0; g < o.dataOff.n; g++)
-      e.local(S(o.dataName[g]), STT_OBJECT, roIdx, roVA + o.dataOff[g],
-              (g + 1 < o.dataOff.n ? o.dataOff[g + 1] : o.rodata.n) - o.dataOff[g]);
+// data objects and functions; built-in data and local functions are not exported
+void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, Vec<u32>& funcSym) {
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    if (!o.dataExport[g]) e.local(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].local)
       funcSym[i] = e.local(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size);
 }
 
-void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, u64 textVA, u8 startBind, Vec<u32>& funcSym) {
+void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
+                Vec<u32>& funcSym) {
   if (o.startSize) e.global("_start", startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    if (o.dataExport[g])
+      e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
       funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
@@ -175,10 +177,10 @@ void rela(Out& r, u64 off, u32 sym, u32 type, i64 addend) {
 // the file mirrors the memory layout from the text start on
 void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   ElfFile e(T);
-  u64 textOff = T.pageSize, roOff = textOff + (L.roVA - L.textVA);
-  bool hasRo = o.rodata.n > 0;
+  u64 textOff = T.pageSize, roOff = textOff + (L.roVA - L.textVA), dataOff = textOff + (L.dataVA - L.textVA);
+  bool hasRo = o.rodata.n > 0, hasData = o.data.n || o.bss;
   Vec<DebugSection> dbg;
-  if (debug) buildDwarf(o, T, L.textVA, L.roVA, dbg);
+  if (debug) buildDwarf(o, T, L, dbg);
 
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 16, &o.text);
   e.secs[textIdx].fixed = true;
@@ -189,14 +191,27 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
     e.secs[roIdx].fixed = true;
     e.secs[roIdx].off = roOff;
   }
+  u16 secIdx[3] = {roIdx, 0, 0};
+  if (o.data.n) {
+    secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
+    e.secs[secIdx[1]].fixed = true;
+    e.secs[secIdx[1]].off = dataOff;
+  }
+  if (o.bss) {
+    secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
+    e.secs[secIdx[2]].fixed = true;
+    e.secs[secIdx[2]].off = dataOff + (L.bssVA - L.dataVA);
+  }
   for (DebugSection& d : dbg) e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
   Vec<u32> funcSym;
-  addSymbols(e, o, textIdx, roIdx, L.textVA, L.roVA, funcSym);
-  addGlobals(e, o, textIdx, L.textVA, STB_GLOBAL, funcSym);
+  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym);
+  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym);
 
   Vec<Seg> segs;
   segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
   if (hasRo) segs.push(Seg{PT_LOAD, PF_R, roOff, L.roVA, o.rodata.n});
+  // writable data and the zeroed rest in memory
+  if (hasData) segs.push(Seg{PT_LOAD, PF_R | PF_W, dataOff, L.dataVA, o.data.n, (L.bssVA - L.dataVA) + o.bss});
   segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
   e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
 }
@@ -206,10 +221,14 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
 void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   ElfFile e(T);
   Vec<DebugSection> dbg;
-  if (debug) buildDwarf(o, T, 0, 0, dbg);
+  Layout L0;
+  if (debug) buildDwarf(o, T, L0, dbg);
   bool hasRo = o.rodata.n > 0;
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 16, &o.text);
   u16 roIdx = hasRo ? e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata) : 0;
+  u16 secIdx[3] = {roIdx, 0, 0};
+  if (o.data.n) secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.data.n, 16, &o.data);
+  if (o.bss) secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, 0, o.bss, 16, nullptr);
   u16 dbgIdx[DS_COUNT] = {};
   for (u32 k = 0; k < dbg.n; k++) dbgIdx[k] = e.section(dbg[k].name, SHT_PROGBITS, 0, 0, dbg[k].data.n, 1, &dbg[k].data);
   e.section(".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 1, nullptr);
@@ -217,6 +236,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   // section symbols are relocation bases, then labels, data and functions
   u32 textSym = e.local("", STT_SECTION, textIdx, 0, 0);
   u32 roSym = hasRo ? e.local("", STT_SECTION, roIdx, 0, 0) : 0;
+  u32 secSym[3] = {roSym, 0, 0};
+  for (u32 k = 1; k < 3; k++) if (secIdx[k]) secSym[k] = e.local("", STT_SECTION, secIdx[k], 0, 0);
   u32 dbgSym[DS_COUNT] = {};
   for (u32 k = 0; k < dbg.n; k++) dbgSym[k] = e.local("", STT_SECTION, dbgIdx[k], 0, 0);
   Vec<Vec<ElfReloc>> perReloc;
@@ -233,8 +254,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       }
   }
   Vec<u32> funcSym;
-  addSymbols(e, o, textIdx, roIdx, 0, 0, funcSym);
-  addGlobals(e, o, textIdx, 0, STB_WEAK, funcSym);
+  addSymbols(e, o, textIdx, secIdx, 0, L0, funcSym);
+  addGlobals(e, o, textIdx, secIdx, 0, L0, STB_WEAK, funcSym);
 
   auto relaSec = [&](const char* nm, u16 target, Vec<u8>& data) {
     if (!data.n) return;
@@ -250,7 +271,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       if (x.atLabel) { rela(rt, x.off, label[i], x.type, 0); continue; }
       bool fn = r.skind == RS_FUNC;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
-      rela(rt, x.off, fn ? funcSym[r.sym] : roSym, x.type, a);
+      rela(rt, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a);
     }
   }
   e.owned[0] = std::move(rt.b);
@@ -259,7 +280,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   for (u32 k = 0; k < dbg.n; k++) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (DwarfFix& f : dbg[k].fixes) {
-      u32 s = f.target == DS_TEXT ? textSym : f.target == DS_RODATA ? roSym : dbgSym[f.target];
+      u32 s = f.target == DS_TEXT ? textSym : f.target >= DS_RODATA ? secSym[f.target - DS_RODATA] : dbgSym[f.target];
       rela(rd, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend);
     }
     e.owned[1 + k] = std::move(rd.b);

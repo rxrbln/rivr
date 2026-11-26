@@ -57,7 +57,8 @@ static void gdbNotify(jit_code_entry* e, u32 action) {
 void JitImage::load(Obj& o, Target& T, bool debug) {
   u64 page = (u64)sysconf(_SC_PAGESIZE);
   u64 roSize = alignUp(o.rodata.n, page);
-  size = alignUp(o.text.n, page) + roSize;
+  // writable and zeroed data stay read-write, the mapping is zeroed
+  size = alignUp(o.text.n, page) + roSize + alignUp(alignUp(o.data.n, 16) + o.bss, page);
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED) fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
@@ -65,6 +66,7 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   link(o, T, L);
   memcpy(base, o.text.p, o.text.n);
   if (o.rodata.n) memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+  if (o.data.n) memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
   u64 textSize = L.roVA - L.textVA;
   if (mprotect(base, textSize, PROT_READ | PROT_EXEC) ||
       (roSize && mprotect(base + textSize, roSize, PROT_READ)))

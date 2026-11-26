@@ -105,9 +105,20 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     o.funcs[f->index].local = builtin(f);
   }
   for (Global& g : M.globals) {
-    padTo(o.rodata, alignUp(o.rodata.n, g.align));
-    o.dataOff.push(o.rodata.n);
+    o.dataSec.push(g.sect);
     o.dataName.push(g.name);
-    for (u8 c : g.data) o.rodata.push(c);
+    o.dataExport.push(g.exported);
+    if (g.sect == Global::BSS) {
+      o.bss = alignUp(o.bss, g.align);
+      o.dataOff.push(o.bss);
+      o.dataSize.push(g.size);
+      o.bss += g.size;
+      continue;
+    }
+    Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : o.data;
+    padTo(sec, alignUp(sec.n, g.align));
+    o.dataOff.push(sec.n);
+    o.dataSize.push(g.data.n);
+    for (u8 c : g.data) sec.push(c);
   }
 }

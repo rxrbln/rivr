@@ -98,10 +98,30 @@ struct Sema {
 
   static bool bad(Type* t) { return t->isErr(); }
   Func* findFn(Sym s) { return s < fnBySym.n ? fnBySym[s] : nullptr; }
-  Var* lookup(Sym s) {
+  Vec<Var*> globalBySym;
+  Var* lookupLocal(Sym s) {
     for (u32 i = scope.n; i-- > 0;)
       if (scope[i].name == s) return scope[i].var;
     return nullptr;
+  }
+  Var* lookup(Sym s) {
+    for (u32 i = scope.n; i-- > 0;)
+      if (scope[i].name == s) return scope[i].var;
+    return s < globalBySym.n ? globalBySym[s] : nullptr;
+  }
+
+  // literals, negated ones and array literals of them
+  static bool constant(Expr* e) {
+    if (e->k == EK::Int || e->k == EK::Float || e->k == EK::Bool) return true;
+    if (e->k != EK::ArrayLit) return false;
+    for (Expr* x : e->args) if (!constant(x)) return false;
+    return true;
+  }
+  // the type of an initializer for t (null for auto)
+  Type* init(Expr* e, Type* t) {
+    if (e->k == EK::ArrayLit) return expr(e, t);
+    if (t && t->kind == Type::Array) { errorAt(e->loc, "an array is initialized by an array literal"); return types.terr; }
+    return value(e, t);
   }
 
   Type* resolve(TypeExpr* te) {
@@ -459,6 +479,16 @@ struct Sema {
       if (t->kind == Type::Struct) { errorAt(e->loc, "struct values of blocks and 'if' are not supported yet"); t = types.terr; }
       break;
     case EK::Field: t = field(e, expr(e->a, nullptr)); break;
+    case EK::ArrayLit:
+      if (!ex || ex->kind != Type::Array) {
+        errorAt(e->loc, "an array literal needs an array type from its declaration");
+        for (Expr* x : e->args) expr(x, nullptr);
+        break;
+      }
+      if (e->args.n > ex->len) errorAt(e->loc, "%u elements for '%s'", e->args.n, typeName(ex));
+      for (Expr* x : e->args) same(x->loc, init(x, ex->elem), ex->elem);
+      t = ex;
+      break;
     }
     e->ty = t;
     return t;
@@ -513,7 +543,7 @@ struct Sema {
 
   Var* newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
     if (warnEnabled(W_SHADOW))
-      if (Var* prev = lookup(nm)) {
+      if (Var* prev = lookupLocal(nm)) {
         warnAt(W_SHADOW, l, "declaration of '%s' shadows a previous local", S(nm));
         noteAt(prev->loc, "previous declaration is here");
       }
@@ -604,8 +634,7 @@ struct Sema {
     case SK::Let: {
       Type* t = s->te ? resolve(s->te) : nullptr;
       if (s->e) {
-        if (t && t->kind == Type::Array) errorAt(s->e->loc, "array initializers are not supported yet");
-        Type* it = value(s->e, t && t->kind != Type::Array ? t : nullptr);
+        Type* it = init(s->e, t);
         if (t) same(s->e->loc, it, t);
         else t = it;
       } else {
@@ -699,6 +728,30 @@ struct Sema {
       d->ty->sd = d;
     }
     for (StructDecl* d : m.structs) layout(d);
+    // module variables, constant initializers
+    globalBySym.resize(strtab.size());
+    for (Stmt* s : m.globals) {
+      Type* t = s->te ? resolve(s->te) : nullptr;
+      if (s->e) {
+        Type* it = init(s->e, t);
+        if (t) same(s->e->loc, it, t);
+        else t = it;
+        if (!constant(s->e)) errorAt(s->e->loc, "a global's initializer must be constant: literals and array literals");
+      } else {
+        if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
+        if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
+      }
+      if (Var* prev = globalBySym[s->name]) {
+        errorAt(s->loc, "redefinition of '%s'", S(s->name));
+        noteAt(prev->loc, "previous definition is here");
+        continue;
+      }
+      Var* v = m.A.make<Var>();
+      v->name = s->name; v->loc = s->loc; v->ty = t; v->mut = s->mut;
+      v->mem = v->global = v->read = true;
+      s->var = v;
+      globalBySym[s->name] = v;
+    }
     for (Func* f : m.funcs) {
       if (Func* prev = findFn(f->name)) {
         errorAt(f->loc, "redefinition of '%s'", S(f->name));

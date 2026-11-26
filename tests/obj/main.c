@@ -14,6 +14,8 @@ long sum(const long* p, long n);
 unsigned char nth(long k);
 struct Rec { unsigned char a; unsigned long b; unsigned short c; unsigned char d[3]; int e; };
 long rec(struct Rec* r);
+extern long total;
+long addTotal(long v);
 
 int main(void) {
   long a[5] = {1, 2, 3, 4, 5};
@@ -22,5 +24,8 @@ int main(void) {
   struct Rec r = {3, 40, 5, {0, 0, 7}, 0};
   long v = rec(&r);
   printf("%ld %d\n", v, r.e);
+  total = 37;
+  long t = addTotal(5);
+  printf("%ld %ld\n", t, total);
   return 0;
 }
