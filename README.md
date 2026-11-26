@@ -178,8 +178,9 @@ Working end to end on all targets:
   loads it may alias: different stack slots and globals never alias,
   accesses to one at constant offsets only when their bytes overlap,
   nothing writes read-only data, and an address of unknown origin never
-  points into a private object. A call ends all but loads of read-only
-  data and of private slots.
+  points into a private object, nor into a slot whose address escapes
+  only where no path leads to the store (flow sensitive). A call ends all
+  but loads of read-only data and of slots private at the call.
 - Escape analysis: a slot or global is private when every value derived
   from its address by adding integers free of other addresses is only
   the address of loads and stores into it, or compared. In a program
@@ -558,8 +559,9 @@ With the last step rivr computes parts of Dhrystone at compile time:
 and the small loops of `Proc_2`, `Proc_8` and the `Ch_Index` loop depend
 on globals stored in the same iteration. All of it unrolls and folds, as
 it would for any program; gcc does not do this, so the numbers are no
-longer a comparison of the same work. A run costs 18 cycles, 81
-instructions and 9 branches (gcc `-O2` 49, 149, 28).
+longer a comparison of the same work. A run costs 18 cycles, 71
+instructions and 8 branches (gcc `-O2` 49, 149, 28): 6 of them store
+the string copy the program asks for in every run, and none is a spill.
 
 Hardware counters (100 million runs, `perf stat`) before unrolling: rivr
 executed 522 instructions per run at 7.1 per cycle (73 cycles), gcc `-O2`

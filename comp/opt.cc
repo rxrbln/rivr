@@ -852,25 +852,11 @@ struct Opt {
     if (i->op == Op::Store && b == o) off = d;
     return true;
   }
-  // a slot whose address escapes only where no path leads to the loop: it
-  // is private there (flow sensitive, for slots of this function)
+  // a slot whose address escapes only where no path leads to the loop is
+  // private for it
   bool privateAtLoop(u32 slot) {
-    Vec<Inst*> esc;
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Slot && (u32)i->imm == slot) addressEscapes(i, &esc);
-    Vec<u8> reach;
-    reach.resize(f->blocks.n);
-    Vec<Block*> work;
-    for (Inst* u : esc)
-      if (!reach[u->bb->id]) { reach[u->bb->id] = 1; work.push(u->bb); }
-    while (work.n) {
-      Block* b = work.back();
-      work.pop();
-      for (Block* s : b->succs) if (!reach[s->id]) { reach[s->id] = 1; work.push(s); }
-    }
-    if (reach[evalP->id]) return false;
-    for (Block* b : *evalLoop) if (reach[b->id]) return false;
+    if (!slotPrivateAt(slot, evalP)) return false;
+    for (Block* b : *evalLoop) if (!slotPrivateAt(slot, b)) return false;
     return true;
   }
   bool memoryAt(KnownMem& km) {
@@ -1326,14 +1312,40 @@ struct Opt {
     return nullptr;
   }
   static bool sameObject(Inst* a, Inst* b) { return a->op == b->op && a->imm == b->imm; }
-  // by slot: its address escapes; computed by loads()
+  // by slot: its address escapes; and for escaping slots, the blocks
+  // reached after an escaping use (flow sensitive: before it, no other code
+  // holds the address); computed by loads() and the unrolling
   Vec<u8> slotEscapes;
+  Vec<Vec<u8>> slotReach;
   void slotEscapeAnalysis() {
-    slotEscapes.resize(f->slots.n);
+    u32 ns = f->slots.n, nb = f->blocks.n;
+    for (u32 k = 0; k < nb; k++) f->blocks[k]->id = k;
+    slotEscapes.resize(ns);
     slotEscapes.fill(0);
+    slotReach.clear();
+    slotReach.resize(ns);
+    Vec<Vec<Inst*>> esc;
+    esc.resize(ns);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Slot && !slotEscapes[(u32)i->imm] && addressEscapes(i)) slotEscapes[(u32)i->imm] = 1;
+        if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm])) slotEscapes[(u32)i->imm] = 1;
+    Vec<Block*> work;
+    for (u32 s = 0; s < ns; s++) {
+      if (!slotEscapes[s]) continue;
+      Vec<u8>& r = slotReach[s];
+      r.resize(nb);
+      for (Inst* u : esc[s])
+        if (!r[u->bb->id]) { r[u->bb->id] = 1; work.push(u->bb); }
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        for (Block* x : b->succs) if (!r[x->id]) { r[x->id] = 1; work.push(x); }
+      }
+    }
+  }
+  // no escaping use of slot s leads to block b: its address is not out yet
+  bool slotPrivateAt(u32 s, Block* b) {
+    return s < slotEscapes.n && (!slotEscapes[s] || (b->id < slotReach[s].n && !slotReach[s][b->id]));
   }
   // an object no pointer of other code or of unknown origin can reach
   bool privateObject(Inst* obj) {
@@ -1345,12 +1357,14 @@ struct Opt {
 
   // whether a store of n bytes at address s (n 0: unknown) may write the
   // bytes a load of m bytes at address l reads
-  bool mayAlias(Inst* s, u32 n, Inst* l, u32 m) {
+  // at: the store's block, for slots private only before their escape
+  bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr) {
     Inst* os = object(s), *ol = object(l);
     if (readOnly(ol)) return false;
     if (os && ol && !sameObject(os, ol)) return false;
     // an address of unknown origin never points into a private object
     if ((!os && privateObject(ol)) || (!ol && privateObject(os))) return false;
+    if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at)) return false;
     i64 ds, dl;
     Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
     bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
@@ -1410,7 +1424,7 @@ struct Opt {
         keep.clear();
         for (Inst* x : av) {
           Inst* o = object(x->args[0]);
-          if (readOnly(o) || (o && o->op == Op::Slot && privateObject(o))) keep.push(x);
+          if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b))) keep.push(x);
         }
         std::swap(av, keep);
         continue;
@@ -1418,7 +1432,7 @@ struct Opt {
       if (i->op == Op::Store || i->op == Op::VStore) {
         keep.clear();
         for (Inst* x : av)
-          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x))) keep.push(x);
+          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b)) keep.push(x);
         std::swap(av, keep);
         if (i->op == Op::Store && av.n < CAP) av.push(i);
         continue;
