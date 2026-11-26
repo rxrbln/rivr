@@ -205,6 +205,42 @@ struct Opt {
     }
   }
 
+  // a block of only a jump: its predecessors jump to the target directly,
+  // the target's phis take the block's value for each of them
+  void forward() {
+    for (Block* X : f->blocks) {
+      Inst* t = X->term();
+      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n) continue;
+      Block* S = t->tgt[0];
+      if (S == X) continue;
+      bool empty = true;
+      for (Inst* i : X->insts) empty &= i->dead || i == t || i->op == Op::DbgValue;
+      if (!empty) continue;
+      u32 xs = 0;
+      while (S->preds[xs] != X) xs++;
+      bool phis = false;
+      for (Inst* i : S->insts) phis |= !i->dead && i->op == Op::Phi;
+      for (u32 k = X->preds.n; k-- > 0;) {
+        Block* p = X->preds[k];
+        // a predecessor of S already would need two values in S's phis
+        bool already = false;
+        for (Block* q : S->preds) already |= q == p;
+        if (already && phis) continue;
+        Inst* pt = p->term();
+        for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == X) pt->tgt[q] = S;
+        for (Block*& s : p->succs) if (s == X) s = S;
+        X->preds.erase(k);
+        S->preds.push(p);
+        for (Inst* i : S->insts)
+          if (!i->dead && i->op == Op::Phi) addArg(i, i->args[xs]);
+        changed = true;
+      }
+      // unreachable now, irCleanup removes it and its phi operands
+      if (!X->preds.n)
+        for (Inst* i : X->insts) if (i->op == Op::DbgValue && !i->dead) kill(i);
+    }
+  }
+
   // --- dominator based common subexpression elimination ---
 
   Vec<Block*> rpo;
@@ -302,6 +338,213 @@ struct Opt {
     heads.fill(-1);
     ents.clear();
     cseBlock(f->blocks[0]);
+  }
+
+  bool dominates(Block* a, Block* b) {
+    for (i32 x = (i32)b->id;; x = idom[x]) {
+      if (x == (i32)a->id) return true;
+      if (x <= 0 || idom[x] < 0 || idom[x] == x) return x == (i32)a->id;
+    }
+  }
+
+  // --- SSA repair ---
+
+  // A value defined in several blocks (a copy of its instruction, or a
+  // value standing in for it): every use outside them reads the
+  // definition that reaches it, with new phis where definitions meet
+  // (Braun et al., "Simple and Efficient Construction of SSA Form").
+  struct Repair {
+    Opt& o;
+    u8 ty;
+    Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
+    Vec<u8> def;
+    Repair(Opt& op, u8 t) : o(op), ty(t) {
+      u32 n = o.f->blocks.n;
+      for (u32 k = 0; k < n; k++) o.f->blocks[k]->id = k;
+      end.resize(n);
+      phi.resize(n);
+      def.resize(n);
+    }
+    void define(Block* b, Inst* v) { end[b->id] = v; def[b->id] = 1; }
+    Inst* atEnd(Block* b) { return end[b->id] ? end[b->id] : atEntry(b); }
+    Inst* atEntry(Block* b) {
+      Vec<Block*> chain;
+      Inst* v = nullptr;
+      Block* at = b;
+      while (at->preds.n == 1) {
+        Block* p = at->preds[0];
+        if (end[p->id]) { v = end[p->id]; break; }
+        chain.push(p);
+        at = p;
+      }
+      if (!v) {
+        if (!at->preds.n) fatal("internal: SSA repair without a reaching definition");
+        if (!phi[at->id]) {
+          Inst* x = o.M.A.make<Inst>();
+          x->op = Op::Phi;
+          x->ty = ty;
+          x->id = o.f->nextId++;
+          x->bb = at;
+          x->loc = at->insts.n ? at->insts[0]->loc : Loc();
+          at->insts.insert(0, x);
+          phi[at->id] = x;
+          if (!def[at->id]) end[at->id] = x;
+          for (Block* p : at->preds) addArg(x, atEnd(p));
+        }
+        v = phi[at->id];
+      }
+      for (Block* c : chain) end[c->id] = v;
+      if (at != b && !def[b->id] && b->preds.n == 1) end[b->id] = v;
+      return v;
+    }
+    // the uses of v outside the defining blocks
+    void rewrite(Inst* v) {
+      Vec<Inst*> us;
+      for (Inst* u : v->users) us.push(u);
+      for (Inst* u : us) {
+        if (u->dead || u->op == Op::Phi) continue;
+        if (def[u->bb->id]) continue;
+        Inst* r = atEntry(u->bb);
+        if (r != v) o.swapArg(u, v, r);
+      }
+      for (Inst* u : us) {
+        if (u->dead || u->op != Op::Phi || phi[u->bb->id] == u) continue;
+        for (u32 k = 0; k < u->args.n; k++) {
+          if (u->args[k] != v) continue;
+          Inst* r = atEnd(u->bb->preds[k]);
+          if (r != v) o.setArg(u, k, r);
+        }
+      }
+    }
+  };
+  // every operand v of u becomes r
+  void swapArg(Inst* u, Inst* v, Inst* r) {
+    for (u32 k = 0; k < u->args.n; k++)
+      if (u->args[k] == v) setArg(u, k, r);
+  }
+
+  // --- jump threading ---
+
+  // The value x of block T on the edge from its k-th predecessor p, when
+  // known: a constant, or p's own branch condition, which the edge decides
+  // (exact for compares, else only nonzero).
+  bool edgeValue(Block* T, u32 k, Inst* x, i64& v, bool& exact, u32 depth) {
+    Block* p = T->preds[k];
+    exact = true;
+    if (isC(x) && !isFloatTy(x->ty)) { v = x->imm; return true; }
+    if (x->bb != T || depth > 4) return false;
+    if (x->op == Op::Phi) {
+      Inst* a = x->args[k];
+      if (isC(a) && !isFloatTy(a->ty)) { v = a->imm; return true; }
+      Inst* t = p->term();
+      if (t && t->op == Op::CondBr && t->args[0] == a && t->tgt[0] != t->tgt[1]) {
+        v = t->tgt[0] == T ? 1 : 0;
+        exact = !v || isCmp(a->op) || isFCmp(a->op);
+        return true;
+      }
+      return false;
+    }
+    if (!binary(x->op) || x->op == Op::RotL || x->op == Op::RotR || isFloatTy(x->args[0]->ty)) return false;
+    i64 a, b;
+    bool ea, eb;
+    if (!edgeValue(T, k, x->args[0], a, ea, depth + 1) || !edgeValue(T, k, x->args[1], b, eb, depth + 1) || !ea || !eb)
+      return false;
+    return foldBinary(x->op, x->args[0]->ty, a, b, M.wordBits, v);
+  }
+
+  // A block of phis and a few pure operations that ends in a branch its
+  // predecessor p already decides: p goes to the known target through a
+  // copy of the block, which folds to a jump. Loop headers stay, their
+  // shape is the vectorizer's and loop rotation's.
+  void thread() {
+    dominators();
+    for (u32 bi = 0; bi < f->blocks.n; bi++) {
+      Block* T = f->blocks[bi];
+      Inst* t = T->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0]) continue;
+      bool ok = true, header = false;
+      u32 ops = 0;
+      for (Inst* i : T->insts) {
+        if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue) continue;
+        if (!numberable(i) || ++ops > 4) { ok = false; break; }
+      }
+      for (Block* p : T->preds) header |= order[p->id] >= 0 && dominates(T, p);
+      if (!ok || header) continue;
+      for (u32 k = T->preds.n; k-- > 0;) {
+        Block* p = T->preds[k];
+        Inst* pt = p->term();
+        if (!pt || pt->tgt[0] == pt->tgt[1] || p == T) continue;
+        i64 v;
+        bool exact;
+        if (!edgeValue(T, k, t->args[0], v, exact, 0)) continue;
+        threadEdge(T, k, t->tgt[v ? 0 : 1]);
+        dominators();
+        changed = true;
+      }
+    }
+  }
+
+  void threadEdge(Block* T, u32 k, Block* S) {
+    Block* p = T->preds[k];
+    Block* Tp = M.A.make<Block>();
+    Tp->sealed = Tp->reachable = true;
+    Vec<Inst*> map, vals;
+    map.resize(f->nextId);
+    for (Inst* i : T->insts)
+      if (!i->dead && i->op == Op::Phi) map[i->id] = i->args[k];
+    auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] && a->bb == T ? map[a->id] : a; };
+    for (Inst* i : T->insts) {
+      if (i->dead || i->op == Op::Phi || i == T->term()) continue;
+      Inst* c = M.A.make<Inst>();
+      c->op = i->op;
+      c->ty = i->ty;
+      c->size = i->size;
+      c->sign = i->sign;
+      c->imm = i->imm;
+      c->aux = i->aux;
+      c->loc = i->loc;
+      c->id = f->nextId++;
+      c->bb = Tp;
+      for (Inst* a : i->args) addArg(c, mapped(a));
+      Tp->insts.push(c);
+      map.resize(f->nextId);
+      map[i->id] = c;
+    }
+    Inst* j = M.A.make<Inst>();
+    j->op = Op::Br;
+    j->ty = IT_VOID;
+    j->id = f->nextId++;
+    j->bb = Tp;
+    j->loc = T->term()->loc;
+    j->tgt[0] = S;
+    Tp->insts.push(j);
+    // S's phis take the values that came from T
+    u32 ts = 0;
+    while (S->preds[ts] != T) ts++;
+    for (Inst* x : S->insts)
+      if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[ts]));
+    S->preds.push(Tp);
+    Tp->succs.push(S);
+    // p's edge moves from T to Tp
+    Inst* pt = p->term();
+    removeEdge(p, T);
+    for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == T) pt->tgt[q] = Tp;
+    p->succs.push(Tp);
+    Tp->preds.push(p);
+    u32 at = 0;
+    while (f->blocks[at] != p) at++;
+    f->blocks.insert(at + 1, Tp);
+    // T's values now also come from Tp
+    for (Inst* i : T->insts) {
+      if (i->dead || i == T->term() || !map[i->id]) continue;
+      bool outside = false;
+      for (Inst* u : i->users) outside |= u->bb != T;
+      if (!outside) continue;
+      Repair r(*this, i->ty);
+      r.define(T, i);
+      r.define(Tp, map[i->id]);
+      r.rewrite(i);
+    }
   }
 
   // --- demanded bits ---
@@ -556,8 +799,11 @@ struct Opt {
       foldBranches();
       irCleanup(f);
       mergeBlocks();
+      forward();
       irCleanup(f);
       cse();
+      irCleanup(f);
+      thread();
       irCleanup(f);
       narrow();
       irCleanup(f);

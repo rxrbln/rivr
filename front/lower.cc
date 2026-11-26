@@ -32,6 +32,15 @@ struct Lower {
     f->blocks.push(b);
     return b;
   }
+  // a new block placed right after block 'after', for a fall-through layout
+  Block* newBlockAfter(Block* after) {
+    Block* b = newBlock(false);
+    f->blocks.pop();
+    u32 k = 0;
+    while (f->blocks[k] != after) k++;
+    f->blocks.insert(k + 1, b);
+    return b;
+  }
   Inst* mk(Op op, Block* b) {
     Inst* i = M.A.make<Inst>();
     i->op = op;
@@ -543,6 +552,22 @@ struct Lower {
     return norm(vn(i), t);
   }
 
+  // branches on condition e: && and || short-circuit into the targets
+  // without a boolean value, ! swaps them
+  void branch(Expr* e, Block* t, Block* el) {
+    if (e->k == EK::Binary && (e->op == T_ANDAND || e->op == T_OROR)) {
+      Block* mid = newBlockAfter(cur);
+      if (e->op == T_ANDAND) branch(e->a, mid, el);
+      else branch(e->a, t, mid);
+      seal(mid);
+      cur = mid;
+      branch(e->b, t, el);
+      return;
+    }
+    if (e->k == EK::Unary && e->op == T_BANG) { branch(e->a, el, t); return; }
+    condbr(rval(e), t, el);
+  }
+
   Inst* logic(Expr* e) {
     u32 tv = newTemp(IT_W);
     Inst* a = rval(e->a);
@@ -740,9 +765,8 @@ struct Lower {
       // the branch values meet in a temporary, like those of && and ||
       curLoc = s->loc;
       u32 tv = newTemp(ity(s->ty));
-      Inst* c = rval(s->e);
       Block* th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
-      condbr(c, th, el);
+      branch(s->e, th, el);
       seal(th);
       seal(el);
       for (int k = 0; k < 2; k++) {
@@ -821,9 +845,8 @@ struct Lower {
     }
     case SK::Expr: rval(s->e); break;
     case SK::If: {
-      Inst* c = rval(s->e);
       Block* th = newBlock(false), *el = s->else_ ? newBlock(false) : nullptr, *join = newBlock(false);
-      condbr(c, th, el ? el : join);
+      branch(s->e, th, el ? el : join);
       seal(th);
       if (el) seal(el);
       cur = th;
@@ -842,8 +865,7 @@ struct Lower {
       Block* head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
       br(head);
       cur = head;
-      Inst* c = rval(s->e);
-      condbr(c, body, exit);
+      branch(s->e, body, exit);
       seal(body);
       loops.push(LoopCtx{head, exit});
       cur = body;

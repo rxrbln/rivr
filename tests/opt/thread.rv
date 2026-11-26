@@ -1,0 +1,14 @@
+// exit: 41
+// conditions branch directly; a branch its predecessor decides is threaded
+// ir-count: 4 condbr
+// ir-count: 1 phi
+// ir-not: xor
+fn i64 cond(i64 a, i64 b) {
+    if !(a > 0 && b > 0) { return 1; }
+    2
+}
+fn i64 value(i64 a, i64 b) {
+    bool c = a > 0 && b > 0;
+    if c { 1 } else { 2 }
+}
+fn i64 main() return cond(1, 2) * 10 + cond(0, 1) * 10 + value(1, 1) + value(1, 0) * 5;

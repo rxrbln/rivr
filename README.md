@@ -113,10 +113,19 @@ Working end to end on all targets:
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
   its variables, for debug information. `-O0` never inlines.
+- Conditions of `if` and `while` branch directly: `&&` and `||`
+  short-circuit into the two targets and `!` swaps them, without a boolean
+  value (also at `-O0`).
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
-  of straight-line blocks, dominator-based common subexpression
-  elimination, demanded bits, and dead code removal. Then loops are
+  of straight-line blocks, forwarding of jumps through empty blocks,
+  dominator-based common subexpression elimination, jump threading,
+  demanded bits, and dead code removal. Jump threading: a block of phis and
+  a few pure operations whose branch a predecessor already decides (a
+  constant, or the predecessor's own branch condition, also through
+  compares with constants) gets a copy for that predecessor, which folds to
+  a jump; an SSA repair (Braun et al.) adds the phis where the copy's
+  values meet the original's. Loop headers are left to the vectorizer. Then loops are
   vectorized (below), repeated loads in a block, scalar or vector with no
   store, call or system call between, are removed, and byte accesses
   combine (below). The default is still `-O0`.
@@ -424,7 +433,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 44.4 M | 25243 | 0.37x |
+| rivr `-O1` | 57.0 M | 32468 | 0.48x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -435,6 +444,7 @@ How rivr `-O1` got there, as ratios to gcc `-O2`:
 |------|--------------|
 | port as is | 0.31x |
 | inlining | 0.37x |
+| direct branches for conditions, jump threading | 0.48x |
 
 The main remaining costs, from the `-S` listing of the round loop:
 
