@@ -133,6 +133,9 @@ struct Lower {
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s))
       return s.value ? s.value : isCmp(op) ? cnst(s.k) : icnst(s.k, a->ty);
+    Inst* x;
+    i64 k;
+    if (reassociate(op, a, b, M.wordBits, x, k)) return bin(op, x, cnst(k));
     if (a->ty != IT_I64) {
       if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm)) return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
       // x - c is x + -c, so equal sums are numbered alike

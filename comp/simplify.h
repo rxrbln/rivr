@@ -13,6 +13,8 @@ struct Simplified {
 };
 // imm is the width of RotL and RotR
 bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm = 0);
+// x and the constant k when op a, b is x op k by reassociation
+bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k);
 
 // pure instructions without memory access, equal ones compute the same value
 bool numberable(Inst* i);

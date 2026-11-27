@@ -49,6 +49,7 @@ struct Lower {
     return i;
   }
   Inst* k(Block* b, i64 x) { Inst* c = make(b, Op::Const, IT_W); c->imm = canonW(x, M.wordBits); return c; }
+  Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, -lo)) : v; }
   Block* block() {
     Block* b = M.A.make<Block>();
     b->sealed = b->reachable = true;
@@ -105,20 +106,21 @@ struct Lower {
     bool below = lo < c.lo, above = hi > c.hi;
     Block* to = c.to;
     if (!to) to = below || above ? block() : b;
+    // v - c.lo: the range check's and the table's index
+    Inst* d = nullptr;
     if (below || above) {
       Inst* x;
       if (c.lo == c.hi) x = make(b, Op::Eq, IT_W, v, k(b, c.lo));
       else if (!below) x = make(b, Op::LeS, IT_W, v, k(b, c.hi));
       else if (!above) x = make(b, Op::LeS, IT_W, k(b, c.lo), v);
-      else x = make(b, Op::LeU, IT_W, make(b, Op::Add, IT_W, v, k(b, -c.lo)), k(b, c.hi - c.lo));
+      else x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, c.hi - c.lo));
       condbr(b, x, to, def);
     } else if (c.to) {
       br(b, to);
     }
     if (c.to) return;
     // the table's index is v - lo, every entry a case's target or the default
-    Inst* idx = c.lo ? make(to, Op::Add, IT_W, v, k(to, -c.lo)) : v;
-    make(to, Op::JumpTable, IT_VOID, idx);
+    make(to, Op::JumpTable, IT_VOID, d ? d : offset(to, c.lo));
     u32 r = c.first;
     for (i64 x = c.lo;; x++) {
       while (ranges[r].hi < x) r++;

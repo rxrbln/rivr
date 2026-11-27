@@ -1,0 +1,20 @@
+// exit: 27
+// the constants of a chain of sums, products and bit operations combine,
+// also after inlining: a nested field address is one sum, and the store
+// through it forwards to the load
+// ir-count: 4 add
+// ir-count: 1 loadu8
+// ir-count: 1 mul
+// ir-count: 1 xor
+struct In { i64 a; [u8; 8] s; }
+struct R { i64 p; In v; }
+R r;
+fn *u8 field(*R q) { &q.v.s[3] }
+fn u8 next(*R q) { field(q)[1] }
+fn i64 scale(i64 x) { x * 3 * 5 }
+fn i64 flip(i64 x) { x ^ 6 ^ 3 }
+fn i64 main() {
+    r.v.s[3] = 9;
+    r.v.s[4] = 4;
+    *field(&r) as i64 + next(&r) as i64 + scale(1) + flip(5) - 1
+}

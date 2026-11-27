@@ -7,12 +7,15 @@ const i64 RUNS = 2000;
 
 enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }
 
+struct Var1 { Enumeration enum_comp; i32 int_comp; [u8; 31] str_comp; }
+struct Var2 { Enumeration e_comp_2; [u8; 31] str_2_comp; }
+struct Var3 { u8 ch_1_comp; u8 ch_2_comp; }
+union Variant { Var1 var_1; Var2 var_2; Var3 var_3; }
+
 struct Rec {
     *Rec ptr_comp;
     Enumeration discr;
-    Enumeration enum_comp;
-    i32 int_comp;
-    [u8; 31] str_comp;
+    Variant variant;
 }
 
 *Rec ptr_glob;
@@ -52,34 +55,33 @@ fn i32 func_3(Enumeration enum_par_val) {
 fn proc_6(Enumeration enum_val_par, *Enumeration enum_ref_par) {
     *enum_ref_par = enum_val_par;
     if func_3(enum_val_par) == 0 { *enum_ref_par = Enumeration.Ident_4; }
-    if enum_val_par == Enumeration.Ident_1 {
-        *enum_ref_par = Enumeration.Ident_1;
-    } else if enum_val_par == Enumeration.Ident_2 {
+    switch enum_val_par {
+    case Enumeration.Ident_1: *enum_ref_par = Enumeration.Ident_1;
+    case Enumeration.Ident_2:
         if int_glob > 100 { *enum_ref_par = Enumeration.Ident_1; } else { *enum_ref_par = Enumeration.Ident_4; }
-    } else if enum_val_par == Enumeration.Ident_3 {
-        *enum_ref_par = Enumeration.Ident_2;
-    } else if enum_val_par == Enumeration.Ident_5 {
-        *enum_ref_par = Enumeration.Ident_3;
+    case Enumeration.Ident_3: *enum_ref_par = Enumeration.Ident_2;
+    case Enumeration.Ident_4: {}
+    case Enumeration.Ident_5: *enum_ref_par = Enumeration.Ident_3;
     }
 }
 
 fn proc_3(**Rec ptr_ref_par) {
     *ptr_ref_par = ptr_glob.ptr_comp;
-    proc_7(10, int_glob, &ptr_glob.int_comp);
+    proc_7(10, int_glob, &ptr_glob.variant.var_1.int_comp);
 }
 
 fn proc_1(*Rec ptr_val_par) {
     *Rec next_record = ptr_val_par.ptr_comp;
     *ptr_val_par.ptr_comp = *ptr_glob;
-    ptr_val_par.int_comp = 5;
-    next_record.int_comp = ptr_val_par.int_comp;
+    ptr_val_par.variant.var_1.int_comp = 5;
+    next_record.variant.var_1.int_comp = ptr_val_par.variant.var_1.int_comp;
     next_record.ptr_comp = ptr_val_par.ptr_comp;
     proc_3(&next_record.ptr_comp);
     if next_record.discr == Enumeration.Ident_1 {
-        next_record.int_comp = 6;
-        proc_6(ptr_val_par.enum_comp, &next_record.enum_comp);
+        next_record.variant.var_1.int_comp = 6;
+        proc_6(ptr_val_par.variant.var_1.enum_comp, &next_record.variant.var_1.enum_comp);
         next_record.ptr_comp = ptr_glob.ptr_comp;
-        proc_7(next_record.int_comp, 10, &next_record.int_comp);
+        proc_7(next_record.variant.var_1.int_comp, 10, &next_record.variant.var_1.int_comp);
     } else {
         *ptr_val_par = *ptr_val_par.ptr_comp;
     }
@@ -163,9 +165,9 @@ fn main() {
     ptr_glob = &rec_1;
     ptr_glob.ptr_comp = next_ptr_glob;
     ptr_glob.discr = Enumeration.Ident_1;
-    ptr_glob.enum_comp = Enumeration.Ident_3;
-    ptr_glob.int_comp = 40;
-    str_copy(&ptr_glob.str_comp[0], "DHRYSTONE PROGRAM, SOME STRING");
+    ptr_glob.variant.var_1.enum_comp = Enumeration.Ident_3;
+    ptr_glob.variant.var_1.int_comp = 40;
+    str_copy(&ptr_glob.variant.var_1.str_comp[0], "DHRYSTONE PROGRAM, SOME STRING");
     str_copy(&str_1_loc[0], "DHRYSTONE PROGRAM, 1'ST STRING");
     arr_2_glob[8][7] = 10;
 
@@ -213,13 +215,13 @@ fn main() {
     line("Arr_1_Glob[8]: ", arr_1_glob[8] as i64);
     line("Arr_2_Glob[8][7]: ", arr_2_glob[8][7] as i64);
     line("Ptr_Glob->Discr: ", ptr_glob.discr as i64);
-    line("Ptr_Glob->Enum_Comp: ", ptr_glob.enum_comp as i64);
-    line("Ptr_Glob->Int_Comp: ", ptr_glob.int_comp as i64);
-    puts("Ptr_Glob->Str_Comp: "); puts(&ptr_glob.str_comp[0]); putc('\n');
+    line("Ptr_Glob->Enum_Comp: ", ptr_glob.variant.var_1.enum_comp as i64);
+    line("Ptr_Glob->Int_Comp: ", ptr_glob.variant.var_1.int_comp as i64);
+    puts("Ptr_Glob->Str_Comp: "); puts(&ptr_glob.variant.var_1.str_comp[0]); putc('\n');
     line("Next_Ptr_Glob->Discr: ", next_ptr_glob.discr as i64);
-    line("Next_Ptr_Glob->Enum_Comp: ", next_ptr_glob.enum_comp as i64);
-    line("Next_Ptr_Glob->Int_Comp: ", next_ptr_glob.int_comp as i64);
-    puts("Next_Ptr_Glob->Str_Comp: "); puts(&next_ptr_glob.str_comp[0]); putc('\n');
+    line("Next_Ptr_Glob->Enum_Comp: ", next_ptr_glob.variant.var_1.enum_comp as i64);
+    line("Next_Ptr_Glob->Int_Comp: ", next_ptr_glob.variant.var_1.int_comp as i64);
+    puts("Next_Ptr_Glob->Str_Comp: "); puts(&next_ptr_glob.variant.var_1.str_comp[0]); putc('\n');
     line("Int_1_Loc: ", int_1_loc as i64);
     line("Int_2_Loc: ", int_2_loc as i64);
     line("Int_3_Loc: ", int_3_loc as i64);

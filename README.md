@@ -82,7 +82,9 @@ Working end to end on all targets:
 - Lowering straight to SSA form (Braun et al.): scalar locals never touch
   memory, unlike the alloca/load/store IR that clang and gcc emit and
   clean up later. While building, the IR is also simplified with the rules
-  `-O1` uses (constant folding, algebraic identities), and identical pure
+  `-O1` uses (constant folding, algebraic identities, constants of
+  chained sums, products and bit operations combined: `(x + 12) + 8` is
+  `x + 20`, so nested field addresses are one sum), and identical pure
   instructions in a block are numbered to one. Within a block, stack slot
   stores are forwarded to later loads, repeated loads reuse the first, and
   stores overwritten before any read are dropped. Calls and accesses
@@ -146,6 +148,8 @@ Working end to end on all targets:
   filling at least 10% of their entries, chosen by the dynamic program of
   Kannan and Proebsting (the fewest clusters, as in LLVM). The tree tracks
   the bounds its compares establish, so leaves check only what is unknown.
+  A table's index `x - lo` is computed once for its range check and the
+  table, and is `x` itself for tables from 0.
   A jump table holds 32-bit offsets of the targets from the table, after
   the function's code (no relocations, also in objects and the JIT); the
   backends load the table address PC-relative (`lea`, `adr`,
@@ -211,7 +215,10 @@ Working end to end on all targets:
   loses its stores. Both slots shrink to nothing in the frame.
 - A sign-extending load whose users read no more than the loaded bits
   zero extends instead, the plain form on every target (`movl` instead of
-  `movslq`, `lhz` instead of `lha`). Then loops are
+  `movslq`, `lhz` instead of `lha`). An extension of a load that already
+  extends from no more bits is the load itself (an argument extended by
+  the callee, after inlining, or a forwarded store); such loads keep their
+  extension until it is gone. Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
@@ -534,8 +541,9 @@ How rivr `-O1` got there, as ratios to C from runs of the same session
 ### Dhrystone
 
 `tests/dhrystone.rv` is Dhrystone 2.1 in rivr: records from globals
-instead of `malloc`, `Enumeration` an enum, the string functions as byte
-loops in rivr. The run test checks the original's final values on every
+instead of `malloc`, `Enumeration` an enum, the record's variants a
+`union` and `Proc_6` a `switch` as in the original, the string functions
+as byte loops in rivr. The run test checks the original's final values on every
 target. `tests/bench/dhrystone.c` is the C original in one file (only
 the final output adapted); it prints the same values. `make bench` runs
 `tests/bench/dhrystone.sh`: 100 million runs, best of three, the final
@@ -546,7 +554,7 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 307.2 M | 174852 | 2.58x |
+| rivr `-O1` | 308.5 M | 175562 | 2.56x-2.58x |
 | gcc `-O2` | 120.6 M | 68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
@@ -573,8 +581,8 @@ With the last step rivr computes parts of Dhrystone at compile time:
 and the small loops of `Proc_2`, `Proc_8` and the `Ch_Index` loop depend
 on globals stored in the same iteration. All of it unrolls and folds, as
 it would for any program; gcc does not do this, so the numbers are no
-longer a comparison of the same work. A run costs 18 cycles, 71
-instructions and 8 branches (gcc `-O2` 49, 149, 28): 6 of them store
+longer a comparison of the same work. A run costs 18 cycles, 66
+instructions and 6 branches (gcc `-O2` 49, 149, 28): 6 of them store
 the string copy the program asks for in every run, and none is a spill.
 
 Hardware counters (100 million runs, `perf stat`) before unrolling: rivr

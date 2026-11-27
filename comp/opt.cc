@@ -139,6 +139,13 @@ struct Opt {
         else toConst(i, s.k, rty);
         return true;
       }
+      Inst* x;
+      if (reassociate(i->op, a, b, M.wordBits, x, r)) {
+        setArg(i, 0, x);
+        setArg(i, 1, constBefore(i, r, IT_W));
+        changed = true;
+        return true;
+      }
       if (!isFloatTy(a->ty) && i->ty != IT_I64) {
         // x - c becomes x + -c, so equal sums meet in CSE
         if (i->op == Op::Sub && isC(b)) {
@@ -168,6 +175,7 @@ struct Opt {
       if ((i->op == Op::Neg || i->op == Op::Not || i->op == Op::FNeg) && a->op == i->op) { replace(i, a->args[0]); return true; }
       // an extension of a value already extended at most as wide
       if ((i->op == Op::SExt || i->op == Op::ZExt) && a->op == i->op && a->imm <= i->imm) { replace(i, a); return true; }
+      if (loadExtends(i)) { replace(i, a); return true; }
       return false;
     }
     if (i->op == Op::Phi) {
@@ -689,13 +697,23 @@ struct Opt {
     }
   }
 
+  // an extension of a load that extends from no more bits (zero extension
+  // from fewer bits is both)
+  static bool loadExtends(Inst* e) {
+    Inst* a = e->args[0];
+    if ((e->op != Op::SExt && e->op != Op::ZExt) || a->op != Op::Load || a->ty != IT_W) return false;
+    u32 w = a->size * 8u;
+    return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
+  }
   // a load whose users read no more than its bytes zero extends, the plain
-  // form on every target
+  // form on every target; extensions it already does are removed first
   void narrowLoads() {
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Load && i->sign && i->ty == IT_W && i->lowBits && i->lowBits <= i->size * 8u) {
-          i->sign = false;
+          bool ext = false;
+          for (Inst* u : i->users) ext |= !u->dead && loadExtends(u);
+          if (!ext) i->sign = false;
           changed = true;
         }
   }

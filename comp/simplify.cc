@@ -53,6 +53,18 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   return false;
 }
 
+// (x op c1) op c2 is x op (c1 op c2) for an associative and commutative op
+bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
+  if (op != Op::Add && op != Op::Mul && op != Op::And && op != Op::Or && op != Op::Xor) return false;
+  if (isC(a)) std::swap(a, b);
+  if (!isC(b) || isC(a) || a->op != op || a->ty != IT_W) return false;
+  Inst* y = a->args[0], *c = a->args[1];
+  if (isC(y)) std::swap(y, c);
+  if (!isC(c) || isC(y)) return false;
+  x = y;
+  return foldBinary(op, IT_W, c->imm, b->imm, wordBits, k);
+}
+
 bool numberable(Inst* i) {
   if (i->dead || i->args.n > 2) return false;
   Op o = i->op;
