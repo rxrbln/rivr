@@ -156,13 +156,15 @@ struct Sema {
   static bool bad(Type* t) { return t->isErr(); }
   Func* findFn(Sym s) { return s < fnBySym.n ? fnBySym[s] : nullptr; }
   Vec<Var*> globalBySym;
+  // module-level checks (lazy globals, enum values) see no locals below it
+  u32 scopeBase = 0;
   Var* lookupLocal(Sym s) {
-    for (u32 i = scope.n; i-- > 0;)
+    for (u32 i = scope.n; i-- > scopeBase;)
       if (scope[i].name == s) return scope[i].var;
     return nullptr;
   }
   Var* lookup(Sym s) {
-    for (u32 i = scope.n; i-- > 0;)
+    for (u32 i = scope.n; i-- > scopeBase;)
       if (scope[i].name == s) return scope[i].var;
     Var* g = s < globalBySym.n ? globalBySym[s] : nullptr;
     if (g) global(g);
@@ -180,7 +182,9 @@ struct Sema {
     v->state = 1;
     Stmt* s = v->decl;
     Func* outer = fn;
+    u32 base = scopeBase;
     fn = nullptr;
+    scopeBase = scope.n;
     Type* t = s->te ? resolve(s->te) : nullptr;
     if (t) v->ty = t;
     if (s->e) {
@@ -194,6 +198,7 @@ struct Sema {
       if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
     }
     fn = outer;
+    scopeBase = base;
     v->ty = t;
     // a const scalar is a named constant
     if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct && !t->vol) v->value = s->e;
@@ -451,12 +456,32 @@ struct Sema {
     case TypeExpr::Array: {
       Type* e = resolve(te->elem);
       if (bad(e)) return e;
-      if (!te->len) { errorAt(te->loc, "array length must be positive"); return types.terr; }
-      if (e->size() * te->len > (1ull << 30)) { errorAt(te->loc, "array too large"); return types.terr; }
+      if (!arrayLen(te)) return types.terr;
+      if (te->len > (1ull << 30) || e->size() * te->len > (1ull << 30)) { errorAt(te->loc, "array too large"); return types.terr; }
       return types.array(e, te->len);
     }
     }
     return types.terr;
+  }
+
+  // the length of an array type: a positive integer constant, evaluated once
+  bool arrayLen(TypeExpr* te) {
+    if (te->sized) return te->len;
+    te->sized = true;
+    Expr* x = te->lenExpr;
+    u32 mark = errorCount();
+    Type* t = value(x, types.ti64);
+    if (bad(t)) return false;
+    CVal c;
+    cfail = false;
+    if (!t->isArith() || !eval(x, c) || c.addr) {
+      if (!cfail && errorCount() == mark) errorAt(x->loc, "an array length must be an integer constant");
+      return false;
+    }
+    fold(x, c);
+    if (c.v == 0 || (t->sign && (i64)c.v < 0)) { errorAt(x->loc, "array length must be positive"); return false; }
+    te->len = c.v;
+    return true;
   }
 
   // false and an error when the types differ, unless one is already an error
@@ -625,6 +650,10 @@ struct Sema {
   // base type; evaluated on first use
   void enumValues(EnumDecl* d) {
     d->valued = true;
+    Func* outer = fn;
+    u32 base = scopeBase;
+    fn = nullptr;
+    scopeBase = scope.n;
     Type* b = d->ty;
     i64 next = 0;
     for (u32 k = 0; k < d->items.n; k++) {
@@ -650,6 +679,8 @@ struct Sema {
       if (!fits) errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
       next++;
     }
+    fn = outer;
+    scopeBase = base;
   }
 
   // the field of e (struct or pointer to struct of type bt), e->ival its offset
@@ -1226,15 +1257,6 @@ struct Sema {
       d->ty->kind = Type::Struct;
       d->ty->sd = d;
     }
-    enumBySym.resize(strtab.size());
-    for (EnumDecl* d : m.enums) {
-      if (structBySym[d->name] || enumBySym[d->name]) {
-        errorAt(d->loc, "redefinition of type '%s'", S(d->name));
-        continue;
-      }
-      enumBySym[d->name] = d;
-      enumType(d);
-    }
     // module variables, checked after the types and function signatures
     globalBySym.resize(strtab.size());
     for (Stmt* s : m.globals) {
@@ -1248,6 +1270,15 @@ struct Sema {
       v->mem = v->global = v->read = true;
       s->var = v;
       globalBySym[s->name] = v;
+    }
+    enumBySym.resize(strtab.size());
+    for (EnumDecl* d : m.enums) {
+      if (structBySym[d->name] || enumBySym[d->name]) {
+        errorAt(d->loc, "redefinition of type '%s'", S(d->name));
+        continue;
+      }
+      enumBySym[d->name] = d;
+      enumType(d);
     }
     for (StructDecl* d : m.structs) layout(d);
     for (Func* f : m.funcs) {

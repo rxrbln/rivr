@@ -1,0 +1,19 @@
+// error: array length must be positive
+// error: array length must be positive
+// error: an array length must be an integer constant
+// error: an array length must be an integer constant
+// error: array too large
+// error: division by zero in a constant expression
+// error: an array length must be an integer constant
+[u8; 0] z;
+[u8; 2 - 3] n;
+[u8; 1.5] f;
+[u8; v] g;
+[u8; 1 << 40] big;
+[u8; 1 / 0] d;
+i64 v = 2;
+fn main() {
+    i64 k = 3;
+    [u8; k] l;
+    l[0] = 1;
+}

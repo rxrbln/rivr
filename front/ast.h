@@ -51,12 +51,15 @@ struct Types {
 extern Types types;
 const char* typeName(Type* t);
 
+struct Expr;
 struct TypeExpr {
   enum K : u8 { Name, Ptr, Array, Volatile, Fn } k = Name;
   Loc loc;
   Sym name = 0;
   TypeExpr* elem = nullptr;   // Fn: the result type, null for none
-  u64 len = 0;
+  Expr* lenExpr = nullptr;    // Array: the length, a constant expression
+  u64 len = 0;                // its value once evaluated, 0 when invalid
+  bool sized = false;
   Slice<TypeExpr*> params;
 };
 

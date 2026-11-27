@@ -98,7 +98,7 @@ struct Parser {
       te->k = TypeExpr::Array;
       te->elem = type();
       expect(T_SEMI);
-      te->len = expect(T_INT).ival;
+      te->lenExpr = expr();
       expect(T_RBRACK);
     } else {
       te->name = expect(T_IDENT).sym;
@@ -383,8 +383,17 @@ struct Parser {
       do if (!skipType()) return false; while (accept(T_COMMA));
       return accept(T_RPAREN);
     }
-    if (accept(T_LBRACK))
-      return skipType() && accept(T_SEMI) && accept(T_INT) && accept(T_RBRACK);
+    if (accept(T_LBRACK)) {
+      if (!skipType() || !accept(T_SEMI)) return false;
+      // the length: tokens up to the matching ']'
+      for (u32 depth = 0;; i++) {
+        Tok k = cur().k;
+        if (k == T_EOF || k == T_SEMI || k == T_LBRACE || k == T_RBRACE) return false;
+        if (k == T_LBRACK || k == T_LPAREN) depth++;
+        else if (k == T_RPAREN && !depth--) return false;
+        else if (k == T_RBRACK && !depth--) { i++; return true; }
+      }
+    }
     return accept(T_IDENT);
   }
 

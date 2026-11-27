@@ -736,7 +736,8 @@ fn i64 main() {
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
-  fixed arrays `[T; N]`, structs and unions. `f16` and `f128` are reserved and reported as not
+  fixed arrays `[T; N]` (`N` a positive integer constant expression,
+  `[u8; SIZE * 2]`), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
@@ -814,8 +815,8 @@ fn i64 main() {
 - **Named constants:** a `const` scalar global is used as its value, not
   loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
   function value is called directly).
-- **Constant expressions:** global initializers, enum values and case
-  labels are evaluated at compile time: literals, named constants, enum
+- **Constant expressions:** global initializers, enum values, case
+  labels and array lengths are evaluated at compile time: literals, named constants, enum
   items, `sizeof`/`alignof`, the arithmetic, bit, shift, rotate, compare
   and logical operators, and `as` between numbers, in the semantics of
   the running code (integers wrap at their type's width, `f32` arithmetic
@@ -823,6 +824,8 @@ fn i64 main() {
   error: division by zero, the overflowing `MIN / -1`, shift counts beyond
   the width, and float to integer conversions out of range. Globals are
   checked on first use, so they may use later ones; a cycle is an error.
+  Module-level constants see no locals or parameters: a global first
+  checked inside a function's signature still means the global names.
 - **Addresses in initializers:** `*i64 p = &counter;`, `&tab[3]`,
   `&s.field`, string literals and function names (`[fn i64(i64); 2] ops =
   [twice, thrice];`), also cast with `as`, initialize pointers and
@@ -982,8 +985,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- Not yet implemented: struct literals, struct values of blocks and `if`,
-  constant expressions as array lengths.
+- Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions
 
