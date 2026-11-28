@@ -182,7 +182,7 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   Vec<DebugSection> dbg;
   if (debug) buildDwarf(o, T, L, dbg);
 
-  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 16, &o.text);
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 64, &o.text);
   e.secs[textIdx].fixed = true;
   e.secs[textIdx].off = textOff;
   u16 secIdx[4] = {};
@@ -229,7 +229,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   Vec<DebugSection> dbg;
   Layout L0;
   if (debug) buildDwarf(o, T, L0, dbg);
-  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 16, &o.text);
+  // loop heads align within it (Emitter::loopAlign)
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 64, &o.text);
   u16 secIdx[4] = {};
   if (o.rodata.n) secIdx[0] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata);
   if (o.data.n) secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.data.n, 16, &o.data);

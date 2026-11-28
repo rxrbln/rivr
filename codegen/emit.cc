@@ -69,6 +69,15 @@ void Emitter::run() {
   fallthrough();
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
+  pad.resize(nb);
+  pad.fill(0);
+  Vec<u8> head;
+  head.resize(nb);
+  head.fill(0);
+  if (loopAlign())
+    for (u32 b = 0; b < nb; b++)
+      for (MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) head[m.sym] = 1;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) list.push(&m);
   off.resize(list.n);
@@ -81,6 +90,12 @@ void Emitter::run() {
   for (bool changed = true; changed;) {
     u32 pos = 0, k = 0;
     for (u32 b = 0; b < nb; b++) {
+      pad[b] = 0;
+      if (head[b] && b) {
+        u32 p = (loopAlign() - pos % loopAlign()) % loopAlign();
+        if (p <= loopPad()) pad[b] = p;
+      }
+      pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
         tmp.clear();
@@ -101,7 +116,8 @@ void Emitter::run() {
       if (need > state[i]) { state[i] = need; changed = true; }
     }
   }
-  while (o.text.n % funcAlign()) o.text.push(padByte());
+  u32 fa = funcAlign() > loopAlign() ? funcAlign() : loopAlign();
+  while (o.text.n % fa) o.text.push(padByte());
   u32 start = o.text.n;
   buf = &o.text;
   rel = &o.relocs;
@@ -115,10 +131,17 @@ void Emitter::run() {
     open[v] = -1;
   };
   Vec<u8> blockStart;
+  Vec<u32> padAt;
   blockStart.resize(list.n + 1);
-  for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) blockStart[s] = 1;
+  padAt.resize(list.n + 1);
+  padAt.fill(0);
+  for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) {
+    blockStart[s] = 1;
+    padAt[s] += pad[b];
+  }
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
+    if (padAt[k]) nops(padAt[k]);
     u32 before = o.text.n;
     if (blockStart[k])
       for (u32 v = 0; v < open.n; v++) closeVar(v);

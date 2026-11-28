@@ -24,6 +24,7 @@ enum Op : u16 {
   REV, REVW, REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
   RBIT, CLZ,          // rd, rn: bits reversed, leading zeros
   ADDLSL,   // rd, rn, rm, imm: rd = rn + (rm << imm)
+  MADD, MSUB,  // rd, rn, rm, ra: rd = ra + rn * rm / ra - rn * rm
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
   MOVZ, MOVN, MOVK,
   // cmp rn, rm / cmp rn, #imm

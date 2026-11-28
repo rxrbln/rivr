@@ -9,7 +9,7 @@ namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
-  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
+  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "madd", "msub", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
@@ -199,6 +199,10 @@ static bool fits26(i64 d) { return d >= -(1 << 27) && d < (1 << 27); }
 namespace {
 struct A64Emitter : Emitter {
   A64Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  // loops start a 32-byte fetch block
+  u32 loopAlign() override { return 32; }
+  u32 loopPad() override { return 28; }
+  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 4) b32(0xD503201F); }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ; }
@@ -260,6 +264,10 @@ struct A64Emitter : Emitter {
     case UBFM: case SBFM:
       b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case MADD: case MSUB:
+      b32(((m.op == MSUB ? 0x9B008000u : 0x9B000000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 |
+          E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case ADDLSL: b32(0x8B000000 | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case REV: case REVW: case REV16W: {

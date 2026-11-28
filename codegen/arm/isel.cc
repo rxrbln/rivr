@@ -126,7 +126,7 @@ struct Sel : ISel {
   ::Op ext32() override { return ::Op::ZExt; }
   bool w32(MInst& m, bool last) override {
     switch (m.op) {
-    case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL: case ADDI: case SUBI:
+    case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL: case ADDI: case SUBI: case MADD: case MSUB:
       m.aux = 1;
       return true;
     case UBFM: {
@@ -141,7 +141,34 @@ struct Sel : ISel {
     }
   }
 
+  // the product of a sum or difference that madd or msub takes: a word
+  // multiplication only it uses, in its block, not beside an immediate
+  static Inst* fusedProduct(Inst* s) {
+    if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub)) return nullptr;
+    // a sum takes the product on either side, a difference as its subtrahend
+    for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
+      Inst* m = s->args[k], *o = s->args[1 - k];
+      if (m->op != ::Op::Mul || m->ty != IT_W || m->bb != s->bb || realUsers(m) != 1) continue;
+      if (isC(o) && addImm(o->imm)) continue;
+      return m;
+    }
+    return nullptr;
+  }
+  bool fusedMul(Inst* m) {
+    Inst* u = realUser(m);
+    return m->op == ::Op::Mul && u && fusedProduct(u) == m;
+  }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
+    // madd / msub: the other operand plus or minus the product
+    if (Inst* m = fusedProduct(d)) {
+      Inst* o = m == b ? a : b;
+      u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
+      MInst x = mR(sub ? MSUB : MADD, v(d), rn, rm);
+      x.nu = 3;
+      x.r[3] = ro;
+      put(x);
+      return;
+    }
     if (isC(b) && addImm(b->imm)) {
       i64 c = sub ? -b->imm : b->imm;
       put(mI(c < 0 ? SUBI : ADDI, v(d), regN(a), c < 0 ? -c : c));
@@ -570,6 +597,7 @@ struct Sel : ISel {
     case ::Op::Add: addSub(i, a, b, false); break;
     case ::Op::Sub: addSub(i, a, b, true); break;
     case ::Op::Mul: case ::Op::DivS: case ::Op::DivU: case ::Op::And: case ::Op::Or: case ::Op::Xor: {
+      if (fusedMul(i)) break;  // in the sum's madd or msub
       u16 op = i->op == ::Op::Mul ? MUL : i->op == ::Op::DivS ? SDIV : i->op == ::Op::DivU ? UDIV
              : i->op == ::Op::And ? AND : i->op == ::Op::Or ? ORR : EOR;
       u32 ra = reg(a), rb = reg(b);
@@ -577,10 +605,12 @@ struct Sel : ISel {
       break;
     }
     case ::Op::RemS: case ::Op::RemU: {
-      u32 ra = reg(a), rb = reg(b), q = newV(), p = newV();
+      u32 ra = reg(a), rb = reg(b), q = newV();
       put(mR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb));
-      put(mR(MUL, p, q, rb));
-      put(mR(SUB, v(i), ra, p));
+      MInst x = mR(MSUB, v(i), q, rb);
+      x.nu = 3;
+      x.r[3] = ra;
+      put(x);
       break;
     }
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {

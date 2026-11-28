@@ -10,7 +10,7 @@ struct Emitter {
   MFunc& f;
   Obj& o;
   Vec<MInst*> list;
-  Vec<u32> off, size, boff;
+  Vec<u32> off, size, boff, pad;
   Vec<u8> state;
   Vec<u8>* buf = nullptr;
   Vec<Reloc>* rel = nullptr;
@@ -26,6 +26,12 @@ struct Emitter {
   virtual void encode(const MInst& m, u8 state, i64 here) = 0;
   virtual u32 funcAlign() { return 4; }
   virtual u8 padByte() { return 0; }
+  // loop heads (blocks a later block branches back to) start at a multiple
+  // of loopAlign() when that takes at most loopPad() bytes of nops(), which
+  // run once where the loop is entered by falling into it
+  virtual u32 loopAlign() { return 0; }
+  virtual u32 loopPad() { return 0; }
+  virtual void nops(u32 bytes) { (void)bytes; }
 
   void b8(u32 v) { buf->push((u8)v); }
   void b16(u32 v) { putN(*buf, v, 2, be); }

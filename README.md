@@ -127,6 +127,10 @@ Working end to end on all targets:
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
   its variables, for debug information. `-O0` never inlines.
+- AArch64 fuses a word multiplication only a sum or difference uses into
+  `madd`/`msub` (remainders too), and starts loops (blocks a later block
+  branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
+  where the loop is entered by falling into it.
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
   sides have at most three operations that are pure, read no memory and
   cannot trap (no division), joining in a block that merges words in
@@ -770,7 +774,7 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 |---------------------------------|------:|-----:|-------:|---------:|------:|------:|-----:|-------:|-----:|------:|
 | Ryzen 9 9950X3D, rivr | 5432 | 2910 | 1813 | 2110 | 670 | 1902 | 3529 | 4101 | 968 | 632 |
 | Ryzen 9 9950X3D, gcc 16.1 | 5531 | 3392 | 2340 | 2300 | 880 | 1886 | 3936 | 4865 | 1679 | 965 |
-| Cortex-A720, rivr | 2168 | 915 | 484 | 601 | 181 | 575 | 1197 | 1665 | 281 | 215 |
+| Cortex-A720, rivr | 2231 | 975 | 600 | 807 | 210 | 630 | 1191 | 1665 | 357 | 244 |
 | Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
@@ -783,8 +787,11 @@ What the scalar numbers show:
   the `if` expressions (taken at random on these pixels); with
   if-conversion to selects they run at 0.85x to 1.0x of gcc, Sobel at
   0.5x to 0.66x.
-- On AArch64 the multiply-heavy kernels (`rgba-y`, `ycbcr`, `sums`) lose
-  about twice: gcc fuses multiply and add (`madd`).
+- On AArch64 `madd`/`msub` took the multiply-heavy kernels from 484 to
+  600 (`rgba-y`), 601 to 807 (`planar-y`) and 281 to 357 (`blur`);
+  `ycbcr` and `sums` stay at about half of gcc. Aligning loop heads to
+  32 bytes took the byte loop from 1299 (its loop crossed a 32-byte
+  fetch block) to 2231 MB/s.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
