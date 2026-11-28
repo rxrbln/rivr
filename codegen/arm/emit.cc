@@ -9,7 +9,7 @@ namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
-  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
@@ -49,7 +49,7 @@ ARM::ARM() {
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -284,6 +284,7 @@ struct A64Emitter : Emitter {
       else b32(0xF100001F | (u32)m.imm << 10 | E(m.r[0]) << 5);
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
+    case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case LDRB: case LDRH: case LDRW: case LDRX: case LDRSB: case LDRSH: case LDRSW:
     case STRB: case STRH: case STRW: case STRX:
     case LDRS: case LDRD: case STRS: case STRD: case LDRQ: case STRQ:

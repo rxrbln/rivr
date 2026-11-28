@@ -29,6 +29,7 @@ enum Op : u16 {
   // cmp rn, rm / cmp rn, #imm
   CMP, CMPI,
   CSET,     // rd, imm = condition
+  CSEL,     // rd, rn, rm, imm = condition: rd = cond ? rn : rm
   // loads: rt, base, imm; stores: base, rt, imm
   LDRB, LDRH, LDRW, LDRX, LDRSB, LDRSH, LDRSW, STRB, STRH, STRW, STRX,
   LDRS, LDRD, STRS, STRD,   // FP loads and stores

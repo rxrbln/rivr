@@ -32,6 +32,7 @@ enum class Op : u8 {
   // 32-bit targets
   Ext64, Trunc64,      // word to IT_I64 (sign) and back
   MulHU,               // high word of the unsigned word product
+  Select,              // args[0] nonzero ? args[1] : args[2], words
   CallRes,             // result piece imm (1 and up) of the preceding call
   // debug info: the variable imm now has the value of args (lo, hi on 32-bit),
   // no args means unavailable; not a use for dead code elimination
@@ -195,7 +196,8 @@ enum Feature : u32 {
   FT_BSWAP_MEM = 32,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
   FT_MISALIGNED = 64,  // wide loads and stores at any address
   FT_VEC = 128,        // scalable vectors, the loop vectorizer targets them
-  FT_ALL = 255,
+  FT_SELECT = 256,     // word selects (cmov, csel, isel)
+  FT_ALL = 511,
 };
 const char* featureName(u32 bit);
 

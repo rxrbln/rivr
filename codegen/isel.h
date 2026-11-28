@@ -139,6 +139,8 @@ struct ISel {
   virtual void inst(Inst* i) = 0;              // includes terminators
   // a condition its branch computes itself (compares; targets add theirs)
   virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
+  // a condition its select computes itself (targets with select instructions)
+  virtual bool foldsSelect(Inst*) { return false; }
   static u32 realUsers(Inst* x) {
     u32 n = 0;
     for (Inst* u : x->users) n += u->op != Op::DbgValue;
@@ -231,6 +233,11 @@ struct ISel {
         Inst* c = t->args[0];
         if (foldsBranch(c) && c->bb == b && realUsers(c) == 1) folded[c->id] = 1;
       }
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Select) {
+          Inst* c = i->args[0];
+          if (foldsSelect(c) && c->bb == b && realUsers(c) == 1) folded[c->id] = 1;
+        }
       for (Inst* i : b->insts) {
         line = i->loc.line;
         file = i->loc.file;

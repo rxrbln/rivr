@@ -118,6 +118,13 @@ struct Opt {
 
   bool simplifyInst(Inst* i) {
     i64 r;
+    // a select on a constant, or of one value, is that value
+    if (i->op == Op::Select) {
+      Inst* c = i->args[0];
+      if (isC(c)) { replace(i, i->args[c->imm ? 1 : 2]); return true; }
+      if (i->args[1] == i->args[2]) { replace(i, i->args[1]); return true; }
+      return false;
+    }
     if (i->op == Op::Load) return foldLoad(i);
     // a call of a known function is direct (the types match, so the convention)
     if (i->op == Op::CallInd && i->args[0]->op == Op::Func) {
@@ -244,6 +251,96 @@ struct Opt {
     t->op = Op::Br;
     t->tgt[0] = keep;
     changed = true;
+  }
+
+  // --- if-conversion ---
+
+  // A branch to two sides that join in J (a diamond, or a triangle with
+  // one side J itself), where J merges a word per side in its phis, becomes
+  // the sides' operations in the branch's block and a Select per phi (Allen
+  // et al., "Conversion of control dependence to data dependence", 1983).
+  // A side has at most IFC_MAX operations that are pure, read no memory and
+  // cannot trap: executing them on both paths costs less than a branch that
+  // may be mispredicted.
+  static const u32 IFC_MAX = 3;
+  // s's operations if it is a side from B to J that may run unconditionally
+  bool side(Block* s, Block* B, Block* J, u32& cost) {
+    Inst* t = s->term();
+    if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J) return false;
+    for (Inst* i : s->insts) {
+      if (i->dead || i == t || i->op == Op::DbgValue || isC(i)) continue;
+      if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
+          i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+        return false;
+    }
+    return true;
+  }
+  void hoist(Block* s, Block* B) {
+    for (Inst* i : s->insts) {
+      if (i->dead || i == s->term()) continue;
+      // markers of one path describe values the other does not have
+      if (i->op == Op::DbgValue) { kill(i); continue; }
+      i->bb = B;
+      B->insts.insert(B->insts.n - 1, i);
+    }
+    Inst* st = s->term();
+    s->insts.clear();
+    s->insts.push(st);
+  }
+  void ifConvert() {
+    for (Block* B : f->blocks) {
+      Inst* t = B->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1]) continue;
+      Block* s0 = t->tgt[0], *s1 = t->tgt[1], *J = nullptr;
+      u32 cost = 0;
+      bool h0 = false, h1 = false;
+      Inst* j0 = s0->term(), *j1 = s1->term();
+      if (j0 && j1 && j0->op == Op::Br && j1->op == Op::Br && j0->tgt[0] == j1->tgt[0]) {
+        J = j0->tgt[0];
+        h0 = h1 = true;
+        if (!side(s0, B, J, cost) || !side(s1, B, J, cost)) continue;
+      } else if (j0 && j0->op == Op::Br && j0->tgt[0] == s1) {
+        J = s1;
+        h0 = true;
+        if (!side(s0, B, J, cost)) continue;
+      } else if (j1 && j1->op == Op::Br && j1->tgt[0] == s0) {
+        J = s0;
+        h1 = true;
+        if (!side(s1, B, J, cost)) continue;
+      } else {
+        continue;
+      }
+      if (J == B || J->preds.n != 2) continue;
+      Block* p0 = h0 ? s0 : B, *p1 = h1 ? s1 : B;
+      u32 k0 = J->preds[0] == p0 ? 0 : 1;
+      bool ok = J->preds[k0] == p0 && J->preds[1 - k0] == p1, phis = false;
+      for (Inst* p : J->insts)
+        if (!p->dead && p->op == Op::Phi) { phis = true; ok &= p->ty == IT_W; }
+      if (!ok || !phis) continue;
+      if (h0) hoist(s0, B);
+      if (h1) hoist(s1, B);
+      Inst* c = t->args[0];
+      for (Inst* p : J->insts) {
+        if (p->dead || p->op != Op::Phi) continue;
+        Inst* sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+        addArg(sel, c);
+        addArg(sel, p->args[k0]);
+        addArg(sel, p->args[1 - k0]);
+        replace(p, sel);
+      }
+      // B jumps to J, the sides are left unreachable
+      if (h0) removeEdge(s0, J);
+      if (h1) removeEdge(s1, J);
+      while (B->succs.n) removeEdge(B, B->succs[0]);
+      removeUser(c, t);
+      t->args.clear();
+      t->op = Op::Br;
+      t->tgt[0] = J;
+      t->tgt[1] = nullptr;
+      B->succs.push(J);
+      J->preds.push(B);
+      changed = true;
+    }
   }
 
   // a block ending in a jump to its only successor, which has no other
@@ -837,6 +934,10 @@ struct Opt {
     if (isC(i) && !isFloatTy(i->ty)) { r.k = EV_CONST; r.v = i->imm; return r; }
     if (i->op == Op::Global || i->op == Op::Slot) { r.k = EV_ADDR; r.slot = i->op == Op::Slot; r.g = (u32)i->imm; return r; }
     if (i->op == Op::Add) return add(arg(0), arg(1));
+    if (i->op == Op::Select) {
+      EVal c = arg(0);
+      return c.k == EV_CONST ? arg(c.v ? 1 : 2) : r;
+    }
     if (i->op == Op::Load && i->ty == IT_W && !i->vol) {
       EVal a = arg(0);
       u64 v;
@@ -1318,6 +1419,7 @@ struct Opt {
     // a rotate count is taken modulo the width
     case Op::RotL: case Op::RotR: return k ? (u->imm == 64 ? 6 : u->imm == 32 ? 5 : u->imm == 16 ? 4 : 3) : (u32)u->imm;
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
+    case Op::Select: return k ? du : W;
     case Op::Store: return k ? u->size * 8u : W;
     case Op::DbgValue: return 0;
     default: return W;
@@ -1781,6 +1883,8 @@ struct Opt {
       deadSlots();
       irCleanup(f);
       thread();
+      irCleanup(f);
+      ifConvert();
       irCleanup(f);
       narrow();
       narrowLoads();

@@ -10,7 +10,7 @@ namespace ppc {
 static const char* names[OP_COUNT] = {
   "add", "subf", "mulld", "divd", "divdu", "and", "or", "xor", "nor", "sld", "srd", "srad",
   "neg", "extsb", "extsh", "extsw", "addi", "andi.", "ori", "oris", "li", "lis",
-  "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr",
+  "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr", "isel",
   "lbz", "lhz", "lha", "lwz", "lwa", "ld", "stb", "sth", "stw", "std",
   "bc", "sc", "mflr", "mtlr", "stdu",
   "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fcmpu",
@@ -38,7 +38,8 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization
-  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)FT_ROT64) | FT_BSWAP_MEM | FT_MISALIGNED;
+  // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT)) | FT_BSWAP_MEM | FT_MISALIGNED;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
@@ -375,6 +376,7 @@ struct PpcEmitter : Emitter {
       b32(21u << 26 | d << 21 | d << 16 | (u32)((m.imm & 3) + 1) << 11 | 31u << 6 | 31u << 1); // rlwinm
       if (m.imm & 0x10) b32(dform(26, d, d, 1));                                    // xori
       break;
+    case ISEL: b32(31u << 26 | d << 21 | a << 16 | (m.r[2] & 31) << 11 | (u32)m.imm << 6 | 15u << 1); break;
     case LBZ: mem(34, false, 0, 87, d, a, m.imm); break;
     case LHZ: mem(40, false, 0, 279, d, a, m.imm); break;
     case LHA: mem(42, false, 0, 343, d, a, m.imm); break;

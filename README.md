@@ -127,6 +127,14 @@ Working end to end on all targets:
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
   its variables, for debug information. `-O0` never inlines.
+- If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
+  sides have at most three operations that are pure, read no memory and
+  cannot trap (no division), joining in a block that merges words in
+  its phis, becomes those operations in the branch's block and a `Select`
+  per phi. Targets with selects (`FT_SELECT`) take `cmov` (x86-64),
+  `csel` (AArch64) and `isel` (64-bit PowerPC, POWER7 and later), the
+  compare folded in; the others (RISC-V, the G3 and G4) get the branch
+  free `b ^ ((a ^ b) & -c)` from the generic expansion.
 - Conditions of `if` and `while` branch directly: `&&` and `||`
   short-circuit into the two targets and `!` swaps them, without a boolean
   value (also at `-O0`).
@@ -760,9 +768,9 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 
 | rivr scalar vs gcc `-O2` scalar | bytes | sums | rgba-y | planar-y | ycbcr | blend | adds | thresh | blur | sobel |
 |---------------------------------|------:|-----:|-------:|---------:|------:|------:|-----:|-------:|-----:|------:|
-| Ryzen 9 9950X3D, rivr | 5483 | 2817 | 1820 | 2114 | 671 | 1907 | 388 | 445 | 967 | 168 |
+| Ryzen 9 9950X3D, rivr | 5432 | 2910 | 1813 | 2110 | 670 | 1902 | 3529 | 4101 | 968 | 632 |
 | Ryzen 9 9950X3D, gcc 16.1 | 5531 | 3392 | 2340 | 2300 | 880 | 1886 | 3936 | 4865 | 1679 | 965 |
-| Cortex-A720, rivr | 2168 | 915 | 483 | 601 | 181 | 580 | 211 | 225 | 281 | 86 |
+| Cortex-A720, rivr | 2168 | 915 | 484 | 601 | 181 | 575 | 1197 | 1665 | 281 | 215 |
 | Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
@@ -770,9 +778,11 @@ vectorizes the block sums and every image kernel (5 to 40 times the
 scalar code), rivr none of them yet (sums, two lane widths, selects).
 What the scalar numbers show:
 
-- `adds`, `thresh` and `sobel` lose up to 10 times: rivr branches on the
-  conditions of `if` expressions (taken at random on these pixels), gcc
-  selects (`cmov`, `setcc`, `csel`).
+- `adds`, `thresh` and `sobel` lost up to 10 times (388, 445 and 168 on
+  the Ryzen, 211, 225 and 86 on the Cortex-A720) while rivr branched on
+  the `if` expressions (taken at random on these pixels); with
+  if-conversion to selects they run at 0.85x to 1.0x of gcc, Sobel at
+  0.5x to 0.66x.
 - On AArch64 the multiply-heavy kernels (`rgba-y`, `ycbcr`, `sums`) lose
   about twice: gcc fuses multiply and add (`madd`).
 

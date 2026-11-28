@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
+  "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -29,6 +29,7 @@ const char* featureName(u32 bit) {
   case FT_BSWAP_MEM: return "bswap-mem";
   case FT_MISALIGNED: return "misaligned";
   case FT_VEC: return "vec";
+  case FT_SELECT: return "select";
   default: return "?";
   }
 }

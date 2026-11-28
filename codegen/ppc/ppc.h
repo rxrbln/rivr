@@ -23,6 +23,7 @@ enum Op : u16 {
   SLDI, SRDI, SRADI, CLRLDI,             // d, a, imm
   CMPD, CMPLD, CMPDI, CMPLDI,            // a, b / a, imm (cr0)
   SETCR,                                 // d, imm = cr0 bit | invert << 4 | (lt or eq) << 5
+  ISEL,                                  // d, a, b, imm = cr0 bit: d = bit ? a : b (POWER7)
   LBZ, LHZ, LHA, LWZ, LWA, LD,           // d, base, imm
   STB, STH, STW, STD,                    // base, val, imm
   BC,                                    // imm = cr0 bit | if-true << 4, sym = block

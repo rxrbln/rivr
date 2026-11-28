@@ -335,6 +335,7 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
   // VAll: the byte sign bits of the mask, ZF when all are set (a compare,
   // no register result the allocator could find dead)
   // VAll: the flags and the condition that holds when every lane is set
@@ -792,6 +793,27 @@ struct Sel : ISel {
       put(mMV(v(i), ra));
       MInst m;
       m.op = i->op == ::Op::Neg ? NEG : NOT; m.nd = 1; m.nu = 1; m.r[0] = v(i); m.r[1] = v(i);
+      put(m);
+      break;
+    }
+    // d = y, then cmov d = x where the condition holds (the flags of its
+    // compare, or of the value tested); operands come first, so no
+    // constant's move is between the flags and the cmov
+    case ::Op::Select: {
+      u32 rx = reg(b), ry = reg(i->args[2]);
+      u8 cc = CNE;
+      if (folded[a->id]) {
+        cmp(a->args[0], a->args[1]);
+        cc = cond(a->op);
+      } else {
+        MInst m = mP(TEST);
+        m.nu = 1;
+        m.r[0] = reg(a);
+        put(m);
+      }
+      put(mov(v(i), ry));
+      MInst m = m2(CMOVCC, v(i), rx);
+      m.imm = cc;
       put(m);
       break;
     }

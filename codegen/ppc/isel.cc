@@ -336,6 +336,7 @@ struct Sel : ISel {
     if (i->users.n) put(mMV(v(i), R3));
   }
 
+  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
   void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst b = mP(BC);
@@ -565,6 +566,24 @@ struct Sel : ISel {
         put(m);
       }
       break;
+    // isel on the condition's cr0 bit (operands swapped where it must be
+    // clear), or on the value's compare with 0
+    case ::Op::Select: {
+      u32 rx = reg(b), ry = reg(i->args[2]), bit = CR_EQ;
+      bool tr = false, uns;
+      if (folded[a->id]) {
+        cond(a->op, bit, tr, uns);
+        cmp(a->args[0], a->args[1], uns);
+      } else {
+        MInst m;
+        m.op = w32 ? CMPWI : CMPDI; m.nu = 1; m.r[0] = reg(a); m.imm = 0;
+        put(m);
+      }
+      MInst m = mR(ISEL, v(i), tr ? rx : ry, tr ? ry : rx);
+      m.imm = bit;
+      put(m);
+      break;
+    }
     case ::Op::SExt:
       put(mI(i->imm == 8 ? EXTSB : i->imm == 16 ? EXTSH : EXTSW, v(i), reg(a), 0));
       break;

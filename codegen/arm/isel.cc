@@ -253,6 +253,7 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || (sve && c->op == ::Op::VAll); }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
   // SVE: an integer lane compare that only VAll and VFirst take (also
   // through a not): each compares into p1 again, no vector mask
   static bool tests(Inst* x) {
@@ -621,6 +622,24 @@ struct Sel : ISel {
         put(m);
       }
       break;
+    // csel d, x, y on the condition's compare, or on the value against 0
+    case ::Op::Select: {
+      u32 rx = reg(b), ry = reg(i->args[2]);
+      u8 cc = NE;
+      if (folded[a->id]) {
+        cmp(a->args[0], a->args[1]);
+        cc = cond(a->op);
+      } else {
+        MInst m = mP(CMPI);
+        m.nu = 1;
+        m.r[0] = reg(a);
+        put(m);
+      }
+      MInst m = mR(CSEL, v(i), rx, ry);
+      m.imm = cc;
+      put(m);
+      break;
+    }
     case ::Op::SExt: put(mI(SBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
     case ::Op::ZExt: put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
     case ::Op::Load: load(i); break;

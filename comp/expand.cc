@@ -200,6 +200,12 @@ struct Expander {
         if (Inst* r = mulConst(x, (u64)y->imm & mask(W))) return r;
       return call(W == 64 ? "__muldi3" : "__mulsi3", i->args[0], i->args[1]);
     }
+    // without selects: b ^ ((a ^ b) & -(c != 0)), branch free
+    case Op::Select: {
+      if (has(FT_SELECT)) return nullptr;
+      Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
+      return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Sub, k(0), c)));
+    }
     case Op::MulHU:
       if (!has(FT_MUL)) fatal("internal: MulHU without multiplication");
       return nullptr;
