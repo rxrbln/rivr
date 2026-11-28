@@ -1,5 +1,6 @@
 #!/bin/bash
-# rivr - Dhrystone 2.1: the rivr port against gcc, best of three runs
+# rivr - Dhrystone 2.1: the rivr port against gcc, best of three runs;
+# RIVR_EXE is a port built already (for another machine), PIN a CPU to run on
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 RUNS=${RUNS:-100000000}
@@ -8,8 +9,13 @@ OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
 D=build/bench
 mkdir -p $D
-sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
-$RIVR $OPT tests/lib/sys/x64.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
+PIN_CMD=${PIN:+taskset -c $PIN}
+if [ -n "$RIVR_EXE" ]; then
+	cp $RIVR_EXE $D/dhry-rivr || exit 1
+else
+	sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
+	$RIVR $OPT tests/lib/sys/$($RIVR --host-target).rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
+fi
 $CC -O2 -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc-noinline || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS -DBYTE_STR tests/bench/dhrystone.c -o $D/dhry-cc-bytestr || exit 1
@@ -18,7 +24,7 @@ best() {
 	local b=0
 	for i in 1 2 3; do
 		local t0=$(date +%s%N)
-		$1 > $D/out || { echo "$1 failed" >&2; exit 1; }
+		$PIN_CMD $1 > $D/out || { echo "$1 failed" >&2; exit 1; }
 		local t=$(( $(date +%s%N) - t0 ))
 		[ $b = 0 -o $t -lt $b ] && b=$t
 	done
@@ -29,8 +35,8 @@ best() {
 }
 
 ref=$(best $D/dhry-cc) || exit 1
-printf "%-22s %10s %12s %8s %8s\n" "" "ms" "Dhry/s" "DMIPS" "vs gcc"
-for p in "rivr $OPT:dhry-rivr" "gcc -O2:dhry-cc" "gcc -O2 -fno-inline:dhry-cc-noinline" \
+printf "%-22s %10s %12s %8s %8s\n" "" "ms" "Dhry/s" "DMIPS" "vs $CC"
+for p in "rivr $OPT:dhry-rivr" "$CC -O2:dhry-cc" "$CC -O2 -fno-inline:dhry-cc-noinline" \
 	"  + byte string loops:dhry-cc-bytestr"; do
 	t=$(best $D/${p#*:}) || exit 1
 	awk -v n="${p%%:*}" -v t=$t -v r=$RUNS -v ref=$ref 'BEGIN {

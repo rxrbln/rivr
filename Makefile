@@ -23,12 +23,17 @@ test: build/rivr
 
 # SHA-256 of tests/lib/sha256.rv against C (cc -O2) and OpenSSL on the host
 BENCH_OPT ?= -O1
+# REMOTE=user@host runs them on that machine (PIN=cpu for one core)
 bench: build/rivr
+ifdef REMOTE
+	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" REMOTE=$(REMOTE) PIN=$(PIN) tests/bench/remote.sh
+else
 	@mkdir -p build/bench
 	build/rivr -c $(BENCH_OPT) tests/lib/sha256.rv -o build/bench/sha256-rv.o
 	$(CC) -O2 -Wall -o build/bench/sha256 tests/bench/sha256.c build/bench/sha256-rv.o -lcrypto
 	build/bench/sha256
 	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/dhrystone.sh
+endif
 
 clean:
 	rm -rf build tmp

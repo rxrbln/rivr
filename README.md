@@ -476,6 +476,7 @@ build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and r
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 make bench            # SHA-256 against C and OpenSSL, Dhrystone against gcc
+REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
 
 Every test runs for each target at `-O0` and `-O1`. Each test compares the exit code (a `// exit: N` comment, default 0) and,
@@ -645,6 +646,28 @@ machine (ms, best of three; gcc with the same loops in C):
 The `u32` row is from 10x the repetitions, after the redundant load of
 `a[i]` was removed (AVX-512 14 ms before); SSE2 and AVX2 are limited by
 the rotate as two shifts and `or`.
+
+### AArch64
+
+`REMOTE=user@host make bench` builds rivr's code here for the remote
+machine's target, the C side there (`CC`, default gcc), and runs both
+there, on CPU `PIN` when set (`taskset`). On a Cortex-A720 (2.6 GHz,
+pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
+
+| SHA-256 | MB/s | ns/block | vs gcc | vs clang |
+|---------|-----:|---------:|-------:|---------:|
+| rivr `-O1` | 166 | 385 | 1.49x | 0.80x |
+| C, gcc `-O2` | 111 | 575 | 1.00x | |
+| C, clang `-O2` | 207 | 309 | | 1.00x |
+| OpenSSL (SHA2 instructions) | 254 | 252 | 2.28x | 1.23x |
+
+| Dhrystone | Dhrystones/s | DMIPS | vs gcc `-O2` | vs clang `-O2` |
+|-----------|-------------:|------:|-------------:|---------------:|
+| rivr `-O1` | 88.4 M | 50307 | 1.79x | 0.56x |
+| gcc `-O2` | 49.1 M | 27973 | 1.00x | |
+| gcc `-O2 -fno-inline` | 43.0 M | 24460 | 0.87x | |
+| clang `-O2` | 155.9 M | 88755 | | 1.00x |
+| clang `-O2 -fno-inline` | 40.4 M | 23007 | | 0.26x |
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
