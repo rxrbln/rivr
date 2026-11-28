@@ -18,16 +18,19 @@ mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT tests/lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT tests/lib/sys/$T.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
-mkdir -p $D/utf8
-$RIVR --target $T $OPT --no-feature vec -c tests/lib/utf8.rv -o $D/utf8/rivr-scalar.o || exit 1
-$RIVR --target $T $OPT -c tests/lib/utf8.rv -o $D/utf8/rivr-vec.o || exit 1
 case $T in x64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
-for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c tests/lib/utf8.rv -o $D/utf8/rivr-$e.o || exit 1; done
-cp tests/bench/sha256.c tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/utf8.c tests/bench/utf8k.c tests/bench/utf8.sh \
-	$D/tests/bench/
+SUITES="utf8 adler32 image"
+for S in $SUITES; do
+	mkdir -p $D/kernels/$S
+	$RIVR --target $T $OPT --no-feature vec -c tests/lib/$S.rv -o $D/kernels/$S/rivr-scalar.o || exit 1
+	$RIVR --target $T $OPT -c tests/lib/$S.rv -o $D/kernels/$S/rivr-vec.o || exit 1
+	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c tests/lib/$S.rv -o $D/kernels/$S/rivr-$e.o || exit 1; done
+	cp tests/bench/$S.c tests/bench/${S}k.c $D/tests/bench/
+done
+cp tests/bench/sha256.c tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
 	$CC -O2 -Wall -o sha256 tests/bench/sha256.c sha256-rv.o -lcrypto && ${PIN:+taskset -c $PIN} ./sha256 &&
 	CC=$CC RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' tests/bench/dhrystone.sh &&
-	CC=$CC RIVR_OBJ_DIR=utf8 BENCH_OPT='$OPT' PIN='$PIN' tests/bench/utf8.sh; r=\$?; cd; rm -rf \$d; exit \$r"
+	CC=$CC RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

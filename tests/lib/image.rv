@@ -1,0 +1,126 @@
+// rivr - 8-bit image kernels as plain loops: gray from RGBA and from
+// planes (BT.601), RGB to YCbCr (libjpeg's jccolor.c fixed point), alpha
+// blending, saturating add, threshold, 3x3 Gaussian blur and Sobel edges
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// luma (77 r + 150 g + 29 b + 128) >> 8 of interleaved RGBA pixels
+fn rgba_gray(*u8 y, *u8 rgba, i64 n) {
+    i64 i = 0;
+    while i < n {
+        u32 r = rgba[4 * i] as u32;
+        u32 g = rgba[4 * i + 1] as u32;
+        u32 b = rgba[4 * i + 2] as u32;
+        y[i] = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+        i += 1;
+    }
+}
+
+fn planar_gray(*u8 y, *u8 r, *u8 g, *u8 b, i64 n) {
+    i64 i = 0;
+    while i < n {
+        y[i] = ((77 * r[i] as u32 + 150 * g[i] as u32 + 29 * b[i] as u32 + 128) >> 8) as u8;
+        i += 1;
+    }
+}
+
+// interleaved RGB to Y, Cb and Cr planes: FIX(x) = x * 2^16 rounded,
+// Cb and Cr offset by 128 and rounded down from one half less, as libjpeg
+fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, i64 n) {
+    i64 i = 0;
+    while i < n {
+        i32 r = rgb[3 * i] as i32;
+        i32 g = rgb[3 * i + 1] as i32;
+        i32 b = rgb[3 * i + 2] as i32;
+        yo[i] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
+        cb[i] = ((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16) as u8;
+        cr[i] = ((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 32767) >> 16) as u8;
+        i += 1;
+    }
+}
+
+// alpha * x + (255 - alpha) * y, divided by 255 and rounded exactly
+fn blend(*u8 out, *u8 x, *u8 y, *u8 alpha, i64 n) {
+    i64 i = 0;
+    while i < n {
+        u32 a = alpha[i] as u32;
+        u32 t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
+        out[i] = ((t + (t >> 8)) >> 8) as u8;
+        i += 1;
+    }
+}
+
+fn adds(*u8 out, *u8 a, *u8 b, i64 n) {
+    i64 i = 0;
+    while i < n {
+        u32 s = a[i] as u32 + b[i] as u32;
+        out[i] = (if s > 255 { 255 } else { s }) as u8;
+        i += 1;
+    }
+}
+
+fn threshold(*u8 out, *u8 p, u8 t, i64 n) {
+    i64 i = 0;
+    while i < n {
+        out[i] = if p[i] > t { 255 } else { 0 };
+        i += 1;
+    }
+}
+
+// the w * h image's inner pixels by 1 2 1 / 2 4 2 / 1 2 1, rounded, the
+// border copied
+fn blur3x3(*u8 out, *u8 src, i64 w, i64 h) {
+    i64 y = 0;
+    while y < h {
+        i64 x = 0;
+        if y == 0 || y == h - 1 {
+            while x < w { out[y * w + x] = src[y * w + x]; x += 1; }
+        } else {
+            *u8 r0 = &src[(y - 1) * w];
+            *u8 r1 = &src[y * w];
+            *u8 r2 = &src[(y + 1) * w];
+            *u8 o = &out[y * w];
+            o[0] = r1[0];
+            o[w - 1] = r1[w - 1];
+            x = 1;
+            while x < w - 1 {
+                u32 s = r0[x - 1] as u32 + 2 * r0[x] as u32 + r0[x + 1] as u32
+                      + 2 * r1[x - 1] as u32 + 4 * r1[x] as u32 + 2 * r1[x + 1] as u32
+                      + r2[x - 1] as u32 + 2 * r2[x] as u32 + r2[x + 1] as u32;
+                o[x] = ((s + 8) >> 4) as u8;
+                x += 1;
+            }
+        }
+        y += 1;
+    }
+}
+
+// |gx| + |gy| of the Sobel operator, at most 255, on the inner pixels
+// (the border 0)
+fn sobel(*u8 out, *u8 src, i64 w, i64 h) {
+    i64 y = 0;
+    while y < h {
+        i64 x = 0;
+        if y == 0 || y == h - 1 {
+            while x < w { out[y * w + x] = 0; x += 1; }
+        } else {
+            *u8 r0 = &src[(y - 1) * w];
+            *u8 r1 = &src[y * w];
+            *u8 r2 = &src[(y + 1) * w];
+            *u8 o = &out[y * w];
+            o[0] = 0;
+            o[w - 1] = 0;
+            x = 1;
+            while x < w - 1 {
+                i32 gx = r0[x + 1] as i32 + 2 * r1[x + 1] as i32 + r2[x + 1] as i32
+                       - r0[x - 1] as i32 - 2 * r1[x - 1] as i32 - r2[x - 1] as i32;
+                i32 gy = r2[x - 1] as i32 + 2 * r2[x] as i32 + r2[x + 1] as i32
+                       - r0[x - 1] as i32 - 2 * r0[x] as i32 - r0[x + 1] as i32;
+                i32 m = (if gx < 0 { -gx } else { gx }) + (if gy < 0 { -gy } else { gy });
+                o[x] = (if m > 255 { 255 } else { m }) as u8;
+                x += 1;
+            }
+        }
+        y += 1;
+    }
+}

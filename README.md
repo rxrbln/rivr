@@ -706,7 +706,7 @@ pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 byte marks (element-wise), Latin-1 to UTF-16 (two lane widths) and a
 validating decoder (RFC 3629) with an inner ASCII loop. `tests/utf8.rv`
 runs them on every target and vector unit against values from a C
-reference. `tests/bench/utf8.sh` (in `make bench`) times rivr scalar,
+reference. `tests/bench/kernels.sh` (in `make bench`) times rivr scalar,
 with the baseline unit and each extension against the same loops in C
 (`tests/bench/utf8k.c`), over 1 MiB of ASCII or mixed text (an eighth
 2-byte, a sixteenth each 3 and 4-byte characters), in MB/s:
@@ -743,6 +743,38 @@ What the numbers show:
 - Not vectorized yet: sums over the elements (`count`) and loops over two
   lane widths (`latin1`).
 - The decoder of mixed text is scalar in both.
+
+### Integer kernels
+
+`tests/lib/adler32.rv` is Adler-32 (RFC 1950) twice: zlib's running sums
+byte by byte, and per block as two sums over the bytes (`b` weighted).
+`tests/adler32.rv` checks both against zlib's values (`"Wikipedia"` is
+0x11e60398) at all lengths up to 300, past the block size and continued
+piece by piece. `tests/lib/image.rv` holds 8-bit image kernels: gray from
+RGBA and from planes (BT.601), RGB to YCbCr (libjpeg's `jccolor.c` fixed
+point), alpha blending (exact `/ 255`), saturating add, threshold, 3x3
+Gaussian blur and Sobel magnitude; `tests/image.rv` checks them against
+the same loops in C. `kernels.sh` times them like the UTF-8 kernels, with
+gcc also at `-O2` without vectorization, the scalar code generator
+against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
+
+| rivr scalar vs gcc `-O2` scalar | bytes | sums | rgba-y | planar-y | ycbcr | blend | adds | thresh | blur | sobel |
+|---------------------------------|------:|-----:|-------:|---------:|------:|------:|-----:|-------:|-----:|------:|
+| Ryzen 9 9950X3D, rivr | 5483 | 2817 | 1820 | 2114 | 671 | 1907 | 388 | 445 | 967 | 168 |
+| Ryzen 9 9950X3D, gcc 16.1 | 5531 | 3392 | 2340 | 2300 | 880 | 1886 | 3936 | 4865 | 1679 | 965 |
+| Cortex-A720, rivr | 2168 | 915 | 483 | 601 | 181 | 580 | 211 | 225 | 281 | 86 |
+| Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
+
+zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
+vectorizes the block sums and every image kernel (5 to 40 times the
+scalar code), rivr none of them yet (sums, two lane widths, selects).
+What the scalar numbers show:
+
+- `adds`, `thresh` and `sobel` lose up to 10 times: rivr branches on the
+  conditions of `if` expressions (taken at random on these pixels), gcc
+  selects (`cmov`, `setcc`, `csel`).
+- On AArch64 the multiply-heavy kernels (`rgba-y`, `ycbcr`, `sums`) lose
+  about twice: gcc fuses multiply and add (`madd`).
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

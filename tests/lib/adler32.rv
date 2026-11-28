@@ -1,0 +1,40 @@
+// rivr - Adler-32 (RFC 1950) as plain loops: zlib's running sums, and the
+// same checksum per block as two sums over the bytes (a weighted one for
+// b), the form a vectorizer can take
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+const u32 ADLER_MOD = 65521;
+// the most bytes before b can overflow 32 bits (zlib's NMAX)
+const i64 ADLER_NMAX = 5552;
+
+// adler continued over n bytes at p (1 to start)
+fn u32 adler32_bytes(u32 adler, *u8 p, i64 n) {
+    u32 a = adler & 0xffff;
+    u32 b = adler >> 16;
+    i64 i = 0;
+    while i < n {
+        i64 e = if n - i < ADLER_NMAX { n } else { i + ADLER_NMAX };
+        while i < e { a += p[i] as u32; b += a; i += 1; }
+        a %= ADLER_MOD;
+        b %= ADLER_MOD;
+    }
+    b << 16 | a
+}
+
+// per block of m bytes: a' = a + sum p[k], b' = b + m * a + sum (m - k) * p[k]
+fn u32 adler32_sums(u32 adler, *u8 p, i64 n) {
+    u32 a = adler & 0xffff;
+    u32 b = adler >> 16;
+    i64 i = 0;
+    while i < n {
+        i64 m = if n - i < ADLER_NMAX { n - i } else { ADLER_NMAX };
+        u32 s = 0;
+        u32 w = 0;
+        i64 k = 0;
+        while k < m { s += p[i + k] as u32; w += (m - k) as u32 * p[i + k] as u32; k += 1; }
+        b = (b + (m as u32 % ADLER_MOD) * a + w % ADLER_MOD) % ADLER_MOD;
+        a = (a + s) % ADLER_MOD;
+        i += m;
+    }
+    b << 16 | a
+}

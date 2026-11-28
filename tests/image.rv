@@ -1,0 +1,65 @@
+// flags: tests/lib/image.rv
+// the image kernels on pseudo-random images of odd sizes and pixel counts
+// around the vector widths, from misaligned starts; the expected values
+// are those of the same loops in C (tests/bench/imagek.c)
+u64 seed = 3;
+fn u8 rnd() {
+    seed = seed * 6364136223846793005 + 1442695040888963407;
+    (seed >> 56) as u8
+}
+
+[u8; 4200] a;
+[u8; 4200] b;
+[u8; 4200] c;
+[u8; 4200] d;
+[u8; 4200] o1;
+[u8; 4200] o2;
+[u8; 4200] o3;
+
+fn u64 hash(*u8 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+
+fn main() {
+    i64 i = 0;
+    while i < 4200 { a[i] = rnd(); b[i] = rnd(); c[i] = rnd(); d[i] = rnd(); i += 1; }
+    // extremes: black, white and full alpha
+    a[5] = 0; b[5] = 0; c[5] = 0; d[5] = 255;
+    a[6] = 255; b[6] = 255; c[6] = 255; d[6] = 0;
+    [i64; 8] len;
+    len[0] = 1; len[1] = 7; len[2] = 16; len[3] = 17; len[4] = 33; len[5] = 64; len[6] = 100; len[7] = 1000;
+    u64 h = 0;
+    i64 k = 0;
+    while k < 8 {
+        i64 n = len[k];
+        i64 o = k % 3;
+        rgba_gray(&o1[o], &a[o], n);
+        h = h * 7 + hash(&o1[o], n);
+        planar_gray(&o1[o], &a[o], &b[0], &c[o], n);
+        h = h * 7 + hash(&o1[o], n);
+        rgb_ycbcr(&o1[0], &o2[o], &o3[0], &a[o], n);
+        h = h * 7 + hash(&o1[0], n) + hash(&o2[o], n) * 3 + hash(&o3[0], n) * 5;
+        blend(&o1[o], &a[0], &b[o], &d[0], n);
+        h = h * 7 + hash(&o1[o], n);
+        adds(&o1[0], &a[o], &b[0], n);
+        h = h * 7 + hash(&o1[0], n);
+        threshold(&o1[0], &c[o], 100, n);
+        h = h * 7 + hash(&o1[0], n);
+        k += 1;
+    }
+    println(h as i64);
+    // 2D: 37 x 23, 64 x 64 and 3 x 3
+    blur3x3(&o1[0], &a[1], 37, 23);
+    println(hash(&o1[0], 37 * 23) as i64);
+    sobel(&o2[0], &a[1], 37, 23);
+    println(hash(&o2[0], 37 * 23) as i64);
+    blur3x3(&o1[0], &b[0], 64, 64);
+    sobel(&o2[0], &b[0], 64, 64);
+    println((hash(&o1[0], 4096) * 3 + hash(&o2[0], 4096)) as i64);
+    blur3x3(&o1[0], &c[0], 3, 3);
+    sobel(&o2[0], &c[0], 3, 3);
+    println((hash(&o1[0], 9) * 3 + hash(&o2[0], 9)) as i64);
+}

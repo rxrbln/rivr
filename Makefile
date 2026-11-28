@@ -22,7 +22,7 @@ test: build/rivr
 	tests/run.sh
 
 # SHA-256 of tests/lib/sha256.rv against C (cc -O2) and OpenSSL, Dhrystone
-# and the UTF-8 kernels against gcc on the host
+# and the kernel suites (UTF-8, Adler-32, image) against gcc on the host
 BENCH_OPT ?= -O1
 # REMOTE=user@host runs them on that machine (PIN=cpu for one core)
 bench: build/rivr
@@ -34,7 +34,7 @@ else
 	$(CC) -O2 -Wall -o build/bench/sha256 tests/bench/sha256.c build/bench/sha256-rv.o -lcrypto
 	build/bench/sha256
 	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/dhrystone.sh
-	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/utf8.sh
+	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/kernels.sh
 endif
 
 clean:
