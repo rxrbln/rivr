@@ -1,0 +1,22 @@
+// exit: 13
+// an i32 counter below an i32 bound fits 32 bits after += 1, so it needs
+// no sign extension; after += 2 it might wrap, and extends
+// ir-count: 1 sext32
+fn i64 sum(*i64 p, i32 n) {
+    i64 s = 0;
+    i32 i = 0;
+    while i < n { s += p[i]; i += 1; }
+    s
+}
+fn i64 sum2(*i64 p, i32 n) {
+    i64 s = 0;
+    i32 i = 0;
+    while i < n { s += p[i]; i += 2; }
+    s
+}
+[i64; 8] v;
+fn i64 main() {
+    i64 k = 0;
+    while k < 8 { v[k] = k; k += 1; }
+    sum(&v[0], 5) - sum2(&v[0], 6) + 9
+}

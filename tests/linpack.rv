@@ -1,0 +1,45 @@
+// flags: tests/lib/linpack.rv
+// LINPACK's 100 x 100 system (lda 200), rolled and unrolled, and the
+// transposed one: b holds the row sums, so the first solution is all
+// ones (an error of 0), the transposed one is not. The
+// bits of the results must be those of netlib's C code compiled without
+// contraction: IEEE double operations in the same order on every target
+union Bits { f64 d; u64 u; }
+fn u64 bits(f64 x) {
+    Bits b;
+    b.d = x;
+    b.u
+}
+
+[f64; 40000] a;
+[f64; 200] b;
+[i32; 200] ipvt;
+
+fn solve(i32 job, i32 roll) {
+    f64 norma = 0.0;
+    i32 info = 0;
+    matgen(&a[0], 200, 100, &b[0], &norma);
+    dgefa(&a[0], 200, 100, &ipvt[0], &info, roll);
+    dgesl(&a[0], 200, 100, &ipvt[0], &b[0], job, roll);
+    u64 h = 0;
+    f64 err = 0.0;
+    i32 i = 0;
+    while i < 100 {
+        h = h * 31 + bits(b[i]);
+        f64 e = abs_f64(b[i] - 1.0);
+        if e > err { err = e; }
+        i += 1;
+    }
+    println(info as i64);
+    println(bits(norma) as i64);
+    println(h as i64);
+    // the largest difference from 1, in units of 2^-40
+    println((err * 1099511627776.0) as i64);
+}
+
+fn main() {
+    solve(0, 1);
+    solve(0, 0);
+    solve(1, 1);
+    solve(1, 0);
+}

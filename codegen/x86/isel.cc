@@ -61,6 +61,11 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
+      // commutative: the copy into the destination is of the operand that
+      // dies here, so it coalesces away
+      if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
+          (realUsers(a) > 1 || a->bb != i->bb))
+        std::swap(a, b);
       u32 ra = reg(a), rb = reg(b);
       put(mov(v(i), ra));
       put(sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p));

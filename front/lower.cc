@@ -1221,6 +1221,12 @@ struct Lower {
         continue;
       }
       Inst* a = pargs[q++];
+      // conventions that extend narrow arguments deliver signed ones sign
+      // extended from their width
+      if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && v->ty->sign && v->ty->bits <= 32 && a->ty == IT_W) {
+        a->sign = true;
+        a->size = (u8)(v->ty->bits / 8);
+      }
       if (a->ty != ity(v->ty)) a = bits(a, ity(v->ty), p.pieces[0].size);
       a = fromAbi(a, v->ty);
       if (v->mem) {

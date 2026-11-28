@@ -793,6 +793,40 @@ What the scalar numbers show:
   32 bytes took the byte loop from 1299 (its loop crossed a 32-byte
   fetch block) to 2231 MB/s.
 
+### LINPACK
+
+`tests/lib/linpack.rv` is netlib's `linpackc.new` (Bonnie Toy, Will
+Menninger, Jack Dongarra) in double precision, ported as it is: `matgen`,
+`dgefa`, `dgesl` and the BLAS `daxpy`, `ddot`, `dscal` (rolled and
+unrolled), `idamax`, C's `int` as `i32`. `tests/linpack.rv` solves the
+original 100 x 100 system (`lda` 200) rolled, unrolled and transposed;
+the bits of every result equal those of netlib's code compiled with
+`-ffp-contract=off` on all six targets. `kernels.sh linpack` times the
+solve (`dgefa` and `dgesl`, MFLOPS) on 100 x 100 and 500 x 500 against
+the original functions (`tests/bench/linpackk.c`); gcc may contract into
+fused multiply-adds (its default on AArch64), rivr rounds every
+operation as written:
+
+| MFLOPS | 100 | 100 unrolled | 500 | 500 unrolled |
+|--------|----:|-------------:|----:|-------------:|
+| Ryzen, rivr scalar | 8308 | 8370 | 8544 | 9014 |
+| Ryzen, gcc `-O2` scalar | 9115 | 9784 | 9189 | 9913 |
+| Ryzen, rivr SSE2 | 13449 | 8231 | 13615 | 8961 |
+| Ryzen, gcc `-O3 -march=native` | 11174 | 20460 | 20022 | 26275 |
+| Cortex-A720, rivr scalar | 2620 | 2867 | 2867 | 2849 |
+| Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
+| Cortex-A720, rivr NEON | 4596 | 2752 | 4101 | 2828 |
+| Cortex-A720, gcc `-O3 -march=native` | 5391 | 5251 | 4261 | 4356 |
+
+Two fixes came from it (Ryzen scalar 5345 -> 8308 rolled): an `i32`
+counter below an `i32` bound needs no sign extension after `+= 1`
+(`p + 1` of a phi whose every entry is guarded by `v < n`, `n` a
+sign-extended 32-bit value; arguments the convention extends count as
+extended), and x86 copies the dying operand of a commutative `addsd` or
+`mulsd` into its destination. The unrolled loops step by 4 and keep the
+extension (they could wrap); on the Cortex-A720 they lose to gcc's
+`fmadd`.
+
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
 ## Diagnostics

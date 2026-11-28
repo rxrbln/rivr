@@ -183,6 +183,7 @@ struct Opt {
       // an extension of a value already extended at most as wide
       if ((i->op == Op::SExt || i->op == Op::ZExt) && a->op == i->op && a->imm <= i->imm) { replace(i, a); return true; }
       if (loadExtends(i)) { replace(i, a); return true; }
+      if (i->op == Op::SExt && i->imm == 32 && M.wordBits == 64 && incFits32(a)) { replace(i, a); return true; }
       return false;
     }
     if (i->op == Op::Phi) {
@@ -794,6 +795,53 @@ struct Opt {
       f->slots[s].size = 0;
       f->slots[s].align = 1;
     }
+  }
+
+  // --- induction increments within 32 bits ---
+
+  // x is a sign-extended 32-bit value: by its operation, or a phi of such
+  // values (depth bounds the walk through phis)
+  static bool sext32(Inst* x, u32 depth = 4) {
+    if (x->op == Op::SExt) return x->imm <= 32;
+    if (x->op == Op::Load || x->op == Op::Arg) return x->sign && x->size && x->size <= 4;
+    if (x->op == Op::Const) return x->imm >= INT32_MIN && x->imm <= INT32_MAX;
+    if (x->op != Op::Phi || !depth) return false;
+    for (Inst* a : x->args)
+      if (a != x && !sext32(a, depth - 1)) return false;
+    return true;
+  }
+  // the edge into b from its k-th predecessor is taken only where v < n,
+  // n a sign-extended 32-bit value: the predecessor, or the one above a
+  // chain of blocks with a single predecessor, branches to it on v < n
+  static bool guardedLt(Block* b, u32 k, Inst* v) {
+    Block* to = b, *p = b->preds[k];
+    for (u32 d = 0; d < 8; d++) {
+      Inst* t = p->term();
+      if (!t) return false;
+      if (t->op == Op::CondBr) {
+        Inst* c = t->args[0];
+        return t->tgt[0] == to && t->tgt[1] != to && c->op == Op::LtS && c->args[0] == v && sext32(c->args[1]);
+      }
+      if (t->op != Op::Br || p->preds.n != 1) return false;
+      to = p;
+      p = p->preds[0];
+    }
+    return false;
+  }
+  // x = p + 1 for a phi p whose every incoming value is a sign-extended
+  // 32-bit value below such an n (or x itself, or its extension, by
+  // induction): p <= 2^31 - 2, so x fits 32 bits and extends as it is
+  static bool incFits32(Inst* x) {
+    if (x->op != Op::Add || !isK(x->args[1], 1) || x->args[0]->op != Op::Phi) return false;
+    Inst* p = x->args[0];
+    Block* b = p->bb;
+    if (p->args.n != b->preds.n) return false;
+    for (u32 k = 0; k < p->args.n; k++) {
+      Inst* v = p->args[k];
+      bool own = v == x || (v->op == Op::SExt && v->imm == 32 && v->args[0] == x);
+      if ((!own && !sext32(v)) || !guardedLt(b, k, v)) return false;
+    }
+    return true;
   }
 
   // an extension of a load that extends from no more bits (zero extension

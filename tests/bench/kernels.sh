@@ -1,5 +1,5 @@
 #!/bin/bash
-# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image, or those
+# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack, or those
 # named) against the same loops in C (tests/bench/SUITEk.c at -O2 without
 # vectorization, -O2 and -O3 -march=native): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
@@ -10,7 +10,7 @@
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
-SUITES=${*:-utf8 adler32 image}
+SUITES=${*:-utf8 adler32 image linpack}
 D=build/bench/kernels
 PIN_CMD=${PIN:+taskset -c $PIN}
 for S in $SUITES; do
@@ -30,6 +30,7 @@ for S in $SUITES; do
 	$CC -O3 -march=native -DPFX=o3_ -c tests/bench/${S}k.c -o $D/$S/c-o3.o || exit 1
 	libs=
 	[ $S = adler32 ] && libs=-lz
+	[ $S = linpack ] && libs=-lm
 	first=c
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)
