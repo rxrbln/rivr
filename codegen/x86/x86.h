@@ -65,13 +65,19 @@ enum Op : u16 {
   PCMPEQB, PCMPEQW,                      // like PCMPEQD
   PMOVMSKB,                              // general d from the byte sign bits of s
   PANDN,                                 // d, d, s: ~d & s
-  BSF,                                   // d, s: index of the lowest set bit (s nonzero)
+  BSF,                                   // d, s: index of the lowest set bit of 64 (s nonzero)
   VPBROADCASTG,                          // AVX-512: d from general s
   CMOVCC,                                // d, d, s; imm = condition
   BZHI,                                  // d, s, n: s with the bits from n up cleared
   KMOVK1,                                // k1 from general s
   PSHUFB, PCMPEQQ,                       // SSSE3, SSE4.1: like PCMPEQD
   PTEST,                                 // SSE4.1 a, b: ZF when a & b is zero
+  // AVX-512 lane masks through k2; imm = log2 lane bytes
+  KCMPEQ,                                // a, b: k2 = lanes equal (vpcmpeq*)
+  VPMOVM2,                               // d = k2 lanes all ones (vpmovm2*)
+  VPMOVB2M, VPTESTMB,                    // a: k2 = byte sign bits / nonzero bytes
+  KORTESTQ,                              // k2: ZF when zero, CF when all ones
+  KMOVQG,                                // general d = k2
   LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_CALLR, P_LAF,                        // call *s / d = address of function sym

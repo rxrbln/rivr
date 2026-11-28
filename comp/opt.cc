@@ -1130,14 +1130,23 @@ struct Opt {
     prev->term()->tgt[0] = exitTo;
     prev->succs.push(exitTo);
     exitTo->preds.push(prev);
-    // the original loop has no way in left; its edges out go
+    // the original loop has no way in left; its edges out go, and so do
+    // those of outside blocks left without a way in (an exit the copies
+    // do not take), before the repair walks predecessors
+    Vec<Block*> lost;
     for (Block* b : loop)
       for (u32 s = b->succs.n; s-- > 0;) {
         Block* t = b->succs[s];
         bool inside = false;
         for (Block* x : loop) inside |= x == t;
-        if (!inside) removeEdge(b, t);
+        if (!inside) { removeEdge(b, t); lost.push(t); }
       }
+    while (lost.n) {
+      Block* b = lost.back();
+      lost.pop();
+      if (b->preds.n || b == f->blocks[0]) continue;
+      while (b->succs.n) { Block* t = b->succs[0]; removeEdge(b, t); lost.push(t); }
+    }
     for (u32 k = 0; k < outsideUsed.n; k++) {
       Inst* v = outsideUsed[k];
       Repair r(*this, v->ty);

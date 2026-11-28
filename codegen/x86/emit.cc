@@ -21,7 +21,7 @@ static const char* names[OP_COUNT] = {
   "punpckldq", "pfadd", "pfsub", "pfmul",
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
-  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq", "pshufb", "pcmpeqq", "ptest",
+  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq", "pshufb", "pcmpeqq", "ptest", "kcmpeq", "vpmovm2", "vpmovb2m", "vptestmb", "kortestq", "kmovq.g",
   "leab", "jmpr",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov", "callr", "laf",
 };
@@ -158,16 +158,17 @@ bool X86::enableExt(std::string_view name) {
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
-  // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic shift
+  // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
+  // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
     ext = EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
     vec.done = true;
     vec.regs = 16;
-    vec.caps[0] = VC_ADD | VC_LOGIC;
-    vec.caps[1] = VC_INT | VC_MUL;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
     return true;
   }
   if (name == "avx2") {
@@ -519,8 +520,28 @@ struct X64Emitter : Emitter {
     case PMOVMSKB: vx(m, 0x66, 1, 0xD7, r0, 0, r1, false); break;
     case PSHUFB: case PCMPEQQ: vx(m, 0x66, 2, m.op == PSHUFB ? 0x00 : 0x29, r0, r1, r2, false); break;
     case PTEST: vx(m, 0x66, 2, 0x17, r0, 0, r1, false); break;
+    // k2 is register 2 in the reg or r/m field
+    case KCMPEQ: case VPMOVM2: case VPMOVB2M: case VPTESTMB: {
+      MInst e = m;
+      u32 lg = (u32)m.imm;
+      e.aux = X_EVEX;
+      if (m.op == KCMPEQ) {
+        if (lg == 3) e.aux |= X_W;
+        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? 0x29 : (u8)(0x74 + lg), 2, r0, r1, false);
+      } else if (m.op == VPMOVM2) {
+        if (lg & 1) e.aux |= X_W;
+        vx(e, 0xF3, 2, lg <= 1 ? 0x28 : 0x38, r0, 0, 2, false);
+      } else if (m.op == VPMOVB2M) {
+        vx(e, 0xF3, 2, 0x29, 2, 0, r0, false);
+      } else {
+        vx(e, 0x66, 2, 0x26, 2, r0, r0, false);
+      }
+      break;
+    }
+    case KORTESTQ: b8(0xC4); b8(0xE1); b8(0xF8); b8(0x98); b8(0xD2); break;
+    case KMOVQG: { MInst e = m; e.aux = X_VEX | X_V128 | X_W; vx(e, 0xF2, 1, 0x93, r0, 0, 2, false); break; }
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
-    case BSF: rr(0, false, {0x0F, 0xBC}, r0, r1); break;
+    case BSF: rr(0, true, {0x0F, 0xBC}, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;
       vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B : 0x7C, r0, 0, r1, false);

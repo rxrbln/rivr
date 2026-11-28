@@ -479,7 +479,8 @@ struct EarlyExit {
   Vec<Inst*> vmap, splats, inP;
   static const u32 PAGE = 4096;  // the smallest page of every target
 
-  EarlyExit(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
+  bool ff;  // first-faulting loads: lane 0 safe is enough
+  EarlyExit(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec), ff(m.vec.partial && m.vec.ff) {}
 
   static bool isC(Inst* x) { return x->op == Op::Const; }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
@@ -519,7 +520,7 @@ struct EarlyExit {
   bool analyze(Block* h) {
     H = h;
     for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
-    if (H->preds.n != 2 || U.align || (U.partial ? !U.ff : !U.bytes)) return false;
+    if (H->preds.n != 2 || U.align || (!ff && !U.bytes)) return false;
     // the loop: blocks reaching the latch without passing H
     for (u32 k = 0; k < 2; k++) {
       Block* p = H->preds[k];
@@ -589,9 +590,9 @@ struct EarlyExit {
         if (x->dead || x == iv || role[x->id] || x->op == Op::DbgValue || constLike(x) || x->op == Op::Load) continue;
         if (x == b->term()) continue;
         // i < n against an invariant n: a bound, checked for the whole vector
-        // partial units take the lanes below one bound
+        // first-faulting units take the lanes below one bound
         if ((x->op == Op::LtS || x->op == Op::LtU) && x->args[0] == iv && invariant(x->args[1])) {
-          if (U.partial && bound) return false;
+          if (ff && bound) return false;
           bound = x;
           role[x->id] = 4;
           continue;
@@ -618,13 +619,13 @@ struct EarlyExit {
         }
       }
     // vector registers: the peak of lane values live in body order (the
-    // loads first on partial units), the splats throughout, the continue
+    // loads first with first-faulting loads), the splats throughout, the continue
     // mask and two temporaries
     Vec<Inst*> order;
-    for (u32 pass = U.partial ? 0 : 1; pass < 2; pass++)
+    for (u32 pass = ff ? 0 : 1; pass < 2; pass++)
       for (Block* b : chain)
         for (Inst* x : b->insts)
-          if (!x->dead && x->op != Op::DbgValue && (!U.partial || (x->op == Op::Load) == !pass)) order.push(x);
+          if (!x->dead && x->op != Op::DbgValue && (!ff || (x->op == Op::Load) == !pass)) order.push(x);
     Vec<u32> last;
     last.resize(f->nextId);
     Vec<u8> inv;
@@ -734,8 +735,8 @@ struct EarlyExit {
   }
 
   void transform() {
-    // partial units check one lane, the vector holds the lanes all loads read
-    u32 lanes = U.partial ? 1 : U.bytes / S;
+    // first-faulting units check one lane, the vector holds the lanes all loads read
+    u32 lanes = ff ? 1 : U.bytes / S;
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
@@ -765,7 +766,7 @@ struct EarlyExit {
     }
     for (u32 j = 0; j < mem.n; j++) {
       // the first lane of a load in H is what the scalar loop loads next
-      if (U.partial && mem[j].op->bb == H) continue;
+      if (ff && mem[j].op->bb == H) continue;
       bool seen = false;
       for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
       if (seen) continue;
@@ -790,14 +791,38 @@ struct EarlyExit {
     j->tgt[0] = H;
     edge(VX, H);
     addArg(iv, at);
+    // units that end vector code (vzeroupper) do so where the loop leaves
+    if (U.done)
+      for (Block* b : chain) {
+        Inst* t = b->term();
+        for (u32 e = 0; t->op == Op::CondBr && e < 2; e++)
+          if (!in[t->tgt[e]->id]) splitExit(b, e);
+      }
+  }
+  // a block with VDone on b's exit edge to its target e
+  void splitExit(Block* b, u32 e) {
+    Inst* t = b->term();
+    Block* out = t->tgt[e], *x = M.A.make<Block>();
+    x->sealed = x->reachable = true;
+    u32 at = 0;
+    while (f->blocks[at] != out) at++;
+    f->blocks.insert(at, x);
+    make(x, Op::VDone, IT_VOID);
+    Inst* j = make(x, Op::Br, IT_VOID);
+    j->tgt[0] = out;
+    t->tgt[e] = x;
+    for (Block*& s : b->succs) if (s == out) { s = x; break; }
+    for (Block*& p : out->preds) if (p == b) { p = x; break; }
+    x->preds.push(b);
+    x->succs.push(out);
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,
-  // and the and of the conditions' continue masks. Partial units load first
+  // and the and of the conditions' continue masks. First-faulting units load first
   // (first-faulting, the lanes below the bound), then work on the lanes all
   // loads read: their number is got
   Inst* body(Block* VB, Inst* vi, Inst*& got) {
-    bool part = U.partial;
+    bool part = ff;
     Inst* vl;
     if (part) {
       Inst* rem = bound ? make(VB, Op::Sub, IT_W, inv(bound->args[1]), vi) : k(VB, (i64)1 << 30);

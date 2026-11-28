@@ -336,17 +336,28 @@ struct Sel : ISel {
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
   // VAll: the byte sign bits of the mask, ZF when all are set (a compare,
   // no register result the allocator could find dead)
-  void allLanes(Inst* c, u32 g) {
+  // VAll: the flags and the condition that holds when every lane is set
+  u8 allLanes(Inst* c, u32 g) {
     lane = 0;
-    // SSE4.1: every lane of ~x set is x zero, ZF of ptest x, x
     Inst* x = c->args[0];
+    // AVX-512: the mask's bytes into k2, all set (CF), or ~x's none (ZF)
+    if (evex()) {
+      bool nx = x->op == ::Op::Not;
+      MInst k = mP(nx ? VPTESTMB : VPMOVB2M);
+      k.nu = 1;
+      k.r[0] = reg(nx ? x->args[0] : x);
+      put(k);
+      put(mP(KORTESTQ));
+      return nx ? CE : CB;
+    }
+    // SSE4.1: every lane of ~x set is x zero, ZF of ptest x, x
     if (sse41() && x->op == ::Op::Not) {
       u32 r = reg(x->args[0]);
       MInst t = vm(mP(PTEST));
       t.nu = 2;
       t.r[0] = t.r[1] = r;
       put(t);
-      return;
+      return CE;
     }
     put(vm(mRR(PMOVMSKB, g, reg(c->args[0]))));
     MInst m = mP(CMPI);
@@ -355,6 +366,7 @@ struct Sel : ISel {
     m.imm = avx() ? -1 : 0xFFFF;
     m.aux = avx() ? 1 : 0;  // 32-bit form for the 32 sign bits of a ymm
     put(m);
+    return CE;
   }
 
   void branch(Inst* t) {
@@ -362,8 +374,7 @@ struct Sel : ISel {
     MInst j = mP(JCC);
     j.sym = t->tgt[0]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
-      allLanes(c, newV());
-      j.imm = CE;
+      j.imm = allLanes(c, newV());
     } else if (folded[c->id]) {
       cmp(c->args[0], c->args[1]);
       j.imm = cond(c->op);
@@ -435,9 +446,10 @@ struct Sel : ISel {
     return false;
   }
   u32 vconst(u16 op) { u32 t = newV(RC_VEC); MInst m = mP(op); m.nd = 1; m.r[0] = t; put(vm(m)); return t; }
-  // SSE4.1: a vector not whose only user tests all its lanes: ptest of its operand
+  // SSE4.1, AVX-512: a vector not whose only user tests all its lanes, which
+  // tests its operand instead
   bool ptestNot(Inst* x) {
-    if (!sse41() || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    if (!(sse41() || evex()) || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
     for (Inst* u : x->users)
       if (u->op == ::Op::VAll && u->bb == x->bb) return true;
     return false;
@@ -547,6 +559,21 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Eq: {
+      // AVX-512 compares into k2, then all ones lanes
+      if (evex() && !fl) {
+        MInst c = mP(KCMPEQ);
+        c.nu = 2;
+        c.r[0] = reg(a);
+        c.r[1] = reg(b);
+        c.imm = k;
+        put(c);
+        MInst m = mP(VPMOVM2);
+        m.nd = 1;
+        m.r[0] = v(i);
+        m.imm = k;
+        put(m);
+        break;
+      }
       static const u16 ops[4] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
       if ((k > 2 && !sse41()) || fl) fatal("internal: x86 vector compare of this lane type");
       u32 ra = reg(a), rb = reg(b);
@@ -554,15 +581,27 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VAll:
-      if (!folded[i->id]) { allLanes(i, newV()); put(mMV(v(i), flag(CE))); }
+      if (!folded[i->id]) { u8 cc = allLanes(i, newV()); put(mMV(v(i), flag(cc))); }
       break;
     // the lowest clear sign bit of the bytes, in lanes
     case ::Op::VFirst: {
       u32 g = newV();
       u32 lb = laneBytes(a->ty);
-      put(vm(mRR(PMOVMSKB, g, reg(a))));
+      // AVX-512: the 64 byte sign bits through k2
+      if (evex()) {
+        MInst k = mP(VPMOVB2M);
+        k.nu = 1;
+        k.r[0] = reg(a);
+        put(k);
+        MInst m = mP(KMOVQG);
+        m.nd = 1;
+        m.r[0] = g;
+        put(m);
+      } else {
+        put(vm(mRR(PMOVMSKB, g, reg(a))));
+      }
       MInst n = mRR(NOT, g, g);
-      n.aux = 1;
+      n.aux = evex() ? 0 : 1;
       put(n);
       put(mRR(BSF, v(i), g));
       if (lb > 1) put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2 : 3));

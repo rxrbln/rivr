@@ -222,7 +222,7 @@ Working end to end on all targets:
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
-  compares `VC_CMP`: SSE2 to AVX2, NEON and SVE): a search loop, a chain of
+  compares `VC_CMP`: SSE2 to AVX-512, NEON and SVE): a search loop, a chain of
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
   (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
@@ -239,9 +239,11 @@ Working end to end on all targets:
   loads read (`VLoaded`): only the first lane must be safe, so only loads
   behind an earlier condition check its page (the first block's loads are
   what the scalar loop reads next), and the vector length is the unit's.
+  Units that end vector code (`vzeroupper`) do so on every exit edge of
+  the loop.
   `tests/vsearch.rv` places strings right before a page without access.
-  On 1000-byte strings `str_len` and `str_cmp` run 7.9 times (SSE2) and
-  15.7 times (AVX2) faster than the scalar loops; on a Cortex-A720
+  On 1000-byte strings `str_len` and `str_cmp` run 7.3 times (SSE2),
+  13.4 times (AVX2) and 17.3 times (AVX-512) faster than the scalar loops; on a Cortex-A720
   (SVE at 128 bits) 3.9 times (NEON) and 4.4 times (SVE). A loop whose arrays a
   store narrower than a vector wrote among the 256 instructions before it
   (on its dominator path) stays scalar: that data is likely still in the
@@ -333,6 +335,9 @@ Working end to end on all targets:
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
     zero-masked loads and merge-masked stores, instead of the scalar loop.
+    Search loops take full vectors: lane masks are `vpcmpeq*` into `k2`
+    and `vpmovm2*`; `VAll` is `vpmovb2m` and `kortestq` (`vptestmb` for a
+    negated mask), `VFirst` `kmovq`, `not` and `bsf`.
   - x86-64 MMX (`--target-ext mmx`) and 3DNow! (`--target-ext 3dnow`):
     64-bit `mm0` to `mm7`, `emms`/`femms` after the loop, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
