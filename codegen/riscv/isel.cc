@@ -244,10 +244,13 @@ struct Sel : ISel {
     if (i->users.n) put(mMV(v(i), A0));
   }
 
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
   void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
-    if (folded[c->id]) {
+    if (folded[c->id] && c->op == ::Op::VAll) {
+      put(mB(BEQ, stopLanes(c), ZERO, tb));
+    } else if (folded[c->id]) {
       Inst* a = c->args[0], *b = c->args[1];
       u32 ra = reg(a), rb = reg(b);
       switch (c->op) {
@@ -295,14 +298,73 @@ struct Sel : ISel {
     put(mR(vv, v(i), ra, rb));
   }
 
+  // VAll(m): the number of m's zero lanes (of ~x: x's nonzero ones), through v0
+  u32 stopLanes(Inst* c) {
+    Inst* x = c->args[0];
+    bool nx = x->op == ::Op::Not;
+    put(mI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(nx ? x->args[0] : x), 0));
+    u32 n = newV();
+    put(mI(VCPOP_M, n, V0, 0));
+    return n;
+  }
+  // a vector not only VAll tests, which tests its operand instead
+  static bool notTested(Inst* x) {
+    if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    for (Inst* u : x->users)
+      if (u->op == ::Op::VAll && u->bb == x->bb) return true;
+    return false;
+  }
+  // VLoaded only taken by a VLen of the same lanes: vl is already that
+  static bool loadedLen(Inst* x) {
+    return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
+           x->users[0]->bb == x->bb;
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
     u32 bits = 8 * laneBytes(t);
     switch (i->op) {
-    case ::Op::VLen: put(mI(VSETVLI, v(i), reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul)); break;  // ta, ma
-    case ::Op::VLoad: put(mI((u16)(VLE8 + lg(i->size)), v(i), reg(a), 0)); break;
+    case ::Op::VLen:
+      if (loadedLen(a)) { put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break; }
+    {
+      // vl only set for loads, stores and VLoaded: rd t1, a physical def so it stays
+      bool read = false;
+      for (Inst* u : i->users) read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded;
+      put(mI(VSETVLI, read ? v(i) : T1, reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
+      break;
+    }
+    case ::Op::VLoad: put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + lg(i->size)), v(i), reg(a), 0)); break;
+    case ::Op::VLoaded: if (!loadedLen(i)) put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break;
+    // the mask into v0, then all ones lanes where it is set
+    case ::Op::Eq: {
+      if (splat(b) || splat(a)) {
+        Inst* x = splat(b) ? a : b, *s = splat(b) ? b : a;
+        u32 rx = reg(x), rs = reg(s->args[0]);
+        put(mR(VMSEQ_VX, V0, rx, rs));
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        put(mR(VMSEQ_VV, V0, ra, rb));
+      }
+      MInst z = mP(VMV_V_I);
+      z.nd = 1;
+      z.r[0] = v(i);
+      put(z);
+      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      break;
+    }
+    case ::Op::VAll:
+      if (!folded[i->id]) { u32 n = stopLanes(i); put(mI(SLTIU, v(i), n, 1)); }
+      break;
+    // the active lanes before the first zero one: all of them without one
+    case ::Op::VFirst: {
+      put(mI(VMSEQ_VI, V0, reg(a), 0));
+      u32 m = newV(RC_VEC);
+      put(mI(VMSBF_M, m, V0, 0));
+      put(mI(VCPOP_M, v(i), m, 0));
+      break;
+    }
     // the whole register group, whatever vl is
     case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
     case ::Op::VStore: { u32 ra = reg(a), rv = reg(b); put(mS((u16)(VSE8 + lg(i->size)), ra, rv, 0)); break; }
@@ -321,7 +383,7 @@ struct Sel : ISel {
     case ::Op::Or: vbin(i, VOR_VV, VOR_VX, 0, true); break;
     case ::Op::Xor: vbin(i, VXOR_VV, VXOR_VX, 0, true); break;
     case ::Op::Mul: vbin(i, VMUL_VV, VMUL_VX, 0, true); break;
-    case ::Op::Not: put(mI(VXOR_VI, v(i), reg(a), -1)); break;
+    case ::Op::Not: if (!notTested(i)) put(mI(VXOR_VI, v(i), reg(a), -1)); break;
     case ::Op::Neg: put(mI(VRSUB_VI, v(i), reg(a), 0)); break;
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
@@ -347,7 +409,11 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VAll ||
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

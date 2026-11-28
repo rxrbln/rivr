@@ -222,7 +222,7 @@ Working end to end on all targets:
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
-  compares `VC_CMP`: SSE2 to AVX-512, NEON and SVE): a search loop, a chain of
+  compares `VC_CMP`: SSE2 to AVX-512, NEON, SVE and RVV): a search loop, a chain of
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
   (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
@@ -233,7 +233,8 @@ Working end to end on all targets:
   iteration, so every load of the previous index has happened; a vector is
   only loaded within the page of that element (4 KiB, the smallest page of
   every target), so it never faults where the scalar loop would not.
-  Units with partial vectors and first-faulting loads (SVE `ldff1`) load
+  Units with partial vectors and first-faulting loads (SVE `ldff1`, RVV
+  `vle*ff.v`) load
   the lanes below the bound (`VLen`), first-faulting (only the first lane
   faults, the others end the vector instead), and work on the lanes all
   loads read (`VLoaded`): only the first lane must be safe, so only loads
@@ -298,6 +299,10 @@ Working end to end on all targets:
     and `f32`/`f64`. Operands that are splats use the `.vx`/`.vf` forms.
     The register groups (LMUL 1 to 8) are as large as the function's
     vector values allow. Splats before the loop set `vl` to VLMAX first.
+    Search loops: lane masks are `vmseq` into `v0`, then `vmv.v.i` and
+    `vmerge.vim`; `VAll` counts the zero lanes (`vmseq.vi`, or `vmsne.vi`
+    for a negated mask, and `vcpop.m`) into `beqz`, `VFirst` is `vmsbf.m`
+    and `vcpop.m`; `vle*ff.v` trims `vl`, `csrr vl` reads it.
     The tests run at VLEN 128, 256 and 1024.
   - AArch64 NEON, the baseline: 128-bit `ldr`/`str q`, no 64-bit
     multiplication, rotates as `shl` and `sri`; lane masks by `cmeq`,

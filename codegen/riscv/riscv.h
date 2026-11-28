@@ -45,6 +45,13 @@ enum Op : u16 {
   VFADD_VF, VFSUB_VF, VFRSUB_VF, VFMUL_VF, VFDIV_VF, VFRDIV_VF,
   VMV_V_X, VFMV_V_F,                        // d, scalar
   VMV1R_V,                                  // d, s; imm = registers - 1 (whole group, any vl)
+  // lane masks: compares into the mask register v0 (d), vector masks by
+  // vmv.v.i and vmerge.vim under v0; mask counts and set-before-first
+  VMSEQ_VV, VMSEQ_VX, VMSEQ_VI, VMSNE_VI,
+  VMV_V_I, VMERGE_VIM,                      // d, imm / d, d, imm
+  VCPOP_M, VMSBF_M,                         // d, mask s
+  VLE8FF, VLE16FF, VLE32FF, VLE64FF,        // fault-only-first loads, like VLE8
+  CSRR_VL,                                  // d = vl
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
@@ -57,11 +64,12 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty
 
 // F_R1: R-type with one source and a fixed rs2 field
 // F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU };
+// F_VM a mask unary (vs1 field fixed in rs2)
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM };
 // optional extensions
 enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2, EXT_V = 4, EXT_ZVBB = 8 };
 
-struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1
+struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
 extern const OpInfo info[OP_COUNT];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }

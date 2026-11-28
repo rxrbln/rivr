@@ -58,6 +58,11 @@ const OpInfo info[OP_COUNT] = {
   {"vfadd.vf", F_V, 0x57, 5, 0x00}, {"vfsub.vf", F_V, 0x57, 5, 0x02}, {"vfrsub.vf", F_V, 0x57, 5, 0x27},
   {"vfmul.vf", F_V, 0x57, 5, 0x24}, {"vfdiv.vf", F_V, 0x57, 5, 0x20}, {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
   {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
+  {"vmseq.vv", F_V, 0x57, 0, 0x18}, {"vmseq.vx", F_V, 0x57, 4, 0x18}, {"vmseq.vi", F_V, 0x57, 3, 0x18},
+  {"vmsne.vi", F_V, 0x57, 3, 0x19}, {"vmv.v.i", F_V, 0x57, 3, 0x17}, {"vmerge.vim", F_V, 0x57, 3, 0x17},
+  {"vcpop.m", F_VM, 0x57, 2, 0x10, 16}, {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
+  {"vle8ff.v", F_VL, 0x07, 0, 0, 16}, {"vle16ff.v", F_VL, 0x07, 5, 0, 16}, {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
+  {"vle64ff.v", F_VL, 0x07, 7, 0, 16}, {"csrr.vl", F_I, 0x73, 2, 0},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
   {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
@@ -79,13 +84,15 @@ bool RISCV::enableExt(std::string_view name) {
   if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm") features |= FT_MISALIGNED;
-  // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64
+  // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64; lane
+  // compares into v0 and fault-only-first loads for search loops
   if (all || name == "v" || name == "zvbb") {
     ext |= EXT_V;
     features |= FT_VEC;
     vec.partial = true;
+    vec.ff = true;
     vec.regs = 31;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL;
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP;
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
   // vector rotates
@@ -300,15 +307,18 @@ struct RvEmitter : Emitter {
     case F_R1: b32(encR(in, m.r[0], m.r[1], in.rs2)); break;
     case F_VSET: b32((u32)(m.imm & 0x7ff) << 20 | (m.r[1] & 31) << 15 | 7u << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     // unit stride, unmasked
-    case F_VL: b32(1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
+    case F_VL: b32(1u << 25 | (u32)in.rs2 << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
     case F_VS: b32(1u << 25 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
     case F_V: {
       // vi forms take a 5-bit immediate, vror.vi bit 5 of its count in bit 26
       u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
       u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
-      b32((u32)in.f7 << 26 | hi | 1u << 25 | (m.r[1] & 31) << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
+      // vmerge selects by v0 (vm 0); vmv.v.i has no vs2
+      u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31;
+      b32((u32)in.f7 << 26 | hi | vm | vs2 << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
       break;
     }
+    case F_VM: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | (u32)in.rs2 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_VU: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_I: case F_LD:
       if (!fits12(m.imm)) { bigImm(m); break; }
