@@ -222,7 +222,7 @@ Working end to end on all targets:
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
-  compares `VC_CMP`: SSE2, AVX2, NEON and SVE): a search loop, a chain of
+  compares `VC_CMP`: SSE2 to AVX2, NEON and SVE): a search loop, a chain of
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
   (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
@@ -284,6 +284,13 @@ Working end to end on all targets:
   - x86-64 SSE2, the baseline: no byte shifts, no 32 and 64-bit
     multiplication, no 64-bit arithmetic right shift. Functions with vectors
     use `xmm6` to `xmm13` for them, as floats share the `xmm` registers.
+  - x86-64 SSSE3, SSE4.1 and AVX (`--target-ext ssse3`, `sse4.1`, `avx`;
+    each includes the ones before, AVX2 all of them): SSSE3 splats bytes
+    by `pshufb` with zeros; SSE4.1 adds 32-bit multiplication (`pmulld`),
+    64-bit lane compares (`pcmpeqq`) and tests a negated mask by `ptest`;
+    AVX takes the same operations in three-operand VEX.128 forms (no
+    copies, no `vzeroupper`). The tests run them on qemu's Conroe, Penryn
+    and SandyBridge, which have nothing newer.
   - RISC-V V (`--target-ext v`, with Zvbb also `vror.vi`): partial vectors
     through `vsetvli` (tail and mask agnostic), every integer lane width
     and `f32`/`f64`. Operands that are splats use the `.vx`/`.vf` forms.
@@ -318,7 +325,8 @@ Working end to end on all targets:
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend.
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
-    forms, `vpmulld`, `vpbroadcast`, `vzeroupper` after the loop.
+    forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`, `vzeroupper`
+    after the loop.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
     `zmm31` (apart from the float `xmm` registers) in EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit

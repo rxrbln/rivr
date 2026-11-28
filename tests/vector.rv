@@ -17,6 +17,10 @@ fn kern64(*u64 c, *u64 a, *u64 b, i64 n) {
     i64 i = 0;
     while i < n { c[i] = (a[i] << 5) + ~b[i] - (a[i] >> 7); i += 1; }
 }
+fn mul32(*u32 c, *u32 a, *u32 b, i64 n) {
+    i64 i = 0;
+    while i < n { c[i] = a[i] * b[i] + (a[i] >> 2); i += 1; }
+}
 // a word-sized counter on 32-bit targets, an extended one on 64-bit targets
 fn kern32w(*u32 c, *u32 a, *u32 b, i32 n) {
     i32 i = 0;
@@ -179,4 +183,13 @@ fn main() {
     println(hash32(&c[0], 160) as i64);
     kern32(&c[3], &c[0], &c[0], 150);
     println(hash32(&c[0], 160) as i64);
+    // 32-bit lane multiplication
+    h = 0;
+    k = 0;
+    while k < 20 {
+        mul32(&c[0], &a[k % 3], &b[0], len[k]);
+        h = h * 7 + hash32(&c[0], len[k]);
+        k += 1;
+    }
+    println(h as i64);
 }

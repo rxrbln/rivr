@@ -71,7 +71,7 @@ vector_variants() {
 	case $1 in
 	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
-	x64) echo "avx2/ mmx/ 3dnow/phenom" ;;
+	x64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
 	esac
 }
 

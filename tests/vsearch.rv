@@ -26,6 +26,12 @@ fn i64 find32(*u32 p, i64 n, u32 x) {
     i
 }
 
+fn i64 find64(*u64 p, i64 n, u64 x) {
+    i64 i = 0;
+    while i < n && p[i] != x { i += 1; }
+    i
+}
+
 fn main() {
     println(str_cmp("DHRYSTONE PROGRAM, 1'ST STRING", "DHRYSTONE PROGRAM, 2'ND STRING") as i64);
     println(str_cmp("abc", "abc") as i64);
@@ -51,6 +57,10 @@ fn main() {
     while i < 100 { w[i] = (i * 3) as u16; d[i] = (i * 7) as u32; i += 1; }
     println(find16(&w[0], 100, 201) * 1000 + find16(&w[0], 100, 7) + find16(&w[0], 50, 297));
     println(find32(&d[0], 100, 693) * 1000 + find32(&d[0], 33, 693) + find32(&d[0], 0, 0));
+    [u64; 100] q;
+    i = 0;
+    while i < 100 { q[i] = i as u64 * 11 + 0x100000000; i += 1; }
+    println(find64(&q[0], 100, 0x100000000 + 770) * 1000 + find64(&q[0], 60, 0x100000000 + 770) + find64(&q[0], 100, 770));
     // strings ending at the last byte before 64 KiB without access (a
     // multiple of every target's page size)
     *u8 m = sys_mmap(131072, 3);

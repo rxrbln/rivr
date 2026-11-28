@@ -15,11 +15,12 @@ enum Reg : u32 {
 };
 
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
-// operands d, a, b without the two-address copy), X_MMX (mm registers, no
-// prefix), X_EVEX (EVEX.512, three operands), X_MASK (under k1, zeroing
-// for loads); the log2 lane bytes at X_LANE
-enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4, X_EVEX = 8, X_MASK = 16, X_LANE = 8 };
-enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4, EXT_AVX512 = 8 };
+// operands d, a, b without the two-address copy; VEX.128 with X_V128),
+// X_MMX (mm registers, no prefix), X_EVEX (EVEX.512, three operands),
+// X_MASK (under k1, zeroing for loads); the log2 lane bytes at X_LANE
+enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4, X_EVEX = 8, X_MASK = 16, X_V128 = 32, X_LANE = 8 };
+// SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
+enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4, EXT_AVX512 = 8, EXT_SSSE3 = 16, EXT_SSE41 = 32, EXT_AVX = 64 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -69,6 +70,8 @@ enum Op : u16 {
   CMOVCC,                                // d, d, s; imm = condition
   BZHI,                                  // d, s, n: s with the bits from n up cleared
   KMOVK1,                                // k1 from general s
+  PSHUFB, PCMPEQQ,                       // SSSE3, SSE4.1: like PCMPEQD
+  PTEST,                                 // SSE4.1 a, b: ZF when a & b is zero
   LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_CALLR, P_LAF,                        // call *s / d = address of function sym

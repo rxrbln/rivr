@@ -338,6 +338,16 @@ struct Sel : ISel {
   // no register result the allocator could find dead)
   void allLanes(Inst* c, u32 g) {
     lane = 0;
+    // SSE4.1: every lane of ~x set is x zero, ZF of ptest x, x
+    Inst* x = c->args[0];
+    if (sse41() && x->op == ::Op::Not) {
+      u32 r = reg(x->args[0]);
+      MInst t = vm(mP(PTEST));
+      t.nu = 2;
+      t.r[0] = t.r[1] = r;
+      put(t);
+      return;
+    }
     put(vm(mRR(PMOVMSKB, g, reg(c->args[0]))));
     MInst m = mP(CMPI);
     m.nu = 1;
@@ -390,27 +400,30 @@ struct Sel : ISel {
     }
   }
 
-  // --- vectors: SSE2 (two-address), AVX2 (VEX.256, three operands), MMX
-  // and 3DNow! (mm registers) ---
+  // --- vectors: SSE2 to SSE4.1 (two-address), AVX (VEX.128, three
+  // operands), AVX2 (VEX.256), MMX and 3DNow! (mm registers) ---
   u32 unit = 0;  // Ext bits of the vector unit, 0 for SSE2
   u32 lane = 0;  // log2 lane bytes of the vector instruction being selected
   bool avx() const { return unit & EXT_AVX2; }
+  bool vex() const { return unit & (EXT_AVX | EXT_AVX2); }
+  bool ssse3() const { return unit & EXT_SSSE3; }
+  bool sse41() const { return unit & EXT_SSE41; }
   bool evex() const { return unit & EXT_AVX512; }
   bool mmx() const { return unit & (EXT_MMX | EXT_3DNOW); }
   u32 vaux() const {
     if (evex()) return X_EVEX | lane << X_LANE | (lane == 3 ? (u32)X_W : 0u);
-    return avx() ? (u32)X_VEX : mmx() ? (u32)X_MMX : 0u;
+    return avx() ? (u32)X_VEX : vex() ? X_VEX | X_V128 : mmx() ? (u32)X_MMX : 0u;
   }
   MInst vm(MInst m) { m.aux |= vaux(); return m; }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
   // d = a op b
   void vbin(u16 op, u32 d, u32 a, u32 b) {
-    if (avx() || evex()) { MInst m = mRR(op, d, a); m.nu = 2; m.r[2] = b; put(vm(m)); return; }
+    if (vex() || evex()) { MInst m = mRR(op, d, a); m.nu = 2; m.r[2] = b; put(vm(m)); return; }
     vcopy(d, a);
     put(vm(m2(op, d, b)));
   }
   void vshift(u16 op, u32 d, u32 a, i64 n) {
-    if (avx() || evex()) { put(vm(mRRi(op, d, a, n))); return; }
+    if (vex() || evex()) { put(vm(mRRi(op, d, a, n))); return; }
     vcopy(d, a);
     put(vm(m2i(op, d, n)));
   }
@@ -422,6 +435,13 @@ struct Sel : ISel {
     return false;
   }
   u32 vconst(u16 op) { u32 t = newV(RC_VEC); MInst m = mP(op); m.nd = 1; m.r[0] = t; put(vm(m)); return t; }
+  // SSE4.1: a vector not whose only user tests all its lanes: ptest of its operand
+  bool ptestNot(Inst* x) {
+    if (!sse41() || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    for (Inst* u : x->users)
+      if (u->op == ::Op::VAll && u->bb == x->bb) return true;
+    return false;
+  }
 
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -435,7 +455,10 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::VLoad: { MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 1, 16); put(m); break; }
     case ::Op::VStore: { MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 0, 16); put(m); break; }
-    case ::Op::VDone: if (unit) put(mP(avx() || evex() ? VZEROUPPER : unit & EXT_3DNOW ? FEMMS : EMMS)); break;
+    case ::Op::VDone:
+      if (avx() || evex()) put(mP(VZEROUPPER));
+      else if (mmx()) put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
+      break;
     case ::Op::Phi: vcopy(v(i), tmp(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {
@@ -483,6 +506,8 @@ struct Sel : ISel {
         else if (k == 2 || fl) put(vm(m2(PUNPCKLDQ, v(i), v(i))));
         break;
       }
+      // SSSE3: the low byte into every byte by pshufb with zeros
+      if (k == 0 && ssse3()) { u32 z = vconst(VZERO); put(vm(m2(PSHUFB, v(i), z))); break; }
       if (k == 0) put(m2(PUNPCKLBW, v(i), v(i)));
       if (k <= 1) put(m2(PUNPCKLWD, v(i), v(i)));
       if (k <= 2) put(mRRi(PSHUFD, v(i), v(i), 0));
@@ -516,14 +541,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not: {
-      if (andNot(i)) break;  // in the and's pandn
+      if (andNot(i) || ptestNot(i)) break;  // in the and's pandn, the ptest
       u32 ra = reg(a), o = vconst(VONES);
       vbin(PXOR, v(i), ra, o);
       break;
     }
     case ::Op::Eq: {
-      static const u16 ops[3] = {PCMPEQB, PCMPEQW, PCMPEQD};
-      if (k > 2 || fl) fatal("internal: x86 vector compare of this lane type");
+      static const u16 ops[4] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
+      if ((k > 2 && !sse41()) || fl) fatal("internal: x86 vector compare of this lane type");
       u32 ra = reg(a), rb = reg(b);
       vbin(ops[k], v(i), ra, rb);
       break;

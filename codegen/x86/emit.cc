@@ -21,7 +21,7 @@ static const char* names[OP_COUNT] = {
   "punpckldq", "pfadd", "pfsub", "pfmul",
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
-  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq",
+  "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq", "pshufb", "pcmpeqq", "ptest",
   "leab", "jmpr",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov", "callr", "laf",
 };
@@ -144,9 +144,19 @@ MInst X86::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
-// vector units beyond the SSE2 baseline: AVX2 (256 bits, vpmulld), MMX
-// (64 bits in mm registers) and 3DNow! (MMX with f32 pairs, no division)
+// vector units beyond the SSE2 baseline: SSSE3 (pshufb splats), SSE4.1
+// (pmulld, pcmpeqq, ptest), AVX (those in VEX.128 three-operand forms),
+// AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
+// (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
+  if (name == "ssse3" || name == "sse4.1" || name == "avx") {
+    ext = EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    if (ext & EXT_SSE41) {
+      vec.caps[2] |= VC_MUL;
+      vec.caps[3] |= VC_CMP;
+    }
+    return true;
+  }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
   // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic shift
   if (name == "all" || name == "avx512") {
@@ -161,10 +171,11 @@ bool X86::enableExt(std::string_view name) {
     return true;
   }
   if (name == "avx2") {
-    ext = EXT_AVX2;
+    ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.done = true;
     vec.caps[2] |= VC_MUL;
+    vec.caps[3] |= VC_CMP;
     return true;
   }
   if (name == "mmx" || name == "3dnow") {
@@ -279,7 +290,7 @@ struct X64Emitter : Emitter {
       u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
       b8(0xC4);
       b8((~reg >> 3 & 1) << 7 | (~x >> 3 & 1) << 6 | (~rmr >> 3 & 1) << 5 | map);
-      b8((~vvvv & 15) << 3 | 1u << 2 | ppc);
+      b8((m.aux & X_W ? 1u : 0u) << 7 | (~vvvv & 15) << 3 | (m.aux & X_V128 ? 0u : 1u) << 2 | ppc);
     } else {
       if (pp && !(m.aux & X_MMX)) b8(pp);
       rex(m.aux & X_W, reg, rmr, false, x);
@@ -506,6 +517,8 @@ struct X64Emitter : Emitter {
     case VPROLI: vx(m, 0x66, 1, 0x72, 1, r0, r1, false); b8((u32)m.imm); break;
     case PCMPEQB: case PCMPEQW: vx(m, 0x66, 1, m.op == PCMPEQB ? 0x74 : 0x75, r0, r1, r2, false); break;
     case PMOVMSKB: vx(m, 0x66, 1, 0xD7, r0, 0, r1, false); break;
+    case PSHUFB: case PCMPEQQ: vx(m, 0x66, 2, m.op == PSHUFB ? 0x00 : 0x29, r0, r1, r2, false); break;
+    case PTEST: vx(m, 0x66, 2, 0x17, r0, 0, r1, false); break;
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
     case BSF: rr(0, false, {0x0F, 0xBC}, r0, r1); break;
     case VPBROADCASTG: {
