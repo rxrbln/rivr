@@ -827,6 +827,33 @@ extended), and x86 copies the dying operand of a commutative `addsd` or
 extension (they could wrap); on the Cortex-A720 they lose to gcc's
 `fmadd`.
 
+### SciMark 2.0
+
+`tests/lib/scimark.rv` is SciMark 2.0 (Roldan Pozo and Bruce Miller,
+NIST, public domain) ported from its C version as it is: the generator,
+FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
+2D arrays as row pointers. The FFT's sine comes from `tests/lib/math.rv`,
+fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
+and Payne-Hanek argument reduction): `tests/math.rv` checks them bit for
+bit against fdlibm on every target, and a million random arguments of all
+magnitudes matched fdlibm exactly (glibc within 1 ulp). `tests/scimark.rv`
+runs the default problems: its bits equal those of SciMark's C code
+(compiled without contraction, with fdlibm's `sin`) on all six targets.
+`kernels.sh scimark` times the five kernels against SciMark's C files
+(`tests/bench/scimark`, unchanged, renamed per build by `scimarkk.h`), in
+SciMark's MFLOPS:
+
+| MFLOPS | FFT | SOR | MC | sparse | LU | composite |
+|--------|----:|----:|---:|-------:|---:|----------:|
+| Ryzen, rivr scalar | 4064 | 2132 | 1421 | 7055 | 8872 | 4709 |
+| Ryzen, gcc `-O2` scalar | 4647 | 2142 | 2280 | 7429 | 8922 | 5084 |
+| Ryzen, rivr SSE2 | 4140 | 2144 | 1424 | 7106 | 14585 | 5880 |
+| Ryzen, gcc `-O3 -march=native` | 5571 | 4985 | 2034 | 7347 | 18808 | 7749 |
+| Cortex-A720, rivr scalar | 1274 | 1076 | 557 | 2610 | 2606 | 1624 |
+| Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
+| Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
+| Cortex-A720, gcc `-O3 -march=native` | 1796 | 2027 | 419 | 2127 | 5147 | 2303 |
+
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
 ## Diagnostics

@@ -1,0 +1,77 @@
+// flags: tests/lib/math.rv tests/lib/scimark.rv
+// SciMark 2.0's kernels on its default (small) problems, data from its
+// generator in its order: the bits of every result equal those of the C
+// version compiled without contraction and with fdlibm's sin
+union Bits { f64 d; u64 u; }
+fn u64 bits(f64 x) {
+    Bits b;
+    b.d = x;
+    b.u
+}
+fn u64 hash(*f64 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + bits(p[i]); i += 1; }
+    h
+}
+
+[f64; 2048] fftx;
+[f64; 10000] g;
+[*f64; 100] grow;
+[f64; 1000] sx;
+[f64; 1000] sy;
+[f64; 5000] val;
+[i32; 5000] col;
+[i32; 1001] row;
+[f64; 10000] la;
+[f64; 10000] llu;
+[*f64; 100] arow;
+[*f64; 100] lurow;
+[i32; 100] pivot;
+
+fn main() {
+    Random R;
+    random_seed(&R, 101010);
+    // FFT of 1024 complex values, forward and back
+    random_vector(&fftx[0], 2048, &R);
+    fft_transform(2048, &fftx[0]);
+    println(hash(&fftx[0], 2048) as i64);
+    fft_inverse(2048, &fftx[0]);
+    println(hash(&fftx[0], 2048) as i64);
+    println(bits(fft_num_flops(1024)) as i64);
+    // SOR on 100 x 100, 10 iterations
+    i32 i = 0;
+    while i < 100 { grow[i] = &g[100 * i]; i += 1; }
+    random_matrix(&grow[0], 100, 100, &R);
+    sor_execute(100, 100, 1.25, &grow[0], 10);
+    println(hash(&g[0], 10000) as i64);
+    println(bits(montecarlo_integrate(100000)) as i64);
+    // sparse 1000 x 1000, 5000 nonzeros, as kernel.c lays them out
+    random_vector(&sx[0], 1000, &R);
+    i32 nr = 5000 / 1000;
+    i32 anz = nr * 1000;
+    random_vector(&val[0], anz, &R);
+    row[0] = 0;
+    i32 r = 0;
+    while r < 1000 {
+        i32 rowr = row[r];
+        i32 step = r / nr;
+        row[r + 1] = rowr + nr;
+        if step < 1 { step = 1; }
+        i = 0;
+        while i < nr { col[rowr + i] = i * step; i += 1; }
+        r += 1;
+    }
+    sparse_matmult(1000, &sy[0], &val[0], &row[0], &col[0], &sx[0], 3);
+    println(hash(&sy[0], 1000) as i64);
+    // LU of 100 x 100
+    i = 0;
+    while i < 100 { arow[i] = &la[100 * i]; lurow[i] = &llu[100 * i]; i += 1; }
+    random_matrix(&arow[0], 100, 100, &R);
+    array2d_copy(100, 100, &lurow[0], &arow[0]);
+    println(lu_factor(100, 100, &lurow[0], &pivot[0]) as i64);
+    u64 h = 0;
+    i = 0;
+    while i < 100 { h = h * 31 + hash(lurow[i], 100) + pivot[i] as u64; i += 1; }
+    println(h as i64);
+}

@@ -19,13 +19,16 @@ $RIVR --target $T -c $OPT tests/lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT tests/lib/sys/$T.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
-SUITES="utf8 adler32 image linpack"
+SUITES="utf8 adler32 image linpack scimark"
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S
-	$RIVR --target $T $OPT --no-feature vec -c tests/lib/$S.rv -o $D/kernels/$S/rivr-scalar.o || exit 1
-	$RIVR --target $T $OPT -c tests/lib/$S.rv -o $D/kernels/$S/rivr-vec.o || exit 1
-	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c tests/lib/$S.rv -o $D/kernels/$S/rivr-$e.o || exit 1; done
-	cp tests/bench/$S.c tests/bench/${S}k.c $D/tests/bench/
+	src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
+	$RIVR --target $T $OPT --no-feature vec -c $src -o $D/kernels/$S/rivr-scalar.o || exit 1
+	$RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
+	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done
+	cp tests/bench/$S.c $D/tests/bench/
+	for x in tests/bench/${S}k.c tests/bench/${S}k.h; do [ -f $x ] && cp $x $D/tests/bench/; done
+	[ -d tests/bench/$S ] && cp -r tests/bench/$S $D/tests/bench/
 done
 cp tests/bench/sha256.c tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
 cp tests/dhrystone.expect $D/tests/

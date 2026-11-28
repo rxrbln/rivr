@@ -1,5 +1,5 @@
 #!/bin/bash
-# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack, or those
+# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark, or those
 # named) against the same loops in C (tests/bench/SUITEk.c at -O2 without
 # vectorization, -O2 and -O3 -march=native): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
@@ -10,7 +10,7 @@
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
-SUITES=${*:-utf8 adler32 image linpack}
+SUITES=${*:-utf8 adler32 image linpack scimark}
 D=build/bench/kernels
 PIN_CMD=${PIN:+taskset -c $PIN}
 for S in $SUITES; do
@@ -18,19 +18,34 @@ for S in $SUITES; do
 	if [ -z "$RIVR_OBJ_DIR" ]; then
 		T=$($RIVR --host-target)
 		case $T in x64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
-		$RIVR $OPT --no-feature vec -c tests/lib/$S.rv -o $D/$S/rivr-scalar.o || exit 1
-		$RIVR $OPT -c tests/lib/$S.rv -o $D/$S/rivr-vec.o || exit 1
-		for e in $X; do $RIVR $OPT --target-ext $e -c tests/lib/$S.rv -o $D/$S/rivr-$e.o || exit 1; done
+		# a suite's rivr sources: its flags line (libraries it needs) and itself
+		src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
+		$RIVR $OPT --no-feature vec -c $src -o $D/$S/rivr-scalar.o || exit 1
+		$RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1
+		for e in $X; do $RIVR $OPT --target-ext $e -c $src -o $D/$S/rivr-$e.o || exit 1; done
 		objs=$D/$S
 	else
 		objs=$RIVR_OBJ_DIR/$S
 	fi
-	$CC -O2 -fno-tree-vectorize -fno-tree-slp-vectorize -DPFX=s_ -c tests/bench/${S}k.c -o $D/$S/c-s.o || exit 1
-	$CC -O2 -DPFX=o2_ -c tests/bench/${S}k.c -o $D/$S/c-o2.o || exit 1
-	$CC -O3 -march=native -DPFX=o3_ -c tests/bench/${S}k.c -o $D/$S/c-o3.o || exit 1
+	# a suite's C side: tests/bench/SUITEk.c, or the files of tests/bench/SUITE
+	# with the names of tests/bench/SUITEk.h (an archive)
+	cbuild() {
+		if [ -d tests/bench/$S ]; then
+			rm -f $D/$S/c-$2.o
+			for c in tests/bench/$S/*.c; do
+				$CC $1 -std=gnu17 -w -DPFX=$2_ -Itests/bench/$S -include tests/bench/${S}k.h -c $c -o $D/$S/$2-$(basename $c .c).o || return 1
+			done
+			ar rcs $D/$S/c-$2.o $D/$S/$2-*.o
+		else
+			$CC $1 -DPFX=$2_ -c tests/bench/${S}k.c -o $D/$S/c-$2.o
+		fi
+	}
+	cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
+	cbuild -O2 o2 || exit 1
+	cbuild "-O3 -march=native" o3 || exit 1
 	libs=
 	[ $S = adler32 ] && libs=-lz
-	[ $S = linpack ] && libs=-lm
+	[ $S = linpack ] || [ $S = scimark ] && libs=-lm
 	first=c
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)

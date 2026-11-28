@@ -1,0 +1,39 @@
+// flags: tests/lib/math.rv
+// sine and cosine bit for bit as fdlibm's: small, near multiples of pi/2,
+// medium and huge arguments (Payne-Hanek), signed zeros and subnormals
+union Bits { f64 d; u64 u; }
+fn u64 bits(f64 x) {
+    Bits b;
+    b.d = x;
+    b.u
+}
+fn f64 from(u64 u) {
+    Bits b;
+    b.u = u;
+    b.d
+}
+fn main() {
+    [f64; 24] x;
+    x[0] = 0.0; x[1] = -0.0; x[2] = 1e-310; x[3] = 1e-20; x[4] = 0.5; x[5] = 0.785398163397448;
+    x[6] = 1.0; x[7] = 1.5707963267948966; x[8] = -2.0; x[9] = 3.141592653589793; x[10] = 4.71238898038469;
+    x[11] = 10.0; x[12] = -100.0; x[13] = 1000.5; x[14] = 6.283185307179586e5; x[15] = 1e6 + 0.25;
+    x[16] = 1e9; x[17] = -3.0e15; x[18] = 1e22; x[19] = 1e100; x[20] = -1e300; x[21] = 1.7976931348623157e308;
+    x[22] = from(0x4012D97C7F3321D2); x[23] = from(0x3FF921FB54442D18);
+    u64 h = 0;
+    i64 i = 0;
+    while i < 24 {
+        println(bits(rv_sin(x[i])) as i64);
+        h = h * 31 + bits(rv_cos(x[i]));
+        i += 1;
+    }
+    // a sweep over [-50, 50] and over 2^k * pi/2 neighbours
+    i = -5000;
+    while i <= 5000 { h = h * 31 + bits(rv_sin(i as f64 * 0.01)) + bits(rv_cos(i as f64 * 0.0137)); i += 1; }
+    i = 1;
+    while i < 1000 {
+        f64 v = i as f64 * 1.5707963267948966;
+        h = h * 31 + bits(rv_sin(v)) + bits(rv_cos(v)) * 3;
+        i += 1;
+    }
+    println(h as i64);
+}
