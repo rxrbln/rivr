@@ -209,6 +209,7 @@ struct Parser {
     case T_FLOAT: { i++; Expr* e = mk(EK::Float, l); e->sym = tk.sym; return e; }
     case T_STR: { i++; Expr* e = mk(EK::Str, l); e->sym = tk.sym; return e; }
     case T_TRUE: case T_FALSE: { i++; Expr* e = mk(EK::Bool, l); e->ival = tk.k == T_TRUE; return e; }
+    case T_NULL: i++; return mk(EK::Null, l);
     case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
     case T_LBRACE: { Expr* e = mk(EK::Block, l); e->st = block(); return e; }

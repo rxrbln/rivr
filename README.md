@@ -969,6 +969,10 @@ fn i64 main() {
   fixed arrays `[T; N]` (`N` a positive integer constant expression,
   `[u8; SIZE * 2]`), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
+- **null:** `null` is the zero pointer of the pointer or function type its
+  context expects (`*Node n = null;`, `p != null`, `null == p`, `if c {
+  p } else { null }`, arguments, constant initializers); without such a
+  context it is an error.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
 - **Type inference:** `auto name = expr;` takes the initializer's type.

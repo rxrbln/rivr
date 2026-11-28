@@ -1,0 +1,6 @@
+// error: null needs a pointer or function type from its context
+// error: null needs a pointer or function type from its context
+fn main() {
+    auto p = null;
+    i64 x = null;
+}

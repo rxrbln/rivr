@@ -1,8 +1,7 @@
 // Dhrystone 2.1 (Reinhold P. Weicker), ported to rivr. The records come
 // from globals instead of malloc; only the first variant of the record
-// union is used, as in the original; Proc_3 drops its check of Ptr_Glob
-// against Null (rivr has no null literal yet). The final values are
-// printed as the original does, without its timing.
+// union is used, as in the original. The final values are printed as the
+// original does, without its timing.
 const i64 RUNS = 2000;
 
 enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }
@@ -66,7 +65,7 @@ fn proc_6(Enumeration enum_val_par, *Enumeration enum_ref_par) {
 }
 
 fn proc_3(**Rec ptr_ref_par) {
-    *ptr_ref_par = ptr_glob.ptr_comp;
+    if ptr_glob != null { *ptr_ref_par = ptr_glob.ptr_comp; }
     proc_7(10, int_glob, &ptr_glob.variant.var_1.int_comp);
 }
 

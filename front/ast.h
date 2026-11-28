@@ -72,7 +72,7 @@ struct Stmt;
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr };
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
 
 struct Expr {
   EK k = EK::Int;

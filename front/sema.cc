@@ -244,6 +244,7 @@ struct Sema {
     case EK::Int: c.v = wrap(e->neg ? 0 - e->ival : e->ival, t); return true;
     case EK::Float: case EK::Bool: c.v = e->ival; return true;
     case EK::Str: c.addr = true; c.str = e->sym; return true;
+    case EK::Null: c.v = 0; return true;
     case EK::Addr: c.addr = true; c.g = e->var; c.f = e->fn; c.str = e->sym; c.v = e->ival; return true;
     case EK::Name:
       if (e->fn) { c.addr = true; c.f = e->fn; return true; }
@@ -566,7 +567,7 @@ struct Sema {
   // untyped literal expression, adopts the type of its context
   static bool isLit(Expr* e) {
     switch (e->k) {
-    case EK::Int: case EK::Float: case EK::SizeOf: return true;
+    case EK::Int: case EK::Float: case EK::SizeOf: case EK::Null: return true;
     case EK::Unary: return e->op != T_BANG && isLit(e->a);
     case EK::Binary:
       switch (e->op) {
@@ -871,6 +872,11 @@ struct Sema {
     case EK::Float: t = floatLitType(e, ex); break;
     case EK::Bool: t = types.tbool; break;
     case EK::Str: t = types.ptr(types.tu8); break;
+    // the null pointer of the expected pointer or function type
+    case EK::Null:
+      if (ex && (ex->plain()->kind == Type::Ptr || ex->plain()->kind == Type::Fn)) t = ex->plain();
+      else errorAt(e->loc, "null needs a pointer or function type from its context");
+      break;
     case EK::Name:
       // a function as a value is its address
       if (!lookup(e->sym) && findFn(e->sym)) {

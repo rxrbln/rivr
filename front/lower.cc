@@ -923,6 +923,7 @@ struct Lower {
     case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
+    case EK::Null: return cnst(0);
     case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
     case EK::Addr: {
       Inst* g = emit(e->fn ? Op::Func : Op::Global);
