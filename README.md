@@ -61,7 +61,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
-| `arm64` | AArch64 with NEON, optionally SVE | AAPCS64, static ELF, JIT |
+| `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
@@ -222,7 +222,7 @@ Working end to end on all targets:
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
-  compares `VC_CMP`: SSE2 and AVX2 so far): a search loop, a chain of
+  compares `VC_CMP`: SSE2, AVX2, NEON and SVE): a search loop, a chain of
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
   (`while a[i] != 0 && a[i] == b[i] { i += 1 }`), gets a vector loop ahead
@@ -233,9 +233,16 @@ Working end to end on all targets:
   iteration, so every load of the previous index has happened; a vector is
   only loaded within the page of that element (4 KiB, the smallest page of
   every target), so it never faults where the scalar loop would not.
+  Units with partial vectors and first-faulting loads (SVE `ldff1`) load
+  the lanes below the bound (`VLen`), first-faulting (only the first lane
+  faults, the others end the vector instead), and work on the lanes all
+  loads read (`VLoaded`): only the first lane must be safe, so only loads
+  behind an earlier condition check its page (the first block's loads are
+  what the scalar loop reads next), and the vector length is the unit's.
   `tests/vsearch.rv` places strings right before a page without access.
   On 1000-byte strings `str_len` and `str_cmp` run 7.9 times (SSE2) and
-  15.7 times (AVX2) faster than the scalar loops. A loop whose arrays a
+  15.7 times (AVX2) faster than the scalar loops; on a Cortex-A720
+  (SVE at 128 bits) 3.9 times (NEON) and 4.4 times (SVE). A loop whose arrays a
   store narrower than a vector wrote among the 256 instructions before it
   (on its dominator path) stays scalar: that data is likely still in the
   store buffer, and a vector load spanning several such stores cannot
@@ -284,11 +291,19 @@ Working end to end on all targets:
     vector values allow. Splats before the loop set `vl` to VLMAX first.
     The tests run at VLEN 128, 256 and 1024.
   - AArch64 NEON, the baseline: 128-bit `ldr`/`str q`, no 64-bit
-    multiplication, rotates as `shl` and `sri`.
+    multiplication, rotates as `shl` and `sri`; lane masks by `cmeq`,
+    `VAll` as `uminv`, `VFirst` from `shrn` (4 bits per byte), `rbit` and
+    `clz`.
   - AArch64 SVE (`--target-ext sve`): partial vectors through
-    `whilelt p0` and `cntp`, `ld1`/`st1` with `[xn, xm, lsl #size]`, the
-    destructive `mul`/`fdiv` after `movprfx`; rotates as shifts and `or`
-    (no SVE2). The tests run at 128, 256, 512 and 2048 bits.
+    `whilelt p0` (`ptrue` without a bound) and `cntp`, `ld1`/`st1` with
+    `[xn, xm, lsl #size]`, the destructive `mul`/`fdiv` after `movprfx`;
+    rotates as shifts and `or`. Lane masks are `cmpeq` into `p1`, then
+    `mov z, p1/z, #-1`; `VAll` is `cmpeq #0` and `b.none`, `VFirst`
+    `brkb` and `cntp`; first-faulting `ldff1` after `setffr`, `rdffr`
+    gives the lanes read. The tests run at 128, 256, 512 and 2048 bits,
+    and natively on a Cortex-A720 (128 bits, `REMOTE`).
+  - AArch64 SVE2 (`--target-ext sve2`, included in `all`): rotates as
+    `lsl` and `sri`, a rotate of an xor as `movprfx` and `xar`.
 
     Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
     floats share the registers.

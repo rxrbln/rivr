@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst",
+  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vdone", "vall", "vfirst", "vloaded",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -38,7 +38,7 @@ bool isPure(Op o) {
   // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
   case Op::Switch: case Op::JumpTable:
-  case Op::VLen: case Op::VStore: case Op::VDone:
+  case Op::VLen: case Op::VStore: case Op::VDone: case Op::VLoaded:
     return false;
   default: return true;
   }
@@ -260,10 +260,11 @@ void irPrint(IRModule& m, FILE* out) {
           else fprintf(out, " %lld", (long long)i->imm);
           break;
         case Op::IToF: case Op::FToI: case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
+        case Op::VLoad: if (i->aux == 1) fprintf(out, ".ff"); break;
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Call: case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

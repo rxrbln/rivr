@@ -456,10 +456,13 @@ struct Vectorizer {
 // i * S, lane operations, equality compares and bounds i < n: a vector loop
 // goes ahead of it while every lane of every condition continues; at a
 // lane that stops, the original loop runs from that lane's index and
-// leaves; where a vector is not safe it runs one iteration and returns. The original loop also runs the first iteration, so all
-// loads of the previous index happened (or were read by a vector): vector
-// loads within the page of that element cannot fault where the scalar loop
-// does not. Lanes past the exit only read memory of a page already read.
+// leaves; where a vector is not safe it runs one iteration and returns.
+// The original loop also runs the first iteration, so all loads of the
+// previous index happened (or were read by a vector): vector loads within
+// the page of that element cannot fault where the scalar loop does not.
+// Lanes past the exit only read memory of a page already read. Partial
+// units with first-faulting loads (SVE ldff1, RVV vle*ff) need that only
+// for the first lane; the vector covers the lanes all loads read.
 struct EarlyExit {
   IRModule& M;
   IRFunc* f;
@@ -467,7 +470,7 @@ struct EarlyExit {
   Block *H = nullptr, *L = nullptr, *P = nullptr;
   Vec<Block*> chain;
   Vec<u8> in;
-  Inst *iv = nullptr, *inc = nullptr;
+  Inst *iv = nullptr, *inc = nullptr, *bound = nullptr;
   u32 S = 0;
   u8 lane = IT_VOID;
   Vec<u8> role;  // 1 lane value, 2 address, 3 increment, 4 bound compare
@@ -516,7 +519,7 @@ struct EarlyExit {
   bool analyze(Block* h) {
     H = h;
     for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
-    if (H->preds.n != 2 || !U.bytes || U.partial || U.align) return false;
+    if (H->preds.n != 2 || U.align || (U.partial ? !U.ff : !U.bytes)) return false;
     // the loop: blocks reaching the latch without passing H
     for (u32 k = 0; k < 2; k++) {
       Block* p = H->preds[k];
@@ -575,7 +578,7 @@ struct EarlyExit {
         if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S)) return false;
         S = x->size;
         lane = S == 1 ? (u8)IT_V8 : S == 2 ? (u8)IT_V16 : S == 4 ? (u8)IT_V32 : (u8)IT_V64;
-        if (U.bytes < 2 * S || !(caps() & VC_CMP)) return false;
+        if ((U.bytes && U.bytes < 2 * S) || !(caps() & VC_CMP)) return false;
         Mem a{x, nullptr, 0};
         if (!address(x->args[0], a.base, a.disp)) return false;
         mem.push(a);
@@ -586,7 +589,13 @@ struct EarlyExit {
         if (x->dead || x == iv || role[x->id] || x->op == Op::DbgValue || constLike(x) || x->op == Op::Load) continue;
         if (x == b->term()) continue;
         // i < n against an invariant n: a bound, checked for the whole vector
-        if ((x->op == Op::LtS || x->op == Op::LtU) && x->args[0] == iv && invariant(x->args[1])) { role[x->id] = 4; continue; }
+        // partial units take the lanes below one bound
+        if ((x->op == Op::LtS || x->op == Op::LtU) && x->args[0] == iv && invariant(x->args[1])) {
+          if (U.partial && bound) return false;
+          bound = x;
+          role[x->id] = 4;
+          continue;
+        }
         if (!laneOp(x)) return false;
         role[x->id] = 1;
       }
@@ -608,12 +617,14 @@ struct EarlyExit {
           if (!inLoop(c) || (role[c->id] != 4 && !((c->op == Op::Eq || c->op == Op::Ne) && role[c->id] == 1))) return false;
         }
       }
-    // vector registers: the peak of lane values live in body order, the
-    // splats throughout, the continue mask and two temporaries
+    // vector registers: the peak of lane values live in body order (the
+    // loads first on partial units), the splats throughout, the continue
+    // mask and two temporaries
     Vec<Inst*> order;
-    for (Block* b : chain)
-      for (Inst* x : b->insts)
-        if (!x->dead && x->op != Op::DbgValue) order.push(x);
+    for (u32 pass = U.partial ? 0 : 1; pass < 2; pass++)
+      for (Block* b : chain)
+        for (Inst* x : b->insts)
+          if (!x->dead && x->op != Op::DbgValue && (!U.partial || (x->op == Op::Load) == !pass)) order.push(x);
     Vec<u32> last;
     last.resize(f->nextId);
     Vec<u8> inv;
@@ -659,7 +670,7 @@ struct EarlyExit {
         Inst* s = b->insts[j];
         if (s->dead || s->op == Op::DbgValue) continue;
         seen++;
-        if ((s->op != Op::Store && s->op != Op::VStore) || (s->op == Op::Store && s->size >= U.bytes)) continue;
+        if ((s->op != Op::Store && s->op != Op::VStore) || (s->op == Op::Store && s->size >= (U.bytes ? U.bytes : 16u))) continue;
         bool so, mo;
         Inst* rs = root(s->args[0], so);
         for (const Mem& m : mem) {
@@ -723,7 +734,8 @@ struct EarlyExit {
   }
 
   void transform() {
-    u32 lanes = U.bytes / S;
+    // partial units check one lane, the vector holds the lanes all loads read
+    u32 lanes = U.partial ? 1 : U.bytes / S;
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
@@ -752,6 +764,8 @@ struct EarlyExit {
       check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
     }
     for (u32 j = 0; j < mem.n; j++) {
+      // the first lane of a load in H is what the scalar loop loads next
+      if (U.partial && mem[j].op->bb == H) continue;
       bool seen = false;
       for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
       if (seen) continue;
@@ -761,16 +775,17 @@ struct EarlyExit {
     }
     // the body continues in the last check's block
     Block* VB = cur;
-    Inst* all = body(VB, vi);
+    Inst* got = nullptr;
+    Inst* all = body(VB, vi, got);
     Inst* go = make(VB, Op::VAll, IT_W, all);
-    Inst* vn = make(VB, Op::Add, IT_W, vi, k(VB, lanes));
+    Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
     addArg(vi, vn);
     // a lane that stops: the scalar step at its index leaves the loop, as
     // every lane before it continues on all conditions (no stores); the
     // mask is computed again there, vector values stay in their block
     Block* VX = blockAfter(VB);
     condbr(VB, go, V, VX);
-    Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi)));
+    Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
     Inst* j = make(VX, Op::Br, IT_VOID);
     j->tgt[0] = H;
     edge(VX, H);
@@ -778,39 +793,61 @@ struct EarlyExit {
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,
-  // and the and of the conditions' continue masks
-  Inst* body(Block* VB, Inst* vi) {
-    Inst* lanesK = k(VB, U.bytes / S);
+  // and the and of the conditions' continue masks. Partial units load first
+  // (first-faulting, the lanes below the bound), then work on the lanes all
+  // loads read: their number is got
+  Inst* body(Block* VB, Inst* vi, Inst*& got) {
+    bool part = U.partial;
+    Inst* vl;
+    if (part) {
+      Inst* rem = bound ? make(VB, Op::Sub, IT_W, inv(bound->args[1]), vi) : k(VB, (i64)1 << 30);
+      vl = make(VB, Op::VLen, IT_W, rem);
+      vl->imm = S;
+    } else {
+      vl = k(VB, U.bytes / S);
+    }
     Inst* all = nullptr;
-    for (Block* b : chain)
-      for (Inst* x : b->insts) {
-        if (x->dead) continue;
-        if (x->op == Op::Load) {
-          bool seen = false;
-          for (const Mem& m : mem)
-            if (m.op == x) {
-              Inst* v = make(VB, Op::VLoad, lane, elem(VB, m, vi), lanesK);
-              v->size = (u8)S;
-              vmap[x->id] = v;
-              seen = true;
-            }
-          if (!seen) fatal("internal: early exit load missing");
-        } else if (role[x->id] == 1) {
-          if (x->op == Op::SExt || x->op == Op::ZExt) { vmap[x->id] = vec(x->args[0]); continue; }
-          if (x->op == Op::Eq || x->op == Op::Ne) {
-            Inst* e = make(VB, Op::Eq, lane, vec(x->args[0]), vec(x->args[1]));
-            vmap[x->id] = x->op == Op::Ne ? make(VB, Op::Not, lane, e) : e;
-            continue;
-          }
-          vmap[x->id] = make(VB, x->op, lane, vec(x->args[0]), x->args.n > 1 ? vec(x->args[1]) : nullptr);
-        } else if (x->op == Op::CondBr) {
-          Inst* c = x->args[0];
-          bool onTrue = in[x->tgt[0]->id];
-          if (role[c->id] == 4) continue;
-          Inst* m = onTrue ? vmap[c->id] : make(VB, Op::Not, lane, vmap[c->id]);
-          all = all ? make(VB, Op::And, lane, all, m) : m;
-        }
+    for (u32 pass = part ? 0 : 1; pass < 2; pass++) {
+      if (part && pass == 1) {
+        Inst* n = make(VB, Op::VLoaded, IT_W, vl);
+        n->imm = S;
+        got = make(VB, Op::VLen, IT_W, n);
+        got->imm = S;
       }
+      for (Block* b : chain)
+        for (Inst* x : b->insts) {
+          if (x->dead) continue;
+          if (x->op == Op::Load) {
+            if (part && pass) continue;
+            bool seen = false;
+            for (const Mem& m : mem)
+              if (m.op == x) {
+                Inst* v = make(VB, Op::VLoad, lane, elem(VB, m, vi), vl);
+                v->size = (u8)S;
+                v->aux = part;
+                vmap[x->id] = v;
+                seen = true;
+              }
+            if (!seen) fatal("internal: early exit load missing");
+          } else if (!pass) {
+            continue;
+          } else if (role[x->id] == 1) {
+            if (x->op == Op::SExt || x->op == Op::ZExt) { vmap[x->id] = vec(x->args[0]); continue; }
+            if (x->op == Op::Eq || x->op == Op::Ne) {
+              Inst* e = make(VB, Op::Eq, lane, vec(x->args[0]), vec(x->args[1]));
+              vmap[x->id] = x->op == Op::Ne ? make(VB, Op::Not, lane, e) : e;
+              continue;
+            }
+            vmap[x->id] = make(VB, x->op, lane, vec(x->args[0]), x->args.n > 1 ? vec(x->args[1]) : nullptr);
+          } else if (x->op == Op::CondBr) {
+            Inst* c = x->args[0];
+            bool onTrue = in[x->tgt[0]->id];
+            if (role[c->id] == 4) continue;
+            Inst* m = onTrue ? vmap[c->id] : make(VB, Op::Not, lane, vmap[c->id]);
+            all = all ? make(VB, Op::And, lane, all, m) : m;
+          }
+        }
+    }
     return all;
   }
 };

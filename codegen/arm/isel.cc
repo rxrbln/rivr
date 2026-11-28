@@ -21,9 +21,10 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 static bool addImm(i64 v) { return v > -4096 && v < 4096; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool s) : ISel(m, fn, out), sve(s) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {}
 
-  bool sve;  // SVE instead of NEON
+  bool sve, sve2;     // SVE instead of NEON, SVE2
+  bool ffr = false;   // setffr done for the first-faulting loads since the last VLen
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
@@ -251,9 +252,20 @@ struct Sel : ISel {
     if (i->users.n) put(mMV(v(i), X0));
   }
 
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || (sve && c->op == ::Op::VAll); }
   void branch(Inst* t) {
     Inst* c = t->args[0];
-    if (folded[c->id]) {
+    if (folded[c->id] && c->op == ::Op::VAll) {
+      MInst z = mP(ZALL);
+      z.nu = 1;
+      z.r[0] = reg(c->args[0]);
+      z.imm = lg(laneBytes(c->args[0]->ty));
+      put(z);
+      MInst b = mP(BCC);
+      b.imm = EQ;
+      b.sym = t->tgt[0]->id;
+      put(b);
+    } else if (folded[c->id]) {
       cmp(c->args[0], c->args[1]);
       MInst b = mP(BCC);
       b.imm = cond(c->op);
@@ -291,25 +303,46 @@ struct Sel : ISel {
     }
   }
 
+  // VLoaded only taken by a VLen of the same lanes: p0 from FFR there
+  static bool loadedLen(Inst* x) {
+    return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
+           x->users[0]->bb == x->bb;
+  }
+  // an SVE2 vector xor whose only user rotates it: one xar
+  bool xarOf(Inst* x) {
+    if (!sve2 || x->op != ::Op::Xor || !isVecTy(x->ty) || x->users.n != 1) return false;
+    Inst* u = x->users[0];
+    return (u->op == ::Op::RotL || u->op == ::Op::RotR) && u->args[0] == x && u->bb == x->bb;
+  }
   // a vector register copy: orr of the source with itself
   void vmove(u32 d, u32 s) { put(vm(sve ? ZORR : VORR, d, s, s, 0)); }
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
     u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
     bool fl = isVecFloat(t);
     // NEON float size: 0 S, 1 D; SVE: the lane size
     u32 fsz = sve ? sz : sz - 2;
     switch (i->op) {
     case ::Op::VLen: {
-      // lanes of imm bytes
+      // lanes of imm bytes; of the lanes first-faulting loads read: those of FFR
       sz = lg((u32)i->imm);
-      MInst w = mP(WHILELT);
-      w.nu = 1;
-      w.r[0] = reg(a);
-      w.imm = sz;
-      put(w);
+      ffr = false;
+      // at least the 256 lanes of the largest SVE vector: all of them
+      if (loadedLen(a)) {
+        put(mP(ZRDFFR));
+      } else if (a->op == ::Op::Const && a->imm >= 256) {
+        MInst p = mP(PTRUE);
+        p.imm = sz;
+        put(p);
+      } else {
+        MInst w = mP(WHILELT);
+        w.nu = 1;
+        w.r[0] = reg(a);
+        w.imm = sz;
+        put(w);
+      }
       MInst c = mP(CNTP);
       c.nd = 1;
       c.r[0] = v(i);
@@ -318,7 +351,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VLoad:
-      if (sve) { MInst m = mI(ZLD1, v(i), 0, lg(i->size)); zmem(m, a, i->size, 1); put(m); }
+      if (sve && i->aux == 1) {
+        if (!ffr) put(mP(SETFFR));
+        ffr = true;
+        MInst m = mI(ZLDFF1, v(i), 0, lg(i->size));
+        zmem(m, a, i->size, 1);
+        put(m);
+      } else if (sve) { MInst m = mI(ZLD1, v(i), 0, lg(i->size)); zmem(m, a, i->size, 1); put(m); }
       else { MInst m = mI(LDRQ, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); }
       break;
     case ::Op::VStore: {
@@ -328,12 +367,56 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VSplat:
-      put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), reg(a), fl ? fsz : sz));
+      // SVE dup takes SP for encoding 31
+      put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : sz));
       break;
     case ::Op::VDone: break;
+    case ::Op::VLoaded: {
+      if (loadedLen(i)) break;
+      MInst m = mP(ZLOADED);
+      m.nd = 1;
+      m.r[0] = v(i);
+      m.imm = lg((u32)i->imm);
+      put(m);
+      ffr = false;
+      break;
+    }
+    case ::Op::Eq: {
+      u32 ra = reg(a), rb = reg(b);
+      put(vm(sve ? ZCMPEQ : VCMEQ, v(i), ra, rb, sz));
+      break;
+    }
+    // SVE: no zero lane among the active ones; NEON: the smallest byte, 0xff or 0
+    case ::Op::VAll: {
+      if (folded[i->id]) break;
+      u32 ra = reg(a);
+      if (sve) { put(vu(ZALL, v(i), ra, sz)); break; }
+      u32 t = newV(RC_VEC);
+      put(vu(VUMINV, t, ra, 0));
+      put(mI(FMOV_XF, v(i), t, 0));
+      MInst s = mI(UBFM, v(i), v(i), 7 | 31 << 8);
+      s.aux = 1;
+      put(s);
+      break;
+    }
+    // NEON: 4 bits per byte of the mask, the lowest clear ones counted
+    case ::Op::VFirst: {
+      u32 ra = reg(a);
+      if (sve) { put(vu(ZFIRST, v(i), ra, sz)); break; }
+      u32 t = newV(RC_VEC), d = v(i);
+      put(vu(VSHRN, t, ra, 0));
+      put(mI(FMOV_XF, d, t, 1));
+      put(mR(ORN, d, XZR, d));
+      put(mI(RBIT, d, d, 0));
+      put(mI(CLZ, d, d, 0));
+      u32 sh = 2 + sz;
+      put(mI(UBFM, d, d, sh | 63 << 8));
+      break;
+    }
     case ::Op::Phi: vmove(v(i), tmp(i)); break;
     case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor:
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
+      if (xarOf(i)) break;  // in the rotate's xar
       static const u16 neon[] = {VADD, VSUB, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL};
       static const u16 z[] = {ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL};
       u32 k = i->op == ::Op::Add ? 0 : i->op == ::Op::Sub ? 1 : i->op == ::Op::And ? 2 : i->op == ::Op::Or ? 3
@@ -362,10 +445,30 @@ struct Sel : ISel {
       break;
     }
     case ::Op::RotL: case ::Op::RotR: {
-      // NEON: shl, then shift right and insert the high bits
+      // NEON and SVE2: shl, then shift right and insert the high bits;
+      // SVE2 rotates an xor with xar
       u32 l = (u32)b->imm & (bits - 1);
       if (i->op == ::Op::RotR) l = (bits - l) & (bits - 1);
+      if (sve && xarOf(a)) {
+        u32 x0 = reg(a->args[0]), x1 = reg(a->args[1]);
+        put(vu(MOVPRFX, v(i), x0, 0));
+        MInst x = mR(ZXAR, v(i), v(i), x1);
+        x.imm = bits - l;  // 1..bits
+        x.aux = bits;
+        put(x);
+        break;
+      }
       u32 ra = reg(a);
+      if (sve) {
+        MInst s = vu(ZLSL, v(i), ra, l);
+        s.aux = bits;
+        put(s);
+        MInst r = mR(ZSRI, v(i), v(i), ra);
+        r.imm = bits - l;
+        r.aux = bits;
+        put(r);
+        break;
+      }
       MInst s = vu(VSHL, v(i), ra, l);
       s.aux = bits;
       put(s);
@@ -380,7 +483,11 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VAll ||
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -511,7 +618,7 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (u32 r : ri.order[RC_FP])
       if (r < V0 + 16 || r >= V0 + 28) mf.order[RC_FP].push(r);
   }
-  Sel s(m, f, mf, ext & EXT_SVE);
+  Sel s(m, f, mf, ext);
   s.run();
 }
 

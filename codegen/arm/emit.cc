@@ -9,15 +9,16 @@ namespace arm {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
-  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset",
+  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "movz", "movn", "movk", "cmp", "cmpi", "cset",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
   "b.cc", "cbnz", "cbz", "svc",
   "add.v", "sub.v", "mul.v", "and.v", "orr.v", "eor.v", "fadd.v", "fsub.v", "fmul.v", "fdiv.v",
-  "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve",
-  "whilelt", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
+  "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
+  "whilelt", "ptrue", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
+  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "setffr", "ldff1", "sri.z", "xar.z",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
@@ -52,7 +53,7 @@ ARM::ARM() {
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | (k < 3 ? (u32)VC_MUL : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
@@ -131,14 +132,16 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   return m;
 }
 
-// SVE: scalable, partial vectors under the governing predicate p0;
-// rotates take the generic shifts and or (SVE2 has sri)
+// SVE: scalable, partial vectors under the governing predicate p0, lane
+// compares and first-faulting loads; SVE2 adds rotates (sri, xar)
 bool ARM::enableExt(std::string_view name) {
-  if (name != "all" && name != "sve") return false;
-  ext |= EXT_SVE;
+  bool sve2 = name == "all" || name == "sve2";
+  if (!sve2 && name != "sve") return false;
+  ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
   vec.partial = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL;
+  vec.ff = true;
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
 }
@@ -263,6 +266,7 @@ struct A64Emitter : Emitter {
       b32(base[m.op - REV] | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
+    case RBIT: case CLZ: b32((m.op == RBIT ? 0xDAC00000 : 0xDAC01000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {
       u32 n = E(m.r[1]);
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
@@ -302,8 +306,12 @@ struct A64Emitter : Emitter {
     case VSRI: b32(0x6F004400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case VDUPR: b32(0x4E000C00 | (1u << m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VDUPE: b32(0x4E000400 | (m.imm ? 8u : 4u) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VSHRN: b32(0x0F0C8400 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // SVE, p0 governing
     case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5); break;
+    case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;
     case CNTP: b32(0x25208000 | (u32)m.imm << 22 | E(m.r[0])); break;
     case ZLD1: case ZST1: {
       static const u32 reg[2][4] = {{0xA4004000, 0xA4A04000, 0xA5404000, 0xA5E04000}, {0xE4004000, 0xE4A04000, 0xE5404000, 0xE5E04000}};
@@ -335,6 +343,40 @@ struct A64Emitter : Emitter {
     }
     case ZDUPR: b32(0x05203800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZDUPE: b32((m.imm == 3 ? 0x05282000 : 0x05242000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    // cmpeq p1.T, p0/z, zn, zm; mov zd.T, p1/z, #-1
+    case ZCMPEQ:
+      b32(0x2400A001 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
+      b32(0x05111FE0 | (u32)m.imm << 22 | E(m.r[0]));
+      break;
+    // cmpeq p1.T, p0/z, zn, #0 sets Z when no lane is zero; [cset d, eq]
+    case ZALL:
+      b32(0x25008001 | (u32)m.imm << 22 | E(m.r[m.nd]) << 5);
+      if (m.nd) b32(0x9A9F17E0 | E(m.r[0]));
+      break;
+    // cmpeq p1.T, p0/z, zn, #0; brkb p1.b, p0/z, p1.b; cntp xd, p0, p1.T
+    case ZFIRST:
+      b32(0x25008001 | (u32)m.imm << 22 | E(m.r[1]) << 5);
+      b32(0x25904021);
+      b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
+      break;
+    // rdffr p1.b, p0/z; cntp xd, p0, p1.T
+    case ZLOADED:
+      b32(0x2518F001);
+      b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
+      break;
+    case ZRDFFR: b32(0x2518F000); break;
+    case SETFFR: b32(0x252C9000); break;
+    case ZLDFF1: {
+      static const u32 base[4] = {0xA4006000, 0xA4A06000, 0xA5406000, 0xA5E06000};
+      b32(base[m.imm] | (m.index ? E(m.r[m.index]) : 31u) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
+    // immediates as for right shifts: 2 * lane bits - count
+    case ZSRI: case ZXAR: {
+      u32 v = 2 * m.aux - (u32)m.imm;
+      b32((m.op == ZSRI ? 0x4500F000 : 0x04203400) | (v >> 5) << 22 | (v & 31) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
+    }
     case FADD: case FSUB: case FMUL: case FDIV: {
       static const u32 base[] = {0x1E202800, 0x1E203800, 0x1E200800, 0x1E201800};
       b32(base[m.op - FADD] | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));

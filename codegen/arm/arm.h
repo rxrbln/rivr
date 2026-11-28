@@ -22,6 +22,7 @@ enum Op : u16 {
   UBFM, SBFM,
   EXTR,     // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
   REV, REVW, REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
+  RBIT, CLZ,          // rd, rn: bits reversed, leading zeros
   ADDLSL,   // rd, rn, rm, imm: rd = rn + (rm << imm)
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
   MOVZ, MOVN, MOVK,
@@ -49,8 +50,11 @@ enum Op : u16 {
   VSHL, VUSHR, VSSHR,       // d, n; imm = count, aux = lane bits
   VSRI,                     // d, d, n: shift right and insert
   VDUPR, VDUPE,             // d from a general register / element 0 of n
+  VCMEQ,                    // d, n, m: lane masks of equality
+  VUMINV, VSHRN,            // d, n: smallest byte; halves shifted right by 4 to bytes
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
   WHILELT,                  // rem: p0 = lanes below rem
+  PTRUE,                    // p0 = all lanes
   CNTP,                     // d = active lanes of p0
   ZLD1, ZST1,               // like loads and stores, [xn] or [xn, xm, lsl #size]
   ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL,             // d, n, m
@@ -59,13 +63,22 @@ enum Op : u16 {
   MOVPRFX,                  // d, n
   ZLSL, ZLSR, ZASR,         // d, n; imm = count, aux = lane bits
   ZDUPR, ZDUPE,             // d from a general register / element 0 of n
+  // lane masks and first-faulting loads, p1 a scratch predicate
+  ZCMPEQ,                   // d, n, m: cmpeq p1, then d = p1 lanes all ones
+  ZALL,                     // [d,] n: cmpeq p1 of n with 0 (EQ when none), d = cset eq
+  ZFIRST,                   // d, n: active lanes before n's first zero (brkb, cntp)
+  ZLOADED,                  // d: active lanes the first-faulting loads read (rdffr, cntp)
+  ZRDFFR,                   // p0 = those lanes (rdffr p0.b, p0/z)
+  SETFFR,
+  ZLDFF1,                   // like ZLD1, [xn, xm, lsl #size] or [xn, xzr]
+  ZSRI, ZXAR,               // SVE2 d, d, n: shift right and insert; xar after movprfx
   ADRB, BRR,                // d = address of block sym / br to n
   P_CALLR, P_LAF,           // blr n / d = address of function sym
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   OP_COUNT
 };
 
-enum Ext : u32 { EXT_SVE = 1 };
+enum Ext : u32 { EXT_SVE = 1, EXT_SVE2 = 2 };
 
 enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }
