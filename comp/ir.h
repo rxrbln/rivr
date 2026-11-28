@@ -46,8 +46,9 @@ enum class Op : u8 {
   // vectors give lane masks (all ones or zero) of the operand type, VAll(m)
   // is 1 when every lane of m is nonzero, VFirst(m) the index of m's first
   // zero lane (only defined when there is one; on partial units, lanes are
-  // the active ones, and without a zero lane VFirst is their number)
-  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded,
+  // the active ones, and without a zero lane VFirst is their number);
+  // VLanes is the lanes of imm bytes of a whole vector (units with exact)
+  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded, VLanes,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -217,6 +218,7 @@ struct VecUnit {
   u32 bytes = 0;         // vector size, 0 for scalable (lanes known at run time)
   bool partial = false;  // VLen: a last vector of fewer lanes, no scalar remainder
   bool ff = false;       // first-faulting loads (VLoad aux 1, VLoaded)
+  bool exact = false;    // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
   u32 regs = 0;          // vector registers for one loop's values
   u32 align = 0;         // vector accesses need this alignment, 0 for any
   u32 caps[6] = {};      // VecCap bits for IT_V8 .. IT_VF64

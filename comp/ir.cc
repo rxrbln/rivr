@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv",
-  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded",
+  "ext64", "trunc64", "mulhu", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -264,7 +264,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Call: case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

@@ -16,7 +16,7 @@ static const char* names[OP_COUNT] = {
   "b.cc", "cbnz", "cbz", "svc",
   "add.v", "sub.v", "mul.v", "and.v", "orr.v", "eor.v", "fadd.v", "fsub.v", "fmul.v", "fdiv.v",
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
-  "whilelt", "ptrue", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
+  "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
   "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z",
   "adr", "br", "blr", "laf",
@@ -141,6 +141,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.bytes = 0;
   vec.partial = true;
   vec.ff = true;
+  vec.exact = true;
   for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
@@ -312,6 +313,7 @@ struct A64Emitter : Emitter {
     // SVE, p0 governing
     case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5); break;
     case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;
+    case CNTV: b32(0x0420E3E0 | (u32)m.imm << 22 | E(m.r[0])); break;
     case CNTP: b32(0x25208000 | (u32)m.imm << 22 | E(m.r[0])); break;
     case ZLD1: case ZST1: {
       static const u32 reg[2][4] = {{0xA4004000, 0xA4A04000, 0xA5404000, 0xA5E04000}, {0xE4004000, 0xE4A04000, 0xE5404000, 0xE5E04000}};

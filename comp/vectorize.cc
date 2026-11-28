@@ -372,6 +372,10 @@ struct Vectorizer {
   // exit and i the index there
   void loop(Block*& cur, Inst*& i, u32 copies) {
     u32 lanes = U.bytes / S;
+    // with exact lengths the step is a whole vector: the index does not
+    // wait for the length of the previous step
+    Inst* step = nullptr;
+    if (!copies && U.exact) { step = make(cur, Op::VLanes, IT_W); step->imm = S; }
     Block* b = block(), *exit = block();
     condbr(cur, fits(cur, i, copies * lanes), b, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
@@ -384,7 +388,7 @@ struct Vectorizer {
       vl->imm = S;
       body(b, vi, 0, vl);
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : vl);
+    Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : step ? step : vl);
     condbr(b, fits(b, vi1, copies * lanes), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);

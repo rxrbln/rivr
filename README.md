@@ -279,7 +279,9 @@ Working end to end on all targets:
     branch at the end of its body.
   - Units with partial vectors strip-mine:
     `while i < n { vl = VLen(n - i); ...; i += vl }`, with no scalar
-    remainder.
+    remainder. Where `VLen` is exactly `min(rem, lanes)` (SVE `whilelt`),
+    the step is the whole vector's lanes (`VLanes`, `cntb`): the index
+    does not wait for the predicate of the previous step.
   - Fixed width units run four full vectors per step while they fit,
     then one, then the original loop for the remainder. The copies are
     emitted one after another (the register need stays that of one) and
@@ -722,16 +724,16 @@ with the baseline unit and each extension against the same loops in C
 |-------------|------:|------:|-----:|-------:|------------:|------------:|
 | rivr scalar | 1676 | 1195 | 1560 | 2496 | 1530 | 304 |
 | rivr NEON | 9595 | 1195 | 26466 | 2496 | 9531 | 300 |
-| rivr SVE | 4749 | 1156 | 6659 | 2291 | 4930 | 302 |
+| rivr SVE | 4745 | 1156 | 18440 | 2309 | 4928 | 302 |
 | gcc 15.2 `-O2` | 1997 | 2496 | 1785 | 2496 | 2455 | 346 |
 | gcc `-O3 -march=native` | 18535 | 2424 | 26001 | 12578 | 18502 | 277 |
 
 What the numbers show:
 
-- Element-wise loops (`lead`) run as fast as gcc `-O3`, except on SVE:
-  its strip-mined loop carries `whilelt` and `cntp` from one iteration
-  to the next (the index waits for the predicate's count), about 6 cycles
-  per 16 bytes on the Cortex-A720, and it runs one vector per step.
+- Element-wise loops (`lead`) run as fast as gcc `-O3`; SVE at 0.7x of
+  it, one vector per step (NEON runs four). Before the whole-vector step
+  the index waited for `whilelt` and `cntp` of the previous step: 6659
+  MB/s.
 - Search loops reach a third to a half of gcc's: rivr checks the bound
   and the page for every vector, gcc peels to an aligned start (an
   aligned vector never crosses a page) and counts the iterations; its

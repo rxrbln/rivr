@@ -56,6 +56,7 @@ enum Op : u16 {
   WHILELT,                  // rem: p0 = lanes below rem
   PTRUE,                    // p0 = all lanes
   CNTP,                     // d = active lanes of p0
+  CNTV,                     // d = lanes of a whole vector (cntb, cnth, cntw, cntd)
   ZLD1, ZST1,               // like loads and stores, [xn] or [xn, xm, lsl #size]
   ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL,             // d, n, m
   ZNOT, ZNEG, ZFNEG,                                              // d, n under p0

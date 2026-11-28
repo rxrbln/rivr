@@ -405,6 +405,14 @@ struct Sel : ISel {
       // SVE dup takes SP for encoding 31
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : sz));
       break;
+    case ::Op::VLanes: {
+      MInst m = mP(CNTV);
+      m.nd = 1;
+      m.r[0] = v(i);
+      m.imm = lg((u32)i->imm);
+      put(m);
+      break;
+    }
     case ::Op::VLoaded: {
       if (loadedLen(i)) break;
       MInst m = mP(ZLOADED);
@@ -537,7 +545,7 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes) {
       vinst(i);
       return;
     }
