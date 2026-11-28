@@ -76,7 +76,7 @@ enum Op : u16 {
   KCMPEQ,                                // a, b: k2 = lanes equal (vpcmpeq*)
   VPMOVM2,                               // d = k2 lanes all ones (vpmovm2*)
   VPMOVB2M, VPTESTMB,                    // a: k2 = byte sign bits / nonzero bytes
-  KORTESTQ,                              // k2: ZF when zero, CF when all ones
+  KORTESTQ,                              // k2: ZF when zero, CF when all ones; imm = log2 lane bytes
   KMOVQG,                                // general d = k2
   LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,

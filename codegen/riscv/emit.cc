@@ -59,7 +59,7 @@ const OpInfo info[OP_COUNT] = {
   {"vfmul.vf", F_V, 0x57, 5, 0x24}, {"vfdiv.vf", F_V, 0x57, 5, 0x20}, {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
   {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
   {"vmseq.vv", F_V, 0x57, 0, 0x18}, {"vmseq.vx", F_V, 0x57, 4, 0x18}, {"vmseq.vi", F_V, 0x57, 3, 0x18},
-  {"vmsne.vi", F_V, 0x57, 3, 0x19}, {"vmv.v.i", F_V, 0x57, 3, 0x17}, {"vmerge.vim", F_V, 0x57, 3, 0x17},
+  {"vmsne.vi", F_V, 0x57, 3, 0x19}, {"vmsne.vv", F_V, 0x57, 0, 0x19}, {"vmsne.vx", F_V, 0x57, 4, 0x19}, {"vmv.v.i", F_V, 0x57, 3, 0x17}, {"vmerge.vim", F_V, 0x57, 3, 0x17},
   {"vcpop.m", F_VM, 0x57, 2, 0x10, 16}, {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
   {"vle8ff.v", F_VL, 0x07, 0, 0, 16}, {"vle16ff.v", F_VL, 0x07, 5, 0, 16}, {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
   {"vle64ff.v", F_VL, 0x07, 7, 0, 16}, {"csrr.vl", F_I, 0x73, 2, 0},

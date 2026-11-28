@@ -302,6 +302,7 @@ struct Sel : ISel {
     for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
     const Vec<ArgLoc>& al = g.locs;
     if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    endVec();
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++) {
       if (!al[k].stack) continue;
@@ -340,9 +341,17 @@ struct Sel : ISel {
   u8 allLanes(Inst* c, u32 g) {
     lane = 0;
     Inst* x = c->args[0];
-    // AVX-512: the mask's bytes into k2, all set (CF), or ~x's none (ZF)
+    // AVX-512: the mask's bytes into k2, all set (CF), or ~x's none (ZF);
+    // the lanes of a compare only this tests directly
     if (evex()) {
       bool nx = x->op == ::Op::Not;
+      Inst* y = nx ? x->args[0] : x;
+      if (fusedEq(y)) {
+        MInst t = mP(KORTESTQ);
+        t.imm = kcompare(y);
+        put(t);
+        return nx ? CE : CB;
+      }
       MInst k = mP(nx ? VPTESTMB : VPMOVB2M);
       k.nu = 1;
       k.r[0] = reg(nx ? x->args[0] : x);
@@ -426,6 +435,16 @@ struct Sel : ISel {
     return avx() ? (u32)X_VEX : vex() ? X_VEX | X_V128 : mmx() ? (u32)X_MMX : 0u;
   }
   MInst vm(MInst m) { m.aux |= vaux(); return m; }
+  // vector code ends before calls and returns of functions with vectors:
+  // vzeroupper after ymm/zmm (no transition penalty for SSE code), emms or
+  // femms after mm registers (the x87 state the ABI expects); vector
+  // values are never live across a call, so none is lost
+  bool vecUsed = false;
+  void endVec() {
+    if (!vecUsed) return;
+    if (avx() || evex()) put(mP(VZEROUPPER));
+    else if (mmx()) put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
+  }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
   // d = a op b
   void vbin(u16 op, u32 d, u32 a, u32 b) {
@@ -446,6 +465,31 @@ struct Sel : ISel {
     return false;
   }
   u32 vconst(u16 op) { u32 t = newV(RC_VEC); MInst m = mP(op); m.nd = 1; m.r[0] = t; put(vm(m)); return t; }
+  // AVX-512: an integer lane compare that only VAll and VFirst take (also
+  // through a not): each compares into k2 again, no vector mask
+  static bool tests(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst) return false;
+    return true;
+  }
+  bool fusedEq(Inst* e) {
+    if (!evex() || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty)) return false;
+    for (Inst* u : e->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
+        return false;
+    return true;
+  }
+  // the compare of fused e into k2; its lanes' log2 bytes
+  u32 kcompare(Inst* e) {
+    u32 lb = laneBytes(e->ty), lg = lb == 1 ? 0 : lb == 2 ? 1 : lb == 4 ? 2 : 3;
+    MInst k = mP(KCMPEQ);
+    k.nu = 2;
+    k.r[0] = reg(e->args[0]);
+    k.r[1] = reg(e->args[1]);
+    k.imm = lg;
+    put(k);
+    return lg;
+  }
   // SSE4.1, AVX-512: a vector not whose only user tests all its lanes, which
   // tests its operand instead
   bool ptestNot(Inst* x) {
@@ -467,10 +511,6 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::VLoad: { MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 1, 16); put(m); break; }
     case ::Op::VStore: { MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 0, 16); put(m); break; }
-    case ::Op::VDone:
-      if (avx() || evex()) put(mP(VZEROUPPER));
-      else if (mmx()) put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
-      break;
     case ::Op::Phi: vcopy(v(i), tmp(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {
@@ -553,12 +593,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not: {
-      if (andNot(i) || ptestNot(i)) break;  // in the and's pandn, the ptest
+      if (andNot(i) || ptestNot(i) || fusedEq(a)) break;  // in the and's pandn, the ptest, the k2 compare
       u32 ra = reg(a), o = vconst(VONES);
       vbin(PXOR, v(i), ra, o);
       break;
     }
     case ::Op::Eq: {
+      if (fusedEq(i)) break;  // in the VAll's compare
       // AVX-512 compares into k2, then all ones lanes
       if (evex() && !fl) {
         MInst c = mP(KCMPEQ);
@@ -587,7 +628,19 @@ struct Sel : ISel {
     case ::Op::VFirst: {
       u32 g = newV();
       u32 lb = laneBytes(a->ty);
-      // AVX-512: the 64 byte sign bits through k2
+      // AVX-512: a fused compare's lane bits (the first set one for a not,
+      // the first clear one else), or the 64 byte sign bits, through k2
+      Inst* y = a->op == ::Op::Not ? a->args[0] : a;
+      if (fusedEq(y)) {
+        kcompare(y);
+        MInst m = mP(KMOVQG);
+        m.nd = 1;
+        m.r[0] = g;
+        put(m);
+        if (a == y) { MInst n = mRR(NOT, g, g); put(n); }
+        put(mRR(BSF, v(i), g));
+        break;
+      }
       if (evex()) {
         MInst k = mP(VPMOVB2M);
         k.nu = 1;
@@ -635,7 +688,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst) {
       vinst(i);
       return;
@@ -784,6 +837,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Ret: {
+      endVec();
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) { copyTo(retReg(f.abi.rets[k]), i->args[k]); r.aux |= retBit(f.abi.rets[k]); }
       put(r);
@@ -818,6 +872,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   }
   Sel s(m, f, mf);
   s.unit = ext;
+  s.vecUsed = vec;
   s.run();
 }
 

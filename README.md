@@ -240,8 +240,11 @@ Working end to end on all targets:
   loads read (`VLoaded`): only the first lane must be safe, so only loads
   behind an earlier condition check its page (the first block's loads are
   what the scalar loop reads next), and the vector length is the unit's.
-  Units that end vector code (`vzeroupper`) do so on every exit edge of
-  the loop.
+  A compare that only `VAll` and `VFirst` take (also through a `not`)
+  is not turned into a vector mask on units with predicates or mask
+  registers: each compares again into them (AVX-512 `k2` and `kortest`,
+  SVE `cmpne`/`cmpeq` into `p1` and `b.none`, RVV `vmsne`/`vmseq` into
+  `v0` and `vcpop.m`).
   `tests/vsearch.rv` places strings right before a page without access.
   On 1000-byte strings `str_len` and `str_cmp` run 7.3 times (SSE2),
   13.4 times (AVX2) and 17.3 times (AVX-512) faster than the scalar loops; on a Cortex-A720
@@ -250,6 +253,14 @@ Working end to end on all targets:
   (on its dominator path) stays scalar: that data is likely still in the
   store buffer, and a vector load spanning several such stores cannot
   take it from there but waits for them.
+- Vector code ends before calls and returns of a function with vectors:
+  x86 `vzeroupper` after `ymm`/`zmm` (no transition penalty for the SSE
+  code after it), `emms`/`femms` after `mm` registers (the x87 state the
+  ABI expects). Vector values are never live across a call, so none is
+  lost; ending it after each loop would clear the splats of an inner loop
+  that outer code keeps.
+- Vector values stay in their block in CSE and load reuse: they have no
+  spill slots, and the vectorizer counts their registers per block.
 - Vector values may cross blocks: every backend copies them for phis
   (`movdqa`, `orr`, `vmv<n>r.v` of the whole register group, `vor`).
   Rotation shares the header's operations on invariants instead of
@@ -259,7 +270,7 @@ Working end to end on all targets:
   loop. Its body must be one block of loads and stores of one lane type
   (8 to 64-bit integers, `f32`, `f64`), lane operations and the
   increment, without calls or values carried between iterations. The IR
-  has vector types and `VLen`, `VLoad`, `VStore`, `VSplat`, `VDone`. Lane
+  has vector types and `VLen`, `VLoad`, `VStore`, `VSplat`. Lane
   operations are the scalar operations with a vector type. A target
   describes its vector unit (`VecUnit`): the width (fixed, or scalable for
   RVV and SVE), whether a last partial vector exists, the registers, the
@@ -332,8 +343,7 @@ Working end to end on all targets:
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend.
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
-    forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`, `vzeroupper`
-    after the loop.
+    forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
     `zmm31` (apart from the float `xmm` registers) in EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit
@@ -344,7 +354,7 @@ Working end to end on all targets:
     and `vpmovm2*`; `VAll` is `vpmovb2m` and `kortestq` (`vptestmb` for a
     negated mask), `VFirst` `kmovq`, `not` and `bsf`.
   - x86-64 MMX (`--target-ext mmx`) and 3DNow! (`--target-ext 3dnow`):
-    64-bit `mm0` to `mm7`, `emms`/`femms` after the loop, 3DNow!
+    64-bit `mm0` to `mm7`, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
 
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
@@ -686,6 +696,51 @@ pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 | gcc `-O2 -fno-inline` | 43.0 M | 24460 | 0.87x | |
 | clang `-O2` | 155.9 M | 88755 | | 1.00x |
 | clang `-O2 -fno-inline` | 40.4 M | 23007 | | 0.26x |
+
+### UTF-8 kernels
+
+`tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
+(a search loop), the character count (a sum over the bytes), continuation
+byte marks (element-wise), Latin-1 to UTF-16 (two lane widths) and a
+validating decoder (RFC 3629) with an inner ASCII loop. `tests/utf8.rv`
+runs them on every target and vector unit against values from a C
+reference. `tests/bench/utf8.sh` (in `make bench`) times rivr scalar,
+with the baseline unit and each extension against the same loops in C
+(`tests/bench/utf8k.c`), over 1 MiB of ASCII or mixed text (an eighth
+2-byte, a sixteenth each 3 and 4-byte characters), in MB/s:
+
+| Ryzen 9 9950X3D | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|-----------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr scalar | 5684 | 3594 | 4819 | 5645 | 2844 | 532 |
+| rivr SSE2 | 37007 | 3552 | 75101 | 5664 | 36357 | 650 |
+| rivr AVX2 | 60796 | 3472 | 87242 | 5685 | 70831 | 624 |
+| rivr AVX-512 | 81856 | 3626 | 78872 | 5674 | 61184 | 585 |
+| gcc 16.1 `-O2` | 5711 | 5734 | 4906 | 5631 | 5712 | 584 |
+| gcc `-O3 -march=native` | 173347 | 20790 | 83015 | 48899 | 170264 | 559 |
+
+| Cortex-A720 | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|-------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr scalar | 1676 | 1195 | 1560 | 2496 | 1530 | 304 |
+| rivr NEON | 9595 | 1195 | 26466 | 2496 | 9531 | 300 |
+| rivr SVE | 4749 | 1156 | 6659 | 2291 | 4930 | 302 |
+| gcc 15.2 `-O2` | 1997 | 2496 | 1785 | 2496 | 2455 | 346 |
+| gcc `-O3 -march=native` | 18535 | 2424 | 26001 | 12578 | 18502 | 277 |
+
+What the numbers show:
+
+- Element-wise loops (`lead`) run as fast as gcc `-O3`, except on SVE:
+  its strip-mined loop carries `whilelt` and `cntp` from one iteration
+  to the next (the index waits for the predicate's count), about 6 cycles
+  per 16 bytes on the Cortex-A720, and it runs one vector per step.
+- Search loops reach a third to a half of gcc's: rivr checks the bound
+  and the page for every vector, gcc peels to an aligned start (an
+  aligned vector never crosses a page) and counts the iterations; its
+  `vpcmpltb` also takes the `& 0x80` into a signed compare. SVE's
+  first-faulting search (`setffr`, `rdffr`) is slower than NEON's at 128
+  bits.
+- Not vectorized yet: sums over the elements (`count`) and loops over two
+  lane widths (`latin1`).
+- The decoder of mixed text is scalar in both.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

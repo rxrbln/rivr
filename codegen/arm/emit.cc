@@ -18,7 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
   "whilelt", "ptrue", "cntp", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "setffr", "ldff1", "sri.z", "xar.z",
+  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
@@ -365,6 +365,16 @@ struct A64Emitter : Emitter {
       b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
       break;
     case ZRDFFR: b32(0x2518F000); break;
+    // cmpeq or cmpne p1.T, p0/z, zn, zm [; brkb p1.b, p0/z, p1.b; cntp xd, p0, p1.T]
+    case ZTEST: case ZFIRSTC: {
+      u32 x = m.op == ZFIRSTC;
+      b32(0x2400A001 | (m.aux ? 0x10u : 0u) | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
+      if (x) {
+        b32(0x25904021);
+        b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
+      }
+      break;
+    }
     case SETFFR: b32(0x252C9000); break;
     case ZLDFF1: {
       static const u32 base[4] = {0xA4006000, 0xA4A06000, 0xA5406000, 0xA5E06000};

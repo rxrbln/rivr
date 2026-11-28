@@ -331,6 +331,8 @@ struct Opt {
   Vec<Entry> ents;
   Vec<i32> heads;
 
+  // vector values stay in their block: they have no spill slots, and the
+  // vectorizer counts their registers per block
   void cseBlock(Block* b) {
     u32 mark = ents.n;
     u32 mask = heads.n - 1;
@@ -340,7 +342,7 @@ struct Opt {
       Inst* found = nullptr;
       for (i32 e = heads[h & mask]; e >= 0; e = ents[e].next)
         if (ents[e].h == h && valueEqual(ents[e].i, i)) { found = ents[e].i; break; }
-      if (found) { replace(i, found); continue; }
+      if (found && (!isVecTy(i->ty) || found->bb == b)) { replace(i, found); continue; }
       ents.push(Entry{h, i, heads[h & mask]});
       heads[h & mask] = (i32)ents.n - 1;
     }
@@ -1507,7 +1509,10 @@ struct Opt {
           continue;
         }
         if (a->op == i->op && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
-            a->args[0] == i->args[0] && (i->op == Op::Load || a->args[1] == i->args[1])) { same = a; break; }
+            a->args[0] == i->args[0] && (i->op == Op::Load || (a->args[1] == i->args[1] && a->bb == i->bb))) {
+          same = a;
+          break;
+        }
       }
       if (st) { if (apply) forward(i, st); continue; }
       if (same) { if (apply) replace(i, same); continue; }

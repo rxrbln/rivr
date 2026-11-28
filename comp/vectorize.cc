@@ -422,7 +422,6 @@ struct Vectorizer {
         cur = exit;
       }
     }
-    if (U.done) make(cur, Op::VDone, IT_VOID);
     Block* after = U.partial ? X : H;
     br(cur, after);
 
@@ -791,30 +790,6 @@ struct EarlyExit {
     j->tgt[0] = H;
     edge(VX, H);
     addArg(iv, at);
-    // units that end vector code (vzeroupper) do so where the loop leaves
-    if (U.done)
-      for (Block* b : chain) {
-        Inst* t = b->term();
-        for (u32 e = 0; t->op == Op::CondBr && e < 2; e++)
-          if (!in[t->tgt[e]->id]) splitExit(b, e);
-      }
-  }
-  // a block with VDone on b's exit edge to its target e
-  void splitExit(Block* b, u32 e) {
-    Inst* t = b->term();
-    Block* out = t->tgt[e], *x = M.A.make<Block>();
-    x->sealed = x->reachable = true;
-    u32 at = 0;
-    while (f->blocks[at] != out) at++;
-    f->blocks.insert(at, x);
-    make(x, Op::VDone, IT_VOID);
-    Inst* j = make(x, Op::Br, IT_VOID);
-    j->tgt[0] = out;
-    t->tgt[e] = x;
-    for (Block*& s : b->succs) if (s == out) { s = x; break; }
-    for (Block*& p : out->preds) if (p == b) { p = x; break; }
-    x->preds.push(b);
-    x->succs.push(out);
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,

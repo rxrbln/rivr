@@ -1,3 +1,4 @@
 build/
 tmp/
 qemu_*.core
+/*.o

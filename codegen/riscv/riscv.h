@@ -47,7 +47,7 @@ enum Op : u16 {
   VMV1R_V,                                  // d, s; imm = registers - 1 (whole group, any vl)
   // lane masks: compares into the mask register v0 (d), vector masks by
   // vmv.v.i and vmerge.vim under v0; mask counts and set-before-first
-  VMSEQ_VV, VMSEQ_VX, VMSEQ_VI, VMSNE_VI,
+  VMSEQ_VV, VMSEQ_VX, VMSEQ_VI, VMSNE_VI, VMSNE_VV, VMSNE_VX,
   VMV_V_I, VMERGE_VIM,                      // d, imm / d, d, imm
   VCPOP_M, VMSBF_M,                         // d, mask s
   VLE8FF, VLE16FF, VLE32FF, VLE64FF,        // fault-only-first loads, like VLE8

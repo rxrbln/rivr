@@ -42,13 +42,12 @@ enum class Op : u8 {
   // (all of them on fixed width units); a VLoad with aux 1 is first-faulting
   // (units with ff): only its first lane faults, VLoaded(vl) is the number
   // of lanes the first-faulting loads since that VLen all read (at least
-  // one, a prefix); VSplat(x) puts x into every lane;
-  // VDone ends vector code on units that need it (MMX emms); compares of
+  // one, a prefix); VSplat(x) puts x into every lane; compares of
   // vectors give lane masks (all ones or zero) of the operand type, VAll(m)
   // is 1 when every lane of m is nonzero, VFirst(m) the index of m's first
   // zero lane (only defined when there is one; on partial units, lanes are
   // the active ones, and without a zero lane VFirst is their number)
-  VLen, VLoad, VStore, VSplat, VDone, VAll, VFirst, VLoaded,
+  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -217,7 +216,6 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 struct VecUnit {
   u32 bytes = 0;         // vector size, 0 for scalable (lanes known at run time)
   bool partial = false;  // VLen: a last vector of fewer lanes, no scalar remainder
-  bool done = false;     // VDone after vector code
   bool ff = false;       // first-faulting loads (VLoad aux 1, VLoaded)
   u32 regs = 0;          // vector registers for one loop's values
   u32 align = 0;         // vector accesses need this alignment, 0 for any

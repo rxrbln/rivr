@@ -395,7 +395,6 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::VLoad: { MInst m = mI(w32 ? LVX : d64 ? LXVD2X : LXVW4X, v(i), 0, 0); vmem(m, a, 1); put(m); break; }
     case ::Op::VStore: { MInst m = mS(w32 ? STVX : d64 ? STXVD2X : STXVW4X, 0, reg(b), 0); vmem(m, a, 0); put(m); break; }
-    case ::Op::VDone: break;
     case ::Op::VSplat: {
       u32 x = reg(a), tv = newV(RC_VEC);
       if (w32) {
@@ -472,7 +471,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VDone) { vinst(i); return; }
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

@@ -298,11 +298,38 @@ struct Sel : ISel {
     put(mR(vv, v(i), ra, rb));
   }
 
-  // VAll(m): the number of m's zero lanes (of ~x: x's nonzero ones), through v0
-  u32 stopLanes(Inst* c) {
-    Inst* x = c->args[0];
+  // an integer lane compare that only VAll and VFirst take (also through
+  // a not): each compares into v0 again, no vector mask
+  static bool tests(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst) return false;
+    return true;
+  }
+  static bool fusedEq(Inst* e) {
+    if (e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty)) return false;
+    for (Inst* u : e->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
+        return false;
+    return true;
+  }
+  // v0 = the lanes that stop mask x: for a fused compare (or its not) the
+  // compare again (ne, or eq for the not), else the zero lanes of x
+  // (nonzero ones of a not's operand)
+  void stopMask(Inst* x) {
     bool nx = x->op == ::Op::Not;
-    put(mI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(nx ? x->args[0] : x), 0));
+    Inst* e = nx ? x->args[0] : x;
+    if (fusedEq(e)) {
+      Inst* a = e->args[0], *b = e->args[1];
+      if (splat(a)) std::swap(a, b);
+      u32 ra = reg(a), rb = reg(splat(b) ? b->args[0] : b);
+      put(mR(splat(b) ? (nx ? VMSEQ_VX : VMSNE_VX) : (nx ? VMSEQ_VV : VMSNE_VV), V0, ra, rb));
+      return;
+    }
+    put(mI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(e), 0));
+  }
+  // VAll(m): the number of lanes that stop m
+  u32 stopLanes(Inst* c) {
+    stopMask(c->args[0]);
     u32 n = newV();
     put(mI(VCPOP_M, n, V0, 0));
     return n;
@@ -339,6 +366,7 @@ struct Sel : ISel {
     case ::Op::VLoaded: if (!loadedLen(i)) put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break;
     // the mask into v0, then all ones lanes where it is set
     case ::Op::Eq: {
+      if (fusedEq(i)) break;  // compared again by VAll and VFirst
       if (splat(b) || splat(a)) {
         Inst* x = splat(b) ? a : b, *s = splat(b) ? b : a;
         u32 rx = reg(x), rs = reg(s->args[0]);
@@ -359,7 +387,7 @@ struct Sel : ISel {
       break;
     // the active lanes before the first zero one: all of them without one
     case ::Op::VFirst: {
-      put(mI(VMSEQ_VI, V0, reg(a), 0));
+      stopMask(a);
       u32 m = newV(RC_VEC);
       put(mI(VMSBF_M, m, V0, 0));
       put(mI(VCPOP_M, v(i), m, 0));
@@ -376,14 +404,13 @@ struct Sel : ISel {
       put(mI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0));
       break;
     }
-    case ::Op::VDone: break;
     case ::Op::Add: vbin(i, VADD_VV, VADD_VX, 0, true); break;
     case ::Op::Sub: vbin(i, VSUB_VV, VSUB_VX, VRSUB_VX, false); break;
     case ::Op::And: vbin(i, VAND_VV, VAND_VX, 0, true); break;
     case ::Op::Or: vbin(i, VOR_VV, VOR_VX, 0, true); break;
     case ::Op::Xor: vbin(i, VXOR_VV, VXOR_VX, 0, true); break;
     case ::Op::Mul: vbin(i, VMUL_VV, VMUL_VX, 0, true); break;
-    case ::Op::Not: if (!notTested(i)) put(mI(VXOR_VI, v(i), reg(a), -1)); break;
+    case ::Op::Not: if (!notTested(i) && !fusedEq(a)) put(mI(VXOR_VI, v(i), reg(a), -1)); break;
     case ::Op::Neg: put(mI(VRSUB_VI, v(i), reg(a), 0)); break;
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
@@ -409,7 +436,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
       vinst(i);
       return;

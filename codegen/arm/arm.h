@@ -69,6 +69,8 @@ enum Op : u16 {
   ZFIRST,                   // d, n: active lanes before n's first zero (brkb, cntp)
   ZLOADED,                  // d: active lanes the first-faulting loads read (rdffr, cntp)
   ZRDFFR,                   // p0 = those lanes (rdffr p0.b, p0/z)
+  ZTEST,                    // n, m: cmpeq p1 (cmpne with aux 1) of n and m, EQ when no lane is set
+  ZFIRSTC,                  // d, n, m: active lanes before the first set by that compare
   SETFFR,
   ZLDFF1,                   // like ZLD1, [xn, xm, lsl #size] or [xn, xzr]
   ZSRI, ZXAR,               // SVE2 d, d, n: shift right and insert; xar after movprfx

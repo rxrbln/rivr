@@ -253,9 +253,44 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || (sve && c->op == ::Op::VAll); }
+  // SVE: an integer lane compare that only VAll and VFirst take (also
+  // through a not): each compares into p1 again, no vector mask
+  static bool tests(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst) return false;
+    return true;
+  }
+  bool fusedEq(Inst* e) {
+    if (!sve || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty)) return false;
+    for (Inst* u : e->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
+        return false;
+    return true;
+  }
+  // for mask x (a fused compare or its not): the compare of the lanes that
+  // stop x (ne for an eq, eq for its not)
+  MInst stopCompare(u16 op, Inst* x) {
+    bool nx = x->op == ::Op::Not;
+    Inst* e = nx ? x->args[0] : x;
+    MInst m = mP(op);
+    m.aux = !nx;
+    m.imm = lg(laneBytes(e->ty));
+    u32 ra = reg(e->args[0]), rb = reg(e->args[1]);
+    m.r[m.nd] = ra;
+    m.r[m.nd + 1] = rb;
+    m.nu = 2;
+    return m;
+  }
+  bool fusedMask(Inst* x) { return fusedEq(x->op == ::Op::Not ? x->args[0] : x); }
   void branch(Inst* t) {
     Inst* c = t->args[0];
-    if (folded[c->id] && c->op == ::Op::VAll) {
+    if (folded[c->id] && c->op == ::Op::VAll && fusedMask(c->args[0])) {
+      put(stopCompare(ZTEST, c->args[0]));
+      MInst b = mP(BCC);
+      b.imm = EQ;
+      b.sym = t->tgt[0]->id;
+      put(b);
+    } else if (folded[c->id] && c->op == ::Op::VAll) {
       MInst z = mP(ZALL);
       z.nu = 1;
       z.r[0] = reg(c->args[0]);
@@ -370,7 +405,6 @@ struct Sel : ISel {
       // SVE dup takes SP for encoding 31
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : sz));
       break;
-    case ::Op::VDone: break;
     case ::Op::VLoaded: {
       if (loadedLen(i)) break;
       MInst m = mP(ZLOADED);
@@ -382,6 +416,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Eq: {
+      if (fusedEq(i)) break;  // compared again by VAll and VFirst
       u32 ra = reg(a), rb = reg(b);
       put(vm(sve ? ZCMPEQ : VCMEQ, v(i), ra, rb, sz));
       break;
@@ -389,6 +424,15 @@ struct Sel : ISel {
     // SVE: no zero lane among the active ones; NEON: the smallest byte, 0xff or 0
     case ::Op::VAll: {
       if (folded[i->id]) break;
+      if (fusedMask(a)) {
+        put(stopCompare(ZTEST, a));
+        MInst c = mP(CSET);
+        c.nd = 1;
+        c.r[0] = v(i);
+        c.imm = EQ;
+        put(c);
+        break;
+      }
       u32 ra = reg(a);
       if (sve) { put(vu(ZALL, v(i), ra, sz)); break; }
       u32 t = newV(RC_VEC);
@@ -401,6 +445,15 @@ struct Sel : ISel {
     }
     // NEON: 4 bits per byte of the mask, the lowest clear ones counted
     case ::Op::VFirst: {
+      if (fusedMask(a)) {
+        MInst m = stopCompare(ZFIRSTC, a);
+        m.nd = 1;
+        m.r[2] = m.r[1];
+        m.r[1] = m.r[0];
+        m.r[0] = v(i);
+        put(m);
+        break;
+      }
       u32 ra = reg(a);
       if (sve) { put(vu(ZFIRST, v(i), ra, sz)); break; }
       u32 t = newV(RC_VEC), d = v(i);
@@ -433,7 +486,7 @@ struct Sel : ISel {
       put(vm(i->op == ::Op::Mul ? ZMUL : ZFDIV, v(i), v(i), rb, sz));
       break;
     }
-    case ::Op::Not: put(vu(sve ? ZNOT : VNOT, v(i), reg(a), sz)); break;
+    case ::Op::Not: if (!fusedEq(a)) put(vu(sve ? ZNOT : VNOT, v(i), reg(a), sz)); break;
     case ::Op::Neg: put(vu(sve ? ZNEG : VNEG, v(i), reg(a), sz)); break;
     case ::Op::FNeg: put(vu(sve ? ZFNEG : VFNEG, v(i), reg(a), fsz)); break;
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
@@ -483,7 +536,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VDone || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
       vinst(i);
       return;

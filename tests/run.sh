@@ -236,7 +236,7 @@ for TARGET in $TARGETS; do
 				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
 				# a CPU model needs qemu, also for the host
 				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
-				for vt in vector vsearch; do
+				for vt in vector vsearch utf8; do
 					if run_test tests/$vt.rv $vt-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 				done
 				[ -n "$cpu" ] && unset QEMU_CPU

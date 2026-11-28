@@ -1,0 +1,114 @@
+// flags: tests/lib/utf8.rv
+// UTF-8 kernels on pseudo-random text of 1 to 4 byte characters, at
+// lengths around the vector widths and from misaligned starts, and the
+// validator on the classic errors: overlong, surrogate, beyond U+10FFFF,
+// stray continuation and truncated sequences
+u64 seed = 1;
+fn u32 rnd() {
+    seed = seed * 6364136223846793005 + 1442695040888963407;
+    (seed >> 33) as u32
+}
+
+[u8; 2100] text;
+[u8; 2100] work;
+[u8; 2100] marks;
+[u16; 2100] wide;
+
+// a code point as UTF-8 at text[at..], its length
+fn i64 put(i64 at, u32 cp) {
+    if cp < 0x80 { text[at] = cp as u8; return 1; }
+    if cp < 0x800 {
+        text[at] = (0xc0 | cp >> 6) as u8;
+        text[at + 1] = (0x80 | (cp & 0x3f)) as u8;
+        return 2;
+    }
+    if cp < 0x10000 {
+        text[at] = (0xe0 | cp >> 12) as u8;
+        text[at + 1] = (0x80 | (cp >> 6 & 0x3f)) as u8;
+        text[at + 2] = (0x80 | (cp & 0x3f)) as u8;
+        return 3;
+    }
+    text[at] = (0xf0 | cp >> 18) as u8;
+    text[at + 1] = (0x80 | (cp >> 12 & 0x3f)) as u8;
+    text[at + 2] = (0x80 | (cp >> 6 & 0x3f)) as u8;
+    text[at + 3] = (0x80 | (cp & 0x3f)) as u8;
+    4
+}
+
+// mostly ASCII, some 2, 3 and 4-byte characters; the byte length
+fn i64 fill(i64 max) {
+    i64 n = 0;
+    while n + 4 <= max {
+        u32 r = rnd();
+        u32 k = r % 16;
+        u32 cp = 0x20 + (r >> 8) % 95;
+        if k == 12 || k == 13 { cp = 0x80 + (r >> 8) % 0x780; }
+        if k == 14 { cp = 0x800 + (r >> 8) % 0xf800; if cp >= 0xd800 && cp <= 0xdfff { cp = cp - 0x800; } }
+        if k == 15 { cp = 0x10000 + (r >> 8) % 0x100000; }
+        n += put(n, cp);
+    }
+    n
+}
+
+fn u64 hash8(*u8 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+fn u64 hash16(*u16 p, i64 n) {
+    u64 h = 0;
+    i64 i = 0;
+    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    h
+}
+
+fn main() {
+    i64 n = fill(2000);
+    println(n);
+    println(utf8_valid(&text[0], n));
+    [i64; 16] len;
+    len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
+    len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
+    u64 h = 0;
+    i64 k = 0;
+    while k < 16 {
+        i64 o = 0;
+        while o < 3 {
+            i64 m = len[k];
+            // ASCII up to m, then a non-ASCII byte
+            i64 i = 0;
+            while i < m { work[o + i] = (0x20 + (i * 7) % 95) as u8; i += 1; }
+            work[o + m] = 0xc3;
+            h = h * 7 + utf8_ascii(&work[o], m + 1) as u64;
+            h = h * 7 + utf8_ascii(&work[o], m) as u64;
+            h = h * 7 + utf8_count(&text[o], m) as u64;
+            utf8_lead(&marks[o], &text[o], m);
+            h = h * 7 + hash8(&marks[o], m);
+            latin1_utf16(&wide[o], &text[o], m);
+            h = h * 7 + hash16(&wide[o], m);
+            // valid prefixes end at a character, the others report its start
+            h = h * 7 + utf8_valid(&text[0], m) as u64;
+            o += 1;
+        }
+        k += 1;
+    }
+    println(h as i64);
+    // the errors at a position past several vectors of ASCII
+    i64 i = 0;
+    while i < 300 { work[i] = 0x41; i += 1; }
+    work[200] = 0xc0; work[201] = 0x80;
+    println(utf8_valid(&work[0], 300));
+    work[200] = 0xed; work[201] = 0xa0; work[202] = 0x80;
+    println(utf8_valid(&work[0], 300));
+    work[200] = 0xf4; work[201] = 0x90; work[202] = 0x80; work[203] = 0x80;
+    println(utf8_valid(&work[0], 300));
+    work[200] = 0x80;
+    println(utf8_valid(&work[0], 300));
+    work[200] = 0xe2; work[201] = 0x82;
+    println(utf8_valid(&work[0], 202));
+    // the largest code points of each length are valid
+    work[200] = 0xdf; work[201] = 0xbf; work[202] = 0xef; work[203] = 0xbf; work[204] = 0xbf;
+    work[205] = 0xf4; work[206] = 0x8f; work[207] = 0xbf; work[208] = 0xbf;
+    println(utf8_valid(&work[0], 300));
+}

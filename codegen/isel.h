@@ -144,6 +144,12 @@ struct ISel {
     for (Inst* u : x->users) n += u->op != Op::DbgValue;
     return n;
   }
+  // the first user that is not a debug marker
+  static Inst* realUser(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != Op::DbgValue) return u;
+    return nullptr;
+  }
 
   // the block of b's jump table, its entries the successors' offsets
   u32 table(Block* b) {

@@ -164,7 +164,6 @@ bool X86::enableExt(std::string_view name) {
     ext = EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
-    vec.done = true;
     vec.regs = 16;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
@@ -174,7 +173,6 @@ bool X86::enableExt(std::string_view name) {
   if (name == "avx2") {
     ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
-    vec.done = true;
     vec.caps[2] |= VC_MUL;
     vec.caps[3] |= VC_CMP;
     return true;
@@ -182,7 +180,6 @@ bool X86::enableExt(std::string_view name) {
   if (name == "mmx" || name == "3dnow") {
     ext = name == "mmx" ? EXT_MMX : EXT_3DNOW;
     vec.bytes = 8;
-    vec.done = true;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC;
     vec.caps[1] = VC_INT | VC_MUL;
@@ -538,7 +535,8 @@ struct X64Emitter : Emitter {
       }
       break;
     }
-    case KORTESTQ: b8(0xC4); b8(0xE1); b8(0xF8); b8(0x98); b8(0xD2); break;
+    // kortestq, d, w, b for lanes of 1, 2, 4, 8 bytes: W1 for q and d, 66 for d and b
+    case KORTESTQ: b8(0xC4); b8(0xE1); b8((m.imm <= 1 ? 0x80u : 0u) | 0x78 | (m.imm & 1)); b8(0x98); b8(0xD2); break;
     case KMOVQG: { MInst e = m; e.aux = X_VEX | X_V128 | X_W; vx(e, 0xF2, 1, 0x93, r0, 0, 2, false); break; }
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
     case BSF: rr(0, true, {0x0F, 0xBC}, r0, r1); break;

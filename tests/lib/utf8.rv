@@ -1,0 +1,65 @@
+// rivr - UTF-8 kernels as plain loops, for the vectorizer: ASCII prefix,
+// character count, continuation byte marks, Latin-1 to UTF-16 and a
+// validating decoder (RFC 3629: no overlongs, surrogates or code points
+// beyond U+10FFFF) with an ASCII fast path
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// the index of the first byte that is not ASCII, n if there is none
+fn i64 utf8_ascii(*u8 p, i64 n) {
+    i64 i = 0;
+    while i < n && (p[i] & 0x80) == 0 { i += 1; }
+    i
+}
+
+// the characters: bytes that are not continuation bytes (10xxxxxx)
+fn i64 utf8_count(*u8 p, i64 n) {
+    i64 c = 0;
+    i64 i = 0;
+    while i < n { c += ((p[i] & 0xc0) != 0x80) as i64; i += 1; }
+    c
+}
+
+// 0 for continuation bytes, else the byte's top bits flipped
+fn utf8_lead(*u8 out, *u8 p, i64 n) {
+    i64 i = 0;
+    while i < n { out[i] = (p[i] & 0xc0) ^ 0x80; i += 1; }
+}
+
+fn latin1_utf16(*u16 out, *u8 p, i64 n) {
+    i64 i = 0;
+    while i < n { out[i] = p[i] as u16; i += 1; }
+}
+
+// the characters of valid UTF-8, -1 - (offset of the first error) else
+fn i64 utf8_valid(*u8 p, i64 n) {
+    i64 i = 0;
+    i64 c = 0;
+    while i < n {
+        // ASCII runs
+        i64 s = i;
+        while i < n && (p[i] & 0x80) == 0 { i += 1; }
+        c += i - s;
+        if i == n { break; }
+        u32 b = p[i] as u32;
+        i64 len = 0;
+        u32 min = 0;
+        u32 cp = 0;
+        if (b & 0xe0) == 0xc0 { len = 2; min = 0x80; cp = b & 0x1f; }
+        else if (b & 0xf0) == 0xe0 { len = 3; min = 0x800; cp = b & 0x0f; }
+        else if (b & 0xf8) == 0xf0 { len = 4; min = 0x10000; cp = b & 0x07; }
+        else { return -1 - i; }
+        if i + len > n { return -1 - i; }
+        i64 k = 1;
+        while k < len {
+            u32 x = p[i + k] as u32;
+            if (x & 0xc0) != 0x80 { return -1 - i; }
+            cp = cp << 6 | (x & 0x3f);
+            k += 1;
+        }
+        if cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { return -1 - i; }
+        i += len;
+        c += 1;
+    }
+    c
+}
