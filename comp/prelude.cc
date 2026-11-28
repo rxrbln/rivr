@@ -173,3 +173,311 @@ std::string preludeSoft(bool w64, bool mul, bool div) {
   if (mul && !w64) instantiate(s, softMul, true);
   return s;
 }
+
+// targets without a square root instruction: fdlibm 5.3's __ieee754_sqrt
+// (Sun Microsystems 1993, freely distributable), bit by bit and correctly
+// rounded; float through it (53 >= 2 * 24 + 2 bits round once)
+static const char* softSqrt = R"RIVR(
+union __RvF64 { f64 d; u64 u; }
+fn u64 __rv_bits(f64 x) { __RvF64 b; b.d = x; b.u }
+fn f64 __rv_float(u64 u) { __RvF64 b; b.u = u; b.d }
+
+fn f64 __rv_sqrt(f64 x) {
+    i32 sign = (0x80000000 as u32) as i32;
+    u64 bx = __rv_bits(x);
+    i32 ix0 = (bx >> 32) as i32;
+    u32 ix1 = bx as u32;
+    // inf and NaN, zeros and negatives
+    if (ix0 & 0x7ff00000) == 0x7ff00000 { return x * x + x; }
+    if ix0 <= 0 {
+        if ((ix0 & ~sign) as u32 | ix1) == 0 { return x; }
+        if ix0 < 0 { return (x - x) / (x - x); }
+    }
+    // normalize; fdlibm's shift by 32 - i for i = 0 only sets bits it masks off next
+    i32 m = ix0 >> 20;
+    if m == 0 {
+        while ix0 == 0 { m -= 21; ix0 |= (ix1 >> 11) as i32; ix1 <<= 21; }
+        i32 i = 0;
+        while (ix0 & 0x00100000) == 0 { ix0 <<= 1; i += 1; }
+        m -= i - 1;
+        if i > 0 { ix0 |= (ix1 >> (32 - i) as u32) as i32; }
+        ix1 <<= i as u32;
+    }
+    m -= 1023;
+    ix0 = (ix0 & 0x000fffff) | 0x00100000;
+    if (m & 1) != 0 {
+        ix0 += ix0 + ((ix1 & sign as u32) >> 31) as i32;
+        ix1 += ix1;
+    }
+    m >>= 1;
+    // the root bit by bit
+    ix0 += ix0 + ((ix1 & sign as u32) >> 31) as i32;
+    ix1 += ix1;
+    i32 q = 0;
+    u32 q1 = 0;
+    i32 s0 = 0;
+    u32 s1 = 0;
+    u32 r = 0x00200000;
+    while r != 0 {
+        i32 t = s0 + r as i32;
+        if t <= ix0 { s0 = t + r as i32; ix0 -= t; q += r as i32; }
+        ix0 += ix0 + ((ix1 & sign as u32) >> 31) as i32;
+        ix1 += ix1;
+        r >>= 1;
+    }
+    r = sign as u32;
+    while r != 0 {
+        u32 t1 = s1 + r;
+        i32 t = s0;
+        if t < ix0 || (t == ix0 && t1 <= ix1) {
+            s1 = t1 + r;
+            if (t1 & sign as u32) == sign as u32 && (s1 & sign as u32) == 0 { s0 += 1; }
+            ix0 -= t;
+            if ix1 < t1 { ix0 -= 1; }
+            ix1 -= t1;
+            q1 += r;
+        }
+        ix0 += ix0 + ((ix1 & sign as u32) >> 31) as i32;
+        ix1 += ix1;
+        r >>= 1;
+    }
+    // round to nearest
+    if (ix0 as u32 | ix1) != 0 {
+        if q1 == 0xffffffff { q1 = 0; q += 1; } else { q1 += q1 & 1; }
+    }
+    ix0 = (q >> 1) + 0x3fe00000;
+    ix1 = q1 >> 1;
+    if (q & 1) == 1 { ix1 |= sign as u32; }
+    ix0 += m << 20;
+    __rv_float((ix0 as u32 as u64) << 32 | ix1 as u64)
+}
+
+fn f32 __rv_sqrtf(f32 x) { __rv_sqrt(x as f64) as f32 }
+)RIVR";
+
+// targets without fused multiply-add: musl's fma, fmaf and scalbn (MIT
+// license, Copyright 2005-2020 Rich Felker et al.), rounded once; the
+// floating-point environment's underflow flag is not raised
+static const char* softFma = R"RIVR(
+union __RvF64 { f64 d; u64 u; }
+fn u64 __rv_bits(f64 x) { __RvF64 b; b.d = x; b.u }
+fn f64 __rv_float(u64 u) { __RvF64 b; b.u = u; b.d }
+
+fn f64 __rv_scalbn(f64 x, i32 n) {
+    f64 y = x;
+    if n > 1023 {
+        y *= __rv_float(0x7fe0000000000000);
+        n -= 1023;
+        if n > 1023 {
+            y *= __rv_float(0x7fe0000000000000);
+            n -= 1023;
+            if n > 1023 { n = 1023; }
+        }
+    } else if n < -1022 {
+        // the final n below -53: no double rounding in the subnormal range
+        y *= __rv_float(0x0010000000000000) * __rv_float(0x4340000000000000);
+        n += 1022 - 53;
+        if n < -1022 {
+            y *= __rv_float(0x0010000000000000) * __rv_float(0x4340000000000000);
+            n += 1022 - 53;
+            if n < -1022 { n = -1022; }
+        }
+    }
+    y * __rv_float(((0x3ff + n) as u64) << 52)
+}
+
+fn i32 __rv_clz64(u64 x) {
+    i32 n = 0;
+    if x >> 32 == 0 { n += 32; x <<= 32; }
+    if x >> 48 == 0 { n += 16; x <<= 16; }
+    if x >> 56 == 0 { n += 8; x <<= 8; }
+    if x >> 60 == 0 { n += 4; x <<= 4; }
+    if x >> 62 == 0 { n += 2; x <<= 2; }
+    if x >> 63 == 0 { n += 1; }
+    n
+}
+
+// m with the top 10 bits and the last bit 0, e, sign
+struct __RvNum { u64 m; i32 e; i32 sign; }
+fn __rv_normalize(f64 x, *__RvNum r) {
+    u64 ix = __rv_bits(x);
+    i32 e = (ix >> 52) as i32;
+    i32 sign = e & 0x800;
+    e &= 0x7ff;
+    if e == 0 {
+        ix = __rv_bits(x * 9223372036854775808.0);
+        e = (ix >> 52) as i32 & 0x7ff;
+        e = if e != 0 { e - 63 } else { 0x800 };
+    }
+    ix &= (1 << 52) - 1;
+    ix |= 1 << 52;
+    ix <<= 1;
+    e -= 0x3ff + 52 + 1;
+    r.m = ix;
+    r.e = e;
+    r.sign = sign;
+}
+
+fn __rv_mul(*u64 hi, *u64 lo, u64 x, u64 y) {
+    u64 xlo = x as u32 as u64;
+    u64 xhi = x >> 32;
+    u64 ylo = y as u32 as u64;
+    u64 yhi = y >> 32;
+    u64 t1 = xlo * ylo;
+    u64 t2 = xlo * yhi + xhi * ylo;
+    u64 t3 = xhi * yhi;
+    *lo = t1 + (t2 << 32);
+    *hi = t3 + (t2 >> 32) + (t1 > *lo) as u64;
+}
+
+fn f64 __rv_fma(f64 x, f64 y, f64 z) {
+    i32 zeroinfnan = 0x7ff - 0x3ff - 52 - 1;
+    __RvNum nx;
+    __RvNum ny;
+    __RvNum nz;
+    __rv_normalize(x, &nx);
+    __rv_normalize(y, &ny);
+    __rv_normalize(z, &nz);
+    if nx.e >= zeroinfnan || ny.e >= zeroinfnan { return x * y + z; }
+    if nz.e >= zeroinfnan {
+        if nz.e > zeroinfnan { return x * y; }
+        return z;
+    }
+    // r = x * y
+    u64 rhi = 0;
+    u64 rlo = 0;
+    u64 zhi = 0;
+    u64 zlo = 0;
+    __rv_mul(&rhi, &rlo, nx.m, ny.m);
+    // the exponents aligned: z << kz, r >> kr, kz + kr == d, e = e + kr
+    i32 e = nx.e + ny.e;
+    i32 d = nz.e - e;
+    if d > 0 {
+        if d < 64 {
+            zlo = nz.m << d as u64;
+            zhi = nz.m >> (64 - d) as u64;
+        } else {
+            zlo = 0;
+            zhi = nz.m;
+            e = nz.e - 64;
+            d -= 64;
+            if d == 0 {
+            } else if d < 64 {
+                rlo = rhi << (64 - d) as u64 | rlo >> d as u64 | (rlo << (64 - d) as u64 != 0) as u64;
+                rhi = rhi >> d as u64;
+            } else {
+                rlo = 1;
+                rhi = 0;
+            }
+        }
+    } else {
+        zhi = 0;
+        d = -d;
+        if d == 0 {
+            zlo = nz.m;
+        } else if d < 64 {
+            zlo = nz.m >> d as u64 | (nz.m << (64 - d) as u64 != 0) as u64;
+        } else {
+            zlo = 1;
+        }
+    }
+    // add
+    i32 sign = nx.sign ^ ny.sign;
+    bool samesign = (sign ^ nz.sign) == 0;
+    bool nonzero = true;
+    if samesign {
+        rlo += zlo;
+        rhi += zhi + (rlo < zlo) as u64;
+    } else {
+        u64 t = rlo;
+        rlo -= zlo;
+        rhi = rhi - zhi - (t < rlo) as u64;
+        if rhi >> 63 != 0 {
+            rlo = 0 - rlo;
+            rhi = 0 - rhi - (rlo != 0) as u64;
+            sign = if sign != 0 { 0 } else { 1 };
+        }
+        nonzero = rhi != 0;
+    }
+    // rhi the top 63 bits of the result (the last bit sticky)
+    if nonzero {
+        e += 64;
+        d = __rv_clz64(rhi) - 1;
+        rhi = rhi << d as u64 | rlo >> (64 - d) as u64 | (rlo << d as u64 != 0) as u64;
+    } else if rlo != 0 {
+        d = __rv_clz64(rlo) - 1;
+        if d < 0 { rhi = rlo >> 1 | (rlo & 1); } else { rhi = rlo << d as u64; }
+    } else {
+        // exactly +-0
+        return x * y + z;
+    }
+    e -= d;
+    // to double: |r| in [2^62, 2^63]
+    i64 i = rhi as i64;
+    if sign != 0 { i = -i; }
+    f64 r = i as f64;
+    if e < -1022 - 62 {
+        // subnormal before rounding
+        if e == -1022 - 63 {
+            f64 c = 9223372036854775808.0;
+            if sign != 0 { c = -c; }
+            if r == c {
+                // the smallest normal after rounding, through a float
+                // conversion as musl (0x0.ffffff8p-63 * FLT_MIN, DBL_MIN / FLT_MIN)
+                f32 fltmin = (__rv_float(0x3bfffffff0000000) * __rv_float(0x3810000000000000) * r) as f32;
+                return __rv_float(0x07f0000000000000) * fltmin as f64;
+            }
+            // one bit is lost when scaled: another top bit so the conversion rounds once
+            if rhi << 53 != 0 {
+                i = (rhi >> 1 | (rhi & 1) | 1 << 62) as i64;
+                if sign != 0 { i = -i; }
+                r = i as f64;
+                r = 2.0 * r - c;
+            }
+        } else {
+            // round once when scaled
+            d = 10;
+            i = ((rhi >> d as u64 | (rhi << (64 - d) as u64 != 0) as u64) << d as u64) as i64;
+            if sign != 0 { i = -i; }
+            r = i as f64;
+        }
+    }
+    __rv_scalbn(r, e)
+}
+
+fn f32 __rv_fmaf(f32 x, f32 y, f32 z) {
+    f64 xy = x as f64 * y as f64;
+    f64 ur = xy + z as f64;
+    u64 ui = __rv_bits(ur);
+    i32 e = (ui >> 52) as i32 & 0x7ff;
+    // |r| > 2^-126 halfway cases, and tiny inexact or halfway cases
+    bool halfway = (ui & 0x1fffffff) == 0x10000000;
+    bool tiny = e <= 0x3ff - 126 && e >= 0x3ff - 149;
+    if !halfway && !tiny { return ur as f32; }
+    if e != 0x7ff {
+        // r + t == x * y + z exactly when rounding to nearest
+        u64 s = ui >> 63;
+        f64 t = if s == (xy < z as f64) as u64 { xy - ur + z as f64 } else { z as f64 - ur + xy };
+        if t != 0.0 {
+            // toward r + t if r % 2 == 0 (round to odd)
+            ui -= s ^ (t < 0.0) as u64;
+            ui |= 1;
+        }
+    }
+    __rv_float(ui) as f32
+}
+)RIVR";
+
+// the float helpers a target without square root or fused multiply-add
+// instructions calls, sharing their bit cast helpers
+std::string preludeFloat(bool sqrt, bool fma) {
+  std::string s;
+  if (fma) s += softFma;
+  if (sqrt) {
+    std::string q = softSqrt;
+    // the bit casts once
+    if (fma) q = q.substr(q.find("fn f64 __rv_sqrt"));
+    s += q;
+  }
+  return s;
+}

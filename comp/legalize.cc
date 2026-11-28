@@ -224,6 +224,15 @@ struct Legalizer {
       setPair(i, w(Op::Mul, x.lo, y.lo), w(Op::Add, w(Op::MulHU, x.lo, y.lo), cross));
       return nullptr;
     }
+    // a select of 64-bit values selects each half on the word condition
+    case Op::Select: {
+      Pair x = P(b), y = P(i->args[2]);
+      Inst* lo = w(Op::Select, a, x.lo), *hi = w(Op::Select, a, x.hi);
+      addArg(lo, y.lo);
+      addArg(hi, y.hi);
+      setPair(i, lo, hi);
+      return nullptr;
+    }
     case Op::And: case Op::Or: case Op::Xor: {
       Pair x = P(a), y = P(b);
       setPair(i, w(i->op, x.lo, y.lo), w(i->op, x.hi, y.hi));

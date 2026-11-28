@@ -33,6 +33,7 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len) 
 }
 
 std::string preludeSoft(bool w64, bool mul, bool div);
+std::string preludeFloat(bool sqrt, bool fma);
 
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   Module m;
@@ -45,6 +46,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   // and targets without multiplication or division those for words
   if (!(features & FT_MUL) || !(features & FT_DIV)) {
     std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV));
+    char* text = (char*)malloc(soft.size() + 1);
+    memcpy(text, soft.c_str(), soft.size() + 1);
+    parseSource(m, "<builtin>", text, (u32)soft.size());
+  }
+  // and those without square root or fused multiply-add the float helpers
+  if (!(features & FT_FSQRT) || !(features & FT_FMA)) {
+    std::string soft = preludeFloat(!(features & FT_FSQRT), !(features & FT_FMA));
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size());

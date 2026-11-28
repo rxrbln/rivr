@@ -192,6 +192,62 @@ struct Lower {
     default: fatal("internal: bad float operator");
     }
   }
+  // x where c holds, else y, by a branch and a temporary
+  Inst* branchSelect(Inst* c, Inst* x, Inst* y, u8 ty) {
+    u32 tv = newTemp(ty);
+    Block* th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+    condbr(c, th, el);
+    seal(th);
+    seal(el);
+    cur = th;
+    writeVar(tv, cur, x);
+    br(join);
+    cur = el;
+    writeVar(tv, cur, y);
+    br(join);
+    seal(join);
+    cur = join;
+    return readVar(tv, join);
+  }
+  Inst* select(Inst* c, Inst* x, Inst* y, u8 ty) {
+    if (isC(c)) return c->imm ? x : y;
+    Inst* i = emit(Op::Select, c, x);
+    addArg(i, y);
+    i->ty = ty;
+    return i;
+  }
+  // sqrt, abs, min, max and fma: float operations, integers by selects
+  Inst* builtin(Expr* e) {
+    Type* t = e->ty->plain();
+    u8 ty = ity(t);
+    Inst* a = rval(e->args[0]);
+    Inst* b = e->args.n > 1 ? rval(e->args[1]) : nullptr;
+    Inst* c = e->args.n > 2 ? rval(e->args[2]) : nullptr;
+    if (t->isFloat()) {
+      Op op = Op::FSqrt;
+      switch ((Builtin)e->builtin) {
+      case BI_ABS: op = Op::FAbs; break;
+      case BI_MIN: case BI_MAX:
+        if (!(M.features & FT_FMINMAX))
+          return branchSelect(e->builtin == BI_MIN ? fbin(Op::FLt, a, b) : fbin(Op::FLt, b, a), a, b, ty);
+        op = e->builtin == BI_MIN ? Op::FMin : Op::FMax;
+        break;
+      case BI_FMA: op = Op::FMA; break;
+      default: break;
+      }
+      Inst* i = emit(op, a, b);
+      if (c) addArg(i, c);
+      i->ty = ty;
+      return i;
+    }
+    bool s = t->sign;
+    switch ((Builtin)e->builtin) {
+    case BI_ABS: return s ? norm(select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t) : a;
+    case BI_MIN: return select(bin(s ? Op::LtS : Op::LtU, a, b), a, b, ty);
+    default: return select(bin(s ? Op::LtS : Op::LtU, b, a), a, b, ty);
+    }
+  }
+
   // value conversions between integer and float, and between float widths
   Inst* conv(Op op, Inst* a, u8 ty, bool sign) {
     Inst* i = emit(op, a);
@@ -808,6 +864,7 @@ struct Lower {
   // a call's value; for an aggregate result the address of a copy
   Inst* call(Expr* e) {
     Vec<Inst*> av;
+    if (e->builtin && e->builtin != BI_SYSCALL) return builtin(e);
     if (e->builtin) {
       // system call arguments are words
       for (Expr* a : e->args) {

@@ -13,7 +13,7 @@ static const char* names[OP_COUNT] = {
   "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr", "isel",
   "lbz", "lhz", "lha", "lwz", "lwa", "ld", "stb", "sth", "stw", "std",
   "bc", "sc", "mflr", "mtlr", "stdu",
-  "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fcmpu",
+  "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fsqrt", "fabs", "fmadd", "fcmpu",
   "fcfid", "fctidz", "mtvsrd", "mfvsrd",
   "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "slwi", "srwi", "srawi", "clrlwi",
   "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
@@ -39,7 +39,9 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization
   // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
-  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT)) | FT_BSWAP_MEM | FT_MISALIGNED;
+  // fsqrt on POWER, not on the G3 and G4; fmadd on all
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT)) | FT_BSWAP_MEM | FT_MISALIGNED |
+             FT_FMA;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
@@ -400,6 +402,12 @@ struct PpcEmitter : Emitter {
     }
     case FMUL: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 6 | 25u << 1); break;
     case FNEG: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 40u << 1); break;
+    case FSQRT: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | 22u << 1); break;
+    case FABS: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 264u << 1); break;
+    // frD = frA * frC + frB
+    case FMADD:
+      b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | 29u << 1);
+      break;
     case FRSP: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 12u << 1); break;
     case FCMPU: b32(63u << 26 | (d & 31) << 16 | (a & 31) << 11); break;  // cr0
     case FCFID: b32((m.imm & 1 ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 974u : 846u) << 1); break;

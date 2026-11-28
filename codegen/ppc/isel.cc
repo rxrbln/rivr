@@ -267,6 +267,17 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), 0)); break;
+    case ::Op::FAbs: put(mI(FABS, v(i), reg(a), 0)); break;
+    case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
+    case ::Op::FMA: {
+      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      MInst m = mR(FMADD, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = rc;
+      m.imm = single;
+      put(m);
+      break;
+    }
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe: {
       MInst c = mP(FCMPU);
       c.nu = 2;
@@ -488,6 +499,7 @@ struct Sel : ISel {
     }
     case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
+    case ::Op::FSqrt: case ::Op::FAbs: case ::Op::FMA:
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);

@@ -408,7 +408,13 @@ Working end to end on all targets:
   stored; any other `Bswap` is expanded first. RISC-V has no guaranteed
   misaligned access, so combined accesses turn back into byte accesses
   there unless Zicclsm is enabled; without Zbb it also has no rotates or
-  byte reversal. `--no-feature LIST` (or `all`) drops
+  byte reversal. Square root and fused multiply-add without instructions
+  (features `fsqrt`, `fma`: the G3 and G4 have no `fsqrt`, x86-64 has
+  FMA3 from AVX2 on) call `__rv_sqrt`/`__rv_sqrtf` (fdlibm's bit by bit
+  square root) and `__rv_fma`/`__rv_fmaf` (musl's), both correctly
+  rounded; float `min` and `max` without `fminmax` (instructions with
+  exactly `a < b ? a : b` semantics: x86 `minsd`/`maxsd`, AArch64
+  `fcmp` and `fcsel`) branch in the front end. `--no-feature LIST` (or `all`) drops
   features to run the fallbacks on any target. 64-bit integers on 32-bit
   targets remain the job of legalization, which calls `__muldi3` for
   products when the target cannot multiply.
@@ -969,6 +975,15 @@ fn i64 main() {
   fixed arrays `[T; N]` (`N` a positive integer constant expression,
   `[u8; SIZE * 2]`), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
+- **Builtins:** `sqrt(x)` and `fma(a, b, c)` of `f32`/`f64` (correctly
+  rounded; `fma` rounds `a * b + c` once), `abs(x)`, `min(a, b)` and
+  `max(a, b)` of integers and floats; the operands share one type (a
+  literal takes the others'), which is the result's. Float `min`/`max`
+  are `a < b ? a : b` and `a > b ? a : b` (so the second operand where
+  they compare unordered or equal), integer `abs` of the minimum wraps,
+  `abs` of a float clears its sign. A function of the same name the
+  program defines comes first. In the IR: `FSqrt`, `FAbs`, `FMin`,
+  `FMax`, `FMA`; integers by `Select`.
 - **null:** `null` is the zero pointer of the pointer or function type its
   context expects (`*Node n = null;`, `p != null`, `null == p`, `if c {
   p } else { null }`, arguments, constant initializers); without such a

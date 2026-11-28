@@ -292,10 +292,10 @@ fn i32 lu_factor(i32 M, i32 N, **f64 A, *i32 pivot) {
     while j < minMN {
         // the pivot in column j
         i32 jp = j;
-        f64 t = if A[j][j] < 0.0 { -A[j][j] } else { A[j][j] };
+        f64 t = abs(A[j][j]);
         i32 i = j + 1;
         while i < M {
-            f64 ab = if A[i][j] < 0.0 { -A[i][j] } else { A[i][j] };
+            f64 ab = abs(A[i][j]);
             if ab > t { jp = i; t = ab; }
             i += 1;
         }

@@ -200,6 +200,16 @@ struct Expander {
         if (Inst* r = mulConst(x, (u64)y->imm & mask(W))) return r;
       return call(W == 64 ? "__muldi3" : "__mulsi3", i->args[0], i->args[1]);
     }
+    // square root and fused multiply-add without instructions: the prelude's helpers
+    case Op::FSqrt: case Op::FMA: {
+      if (has(i->op == Op::FSqrt ? FT_FSQRT : FT_FMA)) return nullptr;
+      bool f = i->ty == IT_F32;
+      Inst* c = call(i->op == Op::FSqrt ? (f ? "__rv_sqrtf" : "__rv_sqrt") : (f ? "__rv_fmaf" : "__rv_fma"), a,
+                     i->args.n > 1 ? i->args[1] : nullptr);
+      if (i->args.n > 2) addArg(c, i->args[2]);
+      c->ty = i->ty;
+      return c;
+    }
     // without selects: b ^ ((a ^ b) & -(c != 0)), branch free
     case Op::Select: {
       if (has(FT_SELECT)) return nullptr;

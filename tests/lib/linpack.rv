@@ -6,8 +6,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn f64 abs_f64(f64 x) { if x < 0.0 { -x } else { x } }
-
 fn matgen(*f64 a, i32 lda, i32 n, *f64 b, *f64 norma) {
     i32 init = 1325;
     *norma = 0.0;
@@ -183,19 +181,19 @@ fn i32 idamax(i32 n, *f64 dx, i32 incx) {
     i32 itemp = 0;
     if incx != 1 {
         i32 ix = 1;
-        f64 dmax = abs_f64(dx[0]);
+        f64 dmax = abs(dx[0]);
         ix = ix + incx;
         i32 i = 1;
         while i < n {
-            if abs_f64(dx[ix]) > dmax { itemp = i; dmax = abs_f64(dx[ix]); }
+            if abs(dx[ix]) > dmax { itemp = i; dmax = abs(dx[ix]); }
             ix = ix + incx;
             i += 1;
         }
     } else {
-        f64 dmax = abs_f64(dx[0]);
+        f64 dmax = abs(dx[0]);
         i32 i = 1;
         while i < n {
-            if abs_f64(dx[i]) > dmax { itemp = i; dmax = abs_f64(dx[i]); }
+            if abs(dx[i]) > dmax { itemp = i; dmax = abs(dx[i]); }
             i += 1;
         }
     }

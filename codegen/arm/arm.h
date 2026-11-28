@@ -38,6 +38,9 @@ enum Op : u16 {
   // scalar FP, imm = type field (0 S, 1 D, 3 H); conversions add flags
   FADD, FSUB, FMUL, FDIV,   // rd, rn, rm
   FNEG,                     // rd, rn
+  FSQRT, FABS,              // rd, rn
+  FCSEL,                    // rd, rn, rm, imm = type | condition << 4: rd = cond ? rn : rm
+  FMADD,                    // rd, rn, rm, ra: rd = ra + rn * rm rounded once
   FCMP,                     // rn, rm
   FCVT,                     // rd, rn; imm = dst type | src type << 4
   SCVTF, UCVTF,             // float from 64-bit int

@@ -11,7 +11,7 @@ static const char* names[OP_COUNT] = {
   "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
   "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "madd", "msub", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
-  "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fcmp", "fcvt",
+  "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fsqrt", "fabs", "fcsel", "fmadd", "fcmp", "fcvt",
   "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
   "b.cc", "cbnz", "cbz", "svc",
   "add.v", "sub.v", "mul.v", "and.v", "orr.v", "eor.v", "fadd.v", "fsub.v", "fmul.v", "fdiv.v",
@@ -49,7 +49,8 @@ ARM::ARM() {
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA |
+             FT_FMINMAX;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -404,6 +405,13 @@ struct A64Emitter : Emitter {
       break;
     }
     case FNEG: b32(0x1E214000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FSQRT: case FABS: b32((m.op == FSQRT ? 0x1E21C000u : 0x1E20C000u) | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FCSEL:
+      b32(0x1E200C00 | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | (u32)(m.imm >> 4) << 12 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case FMADD:
+      b32(0x1F000000 | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | E(m.r[3]) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
     case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case SCVTF: case UCVTF: case FCVTZS: case FCVTZU: {

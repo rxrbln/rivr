@@ -13,7 +13,7 @@ static const char* names[OP_COUNT] = {
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
   "cqo", "idiv", "div", "movi",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64", "sti8", "sti16", "sti32", "sti64",
-  "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "ucomi",
+  "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "fmin", "fmax", "fsqrt", "vfmadd", "ucomi",
   "cvtsi2f", "cvttf2si", "cvtf2f", "movq.fx", "movq.xf", "ldf", "stf",
   "syscall",
   "paddb", "paddw", "paddd", "paddq", "psubb", "psubw", "psubd", "psubq", "pand", "por", "pxor", "pmullw", "pcmpeqd",
@@ -41,7 +41,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX;
   // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
@@ -161,6 +161,7 @@ bool X86::enableExt(std::string_view name) {
   // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
+    features |= FT_FMA;
     ext = EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
@@ -171,6 +172,8 @@ bool X86::enableExt(std::string_view name) {
     return true;
   }
   if (name == "avx2") {
+    // FMA3 came with AVX2 (Haswell, Excavator)
+    features |= FT_FMA;
     ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.caps[2] |= VC_MUL;
@@ -448,6 +451,10 @@ struct X64Emitter : Emitter {
       rr(sse(m), false, {0x0F, op[m.op - FADD]}, r0, r2);
       break;
     }
+    case FMIN: case FMAX: rr(sse(m), false, {0x0F, (u8)(m.op == FMIN ? 0x5D : 0x5F)}, r0, r2); break;
+    case FSQRT: rr(sse(m), false, {0x0F, 0x51}, r0, r1); break;
+    // VEX.LIG.66.0F38 B9, W1 for doubles
+    case VFMADD: { MInst e = m; e.aux = X_VEX | X_V128 | (m.aux ? (u32)X_W : 0u); vx(e, 0x66, 2, 0xB9, r0, r2, m.r[3], false); break; }
     case FAND: case FANDN: case FOR: case FXOR: {
       static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
       rr(0x66, false, {0x0F, op[m.op - FAND]}, r0, r2);

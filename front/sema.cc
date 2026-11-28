@@ -151,7 +151,13 @@ struct Sema {
   Sym symSyscall, symMain;
   bool program = true;
 
-  Sema(Module& mod) : m(mod) { symSyscall = strtab.intern("syscall"); symMain = strtab.intern("main"); }
+  Sym symBuiltin[BI_FMA + 1];
+  Sema(Module& mod) : m(mod) {
+    symSyscall = strtab.intern("syscall");
+    symMain = strtab.intern("main");
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma"};
+    for (u32 k = 0; k <= BI_FMA; k++) symBuiltin[k] = strtab.intern(names[k]);
+  }
 
   static bool bad(Type* t) { return t->isErr(); }
   Func* findFn(Sym s) { return s < fnBySym.n ? fnBySym[s] : nullptr; }
@@ -800,9 +806,11 @@ struct Sema {
         if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool)
           errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
       }
-      e->builtin = 1;
+      e->builtin = BI_SYSCALL;
       return types.ti64;
     }
+    for (u32 k = BI_SQRT; k <= BI_FMA; k++)
+      if (e->sym == symBuiltin[k] && !findFn(e->sym)) return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
     if (!f) {
       errorAt(e->loc, "undefined function '%s'", S(e->sym));
@@ -822,6 +830,35 @@ struct Sema {
     }
     e->fn = f;
     return f->ret;
+  }
+
+  // sqrt and fma of floats, abs, min and max of numbers: the operands of
+  // one type (literals take the others'), which is the result's
+  Type* builtin(Expr* e, Builtin k) {
+    static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3};
+    static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma"};
+    if (e->args.n != arity[k]) {
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", names[k], arity[k], arity[k] == 1 ? "" : "s", e->args.n);
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
+    // the first operand that is no literal gives the type
+    Type* t = nullptr;
+    for (Expr* a : e->args)
+      if (!isLit(a)) { t = value(a, nullptr); break; }
+    if (!t) t = value(e->args[0], k == BI_SQRT || k == BI_FMA ? types.tf64 : nullptr);
+    for (Expr* a : e->args)
+      if (!a->ty) same(a->loc, value(a, t), t);
+      else if (a->ty != t) same(a->loc, a->ty, t);
+    if (bad(t)) return t;
+    t = t->plain();
+    bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64);
+    if ((k == BI_SQRT || k == BI_FMA) ? !fl : !(fl || t->isArith())) {
+      errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
+      return types.terr;
+    }
+    e->builtin = (u8)k;
+    return t;
   }
 
   static bool castable(Type* from, Type* to) {

@@ -227,7 +227,7 @@ fn i32 rv_rempio2(f64 x, *f64 y) {
         return -1;
     }
     if ix <= 0x413921fb {
-        f64 t = if x < 0.0 { -x } else { x };
+        f64 t = abs(x);
         i32 n = (t * 6.36619772367581382433e-01 + 0.5) as i32;
         f64 dn = n as f64;
         f64 r = t - dn * 1.57079632673412561417e+00;

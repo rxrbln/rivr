@@ -29,6 +29,9 @@ enum class Op : u8 {
   FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
   IToF, FToI,          // sign: signed integer side, FToI truncates
   FConv,               // float to float of another width
+  // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
+  // a > b ? a : b, fused multiply-add a * b + c rounded once
+  FSqrt, FAbs, FMin, FMax, FMA,
   // 32-bit targets
   Ext64, Trunc64,      // word to IT_I64 (sign) and back
   MulHU,               // high word of the unsigned word product
@@ -197,7 +200,10 @@ enum Feature : u32 {
   FT_MISALIGNED = 64,  // wide loads and stores at any address
   FT_VEC = 128,        // scalable vectors, the loop vectorizer targets them
   FT_SELECT = 256,     // word selects (cmov, csel, isel)
-  FT_ALL = 511,
+  FT_FSQRT = 512,      // float square root
+  FT_FMA = 1024,       // fused multiply-add
+  FT_FMINMAX = 2048,   // FMin and FMax (else the front end branches)
+  FT_ALL = 4095,
 };
 const char* featureName(u32 bit);
 

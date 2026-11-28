@@ -30,6 +30,7 @@ const OpInfo info[OP_COUNT] = {
   // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
   {"fadd", F_FP, 0x53, 7, 0x00}, {"fsub", F_FP, 0x53, 7, 0x01}, {"fmul", F_FP, 0x53, 7, 0x02},
   {"fdiv", F_FP, 0x53, 7, 0x03}, {"fsgnjn", F_FP, 0x53, 1, 0x04},
+  {"fsqrt", F_FP, 0x53, 7, 0x0B}, {"fsgnjx", F_FP, 0x53, 2, 0x04}, {"fmadd", F_R4, 0x43, 7, 0},
   {"feq", F_FP, 0x53, 2, 0x14}, {"flt", F_FP, 0x53, 1, 0x14}, {"fle", F_FP, 0x53, 0, 0x14},
   {"fcvt.f.f", F_FP, 0x53, 7, 0x08}, {"fcvt.f.i", F_FP, 0x53, 7, 0x1A}, {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
   {"fmv.f.x", F_FP, 0x53, 0, 0x1E}, {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
@@ -110,7 +111,7 @@ RISCV::RISCV() {
   elfMachine = 243; // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
-  features = FT_MUL | FT_DIV;  // RV64GC; Zbb adds rotates and byte reversal
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA;  // RV64GC; Zbb adds rotates and byte reversal
   elfAbs32 = 1;     // R_RISCV_32
   elfAbsWord = 2;   // R_RISCV_64
   elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
@@ -349,6 +350,11 @@ struct RvEmitter : Emitter {
     case F_JAL: b32(encJ(m.r[0], m.imm)); break;
     case F_JALR: b32(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
     case F_SYS: b32(0x00000073); break;
+    // rd, rs1, rs2, rs3 with the dynamic rounding mode
+    case F_R4:
+      b32(in.opc | (m.r[0] & 31) << 7 | 7u << 12 | (m.r[1] & 31) << 15 | (m.r[2] & 31) << 20 | ((u32)m.imm & 3) << 25 |
+          (m.r[3] & 31) << 27);
+      break;
     case F_FP: {
       u32 fmt = (u32)m.imm & 3, rs2 = 0;
       switch (m.op) {

@@ -1,0 +1,14 @@
+// error: 'sqrt' takes 1 argument, 2 given
+// error: 'sqrt' of 'i64'
+// error: 'abs' of 'bool'
+// error: mismatched types: expected 'f64', found 'f32'
+// error: 'fma' takes 3 arguments, 1 given
+fn main() {
+    f64 a = sqrt(1.0, 2.0);
+    i64 n = 4;
+    i64 b = sqrt(n);
+    bool c = abs(true);
+    f32 x = 1.5;
+    f64 m = min(2.0, x);
+    f64 f = fma(1.0);
+}

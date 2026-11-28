@@ -72,13 +72,15 @@ struct Stmt;
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
+// builtin calls: syscall and the numeric functions a program may also define
+enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA };
 enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
 
 struct Expr {
   EK k = EK::Int;
   Tok op = T_EOF;
   bool neg = false;      // negated numeric literal
-  u8 builtin = 0;        // 1: syscall
+  u8 builtin = 0;        // a Builtin
   Loc loc;
   Type* ty = nullptr;
   u64 ival = 0;          // integer value, float bit pattern after sema

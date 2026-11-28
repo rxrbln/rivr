@@ -32,6 +32,8 @@ enum Op : u16 {
   LFS, LFD, STFS, STFD,                  // like the integer loads and stores
   FADD, FSUB, FMUL, FDIV,                // d, a, b; imm = 1 for single precision
   FNEG, FRSP,                            // d, a
+  FSQRT, FABS,                           // d, a; FSQRT imm = 1 for single (POWER)
+  FMADD,                                 // d, a, b, c: d = a * b + c rounded once; imm = single
   FCMPU,                                 // a, b into cr0
   FCFID, FCTIDZ,                         // d, a in FPRs; imm = single | unsigned << 1
   MTVSRD, MFVSRD,                        // bit moves between register files (POWER8)

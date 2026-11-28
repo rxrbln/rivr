@@ -56,6 +56,31 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), t)); break;
+    case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), t)); break;
+    case ::Op::FAbs: put(mI(FABS, v(i), reg(a), t)); break;
+    // fcmp and fcsel: MI and GT are false for unordered operands, as a < b and a > b
+    case ::Op::FMin: case ::Op::FMax: {
+      u32 ra = reg(a), rb = reg(b);
+      MInst c = mP(FCMP);
+      c.nu = 2;
+      c.r[0] = ra;
+      c.r[1] = rb;
+      c.imm = t;
+      put(c);
+      MInst s = mR(FCSEL, v(i), ra, rb);
+      s.imm = t | (u32)(i->op == ::Op::FMin ? MI : GT) << 4;
+      put(s);
+      break;
+    }
+    case ::Op::FMA: {
+      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      MInst m = mR(FMADD, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = rc;
+      m.imm = t;
+      put(m);
+      break;
+    }
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe: {
       MInst c = mP(FCMP);
       c.nu = 2;
@@ -589,6 +614,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
+    case ::Op::FSqrt: case ::Op::FAbs: case ::Op::FMin: case ::Op::FMax: case ::Op::FMA:
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);

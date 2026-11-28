@@ -25,6 +25,8 @@ enum Op : u16 {
   // F/D (and later Zfh/Q): imm holds the fmt field, conversions add flags
   FLW, FLD, FSW, FSD,
   FADD, FSUB, FMUL, FDIV, FSGNJN,
+  FSQRT, FSGNJX,             // d, a / d, a, a (fabs)
+  FMADD,                     // d, a, b, c: d = a * b + c rounded once (R4)
   FEQ, FLT, FLE,             // int rd
   FCVT_FF,                   // imm = dst fmt | src fmt << 4
   FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
@@ -65,7 +67,7 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty
 // F_R1: R-type with one source and a fixed rs2 field
 // F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
 // F_VM a mask unary (vs1 field fixed in rs2)
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM };
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4 };
 // optional extensions
 enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2, EXT_V = 4, EXT_ZVBB = 8 };
 

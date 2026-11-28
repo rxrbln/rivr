@@ -44,6 +44,9 @@ enum Op : u16 {
   // scalar SSE, aux = precision (0 single F3, 1 double F2); two-address like ALU ops
   FADD, FSUB, FMUL, FDIV,                // d, d, b
   FAND, FANDN, FOR, FXOR,                // d, d, b (packed bit operations)
+  FMIN, FMAX,                            // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
+  FSQRT,                                 // d, s
+  VFMADD,                                // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
   UCOMI,                                 // a, b
   CVTSI2F, CVTTF2SI,                     // d, s with a 64-bit integer side
   CVTF2F,                                // d, s; imm = source precision
