@@ -48,7 +48,9 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc; export QEMU_CPU=g3 ;;  # classic FPU without fcfid or VSX
 	esac
-	if [ "$(uname -m)" = "$m" ]; then echo ""; else echo "qemu-$m"; fi
+	if [ "$(uname -m)" = "$m" ]; then echo ""
+	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
+	else echo "qemu-$m"; fi
 }
 
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
@@ -139,6 +141,9 @@ run_all() {
 	done
 }
 
+# REMOTE=user@host runs its target's programs on that machine instead of qemu
+[ -n "$REMOTE" ] && { export REMOTE; REMOTE_M=$(tests/remote.sh -m) || exit 1; }
+
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
 	for OPT in $OPTS; do
@@ -225,7 +230,8 @@ for TARGET in $TARGETS; do
 			run_all
 			[ $TARGET = ppc ] && export QEMU_CPU=g3
 			k=0
-			for var in $(vector_variants $TARGET); do
+			# the CPU models need qemu
+			[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do
 				k=$((k+1))
 				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
 				# a CPU model needs qemu, also for the host

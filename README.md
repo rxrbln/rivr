@@ -455,6 +455,7 @@ Working end to end on all targets:
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels
+REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
@@ -466,6 +467,12 @@ Every test runs for each target at `-O0` and `-O1`. Each test compares the exit 
 if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
+
+With `REMOTE=user@host`, the programs of the target matching that
+machine (`uname -m`) run there instead of under qemu, over one shared ssh
+connection (`tests/remote.sh`, each executable in its own temporary
+directory). The vector length variants need qemu CPU models and are
+skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
