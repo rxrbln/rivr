@@ -403,7 +403,7 @@ struct Parser {
     Tok k = cur().k;
     if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN) return false;
     u32 save = i;
-    bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI);
+    bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI || at(i + 1).k == T_LPAREN);
     i = save;
     return ok;
   }
@@ -416,6 +416,15 @@ struct Parser {
     s->loc = cur().loc;
     s->name = expect(T_IDENT).sym;
     if (accept(T_ASSIGN)) s->e = expr();
+    else if (accept(T_LPAREN)) {
+      // T x(args): constructed
+      s->ctor = true;
+      Vec<Expr*> args;
+      if (!is(T_RPAREN))
+        do args.push(expr()); while (accept(T_COMMA));
+      expect(T_RPAREN);
+      s->cargs = A.slice(args);
+    }
     expect(T_SEMI);
     return s;
   }
@@ -557,8 +566,27 @@ struct Parser {
     // no return type when the name is directly followed by '('
     if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = type();
     f->name = expect(T_IDENT).sym;
+    params(f, nullptr);
+    f->body = body();
+    return f;
+  }
+  // (params) of f, after 'this' of a member function of d
+  void params(Func* f, StructDecl* d) {
     expect(T_LPAREN);
     Vec<Param> ps;
+    if (d) {
+      Param p{};
+      p.mut = false;
+      p.loc = f->loc;
+      p.name = strtab.intern("this");
+      p.te = A.make<TypeExpr>();
+      p.te->k = TypeExpr::Ptr;
+      p.te->loc = f->loc;
+      p.te->elem = A.make<TypeExpr>();
+      p.te->elem->loc = f->loc;
+      p.te->elem->name = d->name;
+      ps.push(p);
+    }
     if (!is(T_RPAREN)) {
       do {
         Param p{};
@@ -571,11 +599,16 @@ struct Parser {
     }
     expect(T_RPAREN);
     f->params = A.slice(ps);
-    f->body = body();
-    return f;
+  }
+  Sym memberSym(Sym s, const char* m, u32 n = ~0u) {
+    std::string x = std::string(S(s)) + "." + m;
+    if (n != ~0u) x += "." + std::to_string(n);
+    return strtab.intern(x.c_str());
   }
 
-  // struct Name { type field; ... }, union likewise
+  // struct Name { [pub] type field; [pub] [static] fn ...; [pub] Name(...)
+  // {...}; [pub] ~Name() {...} }, union likewise; the member functions
+  // are functions of the module, named Name.member
   StructDecl* structDecl() {
     StructDecl* d = A.make<StructDecl>();
     d->isUnion = accept(T_UNION);
@@ -585,7 +618,41 @@ struct Parser {
     expect(T_LBRACE);
     Vec<Field> fs;
     while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
+      bool pub = accept(T_PUB);
+      // a field of a function type is a type, a name and ';'
+      u32 save = i;
+      bool fnField = is(T_FN) && skipType() && is(T_IDENT) && at(i + 1).k == T_SEMI;
+      i = save;
+      if (!fnField && (is(T_STATIC) || is(T_FN) || is(T_INLINE))) {
+        bool st = accept(T_STATIC);
+        Func* f = A.make<Func>();
+        f->inlineHint = accept(T_INLINE);
+        f->loc = cur().loc;
+        expect(T_FN);
+        if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = type();
+        f->mname = expect(T_IDENT).sym;
+        f->name = memberSym(d->name, S(f->mname));
+        params(f, st ? nullptr : d);
+        f->body = body();
+        member(d, f, st ? MK_STATIC : MK_METHOD, pub);
+        continue;
+      }
+      if (is(T_TILDE) || (is(T_IDENT) && cur().sym == d->name && at(i + 1).k == T_LPAREN)) {
+        bool dtor = accept(T_TILDE);
+        Func* f = A.make<Func>();
+        f->loc = cur().loc;
+        Token& n = expect(T_IDENT);
+        if (n.k == T_IDENT && n.sym != d->name) err(n.loc, "a destructor is named after its struct, '~%s'", S(d->name));
+        params(f, d);
+        if (dtor && f->params.n > 1) err(f->loc, "a destructor takes no parameters");
+        f->mname = d->name;
+        f->name = dtor ? memberSym(d->name, (std::string("~") + S(d->name)).c_str()) : memberSym(d->name, S(d->name), f->params.n - 1);
+        f->body = body();
+        member(d, f, dtor ? MK_DTOR : MK_CTOR, pub);
+        continue;
+      }
       Field f;
+      f.pub = pub;
       f.te = type();
       f.loc = cur().loc;
       f.name = expect(T_IDENT).sym;
@@ -595,6 +662,19 @@ struct Parser {
     expect(T_RBRACE);
     d->fields = A.slice(fs);
     return d;
+  }
+
+  void member(StructDecl* d, Func* f, u8 kind, bool pub) {
+    f->owner = d;
+    f->member = kind;
+    f->mpub = pub;
+    f->index = m.funcs.n;
+    m.funcs.push(f);
+    d->funcs.push(f);
+    if (kind == MK_DTOR) {
+      if (d->dtor) err(f->loc, "'%s' has more than one destructor", S(d->name));
+      d->dtor = f;
+    }
   }
 
   // enum [base] Name { Item [= value], ... }

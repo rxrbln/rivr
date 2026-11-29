@@ -68,6 +68,13 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Labels are Java/Go style: `rows: while ...`, `break rows;`, `continue rows;`.
 - `defer stmt;` is a core statement (scope exit, last first, like Zig);
   destructors desugar to it.
+- Classes are `struct` with member functions (no `class` keyword), in
+  rivr's `fn` syntax with `pub` per member: `pub Name(...)` constructors
+  (chosen by argument count), `pub ~Name()`, `pub fn`, `pub static fn`;
+  `T x(args);` constructs. Member privacy is per type like C++ (only the
+  struct's member functions use non-pub members; structs without member
+  functions keep open fields). A struct with a destructor is not
+  copyable (pass pointers). Inheritance and virtual functions come next.
 
 ## Working rules
 

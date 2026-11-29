@@ -1160,6 +1160,9 @@ struct Lower {
         writeVar(v->id, cur, val);
         dbgValue(v->id, val);
       }
+      // the struct overlay: constructed, and destroyed when the block is left
+      if (s->lhs) rval(s->lhs);
+      if (s->else_) defers.push(s->else_);
       break;
     }
     case SK::Assign: {

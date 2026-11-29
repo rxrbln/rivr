@@ -1,0 +1,61 @@
+// flags: --error-limit 0
+// error: constructors of 'Twice' need different numbers of parameters
+// error: 'v' is a field and a member function of 'Twice'
+// error: duplicate member function 'g'
+// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: globals of 'File', which has a constructor or destructor, are not supported yet
+// error: field 'fd' used in the static member function 'make'
+// error: field 'fd' of 'File' is private
+// error: member function 'hidden' of 'File' is private
+// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has a destructor and cannot be copied, pass a pointer
+// error: 'File' has no constructor with 0 arguments
+// error: 'File' has no constructor with 2 arguments
+// error: 'Plain' has no constructor
+// error: constructor 'Locked' of 'Locked' is private
+// error: destructor 'Locked' of 'Locked' is private
+// error: arrays of 'File', which has a constructor or destructor, are not supported yet
+// error: member function 'get' of 'File' is called, not used as a value
+// error: member function call on a temporary, store it in a variable first
+struct File {
+    i64 fd;
+    pub File(i64 f) { fd = f; }
+    pub ~File() { fd = -1; }
+    fn hidden() {}
+    pub fn i64 get() { fd }
+    pub static fn i64 make() { fd }
+}
+struct Locked {
+    Locked() {}
+    ~Locked() {}
+}
+struct Twice {
+    i64 v;
+    pub Twice(i64 a) { v = a; }
+    pub Twice(i64 b) { v = b; }
+    pub fn v() {}
+    pub fn g() {}
+    pub fn g() {}
+}
+struct Plain { i64 x; }
+File global(3);
+fn File open() { File f(1); f }
+fn take(File f) {}
+fn File mk() { File f(2); return f; }
+fn main() {
+    File a(1);
+    i64 x = a.fd;
+    a.hidden();
+    File b = a;
+    File c(2);
+    c = a;
+    File d;
+    File e(1, 2);
+    Plain p(1);
+    Locked l;
+    [File; 2] arr;
+    auto m = a.get;
+    i64 t = mk().get();
+}

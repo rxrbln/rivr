@@ -1,0 +1,103 @@
+// exit: 42
+// the struct overlay: member functions with an implicit 'this', static
+// ones, constructors chosen by their number of arguments, destructors
+// run when the block is left (end, return, break, continue; the last
+// constructed first), members constructed in field order before the
+// constructor's body and destroyed after the destructor's, last first
+i64 trail = 0;
+fn note(i64 d) { trail = trail * 10 + d; }
+
+struct Counter {
+    i64 n;                                  // private: only for members
+    pub Counter(i64 start) { n = start; }
+    pub Counter() { n = 7; }
+    pub ~Counter() { note(n % 10); }
+    pub fn add(i64 k) { n += k; }
+    pub fn i64 get() { n }
+    pub fn bump() { add(1); this.add(1); }  // unqualified: this.add
+    pub static fn i64 twice(i64 x) { x * 2 }
+}
+
+struct Logged {
+    pub i64 id;
+    pub Logged() { id = 1; note(1); }
+    pub ~Logged() { note(2); }
+}
+
+// members: a constructs, then b, then the body; destroyed b, a after the body
+struct Pair {
+    Logged a;
+    Counter b;
+    pub Pair() { note(3); }
+    pub ~Pair() { note(4); }
+    pub fn i64 sum() { a.id + b.get() }
+}
+
+// no constructor of its own: an implicit one constructs its member
+struct Holder {
+    Logged l;
+    pub i64 x;
+}
+
+fn i64 scoped() {
+    trail = 0;
+    {
+        Counter a(1);
+        Counter b(2);
+        a.add(b.get());                     // a: 3
+    }                                       // b then a: 2, 3
+    trail
+}
+
+fn i64 early(i64 k) {
+    Counter c(k);
+    if k > 5 { return c.get() + 1; }        // the result before the destructor
+    c.get()
+}
+
+fn i64 loop() {
+    trail = 0;
+    for (i64 i = 0; i < 4; i += 1) {
+        Counter c(i);
+        if i == 1 { continue; }
+        if i == 2 { break; }
+    }
+    trail
+}
+
+fn i64 through(*Counter p) { p.bump(); p.get() }
+
+// a field of a function type beside member functions, called through
+fn i64 inc(i64 x) { x + 1 }
+struct Op {
+    pub fn i64(i64) f;
+    pub fn i64 apply(i64 x) { f(x) + this.f(0) }
+}
+
+fn i64 main() {
+    i64 bad = 0;
+    if scoped() != 23 { bad += 1; }
+    trail = 0;
+    if early(6) != 7 || trail != 6 { bad += 2; }
+    if loop() != 12 { bad += 4; }
+    trail = 0;
+    {
+        Pair p;
+        if p.sum() != 8 { bad += 8; }       // a.id 1 + b's default 7
+        if trail != 13 { bad += 16; }       // a, b (no note), the body
+    }
+    if trail != 13472 { bad += 32; }        // the body, b, a
+    trail = 0;
+    {
+        Holder h;
+        h.x = 5;
+        if trail != 1 || h.x != 5 { bad += 64; }
+    }
+    if trail != 12 { bad += 128; }
+    Counter c(40);
+    if through(&c) != 42 { bad += 256; }
+    Op op;
+    op.f = inc;
+    if op.apply(1) != 3 || op.f(4) != 5 { bad += 512; }
+    Counter.twice(21) - bad
+}

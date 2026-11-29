@@ -120,6 +120,10 @@ struct Stmt {
   Stmt *then_ = nullptr, *else_ = nullptr;
   Slice<Stmt*> body;
   Slice<Case> cases;     // Switch: on e, without fallthrough
+  // Let: T x(args) gives constructor arguments (ctor); after sema lhs is
+  // the constructor call and else_ the destructor call deferred
+  Slice<Expr*> cargs;
+  bool ctor = false;
   Loc end;               // closing brace of a block
   Var* var = nullptr;
 };
@@ -128,16 +132,25 @@ struct Stmt {
 // multiple of the largest
 struct Field {
   Sym name = 0;
+  bool pub = false;  // of a struct with member functions: usable outside them
   Loc loc;
   TypeExpr* te = nullptr;
   Type* ty = nullptr;
   u64 off = 0;
 };
 
+// member functions (the struct overlay): methods, static ones,
+// constructors and the destructor, plain functions named Struct.member
+// with a first parameter 'this' (*Struct) but for static ones
+enum Member : u8 { MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR };
+
 struct StructDecl {
   Sym name = 0;
   Loc loc;
   Slice<Field> fields;
+  Vec<Func*> funcs;      // member functions, implicit ones included
+  Func* dtor = nullptr;  // explicit, or for members with destructors
+  u8 life = 0;           // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no
   Type* ty = nullptr;
   u64 size = 0;
   u32 align = 1;
@@ -196,6 +209,10 @@ struct Param {
 struct Func {
   Sym name = 0;
   Loc loc;
+  StructDecl* owner = nullptr;  // a member function
+  u8 member = MK_NONE;
+  Sym mname = 0;                // its member name
+  bool mpub = false;            // member usable outside the struct's functions
   Slice<Param> params;
   TypeExpr* retTe = nullptr;
   Type* ret = nullptr;

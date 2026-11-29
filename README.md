@@ -1247,6 +1247,42 @@ fn i64 main() {
   target's C calling convention, so C calls them too (the `obj` tests
   check every class of aggregate on every target against clang). Debug
   information describes structs with their members.
+- **Member functions** (C++-like classes on `struct`, an overlay the
+  checker resolves into the core language):
+
+  ```
+  struct Counter {
+      i64 n;                                  // private
+      pub Counter(i64 start) { n = start; }   // constructors
+      pub Counter() { n = 7; }
+      pub ~Counter() { total += n; }          // destructor
+      pub fn add(i64 k) { n += k; }           // methods, implicit 'this'
+      pub fn i64 get() { n }
+      pub static fn i64 twice(i64 x) { x * 2 }
+  }
+  Counter c(5);  c.add(1);  Counter.twice(c.get());
+  ```
+
+  A member function is a function named `Counter.add` with a first
+  parameter `this` (`*Counter`); `x.add(1)` calls it with `&x` (or the
+  pointer `x`), inside member functions fields and member functions are
+  found by their names first (`n`, `add(1)`, or `this.n`). `T x(args);`
+  calls the constructor with that many arguments, `T x;` the one without
+  (structs with constructors are always constructed); a destructor runs
+  when the variable's block is left, as a `defer` placed after the
+  declaration, so on every way out, the last constructed first. Fields of
+  types with constructors are constructed by their constructor without
+  arguments before each constructor's body (an implicit constructor if the
+  struct has none), fields with destructors destroyed after the
+  destructor's body, last first. In a struct with member functions,
+  members without `pub` are its own (used only by its member functions,
+  as in C++); structs without member functions keep all fields open. A
+  struct with a destructor (its own or of a field) cannot be copied: not
+  initialized from or assigned another value, nor passed or returned by
+  value (pass a pointer). Not yet: arrays and globals of such types,
+  inheritance and virtual member functions (next). After inlining objects
+  cost nothing: a local used through its member functions is promoted to
+  registers like any struct.
 - **Unions:** `union Bits { f64 d; u64 u; [u32; 2] w; }` declares fields
   that share their storage, all at offset 0, as in C: the size is the
   largest field's, rounded up to the largest alignment. Reading another

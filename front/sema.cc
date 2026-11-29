@@ -150,13 +150,14 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Sym symSyscall, symMain;
+  Sym symSyscall, symMain, symThis;
   bool program = true;
 
   Sym symBuiltin[BI_BITCAST + 1];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
+    symThis = strtab.intern("this");
     static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "bitcast"};
     for (u32 k = 0; k <= BI_BITCAST; k++) symBuiltin[k] = strtab.intern(names[k]);
   }
@@ -240,6 +241,12 @@ struct Sema {
     fn = outer;
     scopeBase = base;
     v->ty = t;
+    // no code runs before main yet
+    for (Type* e = t->plain(); e; e = e->kind == Type::Array ? e->elem->plain() : nullptr)
+      if (e->kind == Type::Struct && (hasCtors(e->sd) || needsDtor(e->sd) || s->ctor)) {
+        errorAt(s->loc, "globals of '%s', which has a constructor or destructor, are not supported yet", S(e->sd->name));
+        break;
+      }
     // a const scalar is a named constant
     if (!s->mut && s->e && s->e->k != EK::ArrayLit && t->kind != Type::Array && t->kind != Type::Struct && !t->vol) v->value = s->e;
     v->state = 2;
@@ -737,9 +744,262 @@ struct Sema {
     Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
     if (st->kind != Type::Struct) { errorAt(e->loc, "field access on '%s', not a struct or union", typeName(bt)); return types.terr; }
     for (Field& f : st->sd->fields)
-      if (f.name == e->sym) { e->ival = f.off; return st->vol ? types.volat(f.ty) : f.ty; }
+      if (f.name == e->sym) {
+        if (!access(st->sd, f.pub)) denied(e->loc, st->sd, "field", f.name);
+        e->ival = f.off;
+        return st->vol ? types.volat(f.ty) : f.ty;
+      }
+    if (memberFn(st->sd, e->sym)) {
+      errorAt(e->loc, "member function '%s' of '%s' is called, not used as a value", S(e->sym), S(st->sd->name));
+      return types.terr;
+    }
     errorAt(e->loc, "%s '%s' has no field '%s'", st->sd->what(), S(st->sd->name), S(e->sym));
     return types.terr;
+  }
+
+  // --- the struct overlay: member functions, constructors, destructors ---
+  Expr* mkExpr(EK k, Loc l) { Expr* e = m.A.make<Expr>(); e->k = k; e->loc = l; return e; }
+  static Field* fieldOf(StructDecl* d, Sym s) {
+    for (Field& f : d->fields)
+      if (f.name == s) return &f;
+    return nullptr;
+  }
+  static Func* memberFn(StructDecl* d, Sym s) {
+    for (Func* f : d->funcs)
+      if ((f->member == MK_METHOD || f->member == MK_STATIC) && f->mname == s) return f;
+    return nullptr;
+  }
+  static bool hasCtors(StructDecl* d) {
+    for (Func* f : d->funcs) if (f->member == MK_CTOR) return true;
+    return false;
+  }
+  static Func* ctorFor(StructDecl* d, u32 nargs) {
+    for (Func* f : d->funcs) if (f->member == MK_CTOR && f->params.n == nargs + 1) return f;
+    return nullptr;
+  }
+  // members without pub of a struct with member functions are its own
+  bool access(StructDecl* d, bool pub) { return !d->funcs.n || pub || (fn && fn->owner == d); }
+  void denied(Loc l, StructDecl* d, const char* what, Sym name) {
+    errorAt(l, "%s '%s' of '%s' is private", what, S(name), S(d->name));
+  }
+  // a struct with a destructor, its own or of a member, cannot be copied
+  bool needsDtor(StructDecl* d) {
+    if (d->life >= 2) return d->life == 2;
+    if (d->life == 1) return false;
+    d->life = 1;
+    bool any = d->dtor;
+    for (Field& f : d->fields) {
+      Type* t = f.ty ? f.ty->plain() : nullptr;
+      while (t && t->kind == Type::Array) t = t->elem->plain();
+      if (t && t->kind == Type::Struct && needsDtor(t->sd)) any = true;
+    }
+    d->life = any ? 2 : 3;
+    return any;
+  }
+  bool noCopy(Type* t) { t = t->plain(); return t->kind == Type::Struct && needsDtor(t->sd); }
+  void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, pass a pointer", typeName(t)); }
+  // a call whose function is known, its arguments from 'from' on unchecked
+  Type* resolvedCall(Expr* e, u32 from) {
+    Func* f = e->fn;
+    if (f != fn) f->used = true;
+    u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
+    if (e->args.n != f->params.n) {
+      const char* nm = f->member ? S(f->mname) : S(f->name);
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", nm, f->params.n - self, f->params.n - self == 1 ? "" : "s",
+              e->args.n - self);
+      noteAt(f->loc, "'%s' declared here", nm);
+    }
+    for (u32 k = from; k < e->args.n; k++) {
+      if (k >= f->params.n) { expr(e->args[k], nullptr); continue; }
+      Type* pt = f->params[k].var ? f->params[k].var->ty : types.terr;
+      same(e->args[k]->loc, value(e->args[k], pt), pt);
+    }
+    return f->ret;
+  }
+  // x.f(args) with f a member function of x's struct (x a value or a
+  // pointer): f(&x, args); Struct.f(args) of a static one
+  Type* memberCall(Expr* e) {
+    Expr* fe = e->a, *b = fe->a;
+    if (b->k == EK::Name && b->sym != symThis && !lookup(b->sym))
+      if (StructDecl* d = visible(structBySym, b->sym)) {
+        Func* f = memberFn(d, fe->sym);
+        if (!f || f->member != MK_STATIC) {
+          errorAt(fe->loc, "'%s' has no static member function '%s'", S(d->name), S(fe->sym));
+          for (Expr* a : e->args) expr(a, nullptr);
+          return types.terr;
+        }
+        if (!access(d, f->mpub)) denied(fe->loc, d, "member function", fe->sym);
+        e->a = nullptr;
+        e->fn = f;
+        return resolvedCall(e, 0);
+      }
+    Type* bt = expr(b, nullptr);
+    Type* st = bt->kind == Type::Ptr ? bt->elem->plain() : bt->plain();
+    Func* f = st->kind == Type::Struct ? memberFn(st->sd, fe->sym) : nullptr;
+    // a field of a function type is called through
+    if (!f) { fe->ty = field(fe, bt); return callThrough(e, bad(fe->ty) ? fe->ty : fe->ty->plain()); }
+    if (!access(st->sd, f->mpub)) denied(fe->loc, st->sd, "member function", fe->sym);
+    Vec<Expr*> args;
+    if (f->member != MK_STATIC) {
+      Expr* self = b;
+      if (bt->kind != Type::Ptr) {
+        if (!isPlace(b)) errorAt(b->loc, "member function call on a temporary, store it in a variable first");
+        else if (b->k == EK::Name && b->var) b->var->mem = true;
+        self = mkExpr(EK::AddrOf, b->loc);
+        self->a = b;
+        self->ty = types.ptr(bt);
+      }
+      args.push(self);
+    }
+    for (Expr* a : e->args) args.push(a);
+    e->args = m.A.slice(args);
+    e->a = nullptr;
+    e->fn = f;
+    return resolvedCall(e, f->member != MK_STATIC ? 1 : 0);
+  }
+  // in a member function, a name not declared locally may be a field:
+  // this.name; 1 when rewritten, 2 when reported
+  int implicitField(Expr* e) {
+    if (!fn || !fn->owner || lookupLocal(e->sym) || !fieldOf(fn->owner, e->sym)) return 0;
+    if (fn->member == MK_STATIC) {
+      errorAt(e->loc, "field '%s' used in the static member function '%s'", S(e->sym), S(fn->mname));
+      return 2;
+    }
+    Expr* t = mkExpr(EK::Name, e->loc);
+    t->sym = symThis;
+    e->k = EK::Field;
+    e->a = t;
+    return 1;
+  }
+  Expr* mkCall(Func* f, Expr* self, Loc l) {
+    Expr* c = mkExpr(EK::Call, l);
+    c->fn = f;
+    Vec<Expr*> args;
+    args.push(self);
+    c->args = m.A.slice(args);
+    return c;
+  }
+  Expr* addrOfField(Sym field, Loc l) {
+    Expr* t = mkExpr(EK::Name, l);
+    t->sym = symThis;
+    Expr* fe = mkExpr(EK::Field, l);
+    fe->a = t;
+    fe->sym = field;
+    Expr* a = mkExpr(EK::AddrOf, l);
+    a->a = fe;
+    return a;
+  }
+  Stmt* mkStmt(SK k, Loc l) { Stmt* s = m.A.make<Stmt>(); s->k = k; s->loc = l; return s; }
+  Stmt* mkBlock(Vec<Stmt*>& v, Loc l) { Stmt* b = mkStmt(SK::Block, l); b->body = m.A.slice(v); return b; }
+  Func* implicitMember(StructDecl* d, u8 kind) {
+    Func* f = m.A.make<Func>();
+    f->owner = d;
+    f->member = kind;
+    f->mname = d->name;
+    f->mpub = true;  // implicit members are public
+    f->loc = d->loc;
+    f->used = true;
+    std::string n = std::string(S(d->name)) + (kind == MK_DTOR ? ".~" + std::string(S(d->name)) : "." + std::string(S(d->name)) + ".0");
+    f->name = strtab.intern(n.c_str());
+    Vec<Param> ps;
+    Param p{};
+    p.mut = false;
+    p.loc = d->loc;
+    p.name = symThis;
+    p.te = m.A.make<TypeExpr>();
+    p.te->k = TypeExpr::Ptr;
+    p.te->loc = d->loc;
+    p.te->elem = m.A.make<TypeExpr>();
+    p.te->elem->loc = d->loc;
+    p.te->elem->name = d->name;
+    ps.push(p);
+    f->params = m.A.slice(ps);
+    Vec<Stmt*> none;
+    f->body = mkBlock(none, d->loc);
+    f->index = m.funcs.n;
+    m.funcs.push(f);
+    d->funcs.push(f);
+    return f;
+  }
+  // the member functions of d checked, and the implicit work: members of
+  // types with constructors constructed before each constructor's body
+  // (by their default constructor), members with destructors destroyed
+  // after the destructor's body, last first
+  void members(StructDecl* d) {
+    FileScope fs(curFile, d->loc.file);
+    for (u32 k = 0; k < d->funcs.n; k++) {
+      Func* f = d->funcs[k];
+      f->pub = d->pub && (f->mpub || f->member == MK_DTOR);
+      if (f->member == MK_CTOR || f->member == MK_DTOR) f->used = true;
+      if (d->isUnion && (f->member == MK_CTOR || f->member == MK_DTOR)) errorAt(f->loc, "a union has no constructors or destructor");
+      if (f->member == MK_METHOD || f->member == MK_STATIC) {
+        if (fieldOf(d, f->mname)) errorAt(f->loc, "'%s' is a field and a member function of '%s'", S(f->mname), S(d->name));
+        for (u32 j = 0; j < k; j++)
+          if ((d->funcs[j]->member == MK_METHOD || d->funcs[j]->member == MK_STATIC) && d->funcs[j]->mname == f->mname) {
+            errorAt(f->loc, "duplicate member function '%s'", S(f->mname));
+            noteAt(d->funcs[j]->loc, "previous definition is here");
+          }
+      }
+      if (f->member == MK_CTOR)
+        for (u32 j = 0; j < k; j++)
+          if (d->funcs[j]->member == MK_CTOR && d->funcs[j]->params.n == f->params.n) {
+            errorAt(f->loc, "constructors of '%s' need different numbers of parameters", S(d->name));
+            noteAt(d->funcs[j]->loc, "the other constructor is here");
+          }
+    }
+    struct Init { Func* c; Sym field; Loc loc; };
+    Vec<Init> inits;
+    Vec<Stmt*> dtors;
+    for (Field& fl : d->fields) {
+      Type* t = fl.ty ? fl.ty->plain() : nullptr;
+      if (!t) continue;
+      Type* e = t;
+      while (e->kind == Type::Array) e = e->elem->plain();
+      if (e->kind != Type::Struct) continue;
+      StructDecl* fd = e->sd;
+      if (e != t && (hasCtors(fd) || needsDtor(fd))) {
+        errorAt(fl.loc, "arrays of '%s', which has a constructor or destructor, are not supported yet", S(fd->name));
+        continue;
+      }
+      if (d->isUnion && (hasCtors(fd) || needsDtor(fd))) { errorAt(fl.loc, "a union member of '%s' has a constructor or destructor", S(fd->name)); continue; }
+      if (hasCtors(fd)) {
+        Func* c = ctorFor(fd, 0);
+        if (!c) { errorAt(fl.loc, "field '%s': '%s' has no constructor without arguments", S(fl.name), S(fd->name)); continue; }
+        inits.push(Init{c, fl.name, fl.loc});
+      }
+      if (needsDtor(fd)) {
+        Stmt* s = mkStmt(SK::Expr, fl.loc);
+        s->e = mkCall(fd->dtor, addrOfField(fl.name, fl.loc), fl.loc);
+        dtors.push(s);
+      }
+    }
+    if (needsDtor(d) && !d->dtor) d->dtor = implicitMember(d, MK_DTOR);
+    if (dtors.n) {
+      // defer { members' destructors, the last first }, then the body
+      Vec<Stmt*> rev;
+      for (u32 k = dtors.n; k-- > 0;) rev.push(dtors[k]);
+      Stmt* df = mkStmt(SK::Defer, d->dtor->loc);
+      df->then_ = mkBlock(rev, d->dtor->loc);
+      Vec<Stmt*> v;
+      v.push(df);
+      v.push(d->dtor->body);
+      d->dtor->body = mkBlock(v, d->dtor->loc);
+    }
+    if (inits.n) {
+      if (!hasCtors(d)) implicitMember(d, MK_CTOR);
+      for (Func* f : d->funcs) {
+        if (f->member != MK_CTOR) continue;
+        // each constructor its own statements: they name its 'this'
+        Vec<Stmt*> v;
+        for (Init& in : inits) {
+          Stmt* s = mkStmt(SK::Expr, in.loc);
+          s->e = mkCall(in.c, addrOfField(in.field, in.loc), in.loc);
+          v.push(s);
+        }
+        v.push(f->body);
+        f->body = mkBlock(v, f->loc);
+      }
+    }
   }
 
   void checkShift(Expr* amount, Type* t) {
@@ -811,8 +1071,9 @@ struct Sema {
   }
 
   // a call of a function value: its type gives parameters and result
-  Type* callValue(Expr* e) {
-    Type* ft = value(e->a, nullptr);
+  Type* callValue(Expr* e) { return callThrough(e, value(e->a, nullptr)); }
+  // a call of e->a, a value of type ft
+  Type* callThrough(Expr* e, Type* ft) {
     if (bad(ft)) { for (Expr* a : e->args) expr(a, nullptr); return ft; }
     if (ft->kind != Type::Fn) {
       errorAt(e->a->loc, "call of '%s', not a function", typeName(ft));
@@ -829,7 +1090,28 @@ struct Sema {
   }
 
   Type* call(Expr* e, Type* ex) {
+    if (!e->a && e->fn) return resolvedCall(e, 0);
+    if (e->a && e->a->k == EK::Field) return memberCall(e);
     if (e->a) return callValue(e);
+    // in a member function its struct's member functions come first
+    if (fn && fn->owner && !lookupLocal(e->sym))
+      if (Func* mf = memberFn(fn->owner, e->sym)) {
+        Expr* fe = mkExpr(EK::Field, e->loc);
+        fe->sym = e->sym;
+        if (mf->member == MK_STATIC || fn->member == MK_STATIC) { fe->a = mkExpr(EK::Name, e->loc); fe->a->sym = fn->owner->name; }
+        else { fe->a = mkExpr(EK::Name, e->loc); fe->a->sym = symThis; }
+        e->a = fe;
+        return memberCall(e);
+      }
+    // and a field of a function type is called through: this.f(args)
+    if (fn && fn->owner && fn->member != MK_STATIC && !lookupLocal(e->sym) && fieldOf(fn->owner, e->sym)) {
+      Expr* fe = mkExpr(EK::Field, e->loc);
+      fe->sym = e->sym;
+      fe->a = mkExpr(EK::Name, e->loc);
+      fe->a->sym = symThis;
+      e->a = fe;
+      return memberCall(e);
+    }
     // a variable of a function type is called through
     if (Var* v = lookup(e->sym))
       if (v->ty->plain()->kind == Type::Fn || !findFn(e->sym)) {
@@ -987,6 +1269,7 @@ struct Sema {
       else errorAt(e->loc, "null needs a pointer or function type from its context");
       break;
     case EK::Name:
+      if (int r = implicitField(e)) { if (r == 1) t = field(e, expr(e->a, nullptr)); break; }
       // a function as a value is its address
       if (!lookup(e->sym) && findFn(e->sym)) {
         e->fn = findFn(e->sym);
@@ -1078,6 +1361,8 @@ struct Sema {
 
   // assignment target: the variable or array written to is not read
   Type* lvalue(Expr* l) {
+    if (l->k == EK::Name)
+      if (int r = implicitField(l)) return l->ty = r == 1 ? field(l, expr(l->a, nullptr)) : types.terr;
     if (l->k == EK::Name) {
       Var* v = name(l);
       if (v) v->written = true;
@@ -1237,11 +1522,13 @@ struct Sema {
         Type* it = init(s->e, t);
         if (t) same(s->e->loc, it, t);
         else t = it;
-      } else {
+        if (noCopy(t)) copied(s->e->loc, t);
+      } else if (!s->ctor) {
         if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
         if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
       }
       s->var = newVar(s->name, s->loc, t, s->mut, false);
+      lifetime(s, t);
       break;
     }
     case SK::Assign: {
@@ -1250,6 +1537,7 @@ struct Sema {
       if (s->op != T_EOF)
         if (Var* v = rootVar(s->lhs)) v->read = true;
       if (lt->kind == Type::Array) { errorAt(s->lhs->loc, "cannot assign whole arrays"); lt = types.terr; }
+      if (noCopy(lt)) copied(s->lhs->loc, lt);
       bool rot = s->op == T_ROTL || s->op == T_ROTR;
       if (s->op == T_SHL || s->op == T_SHR || rot) {
         Type* rt = value(s->e, nullptr);
@@ -1318,6 +1606,58 @@ struct Sema {
       for (Stmt* l : outer) loopStmts.push(l);
       break;
     }
+    }
+  }
+
+  // a local of a struct with constructors is constructed: T x(args), or by
+  // the one without arguments; one with a destructor is destroyed when
+  // its block is left (a deferred call)
+  void lifetime(Stmt* s, Type* t) {
+    Type* p = t->plain();
+    Type* e = p;
+    while (e->kind == Type::Array) e = e->elem->plain();
+    if (e->kind != Type::Struct) {
+      if (s->ctor) errorAt(s->loc, "'%s' has no constructor", typeName(t));
+      return;
+    }
+    StructDecl* d = e->sd;
+    // a local constructed or destroyed does its work by living
+    if (s->var && (hasCtors(d) || needsDtor(d))) s->var->read = true;
+    if (e != p) {
+      if (hasCtors(d) || needsDtor(d)) errorAt(s->loc, "arrays of '%s', which has a constructor or destructor, are not supported yet", S(d->name));
+      return;
+    }
+    if (s->ctor && !hasCtors(d)) { errorAt(s->loc, "'%s' has no constructor", S(d->name)); return; }
+    Expr* self = mkExpr(EK::AddrOf, s->loc);
+    self->a = mkExpr(EK::Name, s->loc);
+    self->a->sym = s->name;
+    self->a->var = s->var;
+    self->a->ty = t;
+    self->ty = types.ptr(t);
+    if (hasCtors(d) && !s->e) {
+      Func* c = ctorFor(d, s->cargs.n);
+      if (!c) {
+        errorAt(s->loc, "'%s' has no constructor with %u argument%s", S(d->name), s->cargs.n, s->cargs.n == 1 ? "" : "s");
+        for (Expr* a : s->cargs) expr(a, nullptr);
+      } else {
+        if (!access(d, c->mpub)) denied(s->loc, d, "constructor", d->name);
+        Expr* call = mkExpr(EK::Call, s->loc);
+        call->fn = c;
+        Vec<Expr*> args;
+        args.push(self);
+        for (Expr* a : s->cargs) args.push(a);
+        call->args = m.A.slice(args);
+        call->ty = resolvedCall(call, 1);
+        s->lhs = call;
+      }
+    }
+    if (needsDtor(d)) {
+      if (!access(d, d->dtor->mpub)) denied(s->loc, d, "destructor", d->name);
+      d->dtor->used = true;
+      Stmt* x = mkStmt(SK::Expr, s->loc);
+      x->e = mkCall(d->dtor, self, s->loc);
+      x->e->ty = types.tvoid;
+      s->else_ = x;
     }
   }
 
@@ -1421,8 +1761,14 @@ struct Sema {
       enumType(d);
     }
     for (StructDecl* d : m.structs) layout(d);
+    for (StructDecl* d : m.structs)
+      if (d->ty) members(d);
+    // implicit members named new symbols
+    fnBySym.resize(strtab.size());
     // main is the program's entry, exported like pub functions
+    // member functions are found through their struct
     for (Func* f : m.funcs) {
+      if (f->owner) continue;
       if (f->name == symMain) f->pub = true;
       if (Func* prev = declare(fnBySym, f->name, f)) redefined(f, prev, nullptr);
     }
@@ -1435,6 +1781,7 @@ struct Sema {
         f->ret = types.terr;
       }
       if (f->ret->kind == Type::Struct) complete(f->ret);
+      if (noCopy(f->ret)) copied(f->retTe->loc, f->ret);
       for (Param& p : f->params) {
         Type* t = resolve(p.te);
         if (t->kind == Type::Array) {
@@ -1442,6 +1789,7 @@ struct Sema {
           t = types.terr;
         }
         complete(t);
+        if (noCopy(t)) copied(p.te->loc, t);
         p.var = newVar(p.name, p.loc, t, p.mut, true);
       }
       Vec<Type*> pts;

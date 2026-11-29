@@ -1,0 +1,16 @@
+// rivr - a pub struct with member functions for tests/classmod.rv: its
+// pub members are usable in other files, the others only by its own
+// member functions
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+pub struct Stack {
+    [i64; 8] items;
+    i64 n;
+    pub Stack() { n = 0; }
+    pub ~Stack() { drops += n; }
+    pub fn push(i64 v) { if !full() { items[n] = v; n += 1; } }
+    pub fn i64 pop() { n -= 1; items[n] }
+    pub fn i64 size() { n }
+    fn bool full() { n == 8 }
+}
+pub i64 drops = 0;

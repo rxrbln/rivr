@@ -1,0 +1,7 @@
+// flags: tests/mod/stack.rv
+// error: member function 'full' of 'Stack' is private
+// error: field 'n' of 'Stack' is private
+fn main() {
+    Stack s;
+    if s.full() { s.n = 0; }
+}
