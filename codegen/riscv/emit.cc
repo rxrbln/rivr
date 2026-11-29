@@ -167,10 +167,9 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
-    defs.push(A0);
-    defs.push(A0 + 1);
-    defs.push(FA0);
-    defs.push(FA0 + 1);
+    // results: a0-a7, fa0-fa7
+    for (u32 k = 0; k < 8; k++) defs.push(A0 + k);
+    for (u32 k = 0; k < 8; k++) defs.push(FA0 + k);
     clobber = true;
     break;
   case ECALL:

@@ -47,13 +47,17 @@ struct Types {
   Type* volat(Type* t);
   Type* fn(Type* ret, const Vec<Type*>& params);  // interned, equal ones are one
   Vec<Type*> fns;
+  // the results of a function with several: a hidden struct of them, interned
+  Type* multi(const Vec<Type*>& results);
+  Vec<Type*> multis;
 };
 extern Types types;
 const char* typeName(Type* t);
 
 struct Expr;
 struct TypeExpr {
-  enum K : u8 { Name, Ptr, Array, Volatile, Fn } k = Name;
+  // Multi: the result list of a function (params), Fn: elem one
+  enum K : u8 { Name, Ptr, Array, Volatile, Fn, Multi } k = Name;
   Loc loc;
   Sym name = 0;
   TypeExpr* elem = nullptr;   // Fn: the result type, null for none
@@ -91,6 +95,7 @@ struct Expr {
   Var* var = nullptr;
   Func* fn = nullptr;
   Stmt* st = nullptr;    // If and Block: the statement giving the value
+  bool multiOk = false;  // Call: may give several results (taken apart)
 };
 
 enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer };
@@ -124,6 +129,10 @@ struct Stmt {
   // the constructor call and else_ the destructor call deferred
   Slice<Expr*> cargs;
   bool ctor = false;
+  // several results: Return the values, Assign the targets ('_' discards);
+  // a Let of several declares body (Lets without initializers, a name of
+  // '_' discards) from the call e
+  Slice<Expr*> list;
   Loc end;               // closing brace of a block
   Var* var = nullptr;
 };
@@ -167,6 +176,7 @@ struct StructDecl {
   u32 align = 1;
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
+  bool multi = false;    // the hidden struct of a function's results
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name
   const char* what() const { return isUnion ? "union" : "struct"; }

@@ -316,10 +316,25 @@ struct Abi {
       return false;
     }
   }
+  // several results (rivr's own): each in the next result register, the
+  // integers after the C ones in the further argument registers (x86-64
+  // rax, rdx, rdi, rsi, rcx, r8, r9; AArch64 x0-x7, RISC-V a0-a7, PowerPC
+  // r3-r10, IA-64 r8-r11), floats in the float argument registers (IA-64
+  // f8-f15); more, or 64-bit integers of 32-bit targets, through memory
+  bool retMulti(const AbiArg& a, AbiPart& p) {
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 ? 4 : 8;
+    for (const AbiLeaf& l : a.leaves) {
+      if (l.kind == AK_FLOAT) { nf++; p.pieces.push(piece(floatTy(l.size), l.size, false, l.off)); continue; }
+      if (l.size > M.wordBits / 8) return false;
+      ni++;
+      p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
+    }
+    return ni <= maxi && nf <= 8;
+  }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
     if (ret.ty == IT_VOID && ret.size) {
-      if (!retAggregate(ret, sig.ret)) {
+      if (!(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
         sig.retPtr = M.cc == CC_SYSV_X64;
@@ -351,8 +366,9 @@ struct Abi {
     if (sig.retPtr) loc(sig.rets, false, false, ri++, 0);
     for (AbiPiece& x : sig.ret.pieces) {
       if (x.ty == IT_I64 && M.wordBits == 32) {
-        loc(sig.rets, false, false, 1, 0);
-        loc(sig.rets, false, false, 0, 0);
+        loc(sig.rets, false, false, ri + 1, 0);
+        loc(sig.rets, false, false, ri, 0);
+        ri += 2;
         continue;
       }
       bool fp = isFloatTy(x.ty);

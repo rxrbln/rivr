@@ -1664,6 +1664,24 @@ fn i64 main() {
   with `as` to and from pointers, words and other function types. A call
   through a known function becomes a direct one (`-O1`). Debug
   information describes them as pointers to subroutine types.
+- **Several results:** `fn i64, i64 divmod(i64 a, i64 b) { return a / b, a
+  % b; }` returns scalars (integers, floats, `bool`, pointers, enums,
+  function values), which only calls give and only these take apart:
+  declarations (`i64 q, i64 r = divmod(7, 2);`, a name alone takes its
+  result's type: `auto q, r = ...`, `_` discards one), assignments to
+  any places (`a[i], p.x = f();`, the call first), `return g();` and a
+  body ending in such a call of the same results, and a call as a
+  statement (all discarded); elsewhere the call is an error. Function
+  values: `fn (i64, i64)(i64, i64) dm = divmod;`. Internally the results
+  are a hidden struct (`(i64, i64)` in messages and debug information),
+  but not passed like one: each result has its own register, like an
+  argument, the C result registers first (x86-64 `rax`, `rdx`, then
+  `rdi`, `rsi`, `rcx`, `r8`, `r9`; AArch64 `x0-x7`; RISC-V `a0-a7`;
+  PowerPC `r3-r10`; IA-64 `r8-r11`), floats in `xmm0-7`, `v0-7`,
+  `fa0-7`, `f1-f8`, `f8-f15`; more of a class, and 64-bit integers on
+  32-bit PowerPC, return through memory like a large struct. Up to two
+  integer words match a C struct return, so C (and gdb's `finish`) see
+  those right; more registers are rivr's own convention.
 - **Calling conventions** (`comp/abi.cc`): one place decides where every
   argument and result goes, scalars and aggregates, and the backends take
   its register and stack locations. System V x86-64 classifies eightbytes

@@ -92,6 +92,8 @@ inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP
 enum RelKind : u16 { REL_PC32, REL_CALL32 };
 
 extern const u32 argRegs[6];
+// the registers of integer results 0-6 (several results)
+extern const u32 retRegs[7];
 
 inline MInst m2(u16 op, u32 d, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = d; m.r[2] = b; return m; }
 inline MInst m2i(u16 op, u32 d, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = d; m.imm = imm; return m; }

@@ -94,10 +94,9 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 17; k++)
       if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
-    // results: x0, x1, v0-v3
-    defs.push(X0);
-    defs.push(X0 + 1);
-    for (u32 k = 0; k < 4; k++) defs.push(V0 + k);
+    // results: x0-x7, v0-v7
+    for (u32 k = 0; k < 8; k++) defs.push(X0 + k);
+    for (u32 k = 0; k < 8; k++) defs.push(V0 + k);
     clobber = true;
     break;
   case SVC:
@@ -106,7 +105,7 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(X0);
     break;
   case P_RET:
-    for (u32 k = 0; k < 12; k++)
+    for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? X0 + k : V0 + k - 8);
     break;
   default: break;

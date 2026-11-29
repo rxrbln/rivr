@@ -1,0 +1,83 @@
+// several results of a function, in registers like arguments (the C
+// result registers first) or through memory past them: integers, narrow
+// and signed ones, floats, pointers, enums, function values; declared,
+// inferred, discarded and assigned to places; passed on by return and a
+// body's tail, through function values and member functions, after defer
+enum Dir { North, East, South }
+struct Acc {
+    i64 sum;
+    fn i64, i64 step(i64 x) { sum += x; return sum, x * 2; }
+}
+fn i64, i64 divmod(i64 a, i64 b) { return a / b, a % b; }
+fn i32, u8, i16, bool narrow(i64 x) { return (x * 3) as i32, (x + 250) as u8, -x as i16, x > 2; }
+fn f64, i64, f32 mixed(f64 d, i64 n) { return d * n as f64, n + 1, (d / 2.0) as f32; }
+fn i64, i64, i64 three(i64 x) { return x, x + 1, x + 2; }
+fn i64, i64, i64, i64, i64, i64, i64 seven(i64 x) { return x, x * 2, x * 3, x * 4, x * 5, x * 6, x * 7; }
+fn i64, i64, i64, i64, i64, i64, i64, i64 eight(i64 x) { return x, x - 1, x - 2, x - 3, x - 4, x - 5, x - 6, x - 7; }
+fn i64, i64, i64, i64, i64, i64, i64, i64, i64 nine(i64 x) {
+    return x, x + 10, x + 20, x + 30, x + 40, x + 50, x + 60, x + 70, x + 80;
+}
+fn f64, f64, f64, f64, f64, f64, f64, f64, f64 floats(f64 x) { return x, x + 1.0, x + 2.0, x + 3.0, x + 4.0, x + 5.0, x + 6.0, x + 7.0, x + 8.0; }
+fn *i64, Dir, fn i64(i64, i64) kinds(*i64 p) { return &p[1], Dir.South, add; }
+fn i64 add(i64 a, i64 b) { a + b }
+// recursion keeps the calls through the convention, not inlined
+fn i64, i64 fib2(i64 n) {
+    if n == 0 { return 0, 1; }
+    i64 a, i64 b = fib2(n - 1);
+    return b, a + b;
+}
+fn i64, i64 forward(i64 a, i64 b) { return divmod(a, b); }
+fn i64, i64 tail(i64 a) { divmod(a, 7) }
+i64 log = 0;
+fn i64, i64 deferred(i64 x) {
+    i64 v = x;
+    defer { log = v; }
+    v += 5;
+    return v, v * 10;
+}
+fn main() {
+    i64 q, i64 r = divmod(47, 5);
+    println(q); println(r);
+    auto q2, r2 = divmod(-47, 5);
+    println(q2 * 100 + r2);
+    i32 a, u8 b, i16 c, bool d = narrow(3);
+    println(a as i64); println(b as i64); println(c as i64); println(if d { 1 } else 0);
+    auto e, f, g = mixed(1.5, 4);
+    printf_ln(e); println(f); printf_ln(g as f64);
+    i64 t0, t1, t2 = three(10);
+    println(t0 + t1 * 10 + t2 * 100);
+    i64 s0, s1, s2, s3, s4, s5, s6 = seven(3);
+    println(s0 + s1 + s2 + s3 + s4 + s5 + s6);
+    i64 e0, e1, e2, e3, e4, e5, e6, e7 = eight(100);
+    println(e0 - e1 + e2 - e3 + e4 - e5 + e6 - e7);
+    println(e7);
+    i64 n0, n1, n2, n3, n4, n5, n6, n7, n8 = nine(1);
+    println(n0 + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8);
+    f64 x0, x1, x2, x3, x4, x5, x6, x7, x8 = floats(0.5);
+    printf_ln(x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8);
+    [i64; 3] arr;
+    arr[0] = 7; arr[1] = 8; arr[2] = 9;
+    *i64 p, Dir dir, fn i64(i64, i64) op = kinds(&arr[0]);
+    println(*p); println(dir as i64); println(op(20, 22));
+    // assignment to places, discards
+    Acc acc;
+    i64 got;
+    arr[2], got = acc.step(5);
+    arr[0], _ = acc.step(6);
+    println(arr[0] * 1000 + arr[2] * 10 + got);
+    _, got = divmod(100, 7);
+    println(got);
+    // through a function value
+    fn (i64, i64)(i64, i64) dm = divmod;
+    i64 dq, dr = dm(29, 4);
+    println(dq * 10 + dr);
+    i64 fa, fb = fib2(40);
+    println(fa); println(fb);
+    i64 w0, w1 = forward(1000, 7);
+    i64 y0, y1 = tail(1000);
+    println(w0 + w1 + y0 + y1);
+    i64 v0, v1 = deferred(4);
+    println(v0); println(v1); println(log);
+    // a call as a statement discards its results
+    divmod(1, 1);
+}

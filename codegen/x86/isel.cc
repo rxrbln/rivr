@@ -7,6 +7,7 @@
 namespace x86 {
 
 const u32 argRegs[6] = {RDI, RSI, RDX, RCX, R8, R9};
+const u32 retRegs[7] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
 
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
@@ -39,7 +40,7 @@ struct Sel : ISel {
   }
   static u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : argRegs[l.reg]; }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
-  static u32 retReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : l.reg ? RDX : RAX; }
+  static u32 retReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : retRegs[l.reg]; }
   static u32 retBit(const ArgLoc& l) { return l.fp ? 2u << (2 * l.reg) : 1u << (2 * l.reg); }
 
   // setcc on the flags of the last compare, zero extended

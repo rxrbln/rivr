@@ -85,9 +85,21 @@ struct Parser {
       te->k = TypeExpr::Volatile;
       te->elem = type();
     } else if (accept(T_FN)) {
-      // fn R(A, B): a function's address, R absent for none
+      // fn R(A, B): a function's address, R absent for none; fn (R, S)(A)
+      // with several results
       te->k = TypeExpr::Fn;
       if (!is(T_LPAREN)) te->elem = type();
+      else if (resultList()) {
+        Loc l = cur().loc;
+        i++;
+        Vec<TypeExpr*> rs;
+        do rs.push(type()); while (accept(T_COMMA));
+        expect(T_RPAREN);
+        te->elem = A.make<TypeExpr>();
+        te->elem->k = TypeExpr::Multi;
+        te->elem->loc = l;
+        te->elem->params = A.slice(rs);
+      }
       expect(T_LPAREN);
       Vec<TypeExpr*> ps;
       if (!is(T_RPAREN))
@@ -374,11 +386,40 @@ struct Parser {
     }
   }
 
+  // at '(' of fn (R, S)(A): the parentheses are followed by another '('
+  bool resultList() {
+    u32 j = i, depth = 0;
+    for (;; j++) {
+      Tok k = at(j).k;
+      if (k == T_EOF || k == T_SEMI || k == T_LBRACE) return false;
+      if (k == T_LPAREN) depth++;
+      else if (k == T_RPAREN && !--depth) break;
+    }
+    return at(j + 1).k == T_LPAREN;
+  }
+  // the result type of a function, a list of several separated by ','
+  TypeExpr* resultType() {
+    TypeExpr* r = type();
+    if (!is(T_COMMA)) return r;
+    TypeExpr* te = A.make<TypeExpr>();
+    te->k = TypeExpr::Multi;
+    te->loc = r->loc;
+    Vec<TypeExpr*> rs;
+    rs.push(r);
+    while (accept(T_COMMA)) rs.push(type());
+    te->params = A.slice(rs);
+    return te;
+  }
+
   // skip over a type without diagnostics, false if it is not one
   bool skipType() {
     if (accept(T_STAR) || accept(T_VOLATILE)) return skipType();
     if (accept(T_FN)) {
-      if (!is(T_LPAREN) && !skipType()) return false;
+      if (is(T_LPAREN) && resultList()) {
+        i++;
+        do if (!skipType()) return false; while (accept(T_COMMA));
+        if (!accept(T_RPAREN)) return false;
+      } else if (!is(T_LPAREN) && !skipType()) return false;
       if (!accept(T_LPAREN)) return false;
       if (accept(T_RPAREN)) return true;
       do if (!skipType()) return false; while (accept(T_COMMA));
@@ -403,18 +444,39 @@ struct Parser {
     Tok k = cur().k;
     if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN) return false;
     u32 save = i;
-    bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI || at(i + 1).k == T_LPAREN);
+    bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI || at(i + 1).k == T_LPAREN || at(i + 1).k == T_COMMA);
     i = save;
     return ok;
   }
 
-  // [const] (type | auto) name [= expr];
+  // [const] (type | auto) name [= expr];, or several from a call:
+  // [const] [type | auto] name, ... = call; (a name alone takes its result's
+  // type, '_' discards it)
   Stmt* decl() {
     Stmt* s = mks(SK::Let, cur().loc);
     s->mut = !accept(T_CONST);
     if (!accept(T_AUTO)) s->te = type();
     s->loc = cur().loc;
     s->name = expect(T_IDENT).sym;
+    if (is(T_COMMA)) {
+      Stmt* all = mks(SK::Let, s->loc);
+      Vec<Stmt*> vs;
+      vs.push(s);
+      while (accept(T_COMMA)) {
+        Stmt* v = mks(SK::Let, cur().loc);
+        v->mut = !accept(T_CONST);
+        bool typed = !accept(T_AUTO) && !(is(T_IDENT) && (at(i + 1).k == T_COMMA || at(i + 1).k == T_ASSIGN));
+        if (typed) v->te = type();
+        v->loc = cur().loc;
+        v->name = expect(T_IDENT).sym;
+        vs.push(v);
+      }
+      all->body = A.slice(vs);
+      expect(T_ASSIGN);
+      all->e = expr();
+      expect(T_SEMI);
+      return all;
+    }
     if (accept(T_ASSIGN)) s->e = expr();
     else if (accept(T_LPAREN)) {
       // T x(args): constructed
@@ -447,6 +509,14 @@ struct Parser {
       Stmt* s = mks(SK::Return, l);
       i++;
       if (!is(T_SEMI)) s->e = expr();
+      // return a, b; of a function with several results
+      if (is(T_COMMA)) {
+        Vec<Expr*> vs;
+        vs.push(s->e);
+        while (accept(T_COMMA)) vs.push(expr());
+        s->list = A.slice(vs);
+        s->e = nullptr;
+      }
       expect(T_SEMI);
       return s;
     }
@@ -517,6 +587,19 @@ struct Parser {
     Expr* e = expr();
     Stmt* s;
     Tok op = compoundOp(cur().k);
+    // a, b = call;: several targets of a call's results
+    if (is(T_COMMA)) {
+      s = mks(SK::Assign, cur().loc);
+      Vec<Expr*> ts;
+      ts.push(e);
+      while (accept(T_COMMA)) ts.push(expr());
+      s->list = A.slice(ts);
+      s->loc = cur().loc;
+      expect(T_ASSIGN);
+      s->e = expr();
+      if (semi) expect(T_SEMI);
+      return s;
+    }
     if (is(T_ASSIGN) || op != T_EOF) {
       s = mks(SK::Assign, cur().loc);
       i++;
@@ -564,7 +647,7 @@ struct Parser {
     f->loc = cur().loc;
     expect(T_FN);
     // no return type when the name is directly followed by '('
-    if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = type();
+    if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = resultType();
     f->name = expect(T_IDENT).sym;
     params(f, nullptr);
     f->body = body();
@@ -637,7 +720,7 @@ struct Parser {
         f->inlineHint = accept(T_INLINE);
         f->loc = cur().loc;
         expect(T_FN);
-        if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = type();
+        if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = resultType();
         f->mname = expect(T_IDENT).sym;
         f->name = memberSym(d->name, S(f->mname));
         params(f, st ? nullptr : d);

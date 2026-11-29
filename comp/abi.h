@@ -13,6 +13,7 @@ struct AbiArg {
   u8 ty = IT_VOID;
   u32 size = 0;
   bool unions = false;  // holds a union
+  bool multi = false;   // several results: each in its own register, like arguments
   Vec<AbiLeaf> leaves;
 };
 

@@ -97,9 +97,8 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
-    // results: r3, r4, f1-f8
-    defs.push(R3);
-    defs.push(R3 + 1);
+    // results: r3-r10, f1-f8
+    for (u32 k = 0; k < 8; k++) defs.push(R3 + k);
     for (u32 k = 0; k < 8; k++) defs.push(F1 + k);
     clobber = true;
     break;

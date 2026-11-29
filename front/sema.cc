@@ -84,6 +84,41 @@ Type* Types::fn(Type* ret, const Vec<Type*>& ps) {
   return t;
 }
 
+// a struct of the results in C layout (fields 0, 1, ...), named after them
+Type* Types::multi(const Vec<Type*>& rs) {
+  for (Type* t : multis) {
+    bool same = t->params.n == rs.n;
+    for (u32 k = 0; same && k < rs.n; k++) same = t->params[k] == rs[k];
+    if (same) return t;
+  }
+  StructDecl* d = A.make<StructDecl>();
+  Vec<Field> fs;
+  std::string name = "(";
+  u64 off = 0;
+  for (u32 k = 0; k < rs.n; k++) {
+    Field f;
+    f.name = strtab.intern(std::to_string(k).c_str());
+    f.ty = rs[k];
+    f.off = alignUp(off, rs[k]->align());
+    off = f.off + rs[k]->size();
+    if (rs[k]->align() > d->align) d->align = rs[k]->align();
+    fs.push(f);
+    name += std::string(k ? ", " : "") + typeName(rs[k]);
+  }
+  d->fields = A.slice(fs);
+  d->size = alignUp(off, d->align);
+  d->state = 2;
+  d->multi = true;
+  d->name = strtab.intern((name + ")").c_str());
+  Type* t = A.make<Type>();
+  t->kind = Type::Struct;
+  t->sd = d;
+  d->ty = t;
+  for (Type* r : rs) t->params.push(r);
+  multis.push(t);
+  return t;
+}
+
 Type* Types::array(Type* e, u64 n) {
   if (e->isErr()) return e;
   for (Type* a : e->arrays) if (a->len == n) return a;
@@ -150,7 +185,7 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Sym symSyscall, symMain, symThis, symBase, symVptr;
+  Sym symSyscall, symMain, symThis, symBase, symVptr, symDiscard;
   bool program = true;
 
   Sym symBuiltin[BI_BITCAST + 1];
@@ -158,6 +193,7 @@ struct Sema {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
     symThis = strtab.intern("this");
+    symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
     static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "bitcast"};
@@ -506,6 +542,20 @@ struct Sema {
       if (r->kind == Type::Array) { errorAt(te->elem->loc, "functions cannot return arrays, return a struct or pass a pointer"); return types.terr; }
       complete(r);
       return types.fn(r, ps);
+    }
+    // a function's results: scalars, two or more
+    case TypeExpr::Multi: {
+      Vec<Type*> rs;
+      for (TypeExpr* p : te->params) {
+        Type* t = resolve(p)->plain();
+        if (bad(t)) return t;
+        if (t->kind == Type::Struct || t->kind == Type::Array || t->kind == Type::Void) {
+          errorAt(p->loc, "a function with several results returns scalars, not '%s'", typeName(t));
+          return types.terr;
+        }
+        rs.push(t);
+      }
+      return types.multi(rs);
     }
     case TypeExpr::Array: {
       Type* e = resolve(te->elem);
@@ -1536,7 +1586,14 @@ struct Sema {
       }
       break;
     case EK::Binary: t = binary(e, ex); break;
-    case EK::Call: t = call(e, ex); break;
+    case EK::Call:
+      t = call(e, ex);
+      if (isMulti(t) && !e->multiOk) {
+        if (e->fn) errorAt(e->loc, "'%s' returns several values '%s': take them in a declaration or assignment, 'a, b = f()'", S(e->fn->name), typeName(t));
+        else errorAt(e->loc, "the call returns several values '%s': take them in a declaration or assignment, 'a, b = f()'", typeName(t));
+        t = types.terr;
+      }
+      break;
     case EK::Index: t = index(e, expr(e->a, nullptr)); break;
     case EK::Deref: {
       Type* pt = value(e->a, nullptr);
@@ -1600,6 +1657,19 @@ struct Sema {
       break;
     }
     e->ty = t;
+    return t;
+  }
+
+  static bool isMulti(Type* t) { return t && t->kind == Type::Struct && t->sd->multi; }
+  bool discard(Expr* x) { return x->k == EK::Name && x->sym == symDiscard; }
+  // the results of a call taken apart by n targets, null if it has not
+  // that many
+  Type* results(Expr* e, u32 n) {
+    if (e->k == EK::Call) e->multiOk = true;
+    Type* t = value(e, nullptr);
+    if (bad(t)) return nullptr;
+    if (!isMulti(t)) { errorAt(e->loc, "%u targets for one value of '%s'", n, typeName(t)); return nullptr; }
+    if (t->params.n != n) { errorAt(e->loc, "%u targets for the %u results '%s'", n, t->params.n, typeName(t)); return nullptr; }
     return t;
   }
 
@@ -1734,7 +1804,11 @@ struct Sema {
   Type* valueOf(Stmt* s, Type* ex) {
     Type* t = types.terr;
     switch (s->k) {
-    case SK::Expr: t = value(s->e, ex); break;
+    case SK::Expr:
+      // a function's results from a call ending its body
+      if (isMulti(ex) && s->e->k == EK::Call) s->e->multiOk = true;
+      t = value(s->e, ex);
+      break;
     case SK::Block: t = block(s, true, ex); break;
     case SK::If: {
       same(s->e->loc, value(s->e, types.tbool), types.tbool);
@@ -1760,7 +1834,23 @@ struct Sema {
 
   void stmt(Stmt* s) {
     switch (s->k) {
-    case SK::Let: {
+    // several from a call: each its result's type, or the one declared
+    case SK::Let: if (s->body.n) {
+      Type* rt = results(s->e, s->body.n);
+      for (u32 k = 0; k < s->body.n; k++) {
+        Stmt* v = s->body[k];
+        if (v->name == symDiscard && !v->te) continue;
+        Type* t = rt ? rt->params[k] : types.terr;
+        if (v->te) {
+          Type* dt = resolve(v->te);
+          if (rt) same(v->loc, t, dt);
+          t = dt;
+        }
+        v->var = newVar(v->name, v->loc, t, v->mut, false);
+        v->var->written = true;
+      }
+      break;
+    } else {
       Type* t = s->te ? resolve(s->te) : nullptr;
       if (s->e) {
         Type* it = init(s->e, t);
@@ -1775,7 +1865,17 @@ struct Sema {
       lifetime(s, t);
       break;
     }
-    case SK::Assign: {
+    case SK::Assign: if (s->list.n) {
+      Type* rt = results(s->e, s->list.n);
+      for (u32 k = 0; k < s->list.n; k++) {
+        Expr* l = s->list[k];
+        if (discard(l) && !lookup(symDiscard)) continue;
+        Type* lt = lvalue(l);
+        assignable(l);
+        if (rt) same(l->loc, rt->params[k], lt);
+      }
+      break;
+    } else {
       Type* lt = lvalue(s->lhs);
       assignable(s->lhs);
       if (s->op != T_EOF)
@@ -1799,6 +1899,7 @@ struct Sema {
     }
     case SK::Expr:
       if (s->e->k == EK::Call) {
+        s->e->multiOk = true;
         expr(s->e, nullptr);
       } else {
         value(s->e, nullptr);
@@ -1817,11 +1918,21 @@ struct Sema {
     case SK::Switch: switchStmt(s); break;
     case SK::Return:
       if (deferDepth) errorAt(s->loc, "cannot return from a deferred statement");
-      if (fn->ret->kind == Type::Void) {
+      if (s->list.n) {
+        // return a, b; of the results
+        if (!isMulti(fn->ret) || fn->ret->params.n != s->list.n) {
+          if (!bad(fn->ret)) errorAt(s->loc, "'%s' returns '%s', not %u values", S(fn->name), typeName(fn->ret), s->list.n);
+          for (Expr* x : s->list) expr(x, nullptr);
+          break;
+        }
+        for (u32 k = 0; k < s->list.n; k++) same(s->list[k]->loc, value(s->list[k], fn->ret->params[k]), fn->ret->params[k]);
+      } else if (fn->ret->kind == Type::Void) {
         if (s->e) { errorAt(s->e->loc, "'%s' does not return a value", S(fn->name)); expr(s->e, nullptr); }
       } else if (!s->e) {
         errorAt(s->loc, "'%s' must return a '%s'", S(fn->name), typeName(fn->ret));
       } else {
+        // the results of a call of the same ones pass on
+        if (isMulti(fn->ret) && s->e->k == EK::Call) s->e->multiOk = true;
         same(s->e->loc, value(s->e, fn->ret), fn->ret);
       }
       break;

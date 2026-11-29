@@ -97,10 +97,9 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
-    defs.push(RAX);
-    defs.push(RDX);
-    defs.push(XMM0);
-    defs.push(XMM0 + 1);
+    // the result registers
+    for (u32 r : retRegs) defs.push(r);
+    for (u32 k = 0; k < 8; k++) defs.push(XMM0 + k);
     clobber = true;
     break;
   case SYSCALL: {
@@ -122,11 +121,10 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     uses.push(RAX);
     defs.push(RAX); defs.push(RDX);
     break;
+  // integer result k at bit 2k, float result k at bit 2k + 1
   case P_RET:
-    if (m.aux & 1) uses.push(RAX);
-    if (m.aux & 2) uses.push(XMM0);
-    if (m.aux & 4) uses.push(RDX);
-    if (m.aux & 8) uses.push(XMM0 + 1);
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k & 1 ? XMM0 + k / 2 : retRegs[k / 2]);
     break;
   default: break;
   }

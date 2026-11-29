@@ -510,7 +510,7 @@ struct Lower {
     case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT}); break;
     case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT}); break;
     case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT}); break;
-    case Type::Ptr: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT}); break;
+    case Type::Ptr: case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT}); break;
     default: break;
     }
   }
@@ -518,7 +518,8 @@ struct Lower {
   void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) { a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t); return; }
     a.size = (u32)t->size();
-    if (a.size <= 64) abiLeaves(t, 0, a);
+    a.multi = t->sd->multi;
+    if (a.size <= 64 || a.multi) abiLeaves(t, 0, a);
   }
   AbiSig& sigOf(Func* g) {
     if (sigs.n < mod.funcs.n) { sigs.resize(mod.funcs.n); sigDone.resize(mod.funcs.n); }
@@ -589,6 +590,22 @@ struct Lower {
     copyMem(tmp, src, t, e->ty);
     if (p.indirect) { out.push(tmp); return; }
     for (const AbiPiece& x : p.pieces) out.push(loadPiece(tmp, x));
+  }
+  // result k of the results mt at src
+  Inst* result(Inst* src, Type* mt, u32 k) {
+    const Field& fl = mt->sd->fields[k];
+    return load(fl.off ? bin(Op::Add, src, cnst((i64)fl.off)) : src, fl.ty);
+  }
+  // a new scalar variable v with its first value
+  void bind(Var* v, Inst* val) {
+    if (v->mem) {
+      slotOf[v->id] = newSlot(v->ty);
+      if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+      store(slotAddr(v), val, (u32)v->ty->size(), v->ty->vol);
+    } else {
+      writeVar(v->id, cur, val);
+      dbgValue(v->id, val);
+    }
   }
   // the pieces of a returned aggregate at address src
   void retPieces(Inst* src, Type* t, Type* from) {
@@ -1134,6 +1151,13 @@ struct Lower {
     if (s->k != SK::Block) curLoc = s->loc;
     switch (s->k) {
     case SK::Let: {
+      if (s->body.n) {
+        // several from a call: its results' fields, '_' left out
+        Inst* src = addr(s->e);
+        for (u32 k = 0; k < s->body.n; k++)
+          if (Var* v = s->body[k]->var) bind(v, result(src, s->e->ty, k));
+        break;
+      }
       Var* v = s->var;
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
@@ -1166,6 +1190,18 @@ struct Lower {
       break;
     }
     case SK::Assign: {
+      if (s->list.n) {
+        // the call first, then the targets in order; '_' (unchecked) discards
+        Inst* src = addr(s->e);
+        for (u32 k = 0; k < s->list.n; k++) {
+          Expr* t = s->list[k];
+          if (!t->ty) continue;
+          Inst* val = result(src, s->e->ty, k);
+          if (t->k == EK::Name && !t->var->mem) { writeVar(t->var->id, cur, val); dbgValue(t->var->id, val); }
+          else store(addr(t), val, (u32)t->ty->size(), t->ty->vol);
+        }
+        break;
+      }
       Expr* l = s->lhs;
       if (l->k == EK::Name && !l->var->mem) {
         Inst* val;
@@ -1238,6 +1274,19 @@ struct Lower {
     }
     // the result first, then the deferred statements
     case SK::Return: {
+      // return a, b;: the results into their struct, returned like one
+      if (s->list.n) {
+        Inst* tmp = slotAt(newSlot(fn->ret));
+        for (u32 k = 0; k < s->list.n; k++) {
+          const Field& fl = fn->ret->sd->fields[k];
+          Inst* v = rval(s->list[k]);
+          store(fl.off ? bin(Op::Add, tmp, cnst((i64)fl.off)) : tmp, v, (u32)fl.ty->size());
+        }
+        runDefers(0);
+        retPieces(tmp, fn->ret, fn->ret);
+        deadBlock();
+        break;
+      }
       if (s->e && fn->ret->kind == Type::Struct) {
         Inst* src = addr(s->e);
         if (defers.n) {
