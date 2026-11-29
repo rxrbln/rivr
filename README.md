@@ -131,6 +131,13 @@ Working end to end on all targets:
   `madd`/`msub` (remainders too), and starts loops (blocks a later block
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
   where the loop is entered by falling into it.
+- Narrow induction increments: an extension from b bits of `p + 1` is
+  dropped where a branch on `p < n`, with `n` a b-bit value, dominates
+  it (counters of `u8` to `u32` and `i8` to `i32` loops need none).
+- Operator strength reduction (`-O1`, after the loop passes; Allen,
+  Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
+  product of an induction variable stepped by one and a loop invariant
+  becomes an induction variable of its own, stepped by the invariant.
 - DFA jump threading (`-O1`, after the loop passes; LLVM's
   DFAJumpThreading, after Mueller and Whalley's path duplication): a
   switch on a state that a loop carries in phis dispatches on every
@@ -156,7 +163,8 @@ Working end to end on all targets:
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, forwarding of jumps through empty blocks,
   dominator-based common subexpression elimination, jump threading,
-  demanded bits (an `and` with a constant demands only the mask's bits),
+  demanded bits (an `and` with a constant demands only the mask's bits, a
+  right shift by c of d bits only c + d),
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead

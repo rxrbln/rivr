@@ -730,6 +730,134 @@ struct Opt {
     }
   }
 
+  // --- increments that cannot wrap ---
+
+  // x is a b-bit value extended to the word as SExt (sign) or ZExt would
+  static bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4) {
+    switch (x->op) {
+    case Op::SExt: return sign && x->imm <= b;
+    case Op::ZExt: return sign ? x->imm < b : x->imm <= b;
+    case Op::Load: case Op::Arg:
+      return x->size && x->size * 8u <= b && (x->sign == sign || (!x->sign && sign && x->size * 8u < b));
+    case Op::Const:
+      if (isFloatTy(x->ty)) return false;
+      return sign ? b >= 64 || (x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)))
+                  : x->imm >= 0 && (b >= 63 || x->imm < (1ll << b));
+    case Op::Phi:
+      if (!depth) return false;
+      for (Inst* a : x->args)
+        if (a != x && !extendedFrom(a, b, sign, depth - 1)) return false;
+      return true;
+    default: return false;
+    }
+  }
+  // a branch on p < n with n a b-bit value dominates x
+  bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
+    for (i32 d = (i32)x->bb->id; d > 0 && idom[d] >= 0 && idom[d] != d; d = idom[d]) {
+      Block* D = f->blocks[(u32)d];
+      if (D->preds.n != 1) continue;
+      Inst* t = D->preds[0]->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] != D || t->tgt[1] == D) continue;
+      Inst* c = t->args[0];
+      if ((c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == p && extendedFrom(c->args[1], b, sign)) return true;
+    }
+    return false;
+  }
+  // An extension from b bits of x = p + 1, p a b-bit value, is x itself
+  // where p < n dominates x for a b-bit n: p < n <= the largest b-bit
+  // value, so x is at most that (induction counters of narrow types).
+  void boundedIncrements() {
+    dominators();
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts) {
+        if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits) continue;
+        Inst* x = i->args[0];
+        bool sign = i->op == Op::SExt;
+        if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1)) continue;
+        Inst* p = x->args[0];
+        if (!extendedFrom(p, (u32)i->imm, sign) || !guardedBelow(x, p, (u32)i->imm, sign)) continue;
+        replace(i, x);
+        changed = true;
+      }
+  }
+
+  // --- operator strength reduction ---
+
+  // A product p * v of an induction variable p (a phi of a loop header
+  // whose operands from the loop are p or p + 1) and a loop invariant v
+  // becomes an induction variable of its own: init * v on entry, plus v per
+  // step (Allen, Cocke and Kennedy 1981; on SSA, Cooper, Simpson and Vick
+  // 2001). Word arithmetic wraps alike, so the values are the same. Runs
+  // after the loop passes, which analyze the products.
+  void strengthReduce() {
+    dominators();
+    Vec<u8> body;
+    Vec<Block*> work, latches;
+    for (u32 hi = 0; hi < rpo.n; hi++) {
+      Block* H = rpo[hi];
+      latches.clear();
+      for (Block* p : H->preds)
+        if (order[p->id] >= 0 && dominates(H, p)) latches.push(p);
+      if (!latches.n) continue;
+      body.resize(f->blocks.n);
+      body.fill(0);
+      body[H->id] = 1;
+      work.clear();
+      for (Block* l : latches) if (!body[l->id]) { body[l->id] = 1; work.push(l); }
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        for (Block* p : b->preds) if (!body[p->id] && order[p->id] >= 0) { body[p->id] = 1; work.push(p); }
+      }
+      for (u32 pi = 0; pi < H->insts.n; pi++) {
+        Inst* p = H->insts[pi];
+        if (p->op != Op::Phi) break;
+        if (p->dead || p->ty != IT_W || p->args.n != H->preds.n) continue;
+        // operands from the loop: p, or p + 1
+        bool iv = false, ok = true;
+        for (u32 k = 0; k < p->args.n && ok; k++) {
+          if (!body[H->preds[k]->id]) continue;
+          Inst* a = p->args[k];
+          if (a == p) continue;
+          if (a->op == Op::Add && a->args[0] == p && isK(a->args[1], 1)) iv = true;
+          else ok = false;
+        }
+        if (!iv || !ok) continue;
+        for (u32 ui = 0; ui < p->users.n; ui++) {
+          Inst* u = p->users[ui];
+          if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id]) continue;
+          Inst* v = u->args[0] == p ? u->args[1] : u->args[0];
+          if (v == p || isC(v) || body[v->bb->id]) continue;
+          bool avail = true;
+          for (Block* q : H->preds)
+            if (!body[q->id]) avail &= dominates(v->bb, q);
+          if (!avail) continue;
+          Inst* q = insertAt(H, 0, Op::Phi, IT_W, p->loc);
+          pi++;
+          for (u32 k = 0; k < H->preds.n; k++) {
+            Block* e = H->preds[k];
+            Inst* a = p->args[k];
+            Inst* val;
+            if (!body[e->id]) {
+              val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, u->loc);
+              addArg(val, a);
+              addArg(val, v);
+            } else if (a == p) {
+              val = q;
+            } else {
+              val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, u->loc);
+              addArg(val, q);
+              addArg(val, v);
+            }
+            addArg(q, val);
+          }
+          replace(u, q);
+          ui = (u32)-1;  // p's users changed
+        }
+      }
+    }
+  }
+
   // --- DFA jump threading ---
 
   // A switch on a state that phis carry around a loop, set to constants on
@@ -1767,6 +1895,11 @@ struct Opt {
     case Op::Not: case Op::Neg: case Op::Phi:
       return du;
     case Op::Shl: return k ? W : du;
+    // result bits below du of x >> c read x's bits below c + du (ShrA
+    // copies x's sign bit only past the word)
+    case Op::ShrL: case Op::ShrA:
+      if (k || !isC(u->args[1]) || (u64)u->args[1]->imm >= W) return W;
+      return du + (u32)u->args[1]->imm < W ? du + (u32)u->args[1]->imm : W;
     // a rotate count is taken modulo the width
     case Op::RotL: case Op::RotR: return k ? (u->imm == 64 ? 6 : u->imm == 32 ? 5 : u->imm == 16 ? 4 : 3) : (u32)u->imm;
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
@@ -2243,6 +2376,8 @@ struct Opt {
       irCleanup(f);
       thread();
       irCleanup(f);
+      boundedIncrements();
+      irCleanup(f);
       ifConvert();
       irCleanup(f);
       narrow();
@@ -2354,6 +2489,9 @@ struct Opt {
       if (!any) break;
     }
     rotateLoops();
+    irCleanup(f);
+    fixpoint();
+    strengthReduce();
     irCleanup(f);
     fixpoint();
     if (dfaThread()) { irCleanup(f); fixpoint(); }
