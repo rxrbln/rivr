@@ -261,6 +261,21 @@ struct X64Emitter : Emitter {
   u8 relax(const MInst& m, i64 d) override { return fits8(d - 2) ? 0 : 1; }
   u32 funcAlign() override { return 16; }
   u32 codeAlign() override { return 1; }
+  // a short loop in one 64-byte line: LINPACK's daxpy loop took twice
+  // the time where its 36 bytes crossed one (Zen 5)
+  u32 loopLine() override { return 64; }
+  // the SDM's recommended multi-byte nops, at most 9 bytes each
+  void nops(u32 bytes) override {
+    static const u8 seq[9][9] = {
+      {0x90}, {0x66, 0x90}, {0x0F, 0x1F, 0x00}, {0x0F, 0x1F, 0x40, 0x00}, {0x0F, 0x1F, 0x44, 0x00, 0x00},
+      {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00}, {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00},
+      {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
+    while (bytes) {
+      u32 n = bytes < 9 ? bytes : 9;
+      for (u32 k = 0; k < n; k++) b8(seq[n - 1][k]);
+      bytes -= n;
+    }
+  }
   u8 padByte() override { return 0xCC; }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil

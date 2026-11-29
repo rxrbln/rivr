@@ -31,6 +31,9 @@ struct Emitter {
   // of loopAlign() when that takes at most loopPad() bytes of nops(), which
   // run once where the loop is entered by falling into it
   virtual u32 loopAlign() { return 0; }
+  // an innermost loop of at most loopLine() bytes that would cross a
+  // multiple of it starts at the next one (fetch lines; 0: none)
+  virtual u32 loopLine() { return 0; }
   virtual u32 loopPad() { return 0; }
   virtual void nops(u32 bytes) { (void)bytes; }
 

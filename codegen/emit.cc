@@ -75,11 +75,34 @@ void Emitter::run() {
   head.resize(nb);
   head.fill(0);
   // -Os: no padding, functions at the instruction alignment
-  u32 la = f.size ? 0 : loopAlign();
-  if (la)
+  u32 la = f.size ? 0 : loopAlign(), ll = f.size ? 0 : loopLine();
+  // a loop's last block: the latest block branching back to its head
+  Vec<u32> last;
+  last.resize(nb);
+  last.fill(0);
+  if (la || ll)
     for (u32 b = 0; b < nb; b++)
       for (MInst& m : f.blocks[b].insts)
-        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) head[m.sym] = 1;
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) {
+          head[m.sym] = 1;
+          if (b > last[m.sym]) last[m.sym] = b;
+        }
+  // innermost loops (no other head within) of at most a line that would
+  // cross one start at the next (the loop's size from the previous layout)
+  Vec<u8> inner;
+  inner.resize(nb);
+  inner.fill(0);
+  if (ll)
+    for (u32 h = 1; h < nb; h++) {
+      if (!head[h]) continue;
+      inner[h] = 1;
+      for (u32 b = h + 1; b <= last[h]; b++) if (head[b]) inner[h] = 0;
+    }
+  u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign() : la;
+  u32 base = (o.text.n + fa - 1) / fa * fa;
+  Vec<u32> span;
+  span.resize(nb);
+  span.fill(0);
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) list.push(&m);
   off.resize(list.n);
@@ -89,14 +112,20 @@ void Emitter::run() {
   Vec<Reloc> dummy;
   buf = &tmp;
   rel = &dummy;
-  for (bool changed = true; changed;) {
+  for (u32 round = 0, changed = 1; changed; round++) {
     u32 pos = 0, k = 0;
+    changed = 0;
     for (u32 b = 0; b < nb; b++) {
+      u32 old = pad[b];
       pad[b] = 0;
-      if (head[b] && b) {
+      if (head[b] && b && la) {
         u32 p = (la - pos % la) % la;
         if (p <= loopPad()) pad[b] = p;
       }
+      // the line placement settles in a few rounds, then stays
+      if (inner[b] && round >= 8) pad[b] = old;
+      else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll) pad[b] = ll - (base + pos) % ll;
+      if (inner[b] && pad[b] != old) changed = 1;
       pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
@@ -110,15 +139,18 @@ void Emitter::run() {
       }
     }
     boff[nb] = pos;
-    changed = false;
+    for (u32 h = 0; h < nb; h++)
+      if (inner[h]) {
+        u32 s = boff[last[h] + 1] - boff[h];
+        if (s != span[h]) { span[h] = s; changed = 1; }
+      }
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
       if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m))) continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
-      if (need > state[i]) { state[i] = need; changed = true; }
+      if (need > state[i]) { state[i] = need; changed = 1; }
     }
   }
-  u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign() : la;
   while (o.text.n % fa) o.text.push(padByte());
   u32 start = o.text.n;
   buf = &o.text;

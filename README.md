@@ -149,7 +149,12 @@ Working end to end on all targets:
 - AArch64 fuses a word multiplication only a sum or difference uses into
   `madd`/`msub` (remainders too), and starts loops (blocks a later block
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
-  where the loop is entered by falling into it.
+  where the loop is entered by falling into it. x86-64 moves an innermost
+  loop of at most 64 bytes that would cross a 64-byte line to the next one
+  (multi-byte `nop`s): LINPACK's rolled `daxpy` loop ran at half speed
+  on the Ryzen where its 36 bytes crossed a line (4598 instead of 8327
+  MFLOPS, identical code); aligning every loop instead cost the sparse
+  multiply 5%, whose short inner loops run the padding per row.
 - Narrow induction increments: an extension from b bits of `p + 1`, `p`
   a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
   dominates the increment, or every value entering the phi `p` is below
