@@ -607,6 +607,18 @@ struct Lower {
       dbgValue(v->id, val);
     }
   }
+  // return g(); of the same several results in registers: its pieces
+  // passed on, after the defers
+  bool retCall(Expr* e) {
+    if (!e || e->k != EK::Call || !e->ty->sd->multi || sigOf(fn).sret) return false;
+    Vec<Inst*> vs;
+    call(e, &vs);
+    runDefers(0);
+    Inst* r = emit(Op::Ret);
+    r->ty = IT_VOID;
+    for (Inst* v : vs) addArg(r, v);
+    return true;
+  }
   // the pieces of a returned aggregate at address src
   void retPieces(Inst* src, Type* t, Type* from) {
     AbiSig& s = sigOf(fn);
@@ -902,7 +914,8 @@ struct Lower {
   }
 
   // a call's value; for an aggregate result the address of a copy
-  Inst* call(Expr* e) {
+  // pieces: several results in registers are given there, not in a slot
+  Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr) {
     Vec<Inst*> av;
     if (e->builtin && e->builtin != BI_SYSCALL) return builtin(e);
     if (e->builtin) {
@@ -948,6 +961,11 @@ struct Lower {
       r->imm = k;
       r->ty = ps[k].ty;
       rs.push(r);
+    }
+    // one piece per result, normalized like rivr's values
+    if (pieces && ret->sd->multi) {
+      for (Inst* r : rs) pieces->push(r);
+      return nullptr;
     }
     res = slotAt(newSlot(ret));
     for (u32 k = 0; k < ps.n; k++) storePiece(res, rs[k], ps[k]);
@@ -1152,10 +1170,12 @@ struct Lower {
     switch (s->k) {
     case SK::Let: {
       if (s->body.n) {
-        // several from a call: its results' fields, '_' left out
-        Inst* src = addr(s->e);
+        // several from a call: its results in registers or its slot's
+        // fields, '_' left out
+        Vec<Inst*> vs;
+        Inst* src = call(s->e, &vs);
         for (u32 k = 0; k < s->body.n; k++)
-          if (Var* v = s->body[k]->var) bind(v, result(src, s->e->ty, k));
+          if (Var* v = s->body[k]->var) bind(v, vs.n ? vs[k] : result(src, s->e->ty, k));
         break;
       }
       Var* v = s->var;
@@ -1192,11 +1212,12 @@ struct Lower {
     case SK::Assign: {
       if (s->list.n) {
         // the call first, then the targets in order; '_' (unchecked) discards
-        Inst* src = addr(s->e);
+        Vec<Inst*> vs;
+        Inst* src = call(s->e, &vs);
         for (u32 k = 0; k < s->list.n; k++) {
           Expr* t = s->list[k];
           if (!t->ty) continue;
-          Inst* val = result(src, s->e->ty, k);
+          Inst* val = vs.n ? vs[k] : result(src, s->e->ty, k);
           if (t->k == EK::Name && !t->var->mem) { writeVar(t->var->id, cur, val); dbgValue(t->var->id, val); }
           else store(addr(t), val, (u32)t->ty->size(), t->ty->vol);
         }
@@ -1274,7 +1295,18 @@ struct Lower {
     }
     // the result first, then the deferred statements
     case SK::Return: {
-      // return a, b;: the results into their struct, returned like one
+      // return a, b;: in their registers (a piece each), else into their
+      // struct, returned like one
+      if (s->list.n && !sigOf(fn).sret) {
+        Vec<Inst*> vs;
+        for (Expr* x : s->list) vs.push(rval(x));
+        runDefers(0);
+        Inst* r = emit(Op::Ret);
+        r->ty = IT_VOID;
+        for (Inst* v : vs) addArg(r, v);
+        deadBlock();
+        break;
+      }
       if (s->list.n) {
         Inst* tmp = slotAt(newSlot(fn->ret));
         for (u32 k = 0; k < s->list.n; k++) {
@@ -1284,6 +1316,10 @@ struct Lower {
         }
         runDefers(0);
         retPieces(tmp, fn->ret, fn->ret);
+        deadBlock();
+        break;
+      }
+      if (s->e && fn->ret->kind == Type::Struct && retCall(s->e)) {
         deadBlock();
         break;
       }
@@ -1419,7 +1455,7 @@ struct Lower {
         for (u32 k = 0; k + 1 < b->body.n; k++) stmt(b->body[k]);
         e = b->body[b->body.n - 1]->e;
       }
-      if (!cur->term()) {
+      if (!cur->term() && !retCall(e)) {
         Inst* src = addr(e);
         if (defers.n) {
           Inst* tmp = slotAt(newSlot(fn->ret));

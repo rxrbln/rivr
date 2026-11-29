@@ -1674,7 +1674,8 @@ fn i64 main() {
   statement (all discarded); elsewhere the call is an error. Function
   values: `fn (i64, i64)(i64, i64) dm = divmod;`. Internally the results
   are a hidden struct (`(i64, i64)` in messages and debug information),
-  but not passed like one: each result has its own register, like an
+  but in registers they are values, never in a slot (`return a, b;`, a
+  passed-on call, the targets take the call's pieces), and not passed like one: each result has its own register, like an
   argument, the C result registers first (x86-64 `rax`, `rdx`, then
   `rdi`, `rsi`, `rcx`, `r8`, `r9`; AArch64 `x0-x7`; RISC-V `a0-a7`;
   PowerPC `r3-r10`; IA-64 `r8-r11`), floats in `xmm0-7`, `v0-7`,
