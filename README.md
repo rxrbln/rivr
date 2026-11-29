@@ -1031,10 +1031,15 @@ fn i64 main() {
 - **Declaration or expression:** a statement is parsed as a declaration when
   it starts with a type followed by a name and then `=` or `;`. So
   `*u8 q = p;` declares `q`, while `*q = 1;` assigns through the pointer.
-- **Statements:** `if` / `else if` / `else`, `while`, `switch`, `break`,
+- **Statements:** `if` / `else if` / `else`, `while`, `for`, `switch`, `break`,
   `continue`, `return`, and assignment including compound forms (`+=` ...
   `>>=`).
-- **Labels:** `rows: while ...` names a loop; `break rows;` leaves it and
+- **for:** `for (i64 i = 0; i < n; i += 1) body` as in C: the init is a
+  declaration (local to the loop), an assignment or an expression, the
+  step an assignment or expression, each part optional (no condition is
+  `true`); `continue` runs the step. It is a `while` with a step, so it
+  optimizes like one.
+- **Labels:** `rows: while ...` (or `for`) names a loop; `break rows;` leaves it and
   `continue rows;` starts its next iteration from inside nested loops and
   switches. A label must name an enclosing loop and differ from the labels
   of the loops around it.

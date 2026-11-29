@@ -60,9 +60,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   operator.
 - Bit casts are the builtin `bitcast(x)`, the result type from its context
   (like `null`); without a context it is an error.
-- Counted loops are `for T i in a..b [step k]`: typed like declarations,
-  half-open, the index immutable in the body; `isize`/`usize` are the
-  pointer-width index types.
+- `for` loops are C-style: `for (init; cond; step) body`, init a
+  declaration (scoped to the loop), assignment or expression, each part
+  optional; `continue` runs the step.
 - Visibility: private by default, `pub` exports a function or global; each
   source file is a module (private names are file-local).
 - Labels are Java/Go style: `rows: while ...`, `break rows;`, `continue rows;`.

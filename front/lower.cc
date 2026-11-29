@@ -1201,14 +1201,21 @@ struct Lower {
     }
     case SK::While: {
       Block* head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
+      Block* step = s->else_ ? newBlock(false) : head;
       br(head);
       cur = head;
       branch(s->e, body, exit);
       seal(body);
-      loops.push(LoopCtx{head, exit, s});
+      loops.push(LoopCtx{step, exit, s});
       cur = body;
       stmt(s->then_);
-      br(head);
+      br(step);
+      if (s->else_) {
+        seal(step);
+        cur = step;
+        stmt(s->else_);
+        br(head);
+      }
       loops.pop();
       seal(head);
       seal(exit);

@@ -102,8 +102,8 @@ struct Case {
   Stmt* body = nullptr;
 };
 
-// While: name is its label (0 without); Break and Continue: the label
-// named, then_ the loop it names after sema
+// While: name is its label (0 without), else_ the step of a for loop;
+// Break and Continue: the label named, then_ the loop it names after sema
 struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator

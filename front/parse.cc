@@ -479,38 +479,68 @@ struct Parser {
       return s;
     }
     case T_CONST: case T_AUTO: return decl();
+    case T_FOR: return forStmt(l);
     // name: a label of the loop that follows
     case T_IDENT:
       if (at(i + 1).k == T_COLON) {
         Sym name = cur().sym;
         i += 2;
-        if (!is(T_WHILE)) { err(cur().loc, "a label must be followed by a loop, found %s", desc(cur())); return mks(SK::Block, l); }
+        if (!is(T_WHILE) && !is(T_FOR)) { err(cur().loc, "a label must be followed by a loop, found %s", desc(cur())); return mks(SK::Block, l); }
         Stmt* s = stmt();
-        s->name = name;
+        (s->k == SK::Block ? s->body[s->body.n - 1] : s)->name = name;
         return s;
       }
       [[fallthrough]];
-    default: {
+    default:
       if (startsDecl()) return decl();
-      Expr* e = expr();
-      Stmt* s;
-      Tok op = compoundOp(cur().k);
-      if (is(T_ASSIGN) || op != T_EOF) {
-        s = mks(SK::Assign, cur().loc);
-        i++;
-        s->op = op;
-        s->lhs = e;
-        s->e = expr();
-      } else {
-        s = mks(SK::Expr, l);
-        s->e = e;
-        // an expression ending its block without ';' is the block's value
-        if (end != T_EOF && is(end)) { s->tail = true; return s; }
-      }
-      expect(T_SEMI);
-      return s;
+      return simple(l, end, true);
     }
+  }
+
+  // an expression or assignment statement, ending with ';' when semi
+  Stmt* simple(Loc l, Tok end, bool semi) {
+    Expr* e = expr();
+    Stmt* s;
+    Tok op = compoundOp(cur().k);
+    if (is(T_ASSIGN) || op != T_EOF) {
+      s = mks(SK::Assign, cur().loc);
+      i++;
+      s->op = op;
+      s->lhs = e;
+      s->e = expr();
+    } else {
+      s = mks(SK::Expr, l);
+      s->e = e;
+      // an expression ending its block without ';' is the block's value
+      if (end != T_EOF && is(end)) { s->tail = true; return s; }
     }
+    if (semi) expect(T_SEMI);
+    return s;
+  }
+
+  // for (init; cond; step) body: a block of init and a while with the step,
+  // which continue runs too; a missing condition is true
+  Stmt* forStmt(Loc l) {
+    i++;
+    expect(T_LPAREN);
+    Stmt* b = mks(SK::Block, l);
+    Vec<Stmt*> v;
+    if (!accept(T_SEMI)) {
+      Loc il = cur().loc;
+      if (is(T_CONST) || is(T_AUTO) || startsDecl()) v.push(decl());
+      else v.push(simple(il, T_EOF, true));
+    }
+    Stmt* w = mks(SK::While, l);
+    if (is(T_SEMI)) { w->e = mk(EK::Bool, cur().loc); w->e->ival = 1; }
+    else w->e = expr();
+    expect(T_SEMI);
+    if (!is(T_RPAREN)) w->else_ = simple(cur().loc, T_EOF, false);
+    expect(T_RPAREN);
+    w->then_ = body();
+    v.push(w);
+    b->body = A.slice(v);
+    b->end = w->then_->end;
+    return b;
   }
 
   Func* func() {

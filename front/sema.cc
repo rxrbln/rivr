@@ -1280,6 +1280,7 @@ struct Sema {
     breaks++;
     loopStmts.push(loop);
     stmt(body);
+    if (loop->else_) stmt(loop->else_);
     loopStmts.pop();
     loops--;
     breaks--;

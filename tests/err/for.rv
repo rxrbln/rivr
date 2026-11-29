@@ -1,0 +1,7 @@
+// error: undefined name 'i'
+// error: mismatched types: expected 'bool', found 'i64'
+fn main() {
+    for (i64 i = 0; i < 3; i += 1) {}
+    i64 k = i;
+    for (i64 j = 0; j; j += 1) {}
+}

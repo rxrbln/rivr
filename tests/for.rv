@@ -1,0 +1,43 @@
+// exit: 42
+// C-style for: declaration, assignment or no init, each part optional;
+// continue runs the step; the declared index is local to the loop; labels
+fn i64 main() {
+    [i64; 10] a = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3];
+    i64 s = 0;
+    for (i64 i = 0; i < 10; i += 1) s += a[i];
+    if s != 39 { return 1; }
+    // step 4, the remainder by a second loop reusing the name
+    i64 t = 0;
+    for (i32 i = 0; i + 3 < 10; i += 4) { t += a[i] + a[i + 1] + a[i + 2] + a[i + 3]; }
+    for (i64 i = 8; i < 10; i += 1) { t += a[i]; }
+    if t != 39 { return 2; }
+    // counting down; continue still steps
+    i64 odd = 0;
+    for (u64 k = 10; k > 0; k -= 1) {
+        if a[k - 1] % 2 == 0 { continue; }
+        odd += 1;
+    }
+    if odd != 7 { return 3; }
+    // assignment init, no condition, break
+    i64 j = 0;
+    i64 n = 0;
+    for (j = 5; ; j += 2) { if j > 20 { break; } n += 1; }
+    if n != 8 || j != 21 { return 4; }
+    // no parts at all
+    i64 c = 0;
+    for (;;) { c += 1; if c == 3 { break; } }
+    // labelled, continue of the outer loop runs its step
+    i64 pairs = 0;
+    outer: for (i64 x = 0; x < 4; x += 1) {
+        for (i64 y = 0; y < 4; y += 1) {
+            if y > x { continue outer; }
+            pairs += 1;
+        }
+    }
+    if pairs != 10 { return 5; }
+    // the body may change the index like C
+    i64 m = 0;
+    for (i64 i = 0; i < 10; i += 1) { if i == 2 { i = 7; } m += 1; }
+    if m != 5 || c != 3 { return 6; }
+    42
+}
