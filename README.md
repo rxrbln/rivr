@@ -1050,6 +1050,29 @@ versioning and vectors (the machine runs other jobs on other CPUs):
 | CoreMark workloads (iter/s) | 3485 | 3785 | 4948 | 0.76x |
 | Richards (ms, C++ -O2) | 370 | 347 | 178 | 0.51x |
 
+Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
+under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed
+instruction groups issue in order once the registers they read are ready
+(latencies as the scheduler models them), two bundles a cycle; no caches,
+branch prediction or port conflicts. It follows the measured changes in
+direction but exaggerates them (SHA-256: e371539 to the `unpack4.l`
+rotate 1.21x the cycles, the machine 1.08x the time). Modeled cycles
+(millions) of the tests at `-O1` through the IA-64 steps:
+
+| test | first | scheduling | hints to pipelining | store-load | rotates, latencies | `pmpyshr2` |
+|---|---:|---:|---:|---:|---:|---:|
+| sha256 | 55.43 | 49.91 | 61.09 | 61.09 | 43.12 | 43.12 |
+| dhrystone | 0.18 | 0.15 | 0.14 | 0.14 | 0.14 | 0.14 |
+| coremark | 8.35 | 7.59 | 7.71 | 7.63 | 7.63 | 6.31 |
+| richards | 39.95 | 38.54 | 41.88 | 41.41 | 41.41 | 41.41 |
+| linpack | 33.60 | 25.96 | 25.96 | 25.43 | 25.43 | 25.43 |
+| scimark | 25.34 | 19.58 | 17.79 | 15.86 | 15.86 | 15.86 |
+| image | 2.16 | 0.77 | 0.76 | 0.77 | 0.77 | 0.70 |
+| utf8 | 13.88 | 1.01 | 1.00 | 1.02 | 1.02 | 0.90 |
+| adler32 | 4.48 | 2.89 | 2.72 | 2.72 | 2.72 | 2.04 |
+| vector | 4.15 | 0.88 | 0.68 | 0.67 | 0.67 | 0.63 |
+| mul32 | 1.88 | 1.43 | 1.37 | 1.36 | 1.36 | 1.17 |
+
 ### UTF-8 kernels
 
 `tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
