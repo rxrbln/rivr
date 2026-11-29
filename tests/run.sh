@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
 OPTS=${OPTS:-"-O0 -O1"}
 total_fail=0
 
@@ -47,9 +47,11 @@ runner() {
 	ppc64) m=ppc64le ;;
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc; export QEMU_CPU=g3 ;;  # classic FPU without fcfid or VSX
+	ia64) m=ia64 ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
+	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
 	else echo "qemu-$m"; fi
 }
 
@@ -57,7 +59,7 @@ runner() {
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit)
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
@@ -249,7 +251,8 @@ for TARGET in $TARGETS; do
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info
-		if command -v ld.lld > /dev/null; then
+		# ld.lld has no IA-64
+		if command -v ld.lld > /dev/null && [ $TARGET != ia64 ]; then
 			pass=0 fail=0
 			MODE=obj
 			run_all

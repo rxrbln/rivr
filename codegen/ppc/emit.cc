@@ -41,7 +41,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
   // fsqrt on POWER, not on the G3 and G4; fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED |
-             FT_FMA;
+             FT_FMA | FT_FDIV;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit

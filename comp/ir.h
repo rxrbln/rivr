@@ -152,7 +152,7 @@ struct CallSig {
   Vec<u32> locFirst;
   u32 argStack = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32 };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64 };
 
 struct IRFunc {
   Sym name = 0;
@@ -211,6 +211,9 @@ enum Feature : u32 {
   FT_FMOVE = 4096,     // Bitcast between integer and float registers (else through memory)
   FT_CMP32 = 8192,     // compares of the low 32 bits of 64-bit words (imm 32)
   FT_ALL = 16383,
+  // float division instructions, not optional: without them (IA-64) the
+  // target's helpers divide
+  FT_FDIV = 16384,
 };
 const char* featureName(u32 bit);
 

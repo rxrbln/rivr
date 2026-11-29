@@ -1,0 +1,20 @@
+// rivr - Linux system call numbers for ia64
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn i64 sys_write(i64 fd, *u8 p, i64 n) {
+    return syscall(1027, fd, p, n);
+}
+
+pub fn sys_exit(i64 code) {
+    syscall(1025, code);
+}
+
+// anonymous private memory of n bytes, prot PROT_READ 1 | PROT_WRITE 2
+pub fn *u8 sys_mmap(i64 n, i64 prot) {
+    return syscall(1151, 0, n, prot, 0x22, -1, 0) as *u8;
+}
+
+pub fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
+    return syscall(1155, p, n, prot);
+}

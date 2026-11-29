@@ -35,6 +35,7 @@ const char* featureName(u32 bit) {
   case FT_FMINMAX: return "fminmax";
   case FT_FMOVE: return "fmove";
   case FT_CMP32: return "cmp32";
+  case FT_FDIV: return "fdiv";
   default: return "?";
   }
 }

@@ -13,7 +13,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   possible, so the core stays small.
 - Size budget: about 10x LuaJIT (about 5 MB) for the whole toolchain.
 - Targets CISC and RISC (x86-64, AArch64, RISC-V 64, PowerPC 64 LE/BE,
-  32-bit PowerPC), SIMD later.
+  32-bit PowerPC, IA-64), SIMD later.
 - Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
   containers), later self-hosted in rivr.
 - C++-like semantics with RAII; no full borrow checker.
@@ -101,12 +101,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
   temporary files, scripts and test output in the project's `tmp/`, build
   trees in `objs/`. Clean up stale logs and artifacts.
 - Verify for real: make sure changes are rebuilt and tests actually run;
-  never report stale results. `make test` covers all six targets at
+  never report stale results. `make test` covers all seven targets at
   `-O0` and `-O1` (natively or under qemu) in all modes (plain, high image
   base, `soft` without target features, objects through `ld.lld` and C
   callers, JIT and gdb on the host). During the initial bring-up, test the
   host and one other target under qemu per step, rotating through the
-  others (`TARGETS="x64 arm64" make test`), instead of all six each time.
+  others (`TARGETS="x64 arm64" make test`), instead of all seven each time.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
 - Commit each major step to the local git repository (never push unless

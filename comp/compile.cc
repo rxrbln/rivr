@@ -51,8 +51,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     parseSource(m, "<builtin>", text, (u32)soft.size());
   }
   // and those without square root or fused multiply-add the float helpers
-  if (!(features & FT_FSQRT) || !(features & FT_FMA)) {
-    std::string soft = preludeFloat(!(features & FT_FSQRT), !(features & FT_FMA));
+  bool own = T.helpers();
+  if (own) parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
+  if ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA)) {
+    std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA));
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size());

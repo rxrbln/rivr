@@ -5,7 +5,7 @@
 #include "ir.h"
 
 // registers < VREG0 are physical, above are virtual
-const u32 NPHYS = 128;
+const u32 NPHYS = 256;
 const u32 VREG0 = NPHYS;
 inline bool isVreg(u32 r) { return r >= VREG0; }
 
@@ -191,6 +191,9 @@ struct Target {
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }
+  // rivr source of the target's own runtime helpers for operations it
+  // lacks (FDiv, FSqrt), in place of the generic ones of the prelude
+  virtual const char* helpers() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
@@ -220,6 +223,7 @@ Target* targetX64();
 Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();
+Target* targetIA64();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

@@ -19,7 +19,7 @@ static void usage() {
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
-          "  --target T    target architecture: rv64, arm64, x64, ppc64, ppc64be, ppc\n"
+          "  --target T    target architecture: rv64, arm64, x64, ppc64, ppc64be, ppc, ia64\n"
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"

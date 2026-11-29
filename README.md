@@ -66,6 +66,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
+| `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -73,8 +74,11 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 12400 lines of C++, with four backend families. Built
+The bootstrap compiler is about 12400 lines of C++, with five backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
+
+IA-64 (`codegen/ia64/`) is the newest backend; it builds static
+executables only so far (see below and the limitations).
 
 Working end to end on all targets:
 
@@ -629,6 +633,50 @@ Working end to end on all targets:
   which wrap in 32 bits). The code runs at any address, which
   `--image-base` tests for the static mode.
 
+IA-64 backend:
+
+- Registers: the static r8-r11 and r14-r29 for values that do not cross
+  calls, then the stacked registers by role (8 inputs, 78 locals, 8
+  outputs) that the allocator treats like any other; `finalize` renames
+  them to r32 and up once the counts are known and sizes the frame with
+  one `alloc` (with ar.pfs and b0 in two more locals when the function
+  calls). Locals survive calls through the register stack engine without
+  saves; leaf functions that only read their arguments need no `alloc`.
+  f8-f15 and f32-f127 are scratch, f16-f31 preserved (`stf.spill`).
+- Calls follow the Itanium software conventions: eight argument slots in
+  out0-7, floats and homogeneous float aggregates in f8-f15 taking their
+  slots, the rest at 16(sp), results in r8-r11 or f8-f15, a result
+  address in r8, callee extension of narrow integers. Function values are
+  code addresses (no descriptors or gp yet).
+- Selection: memory operands are one register (frame offsets go through
+  r2/r3); compares set the p6/p7 pair, branches, selects (two predicated
+  moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
+  `xma.hu`, `getf.sig`; rotates by `shrp`, byte swaps by `mux1 @rev`,
+  shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
+  `cmp4` for 32-bit compares. Integer division uses the generic helpers.
+- Float division and square root have no instructions: the target's own
+  helpers `__rv_fdiv`, `__rv_fdivf`, `__rv_sqrt` and `__rv_sqrtf`
+  (`Target::helpers`) are the operation itself, which IA-64 selects as
+  Intel's `frcpa`/`frsqrta` and Newton-Raphson sequences for throughput,
+  as gcc emits them; the generic expansion calls them (`FT_FDIV`, not an
+  optional feature).
+- Emission packs instructions in program order into bundles by template
+  and inserts a stop before every instruction with a RAW or WAW
+  dependency in its instruction group (registers, predicates, branch
+  registers, ar.pfs, the frame marker), except the cases the architecture
+  allows: writes under complementary predicates, and branches reading
+  predicates of integer compares, branch registers and ar.pfs. Branch
+  targets start bundles; calls end them. No scheduling yet.
+- Checked against GNU as: rivr's executables disassembled, reassembled in
+  explicit mode (`as -x`) report no dependency violations.
+- All tests pass on an Itanium 2 9140M (HP rx2660) at `-O0` and `-O1` in
+  all modes. The qemu-ia64 used for `make test` has two floating-point
+  bugs (fixed by a proposed patch outside this tree): `fma.s` with f4 in
+  f32-f39, f64-f71, f80-f87, f96-f103 or f112-f119 runs as fcmp, fmin and
+  others (and `fnorm.s` adds +0), and `.s`/`.d` results keep the wide
+  exponent (no IEEE overflow or subnormals); unpatched, `builtins` and
+  `math` fail there, as gcc's code does.
+
 ## Building and testing
 
 ```
@@ -650,6 +698,10 @@ if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
 
+IA-64 runs under `$QEMU_IA64` (default
+`/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
+0x6000000000000000 (region 3; executables load in region 2 by default).
+
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
 connection (`tests/remote.sh`, each executable in its own temporary
@@ -661,7 +713,8 @@ The run tests repeat in more modes:
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
   every target: 256 GB, for RISC-V 128 GB, below the end of user space with
   Sv39 paging. This checks the code model that the JIT relies on.
-- `obj`: compiled with `-c` and linked by `ld.lld`, on every target. In
+- `obj`: compiled with `-c` and linked by `ld.lld`, on every target but
+  IA-64 (which has no objects yet, and ld.lld no IA-64). In
   addition:
   - clang compiles the freestanding C caller `tests/obj/check.c` for the
     target. It calls the rivr library `tests/obj/lib.rv` with integer,
@@ -1542,6 +1595,7 @@ fn i64 main() {
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
+| `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
 | `tests/lib/` | Runtime library in rivr, the per-target syscall layer, SHA-256 |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -1588,6 +1642,12 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
+- IA-64, current scope: static executables only (no `-c` objects, no
+  function descriptors or gp, so no C callers yet), no DWARF call frames
+  or variable locations (line rows only), no instruction scheduling,
+  post-increment addressing, software pipelining or vectors (the
+  parallel integer and float forms), integer division by the generic
+  shift-subtract helpers instead of `frcpa` sequences.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

@@ -10,7 +10,10 @@
 // integer convention otherwise, half in a register and half on the stack
 // at the end), 64-bit PowerPC ELFv2 (the parameter save area, doubleword k
 // in r3+k, homogeneous float aggregates in f1-f13) and 32-bit PowerPC
-// System V (aggregates by reference and returned through memory). Union
+// System V (aggregates by reference and returned through memory), IA-64
+// software conventions (eight argument slots in out0-7, floats and
+// homogeneous float aggregates in f8-f15 taking their slots, the rest at
+// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8). Union
 // fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
@@ -180,10 +183,29 @@ struct Abi {
       }
       return;
     }
+    case CC_IA64: {
+      u32 s, n = homogeneous(a, 8, s), w = words(a.size);
+      if (n && fr + n <= 8 && dw + w <= 8) {
+        floatPieces(n, s, p);
+        for (u32 k = 0; k < n; k++) loc(sig.locs, false, true, fr++, 0);
+        dw += w;
+        return;
+      }
+      imageWords(a, p);
+      for (u32 k = 0; k < p.pieces.n; k++) ia64Slot(false);
+      return;
+    }
     default:  // CC_PPC32
       indirect(p);
       return;
     }
+  }
+  // the next argument slot: out0-7 (floats in the next of f8-f15), then
+  // the stack words after the 16-byte scratch area
+  void ia64Slot(bool fp) {
+    if (dw < 8) loc(sig.locs, false, fp, fp ? fr++ : dw, 0);
+    else loc(sig.locs, true, fp, 0, (i32)(8 * (dw - 8)));
+    dw++;
   }
   // a pointer to a copy
   void indirect(AbiPart& p) {
@@ -214,6 +236,10 @@ struct Abi {
     case CC_PPC32:
       p.pieces.push(x);
       ppc32(ty);
+      return;
+    case CC_IA64:
+      p.pieces.push(x);
+      ia64Slot(fp);
       return;
     default:
       p.pieces.push(x);
@@ -279,6 +305,13 @@ struct Abi {
       imageWords(a, p);
       return true;
     }
+    case CC_IA64: {
+      u32 s;
+      if (u32 n = homogeneous(a, 8, s)) { floatPieces(n, s, p); return true; }
+      if (a.size > 32) return false;
+      imageWords(a, p);
+      return true;
+    }
     default:
       return false;
     }
@@ -291,8 +324,8 @@ struct Abi {
         sig.sret = true;
         sig.retPtr = M.cc == CC_SYSV_X64;
         sig.locFirst.push(sig.locs.n);
-        // AAPCS64 passes it in x8, outside the argument registers
-        if (M.cc == CC_AAPCS64) loc(sig.locs, false, false, 8, 0);
+        // AAPCS64 and IA-64 pass it in x8 and r8, outside the argument registers
+        if (M.cc == CC_AAPCS64 || M.cc == CC_IA64) loc(sig.locs, false, false, 8, 0);
         else { AbiPart tmp; scalar(IT_W, tmp); }
       }
     } else if (ret.ty != IT_VOID) {
@@ -311,6 +344,7 @@ struct Abi {
     }
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
     else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
+    else if (M.cc == CC_IA64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
     else sig.argStack = st;
     // result words: integers and floats in their result registers
     u32 ri = 0, rf = 0;

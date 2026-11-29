@@ -269,5 +269,6 @@ Target* targetByName(const std::string& name) {
   if (name == "ppc64") return targetPPC64();
   if (name == "ppc64be") return targetPPC64BE();
   if (name == "ppc") return targetPPC32();
+  if (name == "ia64") return targetIA64();
   return nullptr;
 }

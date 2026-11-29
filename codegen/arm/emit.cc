@@ -50,7 +50,7 @@ ARM::ARM() {
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
-             FT_FMINMAX | FT_CMP32;
+             FT_FMINMAX | FT_CMP32 | FT_FDIV;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
