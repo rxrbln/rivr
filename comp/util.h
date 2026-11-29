@@ -165,7 +165,8 @@ inline const char* S(Sym s) { return strtab.str(s); }
 
 // site: the inline site of inlined code (IRFunc::sites, 1-based), 0 for none
 struct Loc { u32 file = 0, line = 0, col = 0, site = 0; };
-struct SrcFile { const char* name; const char* text; u32 len; };
+// owned: text is malloc'ed (freed with --free-at-exit)
+struct SrcFile { const char* name; const char* text; u32 len; bool owned; };
 extern Vec<SrcFile> srcFiles;
 
 inline void put8(Vec<u8>& b, u64 v) { b.push((u8)v); }

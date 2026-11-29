@@ -13,8 +13,9 @@ static void usage() {
           "                all functions are exported, main is optional\n"
           "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
-          "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
-          "  -Os           -O1 for small code (-Oz too): little inlining, no vectorizing,\n"
+          "  -O0 .. -O3    optimization level (default -O0): -O1 without transformations\n"
+          "                that copy code, -O2 (-O) all, -O3 larger budgets, prefetching\n"
+          "  -Os           -O2 for small code (-Oz too): little inlining, no vectorizing,\n"
           "                unrolling, rotation, path duplication or alignment padding\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
@@ -29,7 +30,9 @@ static void usage() {
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, vec, select, fsqrt, fma, fminmax, fmove, cmp32,\n"
-          "                all), to test the fallbacks\n"
+          "                indexed, cloop, prefetch, all), to test the fallbacks\n"
+          "  --free-at-exit  free the syntax tree, IR and code before exiting (for leak\n"
+          "                checkers like valgrind; otherwise the exit frees them)\n"
           "  -Wall         enable all warnings\n"
           "  -WNAME        enable warning NAME, -Wno-NAME disables it\n"
           "  -Werror       treat warnings as errors\n"
@@ -77,6 +80,7 @@ int main(int argc, char** argv) {
     else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
+    else if (a == "--free-at-exit") opt.freeAtExit = true;
     else if (a == "-O0") opt.optLevel = 0;
     else if (a == "-O1") { opt.optLevel = 1; opt.optSize = false; }
     else if (a == "-O" || a == "-O2") { opt.optLevel = 2; opt.optSize = false; }
@@ -104,10 +108,19 @@ int main(int argc, char** argv) {
   if (!haveBase) base = T->baseAddr;
   if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
-  // never destroyed: the exit frees them faster than their destructors
-  // (about a tenth of an -O2 compile), as clang's -disable-free
+  // destroyed only with --free-at-exit: the exit frees them faster than
+  // their destructors (as clang's -disable-free)
   IRModule& M = *new IRModule;
   Obj& o = *new Obj;
+  auto done = [&](int r) {
+    if (opt.freeAtExit) {
+      delete &M;
+      delete &o;
+      delete T;
+      for (SrcFile& sf : srcFiles) if (sf.owned) free((void*)sf.text);
+    }
+    return r;
+  };
   opt.startStub = !jit;
   opt.object = object;
   compile(inputs, *T, opt, M, o);
@@ -119,8 +132,7 @@ int main(int argc, char** argv) {
     fflush(stdout);
     fflush(stderr);
     i64 r = jitCallMain(img.func(o, M.mainIdx), M.funcs[M.mainIdx]->retTy, T->is64);
-    delete T;
-    return (int)r;
+    return done((int)r);
   }
   if (object) {
     std::string path;
@@ -136,6 +148,5 @@ int main(int argc, char** argv) {
     if (!out) out = "a.out";
     if (!writeElfExec(out, o, *T, base, opt.debug)) fatal("cannot write '%s'", out);
   }
-  delete T;
-  return 0;
+  return done(0);
 }

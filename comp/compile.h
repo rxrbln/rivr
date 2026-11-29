@@ -15,6 +15,7 @@ struct CompileOptions {
   bool object = false;    // relocatable object: all functions, main optional
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   u32 noFeatures = 0;     // target features to replace by generic code
+  bool freeAtExit = false;  // destroy what compile() allocates (leak checkers)
 };
 
 // source files to machine code and read-only data in o, which refers to M

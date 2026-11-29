@@ -21,11 +21,12 @@ static char* readFile(const char* path, u32& len) {
   return s;
 }
 
-static void parseSource(Module& m, const char* name, const char* text, u32 len) {
+static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false) {
   SrcFile sf;
   sf.name = name;
   sf.text = text;
   sf.len = len;
+  sf.owned = owned;
   srcFiles.push(sf);
   Vec<Token> toks;
   lexFile(srcFiles.n - 1, toks);
@@ -36,8 +37,9 @@ std::string preludeSoft(bool w64, bool mul, bool div);
 std::string preludeFloat(bool sqrt, bool fma);
 
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
-  // the syntax tree is freed by the exit (main)
+  // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
+  struct Owner { Module* m; bool on; ~Owner() { if (on) delete m; } } owner{&m, opt.freeAtExit};
   u32 features = T.features & ~opt.noFeatures;
   // 32-bit targets get the runtime helpers for 64-bit integers
   if (!T.is64) {
@@ -50,7 +52,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV) && !own);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
-    parseSource(m, "<builtin>", text, (u32)soft.size());
+    parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
   // and those without square root or fused multiply-add the float helpers
   if (own) parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
@@ -58,12 +60,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA));
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
-    parseSource(m, "<builtin>", text, (u32)soft.size());
+    parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
   for (const char* path : inputs) {
     u32 len;
     const char* text = readFile(path, len);
-    parseSource(m, path, text, len);
+    parseSource(m, path, text, len, true);
   }
   exitOnErrors();
   sema(m, T.is64 ? 8 : 4, !opt.object);

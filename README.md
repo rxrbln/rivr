@@ -824,6 +824,7 @@ build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
+valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
 make bench            # SHA-256 against C and OpenSSL, Dhrystone against gcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
@@ -903,7 +904,8 @@ IR cleanup returns at once when no operand, use, block or id changed
 since its last run (an epoch counted by the IR helpers; 87-90% of the
 calls were such), dead code is one mark and sweep, unrolling and rotation
 recompute dominators only after a change, demanded bits use a worklist,
-and the syntax tree and IR are freed by the exit, not their destructors.
+and the syntax tree and IR are freed by the exit, not their destructors
+(`--free-at-exit` destroys them, for leak checkers like valgrind).
 
 ## Benchmark
 
