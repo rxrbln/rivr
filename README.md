@@ -132,7 +132,8 @@ Working end to end on all targets:
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
   where the loop is entered by falling into it.
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
-  sides have at most three operations that are pure, read no memory and
+  sides each have at most three operations (so the path not taken adds at
+  most three) that are pure, read no memory and
   cannot trap (no division), joining in a block that merges words in
   its phis, becomes those operations in the branch's block and a `Select`
   per phi. Targets with selects (`FT_SELECT`) take `cmov` (x86-64),
@@ -146,7 +147,11 @@ Working end to end on all targets:
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, forwarding of jumps through empty blocks,
   dominator-based common subexpression elimination, jump threading,
-  demanded bits, and dead code removal. Jump threading: a block of phis and
+  demanded bits (an `and` with a constant demands only the mask's bits),
+  known bits (an upper bound on a value's significant bits, depth-limited
+  like LLVM's `computeKnownBits`: masks that keep every possible bit,
+  extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
+  code removal. Jump threading: a block of phis and
   a few pure operations whose branch a predecessor already decides (a
   constant, or the predecessor's own branch condition, also through
   compares with constants) gets a copy for that predecessor, which folds to

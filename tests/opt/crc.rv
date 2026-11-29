@@ -1,0 +1,21 @@
+// exit: 42
+// CoreMark's bit-serial CRC step: the diamond on the data bit becomes a
+// select (each side within the budget), so the 8 steps unroll branch free;
+// known bits drop the zext8 of crc's low byte under the mask, and the
+// final value equals C's (60563 for 0x5a, 0x1234)
+// ir-count: 0 condbr
+// ir-count: 0 zext8
+volatile u8 input = 0x5a;
+volatile u16 seed = 0x1234;
+fn u16 crcu8(u8 data, u16 crc) {
+    u8 carry = 0;
+    for (u8 i = 0; i < 8; i += 1) {
+        u8 x16 = (data & 1) ^ (crc as u8 & 1);
+        data >>= 1;
+        if x16 == 1 { crc ^= 0x4002; carry = 1; } else { carry = 0; }
+        crc >>= 1;
+        if carry != 0 { crc |= 0x8000; } else { crc &= 0x7fff; }
+    }
+    crc
+}
+fn i64 main() { crcu8(input, seed) as i64 - 60563 + 42 }

@@ -116,8 +116,66 @@ struct Opt {
     return true;
   }
 
+  // --- known bits ---
+  // an upper bound on the significant low bits of word x as an unsigned
+  // value, W if unknown (depth limited like LLVM's computeKnownBits)
+  u32 width(Inst* x, u32 depth = 6) {
+    u32 W = M.wordBits;
+    if (x->ty != IT_W) return W;
+    auto bitsOf = [](u64 v) { u32 n = 0; while (v) { v >>= 1; n++; } return n; };
+    auto arg = [&](u32 k) { return depth ? width(x->args[k], depth - 1) : W; };
+    auto cap = [&](u32 n) { return n < W ? n : W; };
+    switch (x->op) {
+    case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
+    case Op::ZExt: { u32 a = arg(0); return a < x->imm ? a : (u32)x->imm; }
+    case Op::SExt: { u32 a = arg(0); return a < x->imm ? a : W; }
+    case Op::And: { u32 a = arg(0), b = arg(1); return a < b ? a : b; }
+    case Op::Or: case Op::Xor: case Op::Select: {
+      u32 a = arg(x->op == Op::Select ? 1 : 0), b = arg(x->op == Op::Select ? 2 : 1);
+      return a > b ? a : b;
+    }
+    case Op::Add: { u32 a = arg(0), b = arg(1); return cap((a > b ? a : b) + 1); }
+    case Op::Mul: return cap(arg(0) + arg(1));
+    case Op::ShrL: if (isC(x->args[1]) && (u64)x->args[1]->imm < W) { u32 a = arg(0), c = (u32)x->args[1]->imm; return a > c ? a - c : 0; } return W;
+    case Op::Shl: if (isC(x->args[1]) && (u64)x->args[1]->imm < W) return cap(arg(0) + (u32)x->args[1]->imm); return W;
+    case Op::DivU: return arg(0);
+    case Op::Load: case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
+    case Op::Phi: {
+      u32 n = 0;
+      for (Inst* a : x->args)
+        if (a != x) { u32 w = depth ? width(a, depth - 1) : W; if (w > n) n = w; }
+      return n;
+    }
+    default: return isCmp(x->op) || isFCmp(x->op) ? 1 : W;
+    }
+  }
+  static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+  // operations the known bits make redundant: masks keeping every possible
+  // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
+  bool knownBits(Inst* i) {
+    if (i->ty != IT_W) return false;
+    switch (i->op) {
+    case Op::And:
+      for (u32 k = 0; k < 2; k++) {
+        Inst* m = i->args[1 - k];
+        if (isC(m) && ((u64)m->imm & lowMask(width(i->args[k]))) == lowMask(width(i->args[k]))) { replace(i, i->args[k]); return true; }
+      }
+      return false;
+    case Op::ZExt: if (width(i->args[0]) <= i->imm) { replace(i, i->args[0]); return true; } return false;
+    case Op::SExt: if (width(i->args[0]) < i->imm) { replace(i, i->args[0]); return true; } return false;
+    case Op::Eq: case Op::Ne: {
+      Inst* a = i->args[0], *b = i->args[1];
+      if (isC(a)) std::swap(a, b);
+      if (a->ty == IT_W && isK(b, i->op == Op::Eq ? 1 : 0) && width(a) <= 1) { replace(i, a); return true; }
+      return false;
+    }
+    default: return false;
+    }
+  }
+
   bool simplifyInst(Inst* i) {
     i64 r;
+    if (knownBits(i)) return true;
     // a select on a constant, or of one value, is that value
     if (i->op == Op::Select) {
       Inst* c = i->args[0];
@@ -260,9 +318,9 @@ struct Opt {
   // one side J itself), where J merges a word per side in its phis, becomes
   // the sides' operations in the branch's block and a Select per phi (Allen
   // et al., "Conversion of control dependence to data dependence", 1983).
-  // A side has at most IFC_MAX operations that are pure, read no memory and
-  // cannot trap: executing them on both paths costs less than a branch that
-  // may be mispredicted.
+  // Each side has at most IFC_MAX operations that are pure, read no memory
+  // and cannot trap: the path not taken adds at most IFC_MAX operations,
+  // less than a branch that may be mispredicted.
   static const u32 IFC_MAX = 3;
   // s's operations if it is a side from B to J that may run unconditionally
   bool side(Block* s, Block* B, Block* J, u32& cost) {
@@ -293,13 +351,13 @@ struct Opt {
       Inst* t = B->term();
       if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1]) continue;
       Block* s0 = t->tgt[0], *s1 = t->tgt[1], *J = nullptr;
-      u32 cost = 0;
+      u32 cost = 0, cost1 = 0;
       bool h0 = false, h1 = false;
       Inst* j0 = s0->term(), *j1 = s1->term();
       if (j0 && j1 && j0->op == Op::Br && j1->op == Op::Br && j0->tgt[0] == j1->tgt[0]) {
         J = j0->tgt[0];
         h0 = h1 = true;
-        if (!side(s0, B, J, cost) || !side(s1, B, J, cost)) continue;
+        if (!side(s0, B, J, cost) || !side(s1, B, J, cost1)) continue;
       } else if (j0 && j0->op == Op::Br && j0->tgt[0] == s1) {
         J = s1;
         h0 = true;
@@ -1460,7 +1518,7 @@ struct Opt {
   u32 needs(Inst* u, u32 k, u32 du) {
     u32 W = M.wordBits;
     switch (u->op) {
-    case Op::Add: case Op::Sub: case Op::Mul: case Op::And: case Op::Or: case Op::Xor:
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Or: case Op::Xor:
     case Op::Not: case Op::Neg: case Op::Phi:
       return du;
     case Op::Shl: return k ? W : du;
@@ -1469,6 +1527,13 @@ struct Opt {
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
     case Op::Select: return k ? du : W;
     case Op::Store: return k ? u->size * 8u : W;
+    case Op::And: {
+      Inst* m = u->args[1 - k];
+      if (!isC(m) || m->imm < 0) return du;
+      u32 n = 0;
+      for (u64 v = (u64)m->imm; v; v >>= 1) n++;
+      return n < du ? n : du;
+    }
     case Op::Bitcast: return u->ty == IT_F32 ? 32 : W;
     case Op::DbgValue: return 0;
     default: return W;
