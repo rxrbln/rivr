@@ -20,11 +20,11 @@ struct RegSet {
 enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_COUNT };
 
 enum MFlag : u8 {
-  MF_FRAME = 1,  // imm is relative to stack slot 'sym'
-  MF_INARG = 2,  // imm is relative to the incoming stack argument area
-  MF_DBG = 4,    // OP_DBG variable location marker, not an instruction
-  MF_DATA = 8,   // the memory operand is global 'sym' plus imm, without a base register
-  MF_VOL = 16,   // a volatile access: kept even when its result is unused
+  MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
+  MF_INARG = 1u << 1,  // imm is relative to the incoming stack argument area
+  MF_DBG = 1u << 2,    // OP_DBG variable location marker, not an instruction
+  MF_DATA = 1u << 3,   // the memory operand is global 'sym' plus imm, without a base register
+  MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
 };
 
 // Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |
@@ -41,11 +41,11 @@ enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR,
 
 // call frame information recorded by finalize for .debug_frame
 enum CfiFlag : u8 {
-  CFI_DEF = 1,       // after: CFA = SP + coff
-  CFI_SAVE = 2,      // after: creg saved at CFA + coff
-  CFI_RESTORE = 4,   // after: creg holds its value again
-  CFI_REMEMBER = 8,  // before: the state of the function body, an epilogue starts
-  CFI_RESTATE = 16,  // after: back to the remembered body state
+  CFI_DEF = 1u << 0,       // after: CFA = SP + coff
+  CFI_SAVE = 1u << 1,      // after: creg saved at CFA + coff
+  CFI_RESTORE = 1u << 2,   // after: creg holds its value again
+  CFI_REMEMBER = 1u << 3,  // before: the state of the function body, an epilogue starts
+  CFI_RESTATE = 1u << 4,   // after: back to the remembered body state
 };
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands

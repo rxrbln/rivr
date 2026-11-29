@@ -69,7 +69,7 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty
 // F_VM a mask unary (vs1 field fixed in rs2)
 enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4 };
 // optional extensions
-enum Ext : u32 { EXT_ZBA = 1, EXT_ZBB = 2, EXT_V = 4, EXT_ZVBB = 8, EXT_C = 16 };
+enum Ext : u32 { EXT_ZBA = 1u << 0, EXT_ZBB = 1u << 1, EXT_V = 1u << 2, EXT_ZVBB = 1u << 3, EXT_C = 1u << 4 };
 
 struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
 extern const OpInfo info[OP_COUNT];

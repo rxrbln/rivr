@@ -366,7 +366,7 @@ const u32 RES_COUNT = 333;
 // calls, alloc and system calls also bound the scheduling regions
 // SF_SLOT2: only in the last slot of a bundle (counted loop branches)
 // SF_ADV: an advanced load (ld.a), SF_CHECK: its check (ld.c.clr)
-enum SlotFlag : u8 { SF_CALL = 1, SF_FIRST = 2, SF_LOAD = 4, SF_STORE = 8, SF_BARRIER = 16, SF_SLOT2 = 32, SF_ADV = 64, SF_CHECK = 128 };
+enum SlotFlag : u8 { SF_CALL = 1u << 0, SF_FIRST = 1u << 1, SF_LOAD = 1u << 2, SF_STORE = 1u << 3, SF_BARRIER = 1u << 4, SF_SLOT2 = 1u << 5, SF_ADV = 1u << 6, SF_CHECK = 1u << 7 };
 // an instruction its group must end after (clrrrb)
 const u8 SF_LASTG = SF_BARRIER | SF_FIRST;
 

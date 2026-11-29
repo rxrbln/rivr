@@ -87,7 +87,7 @@ enum Op : u16 {
   OP_COUNT
 };
 
-enum Ext : u32 { EXT_SVE = 1, EXT_SVE2 = 2 };
+enum Ext : u32 { EXT_SVE = 1u << 0, EXT_SVE2 = 1u << 1 };
 
 enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }

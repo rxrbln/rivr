@@ -71,7 +71,7 @@ enum Op : u16 {
 
 // CMP aux: the relation, of the low 32 bits, an immediate first operand,
 // and the predicates exchanged (the negated condition in p6)
-enum CmpKind : u32 { CMP_EQ = 0, CMP_LT = 1, CMP_LTU = 2, CMP_W32 = 4, CMP_IMM = 8, CMP_NOT = 16 };
+enum CmpKind : u32 { CMP_EQ = 0, CMP_LT = 1, CMP_LTU = 2, CMP_W32 = 1u << 2, CMP_IMM = 1u << 3, CMP_NOT = 1u << 4 };
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0, PC_S = 1, PC_D = 2 };
 

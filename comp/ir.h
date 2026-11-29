@@ -200,39 +200,39 @@ struct DbgGlobal { Sym name; u32 type; Loc loc; u32 global; };
 // target features; the generic expansion (comp/expand.cc) replaces what a
 // target lacks
 enum Feature : u32 {
-  FT_MUL = 1,          // word multiplication
-  FT_DIV = 2,          // word division and remainder
-  FT_ROT32 = 4,        // 32-bit rotates
-  FT_ROT64 = 8,        // 64-bit rotates of 64-bit words
-  FT_BSWAP = 16,       // byte reversal of 16 and 32 bits and words in registers
-  FT_BSWAP_MEM = 32,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
-  FT_MISALIGNED = 64,  // wide loads and stores at any address
-  FT_VEC = 128,        // scalable vectors, the loop vectorizer targets them
-  FT_SELECT = 256,     // word selects (cmov, csel, isel)
-  FT_FSQRT = 512,      // float square root
-  FT_FMA = 1024,       // fused multiply-add
-  FT_FMINMAX = 2048,   // FMin and FMax (else the front end branches)
-  FT_FMOVE = 4096,     // Bitcast between integer and float registers (else through memory)
-  FT_CMP32 = 8192,     // compares of the low 32 bits of 64-bit words (imm 32)
-  FT_INDEXED = 16384,  // loads and stores at base + (index << scale)
-  FT_CLOOP = 32768,    // a loop count register (CountSet, CountBr)
-  FT_ALL = 65535,
+  FT_MUL = 1u << 0,         // word multiplication
+  FT_DIV = 1u << 1,         // word division and remainder
+  FT_ROT32 = 1u << 2,       // 32-bit rotates
+  FT_ROT64 = 1u << 3,       // 64-bit rotates of 64-bit words
+  FT_BSWAP = 1u << 4,       // byte reversal of 16 and 32 bits and words in registers
+  FT_BSWAP_MEM = 1u << 5,   // byte-reversed loads and stores (Bswap of a load, stored Bswap)
+  FT_MISALIGNED = 1u << 6,  // wide loads and stores at any address
+  FT_VEC = 1u << 7,         // scalable vectors, the loop vectorizer targets them
+  FT_SELECT = 1u << 8,      // word selects (cmov, csel, isel)
+  FT_FSQRT = 1u << 9,       // float square root
+  FT_FMA = 1u << 10,        // fused multiply-add
+  FT_FMINMAX = 1u << 11,    // FMin and FMax (else the front end branches)
+  FT_FMOVE = 1u << 12,      // Bitcast between integer and float registers (else through memory)
+  FT_CMP32 = 1u << 13,      // compares of the low 32 bits of 64-bit words (imm 32)
+  FT_INDEXED = 1u << 14,    // loads and stores at base + (index << scale)
+  FT_CLOOP = 1u << 15,      // a loop count register (CountSet, CountBr)
+  FT_ALL = (1u << 16) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 65536,
+  FT_FDIV = 1u << 16,
 };
 const char* featureName(u32 bit);
 
 // lane operations of a vector unit, per lane type
 enum VecCap : u32 {
-  VC_ADD = 1,      // add, sub, neg
-  VC_MUL = 2,
-  VC_LOGIC = 4,    // and, or, xor, not
-  VC_SHL = 8, VC_SHRL = 16, VC_SHRA = 32,  // by constants
-  VC_ROT = 64,     // rotates by constants; without, shifts and or
-  VC_FADD = 128,   // fadd, fsub, fneg
-  VC_FMUL = 256, VC_FDIV = 512,
-  VC_CMP = 1024,   // eq lane masks and VAll, for early exit loops
+  VC_ADD = 1u << 0,                                        // add, sub, neg
+  VC_MUL = 1u << 1,
+  VC_LOGIC = 1u << 2,                                      // and, or, xor, not
+  VC_SHL = 1u << 3, VC_SHRL = 1u << 4, VC_SHRA = 1u << 5,  // by constants
+  VC_ROT = 1u << 6,                                        // rotates by constants; without, shifts and or
+  VC_FADD = 1u << 7,                                       // fadd, fsub, fneg
+  VC_FMUL = 1u << 8, VC_FDIV = 1u << 9,
+  VC_CMP = 1u << 10,                                       // eq lane masks and VAll, for early exit loops
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

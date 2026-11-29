@@ -20,7 +20,7 @@ enum Reg : u32 {
 // X_MASK (under k1, zeroing for loads); the log2 lane bytes at X_LANE
 enum : u32 { X_W = 1, X_VEX = 2, X_MMX = 4, X_EVEX = 8, X_MASK = 16, X_V128 = 32, X_LANE = 8 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
-enum Ext : u32 { EXT_AVX2 = 1, EXT_MMX = 2, EXT_3DNOW = 4, EXT_AVX512 = 8, EXT_SSSE3 = 16, EXT_SSE41 = 32, EXT_AVX = 64 };
+enum Ext : u32 { EXT_AVX2 = 1u << 0, EXT_MMX = 1u << 1, EXT_3DNOW = 1u << 2, EXT_AVX512 = 1u << 3, EXT_SSSE3 = 1u << 4, EXT_SSE41 = 1u << 5, EXT_AVX = 1u << 6 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
