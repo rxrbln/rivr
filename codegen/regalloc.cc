@@ -8,7 +8,10 @@
 // lives in one register or in its spill slot. Physical registers used for
 // calling convention moves and clobbered by calls form fixed ranges. Copies
 // make their operands prefer the same register, spill choice weighs uses by
-// loop depth. Spilled vregs are accessed through reserved scratch registers.
+// loop depth. Spilled vregs are accessed through reserved scratch registers;
+// a vreg whose only definition loads a constant is rematerialized instead
+// (Briggs, Cooper and Torczon 1992): no slot, the load again at each use,
+// so it costs a quarter of its weight to spill.
 #include "target.h"
 
 namespace {
@@ -200,6 +203,14 @@ void regalloc(MFunc& f, Target& T) {
   weight.resize(nv);
   weight.fill(0);
   Vec<std::pair<u32, u32>> copies;   // vreg, partner (vreg or physical)
+  Vec<u32> ndefs;
+  Vec<MInst> rdef;                   // a constant load defining the vreg
+  Vec<u8> rok;
+  ndefs.resize(nv);
+  ndefs.fill(0);
+  rdef.resize(nv);
+  rok.resize(nv);
+  rok.fill(0);
   Ranges fixed[NPHYS];
   auto alloc = [&](u32 r) { return ri.allocatable.has(r); };
   Vec<u32> openEnd, opened;
@@ -229,6 +240,7 @@ void regalloc(MFunc& f, Target& T) {
         if (isVreg(d)) {
           u32 x = d - VREG0;
           weight[x] += freq;
+          if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) { rdef[x] = m; rok[x] = 1; }
           if (openEnd[x] != NONE) { live[x].r.push(Range{pd, openEnd[x]}); openEnd[x] = NONE; }
           else live[x].r.push(Range{pd, pd});
         } else if (alloc(d)) {
@@ -256,6 +268,12 @@ void regalloc(MFunc& f, Target& T) {
       if (fixEnd[r] != NONE) fixed[r].r.push(Range{bs, fixEnd[r]});
   }
   for (u32 x = 0; x < nv; x++) live[x].finish();
+  Vec<u8> remat;
+  remat.resize(nv);
+  for (u32 x = 0; x < nv; x++) {
+    remat[x] = rok[x] && ndefs[x] == 1;
+    if (remat[x]) weight[x] *= 0.25;
+  }
   for (u32 r = 0; r < NPHYS; r++) fixed[r].finish();
 
   // copy partners by vreg (CSR)
@@ -282,6 +300,7 @@ void regalloc(MFunc& f, Target& T) {
   assign.fill(-1); spill.fill(-1);
   auto ord = [&](u8 c) -> const Vec<u32>& { return f.order[c].n ? f.order[c] : ri.order[c]; };
   auto spillTo = [&](u32 x) {
+    if (remat[x]) return;
     // scalable vectors have no fixed size spill slot yet
     if (f.vclass[x] == RC_VEC) fatal("internal: vector register spill not supported yet");
     u32 sz = T.spillSize(f.vclass[x]);
@@ -363,6 +382,16 @@ void regalloc(MFunc& f, Target& T) {
   // registers of their class, a spilled def the first one like its first use
   for (u32 x = 0; x < nv; x++) if (assign[x] >= 0) f.usedRegs.set((u32)assign[x]);
   auto spilled = [&](u32 r) { return isVreg(r) && assign[r - VREG0] < 0; };
+  // the load of spilled vreg r into reg: its constant again, or from its slot
+  auto reload = [&](u32 reg, u32 r, const MInst& at) {
+    u32 x = r - VREG0;
+    MInst ld = remat[x] ? rdef[x] : T.spillLoad(reg, (u32)spill[x]);
+    if (remat[x]) ld.r[0] = reg;
+    ld.line = at.line;
+    ld.file = at.file;
+    ld.site = at.site;
+    return ld;
+  };
   auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
   for (MBlock& mb : f.blocks) {
     Vec<MInst> out;
@@ -382,8 +411,10 @@ void regalloc(MFunc& f, Target& T) {
       }
       // a copy with one side in memory is a single load or store
       u32 cd, cs;
+      // a rematerialized constant's definition is dropped
+      if (m.nd == 1 && spilled(m.r[0]) && remat[m.r[0] - VREG0]) continue;
       if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
-        MInst x = spilled(cs) ? T.spillLoad(loc(cd), (u32)spill[cs - VREG0]) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);
+        MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);
         x.line = m.line;
         x.file = m.file;
         x.site = m.site;
@@ -403,11 +434,7 @@ void regalloc(MFunc& f, Target& T) {
             u32 r = m.r[p ? m.index : m.base];
             rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
             if (!spilled(r)) continue;
-            MInst ld = T.spillLoad(rb[p], (u32)spill[r - VREG0]);
-            ld.line = m.line;
-            ld.file = m.file;
-            ld.site = m.site;
-            out.push(ld);
+            out.push(reload(rb[p], r, m));
           }
           MInst add = T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift);
           add.line = m.line;
@@ -428,11 +455,7 @@ void regalloc(MFunc& f, Target& T) {
         u8 c = f.vclass[x];
         if (k[c] >= 2) fatal("internal: too many spilled operands");
         u32 s = ri.scratch[c][k[c]++];
-        MInst ld = T.spillLoad(s, (u32)spill[x]);
-        ld.line = m.line;
-        ld.file = m.file;
-        ld.site = m.site;
-        out.push(ld);
+        out.push(reload(s, r, m));
         m.r[j] = s;
       }
       bool post = false;

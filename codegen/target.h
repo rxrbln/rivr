@@ -196,6 +196,8 @@ struct Target {
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   virtual u32 spillSize(u8 cls) { return 8; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
+  // m loads a constant into r[0] alone, so it may run again at each use
+  virtual bool remat(const MInst& m) { return false; }
   // d = base + (index << shift), for indexed accesses with more spilled
   // operands than scratch registers; only targets with indexed modes
   virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }

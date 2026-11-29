@@ -92,6 +92,7 @@ struct PPC : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS) && m.nd == 1 && m.nu == 0; }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;

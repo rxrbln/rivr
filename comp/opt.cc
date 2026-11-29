@@ -181,6 +181,11 @@ struct Opt {
       Inst* c = i->args[0];
       if (isC(c)) { replace(i, i->args[c->imm ? 1 : 2]); return true; }
       if (i->args[1] == i->args[2]) { replace(i, i->args[1]); return true; }
+      // of 1 and 0 on a 0 or 1 condition: the condition, or its inverse
+      if (i->ty == IT_W && c->ty == IT_W && width(c) <= 1) {
+        if (isK(i->args[1], 1) && isK(i->args[2], 0)) { replace(i, c); return true; }
+        if (isK(i->args[1], 0) && isK(i->args[2], 1) && isCmp(c->op) && c->users.n == 1 && invert(c)) { replace(i, c); return true; }
+      }
       return false;
     }
     if (i->op == Op::Load) return foldLoad(i);

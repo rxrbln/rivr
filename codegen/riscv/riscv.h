@@ -95,6 +95,7 @@ struct RISCV : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || (m.op == LUI && m.nu == 0)); }
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
