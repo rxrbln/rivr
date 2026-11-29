@@ -989,22 +989,25 @@ struct IaEmitter : Emitter {
     case CMP: case FCMP: case SETP: case SEL: case BRC: case CLOOP: case P_J: case P_JR:
     case P_CALL: case P_CALLR: case P_RET: case P_ENTRY: case P_LAB: case SYSCALL: case ALLOC:
     case FDIVD: case FDIVS: case FSQRTD: case FSQRTS: case IDIVS: case IDIVU: case IREMS: case IREMU:
-    case MOVTPFS: case MOVTB0: case MOVFB0: case MOVTLC: case MOVFLC: case OP_TABLE:
+    case MOVFB0: case MOVFLC: case OP_TABLE:
       return false;
     default: return !m.pred;
     }
   }
-  // a side: one predecessor, at most MAXSIDE instructions, then a jump
+  // a side: one predecessor, at most MAXSIDE instructions (an epilogue
+  // aside), then a jump (to) or a return (ret)
   static const u32 MAXSIDE = 8;
-  bool side(u32 b, const Vec<u32>& refs, u32& to) {
+  bool side(u32 b, const Vec<u32>& refs, u32& to, bool& ret) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!b || refs[b] != 1 || !in.n || in.back().op != P_J) return false;
+    if (!b || refs[b] != 1 || !in.n || (in.back().op != P_J && in.back().op != P_RET)) return false;
+    ret = in.back().op == P_RET;
     u32 n = 0;
     for (u32 k = 0; k + 1 < in.n; k++) {
       if (!predicable(in[k])) return false;
-      n += !(in[k].flags & MF_DBG);
+      bool epi = in[k].op == MOVTPFS || in[k].op == MOVTB0 || in[k].op == MOVTLC || (in[k].op == ADDS && in[k].r[0] == SP) || in[k].op == LDFF;
+      n += !(in[k].flags & MF_DBG) && !(ret && epi);
     }
-    to = in.back().sym;
+    to = ret ? 0 : in.back().sym;
     return n <= MAXSIDE;
   }
   void ifConvert() {
@@ -1020,20 +1023,24 @@ struct IaEmitter : Emitter {
       if (in.n < 2 || in.back().op != P_J || in[in.n - 2].op != BRC) continue;
       MInst br = in[in.n - 2], j = in.back();
       u32 t = br.sym, e = j.sym, p = (u32)br.imm, tt = 0, et = 0;
-      bool ts = t != a && side(t, refs, tt), es = e != a && side(e, refs, et);
-      // the sides' code under its predicate, then the jump to the join
-      auto take = [&](u32 b, u32 q) {
+      bool tr = false, er = false;
+      bool ts = t != a && side(t, refs, tt, tr), es = e != a && side(e, refs, et, er);
+      // the sides' code under its predicate (a return side's return too),
+      // then the jump to the join or the other side
+      auto take = [&](u32 b, u32 q, bool ret) {
         Vec<MInst>& s = f.blocks[b].insts;
-        for (u32 k = 0; k + 1 < s.n; k++) { MInst m = s[k]; if (!(m.flags & MF_DBG)) m.pred = (u8)q; in.push(m); }
+        for (u32 k = 0; k + 1 < s.n + ret; k++) { MInst m = s[k]; if (!(m.flags & MF_DBG)) m.pred = (u8)q; in.push(m); }
         s.clear();
         refs[b] = 0;
       };
       u32 join;
       in.pop();
       in.pop();
-      if (ts && es && tt == et) { take(e, p ^ 1); take(t, p); refs[tt]--; join = tt; }
-      else if (es && et == t) { take(e, p ^ 1); refs[t]--; join = t; }
-      else if (ts && tt == e) { take(t, p); refs[e]--; join = e; }
+      if (ts && es && !tr && !er && tt == et) { take(e, p ^ 1, false); take(t, p, false); refs[tt]--; join = tt; }
+      else if (es && !er && et == t) { take(e, p ^ 1, false); refs[t]--; join = t; }
+      else if (ts && !tr && tt == e) { take(t, p, false); refs[e]--; join = e; }
+      else if (ts && tr) { take(t, p, true); join = e; }
+      else if (es && er) { take(e, p ^ 1, true); join = t; }
       else { in.push(br); in.push(j); continue; }
       MInst jj = j;
       jj.sym = join;
