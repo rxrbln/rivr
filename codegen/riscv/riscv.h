@@ -31,7 +31,7 @@ enum Op : u16 {
   FCVT_FF,                   // imm = dst fmt | src fmt << 4
   FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
   FMV_FX, FMV_XF,            // bit moves between register files
-  ADDW, SUBW, MULW, SLLIW,   // RV64 32-bit forms, sign extending
+  ADDW, SUBW, MULW, SLLIW, SRLIW,  // RV64 32-bit forms, sign extending
   // Zbb: rotates (W forms sign extend), and-not, or-not, xnor, byte
   // reversal and narrow extensions
   ROL, ROR, RORI, ROLW, RORW, RORIW, ANDN, ORN, XNOR, REV8, SEXTB, SEXTH, ZEXTH,

@@ -2284,11 +2284,37 @@ struct Opt {
         }
       }
     }
+    // a user that reads only bits an extension or a mask keeps takes its
+    // operand (per use; markers keep the extended value)
+    for (Block* bb : f->blocks)
+      for (Inst* u : bb->insts) {
+        if (u->dead || u->op == Op::DbgValue || u->id >= dem.n) continue;
+        for (u32 k = 0; k < u->args.n; k++) {
+          Inst* a = u->args[k];
+          if (a->ty != IT_W || a->dead) continue;
+          u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits);
+          if (n >= M.wordBits) continue;
+          Inst* x = nullptr;
+          if ((a->op == Op::SExt || a->op == Op::ZExt) && n <= a->imm) x = a->args[0];
+          else if (a->op == Op::And)
+            for (u32 j = 0; j < 2 && !x; j++) {
+              Inst* m = a->args[1 - j];
+              if (isC(m) && ((u64)m->imm & lowMask(n)) == lowMask(n)) x = a->args[j];
+            }
+          if (x && x->ty == IT_W) { setArg(u, k, x); changed = true; }
+        }
+      }
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W) continue;
         i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
         if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
+        // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
+        else if (i->op == Op::And && dem[i->id] < M.wordBits)
+          for (u32 k = 0; k < 2; k++) {
+            Inst* m = i->args[1 - k];
+            if (isC(m) && ((u64)m->imm & lowMask(dem[i->id])) == lowMask(dem[i->id])) { replace(i, i->args[k]); break; }
+          }
       }
     splitPhis(dem);
   }
@@ -2816,6 +2842,18 @@ struct Opt {
     }
   }
 
+  void tidy() {
+    for (u32 round = 0; round < 4; round++) {
+      changed = false;
+      simplify();
+      irCleanup(f);
+      cse();
+      irCleanup(f);
+      narrow();
+      irCleanup(f);
+      if (!changed) break;
+    }
+  }
   void fixpoint() {
     for (u32 round = 0; round < 16; round++) {
       changed = false;
@@ -2966,6 +3004,14 @@ struct Opt {
 };
 
 } // namespace
+
+// after the generic expansion (-O1): its shifts, masks and constants
+// simplified, shared and narrowed like the optimizer's own code
+void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
+  if (!level) return;
+  Opt o(m, f);
+  o.tidy();
+}
 
 void optimize(IRModule& m, IRFunc* f, u32 level) {
   if (!level) return;

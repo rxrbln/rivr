@@ -80,7 +80,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);
   for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
-  for (IRFunc* f : M.funcs) expand(M, f);
+  for (IRFunc* f : M.funcs) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
   if (opt.dumpIr) irPrint(M, stdout);
 
   // a program emits the functions reachable from main, an object those

@@ -160,6 +160,15 @@ struct Sel : ISel {
     }
   }
 
+  // n for a constant of n low ones (2^n - 1), else 0
+  static u32 lowOnes(Inst* c) {
+    if (!isC(c) || c->ty != IT_W || !c->imm) return 0;
+    u64 v = (u64)c->imm;
+    if (v & (v + 1)) return 0;
+    u32 n = 0;
+    while (v) { v >>= 1; n++; }
+    return n;
+  }
   void zext32(u32 rd, u32 ra) {
     if (zba()) { put(mR(ADDUW, rd, ra, ZERO)); return; }
     u32 t = newV();
@@ -501,7 +510,15 @@ struct Sel : ISel {
       put(mR(ops[(int)i->op - (int)::Op::Mul], v(i), ra, rb));
       break;
     }
-    case ::Op::And: if (!logicNot(ANDN, i, a, b)) rri(AND, ANDI, i, a, b, true); break;
+    case ::Op::And: {
+      if (logicNot(ANDN, i, a, b)) break;
+      // a low mask beyond andi's immediate: zero extension by shifts
+      u32 lo = lowOnes(b);
+      if (lo == 32) { zext32(v(i), reg(a)); break; }
+      if (lo > 11 && lo < 64) { u32 t = newV(); put(mI(SLLI, t, reg(a), 64 - lo)); put(mI(SRLI, v(i), t, 64 - lo)); break; }
+      rri(AND, ANDI, i, a, b, true);
+      break;
+    }
     case ::Op::Or: if (!logicNot(ORN, i, a, b)) rri(OR, ORI, i, a, b, true); break;
     case ::Op::Xor: if (!logicNot(XNOR, i, a, b)) rri(XOR, XORI, i, a, b, true); break;
     // Zbb only, the generic expansion handles the others
@@ -531,6 +548,12 @@ struct Sel : ISel {
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       static const u16 rr[] = {SLL, SRL, SRA}, ri[] = {SLLI, SRLI, SRAI};
       int k = (int)i->op - (int)::Op::Shl;
+      // a 32-bit zero extended value shifted right by 1 to 31: srliw of the
+      // value itself (bit 31 of the result is clear, so its sign extension)
+      if (i->op == ::Op::ShrL && isC(b) && b->imm >= 1 && b->imm <= 31) {
+        Inst* x = a->op == ::Op::ZExt && a->imm == 32 ? a->args[0] : a->op == ::Op::And && lowOnes(a->args[1]) == 32 ? a->args[0] : nullptr;
+        if (x) { put(mI(SRLIW, v(i), reg(x), b->imm)); break; }
+      }
       if (isC(b)) put(mI(ri[k], v(i), reg(a), b->imm & 63));
       else { u32 ra = reg(a), rb = reg(b); put(mR(rr[k], v(i), ra, rb)); }
       break;

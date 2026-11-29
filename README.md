@@ -186,7 +186,9 @@ Working end to end on all targets:
   of straight-line blocks, forwarding of jumps through empty blocks,
   dominator-based common subexpression elimination, jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
-  right shift by c of d bits only c + d),
+  right shift by c of d bits only c + d; an extension or mask that keeps
+  every bit its users read goes, a single user reading only such bits
+  takes the operand itself, after LLVM's SimplifyDemandedBits),
   a loop header's phi of b-bit extended values, some of them extensions,
   whose users in the loop need only the low b bits is extended at its
   uses after the loop (on the exit edge, split for it), so a narrow loop
@@ -790,9 +792,19 @@ no `-march=native`; its native builds take every extension of the ISA in
 
 | SHA-256 | MB/s | ns/block | vs gcc |
 |---------|-----:|---------:|-------:|
-| rivr `-O1` | 36.1 | 1772 | 0.49x |
-| C, gcc `-O2` | 74.3 | 861 | 1.00x |
+| rivr `-O1`, RV64GC | 63.1 | 1015 | 0.83x |
+| C, gcc `-O2 -march=rv64gc` | 76.0 | 842 | 1.00x |
+| rivr `-O1`, Zba, Zbb | 89.4 | 716 | 0.85x |
+| C, gcc `-O2 -march=rv64gc_zba_zbb` | 105.4 | 607 | 1.00x |
 | OpenSSL (vector crypto) | 798.6 | 80 | 10.7x |
+
+gcc's default ISA here includes Zba, Zbb, Zbs and V (74.3 MB/s, slower
+than with Zba and Zbb alone). rivr's RV64GC code went from 36.1 MB/s to
+63.1 (104 to 56 instructions per round, gcc 52): the generic expansion's
+rotates masked their operand and result to 32 bits and built the mask
+each time; its code is now simplified, shared and narrowed after the
+expansion, and RISC-V shifts a 32-bit zero extended value right by
+`srliw` and zero extends by shifts instead of a mask constant.
 
 | Dhrystone | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-----------|-------------:|------:|-------------:|

@@ -299,6 +299,7 @@ void legalize(IRModule& m, IRFunc* f);
 void vectorize(IRModule& m, IRFunc* f);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
+void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
 // a Bswap the target performs within a load or within its stores
 bool swapLoad(Inst* bswap);
 bool swapStores(Inst* bswap);
