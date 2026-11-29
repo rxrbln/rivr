@@ -20,7 +20,7 @@ static const char* names[OP_COUNT] = {
   "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "unpack4.l", "fmin", "fmax",
   "padd", "psub", "pmpyshr2", "pmpyshr2.u", "dep", "mix2.r", "mux2", "pshl", "pshr", "pshr.u", "psplat", "ldf8", "stf8", "fpma", "fpms", "fpneg", "fpack",
   "setp", "sel",
-  "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
+  "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "lfetch", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
   "fma", "fms", "fnma", "fmerge.s", "fmerge.ns", "fcmp", "fcvt.fx.trunc", "fcvt.fxu.trunc", "fcvt.xf",
   "xma.l", "xma.hu", "setf.sig", "setf.d", "setf.s", "getf.sig", "getf.d", "getf.s", "br.cond",
   "fdiv.d", "fdiv.s", "fsqrt.d", "fsqrt.s", "idiv", "idiv.u", "irem", "irem.u", "alloc", "mov.fb0", "mov.tb0", "mov.tpfs", "mov.flc", "mov.tlc", "br.cloop", "mov.fpr", "mov.tpr", "mov.tec", "mov.prrot", "clrrrb", "br.ctop", "syscall",
@@ -43,7 +43,11 @@ IA64::IA64() {
   // multiplication in the float unit, division and square root by helpers;
   // misaligned accesses trap (the kernel emulates them)
   mulDigits = 4;
-  features = FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX;
+  features = FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
+  // lfetch 352 bytes ahead, as IA-32 EL's translated streams (to be tuned
+  // on the 9140M), of 64-byte L1D lines
+  prefetchAhead = 352;
+  prefetchLine = 64;
   elfAbs32 = 0x25;     // R_IA64_DIR32LSB
   elfAbsWord = 0x27;   // R_IA64_DIR64LSB
   funcDesc = true;
@@ -698,6 +702,8 @@ struct IaEmitter : Emitter {
       x.r(a); x.w(d); multimedia(x);
       break;
     }
+    // a hint only: no memory dependences, never faults
+    case LFETCH: { Ins& x = add(U_M, opc(6) | fld(0x2c + (m.imm != 0), 30, 6) | fld(d, 20, 7)); x.r(d); break; }
     case LDF8: {
       u32 ad = address(a, m.imm);
       Ins& x = add(U_M, ldfOp(1, d, ad));
@@ -1352,7 +1358,7 @@ struct IaEmitter : Emitter {
   // the unit of m: 0 load, 1 store, 2 other M, 3 I, 4 F, 5 A
   static u32 swpUnit(const MInst& m) {
     switch (m.op) {
-    case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD: case LDFF: case LDF8: return 0;
+    case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD: case LDFF: case LDF8: case LFETCH: return 0;
     case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STFSP: case STF8: return 1;
     case SETFSIG: case SETFD: case SETFS: case GETFSIG: case GETFD: case GETFS: return 2;
     case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP: case MUX1REV: case UNPACK4L:
@@ -1370,7 +1376,7 @@ struct IaEmitter : Emitter {
     case SHLADD: case MOVI: case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP:
     case MUX1REV: case UNPACK4L: case FMIN: case FMAX: case PADD: case PSUB: case PMPY2: case PMPYU16: case DEP: case MIX2R: case MUX2: case PSHLI:
     case PSHRI: case PSHRUI: case PSPLAT: case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD:
-    case LDF8: case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STF8: case FMA: case FMS:
+    case LDF8: case LFETCH: case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STF8: case FMA: case FMS:
     case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF: case XMAL: case XMAHU:
     case SETFSIG: case SETFD: case SETFS: case GETFSIG: case GETFD: case GETFS: case FPMA: case FPMS:
     case FPNEG: case FPACK: case P_MV: case P_FMV: case P_LA: case P_LAF:

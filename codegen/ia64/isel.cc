@@ -696,6 +696,7 @@ struct Sel : ISel {
     case ::Op::ZExt: put(mI(EXTRU, v(i), reg(a), i->imm << 8)); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::Prefetch: { MInst m = mP(LFETCH); m.nu = 1; m.r[0] = reg(a); m.imm = i->imm; put(m); break; }
     case ::Op::Call: case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }

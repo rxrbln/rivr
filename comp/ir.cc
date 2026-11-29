@@ -15,6 +15,7 @@ static const char* opNames[] = {
   "br", "condbr", "ret", "switch", "jumptable", "countset", "countbr",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
   "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
+  "prefetch",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -37,6 +38,7 @@ const char* featureName(u32 bit) {
   case FT_CMP32: return "cmp32";
   case FT_INDEXED: return "indexed";
   case FT_CLOOP: return "cloop";
+  case FT_PREFETCH: return "prefetch";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }
@@ -47,7 +49,7 @@ bool isPure(Op o) {
   // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
   case Op::Switch: case Op::JumpTable: case Op::CountSet: case Op::CountBr:
-  case Op::VLen: case Op::VStore: case Op::VLoaded:
+  case Op::VLen: case Op::VStore: case Op::VLoaded: case Op::Prefetch:
     return false;
   default: return true;
   }
@@ -299,7 +301,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: if (i->imm) fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;

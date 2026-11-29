@@ -141,6 +141,16 @@ Working end to end on all targets:
   from `i0` and a loop invariant `n`, takes the back edge
   `(i0 < n ? n - i0 : 1) - 1` times; the entry sets the register to that
   (`CountSet`) and the test becomes `CountBr`.
+- Prefetching on targets with `FT_PREFETCH` (IA-64 `lfetch`; Mowry, Lam
+  and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
+  the accesses at one base expression stepped by a constant stride per
+  iteration (a pointer phi, or `invariant + iv * scale`) form a stream,
+  which gets one `Prefetch` per iteration of the line `prefetchAhead`
+  bytes (at least one stride) beyond its leading access, for a store
+  stream exclusive. Streams of strides below a quarter line are left out.
+  IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
+  sequential streams; Mowry's distance from the memory latency and the
+  iteration time needs the latency measured on the machine first.
 - Block placement (`-O1`, last before selection): static branch
   probabilities by Ball and Larus' heuristics (1993; the first that
   applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop

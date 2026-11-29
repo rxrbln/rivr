@@ -3312,6 +3312,108 @@ struct Opt {
   // basic induction variable i from i0 and a loop invariant n, takes that
   // edge (i0 < n ? n - i0 : 1) - 1 times; the entry sets the count
   // register to it and the test becomes a CountBr
+  // Prefetching (FT_PREFETCH; Mowry, Lam and Gupta, ASPLOS 1992): in an
+  // innermost loop, the accesses at one base expression stepped by a
+  // constant stride (a pointer phi, or invariant + iv * scale) form a
+  // stream; one Prefetch per iteration and stream fetches the line
+  // prefetchAhead bytes (at least a stride) beyond its leading access.
+  // Strides below a quarter line would prefetch each line too often.
+  i64 stride(Inst* x, Block* H, const Vec<u8>& in) {
+    i64 scale = 1;
+    Inst* t = x;
+    if (t->op == Op::Add) {
+      Inst* a = t->args[0], *b = t->args[1];
+      if (!in[a->bb->id]) t = b;
+      else if (!in[b->bb->id]) t = a;
+      else return 0;
+      if ((t->op == Op::Shl || t->op == Op::Mul) && isC(t->args[1])) {
+        scale = t->op == Op::Shl ? (i64)1 << (t->args[1]->imm & 31) : t->args[1]->imm;
+        t = t->args[0];
+      }
+      if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32) t = t->args[0];
+    }
+    if (t->op != Op::Phi || t->bb != H) return 0;
+    i64 step = 0;
+    for (Inst* v : t->args) {
+      if (!in[v->bb->id]) continue;
+      Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
+      if (s->op != Op::Add || s->args[0] != t || !isC(s->args[1]) || (step && step != s->args[1]->imm)) return 0;
+      step = s->args[1]->imm;
+    }
+    return step * scale;
+  }
+  bool prefetchLoops() {
+    dominators();
+    bool any = false;
+    u32 nb = f->blocks.n;
+    Vec<u8> in;
+    Vec<Block*> work, heads;
+    struct Stream { Inst* base; i64 stride, lead; Inst* at; bool store; };
+    Vec<Stream> streams;
+    for (Block* b : f->blocks) heads.push(b);
+    for (Block* H : heads) {
+      Block* L = nullptr, *P = nullptr;
+      bool bad = false;
+      for (Block* p : H->preds) {
+        if (order[p->id] >= 0 && dominates(H, p)) { bad |= L != nullptr; L = p; }
+        else { bad |= P != nullptr; P = p; }
+      }
+      if (bad || !L || !P) continue;
+      in.resize(nb);
+      in.fill(0);
+      in[H->id] = 1;
+      if (L != H) { in[L->id] = 1; work.push(L); }
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        for (Block* p : b->preds) if (!in[p->id]) { in[p->id] = 1; work.push(p); }
+      }
+      bool inner = true;
+      for (u32 k = 0; k < nb && inner; k++) {
+        Block* b = f->blocks[k];
+        if (!in[b->id] || b == H) continue;
+        for (Block* p : b->preds) if (in[p->id] && order[p->id] >= 0 && dominates(b, p)) inner = false;
+      }
+      if (!inner) continue;
+      streams.clear();
+      for (u32 k = 0; k < nb; k++) {
+        Block* b = f->blocks[k];
+        if (!in[b->id]) continue;
+        for (Inst* i : b->insts) {
+          bool st = i->op == Op::Store || i->op == Op::VStore;
+          if (i->dead || i->vol || !(st || i->op == Op::Load || i->op == Op::VLoad)) continue;
+          Inst* x = i->args[0];
+          i64 disp = 0;
+          while (x->op == Op::Add && isC(x->args[1]) && in[x->bb->id]) { disp += x->args[1]->imm; x = x->args[0]; }
+          i64 s = stride(x, H, in);
+          if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine) continue;
+          Stream* g = nullptr;
+          for (Stream& e : streams) if (e.base == x) g = &e;
+          if (!g) { streams.push(Stream{x, s, disp, i, st}); continue; }
+          g->store |= st;
+          if (s > 0 ? disp > g->lead : disp < g->lead) { g->lead = disp; g->at = i; }
+        }
+      }
+      for (Stream& e : streams) {
+        i64 a = (i64)M.prefetchAhead, s = e.stride < 0 ? -e.stride : e.stride;
+        if (a < s) a = s;
+        Block* b = e.at->bb;
+        u32 j = indexOf(b, e.at);
+        Inst* c = make(Op::Const, nullptr, nullptr, b, e.at->loc);
+        c->imm = e.lead + (e.stride < 0 ? -a : a);
+        Inst* ad = make(Op::Add, e.base, c, b, e.at->loc);
+        Inst* p = make(Op::Prefetch, ad, nullptr, b, e.at->loc);
+        p->ty = IT_VOID;
+        p->imm = e.store;
+        insertAt(b, j, c);
+        insertAt(b, j + 1, ad);
+        insertAt(b, j + 2, p);
+        any = true;
+      }
+    }
+    return any;
+  }
+
   bool countedLoops() {
     dominators();
     bool any = false;
@@ -3545,6 +3647,7 @@ struct Opt {
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
     if (narrowCompares()) { narrow(); irCleanup(f); }
+    if ((M.features & FT_PREFETCH) && !M.size && prefetchLoops()) irCleanup(f);
     splitCritical();
     irCleanup(f);
   }

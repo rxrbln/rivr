@@ -47,6 +47,7 @@ enum Op : u16 {
   SETP,                                  // d = p6 ? 1 : 0
   SEL,                                   // d, x, y: p6 ? x : y
   LD1, LD2, LD4, LD8, LDFS, LDFD, LDFF,  // d, address (+ imm in frames); ldf.fill
+  LFETCH,                                // address; imm 1: lfetch.excl
   ST1, ST2, ST4, ST8, STFS, STFD, STFSP, // address, val (+ imm); stf.spill
   FMA, FMS, FNMA,                        // d, a, b, c: a * b + c, a * b - c, c - a * b; imm FpPc
   FMERGES, FMERGENS,                     // d, a, b: sign of a (negated), the rest of b

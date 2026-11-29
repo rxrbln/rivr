@@ -60,6 +60,9 @@ enum class Op : u8 {
   // the active ones, and without a zero lane VFirst is their number);
   // VLanes is the lanes of imm bytes of a whole vector (units with exact)
   VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded, VLanes,
+  // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
+  // it never faults
+  Prefetch,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -216,10 +219,11 @@ enum Feature : u32 {
   FT_CMP32 = 1u << 13,      // compares of the low 32 bits of 64-bit words (imm 32)
   FT_INDEXED = 1u << 14,    // loads and stores at base + (index << scale)
   FT_CLOOP = 1u << 15,      // a loop count register (CountSet, CountBr)
-  FT_ALL = (1u << 16) - 1,
+  FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
+  FT_ALL = (1u << 17) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 16,
+  FT_FDIV = 1u << 17,
 };
 const char* featureName(u32 bit);
 
@@ -263,6 +267,8 @@ struct IRModule {
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
+  // FT_PREFETCH: bytes ahead of an address stream, and the cache line
+  u32 prefetchAhead = 0, prefetchLine = 0;
   u8 cc = 0;              // CallConv of the target
   u32 features = 0;       // Feature bits of the target
   VecUnit vec;            // the target's vector unit (FT_VEC)

@@ -77,6 +77,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.vec = T.vec;
   M.size = opt.optSize;
   M.mulDigits = T.mulDigits;
+  M.prefetchAhead = T.prefetchAhead;
+  M.prefetchLine = T.prefetchLine;
   lowerModule(m, M);
   exitOnErrors();
   if (opt.optLevel) inlineCalls(M, !opt.object);
