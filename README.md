@@ -131,6 +131,15 @@ Working end to end on all targets:
   `madd`/`msub` (remainders too), and starts loops (blocks a later block
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
   where the loop is entered by falling into it.
+- DFA jump threading (`-O1`, after the loop passes; LLVM's
+  DFAJumpThreading, after Mueller and Whalley's path duplication): a
+  switch on a state that a loop carries in phis dispatches on every
+  transition. A case whose path around the loop keeps the state gets a
+  copy of that path as its own loop, and an edge that sets a constant state
+  gets a copy of its path to the switch that jumps to the case; the
+  path's other branches stay as exits (budgets: 16 blocks and 48
+  operations per path, 1200 per function). The copies may leave loops
+  irreducible, so only the later passes see them.
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
   sides each have at most three operations (so the path not taken adds at
   most three) that are pure, read no memory and

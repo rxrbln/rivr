@@ -539,6 +539,7 @@ struct Opt {
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u8> def;
     Inst* none = nullptr;  // the value before any definition, if there is one
+    Inst* dead = nullptr;  // the value in blocks left unreachable, if any
     Repair(Opt& op, u8 t) : o(op), ty(t) {
       u32 n = o.f->blocks.n;
       for (u32 k = 0; k < n; k++) o.f->blocks[k]->id = k;
@@ -559,8 +560,9 @@ struct Opt {
         at = p;
       }
       if (!v && !at->preds.n) {
-        if (!none) fatal("internal: SSA repair without a reaching definition");
-        v = none;
+        if (dead && at != o.f->blocks[0]) v = dead;
+        else if (!none) fatal("internal: SSA repair without a reaching definition");
+        else v = none;
       }
       if (!v) {
         if (!phi[at->id]) {
@@ -726,6 +728,249 @@ struct Opt {
       r.define(Tp, map[i->id]);
       r.rewrite(i);
     }
+  }
+
+  // --- DFA jump threading ---
+
+  // A switch on a state that phis carry around a loop, set to constants on
+  // the edges into them, dispatches on every transition. For each such
+  // edge, a path from it to the switch along which the switch is decided
+  // gets a copy of its blocks that ends in a jump to the case; the path's
+  // other branches stay as exits of the copy (LLVM's DFAJumpThreading,
+  // after jump threading by path duplication, Mueller and Whalley 1995).
+  // The copies may make loops irreducible, so this runs after the loop
+  // passes. Budgets: blocks and operations per path, operations per function.
+  static const u32 DFA_PATH = 16, DFA_INSTS = 48, DFA_GROWTH = 1200;
+  struct DfaPath {
+    Vec<Block*> blocks;
+    Vec<u8> on;              // by block id
+    Vec<i64> val;
+    Vec<u8> known;           // by instruction id
+    Vec<Vec<Inst*>> set;     // per path block: the values it made known
+    u32 insts = 0;
+    Block* target = nullptr;
+    Inst* state = nullptr;   // from a case edge: the switch's value, case
+    i64 stateV = 0;
+    bool self = false;       // only paths back to the case they start in
+  };
+  bool dfaKnown(DfaPath& d, Inst* x, i64& v) {
+    if (isC(x) && !isFloatTy(x->ty)) { v = x->imm; return true; }
+    if (x->id < d.known.n && d.known[x->id]) { v = d.val[x->id]; return true; }
+    if (x == d.state) { v = d.stateV; return true; }
+    return false;
+  }
+  void dfaSet(DfaPath& d, Inst* x, i64 v) {
+    d.val[x->id] = v;
+    d.known[x->id] = 1;
+    d.set.back().push(x);
+  }
+  // the path continues into b from 'from'; true once the switch X is decided
+  bool dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
+    if (d.on[b->id] || d.blocks.n >= DFA_PATH) return false;
+    u32 pk = 0, edges = 0;
+    for (u32 k = 0; k < b->preds.n; k++)
+      if (b->preds[k] == from) { if (!edges) pk = k; edges++; }
+    if (edges != 1) return false;
+    d.blocks.push(b);
+    d.on[b->id] = 1;
+    d.set.add();
+    u32 added = 0;
+    bool ok = true;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op == Op::DbgValue) continue;
+      if (isVecTy(i->ty) || i->op == Op::VLen) { ok = false; break; }
+      i64 a, c, r;
+      if (i->op == Op::Phi) {
+        if (i->ty == IT_W && dfaKnown(d, i->args[pk], a)) dfaSet(d, i, a);
+        continue;
+      }
+      if (i == b->term() || isC(i)) continue;
+      added++;
+      if (i->ty != IT_W || (i->args.n && isFloatTy(i->args[0]->ty))) continue;
+      if (binary(i->op) && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[1], c) &&
+          foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r))
+        dfaSet(d, i, r);
+      else if (unary(i->op) && dfaKnown(d, i->args[0], a) && foldUnary(i->op, i->ty, i->args[0]->ty, a, i->imm, i->sign, M.wordBits, r))
+        dfaSet(d, i, r);
+      else if (i->op == Op::Select && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[a ? 1 : 2], r))
+        dfaSet(d, i, r);
+    }
+    d.insts += added;
+    Inst* t = b->term();
+    i64 c;
+    if (ok && d.insts <= DFA_INSTS && t) {
+      if (b == X) {
+        if (dfaKnown(d, t->args[0], c) && (!d.self || decided(t, c) == d.blocks[0])) { d.target = decided(t, c); return true; }
+      } else if (t->op == Op::Br) {
+        if (dfaSearch(d, b, t->tgt[0], X)) return true;
+      } else if (t->op == Op::CondBr || t->op == Op::Switch) {
+        if (dfaKnown(d, t->args[0], c)) {
+          if (dfaSearch(d, b, decided(t, c), X)) return true;
+        } else if (t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
+          if (dfaSearch(d, b, t->tgt[0], X) || dfaSearch(d, b, t->tgt[1], X)) return true;
+        }
+      }
+    }
+    d.insts -= added;
+    for (Inst* x : d.set.back()) d.known[x->id] = 0;
+    d.set.pop();
+    d.on[b->id] = 0;
+    d.blocks.pop();
+    return false;
+  }
+  // P's edge into the path goes to a copy of it ending in a jump to target
+  void dfaClone(Block* P, DfaPath& d) {
+    u32 n = d.blocks.n;
+    Vec<Block*> cl;
+    for (u32 i = 0; i < n; i++) {
+      Block* c = M.A.make<Block>();
+      c->sealed = c->reachable = true;
+      cl.push(c);
+    }
+    Vec<Inst*> map;
+    map.resize(f->nextId);
+    auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
+    auto predIdx = [](Block* b, Block* p) { u32 k = 0; while (b->preds[k] != p) k++; return k; };
+    auto edge = [&](Block* from, Block* orig, Block* to) {
+      // to's phis take what orig's edge into it carries
+      u32 k = predIdx(to, orig);
+      for (Inst* x : to->insts)
+        if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[k]));
+      from->succs.push(to);
+      to->preds.push(from);
+    };
+    for (u32 i = 0; i < n; i++) {
+      Block* b = d.blocks[i], *c = cl[i];
+      u32 pk = predIdx(b, i ? d.blocks[i - 1] : P);
+      for (Inst* x : b->insts)
+        if (!x->dead && x->op == Op::Phi) map[x->id] = mapped(x->args[pk]);
+      Inst* t = b->term();
+      for (Inst* x : b->insts) {
+        if (x->dead || x->op == Op::Phi || x == t) continue;
+        Inst* y = M.A.make<Inst>();
+        y->op = x->op; y->ty = x->ty; y->size = x->size; y->sign = x->sign; y->vol = x->vol;
+        y->imm = x->imm; y->aux = x->aux; y->loc = x->loc;
+        y->id = f->nextId++;
+        y->bb = c;
+        for (Inst* a : x->args) addArg(y, mapped(a));
+        c->insts.push(y);
+        map.resize(f->nextId);
+        map[x->id] = y;
+      }
+      Block* next = i + 1 < n ? d.blocks[i + 1] : nullptr;
+      // a path from the switch back to its case loops in the copy
+      Block* last = d.self ? cl[0] : d.target;
+      Inst* j = M.A.make<Inst>();
+      j->ty = IT_VOID;
+      j->id = f->nextId++;
+      j->bb = c;
+      j->loc = t->loc;
+      i64 v;
+      bool cond = t->op == Op::CondBr && next && !dfaKnown(d, t->args[0], v);
+      if (cond) {
+        // an undecided branch: the path's side continues in the copy
+        j->op = Op::CondBr;
+        addArg(j, mapped(t->args[0]));
+        for (u32 q = 0; q < 2; q++) j->tgt[q] = t->tgt[q] == next ? cl[i + 1] : t->tgt[q];
+      } else {
+        j->op = Op::Br;
+        j->tgt[0] = next ? cl[i + 1] : last;
+      }
+      c->insts.push(j);
+      map.resize(f->nextId);
+      for (u32 q = 0; q < (cond ? 2u : 1u); q++) {
+        Block* to = j->tgt[q];
+        bool copy = false;
+        for (Block* x : cl) copy |= x == to;
+        if (copy) { c->succs.push(to); to->preds.push(c); }
+        else edge(c, b, to);
+      }
+    }
+    u32 at = 0;
+    while (f->blocks[at] != P) at++;
+    for (u32 i = 0; i < n; i++) { f->blocks.insert(at + 1 + i, cl[i]); dfaMade.push(cl[i]); }
+    moveEdge(P, d.blocks[0], cl[0]);
+    // the path's values now also come from the copies
+    for (u32 i = 0; i < n; i++)
+      for (Inst* x : d.blocks[i]->insts) {
+        if (x->dead || x == d.blocks[i]->term() || x->id >= map.n || !map[x->id] || map[x->id] == x) continue;
+        bool outside = false;
+        for (Inst* u : x->users) outside |= u->bb != d.blocks[i];
+        if (!outside) continue;
+        Repair r(*this, x->ty);
+        r.dead = x;
+        r.define(d.blocks[i], x);
+        r.define(cl[i], map[x->id]);
+        r.rewrite(x);
+      }
+  }
+  Vec<Block*> dfaMade;  // the copies this pass made
+  bool dfaThread() {
+    u32 grown = 0;
+    bool any = false;
+    dfaMade.clear();
+    for (bool again = true; again && grown < DFA_GROWTH;) {
+      again = false;
+      for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
+      for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
+        Block* X = f->blocks[bi];
+        Inst* t = X->term();
+        if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi) continue;
+        // the state's phis, and the constants on edges into them
+        Vec<Inst*> web;
+        web.push(t->args[0]);
+        for (u32 w = 0; w < web.n && web.n < 64; w++)
+          for (Inst* a : web[w]->args)
+            if (a->op == Op::Phi && a->ty == IT_W) {
+              bool seen = false;
+              for (Inst* x : web) seen |= x == a;
+              if (!seen) web.push(a);
+            }
+        // a case edge whose path keeps the state: the case's own loop
+        for (u32 k = 1; k < t->args.n && !again; k++) {
+          Block* T = X->succs[k];
+          u32 edges = 0;
+          for (Block* x : X->succs) edges += x == T;
+          bool made = false;
+          for (Block* m : dfaMade) made |= m == T;
+          if (edges != 1 || T == X || made) continue;
+          DfaPath d;
+          d.on.resize(f->blocks.n);
+          d.val.resize(f->nextId);
+          d.known.resize(f->nextId);
+          d.state = t->args[0];
+          d.stateV = t->args[k]->imm;
+          d.self = true;
+          if (!dfaSearch(d, X, T, X) || grown + d.insts > DFA_GROWTH) continue;
+          grown += d.insts;
+          dfaClone(X, d);
+          again = any = changed = true;
+        }
+        for (u32 w = 0; w < web.n && !again; w++) {
+          Inst* phi = web[w];
+          Block* B = phi->bb;
+          for (u32 k = 0; k < phi->args.n && !again; k++) {
+            if (!isC(phi->args[k])) continue;
+            Block* P = B->preds[k];
+            Inst* pt = P->term();
+            if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch) continue;
+            bool made = false;
+            for (Block* m : dfaMade) made |= m == P;
+            if (made) continue;
+            DfaPath d;
+            d.on.resize(f->blocks.n);
+            d.on[P->id] = 1;
+            d.val.resize(f->nextId);
+            d.known.resize(f->nextId);
+            if (!dfaSearch(d, P, B, X) || grown + d.insts > DFA_GROWTH) continue;
+            grown += d.insts;
+            dfaClone(P, d);
+            again = any = changed = true;
+          }
+        }
+      }
+    }
+    return any;
   }
 
   // --- stack slots to SSA values ---
@@ -2111,6 +2356,7 @@ struct Opt {
     rotateLoops();
     irCleanup(f);
     fixpoint();
+    if (dfaThread()) { irCleanup(f); fixpoint(); }
     loads();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
