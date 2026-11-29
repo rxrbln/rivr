@@ -110,7 +110,8 @@ struct RegInfo {
 
 // relocation kinds are target specific, interpreted by Target::applyReloc
 enum SymKind : u8 { SYM_NONE, SYM_BLOCK, SYM_FUNC, SYM_DATA };
-enum RelocSym : u8 { RS_FUNC, RS_DATA };
+// RS_FDESC: the function descriptor of a function (IA-64 function values)
+enum RelocSym : u8 { RS_FUNC, RS_DATA, RS_FDESC };
 
 struct Reloc {
   u32 off;
@@ -164,6 +165,7 @@ struct Obj {
   Vec<u8> dataExport;
   Vec<Sym> dataName;
   Vec<LineRow> lines;
+  Vec<i64> fdesc;        // per function: its descriptor in relro, -1 none
   const IRModule* ir = nullptr;  // debug descriptions
 };
 
@@ -181,6 +183,9 @@ struct Target {
   bool raOnStack = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  // function values are descriptors (entry, gp), in data by elfFptrWord
+  bool funcDesc = false;
+  u32 elfFptrWord = 0;
   u8 abiExt = ABI_EXT_TYPE;
   u8 cc = CC_SYSV_X64;  // CallConv
   u32 features = 0;  // Feature bits

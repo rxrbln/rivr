@@ -276,7 +276,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
     const Reloc& r = o.relocs[i];
     for (ElfReloc& x : perReloc[i]) {
       if (x.atLabel) { rela(rt, x.off, label[i], x.type, 0); continue; }
-      bool fn = r.skind == RS_FUNC;
+      bool fn = r.skind != RS_DATA;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
       rela(rt, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a);
     }
@@ -289,8 +289,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (const DataReloc& r : o.dataRelocs) {
       if (r.sect != sect) continue;
-      bool fn = r.skind == RS_FUNC;
-      rela(rd, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], T.elfAbsWord, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]));
+      bool fn = r.skind != RS_DATA;
+      u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
+      rela(rd, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]));
     }
     e.owned[1 + DS_COUNT + k] = std::move(rd.b);
     relaSec(k ? ".rela.data.rel.ro" : ".rela.data", secIdx[sect], e.owned[1 + DS_COUNT + k]);

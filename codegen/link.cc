@@ -16,11 +16,11 @@ Layout layoutAt(const Obj& o, u64 textVA, u64 page) {
 void link(Obj& o, Target& T, const Layout& L) {
   for (const Reloc& r : o.relocs) {
     u64 P = L.textVA + r.off;
-    u64 S = (r.skind == RS_FUNC ? funcAddr(o, L, r.sym) : dataAddr(o, L, r.sym)) + r.addend;
+    u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     T.applyReloc(o, r, P, S);
   }
   for (const DataReloc& r : o.dataRelocs) {
-    u64 S = (r.skind == RS_FUNC ? funcAddr(o, L, r.sym) : dataAddr(o, L, r.sym)) + r.addend;
+    u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : o.data;
     setN(sec.p + r.off, S, T.is64 ? 8 : 4, T.bigEndian);
   }

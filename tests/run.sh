@@ -78,6 +78,12 @@ vector_variants() {
 	esac
 }
 
+# the linker and C compiler of objects: ld.lld and clang, for IA-64
+# (which they lack) the cross binutils and gcc in $IA64_CROSS
+IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
+obj_ld() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" || echo ld.lld; }
+obj_cc() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" || echo "clang --target=$(clang_target $1)"; }
+
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
 	case $1 in
@@ -115,7 +121,7 @@ run_test() {
 		if [ -s $OUT/$n.cerr ]; then
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
-		if [ "$MODE" = obj ] && ! ld.lld -static -o $exe $exe.o 2> $OUT/$n.lerr; then
+		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
@@ -251,16 +257,16 @@ for TARGET in $TARGETS; do
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info
-		# ld.lld has no IA-64
-		if command -v ld.lld > /dev/null && [ $TARGET != ia64 ]; then
+		if command -v $(obj_ld $TARGET) > /dev/null; then
 			pass=0 fail=0
 			MODE=obj
 			run_all
-			if command -v clang > /dev/null; then
-				if clang --target=$(clang_target $TARGET) -O2 -ffreestanding -fno-pic -fno-stack-protector \
+			occ=$(obj_cc $TARGET)
+			if command -v ${occ%% *} > /dev/null; then
+				if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
 						-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
 					&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
-					&& ld.lld -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
+					&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
 					$RUN $OUT/check
 					code=$?
 					if [ $code = 0 ]; then pass=$((pass+1)); else
@@ -278,7 +284,7 @@ for TARGET in $TARGETS; do
 				fi
 			fi
 			$RIVR -c -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
-				&& ld.lld -static -o $OUT/debug-obj $OUT/debug-obj.o
+				&& $(obj_ld $TARGET) -static -o $OUT/debug-obj $OUT/debug-obj.o
 			if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
 			fi

@@ -138,7 +138,11 @@ struct Sel : ISel {
       if (!al[k].stack) { put(mov(argReg(al[k], true), av[k])); c.aux |= argBit(al[k]); }
     if (first) { c.nu = 1; c.r[0] = tgt; }
     else c.sym = (u32)i->imm;
+    // the callee's descriptor sets gp, the caller's comes back after
+    u32 gp = first ? newV() : 0;
+    if (first) put(mov(gp, GP));
     put(c);
+    if (first) put(mov(GP, gp));
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n) put(mov(v(i), retReg(g.rets[0])));
   }

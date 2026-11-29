@@ -138,7 +138,22 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     o.dataOff.push(sec.n);
     o.dataSize.push(g.data.n);
     for (const GlobalRef& r : g.refs)
-      o.dataRelocs.push(DataReloc{g.sect, sec.n + r.off, r.func ? (u8)RS_FUNC : (u8)RS_DATA, r.index, r.addend});
+      o.dataRelocs.push(DataReloc{g.sect, sec.n + r.off, r.func ? (u8)(T.funcDesc ? RS_FDESC : RS_FUNC) : (u8)RS_DATA, r.index, r.addend});
     for (u8 c : g.data) sec.push(c);
   }
+  // an executable's descriptors of the functions whose values are taken:
+  // the entry, and gp 0 (rivr code does not use it); objects get the
+  // linker's
+  o.fdesc.resize(M.funcs.n);
+  o.fdesc.fill(-1);
+  if (!T.funcDesc || opt.object) return;
+  auto desc = [&](u8 skind, u32 sym) {
+    if (skind != RS_FDESC || o.fdesc[sym] >= 0) return;
+    padTo(o.relro, alignUp(o.relro.n, 16));
+    o.fdesc[sym] = (i64)o.relro.n;
+    o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n, RS_FUNC, sym, 0});
+    padTo(o.relro, o.relro.n + 16);
+  };
+  for (u32 k = 0, n = o.dataRelocs.n; k < n; k++) desc(o.dataRelocs[k].skind, o.dataRelocs[k].sym);
+  for (const Reloc& r : o.relocs) desc(r.skind, r.sym);
 }

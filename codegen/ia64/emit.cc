@@ -42,6 +42,8 @@ IA64::IA64() {
   features = FT_MUL | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32;
   elfAbs32 = 0x25;     // R_IA64_DIR32LSB
   elfAbsWord = 0x27;   // R_IA64_DIR64LSB
+  funcDesc = true;
+  elfFptrWord = 0x47;  // R_IA64_FPTR64LSB
   // static scratch registers, the outputs, inputs and locals of the frame;
   // r2 and r3 are address temporaries, r30 and r31 spill scratch
   for (u32 r = 8; r <= 11; r++) ri.order[RC_INT].push(r);
@@ -610,7 +612,7 @@ struct IaEmitter : Emitter {
       i.lbits = l;
       i.w(d);
       if (m.op == P_LAB) reloc(i, REL_IMM64, RS_FUNC, f.index, 0, (i32)m.sym);
-      else reloc(i, REL_IMM64, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 0);
+      else reloc(i, REL_IMM64, m.op == P_LAF ? RS_FDESC : RS_DATA, m.sym, 0);
       break;
     }
     case P_JR: {
@@ -627,9 +629,16 @@ struct IaEmitter : Emitter {
       reloc(x, REL_PCREL21B, RS_FUNC, m.sym, 0);
       break;
     }
+    // through the descriptor at d: the entry, and the callee's gp
     case P_CALLR: {
-      Ins& x = add(U_I, movToB(6, d));
-      x.r(d); x.w(RES_B + 6);
+      Ins& l = add(U_M, ldOp(3, R2, d));
+      l.r(d); l.w(R2);
+      Ins& a = add(U_A, adds(R3, 8, d));
+      a.r(d); a.w(R3);
+      Ins& g = add(U_M, ldOp(3, GP, R3));
+      g.r(R3); g.w(GP);
+      Ins& x = add(U_I, movToB(6, R2));
+      x.r(R2); x.w(RES_B + 6);
       Ins& c = add(U_B, brCallInd(0, 6));
       c.r(RES_B + 6);
       c.w(RES_CFM);
@@ -882,8 +891,12 @@ void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setSlot(p, k, disp21(getSlot(p, k), d));
 }
 
+// at the bundle plus the slot: movl in slot 1, the long immediate or the
+// function's descriptor (R_IA64_IMM64, R_IA64_FPTR64I), calls
+// R_IA64_PCREL21B
 void IA64::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  fatal("relocatable objects are not supported for IA-64 yet");
+  if ((r.kind & 15) == REL_IMM64) { out.push(ElfReloc{r.off + 1, r.skind == RS_FDESC ? 0x43u : 0x23u, 0, false}); return; }
+  out.push(ElfReloc{r.off + (r.kind >> 4), 0x49, 0, false});
 }
 
 const char* IA64::opName(u16 op) { return names[op]; }

@@ -17,6 +17,9 @@ inline u64 sectAddr(const Layout& L, u8 sect) {
   return sect == Global::RODATA ? L.roVA : sect == Global::DATA ? L.dataVA : sect == Global::RELRO ? L.relroVA : L.bssVA;
 }
 inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) { return sectAddr(L, o.dataSec[g]) + o.dataOff[g]; }
+inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
+  return skind == RS_FUNC ? funcAddr(o, L, sym) : skind == RS_FDESC ? L.relroVA + (u64)o.fdesc[sym] : dataAddr(o, L, sym);
+}
 // resolves all relocations of o for the layout
 void link(Obj& o, Target& T, const Layout& L);
 

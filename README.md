@@ -77,8 +77,8 @@ matching host and otherwise under qemu user-mode emulation.
 The bootstrap compiler is about 12400 lines of C++, with five backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
 
-IA-64 (`codegen/ia64/`) is the newest backend; it builds static
-executables only so far (see below and the limitations).
+IA-64 (`codegen/ia64/`) is the newest backend: executables and objects,
+no JIT (see below and the limitations).
 
 Working end to end on all targets:
 
@@ -647,7 +647,12 @@ IA-64 backend:
   out0-7, floats and homogeneous float aggregates in f8-f15 taking their
   slots, the rest at 16(sp), results in r8-r11 or f8-f15, a result
   address in r8, callee extension of narrow integers. Function values are
-  code addresses (no descriptors or gp yet).
+  function descriptors (entry and gp): an executable's are rivr's own
+  (gp 0, rivr code does not use gp), an object's the linker's
+  (`R_IA64_FPTR64I` for `movl`, `R_IA64_FPTR64LSB` in data, `RS_FDESC`).
+  Indirect calls load entry and gp from the descriptor and restore the
+  caller's gp afterwards; objects otherwise use `R_IA64_IMM64` and
+  `R_IA64_PCREL21B`.
 - Selection: memory operands are one register (frame offsets go through
   r2/r3); compares set the p6/p7 pair, branches, selects (two predicated
   moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
@@ -713,10 +718,10 @@ The run tests repeat in more modes:
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
   every target: 256 GB, for RISC-V 128 GB, below the end of user space with
   Sv39 paging. This checks the code model that the JIT relies on.
-- `obj`: compiled with `-c` and linked by `ld.lld`, on every target but
-  IA-64 (which has no objects yet, and ld.lld no IA-64). In
+- `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
+  GNU ld and gcc of the cross toolchain in `$IA64_CROSS`). In
   addition:
-  - clang compiles the freestanding C caller `tests/obj/check.c` for the
+  - clang (gcc for IA-64) compiles the freestanding C caller `tests/obj/check.c` for the
     target. It calls the rivr library `tests/obj/lib.rv` with integer,
     narrow, `bool`, float and pointer arguments, so this checks the C ABI
     on all six targets.
@@ -1642,8 +1647,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- IA-64, current scope: static executables only (no `-c` objects, no
-  function descriptors or gp, so no C callers yet), no DWARF call frames
+- IA-64, current scope: no JIT, no DWARF call frames
   or variable locations (line rows only), no instruction scheduling,
   post-increment addressing, software pipelining or vectors (the
   parallel integer and float forms), integer division by the generic
