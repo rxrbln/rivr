@@ -447,6 +447,7 @@ void regalloc(MFunc& f, Target& T) {
           k[RC_INT] = 1;
         }
       }
+      const MInst orig = m;
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
         u32 r = m.r[j];
         if (!isVreg(r)) continue;
@@ -458,24 +459,42 @@ void regalloc(MFunc& f, Target& T) {
         out.push(reload(s, r, m));
         m.r[j] = s;
       }
-      bool post = false;
-      MInst st;
+      // spilled defs: one that is also read keeps the scratch register of
+      // its use (an updated address), the others take the free ones
+      u32 posts[4], np = 0, taken[RC_COUNT] = {};
       for (u32 j = 0; j < m.nd; j++) {
         u32 r = m.r[j];
+        if (!isVreg(r) || assign[r - VREG0] >= 0) continue;
+        for (u32 q = m.nd; q < (u32)m.nd + m.nu; q++)
+          if (orig.r[q] == r) {
+            m.r[j] = m.r[q];
+            u8 c = f.vclass[r - VREG0];
+            taken[c] |= ri.scratch[c][1] == m.r[q] ? 2 : 1;
+          }
+      }
+      u32 next[RC_COUNT] = {};
+      for (u32 j = 0; j < m.nd; j++) {
+        u32 r = orig.r[j];
         if (!isVreg(r)) continue;
         u32 x = r - VREG0;
         if (assign[x] >= 0) { m.r[j] = (u32)assign[x]; continue; }
-        u32 s = ri.scratch[f.vclass[x]][0];
-        m.r[j] = s;
-        st = T.spillStore(s, (u32)spill[x]);
-        st.line = m.line;
-        st.file = m.file;
-        st.site = m.site;
-        post = true;
+        u8 c = f.vclass[x];
+        if (isVreg(m.r[j])) {
+          while (next[c] < 2 && (taken[c] >> next[c] & 1)) next[c]++;
+          if (next[c] >= 2) fatal("internal: too many spilled operands");
+          m.r[j] = ri.scratch[c][next[c]++];
+        }
+        posts[np++] = j;
       }
       u32 d, s;
       if (!(T.isCopy(m, d, s) && d == s)) out.push(m);
-      if (post) out.push(st);
+      for (u32 p = 0; p < np; p++) {
+        MInst st = T.spillStore(m.r[posts[p]], (u32)spill[orig.r[posts[p]] - VREG0]);
+        st.line = m.line;
+        st.file = m.file;
+        st.site = m.site;
+        out.push(st);
+      }
     }
     mb.insts = std::move(out);
   }

@@ -16,6 +16,7 @@ enum Reg : u32 {
 enum Op : u16 {
   // rd, rn, rm
   ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV, RORV, RORVW,
+  UMULH,       // rd, rn, rm: the high word of the unsigned product
   // rd, rn, imm (31 is SP)
   ADDI, SUBI,
   // rd, rn, imm = immr | imms << 8

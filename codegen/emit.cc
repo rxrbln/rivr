@@ -55,7 +55,7 @@ void Emitter::fallthrough() {
     if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back())) continue;
     u32 nx = next(b);
     if (in.back().sym == nx || in.back().sym == b + 1) { in.pop(); continue; }
-    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && cond(in[in.n - 2]) &&
+    if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && cond(in[in.n - 2]) && invertible(in[in.n - 2]) &&
         (in[in.n - 2].sym == nx || in[in.n - 2].sym == b + 1)) {
       MInst& br = in[in.n - 2];
       invert(br);

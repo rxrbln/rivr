@@ -12,7 +12,7 @@ static const char* opNames[] = {
   "sext", "zext",
   "load", "store",
   "phi", "call", "syscall", "callind",
-  "br", "condbr", "ret", "switch", "jumptable",
+  "br", "condbr", "ret", "switch", "jumptable", "countset", "countbr",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
   "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
 };
@@ -35,6 +35,8 @@ const char* featureName(u32 bit) {
   case FT_FMINMAX: return "fminmax";
   case FT_FMOVE: return "fmove";
   case FT_CMP32: return "cmp32";
+  case FT_INDEXED: return "indexed";
+  case FT_CLOOP: return "cloop";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }
@@ -44,7 +46,7 @@ bool isPure(Op o) {
   switch (o) {
   // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
-  case Op::Switch: case Op::JumpTable:
+  case Op::Switch: case Op::JumpTable: case Op::CountSet: case Op::CountBr:
   case Op::VLen: case Op::VStore: case Op::VLoaded:
     return false;
   default: return true;
@@ -281,6 +283,7 @@ void irPrint(IRModule& m, FILE* out) {
         for (u32 k = 0; k < i->args.n; k++) fprintf(out, "%s%%%u", k ? ", " : " ", i->args[k]->id);
         if (i->op == Op::Br) fprintf(out, " b%u", i->tgt[0]->id);
         if (i->op == Op::CondBr) fprintf(out, ", b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
+        if (i->op == Op::CountBr) fprintf(out, " b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
         if (i->op == Op::Switch || i->op == Op::JumpTable)
           for (u32 k = 0; k < i->bb->succs.n; k++) fprintf(out, "%sb%u", k ? ", " : " -> ", i->bb->succs[k]->id);
         fputc('\n', out);

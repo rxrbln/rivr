@@ -22,6 +22,7 @@ struct Emitter {
   virtual bool isJump(const MInst& m) = 0;
   virtual bool isCondBr(const MInst& m) = 0;
   virtual void invert(MInst& m) = 0;
+  virtual bool invertible(const MInst& m) { return true; }
   virtual u8 relax(const MInst& m, i64 dist) = 0;  // encoding state needed for a branch distance
   virtual void encode(const MInst& m, u8 state, i64 here) = 0;
   virtual u32 funcAlign() { return 4; }

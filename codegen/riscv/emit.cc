@@ -12,7 +12,7 @@ const OpInfo info[OP_COUNT] = {
   {"slt", F_R, 0x33, 2, 0}, {"sltu", F_R, 0x33, 3, 0}, {"xor", F_R, 0x33, 4, 0},
   {"srl", F_R, 0x33, 5, 0}, {"sra", F_R, 0x33, 5, 0x20}, {"or", F_R, 0x33, 6, 0},
   {"and", F_R, 0x33, 7, 0},
-  {"mul", F_R, 0x33, 0, 1}, {"mulh", F_R, 0x33, 1, 1}, {"div", F_R, 0x33, 4, 1},
+  {"mul", F_R, 0x33, 0, 1}, {"mulh", F_R, 0x33, 1, 1}, {"mulhu", F_R, 0x33, 3, 1}, {"div", F_R, 0x33, 4, 1},
   {"divu", F_R, 0x33, 5, 1}, {"rem", F_R, 0x33, 6, 1}, {"remu", F_R, 0x33, 7, 1},
   {"addi", F_I, 0x13, 0, 0}, {"slti", F_I, 0x13, 2, 0}, {"sltiu", F_I, 0x13, 3, 0},
   {"xori", F_I, 0x13, 4, 0}, {"ori", F_I, 0x13, 6, 0}, {"andi", F_I, 0x13, 7, 0},

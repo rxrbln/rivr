@@ -24,6 +24,10 @@ enum class Op : u8 {
   // (constants ck, until the generic expansion); JumpTable(i) to succs[i]
   // for 0 <= i < succs.n (bounds checked before)
   Switch, JumpTable,
+  // counted loops (FT_CLOOP): CountSet(n) sets the loop count register,
+  // CountBr goes to succs[0] while it is not zero, decrementing it, else
+  // to succs[1]
+  CountSet, CountBr,
   // floating point, width from the value type (ty, or the operand ty)
   FAdd, FSub, FMul, FDiv, FNeg,
   FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
@@ -109,7 +113,7 @@ struct Block {
   Inst* term() {
     if (!insts.n) return nullptr;
     Op o = insts.back()->op;
-    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable ? insts.back() : nullptr;
+    return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ? insts.back() : nullptr;
   }
 };
 
@@ -210,10 +214,12 @@ enum Feature : u32 {
   FT_FMINMAX = 2048,   // FMin and FMax (else the front end branches)
   FT_FMOVE = 4096,     // Bitcast between integer and float registers (else through memory)
   FT_CMP32 = 8192,     // compares of the low 32 bits of 64-bit words (imm 32)
-  FT_ALL = 16383,
+  FT_INDEXED = 16384,  // loads and stores at base + (index << scale)
+  FT_CLOOP = 32768,    // a loop count register (CountSet, CountBr)
+  FT_ALL = 65535,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 16384,
+  FT_FDIV = 65536,
 };
 const char* featureName(u32 bit);
 
@@ -254,6 +260,9 @@ struct IRModule {
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
+  // constant products of at most this many signed digits become shifts and
+  // adds where multiplication is slow (IA-64: through the float unit)
+  u8 mulDigits = 0;
   u8 cc = 0;              // CallConv of the target
   u32 features = 0;       // Feature bits of the target
   VecUnit vec;            // the target's vector unit (FT_VEC)

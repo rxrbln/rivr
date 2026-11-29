@@ -46,7 +46,7 @@ runner() {
 	x64) m=x86_64 ;;
 	ppc64) m=ppc64le ;;
 	ppc64be) m=ppc64 ;;
-	ppc) m=ppc; export QEMU_CPU=g3 ;;  # classic FPU without fcfid or VSX
+	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
@@ -155,6 +155,8 @@ run_all() {
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
+	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX
+	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; else unset QEMU_CPU; fi
 	for OPT in $OPTS; do
 		OUT=tmp/tests/$TARGET$OPT
 		rm -rf $OUT

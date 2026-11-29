@@ -39,6 +39,7 @@ enum Op : u16 {
   MTVSRD, MFVSRD,                        // bit moves between register files (POWER8)
   // 32-bit words (classic 32-bit PowerPC)
   MULLW, DIVW, DIVWU, MULHWU, SLW, SRW, SRAW,   // d, a, b
+  MULHDU,                                // d, a, b
   SLWI, SRWI, SRAWI, CLRLWI,             // d, a, imm
   CMPW, CMPLW, CMPWI, CMPLWI,            // a, b / a, imm
   XORIS,                                 // d, a, uimm

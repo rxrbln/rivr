@@ -786,6 +786,16 @@ struct Sel : ISel {
       else alu(IMUL, OP_COUNT, i, a, b, true);
       break;
     case ::Op::DivS: divide(i, true, false); break;
+    case ::Op::MulHU: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mMV(RAX, ra));
+      MInst m = mP(MULW);
+      m.nu = 1;
+      m.r[0] = rb;
+      put(m);
+      put(mMV(v(i), RDX));
+      break;
+    }
     case ::Op::DivU: divide(i, false, false); break;
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;

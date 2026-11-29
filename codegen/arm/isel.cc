@@ -637,6 +637,7 @@ struct Sel : ISel {
       put(mR(op, v(i), ra, rb));
       break;
     }
+    case ::Op::MulHU: { u32 ra = reg(a), rb = reg(b); put(mR(UMULH, v(i), ra, rb)); break; }
     case ::Op::RemS: case ::Op::RemU: {
       u32 ra = reg(a), rb = reg(b), q = newV();
       put(mR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb));

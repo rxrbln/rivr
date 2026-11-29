@@ -34,7 +34,7 @@ enum Op : u16 {
   CMP, CMPI, TEST,                       // a, b / a, imm / a
   SETCC, MOVZX8R,                        // d, imm = cc / d, d
   MOVSX8R, MOVSX16R, MOVSXDR, MOVZX16R, MOV32R,
-  CQO, IDIV, DIV,
+  CQO, IDIV, DIV, MULW,  // mulw: rdx:rax = rax * s
   MOVRI,                                 // d, imm
   LD8U, LD8S, LD16U, LD16S, LD32U, LD32S, LD64,   // d, base, disp
   ST8, ST16, ST32, ST64,                 // base, val, disp; MF_DATA: val, disp

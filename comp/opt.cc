@@ -3022,13 +3022,14 @@ struct Opt {
   double edgeProb(Block* b, u32 k) {
     Inst* t = b->term();
     u32 n = b->succs.n;
-    if (!t || t->op != Op::CondBr || n != 2 || b->succs[0] == b->succs[1]) return n ? 1.0 / n : 0;
+    if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || n != 2 || b->succs[0] == b->succs[1]) return n ? 1.0 / n : 0;
     Block* s = b->succs[k], *o = b->succs[1 - k];
     i32 l = innermost[b->id];
     bool si = inLoop(l, s), oi = inLoop(l, o);
     if (si != oi) return si ? 0.875 : 0.125;
     bool sr = returns(s), orr = returns(o);
     if (sr != orr) return sr ? 0.25 : 0.75;
+    if (t->op == Op::CountBr) return 0.5;
     Inst* c = t->args[0];
     u32 tk = t->tgt[0] == s ? 0 : 1;
     if (isCmp(c->op) && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS)) {
@@ -3183,6 +3184,196 @@ struct Opt {
     for (u32 k = 0; k < nb; k++) same &= out[k] == f->blocks[k];
     if (same) return;
     for (u32 k = 0; k < nb; k++) { f->blocks[k] = out[k]; out[k]->id = k; }
+  }
+
+  // Strength reduction of address induction variables (Allen, Cocke and
+  // Kennedy, "Reduction of Operator Strength", 1981), for targets without
+  // indexed addressing: an address base + (i << s) in a loop, of a loop
+  // invariant base and a basic induction variable i (a header phi stepping
+  // by a constant c on every back edge), becomes a pointer phi starting at
+  // base + (i0 << s) and stepping by c << s right after i's step
+  Inst* make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
+    Inst* x = M.A.make<Inst>();
+    x->op = op;
+    x->ty = IT_W;
+    x->id = f->nextId++;
+    x->bb = bb;
+    x->loc = loc;
+    if (a) addArg(x, a);
+    if (b) addArg(x, b);
+    return x;
+  }
+  static void insertAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }
+  static u32 indexOf(Block* b, Inst* x) {
+    for (u32 j = 0; j < b->insts.n; j++) if (b->insts[j] == x) return j;
+    return b->insts.n;
+  }
+  // only addresses of accesses, or of constant offsets from it
+  static bool addressOnly(Inst* a) {
+    for (Inst* u : a->users) {
+      if (u->op == Op::DbgValue) continue;
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a)) continue;
+      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u)) continue;
+      return false;
+    }
+    return true;
+  }
+  bool strength() {
+    dominators();
+    bool any = false;
+    u32 nb = f->blocks.n;
+    Vec<u8> in;
+    Vec<Block*> work, heads;
+    for (Block* b : f->blocks) heads.push(b);
+    for (Block* H : heads) {
+      i32 outIdx = -1;
+      bool hasLatch = false, two = false;
+      for (u32 k = 0; k < H->preds.n; k++) {
+        Block* p = H->preds[k];
+        if (order[p->id] >= 0 && dominates(H, p)) hasLatch = true;
+        else if (outIdx >= 0) two = true;
+        else outIdx = (i32)k;
+      }
+      if (!hasLatch || outIdx < 0 || two) continue;
+      in.resize(nb);
+      in.fill(0);
+      in[H->id] = 1;
+      for (Block* p : H->preds)
+        if (p != H->preds[(u32)outIdx] && !in[p->id]) { in[p->id] = 1; work.push(p); }
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        for (Block* p : b->preds) if (!in[p->id]) { in[p->id] = 1; work.push(p); }
+      }
+      Block* P = H->preds[(u32)outIdx];
+      Vec<Inst*> phis;
+      for (Inst* x : H->insts) { if (x->op != Op::Phi) break; if (!x->dead && x->ty == IT_W) phis.push(x); }
+      for (Inst* iv : phis) {
+        Inst* step = nullptr;
+        bool ok = true;
+        for (u32 k = 0; k < H->preds.n; k++) {
+          if ((i32)k == outIdx) continue;
+          Inst* x = iv->args[k];
+          if (x->op != Op::Add || x->args[0] != iv || !isC(x->args[1]) || (step && x != step)) ok = false;
+          step = x;
+        }
+        if (!ok || !step) continue;
+        // the scaled forms of iv: itself and its constant left shifts
+        Vec<Inst*> forms;
+        forms.push(iv);
+        for (Inst* u : iv->users)
+          if (u->op == Op::Shl && u->args[0] == iv && isC(u->args[1]) && (u64)u->args[1]->imm < 64 && in[u->bb->id]) forms.push(u);
+        for (Inst* x : forms) {
+          u32 s = x == iv ? 0 : (u32)x->args[1]->imm;
+          Vec<Inst*> users;
+          for (Inst* u : x->users) users.push(u);
+          for (Inst* a : users) {
+            if (a->dead || a->op != Op::Add || !in[a->bb->id] || !addressOnly(a)) continue;
+            Inst* base = a->args[0] == x ? a->args[1] : a->args[1] == x ? a->args[0] : nullptr;
+            if (!base || base == x || in[base->bb->id]) continue;
+            // the pointer: base + (i0 << s) before P's terminator, the step
+            // c << s after i's
+            Inst* i0 = iv->args[(u32)outIdx];
+            Loc loc = a->loc;
+            Inst* sh = s ? make(Op::Shl, i0, constBefore(P->term(), s, IT_W), P, loc) : i0;
+            if (s) insertAt(P, P->insts.n - 1, sh);
+            Inst* start = make(Op::Add, base, sh, P, loc);
+            insertAt(P, P->insts.n - 1, start);
+            Inst* q = M.A.make<Inst>();
+            q->op = Op::Phi;
+            q->ty = IT_W;
+            q->id = f->nextId++;
+            q->bb = H;
+            q->loc = loc;
+            insertAt(H, 0, q);
+            Inst* inc = constBefore(step, (i64)((u64)step->args[1]->imm << s), IT_W);
+            Inst* next = make(Op::Add, q, inc, step->bb, loc);
+            insertAt(step->bb, indexOf(step->bb, step) + 1, next);
+            for (u32 k = 0; k < H->preds.n; k++) addArg(q, (i32)k == outIdx ? start : next);
+            replace(a, q);
+            any = true;
+          }
+        }
+      }
+    }
+    return any;
+  }
+
+  // Counted loops (FT_CLOOP): an innermost loop with one latch, reached
+  // from a test that continues while i + 1 < n (signed or unsigned) for a
+  // basic induction variable i from i0 and a loop invariant n, takes that
+  // edge (i0 < n ? n - i0 : 1) - 1 times; the entry sets the count
+  // register to it and the test becomes a CountBr
+  bool countedLoops() {
+    dominators();
+    bool any = false;
+    u32 nb = f->blocks.n;
+    Vec<u8> in;
+    Vec<Block*> work, heads;
+    for (Block* b : f->blocks) heads.push(b);
+    for (Block* H : heads) {
+      Block* L = nullptr, *P = nullptr;
+      bool bad = false;
+      for (Block* p : H->preds) {
+        if (order[p->id] >= 0 && dominates(H, p)) { bad |= L != nullptr; L = p; }
+        else { bad |= P != nullptr; P = p; }
+      }
+      if (bad || !L || !P) continue;
+      in.resize(nb);
+      in.fill(0);
+      in[H->id] = 1;
+      if (L != H) { in[L->id] = 1; work.push(L); }
+      while (work.n) {
+        Block* b = work.back();
+        work.pop();
+        for (Block* p : b->preds) if (!in[p->id]) { in[p->id] = 1; work.push(p); }
+      }
+      // innermost: no other block of the loop heads a loop
+      bool inner = true;
+      for (u32 k = 0; k < nb && inner; k++) {
+        Block* b = f->blocks[k];
+        if (!in[b->id] || b == H) continue;
+        for (Block* p : b->preds) if (in[p->id] && order[p->id] >= 0 && dominates(b, p)) inner = false;
+      }
+      if (!inner) continue;
+      // the test: the latch's branch, or that of its only predecessor
+      // before a latch of only a jump
+      Block* T = L, *C = H;
+      Inst* t = L->term();
+      if (t && t->op == Op::Br && L->insts.n == 1 && L->preds.n == 1 && L != H) { T = L->preds[0]; C = L; t = T->term(); }
+      if (!t || t->op != Op::CondBr || t->tgt[0] != C || in[t->tgt[1]->id]) continue;
+      Inst* c = t->args[0];
+      if ((c->op != Op::LtS && c->op != Op::LtU) || c->imm == 32) continue;
+      Inst* nx = c->args[0], *n = c->args[1];
+      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id]) continue;
+      Inst* iv = nx->args[0];
+      if (iv->op != Op::Phi || iv->bb != H) continue;
+      u32 pk = 0, lk = 0;
+      for (u32 k = 0; k < H->preds.n; k++) (H->preds[k] == P ? pk : lk) = k;
+      if (iv->args[lk] != nx) continue;
+      Inst* i0 = iv->args[pk];
+      Loc loc = t->loc;
+      Inst* pt = P->term();
+      u32 at = P->insts.n - 1;
+      Inst* d = make(Op::Sub, n, i0, P, loc);
+      Inst* lt = make(c->op, i0, n, P, loc);
+      Inst* one = make(Op::Const, nullptr, nullptr, P, loc);
+      one->imm = 1;
+      Inst* cnt = make(Op::And, make(Op::Sub, d, one, P, loc), make(Op::Neg, lt, nullptr, P, loc), P, loc);
+      Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
+      set->ty = IT_VOID;
+      Inst* seq[] = {d, lt, one, cnt->args[0], cnt->args[1], cnt, set};
+      for (Inst* x : seq) P->insts.insert(at++, x);
+      (void)pt;
+      Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);
+      br->ty = IT_VOID;
+      br->tgt[0] = t->tgt[0];
+      br->tgt[1] = t->tgt[1];
+      kill(t);
+      T->insts.back() = br;
+      any = true;
+    }
+    return any;
   }
 
   void tidy() {
@@ -3360,6 +3551,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   Opt o(m, f);
   o.tidy();
   irCleanup(f);
+  if (!(m.features & FT_INDEXED) && o.strength()) { irCleanup(f); o.tidy(); irCleanup(f); }
+  if ((m.features & FT_CLOOP) && o.countedLoops()) { irCleanup(f); o.tidy(); irCleanup(f); }
   o.layout();
 }
 

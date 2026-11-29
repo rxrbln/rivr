@@ -12,7 +12,7 @@ namespace ia64 {
 enum Reg : u32 {
   R0 = 0, GP = 1, R2 = 2, R3 = 3, R8 = 8, R10 = 10, SP = 12, TP = 13, R14 = 14, R15 = 15, R30 = 30, R31 = 31,
   IN0 = 32, LOC0 = 40, OUT0 = 120,  // 8 inputs, 80 locals, 8 outputs
-  F0 = 128, F1 = 129, F6 = 134, F7 = 135, F8 = 136, F9 = 137, F10 = 138, F11 = 139, F16 = 144, F31 = 159, F32 = 160,
+  F0 = 128, F1 = 129, F6 = 134, F7 = 135, F8 = 136, F9 = 137, F10 = 138, F11 = 139, F12 = 140, F13 = 141, F14 = 142, F16 = 144, F31 = 159, F32 = 160,
 };
 const u32 NIN = 8, NLOC = 80, NOUT = 8;
 
@@ -42,8 +42,10 @@ enum Op : u16 {
   GETFSIG, GETFD, GETFS,                 // general d from float a
   BRC,                                   // (p imm) branch to block sym
   FDIVD, FDIVS, FSQRTD, FSQRTS,          // f8 = f8 / f9, sqrt(f8): Intel's sequences
+  IDIVS, IDIVU, IREMS, IREMU,            // d, a, b: word division by f8-f14
   ALLOC,                                 // d = ar.pfs; imm = sof | sol << 8
   MOVFB0, MOVTB0, MOVTPFS,               // d = b0 / b0 = a / ar.pfs = a
+  MOVFLC, MOVTLC, CLOOP,                 // d = ar.lc / ar.lc = a / br.cloop to block sym
   SYSCALL,                               // r15, out0..: break, -errno in r8
   P_MV, P_FMV, P_LA, P_LAF, P_LAB, P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
   OP_COUNT

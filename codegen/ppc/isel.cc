@@ -532,7 +532,7 @@ struct Sel : ISel {
     case ::Op::Mul: rr(w32 ? MULLW : MULLD, i, a, b); break;
     case ::Op::DivS: rr(w32 ? DIVW : DIVD, i, a, b); break;
     case ::Op::DivU: rr(w32 ? DIVWU : DIVDU, i, a, b); break;
-    case ::Op::MulHU: rr(MULHWU, i, a, b); break;
+    case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
     case ::Op::RemS: case ::Op::RemU: {
       u32 ra = reg(a), rb = reg(b), q = newV(), p = newV();
       bool s = i->op == ::Op::RemS;

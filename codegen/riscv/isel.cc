@@ -510,6 +510,7 @@ struct Sel : ISel {
       put(mR(ops[(int)i->op - (int)::Op::Mul], v(i), ra, rb));
       break;
     }
+    case ::Op::MulHU: { u32 ra = reg(a), rb = reg(b); put(mR(MULHU, v(i), ra, rb)); break; }
     case ::Op::And: {
       if (logicNot(ANDN, i, a, b)) break;
       // a low mask beyond andi's immediate: zero extension by shifts

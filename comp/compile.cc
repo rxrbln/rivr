@@ -44,14 +44,14 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     parseSource(m, "<builtin>", prelude32, (u32)std::string_view(prelude32).size());
   }
   // and targets without multiplication or division those for words
-  if (!(features & FT_MUL) || !(features & FT_DIV)) {
-    std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV));
+  bool own = T.helpers();
+  if (!(features & FT_MUL) || (!(features & FT_DIV) && !own)) {
+    std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV) && !own);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size());
   }
   // and those without square root or fused multiply-add the float helpers
-  bool own = T.helpers();
   if (own) parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
   if ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA)) {
     std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA));
@@ -76,6 +76,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.features = features;
   M.vec = T.vec;
   M.size = opt.optSize;
+  M.mulDigits = T.mulDigits;
   lowerModule(m, M);
   exitOnErrors();
   if (opt.optLevel) inlineCalls(M, !opt.object);

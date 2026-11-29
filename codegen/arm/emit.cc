@@ -8,7 +8,7 @@
 namespace arm {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw",
+  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw", "umulh",
   "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "madd", "msub", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
   "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
   "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fsqrt", "fabs", "fcsel", "fmadd", "fcmp", "fcvt",
@@ -50,7 +50,7 @@ ARM::ARM() {
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
-             FT_FMINMAX | FT_CMP32 | FT_FDIV;
+             FT_FMINMAX | FT_CMP32 | FT_FDIV | FT_INDEXED;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -261,6 +261,7 @@ struct A64Emitter : Emitter {
     case SDIV: case UDIV: case LSLV: case LSRV: case ASRV: case RORV: case RORVW:
       b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case UMULH: b32(0x9BC07C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
     case UBFM: case SBFM:
       b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |

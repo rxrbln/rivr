@@ -187,6 +187,7 @@ struct Target {
   bool funcDesc = false;
   u32 elfFptrWord = 0;
   u8 abiExt = ABI_EXT_TYPE;
+  u8 mulDigits = 0;     // IRModule::mulDigits
   u8 cc = CC_SYSV_X64;  // CallConv
   u32 features = 0;  // Feature bits
   VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
@@ -197,7 +198,7 @@ struct Target {
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }
   // rivr source of the target's own runtime helpers for operations it
-  // lacks (FDiv, FSqrt), in place of the generic ones of the prelude
+  // lacks (FDiv, FSqrt, word division), in place of the generic ones
   virtual const char* helpers() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;

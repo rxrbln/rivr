@@ -11,7 +11,7 @@ static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "imul", "addi", "subi", "andi", "ori", "xori", "imul3",
   "neg", "not", "bswap", "shl", "shr", "sar", "rol", "ror", "shli", "shri", "sari", "roli", "rori", "cmp", "cmpi", "test",
   "setcc", "movzx8", "movsx8", "movsx16", "movsxd", "movzx16", "mov32",
-  "cqo", "idiv", "div", "movi",
+  "cqo", "idiv", "div", "mul", "movi",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32u", "ld32s", "ld64", "st8", "st16", "st32", "st64", "sti8", "sti16", "sti32", "sti64",
   "lea", "jcc", "fadd", "fsub", "fmul", "fdiv", "fand", "fandn", "for", "fxor", "fmin", "fmax", "fsqrt", "vfmadd", "ucomi",
   "cvtsi2f", "cvttf2si", "cvtf2f", "movq.fx", "movq.xf", "ldf", "stf",
@@ -41,7 +41,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_FDIV;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_FDIV | FT_INDEXED;
   // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
@@ -116,6 +116,10 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case CQO: uses.push(RAX); defs.push(RDX); break;
   case IDIV: case DIV:
     uses.push(RAX); uses.push(RDX);
+    defs.push(RAX); defs.push(RDX);
+    break;
+  case MULW:
+    uses.push(RAX);
     defs.push(RAX); defs.push(RDX);
     break;
   case P_RET:
@@ -431,6 +435,7 @@ struct X64Emitter : Emitter {
     case CQO: b8(0x48); b8(0x99); break;
     case IDIV: rr(0, true, {0xF7}, 7, r0); break;
     case DIV: rr(0, true, {0xF7}, 6, r0); break;
+    case MULW: rr(0, true, {0xF7}, 4, r0); break;
     case MOVRI: movImm(r0, m.imm); break;
     case LD8U: rm(0, false, {0x0F, 0xB6}, r0, r1, m.imm); break;
     case LD8S: rm(0, true, {0x0F, 0xBE}, r0, r1, m.imm); break;

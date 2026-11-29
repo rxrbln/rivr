@@ -1,0 +1,29 @@
+// division by variables and constants (by multiplication where there is no
+// division instruction) and products of constants, every sign and width
+fn i64 sdiv(i64 a, i64 b) { a / b }
+fn u64 udiv(u64 a, u64 b) { a / b }
+fn i64 srem(i64 a, i64 b) { a % b }
+fn u64 urem(u64 a, u64 b) { a % b }
+u64 h = 0;
+fn mix(u64 v) { h = h * 31 + v; }
+fn main() {
+    [i64; 12] v;
+    v[0] = 0; v[1] = 1; v[2] = -1; v[3] = 7; v[4] = -7; v[5] = 1000000007; v[6] = -9223372036854775807 - 1;
+    v[7] = 9223372036854775807; v[8] = 3; v[9] = -10; v[10] = 0x123456789abcdef; v[11] = -0x7edcba987654321;
+    for (i64 i = 0; i < 12; i += 1) {
+        for (i64 j = 0; j < 12; j += 1) {
+            if v[j] == 0 { continue; }
+            if v[i] == -9223372036854775807 - 1 && v[j] == -1 { continue; }
+            mix(sdiv(v[i], v[j]) as u64); mix(srem(v[i], v[j]) as u64);
+            mix(udiv(v[i] as u64, v[j] as u64)); mix(urem(v[i] as u64, v[j] as u64));
+        }
+        // constant divisors
+        i64 x = v[i];
+        u64 u = x as u64;
+        mix((x / 3) as u64); mix((x / -3) as u64); mix((x / 7) as u64); mix((x / 10) as u64); mix((x / 1000000007) as u64);
+        mix((x % 3) as u64); mix((x % 10) as u64); mix((x / 641) as u64); mix((x / -9223372036854775807) as u64);
+        mix(u / 3); mix(u / 7); mix(u / 10); mix(u % 10); mix(u / 0x8000000000000001); mix(u / 0xffffffffffffffff); mix(u / 641);
+        mix((x * 77) as u64); mix((x * 150) as u64); mix((x * -29) as u64); mix((x * 0x10001) as u64); mix((x * 1000) as u64);
+        println(h as i64);
+    }
+}

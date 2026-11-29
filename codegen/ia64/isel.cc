@@ -85,12 +85,45 @@ struct Sel : ISel {
     m.imm = r.disp;
   }
 
+  // the increment p + c (c in 9 bits) after access m at address p in its
+  // block, not yet taken: the access computes it (post-increment)
+  Inst* postInc(Inst* p, Inst* m) {
+    if (p->op == ::Op::Const || p->op == ::Op::Slot || p->op == ::Op::Global || p->op == ::Op::Func) return nullptr;
+    for (Inst* u : p->users) {
+      if (u->op != ::Op::Add || u->bb != m->bb || folded[u->id] || onlyAddresses(u)) continue;
+      Inst* c = u->args[0] == p ? u->args[1] : u->args[1] == p ? u->args[0] : nullptr;
+      if (!c || !isC(c) || c->imm < -256 || c->imm > 255) continue;
+      // the last access at p before u increments it
+      bool after = false, seen = false, later = false;
+      for (Inst* x : m->bb->insts) {
+        if (x == m) seen = true;
+        else if (x == u) { after = seen; break; }
+        else if (seen && !x->dead && (x->op == ::Op::Load || x->op == ::Op::Store) && x->args[0] == p) later = true;
+      }
+      if (after && !later) return u;
+    }
+    return nullptr;
+  }
+  // an access at p updating p's increment u: from a copy of p
+  void postAccess(MInst& m, Inst* p, Inst* u, bool store) {
+    u32 nb = v(u);
+    put(mov(nb, reg(p)));
+    folded[u->id] = 2;
+    Inst* c = u->args[0] == p ? u->args[1] : u->args[0];
+    m.imm = c->imm;
+    m.aux = 1;
+    if (store) { m.nd = 1; m.nu = 2; m.r[2] = m.r[1]; m.r[1] = nb; m.r[0] = nb; return; }
+    m.nd = 2; m.nu = 1; m.r[1] = nb; m.r[2] = nb;
+  }
+
   void load(Inst* i) {
     static const u16 ops[4] = {LD1, LD2, LD4, LD8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     bool f = isFloatTy(i->ty);
     MInst m = mI(f ? (u16)(i->size == 4 ? LDFS : LDFD) : ops[k], v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    Inst* u = postInc(i->args[0], i);
+    if (u) postAccess(m, i->args[0], u, false);
+    else addrMode(i->args[0], m, 1, i->size);
     put(m);
     if (!f && i->sign && k < 3) put(mI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8));
   }
@@ -101,7 +134,9 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    Inst* u = postInc(i->args[0], i);
+    if (u) postAccess(m, i->args[0], u, true);
+    else addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
@@ -414,6 +449,13 @@ struct Sel : ISel {
       { u32 ra = reg(a), rb = reg(b); put(mR(SUB, v(i), ra, rb)); }
       break;
     case ::Op::Mul: mul(i, XMAL); break;
+    // only in the division helpers
+    case ::Op::DivS: case ::Op::DivU: case ::Op::RemS: case ::Op::RemU: {
+      static const u16 ops[] = {IDIVS, IDIVU, IREMS, IREMU};
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(ops[(int)i->op - (int)::Op::DivS], v(i), ra, rb));
+      break;
+    }
     case ::Op::MulHU: mul(i, XMAHU); break;
     case ::Op::And: {
       // x & ~y
@@ -476,6 +518,16 @@ struct Sel : ISel {
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
+    case ::Op::CountSet: { MInst m = mP(MOVTLC); m.nu = 1; m.r[0] = reg(a); put(m); break; }
+    case ::Op::CountBr: {
+      MInst c = mP(CLOOP);
+      c.sym = i->tgt[0]->id;
+      put(c);
+      MInst j = mP(P_J);
+      j.sym = i->tgt[1]->id;
+      put(j);
+      break;
+    }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) { copyTo(retReg(f.abi.rets[k]), i->args[k]); r.aux |= retBit(f.abi.rets[k]); }

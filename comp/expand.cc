@@ -133,17 +133,18 @@ struct Expander {
   }
 
   // a product with a constant of at most four signed powers of two
-  Inst* mulConst(Inst* x, u64 c) {
+  Inst* mulConst(Inst* x, u64 c, u32 maxDigits) {
     i32 digit[65];
     u32 n = 0, nz = 0;
     for (u64 v = c; v; n++) {
       i32 d = 0;
       if (v & 1) { d = (v & 3) == 3 ? -1 : 1; v -= (u64)(i64)d; }
-      digit[n] = d;
-      nz += d != 0;
+      // a digit at W or above is 0 modulo 2^W
+      digit[n] = n < W ? d : 0;
+      nz += digit[n] != 0;
       v >>= 1;
     }
-    if (nz > 4) return nullptr;
+    if (nz > maxDigits) return nullptr;
     Inst* acc = nullptr;
     for (u32 j = 0; j < n; j++) {
       if (!digit[j]) continue;
@@ -168,11 +169,52 @@ struct Expander {
       Inst* q = w(Op::ShrA, w(Op::Add, a, bias), k(sh));
       return rem ? w(Op::Sub, a, w(Op::Shl, q, k(sh))) : q;
     }
+    // other constants by a multiplication (Granlund and Montgomery,
+    // "Division by Invariant Integers using Multiplication", PLDI 1994)
+    if (b->op == Op::Const && has(FT_MUL) && (u64)b->imm & mask(W)) {
+      Inst* q = sign ? divSigned(a, b->imm) : divUnsigned(a, (u64)b->imm & mask(W));
+      return rem ? w(Op::Sub, a, w(Op::Mul, q, b)) : q;
+    }
     static const char* names[2][4] = {
       {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
       {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
     };
-    return call(names[W == 64][(rem ? 2 : 0) + !sign], a, b);
+    const char* h = names[W == 64][(rem ? 2 : 0) + !sign];
+    // the target's own helper is its sequence for the operation
+    if (S(f->name) == std::string_view(h)) return nullptr;
+    return call(h, a, b);
+  }
+  // floor((hi * 2^W + lo) / d) for hi < d: the quotient fits a word
+  u64 divWide(u64 hi, u64 lo, u64 d) {
+    u64 q = 0;
+    for (u32 k = W; k-- > 0;) {
+      bool top = hi >> (W - 1) & 1;
+      hi = ((hi << 1) | (lo >> k & 1)) & mask(W);
+      q <<= 1;
+      if (top || hi >= d) { hi = (hi - d) & mask(W); q |= 1; }
+    }
+    return q & mask(W);
+  }
+  static u32 ceilLog2(u64 d) { u32 l = 0; while (l < 64 && (1ull << l) < d) l++; return l; }
+  // n / d by figure 4.1: t = MULUH(m, n), (t + ((n - t) >> 1)) >> (l - 1)
+  Inst* divUnsigned(Inst* n, u64 d) {
+    u32 l = ceilLog2(d);
+    u64 m = divWide(((l >= W ? 0 : (1ull << l)) - d) & mask(W), 0, d) + 1;
+    Inst* t = w(Op::MulHU, n, k((i64)m));
+    Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
+    return l > 1 ? w(Op::ShrL, s, k(l - 1)) : s;
+  }
+  // n / d by figure 5.2 with MULSH(m - 2^W, n) as MULUH(m, n) - n (m is
+  // above 2^(W-1)) minus m where n is negative
+  Inst* divSigned(Inst* n, i64 d) {
+    u64 ad = d < 0 ? (u64)-d & mask(W) : (u64)d;
+    u32 l = ceilLog2(ad);
+    if (l < 1) l = 1;
+    u64 m = divWide(1ull << (l - 1), 0, ad) + 1;
+    Inst* neg = w(Op::ShrA, n, k(W - 1));
+    Inst* hs = w(Op::Sub, w(Op::Sub, w(Op::MulHU, n, k((i64)m)), n), w(Op::And, neg, k((i64)m)));
+    Inst* q = w(Op::Sub, w(Op::ShrA, w(Op::Add, n, hs), k(l - 1)), neg);
+    return d < 0 ? w(Op::Neg, q) : q;
   }
 
   // the replacement of i, or null to keep it
@@ -193,11 +235,12 @@ struct Expander {
       return loadBytes(a, i->size, false);
     case Op::Mul:
     {
-      if (i->ty != IT_W || has(FT_MUL)) return nullptr;
+      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits)) return nullptr;
       Inst* x = i->args[0], *y = i->args[1];
       if (x->op == Op::Const) std::swap(x, y);
       if (y->op == Op::Const)
-        if (Inst* r = mulConst(x, (u64)y->imm & mask(W))) return r;
+        if (Inst* r = mulConst(x, (u64)y->imm & mask(W), has(FT_MUL) ? M.mulDigits : 4)) return r;
+      if (has(FT_MUL)) return nullptr;
       return call(W == 64 ? "__muldi3" : "__mulsi3", i->args[0], i->args[1]);
     }
     // square root, fused multiply-add and division without instructions:

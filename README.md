@@ -129,6 +129,18 @@ Working end to end on all targets:
   It saves little so far (CoreMark at `-Os` 5943 to 5898 bytes): most
   values left are pointers and 64-bit counters, and loop counters get no
   width bound yet.
+- Strength reduction of address induction variables (Allen, Cocke and
+  Kennedy 1981), after the expansion on targets without indexed
+  addressing (`FT_INDEXED`: RISC-V, IA-64): an address `base + (i << s)`
+  in a loop, of a loop invariant base and a header phi `i` stepping by a
+  constant on every back edge, becomes a pointer phi starting at
+  `base + (i0 << s)` and stepping by `c << s` right after `i`'s step.
+- Counted loops on targets with a loop count register (`FT_CLOOP`:
+  IA-64 `ar.lc`): an innermost loop with one latch, reached from a test
+  that continues while `i + 1 < n` (signed or unsigned) for such an `i`
+  from `i0` and a loop invariant `n`, takes the back edge
+  `(i0 < n ? n - i0 : 1) - 1` times; the entry sets the register to that
+  (`CountSet`) and the test becomes `CountBr`.
 - Block placement (`-O1`, last before selection): static branch
   probabilities by Ball and Larus' heuristics (1993; the first that
   applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
@@ -510,9 +522,13 @@ Working end to end on all targets:
   shifts with counts below the width, and byte swaps become shifts and masks. A
   misaligned access becomes byte accesses, with a byte swap folded into
   their order. A multiplication by a constant with up to four signed
-  powers of two becomes shifts and adds, and other multiplications call
-  `__muldi3`/`__mulsi3`. Division by a power of two becomes shifts, other
-  division and remainder call `__divdi3`, `__udivsi3` and so on. These
+  powers of two becomes shifts and adds (also with multiplication, up to
+  the target's `mulDigits`; a signed digit at the word width or above is
+  0 and dropped), and other multiplications call `__muldi3`/`__mulsi3`.
+  Division by a power of two becomes shifts, by other constants (with
+  multiplication) a multiply-high `MulHU` with shifts and corrections
+  (Granlund and Montgomery 1994, figures 4.1 and 5.2), other division and
+  remainder call `__divdi3`, `__udivsi3` and so on. These
   helpers are rivr code using only shifts, adds and compares (`comp/prelude.cc`),
   compiled in only when needed, as local symbols. Byte reversal on PowerPC is only
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
@@ -658,20 +674,38 @@ IA-64 backend:
   moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
   `xma.hu`, `getf.sig`; rotates by `shrp`, byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
-  `cmp4` for 32-bit compares. Integer division uses the generic helpers.
-- Float division and square root have no instructions: the target's own
-  helpers `__rv_fdiv`, `__rv_fdivf`, `__rv_sqrt` and `__rv_sqrtf`
-  (`Target::helpers`) are the operation itself, which IA-64 selects as
-  Intel's `frcpa`/`frsqrta` and Newton-Raphson sequences for throughput,
-  as gcc emits them; the generic expansion calls them (`FT_FDIV`, not an
-  optional feature).
+  `cmp4` for 32-bit compares. Loads and stores at a pointer that is
+  incremented by up to 9 bits after them in their block post-increment
+  it (`ld8 r=[p],8`), the last access of the pointer taking the step. Inner
+  loops of the counted loop pass (`FT_CLOOP`) end in `br.cloop`, with
+  `ar.lc` set before the loop and saved and restored by the function.
+  Constant products of up to four signed digits become `shladd`, shift
+  and add sequences (`mulDigits`); misaligned accesses trap, so wide
+  accesses are only formed where alignment is known.
+- Division has no instructions: the target's own helpers `__rv_fdiv`,
+  `__rv_fdivf`, `__rv_sqrt`, `__rv_sqrtf`, `__divdi3`, `__udivdi3`,
+  `__moddi3` and `__umoddi3` (`Target::helpers`) are the operation itself,
+  which IA-64 selects as Intel's `frcpa`/`frsqrta` and Newton-Raphson
+  sequences (for floats as gcc emits them for throughput, for words as
+  libgcc's, the remainder by `xma.l`); the generic expansion calls them
+  (`FT_FDIV`, not an optional feature, and `FT_DIV`). Constant divisors
+  multiply (see the expansion).
 - Emission packs instructions in program order into bundles by template
   and inserts a stop before every instruction with a RAW or WAW
   dependency in its instruction group (registers, predicates, branch
   registers, ar.pfs, the frame marker), except the cases the architecture
   allows: writes under complementary predicates, and branches reading
   predicates of integer compares, branch registers and ar.pfs. Branch
-  targets start bundles; calls end them. No scheduling yet.
+  targets start bundles; calls end them; `br.cloop` takes the last slot.
+- Before bundling, a list scheduler orders each block's instructions
+  between calls, `alloc` and system calls, by the longest latency path to
+  the region's end (Itanium 2 latencies: 1 for integer operations and
+  loads, 2 for `mux` and `fcmp`, 4 for the float unit, 5 for `getf`, 6 for
+  `setf` and float loads), cycle by cycle on the issue of two bundles (4 M,
+  2 I, 2 F and 3 B units), dependences as the bundler sees them (RAW by
+  latency, WAW one cycle, WAR in the cycle, memory accesses in order
+  against stores, branches last); a cycle's instructions in template
+  order of their units.
 - Checked against GNU as: rivr's executables disassembled, reassembled in
   explicit mode (`as -x`) report no dependency violations.
 - All tests pass on an Itanium 2 9140M (HP rx2660) at `-O0` and `-O1` in
@@ -1665,11 +1699,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- IA-64, current scope: no JIT, no DWARF call frames
-  or variable locations (line rows only), no instruction scheduling,
-  post-increment addressing, software pipelining or vectors (the
-  parallel integer and float forms), integer division by the generic
-  shift-subtract helpers instead of `frcpa` sequences.
+- IA-64, current scope: no JIT, no DWARF call frames or variable
+  locations (line rows only), no software pipelining (rotating
+  registers, `br.ctop`), speculation, branch hints or vectors (the
+  parallel integer and float forms); the scheduler has no alias analysis
+  (accesses stay ordered against stores) and does not cross blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

@@ -15,7 +15,7 @@ static const char* names[OP_COUNT] = {
   "bc", "sc", "mflr", "mtlr", "stdu",
   "lfs", "lfd", "stfs", "stfd", "fadd", "fsub", "fmul", "fdiv", "fneg", "frsp", "fsqrt", "fabs", "fmadd", "fcmpu",
   "fcfid", "fctidz", "mtvsrd", "mfvsrd",
-  "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "slwi", "srwi", "srawi", "clrlwi",
+  "mullw", "divw", "divwu", "mulhwu", "slw", "srw", "sraw", "mulhdu", "slwi", "srwi", "srawi", "clrlwi",
   "cmpw", "cmplw", "cmpwi", "cmplwi", "xoris", "fctiwz", "stwu",
   "rotlw", "rotld", "rotlwi", "rotldi",
   "lhbrx", "lwbrx", "ldbrx", "sthbrx", "stwbrx", "stdbrx",
@@ -41,7 +41,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
   // fsqrt on POWER, not on the G3 and G4; fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED |
-             FT_FMA | FT_FDIV;
+             FT_FMA | FT_FDIV | FT_INDEXED;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
@@ -419,6 +419,7 @@ struct PpcEmitter : Emitter {
     case DIVW: b32(xform(d, a, b, 491)); break;
     case DIVWU: b32(xform(d, a, b, 459)); break;
     case MULHWU: b32(xform(d, a, b, 11)); break;
+    case MULHDU: b32(xform(d, a, b, 9)); break;
     case SLW: b32(xform(a, d, b, 24)); break;
     case SRW: b32(xform(a, d, b, 536)); break;
     case SRAW: b32(xform(a, d, b, 792)); break;
