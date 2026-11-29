@@ -34,6 +34,7 @@ const char* featureName(u32 bit) {
   case FT_FMA: return "fma";
   case FT_FMINMAX: return "fminmax";
   case FT_FMOVE: return "fmove";
+  case FT_CMP32: return "cmp32";
   default: return "?";
   }
 }
@@ -270,6 +271,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
         case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: if (i->imm) fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Call: case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;

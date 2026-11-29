@@ -207,10 +207,12 @@ struct Sel : ISel {
     put(mR(sub ? SUB : ADD, v(d), ra, rb));
   }
 
-  void cmp(Inst* a, Inst* b) {
+  // compare c's operands, their w registers for imm 32 (aux 1)
+  void cmp(Inst* c) {
+    Inst* a = c->args[0], *b = c->args[1];
     if (isC(b) && addImm(b->imm)) {
       MInst m;
-      m.op = CMPI; m.nu = 1; m.r[0] = regN(a); m.imm = b->imm;
+      m.op = CMPI; m.nu = 1; m.r[0] = regN(a); m.imm = b->imm; m.aux = c->imm == 32;
       put(m);
       return;
     }
@@ -218,6 +220,7 @@ struct Sel : ISel {
     m.op = CMP; m.nu = 2;
     m.r[0] = reg(a);
     m.r[1] = reg(b);
+    m.aux = c->imm == 32;
     put(m);
   }
 
@@ -354,7 +357,7 @@ struct Sel : ISel {
       b.sym = t->tgt[0]->id;
       put(b);
     } else if (folded[c->id]) {
-      cmp(c->args[0], c->args[1]);
+      cmp(c);
       MInst b = mP(BCC);
       b.imm = cond(c->op);
       b.sym = t->tgt[0]->id;
@@ -674,7 +677,7 @@ struct Sel : ISel {
     case ::Op::Not: put(mR(ORN, v(i), XZR, reg(a))); break;
     case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:
       if (!folded[i->id]) {
-        cmp(a, b);
+        cmp(i);
         MInst m = mP(CSET);
         m.nd = 1;
         m.r[0] = v(i);
@@ -687,7 +690,7 @@ struct Sel : ISel {
       u32 rx = reg(b), ry = reg(i->args[2]);
       u8 cc = NE;
       if (folded[a->id]) {
-        cmp(a->args[0], a->args[1]);
+        cmp(a);
         cc = cond(a->op);
       } else {
         MInst m = mP(CMPI);

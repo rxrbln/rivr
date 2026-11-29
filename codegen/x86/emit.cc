@@ -41,7 +41,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32;
   // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
@@ -402,9 +402,9 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
-    case CMP: rr(0, true, {0x3B}, r0, r1); break;
+    case CMP: rr(0, !m.aux, {0x3B}, r0, r1); break;
     case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
-    case TEST: rr(0, true, {0x85}, r0, r0); break;
+    case TEST: rr(0, !m.aux, {0x85}, r0, r0); break;
     case SETCC: rr(0, false, {0x0F, (u8)(0x90 + m.imm)}, 0, r0, true); break;
     case MOVZX8R: rr(0, false, {0x0F, 0xB6}, r0, r1, true); break;
     case MOVSX8R: rr(0, true, {0x0F, 0xBE}, r0, r1); break;

@@ -1,0 +1,21 @@
+// exit: 42
+// ir-target: x64
+// i32 values compared at 32 bits (CoreMark's matrix_sum): the sum's sign
+// extension before its compare goes, the compare of the u32 counter needs
+// no zero extension of the bound; the result's extension stays (in clip
+// and its copy in main, the count a global so the loop stays)
+// ir-count: 2 sext32
+// ir-count: 4 lts32
+// ir-count: 4 ltu32
+fn i32 clip(*i32 c, u32 n, i32 lim) {
+    i32 t = 0;
+    i32 r = 0;
+    for (u32 i = 0; i < n; i += 1) {
+        t += c[i];
+        if t > lim { r += 10; t = 0; } else { r += if c[i] > 2 { 1 } else { 0 }; }
+    }
+    r
+}
+[i32; 6] v = [1, 5, 2, 9, 4, 0];
+u32 n = 6;
+fn i64 main() { clip(&v[0], n, 7) as i64 + 20 }

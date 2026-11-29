@@ -738,7 +738,10 @@ struct Opt {
 
   // x is a b-bit value extended to the word as SExt (sign) or ZExt would:
   // by its operation, as a phi or select of such values, or as an increment
-  // that fits (depth bounds the walk; the dominators must be current)
+  // that fits (depth bounds the walk; the dominators must be current); a
+  // phi already on the walk's path is assumed so (a cycle adds no values)
+  struct ExtStep { Inst* x; u32 b; bool sign; };
+  Vec<ExtStep> extPath;
   bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4) {
     switch (x->op) {
     case Op::SExt: return sign && x->imm <= b;
@@ -749,11 +752,17 @@ struct Opt {
       if (isFloatTy(x->ty)) return false;
       return sign ? b >= 64 || (x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)))
                   : x->imm >= 0 && (b >= 63 || x->imm < (1ll << b));
-    case Op::Phi:
+    case Op::Phi: {
+      for (const ExtStep& e : extPath)
+        if (e.x == x && e.b == b && e.sign == sign) return true;
       if (!depth) return false;
+      extPath.push(ExtStep{x, b, sign});
+      bool ok = true;
       for (Inst* a : x->args)
-        if (a != x && !extendedFrom(a, b, sign, depth - 1)) return false;
-      return true;
+        if (a != x && !extendedFrom(a, b, sign, depth - 1)) { ok = false; break; }
+      extPath.pop();
+      return ok;
+    }
     case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
     case Op::Add: return depth && fitsIncrement(x, b, sign, depth - 1);
     default: return false;
@@ -1879,12 +1888,47 @@ struct Opt {
     }
   }
 
+  // A header of two nested loops (the inner one's preheader empty) has
+  // back edges that pass a phi its own value: those are the inner loop's,
+  // the other edges get a header of their own, the outer loop's (LLVM's
+  // LoopSimplify, separateNestedLoop).
+  bool separateNested(Block* H) {
+    Vec<u8> latch;
+    latch.resize(H->preds.n);
+    u32 nl = 0;
+    for (u32 k = 0; k < H->preds.n; k++) {
+      Block* p = H->preds[k];
+      latch[k] = order[p->id] >= 0 && dominates(H, p);
+      nl += latch[k];
+      Inst* pt = p->term();
+      if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr)) return false;
+    }
+    if (nl < 2) return false;
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi) continue;
+      Vec<Block*> outer;
+      bool self = false, outerLatch = false;
+      for (u32 k = 0; k < H->preds.n; k++) {
+        if (latch[k] && x->args[k] == x) { self = true; continue; }
+        outer.push(H->preds[k]);
+        outerLatch |= latch[k] != 0;
+      }
+      if (!self || !outerLatch) continue;
+      funnel(H, outer);
+      changed = true;
+      return true;
+    }
+    return false;
+  }
+
   void rotateLoops() {
     Vec<Block*> heads;
     for (Block* b : f->blocks) heads.push(b);
     for (Block* h : heads) {
       dominators();
-      if (order[h->id] >= 0) rotate(h);
+      if (order[h->id] < 0) continue;
+      if (separateNested(h)) dominators();
+      rotate(h);
     }
   }
 
@@ -1907,6 +1951,7 @@ struct Opt {
     case Op::RotL: case Op::RotR: return k ? (u->imm == 64 ? 6 : u->imm == 32 ? 5 : u->imm == 16 ? 4 : 3) : (u32)u->imm;
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
     case Op::Select: return k ? du : W;
+    case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: return u->imm ? (u32)u->imm : W;
     case Op::Store: return k ? u->size * 8u : W;
     case Op::And: {
       Inst* m = u->args[1 - k];
@@ -1967,7 +2012,7 @@ struct Opt {
     for (Block* bb : f->blocks)
       for (Inst* p : bb->insts) {
         if (p->op != Op::Phi) break;
-        if (!p->dead && p->ty == IT_W && dem[p->id] > 32) phis.push(p);
+        if (!p->dead && p->ty == IT_W) phis.push(p);
       }
     for (Inst* p : phis) {
       u32 b = 0;
@@ -2000,35 +2045,71 @@ struct Opt {
         work.pop();
         for (Block* q : x->preds) if (!body[q->id] && order[q->id] >= 0) { body[q->id] = 1; work.push(q); }
       }
+      // the phi and what its latches pass it (a rotated loop is left there)
+      Vec<Inst*> web;
+      web.push(p);
+      for (u32 k = 0; k < H->preds.n; k++) {
+        Inst* a = p->args[k];
+        bool seen = false;
+        for (Inst* w : web) seen |= w == a;
+        if (!seen && body[H->preds[k]->id] && body[a->bb->id] && a->ty == IT_W) web.push(a);
+      }
+      auto isWeb = [&](Inst* u) { for (Inst* w : web) if (w == u) return true; return false; };
       bool low = false, high = false, inside = false;
-      for (Inst* u : p->users)
-        for (u32 k = 0; k < u->args.n; k++)
-          if (u->args[k] == p) {
-            u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
-            if (n <= b) { low = true; continue; }
-            high = true;
-            inside |= body[u->bb->id] && !(u->op == Op::Phi && u->bb == H);
-          }
+      for (Inst* w : web)
+        for (Inst* u : w->users)
+          for (u32 k = 0; k < u->args.n; k++)
+            if (u->args[k] == w) {
+              u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
+              if (n <= b) { low = true; continue; }
+              high = true;
+              inside |= body[u->bb->id] && !isWeb(u);
+            }
       if (!low || !high || inside) continue;
-      Vec<Inst*> us;
-      for (Inst* u : p->users) us.push(u);
       // a new block invalidates the dominators: the rest waits a round
       bool split = false;
-      for (Inst* u : us)
-        for (u32 k = 0; k < u->args.n; k++) {
-          if (u->args[k] != p || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b) continue;
-          Block* at = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
-          // on an exit edge from the loop, in a block of its own
-          if (u->op == Op::Phi && at->id < body.n && body[at->id] && at->succs.n > 1) { at = splitEdge(u->bb, k); split = true; }
-          u32 pos = u->op == Op::Phi ? at->insts.n - 1 : 0;
-          while (u->op != Op::Phi && at->insts[pos] != u) pos++;
-          Inst* e = insertAt(at, pos, sign ? Op::SExt : Op::ZExt, IT_W, u->loc);
-          e->imm = b;
-          addArg(e, p);
-          setArg(u, k, e);
-        }
-      if (split) return;
+      for (Inst* w : web) {
+        Vec<Inst*> us;
+        for (Inst* u : w->users) if (!isWeb(u)) us.push(u);
+        for (Inst* u : us)
+          for (u32 k = 0; k < u->args.n; k++) {
+            if (u->args[k] != w || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b) continue;
+            Block* at = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+            // on an exit edge from the loop, in a block of its own
+            if (u->op == Op::Phi && at->id < body.n && body[at->id] && at->succs.n > 1) { at = splitEdge(u->bb, k); split = true; }
+            u32 pos = u->op == Op::Phi ? at->insts.n - 1 : 0;
+            while (u->op != Op::Phi && at->insts[pos] != u) pos++;
+            Inst* e = insertAt(at, pos, sign ? Op::SExt : Op::ZExt, IT_W, u->loc);
+            e->imm = b;
+            addArg(e, w);
+            setArg(u, k, e);
+          }
+        if (split) return;
+      }
     }
+  }
+
+  // A word compare of two values extended from 32 bits compares their low
+  // 32 bits, so their extensions may go (32-bit instruction forms): signed
+  // order of sign extended values is that of i32, unsigned order that of
+  // u32, either for zero extended ones; last, so earlier passes see words.
+  bool narrowCompares() {
+    if (M.wordBits != 64 || !(M.features & FT_CMP32)) return false;
+    dominators();
+    bool any = false;
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts) {
+        if (i->dead || !isCmp(i->op) || i->imm || i->args[0]->ty != IT_W) continue;
+        Inst* a = i->args[0], *b = i->args[1];
+        bool s = extendedFrom(a, 32, true) && extendedFrom(b, 32, true);
+        bool z = !s && extendedFrom(a, 32, false) && extendedFrom(b, 32, false);
+        if (!s && !z) continue;
+        if (z && i->op == Op::LtS) i->op = Op::LtU;
+        else if (z && i->op == Op::LeS) i->op = Op::LeU;
+        i->imm = 32;
+        any = true;
+      }
+    return any;
   }
 
   // --- redundant loads ---
@@ -2580,6 +2661,7 @@ struct Opt {
     loads();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
+    if (narrowCompares()) { narrow(); irCleanup(f); }
     splitCritical();
     irCleanup(f);
   }

@@ -149,14 +149,17 @@ struct Sel : ISel {
   }
 
   // compare into cr0, signed or unsigned
-  void cmp(Inst* a, Inst* b, bool uns) {
+  // compare c's operands as words, or as words of 32 bits for imm 32
+  void cmp(Inst* c, bool uns) {
+    Inst* a = c->args[0], *b = c->args[1];
+    bool w = w32 || c->imm == 32;
     u32 ra = reg(a);
     MInst m;
     m.r[0] = ra;
     if (isC(b) && (uns ? fitsU16(b->imm) : fits16(b->imm))) {
-      m.op = w32 ? (uns ? CMPLWI : CMPWI) : (uns ? CMPLDI : CMPDI); m.nu = 1; m.imm = b->imm;
+      m.op = w ? (uns ? CMPLWI : CMPWI) : (uns ? CMPLDI : CMPDI); m.nu = 1; m.imm = b->imm;
     } else {
-      m.op = w32 ? (uns ? CMPLW : CMPW) : (uns ? CMPLD : CMPD); m.nu = 2; m.r[1] = reg(b);
+      m.op = w ? (uns ? CMPLW : CMPW) : (uns ? CMPLD : CMPD); m.nu = 2; m.r[1] = reg(b);
     }
     put(m);
   }
@@ -356,7 +359,7 @@ struct Sel : ISel {
       u32 bit;
       bool tr, uns;
       cond(c->op, bit, tr, uns);
-      cmp(c->args[0], c->args[1], uns);
+      cmp(c, uns);
       b.imm = bit | (tr ? 0x10 : 0);
     } else {
       MInst m;
@@ -582,7 +585,7 @@ struct Sel : ISel {
         u32 bit;
         bool tr, uns;
         cond(i->op, bit, tr, uns);
-        cmp(a, b, uns);
+        cmp(i, uns);
         MInst m = mP(SETCR);
         m.nd = 1;
         m.r[0] = v(i);
@@ -597,7 +600,7 @@ struct Sel : ISel {
       bool tr = false, uns;
       if (folded[a->id]) {
         cond(a->op, bit, tr, uns);
-        cmp(a->args[0], a->args[1], uns);
+        cmp(a, uns);
       } else {
         MInst m;
         m.op = w32 ? CMPWI : CMPDI; m.nu = 1; m.r[0] = reg(a); m.imm = 0;

@@ -50,7 +50,7 @@ ARM::ARM() {
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
-             FT_FMINMAX;
+             FT_FMINMAX | FT_CMP32;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -287,10 +287,11 @@ struct A64Emitter : Emitter {
       b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));
       break;
     }
-    case CMP: b32(0xEB00001F | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
+    // aux: the 32-bit form (sf clear)
+    case CMP: b32((m.aux ? 0x6B00001F : 0xEB00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case CMPI:
-      if (m.imm < 0) b32(0xB100001F | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
-      else b32(0xF100001F | (u32)m.imm << 10 | E(m.r[0]) << 5);
+      if (m.imm < 0) b32((m.aux ? 0x3100001F : 0xB100001F) | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
+      else b32((m.aux ? 0x7100001F : 0xF100001F) | (u32)m.imm << 10 | E(m.r[0]) << 5);
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;

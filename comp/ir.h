@@ -13,7 +13,7 @@ enum class Op : u8 {
   RotL, RotR,        // imm = width in bits, the result is zero extended from it
   Neg, Not,
   Bswap,             // reverses the low imm / 8 bytes, zero extended
-  Eq, Ne, LtS, LeS, LtU, LeU,
+  Eq, Ne, LtS, LeS, LtU, LeU,  // imm 32: of the operands' low 32 bits (FT_CMP32), else words
   SExt, ZExt,        // imm = source bit width
   Load, Store,       // size in bytes, sign for loads
   Phi, Call, Syscall,
@@ -208,7 +208,8 @@ enum Feature : u32 {
   FT_FMA = 1024,       // fused multiply-add
   FT_FMINMAX = 2048,   // FMin and FMax (else the front end branches)
   FT_FMOVE = 4096,     // Bitcast between integer and float registers (else through memory)
-  FT_ALL = 8191,
+  FT_CMP32 = 8192,     // compares of the low 32 bits of 64-bit words (imm 32)
+  FT_ALL = 16383,
 };
 const char* featureName(u32 bit);
 

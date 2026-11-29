@@ -310,7 +310,8 @@ for TARGET in $TARGETS; do
 	done
 done
 
-# the optimized IR of tests/opt is target independent for 64-bit words
+# the optimized IR of tests/opt is target independent for 64-bit words (rv64,
+# or the target of "// ir-target: T" for a target feature)
 OUT=tmp/tests/ir
 rm -rf $OUT
 mkdir -p $OUT
@@ -318,7 +319,9 @@ pass=0 fail=0
 for t in tests/opt/*.rv; do
 	[ -e "$t" ] || continue
 	n=$(basename $t .rv)
-	$RIVR --target rv64 -O1 --dump-ir tests/lib/sys/rv64.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
+	it=$(sed -n 's,^// ir-target: *,,p' $t)
+	it=${it:-rv64}
+	$RIVR --target $it -O1 --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
 	# only the test's own functions, the runtime is not checked
 	awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
 		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own

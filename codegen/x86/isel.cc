@@ -219,11 +219,14 @@ struct Sel : ISel {
   }
 
   // a compare with 0 is a test: the same flags for every condition
-  void cmp(Inst* a, Inst* b) {
+  // compare c's operands, their low 32 bits for imm 32 (aux 1)
+  void cmp(Inst* c) {
+    Inst* a = c->args[0], *b = c->args[1];
     u32 ra = reg(a);
     MInst m;
     m.op = CMP;
     m.r[0] = ra;
+    m.aux = c->imm == 32;
     if (cImm(b) && !b->imm) { m.op = TEST; m.nu = 1; }
     else if (cImm(b)) { m.op = CMPI; m.nu = 1; m.imm = b->imm; }
     else { m.nu = 2; m.r[1] = reg(b); }
@@ -418,7 +421,7 @@ struct Sel : ISel {
     if (folded[c->id] && c->op == ::Op::VAll) {
       j.imm = allLanes(c, newV());
     } else if (folded[c->id]) {
-      cmp(c->args[0], c->args[1]);
+      cmp(c);
       j.imm = cond(c->op);
     } else {
       MInst m = mP(TEST);
@@ -840,7 +843,7 @@ struct Sel : ISel {
       u32 rx = reg(b), ry = reg(i->args[2]);
       u8 cc = CNE;
       if (folded[a->id]) {
-        cmp(a->args[0], a->args[1]);
+        cmp(a);
         cc = cond(a->op);
       } else {
         MInst m = mP(TEST);
@@ -856,7 +859,7 @@ struct Sel : ISel {
     }
     case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:
       if (!folded[i->id]) {
-        cmp(a, b);
+        cmp(i);
         MInst s = mP(SETCC);
         s.nd = 1;
         s.r[0] = v(i);

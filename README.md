@@ -140,6 +140,12 @@ Working end to end on all targets:
   such an `n` (rotated loops); such an increment counts as a b-bit value
   itself. Counters of `u8` to `u32` and `i8` to `i32` loops need no
   extension.
+- 32-bit compares (`-O1`, last; `FT_CMP32`: x86-64 `cmpl`, AArch64 `w`
+  registers, 64-bit PowerPC `cmpw`/`cmplw`): a word compare of two values
+  extended from 32 bits compares their low 32 bits (signed order of sign
+  extended values is that of `i32`, unsigned order that of `u32`, either
+  for zero extended ones), so the extensions only the compares needed go.
+  RISC-V compares words; its `addw` results are sign extended already.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
   product of an induction variable stepped by one and a loop invariant
@@ -160,7 +166,8 @@ Working end to end on all targets:
   its phis, becomes those operations in the branch's block and a `Select`
   per phi. Targets with selects (`FT_SELECT`) take `cmov` (x86-64),
   `csel` (AArch64) and `isel` (64-bit PowerPC, POWER7 and later), the
-  compare folded in; the others (RISC-V, the G3 and G4) get the branch
+  compare folded in (a compare of the block that only selects and its
+  branch use is computed again by each, not materialized and tested); the others (RISC-V, the G3 and G4) get the branch
   free `b ^ ((a ^ b) & -c)` from the generic expansion.
 - Conditions of `if` and `while` branch directly: `&&` and `||`
   short-circuit into the two targets and `!` swaps them, without a boolean
@@ -174,7 +181,10 @@ Working end to end on all targets:
   a loop header's phi of b-bit extended values, some of them extensions,
   whose users in the loop need only the low b bits is extended at its
   uses after the loop (on the exit edge, split for it), so a narrow loop
-  accumulator is extended where it leaves the loop;
+  accumulator is extended where it leaves the loop (the values its latches
+  pass it count as well: a rotated loop is left there; a phi on a cycle of
+  phis, as of nested loops, is extended when the values entering the
+  cycle are);
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
@@ -225,8 +235,11 @@ Working end to end on all targets:
   whose header has phis and at most 16 operations without side effects,
   gets a copy of the header at its end. The header runs once as the guard,
   the copy branches back into the loop, so an iteration takes one
-  conditional branch instead of a branch and a jump. Several entries or
-  latches are funneled into one block each first; the SSA repair merges
+  conditional branch instead of a branch and a jump. A header that two
+  nested loops share (the inner loop's preheader empty) is separated
+  first, after LLVM's LoopSimplify: the latches that pass a phi its own
+  value are the inner loop's, the other edges get a header of their own.
+  Several entries or latches are funneled into one block each first; the SSA repair merges
   the header's values and the copy's where they meet. The fixpoint runs
   again afterwards. Last, edges from a branch into a block with phis get
   blocks of their own, so the phi copies only run on that edge (loop

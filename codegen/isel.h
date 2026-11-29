@@ -146,6 +146,19 @@ struct ISel {
     for (Inst* u : x->users) n += u->op != Op::DbgValue;
     return n;
   }
+  // a condition of its block that each of its selects and its branch
+  // compute again themselves
+  bool foldable(Inst* c, Block* b) {
+    if (c->bb != b) return false;
+    for (Inst* u : c->users) {
+      if (u->op == Op::DbgValue) continue;
+      if (u->bb != b) return false;
+      if (u->op == Op::CondBr ? !foldsBranch(c)
+          : u->op != Op::Select || u->args[1] == c || u->args[2] == c || !foldsSelect(c))
+        return false;
+    }
+    return true;
+  }
   // the first user that is not a debug marker
   static Inst* realUser(Inst* x) {
     for (Inst* u : x->users)
@@ -229,15 +242,9 @@ struct ISel {
       cb = &mf.blocks[b->id];
       if (b->id == 0) { line = mf.line; file = mf.file; site = 0; entry(); }
       Inst* t = b->term();
-      if (t && t->op == Op::CondBr) {
-        Inst* c = t->args[0];
-        if (foldsBranch(c) && c->bb == b && realUsers(c) == 1) folded[c->id] = 1;
-      }
+      if (t && t->op == Op::CondBr && foldable(t->args[0], b)) folded[t->args[0]->id] = 1;
       for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Select) {
-          Inst* c = i->args[0];
-          if (foldsSelect(c) && c->bb == b && realUsers(c) == 1) folded[c->id] = 1;
-        }
+        if (!i->dead && i->op == Op::Select && foldable(i->args[0], b)) folded[i->args[0]->id] = 1;
       for (Inst* i : b->insts) {
         line = i->loc.line;
         file = i->loc.file;
