@@ -588,7 +588,7 @@ struct X64Emitter : Emitter {
     case EMMS: b8(0x0F); b8(0x77); break;
     case FEMMS: b8(0x0F); b8(0x0E); break;
     case SYSCALL: b8(0x0F); b8(0x05); break;
-    case P_MV: rr(0, true, {0x8B}, r0, r1); break;
+    case P_MV: rr(0, !m.aux, {0x8B}, r0, r1); break;
     case P_LA: case P_LAF:
       rex(true, r0, 0);
       b8(0x8D);

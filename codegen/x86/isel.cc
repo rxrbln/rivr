@@ -445,6 +445,12 @@ struct Sel : ISel {
 
   // 32-bit operations clear the upper half
   ::Op ext32() override { return ::Op::ZExt; }
+  bool short32() override { return true; }
+  bool copy32(MInst& m) override {
+    if (m.op != P_MV) return false;
+    m.aux = 1;
+    return true;
+  }
   bool w32(MInst& m, bool last) override {
     switch (m.op) {
     case ADD: case SUB: case AND: case OR: case XOR: case IMUL: case ADDI: case SUBI: case ANDI: case ORI:

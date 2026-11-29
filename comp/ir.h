@@ -88,6 +88,7 @@ struct Inst {
   u32 aux = 0;           // after legalization: Arg part (1 lo, 2 hi), Call 1 = word pair result
   Vec<u8> argTy;         // after legalization: Call argument types before the split
   u8 lowBits = 0;        // -O1: users read only this many low bits, 0 if unknown
+  u8 zeroAbove = 0;      // -O1: the bits from this one up are zero, 0 if unknown
   Loc loc;               // source statement, for debug line tables
   Vec<Inst*> args;
   Vec<Inst*> users;

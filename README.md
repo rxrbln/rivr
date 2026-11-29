@@ -118,6 +118,13 @@ Working end to end on all targets:
   and stores of a global plus a constant are RIP relative
   (`mov g(%rip), %r`, generic machine flag `MF_DATA`) instead of an `lea`
   and an access through it. RISC-V and AArch64 store their zero register.
+  A value whose users read only its low 32 bits (demanded bits), or that
+  fits in them (known bits), is computed in 32-bit forms where each of its
+  instructions has one, without REX.W (and without REX for the first eight
+  registers); copies of such values and phis of them as 32-bit `mov`s.
+  It saves little so far (CoreMark at `-Os` 5943 to 5898 bytes): most
+  values left are pointers and 64-bit counters, and loop counters get no
+  width bound yet.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.

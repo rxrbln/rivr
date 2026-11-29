@@ -2317,6 +2317,8 @@ struct Opt {
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W) continue;
         i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
+        u32 wd = width(i);
+        i->zeroAbove = wd && wd < M.wordBits ? (u8)wd : 0;
         if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
         // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
         else if (i->op == Op::And && dem[i->id] < M.wordBits)

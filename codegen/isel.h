@@ -113,6 +113,39 @@ struct ISel {
   // result into its 32-bit form, a leading copy may stay as it is
   virtual Op ext32() { return Op::Const; }
   virtual bool w32(MInst& m, bool last) { return false; }
+  // whether 32-bit forms are shorter (x86-64: no REX.W), so a value whose
+  // users read only its low 32 bits is computed in them
+  virtual bool short32() { return false; }
+  virtual bool copy32(MInst&) { return false; }  // a copy in its 32-bit form
+  // i's instructions from 'from' on in their 32-bit forms when each one
+  // defining its vreg has one and no other reads it
+  void narrow32(Inst* i, u32 from, bool fits) {
+    if (i->id >= vr.n || !vr[i->id]) return;
+    u32 r = vr[i->id], n = cb->insts.n;
+    bool any = false;
+    for (u32 k = from; k < n; k++) {
+      MInst& m = cb->insts[k];
+      if (m.flags & MF_DBG) continue;
+      bool def = m.nd && m.r[0] == r, use = false;
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) use |= m.r[j] == r;
+      if (!def) { if (use) return; continue; }
+      bool last = true;
+      for (u32 j = k + 1; j < n; j++) if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+      MInst c = m;
+      if (!(fits && copy32(c)) && !w32(c, last)) return;
+      any |= c.aux != m.aux || c.op != m.op;
+    }
+    if (!any) return;
+    for (u32 k = from; k < n; k++) {
+      MInst& m = cb->insts[k];
+      if ((m.flags & MF_DBG) || !m.nd || m.r[0] != r) continue;
+      bool last = true;
+      for (u32 j = k + 1; j < n; j++) if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+      // a copy before a two-address operation (its low half is enough), or
+      // of a value that fits
+      if (!((fits || !last) && copy32(m))) w32(m, last);
+    }
+  }
 
   // the 32-bit extension that is the only user of i, if i has a 32-bit form
   Inst* fuse32(Inst* i) {
@@ -191,7 +224,12 @@ struct ISel {
       while (s->preds[pi] != b) pi++;
       for (Inst* p : s->insts) {
         if (p->op != Op::Phi) break;
+        u32 from = cb->insts.n;
         copyTo(tmp(p), p->args[pi]);
+        // a phi of values that fit in 32 bits takes them by 32-bit copies
+        if (short32() && p->ty == IT_W && p->zeroAbove && p->zeroAbove <= 32)
+          for (u32 k = from; k < cb->insts.n; k++)
+            if (cb->insts[k].nd && cb->insts[k].r[0] == ptmp[p->id]) copy32(cb->insts[k]);
       }
     }
   }
@@ -271,6 +309,11 @@ struct ISel {
         }
         u32 from = cb->insts.n;
         inst(i);
+        // 32-bit forms compute the low half from the operands' low halves
+        // and clear the upper one: exact where only the low half is read,
+        // or where the value fits in it
+        bool fits = i->zeroAbove && i->zeroAbove <= 32;
+        if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits)) narrow32(i, from, fits);
         if (i->vol)
           for (u32 k = from; k < cb->insts.n; k++) cb->insts[k].flags |= MF_VOL;
       }
