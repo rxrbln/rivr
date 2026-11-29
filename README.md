@@ -711,8 +711,12 @@ IA-64 backend:
   `setf` and float loads), cycle by cycle on the issue of two bundles (4 M,
   2 I, 2 F and 3 B units), dependences as the bundler sees them (RAW by
   latency, WAW one cycle, WAR in the cycle, memory accesses in order
-  against stores, branches last); a cycle's instructions in template
-  order of their units.
+  against stores they may overlap, branches last); a cycle's instructions
+  in template order of their units. Alias classes: frame accesses (sp
+  based) of disjoint ranges do not overlap, nor do frame slots whose
+  address is never a value (`MSlot::taken`, spill slots) and pointer
+  accesses; distinct globals or disjoint ranges of one; disjoint ranges at
+  one base register value; volatile accesses overlap everything.
 - Checked against GNU as: rivr's executables disassembled, reassembled in
   explicit mode (`as -x`) report no dependency violations.
 - All tests pass on an Itanium 2 9140M (HP rx2660) at `-O0` and `-O1` in
@@ -1709,8 +1713,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no JIT, no DWARF call frames or variable
   locations (line rows only), no software pipelining (rotating
   registers, `br.ctop`), speculation, branch hints or vectors (the
-  parallel integer and float forms); the scheduler has no alias analysis
-  (accesses stay ordered against stores) and does not cross blocks.
+  parallel integer and float forms); the scheduler does not cross
+  blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

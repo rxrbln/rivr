@@ -1,0 +1,42 @@
+// memory accesses that may overlap stay in order: stores through pointers
+// into an address-taken local array and a global, the same base at
+// overlapping and disjoint offsets, and a base register that changes
+// between a store and a load (a scheduler's alias classes)
+[i64; 4] g;
+u8 gb;
+fn *i64 id(*i64 p) { p }
+fn i64 viaPtr(*i64 p, i64 v) { *p = v; g[1] + *p }
+fn i64 overlap(*u8 p) {
+    *(p as *i64) = 0x1122334455667788;
+    i64 a = p[3] as i64;
+    p[3] = 0x99;
+    a * 1000 + (*(p as *i64) >> 24 & 255)
+}
+fn i64 rebase(*i64 p, *i64 q) {
+    p[0] = 1;
+    *i64 r = p;
+    r = q;
+    r[0] = 2;
+    p[0] * 10 + q[0]
+}
+fn main() {
+    [i64; 4] a;
+    a[0] = 5; a[1] = 6; a[2] = 7; a[3] = 8;
+    *i64 p = id(&a[2]);
+    *p = 70;
+    i64 s = a[2] + a[1];
+    g[1] = 3;
+    i64 t = viaPtr(&g[1], 40);
+    [u8; 8] b;
+    i64 o = overlap(&b[0]);
+    i64 r1 = rebase(&a[0], &a[0]);
+    i64 r2 = rebase(&a[0], &a[1]);
+    gb = 1;
+    *u8 pb = &gb;
+    *pb = 9;
+    println(s);
+    println(t);
+    println(o);
+    println(r1 * 100 + r2);
+    println(gb as i64);
+}

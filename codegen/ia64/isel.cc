@@ -46,6 +46,7 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
+      mf.slots[(u32)i->imm].taken = true;
       MInst m = mI(ADDS, t, SP, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
@@ -75,11 +76,14 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits14(d); }
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
+    // aux bit 1: a frame slot sym, bit 2: global sym (alias classes)
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+      m.aux |= 2;
     } else {
+      if (r.base->op == ::Op::Global) { m.aux |= 4; m.sym = (u32)r.base->imm; }
       m.r[baseIdx] = reg(r.base);
     }
     m.imm = r.disp;

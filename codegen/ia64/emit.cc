@@ -130,6 +130,7 @@ MInst IA64::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LDFF : LD8, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
+  m.aux = 2;
   return m;
 }
 
@@ -137,6 +138,7 @@ MInst IA64::spillStore(u32 reg, u32 slot) {
   MInst m = mS(ri.cls[reg] == RC_FP ? STFSP : ST8, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
+  m.aux = 2;
   return m;
 }
 
@@ -351,6 +353,13 @@ struct Ins {
   u8 unit = U_A, qp = 0, flags = 0;
   u8 nr = 0, nw = 0;
   u8 lat = 1;        // cycles until its results can be read
+  // a memory access: its alias class, bytes and offset; of a frame slot
+  // whose address is taken, of global mobj, at base register mbase
+  u8 mk = 0, msz = 0;
+  bool mtaken = false;
+  u16 mbase = 0;
+  u32 mobj = 0;
+  i64 moff = 0;
   u16 rd[8], wr[8];
   i32 target = -1;   // block of an IP-relative branch
   i32 rel = -1;      // pending relocation
@@ -360,6 +369,8 @@ struct Ins {
 };
 // a physical register as a resource
 static u32 res(u32 r) { return r; }
+
+enum MemKind : u8 { MK_ANY, MK_FRAME, MK_GLOBAL, MK_BASE };
 
 struct PendingRel { u16 kind; u8 skind; u32 sym; i64 addend; i32 block; };
 
@@ -396,6 +407,21 @@ struct IaEmitter : Emitter {
   void reloc(Ins& x, u16 kind, u8 skind, u32 sym, i64 addend, i32 block = -1) {
     x.rel = (i32)prel.n;
     prel.push(PendingRel{kind, skind, sym, addend, block});
+  }
+
+  // the alias class of access m at base register base
+  void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
+    x.msz = (u8)size;
+    if (m.flags & MF_VOL) { x.mk = MK_ANY; return; }
+    if (m.aux & 4) { x.mk = MK_GLOBAL; x.mobj = m.sym; x.moff = m.imm; return; }
+    if (base == SP) { x.mk = MK_FRAME; x.moff = m.imm; x.mtaken = (m.aux & 2) && m.sym < f.slots.n && f.slots[m.sym].taken; return; }
+    x.mk = MK_BASE;
+    x.mbase = (u16)base;
+    x.moff = (m.aux & 1) ? 0 : m.imm;
+  }
+  static u32 accessSize(u16 op) {
+    static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
+    return op >= ST1 ? sz[op - ST1] : sz[op - LD1];
   }
 
   void movi(u32 d, i64 v) {
@@ -601,6 +627,7 @@ struct IaEmitter : Emitter {
         Ins& x = add(U_M, inc9(bits | fld(a, 20, 7), m.imm, false));
         x.r(a); x.w(d); x.w(a);
         x.flags = SF_LOAD;
+        memInfo(x, m, a, accessSize(m.op));
         x.lat = fp ? 6 : 1;
         break;
       }
@@ -610,6 +637,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_M, ldOp(m.op - LD1, d, ad));
       x.r(ad); x.w(d);
       x.flags = SF_LOAD;
+      memInfo(x, m, a, accessSize(m.op));
       break;
       }
     ldf: {
@@ -618,6 +646,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_M, ldfOp(x6[m.op - LDFS], d, ad));
       x.r(ad); x.w(d);
       x.flags = SF_LOAD;
+      memInfo(x, m, a, accessSize(m.op));
       x.lat = 6;
       break;
     }
@@ -630,6 +659,7 @@ struct IaEmitter : Emitter {
         Ins& x = add(U_M, inc9(bits | fld(d, 20, 7), m.imm, true));
         x.r(d); x.r(val); x.w(d);
         x.flags = SF_STORE;
+        memInfo(x, m, d, accessSize(m.op));
         break;
       }
       if (m.op >= STFS) goto stf;
@@ -638,6 +668,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_M, stOp(0x30 + m.op - ST1, ad, a));
       x.r(ad); x.r(a);
       x.flags = SF_STORE;
+      memInfo(x, m, d, accessSize(m.op));
       break;
       }
     stf: {
@@ -646,6 +677,7 @@ struct IaEmitter : Emitter {
       Ins& x = add(U_M, stfOp(x6[m.op - STFS], ad, a));
       x.r(ad); x.r(a);
       x.flags = SF_STORE;
+      memInfo(x, m, d, accessSize(m.op));
       break;
     }
     case FMA: case FMS: case FNMA: fm(m.op - FMA, (u8)m.imm, 0, d, a, b, m.r[3]); break;
@@ -779,6 +811,21 @@ struct IaEmitter : Emitter {
   }
   Vec<i32> lastW;
   Vec<Vec<u32>> readers;
+  // disjoint frame ranges, distinct globals or their disjoint ranges, and
+  // disjoint ranges at one base register value do not overlap; frame
+  // slots whose address is not taken no pointer reaches
+  static bool mayAlias(const Ins& a, i32 va, const Ins& b, i32 vb) {
+    auto apart = [&]() { return a.moff + a.msz <= b.moff || b.moff + b.msz <= a.moff; };
+    if (a.mk == MK_ANY || b.mk == MK_ANY) return true;
+    if (a.mk == b.mk) {
+      if (a.mk == MK_FRAME) return !apart();
+      if (a.mk == MK_GLOBAL) return a.mobj == b.mobj && !apart();
+      return a.mbase != b.mbase || va != vb || !apart();
+    }
+    if (a.mk == MK_FRAME) return b.mk == MK_BASE && a.mtaken;
+    if (b.mk == MK_FRAME) return a.mk == MK_BASE && b.mtaken;
+    return true;
+  }
   void schedule(u32 lo, u32 hi, Vec<u32>& seq) {
     u32 n = hi - lo;
     if (n <= 1) { for (u32 k = lo; k < hi; k++) seq.push(k); return; }
@@ -788,11 +835,19 @@ struct IaEmitter : Emitter {
     Vec<u32> npred, height;
     npred.resize(n);
     npred.fill(0);
-    Vec<u32> touched, loads;
-    i32 lastStore = -1;
+    Vec<u32> touched, mems;
+    Vec<i32> ver;
+    ver.resize(n);
     auto dep = [&](u32 i, u32 j, u8 l) { succ[i].push(Dep{j, l}); pred[j].push(Dep{i, l}); npred[j]++; };
     for (u32 j = 0; j < n; j++) {
       const Ins& x = ins[lo + j];
+      // accesses wait for the earlier ones they may overlap, one a store
+      if (x.flags & (SF_LOAD | SF_STORE)) {
+        ver[j] = x.mk == MK_BASE ? lastW[x.mbase] : 0;
+        for (u32 i : mems)
+          if (((ins[lo + i].flags | x.flags) & SF_STORE) && mayAlias(ins[lo + i], ver[i], x, ver[j])) dep(i, j, 0);
+        mems.push(j);
+      }
       for (u32 k = 0; k < x.nr; k++) {
         u32 r = x.rd[k];
         if (lastW[r] >= 0) {
@@ -809,16 +864,6 @@ struct IaEmitter : Emitter {
         if (!readers[r].n && lastW[r] < 0) touched.push(r);
         readers[r].clear();
         lastW[r] = (i32)j;
-      }
-      if (x.flags & (SF_LOAD | SF_STORE)) {
-        if (lastStore >= 0) dep((u32)lastStore, j, 0);
-        if (x.flags & SF_STORE) {
-          for (u32 l : loads) dep(l, j, 0);
-          loads.clear();
-          lastStore = (i32)j;
-        } else {
-          loads.push(j);
-        }
       }
       // branches stay last
       if (x.unit == U_B)

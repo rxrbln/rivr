@@ -78,7 +78,8 @@ struct MBlock {
   Vec<u32> succs;
 };
 
-struct MSlot { u32 size, align; i64 offset; };
+// taken: its address is a value (else only frame accesses reach it)
+struct MSlot { u32 size, align; i64 offset; bool taken = false; };
 
 struct MFunc {
   Sym name = 0;
