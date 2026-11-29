@@ -719,6 +719,20 @@ IA-64 backend:
   Porterfield and Warren 1983, by predication); a side that returns
   becomes the predicated epilogue and `(p) br.ret`. Sides with compares,
   selects, calls, other branches or the division sequences stay.
+- Software pipelining (Rau's iterative modulo scheduling, MICRO 1994,
+  kernel-only code as the architecture provides it): a single-block
+  counted loop of up to 64 predicate-free instructions after register
+  allocation is scheduled modulo an initiation interval II from its
+  resource and recurrence bounds (4 M with 2 loads and 2 stores, 2 I, 2 F,
+  6 slots, one for `br.ctop`), with register dependences and their
+  distances (float registers whose values all rotate need no anti or
+  output dependences) and memory dependences across iterations disproved
+  by the strides of base registers stepped by constants. Float values
+  living longer than II, not carried into the next iteration nor live
+  out, rotate through f32 and up, read at their stage distance; others
+  stay (at most II long); stage s runs under p16 + s, `ar.ec` holds the
+  stages, `mov pr.rot` starts p16, `br.ctop` drains, `clrrrb` on the exit
+  path; functions with counted loops preserve p16-p63 (`mov r=pr`).
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and
@@ -1732,8 +1746,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
-  locations (line rows only), no software pipelining (rotating
-  registers, `br.ctop`) or control speculation; no vector compares,
+  locations (line rows only), no control speculation, no pipelining of
+  loops whose accesses through different pointers may overlap (no
+  versioning yet); no vector compares,
   32-bit products or f64 lanes; the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.

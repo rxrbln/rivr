@@ -57,6 +57,9 @@ enum Op : u16 {
   ALLOC,                                 // d = ar.pfs; imm = sof | sol << 8
   MOVFB0, MOVTB0, MOVTPFS,               // d = b0 / b0 = a / ar.pfs = a
   MOVFLC, MOVTLC, CLOOP,                 // d = ar.lc / ar.lc = a / br.cloop to block sym
+  // software pipelining: d = pr / pr = a (p16-p63), ar.ec = imm,
+  // pr.rot = imm, clrrrb, br.ctop to block sym
+  MOVFPR, MOVTPR, MOVTEC, MOVPRROT, CLRRRB, CTOP,
   SYSCALL,                               // r15, out0..: break, -errno in r8
   P_MV, P_FMV, P_LA, P_LAF, P_LAB, P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
   OP_COUNT

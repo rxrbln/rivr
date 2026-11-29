@@ -23,7 +23,7 @@ static const char* names[OP_COUNT] = {
   "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
   "fma", "fms", "fnma", "fmerge.s", "fmerge.ns", "fcmp", "fcvt.fx.trunc", "fcvt.fxu.trunc", "fcvt.xf",
   "xma.l", "xma.hu", "setf.sig", "setf.d", "setf.s", "getf.sig", "getf.d", "getf.s", "br.cond",
-  "fdiv.d", "fdiv.s", "fsqrt.d", "fsqrt.s", "idiv", "idiv.u", "irem", "irem.u", "alloc", "mov.fb0", "mov.tb0", "mov.tpfs", "mov.flc", "mov.tlc", "br.cloop", "syscall",
+  "fdiv.d", "fdiv.s", "fsqrt.d", "fsqrt.s", "idiv", "idiv.u", "irem", "irem.u", "alloc", "mov.fb0", "mov.tb0", "mov.tpfs", "mov.flc", "mov.tlc", "br.cloop", "mov.fpr", "mov.tpr", "mov.tec", "mov.prrot", "clrrrb", "br.ctop", "syscall",
   "mov", "fmov", "la", "laf", "lab", "br", "jr", "call", "callr", "ret", "entry",
 };
 
@@ -187,10 +187,11 @@ void IA64::finalize(MFunc& f) {
   bool calls = f.hasCalls;
   // a frame of its own unless only the incoming arguments are used
   bool alloc = calls || lc || nloc || nout || nin > nargs;
-  u32 pfs = R2, rp = 0, lcs = 0;
+  u32 pfs = R2, rp = 0, lcs = 0, prs = 0;
   if (calls) { pfs = LOC0 + nloc; rp = LOC0 + nloc + 1; nloc += 2; }
   // the preserved loop count in a local
-  if (lc) { lcs = LOC0 + nloc; nloc++; }
+  // and the preserved rotating predicates of pipelined loops
+  if (lc) { lcs = LOC0 + nloc; prs = LOC0 + nloc + 1; nloc += 2; }
   auto rename = [&](u32 r) {
     if (r >= IN0 && r < LOC0) return 32 + (r - IN0);
     if (r >= LOC0 && r < OUT0) return 32 + nin + (r - LOC0);
@@ -199,7 +200,7 @@ void IA64::finalize(MFunc& f) {
   };
   if (alloc) pfs = rename(pfs);
   if (calls) rp = rename(rp);
-  if (lc) lcs = rename(lcs);
+  if (lc) { lcs = rename(lcs); prs = rename(prs); }
 
   i64 off = calls ? 16 + alignUp(f.outArgs, 8) : 0;
   for (MSlot& s : f.slots) {
@@ -235,13 +236,19 @@ void IA64::finalize(MFunc& f) {
     pro.push(a);
   }
   if (calls) { MInst m = mP(MOVFB0); m.nd = 1; m.r[0] = rp; pro.push(m); }
-  if (lc) { MInst m = mP(MOVFLC); m.nd = 1; m.r[0] = lcs; pro.push(m); }
+  if (lc) {
+    MInst m = mP(MOVFLC); m.nd = 1; m.r[0] = lcs; pro.push(m);
+    MInst p = mP(MOVFPR); p.nd = 1; p.r[0] = prs; pro.push(p);
+  }
   if (F) pro.push(mI(ADDS, SP, SP, -F));
   for (auto& s : saved) pro.push(mS(STFSP, SP, s.first, s.second));
   insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(mI(LDFF, s.first, SP, s.second));
     if (F) epi.push(mI(ADDS, SP, SP, F));
-    if (lc) { MInst m = mP(MOVTLC); m.nu = 1; m.r[0] = lcs; epi.push(m); }
+    if (lc) {
+      MInst m = mP(MOVTLC); m.nu = 1; m.r[0] = lcs; epi.push(m);
+      MInst p = mP(MOVTPR); p.nu = 1; p.r[0] = prs; epi.push(p);
+    }
     if (calls) {
       MInst m = mP(MOVTPFS);
       m.nu = 1;
@@ -354,12 +361,14 @@ const u32 NT = sizeof tmpls / sizeof tmpls[0];
 
 // resources for dependencies: GRs, FRs, predicates, branch registers,
 // ar.pfs, the frame marker (with the register stack engine state)
-const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, RES_LC = 330;
-const u32 RES_COUNT = 331;
+const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, RES_LC = 330, RES_EC = 331, RES_PROT = 332;
+const u32 RES_COUNT = 333;
 // calls, alloc and system calls also bound the scheduling regions
 // SF_SLOT2: only in the last slot of a bundle (counted loop branches)
 // SF_ADV: an advanced load (ld.a), SF_CHECK: its check (ld.c.clr)
 enum SlotFlag : u8 { SF_CALL = 1, SF_FIRST = 2, SF_LOAD = 4, SF_STORE = 8, SF_BARRIER = 16, SF_SLOT2 = 32, SF_ADV = 64, SF_CHECK = 128 };
+// an instruction its group must end after (clrrrb)
+const u8 SF_LASTG = SF_BARRIER | SF_FIRST;
 
 struct Ins {
   u64 bits = 0, lbits = 0;
@@ -377,8 +386,10 @@ struct Ins {
   i32 target = -1;   // block of an IP-relative branch
   i32 rel = -1;      // pending relocation
   u32 line = 0, file = 0;
-  void r(u32 x) { if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P) rd[nr++] = (u16)x; }
-  void w(u32 x) { if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P) wr[nw++] = (u16)x; }
+  // the rotating predicates p16-p63 are one resource
+  static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
+  void r(u32 x) { if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P) rd[nr++] = (u16)res1(x); }
+  void w(u32 x) { if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P) wr[nw++] = (u16)res1(x); }
 };
 // a physical register as a resource
 static u32 res(u32 r) { return r; }
@@ -390,8 +401,8 @@ struct PendingRel { u16 kind; u8 skind; u32 sym; i64 addend; i32 block; };
 struct Bundle { u8 tmpl; i32 slot[3]; };
 
 struct IaEmitter : Emitter {
-  bool sched;
-  IaEmitter(MFunc& fn, Obj& ob, bool s) : Emitter(fn, ob), sched(s) {}
+  Target& T;
+  IaEmitter(MFunc& fn, Obj& ob, Target& t) : Emitter(fn, ob), T(t) {}
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BRC || m.op == CLOOP; }
   void invert(MInst& m) override { m.imm ^= 1; m.aux = m.aux ? 1002 - m.aux : 0; }
@@ -820,6 +831,18 @@ struct IaEmitter : Emitter {
     case MOVTPFS: { Ins& x = add(U_I, movToPfs(d)); x.r(d); x.w(RES_PFS); break; }
     case MOVTLC: { Ins& x = add(U_I, opc(0) | fld(0x2a, 27, 6) | fld(65, 20, 7) | fld(d, 13, 7)); x.r(d); x.w(RES_LC); break; }
     case MOVFLC: { Ins& x = add(U_I, opc(0) | fld(0x32, 27, 6) | fld(65, 20, 7) | fld(d, 6, 7)); x.r(RES_LC); x.w(d); break; }
+    case MOVFPR: { Ins& x = add(U_I, opc(0) | fld(0x33, 27, 6) | fld(d, 6, 7)); x.r(RES_PROT); x.r(RES_P + 6); x.r(RES_P + 7); x.w(d); break; }
+    case MOVTPR: { Ins& x = add(U_I, opc(0) | fld(3, 33, 3) | fld(1, 36, 1) | fld(d, 13, 7)); x.r(d); x.w(RES_PROT); break; }
+    case MOVTEC: { Ins& x = add(U_I, opc(0) | fld(0x0a, 27, 6) | fld(66, 20, 7) | fld((u64)m.imm, 13, 7)); x.w(RES_EC); break; }
+    case MOVPRROT: { Ins& x = add(U_I, opc(0) | fld(2, 33, 3) | fld((u64)m.imm >> 16, 6, 27)); x.w(RES_PROT); break; }
+    case CLRRRB: { Ins& x = add(U_B, opc(0) | fld(4, 27, 6)); x.w(RES_CFM); x.flags = SF_LASTG | SF_SLOT2; break; }
+    case CTOP: {
+      Ins& x = add(U_B, opc(4) | fld(7, 6, 3));
+      x.r(RES_LC); x.w(RES_LC); x.r(RES_EC); x.w(RES_EC); x.r(RES_PROT); x.w(RES_PROT); x.w(RES_CFM);
+      x.target = (i32)m.sym;
+      x.flags = SF_SLOT2;
+      break;
+    }
     case CLOOP: {
       Ins& x = add(U_B, opc(4) | fld(5, 6, 3));
       x.r(RES_LC); x.w(RES_LC);
@@ -1089,8 +1112,11 @@ struct IaEmitter : Emitter {
   Vec<Write> group;
 
   static bool unitOk(u8 want, u8 have) { return want == have || (want == U_A && (have == U_M || have == U_I)); }
-  static bool mutex(u8 a, u8 b) { return a >= 6 && b >= 6 && a != b && a / 2 == b / 2; }
+  // p6 and p7 of one compare (stage predicates p16 and up are not)
+  static bool mutex(u8 a, u8 b) { return a >= 6 && b >= 6 && a < 16 && b < 16 && a != b && a / 2 == b / 2; }
+  bool forceStop = false;
   bool needStop(const Ins& x) {
+    if (forceStop) return true;
     if ((x.flags & SF_FIRST) && group.n) return true;
     for (u32 k = 0; k < x.nr; k++)
       for (Write& g : group) {
@@ -1158,6 +1184,8 @@ struct IaEmitter : Emitter {
     n = (u32)j + (x.unit == U_L ? 2 : 1);
     where[idx] = out.n << 2 | (u32)j;
     if (stop) group.clear();
+    forceStop = (x.flags & SF_LASTG) == SF_LASTG;
+    if (forceStop && n == 3) close(true), start();
     for (u32 k = 0; k < x.nw; k++) group.push(Write{x.wr[k], x.qp, x.unit});
     if (n == 3) close(false), start();
     if (x.flags & SF_CALL) { close(false); start(); group.clear(); }
@@ -1242,9 +1270,481 @@ struct IaEmitter : Emitter {
     }
   }
 
+  // --- software pipelining (Rau, "Iterative Modulo Scheduling", MICRO
+  // 1994; kernel-only code with rotating registers and stage predicates
+  // as in the Itanium architecture, Intel's "IA-64 Software Conventions"
+  // and Dehnert and Towle, "Compiling for the Cydra 5", 1993): a single
+  // block counted loop after register allocation is scheduled modulo an
+  // initiation interval II; values living longer than II rotate through
+  // f32 and up, stage s runs under p16 + s, br.ctop drains the stages ---
+  Vec<u8> kernel;
+  struct SDep { u32 from, to; i32 lat; u32 dist; };
+  static bool fpReg(u32 r) { return r >= F0 && r < F0 + 128; }
+  static u32 swpLat(const MInst& m) {
+    switch (m.op) {
+    case LDFS: case LDFD: case LDFF: case LDF8: case SETFSIG: case SETFD: case SETFS: return 6;
+    case GETFSIG: case GETFD: case GETFS: return 5;
+    case FMA: case FMS: case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF:
+    case XMAL: case XMAHU: case FMIN: case FMAX: case FPMA: case FPMS: case FPNEG: case FPACK: case P_FMV: return 4;
+    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT: return 2;
+    default: return 1;
+    }
+  }
+  // the unit of m: 0 load, 1 store, 2 other M, 3 I, 4 F, 5 A
+  static u32 swpUnit(const MInst& m) {
+    switch (m.op) {
+    case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD: case LDFF: case LDF8: return 0;
+    case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STFSP: case STF8: return 1;
+    case SETFSIG: case SETFD: case SETFS: case GETFSIG: case GETFD: case GETFS: return 2;
+    case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP: case MUX1REV: case UNPACK4L:
+    case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT: case P_LA: case P_LAF: return 3;
+    case MOVI: return fits22(m.imm) ? 5 : 3;
+    case FMA: case FMS: case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF:
+    case XMAL: case XMAHU: case FMIN: case FMAX: case FPMA: case FPMS: case FPNEG: case FPACK: case P_FMV: return 4;
+    default: return 5;
+    }
+  }
+  static bool pipelinable(const MInst& m) {
+    if (m.pred) return false;
+    switch (m.op) {
+    case ADD: case SUB: case AND: case OR: case XOR: case ANDCM: case SUBI: case ANDI: case ORI: case XORI:
+    case SHLADD: case MOVI: case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP:
+    case MUX1REV: case UNPACK4L: case FMIN: case FMAX: case PADD: case PSUB: case PMPY2: case PSHLI:
+    case PSHRI: case PSHRUI: case PSPLAT: case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD:
+    case LDF8: case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STF8: case FMA: case FMS:
+    case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF: case XMAL: case XMAHU:
+    case SETFSIG: case SETFD: case SETFS: case GETFSIG: case GETFD: case GETFS: case FPMA: case FPMS:
+    case FPNEG: case FPACK: case P_MV: case P_FMV: case P_LA: case P_LAF:
+      return !(m.flags & MF_VOL);
+    case ADDS: return fits14(m.imm);
+    default: return false;
+    }
+  }
+  // physical registers live into each block, from Target::operands
+  Vec<RegSet> liveIn;
+  void liveness() {
+    u32 nb = f.blocks.n;
+    Vec<RegSet> use, def;
+    use.resize(nb);
+    def.resize(nb);
+    liveIn.resize(nb);
+    Vec<u32> us, ds;
+    bool clob;
+    for (u32 b = 0; b < nb; b++)
+      for (MInst& m : f.blocks[b].insts) {
+        if (m.flags & MF_DBG) continue;
+        us.clear(); ds.clear();
+        T.operands(m, us, ds, clob);
+        for (u32 u : us) if (u < NPHYS && !def[b].has(u)) use[b].set(u);
+        for (u32 d : ds) if (d < NPHYS) def[b].set(d);
+        if (clob)
+          for (u32 r = 0; r < NPHYS; r++) if (T.ri.callerSaved.has(r)) def[b].set(r);
+      }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = nb; b-- > 0;) {
+        RegSet out;
+        for (u32 s : f.blocks[b].succs)
+          for (u32 w = 0; w < NPHYS / 64; w++) out.w[w] |= liveIn[s].w[w];
+        for (u32 w = 0; w < NPHYS / 64; w++) {
+          u64 v = use[b].w[w] | (out.w[w] & ~def[b].w[w]);
+          if (v != liveIn[b].w[w]) { liveIn[b].w[w] = v; changed = true; }
+        }
+      }
+    }
+  }
+  void pipelineLoops() {
+    bool any = false;
+    for (u32 h = 0; h < f.blocks.n; h++) {
+      Vec<MInst>& in = f.blocks[h].insts;
+      for (MInst& m : in) any |= m.op == CLOOP && m.sym == h;
+    }
+    if (!any) return;
+    liveness();
+    for (u32 h = 0; h < f.blocks.n; h++) pipeline(h);
+  }
+  // the memory class of access m, its base register and offset
+  struct SMem { u8 kind; bool store, taken; u32 obj, base; i64 off; u32 size; };
+  bool smem(const MInst& m, SMem& x) {
+    u32 u = swpUnit(m);
+    if (u > 1) return false;
+    x.store = u == 1;
+    x.size = m.op == LDF8 || m.op == STF8 ? 8 : accessSize(m.op);
+    u32 base = x.store ? m.r[0] : m.r[1];
+    if (!x.store && (m.aux & 1)) base = m.r[1];
+    i64 disp = (m.aux & 8) ? m.coff : m.imm;
+    x.taken = false;
+    x.obj = 0;
+    if (m.aux & 4) { x.kind = MK_GLOBAL; x.obj = m.sym; x.off = disp; x.base = 0; return true; }
+    if ((m.aux & 2) && base != SP) { x.kind = MK_FRAME; x.off = f.slots[m.sym].offset + disp; x.taken = f.slots[m.sym].taken; x.base = 0; return true; }
+    if (base == SP) { x.kind = MK_FRAME; x.off = m.imm; x.taken = (m.aux & 2) && f.slots[m.sym].taken; x.base = 0; return true; }
+    x.kind = MK_BASE;
+    x.base = (m.aux & 8) ? m.r[m.nd + m.nu - 1] : base;
+    x.off = (m.aux & 1) ? 0 : disp;
+    return true;
+  }
+  bool pipeline(u32 h) {
+    Vec<MInst>& in = f.blocks[h].insts;
+    i32 cl = -1;
+    for (u32 k = 0; k < in.n; k++) if (!(in[k].flags & MF_DBG) && in[k].op == CLOOP && in[k].sym == h) cl = (i32)k;
+    if (cl < 0) return false;
+    // the exit: the jump after it, or the next block with code
+    u32 X;
+    if ((u32)cl + 1 < in.n && in[(u32)cl + 1].op == P_J) X = in[(u32)cl + 1].sym;
+    else if ((u32)cl + 1 == in.n) {
+      X = h + 1;
+      while (X < f.blocks.n && !f.blocks[X].insts.n) X++;
+      if (X >= f.blocks.n) return false;
+    } else return false;
+    // the preheader setting the count
+    i32 P = -1;
+    // (blocks emptied by the fall through pass no longer jump)
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      if (b == h) continue;
+      bool code = false;
+      for (MInst& m : f.blocks[b].insts) code |= !(m.flags & MF_DBG);
+      if (!code) continue;
+      for (u32 s : f.blocks[b].succs) if (s == h) { if (P >= 0) return false; P = (i32)b; }
+    }
+    if (P < 0) return false;
+    bool hasLc = false;
+    for (MInst& m : f.blocks[(u32)P].insts) hasLc |= m.op == MOVTLC;
+    if (!hasLc) return false;
+    Vec<MInst> body;
+    for (u32 k = 0; k < (u32)cl; k++) {
+      if (in[k].flags & MF_DBG) continue;
+      if (!pipelinable(in[k])) return false;
+      for (u32 j = 0; j < (u32)in[k].nd + in[k].nu; j++) {
+        u32 r = in[k].r[j];
+        if (r >= F0 + 32 && r < F0 + 128) return false;
+        if (r >= NPHYS) return false;
+      }
+      body.push(in[k]);
+    }
+    u32 n = body.n;
+    if (n < 2 || n > 64) return false;
+    // float registers whose definitions all rotate (none carried into the
+    // next iteration or live out) need no anti or output dependences
+    Vec<u8> fixedReg;
+    fixedReg.resize(NPHYS);
+    {
+      Vec<u8> written, readFirst;
+      written.resize(NPHYS);
+      readFirst.resize(NPHYS);
+      for (u32 j = 0; j < n; j++) {
+        const MInst& m = body[j];
+        for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) if (!written[m.r[k]]) readFirst[m.r[k]] = 1;
+        for (u32 k = 0; k < m.nd; k++) written[m.r[k]] = 1;
+      }
+      for (u32 r = 0; r < NPHYS; r++) fixedReg[r] = !fpReg(r) || (written[r] && (readFirst[r] || liveIn[X].has(r)));
+    }
+    // register dependences with distances; reaching definitions of uses
+    Vec<SDep> deps;
+    Vec<i32> lastW, firstW, lastWk;
+    lastWk.resize(NPHYS);
+    lastW.resize(NPHYS);
+    firstW.resize(NPHYS);
+    lastW.fill(-1);
+    firstW.fill(-1);
+    Vec<Vec<u32>> since, exposed;
+    since.resize(NPHYS);
+    exposed.resize(NPHYS);
+    // per use operand: its definition (node), or -1 - node for the last
+    // definition of the previous iteration, or NOREACH (from before the loop)
+    const i32 NOREACH = INT32_MIN;
+    Vec<i32> reach;
+    reach.resize(n * 4);
+    reach.fill(NOREACH);
+    Vec<u32> lat;
+    lat.resize(n);
+    for (u32 j = 0; j < n; j++) lat[j] = swpLat(body[j]);
+    // a post-increment's address is ready after one cycle
+    auto defLat = [&](i32 id) { return (i32)((u32)id % 4 ? 1 : lat[(u32)id / 4]); };
+    for (u32 j = 0; j < n; j++) {
+      const MInst& m = body[j];
+      for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
+        u32 r = m.r[k];
+        if (!r || r == F0 || r == F0 + 1) continue;
+        if (lastW[r] >= 0) { deps.push(SDep{(u32)lastW[r], j, defLat(lastWk[r]), 0}); reach[j * 4 + k] = lastWk[r]; }
+        else exposed[r].push(j * 4 + k);
+        since[r].push(j);
+      }
+      for (u32 k = 0; k < m.nd; k++) {
+        u32 r = m.r[k];
+        if (!r) continue;
+        if (lastW[r] >= 0 && fixedReg[r]) deps.push(SDep{(u32)lastW[r], j, 1, 0});
+        if (fixedReg[r]) for (u32 q : since[r]) if (q != j) deps.push(SDep{q, j, 0, 0});
+        since[r].clear();
+        if (firstW[r] < 0) firstW[r] = (i32)j;
+        lastW[r] = (i32)j;
+        lastWk[r] = (i32)(j * 4 + k);
+      }
+    }
+    for (u32 r = 0; r < NPHYS; r++) {
+      if (lastW[r] < 0) continue;
+      u32 lw = (u32)lastW[r], fw = (u32)firstW[r];
+      for (u32 e : exposed[r]) { deps.push(SDep{lw, e / 4, defLat(lastWk[r]), 1}); reach[e] = -1 - lastWk[r]; }
+      if (!fixedReg[r]) continue;
+      for (u32 q : since[r]) deps.push(SDep{q, fw, 0, 1});
+      deps.push(SDep{lw, fw, 1, 1});
+    }
+    // memory: in the iteration as the scheduler's classes, across by the
+    // strides of base registers stepped by constants only
+    Vec<i64> step;
+    Vec<u8> affine;
+    step.resize(NPHYS);
+    affine.resize(NPHYS);
+    step.fill(0);
+    affine.fill(1);
+    Vec<i64> before;  // per node: the base's steps before it in the body
+    before.resize(n);
+    for (u32 j = 0; j < n; j++) {
+      const MInst& m = body[j];
+      SMem x;
+      bool post = smem(m, x) && (m.aux & 1);
+      for (u32 k = 0; k < m.nd; k++) {
+        u32 r = m.r[k];
+        if (post && r == x.base && k == (x.store ? 0u : 1u)) continue;
+        if (m.op == ADDS && m.r[1] == r) continue;
+        affine[r] = 0;
+      }
+    }
+    Vec<i64> acc;
+    acc.resize(NPHYS);
+    acc.fill(0);
+    for (u32 j = 0; j < n; j++) {
+      const MInst& m = body[j];
+      SMem x;
+      bool mem = smem(m, x);
+      before[j] = mem && x.kind == MK_BASE ? acc[x.base] : 0;
+      if (mem && (m.aux & 1)) acc[x.base] += m.imm;
+      if (m.op == ADDS && m.r[0] == m.r[1]) acc[m.r[0]] += m.imm;
+    }
+    for (u32 r = 0; r < NPHYS; r++) step[r] = acc[r];
+    Vec<SMem> mi;
+    mi.resize(n);
+    Vec<u8> isMem;
+    isMem.resize(n);
+    for (u32 j = 0; j < n; j++) isMem[j] = smem(body[j], mi[j]);
+    const u32 DMAX = 32;
+    for (u32 a = 0; a < n; a++) {
+      if (!isMem[a]) continue;
+      for (u32 b = 0; b < n; b++) {
+        if (!isMem[b] || !(mi[a].store || mi[b].store)) continue;
+        const SMem& x = mi[a], &y = mi[b];
+        // the least distance d >= 0 (a in iteration i, b in i + d) of a
+        // possible overlap; d 0 only for b after a
+        i32 dmin = -1;
+        bool same = x.kind == y.kind;
+        if (x.kind == MK_ANY || y.kind == MK_ANY) dmin = 0;
+        else if (same && x.kind == MK_BASE && x.base == y.base && affine[x.base]) {
+          i64 oa = x.off + before[a], ob = y.off + before[b], st = step[x.base];
+          for (u32 d = 0; d <= DMAX && dmin < 0; d++) {
+            if (!d && b <= a) continue;
+            i64 lo = ob + (i64)d * st;
+            if (oa < lo + (i64)y.size && lo < oa + (i64)x.size) dmin = (i32)d;
+          }
+        } else if (same && (x.kind == MK_FRAME || x.kind == MK_GLOBAL)) {
+          bool ov = x.off < y.off + (i64)y.size && y.off < x.off + (i64)x.size && (x.kind == MK_FRAME || x.obj == y.obj);
+          if (ov) dmin = 0;
+        } else if (same && x.kind == MK_BASE) dmin = 0;
+        else if ((x.kind == MK_FRAME && y.kind == MK_BASE && x.taken) || (y.kind == MK_FRAME && x.kind == MK_BASE && y.taken)) dmin = 0;
+        else if ((x.kind == MK_GLOBAL && y.kind == MK_BASE) || (y.kind == MK_GLOBAL && x.kind == MK_BASE)) dmin = 0;
+        if (dmin < 0) continue;
+        if (dmin == 0 && b <= a) dmin = 1;
+        deps.push(SDep{a, b, 0, (u32)dmin});
+      }
+    }
+    // resources: loads, stores, M, I, F per cycle, 6 slots (one for br.ctop)
+    u32 cnt[6] = {};
+    for (u32 j = 0; j < n; j++) cnt[swpUnit(body[j])]++;
+    auto ceilDiv = [](u32 a, u32 b) { return (a + b - 1) / b; };
+    u32 resMII = 1;
+    u32 mAll = cnt[0] + cnt[1] + cnt[2];
+    u32 cands[] = {ceilDiv(cnt[0], 2), ceilDiv(cnt[1], 2), ceilDiv(mAll, 4), ceilDiv(cnt[3], 2), ceilDiv(cnt[4], 2), ceilDiv(n + 1, 6)};
+    for (u32 c : cands) if (c > resMII) resMII = c;
+    // the length of one iteration alone (dist 0 edges form a DAG in order)
+    Vec<i32> asap;
+    asap.resize(n);
+    asap.fill(0);
+    for (u32 j = 0; j < n; j++)
+      for (SDep& d : deps) if (!d.dist && d.to == j && asap[d.from] + d.lat > asap[j]) asap[j] = asap[d.from] + d.lat;
+    i32 flat = 0;
+    for (u32 j = 0; j < n; j++) if (asap[j] + (i32)lat[j] > flat) flat = asap[j] + (i32)lat[j];
+    for (u32 II = resMII; (i32)II < flat; II++)
+      if (tryII(h, P, X, body, deps, reach, lat, fixedReg, II)) return true;
+    return false;
+  }
+  bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
+             const Vec<u8>& fixedReg, u32 II) {
+    u32 n = body.n;
+    // earliest times: longest paths with weights lat - II * dist (a
+    // positive cycle: II is below the recurrences' bound)
+    Vec<i64> est;
+    est.resize(n);
+    est.fill(0);
+    for (u32 it = 0;; it++) {
+      bool ch = false;
+      for (const SDep& d : deps) {
+        i64 t = est[d.from] + d.lat - (i64)II * d.dist;
+        if (t > est[d.to]) { est[d.to] = t; ch = true; }
+      }
+      if (!ch) break;
+      if (it > n) return false;
+    }
+    Vec<u32> order;
+    for (u32 j = 0; j < n; j++) order.push(j);
+    msort(order, [&](u32 a, u32 b) { return est[a] < est[b] || (est[a] == est[b] && a < b); });
+    // a modulo reservation table
+    Vec<u32> mrt;
+    mrt.resize(II * 6);
+    mrt.fill(0);
+    auto fits = [&](u32 row, u32 u) {
+      u32* c = &mrt[row * 6];
+      u32 m = c[0] + c[1] + c[2] + (u <= 2), slots = c[0] + c[1] + c[2] + c[3] + c[4] + c[5] + 1 + (row == II - 1);
+      if (u == 0 && c[0] >= 2) return false;
+      if (u == 1 && c[1] >= 2) return false;
+      if (m > 4 || (u == 3 && c[3] >= 2) || (u == 4 && c[4] >= 2) || slots > 6) return false;
+      return m + c[3] + (u == 3) + c[5] + (u == 5) <= 6;
+    };
+    const i64 NONE = INT64_MIN;
+    Vec<i64> t;
+    t.resize(n);
+    t.fill(NONE);
+    for (u32 u : order) {
+      i64 lo = est[u], hi = INT64_MAX;
+      for (const SDep& d : deps) {
+        if (d.to == u && t[d.from] != NONE) { i64 v = t[d.from] + d.lat - (i64)II * d.dist; if (v > lo) lo = v; }
+        if (d.from == u && t[d.to] != NONE) { i64 v = t[d.to] - d.lat + (i64)II * d.dist; if (v < hi) hi = v; }
+      }
+      u32 un = swpUnit(body[u]);
+      bool placed = false;
+      for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {
+        u32 row = (u32)(((x % (i64)II) + II) % II);
+        if (!fits(row, un)) continue;
+        mrt[row * 6 + un]++;
+        t[u] = x;
+        placed = true;
+      }
+      if (!placed) return false;
+    }
+    i64 tmin = INT64_MAX, tmax = 0;
+    for (u32 j = 0; j < n; j++) if (t[j] < tmin) tmin = t[j];
+    // shift to start at a stage boundary
+    tmin = tmin >= 0 ? tmin / II * II : -((-tmin + II - 1) / II * II);
+    for (u32 j = 0; j < n; j++) { t[j] -= tmin; if (t[j] > tmax) tmax = t[j]; }
+    u32 S = (u32)(tmax / II) + 1;
+    if (S < 2) return false;
+    auto stage = [&](u32 j) { return (u32)(t[j] / II); };
+    // lifetimes: each definition's (node * 4 + operand) last use; long
+    // float values rotate (not live out, not carried into the next
+    // iteration), other long ones fail
+    const RegSet& out = liveIn[X];
+    Vec<i64> last;
+    Vec<u8> carried, rot;
+    last.resize(n * 4);
+    carried.resize(n * 4);
+    rot.resize(n * 4);
+    carried.fill(0);
+    rot.fill(0);
+    for (u32 j = 0; j < n; j++) for (u32 k = 0; k < 4; k++) last[j * 4 + k] = t[j];
+    Vec<i32> lastDef;
+    lastDef.resize(NPHYS);
+    lastDef.fill(-1);
+    for (u32 j = 0; j < n; j++) for (u32 k = 0; k < body[j].nd; k++) lastDef[body[j].r[k]] = (i32)(j * 4 + k);
+    for (u32 j = 0; j < n; j++) {
+      const MInst& m = body[j];
+      for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
+        i32 rd = reach[j * 4 + k];
+        if (rd == INT32_MIN) continue;
+        u32 d = rd >= 0 ? (u32)rd : (u32)(-1 - rd);
+        i64 when = t[j] + (rd >= 0 ? 0 : (i64)II);
+        if (rd < 0) carried[d] = 1;
+        if (when > last[d]) last[d] = when;
+      }
+    }
+    Vec<i32> rowDef;
+    rowDef.resize(NPHYS * II);
+    rowDef.fill(-1);
+    u32 rotBase = 0;
+    Vec<u32> base;
+    base.resize(n * 4);
+    for (u32 j = 0; j < n; j++) {
+      const MInst& m = body[j];
+      for (u32 k = 0; k < m.nd; k++) {
+        u32 id = j * 4 + k, r = m.r[k];
+        bool liveOut = lastDef[r] == (i32)id && out.has(r);
+        if (!fixedReg[r] || last[id] - t[j] > (i64)II) {
+          // a post-increment's address stays in its register
+          if (fixedReg[r] || !fpReg(r) || carried[id] || liveOut || k) return false;
+          rot[id] = 1;
+          u32 span = (u32)((last[id] / II) - (t[j] / II));
+          base[id] = rotBase;
+          rotBase += span + 1;
+          if (rotBase > 96) return false;
+          continue;
+        }
+        u32 row = (u32)(t[j] % II);
+        if (rowDef[r * II + row] >= 0) return false;
+        rowDef[r * II + row] = (i32)id;
+      }
+    }
+    // the kernel: rows in order, older iterations first in a row, stage
+    // s under p16 + s, rotated registers renamed by stage distance
+    Vec<u32> ko;
+    for (u32 j = 0; j < n; j++) ko.push(j);
+    msort(ko, [&](u32 a, u32 b) {
+      u32 ra = (u32)(t[a] % II), rb = (u32)(t[b] % II);
+      if (ra != rb) return ra < rb;
+      if (stage(a) != stage(b)) return stage(a) > stage(b);
+      return a < b;
+    });
+    Vec<MInst> kern;
+    for (u32 j : ko) {
+      MInst m = body[j];
+      m.pred = (u8)(16 + stage(j));
+      for (u32 k = 0; k < m.nd; k++) if (rot[j * 4 + k]) m.r[k] = F0 + 32 + base[j * 4 + k];
+      for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
+        i32 rd = reach[j * 4 + k];
+        if (rd == INT32_MIN) continue;
+        u32 d = rd >= 0 ? (u32)rd : (u32)(-1 - rd);
+        if (!rot[d]) continue;
+        u32 dist = stage(j) + (rd < 0) - stage(d / 4);
+        m.r[k] = F0 + 32 + base[d] + dist;
+      }
+      kern.push(m);
+    }
+    Vec<MInst>& in = f.blocks[h].insts;
+    MInst ct = mP(CTOP);
+    ct.sym = h;
+    ct.line = in.back().line;
+    ct.file = in.back().file;
+    kern.push(ct);
+    bool jump = in.back().op == P_J;
+    if (jump) kern.push(in.back());
+    in = std::move(kern);
+    kernel[h] = 1;
+    // the entry: the epilogue count and p16 alone; the exit: rotation off
+    Vec<MInst>& pi = f.blocks[(u32)P].insts;
+    u32 at = pi.n;
+    while (at && !(pi[at - 1].flags & MF_DBG) && (pi[at - 1].op == BRC || pi[at - 1].op == P_J || pi[at - 1].op == CLOOP)) at--;
+    MInst ec = mP(MOVTEC);
+    ec.imm = S;
+    MInst pr = mP(MOVPRROT);
+    pr.imm = 1 << 16;
+    pi.insert(at, pr);
+    pi.insert(at, ec);
+    Vec<MInst>& xi = f.blocks[X].insts;
+    if (!xi.n || xi[0].op != CLRRRB) xi.insert(0, mP(CLRRRB));
+    return true;
+  }
+
   void runIa() {
     ifConvert();
     fallthrough();
+    kernel.resize(f.blocks.n);
+    kernel.fill(0);
+    pipelineLoops();
     u32 nb = f.blocks.n;
     Vec<u32> first;
     first.resize(nb + 1);
@@ -1258,7 +1758,7 @@ struct IaEmitter : Emitter {
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG) continue;
         if (m.op == OP_TABLE) { isTable[b] = 1; target[m.sym] = 1; continue; }
-        if (m.op == BRC || m.op == P_J || m.op == P_LAB || m.op == CLOOP) target[m.sym] = 1;
+        if (m.op == BRC || m.op == P_J || m.op == P_LAB || m.op == CLOOP || m.op == CTOP) target[m.sym] = 1;
         expand(m);
       }
     }
@@ -1279,12 +1779,12 @@ struct IaEmitter : Emitter {
       region.clear();
       for (u32 k = first[b]; k < first[b + 1]; k++) {
         if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) { region.push(k); continue; }
-        if (sched) schedule(region, seq);
+        if (!kernel[b]) schedule(region, seq);
         else for (u32 q : region) seq.push(q);
         seq.push(k);
         region.clear();
       }
-      if (sched) schedule(region, seq);
+      if (!kernel[b]) schedule(region, seq);
       else for (u32 q : region) seq.push(q);
       for (u32 k : seq) place(k);
     }
@@ -1356,7 +1856,7 @@ struct IaEmitter : Emitter {
 
 void IA64::emit(MFunc& f, Obj& o) {
   while (o.text.n % 16) o.text.push(0);
-  IaEmitter e(f, o, !getenv("RIVR_NOSCHED"));
+  IaEmitter e(f, o, *this);
   e.runIa();
 }
 
@@ -1433,7 +1933,7 @@ const char* IA64::regName(u32 r, char* buf) {
 }
 
 u8 IA64::symKind(u16 op) {
-  if (op == P_J || op == BRC || op == P_LAB || op == CLOOP) return SYM_BLOCK;
+  if (op == P_J || op == BRC || op == P_LAB || op == CLOOP || op == CTOP) return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;
