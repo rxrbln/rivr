@@ -381,6 +381,7 @@ struct IaEmitter : Emitter {
   const MInst* cur = nullptr;
 
   Ins& add(u8 unit, u64 bits, u8 qp = 0) {
+    if (!qp) qp = cur->pred;
     Ins& x = ins.add();
     x.unit = unit;
     x.bits = bits | qp;
@@ -976,7 +977,74 @@ struct IaEmitter : Emitter {
     return u == U_L ? 0 : NOP[u];
   }
 
+  // --- if-conversion: a block ending in (p) br C; br B whose sides B (a
+  // triangle into C) or B and C (a diamond into D) are small and reached
+  // only from it runs them under p / !p instead (Allen, Kennedy, Porterfield
+  // and Warren, "Conversion of Control Dependence to Data Dependence",
+  // POPL 1983, by predication); after register allocation a register a
+  // side writes holds no value live on the other path ---
+  static bool predicable(const MInst& m) {
+    if (m.flags & MF_DBG) return true;
+    switch (m.op) {
+    case CMP: case FCMP: case SETP: case SEL: case BRC: case CLOOP: case P_J: case P_JR:
+    case P_CALL: case P_CALLR: case P_RET: case P_ENTRY: case P_LAB: case SYSCALL: case ALLOC:
+    case FDIVD: case FDIVS: case FSQRTD: case FSQRTS: case IDIVS: case IDIVU: case IREMS: case IREMU:
+    case MOVTPFS: case MOVTB0: case MOVFB0: case MOVTLC: case MOVFLC: case OP_TABLE:
+      return false;
+    default: return !m.pred;
+    }
+  }
+  // a side: one predecessor, at most MAXSIDE instructions, then a jump
+  static const u32 MAXSIDE = 8;
+  bool side(u32 b, const Vec<u32>& refs, u32& to) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    if (!b || refs[b] != 1 || !in.n || in.back().op != P_J) return false;
+    u32 n = 0;
+    for (u32 k = 0; k + 1 < in.n; k++) {
+      if (!predicable(in[k])) return false;
+      n += !(in[k].flags & MF_DBG);
+    }
+    to = in.back().sym;
+    return n <= MAXSIDE;
+  }
+  void ifConvert() {
+    u32 nb = f.blocks.n;
+    Vec<u32> refs;
+    refs.resize(nb);
+    refs.fill(0);
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == OP_TABLE || m.op == P_LAB)) refs[m.sym]++;
+    for (u32 a = 0; a < nb; a++) {
+      Vec<MInst>& in = f.blocks[a].insts;
+      if (in.n < 2 || in.back().op != P_J || in[in.n - 2].op != BRC) continue;
+      MInst br = in[in.n - 2], j = in.back();
+      u32 t = br.sym, e = j.sym, p = (u32)br.imm, tt = 0, et = 0;
+      bool ts = t != a && side(t, refs, tt), es = e != a && side(e, refs, et);
+      // the sides' code under its predicate, then the jump to the join
+      auto take = [&](u32 b, u32 q) {
+        Vec<MInst>& s = f.blocks[b].insts;
+        for (u32 k = 0; k + 1 < s.n; k++) { MInst m = s[k]; if (!(m.flags & MF_DBG)) m.pred = (u8)q; in.push(m); }
+        s.clear();
+        refs[b] = 0;
+      };
+      u32 join;
+      in.pop();
+      in.pop();
+      if (ts && es && tt == et) { take(e, p ^ 1); take(t, p); refs[tt]--; join = tt; }
+      else if (es && et == t) { take(e, p ^ 1); refs[t]--; join = t; }
+      else if (ts && tt == e) { take(t, p); refs[e]--; join = e; }
+      else { in.push(br); in.push(j); continue; }
+      MInst jj = j;
+      jj.sym = join;
+      in.push(jj);
+      f.blocks[a].succs.clear();
+      f.blocks[a].succs.push(join);
+    }
+  }
+
   void runIa() {
+    ifConvert();
     fallthrough();
     u32 nb = f.blocks.n;
     Vec<u32> first;

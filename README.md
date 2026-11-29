@@ -697,6 +697,12 @@ IA-64 backend:
   allows: writes under complementary predicates, and branches reading
   predicates of integer compares, branch registers and ar.pfs. Branch
   targets start bundles; calls end them; `br.cloop` takes the last slot.
+- If-conversion after register allocation: a block ending in a branch
+  whose side (a triangle) or two sides (a diamond) of at most 8
+  instructions are reached only from it runs them under the branch's
+  predicate or its complement, the branch gone (Allen, Kennedy,
+  Porterfield and Warren 1983, by predication). Sides with compares,
+  selects, calls, branches or the division sequences stay.
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and

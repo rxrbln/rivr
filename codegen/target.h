@@ -64,6 +64,7 @@ struct MInst {
   u32 file = 0;
   u32 site = 0;  // inline site, Loc::site
   u8 cfi = 0;    // CfiFlag events at this instruction
+  u8 pred = 0;   // qualifying predicate (IA-64 if-conversion), 0 none
   u16 creg = 0;  // DWARF register of a save or restore
   i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
 };
