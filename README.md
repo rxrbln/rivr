@@ -97,7 +97,10 @@ Working end to end on all targets:
   When registers run out, the cheapest choice is spilled, with uses
   weighted by loop depth (natural loops of the retreating edges). Spilled
   values go through reserved per-class scratch registers, and a copy to
-  or from a spilled value becomes one load or store. Before allocation,
+  or from a spilled value becomes one load or store. A value whose only
+  definition is a single-instruction constant load is rematerialized
+  instead (Briggs, Cooper and Torczon): no slot, the load again at each
+  use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
   address arithmetic that selection folded into load and store offsets.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
@@ -165,6 +168,9 @@ Working end to end on all targets:
   dominator-based common subexpression elimination, jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d),
+  a phi of b-bit extended values whose users partly need only the low b
+  bits is extended at its other uses, so a narrow loop accumulator is
+  extended where it leaves the loop;
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead

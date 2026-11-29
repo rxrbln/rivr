@@ -753,6 +753,7 @@ struct Opt {
       for (Inst* a : x->args)
         if (a != x && !extendedFrom(a, b, sign, depth - 1)) return false;
       return true;
+    case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
     default: return false;
     }
   }
@@ -1954,6 +1955,52 @@ struct Opt {
         i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
         if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
       }
+    splitPhis(dem);
+  }
+  // A phi of b-bit extended values whose users partly need only its low b
+  // bits: those keep it, the others get its extension at the use (for a
+  // phi, at the end of the edge's block). Its extended operands then need
+  // no extension: a narrow accumulator of a loop is extended where the
+  // loop is left.
+  void splitPhis(const Vec<u8>& dem) {
+    static const u32 widths[] = {8, 16, 32};
+    Vec<Inst*> phis;
+    for (Block* bb : f->blocks)
+      for (Inst* p : bb->insts) {
+        if (p->op != Op::Phi) break;
+        if (!p->dead && p->ty == IT_W && dem[p->id] > 32) phis.push(p);
+      }
+    for (Inst* p : phis) {
+      u32 b = 0;
+      bool sign = false;
+      for (u32 w : widths) {
+        if (w >= M.wordBits || b) continue;
+        if (extendedFrom(p, w, true)) { b = w; sign = true; }
+        else if (extendedFrom(p, w, false)) b = w;
+      }
+      if (!b) continue;
+      bool low = false, high = false;
+      for (Inst* u : p->users)
+        for (u32 k = 0; k < u->args.n; k++)
+          if (u->args[k] == p) {
+            u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
+            (n <= b ? low : high) = true;
+          }
+      if (!low || !high) continue;
+      Vec<Inst*> us;
+      for (Inst* u : p->users) us.push(u);
+      for (Inst* u : us)
+        for (u32 k = 0; k < u->args.n; k++) {
+          if (u->args[k] != p || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b) continue;
+          Block* at = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+          u32 pos = u->op == Op::Phi ? at->insts.n - 1 : 0;
+          while (u->op != Op::Phi && at->insts[pos] != u) pos++;
+          Inst* e = insertAt(at, pos, sign ? Op::SExt : Op::ZExt, IT_W, u->loc);
+          e->imm = b;
+          addArg(e, p);
+          setArg(u, k, e);
+        }
+    }
   }
 
   // --- redundant loads ---

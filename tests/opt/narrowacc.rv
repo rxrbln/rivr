@@ -1,0 +1,13 @@
+// exit: 42
+// an i16 accumulator of a loop (CoreMark's matrix_sum, an add on each
+// side of a select, 2 sign extensions per iteration before): its adds need
+// only 16 bits in the loop, so the sign extension happens once, where the
+// result leaves the loop: in count and its inlined copy in main (4 without)
+// ir-count: 2 sext16
+fn i16 count(*i32 c, i64 n) {
+    i16 ret = 0;
+    for (i64 i = 0; i < n; i += 1) { if c[i] > 3 { ret += 10; } else { ret += 1; } }
+    ret
+}
+[i32; 6] v = [1, 5, 2, 9, 4, 0];
+fn i64 main() { count(&v[0], 6) as i64 - 33 + 42 }
