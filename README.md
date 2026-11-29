@@ -1327,7 +1327,10 @@ SciMark's MFLOPS:
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
 memory, C's `for` loops as `for`. C's integer promotions are written out (16-bit values computed at
-32 bits, then truncated). A port is a modified copy, so these are
+32 bits, then truncated). The state machine returns its end state and the
+input past the token as two results instead of advancing a `**u8` (the
+same speed: 51152 against 51295 iterations/s, 8 alternating runs on the
+Ryzen; 1.6% fewer instructions). A port is a modified copy, so these are
 CoreMark-derived figures, not CoreMark scores (`tests/bench/coremark/LICENSE.md`).
 `tests/coremark.rv` runs the 2K performance and validation runs (10
 iterations each) on all targets: the list, matrix and state CRCs are

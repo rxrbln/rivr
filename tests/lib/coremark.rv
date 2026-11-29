@@ -81,9 +81,10 @@ const i32 NUM_CORE_STATES = 8;
 
 fn u8 ee_isdigit(u8 c) { if c >= '0' && c <= '9' { 1 } else { 0 } }
 
-// the state machine over one token: *instr moves past it, its end state
-fn i32 core_state_transition(**u8 instr, *u32 transition_count) {
-    *u8 str = *instr;
+// the state machine over one token: its end state and the input past it
+// (C's core_state_transition advances *instr; several results instead)
+fn i32, *u8 core_state_transition(*u8 instr, *u32 transition_count) {
+    *u8 str = instr;
     i32 state = CORE_START;
     while str[0] != 0 && state != CORE_INVALID {
         u8 c = str[0];
@@ -117,8 +118,7 @@ fn i32 core_state_transition(**u8 instr, *u32 transition_count) {
         }
         str = &str[1];
     }
-    *instr = str;
-    state
+    return state, str;
 }
 
 fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 step, u16 crc) {
@@ -126,7 +126,8 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
     [u32; 8] track_counts;
     *u8 p = memblock;
     while p[0] != 0 {
-        i32 fstate = core_state_transition(&p, &track_counts[0]);
+        i32 fstate;
+        fstate, p = core_state_transition(p, &track_counts[0]);
         final_counts[fstate] += 1;
     }
     // insert some corruption
@@ -138,7 +139,8 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
     }
     p = memblock;
     while p[0] != 0 {
-        i32 fstate = core_state_transition(&p, &track_counts[0]);
+        i32 fstate;
+        fstate, p = core_state_transition(p, &track_counts[0]);
         final_counts[fstate] += 1;
     }
     // undo it if seed1 and seed2 are equal
