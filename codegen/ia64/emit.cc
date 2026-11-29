@@ -346,7 +346,8 @@ const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, R
 const u32 RES_COUNT = 331;
 // calls, alloc and system calls also bound the scheduling regions
 // SF_SLOT2: only in the last slot of a bundle (counted loop branches)
-enum SlotFlag : u8 { SF_CALL = 1, SF_FIRST = 2, SF_LOAD = 4, SF_STORE = 8, SF_BARRIER = 16, SF_SLOT2 = 32 };
+// SF_ADV: an advanced load (ld.a), SF_CHECK: its check (ld.c.clr)
+enum SlotFlag : u8 { SF_CALL = 1, SF_FIRST = 2, SF_LOAD = 4, SF_STORE = 8, SF_BARRIER = 16, SF_SLOT2 = 32, SF_ADV = 64, SF_CHECK = 128 };
 
 struct Ins {
   u64 bits = 0, lbits = 0;
@@ -813,22 +814,70 @@ struct IaEmitter : Emitter {
   Vec<Vec<u32>> readers;
   // disjoint frame ranges, distinct globals or their disjoint ranges, and
   // disjoint ranges at one base register value do not overlap; frame
-  // slots whose address is not taken no pointer reaches
-  static bool mayAlias(const Ins& a, i32 va, const Ins& b, i32 vb) {
+  // slots whose address is not taken no pointer reaches: 0 apart, 1 may
+  // overlap, 2 overlaps (known ranges)
+  static u32 alias(const Ins& a, i32 va, const Ins& b, i32 vb) {
     auto apart = [&]() { return a.moff + a.msz <= b.moff || b.moff + b.msz <= a.moff; };
-    if (a.mk == MK_ANY || b.mk == MK_ANY) return true;
+    if (a.mk == MK_ANY || b.mk == MK_ANY) return 1;
     if (a.mk == b.mk) {
-      if (a.mk == MK_FRAME) return !apart();
-      if (a.mk == MK_GLOBAL) return a.mobj == b.mobj && !apart();
-      return a.mbase != b.mbase || va != vb || !apart();
+      if (a.mk == MK_FRAME) return apart() ? 0 : 2;
+      if (a.mk == MK_GLOBAL) return a.mobj != b.mobj || apart() ? 0 : 2;
+      if (a.mbase != b.mbase || va != vb) return 1;
+      return apart() ? 0 : 2;
     }
     if (a.mk == MK_FRAME) return b.mk == MK_BASE && a.mtaken;
     if (b.mk == MK_FRAME) return a.mk == MK_BASE && b.mtaken;
-    return true;
+    return 1;
   }
-  void schedule(u32 lo, u32 hi, Vec<u32>& seq) {
-    u32 n = hi - lo;
-    if (n <= 1) { for (u32 k = lo; k < hi; k++) seq.push(k); return; }
+  // Data speculation: a load waiting only for earlier stores that may (not
+  // must) overlap it becomes an advanced load free of them, checked where
+  // it was by ld.c.clr, which loads again only if the ALAT lost its entry
+  // to an overlapping store; its users wait for the check
+  Vec<u32> speculate(const Vec<u32>& R0) {
+    Vec<u32> R, mems;
+    Vec<i32> lw, ver;
+    lw.resize(RES_COUNT);
+    lw.fill(-1);
+    ver.resize(R0.n);
+    for (u32 j = 0; j < R0.n; j++) {
+      u32 x = R0[j];
+      R.push(x);
+      if (ins[x].flags & (SF_LOAD | SF_STORE)) {
+        ver[j] = ins[x].mk == MK_BASE ? lw[ins[x].mbase] : 0;
+        u64 major = ins[x].bits >> 37, x6 = ins[x].bits >> 30 & 63;
+        bool plain = (ins[x].flags & SF_LOAD) && (major == 4 || major == 6) && x6 != 0x1b && ins[x].mk != MK_ANY && !ins[x].qp;
+        // the check reads the address the load would overwrite
+        for (u32 k = 0; k < ins[x].nr; k++)
+          for (u32 w = 0; w < ins[x].nw; w++) plain &= ins[x].rd[k] != ins[x].wr[w];
+        bool may = false, must = false;
+        for (u32 i : mems) {
+          if (!(ins[R0[i]].flags & SF_STORE)) continue;
+          u32 a = alias(ins[R0[i]], ver[i], ins[x], ver[j]);
+          may |= a == 1;
+          must |= a == 2;
+        }
+        mems.push(j);
+        if (plain && may && !must) {
+          Ins c = ins[x];
+          ins[x].bits = (ins[x].bits & ~fld(63, 30, 6)) | fld(x6 + 8, 30, 6);
+          ins[x].flags |= SF_ADV;
+          c.bits = (c.bits & ~fld(63, 30, 6)) | fld(x6 + 0x20, 30, 6);
+          c.flags = SF_LOAD | SF_CHECK;
+          c.lat = 1;
+          c.rel = -1;
+          ins.push(c);
+          where.push(0);
+          R.push(ins.n - 1);
+        }
+      }
+      for (u32 k = 0; k < ins[x].nw; k++) lw[ins[x].wr[k]] = (i32)j;
+    }
+    return R;
+  }
+  void schedule(const Vec<u32>& R0, Vec<u32>& seq) {
+    if (R0.n <= 1) { for (u32 k : R0) seq.push(k); return; }
+    Vec<u32> R = speculate(R0);
+    u32 n = R.n;
     Vec<Vec<Dep>> succ, pred;
     succ.resize(n);
     pred.resize(n);
@@ -840,18 +889,22 @@ struct IaEmitter : Emitter {
     ver.resize(n);
     auto dep = [&](u32 i, u32 j, u8 l) { succ[i].push(Dep{j, l}); pred[j].push(Dep{i, l}); npred[j]++; };
     for (u32 j = 0; j < n; j++) {
-      const Ins& x = ins[lo + j];
+      const Ins& x = ins[R[j]];
       // accesses wait for the earlier ones they may overlap, one a store
       if (x.flags & (SF_LOAD | SF_STORE)) {
         ver[j] = x.mk == MK_BASE ? lastW[x.mbase] : 0;
-        for (u32 i : mems)
-          if (((ins[lo + i].flags | x.flags) & SF_STORE) && mayAlias(ins[lo + i], ver[i], x, ver[j])) dep(i, j, 0);
+        for (u32 i : mems) {
+          const Ins& y = ins[R[i]];
+          if (!((y.flags | x.flags) & SF_STORE)) continue;
+          u32 a = alias(y, ver[i], x, ver[j]);
+          if (a && !(a == 1 && (x.flags & SF_ADV) && (y.flags & SF_STORE))) dep(i, j, 0);
+        }
         mems.push(j);
       }
       for (u32 k = 0; k < x.nr; k++) {
         u32 r = x.rd[k];
         if (lastW[r] >= 0) {
-          const Ins& w = ins[lo + (u32)lastW[r]];
+          const Ins& w = ins[R[(u32)lastW[r]]];
           dep((u32)lastW[r], j, sameGroup(w, x, r) ? 0 : w.lat);
         }
         if (!readers[r].n && lastW[r] < 0) touched.push(r);
@@ -859,7 +912,11 @@ struct IaEmitter : Emitter {
       }
       for (u32 k = 0; k < x.nw; k++) {
         u32 r = x.wr[k];
-        if (lastW[r] >= 0) dep((u32)lastW[r], j, mutex(ins[lo + (u32)lastW[r]].qp, x.qp) ? 0 : 1);
+        if (lastW[r] >= 0) {
+          const Ins& w = ins[R[(u32)lastW[r]]];
+          // a check waits for its advanced load's data
+          dep((u32)lastW[r], j, (x.flags & SF_CHECK) && (w.flags & SF_ADV) ? w.lat : mutex(w.qp, x.qp) ? 0 : 1);
+        }
         for (u32 q : readers[r]) if (q != j) dep(q, j, 0);
         if (!readers[r].n && lastW[r] < 0) touched.push(r);
         readers[r].clear();
@@ -872,7 +929,7 @@ struct IaEmitter : Emitter {
     for (u32 r : touched) { lastW[r] = -1; readers[r].clear(); }
     height.resize(n);
     for (u32 i = n; i-- > 0;) {
-      u32 h = ins[lo + i].lat;
+      u32 h = ins[R[i]].lat;
       for (Dep& d : succ[i]) if (d.lat + height[d.to] > h) h = d.lat + height[d.to];
       height[i] = h;
     }
@@ -892,7 +949,7 @@ struct IaEmitter : Emitter {
         for (u32 k = 0; k < ready.n; k++) {
           u32 i = ready[k];
           if (earliest[i] > c) continue;
-          u8 u = ins[lo + i].unit;
+          u8 u = ins[R[i]].unit;
           u32 m = cnt[U_M] + (u == U_M), iu = cnt[U_I] + (u == U_I || u == U_L), a = cnt[U_A] + (u == U_A);
           if (total >= 6 || m > 4 || iu > 2 || cnt[U_F] + (u == U_F) > 2 || cnt[U_B] + (u == U_B) > 3 || m + iu + a > 6) continue;
           if (best < 0 || height[i] > height[ready[(u32)best]] || (height[i] == height[ready[(u32)best]] && i < ready[(u32)best])) best = (i32)k;
@@ -901,7 +958,7 @@ struct IaEmitter : Emitter {
         u32 i = ready[(u32)best];
         ready[(u32)best] = ready.back();
         ready.pop();
-        u8 u = ins[lo + i].unit;
+        u8 u = ins[R[i]].unit;
         cnt[u == U_L ? (u8)U_I : u]++;
         total += u == U_L ? 2 : 1;
         at[i] = (i32)c;
@@ -924,10 +981,10 @@ struct IaEmitter : Emitter {
           for (Dep& d : pred[cycle[k]])
             for (u32 q = 0; q < cycle.n; q++)
               if (!emitted[q] && cycle[q] == d.to) ok = false;
-          if (ok && (pick < 0 || rank(ins[lo + cycle[k]].unit) < rank(ins[lo + cycle[(u32)pick]].unit))) pick = (i32)k;
+          if (ok && (pick < 0 || rank(ins[R[cycle[k]]].unit) < rank(ins[R[cycle[(u32)pick]]].unit))) pick = (i32)k;
         }
         emitted[(u32)pick] = 1;
-        seq.push(lo + cycle[(u32)pick]);
+        seq.push(R[cycle[(u32)pick]]);
       }
     }
   }
@@ -1120,7 +1177,7 @@ struct IaEmitter : Emitter {
     lastW.resize(RES_COUNT);
     lastW.fill(-1);
     readers.resize(RES_COUNT);
-    Vec<u32> seq;
+    Vec<u32> seq, region;
     boff.resize(nb + 1);
     start();
     group.clear();
@@ -1129,16 +1186,16 @@ struct IaEmitter : Emitter {
       if (target[b] && n) { close(false); start(); }
       boff[b] = out.n * 16;
       seq.clear();
-      u32 lo = first[b];
+      region.clear();
       for (u32 k = first[b]; k < first[b + 1]; k++) {
-        if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) continue;
-        if (sched) schedule(lo, k, seq);
-        else for (u32 q = lo; q < k; q++) seq.push(q);
+        if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) { region.push(k); continue; }
+        if (sched) schedule(region, seq);
+        else for (u32 q : region) seq.push(q);
         seq.push(k);
-        lo = k + 1;
+        region.clear();
       }
-      if (sched) schedule(lo, first[b + 1], seq);
-      else for (u32 q = lo; q < first[b + 1]; q++) seq.push(q);
+      if (sched) schedule(region, seq);
+      else for (u32 q : region) seq.push(q);
       for (u32 k : seq) place(k);
     }
     close(false);

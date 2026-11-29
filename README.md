@@ -717,6 +717,12 @@ IA-64 backend:
   address is never a value (`MSlot::taken`, spill slots) and pointer
   accesses; distinct globals or disjoint ranges of one; disjoint ranges at
   one base register value; volatile accesses overlap everything.
+- Data speculation: a load that waits only for earlier stores that may
+  (not must) overlap it becomes an advanced load (`ld8.a`, `ldfd.a`)
+  free to move above them, with a check load `ld.c.clr` at its place that
+  loads again only when an overlapping store took its ALAT entry; its
+  users wait for the check. No control speculation (`ld.s`/`chk.s`):
+  the scheduler does not move loads across branches.
 - Checked against GNU as: rivr's executables disassembled, reassembled in
   explicit mode (`as -x`) report no dependency violations.
 - All tests pass on an Itanium 2 9140M (HP rx2660) at `-O0` and `-O1` in
@@ -1712,7 +1718,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
   locations (line rows only), no software pipelining (rotating
-  registers, `br.ctop`), speculation, branch hints or vectors (the
+  registers, `br.ctop`), control speculation, branch hints or vectors (the
   parallel integer and float forms); the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
