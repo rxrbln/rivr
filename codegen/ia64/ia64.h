@@ -35,6 +35,10 @@ enum Op : u16 {
   // bytes log2), f32 pairs in float registers
   PADD, PSUB,                            // d, a, b
   PMPY2,                                 // d, a, b: 16-bit lanes' low products
+  PMPYU16,                               // d, a, b: their high halves, unsigned
+  DEP,                                   // d, a, b, imm = pos | len << 8: a's low bits into b
+  MIX2R,                                 // d, a, b: even 16-bit lanes of a above those of b
+  MUX2,                                  // d, a, imm: 16-bit lanes permuted (mux2)
   PSHLI, PSHRI, PSHRUI,                  // d, a, imm = count | lane log2 << 8 (16, 32-bit)
   PSPLAT,                                // d, a: the low lane in every lane
   LDF8, STF8,                            // f32 pairs: d, address / address, val

@@ -348,6 +348,33 @@ struct Sel : ISel {
     put(mI(GETFSIG, v(i), fd, 0));
   }
 
+  // a * b mod 2^32 from 16-bit products in general registers (pmpyshr2,
+  // as IA-32 EL translates imul), not 15 cycles through setf/xma/getf:
+  // lo16(al bl) + (hi16(al bl) + lo16(al bh) + lo16(ah bl) << 16)
+  void mul32(Inst* i) {
+    Inst* a = i->args[0], *b = i->args[1];
+    if (isC(a)) std::swap(a, b);
+    u32 ra = reg(a), bh = newV(), bb = newV();
+    if (isC(b)) {
+      u64 c = (u64)b->imm & 0xffff;
+      li(bh, (i64)(((u64)b->imm >> 16) & 0xffff));
+      li(bb, (i64)(c | c << 16));
+    } else {
+      u32 rb = reg(b);
+      put(mI(EXTRU, bh, rb, 16 | 16 << 8));
+      MInst m = mR(DEP, bb, rb, rb);
+      m.imm = 16 | 16 << 8;
+      put(m);
+    }
+    u32 hi = newV(), cr = newV(), lo = newV(), s = newV(), sh = newV();
+    put(mR(PMPYU16, hi, ra, bb));
+    put(mR(PMPY2, cr, ra, bh));
+    put(mR(PMPY2, lo, ra, bb));
+    put(mR(ADD, s, hi, cr));
+    put(mI(DEPZ, sh, s, 16 | 16 << 8));
+    put(mR(ADD, v(i), sh, lo));
+  }
+
   // the Intel sequences for division and square root on f8 (and f9)
   void fseq(Inst* i, u16 op) {
     put(mov(F8, reg(i->args[0])));
@@ -507,7 +534,22 @@ struct Sel : ISel {
     }
     case ::Op::Add: case ::Op::Sub: { u32 ra = reg(a), rb = reg(b); MInst m = mR(i->op == ::Op::Add ? PADD : PSUB, v(i), ra, rb); m.imm = k; put(m); break; }
     case ::Op::Neg: { MInst m = mR(PSUB, v(i), R0, reg(a)); m.imm = k; put(m); break; }
-    case ::Op::Mul: { u32 ra = reg(a), rb = reg(b); put(mR(PMPY2, v(i), ra, rb)); break; }
+    case ::Op::Mul: {
+      u32 ra = reg(a), rb = reg(b);
+      if (k == 1) { put(mR(PMPY2, v(i), ra, rb)); break; }
+      // word lanes: the low product's halves, the cross products of the
+      // halves swapped, their sum into the high half by mix2.r
+      u32 bs = newV(), lo = newV(), hi = newV(), cr = newV(), cd = newV(), s = newV(), t = newV();
+      put(mI(MUX2, bs, rb, 0xb1));
+      put(mR(PMPY2, lo, ra, rb));
+      put(mR(PMPYU16, hi, ra, rb));
+      put(mR(PMPY2, cr, ra, bs));
+      put(mI(PSHRUI, cd, cr, 16 | 2 << 8));
+      MInst m1 = mR(PADD, s, hi, cr); m1.imm = 1; put(m1);
+      MInst m2 = mR(PADD, t, s, cd); m2.imm = 1; put(m2);
+      put(mR(MIX2R, v(i), t, lo));
+      break;
+    }
     case ::Op::And: case ::Op::Or: case ::Op::Xor: { u32 ra = reg(a), rb = reg(b); put(mR(i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR : XOR, v(i), ra, rb)); break; }
     case ::Op::Not: put(mI(XORI, v(i), reg(a), -1)); break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
@@ -586,7 +628,10 @@ struct Sel : ISel {
       if (isC(a) && fits8(a->imm)) { put(mI(SUBI, v(i), reg(b), a->imm)); break; }
       { u32 ra = reg(a), rb = reg(b); put(mR(SUB, v(i), ra, rb)); }
       break;
-    case ::Op::Mul: mul(i, XMAL); break;
+    case ::Op::Mul:
+      if (i->lowBits && i->lowBits <= 32) mul32(i);
+      else mul(i, XMAL);
+      break;
     // only in the division helpers
     case ::Op::DivS: case ::Op::DivU: case ::Op::RemS: case ::Op::RemU: {
       static const u16 ops[] = {IDIVS, IDIVU, IREMS, IREMU};

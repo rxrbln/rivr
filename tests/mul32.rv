@@ -1,0 +1,45 @@
+// 32-bit products whose users read only the low word: of variables and
+// constants of many bits, signed, of values with garbage above the word,
+// with carries between the 16-bit partial products
+u64 seed = 7;
+fn u64 rnd() {
+    seed = seed * 6364136223846793005 + 1442695040888963407;
+    seed
+}
+fn u32 mulu(u32 a, u32 b) { a * b }
+fn i32 muls(i32 a, i32 b) { a * b }
+fn u32 mulk(u32 a) { a * 0x9e3779b1 }
+fn i32 mulkn(i32 a) { a * -1640531535 }
+fn u32 wide(u64 a, u64 b) { (a as u32) * (b as u32) }
+
+fn main() {
+    u32 h = 0;
+    [u32; 8] v;
+    v[0] = 0; v[1] = 1; v[2] = 0xffff; v[3] = 0x10000; v[4] = 0xffffffff; v[5] = 0x8000; v[6] = 0x7fffffff; v[7] = 0x80000000;
+    for (i64 i = 0; i < 8; i += 1) {
+        for (i64 j = 0; j < 8; j += 1) {
+            h = h * 31 + mulu(v[i], v[j]);
+            h = h * 31 + muls(v[i] as i32, v[j] as i32) as u32;
+        }
+        h = h * 31 + mulk(v[i]) + mulkn(v[i] as i32) as u32;
+    }
+    println(h as i64);
+    u32 g = 0;
+    for (i64 k = 0; k < 10000; k += 1) {
+        u64 a = rnd();
+        u64 b = rnd();
+        g = g * 31 + wide(a, b) + mulu(a as u32, b as u32) * mulk(b as u32);
+        g = g ^ muls((a >> 32) as i32, b as i32) as u32;
+    }
+    println(g as i64);
+    // the reference products of 64 bits, truncated
+    u64 r = 0;
+    seed = 7;
+    for (i64 k = 0; k < 10000; k += 1) {
+        u64 a = rnd();
+        u64 b = rnd();
+        r = r * 31 + ((a & 0xffffffff) * (b & 0xffffffff) & 0xffffffff);
+        if (r as u32 != 0) { r = r ^ (mulu(a as u32, b as u32) as u64 ^ ((a * b) & 0xffffffff)); }
+    }
+    println(r as i64);
+}

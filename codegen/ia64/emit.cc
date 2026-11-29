@@ -18,7 +18,7 @@ namespace ia64 {
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "andcm", "adds", "subi", "andi", "ori", "xori", "shladd", "movi", "cmp",
   "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "unpack4.l", "fmin", "fmax",
-  "padd", "psub", "pmpyshr2", "pshl", "pshr", "pshr.u", "psplat", "ldf8", "stf8", "fpma", "fpms", "fpneg", "fpack",
+  "padd", "psub", "pmpyshr2", "pmpyshr2.u", "dep", "mix2.r", "mux2", "pshl", "pshr", "pshr.u", "psplat", "ldf8", "stf8", "fpma", "fpms", "fpneg", "fpack",
   "setp", "sel",
   "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
   "fma", "fms", "fnma", "fmerge.s", "fmerge.ns", "fcmp", "fcvt.fx.trunc", "fcvt.fxu.trunc", "fcvt.xf",
@@ -82,7 +82,7 @@ IA64::IA64() {
   vec.regs = 16;
   vec.caps[0] = VC_ADD | VC_LOGIC;
   vec.caps[1] = VC_INT | VC_MUL;
-  vec.caps[2] = VC_INT;
+  vec.caps[2] = VC_INT | VC_MUL;
   vec.caps[4] = VC_FADD | VC_FMUL;
 }
 
@@ -657,9 +657,26 @@ struct IaEmitter : Emitter {
       x.r(a); x.r(b); x.w(d); multimedia(x);
       break;
     }
-    case PMPY2: {
-      Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | fld(3, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+    case PMPY2: case PMPYU16: {
+      u64 sh = m.op == PMPYU16 ? fld(1, 28, 2) | fld(3, 30, 2) : fld(3, 28, 2);
+      Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | sh | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
       x.r(a); x.r(b); x.w(d); multimedia(x);
+      break;
+    }
+    case DEP: {
+      u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
+      Ins& x = add(U_I, opc(4) | fld(63 - pos, 31, 6) | fld(len - 1, 27, 4) | fld(b, 20, 7) | fld(a, 13, 7) | fld(d, 6, 7));
+      x.r(a); x.r(b); x.w(d);
+      break;
+    }
+    case MIX2R: {
+      Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a); x.r(b); x.w(d); multimedia(x);
+      break;
+    }
+    case MUX2: {
+      Ins& x = add(U_I, opc(7) | fld(3, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld((u64)m.imm & 255, 20, 8) | fld(a, 13, 7) | fld(d, 6, 7));
+      x.r(a); x.w(d); multimedia(x);
       break;
     }
     case PSHLI: case PSHRI: case PSHRUI: {
@@ -1320,14 +1337,14 @@ struct IaEmitter : Emitter {
     case GETFSIG: case GETFD: case GETFS: return 5;
     case FMA: case FMS: case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF:
     case XMAL: case XMAHU: case FMIN: case FMAX: case FPMA: case FPMS: case FPNEG: case FPACK: case P_FMV: return 4;
-    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
+    case MUX1REV: case UNPACK4L: case PMPY2: case PMPYU16: case MIX2R: case MUX2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
     case PADD: case PSUB: case SHL: case SHR: case SHRU: return 4;
     default: return 1;
     }
   }
   static bool swpMM(const MInst& m) {
     switch (m.op) {
-    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
+    case MUX1REV: case UNPACK4L: case PMPY2: case PMPYU16: case MIX2R: case MUX2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
     case PADD: case PSUB: case SHL: case SHR: case SHRU: return true;
     default: return false;
     }
@@ -1339,7 +1356,7 @@ struct IaEmitter : Emitter {
     case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STFSP: case STF8: return 1;
     case SETFSIG: case SETFD: case SETFS: case GETFSIG: case GETFD: case GETFS: return 2;
     case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP: case MUX1REV: case UNPACK4L:
-    case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT: case P_LA: case P_LAF: return 3;
+    case PMPY2: case PMPYU16: case DEP: case MIX2R: case MUX2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT: case P_LA: case P_LAF: return 3;
     case MOVI: return fits22(m.imm) ? 5 : 3;
     case FMA: case FMS: case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF:
     case XMAL: case XMAHU: case FMIN: case FMAX: case FPMA: case FPMS: case FPNEG: case FPACK: case P_FMV: return 4;
@@ -1351,7 +1368,7 @@ struct IaEmitter : Emitter {
     switch (m.op) {
     case ADD: case SUB: case AND: case OR: case XOR: case ANDCM: case SUBI: case ANDI: case ORI: case XORI:
     case SHLADD: case MOVI: case SHL: case SHR: case SHRU: case DEPZ: case EXTR: case EXTRU: case SHRP:
-    case MUX1REV: case UNPACK4L: case FMIN: case FMAX: case PADD: case PSUB: case PMPY2: case PSHLI:
+    case MUX1REV: case UNPACK4L: case FMIN: case FMAX: case PADD: case PSUB: case PMPY2: case PMPYU16: case DEP: case MIX2R: case MUX2: case PSHLI:
     case PSHRI: case PSHRUI: case PSPLAT: case LD1: case LD2: case LD4: case LD8: case LDFS: case LDFD:
     case LDF8: case ST1: case ST2: case ST4: case ST8: case STFS: case STFD: case STF8: case FMA: case FMS:
     case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF: case XMAL: case XMAHU:

@@ -677,7 +677,11 @@ IA-64 backend:
   displacement as alias information; global and function addresses are
   one `movl` per block; compares set the p6/p7 pair, branches, selects (two predicated
   moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
-  `xma.hu`, `getf.sig`; rotates by `shrp`, of 32 bits by a constant as
+  `xma.hu`, `getf.sig`, products whose users read only the low word in
+  general registers from 16-bit `pmpyshr2` products (as IA-32 EL
+  translates `imul`: `lo16(al bl) + (hi16(al bl) + lo16(al bh) + lo16(ah
+  bl) << 16)`, 8 instructions instead of the float unit round trip);
+  rotates by `shrp`, of 32 bits by a constant as
   `extr.u` and `dep.z` of the two parts and `or` (two cycles; the
   multimedia `unpack4.l` takes four to an integer consumer), by a register
   from the word doubled by `dep.z` and `shrp`, then `shr.u`; `FMin`/`FMax` by
@@ -693,7 +697,9 @@ IA-64 backend:
   accesses are only formed where alignment is known.
 - Vectors for the loop vectorizer: 8 aligned bytes in general registers
   for byte, half and word lanes (`padd`, `psub`, `pmpyshr2` for half
-  products, `pshl`/`pshr` by constants for halves and words, splats by
+  products, word products from the three 16-bit products of each lane's
+  halves, the cross ones of `b`'s halves swapped by `mux2`, summed into
+  the high half and merged by `mix2.r`, `pshl`/`pshr` by constants for halves and words, splats by
   `mux1 @brcst`, `mux2`, `unpack4.l`) and in float registers for f32 pairs
   (`ldf8`/`stf8`, `fpma`/`fpms` with a pair of ones, `fpack` splats,
   `fpmerge.ns`); `ISel::cls` puts vector values in those classes.
@@ -1766,8 +1772,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
-  locations (line rows only), no control speculation; no vector compares,
-  32-bit products or f64 lanes; the scheduler does not cross
+  locations (line rows only), no control speculation; no vector compares
+  or f64 lanes; the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
