@@ -404,6 +404,19 @@ struct Vectorizer {
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inG.resize(f->nextId);
+    // constants of the loop used after it: the vector loops may leave past
+    // H, so they move to the preheader, which dominates every exit
+    for (Block* b : {H, B})
+      for (u32 j = 0; j < b->insts.n;) {
+        Inst* x = b->insts[j];
+        bool out = false;
+        if (!x->dead && constLike(x))
+          for (Inst* u : x->users) out |= !dbg(u) && !inLoop(u);
+        if (!out) { j++; continue; }
+        b->insts.erase(j);
+        P->insts.insert(P->insts.n - 1, x);
+        x->bb = P;
+      }
     G = block();
     Vec<Inst*> unsafe;
     checks(true, unsafe);
