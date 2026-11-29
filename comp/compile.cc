@@ -76,6 +76,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.features = features;
   M.vec = T.vec;
   M.size = opt.optSize;
+  M.level = (u8)opt.optLevel;
   M.mulDigits = T.mulDigits;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
@@ -122,6 +123,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.debug) debugLocations(mf, T);
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;
+    mf.level = (u8)opt.optLevel;
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }

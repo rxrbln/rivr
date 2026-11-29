@@ -261,6 +261,7 @@ struct IRModule {
   u32 mainIdx = 0;
   bool hasMain = false;
   bool size = false;      // -Os
+  u8 level = 0;           // -O level
   u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target

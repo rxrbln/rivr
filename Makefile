@@ -18,12 +18,16 @@ build/%.o: %.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
+# -O2 in every mode; test-all also -O0, -O1 and -O3 (before releases)
 test: build/rivr
 	tests/run.sh
 
+test-all: build/rivr
+	ALL=1 tests/run.sh
+
 # SHA-256 of tests/lib/sha256.rv against C (cc -O2) and OpenSSL, Dhrystone
 # and the kernel suites (UTF-8, Adler-32, image) against gcc on the host
-BENCH_OPT ?= -O1
+BENCH_OPT ?= -O2
 # REMOTE=user@host runs them on that machine (PIN=cpu for one core)
 bench: build/rivr
 ifdef REMOTE
@@ -40,6 +44,6 @@ endif
 clean:
 	rm -rf build tmp
 
-.PHONY: all test bench clean
+.PHONY: all test test-all bench clean
 
 -include $(OBJ:.o=.d)

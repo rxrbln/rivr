@@ -78,8 +78,10 @@ int main(int argc, char** argv) {
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "-O0") opt.optLevel = 0;
-    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") { opt.optLevel = 1; opt.optSize = false; }
-    else if (a == "-Os" || a == "-Oz") { opt.optLevel = 1; opt.optSize = true; }
+    else if (a == "-O1") { opt.optLevel = 1; opt.optSize = false; }
+    else if (a == "-O" || a == "-O2") { opt.optLevel = 2; opt.optSize = false; }
+    else if (a == "-O3") { opt.optLevel = 3; opt.optSize = false; }
+    else if (a == "-Os" || a == "-Oz") { opt.optLevel = 2; opt.optSize = true; }
     else if (diagOption(a)) continue;
     else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);

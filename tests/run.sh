@@ -10,7 +10,13 @@
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
 TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
-OPTS=${OPTS:-"-O0 -O1"}
+# -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
+# the further levels LEVELS with the programs only (plain mode)
+if [ -n "$ALL" ]; then
+	OPTS=${OPTS:-"-O0 -O2"}
+	LEVELS=${LEVELS-"-O1 -O3"}
+fi
+OPTS=${OPTS:-"-O2"}
 total_fail=0
 
 # every "// KIND: text" line of a test must match one reported diagnostic
@@ -320,6 +326,16 @@ for TARGET in $TARGETS; do
 			total_fail=$((total_fail+fail))
 		fi
 	done
+	for OPT in $LEVELS; do
+		OUT=tmp/tests/$TARGET$OPT
+		rm -rf $OUT
+		mkdir -p $OUT
+		pass=0 fail=0
+		MODE=
+		run_all
+		echo "$TARGET $OPT: $pass passed, $fail failed"
+		total_fail=$((total_fail+fail))
+	done
 done
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
@@ -333,7 +349,7 @@ for t in tests/opt/*.rv; do
 	n=$(basename $t .rv)
 	it=$(sed -n 's,^// ir-target: *,,p' $t)
 	it=${it:-rv64}
-	$RIVR --target $it -O1 --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
+	$RIVR --target $it -O2 --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
 	# only the test's own functions, the runtime is not checked
 	awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
 		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
@@ -341,6 +357,6 @@ for t in tests/opt/*.rv; do
 		echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.why; fail=$((fail+1))
 	fi
 done
-echo "ir -O1: $pass passed, $fail failed"
+echo "ir -O2: $pass passed, $fail failed"
 total_fail=$((total_fail+fail))
 [ $total_fail = 0 ]

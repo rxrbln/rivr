@@ -102,9 +102,13 @@ settled: follow them, do not re-ask. README.md describes the current state.
   trees in `objs/`. Clean up stale logs and artifacts.
 - Verify for real: make sure changes are rebuilt and tests actually run;
   never report stale results. `make test` covers all seven targets at
-  `-O0` and `-O1` (natively or under qemu) in all modes (plain, high image
-  base, `soft` without target features, objects through `ld.lld` and C
-  callers, JIT and gdb on the host). During the initial bring-up, test the
+  `-O2` (natively or under qemu) in all modes (plain, high image base,
+  `soft` without target features, objects through `ld.lld` and C callers,
+  JIT and gdb on the host); test that for major changes. `make test-all`
+  adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
+  releases or for changes specific to those levels. Levels: `-O0` no
+  optimizations (debugging), `-O1` without transformations that copy
+  code, `-O2` all of them, `-O3` larger budgets and prefetching. During the initial bring-up, test the
   host and one other target under qemu per step, rotating through the
   others (`TARGETS="x64 arm64" make test`), instead of all seven each time.
   Implement a feature completely before asking for real hardware tests;

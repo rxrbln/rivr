@@ -6,8 +6,10 @@
 #include "codegen/target.h"
 
 struct CompileOptions {
+  // -O1 without the transformations that copy code, -O2 with them, -O3
+  // larger budgets and prefetching
   u32 optLevel = 0;
-  bool optSize = false;   // -Os: -O1 without transformations that grow code
+  bool optSize = false;   // -Os: -O2 without transformations that grow code
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional

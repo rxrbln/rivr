@@ -141,8 +141,8 @@ Working end to end on all targets:
   from `i0` and a loop invariant `n`, takes the back edge
   `(i0 < n ? n - i0 : 1) - 1` times; the entry sets the register to that
   (`CountSet`) and the test becomes `CountBr`.
-- Prefetching on targets with `FT_PREFETCH` (IA-64 `lfetch`; Mowry, Lam
-  and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
+- Prefetching on targets with `FT_PREFETCH` (`-O3`; IA-64 `lfetch`; Mowry,
+  Lam and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
   the accesses at one base expression stepped by a constant stride per
   iteration (a pointer phi, or `invariant + iv * scale`) form a stream,
   which gets one `Prefetch` per iteration of the line `prefetchAhead`
@@ -166,14 +166,24 @@ Working end to end on all targets:
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
-- `-Os` (also `-Oz`, a first version): `-O1` without what copies code for
+- Optimization levels: `-O0` optimizes nothing (debugging: no inlining,
+  no IR passes, on IA-64 no if-conversion, pipelining or scheduling);
+  `-O1` runs the optimizer without the transformations that copy code
+  (vectorization, unrolling that grows, loop rotation, DFA path copies,
+  IA-64 loop versioning); `-O2` (also `-O`) all of them; `-O3` doubles the
+  budgets of complete unrolling (1200 instructions), inlining (callees up
+  to a cost of 80) and IA-64 software pipelining (128 instructions) and
+  prefetches. Results below labelled `-O1` from before this split were
+  measured with today's `-O2` set.
+- `-Os` (also `-Oz`, a first version): `-O2` without what copies code for
   speed. Callees are inlined up to a cost of 10 (about a call, like
   LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
   vectorization, loop rotation or DFA path copies; complete unrolling only
   where the copies' operations of unknown value (what does not evaluate to
   constants) are no more than the loop's own, branches included; no
   loop alignment padding, functions at the instruction alignment. Text
-  size against `-O1` (and `-O0`), x86-64 / AArch64 / RV64:
+  size against `-O1` (then the full set, today's `-O2`; and `-O0`),
+  x86-64 / AArch64 / RV64:
 
   | program | `-O0` | `-O1` | `-Os` |
   |---------|------:|------:|------:|
@@ -218,7 +228,7 @@ Working end to end on all targets:
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
   product of an induction variable stepped by one and a loop invariant
   becomes an induction variable of its own, stepped by the invariant.
-- DFA jump threading (`-O1`, after the loop passes; LLVM's
+- DFA jump threading (`-O2`, after the loop passes; LLVM's
   DFAJumpThreading, after Mueller and Whalley's path duplication): a
   switch on a state that a loop carries in phis dispatches on every
   transition. A case whose path around the loop keeps the state gets a
@@ -295,7 +305,8 @@ Working end to end on all targets:
   `auipc`/`addi`, `bcl`/`mflr`), the entry, and jump through a register.
   On 32-bit targets a 64-bit value switches on its high word, then on its
   low word.
-- Complete unrolling by evaluation (`-O1`, after vectorizing): a loop
+- Complete unrolling by evaluation (after vectorizing; `-O1` and `-Os`
+  only where it does not grow the code, `-O3` up to 1200 instructions): a loop
   whose values entering it decide when it exits is evaluated iteration by
   iteration, following each iteration's path through the loop (GCC's
   `loop_niter_by_eval`, generalized to paths): constants, addresses of
@@ -316,7 +327,7 @@ Working end to end on all targets:
   become known through earlier unrolling unroll as well.
   `tests/memeval.rv` checks memory that escaped before a loop, is written
   in it or by a call.
-- Loop rotation (`-O1`, after vectorizing): a loop tested at its top,
+- Loop rotation (`-O2`, after vectorizing): a loop tested at its top,
   whose header has phis and at most 16 operations without side effects,
   gets a copy of the header at its end. The header runs once as the guard,
   the copy branches back into the loop, so an iteration takes one
@@ -369,7 +380,7 @@ Working end to end on all targets:
   extension until it is gone. Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
-- Early exit vectorization (`-O1`, `comp/vectorize.cc`, units with lane
+- Early exit vectorization (`-O2`, `comp/vectorize.cc`, units with lane
   compares `VC_CMP`: SSE2 to AVX-512, NEON, SVE and RVV): a search loop, a chain of
   blocks that each leave the loop on a condition, with loads of
   `base + i * S`, lane operations, equality compares and bounds `i < n`
@@ -413,7 +424,7 @@ Working end to end on all targets:
   (`movdqa`, `orr`, `vmv<n>r.v` of the whole register group, `vor`).
   Rotation shares the header's operations on invariants instead of
   copying them, the guard dominates the loop.
-- Loop vectorizer (`-O1`, `comp/vectorize.cc`): an element-wise loop
+- Loop vectorizer (`-O2`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
   loop. Its body must be one block of loads and stores of one lane type
   (8 to 64-bit integers, `f32`, `f64`), lane operations and the
@@ -753,7 +764,7 @@ IA-64 backend:
   stay (at most II long); stage s runs under p16 + s, `ar.ec` holds the
   stages, `mov pr.rot` starts p16, `br.ctop` drains, `clrrrb` on the exit
   path; functions with counted loops preserve p16-p63 (`mov r=pr`).
-- Loop versioning for pipelining: when only accesses through different
+- Loop versioning for pipelining (`-O2`): when only accesses through different
   pointers stand in the way of a shorter II, the loop runs pipelined
   after runtime checks that their ranges over the trip count (`ar.lc`)
   are apart, the original loop otherwise. A store's pointer stepped by
@@ -800,6 +811,7 @@ IA-64 backend:
 ```
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
+make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
@@ -811,7 +823,8 @@ make bench            # SHA-256 against C and OpenSSL, Dhrystone against gcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
 
-Every test runs for each target at `-O0` and `-O1`. Each test compares the exit code (a `// exit: N` comment, default 0) and,
+Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
+every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,
 if a `tests/NAME.expect` file exists, the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
@@ -861,7 +874,7 @@ a reported diagnostic of that kind, in order, and no other diagnostics of
 that kind may appear.
 
 Tests in `tests/opt/` run like the others. In addition, their own
-functions are checked in the `-O1` IR dump: every `// ir: text` must
+functions are checked in the `-O2` IR dump: every `// ir: text` must
 appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
 must match exactly N times.
 
@@ -871,7 +884,7 @@ must match exactly N times.
 constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
 million `a` included) and a digest over all message lengths up to 200
-bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O1`) and
+bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O2`) and
 links it into `tests/bench/sha256.c`. That driver contains the same
 algorithm in portable C, built with `cc -O2`, and also calls OpenSSL's
 `EVP_Digest`. It first checks that all digests agree for every length up to

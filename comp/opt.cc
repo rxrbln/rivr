@@ -20,6 +20,8 @@ struct Opt {
   bool changed = false;
 
   Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  // -Os and -O1: no transformations that copy code
+  bool lean() const { return M.size || M.level < 2; }
 
   static bool isC(Inst* i) { return i->op == Op::Const; }
   static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
@@ -2004,7 +2006,7 @@ struct Opt {
   // its branches decided (GCC's loop_niter_by_eval, generalized to paths).
   // The SSA repair joins the copies' values for uses after the loop.
   bool unroll(Block* H) {
-    const u32 MAXIT = 128, MAXINSTS = 600;
+    const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
     Vec<Block*> latches, outside;
     for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
     if (!latches.n || !outside.n) return false;
@@ -2076,9 +2078,9 @@ struct Opt {
       }
     }
     if (!exitTo) return false;
-    // -Os: only where the copies are no larger than the loop (its branches
-    // included), what evaluates to constants folds away
-    if (M.size) {
+    // -Os, -O1: only where the copies are no larger than the loop (its
+    // branches included), what evaluates to constants folds away
+    if (lean()) {
       u32 own = 0;
       for (Block* b : loop)
         for (Inst* i : b->insts) own += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
@@ -3621,11 +3623,11 @@ struct Opt {
     return at;
   }
 
-  // -Os leaves out what copies code for speed: vector loops (with their
+  // -Os and -O1 leave out what copies code for speed: vector loops (with their
   // scalar remainders), unrolling that grows, rotation, DFA path copies
   void run() {
     fixpoint();
-    if (!M.size) vectorize(M, f);
+    if (!lean()) vectorize(M, f);
     // unrolled code simplified may decide further loops (-Os: those that
     // shrink, unroll())
     for (u32 round = 0; round < 4; round++) {
@@ -3634,7 +3636,7 @@ struct Opt {
       fixpoint();
       if (!any) break;
     }
-    if (!M.size) {
+    if (!lean()) {
       rotateLoops();
       irCleanup(f);
       fixpoint();
@@ -3642,12 +3644,12 @@ struct Opt {
     strengthReduce();
     irCleanup(f);
     fixpoint();
-    if (!M.size && dfaThread()) { irCleanup(f); fixpoint(); }
+    if (!lean() && dfaThread()) { irCleanup(f); fixpoint(); }
     loads();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
     if (narrowCompares()) { narrow(); irCleanup(f); }
-    if ((M.features & FT_PREFETCH) && !M.size && prefetchLoops()) irCleanup(f);
+    if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops()) irCleanup(f);
     splitCritical();
     irCleanup(f);
   }

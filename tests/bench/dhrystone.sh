@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 RUNS=${RUNS:-100000000}
 RIVR=${RIVR:-build/rivr}
-OPT=${BENCH_OPT:--O1}
+OPT=${BENCH_OPT:--O2}
 CC=${CC:-gcc}
 D=build/bench
 mkdir -p $D

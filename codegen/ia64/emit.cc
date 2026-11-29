@@ -1016,7 +1016,7 @@ struct IaEmitter : Emitter {
   // speculation only where it shortens the region's schedule (checks
   // take load ports)
   void schedule(const Vec<u32>& R0, Vec<u32>& seq) {
-    if (R0.n <= 1) { for (u32 k : R0) seq.push(k); return; }
+    if (R0.n <= 1 || !f.level) { for (u32 k : R0) seq.push(k); return; }
     Vec<u32> plain;
     u32 c0 = listSchedule(R0, plain);
     Vec<u64> bits;
@@ -1488,7 +1488,7 @@ struct IaEmitter : Emitter {
       body.push(in[k]);
     }
     u32 n = body.n;
-    if (n < 2 || n > 64) return false;
+    if (n < 2 || n > (f.level >= 3 ? 128u : 64u)) return false;
     // a pointer stepped by the post-increment of its last access after an
     // earlier one at the same address carries a recurrence over the whole
     // iteration: the earlier access steps it, the last one gets a copy of
@@ -1736,7 +1736,8 @@ struct IaEmitter : Emitter {
     }
     bool offsets = true;
     for (Range& r : rs) offsets &= fits14(r.lo) && fits14(r.hi);
-    bool ver = pairs.n && offsets && best(dv, iiVer) && (!all || iiVer < iiAll);
+    // versioning copies the loop: not at -O1 and -Os
+    bool ver = f.level >= 2 && !f.size && pairs.n && offsets && best(dv, iiVer) && (!all || iiVer < iiAll);
     if (ver || all) {
       Vec<MInst>& pi = f.blocks[(u32)P].insts;
       u32 at = beforeBranches(pi);
@@ -1992,12 +1993,13 @@ struct IaEmitter : Emitter {
     f.blocks[P].succs.push(F);
   }
 
+  // -O0: no if-conversion, pipelining or scheduling, program order
   void runIa() {
-    ifConvert();
+    if (f.level) ifConvert();
     fallthrough();
     kernel.resize(f.blocks.n);
     kernel.fill(0);
-    pipelineLoops();
+    if (f.level) pipelineLoops();
     u32 nb = f.blocks.n;
     Vec<u32> first;
     first.resize(nb + 1);
