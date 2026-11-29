@@ -1,0 +1,24 @@
+// exit: 42
+// DFA jump threading of a state whose cases set it by selects: a path
+// from a case back to the switch decides it only when the state's phi
+// gets a known value again (it took the case for a select before); the
+// text is mutable and the call goes through a function value the program
+// picks, so nums' own loop runs: "1 23 a456 78" has 2 runs of characters
+// up to '9'
+[u8; 13] text = ['1', ' ', '2', '3', ' ', 'a', '4', '5', '6', ' ', '7', '8', 0];
+fn i64 nums(*u8 s) {
+    i64 state = 0;
+    i64 n = 0;
+    for (i64 i = 0; s[i] != 0; i += 1) {
+        u8 c = s[i];
+        switch state {
+        case 0: if c <= '9' { state = 2; n += 1; }
+        case 2: if c > '9' { state = 0; }
+        default: {}
+        }
+    }
+    n
+}
+fn i64 none(*u8 s) { 0 }
+[fn i64(*u8); 2] counters = [none, nums];
+fn i64 main() { counters[text[12] as i64 + 1](&text[0]) * 10 + 22 }

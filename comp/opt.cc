@@ -406,6 +406,173 @@ struct Opt {
     }
   }
 
+  // --- merged conditions ---
+
+  // A branch on a compare of x with a constant to O or to B, where B only
+  // branches on another such compare of x to O or to F: x reaches O for
+  // the union of both sets (LLVM's FoldBranchToCommonDest, then InstCombine
+  // merging the compares' constant ranges). Sets are wrapped intervals of
+  // W-bit words, so the union, or its complement, becomes one compare: an
+  // interval [lo, lo + len] (x - lo) <=u len, two values d apart for a
+  // power of two d ((x - lo) & ~d) == 0 (c >= '0' && c <= '9', c == 'E' || c == 'e').
+  struct Ival { u64 lo, len; };  // len + 1 values from lo, modulo 2^W
+  u64 wmask() { return lowMask(M.wordBits); }
+  // the values of x where compare c holds, x a value plus a constant; false
+  // for an empty set or another condition
+  bool condSet(Inst* c, Inst*& x, Ival& s) {
+    if (!isCmp(c->op) || c->imm || c->args[0]->ty != IT_W) return false;
+    u64 m = wmask(), smin = (m >> 1) + 1, smax = m >> 1;
+    bool left = isC(c->args[1]);
+    if (!left && !isC(c->args[0])) return false;
+    Inst* v = c->args[left ? 0 : 1];
+    u64 k = (u64)c->args[left ? 1 : 0]->imm & m;
+    switch (c->op) {
+    case Op::Eq: s = Ival{k, 0}; break;
+    case Op::Ne: s = Ival{(k + 1) & m, m - 1}; break;
+    case Op::LtU: if (left ? !k : k == m) return false; s = left ? Ival{0, k - 1} : Ival{(k + 1) & m, m - k - 1}; break;
+    case Op::LeU: s = left ? Ival{0, k} : Ival{k, m - k}; break;
+    case Op::LtS: if (left ? k == smin : k == smax) return false;
+      s = left ? Ival{smin, (k - 1 - smin) & m} : Ival{(k + 1) & m, (smax - k - 1) & m}; break;
+    case Op::LeS: s = left ? Ival{smin, (k - smin) & m} : Ival{k, (smax - k) & m}; break;
+    default: return false;
+    }
+    // x + k2 in s: x in s - k2
+    x = v;
+    if (v->op == Op::Add && isC(v->args[1]) && v->args[1]->ty == IT_W) {
+      x = v->args[0];
+      s.lo = (s.lo - (u64)v->args[1]->imm) & m;
+    }
+    return true;
+  }
+  Ival complement(Ival s) { u64 m = wmask(); return Ival{(s.lo + s.len + 1) & m, m - s.len - 1}; }
+  // a ∪ b as one interval (len m: all values); false if they are apart
+  bool unite(Ival a, Ival b, Ival& u) {
+    u64 m = wmask();
+    for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
+      u64 d = (b.lo - a.lo) & m;
+      if (a.len != m && d > a.len + 1) continue;
+      // b's end as an offset from a.lo, at most m
+      u64 e = b.len > m - d ? m : d + b.len;
+      u = Ival{a.lo, e > a.len ? e : a.len};
+      return true;
+    }
+    return false;
+  }
+  // x in s as a compare before the terminator of A
+  Inst* inSet(Block* A, Inst* x, Ival s) {
+    u64 m = wmask();
+    Inst* t = A->term();
+    auto k = [&](u64 v) { return constBefore(t, canonW((i64)(v & m), M.wordBits), IT_W); };
+    auto op = [&](Op o, Inst* a, Inst* b) {
+      Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc);
+      addArg(i, a);
+      addArg(i, b);
+      return i;
+    };
+    if (!s.len) return op(Op::Eq, x, k(s.lo));
+    if (!s.lo) return op(Op::LeU, x, k(s.len));
+    if (s.lo + s.len == m) return op(Op::LeU, k(s.lo), x);
+    return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), k(s.len));
+  }
+  void mergeConditions() {
+    u64 m = wmask();
+    for (Block* A : f->blocks) {
+      Inst* ta = A->term();
+      if (!ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1]) continue;
+      for (u32 bi = 0; bi < 2; bi++) {
+        Block* B = ta->tgt[bi], *O = ta->tgt[1 - bi];
+        Inst* tb = B->term();
+        if (B == A || B->preds.n != 1 || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1]) continue;
+        u32 oi = tb->tgt[0] == O ? 0 : tb->tgt[1] == O ? 1 : 2;
+        if (oi == 2) continue;
+        Block* F = tb->tgt[1 - oi];
+        if (F == B) continue;
+        Inst* c2 = tb->args[0];
+        u32 uses = 0;
+        for (Inst* u2 : c2->users) uses += u2->op != Op::DbgValue;
+        bool only = c2->bb == B && uses == 1;
+        for (Inst* i : B->insts)
+          only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
+        Inst* x1, *x2;
+        Ival p, q, u;
+        if (!only || !condSet(ta->args[0], x1, p) || !condSet(c2, x2, q) || x1 != x2 || isC(x1) || p.len == m ||
+            q.len == m)
+          continue;
+        // the sets where A and B go to O
+        if (bi == 0) p = complement(p);
+        if (oi == 1) q = complement(q);
+        // O's phis must take the same value from A and from B
+        u32 ka = 0, kb = 0;
+        while (O->preds[ka] != A) ka++;
+        while (O->preds[kb] != B) kb++;
+        bool same = true;
+        for (Inst* i : O->insts)
+          if (!i->dead && i->op == Op::Phi) same &= i->args[ka] == i->args[kb];
+        if (!same) continue;
+        Inst* c = nullptr;
+        bool toO = true;
+        if (unite(p, q, u)) {
+          if (u.len == m) continue;
+          Ival n = complement(u);
+          if (n.len < u.len || (n.len == u.len && n.lo < u.lo)) { u = n; toO = false; }
+          c = inSet(A, x1, u);
+        } else if (!p.len && !q.len) {
+          // two values: (x - lo) & ~d == 0, or x & ~d == lo where lo lacks d
+          u64 lo = p.lo, d = (q.lo - p.lo) & m;
+          if (d & (d - 1)) { lo = q.lo; d = (p.lo - q.lo) & m; }
+          if (d & (d - 1)) continue;
+          Inst* t = A->term();
+          Inst* v = x1;
+          if (lo & d) {
+            Inst* k = constBefore(t, canonW((i64)((0 - lo) & m), M.wordBits), IT_W);
+            Inst* a = insertAt(A, A->insts.n - 1, Op::Add, IT_W, t->loc);
+            addArg(a, x1);
+            addArg(a, k);
+            v = a;
+            lo = 0;
+          }
+          Inst* km = constBefore(t, canonW((i64)(~d & m), M.wordBits), IT_W);
+          Inst* kl = constBefore(t, canonW((i64)lo, M.wordBits), IT_W);
+          Inst* a = insertAt(A, A->insts.n - 1, Op::And, IT_W, t->loc);
+          addArg(a, v);
+          addArg(a, km);
+          c = insertAt(A, A->insts.n - 1, Op::Eq, IT_W, t->loc);
+          addArg(c, a);
+          addArg(c, kl);
+        } else {
+          continue;
+        }
+        // A branches on c to O, or to F; B is left without a way in, F's
+        // phis take from A what B passed them (B's constants made in A)
+        for (Inst* i : B->insts)
+          if (!i->dead && i->op == Op::DbgValue) kill(i);
+        u32 kf = 0;
+        while (F->preds[kf] != B) kf++;
+        Vec<Inst*> fv;
+        for (Inst* i : F->insts)
+          if (!i->dead && i->op == Op::Phi) {
+            Inst* v = i->args[kf];
+            fv.push(v->bb == B ? constBefore(ta, v->imm, v->ty) : v);
+          }
+        removeEdge(B, O);
+        removeEdge(B, F);
+        removeEdge(A, B);
+        A->succs.push(F);
+        F->preds.push(A);
+        u32 fk = 0;
+        for (Inst* i : F->insts)
+          if (!i->dead && i->op == Op::Phi) addArg(i, fv[fk++]);
+        removeUser(ta->args[0], ta);
+        ta->args[0] = c;
+        c->users.push(ta);
+        ta->tgt[0] = toO ? O : F;
+        ta->tgt[1] = toO ? F : O;
+        changed = true;
+        break;
+      }
+    }
+  }
+
   // a block ending in a jump to its only successor, which has no other
   // predecessor, takes over that successor's instructions
   void mergeBlocks() {
@@ -929,12 +1096,13 @@ struct Opt {
     Block* target = nullptr;
     Inst* state = nullptr;   // from a case edge: the switch's value, case
     i64 stateV = 0;
+    bool stateGone = false;  // the path entered the state's phi again, unknown
     bool self = false;       // only paths back to the case they start in
   };
   bool dfaKnown(DfaPath& d, Inst* x, i64& v) {
     if (isC(x) && !isFloatTy(x->ty)) { v = x->imm; return true; }
     if (x->id < d.known.n && d.known[x->id]) { v = d.val[x->id]; return true; }
-    if (x == d.state) { v = d.stateV; return true; }
+    if (x == d.state && !d.stateGone) { v = d.stateV; return true; }
     return false;
   }
   void dfaSet(DfaPath& d, Inst* x, i64 v) {
@@ -953,13 +1121,14 @@ struct Opt {
     d.on[b->id] = 1;
     d.set.add();
     u32 added = 0;
-    bool ok = true;
+    bool ok = true, gone = false;
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue) continue;
       if (isVecTy(i->ty) || i->op == Op::VLen) { ok = false; break; }
       i64 a, c, r;
       if (i->op == Op::Phi) {
         if (i->ty == IT_W && dfaKnown(d, i->args[pk], a)) dfaSet(d, i, a);
+        else if (i == d.state && !d.stateGone) gone = d.stateGone = true;
         continue;
       }
       if (i == b->term() || isC(i)) continue;
@@ -990,6 +1159,7 @@ struct Opt {
       }
     }
     d.insts -= added;
+    if (gone) d.stateGone = false;
     for (Inst* x : d.set.back()) d.known[x->id] = 0;
     d.set.pop();
     d.on[b->id] = 0;
@@ -2540,6 +2710,8 @@ struct Opt {
       thread();
       irCleanup(f);
       boundedIncrements();
+      irCleanup(f);
+      mergeConditions();
       irCleanup(f);
       ifConvert();
       irCleanup(f);

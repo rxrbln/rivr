@@ -156,9 +156,18 @@ Working end to end on all targets:
   transition. A case whose path around the loop keeps the state gets a
   copy of that path as its own loop, and an edge that sets a constant state
   gets a copy of its path to the switch that jumps to the case; the
-  path's other branches stay as exits (budgets: 16 blocks and 48
+  path's other branches stay as exits; a path that enters the state's phi
+  again decides the switch only by the value it gets there (budgets: 16 blocks and 48
   operations per path; the copies at most double the function). The copies may leave loops
   irreducible, so only the later passes see them.
+- Merged conditions (`-O1`, LLVM's SimplifyCFG FoldBranchToCommonDest
+  with InstCombine's merging of compare ranges): a branch on a compare of
+  `x` with a constant to O or to a block that only branches on another
+  such compare of `x` to O or elsewhere goes to O for the union of both
+  sets. The sets are wrapped intervals of words, so the union or its
+  complement is one compare, `(x - lo) <=u len` (`c >= '0' && c <= '9'`),
+  or two values a power of two d apart, `((x - lo) & ~d) == 0`, or
+  `(x & ~d) == lo` where lo lacks d (`c == 'E' || c == 'e'`).
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
   sides each have at most three operations (so the path not taken adds at
   most three) that are pure, read no memory and
