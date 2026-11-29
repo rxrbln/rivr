@@ -125,6 +125,18 @@ Working end to end on all targets:
   It saves little so far (CoreMark at `-Os` 5943 to 5898 bytes): most
   values left are pointers and 64-bit counters, and loop counters get no
   width bound yet.
+- Block placement (`-O1`, last before selection): static branch
+  probabilities by Ball and Larus' heuristics (1993; the first that
+  applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
+  7/8, a successor that returns or calls 1/4, `x == 0` and `x < 0` false
+  5/8), block frequencies from them (a loop header's times 8), and
+  Pettis and Hansen's bottom-up chains (1990): the heaviest edges join a
+  chain's tail to another's head, back edges excepted; a loop's run from
+  a header that tests for the exit to its latch is rotated, the header
+  last (LLVM's rotateLoop), so the loop ends in one conditional branch;
+  chains are placed from the entry, the next the one reached by the
+  heaviest edge. Richards takes 24% fewer taken branches, CoreMark gains
+  3%.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.

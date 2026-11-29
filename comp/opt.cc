@@ -2996,6 +2996,195 @@ struct Opt {
     }
   }
 
+  // --- block placement ---
+
+  // Static branch probabilities (Ball and Larus 1993, the first heuristic
+  // that applies, as LLVM's BranchProbabilityInfo): staying in the
+  // innermost loop 7/8; a successor that returns, or one that calls, 1/4
+  // (the return and call heuristics); x == 0 and x < 0 false 5/8 (the zero
+  // heuristic); otherwise even. Block frequencies follow in reverse
+  // postorder, a loop header's times 8; an edge weighs its block's
+  // frequency times its probability. Chains are formed by Pettis and
+  // Hansen's bottom-up placement (1990): the heaviest edges first join the
+  // tail of a chain to the head of another (not back edges, which stay the
+  // branch at a loop's bottom; a loop chain from its testing header is
+  // rotated, the header last); from the entry's chain on, the
+  // next is the one the placed blocks reach by the heaviest edge.
+  Vec<i32> innermost;      // by block id: its innermost loop, -1 none
+  Vec<Vec<u8>> loopIn;     // per loop: its blocks
+  bool inLoop(i32 l, Block* b) { return l >= 0 && loopIn[(u32)l][b->id]; }
+  static bool calls(Block* b) {
+    for (Inst* i : b->insts) if (!i->dead && (isCall(i->op) || i->op == Op::Syscall)) return true;
+    return false;
+  }
+  static bool returns(Block* b) { Inst* t = b->term(); return t && t->op == Op::Ret; }
+  // the probability of b's branch to its successor k
+  double edgeProb(Block* b, u32 k) {
+    Inst* t = b->term();
+    u32 n = b->succs.n;
+    if (!t || t->op != Op::CondBr || n != 2 || b->succs[0] == b->succs[1]) return n ? 1.0 / n : 0;
+    Block* s = b->succs[k], *o = b->succs[1 - k];
+    i32 l = innermost[b->id];
+    bool si = inLoop(l, s), oi = inLoop(l, o);
+    if (si != oi) return si ? 0.875 : 0.125;
+    bool sr = returns(s), orr = returns(o);
+    if (sr != orr) return sr ? 0.25 : 0.75;
+    Inst* c = t->args[0];
+    u32 tk = t->tgt[0] == s ? 0 : 1;
+    if (isCmp(c->op) && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS)) {
+      Inst* x = c->args[0], *y = c->args[1];
+      bool z = (isC(y) && !y->imm && !isFloatTy(y->ty)) || (c->op != Op::LtS && isC(x) && !x->imm && !isFloatTy(x->ty));
+      if (z) {
+        // the branch's condition holds unlikely for == 0 and < 0
+        double hold = c->op == Op::Ne ? 0.625 : 0.375;
+        return tk == 0 ? hold : 1 - hold;
+      }
+    }
+    bool sc = calls(s), oc = calls(o);
+    if (sc != oc) return sc ? 0.25 : 0.75;
+    return 0.5;
+  }
+  void layout() {
+    dominators();
+    u32 nb = f->blocks.n;
+    if (nb < 3) return;
+    // natural loops of the back edges, by header
+    innermost.resize(nb);
+    innermost.fill(-1);
+    loopIn.clear();
+    Vec<u32> size;
+    Vec<i32> loopOfHead;
+    loopOfHead.resize(nb);
+    loopOfHead.fill(-1);
+    Vec<Block*> work;
+    for (Block* b : rpo)
+      for (Block* h : b->succs) {
+        if (!dominates(h, b)) continue;
+        i32 l = loopOfHead[h->id];
+        if (l < 0) {
+          l = (i32)loopIn.n;
+          loopOfHead[h->id] = l;
+          loopIn.add();
+          loopIn.back().resize(nb);
+          size.push(1);
+          loopIn.back()[h->id] = 1;
+        }
+        Vec<u8>& in = loopIn[(u32)l];
+        if (!in[b->id]) { in[b->id] = 1; size[(u32)l]++; work.push(b); }
+        while (work.n) {
+          Block* x = work.back();
+          work.pop();
+          for (Block* p : x->preds)
+            if (order[p->id] >= 0 && !in[p->id]) { in[p->id] = 1; size[(u32)l]++; work.push(p); }
+        }
+      }
+    for (u32 k = 0; k < nb; k++)
+      for (u32 l = 0; l < loopIn.n; l++)
+        if (loopIn[l][k] && (innermost[k] < 0 || size[l] < size[(u32)innermost[k]])) innermost[k] = (i32)l;
+    // frequencies in reverse postorder over the forward edges
+    Vec<double> freq;
+    freq.resize(nb);
+    freq.fill(0);
+    freq[0] = 1;
+    for (Block* b : rpo) {
+      if (b->id) {
+        double v = 0;
+        for (Block* p : b->preds) {
+          if (order[p->id] < 0 || dominates(b, p)) continue;
+          for (u32 k = 0; k < p->succs.n; k++)
+            if (p->succs[k] == b) v += freq[p->id] * edgeProb(p, k);
+        }
+        freq[b->id] = v;
+      }
+      if (loopOfHead[b->id] >= 0) freq[b->id] *= 8;
+    }
+    struct Edge { double w; u32 from, to, seq; };
+    Vec<Edge> es;
+    for (Block* b : rpo)
+      for (u32 k = 0; k < b->succs.n; k++) {
+        Block* s = b->succs[k];
+        // a back edge stays a branch: as a fallthrough it would put the
+        // latch above its loop's head, and the exit edge would need a jump
+        if (s == b || !s->id || dominates(s, b)) continue;
+        es.push(Edge{freq[b->id] * edgeProb(b, k), b->id, s->id, es.n});
+      }
+    msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
+    // chains as linked blocks: next, the chain's head and tail
+    Vec<i32> next, head, tail;
+    next.resize(nb);
+    next.fill(-1);
+    head.resize(nb);
+    tail.resize(nb);
+    for (u32 k = 0; k < nb; k++) head[k] = tail[k] = (i32)k;
+    auto join = [&]() {
+      for (const Edge& e : es) {
+        u32 hu = (u32)head[e.from], hv = (u32)head[e.to];
+        if (hu == hv || (u32)tail[hu] != e.from || hv != e.to) continue;
+        next[e.from] = (i32)e.to;
+        tail[hu] = tail[hv];
+        for (i32 x = (i32)e.to; x >= 0; x = next[(u32)x]) head[(u32)x] = (i32)hu;
+      }
+    };
+    join();
+    // a loop's run in a chain, from a header that tests for the exit to a
+    // latch branching back to it, is rotated, the header last (LLVM's
+    // rotateLoop): the latch falls into the header, the exit may fall out
+    // of it; the block before enters by a jump
+    bool rotated = false;
+    Vec<i32> prev;
+    prev.resize(nb);
+    for (u32 h = 1; h < nb; h++) {
+      i32 l = loopOfHead[h];
+      if (l < 0 || next[h] < 0) continue;
+      Block* H = f->blocks[h];
+      bool exits = false;
+      for (Block* s2 : H->succs) exits |= !loopIn[(u32)l][s2->id];
+      if (!exits) continue;
+      // the loop's run after H, its last block a latch
+      i32 t = -1;
+      for (i32 x = next[h]; x >= 0 && loopIn[(u32)l][(u32)x]; x = next[(u32)x])
+        for (Block* s2 : f->blocks[(u32)x]->succs)
+          if (s2 == H) t = x;
+      if (t < 0) continue;
+      prev.fill(-1);
+      for (u32 k = 0; k < nb; k++) if (next[k] >= 0) prev[(u32)next[k]] = (i32)k;
+      i32 p = prev[h], first = next[h], after = next[(u32)t];
+      // ..., p, H, first .. t, after  becomes  ..., p, first .. t, H, after
+      if (p >= 0) next[(u32)p] = first;
+      next[(u32)t] = (i32)h;
+      next[h] = after;
+      u32 c = (u32)head[h];
+      if (c == h) {
+        for (i32 x = first; x >= 0; x = next[(u32)x]) head[(u32)x] = first;
+        c = (u32)first;
+      }
+      if (after < 0) tail[c] = (i32)h;
+      rotated = true;
+    }
+    if (rotated) join();
+    // chains placed from the entry's
+    Vec<u8> placed;
+    placed.resize(nb);
+    Vec<Block*> out;
+    for (u32 c = 0;;) {
+      for (i32 x = (i32)c; x >= 0; x = next[(u32)x]) { placed[(u32)x] = 1; out.push(f->blocks[(u32)x]); }
+      i32 pick = -1;
+      double best = -1;
+      for (const Edge& e : es)
+        if (placed[e.from] && !placed[e.to] && head[e.to] == (i32)e.to && e.w > best) { best = e.w; pick = (i32)e.to; }
+      if (pick < 0)
+        for (u32 k = 0; k < nb && pick < 0; k++)
+          if (!placed[k] && head[k] == (i32)k) pick = (i32)k;
+      if (pick < 0) break;
+      c = (u32)pick;
+    }
+    if (out.n != nb) return;
+    bool same = true;
+    for (u32 k = 0; k < nb; k++) same &= out[k] == f->blocks[k];
+    if (same) return;
+    for (u32 k = 0; k < nb; k++) { f->blocks[k] = out[k]; out[k]->id = k; }
+  }
+
   void tidy() {
     for (u32 round = 0; round < 4; round++) {
       changed = false;
@@ -3170,6 +3359,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   if (!level) return;
   Opt o(m, f);
   o.tidy();
+  irCleanup(f);
+  o.layout();
 }
 
 void optimize(IRModule& m, IRFunc* f, u32 level) {
