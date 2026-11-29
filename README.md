@@ -780,6 +780,27 @@ pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 | clang `-O2` | 155.9 M | 88755 | | 1.00x |
 | clang `-O2 -fno-inline` | 40.4 M | 23007 | | 0.26x |
 
+### RISC-V
+
+On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
+Zbs, Zvbb and the vector crypto extensions, no Zicclsm; Sv39 paging), gcc
+16.1, OpenSSL 3.6.2, the first run on RISC-V hardware. gcc for RISC-V has
+no `-march=native`; its native builds take every extension of the ISA in
+`/proc/cpuinfo` gcc accepts. rivr's extension rows are Zba, Zbb, Zvbb and V:
+
+| SHA-256 | MB/s | ns/block | vs gcc |
+|---------|-----:|---------:|-------:|
+| rivr `-O1` | 36.1 | 1772 | 0.49x |
+| C, gcc `-O2` | 74.3 | 861 | 1.00x |
+| OpenSSL (vector crypto) | 798.6 | 80 | 10.7x |
+
+| Dhrystone | Dhrystones/s | DMIPS | vs gcc `-O2` |
+|-----------|-------------:|------:|-------------:|
+| rivr `-O1` | 39.0 M | 22211 | 2.01x |
+| gcc `-O2` | 19.4 M | 11014 | 1.00x |
+| gcc `-O2 -fno-inline` | 12.8 M | 7308 | 0.66x |
+| gcc `-O2 -fno-inline`, byte string loops | 7.6 M | 4304 | 0.39x |
+
 ### UTF-8 kernels
 
 `tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
@@ -810,6 +831,18 @@ accepts), over 1 MiB of ASCII or mixed text (an eighth
 | rivr SVE | 4745 | 1156 | 18440 | 2309 | 4928 | 302 |
 | gcc 15.2 `-O2` | 1997 | 2496 | 1785 | 2496 | 2455 | 346 |
 | gcc `-O3 -march=native` | 18535 | 2424 | 26001 | 12578 | 18502 | 277 |
+
+| SpacemiT K3 | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|-------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr scalar | 858 | 793 | 666 | 999 | 874 | 180 |
+| rivr V | 3044 | 666 | 15425 | 999 | 3044 | 126 |
+| rivr Zba, Zbb, Zvbb, V | 3044 | 666 | 15448 | 999 | 3044 | 126 |
+| gcc 16.1 `-O2` | 999 | 942 | 999 | 999 | 666 | 209 |
+| gcc `-O3`, native ISA | 1998 | 666 | 5810 | 6127 | 1998 | 195 |
+
+On the K3 these loops take whole cycles per byte (666, 999 and 1998 MB/s
+are 3, 2 and 1 cycles at 2.0 GHz). Its vector decoder of mixed text is
+slower than the scalar one.
 
 What the numbers show:
 
@@ -847,6 +880,8 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 | Ryzen 9 9950X3D, gcc 16.1 | 5531 | 3392 | 2340 | 2300 | 880 | 1886 | 3936 | 4865 | 1679 | 965 |
 | Cortex-A720, rivr | 2231 | 975 | 600 | 807 | 210 | 630 | 1191 | 1665 | 357 | 244 |
 | Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
+| SpacemiT K3, rivr | 623 | 515 | 230 | 314 | 90 | 320 | 481 | 666 | 145 | 96 |
+| SpacemiT K3, gcc 16.1 | 998 | 665 | 398 | 291 | 165 | 358 | 498 | 999 | 250 | 200 |
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
 vectorizes the block sums and every image kernel (5 to 40 times the
@@ -889,6 +924,10 @@ operation as written:
 | Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
 | Cortex-A720, rivr NEON | 4596 | 2752 | 4101 | 2828 |
 | Cortex-A720, gcc `-O3 -march=native` | 5391 | 5251 | 4261 | 4356 |
+| K3, rivr scalar | 1073 | 1129 | 1224 | 1361 |
+| K3, gcc `-O2` scalar | 1324 | 1418 | 1577 | 1725 |
+| K3, rivr V | 1469 | 1070 | 1785 | 1343 |
+| K3, gcc `-O3`, native ISA | 826 | 1760 | 879 | 2244 |
 
 Two fixes came from it (Ryzen scalar 5345 -> 8308 rolled): an `i32`
 counter below an `i32` bound needs no sign extension after `+= 1`
@@ -926,6 +965,10 @@ SciMark's MFLOPS:
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
 | Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
 | Cortex-A720, gcc `-O3 -march=native` | 1796 | 2027 | 419 | 2127 | 5147 | 2303 |
+| K3, rivr scalar | 598 | 605 | 216 | 661 | 1167 | 649 |
+| K3, gcc `-O2` scalar | 893 | 673 | 143 | 852 | 1204 | 753 |
+| K3, rivr Zba, Zbb, Zvbb, V | 643 | 605 | 213 | 812 | 1584 | 771 |
+| K3, gcc `-O3`, native ISA | 888 | 1124 | 149 | 175 | 859 | 639 |
 
 ### CoreMark workloads
 
@@ -944,15 +987,16 @@ EEMBC's C files in `tests/bench/coremark` (unchanged, plus a port header and
 `core_run.c` with `iterate` and the setup, renamed per build by
 `coremarkk.h`), which must give the same CRCs:
 
-| iterations/s | Ryzen 9 9950X3D | Cortex-A720 |
-|--------------|----------------:|------------:|
-| rivr `-O1` scalar, first port | 33996 | 13847 |
-| rivr `-O1` scalar | 48057 | 18335 |
-| C `-O2` scalar | 58910 | 24755 |
-| C `-O3 -march=native` | 58563 | 26589 |
+| iterations/s | Ryzen 9 9950X3D | Cortex-A720 | SpacemiT K3 |
+|--------------|----------------:|------------:|------------:|
+| rivr `-O1` scalar, first port | 33996 | 13847 | |
+| rivr `-O1` scalar | 51353 | 18335 (4499fdf) | 9583 |
+| rivr `-O1` Zba, Zbb | | | 9743 |
+| C `-O2` scalar | 59034 | 24755 | 12846 |
+| C `-O3 -march=native` | 58825 | 26589 | 9128 (native ISA) |
 
-rivr runs at 0.82x and 0.74x of gcc `-O2`, from 0.57x and 0.56x for the
-first port. Profiled against EEMBC's C code (perf, rivr's line table),
+rivr runs at 0.87x (Ryzen), 0.74x (Cortex-A720, an earlier build) and
+0.75x (K3) of gcc `-O2`, from 0.57x and 0.56x for the first port. Profiled against EEMBC's C code (perf, rivr's line table),
 the gap closed by generic optimizations: the CRC bit's data-dependent
 diamond if-converted (a budget per side) so its loop unrolls, known and
 demanded bits (masks, shifts), DFA jump threading of the state machine,
@@ -960,9 +1004,14 @@ bounded narrow induction increments, strength reduction of the matrix
 index products, narrow accumulators extended after their loop, and
 rematerialized constants in the register allocator. gcc 15 recognizes
 the bitwise CRC loop as an idiom (`-foptimize-crc`, worth 6% here);
-rivr's bit loop is faster than gcc's own bit loop. What is left: the
-state machine's calls and range checks, sign extensions before 32-bit
-compares, and register pressure in the large inlined matrix code
+rivr's bit loop is faster than gcc's own bit loop. Since then (0.82x to
+0.87x on the Ryzen): compares folded into each select, nested loop headers
+separated so inner loops rotate, 32-bit compares, merged range and
+two-value conditions (the state machine runs as many instructions as
+gcc's), scalar replacement of the list's key. What is left: the matrix
+accumulators gcc keeps in registers (C's type-based aliasing), the
+predictable branch of `matrix_sum` (gcc branches, rivr and clang select),
+and register pressure in the large inlined matrix code and the merge sort
 (intervals are not split).
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
