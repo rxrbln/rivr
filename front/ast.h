@@ -150,6 +150,17 @@ struct StructDecl {
   Slice<Field> fields;
   Vec<Func*> funcs;      // member functions, implicit ones included
   Func* dtor = nullptr;  // explicit, or for members with destructors
+  // single inheritance: the base is a hidden first field (.base), so its
+  // members keep their offsets; a polymorphic struct (virtual member
+  // functions, its own or inherited) points to its vtable (.vptr, in the
+  // first polymorphic struct of the chain)
+  Sym baseName = 0;
+  Loc baseLoc;
+  StructDecl* base = nullptr;
+  u8 poly = 0;               // 0 unknown, 1 checking, 2 yes, 3 no
+  bool membered = false;     // member functions checked, implicit ones made
+  Vec<Func*> slots;          // vtable entries
+  Var* vtable = nullptr;
   u8 life = 0;           // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no
   Type* ty = nullptr;
   u64 size = 0;
@@ -213,6 +224,10 @@ struct Func {
   u8 member = MK_NONE;
   Sym mname = 0;                // its member name
   bool mpub = true;             // not private: usable outside the struct's functions
+  bool isVirtual = false;       // dispatched through the vtable, at slot
+  u32 slot = 0;
+  bool baseCall = false;        // a constructor: : Base(baseArgs)
+  Slice<Expr*> baseArgs;
   Slice<Param> params;
   TypeExpr* retTe = nullptr;
   Type* ret = nullptr;

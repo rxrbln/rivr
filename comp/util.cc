@@ -48,8 +48,16 @@ void StrTab::place(u32 id) {
     if (!table[i]) { table[i] = id + 1; return; }
 }
 
+// Sym 0 is the empty string, so it means "no name" (labels, bases) and no
+// identifier is 0
 Sym StrTab::intern(const char* s, u32 len) {
-  if (!table.n) table.resize(1024);
+  if (!table.n) {
+    table.resize(1024);
+    char* z = (char*)mem.alloc(1, 1);
+    z[0] = 0;
+    ents.push(Ent{z, 0, fnv(z, 0)});
+    place(0);
+  }
   u32 h = fnv(s, len), mask = table.n - 1;
   for (u32 i = h & mask;; i = (i + 1) & mask) {
     u32 id = table[i];

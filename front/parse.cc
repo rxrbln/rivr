@@ -616,6 +616,11 @@ struct Parser {
     if (!d->isUnion) expect(T_STRUCT);
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
+    // struct Derived : Base
+    if (accept(T_COLON)) {
+      d->baseLoc = cur().loc;
+      d->baseName = expect(T_IDENT).sym;
+    }
     expect(T_LBRACE);
     Vec<Field> fs;
     while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
@@ -625,8 +630,9 @@ struct Parser {
       u32 save = i;
       bool fnField = is(T_FN) && skipType() && is(T_IDENT) && at(i + 1).k == T_SEMI;
       i = save;
-      if (!fnField && (is(T_STATIC) || is(T_FN) || is(T_INLINE))) {
-        bool st = accept(T_STATIC);
+      if (!fnField && (is(T_STATIC) || is(T_VIRTUAL) || is(T_FN) || is(T_INLINE))) {
+        bool virt = accept(T_VIRTUAL);
+        bool st = !virt && accept(T_STATIC);
         Func* f = A.make<Func>();
         f->inlineHint = accept(T_INLINE);
         f->loc = cur().loc;
@@ -635,6 +641,7 @@ struct Parser {
         f->mname = expect(T_IDENT).sym;
         f->name = memberSym(d->name, S(f->mname));
         params(f, st ? nullptr : d);
+        f->isVirtual = virt;
         f->body = body();
         member(d, f, st ? MK_STATIC : MK_METHOD, pub);
         continue;
@@ -647,6 +654,18 @@ struct Parser {
         if (n.k == T_IDENT && n.sym != d->name) err(n.loc, "a destructor is named after its struct, '~%s'", S(d->name));
         params(f, d);
         if (dtor && f->params.n > 1) err(f->loc, "a destructor takes no parameters");
+        // Name(params) : Base(args) { ... }
+        if (!dtor && accept(T_COLON)) {
+          Token& b = expect(T_IDENT);
+          if (b.k == T_IDENT && b.sym != d->baseName) err(b.loc, "'%s' is not the base of '%s'", S(b.sym), S(d->name));
+          expect(T_LPAREN);
+          Vec<Expr*> args;
+          if (!is(T_RPAREN))
+            do args.push(expr()); while (accept(T_COMMA));
+          expect(T_RPAREN);
+          f->baseCall = true;
+          f->baseArgs = A.slice(args);
+        }
         f->mname = d->name;
         f->name = dtor ? memberSym(d->name, (std::string("~") + S(d->name)).c_str()) : memberSym(d->name, S(d->name), f->params.n - 1);
         f->body = body();

@@ -13,7 +13,7 @@ static const char* names[T_COUNT] = {
   "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
   "<<<", ">>>", "<<<=", ">>>=",
   "struct", ".", "enum", "inline", "volatile", "sizeof", "alignof", "switch", "case", "default", "union", "null", "for", "pub",
-  "defer", "static", "private",
+  "defer", "static", "private", "virtual",
 };
 
 const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
@@ -116,7 +116,7 @@ struct Lexer {
       {"true", T_TRUE}, {"false", T_FALSE}, {"as", T_AS}, {"struct", T_STRUCT}, {"enum", T_ENUM}, {"inline", T_INLINE},
       {"volatile", T_VOLATILE}, {"sizeof", T_SIZEOF}, {"alignof", T_ALIGNOF},
       {"switch", T_SWITCH}, {"case", T_CASE}, {"default", T_DEFAULT}, {"union", T_UNION}, {"null", T_NULL}, {"for", T_FOR}, {"pub", T_PUB},
-      {"defer", T_DEFER}, {"static", T_STATIC}, {"private", T_PRIVATE},
+      {"defer", T_DEFER}, {"static", T_STATIC}, {"private", T_PRIVATE}, {"virtual", T_VIRTUAL},
     };
     // longest punctuators first
     static const struct { std::string_view s; Tok t; } puncts[] = {

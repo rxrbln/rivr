@@ -1,0 +1,6 @@
+// error: 'M' is not the base of 'N'
+struct M { M() {} }
+struct N {
+    N() : M() {}
+}
+fn main() {}

@@ -74,7 +74,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   public by default; `private` makes one usable only by the struct's
   member functions (per type, like C++), until a better solution; `pub`
   on a member is an error. A struct with a destructor is not copyable
-  (pass pointers). Inheritance and virtual functions come next.
+  (pass pointers).
+- Single inheritance in C++ syntax: `struct D : B`, `D(...) : B(args)`,
+  `virtual fn` in the base; a member function of the same name overrides
+  (no `override` keyword); `B.f()` in D's member functions calls B's.
 
 ## Working rules
 

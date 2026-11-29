@@ -1,0 +1,87 @@
+// exit: 42
+// single inheritance: a derived struct has its base's members (the base
+// part first, so a *Derived is a *Base), its constructor runs the base's
+// first (: Base(args), else the one without arguments), then the members'
+// and its body; destruction the other way round. Virtual member functions
+// dispatch through a pointer by the object's struct, a member function of
+// the same name overrides; Base.f() in a derived one calls the base's
+i64 trail = 0;
+fn note(i64 d) { trail = trail * 10 + d; }
+
+struct Shape {
+    i64 id;
+    Shape(i64 i) { id = i; note(1); }
+    Shape() { id = 9; note(1); }
+    ~Shape() { note(1); }
+    virtual fn i64 area() { 0 }
+    virtual fn i64 sides() { 0 }
+    fn i64 twice() { 2 * area() }           // dispatched through this
+    fn i64 kind() { 1 }                     // not virtual: hidden below
+}
+
+struct Part {
+    Part() { note(2); }
+    ~Part() { note(2); }
+}
+
+struct Square : Shape {
+    i64 s;
+    Part p;
+    Square(i64 len) : Shape(4) { s = len; note(3); }
+    ~Square() { note(3); }
+    fn i64 area() { s * s }
+    fn i64 sides() { 4 }
+    fn i64 kind() { 2 }
+}
+
+struct Cube : Square {
+    Cube(i64 len) : Square(len) {}
+    fn i64 area() { 6 * Square.area() }     // the base's, not dispatched
+}
+
+// no constructor of its own: the base's without arguments, and the vtable
+struct Dot : Shape {
+    fn i64 sides() { 1 }
+}
+
+// the first virtual one below a plain base: the vtable pointer after it
+struct Plain { i64 a; i64 b; }
+struct Tagged : Plain {
+    virtual fn i64 tag() { a + b }
+}
+struct Tagged2 : Tagged {
+    fn i64 tag() { a * b }
+}
+
+fn i64 measure(*Shape p) { p.area() * 10 + p.sides() }
+fn i64 tagOf(*Tagged t) { t.tag() }
+
+fn i64 main() {
+    i64 bad = 0;
+    trail = 0;
+    {
+        Square q(3);
+        if trail != 123 { bad += 1; }       // base, member, body
+        if measure(&q) != 94 || q.id != 4 || q.twice() != 18 { bad += 2; }
+        *Shape s = &q;
+        if s.kind() != 1 || q.kind() != 2 { bad += 4; }
+        trail = 0;
+    }
+    if trail != 321 { bad += 8; }           // body, member, base
+    Cube c(2);
+    if measure(&c) != 244 || c.id != 4 { bad += 16; }
+    Dot d;
+    if measure(&d) != 1 || d.id != 9 { bad += 32; }
+    Tagged2 t;
+    t.a = 6;
+    t.b = 7;
+    Tagged u;
+    u.a = 1;
+    u.b = 2;
+    if tagOf(&t) != 42 || tagOf(&u) != 3 { bad += 64; }
+    [*Shape; 3] all = [&c, &d, &c];
+    i64 sum = 0;
+    for (i64 i = 0; i < 3; i += 1) { sum += all[i].sides(); }
+    if sum != 9 { bad += 128; }
+    42 - bad
+}

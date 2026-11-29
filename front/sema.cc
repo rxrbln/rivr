@@ -150,7 +150,7 @@ struct Sema {
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
-  Sym symSyscall, symMain, symThis;
+  Sym symSyscall, symMain, symThis, symBase, symVptr;
   bool program = true;
 
   Sym symBuiltin[BI_BITCAST + 1];
@@ -158,6 +158,8 @@ struct Sema {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
     symThis = strtab.intern("this");
+    symBase = strtab.intern(".base");
+    symVptr = strtab.intern(".vptr");
     static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "bitcast"};
     for (u32 k = 0; k <= BI_BITCAST; k++) symBuiltin[k] = strtab.intern(names[k]);
   }
@@ -542,6 +544,11 @@ struct Sema {
     got = got->plain();
     want = want->plain();
     if (got == want) return true;
+    // a pointer to a derived struct is one to its bases (at offset 0)
+    if (got->kind == Type::Ptr && want->kind == Type::Ptr && got->elem->plain()->kind == Type::Struct &&
+        want->elem->plain()->kind == Type::Struct && (want->elem->vol || !got->elem->vol))
+      for (StructDecl* b = got->elem->plain()->sd->base; b; b = b->base)
+        if (b == want->elem->plain()->sd) return true;
     return got->kind == Type::Ptr && want->kind == Type::Ptr && want->elem->vol && want->elem->plain() == got->elem->plain();
   }
   bool same(Loc l, Type* got, Type* want) {
@@ -743,12 +750,14 @@ struct Sema {
     if (bad(bt)) return bt;
     Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
     if (st->kind != Type::Struct) { errorAt(e->loc, "field access on '%s', not a struct or union", typeName(bt)); return types.terr; }
-    for (Field& f : st->sd->fields)
-      if (f.name == e->sym) {
-        if (!access(st->sd, f.pub)) denied(e->loc, st->sd, "field", f.name);
-        e->ival = f.off;
-        return st->vol ? types.volat(f.ty) : f.ty;
-      }
+    // the base parts are at offset 0, so are their fields
+    for (StructDecl* d = st->sd; d; d = d->base)
+      for (Field& f : d->fields)
+        if (f.name == e->sym) {
+          if (!access(d, f.pub)) denied(e->loc, d, "field", f.name);
+          e->ival = f.off;
+          return st->vol ? types.volat(f.ty) : f.ty;
+        }
     if (memberFn(st->sd, e->sym)) {
       errorAt(e->loc, "member function '%s' of '%s' is called, not used as a value", S(e->sym), S(st->sd->name));
       return types.terr;
@@ -764,10 +773,119 @@ struct Sema {
       if (f.name == s) return &f;
     return nullptr;
   }
+  // a member function of d or, unless d hides it, of its bases
   static Func* memberFn(StructDecl* d, Sym s) {
-    for (Func* f : d->funcs)
-      if ((f->member == MK_METHOD || f->member == MK_STATIC) && f->mname == s) return f;
+    for (; d; d = d->base)
+      for (Func* f : d->funcs)
+        if ((f->member == MK_METHOD || f->member == MK_STATIC) && f->mname == s) return f;
     return nullptr;
+  }
+  static Field* fieldIn(StructDecl* d, Sym s) {
+    for (; d; d = d->base)
+      if (Field* f = fieldOf(d, s)) return f;
+    return nullptr;
+  }
+  static bool derives(StructDecl* d, StructDecl* b) {
+    for (; d; d = d->base)
+      if (d == b) return true;
+    return false;
+  }
+  // virtual member functions, its own or of a base
+  bool polymorphic(StructDecl* d) {
+    if (d->poly >= 2) return d->poly == 2;
+    if (d->poly == 1) return false;
+    d->poly = 1;
+    bool any = d->base && polymorphic(d->base);
+    for (Func* f : d->funcs) any |= f->isVirtual;
+    d->poly = any ? 2 : 3;
+    return any;
+  }
+  TypeExpr* namedTe(Sym n, Loc l) { TypeExpr* t = m.A.make<TypeExpr>(); t->loc = l; t->name = n; return t; }
+  TypeExpr* ptrTe(TypeExpr* e, Loc l) { TypeExpr* t = m.A.make<TypeExpr>(); t->k = TypeExpr::Ptr; t->loc = l; t->elem = e; return t; }
+  // the base and the vtable pointer as hidden first fields
+  void hierarchy(StructDecl* d) {
+    FileScope fs(curFile, d->loc.file);
+    if (d->baseName) {
+      StructDecl* b = visible(structBySym, d->baseName);
+      if (!b) errorAt(d->baseLoc, "unknown base struct '%s'", S(d->baseName));
+      else if (b->isUnion || d->isUnion) errorAt(d->baseLoc, "unions have no bases and are none");
+      else if (derives(b, d)) errorAt(d->baseLoc, "'%s' derives from itself", S(d->name));
+      else d->base = b;
+    }
+  }
+  void hiddenFields(StructDecl* d) {
+    Vec<Field> fs;
+    if (d->base) {
+      Field f;
+      f.name = symBase;
+      f.loc = d->baseLoc;
+      f.te = namedTe(d->base->name, d->baseLoc);
+      fs.push(f);
+    }
+    if (polymorphic(d) && !(d->base && polymorphic(d->base))) {
+      Field f;
+      f.name = symVptr;
+      f.loc = d->loc;
+      f.te = ptrTe(ptrTe(namedTe(strtab.intern("u8"), d->loc), d->loc), d->loc);
+      fs.push(f);
+    }
+    if (!fs.n) return;
+    for (Field& f : d->fields) {
+      for (StructDecl* b = d->base; b; b = b->base)
+        if (fieldOf(b, f.name)) errorAt(f.loc, "field '%s' hides a field of '%s'", S(f.name), S(b->name));
+      fs.push(f);
+    }
+    d->fields = m.A.slice(fs);
+  }
+  // the vtable: the base's entries, overridden by member functions of the
+  // same name (and signature), then the new virtual ones; a read-only
+  // global of their addresses
+  void vtable(StructDecl* d) {
+    if (d->vtable && d->vtable->state == 2) return;
+    if (d->base) vtable(d->base);
+    if (!polymorphic(d)) return;
+    FileScope fs(curFile, d->loc.file);
+    if (d->base && polymorphic(d->base))
+      for (Func* f : d->base->slots) d->slots.push(f);
+    for (Func* f : d->funcs) {
+      if (f->member != MK_METHOD) continue;
+      bool over = false;
+      for (u32 k = 0; k < d->slots.n && !over; k++) {
+        Func* b = d->slots[k];
+        if (b->mname != f->mname || b->owner == d) continue;
+        over = true;
+        bool same = b->params.n == f->params.n && b->ret == f->ret;
+        for (u32 j = 1; same && j < f->params.n; j++) same = b->params[j].var->ty->plain() == f->params[j].var->ty->plain();
+        if (!same) {
+          errorAt(f->loc, "'%s' overrides '%s' with another signature", S(f->name), S(b->name));
+          noteAt(b->loc, "the virtual member function is here");
+        }
+        f->isVirtual = true;
+        f->slot = k;
+        d->slots[k] = f;
+      }
+      if (!over && f->isVirtual) { f->slot = d->slots.n; d->slots.push(f); }
+    }
+    Var* v = d->vtable;
+    Type* pu8 = types.ptr(types.tu8);
+    v->ty = types.array(pu8, d->slots.n);
+    Expr* lit = mkExpr(EK::ArrayLit, d->loc);
+    Vec<Expr*> es;
+    for (Func* f : d->slots) {
+      Expr* a = mkExpr(EK::Addr, d->loc);
+      a->fn = f;
+      a->ty = pu8;
+      f->used = true;
+      es.push(a);
+    }
+    lit->args = m.A.slice(es);
+    lit->ty = v->ty;
+    Stmt* s = mkStmt(SK::Let, d->loc);
+    s->name = v->name;
+    s->var = v;
+    s->e = lit;
+    m.globals.push(s);
+    v->state = 2;
   }
   static bool hasCtors(StructDecl* d) {
     for (Func* f : d->funcs) if (f->member == MK_CTOR) return true;
@@ -823,6 +941,20 @@ struct Sema {
     if (b->k == EK::Name && b->sym != symThis && !lookup(b->sym))
       if (StructDecl* d = visible(structBySym, b->sym)) {
         Func* f = memberFn(d, fe->sym);
+        // Base.f(args) in a member function of a derived struct: Base's f
+        // for this, not dispatched
+        if (f && f->member == MK_METHOD && fn && fn->owner && fn->member != MK_STATIC && derives(fn->owner, d)) {
+          if (!access(f->owner, f->mpub)) denied(fe->loc, f->owner, "member function", fe->sym);
+          Vec<Expr*> args;
+          Expr* t = mkExpr(EK::Name, fe->loc);
+          t->sym = symThis;
+          args.push(t);
+          for (Expr* a : e->args) args.push(a);
+          e->args = m.A.slice(args);
+          e->a = nullptr;
+          e->fn = f;
+          return resolvedCall(e, 0);
+        }
         if (!f || f->member != MK_STATIC) {
           errorAt(fe->loc, "'%s' has no static member function '%s'", S(d->name), S(fe->sym));
           for (Expr* a : e->args) expr(a, nullptr);
@@ -838,7 +970,10 @@ struct Sema {
     Func* f = st->kind == Type::Struct ? memberFn(st->sd, fe->sym) : nullptr;
     // a field of a function type is called through
     if (!f) { fe->ty = field(fe, bt); return callThrough(e, bad(fe->ty) ? fe->ty : fe->ty->plain()); }
-    if (!access(st->sd, f->mpub)) denied(fe->loc, st->sd, "member function", fe->sym);
+    if (!access(f->owner, f->mpub)) denied(fe->loc, f->owner, "member function", fe->sym);
+    // through a pointer a virtual one is called through the vtable:
+    // ((fn) p.vptr[slot])(p, args); on an object its own (its type known)
+    if (f->isVirtual && bt->kind == Type::Ptr) return virtualCall(e, b, bt, f);
     Vec<Expr*> args;
     if (f->member != MK_STATIC) {
       Expr* self = b;
@@ -857,10 +992,58 @@ struct Sema {
     e->fn = f;
     return resolvedCall(e, f->member != MK_STATIC ? 1 : 0);
   }
+  // evaluated twice without a difference: no calls
+  static bool pure(Expr* x) {
+    switch (x->k) {
+    case EK::Name: case EK::Int: case EK::Null: case EK::Addr: return true;
+    case EK::Field: case EK::Deref: case EK::AddrOf: case EK::Cast: return pure(x->a);
+    case EK::Index: case EK::Binary: return pure(x->a) && pure(x->b);
+    default: return false;
+    }
+  }
+  // the object is read for its vtable and passed as this
+  Type* virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
+    if (!pure(b)) {
+      errorAt(e->loc, "a virtual call needs its object in a variable, a field or an element");
+      for (Expr* a : e->args) expr(a, nullptr);
+      return f->ret;
+    }
+    Expr* vp = mkExpr(EK::Field, e->loc);
+    vp->a = b;
+    vp->sym = symVptr;
+    vp->ty = field(vp, bt);
+    Expr* k = mkExpr(EK::Int, e->loc);
+    k->ival = f->slot;
+    k->ty = types.ti64;
+    Expr* ix = mkExpr(EK::Index, e->loc);
+    ix->a = vp;
+    ix->b = k;
+    ix->ty = types.ptr(types.tu8);
+    Expr* c = mkExpr(EK::Cast, e->loc);
+    c->a = ix;
+    c->ty = f->ty;
+    Vec<Expr*> args;
+    args.push(b);
+    for (Expr* a : e->args) args.push(a);
+    if (args.n != f->params.n) {
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(f->mname), f->params.n - 1, f->params.n == 2 ? "" : "s", args.n - 1);
+      noteAt(f->loc, "'%s' declared here", S(f->mname));
+    }
+    for (u32 j = 1; j < args.n; j++) {
+      if (j >= f->params.n) { expr(args[j], nullptr); continue; }
+      Type* pt = f->params[j].var->ty;
+      same(args[j]->loc, value(args[j], pt), pt);
+    }
+    e->args = m.A.slice(args);
+    e->a = c;
+    e->fn = nullptr;
+    return f->ret;
+  }
+
   // in a member function, a name not declared locally may be a field:
   // this.name; 1 when rewritten, 2 when reported
   int implicitField(Expr* e) {
-    if (!fn || !fn->owner || lookupLocal(e->sym) || !fieldOf(fn->owner, e->sym)) return 0;
+    if (!fn || !fn->owner || lookupLocal(e->sym) || !fieldIn(fn->owner, e->sym)) return 0;
     if (fn->member == MK_STATIC) {
       errorAt(e->loc, "field '%s' used in the static member function '%s'", S(e->sym), S(fn->mname));
       return 2;
@@ -926,6 +1109,15 @@ struct Sema {
   // (by their default constructor), members with destructors destroyed
   // after the destructor's body, last first
   void members(StructDecl* d) {
+    if (d->membered) return;
+    d->membered = true;
+    // the base's and the members' implicit constructors and destructors first
+    if (d->base) members(d->base);
+    for (Field& fl : d->fields) {
+      Type* t = fl.ty ? fl.ty->plain() : nullptr;
+      while (t && t->kind == Type::Array) t = t->elem->plain();
+      if (t && t->kind == Type::Struct) members(t->sd);
+    }
     FileScope fs(curFile, d->loc.file);
     for (u32 k = 0; k < d->funcs.n; k++) {
       Func* f = d->funcs[k];
@@ -953,6 +1145,15 @@ struct Sema {
     for (Field& fl : d->fields) {
       Type* t = fl.ty ? fl.ty->plain() : nullptr;
       if (!t) continue;
+      // the base part has its own constructor call, with arguments
+      if (fl.name == symBase) {
+        if (needsDtor(d->base)) {
+          Stmt* s = mkStmt(SK::Expr, fl.loc);
+          s->e = mkCall(d->base->dtor, addrOfField(fl.name, fl.loc), fl.loc);
+          dtors.push(s);
+        }
+        continue;
+      }
       Type* e = t;
       while (e->kind == Type::Array) e = e->elem->plain();
       if (e->kind != Type::Struct) continue;
@@ -985,12 +1186,55 @@ struct Sema {
       v.push(d->dtor->body);
       d->dtor->body = mkBlock(v, d->dtor->loc);
     }
-    if (inits.n) {
+    bool poly = polymorphic(d), baseCtor = d->base && hasCtors(d->base);
+    if (poly) {
+      Var* v = m.A.make<Var>();
+      v->name = strtab.intern((std::string(S(d->name)) + ".vtable").c_str());
+      v->loc = d->loc;
+      v->global = v->read = v->mem = true;
+      v->state = 1;
+      d->vtable = v;
+    }
+    for (Func* f : d->funcs)
+      if (f->member == MK_CTOR && f->baseCall && !baseCtor)
+        errorAt(f->loc, d->base ? "'%s' has no constructor" : "'%s' has no base", S(d->base ? d->base->name : d->name));
+    if (inits.n || poly || baseCtor) {
       if (!hasCtors(d)) implicitMember(d, MK_CTOR);
       for (Func* f : d->funcs) {
         if (f->member != MK_CTOR) continue;
-        // each constructor its own statements: they name its 'this'
+        // each constructor its own statements: they name its 'this'; the
+        // base first, then this struct's vtable, the members, the body
         Vec<Stmt*> v;
+        if (baseCtor) {
+          u32 n = f->baseCall ? f->baseArgs.n : 0;
+          Func* c = ctorFor(d->base, n);
+          if (!c) errorAt(f->loc, "'%s' has no constructor with %u argument%s", S(d->base->name), n, n == 1 ? "" : "s");
+          else {
+            if (!c->mpub) errorAt(f->loc, "the constructor of '%s' is private", S(d->base->name));
+            Stmt* s = mkStmt(SK::Expr, f->loc);
+            Expr* call = mkExpr(EK::Call, f->loc);
+            call->fn = c;
+            Vec<Expr*> args;
+            Expr* t = mkExpr(EK::Name, f->loc);
+            t->sym = symThis;
+            args.push(t);
+            for (u32 k = 0; k < n; k++) args.push(f->baseArgs[k]);
+            call->args = m.A.slice(args);
+            s->e = call;
+            v.push(s);
+          }
+        }
+        if (poly) {
+          Stmt* s = mkStmt(SK::Assign, f->loc);
+          s->lhs = mkExpr(EK::Field, f->loc);
+          s->lhs->a = mkExpr(EK::Name, f->loc);
+          s->lhs->a->sym = symThis;
+          s->lhs->sym = symVptr;
+          s->e = mkExpr(EK::Addr, f->loc);
+          s->e->var = d->vtable;
+          s->e->ty = types.ptr(types.ptr(types.tu8));
+          v.push(s);
+        }
         for (Init& in : inits) {
           Stmt* s = mkStmt(SK::Expr, in.loc);
           s->e = mkCall(in.c, addrOfField(in.field, in.loc), in.loc);
@@ -1104,7 +1348,7 @@ struct Sema {
         return memberCall(e);
       }
     // and a field of a function type is called through: this.f(args)
-    if (fn && fn->owner && fn->member != MK_STATIC && !lookupLocal(e->sym) && fieldOf(fn->owner, e->sym)) {
+    if (fn && fn->owner && fn->member != MK_STATIC && !lookupLocal(e->sym) && fieldIn(fn->owner, e->sym)) {
       Expr* fe = mkExpr(EK::Field, e->loc);
       fe->sym = e->sym;
       fe->a = mkExpr(EK::Name, e->loc);
@@ -1760,6 +2004,10 @@ struct Sema {
       if (EnumDecl* prev = declare(enumBySym, d->name, d)) { redefined(d, prev, "type"); continue; }
       enumType(d);
     }
+    for (StructDecl* d : m.structs)
+      if (d->ty) hierarchy(d);
+    for (StructDecl* d : m.structs)
+      if (d->ty) hiddenFields(d);
     for (StructDecl* d : m.structs) layout(d);
     for (StructDecl* d : m.structs)
       if (d->ty) members(d);
@@ -1797,6 +2045,8 @@ struct Sema {
       f->ty = types.fn(f->ret->plain(), pts);
       scope.clear();
     }
+    for (StructDecl* d : m.structs)
+      if (d->ty) vtable(d);
     for (EnumDecl* d : m.enums)
       if (d->ty && !d->valued) enumValues(d);
     fn = nullptr;

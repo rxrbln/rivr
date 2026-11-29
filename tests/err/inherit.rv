@@ -1,0 +1,38 @@
+// flags: --error-limit 0
+// error: unknown base struct 'Nope'
+// error: 'H' derives from itself
+// error: field 'x' hides a field of 'B'
+// error: 'B' has no constructor with 0 arguments
+// error: the constructor of 'P' is private
+// error: 'D.f' overrides 'B.f' with another signature
+// error: field 'secret' of 'B' is private
+// error: a virtual call needs its object in a variable, a field or an element
+struct B {
+    private i64 secret;
+    i64 x;
+    B(i64 v) { x = v; }
+    virtual fn i64 f(i64 a) { a }
+}
+struct D : B {
+    i64 x;
+    D() : B(1) {}
+    fn i64 f(bool a) { 0 }
+    fn i64 peek() { secret }
+}
+struct E : B {
+    E() {}
+}
+struct G : Nope {}
+struct P {
+    private P() {}
+}
+struct Q : P {
+    Q() {}
+}
+struct H : H {}
+fn *B get(*B b) { b }
+fn main() {
+    D d;
+    *B p = &d;
+    i64 r = get(p).f(1);
+}

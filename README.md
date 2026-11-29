@@ -1279,10 +1279,45 @@ fn i64 main() {
   now. A
   struct with a destructor (its own or of a field) cannot be copied: not
   initialized from or assigned another value, nor passed or returned by
-  value (pass a pointer). Not yet: arrays and globals of such types,
-  inheritance and virtual member functions (next). After inlining objects
-  cost nothing: a local used through its member functions is promoted to
-  registers like any struct.
+  value (pass a pointer). Not yet: arrays and globals of such types.
+  After inlining objects cost nothing: a local used through its member
+  functions is promoted to registers like any struct.
+- **Inheritance and virtual member functions** (single inheritance, C++
+  syntax):
+
+  ```
+  struct Shape {
+      i64 id;
+      Shape(i64 i) { id = i; }
+      virtual fn i64 area() { 0 }
+  }
+  struct Square : Shape {
+      i64 s;
+      Square(i64 len) : Shape(4) { s = len; }
+      fn i64 area() { s * s }               // overrides: the same name
+  }
+  *Shape p = &q;  p.area();                 // Square.area
+  ```
+
+  The base is a hidden first field, so a derived struct has its base's
+  fields and member functions at the same offsets and a `*Square` is a
+  `*Shape` (an implicit conversion of pointers, no adjustment). A
+  constructor runs the base's first (`: Shape(args)`, else the one
+  without arguments), then sets the vtable, constructs the members and
+  runs its body; the destructor's body runs before the members' and the
+  base's destructors. A member function with the name of a base's virtual
+  one overrides it (the same signature, else an error); a field may not
+  hide a base's field, private members stay the base's. The first
+  polymorphic struct of a chain gets a hidden vtable pointer, each
+  polymorphic struct a read-only table of its virtual member functions
+  (the base's entries first); a call through a pointer (or `this`) loads
+  the entry and calls it, a call on an object of known struct calls
+  directly, and `Shape.area()` in a derived member function calls the
+  base's. All of it desugars to core fields, globals of function
+  addresses, loads and indirect calls; the optimizer forwards the vtable
+  pointer a constructor stored and folds a load of a function's address
+  from relocated read-only data, so a virtual call on an object whose
+  struct is known becomes a direct call.
 - **Unions:** `union Bits { f64 d; u64 u; [u32; 2] w; }` declares fields
   that share their storage, all at offset 0, as in C: the size is the
   largest field's, rounded up to the largest alignment. Reading another

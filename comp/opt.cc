@@ -103,12 +103,27 @@ struct Opt {
     }
     return true;
   }
-  // a load of read-only data at a constant address is its value
+  // a load of read-only data at a constant address is its value; of a
+  // function's address in relocated read-only data (a vtable) the function
   bool foldLoad(Inst* i) {
     if (i->vol) return false;
     i64 off;
     Inst* b = addrBase(i->args[0], off);
     u64 v;
+    if (b->op == Op::Global && i->ty == IT_W && i->size * 8u == M.wordBits) {
+      const Global& gl = M.globals[(u32)b->imm];
+      if (gl.sect == Global::RELRO || gl.sect == Global::RODATA)
+        for (const GlobalRef& r : gl.refs)
+          if (r.func && !r.addend && (i64)r.off == off) {
+            i->op = Op::Func;
+            i->imm = r.index;
+            for (Inst* a : i->args) removeUser(a, i);
+            i->args.clear();
+            i->size = 0;
+            changed = true;
+            return true;
+          }
+    }
     if (b->op != Op::Global || !rodata((u32)b->imm, off, i->size, v)) return false;
     if (isFloatTy(i->ty)) { toConst(i, (i64)v, i->ty); return true; }
     if (i->ty != IT_W) return false;
