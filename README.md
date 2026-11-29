@@ -1025,21 +1025,24 @@ expansion, and RISC-V shifts a 32-bit zero extended value right by
 
 ### IA-64
 
-The first numbers of the IA-64 backend, on an HP rx2660 (Itanium 2 9140M,
-1.67 GHz, CPU 6, gcc 16.1 `-O2`), `make bench REMOTE=... PIN=6`; rivr
-`-O1` bundles in program order, without scheduling yet:
+On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
+`make bench REMOTE=... PIN=6`. The first numbers bundled in program order
+without scheduling; the current ones have the list scheduler, data
+speculation, if-conversion, counted loops, software pipelining with
+versioning and vectors (the machine runs other jobs on other CPUs):
 
-| benchmark | rivr | gcc -O2 | ratio |
-|---|---:|---:|---:|
-| Dhrystone (DMIPS) | 592 | 6005 | 0.10x |
-| SHA-256 (MB/s) | 29.9 | 59.4 | 0.50x |
-| image rgba-y / blur (Mpixel/s) | 23 / 17 | 106 / 164 | 0.22x / 0.10x |
-| UTF-8 valid-m (MB/s) | 111 | 151 | 0.74x |
-| Adler-32 sums (MB/s) | 73 | 180 | 0.41x |
-| LINPACK 100 (MFLOPS) | 167 | 217 | 0.77x |
-| SciMark composite (MFLOPS) | 137 | 214 | 0.64x |
-| CoreMark workloads (iter/s) | 3485 | 4950 | 0.70x |
-| Richards (ms, C++ -O2) | 370 | 178 | 0.48x |
+| benchmark | first | rivr now | gcc -O2 | ratio |
+|---|---:|---:|---:|---:|
+| Dhrystone (DMIPS) | 592 | 10926 | 5998 | 1.82x |
+| SHA-256 (MB/s) | 29.9 | 36.6 | 59.4 | 0.62x |
+| image rgba-y / blur (Mpixel/s) | 23 / 17 | 76 / 97 | 104 / 164 | 0.73x / 0.59x |
+| UTF-8 lead, vectors (MB/s) | - | 2175 | 345 | 6.3x |
+| UTF-8 valid-m (MB/s) | 111 | 117 | 151 | 0.77x |
+| Adler-32 sums (MB/s) | 73 | 82 | 180 | 0.46x |
+| LINPACK 100 / 100-u (MFLOPS) | 167 | 196 / 191 | 217 / 248 | 0.90x / 0.77x |
+| SciMark composite (MFLOPS) | 137 | 177 | 214 | 0.83x |
+| CoreMark workloads (iter/s) | 3485 | 3785 | 4948 | 0.76x |
+| Richards (ms, C++ -O2) | 370 | 347 | 178 | 0.51x |
 
 ### UTF-8 kernels
 
