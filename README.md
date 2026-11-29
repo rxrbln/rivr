@@ -203,6 +203,21 @@ Working end to end on all targets:
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
   its variables, for debug information. `-O0` never inlines.
+- In-out argument promotion (`-O1`, after inlining, `comp/argpromote.cc`):
+  copy-in/copy-out (value-result, Ada's `in out`) for a pointer
+  parameter of a private function whose address is never taken, when the
+  function only loads and stores one scalar at offset 0 through it and
+  every call passes a stack slot of the caller that is otherwise only
+  loaded and stored the same way (or passed at that position to other
+  calls of the function): no other pointer reaches that memory during the
+  call. The parameter becomes the value, every return also returns it
+  (several results, each in its register, else nothing changes), the
+  callers load their slot before the call and store the result after it;
+  slot promotion then keeps both sides in registers. The read-only case
+  is LLVM's ArgumentPromotion and GCC's IPA-SRA. C-style CoreMark's
+  `core_state_transition(**u8 instr, ...)` returns its state and the
+  pointer this way; debug markers of the pointer become unavailable, so
+  `-g` keeps the code.
 - AArch64 fuses a word multiplication only a sum or difference uses into
   `madd`/`msub` (remainders too), and starts loops (blocks a later block
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
@@ -1828,6 +1843,7 @@ fn i64 main() {
 | `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
+| `comp/argpromote.cc` | In-out pointer parameters as values and results (`-O1`) |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
 | `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |

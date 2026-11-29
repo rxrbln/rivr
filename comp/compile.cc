@@ -85,7 +85,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.prefetchLine = T.prefetchLine;
   lowerModule(m, M);
   exitOnErrors();
-  if (opt.optLevel) inlineCalls(M, !opt.object);
+  if (opt.optLevel) { inlineCalls(M, !opt.object); promoteArgs(M); }
   escapeAnalysis(M, !opt.object);
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);

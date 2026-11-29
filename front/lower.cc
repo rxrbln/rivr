@@ -1411,6 +1411,7 @@ struct Lower {
       return a;
     };
     sretPtr = sig.sret ? arg(IT_W) : nullptr;
+    f->sret = sig.sret;
     for (AbiPart& p : sig.params)
       for (AbiPiece& x : p.pieces) pargs.push(arg(x.ty));
     f->nparams = f->paramTy.n;
