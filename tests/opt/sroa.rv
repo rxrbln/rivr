@@ -1,0 +1,21 @@
+// exit: 42
+// a struct whose address only an inlined function takes (CoreMark's
+// core_list_find): its fields become values (scalar replacement), the
+// zeroing of the declaration split at them, so no slot is left
+// ir-count: 0 = slot
+struct Key { i16 a; i16 b; }
+fn i64 find(*i64 v, i64 n, *Key k) {
+    for (i64 i = 0; i < n; i += 1) { if v[i] == k.b as i64 { return i; } }
+    -1
+}
+fn i64 total(*i64 v, i64 n) {
+    Key k;
+    i64 s = k.a as i64;
+    for (i16 t = 1; t < 8; t += 1) {
+        k.b = t;
+        s += find(v, n, &k) + 1;
+    }
+    s
+}
+[i64; 5] vals = [3, 9, 4, 7, 1];
+fn i64 main() { total(&vals[0], 5) + 29 }

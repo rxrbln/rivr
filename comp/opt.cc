@@ -1328,6 +1328,131 @@ struct Opt {
   // stores define it, its loads use what reaches them, the SSA repair joins
   // them with phis, slots start zeroed. A variable kept in it is described
   // by markers at the stores instead.
+  // Scalar replacement of aggregates (LLVM's SROA): a slot only loaded and
+  // stored at its address plus constants, one size per offset and no two
+  // accesses overlapping in part, gets a slot of its own per accessed field,
+  // which promote() makes a value (a struct only inlined code took the
+  // address of). A store of an integer constant over whole fields (the
+  // zeroing of a declaration) becomes one per field, of its bytes there.
+  // Its debug variable becomes unavailable.
+  void sroa() {
+    u32 ns = f->slots.n;
+    struct Acc { Inst* u; i64 off; };
+    Vec<u8> bad;
+    bad.resize(ns);
+    Vec<Vec<Acc>> acc;
+    acc.resize(ns);
+    Vec<u8> offset;  // an access through slot + constant
+    offset.resize(ns);
+    auto access = [&](Inst* u, Inst* a) {
+      return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
+    };
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != Op::Slot) continue;
+        u32 s = (u32)i->imm;
+        for (Inst* u : i->users) {
+          if (u->op == Op::DbgValue) continue;
+          if (access(u, i)) { acc[s].push(Acc{u, 0}); continue; }
+          if (u->op != Op::Add || u->args[0] != i || !isC(u->args[1]) || u->args[1]->imm < 0) { bad[s] = 1; continue; }
+          offset[s] = 1;
+          for (Inst* w : u->users) {
+            if (w->op == Op::DbgValue) continue;
+            if (access(w, u)) acc[s].push(Acc{w, u->args[1]->imm});
+            else bad[s] = 1;
+          }
+        }
+      }
+    auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
+    for (u32 s = 0; s < ns; s++) {
+      if (bad[s] || !acc[s].n) continue;
+      // constant stores spanning more than one field split at the fields
+      Vec<Acc> a, wide;
+      for (Acc& x : acc[s]) (cstore(x.u) ? wide : a).push(x);
+      for (Acc& w : wide) {
+        bool field = false;
+        for (Acc& x : a) field |= x.off == w.off && x.u->size == w.u->size;
+        if (field) a.push(w);
+      }
+      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      // fields: one size per offset, inside the slot, apart from each other
+      u32 groups = 0;
+      bool ok = true;
+      for (u32 k = 0; k < a.n && ok; k++) {
+        if (a[k].off + a[k].u->size > (i64)f->slots[s].size) ok = false;
+        if (!k || a[k].off != a[k - 1].off) groups++;
+        else if (a[k].u->size != a[k - 1].u->size) ok = false;
+        if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off) ok = false;
+      }
+      // a wide store covers fields whole or not at all
+      Vec<Acc> split;
+      for (Acc& w : wide) {
+        bool field = false;
+        for (Acc& x : a) field |= x.u == w.u;
+        if (field) continue;
+        for (u32 k = 0; k < a.n && ok; k++) {
+          if (k && a[k].off == a[k - 1].off) continue;
+          i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
+          if (hi <= wl || lo >= wh) continue;
+          if (lo < wl || hi > wh) ok = false;
+        }
+        split.push(w);
+      }
+      if (!ok || (groups == 1 && !offset[s] && !split.n)) continue;
+      // each field a wide store covers gets the constant's bytes there
+      Vec<Acc> made;
+      for (Acc& w : split) {
+        u64 v = (u64)w.u->args[1]->imm;
+        u32 n = w.u->size;
+        for (u32 k = 0; k < a.n; k++) {
+          if (k && a[k].off == a[k - 1].off) continue;
+          i64 lo = a[k].off;
+          u32 fs = a[k].u->size;
+          if (lo < w.off || lo + fs > w.off + n) continue;
+          u64 fv = 0;
+          for (u32 j = 0; j < fs; j++) {
+            u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
+            u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
+            fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
+          }
+          // before the wide store; its address becomes the field's slot below
+          u32 at = 0;
+          while (w.u->bb->insts[at] != w.u) at++;
+          Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
+          st->size = (u8)fs;
+          addArg(st, w.u->args[0]);
+          addArg(st, constBefore(st, canonW((i64)fv, M.wordBits), IT_W));
+          made.push(Acc{st, lo});
+        }
+        kill(w.u);
+      }
+      for (Acc& x : made) a.push(x);
+      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      Block* entry = f->blocks[0];
+      Inst* ns2 = nullptr;
+      for (u32 k = 0; k < a.n; k++) {
+        if (!k || a[k].off != a[k - 1].off) {
+          u32 sz = a[k].u->size;
+          f->slots.push(Slot{sz, sz});
+          ns2 = insertAt(entry, 0, Op::Slot, IT_W, f->loc);
+          ns2->imm = f->slots.n - 1;
+        }
+        setArg(a[k].u, 0, ns2);
+      }
+      // markers of the old slot's address describe nothing now
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::DbgValue)
+            for (Inst* x : i->args)
+              if (x->op == Op::Slot && x->imm == (i64)s) { kill(i); break; }
+      for (DbgVar& v : f->dbgVars)
+        if (v.slot == (i32)s) v.slot = -1;
+      f->slots[s].size = 0;
+      f->slots[s].align = 1;
+      changed = true;
+    }
+  }
+
   void promote() {
     u32 ns = f->slots.n;
     Vec<u8> bad, kind, sizes;
@@ -2704,6 +2829,7 @@ struct Opt {
       irCleanup(f);
       loads();
       irCleanup(f);
+      sroa();
       promote();
       deadSlots();
       irCleanup(f);

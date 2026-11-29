@@ -278,7 +278,13 @@ Working end to end on all targets:
   an SSA value: the stores define it, the SSA repair joins them with phis.
   Its variable is then described by debug markers at the stores. A slot
   that is only written (nothing reads it, its address does not escape)
-  loses its stores. Both slots shrink to nothing in the frame.
+  loses its stores. Both slots shrink to nothing in the frame. Before,
+  scalar replacement of aggregates (LLVM's SROA) gives a slot accessed only
+  at its address plus constants, one size per offset and no accesses
+  overlapping in part, a slot per field (a struct an inlined function took
+  the address of); a store of an integer constant over whole fields, as
+  the zeroing of a declaration, becomes one per field. The struct's debug
+  variable is then unavailable.
 - A sign-extending load whose users read no more than the loaded bits
   zero extends instead, the plain form on every target (`movl` instead of
   `movslq`, `lhz` instead of `lha`). An extension of a load that already
