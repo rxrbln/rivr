@@ -191,13 +191,17 @@ Working end to end on all targets:
   operations per path; the copies at most double the function). The copies may leave loops
   irreducible, so only the later passes see them.
 - Merged conditions (`-O1`, LLVM's SimplifyCFG FoldBranchToCommonDest
-  with InstCombine's merging of compare ranges): a branch on a compare of
-  `x` with a constant to O or to a block that only branches on another
-  such compare of `x` to O or elsewhere goes to O for the union of both
-  sets. The sets are wrapped intervals of words, so the union or its
-  complement is one compare, `(x - lo) <=u len` (`c >= '0' && c <= '9'`),
-  or two values a power of two d apart, `((x - lo) & ~d) == 0`, or
-  `(x & ~d) == lo` where lo lacks d (`c == 'E' || c == 'e'`).
+  and switch lowering by clusters): a chain of branches on compares of
+  `x` with constants, each to a common target O or on to the next, goes
+  to O for the union of their sets. The sets are kept as intervals of
+  words; the union or its complement, whichever needs fewer, is tested one
+  interval per branch, `(x - lo) <=u len` (`c >= '0' && c <= '9'`), two
+  values a power of two d apart in one, `((x - lo) & ~d) == 0` or
+  `(x & ~d) == lo` (`c == 'E' || c == 'e'`); `st == 3 || st == 0 || st
+  == 1` becomes `st <=u 1` and `st == 3`. The prefix of a chain that saves
+  the most branches is taken. (A bit test of the set instead cost
+  Richards 16% more instructions: the chain usually ends at its first
+  compare.)
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
   sides each have at most three operations (so the path not taken adds at
   most three) that are pure, read no memory and

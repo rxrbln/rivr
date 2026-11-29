@@ -489,99 +489,227 @@ struct Opt {
     if (s.lo + s.len == m) return op(Op::LeU, k(s.lo), x);
     return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), k(s.len));
   }
+  // a set of words as sorted intervals [lo, hi], disjoint and not adjacent
+  struct Range { u64 lo, hi; };
+  void toRanges(Ival s, Vec<Range>& r) {
+    u64 m = wmask();
+    r.clear();
+    if (s.len == m) { r.push(Range{0, m}); return; }
+    u64 hi = (s.lo + s.len) & m;
+    if (hi >= s.lo) r.push(Range{s.lo, hi});
+    else { r.push(Range{0, hi}); r.push(Range{s.lo, m}); }
+  }
+  void uniteRanges(Vec<Range>& a, const Vec<Range>& b) {
+    for (const Range& x : b) a.push(x);
+    msort(a, [](const Range& x, const Range& y) { return x.lo < y.lo; });
+    u32 k = 0;
+    for (u32 i = 0; i < a.n; i++) {
+      if (k && (a[k - 1].hi == wmask() || a[i].lo <= a[k - 1].hi + 1)) { if (a[i].hi > a[k - 1].hi) a[k - 1].hi = a[i].hi; }
+      else a[k++] = a[i];
+    }
+    a.resize(k);
+  }
+  void complementRanges(const Vec<Range>& a, Vec<Range>& c) {
+    u64 m = wmask(), next = 0;
+    c.clear();
+    for (const Range& x : a) {
+      if (x.lo > next) c.push(Range{next, x.lo - 1});
+      if (x.hi == m) return;
+      next = x.hi + 1;
+    }
+    c.push(Range{next, m});
+  }
+  // the set as one wrapped interval
+  bool asIval(const Vec<Range>& r, Ival& s) {
+    u64 m = wmask();
+    if (r.n == 1) { s = Ival{r[0].lo, r[0].hi - r[0].lo}; return true; }
+    if (r.n == 2 && !r[0].lo && r[1].hi == m) { s = Ival{r[1].lo, (r[0].hi - r[1].lo) & m}; return true; }
+    return false;
+  }
+  Inst* op2(Block* A, Op o, Inst* a, Inst* b) {
+    Inst* t = A->term();
+    Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc);
+    addArg(i, a);
+    addArg(i, b);
+    return i;
+  }
+  Inst* kBefore(Block* A, u64 v) { return constBefore(A->term(), canonW((i64)(v & wmask()), M.wordBits), IT_W); }
+  // a test of one compare: an interval, or the values lo and lo + d (a
+  // power of two)
+  struct Test { Ival iv; u64 d; };
+  // the set as such tests: intervals (one wrapping around the end), pairs
+  void testsOf(const Vec<Range>& r, Vec<Test>& t) {
+    u64 m = wmask();
+    t.clear();
+    u32 from = 0, to = r.n;
+    if (r.n >= 2 && !r[0].lo && r[r.n - 1].hi == m) {
+      t.push(Test{Ival{r[r.n - 1].lo, (r[0].hi - r[r.n - 1].lo) & m}, 0});
+      from = 1;
+      to = r.n - 1;
+    }
+    for (u32 k = from; k < to; k++) {
+      if (k + 1 < to && r[k].lo == r[k].hi && r[k + 1].lo == r[k + 1].hi) {
+        u64 d = r[k + 1].lo - r[k].lo;
+        if (!(d & (d - 1))) { t.push(Test{Ival{r[k].lo, 0}, d}); k++; continue; }
+      }
+      t.push(Test{Ival{r[k].lo, r[k].hi - r[k].lo}, 0});
+    }
+  }
+  // one test before A's terminator: an interval, or a pair
+  // (x - lo) & ~d == 0, x & ~d == lo where lo lacks d
+  Inst* emitTest(Block* A, Inst* x, const Test& te) {
+    if (!te.d) return inSet(A, x, te.iv);
+    u64 lo = te.iv.lo, d = te.d;
+    Inst* v = x;
+    if (lo & d) { v = op2(A, Op::Add, x, kBefore(A, 0 - lo)); lo = 0; }
+    Inst* km = kBefore(A, ~d), *kl = kBefore(A, lo);
+    return op2(A, Op::Eq, op2(A, Op::And, v, km), kl);
+  }
+  // A chain of branches on compares of x with constants, each to O or to
+  // the next, the last one to F: x reaches O for the union of the sets
+  // (LLVM's FoldBranchToCommonDest and switch lowering by clusters). The
+  // set or its complement, whichever needs fewer, is tested one interval
+  // per branch (c >= '0' && c <= '9' one, st == 3 || st == 0 || st == 1
+  // two); the prefix of the chain that saves the most branches.
   void mergeConditions() {
     u64 m = wmask();
-    for (Block* A : f->blocks) {
+    Vec<Block*> chain, finals;
+    Vec<Vec<Range>> sets;
+    Vec<Range> q, cur, neg;
+    Vec<Test> ts, tn;
+    for (u32 ai = 0; ai < f->blocks.n; ai++) {
+      Block* A = f->blocks[ai];
       Inst* ta = A->term();
-      if (!ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1]) continue;
+      // blocks a merge left without a way in keep their branches until cleanup
+      if ((A != f->blocks[0] && !A->preds.n) || !ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1]) continue;
       for (u32 bi = 0; bi < 2; bi++) {
-        Block* B = ta->tgt[bi], *O = ta->tgt[1 - bi];
-        Inst* tb = B->term();
-        if (B == A || B->preds.n != 1 || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1]) continue;
-        u32 oi = tb->tgt[0] == O ? 0 : tb->tgt[1] == O ? 1 : 2;
-        if (oi == 2) continue;
-        Block* F = tb->tgt[1 - oi];
-        if (F == B) continue;
-        Inst* c2 = tb->args[0];
-        u32 uses = 0;
-        for (Inst* u2 : c2->users) uses += u2->op != Op::DbgValue;
-        bool only = c2->bb == B && uses == 1;
-        for (Inst* i : B->insts)
-          only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
-        Inst* x1, *x2;
-        Ival p, q, u;
-        if (!only || !condSet(ta->args[0], x1, p) || !condSet(c2, x2, q) || x1 != x2 || isC(x1) || p.len == m ||
-            q.len == m)
-          continue;
-        // the sets where A and B go to O
-        if (bi == 0) p = complement(p);
-        if (oi == 1) q = complement(q);
-        // O's phis must take the same value from A and from B
-        u32 ka = 0, kb = 0;
-        while (O->preds[ka] != A) ka++;
-        while (O->preds[kb] != B) kb++;
-        bool same = true;
-        for (Inst* i : O->insts)
-          if (!i->dead && i->op == Op::Phi) same &= i->args[ka] == i->args[kb];
-        if (!same) continue;
-        Inst* c = nullptr;
-        bool toO = true;
-        if (unite(p, q, u)) {
-          if (u.len == m) continue;
-          Ival n = complement(u);
-          if (n.len < u.len || (n.len == u.len && n.lo < u.lo)) { u = n; toO = false; }
-          c = inSet(A, x1, u);
-        } else if (!p.len && !q.len) {
-          // two values: (x - lo) & ~d == 0, or x & ~d == lo where lo lacks d
-          u64 lo = p.lo, d = (q.lo - p.lo) & m;
-          if (d & (d - 1)) { lo = q.lo; d = (p.lo - q.lo) & m; }
-          if (d & (d - 1)) continue;
-          Inst* t = A->term();
-          Inst* v = x1;
-          if (lo & d) {
-            Inst* k = constBefore(t, canonW((i64)((0 - lo) & m), M.wordBits), IT_W);
-            Inst* a = insertAt(A, A->insts.n - 1, Op::Add, IT_W, t->loc);
-            addArg(a, x1);
-            addArg(a, k);
-            v = a;
-            lo = 0;
-          }
-          Inst* km = constBefore(t, canonW((i64)(~d & m), M.wordBits), IT_W);
-          Inst* kl = constBefore(t, canonW((i64)lo, M.wordBits), IT_W);
-          Inst* a = insertAt(A, A->insts.n - 1, Op::And, IT_W, t->loc);
-          addArg(a, v);
-          addArg(a, km);
-          c = insertAt(A, A->insts.n - 1, Op::Eq, IT_W, t->loc);
-          addArg(c, a);
-          addArg(c, kl);
-        } else {
-          continue;
+        Block* O = ta->tgt[1 - bi];
+        Inst* x;
+        Ival p;
+        if (!condSet(ta->args[0], x, p) || isC(x) || p.len == m) continue;
+        toRanges(bi == 0 ? complement(p) : p, cur);
+        u32 ka = 0;
+        while (ka < O->preds.n && O->preds[ka] != A) ka++;
+        if (ka == O->preds.n) continue;
+        chain.clear();
+        finals.clear();
+        sets.clear();
+        for (Block* prev = A, *b = ta->tgt[bi];;) {
+          Inst* tb = b->term();
+          if (b == A || b->preds.n != 1 || b->preds[0] != prev || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1]) break;
+          u32 oi = tb->tgt[0] == O ? 0 : tb->tgt[1] == O ? 1 : 2;
+          if (oi == 2) break;
+          Block* F = tb->tgt[1 - oi];
+          bool dup = F == b || F == A;
+          for (Block* c : chain) dup |= F == c;
+          Inst* c2 = tb->args[0];
+          u32 uses = 0;
+          for (Inst* u2 : c2->users) uses += u2->op != Op::DbgValue;
+          bool only = !dup && c2->bb == b && uses == 1;
+          for (Inst* i : b->insts) only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
+          Inst* x2;
+          Ival qi;
+          if (!only || !condSet(c2, x2, qi) || x2 != x || qi.len == m) break;
+          // O's phis take the same value from A and from b
+          u32 kb = 0;
+          while (O->preds[kb] != b) kb++;
+          bool same = true;
+          for (Inst* i : O->insts)
+            if (!i->dead && i->op == Op::Phi) same &= i->args[ka] == i->args[kb];
+          if (!same) break;
+          toRanges(oi == 1 ? complement(qi) : qi, q);
+          uniteRanges(cur, q);
+          chain.push(b);
+          finals.push(F);
+          sets.add();
+          for (Range& r : cur) sets.back().push(r);
+          prev = b;
+          b = F;
         }
-        // A branches on c to O, or to F; B is left without a way in, F's
-        // phis take from A what B passed them (B's constants made in A)
-        for (Inst* i : B->insts)
-          if (!i->dead && i->op == Op::DbgValue) kill(i);
+        // the prefix saving the most branches (n + 1 compares before)
+        u32 best = 0, saved = 0;
+        bool toO = true;
+        for (u32 n = chain.n; n > 0; n--) {
+          if (sets[n - 1].n == 1 && sets[n - 1][0].lo == 0 && sets[n - 1][0].hi == m) continue;
+          complementRanges(sets[n - 1], neg);
+          testsOf(sets[n - 1], ts);
+          testsOf(neg, tn);
+          u32 k = ts.n < tn.n ? ts.n : tn.n;
+          if (k < n + 1 && n + 1 - k > saved) { saved = n + 1 - k; best = n; }
+        }
+        if (!best) continue;
+        u32 n = best;
+        complementRanges(sets[n - 1], neg);
+        testsOf(sets[n - 1], ts);
+        testsOf(neg, tn);
+        // fewer tests; of one interval each, the shorter (as before)
+        toO = ts.n < tn.n;
+        if (ts.n == tn.n) {
+          toO = true;
+          if (ts.n == 1 && !ts[0].d && !tn[0].d)
+            toO = !(tn[0].iv.len < ts[0].iv.len || (tn[0].iv.len == ts[0].iv.len && tn[0].iv.lo < ts[0].iv.lo));
+        }
+        Vec<Test>& tests = toO ? ts : tn;
+        Block* F = finals[n - 1], *last = chain[n - 1];
+        Block* T = toO ? O : F, *E = toO ? F : O;
+        // what T and E's phis take: O's from A, F's from the last block
+        // (its constants made in A)
         u32 kf = 0;
-        while (F->preds[kf] != B) kf++;
-        Vec<Inst*> fv;
+        while (F->preds[kf] != last) kf++;
+        Vec<Inst*> vo, vf;
+        for (Inst* i : O->insts)
+          if (!i->dead && i->op == Op::Phi) vo.push(i->args[ka]);
         for (Inst* i : F->insts)
           if (!i->dead && i->op == Op::Phi) {
             Inst* v = i->args[kf];
-            fv.push(v->bb == B ? constBefore(ta, v->imm, v->ty) : v);
+            vf.push(v->bb == last ? constBefore(ta, v->imm, v->ty) : v);
           }
-        removeEdge(B, O);
-        removeEdge(B, F);
-        removeEdge(A, B);
-        A->succs.push(F);
-        F->preds.push(A);
-        u32 fk = 0;
-        for (Inst* i : F->insts)
-          if (!i->dead && i->op == Op::Phi) addArg(i, fv[fk++]);
+        Vec<Inst*>& vt = toO ? vo : vf, &ve = toO ? vf : vo;
+        // the chain is left without a way in
+        for (u32 k = 0; k < n; k++)
+          for (Inst* i : chain[k]->insts)
+            if (!i->dead && i->op == Op::DbgValue) kill(i);
+        for (u32 k = 0; k < n; k++) removeEdge(chain[k], O);
+        removeEdge(last, F);
+        for (u32 k = n; k-- > 1;) removeEdge(chain[k - 1], chain[k]);
+        removeEdge(A, chain[0]);
+        removeEdge(A, O);
         removeUser(ta->args[0], ta);
-        ta->args[0] = c;
-        c->users.push(ta);
-        ta->tgt[0] = toO ? O : F;
-        ta->tgt[1] = toO ? F : O;
+        ta->args.clear();
+        // a block per test: to T where it holds, else on to the next, the
+        // last one to E
+        auto edge = [&](Block* from, Block* to, Vec<Inst*>& vals) {
+          from->succs.push(to);
+          to->preds.push(from);
+          u32 j = 0;
+          for (Inst* i : to->insts)
+            if (!i->dead && i->op == Op::Phi) addArg(i, vals[j++]);
+        };
+        Block* b = A;
+        for (u32 k = 0; k < tests.n; k++) {
+          Inst* c = emitTest(b, x, tests[k]);
+          Inst* t = b->term();
+          addArg(t, c);
+          t->tgt[0] = T;
+          edge(b, T, vt);
+          if (k + 1 == tests.n) {
+            t->tgt[1] = E;
+            edge(b, E, ve);
+            break;
+          }
+          Block* nb = blockAfter(b);
+          Inst* j = M.A.make<Inst>();
+          j->op = Op::CondBr;
+          j->ty = IT_VOID;
+          j->id = f->nextId++;
+          j->bb = nb;
+          j->loc = ta->loc;
+          nb->insts.push(j);
+          t->tgt[1] = nb;
+          b->succs.push(nb);
+          nb->preds.push(b);
+          b = nb;
+        }
         changed = true;
         break;
       }
