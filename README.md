@@ -762,6 +762,10 @@ IA-64 backend:
   speculation, and speculation stays only where its schedule is shorter
   (check loads take load ports too). No control speculation (`ld.s`/`chk.s`):
   the scheduler does not move loads across branches.
+- A load after a store in one instruction group stalls when the two
+  addresses agree in bits 11:3 (measured on the 9140M: twice the time of
+  the loop with the load first). A cycle's loads precede its stores, and
+  the bundler starts a new group at a load that follows a store.
 - Checked against GNU as: rivr's executables disassembled, reassembled in
   explicit mode (`as -x`) report no dependency violations.
 - All tests pass on an Itanium 2 9140M (HP rx2660) at `-O0` and `-O1` in

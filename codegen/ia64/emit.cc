@@ -1114,7 +1114,9 @@ struct IaEmitter : Emitter {
           for (Dep& d : pred[cycle[k]])
             for (u32 q = 0; q < cycle.n; q++)
               if (!emitted[q] && cycle[q] == d.to) ok = false;
-          if (ok && (pick < 0 || rank(ins[R[cycle[k]]].unit) < rank(ins[R[cycle[(u32)pick]]].unit))) pick = (i32)k;
+          // loads before stores (see needStop)
+          auto rk = [&](u32 i) { const Ins& x = ins[R[i]]; return 2 * rank(x.unit) + ((x.flags & SF_STORE) != 0); };
+          if (ok && (pick < 0 || rk(cycle[k]) < rk(cycle[(u32)pick]))) pick = (i32)k;
         }
         emitted[(u32)pick] = 1;
         seq.push(R[cycle[(u32)pick]]);
@@ -1136,8 +1138,13 @@ struct IaEmitter : Emitter {
   // p6 and p7 of one compare (stage predicates p16 and up are not)
   static bool mutex(u8 a, u8 b) { return a >= 6 && b >= 6 && a < 16 && b < 16 && a != b && a / 2 == b / 2; }
   bool forceStop = false;
+  // a load after a store in one group stalls on the Itanium 2 when their
+  // addresses match in bits 11:3 (measured on a 9140M: twice the time of
+  // the load first or a stop between), so such a load starts a new group
+  bool groupStore = false;
   bool needStop(const Ins& x) {
     if (forceStop) return true;
+    if (groupStore && (x.flags & SF_LOAD)) return true;
     if ((x.flags & SF_FIRST) && group.n) return true;
     for (u32 k = 0; k < x.nr; k++)
       for (Write& g : group) {
@@ -1204,12 +1211,13 @@ struct IaEmitter : Emitter {
     cb.slot[j] = (i32)idx;
     n = (u32)j + (x.unit == U_L ? 2 : 1);
     where[idx] = out.n << 2 | (u32)j;
-    if (stop) group.clear();
+    if (stop) { group.clear(); groupStore = false; }
+    groupStore |= (x.flags & SF_STORE) != 0;
     forceStop = (x.flags & SF_LASTG) == SF_LASTG;
     if (forceStop && n == 3) close(true), start();
     for (u32 k = 0; k < x.nw; k++) group.push(Write{x.wr[k], x.qp, x.unit});
     if (n == 3) close(false), start();
-    if (x.flags & SF_CALL) { close(false); start(); group.clear(); }
+    if (x.flags & SF_CALL) { close(false); start(); group.clear(); groupStore = false; }
   }
 
   u64 slotBits(const Bundle& b, u32 t, u32 k) {
