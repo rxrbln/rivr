@@ -1,9 +1,10 @@
 // exit: 42
 // a u32 matrix walk: the counters' increments cannot wrap below n, so
-// they need no zero extension (only n and the wrapping index keep one),
-// and i * n is an induction variable stepped by n, without a multiply
+// they need no zero extension (only n, the wrapping index and main's u32
+// result keep one), and i * n is an induction variable stepped by n,
+// without a multiply
 // ir-count: 0 mul
-// ir-count: 2 zext32
+// ir-count: 3 zext32
 fn u32 sum(*u32 a, u32 n) {
     u32 s = 0;
     for (u32 i = 0; i < n; i += 1) {

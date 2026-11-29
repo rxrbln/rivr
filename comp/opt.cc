@@ -867,8 +867,10 @@ struct Opt {
   // other branches stay as exits of the copy (LLVM's DFAJumpThreading,
   // after jump threading by path duplication, Mueller and Whalley 1995).
   // The copies may make loops irreducible, so this runs after the loop
-  // passes. Budgets: blocks and operations per path, operations per function.
-  static const u32 DFA_PATH = 16, DFA_INSTS = 48, DFA_GROWTH = 1200;
+  // passes. Budgets: blocks and operations per path, and copies of at most
+  // as many operations as the function has (it at most doubles; the gain
+  // of the copies levels off before).
+  static const u32 DFA_PATH = 16, DFA_INSTS = 48;
   struct DfaPath {
     Vec<Block*> blocks;
     Vec<u8> on;              // by block id
@@ -1034,10 +1036,13 @@ struct Opt {
   }
   Vec<Block*> dfaMade;  // the copies this pass made
   bool dfaThread() {
-    u32 grown = 0;
+    u32 grown = 0, ops = 0;
     bool any = false;
     dfaMade.clear();
-    for (bool again = true; again && grown < DFA_GROWTH;) {
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+    const u32 budget = ops;
+    for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
       for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
@@ -1069,7 +1074,7 @@ struct Opt {
           d.state = t->args[0];
           d.stateV = t->args[k]->imm;
           d.self = true;
-          if (!dfaSearch(d, X, T, X) || grown + d.insts > DFA_GROWTH) continue;
+          if (!dfaSearch(d, X, T, X) || grown + d.insts > budget) continue;
           grown += d.insts;
           dfaClone(X, d);
           again = any = changed = true;
@@ -1082,15 +1087,12 @@ struct Opt {
             Block* P = B->preds[k];
             Inst* pt = P->term();
             if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch) continue;
-            bool made = false;
-            for (Block* m : dfaMade) made |= m == P;
-            if (made) continue;
             DfaPath d;
             d.on.resize(f->blocks.n);
             d.on[P->id] = 1;
             d.val.resize(f->nextId);
             d.known.resize(f->nextId);
-            if (!dfaSearch(d, P, B, X) || grown + d.insts > DFA_GROWTH) continue;
+            if (!dfaSearch(d, P, B, X) || grown + d.insts > budget) continue;
             grown += d.insts;
             dfaClone(P, d);
             again = any = changed = true;

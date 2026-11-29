@@ -145,7 +145,7 @@ Working end to end on all targets:
   copy of that path as its own loop, and an edge that sets a constant state
   gets a copy of its path to the switch that jumps to the case; the
   path's other branches stay as exits (budgets: 16 blocks and 48
-  operations per path, 1200 per function). The copies may leave loops
+  operations per path; the copies at most double the function). The copies may leave loops
   irreducible, so only the later passes see them.
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
   sides each have at most three operations (so the path not taken adds at
