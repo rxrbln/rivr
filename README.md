@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
@@ -555,6 +555,14 @@ Working end to end on all targets:
     slowly), so combined byte accesses stay wide, `lwu` and `rev8` for a
     big-endian word.
   - V and Zvbb: scalable vectors for the loop vectorizer (above).
+  - C: the emitter replaces each 32-bit instruction that has a 16-bit form
+    (as GNU `as` does; relocated ones stay), branches on x8..x15 against
+    zero and jumps start as `c.beqz`/`c.bnez`/`c.j` in the relaxation,
+    functions align to 2 bytes, objects carry `EF_RISCV_RVC`; the
+    allocator takes `a0`..`a5` first (most 16-bit forms reach x8..x15
+    only). Text 19% to 31% smaller (CoreMark 8312 to 5788 bytes at
+    `-O1`, 5980 to 4134 at `-Os`; SciMark 10984 to 8744). On the K3 about
+    as fast (CoreMark +1.7%, SciMark +5%, the image `adds` -17%).
 
   Zbb's `clz`, `ctz`, `cpop`, `min` and `max` wait for IR operations and
   language builtins that use them.

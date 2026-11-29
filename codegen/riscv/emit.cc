@@ -102,7 +102,17 @@ bool RISCV::enableExt(std::string_view name) {
     ext |= EXT_ZVBB;
     for (u32 k = 0; k < 4; k++) vec.caps[k] |= VC_ROT;
   }
-  return all || name == "zba" || name == "zbb" || name == "zicclsm" || name == "v" || name == "zvbb";
+  // compressed instructions: the emitter shortens what has a 16-bit form
+  if (all || name == "c") {
+    ext |= EXT_C;
+    elfFlags |= 1;  // EF_RISCV_RVC
+    // most 16-bit forms reach x8..x15 only: a0..a5 first
+    static const u32 corder[] = {15, 14, 13, 12, 11, 10, 28, 29, 30, 31, 17, 16,
+                                 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
+    ri.order[RC_INT].clear();
+    for (u32 r : corder) ri.order[RC_INT].push(r);
+  }
+  return all || name == "zba" || name == "zbb" || name == "zicclsm" || name == "v" || name == "zvbb" || name == "c";
 }
 
 RISCV::RISCV() {
@@ -268,9 +278,126 @@ static void hiLo(i64 v, i64& hi, i64& lo) { hi = (v + 0x800) >> 12; lo = v - (hi
 static bool fitsJ(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
 static bool fitsB(i64 d) { return d >= -4096 && d < 4096; }
 
+// --- C: the 16-bit form of a 32-bit instruction, 0 if it has none (as
+// GNU as compresses; RISC-V unprivileged ISA, chapter "C" Standard
+// Extension for Compressed Instructions) ---
+static bool rvc(u32 r) { return r >= 8 && r < 16; }
+static bool fits6(i64 v) { return v >= -32 && v < 32; }
+static u32 bit(i64 v, u32 b) { return (u32)(v >> b) & 1; }
+static u32 bits(i64 v, u32 hi, u32 lo) { return (u32)(v >> lo) & ((1u << (hi - lo + 1)) - 1); }
+static u32 ci(u32 f3, i64 imm, u32 rd, u32 op) { return f3 << 13 | bit(imm, 5) << 12 | rd << 7 | bits(imm, 4, 0) << 2 | op; }
+static u32 cbeqz(bool ne, u32 rs1, i64 off) {
+  return (ne ? 7u : 6u) << 13 | bit(off, 8) << 12 | bits(off, 4, 3) << 10 | (rs1 - 8) << 7 | bits(off, 7, 6) << 5 |
+         bits(off, 2, 1) << 3 | bit(off, 5) << 2 | 1;
+}
+static u32 cj(i64 off) {
+  return 5u << 13 | bit(off, 11) << 12 | bit(off, 4) << 11 | bits(off, 9, 8) << 9 | bit(off, 10) << 8 | bit(off, 6) << 7 |
+         bit(off, 7) << 6 | bits(off, 3, 1) << 3 | bit(off, 5) << 2 | 1;
+}
+static bool fitsCB(i64 d) { return d >= -256 && d < 256; }
+static bool fitsCJ(i64 d) { return d >= -2048 && d < 2048; }
+static u32 compress(u32 w) {
+  u32 op = w & 0x7f, rd = (w >> 7) & 31, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 31, rs2 = (w >> 20) & 31, f7 = w >> 25;
+  i64 immI = (i32)w >> 20, immS = (i64)((i32)w >> 25) << 5 | ((w >> 7) & 31);
+  // CA: rd' op= rs2'
+  auto ca = [&](u32 hi6, u32 f2, u32 d, u32 s) { return hi6 << 10 | (d - 8) << 7 | f2 << 5 | (s - 8) << 2 | 1; };
+  switch (op) {
+  case 0x13:  // OP-IMM
+    if (f3 == 0) {
+      if (rd && !rs1 && fits6(immI)) return ci(2, immI, rd, 1);                        // c.li
+      if (rd && rs1 && !immI) return 8u << 12 | rd << 7 | rs1 << 2 | 2;                  // c.mv
+      if (rd == 2 && rs1 == 2 && immI && !(immI & 15) && immI >= -512 && immI < 512)   // c.addi16sp
+        return 3u << 13 | bit(immI, 9) << 12 | 2u << 7 | bit(immI, 4) << 6 | bit(immI, 6) << 5 | bits(immI, 8, 7) << 3 |
+               bit(immI, 5) << 2 | 1;
+      if (rd && rd == rs1 && immI && fits6(immI)) return ci(0, immI, rd, 1);           // c.addi
+      if (rs1 == 2 && rvc(rd) && immI > 0 && immI < 1024 && !(immI & 3))              // c.addi4spn
+        return bits(immI, 5, 4) << 11 | bits(immI, 9, 6) << 7 | bit(immI, 2) << 6 | bit(immI, 3) << 5 | (rd - 8) << 2;
+      return 0;
+    }
+    if (f3 == 1 && !(immI >> 6) && rd && rd == rs1 && (immI & 63)) return ci(0, immI & 63, rd, 2);  // c.slli
+    if (f3 == 5 && rd == rs1 && rvc(rd) && (immI & 63) && ((immI >> 6) == 0 || (immI >> 6) == 0x10))  // c.srli, c.srai
+      return 4u << 13 | bit(immI, 5) << 12 | ((immI >> 6) ? 1u : 0u) << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
+    if (f3 == 7 && rd == rs1 && rvc(rd) && fits6(immI))                                 // c.andi
+      return 4u << 13 | bit(immI, 5) << 12 | 2u << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
+    return 0;
+  case 0x1b:  // ADDIW
+    if (f3 == 0 && rd && rd == rs1 && fits6(immI)) return ci(1, immI, rd, 1);          // c.addiw
+    return 0;
+  case 0x33:  // OP
+    if (f7 == 0 && f3 == 0 && rd) {
+      if (!rs1 && rs2) return 8u << 12 | rd << 7 | rs2 << 2 | 2;                         // c.mv
+      if (rd == rs1 && rs2) return 9u << 12 | rd << 7 | rs2 << 2 | 2;                    // c.add
+      if (rd == rs2 && rs1) return 9u << 12 | rd << 7 | rs1 << 2 | 2;
+      return 0;
+    }
+    if (!rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
+    if (f7 == 0x20 && f3 == 0 && rd == rs1) return ca(0x23, 0, rd, rs2);                // c.sub
+    if (f7 == 0 && (f3 == 4 || f3 == 6 || f3 == 7) && (rd == rs1 || rd == rs2))         // c.xor, c.or, c.and
+      return ca(0x23, f3 == 4 ? 1 : f3 == 6 ? 2 : 3, rd, rd == rs1 ? rs2 : rs1);
+    return 0;
+  case 0x3b:  // OP-32
+    if (f3 || !rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
+    if (f7 == 0x20 && rd == rs1) return ca(0x27, 0, rd, rs2);                           // c.subw
+    if (f7 == 0 && (rd == rs1 || rd == rs2)) return ca(0x27, 1, rd, rd == rs1 ? rs2 : rs1);  // c.addw
+    return 0;
+  case 0x37: {  // LUI
+    i64 v = (i32)(w & 0xfffff000) >> 12;
+    if (rd && rd != 2 && v && fits6(v)) return ci(3, v, rd, 1);                         // c.lui
+    return 0;
+  }
+  case 0x03: case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld
+    bool fp = op == 0x07;
+    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
+    bool d = f3 == 3;
+    u32 c3 = fp ? 1 : d ? 3 : 2;
+    if (rs1 == 2 && (rd || fp) && immI >= 0) {
+      if (d && !(immI & 7) && immI < 512) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 3) << 5 | bits(immI, 8, 6) << 2 | 2;
+      if (!d && !(immI & 3) && immI < 256) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 2) << 4 | bits(immI, 7, 6) << 2 | 2;
+      return 0;
+    }
+    if (rvc(rd) && rvc(rs1) && immI >= 0) {
+      if (d && !(immI & 7) && immI < 256) return c3 << 13 | bits(immI, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immI, 7, 6) << 5 | (rd - 8) << 2;
+      if (!d && !(immI & 3) && immI < 128)
+        return c3 << 13 | bits(immI, 5, 3) << 10 | (rs1 - 8) << 7 | bit(immI, 2) << 6 | bit(immI, 6) << 5 | (rd - 8) << 2;
+    }
+    return 0;
+  }
+  case 0x23: case 0x27: {  // STORE: sw, sd; STORE-FP: fsd
+    bool fp = op == 0x27;
+    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
+    bool d = f3 == 3;
+    u32 c3 = fp ? 5 : d ? 7 : 6;
+    if (rs1 == 2 && immS >= 0) {
+      if (d && !(immS & 7) && immS < 512) return c3 << 13 | bits(immS, 5, 3) << 10 | bits(immS, 8, 6) << 7 | rs2 << 2 | 2;
+      if (!d && !(immS & 3) && immS < 256) return c3 << 13 | bits(immS, 5, 2) << 9 | bits(immS, 7, 6) << 7 | rs2 << 2 | 2;
+      return 0;
+    }
+    if (rvc(rs2) && rvc(rs1) && immS >= 0) {
+      if (d && !(immS & 7) && immS < 256) return c3 << 13 | bits(immS, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immS, 7, 6) << 5 | (rs2 - 8) << 2;
+      if (!d && !(immS & 3) && immS < 128)
+        return c3 << 13 | bits(immS, 5, 3) << 10 | (rs1 - 8) << 7 | bit(immS, 2) << 6 | bit(immS, 6) << 5 | (rs2 - 8) << 2;
+    }
+    return 0;
+  }
+  case 0x67:  // JALR without offset: c.jr, c.jalr
+    if (f3 == 0 && !immI && rs1 && (rd == 0 || rd == 1)) return (rd ? 9u : 8u) << 12 | rs1 << 7 | 2;
+    return 0;
+  default: return 0;
+  }
+}
+
 namespace {
 struct RvEmitter : Emitter {
-  RvEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  RvEmitter(MFunc& fn, Obj& ob, bool compressed) : Emitter(fn, ob), c(compressed) {}
+  bool c;  // C: 16-bit forms where they exist
+  u32 codeAlign() override { return c ? 2 : 4; }
+  // a branch on a register x8..x15 against zero: c.beqz, c.bnez
+  bool cbz(const MInst& m, u32& r) {
+    if (!c || (m.op != BEQ && m.op != BNE)) return false;
+    u32 a = m.r[0] & 31, b = m.r[1] & 31;
+    r = b == ZERO ? a : a == ZERO ? b : 0;
+    return rvc(r);
+  }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return info[m.op].fmt == F_B; }
@@ -278,9 +405,25 @@ struct RvEmitter : Emitter {
     static const u16 inv[] = {BNE, BEQ, BGE, BLT, BGEU, BLTU};
     m.op = inv[m.op - BEQ];
   }
+  // jumps: 0 c.j (or jal), 1 jal, 2 auipc and jalr; branches: 0 c.beqz
+  // or c.bnez (or the branch), 1 the branch, 2 the inverted one over a
+  // jal, 3 over auipc and jalr
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == P_J) return fitsJ(d) ? 0 : 1;
-    return fitsB(d) ? 0 : fitsJ(d - 4) ? 1 : 2;
+    if (m.op == P_J) return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0) : 2;
+    u32 r;
+    bool z = cbz(m, r);
+    if (fitsB(d)) return z && !fitsCB(d) ? 1 : 0;
+    return fitsJ(d - 4) ? 2 : 3;
+  }
+  // the 16-bit form of a single 32-bit instruction without relocation
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 at = buf->n, nr = rel->n;
+    encode32(m, st, here);
+    if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J) return;
+    u32 h = compress((u32)getN(&(*buf)[at], 4, false));
+    if (!h) return;
+    buf->resize(at);
+    b16(h);
   }
 
   // offsets beyond 12 bits go through t2
@@ -302,7 +445,7 @@ struct RvEmitter : Emitter {
     }
   }
 
-  void encode(const MInst& m, u8 st, i64 here) override {
+  void encode32(const MInst& m, u8 st, i64 here) {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
@@ -333,9 +476,11 @@ struct RvEmitter : Emitter {
       break;
     case F_B: {
       i64 d = dest(m) - here;
-      if (st == 0) { b32(encB(in.f3, m.r[0], m.r[1], d)); break; }
+      u32 r;
+      if (st == 0 && cbz(m, r)) { b16(cbeqz(m.op == BNE, r, d)); break; }
+      if (st <= 1) { b32(encB(in.f3, m.r[0], m.r[1], d)); break; }
       // inverted condition skips the long jump
-      if (st == 1) {
+      if (st == 2) {
         b32(encB(in.f3 ^ 1, m.r[0], m.r[1], 8));
         b32(encJ(ZERO, d - 4));
       } else {
@@ -386,7 +531,8 @@ struct RvEmitter : Emitter {
       }
       case P_J: {
         i64 d = dest(m) - here;
-        if (st == 0) { b32(encJ(ZERO, d)); break; }
+        if (st == 0 && c) { b16(cj(d)); break; }
+        if (st <= 1) { b32(encJ(ZERO, d)); break; }
         i64 hi, lo;
         hiLo(d, hi, lo);
         b32(encU(0x17, T2, hi));
@@ -412,7 +558,7 @@ struct RvEmitter : Emitter {
 } // namespace
 
 void RISCV::emit(MFunc& f, Obj& o) {
-  RvEmitter e(f, o);
+  RvEmitter e(f, o, ext & EXT_C);
   e.run();
 }
 
