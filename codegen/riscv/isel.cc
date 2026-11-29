@@ -468,6 +468,17 @@ struct Sel : ISel {
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);
       break;
+    // fmv.x.w sign extends: zero extended unless only the low word is read
+    case ::Op::Bitcast:
+      if (isFloatTy(i->ty)) { put(mI(FMV_FX, v(i), reg(a), fpFmt(i->ty))); break; }
+      if (a->ty == IT_F32 && (!i->lowBits || i->lowBits > 32)) {
+        u32 t = newV();
+        put(mI(FMV_XF, t, reg(a), fpFmt(a->ty)));
+        zext32(v(i), t);
+      } else {
+        put(mI(FMV_XF, v(i), reg(a), fpFmt(a->ty)));
+      }
+      break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       // Zba: (x << 1, 2 or 3) + y

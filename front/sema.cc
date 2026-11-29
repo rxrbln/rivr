@@ -148,15 +148,16 @@ struct Sema {
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
+  Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
   Sym symSyscall, symMain;
   bool program = true;
 
-  Sym symBuiltin[BI_FMA + 1];
+  Sym symBuiltin[BI_BITCAST + 1];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma"};
-    for (u32 k = 0; k <= BI_FMA; k++) symBuiltin[k] = strtab.intern(names[k]);
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "bitcast"};
+    for (u32 k = 0; k <= BI_BITCAST; k++) symBuiltin[k] = strtab.intern(names[k]);
   }
 
   static bool bad(Type* t) { return t->isErr(); }
@@ -264,6 +265,10 @@ struct Sema {
       return true;
     case EK::Binary: return binaryConst(e, t, c);
     case EK::Cast: return castConst(e, t, c);
+    case EK::Call:
+      if (e->builtin != BI_BITCAST || !eval(e->args[0], c) || c.addr) return false;
+      c.v = t->isInt() ? wrap(c.v, t) : t->bits == 32 ? (u64)(u32)c.v : c.v;
+      return true;
     default: return false;
     }
   }
@@ -787,7 +792,7 @@ struct Sema {
     return ft->elem;
   }
 
-  Type* call(Expr* e) {
+  Type* call(Expr* e, Type* ex) {
     if (e->a) return callValue(e);
     // a variable of a function type is called through
     if (Var* v = lookup(e->sym))
@@ -809,6 +814,7 @@ struct Sema {
       e->builtin = BI_SYSCALL;
       return types.ti64;
     }
+    if (e->sym == symBuiltin[BI_BITCAST] && !findFn(e->sym)) return bitcast(e, ex);
     for (u32 k = BI_SQRT; k <= BI_FMA; k++)
       if (e->sym == symBuiltin[k] && !findFn(e->sym)) return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
@@ -859,6 +865,36 @@ struct Sema {
     }
     e->builtin = (u8)k;
     return t;
+  }
+
+  // the bits of a number as the number type of the same size its context
+  // expects; a literal operand is the unsigned integer or float of that size
+  Type* bitcast(Expr* e, Type* ex) {
+    if (e->args.n != 1) {
+      errorAt(e->loc, "'bitcast' takes 1 argument, %u given", e->args.n);
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
+    Expr* a = e->args[0];
+    Type* to = ex ? ex->plain() : nullptr;
+    if (!to || !(to->isArith() || to->isFloat())) {
+      expr(a, nullptr);
+      if (!to || !bad(to)) errorAt(e->loc, "'bitcast' needs a number type from its context");
+      return types.terr;
+    }
+    u64 n = to->size();
+    Type* lit = nullptr;
+    if (isLit(a))
+      lit = hasFloatLit(a) ? (n == 4 ? types.tf32 : types.tf64) : n == 4 ? types.tu32 : n == 8 ? types.tu64 : n == 2 ? types.tu16 : types.tu8;
+    Type* from = value(a, lit);
+    if (bad(from)) return from;
+    if (!(from->isArith() || from->isFloat())) { errorAt(a->loc, "'bitcast' of '%s', not a number", typeName(from)); return types.terr; }
+    if (from->size() != n) {
+      errorAt(e->loc, "'bitcast' of '%s' (%u bytes) to '%s' (%u bytes)", typeName(from), (u32)from->size(), typeName(to), (u32)n);
+      return types.terr;
+    }
+    e->builtin = BI_BITCAST;
+    return to;
   }
 
   static bool castable(Type* from, Type* to) {
@@ -937,7 +973,7 @@ struct Sema {
       }
       break;
     case EK::Binary: t = binary(e, ex); break;
-    case EK::Call: t = call(e); break;
+    case EK::Call: t = call(e, ex); break;
     case EK::Index: t = index(e, expr(e->a, nullptr)); break;
     case EK::Deref: {
       Type* pt = value(e->a, nullptr);
@@ -1090,7 +1126,7 @@ struct Sema {
   // a break in s leaves the switch s is in (not one of a nested loop or switch)
   static bool breaksOut(Stmt* s) {
     switch (s->k) {
-    case SK::Break: return true;
+    case SK::Break: return !s->name;
     case SK::Block: for (Stmt* b : s->body) if (breaksOut(b)) return true; return false;
     case SK::If: return breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
     default: return false;
@@ -1208,11 +1244,7 @@ struct Sema {
       break;
     case SK::While:
       same(s->e->loc, value(s->e, types.tbool), types.tbool);
-      loops++;
-      breaks++;
-      stmt(s->then_);
-      loops--;
-      breaks--;
+      loopBody(s, s->then_);
       break;
     case SK::Switch: switchStmt(s); break;
     case SK::Return:
@@ -1225,11 +1257,32 @@ struct Sema {
       }
       break;
     case SK::Break: case SK::Continue:
-      if (s->k == SK::Break ? !breaks : !loops)
+      if (s->name) {
+        for (u32 k = loopStmts.n; k-- > 0;)
+          if (loopStmts[k]->name == s->name) { s->then_ = loopStmts[k]; break; }
+        if (!s->then_) errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
+      } else if (s->k == SK::Break ? !breaks : !loops)
         errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
       break;
     case SK::Block: block(s, false, nullptr); break;
     }
+  }
+
+  // a loop's body, its label distinct from those of the enclosing loops
+  void loopBody(Stmt* loop, Stmt* body) {
+    if (loop->name)
+      for (Stmt* o : loopStmts)
+        if (o->name == loop->name) {
+          errorAt(loop->loc, "label '%s' is already used by an enclosing loop", S(loop->name));
+          noteAt(o->loc, "enclosing loop is here");
+        }
+    loops++;
+    breaks++;
+    loopStmts.push(loop);
+    stmt(body);
+    loopStmts.pop();
+    loops--;
+    breaks--;
   }
 
   // the value of a case label: an integer, enum or bool constant, folded

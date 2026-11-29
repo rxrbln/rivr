@@ -1,0 +1,5 @@
+// error: a label must be followed by a loop, found 'if'
+fn main() {
+    i64 i = 0;
+    m: if i > 0 { i = 0; }
+}

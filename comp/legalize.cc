@@ -274,6 +274,29 @@ struct Legalizer {
       mk(Op::Ret, IT_VOID, x.lo, x.hi);
       return nullptr;
     }
+    // f64 bits and a word pair through a stack slot, in memory order
+    case Op::Bitcast: {
+      Inst* s = mk(Op::Slot, IT_W);
+      s->imm = f->slots.n;
+      f->slots.push(Slot{8, 8});
+      Inst* s4 = w(Op::Add, s, k(4));
+      if (i->ty == IT_I64) {
+        Inst* st = mk(Op::Store, IT_VOID, s, a);
+        st->size = 8;
+        Inst* first = w(Op::Load, s), *second = w(Op::Load, s4);
+        first->size = second->size = 4;
+        if (M.bigEndian) setPair(i, second, first);
+        else setPair(i, first, second);
+        return nullptr;
+      }
+      Pair x = P(a);
+      Inst* s1 = mk(Op::Store, IT_VOID, s, M.bigEndian ? x.hi : x.lo);
+      Inst* s2 = mk(Op::Store, IT_VOID, s4, M.bigEndian ? x.lo : x.hi);
+      s1->size = s2->size = 4;
+      Inst* l = mk(Op::Load, i->ty, s);
+      l->size = 8;
+      return l;
+    }
     case Op::IToF: {
       bool f32 = i->ty == IT_F32;
       return callHelper(i->sign ? (f32 ? "__floatdisf" : "__floatdidf") : (f32 ? "__floatundisf" : "__floatundidf"), i, i->ty);

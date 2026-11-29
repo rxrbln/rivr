@@ -1,0 +1,14 @@
+// error: 'bitcast' needs a number type from its context
+// error: 'bitcast' of 'f64' (8 bytes) to 'u32' (4 bytes)
+// error: 'bitcast' of '*u8', not a number
+// error: 'bitcast' takes 1 argument, 2 given
+// error: 'bitcast' needs a number type from its context
+fn main() {
+    f64 x = 1.5;
+    auto a = bitcast(x);
+    u32 b = bitcast(x);
+    *u8 p = null;
+    u64 c = bitcast(p);
+    u64 d = bitcast(x, x);
+    *u8 q = bitcast(c);
+}

@@ -619,6 +619,10 @@ struct Sel : ISel {
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);
       break;
+    case ::Op::Bitcast:
+      if (isFloatTy(i->ty)) put(mI(FMOV_FX, v(i), reg(a), ftype(i->ty)));
+      else put(mI(FMOV_XF, v(i), reg(a), ftype(a->ty)));
+      break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: addSub(i, a, b, false); break;
     case ::Op::Sub: addSub(i, a, b, true); break;

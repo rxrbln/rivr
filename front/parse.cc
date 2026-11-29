@@ -474,10 +474,22 @@ struct Parser {
     case T_BREAK: case T_CONTINUE: {
       Stmt* s = mks(cur().k == T_BREAK ? SK::Break : SK::Continue, l);
       i++;
+      if (is(T_IDENT)) s->name = t[i++].sym;
       expect(T_SEMI);
       return s;
     }
     case T_CONST: case T_AUTO: return decl();
+    // name: a label of the loop that follows
+    case T_IDENT:
+      if (at(i + 1).k == T_COLON) {
+        Sym name = cur().sym;
+        i += 2;
+        if (!is(T_WHILE)) { err(cur().loc, "a label must be followed by a loop, found %s", desc(cur())); return mks(SK::Block, l); }
+        Stmt* s = stmt();
+        s->name = name;
+        return s;
+      }
+      [[fallthrough]];
     default: {
       if (startsDecl()) return decl();
       Expr* e = expr();

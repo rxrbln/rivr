@@ -70,7 +70,7 @@ struct Opt {
   static bool unary(Op o) {
     switch (o) {
     case Op::Neg: case Op::Not: case Op::SExt: case Op::ZExt: case Op::FNeg:
-    case Op::IToF: case Op::FToI: case Op::FConv: case Op::Ext64: case Op::Trunc64:
+    case Op::IToF: case Op::FToI: case Op::FConv: case Op::Ext64: case Op::Trunc64: case Op::Bitcast:
       return true;
     default: return false;
     }
@@ -1469,6 +1469,7 @@ struct Opt {
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
     case Op::Select: return k ? du : W;
     case Op::Store: return k ? u->size * 8u : W;
+    case Op::Bitcast: return u->ty == IT_F32 ? 32 : W;
     case Op::DbgValue: return 0;
     default: return W;
     }

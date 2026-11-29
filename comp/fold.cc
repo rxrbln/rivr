@@ -127,6 +127,11 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     if (ty != IT_F32 && ty != IT_F64) return false;
     r = a ^ (ty == IT_F32 ? 0x80000000ll : INT64_MIN);
     return true;
+  // floats keep their bits in the constant, words their canonical form
+  case Op::Bitcast:
+    if (isFloatTy(ty)) r = ty == IT_F32 ? (i64)(u32)a : a;
+    else r = srcTy == IT_F32 ? canonW((i64)(u32)a, w32 ? 32 : 64) : a;
+    return true;
   case Op::FConv:
     if ((ty != IT_F32 && ty != IT_F64) || (srcTy != IT_F32 && srcTy != IT_F64)) return false;
     r = encodeFloat(ty, decodeFloat(srcTy, a));

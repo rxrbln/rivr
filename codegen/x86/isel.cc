@@ -747,6 +747,10 @@ struct Sel : ISel {
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);
       break;
+    case ::Op::Bitcast:
+      if (isFloatTy(i->ty)) { u32 s = reg(a); put(mRR(MOVQ_FX, v(i), s)); }
+      else { u32 s = reg(a); MInst m = mRR(MOVQ_XF, v(i), s); m.imm = a->ty == IT_F32; put(m); }
+      break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
       // three-address sums and scaled indices as lea

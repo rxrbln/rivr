@@ -1,0 +1,12 @@
+// exit: 42
+// bitcast is one register move, no stack slot: constants fold, and a round
+// trip of a float keeps it
+// ir-count: 2 bitcast
+fn u64 bits(f64 x) { bitcast(x) }
+fn f64 back(u64 u) { bitcast(u) }
+fn i64 main() {
+    u64 c = bitcast(1.0);
+    if c != 0x3ff0000000000000 { return 1; }
+    if bits(back(0x4045000000000000)) != 0x4045000000000000 { return 2; }
+    back(0x4045000000000000) as i64
+}

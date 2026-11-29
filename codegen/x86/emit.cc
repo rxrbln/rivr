@@ -41,7 +41,7 @@ X86::X86() {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE;
   // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
@@ -465,7 +465,7 @@ struct X64Emitter : Emitter {
     case CVTTF2SI: rr(sse(m), true, {0x0F, 0x2C}, r0, r1); break;
     case CVTF2F: rr(sse(m), false, {0x0F, 0x5A}, r0, r1); break;   // prefix of the source
     case MOVQ_FX: rr(0x66, true, {0x0F, 0x6E}, r0, r1); break;
-    case MOVQ_XF: rr(0x66, true, {0x0F, 0x7E}, r1, r0); break;
+    case MOVQ_XF: rr(0x66, !m.imm, {0x0F, 0x7E}, r1, r0); break;  // imm 1: movd
     case LDF: rm(sse(m), false, {0x0F, 0x10}, r0, r1, m.imm); break;
     case STF: rm(sse(m), false, {0x0F, 0x11}, r1, r0, m.imm); break;
     case P_FMV: rr(0, false, {0x0F, 0x28}, r0, r1); break;  // movaps

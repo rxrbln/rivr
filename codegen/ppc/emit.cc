@@ -40,7 +40,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization
   // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
   // fsqrt on POWER, not on the G3 and G4; fmadd on all
-  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT)) | FT_BSWAP_MEM | FT_MISALIGNED |
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT | FT_FMOVE)) | FT_BSWAP_MEM | FT_MISALIGNED |
              FT_FMA;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
@@ -471,8 +471,8 @@ struct PpcEmitter : Emitter {
       b32(60u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | xo << 3 | (xa >> 5) << 2 | (xb >> 5) << 1 | t >> 5);
       break;
     }
-    case XVNEGSP: case XVNEGDP: case XSCVDPSPN: {
-      static const u16 xo[] = {441, 505, 267};
+    case XVNEGSP: case XVNEGDP: case XSCVDPSPN: case XSCVSPDPN: {
+      static const u16 xo[] = {441, 505, 267, 331};
       u32 t = vsr(d), xb = vsr(a);
       b32(60u << 26 | (t & 31) << 21 | (xb & 31) << 11 | (u32)xo[m.op - XVNEGSP] << 2 | (xb >> 5) << 1 | t >> 5);
       break;

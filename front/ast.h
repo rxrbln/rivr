@@ -73,7 +73,7 @@ struct Stmt;
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define
-enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA };
+enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_BITCAST };
 enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
 
 struct Expr {
@@ -102,6 +102,8 @@ struct Case {
   Stmt* body = nullptr;
 };
 
+// While: name is its label (0 without); Break and Continue: the label
+// named, then_ the loop it names after sema
 struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator

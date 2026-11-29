@@ -13,7 +13,7 @@ static const char* opNames[] = {
   "load", "store",
   "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable",
-  "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma",
+  "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
   "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes",
 };
 
@@ -33,6 +33,7 @@ const char* featureName(u32 bit) {
   case FT_FSQRT: return "fsqrt";
   case FT_FMA: return "fma";
   case FT_FMINMAX: return "fminmax";
+  case FT_FMOVE: return "fmove";
   default: return "?";
   }
 }

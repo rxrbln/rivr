@@ -32,6 +32,9 @@ enum class Op : u8 {
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
   // a > b ? a : b, fused multiply-add a * b + c rounded once
   FSqrt, FAbs, FMin, FMax, FMA,
+  // the bits of args[0] as ty: a float as the integer of its width (zero
+  // extended in a word), or an integer's low bits as the float ty
+  Bitcast,
   // 32-bit targets
   Ext64, Trunc64,      // word to IT_I64 (sign) and back
   MulHU,               // high word of the unsigned word product
@@ -203,7 +206,8 @@ enum Feature : u32 {
   FT_FSQRT = 512,      // float square root
   FT_FMA = 1024,       // fused multiply-add
   FT_FMINMAX = 2048,   // FMin and FMax (else the front end branches)
-  FT_ALL = 4095,
+  FT_FMOVE = 4096,     // Bitcast between integer and float registers (else through memory)
+  FT_ALL = 8191,
 };
 const char* featureName(u32 bit);
 

@@ -57,7 +57,7 @@ enum Op : u16 {
   LXVW4X, LXVD2X,                        // d, base [, index]
   STXVW4X, STXVD2X,                      // base, val [, index]
   XVADDSP, XVSUBSP, XVMULSP, XVDIVSP, XVADDDP, XVSUBDP, XVMULDP, XVDIVDP,  // d, a, b
-  XVNEGSP, XVNEGDP, XSCVDPSPN,           // d, b
+  XVNEGSP, XVNEGDP, XSCVDPSPN, XSCVSPDPN, // d, b
   XXSPLTW, XXPERMDI,                     // d, b, imm / d, a, b, imm = dm
   MTVSRWZ,                               // vector d from general a, the word in element 1
   LVX, STVX,                             // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X

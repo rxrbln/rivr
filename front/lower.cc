@@ -20,7 +20,8 @@ struct Lower {
   u32 nvars = 0;
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
-  struct LoopCtx { Block* head; Block* exit; };
+  // loop is the While (null for a switch), head where continue goes
+  struct LoopCtx { Block* head; Block* exit; Stmt* loop; };
   Vec<LoopCtx> loops;
   Vec<u32> strGlobal; // Sym -> global index + 1
 
@@ -216,8 +217,22 @@ struct Lower {
     i->ty = ty;
     return i;
   }
+  // integer and float of one size: the Bitcast op, folded for constants
+  Inst* bitcast(Expr* e) {
+    Type* from = e->args[0]->ty->plain(), *to = e->ty->plain();
+    Inst* a = rval(e->args[0]);
+    if (from->isFloat() == to->isFloat()) return to->isInt() && to->sign != from->sign ? norm(a, to) : a;
+    u8 ty = ity(to);
+    i64 r;
+    Inst* v;
+    if (isC(a) && foldUnary(Op::Bitcast, ty, a->ty, a->imm, 0, false, M.wordBits, r)) v = to->isFloat() ? fcnst((u64)r, ty) : icnst(r, ty);
+    else v = conv(Op::Bitcast, a, ty, false);
+    return to->isInt() && to->sign ? norm(v, to) : v;
+  }
+
   // sqrt, abs, min, max and fma: float operations, integers by selects
   Inst* builtin(Expr* e) {
+    if (e->builtin == BI_BITCAST) return bitcast(e);
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
@@ -1095,7 +1110,7 @@ struct Lower {
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join});
+      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr});
       stmt(s->cases[k].body);
       br(join);
       loops.pop();
@@ -1190,7 +1205,7 @@ struct Lower {
       cur = head;
       branch(s->e, body, exit);
       seal(body);
-      loops.push(LoopCtx{head, exit});
+      loops.push(LoopCtx{head, exit, s});
       cur = body;
       stmt(s->then_);
       br(head);
@@ -1209,8 +1224,14 @@ struct Lower {
       break;
     }
     case SK::Switch: switchStmt(s); break;
-    case SK::Break: br(loops.back().exit); deadBlock(); break;
-    case SK::Continue: br(loops.back().head); deadBlock(); break;
+    case SK::Break: case SK::Continue: {
+      LoopCtx* c = &loops.back();
+      if (s->then_)
+        while (c->loop != s->then_) c--;
+      br(s->k == SK::Break ? c->exit : c->head);
+      deadBlock();
+      break;
+    }
     case SK::Block:
       for (Stmt* b : s->body) stmt(b);
       break;

@@ -504,6 +504,18 @@ struct Sel : ISel {
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);
       break;
+    // singles are in double format in FPRs: converted to word 0 and back
+    case ::Op::Bitcast:
+      if (isFloatTy(i->ty)) {
+        u32 x = reg(a);
+        if (i->ty == IT_F32) { u32 t = newV(), f = newV(RC_FP); put(mI(SLDI, t, x, 32)); put(mI(MTVSRD, f, t, 0)); put(mI(XSCVSPDPN, v(i), f, 0)); }
+        else put(mI(MTVSRD, v(i), x, 0));
+      } else {
+        u32 x = reg(a);
+        if (a->ty == IT_F32) { u32 f = newV(RC_FP); put(mI(XSCVDPSPN, f, x, 0)); put(mI(MFVSRD, v(i), f, 0)); put(mI(SRDI, v(i), v(i), 32)); }
+        else put(mI(MFVSRD, v(i), x, 0));
+      }
+      break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
       if (isC(a)) std::swap(a, b);

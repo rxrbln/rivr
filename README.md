@@ -1010,6 +1010,15 @@ fn i64 main() {
   `abs` of a float clears its sign. A function of the same name the
   program defines comes first. In the IR: `FSqrt`, `FAbs`, `FMin`,
   `FMax`, `FMA`; integers by `Select`.
+- **bitcast:** `bitcast(x)` reinterprets the bits of an integer or float
+  as the number type of the same size its context expects (`u64 u =
+  bitcast(d);`, `f32 f = bitcast(w);`, arguments, results, constant
+  initializers); a literal operand is the unsigned integer or float of
+  that size, and without a context type it is an error (`bitcast(x) as u64`
+  is one). In the IR it is one `Bitcast` op: a register move where the
+  target declares `fmove` (`movq`/`movd`, `fmov`, `fmv`, POWER8 `mtvsrd`
+  and `mfvsrd`, singles through `xscvspdpn`/`xscvdpspn`), else through a
+  stack slot (32-bit PowerPC, `soft`); constants fold.
 - **null:** `null` is the zero pointer of the pointer or function type its
   context expects (`*Node n = null;`, `p != null`, `null == p`, `if c {
   p } else { null }`, arguments, constant initializers); without such a
@@ -1025,6 +1034,10 @@ fn i64 main() {
 - **Statements:** `if` / `else if` / `else`, `while`, `switch`, `break`,
   `continue`, `return`, and assignment including compound forms (`+=` ...
   `>>=`).
+- **Labels:** `rows: while ...` names a loop; `break rows;` leaves it and
+  `continue rows;` starts its next iteration from inside nested loops and
+  switches. A label must name an enclosing loop and differ from the labels
+  of the loops around it.
 - **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
   default: stmts }` on integers, enums and bools. Labels are constant
   expressions, each value at most once.

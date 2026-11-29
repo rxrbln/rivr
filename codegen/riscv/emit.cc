@@ -111,7 +111,7 @@ RISCV::RISCV() {
   elfMachine = 243; // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA;  // RV64GC; Zbb adds rotates and byte reversal
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA | FT_FMOVE;  // RV64GC; Zbb adds rotates and byte reversal
   elfAbs32 = 1;     // R_RISCV_32
   elfAbsWord = 2;   // R_RISCV_64
   elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D

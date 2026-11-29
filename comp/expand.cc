@@ -210,6 +210,21 @@ struct Expander {
       c->ty = i->ty;
       return c;
     }
+    // without register moves: stored and loaded back through a stack slot
+    case Op::Bitcast: {
+      if (has(FT_FMOVE)) return nullptr;
+      u32 n = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32 ? 4 : 8;
+      Inst* s = raw(Op::Slot, nullptr, nullptr);
+      s->imm = f->slots.n;
+      f->slots.push(Slot{n, n});
+      Inst* st = raw(Op::Store, s, a);
+      st->ty = IT_VOID;
+      st->size = (u8)n;
+      Inst* l = raw(Op::Load, s, nullptr);
+      l->ty = i->ty;
+      l->size = (u8)n;
+      return l;
+    }
     // without selects: b ^ ((a ^ b) & -(c != 0)), branch free
     case Op::Select: {
       if (has(FT_SELECT)) return nullptr;
