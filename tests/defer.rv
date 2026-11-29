@@ -1,0 +1,71 @@
+// exit: 42
+// defer runs its statement when the block is left: at its end, by return
+// (after the result is taken), break or continue (before the step of a
+// for loop), the last deferred first; a deferred block defers its own
+i64 trail = 0;
+fn note(i64 d) { trail = trail * 10 + d; }
+
+fn i64 order() {
+    trail = 0;
+    {
+        defer note(1);
+        defer note(2);
+        note(3);
+    }
+    trail
+}
+
+fn i64 early(i64 x) {
+    i64 r = x;
+    defer { r = 0; note(9); }
+    if x > 5 { return r + 1; }
+    r
+}
+
+fn i64 loops() {
+    trail = 0;
+    for (i64 i = 0; i < 5; i += 1) {
+        defer note(i);
+        if i == 1 { continue; }
+        if i == 3 { break; }
+        note(7);
+    }
+    trail
+}
+
+fn i64 nested() {
+    trail = 0;
+    defer {
+        defer note(4);
+        note(5);
+    }
+    note(6);
+    trail
+}
+
+struct Pair { i64 a; i64 b; }
+fn Pair pair(i64 v) {
+    Pair p;
+    p.a = v;
+    p.b = v * 2;
+    defer p.a = 0;
+    return p;
+}
+
+fn i64 main() {
+    i64 bad = 0;
+    if order() != 321 { bad += 1; }
+    trail = 0;
+    if early(7) != 8 || trail != 9 { bad += 2; }
+    trail = 0;
+    if early(2) != 2 || trail != 9 { bad += 4; }
+    // 7 and 0, 1 at continue, 7 and 2, 3 at break
+    if loops() != 701723 { bad += 8; }
+    // the function's deferred block runs after the value is taken
+    if nested() != 6 || trail != 654 { bad += 16; }
+    Pair q = pair(5);
+    if q.a != 5 || q.b != 10 { bad += 32; }
+    i64 v = { defer trail = 1; 40 };
+    if trail != 1 { bad += 64; }
+    v + 2 - bad
+}

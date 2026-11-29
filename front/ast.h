@@ -93,7 +93,7 @@ struct Expr {
   Stmt* st = nullptr;    // If and Block: the statement giving the value
 };
 
-enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch };
+enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer };
 
 // a switch case: its constant labels (none for default) and its body
 struct Case {
@@ -103,7 +103,9 @@ struct Case {
 };
 
 // While: name is its label (0 without), else_ the step of a for loop;
-// Break and Continue: the label named, then_ the loop it names after sema
+// Break and Continue: the label named, then_ the loop it names after sema;
+// Defer: then_ runs when its block is left (end, return, break, continue),
+// the last deferred first
 struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator

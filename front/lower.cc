@@ -21,8 +21,16 @@ struct Lower {
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
   // loop is the While (null for a switch), head where continue goes
-  struct LoopCtx { Block* head; Block* exit; Stmt* loop; };
+  // defers: the deferred statements pending when the loop was entered
+  struct LoopCtx { Block* head; Block* exit; Stmt* loop; u32 defers; };
   Vec<LoopCtx> loops;
+  // deferred statements of the enclosing blocks, innermost last
+  Vec<Stmt*> defers;
+  // the deferred statements above 'to', the last first (they stay pending
+  // for the other ways out)
+  void runDefers(u32 to) {
+    for (u32 k = defers.n; k-- > to;) stmt(defers[k]);
+  }
   Vec<u32> strGlobal; // Sym -> global index + 1
 
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
@@ -1032,10 +1040,13 @@ struct Lower {
     case SK::Expr: curLoc = s->loc; return rval(s->e);
     case SK::Block: {
       Inst* v = nullptr;
+      u32 mark = defers.n;
       for (u32 k = 0; k < s->body.n; k++) {
         if (k + 1 == s->body.n && s->tail) v = valueOf(s->body[k]);
         else stmt(s->body[k]);
       }
+      runDefers(mark);
+      defers.resize(mark);
       return v;
     }
     case SK::If: {
@@ -1110,7 +1121,7 @@ struct Lower {
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr});
+      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr, defers.n});
       stmt(s->cases[k].body);
       br(join);
       loops.pop();
@@ -1206,7 +1217,7 @@ struct Lower {
       cur = head;
       branch(s->e, body, exit);
       seal(body);
-      loops.push(LoopCtx{step, exit, s});
+      loops.push(LoopCtx{step, exit, s, defers.n});
       cur = body;
       stmt(s->then_);
       br(step);
@@ -1222,9 +1233,22 @@ struct Lower {
       cur = exit;
       break;
     }
+    // the result first, then the deferred statements
     case SK::Return: {
-      if (s->e && fn->ret->kind == Type::Struct) { retPieces(addr(s->e), fn->ret, s->e->ty); deadBlock(); break; }
+      if (s->e && fn->ret->kind == Type::Struct) {
+        Inst* src = addr(s->e);
+        if (defers.n) {
+          Inst* tmp = slotAt(newSlot(fn->ret));
+          copyMem(tmp, src, fn->ret, s->e->ty);
+          src = tmp;
+          runDefers(0);
+        }
+        retPieces(src, fn->ret, s->e->ty);
+        deadBlock();
+        break;
+      }
       Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0) : nullptr;
+      runDefers(0);
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
       deadBlock();
@@ -1235,13 +1259,19 @@ struct Lower {
       LoopCtx* c = &loops.back();
       if (s->then_)
         while (c->loop != s->then_) c--;
+      runDefers(c->defers);
       br(s->k == SK::Break ? c->exit : c->head);
       deadBlock();
       break;
     }
-    case SK::Block:
+    case SK::Block: {
+      u32 mark = defers.n;
       for (Stmt* b : s->body) stmt(b);
+      runDefers(mark);
+      defers.resize(mark);
       break;
+    }
+    case SK::Defer: defers.push(s->then_); break;
     }
   }
 
@@ -1273,6 +1303,7 @@ struct Lower {
     slotOf.clear();
     slotOf.resize(nvars);
     loops.clear();
+    defers.clear();
     vnReset();
     mem.clear();
     memBlock = nullptr;
@@ -1336,7 +1367,17 @@ struct Lower {
         for (u32 k = 0; k + 1 < b->body.n; k++) stmt(b->body[k]);
         e = b->body[b->body.n - 1]->e;
       }
-      if (!cur->term()) retPieces(addr(e), fn->ret, e->ty);
+      if (!cur->term()) {
+        Inst* src = addr(e);
+        if (defers.n) {
+          Inst* tmp = slotAt(newSlot(fn->ret));
+          copyMem(tmp, src, fn->ret, e->ty);
+          src = tmp;
+          runDefers(0);
+        }
+        retPieces(src, fn->ret, e->ty);
+      }
+      defers.clear();
     } else if (fn->ret->kind != Type::Void && fn->body->tail) {
       tail = valueOf(fn->body);
     } else {

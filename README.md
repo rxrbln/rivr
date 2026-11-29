@@ -1222,6 +1222,12 @@ fn i64 main() {
   `continue rows;` starts its next iteration from inside nested loops and
   switches. A label must name an enclosing loop and differ from the labels
   of the loops around it.
+- **defer:** `defer stmt;` (or a block) runs when its block is left: at
+  its end, by `return` (after the result is taken), `break` or `continue`
+  (before a `for` loop's step), the last deferred first, like Zig's. It
+  may not `return`, nor `break` or `continue` past its own loops. It is a
+  core primitive: lowering places the statement on each way out, and
+  destructors desugar to it.
 - **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
   default: stmts }` on integers, enums and bools. Labels are constant
   expressions, each value at most once.

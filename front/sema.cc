@@ -148,6 +148,7 @@ struct Sema {
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
+  int deferDepth = 0;         // within deferred statements
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
   Sym symSyscall, symMain;
   bool program = true;
@@ -1283,6 +1284,7 @@ struct Sema {
       break;
     case SK::Switch: switchStmt(s); break;
     case SK::Return:
+      if (deferDepth) errorAt(s->loc, "cannot return from a deferred statement");
       if (fn->ret->kind == Type::Void) {
         if (s->e) { errorAt(s->e->loc, "'%s' does not return a value", S(fn->name)); expr(s->e, nullptr); }
       } else if (!s->e) {
@@ -1300,6 +1302,22 @@ struct Sema {
         errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
       break;
     case SK::Block: block(s, false, nullptr); break;
+    // the deferred statement runs on leaving: no return, and no break or
+    // continue past its own loops
+    case SK::Defer: {
+      Vec<Stmt*> outer;
+      for (Stmt* l : loopStmts) outer.push(l);
+      loopStmts.clear();
+      int lo = loops, br = breaks;
+      loops = breaks = 0;
+      deferDepth++;
+      stmt(s->then_);
+      deferDepth--;
+      loops = lo;
+      breaks = br;
+      for (Stmt* l : outer) loopStmts.push(l);
+      break;
+    }
     }
   }
 

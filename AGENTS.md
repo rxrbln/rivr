@@ -66,6 +66,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Visibility: private by default, `pub` exports a function or global; each
   source file is a module (private names are file-local).
 - Labels are Java/Go style: `rows: while ...`, `break rows;`, `continue rows;`.
+- `defer stmt;` is a core statement (scope exit, last first, like Zig);
+  destructors desugar to it.
 
 ## Working rules
 

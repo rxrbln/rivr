@@ -480,6 +480,12 @@ struct Parser {
     }
     case T_CONST: case T_AUTO: return decl();
     case T_FOR: return forStmt(l);
+    case T_DEFER: {
+      Stmt* s = mks(SK::Defer, l);
+      i++;
+      s->then_ = body();
+      return s;
+    }
     // name: a label of the loop that follows
     case T_IDENT:
       if (at(i + 1).k == T_COLON) {
