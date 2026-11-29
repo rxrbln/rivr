@@ -417,7 +417,12 @@ Working end to end on all targets:
   code after it), `emms`/`femms` after `mm` registers (the x87 state the
   ABI expects). Vector values are never live across a call, so none is
   lost; ending it after each loop would clear the splats of an inner loop
-  that outer code keeps.
+  that outer code keeps. Within a function, scalar SSE after vector code
+  would still merge the dirty upper halves (a legacy-SSE daxpy loop took
+  3.4x the time on Zen 5; LINPACK's unrolled `daxpy_ur`, after a vector
+  loop's splat, ran at 2600 instead of 8200 MFLOPS): with AVX enabled,
+  every scalar SSE instruction is VEX-encoded (`vaddsd`, `vmovsd`, ...,
+  the 2-byte prefix where it suffices), as GCC and LLVM do.
 - Vector values stay in their block in CSE and load reuse: they have no
   spill slots, and the vectorizer counts their registers per block.
 - Vector values may cross blocks: every backend copies them for phis
@@ -1236,8 +1241,8 @@ operation as written:
 | Ryzen, rivr scalar | 8361 | 8211 | 9302 | 9365 |
 | Ryzen, gcc `-O2` scalar | 9269 | 9842 | 9180 | 9979 |
 | Ryzen, rivr SSE2 | 13708 | 8215 | 14586 | 9367 |
-| Ryzen, rivr AVX2 | 17619 | 2585 | 20864 | 2622 |
-| Ryzen, rivr AVX-512 | 15622 | 7696 | 21318 | 9279 |
+| Ryzen, rivr AVX2 | 17701 | 8304 | 21528 | 9376 |
+| Ryzen, rivr AVX-512 | 15703 | 7740 | 22129 | 9398 |
 | Ryzen, gcc `-O3 -march=native` | 11203 | 20503 | 19972 | 26216 |
 | Cortex-A720, rivr scalar | 2620 | 2867 | 2867 | 2849 |
 | Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
@@ -1279,8 +1284,8 @@ SciMark's MFLOPS:
 | Ryzen, rivr scalar | 4127 | 2137 | 1444 | 7346 | 9260 | 4863 |
 | Ryzen, gcc `-O2` scalar | 4457 | 2142 | 2225 | 7416 | 8793 | 5006 |
 | Ryzen, rivr SSE2 | 4273 | 2138 | 1450 | 7451 | 14735 | 6009 |
-| Ryzen, rivr AVX2 | 4280 | 2136 | 1446 | 7445 | 17185 | 6498 |
-| Ryzen, rivr AVX-512 | 4302 | 2137 | 1453 | 7461 | 21419 | 7354 |
+| Ryzen, rivr AVX2 | 3947 | 2125 | 1439 | 7485 | 20661 | 7131 |
+| Ryzen, rivr AVX-512 | 4003 | 2119 | 1441 | 7322 | 21236 | 7224 |
 | Ryzen, gcc `-O3 -march=native` | 5569 | 4977 | 2023 | 7338 | 19147 | 7811 |
 | Cortex-A720, rivr scalar | 1274 | 1076 | 557 | 2610 | 2606 | 1624 |
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |

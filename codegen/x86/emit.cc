@@ -257,7 +257,10 @@ u32 X86::dwarfReg(u32 r) {
 
 namespace {
 struct X64Emitter : Emitter {
-  X64Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  // with AVX, scalar SSE in VEX form: legacy SSE after 256 or 512-bit code
+  // merges the dirty upper halves (3.4x the time of a daxpy loop on Zen 5)
+  bool vexAll;
+  X64Emitter(MFunc& fn, Obj& ob, bool v) : Emitter(fn, ob), vexAll(v) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
@@ -309,6 +312,15 @@ struct X64Emitter : Emitter {
     }
     if (m.aux & X_VEX) {
       u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
+      // the 2-byte form: map 0F, no W, X or B
+      if (map == 1 && !(m.aux & X_W) && !(x & 8) && !(rmr & 8)) {
+        b8(0xC5);
+        b8((~reg >> 3 & 1) << 7 | (~vvvv & 15) << 3 | (m.aux & X_V128 ? 0u : 1u) << 2 | ppc);
+        b8(opc);
+        if (mem) modmem(reg, rmr, disp);
+        else modrr(reg, rmr);
+        return;
+      }
       b8(0xC4);
       b8((~reg >> 3 & 1) << 7 | (~x >> 3 & 1) << 6 | (~rmr >> 3 & 1) << 5 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~vvvv & 15) << 3 | (m.aux & X_V128 ? 0u : 1u) << 2 | ppc);
@@ -367,6 +379,15 @@ struct X64Emitter : Emitter {
     modmem(reg, base, disp);
   }
   static u32 sse(const MInst& m) { return m.aux & 1 ? 0xF2 : 0xF3; }
+  // a scalar SSE instruction 0F opc: legacy, or VEX.128 with vvvv (0 none)
+  void sx(const MInst& m, u32 pp, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool w, bool mem = false, i64 disp = 0) {
+    if (vexAll) {
+      MInst e = m;
+      e.aux = X_VEX | X_V128 | (w ? (u32)X_W : 0u);
+      vx(e, pp, 1, opc, reg, vvvv, rmr, mem, disp);
+    } else if (mem) rm(pp, w, {0x0F, opc}, reg, rmr, disp);
+    else rr(pp, w, {0x0F, opc}, reg, rmr);
+  }
   void aluImm(u32 ext, u32 r, i64 imm, bool w = true) {
     rex(w, 0, r);
     if (fits8(imm)) { b8(0x83); modrr(ext, r); b8((u32)imm); }
@@ -469,27 +490,27 @@ struct X64Emitter : Emitter {
     }
     case FADD: case FSUB: case FMUL: case FDIV: {
       static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E};
-      rr(sse(m), false, {0x0F, op[m.op - FADD]}, r0, r2);
+      sx(m, sse(m), op[m.op - FADD], r0, r0, r2, false);
       break;
     }
-    case FMIN: case FMAX: rr(sse(m), false, {0x0F, (u8)(m.op == FMIN ? 0x5D : 0x5F)}, r0, r2); break;
-    case FSQRT: rr(sse(m), false, {0x0F, 0x51}, r0, r1); break;
+    case FMIN: case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r0, r2, false); break;
+    case FSQRT: sx(m, sse(m), 0x51, r0, r1, r1, false); break;
     // VEX.LIG.66.0F38 B9, W1 for doubles
     case VFMADD: { MInst e = m; e.aux = X_VEX | X_V128 | (m.aux ? (u32)X_W : 0u); vx(e, 0x66, 2, 0xB9, r0, r2, m.r[3], false); break; }
     case FAND: case FANDN: case FOR: case FXOR: {
       static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
-      rr(0x66, false, {0x0F, op[m.op - FAND]}, r0, r2);
+      sx(m, 0x66, op[m.op - FAND], r0, r0, r2, false);
       break;
     }
-    case UCOMI: rr(m.aux & 1 ? 0x66 : 0, false, {0x0F, 0x2E}, r0, r1); break;
-    case CVTSI2F: rr(sse(m), true, {0x0F, 0x2A}, r0, r1); break;
-    case CVTTF2SI: rr(sse(m), true, {0x0F, 0x2C}, r0, r1); break;
-    case CVTF2F: rr(sse(m), false, {0x0F, 0x5A}, r0, r1); break;   // prefix of the source
-    case MOVQ_FX: rr(0x66, true, {0x0F, 0x6E}, r0, r1); break;
-    case MOVQ_XF: rr(0x66, !m.imm, {0x0F, 0x7E}, r1, r0); break;  // imm 1: movd
-    case LDF: rm(sse(m), false, {0x0F, 0x10}, r0, r1, m.imm); break;
-    case STF: rm(sse(m), false, {0x0F, 0x11}, r1, r0, m.imm); break;
-    case P_FMV: rr(0, false, {0x0F, 0x28}, r0, r1); break;  // movaps
+    case UCOMI: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, r1, false); break;
+    case CVTSI2F: sx(m, sse(m), 0x2A, r0, r0, r1, true); break;
+    case CVTTF2SI: sx(m, sse(m), 0x2C, r0, 0, r1, true); break;
+    case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;   // prefix of the source
+    case MOVQ_FX: sx(m, 0x66, 0x6E, r0, 0, r1, true); break;
+    case MOVQ_XF: sx(m, 0x66, 0x7E, r1, 0, r0, !m.imm); break;  // imm 1: movd
+    case LDF: sx(m, sse(m), 0x10, r0, 0, r1, false, true, m.imm); break;
+    case STF: sx(m, sse(m), 0x11, r1, 0, r0, false, true, m.imm); break;
+    case P_FMV: sx(m, 0, 0x28, r0, 0, r1, false); break;  // movaps
     case PADDB: case PADDW: case PADDD: case PADDQ: case PSUBB: case PSUBW: case PSUBD: case PSUBQ:
     case PAND: case POR: case PXOR: case PMULLW: case PCMPEQD: case ADDPS: case SUBPS: case MULPS: case DIVPS:
     case ADDPD: case SUBPD: case MULPD: case DIVPD: case PUNPCKLBW: case PUNPCKLWD: case PUNPCKLQDQ: case PUNPCKLDQ: {
@@ -615,7 +636,7 @@ struct X64Emitter : Emitter {
 } // namespace
 
 void X86::emit(MFunc& f, Obj& o) {
-  X64Emitter e(f, o);
+  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512));
   e.run();
 }
 
