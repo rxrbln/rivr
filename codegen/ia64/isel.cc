@@ -368,6 +368,7 @@ struct Sel : ISel {
     case ::Op::FDiv: fseq(i, i->ty == IT_F32 ? FDIVS : FDIVD); break;
     case ::Op::FSqrt: fseq(i, i->ty == IT_F32 ? FSQRTS : FSQRTD); break;
     case ::Op::FNeg: { u32 ra = reg(a); put(mR(FMERGENS, v(i), ra, ra)); break; }
+    case ::Op::FMin: case ::Op::FMax: { u32 ra = reg(a), rb = reg(b); put(mR(i->op == ::Op::FMin ? FMIN : FMAX, v(i), ra, rb)); break; }
     case ::Op::FAbs: put(mR(FMERGES, v(i), F0, reg(a))); break;
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
       if (!folded[i->id]) {
@@ -437,6 +438,25 @@ struct Sel : ISel {
     put(mR(OR, v(i), l, r));
   }
 
+  // the low word doubled (unpack4.l), its window at the count
+  void rotate32(Inst* i) {
+    Inst* a = i->args[0], *b = i->args[1];
+    bool right = i->op == ::Op::RotR;
+    u32 ra = reg(a), t = newV();
+    put(mR(UNPACK4L, t, ra, ra));
+    if (isC(b)) {
+      u32 s = (u32)(b->imm & 31);
+      if (!right) s = (32 - s) & 31;
+      put(mI(EXTRU, v(i), t, s | 32 << 8));
+      return;
+    }
+    u32 c = newV(), u = newV();
+    put(mI(ANDI, c, reg(b), 31));
+    if (!right) { u32 n = newV(), m = newV(); put(mI(SUBI, n, c, 32)); put(mI(ANDI, m, n, 31)); c = m; }
+    put(mR(SHRU, u, t, c));
+    put(mI(EXTRU, v(i), u, 32 << 8));
+  }
+
   // imm8 forms, operands commuted
   void logic(Inst* i, u16 rr, u16 ri) {
     Inst* a = i->args[0], *b = i->args[1];
@@ -461,7 +481,7 @@ struct Sel : ISel {
     }
     case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
-    case ::Op::FSqrt: case ::Op::FAbs: case ::Op::FMA:
+    case ::Op::FSqrt: case ::Op::FAbs: case ::Op::FMA: case ::Op::FMin: case ::Op::FMax:
     case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
     case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
       fop(i);
@@ -526,7 +546,7 @@ struct Sel : ISel {
     case ::Op::ShrL: shift(i, EXTRU, SHRU); break;
     case ::Op::ShrA: shift(i, EXTR, SHR); break;
     case ::Op::RotL: case ::Op::RotR:
-      if (i->imm != 64) fatal("internal: 32-bit rotate on IA-64");
+      if (i->imm == 32) { rotate32(i); break; }
       rotate(i);
       break;
     case ::Op::Neg: put(mR(SUB, v(i), R0, reg(a))); break;

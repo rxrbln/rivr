@@ -17,7 +17,7 @@ namespace ia64 {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "andcm", "adds", "subi", "andi", "ori", "xori", "shladd", "movi", "cmp",
-  "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "setp", "sel",
+  "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "unpack4.l", "fmin", "fmax", "setp", "sel",
   "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
   "fma", "fms", "fnma", "fmerge.s", "fmerge.ns", "fcmp", "fcvt.fx.trunc", "fcvt.fxu.trunc", "fcvt.xf",
   "xma.l", "xma.hu", "setf.sig", "setf.d", "setf.s", "getf.sig", "getf.d", "getf.s", "br.cond",
@@ -41,7 +41,7 @@ IA64::IA64() {
   // multiplication in the float unit, division and square root by helpers;
   // misaligned accesses trap (the kernel emulates them)
   mulDigits = 4;
-  features = FT_MUL | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP;
+  features = FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX;
   elfAbs32 = 0x25;     // R_IA64_DIR32LSB
   elfAbsWord = 0x27;   // R_IA64_DIR64LSB
   funcDesc = true;
@@ -619,6 +619,16 @@ struct IaEmitter : Emitter {
     }
     case SHRP: { Ins& x = add(U_I, shrp(d, a, b, (u32)m.imm)); x.r(a); x.r(b); x.w(d); break; }
     case MUX1REV: { Ins& x = add(U_I, mux1rev(d, a)); x.r(a); x.w(d); x.lat = 2; break; }
+    case UNPACK4L: {
+      Ins& x = add(U_I, opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a); x.r(b); x.w(d); x.lat = 2;
+      break;
+    }
+    case FMIN: case FMAX: {
+      Ins& x = add(U_F, opc(0) | fld(m.op == FMIN ? 0x14 : 0x15, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7));
+      x.r(a); x.r(b); x.w(d);
+      break;
+    }
     case SETP: {
       Ins& x = add(U_A, addl(d, 1), 6); x.w(d);
       Ins& y = add(U_A, addl(d, 0), 7); y.w(d);

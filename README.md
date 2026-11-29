@@ -675,7 +675,9 @@ IA-64 backend:
   displacement as alias information; global and function addresses are
   one `movl` per block; compares set the p6/p7 pair, branches, selects (two predicated
   moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
-  `xma.hu`, `getf.sig`; rotates by `shrp`, byte swaps by `mux1 @rev`,
+  `xma.hu`, `getf.sig`; rotates by `shrp`, of 32 bits from the low word
+  doubled by `unpack4.l` and `extr.u` (or `shr.u`), `FMin`/`FMax` by
+  `fmin`/`fmax` (the same `a < b ? a : b`), byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
   `cmp4` for 32-bit compares. Loads and stores at a pointer that is
   incremented by up to 9 bits after them in their block post-increment

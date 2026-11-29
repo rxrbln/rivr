@@ -29,6 +29,8 @@ enum Op : u16 {
   DEPZ, EXTR, EXTRU,                     // d, a, imm = pos | len << 8: dep.z, extr, extr.u
   SHRP,                                  // d, a, b, imm: (a:b) >> imm
   MUX1REV,                               // d, a: byte reversal
+  UNPACK4L,                              // d, a, b: a's low word above b's
+  FMIN, FMAX,                            // d, a, b: a < b ? a : b, a > b ? a : b
   SETP,                                  // d = p6 ? 1 : 0
   SEL,                                   // d, x, y: p6 ? x : y
   LD1, LD2, LD4, LD8, LDFS, LDFD, LDFF,  // d, address (+ imm in frames); ldf.fill
