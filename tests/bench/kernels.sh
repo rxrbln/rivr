@@ -1,5 +1,5 @@
 #!/bin/bash
-# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark, or those
+# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark coremark, or those
 # named) against the same loops in C (tests/bench/SUITEk.c at -O2 without
 # vectorization, -O2 and -O3 -march=native): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
@@ -10,7 +10,7 @@
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
-SUITES=${*:-utf8 adler32 image linpack scimark}
+SUITES=${*:-utf8 adler32 image linpack scimark coremark}
 D=build/bench/kernels
 PIN_CMD=${PIN:+taskset -c $PIN}
 for S in $SUITES; do

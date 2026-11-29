@@ -1,0 +1,16 @@
+// flags: tests/lib/coremark.rv
+// the CoreMark workloads (tests/lib/coremark.rv) on its 2K performance
+// run (seeds 0, 0, 0x66) and validation run (0x3415, 0x3415, 0x66), 10
+// iterations each: the list, matrix and state CRCs must be EEMBC's known
+// values (0xe714, 0x1fd7, 0x8e3a and 0xe3c1, 0x0747, 0x8d84), the final
+// CRC that of the C code
+fn run(i16 s1, i16 s2, i16 s3) {
+    [u16; 4] out;
+    coremark_run(s1, s2, s3, 10, &out[0]);
+    i64 k = 0;
+    while k < 4 { println(out[k] as i64); k += 1; }
+}
+fn main() {
+    run(0, 0, 0x66);
+    run(0x3415, 0x3415, 0x66);
+}

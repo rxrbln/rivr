@@ -1,0 +1,605 @@
+// rivr - the workloads of EEMBC's CoreMark (core_list_join.c,
+// core_matrix.c, core_state.c, core_util.c and the iterate of core_main.c,
+// Copyright 2018 Embedded Microprocessor Benchmark Consortium, original
+// author Shay Gal-on) ported to rivr as they are: C's int promotions are
+// written out, 16-bit values computed at 32 bits and truncated. A port is a
+// modified copy: its results are no CoreMark scores (the trademark is only
+// for unmodified copies, tests/bench/coremark/LICENSE.md).
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); you may
+// not use this file except in compliance with the License. You may obtain
+// a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// Port: Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: Apache-2.0
+
+struct ListData { i16 data16; i16 idx; }
+struct ListHead { *ListHead next; *ListData info; }
+struct MatParams { i32 N; *i16 A; *i16 B; *i32 C; }
+struct CoreResults {
+    i16 seed1;
+    i16 seed2;
+    i16 seed3;
+    [*u8; 4] memblock;
+    u32 size;
+    u32 iterations;
+    u32 execs;
+    *ListHead list;
+    MatParams mat;
+    u16 crc;
+    u16 crclist;
+    u16 crcmatrix;
+    u16 crcstate;
+    i16 err;
+}
+
+// --- core_util.c: 16-bit CRCs ---
+
+fn u16 crcu8(u8 data, u16 crc) {
+    u8 i = 0;
+    u8 carry = 0;
+    while i < 8 {
+        u8 x16 = (data & 1) ^ (crc as u8 & 1);
+        data >>= 1;
+        if x16 == 1 { crc ^= 0x4002; carry = 1; } else { carry = 0; }
+        crc >>= 1;
+        if carry != 0 { crc |= 0x8000; } else { crc &= 0x7fff; }
+        i += 1;
+    }
+    crc
+}
+fn u16 crcu16(u16 newval, u16 crc) {
+    crc = crcu8(newval as u8, crc);
+    crcu8((newval >> 8) as u8, crc)
+}
+fn u16 crc16(i16 newval, u16 crc) { crcu16(newval as u16, crc) }
+fn u16 crcu32(u32 newval, u16 crc) {
+    crc = crc16(newval as i16, crc);
+    crc16((newval >> 16) as i16, crc)
+}
+
+// --- core_state.c ---
+
+const i32 CORE_START = 0;
+const i32 CORE_INVALID = 1;
+const i32 CORE_S1 = 2;
+const i32 CORE_S2 = 3;
+const i32 CORE_INT = 4;
+const i32 CORE_FLOAT = 5;
+const i32 CORE_EXPONENT = 6;
+const i32 CORE_SCIENTIFIC = 7;
+const i32 NUM_CORE_STATES = 8;
+
+[*u8; 4] intpat = ["5012", "1234", "-874", "+122"];
+[*u8; 4] floatpat = ["35.54400", ".1234500", "-110.700", "+0.64400"];
+[*u8; 4] scipat = ["5.500e+3", "-.123e-2", "-87e+832", "+0.6e-12"];
+[*u8; 4] errpat = ["T0.3e-1F", "-T.T++Tq", "1T3.4e4z", "34.0e-T^"];
+
+fn u8 ee_isdigit(u8 c) { if c >= '0' && c <= '9' { 1 } else { 0 } }
+
+// the state machine over one token: *instr moves past it, its end state
+fn i32 core_state_transition(**u8 instr, *u32 transition_count) {
+    *u8 str = *instr;
+    i32 state = CORE_START;
+    while str[0] != 0 && state != CORE_INVALID {
+        u8 c = str[0];
+        if c == ',' { str = &str[1]; break; }
+        switch state {
+        case CORE_START:
+            if ee_isdigit(c) != 0 { state = CORE_INT; }
+            else if c == '+' || c == '-' { state = CORE_S1; }
+            else if c == '.' { state = CORE_FLOAT; }
+            else { state = CORE_INVALID; transition_count[CORE_INVALID] += 1; }
+            transition_count[CORE_START] += 1;
+        case CORE_S1:
+            if ee_isdigit(c) != 0 { state = CORE_INT; transition_count[CORE_S1] += 1; }
+            else if c == '.' { state = CORE_FLOAT; transition_count[CORE_S1] += 1; }
+            else { state = CORE_INVALID; transition_count[CORE_S1] += 1; }
+        case CORE_INT:
+            if c == '.' { state = CORE_FLOAT; transition_count[CORE_INT] += 1; }
+            else if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_INT] += 1; }
+        case CORE_FLOAT:
+            if c == 'E' || c == 'e' { state = CORE_S2; transition_count[CORE_FLOAT] += 1; }
+            else if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_FLOAT] += 1; }
+        case CORE_S2:
+            if c == '+' || c == '-' { state = CORE_EXPONENT; transition_count[CORE_S2] += 1; }
+            else { state = CORE_INVALID; transition_count[CORE_S2] += 1; }
+        case CORE_EXPONENT:
+            if ee_isdigit(c) != 0 { state = CORE_SCIENTIFIC; transition_count[CORE_EXPONENT] += 1; }
+            else { state = CORE_INVALID; transition_count[CORE_EXPONENT] += 1; }
+        case CORE_SCIENTIFIC:
+            if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_INVALID] += 1; }
+        default: {}
+        }
+        str = &str[1];
+    }
+    *instr = str;
+    state
+}
+
+fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 step, u16 crc) {
+    [u32; 8] final_counts;
+    [u32; 8] track_counts;
+    *u8 p = memblock;
+    while p[0] != 0 {
+        i32 fstate = core_state_transition(&p, &track_counts[0]);
+        final_counts[fstate] += 1;
+    }
+    // insert some corruption
+    p = memblock;
+    *u8 end = &memblock[blksize];
+    while p < end {
+        if p[0] != ',' { p[0] ^= seed1 as u8; }
+        p = &p[step];
+    }
+    p = memblock;
+    while p[0] != 0 {
+        i32 fstate = core_state_transition(&p, &track_counts[0]);
+        final_counts[fstate] += 1;
+    }
+    // undo it if seed1 and seed2 are equal
+    p = memblock;
+    while p < end {
+        if p[0] != ',' { p[0] ^= seed2 as u8; }
+        p = &p[step];
+    }
+    i32 i = 0;
+    while i < NUM_CORE_STATES {
+        crc = crcu32(final_counts[i], crc);
+        crc = crcu32(track_counts[i], crc);
+        i += 1;
+    }
+    crc
+}
+
+fn core_init_state(u32 size, i16 seed, *u8 p) {
+    u32 total = 0;
+    u32 next = 0;
+    *u8 buf = null;
+    size -= 1;
+    while total + next + 1 < size {
+        if next > 0 {
+            u32 i = 0;
+            while i < next { p[total + i] = buf[i]; i += 1; }
+            p[total + i] = ',';
+            total += next + 1;
+        }
+        seed += 1;
+        switch seed & 0x7 {
+        case 0, 1, 2: buf = intpat[((seed >> 3) & 0x3) as i64]; next = 4;
+        case 3, 4: buf = floatpat[((seed >> 3) & 0x3) as i64]; next = 8;
+        case 5, 6: buf = scipat[((seed >> 3) & 0x3) as i64]; next = 8;
+        default: buf = errpat[((seed >> 3) & 0x3) as i64]; next = 8;
+        }
+    }
+    size += 1;
+    while total < size { p[total] = 0; total += 1; }
+}
+
+// --- core_matrix.c (MATDAT i16, MATRES i32) ---
+
+fn i16 matrix_sum(u32 N, *i32 C, i16 clipval) {
+    i32 tmp = 0;
+    i32 prev = 0;
+    i16 ret = 0;
+    u32 i = 0;
+    while i < N {
+        u32 j = 0;
+        while j < N {
+            i32 cur = C[i * N + j];
+            tmp += cur;
+            if tmp > clipval as i32 { ret += 10; tmp = 0; }
+            else { ret += if cur > prev { 1 } else { 0 }; }
+            prev = cur;
+            j += 1;
+        }
+        i += 1;
+    }
+    ret
+}
+
+fn matrix_mul_const(u32 N, *i32 C, *i16 A, i16 val) {
+    u32 i = 0;
+    while i < N {
+        u32 j = 0;
+        while j < N { C[i * N + j] = A[i * N + j] as i32 * val as i32; j += 1; }
+        i += 1;
+    }
+}
+
+fn matrix_add_const(u32 N, *i16 A, i16 val) {
+    u32 i = 0;
+    while i < N {
+        u32 j = 0;
+        while j < N { A[i * N + j] += val; j += 1; }
+        i += 1;
+    }
+}
+
+fn matrix_mul_vect(u32 N, *i32 C, *i16 A, *i16 B) {
+    u32 i = 0;
+    while i < N {
+        C[i] = 0;
+        u32 j = 0;
+        while j < N { C[i] += A[i * N + j] as i32 * B[j] as i32; j += 1; }
+        i += 1;
+    }
+}
+
+fn matrix_mul_matrix(u32 N, *i32 C, *i16 A, *i16 B) {
+    u32 i = 0;
+    while i < N {
+        u32 j = 0;
+        while j < N {
+            C[i * N + j] = 0;
+            u32 k = 0;
+            while k < N { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; k += 1; }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+// bit_extract(x, from, to) is (x >> from) & ~(0xffffffff << to), unsigned
+fn matrix_mul_matrix_bitextract(u32 N, *i32 C, *i16 A, *i16 B) {
+    u32 i = 0;
+    while i < N {
+        u32 j = 0;
+        while j < N {
+            C[i * N + j] = 0;
+            u32 k = 0;
+            while k < N {
+                i32 tmp = A[i * N + k] as i32 * B[k * N + j] as i32;
+                u32 e = ((tmp >> 2) as u32 & 0xf) * ((tmp >> 5) as u32 & 0x7f);
+                C[i * N + j] = (C[i * N + j] as u32 + e) as i32;
+                k += 1;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+fn i16 matrix_test(u32 N, *i32 C, *i16 A, *i16 B, i16 val) {
+    u16 crc = 0;
+    // matrix_big(val), truncated to 16 bits
+    i16 clipval = (0xf000 | val as i32) as i16;
+    matrix_add_const(N, A, val);
+    matrix_mul_const(N, C, A, val);
+    crc = crc16(matrix_sum(N, C, clipval), crc);
+    matrix_mul_vect(N, C, A, B);
+    crc = crc16(matrix_sum(N, C, clipval), crc);
+    matrix_mul_matrix(N, C, A, B);
+    crc = crc16(matrix_sum(N, C, clipval), crc);
+    matrix_mul_matrix_bitextract(N, C, A, B);
+    crc = crc16(matrix_sum(N, C, clipval), crc);
+    matrix_add_const(N, A, -val);
+    crc as i16
+}
+
+fn u16 core_bench_matrix(*MatParams p, i16 seed, u16 crc) {
+    crc16(matrix_test(p.N as u32, p.C, p.A, p.B, seed), crc)
+}
+
+// A starts at blk aligned to 4 bytes (align_mem, the block's base is)
+fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) {
+    u32 N = 0;
+    i32 order = 1;
+    u32 i = 0;
+    u32 j = 0;
+    if seed == 0 { seed = 1; }
+    while j < blksize { i += 1; j = i * i * 2 * 4; }
+    N = i - 1;
+    u32 aoff = 4 + ((off - 1) & ~3);
+    *i16 A = &base[aoff] as *i16;
+    *i16 B = &A[N * N];
+    i = 0;
+    while i < N {
+        j = 0;
+        while j < N {
+            seed = (order * seed) % 65536;
+            i16 val = (seed + order) as i16;
+            val = (val as i32 & 0x0ffff) as i16;
+            B[i * N + j] = val;
+            val = (val as i32 + order) as i16;
+            val = (val as i32 & 0x0ff) as i16;
+            A[i * N + j] = val;
+            order += 1;
+            j += 1;
+        }
+        i += 1;
+    }
+    p.A = A;
+    p.B = B;
+    // C at B + N * N, aligned again
+    u32 boff = aoff + 2 * N * N * 2;
+    p.C = &base[4 + ((boff - 1) & ~3)] as *i32;
+    p.N = N as i32;
+    N
+}
+
+// --- core_list_join.c ---
+
+fn i16 calc_func(*i16 pdata, *CoreResults res) {
+    i16 data = *pdata;
+    i16 optype = (data >> 7) & 1;
+    if optype != 0 { return data & 0x007f; }
+    i16 flag = data & 0x7;
+    i16 dtype = (data >> 3) & 0xf;
+    dtype |= dtype << 4;
+    i16 retval = 0;
+    switch flag {
+    case 0:
+        if dtype < 0x22 { dtype = 0x22; }
+        retval = core_bench_state(res.size, res.memblock[3], res.seed1, res.seed2, dtype, res.crc) as i16;
+        if res.crcstate == 0 { res.crcstate = retval as u16; }
+    case 1:
+        retval = core_bench_matrix(&res.mat, dtype, res.crc) as i16;
+        if res.crcmatrix == 0 { res.crcmatrix = retval as u16; }
+    default: retval = data;
+    }
+    res.crc = crcu16(retval as u16, res.crc);
+    retval &= 0x007f;
+    *pdata = ((data as i32 & 0xff00) | 0x0080 | retval as i32) as i16;
+    retval
+}
+
+fn i32 cmp_complex(*ListData a, *ListData b, *CoreResults res) {
+    i16 val1 = calc_func(&a.data16, res);
+    i16 val2 = calc_func(&b.data16, res);
+    val1 as i32 - val2 as i32
+}
+
+fn i32 cmp_idx(*ListData a, *ListData b, *CoreResults res) {
+    if res == null {
+        a.data16 = ((a.data16 as i32 & 0xff00) | (0x00ff & (a.data16 as i32 >> 8))) as i16;
+        b.data16 = ((b.data16 as i32 & 0xff00) | (0x00ff & (b.data16 as i32 >> 8))) as i16;
+    }
+    a.idx as i32 - b.idx as i32
+}
+
+fn copy_info(*ListData to, *ListData from) {
+    to.data16 = from.data16;
+    to.idx = from.idx;
+}
+
+fn *ListHead core_list_find(*ListHead list, *ListData info) {
+    if info.idx >= 0 {
+        while list != null && list.info.idx != info.idx { list = list.next; }
+        return list;
+    }
+    while list != null && (list.info.data16 as i32 & 0xff) != info.data16 as i32 { list = list.next; }
+    list
+}
+
+fn *ListHead core_list_reverse(*ListHead list) {
+    *ListHead next = null;
+    while list != null {
+        *ListHead tmp = list.next;
+        list.next = next;
+        next = list;
+        list = tmp;
+    }
+    next
+}
+
+fn *ListHead core_list_remove(*ListHead item) {
+    *ListHead ret = item.next;
+    *ListData tmp = item.info;
+    item.info = ret.info;
+    ret.info = tmp;
+    item.next = item.next.next;
+    ret.next = null;
+    ret
+}
+
+fn *ListHead core_list_undo_remove(*ListHead item_removed, *ListHead item_modified) {
+    *ListData tmp = item_removed.info;
+    item_removed.info = item_modified.info;
+    item_modified.info = tmp;
+    item_removed.next = item_modified.next;
+    item_modified.next = item_removed;
+    item_removed
+}
+
+fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **ListHead memblock, **ListData datablock,
+                                  *ListHead memblock_end, *ListData datablock_end) {
+    if &(*memblock)[1] >= memblock_end { return null; }
+    if &(*datablock)[1] >= datablock_end { return null; }
+    *ListHead newitem = *memblock;
+    *memblock = &(*memblock)[1];
+    newitem.next = insert_point.next;
+    insert_point.next = newitem;
+    newitem.info = *datablock;
+    *datablock = &(*datablock)[1];
+    copy_info(newitem.info, info);
+    newitem
+}
+
+// sort in place without recursion
+fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *CoreResults) cmp, *CoreResults res) {
+    i32 insize = 1;
+    while true {
+        *ListHead p = list;
+        list = null;
+        *ListHead tail = null;
+        i32 nmerges = 0;
+        while p != null {
+            nmerges += 1;
+            // step insize places along from p
+            *ListHead q = p;
+            i32 psize = 0;
+            i32 i = 0;
+            while i < insize {
+                psize += 1;
+                q = q.next;
+                if q == null { break; }
+                i += 1;
+            }
+            i32 qsize = insize;
+            // merge the two lists
+            while psize > 0 || (qsize > 0 && q != null) {
+                *ListHead e = null;
+                if psize == 0 { e = q; q = q.next; qsize -= 1; }
+                else if qsize == 0 || q == null { e = p; p = p.next; psize -= 1; }
+                else if cmp(p.info, q.info, res) <= 0 { e = p; p = p.next; psize -= 1; }
+                else { e = q; q = q.next; qsize -= 1; }
+                if tail != null { tail.next = e; } else { list = e; }
+                tail = e;
+            }
+            p = q;
+        }
+        tail.next = null;
+        if nmerges <= 1 { return list; }
+        insize *= 2;
+    }
+    list
+}
+
+fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
+    u16 retval = 0;
+    u16 found = 0;
+    u16 missed = 0;
+    *ListHead list = res.list;
+    i16 find_num = res.seed3;
+    ListData info;
+    info.idx = finder_idx;
+    // find find_num values, reversing the list each time
+    i16 i = 0;
+    while i < find_num {
+        info.data16 = i & 0xff;
+        *ListHead this_find = core_list_find(list, &info);
+        list = core_list_reverse(list);
+        if this_find == null {
+            missed += 1;
+            retval += ((list.next.info.data16 >> 8) & 1) as u16;
+        } else {
+            found += 1;
+            if (this_find.info.data16 & 0x1) != 0 { retval += ((this_find.info.data16 >> 9) & 1) as u16; }
+            // move the next item to the head of the list
+            if this_find.next != null {
+                *ListHead finder = this_find.next;
+                this_find.next = finder.next;
+                finder.next = list.next;
+                list.next = finder;
+            }
+        }
+        if info.idx >= 0 { info.idx += 1; }
+        i += 1;
+    }
+    retval += found * 4 - missed;
+    // sort by data, remove one item, CRC from index N on, undo the remove
+    if finder_idx > 0 { list = core_list_mergesort(list, cmp_complex, res); }
+    *ListHead remover = core_list_remove(list.next);
+    *ListHead finder = core_list_find(list, &info);
+    if finder == null { finder = list.next; }
+    while finder != null {
+        retval = crc16(list.info.data16, retval);
+        finder = finder.next;
+    }
+    remover = core_list_undo_remove(remover, list.next);
+    // sort by index: the original order again
+    list = core_list_mergesort(list, cmp_idx, null);
+    finder = list.next;
+    while finder != null {
+        retval = crc16(list.info.data16, retval);
+        finder = finder.next;
+    }
+    retval
+}
+
+fn *ListHead core_list_init(u32 blksize, *ListHead memblock, i16 seed) {
+    // 16 + sizeof(list_data) per item whatever the pointer size, so 64-bit
+    // targets run the same list
+    u32 per_item = 16 + 4;
+    u32 size = blksize / per_item - 2;
+    *ListHead memblock_end = &memblock[size];
+    *ListData datablock = memblock_end as *ListData;
+    *ListData datablock_end = &datablock[size];
+    *ListHead list = memblock;
+    // fake items for the list head and tail
+    list.next = null;
+    list.info = datablock;
+    list.info.idx = 0x0000;
+    list.info.data16 = (0x8080 as u16) as i16;
+    memblock = &memblock[1];
+    datablock = &datablock[1];
+    ListData info;
+    info.idx = 0x7fff;
+    info.data16 = -1;
+    core_list_insert_new(list, &info, &memblock, &datablock, memblock_end, datablock_end);
+    // then size items
+    u32 i = 0;
+    while i < size {
+        u16 datpat = ((seed as u32 ^ i) as u16) & 0xf;
+        u16 dat = (datpat << 3) | (i & 0x7) as u16;
+        info.data16 = ((dat as u32 << 8) | dat as u32) as i16;
+        core_list_insert_new(list, &info, &memblock, &datablock, memblock_end, datablock_end);
+        i += 1;
+    }
+    // index the list for its initial seed order
+    *ListHead finder = list.next;
+    i = 1;
+    while finder.next != null {
+        if i < size / 5 {
+            finder.info.idx = i as i16;
+            i += 1;
+        } else {
+            u16 pat = (i ^ seed as u32) as u16;
+            i += 1;
+            finder.info.idx = (0x3fff & (((i & 0x07) << 8) | pat as u32)) as i16;
+        }
+        finder = finder.next;
+    }
+    core_list_mergesort(list, cmp_idx, null)
+}
+
+// --- core_main.c: iterate and the setup of a run with static memory ---
+
+fn iterate(*CoreResults res) {
+    u32 iterations = res.iterations;
+    res.crc = 0;
+    res.crclist = 0;
+    res.crcmatrix = 0;
+    res.crcstate = 0;
+    u32 i = 0;
+    while i < iterations {
+        u16 crc = core_bench_list(res, 1);
+        res.crc = crcu16(crc, res.crc);
+        crc = core_bench_list(res, -1);
+        res.crc = crcu16(crc, res.crc);
+        if i == 0 { res.crclist = res.crc; }
+        i += 1;
+    }
+}
+
+// TOTAL_DATA_SIZE 2000, 4-byte aligned
+[u32; 500] static_memblk;
+
+// main's setup for seeds and iterations, all three algorithms, then
+// iterate; out: crclist, crcmatrix, crcstate, crc
+fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
+    CoreResults res;
+    *u8 base = &static_memblk[0] as *u8;
+    res.seed1 = seed1;
+    res.seed2 = seed2;
+    res.seed3 = seed3;
+    res.iterations = iterations;
+    res.execs = 7;
+    res.size = 2000 / 3;
+    res.memblock[0] = base;
+    u32 j = 0;
+    while j < 3 { res.memblock[j + 1] = &base[res.size * j]; j += 1; }
+    res.list = core_list_init(res.size, res.memblock[1] as *ListHead, res.seed1);
+    core_init_matrix(res.size, base, res.size, seed1 as i32 | (seed2 as i32 << 16), &res.mat);
+    core_init_state(res.size, res.seed1, res.memblock[3]);
+    iterate(&res);
+    out[0] = res.crclist;
+    out[1] = res.crcmatrix;
+    out[2] = res.crcstate;
+    out[3] = res.crc;
+}

@@ -699,7 +699,8 @@ the rotate as two shifts and `or`.
 
 `REMOTE=user@host make bench` builds rivr's code here for the remote
 machine's target, the C side there (`CC`, default gcc), and runs both
-there, on CPU `PIN` when set (`taskset`). On a Cortex-A720 (2.6 GHz,
+there, on CPU `PIN` when set (`taskset`); `SUITES` limits the kernel
+suites. On a Cortex-A720 (2.6 GHz,
 pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |
@@ -859,6 +860,31 @@ SciMark's MFLOPS:
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
 | Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
 | Cortex-A720, gcc `-O3 -march=native` | 1796 | 2027 | 419 | 2127 | 5147 | 2303 |
+
+### CoreMark workloads
+
+`tests/lib/coremark.rv` ports the workloads of EEMBC's CoreMark
+(Apache-2.0, kept in the file): the linked list find, reverse and merge
+sort with function pointer comparators, the 16-bit matrix operations, the
+number recognizing state machine, the CRCs, and `iterate` with static
+memory. C's integer promotions are written out (16-bit values computed at
+32 bits, then truncated). A port is a modified copy, so these are
+CoreMark-derived figures, not CoreMark scores (`tests/bench/coremark/LICENSE.md`).
+`tests/coremark.rv` runs the 2K performance and validation runs (10
+iterations each) on all targets: the list, matrix and state CRCs are
+EEMBC's known values, and the final CRC equals the C code's.
+`kernels.sh coremark` times 20000 iterations of the performance run against
+EEMBC's C files in `tests/bench/coremark` (unchanged, plus a port header and
+`core_run.c` with `iterate` and the setup, renamed per build by
+`coremarkk.h`), which must give the same CRCs:
+
+| iterations/s | Ryzen 9 9950X3D | Cortex-A720 |
+|--------------|----------------:|------------:|
+| rivr `-O1` scalar | 33996 | 13847 |
+| C `-O2` scalar | 59479 | 24592 |
+| C `-O3 -march=native` | 59423 | 26601 |
+
+rivr runs at 0.57x and 0.56x of gcc `-O2`.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
