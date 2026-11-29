@@ -8,7 +8,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 cd "$(dirname "$0")/.." || exit 1
-RIVR=build/rivr
+RIVR=${RIVR:-build/rivr}
 TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc"}
 OPTS=${OPTS:-"-O0 -O1"}
 total_fail=0

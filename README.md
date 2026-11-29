@@ -619,6 +619,7 @@ Working end to end on all targets:
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
+RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
