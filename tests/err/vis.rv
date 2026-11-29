@@ -1,0 +1,7 @@
+// flags: tests/mod/vis.rv
+// error: redefinition of 'area'
+// error: undefined function 'hidden'
+// error: undefined name 'counter'
+fn main() {}
+pub fn i64 area(i64 a) { a }
+fn i64 use() { hidden() + counter }

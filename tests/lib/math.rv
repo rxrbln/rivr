@@ -279,7 +279,7 @@ fn i32 rv_rempio2(f64 x, *f64 y) {
     n
 }
 
-fn f64 rv_sin(f64 x) {
+pub fn f64 rv_sin(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_ksin(x, 0.0, 0); }
     if ix >= 0x7ff00000 { return x - x; }
@@ -292,7 +292,7 @@ fn f64 rv_sin(f64 x) {
     -rv_kcos(y[0], y[1])
 }
 
-fn f64 rv_cos(f64 x) {
+pub fn f64 rv_cos(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_kcos(x, 0.0); }
     if ix >= 0x7ff00000 { return x - x; }

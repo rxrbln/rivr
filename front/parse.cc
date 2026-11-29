@@ -613,27 +613,37 @@ struct Parser {
     return d;
   }
 
-  // 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
+  // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB)) i++;
     panic = false;
   }
 
   void run() {
     while (!is(T_EOF)) {
       stmtStart = i;
+      // pub: exported and visible in all files
+      bool pub = accept(T_PUB);
+      if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_FN) && !is(T_INLINE) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {
+        err(cur().loc, "'pub' must be followed by a function, type or global, found %s", desc(cur()));
+        skipToFn();
+        continue;
+      }
       if (is(T_STRUCT) || is(T_UNION)) {
         m.structs.push(structDecl());
+        m.structs.back()->pub = pub;
         if (panic) skipToFn();
         continue;
       }
       if (is(T_ENUM)) {
         m.enums.push(enumDecl());
+        m.enums.back()->pub = pub;
         if (panic) skipToFn();
         continue;
       }
       if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
         m.globals.push(decl());
+        m.globals.back()->pub = pub;
         if (panic) skipToFn();
         continue;
       }
@@ -643,6 +653,7 @@ struct Parser {
         continue;
       }
       Func* f = func();
+      f->pub = pub;
       f->index = m.funcs.n;
       m.funcs.push(f);
       if (panic) skipToFn();

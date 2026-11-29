@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn sha256_init(*u32 h) {
+pub fn sha256_init(*u32 h) {
     h[0] = 0x6a09e667; h[1] = 0xbb67ae85; h[2] = 0x3c6ef372; h[3] = 0xa54ff53a;
     h[4] = 0x510e527f; h[5] = 0x9b05688c; h[6] = 0x1f83d9ab; h[7] = 0x5be0cd19;
 }
@@ -19,7 +19,7 @@ const [u32; 64] K = [
 ];
 
 // compresses n 64-byte blocks at p into the state h
-fn sha256_blocks(*u32 h, *u8 p, i64 n) {
+pub fn sha256_blocks(*u32 h, *u8 p, i64 n) {
     [u32; 64] w;
     while n > 0 {
         i64 i = 0;
@@ -56,7 +56,7 @@ fn sha256_blocks(*u32 h, *u8 p, i64 n) {
 }
 
 // hashes n bytes at p into the 32-byte digest out
-fn sha256(*u8 p, i64 n, *u8 out) {
+pub fn sha256(*u8 p, i64 n, *u8 out) {
     [u32; 8] h;
     sha256_init(&h[0]);
     const i64 full = n / 64;

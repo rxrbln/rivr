@@ -8,7 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // needs: tests/lib/math.rv
 
-struct Random {
+pub struct Random {
     [i32; 17] m;
     i32 seed;
     i32 i;
@@ -47,7 +47,7 @@ fn sm_initialize(*Random R, i32 seed) {
 }
 
 // new_Random_seed in place
-fn random_seed(*Random R, i32 seed) {
+pub fn random_seed(*Random R, i32 seed) {
     sm_initialize(R, seed);
     R.left = 0.0;
     R.right = 1.0;
@@ -69,12 +69,12 @@ fn f64 random_next(*Random R) {
     sm_dm1 * k as f64
 }
 
-fn random_vector(*f64 x, i32 N, *Random R) {
+pub fn random_vector(*f64 x, i32 N, *Random R) {
     i32 i = 0;
     while i < N { x[i] = random_next(R); i += 1; }
 }
 
-fn random_matrix(**f64 A, i32 M, i32 N, *Random R) {
+pub fn random_matrix(**f64 A, i32 M, i32 N, *Random R) {
     i32 i = 0;
     while i < M {
         i32 j = 0;
@@ -92,7 +92,7 @@ fn i32 fft_log2(i32 n) {
     log
 }
 
-fn f64 fft_num_flops(i32 N) {
+pub fn f64 fft_num_flops(i32 N) {
     f64 Nd = N as f64;
     f64 logN = fft_log2(N) as f64;
     (5.0 * Nd - 2.0) * logN + 2.0 * (Nd + 1.0)
@@ -177,9 +177,9 @@ fn fft_transform_internal(i32 N, *f64 data, i32 direction) {
     }
 }
 
-fn fft_transform(i32 N, *f64 data) { fft_transform_internal(N, data, -1); }
+pub fn fft_transform(i32 N, *f64 data) { fft_transform_internal(N, data, -1); }
 
-fn fft_inverse(i32 N, *f64 data) {
+pub fn fft_inverse(i32 N, *f64 data) {
     i32 n = N / 2;
     fft_transform_internal(N, data, 1);
     f64 norm = 1.0 / n as f64;
@@ -193,7 +193,7 @@ fn f64 sor_num_flops(i32 M, i32 N, i32 num_iterations) {
     (M as f64 - 1.0) * (N as f64 - 1.0) * num_iterations as f64 * 6.0
 }
 
-fn sor_execute(i32 M, i32 N, f64 omega, **f64 G, i32 num_iterations) {
+pub fn sor_execute(i32 M, i32 N, f64 omega, **f64 G, i32 num_iterations) {
     f64 omega_over_four = omega * 0.25;
     f64 one_minus_omega = 1.0 - omega;
     i32 Mm1 = M - 1;
@@ -220,7 +220,7 @@ fn sor_execute(i32 M, i32 N, f64 omega, **f64 G, i32 num_iterations) {
 
 fn f64 montecarlo_num_flops(i32 Num_samples) { Num_samples as f64 * 4.0 }
 
-fn f64 montecarlo_integrate(i32 Num_samples) {
+pub fn f64 montecarlo_integrate(i32 Num_samples) {
     Random R;
     random_seed(&R, 113);
     i32 under_curve = 0;
@@ -241,7 +241,7 @@ fn f64 sparse_num_flops(i32 N, i32 nz, i32 num_iterations) {
     actual_nz as f64 * 2.0 * num_iterations as f64
 }
 
-fn sparse_matmult(i32 M, *f64 y, *f64 val, *i32 row, *i32 col, *f64 x, i32 NUM_ITERATIONS) {
+pub fn sparse_matmult(i32 M, *f64 y, *f64 val, *i32 row, *i32 col, *f64 x, i32 NUM_ITERATIONS) {
     i32 reps = 0;
     while reps < NUM_ITERATIONS {
         i32 r = 0;
@@ -266,7 +266,7 @@ fn f64 lu_num_flops(i32 N) {
 }
 
 // Array2D_double_copy: B = A, by four
-fn array2d_copy(i32 M, i32 N, **f64 B, **f64 A) {
+pub fn array2d_copy(i32 M, i32 N, **f64 B, **f64 A) {
     i32 remainder = N & 3;
     i32 i = 0;
     while i < M {
@@ -286,7 +286,7 @@ fn array2d_copy(i32 M, i32 N, **f64 B, **f64 A) {
     }
 }
 
-fn i32 lu_factor(i32 M, i32 N, **f64 A, *i32 pivot) {
+pub fn i32 lu_factor(i32 M, i32 N, **f64 A, *i32 pivot) {
     i32 minMN = if M < N { M } else { N };
     i32 j = 0;
     while j < minMN {

@@ -1,0 +1,13 @@
+// rivr - a module for tests/vis.rv and tests/err/vis.rv: pub items are
+// visible in every file, the others only here
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+pub struct Pt { i64 x; i64 y; }
+pub enum Mode { A, B = 4 }
+pub fn i64 area(Pt p) { helper(p.x) * p.y }
+fn i64 helper(i64 v) { v + 1 }
+i64 counter = 5;
+pub fn i64 bump() { counter += 1; counter }
+pub const i64 LIMIT = 7;
+fn i64 hidden() { 3 }
+pub fn i64 viaHidden() { hidden() }

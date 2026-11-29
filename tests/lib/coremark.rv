@@ -582,7 +582,7 @@ fn iterate(*CoreResults res) {
 
 // main's setup for seeds and iterations, all three algorithms, then
 // iterate; out: crclist, crcmatrix, crcstate, crc
-fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
+pub fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
     CoreResults res;
     *u8 base = &static_memblk[0] as *u8;
     res.seed1 = seed1;

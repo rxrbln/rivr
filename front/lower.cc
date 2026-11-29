@@ -635,7 +635,7 @@ struct Lower {
       Global& g = M.globals[v->id];
       g.name = v->name;
       g.align = v->ty->align();
-      g.exported = true;
+      g.exported = v->pub;
       g.size = v->ty->size();
       g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA : Global::BSS;
       if (g.sect != Global::BSS) {
@@ -1253,6 +1253,7 @@ struct Lower {
     f->index = fn->index;
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
+    f->exported = fn->pub;
     // main without a result exits with 0, also when a C runtime calls it
     mainVoid = fn->ret->kind == Type::Void && std::string_view(S(fn->name)) == "main";
     f->retVal = fn->ret->kind != Type::Void || mainVoid;

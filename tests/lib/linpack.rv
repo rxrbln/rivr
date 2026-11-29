@@ -6,7 +6,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn matgen(*f64 a, i32 lda, i32 n, *f64 b, *f64 norma) {
+pub fn matgen(*f64 a, i32 lda, i32 n, *f64 b, *f64 norma) {
     i32 init = 1325;
     *norma = 0.0;
     i32 j = 0;
@@ -30,7 +30,7 @@ fn matgen(*f64 a, i32 lda, i32 n, *f64 b, *f64 norma) {
     }
 }
 
-fn daxpy_r(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn daxpy_r(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     if n <= 0 { return; }
     if da == 0.0 { return; }
     if incx != 1 || incy != 1 {
@@ -51,7 +51,7 @@ fn daxpy_r(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     while i < n { dy[i] = dy[i] + da * dx[i]; i += 1; }
 }
 
-fn f64 ddot_r(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn f64 ddot_r(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     f64 dtemp = 0.0;
     if n <= 0 { return 0.0; }
     if incx != 1 || incy != 1 {
@@ -73,7 +73,7 @@ fn f64 ddot_r(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     dtemp
 }
 
-fn dscal_r(i32 n, f64 da, *f64 dx, i32 incx) {
+pub fn dscal_r(i32 n, f64 da, *f64 dx, i32 incx) {
     if n <= 0 { return; }
     if incx != 1 {
         i32 nincx = n * incx;
@@ -85,7 +85,7 @@ fn dscal_r(i32 n, f64 da, *f64 dx, i32 incx) {
     while i < n { dx[i] = da * dx[i]; i += 1; }
 }
 
-fn daxpy_ur(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn daxpy_ur(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     if n <= 0 { return; }
     if da == 0.0 { return; }
     if incx != 1 || incy != 1 {
@@ -118,7 +118,7 @@ fn daxpy_ur(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     }
 }
 
-fn f64 ddot_ur(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn f64 ddot_ur(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     f64 dtemp = 0.0;
     if n <= 0 { return 0.0; }
     if incx != 1 || incy != 1 {
@@ -150,7 +150,7 @@ fn f64 ddot_ur(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     dtemp
 }
 
-fn dscal_ur(i32 n, f64 da, *f64 dx, i32 incx) {
+pub fn dscal_ur(i32 n, f64 da, *f64 dx, i32 incx) {
     if n <= 0 { return; }
     if incx != 1 {
         i32 nincx = n * incx;
@@ -175,7 +175,7 @@ fn dscal_ur(i32 n, f64 da, *f64 dx, i32 incx) {
     }
 }
 
-fn i32 idamax(i32 n, *f64 dx, i32 incx) {
+pub fn i32 idamax(i32 n, *f64 dx, i32 incx) {
     if n < 1 { return -1; }
     if n == 1 { return 0; }
     i32 itemp = 0;
@@ -200,7 +200,7 @@ fn i32 idamax(i32 n, *f64 dx, i32 incx) {
     itemp
 }
 
-fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
+pub fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
     *info = 0;
     i32 nm1 = n - 1;
     i32 k = 0;
@@ -241,7 +241,7 @@ fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
     if a[lda * (n - 1) + (n - 1)] == 0.0 { *info = n - 1; }
 }
 
-fn dgesl(*f64 a, i32 lda, i32 n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
+pub fn dgesl(*f64 a, i32 lda, i32 n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
     i32 nm1 = n - 1;
     if job == 0 {
         // a * x = b: first l * y = b

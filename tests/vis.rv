@@ -1,0 +1,17 @@
+// flags: tests/mod/vis.rv
+// exit: 42
+// visibility: pub types, functions and globals of tests/mod/vis.rv are
+// visible here; private ones of the same name in both files are each
+// their own (helper, counter)
+fn i64 helper(i64 v) { v * 10 }
+i64 counter = 100;
+fn i64 main() {
+    Pt p;
+    p.x = 2;
+    p.y = 3;
+    if area(p) != 9 { return 1; }
+    if helper(1) != 10 { return 2; }
+    if bump() != 6 || bump() != 7 || counter != 100 { return 3; }
+    if Mode.B as i64 != 4 || LIMIT != 7 || viaHidden() != 3 { return 4; }
+    42
+}

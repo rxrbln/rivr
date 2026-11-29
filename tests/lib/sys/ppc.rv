@@ -2,19 +2,19 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn i64 sys_write(i64 fd, *u8 p, i64 n) {
+pub fn i64 sys_write(i64 fd, *u8 p, i64 n) {
     return syscall(4, fd, p, n);
 }
 
-fn sys_exit(i64 code) {
+pub fn sys_exit(i64 code) {
     syscall(1, code);
 }
 
 // anonymous private memory of n bytes, prot PROT_READ 1 | PROT_WRITE 2
-fn *u8 sys_mmap(i64 n, i64 prot) {
+pub fn *u8 sys_mmap(i64 n, i64 prot) {
     return (syscall(90, 0, n, prot, 0x22, -1, 0) as i32) as *u8;
 }
 
-fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
+pub fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
     return syscall(125, p, n, prot);
 }

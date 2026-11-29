@@ -495,9 +495,10 @@ Working end to end on all targets:
   `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21`, `R_RISCV_PCREL_HI20` with
   its `PCREL_LO12_I` label, `R_PPC64_REL16_HA`. With `-g`, the debug
   sections carry relocations for their addresses and section offsets.
-  - An object exports all functions of its sources and needs no `main`, so
-    C code can call rivr functions as a library. The built-in 32-bit helpers
-    stay local symbols, so they cannot clash with libgcc.
+  - An object exports the `pub` functions and globals of its sources (and
+    `main`) and needs no `main`, so C code can call rivr functions as a
+    library. Everything else is a local symbol, emitted only when reachable
+    from them; the built-in helpers too, so they cannot clash with libgcc.
   - An object with `main` carries a weak `_start`, so it links standalone
     into a static executable, while a C runtime's `_start` takes precedence.
   - `main` without a result returns 0, also to a C runtime.
@@ -1148,11 +1149,21 @@ fn i64 main() {
   stay as written, except 64-bit accesses on 32-bit PowerPC, which are two
   32-bit ones. CPU memory barriers for weakly ordered targets are not
   emitted. Debug information has `DW_TAG_volatile_type`.
+- **Visibility:** each source file is a module. Functions, globals,
+  structs, unions and enums are private to their file unless declared
+  `pub` (`pub fn u32 adler32_bytes(...)`, `pub struct Random { ... }`,
+  `pub const i64 LIMIT = 7;`); `main` is always public. A private name
+  comes before a `pub` one of another file, so files may each have their
+  own `helper`; two definitions in one file, or two `pub` ones, clash.
+  Only `pub` functions and globals are global symbols in objects, and the
+  optimizer treats private ones as unseen by other code: a private function
+  called once is inlined at any size and dropped, and private globals do
+  not escape. `-Wunused-function` reports unused private functions only.
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
   (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).
   Initializers are constant expressions and array literals of them.
-  Objects export globals as data symbols, so C reads and writes
+  Objects export `pub` globals as data symbols, so C reads and writes
   them (the `obj` tests do on every target). Executables get a read-write
   segment, the JIT a read-write mapping. Debug information describes
   globals, so gdb prints them.

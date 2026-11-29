@@ -83,14 +83,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   for (IRFunc* f : M.funcs) expand(M, f);
   if (opt.dumpIr) irPrint(M, stdout);
 
-  // a program emits the functions reachable from main, an object all of its
-  // own and the built-in helpers they need
-  auto builtin = [&](const IRFunc* f) { return std::string_view(srcFiles[f->loc.file].name) == "<builtin>"; };
+  // a program emits the functions reachable from main, an object those
+  // reachable from its pub functions
   Vec<u8> live;
   live.resize(M.funcs.n);
   Vec<u32> work;
   for (IRFunc* f : M.funcs)
-    if (opt.object ? !builtin(f) : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
+    if (opt.object ? f->exported : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
   // and those whose addresses are in data
   for (const Global& g : M.globals)
     for (const GlobalRef& r : g.refs)
@@ -117,7 +116,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.debug) debugLocations(mf, T);
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     T.emit(mf, o);
-    o.funcs[f->index].local = builtin(f);
+    o.funcs[f->index].local = !f->exported;
   }
   for (Global& g : M.globals) {
     o.dataSec.push(g.sect);

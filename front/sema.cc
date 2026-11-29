@@ -161,7 +161,38 @@ struct Sema {
   }
 
   static bool bad(Type* t) { return t->isErr(); }
-  Func* findFn(Sym s) { return s < fnBySym.n ? fnBySym[s] : nullptr; }
+  // names are file-local unless pub: the declaration of s in curFile, else
+  // the pub one
+  u32 curFile = 0;
+  template <class T> T* visible(Vec<T*>& by, Sym s) {
+    T* p = nullptr;
+    for (T* x = s < by.n ? by[s] : nullptr; x; x = x->nextSame) {
+      if (x->loc.file == curFile) return x;
+      if (x->pub) p = x;
+    }
+    return p;
+  }
+  // adds x to the declarations of its name, null or the one it clashes
+  // with: of the same file, or both pub
+  template <class T> T* declare(Vec<T*>& by, Sym s, T* x) {
+    for (T* p = by[s]; p; p = p->nextSame)
+      if (p->loc.file == x->loc.file || (p->pub && x->pub)) return p;
+    x->nextSame = by[s];
+    by[s] = x;
+    return nullptr;
+  }
+  template <class T> void redefined(T* x, T* prev, const char* what) {
+    if (what) errorAt(x->loc, "redefinition of %s '%s'", what, S(x->name));
+    else errorAt(x->loc, "redefinition of '%s'", S(x->name));
+    noteAt(prev->loc, prev->loc.file == x->loc.file ? "previous definition is here" : "the other pub definition is here");
+  }
+  struct FileScope {
+    u32& f;
+    u32 saved;
+    FileScope(u32& cf, u32 file) : f(cf), saved(cf) { cf = file; }
+    ~FileScope() { f = saved; }
+  };
+  Func* findFn(Sym s) { return visible(fnBySym, s); }
   Vec<Var*> globalBySym;
   // module-level checks (lazy globals, enum values) see no locals below it
   u32 scopeBase = 0;
@@ -173,7 +204,7 @@ struct Sema {
   Var* lookup(Sym s) {
     for (u32 i = scope.n; i-- > scopeBase;)
       if (scope[i].name == s) return scope[i].var;
-    Var* g = s < globalBySym.n ? globalBySym[s] : nullptr;
+    Var* g = visible(globalBySym, s);
     if (g) global(g);
     return g;
   }
@@ -188,6 +219,7 @@ struct Sema {
     }
     v->state = 1;
     Stmt* s = v->decl;
+    FileScope fs(curFile, v->loc.file);
     Func* outer = fn;
     u32 base = scopeBase;
     fn = nullptr;
@@ -433,8 +465,8 @@ struct Sema {
     };
     for (auto& n : names)
       if (S(s) == n.n) return types.*(n.t);
-    if (s < structBySym.n && structBySym[s]) return structBySym[s]->ty;
-    if (s < enumBySym.n && enumBySym[s]) return enumBySym[s]->ty;
+    if (StructDecl* d = visible(structBySym, s)) return d->ty;
+    if (EnumDecl* d = visible(enumBySym, s)) return d->ty;
     return nullptr;
   }
   Type* resolve(TypeExpr* te) {
@@ -614,6 +646,7 @@ struct Sema {
   }
   void layout(StructDecl* d) {
     if (d->state == 2) return;
+    FileScope fs(curFile, d->loc.file);
     if (d->state == 1) { errorAt(d->loc, "%s '%s' contains itself", d->what(), S(d->name)); return; }
     d->state = 1;
     u64 off = 0;
@@ -648,6 +681,7 @@ struct Sema {
 
   // an enum's type: an integer of its base type
   void enumType(EnumDecl* d) {
+    FileScope fs(curFile, d->loc.file);
     Type* b = d->base ? resolve(d->base) : types.ti32;
     if (!bad(b) && !b->isArith()) { errorAt(d->base->loc, "an enum's base is an integer type, not '%s'", typeName(b)); b = types.ti32; }
     if (bad(b)) b = types.ti32;
@@ -661,6 +695,7 @@ struct Sema {
   // item values: constants, else the next one past the previous, within the
   // base type; evaluated on first use
   void enumValues(EnumDecl* d) {
+    FileScope fs(curFile, d->loc.file);
     d->valued = true;
     Func* outer = fn;
     u32 base = scopeBase;
@@ -1003,8 +1038,8 @@ struct Sema {
       break;
     case EK::Field:
       // Enum.Item, unless a variable has the enum's name
-      if (e->a->k == EK::Name && !lookup(e->a->sym) && e->a->sym < enumBySym.n && enumBySym[e->a->sym]) {
-        t = enumItem(e, enumBySym[e->a->sym]);
+      if (e->a->k == EK::Name && !lookup(e->a->sym) && visible(enumBySym, e->a->sym)) {
+        t = enumItem(e, visible(enumBySym, e->a->sym));
         break;
       }
       t = field(e, expr(e->a, nullptr));
@@ -1344,12 +1379,7 @@ struct Sema {
     fnBySym.resize(strtab.size());
     structBySym.resize(strtab.size());
     for (StructDecl* d : m.structs) {
-      if (structBySym[d->name]) {
-        errorAt(d->loc, "redefinition of %s '%s'", d->what(), S(d->name));
-        noteAt(structBySym[d->name]->loc, "previous definition is here");
-        continue;
-      }
-      structBySym[d->name] = d;
+      if (StructDecl* prev = declare(structBySym, d->name, d)) { redefined(d, prev, d->what()); continue; }
       d->ty = types.A.make<Type>();
       d->ty->kind = Type::Struct;
       d->ty->sd = d;
@@ -1357,34 +1387,29 @@ struct Sema {
     // module variables, checked after the types and function signatures
     globalBySym.resize(strtab.size());
     for (Stmt* s : m.globals) {
-      if (Var* prev = globalBySym[s->name]) {
-        errorAt(s->loc, "redefinition of '%s'", S(s->name));
-        noteAt(prev->loc, "previous definition is here");
-        continue;
-      }
       Var* v = m.A.make<Var>();
-      v->name = s->name; v->loc = s->loc; v->mut = s->mut; v->decl = s;
+      v->name = s->name; v->loc = s->loc; v->mut = s->mut; v->decl = s; v->pub = s->pub;
       v->mem = v->global = v->read = true;
+      if (Var* prev = declare(globalBySym, s->name, v)) { redefined(v, prev, nullptr); continue; }
       s->var = v;
-      globalBySym[s->name] = v;
     }
     enumBySym.resize(strtab.size());
     for (EnumDecl* d : m.enums) {
-      if (structBySym[d->name] || enumBySym[d->name]) {
-        errorAt(d->loc, "redefinition of type '%s'", S(d->name));
-        continue;
-      }
-      enumBySym[d->name] = d;
+      bool clash = false;
+      for (StructDecl* p = structBySym[d->name]; p; p = p->nextSame)
+        if (p->loc.file == d->loc.file || (p->pub && d->pub)) { errorAt(d->loc, "redefinition of type '%s'", S(d->name)); noteAt(p->loc, "the %s is here", p->what()); clash = true; break; }
+      if (clash) continue;
+      if (EnumDecl* prev = declare(enumBySym, d->name, d)) { redefined(d, prev, "type"); continue; }
       enumType(d);
     }
     for (StructDecl* d : m.structs) layout(d);
+    // main is the program's entry, exported like pub functions
     for (Func* f : m.funcs) {
-      if (Func* prev = findFn(f->name)) {
-        errorAt(f->loc, "redefinition of '%s'", S(f->name));
-        noteAt(prev->loc, "previous definition is here");
-      } else {
-        fnBySym[f->name] = f;
-      }
+      if (f->name == symMain) f->pub = true;
+      if (Func* prev = declare(fnBySym, f->name, f)) redefined(f, prev, nullptr);
+    }
+    for (Func* f : m.funcs) {
+      curFile = f->loc.file;
       fn = f;
       f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
       if (f->ret->kind == Type::Array) {
@@ -1412,6 +1437,7 @@ struct Sema {
     for (Stmt* s : m.globals)
       if (s->var) global(s->var);
     for (Func* f : m.funcs) {
+      curFile = f->loc.file;
       fn = f;
       scope.clear();
       for (Param& p : f->params) scope.push(ScopeEnt{p.name, p.var});
@@ -1428,12 +1454,12 @@ struct Sema {
       }
       unusedVars(f);
     }
-    // an object exports all its functions and needs no main
-    if (program)
-      for (Func* f : m.funcs)
-        if (!f->used && f->name != symMain && S(f->name)[0] != '_')
-          warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
-    Func* mainFn = findFn(symMain);
+    // pub functions are an interface; an object needs no main
+    for (Func* f : m.funcs)
+      if (!f->used && !f->pub && S(f->name)[0] != '_')
+        warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
+    Func* mainFn = nullptr;
+    for (Func* f = fnBySym[symMain]; f; f = f->nextSame) mainFn = f;
     if (!mainFn) {
       if (program) errorAt(noLoc, "no 'main' function");
       return;

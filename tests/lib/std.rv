@@ -2,31 +2,31 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn i64 write(i64 fd, *u8 p, i64 n) {
+pub fn i64 write(i64 fd, *u8 p, i64 n) {
     return sys_write(fd, p, n);
 }
 
-fn exit(i64 code) {
+pub fn exit(i64 code) {
     sys_exit(code);
 }
 
-fn i64 strlen(*u8 s) {
+pub fn i64 strlen(*u8 s) {
     i64 n = 0;
     while s[n] != 0 { n += 1; }
     return n;
 }
 
-fn puts(*u8 s) {
+pub fn puts(*u8 s) {
     write(1, s, strlen(s));
 }
 
-fn putc(u8 c) {
+pub fn putc(u8 c) {
     [u8; 1] b;
     b[0] = c;
     write(1, &b[0], 1);
 }
 
-fn print_u64(u64 v) {
+pub fn print_u64(u64 v) {
     [u8; 24] buf;
     i64 i = 24;
     auto x = v;
@@ -39,7 +39,7 @@ fn print_u64(u64 v) {
     write(1, &buf[i], 24 - i);
 }
 
-fn print_i64(i64 v) {
+pub fn print_i64(i64 v) {
     if v < 0 {
         putc('-');
         print_u64(0 - v as u64);
@@ -48,13 +48,13 @@ fn print_i64(i64 v) {
     }
 }
 
-fn println(i64 v) {
+pub fn println(i64 v) {
     print_i64(v);
     putc('\n');
 }
 
 // fixed point with 6 decimals like printf("%f"), for values below 2^64
-fn print_f64(f64 x) {
+pub fn print_f64(f64 x) {
     if (x != x) { puts("nan"); return; }
     if (x < 0.0) { putc('-'); x = -x; }
     if (x > 1.0e300 && x * 0.5 == x) { puts("inf"); return; }
@@ -68,9 +68,9 @@ fn print_f64(f64 x) {
     while (d > 0) { putc((fr / d % 10) as u8 + '0'); d /= 10; }
 }
 
-fn print_f32(f32 x) print_f64(x as f64);
+pub fn print_f32(f32 x) print_f64(x as f64);
 
-fn printf_ln(f64 x) {
+pub fn printf_ln(f64 x) {
     print_f64(x);
     putc('\n');
 }

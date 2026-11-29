@@ -1,0 +1,6 @@
+// flags: -Wunused-function
+// warning: unused function 'local'
+// a pub function is an interface: not reported when unused, a private one is
+pub fn i64 api(i64 x) return x;
+fn i64 local(i64 x) return x;
+fn main() {}

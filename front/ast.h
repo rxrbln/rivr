@@ -108,6 +108,7 @@ struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator
   bool mut = false;
+  bool pub = false;      // a top-level declaration: exported
   bool tail = false;     // Block: the last statement gives its value; Expr: no ';'
   Loc loc;
   Sym name = 0;
@@ -140,6 +141,8 @@ struct StructDecl {
   u32 align = 1;
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
+  bool pub = false;
+  StructDecl* nextSame = nullptr;  // other declarations of the name
   const char* what() const { return isUnion ? "union" : "struct"; }
 };
 
@@ -158,6 +161,8 @@ struct EnumDecl {
   Slice<EnumItem> items;
   Type* ty = nullptr;
   bool valued = false;  // items evaluated or in progress
+  bool pub = false;
+  EnumDecl* nextSame = nullptr;
 };
 
 struct Var {
@@ -174,6 +179,8 @@ struct Var {
   Expr* value = nullptr; // a const scalar global: its literal, used in place of loads
   Stmt* decl = nullptr;  // a global's declaration, checked on first use
   u8 state = 0;          // global: 0 unchecked, 1 in progress, 2 done
+  bool pub = false;      // global: exported, visible in every file
+  Var* nextSame = nullptr;
 };
 
 struct Param {
@@ -194,6 +201,8 @@ struct Func {
   u32 index = 0;
   bool used = false;
   bool inlineHint = false;  // 'inline fn'
+  bool pub = false;         // exported, visible in every file
+  Func* nextSame = nullptr; // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
 };
@@ -207,5 +216,6 @@ struct Module {
 };
 
 void parseTokens(Vec<Token>& toks, Module& m);
-// a program needs main, an object exports all functions
+// a program needs main; names are file-local unless pub, an object exports
+// the pub functions and globals
 void sema(Module& m, u32 ptrBytes, bool program);

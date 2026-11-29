@@ -168,6 +168,7 @@ struct IRFunc {
   Vec<Slot> slots;
   u32 nextId = 0;
   bool inlineHint = false;
+  bool exported = false;  // pub (and main): a global symbol, a root of objects
   Vec<InlineSite> sites;  // Loc::site - 1
 };
 
