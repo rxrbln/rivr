@@ -1096,6 +1096,26 @@ rotate 1.21x the cycles, the machine 1.08x the time). Modeled cycles
 | vector | 4.15 | 0.88 | 0.68 | 0.67 | 0.67 | 0.63 |
 | mul32 | 1.88 | 1.43 | 1.37 | 1.36 | 1.36 | 1.17 |
 
+Prefetching (now `-O3`) is neutral in the model, which has no caches: the
+`lfetch`es fill free slots (LINPACK and SciMark the same cycles, LINPACK
+3.9% more slots; SHA-256, UTF-8, Adler-32 and the vector test at most
+0.2% more cycles). Its effect needs the machine. The levels, in modeled
+cycles (millions):
+
+| test | `-O0` | `-O1` | `-O2` | `-O3` |
+|---|---:|---:|---:|---:|
+| sha256 | 68.88 | 48.77 | 43.12 | 43.15 |
+| dhrystone | 1.33 | 0.67 | 0.14 | 0.14 |
+| coremark | 16.59 | 7.32 | 6.31 | 6.31 |
+| richards | 52.42 | 41.83 | 41.41 | 40.69 |
+| linpack | 35.61 | 25.92 | 25.43 | 25.35 |
+| scimark | 24.81 | 20.02 | 15.86 | 15.24 |
+| image | 1.34 | 0.72 | 0.70 | 0.70 |
+| utf8 | 1.19 | 0.86 | 0.90 | 0.92 |
+| adler32 | 3.79 | 2.27 | 2.04 | 2.04 |
+| vector | 1.10 | 0.87 | 0.63 | 0.63 |
+| mul32 | 2.49 | 1.19 | 1.17 | 1.17 |
+
 ### UTF-8 kernels
 
 `tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
