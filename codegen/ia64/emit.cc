@@ -1278,7 +1278,8 @@ struct IaEmitter : Emitter {
   // initiation interval II; values living longer than II rotate through
   // f32 and up, stage s runs under p16 + s, br.ctop drains the stages ---
   Vec<u8> kernel;
-  struct SDep { u32 from, to; i32 lat; u32 dist; };
+  // ver: only if two pointers' ranges overlap (versioning removes it)
+  struct SDep { u32 from, to; i32 lat; u32 dist; bool ver = false; };
   static bool fpReg(u32 r) { return r >= F0 && r < F0 + 128; }
   static u32 swpLat(const MInst& m) {
     switch (m.op) {
@@ -1361,7 +1362,8 @@ struct IaEmitter : Emitter {
     }
     if (!any) return;
     liveness();
-    for (u32 h = 0; h < f.blocks.n; h++) pipeline(h);
+    // the fallback loops of versioning come after these
+    for (u32 h = 0, nb = f.blocks.n; h < nb; h++) pipeline(h);
   }
   // the memory class of access m, its base register and offset
   struct SMem { u8 kind; bool store, taken; u32 obj, base; i64 off; u32 size; };
@@ -1423,6 +1425,49 @@ struct IaEmitter : Emitter {
     }
     u32 n = body.n;
     if (n < 2 || n > 64) return false;
+    // a pointer stepped by the post-increment of its last access after an
+    // earlier one at the same address carries a recurrence over the whole
+    // iteration: the earlier access steps it, the last one gets a copy of
+    // its own in a static register the function does not use (for the
+    // alias classes it stays the same pointer)
+    Vec<std::pair<u32, u32>> split;  // last access, logical base
+    for (u32 r = 1; r < 128; r++) {
+      i32 j1 = -1, j2 = -1;
+      u32 uses = 0;
+      for (u32 j = 0; j < n; j++) {
+        const MInst& m = body[j];
+        for (u32 k = 0; k < (u32)m.nd + m.nu; k++) uses += m.r[k] == r;
+        SMem x;
+        if (!smem(m, x) || x.kind != MK_BASE || x.base != r) continue;
+        if (j1 < 0) j1 = (i32)j; else if (j2 < 0) j2 = (i32)j; else j1 = -2;
+      }
+      if (j1 < 0 || j2 < 0) continue;
+      MInst& a = body[(u32)j1], &b = body[(u32)j2];
+      bool plainA = !(a.aux & 9) && !a.imm && a.nd + a.nu == (swpUnit(a) == 1 ? 2u : 2u);
+      bool postB = (b.aux & 1) && !(b.aux & 8);
+      // the two accesses alone use the register (each counts it twice for b)
+      if (!plainA || !postB || uses != 1 + 2 || b.imm < -256 || b.imm > 255) continue;
+      u32 q = 0;
+      for (u32 c = 14; c <= 29 && !q; c++) {
+        if (f.usedRegs.has(c)) continue;
+        bool seen = false;
+        for (MBlock& bb : f.blocks)
+          for (MInst& m : bb.insts)
+            for (u32 k = 0; k < (u32)m.nd + m.nu; k++) seen |= m.r[k] == c;
+        for (auto& sp : split) seen |= body[sp.first].r[0] == c;
+        if (!seen) q = c;
+      }
+      if (!q) continue;
+      bool store = swpUnit(a) == 1;
+      // a: [r] becomes [r], step
+      if (store) { u32 v = a.r[1]; a.nd = 1; a.nu = 2; a.r[0] = r; a.r[1] = r; a.r[2] = v; }
+      else { a.nd = 2; a.nu = 1; a.r[1] = r; a.r[2] = r; }
+      a.aux |= 1;
+      a.imm = b.imm;
+      for (u32 k = 0; k < (u32)b.nd + b.nu; k++) if (b.r[k] == r) b.r[k] = q;
+      split.push(std::make_pair((u32)j2, r));
+      f.usedRegs.set(q);
+    }
     // float registers whose definitions all rotate (none carried into the
     // next iteration or live out) need no anti or output dependences
     Vec<u8> fixedReg;
@@ -1526,6 +1571,7 @@ struct IaEmitter : Emitter {
     Vec<u8> isMem;
     isMem.resize(n);
     for (u32 j = 0; j < n; j++) isMem[j] = smem(body[j], mi[j]);
+    for (auto& sp : split) { mi[sp.first].base = sp.second; before[sp.first] = 0; }
     const u32 DMAX = 32;
     for (u32 a = 0; a < n; a++) {
       if (!isMem[a]) continue;
@@ -1547,7 +1593,16 @@ struct IaEmitter : Emitter {
         } else if (same && (x.kind == MK_FRAME || x.kind == MK_GLOBAL)) {
           bool ov = x.off < y.off + (i64)y.size && y.off < x.off + (i64)x.size && (x.kind == MK_FRAME || x.obj == y.obj);
           if (ov) dmin = 0;
-        } else if (same && x.kind == MK_BASE) dmin = 0;
+        } else if (same && x.kind == MK_BASE) {
+          dmin = 0;
+          i64 sa = step[x.base], sb = step[y.base];
+          auto pow2 = [](i64 v) { u64 u = (u64)(v < 0 ? -v : v); return !(u & (u - 1)); };
+          if (affine[x.base] && affine[y.base] && pow2(sa) && pow2(sb)) {
+            if (dmin == 0 && b <= a) dmin = 1;
+            deps.push(SDep{a, b, 0, (u32)dmin, true});
+            continue;
+          }
+        }
         else if ((x.kind == MK_FRAME && y.kind == MK_BASE && x.taken) || (y.kind == MK_FRAME && x.kind == MK_BASE && y.taken)) dmin = 0;
         else if ((x.kind == MK_GLOBAL && y.kind == MK_BASE) || (y.kind == MK_GLOBAL && x.kind == MK_BASE)) dmin = 0;
         if (dmin < 0) continue;
@@ -1571,8 +1626,63 @@ struct IaEmitter : Emitter {
       for (SDep& d : deps) if (!d.dist && d.to == j && asap[d.from] + d.lat > asap[j]) asap[j] = asap[d.from] + d.lat;
     i32 flat = 0;
     for (u32 j = 0; j < n; j++) if (asap[j] + (i32)lat[j] > flat) flat = asap[j] + (i32)lat[j];
-    for (u32 II = resMII; (i32)II < flat; II++)
-      if (tryII(h, P, X, body, deps, reach, lat, fixedReg, II)) return true;
+    // with all dependences, and without the cross pointer ones (then
+    // versioned) when that pipelines better
+    auto best = [&](const Vec<SDep>& ds, u32& II) {
+      for (II = resMII; (i32)II < flat; II++)
+        if (tryII(h, P, X, body, ds, reach, lat, fixedReg, II)) return true;
+      return false;
+    };
+    u32 iiAll = 0, iiVer = 0;
+    bool all = best(deps, iiAll);
+    Vec<MInst> kAll = std::move(kOut);
+    u32 sAll = sOut;
+    Vec<SDep> dv;
+    Vec<std::pair<u32, u32>> pairs;
+    Vec<Range> rs;
+    for (SDep& d : deps) {
+      if (!d.ver) { dv.push(d); continue; }
+      u32 pb = mi[d.from].base, qb = mi[d.to].base;
+      if (pb > qb) std::swap(pb, qb);
+      bool dup = false;
+      for (auto& pq : pairs) dup |= rs[pq.first].base == pb && rs[pq.second].base == qb;
+      if (dup) continue;
+      u32 ri[2];
+      u32 bs[2] = {pb, qb};
+      for (u32 k = 0; k < 2; k++) {
+        i32 found = -1;
+        for (u32 x = 0; x < rs.n; x++) if (rs[x].base == bs[k]) found = (i32)x;
+        if (found < 0) {
+          Range r{bs[k], INT64_MAX, INT64_MIN, step[bs[k]]};
+          for (u32 j = 0; j < n; j++)
+            if (isMem[j] && mi[j].kind == MK_BASE && mi[j].base == bs[k]) {
+              i64 o = mi[j].off + before[j];
+              if (o < r.lo) r.lo = o;
+              if (o + (i64)mi[j].size > r.hi) r.hi = o + (i64)mi[j].size;
+            }
+          rs.push(r);
+          found = (i32)rs.n - 1;
+        }
+        ri[k] = (u32)found;
+      }
+      pairs.push(std::make_pair(ri[0], ri[1]));
+    }
+    bool offsets = true;
+    for (Range& r : rs) offsets &= fits14(r.lo) && fits14(r.hi);
+    bool ver = pairs.n && offsets && best(dv, iiVer) && (!all || iiVer < iiAll);
+    if (ver || all) {
+      Vec<MInst>& pi = f.blocks[(u32)P].insts;
+      u32 at = beforeBranches(pi);
+      for (auto& sp : split) pi.insert(at, mI(P_MV, body[sp.first].r[0], sp.second, 0));
+    }
+    if (ver) {
+      Vec<MInst> orig;
+      for (MInst& m : f.blocks[h].insts) orig.push(m);
+      applyKernel(h, (u32)P, X, kOut, sOut);
+      version(h, (u32)P, X, orig, rs, pairs);
+      return true;
+    }
+    if (all) { applyKernel(h, (u32)P, X, kAll, sAll); return true; }
     return false;
   }
   bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
@@ -1714,20 +1824,31 @@ struct IaEmitter : Emitter {
       }
       kern.push(m);
     }
+    kOut = std::move(kern);
+    sOut = S;
+    return true;
+  }
+  Vec<MInst> kOut;
+  u32 sOut = 0;
+  // the position before a block's closing branches
+  static u32 beforeBranches(Vec<MInst>& pi) {
+    u32 at = pi.n;
+    while (at && !(pi[at - 1].flags & MF_DBG) && (pi[at - 1].op == BRC || pi[at - 1].op == P_J || pi[at - 1].op == CLOOP)) at--;
+    return at;
+  }
+  void applyKernel(u32 h, u32 P, u32 X, Vec<MInst>& kern, u32 S) {
     Vec<MInst>& in = f.blocks[h].insts;
     MInst ct = mP(CTOP);
     ct.sym = h;
     ct.line = in.back().line;
     ct.file = in.back().file;
     kern.push(ct);
-    bool jump = in.back().op == P_J;
-    if (jump) kern.push(in.back());
+    if (in.back().op == P_J) kern.push(in.back());
     in = std::move(kern);
     kernel[h] = 1;
     // the entry: the epilogue count and p16 alone; the exit: rotation off
-    Vec<MInst>& pi = f.blocks[(u32)P].insts;
-    u32 at = pi.n;
-    while (at && !(pi[at - 1].flags & MF_DBG) && (pi[at - 1].op == BRC || pi[at - 1].op == P_J || pi[at - 1].op == CLOOP)) at--;
+    Vec<MInst>& pi = f.blocks[P].insts;
+    u32 at = beforeBranches(pi);
     MInst ec = mP(MOVTEC);
     ec.imm = S;
     MInst pr = mP(MOVPRROT);
@@ -1736,7 +1857,72 @@ struct IaEmitter : Emitter {
     pi.insert(at, ec);
     Vec<MInst>& xi = f.blocks[X].insts;
     if (!xi.n || xi[0].op != CLRRRB) xi.insert(0, mP(CLRRRB));
-    return true;
+  }
+  // the address range a base register covers over the loop's iterations:
+  // its accesses' offsets in an iteration, its step
+  struct Range { u32 base; i64 lo, hi, step; };
+  static u32 log2u(u64 v) { u32 k = 0; while (k < 63 && (1ull << k) < v) k++; return k; }
+  // versioning: in P, the runtime check that each pair's ranges over the
+  // ar.lc + 1 iterations are apart (r2 = iterations - 1, r3, r30, r31
+  // scratch), else the original loop at a new block
+  void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs) {
+    u32 F = f.blocks.n;
+    MBlock& fb = f.blocks.add();
+    for (const MInst& m : orig) fb.insts.push(m);
+    for (MInst& m : fb.insts) if (m.op == CLOOP) m.sym = F;
+    if (fb.insts.back().op != P_J) { MInst j = mP(P_J); j.sym = X; fb.insts.push(j); }
+    fb.succs.push(F);
+    fb.succs.push(X);
+    kernel.push(0);
+    Vec<MInst> ck;
+    MInst n1 = mP(MOVFLC);
+    n1.nd = 1;
+    n1.r[0] = R2;
+    ck.push(n1);
+    auto spanTo = [&](u32 d, const Range& r) {
+      u32 k = log2u((u64)(r.step < 0 ? -r.step : r.step));
+      ck.push(mI(DEPZ, d, R2, k | (64 - k) << 8));
+    };
+    // lo and hi of range r into d
+    auto lo = [&](u32 d, const Range& r) {
+      if (r.step >= 0) { ck.push(mI(ADDS, d, r.base, r.lo)); return; }
+      spanTo(d, r);
+      ck.push(mR(SUB, d, r.base, d));
+      ck.push(mI(ADDS, d, d, r.lo));
+    };
+    auto hi = [&](u32 d, const Range& r) {
+      if (r.step < 0) { ck.push(mI(ADDS, d, r.base, r.hi)); return; }
+      spanTo(d, r);
+      ck.push(mR(ADD, d, d, r.base));
+      ck.push(mI(ADDS, d, d, r.hi));
+    };
+    auto cmpLtu = [&](u32 a, u32 b, u8 pred) {
+      MInst c = mP(CMP);
+      c.nu = 2;
+      c.r[0] = a;
+      c.r[1] = b;
+      c.aux = CMP_LTU;
+      c.pred = pred;
+      ck.push(c);
+    };
+    for (auto& pq : pairs) {
+      const Range& p = rs[pq.first], &q = rs[pq.second];
+      lo(R3, p);
+      hi(R30, p);
+      lo(R31, q);
+      cmpLtu(R31, R30, 0);   // q starts below p's end
+      hi(R31, q);
+      cmpLtu(R3, R31, 6);    // and p starts below q's end: overlap
+      MInst b = mP(BRC);
+      b.imm = 6;
+      b.sym = F;
+      b.aux = 1;
+      ck.push(b);
+    }
+    Vec<MInst>& pi = f.blocks[P].insts;
+    u32 at = beforeBranches(pi);
+    for (u32 k = 0; k < ck.n; k++) { ck[k].line = pi.n ? pi[at ? at - 1 : 0].line : 0; pi.insert(at + k, ck[k]); }
+    f.blocks[P].succs.push(F);
   }
 
   void runIa() {

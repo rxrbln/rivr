@@ -733,6 +733,12 @@ IA-64 backend:
   stay (at most II long); stage s runs under p16 + s, `ar.ec` holds the
   stages, `mov pr.rot` starts p16, `br.ctop` drains, `clrrrb` on the exit
   path; functions with counted loops preserve p16-p63 (`mov r=pr`).
+- Loop versioning for pipelining: when only accesses through different
+  pointers stand in the way of a shorter II, the loop runs pipelined
+  after runtime checks that their ranges over the trip count (`ar.lc`)
+  are apart, the original loop otherwise. A store's pointer stepped by
+  the same post-increment as a load's moves to a free static register,
+  so the recurrence through the shared base disappears.
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and
@@ -1746,9 +1752,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
-  locations (line rows only), no control speculation, no pipelining of
-  loops whose accesses through different pointers may overlap (no
-  versioning yet); no vector compares,
+  locations (line rows only), no control speculation; no vector compares,
   32-bit products or f64 lanes; the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
