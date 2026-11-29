@@ -315,7 +315,7 @@ struct Expander {
     for (Inst* i : dead) {
       for (Inst* a : i->args) removeUser(a, i);
       i->args.clear();
-      i->dead = true;
+      i->dead = true; irEpoch++;
     }
     irCleanup(f);
   }

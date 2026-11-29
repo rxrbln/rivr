@@ -103,6 +103,7 @@ struct Inst {
   Block* tgt[2] = {nullptr, nullptr};
   Inst* fwd = nullptr;   // replacement of a removed phi
 };
+// a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {
   u32 id = 0;
@@ -175,6 +176,9 @@ struct IRFunc {
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
+  // irCleanup's state at its end: the IR epoch, blocks and ids
+  u64 cleanEpoch = 0;
+  u32 cleanBlocks = 0, cleanNext = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   Vec<InlineSite> sites;  // Loc::site - 1
@@ -289,6 +293,8 @@ const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
+// counts changes of operands and uses (the helpers below), for irCleanup
+extern u64 irEpoch;
 void irCleanup(IRFunc* f);
 // whether the address of x (a Slot or Global) may reach other code: all
 // values derived from it by adding integers must be addresses of loads and

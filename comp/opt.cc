@@ -20,6 +20,7 @@ struct Opt {
   bool changed = false;
 
   Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  bool stale = false;  // unrollLoops: the CFG changed since its analyses
   // -Os and -O1: no transformations that copy code
   bool lean() const { return M.size || M.level < 2; }
 
@@ -29,7 +30,7 @@ struct Opt {
   void kill(Inst* i) {
     for (Inst* a : i->args) removeUser(a, i);
     i->args.clear();
-    i->dead = true;
+    i->dead = true; irEpoch++;
     changed = true;
   }
   void replace(Inst* i, Inst* by) {
@@ -730,7 +731,7 @@ struct Opt {
         for (Inst* p : s->insts)
           if (p->op == Op::Phi && !p->dead) replace(p, p->args[0]);
         b->insts.pop();
-        t->dead = true;
+        t->dead = true; irEpoch++;
         for (Inst* i : s->insts)
           if (!i->dead) { i->bb = b; b->insts.push(i); }
         s->insts.clear();
@@ -1769,6 +1770,7 @@ struct Opt {
   // the predecessors ps of H jump to a new block that jumps to H; its phis
   // merge what they passed to H's phis
   Block* funnel(Block* H, const Vec<Block*>& ps) {
+    stale = true;
     Block* N = blockAfter(ps[ps.n - 1]);
     auto member = [&](Block* b) { for (Block* p : ps) if (p == b) return true; return false; };
     Vec<u32> idx;
@@ -2200,11 +2202,12 @@ struct Opt {
     for (Block* b : f->blocks) heads.push(b);
     // a header removed with an unrolled loop is no longer reachable; the
     // copy's loads of read-only data fold before the next loop's evaluation
+    // the analyses again only after a change (an unrolled loop, funnel())
+    stale = true;
     for (Block* h : heads) {
       if (!h->reachable) continue;
-      dominators();
-      slotEscapeAnalysis();
-      if (order[h->id] >= 0 && unroll(h)) { irCleanup(f); simplify(); irCleanup(f); any = true; }
+      if (stale) { dominators(); slotEscapeAnalysis(); stale = false; }
+      if (order[h->id] >= 0 && unroll(h)) { irCleanup(f); simplify(); irCleanup(f); any = true; stale = true; }
     }
     return any;
   }
@@ -2373,11 +2376,12 @@ struct Opt {
   void rotateLoops() {
     Vec<Block*> heads;
     for (Block* b : f->blocks) heads.push(b);
+    bool fresh = false;
     for (Block* h : heads) {
-      dominators();
+      if (!fresh) { dominators(); fresh = true; }
       if (order[h->id] < 0) continue;
       if (separateNested(h)) dominators();
-      rotate(h);
+      if (rotate(h)) fresh = false;
     }
   }
 
@@ -2422,21 +2426,28 @@ struct Opt {
     Vec<u8> dem;
     dem.resize(f->nextId);
     dem.fill(0);
-    for (bool again = true; again;) {
-      again = false;
-      for (u32 b = f->blocks.n; b-- > 0;) {
-        Block* bb = f->blocks[b];
-        for (u32 j = bb->insts.n; j-- > 0;) {
-          Inst* i = bb->insts[j];
-          if (i->dead || i->ty != IT_W) continue;
-          u32 d = 0;
-          for (Inst* u : i->users) {
-            for (u32 k = 0; k < u->args.n && d < M.wordBits; k++)
-              if (u->args[k] == i) { u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits); if (n > d) d = n; }
-          }
-          if (d != dem[i->id]) { dem[i->id] = (u8)d; again = true; }
-        }
+    // a worklist: an operand is evaluated again when a user's bits change,
+    // first all in reverse program order (popped from the back)
+    Vec<Inst*> wl;
+    Vec<u8> queued;
+    queued.resize(f->nextId);
+    queued.fill(0);
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts)
+        if (!i->dead && i->ty == IT_W) { wl.push(i); queued[i->id] = 1; }
+    while (wl.n) {
+      Inst* i = wl.back();
+      wl.pop();
+      queued[i->id] = 0;
+      u32 d = 0;
+      for (Inst* u : i->users) {
+        for (u32 k = 0; k < u->args.n && d < M.wordBits; k++)
+          if (u->args[k] == i) { u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits); if (n > d) d = n; }
       }
+      if (d == dem[i->id]) continue;
+      dem[i->id] = (u8)d;
+      for (Inst* a : i->args)
+        if (!a->dead && a->ty == IT_W && a->id < queued.n && !queued[a->id]) { queued[a->id] = 1; wl.push(a); }
     }
     // a user that reads only bits an extension or a mask keeps takes its
     // operand (per use; markers keep the extended value)

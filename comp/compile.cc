@@ -36,7 +36,8 @@ std::string preludeSoft(bool w64, bool mul, bool div);
 std::string preludeFloat(bool sqrt, bool fma);
 
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
-  Module m;
+  // the syntax tree is freed by the exit (main)
+  Module& m = *new Module;
   u32 features = T.features & ~opt.noFeatures;
   // 32-bit targets get the runtime helpers for 64-bit integers
   if (!T.is64) {

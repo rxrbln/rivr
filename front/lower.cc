@@ -96,7 +96,7 @@ struct Lower {
       cur->insts.pop();
       for (Inst* a : i->args) removeUser(a, i);
       i->args.clear();
-      i->dead = true;
+      i->dead = true; irEpoch++;
       return x;
     }
     vnEnts.push(VnEnt{h, i, vnHeads[h & mask]});
@@ -471,7 +471,7 @@ struct Lower {
     phi->args.clear();
     replaceAllUses(phi, same);
     phi->fwd = same;
-    phi->dead = true;
+    phi->dead = true; irEpoch++;
     for (Inst* u : users)
       if (u->op == Op::Phi && !u->dead) tryRemoveTrivialPhi(u);
     return same;
@@ -702,7 +702,7 @@ struct Lower {
         if (e.store && e.off == off && e.size == size) {
           for (Inst* x : e.store->args) removeUser(x, e.store);
           e.store->args.clear();
-          e.store->dead = true;
+          e.store->dead = true; irEpoch++;
         }
         mem.erase(k);
       }

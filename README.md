@@ -883,6 +883,28 @@ functions are checked in the `-O2` IR dump: every `// ir: text` must
 appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
 must match exactly N times.
 
+## Compile time
+
+Objects (`-c`) of the same programs on the Ryzen 9 9950X3D, mean wall time
+of 30 runs (hyperfine; gcc 16.1 on the C versions, g++ for Richards, from
+a quieter run of the same day; the C line counts include CoreMark's
+comment headers, and gcc starts one `cc1` per file):
+
+| program | rivr `-O0` | gcc `-O0` | rivr `-O2` | gcc `-O2` |
+|---|---:|---:|---:|---:|
+| CoreMark (567 / 1601 lines) | 2.5 ms | 60.3 ms | 12.6 ms | 216 ms |
+| SciMark (572 / 673) | 2.7 ms | 69.4 ms | 9.4 ms | 173 ms |
+| LINPACK (244 / 721) | 1.9 ms | 25.1 ms | 5.2 ms | 109 ms |
+| Richards (248 / 229) | 1.4 ms | 15.8 ms | 7.4 ms | 40.5 ms |
+| Dhrystone (320 / 249) | 1.8 ms | 15.8 ms | 10.7 ms | 41.1 ms |
+
+`-O2` got 21-39% fewer cycles (perf, user mode) with the same code: the
+IR cleanup returns at once when no operand, use, block or id changed
+since its last run (an epoch counted by the IR helpers; 87-90% of the
+calls were such), dead code is one mark and sweep, unrolling and rotation
+recompute dominators only after a change, demanded bits use a worklist,
+and the syntax tree and IR are freed by the exit, not their destructors.
+
 ## Benchmark
 
 `tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round

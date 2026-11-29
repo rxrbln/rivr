@@ -177,7 +177,7 @@ struct Lower {
       }
     for (Inst* a : t->args) removeUser(a, t);
     t->args.clear();
-    t->dead = true;
+    t->dead = true; irEpoch++;
     b->insts.pop();
     i64 lo = M.wordBits == 64 ? INT64_MIN : INT32_MIN, hi = M.wordBits == 64 ? INT64_MAX : INT32_MAX;
     if (!ranges.n) br(b, def);

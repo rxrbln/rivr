@@ -151,13 +151,13 @@ struct Inliner {
       if (rets.n) replaceAllUses(u, result((u32)u->imm, u->ty));
       removeUser(call, u);
       u->args.clear();
-      u->dead = true;
+      u->dead = true; irEpoch++;
     }
     Inst* val = call->users.n && rets.n ? result(0, call->ty) : nullptr;
     for (Inst* a : call->args) removeUser(a, call);
     call->args.clear();
     if (val) replaceAllUses(call, val);
-    call->dead = true;
+    call->dead = true; irEpoch++;
     Block* entry = bm[0];
     if (entry->preds.n) fatal("internal: inlined entry block with predecessors");
     Inst* j = make(f, b, Op::Br, IT_VOID, call->loc);

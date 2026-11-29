@@ -131,17 +131,22 @@ void escapeAnalysis(IRModule& m, bool program) {
         if (!i->dead && i->op == Op::Global && !m.escapes[(u32)i->imm] && addressEscapes(i)) m.escapes[(u32)i->imm] = 1;
 }
 
+u64 irEpoch = 1;
+
 void addArg(Inst* i, Inst* a) {
+  irEpoch++;
   i->args.push(a);
   a->users.push(i);
 }
 
 void removeUser(Inst* v, Inst* user) {
+  irEpoch++;
   for (u32 k = 0; k < v->users.n; k++)
     if (v->users[k] == user) { v->users.erase(k); return; }
 }
 
 void replaceAllUses(Inst* old, Inst* nw) {
+  irEpoch++;
   for (Inst* u : old->users)
     for (Inst*& a : u->args)
       if (a == old) { a = nw; nw->users.push(u); }
@@ -161,13 +166,14 @@ static void removePred(Block* s, Block* p) {
 }
 
 static void killInst(Inst* i) {
+  irEpoch++;
   for (Inst* a : i->args) removeUser(a, i);
   i->args.clear();
   i->dead = true;
 }
 
 void irCleanup(IRFunc* f) {
-  // reachability from entry
+  // reachability from entry (also of edges passes change directly)
   for (Block* b : f->blocks) b->reachable = false;
   Vec<Block*> work;
   f->blocks[0]->reachable = true;
@@ -178,6 +184,12 @@ void irCleanup(IRFunc* f) {
     for (Block* s : b->succs)
       if (!s->reachable) { s->reachable = true; work.push(s); }
   }
+  // without unreachable blocks and unchanged operands and uses since the
+  // last cleanup (irEpoch, blocks, ids) there is nothing to remove
+  bool all = true;
+  for (Block* b : f->blocks) all &= b->reachable;
+  bool same = all && f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId;
+  if (same) return;
   for (Block* b : f->blocks) {
     if (b->reachable) continue;
     for (Block* s : b->succs)
@@ -194,7 +206,8 @@ void irCleanup(IRFunc* f) {
     changed = false;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
-        if (i->op != Op::Phi || i->dead) continue;
+        if (i->dead) continue;
+        if (i->op != Op::Phi) break;
         Inst* same = nullptr;
         bool trivial = true;
         for (Inst* a : i->args) {
@@ -209,34 +222,12 @@ void irCleanup(IRFunc* f) {
       }
   }
 
-  // dead code elimination
+  // dead code elimination: live is what effects and terminators read,
+  // transitively (mark and sweep), which also removes cycles of phis and
+  // their steps (an induction variable a counted loop no longer tests)
   Vec<Inst*> wl;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts) wl.push(i);
-  work.clear();
-  while (wl.n) {
-    Inst* i = wl.back();
-    wl.pop();
-    if (i->dead || !isPure(i)) continue;
-    bool used = false;
-    for (Inst* u : i->users) used |= u->op != Op::DbgValue;
-    if (used) continue;
-    // debug markers of a dead value say the variable is unavailable
-    for (Inst* u : i->users) {
-      for (Inst* a : u->args) if (a != i) removeUser(a, u);
-      u->args.clear();
-    }
-    i->users.clear();
-    for (Inst* a : i->args) wl.push(a);
-    killInst(i);
-  }
-  // values that reach no effect, like cycles of phis and their steps
-  // (an induction variable a counted loop no longer tests): live is what
-  // effects and terminators read, transitively (mark and sweep)
   Vec<u8> live;
-  u32 ni = 0;
-  for (Block* b : f->blocks) for (Inst* i : b->insts) if (i->id >= ni) ni = i->id + 1;
-  live.resize(ni);
+  live.resize(f->nextId);
   live.fill(0);
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
@@ -245,17 +236,19 @@ void irCleanup(IRFunc* f) {
     Inst* i = wl.back();
     wl.pop();
     for (Inst* a : i->args)
-      if (!live[a->id]) { live[a->id] = 1; wl.push(a); }
+      if (!a->dead && !live[a->id]) { live[a->id] = 1; wl.push(a); }
   }
+  // debug markers of a dead value say the variable is unavailable
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead || live[i->id] || i->op == Op::DbgValue) continue;
       for (Inst* u : i->users)
         if (u->op == Op::DbgValue) { for (Inst* a : u->args) if (a != i) removeUser(a, u); u->args.clear(); }
+      i->users.clear();
+      for (Inst* a : i->args) removeUser(a, i);
+      i->args.clear();
+      i->dead = true;
     }
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (!i->dead && !live[i->id] && i->op != Op::DbgValue) { i->users.clear(); for (Inst* a : i->args) removeUser(a, i); i->args.clear(); i->dead = true; }
 
   // compact and renumber
   u32 id = 0, bid = 0;
@@ -267,6 +260,9 @@ void irCleanup(IRFunc* f) {
     b->insts.resize(k);
   }
   f->nextId = id;
+  f->cleanEpoch = irEpoch;
+  f->cleanBlocks = f->blocks.n;
+  f->cleanNext = f->nextId;
 }
 
 void irPrint(IRModule& m, FILE* out) {
@@ -375,6 +371,7 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
 }
 
 void moveEdge(Block* p, Block* from, Block* to) {
+  irEpoch++;
   for (u32 k = 0; k < from->preds.n; k++) {
     if (from->preds[k] != p) continue;
     from->preds.erase(k);
@@ -403,6 +400,7 @@ Block* decided(Inst* t, i64 v) {
 }
 
 void removeEdge(Block* from, Block* to) {
+  irEpoch++;
   for (u32 k = 0; k < to->preds.n; k++) {
     if (to->preds[k] != from) continue;
     to->preds.erase(k);

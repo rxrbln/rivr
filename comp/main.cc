@@ -104,8 +104,10 @@ int main(int argc, char** argv) {
   if (!haveBase) base = T->baseAddr;
   if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
-  IRModule M;
-  Obj o;
+  // never destroyed: the exit frees them faster than their destructors
+  // (about a tenth of an -O2 compile), as clang's -disable-free
+  IRModule& M = *new IRModule;
+  Obj& o = *new Obj;
   opt.startStub = !jit;
   opt.object = object;
   compile(inputs, *T, opt, M, o);
