@@ -228,6 +228,32 @@ void irCleanup(IRFunc* f) {
     for (Inst* a : i->args) wl.push(a);
     killInst(i);
   }
+  // values that reach no effect, like cycles of phis and their steps
+  // (an induction variable a counted loop no longer tests): live is what
+  // effects and terminators read, transitively (mark and sweep)
+  Vec<u8> live;
+  u32 ni = 0;
+  for (Block* b : f->blocks) for (Inst* i : b->insts) if (i->id >= ni) ni = i->id + 1;
+  live.resize(ni);
+  live.fill(0);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op != Op::DbgValue && !isPure(i)) { live[i->id] = 1; wl.push(i); }
+  while (wl.n) {
+    Inst* i = wl.back();
+    wl.pop();
+    for (Inst* a : i->args)
+      if (!live[a->id]) { live[a->id] = 1; wl.push(a); }
+  }
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || live[i->id] || i->op == Op::DbgValue) continue;
+      for (Inst* u : i->users)
+        if (u->op == Op::DbgValue) { for (Inst* a : u->args) if (a != i) removeUser(a, u); u->args.clear(); }
+    }
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && !live[i->id] && i->op != Op::DbgValue) { i->users.clear(); for (Inst* a : i->args) removeUser(a, i); i->args.clear(); i->dead = true; }
 
   // compact and renumber
   u32 id = 0, bid = 0;

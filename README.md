@@ -261,7 +261,9 @@ Working end to end on all targets:
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
-  code removal. Jump threading: a block of phis and
+  code removal (unused values, then mark and sweep from the effects, which
+  also removes cycles of phis no effect reads, like an induction variable
+  a counted loop no longer tests). Jump threading: a block of phis and
   a few pure operations whose branch a predecessor already decides (a
   constant, or the predecessor's own branch condition, also through
   compares with constants) gets a copy for that predecessor, which folds to
