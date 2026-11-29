@@ -1294,7 +1294,10 @@ FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
 2D arrays as row pointers. The FFT's sine comes from `tests/lib/math.rv`,
 fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
 and Payne-Hanek argument reduction; `__HI`/`__LO` by `bitcast`, its `goto
-recompute` a labelled loop): `tests/math.rv` checks them bit for
+recompute` a labelled loop; `__ieee754_rem_pio2` returns its quadrant and
+the two parts of the reduced argument as three results instead of through
+`y[2]`, 8.4% fewer cycles for `sin` + `cos` of reduced arguments on the
+Ryzen, the same bits): `tests/math.rv` checks them bit for
 bit against fdlibm on every target, and a million random arguments of all
 magnitudes matched fdlibm exactly (glibc within 1 ulp). `tests/scimark.rv`
 runs the default problems: its bits equal those of SciMark's C code

@@ -177,33 +177,35 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
 }
 
 // __ieee754_rem_pio2: x - n pi/2 = y[0] + y[1]; returns n
-fn i32 rv_rempio2(f64 x, *f64 y) {
+fn i32, f64, f64 rv_rempio2(f64 x) {
+    f64 y0;
+    f64 y1;
     i32 hx = rv_hi(x);
     i32 ix = hx & 0x7fffffff;
-    if ix <= 0x3fe921fb { y[0] = x; y[1] = 0.0; return 0; }
+    if ix <= 0x3fe921fb { return 0, x, 0.0; }
     if ix < 0x4002d97c {
         if hx > 0 {
             f64 z = x - 1.57079632673412561417e+00;
             if ix != 0x3ff921fb {
-                y[0] = z - 6.07710050650619224932e-11;
-                y[1] = (z - y[0]) - 6.07710050650619224932e-11;
+                y0 = z - 6.07710050650619224932e-11;
+                y1 = (z - y0) - 6.07710050650619224932e-11;
             } else {
                 z -= 6.07710050630396597660e-11;
-                y[0] = z - 2.02226624879595063154e-21;
-                y[1] = (z - y[0]) - 2.02226624879595063154e-21;
+                y0 = z - 2.02226624879595063154e-21;
+                y1 = (z - y0) - 2.02226624879595063154e-21;
             }
-            return 1;
+            return 1, y0, y1;
         }
         f64 z = x + 1.57079632673412561417e+00;
         if ix != 0x3ff921fb {
-            y[0] = z + 6.07710050650619224932e-11;
-            y[1] = (z - y[0]) + 6.07710050650619224932e-11;
+            y0 = z + 6.07710050650619224932e-11;
+            y1 = (z - y0) + 6.07710050650619224932e-11;
         } else {
             z += 6.07710050630396597660e-11;
-            y[0] = z + 2.02226624879595063154e-21;
-            y[1] = (z - y[0]) + 2.02226624879595063154e-21;
+            y0 = z + 2.02226624879595063154e-21;
+            y1 = (z - y0) + 2.02226624879595063154e-21;
         }
-        return -1;
+        return -1, y0, y1;
     }
     if ix <= 0x413921fb {
         f64 t = abs(x);
@@ -212,32 +214,32 @@ fn i32 rv_rempio2(f64 x, *f64 y) {
         f64 r = t - dn * 1.57079632673412561417e+00;
         f64 w = dn * 6.07710050650619224932e-11;
         if n < 32 && ix != RV_NPIO2_HW[n - 1] {
-            y[0] = r - w;
+            y0 = r - w;
         } else {
             i32 j = ix >> 20;
-            y[0] = r - w;
-            i32 i = j - ((rv_hi(y[0]) >> 20) & 0x7ff);
+            y0 = r - w;
+            i32 i = j - ((rv_hi(y0) >> 20) & 0x7ff);
             if i > 16 {
                 t = r;
                 w = dn * 6.07710050630396597660e-11;
                 r = t - w;
                 w = dn * 2.02226624879595063154e-21 - ((t - r) - w);
-                y[0] = r - w;
-                i = j - ((rv_hi(y[0]) >> 20) & 0x7ff);
+                y0 = r - w;
+                i = j - ((rv_hi(y0) >> 20) & 0x7ff);
                 if i > 49 {
                     t = r;
                     w = dn * 2.02226624871116645580e-21;
                     r = t - w;
                     w = dn * 8.47842766036889956997e-32 - ((t - r) - w);
-                    y[0] = r - w;
+                    y0 = r - w;
                 }
             }
         }
-        y[1] = (r - y[0]) - w;
-        if hx < 0 { y[0] = -y[0]; y[1] = -y[1]; return -n; }
-        return n;
+        y1 = (r - y0) - w;
+        if hx < 0 { return -n, -y0, -y1; }
+        return n, y0, y1;
     }
-    if ix >= 0x7ff00000 { y[0] = x - x; y[1] = x - x; return 0; }
+    if ix >= 0x7ff00000 { return 0, x - x, x - x; }
     // z = scalbn(|x|, ilogb(x) - 23), as 24-bit pieces
     u64 bx = bitcast(x);
     i32 e0 = (ix >> 20) - 1046;
@@ -250,33 +252,34 @@ fn i32 rv_rempio2(f64 x, *f64 y) {
     tx[2] = z;
     i32 nx;
     for (nx = 3; tx[nx - 1] == 0.0; nx -= 1) {}
-    i32 n = rv_krempio2(&tx[0], y, e0, nx);
-    if hx < 0 { y[0] = -y[0]; y[1] = -y[1]; return -n; }
-    n
+    [f64; 2] y;
+    i32 n = rv_krempio2(&tx[0], &y[0], e0, nx);
+    y0 = y[0];
+    y1 = y[1];
+    if hx < 0 { return -n, -y0, -y1; }
+    return n, y0, y1;
 }
 
 pub fn f64 rv_sin(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_ksin(x, 0.0, 0); }
     if ix >= 0x7ff00000 { return x - x; }
-    [f64; 2] y;
-    i32 n = rv_rempio2(x, &y[0]);
+    i32 n, f64 y0, f64 y1 = rv_rempio2(x);
     i32 q = n & 3;
-    if q == 0 { return rv_ksin(y[0], y[1], 1); }
-    if q == 1 { return rv_kcos(y[0], y[1]); }
-    if q == 2 { return -rv_ksin(y[0], y[1], 1); }
-    -rv_kcos(y[0], y[1])
+    if q == 0 { return rv_ksin(y0, y1, 1); }
+    if q == 1 { return rv_kcos(y0, y1); }
+    if q == 2 { return -rv_ksin(y0, y1, 1); }
+    -rv_kcos(y0, y1)
 }
 
 pub fn f64 rv_cos(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_kcos(x, 0.0); }
     if ix >= 0x7ff00000 { return x - x; }
-    [f64; 2] y;
-    i32 n = rv_rempio2(x, &y[0]);
+    i32 n, f64 y0, f64 y1 = rv_rempio2(x);
     i32 q = n & 3;
-    if q == 0 { return rv_kcos(y[0], y[1]); }
-    if q == 1 { return -rv_ksin(y[0], y[1], 1); }
-    if q == 2 { return -rv_kcos(y[0], y[1]); }
-    rv_ksin(y[0], y[1], 1)
+    if q == 0 { return rv_kcos(y0, y1); }
+    if q == 1 { return -rv_ksin(y0, y1, 1); }
+    if q == 2 { return -rv_kcos(y0, y1); }
+    rv_ksin(y0, y1, 1)
 }
