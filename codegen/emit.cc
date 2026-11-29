@@ -74,7 +74,9 @@ void Emitter::run() {
   Vec<u8> head;
   head.resize(nb);
   head.fill(0);
-  if (loopAlign())
+  // -Os: no padding, functions at the instruction alignment
+  u32 la = f.size ? 0 : loopAlign();
+  if (la)
     for (u32 b = 0; b < nb; b++)
       for (MInst& m : f.blocks[b].insts)
         if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) head[m.sym] = 1;
@@ -92,7 +94,7 @@ void Emitter::run() {
     for (u32 b = 0; b < nb; b++) {
       pad[b] = 0;
       if (head[b] && b) {
-        u32 p = (loopAlign() - pos % loopAlign()) % loopAlign();
+        u32 p = (la - pos % la) % la;
         if (p <= loopPad()) pad[b] = p;
       }
       pos += pad[b];
@@ -116,7 +118,7 @@ void Emitter::run() {
       if (need > state[i]) { state[i] = need; changed = true; }
     }
   }
-  u32 fa = funcAlign() > loopAlign() ? funcAlign() : loopAlign();
+  u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign() : la;
   while (o.text.n % fa) o.text.push(padByte());
   u32 start = o.text.n;
   buf = &o.text;

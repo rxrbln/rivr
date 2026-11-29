@@ -121,6 +121,22 @@ Working end to end on all targets:
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
+- `-Os` (also `-Oz`, a first version): `-O1` without what copies code for
+  speed. Callees are inlined up to a cost of 10 (about a call, like
+  LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
+  vectorization, complete unrolling, loop rotation or DFA path copies; no
+  loop alignment padding, functions at the instruction alignment. Text
+  size against `-O1` (and `-O0`), x86-64 / AArch64 / RV64:
+
+  | program | `-O0` | `-O1` | `-Os` |
+  |---------|------:|------:|------:|
+  | CoreMark | 7062 / 8728 / 8064 | 8934 / 9816 / 8312 | 5943 / 5580 / 5980 |
+  | SciMark | 10819 / 11372 / 10296 | 11107 / 10848 / 10984 | 8853 / 7716 / 8824 |
+  | LINPACK | 5642 / 5864 / 4620 | 5466 / 5416 / 4096 | 4576 / 4024 / 4044 |
+  | Dhrystone | 2944 / 3648 / 3324 | 4416 / 4752 / 2632 | 2112 / 2296 / 2492 |
+  | SHA-256 | 2079 / 2380 / 2636 | 3187 / 3384 / 3164 | 2122 / 1884 / 2236 |
+
+  On the Ryzen CoreMark runs 8% slower than at `-O1`, SHA-256 as fast.
 - Inlining (`-O1`, `comp/inline.cc`): bottom-up over the call graph's
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
@@ -580,7 +596,7 @@ Working end to end on all targets:
 ```
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
-TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels
+TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process

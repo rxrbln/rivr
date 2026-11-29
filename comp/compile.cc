@@ -73,6 +73,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.cc = T.cc;
   M.features = features;
   M.vec = T.vec;
+  M.size = opt.optSize;
   lowerModule(m, M);
   exitOnErrors();
   if (opt.optLevel) inlineCalls(M, !opt.object);
@@ -115,6 +116,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     mf.cfaFromSP = mf.frameSize + T.cfaEntry;
     if (opt.debug) debugLocations(mf, T);
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
+    mf.size = opt.optSize;
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }

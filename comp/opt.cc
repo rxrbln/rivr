@@ -2977,23 +2977,27 @@ struct Opt {
     return at;
   }
 
+  // -Os leaves out what copies code for speed: vector loops (with their
+  // scalar remainders), complete unrolling, rotation, DFA path copies
   void run() {
     fixpoint();
-    vectorize(M, f);
-    // unrolled code simplified may decide further loops
-    for (u32 round = 0; round < 4; round++) {
-      bool any = unrollLoops();
+    if (!M.size) {
+      vectorize(M, f);
+      // unrolled code simplified may decide further loops
+      for (u32 round = 0; round < 4; round++) {
+        bool any = unrollLoops();
+        irCleanup(f);
+        fixpoint();
+        if (!any) break;
+      }
+      rotateLoops();
       irCleanup(f);
       fixpoint();
-      if (!any) break;
     }
-    rotateLoops();
-    irCleanup(f);
-    fixpoint();
     strengthReduce();
     irCleanup(f);
     fixpoint();
-    if (dfaThread()) { irCleanup(f); fixpoint(); }
+    if (!M.size && dfaThread()) { irCleanup(f); fixpoint(); }
     loads();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);

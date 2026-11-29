@@ -91,6 +91,7 @@ struct MFunc {
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
+  bool size = false;       // -Os: no alignment padding
   RegSet usedRegs;
   Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
   i64 frameSize = 0;

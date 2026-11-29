@@ -260,6 +260,7 @@ struct X64Emitter : Emitter {
   void invert(MInst& m) override { m.imm ^= 1; }
   u8 relax(const MInst& m, i64 d) override { return fits8(d - 2) ? 0 : 1; }
   u32 funcAlign() override { return 16; }
+  u32 codeAlign() override { return 1; }
   u8 padByte() override { return 0xCC; }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil

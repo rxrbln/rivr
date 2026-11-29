@@ -25,6 +25,7 @@ struct Emitter {
   virtual u8 relax(const MInst& m, i64 dist) = 0;  // encoding state needed for a branch distance
   virtual void encode(const MInst& m, u8 state, i64 here) = 0;
   virtual u32 funcAlign() { return 4; }
+  virtual u32 codeAlign() { return 4; }  // what instructions need
   virtual u8 padByte() { return 0; }
   // loop heads (blocks a later block branches back to) start at a multiple
   // of loopAlign() when that takes at most loopPad() bytes of nops(), which

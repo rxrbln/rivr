@@ -14,6 +14,8 @@ static void usage() {
           "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0, -O1      optimization level (default -O0; -O2 and -O3 mean -O1 for now)\n"
+          "  -Os           -O1 for small code (-Oz too): little inlining, no vectorizing,\n"
+          "                unrolling, rotation, path duplication or alignment padding\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -76,7 +78,8 @@ int main(int argc, char** argv) {
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "-O0") opt.optLevel = 0;
-    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") opt.optLevel = 1;
+    else if (a == "-O" || a == "-O1" || a == "-O2" || a == "-O3") { opt.optLevel = 1; opt.optSize = false; }
+    else if (a == "-Os" || a == "-Oz") { opt.optLevel = 1; opt.optSize = true; }
     else if (diagOption(a)) continue;
     else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);

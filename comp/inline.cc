@@ -15,6 +15,7 @@ namespace {
 const u32 SMALL = 40;           // callees up to this cost are inlined
 const u32 GROWTH = 4000;        // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;  // and for 'inline' hints
+const u32 SIZE_SMALL = 10;      // -Os: about what a call costs (LLVM's -Os threshold is a fifth of -O2's)
 
 u32 cost(IRFunc* f) {
   u32 c = 0;
@@ -254,7 +255,7 @@ struct Inliner {
           IRFunc* g = M.funcs[(u32)call->imm];
           u32 gc = costs[g->index];
           bool once = (program || !g->exported) && sites[g->index] == 1 && !(M.hasMain && g->index == M.mainIdx);
-          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= SMALL || once) && costs[fi] + gc <= GROWTH;
+          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : SMALL) || once) && costs[fi] + gc <= GROWTH;
           if (!want) continue;
           inlineCall(f, call, g);
           costs[fi] += gc;
