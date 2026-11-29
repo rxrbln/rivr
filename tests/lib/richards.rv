@@ -1,0 +1,248 @@
+// rivr - Martin Richards' benchmark of system implementation languages
+// (1980; the C version by M. J. Jordan, Cambridge Computer Laboratory,
+// made ANSI C by M. Richards 1996, distributed with an invitation to
+// re-implement it in any language), re-implemented with the struct
+// overlay: a task is a struct derived from Task with a virtual run(pkt),
+// its simulated registers v1 and v2 are fields of its own; the scheduler,
+// queues and counts as in the C version
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const i32 BUFSIZE = 3;
+const i32 I_IDLE = 1;
+const i32 I_WORK = 2;
+const i32 I_HANDLERA = 3;
+const i32 I_HANDLERB = 4;
+const i32 I_DEVA = 5;
+const i32 I_DEVB = 6;
+const i32 PKTBIT = 1;
+const i32 WAITBIT = 2;
+const i32 HOLDBIT = 4;
+const i32 NOTHOLDBIT = 0xfffb;
+const i32 S_RUN = 0;
+const i32 S_RUNPKT = 1;
+const i32 S_WAIT = 2;
+const i32 S_WAITPKT = 3;
+const i32 S_HOLDWAITPKT = 7;
+const i32 K_DEV = 1000;
+const i32 K_WORK = 1001;
+const i64 MAXINT = 32767;
+
+struct Packet {
+    *Packet link;
+    i32 id;
+    i32 kind;
+    i32 a1;
+    [u8; 4] a2;
+}
+
+const *u8 alphabet = "0ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+[*Task; 11] tasktab;
+*Task tasklist = null;
+*Task tcb = null;
+i32 taskid = 0;
+i64 qpktcount = 0;
+i64 holdcount = 0;
+
+// a task control block, linked into tasklist (decreasing priority)
+struct Task {
+    *Task link;
+    i32 id;
+    i32 pri;
+    *Packet wkq;
+    i32 state;
+    Task(i32 i, i32 p, *Packet q, i32 s) {
+        link = tasklist;
+        id = i;
+        pri = p;
+        wkq = q;
+        state = s;
+        tasktab[i] = this;
+        tasklist = this;
+    }
+    virtual fn *Task run(*Packet pkt) { null }
+}
+
+fn append(*Packet pkt, **Packet head) {
+    pkt.link = null;
+    if *head == null { *head = pkt; return; }
+    *Packet p = *head;
+    while p.link != null { p = p.link; }
+    p.link = pkt;
+}
+
+fn *Task waitSelf() {
+    tcb.state |= WAITBIT;
+    tcb
+}
+
+fn *Task holdSelf() {
+    holdcount += 1;
+    tcb.state |= HOLDBIT;
+    tcb.link
+}
+
+fn *Task findTask(i32 id) {
+    if id >= 1 && id <= 10 { return tasktab[id]; }
+    null
+}
+
+fn *Task release(i32 id) {
+    *Task t = findTask(id);
+    if t == null { return null; }
+    t.state &= NOTHOLDBIT;
+    if t.pri > tcb.pri { return t; }
+    tcb
+}
+
+fn *Task qpkt(*Packet pkt) {
+    *Task t = findTask(pkt.id);
+    if t == null { return null; }
+    qpktcount += 1;
+    pkt.link = null;
+    pkt.id = taskid;
+    if t.wkq == null {
+        t.wkq = pkt;
+        t.state |= PKTBIT;
+        if t.pri > tcb.pri { return t; }
+    } else {
+        append(pkt, &t.wkq);
+    }
+    tcb
+}
+
+// counts down; releases a device by a machine independent random number
+struct IdleTask : Task {
+    i64 seed;
+    i64 count;
+    IdleTask(i64 n) : Task(I_IDLE, 0, null, S_RUN) { seed = 1; count = n; }
+    fn *Task run(*Packet pkt) {
+        count -= 1;
+        if count == 0 { return holdSelf(); }
+        if (seed & 1) == 0 {
+            seed = (seed >> 1) & MAXINT;
+            return release(I_DEVA);
+        }
+        seed = ((seed >> 1) & MAXINT) ^ 0xd008;
+        release(I_DEVB)
+    }
+}
+
+// fills packets with letters, alternately for the two handlers
+struct WorkTask : Task {
+    i32 dest;
+    i64 chr;
+    WorkTask(*Packet q) : Task(I_WORK, 1000, q, S_WAITPKT) { dest = I_HANDLERA; chr = 0; }
+    fn *Task run(*Packet pkt) {
+        if pkt == null { return waitSelf(); }
+        dest = I_HANDLERA + I_HANDLERB - dest;
+        pkt.id = dest;
+        pkt.a1 = 0;
+        for (i32 i = 0; i <= BUFSIZE; i += 1) {
+            chr += 1;
+            if chr > 26 { chr = 1; }
+            pkt.a2[i] = alphabet[chr];
+        }
+        qpkt(pkt)
+    }
+}
+
+// passes the letters of work packets to its device, one per device packet
+struct HandlerTask : Task {
+    *Packet workq;
+    *Packet devq;
+    HandlerTask(i32 id, i32 pri, *Packet q) : Task(id, pri, q, S_WAITPKT) {}
+    fn *Task run(*Packet pkt) {
+        if pkt != null {
+            if pkt.kind == K_WORK { append(pkt, &workq); } else { append(pkt, &devq); }
+        }
+        if workq != null {
+            *Packet w = workq;
+            i32 count = w.a1;
+            if count > BUFSIZE {
+                workq = w.link;
+                return qpkt(w);
+            }
+            if devq != null {
+                *Packet d = devq;
+                devq = d.link;
+                d.a1 = w.a2[count] as i32;
+                w.a1 = count + 1;
+                return qpkt(d);
+            }
+        }
+        waitSelf()
+    }
+}
+
+// holds a packet, then returns it to its handler
+struct DevTask : Task {
+    *Packet pending;
+    DevTask(i32 id, i32 pri) : Task(id, pri, null, S_WAIT) {}
+    fn *Task run(*Packet pkt) {
+        if pkt == null {
+            if pending == null { return waitSelf(); }
+            *Packet p = pending;
+            pending = null;
+            return qpkt(p);
+        }
+        pending = pkt;
+        holdSelf()
+    }
+}
+
+fn schedule() {
+    while tcb != null {
+        *Packet pkt = null;
+        i32 st = tcb.state;
+        if st == S_WAITPKT {
+            pkt = tcb.wkq;
+            tcb.wkq = pkt.link;
+            tcb.state = if tcb.wkq == null { S_RUN } else { S_RUNPKT };
+        }
+        if st == S_WAITPKT || st == S_RUN || st == S_RUNPKT {
+            taskid = tcb.id;
+            tcb = tcb.run(pkt);
+        } else if st >= S_WAIT && st <= S_HOLDWAITPKT {
+            tcb = tcb.link;
+        } else {
+            return;
+        }
+    }
+}
+
+fn *Packet mkpkt(*Packet p, *Packet link, i32 id, i32 kind) {
+    p.link = link;
+    p.id = id;
+    p.kind = kind;
+    p.a1 = 0;
+    for (i32 i = 0; i <= BUFSIZE; i += 1) { p.a2[i] = 0; }
+    p
+}
+
+// one simulation of n idle task runs: out gets qpktcount and holdcount
+pub fn richards(i64 n, *i64 out) {
+    for (i32 i = 0; i < 11; i += 1) { tasktab[i] = null; }
+    tasklist = null;
+    qpktcount = 0;
+    holdcount = 0;
+    [Packet; 8] pk;
+    IdleTask idle(n);
+    *Packet q = mkpkt(&pk[0], null, 0, K_WORK);
+    q = mkpkt(&pk[1], q, 0, K_WORK);
+    WorkTask work(q);
+    q = mkpkt(&pk[2], null, I_DEVA, K_DEV);
+    q = mkpkt(&pk[3], q, I_DEVA, K_DEV);
+    q = mkpkt(&pk[4], q, I_DEVA, K_DEV);
+    HandlerTask ha(I_HANDLERA, 2000, q);
+    q = mkpkt(&pk[5], null, I_DEVB, K_DEV);
+    q = mkpkt(&pk[6], q, I_DEVB, K_DEV);
+    q = mkpkt(&pk[7], q, I_DEVB, K_DEV);
+    HandlerTask hb(I_HANDLERB, 3000, q);
+    DevTask da(I_DEVA, 4000);
+    DevTask db(I_DEVB, 5000);
+    tcb = tasklist;
+    schedule();
+    out[0] = qpktcount;
+    out[1] = holdcount;
+}

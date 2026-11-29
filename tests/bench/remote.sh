@@ -8,6 +8,7 @@ RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O1}
 RUNS=${RUNS:-100000000}
 CC=${CC:-gcc}
+CXX=${CXX:-g++}
 case $(tests/remote.sh -m) in
 aarch64) T=arm64 ;; x86_64) T=x64 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
@@ -19,7 +20,7 @@ $RIVR --target $T -c $OPT tests/lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT tests/lib/sys/$T.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
-SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark}
+SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards}
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S
 	src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
@@ -27,7 +28,7 @@ for S in $SUITES; do
 	$RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
 	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done
 	cp tests/bench/$S.c $D/tests/bench/
-	for x in tests/bench/${S}k.c tests/bench/${S}k.h; do [ -f $x ] && cp $x $D/tests/bench/; done
+	for x in tests/bench/${S}k.c tests/bench/${S}k.h tests/bench/${S}k.cpp; do [ -f $x ] && cp $x $D/tests/bench/; done
 	[ -d tests/bench/$S ] && cp -r tests/bench/$S $D/tests/bench/
 done
 cp tests/bench/sha256.c tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
@@ -36,4 +37,4 @@ echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
 	$CC -O2 -Wall -o sha256 tests/bench/sha256.c sha256-rv.o -lcrypto && ${PIN:+taskset -c $PIN} ./sha256 &&
 	CC=$CC RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' tests/bench/dhrystone.sh &&
-	CC=$CC RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"
+	CC=$CC CXX=$CXX RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

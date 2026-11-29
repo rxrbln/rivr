@@ -1,6 +1,6 @@
 #!/bin/bash
-# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark coremark, or those
-# named) against the same loops in C (tests/bench/SUITEk.c at -O2 without
+# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark coremark richards, or those
+# named) against the same loops in C (tests/bench/SUITEk.c, or C++ in SUITEk.cpp, at -O2 without
 # vectorization, -O2 and -O3 -march=native, or the ISA the compiler and
 # /proc/cpuinfo agree on): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
@@ -11,7 +11,8 @@
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
-SUITES=${*:-utf8 adler32 image linpack scimark coremark}
+CXX=${CXX:-g++}
+SUITES=${*:-utf8 adler32 image linpack scimark coremark richards}
 D=build/bench/kernels
 # -march=native, or where the compiler lacks it (gcc for RISC-V) the ISA of
 # /proc/cpuinfo with each extension the compiler accepts
@@ -50,6 +51,9 @@ for S in $SUITES; do
 				$CC $1 -std=gnu17 -w -DPFX=$2_ -Itests/bench/$S -include tests/bench/${S}k.h -c $c -o $D/$S/$2-$(basename $c .c).o || return 1
 			done
 			ar rcs $D/$S/c-$2.o $D/$S/$2-*.o
+		elif [ -f tests/bench/${S}k.cpp ]; then
+			# C++ without its runtime: no exceptions, no RTTI
+			$CXX $1 -fno-exceptions -fno-rtti -DPFX=$2_ -c tests/bench/${S}k.cpp -o $D/$S/c-$2.o
 		else
 			$CC $1 -DPFX=$2_ -c tests/bench/${S}k.c -o $D/$S/c-$2.o
 		fi

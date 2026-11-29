@@ -1065,6 +1065,34 @@ predictable branch of `matrix_sum` (gcc branches, rivr and clang select),
 and register pressure in the large inlined matrix code and the merge sort
 (intervals are not split).
 
+### Richards
+
+Martin Richards' benchmark of system implementation languages (1980,
+an operating system kernel's scheduler passing packets between tasks and
+devices) is the classic test of dynamic dispatch. His distribution
+(cl.cam.ac.uk/~mr10/Bench.html, a C version by M. J. Jordan made ANSI C
+by Richards) invites re-implementations in any language; there is no C++
+one in it. `tests/lib/richards.rv` re-implements it with the struct
+overlay: a task struct per kind derived from `Task` with a virtual
+`run(pkt)`, its simulated registers as fields, the scheduler and queues
+as in the C version. `tests/bench/richardsk.cpp` is the same in C++
+(the same classes and virtual calls, objects on the stack,
+`-fno-exceptions -fno-rtti`). `tests/richards.rv` checks the packet and
+hold counts the C version prints (23246 and 9297 for 10000 idle task
+runs) on all targets; `kernels.sh richards` checks every build for 10000
+and 1000000 runs and times 1000000, in ms (Ryzen 9 9950X3D, best of 5,
+three runs; g++ 16.1, clang++ 23):
+
+| ms | g++ | clang++ |
+|----|----:|--------:|
+| C++ `-O2` without vectorization | 23.0-23.3 | 25.6 |
+| C++ `-O2` | 22.8-23.1 | 22.8 |
+| C++ `-O3 -march=native` | 23.2-23.3 | 19.3-19.5 |
+| rivr `-O1` scalar | 22.1-23.0 | |
+
+rivr's virtual calls (a load of the vtable pointer and the entry, an
+indirect call) run as fast as g++'s and clang++'s at `-O2`.
+
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
 ## Diagnostics
