@@ -746,7 +746,8 @@ IA-64 backend:
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and
-  loads, 2 for `mux` and `fcmp`, 4 for the float unit, 5 for `getf`, 6 for
+  loads, 2 for `fcmp`, 4 for multimedia operations and variable shifts
+  (measured; 2 to another of them), 4 for the float unit, 5 for `getf`, 6 for
   `setf` and float loads), cycle by cycle on the issue of two bundles (4 M
   of which 2 load and 2 store ports, 2 I, 2 F and 3 B units), dependences as the bundler sees them (RAW by
   latency, WAW one cycle, WAR in the cycle, memory accesses in order

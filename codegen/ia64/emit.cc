@@ -375,6 +375,7 @@ struct Ins {
   u8 unit = U_A, qp = 0, flags = 0;
   u8 nr = 0, nw = 0;
   u8 lat = 1;        // cycles until its results can be read
+  bool mm = false;   // multimedia or variable shift: 2 cycles to another one
   // a memory access: its alias class, bytes and offset; of a frame slot
   // whose address is taken, of global mobj, at base register mbase
   u8 mk = 0, msz = 0;
@@ -602,6 +603,9 @@ struct IaEmitter : Emitter {
     fm(0, PC_S, 0, F8, F6, F9, F10, P);
   }
 
+  // Itanium 2, measured on the 9140M: a multimedia result (also of
+  // variable shifts) is read 4 cycles later, by another one after 2
+  static void multimedia(Ins& x) { x.lat = 4; x.mm = true; }
   void expand(const MInst& m) {
     cur = &m;
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
@@ -631,9 +635,9 @@ struct IaEmitter : Emitter {
       x.w(RES_P + 6); x.w(RES_P + 7);
       break;
     }
-    case SHL: { Ins& x = add(U_I, iShift(0, 1, d, a, b)); x.r(a); x.r(b); x.w(d); break; }
-    case SHR: { Ins& x = add(U_I, iShift(2, 0, d, b, a)); x.r(a); x.r(b); x.w(d); break; }
-    case SHRU: { Ins& x = add(U_I, iShift(0, 0, d, b, a)); x.r(a); x.r(b); x.w(d); break; }
+    case SHL: { Ins& x = add(U_I, iShift(0, 1, d, a, b)); x.r(a); x.r(b); x.w(d); multimedia(x); break; }
+    case SHR: { Ins& x = add(U_I, iShift(2, 0, d, b, a)); x.r(a); x.r(b); x.w(d); multimedia(x); break; }
+    case SHRU: { Ins& x = add(U_I, iShift(0, 0, d, b, a)); x.r(a); x.r(b); x.w(d); multimedia(x); break; }
     case DEPZ: case EXTR: case EXTRU: {
       u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
       Ins& x = add(U_I, m.op == DEPZ ? depz(d, a, pos, len) : extr(m.op == EXTR, d, a, pos, len));
@@ -641,21 +645,21 @@ struct IaEmitter : Emitter {
       break;
     }
     case SHRP: { Ins& x = add(U_I, shrp(d, a, b, (u32)m.imm)); x.r(a); x.r(b); x.w(d); break; }
-    case MUX1REV: { Ins& x = add(U_I, mux1rev(d, a)); x.r(a); x.w(d); x.lat = 2; break; }
+    case MUX1REV: { Ins& x = add(U_I, mux1rev(d, a)); x.r(a); x.w(d); multimedia(x); break; }
     case UNPACK4L: {
       Ins& x = add(U_I, opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a); x.r(b); x.w(d); x.lat = 2;
+      x.r(a); x.r(b); x.w(d); multimedia(x);
       break;
     }
     case PADD: case PSUB: {
       u32 k = (u32)m.imm;
       Ins& x = add(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a); x.r(b); x.w(d);
+      x.r(a); x.r(b); x.w(d); multimedia(x);
       break;
     }
     case PMPY2: {
       Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | fld(3, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a); x.r(b); x.w(d); x.lat = 2;
+      x.r(a); x.r(b); x.w(d); multimedia(x);
       break;
     }
     case PSHLI: case PSHRI: case PSHRUI: {
@@ -664,7 +668,7 @@ struct IaEmitter : Emitter {
       u64 bits = m.op == PSHLI ? opc(7) | lane | fld(3, 34, 2) | fld(1, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(31 - c, 20, 5)
                                : opc(7) | lane | fld(1, 34, 2) | fld(m.op == PSHRI ? 3 : 1, 28, 2) | fld(a, 20, 7) | fld(c, 14, 5);
       Ins& x = add(U_I, bits | fld(d, 6, 7));
-      x.r(a); x.w(d); x.lat = 2;
+      x.r(a); x.w(d); multimedia(x);
       break;
     }
     // bytes by mux1 @brcst, halves by mux2 0, words by unpack4.l
@@ -674,7 +678,7 @@ struct IaEmitter : Emitter {
                : k == 1 ? opc(7) | fld(1, 33, 1) | fld(3, 34, 2) | fld(2, 28, 2) | fld(2, 30, 2) | fld(a, 13, 7)
                         : opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(a, 20, 7);
       Ins& x = add(U_I, bits | fld(d, 6, 7));
-      x.r(a); x.w(d); x.lat = 2;
+      x.r(a); x.w(d); multimedia(x);
       break;
     }
     case LDF8: {
@@ -1034,7 +1038,7 @@ struct IaEmitter : Emitter {
         if (lastW[r] >= 0) {
           const Ins& w = ins[R[(u32)lastW[r]]];
           // branch registers early, for the prediction from them
-          dep((u32)lastW[r], j, sameGroup(w, x, r) && !(r >= RES_B && r < RES_PFS) ? 0 : w.lat);
+          dep((u32)lastW[r], j, sameGroup(w, x, r) && !(r >= RES_B && r < RES_PFS) ? 0 : w.mm && x.mm ? 2 : w.lat);
         }
         if (!readers[r].n && lastW[r] < 0) touched.push(r);
         readers[r].push(j);
@@ -1316,8 +1320,16 @@ struct IaEmitter : Emitter {
     case GETFSIG: case GETFD: case GETFS: return 5;
     case FMA: case FMS: case FNMA: case FMERGES: case FMERGENS: case FCVTFX: case FCVTFXU: case FCVTXF:
     case XMAL: case XMAHU: case FMIN: case FMAX: case FPMA: case FPMS: case FPNEG: case FPACK: case P_FMV: return 4;
-    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT: return 2;
+    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
+    case PADD: case PSUB: case SHL: case SHR: case SHRU: return 4;
     default: return 1;
+    }
+  }
+  static bool swpMM(const MInst& m) {
+    switch (m.op) {
+    case MUX1REV: case UNPACK4L: case PMPY2: case PSHLI: case PSHRI: case PSHRUI: case PSPLAT:
+    case PADD: case PSUB: case SHL: case SHR: case SHRU: return true;
+    default: return false;
     }
   }
   // the unit of m: 0 load, 1 store, 2 other M, 3 I, 4 F, 5 A
@@ -1533,13 +1545,16 @@ struct IaEmitter : Emitter {
     lat.resize(n);
     for (u32 j = 0; j < n; j++) lat[j] = swpLat(body[j]);
     // a post-increment's address is ready after one cycle
-    auto defLat = [&](i32 id) { return (i32)((u32)id % 4 ? 1 : lat[(u32)id / 4]); };
+    auto defLat = [&](i32 id, u32 use) {
+      u32 d = (u32)id / 4;
+      return (i32)((u32)id % 4 ? 1 : swpMM(body[d]) && swpMM(body[use]) ? 2 : lat[d]);
+    };
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
         u32 r = m.r[k];
         if (!r || r == F0 || r == F0 + 1) continue;
-        if (lastW[r] >= 0) { deps.push(SDep{(u32)lastW[r], j, defLat(lastWk[r]), 0}); reach[j * 4 + k] = lastWk[r]; }
+        if (lastW[r] >= 0) { deps.push(SDep{(u32)lastW[r], j, defLat(lastWk[r], j), 0}); reach[j * 4 + k] = lastWk[r]; }
         else exposed[r].push(j * 4 + k);
         since[r].push(j);
       }
@@ -1557,7 +1572,7 @@ struct IaEmitter : Emitter {
     for (u32 r = 0; r < NPHYS; r++) {
       if (lastW[r] < 0) continue;
       u32 lw = (u32)lastW[r], fw = (u32)firstW[r];
-      for (u32 e : exposed[r]) { deps.push(SDep{lw, e / 4, defLat(lastWk[r]), 1}); reach[e] = -1 - lastWk[r]; }
+      for (u32 e : exposed[r]) { deps.push(SDep{lw, e / 4, defLat(lastWk[r], e / 4), 1}); reach[e] = -1 - lastWk[r]; }
       if (!fixedReg[r]) continue;
       for (u32 q : since[r]) deps.push(SDep{q, fw, 0, 1});
       deps.push(SDep{lw, fw, 1, 1});
