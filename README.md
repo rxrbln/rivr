@@ -697,6 +697,10 @@ IA-64 backend:
   allows: writes under complementary predicates, and branches reading
   predicates of integer compares, branch registers and ar.pfs. Branch
   targets start bundles; calls end them; `br.cloop` takes the last slot.
+  Conditional branches carry dynamic hints from block placement's static
+  probabilities (`dptk` when taken at least half the time, else `dpnt`;
+  CondBr `aux`), moves into branch registers for indirect calls, jumps
+  and returns are scheduled three cycles ahead of their branch.
 - If-conversion after register allocation: a block ending in a branch
   whose side (a triangle) or two sides (a diamond) of at most 8
   instructions are reached only from it runs them under the branch's
@@ -1718,7 +1722,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
   locations (line rows only), no software pipelining (rotating
-  registers, `br.ctop`), control speculation, branch hints or vectors (the
+  registers, `br.ctop`), control speculation or vectors (the
   parallel integer and float forms); the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.

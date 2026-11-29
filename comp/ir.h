@@ -18,7 +18,7 @@ enum class Op : u8 {
   Load, Store,       // size in bytes, sign for loads
   Phi, Call, Syscall,
   CallInd,           // call of function address args[0], signature M.sigs[imm]
-  Br, CondBr, Ret,
+  Br, CondBr, Ret,      // CondBr aux: 1 + permille probability of tgt[0] (-O1), 0 unknown
   // multi-way branches, their targets are the block's successors in order:
   // Switch(v, c1, ..., cn) goes to succs[k] for v == ck, else succs[0]
   // (constants ck, until the generic expansion); JumpTable(i) to succs[i]

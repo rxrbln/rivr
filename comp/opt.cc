@@ -3099,6 +3099,14 @@ struct Opt {
       }
       if (loopOfHead[b->id] >= 0) freq[b->id] *= 8;
     }
+    // the branches' probabilities of tgt[0], in permille plus one (aux),
+    // for targets' hints
+    for (Block* b : rpo) {
+      Inst* t = b->term();
+      if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || b->succs.n != 2) continue;
+      u32 k0 = b->succs[0] == t->tgt[0] ? 0 : 1;
+      t->aux = 1 + (u32)(edgeProb(b, k0) * 1000 + 0.5);
+    }
     struct Edge { double w; u32 from, to, seq; };
     Vec<Edge> es;
     for (Block* b : rpo)

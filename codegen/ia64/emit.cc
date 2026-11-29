@@ -382,7 +382,7 @@ struct IaEmitter : Emitter {
   IaEmitter(MFunc& fn, Obj& ob, bool s) : Emitter(fn, ob), sched(s) {}
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BRC || m.op == CLOOP; }
-  void invert(MInst& m) override { m.imm ^= 1; }
+  void invert(MInst& m) override { m.imm ^= 1; m.aux = m.aux ? 1002 - m.aux : 0; }
   bool invertible(const MInst& m) override { return m.op == BRC; }
   u8 relax(const MInst&, i64) override { return 0; }
   void encode(const MInst&, u8, i64) override {}
@@ -711,8 +711,10 @@ struct IaEmitter : Emitter {
       x.lat = 5;
       break;
     }
+    // dynamic hints by the static probability (unknown: taken)
     case BRC: case P_J: {
-      Ins& x = add(U_B, brCond(), m.op == BRC ? (u8)m.imm : 0);
+      u64 wh = m.op == BRC ? (m.aux && m.aux <= 500 ? 3 : 2) : 0;
+      Ins& x = add(U_B, brCond() | fld(wh, 33, 2), m.op == BRC ? (u8)m.imm : 0);
       x.target = (i32)m.sym;
       break;
     }
@@ -729,7 +731,7 @@ struct IaEmitter : Emitter {
       break;
     }
     case MOVFB0: { Ins& x = add(U_I, movFromB(d, 0)); x.r(RES_B); x.w(d); break; }
-    case MOVTB0: { Ins& x = add(U_I, movToB(0, d)); x.r(d); x.w(RES_B); break; }
+    case MOVTB0: { Ins& x = add(U_I, movToB(0, d)); x.r(d); x.w(RES_B); x.lat = 3; break; }
     case MOVTPFS: { Ins& x = add(U_I, movToPfs(d)); x.r(d); x.w(RES_PFS); break; }
     case MOVTLC: { Ins& x = add(U_I, opc(0) | fld(0x2a, 27, 6) | fld(65, 20, 7) | fld(d, 13, 7)); x.r(d); x.w(RES_LC); break; }
     case MOVFLC: { Ins& x = add(U_I, opc(0) | fld(0x32, 27, 6) | fld(65, 20, 7) | fld(d, 6, 7)); x.r(RES_LC); x.w(d); break; }
@@ -766,6 +768,7 @@ struct IaEmitter : Emitter {
     case P_JR: {
       Ins& x = add(U_I, movToB(6, d));
       x.r(d); x.w(RES_B + 6);
+      x.lat = 3;
       Ins& j = add(U_B, brInd(6));
       j.r(RES_B + 6);
       break;
@@ -787,6 +790,7 @@ struct IaEmitter : Emitter {
       g.r(R3); g.w(GP);
       Ins& x = add(U_I, movToB(6, R2));
       x.r(R2); x.w(RES_B + 6);
+      x.lat = 3;
       Ins& c = add(U_B, brCallInd(0, 6));
       c.r(RES_B + 6);
       c.w(RES_CFM);
@@ -905,7 +909,8 @@ struct IaEmitter : Emitter {
         u32 r = x.rd[k];
         if (lastW[r] >= 0) {
           const Ins& w = ins[R[(u32)lastW[r]]];
-          dep((u32)lastW[r], j, sameGroup(w, x, r) ? 0 : w.lat);
+          // branch registers early, for the prediction from them
+          dep((u32)lastW[r], j, sameGroup(w, x, r) && !(r >= RES_B && r < RES_PFS) ? 0 : w.lat);
         }
         if (!readers[r].n && lastW[r] < 0) touched.push(r);
         readers[r].push(j);

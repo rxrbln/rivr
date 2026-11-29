@@ -260,6 +260,7 @@ struct Sel : ISel {
     MInst b = mP(BRC);
     b.imm = 6;
     b.sym = t->tgt[0]->id;
+    b.aux = t->aux;
     put(b);
     MInst j = mP(P_J);
     j.sym = t->tgt[1]->id;
