@@ -54,9 +54,10 @@ runner() {
 }
 
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
-# low absolute addresses, like JIT code in a high mapping
+# low absolute addresses, like JIT code in a high mapping; RISC-V below
+# 2^38, the end of user space with Sv39 paging (qemu has no such limit)
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length

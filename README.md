@@ -602,7 +602,8 @@ skipped; gdb and the JIT stay on the host.
 The run tests repeat in more modes:
 
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
-  every target. This checks the code model that the JIT relies on.
+  every target: 256 GB, for RISC-V 128 GB, below the end of user space with
+  Sv39 paging. This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target. In
   addition:
   - clang compiles the freestanding C caller `tests/obj/check.c` for the
