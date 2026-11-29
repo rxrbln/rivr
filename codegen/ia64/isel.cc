@@ -442,14 +442,25 @@ struct Sel : ISel {
   void rotate32(Inst* i) {
     Inst* a = i->args[0], *b = i->args[1];
     bool right = i->op == ::Op::RotR;
-    u32 ra = reg(a), t = newV();
-    put(mR(UNPACK4L, t, ra, ra));
+    u32 ra = reg(a);
+    // x >> s | x << (32 - s) by extr.u and dep.z, one cycle each (the
+    // multimedia unpack4.l takes 4 cycles to an integer consumer)
     if (isC(b)) {
       u32 s = (u32)(b->imm & 31);
       if (!right) s = (32 - s) & 31;
-      put(mI(EXTRU, v(i), t, s | 32 << 8));
+      if (!s) { put(mI(EXTRU, v(i), ra, 32 << 8)); return; }
+      u32 lo = newV(), hi = newV();
+      put(mI(EXTRU, lo, ra, s | (32 - s) << 8));
+      put(mI(DEPZ, hi, ra, (32 - s) | s << 8));
+      put(mR(OR, v(i), lo, hi));
       return;
     }
+    // the word doubled by dep.z and shrp, shifted by the count
+    u32 w = newV(), t = newV();
+    put(mI(DEPZ, w, ra, 32 | 32 << 8));
+    MInst m = mR(SHRP, t, ra, w);
+    m.imm = 32;
+    put(m);
     u32 c = newV(), u = newV();
     put(mI(ANDI, c, reg(b), 31));
     if (!right) { u32 n = newV(), m = newV(); put(mI(SUBI, n, c, 32)); put(mI(ANDI, m, n, 31)); c = m; }
