@@ -6,11 +6,15 @@
 u8 gb;
 fn *i64 id(*i64 p) { p }
 fn i64 viaPtr(*i64 p, i64 v) { *p = v; g[1] + *p }
+// equal bytes and a byte sum: the same in either byte order
 fn i64 overlap(*u8 p) {
-    *(p as *i64) = 0x1122334455667788;
+    *(p as *i64) = 0x5555555555555555;
     i64 a = p[3] as i64;
     p[3] = 0x99;
-    a * 1000 + (*(p as *i64) >> 24 & 255)
+    i64 w = *(p as *i64);
+    i64 s = 0;
+    for (i64 k = 0; k < 8; k += 1) { s += w >> (8 * k) & 255; }
+    a * 10000 + s
 }
 fn i64 rebase(*i64 p, *i64 q) {
     p[0] = 1;
