@@ -24,7 +24,9 @@ struct ISel {
   u32 file = 0;
   u32 site = 0;
   void put(MInst m) { m.line = line; m.file = file; m.site = site; cb->insts.push(m); }
-  static u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  // the register class of a value; vectors in RC_VEC unless the target
+  // keeps them in its integer or float registers (IA-64)
+  virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
   // the calling convention's location of a parameter word (comp/abi.cc)
   const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }

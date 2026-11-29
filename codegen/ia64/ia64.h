@@ -31,6 +31,15 @@ enum Op : u16 {
   MUX1REV,                               // d, a: byte reversal
   UNPACK4L,                              // d, a, b: a's low word above b's
   FMIN, FMAX,                            // d, a, b: a < b ? a : b, a > b ? a : b
+  // vectors of 8 bytes: integer lanes in general registers (imm: lane
+  // bytes log2), f32 pairs in float registers
+  PADD, PSUB,                            // d, a, b
+  PMPY2,                                 // d, a, b: 16-bit lanes' low products
+  PSHLI, PSHRI, PSHRUI,                  // d, a, imm = count | lane log2 << 8 (16, 32-bit)
+  PSPLAT,                                // d, a: the low lane in every lane
+  LDF8, STF8,                            // f32 pairs: d, address / address, val
+  FPMA, FPMS,                            // d, a, b, c: a * b + c, a * b - c
+  FPNEG, FPACK,                          // d, a / d, a, b
   SETP,                                  // d = p6 ? 1 : 0
   SEL,                                   // d, x, y: p6 ? x : y
   LD1, LD2, LD4, LD8, LDFS, LDFD, LDFF,  // d, address (+ imm in frames); ldf.fill

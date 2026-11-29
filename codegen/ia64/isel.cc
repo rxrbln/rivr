@@ -466,7 +466,68 @@ struct Sel : ISel {
     put(mR(rr, v(i), x, y));
   }
 
+  // vectors: integer lanes in general registers, f32 pairs in float ones
+  u8 cls(Inst* i) override {
+    if (isVecTy(i->ty)) return isVecFloat(i->ty) ? RC_FP : RC_INT;
+    return isFloatTy(i->ty) ? RC_FP : RC_INT;
+  }
+  static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3; }
+  u32 fpOnes() {
+    u32 t = newV(), o = newV(RC_FP);
+    li(t, 0x3f8000003f800000);
+    put(mI(SETFSIG, o, t, 0));
+    return o;
+  }
+  void vmem(MInst& m, Inst* a, u32 baseIdx) { addrMode(a, m, baseIdx, 8); }
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
+    u32 k = lg(laneBytes(t));
+    bool fl = isVecFloat(t);
+    switch (i->op) {
+    case ::Op::VLoad: { MInst m = mI(fl ? LDF8 : LD8, v(i), 0, 0); vmem(m, a, 1); put(m); break; }
+    case ::Op::VStore: { MInst m = mS(fl ? STF8 : ST8, 0, reg(b), 0); vmem(m, a, 0); put(m); break; }
+    case ::Op::VSplat: {
+      u32 x = reg(a);
+      if (fl) { put(mR(FPACK, v(i), x, x)); break; }
+      put(mI(PSPLAT, v(i), x, k));
+      break;
+    }
+    case ::Op::Add: case ::Op::Sub: { u32 ra = reg(a), rb = reg(b); MInst m = mR(i->op == ::Op::Add ? PADD : PSUB, v(i), ra, rb); m.imm = k; put(m); break; }
+    case ::Op::Neg: { MInst m = mR(PSUB, v(i), R0, reg(a)); m.imm = k; put(m); break; }
+    case ::Op::Mul: { u32 ra = reg(a), rb = reg(b); put(mR(PMPY2, v(i), ra, rb)); break; }
+    case ::Op::And: case ::Op::Or: case ::Op::Xor: { u32 ra = reg(a), rb = reg(b); put(mR(i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR : XOR, v(i), ra, rb)); break; }
+    case ::Op::Not: put(mI(XORI, v(i), reg(a), -1)); break;
+    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      u32 c = (u32)b->imm & (8 * laneBytes(t) - 1);
+      put(mI(i->op == ::Op::Shl ? PSHLI : i->op == ::Op::ShrL ? PSHRUI : PSHRI, v(i), reg(a), c | k << 8));
+      break;
+    }
+    case ::Op::FAdd: case ::Op::FSub: {
+      u32 ra = reg(a), rb = reg(b), o = fpOnes();
+      MInst m = mR(i->op == ::Op::FAdd ? FPMA : FPMS, v(i), ra, o);
+      m.nu = 3;
+      m.r[3] = rb;
+      put(m);
+      break;
+    }
+    case ::Op::FMul: {
+      u32 ra = reg(a), rb = reg(b);
+      MInst m = mR(FPMA, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = F0;
+      put(m);
+      break;
+    }
+    case ::Op::FNeg: put(mI(FPNEG, v(i), reg(a), 0)); break;
+    default: fatal("internal: no IA-64 form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

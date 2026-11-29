@@ -17,7 +17,9 @@ namespace ia64 {
 
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "andcm", "adds", "subi", "andi", "ori", "xori", "shladd", "movi", "cmp",
-  "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "unpack4.l", "fmin", "fmax", "setp", "sel",
+  "shl", "shr", "shr.u", "dep.z", "extr", "extr.u", "shrp", "mux1.rev", "unpack4.l", "fmin", "fmax",
+  "padd", "psub", "pmpyshr2", "pshl", "pshr", "pshr.u", "psplat", "ldf8", "stf8", "fpma", "fpms", "fpneg", "fpack",
+  "setp", "sel",
   "ld1", "ld2", "ld4", "ld8", "ldfs", "ldfd", "ldf.fill", "st1", "st2", "st4", "st8", "stfs", "stfd", "stf.spill",
   "fma", "fms", "fnma", "fmerge.s", "fmerge.ns", "fcmp", "fcvt.fx.trunc", "fcvt.fxu.trunc", "fcvt.xf",
   "xma.l", "xma.hu", "setf.sig", "setf.d", "setf.s", "getf.sig", "getf.d", "getf.s", "br.cond",
@@ -72,6 +74,16 @@ IA64::IA64() {
     if (r < 16 || r > 31) ri.callerSaved.set(F0 + r);
   ri.scratch[RC_FP][0] = F6;
   ri.scratch[RC_FP][1] = F7;
+  // 8 aligned bytes: byte, half and word lanes (shifts of halves and
+  // words, products of halves), f32 pairs (no division)
+  features |= FT_VEC;
+  vec.bytes = 8;
+  vec.align = 8;
+  vec.regs = 16;
+  vec.caps[0] = VC_ADD | VC_LOGIC;
+  vec.caps[1] = VC_INT | VC_MUL;
+  vec.caps[2] = VC_INT;
+  vec.caps[4] = VC_FADD | VC_FMUL;
 }
 
 // division and square root: the operation itself, Intel's sequences
@@ -624,6 +636,61 @@ struct IaEmitter : Emitter {
       x.r(a); x.r(b); x.w(d); x.lat = 2;
       break;
     }
+    case PADD: case PSUB: {
+      u32 k = (u32)m.imm;
+      Ins& x = add(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a); x.r(b); x.w(d);
+      break;
+    }
+    case PMPY2: {
+      Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | fld(3, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
+      x.r(a); x.r(b); x.w(d); x.lat = 2;
+      break;
+    }
+    case PSHLI: case PSHRI: case PSHRUI: {
+      u32 c = (u32)m.imm & 255, k = (u32)(m.imm >> 8);
+      u64 lane = fld(k == 2, 36, 1) | fld(k == 1, 33, 1);
+      u64 bits = m.op == PSHLI ? opc(7) | lane | fld(3, 34, 2) | fld(1, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(31 - c, 20, 5)
+                               : opc(7) | lane | fld(1, 34, 2) | fld(m.op == PSHRI ? 3 : 1, 28, 2) | fld(a, 20, 7) | fld(c, 14, 5);
+      Ins& x = add(U_I, bits | fld(d, 6, 7));
+      x.r(a); x.w(d); x.lat = 2;
+      break;
+    }
+    // bytes by mux1 @brcst, halves by mux2 0, words by unpack4.l
+    case PSPLAT: {
+      u32 k = (u32)m.imm;
+      u64 bits = k == 0 ? opc(7) | fld(3, 34, 2) | fld(2, 28, 2) | fld(2, 30, 2) | fld(a, 13, 7)
+               : k == 1 ? opc(7) | fld(1, 33, 1) | fld(3, 34, 2) | fld(2, 28, 2) | fld(2, 30, 2) | fld(a, 13, 7)
+                        : opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(a, 20, 7);
+      Ins& x = add(U_I, bits | fld(d, 6, 7));
+      x.r(a); x.w(d); x.lat = 2;
+      break;
+    }
+    case LDF8: {
+      u32 ad = address(a, m.imm);
+      Ins& x = add(U_M, ldfOp(1, d, ad));
+      x.r(ad); x.w(d);
+      x.flags = SF_LOAD;
+      x.lat = 6;
+      memInfo(x, m, a, 8);
+      break;
+    }
+    case STF8: {
+      u32 ad = address(d, m.imm);
+      Ins& x = add(U_M, stfOp(0x31, ad, a));
+      x.r(ad); x.r(a);
+      x.flags = SF_STORE;
+      memInfo(x, m, d, 8);
+      break;
+    }
+    case FPMA: case FPMS: {
+      u32 c = m.r[3];
+      Ins& x = add(U_F, opc(m.op == FPMA ? 9 : 0xb) | fld(1, 36, 1) | fld(fr(d), 6, 7) | fld(fr(c), 13, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7));
+      x.r(a); x.r(b); x.r(c); x.w(d);
+      break;
+    }
+    case FPNEG: { Ins& x = add(U_F, opc(1) | fld(0x11, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(a), 20, 7)); x.r(a); x.w(d); break; }
+    case FPACK: { Ins& x = add(U_F, opc(0) | fld(0x28, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7)); x.r(a); x.r(b); x.w(d); break; }
     case FMIN: case FMAX: {
       Ins& x = add(U_F, opc(0) | fld(m.op == FMIN ? 0x14 : 0x15, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7));
       x.r(a); x.r(b); x.w(d);

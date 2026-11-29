@@ -687,6 +687,12 @@ IA-64 backend:
   Constant products of up to four signed digits become `shladd`, shift
   and add sequences (`mulDigits`); misaligned accesses trap, so wide
   accesses are only formed where alignment is known.
+- Vectors for the loop vectorizer: 8 aligned bytes in general registers
+  for byte, half and word lanes (`padd`, `psub`, `pmpyshr2` for half
+  products, `pshl`/`pshr` by constants for halves and words, splats by
+  `mux1 @brcst`, `mux2`, `unpack4.l`) and in float registers for f32 pairs
+  (`ldf8`/`stf8`, `fpma`/`fpms` with a pair of ones, `fpack` splats,
+  `fpmerge.ns`); `ISel::cls` puts vector values in those classes.
 - Division has no instructions: the target's own helpers `__rv_fdiv`,
   `__rv_fdivf`, `__rv_sqrt`, `__rv_sqrtf`, `__divdi3`, `__udivdi3`,
   `__moddi3` and `__umoddi3` (`Target::helpers`) are the operation itself,
@@ -1727,8 +1733,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     them.
 - IA-64, current scope: no JIT, no DWARF call frames or variable
   locations (line rows only), no software pipelining (rotating
-  registers, `br.ctop`), control speculation or vectors (the
-  parallel integer and float forms); the scheduler does not cross
+  registers, `br.ctop`) or control speculation; no vector compares,
+  32-bit products or f64 lanes; the scheduler does not cross
   blocks.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
