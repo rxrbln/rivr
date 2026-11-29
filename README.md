@@ -806,7 +806,8 @@ What the scalar numbers show:
 `tests/lib/linpack.rv` is netlib's `linpackc.new` (Bonnie Toy, Will
 Menninger, Jack Dongarra) in double precision, ported as it is: `matgen`,
 `dgefa`, `dgesl` and the BLAS `daxpy`, `ddot`, `dscal` (rolled and
-unrolled), `idamax`, C's `int` as `i32`. `tests/linpack.rv` solves the
+unrolled), `idamax`, C's `int` as `i32` and its `for` loops as `for`.
+`tests/linpack.rv` solves the
 original 100 x 100 system (`lda` 200) rolled, unrolled and transposed;
 the bits of every result equal those of netlib's code compiled with
 `-ffp-contract=off` on all six targets. `kernels.sh linpack` times the
@@ -842,7 +843,8 @@ NIST, public domain) ported from its C version as it is: the generator,
 FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
 2D arrays as row pointers. The FFT's sine comes from `tests/lib/math.rv`,
 fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
-and Payne-Hanek argument reduction): `tests/math.rv` checks them bit for
+and Payne-Hanek argument reduction; `__HI`/`__LO` by `bitcast`, its `goto
+recompute` a labelled loop): `tests/math.rv` checks them bit for
 bit against fdlibm on every target, and a million random arguments of all
 magnitudes matched fdlibm exactly (glibc within 1 ulp). `tests/scimark.rv`
 runs the default problems: its bits equal those of SciMark's C code
@@ -868,7 +870,7 @@ SciMark's MFLOPS:
 (Apache-2.0, kept in the file): the linked list find, reverse and merge
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
-memory. C's integer promotions are written out (16-bit values computed at
+memory, C's `for` loops as `for`. C's integer promotions are written out (16-bit values computed at
 32 bits, then truncated). A port is a modified copy, so these are
 CoreMark-derived figures, not CoreMark scores (`tests/bench/coremark/LICENSE.md`).
 `tests/coremark.rv` runs the 2K performance and validation runs (10

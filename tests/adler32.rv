@@ -21,20 +21,18 @@ fn main() {
     both("Wikipedia", 9);
     both("abc", 3);
     both("", 0);
-    i64 i = 0;
-    while i < 20000 { data[i] = 0xff; i += 1; }
+    i64 i;
+    for (i = 0; i < 20000; i += 1) { data[i] = 0xff; }
     both(&data[0], 20000);
     both(&data[0], 5552);
     both(&data[0], 5553);
-    i = 0;
-    while i < 20000 { data[i] = rnd(); i += 1; }
+    for (i = 0; i < 20000; i += 1) { data[i] = rnd(); }
     u64 h = 0;
-    i64 n = 0;
-    while n < 300 {
+    i64 n;
+    for (n = 0; n < 300; n += 1) {
         u32 x = adler32_bytes(1, &data[n % 7], n);
         if adler32_sums(1, &data[n % 7], n) != x { puts("forms differ\n"); exit(1); }
         h = h * 31 + x as u64;
-        n += 1;
     }
     println(h as i64);
     // continued over pieces of 1 to 997 bytes

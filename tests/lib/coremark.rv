@@ -147,11 +147,9 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
         if p[0] != ',' { p[0] ^= seed2 as u8; }
         p = &p[step];
     }
-    i32 i = 0;
-    while i < NUM_CORE_STATES {
+    for (i32 i = 0; i < NUM_CORE_STATES; i += 1) {
         crc = crcu32(final_counts[i], crc);
         crc = crcu32(track_counts[i], crc);
-        i += 1;
     }
     crc
 }
@@ -163,8 +161,8 @@ fn core_init_state(u32 size, i16 seed, *u8 p) {
     size -= 1;
     while total + next + 1 < size {
         if next > 0 {
-            u32 i = 0;
-            while i < next { p[total + i] = buf[i]; i += 1; }
+            u32 i;
+            for (i = 0; i < next; i += 1) { p[total + i] = buf[i]; }
             p[total + i] = ',';
             total += next + 1;
         }
@@ -186,81 +184,57 @@ fn i16 matrix_sum(u32 N, *i32 C, i16 clipval) {
     i32 tmp = 0;
     i32 prev = 0;
     i16 ret = 0;
-    u32 i = 0;
-    while i < N {
-        u32 j = 0;
-        while j < N {
+    for (u32 i = 0; i < N; i += 1) {
+        for (u32 j = 0; j < N; j += 1) {
             i32 cur = C[i * N + j];
             tmp += cur;
             if tmp > clipval as i32 { ret += 10; tmp = 0; }
             else { ret += if cur > prev { 1 } else { 0 }; }
             prev = cur;
-            j += 1;
         }
-        i += 1;
     }
     ret
 }
 
 fn matrix_mul_const(u32 N, *i32 C, *i16 A, i16 val) {
-    u32 i = 0;
-    while i < N {
-        u32 j = 0;
-        while j < N { C[i * N + j] = A[i * N + j] as i32 * val as i32; j += 1; }
-        i += 1;
+    for (u32 i = 0; i < N; i += 1) {
+        for (u32 j = 0; j < N; j += 1) { C[i * N + j] = A[i * N + j] as i32 * val as i32; }
     }
 }
 
 fn matrix_add_const(u32 N, *i16 A, i16 val) {
-    u32 i = 0;
-    while i < N {
-        u32 j = 0;
-        while j < N { A[i * N + j] += val; j += 1; }
-        i += 1;
+    for (u32 i = 0; i < N; i += 1) {
+        for (u32 j = 0; j < N; j += 1) { A[i * N + j] += val; }
     }
 }
 
 fn matrix_mul_vect(u32 N, *i32 C, *i16 A, *i16 B) {
-    u32 i = 0;
-    while i < N {
+    for (u32 i = 0; i < N; i += 1) {
         C[i] = 0;
-        u32 j = 0;
-        while j < N { C[i] += A[i * N + j] as i32 * B[j] as i32; j += 1; }
-        i += 1;
+        for (u32 j = 0; j < N; j += 1) { C[i] += A[i * N + j] as i32 * B[j] as i32; }
     }
 }
 
 fn matrix_mul_matrix(u32 N, *i32 C, *i16 A, *i16 B) {
-    u32 i = 0;
-    while i < N {
-        u32 j = 0;
-        while j < N {
+    for (u32 i = 0; i < N; i += 1) {
+        for (u32 j = 0; j < N; j += 1) {
             C[i * N + j] = 0;
-            u32 k = 0;
-            while k < N { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; k += 1; }
-            j += 1;
+            for (u32 k = 0; k < N; k += 1) { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; }
         }
-        i += 1;
     }
 }
 
 // bit_extract(x, from, to) is (x >> from) & ~(0xffffffff << to), unsigned
 fn matrix_mul_matrix_bitextract(u32 N, *i32 C, *i16 A, *i16 B) {
-    u32 i = 0;
-    while i < N {
-        u32 j = 0;
-        while j < N {
+    for (u32 i = 0; i < N; i += 1) {
+        for (u32 j = 0; j < N; j += 1) {
             C[i * N + j] = 0;
-            u32 k = 0;
-            while k < N {
+            for (u32 k = 0; k < N; k += 1) {
                 i32 tmp = A[i * N + k] as i32 * B[k * N + j] as i32;
                 u32 e = ((tmp >> 2) as u32 & 0xf) * ((tmp >> 5) as u32 & 0x7f);
                 C[i * N + j] = (C[i * N + j] as u32 + e) as i32;
-                k += 1;
             }
-            j += 1;
         }
-        i += 1;
     }
 }
 
@@ -297,10 +271,8 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
     u32 aoff = 4 + ((off - 1) & ~3);
     *i16 A = &base[aoff] as *i16;
     *i16 B = &A[N * N];
-    i = 0;
-    while i < N {
-        j = 0;
-        while j < N {
+    for (i = 0; i < N; i += 1) {
+        for (j = 0; j < N; j += 1) {
             seed = (order * seed) % 65536;
             i16 val = (seed + order) as i16;
             val = (val as i32 & 0x0ffff) as i16;
@@ -309,9 +281,7 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
             val = (val as i32 & 0x0ff) as i16;
             A[i * N + j] = val;
             order += 1;
-            j += 1;
         }
-        i += 1;
     }
     p.A = A;
     p.B = B;
@@ -433,12 +403,10 @@ fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *C
             // step insize places along from p
             *ListHead q = p;
             i32 psize = 0;
-            i32 i = 0;
-            while i < insize {
+            for (i32 i = 0; i < insize; i += 1) {
                 psize += 1;
                 q = q.next;
                 if q == null { break; }
-                i += 1;
             }
             i32 qsize = insize;
             // merge the two lists
@@ -469,8 +437,7 @@ fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
     ListData info;
     info.idx = finder_idx;
     // find find_num values, reversing the list each time
-    i16 i = 0;
-    while i < find_num {
+    for (i16 i = 0; i < find_num; i += 1) {
         info.data16 = i & 0xff;
         *ListHead this_find = core_list_find(list, &info);
         list = core_list_reverse(list);
@@ -489,7 +456,6 @@ fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
             }
         }
         if info.idx >= 0 { info.idx += 1; }
-        i += 1;
     }
     retval += found * 4 - missed;
     // sort by data, remove one item, CRC from index N on, undo the remove
@@ -533,13 +499,12 @@ fn *ListHead core_list_init(u32 blksize, *ListHead memblock, i16 seed) {
     info.data16 = -1;
     core_list_insert_new(list, &info, &memblock, &datablock, memblock_end, datablock_end);
     // then size items
-    u32 i = 0;
-    while i < size {
+    u32 i;
+    for (i = 0; i < size; i += 1) {
         u16 datpat = ((seed as u32 ^ i) as u16) & 0xf;
         u16 dat = (datpat << 3) | (i & 0x7) as u16;
         info.data16 = ((dat as u32 << 8) | dat as u32) as i16;
         core_list_insert_new(list, &info, &memblock, &datablock, memblock_end, datablock_end);
-        i += 1;
     }
     // index the list for its initial seed order
     *ListHead finder = list.next;
@@ -566,14 +531,12 @@ fn iterate(*CoreResults res) {
     res.crclist = 0;
     res.crcmatrix = 0;
     res.crcstate = 0;
-    u32 i = 0;
-    while i < iterations {
+    for (u32 i = 0; i < iterations; i += 1) {
         u16 crc = core_bench_list(res, 1);
         res.crc = crcu16(crc, res.crc);
         crc = core_bench_list(res, -1);
         res.crc = crcu16(crc, res.crc);
         if i == 0 { res.crclist = res.crc; }
-        i += 1;
     }
 }
 
@@ -592,8 +555,7 @@ pub fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
     res.execs = 7;
     res.size = 2000 / 3;
     res.memblock[0] = base;
-    u32 j = 0;
-    while j < 3 { res.memblock[j + 1] = &base[res.size * j]; j += 1; }
+    for (u32 j = 0; j < 3; j += 1) { res.memblock[j + 1] = &base[res.size * j]; }
     res.list = core_list_init(res.size, res.memblock[1] as *ListHead, res.seed1);
     core_init_matrix(res.size, base, res.size, seed1 as i32 | (seed2 as i32 << 16), &res.mat);
     core_init_state(res.size, res.seed1, res.memblock[3]);

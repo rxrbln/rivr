@@ -18,22 +18,19 @@ fn u8 rnd() {
 
 fn u64 hash(*u8 p, i64 n) {
     u64 h = 0;
-    i64 i = 0;
-    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
     h
 }
 
 fn main() {
-    i64 i = 0;
-    while i < 4200 { a[i] = rnd(); b[i] = rnd(); c[i] = rnd(); d[i] = rnd(); i += 1; }
+    for (i64 i = 0; i < 4200; i += 1) { a[i] = rnd(); b[i] = rnd(); c[i] = rnd(); d[i] = rnd(); }
     // extremes: black, white and full alpha
     a[5] = 0; b[5] = 0; c[5] = 0; d[5] = 255;
     a[6] = 255; b[6] = 255; c[6] = 255; d[6] = 0;
     [i64; 8] len;
     len[0] = 1; len[1] = 7; len[2] = 16; len[3] = 17; len[4] = 33; len[5] = 64; len[6] = 100; len[7] = 1000;
     u64 h = 0;
-    i64 k = 0;
-    while k < 8 {
+    for (i64 k = 0; k < 8; k += 1) {
         i64 n = len[k];
         i64 o = k % 3;
         rgba_gray(&o1[o], &a[o], n);
@@ -48,7 +45,6 @@ fn main() {
         h = h * 7 + hash(&o1[0], n);
         threshold(&o1[0], &c[o], 100, n);
         h = h * 7 + hash(&o1[0], n);
-        k += 1;
     }
     println(h as i64);
     // 2D: 37 x 23, 64 x 64 and 3 x 3

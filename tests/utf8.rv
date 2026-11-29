@@ -52,14 +52,12 @@ fn i64 fill(i64 max) {
 
 fn u64 hash8(*u8 p, i64 n) {
     u64 h = 0;
-    i64 i = 0;
-    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
     h
 }
 fn u64 hash16(*u16 p, i64 n) {
     u64 h = 0;
-    i64 i = 0;
-    while i < n { h = h * 31 + p[i] as u64; i += 1; }
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
     h
 }
 
@@ -71,14 +69,11 @@ fn main() {
     len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
     len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
     u64 h = 0;
-    i64 k = 0;
-    while k < 16 {
-        i64 o = 0;
-        while o < 3 {
+    for (i64 k = 0; k < 16; k += 1) {
+        for (i64 o = 0; o < 3; o += 1) {
             i64 m = len[k];
             // ASCII up to m, then a non-ASCII byte
-            i64 i = 0;
-            while i < m { work[o + i] = (0x20 + (i * 7) % 95) as u8; i += 1; }
+            for (i64 i = 0; i < m; i += 1) { work[o + i] = (0x20 + (i * 7) % 95) as u8; }
             work[o + m] = 0xc3;
             h = h * 7 + utf8_ascii(&work[o], m + 1) as u64;
             h = h * 7 + utf8_ascii(&work[o], m) as u64;
@@ -89,14 +84,11 @@ fn main() {
             h = h * 7 + hash16(&wide[o], m);
             // valid prefixes end at a character, the others report its start
             h = h * 7 + utf8_valid(&text[0], m) as u64;
-            o += 1;
         }
-        k += 1;
     }
     println(h as i64);
     // the errors at a position past several vectors of ASCII
-    i64 i = 0;
-    while i < 300 { work[i] = 0x41; i += 1; }
+    for (i64 i = 0; i < 300; i += 1) { work[i] = 0x41; }
     work[200] = 0xc0; work[201] = 0x80;
     println(utf8_valid(&work[0], 300));
     work[200] = 0xed; work[201] = 0xa0; work[202] = 0x80;

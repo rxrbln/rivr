@@ -29,14 +29,14 @@ Rec rec_1;
 Rec rec_2;
 
 fn str_copy(*u8 d, *u8 s) {
-    i64 i = 0;
-    while s[i] != 0 { d[i] = s[i]; i += 1; }
+    i64 i;
+    for (i = 0; s[i] != 0; i += 1) { d[i] = s[i]; }
     d[i] = 0;
 }
 
 fn i32 str_cmp(*u8 a, *u8 b) {
-    i64 i = 0;
-    while a[i] != 0 && a[i] == b[i] { i += 1; }
+    i64 i;
+    for (i = 0; a[i] != 0 && a[i] == b[i]; i += 1) {}
     a[i] as i32 - b[i] as i32
 }
 
@@ -115,10 +115,8 @@ fn proc_8(*i32 arr_1_par_ref, *[i32; 50] arr_2_par_ref, i32 int_1_par_val, i32 i
     arr_1_par_ref[int_loc] = int_2_par_val;
     arr_1_par_ref[int_loc + 1] = arr_1_par_ref[int_loc];
     arr_1_par_ref[int_loc + 30] = int_loc;
-    i32 int_index = int_loc;
-    while int_index <= int_loc + 1 {
+    for (i32 int_index = int_loc; int_index <= int_loc + 1; int_index += 1) {
         arr_2_par_ref[int_loc][int_index] = int_loc;
-        int_index += 1;
     }
     arr_2_par_ref[int_loc][int_loc - 1] += 1;
     arr_2_par_ref[int_loc + 20][int_loc] = arr_1_par_ref[int_loc];
@@ -174,8 +172,7 @@ fn main() {
     i32 int_2_loc = 0;
     i32 int_3_loc = 0;
     Enumeration enum_loc = Enumeration.Ident_1;
-    i64 run_index = 1;
-    while run_index <= RUNS {
+    for (i64 run_index = 1; run_index <= RUNS; run_index += 1) {
         proc_5();
         proc_4();
         int_1_loc = 2;
@@ -190,21 +187,18 @@ fn main() {
         }
         proc_8(&arr_1_glob[0], &arr_2_glob[0], int_1_loc, int_3_loc);
         proc_1(ptr_glob);
-        u8 ch_index = 'A';
-        while ch_index <= ch_2_glob {
+        for (u8 ch_index = 'A'; ch_index <= ch_2_glob; ch_index += 1) {
             if enum_loc == func_1(ch_index, 'C') {
                 proc_6(Enumeration.Ident_1, &enum_loc);
                 str_copy(&str_2_loc[0], "DHRYSTONE PROGRAM, 3'RD STRING");
                 int_2_loc = run_index as i32;
                 int_glob = run_index as i32;
             }
-            ch_index += 1;
         }
         int_2_loc = int_2_loc * int_1_loc;
         int_1_loc = int_2_loc / int_3_loc;
         int_2_loc = 7 * (int_2_loc - int_3_loc) - int_1_loc;
         proc_2(&int_1_loc);
-        run_index += 1;
     }
 
     line("Int_Glob: ", int_glob as i64);

@@ -34,13 +34,11 @@ fn sm_initialize(*Random R, i32 seed) {
     i32 k1 = 9069 / SM_M2;
     i32 j0 = jseed % SM_M2;
     i32 j1 = jseed / SM_M2;
-    i32 iloop = 0;
-    while iloop < 17 {
+    for (i32 iloop = 0; iloop < 17; iloop += 1) {
         jseed = j0 * k0;
         j1 = (jseed / SM_M2 + j0 * k1 + j1 * k0) % (SM_M2 / 2);
         j0 = jseed % SM_M2;
         R.m[iloop] = j0 + SM_M2 * j1;
-        iloop += 1;
     }
     R.i = 4;
     R.j = 16;
@@ -70,16 +68,12 @@ fn f64 random_next(*Random R) {
 }
 
 pub fn random_vector(*f64 x, i32 N, *Random R) {
-    i32 i = 0;
-    while i < N { x[i] = random_next(R); i += 1; }
+    for (i32 i = 0; i < N; i += 1) { x[i] = random_next(R); }
 }
 
 pub fn random_matrix(**f64 A, i32 M, i32 N, *Random R) {
-    i32 i = 0;
-    while i < M {
-        i32 j = 0;
-        while j < N { A[i][j] = random_next(R); j += 1; }
-        i += 1;
+    for (i32 i = 0; i < M; i += 1) {
+        for (i32 j = 0; j < N; j += 1) { A[i][j] = random_next(R); }
     }
 }
 
@@ -102,9 +96,8 @@ fn fft_bitreverse(i32 N, *f64 data) {
     // Goldrader's bit reversal
     i32 n = N / 2;
     i32 nm1 = n - 1;
-    i32 i = 0;
     i32 j = 0;
-    while i < nm1 {
+    for (i32 i = 0; i < nm1; i += 1) {
         i32 ii = i << 1;
         i32 jj = j << 1;
         i32 k = n >> 1;
@@ -118,7 +111,6 @@ fn fft_bitreverse(i32 N, *f64 data) {
         }
         while k <= j { j -= k; k >>= 1; }
         j += k;
-        i += 1;
     }
 }
 
@@ -137,8 +129,8 @@ fn fft_transform_internal(i32 N, *f64 data, i32 direction) {
         f64 s = rv_sin(theta);
         f64 t = rv_sin(theta / 2.0);
         f64 s2 = 2.0 * t * t;
-        i32 b = 0;
-        while b < n {
+        i32 b;
+        for (b = 0; b < n; b += 2 * dual) {
             i32 i = 2 * b;
             i32 j = 2 * (b + dual);
             f64 wd_real = data[j];
@@ -147,17 +139,14 @@ fn fft_transform_internal(i32 N, *f64 data, i32 direction) {
             data[j + 1] = data[i + 1] - wd_imag;
             data[i] += wd_real;
             data[i + 1] += wd_imag;
-            b += 2 * dual;
         }
-        i32 a = 1;
-        while a < dual {
+        for (i32 a = 1; a < dual; a += 1) {
             // the trigonometric recurrence w = exp(i theta) w
             f64 tmp_real = w_real - s * w_imag - s2 * w_real;
             f64 tmp_imag = w_imag + s * w_real - s2 * w_imag;
             w_real = tmp_real;
             w_imag = tmp_imag;
-            b = 0;
-            while b < n {
+            for (b = 0; b < n; b += 2 * dual) {
                 i32 i = 2 * (b + a);
                 i32 j = 2 * (b + a + dual);
                 f64 z1_real = data[j];
@@ -168,9 +157,7 @@ fn fft_transform_internal(i32 N, *f64 data, i32 direction) {
                 data[j + 1] = data[i + 1] - wd_imag;
                 data[i] += wd_real;
                 data[i + 1] += wd_imag;
-                b += 2 * dual;
             }
-            a += 1;
         }
         bit += 1;
         dual *= 2;
@@ -183,8 +170,7 @@ pub fn fft_inverse(i32 N, *f64 data) {
     i32 n = N / 2;
     fft_transform_internal(N, data, 1);
     f64 norm = 1.0 / n as f64;
-    i32 i = 0;
-    while i < N { data[i] *= norm; i += 1; }
+    for (i32 i = 0; i < N; i += 1) { data[i] *= norm; }
 }
 
 // --- SOR ---
@@ -198,21 +184,15 @@ pub fn sor_execute(i32 M, i32 N, f64 omega, **f64 G, i32 num_iterations) {
     f64 one_minus_omega = 1.0 - omega;
     i32 Mm1 = M - 1;
     i32 Nm1 = N - 1;
-    i32 p = 0;
-    while p < num_iterations {
-        i32 i = 1;
-        while i < Mm1 {
+    for (i32 p = 0; p < num_iterations; p += 1) {
+        for (i32 i = 1; i < Mm1; i += 1) {
             *f64 Gi = G[i];
             *f64 Gim1 = G[i - 1];
             *f64 Gip1 = G[i + 1];
-            i32 j = 1;
-            while j < Nm1 {
+            for (i32 j = 1; j < Nm1; j += 1) {
                 Gi[j] = omega_over_four * (Gim1[j] + Gip1[j] + Gi[j - 1] + Gi[j + 1]) + one_minus_omega * Gi[j];
-                j += 1;
             }
-            i += 1;
         }
-        p += 1;
     }
 }
 
@@ -224,12 +204,10 @@ pub fn f64 montecarlo_integrate(i32 Num_samples) {
     Random R;
     random_seed(&R, 113);
     i32 under_curve = 0;
-    i32 count = 0;
-    while count < Num_samples {
+    for (i32 count = 0; count < Num_samples; count += 1) {
         f64 x = random_next(&R);
         f64 y = random_next(&R);
         if x * x + y * y <= 1.0 { under_curve += 1; }
-        count += 1;
     }
     under_curve as f64 / Num_samples as f64 * 4.0
 }
@@ -242,19 +220,14 @@ fn f64 sparse_num_flops(i32 N, i32 nz, i32 num_iterations) {
 }
 
 pub fn sparse_matmult(i32 M, *f64 y, *f64 val, *i32 row, *i32 col, *f64 x, i32 NUM_ITERATIONS) {
-    i32 reps = 0;
-    while reps < NUM_ITERATIONS {
-        i32 r = 0;
-        while r < M {
+    for (i32 reps = 0; reps < NUM_ITERATIONS; reps += 1) {
+        for (i32 r = 0; r < M; r += 1) {
             f64 sum = 0.0;
             i32 rowR = row[r];
             i32 rowRp1 = row[r + 1];
-            i32 i = rowR;
-            while i < rowRp1 { sum += x[col[i]] * val[i]; i += 1; }
+            for (i32 i = rowR; i < rowRp1; i += 1) { sum += x[col[i]] * val[i]; }
             y[r] = sum;
-            r += 1;
         }
-        reps += 1;
     }
 }
 
@@ -268,36 +241,29 @@ fn f64 lu_num_flops(i32 N) {
 // Array2D_double_copy: B = A, by four
 pub fn array2d_copy(i32 M, i32 N, **f64 B, **f64 A) {
     i32 remainder = N & 3;
-    i32 i = 0;
-    while i < M {
+    for (i32 i = 0; i < M; i += 1) {
         *f64 Bi = B[i];
         *f64 Ai = A[i];
-        i32 j = 0;
-        while j < remainder { Bi[j] = Ai[j]; j += 1; }
-        j = remainder;
-        while j < N {
+        i32 j;
+        for (j = 0; j < remainder; j += 1) { Bi[j] = Ai[j]; }
+        for (j = remainder; j < N; j += 4) {
             Bi[j] = Ai[j];
             Bi[j + 1] = Ai[j + 1];
             Bi[j + 2] = Ai[j + 2];
             Bi[j + 3] = Ai[j + 3];
-            j += 4;
         }
-        i += 1;
     }
 }
 
 pub fn i32 lu_factor(i32 M, i32 N, **f64 A, *i32 pivot) {
     i32 minMN = if M < N { M } else { N };
-    i32 j = 0;
-    while j < minMN {
+    for (i32 j = 0; j < minMN; j += 1) {
         // the pivot in column j
         i32 jp = j;
         f64 t = abs(A[j][j]);
-        i32 i = j + 1;
-        while i < M {
+        for (i32 i = j + 1; i < M; i += 1) {
             f64 ab = abs(A[i][j]);
             if ab > t { jp = i; t = ab; }
-            i += 1;
         }
         pivot[j] = jp;
         if A[jp][j] == 0.0 { return 1; }
@@ -308,22 +274,17 @@ pub fn i32 lu_factor(i32 M, i32 N, **f64 A, *i32 pivot) {
         }
         if j < M - 1 {
             f64 recp = 1.0 / A[j][j];
-            i32 k = j + 1;
-            while k < M { A[k][j] *= recp; k += 1; }
+            for (i32 k = j + 1; k < M; k += 1) { A[k][j] *= recp; }
         }
         if j < minMN - 1 {
             // the rank-1 update of the trailing submatrix
-            i32 ii = j + 1;
-            while ii < M {
+            for (i32 ii = j + 1; ii < M; ii += 1) {
                 *f64 Aii = A[ii];
                 *f64 Aj = A[j];
                 f64 AiiJ = Aii[j];
-                i32 jj = j + 1;
-                while jj < N { Aii[jj] -= AiiJ * Aj[jj]; jj += 1; }
-                ii += 1;
+                for (i32 jj = j + 1; jj < N; jj += 1) { Aii[jj] -= AiiJ * Aj[jj]; }
             }
         }
-        j += 1;
     }
     0
 }

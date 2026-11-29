@@ -2,16 +2,10 @@
 // SciMark 2.0's kernels on its default (small) problems, data from its
 // generator in its order: the bits of every result equal those of the C
 // version compiled without contraction and with fdlibm's sin
-union Bits { f64 d; u64 u; }
-fn u64 bits(f64 x) {
-    Bits b;
-    b.d = x;
-    b.u
-}
+fn u64 bits(f64 x) { bitcast(x) }
 fn u64 hash(*f64 p, i64 n) {
     u64 h = 0;
-    i64 i = 0;
-    while i < n { h = h * 31 + bits(p[i]); i += 1; }
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + bits(p[i]); }
     h
 }
 
@@ -40,8 +34,8 @@ fn main() {
     println(hash(&fftx[0], 2048) as i64);
     println(bits(fft_num_flops(1024)) as i64);
     // SOR on 100 x 100, 10 iterations
-    i32 i = 0;
-    while i < 100 { grow[i] = &g[100 * i]; i += 1; }
+    i32 i;
+    for (i = 0; i < 100; i += 1) { grow[i] = &g[100 * i]; }
     random_matrix(&grow[0], 100, 100, &R);
     sor_execute(100, 100, 1.25, &grow[0], 10);
     println(hash(&g[0], 10000) as i64);
@@ -52,26 +46,21 @@ fn main() {
     i32 anz = nr * 1000;
     random_vector(&val[0], anz, &R);
     row[0] = 0;
-    i32 r = 0;
-    while r < 1000 {
+    for (i32 r = 0; r < 1000; r += 1) {
         i32 rowr = row[r];
         i32 step = r / nr;
         row[r + 1] = rowr + nr;
         if step < 1 { step = 1; }
-        i = 0;
-        while i < nr { col[rowr + i] = i * step; i += 1; }
-        r += 1;
+        for (i = 0; i < nr; i += 1) { col[rowr + i] = i * step; }
     }
     sparse_matmult(1000, &sy[0], &val[0], &row[0], &col[0], &sx[0], 3);
     println(hash(&sy[0], 1000) as i64);
     // LU of 100 x 100
-    i = 0;
-    while i < 100 { arow[i] = &la[100 * i]; lurow[i] = &llu[100 * i]; i += 1; }
+    for (i = 0; i < 100; i += 1) { arow[i] = &la[100 * i]; lurow[i] = &llu[100 * i]; }
     random_matrix(&arow[0], 100, 100, &R);
     array2d_copy(100, 100, &lurow[0], &arow[0]);
     println(lu_factor(100, 100, &lurow[0], &pivot[0]) as i64);
     u64 h = 0;
-    i = 0;
-    while i < 100 { h = h * 31 + hash(lurow[i], 100) + pivot[i] as u64; i += 1; }
+    for (i = 0; i < 100; i += 1) { h = h * 31 + hash(lurow[i], 100) + pivot[i] as u64; }
     println(h as i64);
 }

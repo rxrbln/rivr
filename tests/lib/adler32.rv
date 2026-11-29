@@ -30,8 +30,7 @@ pub fn u32 adler32_sums(u32 adler, *u8 p, i64 n) {
         i64 m = if n - i < ADLER_NMAX { n - i } else { ADLER_NMAX };
         u32 s = 0;
         u32 w = 0;
-        i64 k = 0;
-        while k < m { s += p[i + k] as u32; w += (m - k) as u32 * p[i + k] as u32; k += 1; }
+        for (i64 k = 0; k < m; k += 1) { s += p[i + k] as u32; w += (m - k) as u32 * p[i + k] as u32; }
         b = (b + (m as u32 % ADLER_MOD) * a + w % ADLER_MOD) % ADLER_MOD;
         a = (a + s) % ADLER_MOD;
         i += m;

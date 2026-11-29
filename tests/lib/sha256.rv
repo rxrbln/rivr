@@ -22,11 +22,10 @@ const [u32; 64] K = [
 pub fn sha256_blocks(*u32 h, *u8 p, i64 n) {
     [u32; 64] w;
     while n > 0 {
-        i64 i = 0;
-        while i < 16 {
+        i64 i;
+        for (i = 0; i < 16; i += 1) {
             const auto q = &p[i * 4];
             w[i] = q[0] as u32 << 24 | q[1] as u32 << 16 | q[2] as u32 << 8 | q[3] as u32;
-            i += 1;
         }
         while i < 64 {
             const u32 x = w[i - 15];
@@ -38,15 +37,13 @@ pub fn sha256_blocks(*u32 h, *u8 p, i64 n) {
         }
         u32 a = h[0]; u32 b = h[1]; u32 c = h[2]; u32 d = h[3];
         u32 e = h[4]; u32 f = h[5]; u32 g = h[6]; u32 hh = h[7];
-        i = 0;
-        while i < 64 {
+        for (i = 0; i < 64; i += 1) {
             const u32 S1 = (e >>> 6) ^ (e >>> 11) ^ (e >>> 25);
             const u32 t1 = hh + S1 + (e & f ^ ~e & g) + K[i] + w[i];
             const u32 S0 = (a >>> 2) ^ (a >>> 13) ^ (a >>> 22);
             const u32 t2 = S0 + (a & b ^ a & c ^ b & c);
             hh = g; g = f; f = e; e = d + t1;
             d = c; c = b; b = a; a = t1 + t2;
-            i += 1;
         }
         h[0] += a; h[1] += b; h[2] += c; h[3] += d;
         h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
@@ -63,22 +60,19 @@ pub fn sha256(*u8 p, i64 n, *u8 out) {
     sha256_blocks(&h[0], p, full);
     [u8; 128] tail;
     i64 r = n - full * 64;
-    i64 i = 0;
-    while i < r { tail[i] = p[full * 64 + i]; i += 1; }
+    i64 i;
+    for (i = 0; i < r; i += 1) { tail[i] = p[full * 64 + i]; }
     tail[r] = 0x80;
     i = r + 1;
     const i64 len = if r < 56 { 64 } else 128;
     while i < len - 8 { tail[i] = 0; i += 1; }
     const u64 bits = n as u64 * 8;
-    i = 0;
-    while i < 8 { tail[len - 1 - i] = (bits >> (i * 8) as u64) as u8; i += 1; }
+    for (i = 0; i < 8; i += 1) { tail[len - 1 - i] = (bits >> (i * 8) as u64) as u8; }
     sha256_blocks(&h[0], &tail[0], len / 64);
-    i = 0;
-    while i < 8 {
+    for (i = 0; i < 8; i += 1) {
         out[i * 4] = (h[i] >> 24) as u8;
         out[i * 4 + 1] = (h[i] >> 16) as u8;
         out[i * 4 + 2] = (h[i] >> 8) as u8;
         out[i * 4 + 3] = h[i] as u8;
-        i += 1;
     }
 }
