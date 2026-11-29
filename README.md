@@ -171,9 +171,10 @@ Working end to end on all targets:
   dominator-based common subexpression elimination, jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d),
-  a phi of b-bit extended values, some of them extensions, whose users
-  partly need only the low b bits is extended at its other uses, so a
-  narrow loop accumulator is extended where it leaves the loop;
+  a loop header's phi of b-bit extended values, some of them extensions,
+  whose users in the loop need only the low b bits is extended at its
+  uses after the loop (on the exit edge, split for it), so a narrow loop
+  accumulator is extended where it leaves the loop;
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead
@@ -914,11 +915,24 @@ EEMBC's C files in `tests/bench/coremark` (unchanged, plus a port header and
 
 | iterations/s | Ryzen 9 9950X3D | Cortex-A720 |
 |--------------|----------------:|------------:|
-| rivr `-O1` scalar | 33996 | 13847 |
-| C `-O2` scalar | 59479 | 24592 |
-| C `-O3 -march=native` | 59423 | 26601 |
+| rivr `-O1` scalar, first port | 33996 | 13847 |
+| rivr `-O1` scalar | 48057 | 18335 |
+| C `-O2` scalar | 58910 | 24755 |
+| C `-O3 -march=native` | 58563 | 26589 |
 
-rivr runs at 0.57x and 0.56x of gcc `-O2`.
+rivr runs at 0.82x and 0.74x of gcc `-O2`, from 0.57x and 0.56x for the
+first port. Profiled against EEMBC's C code (perf, rivr's line table),
+the gap closed by generic optimizations: the CRC bit's data-dependent
+diamond if-converted (a budget per side) so its loop unrolls, known and
+demanded bits (masks, shifts), DFA jump threading of the state machine,
+bounded narrow induction increments, strength reduction of the matrix
+index products, narrow accumulators extended after their loop, and
+rematerialized constants in the register allocator. gcc 15 recognizes
+the bitwise CRC loop as an idiom (`-foptimize-crc`, worth 6% here);
+rivr's bit loop is faster than gcc's own bit loop. What is left: the
+state machine's calls and range checks, sign extensions before 32-bit
+compares, and register pressure in the large inlined matrix code
+(intervals are not split).
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

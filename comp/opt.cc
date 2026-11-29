@@ -1836,6 +1836,32 @@ struct Opt {
 
   // An edge from a branch to a block with phis gets a block of its own, so
   // the phi copies run only on that edge (loop exits after rotation).
+  // a block on the edge into S from its k-th predecessor, S's phis keep
+  // their operands
+  Block* splitEdge(Block* S, u32 k) {
+    Block* p = S->preds[k];
+    Inst* pt = p->term();
+    Block* E = M.A.make<Block>();
+    E->sealed = E->reachable = true;
+    u32 at = 0;
+    while (f->blocks[at] != S) at++;
+    f->blocks.insert(at, E);
+    E->id = f->blocks.n;
+    Inst* j = M.A.make<Inst>();
+    j->op = Op::Br;
+    j->ty = IT_VOID;
+    j->id = f->nextId++;
+    j->bb = E;
+    j->loc = pt->loc;
+    j->tgt[0] = S;
+    E->insts.push(j);
+    for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == S) { pt->tgt[q] = E; break; }
+    for (Block*& s : p->succs) if (s == S) { s = E; break; }
+    S->preds[k] = E;
+    E->preds.push(p);
+    E->succs.push(S);
+    return E;
+  }
   void splitCritical() {
     Vec<Block*> blocks;
     for (Block* b : f->blocks) blocks.push(b);
@@ -1848,24 +1874,7 @@ struct Opt {
         Block* p = S->preds[k];
         Inst* pt = p->term();
         if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1])) continue;
-        Block* E = M.A.make<Block>();
-        E->sealed = E->reachable = true;
-        u32 at = 0;
-        while (f->blocks[at] != S) at++;
-        f->blocks.insert(at, E);
-        Inst* j = M.A.make<Inst>();
-        j->op = Op::Br;
-        j->ty = IT_VOID;
-        j->id = f->nextId++;
-        j->bb = E;
-        j->loc = pt->loc;
-        j->tgt[0] = S;
-        E->insts.push(j);
-        for (u32 q = 0; q < 2; q++) if (pt->tgt[q] == S) pt->tgt[q] = E;
-        for (Block*& s : p->succs) if (s == S) { s = E; break; }
-        S->preds[k] = E;
-        E->preds.push(p);
-        E->succs.push(S);
+        splitEdge(S, k);
       }
     }
   }
@@ -1943,15 +1952,17 @@ struct Opt {
       }
     splitPhis(dem);
   }
-  // A phi of b-bit extended values, some of them extensions, whose users
-  // partly need only its low b bits: those keep it, the others get its
-  // extension at the use (for a
+  // A loop header's phi of b-bit extended values, some of them extensions,
+  // whose users in the loop need only its low b bits: those keep it, the
+  // users after the loop get its extension at the use (for a
   // phi, at the end of the edge's block). Its extended operands then need
   // no extension: a narrow accumulator of a loop is extended where the
   // loop is left.
   void splitPhis(const Vec<u8>& dem) {
     static const u32 widths[] = {8, 16, 32};
     dominators();
+    Vec<u8> body;
+    Vec<Block*> work;
     Vec<Inst*> phis;
     for (Block* bb : f->blocks)
       for (Inst* p : bb->insts) {
@@ -1975,20 +1986,40 @@ struct Opt {
       bool gain = false;
       for (Inst* a : p->args) gain |= ext(a, ext);
       if (!gain) continue;
-      bool low = false, high = false;
+      // the phi heads a loop, and the users needing more are outside it
+      Block* H = p->bb;
+      body.resize(f->blocks.n);
+      body.fill(0);
+      work.clear();
+      for (Block* q : H->preds)
+        if (order[q->id] >= 0 && dominates(H, q) && !body[q->id]) { body[q->id] = 1; work.push(q); }
+      if (!work.n) continue;
+      body[H->id] = 1;
+      while (work.n) {
+        Block* x = work.back();
+        work.pop();
+        for (Block* q : x->preds) if (!body[q->id] && order[q->id] >= 0) { body[q->id] = 1; work.push(q); }
+      }
+      bool low = false, high = false, inside = false;
       for (Inst* u : p->users)
         for (u32 k = 0; k < u->args.n; k++)
           if (u->args[k] == p) {
             u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
-            (n <= b ? low : high) = true;
+            if (n <= b) { low = true; continue; }
+            high = true;
+            inside |= body[u->bb->id] && !(u->op == Op::Phi && u->bb == H);
           }
-      if (!low || !high) continue;
+      if (!low || !high || inside) continue;
       Vec<Inst*> us;
       for (Inst* u : p->users) us.push(u);
+      // a new block invalidates the dominators: the rest waits a round
+      bool split = false;
       for (Inst* u : us)
         for (u32 k = 0; k < u->args.n; k++) {
           if (u->args[k] != p || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b) continue;
           Block* at = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+          // on an exit edge from the loop, in a block of its own
+          if (u->op == Op::Phi && at->id < body.n && body[at->id] && at->succs.n > 1) { at = splitEdge(u->bb, k); split = true; }
           u32 pos = u->op == Op::Phi ? at->insts.n - 1 : 0;
           while (u->op != Op::Phi && at->insts[pos] != u) pos++;
           Inst* e = insertAt(at, pos, sign ? Op::SExt : Op::ZExt, IT_W, u->loc);
@@ -1996,6 +2027,7 @@ struct Opt {
           addArg(e, p);
           setArg(u, k, e);
         }
+      if (split) return;
     }
   }
 
