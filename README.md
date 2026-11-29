@@ -124,16 +124,18 @@ Working end to end on all targets:
 - `-Os` (also `-Oz`, a first version): `-O1` without what copies code for
   speed. Callees are inlined up to a cost of 10 (about a call, like
   LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
-  vectorization, complete unrolling, loop rotation or DFA path copies; no
+  vectorization, loop rotation or DFA path copies; complete unrolling only
+  where the copies' operations of unknown value (what does not evaluate to
+  constants) are no more than the loop's own, branches included; no
   loop alignment padding, functions at the instruction alignment. Text
   size against `-O1` (and `-O0`), x86-64 / AArch64 / RV64:
 
   | program | `-O0` | `-O1` | `-Os` |
   |---------|------:|------:|------:|
   | CoreMark | 7062 / 8728 / 8064 | 8934 / 9816 / 8312 | 5943 / 5580 / 5980 |
-  | SciMark | 10819 / 11372 / 10296 | 11107 / 10848 / 10984 | 8853 / 7716 / 8824 |
+  | SciMark | 10819 / 11372 / 10296 | 11107 / 10848 / 10984 | 8826 / 7688 / 8788 |
   | LINPACK | 5642 / 5864 / 4620 | 5466 / 5416 / 4096 | 4576 / 4024 / 4044 |
-  | Dhrystone | 2944 / 3648 / 3324 | 4416 / 4752 / 2632 | 2112 / 2296 / 2492 |
+  | Dhrystone | 2944 / 3648 / 3324 | 4416 / 4752 / 2632 | 1991 / 2192 / 2396 |
   | SHA-256 | 2079 / 2380 / 2636 | 3187 / 3384 / 3164 | 2122 / 1884 / 2236 |
 
   On the Ryzen CoreMark runs 8% slower than at `-O1`, SHA-256 as fast.

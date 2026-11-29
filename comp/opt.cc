@@ -1897,7 +1897,7 @@ struct Opt {
     Vec<Block*> path;
     Vec<u32> starts;
     Block* exitFrom = nullptr, *exitTo = nullptr;
-    u32 insts = 0;
+    u32 insts = 0, residual = 0;  // residual: copied operations of unknown value
     for (u32 it = 0; it < MAXIT && !exitTo; it++) {
       starts.push(path.n);
       Block* from = it ? L : P, *b = H;
@@ -1916,6 +1916,7 @@ struct Opt {
           if (++insts > MAXINSTS) return false;
           if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
           env[i->id] = evalInst(i, in, env);
+          residual += !isC(i) && env[i->id].k == EV_NONE;
         }
         Inst* t = b->term();
         if (!t || t->op == Op::Ret || t->op == Op::JumpTable) return false;
@@ -1932,6 +1933,14 @@ struct Opt {
       }
     }
     if (!exitTo) return false;
+    // -Os: only where the copies are no larger than the loop (its branches
+    // included), what evaluates to constants folds away
+    if (M.size) {
+      u32 own = 0;
+      for (Block* b : loop)
+        for (Inst* i : b->insts) own += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+      if (residual > own) return false;
+    }
     starts.push(path.n);
 
     // values used after the loop, defined in each copy
@@ -2978,18 +2987,19 @@ struct Opt {
   }
 
   // -Os leaves out what copies code for speed: vector loops (with their
-  // scalar remainders), complete unrolling, rotation, DFA path copies
+  // scalar remainders), unrolling that grows, rotation, DFA path copies
   void run() {
     fixpoint();
+    if (!M.size) vectorize(M, f);
+    // unrolled code simplified may decide further loops (-Os: those that
+    // shrink, unroll())
+    for (u32 round = 0; round < 4; round++) {
+      bool any = unrollLoops();
+      irCleanup(f);
+      fixpoint();
+      if (!any) break;
+    }
     if (!M.size) {
-      vectorize(M, f);
-      // unrolled code simplified may decide further loops
-      for (u32 round = 0; round < 4; round++) {
-        bool any = unrollLoops();
-        irCleanup(f);
-        fixpoint();
-        if (!any) break;
-      }
       rotateLoops();
       irCleanup(f);
       fixpoint();
