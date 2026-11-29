@@ -35,6 +35,18 @@ struct Sel : ISel {
     put(mI(s ? SETFS : SETFD, d, t, 0));
   }
 
+  // per block: registers holding global and function addresses and
+  // base + displacement (kind 0 global, 1 function, 2 value base, 3 slot)
+  struct Cached { u8 kind; u32 id; i64 disp; u32 r; };
+  Vec<Cached> cache;
+  MBlock* cacheOf = nullptr;
+  u32 cached(u8 kind, u32 id, i64 disp) {
+    if (cacheOf != cb) { cache.clear(); cacheOf = cb; }
+    for (Cached& c : cache) if (c.kind == kind && c.id == id && c.disp == disp) return c.r;
+    return 0;
+  }
+  void remember(u8 kind, u32 id, i64 disp, u32 r) { cache.push(Cached{kind, id, disp, r}); }
+
   u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
@@ -54,11 +66,14 @@ struct Sel : ISel {
       return t;
     }
     case ::Op::Global: case ::Op::Func: {
+      u8 kind = i->op == ::Op::Func;
+      if (u32 r = cached(kind, (u32)i->imm, 0)) return r;
       MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = newV();
       m.sym = (u32)i->imm;
       put(m);
+      remember(kind, (u32)i->imm, 0, m.r[0]);
       return m.r[0];
     }
     default: return v(i);
@@ -76,17 +91,43 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits14(d); }
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
-    // aux bit 1: a frame slot sym, bit 2: global sym (alias classes)
+    m.imm = 0;
+    // alias classes in aux: bit 1 a frame slot sym, bit 2 global sym, bit
+    // 3 the address register holds base + coff, the base a last use (for
+    // values) or the slot or global
     if (r.slot >= 0) {
-      m.r[baseIdx] = SP;
-      m.flags = MF_FRAME;
+      u32 t = cached(3, (u32)r.slot, r.disp);
+      if (!t) {
+        t = newV();
+        MInst a = mI(ADDS, t, SP, r.disp);
+        a.flags = MF_FRAME;
+        a.sym = (u32)r.slot;
+        put(a);
+        remember(3, (u32)r.slot, r.disp, t);
+      }
+      m.r[baseIdx] = t;
       m.sym = (u32)r.slot;
-      m.aux |= 2;
-    } else {
-      if (r.base->op == ::Op::Global) { m.aux |= 4; m.sym = (u32)r.base->imm; }
-      m.r[baseIdx] = reg(r.base);
+      m.aux |= 2 | 8;
+      m.coff = (i32)r.disp;
+      m.imm = 0;
+      return;
     }
-    m.imm = r.disp;
+    bool g = r.base->op == ::Op::Global;
+    if (g) { m.aux |= 4; m.sym = (u32)r.base->imm; }
+    u32 b = reg(r.base);
+    m.imm = 0;
+    if (!r.disp) { m.r[baseIdx] = b; return; }
+    u32 t = cached(2, b, r.disp);
+    if (!t) {
+      t = newV();
+      put(mI(ADDS, t, b, r.disp));
+      remember(2, b, r.disp, t);
+    }
+    m.r[baseIdx] = t;
+    m.aux |= 8;
+    m.coff = (i32)r.disp;
+    if (!g) m.r[m.nd + m.nu++] = b;
+    return;
   }
 
   // the increment p + c (c in 9 bits) after access m at address p in its

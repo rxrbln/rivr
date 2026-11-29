@@ -669,8 +669,11 @@ IA-64 backend:
   Indirect calls load entry and gp from the descriptor and restore the
   caller's gp afterwards; objects otherwise use `R_IA64_IMM64` and
   `R_IA64_PCREL21B`.
-- Selection: memory operands are one register (frame offsets go through
-  r2/r3); compares set the p6/p7 pair, branches, selects (two predicated
+- Selection: memory operands are one register: a base plus displacement
+  is an `adds` into an allocated register (shared by the block's equal
+  addresses; spill code uses r2/r3), the access keeping base and
+  displacement as alias information; global and function addresses are
+  one `movl` per block; compares set the p6/p7 pair, branches, selects (two predicated
   moves) and set-to-0/1 read it; multiplication by `setf.sig`, `xma.l` /
   `xma.hu`, `getf.sig`; rotates by `shrp`, byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,

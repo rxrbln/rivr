@@ -413,12 +413,20 @@ struct IaEmitter : Emitter {
   // the alias class of access m at base register base
   void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
     x.msz = (u8)size;
+    i64 disp = (m.aux & 8) ? m.coff : m.imm;
     if (m.flags & MF_VOL) { x.mk = MK_ANY; return; }
-    if (m.aux & 4) { x.mk = MK_GLOBAL; x.mobj = m.sym; x.moff = m.imm; return; }
+    if (m.aux & 4) { x.mk = MK_GLOBAL; x.mobj = m.sym; x.moff = disp; return; }
+    if ((m.aux & 2) && base != SP) {
+      x.mk = MK_FRAME;
+      x.moff = f.slots[m.sym].offset + disp;
+      x.mtaken = f.slots[m.sym].taken;
+      return;
+    }
     if (base == SP) { x.mk = MK_FRAME; x.moff = m.imm; x.mtaken = (m.aux & 2) && m.sym < f.slots.n && f.slots[m.sym].taken; return; }
     x.mk = MK_BASE;
-    x.mbase = (u16)base;
-    x.moff = (m.aux & 1) ? 0 : m.imm;
+    // base + displacement in an address register: the base, last use
+    x.mbase = (u16)((m.aux & 8) ? m.r[m.nd + m.nu - 1] : base);
+    x.moff = (m.aux & 1) ? 0 : disp;
   }
   static u32 accessSize(u16 op) {
     static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
