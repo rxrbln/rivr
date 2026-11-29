@@ -745,8 +745,8 @@ IA-64 backend:
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and
   loads, 2 for `mux` and `fcmp`, 4 for the float unit, 5 for `getf`, 6 for
-  `setf` and float loads), cycle by cycle on the issue of two bundles (4 M,
-  2 I, 2 F and 3 B units), dependences as the bundler sees them (RAW by
+  `setf` and float loads), cycle by cycle on the issue of two bundles (4 M
+  of which 2 load and 2 store ports, 2 I, 2 F and 3 B units), dependences as the bundler sees them (RAW by
   latency, WAW one cycle, WAR in the cycle, memory accesses in order
   against stores they may overlap, branches last); a cycle's instructions
   in template order of their units. Alias classes: frame accesses (sp
@@ -758,7 +758,9 @@ IA-64 backend:
   (not must) overlap it becomes an advanced load (`ld8.a`, `ldfd.a`)
   free to move above them, with a check load `ld.c.clr` at its place that
   loads again only when an overlapping store took its ALAT entry; its
-  users wait for the check. No control speculation (`ld.s`/`chk.s`):
+  users wait for the check. The region is scheduled with and without
+  speculation, and speculation stays only where its schedule is shorter
+  (check loads take load ports too). No control speculation (`ld.s`/`chk.s`):
   the scheduler does not move loads across branches.
 - Checked against GNU as: rivr's executables disassembled, reassembled in
   explicit mode (`as -x`) report no dependency violations.

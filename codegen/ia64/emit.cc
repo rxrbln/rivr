@@ -986,9 +986,25 @@ struct IaEmitter : Emitter {
     }
     return R;
   }
+  // speculation only where it shortens the region's schedule (checks
+  // take load ports)
   void schedule(const Vec<u32>& R0, Vec<u32>& seq) {
     if (R0.n <= 1) { for (u32 k : R0) seq.push(k); return; }
+    Vec<u32> plain;
+    u32 c0 = listSchedule(R0, plain);
+    Vec<u64> bits;
+    Vec<u8> flags;
+    for (u32 k : R0) { bits.push(ins[k].bits); flags.push(ins[k].flags); }
     Vec<u32> R = speculate(R0);
+    if (R.n > R0.n) {
+      Vec<u32> spec;
+      if (listSchedule(R, spec) < c0) { for (u32 k : spec) seq.push(k); return; }
+      for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; }
+    }
+    for (u32 k : plain) seq.push(k);
+  }
+  // the cycles of the schedule
+  u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq) {
     u32 n = R.n;
     Vec<Vec<Dep>> succ, pred;
     succ.resize(n);
@@ -1053,9 +1069,9 @@ struct IaEmitter : Emitter {
     at.resize(n);
     at.fill(-1);
     for (u32 i = 0; i < n; i++) if (!npred[i]) ready.push(i);
-    u32 done = 0;
-    for (u32 c = 0; done < n; c++) {
-      u32 cnt[6] = {}, total = 0;
+    u32 done = 0, c = 0;
+    for (; done < n; c++) {
+      u32 cnt[6] = {}, total = 0, lds = 0, sts = 0;
       cycle.clear();
       for (;;) {
         i32 best = -1;
@@ -1065,6 +1081,8 @@ struct IaEmitter : Emitter {
           u8 u = ins[R[i]].unit;
           u32 m = cnt[U_M] + (u == U_M), iu = cnt[U_I] + (u == U_I || u == U_L), a = cnt[U_A] + (u == U_A);
           if (total >= 6 || m > 4 || iu > 2 || cnt[U_F] + (u == U_F) > 2 || cnt[U_B] + (u == U_B) > 3 || m + iu + a > 6) continue;
+          // two load and two store ports
+          if (((ins[R[i]].flags & SF_LOAD) && lds >= 2) || ((ins[R[i]].flags & SF_STORE) && sts >= 2)) continue;
           if (best < 0 || height[i] > height[ready[(u32)best]] || (height[i] == height[ready[(u32)best]] && i < ready[(u32)best])) best = (i32)k;
         }
         if (best < 0) break;
@@ -1074,6 +1092,8 @@ struct IaEmitter : Emitter {
         u8 u = ins[R[i]].unit;
         cnt[u == U_L ? (u8)U_I : u]++;
         total += u == U_L ? 2 : 1;
+        lds += (ins[R[i]].flags & SF_LOAD) != 0;
+        sts += (ins[R[i]].flags & SF_STORE) != 0;
         at[i] = (i32)c;
         cycle.push(i);
         done++;
@@ -1100,6 +1120,7 @@ struct IaEmitter : Emitter {
         seq.push(R[cycle[(u32)pick]]);
       }
     }
+    return c;
   }
 
   // --- bundling ---
