@@ -777,8 +777,8 @@ struct Sema {
     for (Func* f : d->funcs) if (f->member == MK_CTOR && f->params.n == nargs + 1) return f;
     return nullptr;
   }
-  // members without pub of a struct with member functions are its own
-  bool access(StructDecl* d, bool pub) { return !d->funcs.n || pub || (fn && fn->owner == d); }
+  // private members are for the struct's own member functions
+  bool access(StructDecl* d, bool pub) { return pub || (fn && fn->owner == d); }
   void denied(Loc l, StructDecl* d, const char* what, Sym name) {
     errorAt(l, "%s '%s' of '%s' is private", what, S(name), S(d->name));
   }

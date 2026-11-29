@@ -69,12 +69,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - `defer stmt;` is a core statement (scope exit, last first, like Zig);
   destructors desugar to it.
 - Classes are `struct` with member functions (no `class` keyword), in
-  rivr's `fn` syntax with `pub` per member: `pub Name(...)` constructors
-  (chosen by argument count), `pub ~Name()`, `pub fn`, `pub static fn`;
-  `T x(args);` constructs. Member privacy is per type like C++ (only the
-  struct's member functions use non-pub members; structs without member
-  functions keep open fields). A struct with a destructor is not
-  copyable (pass pointers). Inheritance and virtual functions come next.
+  rivr's `fn` syntax: `Name(...)` constructors (chosen by argument count),
+  `~Name()`, `fn`, `static fn`; `T x(args);` constructs. Members are
+  public by default; `private` makes one usable only by the struct's
+  member functions (per type, like C++), until a better solution; `pub`
+  on a member is an error. A struct with a destructor is not copyable
+  (pass pointers). Inheritance and virtual functions come next.
 
 ## Working rules
 

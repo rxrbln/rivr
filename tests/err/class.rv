@@ -20,24 +20,24 @@
 // error: member function 'get' of 'File' is called, not used as a value
 // error: member function call on a temporary, store it in a variable first
 struct File {
-    i64 fd;
-    pub File(i64 f) { fd = f; }
-    pub ~File() { fd = -1; }
-    fn hidden() {}
-    pub fn i64 get() { fd }
-    pub static fn i64 make() { fd }
+    private i64 fd;
+    File(i64 f) { fd = f; }
+    ~File() { fd = -1; }
+    private fn hidden() {}
+    fn i64 get() { fd }
+    static fn i64 make() { fd }
 }
 struct Locked {
-    Locked() {}
-    ~Locked() {}
+    private Locked() {}
+    private ~Locked() {}
 }
 struct Twice {
     i64 v;
-    pub Twice(i64 a) { v = a; }
-    pub Twice(i64 b) { v = b; }
-    pub fn v() {}
-    pub fn g() {}
-    pub fn g() {}
+    Twice(i64 a) { v = a; }
+    Twice(i64 b) { v = b; }
+    fn v() {}
+    fn g() {}
+    fn g() {}
 }
 struct Plain { i64 x; }
 File global(3);

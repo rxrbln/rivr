@@ -1,0 +1,5 @@
+// error: struct members are public, 'private' makes one private
+struct S {
+    pub i64 x;
+}
+fn main() {}

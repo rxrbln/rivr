@@ -1252,13 +1252,13 @@ fn i64 main() {
 
   ```
   struct Counter {
-      i64 n;                                  // private
-      pub Counter(i64 start) { n = start; }   // constructors
-      pub Counter() { n = 7; }
-      pub ~Counter() { total += n; }          // destructor
-      pub fn add(i64 k) { n += k; }           // methods, implicit 'this'
-      pub fn i64 get() { n }
-      pub static fn i64 twice(i64 x) { x * 2 }
+      private i64 n;                      // only for its member functions
+      Counter(i64 start) { n = start; }   // constructors
+      Counter() { n = 7; }
+      ~Counter() { total += n; }          // destructor
+      fn add(i64 k) { n += k; }           // methods, implicit 'this'
+      fn i64 get() { n }
+      static fn i64 twice(i64 x) { x * 2 }
   }
   Counter c(5);  c.add(1);  Counter.twice(c.get());
   ```
@@ -1274,9 +1274,9 @@ fn i64 main() {
   types with constructors are constructed by their constructor without
   arguments before each constructor's body (an implicit constructor if the
   struct has none), fields with destructors destroyed after the
-  destructor's body, last first. In a struct with member functions,
-  members without `pub` are its own (used only by its member functions,
-  as in C++); structs without member functions keep all fields open. A
+  destructor's body, last first. Members are public; `private` ones are
+  used only by the struct's member functions (as C++'s private), for
+  now. A
   struct with a destructor (its own or of a field) cannot be copied: not
   initialized from or assigned another value, nor passed or returned by
   value (pass a pointer). Not yet: arrays and globals of such types,

@@ -606,9 +606,10 @@ struct Parser {
     return strtab.intern(x.c_str());
   }
 
-  // struct Name { [pub] type field; [pub] [static] fn ...; [pub] Name(...)
-  // {...}; [pub] ~Name() {...} }, union likewise; the member functions
-  // are functions of the module, named Name.member
+  // struct Name { [private] type field; [private] [static] fn ...;
+  // [private] Name(...) {...}; [private] ~Name() {...} }, union likewise:
+  // members are public unless private; the member functions are functions
+  // of the module, named Name.member
   StructDecl* structDecl() {
     StructDecl* d = A.make<StructDecl>();
     d->isUnion = accept(T_UNION);
@@ -618,7 +619,8 @@ struct Parser {
     expect(T_LBRACE);
     Vec<Field> fs;
     while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
-      bool pub = accept(T_PUB);
+      if (is(T_PUB)) { err(cur().loc, "struct members are public, 'private' makes one private"); i++; }
+      bool pub = !accept(T_PRIVATE);
       // a field of a function type is a type, a name and ';'
       u32 save = i;
       bool fnField = is(T_FN) && skipType() && is(T_IDENT) && at(i + 1).k == T_SEMI;

@@ -132,7 +132,7 @@ struct Stmt {
 // multiple of the largest
 struct Field {
   Sym name = 0;
-  bool pub = false;  // of a struct with member functions: usable outside them
+  bool pub = true;   // not private: usable outside the member functions
   Loc loc;
   TypeExpr* te = nullptr;
   Type* ty = nullptr;
@@ -212,7 +212,7 @@ struct Func {
   StructDecl* owner = nullptr;  // a member function
   u8 member = MK_NONE;
   Sym mname = 0;                // its member name
-  bool mpub = false;            // member usable outside the struct's functions
+  bool mpub = true;             // not private: usable outside the struct's functions
   Slice<Param> params;
   TypeExpr* retTe = nullptr;
   Type* ret = nullptr;
