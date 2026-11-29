@@ -1,7 +1,8 @@
 #!/bin/bash
 # rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark coremark, or those
 # named) against the same loops in C (tests/bench/SUITEk.c at -O2 without
-# vectorization, -O2 and -O3 -march=native): rivr scalar, with its
+# vectorization, -O2 and -O3 -march=native, or the ISA the compiler and
+# /proc/cpuinfo agree on): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
 # avx512, arm64 sve sve2, rv64 v); on the host or, with RIVR_OBJ_DIR,
 # from objects built already (RIVR_OBJ_DIR/SUITE/rivr-*.o, tests/bench/remote.sh)
@@ -12,6 +13,19 @@ OPT=${BENCH_OPT:--O1}
 CC=${CC:-gcc}
 SUITES=${*:-utf8 adler32 image linpack scimark coremark}
 D=build/bench/kernels
+# -march=native, or where the compiler lacks it (gcc for RISC-V) the ISA of
+# /proc/cpuinfo with each extension the compiler accepts
+ccok() { echo 'int x;' | $CC "$1" -c -x c - -o /dev/null > /dev/null 2>&1; }
+native() {
+	ccok -march=native && { echo -march=native; return; }
+	isa=$(sed -n 's/^isa[[:space:]]*: *//p' /proc/cpuinfo 2>/dev/null | head -1)
+	m=${isa%%_*}
+	[ -n "$m" ] && ! ccok -march=$m && m=${m%h}
+	[ -n "$m" ] && ccok -march=$m || return
+	for e in $(echo ${isa#*_} | tr _ ' '); do ccok -march=${m}_$e && m=${m}_$e; done
+	echo -march=$m
+}
+NATIVE=${NATIVE-$(native)}
 PIN_CMD=${PIN:+taskset -c $PIN}
 for S in $SUITES; do
 	mkdir -p $D/$S
@@ -42,7 +56,7 @@ for S in $SUITES; do
 	}
 	cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
 	cbuild -O2 o2 || exit 1
-	cbuild "-O3 -march=native" o3 || exit 1
+	cbuild "-O3 $NATIVE" o3 || exit 1
 	libs=
 	[ $S = adler32 ] && libs=-lz
 	[ $S = linpack ] || [ $S = scimark ] && libs=-lm

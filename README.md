@@ -789,7 +789,9 @@ validating decoder (RFC 3629) with an inner ASCII loop. `tests/utf8.rv`
 runs them on every target and vector unit against values from a C
 reference. `tests/bench/kernels.sh` (in `make bench`) times rivr scalar,
 with the baseline unit and each extension against the same loops in C
-(`tests/bench/utf8k.c`), over 1 MiB of ASCII or mixed text (an eighth
+(`tests/bench/utf8k.c`; `-march=native`, or for compilers without it,
+like gcc for RISC-V, every extension of `/proc/cpuinfo`'s ISA the compiler
+accepts), over 1 MiB of ASCII or mixed text (an eighth
 2-byte, a sixteenth each 3 and 4-byte characters), in MB/s:
 
 | Ryzen 9 9950X3D | ascii | count | lead | latin1 | valid ASCII | valid mixed |
