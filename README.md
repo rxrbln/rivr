@@ -134,9 +134,12 @@ Working end to end on all targets:
   `madd`/`msub` (remainders too), and starts loops (blocks a later block
   branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
   where the loop is entered by falling into it.
-- Narrow induction increments: an extension from b bits of `p + 1` is
-  dropped where a branch on `p < n`, with `n` a b-bit value, dominates
-  it (counters of `u8` to `u32` and `i8` to `i32` loops need none).
+- Narrow induction increments: an extension from b bits of `p + 1`, `p`
+  a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
+  dominates the increment, or every value entering the phi `p` is below
+  such an `n` (rotated loops); such an increment counts as a b-bit value
+  itself. Counters of `u8` to `u32` and `i8` to `i32` loops need no
+  extension.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
   product of an induction variable stepped by one and a loop invariant
@@ -168,9 +171,9 @@ Working end to end on all targets:
   dominator-based common subexpression elimination, jump threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d),
-  a phi of b-bit extended values whose users partly need only the low b
-  bits is extended at its other uses, so a narrow loop accumulator is
-  extended where it leaves the loop;
+  a phi of b-bit extended values, some of them extensions, whose users
+  partly need only the low b bits is extended at its other uses, so a
+  narrow loop accumulator is extended where it leaves the loop;
   known bits (an upper bound on a value's significant bits, depth-limited
   like LLVM's `computeKnownBits`: masks that keep every possible bit,
   extensions of values that fit, `x == 1` of a 0 or 1 disappear), and dead

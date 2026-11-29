@@ -246,7 +246,6 @@ struct Opt {
       // an extension of a value already extended at most as wide
       if ((i->op == Op::SExt || i->op == Op::ZExt) && a->op == i->op && a->imm <= i->imm) { replace(i, a); return true; }
       if (loadExtends(i)) { replace(i, a); return true; }
-      if (i->op == Op::SExt && i->imm == 32 && M.wordBits == 64 && incFits32(a)) { replace(i, a); return true; }
       return false;
     }
     if (i->op == Op::Phi) {
@@ -737,8 +736,10 @@ struct Opt {
 
   // --- increments that cannot wrap ---
 
-  // x is a b-bit value extended to the word as SExt (sign) or ZExt would
-  static bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4) {
+  // x is a b-bit value extended to the word as SExt (sign) or ZExt would:
+  // by its operation, as a phi or select of such values, or as an increment
+  // that fits (depth bounds the walk; the dominators must be current)
+  bool extendedFrom(Inst* x, u32 b, bool sign, u32 depth = 4) {
     switch (x->op) {
     case Op::SExt: return sign && x->imm <= b;
     case Op::ZExt: return sign ? x->imm < b : x->imm <= b;
@@ -754,8 +755,12 @@ struct Opt {
         if (a != x && !extendedFrom(a, b, sign, depth - 1)) return false;
       return true;
     case Op::Select: return depth && extendedFrom(x->args[1], b, sign, depth - 1) && extendedFrom(x->args[2], b, sign, depth - 1);
+    case Op::Add: return depth && fitsIncrement(x, b, sign, depth - 1);
     default: return false;
     }
+  }
+  bool below(Inst* c, Inst* v, u32 b, bool sign) {
+    return (c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2);
   }
   // a branch on p < n with n a b-bit value dominates x
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
@@ -763,26 +768,54 @@ struct Opt {
       Block* D = f->blocks[(u32)d];
       if (D->preds.n != 1) continue;
       Inst* t = D->preds[0]->term();
-      if (!t || t->op != Op::CondBr || t->tgt[0] != D || t->tgt[1] == D) continue;
-      Inst* c = t->args[0];
-      if ((c->op == Op::LtS || (c->op == Op::LtU && !sign)) && c->args[0] == p && extendedFrom(c->args[1], b, sign)) return true;
+      if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign)) return true;
     }
     return false;
   }
-  // An extension from b bits of x = p + 1, p a b-bit value, is x itself
-  // where p < n dominates x for a b-bit n: p < n <= the largest b-bit
-  // value, so x is at most that (induction counters of narrow types).
+  // the edge into blk from its k-th predecessor is taken only where v < n
+  // for a b-bit n: the predecessor, or the one above a chain of blocks with
+  // a single predecessor, branches to it on v < n
+  bool edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
+    Block* to = blk, *p = blk->preds[k];
+    for (u32 d = 0; d < 8; d++) {
+      Inst* t = p->term();
+      if (!t) return false;
+      if (t->op == Op::CondBr) return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
+      if (t->op != Op::Br || p->preds.n != 1) return false;
+      to = p;
+      p = p->preds[0];
+    }
+    return false;
+  }
+  // x = p + 1 for a b-bit p is a b-bit value where p < n for a b-bit n: a
+  // branch on it dominates x, or every value entering the phi p is below
+  // such an n (x itself, or its extension, by induction). Then p is below
+  // the largest b-bit value, which x is at most.
+  bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
+    if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1)) return false;
+    Inst* p = x->args[0];
+    auto own = [&](Inst* v) { return v == x || ((v->op == Op::SExt || v->op == Op::ZExt) && v->args[0] == x && v->imm == b); };
+    if (p->op == Op::Phi) {
+      for (Inst* a : p->args)
+        if (a != p && !own(a) && !extendedFrom(a, b, sign, depth)) return false;
+    } else if (!extendedFrom(p, b, sign, depth)) {
+      return false;
+    }
+    if (guardedBelow(x, p, b, sign)) return true;
+    if (p->op != Op::Phi || p->args.n != p->bb->preds.n) return false;
+    for (u32 k = 0; k < p->args.n; k++)
+      if (!edgeBelow(p->bb, k, p->args[k], b, sign)) return false;
+    return true;
+  }
+  // An extension from b bits of an increment that fits b bits is the
+  // increment itself (induction counters of narrow types).
   void boundedIncrements() {
     dominators();
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
         if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits) continue;
-        Inst* x = i->args[0];
-        bool sign = i->op == Op::SExt;
-        if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1)) continue;
-        Inst* p = x->args[0];
-        if (!extendedFrom(p, (u32)i->imm, sign) || !guardedBelow(x, p, (u32)i->imm, sign)) continue;
-        replace(i, x);
+        if (!fitsIncrement(i->args[0], (u32)i->imm, i->op == Op::SExt, 4)) continue;
+        replace(i, i->args[0]);
         changed = true;
       }
   }
@@ -1234,53 +1267,6 @@ struct Opt {
       f->slots[s].size = 0;
       f->slots[s].align = 1;
     }
-  }
-
-  // --- induction increments within 32 bits ---
-
-  // x is a sign-extended 32-bit value: by its operation, or a phi of such
-  // values (depth bounds the walk through phis)
-  static bool sext32(Inst* x, u32 depth = 4) {
-    if (x->op == Op::SExt) return x->imm <= 32;
-    if (x->op == Op::Load || x->op == Op::Arg) return x->sign && x->size && x->size <= 4;
-    if (x->op == Op::Const) return x->imm >= INT32_MIN && x->imm <= INT32_MAX;
-    if (x->op != Op::Phi || !depth) return false;
-    for (Inst* a : x->args)
-      if (a != x && !sext32(a, depth - 1)) return false;
-    return true;
-  }
-  // the edge into b from its k-th predecessor is taken only where v < n,
-  // n a sign-extended 32-bit value: the predecessor, or the one above a
-  // chain of blocks with a single predecessor, branches to it on v < n
-  static bool guardedLt(Block* b, u32 k, Inst* v) {
-    Block* to = b, *p = b->preds[k];
-    for (u32 d = 0; d < 8; d++) {
-      Inst* t = p->term();
-      if (!t) return false;
-      if (t->op == Op::CondBr) {
-        Inst* c = t->args[0];
-        return t->tgt[0] == to && t->tgt[1] != to && c->op == Op::LtS && c->args[0] == v && sext32(c->args[1]);
-      }
-      if (t->op != Op::Br || p->preds.n != 1) return false;
-      to = p;
-      p = p->preds[0];
-    }
-    return false;
-  }
-  // x = p + 1 for a phi p whose every incoming value is a sign-extended
-  // 32-bit value below such an n (or x itself, or its extension, by
-  // induction): p <= 2^31 - 2, so x fits 32 bits and extends as it is
-  static bool incFits32(Inst* x) {
-    if (x->op != Op::Add || !isK(x->args[1], 1) || x->args[0]->op != Op::Phi) return false;
-    Inst* p = x->args[0];
-    Block* b = p->bb;
-    if (p->args.n != b->preds.n) return false;
-    for (u32 k = 0; k < p->args.n; k++) {
-      Inst* v = p->args[k];
-      bool own = v == x || (v->op == Op::SExt && v->imm == 32 && v->args[0] == x);
-      if ((!own && !sext32(v)) || !guardedLt(b, k, v)) return false;
-    }
-    return true;
   }
 
   // an extension of a load that extends from no more bits (zero extension
@@ -1957,13 +1943,15 @@ struct Opt {
       }
     splitPhis(dem);
   }
-  // A phi of b-bit extended values whose users partly need only its low b
-  // bits: those keep it, the others get its extension at the use (for a
+  // A phi of b-bit extended values, some of them extensions, whose users
+  // partly need only its low b bits: those keep it, the others get its
+  // extension at the use (for a
   // phi, at the end of the edge's block). Its extended operands then need
   // no extension: a narrow accumulator of a loop is extended where the
   // loop is left.
   void splitPhis(const Vec<u8>& dem) {
     static const u32 widths[] = {8, 16, 32};
+    dominators();
     Vec<Inst*> phis;
     for (Block* bb : f->blocks)
       for (Inst* p : bb->insts) {
@@ -1979,6 +1967,14 @@ struct Opt {
         else if (extendedFrom(p, w, false)) b = w;
       }
       if (!b) continue;
+      // only an extension among its operands gains: counters have none
+      auto ext = [&](Inst* a, auto& self) -> bool {
+        if ((a->op == Op::SExt || a->op == Op::ZExt) && a->imm == b && (a->op == Op::SExt) == sign) return true;
+        return a->op == Op::Select && (self(a->args[1], self) || self(a->args[2], self));
+      };
+      bool gain = false;
+      for (Inst* a : p->args) gain |= ext(a, ext);
+      if (!gain) continue;
       bool low = false, high = false;
       for (Inst* u : p->users)
         for (u32 k = 0; k < u->args.n; k++)
