@@ -895,9 +895,10 @@ On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
 
 | Implementation | MB/s | ns/block | vs C |
 |----------------|------|----------|------|
-| rivr `-O1` | 441 | 145 | 0.95x-0.97x |
+| rivr `-O2` (53e5d45) | 440 | 146 | 0.94x |
+| rivr `-O1` (before the levels) | 441 | 145 | 0.95x-0.97x |
 | rivr `-O0` | 426 | 150 | 0.93x |
-| C, `cc -O2` | 455-465 | 138-141 | 1.00x |
+| C, `cc -O2` | 455-466 | 137-141 | 1.00x |
 | OpenSSL (SHA-NI) | 2752 | 23 | 6.0x |
 
 How rivr `-O1` got there, as ratios to C from runs of the same session
@@ -928,8 +929,9 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 
 | Build | Dhrystones/s | DMIPS | vs gcc `-O2` |
 |-------|--------------|-------|--------------|
-| rivr `-O1` | 308.5 M | 175562 | 2.56x-2.58x |
-| gcc `-O2` | 120.6 M | 68664 | 1.00x |
+| rivr `-O2` (53e5d45) | 307.5 M | 175006 | 2.56x |
+| rivr `-O1` (before the levels) | 308.5 M | 175562 | 2.56x-2.58x |
+| gcc `-O2` | 119.5-120.6 M | 67994-68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
 
@@ -1132,12 +1134,12 @@ accepts), over 1 MiB of ASCII or mixed text (an eighth
 
 | Ryzen 9 9950X3D | ascii | count | lead | latin1 | valid ASCII | valid mixed |
 |-----------------|------:|------:|-----:|-------:|------------:|------------:|
-| rivr scalar | 5684 | 3594 | 4819 | 5645 | 2844 | 532 |
-| rivr SSE2 | 37007 | 3552 | 75101 | 5664 | 36357 | 650 |
-| rivr AVX2 | 60796 | 3472 | 87242 | 5685 | 70831 | 624 |
-| rivr AVX-512 | 81856 | 3626 | 78872 | 5674 | 61184 | 585 |
-| gcc 16.1 `-O2` | 5711 | 5734 | 4906 | 5631 | 5712 | 584 |
-| gcc `-O3 -march=native` | 173347 | 20790 | 83015 | 48899 | 170264 | 559 |
+| rivr scalar | 5650 | 3530 | 4853 | 5628 | 5636 | 578 |
+| rivr SSE2 | 42228 | 3477 | 76875 | 5635 | 36555 | 691 |
+| rivr AVX2 | 64689 | 3393 | 79812 | 5670 | 64730 | 663 |
+| rivr AVX-512 | 80271 | 3492 | 83637 | 5618 | 73925 | 632 |
+| gcc 16.1 `-O2` | 5699 | 5724 | 4915 | 5663 | 5697 | 590 |
+| gcc `-O3 -march=native` | 176779 | 20634 | 83004 | 50724 | 182253 | 549 |
 
 | Cortex-A720 | ascii | count | lead | latin1 | valid ASCII | valid mixed |
 |-------------|------:|------:|-----:|-------:|------------:|------------:|
@@ -1191,8 +1193,8 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 
 | rivr scalar vs gcc `-O2` scalar | bytes | sums | rgba-y | planar-y | ycbcr | blend | adds | thresh | blur | sobel |
 |---------------------------------|------:|-----:|-------:|---------:|------:|------:|-----:|-------:|-----:|------:|
-| Ryzen 9 9950X3D, rivr | 5432 | 2910 | 1813 | 2110 | 670 | 1902 | 3529 | 4101 | 968 | 632 |
-| Ryzen 9 9950X3D, gcc 16.1 | 5531 | 3392 | 2340 | 2300 | 880 | 1886 | 3936 | 4865 | 1679 | 965 |
+| Ryzen 9 9950X3D, rivr | 5523 | 2925 | 1810 | 2111 | 719 | 1893 | 3477 | 4118 | 1170 | 693 |
+| Ryzen 9 9950X3D, gcc 16.1 | 5514 | 3362 | 2339 | 2301 | 878 | 1878 | 3932 | 4844 | 1678 | 962 |
 | Cortex-A720, rivr | 2231 | 975 | 600 | 807 | 210 | 630 | 1191 | 1665 | 357 | 244 |
 | Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
 | SpacemiT K3, rivr | 623 | 515 | 230 | 314 | 90 | 320 | 481 | 666 | 145 | 96 |
@@ -1231,10 +1233,12 @@ operation as written:
 
 | MFLOPS | 100 | 100 unrolled | 500 | 500 unrolled |
 |--------|----:|-------------:|----:|-------------:|
-| Ryzen, rivr scalar | 8308 | 8370 | 8544 | 9014 |
-| Ryzen, gcc `-O2` scalar | 9115 | 9784 | 9189 | 9913 |
-| Ryzen, rivr SSE2 | 13449 | 8231 | 13615 | 8961 |
-| Ryzen, gcc `-O3 -march=native` | 11174 | 20460 | 20022 | 26275 |
+| Ryzen, rivr scalar | 8361 | 8211 | 9302 | 9365 |
+| Ryzen, gcc `-O2` scalar | 9269 | 9842 | 9180 | 9979 |
+| Ryzen, rivr SSE2 | 13708 | 8215 | 14586 | 9367 |
+| Ryzen, rivr AVX2 | 17619 | 2585 | 20864 | 2622 |
+| Ryzen, rivr AVX-512 | 15622 | 7696 | 21318 | 9279 |
+| Ryzen, gcc `-O3 -march=native` | 11203 | 20503 | 19972 | 26216 |
 | Cortex-A720, rivr scalar | 2620 | 2867 | 2867 | 2849 |
 | Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
 | Cortex-A720, rivr NEON | 4596 | 2752 | 4101 | 2828 |
@@ -1272,10 +1276,12 @@ SciMark's MFLOPS:
 
 | MFLOPS | FFT | SOR | MC | sparse | LU | composite |
 |--------|----:|----:|---:|-------:|---:|----------:|
-| Ryzen, rivr scalar | 4064 | 2132 | 1421 | 7055 | 8872 | 4709 |
-| Ryzen, gcc `-O2` scalar | 4647 | 2142 | 2280 | 7429 | 8922 | 5084 |
-| Ryzen, rivr SSE2 | 4140 | 2144 | 1424 | 7106 | 14585 | 5880 |
-| Ryzen, gcc `-O3 -march=native` | 5571 | 4985 | 2034 | 7347 | 18808 | 7749 |
+| Ryzen, rivr scalar | 4127 | 2137 | 1444 | 7346 | 9260 | 4863 |
+| Ryzen, gcc `-O2` scalar | 4457 | 2142 | 2225 | 7416 | 8793 | 5006 |
+| Ryzen, rivr SSE2 | 4273 | 2138 | 1450 | 7451 | 14735 | 6009 |
+| Ryzen, rivr AVX2 | 4280 | 2136 | 1446 | 7445 | 17185 | 6498 |
+| Ryzen, rivr AVX-512 | 4302 | 2137 | 1453 | 7461 | 21419 | 7354 |
+| Ryzen, gcc `-O3 -march=native` | 5569 | 4977 | 2023 | 7338 | 19147 | 7811 |
 | Cortex-A720, rivr scalar | 1274 | 1076 | 557 | 2610 | 2606 | 1624 |
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
 | Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
@@ -1306,11 +1312,12 @@ EEMBC's C files in `tests/bench/coremark` (unchanged, plus a port header and
 |--------------|----------------:|------------:|------------:|
 | rivr `-O1` scalar, first port | 33996 | 13847 | |
 | rivr `-O1` scalar | 51353 | 18335 (4499fdf) | 9583 |
+| rivr `-O2` scalar (53e5d45) | 53038 | | |
 | rivr `-O1` Zba, Zbb | | | 9743 |
-| C `-O2` scalar | 59034 | 24755 | 12846 |
+| C `-O2` scalar | 58958-59034 | 24755 | 12846 |
 | C `-O3 -march=native` | 58825 | 26589 | 9128 (native ISA) |
 
-rivr runs at 0.87x (Ryzen), 0.74x (Cortex-A720, an earlier build) and
+rivr runs at 0.90x (Ryzen, 53e5d45), 0.74x (Cortex-A720, an earlier build) and
 0.75x (K3) of gcc `-O2`, from 0.57x and 0.56x for the first port. Profiled against EEMBC's C code (perf, rivr's line table),
 the gap closed by generic optimizations: the CRC bit's data-dependent
 diamond if-converted (a budget per side) so its loop unrolls, known and
@@ -1353,6 +1360,7 @@ three runs; g++ 16.1, clang++ 23):
 | C++ `-O2` | 22.8-23.1 | 22.8 |
 | C++ `-O3 -march=native` | 23.2-23.3 | 19.3-19.5 |
 | rivr `-O1` scalar | 22.1-23.0 | |
+| rivr `-O2` scalar (53e5d45) | 22.0 | |
 
 rivr's virtual calls (a load of the vtable pointer and the entry, an
 indirect call) run as fast as g++'s and clang++'s at `-O2`.
