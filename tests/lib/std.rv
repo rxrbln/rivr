@@ -1,14 +1,10 @@
-// rivr - minimal Linux runtime written in rivr
+// rivr - minimal Linux runtime written in rivr: strings and printing, on
+// std.io (read, write) and std.sys (exit, alloc, free)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn i64 write(i64 fd, *u8 p, i64 n) {
-    return sys_write(fd, p, n);
-}
-
-pub fn exit(i64 code) {
-    sys_exit(code);
-}
+import std.io;
+import std.sys;
 
 pub fn i64 strlen(*u8 s) {
     i64 n = 0;

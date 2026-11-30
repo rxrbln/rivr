@@ -1,20 +1,9 @@
-// rivr - Linux system call numbers for ppc64 big endian
+// rivr - Linux system calls of 64-bit PowerPC big endian: the numbers of powerpc.rv,
+// addresses of 64 bits
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn i64 sys_write(i64 fd, *u8 p, i64 n) {
-    return syscall(4, fd, p, n);
-}
+import powerpc;
 
-pub fn sys_exit(i64 code) {
-    syscall(1, code);
-}
-
-// anonymous private memory of n bytes, prot PROT_READ 1 | PROT_WRITE 2
-pub fn *u8 sys_mmap(i64 n, i64 prot) {
-    return syscall(90, 0, n, prot, 0x22, -1, 0) as *u8;
-}
-
-pub fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
-    return syscall(125, p, n, prot);
-}
+// an address a system call returned
+pub fn *u8 sys_ptr(i64 v) { v as *u8 }

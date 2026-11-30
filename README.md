@@ -672,9 +672,14 @@ Working end to end on all targets:
   (condition-register compares, DS-form offsets, ELFv2 frames)
 - A built-in linker that writes static ELF32 or ELF64 executables in either
   byte order (no libc). The
-  runtime in `tests/lib/std.rv` is written in rivr. It sits on a per-target
-  syscall layer, `tests/lib/sys/TARGET.rv`, and system calls return
-  `-errno` on every target.
+  runtime in `tests/lib/std.rv` is written in rivr: strings and printing on
+  `std.io` (`read`, `write`) and `std.sys` (`exit`, `alloc`, `free`, and
+  pages: `map`, `protect`, `unmap`) in `tests/lib/std/`. Those use the
+  target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
+  shares a table where targets share one (`generic.rv` for AArch64 and
+  RISC-V, `powerpc.rv` for the PowerPCs) and converts the addresses the
+  kernel returns to pointers of the target's width (`sys_ptr`). System
+  calls return `-errno` on every target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any
@@ -2021,7 +2026,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
-| `tests/lib/` | Runtime library in rivr, the per-target syscall layer, the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`

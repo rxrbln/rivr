@@ -63,10 +63,10 @@ fn main() {
     println(find64(&q[0], 100, 0x100000000 + 770) * 1000 + find64(&q[0], 60, 0x100000000 + 770) + find64(&q[0], 100, 770));
     // strings ending at the last byte before 64 KiB without access (a
     // multiple of every target's page size)
-    *u8 m = sys_mmap(131072, 3);
-    sys_mprotect(&m[65536], 65536, 0);
-    *u8 m2 = sys_mmap(131072, 3);
-    sys_mprotect(&m2[65536], 65536, 0);
+    *u8 m = map(131072, 3);
+    protect(&m[65536], 65536, 0);
+    *u8 m2 = map(131072, 3);
+    protect(&m2[65536], 65536, 0);
     i64 total = 0;
     i64 n = 0;
     while n <= 100 {

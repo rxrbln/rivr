@@ -1,20 +1,13 @@
-// rivr - Linux system call numbers for x86-64
+// rivr - Linux system calls of x86-64: their numbers, addresses of 64 bits
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn i64 sys_write(i64 fd, *u8 p, i64 n) {
-    return syscall(1, fd, p, n);
-}
+pub const i64 NR_READ = 0;
+pub const i64 NR_WRITE = 1;
+pub const i64 NR_MMAP = 9;
+pub const i64 NR_MPROTECT = 10;
+pub const i64 NR_MUNMAP = 11;
+pub const i64 NR_EXIT = 60;
 
-pub fn sys_exit(i64 code) {
-    syscall(60, code);
-}
-
-// anonymous private memory of n bytes, prot PROT_READ 1 | PROT_WRITE 2
-pub fn *u8 sys_mmap(i64 n, i64 prot) {
-    return syscall(9, 0, n, prot, 0x22, -1, 0) as *u8;
-}
-
-pub fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
-    return syscall(10, p, n, prot);
-}
+// an address a system call returned
+pub fn *u8 sys_ptr(i64 v) { v as *u8 }

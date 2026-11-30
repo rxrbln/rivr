@@ -1,0 +1,10 @@
+// rivr - Linux system call numbers of PowerPC, 32 and 64-bit
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub const i64 NR_EXIT = 1;
+pub const i64 NR_READ = 3;
+pub const i64 NR_WRITE = 4;
+pub const i64 NR_MMAP = 90;
+pub const i64 NR_MUNMAP = 91;
+pub const i64 NR_MPROTECT = 125;

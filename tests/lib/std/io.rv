@@ -1,0 +1,9 @@
+// rivr - std.io: reading and writing file descriptors, on the target's
+// system calls (tests/lib/sys/TARGET.rv); the results are byte counts or
+// -errno
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn i64 read(i64 fd, *u8 p, i64 n) { syscall(NR_READ, fd, p, n) }
+
+pub fn i64 write(i64 fd, *u8 p, i64 n) { syscall(NR_WRITE, fd, p, n) }

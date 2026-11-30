@@ -1,0 +1,23 @@
+// std.io and std.sys on each target's system calls: reads and writes of a
+// closed descriptor fail with -EBADF, memory from alloc is usable and
+// returned by free, pages map, protect and unmap (a misaligned address is
+// -EINVAL)
+fn main() {
+    [4]u8 b;
+    println(read(-1, &b[0], 4));
+    println(write(-1, &b[0], 4));
+    println(write(1, "ok\n", 3));
+    *u8 p = alloc(100000);
+    for (i64 i = 0; i < 100000; i += 1) { p[i] = (i * 7) as u8; }
+    i64 s = 0;
+    for (i64 i = 0; i < 100000; i += 1) { s += p[i] as i64; }
+    println(s);
+    free(p);
+    free(null);
+    println(if alloc(-1) == null { 1 } else 0);
+    *u8 q = map(8192, PROT_READ | PROT_WRITE);
+    q[8191] = 1;
+    println(protect(q, 4096, PROT_READ));
+    println(unmap(&q[1], 4096));
+    println(unmap(q, 8192));
+}

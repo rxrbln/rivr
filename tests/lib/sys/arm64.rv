@@ -1,20 +1,9 @@
-// rivr - Linux system call numbers for AArch64
+// rivr - Linux system calls of AArch64: the numbers of generic.rv,
+// addresses of 64 bits
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn i64 sys_write(i64 fd, *u8 p, i64 n) {
-    return syscall(64, fd, p, n);
-}
+import generic;
 
-pub fn sys_exit(i64 code) {
-    syscall(93, code);
-}
-
-// anonymous private memory of n bytes, prot PROT_READ 1 | PROT_WRITE 2
-pub fn *u8 sys_mmap(i64 n, i64 prot) {
-    return syscall(222, 0, n, prot, 0x22, -1, 0) as *u8;
-}
-
-pub fn i64 sys_mprotect(*u8 p, i64 n, i64 prot) {
-    return syscall(226, p, n, prot);
-}
+// an address a system call returned
+pub fn *u8 sys_ptr(i64 v) { v as *u8 }
