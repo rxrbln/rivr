@@ -12,7 +12,8 @@ i64 foldRot(Op op, i64 a, i64 n, u32 w);
 
 // binary operation on constants of operand type ty; compares yield 0 or 1.
 // false when the result is not a constant (division by zero)
-bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r);
+// cmpBits 32: a compare of the low 32 bits (imm 32 of Eq ... LeU)
+bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits = 0);
 
 // unary operation and conversion; ty is the result, srcTy the operand type.
 // float to integer conversions only fold when the value is in range

@@ -1,0 +1,74 @@
+// trip counts of loops counted by the target's count register (IA-64
+// ar.lc): 32-bit and word counters, signed and unsigned, empty and
+// negative ranges, and tests whose increment wraps (defined: arithmetic
+// wraps at its width)
+fn i64 sum32(i32 a, i32 n) {
+    i64 s = 0;
+    i32 i = a;
+    while i < n { s += i as i64 * 3 + 1; i += 1; }
+    s
+}
+fn i64 sumu32(u32 a, u32 n) {
+    i64 s = 0;
+    u32 i = a;
+    while i < n { s += (i & 0xff) as i64 + 1; i += 1; }
+    s
+}
+fn i64 sum64(i64 a, i64 n) {
+    i64 s = 0;
+    for (i64 i = a; i < n; i += 1) { s += i * 5 - 2; }
+    s
+}
+// at least one iteration, the test after the step: i + 1 < n with wrap
+fn i64 once32(i32 a, i32 n, i64 limit) {
+    i64 k = 0;
+    i32 i = a;
+    while true {
+        k += 1;
+        if k >= limit { break; }
+        i += 1;
+        if !(i < n) { break; }
+    }
+    k
+}
+fn i64 onceu32(u32 a, u32 n, i64 limit) {
+    i64 k = 0;
+    u32 i = a;
+    while true {
+        k += 1;
+        if k >= limit { break; }
+        i += 1;
+        if !(i < n) { break; }
+    }
+    k
+}
+fn i64 once64(i64 a, i64 n) {
+    i64 k = 0;
+    i64 i = a;
+    while true {
+        k += 1;
+        i += 1;
+        if !(i < n) { break; }
+    }
+    k
+}
+fn main() {
+    println(sum32(0, 100));
+    println(sum32(-50, 50));
+    println(sum32(10, 10));
+    println(sum32(10, 3));
+    println(sum32(-2147483647, -2147483600));
+    println(sum32(2147483600, 2147483647));
+    println(sumu32(0, 300));
+    println(sumu32(4294967000, 4294967295));
+    println(sumu32(5, 2));
+    println(sum64(-1000, 1000));
+    println(sum64(7, 7));
+    println(once32(5, 9, 1000));
+    println(once32(9, 5, 1000));
+    // i + 1 wraps to the minimum, below n: it goes on (to the limit)
+    println(once32(2147483647, 5, 1000));
+    println(onceu32(4294967295, 5, 1000));
+    println(once64(9223372036854775806, 9223372036854775807));
+    println(once64(3, 1));
+}

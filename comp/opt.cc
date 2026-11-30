@@ -953,7 +953,7 @@ struct Opt {
     bool ea, eb;
     if (!edgeValue(T, k, x->args[0], a, ea, depth + 1) || !edgeValue(T, k, x->args[1], b, eb, depth + 1) || !ea || !eb)
       return false;
-    return foldBinary(x->op, x->args[0]->ty, a, b, M.wordBits, v);
+    return foldBinary(x->op, x->args[0]->ty, a, b, M.wordBits, v, (u32)x->imm);
   }
 
   // A block of phis and a few pure operations that ends in a branch its
@@ -1281,7 +1281,7 @@ struct Opt {
       added++;
       if (i->ty != IT_W || (i->args.n && isFloatTy(i->args[0]->ty))) continue;
       if (binary(i->op) && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[1], c) &&
-          foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r))
+          foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r, (u32)i->imm))
         dfaSet(d, i, r);
       else if (unary(i->op) && dfaKnown(d, i->args[0], a) && foldUnary(i->op, i->ty, i->args[0]->ty, a, i->imm, i->sign, M.wordBits, r))
         dfaSet(d, i, r);
@@ -1873,7 +1873,7 @@ struct Opt {
     }
     if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
       EVal a = arg(0), b = arg(1);
-      if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v)) r.k = EV_CONST;
+      if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm)) r.k = EV_CONST;
       return r;
     }
     if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
@@ -3321,10 +3321,12 @@ struct Opt {
   }
 
   // Counted loops (FT_CLOOP): an innermost loop with one latch, reached
-  // from a test that continues while i + 1 < n (signed or unsigned) for a
-  // basic induction variable i from i0 and a loop invariant n, takes that
-  // edge (i0 < n ? n - i0 : 1) - 1 times; the entry sets the count
-  // register to it and the test becomes a CountBr
+  // from a test that continues while i + 1 < n (signed or unsigned, of
+  // words or their low 32 bits) for a basic induction variable i from i0
+  // and a loop invariant n, takes that edge v < n ? n - v : 0 times for
+  // v = i0 + 1 (wrapping like the test's operands; 32-bit ones extended
+  // for the difference); the entry sets the count register to it and the
+  // test becomes a CountBr
   // Prefetching (FT_PREFETCH; Mowry, Lam and Gupta, ASPLOS 1992): in an
   // innermost loop, the accesses at one base expression stepped by a
   // constant stride (a pointer phi, or invariant + iv * scale) form a
@@ -3466,7 +3468,7 @@ struct Opt {
       if (t && t->op == Op::Br && L->insts.n == 1 && L->preds.n == 1 && L != H) { T = L->preds[0]; C = L; t = T->term(); }
       if (!t || t->op != Op::CondBr || t->tgt[0] != C || in[t->tgt[1]->id]) continue;
       Inst* c = t->args[0];
-      if ((c->op != Op::LtS && c->op != Op::LtU) || c->imm == 32) continue;
+      if (c->op != Op::LtS && c->op != Op::LtU) continue;
       Inst* nx = c->args[0], *n = c->args[1];
       if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id]) continue;
       Inst* iv = nx->args[0];
@@ -3478,14 +3480,34 @@ struct Opt {
       Loc loc = t->loc;
       Inst* pt = P->term();
       u32 at = P->insts.n - 1;
-      Inst* d = make(Op::Sub, n, i0, P, loc);
-      Inst* lt = make(c->op, i0, n, P, loc);
+      bool w32 = c->imm == 32;
       Inst* one = make(Op::Const, nullptr, nullptr, P, loc);
       one->imm = 1;
-      Inst* cnt = make(Op::And, make(Op::Sub, d, one, P, loc), make(Op::Neg, lt, nullptr, P, loc), P, loc);
+      Inst* v = make(Op::Add, i0, one, P, loc);
+      Inst* lt = make(c->op, v, n, P, loc);
+      lt->imm = c->imm;
+      Vec<Inst*> seq;
+      seq.push(one);
+      seq.push(v);
+      seq.push(lt);
+      Inst* a = v, *b = n;
+      if (w32) {
+        Op e = c->op == Op::LtS ? Op::SExt : Op::ZExt;
+        a = make(e, v, nullptr, P, loc);
+        b = make(e, n, nullptr, P, loc);
+        a->imm = b->imm = 32;
+        seq.push(a);
+        seq.push(b);
+      }
+      Inst* d = make(Op::Sub, b, a, P, loc);
+      Inst* neg = make(Op::Neg, lt, nullptr, P, loc);
+      Inst* cnt = make(Op::And, d, neg, P, loc);
       Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
       set->ty = IT_VOID;
-      Inst* seq[] = {d, lt, one, cnt->args[0], cnt->args[1], cnt, set};
+      seq.push(d);
+      seq.push(neg);
+      seq.push(cnt);
+      seq.push(set);
       for (Inst* x : seq) P->insts.insert(at++, x);
       (void)pt;
       Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);

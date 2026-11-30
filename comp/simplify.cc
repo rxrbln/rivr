@@ -19,7 +19,7 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     if (isC(b) && !(b->imm & (imm - 1)) && imm == (a->ty == IT_I64 ? 64 : wordBits)) { s.value = a; return true; }
     return false;
   }
-  if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k)) { s.known = true; return true; }
+  if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k, imm)) { s.known = true; return true; }
   // float identities do not hold for NaN and signed zeros
   if (isFloatTy(a->ty) || a->ty == IT_I64) return false;
   Inst* v = nullptr;

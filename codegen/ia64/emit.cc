@@ -1832,16 +1832,29 @@ struct IaEmitter : Emitter {
     for (Range& r : rs) offsets &= fits14(r.lo) && fits14(r.hi);
     // versioning copies the loop: not at -O1 and -Os
     bool ver = f.level >= 2 && !f.size && pairs.n && offsets && best(dv, iiVer) && (!all || iiVer < iiAll);
+    // the iterations from which the pipeline pays: an iteration alone takes
+    // L = max(critical path, resource bound) cycles, the pipeline II each
+    // plus the setup (ar.ec, pr.rot, clrrrb, the check: 4) and the stages'
+    // drain (S - 1) II; fewer run the original loop (GCC's modulo scheduler
+    // versions on the count likewise), not at -O1 and -Os (a copy)
+    u32 L = (u32)flat > resMII ? (u32)flat : resMII, iiUse = ver ? iiVer : iiAll, sUse = ver ? sOut : sAll;
+    u32 minIter = 0;
+    if ((ver || all) && L > iiUse) minIter = ceilDiv(4 + (sUse - 1) * iiUse, L - iiUse);
+    if (minIter > 100) minIter = 100;
+    bool byCount = minIter > 1 && f.level >= 2 && !f.size;
     if (ver || all) {
       Vec<MInst>& pi = f.blocks[(u32)P].insts;
       u32 at = beforeBranches(pi);
       for (auto& sp : split) pi.insert(at, mI(P_MV, body[sp.first].r[0], sp.second, 0));
     }
-    if (ver) {
+    if (ver || (all && byCount)) {
       Vec<MInst> orig;
       for (MInst& m : f.blocks[h].insts) orig.push(m);
-      applyKernel(h, (u32)P, X, kOut, sOut);
-      version(h, (u32)P, X, orig, rs, pairs);
+      if (ver) applyKernel(h, (u32)P, X, kOut, sOut);
+      else applyKernel(h, (u32)P, X, kAll, sAll);
+      Vec<Range> none;
+      Vec<std::pair<u32, u32>> nopairs;
+      version(h, (u32)P, X, orig, ver ? rs : none, ver ? pairs : nopairs, byCount ? minIter : 0);
       return true;
     }
     if (all) { applyKernel(h, (u32)P, X, kAll, sAll); return true; }
@@ -2027,7 +2040,8 @@ struct IaEmitter : Emitter {
   // versioning: in P, the runtime check that each pair's ranges over the
   // ar.lc + 1 iterations are apart (r2 = iterations - 1, r3, r30, r31
   // scratch), else the original loop at a new block
-  void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs) {
+  // minIter: fewer iterations (ar.lc + 1) run the original loop too
+  void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs, u32 minIter) {
     u32 F = f.blocks.n;
     MBlock& fb = f.blocks.add();
     for (const MInst& m : orig) fb.insts.push(m);
@@ -2067,6 +2081,20 @@ struct IaEmitter : Emitter {
       c.pred = pred;
       ck.push(c);
     };
+    if (minIter > 1) {
+      // p6 = !(minIter - 2 <u lc): lc + 1 < minIter
+      MInst c = mP(CMP);
+      c.nu = 1;
+      c.r[0] = R2;
+      c.imm = minIter - 2;
+      c.aux = CMP_LTU | CMP_IMM | CMP_NOT;
+      ck.push(c);
+      MInst b = mP(BRC);
+      b.imm = 6;
+      b.sym = F;
+      b.aux = 1;
+      ck.push(b);
+    }
     for (auto& pq : pairs) {
       const Range& p = rs[pq.first], &q = rs[pq.second];
       lo(R3, p);

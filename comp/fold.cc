@@ -101,11 +101,12 @@ template<class F> static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   }
 }
 
-bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r) {
+bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
   if (ty == IT_F32) return foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r);
   if (ty == IT_F64) return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
   if (isFloatTy(ty)) return false;
-  if (ty == IT_W && wordBits == 32) return fold32(op, a, b, r);
+  bool cmp = op == Op::Eq || op == Op::Ne || op == Op::LtS || op == Op::LeS || op == Op::LtU || op == Op::LeU;
+  if ((ty == IT_W && wordBits == 32) || (cmp && cmpBits == 32)) return fold32(op, a, b, r);
   return fold64(op, a, b, r);
 }
 

@@ -137,10 +137,13 @@ Working end to end on all targets:
   `base + (i0 << s)` and stepping by `c << s` right after `i`'s step.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
   IA-64 `ar.lc`): an innermost loop with one latch, reached from a test
-  that continues while `i + 1 < n` (signed or unsigned) for such an `i`
-  from `i0` and a loop invariant `n`, takes the back edge
-  `(i0 < n ? n - i0 : 1) - 1` times; the entry sets the register to that
-  (`CountSet`) and the test becomes `CountBr`.
+  that continues while `i + 1 < n` (signed or unsigned, of words or of
+  their low 32 bits: C's `int` counters) for such an `i` from `i0` and a
+  loop invariant `n`, takes the back edge `v < n ? n - v : 0` times for
+  `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
+  for the difference); the entry sets the register to that (`CountSet`)
+  and the test becomes `CountBr`. Constant folding takes the width of
+  32-bit compares (`imm` 32) into account.
 - Prefetching on targets with `FT_PREFETCH` (`-O3`; IA-64 `lfetch`; Mowry,
   Lam and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
   the accesses at one base expression stepped by a constant stride per
@@ -784,6 +787,11 @@ IA-64 backend:
   stay (at most II long); stage s runs under p16 + s, `ar.ec` holds the
   stages, `mov pr.rot` starts p16, `br.ctop` drains, `clrrrb` on the exit
   path; functions with counted loops preserve p16-p63 (`mov r=pr`).
+- Pipelining by trip count (`-O2`): the pipeline pays from
+  `ceil((4 + (S - 1) II) / (L - II))` iterations on (L = an iteration
+  alone, max of its critical path and resource bound; the setup and the
+  stages' drain), fewer run the original loop after an `ar.lc` check (as
+  GCC's modulo scheduler versions on the count).
 - Loop versioning for pipelining (`-O2`): when only accesses through different
   pointers stand in the way of a shorter II, the loop runs pipelined
   after runtime checks that their ranges over the trip count (`ar.lc`)
