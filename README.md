@@ -107,6 +107,19 @@ Working end to end on all targets:
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
   address arithmetic that selection folded into load and store offsets.
+- Shrink-wrapping on every target (Chow, PLDI 1988; LLVM's ShrinkWrap):
+  the frame (stack pointer adjustment, saved callee-saved registers, the
+  return address) goes into the nearest common dominator of the blocks
+  that need it (slots, stack arguments, calls, the stack pointer, a saved
+  register, instructions that write the return address register like
+  PowerPC's `bcl 20,31`), raised to the first dominator whose region is
+  closed and loop free (`savePoint`, `codegen/frame.h`), and is restored
+  before the returns it dominates. Fast paths that return early run
+  without it: LINPACK's `ddot` and `daxpy` save `rbx` only on their
+  strided path, Richards' tasks align the stack only where they call.
+  The call frame information follows the layout: a block outside the
+  frame's region placed after one inside starts in the entry state again.
+  One save point for the whole frame; IA-64 places its parts separately.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
@@ -857,12 +870,11 @@ IA-64 backend:
   one whose bundles issue in fewer cycles (a group waits for its
   operands and takes a cycle per two bundles) is kept; the checks take
   slots.
-- Shrink-wrapping (Chow, PLDI 1988; LLVM's ShrinkWrap): `b0` and
-  `ar.pfs` (calls), `ar.lc` and the rotating predicates (counted loops)
-  and the stack frame are each saved in the nearest common dominator of
-  the blocks needing them, raised to the first dominator whose region is
-  closed and loop free (`savePoint`, `codegen/frame.h`), and restored only
-  before the returns it dominates; `alloc` stays at the entry. CoreMark's
+- Shrink-wrapping per part of the frame (the generic `savePoint` of
+  every target, above): `b0` and `ar.pfs` (calls), `ar.lc` and the
+  rotating predicates (counted loops) and the stack frame each get their
+  own save point, restored only before the returns it dominates; `alloc`
+  stays at the entry. CoreMark's
   `calc_func`, called per list comparison, returns from its fast path
   without saving anything.
 - Bundling per scheduler cycle: the instructions of a cycle go into the
@@ -1564,7 +1576,9 @@ starting with `_` are exempt from the unused warnings.
 - `.debug_frame`: a call frame description per function, from the
   prologue and epilogue each target generates (CFA, saved return address
   and callee-saved registers). Every epilogue is wrapped in
-  remember/restore state, so backtraces also work after early returns.
+  remember/restore state, so backtraces also work after early returns,
+  and shrink-wrapped functions switch between the entry and the body
+  state where the layout leaves or enters the frame's region.
 
 `make test` verifies the DWARF of `tests/debug.rv` with
 `llvm-dwarfdump --verify` on all targets. On a native host, `gdb` must
@@ -1945,7 +1959,7 @@ fn i64 main() {
 | `tests/obj/` | rivr library called from C: freestanding on every target, with libc natively |
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
-| `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations |
+| `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
@@ -2004,9 +2018,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - IA-64, current scope: no DWARF call frames or variable
-  locations (line rows only), no control speculation; no vector compares
-  or f64 lanes; the scheduler does not cross
-  blocks.
+  locations (line rows only); no vector compares or f64 lanes; the
+  scheduler crosses blocks only within superblocks (no hyperblocks).
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

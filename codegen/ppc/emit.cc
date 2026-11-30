@@ -180,6 +180,13 @@ void PPC::finalize(MFunc& f) {
   i64 F = leaf ? 0 : alignUp(off, 16);
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(R1);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
@@ -200,7 +207,7 @@ void PPC::finalize(MFunc& f) {
   pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {
@@ -242,6 +249,13 @@ void PPC::finalize32(MFunc& f) {
   i64 F = leaf ? 0 : alignUp(off, 16);
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(R1);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
@@ -261,7 +275,7 @@ void PPC::finalize32(MFunc& f) {
   pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {

@@ -14,28 +14,6 @@ inline MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset) {
 }
 inline MInst cfiRestore(MInst m, u32 dwarfReg) { m.cfi |= CFI_RESTORE; m.creg = (u16)dwarfReg; return m; }
 
-// The prologue goes after P_ENTRY at the function's line, an epilogue from
-// epilogue(Vec<MInst>&) before every return at the return's line. Each
-// epilogue remembers the body state and the return restores it, so code
-// after an early return unwinds like the body.
-template<class F> void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, F epilogue) {
-  for (MInst& m : pro) { m.line = f.line; m.file = f.file; }
-  MBlock& e = f.blocks[0];
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert(1 + k, pro[k]);
-  for (MBlock& b : f.blocks)
-    for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != retOp) continue;
-      Vec<MInst> epi;
-      epilogue(epi);
-      if (!epi.n) continue;
-      for (MInst& m : epi) { m.line = b.insts[k].line; m.file = b.insts[k].file; }
-      epi[0].cfi |= CFI_REMEMBER;
-      b.insts[k].cfi |= CFI_RESTATE;
-      for (u32 j = 0; j < epi.n; j++) b.insts.insert(k + j, epi[j]);
-      k += epi.n;
-    }
-}
-
 // Shrink-wrapping (Chow, "Minimizing register usage penalty at procedure
 // calls", PLDI 1988; LLVM's ShrinkWrap): a part of the frame the blocks
 // marked in need use is saved in their nearest common dominator and
@@ -130,4 +108,79 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) 
     if (closed) return (u32)s;
   }
   return 0;
+}
+
+// The blocks that need the frame: accesses to its slots and the stack
+// arguments, calls, writes of the return address register, and every use
+// of the stack pointer or of a register it saves (regs), implicit operands
+// included; debug markers do not count
+inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
+  need.resize(f.blocks.n);
+  need.fill(0);
+  Vec<u32> uses, defs;
+  for (u32 b = 0; b < f.blocks.n; b++)
+    for (const MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG) continue;
+      bool clob = false;
+      uses.clear();
+      defs.clear();
+      T.operands(m, uses, defs, clob);
+      bool n = clob || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m);
+      for (u32 r : uses) n |= regs.has(r);
+      for (u32 r : defs) n |= regs.has(r);
+      if (n) { need[b] = 1; break; }
+    }
+}
+
+// The prologue goes into the save point of the blocks in need (after
+// P_ENTRY at the function's line in the entry), an epilogue from
+// epilogue(Vec<MInst>&) before every return it dominates, at the return's
+// line. Each epilogue remembers the body state and the return restores
+// it, so code after an early return unwinds like the body; blocks laid out
+// across the frame's region switch the CFI state (MFunc::frameAt).
+template<class F> void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F epilogue) {
+  Vec<i32> idom;
+  blockDominators(f, idom);
+  u32 s = savePoint(f, idom, need), nb = f.blocks.n;
+  MBlock& e = f.blocks[s];
+  u32 line = f.line, file = f.file;
+  if (s)
+    for (MInst& m : e.insts)
+      if (!(m.flags & MF_DBG) && m.line) { line = m.line; file = m.file; break; }
+  for (MInst& m : pro) { m.line = line; m.file = file; }
+  for (u32 k = 0; k < pro.n; k++) e.insts.insert((s ? 0 : 1) + k, pro[k]);
+  Vec<MInst> epi;
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    if (!blockDominates(idom, s, b)) continue;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      if (mb.insts[k].op != retOp) continue;
+      epi.clear();
+      epilogue(epi);
+      if (!epi.n) continue;
+      for (MInst& m : epi) { m.line = mb.insts[k].line; m.file = mb.insts[k].file; }
+      epi[0].cfi |= CFI_REMEMBER;
+      mb.insts[k].cfi |= CFI_RESTATE;
+      for (u32 j = 0; j < epi.n; j++) mb.insts.insert(k + j, epi[j]);
+      k += epi.n;
+    }
+  }
+  f.frameAt.clear();
+  f.cfiBody.clear();
+  f.cfiEntry.clear();
+  if (!s) return;
+  for (u32 b = 0; b < nb; b++)
+    f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s ? FA_SAVE : blockDominates(idom, s, b) ? FA_IN : FA_OUT);
+  // the events from the entry state to the body's and back
+  auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
+    for (const MInst& m : seq) {
+      if (m.cfi & CFI_DEF) out.push(CfiEvent{0, CFI_DEF, 0, m.coff});
+      if (m.cfi & CFI_SAVE) out.push(CfiEvent{0, CFI_SAVE, m.creg, m.coff});
+      if (m.cfi & CFI_RESTORE) out.push(CfiEvent{0, CFI_RESTORE, m.creg, 0});
+    }
+  };
+  events(pro, f.cfiBody);
+  epi.clear();
+  epilogue(epi);
+  events(epi, f.cfiEntry);
 }

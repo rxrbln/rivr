@@ -229,6 +229,13 @@ void X86::finalize(MFunc& f) {
   i64 F = (off || f.hasCalls) ? (i64)alignUp(off + 8, 16) - 8 : 0;
   if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(RSP);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
@@ -241,7 +248,7 @@ void X86::finalize(MFunc& f) {
   Vec<MInst> pro;
   pro.push(cfiDef(m2i(SUBI, RSP, F), F + 8));
   for (auto& s : saved) pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - 8));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(m2i(ADDI, RSP, F), 8));
   });

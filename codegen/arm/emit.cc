@@ -170,6 +170,13 @@ void ARM::finalize(MFunc& f) {
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(SP);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
@@ -183,7 +190,7 @@ void ARM::finalize(MFunc& f) {
   if (lrOff >= 0) pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
     if (lrOff >= 0) epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));

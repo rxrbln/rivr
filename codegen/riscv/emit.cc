@@ -222,6 +222,13 @@ void RISCV::finalize(MFunc& f) {
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(SP);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
@@ -235,7 +242,7 @@ void RISCV::finalize(MFunc& f) {
   if (raOff >= 0) pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
     if (raOff >= 0) epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));

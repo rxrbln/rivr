@@ -73,6 +73,11 @@ inline u32 dbgKind(const MInst& m, u32 k) { return (m.aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(const MInst& m) { return (m.aux >> 8) & 3; }
 inline void setDbgKind(MInst& m, u32 k, u32 kind) { m.aux = (m.aux & ~(15u << (4 * k))) | kind << (4 * k); }
 
+struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
+// a block's place to a shrink-wrapped frame: outside it, its save point,
+// inside (the body's CFI state), unreachable
+enum FrameAt : u8 { FA_OUT, FA_SAVE, FA_IN, FA_NONE };
+
 struct MBlock {
   Vec<MInst> insts;
   Vec<u32> succs;
@@ -99,6 +104,10 @@ struct MFunc {
   Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
   i64 frameSize = 0;
   i64 cfaFromSP = 0;         // CFA - SP in the body, frame base of debug info
+  // a shrink-wrapped frame (empty: from the entry): FrameAt of each block,
+  // the CFI events from the entry state to the body's and back
+  Vec<u8> frameAt;
+  Vec<CfiEvent> cfiBody, cfiEntry;
   u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
@@ -133,7 +142,6 @@ struct ElfReloc { u32 off; u32 type; i64 addend; bool atLabel; };
 struct LineRow { u32 off, file, line; };
 // text covered by the code of an inline site (IRFunc::sites, 1-based)
 struct SiteRange { u32 site, start, end; };
-struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
 // a variable location over [start, end): per piece a DbgKind and its register
 // (DWARF number), frame base offset, constant or global index
 struct VarRange { u32 var, start, end; u8 pieces; u8 kind[2]; u32 reg[2]; i64 val[2]; };
@@ -206,6 +214,8 @@ struct Target {
   virtual const char* helpers() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
+  // m overwrites the return address register outside calls (the frame saves it)
+  virtual bool writesRA(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   virtual u32 spillSize(u8 cls) { return 8; }

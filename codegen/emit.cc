@@ -169,16 +169,40 @@ void Emitter::run() {
   blockStart.resize(list.n + 1);
   padAt.resize(list.n + 1);
   padAt.fill(0);
+  Vec<u32> blockAt;
+  blockAt.resize(list.n + 1);
   for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) {
     blockStart[s] = 1;
     padAt[s] += pad[b];
+    blockAt[s] = b;
   }
+  // a shrink-wrapped frame: the CFI state each block's code starts in, the
+  // body's within the frame's region, else the entry's
+  bool wrapped = f.frameAt.n, body = false, first = false;
+  u32 cb = 0;
+  auto ends = [&]() {
+    u8 a = f.frameAt[cb];
+    if (!first && a != FA_NONE) body = a != FA_OUT;
+  };
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
     if (padAt[k]) nops(padAt[k]);
     u32 before = o.text.n;
     if (blockStart[k])
       for (u32 v = 0; v < open.n; v++) closeVar(v);
+    if (wrapped && blockStart[k]) {
+      if (k) ends();
+      cb = blockAt[k];
+      first = true;
+    }
+    if (wrapped && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
+      first = false;
+      u8 a = f.frameAt[cb];
+      bool want = a == FA_NONE ? body : a == FA_IN;
+      if (want != body)
+        for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) { e.off = before; of.cfi.push(e); }
+      body = want;
+    }
     if (m.flags & MF_DBG) {
       closeVar(m.sym);
       if (dbgPieces(m)) {
