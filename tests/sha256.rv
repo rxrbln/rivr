@@ -1,33 +1,26 @@
 // flags: tests/lib/sha256.rv
 // SHA-256 test vectors (FIPS 180-2 examples, one million 'a'), and the
 // digest of the digests of all message lengths up to 200 bytes
-fn hex(*u8 d) {
-    *u8 x = "0123456789abcdef";
-    for (i64 i = 0; i < 32; i += 1) {
-        putc(x[(d[i] >> 4) as i64]);
-        putc(x[(d[i] & 15) as i64]);
-    }
-    putc('\n');
-}
+import lib.testing;
 
 fn main() {
     [32]u8 d;
     sha256("", 0, &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
     sha256("abc", 3, &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
     *u8 m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     sha256(m, strlen(m), &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
     m = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
     sha256(m, strlen(m), &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
 
     [1000000]u8 a;
     i64 i;
     for (i = 0; i < 1000000; i += 1) { a[i] = 'a'; }
     sha256(&a[0], 1000000, &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
 
     [201]u8 msg;
     [6432]u8 all;
@@ -36,5 +29,5 @@ fn main() {
         sha256(&msg[0], i, &all[i * 32]);
     }
     sha256(&all[0], 6432, &d[0]);
-    hex(&d[0]);
+    print_hex(&d[0], 32);
 }

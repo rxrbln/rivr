@@ -4,6 +4,8 @@
 // max are a < b ? a : b and a > b ? a : b. The bits equal C's (libm's
 // sqrt and fma are correctly rounded); NaNs count as one, their sign and
 // payload differ between units (IEEE leaves them open)
+import lib.testing;
+
 fn u64 b64(f64 x) { if x != x { 0x7ff8000000000000 } else { bitcast(x) } }
 fn u32 b32(f32 x) { if x != x { 0x7fc00000 } else { bitcast(x) } }
 fn f64 f64of(u64 u) { bitcast(u) }
@@ -36,13 +38,13 @@ fn main() {
     for (i = 0; i < 16; i += 1) {
         for (i64 j = 0; j < 16; j += 1) { mix(b64(fma(d[i], d[j], d[(i + j) % 16]))); mix(b32(fma(d[i] as f32, d[j] as f32, 0.5)) as u64); }
     }
-    u64 x = 0x9e3779b97f4a7c15;
+    Rand rng(0x9e3779b97f4a7c15);
     for (i = 0; i < 2000; i += 1) {
-        x = x * 6364136223846793005 + 1442695040888963407;
+        u64 x = rng.next();
         f64 a = f64of((x >> 12) | 0x3ff0000000000000) - 1.5;
-        x = x * 6364136223846793005 + 1442695040888963407;
+        x = rng.next();
         f64 b = f64of((x >> 12) | ((x & 0x7f) + 0x3c0) << 52);
-        x = x * 6364136223846793005 + 1442695040888963407;
+        x = rng.next();
         f64 c = f64of((x >> 12) | ((x & 0x3f) + 0x3e0) << 52) * -1.0;
         mix(b64(fma(a, b, c)));
         mix(b32(fma(a as f32, b as f32, c as f32)) as u64);

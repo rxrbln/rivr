@@ -2021,7 +2021,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
-| `tests/lib/` | Runtime library in rivr, the per-target syscall layer, SHA-256 |
+| `tests/lib/` | Runtime library in rivr, the per-target syscall layer, the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`

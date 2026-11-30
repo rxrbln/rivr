@@ -3,11 +3,7 @@
 // lengths around the vector widths and from misaligned starts, and the
 // validator on the classic errors: overlong, surrogate, beyond U+10FFFF,
 // stray continuation and truncated sequences
-u64 seed = 1;
-fn u32 rnd() {
-    seed = seed * 6364136223846793005 + 1442695040888963407;
-    (seed >> 33) as u32
-}
+import lib.testing;
 
 [2100]u8 text;
 [2100]u8 work;
@@ -38,8 +34,9 @@ fn i64 put(i64 at, u32 cp) {
 // mostly ASCII, some 2, 3 and 4-byte characters; the byte length
 fn i64 fill(i64 max) {
     i64 n = 0;
+    Rand rng(1);
     while n + 4 <= max {
-        u32 r = rnd();
+        u32 r = rng.top(31) as u32;
         u32 k = r % 16;
         u32 cp = 0x20 + (r >> 8) % 95;
         if k == 12 || k == 13 { cp = 0x80 + (r >> 8) % 0x780; }
@@ -48,17 +45,6 @@ fn i64 fill(i64 max) {
         n += put(n, cp);
     }
     n
-}
-
-fn u64 hash8(*u8 p, i64 n) {
-    u64 h = 0;
-    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
-    h
-}
-fn u64 hash16(*u16 p, i64 n) {
-    u64 h = 0;
-    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
-    h
 }
 
 fn main() {
@@ -79,9 +65,9 @@ fn main() {
             h = h * 7 + utf8_ascii(&work[o], m) as u64;
             h = h * 7 + utf8_count(&text[o], m) as u64;
             utf8_lead(&marks[o], &text[o], m);
-            h = h * 7 + hash8(&marks[o], m);
+            h = h * 7 + hash(&marks[o], m);
             latin1_utf16(&wide[o], &text[o], m);
-            h = h * 7 + hash16(&wide[o], m);
+            h = h * 7 + hash(&wide[o], m);
             // valid prefixes end at a character, the others report its start
             h = h * 7 + utf8_valid(&text[0], m) as u64;
         }

@@ -1,7 +1,7 @@
 // flags: tests/lib/math.rv
 // sine and cosine bit for bit as fdlibm's: small, near multiples of pi/2,
 // medium and huge arguments (Payne-Hanek), signed zeros and subnormals
-fn u64 bits(f64 x) { bitcast(x) }
+import lib.testing;
 fn f64 from(u64 u) { bitcast(u) }
 fn main() {
     [24]f64 x;

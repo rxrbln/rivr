@@ -1,6 +1,8 @@
 // byte loads and stores that combine into wide accesses: big and little
 // endian orders of 16, 32 and 64 bits at misaligned addresses, and patterns
 // that must stay byte accesses (a gap, a wrong shift, a store in between)
+import lib.testing;
+
 fn u32 be32(*u8 q) { q[0] as u32 << 24 | q[1] as u32 << 16 | q[2] as u32 << 8 | q[3] as u32 }
 fn u32 le32(*u8 q) { q[0] as u32 | q[1] as u32 << 8 | q[2] as u32 << 16 | q[3] as u32 << 24 }
 fn u16 be16(*u8 q) { q[0] as u16 << 8 | q[1] as u16 }
@@ -35,12 +37,6 @@ fn u32 between(*u8 q, *u8 r) {
     q[3] = 0x44;
     le32(q)
 }
-fn dump(*u8 p, i64 n) {
-    i64 i = 0;
-    *u8 x = "0123456789abcdef";
-    while i < n { putc(x[(p[i] >> 4) as i64]); putc(x[(p[i] & 15) as i64]); i += 1; }
-    putc('\n');
-}
 fn main() {
     [32]u8 b;
     i64 i = 0;
@@ -62,7 +58,7 @@ fn main() {
     put_be64(&s[9], 0x0123456789abcdef);
     put_le16(&s[17], 0xbeef);
     put_be16(&s[19], 0xbeef);
-    dump(&s[0], 24);
+    print_hex(&s[0], 24);
     println(gap(&b[2]) as i64);
     println(wrong(&b[2]) as i64);
     println(between(&s[0], &s[3]) as i64);

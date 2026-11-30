@@ -2,11 +2,7 @@
 // the image kernels on pseudo-random images of odd sizes and pixel counts
 // around the vector widths, from misaligned starts; the expected values
 // are those of the same loops in C (tests/bench/imagek.c)
-u64 seed = 3;
-fn u8 rnd() {
-    seed = seed * 6364136223846793005 + 1442695040888963407;
-    (seed >> 56) as u8
-}
+import lib.testing;
 
 [4200]u8 a;
 [4200]u8 b;
@@ -16,14 +12,14 @@ fn u8 rnd() {
 [4200]u8 o2;
 [4200]u8 o3;
 
-fn u64 hash(*u8 p, i64 n) {
-    u64 h = 0;
-    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
-    h
-}
-
 fn main() {
-    for (i64 i = 0; i < 4200; i += 1) { a[i] = rnd(); b[i] = rnd(); c[i] = rnd(); d[i] = rnd(); }
+    Rand r(3);
+    for (i64 i = 0; i < 4200; i += 1) {
+        a[i] = r.top(8) as u8;
+        b[i] = r.top(8) as u8;
+        c[i] = r.top(8) as u8;
+        d[i] = r.top(8) as u8;
+    }
     // extremes: black, white and full alpha
     a[5] = 0; b[5] = 0; c[5] = 0; d[5] = 255;
     a[6] = 255; b[6] = 255; c[6] = 255; d[6] = 0;

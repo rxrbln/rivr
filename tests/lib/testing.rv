@@ -1,0 +1,43 @@
+// rivr - helpers shared by the tests: pseudo-random numbers, checksums of
+// arrays, and hex output
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// the 64-bit linear congruential generator of Knuth's MMIX
+pub struct Rand {
+    u64 state;
+    Rand(u64 seed) { state = seed; }
+    // the next state, all its bits
+    fn u64 next() {
+        state = state * 6364136223846793005 + 1442695040888963407;
+        state
+    }
+    // the top n bits of the next state (the better ones of an LCG)
+    fn u64 top(u64 n) { next() >> (64 - n) }
+}
+
+// the checksum h * 31 + element of n integers
+pub fn u64 hash<T>(*T p, i64 n) {
+    u64 h = 0;
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
+    h
+}
+
+pub fn u64 bits(f64 x) { bitcast(x) }
+
+// the checksum of n doubles by their bits
+pub fn u64 hash_f64(*f64 p, i64 n) {
+    u64 h = 0;
+    for (i64 i = 0; i < n; i += 1) { h = h * 31 + bits(p[i]); }
+    h
+}
+
+// n bytes as hex digits, then a newline
+pub fn print_hex(*u8 p, i64 n) {
+    *u8 x = "0123456789abcdef";
+    for (i64 i = 0; i < n; i += 1) {
+        putc(x[(p[i] >> 4) as i64]);
+        putc(x[(p[i] & 15) as i64]);
+    }
+    putc('\n');
+}
