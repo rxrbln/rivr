@@ -848,7 +848,11 @@ IA-64 backend:
   and move above it: its `ld.c.clr` check stays, and loads again where a
   deferred fault or a store left no ALAT entry, so no recovery code is
   needed. The liveness maps the calls' output registers through the
-  frame's renaming (`alloc`); a predicated write does not end a value.
+  frame's renaming (`alloc`); a predicated write does not end a value,
+  but a read under the same predicate (not written in between) reads it
+  (Johnson and Schlansker, "Analysis techniques for predicated code",
+  MICRO 1996): an if-converted `(p6) ld f9; (p6) st f9` after a loop
+  leaves `f9` dead in it, so the pipeliner may rotate the loop's `f9`.
 - Tail duplication (`-O2`, Hwu et al. 1993): a block its layout
   predecessor falls into that forward branches enter too gets, for those
   branches, a copy of the trace's tail from it to the trace end (after
@@ -1182,22 +1186,53 @@ expansion, and RISC-V shifts a 32-bit zero extended value right by
 
 On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
 `make bench REMOTE=... PIN=6`. The first numbers bundled in program order
-without scheduling; the current ones have the list scheduler, data
-speculation, if-conversion, counted loops, software pipelining with
-versioning and vectors (the machine runs other jobs on other CPUs):
+without scheduling; "before" has the list scheduler, data speculation,
+if-conversion, counted loops of words, software pipelining with
+versioning and vectors (b2262b6); `-O2` and `-O3` add bundling per cycle,
+32-bit counted loops, shrink-wrapping, superblocks with control
+speculation, renaming and tail duplication (ec03888; the machine runs
+other jobs on other CPUs, the C image kernels varied by up to 7% between
+the runs):
 
-| benchmark | first | rivr now | gcc -O2 | ratio |
-|---|---:|---:|---:|---:|
-| Dhrystone (DMIPS) | 592 | 10926 | 5998 | 1.82x |
-| SHA-256 (MB/s) | 29.9 | 36.6 | 59.4 | 0.62x |
-| image rgba-y / blur (Mpixel/s) | 23 / 17 | 76 / 97 | 104 / 164 | 0.73x / 0.59x |
-| UTF-8 lead, vectors (MB/s) | - | 2175 | 345 | 6.3x |
-| UTF-8 valid-m (MB/s) | 111 | 117 | 151 | 0.77x |
-| Adler-32 sums (MB/s) | 73 | 82 | 180 | 0.46x |
-| LINPACK 100 / 100-u (MFLOPS) | 167 | 196 / 191 | 217 / 248 | 0.90x / 0.77x |
-| SciMark composite (MFLOPS) | 137 | 177 | 214 | 0.83x |
-| CoreMark workloads (iter/s) | 3485 | 3785 | 4948 | 0.76x |
-| Richards (ms, C++ -O2) | 370 | 347 | 178 | 0.51x |
+| benchmark | first | before | `-O2` | `-O3` | gcc -O2 | `-O2` vs gcc |
+|---|---:|---:|---:|---:|---:|---:|
+| Dhrystone (DMIPS) | 592 | 10956 | 14061 | 14059 | 6015 | 2.34x |
+| SHA-256 (MB/s) | 29.9 | 36.6 | 36.6 | 37.4 | 59.4 | 0.62x |
+| image rgba-y / blur (Mpixel/s) | 23 / 17 | 77 / 97 | 76 / 91 | 77 / 91 | 104 / 162 | 0.73x / 0.56x |
+| UTF-8 lead, vectors (MB/s) | - | 2175 | 2203 | 2478 | 345 | 6.4x |
+| UTF-8 valid-m (MB/s) | 111 | 117 | 136 | 136 | 151 | 0.90x |
+| Adler-32 sums (MB/s) | 73 | 109 | 109 | 109 | 180 | 0.61x |
+| LINPACK 100 / 100-u (MFLOPS) | 167 | 197 / 191 | 948 / 201 | 240 / 201 | 217 / 248 | 4.4x / 0.81x |
+| LINPACK 500 (MFLOPS) | - | 196 | 1053 | 237 | 214 | 4.9x |
+| SciMark composite (MFLOPS) | 137 | 177 | 360 | 362 | 227 | 1.59x |
+| SciMark FFT / SOR / MC / sparse / LU | - | 114 / 297 / 78 / 201 / 197 | 158 / 324 / 77 / 292 / 947 | 159 / 324 / 87 / 292 / 948 | 145 / 439 / 92 / 235 / 223 | |
+| CoreMark workloads (iter/s) | 3485 | 4301 | 4287 | 4293 | 4949 | 0.87x |
+| Richards (ms, C++ -O2) | 370 | 346 | 302 | 292 | 178 | 0.59x |
+
+LINPACK's rolled `daxpy` and SciMark's LU count with `i32`: as 32-bit
+counted loops they pipeline (15 stages, a cycle per element), 4.8x; the
+model predicted only 22% (it has no caches). `-O3` (prefetching, larger
+budgets) gains where memory streams (UTF-8 lead +12%, Monte Carlo +13%,
+Richards 3%). Its LINPACK loss was the inlining of `daxpy` into `solve`:
+an if-converted row swap after the loop, `(p6) ldfd f9; (p6) stfd f9`,
+kept `f9` live at the loop's exit in the predicate-unaware liveness, so
+the pipeliner could not rotate the loaded `y` and fell back to 2 stages
+(II 3, stalls on the add). Predicate-aware liveness (above) restores the
+15 stages: in the model `-O3` LINPACK now equals `-O2`, and at `-O2`
+mul32 takes 21% fewer cycles, Adler-32 3%, the image kernels 2%. The
+machine has not measured the fixed build yet.
+
+Open findings of the run: the kernel's floating-point software assist
+faults (emulated, correct, slow) come from `tests/builtins.rv`, which
+computes with subnormals on purpose, and from programs not attributed
+yet (the kernel prints five per five seconds; a match of the addresses
+pointed at `tests/swp.rv`, whose data has none, unconfirmed). The rivr
+built for IA-64 (`make cross`, under qemu) picks other registers than
+the one built for the host for the same input (both deterministic,
+both correct); unexplained so far, maybe floating-point contraction in
+the compiler's own heuristics by gcc for IA-64. Two JIT tests
+(`loops`, `longbranch`) failed once in one suite run under qemu and
+passed in the next two.
 
 Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
 under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed

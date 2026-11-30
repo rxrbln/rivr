@@ -1644,6 +1644,16 @@ struct IaEmitter : Emitter {
     default: return false;
     }
   }
+  // m writes predicate registers (compares, pr moves and rotation, the
+  // sequences of divisions and square roots; calls clobber them)
+  static bool writesPred(const MInst& m) {
+    switch (m.op) {
+    case CMP: case FCMP: case MOVTPR: case MOVPRROT: case CLRRRB: case CTOP:
+    case FDIVD: case FDIVS: case FSQRTD: case FSQRTS: case IDIVS: case IDIVU: case IREMS: case IREMU:
+      return true;
+    default: return false;
+    }
+  }
   // physical registers live into each block, from Target::operands
   Vec<RegSet> liveIn;
   // rets: returns read the preserved registers (r1, r4-r7, sp, tp, f2-f5,
@@ -1659,12 +1669,18 @@ struct IaEmitter : Emitter {
     retLive = RegSet();
     Vec<u32> us, ds;
     bool clob;
+    // a register written under a predicate: a read under the same one,
+    // before an instruction writes predicates, reads that write (Johnson
+    // and Schlansker, "Analysis techniques for predicated code", MICRO 1996)
+    Vec<u8> under;
+    under.resize(NPHYS);
     // the outputs of calls (OUT0 + k in their operands) after the inputs
     // and locals of the frame (finalize() renamed them, alloc gives sol)
     u32 sol = 0;
     for (MInst& m : f.blocks[0].insts) if (m.op == ALLOC) sol = (u32)(m.imm >> 8 & 255);
     auto mapOut = [&](Vec<u32>& v, u32 from) { for (u32 k = from; k < v.n; k++) if (v[k] >= OUT0 && v[k] < F0) v[k] = 32 + sol + (v[k] - OUT0); };
-    for (u32 b = 0; b < nb; b++)
+    for (u32 b = 0; b < nb; b++) {
+      under.fill(0);
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG) continue;
         us.clear(); ds.clear();
@@ -1678,12 +1694,18 @@ struct IaEmitter : Emitter {
           }
           for (u32 u : us) if (u < NPHYS) retLive.set(u);
         }
-        for (u32 u : us) if (u < NPHYS && !def[b].has(u)) use[b].set(u);
+        for (u32 u : us) if (u < NPHYS && !def[b].has(u) && !(m.pred && under[u] == m.pred)) use[b].set(u);
         // a predicated write keeps the old value where it does not happen
-        if (!m.pred) for (u32 d : ds) if (d < NPHYS) def[b].set(d);
+        for (u32 d : ds)
+          if (d < NPHYS) {
+            if (!m.pred) def[b].set(d);
+            under[d] = m.pred;
+          }
         if (clob)
           for (u32 r = 0; r < NPHYS; r++) if (T.ri.callerSaved.has(r)) def[b].set(r);
+        if (clob || writesPred(m)) under.fill(0);
       }
+    }
     for (bool changed = true; changed;) {
       changed = false;
       for (u32 b = nb; b-- > 0;) {
