@@ -363,6 +363,44 @@ static const Tmpl tmpls[] = {
 };
 const u32 NT = sizeof tmpls / sizeof tmpls[0];
 
+// whether one cycle's instructions (m M, i I, f F, b B, l movl, a A on M
+// or I units) fit one or two bundles without inner stops within Itanium
+// 2's dispersal (4 M, 2 I with movl, 2 F, 3 B units): the scheduler's
+// cycles then need no third bundle
+static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
+  if (m > 4 || i > 2 || f > 2 || b > 3 || l > 2 || a > 6) return false;
+  static u8 table[5 * 3 * 3 * 4 * 3 * 7];
+  static bool done = false;
+  if (!done) {
+    for (u32 x = 0; x <= NT; x++)
+      for (u32 y = x; y <= NT; y++) {
+        u32 M = 0, I = 0, F = 0, B = 0, L = 0;
+        for (u32 t : {x, y}) {
+          if (t == NT || tmpls[t].stops) continue;
+          for (u32 k = 0; k < 3; k++) {
+            u8 u = tmpls[t].u[k];
+            M += u == U_M; I += u == U_I; F += u == U_F; B += u == U_B; L += u == U_L && k == 1;
+          }
+        }
+        for (u32 mm = 0; mm <= 4 && mm <= M; mm++)
+          for (u32 ii = 0; ii <= 2 && ii <= I; ii++)
+            for (u32 ff = 0; ff <= 2 && ff <= F; ff++)
+              for (u32 bb = 0; bb <= 3 && bb <= B; bb++)
+                for (u32 ll = 0; ll <= 2 && ll <= L && ii + ll <= 2; ll++)
+                  for (u32 aa = 0; aa <= 6; aa++) {
+                    // the A instructions on free M slots first, then I slots
+                    u32 am = aa < M - mm ? aa : M - mm;
+                    if (mm + am > 4) am = 4 - mm;
+                    u32 ai = aa - am;
+                    if (ai > I - ii || ii + ai + ll > 2) continue;
+                    table[((((mm * 3 + ii) * 3 + ff) * 4 + bb) * 3 + ll) * 7 + aa] = 1;
+                  }
+      }
+    done = true;
+  }
+  return table[((((m * 3 + i) * 3 + f) * 4 + b) * 3 + l) * 7 + a];
+}
+
 // resources for dependencies: GRs, FRs, predicates, branch registers,
 // ar.pfs, the frame marker (with the register stack engine state)
 const u16 RES_F = 128, RES_P = 256, RES_B = 320, RES_PFS = 328, RES_CFM = 329, RES_LC = 330, RES_EC = 331, RES_PROT = 332;
@@ -1110,8 +1148,7 @@ struct IaEmitter : Emitter {
           u32 i = ready[k];
           if (earliest[i] > c) continue;
           u8 u = ins[R[i]].unit;
-          u32 m = cnt[U_M] + (u == U_M), iu = cnt[U_I] + (u == U_I || u == U_L), a = cnt[U_A] + (u == U_A);
-          if (total >= 6 || m > 4 || iu > 2 || cnt[U_F] + (u == U_F) > 2 || cnt[U_B] + (u == U_B) > 3 || m + iu + a > 6) continue;
+          if (total + (u == U_L ? 2 : 1) > 6 || !packs(cnt[U_M] + (u == U_M), cnt[U_I] + (u == U_I), cnt[U_F] + (u == U_F), cnt[U_B] + (u == U_B), cnt[U_L] + (u == U_L), cnt[U_A] + (u == U_A))) continue;
           // two load and two store ports
           if (((ins[R[i]].flags & SF_LOAD) && lds >= 2) || ((ins[R[i]].flags & SF_STORE) && sts >= 2)) continue;
           if (best < 0 || height[i] > height[ready[(u32)best]] || (height[i] == height[ready[(u32)best]] && i < ready[(u32)best])) best = (i32)k;
@@ -1121,7 +1158,7 @@ struct IaEmitter : Emitter {
         ready[(u32)best] = ready.back();
         ready.pop();
         u8 u = ins[R[i]].unit;
-        cnt[u == U_L ? (u8)U_I : u]++;
+        cnt[u]++;
         total += u == U_L ? 2 : 1;
         lds += (ins[R[i]].flags & SF_LOAD) != 0;
         sts += (ins[R[i]].flags & SF_STORE) != 0;

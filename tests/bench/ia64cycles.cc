@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cinttypes>
 #include <vector>
+#include <unordered_map>
+#include <string>
 extern "C" {
 #include <qemu-plugin.h>
 }
@@ -162,6 +164,10 @@ bool nop(uint64_t s, char u) {
 uint64_t ready[NREG], now, stalls, nBundles, nSlots, expect;
 std::vector<const Slot*> group;
 unsigned groupBundles;
+// profile=FILE: cycles per group's first bundle address
+std::string profile;
+std::unordered_map<uint64_t, uint64_t> prof;
+uint64_t groupAt;
 
 void closeGroup() {
   if (!groupBundles) return;
@@ -171,7 +177,9 @@ void closeGroup() {
   stalls += t - now;
   for (const Slot* x : group)
     for (unsigned k = 0; k < x->nd; k++) ready[x->dst[k]] = t + x->lat;
-  now = t + (groupBundles + 1) / 2;
+  uint64_t c = t + (groupBundles + 1) / 2 - now;
+  if (!profile.empty()) prof[groupAt] += c;
+  now += c;
   group.clear();
   groupBundles = 0;
 }
@@ -182,9 +190,10 @@ void onExec(unsigned, void* p) {
   expect = b->vaddr + 16;
   nBundles++;
   nSlots += b->nslot;
+  if (!groupBundles) groupAt = b->vaddr;
   groupBundles++;
   for (unsigned k = 0; k < b->n; k++) {
-    if (k == b->mid) { closeGroup(); groupBundles = 1; }
+    if (k == b->mid) { closeGroup(); groupBundles = 1; groupAt = b->vaddr; }
     group.push_back(&b->slot[k]);
   }
   if (b->end) closeGroup();
@@ -223,11 +232,18 @@ void onExit(qemu_plugin_id_t, void*) {
   snprintf(line, sizeof line, "ia64cycles: cycles %" PRIu64 " stalls %" PRIu64 " bundles %" PRIu64 " slots %" PRIu64 " slots/cycle %.2f\n",
            now, stalls, nBundles, nSlots, now ? (double)nSlots / (double)now : 0.0);
   qemu_plugin_outs(line);
+  if (profile.empty()) return;
+  if (FILE* f = fopen(profile.c_str(), "w")) {
+    for (auto& e : prof) fprintf(f, "%016" PRIx64 " %" PRIu64 "\n", e.first, e.second);
+    fclose(f);
+  }
 }
 
 } // namespace
 
-extern "C" QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t*, int, char**) {
+extern "C" QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t*, int argc, char** argv) {
+  for (int k = 0; k < argc; k++)
+    if (std::string(argv[k]).rfind("profile=", 0) == 0) profile = argv[k] + 8;
   qemu_plugin_register_vcpu_tb_trans_cb(id, onTrans);
   qemu_plugin_register_atexit_cb(id, onExit, nullptr);
   return 0;

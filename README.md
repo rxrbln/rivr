@@ -1135,7 +1135,8 @@ instruction groups issue in order once the registers they read are ready
 (latencies as the scheduler models them), two bundles a cycle; no caches,
 branch prediction or port conflicts. It follows the measured changes in
 direction but exaggerates them (SHA-256: e371539 to the `unpack4.l`
-rotate 1.21x the cycles, the machine 1.08x the time). Modeled cycles
+rotate 1.21x the cycles, the machine 1.08x the time); `PROFILE=1` adds
+the modeled cycles per function (`build/bench/qemu-ia64/T.prof`). Modeled cycles
 (millions) of the tests at `-O1` through the IA-64 steps:
 
 | test | first | scheduling | hints to pipelining | store-load | rotates, latencies | `pmpyshr2` |
