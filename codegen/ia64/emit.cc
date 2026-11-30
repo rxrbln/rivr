@@ -2321,6 +2321,18 @@ struct IaEmitter : Emitter {
     return true;
   }
   static bool postInc(const MInst& m) { return ((m.op >= LD1 && m.op <= LDFF) || (m.op >= ST1 && m.op <= STFSP)) && (m.aux & 1); }
+  // whether block b may go on with the next one (loop branches fall
+  // through when they end)
+  bool falls(u32 b) {
+    const Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 k = in.n; k-- > 0;) {
+      const MInst& m = in[k];
+      if (m.flags & MF_DBG) continue;
+      if (m.pred) return true;
+      return !(m.op == P_J || m.op == P_RET || m.op == P_JR || (m.op == BRC && !m.imm));
+    }
+    return true;
+  }
   // register renaming in a superblock (Hwu et al. 1993): a definition of a
   // register live at an earlier side exit takes a free one instead, its
   // readers up to the next definition too, so it may move above the exit;
@@ -2447,6 +2459,75 @@ struct IaEmitter : Emitter {
     }
     return any;
   }
+  // tail duplication (Hwu et al. 1993): a block its layout predecessor
+  // falls into that forward branches enter too gets, for those branches, a
+  // copy of the trace's tail from it on (after the code, jumping back
+  // where the trace goes on), so the trace becomes one superblock; within
+  // a budget, not for loop headers or blocks whose address is taken
+  void tailDuplicate() {
+    u32 nb = f.blocks.n, budget = f.level >= 3 ? 1u << 6 : 1u << 4;
+    // per block: the latest block branching to it, whether something else
+    // (a table, a label address, a loop branch) refers to it
+    Vec<i32> lastRef;
+    Vec<u8> fixed, table;
+    lastRef.resize(nb); fixed.resize(nb); table.resize(nb);
+    lastRef.fill(-1); fixed.fill(0); table.fill(0);
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts) {
+        if (m.flags & MF_DBG) continue;
+        if (m.op == OP_TABLE) { table[b] = 1; fixed[m.sym] = 1; }
+        else if (m.op == P_LAB || m.op == CTOP || m.op == CLOOP) fixed[m.sym] = 1;
+        else if (m.op == BRC || m.op == P_J) { if ((i32)b > lastRef[m.sym]) lastRef[m.sym] = (i32)b; }
+      }
+    auto size = [&](u32 b) { u32 c = 0; for (const MInst& m : f.blocks[b].insts) c += !(m.flags & MF_DBG); return c; };
+    for (u32 t = 1; t < nb; t++) {
+      if (lastRef[t] < 0 || lastRef[t] >= (i32)t || fixed[t] || kernel[t] || kernel[t - 1] || table[t - 1] || table[t] || endsJump(t - 1)) continue;
+      u32 x = t, cost = size(t);
+      while (!endsJump(x) && x + 1 < nb && !table[x + 1] && !kernel[x + 1] && cost <= budget) cost += size(++x);
+      if (cost > budget) continue;
+      // only in loops (no profile: the static hot traces), the tail
+      // ending an iteration with a branch back to t or before
+      bool loop = false;
+      for (u32 q = t; q <= x; q++)
+        for (const MInst& m : f.blocks[q].insts)
+          loop |= !(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP) && m.sym <= t;
+      if (!loop) continue;
+      u32 base = f.blocks.n, len = x - t + 1;
+      for (u32 q = t; q <= x; q++) {
+        MBlock c;
+        for (const MInst& m : f.blocks[q].insts) c.insts.push(m);
+        for (u32 s : f.blocks[q].succs) {
+          // the fall-through into the next block of the tail: its copy
+          bool br = false;
+          for (const MInst& m : f.blocks[q].insts) br |= !(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP) && m.sym == s;
+          c.succs.push(s == q + 1 && q < x && !br ? base + (s - t) : s);
+          if (s == q + 1 && q < x && br) c.succs.push(base + (s - t));
+        }
+        f.blocks.push(std::move(c));
+      }
+      if (falls(x)) {
+        MInst j = mP(P_J);
+        j.sym = x + 1;
+        const Vec<MInst>& xi = f.blocks[x].insts;
+        if (xi.n) { j.line = xi[xi.n - 1].line; j.file = xi[xi.n - 1].file; }
+        f.blocks[base + len - 1].insts.push(j);
+      }
+      // the branches into t from before it take the copy
+      for (u32 b = 0; b < t; b++) {
+        bool any = false;
+        for (MInst& m : f.blocks[b].insts)
+          if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J) && m.sym == t) { m.sym = base; any = true; }
+        if (!any) continue;
+        // still the fall-through of b?
+        bool fall = b + 1 == t && falls(b);
+        Vec<u32>& sc = f.blocks[b].succs;
+        for (u32& s : sc) if (s == t) s = base;
+        if (fall) sc.push(t);
+      }
+      kernel.resize(f.blocks.n);
+      lastRef[t] = -1;
+    }
+  }
   // -O0: no if-conversion, pipelining or scheduling, program order
   void runIa() {
     if (f.level) ifConvert();
@@ -2454,6 +2535,7 @@ struct IaEmitter : Emitter {
     kernel.resize(f.blocks.n);
     kernel.fill(0);
     if (f.level) pipelineLoops();
+    if (f.level >= 2) tailDuplicate();
     u32 nb = f.blocks.n;
     Vec<u32> first;
     first.resize(nb + 1);
