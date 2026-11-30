@@ -21,8 +21,8 @@ static char* readFile(const char* path, u32& len) {
   return s;
 }
 
-// every source's tokens, parsed once all are read (the generics overlay
-// instantiates across files)
+// every source's tokens, parsed once all are read (the names of generics
+// are known before parsing any file)
 static Vec<Vec<Token>> srcToks;
 static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false) {
   SrcFile sf;
@@ -89,7 +89,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     const char* text = readFile(path, len);
     parseSource(m, path, text, len, true);
   }
-  expandGenerics(srcToks);
+  for (Vec<Token>& t : srcToks) markGenerics(t);
   for (Vec<Token>& t : srcToks) parseTokens(t, m);
   srcToks.clear();
   exitOnErrors();

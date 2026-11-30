@@ -1,8 +1,10 @@
 // flags: tests/mod/generic.rv
 // generics of another file: a pub generic struct and function, their
-// instances in that file (its private helpers), and a private generic of
-// the same name in each file, each its own
+// instances in that file (its private helpers) of a private type of this
+// one, and a private generic of the same name in each file, each its own
 fn T twice<T>(T x) { x * 2 + 1 }
+
+struct Mine { i64 x; i64 y; }
 
 fn main() {
     Ring<i64> r;
@@ -11,4 +13,10 @@ fn main() {
     println(thrice<i64>(5));
     println(twice<i64>(5));
     println(thrice<i32>(7) as i64);
+    Ring<Mine> m;
+    Mine e;
+    e.x = 3;
+    e.y = 4;
+    m.put(e);
+    println(m.at(0).x * m.at(0).y);
 }

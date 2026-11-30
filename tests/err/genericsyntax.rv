@@ -1,0 +1,10 @@
+// error: type parameter 'T' of 'Two' appears twice
+// error: empty type argument list
+// error: expected '>' after the type arguments, found identifier 'y'
+struct Pair<T> { T a; T b; }
+struct Two<T, T> { T a; }
+fn T larger<T>(T a, T b) { if a > b { a } else b }
+fn main() {
+    i64 m = larger<>(1, 2);
+    Pair<i64 y;
+}

@@ -179,6 +179,10 @@ struct Sema {
   Vec<Func*> fnBySym;
   Vec<StructDecl*> structBySym;
   Vec<EnumDecl*> enumBySym;
+  Vec<Generic*> genBySym;
+  Vec<StructDecl*> instStructs;  // instances of generic structs
+  u8 phase = 0;                  // 1: signatures resolved, 2: vtables built
+  u32 depth = 0;                 // instances within instances being made
   Func* fn = nullptr;
   struct ScopeEnt { Sym name; Var* var; };
   Vec<ScopeEnt> scope;
@@ -517,8 +521,17 @@ struct Sema {
   }
   Type* resolve(TypeExpr* te) {
     switch (te->k) {
+    case TypeExpr::Bound: return te->bound;
     case TypeExpr::Name: {
+      if (te->params.n) {
+        StructDecl* d = instStruct(te->name, te->params, te->loc);
+        return d ? d->ty : types.terr;
+      }
       if (Type* t = named(te->name)) return t;
+      if (visible(genBySym, te->name)) {
+        errorAt(te->loc, "generic '%s' needs type arguments, '%s<...>'", S(te->name), S(te->name));
+        return types.terr;
+      }
       if (S(te->name) == std::string("f16") || S(te->name) == std::string("f128")) {
         errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
         return types.terr;
@@ -988,6 +1001,15 @@ struct Sema {
   // pointer): f(&x, args); Struct.f(args) of a static one
   Type* memberCall(Expr* e) {
     Expr* fe = e->a, *b = fe->a;
+    if (b->k == EK::Name && b->targs.n) {
+      StructDecl* d = instStruct(b->sym, b->targs, b->loc);
+      if (!d) {
+        for (Expr* a : e->args) expr(a, nullptr);
+        return types.terr;
+      }
+      b->targs = Slice<TypeExpr*>();
+      b->sym = d->name;
+    }
     if (b->k == EK::Name && b->sym != symThis && !lookup(b->sym))
       if (StructDecl* d = visible(structBySym, b->sym)) {
         Func* f = memberFn(d, fe->sym);
@@ -1296,6 +1318,152 @@ struct Sema {
     }
   }
 
+  // --- generics: instances made by the checker ---
+  // A use names a generic with type arguments; the arguments resolve where
+  // the use is, so equal types are one instance (monomorphization, as C++
+  // templates and Rust generics). An instance is the generic's declaration
+  // parsed again with the parameters bound to the argument types, checked
+  // in the generic's file and named by them (Pair<i64>); it is no
+  // module-level name, so it is local to objects.
+  static const u32 MAX_DEPTH = 1u << 6;
+  Generic::Inst* instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args) {
+    g = visible(genBySym, s);
+    if (!g) {
+      errorAt(l, "unknown generic '%s'", S(s));
+      return nullptr;
+    }
+    if (g->isStruct != isStruct) {
+      errorAt(l, isStruct ? "generic function '%s' is not a type" : "generic struct '%s' is not a function", S(s));
+      return nullptr;
+    }
+    bool ok = true;
+    for (TypeExpr* te : targs) {
+      Type* t = resolve(te);
+      ok &= !bad(t);
+      args.push(t);
+    }
+    if (!ok) return nullptr;
+    if (args.n != g->params.n) {
+      errorAt(l, "'%s' takes %u type argument%s, given %u", S(s), g->params.n, g->params.n == 1 ? "" : "s", args.n);
+      return nullptr;
+    }
+    for (Generic::Inst& in : g->insts) {
+      bool same = true;
+      for (u32 k = 0; k < args.n && same; k++) same = in.args[k] == args[k];
+      if (same) return &in;
+    }
+    return nullptr;
+  }
+  Sym instName(Generic* g, const Vec<Type*>& args) {
+    std::string n = S(g->name);
+    n += '<';
+    for (u32 k = 0; k < args.n; k++) {
+      if (k) n += ", ";
+      n += typeName(args[k]);
+    }
+    n += '>';
+    return strtab.intern(n);
+  }
+  // the checker's state around making an instance in the middle of others
+  struct Outside {
+    Sema& s;
+    Func* fn;
+    u32 file, base, depth;
+    Vec<ScopeEnt> scope;
+    explicit Outside(Sema& x) : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth) {
+      scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
+      x.scopeBase = 0;
+      x.depth++;
+    }
+    ~Outside() {
+      s.fn = fn;
+      s.curFile = file;
+      s.scopeBase = base;
+      s.depth = depth;
+      s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
+    }
+  };
+  bool tooDeep(Generic* g, Loc l) {
+    if (depth < MAX_DEPTH) return false;
+    errorAt(l, "instances of '%s' nested more than %u deep", S(g->name), MAX_DEPTH);
+    return true;
+  }
+  void instFunc(Func* f, Generic* g, Loc l) {
+    f->inst = g->insts.n == 1 ? 1 : 2;
+    f->instAt = l;
+    f->depth = depth;
+    f->pub = false;
+    signature(f);
+  }
+  StructDecl* instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
+    Generic* g;
+    Vec<Type*> args;
+    if (Generic::Inst* in = instance(s, targs, l, true, g, args)) return in->sd;
+    if (!g || args.n != g->params.n || tooDeep(g, l)) return nullptr;
+    Sym name = instName(g, args);
+    Outside out(*this);
+    u32 mark = errorCount();
+    StructDecl* d = parseStructInstance(m, g, m.A.slice(args), name);
+    g->insts.push(Generic::Inst{m.A.slice(args), d, nullptr});
+    d->ty = types.A.make<Type>();
+    d->ty->kind = Type::Struct;
+    d->ty->sd = d;
+    structBySym.resize(strtab.size());
+    fnBySym.resize(strtab.size());
+    declare(structBySym, d->name, d);
+    instStructs.push(d);
+    hierarchy(d);
+    hiddenFields(d);
+    layout(d);
+    members(d);
+    for (Func* f : d->funcs) instFunc(f, g, l);
+    if (phase >= 2) vtable(d);
+    if (errorCount() > mark) noteAt(l, "in '%s', made here", S(name));
+    return d;
+  }
+  Func* instFn(Sym s, Slice<TypeExpr*> targs, Loc l) {
+    Generic* g;
+    Vec<Type*> args;
+    if (Generic::Inst* in = instance(s, targs, l, false, g, args)) return in->fn;
+    if (!g || args.n != g->params.n || tooDeep(g, l)) return nullptr;
+    Sym name = instName(g, args);
+    Outside out(*this);
+    u32 mark = errorCount();
+    Func* f = parseFuncInstance(m, g, m.A.slice(args), name);
+    g->insts.push(Generic::Inst{m.A.slice(args), nullptr, f});
+    instFunc(f, g, l);
+    if (errorCount() > mark) noteAt(l, "in '%s', made here", S(name));
+    return f;
+  }
+
+  // the result and parameter types of f, its parameters' variables
+  void signature(Func* f) {
+    if (f->ty) return;
+    curFile = f->loc.file;
+    fn = f;
+    f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
+    if (f->ret->kind == Type::Array) {
+      errorAt(f->retTe->loc, "functions cannot return arrays, return a struct or pass a pointer");
+      f->ret = types.terr;
+    }
+    if (f->ret->kind == Type::Struct) complete(f->ret);
+    if (noCopy(f->ret)) copied(f->retTe->loc, f->ret);
+    for (Param& p : f->params) {
+      Type* t = resolve(p.te);
+      if (t->kind == Type::Array) {
+        errorAt(p.te->loc, "array parameters are not supported, pass a pointer or a struct");
+        t = types.terr;
+      }
+      complete(t);
+      if (noCopy(t)) copied(p.te->loc, t);
+      p.var = newVar(p.name, p.loc, t, p.mut, true);
+    }
+    Vec<Type*> pts;
+    for (Param& p : f->params) pts.push(p.var->ty->plain());
+    f->ty = types.fn(f->ret->plain(), pts);
+    scope.clear();
+  }
+
   void checkShift(Expr* amount, Type* t) {
     if (amount->k != EK::Int || !t->isInt()) return;
     if (amount->neg && amount->ival) warnAt(W_SHIFT_COUNT, amount->loc, "shift count is negative");
@@ -1385,6 +1553,12 @@ struct Sema {
 
   Type* call(Expr* e, Type* ex) {
     if (!e->a && e->fn) return resolvedCall(e, 0);
+    if (!e->a && e->targs.n) {
+      e->fn = instFn(e->sym, e->targs, e->loc);
+      if (e->fn) return resolvedCall(e, 0);
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
     if (e->a && e->a->k == EK::Field) return memberCall(e);
     if (e->a) return callValue(e);
     // in a member function its struct's member functions come first
@@ -1563,6 +1737,13 @@ struct Sema {
       else errorAt(e->loc, "null needs a pointer or function type from its context");
       break;
     case EK::Name:
+      if (e->targs.n) {
+        if ((e->fn = instFn(e->sym, e->targs, e->loc))) {
+          if (e->fn != fn) e->fn->used = true;
+          t = e->fn->ty;
+        }
+        break;
+      }
       if (int r = implicitField(e)) { if (r == 1) t = field(e, expr(e->a, nullptr)); break; }
       // a function as a value is its address
       if (!lookup(e->sym) && findFn(e->sym)) {
@@ -2097,6 +2278,16 @@ struct Sema {
       d->ty->kind = Type::Struct;
       d->ty->sd = d;
     }
+    genBySym.resize(strtab.size());
+    for (Generic* g : m.generics) {
+      if (Generic* prev = declare(genBySym, g->name, g)) { redefined(g, prev, "generic"); continue; }
+      for (StructDecl* d = structBySym[g->name]; d; d = d->nextSame)
+        if (d->loc.file == g->loc.file || (d->pub && g->pub)) {
+          errorAt(g->loc, "redefinition of '%s'", S(g->name));
+          noteAt(d->loc, "the %s is here", d->what());
+          break;
+        }
+    }
     // module variables, checked after the types and function signatures
     globalBySym.resize(strtab.size());
     for (Stmt* s : m.globals) {
@@ -2131,41 +2322,24 @@ struct Sema {
       if (f->name == symMain) f->pub = true;
       if (Func* prev = declare(fnBySym, f->name, f)) redefined(f, prev, nullptr);
     }
-    for (Func* f : m.funcs) {
-      curFile = f->loc.file;
-      fn = f;
-      f->ret = f->retTe ? resolve(f->retTe)->plain() : types.tvoid;
-      if (f->ret->kind == Type::Array) {
-        errorAt(f->retTe->loc, "functions cannot return arrays, return a struct or pass a pointer");
-        f->ret = types.terr;
-      }
-      if (f->ret->kind == Type::Struct) complete(f->ret);
-      if (noCopy(f->ret)) copied(f->retTe->loc, f->ret);
-      for (Param& p : f->params) {
-        Type* t = resolve(p.te);
-        if (t->kind == Type::Array) {
-          errorAt(p.te->loc, "array parameters are not supported, pass a pointer or a struct");
-          t = types.terr;
-        }
-        complete(t);
-        if (noCopy(t)) copied(p.te->loc, t);
-        p.var = newVar(p.name, p.loc, t, p.mut, true);
-      }
-      Vec<Type*> pts;
-      for (Param& p : f->params) pts.push(p.var->ty->plain());
-      f->ty = types.fn(f->ret->plain(), pts);
-      scope.clear();
-    }
+    // instances append functions and globals (vtables) while these run
+    for (u32 k = 0; k < m.funcs.n; k++) signature(m.funcs[k]);
+    phase = 1;
     for (StructDecl* d : m.structs)
       if (d->ty) vtable(d);
+    for (u32 k = 0; k < instStructs.n; k++) vtable(instStructs[k]);
+    phase = 2;
     for (EnumDecl* d : m.enums)
       if (d->ty && !d->valued) enumValues(d);
     fn = nullptr;
-    for (Stmt* s : m.globals)
-      if (s->var) global(s->var);
-    for (Func* f : m.funcs) {
+    for (u32 k = 0; k < m.globals.n; k++)
+      if (m.globals[k]->var) global(m.globals[k]->var);
+    for (u32 k = 0; k < m.funcs.n; k++) {
+      Func* f = m.funcs[k];
       curFile = f->loc.file;
       fn = f;
+      depth = f->depth;
+      u32 mark = errorCount();
       scope.clear();
       for (Param& p : f->params) scope.push(ScopeEnt{p.name, p.var});
       // the value ending the body of a function with a result is returned;
@@ -2179,11 +2353,14 @@ struct Sema {
       } else {
         stmt(f->body);
       }
-      unusedVars(f);
+      // an instance's warnings once, of the generic's first instance
+      if (f->inst != 2) unusedVars(f);
+      if (f->inst && errorCount() > mark) noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
     }
+    depth = 0;
     // pub functions are an interface; an object needs no main
     for (Func* f : m.funcs)
-      if (!f->used && !f->pub && S(f->name)[0] != '_')
+      if (!f->used && !f->pub && !f->inst && S(f->name)[0] != '_')
         warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
     Func* mainFn = nullptr;
     for (Func* f = fnBySym[symMain]; f; f = f->nextSame) mainFn = f;

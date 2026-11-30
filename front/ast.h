@@ -56,8 +56,10 @@ const char* typeName(Type* t);
 
 struct Expr;
 struct TypeExpr {
-  // Multi: the result list of a function (params), Fn: elem one
-  enum K : u8 { Name, Ptr, Array, Volatile, Fn, Multi } k = Name;
+  // Multi: the result list of a function (params), Fn: elem one; Name with
+  // params: an instance of a generic, its type arguments; Bound: a type
+  // parameter of an instance, its argument's type
+  enum K : u8 { Name, Ptr, Array, Volatile, Fn, Multi, Bound } k = Name;
   Loc loc;
   Sym name = 0;
   TypeExpr* elem = nullptr;   // Fn: the result type, null for none
@@ -65,6 +67,7 @@ struct TypeExpr {
   u64 len = 0;                // its value once evaluated, 0 when invalid
   bool sized = false;
   Slice<TypeExpr*> params;
+  Type* bound = nullptr;
 };
 
 struct Var;
@@ -96,6 +99,7 @@ struct Expr {
   Func* fn = nullptr;
   Stmt* st = nullptr;    // If and Block: the statement giving the value
   bool multiOk = false;  // Call: may give several results (taken apart)
+  Slice<TypeExpr*> targs;  // Name: type arguments of a generic
 };
 
 enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer };
@@ -249,6 +253,25 @@ struct Func {
   Func* nextSame = nullptr; // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
+  // of an instance of a generic (or its struct): 1 the generic's first, 2
+  // a later one; where it was first used, how deep in other instances
+  u8 inst = 0;
+  Loc instAt;
+  u32 depth = 0;
+};
+
+// a generic struct, union or function: its tokens, parsed again for each
+// instance with the parameters bound to the type arguments
+struct Generic {
+  Sym name = 0;
+  Loc loc;
+  bool pub = false;
+  bool isStruct = false;
+  Slice<Sym> params;
+  Vec<Token> toks;  // from 'struct', 'union', 'inline' or 'fn' on, then the end
+  struct Inst { Slice<Type*> args; StructDecl* sd; Func* fn; };
+  Vec<Inst> insts;
+  Generic* nextSame = nullptr;
 };
 
 struct Module {
@@ -257,11 +280,15 @@ struct Module {
   Vec<StructDecl*> structs;
   Vec<EnumDecl*> enums;
   Vec<Stmt*> globals;  // top-level declarations (SK::Let)
+  Vec<Generic*> generics;
 };
 
-// the generics overlay: instances of generic functions and structs in
-// place of their uses, on the tokens of every source file (front/generic.cc)
-void expandGenerics(Vec<Vec<Token>>& files);
+// generics: the names declared generic in toks, before any file is parsed
+// (a generic's name followed by '<' starts type arguments); an instance
+// of g for the types args, named name, parsed into m
+void markGenerics(const Vec<Token>& toks);
+StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
+Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 void parseTokens(Vec<Token>& toks, Module& m);
 // a program needs main; names are file-local unless pub, an object exports
 // the pub functions and globals

@@ -1,7 +1,8 @@
-// generics (an overlay on the tokens): generic structs and functions,
-// instances by their type arguments, nested ones closed by '>>' and '>>>',
-// member functions, constructors and destructors of instances, a generic's
-// bare name in its own body (recursion), several parameters, and '<' as a
+// generics: generic structs and functions, instances by the types of
+// their arguments (equal types written differently are one), nested ones
+// closed by '>>' and '>>>', member functions, constructors and destructors
+// of instances, a generic's bare name in its own body (recursion), several
+// parameters, instances as globals and function values, and '<' as a
 // comparison next to them
 struct Pair<T> { T a; T b; }
 
@@ -40,6 +41,9 @@ fn i64 total<T>(*Node<T> n) {
 
 struct Box<T> { T v; }
 
+const i64 FOUR = 4;
+Pair<i64> origin;
+
 fn main() {
     println(larger<i64>(3, 9));
     println(larger<u8>(200, 7) as i64);
@@ -69,6 +73,16 @@ fn main() {
     bb.v.v.v = 8;
     println(pp.b.a + bb.v.v.v);
     println(sizeof(Pair<[u8; 3]>) as i64 + sizeof(Box<Pair<u16>>) as i64);
+    Pair<[u8; 4]> w;
+    Pair<[u8; 2 * 2]> w2;
+    Pair<[u8; FOUR]> w3;
+    w2.a[1] = 7;
+    w = w2;
+    w3 = w;
+    println(w3.a[1] as i64);
+    fn i64(i64, i64) pick = larger<i64>;
+    origin.b = 6;
+    println(pick(4, -4) + origin.b);
     i64 a = 1;
     i64 z = 2;
     println(if a < z && z > a { 1 } else 0);

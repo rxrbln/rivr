@@ -3,6 +3,78 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
 
+// generics: the names declared generic in any file; such a name followed
+// by '<' starts type arguments
+static Vec<u8> genericSyms;
+static bool isGeneric(Sym s) { return s < genericSyms.n && genericSyms[s]; }
+
+// the end of a balanced '(' group at k, past its ')'
+static u32 parenEnd(const Vec<Token>& v, u32 k) {
+  for (u32 d = 0; k < v.n && v[k].k != T_EOF; k++) {
+    if (v[k].k == T_LPAREN) d++;
+    else if (v[k].k == T_RPAREN && !--d) return k + 1;
+  }
+  return k;
+}
+// a type parameter list '<' T, U '>' at k: its names
+static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps) {
+  if (k >= v.n || v[k].k != T_LT) return false;
+  ps.clear();
+  for (k++;; k += 2) {
+    if (k + 1 >= v.n || v[k].k != T_IDENT) return false;
+    ps.push(v[k].sym);
+    if (v[k + 1].k == T_GT) return true;
+    if (v[k + 1].k != T_COMMA) return false;
+  }
+}
+// a generic declaration at k ('struct', 'union', 'inline' or 'fn'): the
+// name's token and the parameters; a function's are the list right before
+// its parameters' '(' (past function types of the result)
+static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps) {
+  if (v[k].k == T_STRUCT || v[k].k == T_UNION) {
+    nameAt = k + 1;
+    if (v[nameAt].k != T_IDENT || !paramList(v, k + 2, ps)) return false;
+    u32 e = k + 2 + 2 * ps.n + 1;
+    return e < v.n && (v[e].k == T_LBRACE || v[e].k == T_COLON);
+  }
+  if (v[k].k == T_INLINE) k++;
+  if (v[k].k != T_FN) return false;
+  u32 p = k + 1;
+  for (; p < v.n; p++) {
+    Tok t = v[p].k;
+    if (t == T_LBRACE || t == T_SEMI || t == T_EOF) return false;
+    if (t == T_FN) {
+      while (p + 1 < v.n && v[p + 1].k != T_LPAREN && v[p + 1].k != T_LBRACE && v[p + 1].k != T_SEMI) p++;
+      if (p + 1 < v.n && v[p + 1].k == T_LPAREN) {
+        p = parenEnd(v, p + 1);
+        if (p < v.n && v[p].k == T_LPAREN) p = parenEnd(v, p);
+        p--;
+      }
+      continue;
+    }
+    if (t == T_LPAREN) break;
+  }
+  if (p >= v.n || v[p - 1].k != T_GT) return false;
+  u32 lt = p - 1;
+  while (lt > k && v[lt].k != T_LT) lt--;
+  nameAt = lt - 1;
+  return v[nameAt].k == T_IDENT && paramList(v, lt, ps) && lt + 2 * ps.n + 1 == p;
+}
+
+void markGenerics(const Vec<Token>& v) {
+  Vec<Sym> ps;
+  u32 depth = 0, nameAt;
+  for (u32 k = 0; k < v.n; k++) {
+    if (v[k].k == T_LBRACE) depth++;
+    else if (v[k].k == T_RBRACE && depth) depth--;
+    else if (!depth && genericHeader(v, k, nameAt, ps)) {
+      Sym n = v[nameAt].sym;
+      if (genericSyms.n <= n) { u32 o = genericSyms.n; genericSyms.resize(n + 1); for (u32 j = o; j < genericSyms.n; j++) genericSyms[j] = 0; }
+      genericSyms[n] = 1;
+    }
+  }
+}
+
 struct Parser {
   Vec<Token>& t;
   Module& m;
@@ -11,6 +83,14 @@ struct Parser {
   bool panic = false;  // after an error, until resynchronized
   u32 stmtStart = 0;   // first token of the statement being parsed
   Tok tailEnd = T_EOF;  // the next statement may give a value without ';' before this
+  // generics: the '>' of the '>>' or '>>>' at the cursor used by type
+  // arguments; while parsing a generic, its name, and for an instance the
+  // instance's name, the parameters and their types (as Bound types; the
+  // generic's bare name is the instance)
+  u32 gtTaken = 0;
+  Sym genName = 0, instName = 0;
+  Slice<Sym> tparams;
+  Slice<TypeExpr*> selfArgs;
 
   Parser(Vec<Token>& toks, Module& mod) : t(toks), m(mod), A(mod.A) {}
 
@@ -113,9 +193,35 @@ struct Parser {
       te->lenExpr = expr();
       expect(T_RBRACK);
     } else {
-      te->name = expect(T_IDENT).sym;
+      Token& n = expect(T_IDENT);
+      te->name = n.sym;
+      if (n.k == T_IDENT) {
+        for (u32 p = 0; p < tparams.n; p++)
+          if (tparams[p] == te->name) { te->k = TypeExpr::Bound; te->bound = selfArgs[p]->bound; return te; }
+        if (isGeneric(te->name) && is(T_LT)) te->params = typeArgs();
+        else if (instName && te->name == genName) te->params = selfArgs;
+      }
     }
     return te;
+  }
+  // '<' types '>' of a generic; '>>' and '>>>' close two and three lists
+  Slice<TypeExpr*> typeArgs() {
+    i++;
+    Vec<TypeExpr*> as;
+    if (is(T_GT)) { err(cur().loc, "empty type argument list"); i++; return A.slice(as); }
+    do as.push(type()); while (accept(T_COMMA));
+    if (!closeArgs()) err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
+    return A.slice(as);
+  }
+  bool closeArgs() {
+    u32 closes = is(T_GT) ? 1 : is(T_SHR) ? 2 : is(T_ROTR) ? 3 : 0;
+    if (!closes) return false;
+    if (++gtTaken == closes) { gtTaken = 0; i++; }
+    return true;
+  }
+  void skipParams() {
+    while (!is(T_GT) && !is(T_EOF)) i++;
+    accept(T_GT);
   }
 
   static int prec(Tok k) {
@@ -222,7 +328,14 @@ struct Parser {
     case T_STR: { i++; Expr* e = mk(EK::Str, l); e->sym = tk.sym; return e; }
     case T_TRUE: case T_FALSE: { i++; Expr* e = mk(EK::Bool, l); e->ival = tk.k == T_TRUE; return e; }
     case T_NULL: i++; return mk(EK::Null, l);
-    case T_IDENT: { i++; Expr* e = mk(EK::Name, l); e->sym = tk.sym; return e; }
+    case T_IDENT: {
+      i++;
+      Expr* e = mk(EK::Name, l);
+      e->sym = tk.sym;
+      if (isGeneric(e->sym) && is(T_LT)) e->targs = typeArgs();
+      else if (instName && e->sym == genName) e->targs = selfArgs;
+      return e;
+    }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
     case T_LBRACE: { Expr* e = mk(EK::Block, l); e->st = block(); return e; }
     case T_LBRACK: {
@@ -436,16 +549,22 @@ struct Parser {
         else if (k == T_RBRACK && !depth--) { i++; return true; }
       }
     }
-    return accept(T_IDENT);
+    if (!is(T_IDENT)) return false;
+    bool gen = isGeneric(t[i++].sym) && is(T_LT);
+    if (!gen) return true;
+    i++;
+    do if (!skipType()) return false; while (accept(T_COMMA));
+    return closeArgs();
   }
 
   // C-like declaration: a type followed by a name and '=' or ';'
   bool startsDecl() {
     Tok k = cur().k;
     if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN) return false;
-    u32 save = i;
+    u32 save = i, taken = gtTaken;
     bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI || at(i + 1).k == T_LPAREN || at(i + 1).k == T_COMMA);
     i = save;
+    gtTaken = taken;
     return ok;
   }
 
@@ -649,6 +768,7 @@ struct Parser {
     // no return type when the name is directly followed by '('
     if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = resultType();
     f->name = expect(T_IDENT).sym;
+    if (genName) { skipParams(); if (instName) f->name = instName; }
     params(f, nullptr);
     f->body = body();
     return f;
@@ -699,6 +819,7 @@ struct Parser {
     if (!d->isUnion) expect(T_STRUCT);
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
+    if (genName) { skipParams(); if (instName) d->name = instName; }
     // struct Derived : Base
     if (accept(T_COLON)) {
       d->baseLoc = cur().loc;
@@ -710,9 +831,10 @@ struct Parser {
       if (is(T_PUB)) { err(cur().loc, "struct members are public, 'private' makes one private"); i++; }
       bool pub = !accept(T_PRIVATE);
       // a field of a function type is a type, a name and ';'
-      u32 save = i;
+      u32 save = i, taken = gtTaken;
       bool fnField = is(T_FN) && skipType() && is(T_IDENT) && at(i + 1).k == T_SEMI;
       i = save;
+      gtTaken = taken;
       if (!fnField && (is(T_STATIC) || is(T_VIRTUAL) || is(T_FN) || is(T_INLINE))) {
         bool virt = accept(T_VIRTUAL);
         bool st = !virt && accept(T_STATIC);
@@ -729,12 +851,14 @@ struct Parser {
         member(d, f, st ? MK_STATIC : MK_METHOD, pub);
         continue;
       }
-      if (is(T_TILDE) || (is(T_IDENT) && cur().sym == d->name && at(i + 1).k == T_LPAREN)) {
+      // in a generic its own name (an instance's is another)
+      Sym own = genName ? genName : d->name;
+      if (is(T_TILDE) || (is(T_IDENT) && cur().sym == own && at(i + 1).k == T_LPAREN)) {
         bool dtor = accept(T_TILDE);
         Func* f = A.make<Func>();
         f->loc = cur().loc;
         Token& n = expect(T_IDENT);
-        if (n.k == T_IDENT && n.sym != d->name) err(n.loc, "a destructor is named after its struct, '~%s'", S(d->name));
+        if (n.k == T_IDENT && n.sym != own) err(n.loc, "a destructor is named after its struct, '~%s'", S(own));
         params(f, d);
         if (dtor && f->params.n > 1) err(f->loc, "a destructor takes no parameters");
         // Name(params) : Base(args) { ... }
@@ -809,6 +933,39 @@ struct Parser {
     panic = false;
   }
 
+  // a generic declaration: checked for its syntax (into a scratch module),
+  // its tokens kept for the instances
+  bool generic(bool pub) {
+    u32 nameAt;
+    Vec<Sym> ps;
+    if (!(is(T_STRUCT) || is(T_UNION) || is(T_FN) || is(T_INLINE)) || !genericHeader(t, i, nameAt, ps)) return false;
+    Generic* g = A.make<Generic>();
+    g->name = t[nameAt].sym;
+    g->loc = t[nameAt].loc;
+    g->pub = pub;
+    g->isStruct = is(T_STRUCT) || is(T_UNION);
+    for (u32 a = 0; a < ps.n; a++)
+      for (u32 b = 0; b < a; b++)
+        if (ps[a] == ps[b]) errorAt(g->loc, "type parameter '%s' of '%s' appears twice", S(ps[a]), S(g->name));
+    g->params = A.slice(ps);
+    Module scratch;
+    Parser q(t, scratch);
+    q.i = i;
+    q.stmtStart = i;
+    q.genName = g->name;
+    if (g->isStruct) q.structDecl();
+    else q.func();
+    for (u32 k = i; k < q.i; k++) g->toks.push(t[k]);
+    Token eof;
+    eof.k = T_EOF;
+    eof.loc = q.cur().loc;
+    g->toks.push(eof);
+    i = q.i;
+    if (q.panic) skipToFn();
+    m.generics.push(g);
+    return true;
+  }
+
   void run() {
     while (!is(T_EOF)) {
       stmtStart = i;
@@ -819,6 +976,7 @@ struct Parser {
         skipToFn();
         continue;
       }
+      if (generic(pub)) continue;
       if (is(T_STRUCT) || is(T_UNION)) {
         m.structs.push(structDecl());
         m.structs.back()->pub = pub;
@@ -854,4 +1012,33 @@ struct Parser {
 void parseTokens(Vec<Token>& toks, Module& m) {
   Parser p(toks, m);
   p.run();
+}
+
+// a parser of g's tokens for an instance: the parameters bound to args
+static void instance(Parser& p, Generic* g, Slice<Type*> args, Sym name) {
+  p.genName = g->name;
+  p.instName = name;
+  p.tparams = g->params;
+  Vec<TypeExpr*> self;
+  for (Type* a : args) {
+    TypeExpr* te = p.A.make<TypeExpr>();
+    te->k = TypeExpr::Bound;
+    te->loc = g->loc;
+    te->bound = a;
+    self.push(te);
+  }
+  p.selfArgs = p.A.slice(self);
+}
+StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name) {
+  Parser p(g->toks, m);
+  instance(p, g, args, name);
+  return p.structDecl();
+}
+Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name) {
+  Parser p(g->toks, m);
+  instance(p, g, args, name);
+  Func* f = p.func();
+  f->index = m.funcs.n;
+  m.funcs.push(f);
+  return f;
 }
