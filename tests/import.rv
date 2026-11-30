@@ -1,0 +1,15 @@
+// modules by import (a prototype: each imported file's source compiled
+// with the program): a module in a subdirectory, one imported from here and
+// from another module (loaded once), a cycle of imports, and the generics
+// of an imported module
+import mod.geo.area;
+import mod.geo.unit;
+import mod.generic;
+
+fn main() {
+    println(area(3, 4));
+    println(square(2) + unit());
+    Ring<i32> r;
+    r.put(7);
+    println(thrice(2) + r.at(0) as i64);
+}

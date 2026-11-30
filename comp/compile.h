@@ -16,6 +16,7 @@ struct CompileOptions {
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   u32 noFeatures = 0;     // target features to replace by generic code
   bool freeAtExit = false;  // destroy what compile() allocates (leak checkers)
+  Vec<const char*> importDirs;  // -I: where imports are looked for after the importer's directory
 };
 
 // source files to machine code and read-only data in o, which refers to M

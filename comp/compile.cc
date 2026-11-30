@@ -24,6 +24,7 @@ static char* readFile(const char* path, u32& len) {
 // every source's tokens, parsed once all are read (the names of generics
 // are known before parsing any file)
 static Vec<Vec<Token>> srcToks;
+static Vec<u32> srcIds;  // their srcFiles index
 static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false) {
   SrcFile sf;
   sf.name = name;
@@ -31,7 +32,48 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
   sf.len = len;
   sf.owned = owned;
   srcFiles.push(sf);
+  srcIds.push(srcFiles.n - 1);
   lexFile(srcFiles.n - 1, srcToks.add());
+}
+
+// Imports (a prototype: the source of each module, compiled with the rest):
+// 'import a.b;' loads a/b.rv from the importing file's directory, else
+// from the -I directories, each file once by its real path
+static Vec<u8> loadedPath;  // by the interned real path
+static bool loadOnce(Module& m, const char* path) {
+  char* real = realpath(path, nullptr);
+  if (!real) return false;
+  Sym r = strtab.intern(real);
+  free(real);
+  if (loadedPath.n <= r) { u32 n = loadedPath.n; loadedPath.resize(r + 1); for (u32 k = n; k < loadedPath.n; k++) loadedPath[k] = 0; }
+  if (loadedPath[r]) return true;
+  loadedPath[r] = 1;
+  u32 len;
+  const char* text = readFile(path, len);
+  parseSource(m, S(strtab.intern(path)), text, len, true);
+  return true;
+}
+static void loadImports(Module& m, const CompileOptions& opt) {
+  Vec<Import> ims;
+  for (u32 f = 0; f < srcToks.n; f++) {
+    const char* from = srcFiles[srcIds[f]].name;
+    if (from[0] == '<') continue;
+    ims.clear();
+    importsOf(srcToks[f], ims);
+    std::string_view dir = from;
+    size_t slash = dir.rfind('/');
+    dir = slash == std::string_view::npos ? std::string_view() : dir.substr(0, slash + 1);
+    for (Import& im : ims) {
+      std::string rel = std::string(S(im.path)) + ".rv";
+      bool found = loadOnce(m, (std::string(dir) + rel).c_str());
+      for (u32 k = 0; k < opt.importDirs.n && !found; k++)
+        found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str());
+      if (found) continue;
+      std::string name = S(im.path);
+      for (char& c : name) if (c == '/') c = '.';
+      errorAt(im.loc, "cannot find module '%s': no %s next to the importing file or in an -I directory", name.c_str(), rel.c_str());
+    }
+  }
 }
 
 std::string preludeSoft(bool w64, bool mul, bool div);
@@ -84,14 +126,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
-  for (const char* path : inputs) {
-    u32 len;
-    const char* text = readFile(path, len);
-    parseSource(m, path, text, len, true);
-  }
+  for (const char* path : inputs)
+    if (!loadOnce(m, path)) fatal("cannot open '%s'", path);
+  loadImports(m, opt);
   for (Vec<Token>& t : srcToks) markGenerics(t);
   for (Vec<Token>& t : srcToks) parseTokens(t, m);
   srcToks.clear();
+  srcIds.clear();
   exitOnErrors();
   sema(m, T.is64 ? 8 : 4, !opt.object);
   exitOnErrors();

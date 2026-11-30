@@ -1916,6 +1916,15 @@ fn i64 main() {
   stay as written, except 64-bit accesses on 32-bit PowerPC, which are two
   32-bit ones. CPU memory barriers for weakly ordered targets are not
   emitted. Debug information has `DW_TAG_volatile_type`.
+- **Imports** (a prototype): `import a.b;` at the top level adds the
+  module `a/b.rv` to the program, looked for next to the importing file,
+  then in the `-I DIR` directories. Each file is loaded once, by its real
+  path, however often it is imported, also when it is named on the
+  command line; imports may form cycles. The module's source is compiled
+  with the rest of the program, as if included, and its names follow the
+  visibility rules below (no qualified names yet). Precompiled modules
+  (objects carrying their interface) are to come once the library design
+  settles.
 - **Visibility:** each source file is a module. Functions, globals,
   structs, unions and enums are private to their file unless declared
   `pub` (`pub fn u32 adler32_bytes(...)`, `pub struct Random { ... }`,

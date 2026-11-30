@@ -61,6 +61,23 @@ static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps)
   return v[nameAt].k == T_IDENT && paramList(v, lt, ps) && lt + 2 * ps.n + 1 == p;
 }
 
+void importsOf(const Vec<Token>& v, Vec<Import>& out) {
+  u32 depth = 0;
+  for (u32 k = 0; k < v.n; k++) {
+    if (v[k].k == T_LBRACE) depth++;
+    else if (v[k].k == T_RBRACE && depth) depth--;
+    else if (!depth && v[k].k == T_IMPORT && (!k || v[k - 1].k == T_SEMI || v[k - 1].k == T_RBRACE)) {
+      std::string p;
+      for (u32 j = k + 1; j < v.n && v[j].k == T_IDENT; j += 2) {
+        if (!p.empty()) p += '/';
+        p += S(v[j].sym);
+        if (v[j + 1].k != T_DOT) break;
+      }
+      if (!p.empty()) out.push(Import{strtab.intern(p), v[k].loc});
+    }
+  }
+}
+
 void markGenerics(const Vec<Token>& v) {
   Vec<Sym> ps;
   u32 depth = 0, nameAt;
@@ -929,7 +946,7 @@ struct Parser {
 
   // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT)) i++;
     panic = false;
   }
 
@@ -970,6 +987,13 @@ struct Parser {
   void run() {
     while (!is(T_EOF)) {
       stmtStart = i;
+      // import a.b;: the driver loaded a/b.rv (importedFiles)
+      if (accept(T_IMPORT)) {
+        do expect(T_IDENT); while (accept(T_DOT));
+        expect(T_SEMI);
+        if (panic) skipToFn();
+        continue;
+      }
       // pub: exported and visible in all files
       bool pub = accept(T_PUB);
       if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_FN) && !is(T_INLINE) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {

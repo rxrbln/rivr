@@ -1,0 +1,5 @@
+// the unit of tests/mod/geo/area.rv, which it imports in turn
+import area;
+
+pub fn i64 unit() { 10 }
+pub fn i64 square(i64 s) { area(s, s) }

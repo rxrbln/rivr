@@ -9,6 +9,8 @@ static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
           "  -o FILE       output executable (default a.out) or object\n"
+          "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
+          "                importing file's directory\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
           "  --jit         compile into memory and run main, exits with its result\n"
@@ -62,6 +64,7 @@ int main(int argc, char** argv) {
     else if (a == "--dump-ir") opt.dumpIr = true;
     else if (a == "--dump-mir") opt.dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
+    else if (a == "-I" && i + 1 < argc) opt.importDirs.push(argv[++i]);
     else if (a == "--image-base" && i + 1 < argc) { base = strtoull(argv[++i], nullptr, 0); haveBase = true; }
     else if (a == "--no-feature" && i + 1 < argc) {
       std::string_view list = argv[++i];

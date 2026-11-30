@@ -291,6 +291,10 @@ struct Module {
 // (a generic's name followed by '<' starts type arguments); an instance
 // of g for the types args, named name, parsed into m
 void markGenerics(const Vec<Token>& toks);
+// the modules toks imports at the top level, 'import a.b;' as "a/b" with
+// the import's location
+struct Import { Sym path; Loc loc; };
+void importsOf(const Vec<Token>& toks, Vec<Import>& out);
 StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 void parseTokens(Vec<Token>& toks, Module& m);

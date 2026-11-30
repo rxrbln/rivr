@@ -1,0 +1,3 @@
+// error: cannot find module 'no.such': no no/such.rv next to the importing file or in an -I directory
+import no.such;
+fn main() {}

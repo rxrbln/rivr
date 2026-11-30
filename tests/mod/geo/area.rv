@@ -1,0 +1,5 @@
+// areas in units for tests/import.rv; imports its neighbour, which
+// imports it back
+import unit;
+
+pub fn i64 area(i64 w, i64 h) { w * h * unit() }
