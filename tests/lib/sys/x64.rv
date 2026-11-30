@@ -1,4 +1,4 @@
-// rivr - Linux system calls of x86-64: their numbers, addresses of 64 bits
+// rivr - Linux system call numbers of x86-64
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,6 +8,3 @@ pub const i64 NR_MMAP = 9;
 pub const i64 NR_MPROTECT = 10;
 pub const i64 NR_MUNMAP = 11;
 pub const i64 NR_EXIT = 60;
-
-// an address a system call returned
-pub fn *u8 sys_ptr(i64 v) { v as *u8 }

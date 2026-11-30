@@ -1,0 +1,10 @@
+// error: mismatched types: expected 'usize', found 'u64'
+// error: mismatched types: expected 'i64', found 'isize'
+// error: mismatched types: expected 'usize', found 'isize'
+fn main() {
+    u64 x = 1;
+    usize y = x;
+    isize z = 2;
+    i64 w = z;
+    usize v = z;
+}

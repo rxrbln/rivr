@@ -1,9 +1,5 @@
-// rivr - Linux system calls of 32-bit PowerPC: the numbers of powerpc.rv,
-// addresses of 32 bits
+// rivr - Linux system call numbers of 32-bit PowerPC: those of powerpc.rv
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import powerpc;
-
-// an address a system call returned, in the low word
-pub fn *u8 sys_ptr(i64 v) { (v as i32) as *u8 }

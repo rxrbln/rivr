@@ -12,6 +12,7 @@ fn main() {
     i64 s = 0;
     for (i64 i = 0; i < 100000; i += 1) { s += p[i] as i64; }
     println(s);
+    println(((p as usize) & 15) as i64);
     free(p);
     free(null);
     println(if alloc(-1) == null { 1 } else 0);

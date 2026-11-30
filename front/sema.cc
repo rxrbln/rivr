@@ -29,13 +29,16 @@ u32 Type::align() const {
   }
 }
 
-void Types::init() {
+void Types::init(u32 pb) {
+  ptrBytes = pb;
   auto mkInt = [&](u8 bits, bool sign) { Type* t = A.make<Type>(); t->kind = Type::Int; t->bits = bits; t->sign = sign; return t; };
   terr = A.make<Type>(); terr->kind = Type::Error;
   tvoid = A.make<Type>();
   tbool = A.make<Type>(); tbool->kind = Type::Bool;
   ti8 = mkInt(8, true); ti16 = mkInt(16, true); ti32 = mkInt(32, true); ti64 = mkInt(64, true);
   tu8 = mkInt(8, false); tu16 = mkInt(16, false); tu32 = mkInt(32, false); tu64 = mkInt(64, false);
+  tisize = mkInt((u8)(pb * 8), true); tusize = mkInt((u8)(pb * 8), false);
+  tisize->word = tusize->word = true;
   auto mkFloat = [&](u8 bits) { Type* t = A.make<Type>(); t->kind = Type::Float; t->bits = bits; t->sign = true; return t; };
   tf16 = mkFloat(16); tf32 = mkFloat(32); tf64 = mkFloat(64); tf128 = mkFloat((u8)128);
 }
@@ -136,6 +139,7 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Bool: snprintf(b, n, "bool"); break;
   case Type::Int:
     if (t->ed) snprintf(b, n, "%s", S(t->ed->name));
+    else if (t->word) snprintf(b, n, "%csize", t->sign ? 'i' : 'u');
     else snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits);
     break;
   case Type::Float: snprintf(b, n, "f%u", t->bits); break;
@@ -517,7 +521,8 @@ struct Sema {
     static const struct { std::string n; Type* Types::*t; } names[] = {
       {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
       {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
-      {"u64", &Types::tu64}, {"f32", &Types::tf32}, {"f64", &Types::tf64},
+      {"u64", &Types::tu64}, {"isize", &Types::tisize}, {"usize", &Types::tusize},
+      {"f32", &Types::tf32}, {"f64", &Types::tf64},
     };
     for (auto& n : names)
       if (S(s) == n.n) return types.*(n.t);
@@ -2488,8 +2493,7 @@ struct Sema {
 };
 
 void sema(Module& m, u32 ptrBytes, bool program) {
-  types.init();
-  types.ptrBytes = ptrBytes;
+  types.init(ptrBytes);
   Sema s(m);
   s.program = program;
   s.run();

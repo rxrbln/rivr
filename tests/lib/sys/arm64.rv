@@ -1,9 +1,5 @@
-// rivr - Linux system calls of AArch64: the numbers of generic.rv,
-// addresses of 64 bits
+// rivr - Linux system call numbers of AArch64: those of generic.rv
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import generic;
-
-// an address a system call returned
-pub fn *u8 sys_ptr(i64 v) { v as *u8 }

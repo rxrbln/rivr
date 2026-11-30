@@ -1,9 +1,5 @@
-// rivr - Linux system calls of 64-bit PowerPC little endian: the numbers of powerpc.rv,
-// addresses of 64 bits
+// rivr - Linux system call numbers of 64-bit PowerPC little endian: those of powerpc.rv
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import powerpc;
-
-// an address a system call returned
-pub fn *u8 sys_ptr(i64 v) { v as *u8 }

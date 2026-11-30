@@ -677,9 +677,9 @@ Working end to end on all targets:
   pages: `map`, `protect`, `unmap`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
-  RISC-V, `powerpc.rv` for the PowerPCs) and converts the addresses the
-  kernel returns to pointers of the target's width (`sys_ptr`). System
-  calls return `-errno` on every target.
+  RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
+  become pointers through `usize`. System calls return `-errno` on every
+  target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any
@@ -1628,12 +1628,20 @@ fn i64 main() {
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
-- **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
+- **Types:** `i8` to `i64`, `u8` to `u64`, `isize` and `usize`, `f32`, `f64`, `bool`, pointers `*T`,
   fixed arrays `[N]T` (`N` a positive integer constant expression,
   `[SIZE * 2]u8`; nested ones in indexing order like Go and Zig: `[3][4]f64 m`
   is indexed `m[i][j]` with `i < 3`, `j < 4`; `*[4]i32` points to an array,
   `[4]*i32` holds pointers), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
+- **isize and usize:** signed and unsigned integers of the target's
+  pointer width (64 bits, 32 on 32-bit PowerPC), for sizes, indices and
+  addresses: a pointer converts with `as` to and from them on every
+  target (otherwise only to the fixed-width integer of its size). They are
+  types of their own, as in Rust and Zig: `usize` and `u64` mix only
+  through `as` even where both have 64 bits, so code that assumes a width
+  fails to compile on every target, not only on the others. Arithmetic
+  wraps at their width; debug information names them.
 - **Builtins:** `sqrt(x)` and `fma(a, b, c)` of `f32`/`f64` (correctly
   rounded; `fma` rounds `a * b + c` once), `abs(x)`, `min(a, b)` and
   `max(a, b)` of integers and floats; the operands share one type (a

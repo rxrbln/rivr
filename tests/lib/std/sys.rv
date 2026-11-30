@@ -13,7 +13,7 @@ pub const i64 PROT_WRITE = 2;
 pub fn *u8 map(i64 n, i64 prot) {
     i64 r = syscall(NR_MMAP, 0, n, prot, 0x22, -1, 0);
     if r < 0 && r > -4096 { return null; }
-    sys_ptr(r)
+    r as usize as *u8
 }
 pub fn i64 protect(*u8 p, i64 n, i64 prot) { syscall(NR_MPROTECT, p, n, prot) }
 pub fn i64 unmap(*u8 p, i64 n) { syscall(NR_MUNMAP, p, n) }

@@ -1,4 +1,4 @@
-// rivr - Linux system calls of IA-64: their numbers, addresses of 64 bits
+// rivr - Linux system call numbers of IA-64
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,6 +8,3 @@ pub const i64 NR_WRITE = 1027;
 pub const i64 NR_MMAP = 1151;
 pub const i64 NR_MUNMAP = 1152;
 pub const i64 NR_MPROTECT = 1155;
-
-// an address a system call returned
-pub fn *u8 sys_ptr(i64 v) { v as *u8 }

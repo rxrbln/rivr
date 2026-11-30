@@ -24,6 +24,7 @@ struct Type {
   // volatile: every access of an object of this type happens as written;
   // base is the unqualified type of a qualified one (arrays: their elements)
   bool vol = false;
+  bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
   Type* base = nullptr;
   Type* volTo = nullptr;
   Type* plain() { return base ? base : this; }
@@ -41,8 +42,9 @@ struct Types {
   Arena A;
   Type *terr, *tvoid, *tbool, *ti8, *ti16, *ti32, *ti64, *tu8, *tu16, *tu32, *tu64;
   Type *tf16, *tf32, *tf64, *tf128;
+  Type *tisize, *tusize;
   u32 ptrBytes = 8;  // target pointer size
-  void init();
+  void init(u32 ptrBytes);
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
   Type* volat(Type* t);

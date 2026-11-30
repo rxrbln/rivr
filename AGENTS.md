@@ -62,6 +62,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.
 - Generics use angle brackets after the name: `struct Pair<T> { ... }`,
   `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
+- `isize`/`usize` are the integers of the target's pointer width, distinct
+  types (not aliases of `i64`/`u64` or `i32`/`u32`).
 - Bit casts are the builtin `bitcast(x)`, the result type from its context
   (like `null`); without a context it is an error.
 - `for` loops are C-style: `for (init; cond; step) body`, init a
