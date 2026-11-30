@@ -14,7 +14,7 @@ fn i64 sum2(*i64 p, i32 n) {
     while i < n { s += p[i]; i += 2; }
     s
 }
-[i64; 8] v;
+[8]i64 v;
 fn i64 main() {
     i64 k = 0;
     while k < 8 { v[k] = k; k += 1; }

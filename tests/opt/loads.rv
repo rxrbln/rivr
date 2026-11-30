@@ -6,7 +6,7 @@
 i64 g = 2;
 i64 h;
 *i64 sink;
-const [i64; 2] K = [3, 4];
+const [2]i64 K = [3, 4];
 fn i64 unknown(*i64 p, i64 x) {
     i64 a = g;
     if x > 0 { *p = 5; }

@@ -2,7 +2,7 @@
 // C-style for: declaration, assignment or no init, each part optional;
 // continue runs the step; the declared index is local to the loop; labels
 fn i64 main() {
-    [i64; 10] a = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3];
+    [10]i64 a = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3];
     i64 s = 0;
     for (i64 i = 0; i < 10; i += 1) s += a[i];
     if s != 39 { return 1; }

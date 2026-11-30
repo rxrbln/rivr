@@ -2,7 +2,7 @@
 // or through memory, also from several returns, recursion and inlining
 struct V { f64 x; f64 y; }
 struct P { i32 a; f32 b; }
-struct Big { [i64; 5] v; u8 tag; }
+struct Big { [5]i64 v; u8 tag; }
 struct Tiny { u8 a; u8 b; u8 c; }
 
 fn V add(V p, V q) { V r; r.x = p.x + q.x; r.y = p.y + q.y; r }

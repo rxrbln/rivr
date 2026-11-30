@@ -9,7 +9,7 @@ fn u8 rnd() {
     (seed >> 56) as u8
 }
 
-[u8; 20000] data;
+[20000]u8 data;
 
 fn both(*u8 p, i64 n) {
     u32 x = adler32_bytes(1, p, n);

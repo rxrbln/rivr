@@ -4,7 +4,7 @@
 fn i64 id(i64 x) { return x; }
 fn *i64 pid(*i64 p) { return p; }
 fn main() {
-    [i64; 8] arr;
+    [8]i64 arr;
     i64 a0 = id(1); i64 a1 = id(2); i64 a2 = id(3); i64 a3 = id(4);
     i64 a4 = id(5); i64 a5 = id(6); i64 a6 = id(7); i64 a7 = id(8);
     i64 a8 = id(9); i64 a9 = id(10); i64 b0 = id(11); i64 b1 = id(12);

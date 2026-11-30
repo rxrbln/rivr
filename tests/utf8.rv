@@ -9,10 +9,10 @@ fn u32 rnd() {
     (seed >> 33) as u32
 }
 
-[u8; 2100] text;
-[u8; 2100] work;
-[u8; 2100] marks;
-[u16; 2100] wide;
+[2100]u8 text;
+[2100]u8 work;
+[2100]u8 marks;
+[2100]u16 wide;
 
 // a code point as UTF-8 at text[at..], its length
 fn i64 put(i64 at, u32 cp) {
@@ -65,7 +65,7 @@ fn main() {
     i64 n = fill(2000);
     println(n);
     println(utf8_valid(&text[0], n));
-    [i64; 16] len;
+    [16]i64 len;
     len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
     len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
     u64 h = 0;

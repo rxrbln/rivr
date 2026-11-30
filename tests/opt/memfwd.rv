@@ -10,7 +10,7 @@ fn i64 fwd() {
     return x + *px;
 }
 fn i64 bytes() {
-    [u8; 4] b;
+    [4]u8 b;
     b[0] = 200;
     b[1] = b[0] + 100;
     return b[1] as i64 + b[0] as i64 - 200;

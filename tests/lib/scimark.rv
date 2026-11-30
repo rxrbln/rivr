@@ -9,7 +9,7 @@
 // needs: tests/lib/math.rv
 
 pub struct Random {
-    [i32; 17] m;
+    [17]i32 m;
     i32 seed;
     i32 i;
     i32 j;

@@ -55,7 +55,7 @@ fn main() {
     println(n0 + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8);
     f64 x0, x1, x2, x3, x4, x5, x6, x7, x8 = floats(0.5);
     printf_ln(x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8);
-    [i64; 3] arr;
+    [3]i64 arr;
     arr[0] = 7; arr[1] = 8; arr[2] = 9;
     *i64 p, Dir dir, fn i64(i64, i64) op = kinds(&arr[0]);
     println(*p); println(dir as i64); println(op(20, 22));

@@ -29,7 +29,7 @@ fn i64 fact(i64 n) {
 fn main() {
     fn i64(i64, i64) f = add;
     println(f(2, 3) + apply(sub, 10, 4) * 100);
-    [fn i64(i64, i64); 4] ops = [add, sub, mul, low];
+    [4]fn i64(i64, i64) ops = [add, sub, mul, low];
     i64 s = 0;
     i64 i = 0;
     while i < 8 { s = s * 10 + ops[i % 4](i + 3, 2) % 10; i += 1; }

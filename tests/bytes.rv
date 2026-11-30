@@ -42,7 +42,7 @@ fn dump(*u8 p, i64 n) {
     putc('\n');
 }
 fn main() {
-    [u8; 32] b;
+    [32]u8 b;
     i64 i = 0;
     while i < 32 { b[i] = (i * 37 + 11) as u8; i += 1; }
     // misaligned offsets
@@ -56,7 +56,7 @@ fn main() {
         print_u64(le64(&b[o])); putc('\n');
         o += 1;
     }
-    [u8; 24] s;
+    [24]u8 s;
     put_be32(&s[1], 0x12345678);
     put_le32(&s[5], 0x12345678);
     put_be64(&s[9], 0x0123456789abcdef);

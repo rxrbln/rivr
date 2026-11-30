@@ -17,5 +17,5 @@ fn i64 total(*i64 v, i64 n) {
     }
     s
 }
-[i64; 5] vals = [3, 9, 4, 7, 1];
+[5]i64 vals = [3, 9, 4, 7, 1];
 fn i64 main() { total(&vals[0], 5) + 29 }

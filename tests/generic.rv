@@ -19,7 +19,7 @@ fn T power<T>(T x, i64 n) { if n == 0 { 1 } else x * power(x, n - 1) }
 i64 dropped;
 
 struct Stack<T> {
-    private [T; 8] items;
+    private [8]T items;
     private i64 n;
     Stack() { n = 0; }
     ~Stack() { dropped += n; }
@@ -80,10 +80,10 @@ fn main() {
     Box<Box<Box<i64>>> bb;
     bb.v.v.v = 8;
     println(pp.b.a + bb.v.v.v);
-    println(sizeof(Pair<[u8; 3]>) as i64 + sizeof(Box<Pair<u16>>) as i64);
-    Pair<[u8; 4]> w;
-    Pair<[u8; 2 * 2]> w2;
-    Pair<[u8; FOUR]> w3;
+    println(sizeof(Pair<[3]u8>) as i64 + sizeof(Box<Pair<u16>>) as i64);
+    Pair<[4]u8> w;
+    Pair<[2 * 2]u8> w2;
+    Pair<[FOUR]u8> w3;
     w2.a[1] = 7;
     w = w2;
     w3 = w;
@@ -96,7 +96,7 @@ fn main() {
     Pair<u16> pu;
     pu.a = 40;
     println(first(pu) as i64 + total(&b) + apply(square, 12));
-    [u8; 3] arr = [1, 2, 3];
+    [3]u8 arr = [1, 2, 3];
     println(get(&arr[0], 2) as i64 + max(1, 2));
     println(if larger(null, &arr[0]) == &arr[0] { 1 } else 0);
     i64 a = 1;

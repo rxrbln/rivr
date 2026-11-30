@@ -5,7 +5,7 @@ fn i64 touch(*u8 p, i64 n) {
     return s;
 }
 fn main() {
-    [u8; 70000] buf;
+    [70000]u8 buf;
     i64 x = 7;
     const auto px = &x;
     buf[0] = 1;

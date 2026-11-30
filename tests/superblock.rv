@@ -44,7 +44,7 @@ fn i64 sums(*i64 p, i64 n) {
 }
 
 fn main() {
-    [f64; 7] x = [1.5, -2.0, 9.25, 3.0, 9.25, 0.5, 8.0];
+    [7]f64 x = [1.5, -2.0, 9.25, 3.0, 9.25, 0.5, 8.0];
     println(maxAt(&x[0], 7));
     println(maxAt(&x[0], 2));
     println(maxAt(&x[0], 1));
@@ -55,7 +55,7 @@ fn main() {
     println(walk(&a, 5));
     println(walk(&a, 99));
     println(walk(null, 1));
-    [i64; 6] w = [3, -4, 8, 1, -2, 6];
+    [6]i64 w = [3, -4, 8, 1, -2, 6];
     println(get(&w[0], 2));
     println(get(null, 1000000));
     println(sums(&w[0], 6));

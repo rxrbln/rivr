@@ -4,7 +4,7 @@
 struct Node { *Node next; i64 v; }
 *Node head = null;
 fn i64(i64) hook = null;
-[Node; 4] pool;
+[4]Node pool;
 fn i64 sum(*Node n) {
     i64 s = 0;
     while n != null { s += n.v; n = n.next; }

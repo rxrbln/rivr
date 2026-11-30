@@ -101,24 +101,24 @@ fn f64 sumd(*f64 p, i64 n) {
 }
 
 fn main() {
-    [u32; 160] a;
-    [u32; 160] b;
-    [u32; 160] c;
-    [u64; 160] a64;
-    [u64; 160] c64;
+    [160]u32 a;
+    [160]u32 b;
+    [160]u32 c;
+    [160]u64 a64;
+    [160]u64 c64;
     // own arrays per lane type, the results do not depend on byte order
-    [u8; 160] a8;
-    [u8; 160] b8;
-    [u8; 160] c8;
-    [u16; 160] a16;
-    [u16; 160] b16;
-    [u16; 160] c16;
-    [i32; 160] a32;
-    [i32; 160] c32;
-    [f32; 160] x;
-    [f32; 160] y;
-    [f64; 160] xd;
-    [f64; 160] yd;
+    [160]u8 a8;
+    [160]u8 b8;
+    [160]u8 c8;
+    [160]u16 a16;
+    [160]u16 b16;
+    [160]u16 c16;
+    [160]i32 a32;
+    [160]i32 c32;
+    [160]f32 x;
+    [160]f32 y;
+    [160]f64 xd;
+    [160]f64 yd;
     i64 i = 0;
     while i < 160 {
         a[i] = (i * 2654435761) as u32;
@@ -134,7 +134,7 @@ fn main() {
         i += 1;
     }
     // lengths around 2, 4, 8, 16 and 32 lanes, from aligned and misaligned starts
-    [i64; 20] len;
+    [20]i64 len;
     len[0] = 0; len[1] = 1; len[2] = 2; len[3] = 3; len[4] = 4; len[5] = 5; len[6] = 7; len[7] = 8;
     len[8] = 9; len[9] = 15; len[10] = 16; len[11] = 17; len[12] = 31; len[13] = 32; len[14] = 33;
     len[15] = 63; len[16] = 64; len[17] = 65; len[18] = 100; len[19] = 150;

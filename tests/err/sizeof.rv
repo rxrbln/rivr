@@ -1,6 +1,6 @@
 // error: unknown type 'Nope'
 // error: literal out of range for 'u8'
-struct Big { [u8; 300] b; }
+struct Big { [300]u8 b; }
 fn main() {
     i64 a = sizeof(Nope);
     u8 b = sizeof(Big);

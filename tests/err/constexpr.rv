@@ -5,7 +5,7 @@
 // error: shift count out of range in a constant expression
 // error: overflow of a division in a constant expression
 // error: 'f64' value out of range of 'u8' in a constant expression
-// error: index out of bounds for '[i64; 2]'
+// error: index out of bounds for '[2]i64'
 // error: a global's initializer must be a constant expression
 // error: a global's initializer must be a constant expression
 // error: a global's initializer must be a constant expression
@@ -15,7 +15,7 @@ i64 d = 1 / (2 - 2);
 u32 s = 1 << 32;
 i64 o = (-9223372036854775807 - 1) / -1;
 u8 r = 300.0 as u8;
-[i64; 2] t = [1, 2];
+[2]i64 t = [1, 2];
 *i64 p = &t[2];
 i64 c = f();
 i64 l = { 1 };

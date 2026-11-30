@@ -2,7 +2,7 @@
 // generic of a name that file declares too, and a private helper the
 // instances call
 pub struct Ring<T> {
-    private [T; 4] items;
+    private [4]T items;
     private i64 head;
     fn put(T x) { items[head & 3] = x; head = step(head); }
     fn T at(i64 k) { items[k & 3] }

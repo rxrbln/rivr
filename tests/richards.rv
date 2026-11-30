@@ -3,7 +3,7 @@
 // Martin Richards' benchmark (tests/lib/richards.rv): the packet and hold
 // counts its C version prints for 10000 and 100000 idle runs
 fn i64 main() {
-    [i64; 2] r;
+    [2]i64 r;
     i64 bad = 0;
     richards(10000, &r[0]);
     if r[0] != 23246 || r[1] != 9297 { bad += 1; }

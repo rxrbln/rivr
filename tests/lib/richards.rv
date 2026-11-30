@@ -33,11 +33,11 @@ struct Packet {
     i32 id;
     i32 kind;
     i32 a1;
-    [u8; 4] a2;
+    [4]u8 a2;
 }
 
 const *u8 alphabet = "0ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-[*Task; 11] tasktab;
+[11]*Task tasktab;
 *Task tasklist = null;
 *Task tcb = null;
 i32 taskid = 0;
@@ -226,7 +226,7 @@ pub fn richards(i64 n, *i64 out) {
     tasklist = null;
     qpktcount = 0;
     holdcount = 0;
-    [Packet; 8] pk;
+    [8]Packet pk;
     IdleTask idle(n);
     *Packet q = mkpkt(&pk[0], null, 0, K_WORK);
     q = mkpkt(&pk[1], q, 0, K_WORK);

@@ -9,8 +9,8 @@
 struct P { i64 x; i64 x; }
 struct Loop { i64 a; Loop self; }
 struct P { i64 y; }
-fn byval([i64; 2] a) {}
-fn [i64; 2] make() {}
+fn byval([2]i64 a) {}
+fn [2]i64 make() {}
 fn main() {
     P p;
     p.z = 1;

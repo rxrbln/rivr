@@ -19,7 +19,7 @@ fn set(*i64 p, i64 v) { *p = v; }
 fn i64 via_slot(i64 v) {
     i64 t = v;
     set(&t, t * 2);
-    [i64; 4] a = [t, t + 1];
+    [4]i64 a = [t, t + 1];
     a[3] = a[0] + a[1];
     a[3]
 }

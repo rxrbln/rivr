@@ -55,7 +55,7 @@ fn main() {
     File e(1, 2);
     Plain p(1);
     Locked l;
-    [File; 2] arr;
+    [2]File arr;
     auto m = a.get;
     i64 t = mk().get();
 }

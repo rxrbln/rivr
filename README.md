@@ -1608,7 +1608,7 @@ fn i64 fib(i64 n) {
 }
 
 fn i64 main() {
-    [u8; 16] buf;                 // zero-initialized stack array
+    [16]u8 buf;                 // zero-initialized stack array
     const *u8 p = &buf[0];
     i64 i = 0;
     while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
@@ -1624,8 +1624,10 @@ fn i64 main() {
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, pointers `*T`,
-  fixed arrays `[T; N]` (`N` a positive integer constant expression,
-  `[u8; SIZE * 2]`), structs and unions. `f16` and `f128` are reserved and reported as not
+  fixed arrays `[N]T` (`N` a positive integer constant expression,
+  `[SIZE * 2]u8`; nested ones in indexing order like Go and Zig: `[3][4]f64 m`
+  is indexed `m[i][j]` with `i < 3`, `j < 4`; `*[4]i32` points to an array,
+  `[4]*i32` holds pointers), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
 - **Builtins:** `sqrt(x)` and `fma(a, b, c)` of `f32`/`f64` (correctly
   rounded; `fma` rounds `a * b + c` once), `abs(x)`, `min(a, b)` and
@@ -1683,7 +1685,7 @@ fn i64 main() {
   goes to the enclosing loop. Without `default` no case may match.
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
-- **Structs:** `struct Node { i64 key; [u8; 4] tag; *Node next; }` at the
+- **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the
   top level, fields declared type first. The layout is C's (every field at
   its natural alignment, the size a multiple of the largest), so pointers
   to structs pass to and from C (the `obj` tests check it on every
@@ -1765,7 +1767,7 @@ fn i64 main() {
   pointer a constructor stored and folds a load of a function's address
   from relocated read-only data, so a virtual call on an object whose
   struct is known becomes a direct call.
-- **Unions:** `union Bits { f64 d; u64 u; [u32; 2] w; }` declares fields
+- **Unions:** `union Bits { f64 d; u64 u; [2]u32 w; }` declares fields
   that share their storage, all at offset 0, as in C: the size is the
   largest field's, rounded up to the largest alignment. Reading another
   field than the one written reinterprets the bytes. Unions are aggregates
@@ -1777,7 +1779,7 @@ fn i64 main() {
   ```
   struct Pair<T> { T a; T b; }
   fn T larger<T>(T a, T b) { if a > b { a } else b }
-  struct Stack<T> { [T; 8] items; i64 n; fn push(T x) { ... } }
+  struct Stack<T> { [8]T items; i64 n; fn push(T x) { ... } }
 
   Pair<i64> p;  Pair<Pair<*u8>> q;  Stack<f64> s;  s.push(1.5);
   larger<f64>(2.5, x);  Stack<u16>.capacity();  fn i64(i64, i64) f = larger<i64>;
@@ -1795,7 +1797,7 @@ fn i64 main() {
   and Rust generics), checked in the generic's file (its private
   helpers) and named by them, `Pair<i64>` in messages, debug information
   and symbols. Equal types are one instance however they are written
-  (`[u8; 4]`, `[u8; 2 * 2]`, `[u8; FOUR]`), and a private type of the
+  (`[4]u8`, `[2 * 2]u8`, `[FOUR]u8`), and a private type of the
   using file is a valid argument. In an instance the bare name is the
   instance (constructors, `*Node<T> next`, recursion). Instances are no
   module-level names: their functions are local symbols, so objects with
@@ -1886,7 +1888,7 @@ fn i64 main() {
   Module-level constants see no locals or parameters: a global first
   checked inside a function's signature still means the global names.
 - **Addresses in initializers:** `*i64 p = &counter;`, `&tab[3]`,
-  `&s.field`, string literals and function names (`[fn i64(i64); 2] ops =
+  `&s.field`, string literals and function names (`[2]fn i64(i64) ops =
   [twice, thrice];`), also cast with `as`, initialize pointers and
   function values. They are relocations: the linker or the JIT writes the
   address. Constant data with addresses goes to `.data.rel.ro` (read-only
@@ -1904,7 +1906,7 @@ fn i64 main() {
   change. `*volatile u32 reg = 0x10000000 as *volatile u32;` points to a
   device register, `volatile u32 status;` is a volatile global or local
   (never kept in a register), `const volatile` read-only data that is still
-  read. `volatile [u8; 4]` is an array of volatile elements, and the fields
+  read. `volatile [4]u8` is an array of volatile elements, and the fields
   of a volatile struct are volatile. Values read are not volatile; a
   pointer converts to one to the volatile type, not back (only with `as`).
   The optimizations never remove, merge, forward, fold, vectorize or
@@ -1926,13 +1928,13 @@ fn i64 main() {
   not escape. `-Wunused-function` reports unused private functions only.
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
-  (`.data`), `const [u32; 64] K = [0x428a2f98, ...];` read-only (`.rodata`).
+  (`.data`), `const [64]u32 K = [0x428a2f98, ...];` read-only (`.rodata`).
   Initializers are constant expressions and array literals of them.
   Objects export `pub` globals as data symbols, so C reads and writes
   them (the `obj` tests do on every target). Executables get a read-write
   segment, the JIT a read-write mapping. Debug information describes
   globals, so gdb prints them.
-- **Array literals:** `[u8; 5] a = [1, 2, 3];` initializes an array, the
+- **Array literals:** `[5]u8 a = [1, 2, 3];` initializes an array, the
   missing elements zero; for locals the elements may be any expressions.
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a

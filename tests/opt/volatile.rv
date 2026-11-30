@@ -22,9 +22,9 @@ fn i32 local() {
     t
 }
 fn i64 main() {
-    [u32; 4] m;
+    [4]u32 m;
     m[1] = 10;
-    [u8; 2] w;
+    [2]u8 w;
     u32 r = dev(&m[0], &w[0], 515);
     status = 1;
     status = 2;

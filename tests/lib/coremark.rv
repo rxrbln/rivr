@@ -24,7 +24,7 @@ struct CoreResults {
     i16 seed1;
     i16 seed2;
     i16 seed3;
-    [*u8; 4] memblock;
+    [4]*u8 memblock;
     u32 size;
     u32 iterations;
     u32 execs;
@@ -74,10 +74,10 @@ const i32 CORE_EXPONENT = 6;
 const i32 CORE_SCIENTIFIC = 7;
 const i32 NUM_CORE_STATES = 8;
 
-[*u8; 4] intpat = ["5012", "1234", "-874", "+122"];
-[*u8; 4] floatpat = ["35.54400", ".1234500", "-110.700", "+0.64400"];
-[*u8; 4] scipat = ["5.500e+3", "-.123e-2", "-87e+832", "+0.6e-12"];
-[*u8; 4] errpat = ["T0.3e-1F", "-T.T++Tq", "1T3.4e4z", "34.0e-T^"];
+[4]*u8 intpat = ["5012", "1234", "-874", "+122"];
+[4]*u8 floatpat = ["35.54400", ".1234500", "-110.700", "+0.64400"];
+[4]*u8 scipat = ["5.500e+3", "-.123e-2", "-87e+832", "+0.6e-12"];
+[4]*u8 errpat = ["T0.3e-1F", "-T.T++Tq", "1T3.4e4z", "34.0e-T^"];
 
 fn u8 ee_isdigit(u8 c) { if c >= '0' && c <= '9' { 1 } else { 0 } }
 
@@ -122,8 +122,8 @@ fn i32, *u8 core_state_transition(*u8 instr, *u32 transition_count) {
 }
 
 fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 step, u16 crc) {
-    [u32; 8] final_counts;
-    [u32; 8] track_counts;
+    [8]u32 final_counts;
+    [8]u32 track_counts;
     *u8 p = memblock;
     while p[0] != 0 {
         i32 fstate;
@@ -543,7 +543,7 @@ fn iterate(*CoreResults res) {
 }
 
 // TOTAL_DATA_SIZE 2000, 4-byte aligned
-[u32; 500] static_memblk;
+[500]u32 static_memblk;
 
 // main's setup for seeds and iterations, all three algorithms, then
 // iterate; out: crclist, crcmatrix, crcstate, crc

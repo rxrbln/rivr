@@ -15,10 +15,10 @@ fn i64 firstNeg(*i64 m, i64 rows, i64 cols) {
     found
 }
 fn i64 main() {
-    [i64; 12] m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
+    [12]i64 m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
     if firstNeg(&m[0], 3, 4) != 7 { return 1; }
     // rows with a zero are skipped: continue outer from inside a switch
-    [i64; 9] a = [1, 2, 3, 4, 0, 6, 7, 8, 9];
+    [9]i64 a = [1, 2, 3, 4, 0, 6, 7, 8, 9];
     i64 sum = 0;
     i64 i = 0;
     outer: while i < 3 {

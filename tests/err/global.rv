@@ -1,7 +1,7 @@
 // error: redefinition of 'g'
 // error: a global's initializer must be a constant expression
 // error: 'const' needs an initializer
-// error: 4 elements for '[u8; 3]'
+// error: 4 elements for '[3]u8'
 // error: an array is initialized by an array literal
 // error: an array literal needs an array type from its declaration
 // error: cannot assign to const 'c'
@@ -9,8 +9,8 @@ i64 v = 1;
 i64 g = v + 2;
 const i64 c;
 i64 g;
-[u8; 3] t = [1, 2, 3, 4];
-[u8; 3] u = 5;
+[3]u8 t = [1, 2, 3, 4];
+[3]u8 u = 5;
 fn main() {
     auto x = [1, 2];
     c = 3;

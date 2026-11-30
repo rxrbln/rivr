@@ -2,10 +2,10 @@
 // literals, a struct global, pointers to globals; local array literals
 i64 counter;
 u32 seed = 12345;
-const [u32; 4] K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5];
+const [4]u32 K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5];
 const f64 scale = -2.5;
-[i16; 3] hist = [-1, 2];
-struct Acc { i64 n; [u8; 3] tag; }
+[3]i16 hist = [-1, 2];
+struct Acc { i64 n; [3]u8 tag; }
 Acc acc;
 fn add(*Acc a, i64 v) { a.n += v; a.tag[1] = a.n as u8; }
 fn bump() { counter += 1; seed = seed * 1103515245 + 12345; }
@@ -17,7 +17,7 @@ fn main() {
     printf_ln(scale * 2.0);
     hist[2] = 7;
     println(hist[0] as i64 * 100 + hist[1] as i64 * 10 + hist[2] as i64);
-    [u8; 5] loc = [1, 2, 3];
+    [5]u8 loc = [1, 2, 3];
     println(loc[2] as i64 * 10 + loc[4] as i64);
     add(&acc, 40);
     add(&acc, 2);

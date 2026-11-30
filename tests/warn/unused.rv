@@ -5,7 +5,7 @@ fn main() {
     i64 a = 1;
     i64 b = 2;
     b = 3;
-    [u8; 4] buf;
+    [4]u8 buf;
     buf[1] = 7;
     i64 _ignored = 4;
     i64 c = 5;

@@ -187,11 +187,12 @@ struct Parser {
       expect(T_RPAREN);
       te->params = A.slice(ps);
     } else if (accept(T_LBRACK)) {
+      // [N]T: the lengths of nested arrays in indexing order
       te->k = TypeExpr::Array;
-      te->elem = type();
-      expect(T_SEMI);
+      if (is(T_RBRACK)) err(cur().loc, "an array type needs its length, '[N]T'");
       te->lenExpr = expr();
       expect(T_RBRACK);
+      te->elem = type();
     } else {
       Token& n = expect(T_IDENT);
       te->name = n.sym;
@@ -539,14 +540,13 @@ struct Parser {
       return accept(T_RPAREN);
     }
     if (accept(T_LBRACK)) {
-      if (!skipType() || !accept(T_SEMI)) return false;
-      // the length: tokens up to the matching ']'
+      // the length: tokens up to the matching ']', then the element type
       for (u32 depth = 0;; i++) {
         Tok k = cur().k;
         if (k == T_EOF || k == T_SEMI || k == T_LBRACE || k == T_RBRACE) return false;
         if (k == T_LBRACK || k == T_LPAREN) depth++;
         else if (k == T_RPAREN && !depth--) return false;
-        else if (k == T_RBRACK && !depth--) { i++; return true; }
+        else if (k == T_RBRACK && !depth--) { i++; return skipType(); }
       }
     }
     if (!is(T_IDENT)) return false;

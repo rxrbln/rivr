@@ -157,7 +157,7 @@ static void typeStr(Type* t, char* b, size_t n) {
   case Type::Array: {
     char e[96];
     typeStr(t->elem, e, sizeof e);
-    snprintf(b, n, "[%s; %llu]", e, (unsigned long long)t->len);
+    snprintf(b, n, "[%llu]%s", (unsigned long long)t->len, e);
     break;
   }
   }

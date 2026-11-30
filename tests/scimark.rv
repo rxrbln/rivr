@@ -9,19 +9,19 @@ fn u64 hash(*f64 p, i64 n) {
     h
 }
 
-[f64; 2048] fftx;
-[f64; 10000] g;
-[*f64; 100] grow;
-[f64; 1000] sx;
-[f64; 1000] sy;
-[f64; 5000] val;
-[i32; 5000] col;
-[i32; 1001] row;
-[f64; 10000] la;
-[f64; 10000] llu;
-[*f64; 100] arow;
-[*f64; 100] lurow;
-[i32; 100] pivot;
+[2048]f64 fftx;
+[10000]f64 g;
+[100]*f64 grow;
+[1000]f64 sx;
+[1000]f64 sy;
+[5000]f64 val;
+[5000]i32 col;
+[1001]i32 row;
+[10000]f64 la;
+[10000]f64 llu;
+[100]*f64 arow;
+[100]*f64 lurow;
+[100]i32 pivot;
 
 fn main() {
     Random R;

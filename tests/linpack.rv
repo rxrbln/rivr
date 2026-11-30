@@ -6,9 +6,9 @@
 // contraction: IEEE double operations in the same order on every target
 fn u64 bits(f64 x) { bitcast(x) }
 
-[f64; 40000] a;
-[f64; 200] b;
-[i32; 200] ipvt;
+[40000]f64 a;
+[200]f64 b;
+[200]i32 ipvt;
 
 fn solve(i32 job, i32 roll) {
     f64 norma = 0.0;
