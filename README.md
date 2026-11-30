@@ -820,6 +820,17 @@ IA-64 backend:
   speculation, and speculation stays only where its schedule is shorter
   (check loads take load ports too). No control speculation (`ld.s`/`chk.s`):
   the scheduler does not move loads across branches.
+- Superblock scheduling (Hwu et al., "The superblock", J. Supercomputing
+  1993): the blocks after one that only their fall-through enters are
+  scheduled with it as one region; its conditional branches and returns
+  are side exits. An instruction moves above one only without effects
+  (no store, call or plain load) and writing only registers dead at the
+  exit's target (returns: their values and the preserved registers). A
+  load after an exit may become `ld.sa` (control and data speculative)
+  and move above it: its `ld.c.clr` check stays, and loads again where a
+  deferred fault or a store left no ALAT entry, so no recovery code is
+  needed. The liveness maps the calls' output registers through the
+  frame's renaming (`alloc`).
 - Shrink-wrapping (Chow, PLDI 1988; LLVM's ShrinkWrap): `b0` and
   `ar.pfs` (calls), `ar.lc` and the rotating predicates (counted loops)
   and the stack frame are each saved in the nearest common dominator of
@@ -1188,6 +1199,24 @@ cycles (millions):
 | adler32 | 3.79 | 2.27 | 2.04 | 2.04 |
 | vector | 1.10 | 0.87 | 0.63 | 0.63 |
 | mul32 | 2.49 | 1.19 | 1.17 | 1.17 |
+
+The bundling, register, loop, call and scheduling steps at `-O2`, in
+modeled cycles (millions; the qemu model has no branch prediction, so
+counted loops show only their setup):
+
+| test | before | bundling per cycle | template pairs | 32-bit counted loops | shrink-wrapping | superblocks | total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sha256 | 43.120 | 43.152 | 43.152 | 43.185 | 43.185 | 43.185 | +0.2% |
+| dhrystone | 0.142 | 0.142 | 0.142 | 0.142 | 0.142 | 0.140 | -1.4% |
+| coremark | 6.250 | 6.212 | 6.212 | 6.389 | 6.384 | 6.367 | +1.9% |
+| richards | 41.406 | 41.048 | 41.048 | 41.048 | 40.938 | 39.194 | -5.3% |
+| linpack | 25.428 | 25.427 | 25.427 | 20.404 | 20.376 | 20.316 | -20.1% |
+| scimark | 15.857 | 15.853 | 15.853 | 15.827 | 15.827 | 15.806 | -0.3% |
+| image | 0.702 | 0.702 | 0.702 | 0.698 | 0.698 | 0.697 | -0.6% |
+| utf8 | 0.900 | 0.898 | 0.898 | 0.887 | 0.887 | 0.878 | -2.5% |
+| adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | +0.0% |
+| vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | -0.3% |
+| mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | +0.0% |
 
 ### UTF-8 kernels
 

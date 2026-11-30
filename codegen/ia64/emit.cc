@@ -472,6 +472,8 @@ struct Ins {
   i64 moff = 0;
   u16 rd[8], wr[8];
   i32 target = -1;   // block of an IP-relative branch
+  bool cspec = false; // ld.sa: may cross side exits (its check stays)
+  bool ret = false;   // br.ret
   i32 rel = -1;      // pending relocation
   u32 line = 0, file = 0;
   // the rotating predicates p16-p63 are one resource
@@ -1015,7 +1017,7 @@ struct IaEmitter : Emitter {
       c.flags = SF_CALL;
       break;
     }
-    case P_RET: { Ins& x = add(U_B, brRet(0)); x.r(RES_B); x.r(RES_PFS); x.w(RES_CFM); break; }
+    case P_RET: { Ins& x = add(U_B, brRet(0)); x.r(RES_B); x.r(RES_PFS); x.w(RES_CFM); x.ret = true; break; }
     case P_ENTRY: break;
     default: fatal("internal: no IA-64 encoding of operation %u", m.op);
     }
@@ -1058,6 +1060,7 @@ struct IaEmitter : Emitter {
   Vec<u32> speculate(const Vec<u32>& R0) {
     Vec<u32> R, mems;
     Vec<i32> lw, ver;
+    const RegSet* exitL = nullptr;  // live at the last side exit
     lw.resize(RES_COUNT);
     lw.fill(-1);
     ver.resize(R0.n);
@@ -1079,10 +1082,16 @@ struct IaEmitter : Emitter {
           must |= a == 2;
         }
         mems.push(j);
-        if (plain && may && !must) {
+        // after a side exit whose target does not read its result: ld.sa,
+        // above the exit too (a deferred fault or a store leaves no ALAT
+        // entry, the check loads again where the load was: no recovery)
+        bool ctl = exitL && !ins[x].qp;
+        for (u32 w = 0; w < ins[x].nw && ctl; w++) ctl &= ins[x].wr[w] < RES_P && !exitL->has(ins[x].wr[w]);
+        if (plain && !must && (may || ctl)) {
           Ins c = ins[x];
-          ins[x].bits = (ins[x].bits & ~fld(63, 30, 6)) | fld(x6 + 8, 30, 6);
+          ins[x].bits = (ins[x].bits & ~fld(63, 30, 6)) | fld(x6 + (ctl ? 0x0c : 8), 30, 6);
           ins[x].flags |= SF_ADV;
+          ins[x].cspec = ctl;
           c.bits = (c.bits & ~fld(63, 30, 6)) | fld(x6 + 0x20, 30, 6);
           c.flags = SF_LOAD | SF_CHECK;
           c.lat = 1;
@@ -1093,8 +1102,20 @@ struct IaEmitter : Emitter {
         }
       }
       for (u32 k = 0; k < ins[x].nw; k++) lw[ins[x].wr[k]] = (i32)j;
+      if (ins[x].unit == U_B) exitL = exitLive(ins[x]);
     }
     return R;
+  }
+  // the registers live at a side exit e: at its block or a return
+  const RegSet* exitLive(const Ins& e) { return e.ret ? &retLive : e.target >= 0 ? &liveIn[(u32)e.target] : nullptr; }
+  // whether x may move above side exit e (superblocks)
+  bool crosses(const Ins& x, const Ins& e) {
+    const RegSet* L = exitLive(e);
+    if (!L || x.unit == U_B || (x.flags & (SF_STORE | SF_CALL | SF_BARRIER | SF_FIRST | SF_CHECK))) return false;
+    if ((x.flags & SF_LOAD) && !x.cspec) return false;
+    for (u32 k = 0; k < x.nw; k++)
+      if (x.wr[k] >= RES_P || L->has(x.wr[k])) return false;
+    return true;
   }
   // speculation only where it shortens the region's schedule (checks
   // take load ports)
@@ -1113,7 +1134,7 @@ struct IaEmitter : Emitter {
     if (R.n > R0.n) {
       Vec<u32> spec, smeta;
       if (listSchedule(R, spec, smeta) < c0) { for (u32 k = 0; k < spec.n; k++) { seq.push(spec[k]); meta.push(smeta[k]); } return; }
-      for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; }
+      for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; ins[R0[k]].cspec = false; }
     }
     for (u32 k = 0; k < plain.n; k++) { seq.push(plain[k]); meta.push(pmeta[k]); }
   }
@@ -1130,8 +1151,15 @@ struct IaEmitter : Emitter {
     Vec<i32> ver;
     ver.resize(n);
     auto dep = [&](u32 i, u32 j, u8 l) { succ[i].push(Dep{j, l}); pred[j].push(Dep{i, l}); npred[j]++; };
+    // side exits of a superblock: what follows one crosses it only without
+    // effects (no store, call, barrier, branch, plain load) and writing
+    // only registers dead at its target
+    Vec<u32> exits;
     for (u32 j = 0; j < n; j++) {
       const Ins& x = ins[R[j]];
+      if (x.unit != U_B)
+        for (u32 q = exits.n; q-- > 0;)
+          if (!crosses(x, ins[R[exits[q]]])) { dep(exits[q], j, 0); break; }
       // accesses wait for the earlier ones they may overlap, one a store
       if (x.flags & (SF_LOAD | SF_STORE)) {
         ver[j] = x.mk == MK_BASE ? lastW[x.mbase] : 0;
@@ -1166,8 +1194,10 @@ struct IaEmitter : Emitter {
         lastW[r] = (i32)j;
       }
       // branches stay last
-      if (x.unit == U_B)
-        for (u32 i = 0; i < j; i++) dep(i, j, 0);
+      if (x.unit == U_B) {
+        for (u32 i = exits.n ? exits.back() : 0; i < j; i++) dep(i, j, 0);
+        exits.push(j);
+      }
     }
     for (u32 r : touched) { lastW[r] = -1; readers[r].clear(); }
     height.resize(n);
@@ -1526,19 +1556,38 @@ struct IaEmitter : Emitter {
   }
   // physical registers live into each block, from Target::operands
   Vec<RegSet> liveIn;
-  void liveness() {
+  // rets: returns read the preserved registers (r1, r4-r7, sp, tp, f2-f5,
+  // f16-f31), for code moved above side exits
+  RegSet retLive;
+  void liveness(bool rets = false) {
     u32 nb = f.blocks.n;
     Vec<RegSet> use, def;
     use.resize(nb);
     def.resize(nb);
+    liveIn.clear();
     liveIn.resize(nb);
+    retLive = RegSet();
     Vec<u32> us, ds;
     bool clob;
+    // the outputs of calls (OUT0 + k in their operands) after the inputs
+    // and locals of the frame (finalize() renamed them, alloc gives sol)
+    u32 sol = 0;
+    for (MInst& m : f.blocks[0].insts) if (m.op == ALLOC) sol = (u32)(m.imm >> 8 & 255);
+    auto mapOut = [&](Vec<u32>& v, u32 from) { for (u32 k = from; k < v.n; k++) if (v[k] >= OUT0 && v[k] < F0) v[k] = 32 + sol + (v[k] - OUT0); };
     for (u32 b = 0; b < nb; b++)
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG) continue;
         us.clear(); ds.clear();
         T.operands(m, us, ds, clob);
+        mapOut(us, m.nu);
+        mapOut(ds, m.nd);
+        if (rets && m.op == P_RET) {
+          for (u32 r = 1; r < 32; r++) {
+            if (!T.ri.callerSaved.has(r)) us.push(r);
+            if (r >= 2 && !T.ri.callerSaved.has(F0 + r)) us.push(F0 + r);
+          }
+          for (u32 u : us) if (u < NPHYS) retLive.set(u);
+        }
         for (u32 u : us) if (u < NPHYS && !def[b].has(u)) use[b].set(u);
         for (u32 d : ds) if (d < NPHYS) def[b].set(d);
         if (clob)
@@ -2193,14 +2242,28 @@ struct IaEmitter : Emitter {
     boff.resize(nb + 1);
     start();
     group.clear();
+    // superblocks (Hwu et al., "The superblock", J. Supercomputing 1993):
+    // the blocks after one that only its fall-through enters, scheduled
+    // with it, its conditional branches side exits (crosses())
+    if (f.level) liveness(true);
+    Vec<u32> sbEnd;
+    sbEnd.resize(nb);
     for (u32 b = 0; b < nb; b++) {
       if (isTable[b]) continue;
       if (target[b] && n) { close(false); start(); }
-      boff[b] = out.n * 16;
+      u32 e = b;
+      if (f.level && !kernel[b])
+        while (e + 1 < nb && !isTable[e + 1] && !target[e + 1] && !kernel[e + 1]) {
+          u32 l = first[e + 1];
+          if (l > first[e] && ins[l - 1].unit == U_B && !ins[l - 1].qp) break;
+          e++;
+        }
+      for (u32 q = b; q <= e; q++) { boff[q] = out.n * 16; sbEnd[q] = q; }
+      sbEnd[b] = e;
       seq.clear();
       meta.clear();
       region.clear();
-      for (u32 k = first[b]; k < first[b + 1]; k++) {
+      for (u32 k = first[b]; k < first[e + 1]; k++) {
         if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) { region.push(k); continue; }
         if (!kernel[b]) schedule(region, seq, meta);
         else for (u32 q : region) unscheduled(q, seq, meta);
@@ -2217,13 +2280,15 @@ struct IaEmitter : Emitter {
         placeCycle(&seq[p], &pre[0], q - p);
         p = q;
       }
+      b = e;
     }
     close(false);
     // blocks that start in an open bundle begin at its offset
     for (u32 b = 0; b < nb; b++)
-      if (!isTable[b] && first[b] < first[b + 1]) {
+      if (!isTable[b] && first[b] < first[sbEnd[b] + 1]) {
+        // a superblock's head at its first instruction (moved from its blocks)
         u32 lo = ~0u;
-        for (u32 k = first[b]; k < first[b + 1]; k++) if (where[k] >> 2 < lo) lo = where[k] >> 2;
+        for (u32 k = first[b]; k < first[sbEnd[b] + 1]; k++) if (where[k] >> 2 < lo) lo = where[k] >> 2;
         boff[b] = lo * 16;
       }
     // jump tables after the code
