@@ -820,6 +820,14 @@ IA-64 backend:
   speculation, and speculation stays only where its schedule is shorter
   (check loads take load ports too). No control speculation (`ld.s`/`chk.s`):
   the scheduler does not move loads across branches.
+- Shrink-wrapping (Chow, PLDI 1988; LLVM's ShrinkWrap): `b0` and
+  `ar.pfs` (calls), `ar.lc` and the rotating predicates (counted loops)
+  and the stack frame are each saved in the nearest common dominator of
+  the blocks needing them, raised to the first dominator whose region is
+  closed and loop free (`savePoint`, `codegen/frame.h`), and restored only
+  before the returns it dominates; `alloc` stays at the entry. CoreMark's
+  `calc_func`, called per list comparison, returns from its fast path
+  without saving anything.
 - Bundling per scheduler cycle: the instructions of a cycle go into the
   bundles in the order (of those their same-cycle dependences allow) that
   occupies the fewest slots, tried on the bundler state (GCC minimizes

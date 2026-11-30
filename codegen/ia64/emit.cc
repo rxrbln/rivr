@@ -219,6 +219,24 @@ void IA64::finalize(MFunc& f) {
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
 
+  // the blocks that need each part of the frame (shrink-wrapped below):
+  // calls b0 and ar.pfs, counted loops ar.lc and the rotating predicates,
+  // the stack frame its slots, stack arguments, calls (their scratch
+  // area) and the preserved float registers
+  u32 nb = f.blocks.n;
+  Vec<u8> needC, needL, needF;
+  needC.resize(nb); needL.resize(nb); needF.resize(nb);
+  needC.fill(0); needL.fill(0); needF.fill(0);
+  for (u32 b = 0; b < nb; b++)
+    for (MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG) continue;
+      bool call = m.op == P_CALL || m.op == P_CALLR;
+      needC[b] |= call;
+      needL[b] |= m.op == MOVTLC;
+      bool st = call || (m.flags & (MF_FRAME | MF_INARG));
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++) st |= m.r[j] == SP || (m.r[j] >= F16 && m.r[j] <= F31);
+      needF[b] |= st;
+    }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
       if (m.flags & MF_DBG) {
@@ -231,39 +249,66 @@ void IA64::finalize(MFunc& f) {
       else if (m.flags & MF_INARG) m.imm += F;
       m.flags &= MF_DBG | MF_VOL;
     }
-  Vec<MInst> pro;
+  // alloc at the entry (values in stacked registers live across all
+  // paths); the parts saved where their blocks need them (savePoint), each
+  // restored before the returns its save dominates
+  Vec<i32> idom;
+  blockDominators(f, idom);
+  u32 sC = calls ? savePoint(f, idom, needC) : 0, sL = lc ? savePoint(f, idom, needL) : 0, sF = F ? savePoint(f, idom, needF) : 0;
+  Vec<MInst> proA, proC, proL, proF;
   if (alloc) {
     MInst a = mP(ALLOC);
     a.nd = 1;
     a.r[0] = pfs;
     a.imm = (i64)(nin + nloc + nout) | (i64)(nin + nloc) << 8;
-    pro.push(a);
+    proA.push(a);
   }
-  if (calls) { MInst m = mP(MOVFB0); m.nd = 1; m.r[0] = rp; pro.push(m); }
+  if (calls) { MInst m = mP(MOVFB0); m.nd = 1; m.r[0] = rp; proC.push(m); }
   if (lc) {
-    MInst m = mP(MOVFLC); m.nd = 1; m.r[0] = lcs; pro.push(m);
-    MInst p = mP(MOVFPR); p.nd = 1; p.r[0] = prs; pro.push(p);
+    MInst m = mP(MOVFLC); m.nd = 1; m.r[0] = lcs; proL.push(m);
+    MInst p = mP(MOVFPR); p.nd = 1; p.r[0] = prs; proL.push(p);
   }
-  if (F) pro.push(mI(ADDS, SP, SP, -F));
-  for (auto& s : saved) pro.push(mS(STFSP, SP, s.first, s.second));
-  insertFrame(f, pro, P_RET, [&](Vec<MInst>& epi) {
-    for (auto& s : saved) epi.push(mI(LDFF, s.first, SP, s.second));
-    if (F) epi.push(mI(ADDS, SP, SP, F));
-    if (lc) {
-      MInst m = mP(MOVTLC); m.nu = 1; m.r[0] = lcs; epi.push(m);
-      MInst p = mP(MOVTPR); p.nu = 1; p.r[0] = prs; epi.push(p);
+  if (F) proF.push(mI(ADDS, SP, SP, -F));
+  for (auto& s : saved) proF.push(mS(STFSP, SP, s.first, s.second));
+  // the saves of a block, the entry's after P_ENTRY and alloc
+  for (u32 b = 0; b < nb; b++) {
+    Vec<MInst> pro;
+    if (!b) for (MInst& m : proA) pro.push(m);
+    if (calls && sC == b) for (MInst& m : proC) pro.push(m);
+    if (lc && sL == b) for (MInst& m : proL) pro.push(m);
+    if (F && sF == b) for (MInst& m : proF) pro.push(m);
+    for (MInst& m : pro) { m.line = f.line; m.file = f.file; }
+    u32 at = b ? 0 : 1;
+    for (u32 k = 0; k < pro.n; k++) f.blocks[b].insts.insert(at + k, pro[k]);
+  }
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      if (mb.insts[k].op != P_RET) continue;
+      Vec<MInst> epi;
+      if (F && blockDominates(idom, sF, b)) {
+        for (auto& s : saved) epi.push(mI(LDFF, s.first, SP, s.second));
+        epi.push(mI(ADDS, SP, SP, F));
+      }
+      if (lc && blockDominates(idom, sL, b)) {
+        MInst m = mP(MOVTLC); m.nu = 1; m.r[0] = lcs; epi.push(m);
+        MInst p = mP(MOVTPR); p.nu = 1; p.r[0] = prs; epi.push(p);
+      }
+      if (calls && blockDominates(idom, sC, b)) {
+        MInst m = mP(MOVTPFS);
+        m.nu = 1;
+        m.r[0] = pfs;
+        epi.push(m);
+        MInst r = mP(MOVTB0);
+        r.nu = 1;
+        r.r[0] = rp;
+        epi.push(r);
+      }
+      for (MInst& m : epi) { m.line = mb.insts[k].line; m.file = mb.insts[k].file; }
+      for (u32 j = 0; j < epi.n; j++) mb.insts.insert(k + j, epi[j]);
+      k += epi.n;
     }
-    if (calls) {
-      MInst m = mP(MOVTPFS);
-      m.nu = 1;
-      m.r[0] = pfs;
-      epi.push(m);
-      MInst b = mP(MOVTB0);
-      b.nu = 1;
-      b.r[0] = rp;
-      epi.push(b);
-    }
-  });
+  }
 }
 
 u32 IA64::dwarfReg(u32 r) { return r; }
