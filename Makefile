@@ -7,14 +7,16 @@ CXXFLAGS ?= -O2 -g
 CXXFLAGS += -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
 
 SRC := $(shell find comp front codegen -name "*.cc" | sort)
-OBJ := $(SRC:%.cc=build/%.o)
+# the build tree: build, or objs/cross/T for other hosts
+BUILD ?= build
+OBJ := $(SRC:%.cc=$(BUILD)/%.o)
 
-all: build/rivr
+all: $(BUILD)/rivr
 
-build/rivr: $(OBJ)
+$(BUILD)/rivr: $(OBJ)
 	$(CXX) $(LDFLAGS) -o $@ $^
 
-build/%.o: %.cc
+$(BUILD)/%.o: %.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
@@ -41,9 +43,23 @@ else
 	RIVR=build/rivr BENCH_OPT="$(BENCH_OPT)" tests/bench/kernels.sh
 endif
 
+# rivr built statically for other hosts: tests/run.sh runs their JIT under
+# qemu (objs/cross/T/rivr --jit); T2's cross toolchains by default
+T2 ?= /srv/t2/build
+CROSS_arm64 ?= $(T2)/arm64-desktop-26.9-desktop-arm64-linux/TOOLCHAIN/cross/bin/aarch64-t2-linux-gnu-g++
+CROSS_rv64 ?= $(T2)/riscv64-rva23-desktop-26.9-desktop-riscv64-rva23-linux/TOOLCHAIN/cross/bin/riscv64-t2-linux-gnu-g++
+CROSS_ppc64be ?= $(T2)/ppc64-desktop-26.9-desktop-powerpc64-power4-linux/TOOLCHAIN/cross/bin/powerpc64-t2-linux-gnu-g++
+CROSS_ppc ?= $(CROSS_ppc64be) -m32 -mcpu=750
+CROSS_ia64 ?= $(T2)/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin/ia64-t2-linux-gnu-g++
+# (ppc is left out: T2's 32-bit libstdc++ needs POWER4 instructions, fcfid,
+# which no qemu-ppc CPU has; ppc64 has no little-endian toolchain)
+CROSS_TARGETS ?= arm64 rv64 ppc64be ia64
+cross:
+	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
+
 clean:
 	rm -rf build tmp
 
-.PHONY: all test test-all bench clean
+.PHONY: all test test-all bench cross clean
 
 -include $(OBJ:.o=.d)

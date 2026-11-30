@@ -23,6 +23,8 @@ const char* hostTarget() {
   return "ppc64be";
 #elif defined(__powerpc__) && !defined(__NO_FPRS__)
   return "ppc";
+#elif defined(__ia64__)
+  return "ia64";
 #else
   return nullptr;
 #endif
@@ -45,6 +47,18 @@ struct jit_descriptor {
 enum { JIT_NOACTION = 0, JIT_REGISTER_FN, JIT_UNREGISTER_FN };
 jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
 void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile("" ::: "memory"); }
+}
+
+// written code visible to instruction fetch; IA-64 needs fc.i per line
+// (32 bytes at least) and sync.i, srlz.i: __builtin___clear_cache compiles
+// to nothing there
+static void flushCode(u8* p, u64 n) {
+#if defined(__ia64__)
+  for (u64 k = 0; k < n; k += 32) __asm__ volatile("fc.i %0" :: "r"(p + k) : "memory");
+  __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
+#else
+  __builtin___clear_cache((char*)p, (char*)p + n);
+#endif
 }
 
 static void gdbNotify(jit_code_entry* e, u32 action) {
@@ -72,7 +86,7 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   if (mprotect(base, textSize, PROT_READ | PROT_EXEC) ||
       (roSize && mprotect(base + textSize, roSize, PROT_READ)))
     fatal("cannot protect JIT code");
-  __builtin___clear_cache((char*)base, (char*)base + o.text.n);
+  flushCode(base, o.text.n);
   if (!debug) return;
   buildElf(symfile, o, T, L, true);
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
@@ -95,13 +109,18 @@ JitImage::~JitImage() {
   if (base) munmap(base, size);
 }
 
-// ELFv1 calls go through a function descriptor, rivr code needs no TOC
-#if defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)
+// ELFv1 and IA-64 calls go through a function descriptor (entry, TOC or
+// gp): rivr code needs no TOC and no gp
+#if (defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)) || defined(__ia64__)
+// (the barrier hides the descriptor's origin: GCC's IA-64 backend turned a
+// call through it into a direct call of its address)
 template <class F> static F fnPtr(void* code) {
-  static thread_local void* desc[3];
+  static void* desc[3];
   desc[0] = code;
   desc[1] = desc[2] = nullptr;
-  return (F)(void*)desc;
+  void* d = desc;
+  __asm__ volatile("" : "+r"(d) :: "memory");
+  return (F)d;
 }
 #else
 template <class F> static F fnPtr(void* code) { return (F)code; }

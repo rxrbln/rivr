@@ -114,7 +114,7 @@ run_test() {
 	flags=$(sed -n 's,^// flags: *,,p' $t)
 	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
 	if [ "$MODE" = jit ]; then
-		$RIVR --jit --target $TARGET $OPT $flags $srcs > $OUT/$n.out 2> $OUT/$n.err
+		${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
@@ -323,6 +323,14 @@ for TARGET in $TARGETS; do
 				fi
 			fi
 			echo "$TARGET $OPT jit: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		# the JIT of another target: rivr built for it (make cross), in qemu
+		elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
+			pass=0 fail=0
+			MODE=jit JITRIVR="$RUN objs/cross/$TARGET/rivr"
+			run_all
+			JITRIVR=
+			echo "$TARGET $OPT jit (qemu): $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))
 		fi
 	done

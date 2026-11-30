@@ -66,7 +66,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
-| `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF |
+| `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -832,6 +832,7 @@ IA-64 backend:
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
+make cross            # rivr for arm64, rv64, ppc64be, ia64 (static): make test runs their JIT under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
@@ -887,7 +888,10 @@ The run tests repeat in more modes:
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.
 - `jit`: in-process with `--jit`, on the host target. This mode also
-  includes the gdb check of JIT code.
+  includes the gdb check of JIT code. For the other targets it runs under
+  qemu with `objs/cross/T/rivr --jit` when `make cross` has built rivr
+  for them (T2's cross toolchains by default, `CROSS_T` and
+  `CROSS_TARGETS` choose others).
 
 Tests in `tests/err/` must fail to compile, and tests in `tests/warn/` must
 compile with warnings. Every `// error:` or `// warning:` comment must match
@@ -1903,9 +1907,14 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - Errors still end the process (`fatal`, `exitOnErrors`).
   - The string, source file and type tables are process-wide, so rivr
     cannot run as an embedded library yet.
-  - It is tested natively on x86-64 only. On the other hosts it relies on
-    `__builtin___clear_cache` and the ABI code paths, including function
-    descriptors for ELFv1 ppc64 big endian, which have not run yet.
+  - It runs natively on x86-64 (with gdb) and under qemu on AArch64,
+    RISC-V 64, PowerPC 64 big endian and IA-64, with rivr itself built for
+    them (`make cross`). Not yet: 32-bit PowerPC (T2's 32-bit libstdc++
+    needs POWER4's `fcfid`, which no qemu-ppc CPU has), PowerPC 64 little
+    endian (no toolchain) and the ELFv1 function descriptors. IA-64 calls
+    `main` through a descriptor (entry, gp 0) and makes the code visible to
+    instruction fetch by `fc.i` per 32 bytes, `sync.i`, `srlz.i`
+    (`__builtin___clear_cache` is empty there).
 - Objects, current scope:
   - An object holds everything compiled into it, the runtime library
     sources included. Two objects built from the same runtime sources
@@ -1915,7 +1924,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     TOC-restoring `nop`s on ppc64.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
-- IA-64, current scope: no JIT, no DWARF call frames or variable
+- IA-64, current scope: no DWARF call frames or variable
   locations (line rows only), no control speculation; no vector compares
   or f64 lanes; the scheduler does not cross
   blocks.
