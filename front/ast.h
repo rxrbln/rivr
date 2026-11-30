@@ -6,6 +6,7 @@
 
 struct StructDecl;
 struct EnumDecl;
+struct Generic;
 
 struct Type {
   enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Fn, Error } kind = Void;
@@ -183,6 +184,8 @@ struct StructDecl {
   bool multi = false;    // the hidden struct of a function's results
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name
+  Generic* gen = nullptr;          // an instance: its generic and arguments
+  Slice<Type*> genArgs;
   const char* what() const { return isUnion ? "union" : "struct"; }
 };
 
@@ -269,6 +272,7 @@ struct Generic {
   bool isStruct = false;
   Slice<Sym> params;
   Vec<Token> toks;  // from 'struct', 'union', 'inline' or 'fn' on, then the end
+  Func* decl = nullptr;  // a function: as written (its parameters' types for inference)
   struct Inst { Slice<Type*> args; StructDecl* sd; Func* fn; };
   Vec<Inst> insts;
   Generic* nextSame = nullptr;

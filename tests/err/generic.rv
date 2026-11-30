@@ -1,9 +1,12 @@
 // error: redefinition of generic 'Pair'
+// error: redefinition of 'twice'
 // error: 'Pair' takes 1 type argument, given 2
 // error: generic 'Pair' needs type arguments, 'Pair<...>'
 // error: generic function 'larger' is not a type
 // error: generic struct 'Pair' is not a function
 // error: mismatched types: expected 'Box<i64>', found 'Box<i32>'
+// error: type parameter 'T' of 'larger' is 'i32' by an earlier argument, here 'i64'
+// error: cannot infer type parameter 'T' of 'zero' from the arguments, give it: 'zero<...>(...)'
 // error: a struct result ends the body only as an expression
 // error: cannot compare values of type 'Plain'
 // error: instances of 'deep' nested more than 64 deep
@@ -12,6 +15,9 @@ union Pair<U> { U a; }
 struct Box<T> { T v; }
 struct Plain { i64 x; }
 fn T larger<T>(T a, T b) { if a > b { a } else b }
+fn T twice<T>(T x) { x + x }
+fn i64 twice(i64 x) { x * 2 }
+fn T zero<T>() { 0 }
 fn i64 deep<T>(i64 n) { if n == 0 { 0 } else deep<*T>(n - 1) }
 fn main() {
     Pair<i64, i64> x;
@@ -24,4 +30,7 @@ fn main() {
     Plain s;
     larger<Plain>(s, s);
     i64 d = deep<i64>(3);
+    i32 h = 1;
+    i64 w = 2;
+    i64 e = larger(h, w) + zero();
 }

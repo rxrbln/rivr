@@ -948,13 +948,14 @@ struct Parser {
       for (u32 b = 0; b < a; b++)
         if (ps[a] == ps[b]) errorAt(g->loc, "type parameter '%s' of '%s' appears twice", S(ps[a]), S(g->name));
     g->params = A.slice(ps);
+    // a struct's member functions would join the module: into a scratch one
     Module scratch;
-    Parser q(t, scratch);
+    Parser q(t, g->isStruct ? scratch : m);
     q.i = i;
     q.stmtStart = i;
     q.genName = g->name;
     if (g->isStruct) q.structDecl();
-    else q.func();
+    else g->decl = q.func();
     for (u32 k = i; k < q.i; k++) g->toks.push(t[k]);
     Token eof;
     eof.k = T_EOF;

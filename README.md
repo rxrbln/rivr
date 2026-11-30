@@ -1781,6 +1781,7 @@ fn i64 main() {
 
   Pair<i64> p;  Pair<Pair<*u8>> q;  Stack<f64> s;  s.push(1.5);
   larger<f64>(2.5, x);  Stack<u16>.capacity();  fn i64(i64, i64) f = larger<i64>;
+  larger(x, 5);  first(p);  apply(square, 12);  // inferred: i32, u16, (i32, i64)
   ```
 
   A top-level struct, union or function with type parameters after its
@@ -1800,10 +1801,21 @@ fn i64 main() {
   module-level names: their functions are local symbols, so objects with
   the same instance link. Errors in an instance are followed by a note
   where it was first used, and its warnings come from the generic's first
-  instance only. Instances within instances stop at 64 levels. For now:
-  type arguments are explicit (no inference from a call's arguments yet),
-  a generic's name followed by `<` always starts type arguments, and there
-  are no generic member functions or enums and no constraints (traits).
+  instance only. Instances within instances stop at 64 levels.
+  A call of a generic function without type arguments infers them
+  (template argument deduction, C++ [temp.deduct.call]): each parameter's
+  declared type is matched against its argument's type, through pointers,
+  arrays, `volatile`, function types and instances of generic structs
+  (`*Node<T>` with a `*Node<i16>` gives `T = i16`). The arguments that take
+  their type from the context (untyped literals, `null`, array literals)
+  come after the others and only fill parameters still open, literals by
+  their default type (`larger(x, 5)` with an `i32` `x` is `larger<i32>`);
+  each argument is checked once. Two arguments that give a parameter
+  different types are an error, as is a parameter no argument gives. A
+  generic function of a builtin's name (`max`) comes before the builtin.
+  For now: a generic's name followed by `<` always starts type arguments,
+  and there are no generic member functions or enums and no constraints
+  (traits).
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`

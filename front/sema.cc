@@ -237,6 +237,12 @@ struct Sema {
     ~FileScope() { f = saved; }
   };
   Func* findFn(Sym s) { return visible(fnBySym, s); }
+  // a function or generic function of the name (before builtins)
+  bool defined(Sym s) {
+    if (findFn(s)) return true;
+    Generic* g = visible(genBySym, s);
+    return g && !g->isStruct;
+  }
   Vec<Var*> globalBySym;
   // module-level checks (lazy globals, enum values) see no locals below it
   u32 scopeBase = 0;
@@ -1405,6 +1411,8 @@ struct Sema {
     u32 mark = errorCount();
     StructDecl* d = parseStructInstance(m, g, m.A.slice(args), name);
     g->insts.push(Generic::Inst{m.A.slice(args), d, nullptr});
+    d->gen = g;
+    d->genArgs = g->insts.back().args;
     d->ty = types.A.make<Type>();
     d->ty->kind = Type::Struct;
     d->ty->sd = d;
@@ -1434,6 +1442,101 @@ struct Sema {
     instFunc(f, g, l);
     if (errorCount() > mark) noteAt(l, "in '%s', made here", S(name));
     return f;
+  }
+
+  // A generic function called without type arguments: its parameters'
+  // types are matched against the arguments' (template argument deduction,
+  // C++ [temp.deduct.call]), through pointers, arrays, function types and
+  // instances of generic structs; the arguments that take their type from
+  // the context (untyped literals, null, array literals) after the others,
+  // literals by their default type. Each argument is checked once.
+  static bool contextual(Expr* a) { return isLit(a) || a->k == EK::ArrayLit; }
+  // soft: only parameters not bound yet (by a literal's default type)
+  bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft = false) {
+    if (bad(t)) return true;
+    switch (te->k) {
+    case TypeExpr::Name:
+      if (!te->params.n) {
+        for (u32 p = 0; p < g->params.n; p++) {
+          if (g->params[p] != te->name) continue;
+          if (!bind[p]) bind[p] = t;
+          else if (bind[p] != t && !soft) {
+            errorAt(l, "type parameter '%s' of '%s' is '%s' by an earlier argument, here '%s'", S(te->name), S(g->name),
+                    typeName(bind[p]), typeName(t));
+            return false;
+          }
+        }
+        return true;
+      }
+      t = t->plain();
+      if (t->kind == Type::Struct && t->sd->gen && t->sd->gen->name == te->name && te->params.n == t->sd->genArgs.n)
+        for (u32 k = 0; k < te->params.n; k++)
+          if (!deduce(g, te->params[k], t->sd->genArgs[k], bind, l)) return false;
+      return true;
+    case TypeExpr::Ptr: case TypeExpr::Array:
+      t = t->plain();
+      return t->kind != (te->k == TypeExpr::Ptr ? Type::Ptr : Type::Array) || deduce(g, te->elem, t->elem, bind, l);
+    case TypeExpr::Volatile: return !t->vol || deduce(g, te->elem, t->plain(), bind, l);
+    case TypeExpr::Fn:
+      t = t->plain();
+      if (t->kind != Type::Fn) return true;
+      if (te->elem && !deduce(g, te->elem, t->elem, bind, l)) return false;
+      for (u32 k = 0; k < te->params.n && k < t->params.n; k++)
+        if (!deduce(g, te->params[k], t->params[k], bind, l)) return false;
+      return true;
+    default: return true;
+    }
+  }
+  Type* inferredCall(Expr* e, Generic* g) {
+    Func* d = g->decl;
+    Vec<Type*> bind, typed;
+    bind.resize(g->params.n);
+    bind.fill(nullptr);
+    typed.resize(e->args.n);
+    typed.fill(nullptr);
+    bool ok = true;
+    for (u32 k = 0; k < e->args.n; k++)
+      if (!contextual(e->args[k])) {
+        typed[k] = value(e->args[k], nullptr);
+        if (ok && k < d->params.n) ok = deduce(g, d->params[k].te, typed[k], bind, e->args[k]->loc);
+      }
+    for (u32 k = 0; ok && k < e->args.n && k < d->params.n; k++) {
+      Expr* a = e->args[k];
+      if (typed[k] || a->k == EK::ArrayLit || a->k == EK::Null) continue;
+      ok = deduce(g, d->params[k].te, hasFloatLit(a) ? types.tf64 : types.ti64, bind, a->loc, true);
+    }
+    Vec<TypeExpr*> targs;
+    for (u32 p = 0; ok && p < g->params.n; p++) {
+      if (!bind[p]) {
+        errorAt(e->loc, "cannot infer type parameter '%s' of '%s' from the arguments, give it: '%s<...>(...)'", S(g->params[p]), S(g->name), S(g->name));
+        ok = false;
+        break;
+      }
+      TypeExpr* te = m.A.make<TypeExpr>();
+      te->k = TypeExpr::Bound;
+      te->loc = e->loc;
+      te->bound = bind[p];
+      targs.push(te);
+    }
+    Func* f = ok ? instFn(e->sym, m.A.slice(targs), e->loc) : nullptr;
+    if (!f) {
+      for (u32 k = 0; k < e->args.n; k++)
+        if (!typed[k]) expr(e->args[k], nullptr);
+      return types.terr;
+    }
+    e->fn = f;
+    if (f != fn) f->used = true;
+    if (e->args.n != f->params.n) {
+      errorAt(e->loc, "'%s' takes %u argument%s, %u given", S(g->name), f->params.n, f->params.n == 1 ? "" : "s", e->args.n);
+      noteAt(g->loc, "'%s' declared here", S(g->name));
+    }
+    for (u32 k = 0; k < e->args.n; k++) {
+      Type* pt = k < f->params.n ? f->params[k].var->ty : nullptr;
+      if (typed[k]) { if (pt) same(e->args[k]->loc, typed[k], pt); }
+      else if (pt) same(e->args[k]->loc, value(e->args[k], pt), pt);
+      else expr(e->args[k], nullptr);
+    }
+    return f->ret;
   }
 
   // the result and parameter types of f, its parameters' variables
@@ -1582,7 +1685,7 @@ struct Sema {
     }
     // a variable of a function type is called through
     if (Var* v = lookup(e->sym))
-      if (v->ty->plain()->kind == Type::Fn || !findFn(e->sym)) {
+      if (v->ty->plain()->kind == Type::Fn || !defined(e->sym)) {
         Expr* n = m.A.make<Expr>();
         n->k = EK::Name;
         n->loc = e->loc;
@@ -1590,7 +1693,7 @@ struct Sema {
         e->a = n;
         return callValue(e);
       }
-    if (e->sym == symSyscall && !findFn(e->sym)) {
+    if (e->sym == symSyscall && !defined(e->sym)) {
       if (e->args.n < 1 || e->args.n > 7) errorAt(e->loc, "syscall takes 1 to 7 arguments");
       for (Expr* a : e->args) {
         Type* t = value(a, types.ti64);
@@ -1600,10 +1703,13 @@ struct Sema {
       e->builtin = BI_SYSCALL;
       return types.ti64;
     }
-    if (e->sym == symBuiltin[BI_BITCAST] && !findFn(e->sym)) return bitcast(e, ex);
+    if (e->sym == symBuiltin[BI_BITCAST] && !defined(e->sym)) return bitcast(e, ex);
     for (u32 k = BI_SQRT; k <= BI_FMA; k++)
-      if (e->sym == symBuiltin[k] && !findFn(e->sym)) return builtin(e, (Builtin)k);
+      if (e->sym == symBuiltin[k] && !defined(e->sym)) return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
+    if (!f)
+      if (Generic* g = visible(genBySym, e->sym))
+        if (!g->isStruct) return inferredCall(e, g);
     if (!f) {
       errorAt(e->loc, "undefined function '%s'", S(e->sym));
       for (Expr* a : e->args) expr(a, nullptr);
@@ -2322,6 +2428,13 @@ struct Sema {
       if (f->name == symMain) f->pub = true;
       if (Func* prev = declare(fnBySym, f->name, f)) redefined(f, prev, nullptr);
     }
+    for (Generic* g : m.generics)
+      for (Func* f = g->name < fnBySym.n ? fnBySym[g->name] : nullptr; f; f = f->nextSame)
+        if (f->loc.file == g->loc.file || (f->pub && g->pub)) {
+          errorAt(g->loc, "redefinition of '%s'", S(g->name));
+          noteAt(f->loc, "the function is here");
+          break;
+        }
     // instances append functions and globals (vtables) while these run
     for (u32 k = 0; k < m.funcs.n; k++) signature(m.funcs[k]);
     phase = 1;

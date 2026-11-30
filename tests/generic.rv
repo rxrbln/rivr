@@ -2,8 +2,10 @@
 // their arguments (equal types written differently are one), nested ones
 // closed by '>>' and '>>>', member functions, constructors and destructors
 // of instances, a generic's bare name in its own body (recursion), several
-// parameters, instances as globals and function values, and '<' as a
-// comparison next to them
+// parameters, instances as globals and function values, '<' as a
+// comparison next to them, and type arguments inferred from a call's
+// arguments (through pointers, function types and instances, literals and
+// null taking theirs from the others)
 struct Pair<T> { T a; T b; }
 
 fn T larger<T>(T a, T b) { if a > b { a } else b }
@@ -40,6 +42,12 @@ fn i64 total<T>(*Node<T> n) {
 }
 
 struct Box<T> { T v; }
+
+fn T first<T>(Pair<T> p) { p.a }
+fn U apply<T, U>(fn U(T) f, T x) { f(x) }
+fn i64 square(i32 x) { x as i64 * x as i64 }
+fn T get<T>(*T p, i64 k) { p[k] }
+fn T max<T>(T a, T b) { if a > b { a } else b + 1000 }
 
 const i64 FOUR = 4;
 Pair<i64> origin;
@@ -83,6 +91,14 @@ fn main() {
     fn i64(i64, i64) pick = larger<i64>;
     origin.b = 6;
     println(pick(4, -4) + origin.b);
+    i32 x = 7;
+    println(larger(3, 9) + larger(x, 5) as i64 + larger(2.5, x as f64) as i64);
+    Pair<u16> pu;
+    pu.a = 40;
+    println(first(pu) as i64 + total(&b) + apply(square, 12));
+    [u8; 3] arr = [1, 2, 3];
+    println(get(&arr[0], 2) as i64 + max(1, 2));
+    println(if larger(null, &arr[0]) == &arr[0] { 1 } else 0);
     i64 a = 1;
     i64 z = 2;
     println(if a < z && z > a { 1 } else 0);
