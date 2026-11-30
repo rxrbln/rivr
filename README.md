@@ -830,7 +830,23 @@ IA-64 backend:
   and move above it: its `ld.c.clr` check stays, and loads again where a
   deferred fault or a store left no ALAT entry, so no recovery code is
   needed. The liveness maps the calls' output registers through the
-  frame's renaming (`alloc`).
+  frame's renaming (`alloc`); a predicated write does not end a value.
+- Register renaming in superblocks and blocks (Hwu et al. 1993): after
+  register allocation a definition takes a free scratch register (`r8`
+  to `r11`, `r14` to `r29`, `f8` to `f15`, `f32` to `f127` without a
+  pipelined loop), its readers up to the next definition too, which
+  removes the anti and output dependences of reused registers. Where the
+  old name is still read later (at an exit, implicitly, after the
+  superblock, past a predicated write) it stays only when a copy at the
+  original place lets the definition move above an exit (its operands
+  ready there; loads count as late). Not renamed: post-increment bases
+  (one field read and written), values across calls, rotating registers
+  of functions with a pipelined loop.
+- Speculation chosen on the bundles: when the list schedule with
+  `ld.a`/`ld.sa` is shorter, both schedules are placed on trial and the
+  one whose bundles issue in fewer cycles (a group waits for its
+  operands and takes a cycle per two bundles) is kept; the checks take
+  slots.
 - Shrink-wrapping (Chow, PLDI 1988; LLVM's ShrinkWrap): `b0` and
   `ar.pfs` (calls), `ar.lc` and the rotating predicates (counted loops)
   and the stack frame are each saved in the nearest common dominator of
@@ -1160,7 +1176,8 @@ Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
 under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed
 instruction groups issue in order once the registers they read are ready
 (latencies as the scheduler models them), two bundles a cycle; no caches,
-branch prediction or port conflicts. It follows the measured changes in
+branch prediction or port conflicts; check loads hit the ALAT (they wait
+for the advanced load's data, as IA-32 EL relies on). It follows the measured changes in
 direction but exaggerates them (SHA-256: e371539 to the `unpack4.l`
 rotate 1.21x the cycles, the machine 1.08x the time); `PROFILE=1` adds
 the modeled cycles per function (`build/bench/qemu-ia64/T.prof`). Modeled cycles
@@ -1204,19 +1221,19 @@ The bundling, register, loop, call and scheduling steps at `-O2`, in
 modeled cycles (millions; the qemu model has no branch prediction, so
 counted loops show only their setup):
 
-| test | before | bundling per cycle | template pairs | 32-bit counted loops | shrink-wrapping | superblocks | total |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| sha256 | 43.120 | 43.152 | 43.152 | 43.185 | 43.185 | 43.185 | +0.2% |
-| dhrystone | 0.142 | 0.142 | 0.142 | 0.142 | 0.142 | 0.140 | -1.4% |
-| coremark | 6.250 | 6.212 | 6.212 | 6.389 | 6.384 | 6.367 | +1.9% |
-| richards | 41.406 | 41.048 | 41.048 | 41.048 | 40.938 | 39.194 | -5.3% |
-| linpack | 25.428 | 25.427 | 25.427 | 20.404 | 20.376 | 20.316 | -20.1% |
-| scimark | 15.857 | 15.853 | 15.853 | 15.827 | 15.827 | 15.806 | -0.3% |
-| image | 0.702 | 0.702 | 0.702 | 0.698 | 0.698 | 0.697 | -0.6% |
-| utf8 | 0.900 | 0.898 | 0.898 | 0.887 | 0.887 | 0.878 | -2.5% |
-| adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | +0.0% |
-| vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | -0.3% |
-| mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | +0.0% |
+| test | before | bundling per cycle | template pairs | 32-bit counted loops | shrink-wrapping | superblocks | renaming | total |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sha256 | 43.120 | 43.152 | 43.152 | 43.185 | 43.185 | 43.185 | 43.087 | -0.1% |
+| dhrystone | 0.142 | 0.142 | 0.142 | 0.142 | 0.142 | 0.140 | 0.122 | -14.1% |
+| coremark | 6.250 | 6.212 | 6.212 | 6.389 | 6.384 | 6.367 | 6.328 | +1.3% |
+| richards | 41.406 | 41.048 | 41.048 | 41.048 | 40.938 | 39.194 | 37.894 | -8.5% |
+| linpack | 25.428 | 25.427 | 25.427 | 20.404 | 20.376 | 20.316 | 19.822 | -22.0% |
+| scimark | 15.857 | 15.853 | 15.853 | 15.827 | 15.827 | 15.806 | 15.579 | -1.8% |
+| image | 0.702 | 0.702 | 0.702 | 0.698 | 0.698 | 0.697 | 0.698 | -0.6% |
+| utf8 | 0.900 | 0.898 | 0.898 | 0.887 | 0.887 | 0.878 | 0.869 | -3.4% |
+| adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | 2.024 | -0.7% |
+| vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | 0.618 | -1.8% |
+| mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.131 | -3.4% |
 
 ### UTF-8 kernels
 

@@ -76,6 +76,7 @@ void decode(uint64_t s, char u, bool xslot, Slot& x) {
       else if (f(s, 36, 1)) { src(x, r2); dst(x, r3); }
       if (x6 >= 0x30) src(x, r2);
       else dst(x, r1);
+      if (op == 4 && x6 >= 0x20 && x6 <= 0x2b) src(x, r1);  // ld.c: as ldf.c
       return;
     }
     if (op == 6 || op == 7) {
@@ -84,7 +85,10 @@ void decode(uint64_t s, char u, bool xslot, Slot& x) {
       if (op == 7) dst(x, r3);
       if (x6 >= 0x2c && x6 <= 0x2f) return;  // lfetch
       if (x6 >= 0x30) src(x, FR + r2);
-      else { dst(x, FR + r1); x.lat = 6; }  // float loads bypass L1D
+      // float loads bypass L1D; a check load (ldf.c) hits the ALAT: it
+      // waits for the advanced load's data and costs no load
+      else if (x6 >= 0x20 && x6 <= 0x27) { src(x, FR + r1); dst(x, FR + r1); }
+      else { dst(x, FR + r1); x.lat = 6; }
     }
     return;
   }

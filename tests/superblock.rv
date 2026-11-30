@@ -1,0 +1,62 @@
+// superblock scheduling and renaming (IA-64): values set before a loop and
+// updated there only under a predicate (if-converted), pointers advanced
+// by post-increment accesses, values live across calls and side exits,
+// loads behind null tests that may move above them (ld.sa)
+struct Node { i64 v; *Node next; }
+
+fn i64 maxAt(*f64 x, i32 n) {
+    if n < 1 { return -1; }
+    i64 at = 0;
+    f64 m = x[0];
+    if n == 1 { return at; }
+    for (i32 i = 1; i < n; i += 1) {
+        if x[i] > m { at = i as i64; m = x[i]; }
+    }
+    at
+}
+
+fn i64 walk(*Node p, i64 stop) {
+    i64 s = 0;
+    while p != null && p.v != stop {
+        s = s * 3 + p.v;
+        p = p.next;
+    }
+    if p == null { return -s; }
+    s
+}
+
+fn i64 get(*i64 p, i64 k) {
+    if p == null { return -1; }
+    p[k] * 7 + p[k + 1]
+}
+
+fn i64 id(i64 x) { x }
+
+fn i64 sums(*i64 p, i64 n) {
+    i64 s = 0;
+    i64 t = 1;
+    for (i64 i = 0; i < n; i += 1) {
+        i64 v = p[i];
+        if v < 0 { t = id(t + v); continue; }
+        s = s * 5 + v;
+    }
+    s * 1000 + t
+}
+
+fn main() {
+    [f64; 7] x = [1.5, -2.0, 9.25, 3.0, 9.25, 0.5, 8.0];
+    println(maxAt(&x[0], 7));
+    println(maxAt(&x[0], 2));
+    println(maxAt(&x[0], 1));
+    println(maxAt(&x[0], 0));
+    Node c; c.v = 5; c.next = null;
+    Node b; b.v = 7; b.next = &c;
+    Node a; a.v = 11; a.next = &b;
+    println(walk(&a, 5));
+    println(walk(&a, 99));
+    println(walk(null, 1));
+    [i64; 6] w = [3, -4, 8, 1, -2, 6];
+    println(get(&w[0], 2));
+    println(get(null, 1000000));
+    println(sums(&w[0], 6));
+}

@@ -1123,6 +1123,8 @@ struct IaEmitter : Emitter {
   // mask of the earlier ones of its cycle it must follow (bundle())
   u32 cycTag = 0;
   void unscheduled(u32 k, Vec<u32>& seq, Vec<u32>& meta) { seq.push(k); meta.push(++cycTag << 8); }
+  // speculation where the list schedule gets shorter and its bundles
+  // issue in fewer cycles (checks take slots: a third bundle a cycle)
   void schedule(const Vec<u32>& R0, Vec<u32>& seq, Vec<u32>& meta) {
     if (R0.n <= 1 || !f.level) { for (u32 k : R0) unscheduled(k, seq, meta); return; }
     Vec<u32> plain, pmeta;
@@ -1131,12 +1133,41 @@ struct IaEmitter : Emitter {
     Vec<u8> flags;
     for (u32 k : R0) { bits.push(ins[k].bits); flags.push(ins[k].flags); }
     Vec<u32> R = speculate(R0);
+    auto take = [&](const Vec<u32>& s, const Vec<u32>& m) { for (u32 k = 0; k < s.n; k++) { seq.push(s[k]); meta.push(m[k]); } };
+    auto unspec = [&]() { for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; ins[R0[k]].cspec = false; } };
     if (R.n > R0.n) {
       Vec<u32> spec, smeta;
-      if (listSchedule(R, spec, smeta) < c0) { for (u32 k = 0; k < spec.n; k++) { seq.push(spec[k]); meta.push(smeta[k]); } return; }
-      for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; ins[R0[k]].cspec = false; }
+      if (listSchedule(R, spec, smeta) < c0) {
+        // trial placements after what seq holds: the speculative one,
+        // then the plain one (the loads' plain encodings)
+        Snap snap;
+        save(snap);
+        placeSeq(seq, meta);
+        u32 from = out.n;
+        Snap mid;
+        save(mid);
+        placeSeq(spec, smeta);
+        close(false);
+        u32 cs = issueCycles(from);
+        restore(mid);
+        Vec<u64> sbits;
+        Vec<u8> sflags;
+        Vec<u8> scs;
+        for (u32 k : R0) { sbits.push(ins[k].bits); sflags.push(ins[k].flags); scs.push(ins[k].cspec); }
+        unspec();
+        placeSeq(plain, pmeta);
+        close(false);
+        u32 cp = issueCycles(from);
+        restore(snap);
+        if (cs < cp) {
+          for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = sbits[k]; ins[R0[k]].flags = sflags[k]; ins[R0[k]].cspec = scs[k]; }
+          take(spec, smeta);
+          return;
+        }
+      }
+      unspec();
     }
-    for (u32 k = 0; k < plain.n; k++) { seq.push(plain[k]); meta.push(pmeta[k]); }
+    take(plain, pmeta);
   }
   // the cycles of the schedule
   u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq, Vec<u32>& meta) {
@@ -1378,22 +1409,81 @@ struct IaEmitter : Emitter {
   // bundler state; the scheduler's order on ties (GCC's IA-64 bundling
   // minimizes nops by dynamic programming over the template states,
   // Makarov, GCC Summit 2003; here per cycle, exhaustively)
+  // the bundler's state, for trial placements
+  struct Snap {
+    u32 on, tn, n, mask;
+    u8 lastT;
+    Bundle cb;
+    Vec<Write> group;
+    bool forceStop, groupStore;
+  };
+  void save(Snap& s) {
+    s.on = out.n; s.tn = tmplIdx.n; s.n = n; s.mask = mask;
+    s.lastT = out.n ? out.back().tmpl : 0;
+    s.cb = cb;
+    s.group.clear();
+    for (const Write& w : group) s.group.push(w);
+    s.forceStop = forceStop; s.groupStore = groupStore;
+  }
+  void restore(const Snap& s) {
+    out.resize(s.on);
+    tmplIdx.resize(s.tn);
+    if (s.on) out.back().tmpl = s.lastT;
+    cb = s.cb; n = s.n; mask = s.mask; forceStop = s.forceStop; groupStore = s.groupStore;
+    group.clear();
+    for (const Write& w : s.group) group.push(w);
+  }
+  // places the scheduled instructions of seq after p, cycle by cycle
+  void placeSeq(const Vec<u32>& seq, const Vec<u32>& meta, u32 p = 0) {
+    Vec<u32> pre;
+    while (p < seq.n) {
+      u32 q = p + 1;
+      while (q < seq.n && meta[q] >> 8 == meta[p] >> 8) q++;
+      pre.clear();
+      for (u32 j = p; j < q; j++) pre.push(meta[j] & 255);
+      placeCycle(&seq[p], &pre[0], q - p);
+      p = q;
+    }
+  }
+  // the cycles of the bundles from index from on (the open one closed)
+  // in order issue: a group starts once the registers it reads are
+  // ready and takes a cycle per two bundles (Itanium 2's dispersal)
+  Vec<u32> readyAt;
+  u32 issueCycles(u32 from) {
+    readyAt.resize(RES_COUNT);
+    readyAt.fill(0);
+    u32 t = 0, start = 0, touched = 0;
+    i32 lastB = -1;
+    bool open = false;
+    Vec<u32> grp;
+    auto endGroup = [&]() {
+      if (!open) return;
+      for (u32 x : grp) for (u32 k = 0; k < ins[x].nr; k++) if (readyAt[ins[x].rd[k]] > start) start = readyAt[ins[x].rd[k]];
+      for (u32 x : grp) for (u32 k = 0; k < ins[x].nw; k++) readyAt[ins[x].wr[k]] = start + ins[x].lat;
+      t = start + (touched + 1) / 2;
+      grp.clear();
+      touched = 0;
+      lastB = -1;
+      open = false;
+    };
+    for (u32 i = from; i < out.n; i++) {
+      const Bundle& bd = out[i];
+      u8 stops = tmpls[tmplIdx[i]].stops;
+      for (u32 k = 0; k < 3; k++) {
+        if (!open) { open = true; start = t; }
+        if (lastB != (i32)i) { touched++; lastB = (i32)i; }
+        if (bd.slot[k] >= 0) grp.push((u32)bd.slot[k]);
+        if ((stops >> k & 1) || (k == 2 && (bd.tmpl & 1))) endGroup();
+      }
+    }
+    endGroup();
+    return t;
+  }
   void placeCycle(const u32* xs, const u32* pre, u32 k) {
     if (k == 1 || k > 8) { for (u32 j = 0; j < k; j++) place(xs[j]); return; }
-    u32 on = out.n, tn = tmplIdx.n, sn = n, sm = mask;
-    u8 lastT = out.n ? out.back().tmpl : 0;
-    Bundle scb = cb;
-    Vec<Write> sg;
-    for (const Write& w : group) sg.push(w);
-    bool sf = forceStop, ss = groupStore;
-    auto restore = [&]() {
-      out.resize(on);
-      tmplIdx.resize(tn);
-      if (on) out.back().tmpl = lastT;
-      cb = scb; n = sn; mask = sm; forceStop = sf; groupStore = ss;
-      group.clear();
-      for (const Write& w : sg) group.push(w);
-    };
+    Snap snap;
+    save(snap);
+    auto restore = [&]() { this->restore(snap); };
     u32 ord[8], best[8], used = 0, bestCost = ~0u;
     // depth-first over the orders the dependences allow, the given one first
     auto dfs = [&](auto& self, u32 d) -> void {
@@ -1589,7 +1679,8 @@ struct IaEmitter : Emitter {
           for (u32 u : us) if (u < NPHYS) retLive.set(u);
         }
         for (u32 u : us) if (u < NPHYS && !def[b].has(u)) use[b].set(u);
-        for (u32 d : ds) if (d < NPHYS) def[b].set(d);
+        // a predicated write keeps the old value where it does not happen
+        if (!m.pred) for (u32 d : ds) if (d < NPHYS) def[b].set(d);
         if (clob)
           for (u32 r = 0; r < NPHYS; r++) if (T.ri.callerSaved.has(r)) def[b].set(r);
       }
@@ -2209,6 +2300,153 @@ struct IaEmitter : Emitter {
     f.blocks[P].succs.push(F);
   }
 
+  // whether block b ends in an unconditional jump, return or loop branch
+  bool endsJump(u32 b) {
+    const Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 k = in.n; k-- > 0;) {
+      const MInst& m = in[k];
+      if (m.flags & MF_DBG) continue;
+      if (m.pred) return false;
+      return m.op == P_J || m.op == P_RET || m.op == P_JR || m.op == CTOP || m.op == CLOOP || m.op == CLRRRB || (m.op == BRC && !m.imm);
+    }
+    return false;
+  }
+  // a branch out of block b: the registers live where it goes
+  bool exitLiveM(const MInst& m, u32 b, RegSet& out) {
+    out = RegSet();
+    if (m.op == P_RET) { out = retLive; return true; }
+    if (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP) { out = liveIn[m.sym]; return true; }
+    if (m.op != P_JR) return false;
+    for (u32 s : f.blocks[b].succs) for (u32 w = 0; w < NPHYS / 64; w++) out.w[w] |= liveIn[s].w[w];
+    return true;
+  }
+  static bool postInc(const MInst& m) { return ((m.op >= LD1 && m.op <= LDFF) || (m.op >= ST1 && m.op <= STFSP)) && (m.aux & 1); }
+  // register renaming in a superblock (Hwu et al. 1993): a definition of a
+  // register live at an earlier side exit takes a free one instead, its
+  // readers up to the next definition too, so it may move above the exit;
+  // a copy to the old name stays where it was when that is read later (at
+  // an exit, implicitly, after the superblock or past a predicated write)
+  bool renameSuperblock(u32 b, u32 e) {
+    Vec<u32> us, ds;
+    bool clob, any = false;
+    u32 sol = 0;
+    for (MInst& m : f.blocks[0].insts) if (m.op == ALLOC) sol = (u32)(m.imm >> 8 & 255);
+    auto opers = [&](const MInst& m) {
+      us.clear(); ds.clear();
+      T.operands(m, us, ds, clob);
+      for (u32 k = m.nu; k < us.n; k++) if (us[k] >= OUT0 && us[k] < F0) us[k] = 32 + sol + (us[k] - OUT0);
+    };
+    // free: not referenced in the superblock, dead at its exits and end;
+    // not the address and spill temporaries, the rotating float registers
+    // of a function with a pipelined loop
+    RegSet used = retLive;
+    bool rot = false;
+    for (u8 k : kernel) rot |= k;
+    for (u32 q = b; q <= e; q++) {
+      for (u32 s : f.blocks[q].succs) for (u32 w = 0; w < NPHYS / 64; w++) used.w[w] |= liveIn[s].w[w];
+      for (const MInst& m : f.blocks[q].insts) {
+        if (m.flags & MF_DBG) continue;
+        opers(m);
+        for (u32 r : us) used.set(r);
+        for (u32 r : ds) used.set(r);
+      }
+    }
+    Vec<u32> pool;
+    for (u32 r = 8; r <= 29; r++) if (r < 12 || r > 13) pool.push(r);
+    for (u32 r = 8; r <= 15; r++) pool.push(F0 + r);
+    if (!rot) for (u32 r = 32; r < 128; r++) pool.push(F0 + r);
+    Vec<u8> taken;
+    taken.resize(pool.n);
+    taken.fill(0);
+    for (u32 k = 0; k < pool.n; k++) taken[k] = used.has(pool[k]);
+    RegSet ex;
+    RegSet L;     // live at the exits since the last call
+    RegSet late;  // defined since the last exit by what cannot move above it
+    for (u32 q = b; q <= e; q++) {
+      Vec<MInst>& in = f.blocks[q].insts;
+      for (u32 k = 0; k < in.n; k++) {
+        MInst& m = in[k];
+        if (m.flags & MF_DBG) continue;
+        if (m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL) { L = RegSet(); late = RegSet(); continue; }
+        if (exitLiveM(m, q, ex)) {
+          for (u32 w = 0; w < NPHYS / 64; w++) L.w[w] |= ex.w[w];
+          late = RegSet();
+          continue;
+        }
+        opers(m);
+        bool one = m.nd == 1 && ds.n == 1 && us.n == m.nu && !m.pred && !m.cfi && !m.creg && !(m.flags & MF_VOL) && m.op != ALLOC && !postInc(m);
+        // whether it may move above the last exit: its operands ready there
+        bool hoist = one;
+        for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) hoist &= !late.has(m.r[j]);
+        // a load moves only where the scheduler speculates it: late
+        bool load = m.op >= LD1 && m.op <= LDFF;
+        for (u32 u : ds) { if (hoist && !load) late.clr(u); else late.set(u); }
+        if (!one) continue;
+        u32 d = m.r[0];
+        if (d < 8 || d == SP || d == TP || d >= F0 + 128) continue;
+        // rotating registers: their names move along a pipelined loop
+        if (rot && ((d >= 32 && d < F0) || d >= F0 + 32)) continue;
+        u32 cls = T.ri.cls[d];
+        i32 pick = -1;
+        for (u32 j = 0; j < pool.n && pick < 0; j++) if (!taken[j] && T.ri.cls[pool[j]] == cls) pick = (i32)j;
+        if (pick < 0) continue;
+        // the readers up to the next definition: dry, then rewritten
+        u32 r = pool[(u32)pick];
+        auto scan = [&](bool apply) {
+          for (u32 qq = q, kk = k + 1;;) {
+            if (kk == f.blocks[qq].insts.n) {
+              if (qq == e) break;
+              qq++;
+              kk = 0;
+              continue;
+            }
+            MInst& x = f.blocks[qq].insts[kk++];
+            if (x.flags & MF_DBG) {
+              for (u32 p = 0; p < dbgPieces(x) && apply; p++)
+                if (dbgKind(x, p) == DK_REG && x.r[p] == d) x.r[p] = r;
+              continue;
+            }
+            opers(x);
+            // calls clobber the scratch registers renaming takes; an
+            // updated base reads and writes one field
+            if (clob) return false;
+            if (postInc(x)) for (u32 j = x.nd; j < (u32)x.nd + x.nu; j++) if (x.r[j] == d) return false;
+            if (apply) for (u32 j = x.nd; j < (u32)x.nd + x.nu; j++) if (x.r[j] == d) x.r[j] = r;
+            bool def = false;
+            for (u32 j = x.nu; j < us.n; j++) if (us[j] == d) return false;
+            if (exitLiveM(x, qq, ex) && ex.has(d)) return false;
+            for (u32 u : ds) def |= u == d;
+            // a predicated write keeps the old value where it does not happen
+            if (def) return !x.pred;
+          }
+          RegSet out;
+          for (u32 s : f.blocks[e].succs) for (u32 w = 0; w < NPHYS / 64; w++) out.w[w] |= liveIn[s].w[w];
+          return !out.has(d);
+        };
+        // a copy keeps the old name where that is read later: worth it for
+        // a definition that then moves above an exit
+        bool free = scan(false);
+        if (!free && (!hoist || !L.has(d) || m.op == P_MV || m.op == P_FMV)) continue;
+        scan(true);
+        m.r[0] = r;
+        taken[(u32)pick] = 1;
+        any = true;
+        if (!free) {
+          MInst c = m;
+          c.op = cls == RC_FP ? P_FMV : P_MV;
+          c.nu = 1;
+          c.r[0] = d;
+          c.r[1] = r;
+          c.base = c.index = c.shift = 0;
+          c.imm = 0;
+          c.sym = c.aux = 0;
+          c.flags = 0;
+          in.insert(++k, c);
+        }
+      }
+    }
+    return any;
+  }
   // -O0: no if-conversion, pipelining or scheduling, program order
   void runIa() {
     if (f.level) ifConvert();
@@ -2224,14 +2462,35 @@ struct IaEmitter : Emitter {
     target.resize(nb);
     isTable.fill(0);
     target.fill(0);
-    for (u32 b = 0; b < nb; b++) {
-      first[b] = ins.n;
+    for (u32 b = 0; b < nb; b++)
       for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG) continue;
-        if (m.op == OP_TABLE) { isTable[b] = 1; target[m.sym] = 1; continue; }
+        if (m.op == OP_TABLE) { isTable[b] = 1; target[m.sym] = 1; }
         if (m.op == BRC || m.op == P_J || m.op == P_LAB || m.op == CLOOP || m.op == CTOP) target[m.sym] = 1;
-        expand(m);
       }
+    // superblocks (Hwu et al., "The superblock", J. Supercomputing 1993):
+    // the blocks after one that only its fall-through enters, scheduled
+    // with it, its conditional branches side exits (crosses())
+    Vec<u32> sbEnd;
+    sbEnd.resize(nb);
+    for (u32 b = 0; b < nb; b++) {
+      u32 e = b;
+      if (f.level && !isTable[b] && !kernel[b])
+        while (e + 1 < nb && !isTable[e + 1] && !target[e + 1] && !kernel[e + 1] && !endsJump(e)) e++;
+      for (u32 q = b; q <= e; q++) sbEnd[q] = q;
+      sbEnd[b] = e;
+      b = e;
+    }
+    if (f.level) {
+      liveness(true);
+      bool any = false;
+      for (u32 b = 0; b < nb; b++) if (!isTable[b] && !kernel[b]) { any |= renameSuperblock(b, sbEnd[b]); b = sbEnd[b]; }
+      if (any) liveness(true);
+    }
+    for (u32 b = 0; b < nb; b++) {
+      first[b] = ins.n;
+      for (MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE) expand(m);
     }
     first[nb] = ins.n;
     where.resize(ins.n);
@@ -2242,24 +2501,11 @@ struct IaEmitter : Emitter {
     boff.resize(nb + 1);
     start();
     group.clear();
-    // superblocks (Hwu et al., "The superblock", J. Supercomputing 1993):
-    // the blocks after one that only its fall-through enters, scheduled
-    // with it, its conditional branches side exits (crosses())
-    if (f.level) liveness(true);
-    Vec<u32> sbEnd;
-    sbEnd.resize(nb);
     for (u32 b = 0; b < nb; b++) {
       if (isTable[b]) continue;
       if (target[b] && n) { close(false); start(); }
-      u32 e = b;
-      if (f.level && !kernel[b])
-        while (e + 1 < nb && !isTable[e + 1] && !target[e + 1] && !kernel[e + 1]) {
-          u32 l = first[e + 1];
-          if (l > first[e] && ins[l - 1].unit == U_B && !ins[l - 1].qp) break;
-          e++;
-        }
-      for (u32 q = b; q <= e; q++) { boff[q] = out.n * 16; sbEnd[q] = q; }
-      sbEnd[b] = e;
+      u32 e = sbEnd[b];
+      for (u32 q = b; q <= e; q++) boff[q] = out.n * 16;
       seq.clear();
       meta.clear();
       region.clear();
@@ -2268,18 +2514,14 @@ struct IaEmitter : Emitter {
         if (!kernel[b]) schedule(region, seq, meta);
         else for (u32 q : region) unscheduled(q, seq, meta);
         unscheduled(k, seq, meta);
+        placeSeq(seq, meta);
+        seq.clear();
+        meta.clear();
         region.clear();
       }
       if (!kernel[b]) schedule(region, seq, meta);
       else for (u32 q : region) unscheduled(q, seq, meta);
-      for (u32 p = 0; p < seq.n;) {
-        u32 q = p + 1;
-        while (q < seq.n && meta[q] >> 8 == meta[p] >> 8) q++;
-        Vec<u32> pre;
-        for (u32 j = p; j < q; j++) pre.push(meta[j] & 255);
-        placeCycle(&seq[p], &pre[0], q - p);
-        p = q;
-      }
+      placeSeq(seq, meta);
       b = e;
     }
     close(false);
