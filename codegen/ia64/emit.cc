@@ -1015,23 +1015,27 @@ struct IaEmitter : Emitter {
   }
   // speculation only where it shortens the region's schedule (checks
   // take load ports)
-  void schedule(const Vec<u32>& R0, Vec<u32>& seq) {
-    if (R0.n <= 1 || !f.level) { for (u32 k : R0) seq.push(k); return; }
-    Vec<u32> plain;
-    u32 c0 = listSchedule(R0, plain);
+  // seq gets the instructions in order, meta per one its cycle << 8 and a
+  // mask of the earlier ones of its cycle it must follow (bundle())
+  u32 cycTag = 0;
+  void unscheduled(u32 k, Vec<u32>& seq, Vec<u32>& meta) { seq.push(k); meta.push(++cycTag << 8); }
+  void schedule(const Vec<u32>& R0, Vec<u32>& seq, Vec<u32>& meta) {
+    if (R0.n <= 1 || !f.level) { for (u32 k : R0) unscheduled(k, seq, meta); return; }
+    Vec<u32> plain, pmeta;
+    u32 c0 = listSchedule(R0, plain, pmeta);
     Vec<u64> bits;
     Vec<u8> flags;
     for (u32 k : R0) { bits.push(ins[k].bits); flags.push(ins[k].flags); }
     Vec<u32> R = speculate(R0);
     if (R.n > R0.n) {
-      Vec<u32> spec;
-      if (listSchedule(R, spec) < c0) { for (u32 k : spec) seq.push(k); return; }
+      Vec<u32> spec, smeta;
+      if (listSchedule(R, spec, smeta) < c0) { for (u32 k = 0; k < spec.n; k++) { seq.push(spec[k]); meta.push(smeta[k]); } return; }
       for (u32 k = 0; k < R0.n; k++) { ins[R0[k]].bits = bits[k]; ins[R0[k]].flags = flags[k]; }
     }
-    for (u32 k : plain) seq.push(k);
+    for (u32 k = 0; k < plain.n; k++) { seq.push(plain[k]); meta.push(pmeta[k]); }
   }
   // the cycles of the schedule
-  u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq) {
+  u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq, Vec<u32>& meta) {
     u32 n = R.n;
     Vec<Vec<Dep>> succ, pred;
     succ.resize(n);
@@ -1129,7 +1133,10 @@ struct IaEmitter : Emitter {
           if (!--npred[d.to]) ready.push(d.to);
         }
       }
-      // template order within the cycle, after same-cycle predecessors
+      // template order within the cycle, after same-cycle predecessors;
+      // the bundler may choose another one keeping those (meta)
+      cycTag++;
+      Vec<u32> order;
       Vec<u8> emitted;
       emitted.resize(cycle.n);
       emitted.fill(0);
@@ -1146,7 +1153,14 @@ struct IaEmitter : Emitter {
           if (ok && (pick < 0 || rk(cycle[k]) < rk(cycle[(u32)pick]))) pick = (i32)k;
         }
         emitted[(u32)pick] = 1;
-        seq.push(R[cycle[(u32)pick]]);
+        order.push(cycle[(u32)pick]);
+      }
+      for (u32 e = 0; e < order.n; e++) {
+        u32 before = 0;
+        for (Dep& d : pred[order[e]])
+          for (u32 q = 0; q < e; q++) if (order[q] == d.to) before |= 1u << q;
+        seq.push(R[order[e]]);
+        meta.push(cycTag << 8 | before);
       }
     }
     return c;
@@ -1245,6 +1259,49 @@ struct IaEmitter : Emitter {
     for (u32 k = 0; k < x.nw; k++) group.push(Write{x.wr[k], x.qp, x.unit});
     if (n == 3) close(false), start();
     if (x.flags & SF_CALL) { close(false); start(); group.clear(); groupStore = false; }
+  }
+
+  // the instructions of one cycle (pre: per one the mask of those it must
+  // follow) in the order that occupies the fewest slots, tried on a saved
+  // bundler state; the scheduler's order on ties (GCC's IA-64 bundling
+  // minimizes nops by dynamic programming over the template states,
+  // Makarov, GCC Summit 2003; here per cycle, exhaustively)
+  void placeCycle(const u32* xs, const u32* pre, u32 k) {
+    if (k == 1 || k > 8) { for (u32 j = 0; j < k; j++) place(xs[j]); return; }
+    u32 on = out.n, tn = tmplIdx.n, sn = n, sm = mask;
+    u8 lastT = out.n ? out.back().tmpl : 0;
+    Bundle scb = cb;
+    Vec<Write> sg;
+    for (const Write& w : group) sg.push(w);
+    bool sf = forceStop, ss = groupStore;
+    auto restore = [&]() {
+      out.resize(on);
+      tmplIdx.resize(tn);
+      if (on) out.back().tmpl = lastT;
+      cb = scb; n = sn; mask = sm; forceStop = sf; groupStore = ss;
+      group.clear();
+      for (const Write& w : sg) group.push(w);
+    };
+    u32 ord[8], best[8], used = 0, bestCost = ~0u;
+    // depth-first over the orders the dependences allow, the given one first
+    auto dfs = [&](auto& self, u32 d) -> void {
+      if (d == k) {
+        for (u32 j = 0; j < k; j++) place(xs[ord[j]]);
+        u32 cost = out.n * 3 + n;
+        restore();
+        if (cost < bestCost) { bestCost = cost; for (u32 j = 0; j < k; j++) best[j] = ord[j]; }
+        return;
+      }
+      for (u32 j = 0; j < k; j++) {
+        if (used >> j & 1 || (pre[j] & ~used)) continue;
+        used |= 1u << j;
+        ord[d] = j;
+        self(self, d + 1);
+        used &= ~(1u << j);
+      }
+    };
+    dfs(dfs, 0);
+    for (u32 j = 0; j < k; j++) place(xs[best[j]]);
   }
 
   u64 slotBits(const Bundle& b, u32 t, u32 k) {
@@ -2022,7 +2079,7 @@ struct IaEmitter : Emitter {
     lastW.resize(RES_COUNT);
     lastW.fill(-1);
     readers.resize(RES_COUNT);
-    Vec<u32> seq, region;
+    Vec<u32> seq, meta, region;
     boff.resize(nb + 1);
     start();
     group.clear();
@@ -2031,17 +2088,25 @@ struct IaEmitter : Emitter {
       if (target[b] && n) { close(false); start(); }
       boff[b] = out.n * 16;
       seq.clear();
+      meta.clear();
       region.clear();
       for (u32 k = first[b]; k < first[b + 1]; k++) {
         if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) { region.push(k); continue; }
-        if (!kernel[b]) schedule(region, seq);
-        else for (u32 q : region) seq.push(q);
-        seq.push(k);
+        if (!kernel[b]) schedule(region, seq, meta);
+        else for (u32 q : region) unscheduled(q, seq, meta);
+        unscheduled(k, seq, meta);
         region.clear();
       }
-      if (!kernel[b]) schedule(region, seq);
-      else for (u32 q : region) seq.push(q);
-      for (u32 k : seq) place(k);
+      if (!kernel[b]) schedule(region, seq, meta);
+      else for (u32 q : region) unscheduled(q, seq, meta);
+      for (u32 p = 0; p < seq.n;) {
+        u32 q = p + 1;
+        while (q < seq.n && meta[q] >> 8 == meta[p] >> 8) q++;
+        Vec<u32> pre;
+        for (u32 j = p; j < q; j++) pre.push(meta[j] & 255);
+        placeCycle(&seq[p], &pre[0], q - p);
+        p = q;
+      }
     }
     close(false);
     // blocks that start in an open bundle begin at its offset

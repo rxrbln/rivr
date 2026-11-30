@@ -812,6 +812,12 @@ IA-64 backend:
   speculation, and speculation stays only where its schedule is shorter
   (check loads take load ports too). No control speculation (`ld.s`/`chk.s`):
   the scheduler does not move loads across branches.
+- Bundling per scheduler cycle: the instructions of a cycle go into the
+  bundles in the order (of those their same-cycle dependences allow) that
+  occupies the fewest slots, tried on the bundler state (GCC minimizes
+  nops by dynamic programming over template states, Makarov 2003): 7%
+  fewer executed bundles for Dhrystone, 2.4% for CoreMark in the qemu
+  model.
 - A load after a store in one instruction group stalls when the two
   addresses agree in bits 11:3 (measured on the 9140M: twice the time of
   the loop with the load first). A cycle's loads precede its stores, and
