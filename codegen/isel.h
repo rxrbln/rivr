@@ -67,6 +67,9 @@ struct ISel {
     return a;
   }
   // the address a as the target can encode it, for an access of size bytes
+  // an instruction a user absorbs (AArch64 madd), without a register of
+  // its own, so no address takes it as the index
+  virtual bool absorbed(Inst*) { return false; }
   Addr address(Inst* a, u32 size) {
     Addr r;
     a = peel(a, r.disp, true);
@@ -96,6 +99,7 @@ struct ISel {
         d += (i64)((u64)x->args[1]->imm << s);
         x = x->args[0];
       }
+      if (absorbed(x)) continue;
       b = peel(b, d);
       // without displacements a slot base becomes a register, sp + offset
       bool slot = b->op == Op::Slot && indexDisp();

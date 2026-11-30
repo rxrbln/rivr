@@ -183,6 +183,7 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
+  bool absorbed(Inst* x) override { return fusedMul(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {

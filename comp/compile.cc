@@ -36,6 +36,27 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
 std::string preludeSoft(bool w64, bool mul, bool div);
 std::string preludeFloat(bool sqrt, bool fma);
 
+// every virtual register an instruction reads is defined somewhere in the
+// function: a read without one would take a physical register's old value
+static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
+  Vec<u8> def;
+  def.resize(mf.nvregs);
+  def.fill(0);
+  Vec<u32> uses, defs;
+  bool clobber;
+  for (int pass = 0; pass < 2; pass++)
+    for (MBlock& b : mf.blocks)
+      for (MInst& m : b.insts) {
+        if (m.flags & MF_DBG) continue;
+        uses.clear();
+        defs.clear();
+        T.operands(m, uses, defs, clobber);
+        if (!pass) { for (u32 r : defs) if (isVreg(r) && r < def.n) def[r] = 1; continue; }
+        for (u32 r : uses)
+          if (isVreg(r) && r < def.n && !def[r]) fatal("internal: '%s' reads v%u, never defined in '%s'", T.opName(m.op), r - VREG0, S(f->name));
+      }
+}
+
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
@@ -120,6 +141,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     MFunc mf;
     T.isel(M, *f, mf);
     if (opt.dumpMir) printMFunc(T, M, mf, stdout);
+    checkDefined(mf, T, f);
     regalloc(mf, T);
     T.finalize(mf);
     mf.cfaFromSP = mf.frameSize + T.cfaEntry;
