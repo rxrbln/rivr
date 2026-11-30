@@ -1772,6 +1772,37 @@ fn i64 main() {
   like structs: fields, nesting, copies, parameters and results by value
   in the C calling convention (the `obj` tests check unions against
   clang), and `DW_TAG_union_type` in debug information.
+- **Generics** (proof of concept, an overlay on the tokens before parsing,
+  `front/generic.cc`; the parser and checker are unchanged):
+
+  ```
+  struct Pair<T> { T a; T b; }
+  fn T larger<T>(T a, T b) { if a > b { a } else b }
+  struct Stack<T> { [T; 8] items; i64 n; fn push(T x) { ... } }
+
+  Pair<i64> p;  Pair<Pair<*u8>> q;  Stack<f64> s;  s.push(1.5);
+  larger<f64>(2.5, x);  Stack<u16>.capacity();
+  ```
+
+  A top-level struct, union or function with type parameters after its
+  name is a generic. Each use, its name followed by `<`, becomes the name
+  of an instance (`Pair<i64>`, also in debug information and symbols),
+  and the first use of those arguments adds the instance: the
+  declaration with every parameter replaced by the argument's tokens
+  (monomorphization, as C++ templates and Rust generics). In an instance
+  the bare name is the instance (constructors, `*Node<T> next`,
+  recursion). Instances may use others (`>>` and `>>>` close nested
+  lists), at most 64 deep. Generics follow the visibility rules (`pub`
+  for other files, private ones per file), and their instances belong to
+  the generic's file. For now: type arguments are explicit (inference
+  from the arguments needs the checker); a generic's name followed by `<`
+  always starts type arguments; arguments resolve in the generic's file
+  (a private type of the using file is unknown there), and equal types
+  written differently (`[u8; 4]`, `[u8; 2 * 2]`) are different instances;
+  instances of `pub` generics are exported from objects, so two objects
+  with the same instance clash; no generic member functions or enums, no
+  constraints (traits), and errors in an instance point into the
+  generic without naming the instance.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
@@ -1949,6 +1980,7 @@ fn i64 main() {
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
 | `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
+| `front/generic.cc` | Generics overlay: instances of generic structs and functions on the tokens |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking |
 | `front/lower.cc` | AST to SSA lowering |
 | `codegen/target.h` | Machine IR, object model, target interface |
@@ -2027,6 +2059,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - The order in which targets are brought up
 - Surface syntax details
 - Which features belong in the core language and which become overlays
-  (for example generics, traits, RAII/Drop, Option/Result)
+  (for example traits, RAII/Drop, Option/Result; generics are a token
+  overlay for now)
 - How overlays are written (built-in passes, or user-definable in rivr)
 - How SIMD will be exposed, when that work starts

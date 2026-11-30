@@ -259,6 +259,9 @@ struct Module {
   Vec<Stmt*> globals;  // top-level declarations (SK::Let)
 };
 
+// the generics overlay: instances of generic functions and structs in
+// place of their uses, on the tokens of every source file (front/generic.cc)
+void expandGenerics(Vec<Vec<Token>>& files);
 void parseTokens(Vec<Token>& toks, Module& m);
 // a program needs main; names are file-local unless pub, an object exports
 // the pub functions and globals

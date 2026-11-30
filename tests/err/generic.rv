@@ -1,0 +1,17 @@
+// error: type parameter 'T' of 'Two' appears twice
+// error: generic 'Pair' is declared twice
+// error: 'Pair' takes 1 type argument, given 2
+// error: empty type argument of 'larger'
+// error: expected '>' after the type arguments of 'Pair'
+// error: instances of 'deep' nested more than 64 deep
+struct Pair<T> { T a; T b; }
+struct Two<T, T> { T a; }
+union Pair<U> { U a; }
+fn T larger<T>(T a, T b) { if a > b { a } else b }
+fn i64 deep<T>(i64 n) { if n == 0 { 0 } else deep<*T>(n - 1) }
+fn main() {
+    Pair<i64, i64> x;
+    i64 m = larger<>(1, 2);
+    Pair<i64 y;
+    println(deep<i64>(3));
+}

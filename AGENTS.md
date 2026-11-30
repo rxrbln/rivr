@@ -58,6 +58,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   operator precedence, blocks take the value of their last expression,
   `if` is an expression (`if r < 56 { 64 } else 128`) instead of a ternary
   operator.
+- Generics use angle brackets after the name: `struct Pair<T> { ... }`,
+  `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
 - Bit casts are the builtin `bitcast(x)`, the result type from its context
   (like `null`); without a context it is an error.
 - `for` loops are C-style: `for (init; cond; step) body`, init a

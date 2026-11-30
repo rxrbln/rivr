@@ -21,6 +21,9 @@ static char* readFile(const char* path, u32& len) {
   return s;
 }
 
+// every source's tokens, parsed once all are read (the generics overlay
+// instantiates across files)
+static Vec<Vec<Token>> srcToks;
 static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false) {
   SrcFile sf;
   sf.name = name;
@@ -28,9 +31,7 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
   sf.len = len;
   sf.owned = owned;
   srcFiles.push(sf);
-  Vec<Token> toks;
-  lexFile(srcFiles.n - 1, toks);
-  parseTokens(toks, m);
+  lexFile(srcFiles.n - 1, srcToks.add());
 }
 
 std::string preludeSoft(bool w64, bool mul, bool div);
@@ -88,6 +89,9 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     const char* text = readFile(path, len);
     parseSource(m, path, text, len, true);
   }
+  expandGenerics(srcToks);
+  for (Vec<Token>& t : srcToks) parseTokens(t, m);
+  srcToks.clear();
   exitOnErrors();
   sema(m, T.is64 ? 8 : 4, !opt.object);
   exitOnErrors();

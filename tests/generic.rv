@@ -1,0 +1,75 @@
+// generics (an overlay on the tokens): generic structs and functions,
+// instances by their type arguments, nested ones closed by '>>' and '>>>',
+// member functions, constructors and destructors of instances, a generic's
+// bare name in its own body (recursion), several parameters, and '<' as a
+// comparison next to them
+struct Pair<T> { T a; T b; }
+
+fn T larger<T>(T a, T b) { if a > b { a } else b }
+
+fn Pair<T> pair<T>(T a, T b) { Pair<T> p; p.a = a; p.b = b; p }
+
+fn U convert<T, U>(T x) { x as U }
+
+fn T power<T>(T x, i64 n) { if n == 0 { 1 } else x * power(x, n - 1) }
+
+i64 dropped;
+
+struct Stack<T> {
+    private [T; 8] items;
+    private i64 n;
+    Stack() { n = 0; }
+    ~Stack() { dropped += n; }
+    fn push(T x) { if n < 8 { items[n] = x; n += 1; } }
+    fn T pop() { n -= 1; items[n] }
+    fn i64 size() { n }
+    static fn i64 capacity() { sizeof(T) as i64 * 8 }
+}
+
+struct Node<T> {
+    T v;
+    *Node<T> next;
+    Node(T x) { v = x; next = null; }
+}
+
+fn i64 total<T>(*Node<T> n) {
+    i64 s = 0;
+    while n != null { s += n.v as i64; n = n.next; }
+    s
+}
+
+struct Box<T> { T v; }
+
+fn main() {
+    println(larger<i64>(3, 9));
+    println(larger<u8>(200, 7) as i64);
+    println(larger<f64>(2.5, -1.0) as i64);
+    Pair<*u8> q = pair<*u8>("x", "yz");
+    println(strlen(q.a) + strlen(q.b));
+    println(convert<f64, i32>(-7.9) as i64);
+    println(power<i64>(3, 4));
+    println((power<f64>(0.5, 3) * 1000.0) as i64);
+    {
+        Stack<i32> s;
+        for (i32 i = 1; i <= 5; i += 1) { s.push(i * i); }
+        println(s.pop() as i64 + s.pop() as i64);
+        println(s.size());
+        Stack<f64> t;
+        t.push(1.5);
+    }
+    println(dropped);
+    println(Stack<u16>.capacity() + Stack<i64>.capacity());
+    Node<i16> c(5);
+    Node<i16> b(-7);
+    b.next = &c;
+    println(total<i16>(&b));
+    Pair<Pair<i64>> pp;
+    pp.b.a = 42;
+    Box<Box<Box<i64>>> bb;
+    bb.v.v.v = 8;
+    println(pp.b.a + bb.v.v.v);
+    println(sizeof(Pair<[u8; 3]>) as i64 + sizeof(Box<Pair<u16>>) as i64);
+    i64 a = 1;
+    i64 z = 2;
+    println(if a < z && z > a { 1 } else 0);
+}
