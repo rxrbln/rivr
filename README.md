@@ -67,7 +67,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
-| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32, JIT |
+| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -952,7 +952,9 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
 - Addressing: absolute, `ldil`/`ldo` for addresses of data and
   functions (32 bits cover the address space, so executables and the JIT
   run at any address), loads and stores with 14-bit displacements, float
-  ones with 5-bit displacements (larger ones through r1); no dp- or
+  ones with 5-bit displacements (larger ones through r1); a global plus
+  a constant is `ldil L'g, %r1` and the access at `R'g(%r1)` (`MF_DATA`,
+  dhrystone 4% smaller, Richards 8%); no dp- or
   r19-relative data. Jump tables get their address from `bl .+8` with the
   privilege level in the link's low bits cleared.
 - Function values are entry addresses, which is what GNU ld writes for
@@ -2202,6 +2204,24 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no DWARF call frames or variable
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
+- PA-RISC, current scope: only PA-RISC 1.1 with the 32-bit runtime
+  (`hppa`), verified under qemu-hppa. Not checked against real hardware,
+  GNU ld or gcc (no PA-RISC toolchain here): the `obj` mode and the C ABI
+  test (`tests/obj/check.c`) have not run, the convention follows GCC's
+  `pa.cc` (`pa_function_arg`, `pa_function_value`) by reading; the JIT
+  host detection is in place but has not run; the DWARF register numbers
+  are GDB's (`hppa-linux-tdep.c`), not checked in a debugger. No indexed
+  loads (`ldwx,s`), `addib` loops or PA 2.0 instructions yet.
+- PA 2.0 wide mode (`hppa64`) is not implemented: Linux has no 64-bit
+  PA-RISC userland and qemu-hppa runs only the 32-bit ABI (narrow mode,
+  ELF32), so neither the 64-bit runtime (eight argument slots r26-r19 and
+  fr4-fr11, the 48-byte frame marker GCC allocates, the argument pointer
+  r29, function descriptors and gp in r27, `R_PARISC_DIR64`/`FPTR64`) nor
+  wide addressing could be verified. It would need either a 64-bit Linux
+  kernel booted in qemu-system-hppa (C3700, PA-8700) running a static
+  ELF64 executable, or a bare-metal harness under that firmware; a
+  narrow-mode run of 64-bit instructions (`-cpu pa-8700`) would check
+  the 64-bit arithmetic and encodings, but not wide addressing.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

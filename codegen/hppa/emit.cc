@@ -228,7 +228,7 @@ void HPPA::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm -= F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_DBG | MF_DATA;
     }
   if (!F) return;
   Vec<MInst> pro;
@@ -247,7 +247,7 @@ void HPPA::finalize(MFunc& f) {
 // one instruction word that neither reads nor writes rp or r31 (the links
 // of calls), for a delay slot
 static bool oneWord(const MInst& m) {
-  if (m.flags & MF_DBG) return false;
+  if (m.flags & (MF_DBG | MF_DATA)) return false;
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (m.r[j] == RP || m.r[j] == R31 || m.r[j] == R1) return false;
   switch (m.op) {
@@ -327,15 +327,32 @@ struct HppaEmitter : Emitter {
     b32(addil(b, d));
     b32(ldo(R1, R1, rsel(d)));
   }
-  // loads and stores of 14-bit displacements, else from r1 = b + L'd
+  // the access being encoded is to a global (MF_DATA): sym plus d
+  const MInst* data = nullptr;
+  // loads and stores of 14-bit displacements, else from r1 = b + L'd; a
+  // global's at R' of r1 = L'
   void imem(u32 op, u32 b, u32 r, i64 d) {
+    if (data) {
+      reloc(REL_ABS_LR, RS_DATA, data->sym, d);
+      b32(ldil(R1, 0));
+      b32(memop(op, R1, r, 0));
+      return;
+    }
     if (fits14(d)) { b32(memop(op, b, r, d)); return; }
     b32(addil(b, d));
     b32(memop(op, R1, r, rsel(d)));
   }
   void fmem(bool word, bool store, u32 b, i64 d, u32 r) {
-    if (fits5(d)) { b32(fmems(word, store, b, d, r)); return; }
-    addr(b, d);
+    if (data) {
+      reloc(REL_ABS_LR, RS_DATA, data->sym, d);
+      b32(ldil(R1, 0));
+      b32(ldo(R1, R1, 0));
+    } else if (fits5(d)) {
+      b32(fmems(word, store, b, d, r));
+      return;
+    } else {
+      addr(b, d);
+    }
     b32(fmems(word, store, R1, 0, r));
   }
   void li(u32 d, i64 v) {
@@ -346,6 +363,7 @@ struct HppaEmitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    data = m.flags & MF_DATA ? &m : nullptr;
     u32 pos = (u32)m.imm & 31, len = (u32)m.imm >> 8 & 63;
     switch (m.op) {
     case ADD: b32(arith(X_ADD, a, b, d)); break;

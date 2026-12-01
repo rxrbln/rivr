@@ -122,6 +122,11 @@ struct Sel : ISel {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (r.base->op == ::Op::Global) {
+      // a global plus a displacement: ldil into r1 and the access at R'
+      m.r[baseIdx] = R0;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }

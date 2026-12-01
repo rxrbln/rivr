@@ -25,6 +25,8 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
+#elif defined(__hppa__) && !defined(__LP64__)
+  return "hppa";
 #else
   return nullptr;
 #endif
