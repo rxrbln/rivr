@@ -13,7 +13,10 @@
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
 // homogeneous float aggregates in f8-f15 taking their slots, the rest at
-// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8). Union
+// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8),
+// the PA-RISC 32-bit runtime (four argument words in r26-r23, floats in
+// fr4-fr7, aggregates up to 8 bytes right-justified, larger by reference,
+// results in r28/r29 or fr4, a result address in r28). Union
 // fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
@@ -195,6 +198,17 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) ia64Slot(false);
       return;
     }
+    // PA-RISC 32-bit: up to 8 bytes right-justified in a word or an
+    // aligned word pair, larger ones by reference
+    case CC_PA32: {
+      if (!a.size || a.size > 8) { indirect(p); return; }
+      u32 n = a.size > 4 ? 8 : 4;
+      AbiPiece x = piece(n == 8 ? (u8)IT_I64 : (u8)IT_W, (u8)n, false, 0);
+      x.shift = (u8)(8 * (n - a.size));
+      p.pieces.push(x);
+      pa32(x.ty);
+      return;
+    }
     default:  // CC_PPC32
       indirect(p);
       return;
@@ -241,6 +255,10 @@ struct Abi {
       p.pieces.push(x);
       ia64Slot(fp);
       return;
+    case CC_PA32:
+      p.pieces.push(x);
+      pa32(ty);
+      return;
     default:
       p.pieces.push(x);
       place(fp);
@@ -272,6 +290,26 @@ struct Abi {
     } else {
       loc(sig.locs, true, false, 0, (i32)(8 + st));
       st += 4;
+    }
+  }
+
+  // PA-RISC 32-bit runtime: argument word k in r26-k, at -36-4k(sp) in
+  // the caller's frame from k = 4 on (the stack grows upward); 64-bit
+  // values in an even word pair (k, k+1), the low word in r26-k, doubles
+  // in fr5 or fr7, singles in fr4+k; no back-filling
+  void pa32(u8 t) {
+    bool fp = isFloatTy(t);
+    if (t == IT_I64 || t == IT_F64) {
+      g += g & 1;
+      if (g + 1 < 4 && fp) loc(sig.locs, false, true, g + 1, 0);
+      else if (g + 1 < 4) { loc(sig.locs, false, false, g, 0); loc(sig.locs, false, false, g + 1, 0); }
+      else if (fp) loc(sig.locs, true, true, 0, -40 - 4 * (i32)g);
+      else { loc(sig.locs, true, false, 0, -36 - 4 * (i32)g); loc(sig.locs, true, false, 0, -40 - 4 * (i32)g); }
+      g += 2;
+    } else {
+      if (g < 4) loc(sig.locs, false, fp, g, 0);
+      else loc(sig.locs, true, fp, 0, -36 - 4 * (i32)g);
+      g++;
     }
   }
 
@@ -312,6 +350,15 @@ struct Abi {
       imageWords(a, p);
       return true;
     }
+    // right-justified in r28 or r28 (high) and r29
+    case CC_PA32: {
+      if (!a.size || a.size > 8) return false;
+      u32 n = a.size > 4 ? 8 : 4;
+      AbiPiece x = piece(n == 8 ? (u8)IT_I64 : (u8)IT_W, (u8)n, false, 0);
+      x.shift = (u8)(8 * (n - a.size));
+      p.pieces.push(x);
+      return true;
+    }
     default:
       return false;
     }
@@ -341,6 +388,8 @@ struct Abi {
         sig.locFirst.push(sig.locs.n);
         // AAPCS64 and IA-64 pass it in x8 and r8, outside the argument registers
         if (M.cc == CC_AAPCS64 || M.cc == CC_IA64) loc(sig.locs, false, false, 8, 0);
+        // PA-RISC 32-bit: in r28 (register index 4 after the argument words)
+        else if (M.cc == CC_PA32) loc(sig.locs, false, false, 4, 0);
         else { AbiPart tmp; scalar(IT_W, tmp); }
       }
     } else if (ret.ty != IT_VOID) {
@@ -360,6 +409,7 @@ struct Abi {
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
     else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
     else if (M.cc == CC_IA64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
+    else if (M.cc == CC_PA32) sig.argStack = g > 4 ? (u32)alignUp(4 * (g - 4), 8) : 0;
     else sig.argStack = st;
     // result words: integers and floats in their result registers
     u32 ri = 0, rf = 0;

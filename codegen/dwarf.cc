@@ -35,6 +35,7 @@ enum {
   DW_CFA_advance_loc1 = 0x02, DW_CFA_advance_loc2 = 0x03, DW_CFA_advance_loc4 = 0x04,
   DW_CFA_restore_extended = 0x06, DW_CFA_remember_state = 0x0a, DW_CFA_restore_state = 0x0b,
   DW_CFA_def_cfa = 0x0c, DW_CFA_def_cfa_offset = 0x0e, DW_CFA_offset_extended_sf = 0x11,
+  DW_CFA_def_cfa_offset_sf = 0x13,
 };
 
 struct W {
@@ -498,7 +499,10 @@ void frame(DebugSection& s, Obj& o, Target& T, const Layout& L) {
       advance(w, e.off - at);
       at = e.off;
       switch (e.kind) {
-      case CFI_DEF: w.u8_(DW_CFA_def_cfa_offset); w.uleb((u64)e.val); break;
+      case CFI_DEF:
+        if (e.val < 0) { w.u8_(DW_CFA_def_cfa_offset_sf); w.sleb(e.val); }
+        else { w.u8_(DW_CFA_def_cfa_offset); w.uleb((u64)e.val); }
+        break;
       case CFI_SAVE: w.u8_(DW_CFA_offset_extended_sf); w.uleb(e.reg); w.sleb(e.val); break;
       case CFI_RESTORE: w.u8_(DW_CFA_restore_extended); w.uleb(e.reg); break;
       case CFI_REMEMBER: w.u8_(DW_CFA_remember_state); break;

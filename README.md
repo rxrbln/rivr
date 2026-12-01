@@ -67,6 +67,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
+| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -907,6 +908,75 @@ IA-64 backend:
   exponent (no IEEE overflow or subnormals); unpatched, `builtins` and
   `math` fail there, as gcc's code does.
 
+PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
+32-bit Linux hppa runtime as Debian's port uses it):
+
+- Registers: r3-r18 and fr12-fr21 callee saved; r20-r26, r28, r29 and
+  fr4-fr11, fr22-fr29 allocated as caller saved; r1 is the temporary of
+  `addil` and of sequences the emitter expands (long displacements,
+  shifts by the shift amount register), r19 and r31 (and fr30, fr31) hold
+  spilled operands; rp, dp (r27) and sp are not allocated. fr0-fr3 hold
+  the float status.
+- Calls follow the 32-bit runtime: argument words 0-3 in r26-r23, later
+  ones at -36-4k(sp) in the caller's frame, 64-bit values in an even word
+  pair (low word in r26 or r24), doubles in fr5/fr7 and singles in
+  fr4-fr7 by word; results in r28 (r28/r29 high/low) or fr4; aggregates
+  up to 8 bytes right-justified in a word or pair, larger ones by
+  reference, results larger than 8 bytes through memory at r28; the
+  caller extends narrow integers by type. rivr's own several results use
+  r28, r29, r26 down to r21 and fr4-fr11.
+- The stack grows upward: a frame lies between the entry sp (the CFA)
+  and sp, in multiples of 64 bytes: saved registers at its bottom, then
+  the slots, the outgoing stack arguments and at the top the four
+  argument words' home and the 32-byte frame marker, where the callee
+  stores rp (-20(sp) of the caller). The prologue stores rp, raises sp by
+  `ldo` (`addil` for frames beyond 8 KB) and saves registers below it;
+  the epilogue restores them, lowers sp and reloads rp. Shrink-wrapped
+  like the other targets; the call frame information describes the CFA
+  as sp minus the frame (`DW_CFA_def_cfa_offset_sf`, `Target::stackUp`).
+- Delay slots and nullification: unconditional branches are `b,n`, their
+  delay slot nullified, so they need no `nop`; a forward compare and
+  branch (`cmpb`, `cmpib`) carries `,n`, so its delay slot is the
+  fall-through instruction itself (nullified when taken); backward ones
+  have a `nop` in their slot; out of the 12-bit range, the inverted
+  condition skips a `b,n`. Calls, system calls and returns: `bl` with a
+  `nop`, `ble 0x100(%sr2, %r0)` with a `nop`, `bv,n %r0(%rp)`. Booleans
+  and float compares use nullification within one machine instruction
+  (`cmpclr` then `ldi 1`; `fcmp`, `ftest`), never across instructions
+  register allocation could separate.
+- Addressing: absolute, `ldil`/`ldo` for addresses of data and
+  functions (32 bits cover the address space, so executables and the JIT
+  run at any address), loads and stores with 14-bit displacements, float
+  ones with 5-bit displacements (larger ones through r1); no dp- or
+  r19-relative data. Jump tables get their address from `bl .+8` with the
+  privilege level in the link's low bits cleared.
+- Function values are entry addresses, which is what GNU ld writes for
+  plabels in static links; calls through function values decode a plabel
+  (bit 30 set: entry and r19 in a descriptor) like `$$dyncall`, so C
+  function pointers work too, and branch with `ble 0(%sr4, %r22)`.
+- Selection: `ldo` for additions of 14-bit constants, `sh1add`-`sh3add`
+  for shifted sums, `zdep`/`extru`/`extrs` for shifts by constants and
+  extensions, `extru` and `depi` for masks of one field of ones or zeros,
+  `shd` for rotates, the shift amount register (`mtsar`, `vshd`, `zvdep`,
+  `vextrs`) for shifts by registers, byte swaps by `shd` and `dep`
+  (`FT_BSWAP`), compare and branch with registers, r0 and 5-bit
+  immediates. Multiplication (`FT_MUL`) is `xmpyu` in the float unit: both
+  words through a stack slot, the 64-bit product back (also `MulHU` for
+  division by constants); constant products of up to four signed digits
+  become shifts and adds. Division and remainder are the generic helpers
+  (no `FT_DIV`). Float negation multiplies by -1 (PA 1.1 has no `fneg`);
+  integer and float values move between the register files through
+  memory; unsigned words convert to floats as the doubleword `0:x`.
+- System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
+  arguments in r26-r21; the kernel returns `-errno` in r28 itself.
+- ELF: `EM_PARISC` with `EFA_PARISC_1_1`; objects carry
+  `R_PARISC_PCREL17F`, `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
+- Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
+  instructions would fault); the instructions were checked against QEMU's
+  disassembler (`-d in_asm`). There is no PA-RISC linker or C compiler
+  here, so the `obj` mode is skipped unless `HPPA_CROSS` (default
+  `hppa-linux-gnu-`) names GNU tools.
+
 ## Building and testing
 
 ```
@@ -935,6 +1005,8 @@ compile without any diagnostics. Per-test compiler options go in a
 IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
+PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
+0xa0000000.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -944,7 +1016,7 @@ skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
-- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc` and `hppa`), on
   every target: 256 GB, for RISC-V 128 GB, below the end of user space with
   Sv39 paging. This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
@@ -2070,6 +2142,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
+| `codegen/hppa/` | PA-RISC instruction selection, upward growing frames, delay slots, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 

@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 hppa"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -54,10 +54,12 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
+	hppa) m=parisc ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
+	elif [ $m = parisc ]; then echo qemu-hppa
 	else echo "qemu-$m"; fi
 }
 
@@ -65,7 +67,7 @@ runner() {
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit)
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc|hppa) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
@@ -85,10 +87,16 @@ vector_variants() {
 }
 
 # the linker and C compiler of objects: ld.lld and clang, for IA-64
-# (which they lack) the cross binutils and gcc in $IA64_CROSS
+# (which they lack) the cross binutils and gcc in $IA64_CROSS, for PA-RISC
+# those of $HPPA_CROSS (the obj mode is skipped without them)
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
-obj_ld() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" || echo ld.lld; }
-obj_cc() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" || echo "clang --target=$(clang_target $1)"; }
+HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-}
+obj_ld() {
+	case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;; hppa) echo "${HPPA_CROSS}ld" ;; *) echo ld.lld ;; esac
+}
+obj_cc() {
+	case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" ;; hppa) echo "${HPPA_CROSS}gcc" ;; *) echo "clang --target=$(clang_target $1)" ;; esac
+}
 
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
@@ -161,8 +169,9 @@ run_all() {
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
-	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX
-	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; else unset QEMU_CPU; fi
+	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX; the
+	# PA-7300LC for PA-RISC 1.1, where PA 2.0 instructions fault
+	case $TARGET in ppc) export QEMU_CPU=g3 ;; hppa) export QEMU_CPU=pa-7300lc ;; *) unset QEMU_CPU ;; esac
 	for OPT in $OPTS; do
 		OUT=tmp/tests/$TARGET$OPT
 		rm -rf $OUT
