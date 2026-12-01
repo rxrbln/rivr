@@ -528,8 +528,8 @@ struct Sel : ISel {
 void I860::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.run();
-  // the pipelined loops copy code: -O2 and up, not for size
-  if (m.level >= 2 && !m.size) pipelineLoops(mf, *this);
+  // the pipelined loops copy code: -O3, not for size
+  if (m.level >= 3 && !m.size) pipelineLoops(mf, *this);
 }
 
 } // namespace i860

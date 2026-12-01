@@ -286,9 +286,11 @@ Working end to end on all targets:
   (vectorization, unrolling that grows, loop rotation, DFA path copies,
   IA-64 loop versioning); `-O2` (also `-O`) all of them; `-O3` doubles the
   budgets of complete unrolling (1200 instructions), inlining (callees up
-  to a cost of 80) and IA-64 software pipelining (128 instructions) and
-  prefetches. Results below labelled `-O1` from before this split were
-  measured with today's `-O2` set.
+  to a cost of 80) and IA-64 software pipelining (128 instructions),
+  prefetches, and enables the i860's FP pipelining (MAME, without a cycle
+  model, shows only its cost: LINPACK +4.4% instructions). Results below
+  labelled `-O1` from before this split were measured with today's `-O2`
+  set.
 - `-Os` (also `-Oz`, a first version): `-O2` without what copies code for
   speed. Callees are inlined up to a cost of 10 (about a call, like
   LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
@@ -1869,7 +1871,7 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   (`tests/bench/i860-time.sh`): LINPACK -3.6%, SciMark -3.0%, CoreMark
   +0.05% (loops of 10 iterations: the setup, a count, the sign split, the
   step and the prime, costs what the latch saves), the rest unchanged.
-- Pipelined FP (`codegen/i860/pipe.cc`, `-O2`): `pfadd`, `pfsub` and
+- Pipelined FP (`codegen/i860/pipe.cc`, `-O3`): `pfadd`, `pfsub` and
   `pfmul` write to their destination the result their unit took a depth
   earlier (adder 3, multiplier 2 for double and 3 for single sources;
   the last stage's precision is its producer's) and start their own. A
@@ -1902,8 +1904,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   schedule is checked by simulating its runs for several N: every use
   reads the definition it reads in the loop, every pointer the iteration
   its displacement assumes, the values live after it end as the loop's;
-  a failing schedule is not used. `tests/trips.rv` runs trip counts 0 to
-  19 of axpy, scaling (double and single), sums, dot products, a
+  a failing schedule is not used. `tests/pipe.rv` (built at `-O3`) runs trip
+  counts 0 to 19 of axpy, scaling (double and single), sums, dot products, a
   recurrence through memory and overlapping arrays. Measured, MAME
   charging every instruction alike: LINPACK +4.4% executed instructions
   (the prologue, the drain's f0 pushes and the range checks; its daxpy
