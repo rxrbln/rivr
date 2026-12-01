@@ -1,0 +1,40 @@
+#!/bin/bash
+# rivr - executed instructions of the benchmark tests under qemu user mode
+# (tests/bench/insns.cc), per test and, with PROFILE=1, per function in
+# build/bench/insns-TARGET/TEST.prof: compares builds of one target, not
+# clocks. TARGET as for --target; QEMU_CPU picks the CPU model.
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+T=${1:?usage: qemu-insns.sh TARGET}
+RIVR=${RIVR:-build/rivr}
+OPT=${BENCH_OPT:--O2}
+TESTS=${TESTS:-sha256 dhrystone coremark richards linpack scimark image utf8 adler32 vector mul32}
+case $T in
+x64) Q=qemu-x86_64 ;; arm64) Q=qemu-aarch64 ;; rv64) Q=qemu-riscv64 ;; ppc64) Q=qemu-ppc64le ;;
+ppc64be) Q=qemu-ppc64 ;; ppc) Q=qemu-ppc ;; arm) Q=qemu-arm ;; alpha) Q=qemu-alpha ;;
+mips|mipsel|mips64|mips64el|sparc|sparc64|m68k|sh4) Q=qemu-$T ;; hppa) Q=qemu-hppa ;;
+ia64) Q=${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64} ;;
+*) echo "qemu-insns.sh: no qemu for $T" >&2; exit 1 ;;
+esac
+D=build/bench/insns-$T
+mkdir -p $D
+${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config --cflags glib-2.0) \
+	-o $D/insns.so tests/bench/insns.cc || exit 1
+printf "%-10s %14s\n" test insns
+for t in $TESTS; do
+	src="tests/lib/sys/$T.rv tests/lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
+	$RIVR --target $T $OPT $src -o $D/$t || exit 1
+	$Q -plugin $D/insns.so${PROFILE:+,profile=$D/$t.raw} -d plugin -D $D/$t.log $D/$t > $D/$t.out
+	rc=$?
+	want=$(sed -n 's,^// exit: *,,p' tests/$t.rv)
+	[ "$rc" = "${want:-0}" ] || { echo "$t: exit $rc" >&2; exit 1; }
+	[ ! -f tests/$t.expect ] || cmp -s $D/$t.out tests/$t.expect || { echo "$t: wrong output" >&2; exit 1; }
+	printf "%-10s %14s\n" $t "$(sed -n 's/^insns: //p' $D/$t.log)"
+	if [ -n "$PROFILE" ]; then
+		llvm-nm -n $D/$t | awk 'NR == FNR { if ($2 ~ /^[tT]$/) { a[++n] = sprintf("x%016s", $1); s[n] = $3 } next }
+			{ x = "x" $1; lo = 1; hi = n; while (lo < hi) { m = int((lo + hi + 1) / 2); if (a[m] <= x) lo = m; else hi = m - 1 }
+			  c[s[lo]] += $2; t += $2 }
+			END { for (f in c) printf "%14d %5.1f%% %s\n", c[f], 100 * c[f] / t, f }' - $D/$t.raw | sort -rn | head -15 > $D/$t.prof
+		rm -f $D/$t.raw
+	fi
+done

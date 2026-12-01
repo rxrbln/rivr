@@ -1677,6 +1677,12 @@ the compiler's own heuristics by gcc for IA-64. Two JIT tests
 (`loops`, `longbranch`) failed once in one suite run under qemu and
 passed in the next two.
 
+`tests/bench/qemu-insns.sh TARGET` counts the executed instructions of the
+benchmark tests under qemu user mode for any target (the plugin
+`tests/bench/insns.cc`; `PROFILE=1` adds the counts per function in
+`build/bench/insns-TARGET/`): a measure for comparing builds of one target
+where neither the machine nor a cycle model is at hand.
+
 Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
 under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed
 instruction groups issue in order once the registers they read are ready
