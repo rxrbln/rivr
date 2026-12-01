@@ -18,7 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
   "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z",
+  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
@@ -54,7 +54,7 @@ ARM::ARM() {
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
@@ -142,7 +142,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
 }
@@ -245,11 +245,9 @@ struct A64Emitter : Emitter {
     }
   }
 
-  void ldst(const MInst& m) {
-    u32 k = m.op - LDRB;
-    bool st = isStore(m.op);
+  void ldst(const MInst& m) { ldst(m, lsOps[m.op - LDRB].op, lsOps[m.op - LDRB].size, isStore(m.op)); }
+  void ldst(const MInst& m, u32 op, u32 sz, bool st) {
     u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
-    u32 op = lsOps[k].op, sz = lsOps[k].size;
     i64 v = m.imm;
     // register offset, shifted by the access size or not
     if (m.index) b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
@@ -333,15 +331,27 @@ struct A64Emitter : Emitter {
     case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;
     case CNTV: b32(0x0420E3E0 | (u32)m.imm << 22 | E(m.r[0])); break;
     case CNTP: b32(0x25208000 | (u32)m.imm << 22 | E(m.r[0])); break;
+    // imm: log2 memory bytes, log2 lane bytes << 2, signed << 4; loads by
+    // dtype (ld1b to ld1d, ld1sb to ld1sw), stores by both sizes
     case ZLD1: case ZST1: {
-      static const u32 reg[2][4] = {{0xA4004000, 0xA4A04000, 0xA5404000, 0xA5E04000}, {0xE4004000, 0xE4A04000, 0xE5404000, 0xE5E04000}};
-      static const u32 imm[2][4] = {{0xA400A000, 0xA4A0A000, 0xA540A000, 0xA5E0A000}, {0xE400E000, 0xE4A0E000, 0xE540E000, 0xE5E0E000}};
+      static const u8 udt[4][4] = {{0, 1, 2, 3}, {0, 5, 6, 7}, {0, 0, 10, 11}, {0, 0, 0, 15}};
+      static const u8 sdt[4][4] = {{0, 14, 13, 12}, {0, 0, 9, 8}, {0, 0, 0, 4}, {0, 0, 0, 0}};
       bool st = m.op == ZST1;
-      u32 zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
-      if (m.index) b32(reg[st][m.imm] | E(m.r[m.index]) << 16 | rn << 5 | zt);
-      else b32(imm[st][m.imm] | rn << 5 | zt);
+      u32 ms = (u32)m.imm & 3, es = (u32)m.imm >> 2 & 3, zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
+      u32 f = st ? 0xE4000000u | ms << 23 | es << 21 : 0xA4000000u | (u32)(m.imm >> 4 & 1 ? sdt : udt)[ms][es] << 21;
+      if (m.index) b32(f | 0x4000 | E(m.r[m.index]) << 16 | rn << 5 | zt);
+      else b32(f | (st ? 0xE000u : 0xA000u) | rn << 5 | zt);
       break;
     }
+    case VLDN: case VSTN: {
+      static const u32 ld[4] = {0x3D400000, 0x7D400000, 0xBD400000, 0xFD400000};
+      static const u32 sto[4] = {0x3D000000, 0x7D000000, 0xBD000000, 0xFD000000};
+      u32 k = m.aux == 1 ? 0 : m.aux == 2 ? 1 : m.aux == 4 ? 2 : 3;
+      ldst(m, (m.op == VSTN ? sto : ld)[k], m.aux, m.op == VSTN);
+      break;
+    }
+    case VXTL: b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | 1u << (19 + (u32)m.imm) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZADD: case ZSUB: case ZAND: case ZORR: case ZEOR: case ZFADD: case ZFSUB: case ZFMUL: {
       static const u32 base[] = {0x04200000, 0x04200400, 0x04203000, 0x04603000, 0x04A03000, 0x65000000, 0x65000400, 0x65000800};
       u32 k = m.op - ZADD, sz = k >= 2 && k <= 4 ? 0 : (u32)m.imm << 22;

@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, on x86-64) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -590,10 +590,16 @@ Working end to end on all targets:
     half). `blend`'s `(t + (t >> 8)) >> 8` of
     bytes takes 32-bit lanes, `planar_gray`'s sum of three products 16-bit
     ones. On units with `VC_WIDEN` narrower loads extend into the lanes
-    and narrower stores truncate (x86: `pmovzx`/`pmovsx` from SSE4.1 on,
+    and narrower stores truncate. x86: `pmovzx`/`pmovsx` from SSE4.1 on,
     unpacking with zeros or the sign on SSE2; stores through packs with
     signed saturation of lanes sign-extended from their low bits, or
-    AVX-512's `vpmov`, masked in the partial vector). Extensions narrower
+    AVX-512's `vpmov`, masked in the partial vector. NEON: `ldr` of the
+    narrow bytes, `ushll`/`sshll #0` a width at a time, `xtn` and `str`.
+    SVE: `ld1b {z.s}` to `ld1sw {z.d}` and `st1b {z.s}` to `st1w {z.d}`
+    directly. RVV: `vle8` under the lanes' SEW (a fractional EMUL), then
+    `vzext`/`vsext.vf2` to `vf8` (an early def: the wider destination
+    may not overlap its source); stores by `vnsrl.wi` under vtypes of half
+    the SEW and LMUL (`vsetvli x0, x0` keeps vl), the lanes' vtype after. Extensions narrower
     than the lanes become a mask or two shifts, products by powers of two
     (the constant on either side) shifts.
   - Addresses index the counter plus a constant, `x - 1` or the
@@ -2730,6 +2736,9 @@ constants it exceeds the eight vector registers of SSE2 and AVX2 (xmm6 to
 xmm13). `blur` reads three rows at `x - 1`, `x` and `x + 1` in 16-bit
 lanes. Not vectorized yet: sums (Adler-32), interleaved pixels
 (`rgba-y`, `ycbcr`) and selects (`adds`, `thresh`, `sobel`).
+NEON, SVE and RVV vectorize the same loops: `tests/image.rv` runs 16% fewer
+instructions on AArch64 (NEON) and 17% on RISC-V V (VLEN 128) under qemu,
+`tests/utf8.rv` 5% and 7% (`qemu-insns.sh`).
 What the scalar numbers show:
 
 - `adds`, `thresh` and `sobel` lost up to 10 times (388, 445 and 168 on

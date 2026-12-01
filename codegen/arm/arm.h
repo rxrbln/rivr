@@ -81,6 +81,10 @@ enum Op : u16 {
   SETFFR,
   ZLDFF1,                   // like ZLD1, [xn, xm, lsl #size] or [xn, xzr]
   ZSRI, ZXAR,               // SVE2 d, d, n: shift right and insert; xar after movprfx
+  // NEON narrower elements: VLDN rt, base, imm and VSTN base, rt, imm of aux
+  // bytes (ldr/str b, h, s, d); VXTL d, n (ushll/sshll #0 of imm = log2
+  // source lane bytes, aux 1 signed); VXTN d, n (xtn to imm = log2 lane bytes)
+  VLDN, VSTN, VXTL, VXTN,
   ADRB, BRR,                // d = address of block sym / br to n
   P_CALLR, P_LAF,           // blr n / d = address of function sym
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,

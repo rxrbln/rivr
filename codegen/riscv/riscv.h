@@ -54,6 +54,9 @@ enum Op : u16 {
   VCPOP_M, VMSBF_M,                         // d, mask s
   VLE8FF, VLE16FF, VLE32FF, VLE64FF,        // fault-only-first loads, like VLE8
   CSRR_VL,                                  // d = vl
+  // narrower elements in lanes: vzext/vsext.vf2, vf4, vf8 d, s (early defs:
+  // no overlap with the narrower source), vnsrl.wi d, s, imm
+  VZEXT_VF2, VZEXT_VF4, VZEXT_VF8, VSEXT_VF2, VSEXT_VF4, VSEXT_VF8, VNSRL_WI,
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
@@ -95,6 +98,7 @@ struct RISCV : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
   bool remat(const MInst& m) override { return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || (m.op == LUI && m.nu == 0)); }
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;

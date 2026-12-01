@@ -396,6 +396,8 @@ struct Sel : ISel {
       if (u->op == ::Op::VAll && u->bb == x->bb) return true;
     return false;
   }
+  // vtype ta, ma of SEW 8 << sew and LMUL 2^l (fractions mf2, mf4, mf8 below 0)
+  static i64 vtype(u32 sew, i32 l) { return 0xc0 | sew << 3 | (u32)(l >= 0 ? l : 8 + l); }
   // VLoaded only taken by a VLen of the same lanes: vl is already that
   static bool loadedLen(Inst* x) {
     return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
@@ -418,7 +420,15 @@ struct Sel : ISel {
       put(mI(VSETVLI, read ? v(i) : T1, reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
       break;
     }
-    case ::Op::VLoad: put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + lg(i->size)), v(i), reg(a), 0)); break;
+    case ::Op::VLoad: {
+      // narrower elements (EEW of the load, EMUL a fraction) extended
+      u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
+      if (s == L) { put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0)); break; }
+      u32 t = newV(RC_VEC);
+      put(mI((u16)(VLE8 + s), t, reg(a), 0));
+      put(mI((u16)((i->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(i), t, 0));
+      break;
+    }
     case ::Op::VLoaded: if (!loadedLen(i)) put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break;
     // the mask into v0, then all ones lanes where it is set
     case ::Op::Eq: {
@@ -451,7 +461,20 @@ struct Sel : ISel {
     }
     // the whole register group, whatever vl is
     case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
-    case ::Op::VStore: { u32 ra = reg(a), rv = reg(b); put(mS((u16)(VSE8 + lg(i->size)), ra, rv, 0)); break; }
+    case ::Op::VStore: {
+      u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
+      // narrower elements: vnsrl.wi by 0 under vtypes of half the SEW and
+      // LMUL (vsetvli x0, x0 keeps vl), the lanes' vtype again after
+      for (u32 w = L; w > s; w--) {
+        put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+        u32 t = newV(RC_VEC);
+        put(mI(VNSRL_WI, t, rv, 0));
+        rv = t;
+      }
+      put(mS((u16)(VSE8 + s), ra, rv, 0));
+      if (L > s) put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+      break;
+    }
     // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
     // a physical def so it stays), vtype valid for the lane width
     case ::Op::VSplat: {

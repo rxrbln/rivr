@@ -415,6 +415,34 @@ struct Sel : ISel {
     }
   }
 
+  // NEON narrower elements: ldr b, h, s or d, then ushll/sshll #0 a lane
+  // width at a time; stores xtn a width at a time, then str
+  void neonExtLoad(Inst* i, Inst* a, u32 L) {
+    u32 s = lg(i->size), bytes = 16u >> (L - s), cur = newV(RC_VEC);
+    MInst m = mI(VLDN, cur, 0, 0);
+    m.aux = bytes;
+    addrMode(a, m, 1, bytes);
+    put(m);
+    for (u32 w = s; w < L; w++) {
+      u32 d = w + 1 == L ? v(i) : newV(RC_VEC);
+      MInst x = mI(VXTL, d, cur, w);
+      x.aux = i->sign;
+      put(x);
+      cur = d;
+    }
+  }
+  void neonTruncStore(Inst* i, Inst* a, u32 rv, u32 L) {
+    u32 s = lg(i->size), bytes = 16u >> (L - s);
+    for (u32 w = L; w > s; w--) {
+      u32 d = newV(RC_VEC);
+      put(mI(VXTN, d, rv, w - 1));
+      rv = d;
+    }
+    MInst m = mS(VSTN, 0, rv, 0);
+    m.aux = bytes;
+    addrMode(a, m, 0, bytes);
+    put(m);
+  }
   // VLoaded only taken by a VLen of the same lanes: p0 from FFR there
   static bool loadedLen(Inst* x) {
     return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
@@ -478,12 +506,19 @@ struct Sel : ISel {
         MInst m = mI(ZLDFF1, v(i), 0, lg(i->size));
         zmem(m, a, i->size, 1);
         put(m);
-      } else if (sve) { MInst m = mI(ZLD1, v(i), 0, lg(i->size)); zmem(m, a, i->size, 1); put(m); }
-      else { MInst m = mI(LDRQ, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); }
+      } else if (sve) {
+        bool narrow = i->size < laneBytes(t);
+        MInst m = mI(ZLD1, v(i), 0, lg(i->size) | sz << 2 | (narrow && i->sign ? 16u : 0u));
+        zmem(m, a, i->size, 1);
+        put(m);
+      } else if (i->size < laneBytes(t)) {
+        neonExtLoad(i, a, sz);
+      } else { MInst m = mI(LDRQ, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); }
       break;
     case ::Op::VStore: {
       u32 rv = reg(b);
-      if (sve) { MInst m = mS(ZST1, 0, rv, lg(i->size)); zmem(m, a, i->size, 0); put(m); }
+      if (sve) { MInst m = mS(ZST1, 0, rv, lg(i->size) | sz << 2); zmem(m, a, i->size, 0); put(m); }
+      else if (i->size < laneBytes(t)) neonTruncStore(i, a, rv, sz);
       else { MInst m = mS(STRQ, 0, rv, 0); addrMode(a, m, 0, 16); put(m); }
       break;
     }
