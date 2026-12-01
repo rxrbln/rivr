@@ -164,4 +164,6 @@ __asm__(".globl _start\n_start:\n stwu 1, -16(1)\n bl check\n li 0, 1\n sc\n");
 __asm__(".globl _start\n.proc _start\n_start:\n alloc r2 = ar.pfs, 0, 0, 1, 0\n movl gp = __gp\n"
         " adds r12 = -16, r12 ;;\n br.call.sptk.many b0 = check ;;\n mov out0 = r8\n mov r15 = 1025 ;;\n"
         " break.m 0x100000 ;;\n.endp _start\n");
+#elif defined(__arm__)
+__asm__(".globl _start\n_start:\n bl check\n mov r7, #1\n svc #0\n");
 #endif

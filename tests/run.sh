@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -54,9 +54,14 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
+	arm) m=arm ;;
 	esac
-	if [ "$(uname -m)" = "$m" ]; then echo ""
-	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
+	# 32-bit ARM machines name their architecture version
+	hm=$(uname -m) rm=$REMOTE_M
+	case $hm in armv7*|armv8l) hm=arm ;; esac
+	case $rm in armv7*|armv8l) rm=arm ;; esac
+	if [ "$hm" = "$m" ]; then echo ""
+	elif [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
 	else echo "qemu-$m"; fi
 }
@@ -65,13 +70,13 @@ runner() {
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit)
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc|arm) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64|arm64|ppc|x64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x64|arm) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -99,6 +104,7 @@ clang_target() {
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;
+	arm) echo "armv7a-linux-gnueabihf -marm -mfpu=vfpv3-d16" ;;
 	esac
 }
 
@@ -162,7 +168,8 @@ run_all() {
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
 	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX
-	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; else unset QEMU_CPU; fi
+	# the Cortex-A8 for ARM: ARMv7-A and VFPv3 without idiv and VFPv4
+	case $TARGET in ppc) export QEMU_CPU=g3 ;; arm) export QEMU_CPU=cortex-a8 ;; *) unset QEMU_CPU ;; esac
 	for OPT in $OPTS; do
 		OUT=tmp/tests/$TARGET$OPT
 		rm -rf $OUT
@@ -244,8 +251,11 @@ for TARGET in $TARGETS; do
 			MODE=ext
 			# the G4 for AltiVec
 			[ $TARGET = ppc ] && export QEMU_CPU=7400
+			# the Cortex-A15 for idiv and VFPv4
+			[ $TARGET = arm ] && export QEMU_CPU=cortex-a15
 			run_all
 			[ $TARGET = ppc ] && export QEMU_CPU=g3
+			[ $TARGET = arm ] && export QEMU_CPU=cortex-a8
 			k=0
 			# the CPU models need qemu
 			[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do

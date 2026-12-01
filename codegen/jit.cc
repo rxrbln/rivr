@@ -25,6 +25,9 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
+// main takes nothing and returns in r0 (r1) with soft and hard float alike
+#elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && !defined(__ARMEB__)
+  return "arm";
 #else
   return nullptr;
 #endif

@@ -1,0 +1,572 @@
+// rivr - 32-bit ARM frame layout, branch range and A32/VFP encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "arm32.h"
+#include "codegen/emit.h"
+#include "codegen/frame.h"
+
+namespace arm32 {
+
+static const char* names[OP_COUNT] = {
+  "and", "eor", "sub", "rsb", "add", "orr", "bic",
+  "and", "eor", "sub", "rsb", "add", "orr", "bic",
+  "mvn", "lsl", "lsr", "asr", "ror", "lsl", "lsr", "asr", "ror",
+  "cmp", "cmp", "cmn", "mul", "mulhu", "sdiv", "udiv", "mls",
+  "sxtb", "sxth", "uxtb", "uxth", "rev", "ubfx", "sbfx",
+  "ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "str", "strb", "strh",
+  "vldr.32", "vldr.64", "vstr.32", "vstr.64",
+  "vadd", "vsub", "vmul", "vdiv", "vfma", "vneg", "vabs", "vsqrt", "vcmp",
+  "vcvt.f64.f32", "vcvt.f32.f64", "vcvt.f.i", "vcvt.i.f", "vmov.sr", "vmov.rs", "vmov.drr", "vmov.imm",
+  "sel", "fsel", "setcc", "b.cc", "svc", "push", "pop", "vpush", "vpop",
+  "mov", "vmov", "li", "la", "laf", "lab", "bx", "blx", "b", "bl", "ret", "entry", "cfi",
+};
+
+// data processing opcodes of the register and immediate forms
+static const u8 dpOp[] = {0, 1, 2, 3, 4, 12, 14};
+enum : u32 { DP_AND = 0, DP_SUB = 2, DP_RSB = 3, DP_ADD = 4, DP_CMP = 10, DP_CMN = 11, DP_MOV = 13, DP_MVN = 15 };
+
+ARM32::ARM32() {
+  name = "arm";
+  is64 = false;
+  elfMachine = 40;           // EM_ARM
+  elfFlags = 0x05000400;     // EABI version 5, hard-float
+  dwarfSP = SP;
+  dwarfRA = LR;
+  pageSize = 4096;
+  baseAddr = 0x10000;
+  elfAbs32 = elfAbsWord = 2; // R_ARM_ABS32
+  cc = CC_AAPCS32;
+  // no integer division in ARMv7-A (the idiv extension), no fused
+  // multiply-add in VFPv3 (vfpv4)
+  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
+             FT_INDEXED | FT_FDIV;
+  // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch
+  for (u32 r = 0; r <= 11; r++) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r = 0; r <= 3; r++) ri.callerSaved.set(r);
+  ri.callerSaved.set(R12);
+  ri.callerSaved.set(LR);
+  for (u32 r = 4; r <= 11; r++) ri.calleeSaved.set(r);
+  ri.scratch[RC_INT][0] = R12;
+  ri.scratch[RC_INT][1] = LR;
+  // d0-d7 caller saved arguments, d8-d15 callee saved; d14 and d15 spill scratch
+  for (u32 r = 0; r < 16; r++) {
+    ri.cls[D0 + r] = RC_FP;
+    if (r < 14) { ri.allocatable.set(D0 + r); ri.order[RC_FP].push(D0 + r); }
+    if (r < 8) ri.callerSaved.set(D0 + r);
+    else ri.calleeSaved.set(D0 + r);
+  }
+  for (u32 k = 1; k < 32; k += 2) ri.cls[S0 + k] = RC_FP;
+  ri.scratch[RC_FP][0] = D14;
+  ri.scratch[RC_FP][1] = D15;
+}
+
+// idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma
+bool ARM32::enableExt(std::string_view name) {
+  bool all = name == "all";
+  if (all || name == "idiv") features |= FT_DIV;
+  if (all || name == "vfpv4") features |= FT_FMA;
+  if (all) ext = 3;
+  else if (name == "idiv") ext |= 1;
+  else if (name == "vfpv4") ext |= 2;
+  else return false;
+  return true;
+}
+
+void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  // an odd single is half of a d register: written, the other half stays
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (isSOdd(m.r[j])) {
+      uses.push(dOf(m.r[j]));
+      if (j < m.nd) defs.push(dOf(m.r[j]));
+    }
+  auto args = [&](Vec<u32>& out) {
+    for (u32 k = 0; k < 20; k++)
+      if (m.aux >> k & 1) out.push(k < 4 ? R0 + k : D0 + (k - 4) / 2);
+  };
+  switch (m.op) {
+  // aux: bits 0-3 r0-r3, 4-19 s0-s15
+  case P_ENTRY: args(defs); break;
+  case P_CALL: case P_CALLR:
+    args(uses);
+    for (u32 k = 0; k < 4; k++) defs.push(R0 + k);
+    for (u32 k = 0; k < 8; k++) defs.push(D0 + k);
+    clobber = true;
+    break;
+  // the kernel keeps every register but r0
+  case SVC:
+    for (u32 k = 0; k < m.aux; k++) uses.push(R0 + k);
+    uses.push(R7);
+    defs.push(R0);
+    break;
+  case P_RET: args(uses); break;
+  default: break;
+  }
+}
+
+MInst ARM32::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(ri.cls[reg] == RC_INT ? LDR : isSOdd(reg) ? VLDRS : VLDRD, reg, SP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst ARM32::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(ri.cls[reg] == RC_INT ? STR : isSOdd(reg) ? VSTRS : VSTRD, SP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool ARM32::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV && m.op != P_FMV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+MInst ARM32::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  MInst m = mR(ADDR, d, base, index);
+  m.imm = LSL | shift << 2;
+  return m;
+}
+
+// The frame from the CFA down: push {r4-r11 used, lr}, vpush of the used
+// callee saved d registers (one per run), locals and the outgoing
+// arguments at sp. lr is saved with every frame, so it is free in the body
+// (spill scratch, the emitter's temporary for large offsets); the epilogue's
+// pop returns.
+void ARM32::finalize(MFunc& f) {
+  // physical registers written outside the allocation: r7 of system calls,
+  // the spill scratch d14 and d15, lr
+  Vec<u32> uses, defs;
+  bool clob, lrUsed = false;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_DBG) continue;
+      uses.clear();
+      defs.clear();
+      operands(m, uses, defs, clob);
+      for (u32 r : defs) {
+        if (ri.calleeSaved.has(r)) f.usedRegs.set(r);
+        lrUsed |= r == LR;
+      }
+    }
+  // slots of up to 8 bytes (spill slots, scalars) first, near sp, within
+  // the immediate offsets of ldrh and vldr
+  i64 off = alignUp(f.outArgs, 8);
+  for (u32 pass = 0; pass < 2; pass++)
+    for (MSlot& s : f.slots) {
+      if ((s.size <= 8) != !pass) continue;
+      off = alignUp(off, s.align);
+      s.offset = off;
+      off += s.size;
+    }
+  u32 mask = 0;
+  Vec<u32> dregs;
+  for (u32 r = 4; r <= 11; r++)
+    if (f.usedRegs.has(r)) mask |= 1u << r;
+  for (u32 r = D8; r <= D15; r++)
+    if (f.usedRegs.has(r)) dregs.push(r);
+  bool frame = f.hasCalls || f.slots.n || mask || dregs.n || lrUsed;
+  i64 P = 0, V = 8 * (i64)dregs.n, L = 0;
+  if (frame) {
+    mask |= 1u << LR;
+    for (u32 r = 0; r < 16; r++) P += 4 * (mask >> r & 1);
+    L = alignUp(P + V + off, 8) - P - V;
+  }
+  i64 F = P + V + L;
+  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(SP);
+    for (u32 r = 0; r < 16; r++)
+      if (mask >> r & 1) regs.set(r);
+    for (u32 r : dregs) regs.set(r);
+    frameNeed(f, *this, regs, need);
+  }
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags &= MF_DBG;
+    }
+  if (!F) return;
+
+  // runs of consecutive d registers, one vpush or vpop each
+  Vec<std::pair<u32, u32>> runs;
+  for (u32 k = 0; k < dregs.n; k++) {
+    if (runs.n && runs.back().first + runs.back().second == dregs[k]) runs.back().second++;
+    else runs.push(std::make_pair(dregs[k], 1u));
+  }
+  auto cfi = [](u8 kind, u32 reg, i64 at) {
+    MInst c = mP(P_CFI);
+    return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
+  };
+  Vec<MInst> pro;
+  MInst pu = mP(PUSH);
+  pu.imm = mask;
+  pro.push(cfiDef(pu, P));
+  for (u32 r = 0, k = 0; r < 16; r++)
+    if (mask >> r & 1) pro.push(cfi(CFI_SAVE, dwarfReg(r), 4 * (i64)k++ - P));
+  i64 at = P;
+  for (auto& run : runs) {
+    MInst v = mP(VPUSH);
+    v.imm = (run.first - D0) | run.second << 8;
+    at += 8 * run.second;
+    pro.push(cfiDef(v, at));
+    for (u32 k = 0; k < run.second; k++) pro.push(cfi(CFI_SAVE, dwarfReg(run.first + k), 8 * (i64)k - at));
+  }
+  if (L) pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    if (L) epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
+    i64 at = P + V;
+    for (u32 k = runs.n; k-- > 0;) {
+      MInst v = mP(VPOP);
+      v.imm = (runs[k].first - D0) | runs[k].second << 8;
+      at -= 8 * runs[k].second;
+      epi.push(cfiDef(v, at));
+      for (u32 j = 0; j < runs[k].second; j++) epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
+    }
+    MInst po = mP(POP);
+    po.imm = mask;
+    epi.push(cfiDef(po, 0));
+    for (u32 r = 0; r < 16; r++)
+      if (mask >> r & 1) epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
+  });
+  // pop {..., lr}; bx lr is pop {..., pc}
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      if (b.insts[k].op != P_RET) continue;
+      u32 j = k;
+      while (j > 0 && (b.insts[j - 1].op == P_CFI || (b.insts[j - 1].flags & MF_DBG))) j--;
+      if (!j || b.insts[j - 1].op != POP || !(b.insts[j - 1].imm >> LR & 1)) continue;
+      b.insts[j - 1].imm ^= 1u << LR | 1u << PC;
+      b.insts[k].imm = 1;
+    }
+}
+
+// r0..r15 are 0..15, d0..d31 256..287, s0..s31 64..95
+u32 ARM32::dwarfReg(u32 r) { return isSOdd(r) ? 64 + r - S0 : r >= D0 ? DWARF_D0 + r - D0 : r; }
+
+// register fields: core registers, singles (Vd:D, Vn:N, Vm:M) and doubles (D:Vd)
+static u32 sIdx(u32 r) { return isSOdd(r) ? r - S0 : 2 * (r - D0); }
+static u32 sd(u32 r) { u32 s = sIdx(r); return (s >> 1) << 12 | (s & 1) << 22; }
+static u32 sn(u32 r) { u32 s = sIdx(r); return (s >> 1) << 16 | (s & 1) << 7; }
+static u32 sm(u32 r) { u32 s = sIdx(r); return (s >> 1) | (s & 1) << 5; }
+static u32 dd(u32 r) { u32 d = r - D0; return (d & 15) << 12 | (d >> 4) << 22; }
+static u32 dn(u32 r) { u32 d = r - D0; return (d & 15) << 16 | (d >> 4) << 7; }
+static u32 dm(u32 r) { u32 d = r - D0; return (d & 15) | (d >> 4) << 5; }
+
+namespace {
+struct A32Emitter : Emitter {
+  A32Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == BCC; }
+  void invert(MInst& m) override { m.imm ^= 1; }
+  u8 relax(const MInst& m, i64 d) override {
+    if (d - 8 < -(1 << 25) || d - 8 >= (1 << 25)) fatal("branch out of range in '%s'", S(f.name));
+    return 0;
+  }
+  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 4) b32(0xE320F000); }
+
+  void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
+  // data processing, register (shifted by sh = type | amount << 2) and immediate forms
+  void dpr(u32 op, u32 d, u32 n, u32 m, u32 sh = 0, u32 cond = AL, u32 s = 0) {
+    w(cond, op << 21 | s << 20 | n << 16 | d << 12 | (sh >> 2 & 31) << 7 | (sh & 3) << 5 | m);
+  }
+  void dpi(u32 op, u32 d, u32 n, u32 imm12, u32 cond = AL, u32 s = 0) {
+    w(cond, 1u << 25 | op << 21 | s << 20 | n << 16 | d << 12 | imm12);
+  }
+  void li(u32 d, u32 v, u32 cond = AL) {
+    i32 e = armImm(v);
+    if (e >= 0) { dpi(DP_MOV, d, 0, (u32)e, cond); return; }
+    e = armImm(~v);
+    if (e >= 0) { dpi(DP_MVN, d, 0, (u32)e, cond); return; }
+    w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff));            // movw
+    if (v >> 16) w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff));  // movt
+  }
+  // d = n + v for any v (op ADD or SUB); a temporary for an unencodable v
+  void addImm(u32 op, u32 d, u32 n, u32 v) {
+    if (op == DP_SUB) v = -v;
+    i32 e = armImm(v);
+    if (e >= 0) { dpi(DP_ADD, d, n, (u32)e); return; }
+    e = armImm(-v);
+    if (e >= 0) { dpi(DP_SUB, d, n, (u32)e); return; }
+    u32 t = d != n && d != SP ? d : R12;
+    li(t, v);
+    dpr(DP_ADD, d, n, t);
+  }
+
+  // a temporary for an offset that does not fit (only of frame accesses):
+  // an integer load's destination, else r12 or lr when the access does not
+  // read it and no reload pending for the next instruction holds it (aux,
+  // see ARM32::emit); lr only with r12 taken, by spill code: in a frame
+  u32 temp(const MInst& m, u32 t, u32 n, bool load) {
+    if (load && t < 16 && t != n) return t;
+    u32 busy = m.aux | (t == R12 || n == R12) | (t == LR || n == LR) << 1;
+    if (!(busy & 1)) return R12;
+    if (busy & 2 || n != SP) fatal("internal: no temporary for an offset in '%s'", S(f.name));
+    return LR;
+  }
+  // ldr, ldrb, str, strb: 12-bit offsets or a shifted index
+  void memW(u32 bits, u32 t, u32 n, const MInst& m) {
+    if (m.index) { w(AL, 0x07000000 | 1u << 23 | bits | n << 16 | t << 12 | m.shift << 7 | m.r[m.index]); return; }
+    i64 o = m.imm;
+    u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    if (a <= 4095) { w(AL, 0x05000000 | u << 23 | bits | n << 16 | t << 12 | a); return; }
+    u32 x = temp(m, t, n, bits >> 20 & 1);
+    li(x, (u32)o);
+    w(AL, 0x07000000 | 1u << 23 | bits | n << 16 | t << 12 | x);
+  }
+  // ldrh, ldrsb, ldrsh, strh (bits: L and SH): 8-bit offsets or an index
+  void memH(u32 bits, u32 t, u32 n, const MInst& m) {
+    if (m.index) { w(AL, 0x01000090 | 1u << 23 | bits | n << 16 | t << 12 | m.r[m.index]); return; }
+    i64 o = m.imm;
+    u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    if (a <= 255) { w(AL, 0x01400090 | u << 23 | bits | n << 16 | t << 12 | (a >> 4) << 8 | (a & 15)); return; }
+    u32 x = temp(m, t, n, bits >> 20 & 1);
+    li(x, (u32)o);
+    w(AL, 0x01000090 | 1u << 23 | bits | n << 16 | t << 12 | x);
+  }
+  // vldr, vstr: word multiples up to 1020
+  void memV(const MInst& m, u32 bits, u32 n, i64 o) {
+    u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    if (a <= 1020 && !(a & 3)) { w(AL, 0x0D000A00 | u << 23 | bits | n << 16 | a >> 2); return; }
+    u32 x = temp(m, D0, n, false);
+    li(x, (u32)o);
+    dpr(DP_ADD, x, n, x);
+    w(AL, 0x0D800A00 | bits | x << 16);
+  }
+  void mov(u32 d, u32 m, u32 cond = AL) { dpr(DP_MOV, d, 0, m, 0, cond); }
+  void fmov(u32 d, u32 m, bool single, u32 cond = AL) {
+    if (single) w(cond, 0x0EB00A40 | sd(d) | sm(m));
+    else w(cond, 0x0EB00B40 | dd(d) | dm(m));
+  }
+  void movw(u32 d, u32 v) { w(AL, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff)); }
+  void movt(u32 d, u32 v) { w(AL, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff)); }
+  // VFP data processing of singles or doubles
+  void vdp(u32 sbits, bool dbl, u32 d, u32 n, u32 m) {
+    if (dbl) w(AL, sbits | 0x100 | dd(d) | dn(n) | dm(m));
+    else w(AL, sbits | sd(d) | sn(n) | sm(m));
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    switch (m.op) {
+    case ANDR: case EORR: case SUBR: case RSBR: case ADDR: case ORRR: case BICR:
+      dpr(dpOp[m.op - ANDR], d, a, b, (u32)m.imm);
+      break;
+    case ADDI: case SUBI: addImm(m.op == ADDI ? DP_ADD : DP_SUB, d, a, (u32)m.imm); break;
+    case ANDI: case EORI: case RSBI: case ORRI: case BICI: dpi(dpOp[m.op - ANDI], d, a, (u32)armImm((u32)m.imm)); break;
+    case MVNR: dpr(DP_MVN, d, 0, a, (u32)m.imm); break;
+    case LSLI: case LSRI: case ASRI: case RORI: dpr(DP_MOV, d, 0, a, (u32)(m.op - LSLI) | (u32)m.imm << 2); break;
+    case LSLR: case LSRR: case ASRR: case RORR: w(AL, DP_MOV << 21 | d << 12 | b << 8 | (u32)(m.op - LSLR) << 5 | 1u << 4 | a); break;
+    case CMPR: dpr(DP_CMP, 0, d, a, (u32)m.imm, AL, 1); break;
+    case CMPI: dpi(DP_CMP, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
+    case CMNI: dpi(DP_CMN, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
+    case MUL: w(AL, 0x00000090 | d << 16 | b << 8 | a); break;
+    // umull into a scratch low word: r12, else lr (r12 is the result only as spill scratch, in a frame)
+    case MULHU: w(AL, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
+    case SDIV: w(AL, 0x0710F010 | d << 16 | b << 8 | a); break;
+    case UDIV: w(AL, 0x0730F010 | d << 16 | b << 8 | a); break;
+    case MLS: w(AL, 0x00600090 | d << 16 | m.r[3] << 12 | b << 8 | a); break;
+    case SXTB: w(AL, 0x06AF0070 | d << 12 | a); break;
+    case SXTH: w(AL, 0x06BF0070 | d << 12 | a); break;
+    case UXTB: w(AL, 0x06EF0070 | d << 12 | a); break;
+    case UXTH: w(AL, 0x06FF0070 | d << 12 | a); break;
+    case REV: w(AL, 0x06BF0F30 | d << 12 | a); break;
+    case UBFX: w(AL, 0x07E00050 | ((u32)m.imm - 1) << 16 | d << 12 | a); break;
+    case SBFX: w(AL, 0x07A00050 | ((u32)m.imm - 1) << 16 | d << 12 | a); break;
+    case LDR: memW(1u << 20, d, a, m); break;
+    case LDRB: memW(1u << 22 | 1u << 20, d, a, m); break;
+    case STR: memW(0, a, d, m); break;
+    case STRB: memW(1u << 22, a, d, m); break;
+    case LDRH: memH(1u << 20 | 1u << 5, d, a, m); break;
+    case LDRSB: memH(1u << 20 | 2u << 5, d, a, m); break;
+    case LDRSH: memH(1u << 20 | 3u << 5, d, a, m); break;
+    case STRH: memH(1u << 5, a, d, m); break;
+    case VLDRS: memV(m, 1u << 20 | sd(d), a, m.imm); break;
+    case VLDRD: memV(m, 1u << 20 | 0x100 | dd(d), a, m.imm); break;
+    case VSTRS: memV(m, sd(a), d, m.imm); break;
+    case VSTRD: memV(m, 0x100 | dd(a), d, m.imm); break;
+    case VADD: vdp(0x0E300A00, m.imm, d, a, b); break;
+    case VSUB: vdp(0x0E300A40, m.imm, d, a, b); break;
+    case VMUL: vdp(0x0E200A00, m.imm, d, a, b); break;
+    case VDIV: vdp(0x0E800A00, m.imm, d, a, b); break;
+    case VFMA: vdp(0x0EA00A00, m.imm, d, a, b); break;
+    case VNEG: vdp(0x0EB10A40, m.imm, d, D0, a); break;
+    case VABS: vdp(0x0EB00AC0, m.imm, d, D0, a); break;
+    case VSQRT: vdp(0x0EB10AC0, m.imm, d, D0, a); break;
+    case VCMP:
+      vdp(0x0EB40A40, m.imm, d, D0, a);
+      w(AL, 0x0EF1FA10);  // vmrs APSR_nzcv, fpscr
+      break;
+    case VCVTDS: w(AL, 0x0EB70AC0 | dd(d) | sm(a)); break;
+    case VCVTSD: w(AL, 0x0EB70BC0 | sd(d) | dm(a)); break;
+    // to float from a signed (bit 7) or unsigned integer in a single
+    case VCVTFI:
+      if (m.imm & 1) w(AL, 0x0EB80B40 | (m.imm & 2 ? 0 : 0x80) | dd(d) | sm(a));
+      else w(AL, 0x0EB80A40 | (m.imm & 2 ? 0 : 0x80) | sd(d) | sm(a));
+      break;
+    // to an integer, rounding toward zero
+    case VCVTIF:
+      if (m.imm & 1) w(AL, (m.imm & 2 ? 0x0EBC0BC0 : 0x0EBD0BC0) | sd(d) | dm(a));
+      else w(AL, (m.imm & 2 ? 0x0EBC0AC0 : 0x0EBD0AC0) | sd(d) | sm(a));
+      break;
+    case VMOVSR: w(AL, 0x0E000A10 | sn(d) | a << 12); break;
+    case VMOVRS: w(AL, 0x0E100A10 | sn(a) | d << 12); break;
+    case VMOVDRR: w(AL, 0x0C400B10 | b << 16 | a << 12 | dm(d)); break;
+    case VMOVI: {
+      u32 e = (u32)m.imm & 0xff;
+      if (m.imm & 0x100) w(AL, 0x0EB00B00 | dd(d) | (e >> 4) << 16 | (e & 15));
+      else w(AL, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
+      break;
+    }
+    // d = cond ? a : b
+    case SEL: {
+      u32 c = (u32)m.imm;
+      if (d == a && d == b) break;
+      if (d == a) { mov(d, b, c ^ 1); break; }
+      if (d != b) mov(d, b);
+      mov(d, a, c);
+      break;
+    }
+    case FSEL: {
+      u32 c = (u32)m.imm & 15;
+      bool single = !(m.imm & 16);
+      if (d == a && d == b) break;
+      if (d == a) { fmov(d, b, single, c ^ 1); break; }
+      if (d != b) fmov(d, b, single);
+      fmov(d, a, single, c);
+      break;
+    }
+    case SETCC:
+      dpi(DP_MOV, d, 0, 0);
+      dpi(DP_MOV, d, 0, 1, (u32)m.imm);
+      break;
+    case BCC: w((u32)m.imm, 0x0A000000 | ((u32)((dest(m) - here - 8) >> 2) & 0xffffff)); break;
+    case P_J: w(AL, 0x0A000000 | ((u32)((dest(m) - here - 8) >> 2) & 0xffffff)); break;
+    case SVC: w(AL, 0x0F000000); break;
+    case PUSH: w(AL, 0x092D0000 | (u32)m.imm); break;
+    case POP: w(AL, 0x08BD0000 | (u32)m.imm); break;
+    case VPUSH: w(AL, 0x0D2D0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
+    case VPOP: w(AL, 0x0CBD0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
+    case P_MV: mov(d, a); break;
+    case P_FMV: fmov(d, a, m.imm || isSOdd(d) || isSOdd(a)); break;
+    case P_LI: li(d, (u32)m.imm); break;
+    // PC-relative: pc reads 8 ahead of the add, 16 past the movw
+    case P_LA: case P_LAF:
+      reloc(REL_MOVWT, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+      movw(d, 0);
+      movt(d, 0);
+      dpr(DP_ADD, d, PC, d);
+      break;
+    case P_LAB: {
+      u32 off = (u32)(dest(m) - (here + 16));
+      movw(d, off);
+      movt(d, off);
+      dpr(DP_ADD, d, PC, d);
+      break;
+    }
+    case P_JR: w(AL, 0x012FFF10 | d); break;
+    case P_CALLR: w(AL, 0x012FFF30 | d); break;
+    case P_CALL:
+      reloc(REL_CALL, RS_FUNC, m.sym);
+      w(AL, 0x0B000000);
+      break;
+    case P_RET: if (!m.imm) w(AL, 0x012FFF1E); break;
+    case P_ENTRY: case P_CFI: break;
+    default: fatal("internal: cannot encode '%s'", names[m.op]);
+    }
+  }
+};
+} // namespace
+
+void ARM32::emit(MFunc& f, Obj& o) {
+  // the spill scratch registers r12 and lr live after each load and store
+  // (reloads for a later instruction), or read by it: aux bits 1 and 2
+  Vec<u32> uses, defs;
+  bool clob;
+  auto bits = [](const Vec<u32>& rs) {
+    u32 x = 0;
+    for (u32 r : rs) x |= r == R12 ? 1 : r == LR ? 2 : 0;
+    return x;
+  };
+  for (MBlock& b : f.blocks) {
+    u32 live = 0;
+    for (u32 k = b.insts.n; k-- > 0;) {
+      MInst& m = b.insts[k];
+      if (m.flags & MF_DBG) continue;
+      uses.clear();
+      defs.clear();
+      operands(m, uses, defs, clob);
+      u32 u = bits(uses);
+      if (m.op >= LDR && m.op <= VSTRD) m.aux = live | u;
+      live = (live & ~bits(defs)) | u;
+    }
+  }
+  A32Emitter e(f, o);
+  e.run();
+}
+
+void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  o.startOff = o.text.n;
+  o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
+  putN(o.text, 0xEB000000, 4, false);                       // bl main
+  if (mainTy == IT_VOID) putN(o.text, 0xE3A00000, 4, false);  // mov r0, #0
+  putN(o.text, 0xE3A07001, 4, false);                       // mov r7, #1 (exit)
+  putN(o.text, 0xEF000000, 4, false);                       // svc #0
+  o.startSize = o.text.n - o.startOff;
+}
+
+void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 a = (u32)getN(&o.text[r.off], 4, false);
+  if (r.kind == REL_CALL) {
+    i64 d = (i64)(S - P) - 8;
+    if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
+    setN(&o.text[r.off], (a & 0xff000000) | ((u32)(d >> 2) & 0xffffff), 4, false);
+    return;
+  }
+  // movw and movt of S - (P + 16), the add's pc
+  u32 v = (u32)(S - (P + 16)), b = (u32)getN(&o.text[r.off + 4], 4, false);
+  setN(&o.text[r.off], (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff), 4, false);
+  setN(&o.text[r.off + 4], (b & 0xfff0f000) | (v >> 28) << 16 | (v >> 16 & 0xfff), 4, false);
+}
+
+// R_ARM_CALL from the pc 8 ahead, R_ARM_MOVW_PREL_NC and R_ARM_MOVT_PREL
+// of the add's pc, 16 past the movw
+void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_CALL) { out.push(ElfReloc{r.off, 28, -8, false}); return; }
+  out.push(ElfReloc{r.off, 45, -16, false});
+  out.push(ElfReloc{r.off + 4, 46, -12, false});
+}
+
+const char* ARM32::opName(u16 op) { return names[op]; }
+
+const char* ARM32::regName(u32 r, char* buf) {
+  if (isSOdd(r)) snprintf(buf, 16, "s%u", r - S0);
+  else if (r >= D0 && r < D0 + 16) snprintf(buf, 16, "d%u", r - D0);
+  else if (r == SP) snprintf(buf, 16, "sp");
+  else if (r == LR) snprintf(buf, 16, "lr");
+  else if (r == PC) snprintf(buf, 16, "pc");
+  else if (r < 16) snprintf(buf, 16, "r%u", r);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 ARM32::symKind(u16 op) {
+  if (op == P_J || op == BCC || op == P_LAB) return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace arm32
+
+Target* targetARM32() { return new arm32::ARM32(); }

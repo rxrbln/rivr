@@ -1,0 +1,572 @@
+// rivr - 32-bit ARM instruction selection
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "arm32.h"
+#include "codegen/isel.h"
+
+namespace arm32 {
+
+// the 8-bit VFP immediate of a float, or -1: +-(16..31) / 16 * 2^(-3..4)
+static i32 vfpImm(u64 bits, bool dbl) {
+  u32 sign = (u32)(bits >> (dbl ? 63 : 31)) & 1;
+  u32 ebits = dbl ? 11 : 8, fbits = dbl ? 52 : 23;
+  u64 frac = bits & ((1ull << fbits) - 1);
+  u32 e = (u32)(bits >> fbits) & ((1u << ebits) - 1);
+  if (frac & ((1ull << (fbits - 4)) - 1)) return -1;
+  // exponent bits: NOT(b), then b repeated ebits - 2 times, then cd
+  u32 b = e >> (ebits - 2) & 1, rep = (e >> 2) & ((1u << (ebits - 3)) - 1);
+  if ((e >> (ebits - 1) & 1) == b || rep != (b ? (1u << (ebits - 3)) - 1 : 0)) return -1;
+  return (i32)(sign << 7 | b << 6 | (e & 3) << 4 | (u32)(frac >> (fbits - 4)));
+}
+
+struct Sel : ISel {
+  ARM32& T;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {}
+
+  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
+  MInst mov(u32 d, u32 s, bool single) {
+    MInst m = mI(P_MV, d, s, 0);
+    if (fp(d)) { m.op = P_FMV; m.imm = single; }
+    return m;
+  }
+  void li(u32 d, i64 v) { MInst m = mI(P_LI, d, 0, (i32)(u32)v); m.nu = 0; put(m); }
+
+  void fconst(u32 d, Inst* c) {
+    bool dbl = c->ty == IT_F64;
+    u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
+    i32 e = vfpImm(bits, dbl);
+    if (e >= 0) { MInst m = mI(VMOVI, d, 0, e | (dbl ? 0x100 : 0)); m.nu = 0; put(m); return; }
+    u32 lo = newV();
+    li(lo, (i64)(u32)bits);
+    if (!dbl) { put(mI(VMOVSR, d, lo, 0)); return; }
+    u32 hi = lo;
+    if ((u32)(bits >> 32) != (u32)bits) { hi = newV(); li(hi, (i64)(u32)(bits >> 32)); }
+    MInst m = mR(VMOVDRR, d, lo, hi);
+    put(m);
+  }
+
+  u32 reg(Inst* i) {
+    switch (i->op) {
+    case ::Op::Const: {
+      if (isFloatTy(i->ty)) { u32 d = newV(RC_FP); fconst(d, i); return d; }
+      u32 t = newV();
+      li(t, i->imm);
+      return t;
+    }
+    case ::Op::Slot: {
+      u32 t = newV();
+      MInst m = mI(ADDI, t, SP, 0);
+      m.flags = MF_FRAME;
+      m.sym = (u32)i->imm;
+      put(m);
+      return t;
+    }
+    case ::Op::Global: case ::Op::Func: {
+      u32 t = newV();
+      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
+      m.nd = 1;
+      m.r[0] = t;
+      m.sym = (u32)i->imm;
+      put(m);
+      return t;
+    }
+    default: return v(i);
+    }
+  }
+
+  void copyTo(u32 dst, Inst* a) override {
+    if (isC(a) && isFloatTy(a->ty) && isVreg(dst)) fconst(dst, a);
+    else if (isC(a) && !isFloatTy(a->ty)) li(dst, a->imm);
+    else put(mov(dst, reg(a), a->ty == IT_F32));
+  }
+
+  // a shift by a constant only x uses: x takes it as its shifted register
+  // operand (the shift's own instruction is then dead)
+  bool shifted(Inst* b, Inst* x) {
+    if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA) return false;
+    return isC(b->args[1]) && ((u32)b->args[1]->imm & 31) && realUsers(b) == 1 && realUser(b) == x && b->bb == x->bb;
+  }
+  // the register and shift of operand b of x
+  u32 operand(Inst* b, Inst* x, i64& sh) {
+    if (!shifted(b, x)) { sh = 0; return reg(b); }
+    sh = (b->op == ::Op::Shl ? LSL : b->op == ::Op::ShrL ? LSR : ASR) | ((u32)b->args[1]->imm & 31) << 2;
+    return reg(b->args[0]);
+  }
+  // d = a op b, b an immediate, a shifted or a plain register
+  void alu(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+    if (isC(b) && armImm((u32)b->imm) >= 0) { put(mI(iop, v(i), reg(a), (u32)b->imm)); return; }
+    u32 ra = reg(a);
+    MInst m = mR(rop, v(i), ra, 0);
+    m.r[2] = operand(b, i, m.imm);
+    put(m);
+  }
+  // commutative: a constant or a shifted operand second
+  void comm(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+    if (isC(a) || (!isC(b) && !shifted(b, i) && shifted(a, i))) std::swap(a, b);
+    alu(rop, iop, i, a, b);
+  }
+
+  static Cond cond(::Op op, bool swapped) {
+    switch (op) {
+    case ::Op::Eq: return EQ;
+    case ::Op::Ne: return NE;
+    case ::Op::LtS: return swapped ? GT : LT;
+    case ::Op::LeS: return swapped ? GE : LE;
+    case ::Op::LtU: return swapped ? HI : LO;
+    case ::Op::LeU: return swapped ? HS : LS;
+    // vcmp: unordered sets C and V, so LS and MI are false then, NE true
+    case ::Op::FEq: return EQ;
+    case ::Op::FNe: return NE;
+    case ::Op::FLt: return MI;
+    case ::Op::FLe: return LS;
+    default: fatal("internal: bad compare");
+    }
+  }
+  // the compare c into the flags, the condition for c to hold
+  Cond cmp(Inst* c) {
+    Inst* a = c->args[0], *b = c->args[1];
+    if (isFCmp(c->op)) {
+      MInst m = mP(VCMP);
+      m.nu = 2;
+      m.r[0] = reg(a);
+      m.r[1] = reg(b);
+      m.imm = a->ty == IT_F64;
+      put(m);
+      return cond(c->op, false);
+    }
+    bool sw = isC(a) && !isC(b);
+    if (sw) std::swap(a, b);
+    MInst m = mP(CMPR);
+    m.nu = 2;
+    m.r[0] = reg(a);
+    if (isC(b) && armImm((u32)b->imm) >= 0) { m.op = CMPI; m.nu = 1; m.imm = (u32)b->imm; }
+    else if (isC(b) && armImm((u32)-b->imm) >= 0) { m.op = CMNI; m.nu = 1; m.imm = (u32)-b->imm; }
+    else m.r[1] = operand(b, c, m.imm);
+    put(m);
+    return cond(c->op, sw);
+  }
+  Cond test(Inst* c) {
+    if (folded[c->id]) return cmp(c);
+    MInst m = mP(CMPI);
+    m.nu = 1;
+    m.r[0] = reg(c);
+    put(m);
+    return NE;
+  }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+
+  // a 32-bit count, unless the shift amount is known to be below 32
+  u32 count(Inst* b) {
+    u32 rb = reg(b);
+    if ((b->zeroAbove && b->zeroAbove <= 5) || (b->op == ::Op::And && isC(b->args[1]) && (u64)b->args[1]->imm < 32)) return rb;
+    u32 t = newV();
+    put(mI(ANDI, t, rb, 31));
+    return t;
+  }
+
+  // load and store forms: W ldr/ldrb/str/strb (12-bit offsets, shifted
+  // index), H ldrh/ldrsh/ldrsb/strh (8-bit offsets, plain index), V vldr/vstr
+  enum Form { FW, FH, FV };
+  u32 indexShifts(u32 size) override { return size == 4 || size == 1 ? ~0u : size == 2 ? 1 : 0; }
+  bool dispOk(i64 d) override { return d >= -4095 && d <= 4095; }
+  void addrMode(Inst* a, MInst& m, u32 bi, u32 size, Form form) {
+    Addr r = address(a, form == FV ? 8 : size);
+    if (r.slot >= 0) {
+      m.r[bi] = SP;
+      m.flags = MF_FRAME;
+      m.sym = (u32)r.slot;
+      m.imm = r.disp;
+      return;
+    }
+    u32 base = reg(r.base), x = 0, sh = r.shift;
+    if (r.index) {
+      x = reg(r.index);
+      // the halfword forms take no shift
+      if (form == FH && sh) {
+        u32 t = newV();
+        MInst ad = mR(ADDR, t, base, x);
+        ad.imm = LSL | sh << 2;
+        put(ad);
+        base = t;
+        x = 0;
+      }
+    } else {
+      i64 d = r.disp;
+      i64 lim = form == FW ? 4095 : form == FH ? 255 : 1020;
+      m.imm = d;
+      if (d >= -lim && d <= lim && (form != FV || !(d & 3))) { m.r[bi] = base; return; }
+      m.imm = 0;
+      x = newV();
+      li(x, d);
+      sh = 0;
+      if (form == FV) {
+        u32 t = newV();
+        put(mR(ADDR, t, base, x));
+        base = t;
+        x = 0;
+      }
+    }
+    m.r[bi] = base;
+    if (!x) return;
+    u32 k = m.nd + m.nu++;
+    m.r[k] = x;
+    m.base = (u8)bi;
+    m.index = (u8)k;
+    m.shift = (u8)sh;
+  }
+
+  void load(Inst* i) {
+    MInst m = mI(LDR, v(i), 0, 0);
+    Form form = FW;
+    if (isFloatTy(i->ty)) { m.op = i->size == 4 ? VLDRS : VLDRD; form = FV; }
+    else if (i->size == 1) { m.op = i->sign ? LDRSB : LDRB; form = i->sign ? FH : FW; }
+    else if (i->size == 2) { m.op = i->sign ? LDRSH : LDRH; form = FH; }
+    addrMode(i->args[0], m, 1, i->size, form);
+    put(m);
+  }
+  void store(Inst* i) {
+    Inst* x = i->args[1];
+    MInst m = mS(STR, 0, reg(x), 0);
+    Form form = FW;
+    if (isFloatTy(x->ty)) { m.op = i->size == 4 ? VSTRS : VSTRD; form = FV; }
+    else if (i->size == 1) m.op = STRB;
+    else if (i->size == 2) { m.op = STRH; form = FH; }
+    addrMode(i->args[0], m, 0, i->size, form);
+    put(m);
+  }
+
+  // P_ENTRY, P_CALL and P_RET aux: bits 0-3 r0-r3, 4-19 s0-s15
+  static u32 argBit(const ArgLoc& l) { return l.fp ? 1u << (4 + l.reg) : 1u << l.reg; }
+  static u32 argReg(const ArgLoc& l) {
+    if (!l.fp) return R0 + l.reg;
+    return l.single && (l.reg & 1) ? S0 + l.reg : D0 + l.reg / 2;
+  }
+  static u16 stackOp(u8 ty, bool load) {
+    return ty == IT_F32 ? (load ? VLDRS : VSTRS) : ty == IT_F64 ? (load ? VLDRD : VSTRD) : load ? LDR : STR;
+  }
+  void call(Inst* i) {
+    const CallSig& g = callSig(i);
+    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
+    Vec<u32> av;
+    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    const Vec<ArgLoc>& al = g.locs;
+    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    MInst c = mP(first ? P_CALLR : P_CALL);
+    for (u32 k = 0; k < av.n; k++)
+      if (al[k].stack) put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off));
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) { put(mov(argReg(al[k]), av[k], i->args[k + first]->ty == IT_F32)); c.aux |= argBit(al[k]); }
+    if (first) { c.nu = 1; c.r[0] = tgt; }
+    else c.sym = (u32)i->imm;
+    put(c);
+    mf.hasCalls = true;
+    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), argReg(g.rets[0]), i->ty == IT_F32));
+  }
+
+  // the number in r7, arguments in r0-r5
+  void syscall(Inst* i) {
+    Vec<u32> av;
+    for (Inst* a : i->args) av.push(reg(a));
+    for (u32 k = 1; k < av.n; k++) put(mI(P_MV, R0 + k - 1, av[k], 0));
+    put(mI(P_MV, R7, av[0], 0));
+    MInst c = mP(SVC);
+    c.aux = av.n - 1;
+    put(c);
+    if (i->users.n) put(mI(P_MV, v(i), R0, 0));
+  }
+
+  void branch(Inst* t) {
+    MInst b = mP(BCC);
+    b.imm = test(t->args[0]);
+    b.sym = t->tgt[0]->id;
+    put(b);
+    MInst j = mP(P_J);
+    j.sym = t->tgt[1]->id;
+    put(j);
+  }
+
+  // the table holds the targets' offsets from its start
+  void jumpTable(Inst* i) {
+    u32 t = newV(), e = newV(), q = newV();
+    MInst l = mP(P_LAB);
+    l.nd = 1;
+    l.r[0] = t;
+    l.sym = table(i->bb);
+    put(l);
+    MInst ld = mR(LDR, e, t, reg(i->args[0]));
+    ld.base = 1;
+    ld.index = 2;
+    ld.shift = 2;
+    put(ld);
+    put(mR(ADDR, q, t, e));
+    MInst j = mP(P_JR);
+    j.nu = 1;
+    j.r[0] = q;
+    put(j);
+  }
+
+  void fop(Inst* i) {
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 dbl = a->ty == IT_F64;
+    switch (i->op) {
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      static const u16 ops[] = {VADD, VSUB, VMUL, VDIV};
+      u32 ra = reg(a), rb = reg(b);
+      MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
+      m.imm = dbl;
+      put(m);
+      break;
+    }
+    case ::Op::FNeg: put(mI(VNEG, v(i), reg(a), dbl)); break;
+    case ::Op::FAbs: put(mI(VABS, v(i), reg(a), dbl)); break;
+    case ::Op::FSqrt: put(mI(VSQRT, v(i), reg(a), dbl)); break;
+    // vfma accumulates into its destination
+    case ::Op::FMA: {
+      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      put(mov(v(i), rc, !dbl));
+      MInst m = mR(VFMA, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = v(i);
+      m.imm = dbl;
+      put(m);
+      break;
+    }
+    // a < b ? a : b and a > b ? a : b: MI and GT are false when unordered
+    case ::Op::FMin: case ::Op::FMax: {
+      u32 ra = reg(a), rb = reg(b);
+      MInst c = mP(VCMP);
+      c.nu = 2;
+      c.r[0] = ra;
+      c.r[1] = rb;
+      c.imm = dbl;
+      put(c);
+      MInst s = mR(FSEL, v(i), ra, rb);
+      s.imm = (i->op == ::Op::FMin ? MI : GT) | dbl << 4;
+      put(s);
+      break;
+    }
+    case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
+      if (!folded[i->id]) {
+        Cond cc = cmp(i);
+        MInst s = mP(SETCC);
+        s.nd = 1;
+        s.r[0] = v(i);
+        s.imm = cc;
+        put(s);
+      }
+      break;
+    // through a single: the integer moves in, the conversion works there
+    case ::Op::IToF: {
+      u32 t = newV(RC_FP);
+      put(mI(VMOVSR, t, reg(a), 0));
+      put(mI(VCVTFI, v(i), t, (i->ty == IT_F64) | (i->sign ? 0 : 2)));
+      break;
+    }
+    case ::Op::FToI: {
+      u32 t = newV(RC_FP);
+      put(mI(VCVTIF, t, reg(a), dbl | (i->sign ? 0 : 2)));
+      put(mI(VMOVRS, v(i), t, 0));
+      break;
+    }
+    case ::Op::FConv:
+      if (i->ty == a->ty) put(mov(v(i), reg(a), !dbl));
+      else put(mI(i->ty == IT_F64 ? VCVTDS : VCVTSD, v(i), reg(a), 0));
+      break;
+    default: fatal("internal: bad float operation");
+    }
+  }
+
+  void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) fatal("internal: no vector unit on this target");
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    switch (i->op) {
+    case ::Op::Const: case ::Op::Slot: case ::Op::Global: case ::Op::Func: break;
+    case ::Op::Arg: {
+      const ArgLoc& l = paramLoc(i);
+      if (!l.stack) { put(mov(v(i), argReg(l), i->ty == IT_F32)); break; }
+      MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
+      m.flags = MF_INARG;
+      put(m);
+      break;
+    }
+    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32)); break;
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FNeg:
+    case ::Op::FSqrt: case ::Op::FAbs: case ::Op::FMA: case ::Op::FMin: case ::Op::FMax:
+    case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe:
+    case ::Op::IToF: case ::Op::FToI: case ::Op::FConv:
+      fop(i);
+      break;
+    case ::Op::Bitcast:
+      if (isFloatTy(i->ty)) put(mI(VMOVSR, v(i), reg(a), 0));
+      else put(mI(VMOVRS, v(i), reg(a), 0));
+      break;
+    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
+    case ::Op::Add:
+      if (isC(a)) std::swap(a, b);
+      if (isC(b) && armImm((u32)b->imm) < 0 && armImm((u32)-b->imm) >= 0) put(mI(SUBI, v(i), reg(a), (u32)-b->imm));
+      else comm(ADDR, ADDI, i, a, b);
+      break;
+    case ::Op::Sub:
+      if (isC(b) && armImm((u32)b->imm) < 0 && armImm((u32)-b->imm) >= 0) put(mI(ADDI, v(i), reg(a), (u32)-b->imm));
+      else if ((isC(a) && armImm((u32)a->imm) >= 0) || (!isC(b) && !shifted(b, i) && shifted(a, i)))
+        alu(RSBR, RSBI, i, b, a);
+      else alu(SUBR, SUBI, i, a, b);
+      break;
+    case ::Op::Mul: {
+      if (isC(a)) std::swap(a, b);
+      u32 c = isC(b) ? (u32)b->imm : 0;
+      // 2^k, 2^k + 1, 2^k - 1: a shift, or a sum with the shifted operand
+      if (c > 1 && !(c & (c - 1))) { u32 s = 0; while ((1u << s) != c) s++; put(mI(LSLI, v(i), reg(a), s)); break; }
+      if (c > 2 && !((c - 1) & (c - 2))) {
+        u32 s = 0, ra = reg(a);
+        while ((1u << s) != c - 1) s++;
+        MInst m = mR(ADDR, v(i), ra, ra);
+        m.imm = LSL | s << 2;
+        put(m);
+        break;
+      }
+      if (c == ~0u) { put(mI(RSBI, v(i), reg(a), 0)); break; }
+      if (c > 2 && !((c + 1) & c)) {
+        u32 s = 0, ra = reg(a);
+        while ((1u << s) != c + 1) s++;
+        MInst m = mR(RSBR, v(i), ra, ra);
+        m.imm = LSL | s << 2;
+        put(m);
+        break;
+      }
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(MUL, v(i), ra, rb));
+      break;
+    }
+    case ::Op::MulHU: { u32 ra = reg(a), rb = reg(b); put(mR(MULHU, v(i), ra, rb)); break; }
+    case ::Op::DivS: case ::Op::DivU: { u32 ra = reg(a), rb = reg(b); put(mR(i->op == ::Op::DivS ? SDIV : UDIV, v(i), ra, rb)); break; }
+    case ::Op::RemS: case ::Op::RemU: {
+      u32 ra = reg(a), rb = reg(b), q = newV();
+      put(mR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb));
+      MInst m = mR(MLS, v(i), q, rb);
+      m.nu = 3;
+      m.r[3] = ra;
+      put(m);
+      break;
+    }
+    case ::Op::And: {
+      if (isC(a)) std::swap(a, b);
+      u32 c = isC(b) ? (u32)b->imm : 0;
+      if (isC(b) && armImm(c) < 0 && armImm(~c) >= 0) { put(mI(BICI, v(i), reg(a), ~c)); break; }
+      if (isC(b) && c == 0xff) { put(mI(UXTB, v(i), reg(a), 0)); break; }
+      if (isC(b) && c == 0xffff) { put(mI(UXTH, v(i), reg(a), 0)); break; }
+      if (isC(b) && armImm(c) < 0 && c && !(c & (c + 1))) {
+        u32 w = 0;
+        while (w < 32 && (c >> w & 1)) w++;
+        put(mI(UBFX, v(i), reg(a), w));
+        break;
+      }
+      // a & ~b: bic
+      Inst* n = nullptr;
+      if (b->op == ::Op::Not && realUsers(b) == 1) n = b;
+      else if (a->op == ::Op::Not && realUsers(a) == 1) { n = a; a = b; }
+      if (n) { u32 ra = reg(a), rn = reg(n->args[0]); put(mR(BICR, v(i), ra, rn)); break; }
+      comm(ANDR, ANDI, i, a, b);
+      break;
+    }
+    case ::Op::Or: comm(ORRR, ORRI, i, a, b); break;
+    case ::Op::Xor: comm(EORR, EORI, i, a, b); break;
+    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      int k = (int)i->op - (int)::Op::Shl;
+      if (isC(b)) {
+        u32 s = (u32)b->imm & 31;
+        if (!s) put(mI(P_MV, v(i), reg(a), 0));
+        else put(mI((u16)(LSLI + k), v(i), reg(a), s));
+      } else {
+        u32 ra = reg(a), rb = count(b);
+        put(mR((u16)(LSLR + k), v(i), ra, rb));
+      }
+      break;
+    }
+    // ror by the low byte of a count rotates by it modulo 32; a left
+    // rotate is a right one by the negated count
+    case ::Op::RotL: case ::Op::RotR: {
+      if (isC(b)) {
+        u32 s = (u32)b->imm & 31;
+        if (i->op == ::Op::RotL) s = (32 - s) & 31;
+        if (!s) put(mI(P_MV, v(i), reg(a), 0));
+        else put(mI(RORI, v(i), reg(a), s));
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        if (i->op == ::Op::RotL) { u32 t = newV(); put(mI(RSBI, t, rb, 0)); rb = t; }
+        put(mR(RORR, v(i), ra, rb));
+      }
+      break;
+    }
+    case ::Op::Neg: put(mI(RSBI, v(i), reg(a), 0)); break;
+    case ::Op::Not: put(mI(MVNR, v(i), reg(a), 0)); break;
+    case ::Op::Bswap:
+      if (i->imm == 16) { u32 t = newV(); put(mI(REV, t, reg(a), 0)); put(mI(LSRI, v(i), t, 16)); }
+      else put(mI(REV, v(i), reg(a), 0));
+      break;
+    case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:
+      if (!folded[i->id]) {
+        Cond cc = cmp(i);
+        MInst s = mP(SETCC);
+        s.nd = 1;
+        s.r[0] = v(i);
+        s.imm = cc;
+        put(s);
+      }
+      break;
+    // conditional moves after the condition's compare
+    case ::Op::Select: {
+      u32 rx = reg(b), ry = reg(i->args[2]);
+      Cond cc = test(a);
+      MInst m = mR(SEL, v(i), rx, ry);
+      m.imm = cc;
+      put(m);
+      break;
+    }
+    case ::Op::SExt: case ::Op::ZExt: {
+      bool s = i->op == ::Op::SExt;
+      u32 w = (u32)i->imm;
+      if (w >= 32) put(mI(P_MV, v(i), reg(a), 0));
+      else if (w == 8) put(mI(s ? SXTB : UXTB, v(i), reg(a), 0));
+      else if (w == 16) put(mI(s ? SXTH : UXTH, v(i), reg(a), 0));
+      else put(mI(s ? SBFX : UBFX, v(i), reg(a), w));
+      break;
+    }
+    case ::Op::Load: load(i); break;
+    case ::Op::Store: store(i); break;
+    case ::Op::Call: case ::Op::CallInd: call(i); break;
+    case ::Op::Syscall: syscall(i); break;
+    case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
+    case ::Op::CondBr: branch(i); break;
+    case ::Op::JumpTable: jumpTable(i); break;
+    case ::Op::Ret: {
+      MInst r = mP(P_RET);
+      for (u32 k = 0; k < i->args.n; k++) {
+        const ArgLoc& l = f.abi.rets[k];
+        copyTo(argReg(l), i->args[k]);
+        r.aux |= argBit(l);
+      }
+      put(r);
+      break;
+    }
+    default: fatal("internal: unexpected '%s' for this target", opName(i->op));
+    }
+  }
+
+  void entry() override {
+    MInst e = mP(P_ENTRY);
+    for (ArgLoc& l : f.abi.locs)
+      if (!l.stack) e.aux |= argBit(l);
+    put(e);
+  }
+};
+
+void ARM32::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+  Sel s(m, f, mf, *this);
+  s.run();
+}
+
+} // namespace arm32

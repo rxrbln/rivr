@@ -1,0 +1,102 @@
+// rivr - 32-bit ARM target: ARMv7-A, A32 encoding, VFPv3-D16, AAPCS-VFP
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace arm32 {
+
+// d0-d15 hold doubles, and singles in their low half (s0, s2, ...); the odd
+// singles exist only as calling convention locations
+enum Reg : u32 {
+  R0 = 0, R7 = 7, R12 = 12, SP = 13, LR = 14, PC = 15,
+  D0 = 64, D8 = 72, D14 = 78, D15 = 79,
+  S0 = 96,  // S0 + k for odd k: s1, s3, ..., s31
+};
+inline bool isSOdd(u32 r) { return r >= S0 && r < S0 + 32; }
+inline u32 dOf(u32 r) { return isSOdd(r) ? D0 + (r - S0) / 2 : r; }
+
+enum Cond : u8 { EQ, NE, HS, LO, MI, PL, VS, VC, HI, LS, GE, LT, GT, LE, AL };
+
+// shifted register operands: imm = type | amount << 2
+enum Shift : u8 { LSL, LSR, ASR, ROR };
+
+enum Op : u16 {
+  // d, a, b (b shifted by imm)
+  ANDR, EORR, SUBR, RSBR, ADDR, ORRR, BICR,
+  // d, a, imm (an encodable immediate; ADDI/SUBI of SP take any)
+  ANDI, EORI, SUBI, RSBI, ADDI, ORRI, BICI,
+  MVNR,                          // d, a (shifted by imm)
+  LSLI, LSRI, ASRI, RORI,        // d, a, imm
+  LSLR, LSRR, ASRR, RORR,        // d, a, count
+  CMPR, CMPI, CMNI,              // a, b (shifted by imm) / a, imm
+  MUL, MULHU, SDIV, UDIV,        // d, a, b (mulhu: umull into a scratch low word)
+  MLS,                           // d, a, b, c: d = c - a * b
+  SXTB, SXTH, UXTB, UXTH, REV,   // d, a
+  UBFX, SBFX,                    // d, a, imm = width
+  // loads: d, base [, index << shift]; stores: base, value [, index]; imm displacement
+  LDR, LDRB, LDRH, LDRSB, LDRSH, STR, STRB, STRH,
+  VLDRS, VLDRD, VSTRS, VSTRD,
+  // VFP, imm 1 for double precision
+  VADD, VSUB, VMUL, VDIV, VFMA,  // d, a, b (vfma: d, a, b, c, d = c + a * b)
+  VNEG, VABS, VSQRT,             // d, a
+  VCMP,                          // a, b, then vmrs into the flags
+  VCVTDS, VCVTSD,                // d, a: single to double, double to single
+  VCVTFI, VCVTIF,                // d, a: to float, to integer (in a single); imm |= 2 unsigned
+  VMOVSR, VMOVRS,                // d, a: single from core register, core register from single
+  VMOVDRR,                       // d, lo, hi
+  VMOVI,                         // d, imm = the 8-bit immediate
+  SEL, FSEL,                     // d, x, y, imm = condition (| double << 4): d = cond ? x : y
+  SETCC,                         // d, imm = condition
+  BCC,                           // imm = condition, sym = block
+  SVC,                           // aux = argument count
+  PUSH, POP,                     // imm = register mask
+  VPUSH, VPOP,                   // imm = first d register | count << 8
+  P_MV, P_FMV,                   // d, a; P_FMV imm 1 for a single
+  P_LI,                          // d, imm: any 32-bit constant
+  P_LA, P_LAF, P_LAB,            // d = address of data, function, block sym (PC-relative)
+  P_JR, P_CALLR,                 // a: bx, blx
+  P_J, P_CALL, P_RET, P_ENTRY,   // P_RET imm 1: the epilogue's pop returned
+  P_CFI,                         // no code, call frame information only
+  OP_COUNT
+};
+
+const u32 DWARF_D0 = 256;
+enum RelKind : u16 { REL_CALL, REL_MOVWT };
+
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+// an encodable modified immediate: rotation << 8 | imm8, or -1
+inline i32 armImm(u32 v) {
+  for (u32 r = 0; r < 16; r++) {
+    u32 x = r ? v << (2 * r) | v >> (32 - 2 * r) : v;
+    if (x <= 0xff) return (i32)(r << 8 | x);
+  }
+  return -1;
+}
+
+struct ARM32 : Target {
+  ARM32();
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
+  bool enableExt(std::string_view name) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
+};
+
+} // namespace arm32
