@@ -30,6 +30,16 @@ i64 encodeFloat(u8 ty, double v) {
   return b;
 }
 
+// the high word of a 64-bit product from 32-bit halves (no 128-bit type on
+// 32-bit hosts)
+static u64 mulHi64(u64 a, u64 b) {
+  u64 al = (u32)a, ah = a >> 32, bl = (u32)b, bh = b >> 32;
+  u64 lh = al * bh, hl = ah * bl;
+  u64 mid = (al * bl >> 32) + (u32)lh + (u32)hl;
+  return ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+
+
 // integers of n < 64 bits: unsigned operands below 2^n, signed ones in range,
 // shift counts modulo n; the result sign extended from n bits
 static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
@@ -55,7 +65,7 @@ static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
   case Op::LeS: v = sa <= sb; break;
   case Op::LtU: v = ua < ub; break;
   case Op::LeU: v = ua <= ub; break;
-  case Op::MulHU: v = (u64)(((unsigned __int128)ua * ub) >> n); break;
+  case Op::MulHU: v = n < 64 ? (ua * ub) >> n : mulHi64(ua, ub); break;
   default: return false;
   }
   r = extConst((i64)v, n, true);
