@@ -78,6 +78,7 @@ struct MIPS : Target {
     return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
   }
   void finalize(MFunc& f) override;
+  u32 hazard(const MInst* a, const MInst* b);
   void hazards(MFunc& f);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

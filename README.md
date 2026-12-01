@@ -135,6 +135,31 @@ Working end to end on all targets:
   The call frame information follows the layout: a block outside the
   frame's region placed after one inside starts in the entry state again.
   One save point for the whole frame; IA-64 places its parts separately.
+- Delay slots (`codegen/delay.cc`, MIPS and SPARC): delayed-branch
+  scheduling after register allocation and branch layout (Gross and
+  Hennessy, MICRO 1982; McFarling and Hennessy, ISCA 1986; GCC's
+  `reorg.cc`). A transfer's slot takes (1) an instruction from before it
+  that neither it nor the instructions in between depend on (registers,
+  condition codes, memory accesses in order), (2) a copy of its target's
+  first instruction, the transfer going past it (conditional branches in
+  their annulling form; a target that is a filled jump is followed: the
+  copy of its slot, to where it goes), or (3) the first instruction of a
+  fall-through only the branch reaches, when it cannot trap or store and
+  its results are dead at the target (liveness after allocation). Moves
+  come first in layout order, copies after them in reverse order; backward
+  branches try their target before the fall-through, forward ones the
+  other way round (Ball and Larus's static prediction). Targets describe
+  which transfers have slots and the ways to fill them, an instruction's
+  registers, implicit resources, memory accesses and whether it may sit in
+  a slot or run speculatively, what a transfer reads or writes before its
+  slot runs, and their hazards (instructions needed between two, `null`
+  for unknown code across calls and returns): every pair whose distance
+  a fill changes keeps them. One instruction word is checked by encoding.
+  The fill state is `MInst::ds` (`DS_SLOT`, `DS_ANNUL`, `DS_SKIP`); the
+  encoders drop their `nop` and keep the slot right in their long forms
+  (the inverted branch lands on an instruction from before or the
+  fall-through, past a target's copy). Debug markers are no instructions
+  to it, so `-g` keeps the code. Not at `-O0`; `-O1` copies no code.
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
@@ -635,7 +660,7 @@ Working end to end on all targets:
   have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes) and emission (branch relaxation by
-  encoding)
+  encoding, delay slot filling)
 - Address modes: the instruction-selection driver decomposes every load and store address
   into base (a value or a stack slot), index, shift and displacement. It
   folds constant terms anywhere in an add chain, including `(i + c) << k`.
@@ -1061,17 +1086,43 @@ MIPS backend:
   rotates on sign-extended words), byte swaps (`wsbh` and `rotr`, `dsbh`
   and `dshd`), `seb`/`seh` and `dext` for zero extension; objects then
   carry `EF_MIPS_ARCH_32R2` or `64R2`.
-- Branch delay slots hold a `nop` (filling them is to come). Branches
-  reach 128 KB; beyond, the inverted branch skips a jump through `$at` to
-  the block's absolute address. Multiplication and division are one
-  instruction to the allocator (`mult` and `mflo`, `div` and `mfhi`, ...).
+- Delay slots are filled by the shared filler (`codegen/delay.cc`, see
+  above): every transfer's from before it, branches also from the
+  fall-through and, as branch likely (`beql`, `bnel`, `blezl`, `bgtzl`,
+  `bltzl`, `bgezl`, `bc1tl`, `bc1fl`, the slot annulled when not taken),
+  from their target, jumps from their target too. Branch likely is part
+  of MIPS II to IV and helps loops; MIPS32/MIPS64 deprecate it (MIPS32r6
+  removed it), so with `--target-ext r2` it is not used, as GCC does. FCC0
+  is a register to the filler, `$t9` and `ra` are written by calls before
+  their slot runs. Branches reach 128 KB; beyond, the inverted branch
+  skips a jump through `$at` to the block's absolute address, its slot the
+  filled one. Multiplication and division are one instruction to the
+  allocator (`mult` and `mflo`, `div` and `mfhi`, ...).
 - Hazards (MIPS IV manual; processors before MIPS32 do not interlock
-  them): after allocation and the frame, a pass in layout order puts
-  `nop`s where `mult` or `div` would follow `mfhi` or `mflo` within two
-  instructions, and on MIPS II where the next instruction reads the GPR
-  of `mfc1` or the FPR of `mtc1`, or `bc1t`/`bc1f` directly follows its
-  `c.cond`. A branch and its delay slot separate code from the branch's
-  target, so only the layout order needs checking.
+  them, the load delay slot ended with MIPS II): one predicate
+  (`MIPS::hazard`, the instructions needed between two) serves a pass in
+  layout order after allocation and the frame, which puts `nop`s where
+  `mult` or `div` would follow `mfhi` or `mflo` within two instructions,
+  and on MIPS II where the next instruction reads the GPR of `mfc1` or
+  the FPR of `mtc1`, or `bc1t`/`bc1f` directly follows its `c.cond`, and
+  the delay slot filler, which keeps it for every pair a fill brings
+  closer, also across calls and returns into unknown code. A transfer and
+  its delay slot separate code from the transfer's target, so the pass
+  checks only the layout order; an annulled slot counts as an instruction
+  (as in GCC). A static check of all control paths through slots and
+  targets in the disassembly of every test program at `-O0` to `-O3`
+  finds no hazard.
+- Filled delay slots, measured: of 1068 transfers with a slot in six
+  programs (SHA-256, Dhrystone, CoreMark, Richards, LINPACK, SciMark with
+  their runtime) on `mips`, 591 take an instruction from before, 271 a
+  copy from the target, 145 the fall-through, 61 keep a `nop` (94%;
+  `mips64` 94% of 913). The `nop`s in CoreMark's text went from 376 to
+  20, of 2489 words before and 2238 after (`mips64`: 349 to 17); the rest
+  are hazards, system calls and slots with nothing to fill. Executed
+  instructions under qemu (`tests/bench/qemu-insns.sh`), o32/n64:
+  CoreMark -10.5%/-10.2%, Richards -10.5%/-8.3%, LINPACK -6.4%/-6.6%,
+  SciMark -5.3%/-5.4%, UTF-8 -5.9%/-10.4%, Adler-32 -5.1%/-6.7%, vector
+  -6.1%/-8.4%, Dhrystone -3.2%/-1.8%, SHA-256 -2.4%/-2.5%.
 - Code model: absolute addresses, like GCC's non-PIC code. o32 loads an
   address by `lui` and `addiu` (`R_MIPS_HI16`, `R_MIPS_LO16`), n64 by
   `lui`, `daddiu`, `dsll` 16, `daddiu`, `dsll` 16, `daddiu`
@@ -1141,14 +1192,30 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   `%o7`; after `save` `DW_CFA_def_cfa_register %fp`,
   `DW_CFA_GNU_window_save` and `DW_CFA_register %o7, %i7` (the generic
   `CFI_WINDOW` event).
-- Delay slots: conditional branches get a `nop`, jumps are annulled
-  `ba,a` (one instruction), returns `ret; restore`. Calls and leaf returns
-  take the instruction before them when it is one instruction without a
-  transfer (ALU operations, moves, loads and stores with simm13 offsets,
-  past debug markers so `-g` keeps the code); V8 calls with an aggregate
-  result keep the `nop`, `unimp` follows the slot. Branch relaxation:
-  `Bicc` (22 bits) on icc, V9 `BPcc` (19 bits) on xcc for whole words,
-  out of range the inverted branch skips a `ba,a`.
+- Delay slots are filled by the shared filler (`codegen/delay.cc`):
+  branches from before, from the fall-through or, as `b<cc>,a` (the slot
+  annulled when not taken; `Bicc`, `BPcc` and `FBfcc` alike), from their
+  target; jumps, calls, indirect jumps and leaf returns (`retl`) from
+  before. icc, xcc and fcc0 are one register to the filler, `%o7` is
+  written by calls before their slot runs, `save` stops it; division
+  (`udivx`, `sdivx`, V8's) and the FPU may trap, so they do not run
+  speculatively. Unfilled, a branch keeps its `nop` and a jump is `ba,a`
+  (one word); window returns are `ret; restore`, V8 calls with an
+  aggregate result keep the `nop`, `unimp` follows the slot. Branch
+  relaxation: `Bicc` (22 bits) on icc, V9 `BPcc` (19 bits) on xcc for
+  whole words, out of range the inverted branch skips a `ba` (`ba,a`
+  unless its slot is filled; it lands on an instruction from before or the
+  fall-through, past a target's copy).
+- Filled delay slots, measured: of 983 transfers with a slot in six
+  programs (SHA-256, Dhrystone, CoreMark, Richards, LINPACK, SciMark with
+  their runtime) on `sparc`, 481 take an instruction from before, 207 a
+  copy from the target, 161 the fall-through; 134 stay unfilled, 81 of
+  them jumps as `ba,a` (86%; `sparc64` 85% of 853, 68 of the 130 unfilled
+  `ba,a`). The `nop`s in CoreMark's text went from 209 to 14 (`sparc64`
+  191 to 6). Executed instructions under qemu, V8/V9: CoreMark
+  -10.3%/-10.3%, Richards -8.5%/-7.4%, LINPACK -6.8%/-6.5%, UTF-8
+  -5.3%/-14.0%, Adler-32 -3.9%/-8.5%, vector -3.4%/-6.1%, SciMark
+  -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
   32 bits; V9 PC-relative within 2 GB: `rd %pc`, `sethi`/`or` of the
   offset (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are
@@ -2525,6 +2592,7 @@ fn i64 main() {
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
+| `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
@@ -2607,7 +2675,17 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   register reuse; products by constants stay `mulq` until measurements on
   the machine decide whether shifts and adds (`mulDigits`) are faster;
   division runs the bitwise soft helpers.
-- MIPS, current scope: branch delay slots hold `nop`s; no `lwl`/`lwr`
+- Delay slots: the filler moves one instruction at a time and copies one
+  (no multi-slot targets yet); a variable location marker before a moved
+  instruction stays where it was, so for the transfer between them the
+  debugger may show the old value. SPARC jumps are not filled from their
+  target (`ba,a` is one word; a copy would save the annulled slot's cycle
+  at the cost of a word), nor window returns (`restore` in the slot) or
+  V8's `fcmp`; the `nop` V8 needs after `fcmp` is not filled either.
+  SuperH and i860 have delay slots too and may describe theirs; PA-RISC
+  keeps its own nullification scheme. qemu does not model MIPS hazards,
+  so only the static check above covers them.
+- MIPS, current scope: no `lwl`/`lwr`
   pairs for misaligned words (bytes instead) and no vector unit (MSA,
   Loongson MMI); calls reach the caller's 256 MB region (`jal`); n64
   returns structs of one or two float leaves in `f0`/`f2` also when they
@@ -2616,7 +2694,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   yet run on hardware.
 - SPARC, current scope: no JIT (no SPARC host build yet), no 32-bit
   objects tested (no linker at hand); the window is saved at the entry,
-  not shrink-wrapped; conditional branch delay slots hold a `nop`; V9's
+  not shrink-wrapped; V9's
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
   four `mulx`. No hardware measurements yet.

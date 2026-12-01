@@ -28,6 +28,11 @@ enum MFlag : u8 {
   MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
 };
 
+// a transfer's filled delay slot (codegen/delay.cc): the next instruction
+// runs in it; DS_ANNUL only when taken (a conditional branch's annulling
+// form); DS_SKIP the transfer goes past its target's first instruction
+enum DsFill : u8 { DS_SLOT = 1, DS_ANNUL = 2, DS_SKIP = 4 };
+
 // Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |
 // pieces << 8 (2 pieces for a 64-bit value in words), pieces 0 = unavailable.
 // DK_REG pieces are in r[k], constants in imm (piece 1: coff), slot and
@@ -67,6 +72,7 @@ struct MInst {
   u32 site = 0;  // inline site, Loc::site
   u8 cfi = 0;    // CfiFlag events at this instruction
   u8 pred = 0;   // qualifying predicate (IA-64 if-conversion), 0 none
+  u8 ds = 0;     // DsFill of a transfer
   u16 creg = 0;  // DWARF register of a save or restore
   i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
 };

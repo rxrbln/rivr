@@ -4,6 +4,20 @@
 #pragma once
 #include "codegen/target.h"
 
+// ways a transfer's delay slot may be filled (codegen/delay.cc): from
+// before it, by a copy of its target's first instruction (a conditional
+// branch needs its annulling form), from the fall-through (conditional)
+enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4 };
+
+// an instruction as the delay slot filler sees it
+struct DsInfo {
+  Vec<u32> uses, defs;   // registers and implicit resources (condition codes)
+  bool barrier = false;  // transfers, calls, system calls: nothing moves across it
+  bool load = false, store = false;
+  bool slot = false;     // may sit in a slot (no transfer, not PC-relative); one word is checked by encoding
+  bool spec = false;     // may run on a path that did not run it: no store, cannot trap
+};
+
 // Branch relaxation by encoding: every instruction is sized by encoding it
 // into a scratch buffer, branches start short and only ever grow.
 struct Emitter {
@@ -37,6 +51,17 @@ struct Emitter {
   virtual u32 loopLine() { return 0; }
   virtual u32 loopPad() { return 0; }
   virtual void nops(u32 bytes) { (void)bytes; }
+  // delay slots: the FillWay set of transfer m (0: none to fill), m as the
+  // filler sees it, the registers transfer m reads and writes before its
+  // slot runs (condition, link register), and the instructions needed
+  // between a and b that the hardware does not interlock (a or b null: any
+  // instruction), at most hazardWindow()
+  virtual u8 delaySlot(const MInst& m) { return 0; }
+  virtual void dsInfo(const MInst& m, DsInfo& d) {}
+  virtual void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) {}
+  virtual u32 hazard(const MInst* a, const MInst* b) { return 0; }
+  virtual u32 hazardWindow() { return 0; }
+  virtual u32 slotBytes() { return 4; }
 
   void b8(u32 v) { buf->push((u8)v); }
   void b16(u32 v) { putN(*buf, v, 2, be); }
@@ -45,9 +70,10 @@ struct Emitter {
   void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0) {
     rel->push(Reloc{buf->n, kind, skind, sym, addend});
   }
-  i64 dest(const MInst& m) { return boff[m.sym]; }
+  i64 dest(const MInst& m) { return boff[m.sym] + (m.ds & DS_SKIP ? slotBytes() : 0); }
 
   void fallthrough();
+  void delaySlots();
   void run();
 };
 

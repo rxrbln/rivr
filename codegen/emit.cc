@@ -67,6 +67,7 @@ void Emitter::fallthrough() {
 
 void Emitter::run() {
   fallthrough();
+  delaySlots();
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
   pad.resize(nb);
