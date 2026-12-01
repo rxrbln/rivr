@@ -28,6 +28,8 @@ const char* hostTarget() {
 // main takes nothing and returns in r0 (r1) with soft and hard float alike
 #elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && !defined(__ARMEB__)
   return "arm";
+#elif defined(__alpha__)
+  return "alpha";
 #else
   return nullptr;
 #endif

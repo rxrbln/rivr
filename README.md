@@ -68,6 +68,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
 | `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv and VFPv4 | AAPCS-VFP (`gnueabihf`), static ELF32, JIT |
+| `alpha` | DEC Alpha, EV56 with BWX, optionally EV6's FIX, CIX, MVI | Linux Alpha (OSF/1 calling standard), static ELF, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -78,8 +79,10 @@ matching host and otherwise under qemu user-mode emulation.
 The bootstrap compiler is about 12400 lines of C++, with six backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
 
-IA-64 (`codegen/ia64/`) is the newest backend: executables and objects,
-no JIT (see below and the limitations).
+Alpha (`codegen/alpha/`) is the newest backend: executables under
+qemu-alpha; objects and the JIT on an Alpha host are written but untested
+here (see below). Before it, IA-64 (`codegen/ia64/`): executables and
+objects, no JIT (see below and the limitations).
 
 Working end to end on all targets:
 
@@ -678,9 +681,10 @@ Working end to end on all targets:
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
-  RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
-  become pointers through `usize`. System calls return `-errno` on every
-  target.
+  RISC-V, `powerpc.rv` for the PowerPCs), and the flags of `open` and
+  `mmap` (`flags.rv` for those of asm-generic, Alpha its own); addresses
+  the kernel returns become pointers through `usize`. System calls return
+  `-errno` on every target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any
@@ -712,8 +716,9 @@ Working end to end on all targets:
   extends), which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address; ppc32 uses absolute addresses,
-  which wrap in 32 bits). The code runs at any address, which
-  `--image-base` tests for the static mode.
+  which wrap in 32 bits; Alpha addresses data from a gp it computes from
+  the PC). The code runs at any address, which `--image-base` tests for
+  the static mode.
 
 IA-64 backend:
 
@@ -963,6 +968,70 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
 - Objects use `RELA` relocations, which `ld.lld` accepts for ARM (the ARM
   ELF ABI prefers `REL`; GNU `ld` would need them).
 
+Alpha backend (`codegen/alpha/`):
+
+- Linux on Alpha, little endian, the EV56 baseline with BWX (`ldbu`,
+  `ldwu`, `stb`, `stw`, `sextb`, `sextw`). `--target-ext fix` (EV6) adds
+  `sqrtt`/`sqrts` (`FT_FSQRT`) and the moves between the register files
+  `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` and `mvi` are
+  accepted, their operations wait for IR operations that use them. There is
+  no integer division: the generic expansion multiplies (`umulh`) for
+  constant divisors and calls the soft helpers otherwise.
+- Registers: v0, t0-t11, pv and a0-a5 are caller saved, s0-s6 (`$9`-`$15`)
+  and `$f2`-`$f9` callee saved; t8 and t9 (`$22`, `$23`), `$f29` and `$f30`
+  are the spill scratch registers, at (`$28`) and `$f28` the emitter's
+  temporaries; gp (`$29`) is never allocated.
+- Addresses: a function that needs one computes gp at its entry (`br` for
+  the PC, `ldah`/`lda` of gp minus it: `R_ALPHA_GPDISP`). An address is an
+  `ldah`/`lda` pair of S - gp (`GPRELHIGH`, `GPRELLOW`); loads and stores of
+  globals plus constants put the `lda` part into the access, like float
+  constants and integer constants of more than three instructions from
+  read-only data. In rivr's executables and the JIT, gp is the start of the
+  text, so everything within 2 GB of it is reachable at any image base; the
+  system linker places its own gp for objects. gp is the same wherever it
+  is computed, so the allocator recomputes it instead of spilling. Calls
+  are `bsr` (4 MB, `R_ALPHA_BRADDR`), indirect ones `jsr` through pv
+  (`$27`) as the Alpha calling standard has it.
+- Calling convention: six argument slots, word k in `$16+k` or `$f16+k` by
+  its class, the rest at 0(sp); aggregates by value as words in the slots,
+  a record of one float as that float (GCC gives it the float's mode);
+  results in `$0` or `$f0`, aggregates through memory at `$16`. 32-bit
+  values are sign extended, `u32` too (as on RV64). rivr's further results
+  go to a0-a5 and `$f1`, `$f16`-`$f21`.
+- Selection: compares with zero and low-bit tests branch directly (`beq`,
+  `blt`, `blbs`, ...), others through `cmpeq`/`cmplt`/`cmpule`; selects are
+  `cmovXX` (a compare with zero folded in); `s4addq`/`s8addq` for scaled
+  sums, `bic`/`ornot`/`eqv` for an operand under `~` or a constant whose
+  complement is a literal, `zapnot` for byte masks and zero extensions; the
+  longword forms (`addl`, `subl`, `mull`, `s4addl`) where a 32-bit sign
+  extension follows.
+- IEEE: float operations carry the software completion qualifiers (`/su`,
+  `cvttq/svc`, `cvtst/s`), so infinities, NaNs and subnormals behave as on
+  the other targets (the kernel completes them, as with GCC's `-mieee`).
+  The trap shadow rules (Alpha Architecture Handbook 4.7.7.3) hold by a
+  pass after register allocation after GCC's `alpha_handle_trap_shadows`:
+  a `trapb` ends the shadow before a branch, call or system call, before
+  an instruction that writes a register written or read in it, and before
+  a store after a load; a trapping operation's sources stay live past it
+  (`P_KEEP`), so its result never overwrites them (else it goes through
+  `$f28` and a `trapb`). Compares give 2.0 in a float register: branches
+  take `fbne`/`fbeq`, values a float branch over a clear (EV56) or `ftoit`
+  and a shift. Without FIX, integer and float registers exchange values
+  through a stack slot. `cvttq` keeps the low 64 bits of the integer, so
+  unsigned conversions from 2^63 need nothing more; to float, a value with
+  the top bit set is halved (the low bit kept for rounding), converted and
+  doubled.
+- System calls: `callsys` with the number in v0; the kernel reports an
+  error by a3 = 1 and the positive errno in v0, which becomes `-errno`
+  (`negq`, `cmovne`), so the runtime's convention holds. `open` and `mmap`
+  flags differ from asm-generic (`O_CREAT` 0x200, `MAP_ANONYMOUS` 0x10).
+- Executables: 8 KB pages, image base 0x120000000 (the Linux Alpha default);
+  branches reach 4 MB, beyond that the inverted branch skips a jump through
+  at (`br`, `ldah`, `lda`, `jmp`).
+- All tests pass at `-O0` to `-O3` under qemu-alpha, as the EV56 (plain,
+  base, soft) and the EV67 (ext). qemu does not model trap shadows; the
+  real hardware has not run the code yet.
+
 ## Building and testing
 
 ```
@@ -991,6 +1060,10 @@ compile without any diagnostics. Per-test compiler options go in a
 IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
+Alpha runs under qemu-alpha as the EV56 (`QEMU_CPU=ev56`, the ext mode as
+the EV67); its obj mode needs GNU ld and gcc for Alpha (`$ALPHA_LD`,
+`$ALPHA_CC`, default `alpha-linux-gnu-ld` and `-gcc`) and is skipped
+without them, as ld.lld and clang have no Alpha.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -2136,6 +2209,7 @@ fn i64 main() {
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
 | `codegen/arm32/` | 32-bit ARM (ARMv7-A, A32, VFP) instruction selection, frame layout, encoding |
+| `codegen/alpha/` | Alpha instruction selection, frame layout, trap shadows, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2199,6 +2273,12 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no DWARF call frames or variable
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
+- Alpha, current scope: objects (GNU ld) and the JIT on an Alpha host are
+  untested, there is neither here; calls reach 4 MB (`bsr`); no
+  scheduling, so trap shadows often end at the next float instruction's
+  register reuse; products by constants stay `mulq` until measurements on
+  the machine decide whether shifts and adds (`mulDigits`) are faster;
+  division runs the bitwise soft helpers.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions
