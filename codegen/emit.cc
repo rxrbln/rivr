@@ -302,5 +302,6 @@ Target* targetByName(const std::string& name) {
   if (name == "sparc") return targetSPARC();
   if (name == "sparc64") return targetSPARC64();
   if (name == "m68k") return targetM68K();
+  if (name == "avr") return targetAVR();
   return nullptr;
 }

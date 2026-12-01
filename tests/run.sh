@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k avr"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -60,6 +60,7 @@ runner() {
 	sparc) m=sparc ;;
 	sparc64) m=sparc64 ;;
 	m68k) m=m68k ;;
+	avr) echo "build/avrrun -t 300"; return ;;
 	esac
 	# 32-bit ARM machines name their architecture version
 	hm=$(uname -m) rm=$REMOTE_M
@@ -119,7 +120,8 @@ vector_variants() {
 # m68k (which they lack) the cross binutils and gcc in $IA64_CROSS and
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
 # lacks it) a GNU ld in $SPARC32_LD; the obj mode is left out where they
-# are missing
+# are missing, and for avr, whose objects with main need the startup
+# stub's layout (not yet)
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
@@ -129,6 +131,7 @@ obj_ld() {
 	m68k) echo "$M68K_CROSS/m68k-t2-linux-gnu-ld" ;;
 	alpha) echo "$ALPHA_LD" ;;
 	sparc) echo "$SPARC32_LD" ;;
+	avr) ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -204,18 +207,26 @@ run_test() {
 	return 0
 }
 
-# all run tests in one MODE
+# all run tests in one MODE; a target with a list (tests/TARGET.tests) runs
+# only the programs named there
 run_all() {
 	for t in tests/*.rv tests/opt/*.rv; do
 		[ -e "$t" ] || continue
 		n=$(basename $t .rv)
 		case $t in tests/opt/*) n=opt-$n ;; esac
+		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
 		if run_test $t $n; then pass=$((pass+1)); else fail=$((fail+1)); fi
 	done
 }
 
 # REMOTE=user@host runs its target's programs on that machine instead of qemu
 [ -n "$REMOTE" ] && { export REMOTE; REMOTE_M=$(tests/remote.sh -m) || exit 1; }
+
+# the freestanding avr programs run through tests/avrrun.cc (the exit code
+# from USART1)
+case " $TARGETS " in *" avr "*)
+	[ build/avrrun -nt tests/avrrun.cc ] || ${CXX:-g++} -O2 -Wall -o build/avrrun tests/avrrun.cc || exit 1 ;;
+esac
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
@@ -283,11 +294,14 @@ for TARGET in $TARGETS; do
 		echo "$TARGET $OPT: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
-		pass=0 fail=0
-		MODE=base
-		run_all
-		echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
-		total_fail=$((total_fail+fail))
+		# (avr's code starts at the reset vector)
+		if [ $TARGET != avr ]; then
+			pass=0 fail=0
+			MODE=base
+			run_all
+			echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		fi
 
 		# every target feature replaced by the generic expansion
 		pass=0 fail=0

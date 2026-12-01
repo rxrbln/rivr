@@ -1,0 +1,75 @@
+# rivr - the programs tests/run.sh runs for the freestanding avr target (the
+# ATmega2560's 8 KB SRAM, no operating system, no floating point yet); one
+# name per line, tests/opt/NAME as opt-NAME. Left out: floats (bitcast,
+# blockexpr, builtins, constexpr, float, float32, fnptr, generic, global,
+# int64, linpack, math, promote, results, scimark, sizeof, struct,
+# structarg, superblock, swp, union, vector, opt-argpromote, opt-bitcast,
+# opt-fold), more data than the SRAM (adler32, dhrystone, image, utf8,
+# sha256's 1 MB message, bigframe's frame), files and pages (stdsys,
+# vsearch), debug (no call frame information for avr yet)
+# Copyright (C) 2026 René Rebe <rene@exactco.de>
+# SPDX-License-Identifier: GPL-2.0-only
+alias
+args
+arith
+arraylen
+bitops
+braces
+bytes
+class
+classmod
+cloop
+coremark
+defer
+dfaselect
+divconst
+enum
+errno
+fib
+for
+genericmod
+hello
+import
+inherit
+inline
+labels
+logic
+longbranch
+loops
+mem
+memeval
+mul32
+narrow
+null
+ret
+richards
+rotate
+shiftdiv
+spill
+spillidx
+switch
+usize
+vis
+wide
+opt-branch
+opt-cmp32
+opt-constaddr
+opt-crc
+opt-cse
+opt-dfa
+opt-fnptr
+opt-indvar
+opt-jumptable
+opt-loadext
+opt-loads
+opt-memfwd
+opt-narrowacc
+opt-not
+opt-reassoc
+opt-select
+opt-sroa
+opt-strength
+opt-switch
+opt-thread
+opt-unroll
+opt-volatile

@@ -1,0 +1,47 @@
+// rivr - the freestanding ATmega2560 runtime: the system calls std makes,
+// which reach __rv_syscall (the target's system call function): write to
+// USART0, exit through USART1 (the exit code for tests/avrrun), everything
+// else fails with -ENOSYS
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import flags;
+
+pub const i64 NR_EXIT = 1;
+pub const i64 NR_READ = 3;
+pub const i64 NR_WRITE = 4;
+pub const i64 NR_CLOSE = 6;
+pub const i64 NR_MUNMAP = 91;
+pub const i64 NR_MPROTECT = 125;
+pub const i64 NR_MMAP = 192;
+pub const i64 NR_OPENAT = 322;
+
+// USARTn registers from 0xc0 + 8 n: UCSRnA (UDREn bit 5), UCSRnB (TXENn bit 3), UDRn at + 6
+fn usart(usize n, u8 c) {
+    usize base = 0xc0 + 8 * n;
+    *((base + 1) as *volatile u8) = 8;
+    while (*(base as *volatile u8) & 0x20) == 0 {}
+    *((base + 6) as *volatile u8) = c;
+}
+
+// the exit code on USART1, then interrupts off (SREG) and no more progress
+fn halt(u8 code) {
+    usart(1, code);
+    *(0x5f as usize as *volatile u8) = 0;
+    while true {}
+}
+
+pub fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if nr == NR_WRITE as isize {
+        if a != 1 && a != 2 { return -9; }
+        *u8 p = b as usize as *u8;
+        isize k = 0;
+        while k < c {
+            usart(0, p[k]);
+            k += 1;
+        }
+        return c;
+    }
+    if nr == NR_EXIT as isize { halt(a as u8); }
+    -38
+}
