@@ -27,15 +27,20 @@ enum Op : u16 {
   BSWAP16, BSWAP32,                      // d, a
   SETC,                                  // d, a, b; aux = Cond: d = a cond b
   SETCI,                                 // d, a, imm; aux = Cond: d = a cond imm (11 bits)
+  SEL,                                   // d, x, y, a, imm; aux = Cond: d = a cond imm (11 bits) ? x : y
   CMPB,                                  // a, b; aux = Cond, sym = block: branch if a cond b
   CMPIB,                                 // a, imm; aux = Cond, sym = block: branch if a cond imm (5 bits)
+  ADDIB,                                 // a (both), imm; aux = c | f << 3 (add conditions), sym = block
   LDB, LDH, LDW,                         // d, base, imm (zero extending)
   STB, STH, STW,                         // base, val, imm
+                                         // aux 1 (also float ones): post-modify (,ma), r[1] (loads) or r[0] (stores) the
+                                         // base, defined and used, plus imm (5 bits) after the access
   FLDW, FLDD, FSTW, FSTD,                // like the integer loads and stores; singles in the left half
   FADD, FSUB, FMPY, FDIV,                // d, a, b; imm = 1 for double precision
   FABS, FSQRT,                           // d, a; imm = 1 for double precision
   FCNV,                                  // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
   XMPYU,                                 // d, a: the 64-bit product of a's halves
+  DIVS, DIVU, REMS, REMU,                // r28 = r26 op r25 by divide steps, r29 clobbered
   FSET,                                  // d, a, b; aux = float condition: d = a cond b
   FBR,                                   // a, b; aux = float condition, sym = block
   P_MV, P_FMV, P_LA, P_LAF, P_LAB,       // copies; d = address of data, function, block sym
@@ -50,6 +55,7 @@ enum Cond : u8 { C_EQ, C_NE, C_LT, C_GE, C_LE, C_GT, C_LTU, C_GEU, C_LEU, C_GTU 
 enum FCond : u8 { FC_EQ = 4, FC_LT = 8, FC_LE = 12, FC_NE = 26 };
 
 const u32 NARG = 4;  // argument words in r26..r23 and fr4..fr7
+const i64 SCRATCH = -16;  // sp offset of the scratch doubleword in the frame marker
 
 enum RelKind : u16 { REL_PCREL17, REL_ABS_LR };
 
@@ -62,11 +68,13 @@ inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 struct HPPA : Target {
   HPPA();
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  const char* helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

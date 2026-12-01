@@ -1310,12 +1310,39 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   `vextrs`) for shifts by registers, byte swaps by `shd` and `dep`
   (`FT_BSWAP`), compare and branch with registers, r0 and 5-bit
   immediates. Multiplication (`FT_MUL`) is `xmpyu` in the float unit: both
-  words through a stack slot, the 64-bit product back (also `MulHU` for
-  division by constants); constant products of up to four signed digits
-  become shifts and adds. Division and remainder are the generic helpers
-  (no `FT_DIV`). Float negation multiplies by -1 (PA 1.1 has no `fneg`);
-  integer and float values move between the register files through
-  memory; unsigned words convert to floats as the doubleword `0:x`.
+  words through memory, the 64-bit product back (also `MulHU` for
+  division by constants); the low and high word of the same product (a
+  legalized 64-bit product) share one `xmpyu`; constant products of up
+  to four signed digits become shifts and adds. Word division and
+  remainder (no `FT_DIV`) call the target's helpers `__udivsi3`,
+  `__umodsi3`, `__divsi3` and `__modsi3`, whose bodies are 32 divide steps
+  (`ds`, `addc`) as HP's millicode (`$$divU`, `$$remU`, `$$divI`,
+  `$$remI` in libgcc's `milli64.S`), not the generic shift loop. Float
+  negation multiplies by -1 (PA 1.1 has no `fneg`); integer and float
+  values move between the register files through the frame marker's
+  scratch doubleword at -16(sp), as GCC does (so 5-bit float
+  displacements reach it, and leaf functions need no frame for it);
+  unsigned words convert to floats as the doubleword `0:x`.
+- Addressing modes: indexed loads (`ldwx,s`, `ldhx,s`, `ldbx`, `flddx,s`,
+  `fldwx,s`) and float stores (`FT_INDEXED`, PA 1.1 has no indexed
+  integer stores), and post-modify loads and stores (`ldws,ma 4(r)`,
+  `fldds,ma 8(r)`) where a pointer is incremented by a 5-bit constant
+  after its last access in the block (as IA-64's post-increment).
+- Selects (`FT_SELECT`) by nullification: `copy y,d`, `cmpiclr` of the
+  inverted condition against an 11-bit constant, `copy x,d` (two
+  instructions when d is x or y). Counted loops (`FT_CLOOP`): the
+  decrement and test of the count become `addib,uv -1,r` (the carry of
+  r + -1: r was not 0); an increment by a 5-bit constant compared for
+  (in)equality with 0 also becomes `addib`, other conditions not (they
+  differ from the add conditions where the sum overflows). Executed
+  instructions of the benchmark tests at `-O2` under `qemu-hppa -cpu
+  pa-7300lc` (`tests/bench/qemu-insns.sh hppa`), before and after these
+  (divide steps, shared products, scratch doubleword, selects, post-modify,
+  counted loops, indexed loads): sha256 117.0M to 113.1M, CoreMark 9.32M
+  to 8.57M, Richards 50.5M to 50.2M, linpack 34.2M to 19.2M, SciMark
+  22.2M to 17.0M, image 2.95M to 2.49M, utf8 7.44M to 4.28M, Adler-32
+  6.59M to 5.80M, vector 6.23M to 5.70M, mul32 2.36M to 1.88M. Unfilled
+  delay slots (`nop`) are below 0.4% of the executed instructions.
 - System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
   arguments in r26-r21; the kernel returns `-errno` in r28 itself.
 - ELF: `EM_PARISC` with `EFA_PARISC_1_1`; objects carry
@@ -2626,8 +2653,13 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   test (`tests/obj/check.c`) have not run, the convention follows GCC's
   `pa.cc` (`pa_function_arg`, `pa_function_value`) by reading; the JIT
   host detection is in place but has not run; the DWARF register numbers
-  are GDB's (`hppa-linux-tdep.c`), not checked in a debugger. No indexed
-  loads (`ldwx,s`), `addib` loops or PA 2.0 instructions yet.
+  are GDB's (`hppa-linux-tdep.c`), not checked in a debugger. The counted
+  loops cost their setup (five instructions) also where the induction
+  variable stays live, which makes CoreMark's `calc_func` 3% longer
+  (executed instructions; linpack and SciMark gain 4% and 7%). 64-bit
+  division beyond 32-bit operands still runs the generic shift loop of
+  `__udivmoddi4`. Words loaded from unaligned addresses are assembled
+  from bytes (no `vshd` sequence).
 - PA 2.0 wide mode (`hppa64`) is not implemented: Linux has no 64-bit
   PA-RISC userland and qemu-hppa runs only the 32-bit ABI (narrow mode,
   ELF32), so neither the 64-bit runtime (eight argument slots r26-r19 and

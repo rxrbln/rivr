@@ -14,9 +14,9 @@ namespace hppa {
 static const char* names[OP_COUNT] = {
   "add", "sub", "and", "or", "xor", "andcm", "sh1add", "sh2add", "sh3add", "ldo", "ldi", "subi",
   "shli", "shrli", "shrai", "extru", "extrs", "depi0", "depi1", "rotri",
-  "shlv", "shrlv", "shrav", "rotrv", "rotlv", "bswap16", "bswap32", "setc", "setci", "cmpb", "cmpib",
+  "shlv", "shrlv", "shrav", "rotrv", "rotlv", "bswap16", "bswap32", "setc", "setci", "sel", "cmpb", "cmpib", "addib",
   "ldb", "ldh", "ldw", "stb", "sth", "stw", "fldw", "fldd", "fstw", "fstd",
-  "fadd", "fsub", "fmpy", "fdiv", "fabs", "fsqrt", "fcnv", "xmpyu", "fset", "fbr",
+  "fadd", "fsub", "fmpy", "fdiv", "fabs", "fsqrt", "fcnv", "xmpyu", "divs", "divu", "rems", "remu", "fset", "fbr",
   "copy", "fcpy", "la", "laf", "lab", "b", "bv", "bl", "blr", "ret", "entry", "syscall",
 };
 
@@ -47,7 +47,7 @@ static u32 w12(i64 disp) {
 }
 
 // arithmetic and logical: t = r1 op r2, with a condition cf
-enum Ext6 : u32 { X_ANDCM = 0x00, X_AND = 0x08, X_OR = 0x09, X_XOR = 0x0a, X_SUB = 0x10, X_ADD = 0x18, X_SH1ADD = 0x19, X_CMPCLR = 0x22 };
+enum Ext6 : u32 { X_ANDCM = 0x00, X_AND = 0x08, X_OR = 0x09, X_XOR = 0x0a, X_SUB = 0x10, X_DS = 0x11, X_ADD = 0x18, X_SH1ADD = 0x19, X_ADDC = 0x1c, X_CMPCLR = 0x22 };
 static u32 arith(u32 ext, u32 r1, u32 r2, u32 t, u32 cf = 0) { return 0x08000000u | r2 << 21 | r1 << 16 | cf << 12 | ext << 6 | t; }
 static u32 cf(u32 c) { return (1 + c / 2) << 1 | (c & 1); }
 static Cond negate(u32 c) { return (Cond)(c ^ 1); }
@@ -83,6 +83,8 @@ static u32 cmpib(u32 c, u32 a, i64 imm, i64 disp, bool n) {
   c = commute(c);
   return (c & 1 ? 0x8c000000u : 0x84000000u) | a << 21 | im5(imm) << 16 | (1 + c / 2) << 13 | w12(disp) | (u32)n << 1;
 }
+// t = r, branching on r's shift/extract condition c (6: >=)
+static u32 movb(u32 c, u32 r, u32 t, i64 disp, bool n) { return 0xc8000000u | t << 21 | r << 16 | c << 13 | w12(disp) | (u32)n << 1; }
 // branch on bit p (big-endian numbering) of r: ge for a clear bit
 static u32 bb(bool ge, u32 r, u32 p, i64 disp, bool n) { return 0xc4004000u | p << 21 | r << 16 | (u32)ge << 15 | w12(disp) | (u32)n << 1; }
 // floating point, op 0x0c (singles in the left halves) and 0x0e
@@ -95,6 +97,10 @@ static const u32 FTEST = 0x30002420;  // nullifies the next instruction if the c
 // short displacement float loads and stores (5 bits)
 static u32 fmems(bool word, bool store, u32 b, i64 d, u32 r) {
   return (word ? 0x24001000u : 0x2c001000u) | (u32)store << 9 | b << 21 | im5(d) << 16 | fr(r);
+}
+// indexed ones, the index scaled by the size (,s) when shift
+static u32 fmemx(bool word, bool store, u32 b, u32 x, u32 shift, u32 r) {
+  return (word ? 0x24000000u : 0x2c000000u) | (u32)store << 9 | b << 21 | x << 16 | (shift ? 1u : 0u) << 13 | fr(r);
 }
 
 HPPA::HPPA() {
@@ -111,7 +117,7 @@ HPPA::HPPA() {
   // multiplication goes through the float unit (xmpyu): constant products
   // of few digits are shifts and adds; division by the generic helpers
   mulDigits = 4;
-  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV;
+  features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_CLOOP | FT_INDEXED;
   elfAbs32 = 1;    // R_PARISC_DIR32
   elfAbsWord = 1;
   pageSize = 4096;
@@ -169,8 +175,25 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(maskReg(k));
     break;
+  case DIVS: case DIVU: case REMS: case REMU:
+    uses.push(R26);
+    uses.push(25);
+    defs.push(RET0);
+    defs.push(RET1);
+    break;
   default: break;
   }
+}
+
+// division by its operation in the helpers, which the generic expansion
+// calls; square roots for --no-feature
+const char* HPPA::helpers() {
+  return "fn u32 __udivsi3(u32 a, u32 b) { a / b }\n"
+         "fn u32 __umodsi3(u32 a, u32 b) { a % b }\n"
+         "fn i32 __divsi3(i32 a, i32 b) { a / b }\n"
+         "fn i32 __modsi3(i32 a, i32 b) { a % b }\n"
+         "fn f64 __rv_sqrt(f64 a) { sqrt(a) }\n"
+         "fn f32 __rv_sqrtf(f32 a) { sqrt(a) }\n";
 }
 
 MInst HPPA::spillLoad(u32 reg, u32 slot) {
@@ -194,6 +217,10 @@ bool HPPA::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
+MInst HPPA::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  return shift ? mR((u16)(SH1ADD + shift - 1), d, index, base) : mR(ADD, d, base, index);
+}
+
 // The stack grows upward. A function's frame lies between its entry sp
 // (the CFA) and sp: saved registers at the bottom, then the slots, the
 // outgoing stack arguments and at the top the 16 bytes of the four
@@ -211,7 +238,13 @@ void HPPA::finalize(MFunc& f) {
     s.offset = x;
     x += s.size;
   }
-  if (f.hasCalls) x = alignUp(x, 8) + 48 + alignUp(f.outArgs, 8);
+  // the frame marker holds rp for callees and the scratch doubleword
+  bool scratch = false;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts)
+      scratch |= !(m.flags & (MF_FRAME | MF_INARG | MF_DBG)) && m.nd + m.nu >= 2 && m.imm >= SCRATCH && m.imm < SCRATCH + 8 &&
+                 (m.r[0] == SP || m.r[1] == SP);
+  if (f.hasCalls || (scratch && x)) x = alignUp(x, 8) + 48 + alignUp(f.outArgs, 8);
   i64 F = alignUp(x, 64);
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -298,8 +331,8 @@ struct HppaEmitter : Emitter {
   HppaEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob, true) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == FBR; }
-  void invert(MInst& m) override { if (m.op == FBR) m.aux = 30 - m.aux; else m.aux ^= 1; }
+  bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == ADDIB || m.op == FBR; }
+  void invert(MInst& m) override { if (m.op == FBR) m.aux = 30 - m.aux; else m.aux ^= m.op == ADDIB ? 8 : 1; }
   // the first instruction at block b's address, null for a table entry
   const MInst* first(u32 b) {
     for (; b < f.blocks.n; b++)
@@ -361,6 +394,61 @@ struct HppaEmitter : Emitter {
     if (rsel(v)) b32(ldo(d, d, rsel(v)));
   }
 
+  // Non-restoring division by 32 divide steps (ds), each followed by the
+  // shift of the next dividend bit through the carry (addc), as HP's
+  // millicode $$divU, $$remU, $$divI and $$remI (libgcc's milli64.S): n in
+  // r26, d in r25, the result in r28, r29 the partial remainder
+  void divide(u16 op) {
+    const u32 N = R26, D = 25, Q = RET0, T = RET1;
+    auto steps = [&](u32 r, u32 s, bool last) {
+      for (u32 k = 1; k < 32; k++) {
+        b32(arith(X_DS, r, D, r));
+        if (k < 31 || last) b32(arith(X_ADDC, s, s, s));
+      }
+    };
+    if (op == DIVU || op == REMU) {
+      // divisors from 2^31 on: the quotient is n >= d
+      u32 len = op == DIVU ? 69 : 70;
+      b32(cmpb(C_LT, D, R0, 4 * (i64)len - 8, true));
+      u32 r = op == DIVU ? T : Q, s = op == DIVU ? Q : T;
+      b32(arith(X_SUB, R0, D, r));
+      b32(arith(X_DS, R0, r, R0));  // V set: the divisor is positive
+      b32(arith(X_ADD, N, N, s));
+      b32(arith(X_DS, R0, D, r));
+      b32(arith(X_ADDC, s, s, s));
+      steps(r, s, op == DIVU);
+      if (op == REMU) {
+        b32(cmpiclr(C_LE, 0, Q, R0));
+        b32(arith(X_ADD, Q, D, Q));
+      }
+      b32(bl(R0, 4, true));
+      if (op == DIVU) { b32(arith(X_SUB, N, D, R0)); b32(arith(X_ADDC, R0, R0, Q)); }
+      else { b32(arith(X_SUB, N, D, Q, cf(C_GEU))); b32(copy(N, Q)); }
+      return;
+    }
+    // signed: |n| by d of either sign, the V bit the complement of d's sign
+    b32(arith(X_ADD, N, R0, Q, cf(C_GE)));
+    b32(subi(0, Q, Q));
+    b32(arith(X_SUB, R0, D, T));
+    b32(arith(X_DS, R0, T, R0));
+    b32(arith(X_ADD, Q, Q, Q));
+    b32(arith(X_DS, R0, D, T));
+    b32(arith(X_ADDC, Q, Q, Q));
+    steps(T, Q, true);
+    if (op == DIVS) {
+      b32(arith(X_XOR, N, D, R0, cf(C_GE)));
+      b32(arith(X_SUB, R0, Q, Q));
+      return;
+    }
+    // a negative partial remainder gets |d| added, then the dividend's sign
+    b32(movb(6, T, Q, 8, true));
+    b32(arith(X_ADD, D, R0, R0, cf(C_LT)));
+    b32(arith(X_ADD, T, D, Q, 1));
+    b32(arith(X_SUB, T, D, Q));
+    b32(arith(X_ADD, N, R0, R0, cf(C_GE)));
+    b32(arith(X_SUB, R0, Q, Q));
+  }
+
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     data = m.flags & MF_DATA ? &m : nullptr;
@@ -400,37 +488,65 @@ struct HppaEmitter : Emitter {
     // d = 0, the next instruction (d = 1) nullified unless the condition holds
     case SETC: b32(arith(X_CMPCLR, a, b, d, cf(negate(m.aux)))); b32(ldo(R0, d, 1)); break;
     case SETCI: b32(cmpiclr(commute(negate(m.aux)), m.imm, a, d)); b32(ldo(R0, d, 1)); break;
-    case CMPB: case CMPIB: {
+    // y, then x unless cmpiclr nullifies its copy; r1 when d is the compared one
+    case SEL: {
+      u32 x = a, y = b, c = m.r[3];
+      auto skipIf = [&](u32 k) { b32(cmpiclr(commute(k), m.imm, c, R0)); };
+      if (x == y) { if (d != x) b32(copy(x, d)); break; }
+      if (d == x) { skipIf(m.aux); b32(copy(y, d)); break; }
+      if (d == y) { skipIf(negate(m.aux)); b32(copy(x, d)); break; }
+      u32 t = d == c ? R1 : d;
+      b32(copy(y, t));
+      skipIf(negate(m.aux));
+      b32(copy(x, t));
+      if (t != d) b32(copy(t, d));
+      break;
+    }
+    case CMPB: case CMPIB: case ADDIB: {
       i64 dd = dest(m) - here;
       auto br = [&](u32 c, i64 disp, bool n) {
-        b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
+        if (m.op == ADDIB) b32((c & 8 ? 0xac000000u : 0xa4000000u) | d << 21 | im5(m.imm) << 16 | (c & 7) << 13 | w12(disp) | (u32)n << 1);
+        else b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
       };
+      u32 inv = m.op == ADDIB ? m.aux ^ 8 : (u32)negate(m.aux);
       if (st == 0) { br(m.aux, dd - 8, true); break; }
       // backward: the target's first instruction in the slot, run only
       // when taken (,n), the branch to the one after it
       const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
       if (h && oneWord(*h) && !h->cfi) { br(m.aux, dd - 4, true); encode(*h, 0, here + 4); break; }
       if (st == 1) { br(m.aux, dd - 8, false); b32(NOP); break; }
-      br(negate(m.aux), 0, true);
+      br(inv, 0, true);
       b32(bl(R0, dd - 12, true));
       break;
     }
-    case LDB: imem(0x10, a, d, m.imm); break;
-    case LDH: imem(0x11, a, d, m.imm); break;
-    case LDW: imem(0x12, a, d, m.imm); break;
-    case STB: imem(0x18, d, a, m.imm); break;
-    case STH: imem(0x19, d, a, m.imm); break;
-    case STW: imem(0x1a, d, a, m.imm); break;
-    case FLDW: fmem(true, false, a, m.imm, d); break;
-    case FLDD: fmem(false, false, a, m.imm, d); break;
-    case FSTW: fmem(true, true, d, m.imm, a); break;
-    case FSTD: fmem(false, true, d, m.imm, a); break;
+    // post-modify (,ma): the short displacement forms with m set; indexed
+    // ones scaled by the size with ,s
+    case LDB: case LDH: case LDW:
+      if (m.index) b32(0x0c000000u | a << 21 | m.r[m.index] << 16 | (m.shift ? 1u : 0u) << 13 | (u32)(m.op - LDB) << 6 | d);
+      else if (m.aux) b32(0x0c001020u | m.r[2] << 21 | im5(m.imm) << 16 | (u32)(m.op - LDB) << 6 | d);
+      else imem(0x10 + (m.op - LDB), a, d, m.imm);
+      break;
+    case STB: case STH: case STW:
+      if (m.aux) b32(0x0c001220u | a << 21 | b << 16 | (u32)(m.op - STB) << 6 | im5(m.imm));
+      else imem(0x18 + (m.op - STB), d, a, m.imm);
+      break;
+    case FLDW: case FLDD:
+      if (m.index) b32(fmemx(m.op == FLDW, false, a, m.r[m.index], m.shift, d));
+      else if (m.aux) b32(fmems(m.op == FLDW, false, m.r[2], m.imm, d) | 1u << 5);
+      else fmem(m.op == FLDW, false, a, m.imm, d);
+      break;
+    case FSTW: case FSTD:
+      if (m.index) b32(fmemx(m.op == FSTW, true, d, m.r[m.index], m.shift, a));
+      else if (m.aux) b32(fmems(m.op == FSTW, true, a, m.imm, b) | 1u << 5);
+      else fmem(m.op == FSTW, true, d, m.imm, a);
+      break;
     case FADD: case FSUB: case FMPY: case FDIV: b32(fop3(m.op - FADD, (u32)m.imm, a, b, d)); break;
     case FABS: b32(fop0(3, (u32)m.imm, a, d)); break;
     case FSQRT: b32(fop0(4, (u32)m.imm, a, d)); break;
     case P_FMV: b32(fop0(2, 1, a, d)); break;
     case FCNV: b32(fcnv((u32)m.imm & 15, (u32)m.imm >> 4 & 3, (u32)m.imm >> 6 & 3, a, d)); break;
     case XMPYU: b32(0x38004700u | fr(a) << 21 | fr(a) << 16 | 1u << 12 | fr(d)); break;
+    case DIVS: case DIVU: case REMS: case REMU: divide(m.op); break;
     case FSET: b32(fcmp((u32)m.imm, a, b, m.aux)); b32(ldo(R0, d, 1)); b32(FTEST); b32(ldo(R0, d, 0)); break;
     // the branch runs when the inverted compare fails
     case FBR: b32(fcmp((u32)m.imm, d, a, 30 - m.aux)); b32(FTEST); b32(bl(R0, dest(m) - (here + 16), true)); break;
@@ -474,7 +590,33 @@ struct HppaEmitter : Emitter {
 };
 } // namespace
 
+// An increment by a 5-bit constant and the compare and branch on its
+// result become addib: when compared with 0 (= and <>), and the counted
+// loops' r - 1 <> -1 as the carry of r + -1 (uv: r was not 0). Other
+// orders differ from add conditions where the sum overflows.
+static void fuseAddBranch(MFunc& f) {
+  for (MBlock& b : f.blocks)
+    for (u32 k = 1; k < b.insts.n; k++) {
+      MInst& m = b.insts[k];
+      if ((m.op != CMPB || m.r[1] != R0) && (m.op != CMPIB || m.imm != -1)) continue;
+      if (m.aux != C_EQ && m.aux != C_NE) continue;
+      i32 j = (i32)k - 1;
+      while (j >= 0 && (b.insts[(u32)j].flags & MF_DBG)) j--;
+      if (j < 0) continue;
+      MInst& p = b.insts[(u32)j];
+      if (p.op != LDO || p.flags || p.cfi || p.r[0] != m.r[0] || p.r[1] != m.r[0] || !fits5(p.imm)) continue;
+      if (m.op == CMPIB && p.imm != -1) continue;
+      u32 eq = m.aux == C_EQ;
+      m.aux = m.op == CMPB ? 1 | (eq ? 0 : 8) : 4 | (eq ? 0 : 8);
+      m.op = ADDIB;
+      m.imm = p.imm;
+      b.insts.erase((u32)j);
+      k--;
+    }
+}
+
 void HPPA::emit(MFunc& f, Obj& o) {
+  fuseAddBranch(f);
   fillSlots(f);
   HppaEmitter e(f, o);
   e.run();
@@ -526,7 +668,7 @@ const char* HPPA::regName(u32 r, char* buf) {
 }
 
 u8 HPPA::symKind(u16 op) {
-  if (op == P_J || op == CMPB || op == CMPIB || op == FBR || op == P_LAB) return SYM_BLOCK;
+  if (op == P_J || op == CMPB || op == CMPIB || op == ADDIB || op == FBR || op == P_LAB) return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

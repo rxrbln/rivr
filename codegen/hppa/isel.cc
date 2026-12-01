@@ -25,17 +25,16 @@ static u32 maskBit(u32 r) {
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
-  i32 cvtSlot = -1;  // moves between the register files go through memory
+  u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
+  u32 counter() { if (!count) count = newV(); return count; }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
   void li(u32 d, i64 v) { MInst m = mI(LI, d, 0, (i32)v); m.nu = 0; put(m); }
 
-  u32 slot() {
-    if (cvtSlot < 0) { mf.slots.push(MSlot{8, 8, 0}); cvtSlot = (i32)mf.slots.n - 1; }
-    return (u32)cvtSlot;
-  }
-  MInst atSlot(MInst m, i64 off) { m.flags = MF_FRAME; m.sym = slot(); m.imm = off; return m; }
+  // moves between the register files go through the frame marker's
+  // scratch doubleword at -16(sp), as GCC's (5-bit float displacements)
+  MInst atSlot(MInst m, i64 off) { m.imm = SCRATCH + off; return m; }
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
@@ -115,9 +114,26 @@ struct Sel : ISel {
   }
 
   bool dispOk(i64 d) override { return fits14(d); }
+  // indexed loads (ldwx, flddx) unscaled or scaled by the size (,s); float
+  // stores only, PA-RISC 1.1 has no indexed integer stores
+  bool intStore = false;
+  u32 indexShifts(u32 size) override {
+    if (intStore) return 0;
+    u32 s = size == 8 ? 3 : size == 4 ? 2 : size == 2 ? 1 : 0;
+    return 1u | 1u << s;
+  }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
+    if (r.index) {
+      m.r[baseIdx] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)baseIdx;
+      m.index = (u8)x;
+      m.shift = (u8)r.shift;
+      return;
+    }
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
@@ -133,12 +149,44 @@ struct Sel : ISel {
     m.imm = r.disp;
   }
 
+  // the increment p + c (c in 5 bits) after access m at address p in its
+  // block, not yet taken: the access computes it (post-modify, ,ma)
+  Inst* postInc(Inst* p, Inst* m) {
+    if (p->op == ::Op::Const || p->op == ::Op::Slot || p->op == ::Op::Global || p->op == ::Op::Func) return nullptr;
+    for (Inst* u : p->users) {
+      if (u->op != ::Op::Add || u->bb != m->bb || folded[u->id] || onlyAddresses(u)) continue;
+      Inst* c = u->args[0] == p ? u->args[1] : u->args[1] == p ? u->args[0] : nullptr;
+      if (!c || !isC(c) || !fits5(c->imm)) continue;
+      // the last access at p before u increments it
+      bool after = false, seen = false, later = false;
+      for (Inst* x : m->bb->insts) {
+        if (x == m) seen = true;
+        else if (x == u) { after = seen; break; }
+        else if (seen && !x->dead && (x->op == ::Op::Load || x->op == ::Op::Store) && x->args[0] == p) later = true;
+      }
+      if (after && !later) return u;
+    }
+    return nullptr;
+  }
+  // an access at p updating p's increment u: from a copy of p
+  void postAccess(MInst& m, Inst* p, Inst* u, bool store) {
+    u32 nb = v(u);
+    put(mov(nb, reg(p)));
+    folded[u->id] = 2;
+    Inst* c = u->args[0] == p ? u->args[1] : u->args[0];
+    m.imm = c->imm;
+    m.aux = 1;
+    if (store) { m.nd = 1; m.nu = 2; m.r[2] = m.r[1]; m.r[1] = nb; m.r[0] = nb; return; }
+    m.nd = 2; m.nu = 1; m.r[1] = nb; m.r[2] = nb;
+  }
+
   void load(Inst* i) {
     static const u16 ops[3] = {LDB, LDH, LDW};
     bool f = isFloatTy(i->ty);
     u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : ops[i->size == 1 ? 0 : i->size == 2 ? 1 : 2];
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    if (Inst* u = postInc(i->args[0], i)) postAccess(m, i->args[0], u, false);
+    else addrMode(i->args[0], m, 1, i->size);
     put(m);
     if (!f && i->sign && i->size < 4) put(mI(EXTRS, v(i), v(i), 31 | (8 * i->size) << 8));
   }
@@ -148,7 +196,10 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : ops[i->size == 1 ? 0 : i->size == 2 ? 1 : 2], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    intStore = !f;
+    if (Inst* u = postInc(i->args[0], i)) postAccess(m, i->args[0], u, true);
+    else addrMode(i->args[0], m, 0, i->size);
+    intStore = false;
     put(m);
   }
 
@@ -179,16 +230,32 @@ struct Sel : ISel {
     if (i->ty != IT_VOID && i->users.n) put(mov(v(i), retReg(g.rets[0])));
   }
 
-  // the 64-bit product of a and b by xmpyu in the float unit, through memory;
-  // the high (MulHU) or the low word
-  void mul(Inst* i, bool high) {
+  // the other word of the same product later in the block (legalized
+  // 64-bit products), which the same xmpyu gives
+  Inst* otherWord(Inst* i) {
+    ::Op o = i->op == ::Op::Mul ? ::Op::MulHU : ::Op::Mul;
+    bool after = false;
+    for (Inst* x : i->bb->insts) {
+      if (x == i) { after = true; continue; }
+      if (!after || x->dead || x->op != o || folded[x->id]) continue;
+      if ((x->args[0] == i->args[0] && x->args[1] == i->args[1]) || (x->args[0] == i->args[1] && x->args[1] == i->args[0])) return x;
+    }
+    return nullptr;
+  }
+  // the 64-bit product of a and b by xmpyu in the float unit, through
+  // memory: the low word (Mul), the high one (MulHU), or both
+  void mul(Inst* i) {
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]), t = newV(RC_FP), p = newV(RC_FP);
+    Inst* o = otherWord(i);
     put(atSlot(mS(STW, SP, ra, 0), 0));
     put(atSlot(mS(STW, SP, rb, 0), 4));
     put(atSlot(mI(FLDD, t, SP, 0), 0));
     put(mI(XMPYU, p, t, 0));
     put(atSlot(mS(FSTD, SP, p, 0), 0));
-    put(atSlot(mI(LDW, v(i), SP, 0), high ? 0 : 4));
+    put(atSlot(mI(LDW, v(i), SP, 0), i->op == ::Op::MulHU ? 0 : 4));
+    if (!o) return;
+    put(atSlot(mI(LDW, v(o), SP, 0), o->op == ::Op::MulHU ? 0 : 4));
+    folded[o->id] = 2;
   }
 
   void fop(Inst* i) {
@@ -263,6 +330,28 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  // selects nullify by cmpiclr: compares with an 11-bit constant
+  bool foldsSelect(Inst* c) override {
+    return isCmp(c->op) && ((isC(c->args[1]) && fits11((i32)c->args[1]->imm)) || (isC(c->args[0]) && fits11((i32)c->args[0]->imm)));
+  }
+  void select(Inst* i) {
+    Inst* c = i->args[0];
+    u32 rx = reg(i->args[1]), ry = reg(i->args[2]);
+    MInst m;
+    m.op = SEL; m.nd = 1; m.nu = 3; m.r[0] = v(i); m.r[1] = rx; m.r[2] = ry;
+    if (folded[c->id]) {
+      Inst* a = c->args[0], *b = c->args[1];
+      Cond k = cond(c->op);
+      if (isC(a)) { std::swap(a, b); k = commute(k); }
+      m.r[3] = reg(a);
+      m.imm = (i32)b->imm;
+      m.aux = k;
+    } else {
+      m.r[3] = reg(c);
+      m.aux = C_NE;
+    }
+    put(m);
+  }
 
   static Cond commute(Cond c) {
     static const Cond t[] = {C_EQ, C_NE, C_GT, C_LE, C_GE, C_LT, C_GTU, C_LEU, C_GEU, C_LTU};
@@ -381,8 +470,16 @@ struct Sel : ISel {
       else if (isC(a) && fits11((i32)a->imm)) put(mI(SUBI, v(i), reg(b), (i32)a->imm));
       else rr(SUB, i, a, b);
       break;
-    case ::Op::Mul: mul(i, false); break;
-    case ::Op::MulHU: mul(i, true); break;
+    // only in the target's helpers: the divide step sequences on r26, r25
+    case ::Op::DivS: case ::Op::DivU: case ::Op::RemS: case ::Op::RemU: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mMV(R26, ra));
+      put(mMV(25, rb));
+      put(mP((u16)(DIVS + ((int)i->op - (int)::Op::DivS))));
+      put(mMV(v(i), RET0));
+      break;
+    }
+    case ::Op::Mul: case ::Op::MulHU: mul(i); break;
     case ::Op::And: {
       if (isC(a)) std::swap(a, b);
       u32 lsb, len, c = (u32)b->imm;
@@ -442,12 +539,25 @@ struct Sel : ISel {
       if (i->imm >= 32) put(mMV(v(i), reg(a)));
       else put(mI(EXTRU, v(i), reg(a), 31 | i->imm << 8));
       break;
+    case ::Op::Select: select(i); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Call: case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
+    // counted loops: the decrement and its test become addib,uv in the emitter
+    case ::Op::CountSet: put(mMV(counter(), reg(a))); break;
+    case ::Op::CountBr: {
+      put(mI(LDO, counter(), counter(), -1));
+      MInst m;
+      m.op = CMPIB; m.nu = 1; m.r[0] = counter(); m.imm = -1; m.aux = C_NE; m.sym = i->tgt[0]->id;
+      put(m);
+      MInst j = mP(P_J);
+      j.sym = i->tgt[1]->id;
+      put(j);
+      break;
+    }
     case ::Op::JumpTable: jumpTable(i); break;
     case ::Op::Ret: {
       MInst r = mP(P_RET);
