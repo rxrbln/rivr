@@ -296,5 +296,7 @@ Target* targetByName(const std::string& name) {
   if (name == "ia64") return targetIA64();
   if (name == "arm") return targetARM32();
   if (name == "alpha") return targetAlpha();
+  if (name == "mips" || name == "mipsel") return targetMIPS(name == "mips", false);
+  if (name == "mips64" || name == "mips64el") return targetMIPS(name == "mips64", true);
   return nullptr;
 }

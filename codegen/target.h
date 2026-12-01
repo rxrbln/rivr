@@ -197,6 +197,7 @@ struct Target {
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   u32 elfFptrWord = 0;
+  const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
@@ -231,6 +232,8 @@ struct Target {
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
   // ELF relocations of r in a relocatable object, see ElfReloc
   virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
+  // r_info of a relocation to symbol sym (MIPS64 little endian differs)
+  virtual u64 elfRelInfo(u32 sym, u32 type) { return is64 ? (u64)sym << 32 | type : sym << 8 | (type & 0xff); }
   virtual const char* opName(u16 op) = 0;
   virtual const char* regName(u32 r, char* buf) = 0;
   virtual u8 symKind(u16 op) = 0;
@@ -246,6 +249,7 @@ Target* targetPPC32();
 Target* targetIA64();
 Target* targetARM32();
 Target* targetAlpha();
+Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

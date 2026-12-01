@@ -51,10 +51,11 @@ CROSS_rv64 ?= $(T2)/riscv64-rva23-desktop-26.9-desktop-riscv64-rva23-linux/TOOLC
 CROSS_ppc64be ?= $(T2)/ppc64-desktop-26.9-desktop-powerpc64-power4-linux/TOOLCHAIN/cross/bin/powerpc64-t2-linux-gnu-g++
 CROSS_ppc ?= $(CROSS_ppc64be) -m32 -mcpu=750
 CROSS_ia64 ?= $(T2)/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin/ia64-t2-linux-gnu-g++
+CROSS_mips64 ?= $(T2)/mips64-desktop-26.10-desktop-mips64-EB-r5000-linux/TOOLCHAIN/cross/bin/mips64-t2-linux-gnuabi64-g++
 # (ppc is left out: T2's 32-bit libstdc++ needs POWER4 instructions, fcfid,
 # which no qemu-ppc CPU has; ppc64 has no little-endian toolchain)
 CROSS_arm ?= $(T2)/armv7-desktop-26.8.15-desktop-arm-gnueabi-armv7-a-linux/TOOLCHAIN/cross/bin/armv7-t2-linux-gnueabihf-g++ -marm
-CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm
+CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm mips64
 cross:
 	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
 

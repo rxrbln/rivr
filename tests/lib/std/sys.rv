@@ -8,8 +8,8 @@ pub fn exit(i64 code) { syscall(NR_EXIT, code); }
 pub const i64 PROT_READ = 1;
 pub const i64 PROT_WRITE = 2;
 
-// n bytes of anonymous private pages, null when the kernel refuses
-// (-errno, -4095 to -1)
+// n bytes of anonymous private pages (the target's MAP_ flags), null
+// when the kernel refuses (-errno, -4095 to -1)
 pub fn *u8 map(i64 n, i64 prot) {
     i64 r = syscall(NR_MMAP, 0, n, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if r < 0 && r > -4096 { return null; }

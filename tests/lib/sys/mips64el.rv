@@ -1,0 +1,5 @@
+// rivr - Linux system call numbers of MIPS n64 little endian: those of n64.rv
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import n64;

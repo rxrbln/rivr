@@ -1,5 +1,6 @@
-// rivr - Linux open and mmap flags of asm-generic, which x86-64, AArch64,
-// RISC-V, PowerPC, IA-64 and 32-bit ARM share (Alpha has its own)
+// rivr - Linux open and mmap flags most architectures share
+// (asm-generic/fcntl.h, asm-generic/mman-common.h, linux/mman.h): x86-64,
+// AArch64, RISC-V, PowerPC, IA-64, 32-bit ARM (Alpha and MIPS have their own)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

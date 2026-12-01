@@ -20,8 +20,12 @@
 // (six argument slots, $16-$21 or $f16-$f21 by the word's class, the rest at
 // 0(sp); aggregates by value as words in the slots, a record of one float as
 // that float, as GCC gives it the float's mode; results in $0 or $f0,
-// aggregates through memory at $16). Union fields overlap; RISC-V never
-// passes unions in float registers.
+// aggregates through memory at $16), MIPS o32 (the argument words as a
+// memory image with a0-a3 for the first four, at most two leading floats in
+// f12 and f14, aggregates returned through memory) and n64 (eight doubleword
+// slots, a float in f12+k for slot k, also an aggregate's doubles; one or two
+// float fields returned in f0 and f2, up to 16 bytes in v0 and v1). Union
+// fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
 namespace {
@@ -30,8 +34,9 @@ struct Abi {
   const IRModule& M;
   AbiSig& sig;
   u32 g = 0, fr = 0, st = 0;  // next integer and float register, stack bytes
-  u32 dw = 0;                 // ELFv2 parameter save area doubleword
+  u32 dw = 0;                 // ELFv2 parameter save area doubleword, MIPS argument word or slot
   bool anyStack = false;
+  bool gpr = false;           // o32: a non-float argument came first
 
   Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {}
 
@@ -232,6 +237,27 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) alphaSlot(false);
       return;
     }
+    case CC_O32: {
+      // the memory image's words, an aggregate of doubles at an even one
+      u32 al = 1;
+      for (const AbiLeaf& l : a.leaves) if (l.size == 8) al = 2;
+      dw = (u32)alignUp(dw, al);
+      gpr = true;
+      for (u32 k = 0; k < (a.size + 3) / 4; k++) {
+        p.pieces.push(piece(IT_W, 4, false, 4 * k));
+        o32Word(false);
+      }
+      return;
+    }
+    case CC_N64:
+      // doubles filling a doubleword in the float register of their slot
+      for (u32 k = 0; k < words(a.size); k++) {
+        bool d = false;
+        for (const AbiLeaf& l : a.leaves) d |= !a.unions && l.field && l.kind == AK_FLOAT && l.size == 8 && l.off == 8 * k;
+        p.pieces.push(piece(d ? (u8)IT_F64 : (u8)IT_W, 8, false, 8 * k));
+        n64Slot(d);
+      }
+      return;
     default:  // CC_PPC32
       indirect(p);
       return;
@@ -284,6 +310,45 @@ struct Abi {
     else loc(sig.locs, true, fp, 0, (i32)(8 * (dw - 6)));
     dw++;
   }
+  // o32: argument word dw, a0-a3 or the stack above their 16-byte home area
+  void o32Word(bool fp) {
+    if (dw < 4) loc(sig.locs, false, fp, dw, 0);
+    else loc(sig.locs, true, fp, 0, (i32)(4 * dw));
+    dw++;
+  }
+  // n64: slot dw, a0-a7 or f12-f19 by position, then the stack
+  void n64Slot(bool fp) {
+    if (dw < 8) loc(sig.locs, false, fp, dw, 0);
+    else loc(sig.locs, true, fp, 0, (i32)(8 * (dw - 8)));
+    dw++;
+  }
+  // o32 scalars: up to two leading floats in f12 and f14 (reg 0 and 2), the
+  // others in their words; 64-bit values in an aligned pair, in memory order
+  void o32(u8 t, AbiPiece& x) {
+    bool fp = isFloatTy(t), wide = t == IT_I64 || t == IT_F64;
+    if (wide) dw = (u32)alignUp(dw, 2);
+    if (fp && !gpr && fr < 2) {
+      loc(sig.locs, false, true, 2 * fr++, 0);
+      dw += wide ? 2 : 1;
+      return;
+    }
+    gpr = true;
+    if (fp && dw < 4) x.ty = wide ? (u8)IT_I64 : (u8)IT_W;
+    if (x.ty != IT_I64) {
+      o32Word(fp && dw >= 4);
+      dw += x.ty == IT_F64;
+      return;
+    }
+    u32 lo = M.bigEndian ? 1 : 0;
+    if (dw < 4) {
+      loc(sig.locs, false, false, dw + lo, 0);
+      loc(sig.locs, false, false, dw + 1 - lo, 0);
+    } else {
+      loc(sig.locs, true, false, 0, (i32)(4 * (dw + lo)));
+      loc(sig.locs, true, false, 0, (i32)(4 * (dw + 1 - lo)));
+    }
+    dw += 2;
+  }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
   void ia64Slot(bool fp) {
@@ -332,6 +397,15 @@ struct Abi {
     case CC_ALPHA:
       p.pieces.push(x);
       alphaSlot(fp);
+      return;
+    case CC_O32:
+      if (ty == IT_W || ty == IT_F32) x.size = 4;
+      o32(ty, x);
+      p.pieces.push(x);
+      return;
+    case CC_N64:
+      p.pieces.push(x);
+      n64Slot(fp);
       return;
     default:
       p.pieces.push(x);
@@ -412,6 +486,16 @@ struct Abi {
       p.pieces.push(piece(IT_W, 4, false, 0));
       return true;
     }
+    // one or two float fields in f0 and f2, else up to 16 bytes in v0, v1
+    // (GCC and clang look at the struct's own fields only, as for arguments)
+    case CC_N64: {
+      if (a.size > 16) return false;
+      bool fl = !a.unions && a.leaves.n && a.leaves.n <= 2;
+      for (const AbiLeaf& l : a.leaves) fl &= l.kind == AK_FLOAT && l.field;
+      if (!fl) { imageWords(a, p); return true; }
+      for (const AbiLeaf& l : a.leaves) p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
+      return true;
+    }
     default:
       return false;
     }
@@ -446,7 +530,7 @@ struct Abi {
       if (!(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
-        sig.retPtr = M.cc == CC_SYSV_X64;
+        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_O32 || M.cc == CC_N64;
         sig.locFirst.push(sig.locs.n);
         // AAPCS64 and IA-64 pass it in x8 and r8, outside the argument registers
         if (M.cc == CC_AAPCS64 || M.cc == CC_IA64) loc(sig.locs, false, false, 8, 0);
@@ -468,9 +552,11 @@ struct Abi {
     }
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
     else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
-    else if (M.cc == CC_IA64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
+    else if (M.cc == CC_IA64 || M.cc == CC_N64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
     else if (M.cc == CC_AAPCS32) sig.argStack = (u32)alignUp(st, 8);
     else if (M.cc == CC_ALPHA) sig.argStack = dw > 6 ? 8 * (dw - 6) : 0;
+    // o32 callers always provide the 16-byte home area of a0-a3
+    else if (M.cc == CC_O32) sig.argStack = dw > 4 ? 4 * dw : 16;
     else sig.argStack = st;
     // result words: integers and floats in their result registers; a pair's
     // low word first, in the higher register on big endian
