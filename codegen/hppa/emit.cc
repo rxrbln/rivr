@@ -239,9 +239,54 @@ void HPPA::finalize(MFunc& f) {
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSTD : STW, SP, s.first, s.second), dwarfReg(s.first), s.second + F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLDD : LDW, s.first, SP, s.second), dwarfReg(s.first)));
+    if (f.hasCalls) epi.push(cfiRestore(mI(LDW, RP, SP, -F - 20), dwarfReg(RP)));
     epi.push(cfiDef(mI(LDO, SP, SP, -F), 0));
-    if (f.hasCalls) epi.push(cfiRestore(mI(LDW, RP, SP, -20), dwarfReg(RP)));
   });
+}
+
+// one instruction word that neither reads nor writes rp or r31 (the links
+// of calls), for a delay slot
+static bool oneWord(const MInst& m) {
+  if (m.flags & MF_DBG) return false;
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (m.r[j] == RP || m.r[j] == R31 || m.r[j] == R1) return false;
+  switch (m.op) {
+  case ADD: case SUB: case AND: case OR: case XOR: case ANDCM: case SH1ADD: case SH2ADD: case SH3ADD:
+  case SUBI: case SHLI: case SHRLI: case SHRAI: case EXTRU: case EXTRS: case ROTRI:
+  case FADD: case FSUB: case FMPY: case FDIV: case FABS: case FSQRT: case FCNV: case XMPYU:
+  case P_MV: case P_FMV:
+    return true;
+  case LDO: case LI: case LDB: case LDH: case LDW: case STB: case STH: case STW:
+    return fits14(m.imm);
+  case FLDW: case FLDD: case FSTW: case FSTD: return fits5(m.imm);
+  case DEPI0: case DEPI1: return m.r[0] == m.r[1];
+  default: return false;
+  }
+}
+
+// Delay slots of calls, system calls and returns: the instruction before
+// moves into the slot (it runs before the target's first instruction).
+// For a return it may be the epilogue's last (sp), whose call frame
+// event then precedes the restored body state. imm 1 marks a filled slot.
+static void fillSlots(MFunc& f) {
+  for (MBlock& b : f.blocks) {
+    u32 from = 0;  // a filled slot is no candidate for the next one
+    for (u32 k = 0; k < b.insts.n; k++) {
+      MInst& m = b.insts[k];
+      if ((m.op != P_CALL && m.op != P_SC && m.op != P_RET) || m.cfi & ~CFI_RESTATE) continue;
+      i32 j = (i32)k - 1;
+      while (j >= 0 && (b.insts[(u32)j].flags & MF_DBG)) j--;
+      if (j < (i32)from) continue;
+      MInst p = b.insts[(u32)j];
+      if (!oneWord(p)) continue;
+      if (p.cfi && (m.op != P_RET || (p.cfi & ~(CFI_DEF | CFI_REMEMBER)))) continue;
+      if (m.op == P_RET) { p.cfi |= m.cfi; m.cfi = 0; }
+      m.imm = 1;
+      b.insts.erase((u32)j);
+      b.insts.insert(k, p);
+      from = k + 1;
+    }
+  }
 }
 
 // GCC's and GDB's numbering: r0..r31, fr4 at 72 in steps of 2 (the 32-bit
@@ -255,10 +300,18 @@ struct HppaEmitter : Emitter {
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == FBR; }
   void invert(MInst& m) override { if (m.op == FBR) m.aux = 30 - m.aux; else m.aux ^= 1; }
+  // the first instruction at block b's address, null for a table entry
+  const MInst* first(u32 b) {
+    for (; b < f.blocks.n; b++)
+      for (const MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG)) return m.op == OP_TABLE ? nullptr : &m;
+    return nullptr;
+  }
+
   // compare and branch: a forward branch nullifies its delay slot when
   // taken (,n), so the next instruction runs only when it falls through;
-  // a backward one gets a nop in its delay slot; out of range, the
-  // inverted condition skips an unconditional branch
+  // a backward one runs the target's first instruction in its slot (or a
+  // nop); out of range, the inverted condition skips an unconditional branch
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J || m.op == FBR) {
       if (!fits17(d - (m.op == FBR ? 16 : 8))) fatal("branch out of range in '%s'", S(f.name));
@@ -335,6 +388,10 @@ struct HppaEmitter : Emitter {
         b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
       };
       if (st == 0) { br(m.aux, dd - 8, true); break; }
+      // backward: the target's first instruction in the slot, run only
+      // when taken (,n), the branch to the one after it
+      const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
+      if (h && oneWord(*h) && !h->cfi) { br(m.aux, dd - 4, true); encode(*h, 0, here + 4); break; }
       if (st == 1) { br(m.aux, dd - 8, false); b32(NOP); break; }
       br(negate(m.aux), 0, true);
       b32(bl(R0, dd - 12, true));
@@ -380,7 +437,7 @@ struct HppaEmitter : Emitter {
     case P_CALL:
       reloc(REL_PCREL17, RS_FUNC, m.sym);
       b32(bl(RP, 0, false));
-      b32(NOP);
+      if (!m.imm) b32(NOP);
       break;
     // a plabel (bit 30 set) holds the entry and r19 (as $$dyncall)
     case P_CALLR:
@@ -391,8 +448,8 @@ struct HppaEmitter : Emitter {
       b32(ble(R22, 4, 0));
       b32(copy(R31, RP));
       break;
-    case P_RET: b32(bv(R0, RP, true)); break;
-    case P_SC: b32(ble(R0, 2, 0x100)); b32(NOP); break;
+    case P_RET: b32(bv(R0, RP, !m.imm)); break;
+    case P_SC: b32(ble(R0, 2, 0x100)); if (!m.imm) b32(NOP); break;
     case P_ENTRY: break;
     }
   }
@@ -400,6 +457,7 @@ struct HppaEmitter : Emitter {
 } // namespace
 
 void HPPA::emit(MFunc& f, Obj& o) {
+  fillSlots(f);
   HppaEmitter e(f, o);
   e.run();
 }

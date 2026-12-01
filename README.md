@@ -937,10 +937,15 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
 - Delay slots and nullification: unconditional branches are `b,n`, their
   delay slot nullified, so they need no `nop`; a forward compare and
   branch (`cmpb`, `cmpib`) carries `,n`, so its delay slot is the
-  fall-through instruction itself (nullified when taken); backward ones
-  have a `nop` in their slot; out of the 12-bit range, the inverted
-  condition skips a `b,n`. Calls, system calls and returns: `bl` with a
-  `nop`, `ble 0x100(%sr2, %r0)` with a `nop`, `bv,n %r0(%rp)`. Booleans
+  fall-through instruction itself (nullified when taken); a backward one
+  with `,n` runs a copy of its target's first instruction in its slot
+  (only when taken) and branches to the one after it, else it gets a
+  `nop`; out of the 12-bit range, the inverted condition skips a `b,n`.
+  Calls (`bl`), system calls (`ble 0x100(%sr2, %r0)`) and returns
+  (`bv %r0(%rp)`) take the instruction before them into their delay slot
+  when it is one word and touches neither rp, r31 nor r1 (a return the
+  epilogue's `ldo` of sp, after `rp` is reloaded), else a `nop`
+  (`bv,n` for returns). Booleans
   and float compares use nullification within one machine instruction
   (`cmpclr` then `ldi 1`; `fcmp`, `ftest`), never across instructions
   register allocation could separate.
