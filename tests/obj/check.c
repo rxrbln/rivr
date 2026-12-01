@@ -192,4 +192,17 @@ __asm__(".globl __start\n__start:\n addiu $sp, $sp, -16\n jal check\n move $4, $
 __asm__(".globl _start\n_start:\n add %sp, -192, %sp\n call check\n nop\n mov 1, %g1\n ta 0x6d\n");
 #elif defined(__sparc__)
 __asm__(".globl _start\n_start:\n add %sp, -96, %sp\n call check\n nop\n mov 1, %g1\n ta 0x10\n");
+#elif defined(__i860__)
+__asm__(".globl _start\n_start:\n call check\n nop\n adds 93,%r0,%r28\n trap %r0,%r0,%r0\n");
+#endif
+
+// gcc copies structures by memcpy also when freestanding (i860)
+#if defined(__i860__)
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+void* memcpy(void* d, const void* s, unsigned long n) {
+  unsigned char* p = d;
+  const unsigned char* q = s;
+  while (n--) *p++ = *q++;
+  return d;
+}
 #endif
