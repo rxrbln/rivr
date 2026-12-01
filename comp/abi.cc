@@ -33,8 +33,12 @@
 // and Linux m68k (gcc's m68k/linux.h: everything on the stack in words,
 // aggregates as their memory image, below a word right-justified; results
 // in d0/d1 or fp0, pointers in a0 as well, aggregates of 1, 2, 4 or 8 bytes
-// in d0/d1, one float field in fp0, others through memory at a1). Union
-// fields overlap; RISC-V never passes unions in float registers.
+// in d0/d1, one float field in fp0, others through memory at a1) and avr-gcc
+// (arguments of their size rounded up to even in registers from r25 down to
+// r8, the first that does not fit and all after it on the stack unaligned;
+// results of up to 8 bytes ending at r25 in 2, 4 or 8 bytes, larger ones
+// through memory). Union fields overlap; RISC-V never passes unions in
+// float registers.
 #include "abi.h"
 
 namespace {
@@ -46,12 +50,19 @@ struct Abi {
   u32 dw = 0;                 // ELFv2 parameter save area doubleword, MIPS argument word or slot
   bool anyStack = false;
   bool gpr = false;           // o32: a non-float argument came first
+  bool full = false;          // AVR: the rest goes on the stack
+  u32 csize = 0;              // the C size of the scalar being placed, 0 unknown
 
   Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {}
 
   u32 ngpr() const { return M.cc == CC_SYSV_X64 ? 6 : 8; }
   u32 nfpr() const { return M.cc == CC_ELFV2 ? 13 : 8; }
   static u32 words(u32 size) { return (size + 7) / 8; }
+  // the words of an IR value after legalization
+  u32 pieceWords(u8 ty) const {
+    u32 b = ty == IT_I64 ? 64 : ty == IT_I32 ? 32 : 0;
+    return b > M.wordBits ? b / M.wordBits : 1;
+  }
 
   void loc(Vec<ArgLoc>& out, bool stack, bool fp, u32 reg, i32 off) {
     ArgLoc l;
@@ -138,7 +149,7 @@ struct Abi {
   // --- parameters ---
 
   void param(const AbiArg& a, AbiPart& p) {
-    if (a.ty != IT_VOID) { scalar(a.ty, p); return; }
+    if (a.ty != IT_VOID) { csize = a.size; scalar(a.ty, p); return; }
     switch (M.cc) {
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
@@ -275,6 +286,10 @@ struct Abi {
     case CC_M68K:
       m68kImage(a, p);
       for (u32 k = 0; k < p.pieces.n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+      return;
+    case CC_AVR:
+      avrImage(a.size, p);
+      avr(a.size);
       return;
     default:  // CC_PPC32, CC_SPARC32
       indirect(p);
@@ -419,6 +434,27 @@ struct Abi {
     loc(sig.locs, true, isFloatTy(t), 0, (i32)st);
     st += t == IT_F64 ? 8 : 4;
   }
+  // AVR: the memory image in words of two bytes, the last one partial
+  void avrImage(u32 size, AbiPart& p) {
+    for (u32 k = 0; k < size; k += 2) p.pieces.push(piece(IT_W, size - k >= 2 ? 2 : 1, false, k));
+  }
+  // AVR: size bytes in a word per register pair, low first, from r(26 - g
+  // - size rounded up) of the 18 argument bytes r8-r25; else on the stack
+  void avr(u32 size) {
+    u32 n = (size + 1) & ~1u;
+    if (!full && g + n <= 18) {
+      for (u32 k = 0; k < n / 2; k++) loc(sig.locs, false, false, (26 - g - n) / 2 + k, 0);
+      g += n;
+      full = g == 18;
+      return;
+    }
+    full = true;
+    for (u32 k = 0; k < size; k += 2) {
+      loc(sig.locs, true, false, 0, (i32)(st + k));
+      sig.locs.back().byte = size - k == 1;
+    }
+    st += size;
+  }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
   void ia64Slot(bool fp) {
@@ -460,6 +496,13 @@ struct Abi {
       p.pieces.push(x);
       m68k(ty);
       return;
+    case CC_AVR: {
+      p.pieces.push(x);
+      u32 s = csize ? csize : ty == IT_I64 || ty == IT_F64 ? 8 : ty == IT_I32 || ty == IT_F32 ? 4 : 2;
+      csize = 0;
+      avr(s);
+      return;
+    }
     case CC_IA64:
       p.pieces.push(x);
       ia64Slot(fp);
@@ -605,6 +648,10 @@ struct Abi {
       if (a.size != 1 && a.size != 2 && a.size != 4 && a.size != 8) return false;
       m68kImage(a, p);
       return true;
+    case CC_AVR:
+      if (a.size > 8) return false;
+      avrImage(a.size, p);
+      return true;
     default:
       return false;
     }
@@ -616,8 +663,8 @@ struct Abi {
   // float argument registers (IA-64 f8-f15, Alpha $f0, $f1, $f16-$f21, m68k
   // fp0, fp1); more, or 64-bit integers of 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
-    bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K;
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 ? 4 : sparc ? 6 : m68k ? 2 : 8;
+    bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K, avr = M.cc == CC_AVR;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4 : sparc ? 6 : m68k ? 2 : 8;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
@@ -632,7 +679,7 @@ struct Abi {
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
     vfp = 0;
-    return fits && ni <= maxi && nf <= (m68k ? 2u : 8u) && vfpOk;
+    return fits && ni <= maxi && nf <= (m68k ? 2u : avr ? 0u : 8u) && vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
@@ -656,11 +703,11 @@ struct Abi {
       AbiPart& p = sig.params.add();
       u32 at = sig.locs.n;
       param(a, p);
-      // a location per piece, two for a 64-bit piece of a 32-bit target
+      // a location per word of each piece
       u32 k = at;
       for (AbiPiece& x : p.pieces) {
         sig.locFirst.push(k);
-        k += x.ty == IT_I64 && M.wordBits == 32 ? 2 : 1;
+        k += pieceWords(x.ty);
       }
     }
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
@@ -681,6 +728,15 @@ struct Abi {
     vfp = 0;
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, at = M.cc == CC_SPARC64 && !ret.multi;
     if (sig.retPtr) loc(sig.rets, false, false, ri++, 0);
+    // AVR: rivr's several results in r24, r22, r20, r18, the others' words
+    // in 2, 4 or 8 bytes ending at r25
+    if (M.cc == CC_AVR) {
+      u32 n = 0;
+      for (AbiPiece& x : sig.ret.pieces) n += pieceWords(x.ty);
+      u32 b = n == 1 ? 2 : n == 2 ? 4 : 8;
+      for (u32 k = 0; k < n; k++) loc(sig.rets, false, false, ret.multi ? 12 - k : (26 - b) / 2 + k, 0);
+      return;
+    }
     for (AbiPiece& x : sig.ret.pieces) {
       if (x.ty == IT_I64 && M.wordBits == 32) {
         loc(sig.rets, false, false, M.bigEndian ? ri + 1 : ri, 0);

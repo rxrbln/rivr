@@ -124,8 +124,12 @@ struct RegInfo {
 
 // relocation kinds are target specific, interpreted by Target::applyReloc
 enum SymKind : u8 { SYM_NONE, SYM_BLOCK, SYM_FUNC, SYM_DATA };
-// RS_FDESC: the function descriptor of a function (IA-64 function values)
-enum RelocSym : u8 { RS_FUNC, RS_DATA, RS_FDESC };
+// RS_FDESC: the function descriptor of a function (IA-64 function values);
+// RS_LAYOUT: an address of the image's layout, LayoutSym (startup code)
+enum RelocSym : u8 { RS_FUNC, RS_DATA, RS_FDESC, RS_LAYOUT };
+// the load address of the data image in the code memory (Harvard targets),
+// the start of the data, of the zeroed data and its end
+enum LayoutSym : u32 { LS_LOAD, LS_DATA, LS_BSS, LS_END };
 
 struct Reloc {
   u32 off;
@@ -189,6 +193,8 @@ struct Target {
   u64 pageSize = 4096;
   bool bigEndian = false;
   bool is64 = true;      // ELF class and pointer size
+  bool word16 = false;   // words and pointers of 16 bits (AVR), in an ELF32
+  u32 wordBits() const { return word16 ? 16 : is64 ? 64 : 32; }
   // DWARF call frame description: stack pointer and return address columns,
   // CFA = SP + cfaEntry at entry; x86 keeps the return address at CFA - 8
   u32 dwarfSP = 0, dwarfRA = 0;
@@ -208,6 +214,12 @@ struct Target {
   VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
   u32 ext = 0;       // enabled optional ISA extensions, target specific bits
   u32 maxAlign = 0;  // the C ABI's largest scalar alignment (m68k 2), 0: their size
+  bool fpu = true;   // floating point (without: float operations are an error)
+  // Harvard targets: the data runs at this address, its image loads into
+  // the code memory after the text (0: one address space)
+  u64 dataVA = 0;
+  // freestanding targets: system calls are calls of this runtime function
+  const char* syscallFn = nullptr;
   RegInfo ri;
   virtual ~Target() {}
   // enables an optional ISA extension by name ("all" for every one), with
@@ -237,6 +249,8 @@ struct Target {
   virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
   // r_info of a relocation to symbol sym (MIPS64 little endian differs)
   virtual u64 elfRelInfo(u32 sym, u32 type) { return is64 ? (u64)sym << 32 | type : sym << 8 | (type & 0xff); }
+  // an address word in data of address S (AVR: functions as word addresses)
+  virtual u64 addrWord(u64 S, u8 skind) { return S; }
   virtual const char* opName(u16 op) = 0;
   virtual const char* regName(u32 r, char* buf) = 0;
   virtual u8 symKind(u16 op) = 0;
@@ -256,6 +270,7 @@ Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetSPARC();
 Target* targetSPARC64();
 Target* targetM68K();
+Target* targetAVR();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

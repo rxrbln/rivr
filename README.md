@@ -139,7 +139,33 @@ Working end to end on all targets:
   loads and stores in target byte order). Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
+- 16-bit targets (AVR): the word (`IT_W`, `isize`, pointers) has 16 bits
+  (`Target::wordBits()`), `i32`/`u32` are the IR type `IT_I32` beside
+  `IT_I64`. Legalization expands recursively by halves, as LLVM's type
+  legalizer does (`ExpandIntegerResult`): 64-bit values into two `IT_I32`
+  halves, then every `IT_I32` into two words, with the same operation
+  sequences parameterized by the half's width; a product's high half
+  (`MulHU` of halves) is the schoolbook product of the four half products
+  with their carries (Knuth, TAOCP 4.3.1, algorithm M). Arguments and
+  results are word sequences, low word first (`Arg` aux k + 1 is word k,
+  `CallRes` k as well); calls keep the original types in `argTy`. Constant
+  folding works at any width below 64 bits (words sign extended from the
+  word size, `IT_I32` from 32 bits), and 32-bit division, multiplication
+  without `FT_MUL` and 16-bit word division come from the same soft
+  prelude templates (`__udivsi3`, `__mulhi3`, `__divhi3`, ...).
+  Switches on wide values switch on their high half, then on the low half,
+  recursively. Targets without floating point (`Target::fpu` off) report
+  float operations in the functions a program reaches as errors and leave
+  the others (the runtime's float printing) uncompiled.
 - Functions that `main` cannot reach are not emitted.
+- Harvard targets (`Target::dataVA`, AVR): the data runs in its own
+  address space, its image is loaded after the text in the code memory
+  (`harvardLayout`, the segment's `p_paddr`), and startup code reaches the
+  layout's addresses through `RS_LAYOUT` relocations; address words in
+  data have the word's size and the target's form (`Target::addrWord`).
+  Freestanding targets name a runtime function for system calls
+  (`Target::syscallFn`): `syscall(...)` calls it with its words, missing
+  arguments 0, so `std.rv` runs on a runtime written in rivr.
 - Address selection folds the constant of a sum into a displacement
   only when the sum feeds nothing but addresses. A sum that is computed
   anyway, like an induction variable's next value `i + 1`, is the index
@@ -2421,12 +2447,12 @@ fn i64 main() {
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
 | `comp/argpromote.cc` | In-out pointer parameters as values and results (`-O1`) |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
-| `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
+| `comp/legalize.cc` | Splits integers wider than the word into words: 64 bits on 32-bit targets, 64 and 32 bits on 16-bit ones |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
 | `comp/switch.cc` | Switches to compare trees and jump tables |
 | `comp/abi.cc` | The targets' C calling conventions, scalars and aggregates |
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
-| `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
+| `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32- and 16-bit targets, 32-bit division on 16-bit ones, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking, instances of generics |
 | `front/lower.cc` | AST to SSA lowering |

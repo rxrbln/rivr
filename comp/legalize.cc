@@ -1,12 +1,17 @@
-// rivr - splits 64-bit integers into word pairs for 32-bit targets
+// rivr - splits integers wider than the target's word into words
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Every IT_I64 value becomes a lo/hi pair of IT_W words. Operations without
-// a short word sequence (division, conversions to and from floats) call the
-// runtime helpers of the builtin prelude. Calls keep the original argument
-// types in argTy so the target can assign register pairs per its ABI.
-#include "ir.h"
+// Every IT_I64 value becomes a lo/hi pair of halves; on 16-bit targets the
+// halves are IT_I32, which a second pass splits into words along with the
+// program's own IT_I32 values: the recursive integer expansion of LLVM's type
+// legalizer (DAGTypeLegalizer::ExpandIntegerResult). Products take the
+// schoolbook method on halves (Knuth, TAOCP vol. 2, 4.3.1, algorithm M).
+// Operations without a short sequence of half operations (division,
+// conversions to and from floats) call the runtime helpers of the builtin
+// prelude. Calls keep the original argument types in argTy so the target
+// can assign registers per its ABI.
+#include "fold.h"
 
 namespace {
 
@@ -15,12 +20,17 @@ struct Pair { Inst* lo = nullptr; Inst* hi = nullptr; };
 struct Legalizer {
   IRModule& M;
   IRFunc* f;
+  u8 WT, HT;           // the type split, and the type of its halves
+  u32 H, lgH;          // bits of a half, log2
   Vec<Pair> parts;     // by instruction id
   Vec<Inst*> out;      // rebuilt instruction list of the current block
   Block* cur = nullptr;
   Loc loc;             // of the instruction being expanded
 
-  Legalizer(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  Legalizer(IRModule& m, IRFunc* fn, u8 wt, u8 ht) : M(m), f(fn), WT(wt), HT(ht) {
+    H = intBits(wt, m.wordBits) / 2;
+    lgH = H == 32 ? 5 : 4;
+  }
 
   Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = M.A.make<Inst>();
@@ -34,53 +44,72 @@ struct Legalizer {
     out.push(i);
     return i;
   }
-  Inst* k(i64 v) { Inst* c = mk(Op::Const, IT_W); c->imm = (i32)(u32)v; return c; }
+  Inst* kw(i64 v) { Inst* c = mk(Op::Const, IT_W); c->imm = canonW(v, M.wordBits); return c; }
+  Inst* kh(i64 v) { Inst* c = mk(Op::Const, HT); c->imm = canonTy(v, HT, M.wordBits); return c; }
+  Inst* h(Op op, Inst* a, Inst* b = nullptr) { return mk(op, HT, a, b); }
   Inst* w(Op op, Inst* a, Inst* b = nullptr) { return mk(op, IT_W, a, b); }
+  // a word (a flag, a mask) as a half
+  Inst* toH(Inst* x, bool sign) {
+    if (HT == IT_W) return x;
+    Inst* e = h(Op::Ext64, x);
+    e->sign = sign;
+    return e;
+  }
 
   void setPair(Inst* old, Inst* lo, Inst* hi) {
     if (parts.n <= old->id) parts.resize(old->id + 1);
     parts[old->id] = Pair{lo, hi};
   }
   Pair P(Inst* v) {
-    if (v->op == Op::Const && v->ty == IT_I64) return Pair{k(v->imm), k(v->imm >> 32)};
-    if (v->id >= parts.n || !parts[v->id].lo) fatal("internal: 64-bit value used before its definition");
+    if (v->op == Op::Const && v->ty == WT) return Pair{kh(v->imm), kh(v->imm >> H)};
+    if (v->id >= parts.n || !parts[v->id].lo) fatal("internal: wide value used before its definition");
     return parts[v->id];
   }
-  // shift amount as a word, taken modulo 64
-  Inst* amount(Inst* v) {
-    Inst* a = v->ty == IT_I64 ? P(v).lo : v;
-    return w(Op::And, a, k(63));
+  // the low word of an integer
+  Inst* word(Inst* v) {
+    if (v->ty == IT_W) return v;
+    Inst* x = v->ty == WT ? P(v).lo : v;
+    return x->ty == IT_W ? x : w(Op::Trunc64, x);
   }
+  // shift amount as a word, taken modulo the width
+  Inst* amount(Inst* v) { return w(Op::And, word(v), kw(2 * H - 1)); }
 
-  u32 helper(const char* name) {
+  u32 helper(const std::string& name) {
     for (u32 n = 0; n < M.funcs.n; n++)
-      if (S(M.funcs[n]->name) == std::string(name)) return n;
-    fatal("internal: runtime helper '%s' missing", name);
+      if (S(M.funcs[n]->name) == name) return n;
+    fatal("internal: runtime helper '%s' missing", name.c_str());
   }
+  // libgcc's mode suffix of the split type
+  const char* mode() const { return H == 32 ? "di" : "si"; }
 
-  // call with 64-bit arguments split, result split into Call and CallRes
+  // call with wide arguments split, a wide result split into Call and CallRes
   Inst* call(u32 fn, Inst* const* args, u32 n, u8 ty, Inst* old, Inst* templ) {
     Vec<Inst*> words;
     for (u32 j = 0; j < n; j++) {
-      if (args[j]->ty == IT_I64) { Pair p = P(args[j]); words.push(p.lo); words.push(p.hi); }
+      if (args[j]->ty == WT) { Pair p = P(args[j]); words.push(p.lo); words.push(p.hi); }
       else words.push(args[j]);
     }
-    Inst* c = mk(templ ? templ->op : Op::Call, ty == IT_I64 ? (u8)IT_W : ty);
+    Inst* c = mk(templ ? templ->op : Op::Call, ty == WT ? HT : ty);
     c->imm = fn;
-    for (u32 j = 0; j < n; j++) c->argTy.push(args[j]->ty);
+    c->aux = templ ? templ->aux : 0;
+    if (templ && templ->argTy.n) for (u8 t : templ->argTy) c->argTy.push(t);
+    else for (u32 j = 0; j < n; j++) c->argTy.push(args[j]->ty);
     for (Inst* a : words) addArg(c, a);
-    // the pair result is marked, CallRes may become dead
-    if (ty == IT_I64) {
+    // the result in pieces, CallRes may become dead
+    if (ty == WT) {
       c->aux = 1;
-      Inst* hi = w(Op::CallRes, c);
+      Inst* hi = mk(Op::CallRes, HT, c);
       hi->imm = 1;
       setPair(old, c, hi);
     }
     return c;
   }
-  Inst* callHelper(const char* name, Inst* old, u8 ty) {
+  Inst* callHelper(const std::string& name, Inst* old, u8 ty) {
     return call(helper(name), old->args.p, old->args.n, ty, old, nullptr);
   }
+
+  // all ones in the half where the count s (mod 2H) reaches the high half
+  Inst* highMask(Inst* s) { return toH(w(Op::Neg, w(Op::And, w(Op::ShrL, s, kw(lgH)), kw(1))), true); }
 
   // the count is a word, lowering truncates it
   void rotate(Inst* i) {
@@ -88,77 +117,74 @@ struct Legalizer {
     Inst* amt = i->args[1];
     bool right = i->op == Op::RotR;
     if (amt->op == Op::Const) {
-      u32 s = (u32)amt->imm & 63;
-      if (right) s = (64 - s) & 63;
+      u32 s = (u32)amt->imm & (2 * H - 1);
+      if (right) s = (2 * H - s) & (2 * H - 1);
       Inst* lo = x.lo, *hi = x.hi;
-      if (s >= 32) { std::swap(lo, hi); s -= 32; }
+      if (s >= H) { std::swap(lo, hi); s -= H; }
       if (!s) { setPair(i, lo, hi); return; }
-      setPair(i, w(Op::Or, w(Op::Shl, lo, k(s)), w(Op::ShrL, hi, k(32 - s))),
-              w(Op::Or, w(Op::Shl, hi, k(s)), w(Op::ShrL, lo, k(32 - s))));
+      setPair(i, h(Op::Or, h(Op::Shl, lo, kw(s)), h(Op::ShrL, hi, kw(H - s))),
+              h(Op::Or, h(Op::Shl, hi, kw(s)), h(Op::ShrL, lo, kw(H - s))));
       return;
     }
-    // branchless: swap the words when s >= 32, then a funnel shift by s mod 32
-    Inst* s = w(Op::And, amt, k(63));
-    if (right) s = w(Op::And, w(Op::Neg, s), k(63));
-    Inst* m = w(Op::Neg, w(Op::And, w(Op::ShrL, s, k(5)), k(1)));
-    Inst* nm = w(Op::Not, m);
-    Inst* lo = w(Op::Or, w(Op::And, x.lo, nm), w(Op::And, x.hi, m));
-    Inst* hi = w(Op::Or, w(Op::And, x.hi, nm), w(Op::And, x.lo, m));
-    Inst* t = w(Op::And, s, k(31));
-    Inst* inv = w(Op::Xor, t, k(31));  // 31 - t, x >> (32 - t) is (x >> 1) >> (31 - t)
-    setPair(i, w(Op::Or, w(Op::Shl, lo, t), w(Op::ShrL, w(Op::ShrL, hi, k(1)), inv)),
-            w(Op::Or, w(Op::Shl, hi, t), w(Op::ShrL, w(Op::ShrL, lo, k(1)), inv)));
+    // branchless: swap the halves when s >= H, then a funnel shift by s mod H
+    Inst* s = amount(amt);
+    if (right) s = w(Op::And, w(Op::Neg, s), kw(2 * H - 1));
+    Inst* m = highMask(s);
+    Inst* nm = h(Op::Not, m);
+    Inst* lo = h(Op::Or, h(Op::And, x.lo, nm), h(Op::And, x.hi, m));
+    Inst* hi = h(Op::Or, h(Op::And, x.hi, nm), h(Op::And, x.lo, m));
+    Inst* t = w(Op::And, s, kw(H - 1));
+    Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t, x >> (H - t) is (x >> 1) >> (H - 1 - t)
+    setPair(i, h(Op::Or, h(Op::Shl, lo, t), h(Op::ShrL, h(Op::ShrL, hi, kw(1)), inv)),
+            h(Op::Or, h(Op::Shl, hi, t), h(Op::ShrL, h(Op::ShrL, lo, kw(1)), inv)));
   }
 
   void shift(Inst* i) {
     Pair a = P(i->args[0]);
     Inst* amt = i->args[1];
     Op op = i->op;
+    bool ar = op == Op::ShrA;
     if (amt->op == Op::Const) {
-      u32 s = (u32)amt->imm & 63;
+      u32 s = (u32)amt->imm & (2 * H - 1);
       Inst* lo, *hi;
       if (!s) { lo = a.lo; hi = a.hi; }
       else if (op == Op::Shl) {
-        if (s < 32) { hi = w(Op::Or, w(Op::Shl, a.hi, k(s)), w(Op::ShrL, a.lo, k(32 - s))); lo = w(Op::Shl, a.lo, k(s)); }
-        else { hi = w(Op::Shl, a.lo, k(s - 32)); lo = k(0); }
+        if (s < H) { hi = h(Op::Or, h(Op::Shl, a.hi, kw(s)), h(Op::ShrL, a.lo, kw(H - s))); lo = h(Op::Shl, a.lo, kw(s)); }
+        else { hi = h(Op::Shl, a.lo, kw(s - H)); lo = kh(0); }
+      } else if (s < H) {
+        lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), h(Op::Shl, a.hi, kw(H - s)));
+        hi = h(op, a.hi, kw(s));
       } else {
-        bool ar = op == Op::ShrA;
-        if (s < 32) {
-          lo = w(Op::Or, w(Op::ShrL, a.lo, k(s)), w(Op::Shl, a.hi, k(32 - s)));
-          hi = w(ar ? Op::ShrA : Op::ShrL, a.hi, k(s));
-        } else {
-          lo = w(ar ? Op::ShrA : Op::ShrL, a.hi, k(s - 32));
-          hi = ar ? w(Op::ShrA, a.hi, k(31)) : k(0);
-        }
+        lo = h(op, a.hi, kw(s - H));
+        hi = ar ? h(Op::ShrA, a.hi, kw(H - 1)) : kh(0);
       }
       setPair(i, lo, hi);
       return;
     }
-    // branchless: t = s mod 32, m all ones when s >= 32; shifts stay below 32
+    // branchless: t = s mod H, m all ones when s >= H; shifts stay below H
     Inst* s = amount(amt);
-    Inst* t = w(Op::And, s, k(31));
-    Inst* m = w(Op::Neg, w(Op::And, w(Op::ShrL, s, k(5)), k(1)));
-    Inst* nm = w(Op::Not, m);
-    Inst* inv = w(Op::Xor, t, k(31));  // 31 - t
+    Inst* t = w(Op::And, s, kw(H - 1));
+    Inst* m = highMask(s);
+    Inst* nm = h(Op::Not, m);
+    Inst* inv = w(Op::Xor, t, kw(H - 1));  // H - 1 - t
     if (op == Op::Shl) {
-      Inst* los = w(Op::Shl, a.lo, t);
-      Inst* his = w(Op::Or, w(Op::Shl, a.hi, t), w(Op::ShrL, w(Op::ShrL, a.lo, k(1)), inv));
-      setPair(i, w(Op::And, los, nm), w(Op::Or, w(Op::And, his, nm), w(Op::And, los, m)));
+      Inst* los = h(Op::Shl, a.lo, t);
+      Inst* his = h(Op::Or, h(Op::Shl, a.hi, t), h(Op::ShrL, h(Op::ShrL, a.lo, kw(1)), inv));
+      setPair(i, h(Op::And, los, nm), h(Op::Or, h(Op::And, his, nm), h(Op::And, los, m)));
       return;
     }
-    bool ar = op == Op::ShrA;
-    Inst* his = w(ar ? Op::ShrA : Op::ShrL, a.hi, t);
-    Inst* los = w(Op::Or, w(Op::ShrL, a.lo, t), w(Op::Shl, w(Op::Shl, a.hi, k(1)), inv));
-    Inst* lo = w(Op::Or, w(Op::And, los, nm), w(Op::And, his, m));
-    Inst* fill = ar ? w(Op::And, w(Op::ShrA, a.hi, k(31)), m) : k(0);
-    setPair(i, lo, w(Op::Or, w(Op::And, his, nm), fill));
+    Inst* his = h(op, a.hi, t);
+    Inst* los = h(Op::Or, h(Op::ShrL, a.lo, t), h(Op::Shl, h(Op::Shl, a.hi, kw(1)), inv));
+    Inst* lo = h(Op::Or, h(Op::And, los, nm), h(Op::And, his, m));
+    Inst* fill = ar ? h(Op::And, h(Op::ShrA, a.hi, kw(H - 1)), m) : kh(0);
+    setPair(i, lo, h(Op::Or, h(Op::And, his, nm), fill));
   }
 
   Inst* compare(Inst* i) {
     Pair a = P(i->args[0]), b = P(i->args[1]);
     switch (i->op) {
     case Op::Eq: case Op::Ne:
-      return w(i->op, w(Op::Or, w(Op::Xor, a.lo, b.lo), w(Op::Xor, a.hi, b.hi)), k(0));
+      return w(i->op, h(Op::Or, h(Op::Xor, a.lo, b.lo), h(Op::Xor, a.hi, b.hi)), kh(0));
     default: {
       Op hiLt = i->op == Op::LtS || i->op == Op::LeS ? Op::LtS : Op::LtU;
       Op loOp = i->op == Op::LtS || i->op == Op::LtU ? Op::LtU : Op::LeU;
@@ -169,12 +195,28 @@ struct Legalizer {
     }
   }
 
-  // byte order decides which word holds the high half
+  // the high half of the product of two wide values: the four half
+  // products with their carries (algorithm M for two digits)
+  void mulHigh(Inst* i) {
+    Pair a = P(i->args[0]), b = P(i->args[1]);
+    Inst* t = h(Op::MulHU, a.lo, b.lo);
+    Inst* s1 = h(Op::Add, t, h(Op::Mul, a.hi, b.lo));
+    Inst* s2 = h(Op::Add, s1, h(Op::Mul, a.lo, b.hi));
+    Inst* c = w(Op::Add, w(Op::LtU, s1, t), w(Op::LtU, s2, s1));
+    Inst* q = h(Op::Mul, a.hi, b.hi);
+    Inst* r0 = h(Op::Add, q, h(Op::MulHU, a.hi, b.lo));
+    Inst* r1 = h(Op::Add, r0, h(Op::MulHU, a.lo, b.hi));
+    Inst* r2 = h(Op::Add, r1, toH(c, false));
+    Inst* k = w(Op::Add, w(Op::Add, w(Op::LtU, r0, q), w(Op::LtU, r1, r0)), w(Op::LtU, r2, r1));
+    setPair(i, r2, h(Op::Add, h(Op::MulHU, a.hi, b.hi), toH(k, false)));
+  }
+
+  // byte order decides which half is the high one
   void load(Inst* i) {
     Inst* a = i->args[0];
-    Inst* a4 = w(Op::Add, a, k(4));
-    Inst* first = w(Op::Load, a), *second = w(Op::Load, a4);
-    first->size = second->size = 4;
+    Inst* a2 = w(Op::Add, a, kw(H / 8));
+    Inst* first = h(Op::Load, a), *second = h(Op::Load, a2);
+    first->size = second->size = (u8)(H / 8);
     first->vol = second->vol = i->vol;
     if (M.bigEndian) setPair(i, second, first);
     else setPair(i, first, second);
@@ -182,63 +224,76 @@ struct Legalizer {
   void store(Inst* i) {
     Inst* a = i->args[0];
     Pair v = P(i->args[1]);
-    Inst* a4 = w(Op::Add, a, k(4));
+    Inst* a2 = w(Op::Add, a, kw(H / 8));
     Inst* s1 = mk(Op::Store, IT_VOID, a, M.bigEndian ? v.hi : v.lo);
-    Inst* s2 = mk(Op::Store, IT_VOID, a4, M.bigEndian ? v.lo : v.hi);
-    s1->size = s2->size = 4;
+    Inst* s2 = mk(Op::Store, IT_VOID, a2, M.bigEndian ? v.lo : v.hi);
+    s1->size = s2->size = (u8)(H / 8);
     s1->vol = s2->vol = i->vol;
   }
 
-  // a double loaded only for its bits is loaded as words, without a float
-  // register (the 68881 converts on loading, signaling NaNs become quiet)
-  static bool wordsLoad(Inst* i) {
-    if (i->op != Op::Load || i->ty != IT_F64 || i->vol || !i->users.n) return false;
+  // a float of the split width loaded only for its bits is loaded as
+  // halves, without a float register (the 68881 converts on loading,
+  // signaling NaNs become quiet)
+  bool wordsLoad(Inst* i) {
+    if (i->op != Op::Load || !isFloatTy(i->ty) || floatBits(i->ty) != 2 * H || i->vol || !i->users.n) return false;
     for (Inst* u : i->users)
-      if (u->op != Op::Bitcast || u->ty != IT_I64) return false;
+      if (u->op != Op::Bitcast || u->ty != WT) return false;
     return true;
   }
-  // a double whose words are known (its loaded words, or the pair it is
-  // made of): its bits as an i64 are those, without the round trip
-  bool wordsOf(Inst* i) { return i->ty == IT_F64 && i->id < parts.n && parts[i->id].lo; }
-  bool usesI64(Inst* i) {
-    if (i->ty == IT_I64) return true;
-    for (Inst* a : i->args) if (a->ty == IT_I64) return true;
-    return i->op == Op::FToI && !i->sign;  // unsigned word conversion is a helper too
+  // a float whose halves are known (its loaded halves, or the pair it is
+  // made of): its bits as an integer are those, without the round trip
+  bool wordsOf(Inst* i) { return isFloatTy(i->ty) && i->id < parts.n && parts[i->id].lo; }
+  bool usesWide(Inst* i) {
+    if (i->ty == WT) return true;
+    for (Inst* a : i->args) if (a->ty == WT) return true;
+    // unsigned conversion to a 32-bit word is a helper too
+    return i->op == Op::FToI && !i->sign && i->ty == IT_W && HT == IT_W && H == 32;
   }
 
-  // returns the replacement for a word or float result, or null
+  // returns the replacement for a narrower or float result, or null
   Inst* expand(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    std::string sfx = mode();
     switch (i->op) {
-    case Op::Const: setPair(i, k(i->imm), k(i->imm >> 32)); return nullptr;
+    case Op::Const: setPair(i, kh(i->imm), kh(i->imm >> H)); return nullptr;
     case Op::Arg: {
-      Inst* lo = mk(Op::Arg, IT_W), *hi = mk(Op::Arg, IT_W);
+      Inst* lo = h(Op::Arg, nullptr), *hi = h(Op::Arg, nullptr);
+      u32 at = i->aux ? 2 * (i->aux - 1) : 0;
       lo->imm = hi->imm = i->imm;
-      lo->aux = 1;
-      hi->aux = 2;
+      lo->aux = at + 1;
+      hi->aux = at + 2;
+      setPair(i, lo, hi);
+      return nullptr;
+    }
+    case Op::CallRes: {
+      Inst* c = P(a).lo;
+      Inst* lo = h(Op::CallRes, c), *hi = h(Op::CallRes, c);
+      lo->imm = 2 * i->imm;
+      hi->imm = 2 * i->imm + 1;
       setPair(i, lo, hi);
       return nullptr;
     }
     case Op::Add: case Op::Sub: {
       Pair x = P(a), y = P(b);
-      Inst* lo = w(i->op, x.lo, y.lo);
+      Inst* lo = h(i->op, x.lo, y.lo);
       Inst* carry = i->op == Op::Add ? w(Op::LtU, lo, x.lo) : w(Op::LtU, x.lo, y.lo);
-      setPair(i, lo, w(i->op, w(i->op, x.hi, y.hi), carry));
+      setPair(i, lo, h(i->op, h(i->op, x.hi, y.hi), toH(carry, false)));
       return nullptr;
     }
     case Op::Mul: {
       // without multiplication there is no MulHU either
-      if (!(M.features & FT_MUL)) { callHelper("__muldi3", i, IT_I64); return nullptr; }
+      if (!(M.features & FT_MUL)) { callHelper("__mul" + sfx + "3", i, WT); return nullptr; }
       Pair x = P(a), y = P(b);
-      Inst* cross = w(Op::Add, w(Op::Mul, x.lo, y.hi), w(Op::Mul, x.hi, y.lo));
-      setPair(i, w(Op::Mul, x.lo, y.lo), w(Op::Add, w(Op::MulHU, x.lo, y.lo), cross));
+      Inst* cross = h(Op::Add, h(Op::Mul, x.lo, y.hi), h(Op::Mul, x.hi, y.lo));
+      setPair(i, h(Op::Mul, x.lo, y.lo), h(Op::Add, h(Op::MulHU, x.lo, y.lo), cross));
       return nullptr;
     }
-    // a select of 64-bit values selects each half on the word condition
+    case Op::MulHU: mulHigh(i); return nullptr;
+    // a select of wide values selects each half on the word condition
     case Op::Select: {
       Pair x = P(b), y = P(i->args[2]);
-      Inst* lo = w(Op::Select, a, x.lo), *hi = w(Op::Select, a, x.hi);
+      Inst* lo = h(Op::Select, a, x.lo), *hi = h(Op::Select, a, x.hi);
       addArg(lo, y.lo);
       addArg(hi, y.hi);
       setPair(i, lo, hi);
@@ -246,81 +301,89 @@ struct Legalizer {
     }
     case Op::And: case Op::Or: case Op::Xor: {
       Pair x = P(a), y = P(b);
-      setPair(i, w(i->op, x.lo, y.lo), w(i->op, x.hi, y.hi));
+      setPair(i, h(i->op, x.lo, y.lo), h(i->op, x.hi, y.hi));
       return nullptr;
     }
-    case Op::Not: { Pair x = P(a); setPair(i, w(Op::Not, x.lo), w(Op::Not, x.hi)); return nullptr; }
+    case Op::Not: { Pair x = P(a); setPair(i, h(Op::Not, x.lo), h(Op::Not, x.hi)); return nullptr; }
     case Op::Neg: {
       Pair x = P(a);
-      setPair(i, w(Op::Neg, x.lo), w(Op::Sub, w(Op::Neg, x.hi), w(Op::Ne, x.lo, k(0))));
+      setPair(i, h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false)));
       return nullptr;
     }
     case Op::Shl: case Op::ShrL: case Op::ShrA:
-      // a word shift by a 64-bit amount only needs its low word
-      if (i->ty != IT_I64) return w(i->op, a, P(b).lo);
+      // a narrower shift by a wide amount only needs its low word
+      if (i->ty != WT) return mk(i->op, i->ty, a, word(b));
       shift(i);
       return nullptr;
     case Op::RotL: case Op::RotR: rotate(i); return nullptr;
-    case Op::DivS: callHelper("__divdi3", i, IT_I64); return nullptr;
-    case Op::DivU: callHelper("__udivdi3", i, IT_I64); return nullptr;
-    case Op::RemS: callHelper("__moddi3", i, IT_I64); return nullptr;
-    case Op::RemU: callHelper("__umoddi3", i, IT_I64); return nullptr;
+    case Op::DivS: callHelper("__div" + sfx + "3", i, WT); return nullptr;
+    case Op::DivU: callHelper("__udiv" + sfx + "3", i, WT); return nullptr;
+    case Op::RemS: callHelper("__mod" + sfx + "3", i, WT); return nullptr;
+    case Op::RemU: callHelper("__umod" + sfx + "3", i, WT); return nullptr;
     case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: return compare(i);
-    case Op::Ext64: setPair(i, a, i->sign ? w(Op::ShrA, a, k(31)) : k(0)); return nullptr;
-    case Op::Trunc64: return P(a).lo;
-    case Op::DbgValue: {
-      Pair p = P(a);
-      Inst* d = mk(Op::DbgValue, IT_VOID, p.lo, p.hi);
+    case Op::Ext64: {
+      Inst* lo = a;
+      if (a->ty != HT) { lo = h(Op::Ext64, a); lo->sign = i->sign; }
+      setPair(i, lo, i->sign ? h(Op::ShrA, lo, kw(H - 1)) : kh(0));
+      return nullptr;
+    }
+    case Op::Trunc64: { Inst* lo = P(a).lo; return i->ty == HT ? lo : mk(Op::Trunc64, i->ty, lo); }
+    case Op::DbgValue: case Op::Ret: {
+      Vec<Inst*> xs;
+      for (Inst* x : i->args) {
+        if (x->ty != WT) { xs.push(x); continue; }
+        Pair p = P(x);
+        xs.push(p.lo);
+        xs.push(p.hi);
+      }
+      Inst* d = mk(i->op, IT_VOID);
       d->imm = i->imm;
+      for (Inst* x : xs) addArg(d, x);
       return nullptr;
     }
     case Op::Load: load(i); return nullptr;
     case Op::Store: store(i); return nullptr;
     case Op::Call: case Op::CallInd: {
       Inst* c = call((u32)i->imm, i->args.p, i->args.n, i->ty, i, i);
-      return i->ty == IT_I64 ? nullptr : c;
+      return i->ty == WT ? nullptr : c;
     }
-    case Op::Ret: {
-      Pair x = P(a);
-      mk(Op::Ret, IT_VOID, x.lo, x.hi);
-      return nullptr;
-    }
-    // f64 bits and a word pair through a stack slot, in memory order
+    // float bits and a pair of halves through a stack slot, in memory order
     case Op::Bitcast: {
-      if (i->ty == IT_I64 && wordsOf(a)) { Pair x = P(a); setPair(i, x.lo, x.hi); return nullptr; }
+      if (i->ty == WT && wordsOf(a)) { Pair x = P(a); setPair(i, x.lo, x.hi); return nullptr; }
+      u32 n = 2 * H / 8;
       Inst* s = mk(Op::Slot, IT_W);
       s->imm = f->slots.n;
-      f->slots.push(Slot{8, 8});
-      Inst* s4 = w(Op::Add, s, k(4));
-      if (i->ty == IT_I64) {
+      f->slots.push(Slot{n, n});
+      Inst* s2 = w(Op::Add, s, kw(n / 2));
+      if (i->ty == WT) {
         Inst* st = mk(Op::Store, IT_VOID, s, a);
-        st->size = 8;
-        Inst* first = w(Op::Load, s), *second = w(Op::Load, s4);
-        first->size = second->size = 4;
+        st->size = (u8)n;
+        Inst* first = h(Op::Load, s), *second = h(Op::Load, s2);
+        first->size = second->size = (u8)(n / 2);
         if (M.bigEndian) setPair(i, second, first);
         else setPair(i, first, second);
         return nullptr;
       }
       Pair x = P(a);
-      Inst* s1 = mk(Op::Store, IT_VOID, s, M.bigEndian ? x.hi : x.lo);
-      Inst* s2 = mk(Op::Store, IT_VOID, s4, M.bigEndian ? x.lo : x.hi);
-      s1->size = s2->size = 4;
+      Inst* t1 = mk(Op::Store, IT_VOID, s, M.bigEndian ? x.hi : x.lo);
+      Inst* t2 = mk(Op::Store, IT_VOID, s2, M.bigEndian ? x.lo : x.hi);
+      t1->size = t2->size = (u8)(n / 2);
       Inst* l = mk(Op::Load, i->ty, s);
-      l->size = 8;
+      l->size = (u8)n;
       setPair(l, x.lo, x.hi);
       return l;
     }
     case Op::IToF: {
       bool f32 = i->ty == IT_F32;
-      return callHelper(i->sign ? (f32 ? "__floatdisf" : "__floatdidf") : (f32 ? "__floatundisf" : "__floatundidf"), i, i->ty);
+      return callHelper(std::string(i->sign ? "__float" : "__floatun") + sfx + (f32 ? "sf" : "df"), i, i->ty);
     }
     case Op::FToI: {
-      bool f32 = a->ty == IT_F32;
-      if (i->ty != IT_I64) return callHelper(f32 ? "__fixunssfsi" : "__fixunsdfsi", i, IT_W);
-      callHelper(i->sign ? (f32 ? "__fixsfdi" : "__fixdfdi") : (f32 ? "__fixunssfdi" : "__fixunsdfdi"), i, IT_I64);
+      std::string fm = a->ty == IT_F32 ? "sf" : "df";
+      if (i->ty != WT) return callHelper("__fixuns" + fm + "si", i, IT_W);
+      callHelper((i->sign ? "__fix" : "__fixuns") + fm + sfx, i, WT);
       return nullptr;
     }
-    default: fatal("internal: cannot legalize 64-bit '%s'", opName(i->op));
+    default: fatal("internal: cannot legalize %u-bit '%s'", 2 * H, opName(i->op));
     }
   }
 
@@ -329,13 +392,13 @@ struct Legalizer {
     Vec<Inst*> phis;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (i->op == Op::Phi && i->ty == IT_I64) {
+        if (i->op == Op::Phi && i->ty == WT) {
           Inst* lo = M.A.make<Inst>(), *hi = M.A.make<Inst>();
-          for (Inst* p : {lo, hi}) { p->op = Op::Phi; p->ty = IT_W; p->id = f->nextId++; p->bb = b; p->loc = i->loc; }
+          for (Inst* p : {lo, hi}) { p->op = Op::Phi; p->ty = HT; p->id = f->nextId++; p->bb = b; p->loc = i->loc; }
           setPair(i, lo, hi);
           phis.push(i);
         }
-    // and the words of doubles loaded for their bits, in their place
+    // and the halves of floats loaded for their bits, in their place
     for (Block* b : f->blocks) {
       cur = b;
       for (u32 k = 0; k < b->insts.n; k++) {
@@ -354,13 +417,13 @@ struct Legalizer {
       out.clear();
       for (Inst* i : b->insts) {
         if (i->op == Op::Load && wordsOf(i)) { dead.push(i); continue; }
-        if (i->op == Op::Phi && i->ty == IT_I64) {
+        if (i->op == Op::Phi && i->ty == WT) {
           out.push(parts[i->id].lo);
           out.push(parts[i->id].hi);
           dead.push(i);
           continue;
         }
-        if (!usesI64(i)) { out.push(i); continue; }
+        if (!usesWide(i)) { out.push(i); continue; }
         loc = i->loc;
         Inst* r = expand(i);
         if (r) replaceAllUses(i, r);
@@ -369,14 +432,14 @@ struct Legalizer {
       b->insts.clear();
       for (Inst* i : out) b->insts.push(i);
     }
-    // constant phi operands get their words in the entry block
+    // constant phi operands get their halves in the entry block
     for (Inst* p : phis)
       for (Inst* a : p->args) {
         Pair x;
         if (a->op == Op::Const) {
           cur = f->blocks[0];
           out.clear();
-          x = Pair{k(a->imm), k(a->imm >> 32)};
+          x = Pair{kh(a->imm), kh(a->imm >> H)};
           cur->insts.insert(0, x.lo);
           cur->insts.insert(0, x.hi);
         } else {
@@ -396,7 +459,15 @@ struct Legalizer {
 } // namespace
 
 void legalize(IRModule& m, IRFunc* f) {
-  Legalizer L(m, f);
-  L.run();
+  // 64-bit integers into halves of 32 bits, those into words on 16-bit targets
+  {
+    Legalizer L(m, f, IT_I64, m.wordBits == 32 ? (u8)IT_W : (u8)IT_I32);
+    L.run();
+  }
   irCleanup(f);
+  if (m.wordBits == 16) {
+    Legalizer L(m, f, IT_I32, IT_W);
+    L.run();
+    irCleanup(f);
+  }
 }

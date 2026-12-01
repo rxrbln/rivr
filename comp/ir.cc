@@ -265,9 +265,10 @@ void irCleanup(IRFunc* f) {
   f->cleanNext = f->nextId;
 }
 
-void irPrint(IRModule& m, FILE* out) {
+void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
   for (IRFunc* f : m.funcs) {
-    static const char* tyNames[] = {"void", "w", "i64", "f16", "f32", "f64", "f128"};
+    if (only && !(*only)[f->index]) continue;
+    static const char* tyNames[] = {"void", "w", "i64", "i32", "f16", "f32", "f64", "f128"};
     fprintf(out, "fn %s(%u)%s%s {\n", S(f->name), f->nparams, f->retVal ? " -> " : "", f->retVal ? tyNames[f->retTy] : "");
     for (u32 s = 0; s < f->slots.n; s++)
       fprintf(out, "  slot%u: %u bytes, align %u\n", s, f->slots[s].size, f->slots[s].align);
@@ -283,7 +284,7 @@ void irPrint(IRModule& m, FILE* out) {
         static const char* vecNames[] = {"v8", "v16", "v32", "v64", "vf32", "vf64"};
         if (isVecTy(i->ty)) fprintf(out, "%%%u:%s = ", i->id, vecNames[i->ty - IT_V8]);
         else if (isFloatTy(i->ty)) fprintf(out, "%%%u:f%u = ", i->id, floatBits(i->ty));
-        else if (i->ty == IT_I64) fprintf(out, "%%%u:i64 = ", i->id);
+        else if (isWideTy(i->ty)) fprintf(out, "%%%u:i%u = ", i->id, i->ty == IT_I64 ? 64 : 32);
         else if (i->ty != IT_VOID) fprintf(out, "%%%u = ", i->id);
         fprintf(out, "%s", opName(i->op));
         switch (i->op) {
@@ -294,7 +295,7 @@ void irPrint(IRModule& m, FILE* out) {
           break;
         case Op::IToF: case Op::FToI: case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
         case Op::VLoad: if (i->aux == 1) fprintf(out, ".ff"); break;
-        case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
+        case Op::Arg: fprintf(out, " %lld", (long long)i->imm); if (i->aux) fprintf(out, ".w%u", i->aux - 1); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
         case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;

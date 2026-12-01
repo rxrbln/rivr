@@ -76,7 +76,7 @@ static void loadImports(Module& m, const CompileOptions& opt) {
   }
 }
 
-std::string preludeSoft(bool w64, bool mul, bool div);
+std::string preludeSoft(u32 wordBits, bool mul, bool div);
 std::string preludeFloat(bool sqrt, bool fma);
 
 // every virtual register an instruction reads is defined somewhere in the
@@ -100,27 +100,74 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
       }
 }
 
+// a program reaches the functions main calls, an object those its pub
+// functions call, both those whose addresses are in data; helpers: and the
+// builtin ones
+static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
+  live.resize(M.funcs.n);
+  live.fill(0);
+  Vec<u32> work;
+  for (IRFunc* f : M.funcs)
+    if ((object ? f->exported : M.hasMain && f->index == M.mainIdx) ||
+        (helpers && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
+      live[f->index] = 1;
+      work.push(f->index);
+    }
+  for (const Global& g : M.globals)
+    for (const GlobalRef& r : g.refs)
+      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
+  while (work.n) {
+    IRFunc* f = M.funcs[work.back()];
+    work.pop();
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+  }
+}
+
+// targets without floating point: an error at the first float operation
+// of each live function, the others with floats are not done
+static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done) {
+  for (IRFunc* f : M.funcs) {
+    bool any = false;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        bool fl = isFloatTy(i->ty);
+        for (Inst* a : i->args) fl |= isFloatTy(a->ty);
+        if (!fl || any) continue;
+        any = true;
+        done[f->index] = 0;
+        if (live[f->index]) errorAt(i->loc, "floating point is not supported on %s yet", T.name);
+      }
+  }
+  exitOnErrors();
+}
+
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
   struct Owner { Module* m; bool on; ~Owner() { if (on) delete m; } } owner{&m, opt.freeAtExit};
-  u32 features = T.features & ~opt.noFeatures;
-  // 32-bit targets get the runtime helpers for 64-bit integers
-  if (!T.is64) {
-    extern const char* prelude32;
-    parseSource(m, "<builtin>", prelude32, (u32)std::string_view(prelude32).size());
+  u32 features = T.features & ~opt.noFeatures, W = T.wordBits();
+  // targets of narrower words get the runtime helpers for 64-bit integers
+  if (W < 64) {
+    extern const char* prelude32, *prelude32Float;
+    std::string p = std::string(prelude32) + (T.fpu ? prelude32Float : "");
+    char* text = (char*)malloc(p.size() + 1);
+    memcpy(text, p.c_str(), p.size() + 1);
+    parseSource(m, "<builtin>", text, (u32)p.size(), true);
   }
-  // and targets without multiplication or division those for words
+  // and targets without multiplication or division those for words, 16-bit
+  // targets those for 32-bit division
   bool own = T.helpers();
-  if (!(features & FT_MUL) || (!(features & FT_DIV) && !own)) {
-    std::string soft = preludeSoft(T.is64, !(features & FT_MUL), !(features & FT_DIV) && !own);
+  if (!(features & FT_MUL) || (!(features & FT_DIV) && !own) || W < 32) {
+    std::string soft = preludeSoft(W, !(features & FT_MUL), !(features & FT_DIV) && !own);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
   // and those without square root or fused multiply-add the float helpers
   if (own) parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
-  if ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA)) {
+  if (T.fpu && ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA))) {
     std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA));
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
@@ -134,10 +181,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcToks.clear();
   srcIds.clear();
   exitOnErrors();
-  sema(m, T.is64 ? 8 : 4, T.maxAlign, !opt.object);
+  sema(m, W / 8, T.maxAlign, !opt.object);
   exitOnErrors();
 
-  M.wordBits = T.is64 ? 64 : 32;
+  M.wordBits = W;
+  M.syscallFn = T.syscallFn;
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
@@ -153,30 +201,24 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   exitOnErrors();
   if (opt.optLevel) { inlineCalls(M, !opt.object); promoteArgs(M); }
   escapeAnalysis(M, !opt.object);
-  if (M.wordBits == 32)
-    for (IRFunc* f : M.funcs) legalize(M, f);
-  for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
-  for (IRFunc* f : M.funcs) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
-  if (opt.dumpIr) irPrint(M, stdout);
-
-  // a program emits the functions reachable from main, an object those
-  // reachable from its pub functions
-  Vec<u8> live;
-  live.resize(M.funcs.n);
-  Vec<u32> work;
-  for (IRFunc* f : M.funcs)
-    if (opt.object ? f->exported : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
-  // and those whose addresses are in data
-  for (const Global& g : M.globals)
-    for (const GlobalRef& r : g.refs)
-      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
-  while (work.n) {
-    IRFunc* f = M.funcs[work.back()];
-    work.pop();
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+  // without floating point, functions with float operations that nothing
+  // reaches are left out (the runtime's printing), the others are errors
+  Vec<u8> live, done;
+  done.resize(M.funcs.n);
+  done.fill(1);
+  if (!T.fpu) {
+    reach(M, opt.object, true, live);
+    noFloats(M, T, live, done);
   }
+  if (W < 64)
+    for (IRFunc* f : M.funcs)
+      if (done[f->index]) legalize(M, f);
+  for (IRFunc* f : M.funcs)
+    if (done[f->index]) optimize(M, f, opt.optLevel);
+  for (IRFunc* f : M.funcs)
+    if (done[f->index]) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
+  if (opt.dumpIr) irPrint(M, stdout, &done);
+  reach(M, opt.object, false, live);
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);

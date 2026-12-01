@@ -234,7 +234,7 @@ struct Opt {
         changed = true;
         return true;
       }
-      if (!isFloatTy(a->ty) && i->ty != IT_I64) {
+      if (!isFloatTy(a->ty) && !isWideTy(i->ty)) {
         // x - c becomes x + -c, so equal sums meet in CSE
         if (i->op == Op::Sub && isC(b)) {
           setArg(i, 1, constBefore(i, canonW((i64)(0 - (u64)b->imm), M.wordBits), b->ty));

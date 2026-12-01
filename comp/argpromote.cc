@@ -142,7 +142,7 @@ struct Promoter {
     else {
       r.multi = true;
       for (u8 t : rts) {
-        u8 size = isFloatTy(t) ? (t == IT_F32 ? 4 : 8) : t == IT_I64 ? 8 : (u8)(M.wordBits / 8);
+        u8 size = isFloatTy(t) ? (t == IT_F32 ? 4 : 8) : isWideTy(t) ? (u8)(t == IT_I64 ? 8 : 4) : (u8)(M.wordBits / 8);
         r.leaves.push(AbiLeaf{r.size, size, isFloatTy(t) ? (u8)AK_FLOAT : (u8)AK_UINT});
         r.size += 8;
       }

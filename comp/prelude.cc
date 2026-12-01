@@ -1,9 +1,9 @@
-// rivr - builtin runtime support in rivr, compiled into programs for 32-bit targets
+// rivr - builtin runtime support in rivr, compiled into programs for 32- and 16-bit targets
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // 64-bit division and int/float conversions for targets whose words are
-// 32 bits, called by legalization; the names follow libgcc. Functions not
+// narrower, called by legalization; the names follow libgcc. Functions not
 // reachable from main are not emitted.
 #include "util.h"
 #include <string>
@@ -53,7 +53,10 @@ fn i64 __moddi3(i64 a, i64 b) {
     if (a < 0) r = 0 - r;
     return r as i64;
 }
+)RIVR";
 
+// int/float conversions, for targets with floating point
+const char* prelude32Float = R"RIVR(
 // both halves convert exactly, the sum rounds once
 fn f64 __floatundidf(u64 x) return ((x >> 32) as u32) as f64 * 4294967296.0 + (x as u32) as f64;
 
@@ -152,25 +155,28 @@ fn $I __mod$S3($I a, $I b) {
 }
 )RIVR";
 
-static void instantiate(std::string& out, const char* tmpl, bool w64) {
+static void instantiate(std::string& out, const char* tmpl, u32 bits) {
+  std::string b = std::to_string(bits);
   for (const char* p = tmpl; *p; p++) {
     if (*p != '$') { out += *p; continue; }
     switch (*++p) {
-    case 'U': out += w64 ? "u64" : "u32"; break;
-    case 'I': out += w64 ? "i64" : "i32"; break;
-    case 'B': out += w64 ? "64" : "32"; break;
-    case 'S': out += w64 ? "di" : "si"; break;
+    case 'U': out += "u" + b; break;
+    case 'I': out += "i" + b; break;
+    case 'B': out += b; break;
+    case 'S': out += bits == 64 ? "di" : bits == 32 ? "si" : "hi"; break;
     default: fatal("internal: bad soft prelude template");
     }
   }
 }
 
-std::string preludeSoft(bool w64, bool mul, bool div) {
+std::string preludeSoft(u32 wordBits, bool mul, bool div) {
   std::string s;
-  if (mul) instantiate(s, softMul, w64);
-  if (div) instantiate(s, softDiv, w64);
-  // 64-bit products of 32-bit targets, called by legalization
-  if (mul && !w64) instantiate(s, softMul, true);
+  if (mul) instantiate(s, softMul, wordBits);
+  if (div) instantiate(s, softDiv, wordBits);
+  // wider products and 32-bit division of narrower words, called by legalization
+  for (u32 b = 2 * wordBits; b <= 64; b *= 2)
+    if (mul) instantiate(s, softMul, b);
+  if (wordBits < 32) instantiate(s, softDiv, 32);
   return s;
 }
 

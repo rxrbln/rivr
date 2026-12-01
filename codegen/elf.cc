@@ -44,7 +44,8 @@ struct Sec {
   bool fixed;           // loaded at off, the others follow in order
 };
 struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; };
-struct Seg { u32 type, flags; u64 off, va, size, mem = 0; };  // mem: memory size above size
+// mem: memory size above size; pa: the load address where it differs (Harvard)
+struct Seg { u32 type, flags; u64 off, va, size, mem = 0, pa = ~0ull; };
 
 // sections and symbols of one ELF file; locals precede globals in .symtab
 struct ElfFile {
@@ -86,7 +87,7 @@ struct ElfFile {
   void phdr(Out& o, const Seg& s) {
     o.u32_(s.type);
     if (is64) o.u32_(s.flags);
-    o.word(s.off); o.word(s.va); o.word(s.va); o.word(s.size); o.word(s.mem > s.size ? s.mem : s.size);
+    o.word(s.off); o.word(s.va); o.word(s.pa != ~0ull ? s.pa : s.va); o.word(s.size); o.word(s.mem > s.size ? s.mem : s.size);
     if (!is64) o.u32_(s.flags);
     o.word(s.type == PT_LOAD ? T.pageSize : 16);
   }
@@ -177,6 +178,12 @@ void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend) {
 void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   ElfFile e(T);
   u64 textOff = T.pageSize, roOff = textOff + (L.roVA - L.textVA), dataOff = textOff + (L.dataVA - L.textVA);
+  // Harvard: the data image follows the text in the file as in the code memory
+  if (T.dataVA) {
+    textOff = 256;
+    roOff = textOff + (L.loadVA - L.textVA);
+    dataOff = roOff + (L.dataVA - L.roVA);
+  }
   bool hasRo = roBytes(o) > 0, hasData = o.data.n || o.bss;
   Vec<DebugSection> dbg;
   if (debug) buildDwarf(o, T, L, dbg);
@@ -213,6 +220,12 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
 
   Vec<Seg> segs;
   segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
+  if (T.dataVA) {
+    u64 img = L.bssVA - L.roVA;
+    if (img + o.bss) segs.push(Seg{PT_LOAD, PF_R | PF_W, roOff, L.roVA, img, img + o.bss, L.loadVA});
+    e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
+    return;
+  }
   if (hasRo) segs.push(Seg{PT_LOAD, PF_R, roOff, L.roVA, roBytes(o)});
   // writable data and the zeroed rest in memory
   // without file bytes (only .bss) at offset 0, within the file and page aligned like dataVA
@@ -319,7 +332,7 @@ static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
 }
 
 bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
-  Layout L = layoutAt(o, base + T.pageSize, T.pageSize);
+  Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutAt(o, base + T.pageSize, T.pageSize);
   link(o, T, L);
   Vec<u8> img;
   buildElf(img, o, T, L, debug);

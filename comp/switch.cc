@@ -179,7 +179,7 @@ struct Lower {
     t->args.clear();
     t->dead = true; irEpoch++;
     b->insts.pop();
-    i64 lo = M.wordBits == 64 ? INT64_MIN : INT32_MIN, hi = M.wordBits == 64 ? INT64_MAX : INT32_MAX;
+    i64 lo = canonW((i64)(1ull << (M.wordBits - 1)), M.wordBits), hi = canonW((i64)((1ull << (M.wordBits - 1)) - 1), M.wordBits);
     if (!ranges.n) br(b, def);
     else {
       cluster();
