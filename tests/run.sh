@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -57,6 +57,8 @@ runner() {
 	arm) m=arm ;;
 	alpha) m=alpha ;;
 	mips|mipsel|mips64|mips64el) m=$1 ;;
+	sparc) m=sparc ;;
+	sparc64) m=sparc64 ;;
 	esac
 	# 32-bit ARM machines name their architecture version
 	hm=$(uname -m) rm=$REMOTE_M
@@ -73,7 +75,7 @@ runner() {
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
 # MIPS o32 user space ends at 2 GB
 high_base() {
-	case $1 in ppc|arm) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
 	mips|mipsel) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
@@ -116,7 +118,8 @@ vector_variants() {
 # (likewise) $ALPHA_LD and $ALPHA_CC: without them the obj mode is skipped
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
-obj_ld() { case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;; alpha) echo "$ALPHA_LD" ;; *) echo ld.lld ;; esac; }
+# ld.lld has no 32-bit SPARC: its objects only with a GNU ld in $SPARC32_LD
+obj_ld() { case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;; alpha) echo "$ALPHA_LD" ;; sparc) echo "$SPARC32_LD" ;; *) echo ld.lld ;; esac; }
 obj_cc() { case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" ;; alpha) echo "$ALPHA_CC" ;; *) echo "clang --target=$(clang_target $1)" ;; esac; }
 
 # clang triple of a target, for C code calling rivr objects
@@ -131,6 +134,8 @@ clang_target() {
 	arm) echo "armv7a-linux-gnueabihf -marm -mfpu=vfpv3-d16" ;;
 	mips|mipsel) echo "$1-linux-gnu -march=mips2 -mno-abicalls -G0" ;;
 	mips64|mips64el) echo "$1-linux-gnuabi64 -march=mips4 -mno-abicalls -G0" ;;
+	sparc) echo sparc-linux-gnu ;;
+	sparc64) echo sparc64-linux-gnu ;;
 	esac
 }
 
@@ -298,7 +303,7 @@ for TARGET in $TARGETS; do
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info
-		if command -v $(obj_ld $TARGET) > /dev/null; then
+		if [ -n "$(obj_ld $TARGET)" ] && command -v $(obj_ld $TARGET) > /dev/null; then
 			pass=0 fail=0
 			MODE=obj
 			run_all

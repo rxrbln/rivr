@@ -133,12 +133,26 @@ int check(void) {
   union UFD ufd; ufd.d = 1.5 * k;
   struct SU su; su.x = 1.0f * k; su.u.b[0] = 2.0f; su.u.b[1] = 3.0f;
   if (takeUF(uf) != 21.0) return 35;
+#if defined(__sparc__) && defined(__arch64__)
+  // the V9 ABI (GCC) passes and returns unions in integer registers, clang
+  // unions of a float member in float registers: called as their images
+  if (((long long (*)(long long))takeUD)(ud.i) != 42) return 36;
+  union { union UFD u; long long i; } pun;
+  pun.u = ufd;
+  if (((double (*)(long long))takeUFD)(pun.i) != 3.0) return 37;
+#else
   if (takeUD(ud) != 42) return 36;
   if (takeUFD(ufd) != 3.0) return 37;
+#endif
   if (takeSU(su) != 321.0) return 38;
   union UF ruf = makeUF(1.5f * k);
   if (ruf.b[0] != 1.5f || ruf.b[1] != 3.0f) return 39;
+#if defined(__sparc__) && defined(__arch64__)
+  union UD rud;
+  rud.i = ((long long (*)(double))makeUD)(2.5 * k);
+#else
   union UD rud = makeUD(2.5 * k);
+#endif
   if (rud.d != 2.5) return 40;
   struct SU rsu = makeSU(1.0f * k);
   if (rsu.x != 1.0f || rsu.u.b[0] != 2.0f || rsu.u.b[1] != 3.0f) return 41;
@@ -173,4 +187,9 @@ __asm__(".globl __start\n__start:\n daddiu $sp, $sp, -16\n jal check\n move $4, 
 #else
 __asm__(".globl __start\n__start:\n addiu $sp, $sp, -16\n jal check\n move $4, $2\n li $2, 4001\n syscall\n");
 #endif
+#elif defined(__sparc__) && defined(__arch64__)
+// a frame: the window save area and argument words
+__asm__(".globl _start\n_start:\n add %sp, -192, %sp\n call check\n nop\n mov 1, %g1\n ta 0x6d\n");
+#elif defined(__sparc__)
+__asm__(".globl _start\n_start:\n add %sp, -96, %sp\n call check\n nop\n mov 1, %g1\n ta 0x10\n");
 #endif

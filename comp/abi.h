@@ -8,8 +8,9 @@
 // IT_VOID) of size bytes with its scalar fields (leaves) in order; those of
 // unions overlap.
 enum AbiKind : u8 { AK_INT, AK_UINT, AK_FLOAT };
-// field: one of the aggregate's own fields, not in an inner struct or array
-struct AbiLeaf { u32 off; u8 size; u8 kind; bool field = true; };
+// field: one of the aggregate's own fields, not in an inner struct or array;
+// in: within an array (1) or a union (2), integers to SPARC V9
+struct AbiLeaf { u32 off; u8 size; u8 kind; bool field = true; u8 in = 0; };
 struct AbiArg {
   u8 ty = IT_VOID;
   u32 size = 0;

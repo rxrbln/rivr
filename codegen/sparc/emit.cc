@@ -1,0 +1,544 @@
+// rivr - SPARC register windows, frame layout, branch relaxation and encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "sparc.h"
+#include "codegen/emit.h"
+
+namespace sparc {
+
+static const char* names[OP_COUNT] = {
+  "add", "sub", "and", "or", "xor", "andn", "orn", "xnor", "sll", "srl", "sra", "sllx", "srlx", "srax",
+  "umul", "smul", "mulx", "udivx", "sdivx", "udiv", "sdiv", "mulhu", "mov", "sethi", "cmp", "addx", "subx",
+  "setcc", "movcc", "fmovcc", "ldub", "ldsb", "lduh", "ldsh", "lduw", "ldsw", "ldx", "stb", "sth", "stw", "stx",
+  "ldf", "lddf", "stf", "stdf", "bcc", "fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "fcmp",
+  "fito", "fxto", "ftoi", "ftox", "fstod", "fdtos", "ta", "save",
+  "mov", "fmov", "la", "laf", "lab", "ba", "jmp", "call", "callr", "ret", "entry",
+};
+
+const u32 NOP = 0x01000000;
+// a call or leaf return whose delay slot holds the instruction after it
+const i64 CALL_AGG = 0x1000, CALL_FILLED = 0x2000, RET_FILLED = 4;
+
+SPARC::SPARC(bool w64) : v9(w64) {
+  name = v9 ? "sparc64" : "sparc";
+  bigEndian = true;
+  is64 = v9;
+  elfMachine = v9 ? 43 : 2;  // EM_SPARCV9, EM_SPARC
+  elfFlags = 0;              // V9: total store order, no UltraSPARC extensions
+  elfAbs32 = 23;             // R_SPARC_UA32
+  elfAbsWord = v9 ? 54 : 23; // R_SPARC_UA64
+  pageSize = v9 ? 0x2000 : 0x1000;
+  baseAddr = 0x100000;
+  cc = v9 ? CC_SPARC64 : CC_SPARC32;
+  // the CFA is the caller's stack pointer (biased on V9), the return
+  // address in %o7, after a save in %i7
+  dwarfSP = SP;
+  dwarfRA = O7;
+  cfaEntry = v9 ? (i32)BIAS64 : 0;
+  // V8 hardware multiply and divide (umul/smul/udiv/sdiv with %y), V9
+  // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  if (v9) features |= FT_SELECT | FT_CMP32;
+  // outs and globals are caller saved; the locals and ins belong to the
+  // function's own window, saved by save and restore
+  for (u32 r = 0; r < 6; r++) { ri.order[RC_INT].push(O0 + r); ri.allocatable.set(O0 + r); ri.callerSaved.set(O0 + r); }
+  for (u32 r = G2; r <= G3; r++) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r = 0; r < 8; r++) { ri.order[RC_INT].push(L0 + r); ri.allocatable.set(L0 + r); }
+  for (u32 r = 0; r < 6; r++) { ri.order[RC_INT].push(I0 + r); ri.allocatable.set(I0 + r); }
+  for (u32 r = G1; r <= G4; r++) ri.callerSaved.set(r);
+  ri.callerSaved.set(O7);
+  ri.scratch[RC_INT][0] = G1;
+  ri.scratch[RC_INT][1] = G4;
+  // all FPRs are caller saved; %d28 and %d30 are spill scratch
+  for (u32 k = 0; k < 16; k++) {
+    ri.cls[F0 + k] = RC_FP;
+    ri.callerSaved.set(F0 + k);
+    if (k < 14) { ri.order[RC_FP].push(F0 + k); ri.allocatable.set(F0 + k); }
+  }
+  ri.scratch[RC_FP][0] = F14;
+  ri.scratch[RC_FP][1] = F15;
+}
+
+void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  // aux bits 0-5 the integer argument or result registers, 6-21 the doubles
+  u32 base = m.imm & RET_LEAF ? O0 : I0;
+  switch (m.op) {
+  case P_FMV:
+    if (m.imm & FMV_MERGE) uses.push(m.r[0]);
+    break;
+  case P_ENTRY:
+    for (u32 k = 0; k < 22; k++)
+      if (m.aux >> k & 1) defs.push(k < 6 ? base + k : F0 + k - 6);
+    break;
+  case P_CALL: case P_CALLR:
+    for (u32 k = 0; k < 22; k++)
+      if (m.aux >> k & 1) uses.push(k < 6 ? O0 + k : F0 + k - 6);
+    for (u32 k = 0; k < 6; k++) defs.push(O0 + k);
+    for (u32 k = 0; k < 8; k++) defs.push(F0 + k);
+    clobber = true;
+    break;
+  case TA:
+    uses.push(G1);
+    for (u32 k = 0; k < m.aux; k++) uses.push(O0 + k);
+    defs.push(O0);
+    clobber = true;
+    break;
+  case P_RET:
+    for (u32 k = 0; k < 22; k++)
+      if (m.aux >> k & 1) uses.push(k < 6 ? base + k : F0 + k - 6);
+    break;
+  default: break;
+  }
+}
+
+MInst SPARC::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : v9 ? LDX : LDUW, reg, SP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst SPARC::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : v9 ? STX : STW, SP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool SPARC::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV && !(m.op == P_FMV && !(m.imm & ~(i64)FMV_SINGLE))) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+// register + register addressing, without shift
+MInst SPARC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
+  if (shift) fatal("internal: shifted index");
+  return mR(ADD, d, base, index);
+}
+
+static bool isMem(u16 op) { return op >= LDUB && op <= STDF; }
+static bool isAlu(u16 op) { return op <= SDIVX || op == MOVI || op == SETHI; }
+
+// one instruction that may run in a delay slot: no transfer, no %o7
+static bool slotable(const MInst& m, bool v9) {
+  if (m.flags & MF_DBG || m.cfi) return false;
+  if (isAlu(m.op) || m.op == P_MV) return m.op == SETHI || m.nu != 1 || m.op == MOVI || fits13(m.imm);
+  if (isMem(m.op)) return m.index || fits13(m.imm);
+  if (m.op == P_FMV) return v9 || m.imm & FMV_SINGLE;
+  return false;
+}
+
+// A function without calls, stack slots and windowed registers is a leaf:
+// it runs in its caller's window, the ins it was allocated to are the
+// outs. Others save a window at the entry: the save renames the registers,
+// so it cannot move to a later save point (no shrink-wrapping).
+void SPARC::finalize(MFunc& f) {
+  RegSet used;
+  Vec<u32> uses, defs;
+  bool clob;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_DBG) continue;
+      uses.clear();
+      defs.clear();
+      operands(m, uses, defs, clob);
+      for (u32 r : uses) used.set(r);
+      for (u32 r : defs) used.set(r);
+    }
+  bool leaf = !f.hasCalls && !f.slots.n && !f.outArgs;
+  for (u32 r = O0; r < I0 && leaf; r++) leaf = !used.has(r);
+  i64 bias = v9 ? BIAS64 : 0, F = 0;
+  if (!leaf) {
+    // the register window save area, V8's aggregate result word, the
+    // argument dump area, outgoing arguments, then the slots
+    i64 off = (v9 ? 176 : 92) + f.outArgs;
+    for (MSlot& s : f.slots) {
+      off = alignUp(off, s.align);
+      s.offset = bias + off;
+      off += s.size;
+    }
+    F = alignUp(off, v9 ? 16 : 8);
+    if (F > INT32_MAX / 2) fatal("stack frame of '%s' too large", S(f.name));
+  }
+  f.frameSize = F;
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0, slot = ~0u; k < b.insts.n; k++) {
+      MInst& m = b.insts[k];
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += bias;
+      m.flags &= MF_DBG;
+      if (leaf) {
+        u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
+        for (u32 j = 0; j < n; j++)
+          if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG)) m.r[j] -= I0 - O0;
+        if (m.op == P_ENTRY || m.op == P_RET) m.imm |= RET_LEAF;
+      }
+      // the instruction before a call or a leaf return into its delay slot
+      bool cti = (m.op == P_CALL || m.op == P_CALLR) && !(m.imm & CALL_AGG);
+      // (past debug markers, so -g keeps the code)
+      u32 j = k;
+      while (j && b.insts[j - 1].flags & MF_DBG) j--;
+      if (!(cti || (leaf && m.op == P_RET)) || !j || j - 1 == slot || !slotable(b.insts[j - 1], v9)) continue;
+      MInst p = b.insts[j - 1];
+      bool ok = true;
+      for (u32 q = 0; q < p.nd; q++) ok &= !(m.op == P_CALLR && p.r[q] == m.r[0]);
+      if (!ok) continue;
+      m.imm |= cti ? CALL_FILLED : RET_FILLED;
+      for (u32 q = j - 1; q < k; q++) b.insts[q] = b.insts[q + 1];
+      b.insts[k] = p;
+      slot = k;
+    }
+  if (leaf) return;
+  MInst s = mP(SAVE);
+  s.imm = -F;
+  s.line = f.line;
+  s.file = f.file;
+  s.cfi = CFI_WINDOW;
+  s.creg = FP;
+  s.coff = I7;
+  f.blocks[0].insts.insert(1, s);
+}
+
+// %r0-%r31 are 0-31, %f0-%f31 32-63
+u32 SPARC::dwarfReg(u32 r) { return r >= F0 ? 32 + 2 * (r - F0) : r; }
+
+static u32 f3(u32 op, u32 rd, u32 op3, u32 rs1, u32 rs2) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | rs2; }
+static u32 f3i(u32 op, u32 rd, u32 op3, u32 rs1, i64 imm) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | 1u << 13 | ((u32)imm & 0x1fff); }
+static u32 fpop(u32 op3, u32 opf, u32 rd, u32 rs1, u32 rs2) { return 2u << 30 | rd << 25 | op3 << 19 | rs1 << 14 | opf << 5 | rs2; }
+// the hardware number of a single: the even half of a double, or its odd one
+static u32 fr(u32 r, bool odd = false) { return 2 * (r - F0) + odd; }
+
+namespace {
+struct SparcEmitter : Emitter {
+  bool v9, leaf;
+  SparcEmitter(MFunc& fn, Obj& ob, bool w64) : Emitter(fn, ob, true), v9(w64), leaf(!fn.frameSize) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == BICC; }
+  void invert(MInst& m) override { m.imm ^= 8; }
+  static bool fitsDisp(i64 d, u32 bits) { return d >= -(1ll << (bits + 1)) && d < (1ll << (bits + 1)); }
+  u8 relax(const MInst& m, i64 d) override {
+    if (m.op == P_J) {
+      if (!fitsDisp(d, 22)) fatal("branch out of range in '%s'", S(f.name));
+      return 0;
+    }
+    return fitsDisp(d, m.imm & CC_X ? 19 : 22) ? 0 : 1;
+  }
+
+  // Bicc (V8 and icc), BPcc on xcc (V9), FBfcc; d in bytes
+  void br(u32 c, i64 d, bool annul = false) {
+    u32 a = annul ? 1u << 29 : 0, cond = (c & 15) << 25;
+    if (c & CC_F) b32(a | cond | 6u << 22 | ((u32)(d >> 2) & 0x3fffff));
+    else if (c & CC_X) b32(a | cond | 1u << 22 | 2u << 20 | 1u << 19 | ((u32)(d >> 2) & 0x7ffff));
+    else b32(a | cond | 2u << 22 | ((u32)(d >> 2) & 0x3fffff));
+  }
+  // a temporary for large offsets: %o7 is free in a window, %g1 in a leaf
+  u32 tmp() { return leaf ? G1 : O7; }
+  void set32(u32 r, u64 v) {
+    b32(r << 25 | 4u << 22 | (u32)((v >> 10) & 0x3fffff));
+    if (v & 0x3ff) b32(f3i(2, r, 0x02, r, (i64)(v & 0x3ff)));
+  }
+  void alu(u32 op3, const MInst& m, u32 x = 0) {
+    u32 d = m.r[0], a = m.r[1];
+    if (m.nu == 2) { b32(f3(2, d, op3, a, m.r[2]) | x); return; }
+    if (op3 >= 0x25 && op3 <= 0x27) { b32(f3(2, d, op3, a, (u32)m.imm & (x ? 63 : 31)) | 1u << 13 | x); return; }
+    if (fits13(m.imm)) { b32(f3i(2, d, op3, a, m.imm)); return; }
+    set32(tmp(), (u64)m.imm);
+    b32(f3(2, d, op3, a, tmp()));
+  }
+  // rd the data register, the address base + index or + imm
+  void mem(u32 op3, u32 rd, u32 base, const MInst& m) {
+    if (m.index) { b32(f3(3, rd, op3, base, m.r[m.index])); return; }
+    if (fits13(m.imm)) { b32(f3i(3, rd, op3, base, m.imm)); return; }
+    set32(tmp(), (u64)m.imm);
+    b32(f3(3, rd, op3, base, tmp()));
+  }
+  void ld(u32 op3, const MInst& m, bool fp) { mem(op3, fp ? fr(m.r[0]) : m.r[0], m.r[1], m); }
+  void sto(u32 op3, const MInst& m, bool fp) { mem(op3, fp ? fr(m.r[1]) : m.r[1], m.r[0], m); }
+  // MOVcc / FMOVcc condition fields: cc2 cc1 cc0 of icc, xcc, fcc0
+  static u32 ccSel(u32 c) { return c & CC_F ? 0 : c & CC_X ? 6 : 4; }
+  void movcc(u32 d, u32 c, u32 rs2, bool imm) {
+    u32 s = ccSel(c);
+    b32(f3(2, d, 0x2c, 0, 0) | (s >> 2) << 18 | (c & 15) << 14 | (imm ? 1u << 13 : 0) | (s & 3) << 11 | (rs2 & (imm ? 0x7ff : 31)));
+  }
+  void fmovcc(u32 d, u32 c, u32 rs2, bool single) {
+    b32(f3(2, d, 0x35, 0, rs2) | (c & 15) << 14 | ccSel(c) << 11 | (single ? 1u : 2u) << 5);
+  }
+  void fmov(u32 d, u32 s, bool single) {
+    if (d == s) return;
+    if (single || v9) { b32(fpop(0x34, single ? 0x01 : 0x02, d, 0, s)); return; }
+    b32(fpop(0x34, 0x01, d, 0, s));
+    b32(fpop(0x34, 0x01, d + 1, 0, s + 1));
+  }
+  // single operations, doubles on V8 by their high half and a move of the low one
+  void funary(u32 opfs, const MInst& m) {
+    u32 d = fr(m.r[0]), a = fr(m.r[1]);
+    if (m.imm || v9) { b32(fpop(0x34, opfs + !m.imm, d, 0, a)); return; }
+    b32(fpop(0x34, opfs, d, 0, a));
+    if (d != a) b32(fpop(0x34, 0x01, d + 1, 0, a + 1));
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    switch (m.op) {
+    case ADD: alu(0x00, m); break;
+    case SUB: alu(0x04, m); break;
+    case AND: alu(0x01, m); break;
+    case OR: alu(0x02, m); break;
+    case XOR: alu(0x03, m); break;
+    case ANDN: alu(0x05, m); break;
+    case ORN: alu(0x06, m); break;
+    case XNOR: alu(0x07, m); break;
+    case SLL: alu(0x25, m); break;
+    case SRL: alu(0x26, m); break;
+    case SRA: alu(0x27, m); break;
+    case SLLX: alu(0x25, m, 1u << 12); break;
+    case SRLX: alu(0x26, m, 1u << 12); break;
+    case SRAX: alu(0x27, m, 1u << 12); break;
+    case UMUL: alu(0x0a, m); break;
+    case SMUL: alu(0x0b, m); break;
+    case MULX: alu(0x09, m); break;
+    case UDIVX: alu(0x0d, m); break;
+    case SDIVX: alu(0x2d, m); break;
+    // %y is the upper dividend word; it is written three instructions ahead
+    case UDIV: case SDIV:
+      b32(m.op == SDIV ? f3(2, 0, 0x30, m.r[3], G0) : f3(2, 0, 0x30, G0, G0));
+      b32(NOP); b32(NOP); b32(NOP);
+      b32(f3(2, d, m.op == SDIV ? 0x0f : 0x0e, a, b));
+      break;
+    case MULHU:
+      b32(f3(2, G0, 0x0a, a, b));
+      b32(f3(2, d, 0x28, 0, 0));       // rd %y
+      break;
+    case MOVI: b32(f3i(2, d, 0x02, G0, m.imm)); break;
+    case SETHI: b32(d << 25 | 4u << 22 | ((u32)m.imm & 0x3fffff)); break;
+    case CMP:
+      if (m.nu == 2) b32(f3(2, G0, 0x14, d, a));
+      else b32(f3i(2, G0, 0x14, d, m.imm));
+      break;
+    case ADDX: b32(f3i(2, d, 0x08, a, m.imm)); break;
+    case SUBX: b32(f3i(2, d, 0x0c, a, m.imm)); break;
+    // V9 conditional moves; V8 equality and unsigned order from the carry,
+    // the rest over a branch whose delay slot sets 1
+    case SETCC: {
+      u32 c = (u32)m.imm;
+      if (v9) { b32(f3i(2, d, 0x02, G0, 0)); movcc(d, c, 1, true); break; }
+      if (!(c & CC_F) && (c & 15) == C_CS) { b32(f3i(2, d, 0x08, G0, 0)); break; }
+      if (!(c & CC_F) && (c & 15) == C_CC) { b32(f3i(2, d, 0x0c, G0, -1)); break; }
+      br(c, 12);
+      b32(f3i(2, d, 0x02, G0, 1));
+      b32(f3i(2, d, 0x02, G0, 0));
+      break;
+    }
+    case MOVCC: {
+      u32 c = (u32)m.imm;
+      if (d == a && d == b) break;
+      if (d == a) { movcc(d, c ^ 8, b, false); break; }
+      if (d != b) b32(f3(2, d, 0x02, G0, b));
+      movcc(d, c, a, false);
+      break;
+    }
+    case FMOVCC: {
+      u32 c = (u32)m.imm & 0xff;
+      bool s = m.imm & 0x100;
+      u32 fd = fr(d), fa = fr(a), fb = fr(b);
+      if (fd == fa && fd == fb) break;
+      if (fd == fa) { fmovcc(fd, c ^ 8, fb, s); break; }
+      fmov(fd, fb, s);
+      fmovcc(fd, c, fa, s);
+      break;
+    }
+    case LDUB: ld(0x01, m, false); break;
+    case LDSB: ld(0x09, m, false); break;
+    case LDUH: ld(0x02, m, false); break;
+    case LDSH: ld(0x0a, m, false); break;
+    case LDUW: ld(0x00, m, false); break;
+    case LDSW: ld(0x08, m, false); break;
+    case LDX: ld(0x0b, m, false); break;
+    case STB: sto(0x05, m, false); break;
+    case STH: sto(0x06, m, false); break;
+    case STW: sto(0x04, m, false); break;
+    case STX: sto(0x0e, m, false); break;
+    case LDF: ld(0x20, m, true); break;
+    case LDDF: ld(0x23, m, true); break;
+    case STF: sto(0x24, m, true); break;
+    case STDF: sto(0x27, m, true); break;
+    case BICC: {
+      i64 dd = dest(m) - here;
+      if (st == 0) { br((u32)m.imm, dd); b32(NOP); break; }
+      // the inverted condition skips an annulled jump
+      br((u32)m.imm ^ 8, 12);
+      b32(NOP);
+      b32(1u << 29 | C_ALWAYS << 25 | 2u << 22 | ((u32)((dd - 8) >> 2) & 0x3fffff));
+      break;
+    }
+    case FADD: case FSUB: case FMUL: case FDIV: {
+      static const u32 opf[] = {0x41, 0x45, 0x49, 0x4d};
+      b32(fpop(0x34, opf[m.op - FADD] + !m.imm, fr(d), fr(a), fr(b)));
+      break;
+    }
+    case FNEG: funary(0x05, m); break;
+    case FABS: funary(0x09, m); break;
+    case FSQRT: b32(fpop(0x34, m.imm ? 0x29 : 0x2a, fr(d), 0, fr(a))); break;
+    // V8 needs an instruction between fcmp and the branch on its result
+    case FCMP:
+      b32(fpop(0x35, m.imm ? 0x51 : 0x52, 0, fr(d), fr(a)));
+      if (!v9) b32(NOP);
+      break;
+    case FITO: b32(fpop(0x34, m.imm ? 0xc4 : 0xc8, fr(d), 0, fr(a))); break;
+    case FXTO: b32(fpop(0x34, m.imm ? 0x84 : 0x88, fr(d), 0, fr(a))); break;
+    case FTOI: b32(fpop(0x34, m.imm ? 0xd1 : 0xd2, fr(d), 0, fr(a))); break;
+    case FTOX: b32(fpop(0x34, m.imm ? 0x81 : 0x82, fr(d), 0, fr(a))); break;
+    case FSTOD: b32(fpop(0x34, 0xc9, fr(d), 0, fr(a))); break;
+    case FDTOS: b32(fpop(0x34, 0xc6, fr(d), 0, fr(a))); break;
+    // Linux: the carry flags an error with a positive errno, negated in
+    // the annulled delay slot of the branch taken on errors only (V9 64-bit
+    // processes: the carry of xcc, as glibc tests it)
+    case TA:
+      b32(0x91d02000 | (v9 ? 0x6d : 0x10));
+      br(C_CS | (v9 ? CC_X : 0), 8, true);
+      b32(f3(2, O0, 0x04, G0, O0));
+      break;
+    case SAVE:
+      if (fits13(m.imm)) { b32(f3i(2, SP, 0x3c, SP, m.imm)); break; }
+      set32(G1, (u64)-m.imm);
+      b32(f3(2, G1, 0x04, G0, G1));
+      b32(f3(2, SP, 0x3c, SP, G1));
+      break;
+    case P_MV: b32(f3(2, d, 0x02, G0, a)); break;
+    case P_FMV: {
+      u32 fd = fr(d, m.imm & FMV_ODDDST), fa = fr(a, m.imm & FMV_ODDSRC);
+      fmov(fd, fa, m.imm & FMV_SINGLE);
+      break;
+    }
+    // V8 absolute, V9 PC-relative: rd %pc and a sign extended 32-bit offset
+    case P_LA: case P_LAF: {
+      u8 sk = m.op == P_LAF ? (u8)RS_FUNC : (u8)RS_DATA;
+      if (!v9) {
+        reloc(REL_HI22_LO10, sk, m.sym);
+        b32(d << 25 | 4u << 22);
+        b32(f3i(2, d, 0x02, d, 0));
+        break;
+      }
+      b32(f3(2, d, 0x28, 5, 0));
+      reloc(REL_PC22_PC10, sk, m.sym);
+      b32(a << 25 | 4u << 22);
+      b32(f3i(2, a, 0x02, a, 0));
+      b32(f3i(2, a, 0x27, a, 0));
+      b32(f3(2, d, 0x00, d, a));
+      break;
+    }
+    case P_LAB: {
+      if (!v9) {
+        reloc(REL_HI22_LO10, RS_FUNC, f.index, dest(m));
+        b32(d << 25 | 4u << 22);
+        b32(f3i(2, d, 0x02, d, 0));
+        break;
+      }
+      u64 off = (u64)(dest(m) - here);
+      b32(f3(2, d, 0x28, 5, 0));
+      b32(a << 25 | 4u << 22 | (u32)((off >> 10) & 0x3fffff));
+      b32(f3i(2, a, 0x02, a, (i64)(off & 0x3ff)));
+      b32(f3(2, d, 0x00, d, a));
+      break;
+    }
+    case P_J: b32(1u << 29 | C_ALWAYS << 25 | 2u << 22 | ((u32)((dest(m) - here) >> 2) & 0x3fffff)); break;
+    case P_JR: b32(f3i(2, G0, 0x38, d, 0)); b32(NOP); break;
+    case P_CALL: case P_CALLR:
+      if (m.op == P_CALL) { reloc(REL_WDISP30, RS_FUNC, m.sym); b32(1u << 30); }
+      else b32(f3i(2, O7, 0x38, d, 0));
+      if (!(m.imm & CALL_FILLED)) b32(NOP);
+      // V8 aggregate results: the callee returns past unimp size
+      if (m.imm & CALL_AGG) b32((u32)m.imm & 0xfff);
+      break;
+    case P_RET: {
+      i64 to = m.imm & RET_AGG ? 12 : 8;
+      if (m.imm & RET_LEAF) { b32(f3i(2, G0, 0x38, O7, to)); if (!(m.imm & RET_FILLED)) b32(NOP); break; }
+      b32(f3i(2, G0, 0x38, I7, to));
+      b32(f3(2, G0, 0x3d, G0, G0));    // restore
+      break;
+    }
+    case P_ENTRY: break;
+    }
+  }
+};
+} // namespace
+
+void SPARC::emit(MFunc& f, Obj& o) {
+  SparcEmitter e(f, o, v9);
+  e.run();
+}
+
+// a frame for main (its window's save area and argument words), the
+// exit code main's result (V8 i64: the low word)
+void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  auto put = [&](u32 w) { putN(o.text, w, 4, true); };
+  o.startOff = o.text.n;
+  put(f3i(2, SP, 0x00, SP, v9 ? -192 : -96));
+  o.relocs.push(Reloc{o.text.n, REL_WDISP30, RS_FUNC, mainIdx, 0});
+  put(1u << 30);
+  put(NOP);
+  if (mainTy == IT_I64 && !v9) put(f3(2, O0, 0x02, G0, O0 + 1));
+  if (mainTy == IT_VOID) put(f3i(2, O0, 0x02, G0, 0));
+  put(f3i(2, G1, 0x02, G0, 1));
+  put(0x91d02000 | (v9 ? 0x6d : 0x10));
+  o.startSize = o.text.n - o.startOff;
+}
+
+void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 a = (u32)getN(&o.text[r.off], 4, true);
+  if (r.kind == REL_WDISP30) {
+    i64 d = (i64)(S - P);
+    if (v9 && (d < INT32_MIN || d > INT32_MAX)) fatal("call relocation out of range");
+    setN(&o.text[r.off], a | ((u32)(d >> 2) & 0x3fffffff), 4, true);
+    return;
+  }
+  u64 v = S;
+  if (r.kind == REL_PC22_PC10) {
+    // from the rd %pc before the sethi
+    i64 d = (i64)(S - (P - 4));
+    if (d < INT32_MIN || d > INT32_MAX) fatal("data relocation out of range");
+    v = (u64)d;
+  }
+  u32 b = (u32)getN(&o.text[r.off + 4], 4, true);
+  setN(&o.text[r.off], a | (u32)((v >> 10) & 0x3fffff), 4, true);
+  setN(&o.text[r.off + 4], b | (u32)(v & 0x3ff), 4, true);
+}
+
+// R_SPARC_WDISP30, HI22 and LO10, PC22 and PC10 relative to the rd %pc
+void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_WDISP30) { out.push(ElfReloc{r.off, 7, 0, false}); return; }
+  if (r.kind == REL_PC22_PC10) {
+    out.push(ElfReloc{r.off, 17, 4, false});
+    out.push(ElfReloc{r.off + 4, 16, 8, false});
+    return;
+  }
+  out.push(ElfReloc{r.off, 9, 0, false});
+  out.push(ElfReloc{r.off + 4, 12, 0, false});
+}
+
+const char* SPARC::opName(u16 op) { return names[op]; }
+
+const char* SPARC::regName(u32 r, char* buf) {
+  if (r >= F0 && r < F0 + 16) snprintf(buf, 16, "%%f%u", 2 * (r - F0));
+  else if (r < 32) snprintf(buf, 16, "%%%c%u", "goli"[r / 8], r % 8);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 SPARC::symKind(u16 op) {
+  if (op == P_J || op == BICC || op == P_LAB) return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace sparc
+
+Target* targetSPARC() { return new sparc::SPARC(false); }
+Target* targetSPARC64() { return new sparc::SPARC(true); }
