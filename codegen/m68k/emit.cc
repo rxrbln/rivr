@@ -17,7 +17,7 @@ static const char* names[OP_COUNT] = {
   "divsl", "divul", "mulul", "cmp", "cmpi", "tst", "scc", "bcc", "movei", "lea",
   "ld8u", "ld8s", "ld16u", "ld16s", "ld32", "st8", "st16", "st32", "sti8", "sti16", "sti32",
   "flds", "fldd", "fsts", "fstd", "fmovei", "fadd", "fsub", "fmul", "fdiv",
-  "fneg", "fabs", "fsqrt", "fintrz", "frnd", "fcmp", "fbcc", "fscc", "ffromi", "ftoi", "faddu32",
+  "fneg", "fabs", "fsqrt", "fintrz", "frnd", "ffix", "fcmp", "fbcc", "fscc", "ffromi", "ftoi", "faddu32",
   "trap", "leab", "jmpx", "movem.st", "movem.ld", "fmovem.st", "fmovem.ld",
   "add.m", "sub.m", "and.m", "or.m", "muls.m", "divs.m", "divu.m", "fadd.m", "fsub.m", "fmul.m", "fdiv.m",
   "cmp.m", "fcmp.m", "tst.m", "cmpi.m", "add.mr", "sub.mr", "and.mr", "or.mr", "eor.mr",
@@ -327,6 +327,92 @@ struct M68kEmitter : Emitter {
   // fmove.x and the general operations between float registers
   void fgen(u32 op, u32 d, u32 s) { b16(0xF200); b16(reg(s) << 10 | reg(d) << 7 | op); }
 
+  // -mieee: the double d = a op b (q, rounded to 53 bits in the extended
+  // exponent range) stored at slot imm rounds again where subnormal: wrong
+  // only where t = |q| 2^1074 is k + 1/2 and |q| is not the exact result.
+  // Then with B the integer significand of b (b = B 2^e), for a quotient
+  // P = |a| 2^-e and R = |q|, for a product P = |q| 2^-e and R = |a|,
+  // P / R - B = B (|exact| / |q| - 1) (or its inverse) lies in (-1, 1) and
+  // has the side of the exact result: P / R in extended precision decides
+  // where it is 1/4 or more from B, else the remainder of frem, exact as its
+  // quotient is B. The result is k or k + 1 times 2^-1074
+  void ffix(const MInst& m) {
+    u32 d = m.r[0], b = m.r[2], t[5], nt = 0;
+    for (u32 r = FP0; r < FP0 + 8 && nt < 5; r++)
+      if (r != d && r != b) t[nt++] = r;
+    Mem s, sa;
+    s.base = sa.base = SP;
+    s.disp = m.imm;
+    sa.disp = m.imm + 8 + 4 + 5 * 12;   // a, past the saved registers
+    auto fmem = [&](u32 op, u32 n, const Mem& x, u32 spec) { b16(0xF200 | ea(x)); b16(0x4000 | spec << 10 | reg(n) << 7 | op); ext(x); };
+    auto fimm = [&](u32 op, u32 n, u32 spec, u32 v) { b16(0xF23C); b16(0x4000 | spec << 10 | reg(n) << 7 | op); b32(v); };
+    auto fwd = [&](u32 opc) { b16(opc); u32 p = buf->n; b16(0); return p; };
+    auto land = [&](u32 p) { u32 x = buf->n - p; (*buf)[p] = (u8)(x >> 8); (*buf)[p + 1] = (u8)x; };
+    auto restore = [&]() {
+      for (u32 k = 5; k-- > 0;) { b16(0xF21F); b16(0x4800 | reg(t[k]) << 7); }  // fmove.x (sp)+
+      b16(0x201F);                                                              // move.l (sp)+, d0
+    };
+    b16(0xF200 | ea(s)); b16(0x6000 | 5u << 10 | reg(d) << 7); ext(s);   // fmove.d d, slot
+    b16(0xE8C0 | ea(s)); b16(1u << 6 | 11); ext(s);                       // bftst slot{1:11}: exponent
+    u32 normal = fwd(0x6600);                                             // bne.w
+    fgen(0x3A, FP0, d);                                                   // ftst d
+    u32 zero = fwd(0xF281);                                               // fbeq.w
+    b16(0x2F00);                                                          // move.l d0, -(sp)
+    for (u32 k = 0; k < 5; k++) { b16(0xF227); b16(0x6800 | reg(t[k]) << 7); }  // fmove.x -(sp)
+    fgen(0x18, t[0], d);                                                  // fabs: t = |q| 2^1074
+    fimm(0x26, t[0], 0, 1074);                                            // fscale.l
+    fgen(0x03, t[1], t[0]);                                               // fintrz: k
+    fgen(0x28, t[0], t[1]);                                               // fsub
+    fimm(0x38, t[0], 1, 0x3F000000);                                      // fcmp.s #0.5
+    u32 keep = fwd(0xF28E);                                               // fbne.w
+    fgen(0x1E, t[0], b);                                                  // fgetexp b
+    b16(0xF200); b16(0x6000 | reg(t[0]) << 7);                            // fmove.l to d0: e
+    b16(0x4480); b16(0x0680); b32(52);                                    // neg.l d0, addi.l #52
+    fgen(0x1F, t[0], b);                                                  // fgetman b
+    fgen(0x18, t[0], t[0]);                                               // fabs
+    fimm(0x26, t[0], 0, 52);                                              // fscale.l: B
+    if (m.aux) { fgen(0x18, t[3], d); fmem(0x18, t[2], sa, 5); }          // P = |q|, R = |a|
+    else { fmem(0x18, t[3], sa, 5); fgen(0x18, t[2], d); }                // P = |a|, R = |q|
+    b16(0xF200); b16(0x4000 | reg(t[3]) << 7 | 0x26);                     // fscale.l d0: P 2^(52 - e)
+    b16(0xF23C); b16(0x9000); b32(0);                                     // fmove.l #0, fpcr: extended
+    fgen(0x00, t[4], t[3]);                                               // fmove
+    fgen(0x20, t[4], t[2]);                                               // fdiv: P / R
+    fgen(0x28, t[4], t[0]);                                               // fsub B
+    b16(0xF23C); b16(0x9000); b32(0x80);                                  // fmove.l #$80, fpcr: double
+    fimm(0x38, t[4], 1, 0x3E800000);                                      // fcmp.s #0.25
+    u32 up1 = fwd(0xF282);                                                // fbogt.w
+    fimm(0x38, t[4], 1, 0xBE800000);                                      // fcmp.s #-0.25
+    u32 down1 = fwd(0xF284);                                              // fbolt.w
+    fgen(0x25, t[3], t[2]);                                               // frem: P - B R
+    fgen(0x3A, FP0, t[3]);                                                // ftst
+    u32 up2 = fwd(0xF282);                                                // fbogt.w
+    u32 exact = fwd(0xF281);                                              // fbeq.w: q exact, a tie
+    // P / R below B: the exact quotient is the smaller magnitude, the exact
+    // product the larger; above B the other way
+    land(down1);
+    if (m.aux) fimm(0x22, t[1], 1, 0x3F800000);                           // fadd.s #1.0
+    u32 build = fwd(0x6000);                                              // bra.w
+    land(up1);
+    land(up2);
+    if (!m.aux) fimm(0x22, t[1], 1, 0x3F800000);
+    land(build);
+    fimm(0x26, t[1], 0, (u32)-1074);                                      // fscale.l
+    fgen(0x3A, FP0, d);                                                   // ftst q: its sign
+    u32 pos = fwd(0xF283);                                                // fboge.w
+    fgen(0x1A, t[1], t[1]);                                               // fneg
+    land(pos);
+    fgen(0x00, d, t[1]);                                                  // fmove
+    restore();
+    u32 end = fwd(0x6000);                                                // bra.w
+    land(keep);
+    land(exact);
+    restore();
+    land(normal);
+    land(zero);
+    b16(0xF200 | ea(s)); b16(0x4000 | 5u << 10 | reg(d) << 7); ext(s);   // fmove.d slot, d
+    land(end);
+  }
+
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], s = m.r[2];
     switch (m.op) {
@@ -472,6 +558,7 @@ struct M68kEmitter : Emitter {
       break;
     }
     case FCMP: fgen(0x38, d, a); break;
+    case FFIX: ffix(m); break;
     // fscc.b, extb.l, neg.l
     case FSCC: b16(0xF240 | d); b16((u32)m.imm); b16(0x49C0 | d); b16(0x4480 | d); break;
     case FFROMI: b16(0xF200 | a); b16(0x4000 | reg(d) << 7); break;  // fmove.l Ds, fpd

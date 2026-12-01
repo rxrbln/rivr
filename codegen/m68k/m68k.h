@@ -39,6 +39,7 @@ enum Op : u16 {
   FADD, FSUB, FMUL, FDIV,                    // d, d, s
   FNEG, FABS, FSQRT, FINTRZ,                 // d, s
   FRND,                                      // d, d, SP: rounded to imm bytes (4, 8) through slot sym
+  FFIX,                                      // d, d, b: -mieee double d = a op b rounded once (slot sym: d, a); aux = product
   FCMP,                                      // a, b
   FBCC, FSCC,                                // FBCC imm = predicate, sym = block / FSCC d, imm
   FFROMI, FTOI,                              // fp d from data s (fmove.l), data d from fp s
@@ -83,6 +84,14 @@ struct M68K : Target {
   M68K();
   u32 spillSize(u8 cls) override { return cls == RC_FP ? 8 : 4; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  // -mieee: subnormal double products and quotients rounded once
+  bool ieee = false;
+  bool machineOption(std::string_view name) override {
+    if (name == "ieee") ieee = true;
+    else if (name == "no-ieee") ieee = false;
+    else return false;
+    return true;
+  }
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;

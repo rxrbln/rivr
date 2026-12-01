@@ -1418,8 +1418,23 @@ without a test toolchain here, no JIT):
   to 53 bits, then stored and loaded in its format through a frame slot,
   which gives single precision (double rounding from 53 bits is exact for
   +, -, *, / and sqrt of singles) and the format's exponent range
-  (overflow, subnormals). IEEE results except subnormal doubles, which round
-  twice. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
+  (overflow, subnormals). By default, as with GCC, a subnormal double
+  product or quotient rounds twice (one unit in the last place off where
+  the 53-bit result is a tie of the subnormal grid, sums and singles are
+  exact as they are). `-mieee` rounds them once: the result's double is
+  stored and its exponent field tested (`bftst`); where it is subnormal, a
+  slow path takes t = |q| 2^1074 and, only where t is k + 1/2, decides the
+  side of the exact result: with b = B 2^e (B its integer significand), for
+  a quotient P = |a| 2^-e and R = |q|, for a product P = |q| 2^-e and
+  R = |a|, P / R - B lies in (-1, 1) with the sign of |exact| - |q| (the
+  inverse for products); P / R in extended precision decides where it is
+  1/4 or more from B, else the exact `frem` remainder P - B R (its quotient
+  is then B). The result is k or k + 1 times 2^-1074. The `frem` quotient
+  byte is not used: qemu's saturates for quotients beyond 2^31. A normal
+  result costs three instructions more (the first operand's store, `bftst`,
+  `bne`): LINPACK executes 18% more instructions under qemu, SciMark 13%.
+  The test runner passes `-mieee`; `tests/fdiv.rv` has 8000 such ties,
+  which the default gets wrong in about 2500. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
   ...; the inverse predicate for the fall-through), `fintrz` and
   `fmove.l` for conversions, `u32` to float by adding 2^32 where negative.
 - Linux m68k ABI (gcc's `m68k/linux.h`): every argument on the stack in

@@ -9,7 +9,9 @@ namespace m68k {
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i) : ISel(m, fn, out), ieee(i) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
+  bool ieee;          // -mieee
+  i32 fixSlot = -1;   // FFIX's slot: the result, the first operand
 
   Vec<u8> inA;        // by instruction: its value is computed in an address register
   i32 rndSlot = -1;   // the slot that rounds float results to their format
@@ -228,9 +230,9 @@ struct Sel : ISel {
     if (isFloatTy(l->ty)) {
       if (l->ty != IT_F32 && l->ty != IT_F64) return false;
       switch (u->op) {
-      case ::Op::FAdd: case ::Op::FMul: return dies(a == l ? b : a, u);
+      case ::Op::FAdd: case ::Op::FMul: return dies(a == l ? b : a, u) && !fixed(u);
       case ::Op::FEq: case ::Op::FNe: case ::Op::FLt: case ::Op::FLe: return true;
-      case ::Op::FSub: case ::Op::FDiv: return b == l;
+      case ::Op::FSub: case ::Op::FDiv: return b == l && !fixed(u);
       default: return false;
       }
     }
@@ -434,6 +436,10 @@ struct Sel : ISel {
     m.aux = ty == IT_F32 ? 4 : 8;
     put(m);
   }
+  // -mieee: a double product or quotient rounds to 53 bits in the extended
+  // exponent range, then again where subnormal; FFIX corrects it (sums and
+  // singles round once as they are)
+  bool fixed(Inst* i) { return ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
   void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -444,6 +450,22 @@ struct Sel : ISel {
           (realUsers(a) > 1 || a->bb != i->bb))
         std::swap(a, b);
       if (memLoad(a)) std::swap(a, b);
+      if (fixed(i)) {
+        u32 ra = reg(a), rb = reg(b);
+        if (fixSlot < 0) { mf.slots.push(MSlot{16, 8, 0}); fixSlot = (i32)mf.slots.n - 1; }
+        MInst st = mSt(FSTD, SP, ra, 8);
+        st.flags = MF_FRAME;
+        st.sym = (u32)fixSlot;
+        put(st);
+        put(mov(v(i), ra));
+        put(m2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb));
+        MInst x = m2(FFIX, v(i), rb);
+        x.flags = MF_FRAME;
+        x.sym = (u32)fixSlot;
+        x.aux = i->op == ::Op::FMul;
+        put(x);
+        break;
+      }
       if (memLoad(b)) {
         u32 ra = reg(a);
         MInst m = m2((u16)(FADDM + ((u32)i->op - (u32)::Op::FAdd)), v(i), 0);
@@ -669,7 +691,7 @@ struct Sel : ISel {
 };
 
 void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, ieee);
   s.classify();
   s.run();
 }

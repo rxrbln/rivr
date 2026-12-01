@@ -54,4 +54,21 @@ fn main() {
         mix((sp / sq) as u64 + (sp % sq) as u64 * 5);
     }
     println(h as i64);
+    // subnormal results near a tie of their grid: a / b and c * b close to
+    // (2k + 1) 2^-1075, which a 53-bit result rounds to (twice rounded
+    // where the format underflows late, the 68881)
+    h = 0;
+    f64 s1 = f64of(23 << 52);
+    f64 s2 = f64of(948 << 52);
+    for (i64 n = 0; n < 4000; n += 1) {
+        f64 k = ((r.next() >> 54) * 2 + 1) as f64;
+        f64 b = gen(&r, 1000, 1100);
+        f64 a = k * b * s1 * s2;
+        if (r.next() & 1) == 1 { a = 0.0 - a; }
+        mix(b64(a / b));
+        f64 d = gen(&r, 900, 970);
+        f64 c = k / d * s1 * s2;
+        mix(b64(c * d));
+    }
+    println(h as i64);
 }
