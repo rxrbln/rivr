@@ -20,8 +20,28 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 
 static bool addImm(i64 v) { return v > -4096 && v < 4096; }
 
+// lane sizes from vecPut; SVE multiplies and divides under p0 (movprfx)
+static const VecForm neonForms[] = {
+  {::Op::Add, VL_INT, VS_BIN, VADD}, {::Op::Sub, VL_INT, VS_BIN, VSUB}, {::Op::Mul, VL_8 | VL_16 | VL_32, VS_BIN, VMUL},
+  {::Op::And, VL_INT, VS_BIN, VAND}, {::Op::Or, VL_INT, VS_BIN, VORR}, {::Op::Xor, VL_INT, VS_BIN, VEOR},
+  {::Op::FAdd, VL_FLOAT, VS_BIN, VFADD}, {::Op::FSub, VL_FLOAT, VS_BIN, VFSUB}, {::Op::FMul, VL_FLOAT, VS_BIN, VFMUL},
+  {::Op::FDiv, VL_FLOAT, VS_BIN, VFDIV}, {::Op::Not, VL_INT, VS_UN, VNOT}, {::Op::Neg, VL_INT, VS_UN, VNEG},
+  {::Op::FNeg, VL_FLOAT, VS_UN, VFNEG}, {::Op::Shl, VL_INT, VS_SHIFT, VSHL}, {::Op::ShrL, VL_INT, VS_SHIFT, VUSHR},
+  {::Op::ShrA, VL_INT, VS_SHIFT, VSSHR},
+};
+static const VecForm sveForms[] = {
+  {::Op::Add, VL_INT, VS_BIN, ZADD}, {::Op::Sub, VL_INT, VS_BIN, ZSUB}, {::Op::And, VL_INT, VS_BIN, ZAND},
+  {::Op::Or, VL_INT, VS_BIN, ZORR}, {::Op::Xor, VL_INT, VS_BIN, ZEOR}, {::Op::FAdd, VL_FLOAT, VS_BIN, ZFADD},
+  {::Op::FSub, VL_FLOAT, VS_BIN, ZFSUB}, {::Op::FMul, VL_FLOAT, VS_BIN, ZFMUL}, {::Op::Not, VL_INT, VS_UN, ZNOT},
+  {::Op::Neg, VL_INT, VS_UN, ZNEG}, {::Op::FNeg, VL_FLOAT, VS_UN, ZFNEG}, {::Op::Shl, VL_INT, VS_SHIFT, ZLSL},
+  {::Op::ShrL, VL_INT, VS_SHIFT, ZLSR}, {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
+};
+
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {
+    vec = sve ? sveForms : neonForms;
+    nvec = sve ? sizeof sveForms / sizeof *sveForms : sizeof neonForms / sizeof *neonForms;
+  }
 
   bool sve, sve2;     // SVE instead of NEON, SVE2
   bool ffr = false;   // setffr done for the first-faulting loads since the last VLen
@@ -408,9 +428,18 @@ struct Sel : ISel {
   }
   // a vector register copy: orr of the source with itself
   void vmove(u32 d, u32 s) { put(vm(sve ? ZORR : VORR, d, s, s, 0)); }
+  // the lane size in imm (NEON floats: 0 S, 1 D), lane bits of shifts in aux
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    u32 sz = lg(laneBytes(i->ty));
+    if (f.shape == VS_SHIFT) m.aux = 8 * laneBytes(i->ty);
+    else m.imm = isVecFloat(i->ty) && !sve ? sz - 2 : sz;
+    put(m);
+  }
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    // in the rotate's xar, compared again by VAll and VFirst
+    if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)) || vecForm(i)) return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
     u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
     bool fl = isVecFloat(t);
@@ -532,34 +561,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Phi: vmove(v(i), tmp(i)); break;
-    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor:
-    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
-      if (xarOf(i)) break;  // in the rotate's xar
-      static const u16 neon[] = {VADD, VSUB, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL};
-      static const u16 z[] = {ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL};
-      u32 k = i->op == ::Op::Add ? 0 : i->op == ::Op::Sub ? 1 : i->op == ::Op::And ? 2 : i->op == ::Op::Or ? 3
-            : i->op == ::Op::Xor ? 4 : i->op == ::Op::FAdd ? 5 : i->op == ::Op::FSub ? 6 : 7;
-      u32 ra = reg(a), rb = reg(b);
-      put(vm(sve ? z[k] : neon[k], v(i), ra, rb, fl ? fsz : sz));
-      break;
-    }
+    // SVE: destructive under p0, movprfx d, a; op d, p0/m, d, b
     case ::Op::Mul: case ::Op::FDiv: {
       u32 ra = reg(a), rb = reg(b);
-      if (!sve) { put(vm(i->op == ::Op::Mul ? VMUL : VFDIV, v(i), ra, rb, fl ? fsz : sz)); break; }
-      // destructive under p0: movprfx d, a; op d, p0/m, d, b
       put(vu(MOVPRFX, v(i), ra, 0));
       put(vm(i->op == ::Op::Mul ? ZMUL : ZFDIV, v(i), v(i), rb, sz));
-      break;
-    }
-    case ::Op::Not: if (!fusedEq(a)) put(vu(sve ? ZNOT : VNOT, v(i), reg(a), sz)); break;
-    case ::Op::Neg: put(vu(sve ? ZNEG : VNEG, v(i), reg(a), sz)); break;
-    case ::Op::FNeg: put(vu(sve ? ZFNEG : VFNEG, v(i), reg(a), fsz)); break;
-    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
-      static const u16 neon[] = {VSHL, VUSHR, VSSHR}, z[] = {ZLSL, ZLSR, ZASR};
-      int k = (int)i->op - (int)::Op::Shl;
-      MInst m = vu(sve ? z[k] : neon[k], v(i), reg(a), (u32)b->imm);
-      m.aux = bits;
-      put(m);
       break;
     }
     case ::Op::RotL: case ::Op::RotR: {

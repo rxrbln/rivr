@@ -570,6 +570,17 @@ Working end to end on all targets:
     a[i]`) is never vectorized.
   - Vector values have no spill slots yet, so the vectorizer limits the
     vector values live at once to the unit's registers.
+  - Lane operations are selected from a table (`ISel::vecForm` in
+    `codegen/isel.h`), as the read-modify-write forms are: a backend
+    lists its forms (`VecForm`: the IR operation, the lane types, the
+    instruction, its operands as `d = a op b`, `op a`, `a op a`,
+    `a op #imm`, `zero op a`, or a shift or rotate count, and an
+    immediate field such as IA-64's lane size). The shared driver picks
+    the row and builds the instruction; the backend adds its lane fields
+    or a two-address copy (`vecPut`). Loads, stores, splats, phis, lane
+    masks and what is special to a unit stay in the backends: SVE's
+    `movprfx` forms and `xar`, x86 `pandn` and sign masks, RVV `.vx`
+    forms, AltiVec products, IA-64 word products and float pairs.
 
   Vector units so far:
   - x86-64 SSE2, the baseline: no byte shifts, no 32 and 64-bit

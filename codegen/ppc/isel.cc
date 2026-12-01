@@ -28,10 +28,30 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   if (v & 0xffff) orImm(ORI, (u32)(v & 0xffff));
 }
 
+// VSX's floats, the integer rows, AltiVec's floats: POWER8 takes the first
+// two parts, AltiVec (32-bit) the last two
+static const VecForm vecForms[] = {
+  {::Op::FAdd, VL_F32, VS_BIN, XVADDSP}, {::Op::FAdd, VL_F64, VS_BIN, XVADDDP}, {::Op::FSub, VL_F32, VS_BIN, XVSUBSP},
+  {::Op::FSub, VL_F64, VS_BIN, XVSUBDP}, {::Op::FMul, VL_F32, VS_BIN, XVMULSP}, {::Op::FMul, VL_F64, VS_BIN, XVMULDP},
+  {::Op::FDiv, VL_F32, VS_BIN, XVDIVSP}, {::Op::FDiv, VL_F64, VS_BIN, XVDIVDP}, {::Op::FNeg, VL_F32, VS_UN, XVNEGSP},
+  {::Op::FNeg, VL_F64, VS_UN, XVNEGDP},
+  {::Op::Add, VL_8, VS_BIN, VADDUBM}, {::Op::Add, VL_16, VS_BIN, VADDUHM}, {::Op::Add, VL_32, VS_BIN, VADDUWM},
+  {::Op::Add, VL_64, VS_BIN, VADDUDM}, {::Op::Sub, VL_8, VS_BIN, VSUBUBM}, {::Op::Sub, VL_16, VS_BIN, VSUBUHM},
+  {::Op::Sub, VL_32, VS_BIN, VSUBUWM}, {::Op::Sub, VL_64, VS_BIN, VSUBUDM}, {::Op::Neg, VL_8, VS_NEG, VSUBUBM},
+  {::Op::Neg, VL_16, VS_NEG, VSUBUHM}, {::Op::Neg, VL_32, VS_NEG, VSUBUWM}, {::Op::Neg, VL_64, VS_NEG, VSUBUDM},
+  {::Op::And, VL_INT, VS_BIN, VAND}, {::Op::Or, VL_INT, VS_BIN, VOR}, {::Op::Xor, VL_INT, VS_BIN, VXOR},
+  {::Op::Not, VL_INT, VS_SELF, VNOR}, {::Op::Mul, VL_32, VS_BIN, VMULUWM},
+  {::Op::FAdd, VL_F32, VS_BIN, VADDFP}, {::Op::FSub, VL_F32, VS_BIN, VSUBFP},
+};
+const u32 NVSXF = 10, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
+
 struct Sel : ISel {
   bool w32, be;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian)
-    : ISel(m, fn, out), w32(word32), be(bigEndian) {}
+    : ISel(m, fn, out), w32(word32), be(bigEndian) {
+    vec = w32 ? vecForms + NVSXF : vecForms;
+    nvec = w32 ? NVEC - NVSXF : NVEC - NVMXF;
+  }
 
   i32 cvtSlot = -1;    // 32-bit: stack slot for moves between register files
 
@@ -401,7 +421,9 @@ struct Sel : ISel {
     return t;
   }
 
+  u32 vecZero() override { return vsplti(2, 0); }
   void vinst(Inst* i) {
+    if (vecForm(i)) return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
@@ -434,26 +456,15 @@ struct Sel : ISel {
       break;
     }
     // 16-bit products: a * b + 0
-    case ::Op::Mul:
-      if (k == 1) {
-        u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0);
-        MInst m = mR(VMLADDUHM, v(i), ra, rb);
-        m.nu = 3;
-        m.r[3] = z;
-        put(m);
-        break;
-      }
-      [[fallthrough]];
-    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: {
-      u16 op = i->op == ::Op::Add ? (u16)(VADDUBM + k) : i->op == ::Op::Sub ? (u16)(VSUBUBM + k)
-             : i->op == ::Op::And ? (u16)VAND : i->op == ::Op::Or ? (u16)VOR : i->op == ::Op::Xor ? (u16)VXOR : (u16)VMULUWM;
-      u32 ra = reg(a), rb = reg(b);
-      put(mR(op, v(i), ra, rb));
+    case ::Op::Mul: {
+      u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0);
+      MInst m = mR(VMLADDUHM, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = z;
+      put(m);
       break;
     }
-    case ::Op::Not: { u32 ra = reg(a); put(mR(VNOR, v(i), ra, ra)); break; }
     case ::Op::Phi: { u32 t = tmp(i); put(mR(VOR, v(i), t, t)); break; }
-    case ::Op::Neg: { u32 ra = reg(a), z = vsplti(2, 0); put(mR((u16)(VSUBUBM + k), v(i), z, ra)); break; }
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: case ::Op::RotL: case ::Op::RotR: {
       u32 c = (u32)b->imm & (bits - 1);
       u16 op = i->op == ::Op::Shl ? (u16)(VSLB + k) : i->op == ::Op::ShrL ? (u16)(VSRB + k)
@@ -463,24 +474,16 @@ struct Sel : ISel {
       put(mR(op, v(i), ra, cv));
       break;
     }
-    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+    // AltiVec: a * b + -0, a ^ -0
+    case ::Op::FMul: {
       u32 ra = reg(a), rb = reg(b);
-      if (w32) {
-        // AltiVec: vaddfp, vsubfp, and a * b + -0 for products
-        if (i->op != ::Op::FMul) { put(mR(i->op == ::Op::FAdd ? VADDFP : VSUBFP, v(i), ra, rb)); break; }
-        MInst m = mR(VMADDFP, v(i), ra, rb);
-        m.nu = 3;
-        m.r[3] = signMask();
-        put(m);
-        break;
-      }
-      put(mR((u16)((d64 ? XVADDDP : XVADDSP) + ((int)i->op - (int)::Op::FAdd)), v(i), ra, rb));
+      MInst m = mR(VMADDFP, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = signMask();
+      put(m);
       break;
     }
-    case ::Op::FNeg:
-      if (w32) { u32 ra = reg(a); put(mR(VXOR, v(i), ra, signMask())); break; }
-      put(mI(d64 ? XVNEGDP : XVNEGSP, v(i), reg(a), 0));
-      break;
+    case ::Op::FNeg: { u32 ra = reg(a); put(mR(VXOR, v(i), ra, signMask())); break; }
     default: fatal("internal: no VSX form of vector '%s'", opName(i->op));
     }
   }

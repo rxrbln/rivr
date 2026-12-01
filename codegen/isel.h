@@ -217,6 +217,46 @@ struct ISel {
     if (imm) m.aux = (u32)rmwOperand(u)->imm;
     return m;
   }
+  // --- vector lane operations from the target's table of forms (vec,
+  // nvec), the first row of the operation and lane type; the target puts
+  // the instruction (vecPut: its lane fields, a two-address copy) and
+  // selects what has no row itself ---
+  const VecForm* vec = nullptr;
+  u32 nvec = 0;
+  const VecForm* vecOf(Op op, u8 ty) {
+    if (!isVecTy(ty)) return nullptr;
+    for (u32 k = 0; k < nvec; k++)
+      if (vec[k].op == op && (vec[k].lanes >> (ty - IT_V8) & 1)) return &vec[k];
+    return nullptr;
+  }
+  virtual void vecPut(MInst m, const VecForm& f, Inst* i) { put(m); }
+  virtual u32 vecZero() { fatal("internal: no vector zero"); }
+  bool vecForm(Inst* i) {
+    const VecForm* f = vecOf(i->op, i->ty);
+    if (!f) return false;
+    MInst m;
+    m.op = f->mop;
+    m.nd = 1;
+    m.nu = 1;
+    m.imm = f->imm;
+    m.r[1] = v(i->args[0]);
+    switch (f->shape) {
+    case VS_BIN: m.nu = 2; m.r[2] = v(i->args[1]); break;
+    case VS_SELF: m.nu = 2; m.r[2] = m.r[1]; break;
+    case VS_NEG: m.nu = 2; m.r[2] = m.r[1]; m.r[1] = vecZero(); break;
+    case VS_SHIFT: case VS_ROTL: case VS_ROTR: {
+      u32 bits = 8 * laneBytes(i->ty), c = (u32)i->args[1]->imm & (bits - 1);
+      if (f->shape != VS_SHIFT && (f->shape == VS_ROTL) != (i->op == Op::RotL)) c = (bits - c) & (bits - 1);
+      m.imm |= c;
+      break;
+    }
+    default: break;
+    }
+    m.r[0] = v(i);
+    vecPut(m, *f, i);
+    return true;
+  }
+
   bool memLoad(Inst* x) { return folded[x->id] == F_MEM; }
   Vec<u32> at;      // by instruction: its place in its block
   Vec<u8> slotEsc;  // by slot: its address escapes (computed when needed)

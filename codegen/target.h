@@ -67,6 +67,15 @@ inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
   fatal("internal: no read-modify-write form");
 }
 
+// a target's vector instruction mop for IR operation op on the lane types
+// of lanes (bit k: IT_V8 + k), by its operands (ISel::vecForm): d = a op b,
+// d = op a, d = a op a, d = a op #imm, d = zero op a (ISel::vecZero), or
+// d = a op #count with a shift's count, a rotate's to the left or right;
+// imm: the instruction's immediate field (lane sizes), the count or'ed in
+enum VecShape : u8 { VS_BIN, VS_UN, VS_SELF, VS_IMM, VS_NEG, VS_SHIFT, VS_ROTL, VS_ROTR };
+enum VecLanes : u8 { VL_8 = 1, VL_16 = 2, VL_32 = 4, VL_64 = 8, VL_F32 = 16, VL_F64 = 32, VL_INT = 15, VL_FLOAT = 48 };
+struct VecForm { Op op; u8 lanes; u8 shape; u16 mop; i32 imm = 0; };
+
 struct MInst {
   u16 op = 0;
   u8 nd = 0, nu = 0;

@@ -24,8 +24,31 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   if (lo) out.push(mI(ADDI, rd, rd, lo));
 }
 
+// vv forms; a splat operand takes the vx forms of vxForms
+static const VecForm vecForms[] = {
+  {::Op::Add, VL_INT, VS_BIN, VADD_VV}, {::Op::Sub, VL_INT, VS_BIN, VSUB_VV}, {::Op::And, VL_INT, VS_BIN, VAND_VV},
+  {::Op::Or, VL_INT, VS_BIN, VOR_VV}, {::Op::Xor, VL_INT, VS_BIN, VXOR_VV}, {::Op::Mul, VL_INT, VS_BIN, VMUL_VV},
+  {::Op::Not, VL_INT, VS_IMM, VXOR_VI, -1}, {::Op::Neg, VL_INT, VS_IMM, VRSUB_VI, 0},
+  {::Op::Shl, VL_INT, VS_SHIFT, VSLL_VI}, {::Op::ShrL, VL_INT, VS_SHIFT, VSRL_VI}, {::Op::ShrA, VL_INT, VS_SHIFT, VSRA_VI},
+  {::Op::RotL, VL_INT, VS_ROTR, VROR_VI}, {::Op::RotR, VL_INT, VS_ROTR, VROR_VI},
+  {::Op::FAdd, VL_FLOAT, VS_BIN, VFADD_VV}, {::Op::FSub, VL_FLOAT, VS_BIN, VFSUB_VV},
+  {::Op::FMul, VL_FLOAT, VS_BIN, VFMUL_VV}, {::Op::FDiv, VL_FLOAT, VS_BIN, VFDIV_VV},
+  {::Op::FNeg, VL_FLOAT, VS_SELF, VFSGNJN_VV},
+};
+// with the scalar of a splat right operand, and of a left one (commutative or reversed)
+struct VxForm { ::Op op; u16 vx, rvx; bool commut; };
+static const VxForm vxForms[] = {
+  {::Op::Add, VADD_VX, 0, true}, {::Op::Sub, VSUB_VX, VRSUB_VX, false}, {::Op::And, VAND_VX, 0, true},
+  {::Op::Or, VOR_VX, 0, true}, {::Op::Xor, VXOR_VX, 0, true}, {::Op::Mul, VMUL_VX, 0, true},
+  {::Op::FAdd, VFADD_VF, 0, true}, {::Op::FSub, VFSUB_VF, VFRSUB_VF, false}, {::Op::FMul, VFMUL_VF, 0, true},
+  {::Op::FDiv, VFDIV_VF, VFRDIV_VF, false},
+};
+
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {
+    vec = vecForms;
+    nvec = sizeof vecForms / sizeof *vecForms;
+  }
 
   u32 exts;  // Ext bits
   bool zba() const { return exts & EXT_ZBA; }
@@ -308,13 +331,26 @@ struct Sel : ISel {
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1 : bytes == 4 ? 2 : 3; }
   static bool splat(Inst* x) { return x->op == ::Op::VSplat; }
 
-  // integer binary op: vv, or vx with a splat operand (r for the reversed one)
-  void vbin(Inst* i, u16 vv, u16 vx, u16 rvx, bool commut) {
-    Inst* a = i->args[0], *b = i->args[1];
-    if (splat(b)) { u32 ra = reg(a), rs = reg(b->args[0]); put(mR(vx, v(i), ra, rs)); return; }
-    if (splat(a) && (commut || rvx)) { u32 rb = reg(b), rs = reg(a->args[0]); put(mR(commut ? vx : rvx, v(i), rb, rs)); return; }
-    u32 ra = reg(a), rb = reg(b);
-    put(mR(vv, v(i), ra, rb));
+  // a binary operation of a splat operand in its vx form
+  bool vxForm(Inst* i) {
+    for (const VxForm& x : vxForms) {
+      if (x.op != i->op) continue;
+      Inst* a = i->args[0], *b = i->args[1];
+      if (splat(b)) { u32 ra = reg(a), rs = reg(b->args[0]); put(mR(x.vx, v(i), ra, rs)); return true; }
+      if (splat(a) && (x.commut || x.rvx)) { u32 rb = reg(b), rs = reg(a->args[0]); put(mR(x.commut ? x.vx : x.rvx, v(i), rb, rs)); return true; }
+      return false;
+    }
+    return false;
+  }
+  // counts beyond the 5-bit immediates from a register (vsll.vx)
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (f.shape == VS_SHIFT && m.imm >= 32) {
+      m.op = (u16)(m.op - VSLL_VI + VSLL_VX);
+      m.nu = 2;
+      m.r[2] = reg(i->args[1]);
+      m.imm = 0;
+    }
+    put(m);
   }
 
   // an integer lane compare that only VAll and VFirst take (also through
@@ -369,8 +405,9 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    // a not tested by VAll or compared again by VAll and VFirst
+    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || vxForm(i) || vecForm(i)) return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
-    u32 bits = 8 * laneBytes(t);
     switch (i->op) {
     case ::Op::VLen:
       if (loadedLen(a)) { put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break; }
@@ -423,33 +460,6 @@ struct Sel : ISel {
       put(mI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0));
       break;
     }
-    case ::Op::Add: vbin(i, VADD_VV, VADD_VX, 0, true); break;
-    case ::Op::Sub: vbin(i, VSUB_VV, VSUB_VX, VRSUB_VX, false); break;
-    case ::Op::And: vbin(i, VAND_VV, VAND_VX, 0, true); break;
-    case ::Op::Or: vbin(i, VOR_VV, VOR_VX, 0, true); break;
-    case ::Op::Xor: vbin(i, VXOR_VV, VXOR_VX, 0, true); break;
-    case ::Op::Mul: vbin(i, VMUL_VV, VMUL_VX, 0, true); break;
-    case ::Op::Not: if (!notTested(i) && !fusedEq(a)) put(mI(VXOR_VI, v(i), reg(a), -1)); break;
-    case ::Op::Neg: put(mI(VRSUB_VI, v(i), reg(a), 0)); break;
-    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
-      int k = (int)i->op - (int)::Op::Shl;
-      u32 ra = reg(a);
-      if (b->imm < 32) put(mI((u16)(VSLL_VI + k), v(i), ra, b->imm));
-      else put(mR((u16)(VSLL_VX + k), v(i), ra, reg(b)));
-      break;
-    }
-    case ::Op::RotL: case ::Op::RotR: {
-      u32 c = (u32)b->imm & (bits - 1);
-      if (i->op == ::Op::RotL) c = (bits - c) & (bits - 1);
-      put(mI(VROR_VI, v(i), reg(a), c));
-      break;
-    }
-    case ::Op::FAdd: case ::Op::FMul:
-      vbin(i, i->op == ::Op::FAdd ? VFADD_VV : VFMUL_VV, i->op == ::Op::FAdd ? VFADD_VF : VFMUL_VF, 0, true);
-      break;
-    case ::Op::FSub: vbin(i, VFSUB_VV, VFSUB_VF, VFRSUB_VF, false); break;
-    case ::Op::FDiv: vbin(i, VFDIV_VV, VFDIV_VF, VFRDIV_VF, false); break;
-    case ::Op::FNeg: { u32 ra = reg(a); put(mR(VFSGNJN_VV, v(i), ra, ra)); break; }
     default: fatal("internal: no RVV form of vector '%s'", opName(i->op));
     }
   }

@@ -11,6 +11,27 @@ const u32 retRegs[7] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
 
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
+// 3DNow!'s f32 pairs, the integer rows, SSE's floats: MMX units take the
+// first two parts, SSE and AVX the last two; two-address without VEX (vecPut)
+static const VecForm vecForms[] = {
+  {::Op::FAdd, VL_F32, VS_BIN, PFADD}, {::Op::FSub, VL_F32, VS_BIN, PFSUB}, {::Op::FMul, VL_F32, VS_BIN, PFMUL},
+  {::Op::Add, VL_8, VS_BIN, PADDB}, {::Op::Add, VL_16, VS_BIN, PADDW}, {::Op::Add, VL_32, VS_BIN, PADDD},
+  {::Op::Add, VL_64, VS_BIN, PADDQ}, {::Op::Sub, VL_8, VS_BIN, PSUBB}, {::Op::Sub, VL_16, VS_BIN, PSUBW},
+  {::Op::Sub, VL_32, VS_BIN, PSUBD}, {::Op::Sub, VL_64, VS_BIN, PSUBQ}, {::Op::Neg, VL_8, VS_NEG, PSUBB},
+  {::Op::Neg, VL_16, VS_NEG, PSUBW}, {::Op::Neg, VL_32, VS_NEG, PSUBD}, {::Op::Neg, VL_64, VS_NEG, PSUBQ},
+  {::Op::And, VL_INT, VS_BIN, PAND}, {::Op::Or, VL_INT, VS_BIN, POR}, {::Op::Xor, VL_INT, VS_BIN, PXOR},
+  // EVEX.W1 turns vpmulld into vpmullq, vpsrad into vpsraq
+  {::Op::Mul, VL_16, VS_BIN, PMULLW}, {::Op::Mul, VL_32 | VL_64, VS_BIN, PMULLD},
+  {::Op::Shl, VL_16, VS_SHIFT, PSLLW}, {::Op::Shl, VL_32, VS_SHIFT, PSLLD}, {::Op::Shl, VL_64, VS_SHIFT, PSLLQ},
+  {::Op::ShrL, VL_16, VS_SHIFT, PSRLW}, {::Op::ShrL, VL_32, VS_SHIFT, PSRLD}, {::Op::ShrL, VL_64, VS_SHIFT, PSRLQ},
+  {::Op::ShrA, VL_16, VS_SHIFT, PSRAW}, {::Op::ShrA, VL_32 | VL_64, VS_SHIFT, PSRAD},
+  {::Op::RotL, VL_32 | VL_64, VS_ROTL, VPROLI}, {::Op::RotR, VL_32 | VL_64, VS_ROTL, VPROLI},
+  {::Op::FAdd, VL_F32, VS_BIN, ADDPS}, {::Op::FAdd, VL_F64, VS_BIN, ADDPD}, {::Op::FSub, VL_F32, VS_BIN, SUBPS},
+  {::Op::FSub, VL_F64, VS_BIN, SUBPD}, {::Op::FMul, VL_F32, VS_BIN, MULPS}, {::Op::FMul, VL_F64, VS_BIN, MULPD},
+  {::Op::FDiv, VL_F32, VS_BIN, DIVPS}, {::Op::FDiv, VL_F64, VS_BIN, DIVPD},
+};
+const u32 N3DNOW = 3, NSSEF = 8, NVEC = sizeof vecForms / sizeof *vecForms;
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
 
@@ -608,6 +629,12 @@ struct Sel : ISel {
     vcopy(d, a);
     put(vm(m2i(op, d, n)));
   }
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (!vex() && !evex()) { vcopy(m.r[0], m.r[1]); m.r[1] = m.r[0]; }
+    put(vm(m));
+  }
+  // defined before a's last use (Neg), so it is another register
+  u32 vecZero() override { return vconst(VZERO); }
   // a vector not whose only user is an and in its block: part of a pandn
   bool andNot(Inst* x) {
     if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
@@ -657,6 +684,7 @@ struct Sel : ISel {
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1 : t == IT_V32 ? 2 : 3;  // integer lane index
     bool fl = isVecFloat(t), f64 = t == IT_VF64;
     lane = i->op == ::Op::VLen ? 0 : laneBytes(t) == 1 ? 0 : laneBytes(t) == 2 ? 1 : laneBytes(t) == 4 ? 2 : 3;
+    if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i)) return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
     switch (i->op) {
@@ -717,30 +745,11 @@ struct Sel : ISel {
       else put(m2(PUNPCKLQDQ, v(i), v(i)));
       break;
     }
-    case ::Op::Add: case ::Op::Sub: case ::Op::And: case ::Op::Or: case ::Op::Xor: case ::Op::Mul:
-    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
-      u16 op;
-      switch (i->op) {
-      case ::Op::Add: op = (u16)(PADDB + k); break;
-      case ::Op::Sub: op = (u16)(PSUBB + k); break;
-      case ::Op::And: op = PAND; break;
-      case ::Op::Or: op = POR; break;
-      case ::Op::Xor: op = PXOR; break;
-      case ::Op::Mul: op = k >= 2 ? (u16)PMULLD : (u16)PMULLW; break;
-      default:
-        op = mmx() ? (u16)(i->op == ::Op::FAdd ? PFADD : i->op == ::Op::FSub ? PFSUB : PFMUL)
-                   : (u16)((f64 ? ADDPD : ADDPS) + ((int)i->op - (int)::Op::FAdd));
-        break;
-      }
-      // ~x & y is pandn
-      if (i->op == ::Op::And && (andNot(a) || andNot(b))) {
-        Inst* nx = andNot(a) ? a : b, *y = nx == a ? b : a;
-        u32 rx = reg(nx->args[0]), ry = reg(y);
-        vbin(PANDN, v(i), rx, ry);
-        break;
-      }
-      u32 ra = reg(a), rb = reg(b);
-      vbin(op, v(i), ra, rb);
+    // ~x & y is pandn
+    case ::Op::And: {
+      Inst* nx = andNot(a) ? a : b, *y = nx == a ? b : a;
+      u32 rx = reg(nx->args[0]), ry = reg(y);
+      vbin(PANDN, v(i), rx, ry);
       break;
     }
     case ::Op::Not: {
@@ -811,27 +820,10 @@ struct Sel : ISel {
       if (lb > 1) put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2 : 3));
       break;
     }
-    // 0 - a; the zero is defined before a's last use, so it is another register
-    case ::Op::Neg: { u32 ra = reg(a), z = vconst(VZERO); vbin((u16)(PSUBB + k), v(i), z, ra); break; }
     case ::Op::FNeg: {
       u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
       vshift(f64 ? PSLLQ : PSLLD, sm, o, f64 ? 63 : 31);
       vbin(PXOR, v(i), ra, sm);
-      break;
-    }
-    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
-      static const u16 ops[3][4] = {{0, PSLLW, PSLLD, PSLLQ}, {0, PSRLW, PSRLD, PSRLQ}, {0, PSRAW, PSRAD, 0}};
-      u16 op = ops[(int)i->op - (int)::Op::Shl][k];
-      // EVEX.W1 turns vpsrad into vpsraq
-      if (!op && evex() && i->op == ::Op::ShrA) op = PSRAD;
-      if (!op) fatal("internal: x86 vector shift of this lane width");
-      vshift(op, v(i), reg(a), b->imm);
-      break;
-    }
-    case ::Op::RotL: case ::Op::RotR: {
-      u32 bits = 8 << k, c = (u32)b->imm & (bits - 1);
-      if (i->op == ::Op::RotR) c = (bits - c) & (bits - 1);
-      put(vm(mRRi(VPROLI, v(i), reg(a), c)));
       break;
     }
     default: fatal("internal: no x86 form of vector '%s'", opName(i->op));
@@ -1063,6 +1055,9 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.unit = ext;
   s.vecUsed = vec;
+  bool mm = ext & (EXT_MMX | EXT_3DNOW);
+  s.vec = mm ? vecForms : vecForms + N3DNOW;
+  s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.run();
 }
 
