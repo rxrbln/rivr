@@ -10,3 +10,5 @@ pub const i64 NR_MMAP = 1151;
 pub const i64 NR_MUNMAP = 1152;
 pub const i64 NR_MPROTECT = 1155;
 pub const i64 NR_OPENAT = 1281;
+
+import flags;

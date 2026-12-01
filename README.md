@@ -677,9 +677,10 @@ Working end to end on all targets:
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
-  RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
-  become pointers through `usize`. System calls return `-errno` on every
-  target.
+  RISC-V, `powerpc.rv` for the PowerPCs), and the flags of `open` and
+  `mmap` (`flags.rv` for those of asm-generic); addresses the kernel
+  returns become pointers through `usize`. System calls return `-errno` on
+  every target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any
