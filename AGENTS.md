@@ -18,7 +18,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   EV6's FIX/CIX/MVI as an extension), 32-bit ARM (ARMv7-A, A32 encoding,
   VFPv3, hard-float EABI `gnueabihf`, little endian), MIPS o32 (MIPS II)
   and n64 (MIPS IV, as the R5000) in both byte orders (r2 instructions as
-  an extension), SPARC V8 32-bit and V9 64-bit (stack bias 2047).
+  an extension), SPARC V8 32-bit and V9 64-bit (stack bias 2047), m68k
+  (68020 with a 68881/2 FPU, Linux ABI), PA-RISC 1.1 32-bit (Linux hppa ABI)
+  and PA 2.0 64-bit (wide mode).
 - Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
   containers), later self-hosted in rivr.
 - C++-like semantics with RAII; no full borrow checker.
