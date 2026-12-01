@@ -97,6 +97,13 @@ enum Op : u16 {
   OP_COUNT
 };
 
+// read-modify-write: the r/m opcode (8-bit form one below), the 0x81/0x83 /digit
+inline constexpr RmwForm rmwForms[] = {
+  {::Op::Add, true, ADDMR, ADDMI, 0x01, 0}, {::Op::Sub, false, SUBMR, SUBMI, 0x29, 5},
+  {::Op::And, true, ANDMR, ANDMI, 0x21, 4}, {::Op::Or, true, ORMR, ORMI, 0x09, 1},
+  {::Op::Xor, true, XORMR, XORMI, 0x31, 6},
+};
+
 enum Cond : u8 { CB = 2, CAE = 3, CE = 4, CNE = 5, CBE = 6, CA = 7, CP = 10, CNP = 11, CL = 12, CLE = 14 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
 enum RelKind : u16 { REL_PC32, REL_CALL32 };

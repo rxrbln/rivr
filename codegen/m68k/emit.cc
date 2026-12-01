@@ -532,7 +532,7 @@ struct M68kEmitter : Emitter {
     // the address's extension words; addq and subq for 1 to 8
     case TSTM: { Mem x = mem(m, 0); b16(0x4A00 | (m.msize == 1 ? 0u : m.msize == 2 ? 1u : 2u) << 6 | ea(x)); ext(x); break; }
     case CMPIM: case ADDMI: case SUBMI: case ANDMI: case ORMI: case EORMI: {
-      static const u32 op[] = {0x0C00, 0, 0, 0, 0, 0, 0x0600, 0x0400, 0x0200, 0x0000, 0x0A00};  // the .mr forms between
+      u32 op = m.op == CMPIM ? 0x0C00 : rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).encImm;
       Mem x = mem(m, 0);
       u32 sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
       i64 v = sz == 0 ? (i8)m.aux : sz == 1 ? (i16)m.aux : (i32)m.aux;
@@ -540,7 +540,7 @@ struct M68kEmitter : Emitter {
         bool sub = (m.op == SUBMI) != (v < 0);
         b16((sub ? 0x5100u : 0x5000u) | (u32)((v < 0 ? -v : v) & 7) << 9 | sz << 6 | ea(x));
       } else {
-        b16(op[m.op - CMPIM] | sz << 6 | ea(x));
+        b16(op | sz << 6 | ea(x));
         if (sz == 2) b32((u32)v);
         else b16((u32)v & (sz ? 0xffff : 0xff));
       }
@@ -548,10 +548,10 @@ struct M68kEmitter : Emitter {
       break;
     }
     case ADDMR: case SUBMR: case ANDMR: case ORMR: case EORMR: {
-      static const u32 op[] = {0xD000, 0x9000, 0xC000, 0x8000, 0xB000};
+      u32 op = rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).enc;
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1], sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
-      b16(op[m.op - ADDMR] | reg(v) << 9 | (4 + sz) << 6 | ea(x));
+      b16(op | reg(v) << 9 | (4 + sz) << 6 | ea(x));
       ext(x);
       break;
     }

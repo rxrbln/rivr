@@ -101,4 +101,12 @@ struct M68K : Target {
   u32 dwarfReg(u32 r) override;
 };
 
+// read-modify-write: the Dn,<ea> word and the immediate one (addi, subi,
+// andi, ori, eori); size bits 6-7 added by the emitter
+inline constexpr RmwForm rmwForms[] = {
+  {::Op::Add, true, ADDMR, ADDMI, 0xD000, 0x0600}, {::Op::Sub, false, SUBMR, SUBMI, 0x9000, 0x0400},
+  {::Op::And, true, ANDMR, ANDMI, 0xC000, 0x0200}, {::Op::Or, true, ORMR, ORMI, 0x8000, 0x0000},
+  {::Op::Xor, true, EORMR, EORMI, 0xB000, 0x0A00},
+};
+
 } // namespace m68k

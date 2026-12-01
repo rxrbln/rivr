@@ -192,8 +192,31 @@ struct ISel {
   // whether u's instruction reads its operand l from memory (target forms)
   virtual bool memSource(Inst* u, Inst* l) { return false; }
   // whether store s of u, an operation of l loaded from s's address, is one
-  // instruction updating memory
-  virtual bool memUpdate(Inst* s, Inst* u, Inst* l) { return false; }
+  // instruction updating memory: by default a word operation in the
+  // target's table of forms (rmw, nrmw)
+  const RmwForm* rmw = nullptr;
+  u32 nrmw = 0;
+  const RmwForm* rmwOf(Op op) {
+    for (u32 k = 0; k < nrmw; k++)
+      if (rmw[k].op == op) return &rmw[k];
+    return nullptr;
+  }
+  virtual bool memUpdate(Inst* s, Inst* u, Inst* l) {
+    const RmwForm* r = l->ty == IT_W && u->ty == IT_W ? rmwOf(u->op) : nullptr;
+    return r && (r->commut || u->args[0] == l);
+  }
+  // of a store updating memory with u: the load and the other operand
+  Inst* rmwLoad(Inst* u) { return folded[u->args[0]->id] == F_RMW ? u->args[0] : u->args[1]; }
+  Inst* rmwOperand(Inst* u) { return folded[u->args[0]->id] == F_RMW ? u->args[1] : u->args[0]; }
+  // its instruction, the immediate form (the operand in aux) or the register one
+  MInst rmwInst(Inst* s, Inst* u, bool imm) {
+    const RmwForm* r = rmwOf(u->op);
+    MInst m;
+    m.op = imm ? r->mi : r->mr;
+    m.msize = s->size;
+    if (imm) m.aux = (u32)rmwOperand(u)->imm;
+    return m;
+  }
   bool memLoad(Inst* x) { return folded[x->id] == F_MEM; }
   Vec<u32> at;      // by instruction: its place in its block
   Vec<u8> slotEsc;  // by slot: its address escapes (computed when needed)

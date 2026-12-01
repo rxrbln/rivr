@@ -12,7 +12,7 @@ const u32 retRegs[7] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0; }
   MInst mov(u32 d, u32 s) { MInst m = mMV(d, s); if (fp(d)) m.op = P_FMV; return m; }
@@ -352,15 +352,6 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  // [m] op= x of the store's width; sums and differences, bit operations
-  bool memUpdate(Inst* s, Inst* u, Inst* l) override {
-    if (l->ty != IT_W || u->ty != IT_W) return false;
-    switch (u->op) {
-    case ::Op::Add: case ::Op::And: case ::Op::Or: case ::Op::Xor: return true;
-    case ::Op::Sub: return u->args[0] == l;
-    default: return false;
-    }
-  }
   // m's memory operand at load l's address: the base at r[k], which nu
   // counts; RIP relative globals have none, the operands after it move up
   void memAt(MInst& m, Inst* l, u32 k) {
@@ -385,20 +376,12 @@ struct Sel : ISel {
   }
   // the store of u as one instruction on its memory
   void update(Inst* s, Inst* u) {
-    Inst* l = folded[u->args[0]->id] == F_RMW ? u->args[0] : u->args[1], *x = l == u->args[0] ? u->args[1] : u->args[0];
-    u32 k = u->op == ::Op::Add ? 0 : u->op == ::Op::Sub ? 1 : u->op == ::Op::And ? 2 : u->op == ::Op::Or ? 3 : 4;
-    MInst m;
-    m.msize = s->size;
-    if (isC(x) && (s->size < 8 || fits32(x->imm))) {
-      m.op = (u16)(ADDMI + k);
-      m.aux = (u32)x->imm;
-      m.nu = 1;
-    } else {
-      m.op = (u16)(ADDMR + k);
-      m.r[1] = reg(x);
-      m.nu = 2;
-    }
-    memAt(m, l, 0);
+    Inst* x = rmwOperand(u);
+    bool imm = isC(x) && (s->size < 8 || fits32(x->imm));
+    MInst m = rmwInst(s, u, imm);
+    m.nu = 1;
+    if (!imm) m.r[m.nu++] = reg(x);
+    memAt(m, rmwLoad(u), 0);
     put(m);
   }
 

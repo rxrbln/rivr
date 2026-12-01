@@ -439,15 +439,13 @@ struct X64Emitter : Emitter {
     case UCOMIM: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, mb, false, true, m.imm); break;
     // 8-bit forms one below, 16-bit ones after 66
     case CMPMR: case ADDMR: case SUBMR: case ANDMR: case ORMR: case XORMR: {
-      static const u8 op[] = {0x39, 0, 0x01, 0x29, 0x21, 0x09, 0x31};  // CMPMI between
-      u8 o = op[m.op - CMPMR];
+      u8 o = m.op == CMPMR ? 0x39 : (u8)rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).enc;
       rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {(u8)(m.msize == 1 ? o - 1 : o)}, mv, mb, m.imm, m.msize == 1);
       break;
     }
     // the immediate sign extended from 8 bits where it fits
     case CMPMI: case ADDMI: case SUBMI: case ANDMI: case ORMI: case XORMI: {
-      static const u32 ext[] = {7, 0, 5, 4, 1, 6};
-      u32 e = ext[m.op == CMPMI ? 0 : m.op - ADDMI + 1], sz = m.msize;
+      u32 e = m.op == CMPMI ? 7 : rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).encImm, sz = m.msize;
       i64 v = sz == 1 ? (i8)m.aux : sz == 2 ? (i16)m.aux : (i32)m.aux;
       tail = sz == 1 || fits8(v) ? 1 : sz == 2 ? 2 : 4;
       rm(sz == 2 ? 0x66 : 0, sz == 8, {(u8)(sz == 1 ? 0x80 : tail == 1 ? 0x83 : 0x81)}, e, mb, m.imm);

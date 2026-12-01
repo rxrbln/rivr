@@ -9,7 +9,7 @@ namespace m68k {
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
 
   Vec<u8> inA;        // by instruction: its value is computed in an address register
   i32 rndSlot = -1;   // the slot that rounds float results to their format
@@ -251,15 +251,6 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  // [m] op= x of the store's size: sums, differences, bit operations
-  bool memUpdate(Inst* s, Inst* u, Inst* l) override {
-    if (l->ty != IT_W || u->ty != IT_W) return false;
-    switch (u->op) {
-    case ::Op::Add: case ::Op::And: case ::Op::Or: case ::Op::Xor: return true;
-    case ::Op::Sub: return u->args[0] == l;
-    default: return false;
-    }
-  }
   // m's memory operand is load l's, after its registers
   void memAt(MInst& m, Inst* l) {
     Mem x = memOf(l->args[0], l->size, !m.nd && !m.nu);
@@ -281,16 +272,13 @@ struct Sel : ISel {
   }
   // the store of u as one instruction on its memory
   void update(Inst* s, Inst* u) {
-    Inst* l = folded[u->args[0]->id] == F_RMW ? u->args[0] : u->args[1], *x = l == u->args[0] ? u->args[1] : u->args[0];
-    u32 k = u->op == ::Op::Add ? 0 : u->op == ::Op::Sub ? 1 : u->op == ::Op::And ? 2 : u->op == ::Op::Or ? 3 : 4;
-    MInst m;
-    m.msize = s->size;
-    u32 rx = 0;
-    if (isC(x)) { m.op = (u16)(ADDMI + k); m.aux = (u32)x->imm; }
-    else { m.op = (u16)(ADDMR + k); rx = dr(x); }
-    Mem mm = memOf(s->args[0], s->size, isC(x));
+    Inst* x = rmwOperand(u);
+    bool imm = isC(x);
+    MInst m = rmwInst(s, u, imm);
+    u32 rx = imm ? 0 : dr(x);
+    Mem mm = memOf(s->args[0], s->size, imm);
     addBase(m, mm);
-    if (!isC(x)) m.r[m.nd + m.nu++] = rx;
+    if (!imm) m.r[m.nd + m.nu++] = rx;
     addIndex(m, mm);
     put(m);
   }

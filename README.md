@@ -737,7 +737,10 @@ Working end to end on all targets:
   becomes that user's memory operand where the target's instruction for
   it reads memory (`memSource`); a load, an operation of it and the store
   of the result to the same address and size, each the only user of the
-  one before, become one read-modify-write instruction (`memUpdate`). One
+  one before, become one read-modify-write instruction (`memUpdate`; a
+  backend lists its forms in a table, `RmwForm`: the IR operation, whether
+  it commutes, the register and immediate instructions and their encoding
+  fields, which selection and the emitter share). One
   memory operand per instruction; a compare folded into its branch or
   select reads it there; a sum an address takes apart keeps its operands
   in registers. Where selection would otherwise put the operand that dies

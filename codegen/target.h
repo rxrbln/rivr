@@ -56,6 +56,17 @@ enum CfiFlag : u8 {
 };
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
+// a target's read-modify-write form of an IR operation (ISel::memUpdate):
+// its [m] op= register and [m] op= immediate instructions and their
+// encodings (the target's fields); commut false: memory is the left operand
+struct RmwForm { Op op; bool commut; u16 mr, mi; u32 enc, encImm; };
+// the row of machine op o in table t of n rows
+inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
+  for (u32 k = 0; k < n; k++)
+    if (t[k].mr == o || t[k].mi == o) return t[k];
+  fatal("internal: no read-modify-write form");
+}
+
 struct MInst {
   u16 op = 0;
   u8 nd = 0, nu = 0;
