@@ -1503,7 +1503,13 @@ PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
 needs GNU ld and gcc for hppa64-linux in `HPPA64_CROSS` (default
-`hppa64-linux-gnu-`).
+`hppa64-linux-gnu-`). Both build from T2's sources into `objs/`:
+binutils 2.47 configured `--target=hppa64-linux-gnu` (and
+`hppa-linux-gnu`) with `make all-binutils all-gas all-ld`, gcc 16.2
+`--target=hppa64-linux-gnu --enable-languages=c --without-headers
+--with-newlib --disable-shared --disable-threads --disable-multilib` with
+`make all-gcc install-gcc`; `PATH=objs/binutils/inst/bin:$PATH` then
+enables the `obj` modes and the C ABI test.
 
 A target that nothing here runs (a runner of `-`, or one listed in
 `NORUN`, e.g. `NORUN=hppa64`) is compiled only: every program in every
