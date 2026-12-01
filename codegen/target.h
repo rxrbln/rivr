@@ -244,6 +244,7 @@ Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();
 Target* targetIA64();
+Target* targetAlpha();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

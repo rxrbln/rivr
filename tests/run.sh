@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 alpha"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -54,6 +54,7 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
+	alpha) m=alpha ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
@@ -71,7 +72,7 @@ high_base() {
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64|arm64|ppc|x64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x64|alpha) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -85,10 +86,12 @@ vector_variants() {
 }
 
 # the linker and C compiler of objects: ld.lld and clang, for IA-64
-# (which they lack) the cross binutils and gcc in $IA64_CROSS
+# (which they lack) the cross binutils and gcc in $IA64_CROSS, for Alpha
+# (likewise) $ALPHA_LD and $ALPHA_CC: without them the obj mode is skipped
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
-obj_ld() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" || echo ld.lld; }
-obj_cc() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" || echo "clang --target=$(clang_target $1)"; }
+ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
+obj_ld() { case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;; alpha) echo "$ALPHA_LD" ;; *) echo ld.lld ;; esac; }
+obj_cc() { case $1 in ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" ;; alpha) echo "$ALPHA_CC" ;; *) echo "clang --target=$(clang_target $1)" ;; esac; }
 
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
@@ -161,8 +164,9 @@ run_all() {
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
-	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX
-	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; else unset QEMU_CPU; fi
+	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX; the
+	# EV56 for Alpha: BWX without FIX, CIX and MVI
+	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; elif [ $TARGET = alpha ]; then export QEMU_CPU=ev56; else unset QEMU_CPU; fi
 	for OPT in $OPTS; do
 		OUT=tmp/tests/$TARGET$OPT
 		rm -rf $OUT
@@ -242,10 +246,12 @@ for TARGET in $TARGETS; do
 		if has_ext $TARGET; then
 			pass=0 fail=0
 			MODE=ext
-			# the G4 for AltiVec
+			# the G4 for AltiVec, the EV67 for FIX, CIX and MVI
 			[ $TARGET = ppc ] && export QEMU_CPU=7400
+			[ $TARGET = alpha ] && export QEMU_CPU=ev67
 			run_all
 			[ $TARGET = ppc ] && export QEMU_CPU=g3
+			[ $TARGET = alpha ] && export QEMU_CPU=ev56
 			k=0
 			# the CPU models need qemu
 			[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do

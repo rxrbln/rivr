@@ -13,8 +13,12 @@
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
 // homogeneous float aggregates in f8-f15 taking their slots, the rest at
-// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8). Union
-// fields overlap; RISC-V never passes unions in float registers.
+// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8), Alpha
+// (six argument slots, $16-$21 or $f16-$f21 by the word's class, the rest at
+// 0(sp); aggregates by value as words in the slots, a record of one float as
+// that float, as GCC gives it the float's mode; results in $0 or $f0,
+// aggregates through memory at $16). Union fields overlap; RISC-V never
+// passes unions in float registers.
 #include "abi.h"
 
 namespace {
@@ -195,10 +199,27 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) ia64Slot(false);
       return;
     }
+    case CC_ALPHA: {
+      u32 s;
+      if (!a.unions && homogeneous(a, 1, s)) {
+        floatPieces(1, s, p);
+        alphaSlot(true);
+        return;
+      }
+      imageWords(a, p);
+      for (u32 k = 0; k < p.pieces.n; k++) alphaSlot(false);
+      return;
+    }
     default:  // CC_PPC32
       indirect(p);
       return;
     }
+  }
+  // the next of the six argument slots, then the stack words
+  void alphaSlot(bool fp) {
+    if (dw < 6) loc(sig.locs, false, fp, dw, 0);
+    else loc(sig.locs, true, fp, 0, (i32)(8 * (dw - 6)));
+    dw++;
   }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
@@ -240,6 +261,10 @@ struct Abi {
     case CC_IA64:
       p.pieces.push(x);
       ia64Slot(fp);
+      return;
+    case CC_ALPHA:
+      p.pieces.push(x);
+      alphaSlot(fp);
       return;
     default:
       p.pieces.push(x);
@@ -319,10 +344,11 @@ struct Abi {
   // several results (rivr's own): each in the next result register, the
   // integers after the C ones in the further argument registers (x86-64
   // rax, rdx, rdi, rsi, rcx, r8, r9; AArch64 x0-x7, RISC-V a0-a7, PowerPC
-  // r3-r10, IA-64 r8-r11), floats in the float argument registers (IA-64
-  // f8-f15); more, or 64-bit integers of 32-bit targets, through memory
+  // r3-r10, IA-64 r8-r11, Alpha $0 and a0-a5), floats in the float argument
+  // registers (IA-64 f8-f15, Alpha $f0, $f1, $f16-$f21); more, or 64-bit
+  // integers of 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 ? 4 : 8;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 ? 4 : 8;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) { nf++; p.pieces.push(piece(floatTy(l.size), l.size, false, l.off)); continue; }
       if (l.size > M.wordBits / 8) return false;
@@ -360,6 +386,7 @@ struct Abi {
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
     else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
     else if (M.cc == CC_IA64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
+    else if (M.cc == CC_ALPHA) sig.argStack = dw > 6 ? 8 * (dw - 6) : 0;
     else sig.argStack = st;
     // result words: integers and floats in their result registers
     u32 ri = 0, rf = 0;

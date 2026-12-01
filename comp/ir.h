@@ -160,7 +160,7 @@ struct CallSig {
   Vec<u32> locFirst;
   u32 argStack = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64 };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_ALPHA };
 
 struct IRFunc {
   Sym name = 0;

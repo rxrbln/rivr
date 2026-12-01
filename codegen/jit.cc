@@ -25,6 +25,8 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
+#elif defined(__alpha__)
+  return "alpha";
 #else
   return nullptr;
 #endif
