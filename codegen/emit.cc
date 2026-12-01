@@ -303,5 +303,6 @@ Target* targetByName(const std::string& name) {
   if (name == "sparc64") return targetSPARC64();
   if (name == "m68k") return targetM68K();
   if (name == "hppa") return targetHPPA();
+  if (name == "hppa64") return targetHPPA64();
   return nullptr;
 }

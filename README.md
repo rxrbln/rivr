@@ -77,6 +77,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
+| `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -693,7 +694,7 @@ Working end to end on all targets:
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
-  both byte orders, `sparclinux.rv` for SPARC, `hppa.rv` for PA-RISC), with the `open` and `mmap`
+  both byte orders, `sparclinux.rv` for SPARC, `hppa.rv` for PA-RISC, 32 and 64-bit), with the `open` and `mmap`
   flags (`O_RDONLY` .. `O_APPEND`, `MAP_PRIVATE`, `MAP_ANONYMOUS`), which
   differ between architectures (`flags.rv` of asm-generic, Alpha its own,
   MIPS `mipsflags.rv`, SPARC `sparcflags.rv`, PA-RISC in `hppa.rv`); addresses the kernel
@@ -1345,13 +1346,112 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   delay slots (`nop`) are below 0.4% of the executed instructions.
 - System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
   arguments in r26-r21; the kernel returns `-errno` in r28 itself.
-- ELF: `EM_PARISC` with `EFA_PARISC_1_1`; objects carry
-  `R_PARISC_PCREL17F`, `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
+- ELF: `EM_PARISC` with `EFA_PARISC_1_1`, `ELFOSABI_GNU` as GCC's
+  hppa-linux output; objects carry `R_PARISC_PCREL17F`,
+  `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
-  instructions would fault); the instructions were checked against QEMU's
-  disassembler (`-d in_asm`). There is no PA-RISC linker or C compiler
-  here, so the `obj` mode is skipped unless `HPPA_CROSS` (default
-  `hppa-linux-gnu-`) names GNU tools.
+  instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
+  `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from
+  T2's sources (`--target=hppa-linux-gnu`) its programs link and run.
+  `tests/pa-roundtrip.sh -l 1.1` (with `PA_CROSS=hppa-linux-gnu-`)
+  checks the encodings: every word objdump decodes, GNU as assembles again
+  to the same word or to the same instruction in its short displacement
+  form (all test programs at all levels: 1008059 words, 974998 identical,
+  33061 such load/store forms, none different).
+
+PA 2.0 wide mode (`--target hppa64`, the same backend): the 64-bit
+runtime as GCC's `pa64` implements it for hppa64-linux (`gcc/config/pa`:
+`pa.cc`, `pa64-regs.h`, `pa64-linux.h`) and GDB's `hppa64_push_dummy_call`
+describes it. Nothing here runs wide mode code (see the limitations).
+
+- Words are doublewords: `add`, `sub`, `shladd`, `ldo` are 64-bit on PA
+  2.0; shifts, extracts and deposits use the doubleword forms (`depd`,
+  `extrd`, `shrpd`, `depdi`, with the shift amount register `mtsarcm`
+  for left shifts), as the word forms leave the upper half undefined
+  (GCC uses `extrd` for extensions too); word results that must be zero
+  extended (word rotates, `bswap32`) get an `extrd,u`. Loads zero-extend
+  (`ldb`/`ldh`/`ldw`, as GCC relies on), `ldd`/`std` take the long form
+  for multiples of 8. Compares of doublewords are the `*` conditions
+  (`cmpb,*`, `cmpib,*`, whose immediate form has no `<<=` and `>>`,
+  `cmpclr,*`, `cmpiclr,*`); `FT_CMP32` compares the low words with the
+  word conditions. 64-bit constants: the high word, `depd,z` up 32, the
+  low word deposited. Byte reversal of doublewords as GCC's `bswapdi2`
+  (`permh,3210`, `hshl`, `hshr,u`, `or`).
+- Multiplication: `xmpyu` products of the 32-bit halves through the
+  scratch area: the low doubleword from three, `MulHU` (division by
+  constants) from four with the carries of the middle sum (schoolbook,
+  TAOCP 4.3.1), both words of one product from the same four; one
+  `xmpyu` for words that fit 32 bits or whose low 32 bits alone are read.
+  Division: the generic helpers (the divide step works on words).
+- Calls: eight doubleword argument slots, r26-r19 for integers and
+  aggregates, fr4-fr11 for floats by position (singles in the right
+  halves, `fr4R`, where the 64-bit runtime keeps all singles: rivr uses
+  the `0x0e` forms with half selection for single operations); aggregates
+  left-justified, larger than a doubleword from an even slot, split
+  between registers and the stack, never by reference; results in r28
+  (r29) up to 16 bytes, fr4, larger ones through memory at r28. Narrow
+  integer arguments are extended by the callee (GCC's callers leave the
+  upper bits, its callees use `extrd,s`/`,u`; `ABI_EXT_NONE`), results
+  come extended. Stack arguments: a block of at least the eight slots'
+  64-byte home directly below the caller's 48-byte frame marker, slot k at
+  8k, the argument pointer r29 64 bytes into it (GCC's `call` expander);
+  the callee reads its stack parameters through r29 (`AP - 64 + 8k`).
+  rivr sets r29 for calls with stack arguments and calls through function
+  values (C may be varargs there).
+- Frames: rp at -16(sp) of the caller (`std rp,-16(sp)`), the 48-byte
+  frame marker GCC allocates (rp at -16, the doublewords from -48 to -17
+  its scratch: register file moves and products), frames multiples of 16
+  bytes; the same upward growing layout and shrink-wrapping as 32-bit.
+- Code model: PC-relative, any load address, data within 2 GB of the
+  code: `mfia r1; addil L'(S - pc),r1` and the access at R'(r1) (`ldo`
+  then the access for doublewords and floats), GCC's `mfia` sequence;
+  objects carry `R_PARISC_PCREL21L`/`PCREL14R` with the addends 12 and 16
+  (GCC's `$PIC_pcrel$0` + 12, + 16), calls `b,l` with 22 bits
+  (`R_PARISC_PCREL22F`, 8 MB), addresses in data `R_PARISC_DIR64`. No gp
+  (r27) relative data: rivr code needs no gp, callers restore it
+  (`PIC_OFFSET_TABLE_REG_CALL_CLOBBERED`), so r27 and r31 are the spill
+  scratch registers (r19 holds an argument).
+- Function values are pointers to 32-byte descriptors (two reserved
+  doublewords, entry, gp; `Target::fdescEntry` 16), executables get
+  rivr's own (gp 0), objects the linker's: code reads a function value
+  from a doubleword with `R_PARISC_FPTR64` (GNU ld creates the `.opd`
+  entry); calls through them as GCC's `pa_output_indirect_call`: `ldd
+  16(r31),rp; bve,l (rp),rp; ldd 24(r31),dp`. Returns `bve (rp)`.
+- Floats: `fneg` (PA 2.0), long displacement `fldd`/`fstd` and `fldw`/
+  `fstw` (right halves); conversions between integers and singles go
+  through a left half and the `0x0c` form (GNU binutils knows the `0x0e`
+  form of `fcnv` for float formats only); unsigned conversions are PA
+  2.0's `fcnv,udw` and `fcnv,t,*,udw`.
+- Not used: `addb`/`addib` (their conditions change with the PSW W bit,
+  so no counted loops), 16-bit displacements of wide mode (the 14-bit
+  ones, the `s` bits 0, mean the same in both modes).
+- Runtime layer: a 64-bit kernel (`CONFIG_64BIT`) loads ELFCLASS64
+  executables as wide processes (`asm/elf.h`, `start_thread`) and enters
+  `sys_call_table64` from the same gateway `ble 0x100(%sr2, %r0)`
+  (`kernel/syscall.S`, which saves the W bit and returns to wide mode);
+  `tests/lib/sys/hppa64.rv` uses those numbers, the calls rivr's runtime
+  makes are "common" ones of `syscall.tbl`, so it imports `hppa.rv`. There
+  is no 64-bit C library, which rivr does not need.
+- ELF64: `EFA_PARISC_2_0 | EF_PARISC_WIDE`, `ELFOSABI_GNU` (BFD tells
+  Linux from HP-UX objects by it), DWARF registers as GDB's
+  `hppa64_dwarf_reg_to_regnum` (fr4 at 72 in steps of 2), CFI with rp at
+  CFA - 16.
+- Checked without wide mode: `tests/narrow.sh` turns the ELF64
+  executable into an ELF32 one with the same segments (`tests/narrow.cc`)
+  and runs it in narrow mode under `qemu-hppa -cpu pa-8700` (PA 2.0
+  instructions, 32-bit effective addresses, 2 GB of address space): all
+  tests pass at every level in every mode (plain, base at 1 GB, soft,
+  and `obj` with GNU ld 2.47 for hppa64-linux, `-e _start
+  --no-dynamic-linker`), and the C ABI test `tests/obj/check.c` compiled
+  by GCC 16.2 for hppa64-linux (both built from T2's sources) passes
+  against rivr's library, at `-O0` and `-O2`. Tests whose output depends
+  on negative system call results are compiled only there (`// narrow:
+  compile only`): qemu returns them zero extended to narrow processes.
+  `tests/pa-roundtrip.sh` checks every word of all test programs against
+  GNU binutils (383587 words: 367919 identical, 15668 the same load or
+  store in GNU as's short displacement form, none different), DWARF
+  passes `llvm-dwarfdump --verify`, and `-g` does not change the code.
+  Without qemu's PA-8700, or with `NORUN=hppa64`, run.sh compiles only.
 
 ## Building and testing
 
@@ -1400,7 +1500,15 @@ and `qemu-sparc64`.
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
-0xa0000000.
+0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
+(`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
+needs GNU ld and gcc for hppa64-linux in `HPPA64_CROSS` (default
+`hppa64-linux-gnu-`).
+
+A target that nothing here runs (a runner of `-`, or one listed in
+`NORUN`, e.g. `NORUN=hppa64`) is compiled only: every program in every
+mode must compile without diagnostics (and link, in the `obj` mode), the
+error and warning tests and the DWARF checks run as usual.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -2562,9 +2670,11 @@ fn i64 main() {
 | `codegen/mips/` | MIPS (o32, n64) instruction selection, frame layout, hazards, encoding |
 | `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
 | `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
-| `codegen/hppa/` | PA-RISC instruction selection, upward growing frames, delay slots, encoding |
+| `codegen/hppa/` | PA-RISC (1.1 32-bit, 2.0 wide mode) instruction selection, upward growing frames, delay slots, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
+| `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
+| `tests/pa-roundtrip.sh` | PA-RISC encodings checked against GNU objdump and as |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `comp/`. Includes resolve against the
@@ -2647,10 +2757,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
   four `mulx`. No hardware measurements yet.
-- PA-RISC, current scope: only PA-RISC 1.1 with the 32-bit runtime
-  (`hppa`), verified under qemu-hppa. Not checked against real hardware,
-  GNU ld or gcc (no PA-RISC toolchain here): the `obj` mode and the C ABI
-  test (`tests/obj/check.c`) have not run, the convention follows GCC's
+- PA-RISC 1.1 (`hppa`), current scope: verified under qemu-hppa, its
+  objects linked by GNU ld 2.47 run too. Not checked against real
+  hardware or gcc (no 32-bit PA-RISC compiler here): the C ABI test
+  (`tests/obj/check.c`) has not run, the convention follows GCC's
   `pa.cc` (`pa_function_arg`, `pa_function_value`) by reading; the JIT
   host detection is in place but has not run; the DWARF register numbers
   are GDB's (`hppa-linux-tdep.c`), not checked in a debugger. The counted
@@ -2660,16 +2770,21 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   division beyond 32-bit operands still runs the generic shift loop of
   `__udivmoddi4`. Words loaded from unaligned addresses are assembled
   from bytes (no `vshd` sequence).
-- PA 2.0 wide mode (`hppa64`) is not implemented: Linux has no 64-bit
-  PA-RISC userland and qemu-hppa runs only the 32-bit ABI (narrow mode,
-  ELF32), so neither the 64-bit runtime (eight argument slots r26-r19 and
-  fr4-fr11, the 48-byte frame marker GCC allocates, the argument pointer
-  r29, function descriptors and gp in r27, `R_PARISC_DIR64`/`FPTR64`) nor
-  wide addressing could be verified. It would need either a 64-bit Linux
-  kernel booted in qemu-system-hppa (C3700, PA-8700) running a static
-  ELF64 executable, or a bare-metal harness under that firmware; a
-  narrow-mode run of 64-bit instructions (`-cpu pa-8700`) would check
-  the 64-bit arithmetic and encodings, but not wide addressing.
+- hppa64 (PA 2.0 wide mode), current scope: not executed anywhere in
+  wide mode. No host here runs it, qemu-hppa's user mode loads only ELF32
+  in narrow mode, and there is no 64-bit PA-RISC C library (the 64-bit
+  kernel does run ELF64 processes, see above). Checked: the code in
+  narrow mode under qemu's PA-8700 (every test, every level and mode,
+  objects through GNU ld 2.47, the C ABI test against GCC 16.2's hppa64
+  code), every instruction word against GNU binutils, DWARF by
+  `llvm-dwarfdump --verify`, and that `-g` keeps the code. Not checked:
+  64-bit effective addresses and space selection in wide mode (the narrow
+  runs truncate addresses to 32 bits, all below 2 GB), the kernel's wide
+  process start and system call entry, the call frames in a debugger,
+  real hardware. It would need a 64-bit Linux kernel booted in
+  qemu-system-hppa (C3700, PA-8700) running the static ELF64 executables.
+  No JIT (no host); calls reach 8 MB (`b,l`), data 2 GB from the code;
+  division by the generic helpers; no counted loops (`addib`).
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

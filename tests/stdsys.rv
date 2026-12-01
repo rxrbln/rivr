@@ -1,3 +1,4 @@
+// narrow: compile only (qemu-hppa returns -errno zero extended to narrow processes)
 // std.io and std.sys on each target's system calls: reads and writes of a
 // closed descriptor fail with -EBADF, files open (or -ENOENT), read,
 // write and close (twice: -EBADF), memory from alloc is usable and

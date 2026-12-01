@@ -201,6 +201,8 @@ struct Target {
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   u32 elfFptrWord = 0;
+  u32 fdescEntry = 0;  // offset of (entry, gp) in a descriptor (PA-RISC 64-bit: 16)
+  u8 elfOsabi = 0;     // EI_OSABI (PA-RISC: ELFOSABI_GNU, which BFD needs to tell Linux from HP-UX)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
@@ -259,6 +261,7 @@ Target* targetSPARC();
 Target* targetSPARC64();
 Target* targetM68K();
 Target* targetHPPA();
+Target* targetHPPA64();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

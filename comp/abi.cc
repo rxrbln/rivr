@@ -36,8 +36,13 @@
 // in d0/d1, one float field in fp0, others through memory at a1), and
 // the PA-RISC 32-bit runtime (four argument words in r26-r23, floats in
 // fr4-fr7, aggregates up to 8 bytes right-justified, larger by reference,
-// results in r28/r29 or fr4, a result address in r28). Union
-// fields overlap; RISC-V never passes unions in float registers.
+// results in r28/r29 or fr4, a result address in r28), and the PA-RISC
+// 64-bit runtime (GCC's pa.cc for TARGET_64BIT: eight doubleword slots,
+// r26-r19 or fr4-fr11 by position, aggregates left-justified in the
+// integer slots from an even one when larger than a doubleword, split
+// with the stack, none by reference; up to 16 bytes returned in r28/r29,
+// larger through memory at r28). Union fields overlap; RISC-V never
+// passes unions in float registers.
 #include "abi.h"
 
 namespace {
@@ -290,10 +295,25 @@ struct Abi {
       pa32(x.ty);
       return;
     }
+    // PA-RISC 64-bit: the doublewords in the integer slots, more than one
+    // from an even slot
+    case CC_PA64:
+      if (!a.size) { indirect(p); return; }
+      imageWords(a, p);
+      if (p.pieces.n > 1) dw += dw & 1;
+      for (u32 k = 0; k < p.pieces.n; k++) pa64Slot(false);
+      return;
     default:  // CC_PPC32, CC_SPARC32
       indirect(p);
       return;
     }
+  }
+  // PA-RISC 64-bit: slot dw in r26-dw or fr4+dw, then the stack; off is the
+  // byte offset in the argument block (its first 64 bytes the slots' home)
+  void pa64Slot(bool fp) {
+    if (dw < 8) loc(sig.locs, false, fp, dw, 0);
+    else loc(sig.locs, true, fp, 0, (i32)(8 * dw));
+    dw++;
   }
   // AAPCS32 with the VFP variant: the s registers s0-s15 taken so far
   // (d0-d7 their pairs), back-filled; a candidate that finds no room takes
@@ -518,6 +538,16 @@ struct Abi {
       p.pieces.push(x);
       pa32(ty);
       return;
+    // singles right-justified in a stack slot
+    case CC_PA64:
+      p.pieces.push(x);
+      if (ty == IT_F32 && dw >= 8) {
+        loc(sig.locs, true, true, 0, (i32)(8 * dw++ + 4));
+        sig.locs.back().single = true;
+        return;
+      }
+      pa64Slot(fp);
+      return;
     default:
       p.pieces.push(x);
       place(fp);
@@ -643,6 +673,11 @@ struct Abi {
       if (a.size != 1 && a.size != 2 && a.size != 4 && a.size != 8) return false;
       m68kImage(a, p);
       return true;
+    // up to 16 bytes left-justified in r28 and r29
+    case CC_PA64:
+      if (!a.size || a.size > 16) return false;
+      imageWords(a, p);
+      return true;
     // right-justified in r28 or r28 (high) and r29
     case CC_PA32: {
       if (!a.size || a.size > 8) return false;
@@ -696,6 +731,7 @@ struct Abi {
         else if (M.cc == CC_M68K) loc(sig.locs, false, false, 0, 0);  // a1
         // PA-RISC 32-bit: in r28 (register index 4 after the argument words)
         else if (M.cc == CC_PA32) loc(sig.locs, false, false, 4, 0);
+        else if (M.cc == CC_PA64) loc(sig.locs, false, false, 8, 0);
         else { AbiPart tmp; scalar(IT_W, tmp); }
       }
     } else if (ret.ty != IT_VOID) {
@@ -723,6 +759,8 @@ struct Abi {
     else if (M.cc == CC_SPARC32) sig.argStack = g > 6 ? 4 * (g - 6) : 0;
     else if (M.cc == CC_SPARC64) sig.argStack = dw > 6 ? 8 * (dw - 6) : 0;
     else if (M.cc == CC_PA32) sig.argStack = g > 4 ? (u32)alignUp(4 * (g - 4), 8) : 0;
+    // PA-RISC 64-bit: the whole block, the slots' 64-byte home at least
+    else if (M.cc == CC_PA64) sig.argStack = (u32)alignUp(8 * (dw > 8 ? dw : 8), 16);
     else sig.argStack = st;
     // result words: integers and floats in their result registers; a pair's
     // low word first, in the higher register on big endian; SPARC numbers
