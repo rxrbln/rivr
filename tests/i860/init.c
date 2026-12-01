@@ -124,12 +124,12 @@ static unsigned int file_size(const char *path)
 	return stat(path, &st) ? 0 : st.st_size;
 }
 
-static long long now_ms(void)
+static long long now_us(void)
 {
 	struct timespec ts;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+	return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
 static void child(const char *path, const char *name)
@@ -167,9 +167,9 @@ static int run(const char *path, const char *name, unsigned int limit_ms, unsign
 	pidfd = __nolibc_syscall2(__NR_pidfd_open, pid, 0);
 	if (pidfd < 0)
 		fatal("pidfd_open", pidfd);
-	end = now_ms() + limit_ms;
+	end = now_us() + limit_ms * 1000LL;
 	for (;;) {
-		long long left = end - now_ms();
+		long long left = (end - now_us() + 999) / 1000;
 
 		pfd.fd = pidfd;
 		pfd.events = POLLIN;
@@ -238,9 +238,9 @@ int main(void)
 
 		printf("rivr-i860: run %u\n", i);
 		flags = 0;
-		t = now_ms();
+		t = now_us();
 		status = run(path, name, limit_ms, &flags);
-		t = now_ms() - t;
+		t = now_us() - t;
 		unlink(path);
 
 		outlen = file_size("/run/out");

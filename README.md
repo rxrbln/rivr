@@ -1951,7 +1951,7 @@ that tree into `objs/i860/linux` (its config, a quiet serial console, our
 initramfs) once. Its `/init` (`tests/i860/init.c`, nolibc) reads the
 programs from the disk after the kernel, runs each with stdout and stderr
 in files and a time limit, and writes code and output to a result area of
-the disk; `tests/i860/disktool.cc` builds the image and unpacks the
+the disk with the run time (µs); `tests/i860/disktool.cc` builds the image and unpacks the
 results, `tests/i860/batch.lua` ends MAME on the guest's completion line.
 One mode (about 100 programs) takes 12 to 15 s; the console log stays in
 the test directory. The obj mode links with the port's GNU ld and checks
@@ -2300,6 +2300,15 @@ benchmark tests under qemu user mode for any target (the plugin
 `tests/bench/insns.cc`; `PROFILE=1` adds the counts per function in
 `build/bench/insns-TARGET/`): a measure for comparing builds of one target
 where neither the machine nor a cycle model is at hand.
+
+`tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME and
+prints each one's emulated run time in microseconds (fork to exit, the
+guest's 82380 clock source at 2 µs), the `.text` bytes and their `nop`s.
+MAME charges every instruction, delay slots included, and every
+dual-mode pair the same two clocks at 40 MHz, so 1 µs is 20 issued
+instructions, the kernel's share (exec, page faults, timer) included;
+repeated runs differ by under 0.2%. A count of issued instructions, not
+the machine's clocks: no latencies, interlocks or cache misses.
 
 Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
 under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed

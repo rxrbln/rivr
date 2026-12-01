@@ -10,7 +10,7 @@
 //            offset of the first entry; entries: u32 name length, u32 size,
 //            name, program
 //   result   at a 1 MiB boundary, zeroed. Per program: u32 "RES1", index,
-//            wait status, flags (1 timeout, 2 truncated), ms, stdout length,
+//            wait status, flags (1 timeout, 2 truncated), µs, stdout length,
 //            stderr length, 0, then stdout, stderr. At the end: u32 "END1",
 //            count, nonce, 0
 #include <cerrno>
@@ -193,7 +193,7 @@ int unpack(int argc, char **argv)
 	std::vector<uint8_t> data;
 	uint32_t i = 0, timeouts = 0, truncated = 0;
 	for (; pos + REC <= end && read_at(fd, r, REC, pos) && get32(r) == REC_MAGIC; i++) {
-		uint32_t status = get32(r + 8), flags = get32(r + 12), ms = get32(r + 16);
+		uint32_t status = get32(r + 8), flags = get32(r + 12), us = get32(r + 16);
 		uint64_t out = get32(r + 20), err = get32(r + 24);
 		if (get32(r + 4) != i || i >= count || pos + REC + out + err > end)
 			return fail("corrupt result record in %s", img.c_str());
@@ -209,7 +209,7 @@ int unpack(int argc, char **argv)
 		    !write_file(base + ".err", data.data() + out, err) ||
 		    !write_file(base + ".code", c.data(), c.size()))
 			return fail("cannot write the results of %s", base.c_str());
-		summary += std::string(name) + " " + std::to_string(code) + " " + std::to_string(ms) + " ms";
+		summary += std::string(name) + " " + std::to_string(code) + " " + std::to_string(us) + " us";
 		if (flags & 1) {
 			summary += " timeout";
 			timeouts++;
