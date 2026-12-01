@@ -2450,6 +2450,7 @@ fn i64 main() {
 | `codegen/mips/` | MIPS (o32, n64) instruction selection, frame layout, hazards, encoding |
 | `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
 | `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
+| `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
