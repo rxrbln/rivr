@@ -62,6 +62,10 @@ enum Op : u16 {
   P_HA,                          // d = the high half of global sym + imm, adjusted for the low one
   P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
   P_CFI,                         // no code, call frame information only
+  // dual-instruction mode (emit.cc): a core nop, fnop, the entry d.fnop
+  // and nop; an FP half with AUX_D carries the D bit, a BLA with it goes to
+  // its loop's first pair
+  P_NOP, P_FNOP, P_DIN,
   OP_COUNT
 };
 
@@ -70,6 +74,7 @@ enum Op : u16 {
 enum RelKind : u16 { REL_PC26, REL_ABS, REL_HA, REL_LO0, REL_LO1, REL_LO2, REL_LO3, REL_SPLIT0, REL_SPLIT1 };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+const u32 AUX_D = 1u << 30;
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
 inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }

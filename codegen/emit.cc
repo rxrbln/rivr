@@ -128,6 +128,7 @@ void Emitter::run() {
       if (inner[b] && round >= 8) pad[b] = old;
       else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll) pad[b] = ll - (base + pos) % ll;
       if (inner[b] && pad[b] != old) changed = 1;
+      if (u32 ba = blockAlign(b)) pad[b] += (ba - (base + pos + pad[b]) % ba) % ba;
       pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {

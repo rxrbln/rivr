@@ -1866,6 +1866,26 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   it gains is the latency: the scalar loop waits on each `fld`, `fmul`,
   `fadd` and `fst` in turn, the kernel reads every FP result a run after
   it was started; unmeasured without the machine.
+- Dual-instruction mode (`I860Emitter::prepare`, after the delay slots):
+  a pair is an FP instruction at 8 bytes and a core one after it, one
+  issue step; an FP instruction with the D bit in single mode switches to
+  pairs after the next instruction, the first pair without it back after
+  the next pair (the port's kernel and MAME model it so). The body of a
+  single block `bla` loop of one-word instructions becomes pairs: the FP
+  and core instructions as two streams in their order, each pair of
+  independent halves (no register or memory conflict either way: which
+  half sees the other's result is not defined), a half alone with `fnop`
+  or `nop`; `bla` joins the last FP half or a `d.fnop` and goes to the
+  first pair, its slot is a pair with `fnop` (a real FP half could not
+  run again when the kernel resumes a faulting slot at `bla`; an FP slot
+  goes before `bla`, a copy of the first instruction is dropped). The
+  block starts at 8 bytes (`Emitter::blockAlign`) with `d.fnop` and `nop`
+  run singly; the next block begins with two pairs of `fnop` and `nop`,
+  which leave dual mode and cost nothing in single mode. Only where the
+  pairs are fewer than the instructions, not at `-Os`. Executed issue
+  steps (a pair one, as MAME charges it): LINPACK -3.1% (the pipelined
+  daxpy kernel 8 pairs for 10 instructions), SciMark -1.3%; the rest have
+  no such loops with FP instructions.
 - Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
   word of the product of the low words), `fxfr`; constants of up to 4
   signed digits as shifts and adds. `MulHU` (division by constants) from
@@ -3331,7 +3351,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   short temporaries of legalized 64-bit code (`__udivdi3`'s loop) get a
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
-- i860, current scope: no dual-instruction mode; the pipelined loops
+- i860, current scope: dual-instruction mode only for single block `bla`
+  loops of one-word instructions; the pipelined loops
   use neither `pfld` (cache bypassing loads, which pay off on arrays
   beyond the 8 KB cache) nor the dual operations (`pfam`, `pfsm` with KR,
   KI and T), nor the bypass of a popped result into its consumer; a

@@ -5,7 +5,9 @@
 // taken. A branch not taken goes to its fall address, so the taken count
 // is the branch's count minus the flow into that address that comes from
 // it: the address's count less what reaches it otherwise (the instruction
-// before it, branches to it), solved by iteration over the branches.
+// before it, branches to it), solved by iteration over the branches. A
+// dual-mode pair counts once, at its FP half: a branch as its core half
+// runs as often, its slot is a pair.
 //   insns PROGRAM PROFILE [-a]: instructions, of them in slots and nops;
 //   -a: per address its executions (a slot's with it)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
@@ -80,6 +82,12 @@ int main(int argc, char** argv) {
   fclose(f);
   std::vector<Insn> in(n);
   for (size_t i = 0; i < n; i++) in[i] = decode(text[i], base + 4 * (uint32_t)i);
+  // the core half of a pair (FP escape or fnop before it at 8 bytes) runs with it
+  std::vector<uint64_t> runs(cnt);
+  for (size_t i = 1; i < n; i++) {
+    uint32_t op = text[i - 1] >> 26;
+    if (!cnt[i] && in[i].k != PLAIN && ((base + 4 * i) & 7) == 4 && (op == 0x12 || op == 0x2c)) runs[i] = cnt[i - 1];
+  }
   // flow into an address from elsewhere than its conditional predecessor:
   // the plain instruction before it, a slot's delayed branch (call returns
   // land after the slot), branches to it; taken counts of the conditional
@@ -119,7 +127,7 @@ int main(int argc, char** argv) {
   for (size_t i = 0; i < n; i++) {
     total += cnt[i];
     if (text[i] == 0xa0000000) nops += cnt[i];
-    uint64_t s = in[i].k == ALWAYS ? cnt[i] : in[i].k == TAKEN ? (uint64_t)taken[i] : 0;
+    uint64_t s = in[i].k == ALWAYS ? runs[i] : in[i].k == TAKEN ? (uint64_t)taken[i] : 0;
     slots += s;
     if (i + 1 < n && text[i + 1] == 0xa0000000) nops += s;
     if (each && (cnt[i] || s)) printf("%08x %llu\n", base + 4 * (uint32_t)i, (unsigned long long)(cnt[i] + s));

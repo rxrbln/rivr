@@ -14,7 +14,7 @@ static const char* names[] = {
   "st.b", "st.s", "st.l", "fst.l", "fst.d",
   "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "pfadd", "pfsub", "pfmul", "fneg", "fabs",
   "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
-  "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi",
+  "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi", "nop", "fnop", "dual.in",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
 
@@ -207,7 +207,7 @@ enum : u32 {
   O_BTNE = 0x50000000, O_BTE = 0x58000000, O_BR = 0x68000000, O_CALL = 0x6c000000,
   O_BC = 0x70000000, O_BCT = 0x74000000, O_BNC = 0x78000000, O_BNCT = 0x7c000000,
   O_BRI = 0x40000000, O_CALLI = 0x4c000002, O_TRAP = 0x44000000, O_NOP = 0xa0000000,
-  O_BLA = 0xb4000000,
+  O_BLA = 0xb4000000, O_FNOP = 0xb0000000, D_BIT = 0x200,
 };
 // FP operation bits: .ss, .dd forms
 enum : u32 {
@@ -270,7 +270,7 @@ struct I860Emitter : Emitter {
   }
   void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) nop(); }
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == BLA) return fits16((d - 4) >> 2) ? 0 : 1;
+    if (m.op == BLA) return fits16((d + skip(m) - 4) >> 2) ? 0 : 1;
     return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
   }
   u32 funcAlign() override { return 8; }
@@ -402,7 +402,162 @@ struct I860Emitter : Emitter {
     if (!m.imm && d != a) b32(fop(F_IADD, a, F0, d));
   }
 
+  // an FP half carries the D bit of dual-instruction mode
   void encode(const MInst& m, u8 st, i64 here) override {
+    u32 at = buf->n;
+    encodeOp(m, st, here);
+    if ((m.aux & AUX_D) && fpHalf(m.op)) (*buf)[at + 1] |= D_BIT >> 8;
+  }
+
+  // --- dual-instruction mode (i860 Programmer's Reference, and the
+  // port's kernel: a pair is an FP instruction at an 8-byte boundary and a
+  // core one after it; an FP instruction with the D bit in single mode
+  // switches to pairs after the next instruction, the first pair without
+  // it back after the next pair). The body of a single block bla loop
+  // becomes pairs (list scheduling two in-order streams, Fisher's trace
+  // scheduling's machine model of one FP and one core slot a cycle): the
+  // halves of a pair are independent, as which one sees the other is not
+  // defined; bla goes to the first pair, its slot is a pair with fnop (a
+  // real FP half could not run again after a fault in the slot, which the
+  // kernel resumes at bla). The block starts with d.fnop and nop at 8
+  // bytes, the next one with two pairs of fnop and nop, which single mode
+  // runs harmlessly. ---
+  Vec<u8> dual;
+  u32 blockAlign(u32 b) override { return b < dual.n && dual[b] ? 8 : 0; }
+  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 4) nop(); }
+  static bool fpHalf(u16 op) {
+    switch (op) {
+    case FADD: case FSUB: case FMUL: case PFADD: case PFSUB: case PFMUL: case MUL: case FXFR: case FXFRH:
+    case P_FMV: case FCVTSD: case FCVTDS: case FTRUNC: case P_FNOP: return true;
+    default: return false;
+    }
+  }
+  static i64 skip(const MInst& m) { return m.op == BLA && (m.aux & AUX_D) ? 8 : 0; }
+  u32 words(const MInst& m) {
+    Vec<u8> tmp;
+    Vec<Reloc> rl;
+    Vec<u8>* ob = buf;
+    Vec<Reloc>* orl = rel;
+    buf = &tmp;
+    rel = &rl;
+    encodeOp(m, 0, 0);
+    buf = ob;
+    rel = orl;
+    return tmp.n / 4;
+  }
+  struct Acc { Vec<u32> uses, defs; bool mem, store; };
+  void access(const MInst& m, Acc& a) {
+    bool clob;
+    a.uses.clear();
+    a.defs.clear();
+    T.operands(m, a.uses, a.defs, clob);
+    a.store = m.op >= STB && m.op <= FSTD;
+    a.mem = a.store || (m.op >= LDB && m.op <= LDLX);
+  }
+  static bool conflict(const Acc& x, const Acc& y) {
+    if (x.mem && y.mem && (x.store || y.store)) return true;
+    for (u32 d : x.defs) {
+      for (u32 r : y.uses) if (r == d) return true;
+      for (u32 r : y.defs) if (r == d) return true;
+    }
+    for (u32 u : x.uses)
+      for (u32 r : y.defs) if (r == u) return true;
+    return false;
+  }
+  void prepare() override {
+    if (f.size || !f.level) return;
+    u32 nb = f.blocks.n;
+    dual.resize(nb);
+    dual.fill(0);
+    for (u32 b = 0; b + 1 < nb; b++) pairLoop(b);
+  }
+  void pairLoop(u32 b) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    if (in.n > 4096) return;
+    Vec<u32> real;
+    for (u32 k = 0; k < in.n; k++) if (!(in[k].flags & MF_DBG)) real.push(k);
+    if (real.n < 2) return;
+    u32 ib = real.n - 1;
+    if (in[real[ib]].op != BLA) ib--;
+    MInst bla = in[real[ib]];
+    if (bla.op != BLA || bla.sym != b || (ib + 1 < real.n && !(bla.ds & DS_SLOT))) return;
+    if (in[real[0]].op == OP_TABLE) return;
+    // other transfers reach the block at its start only
+    for (u32 q = 0; q < f.blocks.n; q++)
+      for (const MInst& m : f.blocks[q].insts)
+        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == b && (m.ds & DS_SKIP) && !(q == b && m.op == BLA))
+          return;
+    bool hasSlot = ib + 1 < real.n;
+    MInst slot = hasSlot ? in[real.back()] : mP(P_NOP);
+    // a copy of the first instruction goes, the bla to the start
+    if (bla.ds & DS_SKIP) { hasSlot = false; slot = mP(P_NOP); }
+    Vec<MInst> body;
+    for (u32 k = 0; k < ib; k++) {
+      const MInst& m = in[real[k]];
+      u32 w = words(m);
+      if (!w) continue;
+      if (w != 1) return;
+      body.push(m);
+    }
+    Acc ab, as;
+    access(bla, ab);
+    if (hasSlot && fpHalf(slot.op)) {
+      access(slot, as);
+      if (conflict(as, ab)) return;
+      body.push(slot);
+      slot = mP(P_NOP);
+    }
+    if (hasSlot && words(slot) != 1) return;
+    u32 n = body.n, nf = 0;
+    Vec<Acc> acc;
+    acc.resize(n);
+    Vec<u32> F, C;
+    for (u32 j = 0; j < n; j++) {
+      access(body[j], acc[j]);
+      if (fpHalf(body[j].op)) { F.push(j); nf++; } else C.push(j);
+    }
+    if (!nf) return;
+    // pairs of FP and core nodes (-1: fnop, nop), each stream in order
+    Vec<std::pair<i32, i32>> pairs;
+    for (u32 i = 0, j = 0; i < F.n || j < C.n;) {
+      bool fOK = i < F.n, cOK = j < C.n;
+      if (fOK) for (u32 q = j; q < C.n && C[q] < F[i]; q++) if (conflict(acc[C[q]], acc[F[i]])) { fOK = false; break; }
+      if (cOK) for (u32 q = i; q < F.n && F[q] < C[j]; q++) if (conflict(acc[F[q]], acc[C[j]])) { cOK = false; break; }
+      if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]])) { pairs.push(std::make_pair((i32)F[i++], (i32)C[j++])); continue; }
+      if (fOK && (!cOK || F[i] < C[j])) pairs.push(std::make_pair((i32)F[i++], -1));
+      else pairs.push(std::make_pair(-1, (i32)C[j++]));
+    }
+    // bla with the last FP half alone, if independent
+    bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab);
+    if (pairs.n + (joined ? 0 : 1) + 1 >= n + 2) return;
+    Vec<MInst> out;
+    for (u32 k = 0; k < in.n; k++) if (in[k].flags & MF_DBG) out.push(in[k]);
+    MInst din = mP(P_DIN);
+    din.line = bla.line;
+    din.file = bla.file;
+    out.push(din);
+    auto fnop = [&](bool d) { MInst m = mP(P_FNOP); m.aux = d ? AUX_D : 0; m.line = bla.line; m.file = bla.file; return m; };
+    auto cnop = [&]() { MInst m = mP(P_NOP); m.line = bla.line; m.file = bla.file; return m; };
+    bla.aux |= AUX_D;
+    bla.ds = DS_SLOT;
+    for (u32 k = 0; k < pairs.n; k++) {
+      i32 fi = pairs[k].first, ci = pairs[k].second;
+      if (fi >= 0) { MInst m = body[(u32)fi]; m.aux |= AUX_D; out.push(m); }
+      else out.push(fnop(true));
+      if (ci >= 0) out.push(body[(u32)ci]);
+      else if (k + 1 == pairs.n && joined) out.push(bla);
+      else out.push(cnop());
+    }
+    if (!joined) { out.push(fnop(true)); out.push(bla); }
+    out.push(fnop(true));
+    out.push(hasSlot ? slot : cnop());
+    in = std::move(out);
+    Vec<MInst>& next = f.blocks[b + 1].insts;
+    for (u32 k = 0; k < 2; k++) { next.insert(0, cnop()); next.insert(0, fnop(false)); }
+    dual[b] = 1;
+  }
+
+  void encodeOp(const MInst& m, u8 st, i64 here) {
     u32 d = gr(m.r[0]), a = gr(m.r[1]), b = gr(m.r[2]);
     i64 im = m.imm;
     bool single = m.imm & 1;
@@ -483,7 +638,8 @@ struct I860Emitter : Emitter {
     }
     // beyond 16 bits, bla goes to a br before it, which the way in jumps over
     case BLA:
-      if (st == 0) { bla(m.r[1], m.r[0], (dest(m) - here - 4) >> 2); slotNop(m); break; }
+      if (st == 0) { bla(m.r[1], m.r[0], (dest(m) + skip(m) - here - 4) >> 2); slotNop(m); break; }
+      if (m.aux & AUX_D) fatal("internal: a dual-mode loop beyond the reach of bla");
       ctrl(O_BR, here, here + 16);
       nop();
       ctrl(O_BR, here + 8, dest(m));
@@ -525,6 +681,9 @@ struct I860Emitter : Emitter {
     case P_CALLR: b32(O_CALLI | d << 11); slotNop(m); break;
     case P_RET: b32(O_BRI | R1 << 11); slotNop(m); break;
     case P_ENTRY: case P_CFI: break;
+    case P_NOP: nop(); break;
+    case P_FNOP: b32(O_FNOP); break;
+    case P_DIN: b32(O_FNOP | D_BIT); nop(); break;
     default: fatal("internal: cannot encode '%s'", names[m.op]);
     }
   }

@@ -54,6 +54,8 @@ struct Emitter {
   // multiple of it starts at the next one (fetch lines; 0: none)
   virtual u32 loopLine() { return 0; }
   virtual u32 loopPad() { return 0; }
+  // a block that must start at a multiple of this (0: none), whatever the padding costs
+  virtual u32 blockAlign(u32 b) { return 0; }
   virtual void nops(u32 bytes) { (void)bytes; }
   // delay slots: the FillWay set of transfer m (0: none to fill), m as the
   // filler sees it, the registers transfer m reads and writes before its
