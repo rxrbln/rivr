@@ -499,18 +499,18 @@ struct Lower {
   Inst* sretPtr = nullptr;  // the hidden result pointer of this function
 
   // scalar fields of an aggregate at their offsets, overlapping in unions
-  void abiLeaves(Type* t, u32 base, AbiArg& a) {
+  void abiLeaves(Type* t, u32 base, AbiArg& a, u8 in = 0) {
     Vec<AbiLeaf>& out = a.leaves;
     switch (t->kind) {
     case Type::Struct:
       a.unions |= t->sd->isUnion;
-      for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, a);
+      for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, a, in | (t->sd->isUnion ? 2 : 0));
       break;
-    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a); break;
-    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT}); break;
-    case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT}); break;
-    case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT}); break;
-    case Type::Ptr: case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT}); break;
+    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, in | 1); break;
+    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT, in}); break;
+    case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, in}); break;
+    case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, in}); break;
+    case Type::Ptr: case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT, in}); break;
     default: break;
     }
   }

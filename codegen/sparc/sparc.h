@@ -1,0 +1,94 @@
+// rivr - SPARC targets: V8 (32-bit SysV ABI) and V9 (64-bit, stack bias 2047)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace sparc {
+
+// integer registers by hardware number; the FPRs as their 16 double
+// registers %d0-%d30, F0 + k is %f2k:%f2k+1, a single in the even half
+enum Reg : u32 {
+  G0 = 0, G1 = 1, G2 = 2, G3 = 3, G4 = 4, O0 = 8, SP = 14, O7 = 15,
+  L0 = 16, I0 = 24, FP = 30, I7 = 31,
+  F0 = 32, F14 = 46, F15 = 47,
+};
+
+// r[0] is the destination, r[1], r[2] the sources; ALU forms with nu 1
+// take imm (simm13) as their second operand
+enum Op : u16 {
+  ADD, SUB, AND, OR, XOR, ANDN, ORN, XNOR,  // d, a, b|imm
+  SLL, SRL, SRA, SLLX, SRLX, SRAX,          // d, a, b|imm (V9: SRL, SRA of the low word, extended)
+  UMUL, SMUL, MULX, UDIVX, SDIVX,           // d, a, b|imm
+  UDIV,                                     // d, a, b: V8, %y = 0
+  SDIV,                                     // d, a, b, s: V8, %y = s (the dividend's sign)
+  MULHU,                                    // d, a, b: V8 umul, rd %y
+  MOVI,                                     // d, imm (simm13)
+  SETHI,                                    // d, imm: bits 31:10 of d
+  CMP,                                      // a, b|imm: subcc into icc and xcc
+  ADDX, SUBX,                               // d, a, imm: with the carry of icc
+  SETCC,                                    // d, imm = condition (see cc below)
+  MOVCC,                                    // d, x, y, imm = condition: d = cond ? x : y (V9)
+  FMOVCC,                                   // d, x, y, imm = condition | single << 8 (V9)
+  LDUB, LDSB, LDUH, LDSH, LDUW, LDSW, LDX,  // d, base [, index], imm
+  STB, STH, STW, STX,                       // base, val [, index], imm
+  LDF, LDDF, STF, STDF,                     // like the integer loads and stores
+  BICC,                                     // imm = condition, sym = block
+  FADD, FSUB, FMUL, FDIV,                   // d, a, b; imm 1 single
+  FNEG, FABS, FSQRT,                        // d, a; imm 1 single
+  FCMP,                                     // a, b into fcc0; imm 1 single
+  FITO, FXTO,                               // d, a: the word (V9 doubleword) in an FPR; imm 1 single result
+  FTOI, FTOX,                               // d, a: truncated into an FPR; imm 1 single operand
+  FSTOD, FDTOS,                             // d, a
+  TA,                                       // Linux system call, aux arguments
+  SAVE,                                     // imm = -frame size
+  P_MV, P_FMV,                              // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
+  P_LA, P_LAF,                              // d [, temp]: address of global / function sym
+  P_LAB,                                    // d [, temp]: address of the jump table block sym
+  P_J, P_JR,                                // jump to block sym / to register r[0]
+  P_CALL, P_CALLR,                          // call function sym / register r[0]; imm: V8 result size (unimp)
+  P_RET, P_ENTRY,                           // imm: 1 leaf (no window), 2 V8 aggregate result (return + 12)
+  OP_COUNT
+};
+
+// condition: the Bicc/FBfcc code | CC_X (64-bit compare, xcc) | CC_F (fcc0)
+const u32 CC_X = 0x10, CC_F = 0x20;
+enum Cond : u8 { C_NEVER = 0, C_E = 1, C_LE = 2, C_L = 3, C_LEU = 4, C_CS = 5, C_ALWAYS = 8, C_NE = 9, C_G = 10, C_GE = 11, C_GU = 12, C_CC = 13 };
+enum FCond : u8 { FC_NE = 1, FC_L = 4, FC_UGE = 12, FC_E = 9, FC_GE = 11, FC_LE = 13 };
+// P_FMV flags
+const u32 FMV_SINGLE = 1, FMV_ODDSRC = 2, FMV_ODDDST = 4, FMV_MERGE = 8;
+// P_RET and P_ENTRY flags
+const u32 RET_LEAF = 1, RET_AGG = 2;
+const i64 BIAS64 = 2047;
+
+enum RelKind : u16 { REL_WDISP30, REL_HI22_LO10, REL_PC22_PC10 };
+
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
+
+struct SPARC : Target {
+  explicit SPARC(bool v9);
+  bool v9;
+  u32 spillSize(u8 cls) override { return cls == RC_INT && !v9 ? 4 : 8; }
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI) && m.nd == 1 && m.nu == 0; }
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
+};
+
+} // namespace sparc

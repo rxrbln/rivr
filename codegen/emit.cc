@@ -243,6 +243,7 @@ void Emitter::run() {
     if (m.cfi & CFI_SAVE) of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
     if (m.cfi & CFI_RESTORE) of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
     if (m.cfi & CFI_RESTATE) of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
+    if (m.cfi & CFI_WINDOW) of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
   }
   for (u32 v = 0; v < open.n; v++) closeVar(v);
   for (MSlot& s : f.slots) of.slotFb.push(s.offset - f.cfaFromSP);
@@ -294,5 +295,7 @@ Target* targetByName(const std::string& name) {
   if (name == "ppc64be") return targetPPC64BE();
   if (name == "ppc") return targetPPC32();
   if (name == "ia64") return targetIA64();
+  if (name == "sparc") return targetSPARC();
+  if (name == "sparc64") return targetSPARC64();
   return nullptr;
 }

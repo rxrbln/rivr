@@ -67,6 +67,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
+| `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
+| `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -74,11 +76,12 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 12400 lines of C++, with five backend families. Built
+The bootstrap compiler is about 12400 lines of C++, with six backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
 
-IA-64 (`codegen/ia64/`) is the newest backend: executables and objects,
-no JIT (see below and the limitations).
+SPARC (`codegen/sparc/`, about 1300 lines for V8 and V9) is the newest
+backend: executables, objects on V9, no JIT (see below and the
+limitations).
 
 Working end to end on all targets:
 
@@ -677,7 +680,7 @@ Working end to end on all targets:
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
-  RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
+  RISC-V, `powerpc.rv` for the PowerPCs, `sparclinux.rv` for SPARC); addresses the kernel returns
   become pointers through `usize`. System calls return `-errno` on every
   target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
@@ -707,11 +710,12 @@ Working end to end on all targets:
   of narrow arguments unspecified, so rivr extends `i8`..`u32` and `bool`
   parameters on entry. RV64 sign-extends 32-bit values, `u32` too, so
   rivr converts `u32` arguments and results at calls, returns and entry.
-  PowerPC extends by type, which is how rivr keeps narrow values anyway.
+  PowerPC and SPARC extend by type, which is how rivr keeps narrow values
+  anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
-  `bcl 20,31` for the current address; ppc32 uses absolute addresses,
-  which wrap in 32 bits). The code runs at any address, which
-  `--image-base` tests for the static mode.
+  `bcl 20,31` for the current address, sparc64 `rd %pc`; ppc32 and sparc
+  use absolute addresses, which wrap in 32 bits). The code runs at any
+  address, which `--image-base` tests for the static mode.
 
 IA-64 backend:
 
@@ -906,6 +910,83 @@ IA-64 backend:
   exponent (no IEEE overflow or subnormals); unpatched, `builtins` and
   `math` fail there, as gcc's code does.
 
+SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
+
+- Register windows: instruction selection always produces the windowed
+  view (arguments in `%i0-%i5`, results into `%i0`.., the return address
+  in `%i7`, stack arguments at `%fp`). A function with calls, stack slots
+  or registers outside the leaf set gets one `save %sp, -F, %sp` at its
+  entry and returns with `ret; restore`; locals and ins (`%l0-%l7`,
+  `%i0-%i5`) survive calls in the window without saves, outs and globals
+  (`%o0-%o5`, `%g2`, `%g3`) are caller saved, `%g1` and `%g4` are spill
+  scratch. Call-free functions allocate `%i0-%i5`, `%g2`, `%g3` first and,
+  when that is all they use and they need no slot, become leaf functions
+  after allocation: no `save`, the ins renamed to the outs, `retl`. The
+  window is not shrink-wrapped: `save` renames the registers, so code
+  before a later save point would see the caller's window.
+- Frames: the 16-word window save area, V8's hidden result word at
+  `64(%sp)`, the 6-word argument dump area, outgoing arguments, slots;
+  8-byte (V8) or 16-byte (V9) aligned, V9 addresses `%sp`/`%fp` + 2047.
+  Frame offsets beyond simm13 go through `%o7` (free in a window) or
+  `%g1` (leaf). Call frames: CFA `%sp` (+ 2047), the return address in
+  `%o7`; after `save` `DW_CFA_def_cfa_register %fp`,
+  `DW_CFA_GNU_window_save` and `DW_CFA_register %o7, %i7` (the generic
+  `CFI_WINDOW` event).
+- Delay slots: conditional branches get a `nop`, jumps are annulled
+  `ba,a` (one instruction), returns `ret; restore`. Calls and leaf returns
+  take the instruction before them when it is one instruction without a
+  transfer (ALU operations, moves, loads and stores with simm13 offsets,
+  past debug markers so `-g` keeps the code); V8 calls with an aggregate
+  result keep the `nop`, `unimp` follows the slot. Branch relaxation:
+  `Bicc` (22 bits) on icc, V9 `BPcc` (19 bits) on xcc for whole words,
+  out of range the inverted branch skips a `ba,a`.
+- Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
+  32 bits; V9 PC-relative within 2 GB: `rd %pc`, `sethi`/`or` of the
+  offset (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are
+  `call` (`R_SPARC_WDISP30`), jump tables V8 absolute (function plus
+  offset), V9 `rd %pc` plus their offset. Loads and stores take
+  `[reg + simm13]` or `[reg + reg]`.
+- Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
+  instructions ahead, multiply-high by `umul` and `rd %y`; V9
+  `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
+  32-bit products. No rotates, byte swaps or misaligned accesses (the
+  generic expansion). Compares: V8 equality and unsigned order from the
+  carry (`addx`/`subx`), the rest over a branch; V9 `movcc` on icc, xcc
+  and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
+  (`FT_CMP32`). Constants: simm13, `sethi`/`or`, negative V9 words by
+  `sethi` of the complement and `xor` with a negative simm13, others from
+  their halves.
+- Floats: the 16 doubles `%d0-%d30` (singles in the even half, V9's
+  `%d32-%d62` are not used yet), `%d28` and `%d30` spill scratch, all
+  caller saved; V8 negates and moves doubles by their halves and needs a
+  `nop` between `fcmp` and `fb`. Integers move to and from floats through
+  a stack slot; V8 converts unsigned words as 2^52 + x, V9 `u64` halved
+  with its low bit and `fmovd` on xcc, floats to `u64` as x - 2^63 with
+  `movcc` on fcc0.
+- Calling conventions: V8 passes words, floats as their bits too, in
+  `%o0-%o5` and then at `68(%sp)` + 4 per word, 64-bit pairs high word
+  first, unaligned, split between `%o5` and the stack; helper calls made
+  after the lowering pass their floats as words through a stack slot.
+  Aggregates go by reference; aggregate results through the word at
+  `64(%sp)`, the caller places `unimp size` after the delay slot, the
+  callee returns to `%i7 + 12`. V9 has 16 eight-byte slots: integers in
+  `%o0-%o5`, then at `%sp + 2047 + 128 + 8 * slot`, singles in `%f2s+1`,
+  doubles in `%d2s` below slot 16; structs up to 16 bytes pass their words
+  with other data in the integer slots and their float fields (not within
+  arrays or unions) in the float registers of their offsets, unions in
+  integer registers, larger aggregates by reference; results up to 32
+  bytes in `%o0-%o3` and `%f0-%f7`, larger ones through a pointer in
+  `%o0`. Unions follow GCC (`sparc_function_arg_1`); clang passes a union
+  with a float member in float registers, so `tests/obj/check.c` calls
+  those through their integer images on sparc64.
+- System calls: `ta 0x10` (V8) or `ta 0x6d` (V9), the number in `%g1`;
+  the kernel sets the carry (of xcc for 64-bit processes) with a positive
+  errno, negated in the annulled delay slot of `bcs,a`, so they return
+  `-errno` too.
+- ELF: `EM_SPARC` and `EM_SPARCV9` with flags 0 (no extensions, total
+  store order), 4 and 8 KB pages, `R_SPARC_UA32`/`UA64` for data and
+  debug words.
+
 ## Building and testing
 
 ```
@@ -934,6 +1015,8 @@ compile without any diagnostics. Per-test compiler options go in a
 IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
+SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
+and `qemu-sparc64`.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -943,16 +1026,18 @@ skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
-- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
-  every target: 256 GB, for RISC-V 128 GB, below the end of user space with
-  Sv39 paging. This checks the code model that the JIT relies on.
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc` and
+  `sparc`), on every target: 256 GB, for RISC-V 128 GB, below the end of
+  user space with Sv39 paging. This checks the code model that the JIT
+  relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
-  GNU ld and gcc of the cross toolchain in `$IA64_CROSS`). In
+  GNU ld and gcc of the cross toolchain in `$IA64_CROSS`; 32-bit SPARC
+  only with a GNU ld in `$SPARC32_LD`, ld.lld has no `EM_SPARC`). In
   addition:
   - clang (gcc for IA-64) compiles the freestanding C caller `tests/obj/check.c` for the
     target. It calls the rivr library `tests/obj/lib.rv` with integer,
     narrow, `bool`, float and pointer arguments, so this checks the C ABI
-    on all six targets.
+    on every target that links objects.
   - On the host, gcc links `tests/obj/main.c` with libc.
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
@@ -2069,6 +2154,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
+| `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2123,6 +2209,12 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no DWARF call frames or variable
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
+- SPARC, current scope: no JIT (no SPARC host build yet), no 32-bit
+  objects tested (no linker at hand); the window is saved at the entry,
+  not shrink-wrapped; conditional branch delay slots hold a `nop`; V9's
+  upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
+  for byte-reversed accesses) are not used yet; V9 multiply-high takes
+  four `mulx`. No hardware measurements yet.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

@@ -46,6 +46,7 @@ enum CfiFlag : u8 {
   CFI_RESTORE = 1u << 2,   // after: creg holds its value again
   CFI_REMEMBER = 1u << 3,  // before: the state of the function body, an epilogue starts
   CFI_RESTATE = 1u << 4,   // after: back to the remembered body state
+  CFI_WINDOW = 1u << 5,    // after: SPARC save, CFA = creg + its offset, the window saved, RA in coff
 };
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
@@ -244,6 +245,8 @@ Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();
 Target* targetIA64();
+Target* targetSPARC();
+Target* targetSPARC64();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

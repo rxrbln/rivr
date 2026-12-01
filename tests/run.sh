@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 sparc sparc64"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -54,6 +54,8 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
+	sparc) m=sparc ;;
+	sparc64) m=sparc64 ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
@@ -65,7 +67,7 @@ runner() {
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit)
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc|sparc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
@@ -87,7 +89,14 @@ vector_variants() {
 # the linker and C compiler of objects: ld.lld and clang, for IA-64
 # (which they lack) the cross binutils and gcc in $IA64_CROSS
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
-obj_ld() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" || echo ld.lld; }
+# ld.lld has no 32-bit SPARC: its objects only with a GNU ld in $SPARC32_LD
+obj_ld() {
+	case $1 in
+	ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;;
+	sparc) echo "$SPARC32_LD" ;;
+	*) echo ld.lld ;;
+	esac
+}
 obj_cc() { [ $1 = ia64 ] && echo "$IA64_CROSS/ia64-t2-linux-gnu-gcc" || echo "clang --target=$(clang_target $1)"; }
 
 # clang triple of a target, for C code calling rivr objects
@@ -99,6 +108,8 @@ clang_target() {
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;
+	sparc) echo sparc-linux-gnu ;;
+	sparc64) echo sparc64-linux-gnu ;;
 	esac
 }
 
@@ -265,7 +276,7 @@ for TARGET in $TARGETS; do
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info
-		if command -v $(obj_ld $TARGET) > /dev/null; then
+		if [ -n "$(obj_ld $TARGET)" ] && command -v $(obj_ld $TARGET) > /dev/null; then
 			pass=0 fail=0
 			MODE=obj
 			run_all
