@@ -116,16 +116,17 @@ settled: follow them, do not re-ask. README.md describes the current state.
   temporary files, scripts and test output in the project's `tmp/`, build
   trees in `objs/`. Clean up stale logs and artifacts.
 - Verify for real: make sure changes are rebuilt and tests actually run;
-  never report stale results. `make test` covers all seven targets at
+  never report stale results. `make test` covers all targets at
   `-O2` (natively or under qemu) in all modes (plain, high image base,
   `soft` without target features, objects through `ld.lld` and C callers,
   JIT and gdb on the host); test that for major changes. `make test-all`
   adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
   releases or for changes specific to those levels. Levels: `-O0` no
   optimizations (debugging), `-O1` without transformations that copy
-  code, `-O2` all of them, `-O3` larger budgets and prefetching. During the initial bring-up, test the
-  host and one other target under qemu per step, rotating through the
-  others (`TARGETS="x64 arm64" make test`), instead of all seven each time.
+  code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code
+  generators, a change tests at most x86-64, AArch64, RISC-V 64 and IA-64
+  (`TARGETS="x64 arm64 rv64 ia64" make test`), plus the backend it changes;
+  the other targets are tested only after major changes.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
 - Commit each major step to the local git repository (never push unless
