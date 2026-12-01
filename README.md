@@ -2255,6 +2255,13 @@ the programs that only changed `i64` to `isize` compile to the same
 bytes; LINPACK, SciMark and CoreMark's matrix kernels, which counted with
 `i32` and `u32`, gain there (below).
 
+The clang rows of the Ryzen tables are one run of clang 23.1.2
+(`CC=clang CXX=clang++`, the C side only; rivr's code is the same),
+measured with the tcc comparison below. Two of its results stand out:
+its vectorizer slows SciMark's Monte Carlo to a quarter of its scalar
+build (529 against 2109 MFLOPS), and at `-O3 -march=native` LINPACK's
+unrolled loops stay near its scalar speed (9094 against gcc's 19775).
+
 `tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round
 constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
@@ -2275,6 +2282,7 @@ On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
 | rivr `-O1` (before the levels) | 441 | 145 | 0.95x-0.97x |
 | rivr `-O0` | 426 | 150 | 0.93x |
 | C, `cc -O2` | 455-466 | 137-141 | 1.00x |
+| C, `clang -O2` (23.1.2, one run; gcc 435 in it) | 447 | 143 | 1.03x |
 | OpenSSL (SHA-NI) | 2752 | 23 | 6.0x |
 
 How rivr `-O1` got there, as ratios to C from runs of the same session
@@ -2310,6 +2318,9 @@ generator against code generator. DMIPS are Dhrystones per second / 1757.
 | gcc `-O2` | 119.5-120.6 M | 67994-68664 | 1.00x |
 | gcc `-O2 -fno-inline` | 92.9 M | 52869 | 0.77x |
 | gcc `-O2 -fno-inline`, byte string loops | 60.6 M | 34490 | 0.50x |
+| clang 23.1.2 `-O2` (one run; gcc 64477 DMIPS in it) | 292.8 M | 166642 | 2.58x |
+| clang `-O2 -fno-inline` | 84.1 M | 47847 | 0.74x |
+| clang `-O2 -fno-inline`, byte string loops | 52.9 M | 30097 | 0.47x |
 
 How rivr `-O1` got there, as ratios to gcc `-O2`:
 
@@ -2615,6 +2626,8 @@ the compiler accepts), over 1 MiB of ASCII or mixed text (an eighth
 | rivr AVX-512 | 80271 | 3492 | 83637 | 5618 | 73925 | 632 |
 | gcc 16.1 `-O2` | 5699 | 5724 | 4915 | 5663 | 5697 | 590 |
 | gcc `-O3 -march=native` | 176779 | 20634 | 83004 | 50724 | 182253 | 549 |
+| clang 23.1.2 `-O2` | 5313 | 5445 | 76154 | 47307 | 5314 | 570 |
+| clang `-O3 -march=native` | 5319 | 49972 | 78135 | 46545 | 5308 | 547 |
 
 | Cortex-A720 | ascii | count | lead | latin1 | valid ASCII | valid mixed |
 |-------------|------:|------:|-----:|-------:|------------:|------------:|
@@ -2670,6 +2683,7 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 |---------------------------------|------:|-----:|-------:|---------:|------:|------:|-----:|-------:|-----:|------:|
 | Ryzen 9 9950X3D, rivr | 5523 | 2925 | 1810 | 2111 | 719 | 1893 | 3477 | 4118 | 1170 | 693 |
 | Ryzen 9 9950X3D, gcc 16.1 | 5514 | 3362 | 2339 | 2301 | 878 | 1878 | 3932 | 4844 | 1678 | 962 |
+| Ryzen 9 9950X3D, clang 23.1.2 | 5324 | 4786 | 1746 | 1900 | 778 | 1687 | 4402 | 5314 | 1589 | 401 |
 | Cortex-A720, rivr | 2231 | 975 | 600 | 807 | 210 | 630 | 1191 | 1665 | 357 | 244 |
 | Cortex-A720, gcc 15.2 | 1636 | 1647 | 866 | 822 | 395 | 825 | 1182 | 1759 | 471 | 427 |
 | SpacemiT K3, rivr | 623 | 515 | 230 | 314 | 90 | 320 | 481 | 666 | 145 | 96 |
@@ -2720,6 +2734,8 @@ operation as written:
 | Ryzen, rivr AVX2 | 17276 | 8201 | 20777 | 9078 |
 | Ryzen, rivr AVX-512 | 15176 | 7785 | 21261 | 9198 |
 | Ryzen, gcc `-O3 -march=native` | 13535 | 19775 | 20968 | 25888 |
+| Ryzen, clang `-O2` scalar | 9360 | 8886 | 9284 | 9208 |
+| Ryzen, clang `-O3 -march=native` | 16009 | 9094 | 21714 | 9531 |
 | Cortex-A720, rivr scalar | 2620 | 2867 | 2867 | 2849 |
 | Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
 | Cortex-A720, rivr NEON | 4596 | 2752 | 4101 | 2828 |
@@ -2772,6 +2788,9 @@ by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
 | Ryzen, rivr AVX2 | 4276 | 1940 | 1394 | 7124 | 19871 | 6921 |
 | Ryzen, rivr AVX-512 | 4278 | 1947 | 1396 | 7186 | 19989 | 6959 |
 | Ryzen, gcc `-O3 -march=native` | 5525 | 4566 | 1905 | 6935 | 17957 | 7378 |
+| Ryzen, clang `-O2` scalar | 4482 | 3904 | 2109 | 8421 | 8263 | 5436 |
+| Ryzen, clang `-O2` | 5422 | 3877 | 529 | 8416 | 11146 | 5878 |
+| Ryzen, clang `-O3 -march=native` | 5796 | 4587 | 591 | 7504 | 14284 | 6552 |
 | Cortex-A720, rivr scalar | 1274 | 1076 | 557 | 2610 | 2606 | 1624 |
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
 | Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
@@ -2812,6 +2831,8 @@ EEMBC's C files in `tests/bench/coremark` (unchanged, plus a port header and
 | rivr `-O1` Zba, Zbb | | | 9743 |
 | C `-O2` scalar | 58958-59034 | 24755 | 12846 |
 | C `-O3 -march=native` | 58825 | 26589 | 9128 (native ISA) |
+| clang 23.1.2 `-O2` scalar | 62977 | | |
+| clang `-O3 -march=native` | 66519 | | |
 
 rivr runs at 0.90x (Ryzen, 53e5d45), 0.74x (Cortex-A720, an earlier build) and
 0.75x (K3) of gcc `-O2`, from 0.57x and 0.56x for the first port. Profiled against EEMBC's C code (perf, rivr's line table),
