@@ -160,6 +160,9 @@ Working end to end on all targets:
   (the inverted branch lands on an instruction from before or the
   fall-through, past a target's copy). Debug markers are no instructions
   to it, so `-g` keeps the code. Not at `-O0`; `-O1` copies no code.
+  The UTF-8, Adler-32 and image kernels as objects keep 15 `nop`s on o32
+  and 7 on V9 where clang 23 `-O2` leaves 52 and 47 in the same C loops
+  (`tests/bench/*k.c`, MIPS hazard `nop`s included).
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
   loads and stores in target byte order). Division and 64-bit int/float
