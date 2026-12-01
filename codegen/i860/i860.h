@@ -32,9 +32,11 @@ enum Op : u16 {
   SHLI, SHRI, SHRAI, ROTRI,      // d, a, imm (1..31)
   ROTR,                          // d, a, b: rotate right by b (mod 32)
   LI,                            // d, imm
-  // loads d, base, imm (any displacement); LDLX d, base, index
+  // loads d, base, imm (any displacement), or d, base, index (MInst
+  // index); MF_DATA: base is P_HA's of global sym + imm, the field its low
+  // half; LDLX d, base, index
   LDB, LDS, LDL, LDBU, LDSU, FLDL, FLDD, LDLX,
-  STB, STS, STL, FSTL, FSTD,     // base, value, imm
+  STB, STS, STL, FSTL, FSTD,     // base, value, imm (FP: or index)
   MUL,                           // d (FP pair), a, b: fmlow.dd of the low words
   IXFR, FXFR,                    // d, a: a word between the register files
   IXFRH,                         // d, a, d: the high word of pair d
@@ -54,12 +56,15 @@ enum Op : u16 {
   SYSCALL,                       // aux = arguments
   P_MV, P_FMV,                   // d, a; P_FMV imm 1 single
   P_LA, P_LAF, P_LAB,            // d = address of data, function, block sym
+  P_HA,                          // d = the high half of global sym + imm, adjusted for the low one
   P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
   P_CFI,                         // no code, call frame information only
   OP_COUNT
 };
 
-enum RelKind : u16 { REL_PC26, REL_ABS };  // call; orh and or of an address
+// call; orh and or of an address; orh of the adjusted high half; the low
+// half in a load's field (keeping its low 0 to 3 bits) or st.x's split one
+enum RelKind : u16 { REL_PC26, REL_ABS, REL_HA, REL_LO0, REL_LO1, REL_LO2, REL_LO3, REL_SPLIT0, REL_SPLIT1 };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
@@ -77,7 +82,7 @@ struct I860 : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1 && !m.nu; }
+  bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF || m.op == P_HA) && m.nd == 1 && !m.nu; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

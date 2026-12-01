@@ -233,6 +233,8 @@ Working end to end on all targets:
   in a loop, of a loop invariant base and a header phi `i` stepping by a
   constant on every back edge, becomes a pointer phi starting at
   `base + (i0 << s)` and stepping by `c << s` right after `i`'s step.
+  A target whose indexed accesses add the index unscaled only
+  (`indexUnscaled`, i860) keeps those and has the shifted ones reduced.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
   IA-64 `ar.lc`): an innermost loop with one latch, reached from a test
   that continues while `i + 1 < n` (signed or unsigned, of words or of
@@ -1763,7 +1765,17 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   objects), loads and stores with 16-bit displacements, whose low bits
   encode the size (`ld.l` 4-aligned, `fld.d` 8-aligned; `st.x` split
   around the register); larger or misaligned displacements through r31.
-  `ld.b`/`ld.s` sign extend, unsigned ones add an `and`.
+  `ld.b`/`ld.s` sign extend, unsigned ones add an `and`. A global plus a
+  displacement is `orh` of the high half adjusted for the sign of the low
+  one (`R_860_HIGHADJ`) into a register and the access at the low half
+  (`R_860_LOW0` to `LOW3` keep the field's size bits, `SPLIT0`/`SPLIT1`
+  for `st.x`), for globals aligned to the access. `ld.x`, `fld` and `fst`
+  take base + index registers (`FT_INDEXED` through the shared address
+  modes; `st.x` has no register form); the index is unscaled, so scaled
+  ones stay with the strength reduction (`indexUnscaled`). Executed
+  instructions: Dhrystone -15.7%, Richards -10.2%, SciMark -3.3%,
+  SHA-256 -2.9%, CoreMark -2.7%, LINPACK -2.7%, Adler-32 -2.0%, image
+  -1.5%, UTF-8 -1.0%.
 - Compares set CC: `xor` (equal), `subs`/`subu` and the immediate forms
   `adds`/`addu` with the negated constant (signed and unsigned order,
   operands swapped for the other direction), `and` for bit tests, `pfeq`
@@ -3276,8 +3288,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
 - i860, current scope: scalar FP only (no pipelined or dual-instruction
-  mode), no reg+reg loads or
-  `orh` displacements for globals yet; division and square root are calls
+  mode); division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
   them). Not run on the real machine.
 - JIT, current scope:

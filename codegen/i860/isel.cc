@@ -147,15 +147,37 @@ struct Sel : ISel {
     return t;
   }
 
-  // --- memory: base + 16-bit displacement (larger ones through r31) ---
+  // --- memory: base + 16-bit displacement (larger ones through r31), base
+  // + index for loads and FP stores (st.x has no register form); a global
+  // plus a displacement is orh of its adjusted high half into r31 and the
+  // access at the low half ---
 
   bool dispOk(i64 d) override { return fits16(d); }
+  bool intStore = false;
+  u32 indexShifts(u32) override { return intStore ? 0 : 1; }
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     Addr r = address(a, size);
+    if (r.index) {
+      m.r[bi] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)bi;
+      m.index = (u8)x;
+      return;
+    }
     if (r.slot >= 0) {
       m.r[bi] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= size && !(r.disp & (size - 1))) {
+      MInst h = mP(P_HA);
+      h.nd = 1;
+      h.r[0] = m.r[bi] = newV();
+      h.sym = (u32)r.base->imm;
+      h.imm = r.disp;
+      put(h);
+      m.flags = MF_DATA;
+      m.sym = h.sym;
     } else {
       m.r[bi] = reg(r.base);
     }
@@ -170,10 +192,13 @@ struct Sel : ISel {
   }
   void store(Inst* i) {
     Inst* x = i->args[1];
+    bool f = isFloatTy(x->ty);
     u16 op = i->size == 1 ? STB : i->size == 2 ? STS : STL;
-    if (isFloatTy(x->ty)) op = i->size == 4 ? FSTL : FSTD;
+    if (f) op = i->size == 4 ? FSTL : FSTD;
     MInst m = mS(op, 0, reg(x), 0);
+    intStore = !f;
     addrMode(i->args[0], m, 0, i->size);
+    intStore = false;
     put(m);
   }
 

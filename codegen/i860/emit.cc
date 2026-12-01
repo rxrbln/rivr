@@ -14,7 +14,7 @@ static const char* names[] = {
   "st.b", "st.s", "st.l", "fst.l", "fst.d",
   "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "fneg", "fabs",
   "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
-  "mov", "fmov", "la", "laf", "lab", "br", "bri", "call", "calli", "ret", "entry", "cfi",
+  "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
 
@@ -32,9 +32,11 @@ I860::I860() {
   abiExt = ABI_EXT_NONE;
   // multiplication through the FP unit (fmlow), constant products as
   // shifts and adds; no division, square root or FP division instructions
-  features = FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP;
+  features = FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP | FT_INDEXED;
   // bla's LCC: count >= 1 as a signed word, one flag that calls change
   cloop = CL_SIGNED | CL_NOCALL;
+  // ld.x, fld and fst add an index register, unscaled
+  indexUnscaled = true;
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
@@ -160,7 +162,7 @@ void I860::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_DBG | MF_DATA;
     }
   if (!F) return;
   // a pair's odd register holds the high word, 4 bytes up
@@ -306,9 +308,21 @@ struct I860Emitter : Emitter {
     if (u & 0xffff) b32(rri(lo, u, a, d));
     if (u >> 16) b32(rri(hi, u >> 16, u & 0xffff ? d : a, d));
   }
-  // an access at base + off: the 16-bit field holds the displacement with
-  // the size bits (al - 1 low bits); st.x splits it around src1
-  void mem(u32 op, u32 r, u32 base, i64 off, u32 al, u32 bits, bool split) {
+  // the access of m: base + index (the register form), a global through
+  // r31 (orh of its adjusted high half, the low half in the field) or base
+  // + displacement: the 16-bit field holds it with the size bits (al - 1
+  // low bits); st.x splits it around src1
+  void mem(const MInst& m, u32 op, u32 r, u32 base, u32 al, u32 bits, bool split) {
+    if (m.index) {
+      b32(op | gr(base) << 21 | r << 16 | gr(m.r[m.index]) << 11 | bits);
+      return;
+    }
+    i64 off = m.imm;
+    if (m.flags & MF_DATA) {
+      u16 k = split ? (al == 1 ? REL_SPLIT0 : REL_SPLIT1) : al == 1 ? REL_LO0 : al == 8 ? REL_LO3 : bits == 2 ? REL_LO2 : REL_LO1;
+      reloc(k, RS_DATA, m.sym, off);
+      off = 0;
+    }
     if (!fits16(off) || (off & (al - 1))) {
       // large or misaligned: the address through r31
       if (off & (al - 1)) { addi(R31, base, off); off = 0; }
@@ -416,19 +430,19 @@ struct I860Emitter : Emitter {
     case ROTRI: b32(rri(O_SHR, im, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
     case ROTR: b32(rrr(O_SHR, b, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
     case LI: li(d, im); break;
-    case LDB: mem(O_LDB, d, a, im, 1, 0, false); break;
-    case LDBU: mem(O_LDB, d, a, im, 1, 0, false); b32(rri(O_AND, 0xff, d, d)); break;
-    case LDS: mem(O_LDS, d, a, im, 2, 0, false); break;
-    case LDSU: mem(O_LDS, d, a, im, 2, 0, false); b32(rri(O_AND, 0xffff, d, d)); break;
-    case LDL: mem(O_LDL, d, a, im, 4, 1, false); break;
-    case FLDL: mem(O_FLDL, fr(m.r[0]), a, im, 4, 2, false); break;
-    case FLDD: mem(O_FLDD, fr(m.r[0]), a, im, 8, 0, false); break;
+    case LDB: mem(m, O_LDB, d, a, 1, 0, false); break;
+    case LDBU: mem(m, O_LDB, d, a, 1, 0, false); b32(rri(O_AND, 0xff, d, d)); break;
+    case LDS: mem(m, O_LDS, d, a, 2, 0, false); break;
+    case LDSU: mem(m, O_LDS, d, a, 2, 0, false); b32(rri(O_AND, 0xffff, d, d)); break;
+    case LDL: mem(m, O_LDL, d, a, 4, 1, false); break;
+    case FLDL: mem(m, O_FLDL, fr(m.r[0]), a, 4, 2, false); break;
+    case FLDD: mem(m, O_FLDD, fr(m.r[0]), a, 8, 0, false); break;
     case LDLX: b32(rrr(O_LDL, b, a, d)); break;
-    case STB: mem(O_STB, a, d, im, 1, 0, true); break;
-    case STS: mem(O_STS, a, d, im, 2, 0, true); break;
-    case STL: mem(O_STL, a, d, im, 4, 1, true); break;
-    case FSTL: mem(O_FSTL, fr(m.r[1]), d, im, 4, 2, false); break;
-    case FSTD: mem(O_FSTD, fr(m.r[1]), d, im, 8, 0, false); break;
+    case STB: mem(m, O_STB, a, d, 1, 0, true); break;
+    case STS: mem(m, O_STS, a, d, 2, 0, true); break;
+    case STL: mem(m, O_STL, a, d, 4, 1, true); break;
+    case FSTL: mem(m, O_FSTL, fr(m.r[1]), d, 4, 2, false); break;
+    case FSTD: mem(m, O_FSTD, fr(m.r[1]), d, 8, 0, false); break;
     case MUL: b32(fop(F_MLOW, m.r[1], m.r[2], m.r[0])); break;
     case IXFR: b32(O_IXFR | a << 11 | fr(m.r[0]) << 16); break;
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
@@ -497,6 +511,7 @@ struct I860Emitter : Emitter {
       if (m.r[0] == m.r[1]) break;
       b32(fop(F_IADD | (single || isFOdd(m.r[0]) || isFOdd(m.r[1]) ? 0u : (u32)F_DD), m.r[1], F0, m.r[0]));
       break;
+    case P_HA: reloc(REL_HA, RS_DATA, m.sym, m.imm); b32(rri(O_ORH, 0, R0, d)); break;
     case P_LA: case P_LAF: case P_LAB:
       if (m.op == P_LAB) reloc(REL_ABS, RS_FUNC, f.index, dest(m));
       else reloc(REL_ABS, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
@@ -534,7 +549,8 @@ void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
 }
 
 // call: a word offset from the next instruction, 26 bits; addresses are
-// absolute, orh and or of their halves
+// absolute, orh and or of their halves, or orh of the high half adjusted
+// for the sign of the low one and the low half in an access's field
 void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 w = (u32)getN(&o.text[r.off], 4, false);
   if (r.kind == REL_PC26) {
@@ -544,14 +560,29 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     return;
   }
   if (S > 0xffffffffull) fatal("data relocation out of range");
+  if (r.kind == REL_HA) {
+    setN(&o.text[r.off], (w & 0xffff0000) | ((u32)(S + 0x8000) >> 16 & 0xffff), 4, false);
+    return;
+  }
+  if (r.kind != REL_ABS) {
+    bool split = r.kind >= REL_SPLIT0;
+    u32 k = split ? r.kind - REL_SPLIT0 : r.kind - REL_LO0, v = (u32)S & 0xffff, keep = (1u << k) - 1;
+    if (v & keep) fatal("internal: misaligned data relocation");
+    u32 mask = 0xffff & ~keep;
+    if (split) { v = (v & 0xf800) << 5 | (v & 0x7ff); mask = (mask & 0xf800) << 5 | (mask & 0x7ff); }
+    setN(&o.text[r.off], (w & ~mask) | (v & mask), 4, false);
+    return;
+  }
   u32 w2 = (u32)getN(&o.text[r.off + 4], 4, false);
   setN(&o.text[r.off], (w & 0xffff0000) | (u32)(S >> 16), 4, false);
   setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (u32)(S & 0xffff), 4, false);
 }
 
-// R_860_PC26 (the linker subtracts the 4), R_860_HIGH and R_860_LOW0
+// R_860_PC26 (the linker subtracts the 4), R_860_HIGH and R_860_LOW0;
+// R_860_HIGHADJ, R_860_LOW0 to LOW3, R_860_SPLIT0 and SPLIT1
 void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_PC26) { out.push(ElfReloc{r.off, 0x30, 0, false}); return; }
+  static const u32 types[] = {0x30, 0, 0x80, 0x40, 0x44, 0x48, 0x4c, 0x42, 0x46};
+  if (r.kind != REL_ABS) { out.push(ElfReloc{r.off, types[r.kind], 0, false}); return; }
   out.push(ElfReloc{r.off, 0xc0, 0, false});
   out.push(ElfReloc{r.off + 4, 0x40, 0, false});
 }
@@ -569,7 +600,7 @@ const char* I860::regName(u32 r, char* buf) {
 u8 I860::symKind(u16 op) {
   if (op == P_J || op == P_LAB || op == CMPBR || op == BLA) return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_LA || op == P_HA) return SYM_DATA;
   return SYM_NONE;
 }
 

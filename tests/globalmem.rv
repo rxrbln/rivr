@@ -1,0 +1,66 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// loads and stores of globals of every width at constant offsets (low
+// halves at and around 0x8000, where the high half takes the carry), and
+// loads at a base plus an index register of every width
+import lib.testing;
+
+i8 sb;
+u8 ub;
+i16 sh;
+u16 uh;
+i32 sw;
+u32 uw;
+i64 dw;
+f32 fs;
+f64 fd;
+[20000]u32 big;
+[20000]u16 half;
+[40000]u8 bytes;
+[8000]f64 dbl;
+
+fn u32 bits32(f32 a) { bitcast(a) }
+
+fn u64 indexed(*u8 p, *u16 q, *i16 r, *u32 w, *f32 f, *f64 d, i64 k) {
+    // the same index register for each width
+    u64 h = 0;
+    for (i64 i = 0; i < 64; i += 1) {
+        i64 j = (i * k) & 31;
+        h = h * 31 + p[j] as u64 + q[j] as u64 + r[j] as u64 + w[j] as u64;
+        h = h * 31 + bits(d[j]) + bits32(f[j]) as u64;
+    }
+    h
+}
+
+fn main() {
+    sb = -5; ub = 250; sh = -30000; uh = 60000; sw = -2000000000; uw = 4000000000;
+    dw = -7000000000000; fs = 1.5; fd = -2.25;
+    println(sb as i64 + ub as i64 + sh as i64 + uh as i64 + sw as i64 + uw as i64 + dw);
+    println(bits(fd) as i64 + bits32(fs) as i64);
+    for (i64 i = 0; i < 20000; i += 1) { big[i] = (i * 2654435761) as u32; half[i] = (i * 40503) as u16; }
+    for (i64 i = 0; i < 40000; i += 1) { bytes[i] = (i * 7) as u8; }
+    for (i64 i = 0; i < 8000; i += 1) { dbl[i] = i as f64 * 0.5; }
+    // constant offsets around 0x8000 bytes into each
+    big[8191] = big[8191] + 1; big[8192] = big[8192] + 2; big[8193] = big[8193] + 3;
+    half[16383] = half[16383] + 1; half[16384] = half[16384] + 2;
+    bytes[32767] = bytes[32767] + 1; bytes[32768] = bytes[32768] + 2; bytes[32769] = bytes[32769] + 3;
+    dbl[4095] = dbl[4095] + 1.0; dbl[4096] = dbl[4096] + 2.0;
+    u64 h = 0;
+    h = h * 31 + big[8191] as u64 + big[8192] as u64 + big[8193] as u64;
+    h = h * 31 + half[16383] as u64 + half[16384] as u64;
+    h = h * 31 + bytes[32767] as u64 + bytes[32768] as u64 + bytes[32769] as u64;
+    h = h * 31 + bits(dbl[4095]) + bits(dbl[4096]);
+    println(h as i64);
+    [32]u8 p;
+    [32]u16 q;
+    [32]i16 r;
+    [32]u32 w;
+    [32]f32 f;
+    [32]f64 d;
+    for (i64 i = 0; i < 32; i += 1) {
+        p[i] = (i * 37) as u8; q[i] = (i * 3001) as u16; r[i] = (i * -1001) as i16; w[i] = (i * 123456789) as u32;
+        f[i] = i as f32 * 0.25; d[i] = i as f64 * -1.75;
+    }
+    println(indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 5) as i64);
+    println(indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 11) as i64);
+}

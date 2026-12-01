@@ -3180,7 +3180,8 @@ struct Opt {
 
   // Strength reduction of address induction variables (Allen, Cocke and
   // Kennedy, "Reduction of Operator Strength", 1981), for targets without
-  // indexed addressing: an address base + (i << s) in a loop, of a loop
+  // indexed addressing, or of only unscaled indices (s >= minShift): an
+  // address base + (i << s) in a loop, of a loop
   // invariant base and a basic induction variable i (a header phi stepping
   // by a constant c on every back edge), becomes a pointer phi starting at
   // base + (i0 << s) and stepping by c << s right after i's step
@@ -3210,7 +3211,7 @@ struct Opt {
     }
     return true;
   }
-  bool strength() {
+  bool strength(u32 minShift) {
     dominators();
     bool any = false;
     u32 nb = f->blocks.n;
@@ -3257,6 +3258,7 @@ struct Opt {
           if (u->op == Op::Shl && u->args[0] == iv && isC(u->args[1]) && (u64)u->args[1]->imm < 64 && in[u->bb->id]) forms.push(u);
         for (Inst* x : forms) {
           u32 s = x == iv ? 0 : (u32)x->args[1]->imm;
+          if (s < minShift) continue;
           Vec<Inst*> users;
           for (Inst* u : x->users) users.push(u);
           for (Inst* a : users) {
@@ -3769,7 +3771,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   Opt o(m, f);
   o.tidy();
   irCleanup(f);
-  if (!(m.features & FT_INDEXED) && o.strength()) { irCleanup(f); o.tidy(); irCleanup(f); }
+  bool idx = m.features & FT_INDEXED;
+  if ((!idx || m.indexUnscaled) && o.strength(idx ? 1 : 0)) { irCleanup(f); o.tidy(); irCleanup(f); }
   if ((m.features & FT_CLOOP) && o.countedLoops()) { irCleanup(f); o.tidy(); irCleanup(f); }
   o.layout();
 }

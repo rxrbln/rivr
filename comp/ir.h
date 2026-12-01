@@ -288,6 +288,7 @@ struct IRModule {
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
   u8 cloop = 0;           // CloopLimit bits of the target's count register
+  bool indexUnscaled = false;  // FT_INDEXED adds an index unscaled only
   u8 cc = 0;              // CallConv of the target
   u32 features = 0;       // Feature bits of the target
   VecUnit vec;            // the target's vector unit (FT_VEC)
