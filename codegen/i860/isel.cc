@@ -8,6 +8,8 @@ namespace i860 {
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  u32 cnt = 0, step = 0;  // bla's registers of the counted loops (CountSet, CountBr)
+  bool prime = false;     // LCC to prime before the block's terminator
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
   MInst mov(u32 d, u32 s, bool single) {
@@ -308,6 +310,10 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VStore) fatal("internal: no vector unit on this target");
+    if (prime && i == i->bb->term()) {
+      put(mR(BLAP, cnt, step, cnt));
+      prime = false;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -402,6 +408,23 @@ struct Sel : ISel {
     case ::Op::Br: { MInst j = mP(P_J); j.sym = i->tgt[0]->id; put(j); break; }
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
+    // a count of n branches back: LCC primed from it after the phi copies,
+    // which may fill the slot
+    case ::Op::CountSet:
+      if (!cnt) { cnt = newV(); step = newV(); }
+      put(mov(cnt, reg(a), false));
+      li(step, -1);
+      prime = true;
+      break;
+    case ::Op::CountBr: {
+      MInst m = mR(BLA, cnt, step, cnt);
+      m.sym = i->tgt[0]->id;
+      put(m);
+      MInst j = mP(P_J);
+      j.sym = i->tgt[1]->id;
+      put(j);
+      break;
+    }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) {

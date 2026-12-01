@@ -26,8 +26,8 @@ enum class Op : u8 {
   // for 0 <= i < succs.n (bounds checked before)
   Switch, JumpTable,
   // counted loops (FT_CLOOP): CountSet(n) sets the loop count register,
-  // CountBr goes to succs[0] while it is not zero, decrementing it, else
-  // to succs[1]
+  // CountBr goes to succs[0] while it is not zero (CL_SIGNED: above zero
+  // as a signed word), decrementing it, else to succs[1]
   CountSet, CountBr,
   // floating point, width from the value type (ty, or the operand ty)
   FAdd, FSub, FMul, FDiv, FNeg,
@@ -238,6 +238,10 @@ enum Feature : u32 {
 };
 const char* featureName(u32 bit);
 
+// limits of a count register (FT_CLOOP): counts tested as signed words
+// (below 2^(w-1)), a count that does not survive calls
+enum CloopLimit : u8 { CL_SIGNED = 1, CL_NOCALL = 2 };
+
 // lane operations of a vector unit, per lane type
 enum VecCap : u32 {
   VC_ADD = 1u << 0,                                        // add, sub, neg
@@ -283,6 +287,7 @@ struct IRModule {
   Vec<u8> reach;          // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
+  u8 cloop = 0;           // CloopLimit bits of the target's count register
   u8 cc = 0;              // CallConv of the target
   u32 features = 0;       // Feature bits of the target
   VecUnit vec;            // the target's vector unit (FT_VEC)

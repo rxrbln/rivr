@@ -153,8 +153,11 @@ Working end to end on all targets:
   that neither it nor the instructions in between depend on (registers,
   condition codes, memory accesses in order), (2) a copy of its target's
   first instruction, the transfer going past it (conditional branches in
-  their annulling form; a target that is a filled jump is followed: the
-  copy of its slot, to where it goes), or (3) the first instruction of a
+  their annulling form, or where their slot always runs, `FILL_ALWAYS`,
+  when the copy cannot trap or store and its results are dead on the
+  fall-through; a target that is a filled jump is followed: the copy of
+  its slot, to where it goes, also replacing a slot filled from before,
+  whose instruction goes back before the branch), or (3) the first instruction of a
   fall-through only the branch reaches, when it cannot trap or store and
   its results are dead at the target (liveness after allocation). Moves
   come first in layout order, copies after them in reverse order; backward
@@ -237,8 +240,19 @@ Working end to end on all targets:
   loop invariant `n`, takes the back edge `v < n ? n - v : 0` times for
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
   for the difference); the entry sets the register to that (`CountSet`)
-  and the test becomes `CountBr`. Constant folding takes the width of
-  32-bit compares (`imm` 32) into account.
+  and the test becomes `CountBr`. Entered only through a branch on
+  `i0 < n` (the rotated loop's guard), `v <= n` and the count is `n - v`
+  without the select. A register tested as a signed word (`CL_SIGNED`,
+  i860's `bla`: counts below 2^(w-1)) takes larger counts in two parts
+  where they are not known to be smaller (`v >= 0` for a signed test, `n`
+  below 2^(w-1) for an unsigned one): a count with its sign bit set gives
+  the register none (negative) and goes to a header phi `r`; the loop's
+  exit goes on while `r != 0`, with one back edge and
+  `min(r - 1, 2^(w-1) - 1)` in the register, the rest in `r` (two rounds
+  at most; checked by a model of the code for counts up to 2^32 - 1). A
+  register that calls change (`CL_NOCALL`, i860's one LCC) counts only
+  loops without calls. Constant folding takes the width of 32-bit
+  compares (`imm` 32) into account.
 - Prefetching on targets with `FT_PREFETCH` (`-O3`; IA-64 `lfetch`; Mowry,
   Lam and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
   the accesses at one base expression stepped by a constant stride per
@@ -1778,11 +1792,25 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   Dhrystone, CoreMark, Richards, LINPACK and SciMark with their runtime:
   599 of the 673 `br`/`call`/`calli`/`bri` slots filled (89%; the rest
   have nothing before them to take, such as calls right after calls), 95 compare and branches turned
-  into `bc.t`/`bnc.t`; CoreMark's text 3021 to 2866 words. Emulated time
-  (`tests/bench/i860-time.sh`): CoreMark -1.8%, Richards -4.7%, LINPACK
-  -1.2%, SciMark -1.8%, Dhrystone -0.5%, SHA-256 unchanged (its loops
-  have no jumps; MAME charges a `bc.t` like a `bc`, the gain of the taken
-  form is the real machine's).
+  into `bc.t`/`bnc.t`; CoreMark's text 3021 to 2866 words. Executed
+  instructions (`tests/bench/i860-time.sh`): CoreMark -1.9%, Richards
+  -4.7%, LINPACK -1.2%, SciMark -1.9%, Dhrystone -1.6%, UTF-8 -1.4%,
+  SHA-256 unchanged (its loops have no jumps; a `bc.t` executes as many
+  instructions as a `bc`, the gain of the taken form is the real
+  machine's).
+- Counted loops (`FT_CLOOP`, `CL_SIGNED | CL_NOCALL`, see the optimizer):
+  `bla` adds the step (-1, a register) to the count and branches while
+  LCC, which it sets from the count before the add (`count >= 1`, signed);
+  the entry sets the count and primes LCC by a `bla` to its own fall
+  address, placed after the phi copies of the block, which may fill its
+  slot. `bla` always runs its slot: from before, the fall-through, or the
+  target's first instruction where harmless on the exit, which lets a
+  latch of phi copies and a jump be passed. Beyond 16 bits, `bla` branches
+  to a `br` that the way into it jumps over. A fault in the slot resumes
+  at `bla` with its add undone (the kernel). Executed instructions
+  (`tests/bench/i860-time.sh`): LINPACK -3.6%, SciMark -3.0%, CoreMark
+  +0.05% (loops of 10 iterations: the setup, a count, the sign split, the
+  step and the prime, costs what the latch saves), the rest unchanged.
 - Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
   word of the product of the low words), `fxfr`; constants of up to 4
   signed digits as shifts and adds. `MulHU` (division by constants) from
@@ -2324,14 +2352,20 @@ benchmark tests under qemu user mode for any target (the plugin
 `build/bench/insns-TARGET/`): a measure for comparing builds of one target
 where neither the machine nor a cycle model is at hand.
 
-`tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME and
-prints each one's emulated run time in microseconds (fork to exit, the
-guest's 82380 clock source at 2 µs), the `.text` bytes and their `nop`s.
-MAME charges every instruction, delay slots included, and every
-dual-mode pair the same two clocks at 40 MHz, so 1 µs is 20 issued
-instructions, the kernel's share (exec, page faults, timer) included;
-repeated runs differ by under 0.2%. A count of issued instructions, not
-the machine's clocks: no latencies, interlocks or cache misses.
+`tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME,
+each linked at its own address, and prints each one's executed
+instructions from MAME's per-address profile (`I860_PROFILE`), of them
+in delay slots and `nop`s, its emulated run time in microseconds (fork to
+exit, the guest's 82380 clock source at 2 µs), the `.text` bytes and
+their `nop`s. MAME does not count the instructions it runs in delay
+slots: `tests/i860/insns.cc` adds them, with every `br`, `call`, `calli`,
+`bri` and `bla`, and with `bc.t`/`bnc.t` when taken, their taken counts
+from the flow into their fall addresses. MAME charges every instruction
+and every dual-mode pair the same two clocks at 40 MHz, so these count
+issued instructions, not the machine's clocks (no latencies, interlocks
+or cache misses). The run time includes the kernel's share (exec, page
+faults, timer) and varies by up to 2% with the program's place in the
+batch; the instruction counts are exact.
 
 Without the machine, `tests/bench/qemu-ia64.sh` runs the benchmark tests
 under qemu-ia64 with the `tests/bench/ia64cycles.cc` plugin: executed
@@ -3242,7 +3276,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
 - i860, current scope: scalar FP only (no pipelined or dual-instruction
-  mode), no `bla` loops, no reg+reg loads or
+  mode), no reg+reg loads or
   `orh` displacements for globals yet; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
   them). Not run on the real machine.

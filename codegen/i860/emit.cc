@@ -13,7 +13,7 @@ static const char* names[] = {
   "ld.b", "ld.s", "ld.l", "ld.bu", "ld.su", "fld.l", "fld.d", "ld.l",
   "st.b", "st.s", "st.l", "fst.l", "fst.d",
   "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "fneg", "fabs",
-  "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "setcc", "trap",
+  "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
   "mov", "fmov", "la", "laf", "lab", "br", "bri", "call", "calli", "ret", "entry", "cfi",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
@@ -32,7 +32,9 @@ I860::I860() {
   abiExt = ABI_EXT_NONE;
   // multiplication through the FP unit (fmlow), constant products as
   // shifts and adds; no division, square root or FP division instructions
-  features = FT_MUL | FT_ROT32 | FT_FMOVE;
+  features = FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP;
+  // bla's LCC: count >= 1 as a signed word, one flag that calls change
+  cloop = CL_SIGNED | CL_NOCALL;
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
@@ -203,6 +205,7 @@ enum : u32 {
   O_BTNE = 0x50000000, O_BTE = 0x58000000, O_BR = 0x68000000, O_CALL = 0x6c000000,
   O_BC = 0x70000000, O_BCT = 0x74000000, O_BNC = 0x78000000, O_BNCT = 0x7c000000,
   O_BRI = 0x40000000, O_CALLI = 0x4c000002, O_TRAP = 0x44000000, O_NOP = 0xa0000000,
+  O_BLA = 0xb4000000,
 };
 // FP operation bits: .ss, .dd forms
 enum : u32 {
@@ -216,8 +219,9 @@ struct I860Emitter : Emitter {
   I860Emitter(I860& t, MFunc& fn, Obj& ob) : Emitter(fn, ob), T(t) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op == CMPBR; }
+  bool isCondBr(const MInst& m) override { return m.op == CMPBR || m.op == BLA; }
   void invert(MInst& m) override { m.aux ^= 1u << 4; }
+  bool invertible(const MInst& m) override { return m.op == CMPBR; }
   // bte and btne: a 16-bit word offset, else the compare and bc or bnc
   static bool bteForm(const MInst& m) {
     return (m.aux & 15) == CK_XOR && (m.nu == 2 || (m.imm >= 0 && m.imm < 32));
@@ -227,11 +231,14 @@ struct I860Emitter : Emitter {
   // before them, br also from its target. bc.t and bnc.t run it only when
   // taken: a compare and branch fills it from its target where it is
   // predicted taken (bte, btne and the two branches of a <= b have no
-  // delayed form). The hardware interlocks, so there are no hazards.
-  bool xfer(const MInst& m) { return m.op >= P_J && m.op <= P_RET; }
+  // delayed form). bla always runs it: from before, the fall-through or,
+  // where harmless on the exit, the target.
+  // The hardware interlocks, so there are no hazards.
+  bool xfer(const MInst& m) { return (m.op >= P_J && m.op <= P_RET) || m.op == BLA || m.op == BLAP; }
   u8 delaySlot(const MInst& m) override {
     if (m.op == CMPBR) return bteForm(m) || (m.aux & 15) == CK_PFLE ? 0 : FILL_TARGET | FILL_TAKEN;
     if (m.op == P_J) return FILL_BEFORE | FILL_TARGET;
+    if (m.op == BLA) return FILL_BEFORE | FILL_FALL | FILL_TARGET | FILL_ALWAYS;
     return xfer(m) ? FILL_BEFORE : 0;
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
@@ -246,15 +253,22 @@ struct I860Emitter : Emitter {
     d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || m.r[1] == SP);
   }
   // what a transfer reads and writes before its slot runs: the compare's
-  // operands, the target register, r1 (calli sets it before the slot)
+  // operands, the target register, r1 (calli sets it before the slot),
+  // bla's count and step
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (m.op == CMPBR || m.op == P_JR || m.op == P_CALLR)
       for (u32 j = 0; j < m.nu; j++) uses.push(m.r[j]);
+    if (m.op == BLA || m.op == BLAP) {
+      uses.push(m.r[1]);
+      uses.push(m.r[2]);
+      defs.push(m.r[0]);
+    }
     if (m.op == P_RET) uses.push(R1);
     if (m.op == P_CALL || m.op == P_CALLR) defs.push(R1);
   }
   void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) nop(); }
   u8 relax(const MInst& m, i64 d) override {
+    if (m.op == BLA) return fits16((d - 4) >> 2) ? 0 : 1;
     return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
   }
   u32 funcAlign() override { return 8; }
@@ -310,6 +324,9 @@ struct I860Emitter : Emitter {
     else b32(op | 0x04000000 | gr(base) << 21 | r << 16 | field);
   }
   void nop() { b32(O_NOP); }
+  void bla(u32 step, u32 count, i64 words) {
+    b32(O_BLA | gr(count) << 21 | ((u32)words >> 11 & 31) << 16 | gr(step) << 11 | ((u32)words & 0x7ff));
+  }
   // a CTRL-format branch from 'at' to the block of m
   void ctrl(u32 op, i64 at, i64 to) { b32(op | ((u32)((to - at - 4) >> 2) & 0x3ffffff)); }
 
@@ -449,6 +466,17 @@ struct I860Emitter : Emitter {
       ctrl(set ? (slot ? O_BCT : O_BC) : (slot ? O_BNCT : O_BNC), here + (buf->n - at), dest(m));
       break;
     }
+    // beyond 16 bits, bla goes to a br before it, which the way in jumps over
+    case BLA:
+      if (st == 0) { bla(m.r[1], m.r[0], (dest(m) - here - 4) >> 2); slotNop(m); break; }
+      ctrl(O_BR, here, here + 16);
+      nop();
+      ctrl(O_BR, here + 8, dest(m));
+      nop();
+      bla(m.r[1], m.r[0], -3);
+      slotNop(m);
+      break;
+    case BLAP: bla(m.r[1], m.r[0], 1); slotNop(m); break;
     // 1 in the slot of a taken bc.t, else 0
     case SETCC: {
       compare(m, 1);
@@ -539,7 +567,7 @@ const char* I860::regName(u32 r, char* buf) {
 }
 
 u8 I860::symKind(u16 op) {
-  if (op == P_J || op == P_LAB || op == CMPBR) return SYM_BLOCK;
+  if (op == P_J || op == P_LAB || op == CMPBR || op == BLA) return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF) return SYM_FUNC;
   if (op == P_LA) return SYM_DATA;
   return SYM_NONE;

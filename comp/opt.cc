@@ -3297,7 +3297,13 @@ struct Opt {
   // and a loop invariant n, takes that edge v < n ? n - v : 0 times for
   // v = i0 + 1 (wrapping like the test's operands; 32-bit ones extended
   // for the difference); the entry sets the count register to it and the
-  // test becomes a CountBr
+  // test becomes a CountBr. Entered through a branch on i0 < n, v <= n
+  // and the count is n - v. A count register tested as signed (CL_SIGNED)
+  // takes counts below 2^(w-1): unless known (v >= 0 for a signed test, n
+  // below it for an unsigned one), a larger one (negative: no back edge)
+  // also goes to a header phi r; the exit continues while r != 0, one back
+  // edge now and min(r - 1, 2^(w-1) - 1) in the register, the rest in r.
+  // A register lost across calls (CL_NOCALL) counts only loops without.
   // Prefetching (FT_PREFETCH; Mowry, Lam and Gupta, ASPLOS 1992): in an
   // innermost loop, the accesses at one base expression stepped by a
   // constant stride (a pointer phi, or invariant + iv * scale) form a
@@ -3400,6 +3406,11 @@ struct Opt {
     return any;
   }
 
+  // x as a W-bit unsigned value is below 2^b
+  static bool below(Inst* x, u32 b, u32 W) {
+    if (isC(x)) return ((u64)x->imm << (64 - W) >> (64 - W)) < (1ull << b);
+    return x->zeroAbove && x->zeroAbove <= b;
+  }
   bool countedLoops() {
     dominators();
     bool any = false;
@@ -3448,19 +3459,30 @@ struct Opt {
       for (u32 k = 0; k < H->preds.n; k++) (H->preds[k] == P ? pk : lk) = k;
       if (iv->args[lk] != nx) continue;
       Inst* i0 = iv->args[pk];
+      bool w32 = c->imm == 32;
+      if (M.cloop & CL_NOCALL) {
+        bool call = false;
+        for (Block* b : f->blocks)
+          if (in[b->id])
+            for (Inst* i : b->insts) call |= !i->dead && isCall(i->op);
+        if (call) continue;
+      }
+      bool split = false;
+      if (M.cloop & CL_SIGNED) {
+        u32 W = w32 ? 32 : M.wordBits;
+        i64 s0 = (i64)((u64)i0->imm << (64 - W)) >> (64 - W);
+        split = W >= M.wordBits && !(c->op == Op::LtU ? below(n, W - 1, W)
+                  : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
+      }
       Loc loc = t->loc;
       Inst* pt = P->term();
       u32 at = P->insts.n - 1;
-      bool w32 = c->imm == 32;
       Inst* one = make(Op::Const, nullptr, nullptr, P, loc);
       one->imm = 1;
       Inst* v = make(Op::Add, i0, one, P, loc);
-      Inst* lt = make(c->op, v, n, P, loc);
-      lt->imm = c->imm;
       Vec<Inst*> seq;
       seq.push(one);
       seq.push(v);
-      seq.push(lt);
       Inst* a = v, *b = n;
       if (w32) {
         Op e = c->op == Op::LtS ? Op::SExt : Op::ZExt;
@@ -3470,26 +3492,105 @@ struct Opt {
         seq.push(a);
         seq.push(b);
       }
-      Inst* d = make(Op::Sub, b, a, P, loc);
-      Inst* neg = make(Op::Neg, lt, nullptr, P, loc);
-      Inst* cnt = make(Op::And, d, neg, P, loc);
+      Inst* cnt = make(Op::Sub, b, a, P, loc);
+      seq.push(cnt);
+      // the guard: P only after a branch on i0 < n (or not n <= i0)
+      Inst* gt = P->preds.n == 1 ? P->preds[0]->term() : nullptr;
+      Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
+      Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+      bool guard = g && g->imm == c->imm &&
+                   ((g->op == c->op && g->args[0] == i0 && g->args[1] == n && gt->tgt[0] == P) ||
+                    (g->op == le && g->args[0] == n && g->args[1] == i0 && gt->tgt[1] == P));
+      if (!guard) {
+        Inst* lt = make(c->op, v, n, P, loc);
+        lt->imm = c->imm;
+        seq.push(lt);
+        Inst* neg = make(Op::Neg, lt, nullptr, P, loc);
+        Inst* m = make(Op::And, cnt, neg, P, loc);
+        seq.push(neg);
+        seq.push(m);
+        cnt = m;
+      }
+      Inst* r0 = nullptr;
+      if (split) {
+        Inst* sh = make(Op::Const, nullptr, nullptr, P, loc);
+        sh->imm = M.wordBits - 1;
+        Inst* sg = make(Op::ShrA, cnt, sh, P, loc);
+        r0 = make(Op::And, cnt, sg, P, loc);
+        for (Inst* x : {sh, sg, r0}) seq.push(x);
+      }
       Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
       set->ty = IT_VOID;
-      seq.push(d);
-      seq.push(neg);
-      seq.push(cnt);
       seq.push(set);
       for (Inst* x : seq) P->insts.insert(at++, x);
       (void)pt;
+      Block* E = t->tgt[1];
       Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);
       br->ty = IT_VOID;
       br->tgt[0] = t->tgt[0];
-      br->tgt[1] = t->tgt[1];
+      br->tgt[1] = E;
       kill(t);
       T->insts.back() = br;
       any = true;
+      if (!split) continue;
+      Block* X = newBlock(T);
+      Block* Xr = newBlock(f->blocks.back());
+      Inst* rr = make(Op::Phi, nullptr, nullptr, H, loc);
+      for (Block* p : H->preds) addArg(rr, p == P ? r0 : rr);
+      H->insts.insert(0, rr);
+      Inst* zero = make(Op::Const, nullptr, nullptr, X, loc);
+      Inst* ne = make(Op::Ne, rr, zero, X, loc);
+      Inst* cb = make(Op::CondBr, ne, nullptr, X, loc);
+      cb->ty = IT_VOID;
+      cb->aux = 1;
+      cb->tgt[0] = Xr;
+      cb->tgt[1] = E;
+      for (Inst* x : {zero, ne, cb}) X->insts.push(x);
+      br->tgt[1] = X;
+      for (Block*& s : T->succs) if (s == E) s = X;
+      for (Block*& p : E->preds) if (p == T) p = X;
+      X->preds.push(T);
+      X->succs.push(Xr);
+      X->succs.push(E);
+      Inst* one1 = make(Op::Const, nullptr, nullptr, Xr, loc);
+      one1->imm = 1;
+      Inst* t1 = make(Op::Sub, rr, one1, Xr, loc);
+      Inst* mx = make(Op::Const, nullptr, nullptr, Xr, loc);
+      mx->imm = (i64)((1ull << (M.wordBits - 1)) - 1);
+      Inst* sh1 = make(Op::Const, nullptr, nullptr, Xr, loc);
+      sh1->imm = M.wordBits - 1;
+      Inst* over = make(Op::Sub, t1, mx, Xr, loc);
+      Inst* sg1 = make(Op::ShrA, t1, sh1, Xr, loc);
+      Inst* r1 = make(Op::And, over, sg1, Xr, loc);
+      Inst* k1 = make(Op::Sub, t1, r1, Xr, loc);
+      Inst* set1 = make(Op::CountSet, k1, nullptr, Xr, loc);
+      set1->ty = IT_VOID;
+      Inst* j = make(Op::Br, nullptr, nullptr, Xr, loc);
+      j->ty = IT_VOID;
+      j->tgt[0] = H;
+      for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1, set1, j}) Xr->insts.push(x);
+      Xr->preds.push(X);
+      Xr->succs.push(H);
+      H->preds.push(Xr);
+      for (Inst* x : H->insts) {
+        if (x->dead || x->op != Op::Phi) continue;
+        addArg(x, x == rr ? r1 : x->args[lk]);
+      }
+      irCleanup(f);
+      dominators();
+      nb = f->blocks.n;
     }
     return any;
+  }
+  // an empty block after block a in the layout
+  Block* newBlock(Block* a) {
+    Block* B = M.A.make<Block>();
+    B->sealed = B->reachable = true;
+    u32 at = 0;
+    while (f->blocks[at] != a) at++;
+    f->blocks.insert(at + 1, B);
+    B->id = f->blocks.n;
+    return B;
   }
 
   void tidy() {

@@ -231,6 +231,7 @@ struct Target {
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
+  u8 cloop = 0;         // IRModule::cloop
   u8 cc = CC_SYSV_X64;  // CallConv
   u32 features = 0;  // Feature bits
   VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)

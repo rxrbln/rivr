@@ -46,6 +46,10 @@ enum Op : u16 {
   // compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
   // CmpKind | branch when CC set << 4 | single << 5
   CMPBR,
+  // counted loops: d = count, a = step (-1), d again; bla adds the step
+  // and branches on LCC, which it sets from the count before: BLA to block
+  // sym, BLAP sets LCC first, going on after its slot
+  BLA, BLAP,
   SETCC,                         // d, a, b / imm: 1 when the compare's CC is as aux says
   SYSCALL,                       // aux = arguments
   P_MV, P_FMV,                   // d, a; P_FMV imm 1 single

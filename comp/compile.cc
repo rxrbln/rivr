@@ -198,6 +198,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
+  M.cloop = T.cloop;
   lowerModule(m, M);
   exitOnErrors();
   if (opt.optLevel) { inlineCalls(M, !opt.object); promoteArgs(M); }

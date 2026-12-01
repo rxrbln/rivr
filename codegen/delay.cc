@@ -9,7 +9,10 @@
 // reorg.cc). A transfer's slot takes (1) an instruction from before it that
 // neither it nor the instructions in between depend on, (2) a copy of its
 // target's first instruction, the transfer going past it (a conditional
-// branch in its form that annuls the slot when not taken), or (3) the first
+// branch in its form that annuls the slot when not taken, or where the copy
+// is harmless on the fall-through: no store, no trap, its results dead
+// there; such a copy passing a jump also replaces a slot filled from
+// before, which goes back before the branch), or (3) the first
 // instruction of a fall-through that only it reaches, where that is
 // harmless on the taken path: no store, no trap, its results dead at the
 // target. Moves come first, in layout order; copies follow once every
@@ -228,10 +231,29 @@ struct Filler {
     return xi.slot && (!spec || xi.spec) && bytes(x) == e.slotBytes();
   }
 
-  // (2) a copy of the target's first instruction; a jump there with its
-  // slot filled is followed: the copy of that slot's, to where it goes
-  bool fromTarget(u32 b, u32 k) {
+  // the registers live on the fall-through of the branch at k (null:
+  // unknown): of the next block, or of where a jump after it goes
+  const RegSet* fallLive(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 j = k + 1; j < in.n; j++) {
+      if (in[j].flags & MF_DBG) continue;
+      if (in[j].op == OP_TABLE || !e.isJump(in[j]) || in[j].ds) return nullptr;
+      for (u32 q = j + 1; q < in.n; q++)
+        if (!(in[q].flags & MF_DBG)) return nullptr;
+      return &live[in[j].sym];
+    }
+    u32 fb = b + 1;
+    for (; fb < nb && !real(fb); fb++) {}
+    return fb < nb ? &live[fb] : nullptr;
+  }
+
+  // (2) a copy of the target's first instruction; a jump there with its
+  // slot filled is followed: the copy of that slot's, to where it goes. A
+  // slot that always runs (FILL_ALWAYS) takes it where it is harmless on
+  // the fall-through.
+  bool fromTarget(u32 b, u32 k, u8 w) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    bool always = (w & FILL_ALWAYS) && e.isCondBr(in[k]);
     u32 s = in[k].sym, to = s;
     u8 skip = DS_SKIP;
     i32 t = first(s), at = t + 1;
@@ -247,7 +269,13 @@ struct Filler {
       at = skip ? first(to) + 1 : 0;
       x = &ts[j];
     }
-    if (!slotOK(*x, false)) return false;
+    if (!slotOK(*x, always)) return false;
+    if (always) {
+      const RegSet* fl = fallLive(b, k);
+      if (!fl) return false;
+      for (u32 r : xi.defs)
+        if (fl->has(r)) return false;
+    }
     if (W) {
       seq.clear();
       before(b, k, 0);
@@ -260,9 +288,39 @@ struct Filler {
     refs[s]--;
     refs[to]++;
     in[k].sym = to;
-    in[k].ds = DS_SLOT | DS_ANNUL | skip;
+    in[k].ds = DS_SLOT | (always ? 0 : DS_ANNUL) | skip;
     in.insert(k + 1, c);
     return true;
+  }
+  // a slot that always runs, filled otherwise, for a copy that passes a
+  // filled jump at the target: the slot's instruction goes before the
+  // branch, unless it writes what the branch reads or reads what it writes
+  void refill(u32 b, u32 k, u8 w) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    if (W || in[k].ds != DS_SLOT || k + 1 >= in.n) return;
+    i32 t = first(in[k].sym);
+    if (t < 0) return;
+    const MInst& j = f.blocks[in[k].sym].insts[(u32)t];
+    if (!e.isJump(j) || !(j.ds & DS_SLOT)) return;
+    MInst y = in[k + 1];
+    if (y.cfi || (y.flags & MF_DBG)) return;
+    Vec<u32> eu, ed;
+    e.dsEarly(in[k], eu, ed);
+    info(y, xi);
+    for (u32 r : xi.defs)
+      for (u32 q : eu) if (r == q) return;
+    for (u32 r : xi.defs)
+      for (u32 q : ed) if (r == q) return;
+    for (u32 r : xi.uses)
+      for (u32 q : ed) if (r == q) return;
+    in.erase(k + 1);
+    in[k].ds = 0;
+    if (!fromTarget(b, k, w)) {
+      in.insert(k + 1, y);
+      in[k].ds = DS_SLOT;
+      return;
+    }
+    in.insert(k, y);
   }
 
   // (3) the fall-through's first instruction, when only the branch at k,
@@ -315,16 +373,20 @@ struct Filler {
       for (u32 n = 0; n < nb; n++)
         for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
           const MInst& m = f.blocks[b].insts[k];
-          if ((m.flags & MF_DBG) || m.ds || m.op == OP_TABLE) continue;
+          if ((m.flags & MF_DBG) || m.op == OP_TABLE) continue;
           // -O1 copies no code
           u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
           if ((w & FILL_TAKEN) && m.sym > b) w &= ~FILL_TARGET;
-          if (!(w & ~FILL_TAKEN)) continue;
+          if (m.ds) {
+            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS)) refill(b, k, w);
+            continue;
+          }
+          if (!(w & ~(FILL_TAKEN | FILL_ALWAYS))) continue;
           bool cond = e.isCondBr(m), fall = cond && (w & FILL_FALL);
           bool fallFirst = fall && (m.sym > b || !(w & FILL_TARGET));
           if (!pass) {
             if (!((w & FILL_BEFORE) && fromBefore(b, k)) && fallFirst) fromFall(b, k);
-          } else if (!((w & FILL_TARGET) && fromTarget(b, k)) && fall && !fallFirst) {
+          } else if (!((w & FILL_TARGET) && fromTarget(b, k, w)) && fall && !fallFirst) {
             fromFall(b, k);
           }
         }

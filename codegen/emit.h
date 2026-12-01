@@ -8,8 +8,10 @@
 // before it, by a copy of its target's first instruction (a conditional
 // branch needs its annulling form), from the fall-through (conditional);
 // FILL_TAKEN: the target's copy only where the branch is predicted taken
-// (backward), its annulling form costing where it is not
-enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4, FILL_TAKEN = 8 };
+// (backward), its annulling form costing where it is not; FILL_ALWAYS: a
+// conditional branch whose slot always runs, the target's copy harmless on
+// the fall-through
+enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4, FILL_TAKEN = 8, FILL_ALWAYS = 16 };
 
 // an instruction as the delay slot filler sees it
 struct DsInfo {
