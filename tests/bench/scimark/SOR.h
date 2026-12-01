@@ -1,4 +1,5 @@
+#include <stddef.h>
 
-double SOR_num_flops(int M, int N, int num_iterations);
-void SOR_execute(int M, int N,double omega, double **G, int num_iterations);
+double SOR_num_flops(ptrdiff_t M, ptrdiff_t N, ptrdiff_t num_iterations);
+void SOR_execute(ptrdiff_t M, ptrdiff_t N,double omega, double **G, ptrdiff_t num_iterations);
 

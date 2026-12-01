@@ -13,26 +13,13 @@
 
 typedef struct { int m[17], seed, i, j, haveRange; double left, right, width; } Rnd;
 
+// sizes and counts ptrdiff_t in both, rivr's isize
 #define DECL(p, fft, inv, sor, mc, sp, lu, copy) \
-  void p##fft(int, double*); void p##inv(int, double*); \
-  void p##sor(int, int, double, double**, int); double p##mc(int); \
-  void p##sp(int, double*, double*, int*, int*, double*, int); \
-  int p##lu(int, int, double**, int*); void p##copy(int, int, double**, double**);
-// rivr's sizes and counts are isize (ptrdiff_t)
-void fft_transform(ptrdiff_t, double*);
-void fft_inverse(ptrdiff_t, double*);
-void sor_execute(ptrdiff_t, ptrdiff_t, double, double**, ptrdiff_t);
-double montecarlo_integrate(ptrdiff_t);
-void sparse_matmult(ptrdiff_t, double*, double*, int*, int*, double*, ptrdiff_t);
-int lu_factor(ptrdiff_t, ptrdiff_t, double**, int*);
-void array2d_copy(ptrdiff_t, ptrdiff_t, double**, double**);
-static void rv_fft(int n, double* x) { fft_transform(n, x); }
-static void rv_inv(int n, double* x) { fft_inverse(n, x); }
-static void rv_sor(int m, int n, double w, double** g, int c) { sor_execute(m, n, w, g, c); }
-static double rv_mc(int n) { return montecarlo_integrate(n); }
-static void rv_sp(int m, double* y, double* v, int* row, int* col, double* x, int c) { sparse_matmult(m, y, v, row, col, x, c); }
-static int rv_lu(int m, int n, double** a, int* pivot) { return lu_factor(m, n, a, pivot); }
-static void rv_copy(int m, int n, double** b, double** a) { array2d_copy(m, n, b, a); }
+  void p##fft(ptrdiff_t, double*); void p##inv(ptrdiff_t, double*); \
+  void p##sor(ptrdiff_t, ptrdiff_t, double, double**, ptrdiff_t); double p##mc(ptrdiff_t); \
+  void p##sp(ptrdiff_t, double*, double*, int*, int*, double*, ptrdiff_t); \
+  int p##lu(ptrdiff_t, ptrdiff_t, double**, int*); void p##copy(ptrdiff_t, ptrdiff_t, double**, double**);
+DECL(, fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult, lu_factor, array2d_copy)
 #define CDECL(p) DECL(p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, SparseCompRow_matmult, LU_factor, \
                       Array2D_double_copy)
 CDECL(s_)
@@ -43,13 +30,13 @@ double o2_Random_nextDouble(Rnd*);
 
 struct Impl {
   const char* name;
-  void (*fft)(int, double*);
-  void (*inv)(int, double*);
-  void (*sor)(int, int, double, double**, int);
-  double (*mc)(int);
-  void (*sp)(int, double*, double*, int*, int*, double*, int);
-  int (*lu)(int, int, double**, int*);
-  void (*copy)(int, int, double**, double**);
+  void (*fft)(ptrdiff_t, double*);
+  void (*inv)(ptrdiff_t, double*);
+  void (*sor)(ptrdiff_t, ptrdiff_t, double, double**, ptrdiff_t);
+  double (*mc)(ptrdiff_t);
+  void (*sp)(ptrdiff_t, double*, double*, int*, int*, double*, ptrdiff_t);
+  int (*lu)(ptrdiff_t, ptrdiff_t, double**, int*);
+  void (*copy)(ptrdiff_t, ptrdiff_t, double**, double**);
 };
 #define IMPL(name, p, a, b, c, d, e, f, g) {name, p##a, p##b, p##c, p##d, p##e, p##f, p##g}
 #define CIMPL(name, p) IMPL(name, p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, \
@@ -130,7 +117,8 @@ static int differs(const struct Impl* m, const struct Impl* ref) {
 
 int main(int argc, char** argv) {
   struct Impl impls[4] = {
-    IMPL(argc > 1 ? argv[1] : "rivr", rv_, fft, inv, sor, mc, sp, lu, copy),
+    IMPL(argc > 1 ? argv[1] : "rivr", , fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult,
+         lu_factor, array2d_copy),
     CIMPL(cNames[0], s_), CIMPL(cNames[1], o2_), CIMPL(cNames[2], o3_)};
   // SciMark's data in its order, from its generator
   Rnd* R = o2_new_Random_seed(101010);

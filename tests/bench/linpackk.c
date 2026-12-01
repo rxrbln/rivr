@@ -1,10 +1,12 @@
 // rivr - netlib's linpackc.new (Bonnie Toy 5/88, Will Menninger 10/93,
 // Jack Dongarra 2/94), the functions from matgen to idamax as they are
 // (the K&R declaration of idamax in dgefa dropped), in double precision,
-// compiled with the prefix PFX for tests/bench/linpack.c
+// sizes, strides and indices ptrdiff_t as rivr's isize, compiled with the
+// prefix PFX for tests/bench/linpack.c
 // Copyright (C) 2026 René Rebe <rene@exactco.de> (this arrangement)
 // SPDX-License-Identifier: GPL-2.0-only
 #include <math.h>
+#include <stddef.h>
 
 #define CAT2(a, b) a##b
 #define CAT(a, b) CAT2(a, b)
@@ -13,18 +15,19 @@
 #define ONE 1.0e0
 typedef double REAL;
 
-static void daxpy_r(int n, REAL da, REAL* dx, int incx, REAL* dy, int incy);
-static REAL ddot_r(int n, REAL* dx, int incx, REAL* dy, int incy);
-static void dscal_r(int n, REAL da, REAL* dx, int incx);
-static void daxpy_ur(int n, REAL da, REAL* dx, int incx, REAL* dy, int incy);
-static REAL ddot_ur(int n, REAL* dx, int incx, REAL* dy, int incy);
-static void dscal_ur(int n, REAL da, REAL* dx, int incx);
-static int idamax(int n, REAL* dx, int incx);
+static void daxpy_r(ptrdiff_t n, REAL da, REAL* dx, ptrdiff_t incx, REAL* dy, ptrdiff_t incy);
+static REAL ddot_r(ptrdiff_t n, REAL* dx, ptrdiff_t incx, REAL* dy, ptrdiff_t incy);
+static void dscal_r(ptrdiff_t n, REAL da, REAL* dx, ptrdiff_t incx);
+static void daxpy_ur(ptrdiff_t n, REAL da, REAL* dx, ptrdiff_t incx, REAL* dy, ptrdiff_t incy);
+static REAL ddot_ur(ptrdiff_t n, REAL* dx, ptrdiff_t incx, REAL* dy, ptrdiff_t incy);
+static void dscal_ur(ptrdiff_t n, REAL da, REAL* dx, ptrdiff_t incx);
+static ptrdiff_t idamax(ptrdiff_t n, REAL* dx, ptrdiff_t incx);
 
-void K(matgen)(REAL *a,int lda,int n,REAL *b,REAL *norma)
+void K(matgen)(REAL *a,ptrdiff_t lda,ptrdiff_t n,REAL *b,REAL *norma)
 
     {
-    int init,i,j;
+    int init;
+    ptrdiff_t i,j;
 
     init = 1325;
     *norma = 0.0;
@@ -94,11 +97,11 @@ void K(matgen)(REAL *a,int lda,int n,REAL *b,REAL *norma)
 **   blas daxpy,dscal,idamax
 **
 */
-void K(dgefa)(REAL *a,int lda,int n,int *ipvt,int *info,int roll)
+void K(dgefa)(REAL *a,ptrdiff_t lda,ptrdiff_t n,int *ipvt,int *info,int roll)
 
     {
     REAL t;
-    int j,k,kp1,l,nm1;
+    ptrdiff_t j,k,kp1,l,nm1;
 
     /* gaussian elimination with partial pivoting */
 
@@ -274,11 +277,11 @@ void K(dgefa)(REAL *a,int lda,int n,int *ipvt,int *info,int roll)
 **
 **   blas daxpy,ddot
 */
-void K(dgesl)(REAL *a,int lda,int n,int *ipvt,REAL *b,int job,int roll)
+void K(dgesl)(REAL *a,ptrdiff_t lda,ptrdiff_t n,int *ipvt,REAL *b,int job,int roll)
 
     {
     REAL    t;
-    int     k,kb,l,nm1;
+    ptrdiff_t     k,kb,l,nm1;
 
     if (roll)
         {
@@ -411,10 +414,10 @@ void K(dgesl)(REAL *a,int lda,int n,int *ipvt,REAL *b,int job,int roll)
 ** Jack Dongarra, linpack, 3/11/78.
 ** ROLLED version
 */
-static void daxpy_r(int n,REAL da,REAL *dx,int incx,REAL *dy,int incy)
+static void daxpy_r(ptrdiff_t n,REAL da,REAL *dx,ptrdiff_t incx,REAL *dy,ptrdiff_t incy)
 
     {
-    int i,ix,iy;
+    ptrdiff_t i,ix,iy;
 
     if (n <= 0)
         return;
@@ -451,11 +454,11 @@ static void daxpy_r(int n,REAL da,REAL *dx,int incx,REAL *dy,int incy)
 ** Jack Dongarra, linpack, 3/11/78.
 ** ROLLED version
 */
-static REAL ddot_r(int n,REAL *dx,int incx,REAL *dy,int incy)
+static REAL ddot_r(ptrdiff_t n,REAL *dx,ptrdiff_t incx,REAL *dy,ptrdiff_t incy)
 
     {
     REAL dtemp;
-    int i,ix,iy;
+    ptrdiff_t i,ix,iy;
 
     dtemp = ZERO;
 
@@ -493,10 +496,10 @@ static REAL ddot_r(int n,REAL *dx,int incx,REAL *dy,int incy)
 ** Jack Dongarra, linpack, 3/11/78.
 ** ROLLED version
 */
-static void dscal_r(int n,REAL da,REAL *dx,int incx)
+static void dscal_r(ptrdiff_t n,REAL da,REAL *dx,ptrdiff_t incx)
 
     {
-    int i,nincx;
+    ptrdiff_t i,nincx;
 
     if (n <= 0)
         return;
@@ -523,10 +526,10 @@ static void dscal_r(int n,REAL da,REAL *dx,int incx)
 ** Jack Dongarra, linpack, 3/11/78.
 ** UNROLLED version
 */
-static void daxpy_ur(int n,REAL da,REAL *dx,int incx,REAL *dy,int incy)
+static void daxpy_ur(ptrdiff_t n,REAL da,REAL *dx,ptrdiff_t incx,REAL *dy,ptrdiff_t incy)
 
     {
-    int i,ix,iy,m;
+    ptrdiff_t i,ix,iy,m;
 
     if (n <= 0)
         return;
@@ -576,11 +579,11 @@ static void daxpy_ur(int n,REAL da,REAL *dx,int incx,REAL *dy,int incy)
 ** Jack Dongarra, linpack, 3/11/78.
 ** UNROLLED version
 */
-static REAL ddot_ur(int n,REAL *dx,int incx,REAL *dy,int incy)
+static REAL ddot_ur(ptrdiff_t n,REAL *dx,ptrdiff_t incx,REAL *dy,ptrdiff_t incy)
 
     {
     REAL dtemp;
-    int i,ix,iy,m;
+    ptrdiff_t i,ix,iy,m;
 
     dtemp = ZERO;
 
@@ -630,10 +633,10 @@ static REAL ddot_ur(int n,REAL *dx,int incx,REAL *dy,int incy)
 ** Jack Dongarra, linpack, 3/11/78.
 ** UNROLLED version
 */
-static void dscal_ur(int n,REAL da,REAL *dx,int incx)
+static void dscal_ur(ptrdiff_t n,REAL da,REAL *dx,ptrdiff_t incx)
 
     {
-    int i,m,nincx;
+    ptrdiff_t i,m,nincx;
 
     if (n <= 0)
         return;
@@ -673,11 +676,11 @@ static void dscal_ur(int n,REAL da,REAL *dx,int incx)
 ** Finds the index of element having max. absolute value.
 ** Jack Dongarra, linpack, 3/11/78.
 */
-static int idamax(int n,REAL *dx,int incx)
+static ptrdiff_t idamax(ptrdiff_t n,REAL *dx,ptrdiff_t incx)
 
     {
     REAL dmax;
-    int i, ix, itemp;
+    ptrdiff_t i, ix, itemp;
 
     if (n < 1)
         return(-1);

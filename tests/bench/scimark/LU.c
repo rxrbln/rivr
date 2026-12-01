@@ -1,7 +1,7 @@
 #include <math.h>
 #include "LU.h"
 
-double LU_num_flops(int N)
+double LU_num_flops(ptrdiff_t N)
 {
         /* rougly 2/3*N^3 */
 
@@ -11,10 +11,10 @@ double LU_num_flops(int N)
 }
 
 
-void LU_copy_matrix(int M, int N, double **lu, double **A)
+void LU_copy_matrix(ptrdiff_t M, ptrdiff_t N, double **lu, double **A)
 {
-    int i;
-    int j;
+    ptrdiff_t i;
+    ptrdiff_t j;
 
     for (i=0; i<M; i++)
         for (j=0; j<N; j++)
@@ -22,19 +22,19 @@ void LU_copy_matrix(int M, int N, double **lu, double **A)
 }
 
 
-int LU_factor(int M, int N, double **A,  int *pivot)
+int LU_factor(ptrdiff_t M, ptrdiff_t N, double **A,  int *pivot)
 {
  
 
-    int minMN =  M < N ? M : N;
-    int j=0;
+    ptrdiff_t minMN =  M < N ? M : N;
+    ptrdiff_t j=0;
 
     for (j=0; j<minMN; j++)
     {
         /* find pivot in column j and  test for singularity. */
 
-        int jp=j;
-        int i;
+        ptrdiff_t jp=j;
+        ptrdiff_t i;
         
         double t = fabs(A[j][j]);
         for (i=j+1; i<M; i++)
@@ -70,7 +70,7 @@ int LU_factor(int M, int N, double **A,  int *pivot)
             /* guarranteed not to be zero (Label #1)         */
 
             double recp =  1.0 / A[j][j];
-            int k;
+            ptrdiff_t k;
             for (k=j+1; k<M; k++)
                 A[k][j] *= recp;
         }
@@ -83,13 +83,13 @@ int LU_factor(int M, int N, double **A,  int *pivot)
             /* x is the column vector A(j+1:M,j) */
             /* y is row vector A(j,j+1:N)        */
 
-            int ii;
+            ptrdiff_t ii;
             for (ii=j+1; ii<M; ii++)
             {
                 double *Aii = A[ii];
                 double *Aj = A[j];
                 double AiiJ = Aii[j];
-                int jj;
+                ptrdiff_t jj;
                 for (jj=j+1; jj<N; jj++)
                   Aii[jj] -= AiiJ * Aj[jj];
 

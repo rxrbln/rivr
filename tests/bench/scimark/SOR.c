@@ -1,6 +1,6 @@
 #include "SOR.h"
 
-    double SOR_num_flops(int M, int N, int num_iterations)
+    double SOR_num_flops(ptrdiff_t M, ptrdiff_t N, ptrdiff_t num_iterations)
     {
         double Md = (double) M;
         double Nd = (double) N;
@@ -9,7 +9,7 @@
         return (Md-1)*(Nd-1)*num_iterD*6.0;
     }
 
-    void SOR_execute(int M, int N, double omega, double **G, int 
+    void SOR_execute(ptrdiff_t M, ptrdiff_t N, double omega, double **G, ptrdiff_t 
             num_iterations)
     {
 
@@ -18,11 +18,11 @@
 
         /* update interior points */
 
-        int Mm1 = M-1;
-        int Nm1 = N-1; 
-        int p;
-        int i;
-        int j;
+        ptrdiff_t Mm1 = M-1;
+        ptrdiff_t Nm1 = N-1; 
+        ptrdiff_t p;
+        ptrdiff_t i;
+        ptrdiff_t j;
         double *Gi;
         double *Gim1;
         double *Gip1;

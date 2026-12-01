@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "Random.h"
 
 /**
@@ -32,7 +33,7 @@
 static const int SEED = 113;
 
 
-    double MonteCarlo_num_flops(int Num_samples)
+    double MonteCarlo_num_flops(ptrdiff_t Num_samples)
     {
         /* 3 flops in x^2+y^2 and 1 flop in random routine */
 
@@ -42,15 +43,15 @@ static const int SEED = 113;
 
     
 
-    double MonteCarlo_integrate(int Num_samples)
+    double MonteCarlo_integrate(ptrdiff_t Num_samples)
     {
 
 
         Random R = new_Random_seed(SEED);
 
 
-        int under_curve = 0;
-        int count;
+        ptrdiff_t under_curve = 0;
+        ptrdiff_t count;
 
         for (count=0; count<Num_samples; count++)
         {

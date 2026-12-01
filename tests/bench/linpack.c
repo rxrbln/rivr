@@ -9,28 +9,21 @@
 #include "bench.h"
 #include <math.h>
 
+// sizes and indices ptrdiff_t in both, rivr's isize
 #define DECL(p) \
-  void p##matgen(double*, int, int, double*, double*); \
-  void p##dgefa(double*, int, int, int*, int*, int); \
-  void p##dgesl(double*, int, int, int*, double*, int, int);
+  void p##matgen(double*, ptrdiff_t, ptrdiff_t, double*, double*); \
+  void p##dgefa(double*, ptrdiff_t, ptrdiff_t, int*, int*, int); \
+  void p##dgesl(double*, ptrdiff_t, ptrdiff_t, int*, double*, int, int);
+DECL()
 DECL(s_)
 DECL(o2_)
 DECL(o3_)
-// rivr's sizes and indices are isize (ptrdiff_t)
-void matgen(double*, ptrdiff_t, ptrdiff_t, double*, double*);
-void dgefa(double*, ptrdiff_t, ptrdiff_t, int*, int*, int);
-void dgesl(double*, ptrdiff_t, ptrdiff_t, int*, double*, int, int);
-static void rv_matgen(double* a, int lda, int n, double* b, double* norma) { matgen(a, lda, n, b, norma); }
-static void rv_dgefa(double* a, int lda, int n, int* ipvt, int* info, int roll) { dgefa(a, lda, n, ipvt, info, roll); }
-static void rv_dgesl(double* a, int lda, int n, int* ipvt, double* b, int job, int roll) {
-  dgesl(a, lda, n, ipvt, b, job, roll);
-}
 
 struct Impl {
   const char* name;
-  void (*matgen)(double*, int, int, double*, double*);
-  void (*dgefa)(double*, int, int, int*, int*, int);
-  void (*dgesl)(double*, int, int, int*, double*, int, int);
+  void (*matgen)(double*, ptrdiff_t, ptrdiff_t, double*, double*);
+  void (*dgefa)(double*, ptrdiff_t, ptrdiff_t, int*, int*, int);
+  void (*dgesl)(double*, ptrdiff_t, ptrdiff_t, int*, double*, int, int);
 };
 #define IMPL(name, p) {name, p##matgen, p##dgefa, p##dgesl}
 
@@ -55,7 +48,7 @@ static double solve(const struct Impl* m, int lda, int n, int roll, int reps, do
 }
 
 int main(int argc, char** argv) {
-  struct Impl impls[4] = {IMPL(argc > 1 ? argv[1] : "rivr", rv_), IMPL(cNames[0], s_), IMPL(cNames[1], o2_), IMPL(cNames[2], o3_)};
+  struct Impl impls[4] = {IMPL(argc > 1 ? argv[1] : "rivr", ), IMPL(cNames[0], s_), IMPL(cNames[1], o2_), IMPL(cNames[2], o3_)};
   static const int sizes[2][3] = {{200, 100, 400}, {1000, 500, 6}};  // lda, n, solves per run
   int c = argc > 2 && !strcmp(argv[2], "c");
   for (int m = 0; m < (c ? 4 : 1); m++)

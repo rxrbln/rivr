@@ -8,9 +8,9 @@
 
 /*-----------------------------------------------------------------------*/
 
-static int int_log2(int n);
+static ptrdiff_t int_log2(ptrdiff_t n);
 
-double FFT_num_flops(int N)
+double FFT_num_flops(ptrdiff_t N)
 {
 
      double Nd = (double) N;
@@ -19,24 +19,24 @@ double FFT_num_flops(int N)
      return (5.0*Nd-2)*logN + 2*(Nd+1);
 }
 
-static int int_log2 (int n)
+static ptrdiff_t int_log2 (ptrdiff_t n)
 {
-    int k = 1;
-    int log = 0;
+    ptrdiff_t k = 1;
+    ptrdiff_t log = 0;
     for(/*k=1*/; k < n; k *= 2, log++);
     if (n != (1 << log))
     {
-      printf("FFT: Data length is not a power of 2!: %d ",n);
+      printf("FFT: Data length is not a power of 2!: %td ",n);
       exit(1);
     }
     return log; 
 }
 
-static void FFT_transform_internal (int N, double *data, int direction) {
-    int n = N/2;
-    int bit = 0;
-    int logn;
-    int dual = 1;
+static void FFT_transform_internal (ptrdiff_t N, double *data, int direction) {
+    ptrdiff_t n = N/2;
+    ptrdiff_t bit = 0;
+    ptrdiff_t logn;
+    ptrdiff_t dual = 1;
 
     if (n == 1) return;         /* Identity operation! */
     logn = int_log2(n);
@@ -52,8 +52,8 @@ static void FFT_transform_internal (int N, double *data, int direction) {
     for (bit = 0; bit < logn; bit++, dual *= 2) {
       double w_real = 1.0;
       double w_imag = 0.0;
-      int a;
-      int b;
+      ptrdiff_t a;
+      ptrdiff_t b;
 
       double theta = 2.0 * direction * PI / (2.0 * (double) dual);
       double s = sin(theta);
@@ -61,8 +61,8 @@ static void FFT_transform_internal (int N, double *data, int direction) {
       double s2 = 2.0 * t * t;
 
       for (a=0, b = 0; b < n; b += 2 * dual) {
-        int i = 2*b ;
-        int j = 2*(b + dual);
+        ptrdiff_t i = 2*b ;
+        ptrdiff_t j = 2*(b + dual);
 
         double wd_real = data[j] ;
         double wd_imag = data[j+1] ;
@@ -83,8 +83,8 @@ static void FFT_transform_internal (int N, double *data, int direction) {
           w_imag = tmp_imag;
         }
         for (b = 0; b < n; b += 2 * dual) {
-          int i = 2*(b + a);
-          int j = 2*(b + a + dual);
+          ptrdiff_t i = 2*(b + a);
+          ptrdiff_t j = 2*(b + a + dual);
 
           double z1_real = data[j];
           double z1_imag = data[j+1];
@@ -102,22 +102,22 @@ static void FFT_transform_internal (int N, double *data, int direction) {
   }
 
 
-void FFT_bitreverse(int N, double *data) {
+void FFT_bitreverse(ptrdiff_t N, double *data) {
     /* This is the Goldrader bit-reversal algorithm */
-    int n=N/2;
-    int nm1 = n-1;
-    int i=0; 
-    int j=0;
+    ptrdiff_t n=N/2;
+    ptrdiff_t nm1 = n-1;
+    ptrdiff_t i=0; 
+    ptrdiff_t j=0;
     for (; i < nm1; i++) {
 
-      /*int ii = 2*i; */
-      int ii = i << 1;
+      /*ptrdiff_t ii = 2*i; */
+      ptrdiff_t ii = i << 1;
 
-      /*int jj = 2*j; */
-      int jj = j << 1;
+      /*ptrdiff_t jj = 2*j; */
+      ptrdiff_t jj = j << 1;
 
-      /* int k = n / 2 ; */
-      int k = n >> 1;
+      /* ptrdiff_t k = n / 2 ; */
+      ptrdiff_t k = n >> 1;
 
       if (i < j) {
         double tmp_real    = data[ii];
@@ -140,17 +140,17 @@ void FFT_bitreverse(int N, double *data) {
   }
 
 
-void FFT_transform(int N, double *data)
+void FFT_transform(ptrdiff_t N, double *data)
 {
     FFT_transform_internal(N, data, -1);
 }
 
 
-void FFT_inverse(int N, double *data)
+void FFT_inverse(ptrdiff_t N, double *data)
 {
-    int n = N/2;
+    ptrdiff_t n = N/2;
     double norm = 0.0;
-    int i=0;
+    ptrdiff_t i=0;
     FFT_transform_internal(N, data, +1);
 
     /* Normalize */

@@ -7,9 +7,9 @@
 #endif
 
 
-double** new_Array2D_double(int M, int N)
+double** new_Array2D_double(ptrdiff_t M, ptrdiff_t N)
 {
-    int i=0;
+    ptrdiff_t i=0;
     int failed = 0;
 
     double **A = (double**) malloc(sizeof(double*)*M);
@@ -41,9 +41,9 @@ double** new_Array2D_double(int M, int N)
     else
         return A;
 }
-void Array2D_double_delete(int M, int N, double **A)
+void Array2D_double_delete(ptrdiff_t M, ptrdiff_t N, double **A)
 {
-    int i;
+    ptrdiff_t i;
     if (A == NULL) return;
 
     for (i=0; i<M; i++)
@@ -53,12 +53,12 @@ void Array2D_double_delete(int M, int N, double **A)
 }
 
 
-  void Array2D_double_copy(int M, int N, double **B, double **A)
+  void Array2D_double_copy(ptrdiff_t M, ptrdiff_t N, double **B, double **A)
   {
 
-        int remainder = N & 3;       /* N mod 4; */
-        int i=0;
-        int j=0;
+        ptrdiff_t remainder = N & 3;       /* N mod 4; */
+        ptrdiff_t i=0;
+        ptrdiff_t j=0;
 
         for (i=0; i<M; i++)
         {

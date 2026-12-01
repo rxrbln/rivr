@@ -1,2 +1,3 @@
-double MonteCarlo_integrate(int Num_samples);
-double MonteCarlo_num_flops(int Num_samples);
+#include <stddef.h>
+double MonteCarlo_integrate(ptrdiff_t Num_samples);
+double MonteCarlo_num_flops(ptrdiff_t Num_samples);

@@ -1,6 +1,7 @@
 // rivr - the external names of SciMark 2.0's C kernels (tests/bench/scimark,
-// NIST, public domain, unchanged) prefixed by PFX: included before each of
-// its files, one archive per set of compiler flags for tests/bench/scimark.c
+// NIST, public domain; sizes, counts and indices retyped ptrdiff_t as
+// rivr's isize) prefixed by PFX: included before each of its files, one
+// archive per set of compiler flags for tests/bench/scimark.c
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #define CAT2(a, b) a##b

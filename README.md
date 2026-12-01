@@ -2697,11 +2697,11 @@ Menninger, Jack Dongarra) in double precision, ported as it is: `matgen`,
 `dgefa`, `dgesl` and the BLAS `daxpy`, `ddot`, `dscal` (rolled and
 unrolled), `idamax`, C's `int` as `isize` for indices and sizes (`i32` for
 `matgen`'s generator and for what the C driver shares: `ipvt`, `info` and
-the flags; `tests/bench/linpack.c` calls rivr through adapters) and its
-`for` loops as `for`. With `isize` instead of `i32`, `tests/linpack.rv`
-runs 8.8% fewer instructions on x86-64, 7.6% on AArch64 and 0.9% on
-RISC-V (qemu; the tables below are from `i32` builds), the same on 32-bit
-targets.
+the flags) and its `for` loops as `for`; the C functions are retyped the
+same way (`ptrdiff_t`), so both run the same loops. With `isize` instead
+of `i32`, `tests/linpack.rv` runs 8.8% fewer instructions on x86-64, 7.6%
+on AArch64 and 0.9% on RISC-V (qemu), the same on 32-bit targets; the
+Cortex-A720 and K3 rows below are from `i32` builds on both sides.
 `tests/linpack.rv` solves the
 original 100 x 100 system (`lda` 200) rolled, unrolled and transposed;
 the bits of every result equal those of netlib's code compiled with
@@ -2713,12 +2713,12 @@ operation as written:
 
 | MFLOPS | 100 | 100 unrolled | 500 | 500 unrolled |
 |--------|----:|-------------:|----:|-------------:|
-| Ryzen, rivr scalar | 8361 | 8211 | 9302 | 9365 |
-| Ryzen, gcc `-O2` scalar | 9269 | 9842 | 9180 | 9979 |
-| Ryzen, rivr SSE2 | 13708 | 8215 | 14586 | 9367 |
-| Ryzen, rivr AVX2 | 17701 | 8304 | 21528 | 9376 |
-| Ryzen, rivr AVX-512 | 15703 | 7740 | 22129 | 9398 |
-| Ryzen, gcc `-O3 -march=native` | 11203 | 20503 | 19972 | 26216 |
+| Ryzen, rivr scalar | 8153 | 8109 | 8586 | 9187 |
+| Ryzen, gcc `-O2` scalar | 8511 | 9237 | 8751 | 9436 |
+| Ryzen, rivr SSE2 | 13325 | 8225 | 14172 | 9207 |
+| Ryzen, rivr AVX2 | 17276 | 8201 | 20777 | 9078 |
+| Ryzen, rivr AVX-512 | 15176 | 7785 | 21261 | 9198 |
+| Ryzen, gcc `-O3 -march=native` | 13535 | 19775 | 20968 | 25888 |
 | Cortex-A720, rivr scalar | 2620 | 2867 | 2867 | 2849 |
 | Cortex-A720, gcc `-O2` scalar | 2853 | 4388 | 2922 | 3694 |
 | Cortex-A720, rivr NEON | 4596 | 2752 | 4101 | 2828 |
@@ -2744,8 +2744,9 @@ NIST, public domain) ported from its C version as it is: the generator,
 FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
 2D arrays as row pointers, C's `int` as `isize` for sizes and indices
 (`i32` in the generator and in the index arrays `row`, `col` and `pivot`
-the C driver shares; `tests/bench/scimark.c` calls rivr through adapters):
-1.2% fewer instructions than with `i32` on x86-64, 0.9% on AArch64 (qemu).
+the C driver shares; SciMark's C kernels are retyped the same way, with
+`ptrdiff_t`): 1.2% fewer instructions than with `i32` on x86-64, 0.9% on
+AArch64 (qemu).
 The FFT's sine comes from `tests/lib/math.rv`,
 fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
 and Payne-Hanek argument reduction; `__HI`/`__LO` by `bitcast`, its `goto
@@ -2758,17 +2759,18 @@ magnitudes matched fdlibm exactly (glibc within 1 ulp). `tests/scimark.rv`
 runs the default problems: its bits equal those of SciMark's C code
 (compiled without contraction, with fdlibm's `sin`) on all six targets.
 `kernels.sh scimark` times the five kernels against SciMark's C files
-(`tests/bench/scimark`, unchanged, renamed per build by `scimarkk.h`), in
-SciMark's MFLOPS:
+(`tests/bench/scimark`, sizes and indices `ptrdiff_t`, renamed per build
+by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
+`i32` builds on both sides):
 
 | MFLOPS | FFT | SOR | MC | sparse | LU | composite |
 |--------|----:|----:|---:|-------:|---:|----------:|
-| Ryzen, rivr scalar | 4127 | 2137 | 1444 | 7346 | 9260 | 4863 |
-| Ryzen, gcc `-O2` scalar | 4457 | 2142 | 2225 | 7416 | 8793 | 5006 |
-| Ryzen, rivr SSE2 | 4273 | 2138 | 1450 | 7451 | 14735 | 6009 |
-| Ryzen, rivr AVX2 | 3947 | 2125 | 1439 | 7485 | 20661 | 7131 |
-| Ryzen, rivr AVX-512 | 4003 | 2119 | 1441 | 7322 | 21236 | 7224 |
-| Ryzen, gcc `-O3 -march=native` | 5569 | 4977 | 2023 | 7338 | 19147 | 7811 |
+| Ryzen, rivr scalar | 4125 | 1932 | 1378 | 6895 | 8602 | 4586 |
+| Ryzen, gcc `-O2` scalar | 4471 | 1946 | 1905 | 6948 | 8537 | 4761 |
+| Ryzen, rivr SSE2 | 4220 | 1932 | 1378 | 7202 | 14258 | 5798 |
+| Ryzen, rivr AVX2 | 4276 | 1940 | 1394 | 7124 | 19871 | 6921 |
+| Ryzen, rivr AVX-512 | 4278 | 1947 | 1396 | 7186 | 19989 | 6959 |
+| Ryzen, gcc `-O3 -march=native` | 5525 | 4566 | 1905 | 6935 | 17957 | 7378 |
 | Cortex-A720, rivr scalar | 1274 | 1076 | 557 | 2610 | 2606 | 1624 |
 | Cortex-A720, gcc `-O2` scalar | 1714 | 1189 | 414 | 2932 | 3124 | 1875 |
 | Cortex-A720, rivr NEON | 1288 | 1076 | 557 | 2610 | 4974 | 2101 |
