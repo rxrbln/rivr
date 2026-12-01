@@ -16,8 +16,9 @@ static const char* names[OP_COUNT] = {
 };
 
 const u32 NOP = 0x01000000;
-// a call or leaf return whose delay slot holds the instruction after it
-const i64 CALL_AGG = 0x1000, CALL_FILLED = 0x2000, RET_FILLED = 4;
+// a V8 call with an aggregate result (unimp after its slot)
+const i64 CALL_AGG = 0x1000;
+const u32 CC = NPHYS - 1;  // icc, xcc and fcc0 as a register of the delay slot filler
 
 SPARC::SPARC(bool w64) : v9(w64) {
   name = v9 ? "sparc64" : "sparc";
@@ -121,18 +122,6 @@ MInst SPARC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   return mR(ADD, d, base, index);
 }
 
-static bool isMem(u16 op) { return op >= LDUB && op <= STDF; }
-static bool isAlu(u16 op) { return op <= SDIVX || op == MOVI || op == SETHI; }
-
-// one instruction that may run in a delay slot: no transfer, no %o7
-static bool slotable(const MInst& m, bool v9) {
-  if (m.flags & MF_DBG || m.cfi) return false;
-  if (isAlu(m.op) || m.op == P_MV) return m.op == SETHI || m.nu != 1 || m.op == MOVI || fits13(m.imm);
-  if (isMem(m.op)) return m.index || fits13(m.imm);
-  if (m.op == P_FMV) return v9 || m.imm & FMV_SINGLE;
-  return false;
-}
-
 // A function without calls, stack slots and windowed registers is a leaf:
 // it runs in its caller's window, the ins it was allocated to are the
 // outs. Others save a window at the entry: the save renames the registers,
@@ -167,31 +156,15 @@ void SPARC::finalize(MFunc& f) {
   }
   f.frameSize = F;
   for (MBlock& b : f.blocks)
-    for (u32 k = 0, slot = ~0u; k < b.insts.n; k++) {
-      MInst& m = b.insts[k];
+    for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += bias;
       m.flags &= MF_DBG;
-      if (leaf) {
-        u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
-        for (u32 j = 0; j < n; j++)
-          if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG)) m.r[j] -= I0 - O0;
-        if (m.op == P_ENTRY || m.op == P_RET) m.imm |= RET_LEAF;
-      }
-      // the instruction before a call or a leaf return into its delay slot
-      bool cti = (m.op == P_CALL || m.op == P_CALLR) && !(m.imm & CALL_AGG);
-      // (past debug markers, so -g keeps the code)
-      u32 j = k;
-      while (j && b.insts[j - 1].flags & MF_DBG) j--;
-      if (!(cti || (leaf && m.op == P_RET)) || !j || j - 1 == slot || !slotable(b.insts[j - 1], v9)) continue;
-      MInst p = b.insts[j - 1];
-      bool ok = true;
-      for (u32 q = 0; q < p.nd; q++) ok &= !(m.op == P_CALLR && p.r[q] == m.r[0]);
-      if (!ok) continue;
-      m.imm |= cti ? CALL_FILLED : RET_FILLED;
-      for (u32 q = j - 1; q < k; q++) b.insts[q] = b.insts[q + 1];
-      b.insts[k] = p;
-      slot = k;
+      if (!leaf) continue;
+      u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
+      for (u32 j = 0; j < n; j++)
+        if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG)) m.r[j] -= I0 - O0;
+      if (m.op == P_ENTRY || m.op == P_RET) m.imm |= RET_LEAF;
     }
   if (leaf) return;
   MInst s = mP(SAVE);
@@ -215,11 +188,43 @@ static u32 fr(u32 r, bool odd = false) { return 2 * (r - F0) + odd; }
 
 namespace {
 struct SparcEmitter : Emitter {
+  SPARC& T;
   bool v9, leaf;
-  SparcEmitter(MFunc& fn, Obj& ob, bool w64) : Emitter(fn, ob, true), v9(w64), leaf(!fn.frameSize) {}
+  SparcEmitter(SPARC& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, true), T(t), v9(t.v9), leaf(!fn.frameSize) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BICC; }
+  // Delay slots: branches also from their target (b<cc>,a) and the
+  // fall-through; jumps are ba,a otherwise. Not for a V8 call with unimp
+  // after its slot, nor a return with its restore there.
+  bool xfer(const MInst& m) { return m.op == BICC || (m.op >= P_J && m.op <= P_RET); }
+  u8 delaySlot(const MInst& m) override {
+    if (m.op == BICC) return FILL_BEFORE | FILL_TARGET | FILL_FALL;
+    if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG)) return 0;
+    if (m.op == P_RET && !(m.imm & RET_LEAF)) return 0;
+    return xfer(m) ? FILL_BEFORE : 0;
+  }
+  void dsInfo(const MInst& m, DsInfo& d) override {
+    bool clob;
+    T.operands(m, d.uses, d.defs, clob);
+    dsEarly(m, d.uses, d.defs);
+    if (m.op == CMP || m.op == FCMP || m.op == TA) d.defs.push(CC);
+    if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC) d.uses.push(CC);
+    d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY;
+    d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
+    d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
+    d.slot = !d.barrier;
+    // division traps on zero, the FPU on its exceptions; frame loads cannot
+    bool trap = (m.op >= UDIVX && m.op <= SDIV) || (m.op >= FADD && m.op <= FDTOS);
+    d.spec = d.slot && !d.store && !trap && (!d.load || (!m.index && (m.r[1] == SP || m.r[1] == FP)));
+  }
+  void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
+    if (m.op == BICC) uses.push(CC);
+    if (m.op == P_JR || m.op == P_CALLR) uses.push(m.r[0]);
+    if (m.op == P_CALL || m.op == P_CALLR) defs.push(O7);
+    if (m.op == P_RET) uses.push(m.imm & RET_LEAF ? O7 : I7);
+  }
+  void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) b32(NOP); }
   void invert(MInst& m) override { m.imm ^= 8; }
   static bool fitsDisp(i64 d, u32 bits) { return d >= -(1ll << (bits + 1)) && d < (1ll << (bits + 1)); }
   u8 relax(const MInst& m, i64 d) override {
@@ -237,6 +242,7 @@ struct SparcEmitter : Emitter {
     else if (c & CC_X) b32(a | cond | 1u << 22 | 2u << 20 | 1u << 19 | ((u32)(d >> 2) & 0x7ffff));
     else b32(a | cond | 2u << 22 | ((u32)(d >> 2) & 0x3fffff));
   }
+  void ba(i64 d, bool annul) { br(C_ALWAYS, d, annul); }
   // a temporary for large offsets: %o7 is free in a window, %g1 in a leaf
   u32 tmp() { return leaf ? G1 : O7; }
   void set32(u32 r, u64 v) {
@@ -370,11 +376,12 @@ struct SparcEmitter : Emitter {
     case STDF: sto(0x27, m, true); break;
     case BICC: {
       i64 dd = dest(m) - here;
-      if (st == 0) { br((u32)m.imm, dd); b32(NOP); break; }
-      // the inverted condition skips an annulled jump
-      br((u32)m.imm ^ 8, 12);
+      if (st == 0) { br((u32)m.imm, dd, m.ds & DS_ANNUL); slotNop(m); break; }
+      // the inverted condition skips a jump, annulled or onto the
+      // instruction in its slot, past a target's copy
+      br((u32)m.imm ^ 8, m.ds & DS_ANNUL ? 16 : 12);
       b32(NOP);
-      b32(1u << 29 | C_ALWAYS << 25 | 2u << 22 | ((u32)((dd - 8) >> 2) & 0x3fffff));
+      ba(dd - 8, !(m.ds & DS_SLOT));
       break;
     }
     case FADD: case FSUB: case FMUL: case FDIV: {
@@ -447,18 +454,18 @@ struct SparcEmitter : Emitter {
       b32(f3(2, d, 0x00, d, a));
       break;
     }
-    case P_J: b32(1u << 29 | C_ALWAYS << 25 | 2u << 22 | ((u32)((dest(m) - here) >> 2) & 0x3fffff)); break;
-    case P_JR: b32(f3i(2, G0, 0x38, d, 0)); b32(NOP); break;
+    case P_J: ba(dest(m) - here, !(m.ds & DS_SLOT)); break;
+    case P_JR: b32(f3i(2, G0, 0x38, d, 0)); slotNop(m); break;
     case P_CALL: case P_CALLR:
       if (m.op == P_CALL) { reloc(REL_WDISP30, RS_FUNC, m.sym); b32(1u << 30); }
       else b32(f3i(2, O7, 0x38, d, 0));
-      if (!(m.imm & CALL_FILLED)) b32(NOP);
+      slotNop(m);
       // V8 aggregate results: the callee returns past unimp size
       if (m.imm & CALL_AGG) b32((u32)m.imm & 0xfff);
       break;
     case P_RET: {
       i64 to = m.imm & RET_AGG ? 12 : 8;
-      if (m.imm & RET_LEAF) { b32(f3i(2, G0, 0x38, O7, to)); if (!(m.imm & RET_FILLED)) b32(NOP); break; }
+      if (m.imm & RET_LEAF) { b32(f3i(2, G0, 0x38, O7, to)); slotNop(m); break; }
       b32(f3i(2, G0, 0x38, I7, to));
       b32(f3(2, G0, 0x3d, G0, G0));    // restore
       break;
@@ -470,7 +477,7 @@ struct SparcEmitter : Emitter {
 } // namespace
 
 void SPARC::emit(MFunc& f, Obj& o) {
-  SparcEmitter e(f, o, v9);
+  SparcEmitter e(*this, f, o);
   e.run();
 }
 

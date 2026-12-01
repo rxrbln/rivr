@@ -1,0 +1,345 @@
+// rivr - delay slot filling for the targets with delayed transfers
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/emit.h"
+
+// Delayed-branch scheduling after register allocation and branch layout
+// (Gross and Hennessy, "Optimizing delayed branches", MICRO 1982;
+// McFarling and Hennessy, "Reducing the cost of branches", ISCA 1986; GCC's
+// reorg.cc). A transfer's slot takes (1) an instruction from before it that
+// neither it nor the instructions in between depend on, (2) a copy of its
+// target's first instruction, the transfer going past it (a conditional
+// branch in its form that annuls the slot when not taken), or (3) the first
+// instruction of a fall-through that only it reaches, where that is
+// harmless on the taken path: no store, no trap, its results dead at the
+// target. Moves come first, in layout order; copies follow once every
+// block's first instruction stays, a filled jump at the target followed to
+// where it goes. Every pair of instructions whose distance changes keeps
+// the target's hazard rules.
+
+namespace {
+
+// call frame events that apply after their instruction
+const u8 CFI_AFTER = CFI_DEF | CFI_SAVE | CFI_RESTORE | CFI_RESTATE | CFI_WINDOW;
+
+// an instruction at a position of a path (null: any instruction); the
+// group tells which pairs a change brings closer
+enum Grp : u8 { G_BEFORE, G_MID, G_SLOT, G_AFTER };
+struct Ent { const MInst* m; i32 pos; u8 grp; };
+
+struct Filler {
+  Emitter& e;
+  MFunc& f;
+  u32 nb, W;
+  Vec<u32> refs;
+  Vec<RegSet> live;  // live into each block
+  DsInfo di, xi;
+  Vec<u8> code;
+  Vec<Reloc> rel;
+  Vec<Ent> seq;
+
+  explicit Filler(Emitter& em) : e(em), f(em.f), nb(em.f.blocks.n), W(em.hazardWindow()) {}
+
+  void info(const MInst& m, DsInfo& d) {
+    d.uses.clear();
+    d.defs.clear();
+    d.barrier = d.load = d.store = d.slot = d.spec = false;
+    e.dsInfo(m, d);
+  }
+  u32 bytes(const MInst& m) {
+    if (m.flags & MF_DBG) return 0;
+    Vec<u8>* ob = e.buf;
+    Vec<Reloc>* orl = e.rel;
+    code.clear();
+    rel.clear();
+    e.buf = &code;
+    e.rel = &rel;
+    if (m.op == OP_TABLE) e.b32(0);
+    else e.encode(m, 0, 0);
+    e.buf = ob;
+    e.rel = orl;
+    return code.n;
+  }
+  bool counts(const MInst& m) { return !(m.flags & MF_DBG) && m.op != OP_TABLE && bytes(m); }
+  bool transfer(const MInst& m) {
+    if (e.isJump(m) || e.isCondBr(m) || e.delaySlot(m)) return true;
+    info(m, di);
+    return di.barrier;
+  }
+  bool real(u32 b) {
+    for (const MInst& m : f.blocks[b].insts)
+      if (!(m.flags & MF_DBG)) return true;
+    return false;
+  }
+  // the instruction at i is the slot of the transfer before it
+  bool inSlot(u32 b, u32 i) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    while (i-- > 0)
+      if (!(in[i].flags & MF_DBG)) return in[i].ds & DS_SLOT;
+    return false;
+  }
+
+  void liveness() {
+    const u32 W64 = NPHYS / 64;
+    Vec<RegSet> gen, kill;
+    gen.resize(nb);
+    kill.resize(nb);
+    live.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts) {
+        if ((m.flags & MF_DBG) || m.op == OP_TABLE) continue;
+        info(m, xi);
+        for (u32 r : xi.uses) if (!kill[b].has(r)) gen[b].set(r);
+        for (u32 r : xi.defs) kill[b].set(r);
+      }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = nb; b-- > 0;) {
+        RegSet out;
+        for (u32 s : f.blocks[b].succs)
+          for (u32 w = 0; w < W64; w++) out.w[w] |= live[s].w[w];
+        for (u32 w = 0; w < W64; w++) {
+          u64 v = gen[b].w[w] | (out.w[w] & ~kill[b].w[w]);
+          if (v != live[b].w[w]) { live[b].w[w] = v; changed = true; }
+        }
+      }
+    }
+  }
+
+  // the instructions before (b, k), at position pos, back over the window:
+  // the layout's fall-through and, into a block others transfer to, any
+  // instruction before their transfer and its slot
+  void before(u32 b, u32 k, i32 pos) {
+    for (i32 p = pos;;) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      while (k > 0) {
+        const MInst& m = in[--k];
+        if (!(m.flags & MF_DBG) && m.op == OP_TABLE) return;
+        if (!counts(m)) continue;
+        seq.push(Ent{&m, --p, G_BEFORE});
+        if (pos - p >= (i32)W) return;
+      }
+      if (!b || refs[b]) seq.push(Ent{nullptr, p - 3, G_BEFORE});
+      if (!b) return;
+      k = f.blocks[--b].insts.n;
+    }
+  }
+  // the instructions from (b, k) on in layout order over the window, up to
+  // a transfer, past which any instruction may follow
+  void after(u32 b, u32 k, i32 pos) {
+    for (i32 p = pos; b < nb; b++, k = 0) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      for (; k < in.n; k++) {
+        const MInst& m = in[k];
+        if (!(m.flags & MF_DBG) && m.op == OP_TABLE) return;
+        if (!counts(m)) continue;
+        seq.push(Ent{&m, p, G_AFTER});
+        if (transfer(m)) { seq.push(Ent{nullptr, p + 1, G_AFTER}); return; }
+        if (++p - pos >= (i32)W) return;
+      }
+    }
+  }
+  // the pairs with the slot's instruction and, for a move from before
+  // (mid), those it no longer separates
+  bool safe(bool mid) {
+    for (const Ent& a : seq)
+      for (const Ent& b : seq) {
+        if (a.pos >= b.pos || b.pos - a.pos - 1 >= (i32)W || (!a.m && !b.m)) continue;
+        if (a.grp != G_SLOT && b.grp != G_SLOT && !(mid && a.grp == G_BEFORE && b.grp == G_MID)) continue;
+        if (e.hazard(a.m, b.m) > (u32)(b.pos - a.pos - 1)) return false;
+      }
+    return true;
+  }
+
+  // (1) from before the transfer at k
+  bool fromBefore(u32 b, u32 k) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    Vec<u32> eu, ed;
+    e.dsEarly(in[k], eu, ed);
+    RegSet yu, yd, early;
+    for (u32 r : eu) early.set(r);
+    for (u32 r : ed) { early.set(r); yd.set(r); }
+    bool ymem = false, ycfi = false;
+    for (u32 i = k; i-- > 0;) {
+      const MInst& x = in[i];
+      if (x.flags & MF_DBG) continue;
+      if (x.op == OP_TABLE || transfer(x) || inSlot(b, i)) return false;
+      info(x, xi);
+      bool dep = (xi.load || xi.store) && ymem;
+      for (u32 r : xi.defs) dep |= yu.has(r) || yd.has(r) || early.has(r);
+      for (u32 r : xi.uses) dep |= yd.has(r);
+      if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(x) == e.slotBytes() && hazardFree(b, i, k)) {
+        MInst m = x;
+        MInst& br = in[k];
+        u8 a = br.cfi & CFI_AFTER;
+        if (a & ~CFI_RESTATE) { m.creg = br.creg; m.coff = br.coff; }
+        m.cfi |= a;
+        br.cfi &= ~CFI_AFTER;
+        br.ds = DS_SLOT;
+        in.erase(i);
+        in.insert(k, m);
+        return true;
+      }
+      for (u32 r : xi.uses) yu.set(r);
+      for (u32 r : xi.defs) yd.set(r);
+      ymem |= xi.load || xi.store;
+      ycfi |= x.cfi != 0;
+    }
+    return false;
+  }
+  // frame events: an instruction's own only into the slot of a transfer
+  // out of the function's blocks, none passed; the transfer's move with it
+  bool cfiOK(const MInst& x, const MInst& br, bool passed) {
+    if (x.cfi && (passed || e.isJump(br) || e.isCondBr(br))) return false;
+    u8 a = br.cfi & CFI_AFTER;
+    return !a || (a == CFI_RESTATE ? !(x.cfi & (CFI_RESTATE | CFI_WINDOW)) : !x.cfi);
+  }
+  bool hazardFree(u32 b, u32 i, u32 k) {
+    if (!W) return true;
+    Vec<MInst>& in = f.blocks[b].insts;
+    seq.clear();
+    before(b, i, 0);
+    i32 p = 0;
+    for (u32 j = i + 1; j <= k; j++)
+      if (counts(in[j])) seq.push(Ent{&in[j], p++, G_MID});
+    seq.push(Ent{&in[i], p++, G_SLOT});
+    const MInst& br = in[k];
+    u32 n = seq.n;
+    if (e.isCondBr(br)) {
+      after(b, k + 1, p);
+      if (!safe(true)) return false;
+      seq.resize(n);
+    }
+    if (e.isCondBr(br) || e.isJump(br)) after(br.sym, 0, p);
+    else seq.push(Ent{nullptr, p, G_AFTER});
+    return safe(true);
+  }
+
+  // the first instruction of block b, -1 none
+  i32 first(u32 b) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 t = 0; t < in.n; t++)
+      if (!(in[t].flags & MF_DBG)) return in[t].op == OP_TABLE ? -1 : (i32)t;
+    return -1;
+  }
+  bool slotOK(const MInst& x, bool spec) {
+    if (x.cfi || transfer(x)) return false;
+    info(x, xi);
+    return xi.slot && (!spec || xi.spec) && bytes(x) == e.slotBytes();
+  }
+
+  // (2) a copy of the target's first instruction; a jump there with its
+  // slot filled is followed: the copy of that slot's, to where it goes
+  bool fromTarget(u32 b, u32 k) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    u32 s = in[k].sym, to = s;
+    u8 skip = DS_SKIP;
+    i32 t = first(s), at = t + 1;
+    if (t < 0) return false;
+    Vec<MInst>& ts = f.blocks[s].insts;
+    const MInst* x = &ts[(u32)t];
+    if (e.isJump(*x) && (x->ds & DS_SLOT)) {
+      u32 j = (u32)t + 1;
+      while (j < ts.n && (ts[j].flags & MF_DBG)) j++;
+      if (j == ts.n) return false;
+      to = x->sym;
+      skip = x->ds & DS_SKIP;
+      at = skip ? first(to) + 1 : 0;
+      x = &ts[j];
+    }
+    if (!slotOK(*x, false)) return false;
+    if (W) {
+      seq.clear();
+      before(b, k, 0);
+      seq.push(Ent{&in[k], 0, G_MID});
+      seq.push(Ent{x, 1, G_SLOT});
+      after(to, (u32)at, 2);
+      if (!safe(false)) return false;
+    }
+    MInst c = *x;
+    refs[s]--;
+    refs[to]++;
+    in[k].sym = to;
+    in[k].ds = DS_SLOT | DS_ANNUL | skip;
+    in.insert(k + 1, c);
+    return true;
+  }
+
+  // (3) the fall-through's first instruction, when only the branch at k,
+  // the block's last, reaches it
+  bool fromFall(u32 b, u32 k) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 j = k + 1; j < in.n; j++)
+      if (!(in[j].flags & MF_DBG)) return false;
+    u32 fb = b + 1, s = in[k].sym;
+    for (; fb < nb && !refs[fb] && !real(fb); fb++) {}
+    if (fb >= nb || refs[fb] || fb == s) return false;
+    i32 t = first(fb);
+    if (t < 0) return false;
+    Vec<MInst>& fi = f.blocks[fb].insts;
+    const MInst& x = fi[(u32)t];
+    if (!slotOK(x, true)) return false;
+    for (u32 r : xi.defs)
+      if (live[s].has(r)) return false;
+    if (W) {
+      seq.clear();
+      before(b, k, 0);
+      seq.push(Ent{&in[k], 0, G_MID});
+      seq.push(Ent{&x, 1, G_SLOT});
+      u32 n = seq.n;
+      after(fb, (u32)t + 1, 2);
+      if (!safe(false)) return false;
+      seq.resize(n);
+      after(s, 0, 2);
+      if (!safe(false)) return false;
+    }
+    MInst c = x;
+    fi.erase((u32)t);
+    in[k].ds = DS_SLOT;
+    in.insert(k + 1, c);
+    return true;
+  }
+
+  void run() {
+    refs.resize(nb);
+    refs.fill(0);
+    for (MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m))) refs[m.sym]++;
+    liveness();
+    // a conditional branch backward (a loop's) fills from its target first,
+    // forward ones from the fall-through (Ball and Larus's static
+    // prediction); copies go backward in the layout, so jumps later on are
+    // filled when a branch to them is
+    for (u32 pass = 0; pass < 2; pass++)
+      for (u32 n = 0; n < nb; n++)
+        for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
+          const MInst& m = f.blocks[b].insts[k];
+          if ((m.flags & MF_DBG) || m.ds || m.op == OP_TABLE) continue;
+          // -O1 copies no code
+          u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
+          if (!w) continue;
+          bool cond = e.isCondBr(m), fall = cond && (w & FILL_FALL);
+          bool fallFirst = fall && (m.sym > b || !(w & FILL_TARGET));
+          if (!pass) {
+            if (!((w & FILL_BEFORE) && fromBefore(b, k)) && fallFirst) fromFall(b, k);
+          } else if (!((w & FILL_TARGET) && fromTarget(b, k)) && fall && !fallFirst) {
+            fromFall(b, k);
+          }
+        }
+  }
+};
+
+} // namespace
+
+void Emitter::delaySlots() {
+  bool any = false;
+  if (!f.level) return;
+  for (MBlock& b : f.blocks)
+    for (const MInst& m : b.insts) any |= !(m.flags & MF_DBG) && m.op != OP_TABLE && delaySlot(m);
+  if (!any) return;
+  // sizes come from encoding, the transfers' at no distance
+  boff.resize(f.blocks.n + 1);
+  boff.fill(0);
+  Filler(*this).run();
+}

@@ -213,44 +213,60 @@ void MIPS::finalize(MFunc& f) {
 }
 
 // Hazards of MIPS II to IV (MIPS IV manual, appendix on instruction
-// hazards): mult and div must not follow mfhi or mflo within two
-// instructions; on MIPS II (o32) the GPR of mfc1 and the FPR of mtc1 are
-// not ready for the next instruction, nor FCC0 of c.cond for bc1t or bc1f.
-// Branch delay slots hold nops, so a branch and its slot separate the
-// code before it from its target; blocks are checked in layout order, a
-// jump that emission may drop counting nothing.
-void MIPS::hazards(MFunc& f) {
-  const u32 NONE = ~0u;
-  u32 since = 2, cop = NONE;
-  bool cmp = false;
+// hazards; the load delay slot ended with MIPS II): the instructions needed
+// between a and b, a or b null for any instruction. mult and div must not
+// follow mfhi or mflo within two instructions; on MIPS II (o32) the GPR of
+// mfc1 and the FPR of mtc1 are not ready for the next instruction, nor
+// FCC0 of c.cond for bc1t or bc1f. Each instruction counts once, its own
+// first and last word being what matters.
+static bool hilo(const MInst& m) { return m.op >= MUL && m.op <= REMU; }
+static bool bc1(const MInst& m) { return m.op == BC1T || m.op == BC1F; }
+const u32 HAZARD_WINDOW = 2;
+const u32 FCC = NPHYS - 1;  // FCC0 as a register of the delay slot filler
+u32 MIPS::hazard(const MInst* a, const MInst* b) {
+  if ((!a || hilo(*a)) && (!b || hilo(*b))) return 2;
+  if (w64) return 0;
+  if (!b) return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
+  if (a && !(a->op == MFC1 || a->op == MTC1)) return a->op == FCMP && bc1(*b) ? 1 : 0;
+  if (bc1(*b)) return !a ? 1 : 0;
   Vec<u32> uses, defs;
+  bool clob;
+  operands(*b, uses, defs, clob);
+  for (u32 r : uses)
+    if (!a || r == a->r[0]) return 1;
+  return 0;
+}
+
+// Nops where hazards need them, in layout order: a transfer and its delay
+// slot separate the code before it from its target, a jump that emission
+// may drop counts nothing.
+void MIPS::hazards(MFunc& f) {
+  Vec<MInst> win;  // the last instructions, latest last
+  auto add = [&](const MInst& m) {
+    if (win.n == HAZARD_WINDOW) win.erase(0);
+    win.push(m);
+  };
   for (MBlock& b : f.blocks) {
     Vec<MInst> out;
     out.reserve(b.insts.n);
     for (const MInst& m : b.insts) {
-      bool hilo = m.op >= MUL && m.op <= REMU;
       bool none = (m.flags & MF_DBG) || m.op == OP_TABLE || m.op == P_ENTRY || m.op == P_J || (m.op == P_NOP && m.imm);
       if (none) { out.push(m); continue; }
-      u32 need = hilo && since < 2 ? 2 - since : 0;
-      if (cop != NONE) {
-        bool clob;
-        uses.clear();
-        defs.clear();
-        operands(m, uses, defs, clob);
-        for (u32 r : uses) if (r == cop && !need) need = 1;
+      u32 need = 0;
+      for (u32 j = 0; j < win.n; j++) {
+        u32 h = hazard(&win[win.n - 1 - j], &m);
+        if (h > j + need) need = h - j;
       }
-      if (cmp && (m.op == BC1T || m.op == BC1F) && !need) need = 1;
       for (u32 k = 0; k < need; k++) {
         MInst n = mP(P_NOP);
         n.line = m.line;
         n.file = m.file;
         n.site = m.site;
         out.push(n);
+        add(n);
       }
       out.push(m);
-      since = hilo ? 0 : since + need + 1 > 2 ? 2 : since + need + 1;
-      cop = !w64 && (m.op == MFC1 || m.op == MTC1) ? m.r[0] : NONE;
-      cmp = !w64 && m.op == FCMP;
+      add(m);
     }
     b.insts = std::move(out);
   }
@@ -267,8 +283,9 @@ static bool fitsBranch(i64 d) { return d - 4 >= -131072 && d - 4 <= 131068; }
 
 namespace {
 struct MipsEmitter : Emitter {
+  MIPS& T;
   bool w64;
-  MipsEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool n64) : Emitter(fn, ob, bigEndian), w64(n64) {}
+  MipsEmitter(MIPS& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, t.bigEndian), T(t), w64(t.w64) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op >= BEQ && m.op <= BC1F; }
@@ -276,7 +293,42 @@ struct MipsEmitter : Emitter {
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   u8 relax(const MInst& m, i64 d) override { return fitsBranch(d) ? 0 : 1; }
 
+  // Delay slots: every transfer's, branches from their target by branch
+  // likely (MIPS II to IV; MIPS32/MIPS64 deprecate it, so not with r2, as GCC)
+  bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
+  u8 delaySlot(const MInst& m) override {
+    if (isCondBr(m)) return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET);
+    if (isJump(m)) return FILL_BEFORE | FILL_TARGET;
+    return xfer(m) ? FILL_BEFORE : 0;
+  }
+  void dsInfo(const MInst& m, DsInfo& d) override {
+    bool clob;
+    T.operands(m, d.uses, d.defs, clob);
+    dsEarly(m, d.uses, d.defs);
+    if (m.op == FCMP || m.op == FSET) d.defs.push(FCC);
+    if (m.op == MOVT) d.uses.push(FCC);
+    d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL;
+    d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1;
+    d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1;
+    d.slot = !d.barrier && m.op != P_NOP;
+    // FPU arithmetic may trap; loads from the frame cannot
+    d.spec = d.slot && !d.store && !(m.op >= FADD && m.op <= TRUNC) && (!d.load || m.r[1] == SP);
+  }
+  void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
+    if (isCondBr(m)) {
+      for (u32 j = 0; j < m.nu; j++) uses.push(m.r[j]);
+      if (m.op == BC1T || m.op == BC1F) uses.push(FCC);
+    }
+    if (m.op == P_JR || m.op == P_CALLR) uses.push(m.r[0]);
+    if (m.op == P_RET) uses.push(RA);
+    if (m.op == P_CALLR) defs.push(T9);
+    if (m.op == P_CALL || m.op == P_CALLR) defs.push(RA);
+  }
+  u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
+  u32 hazardWindow() override { return HAZARD_WINDOW; }
+
   void nop() { b32(0); }
+  void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) nop(); }
   // the absolute address of sym into d: lui and addiu, on n64 from the
   // highest 16 bits down with shifts (R_MIPS_HIGHEST, HIGHER, HI16, LO16)
   void la(u32 d, u16 skind, u32 sym, i64 addend) {
@@ -289,11 +341,12 @@ struct MipsEmitter : Emitter {
     b32(rtype(0, d, d, 16, 0x38));
     b32(itype(25, d, d, 0));
   }
-  // a jump beyond the branch range: through at to the block's address
-  void longJump(i64 blockOff) {
+  // a jump beyond the branch range: through at to the block's address, its
+  // delay slot the next instruction or a nop
+  void longJump(i64 blockOff, bool slot) {
     la(AT, RS_FUNC, f.index, blockOff);
     b32(rtype(AT, 0, 0, 0, 8));
-    nop();
+    if (!slot) nop();
   }
   u32 longWords() { return w64 ? 8 : 4; }
   void addu(u32 d, u32 a, u32 b) { b32(rtype(a, b, d, 0, w64 ? 0x2d : 0x21)); }
@@ -306,18 +359,19 @@ struct MipsEmitter : Emitter {
   }
   // c.cond.fmt a, b on FCC0
   void fcmp(const MInst& m, u32 a, u32 b) { b32(cop1(m.imm & 0x10 ? FMT_S : FMT_D, fpr(b), fpr(a), 0, 0x30 | (m.imm & 15))); }
-  // a conditional branch by offset in words from its delay slot
-  void branch(u16 op, const MInst& m, i64 words) {
-    u32 a = gpr(m.r[0]), b = gpr(m.r[1]), o = (u32)words & 0xffff;
+  // a conditional branch by offset in words from its delay slot; likely:
+  // the slot annulled when not taken (beql, ...)
+  void branch(u16 op, const MInst& m, i64 words, bool likely = false) {
+    u32 a = gpr(m.r[0]), b = gpr(m.r[1]), o = (u32)words & 0xffff, l = likely;
     switch (op) {
-    case BEQ: b32(4u << 26 | a << 21 | b << 16 | o); break;
-    case BNE: b32(5u << 26 | a << 21 | b << 16 | o); break;
-    case BLEZ: b32(6u << 26 | a << 21 | o); break;
-    case BGTZ: b32(7u << 26 | a << 21 | o); break;
-    case BLTZ: b32(1u << 26 | a << 21 | o); break;
-    case BGEZ: b32(1u << 26 | a << 21 | 1u << 16 | o); break;
-    case BC1T: b32(0x11u << 26 | 8u << 21 | 1u << 16 | o); break;
-    case BC1F: b32(0x11u << 26 | 8u << 21 | o); break;
+    case BEQ: b32((4u + 16 * l) << 26 | a << 21 | b << 16 | o); break;
+    case BNE: b32((5u + 16 * l) << 26 | a << 21 | b << 16 | o); break;
+    case BLEZ: b32((6u + 16 * l) << 26 | a << 21 | o); break;
+    case BGTZ: b32((7u + 16 * l) << 26 | a << 21 | o); break;
+    case BLTZ: b32(1u << 26 | a << 21 | (2 * l) << 16 | o); break;
+    case BGEZ: b32(1u << 26 | a << 21 | (1 + 2 * l) << 16 | o); break;
+    case BC1T: b32(0x11u << 26 | 8u << 21 | (1 + 2 * l) << 16 | o); break;
+    case BC1F: b32(0x11u << 26 | 8u << 21 | (2 * l) << 16 | o); break;
     }
   }
 
@@ -384,11 +438,12 @@ struct MipsEmitter : Emitter {
     case SDC1: mem(61, fpr(m.r[1]), d, im); break;
     case BEQ: case BNE: case BLEZ: case BGTZ: case BLTZ: case BGEZ: case BC1T: case BC1F: {
       i64 dd = dest(m) - here;
-      if (st == 0) { branch(m.op, m, (dd - 4) >> 2); nop(); break; }
-      // the inverted condition skips the long jump
-      branch((u16)(BEQ + ((m.op - BEQ) ^ 1)), m, 1 + longWords());
+      if (st == 0) { branch(m.op, m, (dd - 4) >> 2, m.ds & DS_ANNUL); slotNop(m); break; }
+      // the inverted condition skips the long jump, onto an instruction
+      // from before or the fall-through in its slot, past a target's copy
+      branch((u16)(BEQ + ((m.op - BEQ) ^ 1)), m, 1 + longWords() - ((m.ds & (DS_SLOT | DS_ANNUL)) == DS_SLOT));
       nop();
-      longJump(dest(m));
+      longJump(dest(m), m.ds & DS_SLOT);
       break;
     }
     case FADD: case FSUB: case FMUL: case FDIV:
@@ -457,22 +512,22 @@ struct MipsEmitter : Emitter {
     case P_LAF: la(d, RS_FUNC, m.sym, 0); break;
     case P_LAB: la(d, RS_FUNC, f.index, dest(m)); break;
     case P_J:
-      if (st == 0) { b32(4u << 26 | ((u32)((dest(m) - here - 4) >> 2) & 0xffff)); nop(); break; }
-      longJump(dest(m));
+      if (st == 0) { b32(4u << 26 | ((u32)((dest(m) - here - 4) >> 2) & 0xffff)); slotNop(m); break; }
+      longJump(dest(m), m.ds & DS_SLOT);
       break;
-    case P_JR: b32(rtype(gpr(m.r[0]), 0, 0, 0, 8)); nop(); break;
+    case P_JR: b32(rtype(gpr(m.r[0]), 0, 0, 0, 8)); slotNop(m); break;
     case P_CALL:
       reloc(REL_26, RS_FUNC, m.sym);
       b32(3u << 26);
-      nop();
+      slotNop(m);
       break;
     // through t9, which position-independent callees expect to hold their address
     case P_CALLR:
       if (gpr(m.r[0]) != T9) b32(rtype(gpr(m.r[0]), 0, T9, 0, 0x25));
       b32(rtype(T9, 0, RA, 0, 9));
-      nop();
+      slotNop(m);
       break;
-    case P_RET: b32(rtype(RA, 0, 0, 0, 8)); nop(); break;
+    case P_RET: b32(rtype(RA, 0, 0, 0, 8)); slotNop(m); break;
     case P_ENTRY: break;
     case P_NOP: if (!im) nop(); break;
     }
@@ -481,7 +536,7 @@ struct MipsEmitter : Emitter {
 } // namespace
 
 void MIPS::emit(MFunc& f, Obj& o) {
-  MipsEmitter e(f, o, bigEndian, w64);
+  MipsEmitter e(*this, f, o);
   e.run();
 }
 
