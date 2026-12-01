@@ -146,7 +146,7 @@ Working end to end on all targets:
   The call frame information follows the layout: a block outside the
   frame's region placed after one inside starts in the entry state again.
   One save point for the whole frame; IA-64 places its parts separately.
-- Delay slots (`codegen/delay.cc`, MIPS and SPARC): delayed-branch
+- Delay slots (`codegen/delay.cc`, MIPS, SPARC and i860): delayed-branch
   scheduling after register allocation and branch layout (Gross and
   Hennessy, MICRO 1982; McFarling and Hennessy, ISCA 1986; GCC's
   `reorg.cc`). A transfer's slot takes (1) an instruction from before it
@@ -159,7 +159,9 @@ Working end to end on all targets:
   its results are dead at the target (liveness after allocation). Moves
   come first in layout order, copies after them in reverse order; backward
   branches try their target before the fall-through, forward ones the
-  other way round (Ball and Larus's static prediction). Targets describe
+  other way round (Ball and Larus's static prediction); a target whose
+  annulling form costs when not taken copies only into backward branches
+  (`FILL_TAKEN`). Targets describe
   which transfers have slots and the ways to fill them, an instruction's
   registers, implicit resources, memory accesses and whether it may sit in
   a slot or run speculatively, what a transfer reads or writes before its
@@ -1758,8 +1760,29 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   sets CC comes between: `bte`/`btne` (16-bit word offset) when they
   reach, else the compare and the non-delayed `bc`/`bnc`; a value 0/1 is
   the compare, `bc.t` over a 0 with the 1 in its slot (`bc.t` runs its
-  slot only when taken). The delayed `br`, `call`, `calli` and `bri` have
-  a `nop` in their slot.
+  slot only when taken).
+- Delay slots by the shared filler (`codegen/delay.cc`): `br`, `call`,
+  `calli` and `bri` always run theirs, filled from before them, `br` also
+  from its target (going past it). `bc.t`/`bnc.t` run the slot only when
+  taken, the annulling form: a compare and branch that needs `bc`/`bnc`
+  becomes `bc.t`/`bnc.t` with a copy of its target's first instruction
+  where it branches backward (predicted taken; not taken, the skipped
+  slot costs); `bte`/`btne` and the two branches of `a <= b` have no
+  delayed form. `calli` sets r1 before its slot (MAME's `call` after it),
+  so r1 stays out of calls' slots. The hardware interlocks, there are no
+  hazards. A fault in a slot resumes at the branch (the kernel's
+  `i860_fixup_delay_slot`, as the firmware and the Stardent kernel): the
+  faulting instruction has not written anything, and an FP source
+  exception the kernel emulated is killed by KNF on the rerun, so the
+  slot needs no rule beyond the dependences. Measured on SHA-256,
+  Dhrystone, CoreMark, Richards, LINPACK and SciMark with their runtime:
+  599 of the 673 `br`/`call`/`calli`/`bri` slots filled (89%; the rest
+  have nothing before them to take, such as calls right after calls), 95 compare and branches turned
+  into `bc.t`/`bnc.t`; CoreMark's text 3021 to 2866 words. Emulated time
+  (`tests/bench/i860-time.sh`): CoreMark -1.8%, Richards -4.7%, LINPACK
+  -1.2%, SciMark -1.8%, Dhrystone -0.5%, SHA-256 unchanged (its loops
+  have no jumps; MAME charges a `bc.t` like a `bc`, the gain of the taken
+  form is the real machine's).
 - Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
   word of the product of the low words), `fxfr`; constants of up to 4
   signed digits as shifts and adds. `MulHU` (division by constants) from
@@ -3162,7 +3185,7 @@ fn i64 main() {
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
-| `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC): from before, the target and the fall-through, with liveness and hazards |
+| `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC, i860): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
@@ -3219,7 +3242,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
 - i860, current scope: scalar FP only (no pipelined or dual-instruction
-  mode), every delay slot a `nop`, no `bla` loops, no reg+reg loads or
+  mode), no `bla` loops, no reg+reg loads or
   `orh` displacements for globals yet; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
   them). Not run on the real machine.
@@ -3267,7 +3290,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   target (`ba,a` is one word; a copy would save the annulled slot's cycle
   at the cost of a word), nor window returns (`restore` in the slot) or
   V8's `fcmp`; the `nop` V8 needs after `fcmp` is not filled either.
-  SuperH and i860 have delay slots too and may describe theirs; PA-RISC
+  SuperH has delay slots too and may describe its own; PA-RISC
   keeps its own nullification scheme. qemu does not model MIPS hazards,
   so only the static check above covers them.
 - MIPS, current scope: no `lwl`/`lwr`

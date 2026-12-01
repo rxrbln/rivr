@@ -318,7 +318,8 @@ struct Filler {
           if ((m.flags & MF_DBG) || m.ds || m.op == OP_TABLE) continue;
           // -O1 copies no code
           u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
-          if (!w) continue;
+          if ((w & FILL_TAKEN) && m.sym > b) w &= ~FILL_TARGET;
+          if (!(w & ~FILL_TAKEN)) continue;
           bool cond = e.isCondBr(m), fall = cond && (w & FILL_FALL);
           bool fallFirst = fall && (m.sym > b || !(w & FILL_TARGET));
           if (!pass) {

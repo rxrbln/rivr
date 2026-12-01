@@ -212,7 +212,8 @@ enum : u32 {
 
 namespace {
 struct I860Emitter : Emitter {
-  I860Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  I860& T;
+  I860Emitter(I860& t, MFunc& fn, Obj& ob) : Emitter(fn, ob), T(t) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == CMPBR; }
@@ -221,6 +222,38 @@ struct I860Emitter : Emitter {
   static bool bteForm(const MInst& m) {
     return (m.aux & 15) == CK_XOR && (m.nu == 2 || (m.imm >= 0 && m.imm < 32));
   }
+
+  // Delay slots: br, call, calli and bri always run theirs, filled from
+  // before them, br also from its target. bc.t and bnc.t run it only when
+  // taken: a compare and branch fills it from its target where it is
+  // predicted taken (bte, btne and the two branches of a <= b have no
+  // delayed form). The hardware interlocks, so there are no hazards.
+  bool xfer(const MInst& m) { return m.op >= P_J && m.op <= P_RET; }
+  u8 delaySlot(const MInst& m) override {
+    if (m.op == CMPBR) return bteForm(m) || (m.aux & 15) == CK_PFLE ? 0 : FILL_TARGET | FILL_TAKEN;
+    if (m.op == P_J) return FILL_BEFORE | FILL_TARGET;
+    return xfer(m) ? FILL_BEFORE : 0;
+  }
+  void dsInfo(const MInst& m, DsInfo& d) override {
+    bool clob;
+    T.operands(m, d.uses, d.defs, clob);
+    dsEarly(m, d.uses, d.defs);
+    d.barrier = clob || xfer(m) || m.op == CMPBR || m.op == P_ENTRY || m.op == SYSCALL;
+    d.load = m.op >= LDB && m.op <= LDLX;
+    d.store = m.op >= STB && m.op <= FSTD;
+    d.slot = !d.barrier;
+    // FP arithmetic traps on special operands; frame loads cannot
+    d.spec = d.slot && !d.store && !(m.op >= MUL && m.op <= FTRUNC) && (!d.load || m.r[1] == SP);
+  }
+  // what a transfer reads and writes before its slot runs: the compare's
+  // operands, the target register, r1 (calli sets it before the slot)
+  void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
+    if (m.op == CMPBR || m.op == P_JR || m.op == P_CALLR)
+      for (u32 j = 0; j < m.nu; j++) uses.push(m.r[j]);
+    if (m.op == P_RET) uses.push(R1);
+    if (m.op == P_CALL || m.op == P_CALLR) defs.push(R1);
+  }
+  void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) nop(); }
   u8 relax(const MInst& m, i64 d) override {
     return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
   }
@@ -411,7 +444,9 @@ struct I860Emitter : Emitter {
         else b32(O_BC | 2);
         pfeq(m, 0);
       }
-      ctrl(set ? O_BC : O_BNC, here + (buf->n - at), dest(m));
+      // a filled slot (from the target) is bc.t's or bnc.t's, run when taken
+      bool slot = m.ds & DS_SLOT;
+      ctrl(set ? (slot ? O_BCT : O_BC) : (slot ? O_BNCT : O_BNC), here + (buf->n - at), dest(m));
       break;
     }
     // 1 in the slot of a taken bc.t, else 0
@@ -440,11 +475,11 @@ struct I860Emitter : Emitter {
       b32(rri(O_ORH, 0, R0, d));
       b32(rri(O_OR, 0, d, d));
       break;
-    case P_J: ctrl(O_BR, here, dest(m)); nop(); break;
-    case P_JR: b32(O_BRI | d << 11); nop(); break;
-    case P_CALL: reloc(REL_PC26, RS_FUNC, m.sym); b32(O_CALL); nop(); break;
-    case P_CALLR: b32(O_CALLI | d << 11); nop(); break;
-    case P_RET: b32(O_BRI | R1 << 11); nop(); break;
+    case P_J: ctrl(O_BR, here, dest(m)); slotNop(m); break;
+    case P_JR: b32(O_BRI | d << 11); slotNop(m); break;
+    case P_CALL: reloc(REL_PC26, RS_FUNC, m.sym); b32(O_CALL); slotNop(m); break;
+    case P_CALLR: b32(O_CALLI | d << 11); slotNop(m); break;
+    case P_RET: b32(O_BRI | R1 << 11); slotNop(m); break;
     case P_ENTRY: case P_CFI: break;
     default: fatal("internal: cannot encode '%s'", names[m.op]);
     }
@@ -453,7 +488,7 @@ struct I860Emitter : Emitter {
 } // namespace
 
 void I860::emit(MFunc& f, Obj& o) {
-  I860Emitter e(f, o);
+  I860Emitter e(*this, f, o);
   e.run();
 }
 

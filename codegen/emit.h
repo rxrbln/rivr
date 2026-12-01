@@ -6,8 +6,10 @@
 
 // ways a transfer's delay slot may be filled (codegen/delay.cc): from
 // before it, by a copy of its target's first instruction (a conditional
-// branch needs its annulling form), from the fall-through (conditional)
-enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4 };
+// branch needs its annulling form), from the fall-through (conditional);
+// FILL_TAKEN: the target's copy only where the branch is predicted taken
+// (backward), its annulling form costing where it is not
+enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4, FILL_TAKEN = 8 };
 
 // an instruction as the delay slot filler sees it
 struct DsInfo {
