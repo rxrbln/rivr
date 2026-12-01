@@ -37,7 +37,7 @@ struct ISel {
     return vr[i->id];
   }
   // the calling convention's location of a parameter word (comp/abi.cc)
-  const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }
+  const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux ? arg->aux - 1 : 0)]; }
   // the signature of a direct or indirect (target args[0]) call
   const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
   u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
@@ -366,7 +366,9 @@ struct ISel {
     m.sym = (u32)i->imm;
     m.aux = i->args.n << 8;
     // a condition folded into its branch, a load or operation folded into
-    // memory operands have no register: unavailable
+    // memory operands have no register, a value of more than two words (64
+    // bits on 16-bit targets) no location yet: unavailable
+    if (i->args.n > 2) { m.aux = 0; put(m); return; }
     for (Inst* a : i->args)
       if (folded[a->id] == F_COND || folded[a->id] >= F_MEM) { m.aux = 0; put(m); return; }
     for (u32 k = 0; k < i->args.n; k++) {

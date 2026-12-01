@@ -10,6 +10,18 @@ Layout layoutAt(const Obj& o, u64 textVA, u64 page) {
   L.relroVA = L.roVA + alignUp(o.rodata.n, 16);
   L.dataVA = L.roVA + alignUp(roBytes(o), page);
   L.bssVA = L.dataVA + alignUp(o.data.n, 16);
+  L.loadVA = L.roVA;
+  return L;
+}
+
+Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align) {
+  Layout L;
+  L.textVA = textVA;
+  L.loadVA = textVA + alignUp(o.text.n, align);
+  L.roVA = dataVA;
+  L.relroVA = L.roVA + alignUp(o.rodata.n, align);
+  L.dataVA = L.relroVA + alignUp(o.relro.n, align);
+  L.bssVA = L.dataVA + alignUp(o.data.n, align);
   return L;
 }
 
@@ -22,6 +34,6 @@ void link(Obj& o, Target& T, const Layout& L) {
   for (const DataReloc& r : o.dataRelocs) {
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
     Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : o.data;
-    setN(sec.p + r.off, S, T.is64 ? 8 : 4, T.bigEndian);
+    setN(sec.p + r.off, T.addrWord(S, r.skind), T.wordBits() / 8, T.bigEndian);
   }
 }

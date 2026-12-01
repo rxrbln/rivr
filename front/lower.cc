@@ -130,10 +130,10 @@ struct Lower {
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
   Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return vn(i); }
   Inst* icnst(i64 v, u8 ty) {
-    if (ty != IT_I64) return cnst(v);
+    if (!isWideTy(ty)) return cnst(v);
     Inst* i = emit(Op::Const);
-    i->imm = v;
-    i->ty = IT_I64;
+    i->imm = canonTy(v, ty, M.wordBits);
+    i->ty = ty;
     return vn(i);
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
@@ -145,7 +145,7 @@ struct Lower {
     Inst* x;
     i64 k;
     if (reassociate(op, a, b, M.wordBits, x, k)) return bin(op, x, cnst(k));
-    if (a->ty != IT_I64) {
+    if (!isWideTy(a->ty)) {
       if (op == Op::Mul && isC(b) && b->imm > 1 && isPow2((u64)b->imm)) return bin(Op::Shl, a, cnst(log2u((u64)b->imm)));
       // x - c is x + -c, so equal sums are numbered alike
       if (op == Op::Sub && isC(b)) return bin(Op::Add, a, cnst((i64)(0 - (u64)b->imm)));
@@ -166,7 +166,7 @@ struct Lower {
   // --- floating point ---
   u8 ity(Type* t) {
     if (t->isFloat()) return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32 : t->bits == 64 ? IT_F64 : IT_F128;
-    if (t->isInt() && t->bits == 64 && M.wordBits == 32) return IT_I64;
+    if (t->isInt() && t->bits > M.wordBits) return t->bits > 32 ? IT_I64 : IT_I32;
     return t->kind == Type::Void ? IT_VOID : IT_W;
   }
   u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
@@ -286,6 +286,21 @@ struct Lower {
     i->sign = sign;
     return vn(i);
   }
+  // the target's system call function (Target::syscallFn), null for system calls
+  Func* sysFn(Loc l) {
+    if (!M.syscallFn) return nullptr;
+    for (Func* g : mod.funcs) {
+      if (S(g->name) != std::string_view(M.syscallFn)) continue;
+      bool ok = ity(g->ret) == IT_W;
+      for (Param& p : g->params) ok &= ity(p.var->ty) == IT_W && p.var->ty->kind != Type::Struct;
+      if (!ok) errorAt(g->loc, "'%s' must take and return words", M.syscallFn);
+      return g;
+    }
+    errorAt(l, "system calls need the runtime function '%s' on this target", M.syscallFn);
+    return nullptr;
+  }
+  // the low word of a wider integer
+  Inst* toWord(Inst* v) { return !isWideTy(v->ty) ? v : isC(v) ? cnst(v->imm) : conv(Op::Trunc64, v, IT_W, false); }
 
   // canonical register form of a narrow integer: sign or zero extended
   Inst* norm(Inst* v, Type* t) {
@@ -529,6 +544,7 @@ struct Lower {
     if (t->kind != Type::Struct) {
       a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t);
       a.ptr = t->kind == Type::Ptr || t->kind == Type::Fn;
+      a.size = t->kind == Type::Void ? 0 : (u32)t->size();
       return;
     }
     a.size = (u32)t->size();
@@ -833,7 +849,7 @@ struct Lower {
   // targets without it get shifts from the generic expansion
   Inst* rot(Op op, Inst* a, Inst* b, Type* t) {
     u32 w = t->bits;
-    if (b->ty == IT_I64) b = isC(b) ? cnst(b->imm) : conv(Op::Trunc64, b, IT_W, false);
+    b = toWord(b);
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s, w)) return norm(s.value ? s.value : icnst(s.k, a->ty), t);
     Inst* i = emit(op, a, b);
@@ -885,14 +901,14 @@ struct Lower {
     if (to->isFloat()) {
       // unsigned conversion when the value fills its register
       bool uns = from->isInt() && !from->sign && from->bits >= M.wordBits;
-      bool w32 = v->ty == IT_W && M.wordBits == 32;
+      u64 uv = isC(v) ? (u64)extConst(v->imm, intBits(v->ty, M.wordBits), false) : 0;
       if (isC(v) && to->bits == 32) {
-        float fl = uns ? (w32 ? (float)(u32)v->imm : (float)(u64)v->imm) : (float)v->imm;
+        float fl = uns ? (float)uv : (float)v->imm;
         u32 u;
         memcpy(&u, &fl, 4);
         return fcnst(u, IT_F32);
       }
-      if (isC(v)) return fconst(uns ? (w32 ? (double)(u32)v->imm : (double)(u64)v->imm) : (double)v->imm, ity(to));
+      if (isC(v)) return fconst(uns ? (double)uv : (double)v->imm, ity(to));
       return conv(Op::IToF, v, ity(to), !uns);
     }
     // out of range float to integer conversions are target specific
@@ -937,13 +953,21 @@ struct Lower {
       // system call arguments are words
       for (Expr* a : e->args) {
         Inst* v = rval(a);
-        av.push(v->ty == IT_I64 ? conv(Op::Trunc64, v, IT_W, false) : v);
+        av.push(toWord(v));
       }
       Inst* c = emit(Op::Syscall);
+      // freestanding: a call of the runtime's function of word parameters,
+      // missing arguments 0
+      if (Func* g = sysFn(e->loc)) {
+        while (av.n < g->params.n) av.push(cnst(0));
+        av.resize(g->params.n);
+        c->op = Op::Call;
+        c->imm = g->index;
+      }
       for (Inst* a : av) addArg(c, a);
       memSync();
       mem.clear();
-      return ity(e->ty) == IT_I64 ? conv(Op::Ext64, c, IT_I64, true) : c;
+      return isWideTy(ity(e->ty)) ? conv(Op::Ext64, c, ity(e->ty), true) : c;
     }
     // direct, or through a function value (its target first)
     Type* ft = e->fn ? e->fn->ty : e->a->ty->plain();
@@ -991,16 +1015,17 @@ struct Lower {
     Type* from = e->a->ty, *to = e->ty;
     Inst* v = rval(e->a);
     if (from->isFloat() || to->isFloat()) return fcast(v, from, to);
-    // 64-bit integers on 32-bit targets
+    // integers wider than the word: between the IR integer types
     u8 ft = v->ty, tt = ity(to);
-    if (ft == IT_I64 && tt != IT_I64) {
-      v = isC(v) ? cnst(v->imm) : conv(Op::Trunc64, v, IT_W, false);
+    u32 fb = intBits(ft, M.wordBits), tb = intBits(tt, M.wordBits);
+    if (fb > tb) {
+      v = isC(v) ? icnst(v->imm, tt) : conv(Op::Trunc64, v, tt, false);
       return to->isInt() ? norm(v, to) : v;
     }
-    if (tt == IT_I64 && ft != IT_I64) {
+    if (tb > fb) {
       bool s = from->isInt() && from->sign;
-      if (isC(v)) return icnst(s ? v->imm : (i64)(u32)v->imm, IT_I64);
-      return conv(Op::Ext64, v, IT_I64, s);
+      if (isC(v)) return icnst(s ? v->imm : extConst(v->imm, fb, false), tt);
+      return conv(Op::Ext64, v, tt, s);
     }
     if (to->isInt() && to->bits < 64 && (from->isInt() || from->kind == Type::Bool)) {
       u32 fb = from->kind == Type::Bool ? 1 : from->bits;
@@ -1039,7 +1064,7 @@ struct Lower {
     case EK::Index: {
       Inst* base = e->a->ty->kind == Type::Array ? addr(e->a) : rval(e->a);
       Inst* idx = rval(e->b);
-      if (idx->ty == IT_I64) idx = isC(idx) ? cnst(idx->imm) : conv(Op::Trunc64, idx, IT_W, false);
+      idx = toWord(idx);
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
       return bin(Op::Add, base, off);
@@ -1123,22 +1148,25 @@ struct Lower {
   // --- statements ---
   void deadBlock() { cur = newBlock(true); }
 
-  // a Switch terminator of cur on word v; a 64-bit value on a 32-bit
-  // target switches on its high word, then on the low word
+  // a Switch terminator of cur on word v; an integer wider than the word
+  // switches on its high half, then on the low half
   typedef std::pair<i64, Block*> CaseTo;
   void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
-    if (v->ty == IT_I64) {
-      Inst* lo = conv(Op::Trunc64, v, IT_W, false);
-      Inst* hi = conv(Op::Trunc64, bin(Op::ShrL, v, cnst(32)), IT_W, false);
-      msort(cs, [](const CaseTo& a, const CaseTo& b) { return (u64)a.first >> 32 < (u64)b.first >> 32; });
+    if (isWideTy(v->ty)) {
+      u32 n = intBits(v->ty, M.wordBits), hb = n / 2;
+      u8 ht = hb > M.wordBits ? (u8)IT_I32 : (u8)IT_W;
+      Inst* lo = conv(Op::Trunc64, v, ht, false);
+      Inst* hi = conv(Op::Trunc64, bin(Op::ShrL, v, cnst(hb)), ht, false);
+      auto high = [&](i64 c) { return (u64)extConst(c, n, false) >> hb; };
+      msort(cs, [&](const CaseTo& a, const CaseTo& b) { return high(a.first) < high(b.first); });
       Block* from = cur;
       Vec<CaseTo> outer, inner;
       for (u32 k = 0; k < cs.n;) {
-        u64 h = (u64)cs[k].first >> 32;
+        u64 h = high(cs[k].first);
         inner.clear();
-        for (; k < cs.n && (u64)cs[k].first >> 32 == h; k++) inner.push(CaseTo{(i64)(i32)(u32)cs[k].first, cs[k].second});
+        for (; k < cs.n && high(cs[k].first) == h; k++) inner.push(CaseTo{canonTy(cs[k].first, ht, M.wordBits), cs[k].second});
         Block* b = newBlock(true);
-        outer.push(CaseTo{(i64)(i32)(u32)h, b});
+        outer.push(CaseTo{canonTy((i64)h, ht, M.wordBits), b});
         cur = b;
         switchTo(lo, inner, def);
       }

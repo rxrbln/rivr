@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
+#include <cmath>
 
 i64 extConst(i64 v, u32 bits, bool sign) {
   u32 sh = 64 - bits;
@@ -29,34 +30,35 @@ i64 encodeFloat(u8 ty, double v) {
   return b;
 }
 
-static bool fold32(Op op, i64 a, i64 b, i64& r) {
-  u32 ua = (u32)a, ub = (u32)b;
-  i32 sa = (i32)ua, sb = (i32)ub;
-  u32 v;
+// integers of n < 64 bits: unsigned operands below 2^n, signed ones in range,
+// shift counts modulo n; the result sign extended from n bits
+static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
+  u64 m = (1ull << n) - 1, ua = (u64)a & m, ub = (u64)b & m, v;
+  i64 sa = extConst(a, n, true), sb = extConst(b, n, true), min = -(i64)(1ull << (n - 1));
   switch (op) {
   case Op::Add: v = ua + ub; break;
   case Op::Sub: v = ua - ub; break;
   case Op::Mul: v = ua * ub; break;
-  case Op::DivS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? ua : (u32)(sa / sb); break;
-  case Op::RemS: if (!sb) return false; v = (sa == INT32_MIN && sb == -1) ? 0 : (u32)(sa % sb); break;
+  case Op::DivS: if (!sb) return false; v = (sa == min && sb == -1) ? ua : (u64)(sa / sb); break;
+  case Op::RemS: if (!sb) return false; v = (sa == min && sb == -1) ? 0 : (u64)(sa % sb); break;
   case Op::DivU: if (!ub) return false; v = ua / ub; break;
   case Op::RemU: if (!ub) return false; v = ua % ub; break;
   case Op::And: v = ua & ub; break;
   case Op::Or: v = ua | ub; break;
   case Op::Xor: v = ua ^ ub; break;
-  case Op::Shl: v = ua << (ub & 31); break;
-  case Op::ShrL: v = ua >> (ub & 31); break;
-  case Op::ShrA: v = (u32)(sa >> (ub & 31)); break;
+  case Op::Shl: v = ua << (ub & (n - 1)); break;
+  case Op::ShrL: v = ua >> (ub & (n - 1)); break;
+  case Op::ShrA: v = (u64)(sa >> (ub & (n - 1))); break;
   case Op::Eq: v = ua == ub; break;
   case Op::Ne: v = ua != ub; break;
   case Op::LtS: v = sa < sb; break;
   case Op::LeS: v = sa <= sb; break;
   case Op::LtU: v = ua < ub; break;
   case Op::LeU: v = ua <= ub; break;
-  case Op::MulHU: v = (u32)(((u64)ua * ub) >> 32); break;
+  case Op::MulHU: v = (u64)(((unsigned __int128)ua * ub) >> n); break;
   default: return false;
   }
-  r = (i32)v;
+  r = extConst((i64)v, n, true);
   return true;
 }
 
@@ -106,22 +108,22 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
   if (ty == IT_F64) return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
   if (isFloatTy(ty)) return false;
   bool cmp = op == Op::Eq || op == Op::Ne || op == Op::LtS || op == Op::LeS || op == Op::LtU || op == Op::LeU;
-  if ((ty == IT_W && wordBits == 32) || (cmp && cmpBits == 32)) return fold32(op, a, b, r);
-  return fold64(op, a, b, r);
+  u32 n = cmp && cmpBits == 32 ? 32 : intBits(ty, wordBits);
+  return n < 64 ? foldN(op, a, b, n, r) : fold64(op, a, b, r);
 }
 
 bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, i64& r) {
-  bool w32 = wordBits == 32;
+  u32 sb = intBits(srcTy, wordBits);
   switch (op) {
-  case Op::Neg: r = srcTy == IT_W ? canonW((i64)(0 - (u64)a), wordBits) : (i64)(0 - (u64)a); return true;
-  case Op::Not: r = srcTy == IT_W ? canonW(~a, wordBits) : ~a; return true;
+  case Op::Neg: r = canonTy((i64)(0 - (u64)a), srcTy, wordBits); return true;
+  case Op::Not: r = canonTy(~a, srcTy, wordBits); return true;
   case Op::SExt: case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
-  case Op::Ext64: r = sign ? a : (i64)(u32)a; return true;
-  case Op::Trunc64: r = canonW(a, 32); return true;
+  case Op::Ext64: r = canonTy(sign ? a : extConst(a, sb, false), ty, wordBits); return true;
+  case Op::Trunc64: r = canonTy(a, ty, wordBits); return true;
   case Op::Bswap: {
     u64 v = 0;
     for (u32 k = 0; k < (u32)imm / 8; k++) v = v << 8 | ((u64)a >> (8 * k) & 0xff);
-    r = srcTy == IT_W ? canonW((i64)v, wordBits) : (i64)v;
+    r = canonTy((i64)v, srcTy, wordBits);
     return true;
   }
   case Op::Clz: {
@@ -137,7 +139,7 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   // floats keep their bits in the constant, words their canonical form
   case Op::Bitcast:
     if (isFloatTy(ty)) r = ty == IT_F32 ? (i64)(u32)a : a;
-    else r = srcTy == IT_F32 ? canonW((i64)(u32)a, w32 ? 32 : 64) : a;
+    else r = srcTy == IT_F32 ? canonTy((i64)(u32)a, ty, wordBits) : a;
     return true;
   case Op::FConv:
     if ((ty != IT_F32 && ty != IT_F64) || (srcTy != IT_F32 && srcTy != IT_F64)) return false;
@@ -146,7 +148,7 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   case Op::IToF: {
     if (ty != IT_F32 && ty != IT_F64) return false;
     // the word holds an unsigned value of its own width
-    u64 u = srcTy == IT_W && w32 ? (u64)(u32)a : (u64)a;
+    u64 u = (u64)extConst(a, sb, false);
     if (ty == IT_F32) {
       float f = sign ? (float)a : (float)u;
       u32 b;
@@ -160,14 +162,14 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   case Op::FToI: {
     if (srcTy != IT_F32 && srcTy != IT_F64) return false;
     double v = decodeFloat(srcTy, a);
-    u32 bits = ty == IT_W && w32 ? 32 : 64;
-    double lim = bits == 32 ? 4294967296.0 : 18446744073709551616.0;
+    u32 bits = intBits(ty, wordBits);
+    double lim = ldexp(1.0, (int)bits);
     if (sign) {
       if (!(v >= -lim / 2 && v < lim / 2)) return false;
-      r = canonW((i64)v, bits == 32 ? 32 : 64);
+      r = canonW((i64)v, bits);
     } else {
       if (!(v > -1.0 && v < lim)) return false;
-      r = canonW((i64)(u64)v, bits == 32 ? 32 : 64);
+      r = canonW((i64)(u64)v, bits);
     }
     return true;
   }

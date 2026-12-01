@@ -80,9 +80,10 @@ Basically an ultra-minimal LLVM, built in layers:
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, scalar FPU | Linux/i860 (the port's gcc), static ELF32, objects |
+| `avr` | 8-bit AVR, the ATmega2560 (avr6), 16-bit words in register pairs, freestanding (proof of concept) | avr-gcc's, static ELF32 with a startup stub, no floats yet |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
-on other hosts. All targets run the same test suite, natively on a
+on other hosts. All targets run the same test suite (avr a subset), natively on a
 matching host and otherwise under qemu user-mode emulation.
 
 ## Status
@@ -98,7 +99,10 @@ qemu (i860 in Linux/i860 on MAME, also objects), MIPS also objects and
 the JIT, SPARC objects on V9; Alpha's, m68k's, PA-RISC's and SH-4's
 objects need toolchains not at hand here, their JIT their hosts (see the
 backends below). Before them, IA-64 (`codegen/ia64/`): executables and
-objects, no JIT (see below and the limitations).
+objects, no JIT (see below and the limitations). The 8-bit AVR
+(`codegen/avr/`, the ATmega2560) is a freestanding proof of concept, the
+first target whose words are narrower than 32 bits: executables under
+qemu-system-avr, a subset of the tests (see the AVR backend below).
 
 Working end to end on all targets:
 
@@ -173,7 +177,33 @@ Working end to end on all targets:
   loads and stores in target byte order). Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
+- 16-bit targets (AVR): the word (`IT_W`, `isize`, pointers) has 16 bits
+  (`Target::wordBits()`), `i32`/`u32` are the IR type `IT_I32` beside
+  `IT_I64`. Legalization expands recursively by halves, as LLVM's type
+  legalizer does (`ExpandIntegerResult`): 64-bit values into two `IT_I32`
+  halves, then every `IT_I32` into two words, with the same operation
+  sequences parameterized by the half's width; a product's high half
+  (`MulHU` of halves) is the schoolbook product of the four half products
+  with their carries (Knuth, TAOCP 4.3.1, algorithm M). Arguments and
+  results are word sequences, low word first (`Arg` aux k + 1 is word k,
+  `CallRes` k as well); calls keep the original types in `argTy`. Constant
+  folding works at any width below 64 bits (words sign extended from the
+  word size, `IT_I32` from 32 bits), and 32-bit division, multiplication
+  without `FT_MUL` and 16-bit word division come from the same soft
+  prelude templates (`__udivsi3`, `__mulhi3`, `__divhi3`, ...).
+  Switches on wide values switch on their high half, then on the low half,
+  recursively. Targets without floating point (`Target::fpu` off) report
+  float operations in the functions a program reaches as errors and leave
+  the others (the runtime's float printing) uncompiled.
 - Functions that `main` cannot reach are not emitted.
+- Harvard targets (`Target::dataVA`, AVR): the data runs in its own
+  address space, its image is loaded after the text in the code memory
+  (`harvardLayout`, the segment's `p_paddr`), and startup code reaches the
+  layout's addresses through `RS_LAYOUT` relocations; address words in
+  data have the word's size and the target's form (`Target::addrWord`).
+  Freestanding targets name a runtime function for system calls
+  (`Target::syscallFn`): `syscall(...)` calls it with its words, missing
+  arguments 0, so `std.rv` runs on a runtime written in rivr.
 - Address selection folds the constant of a sum into a displacement
   only when the sum feeds nothing but addresses. A sum that is computed
   anyway, like an induction variable's next value `i + 1`, is the index
@@ -1749,6 +1779,81 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   GCC's code is affected the same way; rivr leaves f2 unallocated until
   the model loads f2/f3.
 
+AVR backend (`codegen/avr/`, the ATmega2560, a freestanding proof of
+concept: executables under qemu-system-avr; no floats, objects, JIT or
+call frame information yet):
+
+- 16-bit words in register pairs: the allocator's register k is
+  r(2k):r(2k+1), low byte first. r4-r17 (callee saved) and r18-r25
+  (caller saved) are allocated, 11 pairs; r2:r3 and X (r26:r27) are the
+  spill scratch (r2:r3 is callee saved, so a function whose spill code uses
+  it saves it), r0 a temporary, r1 zero, Y the frame pointer and Z the
+  emitter's temporary and pointer register (constants into r0-r15,
+  displacements beyond 63, products, shift counts, indirect calls). An
+  8-bit value takes a pair, extended like every narrow value.
+- Selection: two-address word operations as byte pairs (`add`/`adc`,
+  `sub`/`sbc`, `and`, `or`, `eor`), immediates by `subi`/`sbci`, `andi`,
+  `ori`, `adiw`/`sbiw` where the register allows them, else through Z;
+  constant shifts as byte moves and single bits, variable ones as a loop
+  on r30 (counts modulo 16); the low word of a product from three 8x8
+  `mul`, the high word (`MulHU`, so division by constants by Granlund and
+  Montgomery) from four with their carries in r30, r31 and the operand's
+  low byte once it is used; compares `cp`/`cpc` (`cpi` for upper
+  registers) and `brxx`, a constant on the left or a `<=` turned into
+  `<` k + 1, values 0/1 by a branch over `ldi`; loads and stores through Y
+  or Z with `ldd`/`std`, globals with `lds`/`sts`, stores of zero from
+  r1; byte swaps by moves. Features `FT_MUL`, `FT_BSWAP` (16 bits) and
+  `FT_MISALIGNED` (every access is bytes): rotates, selects and division
+  come from the generic expansion and the soft prelude.
+- Frames: the used callee saved pairs pushed, then Y = SP - F written to SP
+  with interrupts off (`in`/`sbiw`/`cli`/`out`, avr-gcc's sequence);
+  outgoing stack arguments at Y + 1, the slots above them, incoming stack
+  arguments above the pushed registers and the 3-byte return address of
+  the 2560's 17-bit PC (Y + F + saved + 4). Shrink-wrapped.
+- Branches: `brxx` within 64 words, else the inverted branch over `rjmp`
+  (2K words) or `jmp`; calls `call` (22-bit word addresses), indirect ones
+  `icall` through Z. Jump tables: the offsets in the code memory after the
+  function, read by `elpm` with RAMPZ from the table's 24-bit address,
+  then `ijmp`.
+- avr-gcc's calling convention (`CC_AVR`, `comp/abi.cc`): arguments of
+  their size rounded up to even from r25 down to r8 (a 32-bit value in
+  r22-r25, low byte first), the first that does not fit and all after it
+  on the stack unaligned (odd sizes keep their bytes: `ArgLoc::byte`);
+  results in 2, 4 or 8 bytes ending at r25 (r24, r22, r18), aggregates of
+  up to 8 bytes there, larger ones through memory at the pointer in r24;
+  rivr's several results in r24, r22, r20, r18. The upper byte of a char
+  is unspecified (`ABI_EXT_NONE`). Every type is byte aligned
+  (`maxAlign` 1, as avr-gcc): `tests/enum.avr.expect`.
+- Harvard memory: the data (read-only, relocated and writable) runs in the
+  SRAM from 0x200 (ELF addresses 0x800200, avr-gcc's), its image is loaded
+  into the flash right after the text (the segment's `p_paddr`,
+  `harvardLayout` in `codegen/link.cc`, `Target::dataVA`); data pointers
+  are SRAM addresses, function pointers word addresses (`Target::addrWord`).
+  The startup stub at the reset vector clears r1 and SREG (interrupts off),
+  sets SP to the end of the SRAM (0x21ff), copies the image with `elpm`
+  (relocations of the layout's addresses, `RS_LAYOUT`), clears the zeroed
+  data, calls `main` and sends the low byte of its result to USART1, then
+  sleeps with interrupts off.
+- The runtime (`tests/lib/sys/avr.rv`): on a freestanding target system
+  calls are calls of the runtime's function `__rv_syscall`
+  (`Target::syscallFn`, words, missing arguments 0), so `std.rv` works
+  unchanged: `write` sends to USART0, `exit` sends the code to USART1 and
+  stops with interrupts off, everything else returns -ENOSYS.
+- ELF: `EM_AVR` with `e_flags` 6 (avr6, which qemu checks against the
+  machine), entry 0; for objects `R_AVR_CALL`, `R_AVR_16`,
+  `R_AVR_LO8_LDI`/`HI8`/`HH8`, their `_NEG` and `_PM` forms (untested; a
+  program's object needs the stub's layout symbols, not done).
+- qemu-system-avr (11.0 and 11.1) ignores RAMPZ: `gen_get_addr` in
+  `target/avr/translate.c` deposits the low byte of the RAMPZ value it
+  keeps shifted by 16, so `elpm` reads the first 64 KB. Under qemu the data
+  image and jump tables therefore have to lie below 64 KB; the tests keep
+  their code below that (`tests/wide.rv` hashes its results in one place).
+  On the chip the code reads all of the flash.
+- Tests: `tests/avr.tests` lists the programs that fit and need no
+  operating system, run under qemu-system-avr's `mega2560` machine by
+  `tests/avrrun.cc` (USART0 to stdout, the first byte from USART1 is the
+  exit status, then qemu is ended; a timeout as a guard).
+
 ## Building and testing
 
 ```
@@ -1831,6 +1936,15 @@ results, `tests/i860/batch.lua` ends MAME on the guest's completion line.
 One mode (about 100 programs) takes 12 to 15 s; the console log stays in
 the test directory. The obj mode links with the port's GNU ld and checks
 the C ABI against its gcc (`$I860_CROSS`).
+
+avr runs the programs of `tests/avr.tests` (a target's list of programs,
+where one exists, selects them; the others need floats, more than the 8 KB
+SRAM, or files and pages) under `qemu-system-avr -machine mega2560`
+through `tests/avrrun.cc` (built by `tests/run.sh` into `build/avrrun`;
+`$QEMU_AVR` names another qemu), in the plain and the `soft` mode; its
+code is at the reset vector (no `base` mode) and it has no objects or JIT
+yet. `build/rivr --target avr tests/lib/sys/avr.rv tests/lib/std.rv
+prog.rv -o prog && build/avrrun prog` runs one.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -3000,12 +3114,12 @@ fn i64 main() {
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
 | `comp/argpromote.cc` | In-out pointer parameters as values and results (`-O1`) |
 | `comp/opt.cc` | SSA optimizations for `-O1` |
-| `comp/legalize.cc` | Splits 64-bit integers into word pairs for 32-bit targets |
+| `comp/legalize.cc` | Splits integers wider than the word into words: 64 bits on 32-bit targets, 64 and 32 bits on 16-bit ones |
 | `comp/expand.cc` | Generic expansion of operations a target lacks |
 | `comp/switch.cc` | Switches to compare trees and jump tables |
 | `comp/abi.cc` | The targets' C calling conventions, scalars and aggregates |
 | `comp/vectorize.cc` | Loop vectorizer for the target's vector unit |
-| `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32-bit targets, soft multiplication and division |
+| `comp/prelude.cc` | Runtime helpers in rivr: 64-bit integers on 32- and 16-bit targets, 32-bit division on 16-bit ones, soft multiplication and division |
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking, instances of generics |
 | `front/lower.cc` | AST to SSA lowering |
@@ -3033,11 +3147,13 @@ fn i64 main() {
 | `codegen/hppa/` | PA-RISC (1.1 32-bit, 2.0 wide mode) instruction selection, upward growing frames, delay slots, encoding |
 | `codegen/sh/` | SuperH SH-4 instruction selection, frame layout, FPSCR modes, literal pools, encoding |
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
+| `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
 | `tests/pa-roundtrip.sh` | PA-RISC encodings checked against GNU objdump and as |
+| `tests/avrrun.cc`, `tests/avr.tests` | The AVR test runner under qemu-system-avr (exit code from USART1), the programs avr runs |
 
 The front-end and code generator live in the top-level `front/` and `codegen/`
 directories; shared core files stay in `comp/`. Includes resolve against the
@@ -3166,6 +3282,17 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   qemu-system-hppa (C3700, PA-8700) running the static ELF64 executables.
   No JIT (no host); calls reach 8 MB (`b,l`), data 2 GB from the code;
   division by the generic helpers; no counted loops (`addib`).
+- AVR, current scope (a proof of concept): no floating point (soft float
+  helpers through the generic expansion would be next), every value takes
+  a register pair (no 8-bit allocation), Z is reloaded for each memory
+  access (no X/Y/Z address classes or post-increment), no objects, JIT,
+  call frame information or variable locations of 64-bit values (more
+  than two words); function pointers and `icall`/`ijmp` reach the first
+  128 KB (EIND is not set); slots stay 8-byte multiples from the front
+  end, which costs SRAM; the inliner counts 64-bit operations as one, so
+  their legalized words make large functions (a `main` of 50 KB at `-O1`);
+  under qemu the data image and jump tables must lie below 64 KB (its
+  RAMPZ bug, see the backend). Not yet run on hardware.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

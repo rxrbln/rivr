@@ -4,7 +4,7 @@
 #pragma once
 #include "ir.h"
 
-// A parameter or result: a scalar of IR type ty, or an aggregate (ty
+// A parameter or result: a scalar of IR type ty (and C size bytes), or an aggregate (ty
 // IT_VOID) of size bytes with its scalar fields (leaves) in order; those of
 // unions overlap.
 enum AbiKind : u8 { AK_INT, AK_UINT, AK_FLOAT };

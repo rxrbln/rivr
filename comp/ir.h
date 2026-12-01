@@ -40,12 +40,12 @@ enum class Op : u8 {
   // the bits of args[0] as ty: a float as the integer of its width (zero
   // extended in a word), or an integer's low bits as the float ty
   Bitcast,
-  // 32-bit targets
-  Ext64, Trunc64,      // word to IT_I64 (sign) and back
+  // targets below 64 bits
+  Ext64, Trunc64,      // integer to a wider IR integer type ty (sign), and to a narrower one
   MulHU,               // high word of the unsigned word product
   Select,              // args[0] nonzero ? args[1] : args[2], words
   CallRes,             // result piece imm (1 and up) of the preceding call
-  // debug info: the variable imm now has the value of args (lo, hi on 32-bit),
+  // debug info: the variable imm now has the value of args (its words, low first),
   // no args means unavailable; not a use for dead code elimination
   DbgValue,
   // vectors: VLen(rem) is min(rem, lanes) lanes of imm bytes for the vector
@@ -67,14 +67,16 @@ enum class Op : u8 {
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
-// 32-bit targets that legalization splits into word pairs; floats keep their width
+// targets of narrower words and IT_I32 a 32-bit one on 16-bit targets, which
+// legalization splits into words; floats keep their width
 enum IType : u8 {
-  IT_VOID, IT_W, IT_I64, IT_F16, IT_F32, IT_F64, IT_F128,
+  IT_VOID, IT_W, IT_I64, IT_I32, IT_F16, IT_F32, IT_F64, IT_F128,
   // vectors of a target's vector unit, fixed width or scalable (RVV, SVE):
   // lanes of 8 to 64-bit integers, f32, f64
   IT_V8, IT_V16, IT_V32, IT_V64, IT_VF32, IT_VF64,
 };
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
+inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
 inline bool isVecTy(u8 t) { return t >= IT_V8; }
 inline bool isVecFloat(u8 t) { return t >= IT_VF32; }
 inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16 ? 2 : t == IT_V32 || t == IT_VF32 ? 4 : 8; }
@@ -93,7 +95,7 @@ struct Inst {
   bool vol = false;      // Load, Store: volatile, kept as written and ordered with all memory accesses
   u32 id = 0;
   i64 imm = 0;
-  u32 aux = 0;           // after legalization: Arg part (1 lo, 2 hi), Call 1 = word pair result
+  u32 aux = 0;           // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Vec<u8> argTy;         // after legalization: Call argument types before the split
   u8 lowBits = 0;        // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;      // -O1: the bits from this one up are zero, 0 if unknown
@@ -152,9 +154,10 @@ struct Slot { u32 size, align; };
 // where an argument or result word goes in the C calling convention
 // (comp/abi.cc): the reg-th argument or result register of its class
 // (float with fp), or the stack argument area at off (single, 4 bytes:
-// a float member of an aggregate's memory image); ptr: a pointer result
-// (m68k returns those in a0 as well)
-struct ArgLoc { bool stack = false; bool fp = false, single = false, ptr = false; u16 reg = 0; i32 off = 0; };
+// a float member of an aggregate's memory image; byte: one byte, an odd
+// size's last on the AVR stack); ptr: a pointer result (m68k returns those
+// in a0 as well)
+struct ArgLoc { bool stack = false; bool fp = false, single = false, ptr = false, byte = false; u16 reg = 0; i32 off = 0; };
 // a signature's locations of the parameter words (locFirst[k] is the
 // first of Arg k), the result words, the stack argument bytes
 struct CallSig {
@@ -162,7 +165,7 @@ struct CallSig {
   Vec<u32> locFirst;
   u32 argStack = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K, CC_PA32, CC_SH4, CC_I860, CC_PA64 };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K, CC_PA32, CC_SH4, CC_I860, CC_PA64, CC_AVR };
 
 struct IRFunc {
   Sym name = 0;
@@ -270,7 +273,7 @@ struct IRModule {
   bool hasMain = false;
   bool size = false;      // -Os
   u8 level = 0;           // -O level
-  u32 wordBits = 64;      // IT_W width, 64-bit integers are IT_I64 when 32
+  u32 wordBits = 64;      // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
   u8 abiExt = 0;          // AbiExt of the target
   // constant products of at most this many signed digits become shifts and
@@ -288,6 +291,7 @@ struct IRModule {
   Vec<DbgGlobal> dbgGlobals;
   Vec<u8> escapes;        // by global: its address may be in other hands (escapeAnalysis)
   Vec<CallSig> sigs;      // signatures of indirect calls
+  const char* syscallFn = nullptr;  // Target::syscallFn
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
@@ -347,7 +351,8 @@ void optimize(IRModule& m, IRFunc* f, u32 level);
 void inlineCalls(IRModule& m, bool program);
 // in-out pointer parameters of private functions as values and results
 void promoteArgs(IRModule& m);
-void irPrint(IRModule& m, FILE* out);
+// the functions only marks (all without it)
+void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
 void vectorize(IRModule& m, IRFunc* f);

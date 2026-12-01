@@ -11,17 +11,17 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   if (op == Op::RotL || op == Op::RotR) {
     if (isC(a) && isC(b)) {
       i64 r = foldRot(op, a->imm, b->imm, imm);
-      s.k = a->ty == IT_W ? canonW(r, wordBits) : r;
+      s.k = canonTy(r, a->ty, wordBits);
       s.known = true;
       return true;
     }
     // a full-width rotate by a multiple of the width keeps the value
-    if (isC(b) && !(b->imm & (imm - 1)) && imm == (a->ty == IT_I64 ? 64 : wordBits)) { s.value = a; return true; }
+    if (isC(b) && !(b->imm & (imm - 1)) && imm == intBits(a->ty, wordBits)) { s.value = a; return true; }
     return false;
   }
   if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k, imm)) { s.known = true; return true; }
   // float identities do not hold for NaN and signed zeros
-  if (isFloatTy(a->ty) || a->ty == IT_I64) return false;
+  if (isFloatTy(a->ty) || isWideTy(a->ty)) return false;
   Inst* v = nullptr;
   switch (op) {
   case Op::Add: case Op::Or: case Op::Xor:

@@ -177,11 +177,12 @@ struct Expander {
       Inst* q = sign ? divSigned(a, b->imm) : divUnsigned(a, (u64)b->imm & mask(W));
       return rem ? w(Op::Sub, a, w(Op::Mul, q, b)) : q;
     }
-    static const char* names[2][4] = {
+    static const char* names[3][4] = {
+      {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
       {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
       {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
     };
-    const char* h = names[W == 64][(rem ? 2 : 0) + !sign];
+    const char* h = names[W == 64 ? 2 : W == 32][(rem ? 2 : 0) + !sign];
     // the target's own helper is its sequence for the operation
     if (M.ownHelpers && S(f->name) == std::string_view(h)) return nullptr;
     // the generic ones (64-bit words with multiplication) divide unsigned
@@ -351,7 +352,7 @@ struct Expander {
       if (y->op == Op::Const)
         if (Inst* r = mulConst(x, (u64)y->imm & mask(W), has(FT_MUL) ? M.mulDigits : 4)) return r;
       if (has(FT_MUL)) return nullptr;
-      return call(W == 64 ? "__muldi3" : "__mulsi3", i->args[0], i->args[1]);
+      return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3" : "__mulhi3", i->args[0], i->args[1]);
     }
     // square root, fused multiply-add and division without instructions:
     // the helpers, those of the target are its sequences for the operation
