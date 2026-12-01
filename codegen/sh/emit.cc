@@ -128,10 +128,11 @@ bool SH4::isCopy(const MInst& m, u32& d, u32& s) {
 // r0..r15 are 0..15, pr 17, fr0..fr15 25..40 (gcc's numbering)
 u32 SH4::dwarfReg(u32 r) { return isFP(r) ? DWARF_FR0 + frOf(r) : r; }
 
-// The frame from the CFA down: pr (with calls), the used r8-r14, the used
-// fr12-fr15 by single words, locals, the outgoing arguments at sp. Pushes
-// and pops through r15 need no displacements, a large local area adjusts
-// r15 through r3 (no argument or result register).
+// The frame from the CFA down: the used r8-r14, the used fr12-fr15 by
+// single words, pr (with calls), locals, the outgoing arguments at sp.
+// Pushes and pops through r15 need no displacements, a large local area
+// adjusts r15 through r3 (no argument or result register); the last pop,
+// a register's, fits the delay slot of rts.
 void SH4::finalize(MFunc& f) {
   Vec<u32> uses, defs;
   bool clob;
@@ -183,11 +184,6 @@ void SH4::finalize(MFunc& f) {
     };
     Vec<MInst> pro;
     i64 at = 0;
-    if (pr) {
-      at += 4;
-      pro.push(cfiDef(mP(PUSHPR), at));
-      pro.push(cfi(CFI_SAVE, DWARF_PR, -at));
-    }
     for (u32 r : saved) {
       MInst m = mP(PUSH);
       m.nu = 1;
@@ -204,10 +200,20 @@ void SH4::finalize(MFunc& f) {
         pro.push(cfiDef(m, at));
         pro.push(cfi(CFI_SAVE, DWARF_FR0 + (u32)m.imm, -at));
       }
+    if (pr) {
+      at += 4;
+      pro.push(cfiDef(mP(PUSHPR), at));
+      pro.push(cfi(CFI_SAVE, DWARF_PR, -at));
+    }
     if (L) { MInst a = mP(SPADJ); a.imm = -L; pro.push(cfiDef(a, F)); }
     insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
       i64 at = P;
       if (L) { MInst a = mP(SPADJ); a.imm = L; epi.push(cfiDef(a, at)); }
+      if (pr) {
+        at -= 4;
+        epi.push(cfiDef(mP(POPPR), at));
+        epi.push(cfi(CFI_RESTORE, DWARF_PR, 0));
+      }
       for (u32 k = fsaved.n; k-- > 0;)
         for (u32 h = 2; h-- > 0;) {
           MInst m = mP(FPOP);
@@ -223,10 +229,6 @@ void SH4::finalize(MFunc& f) {
         at -= 4;
         epi.push(cfiDef(m, at));
         epi.push(cfi(CFI_RESTORE, dwarfReg(saved[k]), 0));
-      }
-      if (pr) {
-        epi.push(cfiDef(mP(POPPR), 0));
-        epi.push(cfi(CFI_RESTORE, DWARF_PR, 0));
       }
     });
   }
@@ -413,7 +415,8 @@ struct ShEmitter : Emitter {
   }
   // a skip of the next instruction(s): bt or bf to pc + 4 + 2 * disp
   void bcond(bool t, i64 disp) { h((t ? 0x8900 : 0x8B00) | ((u32)disp & 0xff)); }
-  // braf to dest with the offset built in r0 (mov sign extends, or does not)
+  // braf to dest with the offset built in r0 (mov sign extends, or does
+  // not), its delay slot follows
   void far(i64 dest, i64 at) {
     i64 v = dest - (at + 14);
     if (v < -(1 << 23) || v >= (1 << 23)) fatal("branch out of range in '%s'", S(f.name));
@@ -423,7 +426,6 @@ struct ShEmitter : Emitter {
     h(0x4018);
     h(0xCB00 | ((u32)v & 0xff));
     h(0x0023);
-    h(0x0009);
   }
   // shifts by constants: shll/shlr by 1, 2, 8, 16 when two do it, else
   // shld/shad by r0
@@ -609,12 +611,14 @@ struct ShEmitter : Emitter {
       }
       bcond(!t, 6);
       far(to, here + 2);
+      h(0x0009);
       break;
     }
     case P_J: {
       i64 to = target(m);
-      if (st == 0) { h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff)); h(0x0009); break; }
-      far(to, here);
+      if (st == 0) h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff));
+      else far(to, here);
+      if (!(m.imm & 1)) h(0x0009);
       break;
     }
     case LDB: case LDW: case LDL: case LDUB: case LDUW: case STB: case STW: case STL:
@@ -687,10 +691,11 @@ struct ShEmitter : Emitter {
       h(0xF008 | frOf(d) << 8);
       break;
     case P_LA: case P_LAF: case P_LAB: litLoad(d, false); break;
-    case P_JR: h(0x402B | d << 8); h(0x0009); break;
-    case P_CALLR: h(0x400B | d << 8); h(0x0009); break;
-    case P_CALL: litLoad(R0, false); h(0x400B); h(0x0009); break;
-    case P_RET: h(0x000B); h(0x0009); break;
+    // a nop in the delay slot unless filled
+    case P_JR: h(0x402B | d << 8); if (!(m.imm & 1)) h(0x0009); break;
+    case P_CALLR: h(0x400B | d << 8); if (!(m.imm & 1)) h(0x0009); break;
+    case P_CALL: litLoad(R0, false); h(0x400B); if (!(m.imm & 1)) h(0x0009); break;
+    case P_RET: h(0x000B); if (!(m.imm & 1)) h(0x0009); break;
     case P_ENTRY: case P_CFI: break;
     default: fatal("internal: cannot encode '%s'", names[m.op]);
     }
@@ -712,7 +717,71 @@ struct ShEmitter : Emitter {
     rel = r;
     return tmp.n;
   }
-  static bool barrier(const MInst& m) { return !(m.flags & MF_DBG) && (m.op == P_J || m.op == P_RET || m.op == P_JR); }
+  static bool transfer(const MInst& m) {
+    return !(m.flags & MF_DBG) && (m.op == P_J || m.op == P_RET || m.op == P_JR || m.op == P_CALL || m.op == P_CALLR);
+  }
+  static bool filled(const MInst& m) { return transfer(m) && (m.imm & 1); }
+  static bool barrier(const MInst& m) { return transfer(m) && m.op != P_CALL && m.op != P_CALLR; }
+
+  // one 16-bit instruction that may run in a delay slot: no transfer, no
+  // PC-relative load (slot illegal instructions), no r0 of its own, no pr
+  static bool slotable(const MInst& m) {
+    if (m.flags & MF_DBG || m.cfi & CFI_RESTATE) return false;
+    switch (m.op) {
+    case P_MV: return m.r[0] != m.r[1];
+    case P_FMV: return m.imm && m.r[0] != m.r[1];
+    case P_LI: return fits8(m.imm);
+    case ADDI: return m.r[0] == m.r[1] && fits8(m.imm) && m.imm;
+    case SPADJ: return fits8(m.imm) && m.imm;
+    case NEG: case NOT: case EXTSB: case EXTSW: case EXTUB: case EXTUW: case SWAPB: case SWAPW:
+    case PUSH: case POP: case FPUSH: case FPOP:
+      return true;
+    case ADD: case AND: case OR: case XOR: return m.r[0] == m.r[1] || m.r[0] == m.r[2];
+    case SUB: return m.r[0] == m.r[1];
+    case MOVT: return !m.imm;
+    case LDL: case STL: return !m.index && memDirect(m);
+    case LDB: case LDW: case STB: case STW: case FLDS: case FSTS: return !m.index && !m.imm;
+    default: return false;
+    }
+  }
+  // The delay slots of rts, jsr, jmp and bra take the instruction before
+  // (past debug markers and the call frame notes after it, which move
+  // along) when it is slotable, keeps r0 for a call or bra (their target
+  // or offset) and the register of jsr and jmp. The transfer is marked
+  // filled (imm bit 0); its CFI_RESTATE goes to the end of the slot.
+  void fill(u32 tb) {
+    Vec<MInst> moved, dbg;
+    for (u32 b = 0; b < tb; b++) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      i32 slot = -1;
+      for (u32 k = 0; k < in.n; k++) {
+        MInst& t = in[k];
+        if (!transfer(t)) continue;
+        i32 x = (i32)k - 1;
+        while (x >= 0 && ((in[(u32)x].flags & MF_DBG) || in[(u32)x].op == P_CFI)) x--;
+        if (x < 0 || x == slot || !slotable(in[(u32)x])) continue;
+        const MInst& m = in[(u32)x];
+        bool ok = true;
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
+          ok &= t.op == P_RET || m.r[j] != R0;
+          ok &= !((t.op == P_CALLR || t.op == P_JR) && j < m.nd && m.r[j] == t.r[0]);
+        }
+        if (!ok) continue;
+        moved.clear();
+        dbg.clear();
+        for (u32 j = (u32)x; j < k; j++) (in[j].flags & MF_DBG ? dbg : moved).push(in[j]);
+        MInst tr = t;
+        tr.imm |= 1;
+        if (tr.cfi & CFI_RESTATE) { tr.cfi &= ~CFI_RESTATE; moved.back().cfi |= CFI_RESTATE; }
+        u32 at = (u32)x;
+        for (const MInst& d : dbg) in[at++] = d;
+        in[at++] = tr;
+        slot = (i32)at;
+        for (const MInst& d : moved) in[at++] = d;
+        k = at - 1;
+      }
+    }
+  }
 
   // Literal pools after the code that loads from them (mov.l and mova reach
   // 1020 bytes forward), placed by maximal instruction sizes so that the
@@ -725,6 +794,7 @@ struct ShEmitter : Emitter {
     for (u32 b = 0; b < nb && tb == nb; b++)
       for (const MInst& m : f.blocks[b].insts)
         if (m.op == OP_TABLE) { tb = b; break; }
+    fill(tb);
     struct At { u32 b, j; };
     Vec<At> flat;
     for (u32 b = 0; b < tb; b++)
@@ -733,6 +803,17 @@ struct ShEmitter : Emitter {
     Vec<u32> size;
     size.resize(n);
     for (u32 k = 0; k < n; k++) size[k] = maxSize(f.blocks[flat[k].b].insts[flat[k].j]);
+    // the slot after a filled transfer stays with it, after a filled jump
+    // it ends the code that falls through
+    Vec<u8> glue, bar;
+    glue.resize(n);
+    bar.resize(n);
+    for (u32 k = 0; k < n; k++) {
+      const MInst& m = f.blocks[flat[k].b].insts[flat[k].j];
+      const MInst* p = k ? &f.blocks[flat[k - 1].b].insts[flat[k - 1].j] : nullptr;
+      glue[k] = p && filled(*p);
+      bar[k] = (barrier(m) && !filled(m)) || (glue[k] && barrier(*p));
+    }
     struct Pend { Lit l; i64 ref; u32 off; };
     Vec<Pend> pend;
     u32 pbytes = 0;
@@ -769,11 +850,13 @@ struct ShEmitter : Emitter {
     for (u32 k = 0; k < n; k++) {
       Lit l;
       bool has = litOf(inst(k), l) && !(inst(k).flags & MF_DBG);
-      // the pending pool must still reach past k, else an island before it
-      if (pend.n && lastReal >= 0) {
+      // the pending pool must still reach past k (and its slot), else an
+      // island before it
+      if (pend.n && lastReal >= 0 && !glue[k]) {
         copy(ahead);
         if (has && find(l, pend) < 0) ahead.push(Pend{l, pos, pbytes});
-        if (!fits(pos + size[k], ahead)) dump((u32)lastReal, !barrier(inst((u32)lastReal)));
+        i64 sz = size[k] + (k + 1 < n && glue[k + 1] ? size[k + 1] : 0);
+        if (!fits(pos + sz, ahead)) dump((u32)lastReal, !bar[(u32)lastReal]);
       }
       if (has) {
         i32 e = find(l, pend);
@@ -783,7 +866,7 @@ struct ShEmitter : Emitter {
       }
       pos += size[k];
       if (!(inst(k).flags & MF_DBG)) lastReal = (i32)k;
-      if (!barrier(inst(k)) || !pend.n) continue;
+      if (!bar[k] || !pend.n) continue;
       // postponed to the next transfer when everything reaches it
       copy(ahead);
       u32 ab = pbytes;
@@ -793,11 +876,11 @@ struct ShEmitter : Emitter {
         Lit x;
         if (litOf(inst(j), x) && !(inst(j).flags & MF_DBG) && find(x, ahead) < 0) { ahead.push(Pend{x, s, ab}); ab += x.size(); }
         s += size[j];
-        if (barrier(inst(j))) break;
+        if (bar[j]) break;
       }
       if (j == n || !fits(s, ahead)) dump(k, false);
     }
-    if (pend.n) dump((u32)lastReal, !barrier(inst((u32)lastReal)));
+    if (pend.n) dump((u32)lastReal, !bar[(u32)lastReal]);
     // the pools into the blocks, from the last on
     for (u32 p = pools.n; p-- > 0;) {
       At at = flat[after[p]];

@@ -1273,9 +1273,14 @@ without a test toolchain here, the JIT on an SH-4 host):
   tables after the code are aligned to 4 bytes.
 - Branches: `bt`/`bf` (no delay slot) reach 256 bytes, beyond the inverse
   over `bra` (4 KB), beyond that over `braf` with the offset built in r0
-  (`mov #`, `shll8`, `or #`: 8 MB); delay slots of `bra`, `braf`, `jmp`,
-  `jsr` and `rts` hold `nop`. Selects are a move skipped by `bt`/`bf`,
-  compare values `movt` or `negc`.
+  (`mov #`, `shll8`, `or #`: 8 MB). The delay slots of `bra`, `braf`,
+  `jmp`, `jsr` and `rts` take the instruction before them when it is one
+  16-bit instruction that may run there (no transfer or PC-relative load,
+  the slot illegal ones; no r0 for a call or jump, none writing the
+  register of `jsr`/`jmp`, no pr for `rts`), else a `nop`: argument moves,
+  result moves and the last pop of an epilogue (pr is pushed last, popped
+  first). Selects are a move skipped by `bt`/`bf`, compare values `movt`
+  or `negc`.
 - FPU: FPSCR.SZ stays 0 (doubles move as two singles, low word at the
   lower address on little endian); PR is 1, double precision, at entries,
   calls, returns and block boundaries (the ABI's and the kernel's
@@ -1299,7 +1304,8 @@ without a test toolchain here, the JIT on an SH-4 host):
   their alignment allows (1 byte, 2, 4 and 8 bytes aligned) in r0/r1,
   others through memory at r2 (rivr's several results: r0, r1, dr0, dr2).
   Callee saved r8-r14, fr12-fr15, pushed with pr through `@-r15` and
-  popped through `@r15+` (shrink-wrapped). 8-byte scalars are 4-byte
+  popped through `@r15+` (shrink-wrapped, the call frame notes of a pop in
+  a delay slot follow it). 8-byte scalars are 4-byte
   aligned in structs (`Target::maxAlign`), the tests print such sizes from
   `tests/NAME.sh4.expect`.
 - `trapa #0x1f` system calls (the unified trap of the kernel's
