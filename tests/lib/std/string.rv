@@ -1,0 +1,10 @@
+// rivr - std.string: NUL-terminated strings
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// the bytes before the terminating 0
+pub fn i64 str_len(*u8 s) {
+    i64 i = 0;
+    while s[i] != 0 { i += 1; }
+    i
+}

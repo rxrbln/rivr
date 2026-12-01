@@ -57,7 +57,7 @@ fn main() {
     println(larger<u8>(200, 7) as i64);
     println(larger<f64>(2.5, -1.0) as i64);
     Pair<*u8> q = pair<*u8>("x", "yz");
-    println(strlen(q.a) + strlen(q.b));
+    println(str_len(q.a) + str_len(q.b));
     println(convert<f64, i32>(-7.9) as i64);
     println(power<i64>(3, 4));
     println((power<f64>(0.5, 3) * 1000.0) as i64);

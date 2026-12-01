@@ -1,17 +1,11 @@
 // search loops with early exits (vectorized where the unit has lane
-// compares): string compare and length, bounded searches of halves and
+// compares): string compare and std.string's length, bounded searches of halves and
 // words, and strings ending right before a page without access, which a
 // vector load must never touch
 fn i32 str_cmp(*u8 a, *u8 b) {
     i64 i = 0;
     while a[i] != 0 && a[i] == b[i] { i += 1; }
     a[i] as i32 - b[i] as i32
-}
-
-fn i64 str_len(*u8 s) {
-    i64 i = 0;
-    while s[i] != 0 { i += 1; }
-    i
 }
 
 fn i64 find16(*u16 p, i64 n, u16 x) {

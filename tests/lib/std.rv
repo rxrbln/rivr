@@ -1,19 +1,14 @@
-// rivr - minimal Linux runtime written in rivr: strings and printing, on
-// std.io (read, write) and std.sys (exit, alloc, free)
+// rivr - minimal Linux runtime written in rivr: printing, on std.io (read,
+// write), std.sys (exit, alloc, free) and std.string (str_len)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.io;
+import std.string;
 import std.sys;
 
-pub fn i64 strlen(*u8 s) {
-    i64 n = 0;
-    while s[n] != 0 { n += 1; }
-    return n;
-}
-
 pub fn puts(*u8 s) {
-    write(1, s, strlen(s));
+    write(1, s, str_len(s));
 }
 
 pub fn putc(u8 c) {
