@@ -208,7 +208,8 @@ struct Sel : ISel {
     MInst m;
     Mem x = memOf(i->args[0], i->size);
     u32 rv = 0;
-    bool imm = !isFloatTy(val->ty) && isC(val);
+    // an index of a global would be the first operand (r[0], index 0 is none)
+    bool imm = !isFloatTy(val->ty) && isC(val) && !(x.data && x.index);
     if (isFloatTy(val->ty)) { m.op = i->size == 4 ? FSTS : FSTD; rv = reg(val); }
     else if (imm) { m.op = i->size == 1 ? STI8 : i->size == 2 ? STI16 : STI32; m.aux = (u32)val->imm; }
     else { m.op = i->size == 1 ? ST8 : i->size == 2 ? ST16 : ST32; rv = i->size == 1 ? dr(val) : reg(val); }
