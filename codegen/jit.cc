@@ -38,6 +38,8 @@ const char* hostTarget() {
   return "mips";
 #elif defined(__mips__) && _MIPS_SIM == _ABIO32 && !defined(__mips_soft_float)
   return "mipsel";
+#elif defined(__SH4__) && defined(__LITTLE_ENDIAN__)
+  return "sh4";
 #else
   return nullptr;
 #endif

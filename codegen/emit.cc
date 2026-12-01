@@ -67,6 +67,7 @@ void Emitter::fallthrough() {
 
 void Emitter::run() {
   fallthrough();
+  prepare();
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
   pad.resize(nb);
@@ -302,5 +303,6 @@ Target* targetByName(const std::string& name) {
   if (name == "sparc") return targetSPARC();
   if (name == "sparc64") return targetSPARC64();
   if (name == "m68k") return targetM68K();
+  if (name == "sh4") return targetSH4();
   return nullptr;
 }

@@ -33,8 +33,14 @@
 // and Linux m68k (gcc's m68k/linux.h: everything on the stack in words,
 // aggregates as their memory image, below a word right-justified; results
 // in d0/d1 or fp0, pointers in a0 as well, aggregates of 1, 2, 4 or 8 bytes
-// in d0/d1, one float field in fp0, others through memory at a1). Union
-// fields overlap; RISC-V never passes unions in float registers.
+// in d0/d1, one float field in fp0, others through memory at a1) and Linux
+// SH-4 (gcc's sh.cc: words in r4-r7, singles in fr4-fr11 with the pair's
+// halves swapped on little endian, doubles in dr4-dr10; an argument that
+// does not fit whole into the rest goes on the stack, the later ones may
+// still take registers; aggregates as words, a record of one float as that
+// float; results in r0/r1, fr0 or dr0, aggregates of an integer mode
+// there, others through memory at r2). Union fields overlap; RISC-V never
+// passes unions in float registers.
 #include "abi.h"
 
 namespace {
@@ -276,6 +282,15 @@ struct Abi {
       m68kImage(a, p);
       for (u32 k = 0; k < p.pieces.n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
       return;
+    case CC_SH4: {
+      // gcc gives a record of one float that float's mode
+      u32 s;
+      if (!a.unions && homogeneous(a, 1, s)) { floatPieces(1, s, p); sh4Float(s == 4); return; }
+      u32 w = (a.size + 3) / 4;
+      for (u32 k = 0; k < w; k++) p.pieces.push(piece(IT_W, 4, false, 4 * k));
+      sh4Words(w);
+      return;
+    }
     default:  // CC_PPC32, CC_SPARC32
       indirect(p);
       return;
@@ -419,6 +434,29 @@ struct Abi {
     loc(sig.locs, true, isFloatTy(t), 0, (i32)st);
     st += t == IT_F64 ? 8 : 4;
   }
+  // SH-4: n words in r4 + g on, all of them, else on the stack (a later
+  // argument may still take the registers left); reg is the register
+  void sh4Words(u32 n) {
+    if (g + n <= 4) {
+      for (u32 k = 0; k < n; k++) loc(sig.locs, false, false, 4 + g++, 0);
+      return;
+    }
+    for (u32 k = 0; k < n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+  }
+  // SH-4 floats, fr counts singles: a single in fr4 + (fr ^ 1), a double in
+  // the next even pair (sh_round_reg while below fr12), else on the stack
+  void sh4Float(bool single) {
+    if (single && fr < 8) {
+      loc(sig.locs, false, true, 4 + (fr++ ^ 1), 0);
+      sig.locs.back().single = true;
+      return;
+    }
+    u32 r = fr < 8 ? fr + (fr & 1) : fr;
+    if (!single && r + 2 <= 8) { loc(sig.locs, false, true, 4 + r, 0); fr = r + 2; return; }
+    loc(sig.locs, true, true, 0, (i32)st);
+    sig.locs.back().single = single;
+    st += single ? 4 : 8;
+  }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
   void ia64Slot(bool fp) {
@@ -459,6 +497,11 @@ struct Abi {
     case CC_M68K:
       p.pieces.push(x);
       m68k(ty);
+      return;
+    case CC_SH4:
+      p.pieces.push(x);
+      if (fp) sh4Float(ty == IT_F32);
+      else sh4Words(ty == IT_I64 ? 2 : 1);
       return;
     case CC_IA64:
       p.pieces.push(x);
@@ -605,6 +648,15 @@ struct Abi {
       if (a.size != 1 && a.size != 2 && a.size != 4 && a.size != 8) return false;
       m68kImage(a, p);
       return true;
+    // gcc's modes: one float's, or an integer mode of the size that the
+    // alignment allows (STRICT_ALIGNMENT), in r0/r1; BLKmode in memory
+    case CC_SH4: {
+      u32 s;
+      if (!a.unions && homogeneous(a, 1, s)) { floatPieces(1, s, p); return true; }
+      if (a.size != 1 && !(a.size == 2 && a.align >= 2) && !((a.size == 4 || a.size == 8) && a.align >= 4)) return false;
+      for (u32 k = 0; k < (a.size + 3) / 4; k++) p.pieces.push(piece(IT_W, a.size < 4 ? (u8)a.size : 4, false, 4 * k));
+      return true;
+    }
     default:
       return false;
     }
@@ -612,11 +664,12 @@ struct Abi {
   // several results (rivr's own): each in the next result register, the
   // integers after the C ones in the further argument registers (x86-64
   // rax, rdx, rdi, rsi, rcx, r8, r9; AArch64 x0-x7, RISC-V a0-a7, PowerPC
-  // r3-r10, IA-64 r8-r11, Alpha $0 and a0-a5, m68k d0, d1), floats in the
-  // float argument registers (IA-64 f8-f15, Alpha $f0, $f1, $f16-$f21, m68k
-  // fp0, fp1); more, or 64-bit integers of 32-bit targets, through memory
+  // r3-r10, IA-64 r8-r11, Alpha $0 and a0-a5, m68k d0, d1, SH-4 r0, r1),
+  // floats in the float argument registers (IA-64 f8-f15, Alpha $f0, $f1,
+  // $f16-$f21, m68k fp0, fp1, SH-4 dr0, dr2); more, or 64-bit integers of
+  // 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
-    bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K;
+    bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K || M.cc == CC_SH4;
     u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 ? 4 : sparc ? 6 : m68k ? 2 : 8;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
@@ -647,6 +700,7 @@ struct Abi {
         // SPARC V8: the word at 64(%sp), its reg the result size (the caller's unimp)
         else if (M.cc == CC_SPARC32) loc(sig.locs, true, false, ret.size & 0xfff, 64);
         else if (M.cc == CC_M68K) loc(sig.locs, false, false, 0, 0);  // a1
+        else if (M.cc == CC_SH4) loc(sig.locs, false, false, 2, 0);   // r2
         else { AbiPart tmp; scalar(IT_W, tmp); }
       }
     } else if (ret.ty != IT_VOID) {
@@ -676,7 +730,8 @@ struct Abi {
     else sig.argStack = st;
     // result words: integers and floats in their result registers; a pair's
     // low word first, in the higher register on big endian; SPARC numbers
-    // singles (doubles in even pairs), V9 aggregates by offset
+    // singles (doubles in even pairs), V9 aggregates by offset; SH-4 too
+    // (registers are numbered, not counted, see sh4Words)
     u32 ri = 0, rf = 0;
     vfp = 0;
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, at = M.cc == CC_SPARC64 && !ret.multi;
@@ -692,7 +747,7 @@ struct Abi {
       if (fp && M.cc == CC_AAPCS32) { vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size); continue; }
       u32 r = fp ? rf++ : ri++;
       if (at) r = fp ? x.off / 4 : x.off / 8;
-      else if (sparc && fp) r *= 2;
+      else if ((sparc || M.cc == CC_SH4) && fp) r *= 2;
       loc(sig.rets, false, fp, r, 0);
       sig.rets.back().ptr = ret.ptr;
     }

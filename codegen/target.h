@@ -256,6 +256,7 @@ Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetSPARC();
 Target* targetSPARC64();
 Target* targetM68K();
+Target* targetSH4();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

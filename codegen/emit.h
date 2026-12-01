@@ -37,6 +37,9 @@ struct Emitter {
   virtual u32 loopLine() { return 0; }
   virtual u32 loopPad() { return 0; }
   virtual void nops(u32 bytes) { (void)bytes; }
+  // after fallthrough(), before the layout: code the target inserts
+  // (SuperH literal pools)
+  virtual void prepare() {}
 
   void b8(u32 v) { buf->push((u8)v); }
   void b16(u32 v) { putN(*buf, v, 2, be); }
