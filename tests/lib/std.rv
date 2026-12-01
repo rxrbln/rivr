@@ -1,5 +1,6 @@
-// rivr - minimal Linux runtime written in rivr: printing, on std.io (read,
-// write), std.sys (exit, alloc, free) and std.string (strlen, strcmp)
+// rivr - minimal Linux runtime written in rivr: printing, on std.io (open,
+// close, read, write), std.sys (exit, alloc, free) and std.string
+// (strlen, strcmp)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

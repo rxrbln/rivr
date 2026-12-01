@@ -673,7 +673,7 @@ Working end to end on all targets:
 - A built-in linker that writes static ELF32 or ELF64 executables in either
   byte order (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr: printing on `std.io`
-  (`read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
+  (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and

@@ -1,5 +1,6 @@
 // std.io and std.sys on each target's system calls: reads and writes of a
-// closed descriptor fail with -EBADF, memory from alloc is usable and
+// closed descriptor fail with -EBADF, files open (or -ENOENT), read,
+// write and close (twice: -EBADF), memory from alloc is usable and
 // returned by free, pages map, protect and unmap (a misaligned address is
 // -EINVAL)
 fn main() {
@@ -7,6 +8,15 @@ fn main() {
     println(read(-1, &b[0], 4));
     println(write(-1, &b[0], 4));
     println(write(1, "ok\n", 3));
+    i64 z = open("/dev/zero", O_RDONLY, 0);
+    b[2] = 7;
+    println(if z >= 0 { read(z, &b[0], 4) + b[2] as i64 } else z);
+    println(close(z));
+    println(close(z));
+    i64 d = open("/dev/null", O_WRONLY | O_APPEND, 0);
+    println(write(d, "abc", 3));
+    println(close(d));
+    println(open("/nonexistent/rivr", O_RDONLY, 0));
     *u8 p = alloc(100000);
     for (i64 i = 0; i < 100000; i += 1) { p[i] = (i * 7) as u8; }
     i64 s = 0;
