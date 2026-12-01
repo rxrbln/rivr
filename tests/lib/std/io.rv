@@ -4,13 +4,8 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-// open's flags (the same on every target here)
-pub const i64 O_RDONLY = 0;
-pub const i64 O_WRONLY = 1;
-pub const i64 O_RDWR = 2;
-pub const i64 O_CREAT = 0x40;
-pub const i64 O_TRUNC = 0x200;
-pub const i64 O_APPEND = 0x400;
+// open's flags (O_RDONLY, O_CREAT, ...) are the target's, from
+// tests/lib/sys/TARGET.rv
 
 // the file at path (relative to the working directory), mode for a new one
 pub fn i64 open(*u8 path, i64 flags, i64 mode) { syscall(NR_OPENAT, -100, path, flags, mode) }
