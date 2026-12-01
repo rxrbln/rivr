@@ -1,0 +1,82 @@
+// rivr - PA-RISC target: PA-RISC 1.1 with the 32-bit Linux hppa ABI
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace hppa {
+
+enum Reg : u32 {
+  R0 = 0, R1 = 1, RP = 2, R3 = 3, R18 = 18, R19 = 19, R20 = 20, R21 = 21, R22 = 22,
+  R23 = 23, R26 = 26, DP = 27, RET0 = 28, RET1 = 29, SP = 30, R31 = 31,
+  F0 = 64, FR4 = 68, FR30 = 94, FR31 = 95,  // fr0..fr31 as their own class (fr0-fr3: status)
+};
+
+// r[0] is the destination of instructions that have one
+enum Op : u16 {
+  ADD, SUB, AND, OR, XOR, ANDCM,         // d, a, b: d = a op b, andcm a & ~b
+  SH1ADD, SH2ADD, SH3ADD,                // d, a, b: d = (a << n) + b
+  LDO,                                   // d, a, imm: d = a + imm (any 32-bit imm)
+  LI,                                    // d, imm
+  SUBI,                                  // d, a, imm: d = imm - a (11 bits)
+  SHLI, SHRLI, SHRAI,                    // d, a, imm: zdep, extru, extrs
+  EXTRU, EXTRS,                          // d, a, imm = pos | len << 8: the field ending at big-endian bit pos
+  DEPI0, DEPI1,                          // d, a, imm = pos | len << 8: a with the field cleared or set
+  ROTRI,                                 // d, a, imm: shd a, a, imm
+  SHLV, SHRLV, SHRAV, ROTRV, ROTLV,      // d, a, b: by the shift amount register, r1 temporary
+  BSWAP16, BSWAP32,                      // d, a
+  SETC,                                  // d, a, b; aux = Cond: d = a cond b
+  SETCI,                                 // d, a, imm; aux = Cond: d = a cond imm (11 bits)
+  CMPB,                                  // a, b; aux = Cond, sym = block: branch if a cond b
+  CMPIB,                                 // a, imm; aux = Cond, sym = block: branch if a cond imm (5 bits)
+  LDB, LDH, LDW,                         // d, base, imm (zero extending)
+  STB, STH, STW,                         // base, val, imm
+  FLDW, FLDD, FSTW, FSTD,                // like the integer loads and stores; singles in the left half
+  FADD, FSUB, FMPY, FDIV,                // d, a, b; imm = 1 for double precision
+  FABS, FSQRT,                           // d, a; imm = 1 for double precision
+  FCNV,                                  // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
+  XMPYU,                                 // d, a: the 64-bit product of a's halves
+  FSET,                                  // d, a, b; aux = float condition: d = a cond b
+  FBR,                                   // a, b; aux = float condition, sym = block
+  P_MV, P_FMV, P_LA, P_LAF, P_LAB,       // copies; d = address of data, function, block sym
+  P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY, P_SC,
+  OP_COUNT
+};
+
+// integer conditions of compares, branches and compare-and-clear
+enum Cond : u8 { C_EQ, C_NE, C_LT, C_GE, C_LE, C_GT, C_LTU, C_GEU, C_LEU, C_GTU };
+// float compare conditions: the relations that satisfy them (fcmp's c field,
+// quiet forms): greater 16, less 8, equal 4, unordered 2
+enum FCond : u8 { FC_EQ = 4, FC_LT = 8, FC_LE = 12, FC_NE = 26 };
+
+const u32 NARG = 4;  // argument words in r26..r23 and fr4..fr7
+
+enum RelKind : u16 { REL_PCREL17, REL_ABS_LR };
+
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mMV(u32 d, u32 s) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+struct HPPA : Target {
+  HPPA();
+  u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
+};
+
+} // namespace hppa

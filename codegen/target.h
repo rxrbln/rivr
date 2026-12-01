@@ -194,6 +194,8 @@ struct Target {
   u32 dwarfSP = 0, dwarfRA = 0;
   i32 cfaEntry = 0;
   bool raOnStack = false;
+  // the stack grows upward (PA-RISC): the prologue adds the frame to SP
+  bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   // function values are descriptors (entry, gp), in data by elfFptrWord
@@ -256,6 +258,7 @@ Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetSPARC();
 Target* targetSPARC64();
 Target* targetM68K();
+Target* targetHPPA();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

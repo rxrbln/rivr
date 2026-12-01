@@ -76,6 +76,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
 | `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
+| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -692,10 +693,10 @@ Working end to end on all targets:
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
-  both byte orders, `sparclinux.rv` for SPARC), with the `open` and `mmap`
+  both byte orders, `sparclinux.rv` for SPARC, `hppa.rv` for PA-RISC), with the `open` and `mmap`
   flags (`O_RDONLY` .. `O_APPEND`, `MAP_PRIVATE`, `MAP_ANONYMOUS`), which
   differ between architectures (`flags.rv` of asm-generic, Alpha its own,
-  MIPS `mipsflags.rv`, SPARC `sparcflags.rv`); addresses the kernel
+  MIPS `mipsflags.rv`, SPARC `sparcflags.rv`, PA-RISC in `hppa.rv`); addresses the kernel
   returns become pointers through `usize`. System calls return `-errno` on
   every target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
@@ -1249,6 +1250,82 @@ without a test toolchain here, no JIT):
   words (and bit casts of a pair to a double and back are the pair), on
   every 32-bit target: no float register, so the bits stay exact.
 
+PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
+32-bit Linux hppa runtime as Debian's port uses it):
+
+- Registers: r3-r18 and fr12-fr21 callee saved; r20-r26, r28, r29 and
+  fr4-fr11, fr22-fr29 allocated as caller saved; r1 is the temporary of
+  `addil` and of sequences the emitter expands (long displacements,
+  shifts by the shift amount register), r19 and r31 (and fr30, fr31) hold
+  spilled operands; rp, dp (r27) and sp are not allocated. fr0-fr3 hold
+  the float status.
+- Calls follow the 32-bit runtime: argument words 0-3 in r26-r23, later
+  ones at -36-4k(sp) in the caller's frame, 64-bit values in an even word
+  pair (low word in r26 or r24), doubles in fr5/fr7 and singles in
+  fr4-fr7 by word; results in r28 (r28/r29 high/low) or fr4; aggregates
+  up to 8 bytes right-justified in a word or pair, larger ones by
+  reference, results larger than 8 bytes through memory at r28; the
+  caller extends narrow integers by type. rivr's own several results use
+  r28, r29, r26 down to r21 and fr4-fr11.
+- The stack grows upward: a frame lies between the entry sp (the CFA)
+  and sp, in multiples of 64 bytes: saved registers at its bottom, then
+  the slots, the outgoing stack arguments and at the top the four
+  argument words' home and the 32-byte frame marker, where the callee
+  stores rp (-20(sp) of the caller). The prologue stores rp, raises sp by
+  `ldo` (`addil` for frames beyond 8 KB) and saves registers below it;
+  the epilogue restores them, lowers sp and reloads rp. Shrink-wrapped
+  like the other targets; the call frame information describes the CFA
+  as sp minus the frame (`DW_CFA_def_cfa_offset_sf`, `Target::stackUp`).
+- Delay slots and nullification: unconditional branches are `b,n`, their
+  delay slot nullified, so they need no `nop`; a forward compare and
+  branch (`cmpb`, `cmpib`) carries `,n`, so its delay slot is the
+  fall-through instruction itself (nullified when taken); a backward one
+  with `,n` runs a copy of its target's first instruction in its slot
+  (only when taken) and branches to the one after it, else it gets a
+  `nop`; out of the 12-bit range, the inverted condition skips a `b,n`.
+  Calls (`bl`), system calls (`ble 0x100(%sr2, %r0)`) and returns
+  (`bv %r0(%rp)`) take the instruction before them into their delay slot
+  when it is one word and touches neither rp, r31 nor r1 (a return the
+  epilogue's `ldo` of sp, after `rp` is reloaded), else a `nop`
+  (`bv,n` for returns). Booleans
+  and float compares use nullification within one machine instruction
+  (`cmpclr` then `ldi 1`; `fcmp`, `ftest`), never across instructions
+  register allocation could separate.
+- Addressing: absolute, `ldil`/`ldo` for addresses of data and
+  functions (32 bits cover the address space, so executables and the JIT
+  run at any address), loads and stores with 14-bit displacements, float
+  ones with 5-bit displacements (larger ones through r1); a global plus
+  a constant is `ldil L'g, %r1` and the access at `R'g(%r1)` (`MF_DATA`,
+  dhrystone 4% smaller, Richards 8%); no dp- or
+  r19-relative data. Jump tables get their address from `bl .+8` with the
+  privilege level in the link's low bits cleared.
+- Function values are entry addresses, which is what GNU ld writes for
+  plabels in static links; calls through function values decode a plabel
+  (bit 30 set: entry and r19 in a descriptor) like `$$dyncall`, so C
+  function pointers work too, and branch with `ble 0(%sr4, %r22)`.
+- Selection: `ldo` for additions of 14-bit constants, `sh1add`-`sh3add`
+  for shifted sums, `zdep`/`extru`/`extrs` for shifts by constants and
+  extensions, `extru` and `depi` for masks of one field of ones or zeros,
+  `shd` for rotates, the shift amount register (`mtsar`, `vshd`, `zvdep`,
+  `vextrs`) for shifts by registers, byte swaps by `shd` and `dep`
+  (`FT_BSWAP`), compare and branch with registers, r0 and 5-bit
+  immediates. Multiplication (`FT_MUL`) is `xmpyu` in the float unit: both
+  words through a stack slot, the 64-bit product back (also `MulHU` for
+  division by constants); constant products of up to four signed digits
+  become shifts and adds. Division and remainder are the generic helpers
+  (no `FT_DIV`). Float negation multiplies by -1 (PA 1.1 has no `fneg`);
+  integer and float values move between the register files through
+  memory; unsigned words convert to floats as the doubleword `0:x`.
+- System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
+  arguments in r26-r21; the kernel returns `-errno` in r28 itself.
+- ELF: `EM_PARISC` with `EFA_PARISC_1_1`; objects carry
+  `R_PARISC_PCREL17F`, `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
+- Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
+  instructions would fault); the instructions were checked against QEMU's
+  disassembler (`-d in_asm`). There is no PA-RISC linker or C compiler
+  here, so the `obj` mode is skipped unless `HPPA_CROSS` (default
+  `hppa-linux-gnu-`) names GNU tools.
+
 ## Building and testing
 
 ```
@@ -1295,6 +1372,8 @@ and `qemu-sparc64`.
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
+PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
+0xa0000000.
 
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
@@ -1305,9 +1384,9 @@ skipped; gdb and the JIT stay on the host.
 The run tests repeat in more modes:
 
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`,
-  `arm`, `sparc` and `m68k`, 1.5 GB for o32 MIPS), on every target: 256 GB,
-  for RISC-V 128 GB, below the end of user space with Sv39 paging. This
-  checks the code model that the JIT relies on.
+  `arm`, `sparc`, `m68k` and `hppa`, 1.5 GB for o32 MIPS), on every target:
+  256 GB, for RISC-V 128 GB, below the end of user space with Sv39 paging.
+  This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
   GNU ld and gcc of the cross toolchain in `$IA64_CROSS`; 32-bit SPARC
   only with a GNU ld in `$SPARC32_LD`, ld.lld has no `EM_SPARC`). In
@@ -2450,6 +2529,7 @@ fn i64 main() {
 | `codegen/mips/` | MIPS (o32, n64) instruction selection, frame layout, hazards, encoding |
 | `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
 | `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
+| `codegen/hppa/` | PA-RISC instruction selection, upward growing frames, delay slots, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2534,6 +2614,24 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
   four `mulx`. No hardware measurements yet.
+- PA-RISC, current scope: only PA-RISC 1.1 with the 32-bit runtime
+  (`hppa`), verified under qemu-hppa. Not checked against real hardware,
+  GNU ld or gcc (no PA-RISC toolchain here): the `obj` mode and the C ABI
+  test (`tests/obj/check.c`) have not run, the convention follows GCC's
+  `pa.cc` (`pa_function_arg`, `pa_function_value`) by reading; the JIT
+  host detection is in place but has not run; the DWARF register numbers
+  are GDB's (`hppa-linux-tdep.c`), not checked in a debugger. No indexed
+  loads (`ldwx,s`), `addib` loops or PA 2.0 instructions yet.
+- PA 2.0 wide mode (`hppa64`) is not implemented: Linux has no 64-bit
+  PA-RISC userland and qemu-hppa runs only the 32-bit ABI (narrow mode,
+  ELF32), so neither the 64-bit runtime (eight argument slots r26-r19 and
+  fr4-fr11, the 48-byte frame marker GCC allocates, the argument pointer
+  r29, function descriptors and gp in r27, `R_PARISC_DIR64`/`FPTR64`) nor
+  wide addressing could be verified. It would need either a 64-bit Linux
+  kernel booted in qemu-system-hppa (C3700, PA-8700) running a static
+  ELF64 executable, or a bare-metal harness under that firmware; a
+  narrow-mode run of 64-bit instructions (`-cpu pa-8700`) would check
+  the 64-bit arithmetic and encodings, but not wide addressing.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

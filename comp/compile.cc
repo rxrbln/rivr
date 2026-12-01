@@ -189,7 +189,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     checkDefined(mf, T, f);
     regalloc(mf, T);
     T.finalize(mf);
-    mf.cfaFromSP = mf.frameSize + T.cfaEntry;
+    mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
     if (opt.debug) debugLocations(mf, T);
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;
