@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa sh4 i860"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -63,7 +63,10 @@ runner() {
 	hppa) m=parisc ;;
 	sh4) m=sh4 ;;
 	i860) m=i860 ;;
+	hppa64) m=parisc64 ;;
 	esac
+	# "-": compile only, for targets nothing here runs (and those in NORUN)
+	case " $NORUN " in *" $1 "*) echo -; return ;; esac
 	# 32-bit ARM machines name their architecture version
 	hm=$(uname -m) rm=$REMOTE_M
 	case $hm in armv7*|armv8l) hm=arm ;; esac
@@ -73,15 +76,21 @@ runner() {
 	elif [ $m = i860 ]; then echo batch
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
 	elif [ $m = parisc ]; then echo qemu-hppa
+	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
+	# (tests/narrow.sh), else compile only
+	elif [ $m = parisc64 ] && qemu-hppa -cpu help 2>/dev/null | grep -q pa-8700; then echo tests/narrow.sh
+	elif [ $m = parisc64 ]; then echo -
 	else echo "qemu-$m"; fi
 }
 
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
-# MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000
+# MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
+# tests/narrow.sh gives it 2 GB of address space
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa|i860) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	hppa64) echo 0x40000000 ;;
 	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
@@ -133,7 +142,7 @@ vector_variants() {
 # and gcc in $I860_CROSS; the obj mode is left out where they are missing
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
-HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-}
+HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-} HPPA64_CROSS=${HPPA64_CROSS:-hppa64-linux-gnu-}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
 I860_CROSS=${I860_CROSS:-$HOME/src/i860/objs/install/bin}
 obj_ld() {
@@ -145,6 +154,7 @@ obj_ld() {
 	hppa) echo "${HPPA_CROSS}ld" ;;
 	sh4) echo "$SH4_LD" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
+	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -156,6 +166,7 @@ obj_cc() {
 	hppa) echo "${HPPA_CROSS}gcc" ;;
 	sh4) echo "$SH4_CC" ;;
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
+	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -212,6 +223,8 @@ run_test() {
 		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
+		[ "$RUN" = - ] && return 0
+		[ "$RUN" = tests/narrow.sh ] && grep -q "^// narrow: compile only" $t && return 0
 		# a batch runner runs the programs later, check_test compares them
 		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
@@ -272,6 +285,7 @@ run_batch() {
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
+	case $RUN in -) how=" (compile only)" ;; tests/narrow.sh) how=" (narrow mode)" ;; *) how= ;; esac
 	cpu=$(qemu_cpu $TARGET)
 	if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
 	for OPT in $OPTS; do
@@ -333,20 +347,20 @@ for TARGET in $TARGETS; do
 			fi
 		fi
 
-		echo "$TARGET $OPT: $pass passed, $fail failed"
+		echo "$TARGET $OPT$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
 		pass=0 fail=0
 		MODE=base
 		run_all
-		echo "$TARGET $OPT base $(high_base $TARGET): $pass passed, $fail failed"
+		echo "$TARGET $OPT base $(high_base $TARGET)$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
 		# every target feature replaced by the generic expansion
 		pass=0 fail=0
 		MODE=soft
 		run_all
-		echo "$TARGET $OPT soft: $pass passed, $fail failed"
+		echo "$TARGET $OPT soft$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
 		# with all optional ISA extensions (qemu's default CPUs have them)
@@ -377,7 +391,8 @@ for TARGET in $TARGETS; do
 
 		# relocatable objects: the programs through ld.lld, C calling a rivr
 		# library on every target, gcc and libc natively, and debug info
-		if [ -n "$(obj_ld $TARGET)" ] && command -v $(obj_ld $TARGET) > /dev/null; then
+		old=$(obj_ld $TARGET)
+		if [ -n "$old" ] && command -v ${old%% *} > /dev/null; then
 			pass=0 fail=0
 			MODE=obj
 			run_all
@@ -390,6 +405,8 @@ for TARGET in $TARGETS; do
 					if [ "$RUN" = batch ]; then
 						tests/$TARGET/batch.sh $OUT check > $OUT/batch-check.log 2>&1
 						code=$(cat $OUT/check.code 2> /dev/null || echo missing)
+					elif [ "$RUN" = - ]; then
+						code=0
 					else
 						$RUN $OUT/check
 						code=$?
@@ -421,7 +438,7 @@ for TARGET in $TARGETS; do
 					echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			fi
-			echo "$TARGET $OPT obj: $pass passed, $fail failed"
+			echo "$TARGET $OPT obj$how: $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))
 		fi
 
@@ -459,7 +476,7 @@ for TARGET in $TARGETS; do
 		pass=0 fail=0
 		MODE=
 		run_all
-		echo "$TARGET $OPT: $pass passed, $fail failed"
+		echo "$TARGET $OPT$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 	done
 done

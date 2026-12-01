@@ -187,6 +187,11 @@ __asm__(".globl __start\n__start:\n daddiu $sp, $sp, -16\n jal check\n move $4, 
 #else
 __asm__(".globl __start\n__start:\n addiu $sp, $sp, -16\n jal check\n move $4, $2\n li $2, 4001\n syscall\n");
 #endif
+#elif defined(__hppa__) && defined(__LP64__)
+// C code addresses data through gp (r27); a frame for check: the argument
+// home and the 48-byte frame marker of the 64-bit runtime
+__asm__(".globl _start\n_start:\n ldo 128(%sp),%sp\n ldil L%__gp,%r27\n ldo R%__gp(%r27),%r27\n"
+        " b,l check,%r2\n nop\n copy %r28,%r26\n ldi 1,%r20\n ble 0x100(%sr2,%r0)\n nop\n");
 #elif defined(__sparc__) && defined(__arch64__)
 // a frame: the window save area and argument words
 __asm__(".globl _start\n_start:\n add %sp, -192, %sp\n call check\n nop\n mov 1, %g1\n ta 0x6d\n");

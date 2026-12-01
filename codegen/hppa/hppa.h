@@ -1,4 +1,5 @@
-// rivr - PA-RISC target: PA-RISC 1.1 with the 32-bit Linux hppa ABI
+// rivr - PA-RISC targets: PA-RISC 1.1 with the 32-bit Linux hppa ABI, and
+// PA 2.0 wide mode with the 64-bit runtime (hppa64)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -12,30 +13,38 @@ enum Reg : u32 {
   F0 = 64, FR4 = 68, FR30 = 94, FR31 = 95,  // fr0..fr31 as their own class (fr0-fr3: status)
 };
 
-// r[0] is the destination of instructions that have one
+// r[0] is the destination of instructions that have one. hppa64: words are
+// doublewords, field positions count big-endian bits 0-63, singles live in
+// the right halves of the float registers (the 64-bit runtime's)
 enum Op : u16 {
   ADD, SUB, AND, OR, XOR, ANDCM,         // d, a, b: d = a op b, andcm a & ~b
   SH1ADD, SH2ADD, SH3ADD,                // d, a, b: d = (a << n) + b
   LDO,                                   // d, a, imm: d = a + imm (any 32-bit imm)
   LI,                                    // d, imm
   SUBI,                                  // d, a, imm: d = imm - a (11 bits)
-  SHLI, SHRLI, SHRAI,                    // d, a, imm: zdep, extru, extrs
+  SHLI, SHRLI, SHRAI,                    // d, a, imm: zdep, extru, extrs (hppa64: of doublewords)
   EXTRU, EXTRS,                          // d, a, imm = pos | len << 8: the field ending at big-endian bit pos
   DEPI0, DEPI1,                          // d, a, imm = pos | len << 8: a with the field cleared or set
-  ROTRI,                                 // d, a, imm: shd a, a, imm
-  SHLV, SHRLV, SHRAV, ROTRV, ROTLV,      // d, a, b: by the shift amount register, r1 temporary
-  BSWAP16, BSWAP32,                      // d, a
-  SETC,                                  // d, a, b; aux = Cond: d = a cond b
-  SETCI,                                 // d, a, imm; aux = Cond: d = a cond imm (11 bits)
-  CMPB,                                  // a, b; aux = Cond, sym = block: branch if a cond b
-  CMPIB,                                 // a, imm; aux = Cond, sym = block: branch if a cond imm (5 bits)
-  LDB, LDH, LDW,                         // d, base, imm (zero extending)
-  STB, STH, STW,                         // base, val, imm
-  FLDW, FLDD, FSTW, FSTD,                // like the integer loads and stores; singles in the left half
+  ROTRI,                                 // d, a, imm = count | 64 << 8 for doublewords: shd a, a, imm
+  SHLV, SHRLV, SHRAV, ROTRV, ROTLV,      // d, a, b: by the shift amount register, r1 temporary; aux 1 doublewords
+  BSWAP16, BSWAP32, BSWAP64,             // d, a
+  // compares: aux = Cond | C_DW for doublewords (hppa64), else of words
+  SETC,                                  // d, a, b: d = a cond b
+  SETCI,                                 // d, a, imm: d = a cond imm (11 bits)
+  SEL,                                   // d, x, y, a, imm: d = a cond imm (11 bits) ? x : y
+  CMPB,                                  // a, b; sym = block: branch if a cond b
+  CMPIB,                                 // a, imm; sym = block: branch if a cond imm (5 bits)
+  ADDIB,                                 // a (both), imm; aux = c | f << 3 (add conditions), sym = block
+  LDB, LDH, LDW, LDD,                    // d, base, imm (zero extending)
+  STB, STH, STW, STD,                    // base, val, imm
+                                         // aux 1 (also float ones): post-modify (,ma), r[1] (loads) or r[0] (stores) the
+                                         // base, defined and used, plus imm (5 bits) after the access
+  FLDW, FLDD, FSTW, FSTD,                // like the integer loads and stores
   FADD, FSUB, FMPY, FDIV,                // d, a, b; imm = 1 for double precision
-  FABS, FSQRT,                           // d, a; imm = 1 for double precision
+  FABS, FSQRT, FNEG,                     // d, a; imm = 1 for double precision (fneg: PA 2.0)
   FCNV,                                  // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
-  XMPYU,                                 // d, a: the 64-bit product of a's halves
+  XMPYU,                                 // d, a, b; imm: bit 0 a's right half, bit 1 b's: the 64-bit product
+  DIVS, DIVU, REMS, REMU,                // r28 = r26 op r25 by divide steps, r29 clobbered
   FSET,                                  // d, a, b; aux = float condition: d = a cond b
   FBR,                                   // a, b; aux = float condition, sym = block
   P_MV, P_FMV, P_LA, P_LAF, P_LAB,       // copies; d = address of data, function, block sym
@@ -45,13 +54,19 @@ enum Op : u16 {
 
 // integer conditions of compares, branches and compare-and-clear
 enum Cond : u8 { C_EQ, C_NE, C_LT, C_GE, C_LE, C_GT, C_LTU, C_GEU, C_LEU, C_GTU };
+const u32 C_DW = 16;  // with a Cond: a doubleword compare (the * conditions)
 // float compare conditions: the relations that satisfy them (fcmp's c field,
 // quiet forms): greater 16, less 8, equal 4, unordered 2
 enum FCond : u8 { FC_EQ = 4, FC_LT = 8, FC_LE = 12, FC_NE = 26 };
 
 const u32 NARG = 4;  // argument words in r26..r23 and fr4..fr7
+// sp offset of the frame marker's scratch area: a doubleword at -16 (32-bit,
+// as GCC), the 32 bytes from -48 (64-bit, below rp at -16)
+inline i64 scratchAt(bool w64) { return w64 ? -48 : -16; }
 
-enum RelKind : u16 { REL_PCREL17, REL_ABS_LR };
+// REL_PCREL22: b,l; REL_PCREL_LR: the addil of mfia, addil L', and an R'
+// field of 14 bits, relative to the mfia before it (hppa64)
+enum RelKind : u16 { REL_PCREL17, REL_ABS_LR, REL_PCREL22, REL_PCREL_LR };
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
 inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
@@ -60,13 +75,16 @@ inline MInst mMV(u32 d, u32 s) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
 struct HPPA : Target {
-  HPPA();
-  u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  explicit HPPA(bool wide);
+  bool w64;  // PA 2.0 wide mode, the 64-bit runtime
+  u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }
+  const char* helpers() override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
@@ -78,5 +96,21 @@ struct HPPA : Target {
   u8 symKind(u16 op) override;
   u32 dwarfReg(u32 r) override;
 };
+
+// the argument and result registers of aux masks: the integer ones, then
+// fr4-fr11 (32-bit: r26-r23, r28, r29, r22, r21; 64-bit: r26-r19, r28, r29)
+inline u32 maskInts(bool w64) { return w64 ? 10 : 8; }
+inline u32 maskReg(bool w64, u32 k) {
+  static const u32 r32[8] = {26, 25, 24, 23, RET0, RET1, R22, R21};
+  static const u32 r64[10] = {26, 25, 24, 23, 22, 21, 20, 19, RET0, RET1};
+  u32 n = maskInts(w64);
+  return k < n ? (w64 ? r64[k] : r32[k]) : FR4 + k - n;
+}
+inline u32 maskBit(bool w64, u32 r) {
+  if (r >= F0) return 1u << (maskInts(w64) + r - FR4);
+  for (u32 k = 0; k < maskInts(w64); k++)
+    if (maskReg(w64, k) == r) return 1u << k;
+  fatal("internal: r%u is no argument register", r);
+}
 
 } // namespace hppa

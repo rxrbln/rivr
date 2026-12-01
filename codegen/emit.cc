@@ -307,5 +307,6 @@ Target* targetByName(const std::string& name) {
   if (name == "hppa") return targetHPPA();
   if (name == "sh4") return targetSH4();
   if (name == "i860") return targetI860();
+  if (name == "hppa64") return targetHPPA64();
   return nullptr;
 }

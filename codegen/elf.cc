@@ -108,7 +108,7 @@ struct ElfFile {
     secs.push(Sec{nShs, SHT_STRTAB, 0, 0, 0, shstr.n, 0, 0, 1, 0, &shstr, false});
 
     Out img{Vec<u8>(), be, is64};
-    const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, 0};
+    const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, T.elfOsabi};
     for (u8 c : ident) img.u8_(c);
     img.u16_(type);
     img.u16_(T.elfMachine);

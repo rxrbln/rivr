@@ -1,0 +1,9 @@
+// rivr - Linux system call numbers and flags of 64-bit PA-RISC processes:
+// those of hppa.rv. A 64-bit kernel (CONFIG_64BIT) runs ELFCLASS64
+// executables in wide mode (asm/elf.h, start_thread in asm/processor.h)
+// and enters sys_call_table64 from the same gateway, ble 0x100(%sr2, %r0)
+// (kernel/syscall.S); the calls used here are "common" in syscall.tbl.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import hppa;

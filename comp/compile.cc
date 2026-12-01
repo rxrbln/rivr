@@ -233,8 +233,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (skind != RS_FDESC || o.fdesc[sym] >= 0) return;
     padTo(o.relro, alignUp(o.relro.n, 16));
     o.fdesc[sym] = (i64)o.relro.n;
-    o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n, RS_FUNC, sym, 0});
-    padTo(o.relro, o.relro.n + 16);
+    o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n + T.fdescEntry, RS_FUNC, sym, 0});
+    padTo(o.relro, o.relro.n + T.fdescEntry + 16);
   };
   for (u32 k = 0, n = o.dataRelocs.n; k < n; k++) desc(o.dataRelocs[k].skind, o.dataRelocs[k].sym);
   for (const Reloc& r : o.relocs) desc(r.skind, r.sym);
