@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, on x86-64) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -562,8 +562,8 @@ Working end to end on all targets:
   copying them, the guard dominates the loop.
 - Loop vectorizer (`-O2`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
-  loop. Its body must be one block of loads and stores of one lane type
-  (8 to 64-bit integers, `f32`, `f64`), lane operations and the
+  loop. Its body must be one block of loads and stores (8 to 64-bit
+  integers, or one of `f32` and `f64`), lane operations and the
   increment, without calls or values carried between iterations. The IR
   has vector types and `VLen`, `VLoad`, `VStore`, `VSplat`. Lane
   operations are the scalar operations with a vector type. A target
@@ -581,13 +581,32 @@ Working end to end on all targets:
     then one, then the original loop for the remainder. The copies are
     emitted one after another (the register need stays that of one) and
     reach their elements through displacements.
+  - Integer loops take the narrowest lanes, at least as wide as their
+    widest access, that compute every value as the scalar code does. An
+    interval analysis of the body's words decides it: sums, products,
+    logic and left shifts are exact modulo the lane width, right shifts
+    need operands that fit in it (before, `(a as u32 * b as u32) >> 8` of
+    16-bit `a` and `b` ran in 16-bit lanes and lost the product's high
+    half). `blend`'s `(t + (t >> 8)) >> 8` of
+    bytes takes 32-bit lanes, `planar_gray`'s sum of three products 16-bit
+    ones. On units with `VC_WIDEN` narrower loads extend into the lanes
+    and narrower stores truncate (x86: `pmovzx`/`pmovsx` from SSE4.1 on,
+    unpacking with zeros or the sign on SSE2; stores through packs with
+    signed saturation of lanes sign-extended from their low bits, or
+    AVX-512's `vpmov`, masked in the partial vector). Extensions narrower
+    than the lanes become a mask or two shifts, products by powers of two
+    (the constant on either side) shifts.
+  - Addresses index the counter plus a constant, `x - 1` or the
+    increment `x + 1` (a displacement); invariant arithmetic of the
+    header, a bound like `w - 1`, moves to the preheader.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
   - When arrays may overlap so that a store reaches a later element's
     load, or the unit needs aligned accesses, a check before the loop runs
     the scalar loop instead. Different stack slots and identical arrays
     need no check; a store ahead of a load of the same array (`a[i + 1] =
-    a[i]`) is never vectorized.
+    a[i]`) is never vectorized. Arrays of different element sizes must not
+    overlap at all from the first index on.
   - Vector values have no spill slots yet, so the vectorizer limits the
     vector values live at once to the unit's registers.
   - Lane operations are selected from a table (`ISel::vecForm` in
@@ -2621,9 +2640,9 @@ the compiler accepts), over 1 MiB of ASCII or mixed text (an eighth
 | Ryzen 9 9950X3D | ascii | count | lead | latin1 | valid ASCII | valid mixed |
 |-----------------|------:|------:|-----:|-------:|------------:|------------:|
 | rivr scalar | 5650 | 3530 | 4853 | 5628 | 5636 | 578 |
-| rivr SSE2 | 42228 | 3477 | 76875 | 5635 | 36555 | 691 |
-| rivr AVX2 | 64689 | 3393 | 79812 | 5670 | 64730 | 663 |
-| rivr AVX-512 | 80271 | 3492 | 83637 | 5618 | 73925 | 632 |
+| rivr SSE2 | 42228 | 3477 | 76875 | 47515 | 36555 | 691 |
+| rivr AVX2 | 64689 | 3393 | 79812 | 48408 | 64730 | 663 |
+| rivr AVX-512 | 80271 | 3492 | 83637 | 48154 | 73925 | 632 |
 | gcc 16.1 `-O2` | 5699 | 5724 | 4915 | 5663 | 5697 | 590 |
 | gcc `-O3 -march=native` | 176779 | 20634 | 83004 | 50724 | 182253 | 549 |
 | clang 23.1.2 `-O2` | 5313 | 5445 | 76154 | 47307 | 5314 | 570 |
@@ -2661,8 +2680,10 @@ What the numbers show:
   `vpcmpltb` also takes the `& 0x80` into a signed compare. SVE's
   first-faulting search (`setffr`, `rdffr`) is slower than NEON's at 128
   bits.
-- Not vectorized yet: sums over the elements (`count`) and loops over two
-  lane widths (`latin1`).
+- Loops over two lane widths compute in lanes of the wider one: `latin1`
+  runs at gcc `-O3`'s speed (bytes extended into 16-bit lanes, 47515 to
+  48408 MB/s, measured after the widening). Not vectorized yet: sums
+  over the elements (`count`).
 - The decoder of mixed text is scalar in both.
 
 ### Integer kernels
@@ -2691,7 +2712,24 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
 vectorizes the block sums and every image kernel (5 to 40 times the
-scalar code), rivr none of them yet (sums, two lane widths, selects).
+scalar code). rivr vectorizes the image kernels of one element stride
+and no selects, in lanes as wide as their values need (bytes extended,
+stored truncated), in Mpixel/s on the Ryzen:
+
+| Ryzen 9 9950X3D | planar-y | blend | blur |
+|-----------------|---------:|------:|-----:|
+| rivr scalar | 1963 | 1771 | 1101 |
+| rivr SSE2 | 1972 | 1781 | 4609 |
+| rivr AVX2 | 1975 | 7100 | 8583 |
+| rivr AVX-512 | 32920 | 22576 | 20674 |
+| gcc `-O3 -march=native` | 32610 | 19646 | 20061 |
+
+`blend` needs 32-bit lanes (`(t + (t >> 8)) >> 8` of a sum up to 130050),
+which SSE2 cannot multiply; `planar-y` 16-bit ones, but with its four
+constants it exceeds the eight vector registers of SSE2 and AVX2 (xmm6 to
+xmm13). `blur` reads three rows at `x - 1`, `x` and `x + 1` in 16-bit
+lanes. Not vectorized yet: sums (Adler-32), interleaved pixels
+(`rgba-y`, `ycbcr`) and selects (`adds`, `thresh`, `sobel`).
 What the scalar numbers show:
 
 - `adds`, `thresh` and `sobel` lost up to 10 times (388, 445 and 168 on
@@ -2942,6 +2980,31 @@ includes its compile-time evaluation, as does clang's (gcc `-O2
 -fno-inline` makes 50116 DMIPS, 2.68x tcc). With vectorization, clang
 `-O2` runs SciMark's Monte Carlo at 529 MFLOPS, a quarter of its scalar
 build.
+
+### Where the scalar code loses
+
+Measured on the Ryzen 9 9950X3D (one kernel per driver, `perf stat`
+cycles, instructions, taken branches, store-to-load forwards; causes
+confirmed by editing rivr's assembly or source where marked), rivr
+`-O2 --no-feature vec` against gcc 16.1 and clang 23.1.2 scalar builds,
+the largest gaps first:
+
+| Kernel | rivr | best C | Measured cause | Generic fix |
+|--------|-----:|-------:|----------------|-------------|
+| SciMark SOR | 1982 | 3904 (clang) | `Gi[j]` stored and loaded again by the next iteration: 190M store-to-load forwards for 192M elements (clang 20K), 16.6 against 8.35 cycles per element | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994), LLVM's LoopLoadElimination |
+| SciMark Monte Carlo | 1406 | 2109 (clang) | 15.2 against 10.1 cycles per sample: phi copies at the loop head, `setae`/`cmovne` for `+ (c as i32)`, the `i32` index sign-extended twice and selected at 64 bits in `random_next`; clang's code by hand: 10.3 | 32-bit forms where demanded bits allow, flags of `x - 1` for `x == 0`, `adc`/`sbb` for adding a condition, phi copy coalescing |
+| CoreMark workloads | 50.6k | 63k (clang) | clang 23 turns the bitwise CRC into a 256-entry table (64% of the gap to it); the matrix sums accumulate in memory, gcc keeps them in registers (C's type rules) | CRC recognition (Sarwate, CACM 1988), register promotion of stored locations (Lo et al., PLDI 1998) with a runtime overlap check |
+| UTF-8 count / lead / latin1 | 3341 / 4637 / 5340 | 6195 / 6169 / 9993 (clang) | one taken branch per byte (clang 0.25: unrolled by 4); latin1 bound at one iteration per cycle | runtime unrolling with a remainder loop (Davidson, Jinturkar 1995) |
+| Adler-32 sums | 2736 | 4786 (clang) | 10.9 against 5.75 instructions per byte: a live-out copy in the loop, `p + i` not hoisted, `m - k` recomputed; clang unrolled | runtime unrolling, copy placement, invariant address terms hoisted |
+| image blur / sobel | 1104 / 648 | 1589 / 885 | `2 * x` stays `mul const, x` and becomes `imul $2` (`x * 2` is a shift): constants on the right alone made blur 35% faster, Sobel 16%; Sobel reloads a spill per pixel | constants to the right of commutative operations and compares; live-range splitting |
+| image rgba-y / ycbcr | 1692 / 663 | 2140 / 797 | `base + ((i + c) << s)` not folded into displacements (`lea` per offset, -8% by hand), `imul $3` for an index | displacement folding in the address modes, `lea` and strength reduction for small constant products |
+| image thresh / adds | 3644 / 3188 | 5314 / 4402 (clang) | constants materialized per pixel, `cmov` of 255 and 0 where `sbb` does | invariant constants in the preheader, `select(c, -1, 0)` as `sbb` |
+| SciMark sparse | 7062 | 8421 (clang) | `row[r + 1]` loaded again as the next `row[r]`; clang's reuse in rivr's code by hand: -13.5% cycles, clang's speed | the same scalar replacement (here across a store that may alias: a check or a proof) |
+| LINPACK 100 unrolled | 8291 | 9416 (gcc) | `n % 4` by `idiv` (-3.5% of the solve with shifts: rivr divides by no constant without `idiv`), a float compare through `setcc`; gcc's clone for `incx = incy = 1` (inferred) | division by invariant integers (Granlund, Montgomery, PLDI 1994), branches on float compares, function specialization |
+
+Not explained yet: 2.46M branch misses in rivr's SOR (gcc 54K, the same
+loop shape), the last 9% of `rgba-y`, CoreMark's state machine (+15% for
+clang). CRC recognition and type-based aliasing are decisions still open.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

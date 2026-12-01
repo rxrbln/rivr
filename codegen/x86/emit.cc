@@ -53,6 +53,7 @@ X86::X86() {
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
   vec.caps[2] = VC_INT | VC_CMP;
   vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
+  for (u32 k = 1; k < 4; k++) vec.caps[k] |= VC_WIDEN;
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
@@ -172,8 +173,8 @@ bool X86::enableExt(std::string_view name) {
     vec.partial = true;
     vec.regs = 16;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN;
     return true;
   }
   if (name == "avx2") {
@@ -308,13 +309,13 @@ struct X64Emitter : Emitter {
     if (m.aux & X_EVEX) {
       u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
       u32 r = zi(reg), v = zi(vvvv), b = mem ? rmr : zi(rmr), xx = mem ? x : b >> 1;
-      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST;
+      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST && m.op != VPMOVT;
       b8(0x62);
       b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);
       b8((zero ? 1u : 0u) << 7 | 2u << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
       b8(opc);
-      if (mem) { dispN = 64; modmem(r, rmr, disp); dispN = 1; }
+      if (mem) { dispN = evexN; modmem(r, rmr, disp); dispN = 1; }
       else modrr(r, b);
       return;
     }
@@ -346,8 +347,9 @@ struct X64Emitter : Emitter {
   // the index of the memory operand being encoded, NONE without
   static const u32 NONE = ~0u;
   u32 xreg = NONE, xshift = 0;
-  // EVEX scales an 8-bit displacement by the vector size (disp8 * N)
-  u32 dispN = 1;
+  // EVEX scales an 8-bit displacement by the vector size (disp8 * N), or
+  // by evexN for narrower memory operands
+  u32 dispN = 1, evexN = 64;
   // MF_DATA: the global dataSym plus disp, RIP relative; tail immediate
   // bytes follow the displacement
   bool data = false;
@@ -608,6 +610,23 @@ struct X64Emitter : Emitter {
     case PMOVMSKB: vx(m, 0x66, 1, 0xD7, r0, 0, r1, false); break;
     case PSHUFB: case PCMPEQQ: vx(m, 0x66, 2, m.op == PSHUFB ? 0x00 : 0x29, r0, r1, r2, false); break;
     case PTEST: vx(m, 0x66, 2, 0x17, r0, 0, r1, false); break;
+    // W0 forms; EVEX scales disp8 by the memory operand, a half, quarter
+    // or eighth of the 64 bytes (pmovzx/pmovsx 3x/2x, vpmov F3 3x)
+    case PMOVX: case VPMOVT: {
+      static const u8 n[6] = {32, 16, 8, 32, 16, 32};
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      evexN = n[m.msize & 7];
+      if (m.op == PMOVX) vx(e, 0x66, 2, m.msize, r0, 0, r1, true, m.imm);
+      else vx(e, 0xF3, 2, m.msize, r1, 0, r0, true, m.imm);
+      evexN = 64;
+      break;
+    }
+    case PACKSSDW: case PACKSSWB: case PCMPGTD:
+      vx(m, 0x66, 1, m.op == PACKSSDW ? 0x6B : m.op == PACKSSWB ? 0x63 : 0x66, r0, r1, r2, false);
+      break;
+    case SHUFPS: vx(m, 0, 1, 0xC6, r0, r1, r2, false); b8((u32)m.imm); break;
+    case VEXTRACTI128: vx(m, 0x66, 3, 0x39, r1, 0, r0, false); b8(1); break;
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ: case VPMOVM2: case VPMOVB2M: case VPTESTMB: {
       MInst e = m;

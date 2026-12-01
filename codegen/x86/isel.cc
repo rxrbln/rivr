@@ -677,6 +677,114 @@ struct Sel : ISel {
     return false;
   }
 
+  // narrower integers in lanes (VC_WIDEN) through 128-bit operations, VEX.128
+  // with AVX: d = a op b, d = a shifted
+  u32 x128() const { return vex() ? X_VEX | X_V128 : 0u; }
+  u32 xop(u16 op, u32 a, u32 b, i64 imm = 0) {
+    u32 d = newV(RC_VEC);
+    if (vex()) { MInst m = mRR(op, d, a); m.nu = 2; m.r[2] = b; m.imm = imm; m.aux = x128(); put(m); return d; }
+    put(mRR(MOVDQA, d, a));
+    MInst m = m2(op, d, b);
+    m.imm = imm;
+    put(m);
+    return d;
+  }
+  u32 xshift(u16 op, u32 a, i64 n) {
+    u32 d = newV(RC_VEC);
+    if (vex()) { MInst m = mRRi(op, d, a, n); m.aux = x128(); put(m); return d; }
+    put(mRR(MOVDQA, d, a));
+    put(m2i(op, d, n));
+    return d;
+  }
+  static u32 lgBytes(u32 b) { return b == 1 ? 0 : b == 2 ? 1 : b == 4 ? 2 : 3; }
+  // pmovzx/pmovsx (SSE4.1 on), or the low bytes unpacked with zeros, or
+  // with themselves and shifted back arithmetically (pcmpgtd's signs for
+  // quads)
+  void extLoad(Inst* i, Inst* a, bool part) {
+    u32 L = lane, s = lgBytes(i->size), d = v(i);
+    if (sse41() || evex()) {
+      MInst m = vm(mLd(PMOVX, d, 0, 0));
+      m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? L - 1 : s == 1 ? L + 1 : 5));
+      if (part) m.aux |= X_MASK;
+      addrMode(a, m, 1, 16);
+      put(m);
+      return;
+    }
+    u32 bytes = 16u >> (L - s);
+    if (bytes == 2) {
+      u32 g = newV();
+      MInst l = mLd(LD16U, g, 0, 0);
+      addrMode(a, l, 1, 2);
+      put(l);
+      put(mRR(MOVQ_XG, d, g));
+    } else {
+      MInst l = mLd(LDF, d, 0, 0);
+      l.aux = bytes == 8;
+      addrMode(a, l, 1, bytes);
+      put(l);
+    }
+    static const u16 unp[3] = {PUNPCKLBW, PUNPCKLWD, PUNPCKLDQ};
+    if (!i->sign) {
+      u32 z = vconst(VZERO);
+      for (u32 w = s; w < L; w++) put(m2(unp[w], d, z));
+      return;
+    }
+    u32 top = L < 2 ? L : 2;
+    for (u32 w = s; w < top; w++) put(m2(unp[w], d, d));
+    if (top > s) put(m2i(top == 1 ? PSRAW : PSRAD, d, (8u << top) - (8u << s)));
+    if (L == 3) { u32 z = vconst(VZERO); put(m2(PCMPGTD, z, d)); put(m2(PUNPCKLDQ, d, z)); }
+  }
+  // AVX-512 vpmov; else quads to their low dwords, lanes sign-extended
+  // from their low bits and packed with signed saturation (exact then),
+  // both halves of AVX2's 256 bits, stored as 2 to 16 bytes
+  void truncStore(Inst* i, Inst* a, Inst* b, bool part) {
+    u32 L0 = lane, L = lane, s = lgBytes(i->size), x = reg(b);
+    if (evex()) {
+      MInst m = mSt(VPMOVT, 0, x, 0);
+      m.aux = X_EVEX | (part ? (u32)X_MASK : 0u);
+      m.msize = (u8)(0x30 + (s == 0 ? L - 1 : s == 1 ? L + 1 : 5));
+      addrMode(a, m, 0, 16);
+      put(m);
+      return;
+    }
+    u32 lo = x, hi = 0;
+    if (avx()) { hi = newV(RC_VEC); MInst e = mRR(VEXTRACTI128, hi, x); e.aux = X_VEX; put(e); }
+    if (L == 3) {
+      if (hi) lo = xop(SHUFPS, lo, hi, 0x88);
+      else { u32 t = newV(RC_VEC); MInst p = mRRi(PSHUFD, t, lo, 0x08); p.aux = x128(); put(p); lo = t; }
+      hi = 0;
+      L = 2;
+    }
+    if (L > s) {
+      u32 sh = (8u << L) - (8u << s);
+      u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
+      lo = xshift(sr, xshift(sl, lo, sh), sh);
+      if (hi) hi = xshift(sr, xshift(sl, hi, sh), sh);
+      if (L == 2) { lo = xop(PACKSSDW, lo, hi ? hi : lo); hi = 0; }
+      if (s == 0) lo = xop(PACKSSWB, lo, hi ? hi : lo);
+    }
+    u32 bytes = ((avx() ? 32u : 16u) >> L0) << s;
+    if (bytes == 16) {
+      MInst m = mSt(MOVDQU_ST, 0, lo, 0);
+      m.aux = x128();
+      addrMode(a, m, 0, 16);
+      put(m);
+    } else if (bytes >= 4) {
+      MInst m = mSt(STF, 0, lo, 0);
+      m.aux = bytes == 8;
+      addrMode(a, m, 0, bytes);
+      put(m);
+    } else {
+      u32 g = newV();
+      MInst mv = mRR(MOVQ_XF, g, lo);
+      mv.imm = 1;
+      put(mv);
+      MInst m = mSt(ST16, 0, g, 0);
+      addrMode(a, m, 0, 2);
+      put(m);
+    }
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -688,8 +796,22 @@ struct Sel : ISel {
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
     switch (i->op) {
-    case ::Op::VLoad: { MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 1, 16); put(m); break; }
-    case ::Op::VStore: { MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0)); if (part) m.aux |= X_MASK; addrMode(a, m, 0, 16); put(m); break; }
+    case ::Op::VLoad: {
+      if (i->size < laneBytes(i->ty)) { extLoad(i, a, part); break; }
+      MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
+      if (part) m.aux |= X_MASK;
+      addrMode(a, m, 1, 16);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      if (i->size < laneBytes(b->ty)) { truncStore(i, a, b, part); break; }
+      MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0));
+      if (part) m.aux |= X_MASK;
+      addrMode(a, m, 0, 16);
+      put(m);
+      break;
+    }
     case ::Op::Phi: vcopy(v(i), tmp(i)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {

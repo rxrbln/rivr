@@ -51,12 +51,14 @@ enum class Op : u8 {
   // vectors: VLen(rem) is min(rem, lanes) lanes of imm bytes for the vector
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
-  // (all of them on fixed width units); a VLoad with aux 1 is first-faulting
-  // (units with ff): only its first lane faults, VLoaded(vl) is the number
-  // of lanes the first-faulting loads since that VLen all read (at least
-  // one, a prefix); VSplat(x) puts x into every lane; compares of
-  // vectors give lane masks (all ones or zero) of the operand type, VAll(m)
-  // is 1 when every lane of m is nonzero, VFirst(m) the index of m's first
+  // (all of them on fixed width units), elements of size bytes (narrower
+  // than the lanes: extended by sign, truncated; VC_WIDEN); a VLoad with
+  // aux 1 is first-faulting (units with ff): only its first lane faults,
+  // VLoaded(vl) is the number of lanes the first-faulting loads since that
+  // VLen all read (at least one, a prefix); VSplat(x) puts x into every
+  // lane; compares of vectors give lane masks (all ones or zero) of the
+  // operand type, VAll(m) is 1 when every lane of m is nonzero, VFirst(m)
+  // the index of m's first
   // zero lane (only defined when there is one; on partial units, lanes are
   // the active ones, and without a zero lane VFirst is their number);
   // VLanes is the lanes of imm bytes of a whole vector (units with exact)
@@ -252,6 +254,9 @@ enum VecCap : u32 {
   VC_FADD = 1u << 7,                                       // fadd, fsub, fneg
   VC_FMUL = 1u << 8, VC_FDIV = 1u << 9,
   VC_CMP = 1u << 10,                                       // eq lane masks and VAll, for early exit loops
+  // loads of narrower integers extended into the lanes (VLoad size and
+  // sign), stores of the lanes truncated to them (VStore size)
+  VC_WIDEN = 1u << 11,
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

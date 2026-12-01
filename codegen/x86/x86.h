@@ -75,6 +75,11 @@ enum Op : u16 {
   KMOVK1,                                // k1 from general s
   PSHUFB, PCMPEQQ,                       // SSSE3, SSE4.1: like PCMPEQD
   PTEST,                                 // SSE4.1 a, b: ZF when a & b is zero
+  // narrower integers in lanes, msize = the opcode byte: PMOVX d, base, disp
+  // (SSE4.1 pmovzx and pmovsx), VPMOVT base, val, disp (AVX-512 truncating
+  // vpmov); PACKSSDW, PACKSSWB, PCMPGTD d, d, s; SHUFPS d, d, s, imm;
+  // VEXTRACTI128 d, s (the upper 128 bits, AVX2)
+  PMOVX, VPMOVT, PACKSSDW, PACKSSWB, PCMPGTD, SHUFPS, VEXTRACTI128,
   // AVX-512 lane masks through k2; imm = log2 lane bytes
   KCMPEQ,                                // a, b: k2 = lanes equal (vpcmpeq*)
   VPMOVM2,                               // d = k2 lanes all ones (vpmovm2*)

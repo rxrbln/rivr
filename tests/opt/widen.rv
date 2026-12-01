@@ -1,0 +1,136 @@
+// exit: 0
+// loops over elements of several sizes compute in lanes of the widest one
+// they need: loads of narrower integers extend into the lanes, stores
+// truncate (VC_WIDEN); the lane width follows the values' ranges where right
+// shifts need the whole value; an overlap of arrays of different element
+// sizes runs the scalar loop
+// ir-target: x64
+// ir: vload
+// ir: vstore
+fn latin1(*u16 out, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) { out[i] = p[i] as u16; }
+}
+fn widen_s(*i32 c, *i8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] as i32 * 3 - 7; }
+}
+fn blend(*u8 out, *u8 x, *u8 y, *u8 alpha, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 a = alpha[i] as u32;
+        u32 t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
+        out[i] = ((t + (t >> 8)) >> 8) as u8;
+    }
+}
+fn narrow64(*u16 c, *u8 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = (a[i] >> 5) as u16; d[i] = a[i] as u8; }
+}
+fn mulhi16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = ((a[i] as u32 * b[i] as u32) >> 8) as u16; }
+}
+fn wrap8(*u32 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = ((a[i] + b[i]) as u8) as u32 << 3 | 1; }
+}
+fn wraps8(*i32 c, *i16 e, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        c[i] = ((a[i] + b[i]) as i8) as i32 >> 1;
+        e[i] = (a[i] as i16 - b[i] as i16) >> 2;
+    }
+}
+fn s32to64(*i64 c, *i32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] as i64 + b[i] as i64; }
+}
+// neighbours at x - 1 and x + 1 (the increment), a bound in the header
+fn stencil(*u8 o, *u8 r0, *u8 r1, isize w) {
+    for (isize x = 1; x < w - 1; x += 1) {
+        u32 s = r0[x - 1] as u32 + 2 * r0[x] as u32 + r0[x + 1] as u32 + 4 * r1[x] as u32;
+        o[x] = ((s + 4) >> 3) as u8;
+    }
+}
+
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() { 1 }
+
+fn i64 main() {
+    [100]u8 a8;
+    [100]u8 b8;
+    [100]u8 m8;
+    [100]i8 s8;
+    [100]u16 a16;
+    [100]u16 b16;
+    [100]i32 a32;
+    [100]u32 u32s;
+    [100]u64 a64;
+    [100]u16 c16;
+    [100]u8 c8;
+    [100]i32 c32;
+    [100]u32 w32;
+    [100]i16 e16;
+    [100]i64 c64;
+    fn isize() unit = unity;
+    isize one = unit();
+    for (isize i = 0; i < 100; i += 1) {
+        a8[i] = (i * 37 + 11) as u8;
+        b8[i] = (i * 101 + 200) as u8;
+        m8[i] = (i * 13) as u8;
+        s8[i] = (i * 29 - 50) as i8;
+        a16[i] = (i * 2131 + 7) as u16;
+        b16[i] = (i * 40503) as u16;
+        a32[i] = (i * 0x9e3779b1) as i32;
+        u32s[i] = (i * 0x7f4a7c15 + 3) as u32;
+        a64[i] = (i as u64 * 0x9e3779b97f4a7c15) ^ (i as u64 << 40);
+    }
+    fn(*u16, *u8, isize) kl = latin1;
+    fn(*i32, *i8, isize) ks = widen_s;
+    fn(*u8, *u8, *u8, *u8, isize) kb = blend;
+    fn(*u16, *u8, *u64, isize) kn = narrow64;
+    fn(*u16, *u16, *u16, isize) km = mulhi16;
+    fn(*u32, *u8, *u8, isize) kw = wrap8;
+    fn(*i32, *i16, *u8, *u8, isize) kws = wraps8;
+    fn(*i64, *i32, *u32, isize) k64 = s32to64;
+    fn(*u8, *u8, *u8, isize) kst = stencil;
+    i64 bad = 0;
+    // every length up to 99: the vector loops, their remainders, none
+    for (isize n = 0; n < 100; n += 1) {
+        kl(&c16[0], &a8[0], n);
+        ks(&c32[0], &s8[0], n);
+        kb(&c8[0], &a8[0], &b8[0], &m8[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u32 a = m8[i] as u32;
+            u32 t = a * a8[i] as u32 + (255 - a) * b8[i] as u32 + 128;
+            if c16[i] != a8[i] as u16 || c32[i] != s8[i] as i32 * 3 - 7 || c8[i] != ((t + (t >> 8)) >> 8) as u8 { bad += 1; }
+        }
+        kn(&c16[0], &c8[0], &a64[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c16[i] != (a64[i] >> 5) as u16 || c8[i] != a64[i] as u8 { bad += 1; }
+        }
+        km(&c16[0], &a16[0], &b16[0], n);
+        kw(&w32[0], &a8[0], &b8[0], n);
+        kws(&c32[0], &e16[0], &a8[0], &b8[0], n);
+        k64(&c64[0], &a32[0], &u32s[0], n);
+        kst(&c8[0], &a8[0], &b8[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c16[i] != ((a16[i] as u32 * b16[i] as u32) >> 8) as u16 { bad += 1; }
+            if w32[i] != ((a8[i] + b8[i]) as u8) as u32 << 3 | 1 { bad += 1; }
+            if c32[i] != ((a8[i] + b8[i]) as i8) as i32 >> 1 || e16[i] != (a8[i] as i16 - b8[i] as i16) >> 2 { bad += 1; }
+            if c64[i] != a32[i] as i64 + u32s[i] as i64 { bad += 1; }
+            if i >= 1 && i < n - 1 {
+                u32 s = a8[i - 1] as u32 + 2 * a8[i] as u32 + a8[i + 1] as u32 + 4 * b8[i] as u32;
+                if c8[i] != ((s + 4) >> 3) as u8 { bad += 1; }
+            }
+        }
+    }
+    // in place: the u16 output overlaps its u8 input, scalar order
+    [200]u8 buf;
+    [200]u8 ref;
+    for (isize i = 0; i < 200; i += 1) { buf[i] = (i * 7 + 1) as u8; ref[i] = buf[i]; }
+    kl(&buf[0] as *u16, &buf[50], 60);
+    *u16 ro = &ref[0] as *u16;
+    for (isize j = 0; j < 60; j += 1) {
+        isize i = (j * one) / one;
+        ro[i] = ref[50 + i] as u16;
+    }
+    for (isize i = 0; i < 200; i += 1) { if buf[i] != ref[i] { bad += 1; } }
+    bad
+}
