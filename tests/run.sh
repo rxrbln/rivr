@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa sh4"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -61,6 +61,7 @@ runner() {
 	sparc64) m=sparc64 ;;
 	m68k) m=m68k ;;
 	hppa) m=parisc ;;
+	sh4) m=sh4 ;;
 	esac
 	# 32-bit ARM machines name their architecture version
 	hm=$(uname -m) rm=$REMOTE_M
@@ -76,10 +77,10 @@ runner() {
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
-# MIPS o32 user space ends at 2 GB
+# MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
-	mips|mipsel) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
+	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # qemu CPU models of the baselines and of the ext mode: the G3 for 32-bit
@@ -89,9 +90,10 @@ high_base() {
 # EV67 for them; the VR5432 (MIPS IV) for n64, MIPS64r2 for its extension.
 # qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
-# PA-RISC 1.1, where PA 2.0 instructions fault
+# PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
+# the SH-4A of the SH7785)
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; esac
+	case $1 in ppc) echo g3 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; esac
 }
 qemu_cpu_ext() {
 	case $1 in ppc) echo 7400 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; *) qemu_cpu $1 ;; esac
@@ -124,8 +126,9 @@ vector_variants() {
 # the linker and C compiler of objects: ld.lld and clang, for IA-64 and
 # m68k (which they lack) the cross binutils and gcc in $IA64_CROSS and
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
-# lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS; the
-# obj mode is left out where they are missing
+# lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS, for
+# SuperH (neither has it) $SH4_LD and $SH4_CC; the obj mode is left out
+# where they are missing
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
 HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-}
@@ -137,6 +140,7 @@ obj_ld() {
 	alpha) echo "$ALPHA_LD" ;;
 	sparc) echo "$SPARC32_LD" ;;
 	hppa) echo "${HPPA_CROSS}ld" ;;
+	sh4) echo "$SH4_LD" ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -146,6 +150,7 @@ obj_cc() {
 	m68k) echo "$M68K_CROSS/m68k-t2-linux-gnu-gcc -m68020" ;;
 	alpha) echo "$ALPHA_CC" ;;
 	hppa) echo "${HPPA_CROSS}gcc" ;;
+	sh4) echo "$SH4_CC" ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }

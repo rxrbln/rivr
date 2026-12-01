@@ -40,6 +40,8 @@ const char* hostTarget() {
   return "mipsel";
 #elif defined(__hppa__) && !defined(__LP64__)
   return "hppa";
+#elif defined(__SH4__) && defined(__LITTLE_ENDIAN__)
+  return "sh4";
 #else
   return nullptr;
 #endif

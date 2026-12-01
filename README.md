@@ -77,6 +77,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
+| `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -88,11 +89,11 @@ The bootstrap compiler is about 12400 lines of C++, with six backend families. B
 with `-Os` and stripped, the binary is about 315 KB.
 
 Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
-byte orders), SPARC (`codegen/sparc/`; V8 and V9) and m68k
-(`codegen/m68k/`) are the newest backends: executables under qemu, MIPS
-also objects and the JIT, SPARC objects on V9; Alpha's and m68k's objects
-need toolchains not at hand here, Alpha's JIT an Alpha host (see the
-backends below). Before them, IA-64 (`codegen/ia64/`): executables and
+byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
+(`codegen/m68k/`) and SuperH SH-4 (`codegen/sh/`) are the newest
+backends: executables under qemu, MIPS also objects and the JIT, SPARC
+objects on V9; Alpha's, m68k's and SH-4's objects need toolchains not at
+hand here, Alpha's and SH-4's JIT their hosts (see the backends below). Before them, IA-64 (`codegen/ia64/`): executables and
 objects, no JIT (see below and the limitations).
 
 Working end to end on all targets:
@@ -1359,6 +1360,76 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   here, so the `obj` mode is skipped unless `HPPA_CROSS` (default
   `hppa-linux-gnu-`) names GNU tools.
 
+SuperH SH-4 backend (`codegen/sh/`, a first version: executables; objects
+without a test toolchain here, the JIT on an SH-4 host):
+
+- 16-bit instructions, two-address arithmetic (a copy and the operation,
+  so the allocator's copy hints merge them), `T` set by compares. r0 is
+  never allocated: it is the index of `@(r0,Rn)` (indexed accesses, other
+  displacements than `mov.l`'s 0-60, all byte, word and float accesses
+  with one), the operand of `and/or/xor/cmp/eq #imm`, `mova`, and the
+  result register, so a copy out of it is no copy for the allocator. r1
+  and r3 are the spill scratch registers, dr8 and dr10 those of the FPU;
+  allocated are r2, r4-r14 and dr0-dr6, dr12, dr14 (pairs: a single lives
+  in the even, high half; the odd singles only as argument locations).
+- Constants: `mov #imm8`, else `mov.l @(disp,PC)` from a literal pool, as
+  are addresses (`R_SH_DIR32` words), call targets (`mov.l`, `jsr @r0`),
+  float constants (`mova`, `fmov.s @r0+`), large displacements and frame
+  adjustments. The pools follow the code that loads them (1020 bytes
+  forward reach): placed by maximal instruction sizes, so relaxation only
+  brings them closer, after an unconditional transfer while the pending
+  entries still reach the next one, else in an island that a `bra` jumps
+  over (like gcc's ARM and SH minipools, `arm_reorg` and `sh_reorg`). Jump
+  tables after the code are aligned to 4 bytes.
+- Branches: `bt`/`bf` (no delay slot) reach 256 bytes, beyond the inverse
+  over `bra` (4 KB), beyond that over `braf` with the offset built in r0
+  (`mov #`, `shll8`, `or #`: 8 MB). The delay slots of `bra`, `braf`,
+  `jmp`, `jsr` and `rts` take the instruction before them when it is one
+  16-bit instruction that may run there (no transfer or PC-relative load,
+  the slot illegal ones; no r0 for a call or jump, none writing the
+  register of `jsr`/`jmp`, no pr for `rts`), else a `nop`: argument moves,
+  result moves and the last pop of an epilogue (pr is pushed last, popped
+  first). Selects are a move skipped by `bt`/`bf`, compare values `movt`
+  or `negc`.
+- FPU: FPSCR.SZ stays 0 (doubles move as two singles, low word at the
+  lower address on little endian); PR is 1, double precision, at entries,
+  calls and returns (the ABI's and the kernel's FPSCR_INIT). A run of
+  single precision operations switches PR to 0 before its first and back
+  right after its last (`sts fpscr, r0`, bit 3 of the swapped halves,
+  `lds r0, fpscr`), through moves, memory accesses and the negation and
+  absolute value of singles, which work in both modes. Across blocks a
+  greatest fixpoint keeps the mode: a block is entered in single precision
+  when all its predecessors end in it, which they do when they end in
+  branches to such blocks only (blocks of only a jump count as edges) and
+  their last mode bound operation is a single precision one, or they have
+  none and are entered so, or all those successors start with one (a
+  switch before the branches takes the place of theirs). Single precision
+  loops switch on entry and exit only, no path switches more often than
+  block by block. Conversions are double precision ones: `float` and `ftrc`
+  of doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding
+  2^32 where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
+- No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
+  constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
+  suffice, else and for variable counts `shld`/`shad` by r0 (the count
+  negated for right shifts), byte swaps by `swap.b`/`swap.w`.
+- Linux SH ABI (gcc's `sh.cc`): words in r4-r7, singles in fr4-fr11 with the
+  halves of a pair swapped on little endian (the first single in fr5),
+  doubles in dr4-dr10; an argument that does not fit whole into the
+  registers left goes on the stack, later ones may still take them;
+  aggregates as words, a record of one float as that float; results in
+  r0 (r0:r1 for 64 bits), fr0 or dr0, aggregates of an integer mode that
+  their alignment allows (1 byte, 2, 4 and 8 bytes aligned) in r0/r1,
+  others through memory at r2 (rivr's several results: r0, r1, dr0, dr2).
+  Callee saved r8-r14, fr12-fr15, pushed with pr through `@-r15` and
+  popped through `@r15+` (shrink-wrapped, the call frame notes of a pop in
+  a delay slot follow it). 8-byte scalars are 4-byte
+  aligned in structs (`Target::maxAlign`), the tests print such sizes from
+  `tests/NAME.sh4.expect`.
+- `trapa #0x1f` system calls (the unified trap of the kernel's
+  `entry-common.S`; number in r3, arguments in r4-r7, r0, r1, `-errno` in
+  r0); `mmap` is `mmap2`. ELF `EM_SH`, flags `EF_SH4`, `R_SH_DIR32`; DWARF
+  registers r0-r15 0-15, pr 17, fr0-fr15 25-40.
+
 ## Building and testing
 
 ```
@@ -1408,6 +1479,11 @@ and gcc in `$M68K_CROSS` (the obj mode is left out without them).
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
 0xa0000000.
 
+SH-4 runs on qemu's SH7750R (`QEMU_CPU=sh7750r`, not the SH-4A of the
+SH7785); its high image base is 0x60000000 (user space ends at
+0x7c000000), the obj mode needs a GNU ld and gcc for SuperH in `$SH4_LD`
+and `$SH4_CC` (ld.lld and clang have none).
+
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
 connection (`tests/remote.sh`, each executable in its own temporary
@@ -1417,9 +1493,9 @@ skipped; gdb and the JIT stay on the host.
 The run tests repeat in more modes:
 
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`,
-  `arm`, `sparc`, `m68k` and `hppa`, 1.5 GB for o32 MIPS), on every target:
-  256 GB, for RISC-V 128 GB, below the end of user space with Sv39 paging.
-  This checks the code model that the JIT relies on.
+  `arm`, `sparc`, `m68k` and `hppa`, 1.5 GB for o32 MIPS and SH-4), on
+  every target: 256 GB, for RISC-V 128 GB, below the end of user space
+  with Sv39 paging. This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
   GNU ld and gcc of the cross toolchain in `$IA64_CROSS`; 32-bit SPARC
   only with a GNU ld in `$SPARC32_LD`, ld.lld has no `EM_SPARC`). In
@@ -2409,7 +2485,8 @@ fn i64 main() {
   word in `r0`, larger ones through memory at `r0`; MIPS o32 passes the argument
   words as a memory image (`a0-a3`, two leading floats in `f12`, `f14`),
   n64 eight slots in `a0-a7` or `f12-f19` by position (see the MIPS
-  backend). Results of up to eight pieces come back as the call's value
+  backend); SH-4 passes words in `r4-r7` and floats in `fr4-fr11` while an
+  argument fits whole (see the SH-4 backend). Results of up to eight pieces come back as the call's value
   and `CallRes` pieces.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
   and 6 (explicit values are constant expressions); `enum u8 Mode { ... }`
@@ -2574,6 +2651,7 @@ fn i64 main() {
 | `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
 | `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
 | `codegen/hppa/` | PA-RISC instruction selection, upward growing frames, delay slots, encoding |
+| `codegen/sh/` | SuperH SH-4 instruction selection, frame layout, FPSCR modes, literal pools, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
