@@ -44,7 +44,8 @@ struct Types {
   Type *tf16, *tf32, *tf64, *tf128;
   Type *tisize, *tusize;
   u32 ptrBytes = 8;  // target pointer size
-  void init(u32 ptrBytes);
+  u32 maxAlign = 0;  // the largest scalar alignment, 0: their size
+  void init(u32 ptrBytes, u32 maxAlign);
   Type* ptr(Type* e);
   Type* array(Type* e, u64 n);
   Type* volat(Type* t);
@@ -302,4 +303,4 @@ Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 void parseTokens(Vec<Token>& toks, Module& m);
 // a program needs main; names are file-local unless pub, an object exports
 // the pub functions and globals
-void sema(Module& m, u32 ptrBytes, bool program);
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program);

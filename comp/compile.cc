@@ -134,7 +134,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcToks.clear();
   srcIds.clear();
   exitOnErrors();
-  sema(m, T.is64 ? 8 : 4, !opt.object);
+  sema(m, T.is64 ? 8 : 4, T.maxAlign, !opt.object);
   exitOnErrors();
 
   M.wordBits = T.is64 ? 64 : 32;

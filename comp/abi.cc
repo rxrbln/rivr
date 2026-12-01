@@ -13,7 +13,11 @@
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
 // homogeneous float aggregates in f8-f15 taking their slots, the rest at
-// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8). Union
+// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8),
+// Linux m68k (gcc's m68k/linux.h: everything on the stack in words,
+// aggregates as their memory image, below a word right-justified; results
+// in d0/d1 or fp0, pointers in a0 as well, aggregates of 1, 2, 4 or 8 bytes
+// in d0/d1, one float field in fp0, others through memory at a1). Union
 // fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
@@ -195,10 +199,35 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) ia64Slot(false);
       return;
     }
+    case CC_M68K:
+      m68kImage(a, p);
+      for (u32 k = 0; k < p.pieces.n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+      return;
     default:  // CC_PPC32
       indirect(p);
       return;
     }
+  }
+  // m68k: an aggregate's memory image in words, one below a word
+  // right-justified (gcc's padding downward on big-endian targets)
+  void m68kImage(const AbiArg& a, AbiPart& p) {
+    for (u32 k = 0; k < (a.size + 3) / 4; k++) {
+      AbiPiece x = piece(IT_W, 4, false, 4 * k);
+      if (a.size < 4) x.shift = (u8)(8 * (4 - a.size));
+      p.pieces.push(x);
+    }
+  }
+  // m68k: words, singles and doubles on the stack in 4-byte steps, a
+  // 64-bit pair high word first (two locations, low word first)
+  void m68k(u8 t) {
+    if (t == IT_I64) {
+      loc(sig.locs, true, false, 0, (i32)st + 4);
+      loc(sig.locs, true, false, 0, (i32)st);
+      st += 8;
+      return;
+    }
+    loc(sig.locs, true, isFloatTy(t), 0, (i32)st);
+    st += t == IT_F64 ? 8 : 4;
   }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
@@ -236,6 +265,10 @@ struct Abi {
     case CC_PPC32:
       p.pieces.push(x);
       ppc32(ty);
+      return;
+    case CC_M68K:
+      p.pieces.push(x);
+      m68k(ty);
       return;
     case CC_IA64:
       p.pieces.push(x);
@@ -312,6 +345,17 @@ struct Abi {
       imageWords(a, p);
       return true;
     }
+    case CC_M68K:
+      // gcc's modes: a record of one float in its float mode, else an
+      // integer mode of the size or memory (BLKmode)
+      if (!a.unions && a.leaves.n == 1 && a.leaves[0].kind == AK_FLOAT && a.leaves[0].size == a.size &&
+          a.size <= 8) {
+        floatPieces(1, a.size, p);
+        return true;
+      }
+      if (a.size != 1 && a.size != 2 && a.size != 4 && a.size != 8) return false;
+      m68kImage(a, p);
+      return true;
     default:
       return false;
     }
@@ -319,17 +363,19 @@ struct Abi {
   // several results (rivr's own): each in the next result register, the
   // integers after the C ones in the further argument registers (x86-64
   // rax, rdx, rdi, rsi, rcx, r8, r9; AArch64 x0-x7, RISC-V a0-a7, PowerPC
-  // r3-r10, IA-64 r8-r11), floats in the float argument registers (IA-64
-  // f8-f15); more, or 64-bit integers of 32-bit targets, through memory
+  // r3-r10, IA-64 r8-r11; m68k d0, d1), floats in the float argument
+  // registers (IA-64 f8-f15, m68k fp0, fp1); more, or 64-bit integers of
+  // 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 ? 4 : 8;
+    bool m68k = M.cc == CC_M68K;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 ? 4 : m68k ? 2 : 8;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) { nf++; p.pieces.push(piece(floatTy(l.size), l.size, false, l.off)); continue; }
       if (l.size > M.wordBits / 8) return false;
       ni++;
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
-    return ni <= maxi && nf <= 8;
+    return ni <= maxi && nf <= (m68k ? 2u : 8u);
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
@@ -341,6 +387,7 @@ struct Abi {
         sig.locFirst.push(sig.locs.n);
         // AAPCS64 and IA-64 pass it in x8 and r8, outside the argument registers
         if (M.cc == CC_AAPCS64 || M.cc == CC_IA64) loc(sig.locs, false, false, 8, 0);
+        else if (M.cc == CC_M68K) loc(sig.locs, false, false, 0, 0);  // a1
         else { AbiPart tmp; scalar(IT_W, tmp); }
       }
     } else if (ret.ty != IT_VOID) {
@@ -373,6 +420,7 @@ struct Abi {
       }
       bool fp = isFloatTy(x.ty);
       loc(sig.rets, false, fp, fp ? rf++ : ri++, 0);
+      sig.rets.back().ptr = ret.ptr;
     }
   }
 };

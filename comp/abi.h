@@ -14,6 +14,7 @@ struct AbiArg {
   u32 size = 0;
   bool unions = false;  // holds a union
   bool multi = false;   // several results: each in its own register, like arguments
+  bool ptr = false;     // a pointer scalar
   Vec<AbiLeaf> leaves;
 };
 

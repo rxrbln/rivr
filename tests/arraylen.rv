@@ -3,7 +3,8 @@
 // locals, parameter types and sizeof
 const i64 N = 4;
 enum Lim { Max = 3 }
-struct Buf { [N * 2 + 1]u8 data; [Lim.Max as i64]i32 small; }
+// data fills 12 bytes, so small follows it at 12 with any alignment of i32 (m68k 2)
+struct Buf { [N * 2 + 4]u8 data; [Lim.Max as i64]i32 small; }
 [sizeof(Buf) / 4]i64 words;
 [LATER]u16 early;
 const u32 LATER = 1 << 3;
