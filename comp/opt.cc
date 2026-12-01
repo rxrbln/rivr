@@ -1922,7 +1922,7 @@ struct Opt {
     off = -1;
     if (isCall(i->op) || i->op == Op::Syscall) return !slot;
     if (i->op != Op::Store && i->op != Op::VStore) return false;
-    Inst* o = object(i->args[0]);
+    Inst* o = addrObject(i->args[0]);
     if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj) return false;
     i64 d;
     Inst* b = addrBase(i->args[0], d);
@@ -2602,19 +2602,6 @@ struct Opt {
 
   // --- redundant loads ---
 
-  // the stack slot or global an address points into, null if unknown
-  static Inst* object(Inst* a) {
-    for (u32 d = 0; d < 16; d++) {
-      if (a->op == Op::Slot || a->op == Op::Global) return a;
-      if (a->op != Op::Add) return nullptr;
-      // pointer plus integer: the pointer is the operand with an object
-      Inst* x = object(a->args[1]);
-      if (x) return x;
-      a = a->args[0];
-    }
-    return nullptr;
-  }
-  static bool sameObject(Inst* a, Inst* b) { return a->op == b->op && a->imm == b->imm; }
   // by slot: its address escapes; and for escaping slots, the blocks
   // reached after an escaping use (flow sensitive: before it, no other code
   // holds the address); computed by loads() and the unrolling
@@ -2656,27 +2643,15 @@ struct Opt {
     if (obj->op == Op::Slot) return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
     return obj->imm < M.escapes.n && !M.escapes[(u32)obj->imm];
   }
-  bool readOnly(Inst* obj) {
-    if (!obj || obj->op != Op::Global) return false;
-    u8 s = M.globals[(u32)obj->imm].sect;
-    return s == Global::RODATA || s == Global::RELRO;
-  }
+  bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
 
   // whether a store of n bytes at address s (n 0: unknown) may write the
   // bytes a load of m bytes at address l reads
   // at: the store's block, for slots private only before their escape
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr) {
-    Inst* os = object(s), *ol = object(l);
-    if (readOnly(ol)) return false;
-    if (os && ol && !sameObject(os, ol)) return false;
-    // an address of unknown origin never points into a private object
-    if ((!os && privateObject(ol)) || (!ol && privateObject(os))) return false;
-    if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at)) return false;
-    i64 ds, dl;
-    Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
-    bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-    if (n && same) return ds < dl + (i64)m && dl < ds + (i64)n;
-    return true;
+    Inst* ol = addrObject(l);
+    if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at)) return false;
+    return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); });
   }
   static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
 
@@ -2731,7 +2706,7 @@ struct Opt {
       if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
         keep.clear();
         for (Inst* x : av) {
-          Inst* o = object(x->args[0]);
+          Inst* o = addrObject(x->args[0]);
           if (readOnly(o) || (o && o->op == Op::Slot && slotPrivateAt((u32)o->imm, b)) || (i->vol && o && o->op == Op::Global && privateObject(o)))
             keep.push(x);
         }
@@ -2835,11 +2810,6 @@ struct Opt {
 
   // --- combining byte accesses ---
 
-  static Inst* addrBase(Inst* a, i64& off) {
-    off = 0;
-    while (a->op == Op::Add && isC(a->args[1])) { off += a->args[1]->imm; a = a->args[0]; }
-    return a;
-  }
   // the only user besides debug markers
   static Inst* soleUser(Inst* i) {
     Inst* x = nullptr;

@@ -55,6 +55,25 @@ struct Sel : ISel {
     return t;
   }
 
+  // d = a op [m] for the folded load b
+  bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
+    if (!memLoad(b)) return false;
+    u32 ra = reg(a);
+    MInst m = sse((u16)op, v(d), 0, p);
+    memAt(m, b, 2);
+    put(mov(v(d), ra));
+    put(m);
+    return true;
+  }
+  // the flags of x - y, y a register or a folded load
+  void ucomi(Inst* x, Inst* y, u32 p) {
+    MInst c = mP(memLoad(y) ? UCOMIM : UCOMI);
+    c.nu = 2; c.r[0] = reg(x); c.aux = p;
+    if (memLoad(y)) memAt(c, y, 1);
+    else c.r[1] = reg(y);
+    put(c);
+  }
+
   void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -67,6 +86,8 @@ struct Sel : ISel {
       if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
           (realUsers(a) > 1 || a->bb != i->bb))
         std::swap(a, b);
+      if (memLoad(a)) std::swap(a, b);
+      if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p)) break;
       u32 ra = reg(a), rb = reg(b);
       put(mov(v(i), ra));
       put(sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p));
@@ -81,6 +102,7 @@ struct Sel : ISel {
     }
     // minsd and maxsd keep the destination where it is less (greater)
     case ::Op::FMin: case ::Op::FMax: {
+      if (fmem(i->op == ::Op::FMin ? FMINM : FMAXM, i, a, b, p)) break;
       u32 ra = reg(a), rb = reg(b);
       put(mov(v(i), ra));
       put(sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p));
@@ -107,18 +129,13 @@ struct Sel : ISel {
     }
     // unordered sets ZF, PF and CF: a < b is b above a, equality also needs !PF
     case ::Op::FLt: case ::Op::FLe: {
-      u32 ra = reg(a), rb = reg(b);
-      MInst c = mP(UCOMI);
-      c.nu = 2; c.r[0] = rb; c.r[1] = ra; c.aux = p;
-      put(c);
+      ucomi(b, a, p);
       put(mMV(v(i), flag(i->op == ::Op::FLt ? CA : CAE)));
       break;
     }
     case ::Op::FEq: case ::Op::FNe: {
-      u32 ra = reg(a), rb = reg(b);
-      MInst c = mP(UCOMI);
-      c.nu = 2; c.r[0] = ra; c.r[1] = rb; c.aux = p;
-      put(c);
+      if (memLoad(a)) std::swap(a, b);
+      ucomi(a, b, p);
       bool eq = i->op == ::Op::FEq;
       u32 x = flag(eq ? CE : CNE), y = flag(eq ? CNP : CP);
       put(mMV(v(i), x));
@@ -223,6 +240,26 @@ struct Sel : ISel {
   // compare c's operands, their low 32 bits for imm 32 (aux 1)
   void cmp(Inst* c) {
     Inst* a = c->args[0], *b = c->args[1];
+    // a folded load: cmp a, [m]; cmp [m], b; cmp [m], imm
+    if (memLoad(b)) {
+      MInst m = mP(CMPM);
+      m.r[0] = reg(a);
+      m.nu = 2;
+      m.aux = c->imm == 32;
+      memAt(m, b, 1);
+      put(m);
+      return;
+    }
+    if (memLoad(a)) {
+      MInst m = mP(cImm(b) ? CMPMI : CMPMR);
+      m.msize = c->imm == 32 ? 4 : 8;
+      m.nu = 1;
+      if (cImm(b)) m.aux = (u32)b->imm;
+      else m.r[m.nu++] = reg(b);
+      memAt(m, a, 0);
+      put(m);
+      return;
+    }
     u32 ra = reg(a);
     MInst m;
     m.op = CMP;
@@ -279,6 +316,92 @@ struct Sel : ISel {
     m.shift = (u8)r.shift;
   }
 
+  // --- memory operands: integer loads of the operation's width (4 bytes
+  // for 32-bit forms), float loads of its precision ---
+  // u is computed in its 32-bit form: its users read only those bits, or
+  // they hold its value
+  bool low32(Inst* u) {
+    return fuse32(u) || (u->ty == IT_W && ((u->lowBits && u->lowBits <= 32) || (u->zeroAbove && u->zeroAbove <= 32)));
+  }
+  bool memSource(Inst* u, Inst* l) override {
+    Inst* a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
+    if (isFloatTy(l->ty)) {
+      if (l->ty != IT_F32 && l->ty != IT_F64) return false;
+      switch (u->op) {
+      case ::Op::FAdd: case ::Op::FMul: return dies(a == l ? b : a, u);
+      case ::Op::FEq: case ::Op::FNe: return true;
+      case ::Op::FSub: case ::Op::FDiv: case ::Op::FMin: case ::Op::FMax: return b == l;
+      case ::Op::FLt: case ::Op::FLe: return a == l;  // ucomis b, a
+      default: return false;
+      }
+    }
+    if (l->ty != IT_W || (l->size != 8 && l->size != 4)) return false;
+    if (isCmp(u->op)) return l->size == 8 || u->imm == 32;
+    if (l->size == 4 && !low32(u)) return false;
+    Inst* x = a == l ? b : a;
+    switch (u->op) {
+    // a sum the lea of two registers would compute, not one with a scaled
+    // index or a displacement, and only without a copy (ISel::dies)
+    case ::Op::Add: {
+      if (isC(x) || x->op == ::Op::Slot || !dies(x, u)) return false;
+      Addr r = address(u, 8);
+      return !r.index || (!r.shift && !r.disp && r.slot < 0);
+    }
+    case ::Op::Sub: return b == l;
+    case ::Op::Mul: case ::Op::And: case ::Op::Or: case ::Op::Xor: return !cImm(x);
+    default: return false;
+    }
+  }
+  // [m] op= x of the store's width; sums and differences, bit operations
+  bool memUpdate(Inst* s, Inst* u, Inst* l) override {
+    if (l->ty != IT_W || u->ty != IT_W) return false;
+    switch (u->op) {
+    case ::Op::Add: case ::Op::And: case ::Op::Or: case ::Op::Xor: return true;
+    case ::Op::Sub: return u->args[0] == l;
+    default: return false;
+    }
+  }
+  // m's memory operand at load l's address: the base at r[k], which nu
+  // counts; RIP relative globals have none, the operands after it move up
+  void memAt(MInst& m, Inst* l, u32 k) {
+    if (dataAddr(l->args[0], m, l->size)) {
+      for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++) m.r[j] = m.r[j + 1];
+      m.nu--;
+      return;
+    }
+    addrMode(l->args[0], m, k, l->size);
+  }
+  // d = a op [m], b the folded load (after commuting), false without one
+  bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
+    if (commut && memLoad(a)) std::swap(a, b);
+    if (!memLoad(b)) return false;
+    u32 ra = reg(a);
+    MInst m = m2(op, v(d), 0);
+    m.aux = b->size == 4;
+    memAt(m, b, 2);
+    put(mMV(v(d), ra));
+    put(m);
+    return true;
+  }
+  // the store of u as one instruction on its memory
+  void update(Inst* s, Inst* u) {
+    Inst* l = folded[u->args[0]->id] == F_RMW ? u->args[0] : u->args[1], *x = l == u->args[0] ? u->args[1] : u->args[0];
+    u32 k = u->op == ::Op::Add ? 0 : u->op == ::Op::Sub ? 1 : u->op == ::Op::And ? 2 : u->op == ::Op::Or ? 3 : 4;
+    MInst m;
+    m.msize = s->size;
+    if (isC(x) && (s->size < 8 || fits32(x->imm))) {
+      m.op = (u16)(ADDMI + k);
+      m.aux = (u32)x->imm;
+      m.nu = 1;
+    } else {
+      m.op = (u16)(ADDMR + k);
+      m.r[1] = reg(x);
+      m.nu = 2;
+    }
+    memAt(m, l, 0);
+    put(m);
+  }
+
   void load(Inst* i) {
     static const u16 ops[2][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
@@ -294,6 +417,7 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mSt(ops[k], 0, 0, 0);
     Inst* val = i->args[1];
+    if (folded[val->id] == F_RMW) { update(i, val); return; }
     bool f = isFloatTy(val->ty);
     if (f) { m.op = STF; m.aux = fprec(val->ty); }
     // a constant that fits the store's immediate needs no register
@@ -456,6 +580,7 @@ struct Sel : ISel {
     switch (m.op) {
     case ADD: case SUB: case AND: case OR: case XOR: case IMUL: case ADDI: case SUBI: case ANDI: case ORI:
     case XORI: case IMUL3: case NEG: case NOT: case SHLI: case LEA:
+    case ADDM: case SUBM: case ANDM: case ORM: case XORM: case IMULM:  // the low 4 bytes of the operand
       m.aux = 1;
       return true;
     case P_MV: return !last;
@@ -763,6 +888,7 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
+      if (aluMem(ADDM, i, a, b, true)) break;
       // three-address sums and scaled indices as lea
       Addr r = address(i, 8);
       if (r.index) {
@@ -778,10 +904,12 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
+      if (aluMem(SUBM, i, a, b, false)) break;
       if (isC(b) && fits32(-b->imm)) put(mLd(LEA, v(i), reg(a), -b->imm));
       else alu(SUB, OP_COUNT, i, a, b, false);
       break;
     case ::Op::Mul:
+      if (aluMem(IMULM, i, a, b, true)) break;
       if (cImm(a)) std::swap(a, b);
       if (cImm(b)) put(mLd(IMUL3, v(i), reg(a), b->imm));
       else alu(IMUL, OP_COUNT, i, a, b, true);
@@ -800,9 +928,9 @@ struct Sel : ISel {
     case ::Op::DivU: divide(i, false, false); break;
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
-    case ::Op::And: alu(AND, ANDI, i, a, b, true); break;
-    case ::Op::Or: alu(OR, ORI, i, a, b, true); break;
-    case ::Op::Xor: alu(XOR, XORI, i, a, b, true); break;
+    case ::Op::And: if (!aluMem(ANDM, i, a, b, true)) alu(AND, ANDI, i, a, b, true); break;
+    case ::Op::Or: if (!aluMem(ORM, i, a, b, true)) alu(OR, ORI, i, a, b, true); break;
+    case ::Op::Xor: if (!aluMem(XORM, i, a, b, true)) alu(XOR, XORI, i, a, b, true); break;
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
       u32 ra = reg(a);

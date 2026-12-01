@@ -69,6 +69,7 @@ struct MInst {
   u8 pred = 0;   // qualifying predicate (IA-64 if-conversion), 0 none
   u16 creg = 0;  // DWARF register of a save or restore
   i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
+  u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
 };
 
 inline u32 dbgKind(const MInst& m, u32 k) { return (m.aux >> (4 * k)) & 15; }

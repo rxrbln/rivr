@@ -46,6 +46,16 @@ enum Op : u16 {
   TRAP,                                      // trap #0; aux = arguments
   LEAB, JMPX,                                // d = address of block sym / jmp (a, x)
   MOVEM_ST, MOVEM_LD, FMOVEM_ST, FMOVEM_LD,  // aux = register mask, imm = sp offset
+  // memory operands (ISel::memSource) after the registers as in the loads:
+  // long words, floats of msize bytes
+  ADDM, SUBM, ANDM, ORM, MULSM, DIVSM, DIVUM,  // d, d, mem (adda.l, suba.l into An)
+  FADDM, FSUBM, FMULM, FDIVM,                // d, d, mem
+  CMPM, FCMPM,                               // a, mem: the flags of a - [m]
+  // as the stores (mem, value; MF_DATA: value), msize bytes: tst, cmpi
+  // #aux; read-modify-write (ISel::memUpdate) [m] op= Dn / #aux
+  TSTM, CMPIM,
+  ADDMR, SUBMR, ANDMR, ORMR, EORMR,
+  ADDMI, SUBMI, ANDMI, ORMI, EORMI,
   P_MV, P_FMV, P_LA, P_LAF, P_J, P_CALL, P_CALLR, P_RET, P_ENTRY,
   P_CFI,                                     // no code: call frame information of a frame save or restore
   OP_COUNT

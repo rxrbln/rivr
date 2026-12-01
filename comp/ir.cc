@@ -131,6 +131,30 @@ void escapeAnalysis(IRModule& m, bool program) {
         if (!i->dead && i->op == Op::Global && !m.escapes[(u32)i->imm] && addressEscapes(i)) m.escapes[(u32)i->imm] = 1;
 }
 
+Inst* addrObject(Inst* a) {
+  for (u32 d = 0; d < 16; d++) {
+    if (a->op == Op::Slot || a->op == Op::Global) return a;
+    if (a->op != Op::Add) return nullptr;
+    // pointer plus integer: the pointer is the operand with an object
+    Inst* x = addrObject(a->args[1]);
+    if (x) return x;
+    a = a->args[0];
+  }
+  return nullptr;
+}
+
+Inst* addrBase(Inst* a, i64& off) {
+  off = 0;
+  while (a->op == Op::Add && a->args[1]->op == Op::Const) { off += a->args[1]->imm; a = a->args[0]; }
+  return a;
+}
+
+bool readOnlyObject(const IRModule& m, Inst* obj) {
+  if (!obj || obj->op != Op::Global) return false;
+  u8 s = m.globals[(u32)obj->imm].sect;
+  return s == Global::RODATA || s == Global::RELRO;
+}
+
 u64 irEpoch = 1;
 
 void addArg(Inst* i, Inst* a) {
