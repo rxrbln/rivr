@@ -435,14 +435,14 @@ struct Sel : ISel {
     case ::Op::VSplat: {
       u32 x = reg(a), tv = newV(RC_VEC);
       if (w32) {
-        // AltiVec: through an aligned stack slot, the word in element 0
+        // AltiVec: through an aligned stack slot, the word or single in element 0
         mf.slots.push(MSlot{16, 16, 0});
         u32 sa = newV();
         MInst ad = mI(ADDI, sa, R1, 0);
         ad.flags = MF_FRAME;
         ad.sym = mf.slots.n - 1;
         put(ad);
-        put(mS(STW, sa, x, 0));
+        put(mS(t == IT_VF32 ? STFS : STW, sa, x, 0));
         put(mI(LVX, tv, sa, 0));
         put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 3 : k == 1 ? 1 : 0));
         break;

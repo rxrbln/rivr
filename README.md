@@ -649,10 +649,8 @@ Working end to end on all targets:
     behind a runtime alignment check, integer lanes up to 32 bits, splats
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
-    `vmladduhm` and a zero addend. Open bug: the splat of an `f32`
-    variable stores its FPR with `stw` (the GPR of that number), so its
-    lanes read 0.0; `tests/vector.rv`'s `fillf` counts with `i64` (scalar
-    on 32-bit targets) until it is fixed.
+    `vmladduhm` and a zero addend. An `f32` splat stores its single by
+    `stfs` (a word by `stw`) and splats element 0 with `vspltw`.
   - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file

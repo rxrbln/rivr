@@ -52,9 +52,8 @@ fn fill16(*u16 c, u16 v, isize n) {
     isize i = 0;
     while i < n { c[i] = v; i += 1; }
 }
-// i64 (scalar on 32-bit) until the AltiVec f32 splat is fixed: it stores the FPR by stw
-fn fillf(*f32 c, f32 v, i64 n) {
-    i64 i = 0;
+fn fillf(*f32 c, f32 v, isize n) {
+    isize i = 0;
     while i < n { c[i] = v; i += 1; }
 }
 
@@ -166,7 +165,7 @@ fn main() {
             saxpy(&y[o], &x[0], 1.5, n);
             saxpyw(&y[0], &x[o], -0.25, n as i32);
             ddiv(&yd[0], &xd[o], 0.75, n);
-            fillf(&x[o + 100], n as f32 * 0.5, (n / 3) as i64);
+            fillf(&x[o + 100], n as f32 * 0.5, n / 3);
             print_u64(h); putc(' ');
             printf_ln(sumf(&y[0], 160) + sumd(&yd[0], 160));
             o += 1;
