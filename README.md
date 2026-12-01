@@ -961,7 +961,8 @@ IA-64 backend:
   becomes the predicated epilogue and `(p) br.ret`. Sides with compares,
   selects, calls, other branches or the division sequences stay.
 - Software pipelining (Rau's iterative modulo scheduling, MICRO 1994,
-  kernel-only code as the architecture provides it): a single-block
+  its core in `codegen/modsched.h`, shared with the i860, kernel-only
+  code as the architecture provides it): a single-block
   counted loop of up to 64 predicate-free instructions after register
   allocation is scheduled modulo an initiation interval II from its
   resource and recurrence bounds (4 M with 2 loads and 2 stores, 2 I, 2 F,
@@ -1823,6 +1824,48 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   (`tests/bench/i860-time.sh`): LINPACK -3.6%, SciMark -3.0%, CoreMark
   +0.05% (loops of 10 iterations: the setup, a count, the sign split, the
   step and the prime, costs what the latch saves), the rest unchanged.
+- Pipelined FP (`codegen/i860/pipe.cc`, `-O2`): `pfadd`, `pfsub` and
+  `pfmul` write to their destination the result their unit took a depth
+  earlier (adder 3, multiplier 2 for double and 3 for single sources;
+  the last stage's precision is its producer's) and start their own. A
+  single block `bla` loop is pipelined before register allocation: Rau's
+  iterative modulo scheduling (`codegen/modsched.h`, with IA-64) at one
+  node a cycle gives the kernel order (loads two, scalar FP three cycles
+  ahead of their users), then each node a stage (run r handles iteration
+  r - stage, as GCC's `i860-pipe.cc`): a result lands in the register of
+  the operation that pops it, and as no value lives longer than a run
+  (no modulo variable expansion, no rotating registers) its users read
+  it in that run after the pop or in the next before it; these
+  equalities and the memory order across iterations are difference
+  constraints (Bellman-Ford). An access at an induction pointer (copies
+  and constant additions, one step per iteration) addresses it from the
+  pointer's register with a displacement for its stage. The loop becomes
+  S - 1 prologue runs, the kernel N - S + 1 times (a second `bla`) and
+  S - 1 drain runs; a node without data in a run is left out, a
+  pipelined operation then pushes f0 (`pfadd f0,f0`) so the pops go on.
+  The original loop stays for N < S and when two pointers, one stored
+  through, cover overlapping ranges over the N iterations (checked at
+  run time, power of two steps); accesses at other bases with stores,
+  globals or address-taken slots beside pointers, and other units' uses
+  (`fmlow`, `famov`, `ftrunc`, compares) keep a loop scalar, as do live
+  out pipelined values. A pipelined operation reading a source in its
+  destination register gets the popped value instead (the hardware's
+  bypass), so its destination never shares a register with a source
+  (`Target::earlyDef`: the allocator starts the definition at the uses;
+  spilled ones take another scratch register). The kernel's traps save
+  the pipelines (not system calls, which these loops do not make). Each
+  schedule is checked by simulating its runs for several N: every use
+  reads the definition it reads in the loop, every pointer the iteration
+  its displacement assumes, the values live after it end as the loop's;
+  a failing schedule is not used. `tests/trips.rv` runs trip counts 0 to
+  19 of axpy, scaling (double and single), sums, dot products, a
+  recurrence through memory and overlapping arrays. Measured, MAME
+  charging every instruction alike: LINPACK +4.4% executed instructions
+  (the prologue, the drain's f0 pushes and the range checks; its daxpy
+  kernel keeps its 10 instructions), `.text` 9528 to 11192 bytes. What
+  it gains is the latency: the scalar loop waits on each `fld`, `fmul`,
+  `fadd` and `fst` in turn, the kernel reads every FP result a run after
+  it was started; unmeasured without the machine.
 - Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
   word of the product of the low words), `fxfr`; constants of up to 4
   signed digits as shifts and adds. `MulHU` (division by constants) from
@@ -3231,6 +3274,7 @@ fn i64 main() {
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
 | `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
+| `codegen/modsched.h` | Iterative modulo scheduling core of the software pipeliners (IA-64, i860) |
 | `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC, i860): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |
@@ -3287,8 +3331,12 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   short temporaries of legalized 64-bit code (`__udivdi3`'s loop) get a
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
-- i860, current scope: scalar FP only (no pipelined or dual-instruction
-  mode); division and square root are calls
+- i860, current scope: no dual-instruction mode; the pipelined loops
+  use neither `pfld` (cache bypassing loads, which pay off on arrays
+  beyond the 8 KB cache) nor the dual operations (`pfam`, `pfsm` with KR,
+  KI and T), nor the bypass of a popped result into its consumer; a
+  recurrence through a pipelined unit keeps that unit scalar; loops with
+  indexed or non-affine stores stay unpipelined; division and square root are calls
   of correct but long helpers (the `frcp`/`frsqr` estimates could start
   them). Not run on the real machine.
 - JIT, current scope:

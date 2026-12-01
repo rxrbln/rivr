@@ -258,6 +258,10 @@ struct Target {
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
+  // m writes its defs as it reads its uses (an i860 pipelined operation
+  // reads a source naming its destination as the value it writes): no def
+  // shares a register with a use
+  virtual bool earlyDef(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   virtual u32 spillSize(u8 cls) { return 8; }

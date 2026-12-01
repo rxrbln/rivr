@@ -12,7 +12,7 @@ static const char* names[] = {
   "addu", "and", "or", "xor", "subu", "shl", "shr", "shra", "rotr", "rotr", "li",
   "ld.b", "ld.s", "ld.l", "ld.bu", "ld.su", "fld.l", "fld.d", "ld.l",
   "st.b", "st.s", "st.l", "fst.l", "fst.d",
-  "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "fneg", "fabs",
+  "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "pfadd", "pfsub", "pfmul", "fneg", "fabs",
   "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
   "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi",
 };
@@ -211,7 +211,7 @@ enum : u32 {
 };
 // FP operation bits: .ss, .dd forms
 enum : u32 {
-  F_ADD = 0x30, F_SUB = 0x31, F_MUL = 0x20, F_DD = 0x180, F_MLOW = 0x1a1, F_TRUNCSD = 0xba,
+  F_ADD = 0x30, F_SUB = 0x31, F_MUL = 0x20, F_DD = 0x180, F_PIPE = 0x400, F_MLOW = 0x1a1, F_TRUNCSD = 0xba,
   F_MOVSD = 0xb3, F_MOVDS = 0x133, F_IADD = 0x49, F_XFR = 0x40, F_PFGT = 0x434, F_PFEQ = 0x435,
 };
 
@@ -448,8 +448,9 @@ struct I860Emitter : Emitter {
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
     case FXFR: b32(0x48000000 | d << 16 | fr(m.r[1]) << 11 | F_XFR); break;
     case FXFRH: b32(0x48000000 | d << 16 | fr(m.r[1] + 1) << 11 | F_XFR); break;
-    case FADD: case FSUB: case FMUL: {
-      u32 op = m.op == FADD ? F_ADD : m.op == FSUB ? F_SUB : F_MUL;
+    case FADD: case FSUB: case FMUL: case PFADD: case PFSUB: case PFMUL: {
+      u32 k = m.op >= PFADD ? m.op - PFADD : m.op - FADD, op = k == 0 ? F_ADD : k == 1 ? F_SUB : F_MUL;
+      if (m.op >= PFADD) op |= F_PIPE;
       b32(fop(op | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
       break;
     }

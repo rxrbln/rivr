@@ -239,6 +239,7 @@ void regalloc(MFunc& f, Target& T) {
       u32 idx = first[b] + --real, pu = 2 * idx, pd = pu + 1;
       uses.clear(); defs.clear();
       T.operands(m, uses, defs, clob);
+      u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
       if (T.isCopy(m, cd, cs) && cd != cs) {
         if (isVreg(cd)) copies.push(std::make_pair(cd - VREG0, cs));
@@ -249,8 +250,8 @@ void regalloc(MFunc& f, Target& T) {
           u32 x = d - VREG0;
           weight[x] += freq;
           if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) { rdef[x] = m; rok[x] = 1; }
-          if (openEnd[x] != NONE) { live[x].r.push(Range{pd, openEnd[x]}); openEnd[x] = NONE; }
-          else live[x].r.push(Range{pd, pd});
+          if (openEnd[x] != NONE) { live[x].r.push(Range{pv, openEnd[x]}); openEnd[x] = NONE; }
+          else live[x].r.push(Range{pv, pd});
         } else if (alloc(d)) {
           fixed[d].r.push(Range{pd, fixEnd[d] != NONE ? fixEnd[d] : pd});
           fixEnd[d] = NONE;
@@ -481,6 +482,9 @@ void regalloc(MFunc& f, Target& T) {
           }
       }
       u32 next[RC_COUNT] = {};
+      // an early def takes none of the scratch registers its uses were reloaded to
+      if (T.earlyDef(m))
+        for (u32 c = 0; c < RC_COUNT; c++) next[c] = k[c];
       for (u32 j = 0; j < m.nd; j++) {
         u32 r = orig.r[j];
         if (!isVreg(r)) continue;

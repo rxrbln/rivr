@@ -42,6 +42,9 @@ enum Op : u16 {
   IXFRH,                         // d, a, d: the high word of pair d
   FXFRH,                         // d, a: the high word of pair a
   FADD, FSUB, FMUL,              // d, a, b; imm 1 single
+  // pipelined (pipe.cc): d gets the result of the operation the unit took
+  // its depth earlier, a and b go in (imm 1 single)
+  PFADD, PFSUB, PFMUL,
   FNEG, FABS,                    // d, a; imm 1 single (the sign bit through r31)
   FCVTSD, FCVTDS,                // d, a: single to double, double to single
   FTRUNC,                        // d (pair), a; imm 1 single: the integer in d's low word
@@ -82,6 +85,8 @@ struct I860 : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool earlyDef(const MInst& m) override { return m.op >= PFADD && m.op <= PFMUL; }
+  MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override { return mR(ADDU, d, base, index); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF || m.op == P_HA) && m.nd == 1 && !m.nu; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
@@ -93,5 +98,8 @@ struct I860 : Target {
   u8 symKind(u16 op) override;
   u32 dwarfReg(u32 r) override;
 };
+
+// software pipelining of the counted loops of a function (pipe.cc)
+void pipelineLoops(MFunc& f, I860& T);
 
 } // namespace i860

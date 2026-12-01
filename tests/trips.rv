@@ -3,8 +3,9 @@
 // trip counts 0 to 19 of the loop shapes counted loops, pipelined and
 // vectorized loops take: signed and unsigned 32-bit counters from 0 and
 // from a variable start, loops with phi copies on the back edge, float
-// streams (axpy, scaling, dot products, sums) and an integer stream, with
-// their results compared bit for bit
+// streams (axpy, scaling, dot products, sums) and an integer stream, also
+// on overlapping arrays and with a recurrence through memory, with their
+// results compared bit for bit
 import lib.testing;
 
 fn i32 sums(i32 n) {
@@ -50,8 +51,16 @@ fn f32 sum32(i32 n, *f32 x) {
     for (i32 i = 0; i < n; i += 1) { s = s + x[i]; }
     s
 }
+// single precision products (the multiplier's three stages) and sums
+fn scale32(i32 n, f32 a, *f32 x) {
+    for (i32 i = 0; i < n; i += 1) { x[i] = a * x[i] + 1.5; }
+}
 fn add3(i32 n, *f64 x, *f64 y, *f64 z) {
     for (i32 i = 0; i < n; i += 1) { z[i] = x[i] + y[i] - 0.25; }
+}
+// each element from the one before it
+fn chain(i32 n, f64 a, *f64 x) {
+    for (i32 i = 0; i < n; i += 1) { x[i + 1] = x[i] * a + 0.5; }
 }
 fn mix(u32 n, *u32 x, *u32 y) {
     for (u32 i = 0; i < n; i += 1) { y[i] = (x[i] << 3) + y[i] ^ 0x9e37; }
@@ -64,6 +73,7 @@ fn u32 bits32(f32 a) { bitcast(a) }
 [24]f64 z;
 [24]f32 w;
 [24]u32 u;
+[24]f64 w2;
 [24]u32 v;
 
 fn fill(i32 k) {
@@ -74,6 +84,7 @@ fn fill(i32 k) {
         w[i] = (i + k) as f32 * 0.1;
         u[i] = i as u32 * 2654435761 + k as u32;
         v[i] = (i * 40503 + k * 3) as u32;
+        w2[i] = (i - k) as f64 * 0.125;
     }
 }
 
@@ -90,10 +101,17 @@ fn main() {
         scale(n as u32, -0.75, &x[1]);
         add3(n, &x[0], &y[2], &z[0]);
         mix(n as u32, &u[0], &v[0]);
+        h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
+        // the arrays overlap at a distance of one element either way
+        axpy(n, 0.5, &y[1], &y[0]);
+        axpy(n, -2.0, &x[0], &x[2]);
+        add3(n, &z[1], &z[0], &z[2]);
+        chain(n, 1.25, &w2[0]);
+        scale32(n, 0.75, &w[2]);
         h = h * 31 + bits(dot(n, &x[0], &y[0]));
         h = h * 31 + bits32(sum32(n, &w[0])) as u64;
         h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
-        h = h * 31 + hash(&v[0], 24);
+        h = h * 31 + hash(&v[0], 24) + hash_f64(&w2[0], 24);
         if n == 7 || n == 19 { println(h as i64); }
     }
     println(h as i64);

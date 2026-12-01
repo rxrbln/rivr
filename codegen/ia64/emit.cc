@@ -12,6 +12,7 @@
 #include "ia64.h"
 #include "codegen/emit.h"
 #include "codegen/frame.h"
+#include "codegen/modsched.h"
 
 namespace ia64 {
 
@@ -2071,23 +2072,6 @@ struct IaEmitter : Emitter {
   bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
              const Vec<u8>& fixedReg, u32 II) {
     u32 n = body.n;
-    // earliest times: longest paths with weights lat - II * dist (a
-    // positive cycle: II is below the recurrences' bound)
-    Vec<i64> est;
-    est.resize(n);
-    est.fill(0);
-    for (u32 it = 0;; it++) {
-      bool ch = false;
-      for (const SDep& d : deps) {
-        i64 t = est[d.from] + d.lat - (i64)II * d.dist;
-        if (t > est[d.to]) { est[d.to] = t; ch = true; }
-      }
-      if (!ch) break;
-      if (it > n) return false;
-    }
-    Vec<u32> order;
-    for (u32 j = 0; j < n; j++) order.push(j);
-    msort(order, [&](u32 a, u32 b) { return est[a] < est[b] || (est[a] == est[b] && a < b); });
     // a modulo reservation table
     Vec<u32> mrt;
     mrt.resize(II * 6);
@@ -2100,27 +2084,10 @@ struct IaEmitter : Emitter {
       if (m > 4 || (u == 3 && c[3] >= 2) || (u == 4 && c[4] >= 2) || slots > 6) return false;
       return m + c[3] + (u == 3) + c[5] + (u == 5) <= 6;
     };
-    const i64 NONE = INT64_MIN;
     Vec<i64> t;
-    t.resize(n);
-    t.fill(NONE);
-    for (u32 u : order) {
-      i64 lo = est[u], hi = INT64_MAX;
-      for (const SDep& d : deps) {
-        if (d.to == u && t[d.from] != NONE) { i64 v = t[d.from] + d.lat - (i64)II * d.dist; if (v > lo) lo = v; }
-        if (d.from == u && t[d.to] != NONE) { i64 v = t[d.to] - d.lat + (i64)II * d.dist; if (v < hi) hi = v; }
-      }
-      u32 un = swpUnit(body[u]);
-      bool placed = false;
-      for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {
-        u32 row = (u32)(((x % (i64)II) + II) % II);
-        if (!fits(row, un)) continue;
-        mrt[row * 6 + un]++;
-        t[u] = x;
-        placed = true;
-      }
-      if (!placed) return false;
-    }
+    if (!moduloSchedule(n, deps, II, [&](u32 row, u32 u) { return fits(row, swpUnit(body[u])); },
+                        [&](u32 row, u32 u) { mrt[row * 6 + swpUnit(body[u])]++; }, t))
+      return false;
     i64 tmin = INT64_MAX, tmax = 0;
     for (u32 j = 0; j < n; j++) if (t[j] < tmin) tmin = t[j];
     // shift to start at a stage boundary
