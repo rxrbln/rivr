@@ -67,6 +67,10 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
+| `mips` | MIPS big endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
+| `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
+| `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
+| `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -74,11 +78,13 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 12400 lines of C++, with five backend families. Built
+The bootstrap compiler is about 12400 lines of C++, with six backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
 
 IA-64 (`codegen/ia64/`) is the newest backend: executables and objects,
-no JIT (see below and the limitations).
+no JIT (see below and the limitations). MIPS (`codegen/mips/`) is new as
+well: o32 and n64 in both byte orders, executables, objects and the JIT
+(see the MIPS backend below).
 
 Working end to end on all targets:
 
@@ -677,7 +683,10 @@ Working end to end on all targets:
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
-  RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
+  RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
+  both byte orders), with the `open` and `mmap` flags (`O_RDONLY` ..
+  `O_APPEND`, `MAP_PRIVATE`, `MAP_ANONYMOUS`), which differ between
+  architectures (`flags.rv` of asm-generic, MIPS `mipsflags.rv`); addresses the kernel returns
   become pointers through `usize`. System calls return `-errno` on every
   target.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
@@ -710,7 +719,8 @@ Working end to end on all targets:
   PowerPC extends by type, which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address; ppc32 uses absolute addresses,
-  which wrap in 32 bits). The code runs at any address, which
+  which wrap in 32 bits; MIPS absolute ones, relocated by the linker or
+  the JIT, see below). The code runs at any address, which
   `--image-base` tests for the static mode.
 
 IA-64 backend:
@@ -906,13 +916,85 @@ IA-64 backend:
   exponent (no IEEE overflow or subnormals); unpatched, `builtins` and
   `math` fail there, as gcc's code does.
 
+MIPS backend:
+
+- One backend for four targets: `mips` and `mipsel` (o32 on MIPS II, the
+  FPU in its FR=0 mode: doubles in even/odd register pairs, so only the
+  even registers are allocated) and `mips64` and `mips64el` (n64 on MIPS
+  IV as the R5000, 32 64-bit FPRs). On n64 the word operations are the
+  doubleword ones (`daddu`, `dsll`, `dmult`, ...); MIPS64 leaves 32-bit
+  `addu`, `srl` or `mult` of words that are not sign-extended undefined,
+  so only `sll` (by 0 the 32-bit sign extension, and the 32-bit form of a
+  shift whose user sign-extends) works on words. `--target-ext r2` adds
+  MIPS32r2/MIPS64r2: rotates (`rotr`, `drotr`, `rotrv`, n64's 32-bit
+  rotates on sign-extended words), byte swaps (`wsbh` and `rotr`, `dsbh`
+  and `dshd`), `seb`/`seh` and `dext` for zero extension; objects then
+  carry `EF_MIPS_ARCH_32R2` or `64R2`.
+- Branch delay slots hold a `nop` (filling them is to come). Branches
+  reach 128 KB; beyond, the inverted branch skips a jump through `$at` to
+  the block's absolute address. Multiplication and division are one
+  instruction to the allocator (`mult` and `mflo`, `div` and `mfhi`, ...).
+- Hazards (MIPS IV manual; processors before MIPS32 do not interlock
+  them): after allocation and the frame, a pass in layout order puts
+  `nop`s where `mult` or `div` would follow `mfhi` or `mflo` within two
+  instructions, and on MIPS II where the next instruction reads the GPR
+  of `mfc1` or the FPR of `mtc1`, or `bc1t`/`bc1f` directly follows its
+  `c.cond`. A branch and its delay slot separate code from the branch's
+  target, so only the layout order needs checking.
+- Code model: absolute addresses, like GCC's non-PIC code. o32 loads an
+  address by `lui` and `addiu` (`R_MIPS_HI16`, `R_MIPS_LO16`), n64 by
+  `lui`, `daddiu`, `dsll` 16, `daddiu`, `dsll` 16, `daddiu`
+  (`R_MIPS_HIGHEST`, `R_MIPS_HIGHER`, `HI16`, `LO16`), any 64-bit address.
+  Calls are `jal` (`R_MIPS_26`) within the caller's 256 MB region (the
+  linker checks it); indirect calls go through `$t9`, as position
+  independent callees expect. A jump table's absolute address is loaded,
+  its entries are offsets. The encoder uses `$at` for offsets beyond 16
+  bits.
+- Selection: compare and branch fused (`beq`/`bne`, against zero `bltz`,
+  `blez`, `bgtz`, `bgez`, else `slt`, `sltu`, `slti` or `sltiu` and a
+  branch on it); float compares are `c.eq`, `c.olt`, `c.ole` and
+  `bc1t`/`bc1f`, their values `movf`/`movt` (n64) or a branch over the 0
+  (o32). n64 selects by `movn`/`movz` (`FT_SELECT`), converts u64 to
+  floats by the half with a sticky bit, doubled, and `movn.d`, floats to
+  u64 by converting x - 2^63 and `movt`; o32 converts u32 to double
+  through the double 2^52 + x built in memory, minus 2^52.
+- Calls: o32 passes the argument words as a memory image with `a0-a3` for
+  the first four (callers always reserve their 16-byte home area), at
+  most two leading float arguments in `f12` and `f14` (after any other
+  argument, the hidden result pointer too, floats go into integer
+  registers or on the stack), 64-bit integers and doubles in an aligned
+  register pair or 8-byte aligned stack words, aggregates as words
+  (left-justified on big endian); results in `v0`/`v1` and `f0`,
+  aggregates always through memory (the pointer in `a0` comes back in
+  `v0`). n64 has eight doubleword slots: slot k in `a0+k` or `f12+k` by
+  its type, an aggregate's doubles in the float register of their slot,
+  the rest on the stack from `0(sp)` (a float in the first four bytes of
+  its slot); 32-bit integers are sign-extended, `u32` too; structs of one
+  or two float fields return in `f0` and `f2`, others of up to 16 bytes in
+  `v0` and `v1`. A single that a helper call of the expansion passes in
+  an integer register (o32 `__rv_fmaf`'s third) moves there by `mfc1`.
+- System calls: `syscall` with the number in `v0`, o32's fifth and sixth
+  argument at `16(sp)` and `20(sp)`; `a3` set marks an error, `v0` then
+  holds the positive errno, which becomes -errno.
+- Frames are shrink-wrapped like the others, 8-byte aligned on o32, 16 on
+  n64, `ra` saved when the function calls. o32 saves the even FPRs by
+  `sdc1`, the call frame information describes both halves of the pair.
+- ELF: `EM_MIPS` with `EF_MIPS_ARCH_2 | EF_MIPS_ABI_O32` or
+  `EF_MIPS_ARCH_4` (n64 is the 64-bit class) and `EF_MIPS_NOREORDER`.
+  Objects carry RELA relocations, which ld.lld and GNU ld also take for
+  o32, n64's `r_info` in the MIPS64 layout (the symbol, then the type
+  bytes; it differs from the generic one on little endian,
+  `Target::elfRelInfo`), and a weak `__start`, the MIPS linkers' default
+  entry (`Target::startSym`). DWARF numbers `$0-$31` 0-31 and `$f0-$f31`
+  32-63, `ra` is the return address column.
+
 ## Building and testing
 
 ```
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
-make cross            # rivr for arm64, rv64, ppc64be, ia64 (static): make test runs their JIT under qemu
+make cross            # rivr for arm64, rv64, ppc64be, ia64, mips64 (static): make test runs their JIT under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
@@ -935,6 +1017,14 @@ IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
 
+MIPS n64 runs on qemu's VR5432 (MIPS IV), its `ext` mode on
+MIPS64R2-generic, and the JIT of rivr built for mips64 (`make cross`,
+T2's R5000 toolchain) on the 5Kf (MIPS64r1: qemu's VR5432 refuses the
+host code's `ldxc1` in user mode). qemu-mips has no MIPS II CPU with an
+FPU, so o32 runs on the 24Kf (MIPS32r2), which would not trap MIPS32
+instructions in the baseline code. The o32 high image base is
+0x60000000, as user space ends at 2 GB there.
+
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
 connection (`tests/remote.sh`, each executable in its own temporary
@@ -943,7 +1033,8 @@ skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
-- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`, 1.5 GB
+  for o32 MIPS), on
   every target: 256 GB, for RISC-V 128 GB, below the end of user space with
   Sv39 paging. This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
@@ -952,7 +1043,7 @@ The run tests repeat in more modes:
   - clang (gcc for IA-64) compiles the freestanding C caller `tests/obj/check.c` for the
     target. It calls the rivr library `tests/obj/lib.rv` with integer,
     narrow, `bool`, float and pointer arguments, so this checks the C ABI
-    on all six targets.
+    on all targets.
   - On the host, gcc links `tests/obj/main.c` with libc.
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
@@ -960,7 +1051,7 @@ The run tests repeat in more modes:
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
   implement them; PowerPC AltiVec on a G4, qemu's 7400; x86-64 AVX-512 on
-  the host). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
+  the host; MIPS r2). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
   and 3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
@@ -1890,9 +1981,10 @@ fn i64 main() {
   passed-on call, the targets take the call's pieces), and not passed like one: each result has its own register, like an
   argument, the C result registers first (x86-64 `rax`, `rdx`, then
   `rdi`, `rsi`, `rcx`, `r8`, `r9`; AArch64 `x0-x7`; RISC-V `a0-a7`;
-  PowerPC `r3-r10`; IA-64 `r8-r11`), floats in `xmm0-7`, `v0-7`,
-  `fa0-7`, `f1-f8`, `f8-f15`; more of a class, and 64-bit integers on
-  32-bit PowerPC, return through memory like a large struct. Up to two
+  PowerPC `r3-r10`; IA-64 `r8-r11`; MIPS `v0`, `v1`, `a0-a5`), floats in
+  `xmm0-7`, `v0-7`, `fa0-7`, `f1-f8`, `f8-f15`, MIPS `f0`, `f2` to `f14`;
+  more of a class, and 64-bit integers on 32-bit targets, return through
+  memory like a large struct. Up to two
   integer words match a C struct return, so C (and gdb's `finish`) see
   those right; more registers are rivr's own convention.
 - **Calling conventions** (`comp/abi.cc`): one place decides where every
@@ -1910,8 +2002,11 @@ fn i64 main() {
   save area (doubleword k in `r3+k`, aggregates as their memory image,
   right-justified below 8 bytes on big endian) with float aggregates of up
   to eight members in `f1-f13`; 32-bit PowerPC passes aggregates by
-  reference and returns them through memory. Results of up to eight
-  pieces come back as the call's value and `CallRes` pieces.
+  reference and returns them through memory; MIPS o32 passes the argument
+  words as a memory image (`a0-a3`, two leading floats in `f12`, `f14`),
+  n64 eight slots in `a0-a7` or `f12-f19` by position (see the MIPS
+  backend). Results of up to eight pieces come back as the call's value
+  and `CallRes` pieces.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
   and 6 (explicit values are constant expressions); `enum u8 Mode { ... }`
   picks the base type, `i32` like C without.
@@ -1942,8 +2037,8 @@ fn i64 main() {
   address. Constant data with addresses goes to `.data.rel.ro` (read-only
   in executables and JIT memory, relocated by the dynamic linker for
   position-independent programs), writable data to `.data`; objects
-  carry `R_X86_64_64`, `R_AARCH64_ABS64`, `R_RISCV_64`, `R_PPC64_ADDR64`
-  and `R_PPC_ADDR32`. A global whose address is in data escapes, so the
+  carry `R_X86_64_64`, `R_AARCH64_ABS64`, `R_RISCV_64`, `R_PPC64_ADDR64`,
+  `R_PPC_ADDR32`, `R_MIPS_64` and `R_MIPS_32`. A global whose address is in data escapes, so the
   optimizer keeps its accesses.
 - **Sizes:** `sizeof(T)` and `alignof(T)` give the size and alignment in
   bytes of a type, or of a variable's type (`sizeof(buf)`), as an untyped
@@ -2069,6 +2164,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
+| `codegen/mips/` | MIPS (o32, n64) instruction selection, frame layout, hazards, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2104,8 +2200,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - The string, source file and type tables are process-wide, so rivr
     cannot run as an embedded library yet.
   - It runs natively on x86-64 (with gdb) and under qemu on AArch64,
-    RISC-V 64, PowerPC 64 big endian and IA-64, with rivr itself built for
-    them (`make cross`). Not yet: 32-bit PowerPC (T2's 32-bit libstdc++
+    RISC-V 64, PowerPC 64 big endian, IA-64 and MIPS n64 big endian, with
+    rivr itself built for them (`make cross`). Not yet for o32 and
+    little-endian MIPS (no T2 toolchains). Not yet: 32-bit PowerPC (T2's 32-bit libstdc++
     needs POWER4's `fcfid`, which no qemu-ppc CPU has), PowerPC 64 little
     endian (no toolchain) and the ELFv1 function descriptors. IA-64 calls
     `main` through a descriptor (entry, gp 0) and makes the code visible to
@@ -2123,6 +2220,13 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - IA-64, current scope: no DWARF call frames or variable
   locations (line rows only); no vector compares or f64 lanes; the
   scheduler crosses blocks only within superblocks (no hyperblocks).
+- MIPS, current scope: branch delay slots hold `nop`s; no `lwl`/`lwr`
+  pairs for misaligned words (bytes instead) and no vector unit (MSA,
+  Loongson MMI); calls reach the caller's 256 MB region (`jal`); n64
+  returns structs of one or two float leaves in `f0`/`f2` also when they
+  are nested (GCC and clang look only at the direct fields); qemu runs
+  o32 on a MIPS32r2 CPU, so its MIPS II baseline is not checked there. Not
+  yet run on hardware.
 - Not yet implemented: struct literals, struct values of blocks and `if`.
 
 ## Open questions

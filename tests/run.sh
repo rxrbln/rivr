@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 mips mipsel mips64 mips64el"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -54,6 +54,7 @@ runner() {
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
 	ia64) m=ia64 ;;
+	mips|mipsel|mips64|mips64el) m=$1 ;;
 	esac
 	if [ "$(uname -m)" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$REMOTE_M" = "$m" ]; then echo tests/remote.sh
@@ -63,15 +64,33 @@ runner() {
 
 # image base above 4 GB (2 GB on 32-bit): the code must not depend on
 # low absolute addresses, like JIT code in a high mapping; RISC-V below
-# 2^38, the end of user space with Sv39 paging (qemu has no such limit)
+# 2^38, the end of user space with Sv39 paging (qemu has no such limit);
+# MIPS o32 user space ends at 2 GB
 high_base() {
-	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;; *) echo 0x4000000000 ;; esac
+	case $1 in ppc) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	mips|mipsel) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
+}
+
+# qemu CPU models of the baselines and of the ext mode: the G3 for 32-bit
+# PowerPC (classic FPU without fcfid or VSX), the G4 for AltiVec; the
+# VR5432 (MIPS IV) for n64, MIPS64r2 for its extension. qemu-mips has no
+# MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2)
+qemu_cpu() {
+	case $1 in ppc) echo g3 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; esac
+}
+qemu_cpu_ext() {
+	case $1 in ppc) echo 7400 ;; mips64|mips64el) echo MIPS64R2-generic ;; *) qemu_cpu $1 ;; esac
+}
+# rivr built for the target (make cross) may need more: T2's R5000 code
+# uses ldxc1, which qemu's VR5432 refuses in user mode
+qemu_cpu_host() {
+	case $1 in mips64|mips64el) echo 5Kf ;; *) qemu_cpu $1 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 has_ext() {
-	case $1 in rv64|arm64|ppc|x64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -99,6 +118,8 @@ clang_target() {
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;
+	mips|mipsel) echo "$1-linux-gnu -march=mips2 -mno-abicalls -G0" ;;
+	mips64|mips64el) echo "$1-linux-gnuabi64 -march=mips4 -mno-abicalls -G0" ;;
 	esac
 }
 
@@ -161,8 +182,8 @@ run_all() {
 
 for TARGET in $TARGETS; do
 	RUN=$(runner $TARGET)
-	# the G3 for 32-bit PowerPC: classic FPU without fcfid or VSX
-	if [ $TARGET = ppc ]; then export QEMU_CPU=g3; else unset QEMU_CPU; fi
+	cpu=$(qemu_cpu $TARGET)
+	if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
 	for OPT in $OPTS; do
 		OUT=tmp/tests/$TARGET$OPT
 		rm -rf $OUT
@@ -242,10 +263,11 @@ for TARGET in $TARGETS; do
 		if has_ext $TARGET; then
 			pass=0 fail=0
 			MODE=ext
-			# the G4 for AltiVec
-			[ $TARGET = ppc ] && export QEMU_CPU=7400
+			cpu=$(qemu_cpu_ext $TARGET)
+			[ -n "$cpu" ] && export QEMU_CPU=$cpu
 			run_all
-			[ $TARGET = ppc ] && export QEMU_CPU=g3
+			cpu=$(qemu_cpu $TARGET)
+			if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
 			k=0
 			# the CPU models need qemu
 			[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do
@@ -327,7 +349,8 @@ for TARGET in $TARGETS; do
 		# the JIT of another target: rivr built for it (make cross), in qemu
 		elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
 			pass=0 fail=0
-			MODE=jit JITRIVR="$RUN objs/cross/$TARGET/rivr"
+			cpu=$(qemu_cpu_host $TARGET)
+			MODE=jit JITRIVR="$RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
 			run_all
 			JITRIVR=
 			echo "$TARGET $OPT jit (qemu): $pass passed, $fail failed"

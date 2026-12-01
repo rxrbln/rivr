@@ -154,7 +154,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
                 Vec<u32>& funcSym) {
-  if (o.startSize) e.global("_start", startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
+  if (o.startSize) e.global(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g])
       e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
@@ -165,10 +165,9 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
 }
 
 // one RELA entry: offset, symbol and type, addend
-void rela(Out& r, u64 off, u32 sym, u32 type, i64 addend) {
+void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend) {
   r.word(off);
-  if (r.is64) r.word((u64)sym << 32 | type);
-  else r.word(sym << 8 | (type & 0xff));
+  r.word(T.elfRelInfo(sym, type));
   r.word((u64)addend);
 }
 
@@ -275,10 +274,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   for (u32 i = 0; i < o.relocs.n; i++) {
     const Reloc& r = o.relocs[i];
     for (ElfReloc& x : perReloc[i]) {
-      if (x.atLabel) { rela(rt, x.off, label[i], x.type, 0); continue; }
+      if (x.atLabel) { rela(rt, T, x.off, label[i], x.type, 0); continue; }
       bool fn = r.skind != RS_DATA;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
-      rela(rt, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a);
+      rela(rt, T, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a);
     }
   }
   e.owned[0] = std::move(rt.b);
@@ -291,7 +290,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       if (r.sect != sect) continue;
       bool fn = r.skind != RS_DATA;
       u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
-      rela(rd, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]));
+      rela(rd, T, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]));
     }
     e.owned[1 + DS_COUNT + k] = std::move(rd.b);
     relaSec(k ? ".rela.data.rel.ro" : ".rela.data", secIdx[sect], e.owned[1 + DS_COUNT + k]);
@@ -301,7 +300,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (DwarfFix& f : dbg[k].fixes) {
       u32 s = f.target == DS_TEXT ? textSym : f.target >= DS_RODATA ? secSym[f.target - DS_RODATA] : dbgSym[f.target];
-      rela(rd, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend);
+      rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend);
     }
     e.owned[1 + k] = std::move(rd.b);
     snprintf(rname, sizeof rname, ".rela%s", dbg[k].name);

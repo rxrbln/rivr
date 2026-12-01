@@ -25,6 +25,14 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
+#elif defined(__mips__) && _MIPS_SIM == _ABI64 && defined(__MIPSEB__)
+  return "mips64";
+#elif defined(__mips__) && _MIPS_SIM == _ABI64
+  return "mips64el";
+#elif defined(__mips__) && _MIPS_SIM == _ABIO32 && !defined(__mips_soft_float) && defined(__MIPSEB__)
+  return "mips";
+#elif defined(__mips__) && _MIPS_SIM == _ABIO32 && !defined(__mips_soft_float)
+  return "mipsel";
 #else
   return nullptr;
 #endif

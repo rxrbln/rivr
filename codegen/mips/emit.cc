@@ -1,0 +1,567 @@
+// rivr - MIPS frame layout, hazards, branch relaxation and binary encoding
+// (o32 MIPS II and n64 MIPS IV, both byte orders)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "mips.h"
+#include "codegen/emit.h"
+#include "codegen/frame.h"
+
+namespace mips {
+
+static const char* names[] = {
+  "addu", "subu", "and", "or", "xor", "nor", "slt", "sltu", "sllv", "srlv", "srav",
+  "addiu", "slti", "sltiu", "andi", "ori", "xori", "sll", "srl", "sra", "sll32", "lui",
+  "mul", "mulhu", "div", "divu", "rem", "remu",
+  "lb", "lbu", "lh", "lhu", "lw", "lwu", "ld", "sb", "sh", "sw", "sd", "lwc1", "ldc1", "swc1", "sdc1",
+  "beq", "bne", "blez", "bgtz", "bltz", "bgez", "bc1t", "bc1f",
+  "add.fmt", "sub.fmt", "mul.fmt", "div.fmt", "neg.fmt", "abs.fmt", "sqrt.fmt", "c.cond.fmt", "fset",
+  "cvt", "trunc", "mtc1", "mfc1", "dmtc1", "dmfc1", "movn", "movz", "movn.fmt", "movt", "syscall",
+  "rotr", "rotrv", "rotr32", "rotrv32", "seb", "seh", "wsbh", "dsbh", "dshd", "dext",
+  "move", "mov.d", "la", "laf", "lab", "b", "jr", "jal", "jalr", "ret", "entry", "nop",
+};
+static_assert(sizeof names / sizeof *names == OP_COUNT, "MIPS op names");
+
+MIPS::MIPS(bool be, bool n64) : w64(n64) {
+  name = n64 ? (be ? "mips64" : "mips64el") : (be ? "mips" : "mipsel");
+  bigEndian = be;
+  is64 = n64;
+  dwarfSP = SP;
+  dwarfRA = RA;
+  elfMachine = 8;  // EM_MIPS
+  // EF_MIPS_ARCH_2 with EF_MIPS_ABI_O32, or EF_MIPS_ARCH_4 (n64 is the
+  // 64-bit class); EF_MIPS_NOREORDER
+  elfFlags = n64 ? 0x30000001 : 0x10001001;
+  elfAbs32 = 2;              // R_MIPS_32
+  elfAbsWord = n64 ? 18 : 2; // R_MIPS_64
+  startSym = "__start";      // the default entry of MIPS linkers
+  cc = n64 ? CC_N64 : CC_O32;
+  // n64 keeps 32-bit values sign extended, also unsigned ones
+  abiExt = n64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
+  // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs,
+  // madd.d does not round once on the R5000
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)FT_SELECT : 0u);
+  pageSize = 0x10000;
+  baseAddr = 0x400000;
+  // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
+  for (u32 r = n64 ? 12 : 8; r <= 15; r++) ri.order[RC_INT].push(r);
+  ri.order[RC_INT].push(V1);
+  ri.order[RC_INT].push(V0);
+  for (u32 r = n64 ? 11 : 7; r >= A0; r--) ri.order[RC_INT].push(r);
+  for (u32 r = 16; r <= 23; r++) ri.order[RC_INT].push(r);
+  ri.order[RC_INT].push(S8);
+  for (u32 r : ri.order[RC_INT]) ri.allocatable.set(r);
+  for (u32 r = 1; r <= 15; r++) ri.callerSaved.set(r);
+  ri.callerSaved.set(T8);
+  ri.callerSaved.set(T9);
+  ri.callerSaved.set(RA);
+  for (u32 r = 16; r <= 23; r++) ri.calleeSaved.set(r);
+  ri.calleeSaved.set(S8);
+  ri.scratch[RC_INT][0] = T8;
+  ri.scratch[RC_INT][1] = T9;
+  // o32 (FR=0): doubles in even/odd pairs, only even registers; f20-f30
+  // callee saved. n64: 32 registers, f24-f31 callee saved
+  for (u32 r = 0; r < 32; r++) {
+    ri.cls[F0 + r] = RC_FP;
+    bool saved = n64 ? r >= 24 : r >= 20;
+    if (saved) { if (n64 || !(r & 1)) ri.calleeSaved.set(F0 + r); }
+    else ri.callerSaved.set(F0 + r);
+  }
+  static const u32 o32[] = {2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
+  static const u32 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
+                             24, 25, 26, 27, 28, 29, 30, 31};
+  if (n64) for (u32 r : n64o) ri.order[RC_FP].push(F0 + r);
+  else for (u32 r : o32) ri.order[RC_FP].push(F0 + r);
+  for (u32 r : ri.order[RC_FP]) ri.allocatable.set(r);
+  ri.scratch[RC_FP][0] = F0 + (n64 ? 22 : 16);
+  ri.scratch[RC_FP][1] = F0 + (n64 ? 23 : 18);
+}
+
+// MIPS32r2 and MIPS64r2: rotates, byte swaps within halfwords, sign
+// extension of bytes and halfwords, bit field extraction
+bool MIPS::enableExt(std::string_view n) {
+  if (n != "all" && n != "r2") return false;
+  ext |= EXT_R2;
+  features |= FT_ROT32 | FT_BSWAP | (w64 ? (u32)FT_ROT64 : 0u);
+  elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
+  return true;
+}
+
+// implicit operands: P_ENTRY and P_CALL aux bits 0-7 for $4-$11, 8-15 for
+// f12-f19; P_RET's bits the result registers (v0, v1, a0..; f0, f2, ...)
+static u32 resInt(u32 k) { return k < 2 ? V0 + k : A0 + k - 2; }
+void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  switch (m.op) {
+  case P_ENTRY:
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : F12 + k - 8);
+    break;
+  case P_CALL: case P_CALLR:
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : F12 + k - 8);
+    for (u32 k = 0; k < 8; k++) { defs.push(resInt(k)); defs.push(F0 + 2 * k); }
+    clobber = true;
+    break;
+  case P_RET:
+    for (u32 k = 0; k < 16; k++)
+      if (m.aux >> k & 1) uses.push(k < 8 ? resInt(k) : F0 + 2 * (k - 8));
+    break;
+  case SYSCALL:
+    uses.push(V0);
+    for (u32 k = 0; k < m.aux && k < (w64 ? 8u : 4u); k++) uses.push(A0 + k);
+    defs.push(V0);
+    clobber = true;
+    break;
+  default: break;
+  }
+}
+
+MInst MIPS::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(ri.cls[reg] == RC_FP ? LDC1 : w64 ? LD : LW, reg, SP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst MIPS::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(ri.cls[reg] == RC_FP ? SDC1 : w64 ? SD : SW, SP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool MIPS::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV && m.op != P_FMV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+// r0..r31 are 0..31, f0..f31 32..63
+u32 MIPS::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
+
+// Frame: the outgoing arguments (o32: from the 16-byte home area of a0-a3
+// on), locals, saved registers and ra; sp 8-byte aligned on o32, 16 on n64
+void MIPS::finalize(MFunc& f) {
+  i64 off = alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < NPHYS; r++) {
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    u32 sz = ri.cls[r] == RC_FP || w64 ? 8 : 4;
+    off = alignUp(off, sz);
+    saved.push(std::make_pair(r, off));
+    off += sz;
+  }
+  u32 ws = w64 ? 8 : 4;
+  i64 raOff = -1;
+  if (f.hasCalls) { off = alignUp(off, ws); raOff = off; off += ws; }
+  i64 F = alignUp(off, w64 ? 16 : 8);
+  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(SP);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags &= MF_DBG;
+    }
+  if (F) {
+    // an o32 double register is a pair: the odd one holds the high word
+    auto cfiPair = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
+      MInst n = mP(P_NOP);
+      n.imm = 1;
+      u32 odd = dwarfReg(r) + 1;
+      out.push(save ? cfiSave(n, odd, at + (bigEndian ? 0 : 4) - F) : cfiRestore(n, odd));
+    };
+    auto saveOp = [&](u32 r, bool load) {
+      bool fpr = ri.cls[r] == RC_FP;
+      return load ? (fpr ? LDC1 : w64 ? LD : LW) : (fpr ? SDC1 : w64 ? SD : SW);
+    };
+    Vec<MInst> pro;
+    pro.push(cfiDef(mI(ADDIU, SP, SP, -F), F));
+    if (raOff >= 0) pro.push(cfiSave(mS(w64 ? SD : SW, SP, RA, raOff), RA, raOff - F));
+    for (auto& s : saved) {
+      // the even register holds the low word, the second one on big endian
+      bool pair = !w64 && ri.cls[s.first] == RC_FP;
+      i64 lo = pair && bigEndian ? 4 : 0;
+      pro.push(cfiSave(mS(saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F));
+      if (pair) cfiPair(pro, s.first, s.second, true);
+    }
+    insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+      for (auto& s : saved) {
+        epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
+        if (!w64 && ri.cls[s.first] == RC_FP) cfiPair(epi, s.first, s.second, false);
+      }
+      if (raOff >= 0) epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
+      epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
+    });
+  }
+  hazards(f);
+}
+
+// Hazards of MIPS II to IV (MIPS IV manual, appendix on instruction
+// hazards): mult and div must not follow mfhi or mflo within two
+// instructions; on MIPS II (o32) the GPR of mfc1 and the FPR of mtc1 are
+// not ready for the next instruction, nor FCC0 of c.cond for bc1t or bc1f.
+// Branch delay slots hold nops, so a branch and its slot separate the
+// code before it from its target; blocks are checked in layout order, a
+// jump that emission may drop counting nothing.
+void MIPS::hazards(MFunc& f) {
+  const u32 NONE = ~0u;
+  u32 since = 2, cop = NONE;
+  bool cmp = false;
+  Vec<u32> uses, defs;
+  for (MBlock& b : f.blocks) {
+    Vec<MInst> out;
+    out.reserve(b.insts.n);
+    for (const MInst& m : b.insts) {
+      bool hilo = m.op >= MUL && m.op <= REMU;
+      bool none = (m.flags & MF_DBG) || m.op == OP_TABLE || m.op == P_ENTRY || m.op == P_J || (m.op == P_NOP && m.imm);
+      if (none) { out.push(m); continue; }
+      u32 need = hilo && since < 2 ? 2 - since : 0;
+      if (cop != NONE) {
+        bool clob;
+        uses.clear();
+        defs.clear();
+        operands(m, uses, defs, clob);
+        for (u32 r : uses) if (r == cop && !need) need = 1;
+      }
+      if (cmp && (m.op == BC1T || m.op == BC1F) && !need) need = 1;
+      for (u32 k = 0; k < need; k++) {
+        MInst n = mP(P_NOP);
+        n.line = m.line;
+        n.file = m.file;
+        n.site = m.site;
+        out.push(n);
+      }
+      out.push(m);
+      since = hilo ? 0 : since + need + 1 > 2 ? 2 : since + need + 1;
+      cop = !w64 && (m.op == MFC1 || m.op == MTC1) ? m.r[0] : NONE;
+      cmp = !w64 && m.op == FCMP;
+    }
+    b.insts = std::move(out);
+  }
+}
+
+// --- encoding ---
+
+static u32 gpr(u32 r) { return r & 31; }
+static u32 fpr(u32 r) { return (r - F0) & 31; }
+static u32 rtype(u32 rs, u32 rt, u32 rd, u32 sa, u32 fn) { return rs << 21 | rt << 16 | rd << 11 | (sa & 31) << 6 | fn; }
+static u32 itype(u32 op, u32 rs, u32 rt, i64 imm) { return op << 26 | rs << 21 | rt << 16 | ((u32)imm & 0xffff); }
+static u32 cop1(u32 fmt, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x11u << 26 | fmt << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
+static bool fitsBranch(i64 d) { return d - 4 >= -131072 && d - 4 <= 131068; }
+
+namespace {
+struct MipsEmitter : Emitter {
+  bool w64;
+  MipsEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool n64) : Emitter(fn, ob, bigEndian), w64(n64) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op >= BEQ && m.op <= BC1F; }
+  // beq/bne, blez/bgtz, bltz/bgez, bc1t/bc1f are pairs
+  void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
+  u8 relax(const MInst& m, i64 d) override { return fitsBranch(d) ? 0 : 1; }
+
+  void nop() { b32(0); }
+  // the absolute address of sym into d: lui and addiu, on n64 from the
+  // highest 16 bits down with shifts (R_MIPS_HIGHEST, HIGHER, HI16, LO16)
+  void la(u32 d, u16 skind, u32 sym, i64 addend) {
+    reloc(REL_ABS, (u8)skind, sym, addend);
+    b32(itype(15, 0, d, 0));
+    if (!w64) { b32(itype(9, d, d, 0)); return; }
+    b32(itype(25, d, d, 0));
+    b32(rtype(0, d, d, 16, 0x38));
+    b32(itype(25, d, d, 0));
+    b32(rtype(0, d, d, 16, 0x38));
+    b32(itype(25, d, d, 0));
+  }
+  // a jump beyond the branch range: through at to the block's address
+  void longJump(i64 blockOff) {
+    la(AT, RS_FUNC, f.index, blockOff);
+    b32(rtype(AT, 0, 0, 0, 8));
+    nop();
+  }
+  u32 longWords() { return w64 ? 8 : 4; }
+  void addu(u32 d, u32 a, u32 b) { b32(rtype(a, b, d, 0, w64 ? 0x2d : 0x21)); }
+  // base + offset, through at beyond 16 bits
+  void mem(u32 op, u32 rt, u32 base, i64 off) {
+    if (fits16(off)) { b32(itype(op, base, rt, off)); return; }
+    b32(itype(15, 0, AT, (off + 0x8000) >> 16));
+    addu(AT, AT, base);
+    b32(itype(op, AT, rt, off));
+  }
+  // c.cond.fmt a, b on FCC0
+  void fcmp(const MInst& m, u32 a, u32 b) { b32(cop1(m.imm & 0x10 ? FMT_S : FMT_D, fpr(b), fpr(a), 0, 0x30 | (m.imm & 15))); }
+  // a conditional branch by offset in words from its delay slot
+  void branch(u16 op, const MInst& m, i64 words) {
+    u32 a = gpr(m.r[0]), b = gpr(m.r[1]), o = (u32)words & 0xffff;
+    switch (op) {
+    case BEQ: b32(4u << 26 | a << 21 | b << 16 | o); break;
+    case BNE: b32(5u << 26 | a << 21 | b << 16 | o); break;
+    case BLEZ: b32(6u << 26 | a << 21 | o); break;
+    case BGTZ: b32(7u << 26 | a << 21 | o); break;
+    case BLTZ: b32(1u << 26 | a << 21 | o); break;
+    case BGEZ: b32(1u << 26 | a << 21 | 1u << 16 | o); break;
+    case BC1T: b32(0x11u << 26 | 8u << 21 | 1u << 16 | o); break;
+    case BC1F: b32(0x11u << 26 | 8u << 21 | o); break;
+    }
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 d = gpr(m.r[0]), a = gpr(m.r[1]), b = gpr(m.r[2]);
+    u32 fmt = m.imm & 1 ? FMT_S : FMT_D;
+    i64 im = m.imm;
+    switch (m.op) {
+    case ADDU: addu(d, a, b); break;
+    case SUBU: b32(rtype(a, b, d, 0, w64 ? 0x2f : 0x23)); break;
+    case AND: b32(rtype(a, b, d, 0, 0x24)); break;
+    case OR: b32(rtype(a, b, d, 0, 0x25)); break;
+    case XOR: b32(rtype(a, b, d, 0, 0x26)); break;
+    case NOR: b32(rtype(a, b, d, 0, 0x27)); break;
+    case SLT: b32(rtype(a, b, d, 0, 0x2a)); break;
+    case SLTU: b32(rtype(a, b, d, 0, 0x2b)); break;
+    // the value in rt, the count in rs
+    case SLLV: b32(rtype(b, a, d, 0, w64 ? 0x14 : 0x04)); break;
+    case SRLV: b32(rtype(b, a, d, 0, w64 ? 0x16 : 0x06)); break;
+    case SRAV: b32(rtype(b, a, d, 0, w64 ? 0x17 : 0x07)); break;
+    case ADDIU:
+      if (fits16(im)) { b32(itype(w64 ? 25 : 9, a, d, im)); break; }
+      b32(itype(15, 0, AT, im >> 16));
+      b32(itype(13, AT, AT, im));
+      addu(d, a, AT);
+      break;
+    case SLTI: b32(itype(10, a, d, im)); break;
+    case SLTIU: b32(itype(11, a, d, im)); break;
+    case ANDI: b32(itype(12, a, d, im)); break;
+    case ORI: b32(itype(13, a, d, im)); break;
+    case XORI: b32(itype(14, a, d, im)); break;
+    // n64: dsll, dsrl, dsra below 32, the 32 forms above
+    case SLL: case SRL: case SRA: {
+      static const u32 fn[] = {0, 2, 3};
+      u32 k = m.op - SLL, s = (u32)im;
+      if (!w64) b32(rtype(0, a, d, s, fn[k]));
+      else b32(rtype(0, a, d, s & 31, (s >= 32 ? 0x3c : 0x38) + fn[k]));
+      break;
+    }
+    case SLL32: b32(rtype(0, a, d, (u32)im, 0)); break;
+    case LUI: b32(itype(15, 0, d, im)); break;
+    case MUL: case MULHU: case DIV: case DIVU: case REM: case REMU: {
+      static const u32 fn[] = {0x18, 0x19, 0x1a, 0x1b, 0x1a, 0x1b};
+      u32 k = m.op - MUL;
+      b32(rtype(a, b, 0, 0, fn[k] + (w64 ? 4 : 0)));
+      bool hi = m.op == MULHU || m.op == REM || m.op == REMU;
+      b32(rtype(0, 0, d, 0, hi ? 0x10 : 0x12));  // mfhi, mflo
+      break;
+    }
+    case LB: mem(32, d, a, im); break;
+    case LBU: mem(36, d, a, im); break;
+    case LH: mem(33, d, a, im); break;
+    case LHU: mem(37, d, a, im); break;
+    case LW: mem(35, d, a, im); break;
+    case LWU: mem(39, d, a, im); break;
+    case LD: mem(55, d, a, im); break;
+    case SB: mem(40, a, d, im); break;
+    case SH: mem(41, a, d, im); break;
+    case SW: mem(43, a, d, im); break;
+    case SD: mem(63, a, d, im); break;
+    case LWC1: mem(49, fpr(m.r[0]), a, im); break;
+    case LDC1: mem(53, fpr(m.r[0]), a, im); break;
+    case SWC1: mem(57, fpr(m.r[1]), d, im); break;
+    case SDC1: mem(61, fpr(m.r[1]), d, im); break;
+    case BEQ: case BNE: case BLEZ: case BGTZ: case BLTZ: case BGEZ: case BC1T: case BC1F: {
+      i64 dd = dest(m) - here;
+      if (st == 0) { branch(m.op, m, (dd - 4) >> 2); nop(); break; }
+      // the inverted condition skips the long jump
+      branch((u16)(BEQ + ((m.op - BEQ) ^ 1)), m, 1 + longWords());
+      nop();
+      longJump(dest(m));
+      break;
+    }
+    case FADD: case FSUB: case FMUL: case FDIV:
+      b32(cop1(fmt, fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), m.op - FADD));
+      break;
+    case FNEG: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 7)); break;
+    case FABS: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 5)); break;
+    case FSQRT: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 4)); break;
+    case FCMP: fcmp(m, m.r[0], m.r[1]); break;
+    // 1, then 0 where FCC0 disagrees: movf/movt on MIPS IV, else a branch
+    // over it (the li parts c.cond and bc1t, a MIPS II hazard)
+    case FSET: {
+      bool inv = im & 0x20;
+      fcmp(m, m.r[1], m.r[2]);
+      b32(itype(9, 0, d, 1));
+      if (w64) { b32(rtype(0, inv ? 1 : 0, d, 0, 0x01)); break; }
+      b32(0x11u << 26 | 8u << 21 | (inv ? 0u : 1u) << 16 | 2);
+      nop();
+      b32(itype(9, 0, d, 0));
+      break;
+    }
+    case CVT: {
+      u32 to = (u32)im & 0xff, from = (u32)(im >> 8) & 0xff;
+      b32(cop1(from, 0, fpr(m.r[1]), fpr(m.r[0]), to == FMT_S ? 32 : to == FMT_D ? 33 : to == FMT_W ? 36 : 37));
+      break;
+    }
+    case TRUNC: b32(cop1((u32)im & 0xff, 0, fpr(m.r[1]), fpr(m.r[0]), im & 0x100 ? 9 : 13)); break;
+    case MTC1: b32(0x11u << 26 | 4u << 21 | a << 16 | fpr(m.r[0]) << 11); break;
+    case DMTC1: b32(0x11u << 26 | 5u << 21 | a << 16 | fpr(m.r[0]) << 11); break;
+    case MFC1: b32(0x11u << 26 | 0u << 21 | d << 16 | fpr(m.r[1]) << 11); break;
+    case DMFC1: b32(0x11u << 26 | 1u << 21 | d << 16 | fpr(m.r[1]) << 11); break;
+    case MOVN: b32(rtype(a, b, d, 0, 0x0b)); break;
+    case MOVZ: b32(rtype(a, b, d, 0, 0x0a)); break;
+    case FMOVN: b32(cop1(fmt, b, fpr(m.r[1]), fpr(m.r[0]), 0x13)); break;
+    case MOVT: b32(rtype(a, 1, d, 0, 0x01)); break;
+    // errors come back as a positive errno with a3 set: -errno like elsewhere
+    case SYSCALL:
+      b32(0x0000000c);
+      b32(4u << 26 | A3 << 21 | 2);
+      nop();
+      b32(rtype(0, V0, V0, 0, w64 ? 0x2f : 0x23));
+      break;
+    case ROTR: {
+      u32 s = (u32)im;
+      if (!w64) b32(rtype(1, a, d, s, 0x02));
+      else b32(rtype(1, a, d, s & 31, s >= 32 ? 0x3e : 0x3a));
+      break;
+    }
+    case ROTRV: b32(rtype(b, a, d, 1, w64 ? 0x16 : 0x06)); break;
+    case ROTR32: b32(rtype(1, a, d, (u32)im, 0x02)); break;
+    case ROTRV32: b32(rtype(b, a, d, 1, 0x06)); break;
+    case SEB: b32(31u << 26 | a << 16 | d << 11 | 0x10 << 6 | 0x20); break;
+    case SEH: b32(31u << 26 | a << 16 | d << 11 | 0x18 << 6 | 0x20); break;
+    case WSBH: b32(31u << 26 | a << 16 | d << 11 | 0x02 << 6 | 0x20); break;
+    case DSBH: b32(31u << 26 | a << 16 | d << 11 | 0x02 << 6 | 0x24); break;
+    case DSHD: b32(31u << 26 | a << 16 | d << 11 | 0x05 << 6 | 0x24); break;
+    // ext / dext rt, rs, pos, size: msbd = size - 1
+    case DEXT: {
+      u32 pos = (u32)im & 0xff, size = (u32)(im >> 8) & 0xff;
+      b32(31u << 26 | a << 21 | d << 16 | (size - 1) << 11 | pos << 6 | (w64 ? 3 : 0));
+      break;
+    }
+    case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;
+    case P_FMV: b32(cop1(FMT_D, 0, fpr(m.r[1]), fpr(m.r[0]), 6)); break;
+    case P_LA: la(d, RS_DATA, m.sym, 0); break;
+    case P_LAF: la(d, RS_FUNC, m.sym, 0); break;
+    case P_LAB: la(d, RS_FUNC, f.index, dest(m)); break;
+    case P_J:
+      if (st == 0) { b32(4u << 26 | ((u32)((dest(m) - here - 4) >> 2) & 0xffff)); nop(); break; }
+      longJump(dest(m));
+      break;
+    case P_JR: b32(rtype(gpr(m.r[0]), 0, 0, 0, 8)); nop(); break;
+    case P_CALL:
+      reloc(REL_26, RS_FUNC, m.sym);
+      b32(3u << 26);
+      nop();
+      break;
+    // through t9, which position-independent callees expect to hold their address
+    case P_CALLR:
+      if (gpr(m.r[0]) != T9) b32(rtype(gpr(m.r[0]), 0, T9, 0, 0x25));
+      b32(rtype(T9, 0, RA, 0, 9));
+      nop();
+      break;
+    case P_RET: b32(rtype(RA, 0, 0, 0, 8)); nop(); break;
+    case P_ENTRY: break;
+    case P_NOP: if (!im) nop(); break;
+    }
+  }
+};
+} // namespace
+
+void MIPS::emit(MFunc& f, Obj& o) {
+  MipsEmitter e(f, o, bigEndian, w64);
+  e.run();
+}
+
+// the o32 home area for main's a0-a3; exit with main's result (the low
+// word of an o32 i64: v1 on big endian)
+void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
+  o.startOff = o.text.n;
+  put(itype(w64 ? 25 : 9, SP, SP, -16));
+  o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
+  put(3u << 26);
+  put(0);
+  u32 r = mainTy == IT_I64 && bigEndian ? V1 : V0;
+  put(mainTy == IT_VOID ? itype(9, 0, A0, 0) : rtype(r, 0, A0, 0, 0x25));
+  put(itype(9, 0, V0, w64 ? 5058 : 4001));  // exit
+  put(0x0000000c);
+  o.startSize = o.text.n - o.startOff;
+}
+
+// jal reaches its 256 MB region; addresses are absolute
+void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 w = (u32)getN(&o.text[r.off], 4, bigEndian);
+  if (r.kind == REL_26) {
+    if ((S >> 28) != ((P + 4) >> 28) || (S & 3)) fatal("call relocation out of the 256 MB region");
+    setN(&o.text[r.off], (w & 0xfc000000) | (u32)(S >> 2 & 0x3ffffff), 4, bigEndian);
+    return;
+  }
+  auto field = [&](u32 at, u64 v) {
+    u32 x = (u32)getN(&o.text[r.off + at], 4, bigEndian);
+    setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)(v & 0xffff), 4, bigEndian);
+  };
+  if (!is64) {
+    if (S > 0xffffffffull) fatal("data relocation out of range");
+    field(0, (S + 0x8000) >> 16);
+    field(4, S);
+    return;
+  }
+  field(0, (S + 0x800080008000ull) >> 48);
+  field(4, (S + 0x80008000ull) >> 32);
+  field(12, (S + 0x8000) >> 16);
+  field(20, S);
+}
+
+// R_MIPS_26; R_MIPS_HI16 and LO16, on n64 HIGHEST and HIGHER before them
+void MIPS::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_26) { out.push(ElfReloc{r.off, 4, 0, false}); return; }
+  if (!is64) {
+    out.push(ElfReloc{r.off, 5, 0, false});
+    out.push(ElfReloc{r.off + 4, 6, 0, false});
+    return;
+  }
+  out.push(ElfReloc{r.off, 29, 0, false});
+  out.push(ElfReloc{r.off + 4, 28, 0, false});
+  out.push(ElfReloc{r.off + 12, 5, 0, false});
+  out.push(ElfReloc{r.off + 20, 6, 0, false});
+}
+
+// ELF64 MIPS r_info: the symbol, then ssym, type3, type2 and type bytes
+// in this order, whatever the byte order
+u64 MIPS::elfRelInfo(u32 sym, u32 type) {
+  if (!is64) return sym << 8 | (type & 0xff);
+  return bigEndian ? (u64)sym << 32 | type : (u64)type << 56 | sym;
+}
+
+const char* MIPS::opName(u16 op) { return names[op]; }
+
+const char* MIPS::regName(u32 r, char* buf) {
+  if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "$f%u", r - F0);
+  else if (r < 32) snprintf(buf, 16, "$%u", r);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 MIPS::symKind(u16 op) {
+  if (op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F)) return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace mips
+
+Target* targetMIPS(bool bigEndian, bool n64) { return new mips::MIPS(bigEndian, n64); }
