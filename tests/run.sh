@@ -104,6 +104,9 @@ qemu_cpu_host() {
 
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
+# options the tests' semantics need: Alpha's IEEE infinities, NaN and
+# subnormals (its default, as GCC's, traps on them)
+target_flags() { [ $1 = alpha ] && echo -mieee; }
 has_ext() {
 	case $1 in rv64|arm64|ppc|x64|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
@@ -173,7 +176,7 @@ run_test() {
 	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
-	flags=$(sed -n 's,^// flags: *,,p' $t)
+	flags="$(sed -n 's,^// flags: *,,p' $t) $(target_flags $TARGET)"
 	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
 	if [ "$MODE" = jit ]; then
 		${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs > $OUT/$n.out 2> $OUT/$n.err

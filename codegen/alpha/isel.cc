@@ -27,9 +27,10 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e, bool i) : ISel(m, fn, out), exts(e), ieee(i) {}
 
   u32 exts;     // Ext bits
+  bool ieee;    // -mieee: software completion
   u32 gpv = 0;  // the function's gp, from P_GP at the entry
   i32 xslot = -1;
   // FIX moves between the register files, else they go through memory
@@ -205,6 +206,7 @@ struct Sel : ISel {
   // completion reads them again): P_KEEP keeps them live past it
   void trapping(u16 op, u32 d, u32 a, u32 b) {
     put(mR(op, d, a, b));
+    if (!ieee) return;
     MInst k = mP(P_KEEP);
     if (a != FZERO) k.r[k.nu++] = a;
     if (b != FZERO) k.r[k.nu++] = b;
@@ -611,7 +613,7 @@ struct Sel : ISel {
 };
 
 void Alpha::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, ext);
+  Sel s(m, f, mf, ext, ieee);
   s.run();
   // gp for the function's addresses, computed once at the entry
   if (s.gpv) {

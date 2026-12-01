@@ -93,6 +93,10 @@ struct Alpha : Target {
     return m.nd == 1 && ((m.nu == 1 && (m.op == LDA || m.op == LDAH) && m.r[1] == ZERO) || (m.op == P_GP && !m.nu));
   }
   bool enableExt(std::string_view name) override;
+  // -mieee: IEEE floats by software completion (/SU qualifiers, trap
+  // shadows), else GCC's default: no qualifiers, special operands trap
+  bool ieee = false;
+  bool machineOption(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

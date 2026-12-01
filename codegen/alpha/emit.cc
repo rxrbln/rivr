@@ -68,6 +68,13 @@ bool Alpha::enableExt(std::string_view name) {
   return all || name == "fix" || name == "cix" || name == "mvi";
 }
 
+bool Alpha::machineOption(std::string_view name) {
+  if (name == "ieee") ieee = true;
+  else if (name == "no-ieee") ieee = false;
+  else return false;
+  return true;
+}
+
 Alpha::Alpha() {
   name = "alpha";
   elfMachine = 0x9026;  // EM_ALPHA
@@ -290,7 +297,7 @@ void Alpha::finalize(MFunc& f) {
       epi.push(cfiDef(mI(LDA, SP, SP, F), 0));
     });
   }
-  trapShadows(f);
+  if (ieee) trapShadows(f);
 }
 
 // --- encoding ---
@@ -307,7 +314,8 @@ static const u32 OP_LDA = 0x08, OP_LDAH = 0x09, OP_BR = 0x30, OP_BSR = 0x34;
 
 namespace {
 struct AlphaEmitter : Emitter {
-  AlphaEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  bool ieee;
+  AlphaEmitter(MFunc& fn, Obj& ob, bool i) : Emitter(fn, ob), ieee(i) {}
   u32 funcAlign() override { return 16; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
@@ -364,7 +372,8 @@ struct AlphaEmitter : Emitter {
       if (m.nu == 2) b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
       else b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
       break;
-    case F_FOP: b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0])); break;
+    // without -mieee no /S, /U or /V qualifiers (cvttq/svc becomes cvttq/c)
+    case F_FOP: b32(opr(in.opc, ieee || !traps(m.op) ? in.fn : in.fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
     case F_BR: {
       i64 d = dest(m) - here;
       if (st == 0) { b32(bra(in.opc, m.r[0], (d - 4) >> 2)); break; }
@@ -428,7 +437,7 @@ struct AlphaEmitter : Emitter {
 } // namespace
 
 void Alpha::emit(MFunc& f, Obj& o) {
-  AlphaEmitter e(f, o);
+  AlphaEmitter e(f, o, ieee);
   e.run();
 }
 

@@ -215,6 +215,8 @@ struct Target {
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }
+  // a target option -mNAME (as GCC's -m options); false if the target has none such
+  virtual bool machineOption(std::string_view name) { return false; }
   // rivr source of the target's own runtime helpers for operations it
   // lacks (FDiv, FSqrt, word division), in place of the generic ones
   virtual const char* helpers() { return nullptr; }

@@ -1046,10 +1046,17 @@ Alpha backend (`codegen/alpha/`):
   complement is a literal, `zapnot` for byte masks and zero extensions; the
   longword forms (`addl`, `subl`, `mull`, `s4addl`) where a 32-bit sign
   extension follows.
-- IEEE: float operations carry the software completion qualifiers (`/su`,
-  `cvttq/svc`, `cvtst/s`), so infinities, NaNs and subnormals behave as on
-  the other targets (the kernel completes them, as with GCC's `-mieee`).
-  The trap shadow rules (Alpha Architecture Handbook 4.7.7.3) hold by a
+- IEEE: as GCC, by default float operations carry no trap qualifiers and
+  need no trap shadows (`adds`, `cvttq/c`), and infinities, NaNs and
+  subnormal operands trap (SIGFPE). `-mieee` (GCC's option, a target option
+  `-mNAME` of the driver) gives IEEE results for them: the software
+  completion qualifiers (`/su`, `cvttq/svc`, `cvtst/s`), which the kernel
+  completes. Without it 71 of the 74 test programs run (`builtins`,
+  `float` and `math` compute with infinities, NaN and subnormals on
+  purpose), and LINPACK executes 16% fewer instructions under qemu, SciMark
+  9% (no `trapb`, no copies past trapping operations); the test runner
+  passes `-mieee`, as the expected outputs are IEEE results. With
+  `-mieee` the trap shadow rules (Alpha Architecture Handbook 4.7.7.3) hold by a
   pass after register allocation after GCC's `alpha_handle_trap_shadows`:
   a `trapb` ends the shadow before a branch, call or system call, before
   an instruction that writes a register written or read in it, and before
@@ -1069,8 +1076,8 @@ Alpha backend (`codegen/alpha/`):
 - Executables: 8 KB pages, image base 0x120000000 (the Linux Alpha default);
   branches reach 4 MB, beyond that the inverted branch skips a jump through
   at (`br`, `ldah`, `lda`, `jmp`).
-- All tests pass at `-O0` to `-O3` under qemu-alpha, as the EV56 (plain,
-  base, soft) and the EV67 (ext). qemu does not model trap shadows; the
+- All tests pass at `-O0` to `-O3` under qemu-alpha with `-mieee`, as the
+  EV56 (plain, base, soft) and the EV67 (ext). qemu does not model trap shadows; the
   real hardware has not run the code yet.
 
 MIPS backend:

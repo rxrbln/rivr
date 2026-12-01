@@ -32,6 +32,9 @@ static void usage() {
           "                separated, or all): rv64 zba, zbb, zicclsm, v, zvbb; arm64 sve;\n"
           "                ppc altivec; x64 avx512, avx2, mmx, 3dnow; arm idiv, vfpv4;\n"
           "                alpha fix, cix, mvi; mips* r2\n"
+          "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
+          "                NaN and subnormals by software completion, as GCC's -mieee;\n"
+          "                without it they trap, as with GCC's default)\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, vec, select, fsqrt, fma, fminmax, fmove, cmp32,\n"
@@ -56,7 +59,7 @@ int main(int argc, char** argv) {
   bool jit = false, haveBase = false, object = false;
   u64 base = 0;
   CompileOptions opt;
-  Vec<const char*> inputs, exts;
+  Vec<const char*> inputs, exts, mopts;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "-o" && i + 1 < argc) out = argv[++i];
@@ -93,6 +96,7 @@ int main(int argc, char** argv) {
     else if (a == "-O3") { opt.optLevel = 3; opt.optSize = false; }
     else if (a == "-Os" || a == "-Oz") { opt.optLevel = 2; opt.optSize = true; }
     else if (diagOption(a)) continue;
+    else if (a.size() > 2 && a[1] == 'm' && a[0] == '-') mopts.push(argv[i] + 2);
     else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
     else inputs.push(argv[i]);
   }
@@ -107,6 +111,8 @@ int main(int argc, char** argv) {
       if (!T->enableExt(n)) fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
       list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
     }
+  for (const char* o : mopts)
+    if (!T->machineOption(o)) fatal("target '%s' has no option '-m%s'", target.c_str(), o);
   if (jit && !host) fatal("--jit is not supported on this host");
   if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
   if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
