@@ -21,7 +21,7 @@ enum Op : u16 {
   CMPEQ, CMPLT, CMPLE, CMPULT, CMPULE,
   AND, BIC, BIS, ORNOT, XOR, EQV,
   SLL, SRL, SRA, ZAPNOT, MULL, MULQ, UMULH,
-  SEXTB, SEXTW, FTOIT, FTOIS,  // Ra $31 (FTOI: Rb $31, Ra the float)
+  SEXTB, SEXTW, FTOIT, FTOIS, CTLZ,  // Ra $31 (FTOI: Rb $31, Ra the float)
   // conditional moves: r[0] = Rc, r[1] = Ra (tested), r[2] = Rb or the
   // literal, Rc again as the last use (two-address)
   CMOVEQ, CMOVNE, CMOVLT, CMOVGE, CMOVLE, CMOVGT, CMOVLBS, CMOVLBC,

@@ -7,7 +7,7 @@ static const char* opNames[] = {
   "const", "arg", "slot", "global", "func",
   "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
   "rotl", "rotr",
-  "neg", "not", "bswap",
+  "neg", "not", "bswap", "clz",
   "eq", "ne", "lts", "les", "ltu", "leu",
   "sext", "zext",
   "load", "store",
@@ -39,6 +39,7 @@ const char* featureName(u32 bit) {
   case FT_INDEXED: return "indexed";
   case FT_CLOOP: return "cloop";
   case FT_PREFETCH: return "prefetch";
+  case FT_CLZ: return "clz";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }
@@ -297,7 +298,7 @@ void irPrint(IRModule& m, FILE* out) {
         case Op::Arg: fprintf(out, " %lld%s", (long long)i->imm, i->aux == 1 ? ".lo" : i->aux == 2 ? ".hi" : ""); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::VLen: case Op::VLoaded: case Op::VLanes: case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::Clz: case Op::VLen: case Op::VLoaded: case Op::VLanes: case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: if (i->imm) fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;

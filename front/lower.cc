@@ -265,6 +265,14 @@ struct Lower {
     }
     bool s = t->sign;
     switch ((Builtin)e->builtin) {
+    case BI_CLZ: {
+      i64 r;
+      if (isC(a) && foldUnary(Op::Clz, ty, ty, a->imm, t->bits, false, M.wordBits, r)) return icnst(r, ty);
+      Inst* i = emit(Op::Clz, a);
+      i->ty = ty;
+      i->imm = t->bits;
+      return vn(i);
+    }
     case BI_ABS: return s ? norm(select(bin(Op::LtS, a, icnst(0, ty)), un(Op::Neg, a), a, ty), t) : a;
     case BI_MIN: return select(bin(s ? Op::LtS : Op::LtU, a, b), a, b, ty);
     default: return select(bin(s ? Op::LtS : Op::LtU, b, a), a, b, ty);

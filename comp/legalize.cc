@@ -261,6 +261,14 @@ struct Legalizer {
       shift(i);
       return nullptr;
     case Op::RotL: case Op::RotR: rotate(i); return nullptr;
+    // the high word's, plus the low word's when the high word is 0
+    case Op::Clz: {
+      Pair x = P(a);
+      Inst* h = w(Op::Clz, x.hi), *l = w(Op::Clz, x.lo);
+      h->imm = l->imm = 32;
+      setPair(i, w(Op::Add, h, w(Op::And, w(Op::Neg, w(Op::Eq, x.hi, k(0))), l)), k(0));
+      return nullptr;
+    }
     case Op::DivS: callHelper("__divdi3", i, IT_I64); return nullptr;
     case Op::DivU: callHelper("__udivdi3", i, IT_I64); return nullptr;
     case Op::RemS: callHelper("__moddi3", i, IT_I64); return nullptr;

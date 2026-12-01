@@ -205,7 +205,7 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "bitcast"};
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast"};
     for (u32 k = 0; k <= BI_BITCAST; k++) symBuiltin[k] = strtab.intern(names[k]);
   }
 
@@ -1710,7 +1710,7 @@ struct Sema {
       return types.ti64;
     }
     if (e->sym == symBuiltin[BI_BITCAST] && !defined(e->sym)) return bitcast(e, ex);
-    for (u32 k = BI_SQRT; k <= BI_FMA; k++)
+    for (u32 k = BI_SQRT; k <= BI_CLZ; k++)
       if (e->sym == symBuiltin[k] && !defined(e->sym)) return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
     if (!f)
@@ -1736,11 +1736,12 @@ struct Sema {
     return f->ret;
   }
 
-  // sqrt and fma of floats, abs, min and max of numbers: the operands of
-  // one type (literals take the others'), which is the result's
+  // sqrt and fma of floats, abs, min and max of numbers, clz (leading zero
+  // bits) of integers: the operands of one type (literals take the
+  // others'), which is the result's
   Type* builtin(Expr* e, Builtin k) {
-    static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3};
-    static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma"};
+    static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1};
+    static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz"};
     if (e->args.n != arity[k]) {
       errorAt(e->loc, "'%s' takes %u argument%s, %u given", names[k], arity[k], arity[k] == 1 ? "" : "s", e->args.n);
       for (Expr* a : e->args) expr(a, nullptr);
@@ -1757,7 +1758,7 @@ struct Sema {
     if (bad(t)) return t;
     t = t->plain();
     bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64);
-    if ((k == BI_SQRT || k == BI_FMA) ? !fl : !(fl || t->isArith())) {
+    if (k == BI_CLZ ? !t->isInt() : (k == BI_SQRT || k == BI_FMA) ? !fl : !(fl || t->isArith())) {
       errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
       return types.terr;
     }

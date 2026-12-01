@@ -13,6 +13,7 @@ enum class Op : u8 {
   RotL, RotR,        // imm = width in bits, the result is zero extended from it
   Neg, Not,
   Bswap,             // reverses the low imm / 8 bytes, zero extended
+  Clz,               // leading zeros of the low imm bits (imm for 0), higher bits ignored
   Eq, Ne, LtS, LeS, LtU, LeU,  // imm 32: of the operands' low 32 bits (FT_CMP32), else words
   SExt, ZExt,        // imm = source bit width
   Load, Store,       // size in bytes, sign for loads
@@ -226,10 +227,11 @@ enum Feature : u32 {
   FT_INDEXED = 1u << 14,    // loads and stores at base + (index << scale)
   FT_CLOOP = 1u << 15,      // a loop count register (CountSet, CountBr)
   FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
-  FT_ALL = (1u << 17) - 1,
+  FT_CLZ = 1u << 17,        // leading zero counts (Clz)
+  FT_ALL = (1u << 18) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 17,
+  FT_FDIV = 1u << 18,
 };
 const char* featureName(u32 bit);
 

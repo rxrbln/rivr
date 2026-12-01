@@ -124,6 +124,12 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     r = srcTy == IT_W ? canonW((i64)v, wordBits) : (i64)v;
     return true;
   }
+  case Op::Clz: {
+    u32 n = (u32)imm, c = 0;
+    while (c < n && !((u64)a >> (n - 1 - c) & 1)) c++;
+    r = c;
+    return true;
+  }
   case Op::FNeg:
     if (ty != IT_F32 && ty != IT_F64) return false;
     r = a ^ (ty == IT_F32 ? 0x80000000ll : INT64_MIN);

@@ -688,8 +688,9 @@ Working end to end on all targets:
     `-O1`, 5980 to 4134 at `-Os`; SciMark 10984 to 8744). On the K3 about
     as fast (CoreMark +1.7%, SciMark +5%, the image `adds` -17%).
 
-  Zbb's `clz`, `ctz`, `cpop`, `min` and `max` wait for IR operations and
-  language builtins that use them.
+  Zbb's `ctz`, `cpop`, `min` and `max` wait for IR operations and
+  language builtins that use them; its `clz` could select `Clz`, which
+  the backend does not do yet.
 
   The index is a regular operand (`MInst::base`, `index`, `shift`). When a
   store's base, index and value are all spilled, more than the two scratch
@@ -1002,14 +1003,17 @@ Alpha backend (`codegen/alpha/`):
 - Linux on Alpha, little endian, the EV56 baseline with BWX (`ldbu`,
   `ldwu`, `stb`, `stw`, `sextb`, `sextw`). `--target-ext fix` (EV6) adds
   `sqrtt`/`sqrts` (`FT_FSQRT`) and the moves between the register files
-  `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` and `mvi` are
-  accepted, their operations wait for IR operations that use them. There is
+  `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` adds `ctlz` for
+  `Clz` (`FT_CLZ`; for narrower widths of the zero-extended operand, less
+  the bits above them), its `ctpop` and `cttz` and `mvi` wait for IR
+  operations that use them. There is
   no integer division: the generic expansion multiplies (`umulh`) for
   constant divisors and otherwise calls the helpers, which divide by the
-  reciprocal (about 100 instructions, `mulq` and `umulh`, no loop). In
+  reciprocal (about 100 instructions, `mulq` and `umulh`, no loop; with
+  CIX `ctlz` replaces the 28 of the leading zero search). In
   `tests/divide.rv` (about 160000 divisions by variables of random
-  lengths) the helpers execute 9.5 million instead of 58.9 million
-  instructions, the test 16.4 instead of 65.8 million. The benchmark
+  lengths) the helpers execute 9.5 million (CIX 7.4) instead of 58.9
+  million instructions, the test 16.4 (14.3) instead of 65.8 million. The benchmark
   tests barely divide by variables (`vector` 869893 to 857296). With FIX,
   no value goes through the stack between the register files. Without it,
   `float`, `scimark` and `linpack` execute 60, 253286 and 40408 such store
@@ -2154,9 +2158,14 @@ fn i64 main() {
   literal takes the others'), which is the result's. Float `min`/`max`
   are `a < b ? a : b` and `a > b ? a : b` (so the second operand where
   they compare unordered or equal), integer `abs` of the minimum wraps,
-  `abs` of a float clears its sign. A function of the same name the
-  program defines comes first. In the IR: `FSqrt`, `FAbs`, `FMin`,
-  `FMax`, `FMA`; integers by `Select`.
+  `abs` of a float clears its sign. `clz(x)` of an integer counts its
+  leading zero bits in the type's width (the width for 0), in the type of
+  `x`. A function of the same name the program defines comes first. In the
+  IR: `FSqrt`, `FAbs`, `FMin`, `FMax`, `FMA`, `Clz` (imm the width, the bits
+  above it ignored; a pair on 32-bit targets, the high word's count plus
+  the low word's where the high word is 0); integers by `Select`. Targets
+  without `Clz` (feature `clz`; Alpha's CIX `ctlz` so far) get a branch-free
+  binary search of shifts and compares.
 - **bitcast:** `bitcast(x)` reinterprets the bits of an integer or float
   as the number type of the same size its context expects (`u64 u =
   bitcast(d);`, `f32 f = bitcast(w);`, arguments, results, constant

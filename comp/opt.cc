@@ -73,7 +73,7 @@ struct Opt {
   static bool unary(Op o) {
     switch (o) {
     case Op::Neg: case Op::Not: case Op::SExt: case Op::ZExt: case Op::FNeg:
-    case Op::IToF: case Op::FToI: case Op::FConv: case Op::Ext64: case Op::Trunc64: case Op::Bitcast:
+    case Op::IToF: case Op::FToI: case Op::FConv: case Op::Ext64: case Op::Trunc64: case Op::Bitcast: case Op::Clz:
       return true;
     default: return false;
     }
@@ -2403,6 +2403,7 @@ struct Opt {
     // a rotate count is taken modulo the width
     case Op::RotL: case Op::RotR: return k ? (u->imm == 64 ? 6 : u->imm == 32 ? 5 : u->imm == 16 ? 4 : 3) : (u32)u->imm;
     case Op::SExt: case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
+    case Op::Clz: return (u32)u->imm;
     case Op::Select: return k ? du : W;
     case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: return u->imm ? (u32)u->imm : W;
     case Op::Store: return k ? u->size * 8u : W;

@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
 // Runs on every function after optimization, so the front end and the
-// optimizer use rotates, byte swaps, wide accesses, multiplication and
-// division freely. What the target's Feature bits do not cover becomes
-// shifts and masks, byte accesses, shift-add sequences or calls to the
+// optimizer use rotates, byte swaps, leading zero counts, wide accesses,
+// multiplication and division freely. What the target's Feature bits do not
+// cover becomes shifts and masks, byte accesses, shift-add sequences or calls to the
 // runtime helpers of the builtin soft prelude (libgcc names).
 #include "simplify.h"
 
@@ -213,6 +213,24 @@ struct Expander {
     }
     return false;
   }
+  // the leading zeros s of a word x (W - 1 for 0) by a binary search, and x << s
+  Inst* clzSearch(Inst* x, Inst*& norm) {
+    Inst* s = k(0);
+    for (i32 l = W == 64 ? 5 : 4; l >= 0; l--) {
+      Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(W - (1u << l))), k(0)), k(l));
+      x = w(Op::Shl, x, sh);
+      s = w(Op::Add, s, sh);
+    }
+    norm = x;
+    return s;
+  }
+  // the low n bits at the top and ones below them, so that 0 counts n
+  Inst* clz(Inst* x, u32 n) {
+    Inst* norm;
+    if (n < W) return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)mask(W - n))), norm);
+    Inst* s = clzSearch(x, norm);
+    return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
+  }
   // the table of the reciprocal's first 11 bits, floor((2^19 - 3 * 2^8) / d9)
   // for the top 9 bits d9 of the normalized divisor
   u32 recipTable() {
@@ -229,17 +247,19 @@ struct Expander {
     }
     return M.globals.n - 1;
   }
-  // n / d or n % d of 64-bit words, branch free: d normalized by a binary
-  // search for its leading zeros, its reciprocal floor((2^128 - 1) / d) - 2^64
+  // n / d or n % d of 64-bit words, branch free: d normalized by its leading
+  // zeros (Clz or a binary search), its reciprocal floor((2^128 - 1) / d) - 2^64
   // and the 2/1 division by it (Möller and Granlund, "Improved division by
   // invariant integers", IEEE Trans. Computers 60(2), 2011, algorithms 2
   // and 4, as GMP's invert_limb and udiv_qrnnd_preinv); n / 0 is ~0, n % 0 n
   Inst* divRecip(Inst* n, Inst* d, bool rem) {
-    Inst* x = d, *s = k(0);
-    for (i32 l = 5; l >= 0; l--) {
-      Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(64 - (1 << l))), k(0)), k(l));
-      x = w(Op::Shl, x, sh);
-      s = w(Op::Add, s, sh);
+    Inst* x, *s;
+    if (has(FT_CLZ)) {
+      s = raw(Op::Clz, d, nullptr);
+      s->imm = 64;
+      x = w(Op::Shl, d, s);
+    } else {
+      s = clzSearch(d, x);
     }
     Inst* u1 = w(Op::ShrL, w(Op::ShrL, n, k(1)), w(Op::Sub, k(63), s));
     Inst* u0 = w(Op::Shl, n, s);
@@ -317,6 +337,9 @@ struct Expander {
       if (!has(FT_MISALIGNED) && swappedStores(i)) return nullptr;
       if (has(FT_BSWAP) || (has(FT_BSWAP_MEM) && (swapLoad(i) || swapStores(i)))) return nullptr;
       return bswap(a, (u32)i->imm / 8);
+    case Op::Clz:
+      if (i->ty != IT_W || has(FT_CLZ)) return nullptr;
+      return clz(a, (u32)i->imm);
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next)) return nullptr;
       return loadBytes(a, i->size, false);

@@ -29,6 +29,7 @@ const OpInfo info[OP_COUNT] = {
   {"sll", F_OPR, 0x12, 0x39}, {"srl", F_OPR, 0x12, 0x34}, {"sra", F_OPR, 0x12, 0x3C}, {"zapnot", F_OPR, 0x12, 0x31},
   {"mull", F_OPR, 0x13, 0x00}, {"mulq", F_OPR, 0x13, 0x20}, {"umulh", F_OPR, 0x13, 0x30},
   {"sextb", F_OPR, 0x1C, 0x00}, {"sextw", F_OPR, 0x1C, 0x01}, {"ftoit", F_OPR, 0x1C, 0x70}, {"ftois", F_OPR, 0x1C, 0x78},
+  {"ctlz", F_OPR, 0x1C, 0x32},
   {"cmoveq", F_CMOV, 0x11, 0x24}, {"cmovne", F_CMOV, 0x11, 0x26}, {"cmovlt", F_CMOV, 0x11, 0x44},
   {"cmovge", F_CMOV, 0x11, 0x46}, {"cmovle", F_CMOV, 0x11, 0x64}, {"cmovgt", F_CMOV, 0x11, 0x66},
   {"cmovlbs", F_CMOV, 0x11, 0x14}, {"cmovlbc", F_CMOV, 0x11, 0x16},
@@ -60,8 +61,9 @@ bool Alpha::enableExt(std::string_view name) {
   bool all = name == "all";
   // FIX: square root, moves between the register files
   if (all || name == "fix") { ext |= EXT_FIX; features |= FT_FSQRT | FT_FMOVE; }
-  // CIX (ctpop, ctlz, cttz) and MVI (byte vector min, max) wait for IR operations
-  if (all || name == "cix") ext |= EXT_CIX;
+  // CIX: ctlz (ctpop and cttz, and MVI's byte vector min and max, wait for
+  // IR operations)
+  if (all || name == "cix") { ext |= EXT_CIX; features |= FT_CLZ; }
   if (all || name == "mvi") ext |= EXT_MVI;
   return all || name == "fix" || name == "cix" || name == "mvi";
 }

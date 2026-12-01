@@ -84,7 +84,7 @@ struct Stmt;
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define
-enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_BITCAST };
+enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_CLZ, BI_BITCAST };
 enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
 
 struct Expr {

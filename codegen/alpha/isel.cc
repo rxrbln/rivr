@@ -522,6 +522,16 @@ struct Sel : ISel {
       else { u32 ra = reg(a), rb = reg(b); put(mR(op, v(i), ra, rb)); }
       break;
     }
+    // CIX: ctlz of the operand zero extended from imm bits, less the bits above them
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (n == 64) { put(mR(CTLZ, v(i), ZERO, x)); break; }
+      u32 z = newV(), c = newV();
+      put(n == 8 ? mI(AND, z, x, 255) : mI(ZAPNOT, z, x, n == 16 ? 3 : 15));
+      put(mR(CTLZ, c, ZERO, z));
+      put(mI(SUBQ, v(i), c, 64 - n));
+      break;
+    }
     case ::Op::Neg: put(mR(SUBQ, v(i), ZERO, reg(a))); break;
     case ::Op::Not: put(mR(ORNOT, v(i), ZERO, reg(a))); break;
     case ::Op::Eq: case ::Op::Ne: case ::Op::LtS: case ::Op::LeS: case ::Op::LtU: case ::Op::LeU:
