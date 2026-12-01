@@ -19,6 +19,10 @@ struct ISel {
   ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
   virtual ~ISel() {}
 
+  // folded[] codes: 1 a condition its branch or selects compute, 2 an
+  // extension its operand's 32-bit form computes, 3 a load its user reads
+  // from memory, 4 a load or operation its store updates memory with
+  enum : u8 { F_COND = 1, F_EXT32 = 2, F_MEM = 3, F_RMW = 4 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -27,7 +31,11 @@ struct ISel {
   // the register class of a value; vectors in RC_VEC unless the target
   // keeps them in its integer or float registers (IA-64)
   virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
-  u32 v(Inst* i) { if (!vr[i->id]) vr[i->id] = newV(cls(i)); return vr[i->id]; }
+  u32 v(Inst* i) {
+    if (folded[i->id] >= F_MEM) fatal("internal: '%s' is folded into memory operands", opName(i->op));
+    if (!vr[i->id]) vr[i->id] = newV(cls(i));
+    return vr[i->id];
+  }
   // the calling convention's location of a parameter word (comp/abi.cc)
   const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux == 2)]; }
   // the signature of a direct or indirect (target args[0]) call
@@ -173,6 +181,115 @@ struct ISel {
     return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb ? x : nullptr;
   }
 
+  // --- memory operands: a load whose one user is selected as an
+  // instruction reading memory itself becomes that operand (add r, [m]),
+  // a load, an operation of it and its store to the same address become
+  // one read-modify-write instruction (add [m], r); no write that may
+  // alias may lie between them in the emitted order. The load folding of
+  // tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
+  // as LLVM's SelectionDAGISel::IsLegalToFold and X86DAGToDAGISel::
+  // foldLoadStoreIntoMemOperand decide it. ---
+  // whether u's instruction reads its operand l from memory (target forms)
+  virtual bool memSource(Inst* u, Inst* l) { return false; }
+  // whether store s of u, an operation of l loaded from s's address, is one
+  // instruction updating memory
+  virtual bool memUpdate(Inst* s, Inst* u, Inst* l) { return false; }
+  bool memLoad(Inst* x) { return folded[x->id] == F_MEM; }
+  Vec<u32> at;      // by instruction: its place in its block
+  Vec<u8> slotEsc;  // by slot: its address escapes (computed when needed)
+  bool privateObj(Inst* o) {
+    if (o->op == Op::Global) return o->imm < M.escapes.n && !M.escapes[(u32)o->imm];
+    if (!slotEsc.n) {
+      slotEsc.resize(f.slots.n + 1);
+      slotEsc.fill(0);
+      for (Block* b : f.blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Slot && addressEscapes(i)) slotEsc[(u32)i->imm] = 1;
+    }
+    return !slotEsc[(u32)o->imm];
+  }
+  // w leaves what l reads alone (a call writes globals by name and
+  // escaping slots; volatile accesses order memory others may reach)
+  bool keeps(Inst* w, Inst* l) {
+    Inst* o = addrObject(l->args[0]);
+    bool calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
+    switch (w->op) {
+    case Op::Call: case Op::CallInd: case Op::Syscall: return calm;
+    case Op::Load: case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
+    case Op::Store: case Op::VStore:
+      if (w->vol && !calm && !(o && privateObj(o))) return false;
+      return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->size,
+                       [&](Inst* x) { return privateObj(x); });
+    default: return true;
+    }
+  }
+  // no write from l to place e of its block changes what l reads; the
+  // search is bounded like the optimizer's (debug markers not counted)
+  bool unchanged(Inst* l, u32 e) {
+    const u32 BUDGET = 256;
+    u32 n = 0;
+    for (u32 p = at[l->id] + 1; p < e; p++) {
+      Inst* w = l->bb->insts[p];
+      if (w->op == Op::DbgValue) continue;
+      if (++n > BUDGET || !keeps(w, l)) return false;
+    }
+    return true;
+  }
+  // a sum some address takes apart (a memory access at it, or plus a
+  // constant), so its operands are read beside its instruction
+  static bool takenApart(Inst* u) {
+    if (u->op != Op::Add) return false;
+    for (Inst* w : u->users) {
+      bool mem = w->op == Op::Load || w->op == Op::VLoad || w->op == Op::Store || w->op == Op::VStore || w->op == Op::Prefetch;
+      if ((mem && w->args[0] == u) || (w->op == Op::Add && isC(w->args[1]) && w->args[0] == u)) return true;
+    }
+    return false;
+  }
+  // a non-volatile load of block b with one user (debug markers aside)
+  static bool single(Inst* l, Block* b) {
+    return l->op == Op::Load && !l->vol && !l->dead && l->bb == b && realUsers(l) == 1;
+  }
+  // x is materialized for u (a constant or an address) or u is its only
+  // use, in u's block: the two-address form of u needs no copy of x. Where
+  // a selection otherwise takes the dying operand as destination or a
+  // three-address form (float sums and products, lea), it folds no load:
+  // copy and memory form are no shorter (and slower on Zen 5 before a
+  // further folded operation)
+  static bool dies(Inst* x, Inst* u) {
+    return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global || x->op == Op::Func ||
+           (x->bb == u->bb && realUsers(x) == 1);
+  }
+  void memOperands(Block* b) {
+    if (!M.level) return;
+    for (u32 k = 0; k < b->insts.n; k++) at[b->insts[k]->id] = k;
+    // store s of u = l op x (or x op l), l loaded from s's address
+    for (Inst* s : b->insts) {
+      if (s->op != Op::Store || s->vol) continue;
+      Inst* u = s->args[1];
+      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u)) continue;
+      for (Inst* l : u->args)
+        if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
+          folded[l->id] = folded[u->id] = F_RMW;
+          break;
+        }
+    }
+    // a load its user reads from memory, one per instruction: at its
+    // user's place, or a compare's branch or select that computes it
+    for (Inst* l : b->insts) {
+      if (!single(l, b) || folded[l->id]) continue;
+      Inst* u = realUser(l);
+      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u)) continue;
+      bool other = false;
+      for (Inst* a : u->args) other |= memLoad(a);
+      Inst* e = u;
+      if (folded[u->id] == F_COND) {
+        if (realUsers(u) != 1) continue;
+        e = realUser(u);
+      }
+      if (!other && memSource(u, l) && unchanged(l, at[e->id])) folded[l->id] = F_MEM;
+    }
+  }
+
   virtual void entry() = 0;                    // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;   // dst = value of a
   virtual void inst(Inst* i) = 0;              // includes terminators
@@ -248,9 +365,10 @@ struct ISel {
     m.flags = MF_DBG;
     m.sym = (u32)i->imm;
     m.aux = i->args.n << 8;
-    // a condition folded into its branch has no register: unavailable
+    // a condition folded into its branch, a load or operation folded into
+    // memory operands have no register: unavailable
     for (Inst* a : i->args)
-      if (folded[a->id] == 1) { m.aux = 0; put(m); return; }
+      if (folded[a->id] == F_COND || folded[a->id] >= F_MEM) { m.aux = 0; put(m); return; }
     for (u32 k = 0; k < i->args.n; k++) {
       Inst* a = i->args[k];
       u32 kind = DK_REG;
@@ -283,6 +401,7 @@ struct ISel {
     vr.resize(f.nextId);
     ptmp.resize(f.nextId);
     folded.resize(f.nextId);
+    at.resize(f.nextId);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
       if (b->id == 0) { line = mf.line; file = mf.file; site = 0; entry(); }
@@ -290,13 +409,14 @@ struct ISel {
       if (t && t->op == Op::CondBr && foldable(t->args[0], b)) folded[t->args[0]->id] = 1;
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Select && foldable(i->args[0], b)) folded[i->args[0]->id] = 1;
+      memOperands(b);
       for (Inst* i : b->insts) {
         line = i->loc.line;
         file = i->loc.file;
         site = i->loc.site;
         if (i == t) phiCopies(b);
         if (i->op == Op::DbgValue) { dbg(i); continue; }
-        if (folded[i->id] == 2) continue;  // computed by its operand's 32-bit form
+        if (folded[i->id] >= F_EXT32) continue;  // computed by its operand's 32-bit form, or its user
         // i defines the extension's vreg; if a 32-bit form is missing, the
         // extension still runs on that vreg
         if (Inst* x = fuse32(i)) {

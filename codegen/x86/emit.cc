@@ -23,6 +23,9 @@ static const char* names[OP_COUNT] = {
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
   "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq", "pshufb", "pcmpeqq", "ptest", "kcmpeq", "vpmovm2", "vpmovb2m", "vptestmb", "kortestq", "kmovq.g",
   "leab", "jmpr",
+  "add.m", "sub.m", "and.m", "or.m", "xor.m", "imul.m", "fadd.m", "fsub.m", "fmul.m", "fdiv.m", "fmin.m", "fmax.m",
+  "cmp.m", "ucomi.m", "cmp.mr", "cmp.mi", "add.mr", "sub.mr", "and.mr", "or.mr", "xor.mr",
+  "add.mi", "sub.mi", "and.mi", "or.mi", "xor.mi",
   "mov", "la", "jmp", "call", "ret", "entry", "fmov", "callr", "laf",
 };
 
@@ -414,9 +417,45 @@ struct X64Emitter : Emitter {
     // a store to a global keeps its value in r[0]
     if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF)) { r1 = r0; r0 = 0; }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC) && r0 != r1)
+         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM)) &&
+        r0 != r1)
       fatal("internal: two-address operands differ");
+    // memory operands: the base after the registers, none for RIP relative
+    // globals; as the stores: base and value
+    u32 mb = data ? 0 : m.r[m.op <= FMAXM ? 2 : m.op <= UCOMIM ? 1 : 0], mv = m.r[data ? 0 : 1];
     switch (m.op) {
+    case ADDM: case SUBM: case ANDM: case ORM: case XORM: {
+      static const u8 op[] = {0x03, 0x2B, 0x23, 0x0B, 0x33};
+      rm(0, !m.aux, {op[m.op - ADDM]}, r0, mb, m.imm);
+      break;
+    }
+    case IMULM: rm(0, !m.aux, {0x0F, 0xAF}, r0, mb, m.imm); break;
+    case FADDM: case FSUBM: case FMULM: case FDIVM: case FMINM: case FMAXM: {
+      static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F};
+      sx(m, sse(m), op[m.op - FADDM], r0, r0, mb, false, true, m.imm);
+      break;
+    }
+    case CMPM: rm(0, !m.aux, {0x3B}, r0, mb, m.imm); break;
+    case UCOMIM: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, mb, false, true, m.imm); break;
+    // 8-bit forms one below, 16-bit ones after 66
+    case CMPMR: case ADDMR: case SUBMR: case ANDMR: case ORMR: case XORMR: {
+      static const u8 op[] = {0x39, 0, 0x01, 0x29, 0x21, 0x09, 0x31};  // CMPMI between
+      u8 o = op[m.op - CMPMR];
+      rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {(u8)(m.msize == 1 ? o - 1 : o)}, mv, mb, m.imm, m.msize == 1);
+      break;
+    }
+    // the immediate sign extended from 8 bits where it fits
+    case CMPMI: case ADDMI: case SUBMI: case ANDMI: case ORMI: case XORMI: {
+      static const u32 ext[] = {7, 0, 5, 4, 1, 6};
+      u32 e = ext[m.op == CMPMI ? 0 : m.op - ADDMI + 1], sz = m.msize;
+      i64 v = sz == 1 ? (i8)m.aux : sz == 2 ? (i16)m.aux : (i32)m.aux;
+      tail = sz == 1 || fits8(v) ? 1 : sz == 2 ? 2 : 4;
+      rm(sz == 2 ? 0x66 : 0, sz == 8, {(u8)(sz == 1 ? 0x80 : tail == 1 ? 0x83 : 0x81)}, e, mb, m.imm);
+      if (tail == 1) b8((u32)v);
+      else if (tail == 2) b16((u32)v);
+      else b32((u32)v);
+      break;
+    }
     case ADD: rr(0, !m.aux, {0x03}, r0, r2); break;
     case SUB: rr(0, !m.aux, {0x2B}, r0, r2); break;
     case AND: rr(0, !m.aux, {0x23}, r0, r2); break;

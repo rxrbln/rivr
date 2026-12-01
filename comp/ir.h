@@ -309,6 +309,25 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses = nullptr);
 // IRModule::escapes for every global: exported ones of an object (other
 // code can take their address) and those whose address escapes anywhere
 void escapeAnalysis(IRModule& m, bool program);
+// memory disambiguation (the optimizer, memory operands of instruction
+// selection): the stack slot or global an address points into (null if
+// unknown); the address without its constant terms, which go to off
+Inst* addrObject(Inst* a);
+Inst* addrBase(Inst* a, i64& off);
+bool readOnlyObject(const IRModule& m, Inst* obj);
+// whether a store of n bytes at s (0: unknown) may write the bytes a load
+// of m bytes at l reads; priv(obj): no address of unknown origin reaches obj
+template <class P> bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
+  Inst* os = addrObject(s), *ol = addrObject(l);
+  if (readOnlyObject(M, ol)) return false;
+  if (os && ol && (os->op != ol->op || os->imm != ol->imm)) return false;
+  if ((!os && ol && priv(ol)) || (!ol && os && priv(os))) return false;
+  i64 ds, dl;
+  Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
+  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
+  if (n && same) return ds < dl + (i64)m && dl < ds + (i64)n;
+  return true;
+}
 // block ids become positions; rpo in reverse postorder, order[id] its
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);

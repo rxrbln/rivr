@@ -680,8 +680,8 @@ Working end to end on all targets:
   keep the upper bits (and stall on partial registers), and the other ISAs
   have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
-  fusion, 32-bit forms, address modes) and emission (branch relaxation by
-  encoding, delay slot filling)
+  fusion, 32-bit forms, address modes, memory operands) and emission
+  (branch relaxation by encoding, delay slot filling)
 - Address modes: the instruction-selection driver decomposes every load and store address
   into base (a value or a stack slot), index, shift and displacement. It
   folds constant terms anywhere in an add chain, including `(i + c) << k`.
@@ -696,6 +696,52 @@ Working end to end on all targets:
     unsupported shift stays one instruction whose result is the index.
   - RISC-V: base + imm12 only, with the displacement folding; with Zba
     the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`.
+- Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
+  tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
+  decided as LLVM's `SelectionDAGISel::IsLegalToFold` and
+  `X86DAGToDAGISel::foldLoadStoreIntoMemOperand` do. Per block, a
+  non-volatile load whose only user (debug markers aside) is in its block
+  becomes that user's memory operand where the target's instruction for
+  it reads memory (`memSource`); a load, an operation of it and the store
+  of the result to the same address and size, each the only user of the
+  one before, become one read-modify-write instruction (`memUpdate`). One
+  memory operand per instruction; a compare folded into its branch or
+  select reads it there; a sum an address takes apart keeps its operands
+  in registers. Where selection would otherwise put the operand that dies
+  into the destination (float sums and products) or use a three-address
+  `lea`, a load folds only if the other operand dies there as well or is
+  materialized for it (`ISel::dies`): else the copy of the live operand
+  and the memory form are no shorter than the load and the register form.
+  On Zen 5 the daxpy step `y[i] + a * x[i]` with both loads folded behind
+  a `movaps` of the live `a` took 0.95-1.12 cycles per element, every
+  other form 0.86-0.88 (an aligned loop over 100 elements), and LINPACK's
+  rolled kernel lost 24% that way. Nothing between the load and the place it is now read, in
+  the emitted order, may write what it reads: stores and vector stores by
+  the optimizer's disambiguation (`mayAlias` in `comp/ir.h`, shared with
+  redundant load elimination: distinct slots and globals, disjoint
+  offsets of one base, objects no pointer of unknown origin reaches),
+  calls and system calls unless the load reads a read-only global or a
+  slot whose address does not escape, volatile accesses unless the object
+  is private. A volatile load or store is never folded: it keeps its own
+  access. Folded loads have no register, so debug locations of their
+  values are unavailable; the decision skips debug markers, so `-g` does
+  not change the code. The search from a load to its use is bounded (256
+  instructions).
+  - x86-64: `add`/`sub`/`and`/`or`/`xor`/`imul r, [m]` of 8-byte loads,
+    and of 4-byte loads in the 32-bit forms where the users read only the
+    low half or the value fits; `cmp r, [m]`, `cmp [m], r`, `cmp [m], imm`
+    (also for compares with 0); `addsd`/`subsd`/`mulsd`/`divsd`/`minsd`/
+    `maxsd`/`ucomisd` and their single forms (VEX with AVX); `add`/`sub`/
+    `and`/`or`/`xor [m], r` and `[m], imm` of 1 to 8 bytes. Sums take the
+    memory operand only where `lea` would add two registers (no scaled
+    index, displacement or slot).
+  - m68k: `add.l`/`sub.l <ea>,Dn` (`adda.l`/`suba.l` into address
+    registers), `and.l`/`or.l`/`muls.l`/`divs.l`/`divu.l <ea>,Dn`,
+    `cmp.l <ea>,Rn` (operands swapped and the condition mirrored),
+    `tst.l <ea>`, `cmpi.l #,<ea>`, the 68881's `fadd`/`fsub`/`fmul`/
+    `fdiv`/`fcmp` `.s`/`.d <ea>,FPn`; `add`/`sub`/`and`/`or`/`eor Dn,<ea>`
+    and `addq`/`subq`/`addi`/`subi`/`andi`/`ori`/`eori #,<ea>` in
+    `.b`/`.w`/`.l`.
 - Optional ISA extensions, off by default so the code runs on the base
   ISA, enabled with `--target-ext LIST` (or `all`). A target maps each
   extension to the generic features it brings and to its own instruction
@@ -1320,7 +1366,11 @@ without a test toolchain here, no JIT):
   (`and`, multiplication, byte stores, indices) take a copy.
 - Selection: memory operands `(d16,An)`, `(d8,An,Dn.l*1/2/4/8)` and the
   68020's full extension word for larger displacements, absolute globals
-  (with an index, base suppressed), constant stores `move #`/`clr`;
+  (with an index, base suppressed; in an instruction without a register
+  operand, as a constant store, the global's address is the base, since
+  an index operand first would read as none), constant stores
+  `move #`/`clr`; loads folded into arithmetic and read-modify-write
+  (memory operands above);
   two-address arithmetic, `addq`/`subq`, `lea` as three-address sum in
   address registers, `muls.l`, `divs.l`/`divu.l`, remainders by
   `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
@@ -1837,6 +1887,32 @@ machine (ms, best of three; gcc with the same loops in C):
 The `u32` row is from 10x the repetitions, after the redundant load of
 `a[i]` was removed (AVX-512 14 ms before); SSE2 and AVX2 are limited by
 the rotate as two shifts and `or`.
+
+### Memory operands
+
+Load folding and read-modify-write (x86-64 and m68k, see the
+instruction selection notes) on the test programs at `-O2`: x86-64
+natively on the Ryzen 9 9950X3D (a virtual machine shared with other
+jobs; `perf stat`, minimum of 21 runs alternating with the build before,
+whose identical binaries differ by up to 1.7%), m68k executed
+instructions under qemu (`tests/bench/qemu-insns.sh`), `.text` bytes:
+
+| Test | x86-64 instructions | x86-64 cycles | x86-64 size | m68k instructions | m68k size |
+|------|--------------------:|--------------:|------------:|------------------:|----------:|
+| sha256 | -4.6% | -1.5% | 0 | -3.0% | -0.5% |
+| dhrystone | -11.8% | 0 | -1.4% | -2.0% | -0.3% |
+| coremark | -5.4% | -3.0% | -3.5% | -9.8% | -2.5% |
+| richards | -3.9% | -2.5% | -4.4% | -5.5% | -4.3% |
+| linpack | -6.1% | +0.3% | -2.2% | -5.7% | -2.9% |
+| scimark | -7.5% | -1.1% | -1.1% | -6.1% | -1.6% |
+
+image, utf8 and adler32 keep their code (vector loops and byte
+accesses). The read-modify-write forms alone gave coremark -3.2% and
+richards -1.2% cycles on x86-64 (-3.3% and -6.1% instructions), the other
+programs keep their cycles. `make bench`, two runs each of the build
+before and after: SHA-256 391-394 to 394-398 MB/s, the scalar CoreMark
+workloads 46869-46987 to 47720-48025 iterations/s, LINPACK, SciMark,
+Dhrystone and Richards within the run to run variation.
 
 ### AArch64
 
@@ -2777,7 +2853,7 @@ fn i64 main() {
 | `comp/compile.*` | Compilation pipeline shared by both outputs |
 | `comp/util.*` | `Vec`, `Arena`, string interning |
 | `comp/diag.*` | Errors, warnings, notes and their options |
-| `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer |
+| `comp/ir.*` | RISC-like SSA IR, use lists, cleanup, printer, escape analysis and memory disambiguation |
 | `comp/fold.*` | Constant evaluation shared by lowering and the optimizer |
 | `comp/simplify.*` | Algebraic simplification and value numbering keys, shared too |
 | `comp/inline.cc` | Inlining, bottom-up over the call graph (`-O1`) |
@@ -2801,7 +2877,7 @@ fn i64 main() {
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
-| `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection and emission drivers, printer |
+| `codegen/isel.h`, `codegen/emit.*` | Shared instruction selection (address modes, memory operands) and emission drivers, printer |
 | `codegen/delay.cc` | Delay slot filling for targets with delayed transfers (MIPS, SPARC): from before, the target and the fall-through, with liveness and hazards |
 | `codegen/riscv/` | RISC-V instruction selection, frame layout, encoding |
 | `codegen/arm/` | ARM (AArch64) instruction selection, frame layout, encoding |

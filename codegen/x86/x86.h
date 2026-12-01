@@ -82,6 +82,16 @@ enum Op : u16 {
   KORTESTQ,                              // k2: ZF when zero, CF when all ones; imm = log2 lane bytes
   KMOVQG,                                // general d = k2
   LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
+  // memory operands (ISel::memSource), the base and index after the
+  // registers as in the loads; aux = 1 for 32 bits, the precision
+  ADDM, SUBM, ANDM, ORM, XORM, IMULM,    // d, d, mem
+  FADDM, FSUBM, FMULM, FDIVM, FMINM, FMAXM,  // d, d, mem
+  CMPM, UCOMIM,                          // a, mem: cmp a, [m] / ucomis a, [m]
+  // as the stores (mem, value; MF_DATA: value), msize bytes: cmp [m], b /
+  // cmp [m], aux; read-modify-write (ISel::memUpdate) [m] op= b / aux
+  CMPMR, CMPMI,
+  ADDMR, SUBMR, ANDMR, ORMR, XORMR,
+  ADDMI, SUBMI, ANDMI, ORMI, XORMI,
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_CALLR, P_LAF,                        // call *s / d = address of function sym
   OP_COUNT

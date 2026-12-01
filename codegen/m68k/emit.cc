@@ -19,6 +19,9 @@ static const char* names[OP_COUNT] = {
   "flds", "fldd", "fsts", "fstd", "fmovei", "fadd", "fsub", "fmul", "fdiv",
   "fneg", "fabs", "fsqrt", "fintrz", "frnd", "fcmp", "fbcc", "fscc", "ffromi", "ftoi", "faddu32",
   "trap", "leab", "jmpx", "movem.st", "movem.ld", "fmovem.st", "fmovem.ld",
+  "add.m", "sub.m", "and.m", "or.m", "muls.m", "divs.m", "divu.m", "fadd.m", "fsub.m", "fmul.m", "fdiv.m",
+  "cmp.m", "fcmp.m", "tst.m", "cmpi.m", "add.mr", "sub.mr", "and.mr", "or.mr", "eor.mr",
+  "add.mi", "sub.mi", "and.mi", "or.mi", "eor.mi",
   "mv", "fmv", "la", "laf", "bra", "bsr", "jsr", "rts", "entry", "cfi",
 };
 
@@ -503,6 +506,52 @@ struct M68kEmitter : Emitter {
         if (m.aux >> k & 1) list |= 0x80u >> k;
       b16(0xF200 | ea(x));
       b16((m.op == FMOVEM_ST ? 0xF000u : 0xD000u) | list);
+      ext(x);
+      break;
+    }
+    // memory operands: the register forms with <ea> as the source
+    case ADDM: case SUBM: case ANDM: case ORM: {
+      static const u32 dn[] = {0xD080, 0x9080, 0xC080, 0x8080}, an[] = {0xD1C0, 0x91C0, 0, 0};
+      Mem x = mem(m, 2);
+      b16((isA(d) ? an[m.op - ADDM] : dn[m.op - ADDM]) | reg(d) << 9 | ea(x));
+      ext(x);
+      break;
+    }
+    case MULSM: { Mem x = mem(m, 2); b16(0x4C00 | ea(x)); b16(d << 12 | 0x0800); ext(x); break; }
+    case DIVSM: case DIVUM: { Mem x = mem(m, 2); b16(0x4C40 | ea(x)); b16(d << 12 | (m.op == DIVSM ? 0x0800 : 0) | d); ext(x); break; }
+    case FADDM: case FSUBM: case FMULM: case FDIVM: case FCMPM: {
+      static const u32 op[] = {0x22, 0x28, 0x23, 0x20, 0x38};
+      Mem x = mem(m, m.op == FCMPM ? 1 : 2);
+      b16(0xF200 | ea(x));
+      b16(0x4000 | (m.msize == 4 ? 1u : 5u) << 10 | reg(d) << 7 | op[m.op == FCMPM ? 4 : m.op - FADDM]);
+      ext(x);
+      break;
+    }
+    case CMPM: { Mem x = mem(m, 1); b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | ea(x)); ext(x); break; }
+    // as the stores: size field sz (byte, word, long), the immediate before
+    // the address's extension words; addq and subq for 1 to 8
+    case TSTM: { Mem x = mem(m, 0); b16(0x4A00 | (m.msize == 1 ? 0u : m.msize == 2 ? 1u : 2u) << 6 | ea(x)); ext(x); break; }
+    case CMPIM: case ADDMI: case SUBMI: case ANDMI: case ORMI: case EORMI: {
+      static const u32 op[] = {0x0C00, 0, 0, 0, 0, 0, 0x0600, 0x0400, 0x0200, 0x0000, 0x0A00};  // the .mr forms between
+      Mem x = mem(m, 0);
+      u32 sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
+      i64 v = sz == 0 ? (i8)m.aux : sz == 1 ? (i16)m.aux : (i32)m.aux;
+      if ((m.op == ADDMI || m.op == SUBMI) && v && v >= -8 && v <= 8) {
+        bool sub = (m.op == SUBMI) != (v < 0);
+        b16((sub ? 0x5100u : 0x5000u) | (u32)((v < 0 ? -v : v) & 7) << 9 | sz << 6 | ea(x));
+      } else {
+        b16(op[m.op - CMPIM] | sz << 6 | ea(x));
+        if (sz == 2) b32((u32)v);
+        else b16((u32)v & (sz ? 0xffff : 0xff));
+      }
+      ext(x);
+      break;
+    }
+    case ADDMR: case SUBMR: case ANDMR: case ORMR: case EORMR: {
+      static const u32 op[] = {0xD000, 0x9000, 0xC000, 0x8000, 0xB000};
+      Mem x = mem(m, 0);
+      u32 v = m.r[m.flags & MF_DATA ? 0 : 1], sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
+      b16(op[m.op - ADDMR] | reg(v) << 9 | (4 + sz) << 6 | ea(x));
       ext(x);
       break;
     }

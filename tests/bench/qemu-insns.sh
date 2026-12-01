@@ -32,7 +32,7 @@ for t in $TESTS; do
 	[ ! -f tests/$t.expect ] || cmp -s $D/$t.out tests/$t.expect || { echo "$t: wrong output" >&2; exit 1; }
 	printf "%-10s %14s\n" $t "$(sed -n 's/^insns: //p' $D/$t.log)"
 	if [ -n "$PROFILE" ]; then
-		llvm-nm -n $D/$t | awk 'NR == FNR { if ($2 ~ /^[tT]$/) { a[++n] = sprintf("x%016s", $1); s[n] = $3 } next }
+		llvm-nm -n $D/$t | awk 'NR == FNR { if ($2 ~ /^[tT]$/) { a[++n] = sprintf("%16s", $1); gsub(/ /, "0", a[n]); a[n] = "x" a[n]; s[n] = $3 } next }
 			{ x = "x" $1; lo = 1; hi = n; while (lo < hi) { m = int((lo + hi + 1) / 2); if (a[m] <= x) lo = m; else hi = m - 1 }
 			  c[s[lo]] += $2; t += $2 }
 			END { for (f in c) printf "%14d %5.1f%% %s\n", c[f], 100 * c[f] / t, f }' - $D/$t.raw | sort -rn | head -15 > $D/$t.prof
