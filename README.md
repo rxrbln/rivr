@@ -10,7 +10,7 @@ Licensed under the GNU General Public License, version 2 (GPL-2.0).
 
 - Small: the whole toolchain should stay within about 10x the size of LuaJIT
   (LuaJIT is about 480 KB, so the budget is about 5 MB).
-- Native code for CISC and RISC CPUs, with SIMD ISA extensions supported later.
+- Native code for CISC and RISC CPUs, with their SIMD ISA extensions.
 - No dependency on an external assembler, linker or a large backend such as
   LLVM.
 
@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Deferred: vectorization comes later                            |
+| SIMD             | Loop vectorizer (element-wise and search loops) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON and IA-64's multimedia instructions; no vector types in the language yet |
 
 ## Targets
 
@@ -67,7 +67,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
-| `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv and VFPv4 | AAPCS-VFP (`gnueabihf`), static ELF32, JIT |
+| `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, JIT |
 | `alpha` | DEC Alpha, EV56 with BWX, optionally EV6's FIX, CIX, MVI | Linux Alpha (OSF/1 calling standard), static ELF, JIT |
 | `mips` | MIPS big endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
 | `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
@@ -630,6 +630,31 @@ Working end to end on all targets:
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend.
+  - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
+    Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
+    A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
+    NEON brings, caller saved, apart from the VFP registers `d0` to `d15`),
+    `vld1.8`/`vst1.8` (no alignment needed), integer lanes of 8 to 32 bits
+    (`vadd`, `vsub`, `vmul`, `vand`, `vorr`, `veor`, `vmvn`, `vneg`,
+    `vshl`/`vshr` by constants, a right shift by 0 as `vshl #0`), rotates
+    as `vshl` and `vsri`, `f32` add, sub, mul and neg; no `f64` lanes and
+    no division (`vrecpe` is not IEEE). Splats are `vdup` from a core
+    register or the single's `d` register. Search loops: lane masks are
+    `vceq`; `VAll` takes the zero lanes (`vceq #0`, or the compare's mask
+    for a negated compare), ors the halves (`vorr d`), moves them to two
+    core registers (`vmov r, r, d`) and compares their `orr` with 0;
+    `VFirst` narrows those masks to 4 bits per byte (`vshrn.i16 #4`) and
+    counts trailing zeros with `rbit` and `clz` per word. Integer lanes
+    of 64 bits do not arise on 32-bit words (and ARMv7 has no `vmul.i64`,
+    `vneg.s64` or `vceq.i64`); loops vectorize with word counters (`isize`,
+    `i32`), not with `i64` ones, which are pairs here. NEON flushes
+    denormals in `f32` lanes. The tests run it with idiv and VFPv4 on
+    qemu's Cortex-A15 and alone on the Cortex-A8 (`tests/opt/neon.rv`
+    checks that its loops vectorize). Executed instructions under qemu of
+    that test's kernels over 4096 elements, scalar to NEON: the `i8` loop
+    13.9x fewer, the `u16` products 6.8x, the `u32` rotate 2.9x, the
+    `f32` product and sum 5.3x, the byte search 5.3x, the word search
+    1.3x. The kernel suites count with `i64` and stay scalar.
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
@@ -2027,7 +2052,9 @@ that kind may appear.
 Tests in `tests/opt/` run like the others. In addition, their own
 functions are checked in the `-O2` IR dump: every `// ir: text` must
 appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
-must match exactly N times.
+must match exactly N times. The dump is that of `rv64`, or of the target
+of `// ir-target: T` with the options of `// ir-flags:` (a target
+extension, as `tests/opt/neon.rv` takes NEON).
 
 ## Compile time
 

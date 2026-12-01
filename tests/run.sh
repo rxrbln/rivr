@@ -98,7 +98,7 @@ high_base() {
 # qemu CPU models of the baselines and of the ext mode: the G3 for 32-bit
 # PowerPC (classic FPU without fcfid or VSX), the G4 for AltiVec; the
 # Cortex-A8 for ARM (ARMv7-A, VFPv3 without idiv and VFPv4), the Cortex-A15
-# for idiv and VFPv4; the EV56 for Alpha (BWX without FIX, CIX and MVI), the
+# for idiv, VFPv4 and NEON; the EV56 for Alpha (BWX without FIX, CIX and MVI), the
 # EV67 for them; the VR5432 (MIPS IV) for n64, MIPS64r2 for its extension.
 # qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
@@ -133,6 +133,8 @@ vector_variants() {
 	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	# NEON alone on the baseline's Cortex-A8
+	arm) echo "neon/cortex-a8" ;;
 	esac
 }
 
@@ -498,7 +500,8 @@ for TARGET in $TARGETS; do
 done
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
-# or the target of "// ir-target: T" for a target feature)
+# or the target of "// ir-target: T" for a target feature, with the options
+# of "// ir-flags:")
 OUT=tmp/tests/ir
 rm -rf $OUT
 mkdir -p $OUT
@@ -508,7 +511,7 @@ for t in tests/opt/*.rv; do
 	n=$(basename $t .rv)
 	it=$(sed -n 's,^// ir-target: *,,p' $t)
 	it=${it:-rv64}
-	$RIVR --target $it -O2 --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
+	$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
 	# only the test's own functions, the runtime is not checked
 	awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
 		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own

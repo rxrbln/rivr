@@ -7,14 +7,21 @@
 namespace arm32 {
 
 // d0-d15 hold doubles, and singles in their low half (s0, s2, ...); the odd
-// singles exist only as calling convention locations
+// singles exist only as calling convention locations. NEON vectors are q8-q15
+// (d16-d31, which only NEON's D32 register file has)
 enum Reg : u32 {
   R0 = 0, R7 = 7, R12 = 12, SP = 13, LR = 14, PC = 15,
   D0 = 64, D8 = 72, D14 = 78, D15 = 79,
   S0 = 96,  // S0 + k for odd k: s1, s3, ..., s31
+  Q0 = 128, Q8 = 136,
 };
 inline bool isSOdd(u32 r) { return r >= S0 && r < S0 + 32; }
 inline u32 dOf(u32 r) { return isSOdd(r) ? D0 + (r - S0) / 2 : r; }
+inline bool isQ(u32 r) { return r >= Q0 && r < Q0 + 16; }
+// the low d register of q register r
+inline u32 qLow(u32 r) { return D0 + 2 * (r - Q0); }
+
+enum Ext : u32 { EXT_IDIV = 1u << 0, EXT_VFPV4 = 1u << 1, EXT_NEON = 1u << 2 };
 
 enum Cond : u8 { EQ, NE, HS, LO, MI, PL, VS, VC, HI, LS, GE, LT, GT, LE, AL };
 
@@ -46,7 +53,21 @@ enum Op : u16 {
   VMOVSR, VMOVRS,                // d, a: single from core register, core register from single
   VMOVDRR,                       // d, lo, hi
   VMOVI,                         // d, imm = the 8-bit immediate
-  SEL, FSEL,                     // d, x, y, imm = condition (| double << 4): d = cond ? x : y
+  // NEON on q registers; imm = lane size (0 8, 1 16, 2 32 bits)
+  NADD, NSUB, NMUL, NAND, NORR, NEOR, NCEQ,  // d, a, b
+  NFADD, NFSUB, NFMUL,           // d, a, b: f32 lanes
+  NMVN, NNEG, NFNEG,             // d, a
+  NCEQZ,                         // d, a: lane masks of a's zero lanes
+  NSHL, NSHRU, NSHRS,            // d, a; imm = count, aux = lane bits
+  NSRI,                          // d, d, a: shift right (as NSHRU) and insert
+  NDUP,                          // d, core register a
+  NDUPS,                         // d, the single in a's low half
+  NLD1, NST1,                    // d, address / address, val: vld1.8 and vst1.8 of the two d registers
+  NFOLD,                         // d, a: d's low d register = a's halves or'ed
+  NSHRN,                         // d, a: d's low d register = a's halves shifted right by 4, narrowed to bytes
+  VMOVRRD,                       // lo, hi, a: the core registers of q a's low d register
+  CLZ, RBIT,                     // d, a
+  SEL, FSEL,                    // d, x, y, imm = condition (| double << 4): d = cond ? x : y
   SETCC,                         // d, imm = condition
   BCC,                           // imm = condition, sym = block
   SVC,                           // aux = argument count
