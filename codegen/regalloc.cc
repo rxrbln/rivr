@@ -161,8 +161,13 @@ void regalloc(MFunc& f, Target& T) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> first;
   first.resize(nb + 1);
+  // positions count instructions, not debug markers: -g must not change
+  // the intervals (nor the allocation)
   u32 ni = 0;
-  for (u32 b = 0; b < nb; b++) { first[b] = ni; ni += f.blocks[b].insts.n; }
+  for (u32 b = 0; b < nb; b++) {
+    first[b] = ni;
+    for (MInst& m : f.blocks[b].insts) ni += !(m.flags & MF_DBG);
+  }
   first[nb] = ni;
 
   Vec<u64> gen, kill, lin, lout;
@@ -172,6 +177,7 @@ void regalloc(MFunc& f, Target& T) {
   for (u32 b = 0; b < nb; b++) {
     u64* g = &gen[b * W], *k = &kill[b * W];
     for (MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG) continue;
       uses.clear(); defs.clear();
       T.operands(m, uses, defs, clob);
       for (u32 u : uses)
@@ -226,9 +232,11 @@ void regalloc(MFunc& f, Target& T) {
       if (lout[b * W + x / 64] >> (x % 64) & 1) { openEnd[x] = be; opened.push(x); }
     for (u32 r = 0; r < NPHYS; r++) fixEnd[r] = NONE;
     MBlock& mb = f.blocks[b];
+    u32 real = first[b + 1] - first[b];
     for (u32 k = mb.insts.n; k-- > 0;) {
-      u32 idx = first[b] + k, pu = 2 * idx, pd = pu + 1;
       MInst& m = mb.insts[k];
+      if (m.flags & MF_DBG) continue;
+      u32 idx = first[b] + --real, pu = 2 * idx, pd = pu + 1;
       uses.clear(); defs.clear();
       T.operands(m, uses, defs, clob);
       u32 cd, cs;

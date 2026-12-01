@@ -192,10 +192,14 @@ struct Legalizer {
   // a double loaded only for its bits is loaded as words, without a float
   // register (the 68881 converts on loading, signaling NaNs become quiet)
   static bool wordsLoad(Inst* i) {
-    if (i->op != Op::Load || i->ty != IT_F64 || i->vol || !i->users.n) return false;
-    for (Inst* u : i->users)
+    if (i->op != Op::Load || i->ty != IT_F64 || i->vol) return false;
+    u32 n = 0;
+    for (Inst* u : i->users) {
+      if (u->op == Op::DbgValue) continue;
       if (u->op != Op::Bitcast || u->ty != IT_I64) return false;
-    return true;
+      n++;
+    }
+    return n;
   }
   // a double whose words are known (its loaded words, or the pair it is
   // made of): its bits as an i64 are those, without the round trip
@@ -368,7 +372,9 @@ struct Legalizer {
           dead.push(i);
           continue;
         }
-        if (!usesI64(i)) { out.push(i); continue; }
+        // the debug value of a double loaded as words: those words
+        bool words = i->op == Op::DbgValue && i->args.n == 1 && i->args[0]->op == Op::Load && wordsOf(i->args[0]);
+        if (!usesI64(i) && !words) { out.push(i); continue; }
         loc = i->loc;
         Inst* r = expand(i);
         if (r) replaceAllUses(i, r);

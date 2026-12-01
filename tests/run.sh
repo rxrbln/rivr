@@ -197,6 +197,13 @@ run_test() {
 		if [ -s $OUT/$n.cerr ]; then
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
+		# -g never changes the code
+		if [ -z "$MODE" ] && command -v llvm-objcopy > /dev/null; then
+			$RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> /dev/null &&
+				llvm-objcopy -O binary -j .text $out $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g $OUT/$n.g.text
+			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
+			rm -f $OUT/$n.g $OUT/$n.text $OUT/$n.g.text
+		fi
 		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi

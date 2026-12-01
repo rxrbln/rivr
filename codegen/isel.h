@@ -241,6 +241,7 @@ struct ISel {
   }
 
   // a variable location marker; constants and addresses need no code
+  static constexpr u32 PENDING = 1u << 31;
   void dbg(Inst* i) {
     MInst m;
     m.op = OP_DBG;
@@ -258,7 +259,7 @@ struct ISel {
       else if (a->op == Op::Slot) { kind = DK_SLOTADDR; val = a->imm; }
       else if (a->op == Op::Global) { kind = DK_GLOBAL; val = a->imm; }
       else if (a->op == Op::Func) { kind = DK_FUNC; val = a->imm; }
-      else m.r[k] = v(a);
+      else m.r[k] = PENDING | a->id;   // resolved after selection: no vreg numbering of its own
       setDbgKind(m, k, kind);
       if (k == 0) m.imm = val;
       else m.coff = (i32)val;
@@ -325,5 +326,15 @@ struct ISel {
       }
       for (Block* s : b->succs) cb->succs.push(s->id);
     }
+    // a value that never got a vreg is unavailable
+    for (MBlock& mb : mf.blocks)
+      for (MInst& m : mb.insts) {
+        if (!(m.flags & MF_DBG)) continue;
+        for (u32 k = 0; k < dbgPieces(m); k++)
+          if (dbgKind(m, k) == DK_REG && (m.r[k] & PENDING)) {
+            m.r[k] = vr[m.r[k] & ~PENDING];
+            if (!m.r[k]) setDbgKind(m, k, DK_NONE);
+          }
+      }
   }
 };

@@ -2156,8 +2156,12 @@ starting with `_` are exempt from the unused warnings.
   in stack slots (arrays, address-taken scalars) have one location relative
   to the frame base, the CFA. Lowering marks every assignment and loop phi
   of an SSA variable with a debug marker. Markers are not uses, so `-g`
-  never changes the generated code (the test runner checks this), and a
-  marker of an eliminated value means "optimized out". After register
+  never changes the generated code: no pass counts them as users or
+  instructions, selection gives a marker's value no register of its own
+  (it resolves after selection, so the virtual register numbering stays
+  the same), and the allocator's positions skip them. The test runner
+  compiles every program a second time with `-g` and compares the code.
+  A marker of an eliminated value means "optimized out". After register
   allocation a marker resolves to a register, a spill slot, a constant or
   an address. A forward dataflow over the machine blocks carries the
   location until its register is written, follows copies to another

@@ -1756,11 +1756,14 @@ struct IaEmitter : Emitter {
     for (u32 k = 0; k < in.n; k++) if (!(in[k].flags & MF_DBG) && in[k].op == CLOOP && in[k].sym == h) cl = (i32)k;
     if (cl < 0) return false;
     // the exit: the jump after it, or the next block with code
+    auto code = [&](u32 b) { for (MInst& m : f.blocks[b].insts) if (!(m.flags & MF_DBG)) return true; return false; };
+    u32 nx = (u32)cl + 1;
+    while (nx < in.n && (in[nx].flags & MF_DBG)) nx++;
     u32 X;
-    if ((u32)cl + 1 < in.n && in[(u32)cl + 1].op == P_J) X = in[(u32)cl + 1].sym;
-    else if ((u32)cl + 1 == in.n) {
+    if (nx < in.n && in[nx].op == P_J) X = in[nx].sym;
+    else if (nx == in.n) {
       X = h + 1;
-      while (X < f.blocks.n && !f.blocks[X].insts.n) X++;
+      while (X < f.blocks.n && !code(X)) X++;
       if (X >= f.blocks.n) return false;
     } else return false;
     // the preheader setting the count
@@ -1768,9 +1771,7 @@ struct IaEmitter : Emitter {
     // (blocks emptied by the fall through pass no longer jump)
     for (u32 b = 0; b < f.blocks.n; b++) {
       if (b == h) continue;
-      bool code = false;
-      for (MInst& m : f.blocks[b].insts) code |= !(m.flags & MF_DBG);
-      if (!code) continue;
+      if (!code(b)) continue;
       for (u32 s : f.blocks[b].succs) if (s == h) { if (P >= 0) return false; P = (i32)b; }
     }
     if (P < 0) return false;
