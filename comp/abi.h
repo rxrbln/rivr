@@ -12,6 +12,7 @@ struct AbiLeaf { u32 off; u8 size; u8 kind; };
 struct AbiArg {
   u8 ty = IT_VOID;
   u32 size = 0;
+  u32 align = 0;        // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
   bool unions = false;  // holds a union
   bool multi = false;   // several results: each in its own register, like arguments
   Vec<AbiLeaf> leaves;

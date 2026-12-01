@@ -13,7 +13,10 @@
 // System V (aggregates by reference and returned through memory), IA-64
 // software conventions (eight argument slots in out0-7, floats and
 // homogeneous float aggregates in f8-f15 taking their slots, the rest at
-// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8). Union
+// 16(sp); results in r8-r11 or f8-f15, larger ones through memory at r8),
+// AAPCS32 with the VFP variant (s0-s15 back-filled for floats, doubles and
+// homogeneous float aggregates, r0-r3 for words, even pairs for 8-byte
+// aligned ones, composites split between r0-r3 and the stack). Union
 // fields overlap; RISC-V never passes unions in float registers.
 #include "abi.h"
 
@@ -195,10 +198,70 @@ struct Abi {
       for (u32 k = 0; k < p.pieces.n; k++) ia64Slot(false);
       return;
     }
+    case CC_AAPCS32: {
+      u32 s, n = homogeneous(a, 4, s);
+      if (n) {
+        floatPieces(n, s, p);
+        i32 r = vfpAlloc(n, s);
+        for (u32 k = 0; k < n; k++) {
+          if (r >= 0) { vfpLoc(sig.locs, (u32)r + k * s / 4, s); continue; }
+          if (!k) st = (u32)alignUp(st, s);
+          loc(sig.locs, true, true, 0, (i32)st);
+          sig.locs.back().single = s == 4;
+          st += s;
+        }
+        return;
+      }
+      u32 w = (a.size + 3) / 4;
+      for (u32 k = 0; k < w; k++) p.pieces.push(piece(IT_W, 4, false, 4 * k));
+      aapcsCore(w, a.align >= 8);
+      return;
+    }
     default:  // CC_PPC32
       indirect(p);
       return;
     }
+  }
+  // AAPCS32 with the VFP variant: the s registers s0-s15 taken so far
+  // (d0-d7 their pairs), back-filled; a candidate that finds no room takes
+  // all of them and goes on the stack (rules C.1, C.2)
+  u32 vfp = 0;
+  i32 vfpAlloc(u32 n, u32 s) {
+    u32 w = s / 4, mask = (1u << (n * w)) - 1;
+    for (u32 r = 0; r + n * w <= 16; r += w)
+      if (!(vfp & mask << r)) { vfp |= mask << r; return (i32)r; }
+    vfp = 0xffff;
+    return -1;
+  }
+  // a float location: reg is the s register (of a double the even one)
+  void vfpLoc(Vec<ArgLoc>& out, u32 r, u32 s) {
+    loc(out, false, true, r, 0);
+    out.back().single = s == 4;
+  }
+  // n words in r0-r3 from the NCRN (an even one for 8-byte alignment),
+  // split with the stack while nothing is on it, else on the stack (C.3-C.8)
+  void aapcsCore(u32 n, bool align8) {
+    if (align8) g += g & 1;
+    if (g + n <= 4) {
+      for (u32 k = 0; k < n; k++) loc(sig.locs, false, false, g++, 0);
+      return;
+    }
+    u32 k = 0;
+    if (g < 4 && !st)
+      for (; g < 4; k++) loc(sig.locs, false, false, g++, 0);
+    g = 4;
+    if (align8 && !k) st = (u32)alignUp(st, 8);
+    for (; k < n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+  }
+  void aapcs32(u8 t) {
+    if (!isFloatTy(t)) { aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64); return; }
+    u32 s = t == IT_F32 ? 4 : 8;
+    i32 r = vfpAlloc(1, s);
+    if (r >= 0) { vfpLoc(sig.locs, (u32)r, s); return; }
+    st = (u32)alignUp(st, s);
+    loc(sig.locs, true, true, 0, (i32)st);
+    sig.locs.back().single = s == 4;
+    st += s;
   }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
@@ -240,6 +303,10 @@ struct Abi {
     case CC_IA64:
       p.pieces.push(x);
       ia64Slot(fp);
+      return;
+    case CC_AAPCS32:
+      p.pieces.push(x);
+      aapcs32(ty);
       return;
     default:
       p.pieces.push(x);
@@ -312,6 +379,14 @@ struct Abi {
       imageWords(a, p);
       return true;
     }
+    // AAPCS32: up to four floats in s0-s3 or d0-d3, composites of a word in r0
+    case CC_AAPCS32: {
+      u32 s;
+      if (u32 n = homogeneous(a, 4, s)) { floatPieces(n, s, p); return true; }
+      if (a.size > 4) return false;
+      p.pieces.push(piece(IT_W, 4, false, 0));
+      return true;
+    }
     default:
       return false;
     }
@@ -322,14 +397,22 @@ struct Abi {
   // r3-r10, IA-64 r8-r11), floats in the float argument registers (IA-64
   // f8-f15); more, or 64-bit integers of 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 ? 4 : 8;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 ? 4 : 8;
+    bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
-      if (l.kind == AK_FLOAT) { nf++; p.pieces.push(piece(floatTy(l.size), l.size, false, l.off)); continue; }
-      if (l.size > M.wordBits / 8) return false;
+      if (l.kind == AK_FLOAT) {
+        nf++;
+        p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
+        // AAPCS32: the floats back-filled into s0-s15
+        if (M.cc == CC_AAPCS32 && vfpAlloc(1, l.size) < 0) vfpOk = false;
+        continue;
+      }
+      fits &= l.size <= M.wordBits / 8;
       ni++;
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
-    return ni <= maxi && nf <= 8;
+    vfp = 0;
+    return fits && ni <= maxi && nf <= 8 && vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
@@ -360,18 +443,22 @@ struct Abi {
     if (M.cc == CC_ELFV2) sig.argStack = anyStack ? 8 * dw : 0;
     else if (M.cc == CC_PPC32) sig.argStack = (u32)alignUp(st, 8);
     else if (M.cc == CC_IA64) sig.argStack = dw > 8 ? 8 * (dw - 8) : 0;
+    else if (M.cc == CC_AAPCS32) sig.argStack = (u32)alignUp(st, 8);
     else sig.argStack = st;
-    // result words: integers and floats in their result registers
+    // result words: integers and floats in their result registers; a pair's
+    // low word first, in the higher register on big endian
     u32 ri = 0, rf = 0;
+    vfp = 0;
     if (sig.retPtr) loc(sig.rets, false, false, ri++, 0);
     for (AbiPiece& x : sig.ret.pieces) {
       if (x.ty == IT_I64 && M.wordBits == 32) {
-        loc(sig.rets, false, false, ri + 1, 0);
-        loc(sig.rets, false, false, ri, 0);
+        loc(sig.rets, false, false, M.bigEndian ? ri + 1 : ri, 0);
+        loc(sig.rets, false, false, M.bigEndian ? ri : ri + 1, 0);
         ri += 2;
         continue;
       }
       bool fp = isFloatTy(x.ty);
+      if (fp && M.cc == CC_AAPCS32) { vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size); continue; }
       loc(sig.rets, false, fp, fp ? rf++ : ri++, 0);
     }
   }

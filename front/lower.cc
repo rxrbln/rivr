@@ -518,6 +518,7 @@ struct Lower {
   void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) { a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t); return; }
     a.size = (u32)t->size();
+    a.align = (u32)t->align();
     a.multi = t->sd->multi;
     if (a.size <= 64 || a.multi) abiLeaves(t, 0, a);
   }

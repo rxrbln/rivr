@@ -67,6 +67,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
+| `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv and VFPv4 | AAPCS-VFP (`gnueabihf`), static ELF32, JIT |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -74,7 +75,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 12400 lines of C++, with five backend families. Built
+The bootstrap compiler is about 12400 lines of C++, with six backend families. Built
 with `-Os` and stripped, the binary is about 315 KB.
 
 IA-64 (`codegen/ia64/`) is the newest backend: executables and objects,
@@ -707,7 +708,8 @@ Working end to end on all targets:
   of narrow arguments unspecified, so rivr extends `i8`..`u32` and `bool`
   parameters on entry. RV64 sign-extends 32-bit values, `u32` too, so
   rivr converts `u32` arguments and results at calls, returns and entry.
-  PowerPC extends by type, which is how rivr keeps narrow values anyway.
+  PowerPC and 32-bit ARM extend by type (AAPCS rule B.2: the caller
+  extends), which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address; ppc32 uses absolute addresses,
   which wrap in 32 bits). The code runs at any address, which
@@ -906,6 +908,61 @@ IA-64 backend:
   exponent (no IEEE overflow or subnormals); unpatched, `builtins` and
   `math` fail there, as gcc's code does.
 
+32-bit ARM backend (`codegen/arm32/`, `--target arm`; ARMv7-A, A32
+encoding, VFPv3-D16, hard-float EABI, little endian):
+
+- Registers: `r0-r11` allocated (`r0-r3` caller saved), `r12` and `lr` are
+  the spill scratch registers; `d0-d13` for floats, `d14`/`d15` spill
+  scratch (saved when used). A single lives in the low half of a `d`
+  register (`s2n` of `dn`) and is moved by `vmov.f32`, so the odd half
+  stays; the odd singles `s1`, `s3`, ... exist only as calling convention
+  locations, whose moves read and write their `d` register for the
+  allocator.
+- Constants and addresses: `mov`/`mvn` of modified immediates (8 bits
+  rotated), else `movw` and `movt`, one instruction for the allocator
+  (rematerialized like a constant); no literal pools. Addresses of data
+  and functions are PC-relative `movw`/`movt` and `add rd, pc, rd`
+  (`R_ARM_MOVW_PREL_NC`, `R_ARM_MOVT_PREL` in objects), so the code runs at
+  any address; calls are `bl` (`R_ARM_CALL`), indirect ones `blx`. VFP
+  constants of the 8-bit form are `vmov.f64 #imm`, others come from core
+  registers (`vmov d, rlo, rhi`).
+- Selection: immediates as modified immediates (`sub` for a negative
+  `add`, `bic` for an `and` with an inverted one, `cmn`), a shift by a
+  constant that only one ALU operation or compare reads as its shifted
+  register operand (`orr r0, r1, r2, lsl #5`), `a & ~b` as `bic`,
+  products by 2^k + 1 and 2^k - 1 as `add`/`rsb` with a shifted operand,
+  `umull` for `MulHU`, `rev` for byte swaps, `uxtb`/`uxth`/`sxtb`/`sxth` and
+  `ubfx`/`sbfx` for extensions and low masks, shift counts masked to 5
+  bits unless known to be below 32. Addresses: `[rn, #+-imm12]` and
+  `[rn, rm, lsl #s]` for words and bytes, `[rn, #+-imm8]` and `[rn, rm]`
+  for halfwords and signed bytes, `vldr`/`vstr` with word offsets up to
+  1020; other displacements go through a register.
+- Conditional execution: compares set the flags, which selects (`mov`
+  and a conditional `mov`), boolean values (`mov #0`, `movCC #1`), float
+  `min`/`max` (`vcmp`, `vmrs`, a conditional `vmov`) and branches read;
+  spill code between them (`ldr`, `str`, `movw`) leaves the flags alone.
+  Float compares fold into branches and selects like integer ones (`MI`
+  and `LS` are false for unordered operands, `NE` true).
+- Division: none in ARMv7-A, so word division and remainders call the
+  generic helpers; `--target-ext idiv` uses `sdiv`/`udiv` and `mls`,
+  `vfpv4` takes `vfma` for `fma` (both on qemu's Cortex-A15).
+- Frame: `push {r4-r11 used, lr}` (`lr` with every frame, so it is free as
+  scratch in the body and the epilogue's `pop {..., pc}` returns),
+  `vpush` per run of used `d8-d15`, then `sub sp` for slots and outgoing
+  arguments, 8-byte aligned; shrink-wrapped like the other targets, with
+  CFI per saved register (DWARF `r0-r15` 0-15, `d0-d15` 256-271). Slots of
+  up to 8 bytes (spill slots, scalars) are placed nearest `sp`. An offset
+  beyond an instruction's immediate is built in a temporary: an integer
+  load's destination, else `r12` or `lr`, whichever neither the access
+  nor a reload pending for the next instruction holds (their liveness is
+  computed before emission).
+- System calls: `svc #0` with the number in `r7` (saved by the function,
+  callee saved), arguments in `r0-r5`, `-errno` in `r0`.
+- Branches reach +-32 MB (`b`, `bcc`); jump tables load their address by
+  PC-relative `movw`/`movt` and jump by `bx`.
+- Objects use `RELA` relocations, which `ld.lld` accepts for ARM (the ARM
+  ELF ABI prefers `REL`; GNU `ld` would need them).
+
 ## Building and testing
 
 ```
@@ -943,7 +1000,7 @@ skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
-- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`), on
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc` and `arm`), on
   every target: 256 GB, for RISC-V 128 GB, below the end of user space with
   Sv39 paging. This checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
@@ -952,15 +1009,16 @@ The run tests repeat in more modes:
   - clang (gcc for IA-64) compiles the freestanding C caller `tests/obj/check.c` for the
     target. It calls the rivr library `tests/obj/lib.rv` with integer,
     narrow, `bool`, float and pointer arguments, so this checks the C ABI
-    on all six targets.
+    on every target (32-bit ARM: `armv7a-linux-gnueabihf`, hard float).
   - On the host, gcc links `tests/obj/main.c` with libc.
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
-  implement them; PowerPC AltiVec on a G4, qemu's 7400; x86-64 AVX-512 on
-  the host). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
+  implement them; PowerPC AltiVec on a G4, qemu's 7400; 32-bit ARM idiv
+  and VFPv4 on qemu's Cortex-A15, the other ARM modes on its Cortex-A8,
+  ARMv7-A without them; x86-64 AVX-512 on the host). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
   and 3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
@@ -1890,9 +1948,10 @@ fn i64 main() {
   passed-on call, the targets take the call's pieces), and not passed like one: each result has its own register, like an
   argument, the C result registers first (x86-64 `rax`, `rdx`, then
   `rdi`, `rsi`, `rcx`, `r8`, `r9`; AArch64 `x0-x7`; RISC-V `a0-a7`;
-  PowerPC `r3-r10`; IA-64 `r8-r11`), floats in `xmm0-7`, `v0-7`,
-  `fa0-7`, `f1-f8`, `f8-f15`; more of a class, and 64-bit integers on
-  32-bit PowerPC, return through memory like a large struct. Up to two
+  PowerPC `r3-r10`; IA-64 `r8-r11`; 32-bit ARM `r0-r3`), floats in `xmm0-7`, `v0-7`,
+  `fa0-7`, `f1-f8`, `f8-f15`, back-filled `s0-s15`/`d0-d7` on 32-bit ARM;
+  more of a class, and 64-bit integers on 32-bit targets, return through
+  memory like a large struct. Up to two
   integer words match a C struct return, so C (and gdb's `finish`) see
   those right; more registers are rivr's own convention.
 - **Calling conventions** (`comp/abi.cc`): one place decides where every
@@ -1910,7 +1969,14 @@ fn i64 main() {
   save area (doubleword k in `r3+k`, aggregates as their memory image,
   right-justified below 8 bytes on big endian) with float aggregates of up
   to eight members in `f1-f13`; 32-bit PowerPC passes aggregates by
-  reference and returns them through memory. Results of up to eight
+  reference and returns them through memory; AAPCS32 with the VFP variant
+  (32-bit ARM) back-fills floats, doubles and homogeneous float aggregates
+  of up to four members into `s0-s15`/`d0-d7` (once one does not fit, the
+  rest of them go on the stack), passes words in `r0-r3`, 64-bit values and
+  8-byte aligned aggregates from an even register (or 8-byte aligned on the
+  stack), aggregates as their memory image split between `r0-r3` and the
+  stack while nothing is on it yet, and returns aggregates of up to a
+  word in `r0`, larger ones through memory at `r0`. Results of up to eight
   pieces come back as the call's value and `CallRes` pieces.
 - **Enums:** `enum Color { Red, Green = 5, Blue }` gives the values 0, 5
   and 6 (explicit values are constant expressions); `enum u8 Mode { ... }`
@@ -1942,8 +2008,8 @@ fn i64 main() {
   address. Constant data with addresses goes to `.data.rel.ro` (read-only
   in executables and JIT memory, relocated by the dynamic linker for
   position-independent programs), writable data to `.data`; objects
-  carry `R_X86_64_64`, `R_AARCH64_ABS64`, `R_RISCV_64`, `R_PPC64_ADDR64`
-  and `R_PPC_ADDR32`. A global whose address is in data escapes, so the
+  carry `R_X86_64_64`, `R_AARCH64_ABS64`, `R_RISCV_64`, `R_PPC64_ADDR64`,
+  `R_PPC_ADDR32` and `R_ARM_ABS32`. A global whose address is in data escapes, so the
   optimizer keeps its accesses.
 - **Sizes:** `sizeof(T)` and `alignof(T)` give the size and alignment in
   bytes of a type, or of a variable's type (`sizeof(buf)`), as an untyped
@@ -2069,6 +2135,7 @@ fn i64 main() {
 | `codegen/x86/` | x86 (x86-64) instruction selection, frame layout, encoding |
 | `codegen/ppc/` | PowerPC instruction selection, frame layout, encoding |
 | `codegen/ia64/` | IA-64 instruction selection, register stack frame, bundling, encoding |
+| `codegen/arm32/` | 32-bit ARM (ARMv7-A, A32, VFP) instruction selection, frame layout, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2096,7 +2163,16 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   a separate register class or register pairs for f128. The IR types, ISA
   format fields and register-class tables are prepared for them.
 - The 32-bit support (legalization, runtime helpers, ELF32, byte order) is
-  target independent; RV32, ARM32 and i386 need only their backend parts.
+  target independent; RV32 and i386 need only their backend parts (32-bit
+  ARM has one).
+- 32-bit ARM, current scope: no NEON vectors and no Thumb-2 yet; objects
+  carry `RELA`, not `REL`, relocations (fine for `ld.lld`, not for GNU
+  `ld`); variables of singles are described by their `d` register. With
+  12 allocatable registers the allocator's spill choice shows: values of
+  equal weight (uses by loop depth) are spilled whatever their length, so
+  short temporaries of legalized 64-bit code (`__udivdi3`'s loop) get a
+  slot although spilling them frees nothing; a weight per length (as
+  LLVM normalizes spill weights) is the next step there.
 - JIT, current scope:
   - It runs a whole program: there are no calls from rivr into host
     functions, and functions are not compiled one at a time.
@@ -2104,8 +2180,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   - The string, source file and type tables are process-wide, so rivr
     cannot run as an embedded library yet.
   - It runs natively on x86-64 (with gdb) and under qemu on AArch64,
-    RISC-V 64, PowerPC 64 big endian and IA-64, with rivr itself built for
-    them (`make cross`). Not yet: 32-bit PowerPC (T2's 32-bit libstdc++
+    RISC-V 64, PowerPC 64 big endian, IA-64 and 32-bit ARM, with rivr itself built for
+    them (`make cross`; ARM with T2's `gnueabihf` toolchain). Not yet: 32-bit PowerPC (T2's 32-bit libstdc++
     needs POWER4's `fcfid`, which no qemu-ppc CPU has), PowerPC 64 little
     endian (no toolchain) and the ELFv1 function descriptors. IA-64 calls
     `main` through a descriptor (entry, gp 0) and makes the code visible to
