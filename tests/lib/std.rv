@@ -1,5 +1,5 @@
 // rivr - minimal Linux runtime written in rivr: printing, on std.io (read,
-// write), std.sys (exit, alloc, free) and std.string (str_len)
+// write), std.sys (exit, alloc, free) and std.string (strlen, strcmp)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -8,7 +8,7 @@ import std.string;
 import std.sys;
 
 pub fn puts(*u8 s) {
-    write(1, s, str_len(s));
+    write(1, s, strlen(s));
 }
 
 pub fn putc(u8 c) {

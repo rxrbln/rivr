@@ -436,7 +436,7 @@ Working end to end on all targets:
   SVE `cmpne`/`cmpeq` into `p1` and `b.none`, RVV `vmsne`/`vmseq` into
   `v0` and `vcpop.m`).
   `tests/vsearch.rv` places strings right before a page without access.
-  On 1000-byte strings `str_len` and `str_cmp` run 7.3 times (SSE2),
+  On 1000-byte strings `strlen` and `strcmp` run 7.3 times (SSE2),
   13.4 times (AVX2) and 17.3 times (AVX-512) faster than the scalar loops; on a Cortex-A720
   (SVE at 128 bits) 3.9 times (NEON) and 4.4 times (SVE). A loop whose arrays a
   store narrower than a vector wrote among the 256 instructions before it
@@ -674,7 +674,7 @@ Working end to end on all targets:
   byte order (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr: printing on `std.io`
   (`read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`) and `std.string` (`str_len`) in `tests/lib/std/`. Those use the
+  `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs); addresses the kernel returns
