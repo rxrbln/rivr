@@ -189,6 +189,17 @@ struct Legalizer {
     s1->vol = s2->vol = i->vol;
   }
 
+  // a double loaded only for its bits is loaded as words, without a float
+  // register (the 68881 converts on loading, signaling NaNs become quiet)
+  static bool wordsLoad(Inst* i) {
+    if (i->op != Op::Load || i->ty != IT_F64 || i->vol || !i->users.n) return false;
+    for (Inst* u : i->users)
+      if (u->op != Op::Bitcast || u->ty != IT_I64) return false;
+    return true;
+  }
+  // a double whose words are known (its loaded words, or the pair it is
+  // made of): its bits as an i64 are those, without the round trip
+  bool wordsOf(Inst* i) { return i->ty == IT_F64 && i->id < parts.n && parts[i->id].lo; }
   bool usesI64(Inst* i) {
     if (i->ty == IT_I64) return true;
     for (Inst* a : i->args) if (a->ty == IT_I64) return true;
@@ -276,6 +287,7 @@ struct Legalizer {
     }
     // f64 bits and a word pair through a stack slot, in memory order
     case Op::Bitcast: {
+      if (i->ty == IT_I64 && wordsOf(a)) { Pair x = P(a); setPair(i, x.lo, x.hi); return nullptr; }
       Inst* s = mk(Op::Slot, IT_W);
       s->imm = f->slots.n;
       f->slots.push(Slot{8, 8});
@@ -295,6 +307,7 @@ struct Legalizer {
       s1->size = s2->size = 4;
       Inst* l = mk(Op::Load, i->ty, s);
       l->size = 8;
+      setPair(l, x.lo, x.hi);
       return l;
     }
     case Op::IToF: {
@@ -322,11 +335,25 @@ struct Legalizer {
           setPair(i, lo, hi);
           phis.push(i);
         }
+    // and the words of doubles loaded for their bits, in their place
+    for (Block* b : f->blocks) {
+      cur = b;
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (!wordsLoad(i)) continue;
+        out.clear();
+        loc = i->loc;
+        load(i);
+        for (u32 j = 0; j < out.n; j++) b->insts.insert(k + 1 + j, out[j]);
+        k += out.n;
+      }
+    }
     Vec<Inst*> dead;
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
       for (Inst* i : b->insts) {
+        if (i->op == Op::Load && wordsOf(i)) { dead.push(i); continue; }
         if (i->op == Op::Phi && i->ty == IT_I64) {
           out.push(parts[i->id].lo);
           out.push(parts[i->id].hi);

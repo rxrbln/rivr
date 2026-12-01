@@ -75,6 +75,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
 | `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
+| `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -86,12 +87,12 @@ The bootstrap compiler is about 12400 lines of C++, with six backend families. B
 with `-Os` and stripped, the binary is about 315 KB.
 
 Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
-byte orders) and SPARC (`codegen/sparc/`; V8 and V9) are the newest
-backends: executables under qemu, MIPS also objects and the JIT, SPARC
-objects on V9; Alpha's objects and its JIT on an Alpha host are written
-but untested here (see the backends below). Before them, IA-64
-(`codegen/ia64/`): executables and objects, no JIT (see below and the
-limitations).
+byte orders), SPARC (`codegen/sparc/`; V8 and V9) and m68k
+(`codegen/m68k/`) are the newest backends: executables under qemu, MIPS
+also objects and the JIT, SPARC objects on V9; Alpha's and m68k's objects
+need toolchains not at hand here, Alpha's JIT an Alpha host (see the
+backends below). Before them, IA-64 (`codegen/ia64/`): executables and
+objects, no JIT (see below and the limitations).
 
 Working end to end on all targets:
 
@@ -1194,6 +1195,60 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   store order), 4 and 8 KB pages, `R_SPARC_UA32`/`UA64` for data and
   debug words.
 
+m68k backend (`codegen/m68k/`, a first version: executables; objects
+without a test toolchain here, no JIT):
+
+- Registers in three classes: data registers d0-d5 (`RC_INT`), address
+  registers a0-a4 (`RC_ADDR`, a class of its own for the allocator) and
+  fp0-fp5 (`RC_FP`); d6/d7, a5/a6 and fp6/fp7 are the spill scratch
+  registers, callee saved, so a function whose spill code uses them saves
+  them. a7 is the stack pointer, no frame pointer.
+- Register classes of values: a value an address register can compute (sums,
+  differences, 32-bit and signed 16-bit loads, arguments, call results,
+  phis) goes there when it is the base of loads and stores, the target of an
+  indirect call, or in a phi web with one; the other of an unshifted
+  base/index pair is the index. Pointers are inferred from bases,
+  addresses, sums and phis of them. Operations that need the other class
+  (`and`, multiplication, byte stores, indices) take a copy.
+- Selection: memory operands `(d16,An)`, `(d8,An,Dn.l*1/2/4/8)` and the
+  68020's full extension word for larger displacements, absolute globals
+  (with an index, base suppressed), constant stores `move #`/`clr`;
+  two-address arithmetic, `addq`/`subq`, `lea` as three-address sum in
+  address registers, `muls.l`, `divs.l`/`divu.l`, remainders by
+  `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
+  shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
+  `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
+  `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+- 68881: values are rounded to their format after every operation: with
+  the FPCR at double precision (set by `_start`) the result is rounded once
+  to 53 bits, then stored and loaded in its format through a frame slot,
+  which gives single precision (double rounding from 53 bits is exact for
+  +, -, *, / and sqrt of singles) and the format's exponent range
+  (overflow, subnormals). IEEE results except subnormal doubles, which round
+  twice. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
+  ...; the inverse predicate for the fall-through), `fintrz` and
+  `fmove.l` for conversions, `u32` to float by adding 2^32 where negative.
+- Linux m68k ABI (gcc's `m68k/linux.h`): every argument on the stack in
+  4-byte steps (narrow ones extended), 64-bit integers high word first,
+  aggregates as their memory image, below 4 bytes right-justified; results
+  in d0 (d0:d1 for 64 bits), pointers in a0 as well, floats in fp0;
+  aggregates of 1, 2, 4 or 8 bytes in d0/d1, a struct of one float in fp0,
+  others through memory at a1 (rivr's several results: d0, d1, fp0, fp1).
+  Callee saved d2-d7, a2-a6, fp2-fp7 (`movem.l`, `fmovem.x` of 12 bytes,
+  shrink-wrapped). Scalars of 4 and 8 bytes are 2-byte aligned in structs
+  (`Target::maxAlign`), as in C on m68k: `struct { u8; i32; u16 }` has 8
+  bytes; the tests print such sizes from `tests/NAME.m68k.expect`.
+- `trap #0` system calls (number in d0, arguments in d1-d5, a0); `mmap` is
+  `mmap2`. ELF `EM_68K`, `R_68K_32` and `R_68K_PC32` (`bsr.l`), DWARF
+  registers d0-a7 0-15, fp0-fp7 16-23, the return address column 24.
+- Tests run under qemu-m68k's 68020 (`QEMU_CPU=m68020`, its model has the
+  FPU). `bitcast` fails at `-O0` only: `of()` returns a signaling NaN
+  in fp0 as the ABI requires, and the 68881 quiets it on loading (C on
+  this ABI does the same); optimized, the call is inlined.
+- Legalization loads a double that is only bit-cast to an `i64` as its two
+  words (and bit casts of a pair to a double and back are the pair), on
+  every 32-bit target: no float register, so the bits stay exact.
+
 ## Building and testing
 
 ```
@@ -1215,7 +1270,8 @@ REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by cl
 
 Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
 every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,
-if a `tests/NAME.expect` file exists, the program's stdout. It must also
+if a `tests/NAME.expect` file exists (`tests/NAME.TARGET.expect` where the
+output depends on a target's C layout), the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
 `// flags:` comment.
 
@@ -1237,6 +1293,9 @@ instructions in the baseline code. The o32 high image base is
 SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
 and `qemu-sparc64`.
 
+m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
+and gcc in `$M68K_CROSS` (the obj mode is left out without them).
+
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
 connection (`tests/remote.sh`, each executable in its own temporary
@@ -1245,10 +1304,10 @@ skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
 
-- `base`: linked at an image base above 4 GB (above 2 GB for `ppc` and
-  `arm`, 1.5 GB for o32 MIPS, `sparc`), on every target: 256 GB, for
-  RISC-V 128 GB, below the end of user space with Sv39 paging. This checks
-  the code model that the JIT relies on.
+- `base`: linked at an image base above 4 GB (above 2 GB for `ppc`,
+  `arm`, `sparc` and `m68k`, 1.5 GB for o32 MIPS), on every target: 256 GB,
+  for RISC-V 128 GB, below the end of user space with Sv39 paging. This
+  checks the code model that the JIT relies on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
   GNU ld and gcc of the cross toolchain in `$IA64_CROSS`; 32-bit SPARC
   only with a GNU ld in `$SPARC32_LD`, ld.lld has no `EM_SPARC`). In
@@ -2390,6 +2449,7 @@ fn i64 main() {
 | `codegen/alpha/` | Alpha instruction selection, frame layout, trap shadows, encoding |
 | `codegen/mips/` | MIPS (o32, n64) instruction selection, frame layout, hazards, encoding |
 | `codegen/sparc/` | SPARC V8 and V9 instruction selection, register windows and leaf functions, delay slots, encoding |
+| `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 

@@ -518,7 +518,11 @@ struct Lower {
   }
   // the conventions classify aggregates of up to 64 bytes by their fields
   void abiArg(Type* t, AbiArg& a) {
-    if (t->kind != Type::Struct) { a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t); return; }
+    if (t->kind != Type::Struct) {
+      a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t);
+      a.ptr = t->kind == Type::Ptr || t->kind == Type::Fn;
+      return;
+    }
     a.size = (u32)t->size();
     a.align = (u32)t->align();
     a.multi = t->sd->multi;

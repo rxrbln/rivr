@@ -25,12 +25,13 @@ u32 Type::align() const {
   case Array: return elem->align();
   case Struct: return sd->align;
   case Void: case Error: return 1;
-  default: return (u32)size();
+  default: return types.maxAlign && size() > types.maxAlign ? types.maxAlign : (u32)size();
   }
 }
 
-void Types::init(u32 pb) {
+void Types::init(u32 pb, u32 ma) {
   ptrBytes = pb;
+  maxAlign = ma;
   auto mkInt = [&](u8 bits, bool sign) { Type* t = A.make<Type>(); t->kind = Type::Int; t->bits = bits; t->sign = sign; return t; };
   terr = A.make<Type>(); terr->kind = Type::Error;
   tvoid = A.make<Type>();
@@ -2492,8 +2493,8 @@ struct Sema {
   }
 };
 
-void sema(Module& m, u32 ptrBytes, bool program) {
-  types.init(ptrBytes);
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program) {
+  types.init(ptrBytes, maxAlign);
   Sema s(m);
   s.program = program;
   s.run();

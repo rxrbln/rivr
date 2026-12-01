@@ -16,8 +16,9 @@ struct RegSet {
   bool has(u32 r) const { return r < NPHYS && (w[r >> 6] >> (r & 63) & 1); }
 };
 
-// register files; a new class (f128 pairs) only needs RegInfo entries
-enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_COUNT };
+// register files; a new class (f128 pairs) only needs RegInfo entries;
+// RC_ADDR: address registers beside the data registers in RC_INT (m68k)
+enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
@@ -206,6 +207,7 @@ struct Target {
   u32 features = 0;  // Feature bits
   VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
   u32 ext = 0;       // enabled optional ISA extensions, target specific bits
+  u32 maxAlign = 0;  // the C ABI's largest scalar alignment (m68k 2), 0: their size
   RegInfo ri;
   virtual ~Target() {}
   // enables an optional ISA extension by name ("all" for every one), with
@@ -253,6 +255,7 @@ Target* targetAlpha();
 Target* targetMIPS(bool bigEndian, bool n64);
 Target* targetSPARC();
 Target* targetSPARC64();
+Target* targetM68K();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

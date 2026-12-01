@@ -151,8 +151,9 @@ struct Slot { u32 size, align; };
 // where an argument or result word goes in the C calling convention
 // (comp/abi.cc): the reg-th argument or result register of its class
 // (float with fp), or the stack argument area at off (single, 4 bytes:
-// a float member of an aggregate's memory image)
-struct ArgLoc { bool stack = false; bool fp = false, single = false; u16 reg = 0; i32 off = 0; };
+// a float member of an aggregate's memory image); ptr: a pointer result
+// (m68k returns those in a0 as well)
+struct ArgLoc { bool stack = false; bool fp = false, single = false, ptr = false; u16 reg = 0; i32 off = 0; };
 // a signature's locations of the parameter words (locFirst[k] is the
 // first of Arg k), the result words, the stack argument bytes
 struct CallSig {
@@ -160,7 +161,7 @@ struct CallSig {
   Vec<u32> locFirst;
   u32 argStack = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64 };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K };
 
 struct IRFunc {
   Sym name = 0;

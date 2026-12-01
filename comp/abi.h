@@ -17,6 +17,7 @@ struct AbiArg {
   u32 align = 0;        // of the aggregate (AAPCS32 places 8-byte aligned ones at even registers)
   bool unions = false;  // holds a union
   bool multi = false;   // several results: each in its own register, like arguments
+  bool ptr = false;     // a pointer scalar
   Vec<AbiLeaf> leaves;
 };
 

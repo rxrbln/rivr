@@ -301,5 +301,6 @@ Target* targetByName(const std::string& name) {
   if (name == "mips64" || name == "mips64el") return targetMIPS(name == "mips64", true);
   if (name == "sparc") return targetSPARC();
   if (name == "sparc64") return targetSPARC64();
+  if (name == "m68k") return targetM68K();
   return nullptr;
 }
