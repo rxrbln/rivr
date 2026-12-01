@@ -100,6 +100,26 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
       }
 }
 
+// a program's functions reachable from main, an object's from its pub
+// functions, and those whose addresses are in data
+static void liveFuncs(const IRModule& M, bool object, Vec<u8>& live) {
+  live.clear();
+  live.resize(M.funcs.n);
+  Vec<u32> work;
+  for (IRFunc* f : M.funcs)
+    if (object ? f->exported : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
+  for (const Global& g : M.globals)
+    for (const GlobalRef& r : g.refs)
+      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
+  while (work.n) {
+    IRFunc* f = M.funcs[work.back()];
+    work.pop();
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+  }
+}
+
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
@@ -147,6 +167,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.mulDigits = T.mulDigits;
+  M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
   lowerModule(m, M);
@@ -156,27 +177,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   if (M.wordBits == 32)
     for (IRFunc* f : M.funcs) legalize(M, f);
   for (IRFunc* f : M.funcs) optimize(M, f, opt.optLevel);
+  liveFuncs(M, opt.object, M.reach);
   for (IRFunc* f : M.funcs) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
   if (opt.dumpIr) irPrint(M, stdout);
 
-  // a program emits the functions reachable from main, an object those
-  // reachable from its pub functions
+  // only the live functions are emitted
   Vec<u8> live;
-  live.resize(M.funcs.n);
-  Vec<u32> work;
-  for (IRFunc* f : M.funcs)
-    if (opt.object ? f->exported : M.hasMain && f->index == M.mainIdx) { live[f->index] = 1; work.push(f->index); }
-  // and those whose addresses are in data
-  for (const Global& g : M.globals)
-    for (const GlobalRef& r : g.refs)
-      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
-  while (work.n) {
-    IRFunc* f = M.funcs[work.back()];
-    work.pop();
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
-  }
+  liveFuncs(M, opt.object, live);
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);

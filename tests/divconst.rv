@@ -20,6 +20,7 @@ fn main() {
         // constant divisors
         i64 x = v[i];
         u64 u = x as u64;
+        if i != 6 { mix((x / -1) as u64); mix((x % -1) as u64); mix((x / -2) as u64); }
         mix((x / 3) as u64); mix((x / -3) as u64); mix((x / 7) as u64); mix((x / 10) as u64); mix((x / 1000000007) as u64);
         mix((x % 3) as u64); mix((x % 10) as u64); mix((x / 641) as u64); mix((x / -9223372036854775807) as u64);
         mix(u / 3); mix(u / 7); mix(u / 10); mix(u % 10); mix(u / 0x8000000000000001); mix(u / 0xffffffffffffffff); mix(u / 641);

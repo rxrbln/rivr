@@ -160,6 +160,8 @@ struct Expander {
     // signed divisors only as positive powers of two
     u64 c = b->op == Op::Const && (!sign || b->imm > 0) ? (u64)b->imm & mask(W) : 0;
     if (c == 1) return rem ? k(0) : a;
+    // -1 (figure 5.2's multiplier 2^W + 1 does not fit), MIN / -1 wraps
+    if (sign && b->op == Op::Const && ((u64)b->imm & mask(W)) == mask(W)) return rem ? k(0) : w(Op::Neg, a);
     if (c && !(c & (c - 1))) {
       u32 sh = 0;
       while (!(c >> sh & 1)) sh++;
@@ -181,8 +183,93 @@ struct Expander {
     };
     const char* h = names[W == 64][(rem ? 2 : 0) + !sign];
     // the target's own helper is its sequence for the operation
-    if (S(f->name) == std::string_view(h)) return nullptr;
+    if (M.ownHelpers && S(f->name) == std::string_view(h)) return nullptr;
+    // the generic ones (64-bit words with multiplication) divide unsigned
+    // words by the reciprocal, when called
+    if (!M.ownHelpers && W == 64 && has(FT_MUL) && divHelper(f, names[1])) {
+      if (sign) fatal("internal: signed division in '%s'", S(f->name));
+      return divCalled(names[1]) ? divRecip(a, b, rem) : nullptr;
+    }
     return call(h, a, b);
+  }
+  static bool divHelper(IRFunc* g, const char* const* names) {
+    for (u32 j = 0; j < 4; j++)
+      if (S(g->name) == std::string_view(names[j])) return true;
+    return false;
+  }
+  // whether a reachable function other than the helpers divides by a
+  // variable or calls one
+  bool divCalled(const char* const* names) {
+    auto helper = [&](IRFunc* g) { return divHelper(g, names); };
+    for (IRFunc* g : M.funcs) {
+      if (helper(g) || (g->index < M.reach.n && !M.reach[g->index])) continue;
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts) {
+          if (i->dead) continue;
+          if (i->op == Op::Call && helper(M.funcs[i->imm])) return true;
+          bool div = i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU;
+          if (div && i->ty == IT_W && !(i->args[1]->op == Op::Const && (u64)i->args[1]->imm & mask(W))) return true;
+        }
+    }
+    return false;
+  }
+  // the table of the reciprocal's first 11 bits, floor((2^19 - 3 * 2^8) / d9)
+  // for the top 9 bits d9 of the normalized divisor
+  u32 recipTable() {
+    Sym nm = strtab.intern(".Lrecip");
+    for (u32 g = 0; g < M.globals.n; g++)
+      if (M.globals[g].name == nm) return g;
+    Global& g = M.globals.add();
+    g.name = nm;
+    g.align = 2;
+    for (u32 d9 = 256; d9 < 512; d9++) {
+      u32 v = 0x7fd00 / d9;
+      g.data.push((u8)(M.bigEndian ? v >> 8 : v));
+      g.data.push((u8)(M.bigEndian ? v : v >> 8));
+    }
+    return M.globals.n - 1;
+  }
+  // n / d or n % d of 64-bit words, branch free: d normalized by a binary
+  // search for its leading zeros, its reciprocal floor((2^128 - 1) / d) - 2^64
+  // and the 2/1 division by it (Möller and Granlund, "Improved division by
+  // invariant integers", IEEE Trans. Computers 60(2), 2011, algorithms 2
+  // and 4, as GMP's invert_limb and udiv_qrnnd_preinv); n / 0 is ~0, n % 0 n
+  Inst* divRecip(Inst* n, Inst* d, bool rem) {
+    Inst* x = d, *s = k(0);
+    for (i32 l = 5; l >= 0; l--) {
+      Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(64 - (1 << l))), k(0)), k(l));
+      x = w(Op::Shl, x, sh);
+      s = w(Op::Add, s, sh);
+    }
+    Inst* u1 = w(Op::ShrL, w(Op::ShrL, n, k(1)), w(Op::Sub, k(63), s));
+    Inst* u0 = w(Op::Shl, n, s);
+    Inst* tab = raw(Op::Global, nullptr, nullptr);
+    tab->imm = recipTable();
+    Inst* v0 = raw(Op::Load, w(Op::Add, tab, w(Op::And, w(Op::ShrL, x, k(54)), k(0x1fe))), nullptr);
+    v0->size = 2;
+    Inst* d40 = w(Op::Add, w(Op::ShrL, x, k(24)), k(1));
+    Inst* v1 = w(Op::Sub, w(Op::Sub, w(Op::Shl, v0, k(11)), w(Op::ShrL, w(Op::Mul, w(Op::Mul, v0, v0), d40), k(40))), k(1));
+    Inst* v2 = w(Op::Add, w(Op::Shl, v1, k(13)),
+                 w(Op::ShrL, w(Op::Mul, v1, w(Op::Sub, k(1ll << 60), w(Op::Mul, v1, d40))), k(47)));
+    Inst* d0 = w(Op::And, x, k(1));
+    Inst* e = w(Op::Sub, w(Op::And, w(Op::ShrL, v2, k(1)), w(Op::Neg, d0)), w(Op::Mul, v2, w(Op::Add, w(Op::ShrL, x, k(1)), d0)));
+    Inst* v3 = w(Op::Add, w(Op::Shl, v2, k(31)), w(Op::ShrL, w(Op::MulHU, v2, e), k(1)));
+    Inst* t = w(Op::Add, w(Op::Mul, v3, x), x);
+    Inst* v = w(Op::Sub, v3, w(Op::Add, w(Op::Add, w(Op::MulHU, v3, x), x), w(Op::LtU, t, x)));
+    // the quotient estimate of (u1 u0) / x, corrected at most twice
+    Inst* q0 = w(Op::Add, w(Op::Mul, v, u1), u0);
+    Inst* q = w(Op::Add, w(Op::Add, w(Op::MulHU, v, u1), w(Op::Add, u1, k(1))), w(Op::LtU, q0, u0));
+    Inst* r = w(Op::Sub, u0, w(Op::Mul, q, x));
+    Inst* c = w(Op::LtU, q0, r);
+    q = w(Op::Sub, q, c);
+    r = w(Op::Add, r, w(Op::And, w(Op::Neg, c), x));
+    c = w(Op::LeU, x, r);
+    q = w(Op::Add, q, c);
+    r = w(Op::Sub, r, w(Op::And, w(Op::Neg, c), x));
+    Inst* z = w(Op::Neg, w(Op::Eq, d, k(0)));
+    if (!rem) return w(Op::Or, q, z);
+    r = w(Op::ShrL, r, s);
+    return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
   }
   // floor((hi * 2^W + lo) / d) for hi < d: the quotient fits a word
   u64 divWide(u64 hi, u64 lo, u64 d) {

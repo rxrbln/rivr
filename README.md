@@ -601,10 +601,24 @@ Working end to end on all targets:
   0 and dropped), and other multiplications call `__muldi3`/`__mulsi3`.
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
-  (Granlund and Montgomery 1994, figures 4.1 and 5.2), other division and
+  (Granlund and Montgomery 1994, figures 4.1 and 5.2; by -1 a negation, as
+  figure 5.2's multiplier 2^64 + 1 does not fit), other division and
   remainder call `__divdi3`, `__udivsi3` and so on. These
-  helpers are rivr code using only shifts, adds and compares (`comp/prelude.cc`),
-  compiled in only when needed, as local symbols. Byte reversal on PowerPC is only
+  helpers are rivr code (`comp/prelude.cc`), compiled in only when needed,
+  as local symbols. Without multiplication, and for 32-bit words, they
+  shift and subtract one bit at a time. With multiplication and 64-bit
+  words they return early for |n| < |d| and handle the signs in rivr. The
+  unsigned division in them is then expanded branch free by the reciprocal
+  of the divisor: a binary search for its leading zeros, which also
+  normalizes it to d >= 2^63. Then v = floor((2^128 - 1) / d) - 2^64 from a
+  table of 11-bit approximations (`.Lrecip`, 512 bytes, only when a
+  reachable function divides by a variable). Three Newton steps follow,
+  and the 2/1 division q = (u1 u0) / d by v with one `MulHU`, one product
+  and at most two corrections (Möller and Granlund, "Improved division by
+  invariant integers", IEEE Transactions on Computers 60(2), 2011,
+  algorithms 2 and 4, as GMP's `invert_limb` and `udiv_qrnnd_preinv`). It is
+  exact for every operand, n / 0 is ~0 and n % 0 is n, as in the bitwise
+  helpers. Byte reversal on PowerPC is only
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
   stores: a `Bswap` right after its single-use load, or one that is only
   stored; any other `Bswap` is expanded first. RISC-V has no guaranteed
@@ -991,7 +1005,15 @@ Alpha backend (`codegen/alpha/`):
   `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` and `mvi` are
   accepted, their operations wait for IR operations that use them. There is
   no integer division: the generic expansion multiplies (`umulh`) for
-  constant divisors and calls the soft helpers otherwise.
+  constant divisors and otherwise calls the helpers, which divide by the
+  reciprocal (about 100 instructions, `mulq` and `umulh`, no loop). In
+  `tests/divide.rv` (about 160000 divisions by variables of random
+  lengths) the helpers execute 9.5 million instead of 58.9 million
+  instructions, the test 16.4 instead of 65.8 million. The benchmark
+  tests barely divide by variables (`vector` 869893 to 857296). With FIX,
+  no value goes through the stack between the register files. Without it,
+  `float`, `scimark` and `linpack` execute 60, 253286 and 40408 such store
+  and load pairs, counted by a qemu plugin.
 - Registers: v0, t0-t11, pv and a0-a5 are caller saved, s0-s6 (`$9`-`$15`)
   and `$f2`-`$f9` callee saved; t8 and t9 (`$22`, `$23`), `$f29` and `$f30`
   are the spill scratch registers, at (`$28`) and `$f28` the emitter's
@@ -2606,7 +2628,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   scheduling, so trap shadows often end at the next float instruction's
   register reuse; products by constants stay `mulq` until measurements on
   the machine decide whether shifts and adds (`mulDigits`) are faster;
-  division runs the bitwise soft helpers.
+  the reciprocal division's latency (a chain of about six products) is
+  unmeasured on the machine. 32-bit targets without division (ARM without
+  `idiv`, PA-RISC) still shift and subtract; Möller and Granlund's 32-bit
+  reciprocal would serve them too.
 - MIPS, current scope: branch delay slots hold `nop`s; no `lwl`/`lwr`
   pairs for misaligned words (bytes instead) and no vector unit (MSA,
   Loongson MMI); calls reach the caller's 256 MB region (`jal`); n64

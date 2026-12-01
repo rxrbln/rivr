@@ -1,0 +1,90 @@
+// word division and remainder by variables, signed and unsigned, 64 and 32
+// bits: operands of every length and the edge values, each result checked
+// by q * d + r == n with |r| < |d|, the remainder's sign and an exact product
+u64 st = 0x9e37_79b9_7f4a_7c15;
+fn u64 rnd() { st ^= st << 13; st ^= st >> 7; st ^= st << 17; st }
+
+// the high word of a * b, by 32-bit halves
+fn u64 mulhi(u64 a, u64 b) {
+    u64 al = a & 0xffff_ffff;
+    u64 ah = a >> 32;
+    u64 bl = b & 0xffff_ffff;
+    u64 bh = b >> 32;
+    u64 m = ah * bl + (al * bl >> 32);
+    u64 n = al * bh + (m & 0xffff_ffff);
+    ah * bh + (m >> 32) + (n >> 32)
+}
+fn u64 uabs(i64 x) { if x < 0 { 0 - x as u64 } else x as u64 }
+
+u64 h = 0;
+i64 bad = 0;
+fn mix(u64 v) { h = h * 31 + v; }
+
+fn ucheck(u64 n, u64 d) {
+    u64 q = n / d;
+    u64 r = n % d;
+    if r >= d || q * d + r != n || mulhi(q, d) != 0 { bad += 1; }
+    mix(q); mix(r);
+}
+fn scheck(i64 n, i64 d) {
+    i64 q = n / d;
+    i64 r = n % d;
+    u64 aq = uabs(q);
+    if uabs(r) >= uabs(d) || q * d + r != n || (r != 0 && (r < 0) != (n < 0)) { bad += 1; }
+    if mulhi(aq, uabs(d)) != 0 || aq * uabs(d) > uabs(n) { bad += 1; }
+    mix(q as u64); mix(r as u64);
+}
+fn ucheck32(u32 n, u32 d) {
+    u32 q = n / d;
+    u32 r = n % d;
+    if r >= d || q as u64 * d as u64 + r as u64 != n as u64 { bad += 1; }
+    mix(q as u64); mix(r as u64);
+}
+fn scheck32(i32 n, i32 d) {
+    i32 q = n / d;
+    i32 r = n % d;
+    if q as i64 * d as i64 + r as i64 != n as i64 || uabs(r as i64) >= uabs(d as i64) || (r != 0 && (r < 0) != (n < 0)) { bad += 1; }
+    mix(q as u64); mix(r as u64);
+}
+
+fn main() {
+    const i64 MIN = -9223372036854775807 - 1;
+    [20]u64 e;
+    e[0] = 0; e[1] = 1; e[2] = 2; e[3] = 3; e[4] = 7; e[5] = 10; e[6] = 0xffff_ffff; e[7] = 0x1_0000_0000;
+    e[8] = 0x7fff_ffff_ffff_ffff; e[9] = 0x8000_0000_0000_0000; e[10] = 0x8000_0000_0000_0001;
+    e[11] = 0xffff_ffff_ffff_fffe; e[12] = 0xffff_ffff_ffff_ffff; e[13] = 0xc000_0000_0000_0000;
+    e[14] = 0x0123_4567_89ab_cdef; e[15] = 1000000007; e[16] = 0x7fff_ffff; e[17] = 0x8000_0000;
+    e[18] = 0x7fff_ffff_ffff_fffe; e[19] = 0x4000_0000_0000_0001;
+    for (i64 i = 0; i < 20; i += 1) {
+        for (i64 j = 0; j < 20; j += 1) {
+            u64 n = e[i];
+            u64 d = e[j];
+            if d != 0 {
+                ucheck(n, d);
+                if !(n as i64 == MIN && d as i64 == -1) { scheck(n as i64, d as i64); }
+                if !(n == 0x8000_0000_0000_0000 && d as i64 == -1) { scheck(0 - n as i64, d as i64); }
+            }
+            if d as u32 != 0 {
+                ucheck32(n as u32, d as u32);
+                if !(n as i32 == -2147483647 - 1 && d as i32 == -1) { scheck32(n as i32, d as i32); }
+            }
+        }
+    }
+    println(h as i64);
+    // random operands of random lengths and divisors near powers of two
+    for (i64 k = 0; k < 20000; k += 1) {
+        u64 n = rnd() >> (rnd() & 63);
+        u64 d = rnd() >> (rnd() & 63);
+        if d == 0 { d = (1 << (rnd() & 63)) + (rnd() & 7) - 4; }
+        if d == 0 { d = 1; }
+        ucheck(n, d);
+        i64 sn = if rnd() & 1 != 0 { 0 - n as i64 } else n as i64;
+        i64 sd = if rnd() & 1 != 0 { 0 - d as i64 } else d as i64;
+        if !(sn == MIN && sd == -1) { scheck(sn, sd); }
+        u32 d32 = if d as u32 != 0 { d as u32 } else (d >> 32) as u32 | 1;
+        ucheck32(n as u32, d32);
+        if !(sn as i32 == -2147483647 - 1 && d32 as i32 == -1) { scheck32(sn as i32, d32 as i32); }
+    }
+    println(h as i64);
+    println(bad);
+}

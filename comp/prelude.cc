@@ -165,10 +165,34 @@ static void instantiate(std::string& out, const char* tmpl, bool w64) {
   }
 }
 
+// 64-bit words with multiplication: the generic expansion divides in these
+// helpers by the reciprocal of the divisor (comp/expand.cc)
+static const char* recipDiv = R"RIVR(
+fn u64 __udivdi3(u64 a, u64 b) { if a < b { return 0; } a / b }
+fn u64 __umoddi3(u64 a, u64 b) { if a < b { return a; } a % b }
+
+fn i64 __divdi3(i64 a, i64 b) {
+    u64 ua = if a < 0 { 0 - a as u64 } else a as u64;
+    u64 ub = if b < 0 { 0 - b as u64 } else b as u64;
+    if ua < ub { return 0; }
+    u64 q = ua / ub;
+    if (a ^ b) < 0 { 0 - q as i64 } else q as i64
+}
+
+fn i64 __moddi3(i64 a, i64 b) {
+    u64 ua = if a < 0 { 0 - a as u64 } else a as u64;
+    u64 ub = if b < 0 { 0 - b as u64 } else b as u64;
+    if ua < ub { return a; }
+    u64 r = ua % ub;
+    if a < 0 { 0 - r as i64 } else r as i64
+}
+)RIVR";
+
 std::string preludeSoft(bool w64, bool mul, bool div) {
   std::string s;
   if (mul) instantiate(s, softMul, w64);
-  if (div) instantiate(s, softDiv, w64);
+  if (div && w64 && !mul) s += recipDiv;
+  else if (div) instantiate(s, softDiv, w64);
   // 64-bit products of 32-bit targets, called by legalization
   if (mul && !w64) instantiate(s, softMul, true);
   return s;
