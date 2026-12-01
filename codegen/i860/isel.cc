@@ -6,8 +6,18 @@
 
 namespace i860 {
 
+// the graphics unit's word lanes and the adder's and multiplier's single ones
+static const VecForm vecForms[] = {
+  {::Op::Add, VL_32, VS_BIN, VADD32}, {::Op::Sub, VL_32, VS_BIN, VSUB32}, {::Op::Neg, VL_32, VS_NEG, VSUB32},
+  {::Op::FAdd, VL_F32, VS_BIN, VFADD}, {::Op::FSub, VL_F32, VS_BIN, VFSUB}, {::Op::FMul, VL_F32, VS_BIN, VFMUL},
+  {::Op::FNeg, VL_F32, VS_UN, VFNEG},
+};
+
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
+    vec = vecForms;
+    nvec = sizeof vecForms / sizeof *vecForms;
+  }
   u32 cnt = 0, step = 0;  // bla's registers of the counted loops (CountSet, CountBr)
   bool prime = false;     // LCC to prime before the block's terminator
 
@@ -345,7 +355,13 @@ struct Sel : ISel {
     hi.r[3] = d;
     put(hi);
   }
+  u32 vecZero() override { return F0; }
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (f.shape == VS_UN) put(m);
+    else halves(m.op, m.r[0], m.r[1], m.r[2]);
+  }
   void vinst(Inst* i) {
+    if (vecForm(i)) return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     bool fl = isVecFloat(i->op == ::Op::VStore ? b->ty : i->ty);
@@ -365,15 +381,6 @@ struct Sel : ISel {
       put(mR(IXFRH, v(i), x, v(i)));
       break;
     }
-    case ::Op::Add: case ::Op::Sub: { u32 ra = reg(a), rb = reg(b); halves(i->op == ::Op::Add ? VADD32 : VSUB32, v(i), ra, rb); break; }
-    case ::Op::Neg: halves(VSUB32, v(i), F0, reg(a)); break;
-    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
-      static const u16 ops[] = {VFADD, VFSUB, VFMUL};
-      u32 ra = reg(a), rb = reg(b);
-      halves(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
-      break;
-    }
-    case ::Op::FNeg: put(mI(VFNEG, v(i), reg(a), 0)); break;
     case ::Op::Phi: put(mI(P_FMV, v(i), tmp(i), 0)); break;
     default: fatal("internal: no i860 form of vector '%s'", opName(i->op));
     }

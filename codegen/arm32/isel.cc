@@ -19,9 +19,24 @@ static i32 vfpImm(u64 bits, bool dbl) {
   return (i32)(sign << 7 | b << 6 | (e & 3) << 4 | (u32)(frac >> (fbits - 4)));
 }
 
+// NEON, lane sizes from vecPut (ARM DDI 0406C, A8.8); no 64-bit integer
+// lanes on 32-bit words, no vmul.i64 or vneg.s64 in ARMv7
+const u8 VL_W = VL_8 | VL_16 | VL_32;
+static const VecForm neonForms[] = {
+  {::Op::Add, VL_W, VS_BIN, NADD}, {::Op::Sub, VL_W, VS_BIN, NSUB}, {::Op::Mul, VL_W, VS_BIN, NMUL},
+  {::Op::And, VL_W, VS_BIN, NAND}, {::Op::Or, VL_W, VS_BIN, NORR}, {::Op::Xor, VL_W, VS_BIN, NEOR},
+  {::Op::Eq, VL_W, VS_BIN, NCEQ}, {::Op::Not, VL_W, VS_UN, NMVN}, {::Op::Neg, VL_W, VS_UN, NNEG},
+  {::Op::Shl, VL_W, VS_SHIFT, NSHL}, {::Op::ShrL, VL_W, VS_SHIFT, NSHRU}, {::Op::ShrA, VL_W, VS_SHIFT, NSHRS},
+  {::Op::FAdd, VL_F32, VS_BIN, NFADD}, {::Op::FSub, VL_F32, VS_BIN, NFSUB}, {::Op::FMul, VL_F32, VS_BIN, NFMUL},
+  {::Op::FNeg, VL_F32, VS_UN, NFNEG},
+};
+
 struct Sel : ISel {
   ARM32& T;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {
+    vec = neonForms;
+    nvec = sizeof neonForms / sizeof *neonForms;
+  }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
   MInst mov(u32 d, u32 s, bool single) {
@@ -146,14 +161,14 @@ struct Sel : ISel {
     return cond(c->op, sw);
   }
   Cond test(Inst* c) {
-    if (folded[c->id]) return cmp(c);
+    if (folded[c->id]) return c->op == ::Op::VAll ? allLanes(c) : cmp(c);
     MInst m = mP(CMPI);
     m.nu = 1;
     m.r[0] = reg(c);
     put(m);
     return NE;
   }
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
 
   // a 32-bit count, unless the shift amount is known to be below 32
@@ -378,8 +393,116 @@ struct Sel : ISel {
     }
   }
 
+  // --- NEON ---
+  static u32 lanes(u8 ty) { u32 lb = laneBytes(ty); return lb == 1 ? 0 : lb == 2 ? 1 : 2; }
+  // the lane size in imm; shifts: lane bits in aux, a right shift by 0 as vshl #0
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (f.shape != VS_SHIFT) m.imm = lanes(i->ty);
+    else {
+      m.aux = 8 * laneBytes(i->ty);
+      if (!m.imm) m.op = NSHL;
+    }
+    put(m);
+  }
+  // the core register pair of q register x's low half
+  void movrrd(u32 lo, u32 hi, u32 x) {
+    MInst m = mP(VMOVRRD);
+    m.nd = 2;
+    m.nu = 1;
+    m.r[0] = lo;
+    m.r[1] = hi;
+    m.r[2] = x;
+    put(m);
+  }
+  // a not of a lane mask that only VAll or VFirst takes: its zero lanes are
+  // the mask's set ones
+  bool notMask(Inst* x) {
+    if (x->op != ::Op::Not || !isVecTy(x->ty) || x->args[0]->op != ::Op::Eq || realUsers(x) != 1) return false;
+    Inst* u = realUser(x);
+    return (u->op == ::Op::VAll || u->op == ::Op::VFirst) && u->bb == x->bb;
+  }
+  // the lane masks of x's zero lanes
+  u32 zeroLanes(Inst* x) {
+    if (notMask(x)) return reg(x->args[0]);
+    u32 z = newV(RC_VEC);
+    put(mI(NCEQZ, z, reg(x), lanes(x->ty)));
+    return z;
+  }
+  // VAll: no zero lane, EQ when the words of the zero lanes' masks or to 0
+  Cond allLanes(Inst* c) {
+    u32 z = zeroLanes(c->args[0]), h = newV(RC_VEC), lo = newV(), hi = newV(), o = newV();
+    put(mI(NFOLD, h, z, 0));
+    movrrd(lo, hi, h);
+    put(mR(ORRR, o, lo, hi));
+    MInst m = mP(CMPI);
+    m.nu = 1;
+    m.r[0] = o;
+    put(m);
+    return EQ;
+  }
+  void vinst(Inst* i) {
+    if (notMask(i) || vecForm(i)) return;
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
+    switch (i->op) {
+    case ::Op::VLoad: put(mI(NLD1, v(i), reg(a), 0)); break;
+    case ::Op::VStore: { u32 ra = reg(a), rv = reg(b); put(mS(NST1, ra, rv, 0)); break; }
+    // a float from the low half of its d register
+    case ::Op::VSplat: put(mI(isVecFloat(t) ? NDUPS : NDUP, v(i), reg(a), lanes(t))); break;
+    case ::Op::Phi: { u32 s = tmp(i); put(mR(NORR, v(i), s, s)); break; }
+    case ::Op::VAll:
+      if (!folded[i->id]) {
+        Cond cc = allLanes(i);
+        MInst s = mP(SETCC);
+        s.nd = 1;
+        s.r[0] = v(i);
+        s.imm = cc;
+        put(s);
+      }
+      break;
+    // the zero lanes' masks narrowed to 4 bits per byte, their lowest set
+    // bit (rbit, clz of each word) over 4 bits per lane byte
+    case ::Op::VFirst: {
+      u32 z = zeroLanes(a), n = newV(RC_VEC), lo = newV(), hi = newV(), rl = newV(), cl = newV(), rh = newV(), ch = newV();
+      u32 c = newV(), s = newV();
+      put(mI(NSHRN, n, z, 0));
+      movrrd(lo, hi, n);
+      put(mI(RBIT, rl, lo, 0));
+      put(mI(CLZ, cl, rl, 0));
+      put(mI(RBIT, rh, hi, 0));
+      put(mI(CLZ, ch, rh, 0));
+      put(mI(ADDI, c, ch, 32));
+      MInst m = mP(CMPI);
+      m.nu = 1;
+      m.r[0] = lo;
+      put(m);
+      MInst sel = mR(SEL, s, c, cl);
+      sel.imm = EQ;
+      put(sel);
+      put(mI(LSRI, v(i), s, 2 + lanes(t)));
+      break;
+    }
+    // vshl, then shift right and insert the high bits
+    case ::Op::RotL: case ::Op::RotR: {
+      u32 bits = 8 * laneBytes(t), l = (u32)b->imm & (bits - 1);
+      if (i->op == ::Op::RotR) l = (bits - l) & (bits - 1);
+      u32 ra = reg(a);
+      MInst s = mI(NSHL, v(i), ra, l);
+      s.aux = bits;
+      put(s);
+      MInst r = mR(NSRI, v(i), v(i), ra);
+      r.imm = bits - l;
+      r.aux = bits;
+      put(r);
+      break;
+    }
+    default: fatal("internal: no NEON form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore) fatal("internal: no vector unit on this target");
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst) { vinst(i); return; }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

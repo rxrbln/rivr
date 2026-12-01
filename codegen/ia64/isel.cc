@@ -9,8 +9,24 @@ namespace ia64 {
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 
+// imm: log2 lane bytes (shifts: << 8); the logic of general registers
+static const VecForm vecForms[] = {
+  {::Op::Add, VL_8, VS_BIN, PADD, 0}, {::Op::Add, VL_16, VS_BIN, PADD, 1}, {::Op::Add, VL_32, VS_BIN, PADD, 2},
+  {::Op::Sub, VL_8, VS_BIN, PSUB, 0}, {::Op::Sub, VL_16, VS_BIN, PSUB, 1}, {::Op::Sub, VL_32, VS_BIN, PSUB, 2},
+  {::Op::Neg, VL_8, VS_NEG, PSUB, 0}, {::Op::Neg, VL_16, VS_NEG, PSUB, 1}, {::Op::Neg, VL_32, VS_NEG, PSUB, 2},
+  {::Op::And, VL_INT, VS_BIN, AND}, {::Op::Or, VL_INT, VS_BIN, OR}, {::Op::Xor, VL_INT, VS_BIN, XOR},
+  {::Op::Not, VL_INT, VS_IMM, XORI, -1}, {::Op::Mul, VL_16, VS_BIN, PMPY2},
+  {::Op::Shl, VL_16, VS_SHIFT, PSHLI, 1 << 8}, {::Op::Shl, VL_32, VS_SHIFT, PSHLI, 2 << 8},
+  {::Op::ShrL, VL_16, VS_SHIFT, PSHRUI, 1 << 8}, {::Op::ShrL, VL_32, VS_SHIFT, PSHRUI, 2 << 8},
+  {::Op::ShrA, VL_16, VS_SHIFT, PSHRI, 1 << 8}, {::Op::ShrA, VL_32, VS_SHIFT, PSHRI, 2 << 8},
+  {::Op::FNeg, VL_F32, VS_UN, FPNEG},
+};
+
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
+    vec = vecForms;
+    nvec = sizeof vecForms / sizeof *vecForms;
+  }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) { MInst m = mI(fp(d) ? P_FMV : P_MV, d, s, 0); return m; }
@@ -517,7 +533,9 @@ struct Sel : ISel {
     return o;
   }
   void vmem(MInst& m, Inst* a, u32 baseIdx) { addrMode(a, m, baseIdx, 8); }
+  u32 vecZero() override { return R0; }
   void vinst(Inst* i) {
+    if (vecForm(i)) return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
@@ -532,11 +550,8 @@ struct Sel : ISel {
       put(mI(PSPLAT, v(i), x, k));
       break;
     }
-    case ::Op::Add: case ::Op::Sub: { u32 ra = reg(a), rb = reg(b); MInst m = mR(i->op == ::Op::Add ? PADD : PSUB, v(i), ra, rb); m.imm = k; put(m); break; }
-    case ::Op::Neg: { MInst m = mR(PSUB, v(i), R0, reg(a)); m.imm = k; put(m); break; }
     case ::Op::Mul: {
       u32 ra = reg(a), rb = reg(b);
-      if (k == 1) { put(mR(PMPY2, v(i), ra, rb)); break; }
       // word lanes: the low product's halves, the cross products of the
       // halves swapped, their sum into the high half by mix2.r
       u32 bs = newV(), lo = newV(), hi = newV(), cr = newV(), cd = newV(), s = newV(), t = newV();
@@ -550,14 +565,7 @@ struct Sel : ISel {
       put(mR(MIX2R, v(i), t, lo));
       break;
     }
-    case ::Op::And: case ::Op::Or: case ::Op::Xor: { u32 ra = reg(a), rb = reg(b); put(mR(i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR : XOR, v(i), ra, rb)); break; }
-    case ::Op::Not: put(mI(XORI, v(i), reg(a), -1)); break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
-    case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
-      u32 c = (u32)b->imm & (8 * laneBytes(t) - 1);
-      put(mI(i->op == ::Op::Shl ? PSHLI : i->op == ::Op::ShrL ? PSHRUI : PSHRI, v(i), reg(a), c | k << 8));
-      break;
-    }
     case ::Op::FAdd: case ::Op::FSub: {
       u32 ra = reg(a), rb = reg(b), o = fpOnes();
       MInst m = mR(i->op == ::Op::FAdd ? FPMA : FPMS, v(i), ra, o);
@@ -574,7 +582,6 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FNeg: put(mI(FPNEG, v(i), reg(a), 0)); break;
     default: fatal("internal: no IA-64 form of vector '%s'", opName(i->op));
     }
   }

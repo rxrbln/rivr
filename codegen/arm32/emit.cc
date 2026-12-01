@@ -17,6 +17,9 @@ static const char* names[OP_COUNT] = {
   "vldr.32", "vldr.64", "vstr.32", "vstr.64",
   "vadd", "vsub", "vmul", "vdiv", "vfma", "vneg", "vabs", "vsqrt", "vcmp",
   "vcvt.f64.f32", "vcvt.f32.f64", "vcvt.f.i", "vcvt.i.f", "vmov.sr", "vmov.rs", "vmov.drr", "vmov.imm",
+  "vadd.i", "vsub.i", "vmul.i", "vand", "vorr", "veor", "vceq.i", "vadd.f32", "vsub.f32", "vmul.f32",
+  "vmvn", "vneg.s", "vneg.f32", "vceq.i0", "vshl.i", "vshr.u", "vshr.s", "vsri", "vdup", "vdup.32",
+  "vld1.8", "vst1.8", "vorr.d", "vshrn.i16", "vmov.rrd", "clz", "rbit",
   "sel", "fsel", "setcc", "b.cc", "svc", "push", "pop", "vpush", "vpop",
   "mov", "vmov", "li", "la", "laf", "lab", "bx", "blx", "b", "bl", "ret", "entry", "cfi",
 };
@@ -60,16 +63,31 @@ ARM32::ARM32() {
   ri.scratch[RC_FP][1] = D15;
 }
 
-// idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma
+// idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma; neon: the
+// ARMv7 Advanced SIMD unit with 32 d registers (ARM DDI 0406C, A7.4): integer
+// lanes of 8 to 32 bits (64-bit ones do not arise on 32-bit words), f32 add,
+// sub and mul (flushing denormals, no IEEE division), rotates as vshl and
+// vsri, lane masks by vceq; vectors in q8-q15, caller saved, apart from the
+// VFP registers d0-d15
 bool ARM32::enableExt(std::string_view name) {
   bool all = name == "all";
-  if (all || name == "idiv") features |= FT_DIV;
-  if (all || name == "vfpv4") features |= FT_FMA;
-  if (all) ext = 3;
-  else if (name == "idiv") ext |= 1;
-  else if (name == "vfpv4") ext |= 2;
-  else return false;
-  return true;
+  if (all || name == "idiv") { ext |= EXT_IDIV; features |= FT_DIV; }
+  if (all || name == "vfpv4") { ext |= EXT_VFPV4; features |= FT_FMA; }
+  if ((all || name == "neon") && !(ext & EXT_NEON)) {
+    ext |= EXT_NEON;
+    features |= FT_VEC;
+    vec.bytes = 16;
+    vec.regs = 8;
+    for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
+    vec.caps[4] = VC_FADD | VC_FMUL;
+    for (u32 r = Q8; r < Q0 + 16; r++) {
+      ri.cls[r] = RC_VEC;
+      ri.allocatable.set(r);
+      ri.callerSaved.set(r);
+      ri.order[RC_VEC].push(r);
+    }
+  }
+  return all || name == "idiv" || name == "vfpv4" || name == "neon";
 }
 
 void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -250,8 +268,11 @@ void ARM32::finalize(MFunc& f) {
     }
 }
 
-// r0..r15 are 0..15, d0..d31 256..287, s0..s31 64..95
-u32 ARM32::dwarfReg(u32 r) { return isSOdd(r) ? 64 + r - S0 : r >= D0 ? DWARF_D0 + r - D0 : r; }
+// r0..r15 are 0..15, d0..d31 256..287, s0..s31 64..95; q registers have no
+// number of their own, their low d register's
+u32 ARM32::dwarfReg(u32 r) {
+  return isQ(r) ? DWARF_D0 + qLow(r) - D0 : isSOdd(r) ? 64 + r - S0 : r >= D0 ? DWARF_D0 + r - D0 : r;
+}
 
 // register fields: core registers, singles (Vd:D, Vn:N, Vm:M) and doubles (D:Vd)
 static u32 sIdx(u32 r) { return isSOdd(r) ? r - S0 : 2 * (r - D0); }
@@ -355,6 +376,10 @@ struct A32Emitter : Emitter {
     if (dbl) w(AL, sbits | 0x100 | dd(d) | dn(n) | dm(m));
     else w(AL, sbits | sd(d) | sn(n) | sm(m));
   }
+  // NEON of q registers (Q set), unconditional (ARM DDI 0406C, A7.4)
+  void nq(u32 bits, u32 d, u32 n, u32 m) { b32(bits | 0x40 | dd(qLow(d)) | dn(qLow(n)) | dm(qLow(m))); }
+  // shifts: imm6 (with L for 64-bit lanes) is lane bits + count left, 2 * lane bits - count right
+  void nshift(u32 bits, u32 d, u32 a, u32 imm6) { b32(bits | 0x40 | imm6 << 16 | dd(qLow(d)) | dm(qLow(a))); }
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
@@ -428,6 +453,34 @@ struct A32Emitter : Emitter {
       else w(AL, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
       break;
     }
+    case NADD: case NSUB: case NMUL: case NCEQ: {
+      static const u32 base[] = {0xF2000800, 0xF3000800, 0xF2000910, 0xF3000810};
+      nq(base[m.op == NCEQ ? 3 : m.op - NADD] | (u32)m.imm << 20, d, a, b);
+      break;
+    }
+    case NAND: nq(0xF2000110, d, a, b); break;
+    case NORR: nq(0xF2200110, d, a, b); break;
+    case NEOR: nq(0xF3000110, d, a, b); break;
+    case NFADD: nq(0xF2000D00, d, a, b); break;
+    case NFSUB: nq(0xF2200D00, d, a, b); break;
+    case NFMUL: nq(0xF3000D10, d, a, b); break;
+    case NMVN: nq(0xF3B00580, d, Q0, a); break;
+    case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
+    case NFNEG: nq(0xF3B90780, d, Q0, a); break;
+    case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
+    case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;
+    case NSHRU: case NSHRS: nshift(m.op == NSHRU ? 0xF3800010 : 0xF2800010, d, a, 2 * m.aux - (u32)m.imm); break;
+    case NSRI: nshift(0xF3800410, d, b, 2 * m.aux - (u32)m.imm); break;
+    // B:E 10 bytes, 01 halves, 00 words
+    case NDUP: w(AL, 0x0EA00B10 | (m.imm == 0) << 22 | (m.imm == 1) << 5 | dn(qLow(d)) | a << 12); break;
+    case NDUPS: b32(0xF3B40C40 | dd(qLow(d)) | dm(a)); break;
+    case NLD1: b32(0xF4200A0F | dd(qLow(d)) | a << 16); break;
+    case NST1: b32(0xF4000A0F | dd(qLow(a)) | d << 16); break;
+    case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
+    case NSHRN: b32(0xF2800810 | 12u << 16 | dd(qLow(d)) | dm(qLow(a))); break;
+    case VMOVRRD: w(AL, 0x0C500B10 | m.r[1] << 16 | d << 12 | dm(qLow(m.r[2]))); break;
+    case CLZ: w(AL, 0x016F0F10 | d << 12 | a); break;
+    case RBIT: w(AL, 0x06FF0F30 | d << 12 | a); break;
     // d = cond ? a : b
     case SEL: {
       u32 c = (u32)m.imm;
@@ -550,7 +603,8 @@ void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* ARM32::opName(u16 op) { return names[op]; }
 
 const char* ARM32::regName(u32 r, char* buf) {
-  if (isSOdd(r)) snprintf(buf, 16, "s%u", r - S0);
+  if (isQ(r)) snprintf(buf, 16, "q%u", r - Q0);
+  else if (isSOdd(r)) snprintf(buf, 16, "s%u", r - S0);
   else if (r >= D0 && r < D0 + 16) snprintf(buf, 16, "d%u", r - D0);
   else if (r == SP) snprintf(buf, 16, "sp");
   else if (r == LR) snprintf(buf, 16, "lr");
