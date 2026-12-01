@@ -21,11 +21,11 @@ f64 fd;
 
 fn u32 bits32(f32 a) { bitcast(a) }
 
-fn u64 indexed(*u8 p, *u16 q, *i16 r, *u32 w, *f32 f, *f64 d, i64 k) {
+fn u64 indexed(*u8 p, *u16 q, *i16 r, *u32 w, *f32 f, *f64 d, isize k) {
     // the same index register for each width
     u64 h = 0;
-    for (i64 i = 0; i < 64; i += 1) {
-        i64 j = (i * k) & 31;
+    for (isize i = 0; i < 64; i += 1) {
+        isize j = (i * k) & 31;
         h = h * 31 + p[j] as u64 + q[j] as u64 + r[j] as u64 + w[j] as u64;
         h = h * 31 + bits(d[j]) + bits32(f[j]) as u64;
     }
@@ -37,9 +37,9 @@ fn main() {
     dw = -7000000000000; fs = 1.5; fd = -2.25;
     println(sb as i64 + ub as i64 + sh as i64 + uh as i64 + sw as i64 + uw as i64 + dw);
     println(bits(fd) as i64 + bits32(fs) as i64);
-    for (i64 i = 0; i < 20000; i += 1) { big[i] = (i * 2654435761) as u32; half[i] = (i * 40503) as u16; }
-    for (i64 i = 0; i < 40000; i += 1) { bytes[i] = (i * 7) as u8; }
-    for (i64 i = 0; i < 8000; i += 1) { dbl[i] = i as f64 * 0.5; }
+    for (isize i = 0; i < 20000; i += 1) { big[i] = (i as i64 * 2654435761) as u32; half[i] = (i * 40503) as u16; }
+    for (isize i = 0; i < 40000; i += 1) { bytes[i] = (i * 7) as u8; }
+    for (isize i = 0; i < 8000; i += 1) { dbl[i] = i as f64 * 0.5; }
     // constant offsets around 0x8000 bytes into each
     big[8191] = big[8191] + 1; big[8192] = big[8192] + 2; big[8193] = big[8193] + 3;
     half[16383] = half[16383] + 1; half[16384] = half[16384] + 2;
@@ -57,7 +57,7 @@ fn main() {
     [32]u32 w;
     [32]f32 f;
     [32]f64 d;
-    for (i64 i = 0; i < 32; i += 1) {
+    for (isize i = 0; i < 32; i += 1) {
         p[i] = (i * 37) as u8; q[i] = (i * 3001) as u16; r[i] = (i * -1001) as i16; w[i] = (i * 123456789) as u32;
         f[i] = i as f32 * 0.25; d[i] = i as f64 * -1.75;
     }

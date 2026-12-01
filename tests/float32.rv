@@ -30,7 +30,7 @@ fn main() {
     f32 s5 = id(5.5); f32 s6 = id(6.5); f32 s7 = id(7.5); f32 s8 = id(8.5); f32 s9 = id(9.5);
     f32 t0 = id(0.1); f32 t1 = id(0.2); f32 t2 = id(0.3); f32 t3 = id(0.4); f32 t4 = id(0.6);
     f32 t5 = id(0.7); f32 t6 = id(0.8); f32 t7 = id(0.9); f32 t8 = id(1.1); f32 t9 = id(1.2);
-    i64 k = 0;
+    isize k = 0;
     while (k < 4) {
         s0 += t0; s1 *= t1; s2 -= t2; s3 += t3; s4 += t4; s5 -= t5; s6 += t6; s7 *= t7; s8 += t8;
         s9 += id(t9);

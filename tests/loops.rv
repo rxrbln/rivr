@@ -1,31 +1,31 @@
 fn main() {
     i64 sum = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < 100 {
         i += 1;
         if i % 3 == 0 { continue; }
         if i > 50 { break; }
-        sum += i;
+        sum += i as i64;
     }
     println(sum);
-    println(i);
+    println(i as i64);
     // nested loops, primes below 60
-    i64 n = 2;
+    isize n = 2;
     while n < 60 {
-        i64 d = 2;
+        isize d = 2;
         auto prime = true;
         while d * d <= n {
             if n % d == 0 { prime = false; break; }
             d += 1;
         }
-        if prime { print_i64(n); putc(' '); }
+        if prime { print_i64(n as i64); putc(' '); }
         n += 1;
     }
     putc('\n');
     // swap through phis
     i64 x = 1;
     i64 y = 2;
-    i64 k = 0;
+    isize k = 0;
     while k < 5 { const auto t = x; x = y; y = t; k += 1; }
     println(x * 10 + y);
 }

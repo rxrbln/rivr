@@ -11,7 +11,7 @@ fn main() {
     x[16] = 1e9; x[17] = -3.0e15; x[18] = 1e22; x[19] = 1e100; x[20] = -1e300; x[21] = 1.7976931348623157e308;
     x[22] = from(0x4012D97C7F3321D2); x[23] = from(0x3FF921FB54442D18);
     u64 h = 0;
-    i64 i;
+    isize i;
     for (i = 0; i < 24; i += 1) {
         println(bits(rv_sin(x[i])) as i64);
         h = h * 31 + bits(rv_cos(x[i]));

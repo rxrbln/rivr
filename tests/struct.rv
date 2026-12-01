@@ -7,9 +7,9 @@ struct Node { i64 key; *Node next; }
 
 // the distance in bytes, by pointer comparisons only (any pointer size)
 fn i64 off(*u8 base, *u8 at) {
-    i64 k = 0;
+    isize k = 0;
     while &base[k] != at { k += 1; }
-    k
+    k as i64
 }
 
 fn f64 area(*Box b) { (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y) }
@@ -55,9 +55,9 @@ fn main() {
     println(c.id as i64);
     // a list on the stack
     [5]Node ns;
-    i64 i = 0;
+    isize i = 0;
     while i < 5 {
-        ns[i].key = i * i + 1;
+        ns[i].key = (i * i + 1) as i64;
         ns[i].next = if i < 4 { &ns[i + 1] } else { &ns[i] };
         i += 1;
     }

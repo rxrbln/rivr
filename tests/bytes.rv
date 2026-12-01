@@ -39,10 +39,10 @@ fn u32 between(*u8 q, *u8 r) {
 }
 fn main() {
     [32]u8 b;
-    i64 i = 0;
+    isize i = 0;
     while i < 32 { b[i] = (i * 37 + 11) as u8; i += 1; }
     // misaligned offsets
-    i64 o = 1;
+    isize o = 1;
     while o < 4 {
         print_u64(be32(&b[o]) as u64); putc(' ');
         print_u64(le32(&b[o]) as u64); putc(' ');

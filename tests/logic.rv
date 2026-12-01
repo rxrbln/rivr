@@ -8,8 +8,8 @@ fn main() {
     const auto y = !x || t(false, 'i');
     println(x as i64 * 10 + y as i64);
     i64 n = 0;
-    i64 i = 0;
-    while i < 20 && n < 50 { n += i; i += 1; }
+    isize i = 0;
+    while i < 20 && n < 50 { n += i as i64; i += 1; }
     println(n);
     if i == 10 { puts("ten\n"); } else if i == 11 { puts("eleven\n"); } else { puts("other\n"); }
 }

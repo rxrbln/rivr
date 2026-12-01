@@ -2,20 +2,20 @@
 // compares): std.string's strcmp and strlen, bounded searches of halves and
 // words, and strings ending right before a page without access, which a
 // vector load must never touch
-fn i64 find16(*u16 p, i64 n, u16 x) {
-    i64 i = 0;
+fn isize find16(*u16 p, isize n, u16 x) {
+    isize i = 0;
     while i < n && p[i] != x { i += 1; }
     i
 }
 
-fn i64 find32(*u32 p, i64 n, u32 x) {
-    i64 i = 0;
+fn isize find32(*u32 p, isize n, u32 x) {
+    isize i = 0;
     while i < n && p[i] != x { i += 1; }
     i
 }
 
-fn i64 find64(*u64 p, i64 n, u64 x) {
-    i64 i = 0;
+fn isize find64(*u64 p, isize n, u64 x) {
+    isize i = 0;
     while i < n && p[i] != x { i += 1; }
     i
 }
@@ -28,27 +28,27 @@ fn main() {
     [80]u8 a;
     [80]u8 b;
     i64 sum = 0;
-    i64 at = 0;
+    isize at = 0;
     while at < 70 {
-        i64 i = 0;
+        isize i = 0;
         while i < 72 { a[i] = (i % 37 + 1) as u8; b[i] = a[i]; i += 1; }
         a[72] = 0;
         b[72] = 0;
         b[at] = 99;
-        sum += strcmp(&a[0], &b[0]) as i64 * (at + 1) + strlen(&a[at]);
+        sum += strcmp(&a[0], &b[0]) as i64 * (at as i64 + 1) + strlen(&a[at]);
         at += 1;
     }
     println(sum);
     [100]u16 w;
     [100]u32 d;
-    i64 i = 0;
+    isize i = 0;
     while i < 100 { w[i] = (i * 3) as u16; d[i] = (i * 7) as u32; i += 1; }
-    println(find16(&w[0], 100, 201) * 1000 + find16(&w[0], 100, 7) + find16(&w[0], 50, 297));
-    println(find32(&d[0], 100, 693) * 1000 + find32(&d[0], 33, 693) + find32(&d[0], 0, 0));
+    println((find16(&w[0], 100, 201) * 1000 + find16(&w[0], 100, 7) + find16(&w[0], 50, 297)) as i64);
+    println((find32(&d[0], 100, 693) * 1000 + find32(&d[0], 33, 693) + find32(&d[0], 0, 0)) as i64);
     [100]u64 q;
     i = 0;
     while i < 100 { q[i] = i as u64 * 11 + 0x100000000; i += 1; }
-    println(find64(&q[0], 100, 0x100000000 + 770) * 1000 + find64(&q[0], 60, 0x100000000 + 770) + find64(&q[0], 100, 770));
+    println((find64(&q[0], 100, 0x100000000 + 770) * 1000 + find64(&q[0], 60, 0x100000000 + 770) + find64(&q[0], 100, 770)) as i64);
     // strings ending at the last byte before 64 KiB without access (a
     // multiple of every target's page size)
     *u8 m = map(131072, 3);
@@ -56,11 +56,11 @@ fn main() {
     *u8 m2 = map(131072, 3);
     protect(&m2[65536], 65536, 0);
     i64 total = 0;
-    i64 n = 0;
+    isize n = 0;
     while n <= 100 {
         *u8 s = &m[65535 - n];
         *u8 t = &m2[65535 - n];
-        i64 j = 0;
+        isize j = 0;
         while j < n { s[j] = (j % 26 + 'a') as u8; t[j] = s[j]; j += 1; }
         s[n] = 0;
         t[n] = 0;

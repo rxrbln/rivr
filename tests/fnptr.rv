@@ -31,8 +31,8 @@ fn main() {
     println(f(2, 3) + apply(sub, 10, 4) * 100);
     [4]fn i64(i64, i64) ops = [add, sub, mul, low];
     i64 s = 0;
-    i64 i = 0;
-    while i < 8 { s = s * 10 + ops[i % 4](i + 3, 2) % 10; i += 1; }
+    isize i = 0;
+    while i < 8 { s = s * 10 + ops[i % 4](i as i64 + 3, 2) % 10; i += 1; }
     println(s);
     Ops t;
     t.op = choose(2);

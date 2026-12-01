@@ -45,7 +45,7 @@ fn main() {
     // immediates on values the compiler does not know
     u32 v = 0x12345678;
     u64 w = 0xfedcba9876543210;
-    i64 k = 0;
+    isize k = 0;
     while k < 3 {
         v = (v <<< 7) ^ (v >>> 13) + 1;
         w = (w >>> 17) ^ (w <<< 40) + 3;

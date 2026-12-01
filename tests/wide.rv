@@ -11,10 +11,10 @@
 // so the hash's product is in one place
 u64 h = 0;
 [16]u64 res;
-u32 nres = 0;
+usize nres = 0;
 fn mix(u64 x) { res[nres] = x; nres += 1; }
 fn hash() {
-    for (u32 k = 0; k < nres; k += 1) { h = (h ^ res[k]) * 0x100000001b3 + (h >> 29); }
+    for (usize k = 0; k < nres; k += 1) { h = (h ^ res[k]) * 0x100000001b3 + (h >> 29); }
     nres = 0;
 }
 fn mix32(u32 x) { mix(x as u64); }
@@ -51,8 +51,8 @@ struct Two { i32 a; i64 b; }
 fn Two two(i32 a, i64 b) { Two t; t.a = a * 3; t.b = b - 1; t }
 
 fn main() {
-    for (i64 i = 0; i < 8; i += 1)
-        for (i64 j = 0; j < 8; j += 1) {
+    for (isize i = 0; i < 8; i += 1)
+        for (isize j = 0; j < 8; j += 1) {
             u64 a = vals[i];
             u64 b = vals[j];
             mix(a + b); mix(a - b); mix(a * b); mix(a & b ^ (a | b));
@@ -72,7 +72,7 @@ fn main() {
             hash();
         }
     done();
-    for (i64 i = 0; i < 8; i += 1)
+    for (isize i = 0; i < 8; i += 1)
         for (u64 s = 0; s < 64; s += 1) {
             u64 a = vals[i];
             mix(a << s); mix(a >> s); mix((a as i64 >> s) as u64); mix(a <<< s); mix(a >>> s);
@@ -83,7 +83,7 @@ fn main() {
         }
     mix(vals[5] << 4); mix(vals[5] >> 36); mix((vals[6] as i64 >> 40) as u64); mix(vals[5] <<< 12); mix(vals[5] >>> 44);
     done();
-    for (i64 i = 0; i < 8; i += 1) {
+    for (isize i = 0; i < 8; i += 1) {
         u64 a = vals[i];
         mix(a as u8 as u64); mix(a as i8 as i64 as u64); mix(a as u16 as u64); mix(a as i16 as i64 as u64);
         mix(a as u32 as u64); mix(a as i32 as i64 as u64); mix(a as i32 as u32 as u64);

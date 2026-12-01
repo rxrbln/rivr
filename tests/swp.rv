@@ -1,29 +1,29 @@
 // software pipelined loops: reductions, strided and overlapping accesses
 // through one pointer, accumulators live out, short trip counts (1, 2)
-fn f64 dot(i64 n, *f64 x, *f64 y) {
+fn f64 dot(isize n, *f64 x, *f64 y) {
     f64 s = 0.0;
-    for (i64 i = 0; i < n; i += 1) { s = s + x[i] * y[i]; }
+    for (isize i = 0; i < n; i += 1) { s = s + x[i] * y[i]; }
     s
 }
-fn daxpy(i64 n, f64 a, *f64 x, *f64 y) {
-    for (i64 i = 0; i < n; i += 1) { y[i] = y[i] + a * x[i]; }
+fn daxpy(isize n, f64 a, *f64 x, *f64 y) {
+    for (isize i = 0; i < n; i += 1) { y[i] = y[i] + a * x[i]; }
 }
 // y[i + 1] depends on y[i] of the iteration before
-fn shift(i64 n, *f64 y) {
-    for (i64 i = 0; i < n; i += 1) { y[i + 1] = y[i + 1] + y[i] * 0.5; }
+fn shift(isize n, *f64 y) {
+    for (isize i = 0; i < n; i += 1) { y[i + 1] = y[i + 1] + y[i] * 0.5; }
 }
-fn i64 isum(i64 n, *i64 x) {
+fn i64 isum(isize n, *i64 x) {
     i64 s = 0;
-    for (i64 i = 0; i < n; i += 1) { s += x[i] * 3 + 1; }
+    for (isize i = 0; i < n; i += 1) { s += x[i] * 3 + 1; }
     s
 }
 fn main() {
     [40]f64 x;
     [41]f64 y;
     [40]i64 k;
-    for (i64 i = 0; i < 40; i += 1) { x[i] = (i as f64) * 0.25; y[i] = 1.0 + i as f64; k[i] = i * i - 7; }
+    for (isize i = 0; i < 40; i += 1) { x[i] = (i as f64) * 0.25; y[i] = 1.0 + i as f64; k[i] = (i * i - 7) as i64; }
     y[40] = 3.0;
-    for (i64 n = 1; n <= 40; n += 13) {
+    for (isize n = 1; n <= 40; n += 13) {
         println((dot(n, &x[0], &y[0]) * 1000.0) as i64);
         println(isum(n, &k[0]));
     }
@@ -34,6 +34,6 @@ fn main() {
     daxpy(39, 0.5, &y[0], &y[1]);
     shift(39, &y[0]);
     f64 h = 0.0;
-    for (i64 i = 0; i < 41; i += 1) { h = h * 1.0000001 + y[i]; }
+    for (isize i = 0; i < 41; i += 1) { h = h * 1.0000001 + y[i]; }
     println((h * 1000.0) as i64);
 }

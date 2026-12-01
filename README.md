@@ -2962,7 +2962,7 @@ fn i64 fib(i64 n) {
 fn i64 main() {
     [16]u8 buf;                 // zero-initialized stack array
     const *u8 p = &buf[0];
-    i64 i = 0;
+    isize i = 0;
     while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
     syscall(64, 1, p, 10);        // write(1, buf, 10) on rv64 and arm64
     return fib(10);
@@ -2982,9 +2982,10 @@ fn i64 main() {
   `[4]*i32` holds pointers), structs and unions. `f16` and `f128` are reserved and reported as not
   supported yet.
 - **isize and usize:** signed and unsigned integers of the target's
-  pointer width (64 bits, 32 on 32-bit PowerPC), for sizes, indices and
-  addresses: a pointer converts with `as` to and from them on every
-  target (otherwise only to the fixed-width integer of its size). They are
+  pointer width (64 bits, 32 on 32-bit targets, 16 on AVR), for sizes,
+  loop counters, indices and addresses: a pointer converts with `as` to
+  and from them on every target (otherwise only to the fixed-width
+  integer of its size). They are
   types of their own, as in Rust and Zig: `usize` and `u64` mix only
   through `as` even where both have 64 bits, so code that assumes a width
   fails to compile on every target, not only on the others. Arithmetic
@@ -3027,7 +3028,7 @@ fn i64 main() {
 - **Statements:** `if` / `else if` / `else`, `while`, `for`, `switch`, `break`,
   `continue`, `return`, and assignment including compound forms (`+=` ...
   `>>=`).
-- **for:** `for (i64 i = 0; i < n; i += 1) body` as in C: the init is a
+- **for:** `for (isize i = 0; i < n; i += 1) body` as in C: the init is a
   declaration (local to the loop), an assignment or an expression, the
   step an assignment or expression, each part optional (no condition is
   `true`); `continue` runs the step. It is a `while` with a step, so it

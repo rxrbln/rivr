@@ -3,14 +3,14 @@ fn swap(*i64 a, *i64 b) {
     *a = *b;
     *b = t;
 }
-fn i64 sum(*i32 p, i64 n) {
+fn i64 sum(*i32 p, isize n) {
     i64 s = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { s += p[i] as i64; i += 1; }
     return s;
 }
-fn fill(*u16 p, i64 n, u16 v) {
-    i64 i = 0;
+fn fill(*u16 p, isize n, u16 v) {
+    isize i = 0;
     while i < n { p[i] = v + i as u16; i += 1; }
 }
 fn main() {
@@ -19,7 +19,7 @@ fn main() {
     swap(&x, &y);
     println(x * 10 + y);
     [10]i32 a;
-    i64 i = 0;
+    isize i = 0;
     while i < 10 { a[i] = (i * i) as i32 - 20; i += 1; }
     println(sum(&a[0], 10));
     a[3] += 100;
@@ -30,9 +30,9 @@ fn main() {
     println(big[0] as i64);
     println(big[99] as i64);
     [4][4]u8 m;
-    i64 r = 0;
+    isize r = 0;
     while r < 4 {
-        i64 c = 0;
+        isize c = 0;
         while c < 4 { m[r][c] = (r * 4 + c) as u8; c += 1; }
         r += 1;
     }

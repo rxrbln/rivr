@@ -6,17 +6,17 @@
 // misaligned starts, with their scalar remainders, bit for bit
 import lib.testing;
 
-fn addw(*u32 c, *u32 a, *u32 b, i32 n) {
-    for (i32 i = 0; i < n; i += 1) { c[i] = a[i] + b[i] - 0x12345678; }
+fn addw(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] + b[i] - 0x12345678; }
 }
-fn negw(*i32 c, *i32 a, i32 k, i32 n) {
-    for (i32 i = 0; i < n; i += 1) { c[i] = k - a[i] + -c[i]; }
+fn negw(*i32 c, *i32 a, i32 k, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = k - a[i] + -c[i]; }
 }
-fn fmix(*f32 c, *f32 a, *f32 b, f32 s, i32 n) {
-    for (i32 i = 0; i < n; i += 1) { c[i] = (a[i] + b[i]) * s - -b[i] * 0.5; }
+fn fmix(*f32 c, *f32 a, *f32 b, f32 s, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = (a[i] + b[i]) * s - -b[i] * 0.5; }
 }
-fn fneg(*f32 c, *f32 a, i32 n) {
-    for (i32 i = 0; i < n; i += 1) { c[i] = -a[i] - c[i]; }
+fn fneg(*f32 c, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = -a[i] - c[i]; }
 }
 
 fn u32 bits32(f32 x) { bitcast(x) }
@@ -32,12 +32,12 @@ fn u32 bits32(f32 x) { bitcast(x) }
 
 fn main() {
     u64 h = 0;
-    for (i32 n = 0; n < 20; n += 1) {
-        for (i32 o = 0; o < 2; o += 1) {
-            for (i32 i = 0; i < 48; i += 1) {
+    for (isize n = 0; n < 20; n += 1) {
+        for (isize o = 0; o < 2; o += 1) {
+            for (isize i = 0; i < 48; i += 1) {
                 a[i] = i as u32 * 2654435761 + n as u32;
-                p[i] = i * -1001 + n;
-                q[i] = i * 77777 - o;
+                p[i] = (i * -1001 + n) as i32;
+                q[i] = (i * 77777 - o) as i32;
                 b[i] = (i * 40503 + o * 977) as u32;
                 c[i] = (i * 7 - n) as u32;
                 x[i] = (i - n) as f32 * 0.375;
@@ -51,7 +51,7 @@ fn main() {
             negw(&q[o + 2], &p[o], 77, n);
             fmix(&z[o], &x[o], &y[o + 1], 1.5, n);
             fneg(&y[o + 3], &x[o], n);
-            for (i32 i = 0; i < 48; i += 1) {
+            for (isize i = 0; i < 48; i += 1) {
                 h = h * 31 + c[i] as u64 + q[i] as u64;
                 h = h * 31 + bits32(z[i]) as u64 + bits32(y[i]) as u64;
             }

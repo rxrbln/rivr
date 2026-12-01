@@ -55,8 +55,8 @@ fn main() {
     e[11] = 0xffff_ffff_ffff_fffe; e[12] = 0xffff_ffff_ffff_ffff; e[13] = 0xc000_0000_0000_0000;
     e[14] = 0x0123_4567_89ab_cdef; e[15] = 1000000007; e[16] = 0x7fff_ffff; e[17] = 0x8000_0000;
     e[18] = 0x7fff_ffff_ffff_fffe; e[19] = 0x4000_0000_0000_0001;
-    for (i64 i = 0; i < 20; i += 1) {
-        for (i64 j = 0; j < 20; j += 1) {
+    for (isize i = 0; i < 20; i += 1) {
+        for (isize j = 0; j < 20; j += 1) {
             u64 n = e[i];
             u64 d = e[j];
             if d != 0 {
@@ -72,7 +72,7 @@ fn main() {
     }
     println(h as i64);
     // random operands of random lengths and divisors near powers of two
-    for (i64 k = 0; k < 20000; k += 1) {
+    for (isize k = 0; k < 20000; k += 1) {
         u64 n = rnd() >> (rnd() & 63);
         u64 d = rnd() >> (rnd() & 63);
         if d == 0 { d = (1 << (rnd() & 63)) + (rnd() & 7) - 4; }

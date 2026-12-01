@@ -14,8 +14,8 @@ fn *Node find(*Node n, i64 v) { while n != null && n.v != v { n = n.next; } n }
 fn i64 twice(i64 x) { x * 2 }
 fn i64 main() {
     if head != null || hook != null { return 1; }
-    i64 i = 0;
-    while i < 4 { pool[i].v = i + 9; pool[i].next = if i == 3 { null } else { &pool[i + 1] }; i += 1; }
+    isize i = 0;
+    while i < 4 { pool[i].v = i as i64 + 9; pool[i].next = if i == 3 { null } else { &pool[i + 1] }; i += 1; }
     head = &pool[0];
     if null == find(head, 12) { return 2; }
     if find(head, 13) != null { return 3; }

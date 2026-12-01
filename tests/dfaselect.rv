@@ -9,7 +9,7 @@
 fn i64 nums(*u8 s) {
     i64 state = 0;
     i64 n = 0;
-    for (i64 i = 0; s[i] != 0; i += 1) {
+    for (isize i = 0; s[i] != 0; i += 1) {
         u8 c = s[i];
         switch state {
         case 0: if c <= '9' { state = 2; n += 1; }

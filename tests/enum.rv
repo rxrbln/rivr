@@ -19,7 +19,7 @@ fn *u8 name(Color c) {
 
 fn main() {
     Color c = Color.Green;
-    i64 i = 0;
+    isize i = 0;
     while i < 4 { puts(name(c)); putc(' '); c = next(c); i += 1; }
     putc('\n');
     println(Mode.Auto as i64 + Mode.Max as i64);
@@ -32,7 +32,7 @@ fn main() {
     // the C sizes of the base types
     [2]Pixel ps;
     *u8 a = (&ps[0]) as *u8;
-    i64 k = 0;
+    isize k = 0;
     while &a[k] != (&ps[1]) as *u8 { k += 1; }
-    println(k);
+    println(k as i64);
 }

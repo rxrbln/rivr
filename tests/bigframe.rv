@@ -1,6 +1,6 @@
-fn i64 touch(*u8 p, i64 n) {
+fn i64 touch(*u8 p, isize n) {
     i64 s = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { s += p[i] as i64; i += 1; }
     return s;
 }

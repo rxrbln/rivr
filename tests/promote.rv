@@ -11,13 +11,13 @@ fn main() {
     f64 c = 2.0;
     i64 x = 1;
     i64 y = 2;
-    i64 i = 0;
+    isize i = 0;
     while i < 10 {
         set32(&a, a * 3 - 7);
         add8(&b, 3);
         if i & 1 == 1 { scale(&c); } else { swap(&x, &y); }
         swap(&x, &y);
-        x += i;
+        x += i as i64;
         i += 1;
     }
     println(a as i64);

@@ -12,8 +12,8 @@ fn main() {
     [14]u32 v;
     v[0] = 0; v[1] = 1; v[2] = 0xffffffff; v[3] = 7; v[4] = 0xfffffff9; v[5] = 0x7fffffff; v[6] = 0x80000000;
     v[7] = 0x80000001; v[8] = 3; v[9] = 0xfffffff6; v[10] = 0x12345678; v[11] = 0xedcba987; v[12] = 0xffff; v[13] = 0x10000;
-    for (i64 i = 0; i < 14; i += 1) {
-        for (i64 j = 0; j < 14; j += 1) {
+    for (isize i = 0; i < 14; i += 1) {
+        for (isize j = 0; j < 14; j += 1) {
             if v[j] == 0 { continue; }
             if v[i] == 0x80000000 && v[j] == 0xffffffff { mix(udiv(v[i], v[j])); mix(urem(v[i], v[j])); continue; }
             mix(sdiv(v[i] as i32, v[j] as i32) as u32); mix(srem(v[i] as i32, v[j] as i32) as u32);
@@ -22,7 +22,7 @@ fn main() {
         println(h as i64);
     }
     Rand r(11);
-    for (i64 k = 0; k < 20000; k += 1) {
+    for (isize k = 0; k < 20000; k += 1) {
         u32 a = r.next() as u32;
         u32 b = (r.next() >> (r.top(5) + 32)) as u32;
         if b == 0 { b = 1; }

@@ -14,11 +14,11 @@ fn i64 clamp(i64 x) {
     const auto y = if x > 9 { return 9; } else x;
     y * 2
 }
-fn i64 loop_sum(i64 n) {
+fn i64 loop_sum(isize n) {
     i64 s = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n {
-        s += if i % 2 == 0 { i } else { 0 - i };
+        s += if i % 2 == 0 { i as i64 } else { 0 - i as i64 };
         i += 1;
     }
     s

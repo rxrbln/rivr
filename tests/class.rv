@@ -57,8 +57,8 @@ fn i64 early(i64 k) {
 
 fn i64 loop() {
     trail = 0;
-    for (i64 i = 0; i < 4; i += 1) {
-        Counter c(i);
+    for (isize i = 0; i < 4; i += 1) {
+        Counter c(i as i64);
         if i == 1 { continue; }
         if i == 2 { break; }
     }

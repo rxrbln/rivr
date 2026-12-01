@@ -25,17 +25,17 @@ fn i64 walk(*Node p, i64 stop) {
     s
 }
 
-fn i64 get(*i64 p, i64 k) {
+fn i64 get(*i64 p, isize k) {
     if p == null { return -1; }
     p[k] * 7 + p[k + 1]
 }
 
 fn i64 id(i64 x) { x }
 
-fn i64 sums(*i64 p, i64 n) {
+fn i64 sums(*i64 p, isize n) {
     i64 s = 0;
     i64 t = 1;
-    for (i64 i = 0; i < n; i += 1) {
+    for (isize i = 0; i < n; i += 1) {
         i64 v = p[i];
         if v < 0 { t = id(t + v); continue; }
         s = s * 5 + v;

@@ -13,7 +13,7 @@ fn i64 overlap(*u8 p) {
     p[3] = 0x99;
     i64 w = *(p as *i64);
     i64 s = 0;
-    for (i64 k = 0; k < 8; k += 1) { s += w >> (8 * k) & 255; }
+    for (isize k = 0; k < 8; k += 1) { s += w >> (8 * k) & 255; }
     a * 10000 + s
 }
 fn i64 rebase(*i64 p, *i64 q) {

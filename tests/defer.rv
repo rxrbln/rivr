@@ -24,8 +24,8 @@ fn i64 early(i64 x) {
 
 fn i64 loops() {
     trail = 0;
-    for (i64 i = 0; i < 5; i += 1) {
-        defer note(i);
+    for (isize i = 0; i < 5; i += 1) {
+        defer note(i as i64);
         if i == 1 { continue; }
         if i == 3 { break; }
         note(7);

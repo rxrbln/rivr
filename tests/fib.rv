@@ -7,8 +7,8 @@ fn u64 fact(u64 n) {
     return n * fact(n - 1);
 }
 fn main() {
-    i64 i = 0;
-    while i <= 20 { print_i64(fib(i)); putc(' '); i += 1; }
+    isize i = 0;
+    while i <= 20 { print_i64(fib(i as i64)); putc(' '); i += 1; }
     putc('\n');
     print_u64(fact(20)); putc('\n');
     print_u64(fact(21)); putc('\n');

@@ -30,11 +30,11 @@ fn main() {
     s[0] = 0.0; s[1] = -0.0; s[2] = f64of(0x7ff0000000000000); s[3] = f64of(0xfff0000000000000);
     s[4] = f64of(0x7ff8000000000000); s[5] = f64of(1); s[6] = f64of(0x000fffffffffffff);
     s[7] = f64of(0x0010000000000000); s[8] = f64of(0x7fefffffffffffff); s[9] = 1.0; s[10] = -3.0; s[11] = 0.1;
-    for (i64 i = 0; i < 12; i += 1) { for (i64 j = 0; j < 12; j += 1) { check(s[i], s[j]); } }
+    for (isize i = 0; i < 12; i += 1) { for (isize j = 0; j < 12; j += 1) { check(s[i], s[j]); } }
     println(h as i64);
     Rand r(0x9e3779b97f4a7c15);
     h = 0;
-    for (i64 n = 0; n < 2000; n += 1) {
+    for (isize n = 0; n < 2000; n += 1) {
         check(f64of(r.next()), f64of(r.next()));
         check(gen(&r, 1, 2046), gen(&r, 1, 2046));
         check(gen(&r, 0, 60), gen(&r, 1000, 1100));
@@ -43,7 +43,7 @@ fn main() {
     }
     println(h as i64);
     h = 0;
-    for (i64 n = 0; n < 2000; n += 1) {
+    for (isize n = 0; n < 2000; n += 1) {
         u32 p = r.next() as u32;
         u32 q = (r.next() >> (r.next() % 32)) as u32;
         if q == 0 { q = 7; }
@@ -60,7 +60,7 @@ fn main() {
     h = 0;
     f64 s1 = f64of(23 << 52);
     f64 s2 = f64of(948 << 52);
-    for (i64 n = 0; n < 4000; n += 1) {
+    for (isize n = 0; n < 4000; n += 1) {
         f64 k = ((r.next() >> 54) * 2 + 1) as f64;
         f64 b = gen(&r, 1000, 1100);
         f64 a = k * b * s1 * s2;

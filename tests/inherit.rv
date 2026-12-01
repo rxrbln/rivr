@@ -81,7 +81,7 @@ fn i64 main() {
     if tagOf(&t) != 42 || tagOf(&u) != 3 { bad += 64; }
     [3]*Shape all = [&c, &d, &c];
     i64 sum = 0;
-    for (i64 i = 0; i < 3; i += 1) { sum += all[i].sides(); }
+    for (isize i = 0; i < 3; i += 1) { sum += all[i].sides(); }
     if sum != 9 { bad += 128; }
     42 - bad
 }

@@ -19,9 +19,9 @@ fn main() {
     println(close(d));
     println(open("/nonexistent/rivr", O_RDONLY, 0));
     *u8 p = alloc(100000);
-    for (i64 i = 0; i < 100000; i += 1) { p[i] = (i * 7) as u8; }
+    for (isize i = 0; i < 100000; i += 1) { p[i] = (i * 7) as u8; }
     i64 s = 0;
-    for (i64 i = 0; i < 100000; i += 1) { s += p[i] as i64; }
+    for (isize i = 0; i < 100000; i += 1) { s += p[i] as i64; }
     println(s);
     println(((p as usize) & 15) as i64);
     free(p);

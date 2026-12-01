@@ -13,14 +13,14 @@ fn P pick(bool b, P x, P y) {
 }
 fn Big fill(i64 n) {
     Big b;
-    i64 i = 0;
-    while i < 5 { b.v[i] = n * (i + 1); i += 1; }
+    isize i = 0;
+    while i < 5 { b.v[i] = n * (i as i64 + 1); i += 1; }
     b.tag = n as u8;
     b
 }
 fn i64 total(Big b) {
     i64 s = b.tag as i64;
-    i64 i = 0;
+    isize i = 0;
     while i < 5 { s += b.v[i]; i += 1; }
     s
 }
