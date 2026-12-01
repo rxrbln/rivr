@@ -2861,60 +2861,66 @@ three runs; g++ 16.1, clang++ 23):
 rivr's virtual calls (a load of the vtable pointer and the entry, an
 indirect call) run as fast as g++'s and clang++'s at `-O2`.
 
-### rivr, gcc and tcc
+### rivr, gcc, clang and tcc
 
 Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler
 without an optimizer) is installed, `make bench` builds the C side with it
 as well (`TCC` names it, empty skips it): `sha256.sh`, `dhrystone.sh` and
 `kernels.sh` add a tcc row, except for Richards (C++). The tcc build must
-compute the same results. tcc 0.9.27-32b5977 writes the offsets of its
+compute the same results. tcc 0.9.27-32b5977 wrote the offsets of its
 unwind entries into `.eh_frame` instead of the RELA addends, so every
-entry points at the start of `.text` and `ld` refuses the overlap; its
-objects are built with `-fno-asynchronous-unwind-tables`. One session on
-the Ryzen 9 9950X3D (gcc 16.1, tcc 0.9.27-32b5977), the better of two
-runs, rivr's and gcc's scalar code against tcc:
+entry pointed at the start of `.text` and `ld` refused the overlap (T2's
+package carries the fix, `eh-frame-rela.patch`); the benchmarks build tcc's
+objects with `-fno-asynchronous-unwind-tables`, so they link with either.
+One run each on the Ryzen 9 9950X3D (gcc 16.1, clang 23.1.2 by
+`CC=clang CXX=clang++`, tcc 0.9.27-32b5977), the scalar builds (`-O2`
+without vectorization; SHA-256's C build is plain `-O2`, its round
+function stays scalar) against tcc:
 
-| Ryzen 9 9950X3D | rivr `-O2` scalar | gcc `-O2` scalar | tcc | rivr vs tcc | gcc vs tcc |
-|-----------------|------------------:|-----------------:|----:|------------:|-----------:|
-| SHA-256 (MB/s) | 417.8 | 435.8 | 87.6 | 4.77x | 4.97x |
-| Dhrystone (DMIPS) | 168682 | 64524 | 18757 | 8.99x | 3.44x |
-| UTF-8 ascii (MB/s) | 5354 | 5370 | 2571 | 2.08x | 2.09x |
-| UTF-8 count | 3211 | 3510 | 1334 | 2.41x | 2.63x |
-| UTF-8 lead | 4620 | 4631 | 1761 | 2.62x | 2.63x |
-| UTF-8 latin1 | 5340 | 5345 | 1866 | 2.86x | 2.86x |
-| UTF-8 valid ASCII | 5360 | 5368 | 2569 | 2.09x | 2.09x |
-| UTF-8 valid mixed | 555 | 557 | 373 | 1.49x | 1.49x |
-| Adler-32 bytes (MB/s) | 5240 | 5228 | 1640 | 3.20x | 3.19x |
-| Adler-32 sums | 2766 | 3169 | 1062 | 2.60x | 2.98x |
-| image rgba-y (Mpixel/s) | 1730 | 2228 | 596 | 2.90x | 3.74x |
-| image planar-y | 1987 | 2170 | 978 | 2.03x | 2.22x |
-| image ycbcr | 684 | 835 | 355 | 1.93x | 2.35x |
-| image blend | 1822 | 1786 | 761 | 2.39x | 2.35x |
-| image adds | 3330 | 3758 | 250 | 13.32x | 15.03x |
-| image thresh | 3920 | 4625 | 313 | 12.52x | 14.78x |
-| image blur | 1129 | 1626 | 446 | 2.53x | 3.65x |
-| image sobel | 662 | 920 | 126 | 5.25x | 7.30x |
-| LINPACK 100 (MFLOPS) | 8358 | 8724 | 1846 | 4.53x | 4.73x |
-| LINPACK 100 unrolled | 8312 | 9478 | 2420 | 3.43x | 3.92x |
-| LINPACK 500 | 8785 | 8951 | 2169 | 4.05x | 4.13x |
-| LINPACK 500 unrolled | 9318 | 9637 | 2684 | 3.47x | 3.59x |
-| SciMark FFT (MFLOPS) | 4228 | 4560 | 1262 | 3.35x | 3.61x |
-| SciMark SOR | 1983 | 1985 | 1749 | 1.13x | 1.13x |
-| SciMark Monte Carlo | 1408 | 1944 | 299 | 4.71x | 6.50x |
-| SciMark sparse | 7253 | 7055 | 1642 | 4.42x | 4.30x |
-| SciMark LU | 8890 | 8717 | 2447 | 3.63x | 3.56x |
-| SciMark composite | 4753 | 4852 | 1480 | 3.21x | 3.28x |
-| CoreMark workloads (iter/s) | 50916 | 55127 | 14677 | 3.47x | 3.76x |
+| Ryzen 9 9950X3D | rivr `-O2` | gcc `-O2` | clang `-O2` | tcc | rivr vs tcc | gcc vs tcc | clang vs tcc |
+|-----------------|-----------:|----------:|------------:|----:|------------:|-----------:|-------------:|
+| SHA-256 (MB/s) | 414.2 | 434.9 | 447.4 | 87.4 | 4.74x | 4.98x | 5.12x |
+| Dhrystone (DMIPS) | 167758 | 64477 | 166642 | 18683 | 8.98x | 3.45x | 8.92x |
+| UTF-8 ascii (MB/s) | 5356 | 5365 | 5323 | 2420 | 2.21x | 2.22x | 2.20x |
+| UTF-8 count | 3341 | 3456 | 6195 | 1332 | 2.51x | 2.59x | 4.65x |
+| UTF-8 lead | 4637 | 4599 | 6169 | 1758 | 2.64x | 2.62x | 3.51x |
+| UTF-8 latin1 | 5340 | 5322 | 9993 | 1862 | 2.87x | 2.86x | 5.37x |
+| UTF-8 valid ASCII | 5355 | 5348 | 5313 | 2566 | 2.09x | 2.08x | 2.07x |
+| UTF-8 valid mixed | 554 | 498 | 550 | 353 | 1.57x | 1.41x | 1.56x |
+| Adler-32 bytes (MB/s) | 5198 | 5168 | 5324 | 1614 | 3.22x | 3.20x | 3.30x |
+| Adler-32 sums | 2736 | 3135 | 4786 | 1049 | 2.61x | 2.99x | 4.56x |
+| image rgba-y (Mpixel/s) | 1692 | 2140 | 1746 | 592 | 2.86x | 3.61x | 2.95x |
+| image planar-y | 1956 | 2076 | 1900 | 975 | 2.01x | 2.13x | 1.95x |
+| image ycbcr | 663 | 797 | 778 | 354 | 1.87x | 2.25x | 2.20x |
+| image blend | 1728 | 1711 | 1687 | 758 | 2.28x | 2.26x | 2.23x |
+| image adds | 3188 | 3523 | 4402 | 250 | 12.75x | 14.09x | 17.61x |
+| image thresh | 3644 | 4439 | 5314 | 312 | 11.68x | 14.23x | 17.03x |
+| image blur | 1104 | 1565 | 1589 | 444 | 2.49x | 3.52x | 3.58x |
+| image sobel | 648 | 885 | 401 | 126 | 5.14x | 7.02x | 3.18x |
+| LINPACK 100 (MFLOPS) | 8395 | 8692 | 9360 | 1844 | 4.55x | 4.71x | 5.08x |
+| LINPACK 100 unrolled | 8291 | 9416 | 8886 | 2452 | 3.38x | 3.84x | 3.62x |
+| LINPACK 500 | 8777 | 8922 | 9284 | 2173 | 4.04x | 4.11x | 4.27x |
+| LINPACK 500 unrolled | 9292 | 9641 | 9208 | 2685 | 3.46x | 3.59x | 3.43x |
+| SciMark FFT (MFLOPS) | 4227 | 4481 | 4482 | 1265 | 3.34x | 3.54x | 3.54x |
+| SciMark SOR | 1982 | 1985 | 3904 | 1736 | 1.14x | 1.14x | 2.25x |
+| SciMark Monte Carlo | 1406 | 1943 | 2109 | 294 | 4.78x | 6.61x | 7.17x |
+| SciMark sparse | 7062 | 7087 | 8421 | 1644 | 4.30x | 4.31x | 5.12x |
+| SciMark LU | 8739 | 8766 | 8263 | 2446 | 3.57x | 3.58x | 3.38x |
+| SciMark composite | 4683 | 4853 | 5436 | 1477 | 3.17x | 3.29x | 3.68x |
+| CoreMark workloads (iter/s) | 50798 | 55204 | 62977 | 14616 | 3.48x | 3.78x | 4.31x |
 
-Over the 27 rows without Dhrystone and the composite rivr's scalar
-code runs at 3.24x of tcc's in the geometric mean, gcc's at 3.55x: rivr
-at 0.91x of gcc. tcc keeps values in memory between statements and
-branches on every `if` (no selects: `adds` and `thresh` branch per pixel on
-random data), so it loses most where a loop's values
-fit in registers; SOR, bound by its loads, runs at 0.88x of the others.
-SHA-256's C build is `cc -O2` with vectorization (the round function
-stays scalar); Dhrystone's rivr row includes its compile-time evaluation
-(gcc `-O2 -fno-inline` makes 51409 DMIPS, 2.74x tcc).
+Over the 27 rows without Dhrystone and the composite, in the geometric
+mean, rivr's scalar code runs at 3.22x of tcc's, gcc's at 3.50x and
+clang's at 3.82x: rivr at 0.92x of gcc and 0.84x of clang. tcc keeps
+values in memory between statements and branches on every `if` (no
+selects: `adds` and `thresh` branch per pixel on random data). clang's
+scalar code unrolls the byte loops (UTF-8 `count`, `lead`, `latin1`,
+Adler-32 `sums`) and runs SOR at twice the others with `mulsd` and
+`addsd` only; its Sobel runs at 0.45x of gcc's. Dhrystone's rivr row
+includes its compile-time evaluation, as does clang's (gcc `-O2
+-fno-inline` makes 50116 DMIPS, 2.68x tcc). With vectorization, clang
+`-O2` runs SciMark's Monte Carlo at 529 MFLOPS, a quarter of its scalar
+build.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 

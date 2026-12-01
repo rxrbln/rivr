@@ -66,7 +66,8 @@ for S in $SUITES; do
 	cbuild -O2 o2 || exit 1
 	cbuild "-O3 $NATIVE" o3 || exit 1
 	# tcc, where installed, for the C suites; without unwind tables (0.9.27-32b5977
-	# puts the FDE offsets into .eh_frame, not the RELA addends) and GNU-stack notes
+	# put the FDE offsets into .eh_frame, not the RELA addends, until T2's
+	# eh-frame-rela.patch) and GNU-stack notes
 	tcc= tobj=
 	if [ -n "$TCC" ] && [ ! -f tests/bench/${S}k.cpp ]; then
 		cbuild -fno-asynchronous-unwind-tables t $TCC || exit 1
