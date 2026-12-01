@@ -16,9 +16,7 @@
   void p##blur3x3(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t); \
   void p##sobel(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t);
 DECL()
-DECL(s_)
-DECL(o2_)
-DECL(o3_)
+C_BUILDS(C_DECL)
 
 struct Impl {
   const char* name;
@@ -50,12 +48,12 @@ static void run(const struct Impl* m, int k, uint8_t (*o)[N]) {
 }
 
 int main(int argc, char** argv) {
-  struct Impl impls[4] = {IMPL(argc > 1 ? argv[1] : "rivr", ), IMPL(cNames[0], s_), IMPL(cNames[1], o2_), IMPL(cNames[2], o3_)};
+  struct Impl impls[NBUILDS] = {IMPL(argc > 1 ? argv[1] : "rivr", ), C_BUILDS(C_IMPL)};
   for (int i = 0; i < 4 * N; i++) rgba[i] = rnd() >> 8;
   for (int p = 0; p < 3; p++)
     for (int i = 0; i < N; i++) plane[p][i] = rnd() >> 8;
   for (int k = 0; k < KERNELS; k++)
-    for (int m = 1; m < 4; m++) {
+    for (int m = 1; m < NBUILDS; m++) {
       memset(out, 0, sizeof out);
       memset(ref, 0, sizeof ref);
       run(&impls[0], k, out);
@@ -69,7 +67,7 @@ int main(int argc, char** argv) {
   if (c)
     printf("%-22s %8s %8s %8s %8s %8s %8s %8s %8s  (Mpixel/s)\n", "", "rgba-y", "planar-y", "ycbcr", "blend", "adds",
            "thresh", "blur", "sobel");
-  for (int m = 0; m < (c ? 4 : 1); m++) {
+  for (int m = 0; m < (c ? NBUILDS : 1); m++) {
     printf("%-22s", impls[m].name);
     for (int k = 0; k < KERNELS; k++) {
       double t = BEST(for (int r = 0; r < REPS; r++) run(&impls[m], k, out));

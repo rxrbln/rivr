@@ -1,7 +1,7 @@
 #!/bin/bash
 # rivr - make bench on $REMOTE (user@host): rivr's code is built here for
 # that machine's target, the C side and the runs happen there (on CPU
-# $PIN when set, taskset), C by $CC (default gcc)
+# $PIN when set, taskset), C by $CC (default gcc) and tcc where installed
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 RIVR=${RIVR:-build/rivr}
@@ -31,10 +31,10 @@ for S in $SUITES; do
 	for x in tests/bench/${S}k.c tests/bench/${S}k.h tests/bench/${S}k.cpp; do [ -f $x ] && cp $x $D/tests/bench/; done
 	[ -d tests/bench/$S ] && cp -r tests/bench/$S $D/tests/bench/
 done
-cp tests/bench/sha256.c tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
+cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
-	$CC -O2 -Wall -o sha256 tests/bench/sha256.c sha256-rv.o -lcrypto && ${PIN:+taskset -c $PIN} ./sha256 &&
+	CC=$CC RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
 	CC=$CC RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' tests/bench/dhrystone.sh &&
 	CC=$CC CXX=$CXX RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

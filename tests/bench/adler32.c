@@ -11,11 +11,11 @@
   uint32_t p##adler32_bytes(uint32_t, const uint8_t*, ptrdiff_t); \
   uint32_t p##adler32_sums(uint32_t, const uint8_t*, ptrdiff_t);
 DECL()
-DECL(s_)
-DECL(o2_)
-DECL(o3_)
+C_BUILDS(C_DECL)
 
 typedef uint32_t (*Fn)(uint32_t, const uint8_t*, ptrdiff_t);
+struct Impl { const char* name; Fn bytes, sums; };
+#define IMPL(name, p) {name, p##adler32_bytes, p##adler32_sums}
 enum { N = 1 << 20, REPS = 64 };
 static uint8_t data[N];
 
@@ -35,21 +35,16 @@ static void row(const char* name, Fn classic, Fn sums) {
 int main(int argc, char** argv) {
   for (int i = 0; i < N; i++) data[i] = rnd() >> 8;
   uint32_t want = zlibAdler(1, data, N);
-  Fn all[8] = {adler32_bytes, adler32_sums, s_adler32_bytes, s_adler32_sums, o2_adler32_bytes, o2_adler32_sums, o3_adler32_bytes,
-              o3_adler32_sums};
-  for (int k = 0; k < 8; k++)
-    if (all[k](1, data, N) != want || all[k](1, data + 3, N - 7) != zlibAdler(1, data + 3, N - 7)) {
-      fprintf(stderr, "adler32: build %d differs from zlib\n", k);
+  struct Impl impls[NBUILDS + 1] = {IMPL(argc > 1 ? argv[1] : "rivr", ), C_BUILDS(C_IMPL) {"zlib", zlibAdler, 0}};
+  for (int m = 0; m < NBUILDS; m++)
+    for (int k = 0; k < 2; k++) {
+      Fn f = k ? impls[m].sums : impls[m].bytes;
+      if (f(1, data, N) == want && f(1, data + 3, N - 7) == zlibAdler(1, data + 3, N - 7)) continue;
+      fprintf(stderr, "adler32: %s %s differs from zlib\n", impls[m].name, k ? "sums" : "bytes");
       return 1;
     }
   int c = argc > 2 && !strcmp(argv[2], "c");
   if (c) printf("%-22s %8s %8s  (MB/s)\n", "", "bytes", "sums");
-  row(argc > 1 ? argv[1] : "rivr", adler32_bytes, adler32_sums);
-  if (c) {
-    row(cNames[0], s_adler32_bytes, s_adler32_sums);
-    row(cNames[1], o2_adler32_bytes, o2_adler32_sums);
-    row(cNames[2], o3_adler32_bytes, o3_adler32_sums);
-    row("zlib", zlibAdler, 0);
-  }
+  for (int m = 0; m < (c ? NBUILDS + 1 : 1); m++) row(impls[m].name, impls[m].bytes, impls[m].sums);
   return 0;
 }

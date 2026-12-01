@@ -13,9 +13,7 @@
   void p##latin1_utf16(uint16_t*, const uint8_t*, ptrdiff_t); \
   ptrdiff_t p##utf8_valid(const uint8_t*, ptrdiff_t);
 DECL()
-DECL(s_)
-DECL(o2_)
-DECL(o3_)
+C_BUILDS(C_DECL)
 
 struct Impl {
   const char* name;
@@ -25,6 +23,7 @@ struct Impl {
   void (*latin1)(uint16_t*, const uint8_t*, ptrdiff_t);
   ptrdiff_t (*valid)(const uint8_t*, ptrdiff_t);
 };
+#define IMPL(name, p) {name, p##utf8_ascii, p##utf8_count, p##utf8_lead, p##latin1_utf16, p##utf8_valid}
 
 enum { N = 1 << 20, REPS = 64 };
 static uint8_t ascii[N], mixed[N], out8[N];
@@ -83,21 +82,16 @@ static const char* differs(const struct Impl* a, const struct Impl* b) {
 }
 
 int main(int argc, char** argv) {
-  struct Impl impls[4] = {
-    {argc > 1 ? argv[1] : "rivr", utf8_ascii, utf8_count, utf8_lead, latin1_utf16, utf8_valid},
-    {cNames[0], s_utf8_ascii, s_utf8_count, s_utf8_lead, s_latin1_utf16, s_utf8_valid},
-    {cNames[1], o2_utf8_ascii, o2_utf8_count, o2_utf8_lead, o2_latin1_utf16, o2_utf8_valid},
-    {cNames[2], o3_utf8_ascii, o3_utf8_count, o3_utf8_lead, o3_latin1_utf16, o3_utf8_valid},
-  };
+  struct Impl impls[NBUILDS] = {IMPL(argc > 1 ? argv[1] : "rivr", ), C_BUILDS(C_IMPL)};
   fill();
-  for (int m = 1; m < 4; m++)
+  for (int m = 1; m < NBUILDS; m++)
     if (differs(&impls[0], &impls[m])) {
       fprintf(stderr, "%s: %s differs from %s\n", impls[0].name, differs(&impls[0], &impls[m]), impls[m].name);
       return 1;
     }
   int all = argc > 2 && !strcmp(argv[2], "c");
   if (all) printf("%-22s %8s %8s %8s %8s %8s %8s  (MB/s)\n", "", "ascii", "count", "lead", "latin1", "valid-a", "valid-m");
-  for (int m = 0; m < (all ? 4 : 1); m++) {
+  for (int m = 0; m < (all ? NBUILDS : 1); m++) {
     printf("%-22s", impls[m].name);
     for (int k = 0; k < 6; k++) printf(" %8.0f", rate(&impls[m], k));
     printf("\n");

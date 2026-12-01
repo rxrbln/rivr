@@ -1,6 +1,8 @@
 // rivr - shared parts of the kernel benchmark drivers: the clock, the data
 // generator, the best of 5 runs, and the C builds of the kernels (s_ -O2
-// without vectorization, o2_ -O2, o3_ -O3 -march=native)
+// without vectorization, o2_ -O2, o3_ -O3 -march=native, with BENCH_TCC t_
+// by tcc); a driver declares them with C_BUILDS(C_DECL), its DECL(prefix),
+// and lists them after rivr's with C_BUILDS(C_IMPL), its IMPL(name, prefix)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -10,7 +12,17 @@
 #include <string.h>
 #include <time.h>
 
-static const char* const cNames[3] = {"C -O2 scalar", "C -O2", "C -O3 -march=native"};
+#ifdef BENCH_TCC
+#define C_TCC(X) X(t_, "tcc")
+#else
+#define C_TCC(X)
+#endif
+#define C_BUILDS(X) X(s_, "C -O2 scalar") X(o2_, "C -O2") X(o3_, "C -O3 -march=native") C_TCC(X)
+#define C_DECL(p, name) DECL(p)
+#define C_IMPL(p, name) IMPL(name, p),
+#define C_ONE(p, name) +1
+// rivr's build and the C builds; the C -O2 build is the reference, at 2
+enum { NBUILDS = 1 C_BUILDS(C_ONE), REF = 2 };
 
 static double now(void) {
   struct timespec t;

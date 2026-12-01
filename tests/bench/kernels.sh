@@ -4,7 +4,8 @@
 # vectorization, -O2 and -O3 -march=native, or the ISA the compiler and
 # /proc/cpuinfo agree on): rivr scalar, with its
 # baseline vector unit and each extension of EXTS (default: x64 avx2
-# avx512, arm64 sve sve2, rv64 v); on the host or, with RIVR_OBJ_DIR,
+# avx512, arm64 sve sve2, rv64 v) and the C side by $TCC (default tcc where
+# installed); on the host or, with RIVR_OBJ_DIR,
 # from objects built already (RIVR_OBJ_DIR/SUITE/rivr-*.o, tests/bench/remote.sh)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -28,6 +29,7 @@ native() {
 }
 NATIVE=${NATIVE-$(native)}
 PIN_CMD=${PIN:+taskset -c $PIN}
+TCC=${TCC-$(command -v tcc)}
 for S in $SUITES; do
 	mkdir -p $D/$S
 	if [ -z "$RIVR_OBJ_DIR" ]; then
@@ -35,6 +37,7 @@ for S in $SUITES; do
 		case $T in x64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
 		# a suite's rivr sources: its flags line (libraries it needs) and itself
 		src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
+		rm -f $D/$S/rivr-*.o
 		$RIVR $OPT --no-feature vec -c $src -o $D/$S/rivr-scalar.o || exit 1
 		$RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1
 		for e in $X; do $RIVR $OPT --target-ext $e -c $src -o $D/$S/rivr-$e.o || exit 1; done
@@ -45,6 +48,7 @@ for S in $SUITES; do
 	# a suite's C side: tests/bench/SUITEk.c, or the files of tests/bench/SUITE
 	# with the names of tests/bench/SUITEk.h (an archive)
 	cbuild() {
+		local CC=${3:-$CC}
 		if [ -d tests/bench/$S ]; then
 			rm -f $D/$S/c-$2.o
 			for c in tests/bench/$S/*.c; do
@@ -61,13 +65,20 @@ for S in $SUITES; do
 	cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
 	cbuild -O2 o2 || exit 1
 	cbuild "-O3 $NATIVE" o3 || exit 1
+	# tcc, where installed, for the C suites; without unwind tables (0.9.27-32b5977
+	# puts the FDE offsets into .eh_frame, not the RELA addends) and GNU-stack notes
+	tcc= tobj=
+	if [ -n "$TCC" ] && [ ! -f tests/bench/${S}k.cpp ]; then
+		cbuild -fno-asynchronous-unwind-tables t $TCC || exit 1
+		tcc="-DBENCH_TCC -z noexecstack" tobj=$D/$S/c-t.o
+	fi
 	libs=
 	[ $S = adler32 ] && libs=-lz
 	[ $S = linpack ] || [ $S = scimark ] && libs=-lm
 	first=c
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)
-		$CC -O2 -Itests/bench -o $D/$S/$n tests/bench/$S.c $o $D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $libs || exit 1
+		$CC -O2 -Itests/bench $tcc -o $D/$S/$n tests/bench/$S.c $o $D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $tobj $libs || exit 1
 		$PIN_CMD $D/$S/$n "${n/-/ $OPT }" $first || exit 1
 		first=
 	done

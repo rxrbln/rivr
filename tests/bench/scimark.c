@@ -14,17 +14,15 @@
 typedef struct { int m[17], seed, i, j, haveRange; double left, right, width; } Rnd;
 
 // sizes and counts ptrdiff_t in both, rivr's isize
-#define DECL(p, fft, inv, sor, mc, sp, lu, copy) \
+#define DECLN(p, fft, inv, sor, mc, sp, lu, copy) \
   void p##fft(ptrdiff_t, double*); void p##inv(ptrdiff_t, double*); \
   void p##sor(ptrdiff_t, ptrdiff_t, double, double**, ptrdiff_t); double p##mc(ptrdiff_t); \
   void p##sp(ptrdiff_t, double*, double*, int*, int*, double*, ptrdiff_t); \
   int p##lu(ptrdiff_t, ptrdiff_t, double**, int*); void p##copy(ptrdiff_t, ptrdiff_t, double**, double**);
-DECL(, fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult, lu_factor, array2d_copy)
-#define CDECL(p) DECL(p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, SparseCompRow_matmult, LU_factor, \
+DECLN(, fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult, lu_factor, array2d_copy)
+#define DECL(p) DECLN(p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, SparseCompRow_matmult, LU_factor, \
                       Array2D_double_copy)
-CDECL(s_)
-CDECL(o2_)
-CDECL(o3_)
+C_BUILDS(C_DECL)
 Rnd* o2_new_Random_seed(int);
 double o2_Random_nextDouble(Rnd*);
 
@@ -38,8 +36,8 @@ struct Impl {
   int (*lu)(ptrdiff_t, ptrdiff_t, double**, int*);
   void (*copy)(ptrdiff_t, ptrdiff_t, double**, double**);
 };
-#define IMPL(name, p, a, b, c, d, e, f, g) {name, p##a, p##b, p##c, p##d, p##e, p##f, p##g}
-#define CIMPL(name, p) IMPL(name, p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, \
+#define IMPLN(name, p, a, b, c, d, e, f, g) {name, p##a, p##b, p##c, p##d, p##e, p##f, p##g}
+#define IMPL(name, p) IMPLN(name, p, FFT_transform, FFT_inverse, SOR_execute, MonteCarlo_integrate, \
                             SparseCompRow_matmult, LU_factor, Array2D_double_copy)
 
 enum { FFTN = 1024, SORN = 100, SPN = 1000, SPNZ = 5000, LUN = 100 };
@@ -116,10 +114,10 @@ static int differs(const struct Impl* m, const struct Impl* ref) {
 }
 
 int main(int argc, char** argv) {
-  struct Impl impls[4] = {
-    IMPL(argc > 1 ? argv[1] : "rivr", , fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult,
-         lu_factor, array2d_copy),
-    CIMPL(cNames[0], s_), CIMPL(cNames[1], o2_), CIMPL(cNames[2], o3_)};
+  struct Impl impls[NBUILDS] = {
+    IMPLN(argc > 1 ? argv[1] : "rivr", , fft_transform, fft_inverse, sor_execute, montecarlo_integrate, sparse_matmult,
+          lu_factor, array2d_copy),
+    C_BUILDS(C_IMPL)};
   // SciMark's data in its order, from its generator
   Rnd* R = o2_new_Random_seed(101010);
   for (int i = 0; i < 2 * FFTN; i++) fft0[i] = o2_Random_nextDouble(R);
@@ -137,13 +135,13 @@ int main(int argc, char** argv) {
   for (int i = 0; i < SORN; i++) sorRows[i] = &sorg[SORN * i];
   for (int i = 0; i < LUN; i++) { luA[i] = &lua[LUN * i]; luLU[i] = &lulu[LUN * i]; }
   int c = argc > 2 && !strcmp(argv[2], "c");
-  for (int m = 0; m < (c ? 4 : 1); m++)
-    if (m != 2 && differs(&impls[m], &impls[2]) >= 0) {
-      fprintf(stderr, "%s: %s differs from %s\n", impls[m].name, kernels[differs(&impls[m], &impls[2])], impls[2].name);
+  for (int m = 0; m < (c ? NBUILDS : 1); m++)
+    if (m != REF && differs(&impls[m], &impls[REF]) >= 0) {
+      fprintf(stderr, "%s: %s differs from %s\n", impls[m].name, kernels[differs(&impls[m], &impls[REF])], impls[REF].name);
       return 1;
     }
   if (c) printf("%-22s %8s %8s %8s %8s %8s %9s  (MFLOPS)\n", "", "FFT", "SOR", "MC", "sparse", "LU", "composite");
-  for (int m = 0; m < (c ? 4 : 1); m++) {
+  for (int m = 0; m < (c ? NBUILDS : 1); m++) {
     printf("%-22s", impls[m].name);
     double sum = 0;
     for (int k = 0; k < 5; k++) {

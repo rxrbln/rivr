@@ -1,5 +1,6 @@
 #!/bin/bash
-# rivr - Dhrystone 2.1: the rivr port against gcc, best of three runs;
+# rivr - Dhrystone 2.1: the rivr port against gcc and tcc (where installed),
+# best of three runs;
 # RIVR_EXE is a port built already (for another machine), PIN a CPU to run on
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -19,6 +20,9 @@ fi
 $CC -O2 -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc-noinline || exit 1
 $CC -O2 -fno-inline -w -DRUNS=$RUNS -DBYTE_STR tests/bench/dhrystone.c -o $D/dhry-cc-bytestr || exit 1
+TCC=${TCC-$(command -v tcc)}
+tcc=
+[ -n "$TCC" ] && { $TCC -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-tcc || exit 1; tcc=tcc:dhry-tcc; }
 
 best() {
 	local b=0
@@ -37,7 +41,7 @@ best() {
 ref=$(best $D/dhry-cc) || exit 1
 printf "%-22s %10s %12s %8s %8s\n" "" "ms" "Dhry/s" "DMIPS" "vs $CC"
 for p in "rivr $OPT:dhry-rivr" "$CC -O2:dhry-cc" "$CC -O2 -fno-inline:dhry-cc-noinline" \
-	"  + byte string loops:dhry-cc-bytestr"; do
+	"  + byte string loops:dhry-cc-bytestr" $tcc; do
 	t=$(best $D/${p#*:}) || exit 1
 	awk -v n="${p%%:*}" -v t=$t -v r=$RUNS -v ref=$ref 'BEGIN {
 		d = r / (t / 1e9); printf "%-22s %10.1f %12.0f %8.0f %7.2fx\n", n, t / 1e6, d, d / 1757, ref / t }'

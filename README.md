@@ -2078,7 +2078,7 @@ build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and r
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
-make bench            # SHA-256 against C and OpenSSL, Dhrystone against gcc
+make bench            # SHA-256 against C and OpenSSL, Dhrystone and the kernels against gcc and tcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
 
@@ -2260,8 +2260,9 @@ constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
 million `a` included) and a digest over all message lengths up to 200
 bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O2`) and
-links it into `tests/bench/sha256.c`. That driver contains the same
-algorithm in portable C, built with `cc -O2`, and also calls OpenSSL's
+links it into `tests/bench/sha256.c` (`tests/bench/sha256.sh`). That driver
+runs the same algorithm in portable C (`tests/bench/sha256k.c`), built with
+`cc -O2` and with tcc where installed, and also calls OpenSSL's
 `EVP_Digest`. It first checks that all digests agree for every length up to
 1 KiB and for the whole buffer, then reports the best of 5 runs over
 64 MiB.
@@ -2404,9 +2405,9 @@ Dhrystone and Richards within the run to run variation.
 ### AArch64
 
 `REMOTE=user@host make bench` builds rivr's code here for the remote
-machine's target, the C side there (`CC`, default gcc), and runs both
-there, on CPU `PIN` when set (`taskset`); `SUITES` limits the kernel
-suites. On a Cortex-A720 (2.6 GHz,
+machine's target, the C side there (`CC`, default gcc, and tcc where
+installed), and runs both there, on CPU `PIN` when set (`taskset`); `SUITES`
+limits the kernel suites. On a Cortex-A720 (2.6 GHz,
 pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |
@@ -2859,6 +2860,61 @@ three runs; g++ 16.1, clang++ 23):
 
 rivr's virtual calls (a load of the vtable pointer and the entry, an
 indirect call) run as fast as g++'s and clang++'s at `-O2`.
+
+### rivr, gcc and tcc
+
+Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler
+without an optimizer) is installed, `make bench` builds the C side with it
+as well (`TCC` names it, empty skips it): `sha256.sh`, `dhrystone.sh` and
+`kernels.sh` add a tcc row, except for Richards (C++). The tcc build must
+compute the same results. tcc 0.9.27-32b5977 writes the offsets of its
+unwind entries into `.eh_frame` instead of the RELA addends, so every
+entry points at the start of `.text` and `ld` refuses the overlap; its
+objects are built with `-fno-asynchronous-unwind-tables`. One session on
+the Ryzen 9 9950X3D (gcc 16.1, tcc 0.9.27-32b5977), the better of two
+runs, rivr's and gcc's scalar code against tcc:
+
+| Ryzen 9 9950X3D | rivr `-O2` scalar | gcc `-O2` scalar | tcc | rivr vs tcc | gcc vs tcc |
+|-----------------|------------------:|-----------------:|----:|------------:|-----------:|
+| SHA-256 (MB/s) | 417.8 | 435.8 | 87.6 | 4.77x | 4.97x |
+| Dhrystone (DMIPS) | 168682 | 64524 | 18757 | 8.99x | 3.44x |
+| UTF-8 ascii (MB/s) | 5354 | 5370 | 2571 | 2.08x | 2.09x |
+| UTF-8 count | 3211 | 3510 | 1334 | 2.41x | 2.63x |
+| UTF-8 lead | 4620 | 4631 | 1761 | 2.62x | 2.63x |
+| UTF-8 latin1 | 5340 | 5345 | 1866 | 2.86x | 2.86x |
+| UTF-8 valid ASCII | 5360 | 5368 | 2569 | 2.09x | 2.09x |
+| UTF-8 valid mixed | 555 | 557 | 373 | 1.49x | 1.49x |
+| Adler-32 bytes (MB/s) | 5240 | 5228 | 1640 | 3.20x | 3.19x |
+| Adler-32 sums | 2766 | 3169 | 1062 | 2.60x | 2.98x |
+| image rgba-y (Mpixel/s) | 1730 | 2228 | 596 | 2.90x | 3.74x |
+| image planar-y | 1987 | 2170 | 978 | 2.03x | 2.22x |
+| image ycbcr | 684 | 835 | 355 | 1.93x | 2.35x |
+| image blend | 1822 | 1786 | 761 | 2.39x | 2.35x |
+| image adds | 3330 | 3758 | 250 | 13.32x | 15.03x |
+| image thresh | 3920 | 4625 | 313 | 12.52x | 14.78x |
+| image blur | 1129 | 1626 | 446 | 2.53x | 3.65x |
+| image sobel | 662 | 920 | 126 | 5.25x | 7.30x |
+| LINPACK 100 (MFLOPS) | 8358 | 8724 | 1846 | 4.53x | 4.73x |
+| LINPACK 100 unrolled | 8312 | 9478 | 2420 | 3.43x | 3.92x |
+| LINPACK 500 | 8785 | 8951 | 2169 | 4.05x | 4.13x |
+| LINPACK 500 unrolled | 9318 | 9637 | 2684 | 3.47x | 3.59x |
+| SciMark FFT (MFLOPS) | 4228 | 4560 | 1262 | 3.35x | 3.61x |
+| SciMark SOR | 1983 | 1985 | 1749 | 1.13x | 1.13x |
+| SciMark Monte Carlo | 1408 | 1944 | 299 | 4.71x | 6.50x |
+| SciMark sparse | 7253 | 7055 | 1642 | 4.42x | 4.30x |
+| SciMark LU | 8890 | 8717 | 2447 | 3.63x | 3.56x |
+| SciMark composite | 4753 | 4852 | 1480 | 3.21x | 3.28x |
+| CoreMark workloads (iter/s) | 50916 | 55127 | 14677 | 3.47x | 3.76x |
+
+Over the 27 rows without Dhrystone and the composite rivr's scalar
+code runs at 3.24x of tcc's in the geometric mean, gcc's at 3.55x: rivr
+at 0.91x of gcc. tcc keeps values in memory between statements and
+branches on every `if` (no selects: `adds` and `thresh` branch per pixel on
+random data), so it loses most where a loop's values
+fit in registers; SOR, bound by its loads, runs at 0.88x of the others.
+SHA-256's C build is `cc -O2` with vectorization (the round function
+stays scalar); Dhrystone's rivr row includes its compile-time evaluation
+(gcc `-O2 -fno-inline` makes 51409 DMIPS, 2.74x tcc).
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
