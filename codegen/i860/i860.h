@@ -47,6 +47,12 @@ enum Op : u16 {
   PFADD, PFSUB, PFMUL,
   FNEG, FABS,                    // d, a; imm 1 single (the sign bit through r31)
   FCVTSD, FCVTDS,                // d, a: single to double, double to single
+  // vectors of two lanes in a pair, each half on its own: words by the
+  // graphics unit (fiadd.ss, fisub.ss), singles by the adder and
+  // multiplier; imm 1 the high half (then d also a use, as its low stays)
+  VADD32, VSUB32, VFADD, VFSUB, VFMUL,  // d, a, b
+  VSPLATF,                       // d, a: a single into the half
+  VFNEG,                         // d, a: both lanes negated
   FTRUNC,                        // d (pair), a; imm 1 single: the integer in d's low word
   // compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
   // CmpKind | branch when CC set << 4 | single << 5

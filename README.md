@@ -79,7 +79,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
-| `i860` | Intel i860XR, little endian, scalar FPU | Linux/i860 (the port's gcc), static ELF32, objects |
+| `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
 | `avr` | 8-bit AVR, the ATmega2560 (avr6), 16-bit words in register pairs, freestanding (proof of concept) | avr-gcc's, static ELF32 with a startup stub, no floats yet |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
@@ -1886,6 +1886,24 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   steps (a pair one, as MAME charges it): LINPACK -3.1% (the pipelined
   daxpy kernel 8 pairs for 10 instructions), SciMark -1.3%; the rest have
   no such loops with FP instructions.
+- Vectors (`FT_VEC`, 8 bytes aligned to 8, in FP pairs: `fld.d`, `fst.d`):
+  only what is exactly lane-wise. Word lanes add, subtract and negate by
+  the graphics unit's `fiadd.ss`/`fisub.ss`, one per half (each half its
+  own instruction, the high one keeping the low half), single lanes add,
+  subtract and multiply by `fadd.ss`, `fsub.ss`, `fmul.ss` per half,
+  negate through the sign bits; splats by `ixfr` and `ixfr.h`, or
+  `fiadd.ss` with f0 into both halves. Not lane-wise, so not used:
+  `fiadd.dd`/`fisub.dd` (one 64-bit lane: on a 32-bit target the
+  legalized 64-bit integers never reach the vectorizer), `faddp` and
+  `faddz` (a 64-bit sum whose carries cross the pixels, feeding MERGE),
+  `form` (OR with MERGE), `fzchks`/`fzchkl` (the unsigned minimum of
+  16 or 32-bit lanes, which the vector IR does not have, setting PM and
+  clearing MERGE), `pst.d` (stores the pixels PM selects); there are no
+  lane-wise logical operations, shifts, products of words or compares,
+  nor any of 8 or 16-bit lanes. Executed instructions of two loops of
+  4096 words and singles (add, saxpy): -30%; the vector test -0.08%;
+  `tests/vecpair.rv` (lengths 0 to 19, aligned and misaligned) +0.6%, its
+  loops too short for the alignment and overlap checks.
 - Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
   word of the product of the low words), `fxfr`; constants of up to 4
   signed digits as shifts and adds. `MulHU` (division by constants) from
@@ -3351,7 +3369,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   short temporaries of legalized 64-bit code (`__udivdi3`'s loop) get a
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
-- i860, current scope: dual-instruction mode only for single block `bla`
+- i860, current scope: vectors of two 32-bit lanes (word additions,
+  single arithmetic), the unrolled vector loops not in dual mode (no
+  `bla`); dual-instruction mode only for single block `bla`
   loops of one-word instructions; the pipelined loops
   use neither `pfld` (cache bypassing loads, which pay off on arrays
   beyond the 8 KB cache) nor the dual operations (`pfam`, `pfsm` with KR,

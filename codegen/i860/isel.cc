@@ -333,8 +333,54 @@ struct Sel : ISel {
     }
   }
 
+  // vectors of 8 bytes in FP pairs: two words or two singles, one a half
+  u8 cls(Inst* i) override { return isVecTy(i->ty) || isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  // a lane operation as its low half and its high half, which keeps the low
+  void halves(u16 op, u32 d, u32 a, u32 b) {
+    MInst lo = mR(op, d, a, b);
+    put(lo);
+    MInst hi = lo;
+    hi.imm = 1;
+    hi.nu = 3;
+    hi.r[3] = d;
+    put(hi);
+  }
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    bool fl = isVecFloat(i->op == ::Op::VStore ? b->ty : i->ty);
+    switch (i->op) {
+    case ::Op::VLoad: { MInst m = mI(FLDD, v(i), 0, 0); addrMode(a, m, 1, 8); put(m); break; }
+    case ::Op::VStore: { MInst m = mS(FSTD, 0, reg(b), 0); addrMode(a, m, 0, 8); put(m); break; }
+    case ::Op::VSplat: {
+      u32 x = reg(a);
+      if (fl) {
+        put(mI(VSPLATF, v(i), x, 0));
+        MInst hi = mR(VSPLATF, v(i), x, v(i));
+        hi.imm = 1;
+        put(hi);
+        break;
+      }
+      put(mI(IXFR, v(i), x, 0));
+      put(mR(IXFRH, v(i), x, v(i)));
+      break;
+    }
+    case ::Op::Add: case ::Op::Sub: { u32 ra = reg(a), rb = reg(b); halves(i->op == ::Op::Add ? VADD32 : VSUB32, v(i), ra, rb); break; }
+    case ::Op::Neg: halves(VSUB32, v(i), F0, reg(a)); break;
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: {
+      static const u16 ops[] = {VFADD, VFSUB, VFMUL};
+      u32 ra = reg(a), rb = reg(b);
+      halves(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
+      break;
+    }
+    case ::Op::FNeg: put(mI(VFNEG, v(i), reg(a), 0)); break;
+    case ::Op::Phi: put(mI(P_FMV, v(i), tmp(i), 0)); break;
+    default: fatal("internal: no i860 form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore) fatal("internal: no vector unit on this target");
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) { vinst(i); return; }
     if (prime && i == i->bb->term()) {
       put(mR(BLAP, cnt, step, cnt));
       prime = false;

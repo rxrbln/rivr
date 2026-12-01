@@ -13,7 +13,7 @@ static const char* names[] = {
   "ld.b", "ld.s", "ld.l", "ld.bu", "ld.su", "fld.l", "fld.d", "ld.l",
   "st.b", "st.s", "st.l", "fst.l", "fst.d",
   "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "pfadd", "pfsub", "pfmul", "fneg", "fabs",
-  "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
+  "fmov.sd", "fmov.ds", "vadd32", "vsub32", "vfadd", "vfsub", "vfmul", "vsplatf", "vfneg", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
   "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi", "nop", "fnop", "dual.in",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
@@ -32,7 +32,15 @@ I860::I860() {
   abiExt = ABI_EXT_NONE;
   // multiplication through the FP unit (fmlow), constant products as
   // shifts and adds; no division, square root or FP division instructions
-  features = FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP | FT_INDEXED;
+  features = FT_MUL | FT_ROT32 | FT_FMOVE | FT_CLOOP | FT_INDEXED | FT_VEC;
+  // vectors of 8 aligned bytes in FP pairs, each half on its own: word
+  // lanes added and subtracted by the graphics unit (fiadd.ss, fisub.ss),
+  // single lanes by the adder and multiplier; nothing else is lane-wise
+  vec.bytes = 8;
+  vec.align = 8;
+  vec.regs = 8;
+  vec.caps[2] = VC_ADD;
+  vec.caps[4] = VC_FADD | VC_FMUL;
   // bla's LCC: count >= 1 as a signed word, one flag that calls change
   cloop = CL_SIGNED | CL_NOCALL;
   // ld.x, fld and fst add an index register, unscaled
@@ -428,7 +436,8 @@ struct I860Emitter : Emitter {
   static bool fpHalf(u16 op) {
     switch (op) {
     case FADD: case FSUB: case FMUL: case PFADD: case PFSUB: case PFMUL: case MUL: case FXFR: case FXFRH:
-    case P_FMV: case FCVTSD: case FCVTDS: case FTRUNC: case P_FNOP: return true;
+    case P_FMV: case FCVTSD: case FCVTDS: case FTRUNC: case P_FNOP:
+    case VADD32: case VSUB32: case VFADD: case VFSUB: case VFMUL: case VSPLATF: return true;
     default: return false;
     }
   }
@@ -612,6 +621,21 @@ struct I860Emitter : Emitter {
     case FNEG: sign(m, true); break;
     case FABS: sign(m, false); break;
     case FCVTSD: b32(fop(F_MOVSD, m.r[1], F0, m.r[0])); break;
+    case VADD32: case VSUB32: case VFADD: case VFSUB: case VFMUL: {
+      static const u32 ops[] = {F_IADD, F_IADD | 4, F_ADD, F_SUB, F_MUL};
+      u32 h = (u32)m.imm;
+      b32(fop(ops[m.op - VADD32], m.r[1] + h, m.r[2] + h, m.r[0] + h));
+      break;
+    }
+    // the sign bits through r31
+    case VFNEG:
+      for (u32 h = 0; h < 2; h++) {
+        b32(0x48000000 | R31 << 16 | fr(m.r[1] + h) << 11 | F_XFR);
+        b32(rri(O_XORH, 0x8000, R31, R31));
+        b32(O_IXFR | R31 << 11 | fr(m.r[0] + h) << 16);
+      }
+      break;
+    case VSPLATF: b32(fop(F_IADD, m.r[1], F0, m.r[0] + (u32)m.imm)); break;
     case FCVTDS: b32(fop(F_MOVDS, m.r[1], F0, m.r[0])); break;
     case FTRUNC: b32(fop(F_TRUNCSD | (single ? 0 : 0x100), m.r[1], F0, m.r[0])); break;
     case CMPBR: {
