@@ -1,0 +1,88 @@
+// rivr - Intel i860XR target, Linux/i860 ABI
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+namespace i860 {
+
+// r0 reads zero, r1 holds the return address, r2 is sp, r30 the thread
+// pointer, r31 the encoder's temporary. f0/f1 read zero; F0 + k is fk:
+// doubles and singles live in even registers (a pair), odd ones are only
+// calling convention locations and the high words of pairs
+enum Reg : u32 {
+  R0 = 0, R1 = 1, SP = 2, R16 = 16, R28 = 28, R29 = 29, R30 = 30, R31 = 31,
+  F0 = 32, F8 = 40,
+};
+inline bool isFOdd(u32 r) { return r >= F0 && r < F0 + 32 && ((r - F0) & 1); }
+inline bool isFP(u32 r) { return r >= F0 && r < F0 + 32; }
+
+// compare instructions setting CC, a and b in operand order: CK_XOR (CC:
+// a == b), CK_SUBS (a < b signed), CK_SUBSR (a > b), CK_SUBU (a >= b
+// unsigned), CK_SUBUR (a <= b), CK_AND ((a & b) == 0); the FP ones pfeq
+// (a == b), pfgt (a > b), pfgtr (a < b), and CK_PFLE (a <= b) as pfgt b, a or
+// pfeq: the kernel emulates pfle of NaNs like pfgt, the hardware sets CC
+enum CmpKind : u8 { CK_XOR, CK_SUBS, CK_SUBSR, CK_SUBU, CK_SUBUR, CK_AND, CK_PFEQ, CK_PFGT, CK_PFGTR, CK_PFLE };
+
+// r[0] is the destination, r[1], r[2] the sources
+enum Op : u16 {
+  ADDU, SUBU, AND, OR, XOR, ANDNOT, SHL, SHR, SHRA,  // d, a, b (ANDNOT: ~b & a)
+  ADDI, ANDI, ORI, XORI,         // d, a, imm: any 32-bit constant
+  SUBFI,                         // d, a, imm: d = imm - a
+  SHLI, SHRI, SHRAI, ROTRI,      // d, a, imm (1..31)
+  ROTR,                          // d, a, b: rotate right by b (mod 32)
+  LI,                            // d, imm
+  // loads d, base, imm (any displacement); LDLX d, base, index
+  LDB, LDS, LDL, LDBU, LDSU, FLDL, FLDD, LDLX,
+  STB, STS, STL, FSTL, FSTD,     // base, value, imm
+  MUL,                           // d (FP pair), a, b: fmlow.dd of the low words
+  IXFR, FXFR,                    // d, a: a word between the register files
+  IXFRH,                         // d, a, d: the high word of pair d
+  FXFRH,                         // d, a: the high word of pair a
+  FADD, FSUB, FMUL,              // d, a, b; imm 1 single
+  FNEG, FABS,                    // d, a; imm 1 single (the sign bit through r31)
+  FCVTSD, FCVTDS,                // d, a: single to double, double to single
+  FTRUNC,                        // d (pair), a; imm 1 single: the integer in d's low word
+  // compare and branch to sym: a, b (or imm with nu 1), imm2 = aux:
+  // CmpKind | branch when CC set << 4 | single << 5
+  CMPBR,
+  SETCC,                         // d, a, b / imm: 1 when the compare's CC is as aux says
+  SYSCALL,                       // aux = arguments
+  P_MV, P_FMV,                   // d, a; P_FMV imm 1 single
+  P_LA, P_LAF, P_LAB,            // d = address of data, function, block sym
+  P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
+  P_CFI,                         // no code, call frame information only
+  OP_COUNT
+};
+
+enum RelKind : u16 { REL_PC26, REL_ABS };  // call; orh and or of an address
+
+inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
+
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
+inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+
+struct I860 : Target {
+  I860();
+  const char* helpers() override;
+  void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  MInst spillLoad(u32 reg, u32 slot) override;
+  MInst spillStore(u32 reg, u32 slot) override;
+  u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
+  bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1 && !m.nu; }
+  void finalize(MFunc& f) override;
+  void emit(MFunc& f, Obj& o) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
+  void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  const char* opName(u16 op) override;
+  const char* regName(u32 r, char* buf) override;
+  u8 symKind(u16 op) override;
+  u32 dwarfReg(u32 r) override;
+};
+
+} // namespace i860

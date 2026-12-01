@@ -228,6 +228,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   Vec<DebugSection> dbg;
   Layout L0;
   if (debug) buildDwarf(o, T, L0, dbg);
+  // the RELA addends carry the values: zero fields, as GNU ld's i860 adds them
+  for (DebugSection& s : dbg)
+    for (DwarfFix& f : s.fixes) setN(&s.data[f.off], 0, f.size, T.bigEndian);
   // loop heads align within it (Emitter::loopAlign)
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 64, &o.text);
   u16 secIdx[4] = {};

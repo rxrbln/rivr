@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa sh4"}
+TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa sh4 i860"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -62,6 +62,7 @@ runner() {
 	m68k) m=m68k ;;
 	hppa) m=parisc ;;
 	sh4) m=sh4 ;;
+	i860) m=i860 ;;
 	esac
 	# 32-bit ARM machines name their architecture version
 	hm=$(uname -m) rm=$REMOTE_M
@@ -69,6 +70,7 @@ runner() {
 	case $rm in armv7*|armv8l) rm=arm ;; esac
 	if [ "$hm" = "$m" ]; then echo ""
 	elif [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
+	elif [ $m = i860 ]; then echo batch
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
 	elif [ $m = parisc ]; then echo qemu-hppa
 	else echo "qemu-$m"; fi
@@ -79,7 +81,7 @@ runner() {
 # 2^38, the end of user space with Sv39 paging (qemu has no such limit);
 # MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000
 high_base() {
-	case $1 in ppc|arm|sparc|m68k|hppa) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc|m68k|hppa|i860) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
 	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
@@ -127,12 +129,13 @@ vector_variants() {
 # m68k (which they lack) the cross binutils and gcc in $IA64_CROSS and
 # $M68K_CROSS, for Alpha $ALPHA_LD and $ALPHA_CC, for 32-bit SPARC (ld.lld
 # lacks it) a GNU ld in $SPARC32_LD, for PA-RISC those of $HPPA_CROSS, for
-# SuperH (neither has it) $SH4_LD and $SH4_CC; the obj mode is left out
-# where they are missing
+# SuperH (neither has it) $SH4_LD and $SH4_CC, for i860 the port's binutils
+# and gcc in $I860_CROSS; the obj mode is left out where they are missing
 IA64_CROSS=${IA64_CROSS:-/srv/t2/build/ia64-desktop-26.8-desktop-ia64-itanium2-linux/TOOLCHAIN/cross/bin}
 M68K_CROSS=${M68K_CROSS:-/srv/t2/build/m68k-desktop-26.9-desktop-m68k-linux/TOOLCHAIN/cross/bin}
 HPPA_CROSS=${HPPA_CROSS:-hppa-linux-gnu-}
 ALPHA_LD=${ALPHA_LD:-alpha-linux-gnu-ld} ALPHA_CC=${ALPHA_CC:-alpha-linux-gnu-gcc}
+I860_CROSS=${I860_CROSS:-$HOME/src/i860/objs/install/bin}
 obj_ld() {
 	case $1 in
 	ia64) echo "$IA64_CROSS/ia64-t2-linux-gnu-ld" ;;
@@ -141,6 +144,7 @@ obj_ld() {
 	sparc) echo "$SPARC32_LD" ;;
 	hppa) echo "${HPPA_CROSS}ld" ;;
 	sh4) echo "$SH4_LD" ;;
+	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-ld" ;;
 	*) echo ld.lld ;;
 	esac
 }
@@ -151,6 +155,7 @@ obj_cc() {
 	alpha) echo "$ALPHA_CC" ;;
 	hppa) echo "${HPPA_CROSS}gcc" ;;
 	sh4) echo "$SH4_CC" ;;
+	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -207,9 +212,17 @@ run_test() {
 		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
+		# a batch runner runs the programs later, check_test compares them
+		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
 		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	fi
+	check_test $t $n $code
+}
+
+# the exit code and output of program n of test t
+check_test() {
+	t=$1 n=$2 code=$3 what="$TARGET $OPT${MODE:+ $MODE}"
 	want=$(sed -n 's,^// exit: *\([0-9]*\).*,\1,p' $t)
 	[ -z "$want" ] && want=0
 	if [ "$code" != "$want" ]; then
@@ -225,13 +238,32 @@ run_test() {
 	return 0
 }
 
-# all run tests in one MODE
+# all run tests in one MODE; a batch runner runs the compiled ones at once
 run_all() {
+	pending=
 	for t in tests/*.rv tests/opt/*.rv; do
 		[ -e "$t" ] || continue
 		n=$(basename $t .rv)
 		case $t in tests/opt/*) n=opt-$n ;; esac
-		if run_test $t $n; then pass=$((pass+1)); else fail=$((fail+1)); fi
+		run_test $t $n
+		case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
+	done
+	[ -n "$pending" ] && run_batch
+}
+
+# the pending programs in one boot of the target system (tests/i860/batch.sh,
+# Linux/i860 in MAME); skipped (exit 77) where MAME or the kernel is missing
+run_batch() {
+	names=
+	for p in $pending; do names="$names ${p#*:}"; done
+	tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
+	rc=$?
+	if [ $rc = 77 ]; then echo "$TARGET $OPT${MODE:+ $MODE}: skipped, $(tail -1 $OUT/batch$MODE.log)"; skipped=1; return; fi
+	[ $rc = 0 ] || { echo "FAIL $TARGET $OPT${MODE:+ $MODE} batch"; tail -5 $OUT/batch$MODE.log | sed 's/^/  /'; }
+	for p in $pending; do
+		code=missing
+		[ -f $OUT/${p#*:}.code ] && code=$(cat $OUT/${p#*:}.code)
+		if check_test ${p%%:*} ${p#*:} $code; then pass=$((pass+1)); else fail=$((fail+1)); fi
 	done
 }
 
@@ -355,8 +387,13 @@ for TARGET in $TARGETS; do
 						-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
 					&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
 					&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
-					$RUN $OUT/check
-					code=$?
+					if [ "$RUN" = batch ]; then
+						tests/$TARGET/batch.sh $OUT check > $OUT/batch-check.log 2>&1
+						code=$(cat $OUT/check.code 2> /dev/null || echo missing)
+					else
+						$RUN $OUT/check
+						code=$?
+					fi
 					if [ $code = 0 ]; then pass=$((pass+1)); else
 						echo "FAIL $TARGET $OPT obj C ABI check $code"; fail=$((fail+1))
 					fi

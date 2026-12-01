@@ -262,6 +262,7 @@ Target* targetSPARC64();
 Target* targetM68K();
 Target* targetHPPA();
 Target* targetSH4();
+Target* targetI860();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
 // variable locations for debug info, after finalize

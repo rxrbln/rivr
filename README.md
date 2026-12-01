@@ -78,6 +78,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
+| `i860` | Intel i860XR, little endian, scalar FPU | Linux/i860 (the port's gcc), static ELF32, objects |
 
 The default target is the host (`rivr --host-target` prints it), or `rv64`
 on other hosts. All targets run the same test suite, natively on a
@@ -90,10 +91,12 @@ with `-Os` and stripped, the binary is about 315 KB.
 
 Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
 byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
-(`codegen/m68k/`) and SuperH SH-4 (`codegen/sh/`) are the newest
-backends: executables under qemu, MIPS also objects and the JIT, SPARC
-objects on V9; Alpha's, m68k's and SH-4's objects need toolchains not at
-hand here, Alpha's and SH-4's JIT their hosts (see the backends below). Before them, IA-64 (`codegen/ia64/`): executables and
+(`codegen/m68k/`), PA-RISC (`codegen/hppa/`), SuperH SH-4 (`codegen/sh/`)
+and i860 (`codegen/i860/`) are the newest backends: executables under
+qemu (i860 in Linux/i860 on MAME, also objects), MIPS also objects and
+the JIT, SPARC objects on V9; Alpha's, m68k's, PA-RISC's and SH-4's
+objects need toolchains not at hand here, their JIT their hosts (see the
+backends below). Before them, IA-64 (`codegen/ia64/`): executables and
 objects, no JIT (see below and the limitations).
 
 Working end to end on all targets:
@@ -1430,6 +1433,75 @@ without a test toolchain here, the JIT on an SH-4 host):
   r0); `mmap` is `mmap2`. ELF `EM_SH`, flags `EF_SH4`, `R_SH_DIR32`; DWARF
   registers r0-r15 0-15, pr 17, fr0-fr15 25-40.
 
+i860 backend (`codegen/i860/`, a first version: executables and objects,
+no JIT without an i860 host), for the i860XR and the Linux/i860 ABI of
+the port in `~/src/i860` (its GCC, musl and kernel):
+
+- Registers: r16-r27 caller saved, r3-r15 callee saved (r3 is no frame
+  pointer, as with the port's gcc on Linux); r28/r29 the spill scratch,
+  r31 the encoder's temporary for constants and large displacements, r30
+  the thread pointer (never touched), r1 the return address. Doubles and
+  singles in even FP registers (pairs, the low word in the even one);
+  odd registers are only calling convention locations, which use and
+  define their pair. f8-f26 caller saved, f4/f6 callee saved (saved as
+  pairs with `fst.d`), f28/f30 spill scratch. f2 stays unused because of
+  a MAME model bug (below).
+- Constants and addresses by `orh`/`or` (absolute; `R_860_HIGH`/`LOW0` in
+  objects), loads and stores with 16-bit displacements, whose low bits
+  encode the size (`ld.l` 4-aligned, `fld.d` 8-aligned; `st.x` split
+  around the register); larger or misaligned displacements through r31.
+  `ld.b`/`ld.s` sign extend, unsigned ones add an `and`.
+- Compares set CC: `xor` (equal), `subs`/`subu` and the immediate forms
+  `adds`/`addu` with the negated constant (signed and unsigned order,
+  operands swapped for the other direction), `and` for bit tests, `pfeq`
+  and `pfgt`; `a <= b` is `pfgt b, a` or else `pfeq`, not `pfle`: NaN
+  operands trap, and the kernel's emulation (`fpemu.c`) treats `pfle` like
+  `pfgt`, clearing CC for unordered operands where the hardware sets it.
+  A compare and its branch are one machine instruction, so nothing that
+  sets CC comes between: `bte`/`btne` (16-bit word offset) when they
+  reach, else the compare and the non-delayed `bc`/`bnc`; a value 0/1 is
+  the compare, `bc.t` over a 0 with the 1 in its slot (`bc.t` runs its
+  slot only when taken). The delayed `br`, `call`, `calli` and `bri` have
+  a `nop` in their slot.
+- Multiplication in the FP unit: `ixfr` both words, `fmlow.dd` (the low
+  word of the product of the low words), `fxfr`; constants of up to 4
+  signed digits as shifts and adds. `MulHU` (division by constants) from
+  the four products of 16-bit halves. No division, square root or FP
+  division instructions: the target's helpers (`codegen/i860/helpers.cc`,
+  rivr source) divide and take square roots correctly rounded from IEEE
+  multiplications and additions: Newton-Raphson, one step with the exact
+  remainder (Dekker's product), then the exact remainder picks the
+  correctly rounded neighbour; subnormal quotients round at 2^-1074 with
+  ties decided by the remainder's sign. Checked bit for bit against x86
+  on 18 million random and edge operands. Word division through the
+  double quotient, which is exact once truncated.
+- Rotates by `shr` into SC and `shrd`; FP negation and absolute value
+  flip the sign bit through r31 (`fxfr`, `xorh`/`andnoth`, `ixfr`); word
+  to double by 2^52 + x built from its words minus 2^52, `ftrunc` to
+  words; `famov` between precisions; moves by `fiadd` with f0.
+- Linux/i860 ABI (gcc's `i860.c`, checked against its output): words in
+  r16-r27, 64-bit pairs in the next two, unaligned; floats in the words
+  f8-f15, doubles at an even one; an argument that does not fit takes the
+  stack aligned to its size while later ones still count the class's
+  registers; aggregates always on the stack (aligned to 4 to 16 bytes);
+  results in r16/r17 or f8, aggregates through memory at r16 (returned
+  there too); narrow arguments are not extended by gcc (`ABI_EXT_NONE`);
+  rivr's several results in r16-r27 and f8, f10, f12, f14.
+- Frames from sp: outgoing arguments, slots, saved registers, r1; 16-byte
+  aligned, shrink-wrapped, DWARF CFI with gcc's register numbers (r0-r31
+  0-31, f0-f31 32-63, the return address r1).
+- `trap r0,r0,r0` system calls (number r28, arguments r16-r21, result
+  r16, every other register kept); the asm-generic table (`mmap` is
+  `mmap2`, 222). ELF `EM_860` with RELA relocations: `R_860_PC26` (the
+  linker subtracts the 4), `R_860_HIGH`/`LOW0`, `R_860_32` for data and
+  debug words; relocated fields in debug sections of objects are zero, as
+  GNU ld's i860 adds them to the addend.
+- MAME's i860 model (`insn_fldy`) loads nothing for `fld.q` into f0, which
+  the kernel's trap exit uses for f0-f3, so f2/f3 keep their old value: a
+  result the kernel emulated there (special operands, underflow) is lost.
+  GCC's code is affected the same way; rivr leaves f2 unallocated until
+  the model loads f2/f3.
+
 ## Building and testing
 
 ```
@@ -1484,6 +1556,21 @@ SH7785); its high image base is 0x60000000 (user space ends at
 0x7c000000), the obj mode needs a GNU ld and gcc for SuperH in `$SH4_LD`
 and `$SH4_CC` (ld.lld and clang have none).
 
+i860 has no user-mode emulator: its programs run in Linux/i860 on the
+owner's MAME (`magicst2`), one boot per mode (`tests/i860/batch.sh DIR
+NAME...`, which `tests/run.sh` calls after compiling a mode's programs;
+skipped when MAME, the kernel tree or the toolchain in `$I860`, default
+`~/src/i860`, is missing). `tests/i860/kernel.sh` builds a kernel out of
+that tree into `objs/i860/linux` (its config, a quiet serial console, our
+initramfs) once. Its `/init` (`tests/i860/init.c`, nolibc) reads the
+programs from the disk after the kernel, runs each with stdout and stderr
+in files and a time limit, and writes code and output to a result area of
+the disk; `tests/i860/disktool.cc` builds the image and unpacks the
+results, `tests/i860/batch.lua` ends MAME on the guest's completion line.
+One mode (about 100 programs) takes 12 to 15 s; the console log stays in
+the test directory. The obj mode links with the port's GNU ld and checks
+the C ABI against its gcc (`$I860_CROSS`).
+
 With `REMOTE=user@host`, the programs of the target matching that
 machine (`uname -m`) run there instead of under qemu, over one shared ssh
 connection (`tests/remote.sh`, each executable in its own temporary
@@ -1493,9 +1580,10 @@ skipped; gdb and the JIT stay on the host.
 The run tests repeat in more modes:
 
 - `base`: linked at an image base above 4 GB (above 2 GB for `ppc`,
-  `arm`, `sparc`, `m68k` and `hppa`, 1.5 GB for o32 MIPS and SH-4), on
-  every target: 256 GB, for RISC-V 128 GB, below the end of user space
-  with Sv39 paging. This checks the code model that the JIT relies on.
+  `arm`, `sparc`, `m68k`, `hppa` and `i860`, 1.5 GB for o32 MIPS and
+  SH-4), on every target: 256 GB, for RISC-V 128 GB, below the end of user
+  space with Sv39 paging. This checks the code model that the JIT relies
+  on.
 - `obj`: compiled with `-c` and linked by `ld.lld`, on every target (IA-64:
   GNU ld and gcc of the cross toolchain in `$IA64_CROSS`; 32-bit SPARC
   only with a GNU ld in `$SPARC32_LD`, ld.lld has no `EM_SPARC`). In
@@ -2656,6 +2744,8 @@ fn i64 main() {
 | `codegen/m68k/` | Motorola 68k instruction selection (data and address register classes), frame layout, encoding |
 | `codegen/hppa/` | PA-RISC instruction selection, upward growing frames, delay slots, encoding |
 | `codegen/sh/` | SuperH SH-4 instruction selection, frame layout, FPSCR modes, literal pools, encoding |
+| `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
+| `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
 | `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 
@@ -2693,6 +2783,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   short temporaries of legalized 64-bit code (`__udivdi3`'s loop) get a
   slot although spilling them frees nothing; a weight per length (as
   LLVM normalizes spill weights) is the next step there.
+- i860, current scope: scalar FP only (no pipelined or dual-instruction
+  mode), every delay slot a `nop`, no `bla` loops, no reg+reg loads or
+  `orh` displacements for globals yet; division and square root are calls
+  of correct but long helpers (the `frcp`/`frsqr` estimates could start
+  them). Not run on the real machine.
 - JIT, current scope:
   - It runs a whole program: there are no calls from rivr into host
     functions, and functions are not compiled one at a time.

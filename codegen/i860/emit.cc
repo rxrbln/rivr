@@ -1,0 +1,515 @@
+// rivr - i860 frame layout, branch range and encoding
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "i860.h"
+#include "codegen/emit.h"
+#include "codegen/frame.h"
+
+namespace i860 {
+
+static const char* names[] = {
+  "addu", "subu", "and", "or", "xor", "andnot", "shl", "shr", "shra",
+  "addu", "and", "or", "xor", "subu", "shl", "shr", "shra", "rotr", "rotr", "li",
+  "ld.b", "ld.s", "ld.l", "ld.bu", "ld.su", "fld.l", "fld.d", "ld.l",
+  "st.b", "st.s", "st.l", "fst.l", "fst.d",
+  "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "fneg", "fabs",
+  "fmov.sd", "fmov.ds", "ftrunc", "cmpbr", "setcc", "trap",
+  "mov", "fmov", "la", "laf", "lab", "br", "bri", "call", "calli", "ret", "entry", "cfi",
+};
+static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
+
+I860::I860() {
+  name = "i860";
+  is64 = false;
+  elfMachine = 7;            // EM_860
+  dwarfSP = SP;
+  dwarfRA = R1;
+  pageSize = 4096;
+  baseAddr = 0x10000;
+  elfAbs32 = elfAbsWord = 1; // R_860_32
+  cc = CC_I860;
+  // narrow arguments are not extended by gcc's callers or callees
+  abiExt = ABI_EXT_NONE;
+  // multiplication through the FP unit (fmlow), constant products as
+  // shifts and adds; no division, square root or FP division instructions
+  features = FT_MUL | FT_ROT32 | FT_FMOVE;
+  mulDigits = 4;
+  // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
+  // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
+  for (u32 r = 16; r <= 27; r++) ri.order[RC_INT].push(r);
+  for (u32 r = 15; r >= 3; r--) ri.order[RC_INT].push(r);
+  for (u32 r : ri.order[RC_INT]) ri.allocatable.set(r);
+  ri.callerSaved.set(R1);
+  for (u32 r = 16; r <= 31; r++) ri.callerSaved.set(r);
+  for (u32 r = 3; r <= 15; r++) ri.calleeSaved.set(r);
+  ri.scratch[RC_INT][0] = R28;
+  ri.scratch[RC_INT][1] = R29;
+  // pairs f8-f26 caller saved, f4 and f6 callee saved; f28 and f30 spill
+  // scratch. f2 stays unused: MAME's fld.q into f0 loads nothing, so the
+  // kernel's trap exit never restores f2/f3 (results the kernel emulated)
+  for (u32 k = 0; k < 32; k++) {
+    ri.cls[F0 + k] = RC_FP;
+    if (k >= 8) ri.callerSaved.set(F0 + k);
+  }
+  for (u32 k = 8; k <= 26; k += 2) ri.order[RC_FP].push(F0 + k);
+  for (u32 k = 2; k <= 6; k += 2) ri.calleeSaved.set(F0 + k);
+  for (u32 k = 4; k <= 6; k += 2) ri.order[RC_FP].push(F0 + k);
+  for (u32 r : ri.order[RC_FP]) ri.allocatable.set(r);
+  ri.scratch[RC_FP][0] = F0 + 28;
+  ri.scratch[RC_FP][1] = F0 + 30;
+}
+
+// division and square root: correctly rounded from multiplications and
+// additions; the integer division from them
+const char* I860::helpers() {
+  extern const char* i860Helpers;
+  return i860Helpers;
+}
+
+void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  // an odd single is the high word of a pair: written, the other half stays
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (isFOdd(m.r[j])) {
+      uses.push(m.r[j] - 1);
+      if (j < m.nd) defs.push(m.r[j] - 1);
+    }
+  // aux bits 0-11 r16-r27, 12-19 the words f8-f15
+  auto regs = [&](Vec<u32>& out) {
+    for (u32 k = 0; k < 20; k++)
+      if (m.aux >> k & 1) out.push(k < 12 ? R16 + k : F8 + ((k - 12) & ~1u));
+  };
+  switch (m.op) {
+  case P_ENTRY: regs(defs); break;
+  case P_CALL: case P_CALLR:
+    regs(uses);
+    for (u32 k = 0; k < 12; k++) defs.push(R16 + k);
+    for (u32 k = 0; k < 8; k += 2) defs.push(F8 + k);
+    clobber = true;
+    break;
+  case P_RET: regs(uses); break;
+  // the kernel keeps every register but r16 (and r28 for a restart)
+  case SYSCALL:
+    for (u32 k = 0; k < m.aux; k++) uses.push(R16 + k);
+    uses.push(R28);
+    defs.push(R16);
+    defs.push(R28);
+    break;
+  default: break;
+  }
+}
+
+MInst I860::spillLoad(u32 reg, u32 slot) {
+  MInst m = mI(ri.cls[reg] == RC_INT ? LDL : isFOdd(reg) ? FLDL : FLDD, reg, SP, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+MInst I860::spillStore(u32 reg, u32 slot) {
+  MInst m = mS(ri.cls[reg] == RC_INT ? STL : isFOdd(reg) ? FSTL : FSTD, SP, reg, 0);
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  return m;
+}
+
+bool I860::isCopy(const MInst& m, u32& d, u32& s) {
+  if (m.op != P_MV && m.op != P_FMV) return false;
+  d = m.r[0];
+  s = m.r[1];
+  return true;
+}
+
+// r0..r31 are 0..31, f0..f31 32..63 (gcc's numbers)
+u32 I860::dwarfReg(u32 r) { return r; }
+
+// The frame from sp up: outgoing arguments, slots, callee saved registers
+// (pairs with fst.d), r1; 16-byte aligned. The CFA is the incoming sp.
+void I860::finalize(MFunc& f) {
+  i64 off = alignUp(f.outArgs, 8);
+  for (MSlot& s : f.slots) {
+    off = alignUp(off, s.align);
+    s.offset = off;
+    off += s.size;
+  }
+  Vec<std::pair<u32, i64>> saved;
+  for (u32 r = 0; r < NPHYS; r++) {
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    u32 sz = ri.cls[r] == RC_FP ? 8 : 4;
+    off = alignUp(off, sz);
+    saved.push(std::make_pair(r, off));
+    off += sz;
+  }
+  i64 raOff = -1;
+  if (f.hasCalls) { raOff = off; off += 4; }
+  i64 F = alignUp(off, 16);
+  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+  Vec<u8> need;
+  if (F) {
+    RegSet regs;
+    regs.set(SP);
+    for (auto& s : saved) regs.set(s.first);
+    frameNeed(f, *this, regs, need);
+  }
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG) m.imm += F;
+      m.flags &= MF_DBG;
+    }
+  if (!F) return;
+  // a pair's odd register holds the high word, 4 bytes up
+  auto odd = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
+    MInst c = mP(P_CFI);
+    out.push(save ? cfiSave(c, dwarfReg(r) + 1, at + 4 - F) : cfiRestore(c, dwarfReg(r) + 1));
+  };
+  Vec<MInst> pro;
+  pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
+  if (raOff >= 0) pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
+  for (auto& s : saved) {
+    bool fpr = ri.cls[s.first] == RC_FP;
+    pro.push(cfiSave(mS(fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+    if (fpr) odd(pro, s.first, s.second, true);
+  }
+  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    if (raOff >= 0) epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
+    for (auto& s : saved) {
+      bool fpr = ri.cls[s.first] == RC_FP;
+      epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
+      if (fpr) odd(epi, s.first, s.second, false);
+    }
+    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  });
+}
+
+// --- encoding: src2 in bits 25-21, dest 20-16, src1 15-11 ---
+
+static u32 gr(u32 r) { return r & 31; }
+static u32 fr(u32 r) { return (r - F0) & 31; }
+static u32 rrr(u32 op, u32 s1, u32 s2, u32 d) { return op | s2 << 21 | d << 16 | s1 << 11; }
+static u32 rri(u32 op, i64 imm, u32 s2, u32 d) { return op | 0x04000000 | s2 << 21 | d << 16 | ((u32)imm & 0xffff); }
+static u32 fop(u32 op, u32 s1, u32 s2, u32 d) { return 0x48000000 | fr(s2) << 21 | fr(d) << 16 | fr(s1) << 11 | op; }
+enum : u32 {
+  O_LDB = 0x00000000, O_LDS = 0x10000000, O_LDL = 0x10000001, O_IXFR = 0x08000000,
+  O_FLDL = 0x20000002, O_FLDD = 0x20000000, O_FSTL = 0x28000002, O_FSTD = 0x28000000,
+  O_STB = 0x0c000000, O_STS = 0x1c000000, O_STL = 0x1c000001,
+  O_ADDU = 0x80000000, O_ADDS = 0x90000000, O_SUBU = 0x88000000, O_SUBS = 0x98000000,
+  O_SHL = 0xa0000000, O_SHR = 0xa8000000, O_SHRD = 0xb0000000, O_SHRA = 0xb8000000,
+  O_AND = 0xc0000000, O_ANDH = 0xc8000000, O_ANDNOT = 0xd0000000, O_ANDNOTH = 0xd8000000,
+  O_OR = 0xe0000000, O_ORH = 0xe8000000, O_XOR = 0xf0000000, O_XORH = 0xf8000000,
+  O_BTNE = 0x50000000, O_BTE = 0x58000000, O_BR = 0x68000000, O_CALL = 0x6c000000,
+  O_BC = 0x70000000, O_BCT = 0x74000000, O_BNC = 0x78000000, O_BNCT = 0x7c000000,
+  O_BRI = 0x40000000, O_CALLI = 0x4c000002, O_TRAP = 0x44000000, O_NOP = 0xa0000000,
+};
+// FP operation bits: .ss, .dd forms
+enum : u32 {
+  F_ADD = 0x30, F_SUB = 0x31, F_MUL = 0x20, F_DD = 0x180, F_MLOW = 0x1a1, F_TRUNCSD = 0xba,
+  F_MOVSD = 0xb3, F_MOVDS = 0x133, F_IADD = 0x49, F_XFR = 0x40, F_PFGT = 0x434, F_PFEQ = 0x435,
+};
+
+namespace {
+struct I860Emitter : Emitter {
+  I860Emitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+
+  bool isJump(const MInst& m) override { return m.op == P_J; }
+  bool isCondBr(const MInst& m) override { return m.op == CMPBR; }
+  void invert(MInst& m) override { m.aux ^= 1u << 4; }
+  // bte and btne: a 16-bit word offset, else the compare and bc or bnc
+  static bool bteForm(const MInst& m) {
+    return (m.aux & 15) == CK_XOR && (m.nu == 2 || (m.imm >= 0 && m.imm < 32));
+  }
+  u8 relax(const MInst& m, i64 d) override {
+    return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
+  }
+  u32 funcAlign() override { return 8; }
+
+  // a constant into d
+  void li(u32 d, i64 v) {
+    u32 u = (u32)v;
+    if (fits16((i32)u)) b32(rri(O_ADDS, u, R0, d));
+    else if (u < 0x10000) b32(rri(O_OR, u, R0, d));
+    else {
+      b32(rri(O_ORH, u >> 16, R0, d));
+      if (u & 0xffff) b32(rri(O_OR, u, d, d));
+    }
+  }
+  void addi(u32 d, u32 a, i64 v) {
+    if (fits16((i32)(u32)v)) { b32(rri(O_ADDU, v, a, d)); return; }
+    li(R31, v);
+    b32(rrr(O_ADDU, R31, a, d));
+  }
+  // and, or, xor of any constant: the halves with the low and high forms
+  // (and through andnot of the inverse where that is shorter)
+  void logic(u16 op, u32 d, u32 a, i64 v) {
+    u32 u = (u32)v, lo = op == ANDI ? O_AND : op == ORI ? O_OR : O_XOR, hi = lo + 0x08000000;
+    if (op == ANDI && (u >> 16) && (u & 0xffff)) {
+      u32 n = ~u;
+      if (!(n >> 16)) { b32(rri(O_ANDNOT, n, a, d)); return; }
+      if (!(n & 0xffff)) { b32(rri(O_ANDNOTH, n >> 16, a, d)); return; }
+      b32(rri(O_ANDNOT, n, a, d));
+      b32(rri(O_ANDNOTH, n >> 16, d, d));
+      return;
+    }
+    if (op == ANDI && !(u >> 16)) { b32(rri(lo, u, a, d)); return; }
+    if (op == ANDI) { b32(rri(hi, u >> 16, a, d)); return; }
+    if (!u) { if (d != a) b32(rrr(O_SHL, R0, a, d)); return; }
+    if (u & 0xffff) b32(rri(lo, u, a, d));
+    if (u >> 16) b32(rri(hi, u >> 16, u & 0xffff ? d : a, d));
+  }
+  // an access at base + off: the 16-bit field holds the displacement with
+  // the size bits (al - 1 low bits); st.x splits it around src1
+  void mem(u32 op, u32 r, u32 base, i64 off, u32 al, u32 bits, bool split) {
+    if (!fits16(off) || (off & (al - 1))) {
+      // large or misaligned: the address through r31
+      if (off & (al - 1)) { addi(R31, base, off); off = 0; }
+      else {
+        b32(rri(O_ORH, (u32)((off + 0x8000) >> 16), R0, R31));
+        b32(rrr(O_ADDU, R31, base, R31));
+        off = (i16)off;
+      }
+      base = R31;
+    }
+    u32 field = ((u32)off & 0xffff) | bits;
+    if (split) b32(op | 0x04000000 | gr(base) << 21 | (field >> 11) << 16 | r << 11 | (field & 0x7ff));
+    else b32(op | 0x04000000 | gr(base) << 21 | r << 16 | field);
+  }
+  void nop() { b32(O_NOP); }
+  // a CTRL-format branch from 'at' to the block of m
+  void ctrl(u32 op, i64 at, i64 to) { b32(op | ((u32)((to - at - 4) >> 2) & 0x3ffffff)); }
+
+  // the compare of m into CC: a in r[ai], b in r[ai + 1] or the immediate
+  // (CK_PFLE: its pfgt b, a; pfle() the pfeq after it)
+  void compare(const MInst& m, u32 ai) {
+    u32 k = m.aux & 15, a = gr(m.r[ai]), b = 0;
+    bool reg = m.nu == 2;
+    if (k >= CK_PFEQ) {
+      u32 x = m.r[ai], y = m.r[ai + 1];
+      if (k == CK_PFGTR || k == CK_PFLE) std::swap(x, y);
+      fcmp(m, k == CK_PFEQ ? F_PFEQ : F_PFGT, x, y);
+      return;
+    }
+    i64 c = (i32)m.imm;
+    u32 u = (u32)c;
+    if (reg) b = gr(m.r[ai + 1]);
+    else {
+      switch (k) {
+      case CK_XOR:
+        if (u < 0x10000) { b32(rri(O_XOR, u, a, R0)); return; }
+        if (!(u & 0xffff)) { b32(rri(O_XORH, u >> 16, a, R0)); return; }
+        break;
+      case CK_SUBS: if (fits16(-c)) { b32(rri(O_ADDS, -c, a, R0)); return; } break;
+      case CK_SUBSR: if (fits16(c)) { b32(rri(O_SUBS, c, a, R0)); return; } break;
+      // a + (2^32 - c) carries for a >= c; every a is >= 0
+      case CK_SUBU:
+        if (!u) { b32(rrr(O_SUBU, a, R0, R0)); return; }
+        if (fits16((i32)(0 - u))) { b32(rri(O_ADDU, (i32)(0 - u), a, R0)); return; }
+        break;
+      case CK_SUBUR: if (fits16(c)) { b32(rri(O_SUBU, c, a, R0)); return; } break;
+      case CK_AND:
+        if (u < 0x10000) { b32(rri(O_AND, u, a, R0)); return; }
+        if (!(u & 0xffff)) { b32(rri(O_ANDH, u >> 16, a, R0)); return; }
+        break;
+      }
+      li(R31, c);
+      b = R31;
+    }
+    switch (k) {
+    case CK_XOR: b32(rrr(O_XOR, b, a, R0)); break;
+    case CK_SUBS: b32(rrr(O_SUBS, a, b, R0)); break;
+    case CK_SUBSR: b32(rrr(O_SUBS, b, a, R0)); break;
+    case CK_SUBU: b32(rrr(O_SUBU, a, b, R0)); break;
+    case CK_SUBUR: b32(rrr(O_SUBU, b, a, R0)); break;
+    default: b32(rrr(O_AND, b, a, R0)); break;
+    }
+  }
+
+  void fcmp(const MInst& m, u32 op, u32 x, u32 y) { b32(fop(op | (m.aux >> 5 & 1 ? 0 : 0x100), x, y, F0)); }
+  void pfeq(const MInst& m, u32 ai) { fcmp(m, F_PFEQ, m.r[ai], m.r[ai + 1]); }
+
+  // the sign bit of a single or of a pair's high word through r31
+  void sign(const MInst& m, bool neg) {
+    u32 d = m.r[0], a = m.r[1], dh = m.imm ? d : d + 1, ah = m.imm ? a : a + 1;
+    b32(0x48000000 | R31 << 16 | fr(ah) << 11 | F_XFR);
+    b32(rri(neg ? O_XORH : O_ANDNOTH, 0x8000, R31, R31));
+    b32(O_IXFR | R31 << 11 | fr(dh) << 16);
+    if (!m.imm && d != a) b32(fop(F_IADD, a, F0, d));
+  }
+
+  void encode(const MInst& m, u8 st, i64 here) override {
+    u32 d = gr(m.r[0]), a = gr(m.r[1]), b = gr(m.r[2]);
+    i64 im = m.imm;
+    bool single = m.imm & 1;
+    switch (m.op) {
+    case ADDU: b32(rrr(O_ADDU, b, a, d)); break;
+    case SUBU: b32(rrr(O_SUBU, a, b, d)); break;
+    case AND: b32(rrr(O_AND, b, a, d)); break;
+    case OR: b32(rrr(O_OR, b, a, d)); break;
+    case XOR: b32(rrr(O_XOR, b, a, d)); break;
+    case ANDNOT: b32(rrr(O_ANDNOT, b, a, d)); break;
+    case SHL: b32(rrr(O_SHL, b, a, d)); break;
+    case SHR: b32(rrr(O_SHR, b, a, d)); break;
+    case SHRA: b32(rrr(O_SHRA, b, a, d)); break;
+    case ADDI: addi(d, a, im); break;
+    case ANDI: case ORI: case XORI: logic(m.op, d, a, im); break;
+    case SUBFI:
+      if (fits16(im)) { b32(rri(O_SUBU, im, a, d)); break; }
+      li(R31, im);
+      b32(rrr(O_SUBU, R31, a, d));
+      break;
+    case SHLI: b32(rri(O_SHL, im, a, d)); break;
+    case SHRI: b32(rri(O_SHR, im, a, d)); break;
+    case SHRAI: b32(rri(O_SHRA, im, a, d)); break;
+    // shr sets SC, shrd shifts the pair a:a by it
+    case ROTRI: b32(rri(O_SHR, im, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
+    case ROTR: b32(rrr(O_SHR, b, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
+    case LI: li(d, im); break;
+    case LDB: mem(O_LDB, d, a, im, 1, 0, false); break;
+    case LDBU: mem(O_LDB, d, a, im, 1, 0, false); b32(rri(O_AND, 0xff, d, d)); break;
+    case LDS: mem(O_LDS, d, a, im, 2, 0, false); break;
+    case LDSU: mem(O_LDS, d, a, im, 2, 0, false); b32(rri(O_AND, 0xffff, d, d)); break;
+    case LDL: mem(O_LDL, d, a, im, 4, 1, false); break;
+    case FLDL: mem(O_FLDL, fr(m.r[0]), a, im, 4, 2, false); break;
+    case FLDD: mem(O_FLDD, fr(m.r[0]), a, im, 8, 0, false); break;
+    case LDLX: b32(rrr(O_LDL, b, a, d)); break;
+    case STB: mem(O_STB, a, d, im, 1, 0, true); break;
+    case STS: mem(O_STS, a, d, im, 2, 0, true); break;
+    case STL: mem(O_STL, a, d, im, 4, 1, true); break;
+    case FSTL: mem(O_FSTL, fr(m.r[1]), d, im, 4, 2, false); break;
+    case FSTD: mem(O_FSTD, fr(m.r[1]), d, im, 8, 0, false); break;
+    case MUL: b32(fop(F_MLOW, m.r[1], m.r[2], m.r[0])); break;
+    case IXFR: b32(O_IXFR | a << 11 | fr(m.r[0]) << 16); break;
+    case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
+    case FXFR: b32(0x48000000 | d << 16 | fr(m.r[1]) << 11 | F_XFR); break;
+    case FXFRH: b32(0x48000000 | d << 16 | fr(m.r[1] + 1) << 11 | F_XFR); break;
+    case FADD: case FSUB: case FMUL: {
+      u32 op = m.op == FADD ? F_ADD : m.op == FSUB ? F_SUB : F_MUL;
+      b32(fop(op | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
+      break;
+    }
+    case FNEG: sign(m, true); break;
+    case FABS: sign(m, false); break;
+    case FCVTSD: b32(fop(F_MOVSD, m.r[1], F0, m.r[0])); break;
+    case FCVTDS: b32(fop(F_MOVDS, m.r[1], F0, m.r[0])); break;
+    case FTRUNC: b32(fop(F_TRUNCSD | (single ? 0 : 0x100), m.r[1], F0, m.r[0])); break;
+    case CMPBR: {
+      bool set = m.aux >> 4 & 1;
+      if (bteForm(m) && st == 0) {
+        i64 off = (dest(m) - here - 4) >> 2;
+        u32 s1 = m.nu == 2 ? gr(m.r[1]) : (u32)m.imm;
+        u32 op = (set ? O_BTE : O_BTNE) | (m.nu == 2 ? 0 : 0x04000000);
+        b32(op | gr(m.r[0]) << 21 | ((u32)off >> 11 & 31) << 16 | s1 << 11 | ((u32)off & 0x7ff));
+        break;
+      }
+      u32 at = buf->n;
+      compare(m, 0);
+      // a <= b: a < b, or else a == b
+      if ((m.aux & 15) == CK_PFLE) {
+        if (set) ctrl(O_BC, here + (buf->n - at), dest(m));
+        else b32(O_BC | 2);
+        pfeq(m, 0);
+      }
+      ctrl(set ? O_BC : O_BNC, here + (buf->n - at), dest(m));
+      break;
+    }
+    // 1 in the slot of a taken bc.t, else 0
+    case SETCC: {
+      compare(m, 1);
+      if ((m.aux & 15) == CK_PFLE) {
+        // a < b decides alone
+        b32(O_BCT | 5);
+        b32(m.aux >> 4 & 1 ? rri(O_OR, 1, R0, d) : rrr(O_SHL, R0, R0, d));
+        pfeq(m, 1);
+      }
+      b32((m.aux >> 4 & 1 ? O_BCT : O_BNCT) | 2);
+      b32(rri(O_OR, 1, R0, d));
+      b32(rrr(O_SHL, R0, R0, d));
+      break;
+    }
+    case SYSCALL: b32(O_TRAP); break;
+    case P_MV: if (d != a) b32(rrr(O_SHL, R0, a, d)); break;
+    case P_FMV:
+      if (m.r[0] == m.r[1]) break;
+      b32(fop(F_IADD | (single || isFOdd(m.r[0]) || isFOdd(m.r[1]) ? 0u : (u32)F_DD), m.r[1], F0, m.r[0]));
+      break;
+    case P_LA: case P_LAF: case P_LAB:
+      if (m.op == P_LAB) reloc(REL_ABS, RS_FUNC, f.index, dest(m));
+      else reloc(REL_ABS, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
+      b32(rri(O_ORH, 0, R0, d));
+      b32(rri(O_OR, 0, d, d));
+      break;
+    case P_J: ctrl(O_BR, here, dest(m)); nop(); break;
+    case P_JR: b32(O_BRI | d << 11); nop(); break;
+    case P_CALL: reloc(REL_PC26, RS_FUNC, m.sym); b32(O_CALL); nop(); break;
+    case P_CALLR: b32(O_CALLI | d << 11); nop(); break;
+    case P_RET: b32(O_BRI | R1 << 11); nop(); break;
+    case P_ENTRY: case P_CFI: break;
+    default: fatal("internal: cannot encode '%s'", names[m.op]);
+    }
+  }
+};
+} // namespace
+
+void I860::emit(MFunc& f, Obj& o) {
+  I860Emitter e(f, o);
+  e.run();
+}
+
+// call main, exit (93) with its result
+void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+  auto put = [&](u32 w) { putN(o.text, w, 4, false); };
+  o.startOff = o.text.n;
+  o.relocs.push(Reloc{o.text.n, REL_PC26, RS_FUNC, mainIdx, 0});
+  put(O_CALL);
+  put(O_NOP);
+  if (mainTy == IT_VOID) put(rrr(O_SHL, R0, R0, R16));
+  put(rri(O_ADDS, 93, R0, R28));
+  put(O_TRAP);
+  o.startSize = o.text.n - o.startOff;
+}
+
+// call: a word offset from the next instruction, 26 bits; addresses are
+// absolute, orh and or of their halves
+void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  u32 w = (u32)getN(&o.text[r.off], 4, false);
+  if (r.kind == REL_PC26) {
+    i64 d = (i64)(S - (P + 4));
+    if (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3)) fatal("call relocation out of range");
+    setN(&o.text[r.off], (w & 0xfc000000) | ((u32)(d >> 2) & 0x3ffffff), 4, false);
+    return;
+  }
+  if (S > 0xffffffffull) fatal("data relocation out of range");
+  u32 w2 = (u32)getN(&o.text[r.off + 4], 4, false);
+  setN(&o.text[r.off], (w & 0xffff0000) | (u32)(S >> 16), 4, false);
+  setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (u32)(S & 0xffff), 4, false);
+}
+
+// R_860_PC26 (the linker subtracts the 4), R_860_HIGH and R_860_LOW0
+void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_PC26) { out.push(ElfReloc{r.off, 0x30, 0, false}); return; }
+  out.push(ElfReloc{r.off, 0xc0, 0, false});
+  out.push(ElfReloc{r.off + 4, 0x40, 0, false});
+}
+
+const char* I860::opName(u16 op) { return names[op]; }
+
+const char* I860::regName(u32 r, char* buf) {
+  if (isFP(r)) snprintf(buf, 16, "f%u", r - F0);
+  else if (r == SP) snprintf(buf, 16, "sp");
+  else if (r < 32) snprintf(buf, 16, "r%u", r);
+  else snprintf(buf, 16, "v%u", r - VREG0);
+  return buf;
+}
+
+u8 I860::symKind(u16 op) {
+  if (op == P_J || op == P_LAB || op == CMPBR) return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
+  if (op == P_LA) return SYM_DATA;
+  return SYM_NONE;
+}
+
+} // namespace i860
+
+Target* targetI860() { return new i860::I860(); }
