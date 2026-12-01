@@ -39,7 +39,6 @@ static u64 mulHi64(u64 a, u64 b) {
   return ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
 }
 
-
 // integers of n < 64 bits: unsigned operands below 2^n, signed ones in range,
 // shift counts modulo n; the result sign extended from n bits
 static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {

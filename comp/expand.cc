@@ -187,9 +187,9 @@ struct Expander {
     if (M.ownHelpers && S(f->name) == std::string_view(h)) return nullptr;
     // the generic ones (64-bit words with multiplication) divide unsigned
     // words by the reciprocal, when called
-    if (!M.ownHelpers && W == 64 && has(FT_MUL) && divHelper(f, names[1])) {
+    if (!M.ownHelpers && W == 64 && has(FT_MUL) && divHelper(f, names[2])) {
       if (sign) fatal("internal: signed division in '%s'", S(f->name));
-      return divCalled(names[1]) ? divRecip(a, b, rem) : nullptr;
+      return divCalled(names[2]) ? divRecip(a, b, rem) : nullptr;
     }
     return call(h, a, b);
   }

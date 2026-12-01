@@ -88,17 +88,19 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 12400 lines of C++, with six backend families. Built
-with `-Os` and stripped, the binary is about 315 KB.
+The bootstrap compiler is about 41100 lines of C++, with 14 backend
+families for 21 targets. Built with `-Os` and stripped, the binary is about
+1.0 MB.
 
 Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
 byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
-(`codegen/m68k/`), PA-RISC (`codegen/hppa/`), SuperH SH-4 (`codegen/sh/`)
-and i860 (`codegen/i860/`) are the newest backends: executables under
-qemu (i860 in Linux/i860 on MAME, also objects), MIPS also objects and
-the JIT, SPARC objects on V9; Alpha's, m68k's, PA-RISC's and SH-4's
-objects need toolchains not at hand here, their JIT their hosts (see the
-backends below). Before them, IA-64 (`codegen/ia64/`): executables and
+(`codegen/m68k/`), PA-RISC (`codegen/hppa/`; 1.1 and 2.0 wide mode),
+SuperH SH-4 (`codegen/sh/`) and i860 (`codegen/i860/`) are the newest
+backends: executables under qemu (i860 in Linux/i860 on MAME, also
+objects; PA-RISC 2.0 converted to run in narrow mode), MIPS also objects
+and the JIT, SPARC objects on V9; Alpha's, m68k's, 32-bit PA-RISC's and
+SH-4's objects need toolchains not at hand here, their JIT their hosts
+(see the backends below). Before them, IA-64 (`codegen/ia64/`): executables and
 objects, no JIT (see below and the limitations). The 8-bit AVR
 (`codegen/avr/`, the ATmega2560) is a freestanding proof of concept, the
 first target whose words are narrower than 32 bits: executables under
