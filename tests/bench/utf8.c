@@ -7,11 +7,11 @@
 #include "bench.h"
 
 #define DECL(p) \
-  int64_t p##utf8_ascii(const uint8_t*, int64_t); \
-  int64_t p##utf8_count(const uint8_t*, int64_t); \
-  void p##utf8_lead(uint8_t*, const uint8_t*, int64_t); \
-  void p##latin1_utf16(uint16_t*, const uint8_t*, int64_t); \
-  int64_t p##utf8_valid(const uint8_t*, int64_t);
+  ptrdiff_t p##utf8_ascii(const uint8_t*, ptrdiff_t); \
+  ptrdiff_t p##utf8_count(const uint8_t*, ptrdiff_t); \
+  void p##utf8_lead(uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##latin1_utf16(uint16_t*, const uint8_t*, ptrdiff_t); \
+  ptrdiff_t p##utf8_valid(const uint8_t*, ptrdiff_t);
 DECL()
 DECL(s_)
 DECL(o2_)
@@ -19,11 +19,11 @@ DECL(o3_)
 
 struct Impl {
   const char* name;
-  int64_t (*ascii)(const uint8_t*, int64_t);
-  int64_t (*count)(const uint8_t*, int64_t);
-  void (*lead)(uint8_t*, const uint8_t*, int64_t);
-  void (*latin1)(uint16_t*, const uint8_t*, int64_t);
-  int64_t (*valid)(const uint8_t*, int64_t);
+  ptrdiff_t (*ascii)(const uint8_t*, ptrdiff_t);
+  ptrdiff_t (*count)(const uint8_t*, ptrdiff_t);
+  void (*lead)(uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*latin1)(uint16_t*, const uint8_t*, ptrdiff_t);
+  ptrdiff_t (*valid)(const uint8_t*, ptrdiff_t);
 };
 
 enum { N = 1 << 20, REPS = 64 };

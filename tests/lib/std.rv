@@ -20,7 +20,7 @@ pub fn putc(u8 c) {
 
 pub fn print_u64(u64 v) {
     [24]u8 buf;
-    i64 i = 24;
+    isize i = 24;
     auto x = v;
     while true {
         i -= 1;
@@ -28,7 +28,7 @@ pub fn print_u64(u64 v) {
         x /= 10;
         if x == 0 { break; }
     }
-    write(1, &buf[i], 24 - i);
+    write(1, &buf[i], (24 - i) as i64);
 }
 
 pub fn print_i64(i64 v) {

@@ -647,7 +647,10 @@ Working end to end on all targets:
     behind a runtime alignment check, integer lanes up to 32 bits, splats
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
-    `vmladduhm` and a zero addend.
+    `vmladduhm` and a zero addend. Open bug: the splat of an `f32`
+    variable stores its FPR with `stw` (the GPR of that number), so its
+    lanes read 0.0; `tests/vector.rv`'s `fillf` counts with `i64` (scalar
+    on 32-bit targets) until it is fixed.
   - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
@@ -672,7 +675,9 @@ Working end to end on all targets:
     that test's kernels over 4096 elements, scalar to NEON: the `i8` loop
     13.9x fewer, the `u16` products 6.8x, the `u32` rotate 2.9x, the
     `f32` product and sum 5.3x, the byte search 5.3x, the word search
-    1.3x. The kernel suites count with `i64` and stay scalar.
+    1.3x. The kernel suites and examples count with `isize`, so their
+    loops vectorize here too (see the benchmark section: UTF-8, Adler-32,
+    SHA-256's padding, the vector and search tests).
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
@@ -691,9 +696,10 @@ Working end to end on all targets:
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
   may flush denormals, 3DNow! has no denormals, infinities or NaNs.
 
-  On 32-bit targets, loop counters must be word-sized (`i32`): 64-bit ones
-  are word pairs after legalization, which comes first. On 64-bit
-  targets, `i32` counters (extended after the increment) vectorize too.
+  On 32-bit targets, loop counters must be word-sized (`isize` or
+  `i32`): 64-bit ones are word pairs after legalization, which comes
+  first. On 64-bit targets, `i32` counters (extended after the increment)
+  vectorize too. The examples and benchmarks count with `isize`.
 - Constant stores combine (`-O1`): a run of stores of integer constants
   at one base plus constants, with no other memory access between, is a
   map of known bytes (later stores override earlier ones), stored again
@@ -2228,6 +2234,27 @@ and the syntax tree and IR are freed by the exit, not their destructors
 
 ## Benchmark
 
+The benchmark programs and the examples count loops and index with
+`isize` (`usize` where unsigned): an `i64` counter is a register pair on
+32-bit targets (four words on AVR), and the vectorizer needs a word-sized
+induction variable. Executed instructions from the switch away from `i64`
+counters (`tests/bench/qemu-insns.sh`, `i860-time.sh`):
+
+| fewer instructions | UTF-8 | Adler-32 | SHA-256 | image | mul32 | vector | Dhrystone |
+|--------------------|------:|---------:|--------:|------:|------:|-------:|----------:|
+| 32-bit ARM | 77% | 61% | 40% | 31% | 24% | 16% | 7% |
+| 32-bit ARM, NEON | 78% | 64% | 46% | 31% | 24% | 18% | 7% |
+| PowerPC, AltiVec | 66% | 64% | 36% | 27% | 25% | 18% | 9% |
+| MIPS o32 | 50% | 41% | 16% | 14% | 11% | 12% | 4% |
+| i860 (MAME) | 66% | 52% | 33% | 17% | 15% | 17% | 10% |
+
+The vector loops of the test programs (`--dump-ir`, blocks with `vload`
+or `vstore`, main and remainder loops counted apart) went from 101 to 183
+with NEON and from 41 to 74 with AltiVec. On x86-64, AArch64 and RISC-V
+the programs that only changed `i64` to `isize` compile to the same
+bytes; LINPACK, SciMark and CoreMark's matrix kernels, which counted with
+`i32` and `u32`, gain there (below).
+
 `tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round
 constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
@@ -2455,8 +2482,8 @@ the runs):
 | CoreMark workloads (iter/s) | 3485 | 4301 | 4287 | 4293 | 4949 | 0.87x |
 | Richards (ms, C++ -O2) | 370 | 346 | 302 | 292 | 178 | 0.59x |
 
-LINPACK's rolled `daxpy` and SciMark's LU count with `i32`: as 32-bit
-counted loops they pipeline (15 stages, a cycle per element), 4.8x; the
+LINPACK's rolled `daxpy` and SciMark's LU counted with `i32` (now
+`isize`): as counted loops they pipeline (15 stages, a cycle per element), 4.8x; the
 model predicted only 22% (it has no caches). `-O3` (prefetching, larger
 budgets) gains where memory streams (UTF-8 lead +12%, Monte Carlo +13%,
 Richards 3%). Its LINPACK loss was the inlining of `daxpy` into `solve`:
@@ -2573,9 +2600,10 @@ validating decoder (RFC 3629) with an inner ASCII loop. `tests/utf8.rv`
 runs them on every target and vector unit against values from a C
 reference. `tests/bench/kernels.sh` (in `make bench`) times rivr scalar,
 with the baseline unit and each extension against the same loops in C
-(`tests/bench/utf8k.c`; `-march=native`, or for compilers without it,
-like gcc for RISC-V, every extension of `/proc/cpuinfo`'s ISA the compiler
-accepts), over 1 MiB of ASCII or mixed text (an eighth
+(`tests/bench/utf8k.c`; it, `imagek.c` and `adler32k.c` below count
+with `ptrdiff_t` like rivr's `isize`; `-march=native`, or for compilers
+without it, like gcc for RISC-V, every extension of `/proc/cpuinfo`'s ISA
+the compiler accepts), over 1 MiB of ASCII or mixed text (an eighth
 2-byte, a sixteenth each 3 and 4-byte characters), in MB/s:
 
 | Ryzen 9 9950X3D | ascii | count | lead | latin1 | valid ASCII | valid mixed |
@@ -2667,7 +2695,13 @@ What the scalar numbers show:
 `tests/lib/linpack.rv` is netlib's `linpackc.new` (Bonnie Toy, Will
 Menninger, Jack Dongarra) in double precision, ported as it is: `matgen`,
 `dgefa`, `dgesl` and the BLAS `daxpy`, `ddot`, `dscal` (rolled and
-unrolled), `idamax`, C's `int` as `i32` and its `for` loops as `for`.
+unrolled), `idamax`, C's `int` as `isize` for indices and sizes (`i32` for
+`matgen`'s generator and for what the C driver shares: `ipvt`, `info` and
+the flags; `tests/bench/linpack.c` calls rivr through adapters) and its
+`for` loops as `for`. With `isize` instead of `i32`, `tests/linpack.rv`
+runs 8.8% fewer instructions on x86-64, 7.6% on AArch64 and 0.9% on
+RISC-V (qemu; the tables below are from `i32` builds), the same on 32-bit
+targets.
 `tests/linpack.rv` solves the
 original 100 x 100 system (`lda` 200) rolled, unrolled and transposed;
 the bits of every result equal those of netlib's code compiled with
@@ -2708,7 +2742,11 @@ extension (they could wrap); on the Cortex-A720 they lose to gcc's
 `tests/lib/scimark.rv` is SciMark 2.0 (Roldan Pozo and Bruce Miller,
 NIST, public domain) ported from its C version as it is: the generator,
 FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
-2D arrays as row pointers. The FFT's sine comes from `tests/lib/math.rv`,
+2D arrays as row pointers, C's `int` as `isize` for sizes and indices
+(`i32` in the generator and in the index arrays `row`, `col` and `pivot`
+the C driver shares; `tests/bench/scimark.c` calls rivr through adapters):
+1.2% fewer instructions than with `i32` on x86-64, 0.9% on AArch64 (qemu).
+The FFT's sine comes from `tests/lib/math.rv`,
 fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
 and Payne-Hanek argument reduction; `__HI`/`__LO` by `bitcast`, its `goto
 recompute` a labelled loop; `__ieee754_rem_pio2` returns its quadrant and
@@ -2746,7 +2784,10 @@ SciMark's MFLOPS:
 (Apache-2.0, kept in the file): the linked list find, reverse and merge
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
-memory, C's `for` loops as `for`. C's integer promotions are written out (16-bit values computed at
+memory, C's `for` loops as `for` (the matrix kernels count and index
+with `usize` instead of C's `ee_u32`: 6.7% fewer instructions on RISC-V,
+without zero extensions, the same on 32-bit targets). C's integer
+promotions are written out (16-bit values computed at
 32 bits, then truncated). The state machine returns its end state and the
 input past the token as two results instead of advancing a `**u8` (the
 same speed: 51152 against 51295 iterations/s, 8 alternating runs on the

@@ -182,12 +182,12 @@ fn core_init_state(u32 size, i16 seed, *u8 p) {
 
 // --- core_matrix.c (MATDAT i16, MATRES i32) ---
 
-fn i16 matrix_sum(u32 N, *i32 C, i16 clipval) {
+fn i16 matrix_sum(usize N, *i32 C, i16 clipval) {
     i32 tmp = 0;
     i32 prev = 0;
     i16 ret = 0;
-    for (u32 i = 0; i < N; i += 1) {
-        for (u32 j = 0; j < N; j += 1) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
             i32 cur = C[i * N + j];
             tmp += cur;
             if tmp > clipval as i32 { ret += 10; tmp = 0; }
@@ -198,40 +198,40 @@ fn i16 matrix_sum(u32 N, *i32 C, i16 clipval) {
     ret
 }
 
-fn matrix_mul_const(u32 N, *i32 C, *i16 A, i16 val) {
-    for (u32 i = 0; i < N; i += 1) {
-        for (u32 j = 0; j < N; j += 1) { C[i * N + j] = A[i * N + j] as i32 * val as i32; }
+fn matrix_mul_const(usize N, *i32 C, *i16 A, i16 val) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) { C[i * N + j] = A[i * N + j] as i32 * val as i32; }
     }
 }
 
-fn matrix_add_const(u32 N, *i16 A, i16 val) {
-    for (u32 i = 0; i < N; i += 1) {
-        for (u32 j = 0; j < N; j += 1) { A[i * N + j] += val; }
+fn matrix_add_const(usize N, *i16 A, i16 val) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) { A[i * N + j] += val; }
     }
 }
 
-fn matrix_mul_vect(u32 N, *i32 C, *i16 A, *i16 B) {
-    for (u32 i = 0; i < N; i += 1) {
+fn matrix_mul_vect(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
         C[i] = 0;
-        for (u32 j = 0; j < N; j += 1) { C[i] += A[i * N + j] as i32 * B[j] as i32; }
+        for (usize j = 0; j < N; j += 1) { C[i] += A[i * N + j] as i32 * B[j] as i32; }
     }
 }
 
-fn matrix_mul_matrix(u32 N, *i32 C, *i16 A, *i16 B) {
-    for (u32 i = 0; i < N; i += 1) {
-        for (u32 j = 0; j < N; j += 1) {
+fn matrix_mul_matrix(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
             C[i * N + j] = 0;
-            for (u32 k = 0; k < N; k += 1) { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; }
+            for (usize k = 0; k < N; k += 1) { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; }
         }
     }
 }
 
 // bit_extract(x, from, to) is (x >> from) & ~(0xffffffff << to), unsigned
-fn matrix_mul_matrix_bitextract(u32 N, *i32 C, *i16 A, *i16 B) {
-    for (u32 i = 0; i < N; i += 1) {
-        for (u32 j = 0; j < N; j += 1) {
+fn matrix_mul_matrix_bitextract(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
             C[i * N + j] = 0;
-            for (u32 k = 0; k < N; k += 1) {
+            for (usize k = 0; k < N; k += 1) {
                 i32 tmp = A[i * N + k] as i32 * B[k * N + j] as i32;
                 u32 e = ((tmp >> 2) as u32 & 0xf) * ((tmp >> 5) as u32 & 0x7f);
                 C[i * N + j] = (C[i * N + j] as u32 + e) as i32;
@@ -240,7 +240,7 @@ fn matrix_mul_matrix_bitextract(u32 N, *i32 C, *i16 A, *i16 B) {
     }
 }
 
-fn i16 matrix_test(u32 N, *i32 C, *i16 A, *i16 B, i16 val) {
+fn i16 matrix_test(usize N, *i32 C, *i16 A, *i16 B, i16 val) {
     u16 crc = 0;
     // matrix_big(val), truncated to 16 bits
     i16 clipval = (0xf000 | val as i32) as i16;
@@ -258,7 +258,7 @@ fn i16 matrix_test(u32 N, *i32 C, *i16 A, *i16 B, i16 val) {
 }
 
 fn u16 core_bench_matrix(*MatParams p, i16 seed, u16 crc) {
-    crc16(matrix_test(p.N as u32, p.C, p.A, p.B, seed), crc)
+    crc16(matrix_test(p.N as usize, p.C, p.A, p.B, seed), crc)
 }
 
 // A starts at blk aligned to 4 bytes (align_mem, the block's base is)

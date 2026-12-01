@@ -4,15 +4,15 @@
 
 // the bytes before the terminating 0
 pub fn i64 strlen(*u8 s) {
-    i64 i = 0;
+    isize i = 0;
     while s[i] != 0 { i += 1; }
-    i
+    i as i64
 }
 
 // below 0, 0 or above 0 as a orders before, equal to or after b (bytes
 // unsigned, as C's strcmp)
 pub fn i32 strcmp(*u8 a, *u8 b) {
-    i64 i = 0;
+    isize i = 0;
     while a[i] != 0 && a[i] == b[i] { i += 1; }
     a[i] as i32 - b[i] as i32
 }

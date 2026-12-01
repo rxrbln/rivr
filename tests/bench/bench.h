@@ -3,6 +3,7 @@
 // without vectorization, o2_ -O2, o3_ -O3 -march=native)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

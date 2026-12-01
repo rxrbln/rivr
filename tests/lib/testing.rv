@@ -17,27 +17,27 @@ pub struct Rand {
 }
 
 // the checksum h * 31 + element of n integers
-pub fn u64 hash<T>(*T p, i64 n) {
+pub fn u64 hash<T>(*T p, isize n) {
     u64 h = 0;
-    for (i64 i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
+    for (isize i = 0; i < n; i += 1) { h = h * 31 + p[i] as u64; }
     h
 }
 
 pub fn u64 bits(f64 x) { bitcast(x) }
 
 // the checksum of n doubles by their bits
-pub fn u64 hash_f64(*f64 p, i64 n) {
+pub fn u64 hash_f64(*f64 p, isize n) {
     u64 h = 0;
-    for (i64 i = 0; i < n; i += 1) { h = h * 31 + bits(p[i]); }
+    for (isize i = 0; i < n; i += 1) { h = h * 31 + bits(p[i]); }
     h
 }
 
 // n bytes as hex digits, then a newline
-pub fn print_hex(*u8 p, i64 n) {
+pub fn print_hex(*u8 p, isize n) {
     *u8 x = "0123456789abcdef";
-    for (i64 i = 0; i < n; i += 1) {
-        putc(x[(p[i] >> 4) as i64]);
-        putc(x[(p[i] & 15) as i64]);
+    for (isize i = 0; i < n; i += 1) {
+        putc(x[(p[i] >> 4) as isize]);
+        putc(x[(p[i] & 15) as isize]);
     }
     putc('\n');
 }

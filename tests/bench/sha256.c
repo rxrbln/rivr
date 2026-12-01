@@ -2,6 +2,7 @@
 // same algorithm in C and OpenSSL; checks that all digests agree first
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +12,8 @@
 
 // rivr
 void sha256_init(uint32_t* h);
-void sha256_blocks(uint32_t* h, const uint8_t* p, int64_t n);
-void sha256(const uint8_t* p, int64_t n, uint8_t* out);
+void sha256_blocks(uint32_t* h, const uint8_t* p, ptrdiff_t n);
+void sha256(const uint8_t* p, ptrdiff_t n, uint8_t* out);
 
 // FIPS 180-4 reference in portable C
 static const uint32_t K[64] = {
@@ -28,7 +29,7 @@ static const uint32_t K[64] = {
 
 static uint32_t ror(uint32_t x, int n) { return x >> n | x << (32 - n); }
 
-static void c_blocks(uint32_t* h, const uint8_t* p, int64_t n) {
+static void c_blocks(uint32_t* h, const uint8_t* p, ptrdiff_t n) {
   for (; n > 0; n--, p += 64) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++)
@@ -48,22 +49,22 @@ static void c_blocks(uint32_t* h, const uint8_t* p, int64_t n) {
   }
 }
 
-typedef void (*BlocksFn)(uint32_t*, const uint8_t*, int64_t);
+typedef void (*BlocksFn)(uint32_t*, const uint8_t*, ptrdiff_t);
 
 // one-shot hash over a blocks function, padding as in FIPS 180-4 5.1.1
 static void hashWith(BlocksFn fn, const uint8_t* p, size_t n, uint8_t* out) {
   uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
   size_t full = n / 64, r = n % 64, len = r < 56 ? 64 : 128;
   uint8_t tail[128] = {0};
-  fn(h, p, (int64_t)full);
+  fn(h, p, (ptrdiff_t)full);
   memcpy(tail, p + full * 64, r);
   tail[r] = 0x80;
   for (int i = 0; i < 8; i++) tail[len - 1 - i] = (uint8_t)((uint64_t)n * 8 >> (i * 8));
-  fn(h, tail, (int64_t)(len / 64));
+  fn(h, tail, (ptrdiff_t)(len / 64));
   for (int i = 0; i < 32; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - i % 4 * 8));
 }
 
-static void rivrHash(const uint8_t* p, size_t n, uint8_t* out) { sha256(p, (int64_t)n, out); }
+static void rivrHash(const uint8_t* p, size_t n, uint8_t* out) { sha256(p, (ptrdiff_t)n, out); }
 static void rivrBlocksHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(sha256_blocks, p, n, out); }
 static void cHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(c_blocks, p, n, out); }
 static void sslHash(const uint8_t* p, size_t n, uint8_t* out) {

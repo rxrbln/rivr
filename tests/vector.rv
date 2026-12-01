@@ -1,24 +1,24 @@
 // element-wise loops the vectorizer turns into vector loops: every lane
 // type, lengths around the vector widths, misaligned, in-place and
 // overlapping arrays (a store ahead of a later load must stay scalar)
-fn kern32(*u32 c, *u32 a, *u32 b, i64 n) {
-    i64 i = 0;
+fn kern32(*u32 c, *u32 a, *u32 b, isize n) {
+    isize i = 0;
     while i < n { c[i] = ((a[i] + b[i]) >>> 7) ^ a[i]; i += 1; }
 }
-fn kern8(*u8 c, *u8 a, *u8 b, i64 n) {
-    i64 i = 0;
+fn kern8(*u8 c, *u8 a, *u8 b, isize n) {
+    isize i = 0;
     while i < n { c[i] = (a[i] + b[i]) ^ 0x5a; i += 1; }
 }
-fn kern16(*u16 c, *u16 a, *u16 b, i64 n) {
-    i64 i = 0;
+fn kern16(*u16 c, *u16 a, *u16 b, isize n) {
+    isize i = 0;
     while i < n { c[i] = a[i] * b[i] - (a[i] >> 3); i += 1; }
 }
-fn kern64(*u64 c, *u64 a, *u64 b, i64 n) {
-    i64 i = 0;
+fn kern64(*u64 c, *u64 a, *u64 b, isize n) {
+    isize i = 0;
     while i < n { c[i] = (a[i] << 5) + ~b[i] - (a[i] >> 7); i += 1; }
 }
-fn mul32(*u32 c, *u32 a, *u32 b, i64 n) {
-    i64 i = 0;
+fn mul32(*u32 c, *u32 a, *u32 b, isize n) {
+    isize i = 0;
     while i < n { c[i] = a[i] * b[i] + (a[i] >> 2); i += 1; }
 }
 // a word-sized counter on 32-bit targets, an extended one on 64-bit targets
@@ -34,68 +34,69 @@ fn saxpyw(*f32 y, *f32 x, f32 s, i32 n) {
     i32 i = 0;
     while i < n { y[i] = s * x[i] - y[i]; i += 1; }
 }
-fn neg32(*i32 c, *i32 a, i64 n) {
-    i64 i = 0;
+fn neg32(*i32 c, *i32 a, isize n) {
+    isize i = 0;
     while i < n { c[i] = -a[i] >> 1; i += 1; }
 }
-fn saxpy(*f32 y, *f32 x, f32 s, i64 n) {
-    i64 i = 0;
+fn saxpy(*f32 y, *f32 x, f32 s, isize n) {
+    isize i = 0;
     while i < n { y[i] = s * x[i] + y[i]; i += 1; }
 }
-fn ddiv(*f64 y, *f64 x, f64 s, i64 n) {
-    i64 i = 0;
+fn ddiv(*f64 y, *f64 x, f64 s, isize n) {
+    isize i = 0;
     while i < n { y[i] = -(y[i] - s * x[i]) / 4.0; i += 1; }
 }
 
 // a stored splat, integer and float
-fn fill16(*u16 c, u16 v, i64 n) {
-    i64 i = 0;
+fn fill16(*u16 c, u16 v, isize n) {
+    isize i = 0;
     while i < n { c[i] = v; i += 1; }
 }
+// i64 (scalar on 32-bit) until the AltiVec f32 splat is fixed: it stores the FPR by stw
 fn fillf(*f32 c, f32 v, i64 n) {
     i64 i = 0;
     while i < n { c[i] = v; i += 1; }
 }
 
-fn u64 hash32(*u32 p, i64 n) {
+fn u64 hash32(*u32 p, isize n) {
     u64 h = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { h = h * 31 + p[i] as u64; i += 1; }
     h
 }
-fn u64 hashi(*i32 p, i64 n) {
+fn u64 hashi(*i32 p, isize n) {
     u64 h = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { h = h * 31 + p[i] as u64; i += 1; }
     h
 }
-fn u64 hash8(*u8 p, i64 n) {
+fn u64 hash8(*u8 p, isize n) {
     u64 h = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { h = h * 31 + p[i] as u64; i += 1; }
     h
 }
-fn u64 hash16(*u16 p, i64 n) {
+fn u64 hash16(*u16 p, isize n) {
     u64 h = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { h = h * 31 + p[i] as u64; i += 1; }
     h
 }
-fn u64 hash64(*u64 p, i64 n) {
+fn u64 hash64(*u64 p, isize n) {
     u64 h = 0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { h = h * 31 + p[i]; i += 1; }
     h
 }
-fn f64 sumf(*f32 p, i64 n) {
+fn f64 sumf(*f32 p, isize n) {
     f64 s = 0.0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { s = s * 0.5 + p[i] as f64; i += 1; }
     s
 }
-fn f64 sumd(*f64 p, i64 n) {
+fn f64 sumd(*f64 p, isize n) {
     f64 s = 0.0;
-    i64 i = 0;
+    isize i = 0;
     while i < n { s = s * 0.5 + p[i]; i += 1; }
     s
 }
@@ -119,30 +120,30 @@ fn main() {
     [160]f32 y;
     [160]f64 xd;
     [160]f64 yd;
-    i64 i = 0;
+    isize i = 0;
     while i < 160 {
-        a[i] = (i * 2654435761) as u32;
+        a[i] = (i as i64 * 2654435761) as u32;
         b[i] = (i * 40503 + 7) as u32;
         a64[i] = i as u64 * 0x9e3779b97f4a7c15;
         a8[i] = (i * 77 + 3) as u8;
         b8[i] = (i * 13) as u8;
         a16[i] = (i * 40503) as u16;
         b16[i] = (i * 997 + 1) as u16;
-        a32[i] = (i * 2654435761) as i32;
+        a32[i] = (i as i64 * 2654435761) as i32;
         x[i] = i as f32 * 0.25 - 3.0;
         xd[i] = i as f64 * 1.5 + 0.125;
         i += 1;
     }
     // lengths around 2, 4, 8, 16 and 32 lanes, from aligned and misaligned starts
-    [20]i64 len;
+    [20]isize len;
     len[0] = 0; len[1] = 1; len[2] = 2; len[3] = 3; len[4] = 4; len[5] = 5; len[6] = 7; len[7] = 8;
     len[8] = 9; len[9] = 15; len[10] = 16; len[11] = 17; len[12] = 31; len[13] = 32; len[14] = 33;
     len[15] = 63; len[16] = 64; len[17] = 65; len[18] = 100; len[19] = 150;
     u64 h = 0;
-    i64 k = 0;
+    isize k = 0;
     while k < 20 {
-        const i64 n = len[k];
-        i64 o = 0;
+        const isize n = len[k];
+        isize o = 0;
         while o < 3 {
             kern32(&c[o], &a[o], &b[0], n);
             h = h * 7 + hash32(&c[o], n);
@@ -165,7 +166,7 @@ fn main() {
             saxpy(&y[o], &x[0], 1.5, n);
             saxpyw(&y[0], &x[o], -0.25, n as i32);
             ddiv(&yd[0], &xd[o], 0.75, n);
-            fillf(&x[o + 100], n as f32 * 0.5, n / 3);
+            fillf(&x[o + 100], n as f32 * 0.5, (n / 3) as i64);
             print_u64(h); putc(' ');
             printf_ln(sumf(&y[0], 160) + sumd(&yd[0], 160));
             o += 1;

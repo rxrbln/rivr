@@ -2,96 +2,97 @@
 // 5/88, Will Menninger 10/93, Jack Dongarra 2/94) ported as it is: matgen,
 // dgefa (Gaussian elimination with partial pivoting), dgesl and the BLAS
 // daxpy, ddot, dscal (rolled and unrolled) and idamax; a[i][j] is
-// a[lda * i + j], C's int is i32
+// a[lda * i + j]; C's int is isize for indices and sizes, i32 for matgen's
+// generator, ipvt, info and the flags job and roll
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn matgen(*f64 a, i32 lda, i32 n, *f64 b, *f64 norma) {
+pub fn matgen(*f64 a, isize lda, isize n, *f64 b, *f64 norma) {
     i32 init = 1325;
     *norma = 0.0;
-    i32 j;
+    isize j;
     for (j = 0; j < n; j += 1) {
-        for (i32 i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1) {
             init = (3125 * init as i64 % 65536) as i32;
             a[lda * j + i] = (init as f64 - 32768.0) / 16384.0;
             *norma = if a[lda * j + i] > *norma { a[lda * j + i] } else { *norma };
         }
     }
-    i32 i;
+    isize i;
     for (i = 0; i < n; i += 1) { b[i] = 0.0; }
     for (j = 0; j < n; j += 1) {
         for (i = 0; i < n; i += 1) { b[i] = b[i] + a[lda * j + i]; }
     }
 }
 
-pub fn daxpy_r(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn daxpy_r(isize n, f64 da, *f64 dx, isize incx, *f64 dy, isize incy) {
     if n <= 0 { return; }
     if da == 0.0 { return; }
     if incx != 1 || incy != 1 {
-        i32 ix = 1;
-        i32 iy = 1;
+        isize ix = 1;
+        isize iy = 1;
         if incx < 0 { ix = (-n + 1) * incx + 1; }
         if incy < 0 { iy = (-n + 1) * incy + 1; }
-        for (i32 i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1) {
             dy[iy] = dy[iy] + da * dx[ix];
             ix = ix + incx;
             iy = iy + incy;
         }
         return;
     }
-    for (i32 i = 0; i < n; i += 1) { dy[i] = dy[i] + da * dx[i]; }
+    for (isize i = 0; i < n; i += 1) { dy[i] = dy[i] + da * dx[i]; }
 }
 
-pub fn f64 ddot_r(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn f64 ddot_r(isize n, *f64 dx, isize incx, *f64 dy, isize incy) {
     f64 dtemp = 0.0;
     if n <= 0 { return 0.0; }
     if incx != 1 || incy != 1 {
-        i32 ix = 0;
-        i32 iy = 0;
+        isize ix = 0;
+        isize iy = 0;
         if incx < 0 { ix = (-n + 1) * incx; }
         if incy < 0 { iy = (-n + 1) * incy; }
-        for (i32 i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1) {
             dtemp = dtemp + dx[ix] * dy[iy];
             ix = ix + incx;
             iy = iy + incy;
         }
         return dtemp;
     }
-    for (i32 i = 0; i < n; i += 1) { dtemp = dtemp + dx[i] * dy[i]; }
+    for (isize i = 0; i < n; i += 1) { dtemp = dtemp + dx[i] * dy[i]; }
     dtemp
 }
 
-pub fn dscal_r(i32 n, f64 da, *f64 dx, i32 incx) {
+pub fn dscal_r(isize n, f64 da, *f64 dx, isize incx) {
     if n <= 0 { return; }
     if incx != 1 {
-        i32 nincx = n * incx;
-        for (i32 i = 0; i < nincx; i = i + incx) { dx[i] = da * dx[i]; }
+        isize nincx = n * incx;
+        for (isize i = 0; i < nincx; i = i + incx) { dx[i] = da * dx[i]; }
         return;
     }
-    for (i32 i = 0; i < n; i += 1) { dx[i] = da * dx[i]; }
+    for (isize i = 0; i < n; i += 1) { dx[i] = da * dx[i]; }
 }
 
-pub fn daxpy_ur(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn daxpy_ur(isize n, f64 da, *f64 dx, isize incx, *f64 dy, isize incy) {
     if n <= 0 { return; }
     if da == 0.0 { return; }
     if incx != 1 || incy != 1 {
-        i32 ix = 1;
-        i32 iy = 1;
+        isize ix = 1;
+        isize iy = 1;
         if incx < 0 { ix = (-n + 1) * incx + 1; }
         if incy < 0 { iy = (-n + 1) * incy + 1; }
-        for (i32 i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1) {
             dy[iy] = dy[iy] + da * dx[ix];
             ix = ix + incx;
             iy = iy + incy;
         }
         return;
     }
-    i32 m = n % 4;
+    isize m = n % 4;
     if m != 0 {
-        for (i32 i = 0; i < m; i += 1) { dy[i] = dy[i] + da * dx[i]; }
+        for (isize i = 0; i < m; i += 1) { dy[i] = dy[i] + da * dx[i]; }
         if n < 4 { return; }
     }
-    for (i32 i = m; i < n; i = i + 4) {
+    for (isize i = m; i < n; i = i + 4) {
         dy[i] = dy[i] + da * dx[i];
         dy[i + 1] = dy[i + 1] + da * dx[i + 1];
         dy[i + 2] = dy[i + 2] + da * dx[i + 2];
@@ -99,46 +100,46 @@ pub fn daxpy_ur(i32 n, f64 da, *f64 dx, i32 incx, *f64 dy, i32 incy) {
     }
 }
 
-pub fn f64 ddot_ur(i32 n, *f64 dx, i32 incx, *f64 dy, i32 incy) {
+pub fn f64 ddot_ur(isize n, *f64 dx, isize incx, *f64 dy, isize incy) {
     f64 dtemp = 0.0;
     if n <= 0 { return 0.0; }
     if incx != 1 || incy != 1 {
-        i32 ix = 0;
-        i32 iy = 0;
+        isize ix = 0;
+        isize iy = 0;
         if incx < 0 { ix = (-n + 1) * incx; }
         if incy < 0 { iy = (-n + 1) * incy; }
-        for (i32 i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1) {
             dtemp = dtemp + dx[ix] * dy[iy];
             ix = ix + incx;
             iy = iy + incy;
         }
         return dtemp;
     }
-    i32 m = n % 5;
+    isize m = n % 5;
     if m != 0 {
-        for (i32 i = 0; i < m; i += 1) { dtemp = dtemp + dx[i] * dy[i]; }
+        for (isize i = 0; i < m; i += 1) { dtemp = dtemp + dx[i] * dy[i]; }
         if n < 5 { return dtemp; }
     }
-    for (i32 i = m; i < n; i = i + 5) {
+    for (isize i = m; i < n; i = i + 5) {
         dtemp = dtemp + dx[i] * dy[i] + dx[i + 1] * dy[i + 1] + dx[i + 2] * dy[i + 2] + dx[i + 3] * dy[i + 3] +
                 dx[i + 4] * dy[i + 4];
     }
     dtemp
 }
 
-pub fn dscal_ur(i32 n, f64 da, *f64 dx, i32 incx) {
+pub fn dscal_ur(isize n, f64 da, *f64 dx, isize incx) {
     if n <= 0 { return; }
     if incx != 1 {
-        i32 nincx = n * incx;
-        for (i32 i = 0; i < nincx; i = i + incx) { dx[i] = da * dx[i]; }
+        isize nincx = n * incx;
+        for (isize i = 0; i < nincx; i = i + incx) { dx[i] = da * dx[i]; }
         return;
     }
-    i32 m = n % 5;
+    isize m = n % 5;
     if m != 0 {
-        for (i32 i = 0; i < m; i += 1) { dx[i] = da * dx[i]; }
+        for (isize i = 0; i < m; i += 1) { dx[i] = da * dx[i]; }
         if n < 5 { return; }
     }
-    for (i32 i = m; i < n; i = i + 5) {
+    for (isize i = m; i < n; i = i + 5) {
         dx[i] = da * dx[i];
         dx[i + 1] = da * dx[i + 1];
         dx[i + 2] = da * dx[i + 2];
@@ -147,35 +148,35 @@ pub fn dscal_ur(i32 n, f64 da, *f64 dx, i32 incx) {
     }
 }
 
-pub fn i32 idamax(i32 n, *f64 dx, i32 incx) {
+pub fn isize idamax(isize n, *f64 dx, isize incx) {
     if n < 1 { return -1; }
     if n == 1 { return 0; }
-    i32 itemp = 0;
+    isize itemp = 0;
     if incx != 1 {
-        i32 ix = 1;
+        isize ix = 1;
         f64 dmax = abs(dx[0]);
         ix = ix + incx;
-        for (i32 i = 1; i < n; i += 1) {
+        for (isize i = 1; i < n; i += 1) {
             if abs(dx[ix]) > dmax { itemp = i; dmax = abs(dx[ix]); }
             ix = ix + incx;
         }
     } else {
         f64 dmax = abs(dx[0]);
-        for (i32 i = 1; i < n; i += 1) {
+        for (isize i = 1; i < n; i += 1) {
             if abs(dx[i]) > dmax { itemp = i; dmax = abs(dx[i]); }
         }
     }
     itemp
 }
 
-pub fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
+pub fn dgefa(*f64 a, isize lda, isize n, *i32 ipvt, *i32 info, i32 roll) {
     *info = 0;
-    i32 nm1 = n - 1;
-    for (i32 k = 0; nm1 >= 0 && k < nm1; k += 1) {
-        i32 kp1 = k + 1;
+    isize nm1 = n - 1;
+    for (isize k = 0; nm1 >= 0 && k < nm1; k += 1) {
+        isize kp1 = k + 1;
         // the pivot index l
-        i32 l = idamax(n - k, &a[lda * k + k], 1) + k;
-        ipvt[k] = l;
+        isize l = idamax(n - k, &a[lda * k + k], 1) + k;
+        ipvt[k] = l as i32;
         // a zero pivot: this column is triangularized already
         if a[lda * k + l] != 0.0 {
             if l != k {
@@ -188,7 +189,7 @@ pub fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
             if roll != 0 { dscal_r(n - (k + 1), t, &a[lda * k + k + 1], 1); }
             else { dscal_ur(n - (k + 1), t, &a[lda * k + k + 1], 1); }
             // row elimination with column indexing
-            for (i32 j = kp1; j < n; j += 1) {
+            for (isize j = kp1; j < n; j += 1) {
                 t = a[lda * j + l];
                 if l != k {
                     a[lda * j + l] = a[lda * j + k];
@@ -198,27 +199,27 @@ pub fn dgefa(*f64 a, i32 lda, i32 n, *i32 ipvt, *i32 info, i32 roll) {
                 else { daxpy_ur(n - (k + 1), t, &a[lda * k + k + 1], 1, &a[lda * j + k + 1], 1); }
             }
         } else {
-            *info = k;
+            *info = k as i32;
         }
     }
-    ipvt[n - 1] = n - 1;
-    if a[lda * (n - 1) + (n - 1)] == 0.0 { *info = n - 1; }
+    ipvt[n - 1] = (n - 1) as i32;
+    if a[lda * (n - 1) + (n - 1)] == 0.0 { *info = (n - 1) as i32; }
 }
 
-pub fn dgesl(*f64 a, i32 lda, i32 n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
-    i32 nm1 = n - 1;
+pub fn dgesl(*f64 a, isize lda, isize n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
+    isize nm1 = n - 1;
     if job == 0 {
         // a * x = b: first l * y = b
-        i32 k;
+        isize k;
         for (k = 0; nm1 >= 1 && k < nm1; k += 1) {
-            i32 l = ipvt[k];
+            isize l = ipvt[k] as isize;
             f64 t = b[l];
             if l != k { b[l] = b[k]; b[k] = t; }
             if roll != 0 { daxpy_r(n - (k + 1), t, &a[lda * k + k + 1], 1, &b[k + 1], 1); }
             else { daxpy_ur(n - (k + 1), t, &a[lda * k + k + 1], 1, &b[k + 1], 1); }
         }
         // then u * x = y
-        for (i32 kb = 0; kb < n; kb += 1) {
+        for (isize kb = 0; kb < n; kb += 1) {
             k = n - (kb + 1);
             b[k] = b[k] / a[lda * k + k];
             f64 t = -b[k];
@@ -227,17 +228,17 @@ pub fn dgesl(*f64 a, i32 lda, i32 n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
         }
     } else {
         // trans(a) * x = b: first trans(u) * y = b
-        i32 k;
+        isize k;
         for (k = 0; k < n; k += 1) {
             f64 t = if roll != 0 { ddot_r(k, &a[lda * k + 0], 1, &b[0], 1) } else { ddot_ur(k, &a[lda * k + 0], 1, &b[0], 1) };
             b[k] = (b[k] - t) / a[lda * k + k];
         }
         // then trans(l) * x = y
-        for (i32 kb = 1; nm1 >= 1 && kb < nm1; kb += 1) {
+        for (isize kb = 1; nm1 >= 1 && kb < nm1; kb += 1) {
             k = n - (kb + 1);
             b[k] = b[k] + if roll != 0 { ddot_r(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1], 1) }
                           else { ddot_ur(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1], 1) };
-            i32 l = ipvt[k];
+            isize l = ipvt[k] as isize;
             if l != k { f64 t = b[l]; b[l] = b[k]; b[k] = t; }
         }
     }

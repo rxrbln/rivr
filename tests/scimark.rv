@@ -29,7 +29,7 @@ fn main() {
     println(hash_f64(&fftx[0], 2048) as i64);
     println(bits(fft_num_flops(1024)) as i64);
     // SOR on 100 x 100, 10 iterations
-    i32 i;
+    isize i;
     for (i = 0; i < 100; i += 1) { grow[i] = &g[100 * i]; }
     random_matrix(&grow[0], 100, 100, &R);
     sor_execute(100, 100, 1.25, &grow[0], 10);
@@ -37,16 +37,16 @@ fn main() {
     println(bits(montecarlo_integrate(100000)) as i64);
     // sparse 1000 x 1000, 5000 nonzeros, as kernel.c lays them out
     random_vector(&sx[0], 1000, &R);
-    i32 nr = 5000 / 1000;
-    i32 anz = nr * 1000;
+    isize nr = 5000 / 1000;
+    isize anz = nr * 1000;
     random_vector(&val[0], anz, &R);
     row[0] = 0;
-    for (i32 r = 0; r < 1000; r += 1) {
-        i32 rowr = row[r];
-        i32 step = r / nr;
-        row[r + 1] = rowr + nr;
+    for (isize r = 0; r < 1000; r += 1) {
+        isize rowr = row[r] as isize;
+        isize step = r / nr;
+        row[r + 1] = (rowr + nr) as i32;
         if step < 1 { step = 1; }
-        for (i = 0; i < nr; i += 1) { col[rowr + i] = i * step; }
+        for (i = 0; i < nr; i += 1) { col[rowr + i] = (i * step) as i32; }
     }
     sparse_matmult(1000, &sy[0], &val[0], &row[0], &col[0], &sx[0], 3);
     println(hash_f64(&sy[0], 1000) as i64);

@@ -7,14 +7,14 @@
 #include "bench.h"
 
 #define DECL(p) \
-  void p##rgba_gray(uint8_t*, const uint8_t*, int64_t); \
-  void p##planar_gray(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, int64_t); \
-  void p##rgb_ycbcr(uint8_t*, uint8_t*, uint8_t*, const uint8_t*, int64_t); \
-  void p##blend(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, int64_t); \
-  void p##adds(uint8_t*, const uint8_t*, const uint8_t*, int64_t); \
-  void p##threshold(uint8_t*, const uint8_t*, uint8_t, int64_t); \
-  void p##blur3x3(uint8_t*, const uint8_t*, int64_t, int64_t); \
-  void p##sobel(uint8_t*, const uint8_t*, int64_t, int64_t);
+  void p##rgba_gray(uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##planar_gray(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##rgb_ycbcr(uint8_t*, uint8_t*, uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##blend(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##adds(uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t); \
+  void p##threshold(uint8_t*, const uint8_t*, uint8_t, ptrdiff_t); \
+  void p##blur3x3(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t); \
+  void p##sobel(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t);
 DECL()
 DECL(s_)
 DECL(o2_)
@@ -22,14 +22,14 @@ DECL(o3_)
 
 struct Impl {
   const char* name;
-  void (*rgba_gray)(uint8_t*, const uint8_t*, int64_t);
-  void (*planar_gray)(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, int64_t);
-  void (*rgb_ycbcr)(uint8_t*, uint8_t*, uint8_t*, const uint8_t*, int64_t);
-  void (*blend)(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, int64_t);
-  void (*adds)(uint8_t*, const uint8_t*, const uint8_t*, int64_t);
-  void (*threshold)(uint8_t*, const uint8_t*, uint8_t, int64_t);
-  void (*blur3x3)(uint8_t*, const uint8_t*, int64_t, int64_t);
-  void (*sobel)(uint8_t*, const uint8_t*, int64_t, int64_t);
+  void (*rgba_gray)(uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*planar_gray)(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*rgb_ycbcr)(uint8_t*, uint8_t*, uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*blend)(uint8_t*, const uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*adds)(uint8_t*, const uint8_t*, const uint8_t*, ptrdiff_t);
+  void (*threshold)(uint8_t*, const uint8_t*, uint8_t, ptrdiff_t);
+  void (*blur3x3)(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t);
+  void (*sobel)(uint8_t*, const uint8_t*, ptrdiff_t, ptrdiff_t);
 };
 #define IMPL(name, p) {name, p##rgba_gray, p##planar_gray, p##rgb_ycbcr, p##blend, p##adds, p##threshold, p##blur3x3, p##sobel}
 

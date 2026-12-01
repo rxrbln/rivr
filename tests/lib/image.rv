@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 // luma (77 r + 150 g + 29 b + 128) >> 8 of interleaved RGBA pixels
-pub fn rgba_gray(*u8 y, *u8 rgba, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn rgba_gray(*u8 y, *u8 rgba, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         u32 r = rgba[4 * i] as u32;
         u32 g = rgba[4 * i + 1] as u32;
         u32 b = rgba[4 * i + 2] as u32;
@@ -14,16 +14,16 @@ pub fn rgba_gray(*u8 y, *u8 rgba, i64 n) {
     }
 }
 
-pub fn planar_gray(*u8 y, *u8 r, *u8 g, *u8 b, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn planar_gray(*u8 y, *u8 r, *u8 g, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         y[i] = ((77 * r[i] as u32 + 150 * g[i] as u32 + 29 * b[i] as u32 + 128) >> 8) as u8;
     }
 }
 
 // interleaved RGB to Y, Cb and Cr planes: FIX(x) = x * 2^16 rounded,
 // Cb and Cr offset by 128 and rounded down from one half less, as libjpeg
-pub fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         i32 r = rgb[3 * i] as i32;
         i32 g = rgb[3 * i + 1] as i32;
         i32 b = rgb[3 * i + 2] as i32;
@@ -34,32 +34,32 @@ pub fn rgb_ycbcr(*u8 yo, *u8 cb, *u8 cr, *u8 rgb, i64 n) {
 }
 
 // alpha * x + (255 - alpha) * y, divided by 255 and rounded exactly
-pub fn blend(*u8 out, *u8 x, *u8 y, *u8 alpha, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn blend(*u8 out, *u8 x, *u8 y, *u8 alpha, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         u32 a = alpha[i] as u32;
         u32 t = a * x[i] as u32 + (255 - a) * y[i] as u32 + 128;
         out[i] = ((t + (t >> 8)) >> 8) as u8;
     }
 }
 
-pub fn adds(*u8 out, *u8 a, *u8 b, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn adds(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         u32 s = a[i] as u32 + b[i] as u32;
         out[i] = (if s > 255 { 255 } else { s }) as u8;
     }
 }
 
-pub fn threshold(*u8 out, *u8 p, u8 t, i64 n) {
-    for (i64 i = 0; i < n; i += 1) {
+pub fn threshold(*u8 out, *u8 p, u8 t, isize n) {
+    for (isize i = 0; i < n; i += 1) {
         out[i] = if p[i] > t { 255 } else { 0 };
     }
 }
 
 // the w * h image's inner pixels by 1 2 1 / 2 4 2 / 1 2 1, rounded, the
 // border copied
-pub fn blur3x3(*u8 out, *u8 src, i64 w, i64 h) {
-    for (i64 y = 0; y < h; y += 1) {
-        i64 x = 0;
+pub fn blur3x3(*u8 out, *u8 src, isize w, isize h) {
+    for (isize y = 0; y < h; y += 1) {
+        isize x = 0;
         if y == 0 || y == h - 1 {
             while x < w { out[y * w + x] = src[y * w + x]; x += 1; }
         } else {
@@ -81,9 +81,9 @@ pub fn blur3x3(*u8 out, *u8 src, i64 w, i64 h) {
 
 // |gx| + |gy| of the Sobel operator, at most 255, on the inner pixels
 // (the border 0)
-pub fn sobel(*u8 out, *u8 src, i64 w, i64 h) {
-    for (i64 y = 0; y < h; y += 1) {
-        i64 x = 0;
+pub fn sobel(*u8 out, *u8 src, isize w, isize h) {
+    for (isize y = 0; y < h; y += 1) {
+        isize x = 0;
         if y == 0 || y == h - 1 {
             while x < w { out[y * w + x] = 0; x += 1; }
         } else {

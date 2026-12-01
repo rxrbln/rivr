@@ -11,7 +11,7 @@ import lib.testing;
 [2100]u16 wide;
 
 // a code point as UTF-8 at text[at..], its length
-fn i64 put(i64 at, u32 cp) {
+fn isize put(isize at, u32 cp) {
     if cp < 0x80 { text[at] = cp as u8; return 1; }
     if cp < 0x800 {
         text[at] = (0xc0 | cp >> 6) as u8;
@@ -32,8 +32,8 @@ fn i64 put(i64 at, u32 cp) {
 }
 
 // mostly ASCII, some 2, 3 and 4-byte characters; the byte length
-fn i64 fill(i64 max) {
-    i64 n = 0;
+fn isize fill(isize max) {
+    isize n = 0;
     Rand rng(1);
     while n + 4 <= max {
         u32 r = rng.top(31) as u32;
@@ -48,18 +48,18 @@ fn i64 fill(i64 max) {
 }
 
 fn main() {
-    i64 n = fill(2000);
-    println(n);
-    println(utf8_valid(&text[0], n));
-    [16]i64 len;
+    isize n = fill(2000);
+    println(n as i64);
+    println(utf8_valid(&text[0], n) as i64);
+    [16]isize len;
     len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
     len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
     u64 h = 0;
-    for (i64 k = 0; k < 16; k += 1) {
-        for (i64 o = 0; o < 3; o += 1) {
-            i64 m = len[k];
+    for (isize k = 0; k < 16; k += 1) {
+        for (isize o = 0; o < 3; o += 1) {
+            isize m = len[k];
             // ASCII up to m, then a non-ASCII byte
-            for (i64 i = 0; i < m; i += 1) { work[o + i] = (0x20 + (i * 7) % 95) as u8; }
+            for (isize i = 0; i < m; i += 1) { work[o + i] = (0x20 + (i * 7) % 95) as u8; }
             work[o + m] = 0xc3;
             h = h * 7 + utf8_ascii(&work[o], m + 1) as u64;
             h = h * 7 + utf8_ascii(&work[o], m) as u64;
@@ -74,19 +74,19 @@ fn main() {
     }
     println(h as i64);
     // the errors at a position past several vectors of ASCII
-    for (i64 i = 0; i < 300; i += 1) { work[i] = 0x41; }
+    for (isize i = 0; i < 300; i += 1) { work[i] = 0x41; }
     work[200] = 0xc0; work[201] = 0x80;
-    println(utf8_valid(&work[0], 300));
+    println(utf8_valid(&work[0], 300) as i64);
     work[200] = 0xed; work[201] = 0xa0; work[202] = 0x80;
-    println(utf8_valid(&work[0], 300));
+    println(utf8_valid(&work[0], 300) as i64);
     work[200] = 0xf4; work[201] = 0x90; work[202] = 0x80; work[203] = 0x80;
-    println(utf8_valid(&work[0], 300));
+    println(utf8_valid(&work[0], 300) as i64);
     work[200] = 0x80;
-    println(utf8_valid(&work[0], 300));
+    println(utf8_valid(&work[0], 300) as i64);
     work[200] = 0xe2; work[201] = 0x82;
-    println(utf8_valid(&work[0], 202));
+    println(utf8_valid(&work[0], 202) as i64);
     // the largest code points of each length are valid
     work[200] = 0xdf; work[201] = 0xbf; work[202] = 0xef; work[203] = 0xbf; work[204] = 0xbf;
     work[205] = 0xf4; work[206] = 0x8f; work[207] = 0xbf; work[208] = 0xbf;
-    println(utf8_valid(&work[0], 300));
+    println(utf8_valid(&work[0], 300) as i64);
 }

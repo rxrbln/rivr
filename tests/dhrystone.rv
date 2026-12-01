@@ -2,7 +2,7 @@
 // from globals instead of malloc; only the first variant of the record
 // union is used, as in the original. The final values are printed as the
 // original does, without its timing.
-const i64 RUNS = 2000;
+const isize RUNS = 2000;
 
 enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }
 
@@ -29,13 +29,13 @@ Rec rec_1;
 Rec rec_2;
 
 fn str_copy(*u8 d, *u8 s) {
-    i64 i;
+    isize i;
     for (i = 0; s[i] != 0; i += 1) { d[i] = s[i]; }
     d[i] = 0;
 }
 
 fn i32 str_cmp(*u8 a, *u8 b) {
-    i64 i;
+    isize i;
     for (i = 0; a[i] != 0 && a[i] == b[i]; i += 1) {}
     a[i] as i32 - b[i] as i32
 }
@@ -172,7 +172,7 @@ fn main() {
     i32 int_2_loc = 0;
     i32 int_3_loc = 0;
     Enumeration enum_loc = Enumeration.Ident_1;
-    for (i64 run_index = 1; run_index <= RUNS; run_index += 1) {
+    for (isize run_index = 1; run_index <= RUNS; run_index += 1) {
         proc_5();
         proc_4();
         int_1_loc = 2;

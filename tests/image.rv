@@ -14,7 +14,7 @@ import lib.testing;
 
 fn main() {
     Rand r(3);
-    for (i64 i = 0; i < 4200; i += 1) {
+    for (isize i = 0; i < 4200; i += 1) {
         a[i] = r.top(8) as u8;
         b[i] = r.top(8) as u8;
         c[i] = r.top(8) as u8;
@@ -23,12 +23,12 @@ fn main() {
     // extremes: black, white and full alpha
     a[5] = 0; b[5] = 0; c[5] = 0; d[5] = 255;
     a[6] = 255; b[6] = 255; c[6] = 255; d[6] = 0;
-    [8]i64 len;
+    [8]isize len;
     len[0] = 1; len[1] = 7; len[2] = 16; len[3] = 17; len[4] = 33; len[5] = 64; len[6] = 100; len[7] = 1000;
     u64 h = 0;
-    for (i64 k = 0; k < 8; k += 1) {
-        i64 n = len[k];
-        i64 o = k % 3;
+    for (isize k = 0; k < 8; k += 1) {
+        isize n = len[k];
+        isize o = k % 3;
         rgba_gray(&o1[o], &a[o], n);
         h = h * 7 + hash(&o1[o], n);
         planar_gray(&o1[o], &a[o], &b[0], &c[o], n);

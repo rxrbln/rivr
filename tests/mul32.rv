@@ -13,8 +13,8 @@ fn main() {
     u32 h = 0;
     [8]u32 v;
     v[0] = 0; v[1] = 1; v[2] = 0xffff; v[3] = 0x10000; v[4] = 0xffffffff; v[5] = 0x8000; v[6] = 0x7fffffff; v[7] = 0x80000000;
-    for (i64 i = 0; i < 8; i += 1) {
-        for (i64 j = 0; j < 8; j += 1) {
+    for (isize i = 0; i < 8; i += 1) {
+        for (isize j = 0; j < 8; j += 1) {
             h = h * 31 + mulu(v[i], v[j]);
             h = h * 31 + muls(v[i] as i32, v[j] as i32) as u32;
         }
@@ -23,7 +23,7 @@ fn main() {
     println(h as i64);
     u32 g = 0;
     Rand r(7);
-    for (i64 k = 0; k < 10000; k += 1) {
+    for (isize k = 0; k < 10000; k += 1) {
         u64 a = r.next();
         u64 b = r.next();
         g = g * 31 + wide(a, b) + mulu(a as u32, b as u32) * mulk(b as u32);
@@ -33,7 +33,7 @@ fn main() {
     // the reference products of 64 bits, truncated
     u64 t = 0;
     Rand q(7);
-    for (i64 k = 0; k < 10000; k += 1) {
+    for (isize k = 0; k < 10000; k += 1) {
         u64 a = q.next();
         u64 b = q.next();
         t = t * 31 + ((a & 0xffffffff) * (b & 0xffffffff) & 0xffffffff);

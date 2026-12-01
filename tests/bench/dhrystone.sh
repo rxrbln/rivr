@@ -13,7 +13,7 @@ PIN_CMD=${PIN:+taskset -c $PIN}
 if [ -n "$RIVR_EXE" ]; then
 	cp $RIVR_EXE $D/dhry-rivr || exit 1
 else
-	sed "s/^const i64 RUNS = .*/const i64 RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
+	sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 	$RIVR $OPT tests/lib/sys/$($RIVR --host-target).rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 fi
 $CC -O2 -w -DRUNS=$RUNS tests/bench/dhrystone.c -o $D/dhry-cc || exit 1

@@ -8,18 +8,18 @@
 #include <zlib.h>
 
 #define DECL(p) \
-  uint32_t p##adler32_bytes(uint32_t, const uint8_t*, int64_t); \
-  uint32_t p##adler32_sums(uint32_t, const uint8_t*, int64_t);
+  uint32_t p##adler32_bytes(uint32_t, const uint8_t*, ptrdiff_t); \
+  uint32_t p##adler32_sums(uint32_t, const uint8_t*, ptrdiff_t);
 DECL()
 DECL(s_)
 DECL(o2_)
 DECL(o3_)
 
-typedef uint32_t (*Fn)(uint32_t, const uint8_t*, int64_t);
+typedef uint32_t (*Fn)(uint32_t, const uint8_t*, ptrdiff_t);
 enum { N = 1 << 20, REPS = 64 };
 static uint8_t data[N];
 
-static uint32_t zlibAdler(uint32_t a, const uint8_t* p, int64_t n) { return (uint32_t)adler32(a, p, (uInt)n); }
+static uint32_t zlibAdler(uint32_t a, const uint8_t* p, ptrdiff_t n) { return (uint32_t)adler32(a, p, (uInt)n); }
 
 static void row(const char* name, Fn classic, Fn sums) {
   printf("%-22s", name);

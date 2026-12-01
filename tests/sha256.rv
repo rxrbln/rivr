@@ -10,14 +10,14 @@ fn main() {
     sha256("abc", 3, &d[0]);
     print_hex(&d[0], 32);
     *u8 m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-    sha256(m, strlen(m), &d[0]);
+    sha256(m, strlen(m) as isize, &d[0]);
     print_hex(&d[0], 32);
     m = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
-    sha256(m, strlen(m), &d[0]);
+    sha256(m, strlen(m) as isize, &d[0]);
     print_hex(&d[0], 32);
 
     [1000000]u8 a;
-    i64 i;
+    isize i;
     for (i = 0; i < 1000000; i += 1) { a[i] = 'a'; }
     sha256(&a[0], 1000000, &d[0]);
     print_hex(&d[0], 32);
