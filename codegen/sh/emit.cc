@@ -235,15 +235,25 @@ void SH4::finalize(MFunc& f) {
   fpscrModes(f);
 }
 
-// FPSCR.PR selects single or double precision for the arithmetic: the
-// default mode is double precision (the ABI's at calls, entries and
-// returns, the kernel's FPSCR_INIT), with SZ 0 throughout (doubles move
-// as two singles). A run of single precision operations within a block,
-// through the instructions that work in both modes (moves, loads and
-// stores, negation and absolute value of a single, which lives in the
-// high half of its pair), switches to single precision before its first
-// and back right after its last operation; conversions are double
-// precision ones. The switches take r0, never live there.
+// FPSCR.PR selects single or double precision for the arithmetic, SZ
+// stays 0 (doubles move as two singles). Entries, calls and returns are in
+// double precision (the ABI's mode, the kernel's FPSCR_INIT). Single
+// precision operations switch to it before the first of a run and back
+// right after its last one, the run going on through the instructions that
+// work in both modes (moves, loads and stores, negation and absolute value
+// of a single, which lives in the high half of its pair); conversions are
+// double precision ones. Across blocks, a greatest fixpoint: a block is
+// entered in single precision when all its predecessors end in it; a block
+// ends in it when it ends in branches, all its successors (past blocks of
+// only a jump, which fallthrough() threads) are entered in it, and its last
+// mode bound instruction is a single precision operation, or it has none
+// and is entered in it, or else all those successors start with one (a
+// switch before the branches then takes the place of theirs). Loops of
+// single precision code so switch on their entry and exit edges only, and
+// no path switches more often than block by block. A switch to double
+// precision comes at a block's start or right after a single precision
+// operation, one to single precision before such an operation or the
+// branches, where r0, which the switches take, is never live.
 static int fpMode(const MInst& m) {
   switch (m.op) {
   case FADD: case FSUB: case FMUL: case FDIV: case FSQRT: case FCMPEQ: case FCMPGT: case FCMPLE:
@@ -255,33 +265,96 @@ static int fpMode(const MInst& m) {
   default: return 0;
   }
 }
+static bool isBranch(const MInst& m) { return m.op == BCC || m.op == P_J || m.op == P_JR; }
 
 void SH4::fpscrModes(MFunc& f) {
+  u32 nb = f.blocks.n;
+  // by block: its first and last mode bound instruction before its
+  // branches (0 none, 1 single, 2 double), whether it ends in branches, is
+  // only a jump; entered and left in single precision
+  Vec<u8> first, last, br, jo, in, out;
+  Vec<u32> npred, fin;
+  first.resize(nb);
+  last.resize(nb);
+  br.resize(nb);
+  jo.resize(nb);
+  npred.resize(nb);
+  npred.fill(0);
+  fin.resize(nb);
+  bool anySingle = false;
+  for (u32 b = 0; b < nb; b++) {
+    const Vec<MInst>& is = f.blocks[b].insts;
+    u32 k = is.n, r = is.n, real = 0;
+    while (r && ((is[r - 1].flags & MF_DBG) || is[r - 1].op == P_CFI)) r--;
+    while (k && ((is[k - 1].flags & MF_DBG) || is[k - 1].op == P_CFI || isBranch(is[k - 1]))) k--;
+    br[b] = r && isBranch(is[r - 1]);
+    for (const MInst& m : is) real += !(m.flags & MF_DBG) && m.op != P_CFI;
+    jo[b] = b && real == 1 && is[r - 1].op == P_J;
+    first[b] = last[b] = 0;
+    for (u32 j = 0; j < k; j++)
+      if (!(is[j].flags & MF_DBG) && fpMode(is[j])) {
+        last[b] = (u8)fpMode(is[j]);
+        if (!first[b]) first[b] = last[b];
+      }
+    for (const MInst& m : is) anySingle |= !(m.flags & MF_DBG) && fpMode(m) == 1;
+  }
+  if (!anySingle) return;
+  // jumps only (fallthrough() threads them) are edges to their final target
+  for (u32 b = 0; b < nb; b++) {
+    u32 x = b;
+    for (u32 n = 0; n < nb && jo[x]; n++) x = f.blocks[x].succs[0];
+    fin[b] = jo[x] ? b : x;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    if (jo[b] && fin[b] == b) jo[b] = 0;
+    if (!jo[b])
+      for (u32 s : f.blocks[b].succs) npred[fin[s]]++;
+  }
+  in.resize(nb);
+  out.resize(nb);
+  for (u32 b = 0; b < nb; b++) { in[b] = b && npred[b] && !jo[b]; out[b] = !jo[b] && br[b]; }
+  for (bool again = true; again;) {
+    again = false;
+    for (u32 b = 0; b < nb; b++) {
+      if (jo[b]) continue;
+      bool want = true, o = out[b];
+      for (u32 s : f.blocks[b].succs) { o &= in[fin[s]]; want &= first[fin[s]] == 1; }
+      o &= last[b] == 1 || (!last[b] && in[b]) || want;
+      if (!o && out[b]) { out[b] = 0; again = true; }
+      if (!out[b])
+        for (u32 s : f.blocks[b].succs)
+          if (in[fin[s]]) { in[fin[s]] = 0; again = true; }
+    }
+  }
+  for (u32 b = 0; b < nb; b++)
+    if (jo[b]) in[b] = out[b] = in[fin[b]];
   Vec<u32> uses, defs;
   bool clob;
-  for (MBlock& b : f.blocks) {
-    bool any = false;
-    for (const MInst& m : b.insts) any |= !(m.flags & MF_DBG) && fpMode(m) == 1;
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    bool any = in[b] || out[b];
+    for (const MInst& m : mb.insts) any |= !(m.flags & MF_DBG) && fpMode(m) == 1;
     if (!any) continue;
+    // branches need no mode where the block ends in single precision
+    auto mode = [&](const MInst& m) { return (m.flags & MF_DBG) || (out[b] && isBranch(m)) ? 0 : fpMode(m); };
     // r0 live before each instruction (never across blocks)
     Vec<u8> live;
-    live.resize(b.insts.n + 1);
-    live[b.insts.n] = 0;
-    for (u32 k = b.insts.n; k-- > 0;) {
+    live.resize(mb.insts.n + 1);
+    live[mb.insts.n] = 0;
+    for (u32 k = mb.insts.n; k-- > 0;) {
       bool l = live[k + 1];
-      if (!(b.insts[k].flags & MF_DBG)) {
+      if (!(mb.insts[k].flags & MF_DBG)) {
         uses.clear();
         defs.clear();
-        operands(b.insts[k], uses, defs, clob);
+        operands(mb.insts[k], uses, defs, clob);
         for (u32 r : defs) if (r == R0) l = false;
         for (u32 r : uses) if (r == R0) l = true;
       }
       live[k] = l;
     }
-    Vec<MInst> out;
-    out.reserve(b.insts.n + 4);
-    bool single = false;
-    u32 k = 0;
+    Vec<MInst> res;
+    res.reserve(mb.insts.n + 4);
+    bool single = in[b];
     auto sw = [&](const MInst& at, bool dbl, bool r0) {
       if (r0) fatal("internal: FPSCR switch while r0 is live in '%s'", S(f.name));
       MInst s = mP(P_FPSCR);
@@ -289,22 +362,28 @@ void SH4::fpscrModes(MFunc& f) {
       s.line = at.line;
       s.file = at.file;
       s.site = at.site;
-      out.push(s);
+      res.push(s);
       single = !dbl;
     };
-    for (; k < b.insts.n; k++) {
-      const MInst& m = b.insts[k];
-      if (m.flags & MF_DBG) { out.push(m); continue; }
-      int md = fpMode(m);
+    auto next = [&](u32 j) {
+      while (j < mb.insts.n && !mode(mb.insts[j])) j++;
+      return j;
+    };
+    // back to double precision unless the run goes on
+    auto ends = [&](u32 j) { j = next(j); return j == mb.insts.n ? !out[b] : mode(mb.insts[j]) != 1; };
+    if (single && mb.insts.n && ends(0)) sw(mb.insts[0], true, live[0]);
+    u32 tail = mb.insts.n;
+    while (tail && ((mb.insts[tail - 1].flags & MF_DBG) || mb.insts[tail - 1].op == P_CFI || isBranch(mb.insts[tail - 1]))) tail--;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      const MInst& m = mb.insts[k];
+      int md = mode(m);
+      if (k == tail && out[b] && !single) sw(m, false, live[k]);
       if (md == 1 && !single) sw(m, false, live[k]);
       if (md == 2 && single) fatal("internal: single precision mode at '%s'", names[m.op]);
-      out.push(m);
-      if (md != 1) continue;
-      u32 j = k + 1;
-      while (j < b.insts.n && ((b.insts[j].flags & MF_DBG) || !fpMode(b.insts[j]))) j++;
-      if (j == b.insts.n || fpMode(b.insts[j]) != 1) sw(m, true, live[k + 1]);
+      res.push(m);
+      if (md == 1 && ends(k + 1)) sw(m, true, live[k + 1]);
     }
-    b.insts = std::move(out);
+    mb.insts = std::move(res);
   }
 }
 
@@ -347,7 +426,7 @@ struct ShEmitter : Emitter {
   void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 2) h(0x0009); }
 
   // bt/bf reach -252..+258 bytes, bra -4092..+4098; beyond, braf with an
-  // offset built in r0 (16 MB)
+  // offset built in r0 (8 MB)
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == BCC) return d - 4 >= -256 && d - 4 <= 254 ? 0 : d - 6 >= -4096 && d - 6 <= 4094 ? 1 : 2;
     return d - 4 >= -4096 && d - 4 <= 4094 ? 0 : 1;
@@ -358,12 +437,13 @@ struct ShEmitter : Emitter {
   i64 target(const MInst& m) { return sizing ? here0 : dest(m); }
   bool final() { return buf == &o.text; }
 
-  // the literal an instruction loads, if any (mov.l or mova, its first
-  // instruction)
+  // an access without a displacement for r0: indexed, at @Rn or mov.l's
   static bool memDirect(const MInst& m) {
     if (m.index || !m.imm) return true;
     return (m.op == LDL || m.op == STL) && m.imm > 0 && m.imm <= 60 && !(m.imm & 3);
   }
+  // the literal an instruction loads, if any (mov.l or mova, its first
+  // instruction)
   static bool litOf(const MInst& m, Lit& l) {
     l = Lit();
     switch (m.op) {

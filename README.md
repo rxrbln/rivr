@@ -1283,14 +1283,21 @@ without a test toolchain here, the JIT on an SH-4 host):
   or `negc`.
 - FPU: FPSCR.SZ stays 0 (doubles move as two singles, low word at the
   lower address on little endian); PR is 1, double precision, at entries,
-  calls, returns and block boundaries (the ABI's and the kernel's
-  FPSCR_INIT). A run of single precision operations within a block switches
-  PR to 0 before its first and back right after its last (`sts fpscr, r0`,
-  bit 3 of the swapped halves, `lds r0, fpscr`), through moves, memory
-  accesses and the negation and absolute value of singles, which work in
-  both modes. Conversions are double precision ones: `float` and `ftrc` of
-  doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding 2^32
-  where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
+  calls and returns (the ABI's and the kernel's FPSCR_INIT). A run of
+  single precision operations switches PR to 0 before its first and back
+  right after its last (`sts fpscr, r0`, bit 3 of the swapped halves,
+  `lds r0, fpscr`), through moves, memory accesses and the negation and
+  absolute value of singles, which work in both modes. Across blocks a
+  greatest fixpoint keeps the mode: a block is entered in single precision
+  when all its predecessors end in it, which they do when they end in
+  branches to such blocks only (blocks of only a jump count as edges) and
+  their last mode bound operation is a single precision one, or they have
+  none and are entered so, or all those successors start with one (a
+  switch before the branches takes the place of theirs). Single precision
+  loops switch on entry and exit only, no path switches more often than
+  block by block. Conversions are double precision ones: `float` and `ftrc`
+  of doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding
+  2^32 where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
 - No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count
