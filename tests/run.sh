@@ -236,12 +236,12 @@ shared_ld() {
 # non-PIC C code: ld.lld binds sparc64's R_SPARC_WDISP30 calls directly,
 # which a protected function in a shared object refuses ("cannot preempt")
 shared_cflags() { case $1 in sparc64) [ -n "$SPARC32_LD" ] && echo -fno-pic || echo -fPIC ;; *) echo -fno-pic ;; esac; }
-# the relocation type that relocates by the load address: hppa's DIR32
-# without a symbol, MIPS's REL32 likewise, hppa64's DIR64 against
-# __text_seg (BFD's convention); no DT_RELCOUNT where the loader takes
+# the relocation type that relocates by the load address: IA-64's
+# REL64LSB, hppa's DIR32 without a symbol, MIPS's REL32 likewise, hppa64's
+# DIR64 against __text_seg (BFD's convention); no DT_RELCOUNT where the loader takes
 # none: hppa64's, and glibc's MIPS one ignores relocations it counts
 shared_nocount() { case $1 in hppa64|mips*) return 0 ;; *) return 1 ;; esac; }
-shared_relative() { case $1 in hppa) echo R_PARISC_DIR32 ;; hppa64) echo "R_PARISC_DIR64 .* __text_seg" ;; mips*) echo R_MIPS_REL32 ;; *) echo _RELATIVE ;; esac; }
+shared_relative() { case $1 in ia64) echo R_IA64_REL64LSB ;; hppa) echo R_PARISC_DIR32 ;; hppa64) echo "R_PARISC_DIR64 .* __text_seg" ;; mips*) echo R_MIPS_REL32 ;; *) echo _RELATIVE ;; esac; }
 
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
