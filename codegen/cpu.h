@@ -20,6 +20,8 @@ struct CpuModel {
   const OpCost* cost;   // by OpClass; null: neutral, no scheduling
   // the cost of class c; classes the model's CPU lacks take the ALU's
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : cost[OC_ALU]; }
+  // the most signed digits of a constant product worth shifts and adds
+  u8 mulDigits(u32 wordBits) const;
 };
 
 // the model of that name for target T, null (with why) if there is none

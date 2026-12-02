@@ -227,6 +227,13 @@ struct Opt {
         else toConst(i, s.k, rty);
         return true;
       }
+      // constants of commutative operations on the right, where the rules look
+      if (commutative(i->op) && isC(a) && !isC(b)) {
+        std::swap(i->args[0], i->args[1]);
+        irEpoch++;
+        changed = true;
+        return true;
+      }
       Inst* x;
       if (reassociate(i->op, a, b, M.wordBits, x, r)) {
         setArg(i, 0, x);

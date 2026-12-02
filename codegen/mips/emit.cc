@@ -40,6 +40,8 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs,
   // madd.d does not round once on the R5000
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)FT_SELECT : 0u);
+  // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
+  mulDigits = 4;
   pageSize = 0x10000;
   baseAddr = 0x400000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8

@@ -879,8 +879,12 @@ Working end to end on all targets:
   misaligned access becomes byte accesses, with a byte swap folded into
   their order. A multiplication by a constant with up to four signed
   powers of two becomes shifts and adds (also with multiplication, up to
-  the target's `mulDigits`; a signed digit at the word width or above is
-  0 and dropped), and other multiplications call `__muldi3`/`__mulsi3`.
+  the target's `mulDigits`, or the CPU model's; a signed digit at the word
+  width or above is 0 and dropped; the binary digits where they are no
+  more than the non-adjacent form's, so `x * 3` is one `lea` or `sh1add`;
+  from the top positive digit down, without a negation), and other
+  multiplications call `__muldi3`/`__mulsi3`. Constants of commutative
+  operations go to the right before (`2 * x` is `x << 1` on every target).
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
   (Granlund and Montgomery 1994, figures 4.1 and 5.2; by -1 a negation, as
@@ -2459,6 +2463,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   pipelined, AltiVec simple 1, complex 3, float 4; R4000 loads 3 (two
   delay cycles), `mult` 12 of which 10 overlap, `div` 75, `add.d` 4, `mul.d`
   8, `div.d` 36.
+- Constant products (`CpuModel::mulDigits`): d signed digits take d
+  shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
+  to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its multiply
+  latency: i486, Atom, 7400, R4000 and R10000 four, i686 three, 603 and
+  POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
+  The image kernels' estimates (blur, Sobel): i486 960 to 561 cycles, R4000
+  288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
+  instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,
+  PowerPC 64 252 to 239.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
   access, address operands, implicit resources); x86, PowerPC and MIPS
   have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
@@ -3551,7 +3564,7 @@ the largest gaps first:
 | CoreMark workloads | 50.6k | 63k (clang) | clang 23 turns the bitwise CRC into a 256-entry table (64% of the gap to it); the matrix sums accumulate in memory, gcc keeps them in registers (C's type rules) | CRC recognition (Sarwate, CACM 1988), register promotion of stored locations (Lo et al., PLDI 1998) with a runtime overlap check |
 | UTF-8 count / lead / latin1 | 3341 / 4637 / 5340 | 6195 / 6169 / 9993 (clang) | one taken branch per byte (clang 0.25: unrolled by 4); latin1 bound at one iteration per cycle | runtime unrolling with a remainder loop (Davidson, Jinturkar 1995) |
 | Adler-32 sums | 2736 | 4786 (clang) | 10.9 against 5.75 instructions per byte: a live-out copy in the loop, `p + i` not hoisted, `m - k` recomputed; clang unrolled | runtime unrolling, copy placement, invariant address terms hoisted |
-| image blur / sobel | 1104 / 648 | 1589 / 885 | `2 * x` stays `mul const, x` and becomes `imul $2` (`x * 2` is a shift): constants on the right alone made blur 35% faster, Sobel 16%; Sobel reloads a spill per pixel | constants to the right of commutative operations and compares; live-range splitting |
+| image blur / sobel | 1499 / 760 (was 1104 / 648) | 1589 / 885 | fixed: `2 * x` stayed `mul const, x` (`imul $2`); constants of commutative operations now go to the right (+35%, +16%); Sobel reloads a spill per pixel | live-range splitting; constants to the right of compares |
 | image rgba-y / ycbcr | 1692 / 663 | 2140 / 797 | `base + ((i + c) << s)` not folded into displacements (`lea` per offset, -8% by hand), `imul $3` for an index | displacement folding in the address modes, `lea` and strength reduction for small constant products |
 | image thresh / adds | 3644 / 3188 | 5314 / 4402 (clang) | constants materialized per pixel, `cmov` of 255 and 0 where `sbb` does | invariant constants in the preheader, `select(c, -1, 0)` as `sbb` |
 | SciMark sparse | 7062 | 8421 (clang) | `row[r + 1]` loaded again as the next `row[r]`; clang's reuse in rivr's code by hand: -13.5% cycles, clang's speed | the same scalar replacement (here across a store that may alias: a check or a proof) |

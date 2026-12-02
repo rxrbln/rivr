@@ -74,7 +74,7 @@ bool numberable(Inst* i) {
          o == Op::Trunc64 || o == Op::MulHU;
 }
 
-static bool commutative(Op o) {
+bool commutative(Op o) {
   switch (o) {
   case Op::Add: case Op::Mul: case Op::And: case Op::Or: case Op::Xor: case Op::Eq: case Op::Ne:
   case Op::MulHU: case Op::FAdd: case Op::FMul: case Op::FEq: case Op::FNe:

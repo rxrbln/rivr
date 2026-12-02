@@ -144,12 +144,22 @@ struct Expander {
       nz += digit[n] != 0;
       v >>= 1;
     }
+    // the binary digits where they are no more: sums only (lea, shNadd)
+    u32 bits = (u32)__builtin_popcountll(c);
+    if (bits <= nz) {
+      for (n = 0; n < W; n++) digit[n] = c >> n & 1;
+      nz = bits;
+    }
     if (nz > maxDigits) return nullptr;
-    Inst* acc = nullptr;
-    for (u32 j = 0; j < n; j++) {
-      if (!digit[j]) continue;
+    // from the top positive digit down: no negation unless none is positive
+    i32 top = -1;
+    for (u32 j = n; j-- > 0;)
+      if (digit[j] > 0) { top = (i32)j; break; }
+    Inst* acc = top >= 0 ? w(Op::Shl, x, k(top)) : nullptr;
+    for (u32 j = n; j-- > 0;) {
+      if (!digit[j] || (i32)j == top) continue;
       Inst* t = w(Op::Shl, x, k(j));
-      acc = !acc ? (digit[j] > 0 ? t : w(Op::Neg, t)) : w(digit[j] > 0 ? Op::Add : Op::Sub, acc, t);
+      acc = !acc ? w(Op::Neg, t) : w(digit[j] > 0 ? Op::Add : Op::Sub, acc, t);
     }
     return acc ? acc : k(0);
   }

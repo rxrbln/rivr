@@ -4,6 +4,7 @@
 #include "comp/compile.h"
 #include "front/ast.h"
 #include "codegen/emit.h"
+#include "codegen/cpu.h"
 
 static char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");
@@ -194,7 +195,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.vec = T.vec;
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
-  M.mulDigits = T.mulDigits;
+  M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(W) : T.mulDigits;
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
