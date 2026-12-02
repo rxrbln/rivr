@@ -85,6 +85,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   operator.
 - Array types are `[N]T`, prefix like pointers (`*T`), nested ones in
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.
+- Struct literals are C designated initializers, the type from the context:
+  `Sink out = { .fd = 1, .cap = 256 };`, positional `Pair<i64> p = { 1, 2 };`,
+  omitted fields zero; constant ones initialize globals.
 - Generics use angle brackets after the name: `struct Pair<T> { ... }`,
   `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
 - Variadic functions are generics: `fn printf<>(*u8 fmt, ...args)`, `<>`
