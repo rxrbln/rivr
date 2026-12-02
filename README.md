@@ -950,7 +950,9 @@ Working end to end on all targets:
   `ld.lld`, or `gcc` with libc). It contains unlinked code and data with
   RELA relocations in each target's standard types, for example
   `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21`, `R_RISCV_PCREL_HI20` with
-  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA`. With `-g`, the debug
+  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA` (i386: REL relocations as
+  its psABI has them, the addends in the relocated fields, `Target::elfRel`,
+  which GNU `ld` needs; it ignores RELA addends there). With `-g`, the debug
   sections carry relocations for their addresses and section offsets.
   - An object exports the `pub` functions and globals of its sources (and
     `main`) and needs no `main`, so C code can call rivr functions as a
@@ -1094,7 +1096,12 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   C code by `clang -march=i486`), the JIT runs in rivr built for i386
   (`make cross`, the host compiler with `-m32`) under qemu as the Core Duo
   (the host's 32-bit libraries need more than a 486), and natively on the
-  x86-64 host.
+  x86-64 host. Debug information passes `llvm-dwarfdump --verify`
+  (executables and objects); gdb on the x86-64 host runs i386 code
+  natively and shows the source backtrace, locals (64-bit values in
+  register pairs) and types of `tests/debug.rv` for an executable, an
+  object linked by GNU `ld -m elf_i386` and the JIT (in rivr built for
+  i386), checked by hand, as the runner runs i386 programs under qemu.
 
 IA-64 backend:
 

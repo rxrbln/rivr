@@ -233,6 +233,7 @@ struct Target {
   bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  bool elfRel = false;  // objects carry REL relocations, the addends in the fields (i386)
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   u32 elfFptrWord = 0;

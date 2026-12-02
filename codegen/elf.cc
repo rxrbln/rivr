@@ -11,7 +11,7 @@ namespace {
 enum { ET_REL = 1, ET_EXEC = 2 };
 enum { PT_LOAD = 1, PT_GNU_STACK = 0x6474e551 };
 enum { PF_X = 1, PF_W = 2, PF_R = 4 };
-enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8 };
+enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8, SHT_REL = 9 };
 enum { SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
 enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
 enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
@@ -99,7 +99,7 @@ struct ElfFile {
     for (Sym& s : locals) symbol(st, s);
     for (Sym& s : globals) symbol(st, s);
     u32 symIdx = secs.n;
-    for (Sec& s : secs) if (s.type == SHT_RELA) s.link = symIdx;
+    for (Sec& s : secs) if (s.type == SHT_RELA || s.type == SHT_REL) s.link = symIdx;
     Sec& sy = secs[section(".symtab", SHT_SYMTAB, 0, 0, st.b.n, 8, &st.b)];
     sy.link = symIdx + 1;
     sy.info = 1 + locals.n;
@@ -165,11 +165,13 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
                                           textVA + o.funcs[i].off, o.funcs[i].size));
 }
 
-// one RELA entry: offset, symbol and type, addend
-void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend) {
+// one RELA entry: offset, symbol and type, addend; a REL entry instead
+// keeps the addend in the size bytes at off of the section's data
+void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& sec, u32 size) {
   r.word(off);
   r.word(T.elfRelInfo(sym, type));
-  r.word((u64)addend);
+  if (T.elfRel) setN(&sec[off], (u64)addend, size, T.bigEndian);
+  else r.word((u64)addend);
 }
 
 } // namespace
@@ -234,7 +236,9 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   e.finish(out, ET_EXEC, o.startSize ? L.textVA + o.startOff : 0, segs);
 }
 
-// Unlinked code and data at address 0 with RELA relocations. Objects with
+// Unlinked code and data at address 0 with RELA relocations (REL ones where
+// the target keeps the addends in the fields, written into the bytes as
+// link() writes values; text fields of 4 bytes). Objects with
 // main carry a weak _start, so they link standalone and a C runtime's wins.
 void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   ElfFile e(T);
@@ -244,6 +248,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   // the RELA addends carry the values: zero fields, as GNU ld's i860 adds them
   for (DebugSection& s : dbg)
     for (DwarfFix& f : s.fixes) setN(&s.data[f.off], 0, f.size, T.bigEndian);
+  const char* rel = T.elfRel ? ".rel" : ".rela";
   // loop heads align within it (Emitter::loopAlign)
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 64, &o.text);
   u16 secIdx[4] = {};
@@ -279,25 +284,27 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   addSymbols(e, o, textIdx, secIdx, 0, L0, funcSym);
   addGlobals(e, o, textIdx, secIdx, 0, L0, STB_WEAK, funcSym);
 
-  auto relaSec = [&](const char* nm, u16 target, Vec<u8>& data) {
+  char rname[32];
+  auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data) {
     if (!data.n) return;
-    u16 s = e.section(nm, SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
+    snprintf(rname, sizeof rname, "%s%s", rel, sfx);
+    u16 s = e.section(rname, T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
     e.secs[s].info = target;
-    e.secs[s].entsize = e.is64 ? 24 : 12;
+    e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
   };
   e.owned.resize(3 + DS_COUNT);  // sized up front, sections point into it
   Out rt{Vec<u8>(), e.be, e.is64};
   for (u32 i = 0; i < o.relocs.n; i++) {
     const Reloc& r = o.relocs[i];
     for (ElfReloc& x : perReloc[i]) {
-      if (x.atLabel) { rela(rt, T, x.off, label[i], x.type, 0); continue; }
+      if (x.atLabel) { rela(rt, T, x.off, label[i], x.type, 0, o.text, 4); continue; }
       bool fn = r.skind != RS_DATA;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
-      rela(rt, T, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a);
+      rela(rt, T, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a, o.text, 4);
     }
   }
   e.owned[0] = std::move(rt.b);
-  relaSec(".rela.text", textIdx, e.owned[0]);
+  relaSec(".text", textIdx, e.owned[0]);
   // address words in data
   for (u32 k = 0; k < 2; k++) {
     u8 sect = k ? Global::RELRO : Global::DATA;
@@ -306,21 +313,20 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       if (r.sect != sect) continue;
       bool fn = r.skind != RS_DATA;
       u32 type = r.skind == RS_FDESC ? T.elfFptrWord : T.elfAbsWord;
-      rela(rd, T, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]));
+      rela(rd, T, r.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], type, r.addend + (fn ? 0 : (i64)o.dataOff[r.sym]),
+           k ? o.relro : o.data, T.wordBits() / 8);
     }
     e.owned[1 + DS_COUNT + k] = std::move(rd.b);
-    relaSec(k ? ".rela.data.rel.ro" : ".rela.data", secIdx[sect], e.owned[1 + DS_COUNT + k]);
+    relaSec(k ? ".data.rel.ro" : ".data", secIdx[sect], e.owned[1 + DS_COUNT + k]);
   }
-  char rname[32];
   for (u32 k = 0; k < dbg.n; k++) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (DwarfFix& f : dbg[k].fixes) {
       u32 s = f.target == DS_TEXT ? textSym : f.target >= DS_RODATA ? secSym[f.target - DS_RODATA] : dbgSym[f.target];
-      rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend);
+      rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend, dbg[k].data, f.size);
     }
     e.owned[1 + k] = std::move(rd.b);
-    snprintf(rname, sizeof rname, ".rela%s", dbg[k].name);
-    relaSec(rname, dbgIdx[k], e.owned[1 + k]);
+    relaSec(dbg[k].name, dbgIdx[k], e.owned[1 + k]);
   }
   e.finish(out, ET_REL, 0, Vec<Seg>());
 }
