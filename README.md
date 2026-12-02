@@ -4094,7 +4094,11 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   PLT entry, which differs from the address the library uses; the
   linkers diagnose it for protected functions (GNU ld on x86-64 refuses
   such a non-PIE executable, glibc 2.43 warns at run time when a RISC-V
-  non-PIE executable gave the symbol a PLT address).
+  non-PIE executable gave the symbol a PLT address). Decided: exported
+  functions stay `STV_PROTECTED`, the cheaper option (direct calls and
+  addresses, no GOT loads in the library); the price is that diagnosis,
+  so C executables that take the address of a rivr library function
+  are linked as PIE.
 - Relocations: every address word in data (function tables, pointers to
   data and strings, vtables) is `R_*_RELATIVE` with its link-time address
   as the addend (in the word for REL), sorted first and counted by
@@ -4144,9 +4148,9 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   the functions, each once per output; rivr's objects have no COMDAT
   groups, so they are local symbols of each object (GCC's are hidden
   COMDAT functions that a link shares). A spilled base goes to a stack
-  slot like other values: rematerializing it by another thunk call,
-  measured (see Benchmark, i386), put calls into SHA-256's inner loop,
-  where a reload is one load. The scheme replaced `call` to the next
+  slot like other values (decided by measurement, the cheaper one):
+  rematerializing it by another thunk call, measured (see Benchmark,
+  i386), put calls into SHA-256's inner loop, where a reload is one load. The scheme replaced `call` to the next
   instruction, `pop r`, `lea` at every use. sparc's `call .+8` has no
   matching return either (ppc's `bcl 20,31` is the form return predictors
   exempt); `%l7` as a per-function base would avoid it. The sequences that
