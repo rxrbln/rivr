@@ -2193,6 +2193,7 @@ struct Opt {
     for (u32 k = 0; k < outsideUsed.n; k++) {
       Inst* v = outsideUsed[k];
       Repair r(*this, v->ty);
+      r.dead = v;  // uses in exits the copies left unreachable
       for (auto& d : defs[k]) r.define(d.first, d.second);
       Vec<u8> skip;
       skip.resize(f->blocks.n);

@@ -460,7 +460,9 @@ Working end to end on all targets:
   globals plus offsets, and loads of read-only data at such addresses.
   When an exit is decided within 128 iterations and 600 instructions, the
   iterations' paths become straight code with their branches decided, and
-  the SSA repair gives later uses the last copy's values. A copy of a
+  the SSA repair gives later uses the last copy's values (uses in the
+  exits the copies do not take, now unreachable, keep the loop's value
+  until those blocks go: `tests/opt/unrollexit.rv`). A copy of a
   constant string thereby becomes stores of constants. Loads of read-only
   data at constant addresses fold to their values anywhere. The evaluation
   also reads memory whose contents are known at the loop's entry: a slot
