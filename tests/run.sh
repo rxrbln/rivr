@@ -121,11 +121,11 @@ qemu_cpu_host() {
 
 # the CPU models of a target (--cpu, scheduled code with the extensions
 # they imply) and the qemu CPU that has those (none: the target's); qemu
-# has no Pentium Pro, the Pentium II has its cmov
+# has no Pentium Pro, the Pentium II has its cmov; Opteron_G4 is Bulldozer
 cpu_models() {
 	case $1 in
-	x86-64) echo "atom/" ;;
-	i386) echo "i486/ i686/pentium2 atom/n270" ;;
+	x86-64) echo "atom/ bulldozer/" ;;
+	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4" ;;
 	ppc) echo "603/603 7400/7400" ;;
 	ppc64|ppc64be) echo "power8/" ;;
 	mips|mipsel) echo "r4000/ r10000/" ;;

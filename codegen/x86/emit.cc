@@ -258,7 +258,8 @@ MInst X86::spillStore(u32 reg, u32 slot) {
 bool X86::enableExt(std::string_view name) {
   if (m32) return enableExt32(name);
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
-    ext = EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
+    ext = (ext & (EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
