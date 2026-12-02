@@ -27,6 +27,7 @@ I860::I860() {
   pageSize = 4096;
   baseAddr = 0x10000;
   elfAbs32 = elfAbsWord = 1; // R_860_32
+  elfRelative = 5;           // R_860_RELATIVE (the port's musl), with pic
   cc = CC_I860;
   // narrow arguments are not extended by gcc's callers or callees
   abiExt = ABI_EXT_NONE;
@@ -693,7 +694,18 @@ struct I860Emitter : Emitter {
       b32(fop(F_IADD | (single || isFOdd(m.r[0]) || isFOdd(m.r[1]) ? 0u : (u32)F_DD), m.r[1], F0, m.r[0]));
       break;
     case P_HA: reloc(REL_HA, RS_DATA, m.sym, m.imm); b32(rri(O_ORH, 0, R0, d)); break;
+    // pic: call .+8 (r1 = the adds), orh in its slot, adds and addu of
+    // S - r1 (the port's @pc@ha, @pc@l)
     case P_LA: case P_LAF: case P_LAB:
+      if (T.pic) {
+        i64 v = m.op == P_LAB ? dest(m) - (here + 8) : 0;
+        b32(O_CALL | 1);
+        if (m.op != P_LAB) reloc(REL_PC_HL, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
+        b32(rri(O_ORH, (u32)((v + 0x8000) >> 16), R0, d));
+        b32(rri(O_ADDS, (u32)v, d, d));
+        b32(rrr(O_ADDU, R1, d, d));
+        break;
+      }
       if (m.op == P_LAB) reloc(REL_ABS, RS_FUNC, f.index, dest(m));
       else reloc(REL_ABS, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
       b32(rri(O_ORH, 0, R0, d));
@@ -743,6 +755,12 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], (w & 0xfc000000) | ((u32)(d >> 2) & 0x3ffffff), 4, false);
     return;
   }
+  if (r.kind == REL_PC_HL) {
+    u32 v = (u32)(S - (P + 4)), w2 = (u32)getN(&o.text[r.off + 4], 4, false);
+    setN(&o.text[r.off], (w & 0xffff0000) | ((v + 0x8000) >> 16 & 0xffff), 4, false);
+    setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (v & 0xffff), 4, false);
+    return;
+  }
   if (S > 0xffffffffull) fatal("data relocation out of range");
   if (r.kind == REL_HA) {
     setN(&o.text[r.off], (w & 0xffff0000) | ((u32)(S + 0x8000) >> 16 & 0xffff), 4, false);
@@ -763,8 +781,10 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 }
 
 // R_860_PC26 (the linker subtracts the 4), R_860_HIGH and R_860_LOW0;
-// R_860_HIGHADJ, R_860_LOW0 to LOW3, R_860_SPLIT0 and SPLIT1
+// R_860_HIGHADJ, R_860_LOW0 to LOW3, R_860_SPLIT0 and SPLIT1; the port's
+// R_860_HAPC and LOPC of S + A - P, here from the adds
 void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
+  if (r.kind == REL_PC_HL) { out.push(ElfReloc{r.off, 0xb0, -4, false}); out.push(ElfReloc{r.off + 4, 0x70, 0, false}); return; }
   static const u32 types[] = {0x30, 0, 0x80, 0x40, 0x44, 0x48, 0x4c, 0x42, 0x46};
   if (r.kind != REL_ABS) { out.push(ElfReloc{r.off, types[r.kind], 0, false}); return; }
   out.push(ElfReloc{r.off, 0xc0, 0, false});

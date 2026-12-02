@@ -9,8 +9,9 @@ namespace m68k {
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i) : ISel(m, fn, out), ieee(i) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p) : ISel(m, fn, out), ieee(i), pic(p) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
   bool ieee;          // -mieee
+  bool pic;           // globals PC-relative, never written through such operands
   i32 fixSlot = -1;   // FFIX's slot: the result, the first operand
 
   Vec<u8> inA;        // by instruction: its value is computed in an address register
@@ -166,7 +167,8 @@ struct Sel : ISel {
   struct Mem { Addr r; u32 base = 0, index = 0; bool data = false; };
   // alone: no register operand comes before the memory operand, so an
   // indexed global takes its address in a base register (index 0 is none)
-  Mem memOf(Inst* a, u32 size, bool alone = false) {
+  // write: a destination, which PC-relative modes cannot be (pic)
+  Mem memOf(Inst* a, u32 size, bool alone = false, bool write = false) {
     Mem x;
     x.r = address(a, size);
     Addr& r = x.r;
@@ -175,7 +177,7 @@ struct Sel : ISel {
         r.index->op != ::Op::Slot && cls(r.index) == RC_ADDR)
       std::swap(r.base, r.index);
     if (r.slot >= 0) x.base = SP;
-    else if (r.base->op == ::Op::Global && !(alone && r.index)) x.data = true;
+    else if (r.base->op == ::Op::Global && !(alone && r.index) && !(pic && write)) x.data = true;
     else x.base = ar(r.base);
     if (r.index) x.index = dr(r.index);
     return x;
@@ -211,7 +213,7 @@ struct Sel : ISel {
     Inst* val = i->args[1];
     if (folded[val->id] == F_RMW) { update(i, val); return; }
     MInst m;
-    Mem x = memOf(i->args[0], i->size, !isFloatTy(val->ty) && isC(val));
+    Mem x = memOf(i->args[0], i->size, !isFloatTy(val->ty) && isC(val), true);
     u32 rv = 0;
     // an index of a global would be the first operand (r[0], index 0 is none)
     bool imm = !isFloatTy(val->ty) && isC(val) && !(x.data && x.index);
@@ -278,7 +280,7 @@ struct Sel : ISel {
     bool imm = isC(x);
     MInst m = rmwInst(s, u, imm);
     u32 rx = imm ? 0 : dr(x);
-    Mem mm = memOf(s->args[0], s->size, imm);
+    Mem mm = memOf(s->args[0], s->size, imm, true);
     addBase(m, mm);
     if (!imm) m.r[m.nd + m.nu++] = rx;
     addIndex(m, mm);
@@ -691,7 +693,7 @@ struct Sel : ISel {
 };
 
 void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, ieee);
+  Sel s(m, f, mf, ieee, this->pic);
   s.classify();
   s.run();
 }

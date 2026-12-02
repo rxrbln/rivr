@@ -12,5 +12,5 @@ extern const char* const name;
 
 long long use(void) {
   counter = 37;
-  return apply(1, 7) + bump(5) + (long long)scaled(2.0) + classify(3, 0) + *counterPtr + name[0];
+  return apply(1, 7) + bump(5) + (int)scaled(2.0) + classify(3, 0) + *counterPtr + name[0];
 }

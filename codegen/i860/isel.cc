@@ -14,7 +14,8 @@ static const VecForm vecForms[] = {
 };
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
+  bool pic;  // globals through their address, never orh and the access
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool p) : ISel(m, fn, out), pic(p) {
     vec = vecForms;
     nvec = sizeof vecForms / sizeof *vecForms;
   }
@@ -179,7 +180,7 @@ struct Sel : ISel {
       m.r[bi] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
-    } else if (r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= size && !(r.disp & (size - 1))) {
+    } else if (!pic && r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= size && !(r.disp & (size - 1))) {
       MInst h = mP(P_HA);
       h.nd = 1;
       h.r[0] = m.r[bi] = newV();
@@ -526,8 +527,12 @@ struct Sel : ISel {
 };
 
 void I860::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf);
+  Sel s(m, f, mf, pic);
   s.run();
+  // pic addresses come from call .+8, which writes r1: saved as for calls
+  if (pic)
+    for (MBlock& b : mf.blocks)
+      for (MInst& x : b.insts) mf.hasCalls |= x.op == P_LA || x.op == P_LAF || x.op == P_LAB;
   // the pipelined loops copy code: -O3, not for size
   if (m.level >= 3 && !m.size) pipelineLoops(mf, *this);
 }

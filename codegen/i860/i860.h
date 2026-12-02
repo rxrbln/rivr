@@ -77,7 +77,7 @@ enum Op : u16 {
 
 // call; orh and or of an address; orh of the adjusted high half; the low
 // half in a load's field (keeping its low 0 to 3 bits) or st.x's split one
-enum RelKind : u16 { REL_PC26, REL_ABS, REL_HA, REL_LO0, REL_LO1, REL_LO2, REL_LO3, REL_SPLIT0, REL_SPLIT1 };
+enum RelKind : u16 { REL_PC26, REL_ABS, REL_HA, REL_LO0, REL_LO1, REL_LO2, REL_LO3, REL_SPLIT0, REL_SPLIT1, REL_PC_HL };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 const u32 AUX_D = 1u << 30;

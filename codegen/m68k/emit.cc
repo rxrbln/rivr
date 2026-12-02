@@ -41,6 +41,7 @@ M68K::M68K() {
   // accesses; the 68881 has fsqrt, no fused multiply-add
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED;
   elfAbs32 = elfAbsWord = 1;  // R_68K_32
+  elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
   cc = CC_M68K;
   baseAddr = 0x10000000;
@@ -220,7 +221,8 @@ namespace {
 struct Mem { i32 base = -1, index = -1; u32 scale = 0; i64 disp = 0; bool data = false; u32 sym = 0; };
 
 struct M68kEmitter : Emitter {
-  M68kEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob, true) {}
+  bool pic;  // globals PC-relative: (bd, PC), (bd, PC, Xn)
+  M68kEmitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob, true), pic(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == FBCC; }
@@ -249,7 +251,8 @@ struct M68kEmitter : Emitter {
     return x;
   }
   // the mode and register field
-  static u32 ea(const Mem& x) {
+  u32 ea(const Mem& x) {
+    if (x.data && pic) return 7u << 3 | 3;
     if (x.data && x.index < 0) return 7u << 3 | 1;
     if (x.index >= 0) return 6u << 3 | (x.data ? 0 : reg((u32)x.base));
     if (!x.disp) return 2u << 3 | reg((u32)x.base);
@@ -258,6 +261,8 @@ struct M68kEmitter : Emitter {
   }
   // the extension words: displacement, brief or full extension word
   void ext(const Mem& x) {
+    // PC-relative: from the extension word, 2 bytes before the displacement
+    if (x.data && x.index < 0 && pic) { b16(0x0170); reloc(REL_PC32, RS_DATA, x.sym, x.disp + 2); b32(0); return; }
     if (x.data && x.index < 0) { reloc(REL_ABS32, RS_DATA, x.sym, x.disp); b32(0); return; }
     if (x.index < 0) {
       if (!x.disp) return;
@@ -269,8 +274,8 @@ struct M68kEmitter : Emitter {
     u32 ix = (isA((u32)x.index) ? 0x8000u : 0u) | reg((u32)x.index) << 12 | 0x0800 | x.scale << 9;
     if (!x.data && fits8(x.disp)) { b16(ix | ((u32)x.disp & 0xff)); return; }
     if (!x.data && fits16(x.disp)) { b16(ix | 0x120); b16((u32)x.disp); return; }
-    b16(ix | 0x130 | (x.data ? 0x80 : 0));
-    if (x.data) { reloc(REL_ABS32, RS_DATA, x.sym, x.disp); b32(0); }
+    b16(ix | 0x130 | (x.data && !pic ? 0x80 : 0));
+    if (x.data) { reloc(pic ? REL_PC32 : REL_ABS32, RS_DATA, x.sym, x.disp + (pic ? 2 : 0)); b32(0); }
     else b32((u32)x.disp);
   }
   // the destination field of move: register and mode swapped
@@ -646,7 +651,16 @@ struct M68kEmitter : Emitter {
       if (d == a) break;
       b16((isA(d) ? 0x2040u : 0x2000u) | reg(d) << 9 | eaR(a));
       break;
+    // pic: lea (bd, PC), into a data register through pea and a pop
     case P_LA: case P_LAF:
+      if (pic) {
+        b16(isA(d) ? 0x41FB | reg(d) << 9 : 0x487B);
+        b16(0x0170);
+        reloc(REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 2);
+        b32(0);
+        if (!isA(d)) b16(0x201F | d << 9);
+        break;
+      }
       b16(isA(d) ? 0x41F9 | reg(d) << 9 : 0x203C | d << 9);  // lea abs.l / move.l #
       reloc(REL_ABS32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(0);
@@ -667,7 +681,7 @@ struct M68kEmitter : Emitter {
 } // namespace
 
 void M68K::emit(MFunc& f, Obj& o) {
-  M68kEmitter e(f, o);
+  M68kEmitter e(f, o, pic);
   e.run();
 }
 

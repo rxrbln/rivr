@@ -1146,12 +1146,12 @@ Working end to end on all targets:
   extend by type, which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address, sparc64 `rd %pc`; ppc32 and sparc
-  use absolute addresses, which wrap in 32 bits; Alpha addresses data from
-  a gp it computes from the PC; MIPS absolute ones, relocated by the
-  linker or the JIT, see below; i386 absolute ones unless `--pic`). The
-  code runs at any address, which `--image-base` tests for the static
-  mode; where it is position independent, `-shared` links it into shared
-  objects (see Shared objects).
+  use absolute addresses, which wrap in 32 bits, unless `--pic`; Alpha
+  addresses data from a gp it computes from the PC; i386, m68k, SH-4,
+  PA-RISC 1.1, i860, IA-64 and MIPS (see below) absolute ones unless
+  `--pic`). The code runs at any address, which `--image-base` tests for
+  the static mode; position independent (with `--pic` where that
+  differs), `-shared` links it into shared objects (see Shared objects).
 
 i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
 32-bit mode, `codegen/x86/i386.cc` for what differs):
@@ -1328,7 +1328,14 @@ IA-64 backend:
   (`R_IA64_FPTR64I` for `movl`, `R_IA64_FPTR64LSB` in data, `RS_FDESC`).
   Indirect calls load entry and gp from the descriptor and restore the
   caller's gp afterwards; objects otherwise use `R_IA64_IMM64` and
-  `R_IA64_PCREL21B`.
+  `R_IA64_PCREL21B`. With `--pic` (`-shared`) addresses are gp-relative:
+  `movl` of S - gp and `add` of gp, gp the start of the text (as Alpha's);
+  `_start` sets gp, rivr's descriptors carry it, a shared object's
+  `DT_PLTGOT` gives it to the descriptors the loader makes for calls from
+  other modules (`R_IA64_IPLTLSB`), so every function is entered with it
+  and direct calls keep it. `-c --pic` is refused: function values would
+  need the linker's descriptors through the linkage table
+  (`LTOFF_FPTR`), not yet.
 - Selection: memory operands are one register: a base plus displacement
   is an `adds` into an allocated register (shared by the block's equal
   addresses; spill code uses r2/r3), the access keeping base and
@@ -1728,7 +1735,13 @@ MIPS backend:
   linker checks it); indirect calls go through `$t9`, as position
   independent callees expect. A jump table's absolute address is loaded,
   its entries are offsets. The encoder uses `$at` for offsets beyond 16
-  bits.
+  bits. With `--pic` (`-shared`) a function that needs addresses copies
+  `$t9` at its entry, which holds its address as the MIPS ABI's calling
+  sequence requires: an address is `lui`/`addiu`/`addu` of S minus the
+  function's address to that copy (in a register like any value), calls
+  compute their callee into `$t9` the same way and `jalr` it, long jumps
+  take the PC from `bal` (ra kept in `$t8`). `$gp` is never touched, so
+  callers' gp holds; no GOT entries are needed for local symbols.
 - Selection: compare and branch fused (`beq`/`bne`, against zero `bltz`,
   `blez`, `bgtz`, `bgez`, else `slt`, `sltu`, `slti` or `sltiu` and a
   branch on it); float compares are `c.eq`, `c.olt`, `c.ole` and
@@ -1817,7 +1830,8 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   32 bits; V9 PC-relative within 2 GB: `rd %pc`, `sethi`/`or` of the
   offset (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are
   `call` (`R_SPARC_WDISP30`), jump tables V8 absolute (function plus
-  offset), V9 `rd %pc` plus their offset. Loads and stores take
+  offset), V9 `rd %pc` plus their offset; V8 with `--pic` (`-shared`)
+  from the PC by `call .+8` (see Shared objects). Loads and stores take
   `[reg + simm13]` or `[reg + reg]`.
 - Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
@@ -1881,7 +1895,11 @@ without a test toolchain here, no JIT):
   operand, as a constant store, the global's address is the base, since
   an index operand first would read as none), constant stores
   `move #`/`clr`; loads folded into arithmetic and read-modify-write
-  (memory operands above);
+  (memory operands above); with `--pic` (`-shared`) globals are read
+  PC-relative, `(bd,PC)` and `(bd,PC,Xn)` with a 32-bit `bd`
+  (`R_68K_PC32` from the extension word), written through their address
+  (`lea (bd,PC),An`; a data register by `pea` and `move.l (sp)+`), as
+  PC-relative modes are not alterable;
   two-address arithmetic, `addq`/`subq`, `lea` as three-address sum in
   address registers, `muls.l`, `divs.l`/`divu.l`, remainders by
   `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
@@ -1981,7 +1999,10 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   a constant is `ldil L'g, %r1` and the access at `R'g(%r1)` (`MF_DATA`,
   dhrystone 4% smaller, Richards 8%); no dp- or
   r19-relative data. Jump tables get their address from `bl .+8` with the
-  privilege level in the link's low bits cleared.
+  privilege level in the link's low bits cleared; with `--pic`
+  (`-shared`) so do the addresses of data and functions and the `MF_DATA`
+  accesses (`bl .+8`, `depi` in its slot, `addil`/`ldo` or the access of
+  S minus that PC, `R_PARISC_PCREL21L`/`PCREL14R`).
 - Function values are entry addresses, which is what GNU ld writes for
   plabels in static links; calls through function values decode a plabel
   (bit 30 set: entry and r19 in a descriptor) like `$$dyncall`, so C
@@ -2155,7 +2176,11 @@ without a test toolchain here, the JIT on an SH-4 host):
   brings them closer, after an unconditional transfer while the pending
   entries still reach the next one, else in an island that a `bra` jumps
   over (like gcc's ARM and SH minipools, `arm_reorg` and `sh_reorg`). Jump
-  tables after the code are aligned to 4 bytes.
+  tables after the code are aligned to 4 bytes. With `--pic` (`-shared`)
+  an address literal holds S minus its own address (`R_SH_REL32`; a
+  block's offset directly): `mov.l` of it, `mova` of the same literal into
+  r0, `add` (gcc's SH PIC sequence without the GOT); calls `mov.l` into
+  r1, `mova`, `add`, `jsr @r1`. Literals stay shared by every user.
 - Branches: `bt`/`bf` (no delay slot) reach 256 bytes, beyond the inverse
   over `bra` (4 KB), beyond that over `braf` with the offset built in r0
   (`mov #`, `shll8`, `or #`: 8 MB). The delay slots of `bra`, `braf`,
@@ -2226,7 +2251,12 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   displacement is `orh` of the high half adjusted for the sign of the low
   one (`R_860_HIGHADJ`) into a register and the access at the low half
   (`R_860_LOW0` to `LOW3` keep the field's size bits, `SPLIT0`/`SPLIT1`
-  for `st.x`), for globals aligned to the access. `ld.x`, `fld` and `fst`
+  for `st.x`), for globals aligned to the access. With `--pic`
+  (`-shared`) addresses come from the PC, which the i860 reads only through
+  `call`: `call .+8`, `orh` of the adjusted high half of S - r1 in its
+  delay slot, `adds` of the low half, `addu r1` (the port's `@pc@ha`/`@pc@l`,
+  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls), globals are
+  accessed through such an address. `ld.x`, `fld` and `fst`
   take base + index registers (`FT_INDEXED` through the shared address
   modes; `st.x` has no register form); the index is unscaled, so scaled
   ones stay with the strength reduction (`indexUnscaled`). Executed
@@ -2735,12 +2765,13 @@ The run tests repeat in more modes:
   Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
-- `pic`: with `--pic` on i386, the position-independent code of its
-  shared objects in every program.
+- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
+  sh4, hppa, i860, ia64, MIPS), the position-independent code of their shared objects in every
+  program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
-  or under qemu with T2's sysroots (`$T2`), else linked by ld.lld
-  only; see Shared objects.
+  or under qemu with T2's sysroots (`$T2`), else linked by the objects'
+  linker only; see Shared objects.
 - `soft`: with `--no-feature all` on every target, so multiplication,
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.
@@ -3969,49 +4000,153 @@ the `pub` functions and globals (and `main` if there is one) and needs no
 - Position-independent code: the linker links the code at two addresses
   a page apart and requires the same bytes, so a backend that would put
   an absolute address into an instruction is an internal error, not a
-  text relocation. Measured on every program of the test suite at `-O2`:
-  the code of x86-64, AArch64, RISC-V 64, ppc64, ppc64be, 32-bit ARM
-  (`movw`/`movt` of PC-relative values), Alpha (gp from the PC), sparc64
-  and hppa64 (whose function values are descriptors) is position
-  independent; i386, 32-bit PowerPC, IA-64 (`movl`
-  of absolute addresses), MIPS (`lui`/`addiu`), 32-bit SPARC (`sethi`),
-  m68k, PA-RISC 1.1, SH-4 (literal pools), i860 and AVR use absolute
-  addresses. i386 has a PIC mode (`Target::pic`, set by `-shared`): an
-  address is `call` to the next instruction, `pop r`, `lea r, [r + S -
-  that address]` (no flags written, so the allocator rematerializes it
-  like the absolute `mov`); globals and the x87 constant pool are then
-  accessed through it instead of absolute `[disp32]` operands. The call
-  has no matching return, which return stack predictors do not expect; a
-  PC base register per function (GCC's `ebx`, set through a thunk) would
-  avoid that and the repeated sequences.
+  text relocation. Where a target's normal code uses absolute addresses,
+  `Target::pic` (set by `-shared`, or `--pic` for executables and
+  objects) selects its PIC sequences; static executables and objects
+  without it are unchanged (checked byte for byte against the previous
+  compiler on every test program at `-O2`: plain, `-c`, `-g`,
+  `--no-feature all`). The schemes, per target:
+
+  | target | addresses in the code | dynamic relocations (data words, exported data) |
+  |---|---|---|
+  | x86-64 | RIP-relative | `R_X86_64_RELATIVE`, `R_X86_64_64` |
+  | i386 (pic) | `call` next, `pop r`, `lea r, [r + S - .]` | `R_386_RELATIVE`, `R_386_32` (REL) |
+  | AArch64 | `adrp`/`add` | `R_AARCH64_RELATIVE`, `R_AARCH64_ABS64` |
+  | RISC-V 64 | `auipc`/`addi` | `R_RISCV_RELATIVE`, `R_RISCV_64` |
+  | ppc64, ppc64be | `bcl 20,31`, `mflr`, `addis`/`addi` | `R_PPC64_RELATIVE`, `R_PPC64_ADDR64` |
+  | ppc (pic) | the same: `bcl 20,31`, `mflr`, `addis`/`addi` of S - PC | `R_PPC_RELATIVE`, `R_PPC_ADDR32` |
+  | arm | `movw`/`movt` of S - PC, `add r, pc, r` | `R_ARM_RELATIVE`, `R_ARM_ABS32` (REL) |
+  | alpha | gp from the PC (`br`, `ldah`/`lda` of `gp - .`), `ldah`/`lda` of S - gp | `R_ALPHA_RELATIVE`, `R_ALPHA_REFQUAD`; 8-byte `.hash` entries |
+  | sparc (pic) | `call .+8` (PC into `%o7`), `sethi`/`or` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_32` |
+  | sparc64 | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
+  | m68k (pic) | `(bd,PC)`, `(bd,PC,Xn)` operands, `lea (bd,PC),An` | `R_68K_RELATIVE`, `R_68K_32` |
+  | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
+  | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
+  | hppa64 | `mfia`, `addil`/`ldo` of S - PC | `R_PARISC_DIR64` against `__text_seg`, `R_PARISC_DIR64` |
+  | i860 (pic) | `call .+8`, `orh`/`adds` of S - r1, `addu r1` | `R_860_RELATIVE`, `R_860_32` |
+  | ia64 (pic) | `movl` of S - gp, `add` gp (gp the start of the text) | `R_IA64_REL64LSB`, `R_IA64_DIR64LSB`; `DT_PLTGOT` the gp |
+  | mips* (pic) | `$t9` at the entry (the function's address), `lui`/`addiu`/`addu` of S minus it; calls `jalr $t9` | `R_MIPS_REL32` without a symbol, `R_MIPS_REL32` (n64 with `R_MIPS_64` as second type; REL); MIPS GOT |
+
+  i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
+  `bcl 20,31`) has no matching return, which return stack predictors do
+  not expect (ppc's `bcl 20,31` form is the one the predictors exempt); a
+  PC base register per function (GCC's `ebx`, set through a thunk, or
+  `%l7`) would avoid that and the repeated sequences. The sequences that
+  write the return address register (`bcl`, `call .+8`) make a function
+  save it: ppc's frame saves LR as for calls, a sparc function with them
+  is never a leaf (a leaf keeps its return address in `%o7`). i386's
+  sequence writes no flags, so the allocator rematerializes it like the
+  absolute `mov`; globals and the x87 constant pool are accessed through
+  it instead of absolute `[disp32]` operands.
+- Alpha: the dynamic hash table has 8-byte entries on Linux/Alpha (BFD's
+  `alpha_elf_size_info`, glibc's `Elf_Symndx` in
+  `sysdeps/unix/sysv/linux/alpha/bits/elfclass.h`; the same holds for
+  s390x), `Target::hashEnt`. glibc's `R_ALPHA_RELATIVE` adds the load
+  address to the word and ignores the addend; rivr writes both. rivr's
+  own gp (the start of the text) is computed from the PC at the entry of
+  each function that needs it, so callers' gp and `pv` do not matter;
+  callers restore their own gp after calls, as the calling standard
+  requires.
+- PA-RISC: glibc's hppa loader has no RELATIVE type, a relocation by the
+  load address is `R_PARISC_DIR32` without a symbol (its
+  `elf_machine_rela_relative`, which BFD's `elf32_hppa_reloc_type_class`
+  counts in `DT_RELACOUNT`). The loader builds the function descriptors of
+  calls from other modules (`R_PARISC_IPLT`) with the defining object's
+  `DT_PLTGOT` as their gp, so a library needs one (`Target::dynGp`): the
+  start of the text (`LS_GP`), as rivr's code does not use r19 or dp.
+  hppa64 has no Linux user space or dynamic linker; its objects follow
+  BFD's `elf64-hppa` (the HP-UX runtime): a relocation by the load address
+  is `R_PARISC_DIR64` against the local section symbol `__text_seg`
+  (`Target::relSegSym`; BFD also has `__data_seg`, for loaders that move
+  the data segment apart from the text, which rivr's PC-relative code
+  does not allow, so one symbol for all as the gABI keeps the segments'
+  distances), no `DT_RELACOUNT`, `DT_PLTGOT` the gp; rivr's own function
+  descriptors carry that gp in shared objects (and `--pic` executables).
+  rivr's function values on 32-bit PA-RISC stay entry addresses, also in
+  data (relocated by the load address, not `R_PARISC_PLABEL32`): C code
+  calls them through `$$dyncall` (bit 30 clear), but the address C takes
+  of an exported function is the loader's plabel, not equal to rivr's.
+- MIPS: the dynamic ABI (SVR4 MIPS ABI supplement, glibc's
+  `sysdeps/mips/dl-machine.h`) has a GOT at `DT_PLTGOT` that the loader
+  fills itself: two reserved words (the second with GNU's module pointer
+  marker), `DT_MIPS_LOCAL_GOTNO` local entries relocated by the load
+  address (rivr needs none, 2), then one global entry per dynamic symbol
+  from `DT_MIPS_GOTSYM` to `DT_MIPS_SYMTABNO`, which the loader sets to the
+  symbol's definition. rivr's `.got.NAME` words of exported data are those
+  global entries (`Target::mipsDynamic`: `indirectExported` makes the
+  reserved words and one entry per exported datum in order, the data are
+  the last dynamic symbols in that order, after the functions), so the
+  executable's copies hold for the library too; a symbolic
+  `R_MIPS_REL32` of exported data in data needs that entry as well (glibc
+  adds the GOT entry). Relative relocations are `R_MIPS_REL32` without a
+  symbol (the word plus the load address), after a leading `R_MIPS_NONE`
+  as BFD writes it, and without `DT_RELCOUNT`: glibc's MIPS
+  `elf_machine_rel_relative` does nothing, it would skip them. Also
+  `DT_MIPS_RLD_VERSION` 1, `DT_MIPS_FLAGS` `RHF_NOTPOT`,
+  `DT_MIPS_BASE_ADDRESS` 0, `e_flags` with `EF_MIPS_PIC` and
+  `EF_MIPS_CPIC` (`Target::elfFlagsShared`); `readelf -A` shows the
+  primary GOT as GNU ld's. GNU ld (2.47, T2's mips64 cross binutils)
+  links abicalls C objects (`-fPIC`, `-mabicalls -fno-pic`) against the
+  libraries with copy relocations and PLT entries; it refuses non-abicalls
+  objects (`-mno-abicalls`, as the obj mode compiles them) referring to
+  shared data, which ld.lld links. `-c --pic` is refused on MIPS: objects
+  would need GOT relocations against `_gp_disp`.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
-  ppc64be and 32-bit ARM (`Target::elfRelative`). The others stop with
-  "target X: no position-independent code yet": IA-64 (absolute `movl`,
-  and its shared objects need function descriptors and a gp, `DT_PLTGOT`),
-  MIPS (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
-  entries), 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1, SH-4, i860 and
-  AVR (absolute addresses), hppa64 (function descriptors), and Alpha and
-  sparc64, whose code is position independent but whose dynamic linking
-  (Alpha's 8-byte `DT_HASH` entries, the relocation types their loaders
-  take) is not checked, as no C library for them is at hand here. ppc64be
-  objects are ELFv2 (as rivr's executables and objects, `e_flags` 2,
-  functions without descriptors), which a big-endian ELFv2 system (musl)
-  loads; glibc's big-endian ppc64 is ELFv1.
+  ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
+  SH-4, PA-RISC 1.1, hppa64, i860, IA-64 and MIPS (o32 and n64, both byte
+  orders; `Target::elfRelative`). AVR stops with "target 'avr' is
+  freestanding, its ABI has no dynamic loader" (`Target::syscallFn`).
+  i860's dynamic linker is the port's musl
+  (`~/src/i860/doc/musl-port.md`): RELA, `R_860_RELATIVE` and `R_860_32`,
+  `DT_HASH` read.
+  ppc64be objects are ELFv2 (as rivr's executables and objects,
+  `e_flags` 2, functions without descriptors), which a big-endian ELFv2
+  system (musl) loads; glibc's big-endian ppc64 is ELFv1.
 - Tests (`tests/run.sh`, the `shared` mode of every target that has
-  `-shared`): `tests/shared/lib.rv` as a shared object must have no
-  `TEXTREL`, `RELATIVE` relocations with their count, the same code with
-  `-g` and valid DWARF. The C program `tests/shared/main.c` calls its
-  functions, writes and reads its data (the executable's copy relocations,
-  pointer identity of `&counter` in C and rivr), calls through function
-  tables in the library, a jump table, float constants; it is linked
-  with the library (`cc main.c -L. -lshared -Wl,-rpath,...`, as non-PIE
-  and PIE) and, with `-DDL`, loads it by `dlopen`/`dlsym`. x86-64 runs
-  natively (with a gdb check: a breakpoint in the library, the backtrace
-  into C, the executable's copy of the data), i386 natively with `cc
-  -m32`, AArch64, RISC-V 64 and 32-bit ARM under qemu with T2's cross
-  toolchains and their sysroots (`$T2`, `qemu -L`). ppc64 and
-  ppc64be have no C library here: the freestanding `tests/shared/link.c`
-  links against the library with ld.lld only.
+  `-shared`): `tests/shared/lib.rv` as a shared object must parse in
+  `readelf -W -h -l -d -r --dyn-syms` (binutils', which knows every
+  target's relocation types; else llvm-readelf) without warnings, have no
+  `TEXTREL`, relocations by the load address with their count, the same
+  code with `-g` and valid DWARF. The C program `tests/shared/main.c`
+  calls its functions, writes and reads its data (the executable's copy
+  relocations, pointer identity of `&counter` in C and rivr), calls
+  through function tables in the library, a jump table, float constants;
+  it is linked with the library (`cc main.c -L. -lshared
+  -Wl,-rpath,...`, as non-PIE and PIE) and, with `-DDL`, loads it by
+  `dlopen`/`dlsym`. x86-64 runs natively (with a gdb check: a breakpoint
+  in the library, the backtrace into C, the executable's copy of the
+  data), i386 natively with `cc -m32`, AArch64, RISC-V 64 and 32-bit ARM
+  under qemu with T2's cross toolchains and their sysroots (`$T2`, `qemu
+  -L`). The other targets have no C library here: the freestanding
+  `tests/shared/link.c` (calls, copy relocations of the library's data)
+  is compiled by the objects' C compiler and linked against the library
+  by the objects' linker (`shared_ld`: ld.lld, GNU ld for sparc in
+  `$SPARC32_LD`, also for sparc64 when set, Alpha's in `$ALPHA_LD`,
+  m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`,
+  PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`, the i860 port's in
+  `$I860_CROSS`), which reads its dynamic symbols, hash table and dynamic
+  section. `--pic` executables of the targets where it differs (i386,
+  ppc, sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
+  like the plain programs, which checks the PIC sequences themselves.
+- Untested: the libraries of ppc, ppc64, ppc64be, Alpha, sparc, sparc64,
+  m68k, SH-4, PA-RISC, hppa64, i860, IA-64 and MIPS were never loaded by
+  a dynamic linker here (no C library for them is at hand). What is
+  checked: every test program links with `-shared` (the two-address PIC
+  check) at `-O0`, `-O2` and `-O3`; the test library parses in binutils'
+  readelf (`readelf -A` for the MIPS GOT); C callers link against it with
+  copy relocations and PLT entries: ld.lld (ppc, ppc64, ppc64be, MIPS,
+  sparc64 with `-fPIC`), GNU ld 2.47 for sparc, sparc64, Alpha, m68k,
+  PA-RISC (gcc 16.2 callers, built for this from T2's sources) and for
+  IA-64 and MIPS (T2's cross toolchains), the i860 port's ld; SH-4 and
+  hppa64 (no C compiler built) with a few lines of assembly calling
+  `apply` and reading `counter`. What the loaders do follows from reading
+  their sources (glibc 2.44's `dl-machine.h` per target, the i860 port's
+  musl, BFD's `elf64-hppa.c` for hppa64), not from runs: the relocation
+  types and their addends, Alpha's hash entries, the hppa and IA-64
+  descriptors' gp from `DT_PLTGOT`, the MIPS GOT and its symbol order.
+  Pointer equality of exported functions between C and rivr also differs
+  on IA-64 and PA-RISC (the loader's official descriptors and plabels
+  against rivr's own).
 
 ## Core language v0
 

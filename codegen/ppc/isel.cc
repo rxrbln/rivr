@@ -46,9 +46,9 @@ static const VecForm vecForms[] = {
 const u32 NVSXF = 10, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
 
 struct Sel : ISel {
-  bool w32, be;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian)
-    : ISel(m, fn, out), w32(word32), be(bigEndian) {
+  bool w32, be, pic;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p)
+    : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p) {
     vec = w32 ? vecForms + NVSXF : vecForms;
     nvec = w32 ? NVEC - NVSXF : NVEC - NVMXF;
   }
@@ -102,12 +102,12 @@ struct Sel : ISel {
     j.r[0] = q;
     put(j);
   }
-  // address of data; the 64-bit PC-relative sequence uses LR, saved like for calls
+  // address of data; the PC-relative sequence (64-bit, 32-bit pic) uses LR, saved like for calls
   void la(u32 d, u32 sym, bool func = false) {
     MInst m;
     m.op = func ? P_LAF : P_LA; m.nd = 1; m.r[0] = d; m.sym = sym;
     put(m);
-    if (!w32) mf.hasCalls = true;
+    if (!w32 || pic) mf.hasCalls = true;
   }
   void poolLoad(u32 d, u64 bits, bool single) {
     u32 t = newV();
@@ -665,7 +665,7 @@ struct Sel : ISel {
 };
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w32, bigEndian);
+  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic);
   s.run();
 }
 

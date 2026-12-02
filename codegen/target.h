@@ -161,8 +161,9 @@ enum SymKind : u8 { SYM_NONE, SYM_BLOCK, SYM_FUNC, SYM_DATA };
 // RS_LAYOUT: an address of the image's layout, LayoutSym (startup code)
 enum RelocSym : u8 { RS_FUNC, RS_DATA, RS_FDESC, RS_LAYOUT };
 // the load address of the data image in the code memory (Harvard targets),
-// the start of the data, of the zeroed data and its end
-enum LayoutSym : u32 { LS_LOAD, LS_DATA, LS_BSS, LS_END };
+// the start of the data, of the zeroed data and its end; LS_GP: the gp of
+// position-independent code (DT_PLTGOT), the start of the text
+enum LayoutSym : u32 { LS_LOAD, LS_DATA, LS_BSS, LS_END, LS_GP };
 
 struct Reloc {
   u32 off;
@@ -216,6 +217,7 @@ struct Obj {
   Vec<Sym> dataName;
   Vec<LineRow> lines;
   Vec<i64> fdesc;        // per function: its descriptor in relro, -1 none
+  i32 got = -1;          // Target::mipsDynamic: the global of the GOT's reserved words, its entries after
   const IRModule* ir = nullptr;  // debug descriptions
 };
 
@@ -270,6 +272,18 @@ struct Target {
   u32 elfRelative = 0;
   bool pic = false;
   bool dynRel = false;  // shared objects carry REL relocations (ARM; i386 by elfRel)
+  u32 elfDynWord = 0;   // their symbolic word relocation where it is not elfAbsWord
+  u8 hashEnt = 4;       // DT_HASH entry bytes (Alpha: 8, as BFD and glibc)
+  bool dynGp = false;   // DT_PLTGOT: the gp (LS_GP) of descriptors the loader makes (IA-64, PA-RISC)
+  // relocations by the load address are elfRelative against a local section
+  // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
+  bool relSegSym = false;
+  bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
+  // the MIPS dynamic ABI: a GOT (Obj::got) of two reserved words and one
+  // global entry per exported data symbol, which the loader fills, DT_MIPS_*
+  // entries, no DT_RELCOUNT (glibc ignores MIPS relative relocations by it)
+  bool mipsDynamic = false;
+  u32 elfFlagsShared = 0;  // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
