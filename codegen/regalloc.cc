@@ -339,7 +339,7 @@ void regalloc(MFunc& f, Target& T) {
   auto spillTo = [&](u32 x) {
     if (remat[x]) return;
     // scalable vectors have no fixed size spill slot yet
-    if (f.vclass[x] == RC_VEC) fatal("internal: vector register spill not supported yet");
+    if (f.vclass[x] == RC_VEC) fatal("internal: vector register spill not supported yet in '%s'", S(f.name));
     u32 sz = T.spillSize(f.vclass[x]);
     f.slots.push(MSlot{sz, sz, 0});
     spill[x] = (i32)f.slots.n - 1;

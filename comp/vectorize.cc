@@ -1257,11 +1257,11 @@ struct Vectorizer {
       live -= dies[j];
     }
     u32 need = peak + splatsNeeded + 2 + reds.n;
-    // interleaved: three more accumulators per reduction, steps by 2, 3 and 4
     // interleaving c of the four copies: c - 1 more accumulators per
-    // reduction and splats per step, below four the inductions of c copies live
+    // reduction and splats per step; of the inductions c copies live below
+    // four, at four the first one through the body (the next step's base)
     for (inter = U.bytes ? 4 : 1; inter > 1; inter /= 2)
-      if (need + (inter - 1) * (reds.n + steps * (inter < 4 ? 2 : 1)) <= U.regs) break;
+      if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs) break;
     if (need <= U.regs) return true;
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
