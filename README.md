@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
-| `x64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -2121,8 +2121,8 @@ make cross            # rivr for arm64, rv64, ppc64be, ia64, mips64 (static): ma
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
-build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
-build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
+build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o prog
+build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting

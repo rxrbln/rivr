@@ -23,6 +23,13 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and PA 2.0 64-bit (wide mode), SuperH SH-4 (little endian, its FPU,
   Linux SH ABI), i860XR (the Linux/i860 ABI of ~/src/i860's port), and as a
   freestanding proof of concept the 8-bit AVR ATmega2560 (avr-gcc's ABI).
+- The x86 targets are named `x86-64` and `i386` (never `x64`). `i386` is
+  32-bit x86 with the i486 as the code baseline (System V i386 ABI, ELF32),
+  x87 floating point through a stackifier (virtual FP registers turned
+  into x87 stack code with `fxch`, `fld`, `fstp`, as LLVM's
+  X86FloatingPoint pass), and as extensions the vector and float units
+  those CPUs had: MMX, 3DNow!, SSE and SSE2 (scalar floats in SSE/SSE2
+  registers when enabled).
 - Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
   containers), later self-hosted in rivr.
 - C++-like semantics with RAII; no full borrow checker.
@@ -125,7 +132,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   optimizations (debugging), `-O1` without transformations that copy
   code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code
   generators, a change tests at most x86-64, AArch64, RISC-V 64 and IA-64
-  (`TARGETS="x64 arm64 rv64 ia64" make test`), plus the backend it changes;
+  (`TARGETS="x86-64 arm64 rv64 ia64" make test`), plus the backend it changes;
   the other targets are tested only after major changes.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.

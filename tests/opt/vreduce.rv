@@ -3,7 +3,7 @@
 // an extension or not) accumulates in lanes of the word or the extension's
 // width, combined with the initial value after the loop (fixed width units)
 // or per vector (VRed, partial vector units)
-// ir-target: x64
+// ir-target: x86-64
 // ir: vload
 fn isize count(*u8 p, isize n) {
     isize c = 0;

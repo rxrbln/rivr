@@ -10,7 +10,7 @@ RUNS=${RUNS:-100000000}
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
 case $(tests/remote.sh -m) in
-aarch64) T=arm64 ;; x86_64) T=x64 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;;
+aarch64) T=arm64 ;; x86_64) T=x86-64 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
 esac
 D=build/bench/remote
@@ -19,7 +19,7 @@ mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT tests/lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT tests/lib/sys/$T.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
-case $T in x64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
+case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards}
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S

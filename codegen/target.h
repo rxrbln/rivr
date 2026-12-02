@@ -298,7 +298,7 @@ struct Target {
 
 Target* targetRV64();
 Target* targetARM64();
-Target* targetX64();
+Target* targetX86_64();
 Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();

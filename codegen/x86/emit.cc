@@ -38,7 +38,7 @@ static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 X86::X86() {
-  name = "x64";
+  name = "x86-64";
   dwarfSP = 7;
   dwarfRA = 16;
   cfaEntry = 8;
@@ -746,7 +746,7 @@ u8 X86::symKind(u16 op) {
 
 } // namespace x86
 
-Target* targetX64() { return new x86::X86(); }
+Target* targetX86_64() { return new x86::X86(); }
 
 // R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses
 void x86::X86::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {

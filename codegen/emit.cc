@@ -293,7 +293,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
 Target* targetByName(const std::string& name) {
   if (name == "rv64") return targetRV64();
   if (name == "arm64") return targetARM64();
-  if (name == "x64") return targetX64();
+  if (name == "x86-64") return targetX86_64();
   if (name == "ppc64") return targetPPC64();
   if (name == "ppc64be") return targetPPC64BE();
   if (name == "ppc") return targetPPC32();

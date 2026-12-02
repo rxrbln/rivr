@@ -1,5 +1,5 @@
 // exit: 42
-// ir-target: x64
+// ir-target: x86-64
 // i32 values compared at 32 bits (CoreMark's matrix_sum): the sum's sign
 // extension before its compare goes, the compare of the u32 counter needs
 // no zero extension of the bound; the result's extension stays (in clip

@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
+TARGETS=${TARGETS:-"rv64 arm64 x86-64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -49,7 +49,7 @@ runner() {
 	case $1 in
 	rv64) m=riscv64 ;;
 	arm64) m=aarch64 ;;
-	x64) m=x86_64 ;;
+	x86-64) m=x86_64 ;;
 	ppc64) m=ppc64le ;;
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
@@ -123,7 +123,7 @@ qemu_cpu_host() {
 # double products and quotients rounded once
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 has_ext() {
-	case $1 in rv64|arm64|ppc|x64|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x86-64|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -132,7 +132,7 @@ vector_variants() {
 	case $1 in
 	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
-	x64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	x86-64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	esac
@@ -183,7 +183,7 @@ clang_target() {
 	case $1 in
 	rv64) echo riscv64-linux-gnu ;;
 	arm64) echo aarch64-linux-gnu ;;
-	x64) echo x86_64-linux-gnu ;;
+	x86-64) echo x86_64-linux-gnu ;;
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;

@@ -4,7 +4,7 @@
 // truncate (VC_WIDEN); the lane width follows the values' ranges where right
 // shifts need the whole value; an overlap of arrays of different element
 // sizes runs the scalar loop
-// ir-target: x64
+// ir-target: x86-64
 // ir: vload
 // ir: vstore
 fn latin1(*u16 out, *u8 p, isize n) {
