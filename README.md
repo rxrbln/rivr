@@ -2593,7 +2593,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   Architecture Optimization Manual 242816-003, section 3.4.1); Bulldozer
   32 and 31 (AMD's guide 47414 §1.6.4 and §7.1.1: hot loops and branch
   targets at 32 bytes, the fetch window; the FX-6100 experiment below,
-  F8). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
+  F8); i486 and Atom 16 and 15, GCC's loop alignment for `-mtune=i486`
+  and `-mtune=bonnell` (`-falign-loops=16`, up to 15 bytes: GCC 16.2,
+  `gcc/config/i386/x86-tune-costs.h`, `i486_cost` and `atom_cost`;
+  `gcc -Q --help=optimizers` agrees; Agner Fog's manual gives no loop
+  alignment for either), not measured (no such hardware here; i386 pads
+  with one-byte `nop`s). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
   5 loses up to 32% (below), so the default stays unaligned.
   Measured on the FX-6100 (`make bench`, `-O2` against `-O2 --cpu
   bulldozer`, rates from user cycles at a nominal 3.3 GHz, one round, as
