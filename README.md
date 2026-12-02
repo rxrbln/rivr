@@ -621,7 +621,13 @@ Working end to end on all targets:
   - Fixed width units run four full vectors per step while they fit,
     then one, then the original loop for the remainder. The copies are
     emitted one after another (the register need stays that of one) and
-    reach their elements through displacements.
+    reach their elements through displacements. Where the registers
+    allow, the copies interleave by four or two (LLVM's interleave count
+    by register pressure): copy j adds to accumulator j mod c of each
+    reduction (the others start from the identity, combined pairwise after
+    the loop; integer reductions only, so the order is exact), and the
+    induction variables of copy j are `cur + j * step` (j < c) or c steps
+    after copy j - c, not one chain through all four copies.
   - Integer loops take the narrowest lanes, at least as wide as their
     widest access, that compute every value as the scalar code does. An
     interval analysis of the body's words decides it: sums, products,
@@ -3738,7 +3744,7 @@ size (lines of C++, estimates from the code they would extend):
 | F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
 | F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
-| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) | 25-40 | Adler-32 sums native 1.44x, UTF-8 count native 1.40x |
+| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where 16 registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
 | F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
