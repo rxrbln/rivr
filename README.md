@@ -2614,12 +2614,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `77 * r` and `150 * g` as four signed digits each (`mulDigits` 4 from
   the 64-bit `imul`'s latency 6) where the code's multiplies are the
   32-bit `imul`, latency 4, and the shifts and adds compete for the two
-  ALUs; open.
+  ALUs; the budget now comes from the 32-bit multiply latency, so
+  Bulldozer takes three digits and keeps those two `imul` (not measured
+  again).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
-  to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its multiply
-  latency: i486, Atom, 7400, R4000 and R10000 four, i686 three, 603 and
-  POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
+  to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its 32-bit
+  multiply latency (64-bit targets multiply 32-bit values with it too):
+  i486, Atom, 7400, R4000 and R10000 four, i686 and Bulldozer three, 603
+  and POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
   The image kernels' estimates (blur, Sobel): i486 960 to 561 cycles, R4000
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,

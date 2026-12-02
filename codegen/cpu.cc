@@ -148,10 +148,11 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose cycles on the ALUs stay below the multiplier's latency
-u8 CpuModel::mulDigits(u32 wordBits) const {
+u8 CpuModel::mulDigits() const {
   if (!cost) return 0;
   const OpCost& a = of(OC_ALU);
-  u32 units = (u32)__builtin_popcount(a.units), lat = of(wordBits == 64 ? OC_MUL64 : OC_MUL).lat;
+  // the word multiply: 64-bit targets multiply 32-bit values with it too
+  u32 units = (u32)__builtin_popcount(a.units), lat = of(OC_MUL).lat;
   if (units > width) units = width;
   u8 best = 0;
   for (u32 d = 1; d <= 4; d++) {
