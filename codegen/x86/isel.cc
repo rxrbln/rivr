@@ -712,6 +712,24 @@ struct Sel : ISel {
     vcopy(d, a);
     put(vm(m2i(op, d, n)));
   }
+  // 32-bit lane products without SSE4.1's pmulld, as LLVM lowers mul <4 x i32>:
+  // pmuludq of the even lanes and of the odd ones ([1,1,3,3]), low dwords interleaved
+  void mul32(u32 d, Inst* a, Inst* b) {
+    u32 ra = reg(a), rb = reg(b), e = newV(RC_VEC), o = newV(RC_VEC), el = newV(RC_VEC), ol = newV(RC_VEC);
+    u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
+    vbin(PMULUDQ, e, ra, rb);
+    vbin(PMULUDQ, o, oa, ob);
+    put(vm(mRRi(PSHUFD, el, e, 0xe8)));
+    put(vm(mRRi(PSHUFD, ol, o, 0xe8)));
+    vbin(PUNPCKLDQ, d, el, ol);
+  }
+  // a splat's odd lanes are its even ones
+  u32 odd(Inst* x, u32 r) {
+    if (x->op == ::Op::VSplat) return r;
+    u32 t = newV(RC_VEC);
+    put(vm(mRRi(PSHUFD, t, r, 0xf5)));
+    return t;
+  }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
     if (!vex() && !evex()) { vcopy(m.r[0], m.r[1]); m.r[1] = m.r[0]; }
     put(vm(m));
@@ -875,6 +893,7 @@ struct Sel : ISel {
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1 : t == IT_V32 ? 2 : 3;  // integer lane index
     bool fl = isVecFloat(t), f64 = t == IT_VF64;
     lane = i->op == ::Op::VLen ? 0 : laneBytes(t) == 1 ? 0 : laneBytes(t) == 2 ? 1 : laneBytes(t) == 4 ? 2 : 3;
+    if (i->op == ::Op::Mul && k == 2 && !sse41() && !evex() && !mmx()) { mul32(v(i), a, b); return; }
     if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i)) return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
@@ -1021,9 +1040,14 @@ struct Sel : ISel {
         break;
       }
       static const u16 ops[4] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
-      if ((k > 2 && !sse41()) || fl) fatal("internal: x86 vector compare of this lane type");
+      if (fl || (k == 3 && mmx())) fatal("internal: x86 vector compare of this lane type");
       u32 ra = reg(a), rb = reg(b);
-      vbin(ops[k], v(i), ra, rb);
+      if (k < 3 || sse41()) { vbin(ops[k], v(i), ra, rb); break; }
+      // SSE2 quads: both dword halves equal, pcmpeqd and with its halves swapped
+      u32 e = newV(RC_VEC), s = newV(RC_VEC);
+      vbin(PCMPEQD, e, ra, rb);
+      put(vm(mRRi(PSHUFD, s, e, 0xb1)));
+      vbin(PAND, v(i), e, s);
       break;
     }
     case ::Op::VAll:

@@ -136,7 +136,7 @@ bool X86::enableExt32(std::string_view name) {
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
-    vec.caps[2] = VC_INT | VC_CMP | VC_LT | VC_WIDEN;
+    vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   } else {
     return false;

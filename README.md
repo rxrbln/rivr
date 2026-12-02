@@ -759,13 +759,21 @@ Working end to end on all targets:
     forms, AltiVec products, IA-64 word products and float pairs.
 
   Vector units so far:
-  - x86-64 SSE2, the baseline: no byte shifts, no 32 and 64-bit
-    multiplication, no 64-bit arithmetic right shift. Functions with vectors
+  - x86-64 SSE2, the baseline: no byte shifts, no 64-bit multiplication,
+    less-than or arithmetic right shift. 32-bit products are two `pmuludq`,
+    of the even lanes and of the odd ones (`pshufd [1,1,3,3]`, a splat's
+    are its own), their low words joined by `pshufd` and `punpckldq` (as
+    LLVM lowers `mul <4 x i32>` without SSE4.1); 64-bit equality is
+    `pcmpeqd` and its halves swapped (`pshufd $0xb1`) and `pand`. The
+    64-bit less-than (LLVM's `pcmpgtq` emulation, eight instructions for
+    two lanes) is left out: these kernels need none, and nothing yet
+    weighs such a sequence against the scalar loop. Functions with vectors
     use `xmm6` to `xmm13` for them, as floats share the `xmm` registers.
+    i386 SSE2 takes the same products (`tests/opt/vlanes.rv`).
   - x86-64 SSSE3, SSE4.1 and AVX (`--target-ext ssse3`, `sse4.1`, `avx`;
     each includes the ones before, AVX2 all of them): SSSE3 splats bytes
-    by `pshufb` with zeros; SSE4.1 adds 32-bit multiplication (`pmulld`),
-    64-bit lane compares (`pcmpeqq`) and tests a negated mask by `ptest`;
+    by `pshufb` with zeros; SSE4.1 multiplies 32-bit lanes by `pmulld`,
+    compares 64-bit ones by `pcmpeqq` and tests a negated mask by `ptest`;
     AVX takes the same operations in three-operand VEX.128 forms (no
     copies, no `vzeroupper`). The tests run them on qemu's Conroe, Penryn
     and SandyBridge, which have nothing newer.
@@ -3230,9 +3238,15 @@ What the numbers show:
 - Loops over two lane widths compute in lanes of the wider one: `latin1`
   runs at gcc `-O3`'s speed (bytes extended into 16-bit lanes, 47515 to
   48408 MB/s, measured after the widening). The sum over the elements
-  (`count`, a compare as 0 or 1 into a word) accumulates in 64-bit lanes
-  from SSE4.1 on (`pcmpeqq`): 3140 scalar, 10219 MB/s with AVX2, 16419
-  with AVX-512 (gcc `-O3`: 19125).
+  (`count`, a compare as 0 or 1 into a word) accumulates in 64-bit lanes:
+  3140 scalar, 10219 MB/s with AVX2, 16419 with AVX-512 (gcc `-O3`:
+  19125). SSE2 compares the quads too now (`pcmpeqd`, `pshufd`, `pand`),
+  two bytes per vector: on the FX-6100 (no AVX2) 1018 to 1233 MB/s
+  (SSE4.1 2221, gcc `-O2` 3889 with byte compares), on the Ryzen 3170 to
+  2930, below the scalar loop. What SSE2 lacks most is `pmovzxbq`: its
+  two bytes into two quads take a 16-bit load, `movd` and three unpacks
+  (with `pmovzxbq` instead: 4250; with `pcmpeqq` instead: 3630). Counting
+  in byte lanes, as gcc does, would avoid both.
 - The decoder of mixed text is scalar in both.
 
 ### Integer kernels
@@ -3276,7 +3290,10 @@ the median of three runs after the interleaved groups):
 | gcc `-O3 -march=native` | 23521 | 30486 | 6545 | 19646 | 20061 | 53509 | 78980 | 18108 |
 
 `blend` needs 32-bit lanes (`(t + (t >> 8)) >> 8` of a sum up to 130050),
-which SSE2 cannot multiply, nor `rgba-y`'s 32-bit pixels; `planar-y`
+as `rgba-y`'s 32-bit pixels: SSE2 multiplies them by `pmuludq` pairs now
+(the table's row is from before; after, under load, `blend` 1761 to 2135
+and `rgba-y` 1761 to 1815 on the Ryzen, on the FX-6100 376 to 694 and
+486 to 618, gcc `-O2` 473 and 503); `planar-y`
 16-bit ones, but with its four constants it exceeds the eight vector
 registers of SSE2 and AVX2 (xmm6 to xmm13): its splats are made at each
 use now (SSE2 `movd` and `pshufd`, AVX2 `vmovd` and `vpbroadcastw`, the
@@ -3291,8 +3308,10 @@ Adler-32's block sums vectorize with the counter in the lanes (`w +=
 users read 32 bits): `m - k` is a vector induction variable stepped by
 `-lanes`, so a step of AVX2 is `vpmovzxbd`, two `vpaddd`, `vpmulld` and
 the `vpaddd` of the variable per 8 bytes. In MB/s on the Ryzen: scalar
-2681, SSE2 2708 (scalar: no 32-bit products), AVX2 17910, AVX-512 31540
-(before: 2761 with every unit); gcc `-O3 -march=native` 30587. Under
+2681, SSE2 2708 (scalar: no 32-bit products; with `pmuludq` pairs 5951,
+measured under load), AVX2 17910, AVX-512 31540
+(before: 2761 with every unit); gcc `-O3 -march=native` 30587. On the
+FX-6100, SSE2 782 to 2139 MB/s, gcc `-O2` 2053 (SSE4.1 6119). Under
 qemu, `tests/adler32.rv` runs 32% fewer instructions on AArch64 NEON
 (2.010M to 1.366M; `adler32_sums` 880K to 237K), 37% on RISC-V V at VLEN
 128 (2.566M to 1.629M; `adler32_sums` 1073K to 136K) and 24% with SVE at
