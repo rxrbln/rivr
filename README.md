@@ -89,11 +89,13 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 44100 lines of C++, with 14 backend
+The bootstrap compiler is about 45400 lines of C++, with 14 backend
 families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
-Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
+The newest target is i386 (`codegen/x86/` in a 32-bit mode, the x87
+through a stackifier): executables, objects and the JIT under qemu, all
+test modes. Before it, Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
 byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
 (`codegen/m68k/`), PA-RISC (`codegen/hppa/`; 1.1 and 2.0 wide mode),
 SuperH SH-4 (`codegen/sh/`) and i860 (`codegen/i860/`) are the newest
@@ -1117,6 +1119,16 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   register pairs) and types of `tests/debug.rv` for an executable, an
   object linked by GNU `ld -m elf_i386` and the JIT (in rivr built for
   i386), checked by hand, as the runner runs i386 programs under qemu.
+- Limitations: `bitcast` fails at `-O0` only (all modes): the x87 quiets
+  a signaling NaN it loads, and unoptimized code passes the test's
+  doubles through it (`of()` returns one in `st(0)` as the ABI requires,
+  so with SSE2 too; C on this ABI does the same; optimized, the calls
+  are inlined and the bits stay in integer registers), as on m68k. The
+  control word a function with x87 arithmetic loads is a constant (53
+  bits, round to nearest, all exceptions masked; rivr has no rounding
+  modes), the caller's restored at returns. Values in x87 registers have
+  no debug location. No 64-bit integer vector lanes, no AVX; MMX's
+  `pshufw`-less splats; selects without `cmov` are branches.
 
 IA-64 backend:
 
@@ -2263,7 +2275,7 @@ call frame information yet):
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
-make cross            # rivr for arm64, rv64, ppc64be, ia64, mips64 (static): make test runs their JIT under qemu
+make cross            # rivr for arm64, rv64, ppc64be, ia64, arm, mips64, i386 (static): make test runs their JIT under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
@@ -2303,6 +2315,8 @@ and `qemu-sparc64`.
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
+i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
+the Core Duo, its high image base is 0xa0000000.
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
@@ -2379,7 +2393,8 @@ The run tests repeat in more modes:
   implement them; PowerPC AltiVec on a G4, qemu's 7400; 32-bit ARM idiv
   and VFPv4 on qemu's Cortex-A15, the other ARM modes on its Cortex-A8,
   ARMv7-A without them; x86-64 AVX-512 on the host; MIPS r2). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
-  and 3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
+  and 3DNow! on qemu's Phenom, i386 MMX, 3DNow!, SSE and SSE2 on the Pentium II,
+  Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
