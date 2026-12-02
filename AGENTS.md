@@ -57,6 +57,13 @@ settled: follow them, do not re-ask. README.md describes the current state.
   dedicated swapped load/store IR ops.
 - Wide loads and stores, including byte order swaps, are detected from
   byte accesses in a generic optimization pass.
+- CPU models: `--cpu NAME` selects a model from one shared table: the ISA
+  extensions it implies, in-order or out-of-order, issue width, latency
+  and occupancy per operation class, tuning values. Backends classify
+  their machine ops into the shared classes; one generic list scheduler
+  orders code for the models. Only a few models, no more for now: x86
+  `i486`, `i686`, `atom`; PowerPC `603`, `7400`, `power8`; MIPS `r4000`,
+  `r10000`; RISC-V `generic`, `rva23`.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
