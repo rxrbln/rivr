@@ -86,6 +86,7 @@ enum Op : u16 {
   // VEXTRACTI128 d, s (the upper 128 bits, AVX2)
   PMOVX, VPMOVT, PACKSSDW, PACKSSWB, PCMPGTD, SHUFPS, VEXTRACTI128,
   PCMPGTB, PCMPGTW, PCMPGTQ,             // like PCMPGTD (PCMPGTQ: AVX2)
+  PMULUDQ,                               // like PCMPGTD: the even dwords' 64-bit unsigned products
   KCMPGT,                                // AVX-512 a, b: k2 = lanes a > b; imm = log2 lane bytes
   // AVX-512 lane masks through k2; imm = log2 lane bytes
   KCMPEQ,                                // a, b: k2 = lanes equal (vpcmpeq*)

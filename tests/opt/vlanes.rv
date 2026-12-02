@@ -1,0 +1,110 @@
+// exit: 0
+// lane operations a vector unit composes from others: 64-bit equality (SSE2:
+// pcmpeqd, its halves swapped, pand) and 32-bit products (SSE2: pmuludq of
+// the even and the odd lanes, interleaved), for the UTF-8 count and the
+// Adler-32 sums; products that fit 16-bit lanes stay there
+// ir-target: x86-64
+// ir: :v64 = eq
+// ir: :v32 = mul
+// ir: :v16 = mul
+fn isize eq64(*i64 a, *i64 b, isize n) {
+    isize c = 0;
+    for (isize i = 0; i < n; i += 1) { c += (a[i] == b[i]) as isize; }
+    c
+}
+fn isize ne64(*u64 a, u64 k, isize n) {
+    isize c = 0;
+    for (isize i = 0; i < n; i += 1) { c += (a[i] != k) as isize; }
+    c
+}
+fn mul32(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] * b[i]; }
+}
+fn muls32(*i32 c, *i32 a, i32 k, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] * k - 1; }
+}
+fn sq32(*i32 c, *i32 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] * a[i]; }
+}
+// Adler-32's weighted sum of a block
+fn u32 wsum(*u8 p, isize m) {
+    u32 w = 0;
+    for (isize k = 0; k < m; k += 1) { w += (m - k) as u32 * p[k] as u32; }
+    w
+}
+fn mul16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] * b[i]; }
+}
+
+const u64 K = 0xfffffffb6e5d4c3d;
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() { 1 }
+
+fn i64 main() {
+    [64]i64 x;
+    [64]i64 y;
+    [64]u64 z;
+    [64]u32 a;
+    [64]u32 b;
+    [64]u32 c;
+    [64]u16 h;
+    [64]u16 g;
+    [64]u16 r;
+    [300]u8 p;
+    fn isize() unit = unity;
+    isize one = unit();
+    // equal in both, only the low or the high half, negatives against their low words
+    for (isize i = 0; i < 64; i += 1) {
+        i64 v = (i as i64 - 32) * 0x123456789;
+        isize s = i % 6;
+        x[i] = v;
+        y[i] = if s == 0 { v } else if s == 1 { v ^ 0x100000000 } else if s == 2 { v ^ 1 }
+               else if s == 3 { v & 0xffffffff } else if s == 4 { -v } else { v + 0x7fffffff80000000 };
+        z[i] = if s == 0 { K } else if s == 1 { K ^ 0x10000000000 } else if s == 2 { K ^ 8 }
+               else if s == 3 { K & 0xffffffff } else if s == 4 { K | 0xffffffff } else { i as u64 };
+        a[i] = (i as u32 * 0x9e3779b9) ^ (i as u32 << 7);
+        b[i] = if i % 3 == 0 { 0xffffffff } else { 0x10001 * i as u32 + 0x80000000 };
+        h[i] = (i * 1031 + 17) as u16;
+        g[i] = (0xffff - i * 77) as u16;
+    }
+    for (isize i = 0; i < 300; i += 1) { p[i] = (i * 151 + 3) as u8; }
+    fn isize(*i64, *i64, isize) ke = eq64;
+    fn isize(*u64, u64, isize) kn = ne64;
+    fn (*u32, *u32, *u32, isize) km = mul32;
+    fn (*i32, *i32, i32, isize) ks = muls32;
+    fn (*i32, *i32, isize) kq = sq32;
+    fn u32(*u8, isize) kw = wsum;
+    fn (*u16, *u16, *u16, isize) kh = mul16;
+    i64 bad = 0;
+    for (isize n = 0; n < 64; n += 1) {
+        isize e = 0;
+        isize d = 0;
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            e += (x[i] == y[i]) as isize;
+            d += (z[i] != K) as isize;
+        }
+        if ke(&x[0], &y[0], n) != e { bad += 1; }
+        if kn(&z[0], K, n) != d { bad += 1; }
+        km(&c[0], &a[0], &b[0], n);
+        for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; if c[i] != a[i] * b[i] { bad += 1; } }
+        ks(&c[0] as *i32, &a[0] as *i32, -77777, n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c[i] as i32 != a[i] as i32 * -77777 - 1 { bad += 1; }
+        }
+        kq(&c[0] as *i32, &b[0] as *i32, n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c[i] as i32 != b[i] as i32 * b[i] as i32 { bad += 1; }
+        }
+        kh(&r[0], &h[0], &g[0], n);
+        for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; if r[i] != h[i] * g[i] { bad += 1; } }
+    }
+    for (isize m = 0; m <= 300; m += 1) {
+        u32 w = 0;
+        for (isize j = 0; j < m; j += 1) { isize k = (j * one) / one; w += (m - k) as u32 * p[k] as u32; }
+        if kw(&p[0], m) != w { bad += 1; }
+    }
+    bad
+}

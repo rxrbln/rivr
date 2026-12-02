@@ -22,7 +22,7 @@ static const char* names[] = {
   "psllw", "psrlw", "psraw", "pslld", "psrld", "psrad", "psllq", "psrlq",
   "movdqu", "movdqu", "movdqa", "pshufd", "movq.xg", "vzero", "vones",
   "vpmulld", "vpbroadcast", "vzeroupper", "emms", "femms", "vprol", "pcmpeqb", "pcmpeqw", "pmovmskb", "pandn", "bsf", "vpbroadcast.g", "cmov", "bzhi", "kmovq", "pshufb", "pcmpeqq", "ptest",
-  "pmovx", "vpmovt", "packssdw", "packsswb", "pcmpgtd", "shufps", "vextracti128", "pcmpgtb", "pcmpgtw", "pcmpgtq", "kcmpgt", "kcmpeq", "vpmovm2", "vpmovb2m", "vptestmb", "kortestq", "kmovq.g",
+  "pmovx", "vpmovt", "packssdw", "packsswb", "pcmpgtd", "shufps", "vextracti128", "pcmpgtb", "pcmpgtw", "pcmpgtq", "pmuludq", "kcmpgt", "kcmpeq", "vpmovm2", "vpmovb2m", "vptestmb", "kortestq", "kmovq.g",
   "leab", "jmpr",
   "add.m", "sub.m", "and.m", "or.m", "xor.m", "imul.m", "fadd.m", "fsub.m", "fmul.m", "fdiv.m", "fmin.m", "fmax.m",
   "cmp.m", "ucomi.m", "cmp.mr", "cmp.mi", "add.mr", "sub.mr", "and.mr", "or.mr", "xor.mr",
@@ -53,15 +53,15 @@ X86::X86(bool i386) {
   elfMachine = 62; // EM_X86_64
   shAdd = 0xe;  // lea
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_FDIV | FT_INDEXED;
-  // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
-  // no 64-bit arithmetic right shift
+  // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
+  // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
   vec.regs = 8;
   vec.splatLocal = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
-  vec.caps[2] = VC_INT | VC_CMP;
-  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
+  vec.caps[2] = VC_INT | VC_MUL | VC_CMP;
+  vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_CMP;
   for (u32 k = 1; k < 4; k++) vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++) vec.caps[k] |= VC_LT;
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
@@ -190,7 +190,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case UCOMI: s.cls = OC_FADD; s.defs.push(FLAGS); break;
   case ADDPS: case SUBPS: case MULPS: case ADDPD: case SUBPD: case MULPD: case PFADD: case PFSUB: case PFMUL:
     s.cls = OC_VFP; break;
-  case PMULLW: case PMULLD: s.cls = OC_VMUL; break;
+  case PMULLW: case PMULLD: case PMULUDQ: s.cls = OC_VMUL; break;
   case FAND: case FANDN: case FOR: case FXOR: case MOVQ_FX: case MOVQ_XF: case P_FMV:
   case PADDB: case PADDW: case PADDD: case PADDQ: case PSUBB: case PSUBW: case PSUBD: case PSUBQ: case PAND: case POR:
   case PXOR: case PCMPEQD: case PUNPCKLBW: case PUNPCKLWD: case PUNPCKLQDQ: case PUNPCKLDQ:
@@ -256,10 +256,6 @@ bool X86::enableExt(std::string_view name) {
   if (m32) return enableExt32(name);
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     ext = EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
-    if (ext & EXT_SSE41) {
-      vec.caps[2] |= VC_MUL;
-      vec.caps[3] |= VC_CMP;
-    }
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
@@ -281,8 +277,6 @@ bool X86::enableExt(std::string_view name) {
     features |= FT_FMA;
     ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
-    vec.caps[2] |= VC_MUL;
-    vec.caps[3] |= VC_CMP;
     vec.caps[3] |= VC_LT;
     return true;
   }
@@ -823,6 +817,7 @@ struct X64Emitter : Emitter {
          r0, r1, r2, false);
       break;
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
+    case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
     case SHUFPS: vx(m, 0, 1, 0xC6, r0, r1, r2, false); b8((u32)m.imm); break;
     case VEXTRACTI128: vx(m, 0x66, 3, 0x39, r1, 0, r0, false); b8(1); break;
     // k2 is register 2 in the reg or r/m field
