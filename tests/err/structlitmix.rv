@@ -1,0 +1,5 @@
+// error: a struct literal's values are all designated, '.name = value', or all positional
+struct Point { i32 x; i32 y; }
+fn main() {
+    Point a = { .x = 1, 2 };
+}

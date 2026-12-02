@@ -1,0 +1,35 @@
+// flags: --error-limit 0
+// error: a global's initializer must be a constant expression
+// error: struct 'Point' has no field 'z'
+// error: field 'x' is given twice
+// error: 3 values for the 2 fields of 'Point'
+// error: mismatched types: expected 'i32', found '*u8'
+// error: a struct literal needs a struct type from its context
+// error: a struct literal needs a struct type from its context
+// error: a struct literal needs a struct type from its context
+// error: no struct literal of 'Made', which has a constructor
+// error: a literal of union 'Bits' gives one field
+// error: field 'secret' of 'Hidden' is private
+// error: an array is initialized by an array literal
+// error: mismatched types: expected 'i32', found 'f64'
+struct Point { i32 x; i32 y; }
+struct Made { i64 v; Made(i64 a) { v = a; } }
+union Bits { u32 w; f32 f; }
+struct Hidden { i64 open; private i64 secret; }
+struct Buf { [4]u8 b; }
+fn i64 f() { 1 }
+Point g = { .x = f() as i32 };
+fn main() {
+    Point a = { .z = 1 };
+    Point b = { .x = 1, .x = 2 };
+    Point c = { 1, 2, 3 };
+    Point d = { .y = "no" };
+    auto e = { 1, 2 };
+    i64 n = { .x = 1 };
+    { 1, 2 };
+    Made m = { 5 };
+    Bits u = { .w = 1, .f = 2.0 };
+    Hidden h = { .open = 1, .secret = 2 };
+    Buf q = { .b = 7 };
+    Point r = { 1.5, 2 };
+}

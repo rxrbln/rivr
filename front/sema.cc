@@ -504,7 +504,11 @@ struct Sema {
   // a global's initializer: constant expressions, folded; not reported
   // again after errors since mark
   void constInit(Expr* e, u32 mark) {
-    if (e->k == EK::ArrayLit) { for (Expr* x : e->args) constInit(x, mark); return; }
+    if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
+      for (Expr* x : e->args)
+        if (x) constInit(x, mark);
+      return;
+    }
     if (!e->ty || bad(e->ty)) return;
     CVal c;
     cfail = false;
@@ -840,6 +844,49 @@ struct Sema {
     }
     errorAt(e->loc, "%s '%s' has no field '%s'", st->sd->what(), S(st->sd->name), S(e->sym));
     return types.terr;
+  }
+  // a struct literal of its context's type (plain data), its values then
+  // one per field, null for zero
+  Type* structLit(Expr* e, Type* ex) {
+    Type* st = ex ? ex->plain() : nullptr;
+    if (st && e->ty == st) return st;
+    if (!st || st->kind != Type::Struct || st->sd->multi) {
+      if (!ex || !bad(ex)) errorAt(e->loc, "a struct literal needs a struct type from its context");
+      return types.terr;
+    }
+    StructDecl* d = st->sd;
+    complete(st);
+    const char* has = hasCtors(d) ? "a constructor" : needsDtor(d) ? "a destructor" : d->base ? "a base" : polymorphic(d) ? "virtual member functions" : nullptr;
+    if (has) { errorAt(e->loc, "no struct literal of '%s', which has %s", S(d->name), has); return types.terr; }
+    Slice<Field> fs = d->fields;
+    Vec<Expr*> vals;
+    vals.resize(fs.n);
+    vals.fill(nullptr);
+    u32 given = 0;
+    for (u32 k = 0; k < e->args.n; k++) {
+      u32 j = k;
+      if (e->names.n) {
+        if (!e->names[k]) continue;
+        for (j = 0; j < fs.n && fs[j].name != e->names[k]; j++) {}
+        if (j == fs.n) { errorAt(e->args[k]->loc, "%s '%s' has no field '%s'", d->what(), S(d->name), S(e->names[k])); continue; }
+        if (vals[j]) { errorAt(e->args[k]->loc, "field '%s' is given twice", S(fs[j].name)); continue; }
+      } else if (j >= fs.n) {
+        errorAt(e->args[k]->loc, "%u values for the %u fields of '%s'", e->args.n, fs.n, S(d->name));
+        break;
+      }
+      if (!e->args[k]) continue;
+      if (d->isUnion && given++) { errorAt(e->args[k]->loc, "a literal of union '%s' gives one field", S(d->name)); break; }
+      vals[j] = e->args[k];
+    }
+    for (u32 k = 0; k < fs.n; k++) {
+      Expr* x = vals[k];
+      if (!x) continue;
+      if (!access(d, fs[k].pub)) denied(x->loc, d, "field", fs[k].name);
+      same(x->loc, init(x, fs[k].ty), fs[k].ty);
+    }
+    e->args = m.A.slice(vals);
+    e->names = Slice<Sym>{};
+    return st;
   }
 
   // --- the struct overlay: member functions, constructors, destructors ---
@@ -1455,9 +1502,10 @@ struct Sema {
   // types are matched against the arguments' (template argument deduction,
   // C++ [temp.deduct.call]), through pointers, arrays, function types and
   // instances of generic structs; the arguments that take their type from
-  // the context (untyped literals, null, array literals) after the others,
-  // literals by their default type. Each argument is checked once.
-  static bool contextual(Expr* a) { return isLit(a) || a->k == EK::ArrayLit; }
+  // the context (untyped literals, null, array and struct literals) after
+  // the others, literals by their default type. Each argument is checked once.
+  static bool contextual(Expr* a) { return isLit(a) || aggLit(a); }
+  static bool aggLit(Expr* a) { return a->k == EK::ArrayLit || a->k == EK::StructLit; }
   // soft: only parameters not bound yet (by a literal's default type)
   bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft = false) {
     if (bad(t)) return true;
@@ -1509,15 +1557,15 @@ struct Sema {
       }
     for (u32 k = 0; ok && k < e->args.n && k < d->params.n; k++) {
       Expr* a = e->args[k];
-      if (typed[k] || a->k == EK::ArrayLit || a->k == EK::Null) continue;
+      if (typed[k] || aggLit(a) || a->k == EK::Null) continue;
       ok = deduce(g, d->params[k].te, hasFloatLit(a) ? types.tf64 : types.ti64, bind, a->loc, true);
     }
     // a pack: the remaining arguments' types, literals by their default
     for (u32 k = d->params.n; ok && g->variadic && k < e->args.n; k++) {
       Expr* a = e->args[k];
       Type* t = typed[k];
-      if (!t && (a->k == EK::ArrayLit || a->k == EK::Null)) {
-        errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : "[...]");
+      if (!t && (aggLit(a) || a->k == EK::Null)) {
+        errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : a->k == EK::ArrayLit ? "[...]" : "{...}");
         typed[k] = types.terr;
         ok = false;
       }
@@ -1943,6 +1991,14 @@ struct Sema {
       break;
     }
     case EK::If: case EK::Block:
+      // { x } for a struct: a literal of one value
+      if (e->k == EK::Block && ex && ex->plain()->kind == Type::Struct && e->st->body.n == 1 && e->st->tail &&
+          e->st->body[0]->k == SK::Expr) {
+        e->k = EK::StructLit;
+        e->args = Slice<Expr*>{&e->st->body[0]->e, 1};
+        t = structLit(e, ex);
+        break;
+      }
       if (!fn) { errorAt(e->loc, "a global's initializer must be a constant expression"); break; }
       t = valueOf(e->st, ex);
       if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
@@ -1982,6 +2038,7 @@ struct Sema {
       for (Expr* x : e->args) same(x->loc, init(x, ex->elem), ex->elem);
       t = ex;
       break;
+    case EK::StructLit: t = structLit(e, ex); break;
     }
     e->ty = t;
     return t;

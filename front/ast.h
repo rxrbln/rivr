@@ -80,12 +80,14 @@ struct Stmt;
 
 // Field: a.sym, through a pointer too; ival is the field offset after sema
 // ArrayLit: [args], an array of the type its context gives
+// StructLit: {args} of the struct type its context gives, names their
+// designators (none positional); after sema a value per field, null zero
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define
 enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_CLZ, BI_BITCAST, BI_BUILD_ERROR };
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
+enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, StructLit, SizeOf, Addr, Null };
 
 struct Expr {
   EK k = EK::Int;
@@ -104,6 +106,7 @@ struct Expr {
   Stmt* st = nullptr;    // If and Block: the statement giving the value
   bool multiOk = false;  // Call: may give several results (taken apart)
   Slice<TypeExpr*> targs;  // Name: type arguments of a generic
+  Slice<Sym> names;       // StructLit
 };
 
 enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer, Inline, TypeSwitch };

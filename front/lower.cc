@@ -688,6 +688,12 @@ struct Lower {
       for (u32 k = 0; k < e->args.n; k++) encode(e->args[k], t->elem, gi, at + k * t->elem->size());
       return;
     }
+    if (e->k == EK::StructLit) {
+      Slice<Field> fs = t->plain()->sd->fields;
+      for (u32 k = 0; k < e->args.n; k++)
+        if (e->args[k]) encode(e->args[k], fs[k].ty, gi, at + fs[k].off);
+      return;
+    }
     if (e->k == EK::Addr) {
       bool fn = e->fn;
       u32 idx = fn ? e->fn->index : e->var ? e->var->id : strIndex(e->sym);
@@ -701,7 +707,9 @@ struct Lower {
   }
   static bool hasAddr(Expr* e) {
     if (e->k == EK::Addr) return true;
-    if (e->k == EK::ArrayLit) for (Expr* x : e->args) if (hasAddr(x)) return true;
+    if (e->k == EK::ArrayLit || e->k == EK::StructLit)
+      for (Expr* x : e->args)
+        if (x && hasAddr(x)) return true;
     return false;
   }
   // module variables: const ones read-only (relocated with addresses),
@@ -727,11 +735,64 @@ struct Lower {
       if (M.debug) M.dbgGlobals.push(DbgGlobal{v->name, dbgType(v->ty), v->loc, v->id});
     }
   }
-  // an array literal into memory at a, the rest of the array zeroed first
-  void storeLit(Inst* a, Expr* e, Type* t) {
-    if (e->k != EK::ArrayLit) { store(a, rval(e), (u32)t->size(), t->vol); return; }
-    for (u32 k = 0; k < e->args.n; k++)
-      storeLit(k ? bin(Op::Add, a, cnst((i64)(k * t->elem->size()))) : a, e->args[k], t->elem);
+  // a value of t into memory at a (aligned to al); of a literal the values
+  // given, the elements and fields left out zeroed
+  void storeLit(Inst* a, Expr* e, Type* t, u32 al) {
+    auto at = [&](u64 o) { return o ? bin(Op::Add, a, cnst((i64)o)) : a; };
+    Type* p = t->plain();
+    bool vol = t->anyVol();
+    if (e->k == EK::ArrayLit) {
+      u64 es = p->elem->size();
+      for (u32 k = 0; k < e->args.n; k++) storeLit(at(k * es), e->args[k], p->elem, subAlign(al, k * es));
+      zeroRange(a, e->args.n * es, p->size(), al, vol);
+      return;
+    }
+    if (e->k == EK::StructLit) {
+      // runs of fields left out, the padding within them too; a union's
+      // bytes past the field given
+      Slice<Field> fs = p->sd->fields;
+      u64 lo = 0, hi = p->sd->isUnion ? p->size() : 0;
+      for (u32 k = 0; k < fs.n; k++) {
+        if (p->sd->isUnion) {
+          if (e->args[k]) { storeLit(a, e->args[k], fs[k].ty, al); lo = fs[k].ty->size(); }
+          continue;
+        }
+        if (!e->args[k]) {
+          if (lo == hi) lo = fs[k].off;
+          hi = fs[k].off + fs[k].ty->size();
+          continue;
+        }
+        zeroRange(a, lo, hi, al, vol);
+        lo = hi = 0;
+        storeLit(at(fs[k].off), e->args[k], fs[k].ty, subAlign(al, fs[k].off));
+      }
+      zeroRange(a, lo, hi, al, vol);
+      return;
+    }
+    if (p->kind == Type::Struct) { copyMem(a, addr(e), t, e->ty); return; }
+    store(a, rval(e), (u32)t->size(), t->vol);
+  }
+  static u32 subAlign(u32 al, u64 off) {
+    while (off % al) al /= 2;
+    return al;
+  }
+  // zeros over [lo, hi) of a (aligned to al): the widest aligned stores, a
+  // loop over a long run of words
+  void zeroRange(Inst* a, u64 lo, u64 hi, u32 al, bool vol) {
+    u32 wb = M.wordBits / 8;
+    while (lo < hi) {
+      u32 s = wb;
+      while (s > 1 && (s > al || lo % s || lo + s > hi)) s /= 2;
+      Inst* p = lo ? bin(Op::Add, a, cnst((i64)lo)) : a;
+      if (s == wb && hi - lo > 64) {
+        u64 n = (hi - lo) / wb * wb;
+        zeroMem(p, (u32)n, vol);
+        lo += n;
+        continue;
+      }
+      store(p, cnst(0), s, vol);
+      lo += s;
+    }
   }
   // a volatile access is never forwarded or removed, and nothing is
   // forwarded across it (like a call)
@@ -1082,6 +1143,13 @@ struct Lower {
       Inst* off = bin(Op::Mul, idx, sz);
       return bin(Op::Add, base, off);
     }
+    // a struct literal in a temporary
+    case EK::StructLit: {
+      u32 sl = newSlot(e->ty);
+      Inst* a = slotAt(sl);
+      storeLit(a, e, e->ty, f->slots[sl].align);
+      return a;
+    }
     default: fatal("internal: expression is not addressable");
     }
   }
@@ -1116,8 +1184,8 @@ struct Lower {
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
     case EK::If: case EK::Block: return valueOf(e->st);
-    // declarations store array literals element by element
-    case EK::ArrayLit: case EK::SizeOf: fatal("internal: array literal or sizeof as a value");
+    // literals are stored into memory, storeLit
+    case EK::ArrayLit: case EK::StructLit: case EK::SizeOf: fatal("internal: literal or sizeof as a value");
     }
     return nullptr;
   }
@@ -1238,9 +1306,8 @@ struct Lower {
       if (v->mem) {
         slotOf[v->id] = newSlot(v->ty);
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
-        if (s->e && s->e->k == EK::ArrayLit) {
-          zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
-          storeLit(slotAddr(v), s->e, v->ty);
+        if (s->e && (s->e->k == EK::ArrayLit || s->e->k == EK::StructLit)) {
+          storeLit(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
         } else if (s->e && v->ty->kind == Type::Struct) {
           Inst* src = addr(s->e);
           copyMem(slotAddr(v), src, v->ty, s->e->ty);

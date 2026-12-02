@@ -409,7 +409,12 @@ struct Parser {
       return e;
     }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
-    case T_LBRACE: { Expr* e = mk(EK::Block, l); e->st = block(); return e; }
+    case T_LBRACE: {
+      if (at(i + 1).k == T_RBRACE || structLitAhead()) return structLit();
+      Expr* e = mk(EK::Block, l);
+      e->st = block();
+      return e;
+    }
     case T_LBRACK: {
       i++;
       Expr* e = mk(EK::ArrayLit, l);
@@ -436,6 +441,57 @@ struct Parser {
       err(l, "expected expression, found %s", desc(tk));
       return mk(EK::Int, l);
     }
+  }
+  // at '{': a struct literal, designated ('.') or positional: values
+  // separated by ',' with no ';' or assignment among them (else a block)
+  bool structLitAhead() {
+    if (at(i + 1).k == T_DOT) return true;
+    u32 save = i, taken = gtTaken;
+    bool comma = false;
+    i++;
+    for (u32 depth = 0; !is(T_EOF);) {
+      Tok k = cur().k;
+      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) depth++;
+      else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) { if (!depth) break; depth--; }
+      else if (!depth) {
+        if (k == T_SEMI || k == T_ASSIGN || compoundOp(k) != T_EOF) { comma = false; break; }
+        comma |= k == T_COMMA;
+        // the ',' of a generic's type arguments separates no values
+        if (k == T_IDENT && isGeneric(cur().sym) && at(i + 1).k == T_LT) {
+          i++;
+          if (genericSyms[t[i - 1].sym] == 3 || typeArgsAhead()) { i--; skipType(); }
+          continue;
+        }
+      }
+      i++;
+    }
+    i = save;
+    gtTaken = taken;
+    return comma;
+  }
+  // { .name = value, ... } or { value, ... }, one kind throughout
+  Expr* structLit() {
+    Expr* e = mk(EK::StructLit, cur().loc);
+    i++;
+    Vec<Expr*> vs;
+    Vec<Sym> ns;
+    bool des = is(T_DOT);
+    while (!is(T_RBRACE) && !is(T_EOF)) {
+      if (is(T_DOT) != des) err(cur().loc, "a struct literal's values are all designated, '.name = value', or all positional");
+      if (accept(T_DOT)) {
+        Sym n = expect(T_IDENT).sym;
+        expect(T_ASSIGN);
+        if (des) ns.push(n);
+      } else if (des) {
+        ns.push(0);
+      }
+      vs.push(expr());
+      if (!accept(T_COMMA)) break;
+    }
+    expect(T_RBRACE);
+    e->args = A.slice(vs);
+    e->names = A.slice(ns);
+    return e;
   }
 
   // statement with error recovery, always makes progress
@@ -686,7 +742,10 @@ struct Parser {
     Tok end = tailEnd;
     tailEnd = T_EOF;
     switch (cur().k) {
-    case T_LBRACE: return block();
+    case T_LBRACE:
+      // a struct literal (the value ending a block)
+      if (at(i + 1).k != T_RBRACE && structLitAhead()) return simple(l, end, true);
+      return block();
     case T_IF: return ifStmt(end);
     case T_WHILE: {
       Stmt* s = mks(SK::While, l);

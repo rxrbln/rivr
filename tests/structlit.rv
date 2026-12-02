@@ -1,0 +1,62 @@
+// struct literals: C designated initializers and positional values, the
+// struct type from the context, fields left out zero
+struct Point { i32 x; i32 y; }
+struct Pair<T> { T a; T b; }
+union Bits { u32 w; f32 f; [4]u8 b; }
+struct Shape {
+    u8 kind;
+    Point pos;
+    [4]i16 buf;
+    *u8 name;
+    fn i64(i64) op;
+    f64 scale;
+}
+struct Out { *u8 buf; isize cap; isize n; i64 fd; }
+
+fn i64 twice(i64 v) { v * 2 }
+fn i64 thrice(i64 v) { v * 3 }
+
+[16]u8 obuf;
+// globals: data at compile time, addresses as relocations
+Out out = { .buf = &obuf[0], .cap = 16, .fd = 1 };
+const Shape tri = { .kind = 3, .pos = { .y = -7 }, .buf = [1, 2], .name = "tri", .op = thrice, .scale = 0.5 };
+[2]Pair<i64> pairs = [{1, 2}, {3, 4}];
+const Bits one = { .f = 1.0 };
+Point origin = {};
+Point single = { 9 };
+
+fn show(*Shape s) {
+    printf("%s %d (%d,%d) [%d %d %d %d] %d %.2f\n", s.name, s.kind, s.pos.x, s.pos.y,
+           s.buf[0], s.buf[1], s.buf[2], s.buf[3], s.op(7), s.scale);
+}
+fn i32 sum(Point p) { p.x + p.y }
+fn Point mid(Point a, Point b) {
+    return { (a.x + b.x) / 2, (a.y + b.y) / 2 };
+}
+fn Pair<i64> swap(Pair<i64> p) { { .a = p.b, .b = p.a } }
+
+fn main() {
+    show(&tri);
+    Shape sq = { .name = "sq", .kind = 4, .op = twice, .buf = [5, 6, 7, 8], .pos = { 2, 3 } };
+    show(&sq);
+    Shape z = {};
+    printf("%d %d %d %p %.1f\n", z.kind, z.pos.x, z.buf[3], z.name, z.scale);
+    // assignment reads the old values first
+    Point p = { 1, 2 };
+    p = { .x = p.y, .y = p.x };
+    printf("%d %d\n", p.x, p.y);
+    p = { 5 };
+    printf("%d %d %d\n", p.x, p.y, sum({ .y = 40, .x = 2 }));
+    Point m = mid({ 2, 4 }, { 6, 8 });
+    printf("%d %d\n", m.x, m.y);
+    Pair<i64> q = { 10, 20 };
+    Pair<i64> r = swap(q);
+    printf("%d %d %d %d\n", r.a, r.b, pairs[1].a, pairs[0].b);
+    [3]Point ps = [{ 1, 2 }, { .y = 5 }];
+    printf("%d %d %d %d %d\n", ps[0].x, ps[0].y, ps[1].x, ps[1].y, ps[2].y);
+    Bits b = { 0x01020304 };
+    printf("%x %x %d\n", b.w, one.w, b.b[3] + b.b[0]);
+    printf("%d %d %d %d\n", origin.x, single.x, single.y, out.cap);
+    out.buf[0] = 'k';
+    printf("%c %d\n", obuf[0], out.fd);
+}

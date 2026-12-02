@@ -4706,8 +4706,8 @@ fn i64 main() {
   declared type is matched against its argument's type, through pointers,
   arrays, `volatile`, function types and instances of generic structs
   (`*Node<T>` with a `*Node<i16>` gives `T = i16`). The arguments that take
-  their type from the context (untyped literals, `null`, array literals)
-  come after the others and only fill parameters still open, literals by
+  their type from the context (untyped literals, `null`, array and struct
+  literals) come after the others and only fill parameters still open, literals by
   their default type (`larger(x, 5)` with an `i32` `x` is `larger<i32>`);
   each argument is checked once. Two arguments that give a parameter
   different types are an error, as is a parameter no argument gives. A
@@ -4743,8 +4743,8 @@ fn i64 main() {
   `<>` marks a variadic generic, its last parameter `...name` (any name)
   is the pack: it takes the call's remaining arguments, whose types the
   call deduces like those of other generics (an untyped literal by its
-  default type, `i64` or `f64`; `null` and array literals have none). There
-  is one instance per argument types, named by them (`sum<f64, *u8, *i32>`
+  default type, `i64` or `f64`; `null`, array and struct literals have
+  none). There is one instance per argument types, named by them (`sum<f64, *u8, *i32>`
   in messages, debug information and symbols), in which the pack's
   elements are plain parameters `xs.0`, `xs.1`, ..., so every target's own
   calling convention passes them. An empty pack is allowed; explicit
@@ -4961,13 +4961,38 @@ fn i64 main() {
 - **Globals:** top-level declarations like local ones:
   `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
   (`.data`), `const [64]u32 K = [0x428a2f98, ...];` read-only (`.rodata`).
-  Initializers are constant expressions and array literals of them.
+  Initializers are constant expressions and array and struct literals of
+  them.
   Objects export `pub` globals as data symbols, so C reads and writes
   them (the `obj` tests do on every target). Executables get a read-write
   segment, the JIT a read-write mapping. Debug information describes
   globals, so gdb prints them.
 - **Array literals:** `[5]u8 a = [1, 2, 3];` initializes an array, the
   missing elements zero; for locals the elements may be any expressions.
+- **Struct literals** (C99 designated initializers): `Point p = { .x = 1,
+  .y = 2 };`, positional `Pair<i64> q = { 1, 2 };`, the struct type from
+  the context: a declaration, an assignment (`p = { .x = p.y, .y = p.x }`
+  reads before it writes, through a temporary), `return`, an argument, a
+  struct ending a function's body, a field or element of an enclosing
+  literal (`{ .pos = { .x = 1 }, .buf = [1, 2] }`, `[2]Pair<i64> a = [{1,
+  2}, {3, 4}];`). Fields left out are zero, `{}` zeroes all; a union
+  literal gives one field (positional: the first), its other bytes zero.
+  The values of one literal are all designated or all positional (C99
+  mixes them, rivr does not); no nested designators (`.pos.x`) or array
+  designators. A block of one expression, `{ x }`, is a positional literal
+  of one value where a struct is expected (struct values of blocks are not
+  supported). A literal needs its type from the context (an error with
+  `auto`, a pack or a generic parameter, where `show<Pair<i64>>({1, 2})`
+  names it); an unknown or repeated field, more values than fields, a
+  value of another type and a private field outside the struct's member
+  functions are errors. Literals are plain data: a struct with a
+  constructor, destructor, base or virtual member functions is constructed
+  instead (an error). Globals take constant literals at compile time, with
+  addresses as relocations (`Out out = { .buf = &obuf[0], .cap = 16 };`,
+  see above), into `.data`, `.rodata` or `.data.rel.ro` like other
+  initializers. Locals store the values given and zero the runs of fields
+  left out with the widest aligned stores (padding between given fields
+  is not written); other uses build the literal in a temporary.
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
   function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
@@ -5249,7 +5274,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   their legalized words make large functions (a `main` of 50 KB at `-O1`);
   under qemu the data image and jump tables must lie below 64 KB (its
   RAMPZ bug, see the backend). Not yet run on hardware.
-- Not yet implemented: struct literals, struct values of blocks and `if`.
+- Not yet implemented: struct values of blocks and `if`.
 
 ## Open questions
 
