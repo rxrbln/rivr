@@ -51,7 +51,7 @@ enum Op : u16 {
 enum Fmt : u8 { FMT_S = 16, FMT_D = 17, FMT_W = 20, FMT_L = 21 };
 // c.cond.fmt condition codes: ordered quiet compares
 enum Cond : u8 { C_EQ = 2, C_OLT = 4, C_OLE = 6 };
-enum RelKind : u16 { REL_26, REL_ABS };  // jal; the address by lui, addiu (n64: 6 instructions)
+enum RelKind : u16 { REL_26, REL_ABS , REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
 enum Ext : u32 { EXT_R2 = 1u << 0 };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }

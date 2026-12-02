@@ -142,7 +142,7 @@ cpu_models() {
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 # targets whose position-independent code (--pic, implied by -shared) differs
 has_pic() {
-	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64) return 0 ;; *) return 1 ;; esac
+	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
 	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
@@ -238,7 +238,9 @@ shared_ld() {
 shared_cflags() { case $1 in sparc64) [ -n "$SPARC32_LD" ] && echo -fno-pic || echo -fPIC ;; *) echo -fno-pic ;; esac; }
 # the relocation type that relocates by the load address: hppa's DIR32
 # without a symbol, MIPS's REL32 likewise, hppa64's DIR64 against
-# __text_seg (BFD's convention; its loader takes no DT_RELACOUNT)
+# __text_seg (BFD's convention); no DT_RELCOUNT where the loader takes
+# none: hppa64's, and glibc's MIPS one ignores relocations it counts
+shared_nocount() { case $1 in hppa64|mips*) return 0 ;; *) return 1 ;; esac; }
 shared_relative() { case $1 in hppa) echo R_PARISC_DIR32 ;; hppa64) echo "R_PARISC_DIR64 .* __text_seg" ;; mips*) echo R_MIPS_REL32 ;; *) echo _RELATIVE ;; esac; }
 
 # clang triple of a target, for C code calling rivr objects
@@ -561,7 +563,7 @@ for TARGET in $TARGETS; do
 			re=readelf; command -v $re > /dev/null || re=llvm-readelf
 			$re -W -h -l -d -r --dyn-syms $OUT/libshared.so > $OUT/shared.dyn 2>&1
 			if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q "TEXTREL\|[Ww]arning\|[Ee]rror" $OUT/shared.dyn \
-				&& { grep -q "REL[A]*COUNT" $OUT/shared.dyn || [ $TARGET = hppa64 ]; } && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
+				&& { grep -q "REL[A]*COUNT" $OUT/shared.dyn || shared_nocount $TARGET; } && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
 			fi
 			mkdir -p $OUT/g

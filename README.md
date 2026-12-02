@@ -1120,12 +1120,11 @@ Working end to end on all targets:
 - Every target uses a PC-relative code model for calls and data (ppc64 uses
   `bcl 20,31` for the current address, sparc64 `rd %pc`; ppc32 and sparc
   use absolute addresses, which wrap in 32 bits, unless `--pic`; Alpha
-  addresses data from a gp it computes from the PC; MIPS absolute ones,
-  relocated by the linker or the JIT, see below; i386 absolute ones unless
-  `--pic`). The
-  code runs at any address, which `--image-base` tests for the static
-  mode; where it is position independent, `-shared` links it into shared
-  objects (see Shared objects).
+  addresses data from a gp it computes from the PC; i386, m68k, SH-4,
+  PA-RISC 1.1, i860, IA-64 and MIPS (see below) absolute ones unless
+  `--pic`). The code runs at any address, which `--image-base` tests for
+  the static mode; position independent (with `--pic` where that
+  differs), `-shared` links it into shared objects (see Shared objects).
 
 i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
 32-bit mode, `codegen/x86/i386.cc` for what differs):
@@ -1708,7 +1707,13 @@ MIPS backend:
   linker checks it); indirect calls go through `$t9`, as position
   independent callees expect. A jump table's absolute address is loaded,
   its entries are offsets. The encoder uses `$at` for offsets beyond 16
-  bits.
+  bits. With `--pic` (`-shared`) a function that needs addresses copies
+  `$t9` at its entry, which holds its address as the MIPS ABI's calling
+  sequence requires: an address is `lui`/`addiu`/`addu` of S minus the
+  function's address to that copy (in a register like any value), calls
+  compute their callee into `$t9` the same way and `jalr` it, long jumps
+  take the PC from `bal` (ra kept in `$t8`). `$gp` is never touched, so
+  callers' gp holds; no GOT entries are needed for local symbols.
 - Selection: compare and branch fused (`beq`/`bne`, against zero `bltz`,
   `blez`, `bgtz`, `bgez`, else `slt`, `sltu`, `slti` or `sltiu` and a
   branch on it); float compares are `c.eq`, `c.olt`, `c.ole` and
@@ -2733,7 +2738,7 @@ The run tests repeat in more modes:
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
-  sh4, hppa, i860, ia64), the position-independent code of their shared objects in every
+  sh4, hppa, i860, ia64, MIPS), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
@@ -3992,6 +3997,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | hppa64 | `mfia`, `addil`/`ldo` of S - PC | `R_PARISC_DIR64` against `__text_seg`, `R_PARISC_DIR64` |
   | i860 (pic) | `call .+8`, `orh`/`adds` of S - r1, `addu r1` | `R_860_RELATIVE`, `R_860_32` |
   | ia64 (pic) | `movl` of S - gp, `add` gp (gp the start of the text) | `R_IA64_REL64LSB`, `R_IA64_DIR64LSB`; `DT_PLTGOT` the gp |
+  | mips* (pic) | `$t9` at the entry (the function's address), `lui`/`addiu`/`addu` of S minus it; calls `jalr $t9` | `R_MIPS_REL32` without a symbol, `R_MIPS_REL32` (n64 with `R_MIPS_64` as second type; REL); MIPS GOT |
 
   i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
   `bcl 20,31`) has no matching return, which return stack predictors do
@@ -4032,12 +4038,37 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   data (relocated by the load address, not `R_PARISC_PLABEL32`): C code
   calls them through `$$dyncall` (bit 30 clear), but the address C takes
   of an exported function is the loader's plabel, not equal to rivr's.
+- MIPS: the dynamic ABI (SVR4 MIPS ABI supplement, glibc's
+  `sysdeps/mips/dl-machine.h`) has a GOT at `DT_PLTGOT` that the loader
+  fills itself: two reserved words (the second with GNU's module pointer
+  marker), `DT_MIPS_LOCAL_GOTNO` local entries relocated by the load
+  address (rivr needs none, 2), then one global entry per dynamic symbol
+  from `DT_MIPS_GOTSYM` to `DT_MIPS_SYMTABNO`, which the loader sets to the
+  symbol's definition. rivr's `.got.NAME` words of exported data are those
+  global entries (`Target::mipsDynamic`: `indirectExported` makes the
+  reserved words and one entry per exported datum in order, the data are
+  the last dynamic symbols in that order, after the functions), so the
+  executable's copies hold for the library too; a symbolic
+  `R_MIPS_REL32` of exported data in data needs that entry as well (glibc
+  adds the GOT entry). Relative relocations are `R_MIPS_REL32` without a
+  symbol (the word plus the load address), after a leading `R_MIPS_NONE`
+  as BFD writes it, and without `DT_RELCOUNT`: glibc's MIPS
+  `elf_machine_rel_relative` does nothing, it would skip them. Also
+  `DT_MIPS_RLD_VERSION` 1, `DT_MIPS_FLAGS` `RHF_NOTPOT`,
+  `DT_MIPS_BASE_ADDRESS` 0, `e_flags` with `EF_MIPS_PIC` and
+  `EF_MIPS_CPIC` (`Target::elfFlagsShared`); `readelf -A` shows the
+  primary GOT as GNU ld's. GNU ld (2.47, T2's mips64 cross binutils)
+  links abicalls C objects (`-fPIC`, `-mabicalls -fno-pic`) against the
+  libraries with copy relocations and PLT entries; it refuses non-abicalls
+  objects (`-mno-abicalls`, as the obj mode compiles them) referring to
+  shared data, which ld.lld links. `-c --pic` is refused on MIPS: objects
+  would need GOT relocations against `_gp_disp`.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
   ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
-  SH-4, PA-RISC 1.1, hppa64, i860 and IA-64 (`Target::elfRelative`). The
-  others stop with "target X: no position-independent code yet": MIPS
-  (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
-  entries); AVR is freestanding. i860's dynamic
+  SH-4, PA-RISC 1.1, hppa64, i860, IA-64 and MIPS (o32 and n64, both byte
+  orders; `Target::elfRelative`). AVR stops with "target avr: no
+  position-independent code yet": it is freestanding, its ABI has no
+  dynamic loader. i860's dynamic
   linker is the port's musl (`~/src/i860/doc/musl-port.md`): RELA,
   `R_860_RELATIVE` and `R_860_32`, `DT_HASH` read.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
@@ -4071,7 +4102,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   do with them (glibc's `dl-machine.h` of each target was read for the
   relocation types and dynamic entries it needs) is not tested.
   `--pic` executables of the targets where it differs (i386, ppc,
-  sparc, m68k, sh4, hppa, i860, ia64) run in the `pic` mode like the plain programs.
+  sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode like the plain programs.
 
 ## Core language v0
 

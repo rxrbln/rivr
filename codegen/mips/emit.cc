@@ -33,6 +33,13 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   elfFlags = n64 ? 0x30000001 : 0x10001001;
   elfAbs32 = 2;              // R_MIPS_32
   elfAbsWord = n64 ? 18 : 2; // R_MIPS_64
+  // shared objects: R_MIPS_REL32 (n64: with R_MIPS_64 as its second type),
+  // without a symbol by the load address, REL; EF_MIPS_PIC | EF_MIPS_CPIC
+  elfRelative = elfDynWord = 3 | (n64 ? 18u << 8 : 0u);
+  dynRel = true;
+  mipsDynamic = true;
+  elfFlagsShared = 6;
+  picObjects = false;
   startSym = "__start";      // the default entry of MIPS linkers
   cc = n64 ? CC_N64 : CC_O32;
   // n64 keeps 32-bit values sign extended, also unsigned ones
@@ -96,9 +103,11 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
+  // pic: t9 holds the function's address at its entry
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : F12 + k - 8);
+    if (pic) defs.push(T9);
     break;
   case P_CALL: case P_CALLR:
     for (u32 k = 0; k < 16; k++)
@@ -364,8 +373,11 @@ struct MipsEmitter : Emitter {
     }
     if (m.op == P_JR || m.op == P_CALLR) uses.push(m.r[0]);
     if (m.op == P_RET) uses.push(RA);
-    if (m.op == P_CALLR) defs.push(T9);
+    if (m.op == P_CALLR || (m.op == P_CALL && T.pic)) defs.push(T9);
     if (m.op == P_CALL || m.op == P_CALLR) defs.push(RA);
+    // pic: calls read the function's address, long jumps keep ra in t8
+    if (m.op == P_CALL && m.nu) uses.push(m.r[0]);
+    if (T.pic && (m.op == P_J || isCondBr(m))) defs.push(T8);
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
   u32 hazardWindow() override { return HAZARD_WINDOW; }
@@ -384,14 +396,34 @@ struct MipsEmitter : Emitter {
     b32(rtype(0, d, d, 16, 0x38));
     b32(itype(25, d, d, 0));
   }
+  // pic: at = the function's address in base plus S - it (lui, addiu, addu)
+  void pcAddr(u32 d, u32 base, u16 skind, u32 sym, i64 here) {
+    reloc(REL_PCHL, (u8)skind, sym, here);
+    b32(itype(15, 0, AT, 0));
+    b32(itype(w64 ? 25 : 9, AT, AT, 0));
+    addu(d, AT, base);
+  }
   // a jump beyond the branch range: through at to the block's address, its
-  // delay slot the next instruction or a nop
-  void longJump(i64 blockOff, bool slot) {
+  // delay slot the next instruction or a nop; pic: from the PC of bal,
+  // ra kept in t8 (at: the jump's offset in the function)
+  void longJump(i64 blockOff, bool slot, i64 at = 0) {
+    if (T.pic) {
+      i64 v = blockOff - (at + 12);
+      b32(rtype(RA, 0, T8, 0, 0x25));
+      b32(0x04110001);
+      b32(itype(15, 0, AT, (u32)((v + 0x8000) >> 16)));
+      b32(itype(w64 ? 25 : 9, AT, AT, (u32)v));
+      addu(AT, AT, RA);
+      b32(rtype(T8, 0, RA, 0, 0x25));
+      b32(rtype(AT, 0, 0, 0, 8));
+      if (!slot) nop();
+      return;
+    }
     la(AT, RS_FUNC, f.index, blockOff);
     b32(rtype(AT, 0, 0, 0, 8));
     if (!slot) nop();
   }
-  u32 longWords() { return w64 ? 8 : 4; }
+  u32 longWords() { return T.pic ? 8 : w64 ? 8 : 4; }
   void addu(u32 d, u32 a, u32 b) { b32(rtype(a, b, d, 0, w64 ? 0x2d : 0x21)); }
   // base + offset, through at beyond 16 bits
   void mem(u32 op, u32 rt, u32 base, i64 off) {
@@ -482,7 +514,7 @@ struct MipsEmitter : Emitter {
       // from before or the fall-through in its slot, past a target's copy
       branch((u16)(BEQ + ((m.op - BEQ) ^ 1)), m, 1 + longWords() - ((m.ds & (DS_SLOT | DS_ANNUL)) == DS_SLOT));
       nop();
-      longJump(dest(m), m.ds & DS_SLOT);
+      longJump(dest(m), m.ds & DS_SLOT, here + 8);
       break;
     }
     case FADD: case FSUB: case FMUL: case FDIV:
@@ -547,15 +579,27 @@ struct MipsEmitter : Emitter {
     }
     case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;
     case P_FMV: b32(cop1(FMT_D, 0, fpr(m.r[1]), fpr(m.r[0]), 6)); break;
-    case P_LA: la(d, RS_DATA, m.sym, 0); break;
-    case P_LAF: la(d, RS_FUNC, m.sym, 0); break;
-    case P_LAB: la(d, RS_FUNC, f.index, dest(m)); break;
+    case P_LA: case P_LAF: case P_LAB: {
+      u16 sk = m.op == P_LA ? RS_DATA : RS_FUNC;
+      u32 sym = m.op == P_LAB ? f.index : m.sym;
+      i64 add = m.op == P_LAB ? dest(m) : 0;
+      if (m.nu) pcAddr(d, gpr(m.r[1]), sk, sym, here + add);
+      else la(d, sk, sym, add);
+      break;
+    }
     case P_J:
       if (st == 0) { b32(4u << 26 | ((u32)((dest(m) - here - 4) >> 2) & 0xffff)); slotNop(m); break; }
-      longJump(dest(m), m.ds & DS_SLOT);
+      longJump(dest(m), m.ds & DS_SLOT, here);
       break;
     case P_JR: b32(rtype(gpr(m.r[0]), 0, 0, 0, 8)); slotNop(m); break;
+    // pic: through t9, its address from the function's (m.r[0])
     case P_CALL:
+      if (m.nu) {
+        pcAddr(T9, gpr(m.r[0]), RS_FUNC, m.sym, here);
+        b32(rtype(T9, 0, RA, 0, 9));
+        slotNop(m);
+        break;
+      }
       reloc(REL_26, RS_FUNC, m.sym);
       b32(3u << 26);
       slotNop(m);
@@ -585,9 +629,21 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   o.startOff = o.text.n;
   put(itype(w64 ? 25 : 9, SP, SP, -16));
-  o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
-  put(3u << 26);
-  put(0);
+  // pic: main through t9 (bal for the PC: t9 = main - 1f + ra)
+  if (pic) {
+    put(0x04110001);
+    put(0);
+    o.relocs.push(Reloc{o.text.n, REL_PCHL, RS_FUNC, mainIdx, 0});
+    put(itype(15, 0, T9, 0));
+    put(itype(w64 ? 25 : 9, T9, T9, 0));
+    put(rtype(T9, RA, T9, 0, w64 ? 0x2d : 0x21));
+    put(rtype(T9, 0, RA, 0, 9));
+    put(0);
+  } else {
+    o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
+    put(3u << 26);
+    put(0);
+  }
   u32 r = mainTy == IT_I64 && bigEndian ? V1 : V0;
   put(mainTy == IT_VOID ? itype(9, 0, A0, 0) : rtype(r, 0, A0, 0, 0x25));
   put(itype(9, 0, V0, w64 ? 5058 : 4001));  // exit
@@ -598,6 +654,16 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
 // jal reaches its 256 MB region; addresses are absolute
 void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 w = (u32)getN(&o.text[r.off], 4, bigEndian);
+  // REL_PCHL: S - P (the addend makes it relative to the function or the bal)
+  if (r.kind == REL_PCHL) {
+    i64 v = (i64)(S - P);
+    if (v != (i32)v) fatal("data out of the PC-relative range of 2 GB");
+    for (u32 at = 0; at < 8; at += 4) {
+      u32 x = (u32)getN(&o.text[r.off + at], 4, bigEndian);
+      setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)((at ? v : (v + 0x8000) >> 16) & 0xffff), 4, bigEndian);
+    }
+    return;
+  }
   if (r.kind == REL_26) {
     if ((S >> 28) != ((P + 4) >> 28) || (S & 3)) fatal("call relocation out of the 256 MB region");
     setN(&o.text[r.off], (w & 0xfc000000) | (u32)(S >> 2 & 0x3ffffff), 4, bigEndian);
@@ -637,7 +703,7 @@ void MIPS::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 // in this order, whatever the byte order
 u64 MIPS::elfRelInfo(u32 sym, u32 type) {
   if (!is64) return sym << 8 | (type & 0xff);
-  return bigEndian ? (u64)sym << 32 | type : (u64)type << 56 | sym;
+  return bigEndian ? (u64)sym << 32 | type : (u64)(type & 0xff) << 56 | (u64)(type >> 8 & 0xff) << 48 | (u64)(type >> 16 & 0xff) << 40 | sym;
 }
 
 const char* MIPS::opName(u16 op) { return names[op]; }

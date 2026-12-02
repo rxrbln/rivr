@@ -217,6 +217,7 @@ struct Obj {
   Vec<Sym> dataName;
   Vec<LineRow> lines;
   Vec<i64> fdesc;        // per function: its descriptor in relro, -1 none
+  i32 got = -1;          // Target::mipsDynamic: the global of the GOT's reserved words, its entries after
   const IRModule* ir = nullptr;  // debug descriptions
 };
 
@@ -278,6 +279,11 @@ struct Target {
   // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
   bool relSegSym = false;
   bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
+  // the MIPS dynamic ABI: a GOT (Obj::got) of two reserved words and one
+  // global entry per exported data symbol, which the loader fills, DT_MIPS_*
+  // entries, no DT_RELCOUNT (glibc ignores MIPS relative relocations by it)
+  bool mipsDynamic = false;
+  u32 elfFlagsShared = 0;  // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits

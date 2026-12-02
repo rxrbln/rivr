@@ -146,12 +146,38 @@ static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done)
 
 // Shared objects: the code reaches exported data through a read-only word
 // of its address (a GOT entry, relocated against the symbol), so an
-// executable's copy relocation of the data holds for the library too
-static void indirectExported(IRModule& M) {
+// executable's copy relocation of the data holds for the library too. MIPS
+// (got): the words are the global part of the GOT, after its two reserved
+// words (the second the GNU marker), one for every exported datum in order;
+// returns the reserved words' global
+static i32 indirectExported(IRModule& M, bool got) {
   Vec<u32> word;  // by global: its address word + 1
   word.resize(M.globals.n);
   word.fill(0);
-  u32 W = M.wordBits / 8;
+  u32 W = M.wordBits / 8, n = M.globals.n;
+  auto add = [&](const std::string& name) -> Global& {
+    Global& s = M.globals.add();
+    s.name = strtab.intern(name);
+    s.sect = Global::RELRO;
+    s.align = W;
+    s.size = W;
+    return s;
+  };
+  i32 hdr = -1;
+  if (got) {
+    Global& h = add(".got");
+    for (u32 j = 0; j < 2 * W; j++) h.data.push((u8)0);
+    h.size = 2 * W;
+    h.data[W + (M.bigEndian ? 0 : W - 1)] = 0x80;
+    hdr = (i32)M.globals.n - 1;
+    for (u32 g = 0; g < n; g++)
+      if (M.globals[g].exported) {
+        Global& s = add(std::string(".got.") + S(M.globals[g].name));
+        for (u32 j = 0; j < W; j++) s.data.push((u8)0);
+        s.refs.push(GlobalRef{0, false, g, 0});
+        word[g] = M.globals.n;
+      }
+  }
   for (IRFunc* f : M.funcs)
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
@@ -159,12 +185,7 @@ static void indirectExported(IRModule& M) {
         if (i->op != Op::Global || !M.globals[(u32)i->imm].exported) continue;
         u32 g = (u32)i->imm;
         if (!word[g]) {
-          std::string name = std::string(".got.") + S(M.globals[g].name);
-          Global& s = M.globals.add();
-          s.name = strtab.intern(name);
-          s.sect = Global::RELRO;
-          s.align = W;
-          s.size = W;
+          Global& s = add(std::string(".got.") + S(M.globals[g].name));
           for (u32 j = 0; j < W; j++) s.data.push((u8)0);
           s.refs.push(GlobalRef{0, false, g, 0});
           word[g] = M.globals.n;
@@ -182,6 +203,7 @@ static void indirectExported(IRModule& M) {
         i->sign = false;
         addArg(i, a);
       }
+  return hdr;
 }
 
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
@@ -245,7 +267,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.indexUnscaled = T.indexUnscaled;
   lowerModule(m, M);
   exitOnErrors();
-  if (opt.shared) indirectExported(M);
+  if (opt.shared) o.got = indirectExported(M, T.mipsDynamic);
   if (opt.optLevel) { inlineCalls(M, !lib); promoteArgs(M); }
   escapeAnalysis(M, !lib);
   // without floating point, functions with float operations that nothing

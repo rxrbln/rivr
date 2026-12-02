@@ -29,8 +29,16 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
 
 struct Sel : ISel {
   bool w64, be, r2;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev2)
-    : ISel(m, fn, out), w64(n64), be(bigEndian), r2(rev2) {}
+  bool pic;
+  u32 base = 0;  // pic: the function's address, t9 at its entry
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev2, bool p)
+    : ISel(m, fn, out), w64(n64), be(bigEndian), r2(rev2), pic(p) {}
+  // the address operand of pic addresses and calls
+  void addBase(MInst& m) {
+    if (!pic) return;
+    if (!base) base = newV();
+    m.r[m.nd + m.nu++] = base;
+  }
 
   u32 W() const { return w64 ? 64 : 32; }
   // integer constants at the word width (o32 words are 32 bits)
@@ -63,6 +71,7 @@ struct Sel : ISel {
   void la(u32 d, u32 sym, bool func = false) {
     MInst m;
     m.op = func ? P_LAF : P_LA; m.nd = 1; m.r[0] = d; m.sym = sym;
+    addBase(m);
     put(m);
   }
 
@@ -354,7 +363,7 @@ struct Sel : ISel {
       c.aux |= argBit(r);
     }
     if (first) { c.nu = 1; c.r[0] = tgt; }
-    else c.sym = (u32)i->imm;
+    else { c.sym = (u32)i->imm; addBase(c); }
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n) put(mov(v(i), resReg(g.rets[0])));
@@ -637,6 +646,7 @@ struct Sel : ISel {
       l.nd = 1;
       l.r[0] = t;
       l.sym = table(i->bb);
+      addBase(l);
       put(l);
       put(mI(SLL, s, reg(a), 2));
       put(mR(ADDU, p, t, s));
@@ -675,8 +685,20 @@ struct Sel : ISel {
 };
 
 void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R2);
+  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R2, pic);
   s.run();
+  // pic: the function's address from t9, which calls set (the MIPS ABI's
+  // convention), after P_ENTRY
+  if (s.base) {
+    MInst c = mMV(s.base, T9);
+    Vec<MInst>& e = mf.blocks[0].insts;
+    u32 k = 0;
+    while (k < e.n && e[k].op != P_ENTRY) k++;
+    if (k == e.n) fatal("internal: no entry");
+    c.line = e[k].line;
+    c.file = e[k].file;
+    e.insert(k + 1, c);
+  }
 }
 
 } // namespace mips
