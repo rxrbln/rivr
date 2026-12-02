@@ -73,8 +73,8 @@ runner() {
 	hm=$(uname -m) rm=$REMOTE_M
 	case $hm in armv7*|armv8l) hm=arm ;; esac
 	case $rm in armv7*|armv8l) rm=arm ;; esac
-	if [ "$hm" = "$m" ]; then echo ""
-	elif [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
+	if [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
+	elif [ "$hm" = "$m" ]; then echo ""
 	elif [ $m = i860 ]; then echo batch
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
 	elif [ $m = parisc ]; then echo qemu-hppa
@@ -313,6 +313,7 @@ run_batch() {
 }
 
 # REMOTE=user@host runs its target's programs on that machine instead of qemu
+# or the host (EXTS: the extensions it has for the ext mode)
 [ -n "$REMOTE" ] && { export REMOTE; REMOTE_M=$(tests/remote.sh -m) || exit 1; }
 
 # the freestanding avr programs run through tests/avrrun.cc (the exit code

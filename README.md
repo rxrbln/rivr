@@ -2659,9 +2659,11 @@ yet. `build/rivr --target avr tests/lib/sys/avr.rv tests/lib/std.rv
 prog.rv -o prog && build/avrrun prog` runs one.
 
 With `REMOTE=user@host`, the programs of the target matching that
-machine (`uname -m`) run there instead of under qemu, over one shared ssh
-connection (`tests/remote.sh`, each executable in its own temporary
-directory). The vector length variants need qemu CPU models and are
+machine (`uname -m`) run there instead of under qemu or on the host (an
+x86-64 machine from an x86-64 host), over one shared ssh connection
+(`tests/remote.sh`, each executable in its own temporary directory);
+`EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
+FX-6100). The vector length variants need qemu CPU models and are
 skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
