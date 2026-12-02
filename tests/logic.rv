@@ -11,5 +11,5 @@ fn main() {
     isize i = 0;
     while i < 20 && n < 50 { n += i as i64; i += 1; }
     println(n);
-    if i == 10 { puts("ten\n"); } else if i == 11 { puts("eleven\n"); } else { puts("other\n"); }
+    if i == 10 { print("ten"); } else if i == 11 { print("eleven"); } else { print("other"); }
 }

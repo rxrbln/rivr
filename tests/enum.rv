@@ -20,7 +20,7 @@ fn *u8 name(Color c) {
 fn main() {
     Color c = Color.Green;
     isize i = 0;
-    while i < 4 { puts(name(c)); putc(' '); c = next(c); i += 1; }
+    while i < 4 { put(name(c)); putc(' '); c = next(c); i += 1; }
     putc('\n');
     println(Mode.Auto as i64 + Mode.Max as i64);
     println(Big.Neg as i64);

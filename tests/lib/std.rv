@@ -8,8 +8,14 @@ import std.io;
 import std.string;
 import std.sys;
 
-pub fn puts(*u8 s) {
+pub fn put(*u8 s) {
     write(1, s, strlen(s));
+}
+
+// s and a newline
+pub fn print(*u8 s) {
+    put(s);
+    putc('\n');
 }
 
 pub fn putc(u8 c) {
@@ -47,10 +53,10 @@ pub fn println(i64 v) {
 
 // fixed point with 6 decimals like printf("%f"), for values below 2^64
 pub fn print_f64(f64 x) {
-    if (x != x) { puts("nan"); return; }
+    if (x != x) { put("nan"); return; }
     if (x < 0.0) { putc('-'); x = -x; }
-    if (x > 1.0e300 && x * 0.5 == x) { puts("inf"); return; }
-    if (x >= 18446744073709551616.0) { puts("big"); return; }
+    if (x > 1.0e300 && x * 0.5 == x) { put("inf"); return; }
+    if (x >= 18446744073709551616.0) { put("big"); return; }
     u64 ip = x as u64;
     u64 fr = ((x - ip as f64) * 1000000.0 + 0.5) as u64;
     if (fr >= 1000000) { ip += 1; fr -= 1000000; }

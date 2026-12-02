@@ -151,7 +151,7 @@ fn i32 func_2(*u8 str_1_par_ref, *u8 str_2_par_ref) {
 }
 
 fn line(*u8 name, i64 v) {
-    puts(name);
+    put(name);
     println(v);
 }
 
@@ -203,22 +203,22 @@ fn main() {
 
     line("Int_Glob: ", int_glob as i64);
     line("Bool_Glob: ", bool_glob as i64);
-    puts("Ch_1_Glob: "); putc(ch_1_glob); putc('\n');
-    puts("Ch_2_Glob: "); putc(ch_2_glob); putc('\n');
+    put("Ch_1_Glob: "); putc(ch_1_glob); putc('\n');
+    put("Ch_2_Glob: "); putc(ch_2_glob); putc('\n');
     line("Arr_1_Glob[8]: ", arr_1_glob[8] as i64);
     line("Arr_2_Glob[8][7]: ", arr_2_glob[8][7] as i64);
     line("Ptr_Glob->Discr: ", ptr_glob.discr as i64);
     line("Ptr_Glob->Enum_Comp: ", ptr_glob.variant.var_1.enum_comp as i64);
     line("Ptr_Glob->Int_Comp: ", ptr_glob.variant.var_1.int_comp as i64);
-    puts("Ptr_Glob->Str_Comp: "); puts(&ptr_glob.variant.var_1.str_comp[0]); putc('\n');
+    put("Ptr_Glob->Str_Comp: "); put(&ptr_glob.variant.var_1.str_comp[0]); putc('\n');
     line("Next_Ptr_Glob->Discr: ", next_ptr_glob.discr as i64);
     line("Next_Ptr_Glob->Enum_Comp: ", next_ptr_glob.variant.var_1.enum_comp as i64);
     line("Next_Ptr_Glob->Int_Comp: ", next_ptr_glob.variant.var_1.int_comp as i64);
-    puts("Next_Ptr_Glob->Str_Comp: "); puts(&next_ptr_glob.variant.var_1.str_comp[0]); putc('\n');
+    put("Next_Ptr_Glob->Str_Comp: "); put(&next_ptr_glob.variant.var_1.str_comp[0]); putc('\n');
     line("Int_1_Loc: ", int_1_loc as i64);
     line("Int_2_Loc: ", int_2_loc as i64);
     line("Int_3_Loc: ", int_3_loc as i64);
     line("Enum_Loc: ", enum_loc as i64);
-    puts("Str_1_Loc: "); puts(&str_1_loc[0]); putc('\n');
-    puts("Str_2_Loc: "); puts(&str_2_loc[0]); putc('\n');
+    put("Str_1_Loc: "); put(&str_1_loc[0]); putc('\n');
+    put("Str_2_Loc: "); put(&str_2_loc[0]); putc('\n');
 }

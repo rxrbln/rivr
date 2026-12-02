@@ -1130,7 +1130,9 @@ Working end to end on all targets:
   (condition-register compares, DS-form offsets, ELFv2 frames)
 - A built-in linker that writes static ELF32 or ELF64 executables in either
   byte order (no libc). The
-  runtime in `tests/lib/std.rv` is written in rivr: printing on `std.io`
+  runtime in `tests/lib/std.rv` is written in rivr: printing (`print`, a
+  string and a newline; `put` without it; `putc`, `print_i64`, `println`,
+  `print_f64`) on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
