@@ -277,7 +277,7 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
       if (m.imm || (m.flags & (MF_FRAME | MF_INARG)))
         fprintf(out, "%s%lld%s", sep, (long long)m.imm,
                 m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]" : ""), sep = ", ";
-      if (m.flags & MF_DATA) fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
+      if (m.flags & (MF_DATA | MF_PCREL)) fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
       switch (T.symKind(m.op)) {
       case SYM_BLOCK: fprintf(out, "%s.Lb%u", sep, m.sym); break;
       case SYM_FUNC: fprintf(out, "%s%s", sep, S(M.funcs[m.sym]->name)); break;

@@ -1161,8 +1161,8 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
   RIP relative, and loads a jump table's address the same way. With
-  `--pic` (implied by `-shared`) addresses come from the PC instead: `call`
-  to the next instruction, `pop`, `lea` (see Shared objects). Alignment
+  `--pic` (implied by `-shared`) they are relative to a PC base register
+  that a call of `__x86.get_pc_thunk.REG` sets (see Shared objects). Alignment
   padding is single-byte `nop`s (the long `nopl` came with the P6).
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
@@ -3216,6 +3216,60 @@ Executed instructions under qemu (`tests/bench/qemu-insns.sh i386`,
 | vector | 10523270 | 10395414 |
 | mul32 | 754961 | 754961 |
 
+Position-independent code (`--pic`, see Shared objects) against static
+code, i486 baseline: the old scheme (`call` to the next instruction,
+`pop`, `lea` at every address), the PC base rematerialized by thunk
+calls where it spills, and the PC base as it is (spilled to a slot). The
+kernels' rivr objects linked into static 32-bit executables (`gcc -m32
+-static`), the rivr row only, best of 5 interleaved runs pinned to one
+core, user cycles by `perf stat` in millions and against static.
+Most x86 cores do not push a `call` to the next instruction onto the
+return stack (Henry Wong, "Microbenchmarking Return Address Branch
+Prediction", 2018: Pentium Pro to Haswell, Phenom, Bulldozer and
+Piledriver; VIA's Nano does); Agner Fog ("Optimizing subroutines in
+assembly language", position-independent code in 32-bit mode) calls it
+bad as it "will cause subsequent returns to be mispredicted on many
+CPUs". Measured, neither machine mispredicts returns by it (retired near
+returns mispredicted, PMCx0C9, the same for all variants, at most 45
+thousand per run), so the differences come from the instructions and the
+registers.
+
+Ryzen 9 9950X3D (Zen 5):
+
+| benchmark | static | old PIC | rematerialized | PC base |
+|---|---:|---:|---:|---:|
+| SHA-256 | 12745 | 12989 +1.9% | 13210 +3.6% | 12851 +0.8% |
+| CoreMark workloads | 13965 | 13913 -0.4% | 13898 -0.5% | 13906 -0.4% |
+| LINPACK | 20373 | 20415 +0.2% | 20431 +0.3% | 20318 -0.3% |
+| SciMark | 18211 | 18282 +0.4% | 18175 -0.2% | 18180 -0.2% |
+| Richards | 912 | 926 +1.5% | 945 +3.6% | 920 +0.8% |
+| image | 12156 | 12140 -0.1% | 12137 -0.2% | 12151 0.0% |
+
+AMD FX-6100 (Bulldozer):
+
+| benchmark | static | old PIC | rematerialized | PC base |
+|---|---:|---:|---:|---:|
+| SHA-256 | 52447 | 53187 +1.4% | 52416 -0.1% | 50853 -3.0% |
+| CoreMark workloads | 44593 | 44142 -1.0% | 44998 +0.9% | 44532 -0.1% |
+| LINPACK | 46992 | 47057 +0.1% | 47014 0.0% | 46991 0.0% |
+| SciMark | 34495 | 35339 +2.4% | 36299 +5.2% | 36369 +5.4% |
+| Richards | 2229 | 4135 +85.5% | 2746 +23.2% | 2792 +25.2% |
+| image | 49490 | 49048 -0.9% | 48572 -1.9% | 49216 -0.6% |
+
+Executed instructions (millions, both machines): SHA-256 58929 static,
+59600 old, 58929 with the PC base; Richards 3676, 4005, 3332; SciMark
+20627, 20957, 22555. Rematerialization (whose spill weight the allocator
+discounts) put 335 million thunk calls into SHA-256's loop (5.3 million
+more branch misses on Zen 5); as an ordinary value the base keeps its
+register there. The old scheme's cost is Bulldozer's: Richards takes 85%
+longer with it (some 17 cycles for each of about 110 million sequences;
+branch misses rise from 16 to 25 million), 25% with the PC base (47
+million thunk calls). Where
+the PC base loses: it holds one of the five to seven registers for its
+whole live range, which spills others in register-bound functions
+(SciMark's `random_next`, its Monte Carlo score 57 against 71 old on
+Bulldozer, 214 against 219 on Zen 5).
+
 ### UTF-8 kernels
 
 `tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
@@ -3976,14 +4030,25 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   independent; i386, 32-bit PowerPC, IA-64 (`movl`
   of absolute addresses), MIPS (`lui`/`addiu`), 32-bit SPARC (`sethi`),
   m68k, PA-RISC 1.1, SH-4 (literal pools), i860 and AVR use absolute
-  addresses. i386 has a PIC mode (`Target::pic`, set by `-shared`): an
-  address is `call` to the next instruction, `pop r`, `lea r, [r + S -
-  that address]` (no flags written, so the allocator rematerializes it
-  like the absolute `mov`); globals and the x87 constant pool are then
-  accessed through it instead of absolute `[disp32]` operands. The call
-  has no matching return, which return stack predictors do not expect; a
-  PC base register per function (GCC's `ebx`, set through a thunk) would
-  avoid that and the repeated sequences.
+  addresses. i386 has a PIC mode (`Target::pic`, set by `-shared`), the
+  psABI's scheme as GCC generates it: a function that addresses globals,
+  functions, its jump tables or the x87 constant pool has one PC base, an
+  ordinary virtual register (the allocator chooses it) set by `call
+  __x86.get_pc_thunk.REG` (`mov REG, [esp]; ret`). Addresses are `[base +
+  S - anchor]` memory operands (`MF_PCREL`, also with an index register)
+  and `lea`, the anchor being that call's return address (`R_386_PC32`
+  with the field's distance from the anchor as addend; a jump table's is
+  a constant). The call moves from the entry to the nearest common
+  dominator of the uses, then up the dominator tree to the latest block of
+  the least loop depth (Click 1995, Global Code Motion), so paths without
+  such accesses make none. The thunks the code calls follow the functions,
+  each once per output; rivr's objects have no COMDAT groups, so they are
+  local symbols of each object (GCC's are hidden COMDAT functions that a
+  link shares). A spilled base goes to a stack slot like other values:
+  rematerializing it by another thunk call, measured (see Benchmark,
+  i386), put calls into SHA-256's inner loop, where a reload is one load.
+  The scheme replaced `call` to the next instruction, `pop r`, `lea r, [r
+  + S - that address]` at every use, a call without a return.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
   ppc64be and 32-bit ARM (`Target::elfRelative`). The others stop with
   "target X: no position-independent code yet": IA-64 (absolute `movl`,

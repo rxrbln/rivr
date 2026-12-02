@@ -126,6 +126,9 @@ enum Op32 : u16 {
   XLD = OP_COUNT, XST, XOP, XUN, XCMP, XCONST, P_XMV, XLDCW, XSTCW,
   XSTK, XMEM, FNSTSW, AHOP, XOPM,
   INT80,                                 // aux = argument count
+  // position-independent code: d = the PC base, by a call of the thunk
+  // __x86.get_pc_thunk.<d>, one per function (isel.cc placePcBase)
+  PCBASE,
   OP32_END
 };
 enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_F80, XK_POOL = 8 };
@@ -169,7 +172,8 @@ struct X86 : Target {
   u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
-    if (m32 && m.nd == 1 && ((m.op == XLD && (m.aux & XK_POOL) && !m.nu) || m.op == XCONST || m.op == P_LA || m.op == P_LAF)) return true;
+    if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))
+      return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
@@ -188,6 +192,8 @@ struct X86 : Target {
   void operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber);
   bool enableExt32(std::string_view name);
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy);
+  void finishText(Obj& o) override;
+  u32 pcThunk(Obj& o, u32 r);
   void stackify(MFunc& f);
   // read-only constants of the module (floats, control words): size bytes
   // of bits, an 80-bit one's sign and exponent in top

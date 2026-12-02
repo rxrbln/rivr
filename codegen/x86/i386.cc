@@ -180,6 +180,41 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy) {
   o.startSize = o.text.n - o.startOff;
 }
 
+// The PC thunk of register r, a function after the module's (i386 psABI;
+// GCC's names), local to the output: rivr's objects have no COMDAT groups
+static Sym thunkName(u32 r) {
+  static const char* const regs[8] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
+  char nm[32];
+  snprintf(nm, sizeof nm, "__x86.get_pc_thunk.%s", regs[r]);
+  return strtab.intern(nm);
+}
+
+u32 X86::pcThunk(Obj& o, u32 r) {
+  Sym s = thunkName(r);
+  for (u32 i = o.ir->funcs.n; i < o.funcs.n; i++)
+    if (o.funcs[i].name == s) return i;
+  ObjFunc& t = o.funcs.add();
+  t.name = s;
+  t.local = true;
+  return o.funcs.n - 1;
+}
+
+// the thunks the code calls: mov r, [esp]; ret
+void X86::finishText(Obj& o) {
+  for (u32 i = o.ir->funcs.n; i < o.funcs.n; i++) {
+    ObjFunc& t = o.funcs[i];
+    u32 r = 0;
+    while (thunkName(r) != t.name) r++;
+    while (o.text.n % 16) o.text.push(0xCC);
+    t.off = o.text.n;
+    // no source line
+    if (o.lines.n) o.lines.push(LineRow{t.off, 0, 0});
+    for (u32 c : {0x8Bu, 0x04u | r << 3, 0x24u, 0xC3u}) o.text.push((u8)c);
+    t.size = o.text.n - t.off;
+    t.emitted = true;
+  }
+}
+
 } // namespace x86
 
 Target* targetI386() { return new x86::X86(true); }

@@ -28,6 +28,7 @@ enum MFlag : u8 {
   MF_DATA = 1u << 3,   // the memory operand is global 'sym' plus imm, without a base register
   MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
   MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
+  MF_PCREL = 1u << 6,  // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
 };
 
 // a transfer's filled delay slot (codegen/delay.cc): the next instruction
@@ -323,6 +324,9 @@ struct Target {
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;
   virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy) = 0;
+  // after all functions: code their calls need (i386's PC thunks), as
+  // functions beyond the module's
+  virtual void finishText(Obj& o) {}
   virtual void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) = 0;
   // ELF relocations of r in a relocatable object, see ElfReloc
   virtual void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) = 0;
@@ -357,6 +361,8 @@ Target* targetHPPA64();
 Target* targetAVR();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
+// loop nesting depth of each block (codegen/regalloc.cc)
+void loopDepth(const MFunc& f, Vec<u32>& depth);
 struct CpuModel;
 // list scheduling of each block for in-order CPU model C (codegen/sched.cc),
 // false if C is none such; the model's cycle estimates before and after add to est

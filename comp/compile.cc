@@ -290,6 +290,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }
+  T.finishText(o);
   for (Global& g : M.globals) {
     o.dataSec.push(g.sect);
     o.dataName.push(g.name);

@@ -398,7 +398,8 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   // the functions inlined into emitted code, inlined subroutines refer to them
   Vec<u32> abstractRef;
   abstractRef.resize(M.funcs.n);
-  for (u32 fi = 0; fi < o.funcs.n; fi++)
+  // (functions beyond the module's are target code without a description)
+  for (u32 fi = 0; fi < M.funcs.n; fi++)
     if (o.funcs[fi].emitted)
       for (const InlineSite& s : M.funcs[fi]->sites) {
         if (abstractRef[s.callee]) continue;
@@ -411,7 +412,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
         w.u8_(DW_INL_inlined);
       }
 
-  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+  for (u32 fi = 0; fi < M.funcs.n; fi++) {
     ObjFunc& f = o.funcs[fi];
     if (!f.emitted) continue;
     const IRFunc& irf = *M.funcs[fi];
