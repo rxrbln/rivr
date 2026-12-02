@@ -1959,7 +1959,10 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   a constant is `ldil L'g, %r1` and the access at `R'g(%r1)` (`MF_DATA`,
   dhrystone 4% smaller, Richards 8%); no dp- or
   r19-relative data. Jump tables get their address from `bl .+8` with the
-  privilege level in the link's low bits cleared.
+  privilege level in the link's low bits cleared; with `--pic`
+  (`-shared`) so do the addresses of data and functions and the `MF_DATA`
+  accesses (`bl .+8`, `depi` in its slot, `addil`/`ldo` or the access of
+  S minus that PC, `R_PARISC_PCREL21L`/`PCREL14R`).
 - Function values are entry addresses, which is what GNU ld writes for
   plabels in static links; calls through function values decode a plabel
   (bit 30 set: entry and r19 in a descriptor) like `$$dyncall`, so C
@@ -2718,7 +2721,7 @@ The run tests repeat in more modes:
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
-  sh4), the position-independent code of their shared objects in every
+  sh4, hppa), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
@@ -3973,6 +3976,8 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | sparc64 | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
   | m68k (pic) | `(bd,PC)`, `(bd,PC,Xn)` operands, `lea (bd,PC),An` | `R_68K_RELATIVE`, `R_68K_32` |
   | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
+  | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
+  | hppa64 | `mfia`, `addil`/`ldo` of S - PC | `R_PARISC_DIR64` against `__text_seg`, `R_PARISC_DIR64` |
 
   i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
   `bcl 20,31`) has no matching return, which return stack predictors do
@@ -3994,14 +3999,33 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   each function that needs it, so callers' gp and `pv` do not matter;
   callers restore their own gp after calls, as the calling standard
   requires.
+- PA-RISC: glibc's hppa loader has no RELATIVE type, a relocation by the
+  load address is `R_PARISC_DIR32` without a symbol (its
+  `elf_machine_rela_relative`, which BFD's `elf32_hppa_reloc_type_class`
+  counts in `DT_RELACOUNT`). The loader builds the function descriptors of
+  calls from other modules (`R_PARISC_IPLT`) with the defining object's
+  `DT_PLTGOT` as their gp, so a library needs one (`Target::dynGp`): the
+  start of the text (`LS_GP`), as rivr's code does not use r19 or dp.
+  hppa64 has no Linux user space or dynamic linker; its objects follow
+  BFD's `elf64-hppa` (the HP-UX runtime): a relocation by the load address
+  is `R_PARISC_DIR64` against the local section symbol `__text_seg`
+  (`Target::relSegSym`; BFD also has `__data_seg`, for loaders that move
+  the data segment apart from the text, which rivr's PC-relative code
+  does not allow, so one symbol for all as the gABI keeps the segments'
+  distances), no `DT_RELACOUNT`, `DT_PLTGOT` the gp; rivr's own function
+  descriptors carry that gp in shared objects (and `--pic` executables).
+  rivr's function values on 32-bit PA-RISC stay entry addresses, also in
+  data (relocated by the load address, not `R_PARISC_PLABEL32`): C code
+  calls them through `$$dyncall` (bit 30 clear), but the address C takes
+  of an exported function is the loader's plabel, not equal to rivr's.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
-  ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k and
-  SH-4 (`Target::elfRelative`). The others stop with "target X: no
-  position-independent code yet": IA-64 (absolute `movl`, and its shared
-  objects need function descriptors and a gp, `DT_PLTGOT`), MIPS
-  (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
-  entries), PA-RISC 1.1, i860 (absolute addresses) and hppa64 (function
-  descriptors); AVR is freestanding.
+  ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
+  SH-4, PA-RISC 1.1 and hppa64 (`Target::elfRelative`). The others stop
+  with "target X: no position-independent code yet": IA-64 (absolute
+  `movl`, and its shared objects need function descriptors and a gp,
+  `DT_PLTGOT`), MIPS (absolute addresses, and the MIPS dynamic ABI's GOT
+  and `DT_MIPS_*` entries) and i860 (absolute addresses); AVR is
+  freestanding.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
   `e_flags` 2, functions without descriptors), which a big-endian ELFv2
   system (musl) loads; glibc's big-endian ppc64 is ELFv1.
@@ -4025,13 +4049,14 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   is compiled by the objects' C compiler and linked against the library
   by the objects' linker (`shared_ld`: ld.lld, GNU ld for sparc in
   `$SPARC32_LD`, also for sparc64 when set, Alpha's in `$ALPHA_LD`,
-  m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`),
+  m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`,
+  PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`),
   which reads its dynamic symbols, hash table and dynamic section. These
   libraries were never loaded by a dynamic linker here: what the loaders
   do with them (glibc's `dl-machine.h` of each target was read for the
   relocation types and dynamic entries it needs) is not tested.
   `--pic` executables of the targets where it differs (i386, ppc,
-  sparc, m68k, sh4) run in the `pic` mode like the plain programs.
+  sparc, m68k, sh4, hppa) run in the `pic` mode like the plain programs.
 
 ## Core language v0
 

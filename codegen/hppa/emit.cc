@@ -205,6 +205,12 @@ HPPA::HPPA(bool wide) : w64(wide) {
   funcDesc = w64;
   elfFptrWord = w64 ? 64 : 0;
   fdescEntry = w64 ? 16 : 0;
+  // shared objects: relocation by the load address without a symbol
+  // (glibc's hppa elf_machine_rela_relative), hppa64 against __text_seg
+  // (BFD's elf64-hppa); DT_PLTGOT gives the gp of the loader's descriptors
+  elfRelative = w64 ? 80 : 1;
+  relSegSym = w64;
+  dynGp = true;
   pageSize = 4096;
   baseAddr = 0x10000;
   // caller saved first; r1 (addil, long displacements), rp, dp and sp are
@@ -426,8 +432,8 @@ u32 HPPA::dwarfReg(u32 r) { return r >= F0 ? 64 + 2 * (r - F0) : r; }
 
 namespace {
 struct HppaEmitter : Emitter {
-  HppaEmitter(MFunc& fn, Obj& ob, bool wide) : Emitter(fn, ob, true), w64(wide) {}
-  bool w64;
+  HppaEmitter(MFunc& fn, Obj& ob, bool wide, bool p) : Emitter(fn, ob, true), w64(wide), pic(p) {}
+  bool w64, pic;  // pic (32-bit): addresses from the PC of bl .+8
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == CMPB || m.op == CMPIB || m.op == ADDIB || m.op == FBR; }
@@ -459,11 +465,24 @@ struct HppaEmitter : Emitter {
     b32(addil(b, d));
     b32(ldo(R1, R1, rsel(d)));
   }
+  // r = the address after the delay slot of bl .+8, the next instruction
+  // (the privilege level in its low two bits cleared in the slot)
+  void pcBase(u32 r) {
+    b32(bl(r, 0, false));
+    b32(depi(true, 0, r, 31, 2));
+  }
   // the access being encoded is to a global (MF_DATA): sym plus d
   const MInst* data = nullptr;
-  // r1 = the global's L' part: 32-bit absolute (ldil), hppa64 PC-relative
-  // (mfia, addil); the access follows at its R' part
+  // r1 = the global's L' part: 32-bit absolute (ldil) or with pic from
+  // the PC (pcBase), hppa64 PC-relative (mfia, addil); the access follows
+  // at its R' part
   void dataHigh(i64 d) {
+    if (pic) {
+      pcBase(R1);
+      reloc(REL_PCREL_LR, RS_DATA, data->sym, d - 4);
+      b32(addil(R1, 0));
+      return;
+    }
     if (w64) {
       b32(mfia(R1));
       reloc(REL_PCREL_LR, RS_DATA, data->sym, d);
@@ -750,6 +769,13 @@ struct HppaEmitter : Emitter {
         b32(ldo(R1, d, 0));
         break;
       }
+      if (pic) {
+        pcBase(d);
+        reloc(REL_PCREL_LR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, -4);
+        b32(addil(d, 0));
+        b32(ldo(R1, d, 0));
+        break;
+      }
       reloc(REL_ABS_LR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(ldil(d, 0));
       b32(ldo(d, d, 0));
@@ -765,8 +791,7 @@ struct HppaEmitter : Emitter {
         break;
       }
       i64 off = dest(m) - (here + 8);
-      b32(bl(d, 0, false));
-      b32(depi(true, 0, d, 31, 2));
+      pcBase(d);
       b32(addil(d, off));
       b32(ldo(R1, d, rsel(off)));
       break;
@@ -832,7 +857,7 @@ static void fuseAddBranch(MFunc& f) {
 void HPPA::emit(MFunc& f, Obj& o) {
   if (!w64) fuseAddBranch(f);
   fillSlots(f, w64);
-  HppaEmitter e(f, o, w64);
+  HppaEmitter e(f, o, w64, !w64 && pic);
   e.run();
 }
 

@@ -310,8 +310,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     for (u8 c : g.data) sec.push(c);
   }
   // an executable's descriptors of the functions whose values are taken:
-  // the entry, and gp 0 (rivr code does not use it); objects get the
-  // linker's
+  // the entry, and gp 0 (rivr code does not use it; LS_GP with pic, the
+  // loader's DT_PLTGOT); objects get the linker's
   o.fdesc.resize(M.funcs.n);
   o.fdesc.fill(-1);
   if (!T.funcDesc || opt.object) return;
@@ -320,6 +320,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     padTo(o.relro, alignUp(o.relro.n, 16));
     o.fdesc[sym] = (i64)o.relro.n;
     o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n + T.fdescEntry, RS_FUNC, sym, 0});
+    if (T.pic) o.dataRelocs.push(DataReloc{Global::RELRO, o.relro.n + T.fdescEntry + 8, RS_LAYOUT, LS_GP, 0});
     padTo(o.relro, o.relro.n + T.fdescEntry + 16);
   };
   for (u32 k = 0, n = o.dataRelocs.n; k < n; k++) desc(o.dataRelocs[k].skind, o.dataRelocs[k].sym);

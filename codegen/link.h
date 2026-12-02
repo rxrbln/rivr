@@ -16,7 +16,7 @@ inline u64 roBytes(const Obj& o) { return o.relro.n ? alignUp(o.rodata.n, 16) + 
 Layout layoutAt(const Obj& o, u64 textVA, u64 page);
 Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align);
 inline u64 layoutAddr(const Obj& o, const Layout& L, u32 sym) {
-  return sym == LS_LOAD ? L.loadVA : sym == LS_DATA ? L.roVA : sym == LS_BSS ? L.bssVA : L.bssVA + o.bss;
+  return sym == LS_LOAD ? L.loadVA : sym == LS_DATA ? L.roVA : sym == LS_BSS ? L.bssVA : sym == LS_GP ? L.textVA : L.bssVA + o.bss;
 }
 inline u64 funcAddr(const Obj& o, const Layout& L, u32 idx) { return L.textVA + o.funcs[idx].off; }
 inline u64 sectAddr(const Layout& L, u8 sect) {

@@ -18,7 +18,7 @@ static void usage() {
           "                exports the pub functions and globals\n"
           "  --soname NAME its DT_SONAME (default: the output file name)\n"
           "  --pic         position-independent code also in executables and objects\n"
-          "                (where it differs: i386, ppc, sparc, m68k, sh4; -shared implies it)\n"
+          "                (where it differs: i386, ppc, sparc, m68k, sh4, hppa; -shared implies it)\n"
           "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0 .. -O3    optimization level (default -O0): -O1 without transformations\n"

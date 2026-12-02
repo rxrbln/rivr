@@ -17,7 +17,7 @@ enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
 enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
 enum { STV_DEFAULT = 0, STV_PROTECTED = 3 };
 enum { DT_NULL = 0, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9, DT_STRSZ = 10,
-       DT_SYMENT = 11, DT_SONAME = 14, DT_REL = 17, DT_RELSZ = 18, DT_RELENT = 19, DT_RELACOUNT = 0x6ffffff9, DT_RELCOUNT = 0x6ffffffa };
+       DT_SYMENT = 11, DT_PLTGOT = 3, DT_SONAME = 14, DT_REL = 17, DT_RELSZ = 18, DT_RELENT = 19, DT_RELACOUNT = 0x6ffffff9, DT_RELCOUNT = 0x6ffffffa };
 
 // fields in target byte order; addresses, offsets and sizes are word sized
 struct Out {
@@ -363,29 +363,29 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   Vec<u8> dynstr;
   dynstr.push((u8)0);
   u32 soOff = soname ? addStr(dynstr, soname) : 0;
+  // relSegSym: the local section symbol first (dynamic symbol 1)
+  u32 nlocal = 1 + T.relSegSym, segName = T.relSegSym ? addStr(dynstr, "__text_seg") : 0;
   Vec<u32> dataDyn;
   dataDyn.resize(o.dataOff.n);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g]) {
       dsyms.push(DynSym{false, g, addStr(dynstr, S(o.dataName[g]))});
-      dataDyn[g] = dsyms.n;
+      dataDyn[g] = dsyms.n + nlocal - 1;
     }
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local) dsyms.push(DynSym{true, i, addStr(dynstr, S(o.funcs[i].name))});
   // DT_HASH buckets: the smallest prime not below the symbol count
-  u32 nsym = dsyms.n + 1, nbucket = nsym < 2 ? 2 : nsym;
+  u32 nsym = dsyms.n + nlocal, nbucket = nsym < 2 ? 2 : nsym;
   for (;; nbucket++) {
     bool prime = true;
     for (u32 d = 2; d * d <= nbucket && prime; d++) prime = nbucket % d;
     if (prime) break;
   }
   u32 nrel = o.dataRelocs.n, nrelative = 0;
-  for (const DataReloc& r : o.dataRelocs) {
-    if (r.skind == RS_FDESC || r.skind == RS_LAYOUT) fatal("internal: %s: no descriptors in shared objects", T.name);
-    nrelative += !(r.skind == RS_DATA && o.dataExport[r.sym]);
-  }
+  for (const DataReloc& r : o.dataRelocs) nrelative += !(r.skind == RS_DATA && o.dataExport[r.sym]);
   // the tables, their sizes and DT_NULL, DT_SONAME, the relocations
-  u32 ndyn = 6 + (soname ? 1 : 0) + (nrel ? 4 : 0);
+  bool relCount = nrel && !T.relSegSym;
+  u32 ndyn = 6 + (soname ? 1 : 0) + (nrel ? 3 : 0) + relCount + T.dynGp;
 
   // headers and tables, the code, read-only data, relro data ending at a page
   u32 nph = 6 + (o.rodata.n ? 1 : 0);
@@ -435,7 +435,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   e.secs[hashIdx].link = dynsymIdx;
   e.secs[hashIdx].entsize = T.hashEnt;
   e.secs[dynsymIdx].link = dynstrIdx;
-  e.secs[dynsymIdx].info = 1;
+  e.secs[dynsymIdx].info = nlocal;
   e.secs[dynsymIdx].entsize = symEnt;
   if (relIdx) { e.secs[relIdx].link = dynsymIdx; e.secs[relIdx].entsize = relEnt; }
   e.secs[dynIdx].link = dynstrIdx;
@@ -448,13 +448,14 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   chain.resize(nsym);
   chain.fill(0);
   e.symbol(sy, ElfSym{0, 0, 0, 0, 0});
+  if (T.relSegSym) e.symbol(sy, ElfSym{segName, STB_LOCAL << 4 | STT_SECTION, textIdx, L.textVA, 0});
   for (u32 k = 0; k < dsyms.n; k++) {
     const DynSym& d = dsyms[k];
     if (d.func) e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_FUNC, textIdx, funcAddr(o, L, d.idx), o.funcs[d.idx].size, STV_PROTECTED});
     else e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_OBJECT, secIdx[o.dataSec[d.idx]], dataAddr(o, L, d.idx), o.dataSize[d.idx]});
     u32 b = elfHash((const char*)&dynstr[d.name]) % nbucket;
-    chain[k + 1] = bucket[b];
-    bucket[b] = k + 1;
+    chain[k + nlocal] = bucket[b];
+    bucket[b] = k + nlocal;
   }
   auto hw = [&](u32 v) { putN(h.b, v, T.hashEnt, h.be); };
   hw(nbucket);
@@ -469,10 +470,10 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
       bool preempt = r.skind == RS_DATA && o.dataExport[r.sym];
       if (preempt != (bool)sym) continue;
       u8* p = &(r.sect == Global::RELRO ? o.relro : o.data)[(u32)r.off];
-      i64 a = preempt ? r.addend : (i64)getN(p, W, T.bigEndian);
+      i64 a = preempt ? r.addend : (i64)getN(p, W, T.bigEndian) - (T.relSegSym ? (i64)L.textVA : 0);
       if (preempt) setN(p, rel ? (u64)a : 0, W, T.bigEndian);
       rt.word(sectAddr(L, r.sect) + r.off);
-      rt.word(T.elfRelInfo(preempt ? dataDyn[r.sym] : 0, preempt ? (T.elfDynWord ? T.elfDynWord : T.elfAbsWord) : T.elfRelative));
+      rt.word(T.elfRelInfo(preempt ? dataDyn[r.sym] : T.relSegSym, preempt ? (T.elfDynWord ? T.elfDynWord : T.elfAbsWord) : T.elfRelative));
       if (!rel) rt.word((u64)a);
     }
   Out dy{Vec<u8>(), e.be, e.is64};
@@ -487,8 +488,9 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     tag(rel ? DT_REL : DT_RELA, relOff);
     tag(rel ? DT_RELSZ : DT_RELASZ, (u64)nrel * relEnt);
     tag(rel ? DT_RELENT : DT_RELAENT, relEnt);
-    tag(rel ? DT_RELCOUNT : DT_RELACOUNT, nrelative);
   }
+  if (relCount) tag(rel ? DT_RELCOUNT : DT_RELACOUNT, nrelative);
+  if (T.dynGp) tag(DT_PLTGOT, L.textVA);
   tag(DT_NULL, 0);
   e.owned[0] = std::move(h.b);
   e.owned[1] = std::move(sy.b);
