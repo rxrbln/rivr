@@ -32,6 +32,7 @@ static const char* names[] = {
 static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
 static const char* names32[OP32_END - OP_COUNT] = {
   "xld", "xst", "xop", "xun", "xcmp", "xconst", "xmov", "fldcw", "fnstcw", "x87", "x87.m", "fnstsw", "ah", "xop.m", "int80",
+  "pcbase",
 };
 
 static const char* regNames[16] = {
@@ -224,6 +225,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case XUN: s.cls = m.aux == XU_SQRT ? OC_FDIV : OC_FADD; break;
   case XCONST: case P_XMV: s.cls = OC_FLOAD; break;
+  case PCBASE: s.cls = OC_LOAD; break;
   case XCMP: s.cls = OC_FADD; if (m.aux) s.defs.push(FLAGS); break;
   case AHOP: s.cls = OC_ALU; s.defs.push(FLAGS); break;
   case JCC: s.uses.push(FLAGS); break;
@@ -356,7 +358,7 @@ void X86::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags &= MF_DBG | MF_DATA;
+      m.flags &= MF_DBG | MF_DATA | MF_PCREL;
     }
   if (!F) return;
   // the CFA is rsp + 8 at entry, above the return address
@@ -382,11 +384,11 @@ struct X64Emitter : Emitter {
   // with AVX, scalar SSE in VEX form: legacy SSE after 256 or 512-bit code
   // merges the dirty upper halves (3.4x the time of a daxpy loop on Zen 5)
   bool vexAll;
-  // i386: no REX, absolute addresses (pic: from the PC); ps: SSE without
-  // SSE2's packed doubles
-  bool m32, ps, pic;
-  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool pc = false)
-      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), pic(pc) {}
+  // i386: no REX, absolute addresses (position independent: from the PC
+  // base); ps: SSE without SSE2's packed doubles
+  bool m32, ps;
+  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false)
+      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
@@ -481,7 +483,27 @@ struct X64Emitter : Emitter {
   // tail immediate bytes follow the displacement
   bool data = false;
   u32 dataSym = 0, tail = 0;
+  // i386 position-independent code: MF_PCREL operands and addresses are
+  // [base + S - anchor], the anchor the return address of the function's
+  // PC base call; offsets from the function start, the instruction's here
+  // and its start in buf
+  bool pcrel = false;
+  u8 pcKind = RS_DATA;
+  i64 anchor = 0, instHere = 0, instBuf = 0;
+  u32 thunk = 0;
   void modmem(u32 reg, u32 base, i64 disp) {
+    if (pcrel) {
+      if (xreg != NONE) {
+        b8(2 << 6 | (reg & 7) << 3 | 4);
+        b8(xshift << 6 | (xreg & 7) << 3 | (base & 7));
+      } else {
+        b8(2 << 6 | (reg & 7) << 3 | (base & 7));
+        if ((base & 7) == 4) b8(0x24);
+      }
+      reloc(REL_PC32, pcKind, dataSym, disp + instHere + ((i64)buf->n - instBuf) - anchor);
+      b32(0);
+      return;
+    }
     if (data && m32) {
       b8((reg & 7) << 3 | 5);
       reloc(REL_ABS32, RS_DATA, dataSym, disp);
@@ -552,7 +574,7 @@ struct X64Emitter : Emitter {
       MInst e = m;
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) e.r[j] = m.r[j] == RAX ? mv : m.r[j] == mv ? (u32)RAX : m.r[j];
       b8(0x90 + mv);
-      encode(e, st, here);
+      encode(e, st, here + 1);
       b8(0x90 + mv);
       return true;
     }
@@ -575,21 +597,25 @@ struct X64Emitter : Emitter {
     case MOVSXDR: rr(0, false, {0x8B}, r0, r1); return true;
     case CQO: b8(0x99); return true;
     case MOVRI: b8(0xB8 + r0); b32((u32)m.imm); return true;
-    // position independent: call the next instruction, pop its address,
-    // lea r, [r + S - that address] (no flags change)
+    // position independent: lea r, [PC base + S - anchor]
     case LEAB: case P_LA: case P_LAF:
-      if (pic) {
-        b8(0xE8); b32(0);
-        b8(0x58 + r0);
-        b8(0x8D); b8(0x80 | r0 << 3 | r0);
-        if (m.op == LEAB) b32((u32)(dest(m) - (here + 5)));
-        else { reloc(REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 3); b32(0); }
+      if (m.nu) {
+        if (m.op == LEAB) { b8(0x8D); b8(0x80 | r0 << 3 | r1); b32((u32)(dest(m) - anchor)); return true; }
+        pcrel = true;
+        pcKind = m.op == P_LAF ? RS_FUNC : RS_DATA;
+        rm(0, false, {0x8D}, r0, r1, 0);
         return true;
       }
       b8(0xB8 + r0);
       if (m.op == LEAB) reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]);
       else reloc(REL_ABS32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 0);
       b32(0);
+      return true;
+    case PCBASE:
+      b8(0xE8);
+      reloc(REL_CALL32, RS_FUNC, thunk, -4);
+      b32(0);
+      anchor = here + 5;
       return true;
     case P_RET: if (!m.imm) return false; b8(0xC2); b16((u32)m.imm); return true;
     case INT80: b8(0xCD); b8(0x80); return true;
@@ -627,6 +653,10 @@ struct X64Emitter : Emitter {
     xreg = m.index ? m.r[m.index] : NONE;
     xshift = m.shift;
     data = m.flags & MF_DATA;
+    pcrel = m.flags & MF_PCREL;
+    pcKind = RS_DATA;
+    instHere = here;
+    instBuf = buf->n;
     dataSym = m.sym;
     tail = 0;
     // a store to a global keeps its value in r[0]
@@ -915,7 +945,17 @@ struct X64Emitter : Emitter {
 } // namespace
 
 void X86::emit(MFunc& f, Obj& o) {
-  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), m32 && pic);
+  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2));
+  // the thunk of the PC base (the anchor of the code that precedes it in
+  // the layout is the previous sizing round's, unchanged in the last one)
+  bool base = false;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if ((m.flags & MF_DBG) || m.op != PCBASE) continue;
+      if (base) fatal("internal: '%s' sets its PC base twice", S(f.name));
+      base = true;
+      e.thunk = pcThunk(o, m.r[0]);
+    }
   e.run();
 }
 

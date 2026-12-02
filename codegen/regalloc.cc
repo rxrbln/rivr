@@ -57,6 +57,8 @@ struct Ranges {
   }
 };
 
+} // namespace
+
 // loop nesting depth of each block, from the natural loops of retreating edges
 void loopDepth(const MFunc& f, Vec<u32>& depth) {
   u32 nb = f.blocks.n;
@@ -107,6 +109,8 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     }
   }
 }
+
+namespace {
 
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,

@@ -99,7 +99,7 @@ struct Sched {
         n.shift = m.shift;
         n.idx = n.bver = n.iver = NONE;
         if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n) taken[m.sym] = 1;
-        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG ? MK_INARG : m.flags & MF_DATA ? MK_DATA : si.base >= 0 ? MK_BASE : MK_ANY;
+        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG ? MK_INARG : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA : si.base >= 0 ? MK_BASE : MK_ANY;
         n.sym = n.mem == MK_BASE ? res(m.r[si.base]) : m.sym;
         if ((si.load || si.store) && m.index) n.idx = res(m.r[m.index]);
         addr.clear();

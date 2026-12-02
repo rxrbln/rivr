@@ -252,6 +252,7 @@ struct Sel : ISel {
       u32 t = newV();
       MInst m;
       m.op = i->op == ::Op::Func ? P_LAF : P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
+      if (pcb) { m.nu = 1; m.r[1] = pcb; }
       put(m);
       return t;
     }
@@ -338,7 +339,7 @@ struct Sel : ISel {
   // a scalar access: a global plus a displacement is RIP relative, without
   // a base register (MF_DATA); false for other addresses
   bool dataAddr(Inst* a, MInst& m, u32 size) {
-    if (m32 && T->pic) return false;
+    if (pcb) return false;
     Addr r = address(a, size);
     if (r.index || !r.base || r.base->op != ::Op::Global) return false;
     m.flags = MF_DATA;
@@ -351,6 +352,10 @@ struct Sel : ISel {
       m.r[baseIdx] = RSP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (pcb && r.base && r.base->op == ::Op::Global) {
+      m.r[baseIdx] = pcb;
+      m.flags |= MF_PCREL;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }
@@ -1291,6 +1296,7 @@ struct Sel : ISel {
       l.nd = 1;
       l.r[0] = t;
       l.sym = table(i->bb);
+      if (pcb) { l.nu = 1; l.r[1] = pcb; }
       put(l);
       MInst ld = mLd(LD32S, e, t, 0);
       ld.nu = 2;
@@ -1328,6 +1334,13 @@ struct Sel : ISel {
     for (ArgLoc& l : f.abi.locs)
       if (!l.stack) e.aux |= argBit(argReg(l));
     put(e);
+    // the PC base, placed by placePcBase (unused, deadDefs removes it)
+    if (m32 && T->pic) {
+      MInst p = mP(PCBASE);
+      p.nd = 1;
+      p.r[0] = pcb = newV();
+      put(p);
+    }
     if (m32) entry32();
   }
 
@@ -1348,15 +1361,11 @@ struct Sel : ISel {
   bool cw = false;   // the caller's control word is saved (cwSlot)
   u32 cwSlot = 0;
   static u32 cwWord(bool pc, bool trunc) { return (pc ? 0x027F : 0x037F) | (trunc ? 0x0C00 : 0); }
-  // position-independent code: m's pool operand through its address in a register
+  // position-independent code: m's pool operand from the PC base
+  u32 pcb = 0;
   void poolBase(MInst& m) {
-    MInst a = mP(P_LA);
-    a.nd = 1;
-    a.r[0] = newV();
-    a.sym = m.sym;
-    put(a);
-    m.flags = 0;
-    m.r[m.nd + m.nu++] = a.r[0];
+    m.flags = MF_PCREL;
+    m.r[m.nd + m.nu++] = pcb;
   }
   // a load of read-only constant bits of size bytes from the pool
   MInst poolLoad(u16 op, u32 d, u64 bits, u32 size, u16 top = 0) {
@@ -1562,6 +1571,51 @@ struct Sel : ISel {
   }
 };
 
+// i386 position-independent code: the PC base moves from the entry to the
+// nearest common dominator of its uses, and from there up the dominator
+// tree to the latest block of the least loop depth (Click 1995, "Global
+// Code Motion / Global Value Numbering")
+static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
+  u32 nb = f.blocks.n;
+  Vec<u32> id;
+  for (Block* b : f.blocks) id.push(b->id);
+  Vec<Block*> rpo;
+  Vec<i32> order, idom, pos;
+  dominatorTree(&f, rpo, order, idom);
+  pos.resize(mf.blocks.n);
+  pos.fill(-1);
+  for (u32 k = 0; k < nb; k++) { pos[id[k]] = (i32)k; f.blocks[k]->id = id[k]; }
+  i32 lca = -1;
+  for (u32 b = 0; b < mf.blocks.n; b++) {
+    bool use = false;
+    for (MInst& m : mf.blocks[b].insts)
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu && !(m.flags & MF_DBG); j++) use |= m.r[j] == pcb;
+    if (!use) continue;
+    i32 x = pos[b];
+    if (x < 0 || order[x] < 0) return;  // unreachable code: the entry's
+    for (i32 y = lca < 0 ? x : lca; x != y;) {
+      while (order[x] > order[y]) x = idom[x];
+      while (order[y] > order[x]) y = idom[y];
+    }
+    lca = x;
+  }
+  if (lca <= 0) return;
+  Vec<u32> depth;
+  loopDepth(mf, depth);
+  i32 best = lca;
+  for (i32 x = lca; x; x = idom[x])
+    if (depth[id[idom[x]]] < depth[id[best]]) best = idom[x];
+  Vec<MInst>& entry = mf.blocks[id[0]].insts;
+  for (u32 k = 0; k < entry.n; k++)
+    if (entry[k].op == PCBASE) {
+      MInst p = entry[k];
+      entry.erase(k);
+      Vec<MInst>& to = mf.blocks[id[best]].insts;
+      to.insert(best ? 0 : k, p);
+      return;
+    }
+}
+
 void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // vectors and floats share the xmm registers: vectors get xmm6-xmm13
   // (ymm with AVX2), or mm0-mm7 with MMX
@@ -1605,6 +1659,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.run();
+  if (s.pcb) placePcBase(f, mf, s.pcb);
   // i386: the instructions on mm registers (x87.cc keeps the x87 empty there)
   if (m32 && mm && vec)
     for (MBlock& b : mf.blocks)
