@@ -489,13 +489,12 @@ Working end to end on all targets:
   y=%.3f\n", a, b)` at `-O2` becomes (`tests/opt/printf.rv`):
 
   ```
-  store stdout.n, 0
-  store16 buf+n, 0x3d78                        ; "x=" (room checked, else a cold call)
+  store16 outbuf, 0x3d78; store stdout.n, 2    ; "x=" (n = 0: no room check)
   call Sink.int_ &stdout, a, 'd', F_SIGNED, 0, -1
-  store16 buf+n, 0x7920; store8 buf+n+2, '='   ; " y="
+  store16 outbuf+n, 0x7920; store8 outbuf+n+2, '='  ; " y=" (if n + 3 <= 256, else a cold call)
   call Sink.float_ &stdout, b, 'f', 0, 0, 3
-  store8 buf+n, '\n'
-  write(1, buf, n)                             ; the flush
+  store8 outbuf+n, '\n'
+  write(1, outbuf, n)                          ; the flush
   ```
 
   no load of the format, no loop; the 90 bytes of text after the
@@ -4833,7 +4832,8 @@ fn i64 main() {
   folded away by the optimizer (complete unrolling by evaluation of the
   scanning loops over the constant string, see the optimizer), leaving
   stores of the literal text, combined into wide stores (behind a check of
-  the room left, a cold out-of-line call when it is full), and calls of the
+  the room left, a cold out-of-line call that flushes and copies the text
+  when it is full), and calls of the
   small formatters (`Sink.int_`, `Sink.str`, `Sink.float_`, out of line),
   so only those of the printed kinds are linked (no float code without a
   float). At `-O1` the parsing folds too, longer literal text is copied by
@@ -4858,18 +4858,33 @@ fn i64 main() {
   (x86-64; AArch64 443 to 669 KB, RISC-V 64 344 to 546 KB), with about
   1.5 KB of formatters per program that prints an integer. The static
   sink replaced a `Sink` set up at each call (its stores, three after dead
-  store elimination): `printf("%d\n", x)` costs 177 instead of 234 bytes
-  on x86-64, 173 instead of 177 on RISC-V 64 and 336 instead of 384 on
-  IA-64, but 224 instead of 188 on AArch64 (169 instead of 173 without
-  its alignment padding), where an access of a field of the global takes
-  two instructions (`adrp`, `auipc` and the access) and a stack access
-  one. Text before the first conversion now needs its room check too (the
-  sink's `cap` is not known, a local one's was): `printf("x=%d\n", x)`
-  costs 271 instead of 243 bytes (x86-64), 348 instead of 188 (AArch64),
-  284 instead of 193 (RISC-V 64), 576 instead of 400 (IA-64). The test
-  programs' code (`.text` of 127 programs at `-O2`) shrinks by 3.5% on
-  x86-64 and 1.3% on IA-64 and grows by 3.0% on AArch64 and 0.6% on
-  RISC-V 64.
+  store elimination). Its buffer and size are constants (`outbuf`,
+  `OUTCAP`), and printf and fprintf tell `format` so (`fixed`): the text
+  goes to `outbuf` plus `n` and its room check compares with 256, without
+  loading the sink's `buf` and `cap`. After the reset of `n`, text before
+  the first conversion has no check where it fits (up to 256 bytes;
+  longer text takes the cold path), as with a local sink, whose `n` and
+  `cap` the optimizer knew; later text keeps its check (`n` is not known
+  after a formatter). The cold path, `Sink.spill`, flushes and copies the
+  text itself and does not return into the stores, so they use the `n`
+  of the check. Per call (`.text` at `-O2`, (21 calls - 1) / 20; AArch64
+  in parentheses without its alignment padding), master's local sink to
+  the static one:
+
+  | format | x86-64 | AArch64 | RISC-V 64 | IA-64 |
+  |---|---|---|---|---|
+  | `"%d\n"` | 234 → 156 | 188 → 152 (173 → 145) | 177 → 149 | 384 → 304 |
+  | `"x=%d\n"` | 243 → 165 | 188 → 186 (185 → 161) | 193 → 169 | 400 → 320 |
+  | `"a=%d b=%d\n"` | 383 → 287 | 346 → 304 (300 → 284) | 326 → 298 | 672 → 544 |
+
+  fprintf and snprintf gain from the cold path as well (`fprintf(2,
+  "x=%d\n", x)` x86-64 243 → 219, AArch64 188 → 180, RISC-V 64 193 → 177,
+  IA-64 400 → 352). The test programs' code (`.text` of 128 programs at
+  `-O2`) shrinks by 5.5% on x86-64 (872104 to 823724 bytes), 3.2% on
+  AArch64, 3.5% on RISC-V 64 and 4.5% on IA-64; a local sink with the same
+  text code shrinks it by 2.1%, 2.5%, 2.9% and 3.7%. AArch64 pads each
+  target of a backward branch to 32 bytes as a loop's start, also the
+  return of a cold path placed after the function's code.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`

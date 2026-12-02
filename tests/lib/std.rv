@@ -45,7 +45,8 @@ const u8 F_SIGNED = 32;  // a signed value, two's complement
 
 // printf's and fprintf's buffer, written at the end of each call; aligned,
 // so the stores of a literal format's text are
-[32]u64 outbuf;
+const isize OUTCAP = 256;
+[OUTCAP / 8]u64 outbuf;
 
 // where formatted output goes: a buffer written to fd when full and at the
 // end, or (fd < 0) a string that keeps what fits and counts the rest
@@ -74,8 +75,9 @@ pub struct Sink {
     }
     fn fill(u8 c, isize k) { for (isize j = 0; j < k; j += 1) { byte(c); } }
     // a format's text up to its next conversion ('%%' is one '%'); with a
-    // literal format the scan and the copy fold to stores of the text
-    inline fn *u8 text(*u8 f) {
+    // literal format the scan and the copy fold to stores of the text; fixed:
+    // the sink is on outbuf (OUTCAP bytes), the stores and room check constant
+    inline fn *u8 text(*u8 f, bool fixed) {
         isize k = 0;
         isize m = 0;
         while true {
@@ -86,8 +88,9 @@ pub struct Sink {
             m += 1;
         }
         if m == 0 { return f; }
-        if n + m > cap && !spill(f, k, m) { return &f[k]; }
-        *u8 o = &buf[n];
+        isize i = n;
+        if i + m > (if fixed { OUTCAP } else cap) { spill(f, k); return &f[k]; }
+        *u8 o = &(if fixed { &outbuf[0] as *u8 } else buf)[i];
         isize q = 0;
         for (isize j = 0; j < k; j += 1) {
             u8 c = f[j];
@@ -95,16 +98,14 @@ pub struct Sink {
             o[q] = c;
             q += 1;
         }
-        n += m;
+        n = i + m;
         &f[k]
     }
-    // no room for text of m bytes (k in f): flushed, true where it fits
-    // then, else copied (a string sink keeps what fits)
-    fn bool spill(*u8 f, isize k, isize m) {
+    // no room for the text of k bytes of f: flushed, then copied (a string
+    // sink keeps what fits)
+    fn spill(*u8 f, isize k) {
         flush();
-        if n + m <= cap { return true; }
         copy(f, k, true);
-        false
     }
     // the padding of a field of len bytes (width w) before it, pre (a sign
     // or 0x) first; zeros after pre for zero (numbers with F_ZERO); the
@@ -220,7 +221,7 @@ pub struct Sink {
             while f[k] == '-' || f[k] == '+' || f[k] == ' ' || f[k] == '.' || f[k] == '*' || (f[k] >= '0' && f[k] <= '9') { k += 1; }
             missing(f[k]);
             if f[k] != 0 { k += 1; }
-            f = text(&f[k]);
+            f = text(&f[k], false);
         }
     }
 }
@@ -336,12 +337,13 @@ inline fn bool floatConv(u8 c) { c == 'f' || c == 'e' || c == 'g' || c == 'F' ||
 
 // the arguments by the conversions of format f into s; with a literal f
 // (inlined) the optimizer folds the parsing away (constant-driven loop
-// peeling), leaving the text's stores and the formatters' calls
-pub inline fn format<>(*Sink s, *u8 f, ...args) {
+// peeling), leaving the text's stores and the formatters' calls; fixed: s
+// is on outbuf (see Sink.text)
+pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
     Spec sp;
     inline for (auto a : args) {
         if sp.conv == 0 {
-            f = s.text(f);
+            f = s.text(f, fixed);
             if f[0] == 0 {
                 build_error(f[0], "printf: more arguments than conversions");
                 s.copy("%!(EXTRA)", 9, false);
@@ -425,28 +427,28 @@ pub inline fn format<>(*Sink s, *u8 f, ...args) {
         sp.conv = 0;
     }
     if sp.conv != 0 { build_error(sp.conv, "printf: more conversions than arguments"); s.missing(sp.conv); }
-    f = s.text(f);
+    f = s.text(f, fixed);
     if f[0] != 0 { build_error(f[0], "printf: more conversions than arguments"); s.rest(f); }
 }
 
 // stdout's sink: each printf starts it empty and writes its output at the
 // end, in order with put, putc and print; not reentrant
-Sink stdout = { .buf = &outbuf[0] as *u8, .cap = 256, .fd = 1 };
+Sink stdout = { .buf = &outbuf[0] as *u8, .cap = OUTCAP, .fd = 1 };
 
 pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
-    Sink s = { .buf = &outbuf[0] as *u8, .cap = 256, .fd = fd };
-    format(&s, f, ...args);
+    Sink s = { .buf = &outbuf[0] as *u8, .cap = OUTCAP, .fd = fd };
+    format(&s, true, f, ...args);
     if s.n > 0 { write(fd, &outbuf[0] as *u8, s.n as i64); }
 }
 pub inline fn printf<>(*u8 f, ...args) {
     stdout.n = 0;
-    format(&stdout, f, ...args);
-    if stdout.n > 0 { write(1, stdout.buf, stdout.n as i64); }
+    format(&stdout, true, f, ...args);
+    if stdout.n > 0 { write(1, &outbuf[0] as *u8, stdout.n as i64); }
 }
 // the formatted length; buf (of n bytes) holds as much as fits and a 0
 pub inline fn isize snprintf<>(*u8 buf, isize n, *u8 f, ...args) {
     Sink s = { .buf = buf, .cap = if n > 0 { n - 1 } else 0, .fd = -1 };
-    format(&s, f, ...args);
+    format(&s, false, f, ...args);
     if n > 0 { buf[s.n] = 0; }
     s.total + s.n
 }
