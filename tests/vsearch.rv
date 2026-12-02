@@ -20,6 +20,18 @@ fn isize find64(*u64 p, isize n, u64 x) {
     i
 }
 
+fn isize span(*u8 a, *u8 b) {
+    isize i = 0;
+    while a[i] != 0 && b[i] == 7 { i += 1; }
+    i
+}
+
+fn isize len32(*u32 p) {
+    isize i = 0;
+    while p[i] != 0 { i += 1; }
+    i
+}
+
 fn main() {
     println(strcmp("DHRYSTONE PROGRAM, 1'ST STRING", "DHRYSTONE PROGRAM, 2'ND STRING") as i64);
     println(strcmp("abc", "abc") as i64);
@@ -69,4 +81,30 @@ fn main() {
         n += 1;
     }
     println(total);
+    // a second array loaded after a lane condition ends right before the
+    // page without access, where the first array's terminator stops the
+    // scalar loop; u32 strings ending there at every alignment
+    i64 total2 = 0;
+    [160]u8 z;
+    n = 0;
+    while n <= 100 {
+        isize j = 0;
+        while j < 160 { z[j] = 1; j += 1; }
+        z[n] = 0;
+        *u8 t = &m2[65536 - n];
+        j = 0;
+        while j < n { t[j] = 7; j += 1; }
+        total2 += span(&z[0], t) as i64 * (n as i64 + 1);
+        isize o = 0;
+        while o < 4 {
+            *u32 w = &m[65536 - 4 * (n + 1) - 4 * o] as *u32;
+            j = 0;
+            while j < n { w[j] = (j + 1) as u32; j += 1; }
+            w[n] = 0;
+            total2 += len32(w) as i64 * (o as i64 + 7);
+            o += 1;
+        }
+        n += 1;
+    }
+    println(total2);
 }

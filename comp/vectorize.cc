@@ -2103,57 +2103,85 @@ struct EarlyExit {
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
-    Block* V = blockAfter(L);
+    // fixed units: an array the scalar loop surely loads at the next index
+    // (before any lane condition) is read by aligned vectors, which stay in
+    // one page, without page checks; a page-checked vector ahead of them
+    // continues at an aligned index (GCC peels for alignment)
+    i32 al = -1;
+    if (!ff)
+      for (Block* b : chain) {
+        for (u32 j = 0; j < mem.n && al < 0; j++) if (mem[j].op->bb == b) al = (i32)j;
+        Inst* t = b->term();
+        if (al >= 0 || (t->op == Op::CondBr && role[t->args[0]->id] != 4)) break;
+      }
+    Block* E = blockAfter(L);
     // the latch goes to the vector loop
     removeEdge(L, H);
-    L->term()->tgt[0] = V;
-    edge(L, V);
-    Inst* vi = make(V, Op::Phi, IT_W);
-    addArg(vi, inc);
-    // a branch per check: bounds i < n of all lanes, then every array's
-    // vector within the page of the previous element, else the scalar step
-    Block* cur = V;
-    auto check = [&](Inst* ok) {
-      Block* next = blockAfter(cur);
-      condbr(cur, ok, next, H);
-      addArg(iv, vi);
-      cur = next;
+    L->term()->tgt[0] = E;
+    edge(L, E);
+    Inst* ei = make(E, Op::Phi, IT_W);
+    addArg(ei, inc);
+    auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
+    // the loop from block B at index vi, continuing to phi x of block back
+    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x) {
+      // a branch per check: bounds i < n of all lanes, then every array's
+      // vector within the page of the previous element, else the scalar step
+      Block* cur = B;
+      auto check = [&](Inst* ok) {
+        Block* next = blockAfter(cur);
+        condbr(cur, ok, next, H);
+        addArg(iv, vi);
+        cur = next;
+      };
+      for (Block* b : chain) {
+        Inst* t = b->term();
+        if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
+        Inst* c = t->args[0];
+        if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
+        Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+        check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
+      }
+      for (u32 j = 0; j < mem.n; j++) {
+        // the first lane of a load in H is what the scalar loop loads next
+        if (ff && mem[j].op->bb == H) continue;
+        const Mem& a = mem[aligned ? (u32)al : j];
+        bool seen = aligned && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
+        for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
+        if (seen) continue;
+        Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
+        Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
+        check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
+      }
+      // the body continues in the last check's block
+      Block* VB = cur;
+      Inst* got = nullptr;
+      Inst* all = body(VB, vi, got);
+      Inst* go = make(VB, Op::VAll, IT_W, all);
+      Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
+      // down to the aligned index (at least one element on)
+      if (al >= 0 && !aligned) {
+        Inst* m = misalign(VB, vn);
+        vn = make(VB, Op::Sub, IT_W, vn, S == 1 ? m : make(VB, Op::ShrL, IT_W, m, k(VB, S == 2 ? 1 : S == 4 ? 2 : 3)));
+      }
+      addArg(x, vn);
+      // a lane that stops: the scalar step at its index leaves the loop, as
+      // every lane before it continues on all conditions (no stores); the
+      // mask is computed again there, vector values stay in their block
+      Block* VX = blockAfter(VB);
+      condbr(VB, go, back, VX);
+      Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
+      Inst* j = make(VX, Op::Br, IT_VOID);
+      j->tgt[0] = H;
+      edge(VX, H);
+      addArg(iv, at);
     };
-    for (Block* b : chain) {
-      Inst* t = b->term();
-      if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
-      Inst* c = t->args[0];
-      if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
-      Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-      check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
-    }
-    for (u32 j = 0; j < mem.n; j++) {
-      // the first lane of a load in H is what the scalar loop loads next
-      if (ff && mem[j].op->bb == H) continue;
-      bool seen = false;
-      for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
-      if (seen) continue;
-      Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
-      Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
-      check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
-    }
-    // the body continues in the last check's block
-    Block* VB = cur;
-    Inst* got = nullptr;
-    Inst* all = body(VB, vi, got);
-    Inst* go = make(VB, Op::VAll, IT_W, all);
-    Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
-    addArg(vi, vn);
-    // a lane that stops: the scalar step at its index leaves the loop, as
-    // every lane before it continues on all conditions (no stores); the
-    // mask is computed again there, vector values stay in their block
-    Block* VX = blockAfter(VB);
-    condbr(VB, go, V, VX);
-    Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
-    Inst* j = make(VX, Op::Br, IT_VOID);
-    j->tgt[0] = H;
-    edge(VX, H);
-    addArg(iv, at);
+    if (al < 0) { loop(E, ei, false, E, ei); return; }
+    Block* VA = blockAfter(E), *VU = blockAfter(VA);
+    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VA, VU);
+    Inst* vi = make(VA, Op::Phi, IT_W);
+    addArg(vi, ei);
+    loop(VA, vi, true, VA, vi);
+    loop(VU, ei, false, E, ei);
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,

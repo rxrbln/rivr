@@ -528,6 +528,13 @@ Working end to end on all targets:
   iteration, so every load of the previous index has happened; a vector is
   only loaded within the page of that element (4 KiB, the smallest page of
   every target), so it never faults where the scalar loop would not.
+  Fixed width units peel for alignment as GCC does: the first array the
+  scalar loop surely loads at the next index (before any lane condition)
+  is read by aligned vectors, which never cross a page, in a loop without
+  its page check; a page-checked vector ahead of that loop continues at the
+  next aligned index (at least one element on, the lanes already tested
+  again), so short runs still take one vector and arrays whose elements
+  are not aligned stay in the page-checked loop.
   Units with partial vectors and first-faulting loads (SVE `ldff1`, RVV
   `vle*ff.v`) load
   the lanes below the bound (`VLen`), first-faulting (only the first lane
@@ -3280,7 +3287,9 @@ What the numbers show:
   MB/s.
 - Search loops reach a third to a half of gcc's: rivr checks the bound
   and the page for every vector, gcc peels to an aligned start (an
-  aligned vector never crosses a page) and counts the iterations; its
+  aligned vector never crosses a page) and counts the iterations (since
+  F31 rivr peels too and reaches gcc -O3: ascii 168375 against 159128,
+  valid ASCII 166743 against 169083 MB/s in one run); its
   `vpcmpltb` also takes the `& 0x80` into a signed compare. SVE's
   first-faulting search (`setffr`, `rdffr`) is slower than NEON's at 128
   bits.
@@ -3728,7 +3737,7 @@ size (lines of C++, estimates from the code they would extend):
 |---|-----|------:|----------------------|
 | F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
 | F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
-| F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) | 40-60 | UTF-8 ascii, valid ASCII 2.17x |
+| F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
 | F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) | 25-40 | Adler-32 sums native 1.44x, UTF-8 count native 1.40x |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
