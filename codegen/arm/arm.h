@@ -87,6 +87,13 @@ enum Op : u16 {
   VLDN, VSTN, VXTL, VXTN,
   VCMGT, ZCMPGT,             // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
   ZRED,                     // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
+  // interleaved structures of imm fields in v28.. (z28..), implicit: NEON
+  // ld2-4/st2-4 [n] (aux size | Q << 2), structure by structure into lane
+  // aux >> 2 with [n] post-incremented (d = n, aux size | lane << 2); SVE
+  // ld2b-ld4d/st2b-st4d like ZLD1 (aux size | governing p1 << 2)
+  VLDSEG, VSTSEG, VLDSEGL, VSTSEGL, ZLDSEG, ZSTSEG,
+  ZUNPK,                    // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
+  ZUZP1,                    // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
   ADRB, BRR,                // d = address of block sym / br to n
   P_CALLR, P_LAF,           // blr n / d = address of function sym
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,

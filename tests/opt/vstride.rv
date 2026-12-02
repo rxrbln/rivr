@@ -1,0 +1,273 @@
+// exit: 0
+// interleaved accesses: loads and stores of base + i * stride + field for
+// strides 2, 3 and 4 form groups, loaded or stored as whole structures per
+// lane (structure loads and stores of the unit, or the structure packed in
+// a lane and taken apart by shifts and masks); a group reading a gap at its
+// end leaves the last element to the scalar loop; arrays that overlap run
+// the scalar loop
+// ir-target: x64
+// ir: vload
+// ir: vstore
+fn ld2(*u8 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[2 * i] + (a[2 * i + 1] >> 1); }
+}
+// signed 16-bit fields, the middle one unused
+fn ld3s(*i32 y, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[3 * i] as i32 * 3 - a[3 * i + 2] as i32; }
+}
+// a gap at the end, as RGBA without alpha
+fn ld4g(*u16 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[4 * i] as u16 + 2 * a[4 * i + 1] as u16 + a[4 * i + 2] as u16; }
+}
+// from i0, the structures from the second element on
+fn ld2r(*u32 y, *u32 a, isize i0, isize n) {
+    for (isize i = i0; i < n; i += 1) { y[i] = a[2 * i + 1] - (a[2 * i + 2] >> 3); }
+}
+fn ld3b(*i16 y, *i8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[3 * i] as i16 + a[3 * i + 1] as i16 - a[3 * i + 2] as i16; }
+}
+fn ld4w(*u64 y, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[4 * i] + (a[4 * i + 3] << 1); }
+}
+fn gray2(*u8 y, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = ((a[2 * i] as u32 * 3 + a[2 * i + 1] as u32) >> 10) as u8; }
+}
+// RGB to two planes in 32-bit arithmetic, as libjpeg's
+fn ycc(*u8 yo, *u8 cb, *u8 rgb, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 r = rgb[3 * i] as i32;
+        i32 g = rgb[3 * i + 1] as i32;
+        i32 b = rgb[3 * i + 2] as i32;
+        yo[i] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
+        cb[i] = ((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16) as u8;
+    }
+}
+fn st2(*u8 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[2 * i] = a[i]; y[2 * i + 1] = a[i] + 1; }
+}
+fn st3(*u16 y, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[3 * i] = a[i]; y[3 * i + 1] = b[i]; y[3 * i + 2] = a[i] ^ b[i]; }
+}
+fn st4(*u8 y, *u8 r, *u8 g, isize i0, isize n) {
+    for (isize i = i0; i < n; i += 1) { y[4 * i] = r[i]; y[4 * i + 1] = g[i]; y[4 * i + 2] = r[i] + g[i]; y[4 * i + 3] = 255; }
+}
+// in place: each structure loaded before it is stored
+fn rot3(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u8 r = p[3 * i];
+        u8 g = p[3 * i + 1];
+        u8 b = p[3 * i + 2];
+        p[3 * i] = g;
+        p[3 * i + 1] = b;
+        p[3 * i + 2] = r;
+    }
+}
+// structures as wide as the lanes (units without narrower accesses)
+fn ld2h(*i32 y, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = a[2 * i] as i32 * 3 - a[2 * i + 1] as i32; }
+}
+fn st2h(*u16 y, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[2 * i] = a[i] as u16; y[2 * i + 1] = (a[i] >> 16) as u16 ^ 0x5a5a; }
+}
+// bytes of 32-bit values stored as structures of three
+fn st3w(*u8 y, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[3 * i] = (a[i] >> 3) as u8; y[3 * i + 1] = (a[i] >> 11) as u8; y[3 * i + 2] = (a[i] >> 19) as u8; }
+}
+// updates in place with a gap at the end: the scalar loop runs the last ones once
+fn acc4(*u16 y, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1) { y[i] = y[i] + a[4 * i] as u16 * 3 + a[4 * i + 1] as u16; }
+}
+// the second load reads the first store: the scalar order
+fn swp(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) { p[2 * i] = p[2 * i + 1]; p[2 * i + 1] = p[2 * i]; }
+}
+// a load of the next element after the store of the same array
+fn ahead(*u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1) { a[i] = b[i]; c[i] = a[i + 1]; }
+}
+
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() { 1 }
+
+fn i64 diff(*u8 a, *u8 b, isize n) {
+    i64 d = 0;
+    for (isize i = 0; i < n; i += 1) { d += (a[i] != b[i]) as i64; }
+    d
+}
+
+fn i64 main() {
+    [400]u8 a8;
+    [400]i8 s8;
+    [400]i16 a16;
+    [400]u16 u16s;
+    [400]u32 a32;
+    [400]u64 a64;
+    [800]u8 x;
+    [800]u8 r;
+    fn isize() unit = unity;
+    isize one = unit();
+    for (isize i = 0; i < 400; i += 1) {
+        a8[i] = (i * 37 + 11) as u8;
+        s8[i] = (i * 29 - 50) as i8;
+        a16[i] = (i * 2131 - 20000) as i16;
+        u16s[i] = (i * 40503 + 9) as u16;
+        a32[i] = (i as u32 * 0x9e3779b1) ^ (i as u32 << 7);
+        a64[i] = (i as u64 * 0x9e3779b97f4a7c15) ^ (i as u64 << 40);
+    }
+    a8[3] = 255; a8[4] = 255; a8[5] = 255;
+    fn(*u8, *u8, isize) k2 = ld2;
+    fn(*i32, *i16, isize) k3s = ld3s;
+    fn(*u16, *u8, isize) k4g = ld4g;
+    fn(*u32, *u32, isize, isize) k2r = ld2r;
+    fn(*i16, *i8, isize) k3b = ld3b;
+    fn(*u64, *u64, isize) k4w = ld4w;
+    fn(*u8, *u16, isize) kg2 = gray2;
+    fn(*u8, *u8, *u8, isize) kyc = ycc;
+    fn(*u8, *u8, isize) ks2 = st2;
+    fn(*u16, *u16, *u16, isize) ks3 = st3;
+    fn(*u8, *u8, *u8, isize, isize) ks4 = st4;
+    fn(*u8, isize) kr3 = rot3;
+    fn(*u8, isize) ksw = swp;
+    fn(*u8, *u8, *u8, isize) kah = ahead;
+    fn(*i32, *i16, isize) k2h = ld2h;
+    fn(*u16, *u32, isize) ks2h = st2h;
+    fn(*u16, *u8, isize) ka4 = acc4;
+    fn(*u8, *u32, isize) ks3w = st3w;
+    i64 bad = 0;
+    // every length up to 99: the vector loops, their remainders, none; the
+    // outputs compared as bytes, the ones past n untouched
+    for (isize n = 0; n < 100; n += 1) {
+        for (isize i0 = 0; i0 < 4; i0 += 3) {
+            for (isize k = 0; k < 18; k += 1) {
+                for (isize i = 0; i < 800; i += 1) { x[i] = (i * 5 + k) as u8; r[i] = x[i]; }
+                if k == 0 {
+                    k2(&x[0], &a8[0], n);
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; r[i] = a8[2 * i] + (a8[2 * i + 1] >> 1); }
+                } else if k == 1 {
+                    k3s(&x[0] as *i32, &a16[0], n);
+                    *i32 q = &r[0] as *i32;
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; q[i] = a16[3 * i] as i32 * 3 - a16[3 * i + 2] as i32; }
+                } else if k == 2 {
+                    k4g(&x[0] as *u16, &a8[0], n);
+                    *u16 q = &r[0] as *u16;
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        q[i] = a8[4 * i] as u16 + 2 * a8[4 * i + 1] as u16 + a8[4 * i + 2] as u16;
+                    }
+                } else if k == 3 {
+                    k2r(&x[0] as *u32, &a32[0], i0, n);
+                    *u32 q = &r[0] as *u32;
+                    for (isize j = i0; j < n; j += 1) { isize i = (j * one) / one; q[i] = a32[2 * i + 1] - (a32[2 * i + 2] >> 3); }
+                } else if k == 4 {
+                    k3b(&x[0] as *i16, &s8[0], n);
+                    *i16 q = &r[0] as *i16;
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        q[i] = s8[3 * i] as i16 + s8[3 * i + 1] as i16 - s8[3 * i + 2] as i16;
+                    }
+                } else if k == 5 {
+                    k4w(&x[0] as *u64, &a64[0], n);
+                    *u64 q = &r[0] as *u64;
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; q[i] = a64[4 * i] + (a64[4 * i + 3] << 1); }
+                } else if k == 6 {
+                    kg2(&x[0], &u16s[0], n);
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        r[i] = ((u16s[2 * i] as u32 * 3 + u16s[2 * i + 1] as u32) >> 10) as u8;
+                    }
+                } else if k == 7 {
+                    kyc(&x[0], &x[400], &a8[0], n);
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        i32 cr = a8[3 * i] as i32;
+                        i32 cg = a8[3 * i + 1] as i32;
+                        i32 cb = a8[3 * i + 2] as i32;
+                        r[i] = ((19595 * cr + 38470 * cg + 7471 * cb + 32768) >> 16) as u8;
+                        r[400 + i] = ((-11059 * cr - 21709 * cg + 32768 * cb + (128 << 16) + 32767) >> 16) as u8;
+                    }
+                } else if k == 8 {
+                    ks2(&x[0], &a8[0], n);
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; r[2 * i] = a8[i]; r[2 * i + 1] = a8[i] + 1; }
+                } else if k == 9 {
+                    ks3(&x[0] as *u16, &u16s[0], &u16s[100], n);
+                    *u16 q = &r[0] as *u16;
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        q[3 * i] = u16s[i];
+                        q[3 * i + 1] = u16s[100 + i];
+                        q[3 * i + 2] = u16s[i] ^ u16s[100 + i];
+                    }
+                } else if k == 10 {
+                    ks4(&x[0], &a8[0], &a8[100], i0, n);
+                    for (isize j = i0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        r[4 * i] = a8[i];
+                        r[4 * i + 1] = a8[100 + i];
+                        r[4 * i + 2] = a8[i] + a8[100 + i];
+                        r[4 * i + 3] = 255;
+                    }
+                } else if k == 11 {
+                    kr3(&x[i0], n);
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = 3 * ((j * one) / one) + i0;
+                        u8 t = r[i];
+                        r[i] = r[i + 1];
+                        r[i + 1] = r[i + 2];
+                        r[i + 2] = t;
+                    }
+                } else if k == 13 {
+                    k2h(&x[0] as *i32, &a16[0], n);
+                    *i32 q = &r[0] as *i32;
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; q[i] = a16[2 * i] as i32 * 3 - a16[2 * i + 1] as i32; }
+                } else if k == 14 {
+                    ks2h(&x[0] as *u16, &a32[0], n);
+                    *u16 q = &r[0] as *u16;
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        q[2 * i] = a32[i] as u16;
+                        q[2 * i + 1] = (a32[i] >> 16) as u16 ^ 0x5a5a;
+                    }
+                } else if k == 16 {
+                    ks3w(&x[0], &a32[0], n);
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        r[3 * i] = (a32[i] >> 3) as u8;
+                        r[3 * i + 1] = (a32[i] >> 11) as u8;
+                        r[3 * i + 2] = (a32[i] >> 19) as u8;
+                    }
+                } else if k == 15 {
+                    ka4(&x[0] as *u16, &a8[0], n);
+                    *u16 q = &r[0] as *u16;
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; q[i] = q[i] + a8[4 * i] as u16 * 3 + a8[4 * i + 1] as u16; }
+                } else if k == 12 {
+                    // stores the loads of the same array see: the scalar order
+                    ksw(&x[i0], n);
+                    kah(&x[200], &a8[0], &x[600], n);
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = 2 * ((j * one) / one) + i0;
+                        r[i] = r[i + 1];
+                        r[i + 1] = r[i];
+                    }
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        r[200 + i] = a8[i];
+                        r[600 + i] = r[200 + i + 1];
+                    }
+                } else {
+                    // overlapping arrays: the output inside the input
+                    k2(&x[i0 + 1], &x[0], n);
+                    ks2(&x[400 + i0], &x[401], n);
+                    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; r[i0 + 1 + i] = r[2 * i] + (r[2 * i + 1] >> 1); }
+                    for (isize j = 0; j < n; j += 1) {
+                        isize i = (j * one) / one;
+                        u8 v = r[401 + i];
+                        r[400 + i0 + 2 * i] = v;
+                        r[400 + i0 + 2 * i + 1] = v + 1;
+                    }
+                }
+                bad += diff(&x[0], &r[0], 800);
+            }
+        }
+    }
+    bad
+}

@@ -19,6 +19,7 @@ static const char* names[OP_COUNT] = {
   "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
   "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v", "cmgt.v", "cmpgt.z", "red.z",
+  "ldseg.v", "stseg.v", "ldsegl.v", "stsegl.v", "ldseg.z", "stseg.z", "unpk.z", "uzp1.z",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
@@ -54,6 +55,8 @@ ARM::ARM() {
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
+  vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
+  vec.splatLocal = true;
   for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;   // R_AARCH64_ABS32
@@ -98,6 +101,13 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     for (u32 k = 0; k < 8; k++) defs.push(X0 + k);
     for (u32 k = 0; k < 8; k++) defs.push(V0 + k);
     clobber = true;
+    break;
+  // structures in v28..: loads define them (lane loads keep the other lanes), stores read them
+  case VLDSEG: case ZLDSEG: case VLDSEGL: case VSTSEG: case ZSTSEG: case VSTSEGL:
+    for (u32 k = 0; k < (u32)m.imm; k++) {
+      if (m.op == VLDSEG || m.op == ZLDSEG || m.op == VLDSEGL) defs.push(V0 + 28 + k);
+      if (m.op != VLDSEG && m.op != ZLDSEG) uses.push(V0 + 28 + k);
+    }
     break;
   case SVC:
     for (u32 k = 0; k < m.aux; k++) uses.push(X0 + k);
@@ -327,7 +337,7 @@ struct A64Emitter : Emitter {
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VSHRN: b32(0x0F0C8400 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // SVE, p0 governing
-    case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5); break;
+    case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5 | m.aux); break;  // aux 1: p1
     case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;
     case CNTV: b32(0x0420E3E0 | (u32)m.imm << 22 | E(m.r[0])); break;
     case CNTP: b32(0x25208000 | (u32)m.imm << 22 | E(m.r[0])); break;
@@ -350,6 +360,30 @@ struct A64Emitter : Emitter {
       ldst(m, (m.op == VSTN ? sto : ld)[k], m.aux, m.op == VSTN);
       break;
     }
+    // ld2-4/st2-4 into v28..: opcodes 1000, 0100, 0000
+    case VLDSEG: case VSTSEG: {
+      static const u32 opc[5] = {0, 0, 0x8000, 0x4000, 0};
+      b32((m.op == VLDSEG ? 0x0C400000u : 0x0C000000u) | (m.aux >> 2 & 1) << 30 | opc[m.imm] | (m.aux & 3) << 10 | E(m.r[0]) << 5 | 28);
+      break;
+    }
+    // one structure into lane aux >> 2, post-indexed by its bytes: opcode
+    // size class << 1 | (3 or 4 fields), R for 2 or 4 fields; the lane in Q:S:size
+    case VLDSEGL: case VSTSEGL: {
+      u32 s = m.aux & 3, l = m.aux >> 2, n = (u32)m.imm, ix = l << s;
+      u32 f = (m.op == VLDSEGL ? 0x0DDF0000u : 0x0D9F0000u) | (n % 2 == 0 ? 1u << 21 : 0u) | (s << 1 | (n >= 3)) << 13;
+      b32(f | (ix >> 3) << 30 | (ix >> 2 & 1) << 12 | (ix & 3) << 10 | E(m.r[m.nd]) << 5 | 28);
+      break;
+    }
+    // [xn, xm, lsl #size] (index) or [xn, #0]; governed by p0 or p1
+    case ZLDSEG: case ZSTSEG: {
+      bool st = m.op == ZSTSEG;
+      u32 f = (st ? 0xE4000000u : 0xA4000000u) | (m.aux & 3) << 23 | ((u32)m.imm - 1) << 21 | (m.aux >> 2) << 10 | E(m.r[0]) << 5 | 28;
+      if (m.index) b32(f | (st ? 0x6000u : 0xC000u) | E(m.r[m.index]) << 16);
+      else b32(f | (st ? 0x10E000u : 0xE000u));
+      break;
+    }
+    case ZUNPK: b32((m.aux ? 0x05303800u : 0x05323800u) | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ZUZP1: b32(0x05206800u | (u32)m.imm << 22 | E(m.r[1]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VXTL: b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | 1u << (19 + (u32)m.imm) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZRED: {

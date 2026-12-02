@@ -28,7 +28,7 @@ struct Vectorizer {
   u8 lane = IT_VOID;  // vector type of the loop
   u32 S = 0;          // lane bytes
   u8 flane = IT_VOID; // float loops: the lane type of their accesses
-  struct Mem { Inst* op; Inst* base; i64 disp; u32 sz; };  // sz: element bytes
+  struct Mem { Inst* op; Inst* base; i64 disp; u32 sz; u32 st = 1; };  // sz: element bytes, st: elements per step
   Vec<Mem> mem;           // loads and stores in body order
   Vec<u8> role;           // by id: 1 lane value, 2 address, 3 increment
   Vec<Inst*> vmap, splats, inG;  // by original id
@@ -47,6 +47,16 @@ struct Vectorizer {
   Block* bodyB = nullptr;
   Inst* bodyIdx = nullptr, *bodyScaled[4] = {};  // by log2 element bytes
   Vec<Mem> bodyAddr;
+  // interleaved groups (Nuzman, Rosen and Zaks, "Auto-vectorization of
+  // interleaved data for SIMD", PLDI 2006): accesses base + iv * st * sz +
+  // start + pos * sz, a structure per lane; seg: the unit's structure loads
+  // and stores, else the structure packed in each lane, its fields by shifts
+  struct Group { Inst* base; i64 start; u32 sz, st, used; bool store, seg, sign; Inst *first, *last, *v; };
+  Vec<Group> groups;
+  Vec<u32> grp;            // by mem index: its group, ~0u none
+  u32 tail = 0;            // elements past each vector a group's loads read
+  Inst* fieldMask[4] = {}; // by log2 field bytes
+  Vec<u8> remat;           // by id: an invariant splat at each use, not before the loop
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -87,6 +97,44 @@ struct Vectorizer {
       if (!invariant(b) || !index(t, sz, disp)) continue;
       role[a->id] = 2;
       base = b;
+      return true;
+    }
+    return false;
+  }
+  // t = m * iv + c of sums, differences, constant products and shifts
+  bool affine(Inst* t, u64& m, u64& c, u32 depth = 8) {
+    if (t == iv) { m = 1; c = 0; return true; }
+    if (t->op == Op::Const) { m = 0; c = (u64)t->imm; return true; }
+    if (!depth || !inLoop(t) || t->ty != IT_W) return false;
+    u64 m0, c0, m1, c1;
+    if (t->op == Op::Shl) {
+      if (t->args[1]->op != Op::Const || (u64)t->args[1]->imm > 8 || !affine(t->args[0], m0, c0, depth - 1)) return false;
+      m = m0 << t->args[1]->imm;
+      c = c0 << t->args[1]->imm;
+    } else if (t->op == Op::Add || t->op == Op::Sub || t->op == Op::Mul) {
+      if (!affine(t->args[0], m0, c0, depth - 1) || !affine(t->args[1], m1, c1, depth - 1)) return false;
+      if (t->op == Op::Mul && m0 && m1) return false;
+      m = t->op == Op::Mul ? m0 * c1 + m1 * c0 : t->op == Op::Add ? m0 + m1 : m0 - m1;
+      c = t->op == Op::Mul ? c0 * c1 : t->op == Op::Add ? c0 + c1 : c0 - c1;
+    } else {
+      return false;
+    }
+    if (role[t->id] != 3) role[t->id] = 2;
+    return true;
+  }
+  // address = base + iv * st * sz + disp, st from 1 to 8 elements
+  bool strided(Inst* a, u32 sz, Inst*& base, i64& disp, u32& st) {
+    disp = 0;
+    while (a->op == Op::Add && a->args[1]->op == Op::Const && inLoop(a)) { disp += a->args[1]->imm; role[a->id] = 2; a = a->args[0]; }
+    if (a->op != Op::Add || !inLoop(a)) return false;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* t = a->args[k], *b = a->args[1 - k];
+      u64 m, c;
+      if (!invariant(b) || !affine(t, m, c) || m % sz || m / sz < 1 || m / sz > 8) continue;
+      role[a->id] = 2;
+      base = b;
+      disp += (i64)c;
+      st = (u32)(m / sz);
       return true;
     }
     return false;
@@ -269,7 +317,7 @@ struct Vectorizer {
     flane = fl;
     if (m->size > M.wordBits / 8 && !isFloatTy(ty)) return false;
     Mem a{m, nullptr, 0, m->size};
-    if (!address(m->args[0], m->size, a.base, a.disp)) return false;
+    if (!address(m->args[0], m->size, a.base, a.disp) && !strided(m->args[0], m->size, a.base, a.disp, a.st)) return false;
     mem.push(a);
     return true;
   }
@@ -278,9 +326,9 @@ struct Vectorizer {
   // the lane ops of the body under lane type lane
   bool opsFit() {
     if (!U.caps[lane - IT_V8]) return false;
-    if (!redsFit()) return false;
-    for (const Mem& m : mem)
-      if (m.sz != S && !(caps() & VC_WIDEN)) return false;
+    if (!redsFit() || !groupsFit()) return false;
+    for (u32 j = 0; j < mem.n; j++)
+      if (mem[j].sz != S && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg)) return false;
     for (Inst* x : B->insts)
       if (!x->dead && role[x->id] == 1 && !laneOp(x)) return false;
     return true;
@@ -295,11 +343,58 @@ struct Vectorizer {
     }
     u32 widest = 0;
     for (const Mem& m : mem) widest = m.sz > widest ? m.sz : widest;
+    for (const Group& g : groups) widest = !g.seg && g.st * g.sz > widest ? g.st * g.sz : widest;
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
       if (lanesFit(S) && opsFit()) return true;
     }
     return false;
+  }
+
+  // strided accesses of an array, stride and kind form groups from their
+  // lowest offset on, within a structure of st elements; stores write every
+  // field once. Loads that read a gap at the end leave one element more.
+  bool interleave() {
+    grp.resize(mem.n);
+    grp.fill(~0u);
+    auto like = [&](const Mem& a, const Mem& b) {
+      return a.base == b.base && a.st == b.st && a.sz == b.sz && (a.op->op == Op::Store) == (b.op->op == Op::Store);
+    };
+    for (u32 i = 0; i < mem.n; i++) {
+      while (mem[i].st > 1 && grp[i] == ~0u) {
+        u32 lo = i;
+        for (u32 j = 0; j < mem.n; j++)
+          if (grp[j] == ~0u && like(mem[i], mem[j]) && mem[j].disp < mem[lo].disp) lo = j;
+        const Mem& s = mem[lo];
+        Group g{s.base, s.disp, s.sz, s.st, 0, s.op->op == Op::Store, U.seg >= s.st, false, nullptr, nullptr, nullptr};
+        for (u32 j = 0; j < mem.n; j++) {
+          i64 d = mem[j].disp - g.start;
+          if (grp[j] != ~0u || !like(s, mem[j]) || d >= (i64)(g.st * g.sz) || d % g.sz) continue;
+          u32 bit = 1u << (d / g.sz);
+          if (g.store && (g.used & bit)) return false;
+          g.used |= bit;
+          g.sign |= mem[j].op->sign;
+          if (!g.first) g.first = mem[j].op;
+          g.last = mem[j].op;
+          grp[j] = groups.n;
+        }
+        if (g.store && g.used != (1u << g.st) - 1) return false;
+        if (!g.store && !(g.seg && U.segUsed) && !(g.used >> (g.st - 1))) tail = 1;
+        groups.push(g);
+      }
+    }
+    return true;
+  }
+  // packed structures: a power of two of bytes in each lane, fields taken
+  // apart by shifts and masks, or put together by masks, shifts and or
+  bool groupsFit() {
+    u32 c = caps();
+    for (const Group& g : groups) {
+      u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
+      if (g.seg) continue;
+      if (isVecFloat(lane) || (w & (w - 1)) || w > S || (w < S && !(c & VC_WIDEN)) || (c & need) != need) return false;
+    }
+    return true;
   }
 
   // r = phi(init, r op x) or phi(init, ext(r op x)): r feeds only its op in
@@ -440,7 +535,7 @@ struct Vectorizer {
     // outside the loop are depth limited
     for (Inst* x : B->insts)
       if (!x->dead) range(x);
-    return chooseLane();
+    return interleave() && chooseLane();
   }
 
   // --- transformation ---
@@ -483,6 +578,7 @@ struct Vectorizer {
     return y;
   }
   Inst* splat(Inst* x) {
+    if (x->id < remat.n && remat[x->id]) return make(curB, Op::VSplat, lane, use(x, curB));
     if (!splats[x->id]) splats[x->id] = make(G, Op::VSplat, lane, use(x, G));
     return splats[x->id];
   }
@@ -500,6 +596,7 @@ struct Vectorizer {
   Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, lg(sz))); }
   // the address of m's element idx + off; in a body once per array
   Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
+    if (m.st > 1 && idx) return saddr(b, m.base, m.st * m.sz, m.disp, idx, off);
     i64 disp = m.disp + off * (i64)m.sz;
     if (!idx) {
       Inst* a = use(m.base, b);
@@ -519,6 +616,37 @@ struct Vectorizer {
     for (const Mem& m : mem) if (m.op == x) return &m;
     fatal("internal: vectorizer access missing");
   }
+  // base + (idx + off) * bytes + disp, elements of bytes bytes apart
+  Inst* saddr(Block* b, Inst* base, u32 bytes, i64 disp, Inst* idx, i64 off) {
+    Inst* a = make(b, Op::Add, IT_W, use(base, b), make(b, Op::Mul, IT_W, idx, k(b, bytes)));
+    disp += off * (i64)bytes;
+    return disp ? make(b, Op::Add, IT_W, a, k(b, disp)) : a;
+  }
+  // the bytes of cnt elements of m
+  Inst* extent(Block* b, Inst* cnt, const Mem& m) { return m.st > 1 ? make(b, Op::Mul, IT_W, cnt, k(b, m.st * m.sz)) : scaled(b, cnt, m.sz); }
+  u32 memIdx(Inst* x) { return (u32)(find(x) - &mem[0]); }
+  // where the vector body accesses mem[j]: a group's loads at its first
+  // member, its stores at its last
+  u32 vpos(u32 j) {
+    if (grp[j] == ~0u) return j;
+    const Group& g = groups[grp[j]];
+    return memIdx(g.store ? g.last : g.first);
+  }
+  static i64 floorDiv(i64 a, i64 b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+  // store s and access o of one array, both B bytes per iteration: o of
+  // iteration i + d overlaps s of iteration i for d * B in (ds - do - szo,
+  // ds - do + szs); vectors keep that order for d < 0 only with o first,
+  // the body's order for d = 0, no order for d > 0 or of two stores
+  bool sameArray(u32 s, u32 o) {
+    const Mem& q = mem[s], &p = mem[o];
+    i64 B = (i64)(q.st * q.sz);
+    if (B != (i64)(p.st * p.sz)) return false;
+    i64 lo = floorDiv(q.disp - p.disp - (i64)p.sz, B) + 1, hi = -floorDiv(p.disp - q.disp - (i64)q.sz, B) - 1;
+    if (lo > hi) return true;
+    bool before = vpos(o) < vpos(s);
+    if (p.op->op == Op::Store) return lo == 0 && hi == 0 && !before;
+    return hi <= 0 && (lo == 0 || before) && (hi < 0 || before == (o < s));
+  }
 
   // store and access pairs: false if a dependence makes vectorizing wrong;
   // with emit, the runtime checks of overlaps and alignment
@@ -530,26 +658,32 @@ struct Vectorizer {
         const Mem& q = mem[s], &p = mem[o];
         bool st = p.op->op == Op::Store, seen = false;
         if (o == s || (st && o < s)) continue;
-        // one check per pair of distinct arrays
-        for (u32 e = 0; e < o && !seen; e++)
-          seen = e != s && mem[e].base == p.base && mem[e].disp == p.disp && (mem[e].op->op == Op::Store) == st;
-        for (u32 e = 0; e < s && !seen; e++)
-          seen = mem[e].op->op == Op::Store && mem[e].base == q.base && mem[e].disp == q.disp;
-        if (seen) continue;
+        // a store reaching another iteration's access of the same array
         if (q.base == p.base) {
-          // a store ahead of a load of the same array feeds later elements
-          if (q.sz != p.sz) return false;
-          if (q.disp == p.disp) continue;
-          if (st || q.disp > p.disp) return false;
+          if (!sameArray(s, o)) return false;
           continue;
         }
+        // one check per pair of distinct arrays, a group's members as one
+        auto same = [&](u32 a, u32 b) {
+          if (grp[a] != ~0u || grp[b] != ~0u) return grp[a] == grp[b];
+          return mem[a].base == mem[b].base && mem[a].disp == mem[b].disp && mem[a].sz == mem[b].sz;
+        };
+        for (u32 e = 0; e < o && !seen; e++)
+          seen = e != s && same(e, o) && (mem[e].op->op == Op::Store) == st;
+        for (u32 e = 0; e < s && !seen; e++)
+          seen = mem[e].op->op == Op::Store && same(e, s);
+        if (seen) continue;
         if ((q.base->op == Op::Slot && p.base->op == Op::Slot) || !emit) continue;
         Inst* cnt = make(G, Op::Sub, IT_W, use(n, G), use(i0, G));
-        if (q.sz != p.sz) {
-          // elements of other sizes: the bytes from i0 on do not overlap,
-          // qa < pa + ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
-          Inst* qa = addr(G, q, use(i0, G)), *pa = addr(G, p, use(i0, G));
-          Inst* eq = scaled(G, cnt, q.sz), *ep = scaled(G, cnt, p.sz);
+        if (q.sz != p.sz || q.st > 1 || p.st > 1) {
+          // elements of other sizes or strides (groups from their start): the
+          // bytes from i0 on do not overlap, qa < pa + ep and pa < qa + eq, as
+          // qa - pa + eq - 1 <u eq + ep - 1
+          Mem gq = q, gp = p;
+          if (grp[s] != ~0u) gq.disp = groups[grp[s]].start;
+          if (grp[o] != ~0u) gp.disp = groups[grp[o]].start;
+          Inst* qa = addr(G, gq, use(i0, G)), *pa = addr(G, gp, use(i0, G));
+          Inst* eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
           Inst* d = make(G, Op::Add, IT_W, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
           unsafe.push(make(G, Op::LtU, IT_W, d, make(G, Op::Sub, IT_W, make(G, Op::Add, IT_W, eq, ep), k(G, 1))));
           continue;
@@ -566,8 +700,9 @@ struct Vectorizer {
     }
     // the first vector of every array aligned; full vectors keep it so
     if (emit && U.align)
-      for (const Mem& m : mem)
-        unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, addr(G, m, use(i0, G)), k(G, U.align - 1)), k(G, 0)));
+      for (u32 j = 0; j < mem.n; j++)
+        if (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start)
+          unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, addr(G, mem[j], use(i0, G)), k(G, U.align - 1)), k(G, 0)));
     return true;
   }
 
@@ -575,36 +710,68 @@ struct Vectorizer {
     Vec<Inst*> none;
     if (!checks(false, none)) return false;
     // vector registers: the peak of lane values live in the body, the splats
-    // live throughout, two for temporaries of the selected instructions
-    Vec<u32> last;
+    // live throughout, two for temporaries of the selected instructions;
+    // groups load their fields at the first member (packed structures live
+    // to the last), store them at the last
+    u32 nb = B->insts.n;
+    Vec<u32> last, at, born, dies;
     last.resize(f->nextId);
-    last.fill(0);
-    Vec<u8> inv;
+    last.fill(~0u);
+    at.resize(f->nextId);
+    for (u32 j = 0; j < nb; j++) at[B->insts[j]->id] = j;
+    born.resize(nb + 1);
+    dies.resize(nb + 1);
+    Vec<u32> inv;  // uses of invariant operands
+    Vec<Inst*> invs;
     inv.resize(f->nextId);
-    u32 splatsNeeded = 0, peak = 0, live = 0;
-    for (u32 j = 0; j < B->insts.n; j++) {
+    u32 splatsNeeded = 0, peak = 0, live = 0, maxInv = 0;
+    for (u32 j = 0; j < nb; j++) {
       Inst* x = B->insts[j];
       if (x->dead || !(role[x->id] == 1 || x->op == Op::Store)) continue;
       if (x->op == Op::ZExt && !extIsLane(x)) splatsNeeded++;
       bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR ||
                    x->op == Op::SExt || x->op == Op::ZExt;
-      u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n;
+      u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n, p = j;
+      if (x->op == Op::Store && grp[memIdx(x)] != ~0u) p = at[groups[grp[memIdx(x)]].last->id];
+      u32 ninv = 0;
       for (u32 a = first; a < end; a++) {
         Inst* y = x->args[a];
         if (mulShift(x) >= 0 && y->op == Op::Const) continue;
-        if (laneValue(y)) last[y->id] = j;
-        else if (!inv[y->id]) { inv[y->id] = 1; splatsNeeded++; }
+        if (laneValue(y)) last[y->id] = last[y->id] == ~0u || p > last[y->id] ? p : last[y->id];
+        else {
+          ninv++;
+          if (!inv[y->id]++) { invs.push(y); splatsNeeded++; }
+        }
       }
+      maxInv = ninv > maxInv ? ninv : maxInv;
     }
-    for (u32 j = 0; j < B->insts.n; j++) {
+    for (u32 j = 0; j < nb; j++) {
       Inst* x = B->insts[j];
-      if (x->dead) continue;
-      if (laneValue(x) && role[x->id] != 2) live++;
-      if (live > peak) peak = live;
-      for (Inst* y : x->args)
-        if (laneValue(y) && last[y->id] == j) { live--; last[y->id] = ~0u; }
+      if (x->dead || !laneValue(x) || role[x->id] == 2) continue;
+      u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
+      born[g != ~0u && groups[g].seg ? at[groups[g].first->id] : j]++;
+      dies[last[x->id] == ~0u ? nb : last[x->id]]++;
     }
-    return peak + splatsNeeded + 2 + reds.n <= U.regs;
+    for (const Group& g : groups)
+      if (!g.seg) {
+        splatsNeeded++;
+        if (!g.store) { born[at[g.first->id]]++; dies[at[g.last->id]]++; }
+      }
+    for (u32 j = 0; j < nb; j++) {
+      live += born[j];
+      if (live > peak) peak = live;
+      live -= dies[j];
+    }
+    u32 need = peak + splatsNeeded + 2 + reds.n;
+    if (need <= U.regs) return true;
+    // vector values do not spill: splats of the invariants used least are
+    // made again at each use (rematerialized), a register only there
+    u32 over = need + maxInv - U.regs;
+    if (!U.splatLocal || over > invs.n) return false;
+    msort(invs, [&](Inst* a, Inst* b) { return inv[a->id] < inv[b->id]; });
+    remat.resize(f->nextId);
+    for (u32 j = 0; j < over; j++) remat[invs[j]->id] = 1;
+    return true;
   }
 
   // the vector form of lane operation x in block b
@@ -698,12 +865,77 @@ struct Vectorizer {
     return v;
   }
 
+  // a group member of the body: the structures loaded at the first, a field
+  // from them; stored at the last member
+  void member(Block* b, Inst* x, Inst* idx, i64 off, Inst* vl) {
+    u32 mi = memIdx(x);
+    Group& g = groups[grp[mi]];
+    u32 w = 8 * g.sz, whole = g.st * w, bits = 8 * S;
+    auto at = [&](u32 pos) { return w * (M.bigEndian ? g.st - 1 - pos : pos); };
+    auto mask = [&]() -> Inst* {
+      Inst*& m = fieldMask[lg(g.sz)];
+      if (!m) m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << w) - 1)));
+      return m;
+    };
+    if (x->op == Op::Load) {
+      u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
+      if (x == g.first) {
+        g.v = make(b, Op::VLoad, lane, saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl);
+        g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
+        g.v->imm = g.seg ? g.st : 0;
+      }
+      Inst* v = g.v;
+      if (g.seg) {
+        v = make(b, Op::VField, lane, g.v);
+        v->imm = pos;
+        v->size = (u8)g.sz;
+        v->sign = x->sign;
+      } else if (x->sign) {
+        // up to the lane's top, arithmetically back
+        u32 up = bits - at(pos) - w;
+        if (up) v = make(b, Op::Shl, lane, v, k(b, up));
+        if (bits > w) v = make(b, Op::ShrA, lane, v, k(b, bits - w));
+      } else {
+        // down, masked unless the top of the structure
+        if (at(pos)) v = make(b, Op::ShrL, lane, v, k(b, at(pos)));
+        if (at(pos) + w < whole) v = make(b, Op::And, lane, v, mask());
+      }
+      vmap[x->id] = v;
+      return;
+    }
+    if (x != g.last) return;
+    Vec<Inst*> fs;
+    fs.resize(g.st);
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == grp[mi]) fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
+    Inst* a = saddr(b, g.base, g.st * g.sz, g.start, idx, off), *v = nullptr;
+    if (g.seg) {
+      Inst* st = make(b, Op::VStore, IT_VOID, a);
+      for (Inst* y : fs) addArg(st, y);
+      addArg(st, vl);
+      st->imm = g.st;
+      st->size = (u8)g.sz;
+      return;
+    }
+    // the fields masked (the top one truncated or shifted out), shifted and or'ed
+    for (u32 pos = 0; pos < g.st; pos++) {
+      Inst* y = fs[pos];
+      if (at(pos) + w < whole) y = make(b, Op::And, lane, y, mask());
+      if (at(pos)) y = make(b, Op::Shl, lane, y, k(b, at(pos)));
+      v = v ? make(b, Op::Or, lane, v, y) : y;
+    }
+    Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
+    st->size = (u8)(g.st * g.sz);
+  }
+
   // one vector of the body for elements idx + off of vl lanes
   void body(Block* b, Inst* idx, i64 off, Inst* vl) {
     curB = b;
     for (Inst* x : B->insts) {
       if (x->dead) continue;
-      if (x->op == Op::Load) {
+      if ((x->op == Op::Load || x->op == Op::Store) && grp[memIdx(x)] != ~0u) {
+        member(b, x, idx, off, vl);
+      } else if (x->op == Op::Load) {
         const Mem& m = *find(x);
         Inst* v = make(b, Op::VLoad, lane, addr(b, m, idx, off), vl);
         v->size = (u8)m.sz;
@@ -734,8 +966,10 @@ struct Vectorizer {
     }
   }
 
-  // whether elements i .. i + count - 1 exist, as the scalar loop counts
+  // whether elements i .. i + count - 1 exist, as the scalar loop counts, and
+  // the tail's elements after them (at least one: count 0)
   Inst* fits(Block* b, Inst* i, u32 count) {
+    if (tail) count += count ? tail : tail + 1;
     if (!count) return make(b, cmp->op, IT_W, i, use(n, b));
     return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(b, Op::Add, IT_W, i, k(b, count)), use(n, b));
   }
@@ -746,9 +980,10 @@ struct Vectorizer {
   void loop(Block*& cur, Inst*& i, u32 copies) {
     u32 lanes = U.bytes / S;
     // with exact lengths the step is a whole vector: the index does not
-    // wait for the length of the previous step
+    // wait for the length of the previous step (with a tail the scalar loop
+    // continues from the last index)
     Inst* step = nullptr;
-    if (!copies && U.exact) { step = make(cur, Op::VLanes, IT_W); step->imm = S; }
+    if (!copies && U.exact && !tail) { step = make(cur, Op::VLanes, IT_W); step->imm = S; }
     Block* b = block(), *exit = block();
     condbr(cur, fits(cur, i, copies * lanes), b, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
@@ -764,7 +999,8 @@ struct Vectorizer {
       vl = k(b, lanes);
       for (u32 j = 0; j < copies; j++) body(b, vi, (i64)j * lanes, vl);
     } else {
-      vl = make(b, Op::VLen, IT_W, make(b, Op::Sub, IT_W, use(n, b), vi));
+      Inst* end = tail ? make(b, Op::Sub, IT_W, use(n, b), k(b, tail)) : use(n, b);
+      vl = make(b, Op::VLen, IT_W, make(b, Op::Sub, IT_W, end, vi));
       vl->imm = S;
       body(b, vi, 0, vl);
     }
@@ -825,16 +1061,24 @@ struct Vectorizer {
       if (U.partial && !reds.n) {
         Block* t = block(), *exit = block();
         condbr(cur, fits(cur, i, 0), t, exit);
-        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, use(n, t), i));
+        Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
+        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
         vl->imm = S;
         body(t, i, 0, vl);
         br(t, exit);
         cur = exit;
+        // with a tail the scalar loop continues past the partial vector
+        if (tail) {
+          Inst* e = make(exit, Op::Phi, IT_W);
+          addArg(e, i);
+          addArg(e, end);
+          i = e;
+        }
       }
     }
     // the scalar loop finishes fixed width loops, partial vectors the others;
     // reductions combine the lanes and the initial value there
-    Block* after = U.partial && (!U.bytes || !reds.n) ? X : H;
+    Block* after = U.partial && (!U.bytes || !reds.n) && !tail ? X : H;
     Vec<Inst*> result;
     for (Red& r : reds) {
       Inst* v = r.acc;

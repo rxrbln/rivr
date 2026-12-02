@@ -61,6 +61,8 @@ enum Op : u16 {
   // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
   // from a general register
   VREDSUM_VS, VREDAND_VS, VREDOR_VS, VREDXOR_VS, VMV_S_X, VMV_X_S,
+  // strided: d, base, stride / base, value, stride
+  VLSE8, VLSE16, VLSE32, VLSE64, VSSE8, VSSE16, VSSE32, VSSE64,
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
@@ -73,8 +75,8 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty
 
 // F_R1: R-type with one source and a fixed rs2 field
 // F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
-// F_VM a mask unary (vs1 field fixed in rs2)
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4 };
+// F_VM a mask unary (vs1 field fixed in rs2), F_VLS/F_VSS strided loads and stores (stride rs2 last)
+enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4, F_VLS, F_VSS };
 // optional extensions
 enum Ext : u32 { EXT_ZBA = 1u << 0, EXT_ZBB = 1u << 1, EXT_V = 1u << 2, EXT_ZVBB = 1u << 3, EXT_C = 1u << 4 };
 

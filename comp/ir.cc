@@ -16,6 +16,7 @@ static const char* opNames[] = {
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
   "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes", "vred",
   "prefetch",
+  "vfield",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -319,7 +320,9 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           else fprintf(out, " %lld", (long long)i->imm);
           break;
         case Op::IToF: case Op::FToI: case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
-        case Op::VLoad: if (i->aux == 1) fprintf(out, ".ff"); break;
+        case Op::VLoad: if (i->aux == 1) fprintf(out, ".ff"); if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm); break;
+        case Op::VStore: if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm); break;
+        case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
         case Op::Arg: fprintf(out, " %lld", (long long)i->imm); if (i->aux) fprintf(out, ".w%u", i->aux - 1); break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;

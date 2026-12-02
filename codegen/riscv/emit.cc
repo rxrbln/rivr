@@ -71,6 +71,8 @@ const OpInfo info[OP_COUNT] = {
   {"vmslt.vv", F_V, 0x57, 0, 0x1B},
   {"vredsum.vs", F_V, 0x57, 2, 0x00}, {"vredand.vs", F_V, 0x57, 2, 0x01}, {"vredor.vs", F_V, 0x57, 2, 0x02},
   {"vredxor.vs", F_V, 0x57, 2, 0x03}, {"vmv.s.x", F_VU, 0x57, 6, 0x10}, {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
+  {"vlse8.v", F_VLS, 0x07, 0, 0}, {"vlse16.v", F_VLS, 0x07, 5, 0}, {"vlse32.v", F_VLS, 0x07, 6, 0}, {"vlse64.v", F_VLS, 0x07, 7, 0},
+  {"vsse8.v", F_VSS, 0x27, 0, 0}, {"vsse16.v", F_VSS, 0x27, 5, 0}, {"vsse32.v", F_VSS, 0x27, 6, 0}, {"vsse64.v", F_VSS, 0x27, 7, 0},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
   {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
@@ -100,6 +102,8 @@ bool RISCV::enableExt(std::string_view name) {
     vec.partial = true;
     vec.ff = true;
     vec.regs = 31;
+    vec.seg = 8;  // strided vlse and vsse per field
+    vec.segUsed = true;
     for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
@@ -466,6 +470,9 @@ struct RvEmitter : Emitter {
     // unit stride, unmasked
     case F_VL: b32(1u << 25 | (u32)in.rs2 << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
     case F_VS: b32(1u << 25 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
+    // mop 2: strided by rs2
+    case F_VLS: b32(1u << 27 | 1u << 25 | (m.r[2] & 31) << 20 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | in.opc); break;
+    case F_VSS: b32(1u << 27 | 1u << 25 | (m.r[2] & 31) << 20 | (m.r[0] & 31) << 15 | (u32)in.f3 << 12 | (m.r[1] & 31) << 7 | in.opc); break;
     case F_V: {
       // vi forms take a 5-bit immediate, vror.vi bit 5 of its count in bit 26
       u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
