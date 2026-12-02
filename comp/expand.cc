@@ -171,30 +171,73 @@ struct Expander {
     }
     return acc ? acc : k(0);
   }
+  // a product with a constant as shifts and adds where they are cheaper, or null
+  Inst* mulK(Inst* x, u64 c) {
+    if (has(FT_MUL) && !M.mulDigits && !M.shAdd) return nullptr;
+    return mulConst(x, c, has(FT_MUL) ? M.mulDigits : 4, M.shAdd);
+  }
+
+  // a constant divisor's quotient or remainder by shifts or a
+  // multiplication, null for other divisors
+  Inst* divConst(Inst* i) {
+    Inst* a = i->args[0], *b = i->args[1];
+    bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
+    u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
+    if (!c) return nullptr;
+    bool negd = sign && c >> (W - 1) & 1;
+    u64 ad = negd ? (0 - c) & mask(W) : c;
+    // a nonnegative dividend (known zero high bits) divides unsigned
+    if (sign && !negd && a->zeroAbove) sign = false;
+    if (ad == 1) return rem ? k(0) : negd ? w(Op::Neg, a) : a;
+    if (!(ad & (ad - 1))) {
+      u32 sh = (u32)__builtin_ctzll(ad);
+      if (!sign) return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
+      // round toward zero: add |d| - 1 to negative dividends first
+      Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
+      Inst* t = w(Op::Add, a, bias);
+      if (rem) return w(Op::Sub, a, w(Op::And, t, k(-(i64)ad)));
+      Inst* q = w(Op::ShrA, t, k(sh));
+      return negd ? w(Op::Neg, q) : q;
+    }
+    // other constants by a multiplication (Granlund and Montgomery,
+    // "Division by Invariant Integers using Multiplication", PLDI 1994)
+    if (!has(FT_MUL)) return nullptr;
+    Inst* q = sign ? divSigned(a, ad) : divUnsigned(a, c);
+    if (!rem) return negd ? w(Op::Neg, q) : q;
+    Inst* p = mulK(q, ad);
+    return w(Op::Sub, a, p ? p : w(Op::Mul, q, k((i64)ad)));
+  }
+  // with a divide instruction: the sequence where its latency on the
+  // critical path, by the CPU model, is below the divide's (or no model)
+  Inst* divFast(Inst* i) {
+    u32 mark = out.n;
+    Inst* r = divConst(i);
+    if (!r || !M.latDiv) return r;
+    Vec<u32> depth;
+    depth.resize(out.n - mark);
+    u32 d = 0;
+    for (u32 j = mark; j < out.n; j++) {
+      Op o = out[j]->op;
+      u32 in = 0, lat = o == Op::Const ? 0
+                      : o == Op::Mul || o == Op::MulHU ? M.latMul
+                      : o == Op::Shl || o == Op::ShrL || o == Op::ShrA ? M.latShift : M.latAlu;
+      for (Inst* y : out[j]->args)
+        for (u32 t = mark; t < j; t++)
+          if (out[t] == y && depth[t - mark] > in) in = depth[t - mark];
+      depth[j - mark] = in + lat;
+      if (in + lat > d) d = in + lat;
+    }
+    if (d < M.latDiv) return r;
+    for (u32 j = out.n; j-- > mark;)
+      for (Inst* y : out[j]->args) removeUser(y, out[j]);
+    out.resize(mark);
+    return nullptr;
+  }
 
   Inst* divide(Inst* i) {
     Inst* a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
-    // signed divisors only as positive powers of two
-    u64 c = b->op == Op::Const && (!sign || b->imm > 0) ? (u64)b->imm & mask(W) : 0;
-    if (c == 1) return rem ? k(0) : a;
-    // -1 (figure 5.2's multiplier 2^W + 1 does not fit), MIN / -1 wraps
-    if (sign && b->op == Op::Const && ((u64)b->imm & mask(W)) == mask(W)) return rem ? k(0) : w(Op::Neg, a);
-    if (c && !(c & (c - 1))) {
-      u32 sh = 0;
-      while (!(c >> sh & 1)) sh++;
-      if (!sign) return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
-      // round toward zero: add c - 1 to negative dividends first
-      Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
-      Inst* q = w(Op::ShrA, w(Op::Add, a, bias), k(sh));
-      return rem ? w(Op::Sub, a, w(Op::Shl, q, k(sh))) : q;
-    }
-    // other constants by a multiplication (Granlund and Montgomery,
-    // "Division by Invariant Integers using Multiplication", PLDI 1994)
-    if (b->op == Op::Const && has(FT_MUL) && (u64)b->imm & mask(W)) {
-      Inst* q = sign ? divSigned(a, b->imm) : divUnsigned(a, (u64)b->imm & mask(W));
-      return rem ? w(Op::Sub, a, w(Op::Mul, q, b)) : q;
-    }
+    if (Inst* r = divConst(i)) return r;
     static const char* names[3][4] = {
       {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
       {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
@@ -310,36 +353,61 @@ struct Expander {
     r = w(Op::ShrL, r, s);
     return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
   }
-  // floor((hi * 2^W + lo) / d) for hi < d: the quotient fits a word
-  u64 divWide(u64 hi, u64 lo, u64 d) {
-    u64 q = 0;
-    for (u32 k = W; k-- > 0;) {
-      bool top = hi >> (W - 1) & 1;
-      hi = ((hi << 1) | (lo >> k & 1)) & mask(W);
-      q <<= 1;
-      if (top || hi >= d) { hi = (hi - d) & mask(W); q |= 1; }
+  // a value of W + 1 bits: top is bit W
+  struct Wide { bool top; u64 lo; };
+  // floor((hi * 2^W + lo) / d), the quotient at most W + 1 bits
+  Wide divWide(u64 hi, u64 lo, u64 d) {
+    u64 r = 0, q = 0;
+    bool top = false;
+    for (u32 j = 2 * W; j-- > 0;) {
+      bool carry = r >> (W - 1) & 1;
+      r = ((r << 1) | (j >= W ? hi >> (j - W) & 1 : lo >> j & 1)) & mask(W);
+      top = top || (q >> (W - 1) & 1);
+      q = q << 1 & mask(W);
+      if (carry || r >= d) { r = (r - d) & mask(W); q |= 1; }
     }
-    return q & mask(W);
+    return {top, q};
   }
   static u32 ceilLog2(u64 d) { u32 l = 0; while (l < 64 && (1ull << l) < d) l++; return l; }
-  // n / d by figure 4.1: t = MULUH(m, n), (t + ((n - t) >> 1)) >> (l - 1)
-  Inst* divUnsigned(Inst* n, u64 d) {
-    u32 l = ceilLog2(d);
-    u64 m = divWide(((l >= W ? 0 : (1ull << l)) - d) & mask(W), 0, d) + 1;
-    Inst* t = w(Op::MulHU, n, k((i64)m));
-    Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
-    return l > 1 ? w(Op::ShrL, s, k(l - 1)) : s;
+  Wide half(Wide v) const { return Wide{false, v.lo >> 1 | (u64)v.top << (W - 1)}; }
+  // CHOOSE_MULTIPLIER (figure 6.2) for 1 < d < 2^W, d <= 2^prec: the
+  // multiplier m of W + 1 bits and the shift sh, n / d = m * n >> (W + sh)
+  // for every n < 2^prec
+  Wide chooseMultiplier(u64 d, u32 prec, u32& sh) {
+    u32 l = ceilLog2(d), x = W + l - prec;
+    sh = l;
+    Wide lo = divWide(1ull << l, 0, d);
+    Wide hi = divWide((1ull << l) + (x >= W ? 1ull << (x - W) : 0), x >= W ? 0 : 1ull << x, d);
+    while (sh > 0 && half(lo).lo < half(hi).lo) { lo = half(lo); hi = half(hi); sh--; }
+    return hi;
   }
-  // n / d by figure 5.2 with MULSH(m - 2^W, n) as MULUH(m, n) - n (m is
-  // above 2^(W-1)) minus m where n is negative
+  // n / d by figure 4.2 for a dividend below 2^prec (its known zero high
+  // bits); even divisors whose multiplier exceeds W bits shift n first
+  Inst* divUnsigned(Inst* n, u64 d) {
+    if (ceilLog2(d) >= W) return w(Op::LeU, k((i64)d), n);
+    u32 prec = n->zeroAbove && n->zeroAbove > ceilLog2(d) ? n->zeroAbove : W, sh, pre = 0;
+    Wide m = chooseMultiplier(d, prec, sh);
+    if (m.top && !(d & 1)) {
+      pre = (u32)__builtin_ctzll(d);
+      m = chooseMultiplier(d >> pre, prec - pre, sh);
+    }
+    if (!m.top) {
+      Inst* t = w(Op::MulHU, pre ? w(Op::ShrL, n, k(pre)) : n, k((i64)m.lo));
+      return sh ? w(Op::ShrL, t, k(sh)) : t;
+    }
+    Inst* t = w(Op::MulHU, n, k((i64)m.lo));
+    Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
+    return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
+  }
+  // n / d by figure 5.2: floor(m * n / 2^W) as MULUH(m, n) minus m where n
+  // is negative (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
   Inst* divSigned(Inst* n, i64 d) {
     u64 ad = d < 0 ? (u64)-d & mask(W) : (u64)d;
-    u32 l = ceilLog2(ad);
-    if (l < 1) l = 1;
-    u64 m = divWide(1ull << (l - 1), 0, ad) + 1;
-    Inst* neg = w(Op::ShrA, n, k(W - 1));
-    Inst* hs = w(Op::Sub, w(Op::Sub, w(Op::MulHU, n, k((i64)m)), n), w(Op::And, neg, k((i64)m)));
-    Inst* q = w(Op::Sub, w(Op::ShrA, w(Op::Add, n, hs), k(l - 1)), neg);
+    u32 sh;
+    Wide m = chooseMultiplier(ad, W - 1, sh);
+    Inst* neg = w(Op::ShrA, n, k(W - 1)), *mk = k((i64)m.lo);
+    Inst* hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
+    Inst* q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
     return d < 0 ? w(Op::Neg, q) : q;
   }
 
@@ -368,7 +436,7 @@ struct Expander {
       Inst* x = i->args[0], *y = i->args[1];
       if (x->op == Op::Const) std::swap(x, y);
       if (y->op == Op::Const)
-        if (Inst* r = mulConst(x, (u64)y->imm & mask(W), has(FT_MUL) ? M.mulDigits : 4, M.shAdd)) return r;
+        if (Inst* r = mulK(x, (u64)y->imm & mask(W))) return r;
       if (has(FT_MUL)) return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3" : "__mulhi3", i->args[0], i->args[1]);
     }
@@ -410,8 +478,8 @@ struct Expander {
       if (!has(FT_MUL)) fatal("internal: MulHU without multiplication");
       return nullptr;
     case Op::DivS: case Op::DivU: case Op::RemS: case Op::RemU:
-      if (i->ty != IT_W || has(FT_DIV)) return nullptr;
-      return divide(i);
+      if (i->ty != IT_W) return nullptr;
+      return has(FT_DIV) ? divFast(i) : divide(i);
     default: return nullptr;
     }
   }

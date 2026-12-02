@@ -930,8 +930,12 @@ Working end to end on all targets:
   `(x + (x << (a - b))) << b`: `x * 5` one instruction, `x * 10` two.
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
-  (Granlund and Montgomery 1994, figures 4.1 and 5.2; by -1 a negation, as
-  figure 5.2's multiplier 2^64 + 1 does not fit), other division and
+  (Granlund and Montgomery 1994: the multiplier of figure 6.2, figure 4.2
+  unsigned with a pre-shift for even divisors whose multiplier exceeds a
+  word, the precision of a dividend with known zero high bits, `n >= d`
+  for d above 2^63; figure 5.2 signed, its signed product high as `MulHU`
+  minus m where n is negative; by -1 a negation; nonnegative dividends
+  divide unsigned), also on targets that divide (by cost, below); other division and
   remainder call `__divdi3`, `__udivsi3` and so on. These
   helpers are rivr code (`comp/prelude.cc`), compiled in only when needed,
   as local symbols. Without multiplication, and for 32-bit words, they
@@ -2519,6 +2523,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,
   PowerPC 64 252 to 239.
+- Division by constants on targets that divide: the shift or multiply-high
+  sequence replaces the divide unless the model's latencies along the
+  sequence (ALU, shift, multiply) reach its divide latency; without
+  `--cpu` always, as GCC and LLVM do on current cores. The i486 keeps
+  `div` and `idiv` for divisors that are not powers of two (`mul` 42
+  against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
   access, address operands, implicit resources); x86, PowerPC and MIPS
   have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
@@ -3735,7 +3745,7 @@ size (lines of C++, estimates from the code they would extend):
 | F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
 | F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) | 30-60 | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
-| F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two | 20-40 | LINPACK 100 unrolled +4% |
+| F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
 | F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
 | F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) | 50-100 | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
 | F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
@@ -3749,7 +3759,7 @@ matrix sums, UTF-8 and Adler-32 unrolling, rgba-y's address folding,
 thresh and adds constants, Sobel's spill and sparse's `row[r + 1]` still
 hold, with the numbers above; blur and Sobel's `imul $2` and ycbcr's
 `imul $3` stay fixed (blur 1104 to 1514, Sobel 648 to 768, ycbcr 663 to 744
-scalar). LINPACK's `idiv` measured +4% (was 3.5%). Explained since: SOR's
+scalar). LINPACK's `idiv` measured +4% (was 3.5%); with F16 +6.2%. Explained since: SOR's
 2.46M branch misses are at gcc's level now (105K against 123K for 1000
 sweeps), CoreMark's state machine is front-end bound (above), and the
 last 9% of rgba-y is gcc's
