@@ -64,7 +64,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and occupancy per operation class, tuning values. Backends classify
   their machine ops into the shared classes; one generic list scheduler
   orders code for the models. Only a few models, no more for now: x86
-  `i486`, `i686`, `atom`; PowerPC `603`, `7400`, `power8`; MIPS `r4000`,
+  `i486`, `i686`, `atom`, `bdver1` (Bulldozer, the FX-6100); PowerPC `603`, `7400`, `power8`; MIPS `r4000`,
   `r10000`; RISC-V `generic`, `rva23`.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
