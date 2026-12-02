@@ -74,7 +74,7 @@ fn i64 main() {
         s8[i] = (i * 29 - 50) as i8;
         a16[i] = (i * 2131 + 7) as u16;
         b16[i] = (i * 40503) as u16;
-        a32[i] = (i * 0x9e3779b1) as i32;
+        a32[i] = (i as u32 * 0x9e3779b1) as i32;
         u32s[i] = (i * 0x7f4a7c15 + 3) as u32;
         a64[i] = (i as u64 * 0x9e3779b97f4a7c15) ^ (i as u64 << 40);
     }

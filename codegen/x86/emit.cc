@@ -54,6 +54,7 @@ X86::X86() {
   vec.caps[2] = VC_INT | VC_CMP;
   vec.caps[3] = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL;
   for (u32 k = 1; k < 4; k++) vec.caps[k] |= VC_WIDEN;
+  for (u32 k = 0; k < 3; k++) vec.caps[k] |= VC_LT;
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
@@ -172,9 +173,9 @@ bool X86::enableExt(std::string_view name) {
     vec.bytes = 64;
     vec.partial = true;
     vec.regs = 16;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN;
-    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
+    vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
     return true;
   }
   if (name == "avx2") {
@@ -184,6 +185,7 @@ bool X86::enableExt(std::string_view name) {
     vec.bytes = 32;
     vec.caps[2] |= VC_MUL;
     vec.caps[3] |= VC_CMP;
+    vec.caps[3] |= VC_LT;
     return true;
   }
   if (name == "mmx" || name == "3dnow") {
@@ -622,19 +624,22 @@ struct X64Emitter : Emitter {
       evexN = 64;
       break;
     }
-    case PACKSSDW: case PACKSSWB: case PCMPGTD:
-      vx(m, 0x66, 1, m.op == PACKSSDW ? 0x6B : m.op == PACKSSWB ? 0x63 : 0x66, r0, r1, r2, false);
+    case PACKSSDW: case PACKSSWB: case PCMPGTD: case PCMPGTB: case PCMPGTW:
+      vx(m, 0x66, 1, m.op == PACKSSDW ? 0x6B : m.op == PACKSSWB ? 0x63 : m.op == PCMPGTD ? 0x66 : m.op == PCMPGTB ? 0x64 : 0x65,
+         r0, r1, r2, false);
       break;
+    case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case SHUFPS: vx(m, 0, 1, 0xC6, r0, r1, r2, false); b8((u32)m.imm); break;
     case VEXTRACTI128: vx(m, 0x66, 3, 0x39, r1, 0, r0, false); b8(1); break;
     // k2 is register 2 in the reg or r/m field
-    case KCMPEQ: case VPMOVM2: case VPMOVB2M: case VPTESTMB: {
+    case KCMPEQ: case KCMPGT: case VPMOVM2: case VPMOVB2M: case VPTESTMB: {
       MInst e = m;
       u32 lg = (u32)m.imm;
       e.aux = X_EVEX;
-      if (m.op == KCMPEQ) {
+      if (m.op == KCMPEQ || m.op == KCMPGT) {
+        bool gt = m.op == KCMPGT;
         if (lg == 3) e.aux |= X_W;
-        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? 0x29 : (u8)(0x74 + lg), 2, r0, r1, false);
+        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? (gt ? 0x37 : 0x29) : (u8)((gt ? 0x64 : 0x74) + lg), 2, r0, r1, false);
       } else if (m.op == VPMOVM2) {
         if (lg & 1) e.aux |= X_W;
         vx(e, 0xF3, 2, lg <= 1 ? 0x28 : 0x38, r0, 0, 2, false);

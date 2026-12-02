@@ -409,7 +409,7 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     // a not tested by VAll or compared again by VAll and VFirst
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || vxForm(i) || vecForm(i)) return;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty : i->ty;
     switch (i->op) {
     case ::Op::VLen:
       if (loadedLen(a)) { put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break; }
@@ -431,6 +431,28 @@ struct Sel : ISel {
     }
     case ::Op::VLoaded: if (!loadedLen(i)) put(mI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096)); break;
     // the mask into v0, then all ones lanes where it is set
+    // the identity into element 0, the active lanes reduced onto it
+    case ::Op::VRed: {
+      bool and_ = i->imm == (i64)::Op::And;
+      u16 op = and_ ? VREDAND_VS : i->imm == (i64)::Op::Or ? VREDOR_VS : i->imm == (i64)::Op::Xor ? VREDXOR_VS : VREDSUM_VS;
+      u32 x = reg(a), id = ZERO, z = newV(RC_VEC), r = newV(RC_VEC);
+      if (and_) { id = newV(); put(mI(ADDI, id, ZERO, -1)); }
+      put(mI(VMV_S_X, z, id, 0));
+      put(mR(op, r, x, z));
+      put(mI(VMV_X_S, v(i), r, 0));
+      break;
+    }
+    // the mask into v0, then all ones lanes where it is set
+    case ::Op::LtS: {
+      u32 ra = reg(a), rb = reg(b);
+      put(mR(VMSLT_VV, V0, ra, rb));
+      MInst z = mP(VMV_V_I);
+      z.nd = 1;
+      z.r[0] = v(i);
+      put(z);
+      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      break;
+    }
     case ::Op::Eq: {
       if (fusedEq(i)) break;  // compared again by VAll and VFirst
       if (splat(b) || splat(a)) {
@@ -489,7 +511,7 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VLoaded) {
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VRed) {
       vinst(i);
       return;
     }

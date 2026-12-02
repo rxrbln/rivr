@@ -57,6 +57,10 @@ enum Op : u16 {
   // narrower elements in lanes: vzext/vsext.vf2, vf4, vf8 d, s (early defs:
   // no overlap with the narrower source), vnsrl.wi d, s, imm
   VZEXT_VF2, VZEXT_VF4, VZEXT_VF8, VSEXT_VF2, VSEXT_VF4, VSEXT_VF8, VNSRL_WI,
+  VMSLT_VV,                                 // v0 = lanes vs2 < vs1 (signed)
+  // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
+  // from a general register
+  VREDSUM_VS, VREDAND_VS, VREDOR_VS, VREDXOR_VS, VMV_S_X, VMV_X_S,
   // pseudo instructions
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
   P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s

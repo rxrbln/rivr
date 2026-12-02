@@ -468,7 +468,7 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     // in the rotate's xar, compared again by VAll and VFirst
     if (xarOf(i) || (i->op == ::Op::Not && fusedEq(a)) || vecForm(i)) return;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty : i->ty;
     u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
     bool fl = isVecFloat(t);
     // NEON float size: 0 S, 1 D; SVE: the lane size
@@ -548,6 +548,21 @@ struct Sel : ISel {
       if (fusedEq(i)) break;  // compared again by VAll and VFirst
       u32 ra = reg(a), rb = reg(b);
       put(vm(sve ? ZCMPEQ : VCMEQ, v(i), ra, rb, sz));
+      break;
+    }
+    // a < b as b > a
+    case ::Op::LtS: {
+      u32 ra = reg(a), rb = reg(b);
+      put(vm(sve ? ZCMPGT : VCMGT, v(i), rb, ra, sz));
+      break;
+    }
+    // SVE: the active lanes reduced into a SIMD register, then moved
+    case ::Op::VRed: {
+      u32 t2 = newV(RC_VEC), z = reg(a);
+      MInst r = mI(ZRED, t2, z, sz);
+      r.aux = i->imm == (i64)::Op::Add ? 0 : i->imm == (i64)::Op::Xor ? 1 : i->imm == (i64)::Op::Or ? 2 : 3;
+      put(r);
+      put(mI(FMOV_XF, v(i), t2, 1));
       break;
     }
     // SVE: no zero lane among the active ones; NEON: the smallest byte, 0xff or 0
@@ -643,7 +658,7 @@ struct Sel : ISel {
 
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
-        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes) {
+        i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed) {
       vinst(i);
       return;
     }

@@ -61,8 +61,10 @@ enum class Op : u8 {
   // the index of m's first
   // zero lane (only defined when there is one; on partial units, lanes are
   // the active ones, and without a zero lane VFirst is their number);
-  // VLanes is the lanes of imm bytes of a whole vector (units with exact)
-  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded, VLanes,
+  // VLanes is the lanes of imm bytes of a whole vector (units with exact);
+  // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
+  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED)
+  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded, VLanes, VRed,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
@@ -257,6 +259,8 @@ enum VecCap : u32 {
   // loads of narrower integers extended into the lanes (VLoad size and
   // sign), stores of the lanes truncated to them (VStore size)
   VC_WIDEN = 1u << 11,
+  VC_LT = 1u << 12,                                        // signed less-than lane masks
+  VC_RED = 1u << 13,                                       // VRed: reductions of the active lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

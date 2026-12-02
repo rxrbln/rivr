@@ -1,0 +1,128 @@
+// exit: 0
+// compares in vector loops are lane masks, selects take them: unsigned
+// compares flip the sign bits where the values reach them, a <= b is not
+// b < a, a compare's value 0 or 1 the negated mask, a select of a value its
+// nonzero lanes
+// ir-target: x64
+// ir: vload
+// ir: vstore
+fn adds(*u8 out, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        out[i] = (if s > 255 { 255 } else { s }) as u8;
+    }
+}
+fn thresh(*u8 out, *u8 p, u8 t, isize n) {
+    for (isize i = 0; i < n; i += 1) { out[i] = if p[i] > t { 255 } else { 0 }; }
+}
+fn absclamp(*u8 out, *i16 g, *i16 h, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = g[i] as i32;
+        i32 y = h[i] as i32;
+        i32 m = (if x < 0 { -x } else { x }) + (if y < 0 { -y } else { y });
+        out[i] = (if m > 255 { 255 } else { m }) as u8;
+    }
+}
+// unsigned compares of whole words, the sign bit reached
+fn umax32(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = if a[i] < b[i] { b[i] } else { a[i] }; }
+}
+fn sle64(*i64 c, *i64 a, *i64 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = if a[i] <= b[i] { a[i] - b[i] } else { 7 }; }
+}
+fn ule16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = if a[i] <= b[i] { 0 } else { a[i] ^ b[i] }; }
+}
+// compares as values and selects of values
+fn flags(*u8 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        c[i] = (a[i] == b[i]) as u8 + 2 * (a[i] != 0) as u8 + 4 * ((a[i] & 0xc0) != 0x80) as u8;
+    }
+}
+fn pick(*i32 c, *i32 a, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) { c[i] = if s[i] & 3 != 0 { a[i] } else { -a[i] }; }
+}
+
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() { 1 }
+
+fn i64 main() {
+    [100]u8 a8;
+    [100]u8 b8;
+    [100]u8 c8;
+    [100]i16 g16;
+    [100]i16 h16;
+    [100]u16 a16;
+    [100]u16 b16;
+    [100]u16 c16;
+    [100]u32 a32;
+    [100]u32 b32;
+    [100]u32 c32;
+    [100]i32 s32;
+    [100]i32 d32;
+    [100]i64 a64;
+    [100]i64 b64;
+    [100]i64 c64;
+    fn isize() unit = unity;
+    isize one = unit();
+    for (isize i = 0; i < 100; i += 1) {
+        a8[i] = (i * 37 + 11) as u8;
+        b8[i] = if i % 7 == 0 { a8[i] } else { (i * 101 + 200) as u8 };
+        g16[i] = (i * 2131 - 90000) as i16;
+        h16[i] = (i * 40503 + 5) as i16;
+        a16[i] = (i * 2131 + 7) as u16;
+        b16[i] = (i * 40503) as u16;
+        a32[i] = (i as u64 * 0x9e3779b1) as u32;
+        b32[i] = (i as u64 * 0x7f4a7c15 + 3) as u32;
+        s32[i] = (i as u32 * 0x9e3779b1) as i32;
+        a64[i] = (i as i64 - 50) * 0x1234567890;
+        b64[i] = (i as i64 * 7 - 300) * 0x1234567890;
+    }
+    fn(*u8, *u8, *u8, isize) ka = adds;
+    fn(*u8, *u8, u8, isize) kt = thresh;
+    fn(*u8, *i16, *i16, isize) kc = absclamp;
+    fn(*u32, *u32, *u32, isize) ku = umax32;
+    fn(*i64, *i64, *i64, isize) ks = sle64;
+    fn(*u16, *u16, *u16, isize) kl = ule16;
+    fn(*u8, *u8, *u8, isize) kf = flags;
+    fn(*i32, *i32, *u8, isize) kp = pick;
+    i64 bad = 0;
+    for (isize n = 0; n < 100; n += 1) {
+        ka(&c8[0], &a8[0], &b8[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u32 s = a8[i] as u32 + b8[i] as u32;
+            if c8[i] != (if s > 255 { 255 } else { s }) as u8 { bad += 1; }
+        }
+        kt(&c8[0], &a8[0], (n * 3) as u8, n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c8[i] != if a8[i] > (n * 3) as u8 { 255 } else { 0 } { bad += 1; }
+        }
+        kc(&c8[0], &g16[0], &h16[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            i32 x = g16[i] as i32;
+            i32 y = h16[i] as i32;
+            i32 m = (if x < 0 { -x } else { x }) + (if y < 0 { -y } else { y });
+            if c8[i] != (if m > 255 { 255 } else { m }) as u8 { bad += 1; }
+        }
+        ku(&c32[0], &a32[0], &b32[0], n);
+        ks(&c64[0], &a64[0], &b64[0], n);
+        kl(&c16[0], &a16[0], &b16[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            if c32[i] != (if a32[i] < b32[i] { b32[i] } else { a32[i] }) { bad += 1; }
+            if c64[i] != (if a64[i] <= b64[i] { a64[i] - b64[i] } else { 7 }) { bad += 1; }
+            if c16[i] != (if a16[i] <= b16[i] { 0 } else { a16[i] ^ b16[i] }) { bad += 1; }
+        }
+        kf(&c8[0], &a8[0], &b8[0], n);
+        kp(&d32[0], &s32[0], &b8[0], n);
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            u8 f = (a8[i] == b8[i]) as u8 + 2 * (a8[i] != 0) as u8 + 4 * ((a8[i] & 0xc0) != 0x80) as u8;
+            if c8[i] != f || d32[i] != (if b8[i] & 3 != 0 { s32[i] } else { -s32[i] }) { bad += 1; }
+        }
+    }
+    bad
+}

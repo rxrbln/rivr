@@ -18,7 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
   "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v",
+  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v", "cmgt.v", "cmpgt.z", "red.z",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
 };
@@ -54,7 +54,7 @@ ARM::ARM() {
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
@@ -142,7 +142,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | (k ? (u32)VC_WIDEN : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
 }
@@ -352,6 +352,16 @@ struct A64Emitter : Emitter {
     }
     case VXTL: b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | 1u << (19 + (u32)m.imm) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ZRED: {
+      static const u32 base[4] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
+      b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
+    case VCMGT: b32(0x4E203400 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ZCMPGT:
+      b32(0x24008011 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
+      b32(0x05111FE0 | (u32)m.imm << 22 | E(m.r[0]));
+      break;
     case ZADD: case ZSUB: case ZAND: case ZORR: case ZEOR: case ZFADD: case ZFSUB: case ZFMUL: {
       static const u32 base[] = {0x04200000, 0x04200400, 0x04203000, 0x04603000, 0x04A03000, 0x65000000, 0x65000400, 0x65000800};
       u32 k = m.op - ZADD, sz = k >= 2 && k <= 4 ? 0 : (u32)m.imm << 22;

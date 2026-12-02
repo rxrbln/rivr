@@ -68,6 +68,9 @@ const OpInfo info[OP_COUNT] = {
   {"vzext.vf2", F_VM, 0x57, 2, 0x12, 6}, {"vzext.vf4", F_VM, 0x57, 2, 0x12, 4}, {"vzext.vf8", F_VM, 0x57, 2, 0x12, 2},
   {"vsext.vf2", F_VM, 0x57, 2, 0x12, 7}, {"vsext.vf4", F_VM, 0x57, 2, 0x12, 5}, {"vsext.vf8", F_VM, 0x57, 2, 0x12, 3},
   {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
+  {"vmslt.vv", F_V, 0x57, 0, 0x1B},
+  {"vredsum.vs", F_V, 0x57, 2, 0x00}, {"vredand.vs", F_V, 0x57, 2, 0x01}, {"vredor.vs", F_V, 0x57, 2, 0x02},
+  {"vredxor.vs", F_V, 0x57, 2, 0x03}, {"vmv.s.x", F_VU, 0x57, 6, 0x10}, {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
   {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
   {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
@@ -97,7 +100,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.partial = true;
     vec.ff = true;
     vec.regs = 31;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (k ? (u32)VC_WIDEN : 0u);
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
   // vector rotates

@@ -880,6 +880,27 @@ struct Sel : ISel {
       vbin(PXOR, v(i), ra, o);
       break;
     }
+    // a < b as b > a: pcmpgt, AVX-512 into k2 and back to lanes
+    case ::Op::LtS: {
+      if (evex()) {
+        MInst c = mP(KCMPGT);
+        c.nu = 2;
+        c.r[0] = reg(b);
+        c.r[1] = reg(a);
+        c.imm = k;
+        put(c);
+        MInst m = mP(VPMOVM2);
+        m.nd = 1;
+        m.r[0] = v(i);
+        m.imm = k;
+        put(m);
+        break;
+      }
+      static const u16 gt[4] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
+      u32 rb = reg(b), ra = reg(a);
+      vbin(gt[k], v(i), rb, ra);
+      break;
+    }
     case ::Op::Eq: {
       if (fusedEq(i)) break;  // in the VAll's compare
       // AVX-512 compares into k2, then all ones lanes

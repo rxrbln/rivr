@@ -85,6 +85,8 @@ enum Op : u16 {
   // bytes (ldr/str b, h, s, d); VXTL d, n (ushll/sshll #0 of imm = log2
   // source lane bytes, aux 1 signed); VXTN d, n (xtn to imm = log2 lane bytes)
   VLDN, VSTN, VXTL, VXTN,
+  VCMGT, ZCMPGT,             // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
+  ZRED,                     // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
   ADRB, BRR,                // d = address of block sym / br to n
   P_CALLR, P_LAF,           // blr n / d = address of function sym
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,

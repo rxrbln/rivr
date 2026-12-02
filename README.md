@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -564,8 +564,9 @@ Working end to end on all targets:
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
   loop. Its body must be one block of loads and stores (8 to 64-bit
   integers, or one of `f32` and `f64`), lane operations and the
-  increment, without calls or values carried between iterations. The IR
-  has vector types and `VLen`, `VLoad`, `VStore`, `VSplat`. Lane
+  increment, without calls; values carried between iterations only as
+  reductions (below). The IR has vector types and `VLen`, `VLoad`,
+  `VStore`, `VSplat`, `VRed`. Lane
   operations are the scalar operations with a vector type. A target
   describes its vector unit (`VecUnit`): the width (fixed, or scalable for
   RVV and SVE), whether a last partial vector exists, the registers, the
@@ -602,6 +603,28 @@ Working end to end on all targets:
     the SEW and LMUL (`vsetvli x0, x0` keeps vl), the lanes' vtype after. Extensions narrower
     than the lanes become a mask or two shifts, products by powers of two
     (the constant on either side) shifts.
+  - Compares are lane masks (all ones or zero): equality (`VC_CMP`) and
+    signed less-than (`VC_LT`) from the unit, `!=` and `<=` through not
+    and swapped operands, unsigned ones as signed with the sign bits
+    flipped (an `xor` of a splat) unless both values fit below them. The
+    interval analysis checks that the operands fit the lanes (a 32-bit
+    compare: values that fit in 32 bits). A select is `e ^ ((t ^ e) & m)`,
+    an `and` (`pandn` on x86) when one side is 0, the mask itself for all
+    ones and 0; a compare used as a value is the negated mask (0 or 1).
+    Units: x86 `pcmpgt` (`pcmpgtq` from AVX2, AVX-512 through `k2`),
+    NEON `cmgt`, SVE `cmpgt` into a predicate, RVV `vmslt.vv` and
+    `vmerge`.
+  - Reductions: a header phi `r = r op x` (`+`, `-`, `^`, `|`, `&`, maybe
+    under an extension) that feeds nothing else in the loop. Sums take
+    lanes of the word, or at least of their extension (the scalar result
+    is modulo it), logic operations values that fit. Fixed width units
+    accumulate in lanes from the identity and combine them after the loop
+    through a stack slot (AVX-512 then finishes with the scalar loop, not
+    a masked vector); scalable units add a reduction of each vector to
+    the word (`VRed`: SVE `uaddv`, `eorv`, `orv`, `andv`; RVV `vredsum`
+    and friends onto the identity in element 0), and a phi past the loop
+    takes the result. Float sums stay scalar: reassociating them changes
+    the rounding.
   - Addresses index the counter plus a constant, `x - 1` or the
     increment `x + 1` (a displacement); invariant arithmetic of the
     header, a bound like `w - 1`, moves to the preheader.
@@ -2688,8 +2711,10 @@ What the numbers show:
   bits.
 - Loops over two lane widths compute in lanes of the wider one: `latin1`
   runs at gcc `-O3`'s speed (bytes extended into 16-bit lanes, 47515 to
-  48408 MB/s, measured after the widening). Not vectorized yet: sums
-  over the elements (`count`).
+  48408 MB/s, measured after the widening). The sum over the elements
+  (`count`, a compare as 0 or 1 into a word) accumulates in 64-bit lanes
+  from SSE4.1 on (`pcmpeqq`): 3140 scalar, 10219 MB/s with AVX2, 16419
+  with AVX-512 (gcc `-O3`: 19125).
 - The decoder of mixed text is scalar in both.
 
 ### Integer kernels
@@ -2718,24 +2743,27 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
 vectorizes the block sums and every image kernel (5 to 40 times the
-scalar code). rivr vectorizes the image kernels of one element stride
-and no selects, in lanes as wide as their values need (bytes extended,
-stored truncated), in Mpixel/s on the Ryzen:
+scalar code). rivr vectorizes the image kernels of one element stride,
+in lanes as wide as their values need (bytes extended, stored truncated),
+selects by lane masks, in Mpixel/s on the Ryzen (selects measured after
+the widening, a session apart):
 
-| Ryzen 9 9950X3D | planar-y | blend | blur |
-|-----------------|---------:|------:|-----:|
-| rivr scalar | 1963 | 1771 | 1101 |
-| rivr SSE2 | 1972 | 1781 | 4609 |
-| rivr AVX2 | 1975 | 7100 | 8583 |
-| rivr AVX-512 | 32920 | 22576 | 20674 |
-| gcc `-O3 -march=native` | 32610 | 19646 | 20061 |
+| Ryzen 9 9950X3D | planar-y | blend | blur | adds | thresh | sobel |
+|-----------------|---------:|------:|-----:|-----:|-------:|------:|
+| rivr scalar | 1963 | 1771 | 1101 | 3164 | 3689 | 637 |
+| rivr SSE2 | 1972 | 1781 | 4609 | 11257 | 67621 | 642 |
+| rivr AVX2 | 1975 | 7100 | 8583 | 19852 | 68888 | 641 |
+| rivr AVX-512 | 32920 | 22576 | 20674 | 40926 | 67357 | 11592 |
+| gcc `-O3 -march=native` | 32610 | 19646 | 20061 | 53509 | 78980 | 18108 |
 
 `blend` needs 32-bit lanes (`(t + (t >> 8)) >> 8` of a sum up to 130050),
 which SSE2 cannot multiply; `planar-y` 16-bit ones, but with its four
 constants it exceeds the eight vector registers of SSE2 and AVX2 (xmm6 to
-xmm13). `blur` reads three rows at `x - 1`, `x` and `x + 1` in 16-bit
-lanes. Not vectorized yet: sums (Adler-32), interleaved pixels
-(`rgba-y`, `ycbcr`) and selects (`adds`, `thresh`, `sobel`).
+xmm13), and so does `sobel`. `blur` reads three rows at `x - 1`, `x`
+and `x + 1` in 16-bit lanes; `thresh` compares bytes (the sign bits
+flipped) and stores the mask itself. Not vectorized yet: Adler-32's block
+sums (`w += (m - k) * p[k]` needs the counter in the lanes) and
+interleaved pixels (`rgba-y`, `ycbcr`).
 NEON, SVE and RVV vectorize the same loops: `tests/image.rv` runs 16% fewer
 instructions on AArch64 (NEON) and 17% on RISC-V V (VLEN 128) under qemu,
 `tests/utf8.rv` 5% and 7% (`qemu-insns.sh`).
