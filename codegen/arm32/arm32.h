@@ -10,10 +10,19 @@ namespace arm32 {
 // singles exist only as calling convention locations. NEON vectors are q8-q15
 // (d16-d31, which only NEON's D32 register file has)
 enum Reg : u32 {
-  R0 = 0, R7 = 7, R12 = 12, SP = 13, LR = 14, PC = 15,
-  D0 = 64, D8 = 72, D14 = 78, D15 = 79,
+  R0 = 0,
+  R7 = 7,
+  R12 = 12,
+  SP = 13,
+  LR = 14,
+  PC = 15,
+  D0 = 64,
+  D8 = 72,
+  D14 = 78,
+  D15 = 79,
   S0 = 96,  // S0 + k for odd k: s1, s3, ..., s31
-  Q0 = 128, Q8 = 136,
+  Q0 = 128,
+  Q8 = 136,
 };
 inline bool isSOdd(u32 r) { return r >= S0 && r < S0 + 32; }
 inline u32 dOf(u32 r) { return isSOdd(r) ? D0 + (r - S0) / 2 : r; }
@@ -21,74 +30,195 @@ inline bool isQ(u32 r) { return r >= Q0 && r < Q0 + 16; }
 // the low d register of q register r
 inline u32 qLow(u32 r) { return D0 + 2 * (r - Q0); }
 
-enum Ext : u32 { EXT_IDIV = 1u << 0, EXT_VFPV4 = 1u << 1, EXT_NEON = 1u << 2 };
+enum Ext : u32 { EXT_IDIV = 1u << 0,
+                 EXT_VFPV4 = 1u << 1,
+                 EXT_NEON = 1u << 2 };
 
-enum Cond : u8 { EQ, NE, HS, LO, MI, PL, VS, VC, HI, LS, GE, LT, GT, LE, AL };
+enum Cond : u8 { EQ,
+                 NE,
+                 HS,
+                 LO,
+                 MI,
+                 PL,
+                 VS,
+                 VC,
+                 HI,
+                 LS,
+                 GE,
+                 LT,
+                 GT,
+                 LE,
+                 AL };
 
 // shifted register operands: imm = type | amount << 2
-enum Shift : u8 { LSL, LSR, ASR, ROR };
+enum Shift : u8 { LSL,
+                  LSR,
+                  ASR,
+                  ROR };
 
 enum Op : u16 {
   // d, a, b (b shifted by imm)
-  ANDR, EORR, SUBR, RSBR, ADDR, ORRR, BICR,
+  ANDR,
+  EORR,
+  SUBR,
+  RSBR,
+  ADDR,
+  ORRR,
+  BICR,
   // d, a, imm (an encodable immediate; ADDI/SUBI of SP take any)
-  ANDI, EORI, SUBI, RSBI, ADDI, ORRI, BICI,
-  MVNR,                          // d, a (shifted by imm)
-  LSLI, LSRI, ASRI, RORI,        // d, a, imm
-  LSLR, LSRR, ASRR, RORR,        // d, a, count
-  CMPR, CMPI, CMNI,              // a, b (shifted by imm) / a, imm
-  MUL, MULHU, SDIV, UDIV,        // d, a, b (mulhu: umull into a scratch low word)
-  MLS,                           // d, a, b, c: d = c - a * b
-  SXTB, SXTH, UXTB, UXTH, REV,   // d, a
-  UBFX, SBFX,                    // d, a, imm = width
+  ANDI,
+  EORI,
+  SUBI,
+  RSBI,
+  ADDI,
+  ORRI,
+  BICI,
+  MVNR,  // d, a (shifted by imm)
+  LSLI,
+  LSRI,
+  ASRI,
+  RORI,  // d, a, imm
+  LSLR,
+  LSRR,
+  ASRR,
+  RORR,  // d, a, count
+  CMPR,
+  CMPI,
+  CMNI,  // a, b (shifted by imm) / a, imm
+  MUL,
+  MULHU,
+  SDIV,
+  UDIV,  // d, a, b (mulhu: umull into a scratch low word)
+  MLS,   // d, a, b, c: d = c - a * b
+  SXTB,
+  SXTH,
+  UXTB,
+  UXTH,
+  REV,  // d, a
+  UBFX,
+  SBFX,  // d, a, imm = width
   // loads: d, base [, index << shift]; stores: base, value [, index]; imm displacement
-  LDR, LDRB, LDRH, LDRSB, LDRSH, STR, STRB, STRH,
-  VLDRS, VLDRD, VSTRS, VSTRD,
+  LDR,
+  LDRB,
+  LDRH,
+  LDRSB,
+  LDRSH,
+  STR,
+  STRB,
+  STRH,
+  VLDRS,
+  VLDRD,
+  VSTRS,
+  VSTRD,
   // VFP, imm 1 for double precision
-  VADD, VSUB, VMUL, VDIV, VFMA,  // d, a, b (vfma: d, a, b, c, d = c + a * b)
-  VNEG, VABS, VSQRT,             // d, a
-  VCMP,                          // a, b, then vmrs into the flags
-  VCVTDS, VCVTSD,                // d, a: single to double, double to single
-  VCVTFI, VCVTIF,                // d, a: to float, to integer (in a single); imm |= 2 unsigned
-  VMOVSR, VMOVRS,                // d, a: single from core register, core register from single
-  VMOVDRR,                       // d, lo, hi
-  VMOVI,                         // d, imm = the 8-bit immediate
+  VADD,
+  VSUB,
+  VMUL,
+  VDIV,
+  VFMA,  // d, a, b (vfma: d, a, b, c, d = c + a * b)
+  VNEG,
+  VABS,
+  VSQRT,  // d, a
+  VCMP,   // a, b, then vmrs into the flags
+  VCVTDS,
+  VCVTSD,  // d, a: single to double, double to single
+  VCVTFI,
+  VCVTIF,  // d, a: to float, to integer (in a single); imm |= 2 unsigned
+  VMOVSR,
+  VMOVRS,   // d, a: single from core register, core register from single
+  VMOVDRR,  // d, lo, hi
+  VMOVI,    // d, imm = the 8-bit immediate
   // NEON on q registers; imm = lane size (0 8, 1 16, 2 32 bits)
-  NADD, NSUB, NMUL, NAND, NORR, NEOR, NCEQ,  // d, a, b
-  NFADD, NFSUB, NFMUL,           // d, a, b: f32 lanes
-  NMVN, NNEG, NFNEG,             // d, a
-  NCEQZ,                         // d, a: lane masks of a's zero lanes
-  NSHL, NSHRU, NSHRS,            // d, a; imm = count, aux = lane bits
-  NSRI,                          // d, d, a: shift right (as NSHRU) and insert
-  NDUP,                          // d, core register a
-  NDUPS,                         // d, the single in a's low half
-  NLD1, NST1,                    // d, address / address, val: vld1.8 and vst1.8 of the two d registers
-  NFOLD,                         // d, a: d's low d register = a's halves or'ed
-  NSHRN,                         // d, a: d's low d register = a's halves shifted right by 4, narrowed to bytes
-  VMOVRRD,                       // lo, hi, a: the core registers of q a's low d register
-  CLZ, RBIT,                     // d, a
-  SEL, FSEL,                    // d, x, y, imm = condition (| double << 4): d = cond ? x : y
-  SETCC,                         // d, imm = condition
-  BCC,                           // imm = condition, sym = block
-  SVC,                           // aux = argument count
-  PUSH, POP,                     // imm = register mask
-  VPUSH, VPOP,                   // imm = first d register | count << 8
-  P_MV, P_FMV,                   // d, a; P_FMV imm 1 for a single
-  P_LI,                          // d, imm: any 32-bit constant
-  P_LA, P_LAF, P_LAB,            // d = address of data, function, block sym (PC-relative)
-  P_JR, P_CALLR,                 // a: bx, blx
-  P_J, P_CALL, P_RET, P_ENTRY,   // P_RET imm 1: the epilogue's pop returned
-  P_CFI,                         // no code, call frame information only
+  NADD,
+  NSUB,
+  NMUL,
+  NAND,
+  NORR,
+  NEOR,
+  NCEQ,  // d, a, b
+  NFADD,
+  NFSUB,
+  NFMUL,  // d, a, b: f32 lanes
+  NMVN,
+  NNEG,
+  NFNEG,  // d, a
+  NCEQZ,  // d, a: lane masks of a's zero lanes
+  NSHL,
+  NSHRU,
+  NSHRS,  // d, a; imm = count, aux = lane bits
+  NSRI,   // d, d, a: shift right (as NSHRU) and insert
+  NDUP,   // d, core register a
+  NDUPS,  // d, the single in a's low half
+  NLD1,
+  NST1,     // d, address / address, val: vld1.8 and vst1.8 of the two d registers
+  NFOLD,    // d, a: d's low d register = a's halves or'ed
+  NSHRN,    // d, a: d's low d register = a's halves shifted right by 4, narrowed to bytes
+  VMOVRRD,  // lo, hi, a: the core registers of q a's low d register
+  CLZ,
+  RBIT,  // d, a
+  SEL,
+  FSEL,   // d, x, y, imm = condition (| double << 4): d = cond ? x : y
+  SETCC,  // d, imm = condition
+  BCC,    // imm = condition, sym = block
+  SVC,    // aux = argument count
+  PUSH,
+  POP,  // imm = register mask
+  VPUSH,
+  VPOP,  // imm = first d register | count << 8
+  P_MV,
+  P_FMV,  // d, a; P_FMV imm 1 for a single
+  P_LI,   // d, imm: any 32-bit constant
+  P_LA,
+  P_LAF,
+  P_LAB,  // d = address of data, function, block sym (PC-relative)
+  P_JR,
+  P_CALLR,  // a: bx, blx
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,  // P_RET imm 1: the epilogue's pop returned
+  P_CFI,    // no code, call frame information only
   OP_COUNT
 };
 
 const u32 DWARF_D0 = 256;
-enum RelKind : u16 { REL_CALL, REL_MOVWT };
+enum RelKind : u16 { REL_CALL,
+                     REL_MOVWT };
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 // an encodable modified immediate: rotation << 8 | imm8, or -1
 inline i32 armImm(u32 v) {
   for (u32 r = 0; r < 16; r++) {
@@ -120,4 +250,4 @@ struct ARM32 : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace arm32
+}  // namespace arm32

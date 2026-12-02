@@ -7,7 +7,8 @@
 i64 extConst(i64 v, u32 bits, bool sign);
 // IT_W constants are kept sign extended from the word size, IT_I32 ones from 32 bits
 inline i64 canonW(i64 v, u32 wordBits) { return wordBits >= 64 ? v : extConst(v, wordBits, true); }
-inline u32 intBits(u8 ty, u32 wordBits) { return ty == IT_I32 ? 32 : ty == IT_I64 ? 64 : wordBits; }
+inline u32 intBits(u8 ty, u32 wordBits) { return ty == IT_I32 ? 32 : ty == IT_I64 ? 64
+                                                                                  : wordBits; }
 inline i64 canonTy(i64 v, u8 ty, u32 wordBits) { return canonW(v, intBits(ty, wordBits)); }
 // RotL or RotR of the low w bits of a, zero extended
 i64 foldRot(Op op, i64 a, i64 n, u32 w);

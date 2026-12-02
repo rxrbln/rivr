@@ -8,19 +8,62 @@
 
 namespace {
 
-enum { ET_REL = 1, ET_EXEC = 2, ET_DYN = 3 };
-enum { PT_LOAD = 1, PT_DYNAMIC = 2, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552 };
-enum { PF_X = 1, PF_W = 2, PF_R = 4 };
-enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_HASH = 5, SHT_DYNAMIC = 6, SHT_NOBITS = 8, SHT_REL = 9, SHT_DYNSYM = 11 };
-enum { SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
-enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
-enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
-enum { STV_DEFAULT = 0, STV_PROTECTED = 3 };
-enum { DT_NULL = 0, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9, DT_STRSZ = 10,
-       DT_SYMENT = 11, DT_PLTGOT = 3, DT_SONAME = 14, DT_REL = 17, DT_RELSZ = 18, DT_RELENT = 19, DT_RELACOUNT = 0x6ffffff9, DT_RELCOUNT = 0x6ffffffa };
+enum { ET_REL = 1,
+       ET_EXEC = 2,
+       ET_DYN = 3 };
+enum { PT_LOAD = 1,
+       PT_DYNAMIC = 2,
+       PT_GNU_STACK = 0x6474e551,
+       PT_GNU_RELRO = 0x6474e552 };
+enum { PF_X = 1,
+       PF_W = 2,
+       PF_R = 4 };
+enum { SHT_PROGBITS = 1,
+       SHT_SYMTAB = 2,
+       SHT_STRTAB = 3,
+       SHT_RELA = 4,
+       SHT_HASH = 5,
+       SHT_DYNAMIC = 6,
+       SHT_NOBITS = 8,
+       SHT_REL = 9,
+       SHT_DYNSYM = 11 };
+enum { SHF_WRITE = 1,
+       SHF_ALLOC = 2,
+       SHF_EXECINSTR = 4,
+       SHF_INFO_LINK = 0x40 };
+enum { STB_LOCAL = 0,
+       STB_GLOBAL = 1,
+       STB_WEAK = 2 };
+enum { STT_NOTYPE = 0,
+       STT_OBJECT = 1,
+       STT_FUNC = 2,
+       STT_SECTION = 3 };
+enum { STV_DEFAULT = 0,
+       STV_PROTECTED = 3 };
+enum { DT_NULL = 0,
+       DT_HASH = 4,
+       DT_STRTAB = 5,
+       DT_SYMTAB = 6,
+       DT_RELA = 7,
+       DT_RELASZ = 8,
+       DT_RELAENT = 9,
+       DT_STRSZ = 10,
+       DT_SYMENT = 11,
+       DT_PLTGOT = 3,
+       DT_SONAME = 14,
+       DT_REL = 17,
+       DT_RELSZ = 18,
+       DT_RELENT = 19,
+       DT_RELACOUNT = 0x6ffffff9,
+       DT_RELCOUNT = 0x6ffffffa };
 // the MIPS dynamic section entries (SVR4 MIPS ABI supplement, "Dynamic Section")
-enum { DT_MIPS_RLD_VERSION = 0x70000001, DT_MIPS_FLAGS = 0x70000005, DT_MIPS_BASE_ADDRESS = 0x70000006,
-       DT_MIPS_LOCAL_GOTNO = 0x7000000a, DT_MIPS_SYMTABNO = 0x70000011, DT_MIPS_GOTSYM = 0x70000013, RHF_NOTPOT = 2 };
+enum { DT_MIPS_RLD_VERSION = 0x70000001,
+       DT_MIPS_FLAGS = 0x70000005,
+       DT_MIPS_BASE_ADDRESS = 0x70000006,
+       DT_MIPS_LOCAL_GOTNO = 0x7000000a,
+       DT_MIPS_SYMTABNO = 0x70000011,
+       DT_MIPS_GOTSYM = 0x70000013,
+       RHF_NOTPOT = 2 };
 
 // fields in target byte order; addresses, offsets and sizes are word sized
 struct Out {
@@ -39,7 +82,9 @@ u32 addStr(Vec<u8>& tab, const char* s) {
   return o;
 }
 
-void append(Vec<u8>& dst, const Vec<u8>& src) { for (u8 c : src) dst.push(c); }
+void append(Vec<u8>& dst, const Vec<u8>& src) {
+  for (u8 c : src) dst.push(c);
+}
 
 struct Sec {
   u32 name, type;
@@ -49,10 +94,19 @@ struct Sec {
   const Vec<u8>* data;  // nullptr: no file contents
   bool fixed;           // loaded at off, the others follow in order
 };
-struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; u8 other = 0; };
+struct Sym {
+  u32 name;
+  u8 info;
+  u16 shndx;
+  u64 value, size;
+  u8 other = 0;
+};
 typedef Sym ElfSym;  // outside the namespace, Sym is an interned string
 // mem: memory size above size; pa: the load address where it differs (Harvard)
-struct Seg { u32 type, flags; u64 off, va, size, mem = 0, pa = ~0ull; };
+struct Seg {
+  u32 type, flags;
+  u64 off, va, size, mem = 0, pa = ~0ull;
+};
 
 // sections and symbols of one ELF file; locals precede globals in .symtab
 struct ElfFile {
@@ -61,7 +115,7 @@ struct ElfFile {
   Vec<Sec> secs;
   Vec<u8> shstr, str;
   Vec<Sym> locals, globals;
-  Vec<Vec<u8>> owned;   // generated section contents
+  Vec<Vec<u8>> owned;  // generated section contents
 
   explicit ElfFile(Target& t) : T(t), be(t.bigEndian), is64(t.is64) {
     shstr.push((u8)0);
@@ -85,16 +139,30 @@ struct ElfFile {
 
   void symbol(Out& st, const Sym& s) {
     if (is64) {
-      st.u32_(s.name); st.u8_(s.info); st.u8_(s.other); st.u16_(s.shndx); st.word(s.value); st.word(s.size);
+      st.u32_(s.name);
+      st.u8_(s.info);
+      st.u8_(s.other);
+      st.u16_(s.shndx);
+      st.word(s.value);
+      st.word(s.size);
     } else {
-      st.u32_(s.name); st.word(s.value); st.word(s.size); st.u8_(s.info); st.u8_(s.other); st.u16_(s.shndx);
+      st.u32_(s.name);
+      st.word(s.value);
+      st.word(s.size);
+      st.u8_(s.info);
+      st.u8_(s.other);
+      st.u16_(s.shndx);
     }
   }
   // ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
   void phdr(Out& o, const Seg& s) {
     o.u32_(s.type);
     if (is64) o.u32_(s.flags);
-    o.word(s.off); o.word(s.va); o.word(s.pa != ~0ull ? s.pa : s.va); o.word(s.size); o.word(s.mem > s.size ? s.mem : s.size);
+    o.word(s.off);
+    o.word(s.va);
+    o.word(s.pa != ~0ull ? s.pa : s.va);
+    o.word(s.size);
+    o.word(s.mem > s.size ? s.mem : s.size);
     if (!is64) o.u32_(s.flags);
     o.word(s.type == PT_LOAD ? T.pageSize : 16);
   }
@@ -106,7 +174,8 @@ struct ElfFile {
     for (Sym& s : locals) symbol(st, s);
     for (Sym& s : globals) symbol(st, s);
     u32 symIdx = secs.n;
-    for (Sec& s : secs) if ((s.type == SHT_RELA || s.type == SHT_REL) && !s.link) s.link = symIdx;
+    for (Sec& s : secs)
+      if ((s.type == SHT_RELA || s.type == SHT_REL) && !s.link) s.link = symIdx;
     Sec& sy = secs[section(".symtab", SHT_SYMTAB, 0, 0, st.b.n, 8, &st.b)];
     sy.link = symIdx + 1;
     sy.info = 1 + locals.n;
@@ -124,10 +193,14 @@ struct ElfFile {
     img.word(entry);
     img.word(segs.n ? ehsize : 0);  // phoff
     u32 shoffPos = img.b.n;
-    img.word(0);                    // shoff, patched below
+    img.word(0);  // shoff, patched below
     img.u32_(T.elfFlags | (type == ET_DYN ? T.elfFlagsShared : 0));
-    img.u16_(ehsize); img.u16_(segs.n ? phsize : 0); img.u16_(segs.n); img.u16_(shsize); img.u16_(secs.n);
-    img.u16_(secs.n - 1);           // shstrndx
+    img.u16_(ehsize);
+    img.u16_(segs.n ? phsize : 0);
+    img.u16_(segs.n);
+    img.u16_(shsize);
+    img.u16_(secs.n);
+    img.u16_(secs.n - 1);  // shstrndx
     for (const Seg& s : segs) phdr(img, s);
     for (Sec& s : secs) {
       if (!s.fixed || !s.data) continue;
@@ -143,8 +216,16 @@ struct ElfFile {
     padTo(img.b, alignUp(img.b.n, 8));
     setN(&img.b[shoffPos], img.b.n, is64 ? 8 : 4, be);
     for (Sec& s : secs) {
-      img.u32_(s.name); img.u32_(s.type); img.word(s.flags); img.word(s.addr); img.word(s.off);
-      img.word(s.size); img.u32_(s.link); img.u32_(s.info); img.word(s.align); img.word(s.entsize);
+      img.u32_(s.name);
+      img.u32_(s.type);
+      img.word(s.flags);
+      img.word(s.addr);
+      img.word(s.off);
+      img.word(s.size);
+      img.u32_(s.link);
+      img.u32_(s.info);
+      img.word(s.align);
+      img.word(s.entsize);
     }
     out = std::move(img.b);
   }
@@ -181,7 +262,7 @@ void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& se
   else r.word((u64)addend);
 }
 
-} // namespace
+}  // namespace
 
 // the file mirrors the memory layout from the text start on
 void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
@@ -271,7 +352,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   // section symbols are relocation bases, then labels, data and functions
   u32 textSym = e.local("", STT_SECTION, textIdx, 0, 0);
   u32 secSym[4] = {};
-  for (u32 k = 0; k < 4; k++) if (secIdx[k]) secSym[k] = e.local("", STT_SECTION, secIdx[k], 0, 0);
+  for (u32 k = 0; k < 4; k++)
+    if (secIdx[k]) secSym[k] = e.local("", STT_SECTION, secIdx[k], 0, 0);
   u32 dbgSym[DS_COUNT] = {};
   for (u32 k = 0; k < dbg.n; k++) dbgSym[k] = e.local("", STT_SECTION, dbgIdx[k], 0, 0);
   Vec<Vec<ElfReloc>> perReloc;
@@ -304,7 +386,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   for (u32 i = 0; i < o.relocs.n; i++) {
     const Reloc& r = o.relocs[i];
     for (ElfReloc& x : perReloc[i]) {
-      if (x.atLabel) { rela(rt, T, x.off, label[i], x.type, 0, o.text, 4); continue; }
+      if (x.atLabel) {
+        rela(rt, T, x.off, label[i], x.type, 0, o.text, 4);
+        continue;
+      }
       bool fn = r.skind != RS_DATA;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
       rela(rt, T, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a, o.text, 4);
@@ -329,7 +414,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   for (u32 k = 0; k < dbg.n; k++) {
     Out rd{Vec<u8>(), e.be, e.is64};
     for (DwarfFix& f : dbg[k].fixes) {
-      u32 s = f.target == DS_TEXT ? textSym : f.target >= DS_RODATA ? secSym[f.target - DS_RODATA] : dbgSym[f.target];
+      u32 s = f.target == DS_TEXT ? textSym : f.target >= DS_RODATA ? secSym[f.target - DS_RODATA]
+                                                                    : dbgSym[f.target];
       rela(rd, T, f.off, s, f.size == 4 ? T.elfAbs32 : T.elfAbsWord, f.addend, dbg[k].data, f.size);
     }
     e.owned[1 + k] = std::move(rd.b);
@@ -361,7 +447,10 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   bool rel = T.elfRel || T.dynRel;
   u32 W = T.is64 ? 8 : 4, symEnt = T.is64 ? 24 : 16, relEnt = W * (rel ? 2 : 3);
   u64 page = T.pageSize;
-  struct DynSym { bool func; u32 idx, name; };
+  struct DynSym {
+    bool func;
+    u32 idx, name;
+  };
   Vec<DynSym> dsyms;
   Vec<u8> dynstr;
   dynstr.push((u8)0);
@@ -461,7 +550,10 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   e.secs[dynsymIdx].link = dynstrIdx;
   e.secs[dynsymIdx].info = nlocal;
   e.secs[dynsymIdx].entsize = symEnt;
-  if (relIdx) { e.secs[relIdx].link = dynsymIdx; e.secs[relIdx].entsize = relEnt; }
+  if (relIdx) {
+    e.secs[relIdx].link = dynsymIdx;
+    e.secs[relIdx].entsize = relEnt;
+  }
   e.secs[dynIdx].link = dynstrIdx;
   e.secs[dynIdx].entsize = 2 * W;
 
@@ -489,7 +581,10 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   // RELATIVE ones first (DT_RELACOUNT), their addends the addresses at 0
   // (REL: in the words); then those of exported data against its symbol
   Out rt{Vec<u8>(), e.be, e.is64};
-  if (mips) { rt.word(0); rt.word(0); }
+  if (mips) {
+    rt.word(0);
+    rt.word(0);
+  }
   for (int sym = 0; sym < 2; sym++)
     for (const DataReloc& r : o.dataRelocs) {
       bool preempt = r.skind == RS_DATA && o.dataExport[r.sym];

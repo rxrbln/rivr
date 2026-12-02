@@ -17,15 +17,27 @@ extern "C" {
 #include <qemu-plugin.h>
 }
 
-extern "C" { QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION; }
+extern "C" {
+QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
+}
 
 namespace {
 
 // registers: r0-r127, f0-f127 at 128, p0-p63 at 256, b0-b7 at 320
-enum : unsigned { FR = 128, PR = 256, BR = 320, NREG = 328 };
+enum : unsigned { FR = 128,
+                  PR = 256,
+                  BR = 320,
+                  NREG = 328 };
 
-struct Slot { uint8_t ns = 0, nd = 0, lat = 1; uint16_t src[4], dst[2]; };
-struct Bundle { uint64_t vaddr; uint8_t n, mid, end, nslot; Slot slot[3]; };
+struct Slot {
+  uint8_t ns = 0, nd = 0, lat = 1;
+  uint16_t src[4], dst[2];
+};
+struct Bundle {
+  uint64_t vaddr;
+  uint8_t n, mid, end, nslot;
+  Slot slot[3];
+};
 
 uint64_t f(uint64_t s, unsigned pos, unsigned bits) { return (s >> pos) & ((1ull << bits) - 1); }
 
@@ -45,15 +57,26 @@ bool aUnit(uint64_t s, unsigned op, Slot& x) {
     unsigned x2a = f(s, 34, 2), x4 = f(s, 29, 4);
     dst(x, r1);
     if (x2a == 2 || (x2a == 0 && (x4 == 9 || x4 == 0xb))) src(x, r3);
-    else { src(x, r2); src(x, r3); }
+    else {
+      src(x, r2);
+      src(x, r3);
+    }
     if (x2a == 1) x.lat = 4;  // padd, psub: multimedia
     return true;
   }
-  if (op == 9) { dst(x, r1); src(x, f(s, 20, 2)); return true; }
+  if (op == 9) {
+    dst(x, r1);
+    src(x, f(s, 20, 2));
+    return true;
+  }
   if (op >= 0xc && op <= 0xe) {
-    dst(x, PR + f(s, 6, 6)); dst(x, PR + f(s, 27, 6));
+    dst(x, PR + f(s, 6, 6));
+    dst(x, PR + f(s, 27, 6));
     if (f(s, 34, 2) >= 2) src(x, r3);
-    else { src(x, r2); src(x, r3); }
+    else {
+      src(x, r2);
+      src(x, r3);
+    }
     return true;
   }
   return false;
@@ -63,90 +86,162 @@ void decode(uint64_t s, char u, bool xslot, Slot& x) {
   unsigned op = (unsigned)(s >> 37), qp = f(s, 0, 6);
   unsigned r1 = f(s, 6, 7), r2 = f(s, 13, 7), r3 = f(s, 20, 7);
   if (u != 'L') src(x, PR + qp);
-  if (xslot) { if (op == 6) dst(x, r1); return; }
+  if (xslot) {
+    if (op == 6) dst(x, r1);
+    return;
+  }
   if ((u == 'M' || u == 'I') && aUnit(s, op, x)) return;
   if (u == 'M') {
     unsigned x6 = f(s, 30, 6);
     bool xb = f(s, 27, 1);
-    if (op == 1 && f(s, 33, 3) == 6) { dst(x, r1); return; }  // alloc
+    if (op == 1 && f(s, 33, 3) == 6) {
+      dst(x, r1);
+      return;
+    }  // alloc
     if (op == 4 || op == 5) {
-      if (op == 4 && xb) { dst(x, r1); src(x, FR + r2); x.lat = 5; return; }  // getf
+      if (op == 4 && xb) {
+        dst(x, r1);
+        src(x, FR + r2);
+        x.lat = 5;
+        return;
+      }  // getf
       src(x, r3);
       if (op == 5) dst(x, r3);
-      else if (f(s, 36, 1)) { src(x, r2); dst(x, r3); }
+      else if (f(s, 36, 1)) {
+        src(x, r2);
+        dst(x, r3);
+      }
       if (x6 >= 0x30) src(x, r2);
       else dst(x, r1);
       if (op == 4 && x6 >= 0x20 && x6 <= 0x2b) src(x, r1);  // ld.c: as ldf.c
       return;
     }
     if (op == 6 || op == 7) {
-      if (op == 6 && xb) { dst(x, FR + r1); src(x, r2); x.lat = 6; return; }  // setf
+      if (op == 6 && xb) {
+        dst(x, FR + r1);
+        src(x, r2);
+        x.lat = 6;
+        return;
+      }  // setf
       src(x, r3);
       if (op == 7) dst(x, r3);
       if (x6 >= 0x2c && x6 <= 0x2f) return;  // lfetch
       if (x6 >= 0x30) src(x, FR + r2);
       // float loads bypass L1D; a check load (ldf.c) hits the ALAT: it
       // waits for the advanced load's data and costs no load
-      else if (x6 >= 0x20 && x6 <= 0x27) { src(x, FR + r1); dst(x, FR + r1); }
-      else { dst(x, FR + r1); x.lat = 6; }
+      else if (x6 >= 0x20 && x6 <= 0x27) {
+        src(x, FR + r1);
+        dst(x, FR + r1);
+      } else {
+        dst(x, FR + r1);
+        x.lat = 6;
+      }
     }
     return;
   }
   if (u == 'I') {
     if (op == 0) {
       unsigned x3 = f(s, 33, 3), x6 = f(s, 27, 6);
-      if (x3 == 7) { dst(x, BR + f(s, 6, 3)); src(x, r2); return; }
-      if (x3 == 3) { src(x, r2); return; }
+      if (x3 == 7) {
+        dst(x, BR + f(s, 6, 3));
+        src(x, r2);
+        return;
+      }
+      if (x3 == 3) {
+        src(x, r2);
+        return;
+      }
       if (x3 != 0) return;
-      if (x6 >= 0x10 && x6 <= 0x1b) { dst(x, r1); src(x, r3); }
-      else if (x6 == 0x31) { dst(x, r1); src(x, BR + f(s, 13, 3)); }
-      else if (x6 == 0x33 || x6 == 0x32 || x6 == 0x30) dst(x, r1);
+      if (x6 >= 0x10 && x6 <= 0x1b) {
+        dst(x, r1);
+        src(x, r3);
+      } else if (x6 == 0x31) {
+        dst(x, r1);
+        src(x, BR + f(s, 13, 3));
+      } else if (x6 == 0x33 || x6 == 0x32 || x6 == 0x30) dst(x, r1);
       else if (x6 == 0x2a) src(x, r2);
       return;
     }
-    if (op == 4) { dst(x, r1); src(x, r2); src(x, r3); return; }  // dep
+    if (op == 4) {
+      dst(x, r1);
+      src(x, r2);
+      src(x, r3);
+      return;
+    }  // dep
     if (op == 5) {
       unsigned x2 = f(s, 34, 2), xb = f(s, 33, 1);
       dst(x, r1);
-      if (x2 == 3 && !xb) { src(x, r2); src(x, r3); }  // shrp
-      else if (x2 == 3) src(x, r3);                    // dep imm
-      else if (xb) src(x, r2);                         // dep.z
-      else src(x, r3);                                 // extr
+      if (x2 == 3 && !xb) {
+        src(x, r2);
+        src(x, r3);
+      }  // shrp
+      else if (x2 == 3)
+        src(x, r3);             // dep imm
+      else if (xb) src(x, r2);  // dep.z
+      else src(x, r3);          // extr
       return;
     }
     if (op == 7) {
       unsigned x2a = f(s, 34, 2), x2b = f(s, 28, 2), x2c = f(s, 30, 2);
       dst(x, r1);
-      x.lat = 4;  // multimedia and variable shifts to integer consumers (measured)
+      x.lat = 4;                                                                       // multimedia and variable shifts to integer consumers (measured)
       if (x2a == 3 && ((x2c == 2 && x2b == 2) || (x2c == 1 && x2b == 1))) src(x, r2);  // mux, pshl imm
-      else if (x2a == 1 && x2c == 0) src(x, r3);                                    // pshr imm
-      else { src(x, r2); src(x, r3); }
+      else if (x2a == 1 && x2c == 0) src(x, r3);                                       // pshr imm
+      else {
+        src(x, r2);
+        src(x, r3);
+      }
     }
     return;
   }
   if (u == 'F') {
     x.lat = 4;
-    if (op >= 8 && op <= 0xd) { dst(x, FR + r1); src(x, FR + r2); src(x, FR + r3); src(x, FR + f(s, 27, 7)); return; }
-    if (op == 0xe) { dst(x, FR + r1); src(x, FR + r2); src(x, FR + r3); src(x, FR + f(s, 27, 7)); return; }
-    if (op == 4) { dst(x, PR + f(s, 6, 6)); dst(x, PR + f(s, 27, 6)); src(x, FR + r2); src(x, FR + r3); x.lat = 2; return; }
+    if (op >= 8 && op <= 0xd) {
+      dst(x, FR + r1);
+      src(x, FR + r2);
+      src(x, FR + r3);
+      src(x, FR + f(s, 27, 7));
+      return;
+    }
+    if (op == 0xe) {
+      dst(x, FR + r1);
+      src(x, FR + r2);
+      src(x, FR + r3);
+      src(x, FR + f(s, 27, 7));
+      return;
+    }
+    if (op == 4) {
+      dst(x, PR + f(s, 6, 6));
+      dst(x, PR + f(s, 27, 6));
+      src(x, FR + r2);
+      src(x, FR + r3);
+      x.lat = 2;
+      return;
+    }
     if (op == 0 || op == 1) {
-      dst(x, FR + r1); src(x, FR + r2); src(x, FR + r3);
+      dst(x, FR + r1);
+      src(x, FR + r2);
+      src(x, FR + r3);
       if (op == 0 && f(s, 33, 1)) dst(x, PR + f(s, 27, 6));  // frcpa, frsqrta
     }
     return;
   }
   if (u == 'B') {
     if (op == 0) src(x, BR + f(s, 13, 3));
-    else if (op == 1) { src(x, BR + f(s, 13, 3)); dst(x, BR + f(s, 6, 3)); }
-    else if (op == 5) dst(x, BR + f(s, 6, 3));
+    else if (op == 1) {
+      src(x, BR + f(s, 13, 3));
+      dst(x, BR + f(s, 6, 3));
+    } else if (op == 5) dst(x, BR + f(s, 6, 3));
   }
 }
 
 const char* units(unsigned t) {
   switch (t >> 1) {
-  case 0: case 1: return "MII";
+  case 0:
+  case 1: return "MII";
   case 2: return "MLX";
-  case 4: case 5: return "MMI";
+  case 4:
+  case 5: return "MMI";
   case 6: return "MFI";
   case 7: return "MMF";
   case 8: return "MIB";
@@ -177,7 +272,8 @@ void closeGroup() {
   if (!groupBundles) return;
   uint64_t t = now;
   for (const Slot* x : group)
-    for (unsigned k = 0; k < x->ns; k++) if (ready[x->src[k]] > t) t = ready[x->src[k]];
+    for (unsigned k = 0; k < x->ns; k++)
+      if (ready[x->src[k]] > t) t = ready[x->src[k]];
   stalls += t - now;
   for (const Slot* x : group)
     for (unsigned k = 0; k < x->nd; k++) ready[x->dst[k]] = t + x->lat;
@@ -197,7 +293,11 @@ void onExec(unsigned, void* p) {
   if (!groupBundles) groupAt = b->vaddr;
   groupBundles++;
   for (unsigned k = 0; k < b->n; k++) {
-    if (k == b->mid) { closeGroup(); groupBundles = 1; groupAt = b->vaddr; }
+    if (k == b->mid) {
+      closeGroup();
+      groupBundles = 1;
+      groupAt = b->vaddr;
+    }
     group.push_back(&b->slot[k]);
   }
   if (b->end) closeGroup();
@@ -210,14 +310,18 @@ void onTrans(qemu_plugin_id_t, qemu_plugin_tb* tb) {
     uint8_t d[16];
     if (qemu_plugin_insn_size(insn) != 16 || qemu_plugin_insn_data(insn, d, 16) != 16) continue;
     uint64_t lo = 0, hi = 0;
-    for (int j = 0; j < 8; j++) { lo |= (uint64_t)d[j] << (8 * j); hi |= (uint64_t)d[8 + j] << (8 * j); }
+    for (int j = 0; j < 8; j++) {
+      lo |= (uint64_t)d[j] << (8 * j);
+      hi |= (uint64_t)d[8 + j] << (8 * j);
+    }
     unsigned t = (unsigned)lo & 31;
     const char* u = units(t);
     Bundle* b = new Bundle();  // lives as long as qemu may run the block
     b->vaddr = qemu_plugin_insn_vaddr(insn);
     b->end = t & 1;
     // a stop inside: after slot 1 (MI;I) or slot 0 (M;MI)
-    b->mid = (t >> 1) == 1 ? 2 : (t >> 1) == 5 ? 1 : 3;
+    b->mid = (t >> 1) == 1 ? 2 : (t >> 1) == 5 ? 1
+                                               : 3;
     b->n = 3;
     uint64_t s[3] = {f(lo, 5, 41), (lo >> 46 | hi << 18) & ((1ull << 41) - 1), hi >> 23};
     for (unsigned j = 0; j < 3; j++) {
@@ -243,7 +347,7 @@ void onExit(qemu_plugin_id_t, void*) {
   }
 }
 
-} // namespace
+}  // namespace
 
 extern "C" QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t*, int argc, char** argv) {
   for (int k = 0; k < argc; k++)

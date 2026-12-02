@@ -20,7 +20,7 @@ void X86::init32() {
   cfaEntry = 4;
   raOnStack = true;
   elfMachine = 3;  // EM_386
-  shAdd = 0xe;  // lea
+  shAdd = 0xe;     // lea
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED;
   cc = CC_I386;
   abiExt = ABI_EXT_NONE;
@@ -31,7 +31,10 @@ void X86::init32() {
   maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
 
   static const u32 order[] = {RCX, RDX, RAX, RBX, RBP};
-  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r : order) {
+    ri.order[RC_INT].push(r);
+    ri.allocatable.set(r);
+  }
   for (u32 r : {RAX, RCX, RDX}) ri.callerSaved.set(r);
   for (u32 r : {RBX, RSI, RDI, RBP}) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = RSI;
@@ -50,7 +53,10 @@ void X86::init32() {
   for (u32 r = 0; r < 8; r++) {
     ri.cls[XMM0 + r] = RC_FP;
     ri.callerSaved.set(XMM0 + r);
-    if (r < 6) { ri.allocatable.set(XMM0 + r); ri.order[RC_FP].push(XMM0 + r); }
+    if (r < 6) {
+      ri.allocatable.set(XMM0 + r);
+      ri.order[RC_FP].push(XMM0 + r);
+    }
     ri.cls[MM0 + r] = RC_VEC;
     ri.callerSaved.set(MM0 + r);
     ri.allocatable.set(MM0 + r);
@@ -64,7 +70,8 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     for (u32 r : retRegs32) defs.push(r);
     if (m.aux & RET_X87) defs.push(FP0);
     clobber = true;
@@ -81,18 +88,31 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(RAX);
     break;
   }
-  case SHL: case SHR: case SAR: case ROL: case ROR: uses.push(RCX); break;
-  case CQO: uses.push(RAX); defs.push(RDX); break;
-  case IDIV: case DIV:
-    uses.push(RAX); uses.push(RDX);
-    defs.push(RAX); defs.push(RDX);
+  case SHL:
+  case SHR:
+  case SAR:
+  case ROL:
+  case ROR: uses.push(RCX); break;
+  case CQO:
+    uses.push(RAX);
+    defs.push(RDX);
+    break;
+  case IDIV:
+  case DIV:
+    uses.push(RAX);
+    uses.push(RDX);
+    defs.push(RAX);
+    defs.push(RDX);
     break;
   case MULW:
     uses.push(RAX);
-    defs.push(RAX); defs.push(RDX);
+    defs.push(RAX);
+    defs.push(RDX);
     break;
   // fnstsw ax
-  case XCMP: if (!m.aux) defs.push(RAX); break;
+  case XCMP:
+    if (!m.aux) defs.push(RAX);
+    break;
   default: break;
   }
   // MMX instructions take the x87 registers: no x87 value lives across them
@@ -172,17 +192,31 @@ u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
   if (args) {
-    put8(o.text, 0x8D); put8(o.text, 0x44); put8(o.text, 0x24); put8(o.text, 4);  // lea eax, [esp+4]
-    for (int k = 0; k < 3; k++) put8(o.text, 0x50);                               // push eax
-    put8(o.text, 0xFF); put8(o.text, 0x74); put8(o.text, 0x24); put8(o.text, 12); // push dword [esp+12]
+    put8(o.text, 0x8D);
+    put8(o.text, 0x44);
+    put8(o.text, 0x24);
+    put8(o.text, 4);                                 // lea eax, [esp+4]
+    for (int k = 0; k < 3; k++) put8(o.text, 0x50);  // push eax
+    put8(o.text, 0xFF);
+    put8(o.text, 0x74);
+    put8(o.text, 0x24);
+    put8(o.text, 12);  // push dword [esp+12]
   }
   put8(o.text, 0xE8);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
   put32(o.text, 0);
-  if (mainTy != IT_VOID) { put8(o.text, 0x89); put8(o.text, 0xC3); }  // mov ebx, eax
-  else { put8(o.text, 0x31); put8(o.text, 0xDB); }                   // xor ebx, ebx
-  put8(o.text, 0xB8); put32(o.text, 1);                              // mov eax, exit
-  put8(o.text, 0xCD); put8(o.text, 0x80);
+  if (mainTy != IT_VOID) {
+    put8(o.text, 0x89);
+    put8(o.text, 0xC3);
+  }  // mov ebx, eax
+  else {
+    put8(o.text, 0x31);
+    put8(o.text, 0xDB);
+  }  // xor ebx, ebx
+  put8(o.text, 0xB8);
+  put32(o.text, 1);  // mov eax, exit
+  put8(o.text, 0xCD);
+  put8(o.text, 0x80);
   o.startSize = o.text.n - o.startOff;
 }
 
@@ -221,6 +255,6 @@ void X86::finishText(Obj& o) {
   }
 }
 
-} // namespace x86
+}  // namespace x86
 
 Target* targetI386() { return new x86::X86(true); }

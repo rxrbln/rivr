@@ -19,19 +19,28 @@ void fatal(const char* fmt, ...) {
 
 Arena::~Arena() {
   for (u32 i = dtors.n; i-- > 0;) dtors[i].fn(dtors[i].obj);
-  while (head) { Chunk* n = head->next; free(head); head = n; }
+  while (head) {
+    Chunk* n = head->next;
+    free(head);
+    head = n;
+  }
 }
 
 void* Arena::alloc(size_t sz, size_t align) {
   if (head) {
     uintptr_t base = (uintptr_t)(head + 1);
     uintptr_t p = (base + head->used + align - 1) & ~(uintptr_t)(align - 1);
-    if (p + sz <= base + head->size) { head->used = p + sz - base; return (void*)p; }
+    if (p + sz <= base + head->size) {
+      head->used = p + sz - base;
+      return (void*)p;
+    }
   }
   size_t csz = sz + align > 64 * 1024 ? sz + align : 64 * 1024;
   Chunk* c = (Chunk*)malloc(sizeof(Chunk) + csz);
   if (!c) fatal("out of memory");
-  c->next = head; c->size = csz; c->used = 0;
+  c->next = head;
+  c->size = csz;
+  c->used = 0;
   head = c;
   return alloc(sz, align);
 }
@@ -45,7 +54,10 @@ static u32 fnv(const char* s, u32 len) {
 void StrTab::place(u32 id) {
   u32 mask = table.n - 1;
   for (u32 i = ents[id].hash & mask;; i = (i + 1) & mask)
-    if (!table[i]) { table[i] = id + 1; return; }
+    if (!table[i]) {
+      table[i] = id + 1;
+      return;
+    }
 }
 
 // Sym 0 is the empty string, so it means "no name" (labels, bases) and no

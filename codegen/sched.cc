@@ -20,11 +20,15 @@ namespace {
 const u32 NONE = ~0u;
 
 // a memory access: frame slot, incoming argument, global, register based
-enum MemKind : u8 { MK_FRAME, MK_INARG, MK_DATA, MK_BASE, MK_ANY };
+enum MemKind : u8 { MK_FRAME,
+                    MK_INARG,
+                    MK_DATA,
+                    MK_BASE,
+                    MK_ANY };
 
 struct Node {
-  u32 pos;              // in the block
-  u32 r0, nu, nd;       // uses then defs in Sched::regs
+  u32 pos;         // in the block
+  u32 r0, nu, nd;  // uses then defs in Sched::regs
   u8 cls;
   bool barrier, load, store, vol;
   u8 mem, bytes;
@@ -41,20 +45,24 @@ struct Sched {
   Target& T;
   const CpuModel& C;
   u32 nres = 0, words = 0;
-  Vec<Node> nodes;           // the function's instructions, debug markers left out
-  Vec<u32> first;            // the first node of each block, nodes.n at the end
-  Vec<u32> regs;             // resources (registers, RES0 + k after nvregs)
-  Vec<u8> flag;              // per regs entry: a use as address, a dead def
+  Vec<Node> nodes;  // the function's instructions, debug markers left out
+  Vec<u32> first;   // the first node of each block, nodes.n at the end
+  Vec<u32> regs;    // resources (registers, RES0 + k after nvregs)
+  Vec<u8> flag;     // per regs entry: a use as address, a dead def
   Vec<u64> liveOut;
-  Vec<u8> taken;             // by slot: an MF_FRAME operation that is no access makes its address
+  Vec<u8> taken;  // by slot: an MF_FRAME operation that is no access makes its address
   // per resource, per region (stamped): the last live def, the uses since,
   // the dead defs since, the last def of any kind
   Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
-  struct Ev { u32 node, next; };
+  struct Ev {
+    u32 node, next;
+  };
   Vec<Ev> evs;
-  struct Edge { u32 from, to, lat; };
+  struct Edge {
+    u32 from, to, lat;
+  };
   Vec<Edge> edges;
-  Vec<u32> mem;              // the region's memory accesses
+  Vec<u32> mem;                     // the region's memory accesses
   const Vec<MInst>* blk = nullptr;  // the block being scheduled
 
   Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
@@ -99,7 +107,10 @@ struct Sched {
         n.shift = m.shift;
         n.idx = n.bver = n.iver = NONE;
         if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n) taken[m.sym] = 1;
-        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG ? MK_INARG : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA : si.base >= 0 ? MK_BASE : MK_ANY;
+        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG           ? MK_INARG
+                                            : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA
+                                            : si.base >= 0                   ? MK_BASE
+                                                                             : MK_ANY;
         n.sym = n.mem == MK_BASE ? res(m.r[si.base]) : m.sym;
         if ((si.load || si.store) && m.index) n.idx = res(m.r[m.index]);
         addr.clear();
@@ -114,9 +125,18 @@ struct Sched {
           regs.push(r);
           flag.push((u8)a);
         }
-        for (u32 r : si.uses) { regs.push(r); flag.push((u8)0); }
-        for (u32 r : defs) { regs.push(r); flag.push((u8)0); }
-        for (u32 r : si.defs) { regs.push(r); flag.push((u8)0); }
+        for (u32 r : si.uses) {
+          regs.push(r);
+          flag.push((u8)0);
+        }
+        for (u32 r : defs) {
+          regs.push(r);
+          flag.push((u8)0);
+        }
+        for (u32 r : si.defs) {
+          regs.push(r);
+          flag.push((u8)0);
+        }
         for (u32 k = n.r0; k < regs.n; k++)
           if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl) maxImpl = regs[k] - RES0 + 1;
         const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
@@ -146,7 +166,7 @@ struct Sched {
     in.fill(0);
     liveOut.fill(0);
     for (u32 b = 0; b < nb; b++) {
-      u64* g = &gen[b * words], *k = &kill[b * words];
+      u64 *g = &gen[b * words], *k = &kill[b * words];
       for (u32 i = first[b]; i < first[b + 1]; i++) {
         Node& n = nodes[i];
         for (u32 j = n.r0; j < n.r0 + n.nu; j++)
@@ -162,7 +182,10 @@ struct Sched {
           for (u32 w = 0; w < words; w++) o[w] |= in[s * words + w];
         for (u32 w = 0; w < words; w++) {
           u64 v = gen[b * words + w] | (o[w] & ~kill[b * words + w]);
-          if (v != in[b * words + w]) { in[b * words + w] = v; changed = true; }
+          if (v != in[b * words + w]) {
+            in[b * words + w] = v;
+            changed = true;
+          }
         }
       }
     }
@@ -218,8 +241,14 @@ struct Sched {
     evs.clear();
     for (u32 j = s; j < e; j++) {
       Node& n = nodes[j];
-      if (n.mem == MK_BASE) { touch(n.sym, region); n.bver = lastDef[n.sym]; }
-      if (n.idx != NONE) { touch(n.idx, region); n.iver = lastDef[n.idx]; }
+      if (n.mem == MK_BASE) {
+        touch(n.sym, region);
+        n.bver = lastDef[n.sym];
+      }
+      if (n.idx != NONE) {
+        touch(n.idx, region);
+        n.iver = lastDef[n.idx];
+      }
       for (u32 k = n.r0; k < n.r0 + n.nu; k++) {
         u32 r = regs[k];
         touch(r, region);
@@ -274,7 +303,10 @@ struct Sched {
         if (!n.units) break;
         u32 u = 0;
         while (u < 16 && !(n.units >> u & 1 && unitFree[u] <= at)) u++;
-        if (u < 16) { unitFree[u] = at + n.occ; break; }
+        if (u < 16) {
+          unitFree[u] = at + n.occ;
+          break;
+        }
       }
       if (at != t) slots = 0;
       t = at;
@@ -297,7 +329,11 @@ struct Sched {
     succ0.fill(0);
     npred.resize(n);
     npred.fill(0);
-    for (Edge& x : edges) { succ0[x.from - s + 1]++; npred[x.to - s]++; es.push(Edge{x.from - s, x.to - s, x.lat}); }
+    for (Edge& x : edges) {
+      succ0[x.from - s + 1]++;
+      npred[x.to - s]++;
+      es.push(Edge{x.from - s, x.to - s, x.lat});
+    }
     for (u32 k = 0; k < n; k++) succ0[k + 1] += succ0[k];
     // the critical path from each node to the end
     Vec<u32> height;
@@ -318,7 +354,10 @@ struct Sched {
       if (!npred[k]) cand.push(k);
     u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0;
     while (order.n < n) {
-      if (issueFree > t) { t = issueFree; slots = 0; }
+      if (issueFree > t) {
+        t = issueFree;
+        slots = 0;
+      }
       u32 best = NONE, bu = 16;
       for (u32 c = 0; c < cand.n && slots < C.width; c++) {
         u32 k = cand[c], u = 0;
@@ -333,7 +372,11 @@ struct Sched {
           bu = x.units ? u : 16;
         }
       }
-      if (best == NONE) { t++; slots = 0; continue; }
+      if (best == NONE) {
+        t++;
+        slots = 0;
+        continue;
+      }
       u32 k = cand[best];
       Node& x = nodes[s + k];
       cand.erase(best);
@@ -385,7 +428,10 @@ struct Sched {
       // the block's nodes in their new order
       seq.clear();
       for (u32 s = first[b]; s < first[b + 1];) {
-        if (nodes[s].barrier) { seq.push(s++); continue; }
+        if (nodes[s].barrier) {
+          seq.push(s++);
+          continue;
+        }
         u32 e = s;
         while (e < first[b + 1] && !nodes[e].barrier) e++;
         u32 before = 0, after = 0;
@@ -398,7 +444,10 @@ struct Sched {
           seq.push(s);
           before = after = nodes[s].lat;
         }
-        if (est) { est[0] += before; est[1] += after; }
+        if (est) {
+          est[0] += before;
+          est[1] += after;
+        }
         s = e;
       }
       // each node followed by the debug markers after it
@@ -412,7 +461,7 @@ struct Sched {
   }
 };
 
-} // namespace
+}  // namespace
 
 // out-of-order models are not scheduled: on the out-of-order host it
 // gained nothing (README.md, CPU models)

@@ -63,7 +63,9 @@ struct jit_descriptor {
   jit_code_entry* relevant_entry;
   jit_code_entry* first_entry;
 };
-enum { JIT_NOACTION = 0, JIT_REGISTER_FN, JIT_UNREGISTER_FN };
+enum { JIT_NOACTION = 0,
+       JIT_REGISTER_FN,
+       JIT_UNREGISTER_FN };
 jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
 void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile("" ::: "memory"); }
 }
@@ -73,7 +75,7 @@ void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile(""
 // to nothing there
 static void flushCode(u8* p, u64 n) {
 #if defined(__ia64__)
-  for (u64 k = 0; k < n; k += 32) __asm__ volatile("fc.i %0" :: "r"(p + k) : "memory");
+  for (u64 k = 0; k < n; k += 32) __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
   __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
 #else
   __builtin___clear_cache((char*)p, (char*)p + n);
@@ -133,20 +135,26 @@ JitImage::~JitImage() {
 #if (defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)) || defined(__ia64__)
 // (the barrier hides the descriptor's origin: GCC's IA-64 backend turned a
 // call through it into a direct call of its address)
-template <class F> static F fnPtr(void* code) {
+template <class F>
+static F fnPtr(void* code) {
   static void* desc[3];
   desc[0] = code;
   desc[1] = desc[2] = nullptr;
   void* d = desc;
-  __asm__ volatile("" : "+r"(d) :: "memory");
+  __asm__ volatile("" : "+r"(d)::"memory");
   return (F)d;
 }
 #else
-template <class F> static F fnPtr(void* code) { return (F)code; }
+template <class F>
+static F fnPtr(void* code) { return (F)code; }
 #endif
 
-template <class... A> static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
-  if (retTy == IT_VOID) { fnPtr<void (*)(A...)>(code)(a...); return 0; }
+template <class... A>
+static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
+  if (retTy == IT_VOID) {
+    fnPtr<void (*)(A...)>(code)(a...);
+    return 0;
+  }
   if (retTy == IT_I64 && !is64) return fnPtr<long long (*)(A...)>(code)(a...);
   return (i64)fnPtr<intptr_t (*)(A...)>(code)(a...);
 }

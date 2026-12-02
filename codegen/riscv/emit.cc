@@ -8,94 +8,285 @@
 namespace riscv {
 
 const OpInfo info[] = {
-  {"add", F_R, 0x33, 0, 0}, {"sub", F_R, 0x33, 0, 0x20}, {"sll", F_R, 0x33, 1, 0},
-  {"slt", F_R, 0x33, 2, 0}, {"sltu", F_R, 0x33, 3, 0}, {"xor", F_R, 0x33, 4, 0},
-  {"srl", F_R, 0x33, 5, 0}, {"sra", F_R, 0x33, 5, 0x20}, {"or", F_R, 0x33, 6, 0},
-  {"and", F_R, 0x33, 7, 0},
-  {"mul", F_R, 0x33, 0, 1}, {"mulh", F_R, 0x33, 1, 1}, {"mulhu", F_R, 0x33, 3, 1}, {"div", F_R, 0x33, 4, 1},
-  {"divu", F_R, 0x33, 5, 1}, {"rem", F_R, 0x33, 6, 1}, {"remu", F_R, 0x33, 7, 1},
-  {"addi", F_I, 0x13, 0, 0}, {"slti", F_I, 0x13, 2, 0}, {"sltiu", F_I, 0x13, 3, 0},
-  {"xori", F_I, 0x13, 4, 0}, {"ori", F_I, 0x13, 6, 0}, {"andi", F_I, 0x13, 7, 0},
-  {"addiw", F_I, 0x1b, 0, 0},
-  {"slli", F_SH, 0x13, 1, 0}, {"srli", F_SH, 0x13, 5, 0}, {"srai", F_SH, 0x13, 5, 0x10},
-  {"lb", F_LD, 0x03, 0, 0}, {"lh", F_LD, 0x03, 1, 0}, {"lw", F_LD, 0x03, 2, 0},
-  {"ld", F_LD, 0x03, 3, 0}, {"lbu", F_LD, 0x03, 4, 0}, {"lhu", F_LD, 0x03, 5, 0},
-  {"lwu", F_LD, 0x03, 6, 0},
-  {"sb", F_S, 0x23, 0, 0}, {"sh", F_S, 0x23, 1, 0}, {"sw", F_S, 0x23, 2, 0}, {"sd", F_S, 0x23, 3, 0},
-  {"beq", F_B, 0x63, 0, 0}, {"bne", F_B, 0x63, 1, 0}, {"blt", F_B, 0x63, 4, 0},
-  {"bge", F_B, 0x63, 5, 0}, {"bltu", F_B, 0x63, 6, 0}, {"bgeu", F_B, 0x63, 7, 0},
-  {"lui", F_U, 0x37, 0, 0}, {"auipc", F_U, 0x17, 0, 0}, {"jal", F_JAL, 0x6f, 0, 0},
-  {"jalr", F_JALR, 0x67, 0, 0}, {"ecall", F_SYS, 0x73, 0, 0},
-  {"flw", F_LD, 0x07, 2, 0}, {"fld", F_LD, 0x07, 3, 0}, {"fsw", F_S, 0x27, 2, 0}, {"fsd", F_S, 0x27, 3, 0},
-  // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
-  {"fadd", F_FP, 0x53, 7, 0x00}, {"fsub", F_FP, 0x53, 7, 0x01}, {"fmul", F_FP, 0x53, 7, 0x02},
-  {"fdiv", F_FP, 0x53, 7, 0x03}, {"fsgnjn", F_FP, 0x53, 1, 0x04},
-  {"fsqrt", F_FP, 0x53, 7, 0x0B}, {"fsgnjx", F_FP, 0x53, 2, 0x04}, {"fmadd", F_R4, 0x43, 7, 0},
-  {"feq", F_FP, 0x53, 2, 0x14}, {"flt", F_FP, 0x53, 1, 0x14}, {"fle", F_FP, 0x53, 0, 0x14},
-  {"fcvt.f.f", F_FP, 0x53, 7, 0x08}, {"fcvt.f.i", F_FP, 0x53, 7, 0x1A}, {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
-  {"fmv.f.x", F_FP, 0x53, 0, 0x1E}, {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
-  {"addw", F_R, 0x3b, 0, 0}, {"subw", F_R, 0x3b, 0, 0x20}, {"mulw", F_R, 0x3b, 0, 1}, {"slliw", F_SH, 0x1b, 1, 0},
-  {"srliw", F_SH, 0x1b, 5, 0},
-  {"rol", F_R, 0x33, 1, 0x30}, {"ror", F_R, 0x33, 5, 0x30}, {"rori", F_SH, 0x13, 5, 0x18},
-  {"rolw", F_R, 0x3b, 1, 0x30}, {"rorw", F_R, 0x3b, 5, 0x30}, {"roriw", F_SH, 0x1b, 5, 0x18},
-  {"andn", F_R, 0x33, 7, 0x20}, {"orn", F_R, 0x33, 6, 0x20}, {"xnor", F_R, 0x33, 4, 0x20},
-  {"rev8", F_R1, 0x13, 5, 0x35, 0x18}, {"sext.b", F_R1, 0x13, 1, 0x30, 0x04}, {"sext.h", F_R1, 0x13, 1, 0x30, 0x05},
-  {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
-  {"add.uw", F_R, 0x3b, 0, 0x04}, {"sh1add", F_R, 0x33, 2, 0x10}, {"sh2add", F_R, 0x33, 4, 0x10},
-  {"sh3add", F_R, 0x33, 6, 0x10},
-  // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
-  {"bset", F_R, 0x33, 1, 0x14}, {"bclr", F_R, 0x33, 1, 0x24}, {"binv", F_R, 0x33, 1, 0x34}, {"bext", F_R, 0x33, 5, 0x24},
-  {"bseti", F_SH, 0x13, 1, 0x0a}, {"bclri", F_SH, 0x13, 1, 0x12}, {"binvi", F_SH, 0x13, 1, 0x1a}, {"bexti", F_SH, 0x13, 5, 0x12},
-  // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
-  {"vsetvli", F_VSET, 0x57, 7, 0},
-  {"vle8.v", F_VL, 0x07, 0, 0}, {"vle16.v", F_VL, 0x07, 5, 0}, {"vle32.v", F_VL, 0x07, 6, 0}, {"vle64.v", F_VL, 0x07, 7, 0},
-  {"vse8.v", F_VS, 0x27, 0, 0}, {"vse16.v", F_VS, 0x27, 5, 0}, {"vse32.v", F_VS, 0x27, 6, 0}, {"vse64.v", F_VS, 0x27, 7, 0},
-  {"vadd.vv", F_V, 0x57, 0, 0x00}, {"vsub.vv", F_V, 0x57, 0, 0x02}, {"vand.vv", F_V, 0x57, 0, 0x09},
-  {"vor.vv", F_V, 0x57, 0, 0x0a}, {"vxor.vv", F_V, 0x57, 0, 0x0b}, {"vmul.vv", F_V, 0x57, 2, 0x25},
-  {"vadd.vx", F_V, 0x57, 4, 0x00}, {"vsub.vx", F_V, 0x57, 4, 0x02}, {"vrsub.vx", F_V, 0x57, 4, 0x03},
-  {"vand.vx", F_V, 0x57, 4, 0x09}, {"vor.vx", F_V, 0x57, 4, 0x0a}, {"vxor.vx", F_V, 0x57, 4, 0x0b},
-  {"vmul.vx", F_V, 0x57, 6, 0x25}, {"vsll.vx", F_V, 0x57, 4, 0x25}, {"vsrl.vx", F_V, 0x57, 4, 0x28},
-  {"vsra.vx", F_V, 0x57, 4, 0x29},
-  {"vxor.vi", F_V, 0x57, 3, 0x0b}, {"vrsub.vi", F_V, 0x57, 3, 0x03}, {"vsll.vi", F_V, 0x57, 3, 0x25},
-  {"vsrl.vi", F_V, 0x57, 3, 0x28}, {"vsra.vi", F_V, 0x57, 3, 0x29}, {"vror.vi", F_V, 0x57, 3, 0x14},
-  {"vfadd.vv", F_V, 0x57, 1, 0x00}, {"vfsub.vv", F_V, 0x57, 1, 0x02}, {"vfmul.vv", F_V, 0x57, 1, 0x24},
-  {"vfdiv.vv", F_V, 0x57, 1, 0x20}, {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
-  {"vfadd.vf", F_V, 0x57, 5, 0x00}, {"vfsub.vf", F_V, 0x57, 5, 0x02}, {"vfrsub.vf", F_V, 0x57, 5, 0x27},
-  {"vfmul.vf", F_V, 0x57, 5, 0x24}, {"vfdiv.vf", F_V, 0x57, 5, 0x20}, {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
-  {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
-  {"vmseq.vv", F_V, 0x57, 0, 0x18}, {"vmseq.vx", F_V, 0x57, 4, 0x18}, {"vmseq.vi", F_V, 0x57, 3, 0x18},
-  {"vmsne.vi", F_V, 0x57, 3, 0x19}, {"vmsne.vv", F_V, 0x57, 0, 0x19}, {"vmsne.vx", F_V, 0x57, 4, 0x19}, {"vmv.v.i", F_V, 0x57, 3, 0x17}, {"vmerge.vim", F_V, 0x57, 3, 0x17},
-  {"vcpop.m", F_VM, 0x57, 2, 0x10, 16}, {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1}, {"vid.v", F_VM, 0x57, 2, 0x14, 17},
-  {"vle8ff.v", F_VL, 0x07, 0, 0, 16}, {"vle16ff.v", F_VL, 0x07, 5, 0, 16}, {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
-  {"vle64ff.v", F_VL, 0x07, 7, 0, 16}, {"csrr.vl", F_I, 0x73, 2, 0},
-  {"vzext.vf2", F_VM, 0x57, 2, 0x12, 6}, {"vzext.vf4", F_VM, 0x57, 2, 0x12, 4}, {"vzext.vf8", F_VM, 0x57, 2, 0x12, 2},
-  {"vsext.vf2", F_VM, 0x57, 2, 0x12, 7}, {"vsext.vf4", F_VM, 0x57, 2, 0x12, 5}, {"vsext.vf8", F_VM, 0x57, 2, 0x12, 3},
-  {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
-  {"vmslt.vv", F_V, 0x57, 0, 0x1B},
-  {"vredsum.vs", F_V, 0x57, 2, 0x00}, {"vredand.vs", F_V, 0x57, 2, 0x01}, {"vredor.vs", F_V, 0x57, 2, 0x02},
-  {"vredxor.vs", F_V, 0x57, 2, 0x03}, {"vmv.s.x", F_VU, 0x57, 6, 0x10}, {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
-  {"vlse8.v", F_VLS, 0x07, 0, 0}, {"vlse16.v", F_VLS, 0x07, 5, 0}, {"vlse32.v", F_VLS, 0x07, 6, 0}, {"vlse64.v", F_VLS, 0x07, 7, 0},
-  {"vsse8.v", F_VSS, 0x27, 0, 0}, {"vsse16.v", F_VSS, 0x27, 5, 0}, {"vsse32.v", F_VSS, 0x27, 6, 0}, {"vsse64.v", F_VSS, 0x27, 7, 0},
-  {"mv", F_P, 0, 0, 0}, {"la", F_P, 0, 0, 0}, {"j", F_P, 0, 0, 0}, {"call", F_P, 0, 0, 0},
-  {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
-  {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
+    {"add", F_R, 0x33, 0, 0},
+    {"sub", F_R, 0x33, 0, 0x20},
+    {"sll", F_R, 0x33, 1, 0},
+    {"slt", F_R, 0x33, 2, 0},
+    {"sltu", F_R, 0x33, 3, 0},
+    {"xor", F_R, 0x33, 4, 0},
+    {"srl", F_R, 0x33, 5, 0},
+    {"sra", F_R, 0x33, 5, 0x20},
+    {"or", F_R, 0x33, 6, 0},
+    {"and", F_R, 0x33, 7, 0},
+    {"mul", F_R, 0x33, 0, 1},
+    {"mulh", F_R, 0x33, 1, 1},
+    {"mulhu", F_R, 0x33, 3, 1},
+    {"div", F_R, 0x33, 4, 1},
+    {"divu", F_R, 0x33, 5, 1},
+    {"rem", F_R, 0x33, 6, 1},
+    {"remu", F_R, 0x33, 7, 1},
+    {"addi", F_I, 0x13, 0, 0},
+    {"slti", F_I, 0x13, 2, 0},
+    {"sltiu", F_I, 0x13, 3, 0},
+    {"xori", F_I, 0x13, 4, 0},
+    {"ori", F_I, 0x13, 6, 0},
+    {"andi", F_I, 0x13, 7, 0},
+    {"addiw", F_I, 0x1b, 0, 0},
+    {"slli", F_SH, 0x13, 1, 0},
+    {"srli", F_SH, 0x13, 5, 0},
+    {"srai", F_SH, 0x13, 5, 0x10},
+    {"lb", F_LD, 0x03, 0, 0},
+    {"lh", F_LD, 0x03, 1, 0},
+    {"lw", F_LD, 0x03, 2, 0},
+    {"ld", F_LD, 0x03, 3, 0},
+    {"lbu", F_LD, 0x03, 4, 0},
+    {"lhu", F_LD, 0x03, 5, 0},
+    {"lwu", F_LD, 0x03, 6, 0},
+    {"sb", F_S, 0x23, 0, 0},
+    {"sh", F_S, 0x23, 1, 0},
+    {"sw", F_S, 0x23, 2, 0},
+    {"sd", F_S, 0x23, 3, 0},
+    {"beq", F_B, 0x63, 0, 0},
+    {"bne", F_B, 0x63, 1, 0},
+    {"blt", F_B, 0x63, 4, 0},
+    {"bge", F_B, 0x63, 5, 0},
+    {"bltu", F_B, 0x63, 6, 0},
+    {"bgeu", F_B, 0x63, 7, 0},
+    {"lui", F_U, 0x37, 0, 0},
+    {"auipc", F_U, 0x17, 0, 0},
+    {"jal", F_JAL, 0x6f, 0, 0},
+    {"jalr", F_JALR, 0x67, 0, 0},
+    {"ecall", F_SYS, 0x73, 0, 0},
+    {"flw", F_LD, 0x07, 2, 0},
+    {"fld", F_LD, 0x07, 3, 0},
+    {"fsw", F_S, 0x27, 2, 0},
+    {"fsd", F_S, 0x27, 3, 0},
+    // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
+    {"fadd", F_FP, 0x53, 7, 0x00},
+    {"fsub", F_FP, 0x53, 7, 0x01},
+    {"fmul", F_FP, 0x53, 7, 0x02},
+    {"fdiv", F_FP, 0x53, 7, 0x03},
+    {"fsgnjn", F_FP, 0x53, 1, 0x04},
+    {"fsqrt", F_FP, 0x53, 7, 0x0B},
+    {"fsgnjx", F_FP, 0x53, 2, 0x04},
+    {"fmadd", F_R4, 0x43, 7, 0},
+    {"feq", F_FP, 0x53, 2, 0x14},
+    {"flt", F_FP, 0x53, 1, 0x14},
+    {"fle", F_FP, 0x53, 0, 0x14},
+    {"fcvt.f.f", F_FP, 0x53, 7, 0x08},
+    {"fcvt.f.i", F_FP, 0x53, 7, 0x1A},
+    {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
+    {"fmv.f.x", F_FP, 0x53, 0, 0x1E},
+    {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
+    {"addw", F_R, 0x3b, 0, 0},
+    {"subw", F_R, 0x3b, 0, 0x20},
+    {"mulw", F_R, 0x3b, 0, 1},
+    {"slliw", F_SH, 0x1b, 1, 0},
+    {"srliw", F_SH, 0x1b, 5, 0},
+    {"rol", F_R, 0x33, 1, 0x30},
+    {"ror", F_R, 0x33, 5, 0x30},
+    {"rori", F_SH, 0x13, 5, 0x18},
+    {"rolw", F_R, 0x3b, 1, 0x30},
+    {"rorw", F_R, 0x3b, 5, 0x30},
+    {"roriw", F_SH, 0x1b, 5, 0x18},
+    {"andn", F_R, 0x33, 7, 0x20},
+    {"orn", F_R, 0x33, 6, 0x20},
+    {"xnor", F_R, 0x33, 4, 0x20},
+    {"rev8", F_R1, 0x13, 5, 0x35, 0x18},
+    {"sext.b", F_R1, 0x13, 1, 0x30, 0x04},
+    {"sext.h", F_R1, 0x13, 1, 0x30, 0x05},
+    {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
+    {"add.uw", F_R, 0x3b, 0, 0x04},
+    {"sh1add", F_R, 0x33, 2, 0x10},
+    {"sh2add", F_R, 0x33, 4, 0x10},
+    {"sh3add", F_R, 0x33, 6, 0x10},
+    // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
+    {"bset", F_R, 0x33, 1, 0x14},
+    {"bclr", F_R, 0x33, 1, 0x24},
+    {"binv", F_R, 0x33, 1, 0x34},
+    {"bext", F_R, 0x33, 5, 0x24},
+    {"bseti", F_SH, 0x13, 1, 0x0a},
+    {"bclri", F_SH, 0x13, 1, 0x12},
+    {"binvi", F_SH, 0x13, 1, 0x1a},
+    {"bexti", F_SH, 0x13, 5, 0x12},
+    // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
+    {"vsetvli", F_VSET, 0x57, 7, 0},
+    {"vle8.v", F_VL, 0x07, 0, 0},
+    {"vle16.v", F_VL, 0x07, 5, 0},
+    {"vle32.v", F_VL, 0x07, 6, 0},
+    {"vle64.v", F_VL, 0x07, 7, 0},
+    {"vse8.v", F_VS, 0x27, 0, 0},
+    {"vse16.v", F_VS, 0x27, 5, 0},
+    {"vse32.v", F_VS, 0x27, 6, 0},
+    {"vse64.v", F_VS, 0x27, 7, 0},
+    {"vadd.vv", F_V, 0x57, 0, 0x00},
+    {"vsub.vv", F_V, 0x57, 0, 0x02},
+    {"vand.vv", F_V, 0x57, 0, 0x09},
+    {"vor.vv", F_V, 0x57, 0, 0x0a},
+    {"vxor.vv", F_V, 0x57, 0, 0x0b},
+    {"vmul.vv", F_V, 0x57, 2, 0x25},
+    {"vadd.vx", F_V, 0x57, 4, 0x00},
+    {"vsub.vx", F_V, 0x57, 4, 0x02},
+    {"vrsub.vx", F_V, 0x57, 4, 0x03},
+    {"vand.vx", F_V, 0x57, 4, 0x09},
+    {"vor.vx", F_V, 0x57, 4, 0x0a},
+    {"vxor.vx", F_V, 0x57, 4, 0x0b},
+    {"vmul.vx", F_V, 0x57, 6, 0x25},
+    {"vsll.vx", F_V, 0x57, 4, 0x25},
+    {"vsrl.vx", F_V, 0x57, 4, 0x28},
+    {"vsra.vx", F_V, 0x57, 4, 0x29},
+    {"vxor.vi", F_V, 0x57, 3, 0x0b},
+    {"vrsub.vi", F_V, 0x57, 3, 0x03},
+    {"vsll.vi", F_V, 0x57, 3, 0x25},
+    {"vsrl.vi", F_V, 0x57, 3, 0x28},
+    {"vsra.vi", F_V, 0x57, 3, 0x29},
+    {"vror.vi", F_V, 0x57, 3, 0x14},
+    {"vfadd.vv", F_V, 0x57, 1, 0x00},
+    {"vfsub.vv", F_V, 0x57, 1, 0x02},
+    {"vfmul.vv", F_V, 0x57, 1, 0x24},
+    {"vfdiv.vv", F_V, 0x57, 1, 0x20},
+    {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
+    {"vfadd.vf", F_V, 0x57, 5, 0x00},
+    {"vfsub.vf", F_V, 0x57, 5, 0x02},
+    {"vfrsub.vf", F_V, 0x57, 5, 0x27},
+    {"vfmul.vf", F_V, 0x57, 5, 0x24},
+    {"vfdiv.vf", F_V, 0x57, 5, 0x20},
+    {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
+    {"vmv.v.x", F_VU, 0x57, 4, 0x17},
+    {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
+    {"vmv1r.v", F_V, 0x57, 3, 0x27},
+    {"vmseq.vv", F_V, 0x57, 0, 0x18},
+    {"vmseq.vx", F_V, 0x57, 4, 0x18},
+    {"vmseq.vi", F_V, 0x57, 3, 0x18},
+    {"vmsne.vi", F_V, 0x57, 3, 0x19},
+    {"vmsne.vv", F_V, 0x57, 0, 0x19},
+    {"vmsne.vx", F_V, 0x57, 4, 0x19},
+    {"vmv.v.i", F_V, 0x57, 3, 0x17},
+    {"vmerge.vim", F_V, 0x57, 3, 0x17},
+    {"vcpop.m", F_VM, 0x57, 2, 0x10, 16},
+    {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
+    {"vid.v", F_VM, 0x57, 2, 0x14, 17},
+    {"vle8ff.v", F_VL, 0x07, 0, 0, 16},
+    {"vle16ff.v", F_VL, 0x07, 5, 0, 16},
+    {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
+    {"vle64ff.v", F_VL, 0x07, 7, 0, 16},
+    {"csrr.vl", F_I, 0x73, 2, 0},
+    {"vzext.vf2", F_VM, 0x57, 2, 0x12, 6},
+    {"vzext.vf4", F_VM, 0x57, 2, 0x12, 4},
+    {"vzext.vf8", F_VM, 0x57, 2, 0x12, 2},
+    {"vsext.vf2", F_VM, 0x57, 2, 0x12, 7},
+    {"vsext.vf4", F_VM, 0x57, 2, 0x12, 5},
+    {"vsext.vf8", F_VM, 0x57, 2, 0x12, 3},
+    {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
+    {"vmslt.vv", F_V, 0x57, 0, 0x1B},
+    {"vredsum.vs", F_V, 0x57, 2, 0x00},
+    {"vredand.vs", F_V, 0x57, 2, 0x01},
+    {"vredor.vs", F_V, 0x57, 2, 0x02},
+    {"vredxor.vs", F_V, 0x57, 2, 0x03},
+    {"vmv.s.x", F_VU, 0x57, 6, 0x10},
+    {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
+    {"vlse8.v", F_VLS, 0x07, 0, 0},
+    {"vlse16.v", F_VLS, 0x07, 5, 0},
+    {"vlse32.v", F_VLS, 0x07, 6, 0},
+    {"vlse64.v", F_VLS, 0x07, 7, 0},
+    {"vsse8.v", F_VSS, 0x27, 0, 0},
+    {"vsse16.v", F_VSS, 0x27, 5, 0},
+    {"vsse32.v", F_VSS, 0x27, 6, 0},
+    {"vsse64.v", F_VSS, 0x27, 7, 0},
+    {"mv", F_P, 0, 0, 0},
+    {"la", F_P, 0, 0, 0},
+    {"j", F_P, 0, 0, 0},
+    {"call", F_P, 0, 0, 0},
+    {"ret", F_P, 0, 0, 0},
+    {"entry", F_P, 0, 0, 0},
+    {"fmv", F_P, 0, 0, 0},
+    {"lab", F_P, 0, 0, 0},
+    {"jr", F_P, 0, 0, 0},
+    {"callr", F_P, 0, 0, 0},
+    {"laf", F_P, 0, 0, 0},
 };
 static_assert(sizeof info / sizeof *info == OP_COUNT, "a row per operation");
 
 static const char* fpNames[32] = {
-  "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5",
-  "fa6", "fa7", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11",
+    "ft0",
+    "ft1",
+    "ft2",
+    "ft3",
+    "ft4",
+    "ft5",
+    "ft6",
+    "ft7",
+    "fs0",
+    "fs1",
+    "fa0",
+    "fa1",
+    "fa2",
+    "fa3",
+    "fa4",
+    "fa5",
+    "fa6",
+    "fa7",
+    "fs2",
+    "fs3",
+    "fs4",
+    "fs5",
+    "fs6",
+    "fs7",
+    "fs8",
+    "fs9",
+    "fs10",
+    "fs11",
+    "ft8",
+    "ft9",
+    "ft10",
+    "ft11",
 };
 
 static const char* abiNames[32] = {
-  "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
-  "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
+    "zero",
+    "ra",
+    "sp",
+    "gp",
+    "tp",
+    "t0",
+    "t1",
+    "t2",
+    "s0",
+    "s1",
+    "a0",
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5",
+    "a6",
+    "a7",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "s6",
+    "s7",
+    "s8",
+    "s9",
+    "s10",
+    "s11",
+    "t3",
+    "t4",
+    "t5",
+    "t6",
 };
 
 bool RISCV::enableExt(std::string_view name) {
   bool all = name == "all";
-  if (all || name == "zba") { ext |= EXT_ZBA; shAdd = 0xe; }
-  if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
+  if (all || name == "zba") {
+    ext |= EXT_ZBA;
+    shAdd = 0xe;
+  }
+  if (all || name == "zbb") {
+    ext |= EXT_ZBB;
+    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP;
+  }
   if (all || name == "zbs") ext |= EXT_ZBS;
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm") features |= FT_MISALIGNED;
@@ -134,19 +325,22 @@ RISCV::RISCV() {
   name = "rv64";
   dwarfSP = SP;
   dwarfRA = RA;
-  elfMachine = 243; // EM_RISCV
+  elfMachine = 243;  // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
-  elfAbs32 = 1;     // R_RISCV_32
-  elfAbsWord = 2;   // R_RISCV_64
-  elfRelative = 3;   // R_RISCV_RELATIVE
-  elfFlags = 4;      // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
+  elfAbs32 = 1;                                                         // R_RISCV_32
+  elfAbsWord = 2;                                                       // R_RISCV_64
+  elfRelative = 3;                                                      // R_RISCV_RELATIVE
+  elfFlags = 4;                                                         // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
   pageSize = 4096;
   baseAddr = 0x10000;
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                               9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
-  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r : order) {
+    ri.order[RC_INT].push(r);
+    ri.allocatable.set(r);
+  }
   for (u32 r : {5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31}) ri.callerSaved.set(r);
   for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = T0;
@@ -154,7 +348,10 @@ RISCV::RISCV() {
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
   static const u32 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
                                8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
-  for (u32 r : forder) { ri.order[RC_FP].push(F0 + r); ri.allocatable.set(F0 + r); }
+  for (u32 r : forder) {
+    ri.order[RC_FP].push(F0 + r);
+    ri.allocatable.set(F0 + r);
+  }
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
     if (r == 8 || r == 9 || (r >= 18 && r <= 27)) ri.calleeSaved.set(F0 + r);
@@ -166,7 +363,10 @@ RISCV::RISCV() {
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
     ri.callerSaved.set(V0 + r);
-    if (r) { ri.allocatable.set(V0 + r); ri.order[RC_VEC].push(V0 + r); }
+    if (r) {
+      ri.allocatable.set(V0 + r);
+      ri.order[RC_VEC].push(V0 + r);
+    }
   }
 }
 
@@ -180,7 +380,8 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     // results: a0-a7, fa0-fa7
@@ -232,9 +433,15 @@ void RISCV::finalize(MFunc& f) {
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      saved.push(std::make_pair(r, off));
+      off += 8;
+    }
   i64 raOff = -1;
-  if (f.hasCalls) { raOff = off; off += 8; }
+  if (f.hasCalls) {
+    raOff = off;
+    off += 8;
+  }
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -267,22 +474,27 @@ void RISCV::finalize(MFunc& f) {
 
 // x0..x31 are 0..31, f0..f31 are 32..63
 // v0..v31 are DWARF 96..127
-u32 RISCV::dwarfReg(u32 r) { return r >= V0 ? r : r >= F0 ? 32 + r - F0 : r; }
+u32 RISCV::dwarfReg(u32 r) { return r >= V0 ? r : r >= F0 ? 32 + r - F0
+                                                          : r; }
 
 // --- encoding ---
 
 // register numbers are masked to their 5-bit field, f0..f31 live at 64..95
 static u32 encR(const OpInfo& o, u32 rd, u32 rs1, u32 rs2) {
-  rd &= 31; rs1 &= 31; rs2 &= 31;
+  rd &= 31;
+  rs1 &= 31;
+  rs2 &= 31;
   return (u32)o.f7 << 25 | rs2 << 20 | rs1 << 15 | (u32)o.f3 << 12 | rd << 7 | o.opc;
 }
 static u32 encI(u32 opc, u32 f3, u32 rd, u32 rs1, i64 imm) {
-  rd &= 31; rs1 &= 31;
+  rd &= 31;
+  rs1 &= 31;
   return ((u32)imm & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | opc;
 }
 static u32 encS(u32 opc, u32 f3, u32 rs1, u32 rs2, i64 imm) {
   u32 i = (u32)imm;
-  rs1 &= 31; rs2 &= 31;
+  rs1 &= 31;
+  rs2 &= 31;
   return ((i >> 5) & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (i & 0x1f) << 7 | opc;
 }
 static u32 encB(u32 f3, u32 rs1, u32 rs2, i64 imm) {
@@ -296,7 +508,10 @@ static u32 encJ(u32 rd, i64 imm) {
   return ((i >> 20) & 1) << 31 | ((i >> 1) & 0x3ff) << 21 | ((i >> 11) & 1) << 20 | ((i >> 12) & 0xff) << 12 |
          rd << 7 | 0x6f;
 }
-static void hiLo(i64 v, i64& hi, i64& lo) { hi = (v + 0x800) >> 12; lo = v - (hi << 12); }
+static void hiLo(i64 v, i64& hi, i64& lo) {
+  hi = (v + 0x800) >> 12;
+  lo = v - (hi << 12);
+}
 static bool fitsJ(i64 d) { return d >= -(1 << 20) && d < (1 << 20); }
 static bool fitsB(i64 d) { return d >= -4096 && d < 4096; }
 
@@ -326,52 +541,56 @@ static u32 compress(u32 w) {
   switch (op) {
   case 0x13:  // OP-IMM
     if (f3 == 0) {
-      if (rd && !rs1 && fits6(immI)) return ci(2, immI, rd, 1);                        // c.li
-      if (rd && rs1 && !immI) return 8u << 12 | rd << 7 | rs1 << 2 | 2;                  // c.mv
-      if (rd == 2 && rs1 == 2 && immI && !(immI & 15) && immI >= -512 && immI < 512)   // c.addi16sp
+      if (rd && !rs1 && fits6(immI)) return ci(2, immI, rd, 1);                       // c.li
+      if (rd && rs1 && !immI) return 8u << 12 | rd << 7 | rs1 << 2 | 2;               // c.mv
+      if (rd == 2 && rs1 == 2 && immI && !(immI & 15) && immI >= -512 && immI < 512)  // c.addi16sp
         return 3u << 13 | bit(immI, 9) << 12 | 2u << 7 | bit(immI, 4) << 6 | bit(immI, 6) << 5 | bits(immI, 8, 7) << 3 |
                bit(immI, 5) << 2 | 1;
-      if (rd && rd == rs1 && immI && fits6(immI)) return ci(0, immI, rd, 1);           // c.addi
-      if (rs1 == 2 && rvc(rd) && immI > 0 && immI < 1024 && !(immI & 3))              // c.addi4spn
+      if (rd && rd == rs1 && immI && fits6(immI)) return ci(0, immI, rd, 1);  // c.addi
+      if (rs1 == 2 && rvc(rd) && immI > 0 && immI < 1024 && !(immI & 3))      // c.addi4spn
         return bits(immI, 5, 4) << 11 | bits(immI, 9, 6) << 7 | bit(immI, 2) << 6 | bit(immI, 3) << 5 | (rd - 8) << 2;
       return 0;
     }
-    if (f3 == 1 && !(immI >> 6) && rd && rd == rs1 && (immI & 63)) return ci(0, immI & 63, rd, 2);  // c.slli
+    if (f3 == 1 && !(immI >> 6) && rd && rd == rs1 && (immI & 63)) return ci(0, immI & 63, rd, 2);    // c.slli
     if (f3 == 5 && rd == rs1 && rvc(rd) && (immI & 63) && ((immI >> 6) == 0 || (immI >> 6) == 0x10))  // c.srli, c.srai
       return 4u << 13 | bit(immI, 5) << 12 | ((immI >> 6) ? 1u : 0u) << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
-    if (f3 == 7 && rd == rs1 && rvc(rd) && fits6(immI))                                 // c.andi
+    if (f3 == 7 && rd == rs1 && rvc(rd) && fits6(immI))  // c.andi
       return 4u << 13 | bit(immI, 5) << 12 | 2u << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
     return 0;
-  case 0x1b:  // ADDIW
-    if (f3 == 0 && rd && rd == rs1 && fits6(immI)) return ci(1, immI, rd, 1);          // c.addiw
+  case 0x1b:                                                                   // ADDIW
+    if (f3 == 0 && rd && rd == rs1 && fits6(immI)) return ci(1, immI, rd, 1);  // c.addiw
     return 0;
   case 0x33:  // OP
     if (f7 == 0 && f3 == 0 && rd) {
-      if (!rs1 && rs2) return 8u << 12 | rd << 7 | rs2 << 2 | 2;                         // c.mv
-      if (rd == rs1 && rs2) return 9u << 12 | rd << 7 | rs2 << 2 | 2;                    // c.add
+      if (!rs1 && rs2) return 8u << 12 | rd << 7 | rs2 << 2 | 2;       // c.mv
+      if (rd == rs1 && rs2) return 9u << 12 | rd << 7 | rs2 << 2 | 2;  // c.add
       if (rd == rs2 && rs1) return 9u << 12 | rd << 7 | rs1 << 2 | 2;
       return 0;
     }
     if (!rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
-    if (f7 == 0x20 && f3 == 0 && rd == rs1) return ca(0x23, 0, rd, rs2);                // c.sub
-    if (f7 == 0 && (f3 == 4 || f3 == 6 || f3 == 7) && (rd == rs1 || rd == rs2))         // c.xor, c.or, c.and
-      return ca(0x23, f3 == 4 ? 1 : f3 == 6 ? 2 : 3, rd, rd == rs1 ? rs2 : rs1);
+    if (f7 == 0x20 && f3 == 0 && rd == rs1) return ca(0x23, 0, rd, rs2);         // c.sub
+    if (f7 == 0 && (f3 == 4 || f3 == 6 || f3 == 7) && (rd == rs1 || rd == rs2))  // c.xor, c.or, c.and
+      return ca(0x23, f3 == 4 ? 1 : f3 == 6 ? 2
+                                            : 3,
+                rd, rd == rs1 ? rs2 : rs1);
     return 0;
   case 0x3b:  // OP-32
     if (f3 || !rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
-    if (f7 == 0x20 && rd == rs1) return ca(0x27, 0, rd, rs2);                           // c.subw
+    if (f7 == 0x20 && rd == rs1) return ca(0x27, 0, rd, rs2);                                // c.subw
     if (f7 == 0 && (rd == rs1 || rd == rs2)) return ca(0x27, 1, rd, rd == rs1 ? rs2 : rs1);  // c.addw
     return 0;
   case 0x37: {  // LUI
     i64 v = (i32)(w & 0xfffff000) >> 12;
-    if (rd && rd != 2 && v && fits6(v)) return ci(3, v, rd, 1);                         // c.lui
+    if (rd && rd != 2 && v && fits6(v)) return ci(3, v, rd, 1);  // c.lui
     return 0;
   }
-  case 0x03: case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld
+  case 0x03:
+  case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld
     bool fp = op == 0x07;
     if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
     bool d = f3 == 3;
-    u32 c3 = fp ? 1 : d ? 3 : 2;
+    u32 c3 = fp ? 1 : d ? 3
+                        : 2;
     if (rs1 == 2 && (rd || fp) && immI >= 0) {
       if (d && !(immI & 7) && immI < 512) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 3) << 5 | bits(immI, 8, 6) << 2 | 2;
       if (!d && !(immI & 3) && immI < 256) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 2) << 4 | bits(immI, 7, 6) << 2 | 2;
@@ -384,11 +603,13 @@ static u32 compress(u32 w) {
     }
     return 0;
   }
-  case 0x23: case 0x27: {  // STORE: sw, sd; STORE-FP: fsd
+  case 0x23:
+  case 0x27: {  // STORE: sw, sd; STORE-FP: fsd
     bool fp = op == 0x27;
     if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
     bool d = f3 == 3;
-    u32 c3 = fp ? 5 : d ? 7 : 6;
+    u32 c3 = fp ? 5 : d ? 7
+                        : 6;
     if (rs1 == 2 && immS >= 0) {
       if (d && !(immS & 7) && immS < 512) return c3 << 13 | bits(immS, 5, 3) << 10 | bits(immS, 8, 6) << 7 | rs2 << 2 | 2;
       if (!d && !(immS & 3) && immS < 256) return c3 << 13 | bits(immS, 5, 2) << 9 | bits(immS, 7, 6) << 7 | rs2 << 2 | 2;
@@ -417,7 +638,8 @@ struct RvEmitter : Emitter {
   bool cbz(const MInst& m, u32& r) {
     if (!c || (m.op != BEQ && m.op != BNE)) return false;
     u32 a = m.r[0] & 31, b = m.r[1] & 31;
-    r = b == ZERO ? a : a == ZERO ? b : 0;
+    r = b == ZERO ? a : a == ZERO ? b
+                                  : 0;
     return rvc(r);
   }
 
@@ -431,7 +653,8 @@ struct RvEmitter : Emitter {
   // or c.bnez (or the branch), 1 the branch, 2 the inverted one over a
   // jal, 3 over auipc and jalr
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == P_J) return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0) : 2;
+    if (m.op == P_J) return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0)
+                                                          : 2;
     u32 r;
     bool z = cbz(m, r);
     if (fitsB(d)) return z && !fitsCB(d) ? 1 : 0;
@@ -490,7 +713,8 @@ struct RvEmitter : Emitter {
     }
     case F_VM: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | (u32)in.rs2 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_VU: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
-    case F_I: case F_LD:
+    case F_I:
+    case F_LD:
       // auipc of the global (into an integer destination, else t2), the access at its low part
       if (m.flags & MF_DATA) {
         u32 t = in.fmt == F_LD && m.r[0] < F0 ? m.r[0] : T2;
@@ -499,7 +723,10 @@ struct RvEmitter : Emitter {
         b32(encI(in.opc, in.f3, m.r[0], t, 0));
         break;
       }
-      if (!fits12(m.imm)) { bigImm(m); break; }
+      if (!fits12(m.imm)) {
+        bigImm(m);
+        break;
+      }
       b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
     case F_SH: b32(encI(in.opc, in.f3, m.r[0], m.r[1], ((i64)in.f7 << 6) | (m.imm & 63))); break;
@@ -510,14 +737,23 @@ struct RvEmitter : Emitter {
         b32(encS(in.opc, in.f3, T2, m.r[1], 0));
         break;
       }
-      if (!fits12(m.imm)) { bigImm(m); break; }
+      if (!fits12(m.imm)) {
+        bigImm(m);
+        break;
+      }
       b32(encS(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
     case F_B: {
       i64 d = dest(m) - here;
       u32 r;
-      if (st == 0 && cbz(m, r)) { b16(cbeqz(m.op == BNE, r, d)); break; }
-      if (st <= 1) { b32(encB(in.f3, m.r[0], m.r[1], d)); break; }
+      if (st == 0 && cbz(m, r)) {
+        b16(cbeqz(m.op == BNE, r, d));
+        break;
+      }
+      if (st <= 1) {
+        b32(encB(in.f3, m.r[0], m.r[1], d));
+        break;
+      }
       // inverted condition skips the long jump
       if (st == 2) {
         b32(encB(in.f3 ^ 1, m.r[0], m.r[1], 8));
@@ -544,8 +780,10 @@ struct RvEmitter : Emitter {
       u32 fmt = (u32)m.imm & 3, rs2 = 0;
       switch (m.op) {
       case FCVT_FF: rs2 = (u32)(m.imm >> 4) & 3; break;
-      case FCVT_FI: case FCVT_IF: rs2 = 2 | ((u32)(m.imm >> 4) & 1); break;  // 64-bit integer side
-      case FMV_FX: case FMV_XF: break;
+      case FCVT_FI:
+      case FCVT_IF: rs2 = 2 | ((u32)(m.imm >> 4) & 1); break;  // 64-bit integer side
+      case FMV_FX:
+      case FMV_XF: break;
       default: rs2 = m.r[2];
       }
       b32(0x53 | (m.r[0] & 31) << 7 | (u32)in.f3 << 12 | (m.r[1] & 31) << 15 | (rs2 & 31) << 20 |
@@ -570,8 +808,14 @@ struct RvEmitter : Emitter {
       }
       case P_J: {
         i64 d = dest(m) - here;
-        if (st == 0 && c) { b16(cj(d)); break; }
-        if (st <= 1) { b32(encJ(ZERO, d)); break; }
+        if (st == 0 && c) {
+          b16(cj(d));
+          break;
+        }
+        if (st <= 1) {
+          b32(encJ(ZERO, d));
+          break;
+        }
         i64 hi, lo;
         hiLo(d, hi, lo);
         b32(encU(0x17, T2, hi));
@@ -584,7 +828,8 @@ struct RvEmitter : Emitter {
         b32(encU(0x17, RA, 0));
         b32(encI(0x67, 0, RA, RA, 0));
         break;
-      case P_LA: case P_LAF:
+      case P_LA:
+      case P_LAF:
         reloc(REL_PCREL_PAIR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(encU(0x17, m.r[0], 0));
         b32(encI(0x13, 0, m.r[0], m.r[0], 0));
@@ -594,7 +839,7 @@ struct RvEmitter : Emitter {
     }
   }
 };
-} // namespace
+}  // namespace
 
 void RISCV::emit(MFunc& f, Obj& o) {
   RvEmitter e(f, o, ext & EXT_C);
@@ -612,7 +857,7 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   put32(o.text, encU(0x17, RA, 0));
   put32(o.text, encI(0x67, 0, RA, RA, 0));
   if (!mainRet) put32(o.text, encI(0x13, 0, A0, ZERO, 0));
-  put32(o.text, encI(0x13, 0, A7, ZERO, 93)); // exit
+  put32(o.text, encI(0x13, 0, A7, ZERO, 93));  // exit
   put32(o.text, 0x00000073);
   o.startSize = o.text.n - o.startOff;
 }
@@ -637,7 +882,10 @@ const char* RISCV::opName(u16 op) { return info[op].name; }
 const char* RISCV::regName(u32 r, char* buf) {
   if (r < 32) return abiNames[r];
   if (r >= F0 && r < F0 + 32) return fpNames[r - F0];
-  if (r >= V0 && r < V0 + 32) { snprintf(buf, 16, "v%u", r - V0); return buf; }
+  if (r >= V0 && r < V0 + 32) {
+    snprintf(buf, 16, "v%u", r - V0);
+    return buf;
+  }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
@@ -649,13 +897,16 @@ u8 RISCV::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace riscv
+}  // namespace riscv
 
 Target* targetRV64() { return new riscv::RISCV(); }
 
 // auipc+jalr calls are one R_RISCV_CALL_PLT; data pairs refer to the auipc
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_CALL_PAIR) { out.push(ElfReloc{r.off, 19, 0, false}); return; }  // R_RISCV_CALL
-  out.push(ElfReloc{r.off, 23, 0, false});      // R_RISCV_PCREL_HI20
-  out.push(ElfReloc{r.off + 4, r.kind == REL_PCREL_ST ? 25u : 24u, 0, true});   // R_RISCV_PCREL_LO12_S, _I
+  if (r.kind == REL_CALL_PAIR) {
+    out.push(ElfReloc{r.off, 19, 0, false});
+    return;
+  }                                                                            // R_RISCV_CALL
+  out.push(ElfReloc{r.off, 23, 0, false});                                     // R_RISCV_PCREL_HI20
+  out.push(ElfReloc{r.off + 4, r.kind == REL_PCREL_ST ? 25u : 24u, 0, true});  // R_RISCV_PCREL_LO12_S, _I
 }

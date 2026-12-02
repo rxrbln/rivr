@@ -9,15 +9,15 @@ struct CompileOptions {
   // -O1 without the transformations that copy code, -O2 with them, -O3
   // larger budgets and prefetching
   u32 optLevel = 0;
-  bool optSize = false;   // -Os: -O2 without transformations that grow code
+  bool optSize = false;  // -Os: -O2 without transformations that grow code
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional
   bool shared = false;    // shared object: as an object, exported data reached through words of its address
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
-  u32 noFeatures = 0;     // target features to replace by generic code
-  bool freeAtExit = false;  // destroy what compile() allocates (leak checkers)
-  Vec<const char*> importDirs;  // -I: where imports are looked for after the importer's directory
+  u32 noFeatures = 0;             // target features to replace by generic code
+  bool freeAtExit = false;        // destroy what compile() allocates (leak checkers)
+  Vec<const char*> importDirs;    // -I: where imports are looked for after the importer's directory
   const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
   bool schedStats = false;        // print the model's cycle estimates of each function
 };

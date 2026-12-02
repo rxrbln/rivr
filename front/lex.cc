@@ -4,16 +4,87 @@
 #include "lex.h"
 
 static const char* names[T_COUNT] = {
-  "end of file", "identifier", "integer", "float", "string",
-  "fn", "const", "auto", "if", "else", "while", "return", "break", "continue",
-  "true", "false", "as",
-  "(", ")", "{", "}", "[", "]", ",", ";", ":",
-  "+", "-", "*", "/", "%", "&", "|", "^", "~", "!",
-  "<<", ">>", "==", "!=", "<", "<=", ">", ">=", "&&", "||",
-  "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
-  "<<<", ">>>", "<<<=", ">>>=",
-  "struct", ".", "enum", "inline", "volatile", "sizeof", "alignof", "switch", "case", "default", "union", "null", "for", "pub",
-  "defer", "static", "private", "virtual", "import", "...",
+    "end of file",
+    "identifier",
+    "integer",
+    "float",
+    "string",
+    "fn",
+    "const",
+    "auto",
+    "if",
+    "else",
+    "while",
+    "return",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "as",
+    "(",
+    ")",
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    ";",
+    ":",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "&",
+    "|",
+    "^",
+    "~",
+    "!",
+    "<<",
+    ">>",
+    "==",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "&&",
+    "||",
+    "=",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "&=",
+    "|=",
+    "^=",
+    "<<=",
+    ">>=",
+    "<<<",
+    ">>>",
+    "<<<=",
+    ">>>=",
+    "struct",
+    ".",
+    "enum",
+    "inline",
+    "volatile",
+    "sizeof",
+    "alignof",
+    "switch",
+    "case",
+    "default",
+    "union",
+    "null",
+    "for",
+    "pub",
+    "defer",
+    "static",
+    "private",
+    "virtual",
+    "import",
+    "...",
 };
 
 const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
@@ -36,14 +107,21 @@ struct Lexer {
   void skip() {
     while (i < n) {
       char c = s[i];
-      if (c == '\n') { i++; line++; lineStart = i; }
-      else if (c == ' ' || c == '\t' || c == '\r') i++;
-      else if (c == '/' && i + 1 < n && s[i + 1] == '/') { while (i < n && s[i] != '\n') i++; }
-      else if (c == '/' && i + 1 < n && s[i + 1] == '*') {
+      if (c == '\n') {
+        i++;
+        line++;
+        lineStart = i;
+      } else if (c == ' ' || c == '\t' || c == '\r') i++;
+      else if (c == '/' && i + 1 < n && s[i + 1] == '/') {
+        while (i < n && s[i] != '\n') i++;
+      } else if (c == '/' && i + 1 < n && s[i + 1] == '*') {
         Loc l = loc(i);
         i += 2;
         while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) {
-          if (s[i] == '\n') { line++; lineStart = i + 1; }
+          if (s[i] == '\n') {
+            line++;
+            lineStart = i + 1;
+          }
           i++;
         }
         if (i + 1 >= n) errorAt(l, "unterminated comment");
@@ -56,7 +134,10 @@ struct Lexer {
     Loc l = loc(i);
     char c = s[i++];
     if (c != '\\') return (u8)c;
-    if (i >= n) { errorAt(l, "incomplete escape sequence"); return 0; }
+    if (i >= n) {
+      errorAt(l, "incomplete escape sequence");
+      return 0;
+    }
     c = s[i++];
     switch (c) {
     case 'n': return '\n';
@@ -68,7 +149,10 @@ struct Lexer {
     case '"': return '"';
     case 'x': {
       int h = i < n ? digitVal(s[i]) : -1, lo = i + 1 < n ? digitVal(s[i + 1]) : -1;
-      if (h < 0 || lo < 0) { errorAt(l, "\\x escape needs two hex digits"); return 0; }
+      if (h < 0 || lo < 0) {
+        errorAt(l, "\\x escape needs two hex digits");
+        return 0;
+      }
       i += 2;
       return (u8)(h * 16 + lo);
     }
@@ -92,7 +176,10 @@ struct Lexer {
     std::string text;
     auto digits = [&]() { while (i < n && (isDigit(s[i]) || s[i] == '_')) { if (s[i] != '_') text += s[i]; i++; } };
     digits();
-    if (frac) { text += s[i++]; digits(); }
+    if (frac) {
+      text += s[i++];
+      digits();
+    }
     if (expAt(i)) {
       text += s[i++];
       if (s[i] == '+' || s[i] == '-') text += s[i++];
@@ -110,27 +197,92 @@ struct Lexer {
   }
 
   void run(Vec<Token>& out) {
-    static const struct { std::string_view s; Tok t; } kws[] = {
-      {"fn", T_FN}, {"const", T_CONST}, {"auto", T_AUTO}, {"if", T_IF}, {"else", T_ELSE},
-      {"while", T_WHILE}, {"return", T_RETURN}, {"break", T_BREAK}, {"continue", T_CONTINUE},
-      {"true", T_TRUE}, {"false", T_FALSE}, {"as", T_AS}, {"struct", T_STRUCT}, {"enum", T_ENUM}, {"inline", T_INLINE},
-      {"volatile", T_VOLATILE}, {"sizeof", T_SIZEOF}, {"alignof", T_ALIGNOF},
-      {"switch", T_SWITCH}, {"case", T_CASE}, {"default", T_DEFAULT}, {"union", T_UNION}, {"null", T_NULL}, {"for", T_FOR}, {"pub", T_PUB},
-      {"defer", T_DEFER}, {"static", T_STATIC}, {"private", T_PRIVATE}, {"virtual", T_VIRTUAL}, {"import", T_IMPORT},
+    static const struct {
+      std::string_view s;
+      Tok t;
+    } kws[] = {
+        {"fn", T_FN},
+        {"const", T_CONST},
+        {"auto", T_AUTO},
+        {"if", T_IF},
+        {"else", T_ELSE},
+        {"while", T_WHILE},
+        {"return", T_RETURN},
+        {"break", T_BREAK},
+        {"continue", T_CONTINUE},
+        {"true", T_TRUE},
+        {"false", T_FALSE},
+        {"as", T_AS},
+        {"struct", T_STRUCT},
+        {"enum", T_ENUM},
+        {"inline", T_INLINE},
+        {"volatile", T_VOLATILE},
+        {"sizeof", T_SIZEOF},
+        {"alignof", T_ALIGNOF},
+        {"switch", T_SWITCH},
+        {"case", T_CASE},
+        {"default", T_DEFAULT},
+        {"union", T_UNION},
+        {"null", T_NULL},
+        {"for", T_FOR},
+        {"pub", T_PUB},
+        {"defer", T_DEFER},
+        {"static", T_STATIC},
+        {"private", T_PRIVATE},
+        {"virtual", T_VIRTUAL},
+        {"import", T_IMPORT},
     };
     // longest punctuators first
-    static const struct { std::string_view s; Tok t; } puncts[] = {
-      {"<<<=", T_ROTLEQ}, {">>>=", T_ROTREQ}, {"<<<", T_ROTL}, {">>>", T_ROTR}, {"...", T_ELLIPSIS},
-      {"<<=", T_SHLEQ}, {">>=", T_SHREQ},
-      {"<<", T_SHL}, {">>", T_SHR}, {"==", T_EQ}, {"!=", T_NE}, {"<=", T_LE},
-      {">=", T_GE}, {"&&", T_ANDAND}, {"||", T_OROR}, {"+=", T_PLUSEQ}, {"-=", T_MINUSEQ},
-      {"*=", T_STAREQ}, {"/=", T_SLASHEQ}, {"%=", T_PERCENTEQ}, {"&=", T_AMPEQ}, {"|=", T_PIPEEQ},
-      {"^=", T_CARETEQ},
-      {"(", T_LPAREN}, {")", T_RPAREN}, {"{", T_LBRACE}, {"}", T_RBRACE}, {"[", T_LBRACK},
-      {"]", T_RBRACK}, {",", T_COMMA}, {";", T_SEMI}, {":", T_COLON}, {"+", T_PLUS},
-      {"-", T_MINUS}, {"*", T_STAR}, {"/", T_SLASH}, {"%", T_PERCENT}, {"&", T_AMP},
-      {"|", T_PIPE}, {"^", T_CARET}, {"~", T_TILDE}, {"!", T_BANG}, {"<", T_LT}, {">", T_GT},
-      {"=", T_ASSIGN}, {".", T_DOT},
+    static const struct {
+      std::string_view s;
+      Tok t;
+    } puncts[] = {
+        {"<<<=", T_ROTLEQ},
+        {">>>=", T_ROTREQ},
+        {"<<<", T_ROTL},
+        {">>>", T_ROTR},
+        {"...", T_ELLIPSIS},
+        {"<<=", T_SHLEQ},
+        {">>=", T_SHREQ},
+        {"<<", T_SHL},
+        {">>", T_SHR},
+        {"==", T_EQ},
+        {"!=", T_NE},
+        {"<=", T_LE},
+        {">=", T_GE},
+        {"&&", T_ANDAND},
+        {"||", T_OROR},
+        {"+=", T_PLUSEQ},
+        {"-=", T_MINUSEQ},
+        {"*=", T_STAREQ},
+        {"/=", T_SLASHEQ},
+        {"%=", T_PERCENTEQ},
+        {"&=", T_AMPEQ},
+        {"|=", T_PIPEEQ},
+        {"^=", T_CARETEQ},
+        {"(", T_LPAREN},
+        {")", T_RPAREN},
+        {"{", T_LBRACE},
+        {"}", T_RBRACE},
+        {"[", T_LBRACK},
+        {"]", T_RBRACK},
+        {",", T_COMMA},
+        {";", T_SEMI},
+        {":", T_COLON},
+        {"+", T_PLUS},
+        {"-", T_MINUS},
+        {"*", T_STAR},
+        {"/", T_SLASH},
+        {"%", T_PERCENT},
+        {"&", T_AMP},
+        {"|", T_PIPE},
+        {"^", T_CARET},
+        {"~", T_TILDE},
+        {"!", T_BANG},
+        {"<", T_LT},
+        {">", T_GT},
+        {"=", T_ASSIGN},
+        {".", T_DOT},
     };
     bool afterBad = false;
     for (;;) {
@@ -138,7 +290,10 @@ struct Lexer {
       Token t;
       t.loc = loc(i);
       u32 errs = errorCount();
-      if (i >= n) { out.push(t); return; }
+      if (i >= n) {
+        out.push(t);
+        return;
+      }
       char c = s[i];
       if (isIdStart(c)) {
         u32 b = i;
@@ -149,9 +304,16 @@ struct Lexer {
         if (t.k == T_IDENT) t.sym = strtab.intern(s + b, i - b);
       } else if (isDigit(c)) {
         int base = 10;
-        if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) { base = 16; i += 2; }
-        else if (c == '0' && i + 1 < n && s[i + 1] == 'b') { base = 2; i += 2; }
-        else if (c == '0' && i + 1 < n && s[i + 1] == 'o') { base = 8; i += 2; }
+        if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+          base = 16;
+          i += 2;
+        } else if (c == '0' && i + 1 < n && s[i + 1] == 'b') {
+          base = 2;
+          i += 2;
+        } else if (c == '0' && i + 1 < n && s[i + 1] == 'o') {
+          base = 8;
+          i += 2;
+        }
         if (base == 10 && floatLit(t)) {
           t.bad = t.bad || afterBad;
           afterBad = false;
@@ -161,10 +323,16 @@ struct Lexer {
         u64 v = 0;
         bool any = false, ovf = false;
         while (i < n) {
-          if (s[i] == '_') { i++; continue; }
+          if (s[i] == '_') {
+            i++;
+            continue;
+          }
           int d = digitVal(s[i]);
           if (d < 0 || d >= base) break;
-          if (!ovf && v > (UINT64_MAX - (u64)d) / (u64)base) { errorAt(t.loc, "integer literal too large"); ovf = true; }
+          if (!ovf && v > (UINT64_MAX - (u64)d) / (u64)base) {
+            errorAt(t.loc, "integer literal too large");
+            ovf = true;
+          }
           v = v * base + d;
           any = true;
           i++;
@@ -195,7 +363,12 @@ struct Lexer {
         bool found = false;
         for (auto& p : puncts) {
           u32 l = (u32)p.s.size();
-          if (i + l <= n && std::string_view(s + i, l) == p.s) { t.k = p.t; i += l; found = true; break; }
+          if (i + l <= n && std::string_view(s + i, l) == p.s) {
+            t.k = p.t;
+            i += l;
+            found = true;
+            break;
+          }
         }
         if (!found) {
           if (c >= 32 && c < 127) errorAt(t.loc, "unexpected character '%c'", c);

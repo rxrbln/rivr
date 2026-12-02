@@ -7,12 +7,79 @@
 namespace sparc {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "or", "xor", "andn", "orn", "xnor", "sll", "srl", "sra", "sllx", "srlx", "srax",
-  "umul", "smul", "mulx", "udivx", "sdivx", "udiv", "sdiv", "mulhu", "mov", "sethi", "cmp", "addx", "subx",
-  "setcc", "movcc", "fmovcc", "ldub", "ldsb", "lduh", "ldsh", "lduw", "ldsw", "ldx", "stb", "sth", "stw", "stx",
-  "ldf", "lddf", "stf", "stdf", "bcc", "fadd", "fsub", "fmul", "fdiv", "fneg", "fabs", "fsqrt", "fcmp",
-  "fito", "fxto", "ftoi", "ftox", "fstod", "fdtos", "ta", "save",
-  "mov", "fmov", "la", "laf", "lab", "ba", "jmp", "call", "callr", "ret", "entry",
+    "add",
+    "sub",
+    "and",
+    "or",
+    "xor",
+    "andn",
+    "orn",
+    "xnor",
+    "sll",
+    "srl",
+    "sra",
+    "sllx",
+    "srlx",
+    "srax",
+    "umul",
+    "smul",
+    "mulx",
+    "udivx",
+    "sdivx",
+    "udiv",
+    "sdiv",
+    "mulhu",
+    "mov",
+    "sethi",
+    "cmp",
+    "addx",
+    "subx",
+    "setcc",
+    "movcc",
+    "fmovcc",
+    "ldub",
+    "ldsb",
+    "lduh",
+    "ldsh",
+    "lduw",
+    "ldsw",
+    "ldx",
+    "stb",
+    "sth",
+    "stw",
+    "stx",
+    "ldf",
+    "lddf",
+    "stf",
+    "stdf",
+    "bcc",
+    "fadd",
+    "fsub",
+    "fmul",
+    "fdiv",
+    "fneg",
+    "fabs",
+    "fsqrt",
+    "fcmp",
+    "fito",
+    "fxto",
+    "ftoi",
+    "ftox",
+    "fstod",
+    "fdtos",
+    "ta",
+    "save",
+    "mov",
+    "fmov",
+    "la",
+    "laf",
+    "lab",
+    "ba",
+    "jmp",
+    "call",
+    "callr",
+    "ret",
+    "entry",
 };
 
 const u32 NOP = 0x01000000;
@@ -24,12 +91,12 @@ SPARC::SPARC(bool w64) : v9(w64) {
   name = v9 ? "sparc64" : "sparc";
   bigEndian = true;
   is64 = v9;
-  elfMachine = v9 ? 43 : 2;  // EM_SPARCV9, EM_SPARC
-  elfFlags = 0;              // V9: total store order, no UltraSPARC extensions
-  elfAbs32 = 23;             // R_SPARC_UA32
-  elfAbsWord = v9 ? 54 : 23; // R_SPARC_UA64
-  elfRelative = 22;          // R_SPARC_RELATIVE (V8: with pic)
-  elfDynWord = v9 ? 32 : 3;  // R_SPARC_64, R_SPARC_32
+  elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
+  elfFlags = 0;               // V9: total store order, no UltraSPARC extensions
+  elfAbs32 = 23;              // R_SPARC_UA32
+  elfAbsWord = v9 ? 54 : 23;  // R_SPARC_UA64
+  elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
+  elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
   pageSize = v9 ? 0x2000 : 0x1000;
   baseAddr = 0x100000;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
@@ -44,10 +111,23 @@ SPARC::SPARC(bool w64) : v9(w64) {
   if (v9) features |= FT_SELECT | FT_CMP32;
   // outs and globals are caller saved; the locals and ins belong to the
   // function's own window, saved by save and restore
-  for (u32 r = 0; r < 6; r++) { ri.order[RC_INT].push(O0 + r); ri.allocatable.set(O0 + r); ri.callerSaved.set(O0 + r); }
-  for (u32 r = G2; r <= G3; r++) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
-  for (u32 r = 0; r < 8; r++) { ri.order[RC_INT].push(L0 + r); ri.allocatable.set(L0 + r); }
-  for (u32 r = 0; r < 6; r++) { ri.order[RC_INT].push(I0 + r); ri.allocatable.set(I0 + r); }
+  for (u32 r = 0; r < 6; r++) {
+    ri.order[RC_INT].push(O0 + r);
+    ri.allocatable.set(O0 + r);
+    ri.callerSaved.set(O0 + r);
+  }
+  for (u32 r = G2; r <= G3; r++) {
+    ri.order[RC_INT].push(r);
+    ri.allocatable.set(r);
+  }
+  for (u32 r = 0; r < 8; r++) {
+    ri.order[RC_INT].push(L0 + r);
+    ri.allocatable.set(L0 + r);
+  }
+  for (u32 r = 0; r < 6; r++) {
+    ri.order[RC_INT].push(I0 + r);
+    ri.allocatable.set(I0 + r);
+  }
   for (u32 r = G1; r <= G4; r++) ri.callerSaved.set(r);
   ri.callerSaved.set(O7);
   ri.scratch[RC_INT][0] = G1;
@@ -56,7 +136,10 @@ SPARC::SPARC(bool w64) : v9(w64) {
   for (u32 k = 0; k < 16; k++) {
     ri.cls[F0 + k] = RC_FP;
     ri.callerSaved.set(F0 + k);
-    if (k < 14) { ri.order[RC_FP].push(F0 + k); ri.allocatable.set(F0 + k); }
+    if (k < 14) {
+      ri.order[RC_FP].push(F0 + k);
+      ri.allocatable.set(F0 + k);
+    }
   }
   ri.scratch[RC_FP][0] = F14;
   ri.scratch[RC_FP][1] = F15;
@@ -76,7 +159,8 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 k = 0; k < 22; k++)
       if (m.aux >> k & 1) defs.push(k < 6 ? base + k : F0 + k - 6);
     break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     for (u32 k = 0; k < 22; k++)
       if (m.aux >> k & 1) uses.push(k < 6 ? O0 + k : F0 + k - 6);
     for (u32 k = 0; k < 6; k++) defs.push(O0 + k);
@@ -98,14 +182,18 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 }
 
 MInst SPARC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : v9 ? LDX : LDUW, reg, SP, 0);
+  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : v9 ? LDX
+                                                : LDUW,
+               reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst SPARC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : v9 ? STX : STW, SP, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : v9 ? STX
+                                                : STW,
+               SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -230,7 +318,9 @@ struct SparcEmitter : Emitter {
     if (m.op == P_CALL || m.op == P_CALLR) defs.push(O7);
     if (m.op == P_RET) uses.push(m.imm & RET_LEAF ? O7 : I7);
   }
-  void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) b32(NOP); }
+  void slotNop(const MInst& m) {
+    if (!(m.ds & DS_SLOT)) b32(NOP);
+  }
   void invert(MInst& m) override { m.imm ^= 8; }
   static bool fitsDisp(i64 d, u32 bits) { return d >= -(1ll << (bits + 1)) && d < (1ll << (bits + 1)); }
   u8 relax(const MInst& m, i64 d) override {
@@ -257,23 +347,39 @@ struct SparcEmitter : Emitter {
   }
   void alu(u32 op3, const MInst& m, u32 x = 0) {
     u32 d = m.r[0], a = m.r[1];
-    if (m.nu == 2) { b32(f3(2, d, op3, a, m.r[2]) | x); return; }
-    if (op3 >= 0x25 && op3 <= 0x27) { b32(f3(2, d, op3, a, (u32)m.imm & (x ? 63 : 31)) | 1u << 13 | x); return; }
-    if (fits13(m.imm)) { b32(f3i(2, d, op3, a, m.imm)); return; }
+    if (m.nu == 2) {
+      b32(f3(2, d, op3, a, m.r[2]) | x);
+      return;
+    }
+    if (op3 >= 0x25 && op3 <= 0x27) {
+      b32(f3(2, d, op3, a, (u32)m.imm & (x ? 63 : 31)) | 1u << 13 | x);
+      return;
+    }
+    if (fits13(m.imm)) {
+      b32(f3i(2, d, op3, a, m.imm));
+      return;
+    }
     set32(tmp(), (u64)m.imm);
     b32(f3(2, d, op3, a, tmp()));
   }
   // rd the data register, the address base + index or + imm
   void mem(u32 op3, u32 rd, u32 base, const MInst& m) {
-    if (m.index) { b32(f3(3, rd, op3, base, m.r[m.index])); return; }
-    if (fits13(m.imm)) { b32(f3i(3, rd, op3, base, m.imm)); return; }
+    if (m.index) {
+      b32(f3(3, rd, op3, base, m.r[m.index]));
+      return;
+    }
+    if (fits13(m.imm)) {
+      b32(f3i(3, rd, op3, base, m.imm));
+      return;
+    }
     set32(tmp(), (u64)m.imm);
     b32(f3(3, rd, op3, base, tmp()));
   }
   void ld(u32 op3, const MInst& m, bool fp) { mem(op3, fp ? fr(m.r[0]) : m.r[0], m.r[1], m); }
   void sto(u32 op3, const MInst& m, bool fp) { mem(op3, fp ? fr(m.r[1]) : m.r[1], m.r[0], m); }
   // MOVcc / FMOVcc condition fields: cc2 cc1 cc0 of icc, xcc, fcc0
-  static u32 ccSel(u32 c) { return c & CC_F ? 0 : c & CC_X ? 6 : 4; }
+  static u32 ccSel(u32 c) { return c & CC_F ? 0 : c & CC_X ? 6
+                                                           : 4; }
   void movcc(u32 d, u32 c, u32 rs2, bool imm) {
     u32 s = ccSel(c);
     b32(f3(2, d, 0x2c, 0, 0) | (s >> 2) << 18 | (c & 15) << 14 | (imm ? 1u << 13 : 0) | (s & 3) << 11 | (rs2 & (imm ? 0x7ff : 31)));
@@ -283,14 +389,20 @@ struct SparcEmitter : Emitter {
   }
   void fmov(u32 d, u32 s, bool single) {
     if (d == s) return;
-    if (single || v9) { b32(fpop(0x34, single ? 0x01 : 0x02, d, 0, s)); return; }
+    if (single || v9) {
+      b32(fpop(0x34, single ? 0x01 : 0x02, d, 0, s));
+      return;
+    }
     b32(fpop(0x34, 0x01, d, 0, s));
     b32(fpop(0x34, 0x01, d + 1, 0, s + 1));
   }
   // single operations, doubles on V8 by their high half and a move of the low one
   void funary(u32 opfs, const MInst& m) {
     u32 d = fr(m.r[0]), a = fr(m.r[1]);
-    if (m.imm || v9) { b32(fpop(0x34, opfs + !m.imm, d, 0, a)); return; }
+    if (m.imm || v9) {
+      b32(fpop(0x34, opfs + !m.imm, d, 0, a));
+      return;
+    }
     b32(fpop(0x34, opfs, d, 0, a));
     if (d != a) b32(fpop(0x34, 0x01, d + 1, 0, a + 1));
   }
@@ -318,14 +430,17 @@ struct SparcEmitter : Emitter {
     case UDIVX: alu(0x0d, m); break;
     case SDIVX: alu(0x2d, m); break;
     // %y is the upper dividend word; it is written three instructions ahead
-    case UDIV: case SDIV:
+    case UDIV:
+    case SDIV:
       b32(m.op == SDIV ? f3(2, 0, 0x30, m.r[3], G0) : f3(2, 0, 0x30, G0, G0));
-      b32(NOP); b32(NOP); b32(NOP);
+      b32(NOP);
+      b32(NOP);
+      b32(NOP);
       b32(f3(2, d, m.op == SDIV ? 0x0f : 0x0e, a, b));
       break;
     case MULHU:
       b32(f3(2, G0, 0x0a, a, b));
-      b32(f3(2, d, 0x28, 0, 0));       // rd %y
+      b32(f3(2, d, 0x28, 0, 0));  // rd %y
       break;
     case MOVI: b32(f3i(2, d, 0x02, G0, m.imm)); break;
     case SETHI: b32(d << 25 | 4u << 22 | ((u32)m.imm & 0x3fffff)); break;
@@ -339,9 +454,19 @@ struct SparcEmitter : Emitter {
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
       u32 c = (u32)m.imm;
-      if (v9) { b32(f3i(2, d, 0x02, G0, 0)); movcc(d, c, 1, true); break; }
-      if (!(c & CC_F) && (c & 15) == C_CS) { b32(f3i(2, d, 0x08, G0, 0)); break; }
-      if (!(c & CC_F) && (c & 15) == C_CC) { b32(f3i(2, d, 0x0c, G0, -1)); break; }
+      if (v9) {
+        b32(f3i(2, d, 0x02, G0, 0));
+        movcc(d, c, 1, true);
+        break;
+      }
+      if (!(c & CC_F) && (c & 15) == C_CS) {
+        b32(f3i(2, d, 0x08, G0, 0));
+        break;
+      }
+      if (!(c & CC_F) && (c & 15) == C_CC) {
+        b32(f3i(2, d, 0x0c, G0, -1));
+        break;
+      }
       br(c, 12);
       b32(f3i(2, d, 0x02, G0, 1));
       b32(f3i(2, d, 0x02, G0, 0));
@@ -350,7 +475,10 @@ struct SparcEmitter : Emitter {
     case MOVCC: {
       u32 c = (u32)m.imm;
       if (d == a && d == b) break;
-      if (d == a) { movcc(d, c ^ 8, b, false); break; }
+      if (d == a) {
+        movcc(d, c ^ 8, b, false);
+        break;
+      }
       if (d != b) b32(f3(2, d, 0x02, G0, b));
       movcc(d, c, a, false);
       break;
@@ -360,7 +488,10 @@ struct SparcEmitter : Emitter {
       bool s = m.imm & 0x100;
       u32 fd = fr(d), fa = fr(a), fb = fr(b);
       if (fd == fa && fd == fb) break;
-      if (fd == fa) { fmovcc(fd, c ^ 8, fb, s); break; }
+      if (fd == fa) {
+        fmovcc(fd, c ^ 8, fb, s);
+        break;
+      }
       fmov(fd, fb, s);
       fmovcc(fd, c, fa, s);
       break;
@@ -382,7 +513,11 @@ struct SparcEmitter : Emitter {
     case STDF: sto(0x27, m, true); break;
     case BICC: {
       i64 dd = dest(m) - here;
-      if (st == 0) { br((u32)m.imm, dd, m.ds & DS_ANNUL); slotNop(m); break; }
+      if (st == 0) {
+        br((u32)m.imm, dd, m.ds & DS_ANNUL);
+        slotNop(m);
+        break;
+      }
       // the inverted condition skips a jump, annulled or onto the
       // instruction in its slot, past a target's copy
       br((u32)m.imm ^ 8, m.ds & DS_ANNUL ? 16 : 12);
@@ -390,7 +525,10 @@ struct SparcEmitter : Emitter {
       ba(dd - 8, !(m.ds & DS_SLOT));
       break;
     }
-    case FADD: case FSUB: case FMUL: case FDIV: {
+    case FADD:
+    case FSUB:
+    case FMUL:
+    case FDIV: {
       static const u32 opf[] = {0x41, 0x45, 0x49, 0x4d};
       b32(fpop(0x34, opf[m.op - FADD] + !m.imm, fr(d), fr(a), fr(b)));
       break;
@@ -418,7 +556,10 @@ struct SparcEmitter : Emitter {
       b32(f3(2, O0, 0x04, G0, O0));
       break;
     case SAVE:
-      if (fits13(m.imm)) { b32(f3i(2, SP, 0x3c, SP, m.imm)); break; }
+      if (fits13(m.imm)) {
+        b32(f3i(2, SP, 0x3c, SP, m.imm));
+        break;
+      }
       set32(G1, (u64)-m.imm);
       b32(f3(2, G1, 0x04, G0, G1));
       b32(f3(2, SP, 0x3c, SP, G1));
@@ -431,7 +572,8 @@ struct SparcEmitter : Emitter {
     }
     // V8 absolute (pic: call .+8 puts the PC into %o7, the offset added
     // to it), V9 PC-relative: rd %pc and a sign extended 32-bit offset
-    case P_LA: case P_LAF: {
+    case P_LA:
+    case P_LAF: {
       u8 sk = m.op == P_LAF ? (u8)RS_FUNC : (u8)RS_DATA;
       if (!v9 && T.pic) {
         b32(1u << 30 | 2);
@@ -478,26 +620,36 @@ struct SparcEmitter : Emitter {
       break;
     }
     case P_J: ba(dest(m) - here, !(m.ds & DS_SLOT)); break;
-    case P_JR: b32(f3i(2, G0, 0x38, d, 0)); slotNop(m); break;
-    case P_CALL: case P_CALLR:
-      if (m.op == P_CALL) { reloc(REL_WDISP30, RS_FUNC, m.sym); b32(1u << 30); }
-      else b32(f3i(2, O7, 0x38, d, 0));
+    case P_JR:
+      b32(f3i(2, G0, 0x38, d, 0));
+      slotNop(m);
+      break;
+    case P_CALL:
+    case P_CALLR:
+      if (m.op == P_CALL) {
+        reloc(REL_WDISP30, RS_FUNC, m.sym);
+        b32(1u << 30);
+      } else b32(f3i(2, O7, 0x38, d, 0));
       slotNop(m);
       // V8 aggregate results: the callee returns past unimp size
       if (m.imm & CALL_AGG) b32((u32)m.imm & 0xfff);
       break;
     case P_RET: {
       i64 to = m.imm & RET_AGG ? 12 : 8;
-      if (m.imm & RET_LEAF) { b32(f3i(2, G0, 0x38, O7, to)); slotNop(m); break; }
+      if (m.imm & RET_LEAF) {
+        b32(f3i(2, G0, 0x38, O7, to));
+        slotNop(m);
+        break;
+      }
       b32(f3i(2, G0, 0x38, I7, to));
-      b32(f3(2, G0, 0x3d, G0, G0));    // restore
+      b32(f3(2, G0, 0x3d, G0, G0));  // restore
       break;
     }
     case P_ENTRY: break;
     }
   }
 };
-} // namespace
+}  // namespace
 
 void SPARC::emit(MFunc& f, Obj& o) {
   SparcEmitter e(*this, f, o);
@@ -546,7 +698,10 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 
 // R_SPARC_WDISP30, HI22 and LO10, PC22 and PC10 relative to the rd %pc
 void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_WDISP30) { out.push(ElfReloc{r.off, 7, 0, false}); return; }
+  if (r.kind == REL_WDISP30) {
+    out.push(ElfReloc{r.off, 7, 0, false});
+    return;
+  }
   if (r.kind == REL_PC22_PC10) {
     out.push(ElfReloc{r.off, 17, 4, false});
     out.push(ElfReloc{r.off + 4, 16, 8, false});
@@ -572,7 +727,7 @@ u8 SPARC::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace sparc
+}  // namespace sparc
 
 Target* targetSPARC() { return new sparc::SPARC(false); }
 Target* targetSPARC64() { return new sparc::SPARC(true); }

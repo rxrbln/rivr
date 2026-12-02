@@ -19,9 +19,15 @@ static void put(std::vector<uint8_t>& b, size_t at, uint64_t v, int n) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 3) { fprintf(stderr, "usage: narrow ELF64-IN ELF32-OUT\n"); return 2; }
+  if (argc != 3) {
+    fprintf(stderr, "usage: narrow ELF64-IN ELF32-OUT\n");
+    return 2;
+  }
   FILE* f = fopen(argv[1], "rb");
-  if (!f) { perror(argv[1]); return 1; }
+  if (!f) {
+    perror(argv[1]);
+    return 1;
+  }
   std::vector<uint8_t> b;
   for (int c; (c = fgetc(f)) != EOF;) b.push_back((uint8_t)c);
   fclose(f);
@@ -31,7 +37,10 @@ int main(int argc, char** argv) {
   }
   uint64_t entry = get(b, 24, 8), phoff = get(b, 32, 8);
   unsigned phnum = (unsigned)get(b, 56, 2), phent = (unsigned)get(b, 54, 2);
-  struct Ph { uint32_t type, flags; uint64_t off, va, filesz, memsz, align; };
+  struct Ph {
+    uint32_t type, flags;
+    uint64_t off, va, filesz, memsz, align;
+  };
   std::vector<Ph> ph;
   for (unsigned k = 0; k < phnum; k++) {
     size_t p = phoff + (size_t)k * phent;
@@ -47,12 +56,12 @@ int main(int argc, char** argv) {
   for (size_t k = 0; k < 64 + 56 * ph.size(); k++) b[k] = 0;
   const uint8_t ident[8] = {0x7f, 'E', 'L', 'F', 1, 2, 1, 3};
   for (int k = 0; k < 8; k++) b[k] = ident[k];
-  put(b, 16, 2, 2);            // ET_EXEC
-  put(b, 18, 15, 2);           // EM_PARISC
+  put(b, 16, 2, 2);   // ET_EXEC
+  put(b, 18, 15, 2);  // EM_PARISC
   put(b, 20, 1, 4);
   put(b, 24, entry, 4);
-  put(b, 28, 52, 4);           // phoff
-  put(b, 36, 0x0214, 4);       // EFA_PARISC_2_0, narrow
+  put(b, 28, 52, 4);      // phoff
+  put(b, 36, 0x0214, 4);  // EFA_PARISC_2_0, narrow
   put(b, 40, 52, 2);
   put(b, 42, 32, 2);
   put(b, 44, ph.size(), 2);
@@ -69,6 +78,9 @@ int main(int argc, char** argv) {
     put(b, p + 28, ph[k].align, 4);
   }
   f = fopen(argv[2], "wb");
-  if (!f || fwrite(b.data(), 1, b.size(), f) != b.size() || fclose(f)) { perror(argv[2]); return 1; }
+  if (!f || fwrite(b.data(), 1, b.size(), f) != b.size() || fclose(f)) {
+    perror(argv[2]);
+    return 1;
+  }
   return 0;
 }

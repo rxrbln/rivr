@@ -10,78 +10,209 @@ namespace ia64 {
 // the frame layout of alloc, renamed to r32.. by finalize), f0..f127;
 // predicates and branch registers are fixed inside instruction sequences
 enum Reg : u32 {
-  R0 = 0, GP = 1, R2 = 2, R3 = 3, R8 = 8, R10 = 10, SP = 12, TP = 13, R14 = 14, R15 = 15, R30 = 30, R31 = 31,
-  IN0 = 32, LOC0 = 40, OUT0 = 120,  // 8 inputs, 80 locals, 8 outputs
-  F0 = 128, F1 = 129, F6 = 134, F7 = 135, F8 = 136, F9 = 137, F10 = 138, F11 = 139, F12 = 140, F13 = 141, F14 = 142, F16 = 144, F31 = 159, F32 = 160,
+  R0 = 0,
+  GP = 1,
+  R2 = 2,
+  R3 = 3,
+  R8 = 8,
+  R10 = 10,
+  SP = 12,
+  TP = 13,
+  R14 = 14,
+  R15 = 15,
+  R30 = 30,
+  R31 = 31,
+  IN0 = 32,
+  LOC0 = 40,
+  OUT0 = 120,  // 8 inputs, 80 locals, 8 outputs
+  F0 = 128,
+  F1 = 129,
+  F6 = 134,
+  F7 = 135,
+  F8 = 136,
+  F9 = 137,
+  F10 = 138,
+  F11 = 139,
+  F12 = 140,
+  F13 = 141,
+  F14 = 142,
+  F16 = 144,
+  F31 = 159,
+  F32 = 160,
 };
 const u32 NIN = 8, NLOC = 80, NOUT = 8;
 
 // r[0] is the destination, r[1], r[2] the sources; memory operands are
 // one register (the address), imm a displacement only for frame accesses
 enum Op : u16 {
-  ADD, SUB, AND, OR, XOR, ANDCM,         // d, a, b (andcm: a & ~b)
-  ADDS,                                  // d, a, imm (any: large ones by movl)
-  SUBI, ANDI, ORI, XORI,                 // d, b, imm8: imm op b
-  SHLADD,                                // d, a, b, imm: (a << imm) + b
-  MOVI,                                  // d, imm
-  CMP,                                   // a, b or imm: p6 = cond, p7 = !cond; aux CmpKind
-  SHL, SHR, SHRU,                        // d, a, b: variable counts
-  DEPZ, EXTR, EXTRU,                     // d, a, imm = pos | len << 8: dep.z, extr, extr.u
-  SHRP,                                  // d, a, b, imm: (a:b) >> imm
-  MUX1REV,                               // d, a: byte reversal
-  UNPACK4L,                              // d, a, b: a's low word above b's
-  FMIN, FMAX,                            // d, a, b: a < b ? a : b, a > b ? a : b
+  ADD,
+  SUB,
+  AND,
+  OR,
+  XOR,
+  ANDCM,  // d, a, b (andcm: a & ~b)
+  ADDS,   // d, a, imm (any: large ones by movl)
+  SUBI,
+  ANDI,
+  ORI,
+  XORI,    // d, b, imm8: imm op b
+  SHLADD,  // d, a, b, imm: (a << imm) + b
+  MOVI,    // d, imm
+  CMP,     // a, b or imm: p6 = cond, p7 = !cond; aux CmpKind
+  SHL,
+  SHR,
+  SHRU,  // d, a, b: variable counts
+  DEPZ,
+  EXTR,
+  EXTRU,     // d, a, imm = pos | len << 8: dep.z, extr, extr.u
+  SHRP,      // d, a, b, imm: (a:b) >> imm
+  MUX1REV,   // d, a: byte reversal
+  UNPACK4L,  // d, a, b: a's low word above b's
+  FMIN,
+  FMAX,  // d, a, b: a < b ? a : b, a > b ? a : b
   // vectors of 8 bytes: integer lanes in general registers (imm: lane
   // bytes log2), f32 pairs in float registers
-  PADD, PSUB,                            // d, a, b
-  PMPY2,                                 // d, a, b: 16-bit lanes' low products
-  PMPYU16,                               // d, a, b: their high halves, unsigned
-  DEP,                                   // d, a, b, imm = pos | len << 8: a's low bits into b
-  MIX2R,                                 // d, a, b: even 16-bit lanes of a above those of b
-  MUX2,                                  // d, a, imm: 16-bit lanes permuted (mux2)
-  PSHLI, PSHRI, PSHRUI,                  // d, a, imm = count | lane log2 << 8 (16, 32-bit)
-  PSPLAT,                                // d, a: the low lane in every lane
-  LDF8, STF8,                            // f32 pairs: d, address / address, val
-  FPMA, FPMS,                            // d, a, b, c: a * b + c, a * b - c
-  FPNEG, FPACK,                          // d, a / d, a, b
-  SETP,                                  // d = p6 ? 1 : 0
-  SEL,                                   // d, x, y: p6 ? x : y
-  LD1, LD2, LD4, LD8, LDFS, LDFD, LDFF,  // d, address (+ imm in frames); ldf.fill
-  LFETCH,                                // address; imm 1: lfetch.excl
-  ST1, ST2, ST4, ST8, STFS, STFD, STFSP, // address, val (+ imm); stf.spill
-  FMA, FMS, FNMA,                        // d, a, b, c: a * b + c, a * b - c, c - a * b; imm FpPc
-  FMERGES, FMERGENS,                     // d, a, b: sign of a (negated), the rest of b
-  FCMP,                                  // a, b: p6 = cond, p7 = !cond; aux 0 eq, 1 lt, 2 le
-  FCVTFX, FCVTFXU, FCVTXF,               // d, a: trunc to signed, unsigned; signed to float
-  XMAL, XMAHU,                           // d, a, b: low and high unsigned product
-  SETFSIG, SETFD, SETFS,                 // float d from general a
-  GETFSIG, GETFD, GETFS,                 // general d from float a
-  BRC,                                   // (p imm) branch to block sym
-  FDIVD, FDIVS, FSQRTD, FSQRTS,          // f8 = f8 / f9, sqrt(f8): Intel's sequences
-  IDIVS, IDIVU, IREMS, IREMU,            // d, a, b: word division by f8-f14
-  ALLOC,                                 // d = ar.pfs; imm = sof | sol << 8
-  MOVFB0, MOVTB0, MOVTPFS,               // d = b0 / b0 = a / ar.pfs = a
-  MOVFLC, MOVTLC, CLOOP,                 // d = ar.lc / ar.lc = a / br.cloop to block sym
+  PADD,
+  PSUB,     // d, a, b
+  PMPY2,    // d, a, b: 16-bit lanes' low products
+  PMPYU16,  // d, a, b: their high halves, unsigned
+  DEP,      // d, a, b, imm = pos | len << 8: a's low bits into b
+  MIX2R,    // d, a, b: even 16-bit lanes of a above those of b
+  MUX2,     // d, a, imm: 16-bit lanes permuted (mux2)
+  PSHLI,
+  PSHRI,
+  PSHRUI,  // d, a, imm = count | lane log2 << 8 (16, 32-bit)
+  PSPLAT,  // d, a: the low lane in every lane
+  LDF8,
+  STF8,  // f32 pairs: d, address / address, val
+  FPMA,
+  FPMS,  // d, a, b, c: a * b + c, a * b - c
+  FPNEG,
+  FPACK,  // d, a / d, a, b
+  SETP,   // d = p6 ? 1 : 0
+  SEL,    // d, x, y: p6 ? x : y
+  LD1,
+  LD2,
+  LD4,
+  LD8,
+  LDFS,
+  LDFD,
+  LDFF,    // d, address (+ imm in frames); ldf.fill
+  LFETCH,  // address; imm 1: lfetch.excl
+  ST1,
+  ST2,
+  ST4,
+  ST8,
+  STFS,
+  STFD,
+  STFSP,  // address, val (+ imm); stf.spill
+  FMA,
+  FMS,
+  FNMA,  // d, a, b, c: a * b + c, a * b - c, c - a * b; imm FpPc
+  FMERGES,
+  FMERGENS,  // d, a, b: sign of a (negated), the rest of b
+  FCMP,      // a, b: p6 = cond, p7 = !cond; aux 0 eq, 1 lt, 2 le
+  FCVTFX,
+  FCVTFXU,
+  FCVTXF,  // d, a: trunc to signed, unsigned; signed to float
+  XMAL,
+  XMAHU,  // d, a, b: low and high unsigned product
+  SETFSIG,
+  SETFD,
+  SETFS,  // float d from general a
+  GETFSIG,
+  GETFD,
+  GETFS,  // general d from float a
+  BRC,    // (p imm) branch to block sym
+  FDIVD,
+  FDIVS,
+  FSQRTD,
+  FSQRTS,  // f8 = f8 / f9, sqrt(f8): Intel's sequences
+  IDIVS,
+  IDIVU,
+  IREMS,
+  IREMU,  // d, a, b: word division by f8-f14
+  ALLOC,  // d = ar.pfs; imm = sof | sol << 8
+  MOVFB0,
+  MOVTB0,
+  MOVTPFS,  // d = b0 / b0 = a / ar.pfs = a
+  MOVFLC,
+  MOVTLC,
+  CLOOP,  // d = ar.lc / ar.lc = a / br.cloop to block sym
   // software pipelining: d = pr / pr = a (p16-p63), ar.ec = imm,
   // pr.rot = imm, clrrrb, br.ctop to block sym
-  MOVFPR, MOVTPR, MOVTEC, MOVPRROT, CLRRRB, CTOP,
-  SYSCALL,                               // r15, out0..: break, -errno in r8
-  P_MV, P_FMV, P_LA, P_LAF, P_LAB, P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
+  MOVFPR,
+  MOVTPR,
+  MOVTEC,
+  MOVPRROT,
+  CLRRRB,
+  CTOP,
+  SYSCALL,  // r15, out0..: break, -errno in r8
+  P_MV,
+  P_FMV,
+  P_LA,
+  P_LAF,
+  P_LAB,
+  P_J,
+  P_JR,
+  P_CALL,
+  P_CALLR,
+  P_RET,
+  P_ENTRY,
   OP_COUNT
 };
 
 // CMP aux: the relation, of the low 32 bits, an immediate first operand,
 // and the predicates exchanged (the negated condition in p6)
-enum CmpKind : u32 { CMP_EQ = 0, CMP_LT = 1, CMP_LTU = 2, CMP_W32 = 1u << 2, CMP_IMM = 1u << 3, CMP_NOT = 1u << 4 };
+enum CmpKind : u32 { CMP_EQ = 0,
+                     CMP_LT = 1,
+                     CMP_LTU = 2,
+                     CMP_W32 = 1u << 2,
+                     CMP_IMM = 1u << 3,
+                     CMP_NOT = 1u << 4 };
 // FMA precision: the register format (status field 1), single, double
-enum FpPc : u8 { PC_EXT = 0, PC_S = 1, PC_D = 2 };
+enum FpPc : u8 { PC_EXT = 0,
+                 PC_S = 1,
+                 PC_D = 2 };
 
-enum RelKind : u16 { REL_IMM64, REL_PCREL21B, REL_GPREL64 };  // REL_PCREL21B | slot << 4
+enum RelKind : u16 { REL_IMM64,
+                     REL_PCREL21B,
+                     REL_GPREL64 };  // REL_PCREL21B | slot << 4
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 struct IA64 : Target {
   IA64();
@@ -104,4 +235,4 @@ struct IA64 : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace ia64
+}  // namespace ia64

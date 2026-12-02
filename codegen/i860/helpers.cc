@@ -153,4 +153,4 @@ fn i32 __modsi3(i32 a, i32 b) {
 }
 )RIVR";
 
-} // namespace i860
+}  // namespace i860

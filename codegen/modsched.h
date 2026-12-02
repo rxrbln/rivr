@@ -12,7 +12,7 @@
 // whose row (time mod II) the target's resources allow: fits(row, node)
 // asks, take(row, node) books it. False for a recurrence beyond II or a
 // node without a time; else t holds the times.
-template<class Dep, class Fits, class Take>
+template <class Dep, class Fits, class Take>
 bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, Vec<i64>& t) {
   Vec<i64> est;
   est.resize(n);
@@ -21,7 +21,10 @@ bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, V
     bool ch = false;
     for (const Dep& d : deps) {
       i64 x = est[d.from] + d.lat - (i64)II * d.dist;
-      if (x > est[d.to]) { est[d.to] = x; ch = true; }
+      if (x > est[d.to]) {
+        est[d.to] = x;
+        ch = true;
+      }
     }
     if (!ch) break;
     if (it > n) return false;
@@ -35,8 +38,14 @@ bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, V
   for (u32 u : order) {
     i64 lo = est[u], hi = INT64_MAX;
     for (const Dep& d : deps) {
-      if (d.to == u && t[d.from] != NONE) { i64 v = t[d.from] + d.lat - (i64)II * d.dist; if (v > lo) lo = v; }
-      if (d.from == u && t[d.to] != NONE) { i64 v = t[d.to] - d.lat + (i64)II * d.dist; if (v < hi) hi = v; }
+      if (d.to == u && t[d.from] != NONE) {
+        i64 v = t[d.from] + d.lat - (i64)II * d.dist;
+        if (v > lo) lo = v;
+      }
+      if (d.from == u && t[d.to] != NONE) {
+        i64 v = t[d.to] - d.lat + (i64)II * d.dist;
+        if (v < hi) hi = v;
+      }
     }
     bool placed = false;
     for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {

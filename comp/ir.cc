@@ -4,19 +4,88 @@
 #include "ir.h"
 
 static const char* opNames[] = {
-  "const", "arg", "slot", "global", "func",
-  "add", "sub", "mul", "divs", "divu", "rems", "remu", "and", "or", "xor", "shl", "shrl", "shra",
-  "rotl", "rotr",
-  "neg", "not", "bswap", "clz",
-  "eq", "ne", "lts", "les", "ltu", "leu",
-  "sext", "zext",
-  "load", "store",
-  "phi", "call", "syscall", "callind",
-  "br", "condbr", "ret", "switch", "jumptable", "countset", "countbr",
-  "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
-  "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes", "vred", "viota",
-  "prefetch",
-  "vfield", "build_error",
+    "const",
+    "arg",
+    "slot",
+    "global",
+    "func",
+    "add",
+    "sub",
+    "mul",
+    "divs",
+    "divu",
+    "rems",
+    "remu",
+    "and",
+    "or",
+    "xor",
+    "shl",
+    "shrl",
+    "shra",
+    "rotl",
+    "rotr",
+    "neg",
+    "not",
+    "bswap",
+    "clz",
+    "eq",
+    "ne",
+    "lts",
+    "les",
+    "ltu",
+    "leu",
+    "sext",
+    "zext",
+    "load",
+    "store",
+    "phi",
+    "call",
+    "syscall",
+    "callind",
+    "br",
+    "condbr",
+    "ret",
+    "switch",
+    "jumptable",
+    "countset",
+    "countbr",
+    "fadd",
+    "fsub",
+    "fmul",
+    "fdiv",
+    "fneg",
+    "feq",
+    "fne",
+    "flt",
+    "fle",
+    "itof",
+    "ftoi",
+    "fconv",
+    "fsqrt",
+    "fabs",
+    "fmin",
+    "fmax",
+    "fma",
+    "bitcast",
+    "ext64",
+    "trunc64",
+    "mulhu",
+    "select",
+    "callres",
+    "dbg",
+    "vlen",
+    "vload",
+    "vstore",
+    "vsplat",
+    "vall",
+    "vfirst",
+    "vloaded",
+    "vlanes",
+    "vred",
+    "viota",
+    "prefetch",
+    "vfield",
+    "build_error",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -49,9 +118,23 @@ const char* featureName(u32 bit) {
 bool isPure(Op o) {
   switch (o) {
   // VLen sets the lanes of the following vector operations
-  case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
-  case Op::Switch: case Op::JumpTable: case Op::CountSet: case Op::CountBr:
-  case Op::VLen: case Op::VStore: case Op::VLoaded: case Op::Prefetch: case Op::BuildError:
+  case Op::Store:
+  case Op::Call:
+  case Op::CallInd:
+  case Op::Syscall:
+  case Op::Br:
+  case Op::CondBr:
+  case Op::Ret:
+  case Op::DbgValue:
+  case Op::Switch:
+  case Op::JumpTable:
+  case Op::CountSet:
+  case Op::CountBr:
+  case Op::VLen:
+  case Op::VStore:
+  case Op::VLoaded:
+  case Op::Prefetch:
+  case Op::BuildError:
     return false;
   default: return true;
   }
@@ -93,18 +176,27 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
     work.pop();
     for (Inst* u : v->users) {
       switch (u->op) {
-      case Op::DbgValue: case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU:
+      case Op::DbgValue:
+      case Op::Eq:
+      case Op::Ne:
+      case Op::LtS:
+      case Op::LeS:
+      case Op::LtU:
+      case Op::LeU:
         break;
       // volatile accesses: memory others (devices) may access as well
-      case Op::Load: case Op::VLoad:
+      case Op::Load:
+      case Op::VLoad:
         if ((u->args[0] != v || u->vol) && escape(u)) return true;
         break;
-      case Op::Store: case Op::VStore:
+      case Op::Store:
+      case Op::VStore:
         if ((u->args[0] != v || u->args[1] == v || u->vol) && escape(u)) return true;
         break;
       // within the object: plus or minus an integer free of addresses
       // (where addrObject finds the object, else disambiguation could not)
-      case Op::Add: case Op::Sub: {
+      case Op::Add:
+      case Op::Sub: {
         Inst* other = u->args[0] == v ? u->args[1] : u->args[0];
         if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other) || addrObject(u) != x) {
           if (escape(u)) return true;
@@ -138,7 +230,10 @@ Inst* addrObject(Inst* a) {
   for (u32 d = 0; d < 16; d++) {
     if (a->op == Op::Slot || a->op == Op::Global) return a;
     // pointer minus integer, within the object as for addressEscapes
-    if (a->op == Op::Sub) { a = a->args[0]; continue; }
+    if (a->op == Op::Sub) {
+      a = a->args[0];
+      continue;
+    }
     if (a->op != Op::Add) return nullptr;
     // pointer plus integer: the pointer is the operand with an object
     Inst* x = addrObject(a->args[1]);
@@ -150,7 +245,10 @@ Inst* addrObject(Inst* a) {
 
 Inst* addrBase(Inst* a, i64& off) {
   off = 0;
-  while (a->op == Op::Add && a->args[1]->op == Op::Const) { off += a->args[1]->imm; a = a->args[0]; }
+  while (a->op == Op::Add && a->args[1]->op == Op::Const) {
+    off += a->args[1]->imm;
+    a = a->args[0];
+  }
   return a;
 }
 
@@ -171,14 +269,20 @@ void addArg(Inst* i, Inst* a) {
 void removeUser(Inst* v, Inst* user) {
   irEpoch++;
   for (u32 k = 0; k < v->users.n; k++)
-    if (v->users[k] == user) { v->users.erase(k); return; }
+    if (v->users[k] == user) {
+      v->users.erase(k);
+      return;
+    }
 }
 
 void replaceAllUses(Inst* old, Inst* nw) {
   irEpoch++;
   for (Inst* u : old->users)
     for (Inst*& a : u->args)
-      if (a == old) { a = nw; nw->users.push(u); }
+      if (a == old) {
+        a = nw;
+        nw->users.push(u);
+      }
   old->users.clear();
 }
 
@@ -211,7 +315,10 @@ void irCleanup(IRFunc* f) {
     Block* b = work.back();
     work.pop();
     for (Block* s : b->succs)
-      if (!s->reachable) { s->reachable = true; work.push(s); }
+      if (!s->reachable) {
+        s->reachable = true;
+        work.push(s);
+      }
   }
   // without unreachable blocks and unchanged operands and uses since the
   // last cleanup (irEpoch, blocks, ids) there is nothing to remove
@@ -241,7 +348,10 @@ void irCleanup(IRFunc* f) {
         bool trivial = true;
         for (Inst* a : i->args) {
           if (a == i || a == same) continue;
-          if (same) { trivial = false; break; }
+          if (same) {
+            trivial = false;
+            break;
+          }
           same = a;
         }
         if (!trivial || !same) continue;
@@ -260,19 +370,29 @@ void irCleanup(IRFunc* f) {
   live.fill(0);
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
-      if (!i->dead && i->op != Op::DbgValue && !isPure(i)) { live[i->id] = 1; wl.push(i); }
+      if (!i->dead && i->op != Op::DbgValue && !isPure(i)) {
+        live[i->id] = 1;
+        wl.push(i);
+      }
   while (wl.n) {
     Inst* i = wl.back();
     wl.pop();
     for (Inst* a : i->args)
-      if (!a->dead && !live[a->id]) { live[a->id] = 1; wl.push(a); }
+      if (!a->dead && !live[a->id]) {
+        live[a->id] = 1;
+        wl.push(a);
+      }
   }
   // debug markers of a dead value say the variable is unavailable
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead || live[i->id] || i->op == Op::DbgValue) continue;
       for (Inst* u : i->users)
-        if (u->op == Op::DbgValue) { for (Inst* a : u->args) if (a != i) removeUser(a, u); u->args.clear(); }
+        if (u->op == Op::DbgValue) {
+          for (Inst* a : u->args)
+            if (a != i) removeUser(a, u);
+          u->args.clear();
+        }
       i->users.clear();
       for (Inst* a : i->args) removeUser(a, i);
       i->args.clear();
@@ -285,7 +405,10 @@ void irCleanup(IRFunc* f) {
     b->id = bid++;
     u32 k = 0;
     for (Inst* i : b->insts)
-      if (!i->dead) { i->id = id++; b->insts[k++] = i; }
+      if (!i->dead) {
+        i->id = id++;
+        b->insts[k++] = i;
+      }
     b->insts.resize(k);
   }
   f->nextId = id;
@@ -318,22 +441,57 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         fprintf(out, "%s", opName(i->op));
         switch (i->op) {
         case Op::Const:
-          if (i->ty == IT_F64) { double d; memcpy(&d, &i->imm, 8); fprintf(out, " %.17g", d); }
-          else if (i->ty == IT_F32) { float fl; u32 u = (u32)i->imm; memcpy(&fl, &u, 4); fprintf(out, " %.9g", fl); }
-          else fprintf(out, " %lld", (long long)i->imm);
+          if (i->ty == IT_F64) {
+            double d;
+            memcpy(&d, &i->imm, 8);
+            fprintf(out, " %.17g", d);
+          } else if (i->ty == IT_F32) {
+            float fl;
+            u32 u = (u32)i->imm;
+            memcpy(&fl, &u, 4);
+            fprintf(out, " %.9g", fl);
+          } else fprintf(out, " %lld", (long long)i->imm);
           break;
-        case Op::IToF: case Op::FToI: case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
-        case Op::VLoad: if (i->aux == 1) fprintf(out, ".ff"); if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm); break;
-        case Op::VStore: if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm); break;
+        case Op::IToF:
+        case Op::FToI:
+        case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
+        case Op::VLoad:
+          if (i->aux == 1) fprintf(out, ".ff");
+          if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm);
+          break;
+        case Op::VStore:
+          if (i->imm) fprintf(out, ".seg%lld", (long long)i->imm);
+          break;
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
-        case Op::Arg: fprintf(out, " %lld", (long long)i->imm); if (i->aux) fprintf(out, ".w%u", i->aux - 1); break;
+        case Op::Arg:
+          fprintf(out, " %lld", (long long)i->imm);
+          if (i->aux) fprintf(out, ".w%u", i->aux - 1);
+          break;
         case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
-        case Op::SExt: case Op::ZExt: case Op::RotL: case Op::RotR: case Op::Bswap: case Op::Clz: case Op::VLen: case Op::VLoaded: case Op::VLanes: case Op::VRed: case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
-        case Op::Eq: case Op::Ne: case Op::LtS: case Op::LeS: case Op::LtU: case Op::LeU: if (i->imm) fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::SExt:
+        case Op::ZExt:
+        case Op::RotL:
+        case Op::RotR:
+        case Op::Bswap:
+        case Op::Clz:
+        case Op::VLen:
+        case Op::VLoaded:
+        case Op::VLanes:
+        case Op::VRed:
+        case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
+        case Op::Eq:
+        case Op::Ne:
+        case Op::LtS:
+        case Op::LeS:
+        case Op::LtU:
+        case Op::LeU:
+          if (i->imm) fprintf(out, "%lld", (long long)i->imm);
+          break;
         case Op::Load: fprintf(out, "%c%u%s", i->sign ? 's' : 'u', i->size * 8, i->vol ? " volatile" : ""); break;
         case Op::Store: fprintf(out, "%u%s", i->size * 8, i->vol ? " volatile" : ""); break;
-        case Op::Call: case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
+        case Op::Call:
+        case Op::Func: fprintf(out, " %s", S(m.funcs[i->imm]->name)); break;
         default: break;
         }
         for (u32 k = 0; k < i->args.n; k++) fprintf(out, "%s%%%u", k ? ", " : " ", i->args[k]->id);
@@ -358,7 +516,10 @@ static void postorder(Block* b, Vec<u8>& seen, Vec<Block*>& out) {
     auto& top = st.back();
     if (top.second < top.first->succs.n) {
       Block* s = top.first->succs[top.second++];
-      if (!seen[s->id]) { seen[s->id] = 1; st.push(std::make_pair(s, 0u)); }
+      if (!seen[s->id]) {
+        seen[s->id] = 1;
+        st.push(std::make_pair(s, 0u));
+      }
     } else {
       out.push(top.first);
       st.pop();
@@ -389,7 +550,10 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
       i32 nd = -1;
       for (Block* p : b->preds) {
         if (idom[p->id] < 0) continue;
-        if (nd < 0) { nd = (i32)p->id; continue; }
+        if (nd < 0) {
+          nd = (i32)p->id;
+          continue;
+        }
         i32 x = (i32)p->id, y = nd;
         while (x != y) {
           while (order[x] > order[y]) x = idom[x];
@@ -397,7 +561,10 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
         }
         nd = x;
       }
-      if (nd >= 0 && idom[b->id] != nd) { idom[b->id] = nd; again = true; }
+      if (nd >= 0 && idom[b->id] != nd) {
+        idom[b->id] = nd;
+        again = true;
+      }
     }
   }
 }
@@ -414,9 +581,17 @@ void moveEdge(Block* p, Block* from, Block* to) {
     }
     break;
   }
-  for (Block*& s : p->succs) if (s == from) { s = to; break; }
+  for (Block*& s : p->succs)
+    if (s == from) {
+      s = to;
+      break;
+    }
   if (Inst* t = p->term())
-    for (u32 q = 0; q < 2; q++) if (t->tgt[q] == from) { t->tgt[q] = to; break; }
+    for (u32 q = 0; q < 2; q++)
+      if (t->tgt[q] == from) {
+        t->tgt[q] = to;
+        break;
+      }
   to->preds.push(p);
 }
 
@@ -444,5 +619,8 @@ void removeEdge(Block* from, Block* to) {
     break;
   }
   for (u32 k = 0; k < from->succs.n; k++)
-    if (from->succs[k] == to) { from->succs.erase(k); break; }
+    if (from->succs[k] == to) {
+      from->succs.erase(k);
+      break;
+    }
 }

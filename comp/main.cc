@@ -85,21 +85,29 @@ int main(int argc, char** argv) {
   int progArgs = argc;  // after --: the JIT program's arguments
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
-    if (a == "--") { progArgs = i + 1; break; }
+    if (a == "--") {
+      progArgs = i + 1;
+      break;
+    }
     if (a == "-o" && i + 1 < argc) out = argv[++i];
     else if (a == "--jit") jit = true;
     else if (a == "-c") object = true;
     else if (a == "-shared") shared = true;
     else if (a == "--soname" && i + 1 < argc) soname = argv[++i];
     else if (a == "--pic") pic = true;
-    else if (a == "--host-target") { if (!host) return 1; puts(host); return 0; }
-    else if (a == "-S") opt.dumpAsm = true;
+    else if (a == "--host-target") {
+      if (!host) return 1;
+      puts(host);
+      return 0;
+    } else if (a == "-S") opt.dumpAsm = true;
     else if (a == "--dump-ir") opt.dumpIr = true;
     else if (a == "--dump-mir") opt.dumpMir = true;
     else if (a == "--target" && i + 1 < argc) target = argv[++i];
     else if (a == "-I" && i + 1 < argc) opt.importDirs.push(argv[++i]);
-    else if (a == "--image-base" && i + 1 < argc) { base = strtoull(argv[++i], nullptr, 0); haveBase = true; }
-    else if (a == "--no-feature" && i + 1 < argc) {
+    else if (a == "--image-base" && i + 1 < argc) {
+      base = strtoull(argv[++i], nullptr, 0);
+      haveBase = true;
+    } else if (a == "--no-feature" && i + 1 < argc) {
       std::string_view list = argv[++i];
       while (!list.empty()) {
         size_t c = list.find(',');
@@ -112,22 +120,31 @@ int main(int argc, char** argv) {
         opt.noFeatures |= bit;
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
-    }
-    else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
+    } else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
     else if (a == "--cpu" && i + 1 < argc) cpu = argv[++i];
     else if (a == "--sched-stats") opt.schedStats = true;
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "--free-at-exit") opt.freeAtExit = true;
     else if (a == "-O0") opt.optLevel = 0;
-    else if (a == "-O1") { opt.optLevel = 1; opt.optSize = false; }
-    else if (a == "-O" || a == "-O2") { opt.optLevel = 2; opt.optSize = false; }
-    else if (a == "-O3") { opt.optLevel = 3; opt.optSize = false; }
-    else if (a == "-Os" || a == "-Oz") { opt.optLevel = 2; opt.optSize = true; }
-    else if (diagOption(a)) continue;
+    else if (a == "-O1") {
+      opt.optLevel = 1;
+      opt.optSize = false;
+    } else if (a == "-O" || a == "-O2") {
+      opt.optLevel = 2;
+      opt.optSize = false;
+    } else if (a == "-O3") {
+      opt.optLevel = 3;
+      opt.optSize = false;
+    } else if (a == "-Os" || a == "-Oz") {
+      opt.optLevel = 2;
+      opt.optSize = true;
+    } else if (diagOption(a)) continue;
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-') mopts.push(argv[i] + 2);
-    else if (a[0] == '-') { fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str()); usage(); }
-    else inputs.push(argv[i]);
+    else if (a[0] == '-') {
+      fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str());
+      usage();
+    } else inputs.push(argv[i]);
   }
   if (!inputs.n) usage();
 
@@ -170,7 +187,8 @@ int main(int argc, char** argv) {
       delete &M;
       delete &o;
       delete T;
-      for (SrcFile& sf : srcFiles) if (sf.owned) free((void*)sf.text);
+      for (SrcFile& sf : srcFiles)
+        if (sf.owned) free((void*)sf.text);
     }
     return r;
   };

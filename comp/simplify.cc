@@ -16,26 +16,38 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
       return true;
     }
     // a full-width rotate by a multiple of the width keeps the value
-    if (isC(b) && !(b->imm & (imm - 1)) && imm == intBits(a->ty, wordBits)) { s.value = a; return true; }
+    if (isC(b) && !(b->imm & (imm - 1)) && imm == intBits(a->ty, wordBits)) {
+      s.value = a;
+      return true;
+    }
     return false;
   }
-  if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k, imm)) { s.known = true; return true; }
+  if (isC(a) && isC(b) && foldBinary(op, a->ty, a->imm, b->imm, wordBits, s.k, imm)) {
+    s.known = true;
+    return true;
+  }
   // float identities do not hold for NaN and signed zeros
   if (isFloatTy(a->ty) || isWideTy(a->ty)) return false;
   Inst* v = nullptr;
   switch (op) {
-  case Op::Add: case Op::Or: case Op::Xor:
+  case Op::Add:
+  case Op::Or:
+  case Op::Xor:
     if (isK(b, 0)) v = a;
     else if (isK(a, 0)) v = b;
     break;
-  case Op::Sub: case Op::Shl: case Op::ShrL: case Op::ShrA:
+  case Op::Sub:
+  case Op::Shl:
+  case Op::ShrL:
+  case Op::ShrA:
     if (isK(b, 0)) v = a;
     break;
   case Op::Mul:
     if (isK(b, 1)) v = a;
     else if (isK(a, 1)) v = b;
     break;
-  case Op::DivS: case Op::DivU:
+  case Op::DivS:
+  case Op::DivU:
     if (isK(b, 1)) v = a;
     break;
   case Op::And:
@@ -45,11 +57,26 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   default: break;
   }
   if (op == Op::Or && a == b) v = a;
-  if (v) { s.value = v; return true; }
+  if (v) {
+    s.value = v;
+    return true;
+  }
   // results that do not depend on the operands
-  if ((op == Op::Mul || op == Op::And) && (isK(a, 0) || isK(b, 0))) { s.known = true; s.k = 0; return true; }
-  if ((op == Op::Sub || op == Op::Xor) && a == b) { s.known = true; s.k = 0; return true; }
-  if (isCmp(op) && a == b) { s.known = true; s.k = op == Op::Eq || op == Op::LeS || op == Op::LeU; return true; }
+  if ((op == Op::Mul || op == Op::And) && (isK(a, 0) || isK(b, 0))) {
+    s.known = true;
+    s.k = 0;
+    return true;
+  }
+  if ((op == Op::Sub || op == Op::Xor) && a == b) {
+    s.known = true;
+    s.k = 0;
+    return true;
+  }
+  if (isCmp(op) && a == b) {
+    s.known = true;
+    s.k = op == Op::Eq || op == Op::LeS || op == Op::LeU;
+    return true;
+  }
   return false;
 }
 
@@ -58,7 +85,7 @@ bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
   if (op != Op::Add && op != Op::Mul && op != Op::And && op != Op::Or && op != Op::Xor) return false;
   if (isC(a)) std::swap(a, b);
   if (!isC(b) || isC(a) || a->op != op || a->ty != IT_W) return false;
-  Inst* y = a->args[0], *c = a->args[1];
+  Inst *y = a->args[0], *c = a->args[1];
   if (isC(y)) std::swap(y, c);
   if (!isC(c) || isC(y)) return false;
   x = y;
@@ -76,8 +103,18 @@ bool numberable(Inst* i) {
 
 bool commutative(Op o) {
   switch (o) {
-  case Op::Add: case Op::Mul: case Op::And: case Op::Or: case Op::Xor: case Op::Eq: case Op::Ne:
-  case Op::MulHU: case Op::FAdd: case Op::FMul: case Op::FEq: case Op::FNe:
+  case Op::Add:
+  case Op::Mul:
+  case Op::And:
+  case Op::Or:
+  case Op::Xor:
+  case Op::Eq:
+  case Op::Ne:
+  case Op::MulHU:
+  case Op::FAdd:
+  case Op::FMul:
+  case Op::FEq:
+  case Op::FNe:
     return true;
   default: return false;
   }

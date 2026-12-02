@@ -7,61 +7,183 @@
 namespace mips {
 
 enum Reg : u32 {
-  ZERO = 0, AT = 1, V0 = 2, V1 = 3, A0 = 4, A3 = 7, T8 = 24, T9 = 25, GP = 28, SP = 29, S8 = 30, RA = 31,
-  HI = 32, LO = 33,   // never allocated: written by mult and div, read by mfhi and mflo
-  F0 = 64, F12 = 76,  // FPRs as their own class
+  ZERO = 0,
+  AT = 1,
+  V0 = 2,
+  V1 = 3,
+  A0 = 4,
+  A3 = 7,
+  T8 = 24,
+  T9 = 25,
+  GP = 28,
+  SP = 29,
+  S8 = 30,
+  RA = 31,
+  HI = 32,
+  LO = 33,  // never allocated: written by mult and div, read by mfhi and mflo
+  F0 = 64,
+  F12 = 76,  // FPRs as their own class
 };
 
 // r[0] is the destination, r[1], r[2] the sources; on n64 the word
 // operations are the doubleword ones (addu is daddu, sll dsll, ...)
 enum Op : u16 {
-  ADDU, SUBU, AND, OR, XOR, NOR, SLT, SLTU, SLLV, SRLV, SRAV,  // d, a, b
-  ADDIU, SLTI, SLTIU, ANDI, ORI, XORI,       // d, a, imm
-  SLL, SRL, SRA,                             // d, a, imm (0 .. word bits - 1)
-  SLL32,                                     // d, a, imm: n64 32-bit sll, sign extending
-  LUI,                                       // d, imm
-  MULT, MULTU, DIV, DIVU,                    // HI, LO, a, b (n64: dmult, ...)
-  MFHI, MFLO,                                // d, HI or LO
-  LB, LBU, LH, LHU, LW, LWU, LD,             // d, base, imm
-  SB, SH, SW, SD,                            // base, val, imm
-  LWC1, LDC1, SWC1, SDC1,                    // FPR loads and stores, like the integer ones
-  BEQ, BNE,                                  // a, b, sym = block
-  BLEZ, BGTZ, BLTZ, BGEZ,                    // a, sym
-  BC1T, BC1F,                                // sym: on FCC0
-  FADD, FSUB, FMUL, FDIV,                    // d, a, b; imm = 1 for single
-  FNEG, FABS, FSQRT,                         // d, a; imm = single
-  FCMP,                                      // a, b; imm = c.cond code | single << 4
-  FSET,                                      // d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
-  CVT,                                       // d, a; imm = to fmt | from fmt << 8 (FMT_*)
-  TRUNC,                                     // d (FPR), a; imm = from fmt | to 64-bit << 8
-  MTC1, MFC1, DMTC1, DMFC1,                  // d, a: moves between register files
-  MOVN, MOVZ,                                // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
-  FMOVN,                                     // d, a, c, d: FPRs moved if GPR c != 0; imm = single
-  MOVT,                                      // d, a, d: d = a if FCC0 is set
-  SYSCALL,                                   // aux = arguments; -errno on errors
+  ADDU,
+  SUBU,
+  AND,
+  OR,
+  XOR,
+  NOR,
+  SLT,
+  SLTU,
+  SLLV,
+  SRLV,
+  SRAV,  // d, a, b
+  ADDIU,
+  SLTI,
+  SLTIU,
+  ANDI,
+  ORI,
+  XORI,  // d, a, imm
+  SLL,
+  SRL,
+  SRA,    // d, a, imm (0 .. word bits - 1)
+  SLL32,  // d, a, imm: n64 32-bit sll, sign extending
+  LUI,    // d, imm
+  MULT,
+  MULTU,
+  DIV,
+  DIVU,  // HI, LO, a, b (n64: dmult, ...)
+  MFHI,
+  MFLO,  // d, HI or LO
+  LB,
+  LBU,
+  LH,
+  LHU,
+  LW,
+  LWU,
+  LD,  // d, base, imm
+  SB,
+  SH,
+  SW,
+  SD,  // base, val, imm
+  LWC1,
+  LDC1,
+  SWC1,
+  SDC1,  // FPR loads and stores, like the integer ones
+  BEQ,
+  BNE,  // a, b, sym = block
+  BLEZ,
+  BGTZ,
+  BLTZ,
+  BGEZ,  // a, sym
+  BC1T,
+  BC1F,  // sym: on FCC0
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,  // d, a, b; imm = 1 for single
+  FNEG,
+  FABS,
+  FSQRT,  // d, a; imm = single
+  FCMP,   // a, b; imm = c.cond code | single << 4
+  FSET,   // d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
+  CVT,    // d, a; imm = to fmt | from fmt << 8 (FMT_*)
+  TRUNC,  // d (FPR), a; imm = from fmt | to 64-bit << 8
+  MTC1,
+  MFC1,
+  DMTC1,
+  DMFC1,  // d, a: moves between register files
+  MOVN,
+  MOVZ,     // d, a, c, d: d = a if c != 0 (== 0), MIPS IV
+  FMOVN,    // d, a, c, d: FPRs moved if GPR c != 0; imm = single
+  MOVT,     // d, a, d: d = a if FCC0 is set
+  SYSCALL,  // aux = arguments; -errno on errors
   // MIPS32r2 / MIPS64r2 (--target-ext r2)
-  ROTR, ROTRV, ROTR32, ROTRV32,              // d, a, imm / b; the 32 forms are n64's word rotates
-  SEB, SEH, WSBH, DSBH, DSHD,                // d, a
-  DEXT,                                      // d, a, imm = pos | size << 8 (n64; ext on o32)
-  P_MV, P_FMV, P_LA, P_LAF, P_LAB, P_J, P_JR, P_CALL, P_CALLR, P_RET, P_ENTRY,
-  P_NOP,                                     // a hazard's nop (or only CFI, imm 1: no code)
+  ROTR,
+  ROTRV,
+  ROTR32,
+  ROTRV32,  // d, a, imm / b; the 32 forms are n64's word rotates
+  SEB,
+  SEH,
+  WSBH,
+  DSBH,
+  DSHD,  // d, a
+  DEXT,  // d, a, imm = pos | size << 8 (n64; ext on o32)
+  P_MV,
+  P_FMV,
+  P_LA,
+  P_LAF,
+  P_LAB,
+  P_J,
+  P_JR,
+  P_CALL,
+  P_CALLR,
+  P_RET,
+  P_ENTRY,
+  P_NOP,  // a hazard's nop (or only CFI, imm 1: no code)
   OP_COUNT
 };
 
-enum Fmt : u8 { FMT_S = 16, FMT_D = 17, FMT_W = 20, FMT_L = 21 };
+enum Fmt : u8 { FMT_S = 16,
+                FMT_D = 17,
+                FMT_W = 20,
+                FMT_L = 21 };
 // c.cond.fmt condition codes: ordered quiet compares
-enum Cond : u8 { C_EQ = 2, C_OLT = 4, C_OLE = 6 };
-enum RelKind : u16 { REL_26, REL_ABS , REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
+enum Cond : u8 { C_EQ = 2,
+                 C_OLT = 4,
+                 C_OLE = 6 };
+enum RelKind : u16 { REL_26,
+                     REL_ABS,
+                     REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
 enum Ext : u32 { EXT_R2 = 1u << 0 };
 
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mMV(u32 d, u32 s) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mMV(u32 d, u32 s) {
+  MInst m;
+  m.op = P_MV;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = s;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 void li(Vec<MInst>& out, u32 rd, i64 v, bool w64);
 
@@ -93,4 +215,4 @@ struct MIPS : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace mips
+}  // namespace mips

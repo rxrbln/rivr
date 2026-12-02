@@ -7,44 +7,87 @@
 // All integer values are machine words (64 bit). Narrow types exist only in
 // memory accesses and through explicit SExt/ZExt normalization.
 enum class Op : u8 {
-  Const, Arg, Slot, Global,
-  Func,              // address of function imm
-  Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrL, ShrA,
-  RotL, RotR,        // imm = width in bits, the result is zero extended from it
-  Neg, Not,
-  Bswap,             // reverses the low imm / 8 bytes, zero extended
-  Clz,               // leading zeros of the low imm bits (imm for 0), higher bits ignored
-  Eq, Ne, LtS, LeS, LtU, LeU,  // imm 32: of the operands' low 32 bits (FT_CMP32), else words
-  SExt, ZExt,        // imm = source bit width
-  Load, Store,       // size in bytes, sign for loads
-  Phi, Call, Syscall,
-  CallInd,           // call of function address args[0], signature M.sigs[imm]
-  Br, CondBr, Ret,      // CondBr aux: 1 + permille probability of tgt[0] (-O1), 0 unknown
+  Const,
+  Arg,
+  Slot,
+  Global,
+  Func,  // address of function imm
+  Add,
+  Sub,
+  Mul,
+  DivS,
+  DivU,
+  RemS,
+  RemU,
+  And,
+  Or,
+  Xor,
+  Shl,
+  ShrL,
+  ShrA,
+  RotL,
+  RotR,  // imm = width in bits, the result is zero extended from it
+  Neg,
+  Not,
+  Bswap,  // reverses the low imm / 8 bytes, zero extended
+  Clz,    // leading zeros of the low imm bits (imm for 0), higher bits ignored
+  Eq,
+  Ne,
+  LtS,
+  LeS,
+  LtU,
+  LeU,  // imm 32: of the operands' low 32 bits (FT_CMP32), else words
+  SExt,
+  ZExt,  // imm = source bit width
+  Load,
+  Store,  // size in bytes, sign for loads
+  Phi,
+  Call,
+  Syscall,
+  CallInd,  // call of function address args[0], signature M.sigs[imm]
+  Br,
+  CondBr,
+  Ret,  // CondBr aux: 1 + permille probability of tgt[0] (-O1), 0 unknown
   // multi-way branches, their targets are the block's successors in order:
   // Switch(v, c1, ..., cn) goes to succs[k] for v == ck, else succs[0]
   // (constants ck, until the generic expansion); JumpTable(i) to succs[i]
   // for 0 <= i < succs.n (bounds checked before)
-  Switch, JumpTable,
+  Switch,
+  JumpTable,
   // counted loops (FT_CLOOP): CountSet(n) sets the loop count register,
   // CountBr goes to succs[0] while it is not zero (CL_SIGNED: above zero
   // as a signed word), decrementing it, else to succs[1]
-  CountSet, CountBr,
+  CountSet,
+  CountBr,
   // floating point, width from the value type (ty, or the operand ty)
-  FAdd, FSub, FMul, FDiv, FNeg,
-  FEq, FNe, FLt, FLe,  // ordered compares, FNe is true for unordered
-  IToF, FToI,          // sign: signed integer side, FToI truncates
-  FConv,               // float to float of another width
+  FAdd,
+  FSub,
+  FMul,
+  FDiv,
+  FNeg,
+  FEq,
+  FNe,
+  FLt,
+  FLe,  // ordered compares, FNe is true for unordered
+  IToF,
+  FToI,   // sign: signed integer side, FToI truncates
+  FConv,  // float to float of another width
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
   // a > b ? a : b, fused multiply-add a * b + c rounded once
-  FSqrt, FAbs, FMin, FMax, FMA,
+  FSqrt,
+  FAbs,
+  FMin,
+  FMax,
+  FMA,
   // the bits of args[0] as ty: a float as the integer of its width (zero
   // extended in a word), or an integer's low bits as the float ty
   Bitcast,
   // targets below 64 bits
-  Ext64, Trunc64,      // integer to a wider IR integer type ty (sign), and to a narrower one
-  MulHU,               // high word of the unsigned word product
-  Select,              // args[0] nonzero ? args[1] : args[2], words
-  CallRes,             // result piece imm (1 and up) of the preceding call
+  Ext64,
+  Trunc64,  // integer to a wider IR integer type ty (sign), and to a narrower one
+  MulHU,    // high word of the unsigned word product
+  Select,   // args[0] nonzero ? args[1] : args[2], words
+  CallRes,  // result piece imm (1 and up) of the preceding call
   // debug info: the variable imm now has the value of args (its words, low first),
   // no args means unavailable; not a use for dead code elimination
   DbgValue,
@@ -65,7 +108,16 @@ enum class Op : u8 {
   // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
   // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED);
   // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA)
-  VLen, VLoad, VStore, VSplat, VAll, VFirst, VLoaded, VLanes, VRed, VIota,
+  VLen,
+  VLoad,
+  VStore,
+  VSplat,
+  VAll,
+  VFirst,
+  VLoaded,
+  VLanes,
+  VRed,
+  VIota,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
@@ -83,19 +135,36 @@ enum class Op : u8 {
 // targets of narrower words and IT_I32 a 32-bit one on 16-bit targets, which
 // legalization splits into words; floats keep their width
 enum IType : u8 {
-  IT_VOID, IT_W, IT_I64, IT_I32, IT_F16, IT_F32, IT_F64, IT_F128,
+  IT_VOID,
+  IT_W,
+  IT_I64,
+  IT_I32,
+  IT_F16,
+  IT_F32,
+  IT_F64,
+  IT_F128,
   // vectors of a target's vector unit, fixed width or scalable (RVV, SVE):
   // lanes of 8 to 64-bit integers, f32, f64
-  IT_V8, IT_V16, IT_V32, IT_V64, IT_VF32, IT_VF64,
+  IT_V8,
+  IT_V16,
+  IT_V32,
+  IT_V64,
+  IT_VF32,
+  IT_VF64,
 };
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
 inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
 inline bool isVecTy(u8 t) { return t >= IT_V8; }
 inline bool isVecFloat(u8 t) { return t >= IT_VF32; }
-inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16 ? 2 : t == IT_V32 || t == IT_VF32 ? 4 : 8; }
+inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16               ? 2
+                                                 : t == IT_V32 || t == IT_VF32 ? 4
+                                                                               : 8; }
 // the scalar type of one lane
-inline u8 laneTy(u8 t) { return t == IT_VF32 ? (u8)IT_F32 : t == IT_VF64 ? (u8)IT_F64 : (u8)IT_W; }
-inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32 : t == IT_F64 ? 64 : 128; }
+inline u8 laneTy(u8 t) { return t == IT_VF32 ? (u8)IT_F32 : t == IT_VF64 ? (u8)IT_F64
+                                                                         : (u8)IT_W; }
+inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
+                                                   : t == IT_F64   ? 64
+                                                                   : 128; }
 
 struct Block;
 
@@ -105,19 +174,19 @@ struct Inst {
   u8 size = 0;
   bool sign = false;
   bool dead = false;
-  bool vol = false;      // Load, Store: volatile, kept as written and ordered with all memory accesses
+  bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
   u32 id = 0;
   i64 imm = 0;
-  u32 aux = 0;           // after legalization: Arg word k + 1 (low first), Call 1 = result in words
-  Vec<u8> argTy;         // after legalization: Call argument types before the split
-  u8 lowBits = 0;        // -O1: users read only this many low bits, 0 if unknown
-  u8 zeroAbove = 0;      // -O1: the bits from this one up are zero, 0 if unknown
-  Loc loc;               // source statement, for debug line tables
+  u32 aux = 0;       // after legalization: Arg word k + 1 (low first), Call 1 = result in words
+  Vec<u8> argTy;     // after legalization: Call argument types before the split
+  u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
+  u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
+  Loc loc;           // source statement, for debug line tables
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
   Block* tgt[2] = {nullptr, nullptr};
-  Inst* fwd = nullptr;   // replacement of a removed phi
+  Inst* fwd = nullptr;  // replacement of a removed phi
 };
 // a block's phis come first; ids are below IRFunc::nextId
 
@@ -138,31 +207,48 @@ struct Block {
 };
 
 // debug descriptions from the frontend, only with -g
-struct DbgMember { Sym name; u32 type; u64 off; };  // enumerators: off is the value
+struct DbgMember {
+  Sym name;
+  u32 type;
+  u64 off;
+};  // enumerators: off is the value
 struct DbgType {
   // Function: a subroutine type, result elem (when count is 1), the
   // parameters' types in members
-  enum Kind : u8 { Base, Pointer, Array, Struct, Union, Enum, Volatile, Function } kind = Base;
-  u8 encoding = 0;      // DW_ATE_*
+  enum Kind : u8 { Base,
+                   Pointer,
+                   Array,
+                   Struct,
+                   Union,
+                   Enum,
+                   Volatile,
+                   Function } kind = Base;
+  u8 encoding = 0;  // DW_ATE_*
   u32 size = 0;
   Sym name = 0;
-  u32 elem = 0;         // element type index for pointers and arrays, the qualified type
+  u32 elem = 0;  // element type index for pointers and arrays, the qualified type
   u64 count = 0;
   Vec<DbgMember> members;
 };
 struct DbgVar {
   Sym name = 0;
-  u32 type = 0;         // DbgType index
+  u32 type = 0;  // DbgType index
   Loc loc;
   bool param = false;
-  i32 slot = -1;        // stack slot of variables in memory
-  u32 site = 0;         // the inline site the variable belongs to, 0 for the function's own
+  i32 slot = -1;  // stack slot of variables in memory
+  u32 site = 0;   // the inline site the variable belongs to, 0 for the function's own
 };
 
 // a call that was inlined: the callee, the call's position, the enclosing site
-struct InlineSite { u32 callee; Loc call; u32 parent; };
+struct InlineSite {
+  u32 callee;
+  Loc call;
+  u32 parent;
+};
 
-struct Slot { u32 size, align; };
+struct Slot {
+  u32 size, align;
+};
 
 // where an argument or result word goes in the C calling convention
 // (comp/abi.cc): the reg-th argument or result register of its class
@@ -170,7 +256,12 @@ struct Slot { u32 size, align; };
 // a float member of an aggregate's memory image; byte: one byte, an odd
 // size's last on the AVR stack); ptr: a pointer result (m68k returns those
 // in a0 as well)
-struct ArgLoc { bool stack = false; bool fp = false, single = false, ptr = false, byte = false; u16 reg = 0; i32 off = 0; };
+struct ArgLoc {
+  bool stack = false;
+  bool fp = false, single = false, ptr = false, byte = false;
+  u16 reg = 0;
+  i32 off = 0;
+};
 // a signature's locations of the parameter words (locFirst[k] is the
 // first of Arg k), the result words, the stack argument bytes, those the
 // callee removes (i386: the hidden result pointer)
@@ -180,7 +271,25 @@ struct CallSig {
   u32 argStack = 0;
   u32 pop = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K, CC_PA32, CC_SH4, CC_I860, CC_PA64, CC_AVR, CC_I386 };
+enum CallConv : u8 { CC_SYSV_X64,
+                     CC_AAPCS64,
+                     CC_LP64D,
+                     CC_ELFV2,
+                     CC_PPC32,
+                     CC_IA64,
+                     CC_AAPCS32,
+                     CC_ALPHA,
+                     CC_O32,
+                     CC_N64,
+                     CC_SPARC32,
+                     CC_SPARC64,
+                     CC_M68K,
+                     CC_PA32,
+                     CC_SH4,
+                     CC_I860,
+                     CC_PA64,
+                     CC_AVR,
+                     CC_I386 };
 
 struct IRFunc {
   Sym name = 0;
@@ -190,9 +299,9 @@ struct IRFunc {
   bool retVal = false;
   u8 retTy = IT_VOID;
   Vec<u8> paramTy;
-  CallSig abi;           // calling convention
+  CallSig abi;          // calling convention
   Vec<DbgVar> dbgVars;  // by frontend variable id
-  i32 dbgRet = -1;       // DbgType of the result
+  i32 dbgRet = -1;      // DbgType of the result
   Vec<Block*> blocks;
   Vec<Slot> slots;
   u32 nextId = 0;
@@ -208,10 +317,18 @@ struct IRFunc {
 // read-only (string literals, const), initialized writable, or zeroed (bss:
 // size bytes, no data); user globals are exported from objects
 // an address in a global's data: of function or global index, plus addend
-struct GlobalRef { u32 off; bool func; u32 index; i64 addend; };
+struct GlobalRef {
+  u32 off;
+  bool func;
+  u32 index;
+  i64 addend;
+};
 // RELRO: read-only data holding addresses (relocated, .data.rel.ro in objects)
 struct Global {
-  enum Sect : u8 { RODATA, DATA, BSS, RELRO };
+  enum Sect : u8 { RODATA,
+                   DATA,
+                   BSS,
+                   RELRO };
   Sym name = 0;
   Vec<u8> data;
   Vec<GlobalRef> refs;
@@ -220,7 +337,12 @@ struct Global {
   u64 size = 0;
   bool exported = false;
 };
-struct DbgGlobal { Sym name; u32 type; Loc loc; u32 global; };
+struct DbgGlobal {
+  Sym name;
+  u32 type;
+  Loc loc;
+  u32 global;
+};
 
 // how the calling convention passes integers narrower than a word: upper
 // bits unspecified (x86-64, AArch64), extended by type like rivr keeps them
@@ -255,43 +377,49 @@ const char* featureName(u32 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
 // (below 2^(w-1)), a count that does not survive calls
-enum CloopLimit : u8 { CL_SIGNED = 1, CL_NOCALL = 2 };
+enum CloopLimit : u8 { CL_SIGNED = 1,
+                       CL_NOCALL = 2 };
 
 // lane operations of a vector unit, per lane type
 enum VecCap : u32 {
-  VC_ADD = 1u << 0,                                        // add, sub, neg
+  VC_ADD = 1u << 0,  // add, sub, neg
   VC_MUL = 1u << 1,
-  VC_LOGIC = 1u << 2,                                      // and, or, xor, not
-  VC_SHL = 1u << 3, VC_SHRL = 1u << 4, VC_SHRA = 1u << 5,  // by constants
-  VC_ROT = 1u << 6,                                        // rotates by constants; without, shifts and or
-  VC_FADD = 1u << 7,                                       // fadd, fsub, fneg
-  VC_FMUL = 1u << 8, VC_FDIV = 1u << 9,
-  VC_CMP = 1u << 10,                                       // eq lane masks and VAll, for early exit loops
+  VC_LOGIC = 1u << 2,  // and, or, xor, not
+  VC_SHL = 1u << 3,
+  VC_SHRL = 1u << 4,
+  VC_SHRA = 1u << 5,  // by constants
+  VC_ROT = 1u << 6,   // rotates by constants; without, shifts and or
+  VC_FADD = 1u << 7,  // fadd, fsub, fneg
+  VC_FMUL = 1u << 8,
+  VC_FDIV = 1u << 9,
+  VC_CMP = 1u << 10,  // eq lane masks and VAll, for early exit loops
   // loads of narrower integers extended into the lanes (VLoad size and
   // sign), stores of the lanes truncated to them (VStore size)
   VC_WIDEN = 1u << 11,
-  VC_LT = 1u << 12,                                        // signed less-than lane masks
-  VC_RED = 1u << 13,                                       // VRed: reductions of the active lanes
-  VC_IOTA = 1u << 14,                                      // VIota (scalable units)
+  VC_LT = 1u << 12,    // signed less-than lane masks
+  VC_RED = 1u << 13,   // VRed: reductions of the active lanes
+  VC_IOTA = 1u << 14,  // VIota (scalable units)
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
-  u32 bytes = 0;         // vector size, 0 for scalable (lanes known at run time)
-  bool partial = false;  // VLen: a last vector of fewer lanes, no scalar remainder
-  bool ff = false;       // first-faulting loads (VLoad aux 1, VLoaded)
-  bool exact = false;    // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
-  u32 regs = 0;          // vector registers for one loop's values
-  u32 align = 0;         // vector accesses need this alignment, 0 for any
-  u32 caps[6] = {};      // VecCap bits for IT_V8 .. IT_VF64
-  u8 seg = 0;            // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
-  bool segUsed = false;  // they read only the fields VField takes
+  u32 bytes = 0;            // vector size, 0 for scalable (lanes known at run time)
+  bool partial = false;     // VLen: a last vector of fewer lanes, no scalar remainder
+  bool ff = false;          // first-faulting loads (VLoad aux 1, VLoaded)
+  bool exact = false;       // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
+  u32 regs = 0;             // vector registers for one loop's values
+  u32 align = 0;            // vector accesses need this alignment, 0 for any
+  u32 caps[6] = {};         // VecCap bits for IT_V8 .. IT_VF64
+  u8 seg = 0;               // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
+  bool segUsed = false;     // they read only the fields VField takes
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
 };
 
-enum AbiExt : u8 { ABI_EXT_TYPE, ABI_EXT_NONE, ABI_EXT_SEXT32 };
+enum AbiExt : u8 { ABI_EXT_TYPE,
+                   ABI_EXT_NONE,
+                   ABI_EXT_SEXT32 };
 
 struct IRModule {
   Arena A;
@@ -299,11 +427,11 @@ struct IRModule {
   Vec<Global> globals;
   u32 mainIdx = 0;
   bool hasMain = false;
-  bool size = false;      // -Os
-  u8 level = 0;           // -O level
-  u32 wordBits = 64;      // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  bool size = false;  // -Os
+  u8 level = 0;       // -O level
+  u32 wordBits = 64;  // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
-  u8 abiExt = 0;          // AbiExt of the target
+  u8 abiExt = 0;  // AbiExt of the target
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
@@ -313,19 +441,19 @@ struct IRModule {
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
   bool ownHelpers = false;  // the target's runtime helpers (Target::helpers) replace the generic ones
-  Vec<u8> reach;          // by function: reachable from the roots before the generic expansion
+  Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;           // CloopLimit bits of the target's count register
+  u8 cloop = 0;                // CloopLimit bits of the target's count register
   bool indexUnscaled = false;  // FT_INDEXED adds an index unscaled only
-  u8 cc = 0;              // CallConv of the target
-  u32 features = 0;       // Feature bits of the target
-  VecUnit vec;            // the target's vector unit (FT_VEC)
+  u8 cc = 0;                   // CallConv of the target
+  u32 features = 0;            // Feature bits of the target
+  VecUnit vec;                 // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;
-  Vec<u8> escapes;        // by global: its address may be in other hands (escapeAnalysis)
-  Vec<CallSig> sigs;      // signatures of indirect calls
+  Vec<u8> escapes;                  // by global: its address may be in other hands (escapeAnalysis)
+  Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
 };
 
@@ -356,13 +484,14 @@ Inst* addrBase(Inst* a, i64& off);
 bool readOnlyObject(const IRModule& m, Inst* obj);
 // whether a store of n bytes at s (0: unknown) may write the bytes a load
 // of m bytes at l reads; priv(obj): no address of unknown origin reaches obj
-template <class P> bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
-  Inst* os = addrObject(s), *ol = addrObject(l);
+template <class P>
+bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
+  Inst *os = addrObject(s), *ol = addrObject(l);
   if (readOnlyObject(M, ol)) return false;
   if (os && ol && (os->op != ol->op || os->imm != ol->imm)) return false;
   if ((!os && ol && priv(ol)) || (!ol && os && priv(os))) return false;
   i64 ds, dl;
-  Inst* bs = addrBase(s, ds), *bl = addrBase(l, dl);
+  Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
   if (n && same) return ds < dl + (i64)m && dl < ds + (i64)n;
   return true;

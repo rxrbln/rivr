@@ -27,8 +27,15 @@ const u8 CFI_AFTER = CFI_DEF | CFI_SAVE | CFI_RESTORE | CFI_RESTATE | CFI_WINDOW
 
 // an instruction at a position of a path (null: any instruction); the
 // group tells which pairs a change brings closer
-enum Grp : u8 { G_BEFORE, G_MID, G_SLOT, G_AFTER };
-struct Ent { const MInst* m; i32 pos; u8 grp; };
+enum Grp : u8 { G_BEFORE,
+                G_MID,
+                G_SLOT,
+                G_AFTER };
+struct Ent {
+  const MInst* m;
+  i32 pos;
+  u8 grp;
+};
 
 struct Filler {
   Emitter& e;
@@ -92,7 +99,8 @@ struct Filler {
       for (const MInst& m : f.blocks[b].insts) {
         if ((m.flags & MF_DBG) || m.op == OP_TABLE) continue;
         info(m, xi);
-        for (u32 r : xi.uses) if (!kill[b].has(r)) gen[b].set(r);
+        for (u32 r : xi.uses)
+          if (!kill[b].has(r)) gen[b].set(r);
         for (u32 r : xi.defs) kill[b].set(r);
       }
     for (bool changed = true; changed;) {
@@ -103,7 +111,10 @@ struct Filler {
           for (u32 w = 0; w < W64; w++) out.w[w] |= live[s].w[w];
         for (u32 w = 0; w < W64; w++) {
           u64 v = gen[b].w[w] | (out.w[w] & ~kill[b].w[w]);
-          if (v != live[b].w[w]) { live[b].w[w] = v; changed = true; }
+          if (v != live[b].w[w]) {
+            live[b].w[w] = v;
+            changed = true;
+          }
         }
       }
     }
@@ -137,7 +148,10 @@ struct Filler {
         if (!(m.flags & MF_DBG) && m.op == OP_TABLE) return;
         if (!counts(m)) continue;
         seq.push(Ent{&m, p, G_AFTER});
-        if (transfer(m)) { seq.push(Ent{nullptr, p + 1, G_AFTER}); return; }
+        if (transfer(m)) {
+          seq.push(Ent{nullptr, p + 1, G_AFTER});
+          return;
+        }
         if (++p - pos >= (i32)W) return;
       }
     }
@@ -161,7 +175,10 @@ struct Filler {
     e.dsEarly(in[k], eu, ed);
     RegSet yu, yd, early;
     for (u32 r : eu) early.set(r);
-    for (u32 r : ed) { early.set(r); yd.set(r); }
+    for (u32 r : ed) {
+      early.set(r);
+      yd.set(r);
+    }
     bool ymem = false, ycfi = false;
     for (u32 i = k; i-- > 0;) {
       const MInst& x = in[i];
@@ -175,7 +192,10 @@ struct Filler {
         MInst m = x;
         MInst& br = in[k];
         u8 a = br.cfi & CFI_AFTER;
-        if (a & ~CFI_RESTATE) { m.creg = br.creg; m.coff = br.coff; }
+        if (a & ~CFI_RESTATE) {
+          m.creg = br.creg;
+          m.coff = br.coff;
+        }
         m.cfi |= a;
         br.cfi &= ~CFI_AFTER;
         br.ds = DS_SLOT;
@@ -308,11 +328,14 @@ struct Filler {
     e.dsEarly(in[k], eu, ed);
     info(y, xi);
     for (u32 r : xi.defs)
-      for (u32 q : eu) if (r == q) return;
+      for (u32 q : eu)
+        if (r == q) return;
     for (u32 r : xi.defs)
-      for (u32 q : ed) if (r == q) return;
+      for (u32 q : ed)
+        if (r == q) return;
     for (u32 r : xi.uses)
-      for (u32 q : ed) if (r == q) return;
+      for (u32 q : ed)
+        if (r == q) return;
     in.erase(k + 1);
     in[k].ds = 0;
     if (!fromTarget(b, k, w)) {
@@ -393,7 +416,7 @@ struct Filler {
   }
 };
 
-} // namespace
+}  // namespace
 
 void Emitter::delaySlots() {
   bool any = false;

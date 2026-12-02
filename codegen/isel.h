@@ -12,8 +12,8 @@ struct ISel {
   IRFunc& f;
   MFunc& mf;
   Vec<u32> vr, ptmp;
-  Vec<u8> folded;    // compares merged into their conditional branch
-  Vec<u32> tables;   // by block: the block of its jump table's entries
+  Vec<u8> folded;   // compares merged into their conditional branch
+  Vec<u32> tables;  // by block: the block of its jump table's entries
   MBlock* cb = nullptr;
 
   ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
@@ -22,15 +22,24 @@ struct ISel {
   // folded[] codes: 1 a condition its branch or selects compute, 2 an
   // extension its operand's 32-bit form computes, 3 a load its user reads
   // from memory, 4 a load or operation its store updates memory with
-  enum : u8 { F_COND = 1, F_EXT32 = 2, F_MEM = 3, F_RMW = 4 };
+  enum : u8 { F_COND = 1,
+              F_EXT32 = 2,
+              F_MEM = 3,
+              F_RMW = 4 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
   u32 site = 0;
-  void put(MInst m) { m.line = line; m.file = file; m.site = site; cb->insts.push(m); }
+  void put(MInst m) {
+    m.line = line;
+    m.file = file;
+    m.site = site;
+    cb->insts.push(m);
+  }
   // the register class of a value; vectors in RC_VEC unless the target
   // keeps them in its integer or float registers (IA-64)
-  virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP
+                                                                              : RC_INT; }
   u32 v(Inst* i) {
     if (folded[i->id] >= F_MEM) fatal("internal: '%s' is folded into memory operands", opName(i->op));
     if (!vr[i->id]) vr[i->id] = newV(cls(i));
@@ -40,11 +49,20 @@ struct ISel {
   const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux ? arg->aux - 1 : 0)]; }
   // the signature of a direct or indirect (target args[0]) call
   const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
-  u32 tmp(Inst* phi) { if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi)); return ptmp[phi->id]; }
+  u32 tmp(Inst* phi) {
+    if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi));
+    return ptmp[phi->id];
+  }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
   // --- addresses: base (a value or a stack slot) + (index << shift) + disp ---
-  struct Addr { Inst* base = nullptr; i32 slot = -1; Inst* index = nullptr; u32 shift = 0; i64 disp = 0; };
+  struct Addr {
+    Inst* base = nullptr;
+    i32 slot = -1;
+    Inst* index = nullptr;
+    u32 shift = 0;
+    i64 disp = 0;
+  };
 
   // what the target's loads and stores of size bytes take: index shifts
   // (bit s for index << s, 0 for no indexed mode), whether a displacement
@@ -82,7 +100,10 @@ struct ISel {
     Addr r;
     Inst* top = a;
     a = peel(a, r.disp, true);
-    if (a->op == Op::Slot) { r.slot = (i32)a->imm; return r; }
+    if (a->op == Op::Slot) {
+      r.slot = (i32)a->imm;
+      return r;
+    }
     if (foldsData && a->op == Op::Add) a = peelData(a, r.disp, a == top);
     r.base = a;
     u32 shifts = indexShifts(size);
@@ -91,10 +112,12 @@ struct ISel {
     if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm)) return r;
     for (u32 k = 0; k < 2; k++) {
       // a shifted operand is the index, a slot only a base
-      Inst* x = a->args[k], *b = a->args[1 - k];
+      Inst *x = a->args[k], *b = a->args[1 - k];
       u32 s = 0;
-      if (x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 32) { s = (u32)x->args[1]->imm; x = x->args[0]; }
-      else if (!k && a->args[1]->op == Op::Shl) continue;
+      if (x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 32) {
+        s = (u32)x->args[1]->imm;
+        x = x->args[0];
+      } else if (!k && a->args[1]->op == Op::Shl) continue;
       // an unsupported shift stays an instruction, its result the index
       if (!(shifts >> s & 1)) {
         if (!(shifts & 1)) continue;
@@ -151,14 +174,23 @@ struct ISel {
     d = e;
     return x;
   }
-  bool shared(Inst* g) { u32 k = (u32)g->imm; return gMark[k] == stretch && gCost[k] > 2; }
+  bool shared(Inst* g) {
+    u32 k = (u32)g->imm;
+    return gMark[k] == stretch && gCost[k] > 2;
+  }
   bool dataFolded(Inst* g, i64 d, u32 size) { return dataFold(g, d, size) && (!shared(g) || !dataNear(d, size)); }
   // the register of g's address shared in this stretch (0: none yet), its definition
   u32 dataReg(Inst* g) { return foldsData && g->op == Op::Global && shared(g) ? gReg[(u32)g->imm] : 0; }
-  void dataDef(Inst* g, u32 r) { if (foldsData && g->op == Op::Global && shared(g)) gReg[(u32)g->imm] = r; }
+  void dataDef(Inst* g, u32 r) {
+    if (foldsData && g->op == Op::Global && shared(g)) gReg[(u32)g->imm] = r;
+  }
   void dataUse(Inst* g, u32 c) {
     u32 k = (u32)g->imm;
-    if (gMark[k] != stretch) { gMark[k] = stretch; gCost[k] = 0; gReg[k] = 0; }
+    if (gMark[k] != stretch) {
+      gMark[k] = stretch;
+      gCost[k] = 0;
+      gReg[k] = 0;
+    }
     gCost[k] += c;
   }
   static bool isCall(Inst* i) { return !i->dead && (i->op == Op::Call || i->op == Op::CallInd); }
@@ -170,7 +202,8 @@ struct ISel {
         Addr r = address(x, i->size);
         if (r.slot >= 0 || r.base->op != Op::Global) continue;
         bool scalar = (i->op == Op::Load || i->op == Op::Store) && !r.index;
-        dataUse(r.base, !scalar || !dataFold(r.base, r.disp, i->size) ? 2 : dataNear(r.disp, i->size) ? 1 : 0);
+        dataUse(r.base, !scalar || !dataFold(r.base, r.disp, i->size) ? 2 : dataNear(r.disp, i->size) ? 1
+                                                                                                      : 0);
       } else if (x->op == Op::Global && !(i->op == Op::Add && !j && isC(i->args[1]) && onlyAddresses(i))) {
         dataUse(x, 2);
       }
@@ -206,9 +239,13 @@ struct ISel {
       if (m.flags & MF_DBG) continue;
       bool def = m.nd && m.r[0] == r, use = false;
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) use |= m.r[j] == r;
-      if (!def) { if (use) return; continue; }
+      if (!def) {
+        if (use) return;
+        continue;
+      }
       bool last = true;
-      for (u32 j = k + 1; j < n; j++) if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+      for (u32 j = k + 1; j < n; j++)
+        if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
       MInst c = m;
       if (!(fits && copy32(c)) && !w32(c, last)) return;
       any |= c.aux != m.aux || c.op != m.op;
@@ -218,7 +255,8 @@ struct ISel {
       MInst& m = cb->insts[k];
       if ((m.flags & MF_DBG) || !m.nd || m.r[0] != r) continue;
       bool last = true;
-      for (u32 j = k + 1; j < n; j++) if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+      for (u32 j = k + 1; j < n; j++)
+        if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
       // a copy before a two-address operation (its low half is enough), or
       // of a value that fits
       if (!((fits || !last) && copy32(m))) w32(m, last);
@@ -229,11 +267,19 @@ struct ISel {
   Inst* fuse32(Inst* i) {
     if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W) return nullptr;
     switch (i->op) {
-    case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg: case Op::Not:
-    case Op::And: case Op::Or: case Op::Xor:
+    case Op::Add:
+    case Op::Sub:
+    case Op::Mul:
+    case Op::Neg:
+    case Op::Not:
+    case Op::And:
+    case Op::Or:
+    case Op::Xor:
       break;
     // a 32-bit shift takes its count modulo 32
-    case Op::Shl: if (isC(i->args[1]) && (u64)i->args[1]->imm < 32) break; return nullptr;
+    case Op::Shl:
+      if (isC(i->args[1]) && (u64)i->args[1]->imm < 32) break;
+      return nullptr;
     default: return nullptr;
     }
     Inst* x = nullptr;
@@ -305,10 +351,22 @@ struct ISel {
     m.imm = f->imm;
     m.r[1] = v(i->args[0]);
     switch (f->shape) {
-    case VS_BIN: m.nu = 2; m.r[2] = v(i->args[1]); break;
-    case VS_SELF: m.nu = 2; m.r[2] = m.r[1]; break;
-    case VS_NEG: m.nu = 2; m.r[2] = m.r[1]; m.r[1] = vecZero(); break;
-    case VS_SHIFT: case VS_ROTL: case VS_ROTR: {
+    case VS_BIN:
+      m.nu = 2;
+      m.r[2] = v(i->args[1]);
+      break;
+    case VS_SELF:
+      m.nu = 2;
+      m.r[2] = m.r[1];
+      break;
+    case VS_NEG:
+      m.nu = 2;
+      m.r[2] = m.r[1];
+      m.r[1] = vecZero();
+      break;
+    case VS_SHIFT:
+    case VS_ROTL:
+    case VS_ROTR: {
       u32 bits = 8 * laneBytes(i->ty), c = (u32)i->args[1]->imm & (bits - 1);
       if (f->shape != VS_SHIFT && (f->shape == VS_ROTL) != (i->op == Op::RotL)) c = (bits - c) & (bits - 1);
       m.imm |= c;
@@ -341,9 +399,13 @@ struct ISel {
     Inst* o = addrObject(l->args[0]);
     bool calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
     switch (w->op) {
-    case Op::Call: case Op::CallInd: case Op::Syscall: return calm;
-    case Op::Load: case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
-    case Op::Store: case Op::VStore:
+    case Op::Call:
+    case Op::CallInd:
+    case Op::Syscall: return calm;
+    case Op::Load:
+    case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
+    case Op::Store:
+    case Op::VStore:
       if (w->vol && !calm && !(o && privateObj(o))) return false;
       return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->size,
                        [&](Inst* x) { return privateObj(x); });
@@ -417,9 +479,9 @@ struct ISel {
     }
   }
 
-  virtual void entry() = 0;                    // start of the entry block
-  virtual void copyTo(u32 dst, Inst* a) = 0;   // dst = value of a
-  virtual void inst(Inst* i) = 0;              // includes terminators
+  virtual void entry() = 0;                   // start of the entry block
+  virtual void copyTo(u32 dst, Inst* a) = 0;  // dst = value of a
+  virtual void inst(Inst* i) = 0;             // includes terminators
   // a condition its branch computes itself (compares; targets add theirs)
   virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
   // a condition its select computes itself (targets with select instructions)
@@ -437,7 +499,7 @@ struct ISel {
       if (u->op == Op::DbgValue) continue;
       if (u->bb != b) return false;
       if (u->op == Op::CondBr ? !foldsBranch(c)
-          : u->op != Op::Select || u->args[1] == c || u->args[2] == c || !foldsSelect(c))
+                              : u->op != Op::Select || u->args[1] == c || u->args[2] == c || !foldsSelect(c))
         return false;
     }
     return true;
@@ -495,18 +557,34 @@ struct ISel {
     // a condition folded into its branch, a load or operation folded into
     // memory operands have no register, a value of more than two words (64
     // bits on 16-bit targets) no location yet: unavailable
-    if (i->args.n > 2) { m.aux = 0; put(m); return; }
+    if (i->args.n > 2) {
+      m.aux = 0;
+      put(m);
+      return;
+    }
     for (Inst* a : i->args)
-      if (folded[a->id] == F_COND || folded[a->id] >= F_MEM) { m.aux = 0; put(m); return; }
+      if (folded[a->id] == F_COND || folded[a->id] >= F_MEM) {
+        m.aux = 0;
+        put(m);
+        return;
+      }
     for (u32 k = 0; k < i->args.n; k++) {
       Inst* a = i->args[k];
       u32 kind = DK_REG;
       i64 val = 0;
-      if (a->op == Op::Const) { kind = isFloatTy(a->ty) ? DK_FCONST : DK_CONST; val = a->imm; }
-      else if (a->op == Op::Slot) { kind = DK_SLOTADDR; val = a->imm; }
-      else if (a->op == Op::Global) { kind = DK_GLOBAL; val = a->imm; }
-      else if (a->op == Op::Func) { kind = DK_FUNC; val = a->imm; }
-      else m.r[k] = PENDING | a->id;   // resolved after selection: no vreg numbering of its own
+      if (a->op == Op::Const) {
+        kind = isFloatTy(a->ty) ? DK_FCONST : DK_CONST;
+        val = a->imm;
+      } else if (a->op == Op::Slot) {
+        kind = DK_SLOTADDR;
+        val = a->imm;
+      } else if (a->op == Op::Global) {
+        kind = DK_GLOBAL;
+        val = a->imm;
+      } else if (a->op == Op::Func) {
+        kind = DK_FUNC;
+        val = a->imm;
+      } else m.r[k] = PENDING | a->id;  // resolved after selection: no vreg numbering of its own
       setDbgKind(m, k, kind);
       if (k == 0) m.imm = val;
       else m.coff = (i32)val;
@@ -539,7 +617,12 @@ struct ISel {
     }
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
-      if (b->id == 0) { line = mf.line; file = mf.file; site = 0; entry(); }
+      if (b->id == 0) {
+        line = mf.line;
+        file = mf.file;
+        site = 0;
+        entry();
+      }
       Inst* t = b->term();
       if (t && t->op == Op::CondBr && foldable(t->args[0], b)) folded[t->args[0]->id] = 1;
       for (Inst* i : b->insts)
@@ -552,7 +635,10 @@ struct ISel {
         file = i->loc.file;
         site = i->loc.site;
         if (i == t) phiCopies(b);
-        if (i->op == Op::DbgValue) { dbg(i); continue; }
+        if (i->op == Op::DbgValue) {
+          dbg(i);
+          continue;
+        }
         if (folded[i->id] >= F_EXT32) continue;  // computed by its operand's 32-bit form, or its user
         // i defines the extension's vreg; if a 32-bit form is missing, the
         // extension still runs on that vreg

@@ -11,15 +11,19 @@
 // (backward), its annulling form costing where it is not; FILL_ALWAYS: a
 // conditional branch whose slot always runs, the target's copy harmless on
 // the fall-through
-enum FillWay : u8 { FILL_BEFORE = 1, FILL_TARGET = 2, FILL_FALL = 4, FILL_TAKEN = 8, FILL_ALWAYS = 16 };
+enum FillWay : u8 { FILL_BEFORE = 1,
+                    FILL_TARGET = 2,
+                    FILL_FALL = 4,
+                    FILL_TAKEN = 8,
+                    FILL_ALWAYS = 16 };
 
 // an instruction as the delay slot filler sees it
 struct DsInfo {
   Vec<u32> uses, defs;   // registers and implicit resources (condition codes)
   bool barrier = false;  // transfers, calls, system calls: nothing moves across it
   bool load = false, store = false;
-  bool slot = false;     // may sit in a slot (no transfer, not PC-relative); one word is checked by encoding
-  bool spec = false;     // may run on a path that did not run it: no store, cannot trap
+  bool slot = false;  // may sit in a slot (no transfer, not PC-relative); one word is checked by encoding
+  bool spec = false;  // may run on a path that did not run it: no store, cannot trap
 };
 
 // Branch relaxation by encoding: every instruction is sized by encoding it

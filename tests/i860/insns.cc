@@ -25,39 +25,62 @@ uint32_t get32(const std::vector<uint8_t>& b, size_t o) {
 }
 uint16_t get16(const std::vector<uint8_t>& b, size_t o) { return (uint16_t)(b[o] | b[o + 1] << 8); }
 
-enum Kind { PLAIN, ALWAYS, TAKEN, COND };
+enum Kind { PLAIN,
+            ALWAYS,
+            TAKEN,
+            COND };
 // delayed with its slot always (br, call, calli, bri, bla), delayed with the
 // slot when taken (bc.t, bnc.t), not delayed (bc, bnc, bte, btne)
-struct Insn { Kind k; bool cond; int64_t tgt; };
+struct Insn {
+  Kind k;
+  bool cond;
+  int64_t tgt;
+};
 
 Insn decode(uint32_t w, uint32_t pc) {
   uint32_t op = w >> 26;
   int64_t l = (int32_t)(w << 6) >> 6, s = (int16_t)((w >> 5 & 0xf800) | (w & 0x7ff));
   int64_t lt = pc + 4 + l * 4, st = pc + 4 + s * 4;
   switch (op) {
-  case 0x1a: return {ALWAYS, false, lt};    // br
-  case 0x1b: return {ALWAYS, false, -1};    // call
-  case 0x10: return {ALWAYS, false, -1};    // bri
-  case 0x13: if ((w & 0x1f) == 2) return {ALWAYS, false, -1}; break;  // calli
-  case 0x2d: return {ALWAYS, true, st};     // bla
-  case 0x1d: case 0x1f: return {TAKEN, true, lt};
-  case 0x1c: case 0x1e: return {COND, true, lt};
-  case 0x14: case 0x15: case 0x16: case 0x17: return {COND, true, st};
+  case 0x1a: return {ALWAYS, false, lt};  // br
+  case 0x1b: return {ALWAYS, false, -1};  // call
+  case 0x10: return {ALWAYS, false, -1};  // bri
+  case 0x13:
+    if ((w & 0x1f) == 2) return {ALWAYS, false, -1};
+    break;                               // calli
+  case 0x2d: return {ALWAYS, true, st};  // bla
+  case 0x1d:
+  case 0x1f: return {TAKEN, true, lt};
+  case 0x1c:
+  case 0x1e: return {COND, true, lt};
+  case 0x14:
+  case 0x15:
+  case 0x16:
+  case 0x17: return {COND, true, st};
   }
   return {PLAIN, false, -1};
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 3 || argc > 4) { fprintf(stderr, "usage: insns PROGRAM PROFILE [-a]\n"); return 2; }
+  if (argc < 3 || argc > 4) {
+    fprintf(stderr, "usage: insns PROGRAM PROFILE [-a]\n");
+    return 2;
+  }
   bool each = argc == 4;
   FILE* f = fopen(argv[1], "rb");
-  if (!f) { fprintf(stderr, "insns: cannot open %s\n", argv[1]); return 1; }
+  if (!f) {
+    fprintf(stderr, "insns: cannot open %s\n", argv[1]);
+    return 1;
+  }
   std::vector<uint8_t> elf;
   for (int c; (c = getc(f)) != EOF;) elf.push_back((uint8_t)c);
   fclose(f);
-  if (elf.size() < 52 || get32(elf, 0) != 0x464c457f) { fprintf(stderr, "insns: no ELF\n"); return 1; }
+  if (elf.size() < 52 || get32(elf, 0) != 0x464c457f) {
+    fprintf(stderr, "insns: no ELF\n");
+    return 1;
+  }
   uint32_t phoff = get32(elf, 28), phent = get16(elf, 42), phnum = get16(elf, 44), base = 0;
   std::vector<uint32_t> text;
   for (uint32_t k = 0; k < phnum; k++) {
@@ -71,7 +94,10 @@ int main(int argc, char** argv) {
   size_t n = text.size();
   std::vector<uint64_t> cnt(n + 3, 0);
   f = fopen(argv[2], "r");
-  if (!f) { fprintf(stderr, "insns: cannot open %s\n", argv[2]); return 1; }
+  if (!f) {
+    fprintf(stderr, "insns: cannot open %s\n", argv[2]);
+    return 1;
+  }
   char line[256];
   while (fgets(line, sizeof line, f)) {
     char* e;
@@ -95,7 +121,10 @@ int main(int argc, char** argv) {
   std::vector<int64_t> taken(n, 0), into(n + 3, 0);
   std::vector<int64_t> fall(n, -1);
   for (size_t i = 0; i < n; i++)
-    if (in[i].cond) { taken[i] = (int64_t)cnt[i]; fall[i] = (int64_t)i + (in[i].k == COND ? 1 : 2); }
+    if (in[i].cond) {
+      taken[i] = (int64_t)cnt[i];
+      fall[i] = (int64_t)i + (in[i].k == COND ? 1 : 2);
+    }
   auto slotOf = [&](size_t j) { return j > 0 && in[j - 1].k != PLAIN && in[j - 1].k != COND; };
   for (int round = 0; round < 64; round++) {
     std::fill(into.begin(), into.end(), 0);
@@ -119,7 +148,10 @@ int main(int argc, char** argv) {
       if (nt < 0) nt = 0;
       if (nt > (int64_t)cnt[i]) nt = (int64_t)cnt[i];
       int64_t t = (int64_t)cnt[i] - nt;
-      if (t != taken[i]) { taken[i] = t; change = true; }
+      if (t != taken[i]) {
+        taken[i] = t;
+        change = true;
+      }
     }
     if (!change) break;
   }
@@ -127,7 +159,8 @@ int main(int argc, char** argv) {
   for (size_t i = 0; i < n; i++) {
     total += cnt[i];
     if (text[i] == 0xa0000000) nops += cnt[i];
-    uint64_t s = in[i].k == ALWAYS ? runs[i] : in[i].k == TAKEN ? (uint64_t)taken[i] : 0;
+    uint64_t s = in[i].k == ALWAYS ? runs[i] : in[i].k == TAKEN ? (uint64_t)taken[i]
+                                                                : 0;
     slots += s;
     if (i + 1 < n && text[i + 1] == 0xa0000000) nops += s;
     if (each && (cnt[i] || s)) printf("%08x %llu\n", base + 4 * (uint32_t)i, (unsigned long long)(cnt[i] + s));

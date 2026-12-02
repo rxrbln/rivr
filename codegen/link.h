@@ -9,23 +9,31 @@
 // last), the writable data on the next page and the zeroed data after that
 // (Harvard targets: the data from roVA in its own address space, its image
 // loaded at loadVA after the text)
-struct Layout { u64 textVA = 0, roVA = 0, relroVA = 0, dataVA = 0, bssVA = 0, loadVA = 0; };
+struct Layout {
+  u64 textVA = 0, roVA = 0, relroVA = 0, dataVA = 0, bssVA = 0, loadVA = 0;
+};
 
 // bytes of read-only data, the relocated ones included
 inline u64 roBytes(const Obj& o) { return o.relro.n ? alignUp(o.rodata.n, 16) + o.relro.n : o.rodata.n; }
 Layout layoutAt(const Obj& o, u64 textVA, u64 page);
 Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align);
 inline u64 layoutAddr(const Obj& o, const Layout& L, u32 sym) {
-  return sym == LS_LOAD ? L.loadVA : sym == LS_DATA ? L.roVA : sym == LS_BSS ? L.bssVA : sym == LS_GP ? L.textVA : L.bssVA + o.bss;
+  return sym == LS_LOAD ? L.loadVA : sym == LS_DATA ? L.roVA
+                                 : sym == LS_BSS    ? L.bssVA
+                                 : sym == LS_GP     ? L.textVA
+                                                    : L.bssVA + o.bss;
 }
 inline u64 funcAddr(const Obj& o, const Layout& L, u32 idx) { return L.textVA + o.funcs[idx].off; }
 inline u64 sectAddr(const Layout& L, u8 sect) {
-  return sect == Global::RODATA ? L.roVA : sect == Global::DATA ? L.dataVA : sect == Global::RELRO ? L.relroVA : L.bssVA;
+  return sect == Global::RODATA ? L.roVA : sect == Global::DATA ? L.dataVA
+                                       : sect == Global::RELRO  ? L.relroVA
+                                                                : L.bssVA;
 }
 inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) { return sectAddr(L, o.dataSec[g]) + o.dataOff[g]; }
 inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
   return skind == RS_FUNC ? funcAddr(o, L, sym) : skind == RS_FDESC ? L.relroVA + (u64)o.fdesc[sym]
-       : skind == RS_LAYOUT ? layoutAddr(o, L, sym) : dataAddr(o, L, sym);
+                                              : skind == RS_LAYOUT  ? layoutAddr(o, L, sym)
+                                                                    : dataAddr(o, L, sym);
 }
 // resolves all relocations of o for the layout
 void link(Obj& o, Target& T, const Layout& L);

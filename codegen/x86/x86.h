@@ -7,12 +7,28 @@
 namespace x86 {
 
 enum Reg : u32 {
-  RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7,
-  R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
-  XMM0 = 64, XMM14 = 78, XMM15 = 79,  // SSE registers as their own class
-  MM0 = 80,                           // MMX mm0..mm7, vectors with the MMX unit
-  FP0 = 88,                           // i386: x87 FP0..FP6, virtual until the stackifier (x87.cc)
-  ZMM16 = 112,                        // AVX-512 zmm16..zmm31, vectors with that unit
+  RAX = 0,
+  RCX = 1,
+  RDX = 2,
+  RBX = 3,
+  RSP = 4,
+  RBP = 5,
+  RSI = 6,
+  RDI = 7,
+  R8 = 8,
+  R9 = 9,
+  R10 = 10,
+  R11 = 11,
+  R12 = 12,
+  R13 = 13,
+  R14 = 14,
+  R15 = 15,
+  XMM0 = 64,
+  XMM14 = 78,
+  XMM15 = 79,   // SSE registers as their own class
+  MM0 = 80,     // MMX mm0..mm7, vectors with the MMX unit
+  FP0 = 88,     // i386: x87 FP0..FP6, virtual until the stackifier (x87.cc)
+  ZMM16 = 112,  // AVX-512 zmm16..zmm31, vectors with that unit
 };
 const u32 NFP = 7;
 inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
@@ -21,92 +37,234 @@ inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
 // operands d, a, b without the two-address copy; VEX.128 with X_V128),
 // X_MMX (mm registers, no prefix), X_EVEX (EVEX.512, three operands),
 // X_MASK (under k1, zeroing for loads); the log2 lane bytes at X_LANE
-enum : u32 { X_W = 1u << 0, X_VEX = 1u << 1, X_MMX = 1u << 2, X_EVEX = 1u << 3, X_MASK = 1u << 4, X_V128 = 1u << 5, X_LANE = 8 };
+enum : u32 { X_W = 1u << 0,
+             X_VEX = 1u << 1,
+             X_MMX = 1u << 2,
+             X_EVEX = 1u << 3,
+             X_MASK = 1u << 4,
+             X_V128 = 1u << 5,
+             X_LANE = 8 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
-enum Ext : u32 { EXT_AVX2 = 1u << 0, EXT_MMX = 1u << 1, EXT_3DNOW = 1u << 2, EXT_AVX512 = 1u << 3, EXT_SSSE3 = 1u << 4, EXT_SSE41 = 1u << 5, EXT_AVX = 1u << 6 };
+enum Ext : u32 { EXT_AVX2 = 1u << 0,
+                 EXT_MMX = 1u << 1,
+                 EXT_3DNOW = 1u << 2,
+                 EXT_AVX512 = 1u << 3,
+                 EXT_SSSE3 = 1u << 4,
+                 EXT_SSE41 = 1u << 5,
+                 EXT_AVX = 1u << 6 };
 // i386: scalar floats in SSE registers (SSE f32, SSE2 also f64), P6 cmov
-enum Ext32 : u32 { EXT_SSE = 1u << 7, EXT_SSE2 = 1u << 8, EXT_CMOV = 1u << 9 };
+enum Ext32 : u32 { EXT_SSE = 1u << 7,
+                   EXT_SSE2 = 1u << 8,
+                   EXT_CMOV = 1u << 9 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
   // integer operations: aux = 1 for the 32-bit form
-  ADD, SUB, AND, OR, XOR, IMUL,          // d, d, b
-  ADDI, SUBI, ANDI, ORI, XORI,           // d, d, imm
-  IMUL3,                                 // d, a, imm
-  NEG, NOT, BSWAP,                       // d, d
-  SHL, SHR, SAR, ROL, ROR,               // d, d by cl; rotates: aux = 1 for 32 bits
-  SHLI, SHRI, SARI, ROLI, RORI,          // d, d, imm
-  CMP, CMPI, TEST,                       // a, b / a, imm / a
-  SETCC, MOVZX8R,                        // d, imm = cc / d, d
-  MOVSX8R, MOVSX16R, MOVSXDR, MOVZX16R, MOV32R,
-  CQO, IDIV, DIV, MULW,  // mulw: rdx:rax = rax * s
-  MOVRI,                                 // d, imm
-  LD8U, LD8S, LD16U, LD16S, LD32U, LD32S, LD64,   // d, base, disp
-  ST8, ST16, ST32, ST64,                 // base, val, disp; MF_DATA: val, disp
-  STI8, STI16, STI32, STI64,             // base, disp, aux = immediate (sign extended to 64 bits)
-  LEA,                                   // d, base, disp
-  JCC,                                   // imm = cc, sym = block
+  ADD,
+  SUB,
+  AND,
+  OR,
+  XOR,
+  IMUL,  // d, d, b
+  ADDI,
+  SUBI,
+  ANDI,
+  ORI,
+  XORI,   // d, d, imm
+  IMUL3,  // d, a, imm
+  NEG,
+  NOT,
+  BSWAP,  // d, d
+  SHL,
+  SHR,
+  SAR,
+  ROL,
+  ROR,  // d, d by cl; rotates: aux = 1 for 32 bits
+  SHLI,
+  SHRI,
+  SARI,
+  ROLI,
+  RORI,  // d, d, imm
+  CMP,
+  CMPI,
+  TEST,  // a, b / a, imm / a
+  SETCC,
+  MOVZX8R,  // d, imm = cc / d, d
+  MOVSX8R,
+  MOVSX16R,
+  MOVSXDR,
+  MOVZX16R,
+  MOV32R,
+  CQO,
+  IDIV,
+  DIV,
+  MULW,   // mulw: rdx:rax = rax * s
+  MOVRI,  // d, imm
+  LD8U,
+  LD8S,
+  LD16U,
+  LD16S,
+  LD32U,
+  LD32S,
+  LD64,  // d, base, disp
+  ST8,
+  ST16,
+  ST32,
+  ST64,  // base, val, disp; MF_DATA: val, disp
+  STI8,
+  STI16,
+  STI32,
+  STI64,  // base, disp, aux = immediate (sign extended to 64 bits)
+  LEA,    // d, base, disp
+  JCC,    // imm = cc, sym = block
   // scalar SSE, aux = precision (0 single F3, 1 double F2); two-address like ALU ops
-  FADD, FSUB, FMUL, FDIV,                // d, d, b
-  FAND, FANDN, FOR, FXOR,                // d, d, b (packed bit operations)
-  FMIN, FMAX,                            // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
-  FSQRT,                                 // d, s
-  VFMADD,                                // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
-  UCOMI,                                 // a, b
-  CVTSI2F, CVTTF2SI,                     // d, s with a 64-bit integer side
-  CVTF2F,                                // d, s; imm = source precision
-  MOVQ_FX, MOVQ_XF,                      // bit moves between register files
-  LDF, STF,                              // movss/movsd load and store
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,  // d, d, b
+  FAND,
+  FANDN,
+  FOR,
+  FXOR,  // d, d, b (packed bit operations)
+  FMIN,
+  FMAX,    // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
+  FSQRT,   // d, s
+  VFMADD,  // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
+  UCOMI,   // a, b
+  CVTSI2F,
+  CVTTF2SI,  // d, s with a 64-bit integer side
+  CVTF2F,    // d, s; imm = source precision
+  MOVQ_FX,
+  MOVQ_XF,  // bit moves between register files
+  LDF,
+  STF,  // movss/movsd load and store
   SYSCALL,
   // SSE2 vectors: two-address d, d, s (sseOps table order)
-  PADDB, PADDW, PADDD, PADDQ, PSUBB, PSUBW, PSUBD, PSUBQ, PAND, POR, PXOR, PMULLW, PCMPEQD,
-  ADDPS, SUBPS, MULPS, DIVPS, ADDPD, SUBPD, MULPD, DIVPD, PUNPCKLBW, PUNPCKLWD, PUNPCKLQDQ, PUNPCKLDQ,
-  PFADD, PFSUB, PFMUL,                   // 3DNow!, d, d, s
-  PSLLW, PSRLW, PSRAW, PSLLD, PSRLD, PSRAD, PSLLQ, PSRLQ,  // d, d, imm
-  MOVDQU_LD, MOVDQU_ST,                  // like the integer loads and stores
-  MOVDQA, PSHUFD,                        // d, s / d, s, imm
-  MOVQ_XG,                               // xmm d from general s, aux = 1 for 64 bits
-  VZERO, VONES,                          // d: pxor d, d and pcmpeqd d, d without reading d
-  PMULLD, VPBROADCAST,                   // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
-  VZEROUPPER, EMMS, FEMMS,               // after vector code
-  VPROLI,                                // AVX-512 rotate left: d, a, imm
-  PCMPEQB, PCMPEQW,                      // like PCMPEQD
-  PMOVMSKB,                              // general d from the byte sign bits of s
-  PANDN,                                 // d, d, s: ~d & s
-  BSF,                                   // d, s: index of the lowest set bit of 64 (s nonzero)
-  VPBROADCASTG,                          // AVX-512: d from general s
-  CMOVCC,                                // d, d, s; imm = condition
-  BZHI,                                  // d, s, n: s with the bits from n up cleared
-  KMOVK1,                                // k1 from general s
-  PSHUFB, PCMPEQQ,                       // SSSE3, SSE4.1: like PCMPEQD
-  PTEST,                                 // SSE4.1 a, b: ZF when a & b is zero
+  PADDB,
+  PADDW,
+  PADDD,
+  PADDQ,
+  PSUBB,
+  PSUBW,
+  PSUBD,
+  PSUBQ,
+  PAND,
+  POR,
+  PXOR,
+  PMULLW,
+  PCMPEQD,
+  ADDPS,
+  SUBPS,
+  MULPS,
+  DIVPS,
+  ADDPD,
+  SUBPD,
+  MULPD,
+  DIVPD,
+  PUNPCKLBW,
+  PUNPCKLWD,
+  PUNPCKLQDQ,
+  PUNPCKLDQ,
+  PFADD,
+  PFSUB,
+  PFMUL,  // 3DNow!, d, d, s
+  PSLLW,
+  PSRLW,
+  PSRAW,
+  PSLLD,
+  PSRLD,
+  PSRAD,
+  PSLLQ,
+  PSRLQ,  // d, d, imm
+  MOVDQU_LD,
+  MOVDQU_ST,  // like the integer loads and stores
+  MOVDQA,
+  PSHUFD,   // d, s / d, s, imm
+  MOVQ_XG,  // xmm d from general s, aux = 1 for 64 bits
+  VZERO,
+  VONES,  // d: pxor d, d and pcmpeqd d, d without reading d
+  PMULLD,
+  VPBROADCAST,  // AVX2: d, a, b / d, s; imm = lane bytes, 16 for vbroadcastss, 17 sd
+  VZEROUPPER,
+  EMMS,
+  FEMMS,   // after vector code
+  VPROLI,  // AVX-512 rotate left: d, a, imm
+  PCMPEQB,
+  PCMPEQW,       // like PCMPEQD
+  PMOVMSKB,      // general d from the byte sign bits of s
+  PANDN,         // d, d, s: ~d & s
+  BSF,           // d, s: index of the lowest set bit of 64 (s nonzero)
+  VPBROADCASTG,  // AVX-512: d from general s
+  CMOVCC,        // d, d, s; imm = condition
+  BZHI,          // d, s, n: s with the bits from n up cleared
+  KMOVK1,        // k1 from general s
+  PSHUFB,
+  PCMPEQQ,  // SSSE3, SSE4.1: like PCMPEQD
+  PTEST,    // SSE4.1 a, b: ZF when a & b is zero
   // narrower integers in lanes, msize = the opcode byte: PMOVX d, base, disp
   // (SSE4.1 pmovzx and pmovsx), VPMOVT base, val, disp (AVX-512 truncating
   // vpmov); PACKSSDW, PACKSSWB, PCMPGTD d, d, s; SHUFPS d, d, s, imm;
   // VEXTRACTI128 d, s (the upper 128 bits, AVX2)
-  PMOVX, VPMOVT, PACKSSDW, PACKSSWB, PCMPGTD, SHUFPS, VEXTRACTI128,
-  PCMPGTB, PCMPGTW, PCMPGTQ,             // like PCMPGTD (PCMPGTQ: AVX2)
-  PMULUDQ,                               // like PCMPGTD: the even dwords' 64-bit unsigned products
-  KCMPGT,                                // AVX-512 a, b: k2 = lanes a > b; imm = log2 lane bytes
+  PMOVX,
+  VPMOVT,
+  PACKSSDW,
+  PACKSSWB,
+  PCMPGTD,
+  SHUFPS,
+  VEXTRACTI128,
+  PCMPGTB,
+  PCMPGTW,
+  PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)
+  PMULUDQ,  // like PCMPGTD: the even dwords' 64-bit unsigned products
+  KCMPGT,   // AVX-512 a, b: k2 = lanes a > b; imm = log2 lane bytes
   // AVX-512 lane masks through k2; imm = log2 lane bytes
-  KCMPEQ,                                // a, b: k2 = lanes equal (vpcmpeq*)
-  VPMOVM2,                               // d = k2 lanes all ones (vpmovm2*)
-  VPMOVB2M, VPTESTMB,                    // a: k2 = byte sign bits / nonzero bytes
-  KORTESTQ,                              // k2: ZF when zero, CF when all ones; imm = log2 lane bytes
-  KMOVQG,                                // general d = k2
-  LEAB, JMPR,                            // d = address of block sym (RIP relative) / jmp to s
+  KCMPEQ,   // a, b: k2 = lanes equal (vpcmpeq*)
+  VPMOVM2,  // d = k2 lanes all ones (vpmovm2*)
+  VPMOVB2M,
+  VPTESTMB,  // a: k2 = byte sign bits / nonzero bytes
+  KORTESTQ,  // k2: ZF when zero, CF when all ones; imm = log2 lane bytes
+  KMOVQG,    // general d = k2
+  LEAB,
+  JMPR,  // d = address of block sym (RIP relative) / jmp to s
   // memory operands (ISel::memSource), the base and index after the
   // registers as in the loads; aux = 1 for 32 bits, the precision
-  ADDM, SUBM, ANDM, ORM, XORM, IMULM,    // d, d, mem
-  FADDM, FSUBM, FMULM, FDIVM, FMINM, FMAXM,  // d, d, mem
-  CMPM, UCOMIM,                          // a, mem: cmp a, [m] / ucomis a, [m]
+  ADDM,
+  SUBM,
+  ANDM,
+  ORM,
+  XORM,
+  IMULM,  // d, d, mem
+  FADDM,
+  FSUBM,
+  FMULM,
+  FDIVM,
+  FMINM,
+  FMAXM,  // d, d, mem
+  CMPM,
+  UCOMIM,  // a, mem: cmp a, [m] / ucomis a, [m]
   // as the stores (mem, value; MF_DATA: value), msize bytes: cmp [m], b /
   // cmp [m], aux; read-modify-write (ISel::memUpdate) [m] op= b / aux
-  CMPMR, CMPMI,
-  ADDMR, SUBMR, ANDMR, ORMR, XORMR,
-  ADDMI, SUBMI, ANDMI, ORMI, XORMI,
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
-  P_CALLR, P_LAF,                        // call *s / d = address of function sym
+  CMPMR,
+  CMPMI,
+  ADDMR,
+  SUBMR,
+  ANDMR,
+  ORMR,
+  XORMR,
+  ADDMI,
+  SUBMI,
+  ANDMI,
+  ORMI,
+  XORMI,
+  P_MV,
+  P_LA,
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,
+  P_FMV,
+  P_CALLR,
+  P_LAF,  // call *s / d = address of function sym
   OP_COUNT
 };
 
@@ -123,42 +281,137 @@ enum Op : u16 {
 // opcode bytes, the second plus st(imm); one byte below 0x100), XMEM (the
 // address as the stores' base; aux: opcode | /digit << 8) and FNSTSW.
 enum Op32 : u16 {
-  XLD = OP_COUNT, XST, XOP, XUN, XCMP, XCONST, P_XMV, XLDCW, XSTCW,
-  XSTK, XMEM, FNSTSW, AHOP, XOPM,
-  INT80,                                 // aux = argument count
+  XLD = OP_COUNT,
+  XST,
+  XOP,
+  XUN,
+  XCMP,
+  XCONST,
+  P_XMV,
+  XLDCW,
+  XSTCW,
+  XSTK,
+  XMEM,
+  FNSTSW,
+  AHOP,
+  XOPM,
+  INT80,  // aux = argument count
   // position-independent code: d = the PC base, by a call of the thunk
   // __x86.get_pc_thunk.<d>, one per function (isel.cc placePcBase)
   PCBASE,
   OP32_END
 };
-enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_F80, XK_POOL = 8 };
-enum XArith : u32 { XA_ADD, XA_MUL, XA_SUB, XA_DIV, XA_REV = 8 };
-enum XUnary : u32 { XU_CHS, XU_ABS, XU_SQRT };
+enum XKind : u32 { XK_F32,
+                   XK_F64,
+                   XK_I16,
+                   XK_I32,
+                   XK_I64,
+                   XK_F80,
+                   XK_POOL = 8 };
+enum XArith : u32 { XA_ADD,
+                    XA_MUL,
+                    XA_SUB,
+                    XA_DIV,
+                    XA_REV = 8 };
+enum XUnary : u32 { XU_CHS,
+                    XU_ABS,
+                    XU_SQRT };
 
 // read-modify-write: the r/m opcode (8-bit form one below), the 0x81/0x83 /digit
 inline constexpr RmwForm rmwForms[] = {
-  {::Op::Add, true, ADDMR, ADDMI, 0x01, 0}, {::Op::Sub, false, SUBMR, SUBMI, 0x29, 5},
-  {::Op::And, true, ANDMR, ANDMI, 0x21, 4}, {::Op::Or, true, ORMR, ORMI, 0x09, 1},
-  {::Op::Xor, true, XORMR, XORMI, 0x31, 6},
+    {::Op::Add, true, ADDMR, ADDMI, 0x01, 0},
+    {::Op::Sub, false, SUBMR, SUBMI, 0x29, 5},
+    {::Op::And, true, ANDMR, ANDMI, 0x21, 4},
+    {::Op::Or, true, ORMR, ORMI, 0x09, 1},
+    {::Op::Xor, true, XORMR, XORMI, 0x31, 6},
 };
 
-enum Cond : u8 { CB = 2, CAE = 3, CE = 4, CNE = 5, CBE = 6, CA = 7, CP = 10, CNP = 11, CL = 12, CLE = 14 };
+enum Cond : u8 { CB = 2,
+                 CAE = 3,
+                 CE = 4,
+                 CNE = 5,
+                 CBE = 6,
+                 CA = 7,
+                 CP = 10,
+                 CNP = 11,
+                 CL = 12,
+                 CLE = 14 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
-enum RelKind : u16 { REL_PC32, REL_CALL32, REL_ABS32 };
+enum RelKind : u16 { REL_PC32,
+                     REL_CALL32,
+                     REL_ABS32 };
 
 extern const u32 argRegs[6];
 // the registers of integer results 0-6 (several results)
 extern const u32 retRegs[7];
 
-inline MInst m2(u16 op, u32 d, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = d; m.r[2] = b; return m; }
-inline MInst m2i(u16 op, u32 d, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = d; m.imm = imm; return m; }
-inline MInst mRR(u16 op, u32 d, u32 s) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
-inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) { MInst m = mRR(op, d, s); m.imm = imm; return m; }
-inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = base; m.imm = disp; return m; }
-inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = disp; return m; }
-inline MInst mRI(u32 d, i64 imm) { MInst m; m.op = MOVRI; m.nd = 1; m.r[0] = d; m.imm = imm; return m; }
+inline MInst m2(u16 op, u32 d, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = d;
+  m.r[2] = b;
+  return m;
+}
+inline MInst m2i(u16 op, u32 d, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = d;
+  m.imm = imm;
+  return m;
+}
+inline MInst mRR(u16 op, u32 d, u32 s) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = s;
+  return m;
+}
+inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) {
+  MInst m = mRR(op, d, s);
+  m.imm = imm;
+  return m;
+}
+inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = base;
+  m.imm = disp;
+  return m;
+}
+inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = disp;
+  return m;
+}
+inline MInst mRI(u32 d, i64 imm) {
+  MInst m;
+  m.op = MOVRI;
+  m.nd = 1;
+  m.r[0] = d;
+  m.imm = imm;
+  return m;
+}
 inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 struct X86 : Target {
   bool m32 = false;  // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
@@ -169,7 +422,8 @@ struct X86 : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   // x87 values spill as 80 bits: intermediates may lie outside the double range
-  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16 : 8; }
+  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16
+                                                                                          : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))
@@ -206,4 +460,4 @@ struct X86 : Target {
 extern const u32 retRegs32[3];
 const u32 RET_X87 = 8;
 
-} // namespace x86
+}  // namespace x86

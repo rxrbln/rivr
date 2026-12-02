@@ -41,14 +41,25 @@ struct Promoter {
   }
 
   // the access a value of: its IR type and bytes, one for all uses
-  struct Acc { u8 ty = IT_VOID; u8 size = 0; };
+  struct Acc {
+    u8 ty = IT_VOID;
+    u8 size = 0;
+  };
   static bool access(Inst* u, Inst* p, Acc& a) {
     u8 ty, size;
-    if (u->op == Op::Load && u->args[0] == p && !u->vol) { ty = u->ty; size = u->size; }
-    else if (u->op == Op::Store && u->args[0] == p && u->args[1] != p && !u->vol) { ty = u->args[1]->ty; size = u->size; }
-    else return false;
+    if (u->op == Op::Load && u->args[0] == p && !u->vol) {
+      ty = u->ty;
+      size = u->size;
+    } else if (u->op == Op::Store && u->args[0] == p && u->args[1] != p && !u->vol) {
+      ty = u->args[1]->ty;
+      size = u->size;
+    } else return false;
     if (isVecTy(ty)) return false;
-    if (a.ty == IT_VOID) { a.ty = ty; a.size = size; return true; }
+    if (a.ty == IT_VOID) {
+      a.ty = ty;
+      a.size = size;
+      return true;
+    }
     return a.ty == ty && a.size == size;
   }
 
@@ -71,7 +82,8 @@ struct Promoter {
         for (Inst* u : x->users) {
           if (u->op == Op::DbgValue || access(u, x, ca)) continue;
           if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x) return false;
-          for (u32 j = 0; j < u->args.n; j++) if (j != k && u->args[j] == x) return false;
+          for (u32 j = 0; j < u->args.n; j++)
+            if (j != k && u->args[j] == x) return false;
         }
       }
     return true;
@@ -88,7 +100,8 @@ struct Promoter {
         for (Inst* i : b->insts)
           if (!i->dead && i->op == Op::Func) taken[(u32)i->imm] = 1;
     for (Global& gl : M.globals)
-      for (GlobalRef& r : gl.refs) if (r.func) taken[r.index] = 1;
+      for (GlobalRef& r : gl.refs)
+        if (r.func) taken[r.index] = 1;
     // the calls of each function, with their callers
     Vec<Vec<Site>> calls;
     calls.resize(nf);
@@ -104,7 +117,10 @@ struct Promoter {
     return any;
   }
 
-  struct Site { Inst* c; IRFunc* f; };
+  struct Site {
+    Inst* c;
+    IRFunc* f;
+  };
   bool promote(IRFunc* g, const Vec<Site>& cs) {
     // the parameters and their accesses, the returns
     Vec<Inst*> args, rets;
@@ -118,7 +134,8 @@ struct Promoter {
       }
     if (!rets.n) return false;
     u32 old = rets[0]->args.n;
-    for (Inst* r : rets) if (r->args.n != old) return false;
+    for (Inst* r : rets)
+      if (r->args.n != old) return false;
     Vec<u32> ks;
     Vec<Acc> accs;
     for (u32 k = 0; k < g->nparams; k++) {
@@ -126,7 +143,10 @@ struct Promoter {
       if (!args[k] || g->paramTy[k] != IT_W || !param(g, args[k], a)) continue;
       bool ok = true;
       for (const Site& c : cs) ok &= c.c->args.n == g->nparams && slotArg(c.f, c.c, k, a);
-      if (ok) { ks.push(k); accs.push(a); }
+      if (ok) {
+        ks.push(k);
+        accs.push(a);
+      }
     }
     if (!ks.n) return false;
     // the new signature: the parameters' pieces, the old and new results
@@ -142,7 +162,8 @@ struct Promoter {
     else {
       r.multi = true;
       for (u8 t : rts) {
-        u8 size = isFloatTy(t) ? (t == IT_F32 ? 4 : 8) : isWideTy(t) ? (u8)(t == IT_I64 ? 8 : 4) : (u8)(M.wordBits / 8);
+        u8 size = isFloatTy(t) ? (t == IT_F32 ? 4 : 8) : isWideTy(t) ? (u8)(t == IT_I64 ? 8 : 4)
+                                                                     : (u8)(M.wordBits / 8);
         r.leaves.push(AbiLeaf{r.size, size, isFloatTy(t) ? (u8)AK_FLOAT : (u8)AK_UINT});
         r.size += 8;
       }
@@ -150,7 +171,8 @@ struct Promoter {
     AbiSig sig;
     abiSignature(M, ps, r, sig);
     if (sig.sret || sig.ret.pieces.n != rts.n) return false;
-    for (u32 j = 0; j < rts.n; j++) if (sig.ret.pieces[j].ty != rts[j]) return false;
+    for (u32 j = 0; j < rts.n; j++)
+      if (sig.ret.pieces[j].ty != rts[j]) return false;
     // the function: each value into a local slot its accesses use, every
     // return also giving the slots' values
     Block* entry = g->blocks[0];
@@ -163,7 +185,8 @@ struct Promoter {
         Inst* u = a->users[q];
         if (u->op != Op::DbgValue) continue;
         // a marker of the pointer: unavailable now
-        for (Inst* x : u->args) if (x != a) removeUser(x, u);
+        for (Inst* x : u->args)
+          if (x != a) removeUser(x, u);
         removeUser(a, u);
         u->args.clear();
       }
@@ -225,7 +248,11 @@ struct Promoter {
       }
       Vec<Inst*> vs;
       for (u32 j = 0; j < ks.n; j++) {
-        if (!old && !j) { c->ty = accs[0].ty; vs.push(c); continue; }
+        if (!old && !j) {
+          c->ty = accs[0].ty;
+          vs.push(c);
+          continue;
+        }
         Inst* v = make(f, b, Op::CallRes, accs[j].ty, c->loc);
         v->imm = old + j;
         addArg(v, c);
@@ -244,7 +271,7 @@ struct Promoter {
   }
 };
 
-} // namespace
+}  // namespace
 
 void promoteArgs(IRModule& m) {
   Promoter p(m);

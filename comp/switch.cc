@@ -14,8 +14,8 @@
 
 namespace {
 
-const u32 MIN_TABLE = 4;   // cases for a jump table
-const u32 DENSITY = 10;    // percent of a table's entries that are cases
+const u32 MIN_TABLE = 4;  // cases for a jump table
+const u32 DENSITY = 10;   // percent of a table's entries that are cases
 
 struct Cluster {
   i64 lo, hi;
@@ -48,7 +48,11 @@ struct Lower {
     b->insts.push(i);
     return i;
   }
-  Inst* k(Block* b, i64 x) { Inst* c = make(b, Op::Const, IT_W); c->imm = canonW(x, M.wordBits); return c; }
+  Inst* k(Block* b, i64 x) {
+    Inst* c = make(b, Op::Const, IT_W);
+    c->imm = canonW(x, M.wordBits);
+    return c;
+  }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, -lo)) : v; }
   Block* block() {
     Block* b = M.A.make<Block>();
@@ -92,18 +96,24 @@ struct Lower {
       u64 n = (u64)(ranges[i].hi - ranges[i].lo) + 1;
       for (u32 j = i + 1; j < m; j++) {
         n += (u64)(ranges[j].hi - ranges[j].lo) + 1;
-        if (table(ranges, i, j, n) && 1 + best[j + 1] < best[i]) { best[i] = 1 + best[j + 1]; end[i] = j; }
+        if (table(ranges, i, j, n) && 1 + best[j + 1] < best[i]) {
+          best[i] = 1 + best[j + 1];
+          end[i] = j;
+        }
       }
     }
     for (u32 i = 0; i < m; i = end[i] + 1) {
-      if (end[i] == i) { cls.push(ranges[i]); continue; }
+      if (end[i] == i) {
+        cls.push(ranges[i]);
+        continue;
+      }
       cls.push(Cluster{ranges[i].lo, ranges[end[i]].hi, nullptr, i, end[i]});
     }
   }
 
   // b branches to cluster c's targets, v known within [lo, hi]
   void leaf(Block* b, const Cluster& c, i64 lo, i64 hi) {
-    bool below = lo < c.lo, above = hi > c.hi;
+    bool below = lo<c.lo, above = hi> c.hi;
     Block* to = c.to;
     if (!to) to = below || above ? block() : b;
     // v - c.lo: the range check's and the table's index
@@ -130,10 +140,13 @@ struct Lower {
   }
   // clusters i..j, v within [lo, hi]: split at the middle one
   void tree(Block* b, u32 i, u32 j, i64 lo, i64 hi) {
-    if (i == j) { leaf(b, cls[i], lo, hi); return; }
+    if (i == j) {
+      leaf(b, cls[i], lo, hi);
+      return;
+    }
     u32 mid = (i + j + 1) / 2;
     i64 pivot = cls[mid].lo;
-    Block* l = block(), *r = block();
+    Block *l = block(), *r = block();
     condbr(b, make(b, Op::LtS, IT_W, v, k(b, pivot)), l, r);
     tree(l, i, mid - 1, lo, pivot - 1);
     tree(r, mid, j, pivot, hi);
@@ -177,7 +190,8 @@ struct Lower {
       }
     for (Inst* a : t->args) removeUser(a, t);
     t->args.clear();
-    t->dead = true; irEpoch++;
+    t->dead = true;
+    irEpoch++;
     b->insts.pop();
     i64 lo = canonW((i64)(1ull << (M.wordBits - 1)), M.wordBits), hi = canonW((i64)((1ull << (M.wordBits - 1)) - 1), M.wordBits);
     if (!ranges.n) br(b, def);
@@ -192,7 +206,7 @@ struct Lower {
   }
 };
 
-} // namespace
+}  // namespace
 
 void lowerSwitches(IRModule& m, IRFunc* f) {
   Lower l(m, f);

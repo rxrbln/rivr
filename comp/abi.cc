@@ -71,9 +71,9 @@ struct Abi {
   u32 g = 0, fr = 0, st = 0;  // next integer and float register, stack bytes
   u32 dw = 0;                 // ELFv2 parameter save area doubleword, MIPS argument word or slot
   bool anyStack = false;
-  bool gpr = false;           // o32: a non-float argument came first
-  bool full = false;          // AVR: the rest goes on the stack
-  u32 csize = 0;              // the C size of the scalar being placed, 0 unknown
+  bool gpr = false;   // o32: a non-float argument came first
+  bool full = false;  // AVR: the rest goes on the stack
+  u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
 
   Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {}
 
@@ -82,7 +82,8 @@ struct Abi {
   static u32 words(u32 size) { return (size + 7) / 8; }
   // the words of an IR value after legalization
   u32 pieceWords(u8 ty) const {
-    u32 b = ty == IT_I64 ? 64 : ty == IT_I32 ? 32 : 0;
+    u32 b = ty == IT_I64 ? 64 : ty == IT_I32 ? 32
+                                             : 0;
     return b > M.wordBits ? b / M.wordBits : 1;
   }
 
@@ -146,7 +147,11 @@ struct Abi {
         if (l.off + l.size - 8 * e > bytes) bytes = l.off + l.size - 8 * e;
         if (l.off < first) first = l.off;
       }
-      if (!any || intg) { p.pieces.push(piece(IT_W, 8, false, 8 * e)); ni++; continue; }
+      if (!any || intg) {
+        p.pieces.push(piece(IT_W, 8, false, 8 * e));
+        ni++;
+        continue;
+      }
       p.pieces.push(piece(bytes <= 4 && first == 8 * e ? (u8)IT_F32 : (u8)IT_F64, bytes <= 4 && first == 8 * e ? 4 : 8, false, 8 * e));
       nf++;
     }
@@ -171,7 +176,11 @@ struct Abi {
   // --- parameters ---
 
   void param(const AbiArg& a, AbiPart& p) {
-    if (a.ty != IT_VOID) { csize = a.size; scalar(a.ty, p); return; }
+    if (a.ty != IT_VOID) {
+      csize = a.size;
+      scalar(a.ty, p);
+      return;
+    }
     switch (M.cc) {
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
@@ -198,9 +207,15 @@ struct Abi {
         for (u32 k = 0; k < p.pieces.n; k++) stackSlot(8, false);
         return;
       }
-      if (a.size > 16) { indirect(p); return; }
+      if (a.size > 16) {
+        indirect(p);
+        return;
+      }
       imageWords(a, p);
-      if (g + p.pieces.n <= 8) { for (u32 k = 0; k < p.pieces.n; k++) place(false); return; }
+      if (g + p.pieces.n <= 8) {
+        for (u32 k = 0; k < p.pieces.n; k++) place(false);
+        return;
+      }
       g = 8;
       for (u32 k = 0; k < p.pieces.n; k++) stackSlot(8, false);
       return;
@@ -210,7 +225,10 @@ struct Abi {
         for (AbiPiece& x : p.pieces) place(isFloatTy(x.ty));
         return;
       }
-      if (a.size > 16) { indirect(p); return; }
+      if (a.size > 16) {
+        indirect(p);
+        return;
+      }
       imageWords(a, p);
       for (u32 k = 0; k < p.pieces.n; k++) place(false);
       return;
@@ -255,7 +273,10 @@ struct Abi {
         floatPieces(n, s, p);
         i32 r = vfpAlloc(n, s);
         for (u32 k = 0; k < n; k++) {
-          if (r >= 0) { vfpLoc(sig.locs, (u32)r + k * s / 4, s); continue; }
+          if (r >= 0) {
+            vfpLoc(sig.locs, (u32)r + k * s / 4, s);
+            continue;
+          }
           if (!k) st = (u32)alignUp(st, s);
           loc(sig.locs, true, true, 0, (i32)st);
           sig.locs.back().single = s == 4;
@@ -282,7 +303,8 @@ struct Abi {
     case CC_O32: {
       // the memory image's words, an aggregate of doubles at an even one
       u32 al = 1;
-      for (const AbiLeaf& l : a.leaves) if (l.size == 8) al = 2;
+      for (const AbiLeaf& l : a.leaves)
+        if (l.size == 8) al = 2;
       dw = (u32)alignUp(dw, al);
       gpr = true;
       for (u32 k = 0; k < (a.size + 3) / 4; k++) {
@@ -301,18 +323,27 @@ struct Abi {
       }
       return;
     case CC_SPARC64:
-      if (a.size > 16) { indirect(p); return; }
+      if (a.size > 16) {
+        indirect(p);
+        return;
+      }
       sparc64Agg(a, p, dw, 16, true);
       dw += words(a.size);
       return;
     case CC_M68K:
       m68kImage(a, p);
-      for (u32 k = 0; k < p.pieces.n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+      for (u32 k = 0; k < p.pieces.n; k++) {
+        loc(sig.locs, true, false, 0, (i32)st);
+        st += 4;
+      }
       return;
     // PA-RISC 32-bit: up to 8 bytes right-justified in a word or an
     // aligned word pair, larger ones by reference
     case CC_PA32: {
-      if (!a.size || a.size > 8) { indirect(p); return; }
+      if (!a.size || a.size > 8) {
+        indirect(p);
+        return;
+      }
       u32 n = a.size > 4 ? 8 : 4;
       AbiPiece x = piece(n == 8 ? (u8)IT_I64 : (u8)IT_W, (u8)n, false, 0);
       x.shift = (u8)(8 * (n - a.size));
@@ -323,7 +354,11 @@ struct Abi {
     case CC_SH4: {
       // gcc gives a record of one float that float's mode
       u32 s;
-      if (!a.unions && homogeneous(a, 1, s)) { floatPieces(1, s, p); sh4Float(s == 4); return; }
+      if (!a.unions && homogeneous(a, 1, s)) {
+        floatPieces(1, s, p);
+        sh4Float(s == 4);
+        return;
+      }
       u32 w = (a.size + 3) / 4;
       for (u32 k = 0; k < w; k++) p.pieces.push(piece(IT_W, 4, false, 4 * k));
       sh4Words(w);
@@ -331,7 +366,8 @@ struct Abi {
     }
     // the memory image, aligned to at least a word and at most 16 bytes
     case CC_I860: {
-      st = (u32)alignUp(st, a.align < 4 ? 4 : a.align > 16 ? 16 : a.align);
+      st = (u32)alignUp(st, a.align < 4 ? 4 : a.align > 16 ? 16
+                                                           : a.align);
       for (u32 k = 0; k < (a.size + 3) / 4; k++) {
         p.pieces.push(piece(IT_W, 4, false, 4 * k));
         loc(sig.locs, true, false, 0, (i32)st);
@@ -342,7 +378,10 @@ struct Abi {
     // PA-RISC 64-bit: the doublewords in the integer slots, more than one
     // from an even slot
     case CC_PA64:
-      if (!a.size) { indirect(p); return; }
+      if (!a.size) {
+        indirect(p);
+        return;
+      }
       imageWords(a, p);
       if (p.pieces.n > 1) dw += dw & 1;
       for (u32 k = 0; k < p.pieces.n; k++) pa64Slot(false);
@@ -377,7 +416,10 @@ struct Abi {
   i32 vfpAlloc(u32 n, u32 s) {
     u32 w = s / 4, mask = (1u << (n * w)) - 1;
     for (u32 r = 0; r + n * w <= 16; r += w)
-      if (!(vfp & mask << r)) { vfp |= mask << r; return (i32)r; }
+      if (!(vfp & mask << r)) {
+        vfp |= mask << r;
+        return (i32)r;
+      }
     vfp = 0xffff;
     return -1;
   }
@@ -399,13 +441,22 @@ struct Abi {
       for (; g < 4; k++) loc(sig.locs, false, false, g++, 0);
     g = 4;
     if (align8 && !k) st = (u32)alignUp(st, 8);
-    for (; k < n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+    for (; k < n; k++) {
+      loc(sig.locs, true, false, 0, (i32)st);
+      st += 4;
+    }
   }
   void aapcs32(u8 t) {
-    if (!isFloatTy(t)) { aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64); return; }
+    if (!isFloatTy(t)) {
+      aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64);
+      return;
+    }
     u32 s = t == IT_F32 ? 4 : 8;
     i32 r = vfpAlloc(1, s);
-    if (r >= 0) { vfpLoc(sig.locs, (u32)r, s); return; }
+    if (r >= 0) {
+      vfpLoc(sig.locs, (u32)r, s);
+      return;
+    }
     st = (u32)alignUp(st, s);
     loc(sig.locs, true, true, 0, (i32)st);
     sig.locs.back().single = s == 4;
@@ -515,7 +566,10 @@ struct Abi {
       for (u32 k = 0; k < n; k++) loc(sig.locs, false, false, 4 + g++, 0);
       return;
     }
-    for (u32 k = 0; k < n; k++) { loc(sig.locs, true, false, 0, (i32)st); st += 4; }
+    for (u32 k = 0; k < n; k++) {
+      loc(sig.locs, true, false, 0, (i32)st);
+      st += 4;
+    }
   }
   // SH-4 floats, fr counts singles: a single in fr4 + (fr ^ 1), a double in
   // the next even pair (sh_round_reg while below fr12), else on the stack
@@ -526,7 +580,11 @@ struct Abi {
       return;
     }
     u32 r = fr < 8 ? fr + (fr & 1) : fr;
-    if (!single && r + 2 <= 8) { loc(sig.locs, false, true, 4 + r, 0); fr = r + 2; return; }
+    if (!single && r + 2 <= 8) {
+      loc(sig.locs, false, true, 4 + r, 0);
+      fr = r + 2;
+      return;
+    }
     loc(sig.locs, true, true, 0, (i32)st);
     sig.locs.back().single = single;
     st += single ? 4 : 8;
@@ -581,7 +639,10 @@ struct Abi {
   }
   // the next register of a class, else a stack word
   void place(bool fp) {
-    if (fp ? fr < nfpr() : g < ngpr()) { loc(sig.locs, false, fp, fp ? fr++ : g++, 0); return; }
+    if (fp ? fr < nfpr() : g < ngpr()) {
+      loc(sig.locs, false, fp, fp ? fr++ : g++, 0);
+      return;
+    }
     stackSlot(8, fp);
   }
   void scalar(u8 ty, AbiPart& p) {
@@ -590,7 +651,12 @@ struct Abi {
     switch (M.cc) {
     case CC_LP64D:
       // floats past the float registers take integer registers
-      if (fp && fr >= 8 && g < 8) { x.ty = IT_W; p.pieces.push(x); place(false); return; }
+      if (fp && fr >= 8 && g < 8) {
+        x.ty = IT_W;
+        p.pieces.push(x);
+        place(false);
+        return;
+      }
       p.pieces.push(x);
       place(fp);
       return;
@@ -625,7 +691,9 @@ struct Abi {
       return;
     case CC_AVR: {
       p.pieces.push(x);
-      u32 s = csize ? csize : ty == IT_I64 || ty == IT_F64 ? 8 : ty == IT_I32 || ty == IT_F32 ? 4 : 2;
+      u32 s = csize ? csize : ty == IT_I64 || ty == IT_F64 ? 8
+                          : ty == IT_I32 || ty == IT_F32   ? 4
+                                                           : 2;
       csize = 0;
       avr(s);
       return;
@@ -655,8 +723,11 @@ struct Abi {
     case CC_SPARC32:
       if (fp) x.ty = ty == IT_F32 ? (u8)IT_W : (u8)IT_I64;
       p.pieces.push(x);
-      if (x.ty == IT_I64) { sparc32Word(g + 1); sparc32Word(g); g += 2; }
-      else sparc32Word(g++);
+      if (x.ty == IT_I64) {
+        sparc32Word(g + 1);
+        sparc32Word(g);
+        g += 2;
+      } else sparc32Word(g++);
       return;
     // singles right-justified in their slot, %f2s+1
     case CC_SPARC64: {
@@ -709,7 +780,11 @@ struct Abi {
     } else if (isFloatTy(t)) {
       u32 sz = t == IT_F32 ? 4 : 8;
       if (fr < 8) loc(sig.locs, false, true, fr++, 0);
-      else { st = (u32)alignUp(st, sz); loc(sig.locs, true, true, 0, (i32)(8 + st)); st += sz; }
+      else {
+        st = (u32)alignUp(st, sz);
+        loc(sig.locs, true, true, 0, (i32)(8 + st));
+        st += sz;
+      }
     } else if (g < 8) {
       loc(sig.locs, false, false, g++, 0);
     } else {
@@ -727,9 +802,14 @@ struct Abi {
     if (t == IT_I64 || t == IT_F64) {
       g += g & 1;
       if (g + 1 < 4 && fp) loc(sig.locs, false, true, g + 1, 0);
-      else if (g + 1 < 4) { loc(sig.locs, false, false, g, 0); loc(sig.locs, false, false, g + 1, 0); }
-      else if (fp) loc(sig.locs, true, true, 0, -40 - 4 * (i32)g);
-      else { loc(sig.locs, true, false, 0, -36 - 4 * (i32)g); loc(sig.locs, true, false, 0, -40 - 4 * (i32)g); }
+      else if (g + 1 < 4) {
+        loc(sig.locs, false, false, g, 0);
+        loc(sig.locs, false, false, g + 1, 0);
+      } else if (fp) loc(sig.locs, true, true, 0, -40 - 4 * (i32)g);
+      else {
+        loc(sig.locs, true, false, 0, -36 - 4 * (i32)g);
+        loc(sig.locs, true, false, 0, -40 - 4 * (i32)g);
+      }
       g += 2;
     } else {
       if (g < 4) loc(sig.locs, false, fp, g, 0);
@@ -751,7 +831,10 @@ struct Abi {
     }
     case CC_AAPCS64: {
       u32 s;
-      if (u32 n = homogeneous(a, 4, s)) { floatPieces(n, s, p); return true; }
+      if (u32 n = homogeneous(a, 4, s)) {
+        floatPieces(n, s, p);
+        return true;
+      }
       if (a.size > 16) return false;
       imageWords(a, p);
       return true;
@@ -763,14 +846,20 @@ struct Abi {
       return true;
     case CC_ELFV2: {
       u32 s;
-      if (u32 n = homogeneous(a, 8, s)) { floatPieces(n, s, p); return true; }
+      if (u32 n = homogeneous(a, 8, s)) {
+        floatPieces(n, s, p);
+        return true;
+      }
       if (a.size > 16) return false;
       imageWords(a, p);
       return true;
     }
     case CC_IA64: {
       u32 s;
-      if (u32 n = homogeneous(a, 8, s)) { floatPieces(n, s, p); return true; }
+      if (u32 n = homogeneous(a, 8, s)) {
+        floatPieces(n, s, p);
+        return true;
+      }
       if (a.size > 32) return false;
       imageWords(a, p);
       return true;
@@ -778,7 +867,10 @@ struct Abi {
     // AAPCS32: up to four floats in s0-s3 or d0-d3, composites of a word in r0
     case CC_AAPCS32: {
       u32 s;
-      if (u32 n = homogeneous(a, 4, s)) { floatPieces(n, s, p); return true; }
+      if (u32 n = homogeneous(a, 4, s)) {
+        floatPieces(n, s, p);
+        return true;
+      }
       if (a.size > 4) return false;
       p.pieces.push(piece(IT_W, 4, false, 0));
       return true;
@@ -789,7 +881,10 @@ struct Abi {
       if (a.size > 16) return false;
       bool fl = !a.unions && a.leaves.n && a.leaves.n <= 2;
       for (const AbiLeaf& l : a.leaves) fl &= l.kind == AK_FLOAT && l.field;
-      if (!fl) { imageWords(a, p); return true; }
+      if (!fl) {
+        imageWords(a, p);
+        return true;
+      }
       for (const AbiLeaf& l : a.leaves) p.pieces.push(piece(floatTy(l.size), l.size, false, l.off));
       return true;
     }
@@ -827,7 +922,10 @@ struct Abi {
     // alignment allows (STRICT_ALIGNMENT), in r0/r1; BLKmode in memory
     case CC_SH4: {
       u32 s;
-      if (!a.unions && homogeneous(a, 1, s)) { floatPieces(1, s, p); return true; }
+      if (!a.unions && homogeneous(a, 1, s)) {
+        floatPieces(1, s, p);
+        return true;
+      }
       if (a.size != 1 && !(a.size == 2 && a.align >= 2) && !((a.size == 4 || a.size == 8) && a.align >= 4)) return false;
       for (u32 k = 0; k < (a.size + 3) / 4; k++) p.pieces.push(piece(IT_W, a.size < 4 ? (u8)a.size : 4, false, 4 * k));
       return true;
@@ -850,7 +948,12 @@ struct Abi {
   bool retMulti(const AbiArg& a, AbiPart& p) {
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K || M.cc == CC_SH4;
     bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR, i386 = M.cc == CC_I386;
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4 : sparc ? 6 : m68k ? 2 : i860 ? 12 : i386 ? 3 : 8;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4
+                                                                         : sparc                                          ? 6
+                                                                         : m68k                                           ? 2
+                                                                         : i860                                           ? 12
+                                                                         : i386                                           ? 3
+                                                                                                                          : 8;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
@@ -865,7 +968,11 @@ struct Abi {
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
     vfp = 0;
-    return fits && ni <= maxi && nf <= (m68k ? 2u : i860 ? 4u : avr ? 0u : i386 ? 1u : 8u) && vfpOk;
+    return fits && ni <= maxi && nf <= (m68k ? 2u : i860 ? 4u
+                                                : avr    ? 0u
+                                                : i386   ? 1u
+                                                         : 8u) &&
+           vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
@@ -883,9 +990,12 @@ struct Abi {
         else if (M.cc == CC_M68K) loc(sig.locs, false, false, 0, 0);  // a1
         // PA-RISC 32-bit: in r28 (register index 4 after the argument words)
         else if (M.cc == CC_PA32) loc(sig.locs, false, false, 4, 0);
-        else if (M.cc == CC_SH4) loc(sig.locs, false, false, 2, 0);   // r2
+        else if (M.cc == CC_SH4) loc(sig.locs, false, false, 2, 0);  // r2
         else if (M.cc == CC_PA64) loc(sig.locs, false, false, 8, 0);
-        else { AbiPart tmp; scalar(IT_W, tmp); }
+        else {
+          AbiPart tmp;
+          scalar(IT_W, tmp);
+        }
       }
     } else if (ret.ty != IT_VOID) {
       sig.ret.pieces.push(piece(ret.ty, ret.ty == IT_F32 ? 4 : 8, false, 0));
@@ -928,7 +1038,8 @@ struct Abi {
     if (M.cc == CC_AVR) {
       u32 n = 0;
       for (AbiPiece& x : sig.ret.pieces) n += pieceWords(x.ty);
-      u32 b = n == 1 ? 2 : n == 2 ? 4 : 8;
+      u32 b = n == 1 ? 2 : n == 2 ? 4
+                                  : 8;
       for (u32 k = 0; k < n; k++) loc(sig.rets, false, false, ret.multi ? 12 - k : (26 - b) / 2 + k, 0);
       return;
     }
@@ -940,7 +1051,10 @@ struct Abi {
         continue;
       }
       bool fp = isFloatTy(x.ty);
-      if (fp && M.cc == CC_AAPCS32) { vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size); continue; }
+      if (fp && M.cc == CC_AAPCS32) {
+        vfpLoc(sig.rets, (u32)vfpAlloc(1, x.size), x.size);
+        continue;
+      }
       u32 r = fp ? rf++ : ri++;
       if (at) r = fp ? x.off / 4 : x.off / 8;
       else if ((sparc || M.cc == CC_SH4) && fp) r *= 2;
@@ -950,7 +1064,7 @@ struct Abi {
   }
 };
 
-} // namespace
+}  // namespace
 
 void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig) {
   Abi a(M, sig);

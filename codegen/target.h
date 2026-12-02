@@ -19,7 +19,12 @@ struct RegSet {
 // register files; a new class (f128 pairs) only needs RegInfo entries;
 // RC_ADDR: address registers beside the data registers in RC_INT (m68k);
 // RC_X87: the x87 stack registers beside the SSE ones in RC_FP (i386)
-enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_X87, RC_COUNT };
+enum RegClass : u8 { RC_INT,
+                     RC_FP,
+                     RC_VEC,
+                     RC_ADDR,
+                     RC_X87,
+                     RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
@@ -34,7 +39,9 @@ enum MFlag : u8 {
 // a transfer's filled delay slot (codegen/delay.cc): the next instruction
 // runs in it; DS_ANNUL only when taken (a conditional branch's annulling
 // form); DS_SKIP the transfer goes past its target's first instruction
-enum DsFill : u8 { DS_SLOT = 1, DS_ANNUL = 2, DS_SKIP = 4 };
+enum DsFill : u8 { DS_SLOT = 1,
+                   DS_ANNUL = 2,
+                   DS_SKIP = 4 };
 
 // Variable location marker, sym = variable, aux = kind0 | kind1 << 4 |
 // pieces << 8 (2 pieces for a 64-bit value in words), pieces 0 = unavailable.
@@ -45,8 +52,14 @@ const u16 OP_DBG = 0xffff;
 // a jump table entry, 4 bytes in the code: the offset of block sym from
 // block aux (the table's own block, placed after the function's code)
 const u16 OP_TABLE = 0xfffe;
-enum DbgKind : u8 { DK_NONE, DK_REG, DK_SPILL, DK_CONST, DK_FCONST, DK_SLOTADDR, DK_GLOBAL, DK_FUNC };
-
+enum DbgKind : u8 { DK_NONE,
+                    DK_REG,
+                    DK_SPILL,
+                    DK_CONST,
+                    DK_FCONST,
+                    DK_SLOTADDR,
+                    DK_GLOBAL,
+                    DK_FUNC };
 
 // call frame information recorded by finalize for .debug_frame
 enum CfiFlag : u8 {
@@ -62,7 +75,12 @@ enum CfiFlag : u8 {
 // a target's read-modify-write form of an IR operation (ISel::memUpdate):
 // its [m] op= register and [m] op= immediate instructions and their
 // encodings (the target's fields); commut false: memory is the left operand
-struct RmwForm { Op op; bool commut; u16 mr, mi; u32 enc, encImm; };
+struct RmwForm {
+  Op op;
+  bool commut;
+  u16 mr, mi;
+  u32 enc, encImm;
+};
 // the row of machine op o in table t of n rows
 inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
   for (u32 k = 0; k < n; k++)
@@ -75,9 +93,29 @@ inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
 // d = op a, d = a op a, d = a op #imm, d = zero op a (ISel::vecZero), or
 // d = a op #count with a shift's count, a rotate's to the left or right;
 // imm: the instruction's immediate field (lane sizes), the count or'ed in
-enum VecShape : u8 { VS_BIN, VS_UN, VS_SELF, VS_IMM, VS_NEG, VS_SHIFT, VS_ROTL, VS_ROTR };
-enum VecLanes : u8 { VL_8 = 1, VL_16 = 2, VL_32 = 4, VL_64 = 8, VL_F32 = 16, VL_F64 = 32, VL_INT = 15, VL_FLOAT = 48 };
-struct VecForm { Op op; u8 lanes; u8 shape; u16 mop; i32 imm = 0; };
+enum VecShape : u8 { VS_BIN,
+                     VS_UN,
+                     VS_SELF,
+                     VS_IMM,
+                     VS_NEG,
+                     VS_SHIFT,
+                     VS_ROTL,
+                     VS_ROTR };
+enum VecLanes : u8 { VL_8 = 1,
+                     VL_16 = 2,
+                     VL_32 = 4,
+                     VL_64 = 8,
+                     VL_F32 = 16,
+                     VL_F64 = 32,
+                     VL_INT = 15,
+                     VL_FLOAT = 48 };
+struct VecForm {
+  Op op;
+  u8 lanes;
+  u8 shape;
+  u16 mop;
+  i32 imm = 0;
+};
 
 struct MInst {
   u16 op = 0;
@@ -105,10 +143,18 @@ inline u32 dbgKind(const MInst& m, u32 k) { return (m.aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(const MInst& m) { return (m.aux >> 8) & 3; }
 inline void setDbgKind(MInst& m, u32 k, u32 kind) { m.aux = (m.aux & ~(15u << (4 * k))) | kind << (4 * k); }
 
-struct CfiEvent { u32 off; u8 kind; u16 reg; i32 val; };
+struct CfiEvent {
+  u32 off;
+  u8 kind;
+  u16 reg;
+  i32 val;
+};
 // a block's place to a shrink-wrapped frame: outside it, its save point,
 // inside (the body's CFI state), unreachable
-enum FrameAt : u8 { FA_OUT, FA_SAVE, FA_IN, FA_NONE };
+enum FrameAt : u8 { FA_OUT,
+                    FA_SAVE,
+                    FA_IN,
+                    FA_NONE };
 
 struct MBlock {
   Vec<MInst> insts;
@@ -116,56 +162,76 @@ struct MBlock {
 };
 
 // taken: its address is a value (else only frame accesses reach it)
-struct MSlot { u32 size, align; i64 offset; bool taken = false; };
+struct MSlot {
+  u32 size, align;
+  i64 offset;
+  bool taken = false;
+};
 
 struct MFunc {
   Sym name = 0;
-  u32 line = 0;            // function start, for the prologue
+  u32 line = 0;  // function start, for the prologue
   u32 file = 0;
   u32 index = 0;
   u32 nparams = 0;
   Vec<MBlock> blocks;
   u32 nvregs = VREG0;
-  Vec<u8> vclass;          // register class of each vreg
-  Vec<u8> vsub;            // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
+  Vec<u8> vclass;  // register class of each vreg
+  Vec<u8> vsub;    // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
-  bool size = false;       // -Os: no alignment padding
-  u8 level = 0;            // -O level
+  bool size = false;              // -Os: no alignment padding
+  u8 level = 0;                   // -O level
   u8 loopAlign = 0, loopPad = 0;  // the CPU model's loop head alignment, 0: the target's
   RegSet usedRegs;
   Vec<u32> order[RC_COUNT];  // allocation order for this function, empty: the target's
   i64 frameSize = 0;
-  i64 cfaFromSP = 0;         // CFA - SP in the body, frame base of debug info
+  i64 cfaFromSP = 0;  // CFA - SP in the body, frame base of debug info
   // a shrink-wrapped frame (empty: from the entry): FrameAt of each block,
   // the CFI events from the entry state to the body's and back
   Vec<u8> frameAt;
   Vec<CfiEvent> cfiBody, cfiEntry;
-  u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
-  void restrict(u32 r, u8 k) { while (vsub.n <= r - VREG0) vsub.push((u8)0); vsub[r - VREG0] = k; }
+  u32 newVreg(u8 cls) {
+    vclass.push(cls);
+    return nvregs++;
+  }
+  void restrict(u32 r, u8 k) {
+    while (vsub.n <= r - VREG0) vsub.push((u8)0);
+    vsub[r - VREG0] = k;
+  }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
 
 struct RegInfo {
-  Vec<u32> order[RC_COUNT];        // allocation preference per class
+  Vec<u32> order[RC_COUNT];  // allocation preference per class
   RegSet allocatable, callerSaved, calleeSaved;
-  u32 scratch[RC_COUNT][2] = {};   // reserved for spill code
-  bool scratchFree = false;        // allocated in classes that need no spill code (i386)
-  RegSet sub[2];                   // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
-  u8 cls[NPHYS] = {};              // class of each physical register
+  u32 scratch[RC_COUNT][2] = {};  // reserved for spill code
+  bool scratchFree = false;       // allocated in classes that need no spill code (i386)
+  RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
+  u8 cls[NPHYS] = {};             // class of each physical register
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
 };
 
 // relocation kinds are target specific, interpreted by Target::applyReloc
-enum SymKind : u8 { SYM_NONE, SYM_BLOCK, SYM_FUNC, SYM_DATA };
+enum SymKind : u8 { SYM_NONE,
+                    SYM_BLOCK,
+                    SYM_FUNC,
+                    SYM_DATA };
 // RS_FDESC: the function descriptor of a function (IA-64 function values);
 // RS_LAYOUT: an address of the image's layout, LayoutSym (startup code)
-enum RelocSym : u8 { RS_FUNC, RS_DATA, RS_FDESC, RS_LAYOUT };
+enum RelocSym : u8 { RS_FUNC,
+                     RS_DATA,
+                     RS_FDESC,
+                     RS_LAYOUT };
 // the load address of the data image in the code memory (Harvard targets),
 // the start of the data, of the zeroed data and its end; LS_GP: the gp of
 // position-independent code (DT_PLTGOT), the start of the text
-enum LayoutSym : u32 { LS_LOAD, LS_DATA, LS_BSS, LS_END, LS_GP };
+enum LayoutSym : u32 { LS_LOAD,
+                       LS_DATA,
+                       LS_BSS,
+                       LS_END,
+                       LS_GP };
 
 struct Reloc {
   u32 off;
@@ -178,30 +244,51 @@ struct Reloc {
 // an ELF relocation for a Reloc: the addend adds to the Reloc addend and
 // the referenced function or data; atLabel refers to a local label at the
 // Reloc offset instead (the low part of a RISC-V PC-relative pair)
-struct ElfReloc { u32 off; u32 type; i64 addend; bool atLabel; };
+struct ElfReloc {
+  u32 off;
+  u32 type;
+  i64 addend;
+  bool atLabel;
+};
 
 // debug info: a line table row and a call frame event, at text offsets
-struct LineRow { u32 off, file, line; };
+struct LineRow {
+  u32 off, file, line;
+};
 // text covered by the code of an inline site (IRFunc::sites, 1-based)
-struct SiteRange { u32 site, start, end; };
+struct SiteRange {
+  u32 site, start, end;
+};
 // a variable location over [start, end): per piece a DbgKind and its register
 // (DWARF number), frame base offset, constant or global index
-struct VarRange { u32 var, start, end; u8 pieces; u8 kind[2]; u32 reg[2]; i64 val[2]; };
+struct VarRange {
+  u32 var, start, end;
+  u8 pieces;
+  u8 kind[2];
+  u32 reg[2];
+  i64 val[2];
+};
 
 struct ObjFunc {
   Sym name = 0;
   u32 off = 0, size = 0;
   bool emitted = false;
-  bool local = false;       // not exported from an object, like built-in helpers
+  bool local = false;  // not exported from an object, like built-in helpers
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;
   Vec<VarRange> vars;
   Vec<SiteRange> sites;
-  Vec<i64> slotFb;          // frame base offset of each stack slot
+  Vec<i64> slotFb;  // frame base offset of each stack slot
 };
 
 // an address word in a data section (Global::Sect) at off
-struct DataReloc { u8 sect; u64 off; u8 skind; u32 sym; i64 addend; };
+struct DataReloc {
+  u8 sect;
+  u64 off;
+  u8 skind;
+  u32 sym;
+  i64 addend;
+};
 
 struct Obj {
   Vec<u8> text;
@@ -218,16 +305,32 @@ struct Obj {
   Vec<u8> dataExport;
   Vec<Sym> dataName;
   Vec<LineRow> lines;
-  Vec<i64> fdesc;        // per function: its descriptor in relro, -1 none
-  i32 got = -1;          // Target::mipsDynamic: the global of the GOT's reserved words, its entries after
+  Vec<i64> fdesc;                // per function: its descriptor in relro, -1 none
+  i32 got = -1;                  // Target::mipsDynamic: the global of the GOT's reserved words, its entries after
   const IRModule* ir = nullptr;  // debug descriptions
 };
 
 // operation classes of the list scheduler (codegen/sched.cc), each CPU
 // model's cost per class in codegen/cpu.cc; OC_NONE: nothing moves across it
 enum OpClass : u8 {
-  OC_NONE, OC_ALU, OC_SHIFT, OC_MUL, OC_MUL64, OC_DIV, OC_DIV64, OC_LOAD, OC_FLOAD, OC_STORE, OC_BRANCH,
-  OC_FADD, OC_FMUL, OC_FDIV, OC_VALU, OC_VMUL, OC_VFP, OC_COUNT
+  OC_NONE,
+  OC_ALU,
+  OC_SHIFT,
+  OC_MUL,
+  OC_MUL64,
+  OC_DIV,
+  OC_DIV64,
+  OC_LOAD,
+  OC_FLOAD,
+  OC_STORE,
+  OC_BRANCH,
+  OC_FADD,
+  OC_FMUL,
+  OC_FDIV,
+  OC_VALU,
+  OC_VMUL,
+  OC_VFP,
+  OC_COUNT
 };
 // implicit resources of Target::schedInfo (condition codes) are RES0 + k
 const u32 RES0 = 1u << 30;
@@ -250,9 +353,10 @@ struct Target {
   u32 elfFlags = 0;
   u64 pageSize = 4096;
   bool bigEndian = false;
-  bool is64 = true;      // ELF class and pointer size
-  bool word16 = false;   // words and pointers of 16 bits (AVR), in an ELF32
-  u32 wordBits() const { return word16 ? 16 : is64 ? 64 : 32; }
+  bool is64 = true;     // ELF class and pointer size
+  bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
+  u32 wordBits() const { return word16 ? 16 : is64 ? 64
+                                                   : 32; }
   // DWARF call frame description: stack pointer and return address columns,
   // CFA = SP + cfaEntry at entry; x86 keeps the return address at CFA - 8
   u32 dwarfSP = 0, dwarfRA = 0;
@@ -262,7 +366,7 @@ struct Target {
   bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
-  bool elfRel = false;  // objects carry REL relocations, the addends in the fields (i386)
+  bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386)
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   u32 elfFptrWord = 0;
@@ -285,20 +389,20 @@ struct Target {
   // global entry per exported data symbol, which the loader fills, DT_MIPS_*
   // entries, no DT_RELCOUNT (glibc ignores MIPS relative relocations by it)
   bool mipsDynamic = false;
-  u32 elfFlagsShared = 0;  // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
+  u32 elfFlagsShared = 0;           // e_flags of shared objects beyond elfFlags (MIPS: PIC, CPIC)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
-  u8 mulDigits = 0;     // IRModule::mulDigits
-  u64 shAdd = 0;        // IRModule::shAdd
+  u8 mulDigits = 0;                         // IRModule::mulDigits
+  u64 shAdd = 0;                            // IRModule::shAdd
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
-  u8 cloop = 0;         // IRModule::cloop
-  bool indexUnscaled = false;  // IRModule's
-  u8 cc = CC_SYSV_X64;  // CallConv
-  u32 features = 0;  // Feature bits
-  VecUnit vec;       // vector unit for the loop vectorizer (FT_VEC)
-  u32 ext = 0;       // enabled optional ISA extensions, target specific bits
-  u32 maxAlign = 0;  // the C ABI's largest scalar alignment (m68k 2), 0: their size
-  bool fpu = true;   // floating point (without: float operations are an error)
+  u8 cloop = 0;                             // IRModule::cloop
+  bool indexUnscaled = false;               // IRModule's
+  u8 cc = CC_SYSV_X64;                      // CallConv
+  u32 features = 0;                         // Feature bits
+  VecUnit vec;                              // vector unit for the loop vectorizer (FT_VEC)
+  u32 ext = 0;                              // enabled optional ISA extensions, target specific bits
+  u32 maxAlign = 0;                         // the C ABI's largest scalar alignment (m68k 2), 0: their size
+  bool fpu = true;                          // floating point (without: float operations are an error)
   // Harvard targets: the data runs at this address, its image loads into
   // the code memory after the text (0: one address space)
   u64 dataVA = 0;

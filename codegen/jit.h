@@ -14,7 +14,7 @@ struct JitImage {
   u64 size = 0;
   Layout L;
   Vec<u8> symfile;
-  void* entry = nullptr;   // gdb's jit_code_entry
+  void* entry = nullptr;  // gdb's jit_code_entry
 
   ~JitImage();
   void load(Obj& o, Target& T, bool debug);

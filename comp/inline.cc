@@ -23,8 +23,15 @@ u32 cost(IRFunc* f) {
     for (Inst* i : b->insts) {
       if (i->dead) continue;
       switch (i->op) {
-      case Op::DbgValue: case Op::Const: case Op::Arg: case Op::Slot: case Op::Global: case Op::Br: case Op::Phi: break;
-      case Op::Call: case Op::CallInd: c += 1 + i->args.n; break;
+      case Op::DbgValue:
+      case Op::Const:
+      case Op::Arg:
+      case Op::Slot:
+      case Op::Global:
+      case Op::Br:
+      case Op::Phi: break;
+      case Op::Call:
+      case Op::CallInd: c += 1 + i->args.n; break;
       default: c++;
       }
     }
@@ -88,7 +95,10 @@ struct Inliner {
     }
 
     Vec<Block*> bm;
-    for (u32 k = 0; k < g->blocks.n; k++) { g->blocks[k]->id = k; bm.push(block()); }
+    for (u32 k = 0; k < g->blocks.n; k++) {
+      g->blocks[k]->id = k;
+      bm.push(block());
+    }
     Vec<Inst*> im;
     im.resize(g->nextId);
     for (Inst* i : g->blocks[0]->insts)
@@ -151,13 +161,15 @@ struct Inliner {
       if (rets.n) replaceAllUses(u, result((u32)u->imm, u->ty));
       removeUser(call, u);
       u->args.clear();
-      u->dead = true; irEpoch++;
+      u->dead = true;
+      irEpoch++;
     }
     Inst* val = call->users.n && rets.n ? result(0, call->ty) : nullptr;
     for (Inst* a : call->args) removeUser(a, call);
     call->args.clear();
     if (val) replaceAllUses(call, val);
-    call->dead = true; irEpoch++;
+    call->dead = true;
+    irEpoch++;
     Block* entry = bm[0];
     if (entry->preds.n) fatal("internal: inlined entry block with predecessors");
     Inst* j = make(f, b, Op::Br, IT_VOID, call->loc);
@@ -256,7 +268,10 @@ struct Inliner {
           u32 gc = costs[g->index];
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
-          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 ? 2 * SMALL : SMALL) || once) && costs[fi] + gc <= GROWTH;
+          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 ? 2 * SMALL
+                                                                                                                 : SMALL) ||
+                                                                       once) &&
+                                                                          costs[fi] + gc <= GROWTH;
           if (!want) continue;
           inlineCall(f, call, g);
           costs[fi] += gc;
@@ -265,7 +280,7 @@ struct Inliner {
   }
 };
 
-} // namespace
+}  // namespace
 
 void inlineCalls(IRModule& m, bool program) {
   Inliner in(m);

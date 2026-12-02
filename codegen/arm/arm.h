@@ -8,115 +8,268 @@ namespace arm {
 
 // x0..x30, SP and XZR share encoding 31 but are distinct here
 enum Reg : u32 {
-  X0 = 0, X8 = 8, X15 = 15, X16 = 16, X17 = 17, X30 = 30, SP = 31, XZR = 32,
-  V0 = 64, V30 = 94, V31 = 95,  // FP/SIMD registers as their own class
+  X0 = 0,
+  X8 = 8,
+  X15 = 15,
+  X16 = 16,
+  X17 = 17,
+  X30 = 30,
+  SP = 31,
+  XZR = 32,
+  V0 = 64,
+  V30 = 94,
+  V31 = 95,  // FP/SIMD registers as their own class
 };
 
 // integer operations: aux = 1 for the 32-bit (W register) form
 enum Op : u16 {
   // rd, rn, rm
-  ADD, SUB, AND, ORR, EOR, ORN, MUL, SDIV, UDIV, LSLV, LSRV, ASRV, RORV, RORVW,
-  UMULH,       // rd, rn, rm: the high word of the unsigned product
+  ADD,
+  SUB,
+  AND,
+  ORR,
+  EOR,
+  ORN,
+  MUL,
+  SDIV,
+  UDIV,
+  LSLV,
+  LSRV,
+  ASRV,
+  RORV,
+  RORVW,
+  UMULH,  // rd, rn, rm: the high word of the unsigned product
   // rd, rn, imm (31 is SP)
-  ADDI, SUBI,
+  ADDI,
+  SUBI,
   // rd, rn, imm = immr | imms << 8
-  UBFM, SBFM,
-  EXTR,     // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
-  REV, REVW, REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
-  RBIT, CLZ,          // rd, rn: bits reversed, leading zeros
-  ADDLSL,   // rd, rn, rm, imm: rd = rn + (rm << imm)
-  MADD, MSUB,  // rd, rn, rm, ra: rd = ra + rn * rm / ra - rn * rm
+  UBFM,
+  SBFM,
+  EXTR,  // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
+  REV,
+  REVW,
+  REV16W,  // rd, rn: bytes of 64, 32 and each 16 bits reversed
+  RBIT,
+  CLZ,     // rd, rn: bits reversed, leading zeros
+  ADDLSL,  // rd, rn, rm, imm: rd = rn + (rm << imm)
+  MADD,
+  MSUB,  // rd, rn, rm, ra: rd = ra + rn * rm / ra - rn * rm
   // rd, imm = imm16 | hw << 16; MOVK also reads rd
-  MOVZ, MOVN, MOVK,
+  MOVZ,
+  MOVN,
+  MOVK,
   // cmp rn, rm / cmp rn, #imm
-  CMP, CMPI,
-  CSET,     // rd, imm = condition
-  CSEL,     // rd, rn, rm, imm = condition: rd = cond ? rn : rm
+  CMP,
+  CMPI,
+  CSET,  // rd, imm = condition
+  CSEL,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm
   // loads: rt, base, imm; stores: base, rt, imm
-  LDRB, LDRH, LDRW, LDRX, LDRSB, LDRSH, LDRSW, STRB, STRH, STRW, STRX,
-  LDRS, LDRD, STRS, STRD,   // FP loads and stores
-  LDRQ, STRQ,               // 128-bit vector loads and stores
+  LDRB,
+  LDRH,
+  LDRW,
+  LDRX,
+  LDRSB,
+  LDRSH,
+  LDRSW,
+  STRB,
+  STRH,
+  STRW,
+  STRX,
+  LDRS,
+  LDRD,
+  STRS,
+  STRD,  // FP loads and stores
+  LDRQ,
+  STRQ,  // 128-bit vector loads and stores
   // scalar FP, imm = type field (0 S, 1 D, 3 H); conversions add flags
-  FADD, FSUB, FMUL, FDIV,   // rd, rn, rm
-  FNEG,                     // rd, rn
-  FSQRT, FABS,              // rd, rn
-  FCSEL,                    // rd, rn, rm, imm = type | condition << 4: rd = cond ? rn : rm
-  FMADD,                    // rd, rn, rm, ra: rd = ra + rn * rm rounded once
-  FCMP,                     // rn, rm
-  FCVT,                     // rd, rn; imm = dst type | src type << 4
-  SCVTF, UCVTF,             // float from 64-bit int
-  FCVTZS, FCVTZU,           // 64-bit int from float, truncating
-  FMOV_FX, FMOV_XF,         // bit moves between register files
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,  // rd, rn, rm
+  FNEG,  // rd, rn
+  FSQRT,
+  FABS,   // rd, rn
+  FCSEL,  // rd, rn, rm, imm = type | condition << 4: rd = cond ? rn : rm
+  FMADD,  // rd, rn, rm, ra: rd = ra + rn * rm rounded once
+  FCMP,   // rn, rm
+  FCVT,   // rd, rn; imm = dst type | src type << 4
+  SCVTF,
+  UCVTF,  // float from 64-bit int
+  FCVTZS,
+  FCVTZU,  // 64-bit int from float, truncating
+  FMOV_FX,
+  FMOV_XF,  // bit moves between register files
   BCC,      // imm = condition, sym = block
-  CBNZ, CBZ,
+  CBNZ,
+  CBZ,
   SVC,
   // NEON, 128 bits; imm = lane size (0 B, 1 H, 2 S, 3 D; floats 0 S, 1 D)
-  VADD, VSUB, VMUL, VAND, VORR, VEOR, VFADD, VFSUB, VFMUL, VFDIV,  // d, n, m
-  VNOT, VNEG, VFNEG,                                              // d, n
-  VSHL, VUSHR, VSSHR,       // d, n; imm = count, aux = lane bits
-  VSRI,                     // d, d, n: shift right and insert
-  VDUPR, VDUPE,             // d from a general register / element 0 of n
-  VCMEQ,                    // d, n, m: lane masks of equality
-  VUMINV, VSHRN,            // d, n: smallest byte; halves shifted right by 4 to bytes
+  VADD,
+  VSUB,
+  VMUL,
+  VAND,
+  VORR,
+  VEOR,
+  VFADD,
+  VFSUB,
+  VFMUL,
+  VFDIV,  // d, n, m
+  VNOT,
+  VNEG,
+  VFNEG,  // d, n
+  VSHL,
+  VUSHR,
+  VSSHR,  // d, n; imm = count, aux = lane bits
+  VSRI,   // d, d, n: shift right and insert
+  VDUPR,
+  VDUPE,  // d from a general register / element 0 of n
+  VCMEQ,  // d, n, m: lane masks of equality
+  VUMINV,
+  VSHRN,  // d, n: smallest byte; halves shifted right by 4 to bytes
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
-  WHILELT,                  // rem: p0 = lanes below rem
-  PTRUE,                    // p0 = all lanes
-  CNTP,                     // d = active lanes of p0
-  CNTV,                     // d = lanes of a whole vector (cntb, cnth, cntw, cntd)
-  ZLD1, ZST1,               // like loads and stores, [xn] or [xn, xm, lsl #size]
-  ZADD, ZSUB, ZAND, ZORR, ZEOR, ZFADD, ZFSUB, ZFMUL,             // d, n, m
-  ZNOT, ZNEG, ZFNEG,                                              // d, n under p0
-  ZMUL, ZFDIV,              // d, d, m under p0, after movprfx d, n
-  MOVPRFX,                  // d, n
-  ZLSL, ZLSR, ZASR,         // d, n; imm = count, aux = lane bits
-  ZDUPR, ZDUPE,             // d from a general register / element 0 of n
+  WHILELT,  // rem: p0 = lanes below rem
+  PTRUE,    // p0 = all lanes
+  CNTP,     // d = active lanes of p0
+  CNTV,     // d = lanes of a whole vector (cntb, cnth, cntw, cntd)
+  ZLD1,
+  ZST1,  // like loads and stores, [xn] or [xn, xm, lsl #size]
+  ZADD,
+  ZSUB,
+  ZAND,
+  ZORR,
+  ZEOR,
+  ZFADD,
+  ZFSUB,
+  ZFMUL,  // d, n, m
+  ZNOT,
+  ZNEG,
+  ZFNEG,  // d, n under p0
+  ZMUL,
+  ZFDIV,    // d, d, m under p0, after movprfx d, n
+  MOVPRFX,  // d, n
+  ZLSL,
+  ZLSR,
+  ZASR,  // d, n; imm = count, aux = lane bits
+  ZDUPR,
+  ZDUPE,  // d from a general register / element 0 of n
   // lane masks and first-faulting loads, p1 a scratch predicate
-  ZCMPEQ,                   // d, n, m: cmpeq p1, then d = p1 lanes all ones
-  ZALL,                     // [d,] n: cmpeq p1 of n with 0 (EQ when none), d = cset eq
-  ZFIRST,                   // d, n: active lanes before n's first zero (brkb, cntp)
-  ZLOADED,                  // d: active lanes the first-faulting loads read (rdffr, cntp)
-  ZRDFFR,                   // p0 = those lanes (rdffr p0.b, p0/z)
-  ZTEST,                    // n, m: cmpeq p1 (cmpne with aux 1) of n and m, EQ when no lane is set
-  ZFIRSTC,                  // d, n, m: active lanes before the first set by that compare
+  ZCMPEQ,   // d, n, m: cmpeq p1, then d = p1 lanes all ones
+  ZALL,     // [d,] n: cmpeq p1 of n with 0 (EQ when none), d = cset eq
+  ZFIRST,   // d, n: active lanes before n's first zero (brkb, cntp)
+  ZLOADED,  // d: active lanes the first-faulting loads read (rdffr, cntp)
+  ZRDFFR,   // p0 = those lanes (rdffr p0.b, p0/z)
+  ZTEST,    // n, m: cmpeq p1 (cmpne with aux 1) of n and m, EQ when no lane is set
+  ZFIRSTC,  // d, n, m: active lanes before the first set by that compare
   SETFFR,
-  ZLDFF1,                   // like ZLD1, [xn, xm, lsl #size] or [xn, xzr]
-  ZSRI, ZXAR,               // SVE2 d, d, n: shift right and insert; xar after movprfx
+  ZLDFF1,  // like ZLD1, [xn, xm, lsl #size] or [xn, xzr]
+  ZSRI,
+  ZXAR,  // SVE2 d, d, n: shift right and insert; xar after movprfx
   // NEON narrower elements: VLDN rt, base, imm and VSTN base, rt, imm of aux
   // bytes (ldr/str b, h, s, d); VXTL d, n (ushll/sshll #0 of imm = log2
   // source lane bytes, aux 1 signed); VXTN d, n (xtn to imm = log2 lane bytes)
-  VLDN, VSTN, VXTL, VXTN,
-  VCMGT, ZCMPGT,             // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
-  ZRED,                     // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
-  ZINDEX,                   // d, n: lane j is n + j (index zd.T, n, #1)
+  VLDN,
+  VSTN,
+  VXTL,
+  VXTN,
+  VCMGT,
+  ZCMPGT,  // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
+  ZRED,    // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
+  ZINDEX,  // d, n: lane j is n + j (index zd.T, n, #1)
   // interleaved structures of imm fields in v28.. (z28..), implicit: NEON
   // ld2-4/st2-4 [n] (aux size | Q << 2), structure by structure into lane
   // aux >> 2 with [n] post-incremented (d = n, aux size | lane << 2); SVE
   // ld2b-ld4d/st2b-st4d like ZLD1 (aux size | governing p1 << 2)
-  VLDSEG, VSTSEG, VLDSEGL, VSTSEGL, ZLDSEG, ZSTSEG,
-  ZUNPK,                    // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
-  ZUZP1,                    // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
-  ADRB, BRR,                // d = address of block sym / br to n
-  P_CALLR, P_LAF,           // blr n / d = address of function sym
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
+  VLDSEG,
+  VSTSEG,
+  VLDSEGL,
+  VSTSEGL,
+  ZLDSEG,
+  ZSTSEG,
+  ZUNPK,  // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
+  ZUZP1,  // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
+  ADRB,
+  BRR,  // d = address of block sym / br to n
+  P_CALLR,
+  P_LAF,  // blr n / d = address of function sym
+  P_MV,
+  P_LA,
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,
+  P_FMV,
   OP_COUNT
 };
 
-enum Ext : u32 { EXT_SVE = 1u << 0, EXT_SVE2 = 1u << 1 };
+enum Ext : u32 { EXT_SVE = 1u << 0,
+                 EXT_SVE2 = 1u << 1 };
 
-enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
-inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }
+enum Cond : u8 { EQ = 0,
+                 NE = 1,
+                 HS = 2,
+                 LO = 3,
+                 MI = 4,
+                 HI = 8,
+                 LS = 9,
+                 GE = 10,
+                 LT = 11,
+                 GT = 12,
+                 LE = 13 };
+inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
+                                                                 : 3; }
 // REL_ADRP_LDST + log2 of the access size: adrp, then a load or store with
 // the low 12 bits scaled
-enum RelKind : u16 { REL_CALL26, REL_ADRP_ADD, REL_ADRP_LDST };
+enum RelKind : u16 { REL_CALL26,
+                     REL_ADRP_ADD,
+                     REL_ADRP_LDST };
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = rd;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = rd;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mMV(u32 rd, u32 rs) {
+  MInst m;
+  m.op = P_MV;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = rd;
+  m.r[1] = rs;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 // emits movz/movn/movk for a 64-bit constant through cb(op, imm16, hw)
-template<class F> void liGen(u64 v, F cb) {
+template <class F>
+void liGen(u64 v, F cb) {
   u32 c[4], zeros = 0, ones = 0;
   for (u32 k = 0; k < 4; k++) {
     c[k] = (v >> (16 * k)) & 0xffff;
@@ -158,4 +311,4 @@ struct ARM : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace arm
+}  // namespace arm

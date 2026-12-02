@@ -13,8 +13,20 @@ namespace sh4 {
 // fr2k:fr2k+1, a double, or a single in fr2k); the odd singles fr2k+1
 // exist only as calling convention locations.
 enum Reg : u32 {
-  R0 = 0, R1 = 1, R2 = 2, R3 = 3, R4 = 4, R7 = 7, R8 = 8, R14 = 14, SP = 15,
-  D0 = 16, D4 = 20, D5 = 21, D6 = 22, D7 = 23,
+  R0 = 0,
+  R1 = 1,
+  R2 = 2,
+  R3 = 3,
+  R4 = 4,
+  R7 = 7,
+  R8 = 8,
+  R14 = 14,
+  SP = 15,
+  D0 = 16,
+  D4 = 20,
+  D5 = 21,
+  D6 = 22,
+  D7 = 23,
   FO0 = 24,  // FO0 + k: fr2k+1
 };
 inline bool isFO(u32 r) { return r >= FO0 && r < FO0 + 8; }
@@ -30,63 +42,152 @@ inline u32 regOfFR(u32 n) { return n & 1 ? FO0 + n / 2 : D0 + n / 2; }
 // Loads: d, base [, index]; stores: base, value [, index]; imm displacement;
 // the index (no scaling) goes through r0.
 enum Op : u16 {
-  ADD, SUB, AND, OR, XOR,                    // d, d, s
-  ADDI,                                      // d, d, imm (any; add #imm8 or a literal through r0)
-  ANDI, ORI, XORI,                           // d, a, imm 0..255 through r0
-  NEG, NOT, EXTSB, EXTSW, EXTUB, EXTUW,      // d, a
-  SWAPB, SWAPW,                              // d, a: the low bytes, the halves exchanged
-  MUL, MULHU,                                // d, a, b: mul.l and sts macl, dmulu.l and sts mach
-  SHLI, SHRLI, SHRAI,                        // d, d, imm 1..31
-  SHL, SHRL, SHRA,                           // d, d, count; imm 1: the count is below 32
-  CMPEQ, CMPHS, CMPGE, CMPHI, CMPGT, TST,    // a, b; TST: T = (a & b) == 0
-  CMPPZ, CMPPL,                              // a: T = a >= 0, a > 0
-  CMPEQI,                                    // a, imm (-128..127) through r0
-  MOVT,                                      // d: T, imm 1 for !T
-  SEL, FSEL,                                 // d, x, y: d = T == (imm & 1) ? x : y; FSEL imm & 2 double
-  BCC,                                       // imm = 1 bt, 0 bf; sym = block
-  LDB, LDW, LDL, LDUB, LDUW,                 // d, base [, index]
-  STB, STW, STL,                             // base, value [, index]
-  FLDS, FLDD, FSTS, FSTD,                    // like the integer ones; doubles low word first
-  FADD, FSUB, FMUL, FDIV,                    // d, d, s; imm 1 for double
-  FNEG, FABS, FSQRT,                         // d, d; imm 1 for double (neg and abs of a single either way)
-  FCMPEQ, FCMPGT,                            // a, b: T = a == b, a > b; imm 1 for double
-  FCMPLE,                                    // a, b: T = a <= b (ordered); imm 1 for double
-  FLOAT,                                     // d (double), a: signed word
-  FADDU,                                     // d, d, c (2^32), a: d += c where the word a is negative
-  FTRC,                                      // d, a (double): toward zero
-  FCNVSD, FCNVDS,                            // d, a: single to double, double to single
-  FMOVSR, FMOVRS,                            // d, a: single from word bits, word from single bits
-  TRAPA,                                     // aux = argument count
-  PUSH, POP,                                 // mov.l r, @-r15 / @r15+, r: r[0]
-  FPUSH, FPOP,                               // fmov.s fr, @-r15 / @r15+: imm = FR number
-  PUSHPR, POPPR,                             // sts.l pr, @-r15 / lds.l @r15+, pr
-  SPADJ,                                     // r15 += imm (r3 for a literal)
-  P_FPSCR,                                   // FPSCR.PR: imm 0 single, 1 double precision
-  P_POOL,                                    // literal pool sym; imm 1: jumped over
-  P_ALIGN,                                   // to 4 bytes (jump tables)
-  P_MV, P_FMV,                               // d, a; P_FMV imm 1 for a single
-  P_LI,                                      // d, imm: any 32-bit constant
-  P_FLI,                                     // d, imm = bits; aux 1 single
-  P_LA, P_LAF, P_LAB,                        // d = address of data, function, block sym
-  P_JR, P_CALLR,                             // a: jmp, jsr
-  P_J, P_CALL, P_RET, P_ENTRY,
-  P_CFI,                                     // no code, call frame information only
+  ADD,
+  SUB,
+  AND,
+  OR,
+  XOR,   // d, d, s
+  ADDI,  // d, d, imm (any; add #imm8 or a literal through r0)
+  ANDI,
+  ORI,
+  XORI,  // d, a, imm 0..255 through r0
+  NEG,
+  NOT,
+  EXTSB,
+  EXTSW,
+  EXTUB,
+  EXTUW,  // d, a
+  SWAPB,
+  SWAPW,  // d, a: the low bytes, the halves exchanged
+  MUL,
+  MULHU,  // d, a, b: mul.l and sts macl, dmulu.l and sts mach
+  SHLI,
+  SHRLI,
+  SHRAI,  // d, d, imm 1..31
+  SHL,
+  SHRL,
+  SHRA,  // d, d, count; imm 1: the count is below 32
+  CMPEQ,
+  CMPHS,
+  CMPGE,
+  CMPHI,
+  CMPGT,
+  TST,  // a, b; TST: T = (a & b) == 0
+  CMPPZ,
+  CMPPL,   // a: T = a >= 0, a > 0
+  CMPEQI,  // a, imm (-128..127) through r0
+  MOVT,    // d: T, imm 1 for !T
+  SEL,
+  FSEL,  // d, x, y: d = T == (imm & 1) ? x : y; FSEL imm & 2 double
+  BCC,   // imm = 1 bt, 0 bf; sym = block
+  LDB,
+  LDW,
+  LDL,
+  LDUB,
+  LDUW,  // d, base [, index]
+  STB,
+  STW,
+  STL,  // base, value [, index]
+  FLDS,
+  FLDD,
+  FSTS,
+  FSTD,  // like the integer ones; doubles low word first
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,  // d, d, s; imm 1 for double
+  FNEG,
+  FABS,
+  FSQRT,  // d, d; imm 1 for double (neg and abs of a single either way)
+  FCMPEQ,
+  FCMPGT,  // a, b: T = a == b, a > b; imm 1 for double
+  FCMPLE,  // a, b: T = a <= b (ordered); imm 1 for double
+  FLOAT,   // d (double), a: signed word
+  FADDU,   // d, d, c (2^32), a: d += c where the word a is negative
+  FTRC,    // d, a (double): toward zero
+  FCNVSD,
+  FCNVDS,  // d, a: single to double, double to single
+  FMOVSR,
+  FMOVRS,  // d, a: single from word bits, word from single bits
+  TRAPA,   // aux = argument count
+  PUSH,
+  POP,  // mov.l r, @-r15 / @r15+, r: r[0]
+  FPUSH,
+  FPOP,  // fmov.s fr, @-r15 / @r15+: imm = FR number
+  PUSHPR,
+  POPPR,    // sts.l pr, @-r15 / lds.l @r15+, pr
+  SPADJ,    // r15 += imm (r3 for a literal)
+  P_FPSCR,  // FPSCR.PR: imm 0 single, 1 double precision
+  P_POOL,   // literal pool sym; imm 1: jumped over
+  P_ALIGN,  // to 4 bytes (jump tables)
+  P_MV,
+  P_FMV,  // d, a; P_FMV imm 1 for a single
+  P_LI,   // d, imm: any 32-bit constant
+  P_FLI,  // d, imm = bits; aux 1 single
+  P_LA,
+  P_LAF,
+  P_LAB,  // d = address of data, function, block sym
+  P_JR,
+  P_CALLR,  // a: jmp, jsr
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,
+  P_CFI,  // no code, call frame information only
   OP_COUNT
 };
 
 // implicit registers of P_ENTRY, P_CALL and P_RET (aux): bits 0-7 r0-r7,
 // 8 + n for frn
 inline u32 frBit(u32 n) { return 1u << (8 + n); }
-enum RelKind : u16 { REL_DIR32, REL_REL32 };
+enum RelKind : u16 { REL_DIR32,
+                     REL_REL32 };
 const u32 DWARF_PR = 17, DWARF_FR0 = 25;
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
 inline MInst m2(u16 op, u32 d, u32 s) { return mR(op, d, d, s); }
 inline MInst m2i(u16 op, u32 d, i64 imm) { return mI(op, d, d, imm); }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mC(u16 op, u32 a, u32 b) { MInst m; m.op = op; m.nu = 2; m.r[0] = a; m.r[1] = b; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mC(u16 op, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = a;
+  m.r[1] = b;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 inline bool fits8(i64 v) { return v >= -128 && v <= 127; }
 
 struct SH4 : Target {
@@ -113,4 +214,4 @@ struct SH4 : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace sh4
+}  // namespace sh4

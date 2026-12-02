@@ -14,16 +14,25 @@
 
 int main(int argc, char** argv) {
   int secs = 60, a = 1;
-  if (argc > 3 && std::string(argv[1]) == "-t") { secs = atoi(argv[2]); a = 3; }
+  if (argc > 3 && std::string(argv[1]) == "-t") {
+    secs = atoi(argv[2]);
+    a = 3;
+  }
   if (a + 1 != argc) {
     fprintf(stderr, "usage: avrrun [-t seconds] prog.elf\n");
     return 2;
   }
   const char* qemu = getenv("QEMU_AVR") ? getenv("QEMU_AVR") : "qemu-system-avr";
   int p[2];
-  if (pipe(p)) { perror("pipe"); return 2; }
+  if (pipe(p)) {
+    perror("pipe");
+    return 2;
+  }
   pid_t pid = fork();
-  if (pid < 0) { perror("fork"); return 2; }
+  if (pid < 0) {
+    perror("fork");
+    return 2;
+  }
   if (!pid) {
     close(p[0]);
     int null = open("/dev/null", O_RDONLY);

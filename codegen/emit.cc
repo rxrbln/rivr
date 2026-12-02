@@ -16,7 +16,10 @@ void Emitter::fallthrough() {
   auto real = [&](u32 b, MInst** last) {
     u32 n = 0;
     for (MInst& m : f.blocks[b].insts)
-      if (!(m.flags & MF_DBG)) { n++; *last = &m; }
+      if (!(m.flags & MF_DBG)) {
+        n++;
+        *last = &m;
+      }
     return n;
   };
   Vec<i32> to;
@@ -34,7 +37,10 @@ void Emitter::fallthrough() {
   refs.resize(nb);
   for (u32 b = 0; b < nb; b++)
     for (MInst& m : f.blocks[b].insts)
-      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m))) { m.sym = final(m.sym); refs[m.sym]++; }
+      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || jump(m) || cond(m))) {
+        m.sym = final(m.sym);
+        refs[m.sym]++;
+      }
   for (u32 b = 1; b < nb; b++) {
     if (to[b] < 0 || refs[b]) continue;
     Vec<MInst>& in = f.blocks[b].insts;
@@ -54,7 +60,10 @@ void Emitter::fallthrough() {
     Vec<MInst>& in = f.blocks[b].insts;
     if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back())) continue;
     u32 nx = next(b);
-    if (in.back().sym == nx || in.back().sym == b + 1) { in.pop(); continue; }
+    if (in.back().sym == nx || in.back().sym == b + 1) {
+      in.pop();
+      continue;
+    }
     if (in.n >= 2 && !(in[in.n - 2].flags & MF_DBG) && cond(in[in.n - 2]) && invertible(in[in.n - 2]) &&
         (in[in.n - 2].sym == nx || in[in.n - 2].sym == b + 1)) {
       MInst& br = in[in.n - 2];
@@ -77,7 +86,9 @@ void Emitter::run() {
   head.resize(nb);
   head.fill(0);
   // -Os: no padding, functions at the instruction alignment
-  u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign : loopAlign(), ll = f.size ? 0 : loopLine();
+  u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign
+                                    : loopAlign(),
+      ll = f.size ? 0 : loopLine();
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
   // a loop's last block: the latest block branching back to its head
   Vec<u32> last;
@@ -99,9 +110,11 @@ void Emitter::run() {
     for (u32 h = 1; h < nb; h++) {
       if (!head[h]) continue;
       inner[h] = 1;
-      for (u32 b = h + 1; b <= last[h]; b++) if (head[b]) inner[h] = 0;
+      for (u32 b = h + 1; b <= last[h]; b++)
+        if (head[b]) inner[h] = 0;
     }
-  u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign() : la;
+  u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()
+                                                   : la;
   u32 base = (o.text.n + fa - 1) / fa * fa;
   Vec<u32> span;
   span.resize(nb);
@@ -146,13 +159,19 @@ void Emitter::run() {
     for (u32 h = 0; h < nb; h++)
       if (inner[h]) {
         u32 s = boff[last[h] + 1] - boff[h];
-        if (s != span[h]) { span[h] = s; changed = 1; }
+        if (s != span[h]) {
+          span[h] = s;
+          changed = 1;
+        }
       }
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
       if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m))) continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
-      if (need > state[i]) { state[i] = need; changed = 1; }
+      if (need > state[i]) {
+        state[i] = need;
+        changed = 1;
+      }
     }
   }
   while (o.text.n % fa) o.text.push(padByte());
@@ -204,7 +223,10 @@ void Emitter::run() {
       u8 a = f.frameAt[cb];
       bool want = a == FA_NONE ? body : a == FA_IN;
       if (want != body)
-        for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) { e.off = before; of.cfi.push(e); }
+        for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) {
+          e.off = before;
+          of.cfi.push(e);
+        }
       body = want;
     }
     if (m.flags & MF_DBG) {
@@ -221,7 +243,11 @@ void Emitter::run() {
           default: r.val[p] = val;
           }
         }
-        if (open.n <= m.sym) { u32 n = open.n; open.resize(m.sym + 1); for (u32 v = n; v < open.n; v++) open[v] = -1; }
+        if (open.n <= m.sym) {
+          u32 n = open.n;
+          open.resize(m.sym + 1);
+          for (u32 v = n; v < open.n; v++) open[v] = -1;
+        }
         open[m.sym] = (i32)of.vars.n;
         of.vars.push(r);
       }
@@ -265,8 +291,14 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
   for (u32 bi = 0; bi < f.blocks.n; bi++) {
     fprintf(out, ".Lb%u:\n", bi);
     for (MInst& m : f.blocks[bi].insts) {
-      if (m.flags & MF_DBG) { fprintf(out, "\t# dbg var %u, location %x\n", m.sym, m.aux); continue; }
-      if (m.op == OP_TABLE) { fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux); continue; }
+      if (m.flags & MF_DBG) {
+        fprintf(out, "\t# dbg var %u, location %x\n", m.sym, m.aux);
+        continue;
+      }
+      if (m.op == OP_TABLE) {
+        fprintf(out, "\t.long\t.Lb%u - .Lb%u\n", m.sym, m.aux);
+        continue;
+      }
       fprintf(out, "\t%s", T.opName(m.op));
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
@@ -277,7 +309,9 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
       }
       if (m.imm || (m.flags & (MF_FRAME | MF_INARG)))
         fprintf(out, "%s%lld%s", sep, (long long)m.imm,
-                m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]" : ""), sep = ", ";
+                m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]"
+                                                                   : ""),
+            sep = ", ";
       if (m.flags & (MF_DATA | MF_PCREL)) fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
       switch (T.symKind(m.op)) {
       case SYM_BLOCK: fprintf(out, "%s.Lb%u", sep, m.sym); break;

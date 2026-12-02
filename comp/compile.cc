@@ -46,7 +46,11 @@ static bool loadOnce(Module& m, const char* path) {
   if (!real) return false;
   Sym r = strtab.intern(real);
   free(real);
-  if (loadedPath.n <= r) { u32 n = loadedPath.n; loadedPath.resize(r + 1); for (u32 k = n; k < loadedPath.n; k++) loadedPath[k] = 0; }
+  if (loadedPath.n <= r) {
+    u32 n = loadedPath.n;
+    loadedPath.resize(r + 1);
+    for (u32 k = n; k < loadedPath.n; k++) loadedPath[k] = 0;
+  }
   if (loadedPath[r]) return true;
   loadedPath[r] = 1;
   u32 len;
@@ -71,7 +75,8 @@ static void loadImports(Module& m, const CompileOptions& opt) {
         found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str());
       if (found) continue;
       std::string name = S(im.path);
-      for (char& c : name) if (c == '/') c = '.';
+      for (char& c : name)
+        if (c == '/') c = '.';
       errorAt(im.loc, "cannot find module '%s': no %s next to the importing file or in an -I directory", name.c_str(), rel.c_str());
     }
   }
@@ -95,7 +100,11 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
         uses.clear();
         defs.clear();
         T.operands(m, uses, defs, clobber);
-        if (!pass) { for (u32 r : defs) if (isVreg(r) && r < def.n) def[r] = 1; continue; }
+        if (!pass) {
+          for (u32 r : defs)
+            if (isVreg(r) && r < def.n) def[r] = 1;
+          continue;
+        }
         for (u32 r : uses)
           if (isVreg(r) && r < def.n && !def[r]) fatal("internal: '%s' reads v%u, never defined in '%s'", T.opName(m.op), r - VREG0, S(f->name));
       }
@@ -116,13 +125,19 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
     }
   for (const Global& g : M.globals)
     for (const GlobalRef& r : g.refs)
-      if (r.func && !live[r.index]) { live[r.index] = 1; work.push(r.index); }
+      if (r.func && !live[r.index]) {
+        live[r.index] = 1;
+        work.push(r.index);
+      }
   while (work.n) {
     IRFunc* f = M.funcs[work.back()];
     work.pop();
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) { live[i->imm] = 1; work.push((u32)i->imm); }
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) {
+          live[i->imm] = 1;
+          work.push((u32)i->imm);
+        }
   }
 }
 
@@ -151,7 +166,10 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
     for (Block* b : f->blocks) {
       u32 n = 0;
       for (Inst* i : b->insts) {
-        if (i->dead || i->op != Op::BuildError) { b->insts[n++] = i; continue; }
+        if (i->dead || i->op != Op::BuildError) {
+          b->insts[n++] = i;
+          continue;
+        }
         if (done[f->index] && M.reach[f->index] && i->args[0]->op == Op::Const) {
           Loc l = i->loc;
           while (l.site) l = f->sites[l.site - 1].call;
@@ -232,12 +250,18 @@ static i32 indirectExported(IRModule& M, bool got) {
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
-  struct Owner { Module* m; bool on; ~Owner() { if (on) delete m; } } owner{&m, opt.freeAtExit};
+  struct Owner {
+    Module* m;
+    bool on;
+    ~Owner() {
+      if (on) delete m;
+    }
+  } owner{&m, opt.freeAtExit};
   u32 features = T.features & ~opt.noFeatures, W = T.wordBits();
   bool lib = opt.object || opt.shared;
   // targets of narrower words get the runtime helpers for 64-bit integers
   if (W < 64) {
-    extern const char* prelude32, *prelude32Float;
+    extern const char *prelude32, *prelude32Float;
     std::string p = std::string(prelude32) + (T.fpu ? prelude32Float : "");
     char* text = (char*)malloc(p.size() + 1);
     memcpy(text, p.c_str(), p.size() + 1);
@@ -298,7 +322,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   lowerModule(m, M);
   exitOnErrors();
   if (opt.shared) o.got = indirectExported(M, T.mipsDynamic);
-  if (opt.optLevel) { inlineCalls(M, !lib); promoteArgs(M); }
+  if (opt.optLevel) {
+    inlineCalls(M, !lib);
+    promoteArgs(M);
+  }
   escapeAnalysis(M, !lib);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
@@ -317,7 +344,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   reach(M, lib, false, M.reach);
   buildErrors(M, done);
   for (IRFunc* f : M.funcs)
-    if (done[f->index]) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
+    if (done[f->index]) {
+      expand(M, f);
+      tidyExpanded(M, f, opt.optLevel);
+    }
   if (opt.dumpIr) irPrint(M, stdout, &done);
   reach(M, lib, false, live);
 
@@ -340,7 +370,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;
     mf.level = (u8)opt.optLevel;
-    if (opt.cpu) { mf.loopAlign = opt.cpu->loopAlign; mf.loopPad = opt.cpu->loopPad; }
+    if (opt.cpu) {
+      mf.loopAlign = opt.cpu->loopAlign;
+      mf.loopPad = opt.cpu->loopPad;
+    }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }
@@ -356,7 +389,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       o.bss += g.size;
       continue;
     }
-    Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : g.sect == Global::RELRO ? o.relro : o.data;
+    Vec<u8>& sec = g.sect == Global::RODATA ? o.rodata : g.sect == Global::RELRO ? o.relro
+                                                                                 : o.data;
     padTo(sec, alignUp(sec.n, g.align));
     o.dataOff.push(sec.n);
     o.dataSize.push(g.data.n);

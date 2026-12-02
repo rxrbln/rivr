@@ -15,12 +15,18 @@ extern "C" {
 #include <qemu-plugin.h>
 }
 
-extern "C" { QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION; }
+extern "C" {
+QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
+}
 
 namespace {
 
 // per translation block: its address, instruction count and executions
-struct Block { uint64_t vaddr; uint64_t n; uint64_t execs; };
+struct Block {
+  uint64_t vaddr;
+  uint64_t n;
+  uint64_t execs;
+};
 std::vector<Block*> blocks;
 std::map<std::pair<uint64_t, uint64_t>, Block*> byAddr;  // by address and length
 std::string profile;
@@ -29,9 +35,11 @@ void tbTrans(qemu_plugin_id_t, qemu_plugin_tb* tb) {
   uint64_t va = qemu_plugin_tb_vaddr(tb);
   size_t n = qemu_plugin_tb_n_insns(tb);
   Block*& b = byAddr[std::make_pair(va, (uint64_t)n)];
-  if (!b) { b = new Block{va, n, 0}; blocks.push_back(b); }
-  qemu_plugin_register_vcpu_tb_exec_cb(tb, [](unsigned, void* p) { ((Block*)p)->execs++; },
-                                       QEMU_PLUGIN_CB_NO_REGS, b);
+  if (!b) {
+    b = new Block{va, n, 0};
+    blocks.push_back(b);
+  }
+  qemu_plugin_register_vcpu_tb_exec_cb(tb, [](unsigned, void* p) { ((Block*)p)->execs++; }, QEMU_PLUGIN_CB_NO_REGS, b);
 }
 
 void atExit(qemu_plugin_id_t, void*) {

@@ -158,12 +158,17 @@ fn $I __mod$S3($I a, $I b) {
 static void instantiate(std::string& out, const char* tmpl, u32 bits) {
   std::string b = std::to_string(bits);
   for (const char* p = tmpl; *p; p++) {
-    if (*p != '$') { out += *p; continue; }
+    if (*p != '$') {
+      out += *p;
+      continue;
+    }
     switch (*++p) {
     case 'U': out += "u" + b; break;
     case 'I': out += "i" + b; break;
     case 'B': out += b; break;
-    case 'S': out += bits == 64 ? "di" : bits == 32 ? "si" : "hi"; break;
+    case 'S': out += bits == 64 ? "di" : bits == 32 ? "si"
+                                                    : "hi";
+        break;
     default: fatal("internal: bad soft prelude template");
     }
   }

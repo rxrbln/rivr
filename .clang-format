@@ -1,0 +1,13 @@
+# rivr's C++ layout (STYLE.md): clang-format -i on .cc and .h
+BasedOnStyle: LLVM
+ColumnLimit: 0
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Always
+AllowShortCaseLabelsOnASingleLine: true
+IndentCaseLabels: false
+PointerAlignment: Left
+SpacesBeforeTrailingComments: 2
+SortIncludes: Never
+ReflowComments: false

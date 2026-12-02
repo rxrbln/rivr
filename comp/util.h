@@ -26,43 +26,77 @@ typedef int64_t i64;
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
-template<class T> struct Vec {
+template <class T>
+struct Vec {
   T* p = nullptr;
   u32 n = 0, cap = 0;
 
   Vec() = default;
   Vec(const Vec&) = delete;
   Vec& operator=(const Vec&) = delete;
-  Vec(Vec&& o) : p(o.p), n(o.n), cap(o.cap) { o.p = nullptr; o.n = o.cap = 0; }
+  Vec(Vec&& o) : p(o.p), n(o.n), cap(o.cap) {
+    o.p = nullptr;
+    o.n = o.cap = 0;
+  }
   Vec& operator=(Vec&& o) {
-    if (this != &o) { reset(); p = o.p; n = o.n; cap = o.cap; o.p = nullptr; o.n = o.cap = 0; }
+    if (this != &o) {
+      reset();
+      p = o.p;
+      n = o.n;
+      cap = o.cap;
+      o.p = nullptr;
+      o.n = o.cap = 0;
+    }
     return *this;
   }
   ~Vec() { reset(); }
 
-  void clear() { for (u32 i = 0; i < n; i++) p[i].~T(); n = 0; }
-  void reset() { clear(); free((void*)p); p = nullptr; cap = 0; }
+  void clear() {
+    for (u32 i = 0; i < n; i++) p[i].~T();
+    n = 0;
+  }
+  void reset() {
+    clear();
+    free((void*)p);
+    p = nullptr;
+    cap = 0;
+  }
   void reserve(u32 c) {
     if (c <= cap) return;
     u32 nc = cap ? cap * 2 : 8;
     while (nc < c) nc *= 2;
     T* np = (T*)realloc((void*)p, (size_t)nc * sizeof(T));
     if (!np) fatal("out of memory");
-    p = np; cap = nc;
+    p = np;
+    cap = nc;
   }
-  template<class U> void push(U&& v) {
-    if (n == cap) { T tmp(std::forward<U>(v)); reserve(n + 1); new (p + n) T(std::move(tmp)); }
-    else new (p + n) T(std::forward<U>(v));
+  template <class U>
+  void push(U&& v) {
+    if (n == cap) {
+      T tmp(std::forward<U>(v));
+      reserve(n + 1);
+      new (p + n) T(std::move(tmp));
+    } else new (p + n) T(std::forward<U>(v));
     n++;
   }
-  T& add() { reserve(n + 1); new (p + n) T(); return p[n++]; }
+  T& add() {
+    reserve(n + 1);
+    new (p + n) T();
+    return p[n++];
+  }
   void resize(u32 m) {
-    if (m < n) { for (u32 i = m; i < n; i++) p[i].~T(); n = m; return; }
+    if (m < n) {
+      for (u32 i = m; i < n; i++) p[i].~T();
+      n = m;
+      return;
+    }
     reserve(m);
     for (u32 i = n; i < m; i++) new (p + i) T();
     n = m;
   }
-  void fill(const T& v) { for (u32 i = 0; i < n; i++) p[i] = v; }
+  void fill(const T& v) {
+    for (u32 i = 0; i < n; i++) p[i] = v;
+  }
   void insert(u32 i, const T& v) {
     T tmp(v);
     reserve(n + 1);
@@ -86,7 +120,8 @@ template<class T> struct Vec {
 };
 
 // immutable view, storage owned by an arena
-template<class T> struct Slice {
+template <class T>
+struct Slice {
   T* p = nullptr;
   u32 n = 0;
   T& operator[](u32 i) const { return p[i]; }
@@ -95,8 +130,14 @@ template<class T> struct Slice {
 };
 
 struct Arena {
-  struct alignas(16) Chunk { Chunk* next; size_t size, used; };
-  struct Dtor { void (*fn)(void*); void* obj; };
+  struct alignas(16) Chunk {
+    Chunk* next;
+    size_t size, used;
+  };
+  struct Dtor {
+    void (*fn)(void*);
+    void* obj;
+  };
   Chunk* head = nullptr;
   Vec<Dtor> dtors;
 
@@ -104,27 +145,37 @@ struct Arena {
   Arena(const Arena&) = delete;
   ~Arena();
   void* alloc(size_t sz, size_t align = 16);
-  template<class T, class... A> T* make(A&&... a) {
+  template <class T, class... A>
+  T* make(A&&... a) {
     T* o = new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(a)...);
     if (!std::is_trivially_destructible<T>::value)
       dtors.push(Dtor{[](void* x) { ((T*)x)->~T(); }, o});
     return o;
   }
-  template<class T> Slice<T> slice(Vec<T>& v) {
+  template <class T>
+  Slice<T> slice(Vec<T>& v) {
     static_assert(std::is_trivially_copyable<T>::value, "slice needs POD");
     Slice<T> s;
     s.n = v.n;
-    if (v.n) { s.p = (T*)alloc(sizeof(T) * v.n, alignof(T)); memcpy((void*)s.p, (void*)v.p, sizeof(T) * v.n); }
+    if (v.n) {
+      s.p = (T*)alloc(sizeof(T) * v.n, alignof(T));
+      memcpy((void*)s.p, (void*)v.p, sizeof(T) * v.n);
+    }
     return s;
   }
 };
 
 // stable merge sort for trivially copyable T
-template<class T, class L> void msortRec(T* a, T* tmp, u32 n, L& less) {
+template <class T, class L>
+void msortRec(T* a, T* tmp, u32 n, L& less) {
   if (n <= 16) {
     for (u32 i = 1; i < n; i++) {
-      T v = a[i]; u32 j = i;
-      while (j > 0 && less(v, a[j - 1])) { a[j] = a[j - 1]; j--; }
+      T v = a[i];
+      u32 j = i;
+      while (j > 0 && less(v, a[j - 1])) {
+        a[j] = a[j - 1];
+        j--;
+      }
       a[j] = v;
     }
     return;
@@ -138,7 +189,8 @@ template<class T, class L> void msortRec(T* a, T* tmp, u32 n, L& less) {
   while (j < n) tmp[k++] = a[j++];
   memcpy((void*)a, (void*)tmp, sizeof(T) * n);
 }
-template<class T, class L> void msort(Vec<T>& v, L less) {
+template <class T, class L>
+void msort(Vec<T>& v, L less) {
   if (v.n < 2) return;
   T* tmp = (T*)malloc(sizeof(T) * v.n);
   msortRec(v.p, tmp, v.n, less);
@@ -148,15 +200,19 @@ template<class T, class L> void msort(Vec<T>& v, L less) {
 typedef u32 Sym;
 
 struct StrTab {
-  struct Ent { const char* s; u32 len, hash; };
+  struct Ent {
+    const char* s;
+    u32 len, hash;
+  };
   Vec<Ent> ents;
-  Vec<u32> table; // open addressing, id + 1
+  Vec<u32> table;  // open addressing, id + 1
   Arena mem;
   Sym intern(const char* s, u32 len);
   Sym intern(std::string_view s) { return intern(s.data(), (u32)s.size()); }
   const char* str(Sym s) const { return ents[s].s; }
   u32 len(Sym s) const { return ents[s].len; }
   u32 size() const { return ents.n; }
+
 private:
   void place(u32 id);
 };
@@ -164,15 +220,31 @@ extern StrTab strtab;
 inline const char* S(Sym s) { return strtab.str(s); }
 
 // site: the inline site of inlined code (IRFunc::sites, 1-based), 0 for none
-struct Loc { u32 file = 0, line = 0, col = 0, site = 0; };
+struct Loc {
+  u32 file = 0, line = 0, col = 0, site = 0;
+};
 // owned: text is malloc'ed (freed with --free-at-exit)
-struct SrcFile { const char* name; const char* text; u32 len; bool owned; };
+struct SrcFile {
+  const char* name;
+  const char* text;
+  u32 len;
+  bool owned;
+};
 extern Vec<SrcFile> srcFiles;
 
 inline void put8(Vec<u8>& b, u64 v) { b.push((u8)v); }
-inline void put16(Vec<u8>& b, u64 v) { put8(b, v); put8(b, v >> 8); }
-inline void put32(Vec<u8>& b, u64 v) { put16(b, v); put16(b, v >> 16); }
-inline void put64(Vec<u8>& b, u64 v) { put32(b, v); put32(b, v >> 32); }
+inline void put16(Vec<u8>& b, u64 v) {
+  put8(b, v);
+  put8(b, v >> 8);
+}
+inline void put32(Vec<u8>& b, u64 v) {
+  put16(b, v);
+  put16(b, v >> 16);
+}
+inline void put64(Vec<u8>& b, u64 v) {
+  put32(b, v);
+  put32(b, v >> 32);
+}
 // explicit byte order, independent of the host
 inline void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
   for (u32 i = 0; i < bytes; i++) b.push((u8)(v >> (8 * (be ? bytes - 1 - i : i))));
@@ -185,7 +257,16 @@ inline u64 getN(const u8* p, u32 bytes, bool be) {
 inline void setN(u8* p, u64 v, u32 bytes, bool be) {
   for (u32 i = 0; i < bytes; i++) p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
 }
-inline void padTo(Vec<u8>& b, u64 n) { while (b.n < n) b.push((u8)0); }
+inline void padTo(Vec<u8>& b, u64 n) {
+  while (b.n < n) b.push((u8)0);
+}
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }
-inline u32 log2u(u64 v) { u32 r = 0; while (v > 1) { v >>= 1; r++; } return r; }
+inline u32 log2u(u64 v) {
+  u32 r = 0;
+  while (v > 1) {
+    v >>= 1;
+    r++;
+  }
+  return r;
+}

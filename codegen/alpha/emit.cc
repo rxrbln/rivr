@@ -14,56 +14,163 @@
 namespace alpha {
 
 const OpInfo info[OP_COUNT] = {
-  {"lda", F_MEM, 0x08, 0}, {"ldah", F_MEM, 0x09, 0}, {"ldbu", F_MEM, 0x0A, 0}, {"ldwu", F_MEM, 0x0C, 0},
-  {"ldl", F_MEM, 0x28, 0}, {"ldq", F_MEM, 0x29, 0}, {"lds", F_MEM, 0x22, 0}, {"ldt", F_MEM, 0x23, 0},
-  {"stb", F_MEM, 0x0E, 0}, {"stw", F_MEM, 0x0D, 0}, {"stl", F_MEM, 0x2C, 0}, {"stq", F_MEM, 0x2D, 0},
-  {"sts", F_MEM, 0x26, 0}, {"stt", F_MEM, 0x27, 0},
-  {"addl", F_OPR, 0x10, 0x00}, {"s4addl", F_OPR, 0x10, 0x02}, {"s8addl", F_OPR, 0x10, 0x12},
-  {"subl", F_OPR, 0x10, 0x09}, {"s4subl", F_OPR, 0x10, 0x0B}, {"s8subl", F_OPR, 0x10, 0x1B},
-  {"addq", F_OPR, 0x10, 0x20}, {"s4addq", F_OPR, 0x10, 0x22}, {"s8addq", F_OPR, 0x10, 0x32},
-  {"subq", F_OPR, 0x10, 0x29}, {"s4subq", F_OPR, 0x10, 0x2B}, {"s8subq", F_OPR, 0x10, 0x3B},
-  {"cmpeq", F_OPR, 0x10, 0x2D}, {"cmplt", F_OPR, 0x10, 0x4D}, {"cmple", F_OPR, 0x10, 0x6D},
-  {"cmpult", F_OPR, 0x10, 0x1D}, {"cmpule", F_OPR, 0x10, 0x3D},
-  {"and", F_OPR, 0x11, 0x00}, {"bic", F_OPR, 0x11, 0x08}, {"bis", F_OPR, 0x11, 0x20},
-  {"ornot", F_OPR, 0x11, 0x28}, {"xor", F_OPR, 0x11, 0x40}, {"eqv", F_OPR, 0x11, 0x48},
-  {"sll", F_OPR, 0x12, 0x39}, {"srl", F_OPR, 0x12, 0x34}, {"sra", F_OPR, 0x12, 0x3C}, {"zapnot", F_OPR, 0x12, 0x31},
-  {"mull", F_OPR, 0x13, 0x00}, {"mulq", F_OPR, 0x13, 0x20}, {"umulh", F_OPR, 0x13, 0x30},
-  {"sextb", F_OPR, 0x1C, 0x00}, {"sextw", F_OPR, 0x1C, 0x01}, {"ftoit", F_OPR, 0x1C, 0x70}, {"ftois", F_OPR, 0x1C, 0x78},
-  {"ctlz", F_OPR, 0x1C, 0x32},
-  {"cmoveq", F_CMOV, 0x11, 0x24}, {"cmovne", F_CMOV, 0x11, 0x26}, {"cmovlt", F_CMOV, 0x11, 0x44},
-  {"cmovge", F_CMOV, 0x11, 0x46}, {"cmovle", F_CMOV, 0x11, 0x64}, {"cmovgt", F_CMOV, 0x11, 0x66},
-  {"cmovlbs", F_CMOV, 0x11, 0x14}, {"cmovlbc", F_CMOV, 0x11, 0x16},
-  // function codes with the trap qualifiers: /SU 0x500, /S 0x400, /SVC (chopped) 0x500 | 0x02F
-  {"adds/su", F_FOP, 0x16, 0x580}, {"subs/su", F_FOP, 0x16, 0x581}, {"muls/su", F_FOP, 0x16, 0x582},
-  {"divs/su", F_FOP, 0x16, 0x583}, {"addt/su", F_FOP, 0x16, 0x5A0}, {"subt/su", F_FOP, 0x16, 0x5A1},
-  {"mult/su", F_FOP, 0x16, 0x5A2}, {"divt/su", F_FOP, 0x16, 0x5A3}, {"cmpteq/su", F_FOP, 0x16, 0x5A5},
-  {"cmptlt/su", F_FOP, 0x16, 0x5A6}, {"cmptle/su", F_FOP, 0x16, 0x5A7}, {"cvttq/svc", F_FOP, 0x16, 0x52F},
-  {"cvtqs", F_FOP, 0x16, 0x0BC}, {"cvtqt", F_FOP, 0x16, 0x0BE}, {"cvtts/su", F_FOP, 0x16, 0x5AC},
-  {"cvtst/s", F_FOP, 0x16, 0x6AC}, {"sqrts/su", F_FOP, 0x14, 0x58B}, {"sqrtt/su", F_FOP, 0x14, 0x5AB},
-  {"cpys", F_FOP, 0x17, 0x020}, {"cpysn", F_FOP, 0x17, 0x021},
-  {"itofs", F_FOP, 0x14, 0x004}, {"itoft", F_FOP, 0x14, 0x024},
-  {"beq", F_BR, 0x39, 0}, {"bne", F_BR, 0x3D, 0}, {"blt", F_BR, 0x3A, 0}, {"bge", F_BR, 0x3E, 0},
-  {"ble", F_BR, 0x3B, 0}, {"bgt", F_BR, 0x3F, 0}, {"blbc", F_BR, 0x38, 0}, {"blbs", F_BR, 0x3C, 0},
-  {"fbeq", F_BR, 0x31, 0}, {"fbne", F_BR, 0x35, 0},
-  {"trapb", F_MISC, 0x18, 0x0000},
-  {"mov", F_P, 0, 0}, {"fmov", F_P, 0, 0}, {"entry", F_P, 0, 0}, {"ret", F_P, 0, 0}, {"br", F_P, 0, 0},
-  {"bsr", F_P, 0, 0}, {"jsr", F_P, 0, 0}, {"jmp", F_P, 0, 0}, {"la", F_P, 0, 0}, {"laf", F_P, 0, 0},
-  {"gp", F_P, 0, 0}, {"lab", F_P, 0, 0}, {"callsys", F_P, 0, 0}, {"fset", F_P, 0, 0}, {"ufloat", F_P, 0, 0},
-  {"keep", F_P, 0, 0},
+    {"lda", F_MEM, 0x08, 0},
+    {"ldah", F_MEM, 0x09, 0},
+    {"ldbu", F_MEM, 0x0A, 0},
+    {"ldwu", F_MEM, 0x0C, 0},
+    {"ldl", F_MEM, 0x28, 0},
+    {"ldq", F_MEM, 0x29, 0},
+    {"lds", F_MEM, 0x22, 0},
+    {"ldt", F_MEM, 0x23, 0},
+    {"stb", F_MEM, 0x0E, 0},
+    {"stw", F_MEM, 0x0D, 0},
+    {"stl", F_MEM, 0x2C, 0},
+    {"stq", F_MEM, 0x2D, 0},
+    {"sts", F_MEM, 0x26, 0},
+    {"stt", F_MEM, 0x27, 0},
+    {"addl", F_OPR, 0x10, 0x00},
+    {"s4addl", F_OPR, 0x10, 0x02},
+    {"s8addl", F_OPR, 0x10, 0x12},
+    {"subl", F_OPR, 0x10, 0x09},
+    {"s4subl", F_OPR, 0x10, 0x0B},
+    {"s8subl", F_OPR, 0x10, 0x1B},
+    {"addq", F_OPR, 0x10, 0x20},
+    {"s4addq", F_OPR, 0x10, 0x22},
+    {"s8addq", F_OPR, 0x10, 0x32},
+    {"subq", F_OPR, 0x10, 0x29},
+    {"s4subq", F_OPR, 0x10, 0x2B},
+    {"s8subq", F_OPR, 0x10, 0x3B},
+    {"cmpeq", F_OPR, 0x10, 0x2D},
+    {"cmplt", F_OPR, 0x10, 0x4D},
+    {"cmple", F_OPR, 0x10, 0x6D},
+    {"cmpult", F_OPR, 0x10, 0x1D},
+    {"cmpule", F_OPR, 0x10, 0x3D},
+    {"and", F_OPR, 0x11, 0x00},
+    {"bic", F_OPR, 0x11, 0x08},
+    {"bis", F_OPR, 0x11, 0x20},
+    {"ornot", F_OPR, 0x11, 0x28},
+    {"xor", F_OPR, 0x11, 0x40},
+    {"eqv", F_OPR, 0x11, 0x48},
+    {"sll", F_OPR, 0x12, 0x39},
+    {"srl", F_OPR, 0x12, 0x34},
+    {"sra", F_OPR, 0x12, 0x3C},
+    {"zapnot", F_OPR, 0x12, 0x31},
+    {"mull", F_OPR, 0x13, 0x00},
+    {"mulq", F_OPR, 0x13, 0x20},
+    {"umulh", F_OPR, 0x13, 0x30},
+    {"sextb", F_OPR, 0x1C, 0x00},
+    {"sextw", F_OPR, 0x1C, 0x01},
+    {"ftoit", F_OPR, 0x1C, 0x70},
+    {"ftois", F_OPR, 0x1C, 0x78},
+    {"ctlz", F_OPR, 0x1C, 0x32},
+    {"cmoveq", F_CMOV, 0x11, 0x24},
+    {"cmovne", F_CMOV, 0x11, 0x26},
+    {"cmovlt", F_CMOV, 0x11, 0x44},
+    {"cmovge", F_CMOV, 0x11, 0x46},
+    {"cmovle", F_CMOV, 0x11, 0x64},
+    {"cmovgt", F_CMOV, 0x11, 0x66},
+    {"cmovlbs", F_CMOV, 0x11, 0x14},
+    {"cmovlbc", F_CMOV, 0x11, 0x16},
+    // function codes with the trap qualifiers: /SU 0x500, /S 0x400, /SVC (chopped) 0x500 | 0x02F
+    {"adds/su", F_FOP, 0x16, 0x580},
+    {"subs/su", F_FOP, 0x16, 0x581},
+    {"muls/su", F_FOP, 0x16, 0x582},
+    {"divs/su", F_FOP, 0x16, 0x583},
+    {"addt/su", F_FOP, 0x16, 0x5A0},
+    {"subt/su", F_FOP, 0x16, 0x5A1},
+    {"mult/su", F_FOP, 0x16, 0x5A2},
+    {"divt/su", F_FOP, 0x16, 0x5A3},
+    {"cmpteq/su", F_FOP, 0x16, 0x5A5},
+    {"cmptlt/su", F_FOP, 0x16, 0x5A6},
+    {"cmptle/su", F_FOP, 0x16, 0x5A7},
+    {"cvttq/svc", F_FOP, 0x16, 0x52F},
+    {"cvtqs", F_FOP, 0x16, 0x0BC},
+    {"cvtqt", F_FOP, 0x16, 0x0BE},
+    {"cvtts/su", F_FOP, 0x16, 0x5AC},
+    {"cvtst/s", F_FOP, 0x16, 0x6AC},
+    {"sqrts/su", F_FOP, 0x14, 0x58B},
+    {"sqrtt/su", F_FOP, 0x14, 0x5AB},
+    {"cpys", F_FOP, 0x17, 0x020},
+    {"cpysn", F_FOP, 0x17, 0x021},
+    {"itofs", F_FOP, 0x14, 0x004},
+    {"itoft", F_FOP, 0x14, 0x024},
+    {"beq", F_BR, 0x39, 0},
+    {"bne", F_BR, 0x3D, 0},
+    {"blt", F_BR, 0x3A, 0},
+    {"bge", F_BR, 0x3E, 0},
+    {"ble", F_BR, 0x3B, 0},
+    {"bgt", F_BR, 0x3F, 0},
+    {"blbc", F_BR, 0x38, 0},
+    {"blbs", F_BR, 0x3C, 0},
+    {"fbeq", F_BR, 0x31, 0},
+    {"fbne", F_BR, 0x35, 0},
+    {"trapb", F_MISC, 0x18, 0x0000},
+    {"mov", F_P, 0, 0},
+    {"fmov", F_P, 0, 0},
+    {"entry", F_P, 0, 0},
+    {"ret", F_P, 0, 0},
+    {"br", F_P, 0, 0},
+    {"bsr", F_P, 0, 0},
+    {"jsr", F_P, 0, 0},
+    {"jmp", F_P, 0, 0},
+    {"la", F_P, 0, 0},
+    {"laf", F_P, 0, 0},
+    {"gp", F_P, 0, 0},
+    {"lab", F_P, 0, 0},
+    {"callsys", F_P, 0, 0},
+    {"fset", F_P, 0, 0},
+    {"ufloat", F_P, 0, 0},
+    {"keep", F_P, 0, 0},
 };
 
 static const char* intNames[32] = {
-  "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4", "s5", "fp",
-  "a0", "a1", "a2", "a3", "a4", "a5", "t8", "t9", "t10", "t11", "ra", "pv", "at", "gp", "sp", "zero",
+    "v0",
+    "t0",
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    "t6",
+    "t7",
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5",
+    "fp",
+    "a0",
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5",
+    "t8",
+    "t9",
+    "t10",
+    "t11",
+    "ra",
+    "pv",
+    "at",
+    "gp",
+    "sp",
+    "zero",
 };
 
 bool Alpha::enableExt(std::string_view name) {
   bool all = name == "all";
   // FIX: square root, moves between the register files
-  if (all || name == "fix") { ext |= EXT_FIX; features |= FT_FSQRT | FT_FMOVE; }
+  if (all || name == "fix") {
+    ext |= EXT_FIX;
+    features |= FT_FSQRT | FT_FMOVE;
+  }
   // CIX: ctlz (ctpop and cttz, and MVI's byte vector min and max, wait for
   // IR operations)
-  if (all || name == "cix") { ext |= EXT_CIX; features |= FT_CLZ; }
+  if (all || name == "cix") {
+    ext |= EXT_CIX;
+    features |= FT_CLZ;
+  }
   if (all || name == "mvi") ext |= EXT_MVI;
   return all || name == "fix" || name == "cix" || name == "mvi";
 }
@@ -82,18 +189,21 @@ Alpha::Alpha() {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
-  shAdd = 0xc;  // s4addq, s8addq
+  shAdd = 0xc;                              // s4addq, s8addq
   features = FT_MUL | FT_SELECT | FT_FDIV;  // EV56: no division, FIX adds sqrt and register moves
-  elfAbs32 = 1;     // R_ALPHA_REFLONG
-  elfAbsWord = 2;   // R_ALPHA_REFQUAD
-  elfRelative = 27; // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
-  hashEnt = 8;      // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
+  elfAbs32 = 1;                             // R_ALPHA_REFLONG
+  elfAbsWord = 2;                           // R_ALPHA_REFQUAD
+  elfRelative = 27;                         // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
+  hashEnt = 8;                              // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
   baseAddr = 0x120000000;
   // temporaries, v0, the arguments last first, then the callee saved
   static const u32 order[] = {1, 2, 3, 4, 5, 6, 7, 8, 24, 25, 27, 0, 21, 20, 19, 18, 17, 16,
                               9, 10, 11, 12, 13, 14, 15};
-  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r : order) {
+    ri.order[RC_INT].push(r);
+    ri.allocatable.set(r);
+  }
   for (u32 r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27}) ri.callerSaved.set(r);
   for (u32 r = S0; r <= S6; r++) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = T8;
@@ -101,7 +211,10 @@ Alpha::Alpha() {
   // $f28 is the emitter's, $f29 and $f30 the spill scratch, $f31 zero
   static const u32 forder[] = {10, 11, 12, 13, 14, 15, 22, 23, 24, 25, 26, 27, 1, 0, 21, 20, 19, 18, 17, 16,
                                2, 3, 4, 5, 6, 7, 8, 9};
-  for (u32 r : forder) { ri.order[RC_FP].push(F0 + r); ri.allocatable.set(F0 + r); }
+  for (u32 r : forder) {
+    ri.order[RC_FP].push(F0 + r);
+    ri.allocatable.set(F0 + r);
+  }
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
     if (r >= 2 && r <= 9) ri.calleeSaved.set(F0 + r);
@@ -120,7 +233,8 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) defs.push(maskReg(k));
     break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1) uses.push(maskReg(k));
     for (u32 k = 0; k < 16; k++)
@@ -200,7 +314,10 @@ void Alpha::trapShadows(MFunc& f) {
       open = false;
     };
     for (MInst m : b.insts) {
-      if ((m.flags & MF_DBG) || m.op == OP_TABLE) { out.push(m); continue; }
+      if ((m.flags & MF_DBG) || m.op == OP_TABLE) {
+        out.push(m);
+        continue;
+      }
       bool clob = false;
       uses.clear();
       defs.clear();
@@ -215,11 +332,17 @@ void Alpha::trapShadows(MFunc& f) {
           memUsed |= isLoad(m.op);
           for (u32 d : defs) conflict |= used.has(d);
           conflict |= isStore(m.op) && memUsed;
-          if (!conflict) { out.push(m); continue; }
+          if (!conflict) {
+            out.push(m);
+            continue;
+          }
         }
         close(m);
       }
-      if (!traps(m.op)) { out.push(m); continue; }
+      if (!traps(m.op)) {
+        out.push(m);
+        continue;
+      }
       if (m.r[0] == m.r[1] || m.r[0] == m.r[2]) {
         MInst c = mMV(m.r[0], FTMP);
         c.op = P_FMV;
@@ -252,7 +375,10 @@ void Alpha::finalize(MFunc& f) {
     u32 k = 0;
     for (u32 j = 0; j < b.insts.n; j++) {
       const MInst& m = b.insts[j];
-      if (m.op != P_KEEP) { b.insts[k++] = m; continue; }
+      if (m.op != P_KEEP) {
+        b.insts[k++] = m;
+        continue;
+      }
       while (k && b.insts[k - 1].op == LDT && (b.insts[k - 1].flags & MF_FRAME) &&
              (b.insts[k - 1].r[0] == FS0 || b.insts[k - 1].r[0] == FS1))
         k--;
@@ -263,10 +389,16 @@ void Alpha::finalize(MFunc& f) {
   // then the slots
   i64 off = alignUp(f.outArgs, 8);
   i64 raOff = -1;
-  if (f.hasCalls) { raOff = off; off += 8; }
+  if (f.hasCalls) {
+    raOff = off;
+    off += 8;
+  }
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      saved.push(std::make_pair(r, off));
+      off += 8;
+    }
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
     s.offset = off;
@@ -359,7 +491,10 @@ struct AlphaEmitter : Emitter {
         b32(mem(in.opc, ra, t, 0));
         break;
       }
-      if (fits16(m.imm)) { b32(mem(in.opc, ra, rb, m.imm)); break; }
+      if (fits16(m.imm)) {
+        b32(mem(in.opc, ra, rb, m.imm));
+        break;
+      }
       i64 hi, lo;
       if (m.op == LDAH || !hiLo(m.imm, hi, lo)) fatal("internal: displacement %lld out of range", (long long)m.imm);
       b32(mem(OP_LDAH, t, rb, hi));
@@ -379,7 +514,10 @@ struct AlphaEmitter : Emitter {
     case F_FOP: b32(opr(in.opc, ieee || !traps(m.op) ? in.fn : in.fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
     case F_BR: {
       i64 d = dest(m) - here;
-      if (st == 0) { b32(bra(in.opc, m.r[0], (d - 4) >> 2)); break; }
+      if (st == 0) {
+        b32(bra(in.opc, m.r[0], (d - 4) >> 2));
+        break;
+      }
       b32(bra(info[BEQ + ((m.op - BEQ) ^ 1)].opc, m.r[0], 4));
       longJump(d - 4);
       break;
@@ -403,7 +541,8 @@ struct AlphaEmitter : Emitter {
         break;
       case P_CALLR: b32(jmp(1, RA, m.r[0], 0)); break;
       case P_JR: b32(jmp(0, ZERO, m.r[0], 0)); break;
-      case P_LA: case P_LAF:
+      case P_LA:
+      case P_LAF:
         reloc(REL_GPREL_PAIR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(mem(OP_LDAH, m.r[0], m.r[1], 0));
         b32(mem(OP_LDA, m.r[0], m.r[0], 0));
@@ -437,7 +576,7 @@ struct AlphaEmitter : Emitter {
     }
   }
 };
-} // namespace
+}  // namespace
 
 void Alpha::emit(MFunc& f, Obj& o) {
   AlphaEmitter e(f, o, ieee);
@@ -448,7 +587,7 @@ void Alpha::emit(MFunc& f, Obj& o) {
 void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
   if (args) {
-    put32(o.text, mem(0x29, A0, SP, 0));      // ldq a0, 0(sp): argc
+    put32(o.text, mem(0x29, A0, SP, 0));        // ldq a0, 0(sp): argc
     put32(o.text, mem(OP_LDA, A0 + 1, SP, 8));  // lda a1, 8(sp): argv
   }
   o.relocs.push(Reloc{o.text.n, REL_BRADDR, RS_FUNC, mainIdx, 0});
@@ -484,7 +623,10 @@ const char* Alpha::opName(u16 op) { return info[op].name; }
 
 const char* Alpha::regName(u32 r, char* buf) {
   if (r < 32) return intNames[r];
-  if (r < 64) { snprintf(buf, 16, "$f%u", r - F0); return buf; }
+  if (r < 64) {
+    snprintf(buf, 16, "$f%u", r - F0);
+    return buf;
+  }
   snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
@@ -499,12 +641,18 @@ u8 Alpha::symKind(u16 op) {
 // BRADDR for bsr; GPDISP from the ldah to its lda 4 bytes on; the gp
 // relative pair of ldah and lda (or the access)
 void Alpha::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_BRADDR) { out.push(ElfReloc{r.off, 7, 0, false}); return; }
-  if (r.kind == REL_GPDISP) { out.push(ElfReloc{r.off, 6, 4, false}); return; }
+  if (r.kind == REL_BRADDR) {
+    out.push(ElfReloc{r.off, 7, 0, false});
+    return;
+  }
+  if (r.kind == REL_GPDISP) {
+    out.push(ElfReloc{r.off, 6, 4, false});
+    return;
+  }
   out.push(ElfReloc{r.off, 17, 0, false});
   out.push(ElfReloc{r.off + 4, 18, 0, false});
 }
 
-} // namespace alpha
+}  // namespace alpha
 
 Target* targetAlpha() { return new alpha::Alpha(); }

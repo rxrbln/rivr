@@ -8,35 +8,205 @@
 namespace arm {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "orr", "eor", "orn", "mul", "sdiv", "udiv", "lslv", "lsrv", "asrv", "rorv", "rorvw", "umulh",
-  "addi", "subi", "ubfm", "sbfm", "extr", "rev", "revw", "rev16w", "rbit", "clz", "addlsl", "madd", "msub", "movz", "movn", "movk", "cmp", "cmpi", "cset", "csel",
-  "ldrb", "ldrh", "ldrw", "ldrx", "ldrsb", "ldrsh", "ldrsw", "strb", "strh", "strw", "strx",
-  "ldrs", "ldrd", "strs", "strd", "ldrq", "strq", "fadd", "fsub", "fmul", "fdiv", "fneg", "fsqrt", "fabs", "fcsel", "fmadd", "fcmp", "fcvt",
-  "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fmov.fx", "fmov.xf",
-  "b.cc", "cbnz", "cbz", "svc",
-  "add.v", "sub.v", "mul.v", "and.v", "orr.v", "eor.v", "fadd.v", "fsub.v", "fmul.v", "fdiv.v",
-  "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
-  "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
-  "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v", "cmgt.v", "cmpgt.z", "red.z", "index.z",
-  "ldseg.v", "stseg.v", "ldsegl.v", "stsegl.v", "ldseg.z", "stseg.z", "unpk.z", "uzp1.z",
-  "adr", "br", "blr", "laf",
-  "mov", "la", "b", "bl", "ret", "entry", "fmov",
+    "add",
+    "sub",
+    "and",
+    "orr",
+    "eor",
+    "orn",
+    "mul",
+    "sdiv",
+    "udiv",
+    "lslv",
+    "lsrv",
+    "asrv",
+    "rorv",
+    "rorvw",
+    "umulh",
+    "addi",
+    "subi",
+    "ubfm",
+    "sbfm",
+    "extr",
+    "rev",
+    "revw",
+    "rev16w",
+    "rbit",
+    "clz",
+    "addlsl",
+    "madd",
+    "msub",
+    "movz",
+    "movn",
+    "movk",
+    "cmp",
+    "cmpi",
+    "cset",
+    "csel",
+    "ldrb",
+    "ldrh",
+    "ldrw",
+    "ldrx",
+    "ldrsb",
+    "ldrsh",
+    "ldrsw",
+    "strb",
+    "strh",
+    "strw",
+    "strx",
+    "ldrs",
+    "ldrd",
+    "strs",
+    "strd",
+    "ldrq",
+    "strq",
+    "fadd",
+    "fsub",
+    "fmul",
+    "fdiv",
+    "fneg",
+    "fsqrt",
+    "fabs",
+    "fcsel",
+    "fmadd",
+    "fcmp",
+    "fcvt",
+    "scvtf",
+    "ucvtf",
+    "fcvtzs",
+    "fcvtzu",
+    "fmov.fx",
+    "fmov.xf",
+    "b.cc",
+    "cbnz",
+    "cbz",
+    "svc",
+    "add.v",
+    "sub.v",
+    "mul.v",
+    "and.v",
+    "orr.v",
+    "eor.v",
+    "fadd.v",
+    "fsub.v",
+    "fmul.v",
+    "fdiv.v",
+    "not.v",
+    "neg.v",
+    "fneg.v",
+    "shl.v",
+    "ushr.v",
+    "sshr.v",
+    "sri.v",
+    "dup.v",
+    "dup.ve",
+    "cmeq.v",
+    "uminv.v",
+    "shrn.v",
+    "whilelt",
+    "ptrue",
+    "cntp",
+    "cnt.v",
+    "ld1",
+    "st1",
+    "add.z",
+    "sub.z",
+    "and.z",
+    "orr.z",
+    "eor.z",
+    "fadd.z",
+    "fsub.z",
+    "fmul.z",
+    "not.z",
+    "neg.z",
+    "fneg.z",
+    "mul.z",
+    "fdiv.z",
+    "movprfx",
+    "lsl.z",
+    "lsr.z",
+    "asr.z",
+    "dup.z",
+    "dup.ze",
+    "cmpeq.z",
+    "all.z",
+    "first.z",
+    "loaded.z",
+    "rdffr",
+    "test.z",
+    "firstc.z",
+    "setffr",
+    "ldff1",
+    "sri.z",
+    "xar.z",
+    "ldr.n",
+    "str.n",
+    "xtl.v",
+    "xtn.v",
+    "cmgt.v",
+    "cmpgt.z",
+    "red.z",
+    "index.z",
+    "ldseg.v",
+    "stseg.v",
+    "ldsegl.v",
+    "stsegl.v",
+    "ldseg.z",
+    "stseg.z",
+    "unpk.z",
+    "uzp1.z",
+    "adr",
+    "br",
+    "blr",
+    "laf",
+    "mov",
+    "la",
+    "b",
+    "bl",
+    "ret",
+    "entry",
+    "fmov",
 };
 
 // R-form base opcodes, rd | rn << 5 | rm << 16
 static const u32 rOps[] = {
-  0x8B000000, 0xCB000000, 0x8A000000, 0xAA000000, 0xCA000000, 0xAA200000, 0x9B007C00,
-  0x9AC00C00, 0x9AC00800, 0x9AC02000, 0x9AC02400, 0x9AC02800, 0x9AC02C00, 0x1AC02C00,
+    0x8B000000,
+    0xCB000000,
+    0x8A000000,
+    0xAA000000,
+    0xCA000000,
+    0xAA200000,
+    0x9B007C00,
+    0x9AC00C00,
+    0x9AC00800,
+    0x9AC02000,
+    0x9AC02400,
+    0x9AC02800,
+    0x9AC02C00,
+    0x1AC02C00,
 };
 
 // load/store: unsigned scaled immediate opcode and access size
-static const struct { u32 op, size; } lsOps[] = {
-  {0x39400000, 1}, {0x79400000, 2}, {0xB9400000, 4}, {0xF9400000, 8},
-  {0x39800000, 1}, {0x79800000, 2}, {0xB9800000, 4},
-  {0x39000000, 1}, {0x79000000, 2}, {0xB9000000, 4}, {0xF9000000, 8},
-  {0xBD400000, 4}, {0xFD400000, 8}, {0xBD000000, 4}, {0xFD000000, 8},
-  {0x3DC00000, 16}, {0x3D800000, 16},
+static const struct {
+  u32 op, size;
+} lsOps[] = {
+    {0x39400000, 1},
+    {0x79400000, 2},
+    {0xB9400000, 4},
+    {0xF9400000, 8},
+    {0x39800000, 1},
+    {0x79800000, 2},
+    {0xB9800000, 4},
+    {0x39000000, 1},
+    {0x79000000, 2},
+    {0xB9000000, 4},
+    {0xF9000000, 8},
+    {0xBD400000, 4},
+    {0xFD400000, 8},
+    {0xBD000000, 4},
+    {0xFD000000, 8},
+    {0x3DC00000, 16},
+    {0x3D800000, 16},
 };
 
 // 5-bit register field: XZR and SP are 31, v0..v31 live at 64..95
@@ -47,7 +217,7 @@ ARM::ARM() {
   name = "arm64";
   dwarfSP = 31;
   dwarfRA = 30;
-  elfMachine = 183; // EM_AARCH64
+  elfMachine = 183;  // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
@@ -60,14 +230,17 @@ ARM::ARM() {
   vec.splatLocal = true;
   for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
-  elfAbs32 = 258;   // R_AARCH64_ABS32
-  elfAbsWord = 257; // R_AARCH64_ABS64
+  elfAbs32 = 258;      // R_AARCH64_ABS32
+  elfAbsWord = 257;    // R_AARCH64_ABS64
   elfRelative = 1027;  // R_AARCH64_RELATIVE
   pageSize = 0x10000;
   baseAddr = 0x400000;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
-  for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
+  for (u32 r : order) {
+    ri.order[RC_INT].push(r);
+    ri.allocatable.set(r);
+  }
   for (u32 r = 0; r <= 17; r++) ri.callerSaved.set(r);
   for (u32 r = 19; r <= 28; r++) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = X16;
@@ -94,18 +267,26 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
   case P_ENTRY:
     for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1) defs.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
+      if (m.aux >> k & 1) defs.push(k == 16 ? X8 : k < 8 ? X0 + k
+                                                         : V0 + k - 8);
     break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k : V0 + k - 8);
+      if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k
+                                                         : V0 + k - 8);
     // results: x0-x7, v0-v7
     for (u32 k = 0; k < 8; k++) defs.push(X0 + k);
     for (u32 k = 0; k < 8; k++) defs.push(V0 + k);
     clobber = true;
     break;
   // structures in v28..: loads define them (lane loads keep the other lanes), stores read them
-  case VLDSEG: case ZLDSEG: case VLDSEGL: case VSTSEG: case ZSTSEG: case VSTSEGL:
+  case VLDSEG:
+  case ZLDSEG:
+  case VLDSEGL:
+  case VSTSEG:
+  case ZSTSEG:
+  case VSTSEGL:
     for (u32 k = 0; k < (u32)m.imm; k++) {
       if (m.op == VLDSEG || m.op == ZLDSEG || m.op == VLDSEGL) defs.push(V0 + 28 + k);
       if (m.op != VLDSEG && m.op != ZLDSEG) uses.push(V0 + 28 + k);
@@ -177,9 +358,15 @@ void ARM::finalize(MFunc& f) {
   off = alignUp(off, 8);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { saved.push(std::make_pair(r, off)); off += 8; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      saved.push(std::make_pair(r, off));
+      off += 8;
+    }
   i64 lrOff = -1;
-  if (f.hasCalls) { lrOff = off; off += 8; }
+  if (f.hasCalls) {
+    lrOff = off;
+    off += 8;
+  }
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -222,7 +409,9 @@ struct A64Emitter : Emitter {
   // loops start a 32-byte fetch block
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
-  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 4) b32(0xD503201F); }
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 4) b32(0xD503201F);
+  }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ; }
@@ -240,13 +429,17 @@ struct A64Emitter : Emitter {
 
   void li(u32 rd, u64 v) {
     liGen(v, [&](u16 op, u32 imm, u32 hw) {
-      u32 base = op == MOVZ ? 0xD2800000 : op == MOVN ? 0x92800000 : 0xF2800000;
+      u32 base = op == MOVZ ? 0xD2800000 : op == MOVN ? 0x92800000
+                                                      : 0xF2800000;
       b32(base | hw << 21 | imm << 5 | rd);
     });
   }
 
   void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false) {
-    if (v < 0) { v = -v; sub = !sub; }
+    if (v < 0) {
+      v = -v;
+      sub = !sub;
+    }
     u32 base = (sub ? 0xD1000000 : 0x91000000) & (w32 ? 0x7fffffffu : ~0u);
     if (v < 4096) b32(base | (u32)v << 10 | rn << 5 | rd);
     else if (!(v & 0xfff) && (v >> 12) < 4096) b32(base | 1u << 22 | (u32)(v >> 12) << 10 | rn << 5 | rd);
@@ -282,34 +475,56 @@ struct A64Emitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     switch (m.op) {
-    case ADD: case SUB: case AND: case ORR: case EOR: case ORN: case MUL:
-    case SDIV: case UDIV: case LSLV: case LSRV: case ASRV: case RORV: case RORVW:
+    case ADD:
+    case SUB:
+    case AND:
+    case ORR:
+    case EOR:
+    case ORN:
+    case MUL:
+    case SDIV:
+    case UDIV:
+    case LSLV:
+    case LSRV:
+    case ASRV:
+    case RORV:
+    case RORVW:
       b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case UMULH: b32(0x9BC07C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case ADDI: case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
-    case UBFM: case SBFM:
-      b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000 : 0x93400000) |
+    case ADDI:
+    case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
+    case UBFM:
+    case SBFM:
+      b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000
+                                                                           : 0x93400000) |
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
-    case MADD: case MSUB:
+    case MADD:
+    case MSUB:
       b32(((m.op == MSUB ? 0x9B008000u : 0x9B000000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 |
           E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case ADDLSL: b32(0x8B000000 | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case REV: case REVW: case REV16W: {
+    case REV:
+    case REVW:
+    case REV16W: {
       static const u32 base[] = {0xDAC00C00, 0x5AC00800, 0x5AC00400};
       b32(base[m.op - REV] | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    case RBIT: case CLZ: b32((m.op == RBIT ? 0xDAC00000 : 0xDAC01000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case RBIT:
+    case CLZ: b32((m.op == RBIT ? 0xDAC00000 : 0xDAC01000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {
       u32 n = E(m.r[1]);
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | n << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
       break;
     }
-    case MOVZ: case MOVN: case MOVK: {
-      u32 base = m.op == MOVZ ? 0xD2800000 : m.op == MOVN ? 0x92800000 : 0xF2800000;
+    case MOVZ:
+    case MOVN:
+    case MOVK: {
+      u32 base = m.op == MOVZ ? 0xD2800000 : m.op == MOVN ? 0x92800000
+                                                          : 0xF2800000;
       b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));
       break;
     }
@@ -321,13 +536,36 @@ struct A64Emitter : Emitter {
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case LDRB: case LDRH: case LDRW: case LDRX: case LDRSB: case LDRSH: case LDRSW:
-    case STRB: case STRH: case STRW: case STRX:
-    case LDRS: case LDRD: case STRS: case STRD: case LDRQ: case STRQ:
+    case LDRB:
+    case LDRH:
+    case LDRW:
+    case LDRX:
+    case LDRSB:
+    case LDRSH:
+    case LDRSW:
+    case STRB:
+    case STRH:
+    case STRW:
+    case STRX:
+    case LDRS:
+    case LDRD:
+    case STRS:
+    case STRD:
+    case LDRQ:
+    case STRQ:
       ldst(m);
       break;
     // NEON, Q = 1
-    case VADD: case VSUB: case VMUL: case VAND: case VORR: case VEOR: case VFADD: case VFSUB: case VFMUL: case VFDIV: {
+    case VADD:
+    case VSUB:
+    case VMUL:
+    case VAND:
+    case VORR:
+    case VEOR:
+    case VFADD:
+    case VFSUB:
+    case VFMUL:
+    case VFDIV: {
       static const u32 base[] = {0x4E208400, 0x6E208400, 0x4E209C00, 0x4E201C00, 0x4EA01C00, 0x6E201C00,
                                  0x4E20D400, 0x4EA0D400, 0x6E20DC00, 0x6E20FC00};
       u32 k = m.op - VADD, sz = k >= 3 && k <= 5 ? 0 : (u32)m.imm << 22;
@@ -354,7 +592,8 @@ struct A64Emitter : Emitter {
     case CNTP: b32(0x25208000 | (u32)m.imm << 22 | E(m.r[0])); break;
     // imm: log2 memory bytes, log2 lane bytes << 2, signed << 4; loads by
     // dtype (ld1b to ld1d, ld1sb to ld1sw), stores by both sizes
-    case ZLD1: case ZST1: {
+    case ZLD1:
+    case ZST1: {
       static const u8 udt[4][4] = {{0, 1, 2, 3}, {0, 5, 6, 7}, {0, 0, 10, 11}, {0, 0, 0, 15}};
       static const u8 sdt[4][4] = {{0, 14, 13, 12}, {0, 0, 9, 8}, {0, 0, 0, 4}, {0, 0, 0, 0}};
       bool st = m.op == ZST1;
@@ -364,29 +603,35 @@ struct A64Emitter : Emitter {
       else b32(f | (st ? 0xE000u : 0xA000u) | rn << 5 | zt);
       break;
     }
-    case VLDN: case VSTN: {
+    case VLDN:
+    case VSTN: {
       static const u32 ld[4] = {0x3D400000, 0x7D400000, 0xBD400000, 0xFD400000};
       static const u32 sto[4] = {0x3D000000, 0x7D000000, 0xBD000000, 0xFD000000};
-      u32 k = m.aux == 1 ? 0 : m.aux == 2 ? 1 : m.aux == 4 ? 2 : 3;
+      u32 k = m.aux == 1 ? 0 : m.aux == 2 ? 1
+                           : m.aux == 4   ? 2
+                                          : 3;
       ldst(m, (m.op == VSTN ? sto : ld)[k], m.aux, m.op == VSTN);
       break;
     }
     // ld2-4/st2-4 into v28..: opcodes 1000, 0100, 0000
-    case VLDSEG: case VSTSEG: {
+    case VLDSEG:
+    case VSTSEG: {
       static const u32 opc[5] = {0, 0, 0x8000, 0x4000, 0};
       b32((m.op == VLDSEG ? 0x0C400000u : 0x0C000000u) | (m.aux >> 2 & 1) << 30 | opc[m.imm] | (m.aux & 3) << 10 | E(m.r[0]) << 5 | 28);
       break;
     }
     // one structure into lane aux >> 2, post-indexed by its bytes: opcode
     // size class << 1 | (3 or 4 fields), R for 2 or 4 fields; the lane in Q:S:size
-    case VLDSEGL: case VSTSEGL: {
+    case VLDSEGL:
+    case VSTSEGL: {
       u32 s = m.aux & 3, l = m.aux >> 2, n = (u32)m.imm, ix = l << s;
       u32 f = (m.op == VLDSEGL ? 0x0DDF0000u : 0x0D9F0000u) | (n % 2 == 0 ? 1u << 21 : 0u) | (s << 1 | (n >= 3)) << 13;
       b32(f | (ix >> 3) << 30 | (ix >> 2 & 1) << 12 | (ix & 3) << 10 | E(m.r[m.nd]) << 5 | 28);
       break;
     }
     // [xn, xm, lsl #size] (index) or [xn, #0]; governed by p0 or p1
-    case ZLDSEG: case ZSTSEG: {
+    case ZLDSEG:
+    case ZSTSEG: {
       bool st = m.op == ZSTSEG;
       u32 f = (st ? 0xE4000000u : 0xA4000000u) | (m.aux & 3) << 23 | ((u32)m.imm - 1) << 21 | (m.aux >> 2) << 10 | E(m.r[0]) << 5 | 28;
       if (m.index) b32(f | (st ? 0x6000u : 0xC000u) | E(m.r[m.index]) << 16);
@@ -408,20 +653,32 @@ struct A64Emitter : Emitter {
       b32(0x24008011 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
       b32(0x05111FE0 | (u32)m.imm << 22 | E(m.r[0]));
       break;
-    case ZADD: case ZSUB: case ZAND: case ZORR: case ZEOR: case ZFADD: case ZFSUB: case ZFMUL: {
+    case ZADD:
+    case ZSUB:
+    case ZAND:
+    case ZORR:
+    case ZEOR:
+    case ZFADD:
+    case ZFSUB:
+    case ZFMUL: {
       static const u32 base[] = {0x04200000, 0x04200400, 0x04203000, 0x04603000, 0x04A03000, 0x65000000, 0x65000400, 0x65000800};
       u32 k = m.op - ZADD, sz = k >= 2 && k <= 4 ? 0 : (u32)m.imm << 22;
       b32(base[k] | sz | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    case ZNOT: case ZNEG: case ZFNEG: {
+    case ZNOT:
+    case ZNEG:
+    case ZFNEG: {
       static const u32 base[] = {0x041EA000, 0x0417A000, 0x041DA000};
       b32(base[m.op - ZNOT] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    case ZMUL: case ZFDIV: b32((m.op == ZMUL ? 0x04100000 : 0x658D8000) | (u32)m.imm << 22 | E(m.r[2]) << 5 | E(m.r[0])); break;
+    case ZMUL:
+    case ZFDIV: b32((m.op == ZMUL ? 0x04100000 : 0x658D8000) | (u32)m.imm << 22 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case MOVPRFX: b32(0x0420BC00 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case ZLSL: case ZLSR: case ZASR: {
+    case ZLSL:
+    case ZLSR:
+    case ZASR: {
       static const u32 base[] = {0x04209C00, 0x04209400, 0x04209000};
       u32 v = m.op == ZLSL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm;
       b32(base[m.op - ZLSL] | (v >> 5) << 22 | (v & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
@@ -452,7 +709,8 @@ struct A64Emitter : Emitter {
       break;
     case ZRDFFR: b32(0x2518F000); break;
     // cmpeq or cmpne p1.T, p0/z, zn, zm [; brkb p1.b, p0/z, p1.b; cntp xd, p0, p1.T]
-    case ZTEST: case ZFIRSTC: {
+    case ZTEST:
+    case ZFIRSTC: {
       u32 x = m.op == ZFIRSTC;
       b32(0x2400A001 | (m.aux ? 0x10u : 0u) | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
       if (x) {
@@ -468,18 +726,23 @@ struct A64Emitter : Emitter {
       break;
     }
     // immediates as for right shifts: 2 * lane bits - count
-    case ZSRI: case ZXAR: {
+    case ZSRI:
+    case ZXAR: {
       u32 v = 2 * m.aux - (u32)m.imm;
       b32((m.op == ZSRI ? 0x4500F000 : 0x04203400) | (v >> 5) << 22 | (v & 31) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     }
-    case FADD: case FSUB: case FMUL: case FDIV: {
+    case FADD:
+    case FSUB:
+    case FMUL:
+    case FDIV: {
       static const u32 base[] = {0x1E202800, 0x1E203800, 0x1E200800, 0x1E201800};
       b32(base[m.op - FADD] | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
     case FNEG: b32(0x1E214000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case FSQRT: case FABS: b32((m.op == FSQRT ? 0x1E21C000u : 0x1E20C000u) | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FSQRT:
+    case FABS: b32((m.op == FSQRT ? 0x1E21C000u : 0x1E20C000u) | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FCSEL:
       b32(0x1E200C00 | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | (u32)(m.imm >> 4) << 12 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -488,7 +751,10 @@ struct A64Emitter : Emitter {
       break;
     case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case SCVTF: case UCVTF: case FCVTZS: case FCVTZU: {
+    case SCVTF:
+    case UCVTF:
+    case FCVTZS:
+    case FCVTZU: {
       static const u32 base[] = {0x9E220000, 0x9E230000, 0x9E380000, 0x9E390000};
       b32(base[m.op - SCVTF] | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -497,23 +763,31 @@ struct A64Emitter : Emitter {
     case FMOV_FX: b32(((m.imm & 3) == 0 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FMOV_XF: b32(((m.imm & 3) == 0 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case P_FMV: b32(0x1E604000 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case BCC: case CBNZ: case CBZ: {
+    case BCC:
+    case CBNZ:
+    case CBZ: {
       i64 d = dest(m) - here;
       auto enc = [&](u16 op, i64 imm, i64 dd) {
         u32 o19 = (u32)((dd >> 2) & 0x7ffff) << 5;
         if (op == BCC) b32(0x54000000 | o19 | (u32)imm);
         else b32((op == CBNZ ? 0xB5000000 : 0xB4000000) | o19 | E(m.r[0]));
       };
-      if (st == 0) { enc(m.op, m.imm, d); break; }
+      if (st == 0) {
+        enc(m.op, m.imm, d);
+        break;
+      }
       // inverted condition skips an unconditional branch
-      enc(m.op == BCC ? BCC : m.op == CBNZ ? CBZ : CBNZ, m.imm ^ 1, 8);
+      enc(m.op == BCC ? BCC : m.op == CBNZ ? CBZ
+                                           : CBNZ,
+          m.imm ^ 1, 8);
       b32(0x14000000 | (u32)(((d - 4) >> 2) & 0x3ffffff));
       break;
     }
     case SVC: b32(0xD4000001); break;
     case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
     case P_CALLR: b32(0xD63F0000 | E(m.r[0]) << 5); break;
-    case P_LA: case P_LAF:
+    case P_LA:
+    case P_LAF:
       reloc(REL_ADRP_ADD, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
       b32(0x90000000 | E(m.r[0]));
       b32(0x91000000 | E(m.r[0]) << 5 | E(m.r[0]));
@@ -535,7 +809,7 @@ struct A64Emitter : Emitter {
     }
   }
 };
-} // namespace
+}  // namespace
 
 void ARM::emit(MFunc& f, Obj& o) {
   A64Emitter e(f, o);
@@ -551,8 +825,8 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
   put32(o.text, 0x94000000);
-  if (!mainRet) put32(o.text, 0xD2800000);    // movz x0, 0
-  put32(o.text, 0xD2800000 | 93 << 5 | X8);   // movz x8, exit
+  if (!mainRet) put32(o.text, 0xD2800000);   // movz x0, 0
+  put32(o.text, 0xD2800000 | 93 << 5 | X8);  // movz x8, exit
   put32(o.text, 0xD4000001);
   o.startSize = o.text.n - o.startOff;
 }
@@ -595,13 +869,16 @@ u8 ARM::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace arm
+}  // namespace arm
 
 Target* targetARM64() { return new arm::ARM(); }
 
 void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_CALL26) { out.push(ElfReloc{r.off, 283, 0, false}); return; }
-  out.push(ElfReloc{r.off, 275, 0, false});      // R_AARCH64_ADR_PREL_PG_HI21
+  if (r.kind == REL_CALL26) {
+    out.push(ElfReloc{r.off, 283, 0, false});
+    return;
+  }
+  out.push(ElfReloc{r.off, 275, 0, false});  // R_AARCH64_ADR_PREL_PG_HI21
   // R_AARCH64_ADD_ABS_LO12_NC, LDST8, 16, 32, 64, 128_ABS_LO12_NC
   static const u32 lo[] = {277, 278, 284, 285, 286, 299};
   out.push(ElfReloc{r.off + 4, lo[r.kind - REL_ADRP_ADD], 0, false});

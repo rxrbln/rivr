@@ -7,7 +7,10 @@
 
 // an operation class's result latency, the cycles its unit stays busy, the
 // cycles it holds the issue stage, the units it issues to (one of the mask)
-struct OpCost { u8 lat, occ, iss; u16 units; };
+struct OpCost {
+  u8 lat, occ, iss;
+  u16 units;
+};
 
 struct CpuModel {
   const char* name;

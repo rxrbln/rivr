@@ -64,7 +64,8 @@ struct Flow {
   Flow(MFunc& fn, Target& t) : f(fn), T(t) {}
 
   bool defined(u32 r) {
-    for (u32 d : defs) if (d == r) return true;
+    for (u32 d : defs)
+      if (d == r) return true;
     return false;
   }
 
@@ -90,7 +91,11 @@ struct Flow {
         if (l.alt[k] != NOREG && gone(l.alt[k])) l.alt[k] = NOREG;
         if (gone(l.r[k])) {
           if (l.alt[k] == NOREG) dead = true;
-          else { l.r[k] = l.alt[k]; l.alt[k] = NOREG; changed = true; }
+          else {
+            l.r[k] = l.alt[k];
+            l.alt[k] = NOREG;
+            changed = true;
+          }
         }
         if (!dead && l.r[k] == cs && cd != cs && l.alt[k] == NOREG) l.alt[k] = cd;
       }
@@ -101,7 +106,10 @@ struct Flow {
 
   void transfer(MBlock& b, Vec<DLoc>& st) {
     for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG) { st[m.sym] = of(m); continue; }
+      if (m.flags & MF_DBG) {
+        st[m.sym] = of(m);
+        continue;
+      }
       kill(m, st, nullptr, true);
       kill(m, st, nullptr, false);
     }
@@ -115,12 +123,18 @@ struct Flow {
       if (!(m.flags & MF_DBG) || dbgPieces(m) != 1 || dbgKind(m, 0) != DK_REG) continue;
       for (u32 j = i; j-- > 0;) {
         const MInst& c = b.insts[j];
-        if (c.flags & MF_DBG) { if (c.sym == m.sym) break; continue; }
+        if (c.flags & MF_DBG) {
+          if (c.sym == m.sym) break;
+          continue;
+        }
         uses.clear();
         defs.clear();
         bool clob;
         T.operands(c, uses, defs, clob);
-        if (!defined(m.r[0])) { if (clob && T.ri.callerSaved.has(m.r[0])) break; continue; }
+        if (!defined(m.r[0])) {
+          if (clob && T.ri.callerSaved.has(m.r[0])) break;
+          continue;
+        }
         u32 d, s;
         if (T.isCopy(c, d, s) && d == m.r[0] && s != d) {
           m.r[0] = s;
@@ -148,7 +162,10 @@ struct Flow {
     out.resize(nb);
     Vec<u8> done;
     done.resize(nb);
-    for (u32 b = 0; b < nb; b++) { in[b].resize(nv); out[b].resize(nv); }
+    for (u32 b = 0; b < nb; b++) {
+      in[b].resize(nv);
+      out[b].resize(nv);
+    }
     for (bool changed = true; changed;) {
       changed = false;
       for (u32 b = 0; b < nb; b++) {
@@ -175,7 +192,11 @@ struct Flow {
         transfer(f.blocks[b], st);
         bool diff = !done[b];
         for (u32 v = 0; v < nv && !diff; v++) diff = !(out[b][v] == st[v]);
-        if (diff) { for (u32 v = 0; v < nv; v++) out[b][v] = st[v]; done[b] = 1; changed = true; }
+        if (diff) {
+          for (u32 v = 0; v < nv; v++) out[b][v] = st[v];
+          done[b] = 1;
+          changed = true;
+        }
       }
     }
     // make the result explicit in the instruction stream
@@ -191,7 +212,11 @@ struct Flow {
       }
       Vec<u32> moved;
       for (MInst& m : mb.insts) {
-        if (m.flags & MF_DBG) { res.push(m); st[m.sym] = of(m); continue; }
+        if (m.flags & MF_DBG) {
+          res.push(m);
+          st[m.sym] = of(m);
+          continue;
+        }
         moved.clear();
         kill(m, st, &moved, true);
         for (u32 v : moved) res.push(marker(v, st[v], m));
@@ -205,7 +230,7 @@ struct Flow {
   }
 };
 
-} // namespace
+}  // namespace
 
 void debugLocations(MFunc& f, Target& T) {
   Flow fl(f, T);

@@ -8,35 +8,80 @@
 namespace avr {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "or", "eor",
-  "addi", "andi", "ori", "eori",
-  "neg", "com", "sext8", "zext8", "swapb",
-  "lsli", "lsri", "asri", "lsl", "lsr", "asr",
-  "mul", "mulhu", "cmp", "cmpi", "setcc", "bcc",
-  "li", "la", "laf", "laslot",
-  "ld8u", "ld8s", "ld16", "st8", "st16", "stz8", "stz16",
-  "jtab", "push", "pop", "enter", "leave",
-  "mov", "j", "call", "callr", "ret", "entry",
+    "add",
+    "sub",
+    "and",
+    "or",
+    "eor",
+    "addi",
+    "andi",
+    "ori",
+    "eori",
+    "neg",
+    "com",
+    "sext8",
+    "zext8",
+    "swapb",
+    "lsli",
+    "lsri",
+    "asri",
+    "lsl",
+    "lsr",
+    "asr",
+    "mul",
+    "mulhu",
+    "cmp",
+    "cmpi",
+    "setcc",
+    "bcc",
+    "li",
+    "la",
+    "laf",
+    "laslot",
+    "ld8u",
+    "ld8s",
+    "ld16",
+    "st8",
+    "st16",
+    "stz8",
+    "stz16",
+    "jtab",
+    "push",
+    "pop",
+    "enter",
+    "leave",
+    "mov",
+    "j",
+    "call",
+    "callr",
+    "ret",
+    "entry",
 };
 
 // I/O addresses (in/out) and data addresses of the ATmega2560
-enum : u32 { IO_RAMPZ = 0x3b, IO_SPL = 0x3d, IO_SPH = 0x3e, IO_SREG = 0x3f, IO_SMCR = 0x33,
-             UCSR1B = 0xc9, UDR1 = 0xce, RAMEND = 0x21ff };
+enum : u32 { IO_RAMPZ = 0x3b,
+             IO_SPL = 0x3d,
+             IO_SPH = 0x3e,
+             IO_SREG = 0x3f,
+             IO_SMCR = 0x33,
+             UCSR1B = 0xc9,
+             UDR1 = 0xce,
+             RAMEND = 0x21ff };
 
 AVR::AVR() {
   name = "avr";
   is64 = false;
   word16 = true;
-  elfMachine = 83;   // EM_AVR
-  elfFlags = 6;      // E_AVR_MACH_AVR6: the ATmega2560's ISA, 3-byte return addresses
+  elfMachine = 83;  // EM_AVR
+  elfFlags = 6;     // E_AVR_MACH_AVR6: the ATmega2560's ISA, 3-byte return addresses
   pageSize = 2;
-  baseAddr = 0;      // the reset vector
-  dataVA = 0x800200; // avr-gcc's data addresses, the SRAM from 0x200
+  baseAddr = 0;       // the reset vector
+  dataVA = 0x800200;  // avr-gcc's data addresses, the SRAM from 0x200
   dwarfSP = 32;
   dwarfRA = 36;
-  elfAbs32 = 1;      // R_AVR_32
-  elfAbsWord = 4;    // R_AVR_16
-  elfFptrWord = 5;   // R_AVR_16_PM
+  elfAbs32 = 1;     // R_AVR_32
+  elfAbsWord = 4;   // R_AVR_16
+  elfFptrWord = 5;  // R_AVR_16_PM
   cc = CC_AVR;
   abiExt = ABI_EXT_NONE;
   maxAlign = 1;
@@ -65,7 +110,8 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   };
   switch (m.op) {
   case P_ENTRY: pairs(defs); break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     pairs(uses);
     for (u32 p = P9; p <= P12; p++) defs.push(p);
     clobber = true;
@@ -146,9 +192,17 @@ void AVR::finalize(MFunc& f) {
     pro.push(a);
     pro.push(b);
   }
-  if (fp) { MInst e = mP(ENTER); e.imm = F; pro.push(e); }
+  if (fp) {
+    MInst e = mP(ENTER);
+    e.imm = F;
+    pro.push(e);
+  }
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    if (fp) { MInst l = mP(LEAVE); l.imm = F; epi.push(l); }
+    if (fp) {
+      MInst l = mP(LEAVE);
+      l.imm = F;
+      epi.push(l);
+    }
     for (u32 k = saved.n; k-- > 0;) {
       MInst a = mP(POP), b = mP(POP);
       a.imm = hi(saved[k]);
@@ -172,7 +226,9 @@ struct AVREmitter : Emitter {
   void invert(MInst& m) override { m.imm ^= 1; }
   u32 funcAlign() override { return 2; }
   u32 codeAlign() override { return 2; }
-  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 2) b16(0); }
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 2) b16(0);
+  }
   // brxx within 64 words, else the inverted branch over rjmp (2K words) or jmp
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) return d - 2 >= -4096 && d - 2 < 4096 ? 0 : 1;
@@ -189,11 +245,15 @@ struct AVREmitter : Emitter {
   void andr(u32 d, u32 r) { rr(0x2000, d, r); }
   void orr(u32 d, u32 r) { rr(0x2800, d, r); }
   void eor(u32 d, u32 r) { rr(0x2400, d, r); }
-  void mov(u32 d, u32 r) { if (d != r) rr(0x2C00, d, r); }
+  void mov(u32 d, u32 r) {
+    if (d != r) rr(0x2C00, d, r);
+  }
   void cp(u32 d, u32 r) { rr(0x1400, d, r); }
   void cpc(u32 d, u32 r) { rr(0x0400, d, r); }
   void mul(u32 d, u32 r) { rr(0x9C00, d, r); }
-  void movw(u32 dp, u32 sp) { if (dp != sp) b16(0x0100 | dp << 4 | sp); }
+  void movw(u32 dp, u32 sp) {
+    if (dp != sp) b16(0x0100 | dp << 4 | sp);
+  }
   // register and 8-bit immediate, r16-r31
   void ri8(u32 op, u32 d, u32 k) { b16(op | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); }
   void ldi(u32 d, u32 k) { ri8(0xE000, d, k & 0xff); }
@@ -225,14 +285,22 @@ struct AVREmitter : Emitter {
     movw(Z, p);
     if (!k) return;
     u32 v = (u32)(-k) & 0xffff;
-    ri8(0x5000, 30, v & 0xff);   // subi
-    ri8(0x4000, 31, v >> 8);     // sbci
+    ri8(0x5000, 30, v & 0xff);  // subi
+    ri8(0x4000, 31, v >> 8);    // sbci
   }
   // the pair of a constant: ldi where it can, else through Z
   void li(u32 d, i64 v) {
     u32 l = (u32)v & 0xff, h = (u32)v >> 8 & 0xff;
-    if (upper(d)) { ldi(lo(d), l); ldi(hi(d), h); return; }
-    if (!l && !h) { mov(lo(d), 1); mov(hi(d), 1); return; }
+    if (upper(d)) {
+      ldi(lo(d), l);
+      ldi(hi(d), h);
+      return;
+    }
+    if (!l && !h) {
+      mov(lo(d), 1);
+      mov(hi(d), 1);
+      return;
+    }
     ldi(30, l);
     ldi(31, h);
     movw(d, Z);
@@ -242,9 +310,18 @@ struct AVREmitter : Emitter {
     for (u32 j = 0; j < 2; j++) {
       u32 r = j ? hi(d) : lo(d), x = (u32)k >> (8 * j) & 0xff;
       if ((op == 0x2000 && x == 0xff) || (op != 0x2000 && x == 0)) continue;
-      if (op == 0x2000 && x == 0) { mov(r, 1); continue; }
-      if (op == 0x2400 && x == 0xff) { com(r); continue; }
-      if (riOp && upper(d)) { ri8(riOp, r, x); continue; }
+      if (op == 0x2000 && x == 0) {
+        mov(r, 1);
+        continue;
+      }
+      if (op == 0x2400 && x == 0xff) {
+        com(r);
+        continue;
+      }
+      if (riOp && upper(d)) {
+        ri8(riOp, r, x);
+        continue;
+      }
       ldi(30, x);
       rr(op, r, 30);
     }
@@ -253,8 +330,14 @@ struct AVREmitter : Emitter {
     u32 v = (u32)k & 0xffff;
     if (!v) return;
     i32 s = (i16)v;
-    if (d >= 12 && s > 0 && s < 64) { b16(0x9600 | (s & 0x30) << 2 | (d - 12) << 4 | (s & 15)); return; }
-    if (d >= 12 && s < 0 && s > -64) { b16(0x9700 | (-s & 0x30) << 2 | (d - 12) << 4 | (-s & 15)); return; }
+    if (d >= 12 && s > 0 && s < 64) {
+      b16(0x9600 | (s & 0x30) << 2 | (d - 12) << 4 | (s & 15));
+      return;
+    }
+    if (d >= 12 && s < 0 && s > -64) {
+      b16(0x9700 | (-s & 0x30) << 2 | (d - 12) << 4 | (-s & 15));
+      return;
+    }
     if (upper(d)) {
       u32 n = (0 - v) & 0xffff;
       ri8(0x5000, lo(d), n & 0xff);
@@ -273,7 +356,8 @@ struct AVREmitter : Emitter {
     u32 x = store ? 0 : 1;
     if (m.flags & MF_DATA) {
       for (u32 j = 0; j < size; j++) {
-        u32 r = zero ? 1 : j ? hi(reg) : lo(reg);
+        u32 r = zero ? 1 : j ? hi(reg)
+                             : lo(reg);
         b16((store ? 0x9200 : 0x9000) | r << 4);
         reloc(REL_ABS16, RS_DATA, m.sym, m.imm + j);
         b16(0);
@@ -289,7 +373,8 @@ struct AVREmitter : Emitter {
       if (!fits) q = 0;
     }
     for (u32 j = 0; j < size; j++) {
-      u32 r = zero ? 1 : j ? hi(reg) : lo(reg);
+      u32 r = zero ? 1 : j ? hi(reg)
+                           : lo(reg);
       if (store) std_(y, (u32)q + j, r);
       else ldd(r, y, (u32)q + j);
     }
@@ -298,26 +383,67 @@ struct AVREmitter : Emitter {
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     switch (m.op) {
-    case ADD: add(lo(d), lo(b)); adc(hi(d), hi(b)); break;
-    case SUB: sub(lo(d), lo(b)); sbc(hi(d), hi(b)); break;
-    case AND: andr(lo(d), lo(b)); andr(hi(d), hi(b)); break;
-    case OR: orr(lo(d), lo(b)); orr(hi(d), hi(b)); break;
-    case EOR: eor(lo(d), lo(b)); eor(hi(d), hi(b)); break;
+    case ADD:
+      add(lo(d), lo(b));
+      adc(hi(d), hi(b));
+      break;
+    case SUB:
+      sub(lo(d), lo(b));
+      sbc(hi(d), hi(b));
+      break;
+    case AND:
+      andr(lo(d), lo(b));
+      andr(hi(d), hi(b));
+      break;
+    case OR:
+      orr(lo(d), lo(b));
+      orr(hi(d), hi(b));
+      break;
+    case EOR:
+      eor(lo(d), lo(b));
+      eor(hi(d), hi(b));
+      break;
     case ADDI: addImm(d, m.imm); break;
     case ANDI: byteImm(0x2000, 0x7000, d, m.imm); break;
     case ORI: byteImm(0x2800, 0x6000, d, m.imm); break;
     case EORI: byteImm(0x2400, 0, d, m.imm); break;
-    case NEG: neg(hi(d)); neg(lo(d)); sbc(hi(d), 1); break;
-    case COM: com(lo(d)); com(hi(d)); break;
-    case SEXT8: mov(hi(d), lo(d)); add(hi(d), hi(d)); sbc(hi(d), hi(d)); break;
+    case NEG:
+      neg(hi(d));
+      neg(lo(d));
+      sbc(hi(d), 1);
+      break;
+    case COM:
+      com(lo(d));
+      com(hi(d));
+      break;
+    case SEXT8:
+      mov(hi(d), lo(d));
+      add(hi(d), hi(d));
+      sbc(hi(d), hi(d));
+      break;
     case ZEXT8: mov(hi(d), 1); break;
-    case SWAPB: mov(0, lo(d)); mov(lo(d), hi(d)); mov(hi(d), 0); break;
+    case SWAPB:
+      mov(0, lo(d));
+      mov(lo(d), hi(d));
+      mov(hi(d), 0);
+      break;
     // whole bytes by moves, then single bits
-    case LSLI: case LSRI: case ASRI: {
+    case LSLI:
+    case LSRI:
+    case ASRI: {
       u32 n = (u32)m.imm & 15;
       if (n >= 8) {
-        if (m.op == LSLI) { mov(hi(d), lo(d)); mov(lo(d), 1); }
-        else { mov(lo(d), hi(d)); if (m.op == LSRI) mov(hi(d), 1); else { add(hi(d), hi(d)); sbc(hi(d), hi(d)); } }
+        if (m.op == LSLI) {
+          mov(hi(d), lo(d));
+          mov(lo(d), 1);
+        } else {
+          mov(lo(d), hi(d));
+          if (m.op == LSRI) mov(hi(d), 1);
+          else {
+            add(hi(d), hi(d));
+            sbc(hi(d), hi(d));
+          }
+        }
         for (n -= 8; n; n--) {
           if (m.op == LSLI) add(hi(d), hi(d));
           else if (m.op == LSRI) lsr(lo(d));
@@ -326,18 +452,32 @@ struct AVREmitter : Emitter {
         break;
       }
       for (; n; n--) {
-        if (m.op == LSLI) { add(lo(d), lo(d)); adc(hi(d), hi(d)); }
-        else { if (m.op == LSRI) lsr(hi(d)); else asr(hi(d)); ror(lo(d)); }
+        if (m.op == LSLI) {
+          add(lo(d), lo(d));
+          adc(hi(d), hi(d));
+        } else {
+          if (m.op == LSRI) lsr(hi(d));
+          else asr(hi(d));
+          ror(lo(d));
+        }
       }
       break;
     }
     // a loop of single bits, the count modulo 16 in r30
-    case LSL: case LSR: case ASR:
+    case LSL:
+    case LSR:
+    case ASR:
       mov(30, lo(b));
       ri8(0x7000, 30, 15);
       rjmp(2);
-      if (m.op == LSL) { add(lo(d), lo(d)); adc(hi(d), hi(d)); }
-      else { if (m.op == LSR) lsr(hi(d)); else asr(hi(d)); ror(lo(d)); }
+      if (m.op == LSL) {
+        add(lo(d), lo(d));
+        adc(hi(d), hi(d));
+      } else {
+        if (m.op == LSR) lsr(hi(d));
+        else asr(hi(d));
+        ror(lo(d));
+      }
       dec(30);
       brbs(2, -4, false);  // brpl
       break;
@@ -373,14 +513,24 @@ struct AVREmitter : Emitter {
       mov(lo(d), 31);
       eor(1, 1);
       break;
-    case CMP: cp(lo(d), lo(a)); cpc(hi(d), hi(a)); break;
+    case CMP:
+      cp(lo(d), lo(a));
+      cpc(hi(d), hi(a));
+      break;
     case CMPI: {
       u32 l = (u32)m.imm & 0xff, h = (u32)m.imm >> 8 & 0xff;
-      if (!l && !h) { cp(lo(d), 1); cpc(hi(d), 1); break; }
+      if (!l && !h) {
+        cp(lo(d), 1);
+        cpc(hi(d), 1);
+        break;
+      }
       if (upper(d)) {
         ri8(0x3000, lo(d), l);  // cpi
         if (!h) cpc(hi(d), 1);
-        else { ldi(31, h); cpc(hi(d), 31); }
+        else {
+          ldi(31, h);
+          cpc(hi(d), 31);
+        }
         break;
       }
       ldi(30, l);
@@ -398,7 +548,10 @@ struct AVREmitter : Emitter {
       break;
     case BCC: {
       i64 dist = dest(m) - here;
-      if (st == 0) { br((u32)m.imm, (i32)((dist - 2) >> 1)); break; }
+      if (st == 0) {
+        br((u32)m.imm, (i32)((dist - 2) >> 1));
+        break;
+      }
       br((u32)m.imm ^ 1, st == 1 ? 1 : 2);
       if (st == 1) rjmp((i32)((dist - 4) >> 1));
       else jmpTo(m.sym);
@@ -409,7 +562,8 @@ struct AVREmitter : Emitter {
       else jmpTo(m.sym);
       break;
     case LI: li(d, m.imm); break;
-    case LA: case LAF: {
+    case LA:
+    case LAF: {
       u8 sk = m.op == LAF ? RS_FUNC : RS_DATA;
       u16 kl = m.op == LAF ? REL_PM_LO8 : REL_LO8, kh = m.op == LAF ? REL_PM_HI8 : REL_HI8;
       u32 t = upper(d) ? d : Z;
@@ -419,15 +573,29 @@ struct AVREmitter : Emitter {
       break;
     }
     case LASLOT:
-      if (upper(d)) { movw(d, Y); addImm(d, m.imm); break; }
+      if (upper(d)) {
+        movw(d, Y);
+        addImm(d, m.imm);
+        break;
+      }
       zAdd(Y, m.imm);
       movw(d, Z);
       break;
-    case LD8U: access(m, 1, false, d, false); mov(hi(d), 1); break;
-    case LD8S: access(m, 1, false, d, false); mov(hi(d), lo(d)); add(hi(d), hi(d)); sbc(hi(d), hi(d)); break;
+    case LD8U:
+      access(m, 1, false, d, false);
+      mov(hi(d), 1);
+      break;
+    case LD8S:
+      access(m, 1, false, d, false);
+      mov(hi(d), lo(d));
+      add(hi(d), hi(d));
+      sbc(hi(d), hi(d));
+      break;
     case LD16: access(m, 2, false, d, false); break;
-    case ST8: case ST16: access(m, m.op == ST8 ? 1 : 2, true, m.r[(m.flags & MF_DATA) ? 0 : 1], false); break;
-    case STZ8: case STZ16: access(m, m.op == STZ8 ? 1 : 2, true, 0, true); break;
+    case ST8:
+    case ST16: access(m, m.op == ST8 ? 1 : 2, true, m.r[(m.flags & MF_DATA) ? 0 : 1], false); break;
+    case STZ8:
+    case STZ16: access(m, m.op == STZ8 ? 1 : 2, true, 0, true); break;
     // the entry's offset from the table (in the code memory, at T =
     // function + block offset) through elpm, the target (T + offset) / 2
     case JTAB: {
@@ -435,8 +603,10 @@ struct AVREmitter : Emitter {
       ldiRel(30, REL_HH8, RS_FUNC, f.index, t);
       mov(0, 30);
       movw(d, a);
-      add(lo(d), lo(d)); adc(hi(d), hi(d));
-      add(lo(d), lo(d)); adc(hi(d), hi(d));
+      add(lo(d), lo(d));
+      adc(hi(d), hi(d));
+      add(lo(d), lo(d));
+      adc(hi(d), hi(d));
       ldiRel(30, REL_LO8, RS_FUNC, f.index, t);
       ldiRel(31, REL_HI8, RS_FUNC, f.index, t);
       add(30, lo(d));
@@ -456,9 +626,13 @@ struct AVREmitter : Emitter {
     }
     case PUSH: b16(0x920F | (u32)m.imm << 4); break;
     case POP: b16(0x900F | (u32)m.imm << 4); break;
-    case ENTER: case LEAVE: {
+    case ENTER:
+    case LEAVE: {
       i64 F = m.imm;
-      if (m.op == ENTER) { in(28, IO_SPL); in(29, IO_SPH); }
+      if (m.op == ENTER) {
+        in(28, IO_SPL);
+        in(29, IO_SPH);
+      }
       if (!F) break;
       if (F < 64) b16((m.op == ENTER ? 0x9700 : 0x9600) | (F & 0x30) << 2 | 2 << 4 | (F & 15));  // sbiw/adiw r28
       else {
@@ -479,7 +653,10 @@ struct AVREmitter : Emitter {
       b16(0x940E);
       b16(0);
       break;
-    case P_CALLR: movw(Z, d); b16(0x9509); break;  // icall
+    case P_CALLR:
+      movw(Z, d);
+      b16(0x9509);
+      break;  // icall
     case P_RET: b16(0x9508); break;
     case P_ENTRY: break;
     default: fatal("internal: cannot encode '%s'", m.op < OP_COUNT ? names[m.op] : "?");
@@ -493,7 +670,7 @@ struct AVREmitter : Emitter {
   }
 };
 
-} // namespace
+}  // namespace
 
 void AVR::emit(MFunc& f, Obj& o) {
   AVREmitter e(f, o);
@@ -508,38 +685,50 @@ void AVR::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto w = [&](u32 v) { putN(o.text, v, 2, false); };
   auto ldiK = [&](u32 d, u32 k) { w(0xE000 | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); };
   auto ldiL = [&](u32 d, u16 kind, u32 sym) { o.relocs.push(Reloc{o.text.n, kind, RS_LAYOUT, sym, 0}); ldiK(d, 0); };
-  w(0x2411);                                       // clr r1
-  w(0xBE1F);                                       // out SREG, r1
-  ldiK(28, RAMEND & 0xff); ldiK(29, RAMEND >> 8);
-  w(0xBFDE); w(0xBFCD);                            // out SPH, r29; out SPL, r28
-  ldiL(26, REL_LO8, LS_DATA); ldiL(27, REL_HI8, LS_DATA);
-  ldiL(30, REL_LO8, LS_LOAD); ldiL(31, REL_HI8, LS_LOAD);
+  w(0x2411);  // clr r1
+  w(0xBE1F);  // out SREG, r1
+  ldiK(28, RAMEND & 0xff);
+  ldiK(29, RAMEND >> 8);
+  w(0xBFDE);
+  w(0xBFCD);  // out SPH, r29; out SPL, r28
+  ldiL(26, REL_LO8, LS_DATA);
+  ldiL(27, REL_HI8, LS_DATA);
+  ldiL(30, REL_LO8, LS_LOAD);
+  ldiL(31, REL_HI8, LS_LOAD);
   ldiL(16, REL_HH8, LS_LOAD);
-  w(0xBF0B);                                       // out RAMPZ, r16
-  ldiL(24, REL_LO8, LS_BSS); ldiL(25, REL_HI8, LS_BSS);
-  w(0xC002);                                       // rjmp 2f
-  w(0x9007);                                       // 1: elpm r0, Z+
-  w(0x920D);                                       // st X+, r0
-  w(0x17A8); w(0x07B9);                            // 2: cp r26, r24; cpc r27, r25
-  w(0xF7D9);                                       // brne 1b
-  ldiL(24, REL_LO8, LS_END); ldiL(25, REL_HI8, LS_END);
-  w(0xC001);                                       // rjmp 4f
-  w(0x921D);                                       // 3: st X+, r1
-  w(0x17A8); w(0x07B9);                            // 4: cp r26, r24; cpc r27, r25
-  w(0xF7E1);                                       // brne 3b
+  w(0xBF0B);  // out RAMPZ, r16
+  ldiL(24, REL_LO8, LS_BSS);
+  ldiL(25, REL_HI8, LS_BSS);
+  w(0xC002);  // rjmp 2f
+  w(0x9007);  // 1: elpm r0, Z+
+  w(0x920D);  // st X+, r0
+  w(0x17A8);
+  w(0x07B9);  // 2: cp r26, r24; cpc r27, r25
+  w(0xF7D9);  // brne 1b
+  ldiL(24, REL_LO8, LS_END);
+  ldiL(25, REL_HI8, LS_END);
+  w(0xC001);  // rjmp 4f
+  w(0x921D);  // 3: st X+, r1
+  w(0x17A8);
+  w(0x07B9);  // 4: cp r26, r24; cpc r27, r25
+  w(0xF7E1);  // brne 3b
   o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
-  w(0x940E); w(0);                                 // call main
+  w(0x940E);
+  w(0);  // call main
   // the low byte of the result: r24 (word), r22 (32 bits), r18 (64 bits)
-  u32 r = mainTy == IT_I32 ? 22 : mainTy == IT_I64 ? 18 : 24;
+  u32 r = mainTy == IT_I32 ? 22 : mainTy == IT_I64 ? 18
+                                                   : 24;
   w(0x2C00 | (r & 16) << 5 | 16 << 4 | (r & 15));  // mov r16, r
   ldiK(17, 8);                                     // TXEN1
-  w(0x9310); w(UCSR1B);                            // sts UCSR1B, r17
-  w(0x9300); w(UDR1);                              // sts UDR1, r16
-  w(0x94F8);                                       // cli
+  w(0x9310);
+  w(UCSR1B);  // sts UCSR1B, r17
+  w(0x9300);
+  w(UDR1);    // sts UDR1, r16
+  w(0x94F8);  // cli
   ldiK(17, 1);
-  w(0xBF13);                                       // out SMCR, r17: sleep enabled, idle
-  w(0x9588);                                       // 5: sleep
-  w(0xCFFE);                                       // rjmp 5b
+  w(0xBF13);  // out SMCR, r17: sleep enabled, idle
+  w(0x9588);  // 5: sleep
+  w(0xCFFE);  // rjmp 5b
   o.startSize = o.text.n - o.startOff;
 }
 
@@ -554,7 +743,10 @@ void AVR::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(p + 2, k & 0xffff, 2, false);
     return;
   }
-  if (r.kind == REL_ABS16) { setN(p, S & 0xffff, 2, false); return; }
+  if (r.kind == REL_ABS16) {
+    setN(p, S & 0xffff, 2, false);
+    return;
+  }
   u32 k = 0;
   switch (r.kind) {
   case REL_LO8: k = (u32)S; break;
@@ -597,6 +789,6 @@ u8 AVR::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace avr
+}  // namespace avr
 
 Target* targetAVR() { return new avr::AVR(); }

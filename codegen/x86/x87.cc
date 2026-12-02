@@ -28,24 +28,33 @@ struct Stackifier {
   u32 nb;
   Vec<u8> liveIn, liveOut;
   Vec<u32> parent;  // union-find over block entries 2b and exits 2b + 1
-  struct Bundle { u8 mask = 0; bool fixed = false; Vec<u32> order; };  // order bottom first
+  struct Bundle {
+    u8 mask = 0;
+    bool fixed = false;
+    Vec<u32> order;
+  };  // order bottom first
   Vec<Bundle> bundles;
-  Vec<u32> stk;     // the stack, bottom first: st(0) is stk.back()
+  Vec<u32> stk;  // the stack, bottom first: st(0) is stk.back()
   Vec<MInst>* out = nullptr;
-  MInst at;         // source position of the code being emitted
+  MInst at;  // source position of the code being emitted
   Vec<u32> uses, defs;
 
   Stackifier(X86& t, MFunc& fn) : T(t), f(fn), nb(fn.blocks.n) {}
 
-  u32 find(u32 x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; }
+  u32 find(u32 x) {
+    while (parent[x] != x) x = parent[x] = parent[parent[x]];
+    return x;
+  }
   void fpOperands(const MInst& m, u8& u, u8& d) {
     uses.clear();
     defs.clear();
     bool clob;
     T.operands(m, uses, defs, clob);
     u = d = 0;
-    for (u32 r : uses) if (isX87(r)) u |= bit(r);
-    for (u32 r : defs) if (isX87(r)) d |= bit(r);
+    for (u32 r : uses)
+      if (isX87(r)) u |= bit(r);
+    for (u32 r : defs)
+      if (isX87(r)) d |= bit(r);
   }
 
   void liveness() {
@@ -74,7 +83,11 @@ struct Stackifier {
         u8 o = 0;
         for (u32 s : f.blocks[b].succs) o |= liveIn[s];
         u8 i = gen[b] | (o & ~kill[b]);
-        if (o != liveOut[b] || i != liveIn[b]) { liveOut[b] = o; liveIn[b] = i; changed = true; }
+        if (o != liveOut[b] || i != liveIn[b]) {
+          liveOut[b] = o;
+          liveIn[b] = i;
+          changed = true;
+        }
       }
     }
     parent.resize(2 * nb);
@@ -179,7 +192,10 @@ struct Stackifier {
     Bundle& B = bundles[find(2 * b + 1)];
     adjust(B.mask);
     if (!B.mask) return;
-    if (B.fixed) { shuffle(B.order); return; }
+    if (B.fixed) {
+      shuffle(B.order);
+      return;
+    }
     B.fixed = true;
     for (u32 r : stk) B.order.push(r);
   }
@@ -199,21 +215,29 @@ struct Stackifier {
     for (u32 j = 0; j < n; j++)
       if (j < skip || j >= skip + nx) x.r[k++] = m.r[j];
     x.nu = (u8)k;
-    if (m.index) { x.index = (u8)(m.index - (skip < m.index ? nx : 0)); x.base = (u8)(m.base - (skip < m.base ? nx : 0)); }
+    if (m.index) {
+      x.index = (u8)(m.index - (skip < m.index ? nx : 0));
+      x.base = (u8)(m.base - (skip < m.base ? nx : 0));
+    }
     return x;
   }
-  void emitMem(const MInst& m, u32 opc, u32 digit) { clean(); out->push(memOp(m, opc, digit)); }
+  void emitMem(const MInst& m, u32 opc, u32 digit) {
+    clean();
+    out->push(memOp(m, opc, digit));
+  }
 
   // the x87 forms: load and store opcode, digit by XKind; arithmetic
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
   // reversed forms for sub and div (Intel SDM vol. 2, FADD, FSUB, FDIV)
   static void loadForm(u32 k, u32& opc, u32& dg) {
     static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {0, 0, 0, 0, 5, 5};
-    opc = o[k]; dg = d[k];
+    opc = o[k];
+    dg = d[k];
   }
   static void storeForm(u32 k, bool pop, u32& opc, u32& dg) {
     static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {2, 2, 2, 2, 6, 6};
-    opc = o[k]; dg = d[k] + (pop ? 1 : 0);
+    opc = o[k];
+    dg = d[k] + (pop ? 1 : 0);
   }
   // st(0) = st(0) op st(i) (rev: st(i) op st(0)), D8 /r
   static u32 opTop(u32 a, bool rev) {
@@ -246,13 +270,18 @@ struct Stackifier {
       push(m.r[0]);
       break;
     }
-    case XCONST: raw(m.imm ? 0xD9E8 : 0xD9EE); push(m.r[0]); break;
+    case XCONST:
+      raw(m.imm ? 0xD9E8 : 0xD9EE);
+      push(m.r[0]);
+      break;
     case XST: {
       u32 s = m.r[(m.flags & MF_DATA) ? 0 : 1], k = m.aux & 7, opc, dg;
       bool pop = kill(s);
       // 64-bit integers and 80-bit floats have only the popping store
-      if ((k == XK_I64 || k == XK_F80) && !pop) { dup(s, ~0u); pop = true; }
-      else toTop(s);
+      if ((k == XK_I64 || k == XK_F80) && !pop) {
+        dup(s, ~0u);
+        pop = true;
+      } else toTop(s);
       storeForm(k, pop, opc, dg);
       emitMem(m, opc, dg);
       if (pop) stk.pop();
@@ -270,32 +299,46 @@ struct Stackifier {
     case XOPM: {
       u32 dd = m.r[0], a = m.r[1], o = m.aux & 7, rev = m.aux & XA_REV ? 1 : 0;
       static const u8 dg[4] = {0, 1, 4, 6};
-      if (kill(a)) { toTop(a); rename(a, dd); }
-      else dup(a, dd);
+      if (kill(a)) {
+        toTop(a);
+        rename(a, dd);
+      } else dup(a, dd);
       emitMem(m, (m.aux >> 4 & 7) == XK_F32 ? 0xD8 : 0xDC, dg[o] + (o >= XA_SUB ? rev : 0));
       break;
     }
     case XUN: {
       u32 dd = m.r[0], a = m.r[1];
       static const u16 ops[3] = {0xD9E0, 0xD9E1, 0xD9FA};
-      if (kill(a)) { toTop(a); rename(a, dd); }
-      else dup(a, dd);
+      if (kill(a)) {
+        toTop(a);
+        rename(a, dd);
+      } else dup(a, dd);
       raw(ops[m.aux]);
       break;
     }
     case XOP: {
       u32 dd = m.r[0], a = m.r[1], b = m.r[2], op = m.aux;
       if (a == b) {
-        if (kill(a)) { toTop(a); rename(a, dd); }
-        else dup(a, dd);
+        if (kill(a)) {
+          toTop(a);
+          rename(a, dd);
+        } else dup(a, dd);
         raw(opTop(op, false), 0);
         break;
       }
       bool ka = kill(a), kb = kill(b);
       if (ka && kb) {
         // the result replaces the one not on top, the top popped
-        if (pos(b) == 0) { raw(opPop(op, false), (u32)pos(a)); stk.pop(); rename(a, dd); }
-        else { toTop(a); raw(opPop(op, true), (u32)pos(b)); stk.pop(); rename(b, dd); }
+        if (pos(b) == 0) {
+          raw(opPop(op, false), (u32)pos(a));
+          stk.pop();
+          rename(a, dd);
+        } else {
+          toTop(a);
+          raw(opPop(op, true), (u32)pos(b));
+          stk.pop();
+          rename(b, dd);
+        }
       } else if (ka) {
         toTop(a);
         raw(opTop(op, false), (u32)pos(b));
@@ -397,8 +440,14 @@ struct Stackifier {
         res.push(m);
         continue;
       }
-      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR)) { finishBlock(b); finished = true; }
-      if (finished) { res.push(m); continue; }
+      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR)) {
+        finishBlock(b);
+        finished = true;
+      }
+      if (finished) {
+        res.push(m);
+        continue;
+      }
       if (m.op == P_RET) {
         adjust(m.aux & RET_X87 ? bit(FP0) : 0);
         res.push(m);
@@ -428,9 +477,15 @@ struct Stackifier {
           else if (emms(m)) s = 0;
           else if (fpOperands(m, u, d), u | d) s = 0;
         }
-        if (s != out[b]) { out[b] = s; changed = true; }
+        if (s != out[b]) {
+          out[b] = s;
+          changed = true;
+        }
         for (u32 x : f.blocks[b].succs)
-          if (s && !dirtyIn[x]) { dirtyIn[x] = 1; changed = true; }
+          if (s && !dirtyIn[x]) {
+            dirtyIn[x] = 1;
+            changed = true;
+          }
       }
     }
   }
@@ -450,7 +505,10 @@ struct Stackifier {
       MBlock& mb = f.blocks[top.first];
       if (top.second < mb.succs.n) {
         u32 s = mb.succs[top.second++];
-        if (!done[s]) { block(s, done); st.push(std::make_pair(s, 0u)); }
+        if (!done[s]) {
+          block(s, done);
+          st.push(std::make_pair(s, 0u));
+        }
       } else {
         st.pop();
       }
@@ -460,7 +518,7 @@ struct Stackifier {
   }
 };
 
-} // namespace
+}  // namespace
 
 void X86::stackify(MFunc& f) {
   bool any = false;
@@ -475,4 +533,4 @@ void X86::stackify(MFunc& f) {
   s.run();
 }
 
-} // namespace x86
+}  // namespace x86

@@ -17,14 +17,24 @@ i64 foldRot(Op op, i64 a, i64 n, u32 w) {
 }
 
 double decodeFloat(u8 ty, i64 bits) {
-  if (ty == IT_F32) { float f; u32 u = (u32)bits; memcpy(&f, &u, 4); return f; }
+  if (ty == IT_F32) {
+    float f;
+    u32 u = (u32)bits;
+    memcpy(&f, &u, 4);
+    return f;
+  }
   double d;
   memcpy(&d, &bits, 8);
   return d;
 }
 
 i64 encodeFloat(u8 ty, double v) {
-  if (ty == IT_F32) { float f = (float)v; u32 u; memcpy(&u, &f, 4); return u; }
+  if (ty == IT_F32) {
+    float f = (float)v;
+    u32 u;
+    memcpy(&u, &f, 4);
+    return u;
+  }
   i64 b;
   memcpy(&b, &v, 8);
   return b;
@@ -48,10 +58,22 @@ static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
   case Op::Add: v = ua + ub; break;
   case Op::Sub: v = ua - ub; break;
   case Op::Mul: v = ua * ub; break;
-  case Op::DivS: if (!sb) return false; v = (sa == min && sb == -1) ? ua : (u64)(sa / sb); break;
-  case Op::RemS: if (!sb) return false; v = (sa == min && sb == -1) ? 0 : (u64)(sa % sb); break;
-  case Op::DivU: if (!ub) return false; v = ua / ub; break;
-  case Op::RemU: if (!ub) return false; v = ua % ub; break;
+  case Op::DivS:
+    if (!sb) return false;
+    v = (sa == min && sb == -1) ? ua : (u64)(sa / sb);
+    break;
+  case Op::RemS:
+    if (!sb) return false;
+    v = (sa == min && sb == -1) ? 0 : (u64)(sa % sb);
+    break;
+  case Op::DivU:
+    if (!ub) return false;
+    v = ua / ub;
+    break;
+  case Op::RemU:
+    if (!ub) return false;
+    v = ua % ub;
+    break;
   case Op::And: v = ua & ub; break;
   case Op::Or: v = ua | ub; break;
   case Op::Xor: v = ua ^ ub; break;
@@ -77,10 +99,22 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
   case Op::Add: r = (i64)(ua + ub); return true;
   case Op::Sub: r = (i64)(ua - ub); return true;
   case Op::Mul: r = (i64)(ua * ub); return true;
-  case Op::DivS: if (!b) return false; r = (a == INT64_MIN && b == -1) ? a : a / b; return true;
-  case Op::RemS: if (!b) return false; r = (a == INT64_MIN && b == -1) ? 0 : a % b; return true;
-  case Op::DivU: if (!b) return false; r = (i64)(ua / ub); return true;
-  case Op::RemU: if (!b) return false; r = (i64)(ua % ub); return true;
+  case Op::DivS:
+    if (!b) return false;
+    r = (a == INT64_MIN && b == -1) ? a : a / b;
+    return true;
+  case Op::RemS:
+    if (!b) return false;
+    r = (a == INT64_MIN && b == -1) ? 0 : a % b;
+    return true;
+  case Op::DivU:
+    if (!b) return false;
+    r = (i64)(ua / ub);
+    return true;
+  case Op::RemU:
+    if (!b) return false;
+    r = (i64)(ua % ub);
+    return true;
   case Op::And: r = a & b; return true;
   case Op::Or: r = a | b; return true;
   case Op::Xor: r = a ^ b; return true;
@@ -98,7 +132,8 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
 }
 
 // at the precision of the operands, f32 arithmetic is done in float
-template<class F> static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
+template <class F>
+static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   switch (op) {
   case Op::FAdd: r = encodeFloat(ty, x + y); return true;
   case Op::FSub: r = encodeFloat(ty, x - y); return true;
@@ -126,7 +161,8 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
   switch (op) {
   case Op::Neg: r = canonTy((i64)(0 - (u64)a), srcTy, wordBits); return true;
   case Op::Not: r = canonTy(~a, srcTy, wordBits); return true;
-  case Op::SExt: case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
+  case Op::SExt:
+  case Op::ZExt: r = canonW(extConst(a, (u32)imm, op == Op::SExt), wordBits); return true;
   case Op::Ext64: r = canonTy(sign ? a : extConst(a, sb, false), ty, wordBits); return true;
   case Op::Trunc64: r = canonTy(a, ty, wordBits); return true;
   case Op::Bswap: {

@@ -9,22 +9,30 @@ struct EnumDecl;
 struct Generic;
 
 struct Type {
-  enum Kind : u8 { Void, Bool, Int, Float, Ptr, Array, Struct, Fn, Error } kind = Void;
+  enum Kind : u8 { Void,
+                   Bool,
+                   Int,
+                   Float,
+                   Ptr,
+                   Array,
+                   Struct,
+                   Fn,
+                   Error } kind = Void;
   u8 bits = 0;
   bool sign = false;
-  Type* elem = nullptr;   // Fn: the result type
+  Type* elem = nullptr;  // Fn: the result type
   u64 len = 0;
-  Vec<Type*> params;      // Fn: parameter types
-  u32 sigIndex = 0;       // Fn: IRModule::sigs index + 1 after lowering
-  Type* ptrTo = nullptr;  // cached pointer type
-  Vec<Type*> arrays;      // cached array types of this element
-  u32 dbgIndex = 0;       // DbgType index + 1, with -g
+  Vec<Type*> params;         // Fn: parameter types
+  u32 sigIndex = 0;          // Fn: IRModule::sigs index + 1 after lowering
+  Type* ptrTo = nullptr;     // cached pointer type
+  Vec<Type*> arrays;         // cached array types of this element
+  u32 dbgIndex = 0;          // DbgType index + 1, with -g
   StructDecl* sd = nullptr;  // Struct: its declaration and layout
   EnumDecl* ed = nullptr;    // an enum: an Int of its base type, no arithmetic
   // volatile: every access of an object of this type happens as written;
   // base is the unqualified type of a qualified one (arrays: their elements)
   bool vol = false;
-  bool word = false;      // isize, usize: of the pointer's width, distinct from the fixed ones
+  bool word = false;  // isize, usize: of the pointer's width, distinct from the fixed ones
   Type* base = nullptr;
   Type* volTo = nullptr;
   Type* plain() { return base ? base : this; }
@@ -63,12 +71,18 @@ struct TypeExpr {
   // Multi: the result list of a function (params), Fn: elem one; Name with
   // params: an instance of a generic, its type arguments; Bound: a type
   // parameter of an instance, its argument's type
-  enum K : u8 { Name, Ptr, Array, Volatile, Fn, Multi, Bound } k = Name;
+  enum K : u8 { Name,
+                Ptr,
+                Array,
+                Volatile,
+                Fn,
+                Multi,
+                Bound } k = Name;
   Loc loc;
   Sym name = 0;
-  TypeExpr* elem = nullptr;   // Fn: the result type, null for none
-  Expr* lenExpr = nullptr;    // Array: the length, a constant expression
-  u64 len = 0;                // its value once evaluated, 0 when invalid
+  TypeExpr* elem = nullptr;  // Fn: the result type, null for none
+  Expr* lenExpr = nullptr;   // Array: the length, a constant expression
+  u64 len = 0;               // its value once evaluated, 0 when invalid
   bool sized = false;
   Slice<TypeExpr*> params;
   Type* bound = nullptr;
@@ -86,30 +100,70 @@ struct Stmt;
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define
-enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_CLZ, BI_BITCAST, BI_BUILD_ERROR };
-enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, StructLit, SizeOf, Addr, Null };
+enum Builtin : u8 { BI_NONE,
+                    BI_SYSCALL,
+                    BI_SQRT,
+                    BI_ABS,
+                    BI_MIN,
+                    BI_MAX,
+                    BI_FMA,
+                    BI_CLZ,
+                    BI_BITCAST,
+                    BI_BUILD_ERROR };
+enum class EK : u8 { Int,
+                     Float,
+                     Bool,
+                     Str,
+                     Name,
+                     Unary,
+                     Binary,
+                     Call,
+                     Index,
+                     Deref,
+                     AddrOf,
+                     Cast,
+                     If,
+                     Block,
+                     Field,
+                     ArrayLit,
+                     StructLit,
+                     SizeOf,
+                     Addr,
+                     Null };
 
 struct Expr {
   EK k = EK::Int;
   Tok op = T_EOF;
-  bool neg = false;      // negated numeric literal
-  u8 builtin = 0;        // a Builtin
+  bool neg = false;  // negated numeric literal
+  u8 builtin = 0;    // a Builtin
   Loc loc;
   Type* ty = nullptr;
-  u64 ival = 0;          // integer value, float bit pattern after sema
+  u64 ival = 0;  // integer value, float bit pattern after sema
   Sym sym = 0;
   Expr *a = nullptr, *b = nullptr;
   Slice<Expr*> args;
   TypeExpr* te = nullptr;
   Var* var = nullptr;
   Func* fn = nullptr;
-  Stmt* st = nullptr;    // If and Block: the statement giving the value
-  bool multiOk = false;  // Call: may give several results (taken apart)
+  Stmt* st = nullptr;      // If and Block: the statement giving the value
+  bool multiOk = false;    // Call: may give several results (taken apart)
   Slice<TypeExpr*> targs;  // Name: type arguments of a generic
-  Slice<Sym> names;       // StructLit
+  Slice<Sym> names;        // StructLit
 };
 
-enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer, Inline, TypeSwitch };
+enum class SK : u8 { Let,
+                     Expr,
+                     Assign,
+                     If,
+                     While,
+                     Return,
+                     Break,
+                     Continue,
+                     Block,
+                     Switch,
+                     Defer,
+                     Inline,
+                     TypeSwitch };
 
 // a switch case: its constant labels (none for default) and its body
 struct Case {
@@ -127,18 +181,18 @@ struct Case {
 // TypeSwitch: inline switch, the case matching e's type becomes a Block
 struct Stmt {
   SK k = SK::Expr;
-  Tok op = T_EOF;        // compound assignment operator
+  Tok op = T_EOF;  // compound assignment operator
   bool mut = false;
-  bool pub = false;      // a top-level declaration: exported
-  bool tail = false;     // Block: the last statement gives its value; Expr: no ';'
+  bool pub = false;   // a top-level declaration: exported
+  bool tail = false;  // Block: the last statement gives its value; Expr: no ';'
   Loc loc;
   Sym name = 0;
-  Type* ty = nullptr;    // value type of a Block or If used as a value
+  Type* ty = nullptr;  // value type of a Block or If used as a value
   TypeExpr* te = nullptr;
   Expr *e = nullptr, *lhs = nullptr;
   Stmt *then_ = nullptr, *else_ = nullptr;
   Slice<Stmt*> body;
-  Slice<Case> cases;     // Switch: on e, without fallthrough
+  Slice<Case> cases;  // Switch: on e, without fallthrough
   // Let: T x(args) gives constructor arguments (ctor); after sema lhs is
   // the constructor call and else_ the destructor call deferred
   Slice<Expr*> cargs;
@@ -147,7 +201,7 @@ struct Stmt {
   // a Let of several declares body (Lets without initializers, a name of
   // '_' discards) from the call e
   Slice<Expr*> list;
-  Loc end;               // closing brace of a block
+  Loc end;  // closing brace of a block
   Var* var = nullptr;
 };
 
@@ -155,7 +209,7 @@ struct Stmt {
 // multiple of the largest
 struct Field {
   Sym name = 0;
-  bool pub = true;   // not private: usable outside the member functions
+  bool pub = true;  // not private: usable outside the member functions
   Loc loc;
   TypeExpr* te = nullptr;
   Type* ty = nullptr;
@@ -165,7 +219,11 @@ struct Field {
 // member functions (the struct overlay): methods, static ones,
 // constructors and the destructor, plain functions named Struct.member
 // with a first parameter 'this' (*Struct) but for static ones
-enum Member : u8 { MK_NONE, MK_METHOD, MK_STATIC, MK_CTOR, MK_DTOR };
+enum Member : u8 { MK_NONE,
+                   MK_METHOD,
+                   MK_STATIC,
+                   MK_CTOR,
+                   MK_DTOR };
 
 struct StructDecl {
   Sym name = 0;
@@ -180,17 +238,17 @@ struct StructDecl {
   Sym baseName = 0;
   Loc baseLoc;
   StructDecl* base = nullptr;
-  u8 poly = 0;               // 0 unknown, 1 checking, 2 yes, 3 no
-  bool membered = false;     // member functions checked, implicit ones made
-  Vec<Func*> slots;          // vtable entries
+  u8 poly = 0;            // 0 unknown, 1 checking, 2 yes, 3 no
+  bool membered = false;  // member functions checked, implicit ones made
+  Vec<Func*> slots;       // vtable entries
   Var* vtable = nullptr;
-  u8 life = 0;           // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no
+  u8 life = 0;  // needs a destructor: 0 unknown, 1 checking, 2 yes, 3 no
   Type* ty = nullptr;
   u64 size = 0;
   u32 align = 1;
   u8 state = 0;  // layout: 0 not yet, 1 in progress, 2 done
   bool isUnion = false;
-  bool multi = false;    // the hidden struct of a function's results
+  bool multi = false;  // the hidden struct of a function's results
   bool pub = false;
   StructDecl* nextSame = nullptr;  // other declarations of the name
   Generic* gen = nullptr;          // an instance: its generic and arguments
@@ -222,16 +280,16 @@ struct Var {
   Loc loc;
   Type* ty = nullptr;
   bool mut = false;
-  bool mem = false;      // lives in a stack slot (array or address taken)
+  bool mem = false;  // lives in a stack slot (array or address taken)
   bool param = false;
   bool read = false;     // value used
   bool written = false;  // assigned after its declaration
   bool global = false;   // a module variable, id is its IR global after lowering
   u32 id = 0;
-  Expr* value = nullptr; // a const scalar global: its literal, used in place of loads
-  Stmt* decl = nullptr;  // a global's declaration, checked on first use
-  u8 state = 0;          // global: 0 unchecked, 1 in progress, 2 done
-  bool pub = false;      // global: exported, visible in every file
+  Expr* value = nullptr;  // a const scalar global: its literal, used in place of loads
+  Stmt* decl = nullptr;   // a global's declaration, checked on first use
+  u8 state = 0;           // global: 0 unchecked, 1 in progress, 2 done
+  bool pub = false;       // global: exported, visible in every file
   Var* nextSame = nullptr;
 };
 
@@ -248,11 +306,11 @@ struct Func {
   Loc loc;
   StructDecl* owner = nullptr;  // a member function
   u8 member = MK_NONE;
-  Sym mname = 0;                // its member name
-  bool mpub = true;             // not private: usable outside the struct's functions
-  bool isVirtual = false;       // dispatched through the vtable, at slot
+  Sym mname = 0;           // its member name
+  bool mpub = true;        // not private: usable outside the struct's functions
+  bool isVirtual = false;  // dispatched through the vtable, at slot
   u32 slot = 0;
-  bool baseCall = false;        // a constructor: : Base(baseArgs)
+  bool baseCall = false;  // a constructor: : Base(baseArgs)
   Slice<Expr*> baseArgs;
   Slice<Param> params;
   TypeExpr* retTe = nullptr;
@@ -260,9 +318,9 @@ struct Func {
   Stmt* body = nullptr;
   u32 index = 0;
   bool used = false;
-  bool inlineHint = false;  // 'inline fn'
-  bool pub = false;         // exported, visible in every file
-  Func* nextSame = nullptr; // other functions of the name, in other files
+  bool inlineHint = false;   // 'inline fn'
+  bool pub = false;          // exported, visible in every file
+  Func* nextSame = nullptr;  // other functions of the name, in other files
   Vec<Var*> vars;
   Type* ty = nullptr;  // its function type
   // of an instance of a generic (or its struct): 1 the generic's first, 2
@@ -283,9 +341,13 @@ struct Generic {
   bool isStruct = false;
   bool variadic = false;  // a pack's types follow the parameters' in an instance's arguments
   Slice<Sym> params;
-  Vec<Token> toks;  // from 'struct', 'union', 'inline' or 'fn' on, then the end
+  Vec<Token> toks;       // from 'struct', 'union', 'inline' or 'fn' on, then the end
   Func* decl = nullptr;  // a function: as written (its parameters' types for inference)
-  struct Inst { Slice<Type*> args; StructDecl* sd; Func* fn; };
+  struct Inst {
+    Slice<Type*> args;
+    StructDecl* sd;
+    Func* fn;
+  };
   Vec<Inst> insts;
   Generic* nextSame = nullptr;
 };
@@ -305,7 +367,10 @@ struct Module {
 void markGenerics(const Vec<Token>& toks);
 // the modules toks imports at the top level, 'import a.b;' as "a/b" with
 // the import's location
-struct Import { Sym path; Loc loc; };
+struct Import {
+  Sym path;
+  Loc loc;
+};
 void importsOf(const Vec<Token>& toks, Vec<Import>& out);
 StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);

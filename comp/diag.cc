@@ -6,17 +6,20 @@
 
 namespace {
 
-struct WarnInfo { const char* name; bool on; };
+struct WarnInfo {
+  const char* name;
+  bool on;
+};
 const WarnInfo warnInfo[W_COUNT] = {
-  {"unused-variable", true},
-  {"unused-parameter", false},
-  {"unused-function", false},
-  {"unused-value", true},
-  {"unreachable-code", true},
-  {"tautological-compare", true},
-  {"shift-count-overflow", true},
-  {"division-by-zero", true},
-  {"shadow", false},
+    {"unused-variable", true},
+    {"unused-parameter", false},
+    {"unused-function", false},
+    {"unused-value", true},
+    {"unreachable-code", true},
+    {"tautological-compare", true},
+    {"shift-count-overflow", true},
+    {"division-by-zero", true},
+    {"shadow", false},
 };
 
 struct State {
@@ -47,7 +50,7 @@ void report(const char* kind, const char* color, Loc l, const char* flag, const 
   fprintf(stderr, "%s\n", esc("\033[0m"));
   if (!src) return;
   SrcFile& f = srcFiles[l.file];
-  const char* p = f.text, *end = f.text + f.len;
+  const char *p = f.text, *end = f.text + f.len;
   for (u32 line = 1; line < l.line && p < end; p++)
     if (*p == '\n') line++;
   const char* e = p;
@@ -65,7 +68,7 @@ void countError() {
   }
 }
 
-} // namespace
+}  // namespace
 
 void verrorAt(Loc l, const char* fmt, va_list ap) {
   report("error", "\033[1;31m", l, nullptr, fmt, ap);
@@ -110,9 +113,18 @@ void noteAt(Loc l, const char* fmt, ...) {
 
 bool diagOption(const std::string& opt) {
   st.setup();
-  if (opt == "-w") { st.none = true; return true; }
-  if (opt == "-Werror") { st.werror = true; return true; }
-  if (opt == "-Wno-error") { st.werror = false; return true; }
+  if (opt == "-w") {
+    st.none = true;
+    return true;
+  }
+  if (opt == "-Werror") {
+    st.werror = true;
+    return true;
+  }
+  if (opt == "-Wno-error") {
+    st.werror = false;
+    return true;
+  }
   if (opt == "-Wall") {
     for (u32 i = 0; i < W_COUNT; i++) st.on[i] = true;
     return true;
@@ -120,9 +132,15 @@ bool diagOption(const std::string& opt) {
   if (opt.size() < 3 || opt[0] != '-' || opt[1] != 'W') return false;
   bool on = true;
   std::string name = opt.substr(2);
-  if (name.size() > 3 && name.substr(0, 3) == "no-") { on = false; name = name.substr(3); }
+  if (name.size() > 3 && name.substr(0, 3) == "no-") {
+    on = false;
+    name = name.substr(3);
+  }
   for (u32 i = 0; i < W_COUNT; i++)
-    if (name == warnInfo[i].name) { st.on[i] = on; return true; }
+    if (name == warnInfo[i].name) {
+      st.on[i] = on;
+      return true;
+    }
   return false;
 }
 

@@ -35,7 +35,11 @@ struct Expander {
     out.push(i);
     return i;
   }
-  Inst* k(i64 v) { Inst* c = raw(Op::Const, nullptr, nullptr); c->imm = canonW(v, W); return c; }
+  Inst* k(i64 v) {
+    Inst* c = raw(Op::Const, nullptr, nullptr);
+    c->imm = canonW(v, W);
+    return c;
+  }
   // word operation, folded when its operands allow
   Inst* w(Op op, Inst* a, Inst* b = nullptr) {
     if (b) {
@@ -146,7 +150,10 @@ struct Expander {
     u32 n = 0, nz = 0;
     for (u64 v = c; v; n++) {
       i32 d = 0;
-      if (v & 1) { d = (v & 3) == 3 ? -1 : 1; v -= (u64)(i64)d; }
+      if (v & 1) {
+        d = (v & 3) == 3 ? -1 : 1;
+        v -= (u64)(i64)d;
+      }
       // a digit at W or above is 0 modulo 2^W
       digit[n] = n < W ? d : 0;
       nz += digit[n] != 0;
@@ -162,7 +169,10 @@ struct Expander {
     // from the top positive digit down: no negation unless none is positive
     i32 top = -1;
     for (u32 j = n; j-- > 0;)
-      if (digit[j] > 0) { top = (i32)j; break; }
+      if (digit[j] > 0) {
+        top = (i32)j;
+        break;
+      }
     Inst* acc = top >= 0 ? w(Op::Shl, x, k(top)) : nullptr;
     for (u32 j = n; j-- > 0;) {
       if (!digit[j] || (i32)j == top) continue;
@@ -180,7 +190,7 @@ struct Expander {
   // a constant divisor's quotient or remainder by shifts or a
   // multiplication, null for other divisors
   Inst* divConst(Inst* i) {
-    Inst* a = i->args[0], *b = i->args[1];
+    Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
     if (!c) return nullptr;
@@ -188,7 +198,8 @@ struct Expander {
     u64 ad = negd ? (0 - c) & mask(W) : c;
     // a nonnegative dividend (known zero high bits) divides unsigned
     if (sign && !negd && a->zeroAbove) sign = false;
-    if (ad == 1) return rem ? k(0) : negd ? w(Op::Neg, a) : a;
+    if (ad == 1) return rem ? k(0) : negd ? w(Op::Neg, a)
+                                          : a;
     if (!(ad & (ad - 1))) {
       u32 sh = (u32)__builtin_ctzll(ad);
       if (!sign) return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
@@ -218,9 +229,10 @@ struct Expander {
     u32 d = 0;
     for (u32 j = mark; j < out.n; j++) {
       Op o = out[j]->op;
-      u32 in = 0, lat = o == Op::Const ? 0
-                      : o == Op::Mul || o == Op::MulHU ? M.latMul
-                      : o == Op::Shl || o == Op::ShrL || o == Op::ShrA ? M.latShift : M.latAlu;
+      u32 in = 0, lat = o == Op::Const                                   ? 0
+                        : o == Op::Mul || o == Op::MulHU                 ? M.latMul
+                        : o == Op::Shl || o == Op::ShrL || o == Op::ShrA ? M.latShift
+                                                                         : M.latAlu;
       for (Inst* y : out[j]->args)
         for (u32 t = mark; t < j; t++)
           if (out[t] == y && depth[t - mark] > in) in = depth[t - mark];
@@ -235,13 +247,13 @@ struct Expander {
   }
 
   Inst* divide(Inst* i) {
-    Inst* a = i->args[0], *b = i->args[1];
+    Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     if (Inst* r = divConst(i)) return r;
     static const char* names[3][4] = {
-      {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
-      {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
-      {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
+        {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
+        {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
+        {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
     };
     const char* h = names[W == 64 ? 2 : W == 32][(rem ? 2 : 0) + !sign];
     // the target's own helper is its sequence for the operation
@@ -315,7 +327,7 @@ struct Expander {
   // invariant integers", IEEE Trans. Computers 60(2), 2011, algorithms 2
   // and 4, as GMP's invert_limb and udiv_qrnnd_preinv); n / 0 is ~0, n % 0 n
   Inst* divRecip(Inst* n, Inst* d, bool rem) {
-    Inst* x, *s;
+    Inst *x, *s;
     if (has(FT_CLZ)) {
       s = raw(Op::Clz, d, nullptr);
       s->imm = 64;
@@ -354,7 +366,10 @@ struct Expander {
     return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
   }
   // a value of W + 1 bits: top is bit W
-  struct Wide { bool top; u64 lo; };
+  struct Wide {
+    bool top;
+    u64 lo;
+  };
   // floor((hi * 2^W + lo) / d), the quotient at most W + 1 bits
   Wide divWide(u64 hi, u64 lo, u64 d) {
     u64 r = 0, q = 0;
@@ -364,11 +379,18 @@ struct Expander {
       r = ((r << 1) | (j >= W ? hi >> (j - W) & 1 : lo >> j & 1)) & mask(W);
       top = top || (q >> (W - 1) & 1);
       q = q << 1 & mask(W);
-      if (carry || r >= d) { r = (r - d) & mask(W); q |= 1; }
+      if (carry || r >= d) {
+        r = (r - d) & mask(W);
+        q |= 1;
+      }
     }
     return {top, q};
   }
-  static u32 ceilLog2(u64 d) { u32 l = 0; while (l < 64 && (1ull << l) < d) l++; return l; }
+  static u32 ceilLog2(u64 d) {
+    u32 l = 0;
+    while (l < 64 && (1ull << l) < d) l++;
+    return l;
+  }
   Wide half(Wide v) const { return Wide{false, v.lo >> 1 | (u64)v.top << (W - 1)}; }
   // CHOOSE_MULTIPLIER (figure 6.2) for 1 < d < 2^W, d <= 2^prec: the
   // multiplier m of W + 1 bits and the shift sh, n / d = m * n >> (W + sh)
@@ -378,7 +400,11 @@ struct Expander {
     sh = l;
     Wide lo = divWide(1ull << l, 0, d);
     Wide hi = divWide((1ull << l) + (x >= W ? 1ull << (x - W) : 0), x >= W ? 0 : 1ull << x, d);
-    while (sh > 0 && half(lo).lo < half(hi).lo) { lo = half(lo); hi = half(hi); sh--; }
+    while (sh > 0 && half(lo).lo < half(hi).lo) {
+      lo = half(lo);
+      hi = half(hi);
+      sh--;
+    }
     return hi;
   }
   // n / d by figure 4.2 for a dividend below 2^prec (its known zero high
@@ -405,7 +431,7 @@ struct Expander {
     u64 ad = d < 0 ? (u64)-d & mask(W) : (u64)d;
     u32 sh;
     Wide m = chooseMultiplier(ad, W - 1, sh);
-    Inst* neg = w(Op::ShrA, n, k(W - 1)), *mk = k((i64)m.lo);
+    Inst *neg = w(Op::ShrA, n, k(W - 1)), *mk = k((i64)m.lo);
     Inst* hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
     Inst* q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
     return d < 0 ? w(Op::Neg, q) : q;
@@ -415,7 +441,8 @@ struct Expander {
   Inst* expand(Inst* i, Inst* next) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     switch (i->op) {
-    case Op::RotL: case Op::RotR:
+    case Op::RotL:
+    case Op::RotR:
       if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64))) return nullptr;
       return rotate(i);
     case Op::Bswap:
@@ -430,23 +457,28 @@ struct Expander {
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next)) return nullptr;
       return loadBytes(a, i->size, false);
-    case Op::Mul:
-    {
+    case Op::Mul: {
       if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd)) return nullptr;
-      Inst* x = i->args[0], *y = i->args[1];
+      Inst *x = i->args[0], *y = i->args[1];
       if (x->op == Op::Const) std::swap(x, y);
       if (y->op == Op::Const)
         if (Inst* r = mulK(x, (u64)y->imm & mask(W))) return r;
       if (has(FT_MUL)) return nullptr;
-      return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3" : "__mulhi3", i->args[0], i->args[1]);
+      return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
+                                                 : "__mulhi3",
+                  i->args[0], i->args[1]);
     }
     // square root, fused multiply-add and division without instructions:
     // the helpers, those of the target are its sequences for the operation
-    case Op::FSqrt: case Op::FMA: case Op::FDiv: {
-      if (has(i->op == Op::FSqrt ? FT_FSQRT : i->op == Op::FMA ? FT_FMA : FT_FDIV)) return nullptr;
+    case Op::FSqrt:
+    case Op::FMA:
+    case Op::FDiv: {
+      if (has(i->op == Op::FSqrt ? FT_FSQRT : i->op == Op::FMA ? FT_FMA
+                                                               : FT_FDIV)) return nullptr;
       bool sg = i->ty == IT_F32;
       const char* h = i->op == Op::FSqrt ? (sg ? "__rv_sqrtf" : "__rv_sqrt")
-                    : i->op == Op::FMA ? (sg ? "__rv_fmaf" : "__rv_fma") : (sg ? "__rv_fdivf" : "__rv_fdiv");
+                      : i->op == Op::FMA ? (sg ? "__rv_fmaf" : "__rv_fma")
+                                         : (sg ? "__rv_fdivf" : "__rv_fdiv");
       if (S(f->name) == std::string_view(h)) return nullptr;
       Inst* c = call(h, a, i->args.n > 1 ? i->args[1] : nullptr);
       if (i->args.n > 2) addArg(c, i->args[2]);
@@ -477,7 +509,10 @@ struct Expander {
     case Op::MulHU:
       if (!has(FT_MUL)) fatal("internal: MulHU without multiplication");
       return nullptr;
-    case Op::DivS: case Op::DivU: case Op::RemS: case Op::RemU:
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU:
       if (i->ty != IT_W) return nullptr;
       return has(FT_DIV) ? divFast(i) : divide(i);
     default: return nullptr;
@@ -502,7 +537,10 @@ struct Expander {
           continue;
         }
         Inst* r = expand(i, j + 1 < b->insts.n ? b->insts[j + 1] : nullptr);
-        if (!r) { out.push(i); continue; }
+        if (!r) {
+          out.push(i);
+          continue;
+        }
         replaceAllUses(i, r);
         dead.push(i);
       }
@@ -512,19 +550,23 @@ struct Expander {
     for (Inst* i : dead) {
       for (Inst* a : i->args) removeUser(a, i);
       i->args.clear();
-      i->dead = true; irEpoch++;
+      i->dead = true;
+      irEpoch++;
     }
     irCleanup(f);
   }
 };
 
-} // namespace
+}  // namespace
 
 static Inst* nonDbgUser(Inst* i, u32& n) {
   Inst* x = nullptr;
   n = 0;
   for (Inst* u : i->users)
-    if (u->op != Op::DbgValue) { x = u; n++; }
+    if (u->op != Op::DbgValue) {
+      x = u;
+      n++;
+    }
   return x;
 }
 

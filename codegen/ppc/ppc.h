@@ -7,79 +7,245 @@
 namespace ppc {
 
 enum Reg : u32 {
-  R0 = 0, R1 = 1, R2 = 2, R3 = 3, R11 = 11, R12 = 12, R14 = 14, R31 = 31,
-  F0 = 64, F1 = 65, F31 = 95,  // FPRs as their own class, singles in double format
-  V0 = 96,                     // VMX v0..v31 (VSX vs32..vs63), the vector class
+  R0 = 0,
+  R1 = 1,
+  R2 = 2,
+  R3 = 3,
+  R11 = 11,
+  R12 = 12,
+  R14 = 14,
+  R31 = 31,
+  F0 = 64,
+  F1 = 65,
+  F31 = 95,  // FPRs as their own class, singles in double format
+  V0 = 96,   // VMX v0..v31 (VSX vs32..vs63), the vector class
 };
 
 // r[0] is always the destination, r[1], r[2] the sources
 enum Op : u16 {
-  ADD, SUBF, MULLD, DIVD, DIVDU,         // d, a, b (subf: d = b - a)
-  AND, OR, XOR, NOR, SLD, SRD, SRAD,     // d, a, b
-  NEG, EXTSB, EXTSH, EXTSW,              // d, a
-  ADDI, ANDI,                            // d, a, imm
-  ORI, ORIS,                             // d, d, uimm
-  LI, LIS,                               // d, imm
-  SLDI, SRDI, SRADI, CLRLDI,             // d, a, imm
-  CMPD, CMPLD, CMPDI, CMPLDI,            // a, b / a, imm (cr0)
-  SETCR,                                 // d, imm = cr0 bit | invert << 4 | (lt or eq) << 5
-  ISEL,                                  // d, a, b, imm = cr0 bit: d = bit ? a : b (POWER7)
-  LBZ, LHZ, LHA, LWZ, LWA, LD,           // d, base, imm
-  STB, STH, STW, STD,                    // base, val, imm
-  BC,                                    // imm = cr0 bit | if-true << 4, sym = block
+  ADD,
+  SUBF,
+  MULLD,
+  DIVD,
+  DIVDU,  // d, a, b (subf: d = b - a)
+  AND,
+  OR,
+  XOR,
+  NOR,
+  SLD,
+  SRD,
+  SRAD,  // d, a, b
+  NEG,
+  EXTSB,
+  EXTSH,
+  EXTSW,  // d, a
+  ADDI,
+  ANDI,  // d, a, imm
+  ORI,
+  ORIS,  // d, d, uimm
+  LI,
+  LIS,  // d, imm
+  SLDI,
+  SRDI,
+  SRADI,
+  CLRLDI,  // d, a, imm
+  CMPD,
+  CMPLD,
+  CMPDI,
+  CMPLDI,  // a, b / a, imm (cr0)
+  SETCR,   // d, imm = cr0 bit | invert << 4 | (lt or eq) << 5
+  ISEL,    // d, a, b, imm = cr0 bit: d = bit ? a : b (POWER7)
+  LBZ,
+  LHZ,
+  LHA,
+  LWZ,
+  LWA,
+  LD,  // d, base, imm
+  STB,
+  STH,
+  STW,
+  STD,  // base, val, imm
+  BC,   // imm = cr0 bit | if-true << 4, sym = block
   SC,
-  MFLR, MTLR, STDU,                      // prologue/epilogue helpers
-  LFS, LFD, STFS, STFD,                  // like the integer loads and stores
-  FADD, FSUB, FMUL, FDIV,                // d, a, b; imm = 1 for single precision
-  FNEG, FRSP,                            // d, a
-  FSQRT, FABS,                           // d, a; FSQRT imm = 1 for single (POWER)
-  FMADD,                                 // d, a, b, c: d = a * b + c rounded once; imm = single
-  FCMPU,                                 // a, b into cr0
-  FCFID, FCTIDZ,                         // d, a in FPRs; imm = single | unsigned << 1
-  MTVSRD, MFVSRD,                        // bit moves between register files (POWER8)
+  MFLR,
+  MTLR,
+  STDU,  // prologue/epilogue helpers
+  LFS,
+  LFD,
+  STFS,
+  STFD,  // like the integer loads and stores
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,  // d, a, b; imm = 1 for single precision
+  FNEG,
+  FRSP,  // d, a
+  FSQRT,
+  FABS,   // d, a; FSQRT imm = 1 for single (POWER)
+  FMADD,  // d, a, b, c: d = a * b + c rounded once; imm = single
+  FCMPU,  // a, b into cr0
+  FCFID,
+  FCTIDZ,  // d, a in FPRs; imm = single | unsigned << 1
+  MTVSRD,
+  MFVSRD,  // bit moves between register files (POWER8)
   // 32-bit words (classic 32-bit PowerPC)
-  MULLW, DIVW, DIVWU, MULHWU, SLW, SRW, SRAW,   // d, a, b
-  MULHDU,                                // d, a, b
-  SLWI, SRWI, SRAWI, CLRLWI,             // d, a, imm
-  CMPW, CMPLW, CMPWI, CMPLWI,            // a, b / a, imm
-  XORIS,                                 // d, a, uimm
-  FCTIWZ,                                // d, a in FPRs
-  STWU,                                  // frame allocation
-  ROTLW, ROTLD,                          // d, a, b (rlwnm, rldcl), rotlw zero extends
-  ROTLWI, ROTLDI,                        // d, a, imm (rlwinm, rldicl)
-  LHBRX, LWBRX, LDBRX,                   // d, address: byte-reversed loads
-  STHBRX, STWBRX, STDBRX,                // address, val: byte-reversed stores
+  MULLW,
+  DIVW,
+  DIVWU,
+  MULHWU,
+  SLW,
+  SRW,
+  SRAW,    // d, a, b
+  MULHDU,  // d, a, b
+  SLWI,
+  SRWI,
+  SRAWI,
+  CLRLWI,  // d, a, imm
+  CMPW,
+  CMPLW,
+  CMPWI,
+  CMPLWI,  // a, b / a, imm
+  XORIS,   // d, a, uimm
+  FCTIWZ,  // d, a in FPRs
+  STWU,    // frame allocation
+  ROTLW,
+  ROTLD,  // d, a, b (rlwnm, rldcl), rotlw zero extends
+  ROTLWI,
+  ROTLDI,  // d, a, imm (rlwinm, rldicl)
+  LHBRX,
+  LWBRX,
+  LDBRX,  // d, address: byte-reversed loads
+  STHBRX,
+  STWBRX,
+  STDBRX,  // address, val: byte-reversed stores
   // VMX, VX-form d, a, b (vector table order)
-  VADDUBM, VADDUHM, VADDUWM, VADDUDM, VSUBUBM, VSUBUHM, VSUBUWM, VSUBUDM, VAND, VOR, VXOR, VNOR, VMULUWM,
-  VSLB, VSLH, VSLW, VSLD, VSRB, VSRH, VSRW, VSRD, VSRAB, VSRAH, VSRAW, VSRAD, VRLB, VRLH, VRLW, VRLD,
-  VSPLTISB, VSPLTISH, VSPLTISW,          // d, imm
-  VSPLTB, VSPLTH, VSPLTW,                // d, b, imm = element
+  VADDUBM,
+  VADDUHM,
+  VADDUWM,
+  VADDUDM,
+  VSUBUBM,
+  VSUBUHM,
+  VSUBUWM,
+  VSUBUDM,
+  VAND,
+  VOR,
+  VXOR,
+  VNOR,
+  VMULUWM,
+  VSLB,
+  VSLH,
+  VSLW,
+  VSLD,
+  VSRB,
+  VSRH,
+  VSRW,
+  VSRD,
+  VSRAB,
+  VSRAH,
+  VSRAW,
+  VSRAD,
+  VRLB,
+  VRLH,
+  VRLW,
+  VRLD,
+  VSPLTISB,
+  VSPLTISH,
+  VSPLTISW,  // d, imm
+  VSPLTB,
+  VSPLTH,
+  VSPLTW,  // d, b, imm = element
   // VSX, on vector class registers (VSRs 32-63) or FPRs (VSRs 0-31)
-  LXVW4X, LXVD2X,                        // d, base [, index]
-  STXVW4X, STXVD2X,                      // base, val [, index]
-  XVADDSP, XVSUBSP, XVMULSP, XVDIVSP, XVADDDP, XVSUBDP, XVMULDP, XVDIVDP,  // d, a, b
-  XVNEGSP, XVNEGDP, XSCVDPSPN, XSCVSPDPN, // d, b
-  XXSPLTW, XXPERMDI,                     // d, b, imm / d, a, b, imm = dm
-  MTVSRWZ,                               // vector d from general a, the word in element 1
-  LVX, STVX,                             // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
-  VADDFP, VSUBFP,                        // d, a, b (AltiVec f32)
-  VMADDFP,                               // d, a, c, b: a * c + b
-  VMLADDUHM,                             // d, a, b, c: a * b + c in 16-bit lanes
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
-  P_LAB, P_JR,                           // d = address of block sym (bcl, uses LR) / mtctr s, bctr
-  P_CALLR, P_LAF,                        // call s (ELFv2: in r12, r2 kept) / d = address of function sym
+  LXVW4X,
+  LXVD2X,  // d, base [, index]
+  STXVW4X,
+  STXVD2X,  // base, val [, index]
+  XVADDSP,
+  XVSUBSP,
+  XVMULSP,
+  XVDIVSP,
+  XVADDDP,
+  XVSUBDP,
+  XVMULDP,
+  XVDIVDP,  // d, a, b
+  XVNEGSP,
+  XVNEGDP,
+  XSCVDPSPN,
+  XSCVSPDPN,  // d, b
+  XXSPLTW,
+  XXPERMDI,  // d, b, imm / d, a, b, imm = dm
+  MTVSRWZ,   // vector d from general a, the word in element 1
+  LVX,
+  STVX,  // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+  VADDFP,
+  VSUBFP,     // d, a, b (AltiVec f32)
+  VMADDFP,    // d, a, c, b: a * c + b
+  VMLADDUHM,  // d, a, b, c: a * b + c in 16-bit lanes
+  P_MV,
+  P_LA,
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,
+  P_FMV,
+  P_LAB,
+  P_JR,  // d = address of block sym (bcl, uses LR) / mtctr s, bctr
+  P_CALLR,
+  P_LAF,  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
   OP_COUNT
 };
 
-enum CrBit : u8 { CR_LT = 0, CR_GT = 1, CR_EQ = 2, CR_SO = 3 };
+enum CrBit : u8 { CR_LT = 0,
+                  CR_GT = 1,
+                  CR_EQ = 2,
+                  CR_SO = 3 };
 const u32 LR_DWARF = 65;  // link register column
-enum RelKind : u16 { REL_REL24, REL_ADDR_HA_LO, REL_PCREL_HA_LO };
+enum RelKind : u16 { REL_REL24,
+                     REL_ADDR_HA_LO,
+                     REL_PCREL_HA_LO };
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mMV(u32 d, u32 s) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = s; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mMV(u32 d, u32 s) {
+  MInst m;
+  m.op = P_MV;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = s;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
@@ -110,4 +276,4 @@ struct PPC : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace ppc
+}  // namespace ppc

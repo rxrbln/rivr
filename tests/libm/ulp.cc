@@ -16,11 +16,15 @@
 #include <cstring>
 
 extern "C" {
-#define F1(n) double rv_##n(double); float rv_##n##f(float);
-F1(sin) F1(cos) F1(tan) F1(asin) F1(acos) F1(atan) F1(exp) F1(expm1) F1(log) F1(log2) F1(log10) F1(log1p)
-F1(sinh) F1(cosh) F1(tanh) F1(cbrt) F1(floor) F1(ceil) F1(trunc) F1(round) F1(rint)
+#define F1(n)            \
+  double rv_##n(double); \
+  float rv_##n##f(float);
+F1(sin)
+F1(cos) F1(tan) F1(asin) F1(acos) F1(atan) F1(exp) F1(expm1) F1(log) F1(log2) F1(log10) F1(log1p)
+    F1(sinh) F1(cosh) F1(tanh) F1(cbrt) F1(floor) F1(ceil) F1(trunc) F1(round) F1(rint)
 #undef F1
-double rv_asinh(double), rv_acosh(double), rv_atanh(double), rv_fabs(double), rv_nearbyint(double);
+        double rv_asinh(double),
+    rv_acosh(double), rv_atanh(double), rv_fabs(double), rv_nearbyint(double);
 double rv_pow(double, double), rv_atan2(double, double), rv_hypot(double, double), rv_fmod(double, double);
 double rv_remainder(double, double), rv_copysign(double, double), rv_nextafter(double, double);
 float rv_powf(float, float), rv_atan2f(float, float), rv_hypotf(float, float), rv_fmodf(float, float);
@@ -38,9 +42,21 @@ static uint64_t rnd() {  // splitmix64
   z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
   return z ^ (z >> 31);
 }
-static double bits(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
-static uint64_t ubits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
-static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static double bits(uint64_t u) {
+  double d;
+  memcpy(&d, &u, 8);
+  return d;
+}
+static uint64_t ubits(double d) {
+  uint64_t u;
+  memcpy(&u, &d, 8);
+  return u;
+}
+static uint32_t fbits(float f) {
+  uint32_t u;
+  memcpy(&u, &f, 4);
+  return u;
+}
 static double uni(double a, double b) { return a + (b - a) * (rnd() >> 11) * 0x1p-53; }
 // random sign, exponent in [lo, hi], random significand
 static double logu(int lo, int hi) {
@@ -51,13 +67,17 @@ static double logu(int lo, int hi) {
 static double pos(int lo, int hi) { return fabs(logu(lo, hi)); }
 static double anyd() { return bits(rnd()); }
 // integers and halves, quarters near and beyond 2^52
-static double halves() { int k = rnd() % 56; double i = (double)(int64_t)(rnd() >> (63 - k)); return (rnd() & 1 ? -i : i) * ldexp(1, -(int)(rnd() % 3)); }
+static double halves() {
+  int k = rnd() % 56;
+  double i = (double)(int64_t)(rnd() >> (63 - k));
+  return (rnd() & 1 ? -i : i) * ldexp(1, -(int)(rnd() % 3));
+}
 
 static const double SPECIAL[] = {0.0, 0x1p-1074, 0x0.fffffffffffffp-1022, 0x1p-1022, 0x1p-60, 0x1p-27, 1e-10, 0.25, 0.5,
-  0.5493061443340548, 0.75, 0.9999999999999999, 1.0, 1.0000000000000002, 1.5, 1.5707963267948966, 2.0, 3.0,
-  3.141592653589793, 4.71238898038469, 6.283185307179586, 10.0, 22.0, 100.0, 709.782712893384, 709.79, 710.0,
-  745.1332191019411, 746.0, 1e22, 0x1p52, 0x1p52 + 1, 0x1p53, 1e300, 0x1.fffffffffffffp1023, 6381956970095103.0 * 0x1p797,
-  INFINITY, NAN};
+                                 0.5493061443340548, 0.75, 0.9999999999999999, 1.0, 1.0000000000000002, 1.5, 1.5707963267948966, 2.0, 3.0,
+                                 3.141592653589793, 4.71238898038469, 6.283185307179586, 10.0, 22.0, 100.0, 709.782712893384, 709.79, 710.0,
+                                 745.1332191019411, 746.0, 1e22, 0x1p52, 0x1p52 + 1, 0x1p53, 1e300, 0x1.fffffffffffffp1023, 6381956970095103.0 * 0x1p797,
+                                 INFINITY, NAN};
 static const int NSPECIAL = sizeof(SPECIAL) / sizeof(SPECIAL[0]);
 static double special(int i) { return i < NSPECIAL ? SPECIAL[i] : -SPECIAL[i - NSPECIAL]; }
 
@@ -84,7 +104,11 @@ struct Stat {
   void add(long double u, double x, double y, bool differs) {
     n++;
     diff += differs;
-    if (u > max || (std::isnan(u) && !std::isnan(max))) { max = u; at = x; at2 = y; }
+    if (u > max || (std::isnan(u) && !std::isnan(max))) {
+      max = u;
+      at = x;
+      at2 = y;
+    }
   }
 };
 static int failed = 0;
@@ -98,7 +122,10 @@ static bool same(double a, double b) { return ubits(a) == ubits(b) || (a != a &&
 static bool samef(float a, float b) { return fbits(a) == fbits(b) || (a != a && b != b); }
 
 typedef double (*Gen)();
-struct Gens { Gen g; long n; };
+struct Gens {
+  Gen g;
+  long n;
+};
 
 static long N = 200000;
 static double LIMIT2 = 2.5;
@@ -166,7 +193,10 @@ static double powxn() { return pow_x = -pos(-12, 12); }
 static double powyi() { return (double)((int64_t)(rnd() % 601) - 300); }
 static double near1() { return 1 + uni(-0.3, 0.3); }
 static double near1b() { return 1 + logu(-52, -2); }
-static double pio2k() { double k = (double)(rnd() % 2000000); return bits(ubits(k * 1.5707963267948966) + (int)(rnd() % 5) - 2); }
+static double pio2k() {
+  double k = (double)(rnd() % 2000000);
+  return bits(ubits(k * 1.5707963267948966) + (int)(rnd() % 5) - 2);
+}
 
 int main(int argc, char** argv) {
   if (argc > 1) N = atol(argv[1]);
@@ -177,10 +207,8 @@ int main(int argc, char** argv) {
   Gens atn[] = {{[] { return logu(-60, 80); }, 100}, {[] { return uni(-3, 3); }, 50}, {nullptr, 0}};
   Gens ex[] = {{[] { return uni(-746, 710); }, 100}, {[] { return logu(-60, 10); }, 50}, {nullptr, 0}};
   Gens exm[] = {{[] { return uni(-40, 710); }, 100}, {[] { return logu(-60, 5); }, 50}, {nullptr, 0}};
-  Gens lg[] = {{[] { return fabs(anyd()); }, 100}, {near1, 50}, {near1b, 50}, {[] { return logu(-1074, 1023); }, 20},
-               {nullptr, 0}};
-  Gens lg1p[] = {{[] { return pos(-60, 1023); }, 100}, {[] { return uni(-1, 1); }, 50}, {[] { return -pos(-60, -1); }, 50},
-                 {nullptr, 0}};
+  Gens lg[] = {{[] { return fabs(anyd()); }, 100}, {near1, 50}, {near1b, 50}, {[] { return logu(-1074, 1023); }, 20}, {nullptr, 0}};
+  Gens lg1p[] = {{[] { return pos(-60, 1023); }, 100}, {[] { return uni(-1, 1); }, 50}, {[] { return -pos(-60, -1); }, 50}, {nullptr, 0}};
   Gens hyp[] = {{[] { return uni(-711, 711); }, 100}, {[] { return logu(-60, 5); }, 50}, {nullptr, 0}};
   Gens th[] = {{[] { return uni(-25, 25); }, 100}, {[] { return logu(-60, 5); }, 50}, {nullptr, 0}};
   Gens ash[] = {{[] { return logu(-60, 1023); }, 100}, {[] { return uni(-4, 4); }, 50}, {nullptr, 0}};
@@ -216,12 +244,9 @@ int main(int argc, char** argv) {
   test1("nearbyint", rv_nearbyint, nullptr, nearbyint, nullptr, nullptr, rnd1, 0, true);
   test1("fabs", rv_fabs, nullptr, fabs, rv_fabsf, fabsf, all, 0, true);
 
-  Gens pw[] = {{powx, 100}, {powy, 0}, {powx1, 50}, {powy, 0}, {powxn, 30}, {powyi, 0},
-               {[] { return logu(-100, 100); }, 30}, {[] { return uni(-10, 10); }, 0}, {nullptr, 0}};
-  Gens a2[] = {{[] { return logu(-1074, 1023); }, 50}, {[] { return logu(-1074, 1023); }, 0},
-               {[] { return pow_x = logu(-20, 20); }, 50}, {[] { return pow_x * uni(-3, 3); }, 0}, {nullptr, 0}};
-  Gens md[] = {{[] { return logu(-1074, 1023); }, 100}, {[] { return logu(-1074, 1023); }, 0},
-               {halves, 50}, {[] { return logu(-3, 10); }, 0}, {anyd, 30}, {anyd, 0}, {nullptr, 0}};
+  Gens pw[] = {{powx, 100}, {powy, 0}, {powx1, 50}, {powy, 0}, {powxn, 30}, {powyi, 0}, {[] { return logu(-100, 100); }, 30}, {[] { return uni(-10, 10); }, 0}, {nullptr, 0}};
+  Gens a2[] = {{[] { return logu(-1074, 1023); }, 50}, {[] { return logu(-1074, 1023); }, 0}, {[] { return pow_x = logu(-20, 20); }, 50}, {[] { return pow_x * uni(-3, 3); }, 0}, {nullptr, 0}};
+  Gens md[] = {{[] { return logu(-1074, 1023); }, 100}, {[] { return logu(-1074, 1023); }, 0}, {halves, 50}, {[] { return logu(-3, 10); }, 0}, {anyd, 30}, {anyd, 0}, {nullptr, 0}};
   test2("pow", rv_pow, powl, pow, rv_powf, powf, pw, 1, false);
   test2("atan2", rv_atan2, atan2l, atan2, rv_atan2f, atan2f, a2, LIMIT2, false);
   test2("hypot", rv_hypot, hypotl, hypot, rv_hypotf, hypotf, a2, LIMIT2, false);

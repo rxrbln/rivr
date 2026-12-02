@@ -11,8 +11,10 @@ u64 Type::size() const {
   switch (kind) {
   case Void: return 0;
   case Bool: return 1;
-  case Int: case Float: return bits / 8;
-  case Ptr: case Fn: return types.ptrBytes;
+  case Int:
+  case Float: return bits / 8;
+  case Ptr:
+  case Fn: return types.ptrBytes;
   case Array: return elem->size() * len;
   case Struct: return sd->size;
   case Error: return 0;
@@ -24,7 +26,8 @@ u32 Type::align() const {
   switch (kind) {
   case Array: return elem->align();
   case Struct: return sd->align;
-  case Void: case Error: return 1;
+  case Void:
+  case Error: return 1;
   default: return types.maxAlign && size() > types.maxAlign ? types.maxAlign : (u32)size();
   }
 }
@@ -33,20 +36,37 @@ void Types::init(u32 pb, u32 ma) {
   ptrBytes = pb;
   maxAlign = ma;
   auto mkInt = [&](u8 bits, bool sign) { Type* t = A.make<Type>(); t->kind = Type::Int; t->bits = bits; t->sign = sign; return t; };
-  terr = A.make<Type>(); terr->kind = Type::Error;
+  terr = A.make<Type>();
+  terr->kind = Type::Error;
   tvoid = A.make<Type>();
-  tbool = A.make<Type>(); tbool->kind = Type::Bool;
-  ti8 = mkInt(8, true); ti16 = mkInt(16, true); ti32 = mkInt(32, true); ti64 = mkInt(64, true);
-  tu8 = mkInt(8, false); tu16 = mkInt(16, false); tu32 = mkInt(32, false); tu64 = mkInt(64, false);
-  tisize = mkInt((u8)(pb * 8), true); tusize = mkInt((u8)(pb * 8), false);
+  tbool = A.make<Type>();
+  tbool->kind = Type::Bool;
+  ti8 = mkInt(8, true);
+  ti16 = mkInt(16, true);
+  ti32 = mkInt(32, true);
+  ti64 = mkInt(64, true);
+  tu8 = mkInt(8, false);
+  tu16 = mkInt(16, false);
+  tu32 = mkInt(32, false);
+  tu64 = mkInt(64, false);
+  tisize = mkInt((u8)(pb * 8), true);
+  tusize = mkInt((u8)(pb * 8), false);
   tisize->word = tusize->word = true;
   auto mkFloat = [&](u8 bits) { Type* t = A.make<Type>(); t->kind = Type::Float; t->bits = bits; t->sign = true; return t; };
-  tf16 = mkFloat(16); tf32 = mkFloat(32); tf64 = mkFloat(64); tf128 = mkFloat((u8)128);
+  tf16 = mkFloat(16);
+  tf32 = mkFloat(32);
+  tf64 = mkFloat(64);
+  tf128 = mkFloat((u8)128);
 }
 
 Type* Types::ptr(Type* e) {
   if (e->isErr()) return e;
-  if (!e->ptrTo) { Type* t = A.make<Type>(); t->kind = Type::Ptr; t->elem = e; e->ptrTo = t; }
+  if (!e->ptrTo) {
+    Type* t = A.make<Type>();
+    t->kind = Type::Ptr;
+    t->elem = e;
+    e->ptrTo = t;
+  }
   return e->ptrTo;
 }
 
@@ -56,8 +76,13 @@ Type* Types::volat(Type* t) {
   if (t->kind == Type::Array) return array(volat(t->elem), t->len);
   if (!t->volTo) {
     Type* q = A.make<Type>();
-    q->kind = t->kind; q->bits = t->bits; q->sign = t->sign; q->elem = t->elem; q->len = t->len;
-    q->sd = t->sd; q->ed = t->ed;
+    q->kind = t->kind;
+    q->bits = t->bits;
+    q->sign = t->sign;
+    q->elem = t->elem;
+    q->len = t->len;
+    q->sd = t->sd;
+    q->ed = t->ed;
     for (Type* p : t->params) q->params.push(p);
     q->vol = true;
     q->base = t;
@@ -70,7 +95,8 @@ bool Type::anyVol() const {
   if (vol) return true;
   if (kind == Array) return elem->anyVol();
   if (kind == Struct)
-    for (Field& f : sd->fields) if (f.ty && f.ty->anyVol()) return true;
+    for (Field& f : sd->fields)
+      if (f.ty && f.ty->anyVol()) return true;
   return false;
 }
 
@@ -125,15 +151,22 @@ Type* Types::multi(const Vec<Type*>& rs) {
 
 Type* Types::array(Type* e, u64 n) {
   if (e->isErr()) return e;
-  for (Type* a : e->arrays) if (a->len == n) return a;
+  for (Type* a : e->arrays)
+    if (a->len == n) return a;
   Type* t = A.make<Type>();
-  t->kind = Type::Array; t->elem = e; t->len = n;
+  t->kind = Type::Array;
+  t->elem = e;
+  t->len = n;
   e->arrays.push(t);
   return t;
 }
 
 static void typeStr(Type* t, char* b, size_t n) {
-  if (t->vol && n > 9) { memcpy(b, "volatile ", 9); b += 9; n -= 9; }
+  if (t->vol && n > 9) {
+    memcpy(b, "volatile ", 9);
+    b += 9;
+    n -= 9;
+  }
   switch (t->kind) {
   case Type::Void: snprintf(b, n, "void"); break;
   case Type::Error: snprintf(b, n, "<error>"); break;
@@ -145,10 +178,19 @@ static void typeStr(Type* t, char* b, size_t n) {
     break;
   case Type::Float: snprintf(b, n, "f%u", t->bits); break;
   case Type::Struct: snprintf(b, n, "%s", S(t->sd->name)); break;
-  case Type::Ptr: if (n > 1) { b[0] = '*'; typeStr(t->elem, b + 1, n - 1); } break;
+  case Type::Ptr:
+    if (n > 1) {
+      b[0] = '*';
+      typeStr(t->elem, b + 1, n - 1);
+    }
+    break;
   case Type::Fn: {
     size_t k = (size_t)snprintf(b, n, "fn");
-    if (t->elem->kind != Type::Void && k + 1 < n) { b[k++] = ' '; typeStr(t->elem, b + k, n - k); k += strlen(b + k); }
+    if (t->elem->kind != Type::Void && k + 1 < n) {
+      b[k++] = ' ';
+      typeStr(t->elem, b + k, n - k);
+      k += strlen(b + k);
+    }
     for (u32 j = 0; j < t->params.n && k + 2 < n; j++) {
       b[k++] = j ? ',' : '(';
       if (j && k + 1 < n) b[k++] = ' ';
@@ -156,7 +198,10 @@ static void typeStr(Type* t, char* b, size_t n) {
       k += strlen(b + k);
     }
     if (!t->params.n && k + 1 < n) b[k++] = '(';
-    if (k + 1 < n) { b[k++] = ')'; b[k] = 0; }
+    if (k + 1 < n) {
+      b[k++] = ')';
+      b[k] = 0;
+    }
     break;
   }
   case Type::Array: {
@@ -167,7 +212,6 @@ static void typeStr(Type* t, char* b, size_t n) {
   }
   }
 }
-
 
 const char* typeName(Type* t) {
   static char bufs[4][128];
@@ -189,7 +233,10 @@ struct Sema {
   u8 phase = 0;                  // 1: signatures resolved, 2: vtables built
   u32 depth = 0;                 // instances within instances being made
   Func* fn = nullptr;
-  struct ScopeEnt { Sym name; Var* var; };
+  struct ScopeEnt {
+    Sym name;
+    Var* var;
+  };
   Vec<ScopeEnt> scope;
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
@@ -214,7 +261,8 @@ struct Sema {
   // names are file-local unless pub: the declaration of s in curFile, else
   // the pub one
   u32 curFile = 0;
-  template <class T> T* visible(Vec<T*>& by, Sym s) {
+  template <class T>
+  T* visible(Vec<T*>& by, Sym s) {
     T* p = nullptr;
     for (T* x = s < by.n ? by[s] : nullptr; x; x = x->nextSame) {
       if (x->loc.file == curFile) return x;
@@ -224,14 +272,16 @@ struct Sema {
   }
   // adds x to the declarations of its name, null or the one it clashes
   // with: of the same file, or both pub
-  template <class T> T* declare(Vec<T*>& by, Sym s, T* x) {
+  template <class T>
+  T* declare(Vec<T*>& by, Sym s, T* x) {
     for (T* p = by[s]; p; p = p->nextSame)
       if (p->loc.file == x->loc.file || (p->pub && x->pub)) return p;
     x->nextSame = by[s];
     by[s] = x;
     return nullptr;
   }
-  template <class T> void redefined(T* x, T* prev, const char* what) {
+  template <class T>
+  void redefined(T* x, T* prev, const char* what) {
     if (what) errorAt(x->loc, "redefinition of %s '%s'", what, S(x->name));
     else errorAt(x->loc, "redefinition of '%s'", S(x->name));
     noteAt(prev->loc, prev->loc.file == x->loc.file ? "previous definition is here" : "the other pub definition is here");
@@ -270,7 +320,10 @@ struct Sema {
   void global(Var* v) {
     if (v->state == 2) return;
     if (v->state == 1) {
-      if (!v->ty) { errorAt(v->loc, "the type of '%s' depends on its own initializer", S(v->name)); v->ty = types.terr; }
+      if (!v->ty) {
+        errorAt(v->loc, "the type of '%s' depends on its own initializer", S(v->name));
+        v->ty = types.terr;
+      }
       return;
     }
     v->state = 1;
@@ -290,7 +343,10 @@ struct Sema {
       constInit(s->e, mark);
     } else {
       if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
-      if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
+      if (!t) {
+        errorAt(s->loc, "'auto' needs an initializer");
+        t = types.terr;
+      }
     }
     fn = outer;
     scopeBase = base;
@@ -310,7 +366,13 @@ struct Sema {
   // a value of its expression's type: integers wrapped to their width (signed
   // ones sign extended), floats as their bits, bools 0 or 1; or an address
   // constant of global g, function f or string str (neither), plus v bytes
-  struct CVal { u64 v = 0; bool addr = false; Var* g = nullptr; Func* f = nullptr; Sym str = 0; };
+  struct CVal {
+    u64 v = 0;
+    bool addr = false;
+    Var* g = nullptr;
+    Func* f = nullptr;
+    Sym str = 0;
+  };
   bool cfail = false;  // an error was reported while evaluating
   bool cerror(Loc l, const char* msg) {
     errorAt(l, "%s in a constant expression", msg);
@@ -319,20 +381,31 @@ struct Sema {
   }
   static u64 wrap(u64 v, Type* t) {
     if (t->kind == Type::Bool) return v != 0;
-    u32 w = t->kind == Type::Ptr || t->kind == Type::Fn ? types.ptrBytes * 8 : t->isInt() ? t->bits : 64;
+    u32 w = t->kind == Type::Ptr || t->kind == Type::Fn ? types.ptrBytes * 8 : t->isInt() ? t->bits
+                                                                                          : 64;
     if (w >= 64) return v;
     u32 sh = 64 - w;
     return t->sign && t->isInt() ? (u64)((i64)(v << sh) >> sh) : (v << sh) >> sh;
   }
   static double fval(u64 v, Type* t) {
-    if (t->bits == 32) { float f; u32 u = (u32)v; memcpy(&f, &u, 4); return f; }
+    if (t->bits == 32) {
+      float f;
+      u32 u = (u32)v;
+      memcpy(&f, &u, 4);
+      return f;
+    }
     double d;
     memcpy(&d, &v, 8);
     return d;
   }
   // a double rounded to t, exact for f64
   static u64 fbits(double d, Type* t) {
-    if (t->bits == 32) { float f = (float)d; u32 u; memcpy(&u, &f, 4); return u; }
+    if (t->bits == 32) {
+      float f = (float)d;
+      u32 u;
+      memcpy(&u, &f, 4);
+      return u;
+    }
     u64 u;
     memcpy(&u, &d, 8);
     return u;
@@ -343,12 +416,26 @@ struct Sema {
     t = t->plain();
     switch (e->k) {
     case EK::Int: c.v = wrap(e->neg ? 0 - e->ival : e->ival, t); return true;
-    case EK::Float: case EK::Bool: c.v = e->ival; return true;
-    case EK::Str: c.addr = true; c.str = e->sym; return true;
+    case EK::Float:
+    case EK::Bool: c.v = e->ival; return true;
+    case EK::Str:
+      c.addr = true;
+      c.str = e->sym;
+      return true;
     case EK::Null: c.v = 0; return true;
-    case EK::Addr: c.addr = true; c.g = e->var; c.f = e->fn; c.str = e->sym; c.v = e->ival; return true;
+    case EK::Addr:
+      c.addr = true;
+      c.g = e->var;
+      c.f = e->fn;
+      c.str = e->sym;
+      c.v = e->ival;
+      return true;
     case EK::Name:
-      if (e->fn) { c.addr = true; c.f = e->fn; return true; }
+      if (e->fn) {
+        c.addr = true;
+        c.f = e->fn;
+        return true;
+      }
       return e->var && e->var->value && eval(e->var->value, c);
     case EK::AddrOf: return place(e->a, c);
     case EK::Unary:
@@ -361,7 +448,8 @@ struct Sema {
     case EK::Cast: return castConst(e, t, c);
     case EK::Call:
       if (e->builtin != BI_BITCAST || !eval(e->args[0], c) || c.addr) return false;
-      c.v = t->isInt() ? wrap(c.v, t) : t->bits == 32 ? (u64)(u32)c.v : c.v;
+      c.v = t->isInt() ? wrap(c.v, t) : t->bits == 32 ? (u64)(u32)c.v
+                                                      : c.v;
       return true;
     default: return false;
     }
@@ -401,29 +489,44 @@ struct Sema {
     if (!eval(e->a, a) || !eval(e->b, b) || a.addr || b.addr) return false;
     Type* ot = e->a->ty->plain();
     Tok op = e->op;
-    if (op == T_ANDAND || op == T_OROR) { c.v = op == T_ANDAND ? a.v && b.v : a.v || b.v; return true; }
+    if (op == T_ANDAND || op == T_OROR) {
+      c.v = op == T_ANDAND ? a.v && b.v : a.v || b.v;
+      return true;
+    }
     if (op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
       int r;  // -1, 0, 1, 2 unordered
       if (ot->isFloat()) {
         double x = fval(a.v, ot), y = fval(b.v, ot);
-        r = x < y ? -1 : x > y ? 1 : x == y ? 0 : 2;
+        r = x < y ? -1 : x > y ? 1
+                     : x == y  ? 0
+                               : 2;
       } else if (ot->isInt() || ot->kind == Type::Bool) {
-        r = a.v == b.v ? 0 : (ot->sign ? (i64)a.v < (i64)b.v : a.v < b.v) ? -1 : 1;
+        r = a.v == b.v ? 0 : (ot->sign ? (i64)a.v < (i64)b.v : a.v < b.v) ? -1
+                                                                          : 1;
       } else {
         return false;
       }
-      c.v = op == T_EQ ? r == 0 : op == T_NE ? r != 0 : op == T_LT ? r == -1 : op == T_LE ? r == -1 || r == 0
-          : op == T_GT ? r == 1 : r == 1 || r == 0;
+      c.v = op == T_EQ ? r == 0 : op == T_NE ? r != 0
+                              : op == T_LT   ? r == -1
+                              : op == T_LE   ? r == -1 || r == 0
+                              : op == T_GT   ? r == 1
+                                             : r == 1 || r == 0;
       return true;
     }
     // f32 operations in float precision
     if (t->isFloat()) {
       if (t->bits == 32) {
         float x = (float)fval(a.v, t), y = (float)fval(b.v, t);
-        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y : op == T_STAR ? x * y : x / y, t);
+        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y
+                                       : op == T_STAR    ? x * y
+                                                         : x / y,
+                    t);
       } else {
         double x = fval(a.v, t), y = fval(b.v, t);
-        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y : op == T_STAR ? x * y : x / y, t);
+        c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y
+                                       : op == T_STAR    ? x * y
+                                                         : x / y,
+                    t);
       }
       return true;
     }
@@ -437,21 +540,28 @@ struct Sema {
     case T_PIPE: c.v = a.v | b.v; return true;
     case T_CARET: c.v = a.v ^ b.v; return true;
     // division by zero and the overflowing division trap or differ by target
-    case T_SLASH: case T_PERCENT: {
+    case T_SLASH:
+    case T_PERCENT: {
       if (!b.v) return cerror(e->b->loc, "division by zero");
-      if (!t->sign) { c.v = op == T_SLASH ? a.v / b.v : a.v % b.v; return true; }
+      if (!t->sign) {
+        c.v = op == T_SLASH ? a.v / b.v : a.v % b.v;
+        return true;
+      }
       i64 x = (i64)a.v, y = (i64)b.v;
       if (y == -1 && x == (i64)wrap(1ull << (w - 1), t)) return cerror(e->loc, "overflow of a division");
       c.v = wrap(op == T_SLASH ? (u64)(x / y) : (u64)(x % y), t);
       return true;
     }
     // shift counts beyond the width differ by target
-    case T_SHL: case T_SHR:
+    case T_SHL:
+    case T_SHR:
       if ((e->b->ty->sign && (i64)b.v < 0) || b.v >= w) return cerror(e->b->loc, "shift count out of range");
-      c.v = op == T_SHL ? wrap(a.v << b.v, t) : t->sign ? (u64)((i64)a.v >> b.v) : a.v >> b.v;
+      c.v = op == T_SHL ? wrap(a.v << b.v, t) : t->sign ? (u64)((i64)a.v >> b.v)
+                                                        : a.v >> b.v;
       return true;
     // the count modulo the width, negative ones rotate the other way
-    case T_ROTL: case T_ROTR: {
+    case T_ROTL:
+    case T_ROTR: {
       u64 m = w == 64 ? ~0ull : (1ull << w) - 1, x = a.v & m;
       u32 s = (u32)b.v & (w - 1);
       if (op == T_ROTR) s = (w - s) & (w - 1);
@@ -465,7 +575,10 @@ struct Sema {
     if (!eval(e->a, c)) return false;
     Type* from = e->a->ty->plain();
     if (c.addr) return to->kind == Type::Ptr || to->kind == Type::Fn || to->isInt();
-    if (from->isFloat() && to->isFloat()) { c.v = fbits(fval(c.v, from), to); return true; }
+    if (from->isFloat() && to->isFloat()) {
+      c.v = fbits(fval(c.v, from), to);
+      return true;
+    }
     if (to->isFloat()) {
       if (to->bits == 32) {
         float f = from->sign ? (float)(i64)c.v : (float)c.v;
@@ -494,9 +607,24 @@ struct Sema {
   // e becomes the literal or address constant c
   static void fold(Expr* e, const CVal& c) {
     Type* t = e->ty->plain();
-    if (c.addr) { e->k = EK::Addr; e->var = c.g; e->fn = c.f; e->sym = c.str; e->ival = c.v; return; }
-    if (t->isFloat()) { e->k = EK::Float; e->ival = c.v; return; }
-    if (t->kind == Type::Bool) { e->k = EK::Bool; e->ival = c.v; return; }
+    if (c.addr) {
+      e->k = EK::Addr;
+      e->var = c.g;
+      e->fn = c.f;
+      e->sym = c.str;
+      e->ival = c.v;
+      return;
+    }
+    if (t->isFloat()) {
+      e->k = EK::Float;
+      e->ival = c.v;
+      return;
+    }
+    if (t->kind == Type::Bool) {
+      e->k = EK::Bool;
+      e->ival = c.v;
+      return;
+    }
     e->k = EK::Int;
     e->neg = t->sign && t->isInt() && (i64)c.v < 0;
     e->ival = e->neg ? 0 - c.v : c.v;
@@ -518,17 +646,32 @@ struct Sema {
   // the type of an initializer for t (null for auto)
   Type* init(Expr* e, Type* t) {
     if (e->k == EK::ArrayLit) return expr(e, t);
-    if (t && t->kind == Type::Array) { errorAt(e->loc, "an array is initialized by an array literal"); return types.terr; }
+    if (t && t->kind == Type::Array) {
+      errorAt(e->loc, "an array is initialized by an array literal");
+      return types.terr;
+    }
     return value(e, t);
   }
 
   // the type named s, null if s names none
   Type* named(Sym s) {
-    static const struct { std::string n; Type* Types::*t; } names[] = {
-      {"bool", &Types::tbool}, {"i8", &Types::ti8}, {"i16", &Types::ti16}, {"i32", &Types::ti32},
-      {"i64", &Types::ti64}, {"u8", &Types::tu8}, {"u16", &Types::tu16}, {"u32", &Types::tu32},
-      {"u64", &Types::tu64}, {"isize", &Types::tisize}, {"usize", &Types::tusize},
-      {"f32", &Types::tf32}, {"f64", &Types::tf64},
+    static const struct {
+      std::string n;
+      Type* Types::* t;
+    } names[] = {
+        {"bool", &Types::tbool},
+        {"i8", &Types::ti8},
+        {"i16", &Types::ti16},
+        {"i32", &Types::ti32},
+        {"i64", &Types::ti64},
+        {"u8", &Types::tu8},
+        {"u16", &Types::tu16},
+        {"u32", &Types::tu32},
+        {"u64", &Types::tu64},
+        {"isize", &Types::tisize},
+        {"usize", &Types::tusize},
+        {"f32", &Types::tf32},
+        {"f64", &Types::tf64},
     };
     for (auto& n : names)
       if (S(s) == n.n) return types.*(n.t);
@@ -563,13 +706,19 @@ struct Sema {
       Vec<Type*> ps;
       for (TypeExpr* p : te->params) {
         Type* t = resolve(p)->plain();
-        if (t->kind == Type::Array) { errorAt(p->loc, "array parameters are not supported, pass a pointer or a struct"); return types.terr; }
+        if (t->kind == Type::Array) {
+          errorAt(p->loc, "array parameters are not supported, pass a pointer or a struct");
+          return types.terr;
+        }
         if (bad(t)) return t;
         complete(t);
         ps.push(t);
       }
       if (bad(r)) return r;
-      if (r->kind == Type::Array) { errorAt(te->elem->loc, "functions cannot return arrays, return a struct or pass a pointer"); return types.terr; }
+      if (r->kind == Type::Array) {
+        errorAt(te->elem->loc, "functions cannot return arrays, return a struct or pass a pointer");
+        return types.terr;
+      }
       complete(r);
       return types.fn(r, ps);
     }
@@ -591,7 +740,10 @@ struct Sema {
       Type* e = resolve(te->elem);
       if (bad(e)) return e;
       if (!arrayLen(te)) return types.terr;
-      if (te->len > (1ull << 30) || e->size() * te->len > (1ull << 30)) { errorAt(te->loc, "array too large"); return types.terr; }
+      if (te->len > (1ull << 30) || e->size() * te->len > (1ull << 30)) {
+        errorAt(te->loc, "array too large");
+        return types.terr;
+      }
       return types.array(e, te->len);
     }
     }
@@ -613,7 +765,10 @@ struct Sema {
       return false;
     }
     fold(x, c);
-    if (c.v == 0 || (t->sign && (i64)c.v < 0)) { errorAt(x->loc, "array length must be positive"); return false; }
+    if (c.v == 0 || (t->sign && (i64)c.v < 0)) {
+      errorAt(x->loc, "array length must be positive");
+      return false;
+    }
     te->len = c.v;
     return true;
   }
@@ -639,7 +794,7 @@ struct Sema {
 
   // float literal of type t: the bit pattern of the correctly rounded value
   bool floatBits(std::string_view text, bool neg, Type* t, u64& out) {
-    const char* b = text.data(), *end = b + text.size();
+    const char *b = text.data(), *end = b + text.size();
     if (t->bits == 32) {
       float f = 0;
       auto r = std::from_chars(b, end, f);
@@ -705,12 +860,25 @@ struct Sema {
   // untyped literal expression, adopts the type of its context
   static bool isLit(Expr* e) {
     switch (e->k) {
-    case EK::Int: case EK::Float: case EK::SizeOf: case EK::Null: return true;
+    case EK::Int:
+    case EK::Float:
+    case EK::SizeOf:
+    case EK::Null: return true;
     case EK::Unary: return e->op != T_BANG && isLit(e->a);
     case EK::Binary:
       switch (e->op) {
-      case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT:
-      case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: case T_ROTL: case T_ROTR:
+      case T_PLUS:
+      case T_MINUS:
+      case T_STAR:
+      case T_SLASH:
+      case T_PERCENT:
+      case T_AMP:
+      case T_PIPE:
+      case T_CARET:
+      case T_SHL:
+      case T_SHR:
+      case T_ROTL:
+      case T_ROTR:
         return isLit(e->a) && isLit(e->b);
       default: return false;
       }
@@ -727,8 +895,14 @@ struct Sema {
   // the value read from a volatile place is not volatile
   Type* value(Expr* e, Type* ex) {
     Type* t = expr(e, ex ? ex->plain() : nullptr);
-    if (t->kind == Type::Array) { errorAt(e->loc, "array cannot be used as a value"); return e->ty = types.terr; }
-    if (t->kind == Type::Void) { errorAt(e->loc, "void value used"); return e->ty = types.terr; }
+    if (t->kind == Type::Array) {
+      errorAt(e->loc, "array cannot be used as a value");
+      return e->ty = types.terr;
+    }
+    if (t->kind == Type::Void) {
+      errorAt(e->loc, "void value used");
+      return e->ty = types.terr;
+    }
     return t->plain();
   }
 
@@ -742,7 +916,10 @@ struct Sema {
   void layout(StructDecl* d) {
     if (d->state == 2) return;
     FileScope fs(curFile, d->loc.file);
-    if (d->state == 1) { errorAt(d->loc, "%s '%s' contains itself", d->what(), S(d->name)); return; }
+    if (d->state == 1) {
+      errorAt(d->loc, "%s '%s' contains itself", d->what(), S(d->name));
+      return;
+    }
     d->state = 1;
     u64 off = 0;
     for (u32 k = 0; k < d->fields.n; k++) {
@@ -764,7 +941,10 @@ struct Sema {
     if (!d->valued) enumValues(d);
     for (EnumItem& it : d->items)
       if (it.name == e->sym) {
-        if (!it.done) { errorAt(e->loc, "'%s.%s' is used before its value is known", S(d->name), S(it.name)); return types.terr; }
+        if (!it.done) {
+          errorAt(e->loc, "'%s.%s' is used before its value is known", S(d->name), S(it.name));
+          return types.terr;
+        }
         e->k = EK::Int;
         e->neg = it.v < 0;
         e->ival = it.v < 0 ? 0 - (u64)it.v : (u64)it.v;
@@ -778,7 +958,10 @@ struct Sema {
   void enumType(EnumDecl* d) {
     FileScope fs(curFile, d->loc.file);
     Type* b = d->base ? resolve(d->base) : types.ti32;
-    if (!bad(b) && !b->isArith()) { errorAt(d->base->loc, "an enum's base is an integer type, not '%s'", typeName(b)); b = types.ti32; }
+    if (!bad(b) && !b->isArith()) {
+      errorAt(d->base->loc, "an enum's base is an integer type, not '%s'", typeName(b));
+      b = types.ti32;
+    }
     if (bad(b)) b = types.ti32;
     Type* t = types.A.make<Type>();
     t->kind = Type::Int;
@@ -829,7 +1012,10 @@ struct Sema {
   Type* field(Expr* e, Type* bt) {
     if (bad(bt)) return bt;
     Type* st = bt->kind == Type::Ptr ? bt->elem : bt;
-    if (st->kind != Type::Struct) { errorAt(e->loc, "field access on '%s', not a struct or union", typeName(bt)); return types.terr; }
+    if (st->kind != Type::Struct) {
+      errorAt(e->loc, "field access on '%s', not a struct or union", typeName(bt));
+      return types.terr;
+    }
     // the base parts are at offset 0, so are their fields
     for (StructDecl* d = st->sd; d; d = d->base)
       for (Field& f : d->fields)
@@ -856,8 +1042,14 @@ struct Sema {
     }
     StructDecl* d = st->sd;
     complete(st);
-    const char* has = hasCtors(d) ? "a constructor" : needsDtor(d) ? "a destructor" : d->base ? "a base" : polymorphic(d) ? "virtual member functions" : nullptr;
-    if (has) { errorAt(e->loc, "no struct literal of '%s', which has %s", S(d->name), has); return types.terr; }
+    const char* has = hasCtors(d) ? "a constructor" : needsDtor(d) ? "a destructor"
+                                                  : d->base        ? "a base"
+                                                  : polymorphic(d) ? "virtual member functions"
+                                                                   : nullptr;
+    if (has) {
+      errorAt(e->loc, "no struct literal of '%s', which has %s", S(d->name), has);
+      return types.terr;
+    }
     Slice<Field> fs = d->fields;
     Vec<Expr*> vals;
     vals.resize(fs.n);
@@ -868,14 +1060,23 @@ struct Sema {
       if (e->names.n) {
         if (!e->names[k]) continue;
         for (j = 0; j < fs.n && fs[j].name != e->names[k]; j++) {}
-        if (j == fs.n) { errorAt(e->args[k]->loc, "%s '%s' has no field '%s'", d->what(), S(d->name), S(e->names[k])); continue; }
-        if (vals[j]) { errorAt(e->args[k]->loc, "field '%s' is given twice", S(fs[j].name)); continue; }
+        if (j == fs.n) {
+          errorAt(e->args[k]->loc, "%s '%s' has no field '%s'", d->what(), S(d->name), S(e->names[k]));
+          continue;
+        }
+        if (vals[j]) {
+          errorAt(e->args[k]->loc, "field '%s' is given twice", S(fs[j].name));
+          continue;
+        }
       } else if (j >= fs.n) {
         errorAt(e->args[k]->loc, "%u values for the %u fields of '%s'", e->args.n, fs.n, S(d->name));
         break;
       }
       if (!e->args[k]) continue;
-      if (d->isUnion && given++) { errorAt(e->args[k]->loc, "a literal of union '%s' gives one field", S(d->name)); break; }
+      if (d->isUnion && given++) {
+        errorAt(e->args[k]->loc, "a literal of union '%s' gives one field", S(d->name));
+        break;
+      }
       vals[j] = e->args[k];
     }
     for (u32 k = 0; k < fs.n; k++) {
@@ -890,7 +1091,12 @@ struct Sema {
   }
 
   // --- the struct overlay: member functions, constructors, destructors ---
-  Expr* mkExpr(EK k, Loc l) { Expr* e = m.A.make<Expr>(); e->k = k; e->loc = l; return e; }
+  Expr* mkExpr(EK k, Loc l) {
+    Expr* e = m.A.make<Expr>();
+    e->k = k;
+    e->loc = l;
+    return e;
+  }
   static Field* fieldOf(StructDecl* d, Sym s) {
     for (Field& f : d->fields)
       if (f.name == s) return &f;
@@ -923,8 +1129,19 @@ struct Sema {
     d->poly = any ? 2 : 3;
     return any;
   }
-  TypeExpr* namedTe(Sym n, Loc l) { TypeExpr* t = m.A.make<TypeExpr>(); t->loc = l; t->name = n; return t; }
-  TypeExpr* ptrTe(TypeExpr* e, Loc l) { TypeExpr* t = m.A.make<TypeExpr>(); t->k = TypeExpr::Ptr; t->loc = l; t->elem = e; return t; }
+  TypeExpr* namedTe(Sym n, Loc l) {
+    TypeExpr* t = m.A.make<TypeExpr>();
+    t->loc = l;
+    t->name = n;
+    return t;
+  }
+  TypeExpr* ptrTe(TypeExpr* e, Loc l) {
+    TypeExpr* t = m.A.make<TypeExpr>();
+    t->k = TypeExpr::Ptr;
+    t->loc = l;
+    t->elem = e;
+    return t;
+  }
   // the base and the vtable pointer as hidden first fields
   void hierarchy(StructDecl* d) {
     FileScope fs(curFile, d->loc.file);
@@ -987,7 +1204,10 @@ struct Sema {
         f->slot = k;
         d->slots[k] = f;
       }
-      if (!over && f->isVirtual) { f->slot = d->slots.n; d->slots.push(f); }
+      if (!over && f->isVirtual) {
+        f->slot = d->slots.n;
+        d->slots.push(f);
+      }
     }
     Var* v = d->vtable;
     Type* pu8 = types.ptr(types.tu8);
@@ -1011,11 +1231,13 @@ struct Sema {
     v->state = 2;
   }
   static bool hasCtors(StructDecl* d) {
-    for (Func* f : d->funcs) if (f->member == MK_CTOR) return true;
+    for (Func* f : d->funcs)
+      if (f->member == MK_CTOR) return true;
     return false;
   }
   static Func* ctorFor(StructDecl* d, u32 nargs) {
-    for (Func* f : d->funcs) if (f->member == MK_CTOR && f->params.n == nargs + 1) return f;
+    for (Func* f : d->funcs)
+      if (f->member == MK_CTOR && f->params.n == nargs + 1) return f;
     return nullptr;
   }
   // private members are for the struct's own member functions
@@ -1037,7 +1259,10 @@ struct Sema {
     d->life = any ? 2 : 3;
     return any;
   }
-  bool noCopy(Type* t) { t = t->plain(); return t->kind == Type::Struct && needsDtor(t->sd); }
+  bool noCopy(Type* t) {
+    t = t->plain();
+    return t->kind == Type::Struct && needsDtor(t->sd);
+  }
   void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, pass a pointer", typeName(t)); }
   // a call whose function is known, its arguments from 'from' on unchecked
   Type* resolvedCall(Expr* e, u32 from) {
@@ -1051,7 +1276,10 @@ struct Sema {
       noteAt(f->loc, "'%s' declared here", nm);
     }
     for (u32 k = from; k < e->args.n; k++) {
-      if (k >= f->params.n) { expr(e->args[k], nullptr); continue; }
+      if (k >= f->params.n) {
+        expr(e->args[k], nullptr);
+        continue;
+      }
       Type* pt = f->params[k].var ? f->params[k].var->ty : types.terr;
       same(e->args[k]->loc, value(e->args[k], pt), pt);
     }
@@ -1060,7 +1288,7 @@ struct Sema {
   // x.f(args) with f a member function of x's struct (x a value or a
   // pointer): f(&x, args); Struct.f(args) of a static one
   Type* memberCall(Expr* e) {
-    Expr* fe = e->a, *b = fe->a;
+    Expr *fe = e->a, *b = fe->a;
     if (b->k == EK::Name && b->targs.n) {
       StructDecl* d = instStruct(b->sym, b->targs, b->loc);
       if (!d) {
@@ -1101,7 +1329,10 @@ struct Sema {
     Type* st = bt->kind == Type::Ptr ? bt->elem->plain() : bt->plain();
     Func* f = st->kind == Type::Struct ? memberFn(st->sd, fe->sym) : nullptr;
     // a field of a function type is called through
-    if (!f) { fe->ty = field(fe, bt); return callThrough(e, bad(fe->ty) ? fe->ty : fe->ty->plain()); }
+    if (!f) {
+      fe->ty = field(fe, bt);
+      return callThrough(e, bad(fe->ty) ? fe->ty : fe->ty->plain());
+    }
     if (!access(f->owner, f->mpub)) denied(fe->loc, f->owner, "member function", fe->sym);
     // through a pointer a virtual one is called through the vtable:
     // ((fn) p.vptr[slot])(p, args); on an object its own (its type known)
@@ -1127,9 +1358,16 @@ struct Sema {
   // evaluated twice without a difference: no calls
   static bool pure(Expr* x) {
     switch (x->k) {
-    case EK::Name: case EK::Int: case EK::Null: case EK::Addr: return true;
-    case EK::Field: case EK::Deref: case EK::AddrOf: case EK::Cast: return pure(x->a);
-    case EK::Index: case EK::Binary: return pure(x->a) && pure(x->b);
+    case EK::Name:
+    case EK::Int:
+    case EK::Null:
+    case EK::Addr: return true;
+    case EK::Field:
+    case EK::Deref:
+    case EK::AddrOf:
+    case EK::Cast: return pure(x->a);
+    case EK::Index:
+    case EK::Binary: return pure(x->a) && pure(x->b);
     default: return false;
     }
   }
@@ -1162,7 +1400,10 @@ struct Sema {
       noteAt(f->loc, "'%s' declared here", S(f->mname));
     }
     for (u32 j = 1; j < args.n; j++) {
-      if (j >= f->params.n) { expr(args[j], nullptr); continue; }
+      if (j >= f->params.n) {
+        expr(args[j], nullptr);
+        continue;
+      }
       Type* pt = f->params[j].var->ty;
       same(args[j]->loc, value(args[j], pt), pt);
     }
@@ -1204,8 +1445,17 @@ struct Sema {
     a->a = fe;
     return a;
   }
-  Stmt* mkStmt(SK k, Loc l) { Stmt* s = m.A.make<Stmt>(); s->k = k; s->loc = l; return s; }
-  Stmt* mkBlock(Vec<Stmt*>& v, Loc l) { Stmt* b = mkStmt(SK::Block, l); b->body = m.A.slice(v); return b; }
+  Stmt* mkStmt(SK k, Loc l) {
+    Stmt* s = m.A.make<Stmt>();
+    s->k = k;
+    s->loc = l;
+    return s;
+  }
+  Stmt* mkBlock(Vec<Stmt*>& v, Loc l) {
+    Stmt* b = mkStmt(SK::Block, l);
+    b->body = m.A.slice(v);
+    return b;
+  }
   Func* implicitMember(StructDecl* d, u8 kind) {
     Func* f = m.A.make<Func>();
     f->owner = d;
@@ -1271,7 +1521,11 @@ struct Sema {
             noteAt(d->funcs[j]->loc, "the other constructor is here");
           }
     }
-    struct Init { Func* c; Sym field; Loc loc; };
+    struct Init {
+      Func* c;
+      Sym field;
+      Loc loc;
+    };
     Vec<Init> inits;
     Vec<Stmt*> dtors;
     for (Field& fl : d->fields) {
@@ -1294,10 +1548,16 @@ struct Sema {
         errorAt(fl.loc, "arrays of '%s', which has a constructor or destructor, are not supported yet", S(fd->name));
         continue;
       }
-      if (d->isUnion && (hasCtors(fd) || needsDtor(fd))) { errorAt(fl.loc, "a union member of '%s' has a constructor or destructor", S(fd->name)); continue; }
+      if (d->isUnion && (hasCtors(fd) || needsDtor(fd))) {
+        errorAt(fl.loc, "a union member of '%s' has a constructor or destructor", S(fd->name));
+        continue;
+      }
       if (hasCtors(fd)) {
         Func* c = ctorFor(fd, 0);
-        if (!c) { errorAt(fl.loc, "field '%s': '%s' has no constructor without arguments", S(fl.name), S(fd->name)); continue; }
+        if (!c) {
+          errorAt(fl.loc, "field '%s': '%s' has no constructor without arguments", S(fl.name), S(fd->name));
+          continue;
+        }
         inits.push(Init{c, fl.name, fl.loc});
       }
       if (needsDtor(fd)) {
@@ -1528,7 +1788,8 @@ struct Sema {
         for (u32 k = 0; k < te->params.n; k++)
           if (!deduce(g, te->params[k], t->sd->genArgs[k], bind, l)) return false;
       return true;
-    case TypeExpr::Ptr: case TypeExpr::Array:
+    case TypeExpr::Ptr:
+    case TypeExpr::Array:
       t = t->plain();
       return t->kind != (te->k == TypeExpr::Ptr ? Type::Ptr : Type::Array) || deduce(g, te->elem, t->elem, bind, l);
     case TypeExpr::Volatile: return !t->vol || deduce(g, te->elem, t->plain(), bind, l);
@@ -1565,13 +1826,16 @@ struct Sema {
       Expr* a = e->args[k];
       Type* t = typed[k];
       if (!t && (aggLit(a) || a->k == EK::Null)) {
-        errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : a->k == EK::ArrayLit ? "[...]" : "{...}");
+        errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : a->k == EK::ArrayLit ? "[...]"
+                                                                                                                                                       : "{...}");
         typed[k] = types.terr;
         ok = false;
-      }
-      else if (!t) t = hasFloatLit(a) ? types.tf64 : types.ti64;
+      } else if (!t) t = hasFloatLit(a) ? types.tf64 : types.ti64;
       else if (bad(t)) ok = false;
-      else if (t->kind == Type::Void) { errorAt(a->loc, "a value without a type is no pack argument"); ok = false; }
+      else if (t->kind == Type::Void) {
+        errorAt(a->loc, "a value without a type is no pack argument");
+        ok = false;
+      }
       bind.push(t ? t->plain() : t);
     }
     Vec<TypeExpr*> targs;
@@ -1601,8 +1865,9 @@ struct Sema {
     }
     for (u32 k = 0; k < e->args.n; k++) {
       Type* pt = k < f->params.n ? f->params[k].var->ty : nullptr;
-      if (typed[k]) { if (pt) same(e->args[k]->loc, typed[k], pt); }
-      else if (pt) same(e->args[k]->loc, value(e->args[k], pt), pt);
+      if (typed[k]) {
+        if (pt) same(e->args[k]->loc, typed[k], pt);
+      } else if (pt) same(e->args[k]->loc, value(e->args[k], pt), pt);
       else expr(e->args[k], nullptr);
     }
     return f->ret;
@@ -1653,11 +1918,15 @@ struct Sema {
   void checkTautology(Expr* e, Type* t) {
     if (!t->isInt() || t->sign) return;
     const char* res = nullptr;
-    if (isZero(e->b) && !isZero(e->a)) res = e->op == T_LT ? "false" : e->op == T_GE ? "true" : nullptr;
-    else if (isZero(e->a) && !isZero(e->b)) res = e->op == T_GT ? "false" : e->op == T_LE ? "true" : nullptr;
+    if (isZero(e->b) && !isZero(e->a)) res = e->op == T_LT ? "false" : e->op == T_GE ? "true"
+                                                                                     : nullptr;
+    else if (isZero(e->a) && !isZero(e->b)) res = e->op == T_GT ? "false" : e->op == T_LE ? "true"
+                                                                                          : nullptr;
     if (res)
       warnAt(W_TAUTOLOGICAL_COMPARE, e->loc, "comparison of unsigned expression %s 0 is always %s",
-             tokName(isZero(e->b) ? e->op : e->op == T_GT ? T_LT : T_GE), res);
+             tokName(isZero(e->b) ? e->op : e->op == T_GT ? T_LT
+                                                          : T_GE),
+             res);
   }
 
   Type* binary(Expr* e, Type* ex) {
@@ -1675,7 +1944,10 @@ struct Sema {
       Type* tb = value(e->b, nullptr);
       if (!bad(tb) && !tb->isArith()) errorAt(e->b->loc, "%s amount must be an integer", what);
       if (bad(ta)) return ta;
-      if (!ta->isArith()) { errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta)); return types.terr; }
+      if (!ta->isArith()) {
+        errorAt(e->a->loc, "%s of non-integer '%s'", what, typeName(ta));
+        return types.terr;
+      }
       if (!rot) checkShift(e->b, ta);
       return ta;
     }
@@ -1683,8 +1955,13 @@ struct Sema {
     Type* hint = cmp ? nullptr : ex;
     if ((!hint || !hint->isNum()) && isLit(e->a) && isLit(e->b) && hasFloatLit(e)) hint = types.tf64;
     Type *ta, *tb;
-    if (isLit(e->a) && !isLit(e->b)) { tb = value(e->b, hint); ta = value(e->a, tb); }
-    else { ta = value(e->a, hint); tb = value(e->b, ta); }
+    if (isLit(e->a) && !isLit(e->b)) {
+      tb = value(e->b, hint);
+      ta = value(e->a, tb);
+    } else {
+      ta = value(e->a, hint);
+      tb = value(e->b, ta);
+    }
     Type* fail = cmp ? types.tbool : types.terr;
     if (bad(ta) || bad(tb)) return fail;
     if (!convertible(ta, tb) && !convertible(tb, ta)) {
@@ -1698,8 +1975,14 @@ struct Sema {
       return types.tbool;
     }
     if (ta->isFloat() && (op == T_PLUS || op == T_MINUS || op == T_STAR || op == T_SLASH)) return ta;
-    if (ta->isFloat()) { errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta)); return types.terr; }
-    if (!ta->isArith()) { errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta)); return types.terr; }
+    if (ta->isFloat()) {
+      errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta));
+      return types.terr;
+    }
+    if (!ta->isArith()) {
+      errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta));
+      return types.terr;
+    }
     checkDivisor(op, e->b);
     return ta;
   }
@@ -1708,7 +1991,10 @@ struct Sema {
   Type* callValue(Expr* e) { return callThrough(e, value(e->a, nullptr)); }
   // a call of e->a, a value of type ft
   Type* callThrough(Expr* e, Type* ft) {
-    if (bad(ft)) { for (Expr* a : e->args) expr(a, nullptr); return ft; }
+    if (bad(ft)) {
+      for (Expr* a : e->args) expr(a, nullptr);
+      return ft;
+    }
     if (ft->kind != Type::Fn) {
       errorAt(e->a->loc, "call of '%s', not a function", typeName(ft));
       for (Expr* a : e->args) expr(a, nullptr);
@@ -1717,7 +2003,10 @@ struct Sema {
     if (e->args.n != ft->params.n)
       errorAt(e->loc, "'%s' takes %u argument%s, %u given", typeName(ft), ft->params.n, ft->params.n == 1 ? "" : "s", e->args.n);
     for (u32 k = 0; k < e->args.n; k++) {
-      if (k >= ft->params.n) { expr(e->args[k], nullptr); continue; }
+      if (k >= ft->params.n) {
+        expr(e->args[k], nullptr);
+        continue;
+      }
       same(e->args[k]->loc, value(e->args[k], ft->params[k]), ft->params[k]);
     }
     return ft->elem;
@@ -1738,8 +2027,13 @@ struct Sema {
       if (Func* mf = memberFn(fn->owner, e->sym)) {
         Expr* fe = mkExpr(EK::Field, e->loc);
         fe->sym = e->sym;
-        if (mf->member == MK_STATIC || fn->member == MK_STATIC) { fe->a = mkExpr(EK::Name, e->loc); fe->a->sym = fn->owner->name; }
-        else { fe->a = mkExpr(EK::Name, e->loc); fe->a->sym = symThis; }
+        if (mf->member == MK_STATIC || fn->member == MK_STATIC) {
+          fe->a = mkExpr(EK::Name, e->loc);
+          fe->a->sym = fn->owner->name;
+        } else {
+          fe->a = mkExpr(EK::Name, e->loc);
+          fe->a->sym = symThis;
+        }
         e->a = fe;
         return memberCall(e);
       }
@@ -1792,7 +2086,10 @@ struct Sema {
       noteAt(f->loc, "'%s' declared here", S(f->name));
     }
     for (u32 i = 0; i < e->args.n; i++) {
-      if (i >= f->params.n) { expr(e->args[i], nullptr); continue; }
+      if (i >= f->params.n) {
+        expr(e->args[i], nullptr);
+        continue;
+      }
       Type* pt = f->params[i].var->ty;
       same(e->args[i]->loc, value(e->args[i], pt), pt);
     }
@@ -1814,7 +2111,10 @@ struct Sema {
     // the first operand that is no literal gives the type
     Type* t = nullptr;
     for (Expr* a : e->args)
-      if (!isLit(a)) { t = value(a, nullptr); break; }
+      if (!isLit(a)) {
+        t = value(a, nullptr);
+        break;
+      }
     if (!t) t = value(e->args[0], k == BI_SQRT || k == BI_FMA ? types.tf64 : nullptr);
     for (Expr* a : e->args)
       if (!a->ty) same(a->loc, value(a, t), t);
@@ -1822,7 +2122,8 @@ struct Sema {
     if (bad(t)) return t;
     t = t->plain();
     bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64);
-    if (k == BI_CLZ ? !t->isInt() : (k == BI_SQRT || k == BI_FMA) ? !fl : !(fl || t->isArith())) {
+    if (k == BI_CLZ ? !t->isInt() : (k == BI_SQRT || k == BI_FMA) ? !fl
+                                                                  : !(fl || t->isArith())) {
       errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
       return types.terr;
     }
@@ -1848,10 +2149,16 @@ struct Sema {
     u64 n = to->size();
     Type* lit = nullptr;
     if (isLit(a))
-      lit = hasFloatLit(a) ? (n == 4 ? types.tf32 : types.tf64) : n == 4 ? types.tu32 : n == 8 ? types.tu64 : n == 2 ? types.tu16 : types.tu8;
+      lit = hasFloatLit(a) ? (n == 4 ? types.tf32 : types.tf64) : n == 4 ? types.tu32
+                                                              : n == 8   ? types.tu64
+                                                              : n == 2   ? types.tu16
+                                                                         : types.tu8;
     Type* from = value(a, lit);
     if (bad(from)) return from;
-    if (!(from->isArith() || from->isFloat())) { errorAt(a->loc, "'bitcast' of '%s', not a number", typeName(from)); return types.terr; }
+    if (!(from->isArith() || from->isFloat())) {
+      errorAt(a->loc, "'bitcast' of '%s', not a number", typeName(from));
+      return types.terr;
+    }
     if (from->size() != n) {
       errorAt(e->loc, "'bitcast' of '%s' (%u bytes) to '%s' (%u bytes)", typeName(from), (u32)from->size(), typeName(to), (u32)n);
       return types.terr;
@@ -1938,7 +2245,10 @@ struct Sema {
         }
         break;
       }
-      if (int r = implicitField(e)) { if (r == 1) t = field(e, expr(e->a, nullptr)); break; }
+      if (int r = implicitField(e)) {
+        if (r == 1) t = field(e, expr(e->a, nullptr));
+        break;
+      }
       // a function as a value is its address
       if (!lookup(e->sym) && findFn(e->sym)) {
         e->fn = findFn(e->sym);
@@ -1946,7 +2256,10 @@ struct Sema {
         t = e->fn->ty;
         break;
       }
-      if (Var* v = name(e)) { v->read = true; t = v->ty; }
+      if (Var* v = name(e)) {
+        v->read = true;
+        t = v->ty;
+      }
       break;
     case EK::Unary:
       if (e->op == T_BANG) {
@@ -1956,8 +2269,10 @@ struct Sema {
         t = value(e->a, ex);
         if (bad(t)) break;
         if (t->isFloat() && e->op == T_MINUS) break;
-        if (!t->isArith()) { errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op)); t = types.terr; }
-        else if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
+        if (!t->isArith()) {
+          errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op));
+          t = types.terr;
+        } else if (e->op == T_MINUS && !t->sign) errorAt(e->loc, "cannot negate unsigned type '%s'", typeName(t));
       }
       break;
     case EK::Binary: t = binary(e, ex); break;
@@ -1990,7 +2305,8 @@ struct Sema {
         errorAt(e->loc, "cannot cast '%s' to '%s'", typeName(from), typeName(t));
       break;
     }
-    case EK::If: case EK::Block:
+    case EK::If:
+    case EK::Block:
       // { x } for a struct: a literal of one value
       if (e->k == EK::Block && ex && ex->plain()->kind == Type::Struct && e->st->body.n == 1 && e->st->tail &&
           e->st->body[0]->k == SK::Expr) {
@@ -1999,10 +2315,19 @@ struct Sema {
         t = structLit(e, ex);
         break;
       }
-      if (!fn) { errorAt(e->loc, "a global's initializer must be a constant expression"); break; }
+      if (!fn) {
+        errorAt(e->loc, "a global's initializer must be a constant expression");
+        break;
+      }
       t = valueOf(e->st, ex);
-      if (!t) { errorAt(e->loc, "expression never produces a value"); t = types.terr; }
-      if (t->kind == Type::Struct) { errorAt(e->loc, "struct values of blocks and 'if' are not supported yet"); t = types.terr; }
+      if (!t) {
+        errorAt(e->loc, "expression never produces a value");
+        t = types.terr;
+      }
+      if (t->kind == Type::Struct) {
+        errorAt(e->loc, "struct values of blocks and 'if' are not supported yet");
+        t = types.terr;
+      }
       break;
     case EK::Field:
       // Enum.Item, unless a variable has the enum's name
@@ -2017,8 +2342,10 @@ struct Sema {
     case EK::SizeOf: {
       Type* st = nullptr;
       Var* v = e->te->k == TypeExpr::Name && !named(e->te->name) ? lookup(e->te->name) : nullptr;
-      if (v) { v->read = true; st = v->ty; }
-      else st = resolve(e->te);
+      if (v) {
+        v->read = true;
+        st = v->ty;
+      } else st = resolve(e->te);
       if (bad(st)) break;
       complete(st);
       e->k = EK::Int;
@@ -2052,8 +2379,14 @@ struct Sema {
     if (e->k == EK::Call) e->multiOk = true;
     Type* t = value(e, nullptr);
     if (bad(t)) return nullptr;
-    if (!isMulti(t)) { errorAt(e->loc, "%u targets for one value of '%s'", n, typeName(t)); return nullptr; }
-    if (t->params.n != n) { errorAt(e->loc, "%u targets for the %u results '%s'", n, t->params.n, typeName(t)); return nullptr; }
+    if (!isMulti(t)) {
+      errorAt(e->loc, "%u targets for one value of '%s'", n, typeName(t));
+      return nullptr;
+    }
+    if (t->params.n != n) {
+      errorAt(e->loc, "%u targets for the %u results '%s'", n, t->params.n, typeName(t));
+      return nullptr;
+    }
     return t;
   }
 
@@ -2113,7 +2446,11 @@ struct Sema {
         noteAt(prev->loc, "previous declaration is here");
       }
     Var* v = m.A.make<Var>();
-    v->name = nm; v->loc = l; v->ty = t; v->mut = mut; v->param = param;
+    v->name = nm;
+    v->loc = l;
+    v->ty = t;
+    v->mut = mut;
+    v->param = param;
     v->mem = t->kind == Type::Array || t->kind == Type::Struct || t->vol;
     v->id = fn->vars.n;
     fn->vars.push(v);
@@ -2124,7 +2461,9 @@ struct Sema {
   // inline switch's case, the others may continue)
   static bool terminates(Stmt* s) {
     switch (s->k) {
-    case SK::Return: case SK::Break: case SK::Continue: return true;
+    case SK::Return:
+    case SK::Break:
+    case SK::Continue: return true;
     case SK::Block:
       if (s->op == T_INLINE) return false;
       for (Stmt* b : s->body)
@@ -2147,7 +2486,10 @@ struct Sema {
   static bool breaksOut(Stmt* s) {
     switch (s->k) {
     case SK::Break: return !s->name;
-    case SK::Block: for (Stmt* b : s->body) if (breaksOut(b)) return true; return false;
+    case SK::Block:
+      for (Stmt* b : s->body)
+        if (breaksOut(b)) return true;
+      return false;
     case SK::If: return breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
     default: return false;
     }
@@ -2172,7 +2514,10 @@ struct Sema {
     Type* t = nullptr;
     for (u32 k = 0; k < s->body.n; k++) {
       Stmt* b = s->body[k];
-      if (dead && !warned) { warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed"); warned = true; }
+      if (dead && !warned) {
+        warnAt(W_UNREACHABLE_CODE, b->loc, "code will never be executed");
+        warned = true;
+      }
       if (val && s->tail && k + 1 == s->body.n) t = valueOf(b, ex);
       else stmt(b);
       dead |= terminates(b);
@@ -2203,10 +2548,15 @@ struct Sema {
         break;
       }
       // an untyped literal branch takes the type of the other one
-      Expr* te = tailExpr(s->then_), *ee = tailExpr(s->else_);
+      Expr *te = tailExpr(s->then_), *ee = tailExpr(s->else_);
       Type *tt, *et;
-      if (te && isLit(te) && !(ee && isLit(ee))) { et = valueOf(s->else_, ex); tt = valueOf(s->then_, et ? et : ex); }
-      else { tt = valueOf(s->then_, ex); et = valueOf(s->else_, tt ? tt : ex); }
+      if (te && isLit(te) && !(ee && isLit(ee))) {
+        et = valueOf(s->else_, ex);
+        tt = valueOf(s->then_, et ? et : ex);
+      } else {
+        tt = valueOf(s->then_, ex);
+        et = valueOf(s->else_, tt ? tt : ex);
+      }
       t = tt ? tt : et;
       if (tt && et) same(tailLoc(s->else_), et, tt);
       break;
@@ -2220,68 +2570,76 @@ struct Sema {
   void stmt(Stmt* s) {
     switch (s->k) {
     // several from a call: each its result's type, or the one declared
-    case SK::Let: if (s->body.n) {
-      Type* rt = results(s->e, s->body.n);
-      for (u32 k = 0; k < s->body.n; k++) {
-        Stmt* v = s->body[k];
-        if (v->name == symDiscard && !v->te) continue;
-        Type* t = rt ? rt->params[k] : types.terr;
-        if (v->te) {
-          Type* dt = resolve(v->te);
-          if (rt) same(v->loc, t, dt);
-          t = dt;
+    case SK::Let:
+      if (s->body.n) {
+        Type* rt = results(s->e, s->body.n);
+        for (u32 k = 0; k < s->body.n; k++) {
+          Stmt* v = s->body[k];
+          if (v->name == symDiscard && !v->te) continue;
+          Type* t = rt ? rt->params[k] : types.terr;
+          if (v->te) {
+            Type* dt = resolve(v->te);
+            if (rt) same(v->loc, t, dt);
+            t = dt;
+          }
+          v->var = newVar(v->name, v->loc, t, v->mut, false);
+          v->var->written = true;
         }
-        v->var = newVar(v->name, v->loc, t, v->mut, false);
-        v->var->written = true;
-      }
-      break;
-    } else {
-      Type* t = s->te ? resolve(s->te) : nullptr;
-      if (s->e) {
-        Type* it = init(s->e, t);
-        if (t) same(s->e->loc, it, t);
-        else t = it;
-        if (noCopy(t)) copied(s->e->loc, t);
-      } else if (!s->ctor) {
-        if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
-        if (!t) { errorAt(s->loc, "'auto' needs an initializer"); t = types.terr; }
-      }
-      s->var = newVar(s->name, s->loc, t, s->mut, false);
-      lifetime(s, t);
-      break;
-    }
-    case SK::Assign: if (s->list.n) {
-      Type* rt = results(s->e, s->list.n);
-      for (u32 k = 0; k < s->list.n; k++) {
-        Expr* l = s->list[k];
-        if (discard(l) && !lookup(symDiscard)) continue;
-        Type* lt = lvalue(l);
-        assignable(l);
-        if (rt) same(l->loc, rt->params[k], lt);
-      }
-      break;
-    } else {
-      Type* lt = lvalue(s->lhs);
-      assignable(s->lhs);
-      if (s->op != T_EOF)
-        if (Var* v = rootVar(s->lhs)) v->read = true;
-      if (lt->kind == Type::Array) { errorAt(s->lhs->loc, "cannot assign whole arrays"); lt = types.terr; }
-      if (noCopy(lt)) copied(s->lhs->loc, lt);
-      bool rot = s->op == T_ROTL || s->op == T_ROTR;
-      if (s->op == T_SHL || s->op == T_SHR || rot) {
-        Type* rt = value(s->e, nullptr);
-        if ((!bad(lt) && !lt->isArith()) || (!bad(rt) && !rt->isArith()))
-          errorAt(s->loc, "%s needs integer operands", rot ? "rotate" : "shift");
-        if (!rot) checkShift(s->e, lt);
+        break;
       } else {
-        same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
-        bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
-        if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop))
-          errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
-        if (lt->isInt()) checkDivisor(s->op, s->e);
+        Type* t = s->te ? resolve(s->te) : nullptr;
+        if (s->e) {
+          Type* it = init(s->e, t);
+          if (t) same(s->e->loc, it, t);
+          else t = it;
+          if (noCopy(t)) copied(s->e->loc, t);
+        } else if (!s->ctor) {
+          if (!s->mut) errorAt(s->loc, "'const' needs an initializer");
+          if (!t) {
+            errorAt(s->loc, "'auto' needs an initializer");
+            t = types.terr;
+          }
+        }
+        s->var = newVar(s->name, s->loc, t, s->mut, false);
+        lifetime(s, t);
+        break;
       }
-      break;
-    }
+    case SK::Assign:
+      if (s->list.n) {
+        Type* rt = results(s->e, s->list.n);
+        for (u32 k = 0; k < s->list.n; k++) {
+          Expr* l = s->list[k];
+          if (discard(l) && !lookup(symDiscard)) continue;
+          Type* lt = lvalue(l);
+          assignable(l);
+          if (rt) same(l->loc, rt->params[k], lt);
+        }
+        break;
+      } else {
+        Type* lt = lvalue(s->lhs);
+        assignable(s->lhs);
+        if (s->op != T_EOF)
+          if (Var* v = rootVar(s->lhs)) v->read = true;
+        if (lt->kind == Type::Array) {
+          errorAt(s->lhs->loc, "cannot assign whole arrays");
+          lt = types.terr;
+        }
+        if (noCopy(lt)) copied(s->lhs->loc, lt);
+        bool rot = s->op == T_ROTL || s->op == T_ROTR;
+        if (s->op == T_SHL || s->op == T_SHR || rot) {
+          Type* rt = value(s->e, nullptr);
+          if ((!bad(lt) && !lt->isArith()) || (!bad(rt) && !rt->isArith()))
+            errorAt(s->loc, "%s needs integer operands", rot ? "rotate" : "shift");
+          if (!rot) checkShift(s->e, lt);
+        } else {
+          same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
+          bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
+          if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop))
+            errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
+          if (lt->isInt()) checkDivisor(s->op, s->e);
+        }
+        break;
+      }
     case SK::Expr:
       if (s->e->k == EK::Call) {
         s->e->multiOk = true;
@@ -2314,7 +2672,10 @@ struct Sema {
         }
         for (u32 k = 0; k < s->list.n; k++) same(s->list[k]->loc, value(s->list[k], fn->ret->params[k]), fn->ret->params[k]);
       } else if (fn->ret->kind == Type::Void) {
-        if (s->e) { errorAt(s->e->loc, "'%s' does not return a value", S(fn->name)); expr(s->e, nullptr); }
+        if (s->e) {
+          errorAt(s->e->loc, "'%s' does not return a value", S(fn->name));
+          expr(s->e, nullptr);
+        }
       } else if (!s->e) {
         errorAt(s->loc, "'%s' must return a '%s'", S(fn->name), typeName(fn->ret));
       } else {
@@ -2323,10 +2684,14 @@ struct Sema {
         same(s->e->loc, value(s->e, fn->ret), fn->ret);
       }
       break;
-    case SK::Break: case SK::Continue:
+    case SK::Break:
+    case SK::Continue:
       if (s->name) {
         for (u32 k = loopStmts.n; k-- > 0;)
-          if (loopStmts[k]->name == s->name) { s->then_ = loopStmts[k]; break; }
+          if (loopStmts[k]->name == s->name) {
+            s->then_ = loopStmts[k];
+            break;
+          }
         if (!s->then_) errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
       } else if (s->k == SK::Break ? !breaks : !loops)
         errorAt(s->loc, s->k == SK::Break ? "'break' outside of a loop or switch" : "'continue' outside of a loop");
@@ -2369,7 +2734,10 @@ struct Sema {
       if (hasCtors(d) || needsDtor(d)) errorAt(s->loc, "arrays of '%s', which has a constructor or destructor, are not supported yet", S(d->name));
       return;
     }
-    if (s->ctor && !hasCtors(d)) { errorAt(s->loc, "'%s' has no constructor", S(d->name)); return; }
+    if (s->ctor && !hasCtors(d)) {
+      errorAt(s->loc, "'%s' has no constructor", S(d->name));
+      return;
+    }
     Expr* self = mkExpr(EK::AddrOf, s->loc);
     self->a = mkExpr(EK::Name, s->loc);
     self->a->sym = s->name;
@@ -2433,14 +2801,23 @@ struct Sema {
   }
   void switchStmt(Stmt* s) {
     Type* t = value(s->e, nullptr);
-    if (!bad(t) && !t->isInt() && t->kind != Type::Bool) { errorAt(s->e->loc, "switch on '%s', not an integer, enum or bool", typeName(t)); t = types.terr; }
-    struct Lab { i64 v; Expr* e; };
+    if (!bad(t) && !t->isInt() && t->kind != Type::Bool) {
+      errorAt(s->e->loc, "switch on '%s', not an integer, enum or bool", typeName(t));
+      t = types.terr;
+    }
+    struct Lab {
+      i64 v;
+      Expr* e;
+    };
     Vec<Lab> labs;
     Case* def = nullptr;
     breaks++;
     for (Case& c : s->cases) {
       if (!c.labels.n) {
-        if (def) { errorAt(c.loc, "more than one 'default'"); noteAt(def->loc, "previous 'default' is here"); }
+        if (def) {
+          errorAt(c.loc, "more than one 'default'");
+          noteAt(def->loc, "previous 'default' is here");
+        }
         def = &c;
       }
       for (Expr* l : c.labels) {
@@ -2448,7 +2825,10 @@ struct Sema {
         Type* lt = value(l, bad(t) ? nullptr : t);
         if (bad(t) || !same(l->loc, lt, t)) continue;
         i64 v;
-        if (!labelValue(l, v)) { if (!cfail && errorCount() == mark) errorAt(l->loc, "a case label must be a constant"); continue; }
+        if (!labelValue(l, v)) {
+          if (!cfail && errorCount() == mark) errorAt(l->loc, "a case label must be a constant");
+          continue;
+        }
         labs.push(Lab{v, l});
       }
       stmt(c.body);
@@ -2505,7 +2885,8 @@ struct Sema {
   Vec<Var*> instVars;
   void unusedInstVars() {
     auto before = [](Var* a, Var* b) {
-      return a->loc.file != b->loc.file ? a->loc.file < b->loc.file : a->loc.line != b->loc.line ? a->loc.line < b->loc.line : a->loc.col < b->loc.col;
+      return a->loc.file != b->loc.file ? a->loc.file < b->loc.file : a->loc.line != b->loc.line ? a->loc.line < b->loc.line
+                                                                                                 : a->loc.col < b->loc.col;
     };
     msort(instVars, before);
     for (u32 k = 0, j; k < instVars.n; k = j) {
@@ -2519,14 +2900,20 @@ struct Sema {
     fnBySym.resize(strtab.size());
     structBySym.resize(strtab.size());
     for (StructDecl* d : m.structs) {
-      if (StructDecl* prev = declare(structBySym, d->name, d)) { redefined(d, prev, d->what()); continue; }
+      if (StructDecl* prev = declare(structBySym, d->name, d)) {
+        redefined(d, prev, d->what());
+        continue;
+      }
       d->ty = types.A.make<Type>();
       d->ty->kind = Type::Struct;
       d->ty->sd = d;
     }
     genBySym.resize(strtab.size());
     for (Generic* g : m.generics) {
-      if (Generic* prev = declare(genBySym, g->name, g)) { redefined(g, prev, "generic"); continue; }
+      if (Generic* prev = declare(genBySym, g->name, g)) {
+        redefined(g, prev, "generic");
+        continue;
+      }
       for (StructDecl* d = structBySym[g->name]; d; d = d->nextSame)
         if (d->loc.file == g->loc.file || (d->pub && g->pub)) {
           errorAt(g->loc, "redefinition of '%s'", S(g->name));
@@ -2538,18 +2925,33 @@ struct Sema {
     globalBySym.resize(strtab.size());
     for (Stmt* s : m.globals) {
       Var* v = m.A.make<Var>();
-      v->name = s->name; v->loc = s->loc; v->mut = s->mut; v->decl = s; v->pub = s->pub;
+      v->name = s->name;
+      v->loc = s->loc;
+      v->mut = s->mut;
+      v->decl = s;
+      v->pub = s->pub;
       v->mem = v->global = v->read = true;
-      if (Var* prev = declare(globalBySym, s->name, v)) { redefined(v, prev, nullptr); continue; }
+      if (Var* prev = declare(globalBySym, s->name, v)) {
+        redefined(v, prev, nullptr);
+        continue;
+      }
       s->var = v;
     }
     enumBySym.resize(strtab.size());
     for (EnumDecl* d : m.enums) {
       bool clash = false;
       for (StructDecl* p = structBySym[d->name]; p; p = p->nextSame)
-        if (p->loc.file == d->loc.file || (p->pub && d->pub)) { errorAt(d->loc, "redefinition of type '%s'", S(d->name)); noteAt(p->loc, "the %s is here", p->what()); clash = true; break; }
+        if (p->loc.file == d->loc.file || (p->pub && d->pub)) {
+          errorAt(d->loc, "redefinition of type '%s'", S(d->name));
+          noteAt(p->loc, "the %s is here", p->what());
+          clash = true;
+          break;
+        }
       if (clash) continue;
-      if (EnumDecl* prev = declare(enumBySym, d->name, d)) { redefined(d, prev, "type"); continue; }
+      if (EnumDecl* prev = declare(enumBySym, d->name, d)) {
+        redefined(d, prev, "type");
+        continue;
+      }
       enumType(d);
     }
     for (StructDecl* d : m.structs)

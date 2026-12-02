@@ -20,7 +20,9 @@ namespace {
 
 const u32 NONE = UINT32_MAX;
 
-struct Range { u32 s, e; };
+struct Range {
+  u32 s, e;
+};
 
 // sorted, disjoint ranges
 struct Ranges {
@@ -29,8 +31,9 @@ struct Ranges {
     msort(r, [](const Range& a, const Range& b) { return a.s < b.s; });
     u32 k = 0;
     for (u32 i = 0; i < r.n; i++) {
-      if (k && r[i].s <= r[k - 1].e + 1) { if (r[i].e > r[k - 1].e) r[k - 1].e = r[i].e; }
-      else r[k++] = r[i];
+      if (k && r[i].s <= r[k - 1].e + 1) {
+        if (r[i].e > r[k - 1].e) r[k - 1].e = r[i].e;
+      } else r[k++] = r[i];
     }
     r.resize(k);
   }
@@ -40,7 +43,8 @@ struct Ranges {
     u32 lo = 0, hi = r.n;
     while (lo < hi) {
       u32 mid = (lo + hi) / 2;
-      if (r[mid].e < p) lo = mid + 1; else hi = mid;
+      if (r[mid].e < p) lo = mid + 1;
+      else hi = mid;
     }
     return lo < r.n && r[lo].s <= p;
   }
@@ -48,7 +52,7 @@ struct Ranges {
   u32 intersect(const Ranges& o) const {
     u32 i = 0, j = 0;
     while (i < r.n && j < o.r.n) {
-      const Range& a = r[i], &b = o.r[j];
+      const Range &a = r[i], &b = o.r[j];
       if (a.e < b.s) i++;
       else if (b.e < a.s) j++;
       else return a.s > b.s ? a.s : b.s;
@@ -57,7 +61,7 @@ struct Ranges {
   }
 };
 
-} // namespace
+}  // namespace
 
 // loop nesting depth of each block, from the natural loops of retreating edges
 void loopDepth(const MFunc& f, Vec<u32>& depth) {
@@ -83,7 +87,10 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     if (top.second < mb.succs.n) {
       u32 s = mb.succs[top.second++];
       if (state[s] == 1) tails[s].push(top.first);
-      else if (!state[s]) { state[s] = 1; st.push(std::make_pair(s, 0u)); }
+      else if (!state[s]) {
+        state[s] = 1;
+        st.push(std::make_pair(s, 0u));
+      }
     } else {
       state[top.first] = 2;
       st.pop();
@@ -105,7 +112,8 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
       if (mark[b] == h) continue;
       mark[b] = h;
       depth[b]++;
-      for (u32 p : preds[b]) if (mark[p] != h) work.push(p);
+      for (u32 p : preds[b])
+        if (mark[p] != h) work.push(p);
     }
   }
 }
@@ -125,9 +133,11 @@ void deadDefs(MFunc& f, Target& T) {
   for (MBlock& mb : f.blocks)
     for (MInst& m : mb.insts) {
       if (m.flags & MF_DBG) continue;
-      us.clear(); ds.clear();
+      us.clear();
+      ds.clear();
       T.operands(m, us, ds, clob);
-      for (u32 u : us) if (isVreg(u)) uses[u - VREG0]++;
+      for (u32 u : us)
+        if (isVreg(u)) uses[u - VREG0]++;
     }
   for (bool again = true; again;) {
     again = false;
@@ -138,17 +148,22 @@ void deadDefs(MFunc& f, Target& T) {
         MInst& m = is[j];
         bool dead = false;
         if (!(m.flags & (MF_DBG | MF_VOL)) && m.nd) {
-          us.clear(); ds.clear();
+          us.clear();
+          ds.clear();
           T.operands(m, us, ds, clob);
           dead = !clob && ds.n;
           for (u32 d : ds) {
-            if (!isVreg(d)) { dead = false; break; }
+            if (!isVreg(d)) {
+              dead = false;
+              break;
+            }
             u32 self = 0;
             for (u32 u : us) self += u == d;
             if (uses[d - VREG0] != self) dead = false;
           }
           if (dead) {
-            for (u32 u : us) if (isVreg(u)) uses[u - VREG0]--;
+            for (u32 u : us)
+              if (isVreg(u)) uses[u - VREG0]--;
             again = true;
           }
         }
@@ -159,7 +174,7 @@ void deadDefs(MFunc& f, Target& T) {
   }
 }
 
-} // namespace
+}  // namespace
 
 void regalloc(MFunc& f, Target& T) {
   deadDefs(f, T);
@@ -177,30 +192,43 @@ void regalloc(MFunc& f, Target& T) {
   first[nb] = ni;
 
   Vec<u64> gen, kill, lin, lout;
-  gen.resize(nb * W); kill.resize(nb * W); lin.resize(nb * W); lout.resize(nb * W);
+  gen.resize(nb * W);
+  kill.resize(nb * W);
+  lin.resize(nb * W);
+  lout.resize(nb * W);
   Vec<u32> uses, defs;
   bool clob;
   for (u32 b = 0; b < nb; b++) {
-    u64* g = &gen[b * W], *k = &kill[b * W];
+    u64 *g = &gen[b * W], *k = &kill[b * W];
     for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG) continue;
-      uses.clear(); defs.clear();
+      uses.clear();
+      defs.clear();
       T.operands(m, uses, defs, clob);
       for (u32 u : uses)
-        if (isVreg(u)) { u32 x = u - VREG0; if (!(k[x / 64] >> (x % 64) & 1)) g[x / 64] |= 1ull << (x % 64); }
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          if (!(k[x / 64] >> (x % 64) & 1)) g[x / 64] |= 1ull << (x % 64);
+        }
       for (u32 d : defs)
-        if (isVreg(d)) { u32 x = d - VREG0; k[x / 64] |= 1ull << (x % 64); }
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          k[x / 64] |= 1ull << (x % 64);
+        }
     }
   }
   for (bool changed = true; changed;) {
     changed = false;
     for (u32 b = nb; b-- > 0;) {
-      u64* out = &lout[b * W], *in = &lin[b * W], *g = &gen[b * W], *k = &kill[b * W];
+      u64 *out = &lout[b * W], *in = &lin[b * W], *g = &gen[b * W], *k = &kill[b * W];
       for (u32 s : f.blocks[b].succs)
         for (u32 w = 0; w < W; w++) out[w] |= lin[s * W + w];
       for (u32 w = 0; w < W; w++) {
         u64 v = g[w] | (out[w] & ~k[w]);
-        if (v != in[w]) { in[w] = v; changed = true; }
+        if (v != in[w]) {
+          in[w] = v;
+          changed = true;
+        }
       }
     }
   }
@@ -214,9 +242,9 @@ void regalloc(MFunc& f, Target& T) {
   Vec<double> weight;
   weight.resize(nv);
   weight.fill(0);
-  Vec<std::pair<u32, u32>> copies;   // vreg, partner (vreg or physical)
+  Vec<std::pair<u32, u32>> copies;  // vreg, partner (vreg or physical)
   Vec<u32> ndefs;
-  Vec<MInst> rdef;                   // a constant load defining the vreg
+  Vec<MInst> rdef;  // a constant load defining the vreg
   Vec<u8> rok;
   ndefs.resize(nv);
   ndefs.fill(0);
@@ -240,7 +268,10 @@ void regalloc(MFunc& f, Target& T) {
     for (u32 d = 0; d < depth[b] && d < 8; d++) freq *= 8;
     opened.clear();
     for (u32 x = 0; x < nv; x++)
-      if (lout[b * W + x / 64] >> (x % 64) & 1) { openEnd[x] = be; opened.push(x); }
+      if (lout[b * W + x / 64] >> (x % 64) & 1) {
+        openEnd[x] = be;
+        opened.push(x);
+      }
     for (u32 r = 0; r < NPHYS; r++) fixEnd[r] = NONE;
     MBlock& mb = f.blocks[b];
     u32 real = first[b + 1] - first[b];
@@ -248,7 +279,8 @@ void regalloc(MFunc& f, Target& T) {
       MInst& m = mb.insts[k];
       if (m.flags & MF_DBG) continue;
       u32 idx = first[b] + --real, pu = 2 * idx, pd = pu + 1;
-      uses.clear(); defs.clear();
+      uses.clear();
+      defs.clear();
       T.operands(m, uses, defs, clob);
       u32 pv = T.earlyDef(m) ? pu : pd;
       u32 cd, cs;
@@ -260,9 +292,14 @@ void regalloc(MFunc& f, Target& T) {
         if (isVreg(d)) {
           u32 x = d - VREG0;
           weight[x] += freq;
-          if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) { rdef[x] = m; rok[x] = 1; }
-          if (openEnd[x] != NONE) { live[x].r.push(Range{pv, openEnd[x]}); openEnd[x] = NONE; }
-          else live[x].r.push(Range{pv, pd});
+          if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) {
+            rdef[x] = m;
+            rok[x] = 1;
+          }
+          if (openEnd[x] != NONE) {
+            live[x].r.push(Range{pv, openEnd[x]});
+            openEnd[x] = NONE;
+          } else live[x].r.push(Range{pv, pd});
         } else if (alloc(d)) {
           fixed[d].r.push(Range{pd, fixEnd[d] != NONE ? fixEnd[d] : pd});
           fixEnd[d] = NONE;
@@ -275,14 +312,20 @@ void regalloc(MFunc& f, Target& T) {
         if (isVreg(u)) {
           u32 x = u - VREG0;
           weight[x] += freq;
-          if (openEnd[x] == NONE) { openEnd[x] = pu; opened.push(x); }
+          if (openEnd[x] == NONE) {
+            openEnd[x] = pu;
+            opened.push(x);
+          }
         } else if (alloc(u) && fixEnd[u] == NONE) {
           fixEnd[u] = pu;
         }
       }
     }
     for (u32 x : opened)
-      if (openEnd[x] != NONE) { live[x].r.push(Range{bs, openEnd[x]}); openEnd[x] = NONE; }
+      if (openEnd[x] != NONE) {
+        live[x].r.push(Range{bs, openEnd[x]});
+        openEnd[x] = NONE;
+      }
     // physical registers are never live across blocks
     for (u32 r = 0; r < NPHYS; r++)
       if (fixEnd[r] != NONE) fixed[r].r.push(Range{bs, fixEnd[r]});
@@ -313,10 +356,12 @@ void regalloc(MFunc& f, Target& T) {
   // linear scan with active (live at the position) and inactive (in a hole)
   // intervals; each vreg only competes for registers of its class
   Vec<u32> order;
-  for (u32 x = 0; x < nv; x++) if (live[x].r.n) order.push(x);
+  for (u32 x = 0; x < nv; x++)
+    if (live[x].r.n) order.push(x);
   msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
   Vec<i32> assign, spill;
-  assign.resize(nv); spill.resize(nv);
+  assign.resize(nv);
+  spill.resize(nv);
   // RegInfo::scratchFree: a class's scratch registers are allocated too,
   // unless a value of the class spills, then it runs again without them
   u8 withScratch[RC_COUNT] = {};
@@ -328,7 +373,8 @@ void regalloc(MFunc& f, Target& T) {
     for (u32 k = 0; k < 2; k++) ordS[c].push(ri.scratch[c][k]);
     withScratch[c] = 1;
   }
-  auto ord = [&](u8 c) -> const Vec<u32>& { return withScratch[c] ? ordS[c] : f.order[c].n ? f.order[c] : ri.order[c]; };
+  auto ord = [&](u8 c) -> const Vec<u32>& { return withScratch[c] ? ordS[c] : f.order[c].n ? f.order[c]
+                                                                                           : ri.order[c]; };
   u32 slots0 = f.slots.n;
   // a vreg restricted to a subset of its class (MFunc::vsub)
   auto allowed = [&](u32 x, u32 r) { u8 k = x < f.vsub.n ? f.vsub[x] : 0; return !k || ri.sub[k].has(r); };
@@ -348,7 +394,8 @@ void regalloc(MFunc& f, Target& T) {
   u32 freeUntil[NPHYS];
   double cost[NPHYS];
   for (bool again = true; again;) {
-    assign.fill(-1); spill.fill(-1);
+    assign.fill(-1);
+    spill.fill(-1);
     f.slots.resize(slots0);
     active.clear();
     inactive.clear();
@@ -357,15 +404,25 @@ void regalloc(MFunc& f, Target& T) {
       u32 pos = ix.start(), end = ix.end();
       for (u32 k = 0; k < active.n;) {
         u32 y = active[k];
-        if (live[y].end() < pos) { active[k] = active.back(); active.pop(); }
-        else if (!live[y].covers(pos)) { inactive.push(y); active[k] = active.back(); active.pop(); }
-        else k++;
+        if (live[y].end() < pos) {
+          active[k] = active.back();
+          active.pop();
+        } else if (!live[y].covers(pos)) {
+          inactive.push(y);
+          active[k] = active.back();
+          active.pop();
+        } else k++;
       }
       for (u32 k = 0; k < inactive.n;) {
         u32 y = inactive[k];
-        if (live[y].end() < pos) { inactive[k] = inactive.back(); inactive.pop(); }
-        else if (live[y].covers(pos)) { active.push(y); inactive[k] = inactive.back(); inactive.pop(); }
-        else k++;
+        if (live[y].end() < pos) {
+          inactive[k] = inactive.back();
+          inactive.pop();
+        } else if (live[y].covers(pos)) {
+          active.push(y);
+          inactive[k] = inactive.back();
+          inactive.pop();
+        } else k++;
       }
       u8 c = f.vclass[x];
       for (u32 r : ord(c)) {
@@ -385,7 +442,8 @@ void regalloc(MFunc& f, Target& T) {
       i32 pick = -1;
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
         u32 p = hints[h];
-        i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p : -1;
+        i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p
+                                                         : -1;
         if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end && allowed(x, (u32)r)) pick = r;
       }
       // an unrestricted vreg overlapping restricted ones leaves them their
@@ -406,16 +464,26 @@ void regalloc(MFunc& f, Target& T) {
         i32 best = -1;
         for (u32 r : ord(c))
           if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best])) best = (i32)r;
-        if (best < 0 || cost[best] >= weight[x]) { spillTo(x); continue; }
+        if (best < 0 || cost[best] >= weight[x]) {
+          spillTo(x);
+          continue;
+        }
         for (u32 k = 0; k < active.n;) {
           u32 y = active[k];
-          if (assign[y] == best) { assign[y] = -1; spillTo(y); active[k] = active.back(); active.pop(); }
-          else k++;
+          if (assign[y] == best) {
+            assign[y] = -1;
+            spillTo(y);
+            active[k] = active.back();
+            active.pop();
+          } else k++;
         }
         for (u32 k = 0; k < inactive.n;) {
           u32 y = inactive[k];
           if (assign[y] == best && ix.intersect(live[y]) != NONE) {
-            assign[y] = -1; spillTo(y); inactive[k] = inactive.back(); inactive.pop();
+            assign[y] = -1;
+            spillTo(y);
+            inactive[k] = inactive.back();
+            inactive.pop();
           } else {
             k++;
           }
@@ -427,12 +495,16 @@ void regalloc(MFunc& f, Target& T) {
     }
     again = false;
     for (u32 x : order)
-      if (assign[x] < 0 && withScratch[f.vclass[x]]) { withScratch[f.vclass[x]] = 0; again = true; }
+      if (assign[x] < 0 && withScratch[f.vclass[x]]) {
+        withScratch[f.vclass[x]] = 0;
+        again = true;
+      }
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch
   // registers of their class, a spilled def the first one like its first use
-  for (u32 x = 0; x < nv; x++) if (assign[x] >= 0) f.usedRegs.set((u32)assign[x]);
+  for (u32 x = 0; x < nv; x++)
+    if (assign[x] >= 0) f.usedRegs.set((u32)assign[x]);
   auto spilled = [&](u32 r) { return isVreg(r) && assign[r - VREG0] < 0; };
   // the load of spilled vreg r into reg: its constant again, or from its slot
   auto reload = [&](u32 reg, u32 r, const MInst& at) {
@@ -455,8 +527,10 @@ void regalloc(MFunc& f, Target& T) {
           if (dbgKind(m, p) != DK_REG || !isVreg(m.r[p])) continue;
           u32 x = m.r[p] - VREG0;
           if (assign[x] >= 0) m.r[p] = (u32)assign[x];
-          else if (spill[x] >= 0) { setDbgKind(m, p, DK_SPILL); m.r[p] = (u32)spill[x]; }
-          else setDbgKind(m, p, DK_NONE);
+          else if (spill[x] >= 0) {
+            setDbgKind(m, p, DK_SPILL);
+            m.r[p] = (u32)spill[x];
+          } else setDbgKind(m, p, DK_NONE);
         }
         out.push(m);
         continue;
@@ -504,7 +578,10 @@ void regalloc(MFunc& f, Target& T) {
         u32 r = m.r[j];
         if (!isVreg(r)) continue;
         u32 x = r - VREG0;
-        if (assign[x] >= 0) { m.r[j] = (u32)assign[x]; continue; }
+        if (assign[x] >= 0) {
+          m.r[j] = (u32)assign[x];
+          continue;
+        }
         u8 c = f.vclass[x];
         if (k[c] >= 2) fatal("internal: too many spilled operands");
         u32 s = ri.scratch[c][k[c]++];
@@ -532,7 +609,10 @@ void regalloc(MFunc& f, Target& T) {
         u32 r = orig.r[j];
         if (!isVreg(r)) continue;
         u32 x = r - VREG0;
-        if (assign[x] >= 0) { m.r[j] = (u32)assign[x]; continue; }
+        if (assign[x] >= 0) {
+          m.r[j] = (u32)assign[x];
+          continue;
+        }
         u8 c = f.vclass[x];
         if (isVreg(m.r[j])) {
           while (next[c] < 2 && (taken[c] >> next[c] & 1)) next[c]++;

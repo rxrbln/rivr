@@ -7,97 +7,356 @@
 namespace riscv {
 
 enum Reg : u32 {
-  ZERO = 0, RA = 1, SP = 2, GP = 3, TP = 4, T0 = 5, T1 = 6, T2 = 7,
-  S0 = 8, S1 = 9, A0 = 10, A7 = 17, S2 = 18, S11 = 27, T3 = 28, T6 = 31,
-  F0 = 64, FA0 = 74, FT10 = 94, FT11 = 95,  // f0..f31 as their own class
-  V0 = 96,                                  // RVV v0..v31, the vector class
+  ZERO = 0,
+  RA = 1,
+  SP = 2,
+  GP = 3,
+  TP = 4,
+  T0 = 5,
+  T1 = 6,
+  T2 = 7,
+  S0 = 8,
+  S1 = 9,
+  A0 = 10,
+  A7 = 17,
+  S2 = 18,
+  S11 = 27,
+  T3 = 28,
+  T6 = 31,
+  F0 = 64,
+  FA0 = 74,
+  FT10 = 94,
+  FT11 = 95,  // f0..f31 as their own class
+  V0 = 96,    // RVV v0..v31, the vector class
 };
 
 enum Op : u16 {
-  ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND,
-  MUL, MULH, MULHU, DIV, DIVU, REM, REMU,
-  ADDI, SLTI, SLTIU, XORI, ORI, ANDI, ADDIW,
-  SLLI, SRLI, SRAI,
-  LB, LH, LW, LD, LBU, LHU, LWU,
-  SB, SH, SW, SD,
-  BEQ, BNE, BLT, BGE, BLTU, BGEU,
-  LUI, AUIPC, JAL, JALR, ECALL,
+  ADD,
+  SUB,
+  SLL,
+  SLT,
+  SLTU,
+  XOR,
+  SRL,
+  SRA,
+  OR,
+  AND,
+  MUL,
+  MULH,
+  MULHU,
+  DIV,
+  DIVU,
+  REM,
+  REMU,
+  ADDI,
+  SLTI,
+  SLTIU,
+  XORI,
+  ORI,
+  ANDI,
+  ADDIW,
+  SLLI,
+  SRLI,
+  SRAI,
+  LB,
+  LH,
+  LW,
+  LD,
+  LBU,
+  LHU,
+  LWU,
+  SB,
+  SH,
+  SW,
+  SD,
+  BEQ,
+  BNE,
+  BLT,
+  BGE,
+  BLTU,
+  BGEU,
+  LUI,
+  AUIPC,
+  JAL,
+  JALR,
+  ECALL,
   // F/D (and later Zfh/Q): imm holds the fmt field, conversions add flags
-  FLW, FLD, FSW, FSD,
-  FADD, FSUB, FMUL, FDIV, FSGNJN,
-  FSQRT, FSGNJX,             // d, a / d, a, a (fabs)
-  FMADD,                     // d, a, b, c: d = a * b + c rounded once (R4)
-  FEQ, FLT, FLE,             // int rd
-  FCVT_FF,                   // imm = dst fmt | src fmt << 4
-  FCVT_FI, FCVT_IF,          // float from int, int from float; imm = fmt | unsigned << 4
-  FMV_FX, FMV_XF,            // bit moves between register files
-  ADDW, SUBW, MULW, SLLIW, SRLIW,  // RV64 32-bit forms, sign extending
+  FLW,
+  FLD,
+  FSW,
+  FSD,
+  FADD,
+  FSUB,
+  FMUL,
+  FDIV,
+  FSGNJN,
+  FSQRT,
+  FSGNJX,  // d, a / d, a, a (fabs)
+  FMADD,   // d, a, b, c: d = a * b + c rounded once (R4)
+  FEQ,
+  FLT,
+  FLE,      // int rd
+  FCVT_FF,  // imm = dst fmt | src fmt << 4
+  FCVT_FI,
+  FCVT_IF,  // float from int, int from float; imm = fmt | unsigned << 4
+  FMV_FX,
+  FMV_XF,  // bit moves between register files
+  ADDW,
+  SUBW,
+  MULW,
+  SLLIW,
+  SRLIW,  // RV64 32-bit forms, sign extending
   // Zbb: rotates (W forms sign extend), and-not, or-not, xnor, byte
   // reversal and narrow extensions
-  ROL, ROR, RORI, ROLW, RORW, RORIW, ANDN, ORN, XNOR, REV8, SEXTB, SEXTH, ZEXTH,
+  ROL,
+  ROR,
+  RORI,
+  ROLW,
+  RORW,
+  RORIW,
+  ANDN,
+  ORN,
+  XNOR,
+  REV8,
+  SEXTB,
+  SEXTH,
+  ZEXTH,
   // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2
-  ADDUW, SH1ADD, SH2ADD, SH3ADD,
+  ADDUW,
+  SH1ADD,
+  SH2ADD,
+  SH3ADD,
   // Zbs: rd = rs1 with bit rs2 & 63 (imm) set, cleared, inverted / rd = that bit
-  BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
+  BSET,
+  BCLR,
+  BINV,
+  BEXT,
+  BSETI,
+  BCLRI,
+  BINVI,
+  BEXTI,
   // V: vsetvli rd, rs1, imm = vtype; loads d, base and stores base, value
-  VSETVLI, VLE8, VLE16, VLE32, VLE64, VSE8, VSE16, VSE32, VSE64,
+  VSETVLI,
+  VLE8,
+  VLE16,
+  VLE32,
+  VLE64,
+  VSE8,
+  VSE16,
+  VSE32,
+  VSE64,
   // d, vs2, vs1 / rs1 / imm (vi forms): the operation is vs2 op src
-  VADD_VV, VSUB_VV, VAND_VV, VOR_VV, VXOR_VV, VMUL_VV,
-  VADD_VX, VSUB_VX, VRSUB_VX, VAND_VX, VOR_VX, VXOR_VX, VMUL_VX, VSLL_VX, VSRL_VX, VSRA_VX,
-  VXOR_VI, VRSUB_VI, VSLL_VI, VSRL_VI, VSRA_VI, VROR_VI,
-  VFADD_VV, VFSUB_VV, VFMUL_VV, VFDIV_VV, VFSGNJN_VV,
-  VFADD_VF, VFSUB_VF, VFRSUB_VF, VFMUL_VF, VFDIV_VF, VFRDIV_VF,
-  VMV_V_X, VFMV_V_F,                        // d, scalar
-  VMV1R_V,                                  // d, s; imm = registers - 1 (whole group, any vl)
+  VADD_VV,
+  VSUB_VV,
+  VAND_VV,
+  VOR_VV,
+  VXOR_VV,
+  VMUL_VV,
+  VADD_VX,
+  VSUB_VX,
+  VRSUB_VX,
+  VAND_VX,
+  VOR_VX,
+  VXOR_VX,
+  VMUL_VX,
+  VSLL_VX,
+  VSRL_VX,
+  VSRA_VX,
+  VXOR_VI,
+  VRSUB_VI,
+  VSLL_VI,
+  VSRL_VI,
+  VSRA_VI,
+  VROR_VI,
+  VFADD_VV,
+  VFSUB_VV,
+  VFMUL_VV,
+  VFDIV_VV,
+  VFSGNJN_VV,
+  VFADD_VF,
+  VFSUB_VF,
+  VFRSUB_VF,
+  VFMUL_VF,
+  VFDIV_VF,
+  VFRDIV_VF,
+  VMV_V_X,
+  VFMV_V_F,  // d, scalar
+  VMV1R_V,   // d, s; imm = registers - 1 (whole group, any vl)
   // lane masks: compares into the mask register v0 (d), vector masks by
   // vmv.v.i and vmerge.vim under v0; mask counts and set-before-first
-  VMSEQ_VV, VMSEQ_VX, VMSEQ_VI, VMSNE_VI, VMSNE_VV, VMSNE_VX,
-  VMV_V_I, VMERGE_VIM,                      // d, imm / d, d, imm
-  VCPOP_M, VMSBF_M,                         // d, mask s
-  VID_V,                                    // d: lane j is j
-  VLE8FF, VLE16FF, VLE32FF, VLE64FF,        // fault-only-first loads, like VLE8
-  CSRR_VL,                                  // d = vl
+  VMSEQ_VV,
+  VMSEQ_VX,
+  VMSEQ_VI,
+  VMSNE_VI,
+  VMSNE_VV,
+  VMSNE_VX,
+  VMV_V_I,
+  VMERGE_VIM,  // d, imm / d, d, imm
+  VCPOP_M,
+  VMSBF_M,  // d, mask s
+  VID_V,    // d: lane j is j
+  VLE8FF,
+  VLE16FF,
+  VLE32FF,
+  VLE64FF,  // fault-only-first loads, like VLE8
+  CSRR_VL,  // d = vl
   // narrower elements in lanes: vzext/vsext.vf2, vf4, vf8 d, s (early defs:
   // no overlap with the narrower source), vnsrl.wi d, s, imm
-  VZEXT_VF2, VZEXT_VF4, VZEXT_VF8, VSEXT_VF2, VSEXT_VF4, VSEXT_VF8, VNSRL_WI,
-  VMSLT_VV,                                 // v0 = lanes vs2 < vs1 (signed)
+  VZEXT_VF2,
+  VZEXT_VF4,
+  VZEXT_VF8,
+  VSEXT_VF2,
+  VSEXT_VF4,
+  VSEXT_VF8,
+  VNSRL_WI,
+  VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
   // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
   // from a general register
-  VREDSUM_VS, VREDAND_VS, VREDOR_VS, VREDXOR_VS, VMV_S_X, VMV_X_S,
+  VREDSUM_VS,
+  VREDAND_VS,
+  VREDOR_VS,
+  VREDXOR_VS,
+  VMV_S_X,
+  VMV_X_S,
   // strided: d, base, stride / base, value, stride
-  VLSE8, VLSE16, VLSE32, VLSE64, VSSE8, VSSE16, VSSE32, VSSE64,
+  VLSE8,
+  VLSE16,
+  VLSE32,
+  VLSE64,
+  VSSE8,
+  VSSE16,
+  VSSE32,
+  VSSE64,
   // pseudo instructions
-  P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
-  P_LAB, P_JR,                              // d = address of block sym (auipc, addi) / jr s
-  P_CALLR, P_LAF,                           // jalr s / d = address of function sym
+  P_MV,
+  P_LA,
+  P_J,
+  P_CALL,
+  P_RET,
+  P_ENTRY,
+  P_FMV,
+  P_LAB,
+  P_JR,  // d = address of block sym (auipc, addi) / jr s
+  P_CALLR,
+  P_LAF,  // jalr s / d = address of function sym
   OP_COUNT
 };
 
-enum FpFmt : u8 { FMT_S = 0, FMT_D = 1, FMT_H = 2, FMT_Q = 3 };
-inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty == IT_F16 ? FMT_H : FMT_Q; }
+enum FpFmt : u8 { FMT_S = 0,
+                  FMT_D = 1,
+                  FMT_H = 2,
+                  FMT_Q = 3 };
+inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D
+                                                   : ty == IT_F16   ? FMT_H
+                                                                    : FMT_Q; }
 
 // F_R1: R-type with one source and a fixed rs2 field
 // F_VSET vsetvli, F_VL/F_VS vector loads and stores, F_V OP-V arithmetic, F_VU splats
 // F_VM a mask unary (vs1 field fixed in rs2), F_VLS/F_VSS strided loads and stores (stride rs2 last)
-enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4, F_VLS, F_VSS };
+enum Fmt : u8 { F_R,
+                F_I,
+                F_SH,
+                F_LD,
+                F_S,
+                F_B,
+                F_U,
+                F_JAL,
+                F_JALR,
+                F_SYS,
+                F_FP,
+                F_P,
+                F_R1,
+                F_VSET,
+                F_VL,
+                F_VS,
+                F_V,
+                F_VU,
+                F_VM,
+                F_R4,
+                F_VLS,
+                F_VSS };
 // optional extensions
-enum Ext : u32 { EXT_ZBA = 1u << 0, EXT_ZBB = 1u << 1, EXT_V = 1u << 2, EXT_ZVBB = 1u << 3, EXT_C = 1u << 4, EXT_ZBS = 1u << 5 };
+enum Ext : u32 { EXT_ZBA = 1u << 0,
+                 EXT_ZBB = 1u << 1,
+                 EXT_V = 1u << 2,
+                 EXT_ZVBB = 1u << 3,
+                 EXT_C = 1u << 4,
+                 EXT_ZBS = 1u << 5 };
 
-struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
+struct OpInfo {
+  const char* name;
+  u8 fmt, opc, f3, f7, rs2 = 0;
+};  // rs2: fixed for F_R1, F_VM; lumop of F_VL
 extern const OpInfo info[];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = a; m.imm = imm; return m; }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) { MInst m; m.op = op; m.nu = 2; m.r[0] = base; m.r[1] = val; m.imm = imm; return m; }
-inline MInst mB(u16 op, u32 a, u32 b, u32 blk) { MInst m; m.op = op; m.nu = 2; m.r[0] = a; m.r[1] = b; m.sym = blk; return m; }
-inline MInst mU(u16 op, u32 rd, i64 imm) { MInst m; m.op = op; m.nd = 1; m.r[0] = rd; m.imm = imm; return m; }
-inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
-inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
+inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = rd;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = rd;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = a;
+  m.r[1] = b;
+  m.sym = blk;
+  return m;
+}
+inline MInst mU(u16 op, u32 rd, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.r[0] = rd;
+  m.imm = imm;
+  return m;
+}
+inline MInst mMV(u32 rd, u32 rs) {
+  MInst m;
+  m.op = P_MV;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = rd;
+  m.r[1] = rs;
+  return m;
+}
+inline MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
 
 // auipc and addi, jalr, a load (I-type low part) or a store (S-type)
-enum RelKind : u16 { REL_PCREL_PAIR, REL_CALL_PAIR, REL_PCREL_LD, REL_PCREL_ST };
+enum RelKind : u16 { REL_PCREL_PAIR,
+                     REL_CALL_PAIR,
+                     REL_PCREL_LD,
+                     REL_PCREL_ST };
 
 void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
 
@@ -124,4 +383,4 @@ struct RISCV : Target {
   u32 dwarfReg(u32 r) override;
 };
 
-} // namespace riscv
+}  // namespace riscv

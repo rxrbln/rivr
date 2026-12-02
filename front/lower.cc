@@ -16,13 +16,18 @@ struct Lower {
   Func* fn = nullptr;
   IRFunc* f = nullptr;
   Block* cur = nullptr;
-  Loc curLoc;     // statement being lowered, stamped on new instructions
+  Loc curLoc;  // statement being lowered, stamped on new instructions
   u32 nvars = 0;
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
   // loop is the While (null for a switch), head where continue goes
   // defers: the deferred statements pending when the loop was entered
-  struct LoopCtx { Block* head; Block* exit; Stmt* loop; u32 defers; };
+  struct LoopCtx {
+    Block* head;
+    Block* exit;
+    Stmt* loop;
+    u32 defers;
+  };
   Vec<LoopCtx> loops;
   // deferred statements of the enclosing blocks, innermost last
   Vec<Stmt*> defers;
@@ -31,7 +36,7 @@ struct Lower {
   void runDefers(u32 to) {
     for (u32 k = defers.n; k-- > to;) stmt(defers[k]);
   }
-  Vec<u32> strGlobal; // Sym -> global index + 1
+  Vec<u32> strGlobal;  // Sym -> global index + 1
 
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
@@ -75,7 +80,11 @@ struct Lower {
 
   // --- value numbering while building: a pure instruction just emitted
   // is dropped again when the block already computes the same value ---
-  struct VnEnt { u64 h; Inst* i; i32 next; };
+  struct VnEnt {
+    u64 h;
+    Inst* i;
+    i32 next;
+  };
   Vec<VnEnt> vnEnts;
   Vec<i32> vnHeads;
   void vnReset() {
@@ -102,7 +111,8 @@ struct Lower {
       cur->insts.pop();
       for (Inst* a : i->args) removeUser(a, i);
       i->args.clear();
-      i->dead = true; irEpoch++;
+      i->dead = true;
+      irEpoch++;
       return x;
     }
     vnEnts.push(VnEnt{h, i, vnHeads[h & mask]});
@@ -114,10 +124,21 @@ struct Lower {
   // --- stack slot memory within a block: store to load forwarding, loads
   // reused, stores overwritten before any read dropped. Calls and accesses
   // through other pointers forget or read everything. ---
-  struct MemEnt { u32 slot; i64 off; u32 size; Inst* val; Inst* store; };
+  struct MemEnt {
+    u32 slot;
+    i64 off;
+    u32 size;
+    Inst* val;
+    Inst* store;
+  };
   Vec<MemEnt> mem;
   Block* memBlock = nullptr;
-  void memSync() { if (memBlock != cur) { mem.clear(); memBlock = cur; } }
+  void memSync() {
+    if (memBlock != cur) {
+      mem.clear();
+      memBlock = cur;
+    }
+  }
   static bool slotLoc(Inst* a, u32& slot, i64& off) {
     off = 0;
     if (a->op == Op::Add && a->args[1]->op == Op::Const && a->args[0]->op == Op::Slot) {
@@ -128,13 +149,19 @@ struct Lower {
     slot = (u32)a->imm;
     return true;
   }
-  void memReadAll() { for (MemEnt& e : mem) e.store = nullptr; }
+  void memReadAll() {
+    for (MemEnt& e : mem) e.store = nullptr;
+  }
   static bool overlap(const MemEnt& e, u32 slot, i64 off, u32 size) {
     return e.slot == slot && e.off < off + (i64)size && off < e.off + (i64)e.size;
   }
   // word constants are kept sign extended from the word size
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
-  Inst* cnst(i64 v) { Inst* i = emit(Op::Const); i->imm = canon(v); return vn(i); }
+  Inst* cnst(i64 v) {
+    Inst* i = emit(Op::Const);
+    i->imm = canon(v);
+    return vn(i);
+  }
   Inst* icnst(i64 v, u8 ty) {
     if (!isWideTy(ty)) return cnst(v);
     Inst* i = emit(Op::Const);
@@ -147,7 +174,8 @@ struct Lower {
   Inst* bin(Op op, Inst* a, Inst* b) {
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s))
-      return s.value ? s.value : isCmp(op) ? cnst(s.k) : icnst(s.k, a->ty);
+      return s.value ? s.value : isCmp(op) ? cnst(s.k)
+                                           : icnst(s.k, a->ty);
     Inst* x;
     i64 k;
     if (reassociate(op, a, b, M.wordBits, x, k)) return bin(op, x, cnst(k));
@@ -171,12 +199,22 @@ struct Lower {
 
   // --- floating point ---
   u8 ity(Type* t) {
-    if (t->isFloat()) return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32 : t->bits == 64 ? IT_F64 : IT_F128;
+    if (t->isFloat()) return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32
+                                                  : t->bits == 64   ? IT_F64
+                                                                    : IT_F128;
     if (t->isInt() && t->bits > M.wordBits) return t->bits > 32 ? IT_I64 : IT_I32;
     return t->kind == Type::Void ? IT_VOID : IT_W;
   }
-  u32 newTemp(u8 ty) { varTy.push(ty); return nvars++; }
-  Inst* fcnst(u64 bits, u8 ty) { Inst* i = emit(Op::Const); i->imm = (i64)bits; i->ty = ty; return vn(i); }
+  u32 newTemp(u8 ty) {
+    varTy.push(ty);
+    return nvars++;
+  }
+  Inst* fcnst(u64 bits, u8 ty) {
+    Inst* i = emit(Op::Const);
+    i->imm = (i64)bits;
+    i->ty = ty;
+    return vn(i);
+  }
   // constants are folded at their own precision
   static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
   bool mainVoid = false;
@@ -210,7 +248,7 @@ struct Lower {
   // x where c holds, else y, by a branch and a temporary
   Inst* branchSelect(Inst* c, Inst* x, Inst* y, u8 ty) {
     u32 tv = newTemp(ty);
-    Block* th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+    Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
     condbr(c, th, el);
     seal(th);
     seal(el);
@@ -233,7 +271,7 @@ struct Lower {
   }
   // integer and float of one size: the Bitcast op, folded for constants
   Inst* bitcast(Expr* e) {
-    Type* from = e->args[0]->ty->plain(), *to = e->ty->plain();
+    Type *from = e->args[0]->ty->plain(), *to = e->ty->plain();
     Inst* a = rval(e->args[0]);
     if (from->isFloat() == to->isFloat()) return to->isInt() && to->sign != from->sign ? norm(a, to) : a;
     u8 ty = ity(to);
@@ -262,7 +300,8 @@ struct Lower {
       Op op = Op::FSqrt;
       switch ((Builtin)e->builtin) {
       case BI_ABS: op = Op::FAbs; break;
-      case BI_MIN: case BI_MAX:
+      case BI_MIN:
+      case BI_MAX:
         if (!(M.features & FT_FMINMAX))
           return branchSelect(e->builtin == BI_MIN ? fbin(Op::FLt, a, b) : fbin(Op::FLt, b, a), a, b, ty);
         op = e->builtin == BI_MIN ? Op::FMin : Op::FMax;
@@ -312,7 +351,8 @@ struct Lower {
     return nullptr;
   }
   // the low word of a wider integer
-  Inst* toWord(Inst* v) { return !isWideTy(v->ty) ? v : isC(v) ? cnst(v->imm) : conv(Op::Trunc64, v, IT_W, false); }
+  Inst* toWord(Inst* v) { return !isWideTy(v->ty) ? v : isC(v) ? cnst(v->imm)
+                                                               : conv(Op::Trunc64, v, IT_W, false); }
 
   // canonical register form of a narrow integer: sign or zero extended
   Inst* norm(Inst* v, Type* t) {
@@ -342,7 +382,10 @@ struct Lower {
   }
   Inst* toAbi(Inst* v, Type* t) { return rvU32(t) ? ext(Op::SExt, v, 32) : v; }
 
-  void edge(Block* from, Block* to) { from->succs.push(to); to->preds.push(from); }
+  void edge(Block* from, Block* to) {
+    from->succs.push(to);
+    to->preds.push(from);
+  }
   void br(Block* t) {
     Inst* i = emit(Op::Br);
     i->ty = IT_VOID;
@@ -350,7 +393,10 @@ struct Lower {
     edge(cur, t);
   }
   void condbr(Inst* c, Block* t, Block* e) {
-    if (isC(c)) { br(c->imm ? t : e); return; }
+    if (isC(c)) {
+      br(c->imm ? t : e);
+      return;
+    }
     Inst* i = emit(Op::CondBr, c);
     i->ty = IT_VOID;
     i->tgt[0] = t;
@@ -360,7 +406,10 @@ struct Lower {
   }
 
   // --- SSA construction ---
-  static Inst* res(Inst* v) { while (v->fwd) v = v->fwd; return v; }
+  static Inst* res(Inst* v) {
+    while (v->fwd) v = v->fwd;
+    return v;
+  }
   static u32 phiEnd(Block* b) {
     u32 k = 0;
     while (k < b->insts.n && b->insts[k]->op == Op::Phi) k++;
@@ -392,7 +441,10 @@ struct Lower {
     if (t->kind == Type::Fn) {
       DbgType fd;
       fd.kind = DbgType::Function;
-      if (t->elem->kind != Type::Void) { fd.elem = dbgType(t->elem); fd.count = 1; }
+      if (t->elem->kind != Type::Void) {
+        fd.elem = dbgType(t->elem);
+        fd.count = 1;
+      }
       for (Type* p : t->params) fd.members.push(DbgMember{0, dbgType(p), 0});
       M.dbgTypes.push(std::move(fd));
       DbgType d;
@@ -423,7 +475,9 @@ struct Lower {
       d.count = t->len;
     } else {
       d.name = strtab.intern(typeName(t));
-      d.encoding = t->kind == Type::Bool ? 0x02 : t->isFloat() ? 0x04 : t->sign ? 0x05 : 0x07;
+      d.encoding = t->kind == Type::Bool ? 0x02 : t->isFloat() ? 0x04
+                                              : t->sign        ? 0x05
+                                                               : 0x07;
     }
     d.size = (u32)t->size();
     M.dbgTypes.push(std::move(d));
@@ -501,12 +555,14 @@ struct Lower {
     }
     if (!same) same = undef(phi->bb, phi->ty);
     Vec<Inst*> users;
-    for (Inst* u : phi->users) if (u != phi) users.push(u);
+    for (Inst* u : phi->users)
+      if (u != phi) users.push(u);
     for (Inst* a : phi->args) removeUser(a, phi);
     phi->args.clear();
     replaceAllUses(phi, same);
     phi->fwd = same;
-    phi->dead = true; irEpoch++;
+    phi->dead = true;
+    irEpoch++;
     for (Inst* u : users)
       if (u->op == Op::Phi && !u->dead) tryRemoveTrivialPhi(u);
     return same;
@@ -519,7 +575,11 @@ struct Lower {
 
   // --- memory ---
   Inst* slotAddr(Var* v) {
-    if (v->global) { Inst* g = emit(Op::Global); g->imm = v->id; return vn(g); }
+    if (v->global) {
+      Inst* g = emit(Op::Global);
+      g->imm = v->id;
+      return vn(g);
+    }
     return slotAt(slotOf[v->id]);
   }
   Inst* slotAt(u32 slot) {
@@ -543,11 +603,14 @@ struct Lower {
       a.unions |= t->sd->isUnion;
       for (Field& fl : t->sd->fields) abiLeaves(fl.ty, base + (u32)fl.off, a, depth + 1, in | (t->sd->isUnion ? 2 : 0));
       break;
-    case Type::Array: for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1); break;
+    case Type::Array:
+      for (u64 k = 0; k < t->len; k++) abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
+      break;
     case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT, own, in}); break;
     case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
     case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
-    case Type::Ptr: case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT, own, in}); break;
+    case Type::Ptr:
+    case Type::Fn: out.push(AbiLeaf{base, (u8)types.ptrBytes, AK_UINT, own, in}); break;
     default: break;
     }
   }
@@ -565,7 +628,10 @@ struct Lower {
     if (a.size <= 64 || a.multi) abiLeaves(t, 0, a);
   }
   AbiSig& sigOf(Func* g) {
-    if (sigs.n < mod.funcs.n) { sigs.resize(mod.funcs.n); sigDone.resize(mod.funcs.n); }
+    if (sigs.n < mod.funcs.n) {
+      sigs.resize(mod.funcs.n);
+      sigDone.resize(mod.funcs.n);
+    }
     AbiSig& s = sigs[g->index];
     if (sigDone[g->index]) return s;
     sigDone[g->index] = 1;
@@ -632,7 +698,10 @@ struct Lower {
     Inst* src = addr(e);
     Inst* tmp = slotAt(newSlot(t));
     copyMem(tmp, src, t, e->ty);
-    if (p.indirect) { out.push(tmp); return; }
+    if (p.indirect) {
+      out.push(tmp);
+      return;
+    }
     for (const AbiPiece& x : p.pieces) out.push(loadPiece(tmp, x));
   }
   // result k of the results mt at src
@@ -696,7 +765,8 @@ struct Lower {
     }
     if (e->k == EK::Addr) {
       bool fn = e->fn;
-      u32 idx = fn ? e->fn->index : e->var ? e->var->id : strIndex(e->sym);
+      u32 idx = fn ? e->fn->index : e->var ? e->var->id
+                                           : strIndex(e->sym);
       M.globals[gi].refs.push(GlobalRef{(u32)at, fn, idx, (i64)e->ival});
       return;
     }
@@ -717,7 +787,10 @@ struct Lower {
   // hold the address of a later one
   void globals(Module& m) {
     for (Stmt* s : m.globals)
-      if (s->var) { s->var->id = M.globals.n; M.globals.add(); }
+      if (s->var) {
+        s->var->id = M.globals.n;
+        M.globals.add();
+      }
     for (Stmt* s : m.globals) {
       Var* v = s->var;
       if (!v) continue;
@@ -726,7 +799,8 @@ struct Lower {
       g.align = v->ty->align();
       g.exported = v->pub;
       g.size = v->ty->size();
-      g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA : Global::BSS;
+      g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA
+                                                                                         : Global::BSS;
       if (g.sect != Global::BSS) {
         g.data.resize((u32)g.size);
         g.data.fill(0);
@@ -754,7 +828,10 @@ struct Lower {
       u64 lo = 0, hi = p->sd->isUnion ? p->size() : 0;
       for (u32 k = 0; k < fs.n; k++) {
         if (p->sd->isUnion) {
-          if (e->args[k]) { storeLit(a, e->args[k], fs[k].ty, al); lo = fs[k].ty->size(); }
+          if (e->args[k]) {
+            storeLit(a, e->args[k], fs[k].ty, al);
+            lo = fs[k].ty->size();
+          }
           continue;
         }
         if (!e->args[k]) {
@@ -769,7 +846,10 @@ struct Lower {
       zeroRange(a, lo, hi, al, vol);
       return;
     }
-    if (p->kind == Type::Struct) { copyMem(a, addr(e), t, e->ty); return; }
+    if (p->kind == Type::Struct) {
+      copyMem(a, addr(e), t, e->ty);
+      return;
+    }
     store(a, rval(e), (u32)t->size(), t->vol);
   }
   static u32 subAlign(u32 al, u64 off) {
@@ -836,7 +916,8 @@ struct Lower {
         if (e.store && e.off == off && e.size == size) {
           for (Inst* x : e.store->args) removeUser(x, e.store);
           e.store->args.clear();
-          e.store->dead = true; irEpoch++;
+          e.store->dead = true;
+          irEpoch++;
         }
         mem.erase(k);
       }
@@ -868,7 +949,7 @@ struct Lower {
     u32 pv = newTemp(IT_W);
     writeVar(pv, cur, a);
     Inst* end = bin(Op::Add, a, cnst(size));
-    Block* head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
+    Block *head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
     br(head);
     cur = head;
     Inst* p = readVar(pv, head);
@@ -914,7 +995,8 @@ struct Lower {
     case T_CARET: return bin(Op::Xor, a, b);
     case T_SHL: return norm(bin(Op::Shl, a, b), t);
     case T_SHR: return bin(s ? Op::ShrA : Op::ShrL, a, b);
-    case T_ROTL: case T_ROTR: return rot(op == T_ROTL ? Op::RotL : Op::RotR, a, b, t);
+    case T_ROTL:
+    case T_ROTR: return rot(op == T_ROTL ? Op::RotL : Op::RotR, a, b, t);
     default: fatal("internal: bad arithmetic operator");
     }
   }
@@ -944,7 +1026,10 @@ struct Lower {
       branch(e->b, t, el);
       return;
     }
-    if (e->k == EK::Unary && e->op == T_BANG) { branch(e->a, el, t); return; }
+    if (e->k == EK::Unary && e->op == T_BANG) {
+      branch(e->a, el, t);
+      return;
+    }
     condbr(rval(e), t, el);
   }
 
@@ -952,7 +1037,7 @@ struct Lower {
     u32 tv = newTemp(IT_W);
     Inst* a = rval(e->a);
     writeVar(tv, cur, a);
-    Block* rhs = newBlock(false), *join = newBlock(false);
+    Block *rhs = newBlock(false), *join = newBlock(false);
     if (e->op == T_ANDAND) condbr(a, rhs, join);
     else condbr(a, join, rhs);
     seal(rhs);
@@ -1050,7 +1135,10 @@ struct Lower {
     Type* ret = ft->elem;
     if (!e->fn) av.push(rval(e->a));
     Inst* res = nullptr;
-    if (s.sret) { res = slotAt(newSlot(ret)); av.push(res); }
+    if (s.sret) {
+      res = slotAt(newSlot(ret));
+      av.push(res);
+    }
     for (u32 k = 0; k < e->args.n; k++) argPieces(e->args[k], ft->params[k], s.params[k], av);
     Inst* c = emit(e->fn ? Op::Call : Op::CallInd);
     for (Inst* a : av) addArg(c, a);
@@ -1063,7 +1151,10 @@ struct Lower {
       // rivr callees return narrow results normalized, except RV64 u32
       return rvU32(ret) ? fromAbi(c, ret) : c;
     }
-    if (s.sret) { c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID; return res; }
+    if (s.sret) {
+      c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID;
+      return res;
+    }
     // the result pieces, the first the call's value, into a copy
     const Vec<AbiPiece>& ps = s.ret.pieces;
     c->ty = ps.n ? ps[0].ty : (u8)IT_VOID;
@@ -1086,7 +1177,7 @@ struct Lower {
   }
 
   Inst* cast(Expr* e) {
-    Type* from = e->a->ty, *to = e->ty;
+    Type *from = e->a->ty, *to = e->ty;
     Inst* v = rval(e->a);
     if (from->isFloat() || to->isFloat()) return fcast(v, from, to);
     // integers wider than the word: between the IR integer types
@@ -1115,7 +1206,9 @@ struct Lower {
   // are multiples of their alignment; volatile parts make all accesses so
   void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
     u32 chunk = t->align() < M.wordBits / 8 ? t->align() : M.wordBits / 8;
-    Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16 : chunk == 4 ? types.tu32 : types.tu64;
+    Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
+                                    : chunk == 4   ? types.tu32
+                                                   : types.tu64;
     bool dv = t->anyVol();
     if (from->anyVol()) ct = types.volat(ct);
     for (u64 off = 0; off < t->size(); off += chunk) {
@@ -1160,15 +1253,24 @@ struct Lower {
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Null: return cnst(0);
-    case EK::Str: { Inst* g = emit(Op::Global); g->imm = strIndex(e->sym); return vn(g); }
+    case EK::Str: {
+      Inst* g = emit(Op::Global);
+      g->imm = strIndex(e->sym);
+      return vn(g);
+    }
     case EK::Addr: {
       Inst* g = emit(e->fn ? Op::Func : Op::Global);
-      g->imm = e->fn ? e->fn->index : e->var ? e->var->id : strIndex(e->sym);
+      g->imm = e->fn ? e->fn->index : e->var ? e->var->id
+                                             : strIndex(e->sym);
       g = vn(g);
       return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
     }
     case EK::Name:
-      if (e->fn) { Inst* g = emit(Op::Func); g->imm = e->fn->index; return vn(g); }
+      if (e->fn) {
+        Inst* g = emit(Op::Func);
+        g->imm = e->fn->index;
+        return vn(g);
+      }
       if (e->var->value) return rval(e->var->value);
       if (e->var->mem) return load(slotAddr(e->var), e->ty);
       return readVar(e->var->id, cur);
@@ -1180,12 +1282,17 @@ struct Lower {
     }
     case EK::Binary: return binary(e);
     case EK::Call: return call(e);
-    case EK::Index: case EK::Deref: case EK::Field: return load(addr(e), e->ty);
+    case EK::Index:
+    case EK::Deref:
+    case EK::Field: return load(addr(e), e->ty);
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
-    case EK::If: case EK::Block: return valueOf(e->st);
+    case EK::If:
+    case EK::Block: return valueOf(e->st);
     // literals are stored into memory, storeLit
-    case EK::ArrayLit: case EK::StructLit: case EK::SizeOf: fatal("internal: literal or sizeof as a value");
+    case EK::ArrayLit:
+    case EK::StructLit:
+    case EK::SizeOf: fatal("internal: literal or sizeof as a value");
     }
     return nullptr;
   }
@@ -1209,7 +1316,7 @@ struct Lower {
       // the branch values meet in a temporary, like those of && and ||
       curLoc = s->loc;
       u32 tv = newTemp(ity(s->ty));
-      Block* th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
+      Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
       branch(s->e, th, el);
       seal(th);
       seal(el);
@@ -1267,7 +1374,7 @@ struct Lower {
   }
   void switchStmt(Stmt* s) {
     Inst* v = rval(s->e);
-    Block* join = newBlock(false), *def = join;
+    Block *join = newBlock(false), *def = join;
     Vec<Block*> bodies;
     Vec<CaseTo> cs;
     for (Case& c : s->cases) {
@@ -1323,7 +1430,8 @@ struct Lower {
           store(slotAddr(v), z, (u32)v->ty->size(), v->ty->vol);
         }
       } else {
-        Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
+        Inst* val = s->e ? rval(s->e) : v->ty->isFloat() ? fcnst(0, ity(v->ty))
+                                                         : cnst(0);
         writeVar(v->id, cur, val);
         dbgValue(v->id, val);
       }
@@ -1341,8 +1449,10 @@ struct Lower {
           Expr* t = s->list[k];
           if (!t->ty) continue;
           Inst* val = vs.n ? vs[k] : result(src, s->e->ty, k);
-          if (t->k == EK::Name && !t->var->mem) { writeVar(t->var->id, cur, val); dbgValue(t->var->id, val); }
-          else store(addr(t), val, (u32)t->ty->size(), t->ty->vol);
+          if (t->k == EK::Name && !t->var->mem) {
+            writeVar(t->var->id, cur, val);
+            dbgValue(t->var->id, val);
+          } else store(addr(t), val, (u32)t->ty->size(), t->ty->vol);
         }
         break;
       }
@@ -1377,7 +1487,7 @@ struct Lower {
     }
     case SK::Expr: rval(s->e); break;
     case SK::If: {
-      Block* th = newBlock(false), *el = s->else_ ? newBlock(false) : nullptr, *join = newBlock(false);
+      Block *th = newBlock(false), *el = s->else_ ? newBlock(false) : nullptr, *join = newBlock(false);
       branch(s->e, th, el ? el : join);
       seal(th);
       if (el) seal(el);
@@ -1394,7 +1504,7 @@ struct Lower {
       break;
     }
     case SK::While: {
-      Block* head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
+      Block *head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
       Block* step = s->else_ ? newBlock(false) : head;
       br(head);
       cur = head;
@@ -1427,7 +1537,10 @@ struct Lower {
         loops.pop();
         // after the copy's blocks, which define what it uses
         toEnd(next);
-        if (next != exit) { seal(next); cur = next; }
+        if (next != exit) {
+          seal(next);
+          cur = next;
+        }
       }
       if (!s->body.n) br(exit);
       seal(exit);
@@ -1476,7 +1589,8 @@ struct Lower {
         deadBlock();
         break;
       }
-      Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0) : nullptr;
+      Inst* v = s->e ? toAbi(rval(s->e), fn->ret) : mainVoid ? cnst(0)
+                                                             : nullptr;
       runDefers(0);
       Inst* r = emit(Op::Ret, v);
       r->ty = IT_VOID;
@@ -1484,7 +1598,8 @@ struct Lower {
       break;
     }
     case SK::Switch: switchStmt(s); break;
-    case SK::Break: case SK::Continue: {
+    case SK::Break:
+    case SK::Continue: {
       LoopCtx* c = &loops.back();
       if (s->then_)
         while (c->loop != s->then_) c--;
@@ -1567,7 +1682,8 @@ struct Lower {
         if (M.debug) f->dbgVars[v->id].slot = (i32)slotOf[v->id];
         Inst* sa = slotAddr(v);
         if (p.indirect) copyMem(sa, pargs[q++], v->ty, v->ty);
-        else for (const AbiPiece& x : p.pieces) storePiece(sa, pargs[q++], x);
+        else
+          for (const AbiPiece& x : p.pieces) storePiece(sa, pargs[q++], x);
         continue;
       }
       Inst* a = pargs[q++];
@@ -1623,7 +1739,7 @@ struct Lower {
     if (!cur->term()) {
       Inst* r = mainVoid ? emit(Op::Ret, cnst(0)) : emit(Op::Ret);
       r->ty = IT_VOID;
-      if (f->retVal && !mainVoid) r->imm = 1; // missing return marker
+      if (f->retVal && !mainVoid) r->imm = 1;  // missing return marker
     }
     irCleanup(f);
     for (Block* b : f->blocks) {
@@ -1641,6 +1757,9 @@ void lowerModule(Module& m, IRModule& M) {
   Sym mainSym = strtab.intern("main");
   for (Func* fn : m.funcs) {
     M.funcs.push(L.lowerFn(fn));
-    if (fn->name == mainSym) { M.mainIdx = fn->index; M.hasMain = true; }
+    if (fn->name == mainSym) {
+      M.mainIdx = fn->index;
+      M.hasMain = true;
+    }
   }
 }

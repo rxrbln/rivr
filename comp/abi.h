@@ -7,10 +7,18 @@
 // A parameter or result: a scalar of IR type ty (and C size bytes), or an aggregate (ty
 // IT_VOID) of size bytes with its scalar fields (leaves) in order; those of
 // unions overlap.
-enum AbiKind : u8 { AK_INT, AK_UINT, AK_FLOAT };
+enum AbiKind : u8 { AK_INT,
+                    AK_UINT,
+                    AK_FLOAT };
 // field: one of the aggregate's own fields, not in an inner struct or array;
 // in: within an array (1) or a union (2), integers to SPARC V9
-struct AbiLeaf { u32 off; u8 size; u8 kind; bool field = true; u8 in = 0; };
+struct AbiLeaf {
+  u32 off;
+  u8 size;
+  u8 kind;
+  bool field = true;
+  u8 in = 0;
+};
 struct AbiArg {
   u8 ty = IT_VOID;
   u32 size = 0;
@@ -25,7 +33,13 @@ struct AbiArg {
 // of an aggregate with size bytes (sign extended), shifted right by shift
 // bits (big-endian aggregates right-justified in a register); or by
 // reference, one pointer piece to a copy.
-struct AbiPiece { u8 ty; u8 size; bool sign; u8 shift; u32 off; };
+struct AbiPiece {
+  u8 ty;
+  u8 size;
+  bool sign;
+  u8 shift;
+  u32 off;
+};
 struct AbiPart {
   bool indirect = false;
   Vec<AbiPiece> pieces;

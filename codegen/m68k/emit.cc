@@ -10,19 +10,122 @@
 namespace m68k {
 
 static const char* names[OP_COUNT] = {
-  "add", "sub", "and", "or", "eor", "muls", "divs", "divu",
-  "addi", "subi", "andi", "ori", "eori", "mulsi",
-  "neg", "not", "extb", "ext", "zextb", "zextw", "bswap16", "bswap32",
-  "lsl", "lsr", "asr", "rol", "ror", "lsli", "lsri", "asri", "roli", "rori",
-  "divsl", "divul", "mulul", "cmp", "cmpi", "tst", "scc", "bcc", "movei", "lea",
-  "ld8u", "ld8s", "ld16u", "ld16s", "ld32", "st8", "st16", "st32", "sti8", "sti16", "sti32",
-  "flds", "fldd", "fsts", "fstd", "fmovei", "fadd", "fsub", "fmul", "fdiv",
-  "fneg", "fabs", "fsqrt", "fintrz", "frnd", "ffix", "fcmp", "fbcc", "fscc", "ffromi", "ftoi", "faddu32",
-  "trap", "leab", "jmpx", "movem.st", "movem.ld", "fmovem.st", "fmovem.ld",
-  "add.m", "sub.m", "and.m", "or.m", "muls.m", "divs.m", "divu.m", "fadd.m", "fsub.m", "fmul.m", "fdiv.m",
-  "cmp.m", "fcmp.m", "tst.m", "cmpi.m", "add.mr", "sub.mr", "and.mr", "or.mr", "eor.mr",
-  "add.mi", "sub.mi", "and.mi", "or.mi", "eor.mi",
-  "mv", "fmv", "la", "laf", "bra", "bsr", "jsr", "rts", "entry", "cfi",
+    "add",
+    "sub",
+    "and",
+    "or",
+    "eor",
+    "muls",
+    "divs",
+    "divu",
+    "addi",
+    "subi",
+    "andi",
+    "ori",
+    "eori",
+    "mulsi",
+    "neg",
+    "not",
+    "extb",
+    "ext",
+    "zextb",
+    "zextw",
+    "bswap16",
+    "bswap32",
+    "lsl",
+    "lsr",
+    "asr",
+    "rol",
+    "ror",
+    "lsli",
+    "lsri",
+    "asri",
+    "roli",
+    "rori",
+    "divsl",
+    "divul",
+    "mulul",
+    "cmp",
+    "cmpi",
+    "tst",
+    "scc",
+    "bcc",
+    "movei",
+    "lea",
+    "ld8u",
+    "ld8s",
+    "ld16u",
+    "ld16s",
+    "ld32",
+    "st8",
+    "st16",
+    "st32",
+    "sti8",
+    "sti16",
+    "sti32",
+    "flds",
+    "fldd",
+    "fsts",
+    "fstd",
+    "fmovei",
+    "fadd",
+    "fsub",
+    "fmul",
+    "fdiv",
+    "fneg",
+    "fabs",
+    "fsqrt",
+    "fintrz",
+    "frnd",
+    "ffix",
+    "fcmp",
+    "fbcc",
+    "fscc",
+    "ffromi",
+    "ftoi",
+    "faddu32",
+    "trap",
+    "leab",
+    "jmpx",
+    "movem.st",
+    "movem.ld",
+    "fmovem.st",
+    "fmovem.ld",
+    "add.m",
+    "sub.m",
+    "and.m",
+    "or.m",
+    "muls.m",
+    "divs.m",
+    "divu.m",
+    "fadd.m",
+    "fsub.m",
+    "fmul.m",
+    "fdiv.m",
+    "cmp.m",
+    "fcmp.m",
+    "tst.m",
+    "cmpi.m",
+    "add.mr",
+    "sub.mr",
+    "and.mr",
+    "or.mr",
+    "eor.mr",
+    "add.mi",
+    "sub.mi",
+    "and.mi",
+    "or.mi",
+    "eor.mi",
+    "mv",
+    "fmv",
+    "la",
+    "laf",
+    "bra",
+    "bsr",
+    "jsr",
+    "rts",
+    "entry",
+    "cfi",
 };
 
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
@@ -57,7 +160,10 @@ M68K::M68K() {
       ri.allocatable.set(D0 + r);
       ri.allocatable.set(FP0 + r);
     }
-    if (r < 5) { ri.order[RC_ADDR].push(A0 + r); ri.allocatable.set(A0 + r); }
+    if (r < 5) {
+      ri.order[RC_ADDR].push(A0 + r);
+      ri.allocatable.set(A0 + r);
+    }
     if (r < 2) {
       ri.callerSaved.set(D0 + r);
       ri.callerSaved.set(A0 + r);
@@ -83,8 +189,11 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
   switch (m.op) {
-  case P_ENTRY: if (m.aux & B_A1) defs.push(A1); break;
-  case P_CALL: case P_CALLR:
+  case P_ENTRY:
+    if (m.aux & B_A1) defs.push(A1);
+    break;
+  case P_CALL:
+  case P_CALLR:
     if (m.aux & B_A1) uses.push(A1);
     for (u32 r : retRegs) defs.push(r);
     defs.push(A1);
@@ -146,10 +255,18 @@ void M68K::finalize(MFunc& f) {
   i64 ioff = off;
   Vec<u32> isaved, fsaved;
   for (u32 r = 0; r < 16; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) { imask |= 1u << r; isaved.push(r); off += 4; }
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      imask |= 1u << r;
+      isaved.push(r);
+      off += 4;
+    }
   i64 foff = off;
   for (u32 r = 0; r < 8; r++)
-    if (ri.calleeSaved.has(FP0 + r) && f.usedRegs.has(FP0 + r)) { fmask |= 1u << r; fsaved.push(FP0 + r); off += 12; }
+    if (ri.calleeSaved.has(FP0 + r) && f.usedRegs.has(FP0 + r)) {
+      fmask |= 1u << r;
+      fsaved.push(FP0 + r);
+      off += 12;
+    }
   i64 F = off;
   if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -218,7 +335,13 @@ namespace {
 
 // a memory operand: base address register (none for absolute data),
 // index register << scale, displacement; absolute data is global sym
-struct Mem { i32 base = -1, index = -1; u32 scale = 0; i64 disp = 0; bool data = false; u32 sym = 0; };
+struct Mem {
+  i32 base = -1, index = -1;
+  u32 scale = 0;
+  i64 disp = 0;
+  bool data = false;
+  u32 sym = 0;
+};
 
 struct M68kEmitter : Emitter {
   bool pic;  // globals PC-relative: (bd, PC), (bd, PC, Xn)
@@ -236,7 +359,9 @@ struct M68kEmitter : Emitter {
   }
   u32 funcAlign() override { return 2; }
   u32 codeAlign() override { return 2; }
-  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 2) b16(0x4E71); }
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 2) b16(0x4E71);
+  }
 
   static u32 reg(u32 r) { return r & 7; }
   // register direct effective addresses
@@ -245,9 +370,14 @@ struct M68kEmitter : Emitter {
   static Mem mem(const MInst& m, u32 at) {
     Mem x;
     x.disp = m.imm;
-    if (m.flags & MF_DATA) { x.data = true; x.sym = m.sym; }
-    else x.base = (i32)m.r[at];
-    if (m.index) { x.index = (i32)m.r[m.index]; x.scale = m.shift; }
+    if (m.flags & MF_DATA) {
+      x.data = true;
+      x.sym = m.sym;
+    } else x.base = (i32)m.r[at];
+    if (m.index) {
+      x.index = (i32)m.r[m.index];
+      x.scale = m.shift;
+    }
     return x;
   }
   // the mode and register field
@@ -262,21 +392,42 @@ struct M68kEmitter : Emitter {
   // the extension words: displacement, brief or full extension word
   void ext(const Mem& x) {
     // PC-relative: from the extension word, 2 bytes before the displacement
-    if (x.data && x.index < 0 && pic) { b16(0x0170); reloc(REL_PC32, RS_DATA, x.sym, x.disp + 2); b32(0); return; }
-    if (x.data && x.index < 0) { reloc(REL_ABS32, RS_DATA, x.sym, x.disp); b32(0); return; }
+    if (x.data && x.index < 0 && pic) {
+      b16(0x0170);
+      reloc(REL_PC32, RS_DATA, x.sym, x.disp + 2);
+      b32(0);
+      return;
+    }
+    if (x.data && x.index < 0) {
+      reloc(REL_ABS32, RS_DATA, x.sym, x.disp);
+      b32(0);
+      return;
+    }
     if (x.index < 0) {
       if (!x.disp) return;
-      if (fits16(x.disp)) { b16((u32)x.disp); return; }
+      if (fits16(x.disp)) {
+        b16((u32)x.disp);
+        return;
+      }
       b16(0x0170);  // full format, index suppressed, 32-bit base displacement
       b32((u32)x.disp);
       return;
     }
     u32 ix = (isA((u32)x.index) ? 0x8000u : 0u) | reg((u32)x.index) << 12 | 0x0800 | x.scale << 9;
-    if (!x.data && fits8(x.disp)) { b16(ix | ((u32)x.disp & 0xff)); return; }
-    if (!x.data && fits16(x.disp)) { b16(ix | 0x120); b16((u32)x.disp); return; }
+    if (!x.data && fits8(x.disp)) {
+      b16(ix | ((u32)x.disp & 0xff));
+      return;
+    }
+    if (!x.data && fits16(x.disp)) {
+      b16(ix | 0x120);
+      b16((u32)x.disp);
+      return;
+    }
     b16(ix | 0x130 | (x.data && !pic ? 0x80 : 0));
-    if (x.data) { reloc(pic ? REL_PC32 : REL_ABS32, RS_DATA, x.sym, x.disp + (pic ? 2 : 0)); b32(0); }
-    else b32((u32)x.disp);
+    if (x.data) {
+      reloc(pic ? REL_PC32 : REL_ABS32, RS_DATA, x.sym, x.disp + (pic ? 2 : 0));
+      b32(0);
+    } else b32((u32)x.disp);
   }
   // the destination field of move: register and mode swapped
   static u32 dst(u32 f) { return (f & 7) << 9 | (f >> 3) << 6; }
@@ -291,28 +442,68 @@ struct M68kEmitter : Emitter {
       bool left = op == ROLI;
       u32 l = left ? c : 32 - c, r = 32 - l;
       auto cost = [](u32 n) { return (n >= 16) + ((n & 15) + 7) / 8; };
-      if (cost(r) < cost(l)) { left = false; c = r; } else { left = true; c = l; }
-      if (c >= 16) { b16(0x4840 | d); c -= 16; }
-      for (; c; ) { u32 k = c > 8 ? 8 : c; b16(base[left ? 3 : 4] | (k & 7) << 9 | d); c -= k; }
+      if (cost(r) < cost(l)) {
+        left = false;
+        c = r;
+      } else {
+        left = true;
+        c = l;
+      }
+      if (c >= 16) {
+        b16(0x4840 | d);
+        c -= 16;
+      }
+      for (; c;) {
+        u32 k = c > 8 ? 8 : c;
+        b16(base[left ? 3 : 4] | (k & 7) << 9 | d);
+        c -= k;
+      }
       return;
     }
     if (c >= 16) {
-      if (op == LSLI) { b16(0x4840 | d); b16(0x4240 | d); }       // swap, clr.w
-      else if (op == LSRI) { b16(0x4240 | d); b16(0x4840 | d); }  // clr.w, swap
-      else { b16(0x4840 | d); b16(0x48C0 | d); }                  // swap, ext.l
+      if (op == LSLI) {
+        b16(0x4840 | d);
+        b16(0x4240 | d);
+      }  // swap, clr.w
+      else if (op == LSRI) {
+        b16(0x4240 | d);
+        b16(0x4840 | d);
+      }  // clr.w, swap
+      else {
+        b16(0x4840 | d);
+        b16(0x48C0 | d);
+      }  // swap, ext.l
       c -= 16;
     }
-    for (; c; ) { u32 k = c > 8 ? 8 : c; b16(base[op - LSLI] | (k & 7) << 9 | d); c -= k; }
+    for (; c;) {
+      u32 k = c > 8 ? 8 : c;
+      b16(base[op - LSLI] | (k & 7) << 9 | d);
+      c -= k;
+    }
   }
   // d += imm: addq, subq, lea (d16, An) or addi / adda
   void addImm(u32 d, i64 v) {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
     if (!s) return;
-    if (s >= 1 && s <= 8) { b16(0x5080 | (u32)(s & 7) << 9 | eaR(d)); return; }
-    if (s >= -8 && s <= -1) { b16(0x5180 | (u32)(-s & 7) << 9 | eaR(d)); return; }
-    if (isA(d) && fits16(s)) { b16(0x41E8 | reg(d) << 9 | reg(d)); b16((u32)s); return; }
-    if (isA(d)) { b16(0xD1FC | reg(d) << 9); b32(imm); return; }
+    if (s >= 1 && s <= 8) {
+      b16(0x5080 | (u32)(s & 7) << 9 | eaR(d));
+      return;
+    }
+    if (s >= -8 && s <= -1) {
+      b16(0x5180 | (u32)(-s & 7) << 9 | eaR(d));
+      return;
+    }
+    if (isA(d) && fits16(s)) {
+      b16(0x41E8 | reg(d) << 9 | reg(d));
+      b16((u32)s);
+      return;
+    }
+    if (isA(d)) {
+      b16(0xD1FC | reg(d) << 9);
+      b32(imm);
+      return;
+    }
     b16(0x0680 | d);
     b32(imm);
   }
@@ -320,17 +511,29 @@ struct M68kEmitter : Emitter {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
     if (isA(d)) {
-      if (!s) b16(0x91C8 | reg(d) << 9 | reg(d));                  // suba.l An, An
-      else if (fits16(s)) { b16(0x307C | reg(d) << 9); b16(imm); }  // movea.w #, sign extended
-      else { b16(0x207C | reg(d) << 9); b32(imm); }
+      if (!s) b16(0x91C8 | reg(d) << 9 | reg(d));  // suba.l An, An
+      else if (fits16(s)) {
+        b16(0x307C | reg(d) << 9);
+        b16(imm);
+      }  // movea.w #, sign extended
+      else {
+        b16(0x207C | reg(d) << 9);
+        b32(imm);
+      }
       return;
     }
-    if (fits8(s)) { b16(0x7000 | d << 9 | (imm & 0xff)); return; }
+    if (fits8(s)) {
+      b16(0x7000 | d << 9 | (imm & 0xff));
+      return;
+    }
     b16(0x203C | d << 9);
     b32(imm);
   }
   // fmove.x and the general operations between float registers
-  void fgen(u32 op, u32 d, u32 s) { b16(0xF200); b16(reg(s) << 10 | reg(d) << 7 | op); }
+  void fgen(u32 op, u32 d, u32 s) {
+    b16(0xF200);
+    b16(reg(s) << 10 | reg(d) << 7 | op);
+  }
 
   // -mieee: the double d = a op b (q, rounded to 53 bits in the extended
   // exponent range) stored at slot imm rounds again where subnormal: wrong
@@ -348,73 +551,99 @@ struct M68kEmitter : Emitter {
     Mem s, sa;
     s.base = sa.base = SP;
     s.disp = m.imm;
-    sa.disp = m.imm + 8 + 4 + 5 * 12;   // a, past the saved registers
+    sa.disp = m.imm + 8 + 4 + 5 * 12;  // a, past the saved registers
     auto fmem = [&](u32 op, u32 n, const Mem& x, u32 spec) { b16(0xF200 | ea(x)); b16(0x4000 | spec << 10 | reg(n) << 7 | op); ext(x); };
     auto fimm = [&](u32 op, u32 n, u32 spec, u32 v) { b16(0xF23C); b16(0x4000 | spec << 10 | reg(n) << 7 | op); b32(v); };
     auto fwd = [&](u32 opc) { b16(opc); u32 p = buf->n; b16(0); return p; };
     auto land = [&](u32 p) { u32 x = buf->n - p; (*buf)[p] = (u8)(x >> 8); (*buf)[p + 1] = (u8)x; };
     auto restore = [&]() {
-      for (u32 k = 5; k-- > 0;) { b16(0xF21F); b16(0x4800 | reg(t[k]) << 7); }  // fmove.x (sp)+
-      b16(0x201F);                                                              // move.l (sp)+, d0
+      for (u32 k = 5; k-- > 0;) {
+        b16(0xF21F);
+        b16(0x4800 | reg(t[k]) << 7);
+      }             // fmove.x (sp)+
+      b16(0x201F);  // move.l (sp)+, d0
     };
-    b16(0xF200 | ea(s)); b16(0x6000 | 5u << 10 | reg(d) << 7); ext(s);   // fmove.d d, slot
-    b16(0xE8C0 | ea(s)); b16(1u << 6 | 11); ext(s);                       // bftst slot{1:11}: exponent
-    u32 normal = fwd(0x6600);                                             // bne.w
-    fgen(0x3A, FP0, d);                                                   // ftst d
-    u32 zero = fwd(0xF281);                                               // fbeq.w
-    b16(0x2F00);                                                          // move.l d0, -(sp)
-    for (u32 k = 0; k < 5; k++) { b16(0xF227); b16(0x6800 | reg(t[k]) << 7); }  // fmove.x -(sp)
-    fgen(0x18, t[0], d);                                                  // fabs: t = |q| 2^1074
-    fimm(0x26, t[0], 0, 1074);                                            // fscale.l
-    fgen(0x03, t[1], t[0]);                                               // fintrz: k
-    fgen(0x28, t[0], t[1]);                                               // fsub
-    fimm(0x38, t[0], 1, 0x3F000000);                                      // fcmp.s #0.5
-    u32 keep = fwd(0xF28E);                                               // fbne.w
-    fgen(0x1E, t[0], b);                                                  // fgetexp b
-    b16(0xF200); b16(0x6000 | reg(t[0]) << 7);                            // fmove.l to d0: e
-    b16(0x4480); b16(0x0680); b32(52);                                    // neg.l d0, addi.l #52
-    fgen(0x1F, t[0], b);                                                  // fgetman b
-    fgen(0x18, t[0], t[0]);                                               // fabs
-    fimm(0x26, t[0], 0, 52);                                              // fscale.l: B
-    if (m.aux) { fgen(0x18, t[3], d); fmem(0x18, t[2], sa, 5); }          // P = |q|, R = |a|
-    else { fmem(0x18, t[3], sa, 5); fgen(0x18, t[2], d); }                // P = |a|, R = |q|
-    b16(0xF200); b16(0x4000 | reg(t[3]) << 7 | 0x26);                     // fscale.l d0: P 2^(52 - e)
-    b16(0xF23C); b16(0x9000); b32(0);                                     // fmove.l #0, fpcr: extended
-    fgen(0x00, t[4], t[3]);                                               // fmove
-    fgen(0x20, t[4], t[2]);                                               // fdiv: P / R
-    fgen(0x28, t[4], t[0]);                                               // fsub B
-    b16(0xF23C); b16(0x9000); b32(0x80);                                  // fmove.l #$80, fpcr: double
-    fimm(0x38, t[4], 1, 0x3E800000);                                      // fcmp.s #0.25
-    u32 up1 = fwd(0xF282);                                                // fbogt.w
-    fimm(0x38, t[4], 1, 0xBE800000);                                      // fcmp.s #-0.25
-    u32 down1 = fwd(0xF284);                                              // fbolt.w
-    fgen(0x25, t[3], t[2]);                                               // frem: P - B R
-    fgen(0x3A, FP0, t[3]);                                                // ftst
-    u32 up2 = fwd(0xF282);                                                // fbogt.w
-    u32 exact = fwd(0xF281);                                              // fbeq.w: q exact, a tie
+    b16(0xF200 | ea(s));
+    b16(0x6000 | 5u << 10 | reg(d) << 7);
+    ext(s);  // fmove.d d, slot
+    b16(0xE8C0 | ea(s));
+    b16(1u << 6 | 11);
+    ext(s);                    // bftst slot{1:11}: exponent
+    u32 normal = fwd(0x6600);  // bne.w
+    fgen(0x3A, FP0, d);        // ftst d
+    u32 zero = fwd(0xF281);    // fbeq.w
+    b16(0x2F00);               // move.l d0, -(sp)
+    for (u32 k = 0; k < 5; k++) {
+      b16(0xF227);
+      b16(0x6800 | reg(t[k]) << 7);
+    }                                 // fmove.x -(sp)
+    fgen(0x18, t[0], d);              // fabs: t = |q| 2^1074
+    fimm(0x26, t[0], 0, 1074);        // fscale.l
+    fgen(0x03, t[1], t[0]);           // fintrz: k
+    fgen(0x28, t[0], t[1]);           // fsub
+    fimm(0x38, t[0], 1, 0x3F000000);  // fcmp.s #0.5
+    u32 keep = fwd(0xF28E);           // fbne.w
+    fgen(0x1E, t[0], b);              // fgetexp b
+    b16(0xF200);
+    b16(0x6000 | reg(t[0]) << 7);  // fmove.l to d0: e
+    b16(0x4480);
+    b16(0x0680);
+    b32(52);                  // neg.l d0, addi.l #52
+    fgen(0x1F, t[0], b);      // fgetman b
+    fgen(0x18, t[0], t[0]);   // fabs
+    fimm(0x26, t[0], 0, 52);  // fscale.l: B
+    if (m.aux) {
+      fgen(0x18, t[3], d);
+      fmem(0x18, t[2], sa, 5);
+    }  // P = |q|, R = |a|
+    else {
+      fmem(0x18, t[3], sa, 5);
+      fgen(0x18, t[2], d);
+    }  // P = |a|, R = |q|
+    b16(0xF200);
+    b16(0x4000 | reg(t[3]) << 7 | 0x26);  // fscale.l d0: P 2^(52 - e)
+    b16(0xF23C);
+    b16(0x9000);
+    b32(0);                  // fmove.l #0, fpcr: extended
+    fgen(0x00, t[4], t[3]);  // fmove
+    fgen(0x20, t[4], t[2]);  // fdiv: P / R
+    fgen(0x28, t[4], t[0]);  // fsub B
+    b16(0xF23C);
+    b16(0x9000);
+    b32(0x80);                        // fmove.l #$80, fpcr: double
+    fimm(0x38, t[4], 1, 0x3E800000);  // fcmp.s #0.25
+    u32 up1 = fwd(0xF282);            // fbogt.w
+    fimm(0x38, t[4], 1, 0xBE800000);  // fcmp.s #-0.25
+    u32 down1 = fwd(0xF284);          // fbolt.w
+    fgen(0x25, t[3], t[2]);           // frem: P - B R
+    fgen(0x3A, FP0, t[3]);            // ftst
+    u32 up2 = fwd(0xF282);            // fbogt.w
+    u32 exact = fwd(0xF281);          // fbeq.w: q exact, a tie
     // P / R below B: the exact quotient is the smaller magnitude, the exact
     // product the larger; above B the other way
     land(down1);
-    if (m.aux) fimm(0x22, t[1], 1, 0x3F800000);                           // fadd.s #1.0
-    u32 build = fwd(0x6000);                                              // bra.w
+    if (m.aux) fimm(0x22, t[1], 1, 0x3F800000);  // fadd.s #1.0
+    u32 build = fwd(0x6000);                     // bra.w
     land(up1);
     land(up2);
     if (!m.aux) fimm(0x22, t[1], 1, 0x3F800000);
     land(build);
-    fimm(0x26, t[1], 0, (u32)-1074);                                      // fscale.l
-    fgen(0x3A, FP0, d);                                                   // ftst q: its sign
-    u32 pos = fwd(0xF283);                                                // fboge.w
-    fgen(0x1A, t[1], t[1]);                                               // fneg
+    fimm(0x26, t[1], 0, (u32)-1074);  // fscale.l
+    fgen(0x3A, FP0, d);               // ftst q: its sign
+    u32 pos = fwd(0xF283);            // fboge.w
+    fgen(0x1A, t[1], t[1]);           // fneg
     land(pos);
-    fgen(0x00, d, t[1]);                                                  // fmove
+    fgen(0x00, d, t[1]);  // fmove
     restore();
-    u32 end = fwd(0x6000);                                                // bra.w
+    u32 end = fwd(0x6000);  // bra.w
     land(keep);
     land(exact);
     restore();
     land(normal);
     land(zero);
-    b16(0xF200 | ea(s)); b16(0x4000 | 5u << 10 | reg(d) << 7); ext(s);   // fmove.d slot, d
+    b16(0xF200 | ea(s));
+    b16(0x4000 | 5u << 10 | reg(d) << 7);
+    ext(s);  // fmove.d slot, d
     land(end);
   }
 
@@ -426,65 +655,137 @@ struct M68kEmitter : Emitter {
     case AND: b16(0xC080 | d << 9 | eaR(s)); break;
     case OR: b16(0x8080 | d << 9 | eaR(s)); break;
     case EOR: b16(0xB180 | reg(s) << 9 | d); break;
-    case MULS: b16(0x4C00 | eaR(s)); b16(d << 12 | 0x0800); break;
-    case MULSI: b16(0x4C3C); b16(d << 12 | 0x0800); b32((u32)m.imm); break;
-    case DIVS: case DIVU: b16(0x4C40 | eaR(s)); b16(d << 12 | (m.op == DIVS ? 0x0800 : 0) | d); break;
+    case MULS:
+      b16(0x4C00 | eaR(s));
+      b16(d << 12 | 0x0800);
+      break;
+    case MULSI:
+      b16(0x4C3C);
+      b16(d << 12 | 0x0800);
+      b32((u32)m.imm);
+      break;
+    case DIVS:
+    case DIVU:
+      b16(0x4C40 | eaR(s));
+      b16(d << 12 | (m.op == DIVS ? 0x0800 : 0) | d);
+      break;
     // tdivs.l / tdivu.l s, r:q; mulu.l s, h:l
-    case DIVSL: case DIVUL: b16(0x4C40 | eaR(m.r[3])); b16(a << 12 | (m.op == DIVSL ? 0x0800 : 0) | d); break;
-    case MULUL: b16(0x4C00 | eaR(m.r[3])); b16(a << 12 | 0x0400 | d); break;
+    case DIVSL:
+    case DIVUL:
+      b16(0x4C40 | eaR(m.r[3]));
+      b16(a << 12 | (m.op == DIVSL ? 0x0800 : 0) | d);
+      break;
+    case MULUL:
+      b16(0x4C00 | eaR(m.r[3]));
+      b16(a << 12 | 0x0400 | d);
+      break;
     case ADDI: addImm(d, m.imm); break;
     case SUBI: addImm(d, -m.imm); break;
-    case ANDI: b16(0x0280 | d); b32((u32)m.imm); break;
-    case ORI: b16(0x0080 | d); b32((u32)m.imm); break;
-    case EORI: b16(0x0A80 | d); b32((u32)m.imm); break;
+    case ANDI:
+      b16(0x0280 | d);
+      b32((u32)m.imm);
+      break;
+    case ORI:
+      b16(0x0080 | d);
+      b32((u32)m.imm);
+      break;
+    case EORI:
+      b16(0x0A80 | d);
+      b32((u32)m.imm);
+      break;
     case NEG: b16(0x4480 | d); break;
     case NOT: b16(0x4680 | d); break;
     case EXTB: b16(0x49C0 | d); break;
     case EXTW: b16(0x48C0 | d); break;
-    case ZEXTB: b16(0x0280 | d); b32(0xff); break;
-    case ZEXTW: b16(0x0280 | d); b32(0xffff); break;
-    case BSWAP16: b16(0xE158 | d); b16(0x0280 | d); b32(0xffff); break;   // rol.w #8
-    case BSWAP32: b16(0xE158 | d); b16(0x4840 | d); b16(0xE158 | d); break;  // rol.w #8, swap, rol.w #8
+    case ZEXTB:
+      b16(0x0280 | d);
+      b32(0xff);
+      break;
+    case ZEXTW:
+      b16(0x0280 | d);
+      b32(0xffff);
+      break;
+    case BSWAP16:
+      b16(0xE158 | d);
+      b16(0x0280 | d);
+      b32(0xffff);
+      break;  // rol.w #8
+    case BSWAP32:
+      b16(0xE158 | d);
+      b16(0x4840 | d);
+      b16(0xE158 | d);
+      break;  // rol.w #8, swap, rol.w #8
     case LSL: b16(0xE1A8 | s << 9 | d); break;
     case LSR: b16(0xE0A8 | s << 9 | d); break;
     case ASR: b16(0xE0A0 | s << 9 | d); break;
     case ROL: b16(0xE1B8 | s << 9 | d); break;
     case ROR: b16(0xE0B8 | s << 9 | d); break;
-    case LSLI: case LSRI: case ASRI: case ROLI: case RORI: shiftImm(m.op, d, (u32)m.imm & 31); break;
+    case LSLI:
+    case LSRI:
+    case ASRI:
+    case ROLI:
+    case RORI: shiftImm(m.op, d, (u32)m.imm & 31); break;
     case CMP: b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | eaR(a)); break;
     case CMPI: {
       i64 v = (i32)(u32)m.imm;
-      if (isA(d) && fits16(v)) { b16(0xB0FC | reg(d) << 9); b16((u32)v); }  // cmpa.w: the source sign extended
-      else if (isA(d)) { b16(0xB1FC | reg(d) << 9); b32((u32)v); }
-      else { b16(0x0C80 | d); b32((u32)v); }
+      if (isA(d) && fits16(v)) {
+        b16(0xB0FC | reg(d) << 9);
+        b16((u32)v);
+      }  // cmpa.w: the source sign extended
+      else if (isA(d)) {
+        b16(0xB1FC | reg(d) << 9);
+        b32((u32)v);
+      } else {
+        b16(0x0C80 | d);
+        b32((u32)v);
+      }
       break;
     }
     case TST: b16(0x4A80 | eaR(d)); break;
-    case SCC: b16(0x50C0 | (u32)m.imm << 8 | d); b16(0x49C0 | d); b16(0x4480 | d); break;  // scc, extb.l, neg.l
-    case BCC: case P_J: {
+    case SCC:
+      b16(0x50C0 | (u32)m.imm << 8 | d);
+      b16(0x49C0 | d);
+      b16(0x4480 | d);
+      break;  // scc, extb.l, neg.l
+    case BCC:
+    case P_J: {
       u32 cc = m.op == P_J ? (u32)CT : (u32)m.imm;
       i64 dd = dest(m) - (here + 2);
       if (st == 0) b16(0x6000 | cc << 8 | ((u32)dd & 0xff));
-      else if (st == 1) { b16(0x6000 | cc << 8); b16((u32)dd); }
-      else { b16(0x60FF | cc << 8); b32((u32)dd); }
+      else if (st == 1) {
+        b16(0x6000 | cc << 8);
+        b16((u32)dd);
+      } else {
+        b16(0x60FF | cc << 8);
+        b32((u32)dd);
+      }
       break;
     }
     case FBCC: {
       i64 dd = dest(m) - (here + 2);
-      if (st == 0) { b16(0xF280 | (u32)m.imm); b16((u32)dd); }
-      else { b16(0xF2C0 | (u32)m.imm); b32((u32)dd); }
+      if (st == 0) {
+        b16(0xF280 | (u32)m.imm);
+        b16((u32)dd);
+      } else {
+        b16(0xF2C0 | (u32)m.imm);
+        b32((u32)dd);
+      }
       break;
     }
     case MOVEI: movei(d, m.imm); break;
     case LEA: {
       Mem x = mem(m, 1);
       // a constant step of the register itself
-      if (!x.data && x.index < 0 && x.base == (i32)d && fits16(x.disp)) { addImm(d, x.disp); break; }
+      if (!x.data && x.index < 0 && x.base == (i32)d && fits16(x.disp)) {
+        addImm(d, x.disp);
+        break;
+      }
       b16(0x41C0 | reg(d) << 9 | ea(x));
       ext(x);
       break;
     }
-    case LD8U: case LD16U: {
+    case LD8U:
+    case LD16U: {
       Mem x = mem(m, 1);
       u32 sz = m.op == LD8U ? 0x1000 : 0x3000;
       // moveq #0 first, unless the address reads the register
@@ -492,31 +793,50 @@ struct M68kEmitter : Emitter {
       if (pre) b16(0x7000 | d << 9);
       b16(sz | d << 9 | ea(x));
       ext(x);
-      if (!pre) { b16(0x0280 | d); b32(m.op == LD8U ? 0xff : 0xffff); }
+      if (!pre) {
+        b16(0x0280 | d);
+        b32(m.op == LD8U ? 0xff : 0xffff);
+      }
       break;
     }
-    case LD8S: case LD16S: case LD32: {
+    case LD8S:
+    case LD16S:
+    case LD32: {
       Mem x = mem(m, 1);
-      u32 sz = m.op == LD8S ? 0x1000 : m.op == LD16S ? 0x3000 : 0x2000;
-      if (isA(d)) { b16(sz | reg(d) << 9 | 1u << 6 | ea(x)); ext(x); break; }  // movea
+      u32 sz = m.op == LD8S ? 0x1000 : m.op == LD16S ? 0x3000
+                                                     : 0x2000;
+      if (isA(d)) {
+        b16(sz | reg(d) << 9 | 1u << 6 | ea(x));
+        ext(x);
+        break;
+      }  // movea
       b16(sz | d << 9 | ea(x));
       ext(x);
       if (m.op == LD8S) b16(0x49C0 | d);
       else if (m.op == LD16S) b16(0x48C0 | d);
       break;
     }
-    case ST8: case ST16: case ST32: {
+    case ST8:
+    case ST16:
+    case ST32: {
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1];
-      u32 sz = m.op == ST8 ? 0x1000 : m.op == ST16 ? 0x3000 : 0x2000;
+      u32 sz = m.op == ST8 ? 0x1000 : m.op == ST16 ? 0x3000
+                                                   : 0x2000;
       b16(sz | dst(ea(x)) | eaR(v));
       ext(x);
       break;
     }
-    case STI8: case STI16: case STI32: {
+    case STI8:
+    case STI16:
+    case STI32: {
       Mem x = mem(m, 0);
       u32 k = m.op - STI8, v = m.aux;
-      if (!v) { b16(0x4200 | k << 6 | ea(x)); ext(x); break; }  // clr
+      if (!v) {
+        b16(0x4200 | k << 6 | ea(x));
+        ext(x);
+        break;
+      }  // clr
       static const u32 sz[] = {0x1000, 0x3000, 0x2000};
       b16(sz[k] | dst(ea(x)) | 0x3C);
       if (k == 2) b32(v);
@@ -525,14 +845,16 @@ struct M68kEmitter : Emitter {
       break;
     }
     // 68881 general format: source specifier 1 single, 5 double
-    case FLDS: case FLDD: {
+    case FLDS:
+    case FLDD: {
       Mem x = mem(m, 1);
       b16(0xF200 | ea(x));
       b16(0x4000 | (m.op == FLDS ? 1u : 5u) << 10 | reg(d) << 7);
       ext(x);
       break;
     }
-    case FSTS: case FSTD: {
+    case FSTS:
+    case FSTD: {
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1];
       b16(0xF200 | ea(x));
@@ -554,32 +876,59 @@ struct M68kEmitter : Emitter {
     case FABS: fgen(0x18, d, a); break;
     case FSQRT: fgen(0x04, d, a); break;
     case FINTRZ: fgen(0x03, d, a); break;
-    case P_FMV: if (d != a) fgen(0x00, d, a); break;
+    case P_FMV:
+      if (d != a) fgen(0x00, d, a);
+      break;
     case FRND: {
       Mem x = mem(m, 2);
       u32 spec = m.aux == 4 ? 1 : 5;
-      b16(0xF200 | ea(x)); b16(0x6000 | spec << 10 | reg(d) << 7); ext(x);
-      b16(0xF200 | ea(x)); b16(0x4000 | spec << 10 | reg(d) << 7); ext(x);
+      b16(0xF200 | ea(x));
+      b16(0x6000 | spec << 10 | reg(d) << 7);
+      ext(x);
+      b16(0xF200 | ea(x));
+      b16(0x4000 | spec << 10 | reg(d) << 7);
+      ext(x);
       break;
     }
     case FCMP: fgen(0x38, d, a); break;
     case FFIX: ffix(m); break;
     // fscc.b, extb.l, neg.l
-    case FSCC: b16(0xF240 | d); b16((u32)m.imm); b16(0x49C0 | d); b16(0x4480 | d); break;
-    case FFROMI: b16(0xF200 | a); b16(0x4000 | reg(d) << 7); break;  // fmove.l Ds, fpd
-    case FTOI: b16(0xF200 | d); b16(0x6000 | reg(a) << 7); break;    // fmove.l fps, Dd
+    case FSCC:
+      b16(0xF240 | d);
+      b16((u32)m.imm);
+      b16(0x49C0 | d);
+      b16(0x4480 | d);
+      break;
+    case FFROMI:
+      b16(0xF200 | a);
+      b16(0x4000 | reg(d) << 7);
+      break;  // fmove.l Ds, fpd
+    case FTOI:
+      b16(0xF200 | d);
+      b16(0x6000 | reg(a) << 7);
+      break;  // fmove.l fps, Dd
     // tst.l s; bpl.s over; fadd.d #2^32, fpd
     case FADDU32:
       b16(0x4A80 | s);
       b16(0x6A0C);
-      b16(0xF23C); b16(0x4000 | 5u << 10 | reg(d) << 7 | 0x22);
-      b32(0x41F00000); b32(0);
+      b16(0xF23C);
+      b16(0x4000 | 5u << 10 | reg(d) << 7 | 0x22);
+      b32(0x41F00000);
+      b32(0);
       break;
     case TRAP: b16(0x4E40); break;
     // lea (bd32, pc), An: the extension word is the PC
-    case LEAB: b16(0x41FB | reg(d) << 9); b16(0x0170); b32((u32)(dest(m) - (here + 2))); break;
-    case JMPX: b16(0x4EF0 | reg(d)); b16((isA(a) ? 0x8000u : 0u) | reg(a) << 12 | 0x0800); break;
-    case MOVEM_ST: case MOVEM_LD: {
+    case LEAB:
+      b16(0x41FB | reg(d) << 9);
+      b16(0x0170);
+      b32((u32)(dest(m) - (here + 2)));
+      break;
+    case JMPX:
+      b16(0x4EF0 | reg(d));
+      b16((isA(a) ? 0x8000u : 0u) | reg(a) << 12 | 0x0800);
+      break;
+    case MOVEM_ST:
+    case MOVEM_LD: {
       Mem x;
       x.base = SP;
       x.disp = m.imm;
@@ -589,7 +938,8 @@ struct M68kEmitter : Emitter {
       break;
     }
     // static register lists, control mode: fp0 in bit 7
-    case FMOVEM_ST: case FMOVEM_LD: {
+    case FMOVEM_ST:
+    case FMOVEM_LD: {
       Mem x;
       x.base = SP;
       x.disp = m.imm;
@@ -602,16 +952,36 @@ struct M68kEmitter : Emitter {
       break;
     }
     // memory operands: the register forms with <ea> as the source
-    case ADDM: case SUBM: case ANDM: case ORM: {
+    case ADDM:
+    case SUBM:
+    case ANDM:
+    case ORM: {
       static const u32 dn[] = {0xD080, 0x9080, 0xC080, 0x8080}, an[] = {0xD1C0, 0x91C0, 0, 0};
       Mem x = mem(m, 2);
       b16((isA(d) ? an[m.op - ADDM] : dn[m.op - ADDM]) | reg(d) << 9 | ea(x));
       ext(x);
       break;
     }
-    case MULSM: { Mem x = mem(m, 2); b16(0x4C00 | ea(x)); b16(d << 12 | 0x0800); ext(x); break; }
-    case DIVSM: case DIVUM: { Mem x = mem(m, 2); b16(0x4C40 | ea(x)); b16(d << 12 | (m.op == DIVSM ? 0x0800 : 0) | d); ext(x); break; }
-    case FADDM: case FSUBM: case FMULM: case FDIVM: case FCMPM: {
+    case MULSM: {
+      Mem x = mem(m, 2);
+      b16(0x4C00 | ea(x));
+      b16(d << 12 | 0x0800);
+      ext(x);
+      break;
+    }
+    case DIVSM:
+    case DIVUM: {
+      Mem x = mem(m, 2);
+      b16(0x4C40 | ea(x));
+      b16(d << 12 | (m.op == DIVSM ? 0x0800 : 0) | d);
+      ext(x);
+      break;
+    }
+    case FADDM:
+    case FSUBM:
+    case FMULM:
+    case FDIVM:
+    case FCMPM: {
       static const u32 op[] = {0x22, 0x28, 0x23, 0x20, 0x38};
       Mem x = mem(m, m.op == FCMPM ? 1 : 2);
       b16(0xF200 | ea(x));
@@ -619,15 +989,35 @@ struct M68kEmitter : Emitter {
       ext(x);
       break;
     }
-    case CMPM: { Mem x = mem(m, 1); b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | ea(x)); ext(x); break; }
+    case CMPM: {
+      Mem x = mem(m, 1);
+      b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | ea(x));
+      ext(x);
+      break;
+    }
     // as the stores: size field sz (byte, word, long), the immediate before
     // the address's extension words; addq and subq for 1 to 8
-    case TSTM: { Mem x = mem(m, 0); b16(0x4A00 | (m.msize == 1 ? 0u : m.msize == 2 ? 1u : 2u) << 6 | ea(x)); ext(x); break; }
-    case CMPIM: case ADDMI: case SUBMI: case ANDMI: case ORMI: case EORMI: {
+    case TSTM: {
+      Mem x = mem(m, 0);
+      b16(0x4A00 | (m.msize == 1 ? 0u : m.msize == 2 ? 1u
+                                                     : 2u)
+                       << 6 |
+          ea(x));
+      ext(x);
+      break;
+    }
+    case CMPIM:
+    case ADDMI:
+    case SUBMI:
+    case ANDMI:
+    case ORMI:
+    case EORMI: {
       u32 op = m.op == CMPIM ? 0x0C00 : rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).encImm;
       Mem x = mem(m, 0);
-      u32 sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
-      i64 v = sz == 0 ? (i8)m.aux : sz == 1 ? (i16)m.aux : (i32)m.aux;
+      u32 sz = m.msize == 1 ? 0 : m.msize == 2 ? 1
+                                               : 2;
+      i64 v = sz == 0 ? (i8)m.aux : sz == 1 ? (i16)m.aux
+                                            : (i32)m.aux;
       if ((m.op == ADDMI || m.op == SUBMI) && v && v >= -8 && v <= 8) {
         bool sub = (m.op == SUBMI) != (v < 0);
         b16((sub ? 0x5100u : 0x5000u) | (u32)((v < 0 ? -v : v) & 7) << 9 | sz << 6 | ea(x));
@@ -639,10 +1029,15 @@ struct M68kEmitter : Emitter {
       ext(x);
       break;
     }
-    case ADDMR: case SUBMR: case ANDMR: case ORMR: case EORMR: {
+    case ADDMR:
+    case SUBMR:
+    case ANDMR:
+    case ORMR:
+    case EORMR: {
       u32 op = rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).enc;
       Mem x = mem(m, 0);
-      u32 v = m.r[m.flags & MF_DATA ? 0 : 1], sz = m.msize == 1 ? 0 : m.msize == 2 ? 1 : 2;
+      u32 v = m.r[m.flags & MF_DATA ? 0 : 1], sz = m.msize == 1 ? 0 : m.msize == 2 ? 1
+                                                                                   : 2;
       b16(op | reg(v) << 9 | (4 + sz) << 6 | ea(x));
       ext(x);
       break;
@@ -652,7 +1047,8 @@ struct M68kEmitter : Emitter {
       b16((isA(d) ? 0x2040u : 0x2000u) | reg(d) << 9 | eaR(a));
       break;
     // pic: lea (bd, PC), into a data register through pea and a pop
-    case P_LA: case P_LAF:
+    case P_LA:
+    case P_LAF:
       if (pic) {
         b16(isA(d) ? 0x41FB | reg(d) << 9 : 0x487B);
         b16(0x0170);
@@ -672,13 +1068,14 @@ struct M68kEmitter : Emitter {
       break;
     case P_CALLR: b16(0x4E90 | reg(d)); break;  // jsr (An)
     case P_RET: b16(0x4E75); break;
-    case P_ENTRY: case P_CFI: break;
+    case P_ENTRY:
+    case P_CFI: break;
     default: fatal("internal: cannot encode m68k '%s'", names[m.op]);
     }
   }
 };
 
-} // namespace
+}  // namespace
 
 void M68K::emit(MFunc& f, Obj& o) {
   M68kEmitter e(f, o, pic);
@@ -691,18 +1088,24 @@ void M68K::emit(MFunc& f, Obj& o) {
 void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto w = [&](u32 v) { putN(o.text, v, 2, true); };
   o.startOff = o.text.n;
-  w(0xF23C); w(0x9000); w(0); w(0x80);  // fmove.l #$80, fpcr
+  w(0xF23C);
+  w(0x9000);
+  w(0);
+  w(0x80);  // fmove.l #$80, fpcr
   if (args) {
-    w(0x486F); w(4);                    // pea 4(sp): argv
-    w(0x2F2F); w(4);                    // move.l 4(sp), -(sp): argc
+    w(0x486F);
+    w(4);  // pea 4(sp): argv
+    w(0x2F2F);
+    w(4);  // move.l 4(sp), -(sp): argc
   }
   w(0x61FF);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, 0});
-  w(0); w(0);
-  if (mainTy == IT_I64) w(0x2001);      // move.l d1, d0
-  if (mainTy == IT_VOID) w(0x7000);     // moveq #0, d0
-  w(0x2200);                            // move.l d0, d1
-  w(0x7001);                            // moveq #1, d0: exit
+  w(0);
+  w(0);
+  if (mainTy == IT_I64) w(0x2001);   // move.l d1, d0
+  if (mainTy == IT_VOID) w(0x7000);  // moveq #0, d0
+  w(0x2200);                         // move.l d0, d1
+  w(0x7001);                         // moveq #1, d0: exit
   w(0x4E40);
   o.startSize = o.text.n - o.startOff;
 }
@@ -735,6 +1138,6 @@ u8 M68K::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace m68k
+}  // namespace m68k
 
 Target* targetM68K() { return new m68k::M68K(); }

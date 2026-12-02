@@ -8,26 +8,96 @@
 namespace i860 {
 
 static const char* names[] = {
-  "addu", "subu", "and", "or", "xor", "andnot", "shl", "shr", "shra",
-  "addu", "and", "or", "xor", "subu", "shl", "shr", "shra", "rotr", "rotr", "li",
-  "ld.b", "ld.s", "ld.l", "ld.bu", "ld.su", "fld.l", "fld.d", "ld.l",
-  "st.b", "st.s", "st.l", "fst.l", "fst.d",
-  "fmlow.dd", "ixfr", "fxfr", "ixfr.h", "fxfr.h", "fadd", "fsub", "fmul", "pfadd", "pfsub", "pfmul", "fneg", "fabs",
-  "fmov.sd", "fmov.ds", "vadd32", "vsub32", "vfadd", "vfsub", "vfmul", "vsplatf", "vfneg", "ftrunc", "cmpbr", "bla", "bla.prime", "setcc", "trap",
-  "mov", "fmov", "la", "laf", "lab", "ha", "br", "bri", "call", "calli", "ret", "entry", "cfi", "nop", "fnop", "dual.in",
+    "addu",
+    "subu",
+    "and",
+    "or",
+    "xor",
+    "andnot",
+    "shl",
+    "shr",
+    "shra",
+    "addu",
+    "and",
+    "or",
+    "xor",
+    "subu",
+    "shl",
+    "shr",
+    "shra",
+    "rotr",
+    "rotr",
+    "li",
+    "ld.b",
+    "ld.s",
+    "ld.l",
+    "ld.bu",
+    "ld.su",
+    "fld.l",
+    "fld.d",
+    "ld.l",
+    "st.b",
+    "st.s",
+    "st.l",
+    "fst.l",
+    "fst.d",
+    "fmlow.dd",
+    "ixfr",
+    "fxfr",
+    "ixfr.h",
+    "fxfr.h",
+    "fadd",
+    "fsub",
+    "fmul",
+    "pfadd",
+    "pfsub",
+    "pfmul",
+    "fneg",
+    "fabs",
+    "fmov.sd",
+    "fmov.ds",
+    "vadd32",
+    "vsub32",
+    "vfadd",
+    "vfsub",
+    "vfmul",
+    "vsplatf",
+    "vfneg",
+    "ftrunc",
+    "cmpbr",
+    "bla",
+    "bla.prime",
+    "setcc",
+    "trap",
+    "mov",
+    "fmov",
+    "la",
+    "laf",
+    "lab",
+    "ha",
+    "br",
+    "bri",
+    "call",
+    "calli",
+    "ret",
+    "entry",
+    "cfi",
+    "nop",
+    "fnop",
+    "dual.in",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
 
 I860::I860() {
   name = "i860";
   is64 = false;
-  elfMachine = 7;            // EM_860
+  elfMachine = 7;  // EM_860
   dwarfSP = SP;
   dwarfRA = R1;
   pageSize = 4096;
   baseAddr = 0x10000;
-  elfAbs32 = elfAbsWord = 1; // R_860_32
-  elfRelative = 5;           // R_860_RELATIVE (the port's musl), with pic
+  elfAbs32 = elfAbsWord = 1;  // R_860_32
+  elfRelative = 5;            // R_860_RELATIVE (the port's musl), with pic
   cc = CC_I860;
   // narrow arguments are not extended by gcc's callers or callees
   abiExt = ABI_EXT_NONE;
@@ -96,7 +166,8 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   };
   switch (m.op) {
   case P_ENTRY: regs(defs); break;
-  case P_CALL: case P_CALLR:
+  case P_CALL:
+  case P_CALLR:
     regs(uses);
     for (u32 k = 0; k < 12; k++) defs.push(R16 + k);
     for (u32 k = 0; k < 8; k += 2) defs.push(F8 + k);
@@ -115,14 +186,18 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 }
 
 MInst I860::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_INT ? LDL : isFOdd(reg) ? FLDL : FLDD, reg, SP, 0);
+  MInst m = mI(ri.cls[reg] == RC_INT ? LDL : isFOdd(reg) ? FLDL
+                                                         : FLDD,
+               reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
 MInst I860::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_INT ? STL : isFOdd(reg) ? FSTL : FSTD, SP, reg, 0);
+  MInst m = mS(ri.cls[reg] == RC_INT ? STL : isFOdd(reg) ? FSTL
+                                                         : FSTD,
+               SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -156,7 +231,10 @@ void I860::finalize(MFunc& f) {
     off += sz;
   }
   i64 raOff = -1;
-  if (f.hasCalls) { raOff = off; off += 4; }
+  if (f.hasCalls) {
+    raOff = off;
+    off += 4;
+  }
   i64 F = alignUp(off, 16);
   if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
@@ -206,22 +284,64 @@ static u32 rrr(u32 op, u32 s1, u32 s2, u32 d) { return op | s2 << 21 | d << 16 |
 static u32 rri(u32 op, i64 imm, u32 s2, u32 d) { return op | 0x04000000 | s2 << 21 | d << 16 | ((u32)imm & 0xffff); }
 static u32 fop(u32 op, u32 s1, u32 s2, u32 d) { return 0x48000000 | fr(s2) << 21 | fr(d) << 16 | fr(s1) << 11 | op; }
 enum : u32 {
-  O_LDB = 0x00000000, O_LDS = 0x10000000, O_LDL = 0x10000001, O_IXFR = 0x08000000,
-  O_FLDL = 0x20000002, O_FLDD = 0x20000000, O_FSTL = 0x28000002, O_FSTD = 0x28000000,
-  O_STB = 0x0c000000, O_STS = 0x1c000000, O_STL = 0x1c000001,
-  O_ADDU = 0x80000000, O_ADDS = 0x90000000, O_SUBU = 0x88000000, O_SUBS = 0x98000000,
-  O_SHL = 0xa0000000, O_SHR = 0xa8000000, O_SHRD = 0xb0000000, O_SHRA = 0xb8000000,
-  O_AND = 0xc0000000, O_ANDH = 0xc8000000, O_ANDNOT = 0xd0000000, O_ANDNOTH = 0xd8000000,
-  O_OR = 0xe0000000, O_ORH = 0xe8000000, O_XOR = 0xf0000000, O_XORH = 0xf8000000,
-  O_BTNE = 0x50000000, O_BTE = 0x58000000, O_BR = 0x68000000, O_CALL = 0x6c000000,
-  O_BC = 0x70000000, O_BCT = 0x74000000, O_BNC = 0x78000000, O_BNCT = 0x7c000000,
-  O_BRI = 0x40000000, O_CALLI = 0x4c000002, O_TRAP = 0x44000000, O_NOP = 0xa0000000,
-  O_BLA = 0xb4000000, O_FNOP = 0xb0000000, D_BIT = 0x200,
+  O_LDB = 0x00000000,
+  O_LDS = 0x10000000,
+  O_LDL = 0x10000001,
+  O_IXFR = 0x08000000,
+  O_FLDL = 0x20000002,
+  O_FLDD = 0x20000000,
+  O_FSTL = 0x28000002,
+  O_FSTD = 0x28000000,
+  O_STB = 0x0c000000,
+  O_STS = 0x1c000000,
+  O_STL = 0x1c000001,
+  O_ADDU = 0x80000000,
+  O_ADDS = 0x90000000,
+  O_SUBU = 0x88000000,
+  O_SUBS = 0x98000000,
+  O_SHL = 0xa0000000,
+  O_SHR = 0xa8000000,
+  O_SHRD = 0xb0000000,
+  O_SHRA = 0xb8000000,
+  O_AND = 0xc0000000,
+  O_ANDH = 0xc8000000,
+  O_ANDNOT = 0xd0000000,
+  O_ANDNOTH = 0xd8000000,
+  O_OR = 0xe0000000,
+  O_ORH = 0xe8000000,
+  O_XOR = 0xf0000000,
+  O_XORH = 0xf8000000,
+  O_BTNE = 0x50000000,
+  O_BTE = 0x58000000,
+  O_BR = 0x68000000,
+  O_CALL = 0x6c000000,
+  O_BC = 0x70000000,
+  O_BCT = 0x74000000,
+  O_BNC = 0x78000000,
+  O_BNCT = 0x7c000000,
+  O_BRI = 0x40000000,
+  O_CALLI = 0x4c000002,
+  O_TRAP = 0x44000000,
+  O_NOP = 0xa0000000,
+  O_BLA = 0xb4000000,
+  O_FNOP = 0xb0000000,
+  D_BIT = 0x200,
 };
 // FP operation bits: .ss, .dd forms
 enum : u32 {
-  F_ADD = 0x30, F_SUB = 0x31, F_MUL = 0x20, F_DD = 0x180, F_PIPE = 0x400, F_MLOW = 0x1a1, F_TRUNCSD = 0xba,
-  F_MOVSD = 0xb3, F_MOVDS = 0x133, F_IADD = 0x49, F_XFR = 0x40, F_PFGT = 0x434, F_PFEQ = 0x435,
+  F_ADD = 0x30,
+  F_SUB = 0x31,
+  F_MUL = 0x20,
+  F_DD = 0x180,
+  F_PIPE = 0x400,
+  F_MLOW = 0x1a1,
+  F_TRUNCSD = 0xba,
+  F_MOVSD = 0xb3,
+  F_MOVDS = 0x133,
+  F_IADD = 0x49,
+  F_XFR = 0x40,
+  F_PFGT = 0x434,
+  F_PFEQ = 0x435,
 };
 
 namespace {
@@ -277,7 +397,9 @@ struct I860Emitter : Emitter {
     if (m.op == P_RET) uses.push(R1);
     if (m.op == P_CALL || m.op == P_CALLR) defs.push(R1);
   }
-  void slotNop(const MInst& m) { if (!(m.ds & DS_SLOT)) nop(); }
+  void slotNop(const MInst& m) {
+    if (!(m.ds & DS_SLOT)) nop();
+  }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == BLA) return fits16((d + skip(m) - 4) >> 2) ? 0 : 1;
     return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
@@ -295,25 +417,45 @@ struct I860Emitter : Emitter {
     }
   }
   void addi(u32 d, u32 a, i64 v) {
-    if (fits16((i32)(u32)v)) { b32(rri(O_ADDU, v, a, d)); return; }
+    if (fits16((i32)(u32)v)) {
+      b32(rri(O_ADDU, v, a, d));
+      return;
+    }
     li(R31, v);
     b32(rrr(O_ADDU, R31, a, d));
   }
   // and, or, xor of any constant: the halves with the low and high forms
   // (and through andnot of the inverse where that is shorter)
   void logic(u16 op, u32 d, u32 a, i64 v) {
-    u32 u = (u32)v, lo = op == ANDI ? O_AND : op == ORI ? O_OR : O_XOR, hi = lo + 0x08000000;
+    u32 u = (u32)v, lo = op == ANDI ? O_AND : op == ORI ? O_OR
+                                                        : O_XOR,
+        hi = lo + 0x08000000;
     if (op == ANDI && (u >> 16) && (u & 0xffff)) {
       u32 n = ~u;
-      if (!(n >> 16)) { b32(rri(O_ANDNOT, n, a, d)); return; }
-      if (!(n & 0xffff)) { b32(rri(O_ANDNOTH, n >> 16, a, d)); return; }
+      if (!(n >> 16)) {
+        b32(rri(O_ANDNOT, n, a, d));
+        return;
+      }
+      if (!(n & 0xffff)) {
+        b32(rri(O_ANDNOTH, n >> 16, a, d));
+        return;
+      }
       b32(rri(O_ANDNOT, n, a, d));
       b32(rri(O_ANDNOTH, n >> 16, d, d));
       return;
     }
-    if (op == ANDI && !(u >> 16)) { b32(rri(lo, u, a, d)); return; }
-    if (op == ANDI) { b32(rri(hi, u >> 16, a, d)); return; }
-    if (!u) { if (d != a) b32(rrr(O_SHL, R0, a, d)); return; }
+    if (op == ANDI && !(u >> 16)) {
+      b32(rri(lo, u, a, d));
+      return;
+    }
+    if (op == ANDI) {
+      b32(rri(hi, u >> 16, a, d));
+      return;
+    }
+    if (!u) {
+      if (d != a) b32(rrr(O_SHL, R0, a, d));
+      return;
+    }
     if (u & 0xffff) b32(rri(lo, u, a, d));
     if (u >> 16) b32(rri(hi, u >> 16, u & 0xffff ? d : a, d));
   }
@@ -328,14 +470,19 @@ struct I860Emitter : Emitter {
     }
     i64 off = m.imm;
     if (m.flags & MF_DATA) {
-      u16 k = split ? (al == 1 ? REL_SPLIT0 : REL_SPLIT1) : al == 1 ? REL_LO0 : al == 8 ? REL_LO3 : bits == 2 ? REL_LO2 : REL_LO1;
+      u16 k = split ? (al == 1 ? REL_SPLIT0 : REL_SPLIT1) : al == 1 ? REL_LO0
+                                                        : al == 8   ? REL_LO3
+                                                        : bits == 2 ? REL_LO2
+                                                                    : REL_LO1;
       reloc(k, RS_DATA, m.sym, off);
       off = 0;
     }
     if (!fits16(off) || (off & (al - 1))) {
       // large or misaligned: the address through r31
-      if (off & (al - 1)) { addi(R31, base, off); off = 0; }
-      else {
+      if (off & (al - 1)) {
+        addi(R31, base, off);
+        off = 0;
+      } else {
         b32(rri(O_ORH, (u32)((off + 0x8000) >> 16), R0, R31));
         b32(rrr(O_ADDU, R31, base, R31));
         off = (i16)off;
@@ -370,20 +517,53 @@ struct I860Emitter : Emitter {
     else {
       switch (k) {
       case CK_XOR:
-        if (u < 0x10000) { b32(rri(O_XOR, u, a, R0)); return; }
-        if (!(u & 0xffff)) { b32(rri(O_XORH, u >> 16, a, R0)); return; }
+        if (u < 0x10000) {
+          b32(rri(O_XOR, u, a, R0));
+          return;
+        }
+        if (!(u & 0xffff)) {
+          b32(rri(O_XORH, u >> 16, a, R0));
+          return;
+        }
         break;
-      case CK_SUBS: if (fits16(-c)) { b32(rri(O_ADDS, -c, a, R0)); return; } break;
-      case CK_SUBSR: if (fits16(c)) { b32(rri(O_SUBS, c, a, R0)); return; } break;
+      case CK_SUBS:
+        if (fits16(-c)) {
+          b32(rri(O_ADDS, -c, a, R0));
+          return;
+        }
+        break;
+      case CK_SUBSR:
+        if (fits16(c)) {
+          b32(rri(O_SUBS, c, a, R0));
+          return;
+        }
+        break;
       // a + (2^32 - c) carries for a >= c; every a is >= 0
       case CK_SUBU:
-        if (!u) { b32(rrr(O_SUBU, a, R0, R0)); return; }
-        if (fits16((i32)(0 - u))) { b32(rri(O_ADDU, (i32)(0 - u), a, R0)); return; }
+        if (!u) {
+          b32(rrr(O_SUBU, a, R0, R0));
+          return;
+        }
+        if (fits16((i32)(0 - u))) {
+          b32(rri(O_ADDU, (i32)(0 - u), a, R0));
+          return;
+        }
         break;
-      case CK_SUBUR: if (fits16(c)) { b32(rri(O_SUBU, c, a, R0)); return; } break;
+      case CK_SUBUR:
+        if (fits16(c)) {
+          b32(rri(O_SUBU, c, a, R0));
+          return;
+        }
+        break;
       case CK_AND:
-        if (u < 0x10000) { b32(rri(O_AND, u, a, R0)); return; }
-        if (!(u & 0xffff)) { b32(rri(O_ANDH, u >> 16, a, R0)); return; }
+        if (u < 0x10000) {
+          b32(rri(O_AND, u, a, R0));
+          return;
+        }
+        if (!(u & 0xffff)) {
+          b32(rri(O_ANDH, u >> 16, a, R0));
+          return;
+        }
         break;
       }
       li(R31, c);
@@ -433,12 +613,31 @@ struct I860Emitter : Emitter {
   // runs harmlessly. ---
   Vec<u8> dual;
   u32 blockAlign(u32 b) override { return b < dual.n && dual[b] ? 8 : 0; }
-  void nops(u32 bytes) override { for (u32 k = 0; k < bytes; k += 4) nop(); }
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 4) nop();
+  }
   static bool fpHalf(u16 op) {
     switch (op) {
-    case FADD: case FSUB: case FMUL: case PFADD: case PFSUB: case PFMUL: case MUL: case FXFR: case FXFRH:
-    case P_FMV: case FCVTSD: case FCVTDS: case FTRUNC: case P_FNOP:
-    case VADD32: case VSUB32: case VFADD: case VFSUB: case VFMUL: case VSPLATF: return true;
+    case FADD:
+    case FSUB:
+    case FMUL:
+    case PFADD:
+    case PFSUB:
+    case PFMUL:
+    case MUL:
+    case FXFR:
+    case FXFRH:
+    case P_FMV:
+    case FCVTSD:
+    case FCVTDS:
+    case FTRUNC:
+    case P_FNOP:
+    case VADD32:
+    case VSUB32:
+    case VFADD:
+    case VFSUB:
+    case VFMUL:
+    case VSPLATF: return true;
     default: return false;
     }
   }
@@ -455,7 +654,10 @@ struct I860Emitter : Emitter {
     rel = orl;
     return tmp.n / 4;
   }
-  struct Acc { Vec<u32> uses, defs; bool mem, store; };
+  struct Acc {
+    Vec<u32> uses, defs;
+    bool mem, store;
+  };
   void access(const MInst& m, Acc& a) {
     bool clob;
     a.uses.clear();
@@ -467,11 +669,14 @@ struct I860Emitter : Emitter {
   static bool conflict(const Acc& x, const Acc& y) {
     if (x.mem && y.mem && (x.store || y.store)) return true;
     for (u32 d : x.defs) {
-      for (u32 r : y.uses) if (r == d) return true;
-      for (u32 r : y.defs) if (r == d) return true;
+      for (u32 r : y.uses)
+        if (r == d) return true;
+      for (u32 r : y.defs)
+        if (r == d) return true;
     }
     for (u32 u : x.uses)
-      for (u32 r : y.defs) if (r == u) return true;
+      for (u32 r : y.defs)
+        if (r == u) return true;
     return false;
   }
   void prepare() override {
@@ -485,7 +690,8 @@ struct I860Emitter : Emitter {
     Vec<MInst>& in = f.blocks[b].insts;
     if (in.n > 4096) return;
     Vec<u32> real;
-    for (u32 k = 0; k < in.n; k++) if (!(in[k].flags & MF_DBG)) real.push(k);
+    for (u32 k = 0; k < in.n; k++)
+      if (!(in[k].flags & MF_DBG)) real.push(k);
     if (real.n < 2) return;
     u32 ib = real.n - 1;
     if (in[real[ib]].op != BLA) ib--;
@@ -500,7 +706,10 @@ struct I860Emitter : Emitter {
     bool hasSlot = ib + 1 < real.n;
     MInst slot = hasSlot ? in[real.back()] : mP(P_NOP);
     // a copy of the first instruction goes, the bla to the start
-    if (bla.ds & DS_SKIP) { hasSlot = false; slot = mP(P_NOP); }
+    if (bla.ds & DS_SKIP) {
+      hasSlot = false;
+      slot = mP(P_NOP);
+    }
     Vec<MInst> body;
     for (u32 k = 0; k < ib; k++) {
       const MInst& m = in[real[k]];
@@ -524,16 +733,32 @@ struct I860Emitter : Emitter {
     Vec<u32> F, C;
     for (u32 j = 0; j < n; j++) {
       access(body[j], acc[j]);
-      if (fpHalf(body[j].op)) { F.push(j); nf++; } else C.push(j);
+      if (fpHalf(body[j].op)) {
+        F.push(j);
+        nf++;
+      } else C.push(j);
     }
     if (!nf) return;
     // pairs of FP and core nodes (-1: fnop, nop), each stream in order
     Vec<std::pair<i32, i32>> pairs;
     for (u32 i = 0, j = 0; i < F.n || j < C.n;) {
       bool fOK = i < F.n, cOK = j < C.n;
-      if (fOK) for (u32 q = j; q < C.n && C[q] < F[i]; q++) if (conflict(acc[C[q]], acc[F[i]])) { fOK = false; break; }
-      if (cOK) for (u32 q = i; q < F.n && F[q] < C[j]; q++) if (conflict(acc[F[q]], acc[C[j]])) { cOK = false; break; }
-      if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]])) { pairs.push(std::make_pair((i32)F[i++], (i32)C[j++])); continue; }
+      if (fOK)
+        for (u32 q = j; q < C.n && C[q] < F[i]; q++)
+          if (conflict(acc[C[q]], acc[F[i]])) {
+            fOK = false;
+            break;
+          }
+      if (cOK)
+        for (u32 q = i; q < F.n && F[q] < C[j]; q++)
+          if (conflict(acc[F[q]], acc[C[j]])) {
+            cOK = false;
+            break;
+          }
+      if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]])) {
+        pairs.push(std::make_pair((i32)F[i++], (i32)C[j++]));
+        continue;
+      }
       if (fOK && (!cOK || F[i] < C[j])) pairs.push(std::make_pair((i32)F[i++], -1));
       else pairs.push(std::make_pair(-1, (i32)C[j++]));
     }
@@ -541,7 +766,8 @@ struct I860Emitter : Emitter {
     bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab);
     if (pairs.n + (joined ? 0 : 1) + 1 >= n + 2) return;
     Vec<MInst> out;
-    for (u32 k = 0; k < in.n; k++) if (in[k].flags & MF_DBG) out.push(in[k]);
+    for (u32 k = 0; k < in.n; k++)
+      if (in[k].flags & MF_DBG) out.push(in[k]);
     MInst din = mP(P_DIN);
     din.line = bla.line;
     din.file = bla.file;
@@ -552,18 +778,27 @@ struct I860Emitter : Emitter {
     bla.ds = DS_SLOT;
     for (u32 k = 0; k < pairs.n; k++) {
       i32 fi = pairs[k].first, ci = pairs[k].second;
-      if (fi >= 0) { MInst m = body[(u32)fi]; m.aux |= AUX_D; out.push(m); }
-      else out.push(fnop(true));
+      if (fi >= 0) {
+        MInst m = body[(u32)fi];
+        m.aux |= AUX_D;
+        out.push(m);
+      } else out.push(fnop(true));
       if (ci >= 0) out.push(body[(u32)ci]);
       else if (k + 1 == pairs.n && joined) out.push(bla);
       else out.push(cnop());
     }
-    if (!joined) { out.push(fnop(true)); out.push(bla); }
+    if (!joined) {
+      out.push(fnop(true));
+      out.push(bla);
+    }
     out.push(fnop(true));
     out.push(hasSlot ? slot : cnop());
     in = std::move(out);
     Vec<MInst>& next = f.blocks[b + 1].insts;
-    for (u32 k = 0; k < 2; k++) { next.insert(0, cnop()); next.insert(0, fnop(false)); }
+    for (u32 k = 0; k < 2; k++) {
+      next.insert(0, cnop());
+      next.insert(0, fnop(false));
+    }
     dual[b] = 1;
   }
 
@@ -582,9 +817,14 @@ struct I860Emitter : Emitter {
     case SHR: b32(rrr(O_SHR, b, a, d)); break;
     case SHRA: b32(rrr(O_SHRA, b, a, d)); break;
     case ADDI: addi(d, a, im); break;
-    case ANDI: case ORI: case XORI: logic(m.op, d, a, im); break;
+    case ANDI:
+    case ORI:
+    case XORI: logic(m.op, d, a, im); break;
     case SUBFI:
-      if (fits16(im)) { b32(rri(O_SUBU, im, a, d)); break; }
+      if (fits16(im)) {
+        b32(rri(O_SUBU, im, a, d));
+        break;
+      }
       li(R31, im);
       b32(rrr(O_SUBU, R31, a, d));
       break;
@@ -592,13 +832,25 @@ struct I860Emitter : Emitter {
     case SHRI: b32(rri(O_SHR, im, a, d)); break;
     case SHRAI: b32(rri(O_SHRA, im, a, d)); break;
     // shr sets SC, shrd shifts the pair a:a by it
-    case ROTRI: b32(rri(O_SHR, im, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
-    case ROTR: b32(rrr(O_SHR, b, R0, R0)); b32(rrr(O_SHRD, a, a, d)); break;
+    case ROTRI:
+      b32(rri(O_SHR, im, R0, R0));
+      b32(rrr(O_SHRD, a, a, d));
+      break;
+    case ROTR:
+      b32(rrr(O_SHR, b, R0, R0));
+      b32(rrr(O_SHRD, a, a, d));
+      break;
     case LI: li(d, im); break;
     case LDB: mem(m, O_LDB, d, a, 1, 0, false); break;
-    case LDBU: mem(m, O_LDB, d, a, 1, 0, false); b32(rri(O_AND, 0xff, d, d)); break;
+    case LDBU:
+      mem(m, O_LDB, d, a, 1, 0, false);
+      b32(rri(O_AND, 0xff, d, d));
+      break;
     case LDS: mem(m, O_LDS, d, a, 2, 0, false); break;
-    case LDSU: mem(m, O_LDS, d, a, 2, 0, false); b32(rri(O_AND, 0xffff, d, d)); break;
+    case LDSU:
+      mem(m, O_LDS, d, a, 2, 0, false);
+      b32(rri(O_AND, 0xffff, d, d));
+      break;
     case LDL: mem(m, O_LDL, d, a, 4, 1, false); break;
     case FLDL: mem(m, O_FLDL, fr(m.r[0]), a, 4, 2, false); break;
     case FLDD: mem(m, O_FLDD, fr(m.r[0]), a, 8, 0, false); break;
@@ -613,8 +865,14 @@ struct I860Emitter : Emitter {
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
     case FXFR: b32(0x48000000 | d << 16 | fr(m.r[1]) << 11 | F_XFR); break;
     case FXFRH: b32(0x48000000 | d << 16 | fr(m.r[1] + 1) << 11 | F_XFR); break;
-    case FADD: case FSUB: case FMUL: case PFADD: case PFSUB: case PFMUL: {
-      u32 k = m.op >= PFADD ? m.op - PFADD : m.op - FADD, op = k == 0 ? F_ADD : k == 1 ? F_SUB : F_MUL;
+    case FADD:
+    case FSUB:
+    case FMUL:
+    case PFADD:
+    case PFSUB:
+    case PFMUL: {
+      u32 k = m.op >= PFADD ? m.op - PFADD : m.op - FADD, op = k == 0 ? F_ADD : k == 1 ? F_SUB
+                                                                                       : F_MUL;
       if (m.op >= PFADD) op |= F_PIPE;
       b32(fop(op | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
       break;
@@ -622,7 +880,11 @@ struct I860Emitter : Emitter {
     case FNEG: sign(m, true); break;
     case FABS: sign(m, false); break;
     case FCVTSD: b32(fop(F_MOVSD, m.r[1], F0, m.r[0])); break;
-    case VADD32: case VSUB32: case VFADD: case VFSUB: case VFMUL: {
+    case VADD32:
+    case VSUB32:
+    case VFADD:
+    case VFSUB:
+    case VFMUL: {
       static const u32 ops[] = {F_IADD, F_IADD | 4, F_ADD, F_SUB, F_MUL};
       u32 h = (u32)m.imm;
       b32(fop(ops[m.op - VADD32], m.r[1] + h, m.r[2] + h, m.r[0] + h));
@@ -663,7 +925,11 @@ struct I860Emitter : Emitter {
     }
     // beyond 16 bits, bla goes to a br before it, which the way in jumps over
     case BLA:
-      if (st == 0) { bla(m.r[1], m.r[0], (dest(m) + skip(m) - here - 4) >> 2); slotNop(m); break; }
+      if (st == 0) {
+        bla(m.r[1], m.r[0], (dest(m) + skip(m) - here - 4) >> 2);
+        slotNop(m);
+        break;
+      }
       if (m.aux & AUX_D) fatal("internal: a dual-mode loop beyond the reach of bla");
       ctrl(O_BR, here, here + 16);
       nop();
@@ -672,7 +938,10 @@ struct I860Emitter : Emitter {
       bla(m.r[1], m.r[0], -3);
       slotNop(m);
       break;
-    case BLAP: bla(m.r[1], m.r[0], 1); slotNop(m); break;
+    case BLAP:
+      bla(m.r[1], m.r[0], 1);
+      slotNop(m);
+      break;
     // 1 in the slot of a taken bc.t, else 0
     case SETCC: {
       compare(m, 1);
@@ -688,15 +957,22 @@ struct I860Emitter : Emitter {
       break;
     }
     case SYSCALL: b32(O_TRAP); break;
-    case P_MV: if (d != a) b32(rrr(O_SHL, R0, a, d)); break;
+    case P_MV:
+      if (d != a) b32(rrr(O_SHL, R0, a, d));
+      break;
     case P_FMV:
       if (m.r[0] == m.r[1]) break;
       b32(fop(F_IADD | (single || isFOdd(m.r[0]) || isFOdd(m.r[1]) ? 0u : (u32)F_DD), m.r[1], F0, m.r[0]));
       break;
-    case P_HA: reloc(REL_HA, RS_DATA, m.sym, m.imm); b32(rri(O_ORH, 0, R0, d)); break;
+    case P_HA:
+      reloc(REL_HA, RS_DATA, m.sym, m.imm);
+      b32(rri(O_ORH, 0, R0, d));
+      break;
     // pic: call .+8 (r1 = the adds), orh in its slot, adds and addu of
     // S - r1 (the port's @pc@ha, @pc@l)
-    case P_LA: case P_LAF: case P_LAB:
+    case P_LA:
+    case P_LAF:
+    case P_LAB:
       if (T.pic) {
         i64 v = m.op == P_LAB ? dest(m) - (here + 8) : 0;
         b32(O_CALL | 1);
@@ -711,20 +987,40 @@ struct I860Emitter : Emitter {
       b32(rri(O_ORH, 0, R0, d));
       b32(rri(O_OR, 0, d, d));
       break;
-    case P_J: ctrl(O_BR, here, dest(m)); slotNop(m); break;
-    case P_JR: b32(O_BRI | d << 11); slotNop(m); break;
-    case P_CALL: reloc(REL_PC26, RS_FUNC, m.sym); b32(O_CALL); slotNop(m); break;
-    case P_CALLR: b32(O_CALLI | d << 11); slotNop(m); break;
-    case P_RET: b32(O_BRI | R1 << 11); slotNop(m); break;
-    case P_ENTRY: case P_CFI: break;
+    case P_J:
+      ctrl(O_BR, here, dest(m));
+      slotNop(m);
+      break;
+    case P_JR:
+      b32(O_BRI | d << 11);
+      slotNop(m);
+      break;
+    case P_CALL:
+      reloc(REL_PC26, RS_FUNC, m.sym);
+      b32(O_CALL);
+      slotNop(m);
+      break;
+    case P_CALLR:
+      b32(O_CALLI | d << 11);
+      slotNop(m);
+      break;
+    case P_RET:
+      b32(O_BRI | R1 << 11);
+      slotNop(m);
+      break;
+    case P_ENTRY:
+    case P_CFI: break;
     case P_NOP: nop(); break;
     case P_FNOP: b32(O_FNOP); break;
-    case P_DIN: b32(O_FNOP | D_BIT); nop(); break;
+    case P_DIN:
+      b32(O_FNOP | D_BIT);
+      nop();
+      break;
     default: fatal("internal: cannot encode '%s'", names[m.op]);
     }
   }
 };
-} // namespace
+}  // namespace
 
 void I860::emit(MFunc& f, Obj& o) {
   I860Emitter e(*this, f, o);
@@ -773,7 +1069,10 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     u32 k = split ? r.kind - REL_SPLIT0 : r.kind - REL_LO0, v = (u32)S & 0xffff, keep = (1u << k) - 1;
     if (v & keep) fatal("internal: misaligned data relocation");
     u32 mask = 0xffff & ~keep;
-    if (split) { v = (v & 0xf800) << 5 | (v & 0x7ff); mask = (mask & 0xf800) << 5 | (mask & 0x7ff); }
+    if (split) {
+      v = (v & 0xf800) << 5 | (v & 0x7ff);
+      mask = (mask & 0xf800) << 5 | (mask & 0x7ff);
+    }
     setN(&o.text[r.off], (w & ~mask) | (v & mask), 4, false);
     return;
   }
@@ -786,9 +1085,16 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_860_HIGHADJ, R_860_LOW0 to LOW3, R_860_SPLIT0 and SPLIT1; the port's
 // R_860_HAPC and LOPC of S + A - P, here from the adds
 void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_PC_HL) { out.push(ElfReloc{r.off, 0xb0, -4, false}); out.push(ElfReloc{r.off + 4, 0x70, 0, false}); return; }
+  if (r.kind == REL_PC_HL) {
+    out.push(ElfReloc{r.off, 0xb0, -4, false});
+    out.push(ElfReloc{r.off + 4, 0x70, 0, false});
+    return;
+  }
   static const u32 types[] = {0x30, 0, 0x80, 0x40, 0x44, 0x48, 0x4c, 0x42, 0x46};
-  if (r.kind != REL_ABS) { out.push(ElfReloc{r.off, types[r.kind], 0, false}); return; }
+  if (r.kind != REL_ABS) {
+    out.push(ElfReloc{r.off, types[r.kind], 0, false});
+    return;
+  }
   out.push(ElfReloc{r.off, 0xc0, 0, false});
   out.push(ElfReloc{r.off + 4, 0x40, 0, false});
 }
@@ -810,6 +1116,6 @@ u8 I860::symKind(u16 op) {
   return SYM_NONE;
 }
 
-} // namespace i860
+}  // namespace i860
 
 Target* targetI860() { return new i860::I860(); }
