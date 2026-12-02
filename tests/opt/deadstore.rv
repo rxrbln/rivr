@@ -1,0 +1,88 @@
+// exit: 116
+// dead stores: a store whose bytes every path overwrites before anything
+// may read them goes (the zeroing of a declaration that an inlined
+// constructor or later stores replace, also across blocks); stores read
+// through a pointer that may alias, by a call the address escaped to,
+// overwritten in part or only on some paths, and volatile ones stay. Each
+// function is counted twice, with its copy in main (argc is not known).
+// ir-count: 64 store
+// ir-count: 4 volatile
+struct P { i64 a; i64 b; i64 c; }
+struct S {
+    i64 a; i64 b; i64 c;
+    S(i64 x) { a = x; b = x + 1; c = 2; }
+}
+*P held;
+P gp;
+*P other = &gp;
+// reads the fields; recursive (not in tail position), so never inlined
+fn i64 sum(*P p, i64 n) {
+    if n <= 0 { return p.a + p.b * 2 + p.c * 3; }
+    sum(p, n - 1) + n
+}
+// 3 stores: the constructor's stores end the zeroing
+fn i64 over(i64 x) {
+    S q(x);
+    sum(&q as *P, x)
+}
+// 4 stores: the zeroing of a and b goes, both stores of c stay (the call
+// reads the first)
+fn i64 called(i64 x) {
+    P q;
+    q.a = x; q.b = 1; q.c = 2;
+    i64 r = sum(&q, x);
+    q.c = r;
+    r + sum(&q, x)
+}
+// 7 stores: the zeroing of a goes; other may point into q after its
+// address escaped to held, so its load may read a, b and c
+fn i64 alias(i64 x) {
+    P q;
+    held = &q;
+    q.a = x;
+    i64 r = other.a;
+    q.a = r + 1; q.b = 0; q.c = 0;
+    sum(&q, x)
+}
+// 4 stores: a 4-byte store does not end the 8 bytes of a, an 8-byte
+// store ends a 4-byte one
+fn i64 partial(i64 x) {
+    P q;
+    q.a = x; q.b = 2; q.c = 3;
+    *u32 lo = &q.a as *u32;
+    lo[0] = 7;
+    *u32 hi = &q.b as *u32;
+    hi[0] = 9;
+    q.b = x;
+    sum(&q, x)
+}
+// 5 stores: the zeroing of a and c goes; of b stays, one path stores b
+fn i64 paths(i64 x) {
+    P q;
+    if x > 1 { q.a = 1; q.b = 5; } else { q.a = 2; }
+    q.c = 1;
+    sum(&q, x)
+}
+// 5 stores (2 volatile): the volatile stores do not end the first one
+fn i64 vol(i64 x) {
+    P q;
+    q.a = x; q.b = 1; q.c = 1;
+    *volatile i64 v = &q.a as *volatile i64;
+    *v = x + 1;
+    *v = x + 2;
+    sum(&q, x)
+}
+// 4 stores: an address computed by subtracting from one into q may read
+// any of its fields (here b)
+fn i64 back(i64 x) {
+    P q;
+    q.b = x;
+    *i64 p = ((&q.c as usize) - (x as usize) * 8) as *i64;
+    i64 r = *p;
+    q.b = 3;
+    r + sum(&q, x)
+}
+fn i64 main(isize argc, **u8 argv) {
+    i64 x = argc as i64;
+    over(x) + called(x) + alias(x + 1) + partial(x) + paths(x + 2) + vol(x) + back(x)
+}

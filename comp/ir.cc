@@ -103,9 +103,10 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
         if ((u->args[0] != v || u->args[1] == v || u->vol) && escape(u)) return true;
         break;
       // within the object: plus or minus an integer free of addresses
+      // (where addrObject finds the object, else disambiguation could not)
       case Op::Add: case Op::Sub: {
         Inst* other = u->args[0] == v ? u->args[1] : u->args[0];
-        if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other)) {
+        if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other) || addrObject(u) != x) {
           if (escape(u)) return true;
           break;
         }
@@ -136,6 +137,8 @@ void escapeAnalysis(IRModule& m, bool program) {
 Inst* addrObject(Inst* a) {
   for (u32 d = 0; d < 16; d++) {
     if (a->op == Op::Slot || a->op == Op::Global) return a;
+    // pointer minus integer, within the object as for addressEscapes
+    if (a->op == Op::Sub) { a = a->args[0]; continue; }
     if (a->op != Op::Add) return nullptr;
     // pointer plus integer: the pointer is the operand with an object
     Inst* x = addrObject(a->args[1]);

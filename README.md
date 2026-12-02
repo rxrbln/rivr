@@ -528,12 +528,47 @@ Working end to end on all targets:
   only where no path leads to the store (flow sensitive). A call ends all
   but loads of read-only data and of slots private at the call.
 - Escape analysis: a slot or global is private when every value derived
-  from its address by adding integers free of other addresses is only
-  the address of loads and stores into it, or compared. In a program
+  from its address by adding or subtracting integers free of other
+  addresses is only the address of loads and stores into it, or compared,
+  and the disambiguation finds the object in each (`addrObject`, also
+  through subtractions: a load at `(&q.c as usize - 8 * x) as *i64` read
+  `q` unnoticed before, `tests/opt/deadstore.rv`). In a program
   globals are private unless their address escapes somewhere; in an
   object every exported global escapes, other code may take its address. A
   load of what an available store wrote is the stored value, extended
   like the load.
+- Dead stores (`-O1`, once after the last redundant load elimination): a
+  store is dead when every path from it overwrites its bytes before
+  anything may read them (Muchnick 1997, 18.10; LLVM's
+  DeadStoreElimination). A backward dataflow to its greatest fixpoint
+  (Kildall) keeps per block the bytes of slots and globals that are
+  written before they are read, as ranges per object, intersected over
+  the successors (a successor not visited yet holds all bytes). Only
+  stores at a constant offset into a slot or global count as writes
+  that end bytes, so a 4-byte store does not end an 8-byte one, an
+  8-byte store ends a 4-byte one or two of them, and vector and
+  volatile stores end nothing. A load reads the bytes it may alias (by
+  the disambiguation of redundant loads: its object at a constant
+  offset, or all of it; through an address of unknown origin the
+  objects other code may reach); a call or system call reads every
+  global and every slot whose address escapes on a path to it; a
+  volatile access reads its object and what other code may reach; a
+  return reads the globals and ends the slots. Debug markers are no
+  accesses, so `-g` does not change the result. The zeroing of a
+  declaration that an inlined constructor then stores again goes (the
+  front end drops such stores only within a block, of equal place and
+  size, before inlining): each `printf` call site stored its Sink's
+  `buf`, `cap` and, for text before the first conversion, `n` twice.
+  `printf("%d\n", x)` costs 234 instead of 257 bytes per call on x86-64
+  (RISC-V 64 176 instead of 184, IA-64 384 instead of 400; AArch64 two
+  stores fewer, taken up by the alignment of a branch target); the test
+  programs' code (`.text` at `-O2`, 124 programs) shrinks by 2.0%
+  (x86-64, 828348 to 811747 bytes), 1.0% (AArch64), 1.6% (RISC-V 64) and
+  0.9% (IA-64). Of the benchmark kernels, Richards' setup loses the
+  zeroing of its tasks, the vtable pointers the derived constructors
+  overwrite and the stores of the global `tasklist` the next constructor
+  replaces (same speed), the math library's `rv_rempio2` the zeroing of
+  its array `tx`; the other kernels are unchanged.
 - Stack slots to values (`-O1`): a slot only loaded and stored at its own
   address, in one size and kind of value, so its address does not escape
   (after inlining, locals passed by pointer to inlined functions), becomes
@@ -4786,8 +4821,9 @@ fn i64 main() {
   fraction) differs from `%f`'s exact one only where no test prints. A u64
   literal beyond `i64` needs its type, `printf<u64>("%u\n", 0xffff_ffff_ffff_ffff
   / 3)`, as a literal in a pack takes its default type. Each printf of a
-  literal format costs code at its call: about 220 bytes for
-  `printf("%d\n", x)` on x86-64 (the Sink's setup, the call of
+  literal format costs code at its call: about 235 bytes for
+  `printf("%d\n", x)` on x86-64 (dead store elimination, above, takes
+  two of the Sink's stores; the Sink's setup, the call of
   `Sink.int_`, the text's store behind its room check, the write), where
   `println(x)` was a call; the test programs' code grows from 462 to 740 KB
   (x86-64; AArch64 443 to 669 KB, RISC-V 64 344 to 546 KB), with about

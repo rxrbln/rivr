@@ -2833,6 +2833,156 @@ struct Opt {
     }
   }
 
+  // --- dead stores ---
+
+  // A store is dead when every path from it overwrites its bytes before
+  // anything may read them (Muchnick, "Advanced Compiler Design and
+  // Implementation", 1997, 18.10; LLVM's DeadStoreElimination): a backward
+  // dataflow to its greatest fixpoint (Kildall) of the bytes of slots and
+  // globals written before they are read, ranges per object intersected
+  // over the successors. Loads read what they may alias; calls, system
+  // calls and volatile accesses what other code may reach (a slot after its
+  // address escapes, globals); a return reads globals and ends the slots.
+  struct Bytes { u32 key; i64 lo, hi; };  // [lo, hi) of slot key / 2 or global (key odd)
+  static void bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
+    t.clear();
+    u32 j = 0;
+    while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo))) t.push(v[j++]);
+    for (; j < v.n && v[j].key == r.key && v[j].lo <= r.hi; j++) {
+      r.lo = std::min(r.lo, v[j].lo);
+      r.hi = std::max(r.hi, v[j].hi);
+    }
+    t.push(r);
+    while (j < v.n) t.push(v[j++]);
+    std::swap(v, t);
+  }
+  // removes bytes [lo, hi) of the objects read(key) selects
+  template <class R> static void bytesCut(Vec<Bytes>& v, R read, i64 lo, i64 hi, Vec<Bytes>& t) {
+    t.clear();
+    for (Bytes& x : v) {
+      if (!read(x.key) || x.hi <= lo || x.lo >= hi) { t.push(x); continue; }
+      if (x.lo < lo) t.push(Bytes{x.key, x.lo, lo});
+      if (x.hi > hi) t.push(Bytes{x.key, hi, x.hi});
+    }
+    std::swap(v, t);
+  }
+  static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t) {
+    t.clear();
+    for (u32 i = 0, j = 0; i < v.n && j < w.n;) {
+      if (v[i].key != w[j].key) { v[i].key < w[j].key ? i++ : j++; continue; }
+      i64 lo = std::max(v[i].lo, w[j].lo), hi = std::min(v[i].hi, w[j].hi);
+      if (lo < hi) t.push(Bytes{v[i].key, lo, hi});
+      v[i].hi < w[j].hi ? i++ : j++;
+    }
+    std::swap(v, t);
+  }
+  static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
+    if (v.n != w.n) return false;
+    for (u32 k = 0; k < v.n; k++)
+      if (v[k].key != w[k].key || v[k].lo != w[k].lo || v[k].hi != w[k].hi) return false;
+    return true;
+  }
+  // the object of access i (null if unknown), exact when at a constant offset
+  Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact) {
+    Inst* o = addrObject(i->args[0]);
+    if (!o) return nullptr;
+    key = (u32)o->imm * 2 + (o->op == Op::Global);
+    exact = (i->op == Op::Load || i->op == Op::Store) && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
+    return o;
+  }
+  // backward through block b from its exit set v; with apply, stores whose
+  // bytes v holds go
+  void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
+    auto reach = [&](u32 k) { return k & 1 ? k / 2 >= M.escapes.n || M.escapes[k / 2] : !slotPrivateAt(k / 2, b); };
+    auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
+    for (u32 j = b->insts.n; j-- > 0;) {
+      Inst* i = b->insts[j];
+      if (i->dead) continue;
+      if (isCall(i->op) || i->op == Op::Syscall) { bytesCut(v, called, INT64_MIN, INT64_MAX, t); continue; }
+      bool st = i->op == Op::Store || i->op == Op::VStore;
+      if (!st && i->op != Op::Load && i->op != Op::VLoad) continue;
+      u32 key = 0;
+      i64 off = 0;
+      bool exact = false;
+      Inst* o = accessAt(i, key, off, exact);
+      if (i->vol) {
+        bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
+        if (o) bytesCut(v, [&](u32 k) { return k == key; }, INT64_MIN, INT64_MAX, t);
+      } else if (st) {
+        if (!exact) continue;
+        if (apply && bytesCover(v, key, off, off + i->size)) { kill(i); continue; }
+        bytesAdd(v, Bytes{key, off, off + i->size}, t);
+      } else if (!o) {
+        bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
+      } else {
+        bytesCut(v, [&](u32 k) { return k == key; }, exact ? off : INT64_MIN, exact ? off + i->size : INT64_MAX, t);
+      }
+    }
+  }
+  static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
+    for (const Bytes& x : v)
+      if (x.key == key && x.lo <= lo && hi <= x.hi) return true;
+    return false;
+  }
+  void deadStores() {
+    dominators();
+    slotEscapeAnalysis();
+    // the objects stored at constant offsets
+    Vec<u32> keys;
+    for (Block* b : rpo)
+      for (Inst* i : b->insts) {
+        u32 key = 0;
+        i64 off = 0;
+        bool exact = false;
+        if (!i->dead && i->op == Op::Store && !i->vol && accessAt(i, key, off, exact) && exact) keys.push(key);
+      }
+    if (!keys.n) return;
+    msort(keys, [](u32 a, u32 b) { return a < b; });
+    u32 nk = 0;
+    for (u32 k : keys) if (!nk || keys[nk - 1] != k) keys[nk++] = k;
+    keys.resize(nk);
+    u32 nb = f->blocks.n;
+    Vec<Vec<Bytes>> in;
+    in.resize(nb);
+    Vec<u8> done;
+    done.resize(nb);
+    Vec<Bytes> v, t;
+    // the meet of the successors' sets, those not visited yet all bytes; at
+    // a return the slots' bytes
+    auto exitSet = [&](Block* b) {
+      v.clear();
+      bool any = false;
+      for (Block* s : b->succs) {
+        if (!done[s->id]) continue;
+        if (any) { bytesMeet(v, in[s->id], t); continue; }
+        for (const Bytes& x : in[s->id]) v.push(x);
+        any = true;
+      }
+      Inst* r = b->term();
+      if (!any && (b->succs.n || (r && r->op == Op::Ret)))
+        for (u32 k : keys)
+          if (b->succs.n || !(k & 1)) v.push(Bytes{k, INT64_MIN, INT64_MAX});
+    };
+    bool stable = false;
+    for (u32 pass = 0; pass < 32 && !stable; pass++) {
+      stable = true;
+      for (u32 k = rpo.n; k-- > 0;) {
+        Block* b = rpo[k];
+        exitSet(b);
+        dseBlock(b, v, t, false);
+        if (done[b->id] && sameBytes(v, in[b->id])) continue;
+        stable = false;
+        std::swap(in[b->id], v);
+        done[b->id] = 1;
+      }
+    }
+    if (!stable) return;
+    for (Block* b : rpo) {
+      exitSet(b);
+      dseBlock(b, v, t, true);
+    }
+  }
+
   // --- combining byte accesses ---
 
   // the only user besides debug markers
@@ -3844,6 +3994,8 @@ struct Opt {
     fixpoint();
     if (!lean() && dfaThread()) { irCleanup(f); fixpoint(); }
     loads();
+    irCleanup(f);
+    deadStores();
     for (Block* b : f->blocks) { combineLoads(b); combineStores(b); combineConstStores(b); }
     irCleanup(f);
     if (narrowCompares()) { narrow(); irCleanup(f); }
