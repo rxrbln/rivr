@@ -13,6 +13,7 @@ struct CompileOptions {
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional
+  bool shared = false;    // shared object: as an object, exported data reached through words of its address
   bool dumpIr = false, dumpMir = false, dumpAsm = false;
   u32 noFeatures = 0;     // target features to replace by generic code
   bool freeAtExit = false;  // destroy what compile() allocates (leak checkers)

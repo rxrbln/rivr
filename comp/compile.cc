@@ -144,11 +144,52 @@ static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done)
   exitOnErrors();
 }
 
+// Shared objects: the code reaches exported data through a read-only word
+// of its address (a GOT entry, relocated against the symbol), so an
+// executable's copy relocation of the data holds for the library too
+static void indirectExported(IRModule& M) {
+  Vec<u32> word;  // by global: its address word + 1
+  word.resize(M.globals.n);
+  word.fill(0);
+  u32 W = M.wordBits / 8;
+  for (IRFunc* f : M.funcs)
+    for (Block* b : f->blocks)
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (i->op != Op::Global || !M.globals[(u32)i->imm].exported) continue;
+        u32 g = (u32)i->imm;
+        if (!word[g]) {
+          std::string name = std::string(".got.") + S(M.globals[g].name);
+          Global& s = M.globals.add();
+          s.name = strtab.intern(name);
+          s.sect = Global::RELRO;
+          s.align = W;
+          s.size = W;
+          for (u32 j = 0; j < W; j++) s.data.push((u8)0);
+          s.refs.push(GlobalRef{0, false, g, 0});
+          word[g] = M.globals.n;
+        }
+        Inst* a = M.A.make<Inst>();
+        a->op = Op::Global;
+        a->imm = word[g] - 1;
+        a->id = f->nextId++;
+        a->bb = b;
+        a->loc = i->loc;
+        b->insts.insert(k++, a);
+        i->op = Op::Load;
+        i->imm = 0;
+        i->size = (u8)W;
+        i->sign = false;
+        addArg(i, a);
+      }
+}
+
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o) {
   // the syntax tree is freed by the exit, with --free-at-exit on return
   Module& m = *new Module;
   struct Owner { Module* m; bool on; ~Owner() { if (on) delete m; } } owner{&m, opt.freeAtExit};
   u32 features = T.features & ~opt.noFeatures, W = T.wordBits();
+  bool lib = opt.object || opt.shared;
   // targets of narrower words get the runtime helpers for 64-bit integers
   if (W < 64) {
     extern const char* prelude32, *prelude32Float;
@@ -182,7 +223,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcToks.clear();
   srcIds.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !opt.object);
+  sema(m, W / 8, T.maxAlign, !lib);
   exitOnErrors();
 
   M.wordBits = W;
@@ -204,15 +245,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.indexUnscaled = T.indexUnscaled;
   lowerModule(m, M);
   exitOnErrors();
-  if (opt.optLevel) { inlineCalls(M, !opt.object); promoteArgs(M); }
-  escapeAnalysis(M, !opt.object);
+  if (opt.shared) indirectExported(M);
+  if (opt.optLevel) { inlineCalls(M, !lib); promoteArgs(M); }
+  escapeAnalysis(M, !lib);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
   Vec<u8> live, done;
   done.resize(M.funcs.n);
   done.fill(1);
   if (!T.fpu) {
-    reach(M, opt.object, true, live);
+    reach(M, lib, true, live);
     noFloats(M, T, live, done);
   }
   if (W < 64)
@@ -220,11 +262,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       if (done[f->index]) legalize(M, f);
   for (IRFunc* f : M.funcs)
     if (done[f->index]) optimize(M, f, opt.optLevel);
-  reach(M, opt.object, false, M.reach);
+  reach(M, lib, false, M.reach);
   for (IRFunc* f : M.funcs)
     if (done[f->index]) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
   if (opt.dumpIr) irPrint(M, stdout, &done);
-  reach(M, opt.object, false, live);
+  reach(M, lib, false, live);
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);

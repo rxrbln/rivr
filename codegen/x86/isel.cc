@@ -338,6 +338,7 @@ struct Sel : ISel {
   // a scalar access: a global plus a displacement is RIP relative, without
   // a base register (MF_DATA); false for other addresses
   bool dataAddr(Inst* a, MInst& m, u32 size) {
+    if (m32 && T->pic) return false;
     Addr r = address(a, size);
     if (r.index || !r.base || r.base->op != ::Op::Global) return false;
     m.flags = MF_DATA;
@@ -1347,6 +1348,16 @@ struct Sel : ISel {
   bool cw = false;   // the caller's control word is saved (cwSlot)
   u32 cwSlot = 0;
   static u32 cwWord(bool pc, bool trunc) { return (pc ? 0x027F : 0x037F) | (trunc ? 0x0C00 : 0); }
+  // position-independent code: m's pool operand through its address in a register
+  void poolBase(MInst& m) {
+    MInst a = mP(P_LA);
+    a.nd = 1;
+    a.r[0] = newV();
+    a.sym = m.sym;
+    put(a);
+    m.flags = 0;
+    m.r[m.nd + m.nu++] = a.r[0];
+  }
   // a load of read-only constant bits of size bytes from the pool
   MInst poolLoad(u16 op, u32 d, u64 bits, u32 size, u16 top = 0) {
     MInst m = mLd(op, d, 0, 0);
@@ -1354,6 +1365,7 @@ struct Sel : ISel {
     m.flags = MF_DATA;
     m.sym = T->poolEntry(M, bits, size, top);
     m.aux = op == XLD ? (size == 4 ? XK_F32 : size == 8 ? XK_F64 : XK_F80) | XK_POOL : size == 8;
+    if (T->pic) poolBase(m);
     return m;
   }
   // d = a * 2^e (|e| = 15360) by the 80-bit power of two
@@ -1401,6 +1413,7 @@ struct Sel : ISel {
     MInst m = mP(XLDCW);
     m.flags = MF_DATA;
     m.sym = T->poolEntry(M, word, 2);
+    if (T->pic) poolBase(m);
     put(m);
   }
   void cwAt(u16 op) {

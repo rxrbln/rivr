@@ -37,3 +37,6 @@ bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
 // a relocatable object of unlinked code, with RELA relocations
 void buildElfObject(Vec<u8>& img, Obj& o, Target& T, bool debug);
 bool writeElfObject(const char* path, Obj& o, Target& T, bool debug);
+// a shared object of position-independent code (Target::elfRelative), DT_SONAME soname if not null
+void buildElfShared(Vec<u8>& img, Obj& o, Target& T, const char* soname, bool debug);
+bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);

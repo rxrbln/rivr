@@ -199,6 +199,28 @@ obj_cc() {
 	esac
 }
 
+# the C compiler of programs using rivr shared objects and the target's
+# root with its C library and dynamic linker (qemu's -L): the host's cc for
+# x86-64 and i386 (-m32) on an x86-64 host, T2's cross toolchains with
+# their sysroots in $T2 for the others
+T2=${T2:-/srv/t2/build}
+shared_root() {
+	case $1 in
+	arm64) echo $T2/arm64-desktop-26.9-desktop-arm64-linux ;;
+	rv64) echo $T2/riscv64-rva23-desktop-26.9-desktop-riscv64-rva23-linux ;;
+	arm) echo $T2/armv7-desktop-26.8.15-desktop-arm-gnueabi-armv7-a-linux ;;
+	esac
+}
+shared_cc() {
+	case $1 in
+	x86-64) [ "$(uname -m)" = x86_64 ] && echo cc ;;
+	i386) [ "$(uname -m)" = x86_64 ] && echo "cc -m32" ;;
+	arm64) echo "$(shared_root $1)/TOOLCHAIN/cross/bin/aarch64-t2-linux-gnu-gcc" ;;
+	rv64) echo "$(shared_root $1)/TOOLCHAIN/cross/bin/riscv64-t2-linux-gnu-gcc" ;;
+	arm) echo "$(shared_root $1)/TOOLCHAIN/cross/bin/armv7-t2-linux-gnueabihf-gcc" ;;
+	esac
+}
+
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
 	case $1 in
@@ -219,8 +241,8 @@ clang_target() {
 
 # compile, run and compare one program; returns non-zero on failure.
 # MODE is empty, "base" for a high image base, "soft" without target
-# features, "ext" with all optional ISA extensions, "obj" for an object
-# linked by ld.lld or "jit" for in-process
+# features, "ext" with all optional ISA extensions, "pic" position-independent
+# code (i386), "obj" for an object linked by ld.lld or "jit" for in-process
 run_test() {
 	# every mode builds and runs its own executable
 	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
@@ -234,6 +256,7 @@ run_test() {
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
+		[ "$MODE" = pic ] && flags="$flags --pic"
 		case $MODE in cpu-*) flags="$flags --cpu ${MODE#cpu-}" ;; esac
 		[ "$MODE" = ext ] && flags="$flags --target-ext ${EXTS:-all}"
 		[ "$MODE" = obj ] && flags="$flags -c"
@@ -405,6 +428,15 @@ for TARGET in $TARGETS; do
 		echo "$TARGET $OPT soft$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
+		# position-independent code where it is a mode of its own (i386)
+		if [ $TARGET = i386 ]; then
+			pass=0 fail=0
+			MODE=pic
+			run_all
+			echo "$TARGET $OPT pic$how: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		fi
+
 		# scheduled for each CPU model (-O0 schedules nothing)
 		[ "$OPT" = -O0 ] || for var in $(cpu_models $TARGET); do
 			pass=0 fail=0
@@ -494,6 +526,73 @@ for TARGET in $TARGETS; do
 			fi
 			echo "$TARGET $OPT obj$how: $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))
+		fi
+
+		# shared objects: C programs linked with a rivr library (as PIE too)
+		# and loading it by dlopen, natively or under qemu with the target's
+		# C library, else linked by ld.lld only; no text relocations, the
+		# same code with -g, valid DWARF, gdb in the library on the host
+		if $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
+			pass=0 fail=0 lonly=
+			if [ -s $OUT/shared.cerr ]; then
+				echo "FAIL $TARGET $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
+			fi
+			llvm-readelf -h -d -r $OUT/libshared.so > $OUT/shared.dyn 2>&1
+			if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q TEXTREL $OUT/shared.dyn \
+				&& grep -q "REL[A]*COUNT" $OUT/shared.dyn && grep -q "_RELATIVE" $OUT/shared.dyn; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
+			fi
+			mkdir -p $OUT/g
+			$RIVR --target $TARGET $OPT -g -shared tests/shared/lib.rv -o $OUT/g/libshared.so
+			llvm-objcopy -O binary -j .text $OUT/libshared.so $OUT/shared.text
+			llvm-objcopy -O binary -j .text $OUT/g/libshared.so $OUT/shared-g.text
+			if cmp -s $OUT/shared.text $OUT/shared-g.text && llvm-dwarfdump --verify $OUT/g/libshared.so > $OUT/shared.verify 2>&1; then
+				pass=$((pass+1))
+			else
+				echo "FAIL $TARGET $OPT shared (-g: code or DWARF)"; tail -3 $OUT/shared.verify | sed 's/^/  /'; fail=$((fail+1))
+			fi
+			scc=$(shared_cc $TARGET) root=$(shared_root $TARGET) srun=
+			[ -n "$root" ] && srun="$RUN -L $root"
+			case $RUN in tests/*|-|batch) scc= ;; esac
+			if [ -n "$scc" ] && command -v ${scc%% *} > /dev/null && { [ -z "$root" ] || [ -d "$root" ]; }; then
+				for v in main pie dl; do
+					case $v in
+					main) $scc -O2 -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
+					pie) $scc -O2 -fPIE -pie -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
+					dl) $scc -O2 -DDL -o $OUT/shared-$v tests/shared/main.c -ldl ;;
+					esac > $OUT/shared-$v.lerr 2>&1
+					if ! [ -x $OUT/shared-$v ]; then
+						echo "FAIL $TARGET $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
+					fi
+					$srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
+					if cmp -s $OUT/shared-$v.out tests/shared/main.expect; then pass=$((pass+1)); else
+						echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
+					fi
+				done
+			elif command -v ld.lld > /dev/null && [ "$(obj_ld $TARGET)" = ld.lld ]; then
+				lonly=" (linked only)"
+				if $(obj_cc $TARGET) -O2 -ffreestanding -fno-pic -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
+					&& ld.lld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
+					pass=$((pass+1))
+				else
+					echo "FAIL $TARGET $OPT shared (ld.lld)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			fi
+			if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
+				$scc -g -o $OUT/g/shared-main tests/shared/main.c -L$OUT/g -lshared -Wl,-rpath,$PWD/$OUT/g
+				gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:18" -ex run -ex bt -ex "print counter" \
+					$OUT/g/shared-main > $OUT/shared.gdb 2>&1
+				if grep -q "#0  bump (v=5) .*lib.rv:18" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
+					&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
+					echo "FAIL $TARGET $OPT shared debug (gdb)"; grep "^#\|^\\$" $OUT/shared.gdb | sed 's/^/  /'; fail=$((fail+1))
+				fi
+			fi
+			echo "$TARGET $OPT shared$lonly: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		elif grep -q "no position-independent code yet" $OUT/shared.cerr; then
+			echo "$TARGET $OPT shared: not supported (no position-independent code yet)"
+		else
+			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
 		fi
 
 		# the JIT runs on the host only

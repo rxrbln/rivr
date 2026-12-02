@@ -1,0 +1,42 @@
+// a rivr shared object (-shared) for C programs: exported functions and
+// data, addresses in data that the dynamic linker relocates (function
+// tables, pointers to data and strings), jump tables, float constants
+pub i64 counter = 5;
+pub *i64 counterPtr = &counter;
+pub const *u8 name = "rivr";
+pub f64 factor = 2.5;
+pub [4]i32 table = [1, 2, 3, 4];
+
+fn i64 twice(i64 x) { x * 2 }
+fn i64 square(i64 x) { x * x }
+fn i64 negate(i64 x) { -x }
+const [3]fn i64(i64) ops = [twice, square, negate];
+*fn i64(i64) opsPtr = &ops[1];
+
+pub fn i64 apply(i64 k, i64 x) { ops[k](x) }
+pub fn i64 applyPtr(i64 x) { opsPtr[0](x) + opsPtr[1](x) }
+pub fn i64 bump(i64 v) { counter += v; counter }
+pub fn i64 viaPtr() { *counterPtr }
+// the executable's copy of counter is the one the library uses
+pub fn bool same(*i64 p) { p == &counter && p == counterPtr }
+pub fn f64 scaled(f64 x) { x * factor + 0.25 }
+pub fn u8 letter(i64 k) { name[k] }
+pub fn i32 tableSum() { table[0] + table[1] + table[2] + table[3] }
+
+// dense cases: a jump table (recursive, so never inlined)
+pub fn i64 classify(i64 x, i64 d) {
+    if d > 0 { return classify(x, d - 1); }
+    i64 r = -1;
+    switch x {
+    case 0: r = 100;
+    case 1: r = 101;
+    case 2, 3: r = 102;
+    case 4: r = 104;
+    case 5: r = 105;
+    case 7: r = 107;
+    case 8: r = 108;
+    case 9: r = 109;
+    default:
+    }
+    r
+}

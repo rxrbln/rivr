@@ -62,6 +62,7 @@ ARM::ARM() {
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;   // R_AARCH64_ABS32
   elfAbsWord = 257; // R_AARCH64_ABS64
+  elfRelative = 1027;  // R_AARCH64_RELATIVE
   pageSize = 0x10000;
   baseAddr = 0x400000;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,

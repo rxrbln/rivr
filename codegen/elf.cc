@@ -8,13 +8,16 @@
 
 namespace {
 
-enum { ET_REL = 1, ET_EXEC = 2 };
-enum { PT_LOAD = 1, PT_GNU_STACK = 0x6474e551 };
+enum { ET_REL = 1, ET_EXEC = 2, ET_DYN = 3 };
+enum { PT_LOAD = 1, PT_DYNAMIC = 2, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552 };
 enum { PF_X = 1, PF_W = 2, PF_R = 4 };
-enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8, SHT_REL = 9 };
+enum { SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_HASH = 5, SHT_DYNAMIC = 6, SHT_NOBITS = 8, SHT_REL = 9, SHT_DYNSYM = 11 };
 enum { SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHF_INFO_LINK = 0x40 };
 enum { STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2 };
 enum { STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3 };
+enum { STV_DEFAULT = 0, STV_PROTECTED = 3 };
+enum { DT_NULL = 0, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9, DT_STRSZ = 10,
+       DT_SYMENT = 11, DT_SONAME = 14, DT_REL = 17, DT_RELSZ = 18, DT_RELENT = 19, DT_RELACOUNT = 0x6ffffff9, DT_RELCOUNT = 0x6ffffffa };
 
 // fields in target byte order; addresses, offsets and sizes are word sized
 struct Out {
@@ -43,7 +46,8 @@ struct Sec {
   const Vec<u8>* data;  // nullptr: no file contents
   bool fixed;           // loaded at off, the others follow in order
 };
-struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; };
+struct Sym { u32 name; u8 info; u16 shndx; u64 value, size; u8 other = 0; };
+typedef Sym ElfSym;  // outside the namespace, Sym is an interned string
 // mem: memory size above size; pa: the load address where it differs (Harvard)
 struct Seg { u32 type, flags; u64 off, va, size, mem = 0, pa = ~0ull; };
 
@@ -70,17 +74,17 @@ struct ElfFile {
     return locals.n;
   }
   // global symbol indices follow all locals, they are final after the last local
-  u32 global(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size) {
-    globals.push(Sym{addStr(str, name), (u8)(bind << 4 | type), shndx, value, size});
+  u32 global(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size, u8 other = STV_DEFAULT) {
+    globals.push(Sym{addStr(str, name), (u8)(bind << 4 | type), shndx, value, size, other});
     return globals.n - 1;
   }
   u32 globalIndex(u32 g) const { return 1 + locals.n + g; }
 
   void symbol(Out& st, const Sym& s) {
     if (is64) {
-      st.u32_(s.name); st.u8_(s.info); st.u8_(0); st.u16_(s.shndx); st.word(s.value); st.word(s.size);
+      st.u32_(s.name); st.u8_(s.info); st.u8_(s.other); st.u16_(s.shndx); st.word(s.value); st.word(s.size);
     } else {
-      st.u32_(s.name); st.word(s.value); st.word(s.size); st.u8_(s.info); st.u8_(0); st.u16_(s.shndx);
+      st.u32_(s.name); st.word(s.value); st.word(s.size); st.u8_(s.info); st.u8_(s.other); st.u16_(s.shndx);
     }
   }
   // ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
@@ -99,7 +103,7 @@ struct ElfFile {
     for (Sym& s : locals) symbol(st, s);
     for (Sym& s : globals) symbol(st, s);
     u32 symIdx = secs.n;
-    for (Sec& s : secs) if (s.type == SHT_RELA || s.type == SHT_REL) s.link = symIdx;
+    for (Sec& s : secs) if ((s.type == SHT_RELA || s.type == SHT_REL) && !s.link) s.link = symIdx;
     Sec& sy = secs[section(".symtab", SHT_SYMTAB, 0, 0, st.b.n, 8, &st.b)];
     sy.link = symIdx + 1;
     sy.info = 1 + locals.n;
@@ -154,7 +158,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
 }
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
-                Vec<u32>& funcSym) {
+                Vec<u32>& funcSym, u8 funcOther = STV_DEFAULT) {
   if (o.startSize) e.global(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g])
@@ -162,7 +166,7 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
       funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
-                                          textVA + o.funcs[i].off, o.funcs[i].size));
+                                          textVA + o.funcs[i].off, o.funcs[i].size, funcOther));
 }
 
 // one RELA entry: offset, symbol and type, addend; a REL entry instead
@@ -331,6 +335,182 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   e.finish(out, ET_REL, 0, Vec<Seg>());
 }
 
+// the hash function of DT_HASH (System V gABI, "Hash Table")
+static u32 elfHash(const char* s) {
+  u32 h = 0;
+  for (; *s; s++) {
+    h = (h << 4) + (u8)*s;
+    u32 g = h & 0xf0000000;
+    if (g) h ^= g >> 24;
+    h &= ~g;
+  }
+  return h;
+}
+
+// A shared object of position-independent code at address 0: the headers
+// and the dynamic linker's tables, the code, the read-only data, then the
+// relocated data with .dynamic (PT_GNU_RELRO, ending at a page) and the
+// writable data. Exported functions bind locally (STV_PROTECTED);
+// exported data is preemptible (an executable's copy relocation moves
+// it), the code reaches it through words with symbolic relocations.
+void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool debug) {
+  ElfFile e(T);
+  bool rel = T.elfRel || T.dynRel;
+  u32 W = T.is64 ? 8 : 4, symEnt = T.is64 ? 24 : 16, relEnt = W * (rel ? 2 : 3);
+  u64 page = T.pageSize;
+  struct DynSym { bool func; u32 idx, name; };
+  Vec<DynSym> dsyms;
+  Vec<u8> dynstr;
+  dynstr.push((u8)0);
+  u32 soOff = soname ? addStr(dynstr, soname) : 0;
+  Vec<u32> dataDyn;
+  dataDyn.resize(o.dataOff.n);
+  for (u32 g = 0; g < o.dataOff.n; g++)
+    if (o.dataExport[g]) {
+      dsyms.push(DynSym{false, g, addStr(dynstr, S(o.dataName[g]))});
+      dataDyn[g] = dsyms.n;
+    }
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted && !o.funcs[i].local) dsyms.push(DynSym{true, i, addStr(dynstr, S(o.funcs[i].name))});
+  // DT_HASH buckets: the smallest prime not below the symbol count
+  u32 nsym = dsyms.n + 1, nbucket = nsym < 2 ? 2 : nsym;
+  for (;; nbucket++) {
+    bool prime = true;
+    for (u32 d = 2; d * d <= nbucket && prime; d++) prime = nbucket % d;
+    if (prime) break;
+  }
+  u32 nrel = o.dataRelocs.n, nrelative = 0;
+  for (const DataReloc& r : o.dataRelocs) {
+    if (r.skind == RS_FDESC || r.skind == RS_LAYOUT) fatal("internal: %s: no descriptors in shared objects", T.name);
+    nrelative += !(r.skind == RS_DATA && o.dataExport[r.sym]);
+  }
+  // the tables, their sizes and DT_NULL, DT_SONAME, the relocations
+  u32 ndyn = 6 + (soname ? 1 : 0) + (nrel ? 4 : 0);
+
+  // headers and tables, the code, read-only data, relro data ending at a page
+  u32 nph = 6 + (o.rodata.n ? 1 : 0);
+  u64 hashOff = alignUp((T.is64 ? 64 : 52) + nph * (T.is64 ? 56 : 32), 8), hashSize = 4 * (2 + nbucket + nsym);
+  u64 dynsymOff = alignUp(hashOff + hashSize, W), dynstrOff = dynsymOff + (u64)nsym * symEnt;
+  u64 relOff = alignUp(dynstrOff + dynstr.n, W), hdrEnd = relOff + (u64)nrel * relEnt;
+  u64 dynSize = (u64)ndyn * 2 * W, relroSize = alignUp(o.relro.n, 16) + alignUp(dynSize, 16);
+  Layout L;
+  L.textVA = alignUp(hdrEnd, page);
+  L.roVA = L.loadVA = alignUp(L.textVA + o.text.n, page);
+  L.relroVA = alignUp(L.roVA + o.rodata.n, page) + alignUp(relroSize, page) - relroSize;
+  u64 dynVA = L.relroVA + alignUp(o.relro.n, 16);
+  L.dataVA = L.relroVA + relroSize;
+  L.bssVA = L.dataVA + alignUp(o.data.n, 16);
+
+  // the code must link to the same bytes at any address: no text relocations
+  Vec<u8> text0;
+  for (u8 c : o.text) text0.push(c);
+  Layout Lm = L;
+  for (u64* va : {&Lm.textVA, &Lm.roVA, &Lm.relroVA, &Lm.dataVA, &Lm.bssVA, &Lm.loadVA}) *va += page;
+  link(o, T, Lm);
+  Vec<u8> moved = std::move(o.text);
+  o.text = std::move(text0);
+  link(o, T, L);
+  for (u32 k = 0; k < moved.n; k++)
+    if (moved[k] != o.text[k]) fatal("internal: %s: the code at text offset 0x%x is not position independent", T.name, k);
+
+  Vec<DebugSection> dbg;
+  if (debug) buildDwarf(o, T, L, dbg);
+  e.owned.resize(4);
+  u16 hashIdx = e.section(".hash", SHT_HASH, SHF_ALLOC, hashOff, hashSize, 8, &e.owned[0]);
+  u16 dynsymIdx = e.section(".dynsym", SHT_DYNSYM, SHF_ALLOC, dynsymOff, (u64)nsym * symEnt, W, &e.owned[1]);
+  u16 dynstrIdx = e.section(".dynstr", SHT_STRTAB, SHF_ALLOC, dynstrOff, dynstr.n, 1, &dynstr);
+  u16 relIdx = nrel ? e.section(rel ? ".rel.dyn" : ".rela.dyn", rel ? SHT_REL : SHT_RELA, SHF_ALLOC, relOff, (u64)nrel * relEnt, W, &e.owned[2]) : 0;
+  u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 64, &o.text);
+  u16 secIdx[4] = {};
+  if (o.rodata.n) secIdx[0] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
+  if (o.relro.n) secIdx[3] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroVA, o.relro.n, 16, &o.relro);
+  u16 dynIdx = e.section(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, dynVA, dynSize, W, &e.owned[3]);
+  if (o.data.n) secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
+  if (o.bss) secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
+  for (u16 k = 1; k < e.secs.n; k++) {
+    e.secs[k].fixed = true;
+    e.secs[k].off = e.secs[k].addr;
+  }
+  for (DebugSection& d : dbg) e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
+  e.secs[hashIdx].link = dynsymIdx;
+  e.secs[hashIdx].entsize = 4;
+  e.secs[dynsymIdx].link = dynstrIdx;
+  e.secs[dynsymIdx].info = 1;
+  e.secs[dynsymIdx].entsize = symEnt;
+  if (relIdx) { e.secs[relIdx].link = dynsymIdx; e.secs[relIdx].entsize = relEnt; }
+  e.secs[dynIdx].link = dynstrIdx;
+  e.secs[dynIdx].entsize = 2 * W;
+
+  Out sy{Vec<u8>(), e.be, e.is64}, h{Vec<u8>(), e.be, e.is64};
+  Vec<u32> bucket, chain;
+  bucket.resize(nbucket);
+  bucket.fill(0);
+  chain.resize(nsym);
+  chain.fill(0);
+  e.symbol(sy, ElfSym{0, 0, 0, 0, 0});
+  for (u32 k = 0; k < dsyms.n; k++) {
+    const DynSym& d = dsyms[k];
+    if (d.func) e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_FUNC, textIdx, funcAddr(o, L, d.idx), o.funcs[d.idx].size, STV_PROTECTED});
+    else e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_OBJECT, secIdx[o.dataSec[d.idx]], dataAddr(o, L, d.idx), o.dataSize[d.idx]});
+    u32 b = elfHash((const char*)&dynstr[d.name]) % nbucket;
+    chain[k + 1] = bucket[b];
+    bucket[b] = k + 1;
+  }
+  h.u32_(nbucket);
+  h.u32_(nsym);
+  for (u32 v : bucket) h.u32_(v);
+  for (u32 v : chain) h.u32_(v);
+  // RELATIVE ones first (DT_RELACOUNT), their addends the addresses at 0
+  // (REL: in the words); then those of exported data against its symbol
+  Out rt{Vec<u8>(), e.be, e.is64};
+  for (int sym = 0; sym < 2; sym++)
+    for (const DataReloc& r : o.dataRelocs) {
+      bool preempt = r.skind == RS_DATA && o.dataExport[r.sym];
+      if (preempt != (bool)sym) continue;
+      u8* p = &(r.sect == Global::RELRO ? o.relro : o.data)[(u32)r.off];
+      i64 a = preempt ? r.addend : (i64)getN(p, W, T.bigEndian);
+      if (preempt) setN(p, rel ? (u64)a : 0, W, T.bigEndian);
+      rt.word(sectAddr(L, r.sect) + r.off);
+      rt.word(T.elfRelInfo(preempt ? dataDyn[r.sym] : 0, preempt ? T.elfAbsWord : T.elfRelative));
+      if (!rel) rt.word((u64)a);
+    }
+  Out dy{Vec<u8>(), e.be, e.is64};
+  auto tag = [&](u64 t, u64 v) { dy.word(t); dy.word(v); };
+  tag(DT_HASH, hashOff);
+  tag(DT_STRTAB, dynstrOff);
+  tag(DT_SYMTAB, dynsymOff);
+  tag(DT_STRSZ, dynstr.n);
+  tag(DT_SYMENT, symEnt);
+  if (soname) tag(DT_SONAME, soOff);
+  if (nrel) {
+    tag(rel ? DT_REL : DT_RELA, relOff);
+    tag(rel ? DT_RELSZ : DT_RELASZ, (u64)nrel * relEnt);
+    tag(rel ? DT_RELENT : DT_RELAENT, relEnt);
+    tag(rel ? DT_RELCOUNT : DT_RELACOUNT, nrelative);
+  }
+  tag(DT_NULL, 0);
+  e.owned[0] = std::move(h.b);
+  e.owned[1] = std::move(sy.b);
+  e.owned[2] = std::move(rt.b);
+  e.owned[3] = std::move(dy.b);
+  if (e.owned[0].n != hashSize || e.owned[3].n != dynSize || e.owned[2].n != (u64)nrel * relEnt) fatal("internal: shared object tables");
+
+  Vec<u32> funcSym;
+  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym);
+  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym, STV_PROTECTED);
+  Vec<Seg> segs;
+  segs.push(Seg{PT_LOAD, PF_R, 0, 0, hdrEnd});
+  segs.push(Seg{PT_LOAD, PF_R | PF_X, L.textVA, L.textVA, o.text.n});
+  if (o.rodata.n) segs.push(Seg{PT_LOAD, PF_R, L.roVA, L.roVA, o.rodata.n});
+  u64 fileEnd = o.data.n ? L.dataVA + o.data.n : dynVA + dynSize;
+  segs.push(Seg{PT_LOAD, PF_R | PF_W, L.relroVA, L.relroVA, fileEnd - L.relroVA, L.bssVA + o.bss - L.relroVA});
+  segs.push(Seg{PT_DYNAMIC, PF_R | PF_W, dynVA, dynVA, dynSize});
+  segs.push(Seg{PT_GNU_RELRO, PF_R, L.relroVA, L.relroVA, relroSize});
+  segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
+  if (segs.n != nph) fatal("internal: shared object segments");
+  e.finish(out, ET_DYN, 0, segs);
+}
+
 static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
   FILE* fp = fopen(path, "wb");
   if (!fp) return false;
@@ -352,4 +532,10 @@ bool writeElfObject(const char* path, Obj& o, Target& T, bool debug) {
   Vec<u8> img;
   buildElfObject(img, o, T, debug);
   return writeFile(path, img, false);
+}
+
+bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, bool debug) {
+  Vec<u8> img;
+  buildElfShared(img, o, T, soname, debug);
+  return writeFile(path, img, true);
 }

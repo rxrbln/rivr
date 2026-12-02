@@ -264,6 +264,12 @@ struct Target {
   u32 elfFptrWord = 0;
   u32 fdescEntry = 0;  // offset of (entry, gp) in a descriptor (PA-RISC 64-bit: 16)
   u8 elfOsabi = 0;     // EI_OSABI (PA-RISC: ELFOSABI_GNU, which BFD needs to tell Linux from HP-UX)
+  // shared objects: R_*_RELATIVE, 0 where the code is not position
+  // independent yet; pic asks for position-independent code where the
+  // target's is not always (i386)
+  u32 elfRelative = 0;
+  bool pic = false;
+  bool dynRel = false;  // shared objects carry REL relocations (ARM; i386 by elfRel)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
