@@ -493,6 +493,22 @@ struct X64Emitter : Emitter {
     case XMEM: rm(0, false, {(u8)m.aux}, m.aux >> 8, mb, m.imm); return true;
     case XLDCW: case XSTCW: rm(0, false, {0xD9}, m.op == XLDCW ? 5 : 7, mb, m.imm); return true;
     case FNSTSW: b8(0xDF); b8(0xE0); return true;
+    // SSE without SSE2: the ps forms of moves, bit operations and the splat
+    case MOVDQU_LD: case MOVDQU_ST: case MOVDQA: case VZERO: case PXOR: case PAND: case POR: case PANDN: case PSHUFD:
+      if (!ps || (m.aux & X_MMX)) return false;
+      switch (m.op) {
+      case MOVDQU_LD: rm(0, false, {0x0F, 0x10}, r0, r1, m.imm); break;
+      case MOVDQU_ST: rm(0, false, {0x0F, 0x11}, r1, r0, m.imm); break;
+      case MOVDQA: rr(0, false, {0x0F, 0x28}, r0, r1); break;
+      case VZERO: rr(0, false, {0x0F, 0x57}, r0, r0); break;
+      case PSHUFD:
+        if (r0 != r1) rr(0, false, {0x0F, 0x28}, r0, r1);
+        rr(0, false, {0x0F, 0xC6}, r0, r0);
+        b8((u32)m.imm);
+        break;
+      default: rr(0, false, {0x0F, (u8)(m.op == PXOR ? 0x57 : m.op == PAND ? 0x54 : m.op == POR ? 0x56 : 0x55)}, r0, m.r[2]); break;
+      }
+      return true;
     // test ah, imm8 / and ah, imm8 / cmp ah, imm8
     case AHOP: b8(m.aux ? 0x80 : 0xF6); b8(m.aux == 0 ? 0xC4 : m.aux == 1 ? 0xE4 : 0xFC); b8((u32)m.imm); return true;
     default: return false;

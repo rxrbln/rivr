@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -63,7 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
-| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov | System V i386, static ELF32, objects, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -1054,7 +1054,43 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   `fucomip` instead, which set the flags directly. Float constants: `fldz`,
   `fld1`, else loads from a read-only pool; constant stores of floats are
   integer stores of their bits.
-- Tests run under `qemu-i386 -cpu 486`; objects link with `ld.lld` (and
+- Extensions (`--target-ext`), the units of the CPUs that brought them;
+  the last vector unit named holds the vectors, `all` is SSE2 with
+  `cmov`:
+  - `mmx` (Pentium MMX): 8-byte vectors of 8 to 32-bit integers in
+    `mm0`-`mm7`, the x86-64 backend's MMX selection; splats by unpacks
+    only (`pshufw` came with SSE and AMD's MMX extensions). The mm
+    registers alias the x87 stack: selection marks their instructions
+    (`MF_TGT`), which then define the x87 registers for the allocator, so
+    no x87 value lives across them, and the stackifier puts `emms`
+    (`femms` with 3DNow!) before x87 code that MMX code may have run
+    before (a forward dataflow over the blocks), besides the `emms`
+    before calls and returns of vector functions that x86-64 has.
+  - `3dnow` (K6-2): MMX with f32 pairs (`pfadd`, `pfsub`, `pfmul`); an x87
+    scalar reaches the lanes through memory.
+  - `sse` (Pentium III): f32 scalars in `xmm` registers (SSE arithmetic,
+    `ucomiss`, `cvtsi2ss`/`cvttss2si`, constants from memory, `andps`/
+    `xorps` for abs and negation), f64 stays on the x87; f32 vectors of 16
+    bytes (`addps` .. `divps`). SSE's integer operations work on mm
+    registers only, so no integer lanes; moves and bit operations take
+    the `ps` forms (`movups`, `movaps`, `xorps`, `shufps` for splats), not
+    SSE2's.
+  - `sse2` (Pentium 4): f64 scalars in `xmm` too, `movd` for bit casts of
+    f32, and the vector unit of the x86-64 baseline (all integer lane
+    widths up to 32 bits, f32 and f64 lanes, compares, widening and
+    narrowing accesses); no 64-bit integer lanes as rivr's words are 32
+    bits. Results to and from the ABI's `st(0)` go through memory.
+  - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
+  With 8 `xmm` registers, a function with SSE vectors gives all eight to
+  them and keeps its scalar floats on the x87 (they reach a lane through
+  memory); otherwise scalar floats use `xmm0`-`xmm5` (`xmm6`, `xmm7` the
+  spill scratch). x86-64's selection serves all units: one operation
+  table, unit flags, and the encoder's 32-bit mode (no REX, `ps` forms for
+  SSE without SSE2).
+- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on the Core
+  Duo, the vector tests also with `mmx` on the Pentium II, `3dnow` on the
+  Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
+  Pentium 4 model); objects link with `ld.lld` (and
   C code by `clang -march=i486`), the JIT runs in rivr built for i386
   (`make cross`, the host compiler with `-m32`) under qemu as the Core Duo
   (the host's 32-bit libraries need more than a 486), and natively on the

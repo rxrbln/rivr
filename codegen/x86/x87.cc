@@ -91,15 +91,28 @@ struct Stackifier {
       if (stk[k] == r) return (i32)(stk.n - 1 - k);
     return -1;
   }
-  void raw(u32 bytes, u32 i = 0) {
+  // after MMX instructions (dirty) the x87 needs emms (femms with 3DNow!)
+  bool dirty = false;
+  Vec<u8> dirtyIn;
+  static bool mmxOp(const MInst& m) { return (m.flags & MF_TGT) && m.op != EMMS && m.op != FEMMS; }
+  static bool emms(const MInst& m) { return m.op == EMMS || m.op == FEMMS; }
+  void op(u16 o, u32 aux = 0, i64 imm = 0) {
     MInst m;
-    m.op = XSTK;
-    m.aux = bytes;
-    m.imm = i;
+    m.op = o;
+    m.aux = aux;
+    m.imm = imm;
     m.line = at.line;
     m.file = at.file;
     m.site = at.site;
     out->push(m);
+  }
+  void clean() {
+    if (dirty) op(T.ext & EXT_3DNOW ? FEMMS : EMMS);
+    dirty = false;
+  }
+  void raw(u32 bytes, u32 i = 0) {
+    clean();
+    op(XSTK, bytes, i);
   }
   void push(u32 r) {
     if (stk.n >= 8 || (r != ~0u && pos(r) >= 0)) fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
@@ -187,7 +200,7 @@ struct Stackifier {
     if (m.index) { x.index = (u8)(m.index - (skip < m.index ? 1 : 0)); x.base = (u8)(m.base - (skip < m.base ? 1 : 0)); }
     return x;
   }
-  void emitMem(const MInst& m, u32 opc, u32 digit) { out->push(memOp(m, opc, digit)); }
+  void emitMem(const MInst& m, u32 opc, u32 digit) { clean(); out->push(memOp(m, opc, digit)); }
 
   // the x87 forms: load and store opcode, digit by XKind; arithmetic
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
@@ -212,6 +225,12 @@ struct Stackifier {
   }
 
   void inst(MInst& m, u8 after) {
+    if (mmxOp(m) || emms(m)) {
+      if (stk.n) fatal("internal: x87 values live across MMX code in '%s'", S(f.name));
+      out->push(m);
+      dirty = mmxOp(m);
+      return;
+    }
     u8 u, d;
     fpOperands(m, u, d);
     auto dead = [&](u32 r) { return !(after & bit(r)); };
@@ -341,6 +360,7 @@ struct Stackifier {
     Vec<MInst> res;
     out = &res;
     at = mb.insts.n ? mb.insts[0] : MInst();
+    dirty = dirtyIn[b];
     adjust(liveIn[b]);
     // liveness after each instruction, backwards from the exit
     Vec<u8> after;
@@ -378,8 +398,34 @@ struct Stackifier {
     mb.insts = std::move(res);
   }
 
+  // the blocks MMX code may reach without emms or x87 code since
+  void mmxState() {
+    dirtyIn.resize(nb);
+    dirtyIn.fill(0);
+    Vec<u8> out;
+    out.resize(nb);
+    out.fill(0);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = 0; b < nb; b++) {
+        u8 s = dirtyIn[b];
+        for (MInst& m : f.blocks[b].insts) {
+          if (m.flags & MF_DBG) continue;
+          u8 u, d;
+          if (mmxOp(m)) s = 1;
+          else if (emms(m)) s = 0;
+          else if (fpOperands(m, u, d), u | d) s = 0;
+        }
+        if (s != out[b]) { out[b] = s; changed = true; }
+        for (u32 x : f.blocks[b].succs)
+          if (s && !dirtyIn[x]) { dirtyIn[x] = 1; changed = true; }
+      }
+    }
+  }
+
   void run() {
     liveness();
+    mmxState();
     Vec<u8> done;
     done.resize(nb);
     done.fill(0);

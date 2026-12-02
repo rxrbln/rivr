@@ -27,6 +27,7 @@ enum MFlag : u8 {
   MF_DBG = 1u << 2,    // OP_DBG variable location marker, not an instruction
   MF_DATA = 1u << 3,   // the memory operand is global 'sym' plus imm, without a base register
   MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
+  MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
 };
 
 // a transfer's filled delay slot (codegen/delay.cc): the next instruction

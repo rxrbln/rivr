@@ -126,7 +126,7 @@ qemu_cpu_host() {
 # double products and quotients rounded once
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 has_ext() {
-	case $1 in rv64|arm64|ppc|x86-64|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -136,6 +136,9 @@ vector_variants() {
 	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!),
+	# Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
+	i386) echo "mmx/pentium2 3dnow/athlon sse/pentium3 sse2/coreduo" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
 	esac

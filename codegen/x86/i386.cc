@@ -90,15 +90,55 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case XCMP: if (!m.aux) defs.push(RAX); break;
   default: break;
   }
+  // MMX instructions take the x87 registers: no x87 value lives across them
+  if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
+    for (u32 r = 0; r < 5; r++) defs.push(FP0 + r);
 }
 
+// cmov (P6): word selects and fucomi. The vector units of the CPUs that had
+// them, the last one named holding the vectors: MMX (Pentium MMX, 8 bytes
+// in mm registers, which alias the x87 stack), 3DNow! (K6-2, MMX with f32
+// pairs), SSE (Pentium III: f32 scalars in xmm registers, f32 vectors of 16
+// bytes; its integer operations work on mm registers only) and SSE2
+// (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
+// baseline). No 64-bit integer lanes: rivr's words are 32 bits here. "all"
+// is SSE2 with cmov.
 bool X86::enableExt32(std::string_view name) {
-  if (name == "cmov" || name == "all") {
+  bool all = name == "all";
+  if (name == "cmov" || all) {
     ext |= EXT_CMOV;
     features |= FT_SELECT;
-    return true;
+    if (!all) return true;
   }
-  return false;
+  for (u32 k = 0; k < 6; k++) vec.caps[k] = 0;
+  vec.partial = false;
+  if (name == "mmx" || name == "3dnow") {
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
+    vec.bytes = 8;
+    vec.regs = 8;
+    vec.caps[0] = VC_ADD | VC_LOGIC;
+    vec.caps[1] = VC_INT | VC_MUL;
+    vec.caps[2] = VC_INT;
+    vec.caps[4] = name == "3dnow" ? VC_FADD | VC_FMUL : 0;
+  } else if (name == "sse") {
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | EXT_SSE;
+    vec.bytes = 16;
+    vec.regs = 8;
+    vec.caps[4] = VC_FLOAT;
+  } else if (name == "sse2" || all) {
+    ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | EXT_SSE | EXT_SSE2;
+    features |= FT_FMOVE;
+    vec.bytes = 16;
+    vec.regs = 8;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
+    vec.caps[2] = VC_INT | VC_CMP | VC_LT | VC_WIDEN;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+  } else {
+    return false;
+  }
+  features |= FT_VEC;
+  return true;
 }
 
 u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {

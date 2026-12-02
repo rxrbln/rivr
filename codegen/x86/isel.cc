@@ -36,8 +36,10 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) { rmw = rmwForms; nrmw = sizeof rmwForms / sizeof *rmwForms; }
 
   bool m32 = false;  // i386
-  // a float type in SSE registers (i386: by the extensions, else the x87)
-  bool sseF(u8 ty) { return !m32 || (unit & (ty == IT_F32 ? EXT_SSE | EXT_SSE2 : EXT_SSE2)); }
+  // a float type in SSE registers (i386: by the extensions in scal, none
+  // where vectors hold the xmm registers; else the x87)
+  u32 scal = 0;
+  bool sseF(u8 ty) { return !m32 || (scal & (ty == IT_F32 ? EXT_SSE | EXT_SSE2 : EXT_SSE2)); }
   u8 cls(Inst* i) override { return m32 && isFloatTy(i->ty) && !sseF(i->ty) ? (u8)RC_X87 : ISel::cls(i); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0 && !isX87(r); }
   bool x87(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_X87 : isX87(r); }
@@ -912,15 +914,34 @@ struct Sel : ISel {
         put(m);
         break;
       }
+      // i386: an x87 scalar into the low lane through memory
+      if (fl && !mmx() && m32 && x87(x)) {
+        u32 s = newV(RC_VEC);
+        MInst st = slotted(mSt(XST, RSP, x, 0)), ld = slotted(mLd(LDF, s, RSP, 0));
+        st.aux = f64 ? XK_F64 : XK_F32;
+        ld.aux = f64;
+        put(st);
+        put(ld);
+        x = s;
+      }
       if (fl && !mmx()) { put(mRRi(PSHUFD, v(i), x, f64 ? 0x44 : 0)); break; }
       // 3DNow! floats: the bits of the scalar through a general register
-      if (fl) { u32 g = newV(); put(mRR(MOVQ_XF, g, x)); x = g; }
+      if (fl && m32 && x87(x)) {
+        u32 g = newV();
+        MInst st = slotted(mSt(XST, RSP, x, 0));
+        st.aux = XK_F32;
+        put(st);
+        put(slotted(mLd(LD32U, g, RSP, 0)));
+        x = g;
+      } else if (fl) { u32 g = newV(); put(mRR(MOVQ_XF, g, x)); x = g; }
       { MInst m = vm(mRR(MOVQ_XG, v(i), x)); m.aux |= k == 3 ? (u32)X_W : 0u; put(m); }
       if (mmx()) {
-        // pshufw for bytes and halves, punpckldq for words
+        // pshufw for bytes and halves, punpckldq for words (i386: the
+        // Pentium MMX and K6-2 have no pshufw, unpacks only)
         if (k == 0) put(vm(m2(PUNPCKLBW, v(i), v(i))));
-        if (k <= 1) put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
-        else if (k == 2 || fl) put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+        if (k <= 1 && m32) put(vm(m2(PUNPCKLWD, v(i), v(i))));
+        if (k <= 1 && !m32) put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
+        else if (k <= 2 || fl) put(vm(m2(PUNPCKLDQ, v(i), v(i))));
         break;
       }
       // SSSE3: the low byte into every byte by pshufb with zeros
@@ -1028,6 +1049,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FNeg: {
+      // SSE without SSE2's integer operations: the sign bit from memory, splat
+      if (m32 && !mmx() && !(unit & EXT_SSE2)) {
+        u32 ra = reg(a), s = newV(RC_VEC), sm = newV(RC_VEC);
+        put(poolLoad(LDF, s, 0x80000000u, 4));
+        put(mRRi(PSHUFD, sm, s, 0));
+        vbin(PXOR, v(i), ra, sm);
+        break;
+      }
       u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
       vshift(f64 ? PSLLQ : PSLLD, sm, o, f64 ? 63 : 31);
       vbin(PXOR, v(i), ra, sm);
@@ -1066,6 +1095,15 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Bitcast:
+      // i386: x87 values through memory
+      if (m32 && (cls(a) == RC_X87 || cls(i) == RC_X87)) {
+        u32 s = reg(a);
+        MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)ST32, RSP, s, 0)), ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LD32U, v(i), RSP, 0));
+        st.aux = ld.aux = XK_F32;
+        put(st);
+        put(ld);
+        break;
+      }
       if (isFloatTy(i->ty)) { u32 s = reg(a); put(mRR(MOVQ_FX, v(i), s)); }
       else { u32 s = reg(a); MInst m = mRR(MOVQ_XF, v(i), s); m.imm = a->ty == IT_F32; put(m); }
       break;
@@ -1458,13 +1496,16 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   } else if (vec && (ext & EXT_AVX512)) {
     for (u32 r = 0; r < 16; r++) mf.order[RC_VEC].push(ZMM16 + r);
   } else if (vec) {
-    for (u32 r = 6; r < 14; r++) mf.order[RC_VEC].push(XMM0 + r);
+    // i386: all eight, scalar floats then on the x87
+    u32 lo = m32 ? 0 : 6, hi = m32 ? 8 : 14;
+    for (u32 r = lo; r < hi; r++) mf.order[RC_VEC].push(XMM0 + r);
     for (u32 r : ri.order[RC_FP])
-      if (r < XMM0 + 6 || r >= XMM0 + 14) mf.order[RC_FP].push(r);
+      if (!m32 && (r < XMM0 + lo || r >= XMM0 + hi)) mf.order[RC_FP].push(r);
   }
   Sel s(m, f, mf);
   s.m32 = m32;
   s.unit = ext;
+  s.scal = vec && !(ext & (EXT_MMX | EXT_3DNOW)) ? 0 : ext;
   s.T = this;
   // i386: x87 arithmetic rounds at 53 bits, conversions truncate
   if (m32) {
@@ -1486,6 +1527,14 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.run();
+  // i386: the instructions on mm registers (x87.cc keeps the x87 empty there)
+  if (m32 && mm && vec)
+    for (MBlock& b : mf.blocks)
+      for (MInst& x : b.insts) {
+        if (x.flags & MF_DBG) continue;
+        for (u32 j = 0; j < (u32)x.nd + x.nu; j++)
+          if (isVreg(x.r[j]) && mf.vregClass(x.r[j]) == RC_VEC) x.flags |= MF_TGT;
+      }
 }
 
 } // namespace x86
