@@ -109,6 +109,7 @@ struct ISel {
       }
       if (absorbed(x)) continue;
       b = peel(b, d);
+      if (absorbed(b)) continue;
       // without displacements a slot base becomes a register, sp + offset
       bool slot = b->op == Op::Slot && indexDisp();
       if (d && !indexDisp()) continue;

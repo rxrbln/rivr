@@ -49,6 +49,7 @@ X86::X86() {
   // no 64-bit arithmetic right shift
   vec.bytes = 16;
   vec.regs = 8;
+  vec.splatLocal = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP;
   vec.caps[2] = VC_INT | VC_CMP;

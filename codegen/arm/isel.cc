@@ -443,6 +443,80 @@ struct Sel : ISel {
     addrMode(a, m, 0, bytes);
     put(m);
   }
+  // interleaved structures of imm fields (VLoad, VStore) in v28.. (z28..):
+  // ld2-4 and st2-4 of whole vectors, NEON vectors of fields under 8 bytes
+  // structure by structure; SVE fields narrower than the lanes governed by
+  // p1 of the same count. Each field is extended (ushll, uunpklo) into the
+  // lanes of the VField that takes it, or narrowed (xtn, uzp1) from them.
+  u32 segPred(Inst* vl, u32 s, u32 L) {
+    if (s == L) return 0;
+    MInst w = mP(WHILELT);
+    w.nu = 1;
+    w.r[0] = reg(vl);
+    w.imm = s;
+    w.aux = 1;
+    put(w);
+    return 1;
+  }
+  void segAccess(Inst* i, bool st, u32 n, u32 s, u32 L) {
+    Inst* a = i->args[0];
+    if (sve) {
+      u32 pg = segPred(i->args[st ? n + 1 : 1], s, L);
+      MInst m = mP(st ? ZSTSEG : ZLDSEG);
+      m.nu = 1;
+      m.imm = n;
+      m.aux = s | pg << 2;
+      zmem(m, a, i->size, 0);
+      put(m);
+      return;
+    }
+    u32 bytes = 16u >> (L - s);
+    if (bytes >= 8) {
+      MInst m = mP(st ? VSTSEG : VLDSEG);
+      m.nu = 1;
+      m.r[0] = reg(a);
+      m.imm = n;
+      m.aux = s | (bytes == 16 ? 4u : 0u);
+      put(m);
+      return;
+    }
+    u32 t = newV();
+    put(mMV(t, reg(a)));
+    for (u32 k = 0; k < bytes >> s; k++) {
+      MInst m = mI(st ? VSTSEGL : VLDSEGL, t, t, n);
+      m.aux = s | k << 2;
+      put(m);
+    }
+  }
+  void segLoad(Inst* i) {
+    u32 n = (u32)i->imm, s = lg(i->size), L = lg(laneBytes(i->ty));
+    segAccess(i, false, n, s, L);
+    for (Inst* f : i->users) {
+      if (f->op != ::Op::VField) continue;
+      u32 cur = V0 + 28 + (u32)f->imm;
+      if (s == L) { vmove(v(f), cur); continue; }
+      for (u32 w = s; w < L; w++) {
+        u32 d = w + 1 == L ? v(f) : newV(RC_VEC);
+        MInst x = sve ? mI(ZUNPK, d, cur, w + 1) : mI(VXTL, d, cur, w);
+        x.aux = f->sign;
+        put(x);
+        cur = d;
+      }
+    }
+  }
+  void segStore(Inst* i) {
+    u32 n = (u32)i->imm, s = lg(i->size), L = lg(laneBytes(i->args[1]->ty));
+    for (u32 k = 0; k < n; k++) {
+      u32 cur = reg(i->args[1 + k]);
+      if (s == L) { vmove(V0 + 28 + k, cur); continue; }
+      for (u32 w = L; w > s; w--) {
+        u32 d = w - 1 == s ? V0 + 28 + k : newV(RC_VEC);
+        put(mI(sve ? ZUZP1 : VXTN, d, cur, w - 1));
+        cur = d;
+      }
+    }
+    segAccess(i, true, n, s, L);
+  }
   // VLoaded only taken by a VLen of the same lanes: p0 from FFR there
   static bool loadedLen(Inst* x) {
     return x->op == ::Op::VLoaded && x->users.n == 1 && x->users[0]->op == ::Op::VLen && x->users[0]->imm == x->imm &&
@@ -499,8 +573,11 @@ struct Sel : ISel {
       put(c);
       break;
     }
+    case ::Op::VField: break;  // by its VLoad
     case ::Op::VLoad:
-      if (sve && i->aux == 1) {
+      if (i->imm >= 2) {
+        segLoad(i);
+      } else if (sve && i->aux == 1) {
         if (!ffr) put(mP(SETFFR));
         ffr = true;
         MInst m = mI(ZLDFF1, v(i), 0, lg(i->size));
@@ -516,6 +593,7 @@ struct Sel : ISel {
       } else { MInst m = mI(LDRQ, v(i), 0, 0); addrMode(a, m, 1, 16); put(m); }
       break;
     case ::Op::VStore: {
+      if (i->imm >= 2) { segStore(i); break; }
       u32 rv = reg(b);
       if (sve) { MInst m = mS(ZST1, 0, rv, lg(i->size) | sz << 2); zmem(m, a, i->size, 0); put(m); }
       else if (i->size < laneBytes(t)) neonTruncStore(i, a, rv, sz);

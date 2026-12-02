@@ -69,6 +69,11 @@ enum class Op : u8 {
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
+  // interleaved structures of imm fields of size bytes, one per lane (units
+  // with seg): VLoad with imm >= 2 reads them, VField(s) imm k is field k
+  // of that load extended into the lanes by sign; VStore(addr, f0 .. f(imm-1),
+  // vl) writes them
+  VField,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
@@ -276,6 +281,9 @@ struct VecUnit {
   u32 regs = 0;          // vector registers for one loop's values
   u32 align = 0;         // vector accesses need this alignment, 0 for any
   u32 caps[6] = {};      // VecCap bits for IT_V8 .. IT_VF64
+  u8 seg = 0;            // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
+  bool segUsed = false;  // they read only the fields VField takes
+  bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
 };
 
 enum AbiExt : u8 { ABI_EXT_TYPE, ABI_EXT_NONE, ABI_EXT_SEXT32 };

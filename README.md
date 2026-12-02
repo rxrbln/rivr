@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -88,7 +88,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 44100 lines of C++, with 14 backend
+The bootstrap compiler is about 44500 lines of C++, with 14 backend
 families for 21 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
@@ -654,16 +654,53 @@ Working end to end on all targets:
     count as the same only with the same base and term); invariant
     arithmetic of the header, a bound like `w - 1`, moves to the
     preheader.
+  - Interleaved accesses (Nuzman, Rosen and Zaks, "Auto-vectorization of
+    interleaved data for SIMD", PLDI 2006): addresses `base + i * st *
+    size + c`, an index of sums, constant products and shifts of the
+    counter with a stride of 2 to 8 elements (no invariant term yet; the
+    counter may be a lane value beside them), form groups per array from
+    their lowest offset on, one structure per lane. A group is loaded
+    once per vector at its first member and stored at its last; a store
+    group writes every field once (gaps keep the loop scalar). Units with
+    structure loads and stores (`VecUnit::seg`; `VLoad` and `VStore` of
+    `imm` fields, `VField` takes one) use them: NEON `ld2` to `ld4` and
+    `st2` to `st4` in `v28` to `v31` (structure by structure into lanes
+    where a field's vector has less than 8 bytes), extended by `ushll` or
+    narrowed by `xtn`; SVE `ld2b` to `ld4d` and `st2b` to `st4d`, fields
+    narrower than the lanes under `p1` of the same count, then
+    `uunpklo`/`sunpklo` or `uzp1`; RVV a strided `vlse` or `vsse` per
+    field it uses. The other units load a structure of 2, 4 or 8 bytes
+    packed in each lane (a widening load where narrower) and take its
+    fields apart by shifts and masks (signed ones shifted up and
+    arithmetically back), stores put them together by masks, shifts and
+    `or`; the byte order places the fields. A group that reads a gap at its
+    end (RGBA without alpha) leaves the last element to the scalar loop,
+    the vector reading up to the next structure; RVV reads only the
+    fields used. Structures of 3 or 6 bytes stay scalar on x86: a gather
+    per pixel (`vpgatherdd`) ran `ycbcr`'s luma at 1.3 times the scalar
+    loop on the Ryzen, `vpermd` and `vpshufb` at 4.3 times (AVX2,
+    measured in C), which needs constant vectors the x86 code generator
+    does not have yet.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
-  - When arrays may overlap so that a store reaches a later element's
-    load, or the unit needs aligned accesses, a check before the loop runs
-    the scalar loop instead. Different stack slots and identical arrays
-    need no check; a store ahead of a load of the same array (`a[i + 1] =
-    a[i]`) is never vectorized. Arrays of different element sizes must not
-    overlap at all from the first index on.
+  - When arrays may overlap so that a store reaches another element's
+    access, or the unit needs aligned accesses, a check before the loop
+    runs the scalar loop instead. Different stack slots and identical
+    arrays need no check: accesses of one array that advance by the same
+    bytes per iteration overlap at a distance of d iterations, from their
+    offsets and sizes. d > 0 (a store a later load reads, `a[i + 1] =
+    a[i]`) and two stores at d != 0 keep the loop scalar, d < 0 needs the
+    load ahead of the store in the vector body and d = 0 the body's order
+    (until this check, `a[i] = b[i]; c[i] = a[i + 1]` was vectorized with
+    the load after the store). Arrays of different element sizes or
+    strides must not overlap at all from the first index on, a group
+    checked as one range.
   - Vector values have no spill slots yet, so the vectorizer limits the
-    vector values live at once to the unit's registers.
+    vector values live at once to the unit's registers. Where the splats
+    of invariants exceed them, those used least are made at each use
+    instead of before the loop (rematerialized, Briggs, Cooper and Torczon
+    1992; x86 and AArch64, `VecUnit::splatLocal`): AVX2 `rgba-y` and
+    `planar-y`, NEON and SVE `ycbcr` with its nine constants.
   - Lane operations are selected from a table (`ISel::vecForm` in
     `codegen/isel.h`), as the read-modify-write forms are: a backend
     lists its forms (`VecForm`: the IR operation, the lane types, the
@@ -2772,26 +2809,31 @@ against scalar C (MB/s for Adler-32 over 1 MiB, Mpixel/s on 1920 x 1080):
 
 zlib's `adler32` runs at 5651 and 2282 MB/s; gcc `-O3 -march=native`
 vectorizes the block sums and every image kernel (5 to 40 times the
-scalar code). rivr vectorizes the image kernels of one element stride,
-in lanes as wide as their values need (bytes extended, stored truncated),
-selects by lane masks, in Mpixel/s on the Ryzen (selects measured after
-the widening, a session apart):
+scalar code). rivr vectorizes the image kernels in lanes as wide as their
+values need (bytes extended, stored truncated), selects by lane masks and
+interleaved pixels as groups, in Mpixel/s on the Ryzen (selects measured
+after the widening, a session apart; `rgba-y`, `planar-y` and `ycbcr`
+the median of three runs after the interleaved groups):
 
-| Ryzen 9 9950X3D | planar-y | blend | blur | adds | thresh | sobel |
-|-----------------|---------:|------:|-----:|-----:|-------:|------:|
-| rivr scalar | 1963 | 1771 | 1101 | 3164 | 3689 | 637 |
-| rivr SSE2 | 1972 | 1781 | 4609 | 11257 | 67621 | 642 |
-| rivr AVX2 | 1975 | 7100 | 8583 | 19852 | 68888 | 641 |
-| rivr AVX-512 | 32920 | 22576 | 20674 | 40926 | 67357 | 11592 |
-| gcc `-O3 -march=native` | 32610 | 19646 | 20061 | 53509 | 78980 | 18108 |
+| Ryzen 9 9950X3D | rgba-y | planar-y | ycbcr | blend | blur | adds | thresh | sobel |
+|-----------------|-------:|---------:|------:|------:|-----:|-----:|-------:|------:|
+| rivr scalar | 1635 | 1906 | 645 | 1771 | 1101 | 3164 | 3689 | 637 |
+| rivr SSE2 | 1628 | 6728 | 647 | 1781 | 4609 | 11257 | 67621 | 642 |
+| rivr AVX2 | 3809 | 3571 | 649 | 7100 | 8583 | 19852 | 68888 | 641 |
+| rivr AVX-512 | 22651 | 30676 | 651 | 22576 | 20674 | 40926 | 67357 | 11592 |
+| gcc `-O3 -march=native` | 23521 | 30486 | 6545 | 19646 | 20061 | 53509 | 78980 | 18108 |
 
 `blend` needs 32-bit lanes (`(t + (t >> 8)) >> 8` of a sum up to 130050),
-which SSE2 cannot multiply; `planar-y` 16-bit ones, but with its four
-constants it exceeds the eight vector registers of SSE2 and AVX2 (xmm6 to
-xmm13), and so does `sobel`. `blur` reads three rows at `x - 1`, `x`
-and `x + 1` in 16-bit lanes; `thresh` compares bytes (the sign bits
-flipped) and stores the mask itself. Not vectorized yet: interleaved
-pixels (`rgba-y`, `ycbcr`).
+which SSE2 cannot multiply, nor `rgba-y`'s 32-bit pixels; `planar-y`
+16-bit ones, but with its four constants it exceeds the eight vector
+registers of SSE2 and AVX2 (xmm6 to xmm13): its splats are made at each
+use now (SSE2 `movd` and `pshufd`, AVX2 `vmovd` and `vpbroadcastw`, the
+reason AVX2 is slower here), as `rgba-y`'s on AVX2 (one RGBA pixel per
+32-bit lane, its bytes by shifts and masks; before 1692, 1699 with
+AVX-512). `sobel` still exceeds them. `blur` reads three rows at `x - 1`,
+`x` and `x + 1` in 16-bit lanes; `thresh` compares bytes (the sign bits
+flipped) and stores the mask itself. Not vectorized yet: `ycbcr` on x86
+(3-byte pixels, see the loop vectorizer).
 Adler-32's block sums vectorize with the counter in the lanes (`w +=
 (m - k) * p[i + k]`, two sums in 32-bit lanes; `s` has no extension, its
 users read 32 bits): `m - k` is a vector induction variable stepped by
@@ -2805,7 +2847,14 @@ qemu, `tests/adler32.rv` runs 32% fewer instructions on AArch64 NEON
 128 bits (2.017M to 1.540M).
 NEON, SVE and RVV vectorize the same loops: `tests/image.rv` runs 16% fewer
 instructions on AArch64 (NEON) and 17% on RISC-V V (VLEN 128) under qemu,
-`tests/utf8.rv` 5% and 7% (`qemu-insns.sh`).
+`tests/utf8.rv` 5% and 7% (`qemu-insns.sh`). With the interleaved pixels
+(`ld4`/`ld3`, SVE `ld4b`/`ld3b`, RVV `vlse8`; `ycbcr`'s nine constants
+rematerialized on NEON and SVE) `tests/image.rv` runs another 11% fewer
+on NEON (592856 to 529520) and SVE at 128 bits (567465 to 506408), 10%
+on RVV (767746 to 694480); `rgba_gray` alone over 10 x 4096 pixels
+(with the setup loop of 16384 bytes) 1024212 to 246602 instructions on
+NEON, 1147034 to 322824 on RVV, `rgb_ycbcr` 1966332 to 733032 and
+2621634 to 953114.
 What the scalar numbers show:
 
 - `adds`, `thresh` and `sobel` lost up to 10 times (388, 445 and 168 on

@@ -404,6 +404,45 @@ struct Sel : ISel {
            x->users[0]->bb == x->bb;
   }
 
+  // interleaved structures of imm fields (VLoad, VStore): a strided access
+  // per field (vlse, vsse) of the fields VField takes, extended into the
+  // lanes (an EMUL fraction, then vzext/vsext) or narrowed as VStore does
+  u32 segField(Inst* i, u32 k, u32& stride) {
+    if (!stride) { stride = newV(); put(mI(ADDI, stride, ZERO, (i64)i->imm * i->size)); }
+    u32 a = reg(i->args[0]);
+    if (!k) return a;
+    u32 t = newV();
+    put(mI(ADDI, t, a, (i64)k * i->size));
+    return t;
+  }
+  void segLoad(Inst* i) {
+    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), stride = 0;
+    for (Inst* f : i->users) {
+      if (f->op != ::Op::VField) continue;
+      u32 a = segField(i, (u32)f->imm, stride), t = s == L ? v(f) : newV(RC_VEC);
+      put(mR((u16)(VLSE8 + s), t, a, stride));
+      if (s < L) put(mI((u16)((f->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(f), t, 0));
+    }
+  }
+  void segStore(Inst* i) {
+    u32 n = (u32)i->imm, L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size), stride = 0;
+    for (u32 k = 0; k < n; k++) {
+      u32 rv = reg(i->args[1 + k]);
+      for (u32 w = L; w > s; w--) {
+        put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
+        u32 t = newV(RC_VEC);
+        put(mI(VNSRL_WI, t, rv, 0));
+        rv = t;
+      }
+      u32 a = segField(i, k, stride);
+      MInst m = mS((u16)(VSSE8 + s), a, rv, 0);
+      m.nu = 3;
+      m.r[2] = stride;
+      put(m);
+      if (L > s) put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+    }
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -420,7 +459,9 @@ struct Sel : ISel {
       put(mI(VSETVLI, read ? v(i) : T1, reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
       break;
     }
+    case ::Op::VField: break;  // by its VLoad
     case ::Op::VLoad: {
+      if (i->imm >= 2) { segLoad(i); break; }
       // narrower elements (EEW of the load, EMUL a fraction) extended
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
       if (s == L) { put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0)); break; }
@@ -484,6 +525,7 @@ struct Sel : ISel {
     // the whole register group, whatever vl is
     case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
     case ::Op::VStore: {
+      if (i->imm >= 2) { segStore(i); break; }
       u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
       // narrower elements: vnsrl.wi by 0 under vtypes of half the SEW and
       // LMUL (vsetvli x0, x0 keeps vl), the lanes' vtype again after
