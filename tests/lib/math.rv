@@ -1,19 +1,793 @@
-// rivr - sine and cosine of doubles, fdlibm 5.3 (Sun Microsystems 1993,
-// freely distributable) ported as it is: __kernel_sin and __kernel_cos on
-// [-pi/4, pi/4], __ieee754_rem_pio2 (pi/2 in 33-bit parts for |x| <=
-// 2^19 pi/2, Cody and Waite) and __kernel_rem_pio2 (Payne and Hanek, 2/pi
-// to 1584 bits) for larger arguments; __HI and __LO by bitcast
+// rivr - the math library of doubles, ported as they are from freely
+// licensed C libraries: fdlibm 5.3 (Sun Microsystems 1993, freely
+// distributable), FreeBSD's msun (fdlibm's successor: Sun's notice and the
+// BSD license, as in Firefox's modules/fdlibm) and musl 1.2.6 (MIT); each
+// function names its source, the rounding functions are integer arithmetic
+// on the significand. sqrt is the builtin (correctly rounded, also without
+// hardware). Results are those of rounding to nearest, exception
+// flags are not raised on purpose (rivr has no fenv). The f32 forms round
+// the f64 function's result once: exact where the function is, else below
+// 1 ulp (faithful)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn i32 rv_hi(f64 x) {
-    u64 u = bitcast(x);
-    (u >> 32) as i32
-}
+fn u64 rv_bits(f64 x) { bitcast(x) }
 fn f64 rv_from(u64 u) { bitcast(u) }
-// x * 2^n for n within [-1022, 1023], exact (all uses here are)
-fn f64 rv_scalbn(f64 x, i32 n) { x * rv_from(((1023 + n) as u64) << 52) }
+fn i32 rv_hi(f64 x) { (rv_bits(x) >> 32) as i32 }
+fn u32 rv_lo(f64 x) { rv_bits(x) as u32 }
+// fdlibm's SET_LOW_WORD(x, 0) and SET_HIGH_WORD(x, h)
+fn f64 rv_lo0(f64 x) { rv_from(rv_bits(x) & 0xffffffff00000000) }
+fn f64 rv_sethi(f64 x, i32 h) { rv_from((h as u32 as u64) << 32 | (rv_bits(x) & 0xffffffff)) }
 
+const f64 INF = bitcast(0x7ff0000000000000);
+const f64 HUGE = 1.0e300;
+const f64 TINY = 1.0e-300;
+const f64 TWO53 = 9007199254740992.0;
+const f64 TWO54 = 1.80143985094819840000e+16;
+const f64 TWO1023 = bitcast(0x7fe0000000000000);
+const f64 LN2_HI = 6.93147180369123816490e-01;
+const f64 LN2_LO = 1.90821492927058770002e-10;
+const f64 INVLN2 = 1.44269504088896338700e+00;
+const f64 PIO2_HI = 1.57079632679489655800e+00;
+const f64 PIO2_LO = 6.12323399573676603587e-17;
+const f64 PI = 3.1415926535897931160e+00;
+
+// classification and signs by the bits (musl fabs.c, copysign.c, signbit, isnan, ...)
+pub fn f64 fabs(f64 x) { abs(x) }
+pub fn f64 copysign(f64 x, f64 y) { rv_from(rv_bits(x) & 0x7fffffffffffffff | rv_bits(y) & 0x8000000000000000) }
+pub fn bool signbit(f64 x) { rv_bits(x) >> 63 != 0 }
+pub fn bool isnan(f64 x) { rv_bits(x) << 1 > 0xffe0000000000000 }
+pub fn bool isinf(f64 x) { rv_bits(x) << 1 == 0xffe0000000000000 }
+pub fn bool isfinite(f64 x) { rv_bits(x) << 1 < 0xffe0000000000000 }
+
+// musl scalbn.c: x * 2^n in at most three exact steps, the last rounding once
+pub fn f64 scalbn(f64 x, i32 n) {
+    if n > 1023 {
+        x *= TWO1023;
+        n -= 1023;
+        if n > 1023 {
+            x *= TWO1023;
+            n -= 1023;
+            if n > 1023 { n = 1023; }
+        }
+    } else if n < -1022 {
+        // 2^-1022 * 2^53: the final n below -53 avoids double rounding of subnormals
+        x *= rv_from(0x0360000000000000);
+        n += 1022 - 53;
+        if n < -1022 {
+            x *= rv_from(0x0360000000000000);
+            n += 1022 - 53;
+            if n < -1022 { n = -1022; }
+        }
+    }
+    x * rv_from(((0x3ff + n) as u64) << 52)
+}
+pub fn f64 ldexp(f64 x, i32 n) { scalbn(x, n) }
+
+// musl frexp.c: x = m 2^e, 0.5 <= |m| < 1
+pub fn f64 frexp(f64 x, *i32 e) {
+    u64 u = bitcast(x);
+    i32 ee = (u >> 52 & 0x7ff) as i32;
+    i32 k = 0;
+    if ee == 0 {
+        if x == 0.0 { *e = 0; return x; }
+        u = rv_bits(x * rv_from(0x43f0000000000000));
+        ee = (u >> 52 & 0x7ff) as i32;
+        k = -64;
+    } else if ee == 0x7ff {
+        *e = 0;
+        return x;
+    }
+    *e = ee - 0x3fe + k;
+    rv_from(u & 0x800fffffffffffff | 0x3fe0000000000000)
+}
+
+// musl modf.c: the fraction, the integral part to *ip, both of x's sign
+pub fn f64 modf(f64 x, *f64 ip) {
+    u64 u = bitcast(x);
+    i32 e = (u >> 52 & 0x7ff) as i32 - 0x3ff;
+    if e >= 52 {
+        *ip = x;
+        if e == 0x400 && u << 12 != 0 { return x; }
+        return rv_from(u & 0x8000000000000000);
+    }
+    if e < 0 {
+        *ip = rv_from(u & 0x8000000000000000);
+        return x;
+    }
+    u64 mask = 0xffffffffffffffff >> 12 >> e;
+    if u & mask == 0 {
+        *ip = x;
+        return rv_from(u & 0x8000000000000000);
+    }
+    *ip = rv_from(u & ~mask);
+    x - *ip
+}
+
+// musl nextafter.c
+pub fn f64 nextafter(f64 x, f64 y) {
+    if isnan(x) || isnan(y) { return x + y; }
+    u64 ux = bitcast(x);
+    u64 uy = bitcast(y);
+    if ux == uy { return y; }
+    u64 ax = ux & 0x7fffffffffffffff;
+    u64 ay = uy & 0x7fffffffffffffff;
+    if ax == 0 {
+        if ay == 0 { return y; }
+        ux = uy & 0x8000000000000000 | 1;
+    } else if ax > ay || (ux ^ uy) & 0x8000000000000000 != 0 {
+        ux -= 1;
+    } else {
+        ux += 1;
+    }
+    rv_from(ux)
+}
+
+// x rounded to an integer on its significand m (with the implicit bit)
+// as integers: q = m >> s, the fraction r below; mode 0 toward zero, 1 away
+// from zero if inexact, 2 half away from zero, 3 half to even (IEEE 754
+// roundToIntegral); s up to 54 covers |x| < 0.5, zero and subnormals
+const i32 RV_TRUNC = 0;
+const i32 RV_AWAY = 1;
+const i32 RV_ROUND = 2;
+const i32 RV_EVEN = 3;
+inline fn f64 rv_round(f64 x, i32 mode) {
+    u64 u = bitcast(x);
+    i32 ex = (u >> 52 & 0x7ff) as i32;
+    if ex >= 0x3ff + 52 { return x; }
+    u64 m = u & 0xfffffffffffff;
+    if ex != 0 { m |= 0x10000000000000; }
+    i32 s = min(0x3ff + 52 - ex, 54);
+    u64 q = m >> s;
+    u64 r = m & ((1 as u64 << s) - 1);
+    u64 half = 1 as u64 << (s - 1);
+    bool up = false;
+    if mode == RV_AWAY { up = r != 0; }
+    if mode == RV_ROUND { up = r >= half; }
+    if mode == RV_EVEN { up = r > half || (r == half && q & 1 != 0); }
+    if up { q += 1; }
+    copysign(q as i64 as f64, x)
+}
+pub fn f64 trunc(f64 x) { rv_round(x, RV_TRUNC) }
+pub fn f64 floor(f64 x) { rv_round(x, if signbit(x) { RV_AWAY } else { RV_TRUNC }) }
+pub fn f64 ceil(f64 x) { rv_round(x, if signbit(x) { RV_TRUNC } else { RV_AWAY }) }
+pub fn f64 round(f64 x) { rv_round(x, RV_ROUND) }
+pub fn f64 rint(f64 x) { rv_round(x, RV_EVEN) }
+pub fn f64 nearbyint(f64 x) { rv_round(x, RV_EVEN) }
+
+// musl fmod.c: exact, the significands' remainder by shift and subtract
+pub fn f64 fmod(f64 x, f64 y) {
+    u64 ux = bitcast(x);
+    u64 uy = bitcast(y);
+    i32 ex = (ux >> 52 & 0x7ff) as i32;
+    i32 ey = (uy >> 52 & 0x7ff) as i32;
+    u64 sx = ux & 0x8000000000000000;
+    if uy << 1 == 0 || isnan(y) || ex == 0x7ff { return (x * y) / (x * y); }
+    if ux << 1 <= uy << 1 {
+        if ux << 1 == uy << 1 { return 0.0 * x; }
+        return x;
+    }
+    // normalize the significands, subnormals by their leading zeros
+    if ex == 0 {
+        i32 z = clz(ux << 12) as i32;
+        ex = -z;
+        ux <<= z + 1;
+    } else {
+        ux = ux & 0xfffffffffffff | 0x10000000000000;
+    }
+    if ey == 0 {
+        i32 z = clz(uy << 12) as i32;
+        ey = -z;
+        uy <<= z + 1;
+    } else {
+        uy = uy & 0xfffffffffffff | 0x10000000000000;
+    }
+    for (; ex > ey; ex -= 1) {
+        u64 i = ux - uy;
+        if i >> 63 == 0 {
+            if i == 0 { return 0.0 * x; }
+            ux = i;
+        }
+        ux <<= 1;
+    }
+    u64 i = ux - uy;
+    if i >> 63 == 0 {
+        if i == 0 { return 0.0 * x; }
+        ux = i;
+    }
+    i32 z = clz(ux) as i32 - 11;
+    ux <<= z;
+    ex -= z;
+    if ex > 0 {
+        ux -= 0x10000000000000;
+        ux |= (ex as u64) << 52;
+    } else {
+        ux >>= -ex + 1;
+    }
+    rv_from(ux | sx)
+}
+
+// musl remquo.c: x - n y for n nearest x / y (ties even), exact; the low
+// bits of n (at least 3) with its sign to *quo
+pub fn f64 remquo(f64 x, f64 y, *i32 quo) {
+    u64 ux = bitcast(x);
+    u64 uy = bitcast(y);
+    i32 ex = (ux >> 52 & 0x7ff) as i32;
+    i32 ey = (uy >> 52 & 0x7ff) as i32;
+    bool sx = ux >> 63 != 0;
+    bool sy = uy >> 63 != 0;
+    *quo = 0;
+    if uy << 1 == 0 || isnan(y) || ex == 0x7ff { return (x * y) / (x * y); }
+    if ux << 1 == 0 { return x; }
+    if ex == 0 {
+        i32 z = clz(ux << 12) as i32;
+        ex = -z;
+        ux <<= z + 1;
+    } else {
+        ux = ux & 0xfffffffffffff | 0x10000000000000;
+    }
+    if ey == 0 {
+        i32 z = clz(uy << 12) as i32;
+        ey = -z;
+        uy <<= z + 1;
+    } else {
+        uy = uy & 0xfffffffffffff | 0x10000000000000;
+    }
+    u32 q = 0;
+    if ex < ey {
+        if ex + 1 != ey { return x; }
+    } else {
+        for (; ex > ey; ex -= 1) {
+            u64 i = ux - uy;
+            if i >> 63 == 0 { ux = i; q += 1; }
+            ux <<= 1;
+            q <<= 1;
+        }
+        u64 i = ux - uy;
+        if i >> 63 == 0 { ux = i; q += 1; }
+        if ux == 0 {
+            ex = -60;
+        } else {
+            i32 z = clz(ux) as i32 - 11;
+            ux <<= z;
+            ex -= z;
+        }
+    }
+    // scale the result, then decide between |x| and |x| - |y|
+    if ex > 0 {
+        ux -= 0x10000000000000;
+        ux |= (ex as u64) << 52;
+    } else {
+        ux >>= -ex + 1;
+    }
+    x = rv_from(ux);
+    if sy { y = -y; }
+    if ex == ey || (ex + 1 == ey && (2.0 * x > y || (2.0 * x == y && q % 2 != 0))) {
+        x -= y;
+        q += 1;
+    }
+    q &= 0x7fffffff;
+    *quo = if sx != sy { -(q as i32) } else { q as i32 };
+    if sx { -x } else { x }
+}
+pub fn f64 remainder(f64 x, f64 y) {
+    i32 q;
+    remquo(x, y, &q)
+}
+
+// musl cbrt.c (FreeBSD s_cbrt.c): 5 bits from the exponent's third, a
+// polynomial to 23 bits, one Newton step to below 0.667 ulp
+pub fn f64 cbrt(f64 x) {
+    u64 u = bitcast(x);
+    u32 hx = (u >> 32) as u32 & 0x7fffffff;
+    if hx >= 0x7ff00000 { return x + x; }
+    if hx < 0x00100000 {
+        u = rv_bits(x * TWO54);
+        hx = (u >> 32) as u32 & 0x7fffffff;
+        if hx == 0 { return x; }
+        hx = hx / 3 + 696219795;
+    } else {
+        hx = hx / 3 + 715094163;
+    }
+    f64 t = rv_from(u & 0x8000000000000000 | (hx as u64) << 32);
+    f64 r = (t * t) * (t / x);
+    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) +
+        ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982));
+    t = rv_from((rv_bits(t) + 0x80000000) & 0xffffffffc0000000);
+    f64 s = t * t;
+    r = x / s;
+    f64 w = t + t;
+    r = (r - t) / (w + r);
+    t + t * r
+}
+
+// musl hypot.c: the squares exact as sums of two doubles (Dekker's split),
+// scaled by 2^+-700 against overflow and underflow
+fn f64, f64 rv_sq(f64 x) {
+    f64 xc = x * 134217729.0;
+    f64 xh = x - xc + xc;
+    f64 xl = x - xh;
+    f64 hi = x * x;
+    return hi, xh * xh - hi + 2.0 * xh * xl + xl * xl;
+}
+pub fn f64 hypot(f64 x, f64 y) {
+    u64 ux = rv_bits(x) & 0x7fffffffffffffff;
+    u64 uy = rv_bits(y) & 0x7fffffffffffffff;
+    if ux < uy {
+        u64 ut = ux;
+        ux = uy;
+        uy = ut;
+    }
+    i32 ex = (ux >> 52) as i32;
+    i32 ey = (uy >> 52) as i32;
+    x = rv_from(ux);
+    y = rv_from(uy);
+    if ey == 0x7ff { return y; }
+    if ex == 0x7ff || uy == 0 { return x; }
+    if ex - ey > 64 { return x + y; }
+    f64 z = 1.0;
+    if ex > 0x3ff + 510 {
+        z = rv_from(0x6bb0000000000000);
+        x *= rv_from(0x1430000000000000);
+        y *= rv_from(0x1430000000000000);
+    } else if ey < 0x3ff - 450 {
+        z = rv_from(0x1430000000000000);
+        x *= rv_from(0x6bb0000000000000);
+        y *= rv_from(0x6bb0000000000000);
+    }
+    f64 hx, f64 lx = rv_sq(x);
+    f64 hy, f64 ly = rv_sq(y);
+    z * sqrt(ly + lx + hy + hx)
+}
+
+// FreeBSD e_exp.c: x = k ln2 + r, |r| <= 0.5 ln2, a Remez rational for e^r
+pub fn f64 exp(f64 x) {
+    i32 hx = rv_hi(x);
+    i32 xsb = (hx >> 31) & 1;
+    hx &= 0x7fffffff;
+    if hx >= 0x40862E42 {
+        if hx >= 0x7ff00000 {
+            if ((hx & 0xfffff) as u32 | rv_lo(x)) != 0 { return x + x; }
+            return if xsb == 0 { x } else { 0.0 };
+        }
+        if x > 7.09782712893383973096e+02 { return HUGE * HUGE; }
+        if x < -7.45133219101941108420e+02 { return rv_from(0x0170000000000000) * rv_from(0x0170000000000000); }
+    }
+    f64 hi = 0.0;
+    f64 lo = 0.0;
+    i32 k = 0;
+    if hx > 0x3fd62e42 {
+        if hx < 0x3FF0A2B2 {
+            if x == 1.0 { return 2.7182818284590452354; }
+            hi = if xsb == 0 { x - LN2_HI } else { x + LN2_HI };
+            lo = if xsb == 0 { LN2_LO } else { -LN2_LO };
+            k = 1 - xsb - xsb;
+        } else {
+            k = (INVLN2 * x + (if xsb == 0 { 0.5 } else { -0.5 })) as i32;
+            f64 t = k as f64;
+            hi = x - t * LN2_HI;
+            lo = t * LN2_LO;
+        }
+        x = hi - lo;
+    } else if hx < 0x3e300000 {
+        return 1.0 + x;
+    }
+    f64 t = x * x;
+    f64 twopk = rv_from(((0x3ff + (if k >= -1021 { k } else { k + 1000 })) as u64) << 52);
+    f64 c = x - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
+        t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+    if k == 0 { return 1.0 - ((x * c) / (c - 2.0) - x); }
+    f64 y = 1.0 - ((lo - (x * c) / (2.0 - c)) - hi);
+    if k >= -1021 {
+        if k == 1024 { return y * 2.0 * TWO1023; }
+        return y * twopk;
+    }
+    y * twopk * rv_from(0x0170000000000000)
+}
+
+// musl expm1.c (FreeBSD s_expm1.c): e^x - 1 by a rational in the reduced
+// argument with a correction term for its rounding
+pub fn f64 expm1(f64 x) {
+    u64 u = bitcast(x);
+    u32 hx = (u >> 32) as u32 & 0x7fffffff;
+    bool sign = u >> 63 != 0;
+    if hx >= 0x4043687A {
+        if isnan(x) { return x; }
+        if sign { return -1.0; }
+        if x > 7.09782712893383973096e+02 { return x * TWO1023; }
+    }
+    f64 hi;
+    f64 lo;
+    f64 c = 0.0;
+    i32 k = 0;
+    if hx > 0x3fd62e42 {
+        if hx < 0x3FF0A2B2 {
+            if !sign {
+                hi = x - LN2_HI;
+                lo = LN2_LO;
+                k = 1;
+            } else {
+                hi = x + LN2_HI;
+                lo = -LN2_LO;
+                k = -1;
+            }
+        } else {
+            k = (INVLN2 * x + (if sign { -0.5 } else { 0.5 })) as i32;
+            f64 t = k as f64;
+            hi = x - t * LN2_HI;
+            lo = t * LN2_LO;
+        }
+        x = hi - lo;
+        c = (hi - x) - lo;
+    } else if hx < 0x3c900000 {
+        return x;
+    }
+    f64 hfx = 0.5 * x;
+    f64 hxs = x * hfx;
+    f64 r1 = 1.0 + hxs * (-3.33333333333331316428e-02 + hxs * (1.58730158725481460165e-03 + hxs * (-7.93650757867487942473e-05 +
+        hxs * (4.00821782732936239552e-06 + hxs * -2.01099218183624371326e-07))));
+    f64 t = 3.0 - r1 * hfx;
+    f64 e = hxs * ((r1 - t) / (6.0 - x * t));
+    if k == 0 { return x - (x * e - hxs); }
+    e = x * (e - c) - c;
+    e -= hxs;
+    if k == -1 { return 0.5 * (x - e) - 0.5; }
+    if k == 1 {
+        if x < -0.25 { return -2.0 * (e - (x + 0.5)); }
+        return 1.0 + 2.0 * (x - e);
+    }
+    f64 twopk = rv_from(((0x3ff + k) as u64) << 52);
+    if k < 0 || k > 56 {
+        f64 y = x - e + 1.0;
+        y = if k == 1024 { y * 2.0 * TWO1023 } else { y * twopk };
+        return y - 1.0;
+    }
+    f64 tk = rv_from(((0x3ff - k) as u64) << 52);
+    if k < 20 { return (x - e + (1.0 - tk)) * twopk; }
+    (x - (e + tk) + 1.0) * twopk
+}
+
+// FreeBSD k_log.h k_log1p: log(1 + f) - f + f^2 / 2 for 1 + f in
+// [sqrt(2) / 2, sqrt(2)], s = f / (2 + f) and a Remez polynomial in s^2
+fn f64 rv_klog1p(f64 f) {
+    f64 s = f / (2.0 + f);
+    f64 z = s * s;
+    f64 w = z * z;
+    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 +
+        w * 1.479819860511658591e-01)));
+    f64 hfsq = 0.5 * f * f;
+    s * (hfsq + (t2 + t1))
+}
+
+// FreeBSD e_log.c: x = 2^k (1 + f), log(1 + f) as in k_log1p
+pub fn f64 log(f64 x) {
+    i32 hx = rv_hi(x);
+    u32 lx = rv_lo(x);
+    i32 k = 0;
+    if hx < 0x00100000 {
+        if ((hx & 0x7fffffff) as u32 | lx) == 0 { return -INF; }
+        if hx < 0 { return (x - x) / 0.0; }
+        k -= 54;
+        x *= TWO54;
+        hx = rv_hi(x);
+    }
+    if hx >= 0x7ff00000 { return x + x; }
+    k += (hx >> 20) - 1023;
+    hx &= 0x000fffff;
+    i32 i = (hx + 0x95f64) & 0x100000;
+    x = rv_sethi(x, hx | (i ^ 0x3ff00000));
+    k += i >> 20;
+    f64 f = x - 1.0;
+    f64 dk = k as f64;
+    if (0x000fffff & (2 + hx)) < 3 {
+        if f == 0.0 {
+            if k == 0 { return 0.0; }
+            return dk * LN2_HI + dk * LN2_LO;
+        }
+        f64 r = f * f * (0.5 - 0.33333333333333333 * f);
+        if k == 0 { return f - r; }
+        return dk * LN2_HI - ((r - dk * LN2_LO) - f);
+    }
+    f64 s = f / (2.0 + f);
+    f64 z = s * s;
+    i = hx - 0x6147a;
+    f64 w = z * z;
+    i32 j = 0x6b851 - hx;
+    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 +
+        w * 1.479819860511658591e-01)));
+    i |= j;
+    f64 r = t2 + t1;
+    if i > 0 {
+        f64 hfsq = 0.5 * f * f;
+        if k == 0 { return f - (hfsq - s * (hfsq + r)); }
+        return dk * LN2_HI - ((hfsq - (s * (hfsq + r) + dk * LN2_LO)) - f);
+    }
+    if k == 0 { return f - s * (f - r); }
+    dk * LN2_HI - ((s * (f - r) - dk * LN2_LO) - f)
+}
+
+// FreeBSD e_log2.c: log(1 + f) as hi + lo with hi's low word cleared,
+// times 1 / ln2 in two parts, k added in extra precision
+pub fn f64 log2(f64 x) {
+    i32 hx = rv_hi(x);
+    u32 lx = rv_lo(x);
+    i32 k = 0;
+    if hx < 0x00100000 {
+        if ((hx & 0x7fffffff) as u32 | lx) == 0 { return -INF; }
+        if hx < 0 { return (x - x) / 0.0; }
+        k -= 54;
+        x *= TWO54;
+        hx = rv_hi(x);
+    }
+    if hx >= 0x7ff00000 { return x + x; }
+    if hx == 0x3ff00000 && lx == 0 { return 0.0; }
+    k += (hx >> 20) - 1023;
+    hx &= 0x000fffff;
+    i32 i = (hx + 0x95f64) & 0x100000;
+    x = rv_sethi(x, hx | (i ^ 0x3ff00000));
+    k += i >> 20;
+    f64 y = k as f64;
+    f64 f = x - 1.0;
+    f64 hfsq = 0.5 * f * f;
+    f64 r = rv_klog1p(f);
+    f64 hi = rv_lo0(f - hfsq);
+    f64 lo = (f - hi) - hfsq + r;
+    f64 vhi = hi * 1.44269504072144627571e+00;
+    f64 vlo = (lo + hi) * 1.67517131648865118353e-10 + lo * 1.44269504072144627571e+00;
+    f64 w = y + vhi;
+    vlo += (y - w) + vhi;
+    vlo + w
+}
+
+// musl log10.c (FreeBSD e_log10.c): as log2 with log10(e) and k log10(2)
+pub fn f64 log10(f64 x) {
+    u64 u = bitcast(x);
+    u32 hx = (u >> 32) as u32;
+    i32 k = 0;
+    if hx < 0x00100000 || hx >> 31 != 0 {
+        if u << 1 == 0 { return -INF; }
+        if hx >> 31 != 0 { return (x - x) / 0.0; }
+        k -= 54;
+        x *= TWO54;
+        u = bitcast(x);
+        hx = (u >> 32) as u32;
+    } else if hx >= 0x7ff00000 {
+        return x;
+    } else if hx == 0x3ff00000 && u << 32 == 0 {
+        return 0.0;
+    }
+    // reduce x into [sqrt(2) / 2, sqrt(2)]
+    hx += 0x3ff00000 - 0x3fe6a09e;
+    k += (hx >> 20) as i32 - 0x3ff;
+    hx = (hx & 0x000fffff) + 0x3fe6a09e;
+    x = rv_from((hx as u64) << 32 | (u & 0xffffffff));
+    f64 f = x - 1.0;
+    f64 hfsq = 0.5 * f * f;
+    f64 hi = rv_lo0(f - hfsq);
+    f64 lo = f - hi - hfsq + rv_klog1p(f);
+    f64 vhi = hi * 4.34294481878168880939e-01;
+    f64 dk = k as f64;
+    f64 y = dk * 3.01029995663611771306e-01;
+    f64 vlo = dk * 3.69423907715893078616e-13 + (lo + hi) * 2.50829467116452752298e-11 + lo * 4.34294481878168880939e-01;
+    f64 w = y + vhi;
+    vlo += (y - w) + vhi;
+    vlo + w
+}
+
+// musl log1p.c (FreeBSD s_log1p.c): 1 + x = 2^k (1 + f) with a correction
+// c for the rounding of 1 + x
+pub fn f64 log1p(f64 x) {
+    u64 u = bitcast(x);
+    u32 hx = (u >> 32) as u32;
+    i32 k = 1;
+    f64 c = 0.0;
+    f64 f = 0.0;
+    if hx < 0x3fda827a || hx >> 31 != 0 {
+        if hx >= 0xbff00000 {
+            if x == -1.0 { return -INF; }
+            return (x - x) / 0.0;
+        }
+        if hx << 1 < 0x79400000 { return x; }
+        if hx <= 0xbfd2bec4 {
+            k = 0;
+            f = x;
+        }
+    } else if hx >= 0x7ff00000 {
+        return x;
+    }
+    if k != 0 {
+        f64 v = 1.0 + x;
+        u64 uv = bitcast(v);
+        u32 hu = (uv >> 32) as u32 + (0x3ff00000 - 0x3fe6a09e);
+        k = (hu >> 20) as i32 - 0x3ff;
+        if k < 54 {
+            c = if k >= 2 { 1.0 - (v - x) } else { x - (v - 1.0) };
+            c /= v;
+        }
+        hu = (hu & 0x000fffff) + 0x3fe6a09e;
+        f = rv_from((hu as u64) << 32 | (uv & 0xffffffff)) - 1.0;
+    }
+    f64 hfsq = 0.5 * f * f;
+    f64 dk = k as f64;
+    rv_klog1p(f) + (dk * LN2_LO + c) - hfsq + f + dk * LN2_HI
+}
+
+// FreeBSD e_pow.c: log2(|x|) in extra precision (t1 + t2), times y split
+// in two, 2^z as in exp; C99 F.9.4.4's special cases first
+pub fn f64 pow(f64 x, f64 y) {
+    i32 hx = rv_hi(x);
+    u32 lx = rv_lo(x);
+    i32 hy = rv_hi(y);
+    u32 ly = rv_lo(y);
+    i32 ix = hx & 0x7fffffff;
+    i32 iy = hy & 0x7fffffff;
+    if (iy as u32 | ly) == 0 { return 1.0; }
+    if hx == 0x3ff00000 && lx == 0 { return 1.0; }
+    if ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0) {
+        return x + y;
+    }
+    // yisint: 0 y is no integer, 1 an odd one, 2 an even one (x < 0 only)
+    i32 yisint = 0;
+    if hx < 0 {
+        if iy >= 0x43400000 {
+            yisint = 2;
+        } else if iy >= 0x3ff00000 {
+            i32 k = (iy >> 20) - 0x3ff;
+            if k > 20 {
+                u32 j = ly >> (52 - k);
+                if j << (52 - k) == ly { yisint = 2 - (j & 1) as i32; }
+            } else if ly == 0 {
+                i32 j = iy >> (20 - k);
+                if j << (20 - k) == iy { yisint = 2 - (j & 1); }
+            }
+        }
+    }
+    if ly == 0 {
+        if iy == 0x7ff00000 {
+            if ((ix - 0x3ff00000) as u32 | lx) == 0 { return 1.0; }
+            if ix >= 0x3ff00000 { return if hy >= 0 { y } else { 0.0 }; }
+            return if hy < 0 { -y } else { 0.0 };
+        }
+        if iy == 0x3ff00000 { return if hy < 0 { 1.0 / x } else { x }; }
+        if hy == 0x40000000 { return x * x; }
+        if hy == 0x3fe00000 && hx >= 0 { return sqrt(x); }
+    }
+    f64 ax = abs(x);
+    if lx == 0 && (ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000) {
+        f64 z = ax;
+        if hy < 0 { z = 1.0 / z; }
+        if hx < 0 {
+            if ((ix - 0x3ff00000) | yisint) == 0 {
+                z = (z - z) / (z - z);
+            } else if yisint == 1 {
+                z = -z;
+            }
+        }
+        return z;
+    }
+    i32 n = ((hx as u32) >> 31) as i32 - 1;
+    if (n | yisint) == 0 { return (x - x) / (x - x); }
+    // s: the sign of the result, -1 for a negative x to an odd y
+    f64 s = if (n | (yisint - 1)) == 0 { -1.0 } else { 1.0 };
+    f64 t1;
+    f64 t2;
+    if iy > 0x41e00000 {
+        // |y| > 2^31: over- or underflows unless x is near 1
+        if iy > 0x43f00000 {
+            if ix <= 0x3fefffff { return if hy < 0 { HUGE * HUGE } else { TINY * TINY }; }
+            if ix >= 0x3ff00000 { return if hy > 0 { HUGE * HUGE } else { TINY * TINY }; }
+        }
+        if ix < 0x3fefffff { return if hy < 0 { s * HUGE * HUGE } else { s * TINY * TINY }; }
+        if ix > 0x3ff00000 { return if hy > 0 { s * HUGE * HUGE } else { s * TINY * TINY }; }
+        // |1 - x| <= 2^-20: log(x) by x - x^2 / 2 + x^3 / 3 - x^4 / 4; t has up
+        // to 33 bits, 1 / ln2 split at 20 (not fdlibm's 24) makes u exact
+        f64 t = ax - 1.0;
+        f64 w = (t * t) * (0.5 - t * (3.3333333333333331e-01 - t * 0.25));
+        f64 u = 1.4426937103271484375 * t;
+        f64 v = t * 1.3305618149698599246810018921374266e-06 - w * 1.44269504088896338700e+00;
+        t1 = rv_lo0(u + v);
+        t2 = v - (t1 - u);
+    } else {
+        n = 0;
+        if ix < 0x00100000 {
+            ax *= TWO53;
+            n -= 53;
+            ix = rv_hi(ax);
+        }
+        n += (ix >> 20) - 0x3ff;
+        i32 j = ix & 0x000fffff;
+        ix = j | 0x3ff00000;
+        // k = 1 for |x| in [sqrt(3/2), sqrt(3)), against bp = 1.5
+        i32 k = 0;
+        if j > 0x3988E {
+            if j < 0xBB67A {
+                k = 1;
+            } else {
+                n += 1;
+                ix -= 0x00100000;
+            }
+        }
+        ax = rv_sethi(ax, ix);
+        f64 bp = if k == 0 { 1.0 } else { 1.5 };
+        f64 dp_h = if k == 0 { 0.0 } else { 5.84962487220764160156e-01 };
+        f64 dp_l = if k == 0 { 0.0 } else { 1.35003920212974897128e-08 };
+        // ss = s_h + s_l = (x - 1) / (x + 1) or (x - 1.5) / (x + 1.5)
+        f64 u = ax - bp;
+        f64 v = 1.0 / (ax + bp);
+        f64 ss = u * v;
+        f64 s_h = rv_lo0(ss);
+        f64 t_h = rv_from(((((ix >> 1) | 0x20000000) + 0x00080000 + (k << 18)) as u64) << 32);
+        f64 t_l = ax - (t_h - bp);
+        f64 s_l = v * ((u - s_h * t_h) - s_h * t_l);
+        f64 s2 = ss * ss;
+        f64 r = s2 * s2 * (5.99999999999994648725e-01 + s2 * (4.28571428578550184252e-01 + s2 * (3.33333329818377432918e-01 +
+            s2 * (2.72728123808534006489e-01 + s2 * (2.30660745775561754067e-01 + s2 * 2.06975017800338417784e-01)))));
+        r += s_l * (s_h + ss);
+        s2 = s_h * s_h;
+        t_h = rv_lo0(3.0 + s2 + r);
+        t_l = r - ((t_h - 3.0) - s2);
+        u = s_h * t_h;
+        v = s_l * t_h + t_l * ss;
+        // 2 / (3 ln2) (ss + ...) = log2(ax) - n - dp_h
+        f64 p_h = rv_lo0(u + v);
+        f64 p_l = v - (p_h - u);
+        f64 z_h = 9.61796700954437255859e-01 * p_h;
+        f64 z_l = -7.02846165095275826516e-09 * p_h + p_l * 9.61796693925975554329e-01 + dp_l;
+        f64 t = n as f64;
+        t1 = rv_lo0(((z_h + z_l) + dp_h) + t);
+        t2 = z_l - (((t1 - t) - dp_h) - z_h);
+    }
+    // (y1 + y2) (t1 + t2) with y1 y's high word
+    f64 y1 = rv_lo0(y);
+    f64 p_l = (y - y1) * t1 + y * t2;
+    f64 p_h = y1 * t1;
+    f64 z = p_l + p_h;
+    i32 j = rv_hi(z);
+    u32 i = rv_lo(z);
+    if j >= 0x40900000 {
+        if ((j - 0x40900000) as u32 | i) != 0 { return s * HUGE * HUGE; }
+        if p_l + 8.0085662595372944372e-17 > z - p_h { return s * HUGE * HUGE; }
+    } else if (j & 0x7fffffff) >= 0x4090cc00 {
+        if (j as u32 - 0xc090cc00 | i) != 0 { return s * TINY * TINY; }
+        if p_l <= z - p_h { return s * TINY * TINY; }
+    }
+    // 2^(p_h + p_l): n the integer nearest z for |z| > 0.5
+    i32 iz = j & 0x7fffffff;
+    i32 k = (iz >> 20) - 0x3ff;
+    n = 0;
+    if iz > 0x3fe00000 {
+        n = j + (0x00100000 >> (k + 1));
+        k = ((n & 0x7fffffff) >> 20) - 0x3ff;
+        f64 t = rv_from(((n & ~(0x000fffff >> k)) as u32 as u64) << 32);
+        n = ((n & 0x000fffff) | 0x00100000) >> (20 - k);
+        if j < 0 { n = -n; }
+        p_h -= t;
+    }
+    f64 t = rv_lo0(p_l + p_h);
+    f64 u = t * 6.93147182464599609375e-01;
+    f64 v = (p_l - (t - p_h)) * 6.93147180559945286227e-01 + t * -1.90465429995776804525e-09;
+    z = u + v;
+    f64 w = v - (z - u);
+    t = z * z;
+    t1 = z - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
+        t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+    f64 r = (z * t1) / (t1 - 2.0) - (w + z * w);
+    z = 1.0 - (r - z);
+    j = rv_hi(z) + (n << 20);
+    if (j >> 20) <= 0 {
+        z = scalbn(z, n);
+    } else {
+        z = rv_sethi(z, j);
+    }
+    s * z
+}
+
+// sine and cosine, fdlibm 5.3: __kernel_sin and __kernel_cos on [-pi/4,
+// pi/4], __ieee754_rem_pio2 (pi/2 in 33-bit parts for |x| <= 2^19 pi/2,
+// Cody and Waite) and __kernel_rem_pio2 (Payne and Hanek, 2/pi to 1584
+// bits) for larger arguments
 fn f64 rv_ksin(f64 x, f64 y, i32 iy) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix < 0x3e400000 && x as i32 == 0 { return x; }
@@ -96,7 +870,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
             i += 1;
             j -= 1;
         }
-        z = rv_scalbn(z, q0);
+        z = scalbn(z, q0);
         z -= 8.0 * ((z * 0.125) as i64 as f64);
         n = z as i32;
         z -= n as f64;
@@ -126,7 +900,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
             if q0 == 2 { iq[jz - 1] &= 0x3fffff; }
             if ih == 2 {
                 z = 1.0 - z;
-                if carry != 0 { z -= rv_scalbn(1.0, q0); }
+                if carry != 0 { z -= scalbn(1.0, q0); }
             }
         }
         if z != 0.0 { break; }
@@ -149,7 +923,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
         q0 -= 24;
         while iq[jz] == 0 { jz -= 1; q0 -= 24; }
     } else {
-        z = rv_scalbn(z, -q0);
+        z = scalbn(z, -q0);
         if z >= 1.67772160000000000000e+07 {
             f64 fw = (5.96046447753906250000e-08 * z) as i32 as f64;
             iq[jz] = (z - 1.67772160000000000000e+07 * fw) as i32;
@@ -160,7 +934,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
             iq[jz] = z as i32;
         }
     }
-    f64 fw = rv_scalbn(1.0, q0);
+    f64 fw = scalbn(1.0, q0);
     for (i = jz; i >= 0; i -= 1) { q[i] = fw * iq[i] as f64; fw *= 5.96046447753906250000e-08; }
     for (i = jz; i >= 0; i -= 1) {
         fw = 0.0;
@@ -260,7 +1034,7 @@ fn i32, f64, f64 rv_rempio2(f64 x) {
     return n, y0, y1;
 }
 
-pub fn f64 rv_sin(f64 x) {
+pub fn f64 sin(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_ksin(x, 0.0, 0); }
     if ix >= 0x7ff00000 { return x - x; }
@@ -272,7 +1046,7 @@ pub fn f64 rv_sin(f64 x) {
     -rv_kcos(y0, y1)
 }
 
-pub fn f64 rv_cos(f64 x) {
+pub fn f64 cos(f64 x) {
     i32 ix = rv_hi(x) & 0x7fffffff;
     if ix <= 0x3fe921fb { return rv_kcos(x, 0.0); }
     if ix >= 0x7ff00000 { return x - x; }
@@ -283,3 +1057,344 @@ pub fn f64 rv_cos(f64 x) {
     if q == 2 { return -rv_kcos(y0, y1); }
     rv_ksin(y0, y1, 1)
 }
+
+// musl __tan.c (FreeBSD k_tan.c): tan on [-pi/4, pi/4] (x + y, odd: -1 / tan),
+// |x| >= 0.6744 through tan(pi/4 - x)
+fn f64 rv_ktan(f64 x, f64 y, i32 odd) {
+    u32 hx = (rv_bits(x) >> 32) as u32;
+    bool big = (hx & 0x7fffffff) >= 0x3FE59428;
+    bool sign = hx >> 31 != 0;
+    if big {
+        if sign {
+            x = -x;
+            y = -y;
+        }
+        x = (7.85398163397448278999e-01 - x) + (3.06161699786838301793e-17 - y);
+        y = 0.0;
+    }
+    f64 z = x * x;
+    f64 w = z * z;
+    f64 r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 + w * (3.59207910759131235356e-03 +
+        w * (5.88041240820264096874e-04 + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))));
+    f64 v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 + w * (1.45620945432529025516e-03 +
+        w * (2.46463134818469906812e-04 + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))));
+    f64 s = z * x;
+    r = y + z * (s * (r + v) + y) + s * 3.33333333333334091986e-01;
+    w = x + r;
+    if big {
+        s = (1 - 2 * odd) as f64;
+        v = s - 2.0 * (x + (r - w * w / (w + s)));
+        return if sign { -v } else { v };
+    }
+    if odd == 0 { return w; }
+    // -1 / (x + r) accurately: w0 + v = x + r, a0 the high part of the quotient
+    f64 w0 = rv_lo0(w);
+    v = r - (w0 - x);
+    f64 a = -1.0 / w;
+    f64 a0 = rv_lo0(a);
+    a0 + a * (1.0 + a0 * w0 + a0 * v)
+}
+
+// musl tan.c (FreeBSD s_tan.c)
+pub fn f64 tan(f64 x) {
+    i32 ix = rv_hi(x) & 0x7fffffff;
+    if ix <= 0x3fe921fb {
+        if ix < 0x3e400000 { return x; }
+        return rv_ktan(x, 0.0, 0);
+    }
+    if ix >= 0x7ff00000 { return x - x; }
+    i32 n, f64 y0, f64 y1 = rv_rempio2(x);
+    rv_ktan(y0, y1, n & 1)
+}
+
+// the rational of asin(x) = x + x^3 R(x^2) on [-0.5, 0.5] (musl asin.c, acos.c)
+fn f64 rv_asinr(f64 z) {
+    f64 p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 +
+        z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
+    f64 q = 1.0 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 +
+        z * 7.70381505559019352791e-02)));
+    p / q
+}
+
+// musl asin.c (FreeBSD e_asin.c): |x| >= 0.5 by asin(x) = pi/2 - 2 asin(sqrt((1 - x) / 2))
+pub fn f64 asin(f64 x) {
+    u32 hx = (rv_bits(x) >> 32) as u32;
+    u32 ix = hx & 0x7fffffff;
+    if ix >= 0x3ff00000 {
+        if (ix - 0x3ff00000 | rv_lo(x)) == 0 { return x * PIO2_HI; }
+        return 0.0 / (x - x);
+    }
+    if ix < 0x3fe00000 {
+        if ix < 0x3e500000 && ix >= 0x00100000 { return x; }
+        return x + x * rv_asinr(x * x);
+    }
+    f64 z = (1.0 - abs(x)) * 0.5;
+    f64 s = sqrt(z);
+    f64 r = rv_asinr(z);
+    if ix >= 0x3fef3333 {
+        x = PIO2_HI - (2.0 * (s + s * r) - PIO2_LO);
+    } else {
+        // f + c = sqrt(z)
+        f64 f = rv_lo0(s);
+        f64 c = (z - f * f) / (s + f);
+        x = 0.5 * PIO2_HI - (2.0 * s * r - (PIO2_LO - 2.0 * c) - (0.5 * PIO2_HI - 2.0 * f));
+    }
+    if hx >> 31 != 0 { -x } else { x }
+}
+
+// musl acos.c (FreeBSD e_acos.c)
+pub fn f64 acos(f64 x) {
+    u32 hx = (rv_bits(x) >> 32) as u32;
+    u32 ix = hx & 0x7fffffff;
+    if ix >= 0x3ff00000 {
+        if (ix - 0x3ff00000 | rv_lo(x)) == 0 {
+            if hx >> 31 != 0 { return 2.0 * PIO2_HI; }
+            return 0.0;
+        }
+        return 0.0 / (x - x);
+    }
+    if ix < 0x3fe00000 {
+        if ix <= 0x3c600000 { return PIO2_HI; }
+        return PIO2_HI - (x - (PIO2_LO - x * rv_asinr(x * x)));
+    }
+    if hx >> 31 != 0 {
+        f64 z = (1.0 + x) * 0.5;
+        f64 s = sqrt(z);
+        f64 w = rv_asinr(z) * s - PIO2_LO;
+        return 2.0 * (PIO2_HI - (s + w));
+    }
+    f64 z = (1.0 - x) * 0.5;
+    f64 s = sqrt(z);
+    f64 df = rv_lo0(s);
+    f64 c = (z - df * df) / (s + df);
+    f64 w = rv_asinr(z) * s + c;
+    2.0 * (df + w)
+}
+
+// musl atan.c (FreeBSD s_atan.c): atan(x) = atan(c) + atan((x - c) / (1 + x c))
+// for c in 0.5, 1, 1.5, inf, then a polynomial in odd and even parts
+const [4]f64 RV_ATANHI = [4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00];
+const [4]f64 RV_ATANLO = [2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17];
+pub fn f64 atan(f64 x) {
+    u32 ix = (rv_bits(x) >> 32) as u32;
+    bool sign = ix >> 31 != 0;
+    ix &= 0x7fffffff;
+    isize id = -1;
+    if ix >= 0x44100000 {
+        if isnan(x) { return x; }
+        return if sign { -RV_ATANHI[3] } else { RV_ATANHI[3] };
+    }
+    if ix < 0x3fdc0000 {
+        if ix < 0x3e400000 { return x; }
+    } else {
+        x = abs(x);
+        if ix < 0x3ff30000 {
+            if ix < 0x3fe60000 {
+                id = 0;
+                x = (2.0 * x - 1.0) / (2.0 + x);
+            } else {
+                id = 1;
+                x = (x - 1.0) / (x + 1.0);
+            }
+        } else if ix < 0x40038000 {
+            id = 2;
+            x = (x - 1.5) / (1.0 + 1.5 * x);
+        } else {
+            id = 3;
+            x = -1.0 / x;
+        }
+    }
+    f64 z = x * x;
+    f64 w = z * z;
+    f64 s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 +
+        w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+    f64 s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 +
+        w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))));
+    if id < 0 { return x - x * (s1 + s2); }
+    z = RV_ATANHI[id] - (x * (s1 + s2) - RV_ATANLO[id] - x);
+    if sign { -z } else { z }
+}
+
+// musl atan2.c (FreeBSD e_atan2.c): atan(|y / x|) moved to the quadrant
+// m = 2 sign(x) + sign(y)
+pub fn f64 atan2(f64 y, f64 x) {
+    if isnan(x) || isnan(y) { return x + y; }
+    u32 ix = (rv_bits(x) >> 32) as u32;
+    u32 lx = rv_lo(x);
+    u32 iy = (rv_bits(y) >> 32) as u32;
+    u32 ly = rv_lo(y);
+    if (ix - 0x3ff00000 | lx) == 0 { return atan(y); }
+    u32 m = ((iy >> 31) & 1) | ((ix >> 30) & 2);
+    ix &= 0x7fffffff;
+    iy &= 0x7fffffff;
+    if (iy | ly) == 0 {
+        if m < 2 { return y; }
+        return if m == 2 { PI } else { -PI };
+    }
+    if (ix | lx) == 0 { return if m & 1 != 0 { -PI / 2.0 } else { PI / 2.0 }; }
+    if ix == 0x7ff00000 {
+        if iy == 0x7ff00000 {
+            switch m {
+            case 0: return PI / 4.0;
+            case 1: return -PI / 4.0;
+            case 2: return 3.0 * PI / 4.0;
+            default: return -3.0 * PI / 4.0;
+            }
+        }
+        switch m {
+        case 0: return 0.0;
+        case 1: return -0.0;
+        case 2: return PI;
+        default: return -PI;
+        }
+    }
+    if ix + (64 << 20) < iy || iy == 0x7ff00000 { return if m & 1 != 0 { -PI / 2.0 } else { PI / 2.0 }; }
+    // |y / x| < 2^-64 with x < 0: 0 without a spurious underflow
+    f64 z = if m & 2 != 0 && iy + (64 << 20) < ix { 0.0 } else { atan(abs(y / x)) };
+    switch m {
+    case 0: return z;
+    case 1: return -z;
+    case 2: return PI - (z - 1.2246467991473531772E-16);
+    default: return (z - 1.2246467991473531772E-16) - PI;
+    }
+}
+
+// musl __expo2.c: e^x / 2 for x >= log(DBL_MAX), as e^(x - k ln2) 2^(k - 1), k = 2043
+fn f64 rv_expo2(f64 x, f64 sign) {
+    f64 scale = rv_from(0x7fc0000000000000);
+    exp(x - rv_from(0x40962066151add8b)) * (sign * scale) * scale
+}
+
+// musl sinh.c: (e^x - 1 / e^x) / 2 through expm1
+pub fn f64 sinh(f64 x) {
+    u64 u = bitcast(x);
+    f64 h = if u >> 63 != 0 { -0.5 } else { 0.5 };
+    u &= 0x7fffffffffffffff;
+    f64 ax = rv_from(u);
+    u32 w = (u >> 32) as u32;
+    if w < 0x40862e42 {
+        f64 t = expm1(ax);
+        if w < 0x3ff00000 {
+            if w < 0x3ff00000 - (26 << 20) { return x; }
+            return h * (2.0 * t - t * t / (t + 1.0));
+        }
+        return h * (t + t / (t + 1.0));
+    }
+    rv_expo2(ax, 2.0 * h)
+}
+
+// musl cosh.c: 1 + (e^x - 1)^2 / (2 e^x) below ln2, else (e^x + 1 / e^x) / 2
+pub fn f64 cosh(f64 x) {
+    u64 u = rv_bits(x) & 0x7fffffffffffffff;
+    x = rv_from(u);
+    u32 w = (u >> 32) as u32;
+    if w < 0x3fe62e42 {
+        if w < 0x3ff00000 - (26 << 20) { return 1.0; }
+        f64 t = expm1(x);
+        return 1.0 + t * t / (2.0 * (1.0 + t));
+    }
+    if w < 0x40862e42 {
+        f64 t = exp(x);
+        return 0.5 * (t + 1.0 / t);
+    }
+    rv_expo2(x, 1.0)
+}
+
+// musl tanh.c: (e^2x - 1) / (e^2x + 1) through expm1
+pub fn f64 tanh(f64 x) {
+    u64 u = bitcast(x);
+    bool sign = u >> 63 != 0;
+    u &= 0x7fffffffffffffff;
+    x = rv_from(u);
+    u32 w = (u >> 32) as u32;
+    f64 t;
+    if w > 0x3fe193ea {
+        if w > 0x40340000 {
+            // |x| > 20 or NaN
+            t = if isnan(x) { x } else { 1.0 };
+        } else {
+            t = expm1(2.0 * x);
+            t = 1.0 - 2.0 / (t + 2.0);
+        }
+    } else if w > 0x3fd058ae {
+        t = expm1(2.0 * x);
+        t = t / (t + 2.0);
+    } else if w >= 0x00100000 {
+        t = expm1(-2.0 * x);
+        t = -t / (t + 2.0);
+    } else {
+        t = x;
+    }
+    if sign { -t } else { t }
+}
+
+// musl asinh.c: sign(x) log(|x| + sqrt(x^2 + 1))
+pub fn f64 asinh(f64 x) {
+    u64 u = bitcast(x);
+    u32 e = (u >> 52) as u32 & 0x7ff;
+    bool s = u >> 63 != 0;
+    x = rv_from(u & 0x7fffffffffffffff);
+    if e >= 0x3ff + 26 {
+        x = log(x) + 0.693147180559945309417232121458176568;
+    } else if e >= 0x3ff + 1 {
+        x = log(2.0 * x + 1.0 / (sqrt(x * x + 1.0) + x));
+    } else if e >= 0x3ff - 26 {
+        x = log1p(x + x * x / (sqrt(x * x + 1.0) + 1.0));
+    }
+    if s { -x } else { x }
+}
+
+// musl acosh.c: log(x + sqrt(x^2 - 1))
+pub fn f64 acosh(f64 x) {
+    u32 e = (rv_bits(x) >> 52) as u32;
+    if e < 0x3ff + 1 { return log1p(x - 1.0 + sqrt((x - 1.0) * (x - 1.0) + 2.0 * (x - 1.0))); }
+    if e < 0x3ff + 26 { return log(2.0 * x - 1.0 / (x + sqrt(x * x - 1.0))); }
+    if e & 0x800 != 0 { return (x - x) / (x - x); }
+    log(x) + 0.693147180559945309417232121458176568
+}
+
+// musl atanh.c: log1p(2x / (1 - x)) / 2
+pub fn f64 atanh(f64 x) {
+    u64 u = bitcast(x);
+    u32 e = (u >> 52) as u32 & 0x7ff;
+    bool s = u >> 63 != 0;
+    f64 y = rv_from(u & 0x7fffffffffffffff);
+    if e < 0x3ff - 1 {
+        if e >= 0x3ff - 32 { y = 0.5 * log1p(2.0 * y + 2.0 * y * y / (1.0 - y)); }
+    } else {
+        y = 0.5 * log1p(2.0 * (y / (1.0 - y)));
+    }
+    if s { -y } else { y }
+}
+
+// f32 forms: the f64 function rounded once
+pub fn f32 fabsf(f32 x) { abs(x) }
+pub fn f32 copysignf(f32 x, f32 y) { copysign(x as f64, y as f64) as f32 }
+pub fn f32 truncf(f32 x) { trunc(x as f64) as f32 }
+pub fn f32 floorf(f32 x) { floor(x as f64) as f32 }
+pub fn f32 ceilf(f32 x) { ceil(x as f64) as f32 }
+pub fn f32 roundf(f32 x) { round(x as f64) as f32 }
+pub fn f32 rintf(f32 x) { rint(x as f64) as f32 }
+pub fn f32 fmodf(f32 x, f32 y) { fmod(x as f64, y as f64) as f32 }
+pub fn f32 remainderf(f32 x, f32 y) { remainder(x as f64, y as f64) as f32 }
+pub fn f32 ldexpf(f32 x, i32 n) { scalbn(x as f64, n) as f32 }
+pub fn f32 frexpf(f32 x, *i32 e) { frexp(x as f64, e) as f32 }
+pub fn f32 cbrtf(f32 x) { cbrt(x as f64) as f32 }
+pub fn f32 hypotf(f32 x, f32 y) { hypot(x as f64, y as f64) as f32 }
+pub fn f32 expf(f32 x) { exp(x as f64) as f32 }
+pub fn f32 expm1f(f32 x) { expm1(x as f64) as f32 }
+pub fn f32 logf(f32 x) { log(x as f64) as f32 }
+pub fn f32 log2f(f32 x) { log2(x as f64) as f32 }
+pub fn f32 log10f(f32 x) { log10(x as f64) as f32 }
+pub fn f32 log1pf(f32 x) { log1p(x as f64) as f32 }
+pub fn f32 powf(f32 x, f32 y) { pow(x as f64, y as f64) as f32 }
+pub fn f32 sinf(f32 x) { sin(x as f64) as f32 }
+pub fn f32 cosf(f32 x) { cos(x as f64) as f32 }
+pub fn f32 tanf(f32 x) { tan(x as f64) as f32 }
+pub fn f32 asinf(f32 x) { asin(x as f64) as f32 }
+pub fn f32 acosf(f32 x) { acos(x as f64) as f32 }
+pub fn f32 atanf(f32 x) { atan(x as f64) as f32 }
+pub fn f32 atan2f(f32 y, f32 x) { atan2(y as f64, x as f64) as f32 }
+pub fn f32 sinhf(f32 x) { sinh(x as f64) as f32 }
+pub fn f32 coshf(f32 x) { cosh(x as f64) as f32 }
+pub fn f32 tanhf(f32 x) { tanh(x as f64) as f32 }

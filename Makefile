@@ -27,6 +27,10 @@ test: build/rivr
 test-all: build/rivr
 	ALL=1 tests/run.sh
 
+# the math library's errors in ulps against the host's libm (TARGET=i386: x87)
+ulp: build/rivr
+	tests/libm/ulp.sh
+
 # SHA-256 of tests/lib/sha256.rv against C (cc -O2, tcc) and OpenSSL, Dhrystone
 # and the kernel suites against gcc and tcc (where installed) on the host
 BENCH_OPT ?= -O2
@@ -62,6 +66,6 @@ cross:
 clean:
 	rm -rf build tmp
 
-.PHONY: all test test-all bench cross clean
+.PHONY: all test test-all ulp bench cross clean
 
 -include $(OBJ:.o=.d)

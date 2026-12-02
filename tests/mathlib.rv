@@ -1,0 +1,84 @@
+// flags: tests/lib/math.rv
+// the math library bit for bit as on x86-64, where tests/libm/ulp.sh checks
+// it against the host's libm: per function a hash of its results' bits
+// (NaNs as one) over special values, their negations and pseudo-random
+// arguments (any bits, or uniform in [-8, 8])
+import lib.testing;
+
+const [32]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff), bitcast(0x0010000000000000),
+    bitcast(0x3c30000000000000), 1e-10, 0.25, 0.5, 0.7, bitcast(0x3fefffffffffffff), 1.0, bitcast(0x3ff0000000000001),
+    1.5, 1.5707963267948966, 2.0, 3.0, 3.141592653589793, 10.0, 22.0, 100.0, 709.782712893384, 710.0,
+    745.1332191019411, 1e22, 4503599627370495.5, 4503599627370496.0, 1e300, bitcast(0x7fefffffffffffff),
+    bitcast(0x7506ac5b262ca1ff), bitcast(0x7ff0000000000000), bitcast(0x7ff8000000000000), 0.1];
+const isize NRAND = 500;
+
+fn f64 input(isize i, *Rand r) {
+    if i < 32 { return SP[i]; }
+    if i < 64 { return -SP[i - 32]; }
+    if i & 1 != 0 { return bitcast(r.next()); }
+    (r.top(32) as i64 - 2147483648) as f64 * 3.7252902984619140625e-09
+}
+fn u64 key(f64 x) { if x != x { 0x7ff8000000000000 } else { bits(x) } }
+fn u64 key32(f32 x) {
+    u32 u = bitcast(x);
+    if x != x { 0x7fc00000 } else { u as u64 }
+}
+fn show(*u8 name, u64 h) {
+    put(name);
+    putc(' ');
+    printf("%d\n", h as i64);
+}
+
+const [24]fn f64(f64) F1 = [sin, cos, tan, asin, acos, atan, exp, expm1, log, log2, log10, log1p, cbrt, sinh, cosh, tanh,
+    asinh, acosh, atanh, floor, ceil, trunc, round, rint];
+const [24]*u8 N1 = ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "expm1", "log", "log2", "log10", "log1p", "cbrt",
+    "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "floor", "ceil", "trunc", "round", "rint"];
+const [7]fn f64(f64, f64) F2 = [pow, atan2, hypot, fmod, remainder, copysign, nextafter];
+const [7]*u8 N2 = ["pow", "atan2", "hypot", "fmod", "remainder", "copysign", "nextafter"];
+const [12]fn f32(f32) F1F = [sinf, cosf, tanf, expf, logf, log2f, cbrtf, tanhf, floorf, ceilf, roundf, rintf];
+const [12]*u8 N1F = ["sinf", "cosf", "tanf", "expf", "logf", "log2f", "cbrtf", "tanhf", "floorf", "ceilf", "roundf", "rintf"];
+
+fn main() {
+    for (isize k = 0; k < 24; k += 1) {
+        Rand r(12345);
+        u64 h = 0;
+        for (isize i = 0; i < 64 + NRAND; i += 1) { h = h * 31 + key(F1[k](input(i, &r))); }
+        show(N1[k], h);
+    }
+    for (isize k = 0; k < 7; k += 1) {
+        Rand r(777);
+        u64 h = 0;
+        for (isize i = 0; i < 64; i += 1) {
+            for (isize j = 0; j < 64; j += 1) { h = h * 31 + key(F2[k](input(i, &r), input(j, &r))); }
+        }
+        for (isize i = 0; i < NRAND; i += 1) {
+            f64 x = input(64 + i, &r);
+            h = h * 31 + key(F2[k](x, input(64 + i / 2, &r)));
+        }
+        show(N2[k], h);
+    }
+    for (isize k = 0; k < 12; k += 1) {
+        Rand r(4242);
+        u64 h = 0;
+        for (isize i = 0; i < 64 + NRAND; i += 1) { h = h * 31 + key32(F1F[k](input(i, &r) as f32)); }
+        show(N1F[k], h);
+    }
+    // the functions of several results or integer arguments, classification
+    Rand r(99);
+    u64 h = 0;
+    for (isize i = 0; i < 64 + NRAND; i += 1) {
+        f64 x = input(i, &r);
+        f64 y = input(64 + i, &r);
+        i32 q;
+        f64 m = remquo(x, y, &q);
+        h = h * 31 + key(m) + (q & 7) as u64;
+        m = frexp(x, &q);
+        h = h * 31 + key(m) + if isfinite(x) { q as u64 } else { 0 };
+        f64 ip;
+        m = modf(x, &ip);
+        h = h * 31 + key(m) + key(ip) * 3;
+        h = h * 31 + key(ldexp(x, (i % 4400 - 2200) as i32));
+        h = h * 31 + isnan(x) as u64 + isinf(x) as u64 * 2 + isfinite(x) as u64 * 4 + signbit(x) as u64 * 8;
+    }
+    show("remquo, frexp, modf, ldexp, classify", h);
+}

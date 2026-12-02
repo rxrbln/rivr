@@ -436,10 +436,11 @@ struct Sel : ISel {
       put(mI(GETFSIG, v(i), t, 0));
       break;
     }
-    // registers hold any float exactly: only narrowing rounds
+    // registers hold any float exactly: narrowing rounds, widening is
+    // fnorm.d for the f32 denormals that ldfs and setf.s leave unnormalized
+    // (getf.d of those gives no double)
     case ::Op::FConv:
-      if (i->ty == IT_F32) fma(FMA, v(i), reg(a), F1, F0, PC_S);
-      else put(mov(v(i), reg(a)));
+      fma(FMA, v(i), reg(a), F1, F0, i->ty == IT_F32 ? PC_S : PC_D);
       break;
     default: fatal("internal: bad float operation");
     }

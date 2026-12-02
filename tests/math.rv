@@ -13,14 +13,14 @@ fn main() {
     u64 h = 0;
     isize i;
     for (i = 0; i < 24; i += 1) {
-        printf("%d\n", bits(rv_sin(x[i])) as i64);
-        h = h * 31 + bits(rv_cos(x[i]));
+        printf("%d\n", bits(sin(x[i])) as i64);
+        h = h * 31 + bits(cos(x[i]));
     }
     // a sweep over [-50, 50] and over 2^k * pi/2 neighbours
-    for (i = -5000; i <= 5000; i += 1) { h = h * 31 + bits(rv_sin(i as f64 * 0.01)) + bits(rv_cos(i as f64 * 0.0137)); }
+    for (i = -5000; i <= 5000; i += 1) { h = h * 31 + bits(sin(i as f64 * 0.01)) + bits(cos(i as f64 * 0.0137)); }
     for (i = 1; i < 1000; i += 1) {
         f64 v = i as f64 * 1.5707963267948966;
-        h = h * 31 + bits(rv_sin(v)) + bits(rv_cos(v)) * 3;
+        h = h * 31 + bits(sin(v)) + bits(cos(v)) * 3;
     }
     printf("%d\n", h as i64);
 }

@@ -1181,6 +1181,50 @@ Working end to end on all targets:
   MIPS `mipsflags.rv`, SPARC `sparcflags.rv`, PA-RISC in `hppa.rv`); addresses the kernel
   returns become pointers through `usize`. System calls return `-errno` on
   every target.
+- The math library `tests/lib/math.rv` (1400 lines, 31 KB of x86-64
+  code, its only table Payne-Hanek's 2/pi bits): C99's double functions
+  under their C names, ported as they are from freely licensed C, each
+  function naming its source: fdlibm 5.3 (`sin`, `cos`, the existing
+  port), FreeBSD's msun (fdlibm's successor, as in Firefox's
+  `modules/fdlibm`: `exp`, `log`, `log2`, `pow`) and musl 1.2.6 (MIT;
+  FreeBSD's code restyled where it came from there: `tan`, `asin`,
+  `acos`, `atan`, `atan2`, `expm1`, `log1p`, `log10`, `cbrt`, `hypot`,
+  `fmod`, `remquo`, `remainder`, `scalbn`, `ldexp`, `frexp`, `modf`,
+  `nextafter`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`).
+  `floor`, `ceil`, `trunc`, `round`, `rint` and `nearbyint` round the
+  significand as an integer (one routine of four modes),
+  `fabs`, `copysign`, `signbit`, `isnan`, `isinf` and `isfinite` work on
+  the bits, `sqrt` is the builtin. The f32 forms (`sinf` .. `tanhf`, 30)
+  round the double function's result once: exact where it is, else
+  faithful. Results are those of rounding to nearest; there is no fenv, so
+  no exception flags. Out arguments are pointers as in C (`frexp(x, &e)`).
+  One change to the sources: fdlibm's `pow` for |y| > 2^31 with |1 - x| <=
+  2^-20 multiplies x - 1 (up to 33 bits) by a 24-bit head of 1/ln2, which
+  rounds and costs up to hundreds of ulps
+  (`pow(0x1.00000307eec25p+0, -0x1.c62d094725432p+31)` was 626 ulp off);
+  a 20-bit head makes the product exact. `make ulp` (`tests/libm/ulp.sh`,
+  `TARGET=i386` for the x87 code, `OPT`, `FLAGS`) links the library as an
+  object, its symbols prefixed `rv_` by `llvm-objcopy`, with
+  `tests/libm/ulp.cc`, which measures each function against the host's
+  long double libm (the f32 forms against the double one) over special
+  values, any bits, log-uniform and function specific sweeps (pow's y for
+  results across the range, x near 1, negative x with integers, C99
+  F.9.4.4's cases) and checks the exact functions against the host's bit
+  for bit. Maximal errors in ulps, x86-64 at `-O2`, 1 to 2 million
+  arguments each (i386's x87 code, `-O0` and code without target features
+  give the same bits): `sin` 0.825, `cos` 0.836, `tan` 0.836, `asin` 0.846, `acos`
+  0.888, `atan` 0.762, `atan2` 1.330, `exp` 0.862, `expm1` 0.806, `log`
+  0.890, `log2` 0.733, `log10` 0.680, `log1p` 0.786, `pow` 0.823, `cbrt`
+  0.666, `hypot` 1.014, `sinh` 1.637, `cosh` 1.252, `tanh` 2.045, `asinh`
+  1.538, `acosh` 1.947, `atanh` 1.583; the f32 forms 0.5; the others
+  exact. Those above 1 ulp round an intermediate by design (the quotient
+  y / x, the sum under `sqrt`, `expm1` or `log1p` in musl's hyperbolics,
+  which it documents with up to 2 ulp); the musl ports give musl's C bits
+  for 2 million arguments each, `exp`, `log`, `log2`, `tan` and `pow`
+  (outside the changed branch) FreeBSD's. `tests/mathlib.rv` checks the
+  bits of every function on every target. Public functions are global
+  symbols: C linked with a library object gets rivr's `sin` instead of
+  libm's (SciMark's C FFT in `make bench` too).
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any
@@ -1454,7 +1498,9 @@ IA-64 backend:
   from the word doubled by `dep.z` and `shrp`, then `shr.u`; `FMin`/`FMax` by
   `fmin`/`fmax` (the same `a < b ? a : b`), byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
-  `cmp4` for 32-bit compares. Loads and stores at a pointer that is
+  `cmp4` for 32-bit compares, f32 to f64 conversion by `fnorm.d` (`ldfs` and
+  `setf.s` leave f32 denormals unnormalized, which `getf.d` misreads). Loads
+  and stores at a pointer that is
   incremented by up to 9 bits after them in their block post-increment
   it (`ld8 r=[p],8`), the last access of the pointer taking the step. Inner
   loops of the counted loop pass (`FT_CLOOP`) end in `br.cloop`, with
@@ -2800,6 +2846,7 @@ build/rivr -shared lib.rv -o libx.so && cc main.c -L. -lx -Wl,-rpath,.   # share
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
+make ulp              # the math library's errors in ulps against the host's libm (TARGET=i386: x87)
 make bench            # SHA-256 against C and OpenSSL, Dhrystone and the kernels against gcc and tcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
@@ -5010,8 +5057,9 @@ fn i64 main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
+| `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
 | `tests/pa-roundtrip.sh` | PA-RISC encodings checked against GNU objdump and as |
 | `tests/avrrun.cc`, `tests/avr.tests` | The AVR test runner under qemu-system-avr (exit code from USART1), the programs avr runs |
