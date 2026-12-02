@@ -1223,8 +1223,11 @@ Working end to end on all targets:
   for 2 million arguments each, `exp`, `log`, `log2`, `tan` and `pow`
   (outside the changed branch) FreeBSD's. `tests/mathlib.rv` checks the
   bits of every function on every target. Public functions are global
-  symbols: C linked with a library object gets rivr's `sin` instead of
-  libm's (SciMark's C FFT in `make bench` too).
+  symbols under their C names: C linked with a library object gets
+  rivr's `sin` instead of libm's. The benchmarks keep the C side on libm:
+  `tests/bench/libsyms.sh` makes the public functions of a suite's `needs:`
+  libraries local symbols of its rivr objects (`llvm-objcopy
+  --localize-symbol`), so SciMark's C FFT calls libm's `sin`.
 - Static executables and JIT are two outputs of one pipeline. `compile()`
   (`comp/compile.cc`) produces machine code, read-only data and
   relocations in memory. `link()` (`codegen/link.cc`) places them at any

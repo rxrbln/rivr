@@ -41,6 +41,7 @@ for S in $SUITES; do
 		$RIVR $OPT --no-feature vec -c $src -o $D/$S/rivr-scalar.o || exit 1
 		$RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1
 		for e in $X; do $RIVR $OPT --target-ext $e -c $src -o $D/$S/rivr-$e.o || exit 1; done
+		tests/bench/libsyms.sh $S $D/$S/rivr-*.o || exit 1
 		objs=$D/$S
 	else
 		objs=$RIVR_OBJ_DIR/$S
