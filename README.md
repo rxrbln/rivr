@@ -3508,80 +3508,256 @@ unwind entries into `.eh_frame` instead of the RELA addends, so every
 entry pointed at the start of `.text` and `ld` refused the overlap (T2's
 package carries the fix, `eh-frame-rela.patch`); the benchmarks build tcc's
 objects with `-fno-asynchronous-unwind-tables`, so they link with either.
-One run each on the Ryzen 9 9950X3D (gcc 16.1, clang 23.1.2 by
-`CC=clang CXX=clang++`, tcc 0.9.27-32b5977), the scalar builds (`-O2`
-without vectorization; SHA-256's C build is plain `-O2`, its round
-function stays scalar) against tcc:
+Best of three runs of each script with gcc and three with clang as `CC`
+(`CXX=clang++`) on the Ryzen 9 9950X3D at be7aa1a, pinned (`PIN=6`; two
+emulators ran on other cores), gcc 16.1, clang 23.1.2, tcc 0.9.27-32b5977:
+the scalar builds (`-O2` without vectorization; SHA-256's C build is plain
+`-O2`, its round function stays scalar) against tcc. The rivr rows are the
+best of six runs; between those runs they differ by 2.7% on average
+(lowest to highest), the vector rows by up to 19% (AVX-512 `rgba-y`).
+tcc's Dhrystone is the gcc session's run (the clang session's ran during
+a compile on all cores: 14494).
 
 | Ryzen 9 9950X3D | rivr `-O2` | gcc `-O2` | clang `-O2` | tcc | rivr vs tcc | gcc vs tcc | clang vs tcc |
 |-----------------|-----------:|----------:|------------:|----:|------------:|-----------:|-------------:|
-| SHA-256 (MB/s) | 414.2 | 434.9 | 447.4 | 87.4 | 4.74x | 4.98x | 5.12x |
-| Dhrystone (DMIPS) | 167758 | 64477 | 166642 | 18683 | 8.98x | 3.45x | 8.92x |
-| UTF-8 ascii (MB/s) | 5356 | 5365 | 5323 | 2420 | 2.21x | 2.22x | 2.20x |
-| UTF-8 count | 3341 | 3456 | 6195 | 1332 | 2.51x | 2.59x | 4.65x |
-| UTF-8 lead | 4637 | 4599 | 6169 | 1758 | 2.64x | 2.62x | 3.51x |
-| UTF-8 latin1 | 5340 | 5322 | 9993 | 1862 | 2.87x | 2.86x | 5.37x |
-| UTF-8 valid ASCII | 5355 | 5348 | 5313 | 2566 | 2.09x | 2.08x | 2.07x |
-| UTF-8 valid mixed | 554 | 498 | 550 | 353 | 1.57x | 1.41x | 1.56x |
-| Adler-32 bytes (MB/s) | 5198 | 5168 | 5324 | 1614 | 3.22x | 3.20x | 3.30x |
-| Adler-32 sums | 2736 | 3135 | 4786 | 1049 | 2.61x | 2.99x | 4.56x |
-| image rgba-y (Mpixel/s) | 1692 | 2140 | 1746 | 592 | 2.86x | 3.61x | 2.95x |
-| image planar-y | 1956 | 2076 | 1900 | 975 | 2.01x | 2.13x | 1.95x |
-| image ycbcr | 663 | 797 | 778 | 354 | 1.87x | 2.25x | 2.20x |
-| image blend | 1728 | 1711 | 1687 | 758 | 2.28x | 2.26x | 2.23x |
-| image adds | 3188 | 3523 | 4402 | 250 | 12.75x | 14.09x | 17.61x |
-| image thresh | 3644 | 4439 | 5314 | 312 | 11.68x | 14.23x | 17.03x |
-| image blur | 1104 | 1565 | 1589 | 444 | 2.49x | 3.52x | 3.58x |
-| image sobel | 648 | 885 | 401 | 126 | 5.14x | 7.02x | 3.18x |
-| LINPACK 100 (MFLOPS) | 8395 | 8692 | 9360 | 1844 | 4.55x | 4.71x | 5.08x |
-| LINPACK 100 unrolled | 8291 | 9416 | 8886 | 2452 | 3.38x | 3.84x | 3.62x |
-| LINPACK 500 | 8777 | 8922 | 9284 | 2173 | 4.04x | 4.11x | 4.27x |
-| LINPACK 500 unrolled | 9292 | 9641 | 9208 | 2685 | 3.46x | 3.59x | 3.43x |
-| SciMark FFT (MFLOPS) | 4227 | 4481 | 4482 | 1265 | 3.34x | 3.54x | 3.54x |
-| SciMark SOR | 1982 | 1985 | 3904 | 1736 | 1.14x | 1.14x | 2.25x |
-| SciMark Monte Carlo | 1406 | 1943 | 2109 | 294 | 4.78x | 6.61x | 7.17x |
-| SciMark sparse | 7062 | 7087 | 8421 | 1644 | 4.30x | 4.31x | 5.12x |
-| SciMark LU | 8739 | 8766 | 8263 | 2446 | 3.57x | 3.58x | 3.38x |
-| SciMark composite | 4683 | 4853 | 5436 | 1477 | 3.17x | 3.29x | 3.68x |
-| CoreMark workloads (iter/s) | 50798 | 55204 | 62977 | 14616 | 3.48x | 3.78x | 4.31x |
+| SHA-256 (MB/s) | 421.4 | 438.8 | 461.8 | 88.2 | 4.78x | 4.98x | 5.24x |
+| Dhrystone (DMIPS) | 168184 | 64347 | 169086 | 18759 | 8.97x | 3.43x | 9.01x |
+| UTF-8 ascii (MB/s) | 5364 | 5390 | 5367 | 2597 | 2.07x | 2.08x | 2.07x |
+| UTF-8 count | 3360 | 3477 | 6225 | 1706 | 1.97x | 2.04x | 3.65x |
+| UTF-8 lead | 4647 | 4613 | 5362 | 1868 | 2.49x | 2.47x | 2.87x |
+| UTF-8 latin1 | 5413 | 5361 | 10051 | 1865 | 2.90x | 2.87x | 5.39x |
+| UTF-8 valid ASCII | 5378 | 5381 | 5371 | 2576 | 2.09x | 2.09x | 2.09x |
+| UTF-8 valid mixed | 564 | 557 | 556 | 375 | 1.50x | 1.49x | 1.48x |
+| Adler-32 bytes (MB/s) | 5242 | 5265 | 5346 | 1657 | 3.16x | 3.18x | 3.23x |
+| Adler-32 sums | 2780 | 3202 | 4796 | 1072 | 2.59x | 2.99x | 4.47x |
+| image rgba-y (Mpixel/s) | 1820 | 2236 | 1764 | 760 | 2.39x | 2.94x | 2.32x |
+| image planar-y | 2012 | 2202 | 1906 | 985 | 2.04x | 2.24x | 1.94x |
+| image ycbcr | 744 | 839 | 780 | 400 | 1.86x | 2.10x | 1.95x |
+| image blend | 1836 | 1804 | 1711 | 774 | 2.37x | 2.33x | 2.21x |
+| image adds | 3351 | 3761 | 4502 | 250 | 13.40x | 15.04x | 18.01x |
+| image thresh | 3807 | 4685 | 5626 | 313 | 12.16x | 14.97x | 17.97x |
+| image blur | 1514 | 1637 | 1337 | 485 | 3.12x | 3.38x | 2.76x |
+| image sobel | 768 | 921 | 379 | 127 | 6.05x | 7.25x | 2.98x |
+| LINPACK 100 (MFLOPS) | 8392 | 8699 | 9395 | 1875 | 4.48x | 4.64x | 5.01x |
+| LINPACK 100 unrolled | 8321 | 9471 | 8912 | 2432 | 3.42x | 3.89x | 3.66x |
+| LINPACK 500 | 8765 | 8898 | 9326 | 2204 | 3.98x | 4.04x | 4.23x |
+| LINPACK 500 unrolled | 9363 | 9600 | 9164 | 2700 | 3.47x | 3.56x | 3.39x |
+| SciMark FFT (MFLOPS) | 4331 | 4561 | 4419 | 1264 | 3.43x | 3.61x | 3.50x |
+| SciMark SOR | 1992 | 1994 | 3933 | 1750 | 1.14x | 1.14x | 2.25x |
+| SciMark Monte Carlo | 1410 | 1951 | 2125 | 301 | 4.68x | 6.48x | 7.06x |
+| SciMark sparse | 7281 | 7084 | 8534 | 1644 | 4.43x | 4.31x | 5.19x |
+| SciMark LU | 8878 | 8746 | 9250 | 2438 | 3.64x | 3.59x | 3.79x |
+| SciMark composite | 4770 | 4866 | 5649 | 1477 | 3.23x | 3.29x | 3.82x |
 
 Over the 27 rows without Dhrystone and the composite, in the geometric
-mean, rivr's scalar code runs at 3.22x of tcc's, gcc's at 3.50x and
-clang's at 3.82x: rivr at 0.92x of gcc and 0.84x of clang. tcc keeps
+mean, rivr's scalar code runs at 3.22x of tcc's, gcc's at 3.44x and
+clang's at 3.67x: rivr at 0.94x of gcc and 0.88x of clang (0.92x and 0.84x
+in single runs before e1de08a and 4dfce73), against the faster of the two
+per row at 0.82x. The vector builds over the 26 kernel rows: rivr's SSE2
+build at 1.70x of gcc `-O2` (T2's gcc targets `nocona`, SSE3, and its
+`-O2` vectorizer is cheap) and 0.91x of clang `-O2`; the better of rivr's
+AVX2 and AVX-512 builds at 0.76x of gcc and 1.06x of clang
+`-O3 -march=native`, 0.69x of the faster per row. tcc keeps
 values in memory between statements and branches on every `if` (no
 selects: `adds` and `thresh` branch per pixel on random data). clang's
 scalar code unrolls the byte loops (UTF-8 `count`, `lead`, `latin1`,
-Adler-32 `sums`) and runs SOR at twice the others with `mulsd` and
-`addsd` only; its Sobel runs at 0.45x of gcc's. Dhrystone's rivr row
+Adler-32 `sums`) and runs SOR at twice the others, its `Gi[j]` kept in
+registers; its Sobel runs at 0.41x of gcc's. Dhrystone's rivr row
 includes its compile-time evaluation, as does clang's (gcc `-O2
--fno-inline` makes 50116 DMIPS, 2.68x tcc). With vectorization, clang
-`-O2` runs SciMark's Monte Carlo at 529 MFLOPS, a quarter of its scalar
+-fno-inline` makes 51294 DMIPS, 2.73x tcc). With vectorization, clang
+`-O2` runs SciMark's Monte Carlo at 538 MFLOPS, a quarter of its scalar
 build.
 
-### Where the scalar code loses
+### Where rivr loses
 
-Measured on the Ryzen 9 9950X3D (one kernel per driver, `perf stat`
-cycles, instructions, taken branches, store-to-load forwards; causes
-confirmed by editing rivr's assembly or source where marked), rivr
-`-O2 --no-feature vec` against gcc 16.1 and clang 23.1.2 scalar builds,
-the largest gaps first:
+Measured on the Ryzen 9 9950X3D at be7aa1a: `perf stat` cycles and
+instructions per element of single-kernel drivers (user mode, pinned to an
+idle core; the host ran an LTO build during most of the analysis, so
+cycles, not wall times, carry the comparisons), per-function counters from
+`perf record`, and the hot loops of rivr (`objdump -d` of `-c` objects)
+against gcc's and clang's. A cause counts as confirmed where rivr's code
+edited by hand (its disassembly reassembled and linked in place of the
+function) or a rivr source variant reaches the speed in the last column.
+Ratios are rivr against the faster C compiler of the row.
 
-| Kernel | rivr | best C | Measured cause | Generic fix |
-|--------|-----:|-------:|----------------|-------------|
-| SciMark SOR | 1982 | 3904 (clang) | `Gi[j]` stored and loaded again by the next iteration: 190M store-to-load forwards for 192M elements (clang 20K), 16.6 against 8.35 cycles per element | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994), LLVM's LoopLoadElimination |
-| SciMark Monte Carlo | 1406 | 2109 (clang) | 15.2 against 10.1 cycles per sample: phi copies at the loop head, `setae`/`cmovne` for `+ (c as i32)`, the `i32` index sign-extended twice and selected at 64 bits in `random_next`; clang's code by hand: 10.3 | 32-bit forms where demanded bits allow, flags of `x - 1` for `x == 0`, `adc`/`sbb` for adding a condition, phi copy coalescing |
-| CoreMark workloads | 50.6k | 63k (clang) | clang 23 turns the bitwise CRC into a 256-entry table (64% of the gap to it); the matrix sums accumulate in memory, gcc keeps them in registers (C's type rules) | CRC recognition (Sarwate, CACM 1988), register promotion of stored locations (Lo et al., PLDI 1998) with a runtime overlap check |
-| UTF-8 count / lead / latin1 | 3341 / 4637 / 5340 | 6195 / 6169 / 9993 (clang) | one taken branch per byte (clang 0.25: unrolled by 4); latin1 bound at one iteration per cycle | runtime unrolling with a remainder loop (Davidson, Jinturkar 1995) |
-| Adler-32 sums | 2736 | 4786 (clang) | 10.9 against 5.75 instructions per byte: a live-out copy in the loop, `p + i` not hoisted, `m - k` recomputed; clang unrolled | runtime unrolling, copy placement, invariant address terms hoisted |
-| image blur / sobel | 1499 / 760 (was 1104 / 648) | 1589 / 885 | fixed: `2 * x` stayed `mul const, x` (`imul $2`); constants of commutative operations now go to the right (+35%, +16%); Sobel reloads a spill per pixel | live-range splitting; constants to the right of compares |
-| image rgba-y / ycbcr | 1692 / 663 | 2140 / 797 | `base + ((i + c) << s)` not folded into displacements (`lea` per offset, -8% by hand); `imul $3` for an index, now `lea` (ycbcr +3%) | displacement folding in the address modes |
-| image thresh / adds | 3644 / 3188 | 5314 / 4402 (clang) | constants materialized per pixel, `cmov` of 255 and 0 where `sbb` does | invariant constants in the preheader, `select(c, -1, 0)` as `sbb` |
-| SciMark sparse | 7062 | 8421 (clang) | `row[r + 1]` loaded again as the next `row[r]`; clang's reuse in rivr's code by hand: -13.5% cycles, clang's speed | the same scalar replacement (here across a store that may alias: a check or a proof) |
-| LINPACK 100 unrolled | 8291 | 9416 (gcc) | `n % 4` by `idiv` (-3.5% of the solve with shifts: rivr divides by no constant without `idiv`), a float compare through `setcc`; gcc's clone for `incx = incy = 1` (inferred) | division by invariant integers (Granlund, Montgomery, PLDI 1994), branches on float compares, function specialization |
+Scalar builds (rivr `-O2 --no-feature vec` against `-O2` without
+vectorization), the largest gaps first:
 
-Not explained yet: 2.46M branch misses in rivr's SOR (gcc 54K, the same
-loop shape), the last 9% of `rgba-y`, CoreMark's state machine (+15% for
-clang). CRC recognition and type-based aliasing are decisions still open.
+| Row | rivr | best C | ratio | Measured cause | Confirmed by |
+|-----|-----:|-------:|------:|----------------|--------------|
+| SciMark SOR | 1992 | 3933 (clang) | 0.51 | `Gi[j]` and `Gi[j - 1]` stored and loaded again by the next iteration: 70 store-to-load forwards per 1000 instructions (gcc `-O2` with its vectorizer 0.1); 16.6 cycles per element against clang's 8.4 | the values carried in registers (source): 3876 MFLOPS, 1.95x (F1) |
+| UTF-8 count | 3360 | 6225 (clang) | 0.54 | one taken branch per byte; `(x & 0xc0) != 0x80` as `and`, `cmp`, `setne`, `movzx`, `lea` where clang compares the signed byte with -64 | unrolled by 4 (source): 1.725 to 1.333 cycles per byte (clang 1.144) (F4, F10) |
+| UTF-8 latin1 | 5413 | 10051 (clang) | 0.54 | one taken branch per element | unrolled by 4: 9522 MB/s, 1.76x (F4) |
+| Adler-32 sums | 2780 | 4796 (clang) | 0.58 | 10 instructions per byte: `m - k` recomputed (not strength-reduced), the live-out copy of `w` in the loop, no unrolling | unrolled by 4: 2.08 to 1.64 cycles per byte (clang 1.29) (F4, F9, F13) |
+| SciMark Monte Carlo | 1410 | 2125 (clang) | 0.66 | 15.3 cycles per sample (gcc 11.1, clang 10.2), 77 instructions (61, 54); a dependence chain through `k`: `if k < 0` as `test`+`cmovl` on the sign-extended `k` (`movslq`, `lea`, `movslq`) where gcc's `cmovs` uses the flags of the `sub`; `cvtsi2sd` without a dependency-breaking `xorps`, which chains every call to the previous sample's `x * x + y * y`; `under_curve += (c)` as `setae`, `movzx`, `test`, `cmovne`; `x` reloaded twice from its spill | step by step by hand: loop and `xorps` 13.9, `k` in 32 bits 12.6, `sub`/`cmovb` for the index wrap 12.3, `cmovs` on the flags of the `sub` 10.7 cycles per sample: 1.43x, ahead of gcc (F5) |
+| image thresh | 3807 | 5626 (clang) | 0.68 | 9 instructions per pixel (clang 4.75): 255 and 0 materialized per pixel, `cmov` where gcc uses `sbb`, no unrolling | constants hoisted 1.39 to 1.18, `cmp`+`sbb` 1.15 (gcc), unrolled by 4 0.86 cycles per pixel, ahead of clang (F11, F12, F4) |
+| image adds | 3351 | 4502 (clang) | 0.74 | constants per pixel, no carry idiom for the saturation, no unrolling; `cmova` (two flags) runs at half the throughput of `cmovb` on Zen 5 | 1.60 to 1.41 (hoisted, `cmovb`), unrolled by 4 1.10 cycles per pixel, ahead of clang (F11, F7, F4, F14) |
+| CoreMark workloads | 51179 | 66055 (clang) | 0.77 | the bitwise CRC (`crcu16`, about 200 instructions unrolled, 1915 of 10700 Mcycles) where clang 23 and gcc 16 use a 256-entry table; `matrix_*` sums accumulate in memory (`add %ebx,(%rsi,%r14,4)`); `calc_func` saves six callee-saved registers before its early return; the comparator of the merge sort called indirectly; outer-loop values reloaded inside the matrix loops, 879M taken branches against clang's 365M; the state machine front-end bound (43% of dispatch slots empty, clang 32%) | source variants, cumulative, in cycles: CRC table -14.4%, local matrix accumulator -1.5%, `calc_func` fast path split -1.4%, merge sort specialized -1.0%: 0.935x of clang (F15, F1, F18, F17) |
+| image rgba-y | 1820 | 2236 (gcc) | 0.81 | shared `i << 2` not folded into the addresses (`mov`, `shl` per pixel); gcc stores the high byte from `%dh` | folded by hand 2.97 to 2.68 cycles per pixel, +11%; gcc's own loop with `shr` in place of the `%dh` store runs 2.60 (F19, F20) |
+| image sobel | 768 | 921 (gcc) | 0.83 | a spill reloaded and two `$0xff` materialized per pixel; `abs` as `mov`, `neg`, `test`, `cmovl`; the clamp by `cmovl` | spill and constants hoisted 7.01 to 6.76, `abs` by the flags of `neg` and `cmovns` 5.67, clamp by `cmovb` 5.50 cycles per pixel, ahead of gcc (F11, F6, F7) |
+| SciMark sparse | 7281 | 8534 (clang) | 0.85 | `row[r + 1]` loaded again as the next `row[r]` (across the store to `y[r]`) | the reuse in the source: +14%, clang's speed; unrolling by 4 does not help rivr (F1) |
+| UTF-8 lead | 4647 | 5362 (clang) | 0.87 | one taken branch per byte | unrolled by 4: 6351 MB/s, 1.37x (F4) |
+| LINPACK 100 unrolled | 8321 | 9471 (gcc) | 0.88 | `n % 4` by `idiv` (and `n % 5`); `da == 0.0` through `setcc`; `dy[i]` addressed by index where gcc advances a pointer; no clone for `incx = incy = 1` (gcc's `.constprop`) | cumulative: clone +1.5%, `n & 3` +4%, `ucomisd`+`jp`/`je` +0.4-1.4%, pointer induction +3%: 0.955x of gcc; the rest is gcc inlining `idamax` into `dgefa` (F16, F21, F13, F17) |
+| image ycbcr | 744 | 839 (gcc) | 0.89 | `rgb[3 * i]` as an `lea` per pixel on every load's address | a pointer advanced by 3: 7.25 to 6.76 cycles per pixel, +7% (F13) |
+| SHA-256 | 421.4 | 461.8 (clang) | 0.91 | the round's adds in source order put `S1`, the last value computed, first: `S1 + hh`, `+ ch`, `+ K[i]`, `+ w[i]`, `+ d` is five dependent adds after `S1` (clang four); `Ch` and `Maj` in five and six operations where `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` take three and four | `t1 = (hh + K[i] + w[i] + ch) + S1` in the source: 1.11x, with the shorter `Ch` and `Maj` 1.15x (1.04x of clang); the shorter forms alone remove 5% of the instructions and no cycles (F2, F3) |
+| image blur | 1514 | 1637 (gcc) | 0.92 | one serial chain of eight `lea` | three short sums by hand: 3.56 to 3.21 cycles per pixel, ahead of gcc (F2) |
+| SciMark FFT | 4331 | 4561 (gcc) | 0.95 | 37% more instructions (4153M against 3037M; IPC 6.9 against 5.2, +3.6% cycles): `2 * (b + a)` indexes recomputed per iteration; `data[i]` reloaded after the stores to `data[j]` without a test that `j - i != 0` | not confirmed by experiment (F13) |
+
+Richards ties gcc and clang `-O2` (22.4 against 22.8 and 22.9 ms); clang's
+`-O3 -march=native` build (19.6 ms) owes its lead to the Zen 5 tuning, not
+the instruction set (`-march=x86-64-v3` gains nothing): it avoids indirect
+calls through memory, worth -22% to clang's own code, and rivr calls
+through registers already. rivr's scheduler loop stores `tcb` and loads it
+again, and keeps `st == S_WAITPKT` as a `sete`/`movzbl`/`test` value tested
+twice: the task in a local variable (source) takes -10% of the cycles (2.43G
+to 2.07G instructions), and `qpkt` inlined (`-O3`; its cost is above the
+`-O2` limit of 40) another -6%, ahead of clang `-O3 -march=native` (F22,
+F23).
+
+Vector builds: rivr `-O2` (SSE2) against gcc and clang `-O2` (T2's gcc
+defaults to `-march=nocona`, SSE3: its FFT uses `addsubpd`; against gcc
+`-O2 -march=x86-64` rivr's FFT runs at 0.95x), and the better of rivr's
+AVX2 and AVX-512 builds against `-O3 -march=native`:
+
+| Row | rivr | best C | ratio | Measured cause | Confirmed by |
+|-----|-----:|-------:|------:|----------------|--------------|
+| image ycbcr, native | 745 | 6879 (gcc) | 0.11 | not vectorized: the stride-3 group fails `groupsFit` (power-of-two structures only), on every x86 unit; gcc uses `vpermt2b` and `vpmulld` (7.24 against 0.77 cycles per pixel) | (F25) |
+| image adds, SSE2 | 12551 | 43396 (clang) | 0.29 | widened to `i16`, a compare and `xor`/`and`/`xor` select, five instructions to narrow, 8 pixels per block where clang uses `paddusb` | `paddusb` on 16 bytes by hand: 0.428 to 0.096 cycles per pixel, memory bound (F14) |
+| image blend, SSE2 | 1812 | 5474 (clang) | 0.33 | not vectorized: `a * x + (255 - a) * y + 128` needs 17 bits, so `i32` lanes, and SSE2 has no `i32` multiply | clang's mixed widths (`pmullw`, widening, `i32` adds) (F26, F27) |
+| UTF-8 count, native | 16906 | 50137 (clang) | 0.34 | eight bytes per vector in `i64` lanes (`vpmovzxbq`, `vpandq`, `vpcmpeqq`), `!=` as an equal mask, `not` (`vpternlogq`, `vpxorq`), negation (zero, `vpsubq`) and add; the all-ones and zero vectors rebuilt at every use; one accumulator through all four copies | by hand, cumulative, in cycles per byte: `vpcmpneqq` and `vpsubq` of the mask 0.341 to 0.305, four accumulators 0.218, the compare on the bytes before widening (`vpcmpgtb` with -65, F10) 0.144; clang 0.133: 2.37x (F28, F29, F10) |
+| LINPACK 500 / 100 unrolled, native | 9418 / 8436 | 26605 / 21093 (gcc) | 0.35 / 0.40 | the manually unrolled `daxpy`/`ddot` loops stay scalar: no SLP vectorizer | rivr's rolled loops reach 20.5k and 17k (an estimate of SLP's reach, 0.81-0.86x of gcc) (F30) |
+| image sobel, SSE2 | 763 | 2048 (clang) | 0.37 | not vectorized: register pressure (`feasible`); the budget is 8 vector registers and vector values cannot spill (12 or 14 stops in the allocator) | AVX2 with a budget of 12: 0.905 cycles per pixel, 7.8x (F24) |
+| UTF-8 ascii / valid ASCII, native | 76179 / 73236 | 201272 / 199543 (gcc) | 0.38 / 0.37 | the early-exit vector loop checks every 64-byte load for a page crossing and runs the last 63 bytes of each page as scalar steps (rivr starts at byte 1, so every load is misaligned; alignment alone does not matter) | the loop without the check: 0.0803 to 0.0370 cycles per byte, 2.17x, gcc 0.0363 (gcc peels to an aligned load) (F31) |
+| SciMark SOR, native | 1992 | 4663 (clang) | 0.43 | as in the scalar row (store-to-load forwarding); gcc and clang contract into FMA | scalar replacement by source: 16.57 to 8.42 cycles per element with AVX-512, gcc -O3 with FMA 7.08 (F1; FMA contraction is a language decision) |
+| image planar-y, SSE2 | 7205 | 15482 (clang) | 0.47 | splats of 77 and 150 rebuilt at every use (8-register budget), `pxor` zero per load, half vectors (`movsd`), narrowing by `psllw`/`psraw`/`packsswb` | budget 10: 0.741 to 0.505; full width with `punpck`, `packuswb` and hoisted splats: 0.344 cycles per pixel, clang's speed (F24, F26, F32) |
+| Adler-32 sums, SSE2 | 2778 | 5548 (clang) | 0.50 | not vectorized: no `i32` lane multiply in SSE2 (`pmulld` is SSE4.1) | `--target-ext sse4.1`: 2.08 to 0.725 cycles per byte (gcc -O2 1.14) (F27) |
+| image rgba-y, SSE2 | 1810 | 3342 (clang) | 0.54 | not vectorized: the RGBA group as `i32` lanes needs an `i32` multiply | `pmaddwd` on `(r, b)`/`(g, a)` pairs by hand: 0.514 cycles per pixel, 3.1x of clang (F26, F27) |
+| UTF-8 count, SSE2 | 3450 | 5489 (clang) | 0.63 | not vectorized: no `i64` lane compare (`pcmpeqq` is SSE4.1) | `--target-ext sse4.1`: 1.674 to 1.150 cycles per byte, gcc's (F10, F27) |
+| image blur, SSE2 | 4743 | 7298 (clang) | 0.65 | `pxor` zero per load, five-instruction narrowing, half width | zero hoisted 1.13 to 0.97, `packuswb` 0.90 cycles per pixel (F24, F32, F26) |
+| image sobel, native | 11950 | 18146 (gcc) | 0.66 | `abs` in seven instructions, the clamp in five | `vpabsw` 0.443 to 0.318, with `vpminsw` 0.269 cycles per pixel, ahead of gcc (F6) |
+| SciMark Monte Carlo, SSE2 and native | 1417 | 1947 (gcc) | 0.73 | not vectorized; the scalar causes (above) | (F5) |
+| Adler-32 sums, native | 33745 | 44852 (clang) | 0.75 | the four copies of the AVX-512 loop chain one accumulator per sum and step the multiplier vector `m - k` four times in series | four accumulators alone or split multipliers alone: under 5%; both: 0.176 to 0.122 cycles per byte, 1.44x, ahead of clang (0.135) (F28) |
+| CoreMark, native | 51440 | 68160 (clang) | 0.75 | scalar (above); clang's vector build gains 1.6% over its scalar one | |
+| SciMark FFT, native | 4272 | 5653 (clang) | 0.76 | no SLP of the complex `(re, im)` pairs (+23% for gcc, +7% for clang) and the scalar causes | not confirmed (F30) |
+
+AVX2 runs far behind AVX-512 on the image rows (rgba-y 4016 against
+23814, planar-y 3769 against 30518): the splat moves a word into a vector
+register with the legacy SSE `movd` between VEX instructions (`isel.cc`,
+the `MOVQ_XG` aux without `X_VEX`); `vmovd` takes planar-y from 1.418 to
+0.361 cycles per pixel (3.9x) and rgba-y from 1.337 to 0.846 (F33).
+Narrowing by `vextracti128`, four shifts and `vpacksswb` where the range
+allows `vpackuswb` costs planar-y another 29%. Two facts of Zen 5 measured
+on the way: `cmov` on two flags (`cmovl`, `cmovg`, `cmova`, `cmovle`) runs
+at half the throughput of the single-flag forms, and the scalar image loops
+are bound by the ALU scheduler, not the front end.
+
+The fixes, by measured gain over the rows they help and their estimated
+size (lines of C++, estimates from the code they would extend):
+
+| # | Fix | Lines | Rows (measured gain) |
+|---|-----|------:|----------------------|
+| F33 | VEX `vmovd` in the AVX splat | 1 | AVX2 planar-y 3.9x, rgba-y 1.6x |
+| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
+| F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) | 40-60 | UTF-8 ascii, valid ASCII 2.17x |
+| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) | 25-40 | Adler-32 sums native 1.44x, UTF-8 count native 1.40x |
+| F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
+| F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
+| F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
+| F5 | compare with 0 by the flags of the `sub` that computed it (LLVM's `optimizeCompareInstr`); `i32` arithmetic in 32-bit forms without sign extensions; a dependency-breaking `xorps` before `cvtsi2sd` and other partial register writes (LLVM's BreakFalseDeps); adding a condition by `setcc`+`add` or `adc`/`sbb` | 60-100 | Monte Carlo 1.43x |
+| F10 | masked compares as range compares (`(x & 0xc0) != 0x80` as the signed byte `>= -64`; LLVM InstCombine) and vector compares in the narrow type before widening | 30-60 | UTF-8 count native 1.51x (with F28), scalar count |
+| F29 | vector constants (all ones, zero) built once per loop, not at every use | 10-20 | part of UTF-8 count native |
+| F11 | constants hoisted out of loops, rematerialized only under pressure (Briggs, Cooper, Torczon, PLDI 1992; LLVM's MachineLICM) | 40-60 | thresh +18%, adds +13%, sobel +4% |
+| F12 | `sbb r, r` for `select(c, -1, 0)` (LLVM's X86 `SETCC_CARRY`) | 15-25 | thresh 1.18 to 1.15 cycles per pixel, gcc's |
+| F14 | saturating add as an IR op (LLVM `uadd.sat`): `paddusb`/`paddusw`, scalar `add`+`sbb`+`or`, a generic expansion | 60-80 | adds SSE2 4.5x, scalar +13% |
+| F6, F7 | integer `abs`/`min`/`max` as IR ops (`pabs`, `pminsw`, `vpabsw`; scalar `neg`+`cmovns`) and single-flag conditions (`S`/`NS`, `B`/`AE` for non-negative ranges) | 120-190 | sobel native 1.65x, scalar 1.27x |
+| F24 | vector spill slots and the real register budget (14 xmm, 16 ymm), splats and zeros hoisted | 40-80 | SSE2 planar-y +47%, sobel vectorized (AVX2 7.8x), blur |
+| F32 | narrowing by `packuswb`/`vpackuswb` where the range allows | 20-40 | SSE2 blur -8%, AVX2 planar-y -29%, blur -13% (cycles) |
+| F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
+| F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
+| F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) | 30-60 | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
+| F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two | 20-40 | LINPACK 100 unrolled +4% |
+| F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
+| F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) | 50-100 | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
+| F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
+| F17, F18 | function specialization on constant arguments (Callahan, Cooper, Kennedy, Torczon 1986); shrink-wrapping (Chow, PLDI 1988) | 300-400 | CoreMark 2.4%, LINPACK 1.5% |
+| F26, F27 | mixed-width vectors (LLVM's minimal bit widths, GCC's over-widening patterns); `i32` multiply on SSE2 by `pmuludq` or `pmaddwd` (operands under 2^15) | 280-450 | SSE2 blend 3x, rgba-y 3x, planar-y 2x, Adler-32 sums |
+| F25 | stride-3 interleaved groups by shuffles (Nuzman, Rosen, Zaks, PLDI 2006, generalized; `vpermt2b`) | 120-250 | ycbcr native 9.3x |
+| F30 | SLP vectorization (Larsen, Amarasinghe, PLDI 2000), or loop rerolling for LINPACK alone (200-300) | 600-1000 | LINPACK unrolled native about 2x, FFT native +7-23% |
+
+The previous entries of this section: SOR, Monte Carlo, CoreMark's CRC and
+matrix sums, UTF-8 and Adler-32 unrolling, rgba-y's address folding,
+thresh and adds constants, Sobel's spill and sparse's `row[r + 1]` still
+hold, with the numbers above; blur and Sobel's `imul $2` and ycbcr's
+`imul $3` stay fixed (blur 1104 to 1514, Sobel 648 to 768, ycbcr 663 to 744
+scalar). LINPACK's `idiv` measured +4% (was 3.5%). Explained since: SOR's
+2.46M branch misses are at gcc's level now (105K against 123K for 1000
+sweeps), CoreMark's state machine is front-end bound (above), and the
+last 9% of rgba-y is gcc's
+`%dh` store. One more finding: rivr vectorized at most one loop per
+function in probes with two independent loops (the main loop of a rolled
+`daxpy_ur` stayed scalar, its remainder loop was vectorized); the cause is
+not found yet.
+
+#### AMD FX-6100 (Bulldozer)
+
+The same suites on an AMD FX-6100 (Bulldozer, 3.3 GHz, SSE4.1, AVX and
+FMA4 without AVX2; T2 with gcc 16.2 and clang 23.1.1) by
+`REMOTE=root@192.168.1.112 PIN=2 EXTS="sse4.1 avx" make bench`, best of
+three runs with gcc and two with clang (`perf stat` and experiments on CPU
+4, another module; the runs overlapped those, so the best of them counts):
+the scalar builds, rivr against gcc and clang `-O2` without vectorization:
+
+| FX-6100 | rivr | gcc | clang | vs gcc | vs clang |
+|---------|-----:|----:|------:|-------:|---------:|
+| SHA-256 (MB/s) | 101.9 | 129.9 | 120.8 | 0.78x | 0.84x |
+| Dhrystone (DMIPS) | 56390 | 19669 | 43219 | 2.87x | 1.30x |
+| UTF-8 ascii (MB/s) | 1372 | 972 | 1018 | 1.41x | 1.35x |
+| UTF-8 count | 1014 | 1063 | 1539 | 0.95x | 0.66x |
+| UTF-8 lead | 1198 | 1178 | 1241 | 1.02x | 0.97x |
+| UTF-8 latin1 | 1271 | 1883 | 2463 | 0.67x | 0.52x |
+| UTF-8 valid ASCII | 983 | 1296 | 1073 | 0.76x | 0.92x |
+| UTF-8 valid mixed | 278 | 279 | 268 | 1.00x | 1.04x |
+| Adler-32 bytes (MB/s) | 1282 | 1927 | 2766 | 0.67x | 0.46x |
+| Adler-32 sums | 782 | 1006 | 1426 | 0.78x | 0.55x |
+| image rgba-y (Mpixel/s) | 490 | 506 | 488 | 0.97x | 1.00x |
+| image planar-y | 432 | 503 | 504 | 0.86x | 0.86x |
+| image ycbcr | 212 | 216 | 208 | 0.98x | 1.02x |
+| image blend | 378 | 473 | 357 | 0.80x | 1.06x |
+| image adds | 713 | 876 | 1087 | 0.81x | 0.66x |
+| image thresh | 965 | 1481 | 1703 | 0.65x | 0.57x |
+| image blur | 328 | 371 | 387 | 0.88x | 0.85x |
+| image sobel | 180 | 222 | 149 | 0.81x | 1.21x |
+| LINPACK 100 (MFLOPS) | 1624 | 2184 | 2228 | 0.74x | 0.73x |
+| LINPACK 100 unrolled | 1956 | 2243 | 2241 | 0.87x | 0.87x |
+| LINPACK 500 | 1913 | 2583 | 2685 | 0.74x | 0.71x |
+| LINPACK 500 unrolled | 2558 | 2581 | 2654 | 0.99x | 0.96x |
+| SciMark FFT (MFLOPS) | 525 | 534 | 508 | 0.98x | 1.03x |
+| SciMark SOR | 716 | 717 | 1164 | 1.00x | 0.62x |
+| SciMark Monte Carlo | 318 | 339 | 333 | 0.94x | 0.95x |
+| SciMark sparse | 1336 | 1632 | 1590 | 0.82x | 0.84x |
+| SciMark LU | 1658 | 2174 | 2011 | 0.76x | 0.82x |
+| SciMark composite | 910 | 1058 | 1121 | 0.86x | 0.81x |
+| CoreMark workloads (iter/s) | 14527 | 16443 | 18118 | 0.88x | 0.80x |
+| Richards (ms) | 86.5 | 61.6 | 67.6 | 0.71x | 0.78x |
+
+In the geometric mean of the 27 rows without Dhrystone, Richards and the
+composite, rivr runs at 0.86x of gcc and 0.82x of clang on the FX (0.94x
+and 0.88x on the Zen 5). Rows that tie gcc on the Zen lose on the FX;
+measured causes:
+
+| Rows | Measured cause | Confirmed by | Fix |
+|------|----------------|--------------|-----|
+| UTF-8 latin1 0.67, valid ASCII 0.76, LINPACK 100 0.74 and 500 0.74, sparse 0.82 | loop heads not aligned: latin1's 19-byte loop at offset 0x11 crosses a 16-byte fetch block (the module's two cores share the 32-byte fetch); gcc aligns its loops | latin1 by hand at 32 bytes: 3.25 to 2.23 cycles per byte, gcc's 2.20; a rivr build with `loopAlign()` 32: latin1 +45%, ascii +35-50%, LINPACK 100 +17-26%, 500 +20-28%, sparse +7-21%; the same build on the Zen 5 loses (UTF-8 count -18%, thresh -32%, blur -12%) | F8 |
+| Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 |
+| thresh 0.65, adds 0.81, sobel 0.81, blend 0.80 | instructions per pixel: thresh 1931M against 1262M at the same IPC (2.21, 2.24) | (on the Zen 5: F11, F12, F14, F6, F4) | F11, F12, F14, F6 |
+| Richards 0.71 | 32% more instructions (2443M against about 1853M) at the same IPC (1.18) | the task in a local variable (F22): 91.7 to 82.9 ms, -10% | F22, F23 |
+| SHA-256 0.78 | 14% more instructions (29.1G against 25.5G per run) and IPC 1.84 against 2.07; the moves per round are the same (18 of 50 against gcc's 19 of 48), `lea` as `add` changes nothing | reassociation and the shorter `Ch`/`Maj` (F2, F3): 0.79x to 0.83-0.87x | F2, F3; the rest open (a spill reloaded per round) |
+| SciMark LU 0.76 | the same instructions as gcc (2812M, 2785M), IPC 1.79 against 2.33 | loop alignment and registers without REX prefixes in the inner loop: no change | not explained |
+
+Moves are thus one cause on the FX (Adler-32 bytes), not the general one:
+the larger causes are fetch alignment and instruction count, which the
+Zen 5's wider core (six ALUs, an op cache) hides. Monte Carlo, which loses
+on the Zen, runs at 0.94x of gcc on the FX.
 
 `compile_flags.txt` gives clangd and other editor tooling the include paths.
 
