@@ -77,7 +77,8 @@ void Emitter::run() {
   head.resize(nb);
   head.fill(0);
   // -Os: no padding, functions at the instruction alignment
-  u32 la = f.size ? 0 : loopAlign(), ll = f.size ? 0 : loopLine();
+  u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign : loopAlign(), ll = f.size ? 0 : loopLine();
+  u32 lp = f.loopAlign ? f.loopPad : loopPad();
   // a loop's last block: the latest block branching back to its head
   Vec<u32> last;
   last.resize(nb);
@@ -122,7 +123,7 @@ void Emitter::run() {
       pad[b] = 0;
       if (head[b] && b && la) {
         u32 p = (la - pos % la) % la;
-        if (p <= loopPad()) pad[b] = p;
+        if (p <= lp) pad[b] = p;
       }
       // the line placement settles in a few rounds, then stays
       if (inner[b] && round >= 8) pad[b] = old;

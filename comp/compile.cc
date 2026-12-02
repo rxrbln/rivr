@@ -294,6 +294,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;
     mf.level = (u8)opt.optLevel;
+    if (opt.cpu) { mf.loopAlign = opt.cpu->loopAlign; mf.loopPad = opt.cpu->loopPad; }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }

@@ -2538,6 +2538,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   pipelined, AltiVec simple 1, complex 3, float 4; R4000 loads 3 (two
   delay cycles), `mult` 12 of which 10 overlap, `div` 75, `add.d` 4, `mul.d`
   8, `div.d` 36.
+- Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
+  a multiple of `loopAlign` where that takes at most `loopPad` bytes of
+  the target's nops (the emitter's generic loop placement, which otherwise
+  takes the target's values: AArch64 32 and 28, none on x86). Set only
+  where the model's documentation gives it: i686 16 and 7 (the Pentium
+  Pro's loop entries at 16 bytes when less than 8 bytes away, Intel
+  Architecture Optimization Manual 242816-003, section 3.4.1). The
+  FX-6100 gains up to 45% from 32-byte loop heads where the Zen 5 loses up
+  to 32% (below), so the default stays unaligned; a Bulldozer model would
+  carry it, none is in the table yet.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its multiply
@@ -3753,7 +3763,7 @@ size (lines of C++, estimates from the code they would extend):
 | # | Fix | Lines | Rows (measured gain) |
 |---|-----|------:|----------------------|
 | F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
-| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
+| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table (mechanism done, `CpuModel::loopAlign`; open: the FX needs a Bulldozer model) | 5-10 (15) | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
 | F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where 16 registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
