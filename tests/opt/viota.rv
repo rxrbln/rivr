@@ -1,7 +1,7 @@
 // the counter as a lane value: lane j of a vector of elements i.. holds
 // i + j, in sums, products, logic, compares, stores and reductions, in
 // lanes of 8 to 64 bits, from any first index, at an invariant index offset
-// ir-target: x64
+// ir-target: x86-64
 // ir: vload
 fn f8(*u8 c, *u8 a, isize i0, isize n) {
     for (isize i = i0; i < n; i += 1) { c[i] = a[i] + i as u8 * 3; }
