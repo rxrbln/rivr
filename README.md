@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, bodies with branches predicated, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -562,10 +562,10 @@ Working end to end on all targets:
   copying them, the guard dominates the loop.
 - Loop vectorizer (`-O2`, `comp/vectorize.cc`): an element-wise loop
   `while i < n { ... c[i] = f(a[i], b[i]) ...; i += 1 }` becomes a vector
-  loop. Its body must be one block of loads and stores (8 to 64-bit
-  integers, or one of `f32` and `f64`), lane operations and the
-  increment, without calls; values carried between iterations only as
-  reductions (below). The IR has vector types and `VLen`, `VLoad`,
+  loop. Its body is one block, or several without cycles (predicated,
+  below), of loads and stores (8 to 64-bit integers, or one of `f32` and
+  `f64`), lane operations, branches and the increment, without calls;
+  values carried between iterations only as reductions (below). The IR has vector types and `VLen`, `VLoad`,
   `VStore`, `VSplat`, `VRed`, `VIota`. Lane
   operations are the scalar operations with a vector type. A target
   describes its vector unit (`VecUnit`): the width (fixed, or scalable for
@@ -614,11 +614,47 @@ Working end to end on all targets:
     Units: x86 `pcmpgt` (`pcmpgtq` from AVX2, AVX-512 through `k2`),
     NEON `cmgt`, SVE `cmpgt` into a predicate, RVV `vmslt.vv` and
     `vmerge`.
+  - Bodies with branches are predicated (Allen, Kennedy, Porterfield and
+    Warren, "Conversion of control dependence to data dependence", POPL
+    1983; block predicates as in Park and Schlansker, "On predicated
+    execution", HP Labs 1991; LLVM's VPlan today): the blocks from the
+    header's successor to the latch, at most 16, without cycles or other
+    exits, run for all lanes in reverse postorder, while the original
+    loop stays as it was (the remainder, and the loop where checks fail).
+    A block every path passes (a cut: without it the entry does not reach
+    the latch) has no mask, the others the OR of their incoming edges'
+    masks, an edge's mask its block's AND the branch condition's mask (a
+    compare's, or a value's nonzero lanes, with the exactness rules of
+    compares) or its complement, a switch's edges the equality masks of
+    its cases and the default where none holds. Phis of joins become
+    selects by their edges' masks (a chain for more edges), their interval
+    the union of their operands'. Operations under a mask are lane
+    operations, none traps. A load under a mask needs its location (array,
+    index term, displacement and size, or interleaved group) accessed on
+    every path; a location stored under a mask needs a store on every path
+    and no load of it: the values each lane's path stored last (selects by
+    the stores' block masks) are stored once, at the last store. Other
+    loads and stores keep the loop scalar (masked loads and stores of
+    AVX-512, SVE and RVV are a later extension). Reductions may update on
+    some paths only, through phis, selects (the scalar if-conversion's) and
+    extensions of one kind: each node of the chain carries what its paths
+    added, the identity (0, all ones for `&`) on the lanes that did not
+    update, and the root adds it to the accumulator (`tests/opt/vbranch.rv`).
+    A switch in the body gives joins of more edges. On x86 the eight
+    vector registers (`xmm6` to `xmm13`) keep larger predicated bodies
+    scalar below AVX-512. Blocks with vector accesses across the test
+    programs and suites (`--dump-ir`): x86-64 AVX2 2749 before, 2772 after;
+    arm64 2792, 2831 (`vselect`'s `pick`, `narrowacc`'s `count`, loops of
+    `viota`'s and `widen`'s `main`, the kernels of `vbranch`); the image
+    and UTF-8 suites compile to the same code as before.
   - Reductions: a header phi `r = r op x` (`+`, `-`, `^`, `|`, `&`, maybe
     under an extension) that feeds nothing else in the loop. Sums take
     lanes of the word, or at least of their extension or of the low bits
     their users read (the optimizer's demanded bits, `Inst::lowBits`; the
-    scalar result is modulo those), logic operations values that fit. Fixed width units
+    scalar result is modulo those), logic operations values that fit, an
+    `&` in narrower lanes also its initial value (lanes that never update
+    hold the identity of their width only; before, `u32 m = ~0; m &= x`
+    of 16-bit `x` returned `0xffff` for an empty loop). Fixed width units
     accumulate in lanes from the identity and combine them after the loop
     through a stack slot (AVX-512 then finishes with the scalar loop, not
     a masked vector); scalable units add a reduction of each vector to
@@ -694,7 +730,11 @@ Working end to end on all targets:
     (until this check, `a[i] = b[i]; c[i] = a[i + 1]` was vectorized with
     the load after the store). Arrays of different element sizes or
     strides must not overlap at all from the first index on, a group
-    checked as one range.
+    checked as one range. Distinct arrays checked at run time keep the
+    same rules: an access after the store in the vector body is checked
+    in both directions (before, `c[i] = 7; e[i] = d[i]` with `d = c + 1`
+    read the stored 7s), an access between the stores of a merged location
+    (its scalar order depends on the path) against any overlap.
   - Vector values have no spill slots yet, so the vectorizer limits the
     vector values live at once to the unit's registers. Where the splats
     of invariants exceed them, those used least are made at each use
