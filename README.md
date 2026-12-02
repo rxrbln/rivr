@@ -4488,21 +4488,27 @@ the `pub` functions and globals (and `main` if there is one) and needs no
 
 ## Core language v0
 
-Declarations are C-like, with the type first.
+Declarations are C-like, with the type first. STYLE.md is the style guide
+for rivr source (layout, declarations, names, comments).
 
 ```
 fn i64 fib(i64 n) {
-    if n < 2 { return n; }
-    return fib(n - 1) + fib(n - 2);
+    if n < 2 {
+        return n;
+    }
+    fib(n - 1) + fib(n - 2)
 }
 
 fn i64 main() {
     [16]u8 buf;                 // zero-initialized stack array
     const *u8 p = &buf[0];
     isize i = 0;
-    while i < 10 { p[i] = (i as u8) + '0'; i += 1; }
-    syscall(64, 1, p, 10);        // write(1, buf, 10) on rv64 and arm64
-    return fib(10);
+    while i < 10 {
+        p[i] = (i as u8) + '0';
+        i += 1;
+    }
+    syscall(64, 1, p, 10);      // write(1, buf, 10) on rv64 and arm64
+    fib(10)
 }
 ```
 
