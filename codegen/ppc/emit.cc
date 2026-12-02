@@ -7,7 +7,7 @@
 
 namespace ppc {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
   "add", "subf", "mulld", "divd", "divdu", "and", "or", "xor", "nor", "sld", "srd", "srad",
   "neg", "extsb", "extsh", "extsw", "addi", "andi.", "ori", "oris", "li", "lis",
   "sldi", "srdi", "sradi", "clrldi", "cmpd", "cmpld", "cmpdi", "cmpldi", "setcr", "isel",
@@ -23,10 +23,11 @@ static const char* names[OP_COUNT] = {
   "vmuluwm", "vslb", "vslh", "vslw", "vsld", "vsrb", "vsrh", "vsrw", "vsrd", "vsrab", "vsrah", "vsraw", "vsrad",
   "vrlb", "vrlh", "vrlw", "vrld", "vspltisb", "vspltish", "vspltisw", "vspltb", "vsplth", "vspltw",
   "lxvw4x", "lxvd2x", "stxvw4x", "stxvd2x", "xvaddsp", "xvsubsp", "xvmulsp", "xvdivsp", "xvadddp", "xvsubdp",
-  "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx", "vaddfp", "vsubfp", "vmaddfp", "vmladduhm",
-  "lab", "jr", "callr", "laf",
-  "mr", "la", "b", "bl", "blr", "entry", "fmr",
+  "xvmuldp", "xvdivdp", "xvnegsp", "xvnegdp", "xscvdpspn", "xscvspdpn", "xxspltw", "xxpermdi", "mtvsrwz", "lvx", "stvx", "vaddfp", "vsubfp", "vmaddfp", "vmladduhm",
+  "mr", "la", "b", "bl", "blr", "entry", "fmr", "lab", "jr", "callr", "laf",
 };
+
+static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
@@ -113,6 +114,67 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
   default: break;
+  }
+}
+
+// CR0 as the scheduler's implicit resource (compares, andi., setcr's cror;
+// isel and setcr read it); transfers and frame operations are barriers
+void PPC::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 CR0 = RES0;
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = st ? 0 : 1;
+    s.bytes = bytes;
+    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+  };
+  switch (m.op) {
+  case ADD: case SUBF: case AND: case OR: case XOR: case NOR: case NEG: case EXTSB: case EXTSH: case EXTSW:
+  case ADDI: case ORI: case ORIS: case XORIS: case LI: case LIS: case CLRLDI: case CLRLWI: case P_MV: case P_LA: case P_LAF:
+    s.cls = OC_ALU; break;
+  case ANDI: case CMPD: case CMPLD: case CMPDI: case CMPLDI: case CMPW: case CMPLW: case CMPWI: case CMPLWI:
+    s.cls = OC_ALU; s.defs.push(CR0); break;
+  case SETCR: s.cls = OC_ALU; s.uses.push(CR0); s.defs.push(CR0); break;
+  case ISEL: s.cls = OC_ALU; s.uses.push(CR0); break;
+  case BC: s.uses.push(CR0); break;
+  case SC: s.defs.push(CR0); break;
+  case SLD: case SRD: case SRAD: case SLDI: case SRDI: case SRADI: case SLW: case SRW: case SRAW: case SLWI: case SRWI:
+  case SRAWI: case ROTLW: case ROTLD: case ROTLWI: case ROTLDI:
+    s.cls = OC_SHIFT; break;
+  case MULLW: case MULHWU: s.cls = OC_MUL; break;
+  case MULLD: case MULHDU: s.cls = OC_MUL64; break;
+  case DIVW: case DIVWU: s.cls = OC_DIV; break;
+  case DIVD: case DIVDU: s.cls = OC_DIV64; break;
+  case LBZ: mem(OC_LOAD, false, 1); break;
+  case LHZ: case LHA: case LHBRX: mem(OC_LOAD, false, 2); break;
+  case LWZ: case LWA: case LWBRX: mem(OC_LOAD, false, 4); break;
+  case LD: case LDBRX: mem(OC_LOAD, false, 8); break;
+  case STB: mem(OC_STORE, true, 1); break;
+  case STH: case STHBRX: mem(OC_STORE, true, 2); break;
+  case STW: case STWBRX: case STFS: mem(OC_STORE, true, 4); break;
+  case STD: case STDBRX: case STFD: mem(OC_STORE, true, 8); break;
+  case LFS: mem(OC_FLOAD, false, 4); break;
+  case LFD: mem(OC_FLOAD, false, 8); break;
+  // lvx and stvx ignore the low address bits: their bytes are unknown
+  case LXVW4X: case LXVD2X: mem(OC_FLOAD, false, 16); break;
+  case LVX: mem(OC_FLOAD, false, 0); break;
+  case STXVW4X: case STXVD2X: mem(OC_STORE, true, 16); break;
+  case STVX: mem(OC_STORE, true, 0); break;
+  case FADD: case FSUB: case FNEG: case FABS: case FRSP: case FCFID: case FCTIDZ: case FCTIWZ: case P_FMV:
+    s.cls = OC_FADD; break;
+  case FCMPU: s.cls = OC_FADD; s.defs.push(CR0); break;
+  case FMUL: case FMADD: s.cls = OC_FMUL; break;
+  case FDIV: case FSQRT: case XVDIVSP: case XVDIVDP: s.cls = OC_FDIV; break;
+  case MTVSRD: case MFVSRD: case MTVSRWZ: case XVNEGSP: case XVNEGDP: case XSCVDPSPN: case XSCVSPDPN: case XXSPLTW:
+  case XXPERMDI: case VSPLTISB: case VSPLTISH: case VSPLTISW: case VSPLTB: case VSPLTH: case VSPLTW:
+    s.cls = OC_VALU; break;
+  case VMULUWM: case VMLADDUHM: s.cls = OC_VMUL; break;
+  case XVADDSP: case XVSUBSP: case XVMULSP: case XVADDDP: case XVSUBDP: case XVMULDP: case VADDFP: case VSUBFP: case VMADDFP:
+    s.cls = OC_VFP; break;
+  default:
+    if (m.op >= VADDUBM && m.op <= VRLD) s.cls = OC_VALU;
+    break;
   }
 }
 

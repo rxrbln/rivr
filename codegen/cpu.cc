@@ -1,0 +1,124 @@
+// rivr - CPU models: the ISA extensions they imply and their machine
+// description for the list scheduler
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/cpu.h"
+
+// Costs by OpClass: NONE, ALU, SHIFT, MUL, MUL64, DIV, DIV64, LOAD, FLOAD,
+// STORE, BRANCH, FADD, FMUL, FDIV, VALU, VMUL, VFP. A documented range
+// takes its upper end; {} where the CPU has no such unit.
+
+// Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1
+// and 10.3; FPU operations hold the integer unit for clocks minus their
+// concurrent execution; AGI: note 4 of the clock count assumptions
+enum { I4_IU = 1, I4_FPU = 2 };
+static const OpCost i486[OC_COUNT] = {
+  {}, {1, 1, 1, I4_IU}, {2, 2, 2, I4_IU}, {42, 42, 42, I4_IU}, {42, 42, 42, I4_IU}, {43, 43, 43, I4_IU}, {43, 43, 43, I4_IU},
+  {1, 1, 1, I4_IU}, {3, 3, 3, I4_IU}, {1, 1, 1, I4_IU}, {3, 3, 3, I4_IU},
+  {10, 10, 3, I4_FPU}, {16, 16, 3, I4_FPU}, {73, 73, 3, I4_FPU}, {}, {}, {},
+};
+
+// Pentium Pro: Intel Architecture MMX Technology Developer's Guide, table
+// 2-2 (P6-family execution units by port); division and branches from Agner
+// Fog's instruction tables (Pentium Pro, II and III)
+enum { P6_P0 = 1, P6_P1 = 2, P6_P2 = 4, P6_P34 = 8 };
+static const OpCost p6[OC_COUNT] = {
+  {}, {1, 1, 1, P6_P0 | P6_P1}, {1, 1, 1, P6_P0}, {4, 1, 1, P6_P0}, {4, 1, 1, P6_P0}, {39, 37, 1, P6_P0}, {39, 37, 1, P6_P0},
+  {3, 1, 1, P6_P2}, {3, 1, 1, P6_P2}, {1, 1, 1, P6_P34}, {1, 1, 1, P6_P1},
+  {3, 1, 1, P6_P0}, {5, 2, 1, P6_P0}, {38, 37, 1, P6_P0}, {1, 1, 1, P6_P0 | P6_P1}, {3, 1, 1, P6_P0}, {},
+};
+
+// Atom (Bonnell): Agner Fog's instruction tables (Intel Atom) and
+// microarchitecture manual, chapter 14: two ports, integer loads of one
+// cycle, three after a pointer was written, SSE loads four
+enum { AT_P0 = 1, AT_P1 = 2 };
+static const OpCost atom[OC_COUNT] = {
+  {}, {1, 1, 1, AT_P0 | AT_P1}, {1, 1, 1, AT_P0}, {5, 2, 1, AT_P0}, {13, 11, 1, AT_P0}, {61, 61, 1, AT_P0}, {207, 207, 1, AT_P0},
+  {1, 1, 1, AT_P0}, {4, 1, 1, AT_P0}, {1, 1, 1, AT_P0}, {1, 1, 1, AT_P1},
+  {5, 1, 1, AT_P1}, {5, 2, 1, AT_P0}, {60, 60, 1, AT_P0}, {1, 1, 1, AT_P0 | AT_P1}, {5, 2, 1, AT_P0}, {5, 1, 1, AT_P1},
+};
+
+// MPC603e RISC Microprocessor User's Manual, chapter 6, tables 6-4 to 6-6:
+// one integer execute stage, dispatch of two plus a branch
+enum { G2_IU = 1, G2_LSU = 2, G2_FPU = 4, G2_BPU = 8 };
+static const OpCost g2[OC_COUNT] = {
+  {}, {1, 1, 1, G2_IU}, {1, 1, 1, G2_IU}, {5, 5, 1, G2_IU}, {5, 5, 1, G2_IU}, {20, 20, 1, G2_IU}, {20, 20, 1, G2_IU},
+  {2, 1, 1, G2_LSU}, {2, 1, 1, G2_LSU}, {2, 1, 1, G2_LSU}, {1, 1, 1, G2_BPU},
+  {3, 1, 1, G2_FPU}, {4, 2, 1, G2_FPU}, {33, 33, 1, G2_FPU}, {}, {}, {},
+};
+
+// MPC7400 RISC Microprocessor User's Manual, chapter 6, tables 6-6 to 6-9:
+// IU1 multiplies and divides, the VALU (VSIU, VCIU, VFPU) takes one per cycle
+enum { G4_IU1 = 1, G4_IU2 = 2, G4_LSU = 4, G4_FPU = 8, G4_BPU = 16, G4_VALU = 32 };
+static const OpCost g4[OC_COUNT] = {
+  {}, {1, 1, 1, G4_IU1 | G4_IU2}, {1, 1, 1, G4_IU1 | G4_IU2}, {5, 5, 1, G4_IU1}, {5, 5, 1, G4_IU1}, {19, 19, 1, G4_IU1},
+  {19, 19, 1, G4_IU1}, {2, 1, 1, G4_LSU}, {2, 1, 1, G4_LSU}, {2, 1, 1, G4_LSU}, {1, 1, 1, G4_BPU},
+  {3, 1, 1, G4_FPU}, {3, 1, 1, G4_FPU}, {31, 31, 1, G4_FPU}, {1, 1, 1, G4_VALU}, {3, 1, 1, G4_VALU}, {4, 1, 1, G4_VALU},
+};
+
+// POWER8 Processor User's Manual for the Single-Chip Module v1.3, table
+// 10-16: two FX pipes (dividers beside them), two LS and two load pipes, two VSU
+enum { P8_FX = 3, P8_DIV = 12, P8_LS = 48, P8_LU = 192, P8_VS = 768, P8_BR = 1024 };
+static const OpCost p8[OC_COUNT] = {
+  {}, {2, 1, 1, P8_FX}, {2, 1, 1, P8_FX}, {5, 1, 1, P8_FX}, {5, 1, 1, P8_FX}, {15, 15, 1, P8_DIV}, {23, 23, 1, P8_DIV},
+  {3, 1, 1, P8_LS | P8_LU}, {5, 1, 1, P8_LU}, {1, 1, 1, P8_LS}, {1, 1, 1, P8_BR},
+  {6, 1, 1, P8_VS}, {6, 1, 1, P8_VS}, {32, 26, 1, P8_VS}, {2, 1, 1, P8_VS}, {7, 1, 1, P8_VS}, {6, 1, 1, P8_VS},
+};
+
+// MIPS R4000 Microprocessor User's Manual, 2nd ed. (Heinrich, 1994):
+// section 3.3 (two-cycle load delay), tables 2-2 (multiply and divide:
+// total and overlapped cycles) and 6-16 (FPU latency and repeat rate)
+enum { R4_IU = 1, R4_MD = 2, R4_FA = 4, R4_FM = 8, R4_FD = 16 };
+static const OpCost r4k[OC_COUNT] = {
+  {}, {1, 1, 1, R4_IU}, {1, 1, 1, R4_IU}, {12, 12, 2, R4_MD}, {20, 20, 2, R4_MD}, {75, 75, 75, R4_MD}, {139, 139, 139, R4_MD},
+  {3, 1, 1, R4_IU}, {3, 1, 1, R4_IU}, {1, 1, 1, R4_IU}, {1, 1, 1, R4_IU},
+  {4, 3, 1, R4_FA}, {8, 4, 1, R4_FM}, {36, 35, 1, R4_FD}, {}, {}, {},
+};
+
+// MIPS R10000 Microprocessor User's Manual v1.1, table 1-2 (latency and
+// repeat rate of user instructions)
+enum { R10_ALU1 = 1, R10_ALU2 = 2, R10_LS = 4, R10_FA = 8, R10_FM = 16 };
+static const OpCost r10k[OC_COUNT] = {
+  {}, {1, 1, 1, R10_ALU1 | R10_ALU2}, {1, 1, 1, R10_ALU1}, {6, 6, 1, R10_ALU2}, {10, 10, 1, R10_ALU2}, {35, 35, 1, R10_ALU2},
+  {67, 67, 1, R10_ALU2}, {2, 1, 1, R10_LS}, {3, 1, 1, R10_LS}, {1, 1, 1, R10_LS}, {1, 1, 1, R10_ALU1},
+  {2, 1, 1, R10_FA}, {2, 1, 1, R10_FM}, {19, 21, 1, R10_FM}, {}, {}, {},
+};
+
+// i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
+// Atom (Bonnell) has MMX to SSSE3; the 7400 AltiVec; RVA23U64 makes C, B
+// (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0)
+static const CpuModel models[] = {
+  {"i486", "i386", "", false, 1, 1, false, i486},
+  {"i686", "i386", "cmov", true, 3, 0, false, p6},
+  {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom},
+  {"atom", "x86-64", "ssse3", false, 2, 2, true, atom},
+  {"603", "ppc", "", false, 2, 0, false, g2},
+  {"7400", "ppc", "altivec", false, 2, 0, false, g4},
+  {"power8", "ppc64 ppc64be", "", true, 8, 0, true, p8},
+  {"r4000", "mips mipsel", "", false, 1, 0, false, r4k},
+  {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k},
+  {"generic", "rv64", "", false, 1, 0, false, nullptr},
+  {"rva23", "rv64", "c,zba,zbb,zicclsm,v,zvbb", false, 1, 0, false, nullptr},
+};
+
+static bool inList(std::string_view list, std::string_view w) {
+  while (!list.empty()) {
+    size_t s = list.find(' ');
+    if (list.substr(0, s) == w) return true;
+    list = s == std::string_view::npos ? std::string_view() : list.substr(s + 1);
+  }
+  return false;
+}
+
+const CpuModel* cpuModel(std::string_view name, std::string_view target, std::string& why) {
+  std::string fits;
+  for (const CpuModel& c : models) {
+    if (name != c.name) continue;
+    if (inList(c.targets, target)) return &c;
+    fits += fits.empty() ? "" : " ";
+    fits += c.targets;
+  }
+  why = fits.empty() ? "unknown CPU '" + std::string(name) + "'"
+                     : "CPU '" + std::string(name) + "' does not fit target '" + std::string(target) + "' (only " + fits + ")";
+  return nullptr;
+}

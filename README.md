@@ -89,7 +89,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 45500 lines of C++, with 14 backend
+The bootstrap compiler is about 46700 lines of C++, with 14 backend
 families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
@@ -2375,6 +2375,111 @@ call frame information yet):
   `tests/avrrun.cc` (USART0 to stdout, the first byte from USART1 is the
   exit status, then qemu is ended; a timeout as a guard).
 
+CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
+`codegen/sched.cc`):
+- One table of models: the targets each applies to, the extensions it
+  implies (through the target's `enableExt`, `--target-ext` adds to them),
+  in-order or out-of-order, issue width, the cycles an address register
+  costs right after its definition (AGI), whether a branch's condition
+  code writer stays before it, and per operation class (ALU, shift,
+  multiply and divide of words and of 64 bits, load, FP/vector load,
+  store, branch, FP add, multiply, divide, vector ALU, multiply, float) the
+  latency, the cycles its unit stays busy, the cycles it holds the issue
+  stage and the units it can issue to. A documented range takes its upper
+  end. Without `--cpu` every target compiles as before (all test programs
+  of all targets byte-identical at `-O2`).
+
+  | model | targets | implies | issue | source |
+  |-------|---------|---------|-------|--------|
+  | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
+  | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
+  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
+  | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
+  | `power8` | ppc64, ppc64be | (the baseline is POWER8) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
+  | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
+  | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
+  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has; no Zbs yet) | profiles, not scheduled | RVA23 Profiles 1.0 |
+
+  Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
+  concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,
+  `fdiv` 73), AGI 1; Atom ALU 1 on two ports, integer loads 1 (3 after the
+  pointer changed: AGI 2), SSE loads 4, `imul` 5 (64 bits 13), `addsd` 5,
+  `mulsd` 5 every 2, `divsd` 60; 603 multiply 2-5 and divide 20 in its one
+  integer unit, loads 2, `fadd` 3, `fmul` 4 every 2 cycles, `fdiv` 33;
+  7400 two integer units (IU1 multiplies, divides 19), FPU 3 cycles
+  pipelined, AltiVec simple 1, complex 3, float 4; R4000 loads 3 (two
+  delay cycles), `mult` 12 of which 10 overlap, `div` 75, `add.d` 4, `mul.d`
+  8, `div.d` 36.
+- Backends classify their machine ops (`Target::schedInfo`: class, memory
+  access, address operands, implicit resources); x86, PowerPC and MIPS
+  have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
+  i386's `movzx`/`movsx` of a register without a byte form, which encode
+  as `and` or shifts), PowerPC CR0 (compares, `andi.`, `setcr`, `isel`,
+  `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`). Anything a backend
+  does not classify, calls, transfers, system calls, AVX-512 mask
+  operations, `vzeroupper`, `emms`, the x87 control word are barriers.
+  MIPS `mult`/`mflo` pairs (one rivr op) wait for their result.
+- The scheduler (Gibbons and Muchnick 1986; Muchnick ch. 17) works on each
+  block's regions between barriers after register allocation, before the
+  frame is laid out (the x87 stackifier, MIPS hazard nops and delay slot
+  filling run on its order): a dependence DAG over registers and the
+  implicit resources from a global liveness, true, anti and output
+  dependences, where a dead definition (x86 flags) is only kept out of the
+  live ranges around it instead of being chained to every other flags
+  writer; memory ordered unless the addresses provably differ (distinct
+  frame slots whose address is never a value, distinct globals, disjoint
+  bytes off the same base and index register versions). Priority by the
+  critical path of the model's latencies, then the number of successors,
+  then the original order; cycle by cycle issue within the width and the
+  units. A region whose new order the model estimates slower keeps its
+  order. Debug markers stay after the instruction they followed (`-g`
+  changes no code, tested in the cpu mode); line rows follow their
+  instructions. It runs from `-O1`.
+- Measured: pre-pass scheduling (before register allocation, without
+  register pressure) as well gave 0.8% fewer estimated cycles on x86-64
+  `atom` but 3-10% more code from spills, made image fail to compile (a
+  vector register spill) and i486 code slower by the estimate (41740 vs
+  41286 cycles): only the post-pass runs. Out-of-order models are not
+  scheduled, only their extensions apply: i386 code scheduled for `i686`
+  ran on the out-of-order host (Zen 5) within 1% of the unscheduled code,
+  but 6% slower in one UTF-8 kernel; their tables are kept for later use.
+  The x86-64 `atom` schedule on the host: with `cmp` moved away from its
+  `jcc` (breaking macro-fusion) adler32 lost 13-16%; keeping the
+  condition code writer before the branch (`fuse`, as Atom pairs them,
+  Agner Fog's §14.4; POWER8 issues a branch two cycles after a `cmp` of
+  its dispatch group) recovered the byte loop; the sums loop (same
+  instructions, 6% more cycles by `perf`) and CoreMark stay about 9%
+  slower on Zen 5, which is out-of-order: the schedule is Atom's.
+- The models' own estimates (`--sched-stats`: each function's blocks
+  summed, once each, before and after) of the test programs at `-O2`:
+
+  | model | sha256 | coremark | linpack | scimark | image | richards |
+  |-------|--------|----------|---------|---------|-------|----------|
+  | x86-64 `atom` | 984 → 932 | 2329 → 2225 | 3416 → 3304 | 15663 → 15426 | 3298 → 3093 | 345 → 325 |
+  | i386 `i486` | 1023 → 980 | 3370 → 3274 | 5723 → 5495 | 16687 → 15774 | 9074 → 8948 | 561 → 550 |
+  | i386 `atom` | 1076 → 984 | 2494 → 2284 | 3437 → 3138 | 8372 → 7878 | 3752 → 3363 | 482 → 455 |
+  | ppc `603` | 613 → 593 | 1940 → 1902 | 1795 → 1716 | 4811 → 4612 | 2025 → 1998 | 632 → 606 |
+  | ppc `7400` | 547 → 501 | 1614 → 1519 | 1518 → 1413 | 4237 → 4020 | 1617 → 1534 | 602 → 575 |
+  | mips `r4000` | 1051 → 989 | 2149 → 2084 | 2553 → 2430 | 8993 → 8786 | 3382 → 3311 | 705 → 672 |
+
+  SHA-256's block function alone: atom 196 → 178, i486 406 → 374, 603
+  178 → 164, 7400 148 → 137, R4000 462 → 405 cycles. No i486, 603, 7400
+  or R4000 is at hand to time them.
+- Tests: `make test` runs the programs once more per model of each target
+  (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
+  `pentium2` for i686, `n270` for i386 atom, `603`, `7400`), and
+  `tests/sched/*.rv` check the order of a block and the model's estimate
+  (a load's delay filled on the R4000, a multiplication started first on
+  the 603 and Atom).
+- Limitations: one cost per class (square roots as divisions, x87 stores
+  as stores, the 603's SRU adds not modeled); an operation with a memory
+  operand costs a load plus its class; whether Atom's divisions let other
+  instructions issue is not documented (modeled as their port busy); MIPS
+  `mult` and `mflo` are one op, so the R4000's overlap of the multiplier
+  is unused; no register pressure aware pre-pass; RISC-V profiles name no
+  microarchitecture, so `generic` and `rva23` schedule nothing.
+
 ## Building and testing
 
 ```
@@ -2389,6 +2494,7 @@ build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o p
 build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
+build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
 make bench            # SHA-256 against C and OpenSSL, Dhrystone and the kernels against gcc and tcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
@@ -2506,6 +2612,9 @@ The run tests repeat in more modes:
 - `soft`: with `--no-feature all` on every target, so multiplication,
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.
+- `cpu MODEL`: with `--cpu MODEL` for each CPU model of the target (not at
+  `-O0`), list scheduled for the in-order ones, under a qemu CPU with the
+  extensions the model implies; `-g` must not change the code here either.
 - `jit`: in-process with `--jit`, on the host target. This mode also
   includes the gdb check of JIT code. For the other targets it runs under
   qemu with `objs/cross/T/rivr --jit` when `make cross` has built rivr
@@ -2523,6 +2632,11 @@ appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
 must match exactly N times. The dump is that of `rv64`, or of the target
 of `// ir-target: T` with the options of `// ir-flags:` (a target
 extension, as `tests/opt/neon.rv` takes NEON).
+
+Tests in `tests/sched/` check the list scheduler on the function `k` of
+an object for the target and CPU of `// sched: TARGET CPU`: its `-S`
+instructions in the order of `// plain: a b ...` without `--cpu` and of
+`// order:` with it, and the model's estimate `// cycles: B -> A`.
 
 ## Compile time
 

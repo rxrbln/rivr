@@ -4,6 +4,7 @@
 #include "comp/compile.h"
 #include "codegen/jit.h"
 #include "comp/diag.h"
+#include "codegen/cpu.h"
 
 static void usage() {
   fprintf(stderr,
@@ -35,6 +36,13 @@ static void usage() {
           "                ppc altivec; x86-64 avx512, avx2, mmx, 3dnow; arm idiv, vfpv4,\n"
           "                neon; alpha fix, cix, mvi; mips* r2; i386 mmx, 3dnow, sse, sse2,\n"
           "                cmov\n"
+          "  --cpu NAME    a CPU model: the extensions it implies (--target-ext adds to\n"
+          "                them) and, from -O1 on, list scheduling for it: i386 i486,\n"
+          "                i686, atom; x86-64 atom; ppc 603, 7400; ppc64* power8; mips,\n"
+          "                mipsel r4000; mips* r10000; rv64 generic, rva23 (profiles,\n"
+          "                no scheduling)\n"
+          "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
+          "                before and after scheduling\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
           "                NaN and subnormals by software completion, as GCC's -mieee;\n"
           "                without it they trap, as with GCC's default); m68k ieee\n"
@@ -64,6 +72,7 @@ int main(int argc, char** argv) {
   u64 base = 0;
   CompileOptions opt;
   Vec<const char*> inputs, exts, mopts;
+  const char* cpu = nullptr;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "-o" && i + 1 < argc) out = argv[++i];
@@ -91,6 +100,8 @@ int main(int argc, char** argv) {
       }
     }
     else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
+    else if (a == "--cpu" && i + 1 < argc) cpu = argv[++i];
+    else if (a == "--sched-stats") opt.schedStats = true;
     else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
     else if (a == "-g") opt.debug = true;
     else if (a == "--free-at-exit") opt.freeAtExit = true;
@@ -108,6 +119,12 @@ int main(int argc, char** argv) {
 
   Target* T = targetByName(target);
   if (!T) fatal("unknown target '%s'", target.c_str());
+  if (cpu) {
+    std::string why;
+    opt.cpu = cpuModel(cpu, T->name, why);
+    if (!opt.cpu) fatal("%s", why.c_str());
+    exts.insert(0, opt.cpu->exts);
+  }
   for (const char* e : exts)
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');

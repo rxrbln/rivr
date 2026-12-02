@@ -118,6 +118,47 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
+// FCC0 as the scheduler's implicit resource; multiplication and division
+// wait for their own result (mflo follows mult); hazard nops come later
+void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 FCC0 = RES0;
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = st ? 0 : 1;
+    s.bytes = bytes;
+    s.addr = (u8)(1 << s.base);
+  };
+  switch (m.op) {
+  case ADDU: case SUBU: case AND: case OR: case XOR: case NOR: case SLT: case SLTU: case ADDIU: case SLTI: case SLTIU:
+  case ANDI: case ORI: case XORI: case LUI: case MOVN: case MOVZ: case SEB: case SEH: case WSBH: case DSBH: case DSHD:
+  case DEXT: case MTC1: case MFC1: case DMTC1: case DMFC1: case P_MV: case P_LA: case P_LAF:
+    s.cls = OC_ALU; break;
+  case SLLV: case SRLV: case SRAV: case SLL: case SRL: case SRA: case SLL32: case ROTR: case ROTRV: case ROTR32: case ROTRV32:
+    s.cls = OC_SHIFT; break;
+  case MUL: case MULHU: s.cls = w64 ? OC_MUL64 : OC_MUL; s.wait = true; break;
+  case DIV: case DIVU: case REM: case REMU: s.cls = w64 ? OC_DIV64 : OC_DIV; s.wait = true; break;
+  case LB: case LBU: mem(OC_LOAD, false, 1); break;
+  case LH: case LHU: mem(OC_LOAD, false, 2); break;
+  case LW: case LWU: mem(OC_LOAD, false, 4); break;
+  case LD: mem(OC_LOAD, false, 8); break;
+  case SB: mem(OC_STORE, true, 1); break;
+  case SH: mem(OC_STORE, true, 2); break;
+  case SW: case SWC1: mem(OC_STORE, true, 4); break;
+  case SD: case SDC1: mem(OC_STORE, true, 8); break;
+  case LWC1: mem(OC_FLOAD, false, 4); break;
+  case LDC1: mem(OC_FLOAD, false, 8); break;
+  case FADD: case FSUB: case FNEG: case FABS: case CVT: case TRUNC: case FMOVN: case P_FMV: s.cls = OC_FADD; break;
+  case FMUL: s.cls = OC_FMUL; break;
+  case FDIV: case FSQRT: s.cls = OC_FDIV; break;
+  case FCMP: case FSET: s.cls = OC_FADD; s.defs.push(FCC0); break;
+  case MOVT: s.cls = OC_ALU; s.uses.push(FCC0); break;
+  case BC1T: case BC1F: s.uses.push(FCC0); break;
+  default: break;
+  }
+}
+
 MInst MIPS::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LDC1 : w64 ? LD : LW, reg, SP, 0);
   m.flags = MF_FRAME;

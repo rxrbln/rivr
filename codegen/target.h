@@ -219,6 +219,27 @@ struct Obj {
   const IRModule* ir = nullptr;  // debug descriptions
 };
 
+// operation classes of the list scheduler (codegen/sched.cc), each CPU
+// model's cost per class in codegen/cpu.cc; OC_NONE: nothing moves across it
+enum OpClass : u8 {
+  OC_NONE, OC_ALU, OC_SHIFT, OC_MUL, OC_MUL64, OC_DIV, OC_DIV64, OC_LOAD, OC_FLOAD, OC_STORE, OC_BRANCH,
+  OC_FADD, OC_FMUL, OC_FDIV, OC_VALU, OC_VMUL, OC_VFP, OC_COUNT
+};
+// implicit resources of Target::schedInfo (condition codes) are RES0 + k
+const u32 RES0 = 1u << 30;
+// a machine op as the scheduler sees it: its class, its memory access
+// (bytes 0: unknown; base: the r[] index of its address register, -1 none),
+// the r[] indices it reads as addresses (bit mask), resources beyond
+// operands(); wait: it waits for its own result (MIPS mult and mflo)
+struct SchedInfo {
+  u8 cls = OC_NONE;
+  bool load = false, store = false, wait = false;
+  u8 bytes = 0;
+  i8 base = -1;
+  u8 addr = 0;
+  Vec<u32> uses, defs;
+};
+
 struct Target {
   const char* name = "";
   u16 elfMachine = 0;
@@ -272,6 +293,8 @@ struct Target {
   virtual const char* helpers() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
+  // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
+  virtual void schedInfo(const MInst& m, SchedInfo& s) {}
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
   // m writes its defs as it reads its uses (an i860 pipelined operation
@@ -324,5 +347,9 @@ Target* targetHPPA64();
 Target* targetAVR();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
+struct CpuModel;
+// list scheduling of each block for in-order CPU model C (codegen/sched.cc),
+// false if C is none such; the model's cycle estimates before and after add to est
+bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
 // variable locations for debug info, after finalize
 void debugLocations(MFunc& f, Target& T);

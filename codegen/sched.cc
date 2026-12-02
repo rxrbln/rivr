@@ -1,0 +1,416 @@
+// rivr - list scheduling of basic blocks for a CPU model
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/cpu.h"
+
+// List scheduling (Gibbons and Muchnick, "Efficient Instruction Scheduling
+// for a Pipelined Architecture", SIGPLAN 1986; Muchnick, "Advanced Compiler
+// Design and Implementation", ch. 17) of the regions between barriers of
+// each block: a dependence DAG over registers and implicit resources (true,
+// anti, output; a dead definition only kept out of other live ranges) and
+// memory (ordered unless the addresses provably differ), priority by the
+// critical path of the model's latencies, cycle by cycle issue within its
+// width and units. A schedule the model estimates slower is not taken.
+// Debug markers stay after the instruction they followed: -g changes no code.
+
+namespace {
+
+const u32 NONE = ~0u;
+
+// a memory access: frame slot, incoming argument, global, register based
+enum MemKind : u8 { MK_FRAME, MK_INARG, MK_DATA, MK_BASE, MK_ANY };
+
+struct Node {
+  u32 pos;              // in the block
+  u32 r0, nu, nd;       // uses then defs in Sched::regs
+  u8 cls;
+  bool barrier, load, store, vol;
+  u8 mem, bytes;
+  u32 sym;              // slot, global, or base register
+  u32 bver, idx, iver;  // base version, index register and version (NONE: none)
+  u8 shift;
+  i64 off;
+  u32 lat, occ, iss;
+  u16 units;
+};
+
+struct Sched {
+  MFunc& f;
+  Target& T;
+  const CpuModel& C;
+  u32 nres = 0, words = 0;
+  Vec<Node> nodes;           // the function's instructions, debug markers left out
+  Vec<u32> first;            // the first node of each block, nodes.n at the end
+  Vec<u32> regs;             // resources (registers, RES0 + k after nvregs)
+  Vec<u8> flag;              // per regs entry: a use as address, a dead def
+  Vec<u64> liveOut;
+  Vec<u8> taken;             // by slot: an MF_FRAME operation that is no access makes its address
+  // per resource, per region (stamped): the last live def, the uses since,
+  // the dead defs since, the last def of any kind
+  Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
+  struct Ev { u32 node, next; };
+  Vec<Ev> evs;
+  struct Edge { u32 from, to, lat; };
+  Vec<Edge> edges;
+  Vec<u32> mem;              // the region's memory accesses
+
+  Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
+
+  u32 res(u32 r) { return r >= RES0 ? f.nvregs + (r - RES0) : r; }
+
+  void collect() {
+    SchedInfo si;
+    Vec<u32> uses, defs, addr;
+    bool clob;
+    u32 maxImpl = 0;
+    taken.resize(f.slots.n);
+    taken.fill(0);
+    for (MBlock& b : f.blocks) {
+      first.push(nodes.n);
+      for (u32 p = 0; p < b.insts.n; p++) {
+        const MInst& m = b.insts[p];
+        if (m.flags & MF_DBG) continue;
+        uses.clear();
+        defs.clear();
+        si.uses.clear();
+        si.defs.clear();
+        si.cls = OC_NONE;
+        si.load = si.store = si.wait = false;
+        si.bytes = 0;
+        si.base = -1;
+        si.addr = 0;
+        clob = false;
+        if (m.op != OP_TABLE) {
+          T.operands(m, uses, defs, clob);
+          T.schedInfo(m, si);
+        }
+        Node& n = nodes.add();
+        n.pos = p;
+        n.cls = si.cls;
+        n.barrier = si.cls == OC_NONE || clob || m.cfi || m.pred;
+        n.load = si.load;
+        n.store = si.store;
+        n.vol = m.flags & MF_VOL;
+        n.bytes = si.bytes;
+        n.off = m.imm;
+        n.shift = m.shift;
+        n.idx = n.bver = n.iver = NONE;
+        if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n) taken[m.sym] = 1;
+        n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG ? MK_INARG : m.flags & MF_DATA ? MK_DATA : si.base >= 0 ? MK_BASE : MK_ANY;
+        n.sym = n.mem == MK_BASE ? res(m.r[si.base]) : m.sym;
+        if ((si.load || si.store) && m.index) n.idx = res(m.r[m.index]);
+        addr.clear();
+        for (u32 k = 0; k < 4; k++)
+          if (si.addr >> k & 1) addr.push(m.r[k]);
+        n.r0 = regs.n;
+        n.nu = uses.n + si.uses.n;
+        n.nd = defs.n + si.defs.n;
+        for (u32 r : uses) {
+          bool a = false;
+          for (u32 x : addr) a |= x == r;
+          regs.push(r);
+          flag.push((u8)a);
+        }
+        for (u32 r : si.uses) { regs.push(r); flag.push((u8)0); }
+        for (u32 r : defs) { regs.push(r); flag.push((u8)0); }
+        for (u32 r : si.defs) { regs.push(r); flag.push((u8)0); }
+        for (u32 k = n.r0; k < regs.n; k++)
+          if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl) maxImpl = regs[k] - RES0 + 1;
+        const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
+        n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
+        n.occ = c.occ;
+        n.iss = si.wait ? n.lat : c.iss;
+        n.units = c.units;
+      }
+    }
+    first.push(nodes.n);
+    nres = f.nvregs + maxImpl;
+    for (u32& r : regs) r = res(r);
+    words = (nres + 63) / 64;
+  }
+
+  // registers live out of each block (calls are barriers: their clobbers
+  // need not kill), then the defs nothing reads before the next one
+  void liveness() {
+    u32 nb = f.blocks.n;
+    Vec<u64> gen, kill, in;
+    gen.resize(nb * words);
+    kill.resize(nb * words);
+    in.resize(nb * words);
+    liveOut.resize(nb * words);
+    gen.fill(0);
+    kill.fill(0);
+    in.fill(0);
+    liveOut.fill(0);
+    for (u32 b = 0; b < nb; b++) {
+      u64* g = &gen[b * words], *k = &kill[b * words];
+      for (u32 i = first[b]; i < first[b + 1]; i++) {
+        Node& n = nodes[i];
+        for (u32 j = n.r0; j < n.r0 + n.nu; j++)
+          if (!(k[regs[j] >> 6] >> (regs[j] & 63) & 1)) g[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) k[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+      }
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 b = nb; b-- > 0;) {
+        u64* o = &liveOut[b * words];
+        for (u32 s : f.blocks[b].succs)
+          for (u32 w = 0; w < words; w++) o[w] |= in[s * words + w];
+        for (u32 w = 0; w < words; w++) {
+          u64 v = gen[b * words + w] | (o[w] & ~kill[b * words + w]);
+          if (v != in[b * words + w]) { in[b * words + w] = v; changed = true; }
+        }
+      }
+    }
+    Vec<u64> live;
+    live.resize(words);
+    for (u32 b = 0; b < nb; b++) {
+      for (u32 w = 0; w < words; w++) live[w] = liveOut[b * words + w];
+      for (u32 i = first[b + 1]; i-- > first[b];) {
+        Node& n = nodes[i];
+        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) {
+          u32 r = regs[j];
+          flag[j] = !(live[r >> 6] >> (r & 63) & 1);
+        }
+        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) live[regs[j] >> 6] &= ~(1ull << (regs[j] & 63));
+        for (u32 j = n.r0; j < n.r0 + n.nu; j++) live[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+      }
+    }
+  }
+
+  void touch(u32 r, u32 region) {
+    if (stamp[r] == region) return;
+    stamp[r] = region;
+    lastLive[r] = useHead[r] = deadHead[r] = lastDef[r] = NONE;
+  }
+  void edge(u32 from, u32 to, u32 lat) { if (from != to) edges.push(Edge{from, to, lat}); }
+
+  // two accesses of one object: disjoint byte ranges at the same index
+  static bool overlap(const Node& a, const Node& b) {
+    if (a.idx != b.idx || a.iver != b.iver || (a.idx != NONE && a.shift != b.shift)) return true;
+    return !a.bytes || !b.bytes || (a.off < b.off + b.bytes && b.off < a.off + a.bytes);
+  }
+  bool mayAlias(const Node& a, const Node& b) {
+    if (a.vol || b.vol) return true;
+    if (a.mem > b.mem) return mayAlias(b, a);
+    switch (a.mem) {
+    case MK_FRAME:
+      if (b.mem == MK_FRAME) return a.sym == b.sym && overlap(a, b);
+      return (taken[a.sym] || f.slots[a.sym].taken) && b.mem >= MK_BASE;
+    case MK_INARG: return b.mem == MK_INARG ? overlap(a, b) : b.mem >= MK_BASE;
+    case MK_DATA: return b.mem == MK_DATA ? a.sym == b.sym && overlap(a, b) : true;
+    case MK_BASE: return b.mem != MK_BASE || a.sym != b.sym || a.bver != b.bver || overlap(a, b);
+    default: return true;
+    }
+  }
+
+  // the dependence DAG of nodes [s, e)
+  void build(u32 s, u32 e, u32 region) {
+    edges.clear();
+    evs.clear();
+    for (u32 j = s; j < e; j++) {
+      Node& n = nodes[j];
+      if (n.mem == MK_BASE) { touch(n.sym, region); n.bver = lastDef[n.sym]; }
+      if (n.idx != NONE) { touch(n.idx, region); n.iver = lastDef[n.idx]; }
+      for (u32 k = n.r0; k < n.r0 + n.nu; k++) {
+        u32 r = regs[k];
+        touch(r, region);
+        if (lastLive[r] != NONE) edge(lastLive[r], j, nodes[lastLive[r]].lat + (flag[k] ? C.agi : 0));
+        evs.push(Ev{j, useHead[r]});
+        useHead[r] = evs.n - 1;
+      }
+      for (u32 k = n.r0 + n.nu; k < n.r0 + n.nu + n.nd; k++) {
+        u32 r = regs[k];
+        touch(r, region);
+        lastDef[r] = j;
+        for (u32 u = useHead[r]; u != NONE; u = evs[u].next) edge(evs[u].node, j, 0);
+        if (flag[k]) {
+          evs.push(Ev{j, deadHead[r]});
+          deadHead[r] = evs.n - 1;
+          continue;
+        }
+        for (u32 d = deadHead[r]; d != NONE; d = evs[d].next) edge(evs[d].node, j, 0);
+        if (lastLive[r] != NONE) {
+          u32 pl = nodes[lastLive[r]].lat;
+          edge(lastLive[r], j, pl > n.lat ? pl - n.lat : 0);
+        }
+        lastLive[r] = j;
+        useHead[r] = deadHead[r] = NONE;
+      }
+    }
+    u32 sl = C.of(OC_STORE).lat;
+    mem.clear();
+    for (u32 j = s; j < e; j++) {
+      Node& b = nodes[j];
+      if (!b.load && !b.store) continue;
+      for (u32 i : mem) {
+        Node& a = nodes[i];
+        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b)) edge(i, j, a.store ? sl : 0);
+      }
+      mem.push(j);
+    }
+  }
+
+  // the model's cycles to run nodes in order (in-order issue)
+  u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es) {
+    Vec<u32> ready;
+    ready.resize(order.n);
+    ready.fill(0);
+    u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0, end = 0;
+    for (u32 k : order) {
+      Node& n = nodes[s + k];
+      u32 at = t > ready[k] ? t : ready[k];
+      if (issueFree > at) at = issueFree;
+      for (;; at++) {
+        if (at == t && slots >= C.width) continue;
+        if (!n.units) break;
+        u32 u = 0;
+        while (u < 16 && !(n.units >> u & 1 && unitFree[u] <= at)) u++;
+        if (u < 16) { unitFree[u] = at + n.occ; break; }
+      }
+      if (at != t) slots = 0;
+      t = at;
+      slots++;
+      if (n.iss > 1) issueFree = t + n.iss;
+      if (t + (n.lat ? n.lat : 1) > end) end = t + (n.lat ? n.lat : 1);
+      for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
+        if (t + es[x].lat > ready[es[x].to]) ready[es[x].to] = t + es[x].lat;
+    }
+    return end;
+  }
+
+  // nodes [s, e) in a new order, with the cycle estimates before and after
+  void listSchedule(u32 s, u32 e, Vec<u32>& order, u32& before, u32& after) {
+    u32 n = e - s;
+    msort(edges, [](const Edge& a, const Edge& b) { return a.from < b.from; });
+    Vec<u32> succ0, npred, ready, cand;
+    Vec<Edge> es;
+    succ0.resize(n + 1);
+    succ0.fill(0);
+    npred.resize(n);
+    npred.fill(0);
+    for (Edge& x : edges) { succ0[x.from - s + 1]++; npred[x.to - s]++; es.push(Edge{x.from - s, x.to - s, x.lat}); }
+    for (u32 k = 0; k < n; k++) succ0[k + 1] += succ0[k];
+    // the critical path from each node to the end
+    Vec<u32> height;
+    height.resize(n);
+    for (u32 k = n; k-- > 0;) {
+      u32 h = nodes[s + k].lat;
+      for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
+        if (es[x].lat + height[es[x].to] > h) h = es[x].lat + height[es[x].to];
+      height[k] = h;
+    }
+    order.clear();
+    for (u32 k = 0; k < n; k++) order.push(k);
+    before = simulate(order, s, succ0, es);
+    order.clear();
+    ready.resize(n);
+    ready.fill(0);
+    for (u32 k = 0; k < n; k++)
+      if (!npred[k]) cand.push(k);
+    u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0;
+    while (order.n < n) {
+      if (issueFree > t) { t = issueFree; slots = 0; }
+      u32 best = NONE, bu = 16;
+      for (u32 c = 0; c < cand.n && slots < C.width; c++) {
+        u32 k = cand[c], u = 0;
+        Node& x = nodes[s + k];
+        if (ready[k] > t) continue;
+        while (x.units && u < 16 && !(x.units >> u & 1 && unitFree[u] <= t)) u++;
+        if (u == 16) continue;
+        if (best == NONE || height[k] > height[cand[best]] ||
+            (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] > succ0[cand[best] + 1] - succ0[cand[best]]) ||
+            (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] == succ0[cand[best] + 1] - succ0[cand[best]] && k < cand[best])) {
+          best = c;
+          bu = x.units ? u : 16;
+        }
+      }
+      if (best == NONE) { t++; slots = 0; continue; }
+      u32 k = cand[best];
+      Node& x = nodes[s + k];
+      cand.erase(best);
+      order.push(k);
+      if (bu < 16) unitFree[bu] = t + x.occ;
+      slots++;
+      if (x.iss > 1) issueFree = t + x.iss;
+      for (u32 q = succ0[k]; q < succ0[k + 1]; q++) {
+        u32 to = es[q].to;
+        if (t + es[q].lat > ready[to]) ready[to] = t + es[q].lat;
+        if (!--npred[to]) cand.push(to);
+      }
+    }
+    after = simulate(order, s, succ0, es);
+    if (after >= before) {
+      after = before;
+      for (u32 k = 0; k < n; k++) order[k] = k;
+    }
+  }
+
+  // a barrier's condition code writer right before it stays there (fusion)
+  void glue() {
+    for (u32 b = 0; b < f.blocks.n; b++)
+      for (u32 i = first[b] + 1; i < first[b + 1]; i++) {
+        Node& br = nodes[i];
+        Node& p = nodes[i - 1];
+        if (!br.barrier || p.barrier) continue;
+        for (u32 j = br.r0; j < br.r0 + br.nu; j++)
+          for (u32 k = p.r0 + p.nu; k < p.r0 + p.nu + p.nd; k++)
+            if (regs[j] >= f.nvregs && regs[j] == regs[k]) p.barrier = true;
+      }
+  }
+
+  void run(u64* est) {
+    collect();
+    if (C.fuse) glue();
+    liveness();
+    stamp.resize(nres);
+    stamp.fill(NONE);
+    lastLive.resize(nres);
+    useHead.resize(nres);
+    deadHead.resize(nres);
+    lastDef.resize(nres);
+    Vec<u32> order, seq;
+    Vec<MInst> out;
+    u32 region = 0;
+    for (u32 b = 0; b < f.blocks.n; b++) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      // the block's nodes in their new order
+      seq.clear();
+      for (u32 s = first[b]; s < first[b + 1];) {
+        if (nodes[s].barrier) { seq.push(s++); continue; }
+        u32 e = s;
+        while (e < first[b + 1] && !nodes[e].barrier) e++;
+        u32 before = 0, after = 0;
+        if (e - s > 1) {
+          build(s, e, region++);
+          listSchedule(s, e, order, before, after);
+          for (u32 k : order) seq.push(s + k);
+        } else {
+          seq.push(s);
+          before = after = nodes[s].lat;
+        }
+        if (est) { est[0] += before; est[1] += after; }
+        s = e;
+      }
+      // each node followed by the debug markers after it
+      out.clear();
+      out.reserve(in.n);
+      for (u32 p = 0; p < in.n && (in[p].flags & MF_DBG); p++) out.push(in[p]);
+      for (u32 k : seq)
+        for (u32 p = nodes[k].pos; p < in.n && (p == nodes[k].pos || (in[p].flags & MF_DBG)); p++) out.push(in[p]);
+      in = std::move(out);
+    }
+  }
+};
+
+} // namespace
+
+// out-of-order models are not scheduled: on the out-of-order host it
+// gained nothing (README.md, CPU models)
+bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
+  if (!C.cost || C.ooo) return false;
+  Sched s(f, T, C);
+  s.run(est);
+  return true;
+}

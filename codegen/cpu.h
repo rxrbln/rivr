@@ -1,0 +1,26 @@
+// rivr - CPU models: the ISA extensions they imply and their machine
+// description for the list scheduler
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "codegen/target.h"
+
+// an operation class's result latency, the cycles its unit stays busy, the
+// cycles it holds the issue stage, the units it issues to (one of the mask)
+struct OpCost { u8 lat, occ, iss; u16 units; };
+
+struct CpuModel {
+  const char* name;
+  const char* targets;  // the targets it applies to, space separated
+  const char* exts;     // implied extensions (Target::enableExt), comma separated
+  bool ooo;             // out-of-order issue
+  u8 width;             // instructions issued per cycle
+  u8 agi;               // cycles added where a result is used as an address
+  bool fuse;            // the condition code writer before a branch stays there
+  const OpCost* cost;   // by OpClass; null: neutral, no scheduling
+  // the cost of class c; classes the model's CPU lacks take the ALU's
+  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : cost[OC_ALU]; }
+};
+
+// the model of that name for target T, null (with why) if there is none
+const CpuModel* cpuModel(std::string_view name, std::string_view target, std::string& why);

@@ -1,0 +1,10 @@
+// sched: mips r4000
+// the R4000's loads deliver after two more cycles: the independent shift
+// goes between the load and its use
+// plain: lw addiu sll
+// order: lw sll addiu
+// cycles: 6 -> 5
+pub fn i32 k(*i32 p, i32 a) {
+    i32 x = p[0] + 1;
+    x ^ (a << 3)
+}

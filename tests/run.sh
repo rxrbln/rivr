@@ -119,6 +119,21 @@ qemu_cpu_host() {
 	case $1 in mips64|mips64el) echo 5Kf ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
 }
 
+# the CPU models of a target (--cpu, scheduled code with the extensions
+# they imply) and the qemu CPU that has those (none: the target's); qemu
+# has no Pentium Pro, the Pentium II has its cmov
+cpu_models() {
+	case $1 in
+	x86-64) echo "atom/" ;;
+	i386) echo "i486/ i686/pentium2 atom/n270" ;;
+	ppc) echo "603/603 7400/7400" ;;
+	ppc64|ppc64be) echo "power8/" ;;
+	mips|mipsel) echo "r4000/ r10000/" ;;
+	mips64|mips64el) echo "r10000/" ;;
+	rv64) echo "rva23/" ;;
+	esac
+}
+
 # targets with optional ISA extensions (--target-ext), the vector length
 # variants of the vector test name them by their last field
 # options the tests' semantics need: Alpha's IEEE infinities, NaN and
@@ -219,6 +234,7 @@ run_test() {
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
+		case $MODE in cpu-*) flags="$flags --cpu ${MODE#cpu-}" ;; esac
 		[ "$MODE" = ext ] && flags="$flags --target-ext ${EXTS:-all}"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
@@ -228,7 +244,7 @@ run_test() {
 			echo "FAIL $what $n (unexpected diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; return 1
 		fi
 		# -g never changes the code
-		if [ -z "$MODE" ] && command -v llvm-objcopy > /dev/null; then
+		if { [ -z "$MODE" ] || [ "${MODE#cpu-}" != "$MODE" ]; } && command -v llvm-objcopy > /dev/null; then
 			$RIVR --target $TARGET $OPT -g $flags $srcs -o $OUT/$n.g 2> /dev/null &&
 				llvm-objcopy -O binary -j .text $out $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g $OUT/$n.g.text
 			if ! cmp -s $OUT/$n.text $OUT/$n.g.text; then echo "FAIL $what $n (-g changes the code)"; return 1; fi
@@ -388,6 +404,18 @@ for TARGET in $TARGETS; do
 		echo "$TARGET $OPT soft$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
+		# scheduled for each CPU model (-O0 schedules nothing)
+		[ "$OPT" = -O0 ] || for var in $(cpu_models $TARGET); do
+			pass=0 fail=0
+			MODE=cpu-${var%%/*} cpu=${var#*/}
+			[ -n "$cpu" ] && export QEMU_CPU=$cpu
+			run_all
+			cpu=$(qemu_cpu $TARGET)
+			if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
+			echo "$TARGET $OPT cpu ${MODE#cpu-}$how: $pass passed, $fail failed"
+			total_fail=$((total_fail+fail))
+		done
+
 		# with all optional ISA extensions (qemu's default CPUs have them)
 		if has_ext $TARGET; then
 			pass=0 fail=0
@@ -527,5 +555,31 @@ for t in tests/opt/*.rv; do
 	fi
 done
 echo "ir -O2: $pass passed, $fail failed"
+total_fail=$((total_fail+fail))
+
+# the list scheduler (tests/sched): function k's instructions (-S) in the
+# order of "// plain: a b ..." without --cpu, of "// order:" for the model
+# of "// sched: TARGET CPU", whose cycle estimate is "// cycles: B -> A"
+in_order() {
+	awk -v seq="$2" '/^k:/ { f = 1; next } /^[^\t.]/ { f = 0 } f { n++; if (!($1 in at)) at[$1] = n }
+		END { k = split(seq, s, " "); for (i = 1; i <= k; i++) if (!(s[i] in at) || (i > 1 && at[s[i]] <= at[s[i-1]])) exit 1 }' $1
+}
+OUT=tmp/tests/sched
+rm -rf $OUT
+mkdir -p $OUT
+pass=0 fail=0
+for t in tests/sched/*.rv; do
+	[ -e "$t" ] || continue
+	n=$(basename $t .rv)
+	set -- $(sed -n 's,^// sched: *,,p' $t)
+	if $RIVR --target $1 -O2 -c -S $t -o $OUT/$n.o > $OUT/$n.plain && in_order $OUT/$n.plain "$(sed -n 's,^// plain: *,,p' $t)" &&
+		$RIVR --target $1 -O2 -c -S --cpu $2 --sched-stats $t -o $OUT/$n.o > $OUT/$n.s 2> $OUT/$n.stats &&
+		in_order $OUT/$n.s "$(sed -n 's,^// order: *,,p' $t)" && grep -qx "k: $(sed -n 's,^// cycles: *,,p' $t) cycles" $OUT/$n.stats; then
+		pass=$((pass+1))
+	else
+		echo "FAIL sched $n"; grep -h "^k:" $OUT/$n.stats 2> /dev/null | sed 's/^/  /'; fail=$((fail+1))
+	fi
+done
+echo "sched: $pass passed, $fail failed"
 total_fail=$((total_fail+fail))
 [ $total_fail = 0 ]

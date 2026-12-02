@@ -17,6 +17,8 @@ struct CompileOptions {
   u32 noFeatures = 0;     // target features to replace by generic code
   bool freeAtExit = false;  // destroy what compile() allocates (leak checkers)
   Vec<const char*> importDirs;  // -I: where imports are looked for after the importer's directory
+  const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
+  bool schedStats = false;        // print the model's cycle estimates of each function
 };
 
 // source files to machine code and read-only data in o, which refers to M
