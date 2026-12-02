@@ -45,13 +45,15 @@ struct Sel : ISel {
   static MInst sse(u16 op, u32 d, u32 b, u32 prec) { MInst m = m2(op, d, b); m.aux = prec; return m; }
   static MInst sse1(u16 op, u32 d, u32 s, u32 prec) { MInst m = mRR(op, d, s); m.aux = prec; return m; }
 
-  // float constants go through an integer register
+  // float constants go through an integer register (i386: from memory)
   void fconst(u32 d, Inst* c) {
+    if (m32) { fconst32(d, c); return; }
     u32 t = newV();
     put(mRI(t, c->imm));
     put(mRR(MOVQ_FX, d, t));
   }
   u32 fbits(u64 bits) {
+    if (m32) { u32 x = newV(RC_FP); put(poolLoad(LDF, x, bits, bits >> 32 ? 8 : 4)); return x; }
     u32 t = newV(), x = newV(RC_FP);
     put(mRI(t, (i64)bits));
     put(mRR(MOVQ_FX, x, t));
@@ -110,6 +112,7 @@ struct Sel : ISel {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 p = fprec(a->ty);
+    if (m32 && fop32(i)) return;
     switch (i->op) {
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
@@ -221,7 +224,7 @@ struct Sel : ISel {
   u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
-      if (isFloatTy(i->ty)) { u32 d = newV(RC_FP); fconst(d, i); return d; }
+      if (isFloatTy(i->ty)) { u32 d = newV(cls(i)); fconst(d, i); return d; }
       u32 t = newV();
       put(mRI(t, i->imm));
       return t;
@@ -423,6 +426,7 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1 : i->size == 4 ? 2 : 3;
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
     if (isFloatTy(i->ty)) { m.op = LDF; m.aux = fprec(i->ty); }
+    if (x87(v(i))) { m.op = XLD; m.aux = i->ty == IT_F32 ? XK_F32 : XK_F64; }
     if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
     else addrMode(i->args[0], m, 1, i->size);
     put(m);
@@ -436,6 +440,18 @@ struct Sel : ISel {
     if (folded[val->id] == F_RMW) { update(i, val); return; }
     bool f = isFloatTy(val->ty);
     if (f) { m.op = STF; m.aux = fprec(val->ty); }
+    if (f && m32 && !sseF(val->ty)) { m.op = XST; m.aux = val->ty == IT_F32 ? XK_F32 : XK_F64; }
+    // i386: a float constant as its bits, the words of a double
+    if (f && m32 && isC(val)) {
+      m.op = STI32;
+      m.aux = (u32)val->imm;
+      m.nu = 1;
+      if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
+      else addrMode(i->args[0], m, 0, i->size);
+      put(m);
+      if (val->ty == IT_F64) { m.aux = (u32)((u64)val->imm >> 32); m.imm += 4; put(m); }
+      return;
+    }
     // a constant that fits the store's immediate needs no register
     if (!f && isC(val) && (i->size < 8 || fits32(val->imm))) {
       static const u16 imms[4] = {STI8, STI16, STI32, STI64};
@@ -1234,8 +1250,201 @@ struct Sel : ISel {
     put(e);
     if (m32) entry32();
   }
-  void entry32() {}
-  void ret32() {}
+
+  // --- i386 floats: the x87 on virtual registers (x87.cc makes stack code)
+  // unless SSE or SSE2 hold the type. Every result is its type's IEEE
+  // result: a function with x87 arithmetic sets the precision control to
+  // 53 bits (restored at returns); results go through a store and load in
+  // their format (the format's exponent range: overflow, subnormals; f32
+  // rounding twice, from 53 bits, is innocuous for +, -, *, /, sqrt as
+  // 53 >= 2 * 24 + 2, Figueroa 1995), unless only stores use them. The
+  // store would round a subnormal f64 product or quotient twice: those are
+  // computed scaled by 2^-15360, where the x87's denormals round at the
+  // double's grid (the strictfp scaling of HotSpot's x87 code), and
+  // scaled back. Sums of doubles are exact where subnormal, square roots
+  // never are. Truncating conversions switch to round toward zero.
+  X86* T = nullptr;
+  bool pc = false;   // the function sets 53-bit precision
+  bool cw = false;   // the caller's control word is saved (cwSlot)
+  u32 cwSlot = 0;
+  static u32 cwWord(bool pc, bool trunc) { return (pc ? 0x027F : 0x037F) | (trunc ? 0x0C00 : 0); }
+  // a load of read-only constant bits of size bytes from the pool
+  MInst poolLoad(u16 op, u32 d, u64 bits, u32 size, u16 top = 0) {
+    MInst m = mLd(op, d, 0, 0);
+    m.nu = 0;
+    m.flags = MF_DATA;
+    m.sym = T->poolEntry(M, bits, size, top);
+    m.aux = op == XLD ? (size == 4 ? XK_F32 : size == 8 ? XK_F64 : XK_F80) | XK_POOL : size == 8;
+    return m;
+  }
+  // d = a * 2^e (|e| = 15360) by the 80-bit power of two
+  void scale(u32 d, u32 a, i32 e) {
+    u32 c = newV(RC_X87);
+    put(poolLoad(XLD, c, 1ull << 63, 10, (u16)(16383 + e)));
+    MInst m = mRR(XOP, d, a);
+    m.nu = 2;
+    m.r[2] = c;
+    m.aux = XA_MUL;
+    put(m);
+  }
+  // only stores of its format read i, which round it themselves
+  static bool stored(Inst* i) {
+    for (Inst* u : i->users)
+      if (u->op != ::Op::DbgValue && (u->op != ::Op::Store || u->args[0] == i || u->size != floatBits(i->ty) / 8)) return false;
+    return true;
+  }
+  // v(i) = t in i's format, through memory
+  void round(Inst* i, u32 t) {
+    if (stored(i)) { put(mov(v(i), t)); return; }
+    MInst st = slotted(mSt(XST, RSP, t, 0)), ld = slotted(mLd(XLD, v(i), RSP, 0));
+    st.aux = ld.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
+    put(st);
+    put(ld);
+  }
+  void fconst32(u32 d, Inst* c) {
+    bool s = c->ty == IT_F32;
+    u64 bits = s ? (u64)(u32)c->imm : (u64)c->imm;
+    if (!x87(d)) { put(poolLoad(LDF, d, bits, s ? 4 : 8)); return; }
+    // +0.0 and 1.0 by fldz and fld1
+    if (!bits || bits == (s ? 0x3F800000ull : 0x3FF0000000000000ull)) {
+      MInst m = mP(XCONST);
+      m.nd = 1;
+      m.r[0] = d;
+      m.imm = bits != 0;
+      put(m);
+      return;
+    }
+    put(poolLoad(XLD, d, bits, s ? 4 : 8));
+  }
+  void ldcw(u32 word) {
+    MInst m = mP(XLDCW);
+    m.flags = MF_DATA;
+    m.sym = T->poolEntry(M, word, 2);
+    put(m);
+  }
+  void cwAt(u16 op) {
+    MInst m = mP(op);
+    m.nu = 1;
+    m.r[0] = RSP;
+    m.flags = MF_FRAME;
+    m.sym = cwSlot;
+    put(m);
+  }
+  void entry32() {
+    if (!cw) return;
+    cwSlot = mf.slots.n;
+    mf.slots.push(MSlot{2, 2, 0});
+    cwAt(XSTCW);
+    if (pc) ldcw(cwWord(pc, false));
+  }
+  void ret32() { if (pc) cwAt(XLDCW); }
+  // the integer word r through the slot as an x87 value (unsigned: as the
+  // low half of a 64-bit integer)
+  void ild(u32 d, u32 r, bool sign) {
+    put(slotted(mSt(ST32, RSP, r, 0)));
+    if (!sign) { MInst h = slotted(mSt(STI32, RSP, 0, 4)); h.nu = 1; h.aux = 0; put(h); }
+    MInst ld = slotted(mLd(XLD, d, RSP, 0));
+    ld.aux = sign ? XK_I32 : XK_I64;
+    put(ld);
+  }
+  void ahop(u32 k, u32 mask) {
+    MInst m = mP(AHOP);
+    m.aux = k;
+    m.imm = mask;
+    m.nu = 1;
+    m.r[0] = RAX;
+    if (k == 1) { m.nd = 1; m.nu = 1; m.r[1] = RAX; }
+    put(m);
+  }
+  void xcmp(Inst* x, Inst* y) {
+    MInst c = mP(XCMP);
+    c.nu = 2;
+    c.r[0] = reg(x);
+    c.r[1] = reg(y);
+    c.aux = unit & EXT_CMOV ? 1 : 0;
+    put(c);
+  }
+  // i386 float operations the x87 or memory transfers do; false for those
+  // of the SSE registers (fop)
+  bool fop32(Inst* i) {
+    Inst* a = i->args[0];
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    // between the register files through memory, the f32 rounding of the store
+    if (i->op == ::Op::FConv && sseF(i->ty) != sseF(a->ty)) { xfer(v(i), reg(a), IT_F32); return true; }
+    if (i->op == ::Op::IToF && !i->sign && sseF(i->ty)) {
+      u32 t = newV(RC_X87);
+      ild(t, reg(a), false);
+      xfer(v(i), t, i->ty);
+      return true;
+    }
+    if (sseF(i->op == ::Op::IToF ? i->ty : a->ty)) return false;
+    bool f32 = i->ty == IT_F32;
+    switch (i->op) {
+    case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
+      static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
+      bool sc = !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
+      u32 ra = reg(a), rb = reg(b), t = newV(RC_X87);
+      if (sc) { u32 s = newV(RC_X87); scale(s, ra, -15360); ra = s; }
+      MInst m = mRR(XOP, t, ra);
+      m.nu = 2;
+      m.r[2] = rb;
+      m.aux = ops[(int)i->op - (int)::Op::FAdd];
+      put(m);
+      if (sc) { u32 s = newV(RC_X87); scale(s, t, 15360); t = s; }
+      round(i, t);
+      break;
+    }
+    case ::Op::FNeg: case ::Op::FAbs: case ::Op::FSqrt: {
+      bool sq = i->op == ::Op::FSqrt && f32;
+      u32 ra = reg(a), t = sq ? newV(RC_X87) : v(i);
+      MInst m = mRR(XUN, t, ra);
+      m.aux = i->op == ::Op::FNeg ? XU_CHS : i->op == ::Op::FSqrt ? XU_SQRT : XU_ABS;
+      put(m);
+      if (sq) round(i, t);
+      break;
+    }
+    // without fucomi the condition codes in ah: C0 (0x01) is CF's, C2
+    // (0x04) PF's, C3 (0x40) ZF's
+    case ::Op::FLt: case ::Op::FLe:
+      xcmp(b, a);
+      if (!(unit & EXT_CMOV)) { ahop(0, i->op == ::Op::FLt ? 0x41 : 0x01); put(mMV(v(i), flag(CE))); break; }
+      put(mMV(v(i), flag(i->op == ::Op::FLt ? CA : CAE)));
+      break;
+    case ::Op::FEq: case ::Op::FNe: {
+      xcmp(a, b);
+      bool eq = i->op == ::Op::FEq;
+      if (!(unit & EXT_CMOV)) { ahop(1, 0x44); ahop(2, 0x40); put(mMV(v(i), flag(eq ? CE : CNE))); break; }
+      u32 x = flag(eq ? CE : CNE), y = flag(eq ? CNP : CP);
+      put(mMV(v(i), x));
+      put(m2(eq ? AND : OR, v(i), y));
+      break;
+    }
+    // fild is exact, an f32 result rounds through memory
+    case ::Op::IToF: {
+      u32 t = f32 ? newV(RC_X87) : v(i);
+      ild(t, reg(a), i->sign);
+      if (f32) round(i, t);
+      break;
+    }
+    case ::Op::FToI: {
+      u32 ra = reg(a);
+      ldcw(cwWord(pc, true));
+      MInst st = slotted(mSt(XST, RSP, ra, 0));
+      st.aux = XK_I32;
+      put(st);
+      if (pc) ldcw(cwWord(pc, false));
+      else cwAt(XLDCW);
+      put(slotted(mLd(LD32U, v(i), RSP, 0)));
+      break;
+    }
+    case ::Op::FConv:
+      if (f32 && a->ty != IT_F32) round(i, reg(a));
+      else put(mov(v(i), reg(a)));
+      break;
+    default: fatal("internal: no x87 form of '%s'", opName(i->op));
+    }
+    return true;
+  }
 };
 
 void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
@@ -1256,6 +1465,22 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);
   s.m32 = m32;
   s.unit = ext;
+  s.T = this;
+  // i386: x87 arithmetic rounds at 53 bits, conversions truncate
+  if (m32) {
+    bool conv = false;
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts) {
+        u8 t = i->op == ::Op::IToF || !i->args.n ? i->ty : i->args[0]->ty;
+        if (i->dead || !isFloatTy(t) || s.sseF(t)) continue;
+        switch (i->op) {
+        case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FSqrt: s.pc = true; break;
+        case ::Op::FToI: conv = true; break;
+        default: break;
+        }
+      }
+    s.cw = s.pc || conv;
+  }
   s.vecUsed = vec;
   bool mm = ext & (EXT_MMX | EXT_3DNOW);
   s.vec = mm ? vecForms : vecForms + N3DNOW;

@@ -113,9 +113,10 @@ qemu_cpu_ext() {
 	case $1 in ppc) echo 7400 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: T2's R5000 code
-# uses ldxc1, which qemu's VR5432 refuses in user mode
+# uses ldxc1, which qemu's VR5432 refuses in user mode; the host's 32-bit libraries
+# (glibc, libstdc++) need more than the 486
 qemu_cpu_host() {
-	case $1 in mips64|mips64el) echo 5Kf ;; *) qemu_cpu $1 ;; esac
+	case $1 in mips64|mips64el) echo 5Kf ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
 }
 
 # targets with optional ISA extensions (--target-ext), the vector length
@@ -186,7 +187,7 @@ clang_target() {
 	rv64) echo riscv64-linux-gnu ;;
 	arm64) echo aarch64-linux-gnu ;;
 	x86-64) echo x86_64-linux-gnu ;;
-	i386) echo i386-linux-gnu ;;
+	i386) echo "i386-linux-gnu -march=i486" ;;
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;

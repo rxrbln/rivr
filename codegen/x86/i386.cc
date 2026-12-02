@@ -25,7 +25,8 @@ void X86::init32() {
   abiExt = ABI_EXT_NONE;
   elfAbs32 = elfAbsWord = 1;  // R_386_32
   baseAddr = 0x8048000;
-  fpu = false;
+  maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
+
   static const u32 order[] = {RCX, RDX, RAX, RBX, RBP};
   for (u32 r : order) { ri.order[RC_INT].push(r); ri.allocatable.set(r); }
   for (u32 r : {RAX, RCX, RDX}) ri.callerSaved.set(r);
@@ -98,6 +99,27 @@ bool X86::enableExt32(std::string_view name) {
     return true;
   }
   return false;
+}
+
+u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
+  u8 d[10];
+  for (u32 k = 0; k < 8; k++) d[k] = (u8)(bits >> (8 * k));
+  d[8] = (u8)top;
+  d[9] = (u8)(top >> 8);
+  for (u32 g : pool) {
+    const Vec<u8>& x = M.globals[g].data;
+    bool same = x.n == size;
+    for (u32 k = 0; k < size && same; k++) same = x.p[k] == d[k];
+    if (same) return g;
+  }
+  Global& g = M.globals.add();
+  char nm[32];
+  snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
+  g.name = strtab.intern(nm);
+  g.align = size > 8 ? 16 : size;
+  for (u32 k = 0; k < size; k++) g.data.push(d[k]);
+  pool.push(M.globals.n - 1);
+  return M.globals.n - 1;
 }
 
 // call main, exit(eax) by int 0x80

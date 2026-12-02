@@ -102,7 +102,7 @@ struct Stackifier {
     out->push(m);
   }
   void push(u32 r) {
-    if (stk.n >= 8) fatal("internal: x87 stack overflow in '%s'", S(f.name));
+    if (stk.n >= 8 || (r != ~0u && pos(r) >= 0)) fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
     stk.push(r);
   }
   void toTop(u32 r) {
@@ -193,13 +193,12 @@ struct Stackifier {
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
   // reversed forms for sub and div (Intel SDM vol. 2, FADD, FSUB, FDIV)
   static void loadForm(u32 k, u32& opc, u32& dg) {
-    static const u8 o[5] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF}, d[5] = {0, 0, 0, 0, 5};
+    static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {0, 0, 0, 0, 5, 5};
     opc = o[k]; dg = d[k];
   }
   static void storeForm(u32 k, bool pop, u32& opc, u32& dg) {
-    static const u8 o[5] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF}, d[5] = {2, 2, 2, 2, 6};
+    static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {2, 2, 2, 2, 6, 6};
     opc = o[k]; dg = d[k] + (pop ? 1 : 0);
-    if (k == XK_I64) dg = 7;
   }
   // st(0) = st(0) op st(i) (rev: st(i) op st(0)), D8 /r
   static u32 opTop(u32 a, bool rev) {
@@ -216,6 +215,8 @@ struct Stackifier {
     u8 u, d;
     fpOperands(m, u, d);
     auto dead = [&](u32 r) { return !(after & bit(r)); };
+    // an operand dies here, also where the result takes its register
+    auto kill = [&](u32 r) { return dead(r) || (d & bit(r)); };
     switch (m.op) {
     case XLD: {
       u32 opc, dg;
@@ -227,8 +228,9 @@ struct Stackifier {
     case XCONST: raw(m.imm ? 0xD9E8 : 0xD9EE); push(m.r[0]); break;
     case XST: {
       u32 s = m.r[(m.flags & MF_DATA) ? 0 : 1], k = m.aux & 7, opc, dg;
-      bool pop = dead(s);
-      if (k == XK_I64 && !pop) { dup(s, ~0u); pop = true; }
+      bool pop = kill(s);
+      // 64-bit integers and 80-bit floats have only the popping store
+      if ((k == XK_I64 || k == XK_F80) && !pop) { dup(s, ~0u); pop = true; }
       else toTop(s);
       storeForm(k, pop, opc, dg);
       emitMem(m, opc, dg);
@@ -238,14 +240,14 @@ struct Stackifier {
     case P_XMV: {
       u32 dd = m.r[0], s = m.r[1];
       if (dd == s) break;
-      if (dead(s)) rename(s, dd);
+      if (kill(s)) rename(s, dd);
       else dup(s, dd);
       break;
     }
     case XUN: {
       u32 dd = m.r[0], a = m.r[1];
       static const u16 ops[3] = {0xD9E0, 0xD9E1, 0xD9FA};
-      if (dead(a)) { toTop(a); rename(a, dd); }
+      if (kill(a)) { toTop(a); rename(a, dd); }
       else dup(a, dd);
       raw(ops[m.aux]);
       break;
@@ -253,12 +255,12 @@ struct Stackifier {
     case XOP: {
       u32 dd = m.r[0], a = m.r[1], b = m.r[2], op = m.aux;
       if (a == b) {
-        if (dead(a)) { toTop(a); rename(a, dd); }
+        if (kill(a)) { toTop(a); rename(a, dd); }
         else dup(a, dd);
         raw(opTop(op, false), 0);
         break;
       }
-      bool ka = dead(a), kb = dead(b);
+      bool ka = kill(a), kb = kill(b);
       if (ka && kb) {
         // the result replaces the one not on top, the top popped
         if (pos(b) == 0) { raw(opPop(op, false), (u32)pos(a)); stk.pop(); rename(a, dd); }
@@ -278,11 +280,11 @@ struct Stackifier {
       break;
     }
     // st(0) = a against st(i) = b; fucomi sets the flags itself, fucom's
-    // condition codes go there by fnstsw ax and sahf (same ZF, PF, CF)
+    // condition codes go to ax by fnstsw before a pop leaves them undefined
     case XCMP: {
       u32 a = m.r[0], b = m.r[1];
       toTop(a);
-      bool ka = dead(a), kb = dead(b) && a != b;
+      bool ka = kill(a), kb = kill(b) && a != b;
       if (m.aux) {
         raw(ka ? 0xDFE8 : 0xDBE8, (u32)pos(b));
         if (ka) stk.pop();
@@ -295,7 +297,6 @@ struct Stackifier {
         raw(ka ? 0xDDE8 : 0xDDE0, (u32)pos(b));
         if (ka) stk.pop();
       }
-      if (kb) drop(b);
       if (!m.aux) {
         MInst s;
         s.op = FNSTSW;
@@ -305,8 +306,8 @@ struct Stackifier {
         s.file = at.file;
         s.site = at.site;
         out->push(s);
-        raw(0x9E);  // sahf
       }
+      if (kb) drop(b);
       break;
     }
     default:

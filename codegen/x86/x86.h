@@ -113,17 +113,19 @@ enum Op : u16 {
 // (x87.cc): XLD d, mem as the loads and XST mem, s as the stores, aux the
 // memory type (XK_*), XK_POOL a constant; XOP d, a, b (aux XA_*); XUN d, a
 // (aux XU_*); XCONST d (imm 0 fldz, 1 fld1); XCMP a, b: flags of a - b as
-// ucomis sets them (aux 1 fucomi, else fnstsw ax and sahf, which write eax);
+// ucomis sets them (aux 1 fucomi), or the status word in ax (aux 0: fnstsw
+// ax, which writes eax; AHOP tests its condition codes, aux 0 test ah, 1
+// and ah, 2 cmp ah with imm, as GCC does without sahf);
 // XLDCW, XSTCW mem: the control word. The stackifier emits XSTK (aux: the
 // opcode bytes, the second plus st(imm); one byte below 0x100), XMEM (the
 // address as the stores' base; aux: opcode | /digit << 8) and FNSTSW.
 enum Op32 : u16 {
   XLD = OP_COUNT, XST, XOP, XUN, XCMP, XCONST, P_XMV, XLDCW, XSTCW,
-  XSTK, XMEM, FNSTSW,
+  XSTK, XMEM, FNSTSW, AHOP,
   INT80,                                 // aux = argument count
   OP32_END
 };
-enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_POOL = 8 };
+enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_F80, XK_POOL = 8 };
 enum XArith : u32 { XA_ADD, XA_MUL, XA_SUB, XA_DIV };
 enum XUnary : u32 { XU_CHS, XU_ABS, XU_SQRT };
 
@@ -159,7 +161,8 @@ struct X86 : Target {
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
-  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : 8; }
+  // x87 values spill as 80 bits: intermediates may lie outside the double range
+  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     if (m32 && m.nd == 1 && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF)) return true;
@@ -182,6 +185,10 @@ struct X86 : Target {
   bool enableExt32(std::string_view name);
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy);
   void stackify(MFunc& f);
+  // read-only constants of the module (floats, control words): size bytes
+  // of bits, an 80-bit one's sign and exponent in top
+  Vec<u32> pool;
+  u32 poolEntry(IRModule& M, u64 bits, u32 size, u16 top = 0);
 };
 
 // i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux

@@ -29,7 +29,7 @@ static const char* names[OP_COUNT] = {
   "mov", "la", "jmp", "call", "ret", "entry", "fmov", "callr", "laf",
 };
 static const char* names32[OP32_END - OP_COUNT] = {
-  "xld", "xst", "xop", "xun", "xcmp", "xconst", "xmov", "fldcw", "fnstcw", "x87", "x87.m", "fnstsw", "int80",
+  "xld", "xst", "xop", "xun", "xcmp", "xconst", "xmov", "fldcw", "fnstcw", "x87", "x87.m", "fnstsw", "ah", "int80",
 };
 
 static const char* regNames[16] = {
@@ -144,7 +144,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 MInst X86::spillLoad(u32 reg, u32 slot) {
   MInst m = mLd(LD64, reg, RSP, 0);
   if (ri.cls[reg] == RC_FP) { m.op = LDF; m.aux = !m32 || (ext & EXT_SSE2); }
-  if (ri.cls[reg] == RC_X87) { m.op = XLD; m.aux = XK_F64; }
+  if (ri.cls[reg] == RC_X87) { m.op = XLD; m.aux = XK_F80; }
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -153,7 +153,7 @@ MInst X86::spillLoad(u32 reg, u32 slot) {
 MInst X86::spillStore(u32 reg, u32 slot) {
   MInst m = mSt(ST64, RSP, reg, 0);
   if (ri.cls[reg] == RC_FP) { m.op = STF; m.aux = !m32 || (ext & EXT_SSE2); }
-  if (ri.cls[reg] == RC_X87) { m.op = XST; m.aux = XK_F64; }
+  if (ri.cls[reg] == RC_X87) { m.op = XST; m.aux = XK_F80; }
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
@@ -493,6 +493,8 @@ struct X64Emitter : Emitter {
     case XMEM: rm(0, false, {(u8)m.aux}, m.aux >> 8, mb, m.imm); return true;
     case XLDCW: case XSTCW: rm(0, false, {0xD9}, m.op == XLDCW ? 5 : 7, mb, m.imm); return true;
     case FNSTSW: b8(0xDF); b8(0xE0); return true;
+    // test ah, imm8 / and ah, imm8 / cmp ah, imm8
+    case AHOP: b8(m.aux ? 0x80 : 0xF6); b8(m.aux == 0 ? 0xC4 : m.aux == 1 ? 0xE4 : 0xFC); b8((u32)m.imm); return true;
     default: return false;
     }
   }

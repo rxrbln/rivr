@@ -63,7 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
-| `i386` | 32-bit x86, the i486 baseline (floating point not yet) | System V i386, static ELF32 |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov | System V i386, static ELF32, objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -997,14 +997,68 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   results in `eax`, `edx:eax`; aggregates are returned through memory at
   a hidden pointer that the callee pops (`ret 4`, the caller re-adjusts
   `esp`) and returns in `eax`. rivr's several results take `eax`, `edx`,
-  `ecx`. Outgoing arguments are stored into an area at the stack pointer
-  (no pushes), the frame keeps `esp` 16-byte aligned at calls as the
-  current psABI expects.
+  `ecx`, a float result `st(0)`. Outgoing arguments are stored into an
+  area at the stack pointer (no pushes), the frame keeps `esp` 16-byte
+  aligned at calls as the current psABI expects. `double` and 64-bit
+  integers are 4-byte aligned in structs (the C layout, like SH-4's).
 - System calls: `int 0x80` with the number in `eax`, the arguments in
   `ebx`, `ecx`, `edx`, `esi`, `edi`, `ebp`.
 - 64-bit integers are split into register pairs by the generic
   legalization (`comp/legalize.cc`), as on 32-bit ARM.
-- Tests run under `qemu-i386 -cpu 486`.
+- Floating point on the x87, through a stackifier (`codegen/x86/x87.cc`,
+  the method of LLVM's `X86FloatingPoint` pass): selection and the
+  register allocator see seven virtual registers `FP0`-`FP6` (`RC_X87`,
+  all caller saved; `FP5`/`FP6` are the spill scratch ones), then the
+  pass turns them into stack code from the liveness of each instruction:
+  operands come to `st(0)` by `fxch` or are copied by `fld st(i)` where
+  they live on, the arithmetic takes the `st(0), st(i)` form, its
+  reversed (`fsubr`, `fdivr`) or popping one (`faddp st(i)`) by which
+  operands die, dead values leave by `fstp st(i)` (which moves the top
+  into their slot). Blocks joined by edges form bundles (connected
+  components of block entries and exits, LLVM's EdgeBundles) with one
+  fixed stack order for the registers live into any of their blocks:
+  the first block entering or leaving one fixes it, the others shuffle
+  to it before their branches (two `fxch` per position, from the bottom),
+  popping dead registers and loading `fldz` for missing ones. Calls see an
+  empty stack, results and returns use `st(0)`. Spills are 80-bit
+  (`fstp tbyte`), as intermediates may lie outside the double range.
+  Debug information marks values in x87 registers unavailable (their
+  stack position changes).
+- Precision: every result is the IEEE result of its type, as on the other
+  targets. A function with x87 arithmetic sets the precision control to
+  53 bits on entry (`fnstcw`/`fldcw`, the caller's word restored before
+  each return; constants from read-only data); each result goes through
+  a store and load in its format (skipped where stores of that format are
+  its only users), which gives the format's exponent range (overflow,
+  subnormals) and the f32 rounding, a double rounding from 53 bits that
+  is innocuous for `+`, `-`, `*`, `/` and `sqrt` as 53 >= 2 * 24 + 2
+  (Figueroa, "When is double rounding innocuous?", 1995). The store
+  would round a subnormal f64 product or quotient a second time: those
+  operations run on one operand scaled by 2^-15360 (an 80-bit constant),
+  where the x87's denormals round at the double's subnormal grid with the
+  precision control at 53 bits, and the result is scaled back by 2^15360
+  (the strictfp scaling of HotSpot's x87 code); sums are exact where
+  subnormal and square roots never are. This costs two multiplications
+  per f64 product or quotient and a store and load per result, which GCC's
+  x87 code (extended precision, no reload) does not pay.
+- Conversions: `fild`/`fistp` through a stack slot (an unsigned word as
+  the low half of a 64-bit integer), truncation by a control word with
+  round toward zero around `fistp`; 64-bit conversions use the generic
+  helpers. Compares: `fucom`/`fucomp`/`fucompp`, then `fnstsw ax` and
+  tests of the condition codes in `ah` (`test ah, 0x41` for `<`, `and ah,
+  0x44; cmp ah, 0x40` for `==`), as GCC's code without `sahf`: qemu
+  11.0.2 computes the carry flag of `sahf` wrongly when the flags before
+  came from a logical operation (`or edx, 1` then `fucom`, `fnstsw ax`,
+  `sahf`, `setae` gives 1 for `0 < 2^31`; with `-one-insn-per-tb` it is
+  right, as on the host). `--target-ext cmov` (P6) uses `fucomi`/
+  `fucomip` instead, which set the flags directly. Float constants: `fldz`,
+  `fld1`, else loads from a read-only pool; constant stores of floats are
+  integer stores of their bits.
+- Tests run under `qemu-i386 -cpu 486`; objects link with `ld.lld` (and
+  C code by `clang -march=i486`), the JIT runs in rivr built for i386
+  (`make cross`, the host compiler with `-m32`) under qemu as the Core Duo
+  (the host's 32-bit libraries need more than a 486), and natively on the
+  x86-64 host.
 
 IA-64 backend:
 
