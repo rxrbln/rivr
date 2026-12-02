@@ -526,6 +526,7 @@ struct Sel : ISel {
       // SVE dup takes SP for encoding 31
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : sz));
       break;
+    case ::Op::VIota: put(vu(ZINDEX, v(i), reg(a), sz)); break;
     case ::Op::VLanes: {
       MInst m = mP(CNTV);
       m.nd = 1;

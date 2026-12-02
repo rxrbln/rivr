@@ -87,6 +87,7 @@ enum Op : u16 {
   VLDN, VSTN, VXTL, VXTN,
   VCMGT, ZCMPGT,             // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
   ZRED,                     // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
+  ZINDEX,                   // d, n: lane j is n + j (index zd.T, n, #1)
   ADRB, BRR,                // d = address of block sym / br to n
   P_CALLR, P_LAF,           // blr n / d = address of function sym
   P_MV, P_LA, P_J, P_CALL, P_RET, P_ENTRY, P_FMV,
