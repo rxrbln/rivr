@@ -55,7 +55,6 @@ pub struct Sink {
     isize n;
     isize total;
     i64 fd;
-    Sink(i64 f, *u8 b, isize c) { fd = f; buf = b; cap = c; }
     fn flush() {
         if fd < 0 { return; }
         if n > 0 { write(fd, buf, n as i64); }
@@ -430,15 +429,23 @@ pub inline fn format<>(*Sink s, *u8 f, ...args) {
     if f[0] != 0 { build_error(f[0], "printf: more conversions than arguments"); s.rest(f); }
 }
 
+// stdout's sink: each printf starts it empty and writes its output at the
+// end, in order with put, putc and print; not reentrant
+Sink stdout = { .buf = &outbuf[0] as *u8, .cap = 256, .fd = 1 };
+
 pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
-    Sink s(fd, &outbuf[0] as *u8, 256);
+    Sink s = { .buf = &outbuf[0] as *u8, .cap = 256, .fd = fd };
     format(&s, f, ...args);
     if s.n > 0 { write(fd, &outbuf[0] as *u8, s.n as i64); }
 }
-pub inline fn printf<>(*u8 f, ...args) { fprintf(1, f, ...args); }
+pub inline fn printf<>(*u8 f, ...args) {
+    stdout.n = 0;
+    format(&stdout, f, ...args);
+    if stdout.n > 0 { write(1, stdout.buf, stdout.n as i64); }
+}
 // the formatted length; buf (of n bytes) holds as much as fits and a 0
 pub inline fn isize snprintf<>(*u8 buf, isize n, *u8 f, ...args) {
-    Sink s(-1, buf, if n > 0 { n - 1 } else 0);
+    Sink s = { .buf = buf, .cap = if n > 0 { n - 1 } else 0, .fd = -1 };
     format(&s, f, ...args);
     if n > 0 { buf[s.n] = 0; }
     s.total + s.n

@@ -489,12 +489,13 @@ Working end to end on all targets:
   y=%.3f\n", a, b)` at `-O2` becomes (`tests/opt/printf.rv`):
 
   ```
-  store16 outbuf, 0x3d78        ; "x=", the buffer's n = 2
-  call Sink.int_ s, |a|, 'd', a < 0 ? F_NEG : 0, 0, -1
-  store16 buf+n, 0x7920; store8 buf+n+2, '='   ; " y=" (room checked, else a cold call)
-  call Sink.float_ s, b, 'f', 0, 0, 3
+  store stdout.n, 0
+  store16 buf+n, 0x3d78                        ; "x=" (room checked, else a cold call)
+  call Sink.int_ &stdout, a, 'd', F_SIGNED, 0, -1
+  store16 buf+n, 0x7920; store8 buf+n+2, '='   ; " y="
+  call Sink.float_ &stdout, b, 'f', 0, 0, 3
   store8 buf+n, '\n'
-  write(1, outbuf, n)                          ; the flush
+  write(1, buf, n)                             ; the flush
   ```
 
   no load of the format, no loop; the 90 bytes of text after the
@@ -4815,11 +4816,15 @@ fn i64 main() {
   of values from 2^64 on (integers) prints the integer exactly by dividing
   its words (1024 bits at most) by 10^9. They differ in that more than 17
   decimals are zeros (glibc the binary value's) and NaN has no sign. No tables
-  (Ryu's) are needed. printf and fprintf collect a call's output in a
-  buffer of 256 bytes (8-byte aligned), written at once at the end (or
-  when full); a `Sink`
-  (`pub struct`) is where output goes, a buffer written to a file
-  descriptor or (`fd < 0`) a string. A conversion that does not fit its
+  (Ryu's) are needed. printf collects a call's output in stdout's `Sink`,
+  a global initialized by a struct literal, with its buffer of 256 bytes
+  (8-byte aligned): each call starts it empty and writes it at once at its
+  end (or when full), so the output stays in order with `put`, `putc` and
+  `print`, which write directly. The static sink is not reentrant (no
+  formatter calls printf; there are no threads yet). fprintf and snprintf
+  set up a local `Sink` (a struct literal) on that buffer or the string. A
+  `Sink` (`pub struct`, plain data) is where output goes, a buffer written
+  to a file descriptor or (`fd < 0`) a string. A conversion that does not fit its
   argument, a missing or extra argument and a length modifier are
   compile-time errors where the format is a literal and folds (`-O2`,
   `build_error` at the call), else they print `%!d` (the conversion),
@@ -4847,13 +4852,24 @@ fn i64 main() {
   fraction) differs from `%f`'s exact one only where no test prints. A u64
   literal beyond `i64` needs its type, `printf<u64>("%u\n", 0xffff_ffff_ffff_ffff
   / 3)`, as a literal in a pack takes its default type. Each printf of a
-  literal format costs code at its call: about 235 bytes for
-  `printf("%d\n", x)` on x86-64 (dead store elimination, above, takes
-  two of the Sink's stores; the Sink's setup, the call of
+  literal format costs code at its call (the reset of `n`, the call of
   `Sink.int_`, the text's store behind its room check, the write), where
   `println(x)` was a call; the test programs' code grows from 462 to 740 KB
   (x86-64; AArch64 443 to 669 KB, RISC-V 64 344 to 546 KB), with about
-  1.5 KB of formatters per program that prints an integer.
+  1.5 KB of formatters per program that prints an integer. The static
+  sink replaced a `Sink` set up at each call (its stores, three after dead
+  store elimination): `printf("%d\n", x)` costs 177 instead of 234 bytes
+  on x86-64, 173 instead of 177 on RISC-V 64 and 336 instead of 384 on
+  IA-64, but 224 instead of 188 on AArch64 (169 instead of 173 without
+  its alignment padding), where an access of a field of the global takes
+  two instructions (`adrp`, `auipc` and the access) and a stack access
+  one. Text before the first conversion now needs its room check too (the
+  sink's `cap` is not known, a local one's was): `printf("x=%d\n", x)`
+  costs 271 instead of 243 bytes (x86-64), 348 instead of 188 (AArch64),
+  284 instead of 193 (RISC-V 64), 576 instead of 400 (IA-64). The test
+  programs' code (`.text` of 127 programs at `-O2`) shrinks by 3.5% on
+  x86-64 and 1.3% on IA-64 and grows by 3.0% on AArch64 and 0.6% on
+  RISC-V 64.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
