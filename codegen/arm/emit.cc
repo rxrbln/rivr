@@ -50,6 +50,7 @@ ARM::ARM() {
   elfMachine = 183; // EM_AARCH64
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
+  shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
              FT_FMINMAX | FT_CMP32 | FT_FDIV | FT_INDEXED;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri

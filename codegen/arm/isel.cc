@@ -203,7 +203,22 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x); }
+  // the shift by a constant of a sum that add (shifted register) takes
+  static Inst* fusedShift(Inst* s) {
+    if (s->ty != IT_W || s->op != ::Op::Add || fusedProduct(s)) return nullptr;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* m = s->args[k], *o = s->args[1 - k];
+      if (m->op != ::Op::Shl || !isC(m->args[1]) || !(m->args[1]->imm & 63) || m->bb != s->bb || realUsers(m) != 1) continue;
+      if (isC(o) && addImm(o->imm)) continue;
+      return m;
+    }
+    return nullptr;
+  }
+  bool fusedShl(Inst* m) {
+    Inst* u = realUser(m);
+    return m->op == ::Op::Shl && u && fusedShift(u) == m;
+  }
+  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x); }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
@@ -212,6 +227,14 @@ struct Sel : ISel {
       MInst x = mR(sub ? MSUB : MADD, v(d), rn, rm);
       x.nu = 3;
       x.r[3] = ro;
+      put(x);
+      return;
+    }
+    if (Inst* s = sub ? nullptr : fusedShift(d)) {
+      Inst* o = s == b ? a : b;
+      u32 rn = reg(o), rm = reg(s->args[0]);
+      MInst x = mR(ADDLSL, v(d), rn, rm);
+      x.imm = s->args[1]->imm & 63;
       put(x);
       return;
     }
@@ -784,6 +807,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
+      if (fusedShl(i)) break;  // in the sum's add (shifted register)
       if (isC(b)) {
         u32 s = (u32)(b->imm & 63);
         if (i->op == ::Op::Shl) put(mI(UBFM, v(i), reg(a), ((64 - s) & 63) | (63 - s) << 8));

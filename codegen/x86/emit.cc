@@ -51,6 +51,7 @@ X86::X86(bool i386) {
   cfaEntry = 8;
   raOnStack = true;
   elfMachine = 62; // EM_X86_64
+  shAdd = 0xe;  // lea
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_FDIV | FT_INDEXED;
   // SSE2, baseline x86-64: no byte shifts, no 32 and 64-bit multiplication,
   // no 64-bit arithmetic right shift

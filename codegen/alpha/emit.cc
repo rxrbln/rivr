@@ -82,6 +82,7 @@ Alpha::Alpha() {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
+  shAdd = 0xc;  // s4addq, s8addq
   features = FT_MUL | FT_SELECT | FT_FDIV;  // EV56: no division, FIX adds sqrt and register moves
   elfAbs32 = 1;     // R_ALPHA_REFLONG
   elfAbsWord = 2;   // R_ALPHA_REFQUAD

@@ -194,6 +194,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // helpers; hppa64: by the generic ones, and no addib (its conditions
   // change with the PSW W bit) for counted loops
   mulDigits = 4;
+  shAdd = 0xe;  // shladd
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED;
   if (w64) features |= FT_ROT64 | FT_CMP32;
   else features |= FT_CLOOP;

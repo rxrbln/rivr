@@ -41,6 +41,7 @@ ARM32::ARM32() {
   cc = CC_AAPCS32;
   // no integer division in ARMv7-A (the idiv extension), no fused
   // multiply-add in VFPv3 (vfpv4)
+  shAdd = 0xfffffffe;  // add with a shifted register
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
              FT_INDEXED | FT_FDIV;
   // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch

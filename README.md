@@ -885,6 +885,11 @@ Working end to end on all targets:
   from the top positive digit down, without a negation), and other
   multiplications call `__muldi3`/`__mulsi3`. Constants of commutative
   operations go to the right before (`2 * x` is `x << 1` on every target).
+  Without such a budget, a target with a fused shift and add (`shAdd`: the
+  counts k of one `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM
+  `add` with a shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and
+  `s8addq`, PA-RISC `shladd`) takes the products by 2^a + 2^b as
+  `(x + (x << (a - b))) << b`: `x * 5` one instruction, `x * 10` two.
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
   (Granlund and Montgomery 1994, figures 4.1 and 5.2; by -1 a negation, as
@@ -3565,7 +3570,7 @@ the largest gaps first:
 | UTF-8 count / lead / latin1 | 3341 / 4637 / 5340 | 6195 / 6169 / 9993 (clang) | one taken branch per byte (clang 0.25: unrolled by 4); latin1 bound at one iteration per cycle | runtime unrolling with a remainder loop (Davidson, Jinturkar 1995) |
 | Adler-32 sums | 2736 | 4786 (clang) | 10.9 against 5.75 instructions per byte: a live-out copy in the loop, `p + i` not hoisted, `m - k` recomputed; clang unrolled | runtime unrolling, copy placement, invariant address terms hoisted |
 | image blur / sobel | 1499 / 760 (was 1104 / 648) | 1589 / 885 | fixed: `2 * x` stayed `mul const, x` (`imul $2`); constants of commutative operations now go to the right (+35%, +16%); Sobel reloads a spill per pixel | live-range splitting; constants to the right of compares |
-| image rgba-y / ycbcr | 1692 / 663 | 2140 / 797 | `base + ((i + c) << s)` not folded into displacements (`lea` per offset, -8% by hand), `imul $3` for an index | displacement folding in the address modes, `lea` and strength reduction for small constant products |
+| image rgba-y / ycbcr | 1692 / 663 | 2140 / 797 | `base + ((i + c) << s)` not folded into displacements (`lea` per offset, -8% by hand); `imul $3` for an index, now `lea` (ycbcr +3%) | displacement folding in the address modes |
 | image thresh / adds | 3644 / 3188 | 5314 / 4402 (clang) | constants materialized per pixel, `cmov` of 255 and 0 where `sbb` does | invariant constants in the preheader, `select(c, -1, 0)` as `sbb` |
 | SciMark sparse | 7062 | 8421 (clang) | `row[r + 1]` loaded again as the next `row[r]`; clang's reuse in rivr's code by hand: -13.5% cycles, clang's speed | the same scalar replacement (here across a store that may alias: a check or a proof) |
 | LINPACK 100 unrolled | 8291 | 9416 (gcc) | `n % 4` by `idiv` (-3.5% of the solve with shifts: rivr divides by no constant without `idiv`), a float compare through `setcc`; gcc's clone for `incx = incy = 1` (inferred) | division by invariant integers (Granlund, Montgomery, PLDI 1994), branches on float compares, function specialization |
@@ -4210,8 +4215,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Alpha, current scope: objects (GNU ld) and the JIT on an Alpha host are
   untested, there is neither here; calls reach 4 MB (`bsr`); no
   scheduling, so trap shadows often end at the next float instruction's
-  register reuse; products by constants stay `mulq` until measurements on
-  the machine decide whether shifts and adds (`mulDigits`) are faster;
+  register reuse; products by constants other than 2^a + 2^b with a - b of
+  2 or 3 (`s4addq`, `s8addq`) stay `mulq` until measurements on the
+  machine decide whether longer shift and add chains (`mulDigits`) are
+  faster;
   the reciprocal division's latency (a chain of about six products) is
   unmeasured on the machine. 32-bit targets without division (ARM without
   `idiv`, PA-RISC) still shift and subtract; Möller and Granlund's 32-bit

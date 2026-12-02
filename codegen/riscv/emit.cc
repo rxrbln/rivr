@@ -94,7 +94,7 @@ static const char* abiNames[32] = {
 
 bool RISCV::enableExt(std::string_view name) {
   bool all = name == "all";
-  if (all || name == "zba") ext |= EXT_ZBA;
+  if (all || name == "zba") { ext |= EXT_ZBA; shAdd = 0xe; }
   if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
   if (all || name == "zbs") ext |= EXT_ZBS;
   // misaligned loads and stores to main memory (RVA22U64), maybe slow

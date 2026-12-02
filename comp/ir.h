@@ -304,6 +304,8 @@ struct IRModule {
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
+  // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
+  u64 shAdd = 0;
   bool ownHelpers = false;  // the target's runtime helpers (Target::helpers) replace the generic ones
   Vec<u8> reach;          // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line

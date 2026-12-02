@@ -196,6 +196,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(W) : T.mulDigits;
+  M.shAdd = T.shAdd;
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;

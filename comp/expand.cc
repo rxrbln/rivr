@@ -133,7 +133,15 @@ struct Expander {
   }
 
   // a product with a constant of at most four signed powers of two
-  Inst* mulConst(Inst* x, u64 c, u32 maxDigits) {
+  Inst* mulConst(Inst* x, u64 c, u32 maxDigits, u64 shAdd) {
+    // 2^a + 2^b: (x + (x << (a - b))) << b, one instruction where shAdd has a - b
+    if (__builtin_popcountll(c) == 2) {
+      u32 b = (u32)__builtin_ctzll(c), a = 63 - (u32)__builtin_clzll(c);
+      if (maxDigits >= 2 || (shAdd >> (a - b) & 1)) {
+        Inst* s = w(Op::Add, x, w(Op::Shl, x, k(a - b)));
+        return b ? w(Op::Shl, s, k(b)) : s;
+      }
+    }
     i32 digit[65];
     u32 n = 0, nz = 0;
     for (u64 v = c; v; n++) {
@@ -356,11 +364,11 @@ struct Expander {
       return loadBytes(a, i->size, false);
     case Op::Mul:
     {
-      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits)) return nullptr;
+      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd)) return nullptr;
       Inst* x = i->args[0], *y = i->args[1];
       if (x->op == Op::Const) std::swap(x, y);
       if (y->op == Op::Const)
-        if (Inst* r = mulConst(x, (u64)y->imm & mask(W), has(FT_MUL) ? M.mulDigits : 4)) return r;
+        if (Inst* r = mulConst(x, (u64)y->imm & mask(W), has(FT_MUL) ? M.mulDigits : 4, M.shAdd)) return r;
       if (has(FT_MUL)) return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3" : "__mulhi3", i->args[0], i->args[1]);
     }
