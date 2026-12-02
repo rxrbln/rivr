@@ -65,9 +65,8 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 
 - Names of one type go on one line, `isize n, total;`, for locals,
   globals and struct fields, grouped by meaning rather than merely by
-  type. Such a declarator list has no initializer (its names start at
-  zero); a name with an initial value is declared on its own,
-  `isize i = n;`.
+  type, also with initial values: `isize i = 2, j = 4;` (struct fields
+  have none; names without one start at zero).
 
   ```
   pub struct Sink {

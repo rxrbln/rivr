@@ -89,7 +89,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `Sink out = { .fd = 1, .cap = 256 };`, positional `Pair<i64> p = { 1, 2 };`,
   omitted fields zero; constant ones initialize globals.
 - rivr code follows STYLE.md: names of one type on one line (`isize n,
-  total;`, also struct fields), one statement without braces on the next
+  total;`, `isize i = 2, j = 4;`, also struct fields), one statement without braces on the next
   line (`if (c)` / `while (c)` / `else`, then the statement), more than one
   in a block over several lines (`if c {`, body, `}`), blank lines between
   top-level items and between a function's major steps; C++ the same
