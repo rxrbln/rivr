@@ -126,6 +126,7 @@ struct MFunc {
   Vec<MBlock> blocks;
   u32 nvregs = VREG0;
   Vec<u8> vclass;          // register class of each vreg
+  Vec<u8> vsub;            // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
@@ -140,6 +141,7 @@ struct MFunc {
   Vec<u8> frameAt;
   Vec<CfiEvent> cfiBody, cfiEntry;
   u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
+  void restrict(u32 r, u8 k) { while (vsub.n <= r - VREG0) vsub.push((u8)0); vsub[r - VREG0] = k; }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
 
@@ -147,6 +149,8 @@ struct RegInfo {
   Vec<u32> order[RC_COUNT];        // allocation preference per class
   RegSet allocatable, callerSaved, calleeSaved;
   u32 scratch[RC_COUNT][2] = {};   // reserved for spill code
+  bool scratchFree = false;        // allocated in classes that need no spill code (i386)
+  RegSet sub[2];                   // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
   u8 cls[NPHYS] = {};              // class of each physical register
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
 };

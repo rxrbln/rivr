@@ -990,10 +990,18 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
 - Registers: `eax`, `ecx`, `edx`, `ebx`, `ebp` are allocated (the
   byte-addressable ones first), `esi` and `edi` are the spill scratch
   registers, saved by the frame when used (callee saved, like `ebx` and
-  `ebp`). Byte operands of `ebp`, `esi` or `edi`, which have no byte
-  form, go through `al` with `eax` exchanged around the instruction
-  (`xchg` leaves the flags alone), zero and sign extension from them by
-  `and` and shifts.
+  `ebp`). With so few, the allocator takes the scratch registers too
+  where a function needs no spill code (`RegInfo::scratchFree`: per
+  class, the scan runs again with them reserved when a value of the class
+  spills), seven registers then; likewise `FP5`/`FP6` and `xmm6`/`xmm7`.
+  `setcc` results and the values of byte stores are restricted to
+  `eax`-`ebx` (`MFunc::vsub`, a register subset per vreg as LLVM's
+  `GR8_ABCD` class: the allocator only picks or evicts in it, and other
+  values overlapping such ones prefer registers outside it). A byte
+  operand still in `ebp`, `esi` or `edi` (a spilled value reloaded into
+  a scratch register) goes through `al` with `eax` exchanged around the
+  instruction (`xchg` leaves the flags alone); zero and sign extension
+  from them by `and` and shifts.
 - System V i386 calling convention: all arguments on the stack in 4-byte
   steps (a 64-bit pair low word first, aggregates as their memory image),
   results in `eax`, `edx:eax`; aggregates are returned through memory at
@@ -1040,9 +1048,16 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   where the x87's denormals round at the double's subnormal grid with the
   precision control at 53 bits, and the result is scaled back by 2^15360
   (the strictfp scaling of HotSpot's x87 code); sums are exact where
-  subnormal and square roots never are. This costs two multiplications
-  per f64 product or quotient and a store and load per result, which GCC's
-  x87 code (extended precision, no reload) does not pay.
+  subnormal and square roots never are. The two factors are values of
+  the function loaded once at its entry (`fld tbyte` is slow; loops keep
+  them in registers, 2.2x LINPACK). This costs two multiplications per
+  f64 product or quotient and a store and load per result, which GCC's
+  x87 code (extended precision, no reload) does not pay: measured
+  without them (an experiment, not a mode), LINPACK runs 4400-5000
+  MFLOPS instead of 2200-2400 and SciMark 2196 instead of 917 (below).
+- x87 arithmetic takes a load as its memory operand (`fadd qword [m]`,
+  `fsubr`/`fdivr` where the load is the left operand; a quotient then
+  scales its denominator up instead).
 - Conversions: `fild`/`fistp` through a stack slot (an unsigned word as
   the low half of a 64-bit integer), truncation by a control word with
   round toward zero around `fistp`; 64-bit conversions use the generic
@@ -2781,6 +2796,58 @@ counted loops show only their setup):
 | adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | 2.024 | 2.024 | -0.7% |
 | vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | 0.618 | 0.618 | -1.8% |
 | mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.131 | 1.131 | -3.4% |
+
+### i386
+
+The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
+natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
+against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc
+`-march=i486 -mpc64`, whose x87 code rounds at 53 bits but keeps the
+extended exponent range and rounds no f32 result; with plain extended
+precision SciMark's Monte Carlo result differs from rivr's), then SSE2
+(rivr `--target-ext sse2`, gcc `-march=pentium4 -mfpmath=sse`; both
+IEEE). rivr's "vec" uses the extension's vector unit (none at the
+baseline); gcc's -O3 column is `-march=native` (AVX-512) and not
+comparable. Dhrystone by hand with 10^8 runs.
+
+| benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
+|---|---:|---:|---:|---:|---:|
+| Dhrystone (DMIPS) | 133800 | 40570 | | | |
+| UTF-8 count / lead / valid-m (MB/s) | 3268 / 4276 / 441 | 1021 / 1707 / 487 | 3113 / 4485 / 445 | 1442 / 75055 / 514 | 3171 / 3974 / 505 |
+| image rgba-y / adds / thresh / blur | 1664 / 1715 / 3039 / 344 | 957 / 2441 / 4421 / 734 | 1652 / 1716 / 3082 / 346 | 1664 / 1870 / 66437 / 1277 | 791 / 3206 / 4378 / 1280 |
+| LINPACK 100 / 100-u / 500 (MFLOPS) | 2206 / 2294 / 2329 | 4743 / 4652 / 5010 | 5281 / 7000 / 6838 | 9502 / 2348 / 12942 | 8025 / 8078 / 8601 |
+| SciMark composite (MFLOPS) | 917 | 2667 | 3285 | 3787 | 4201 |
+| SciMark FFT / SOR / MC / sparse / LU | 273 / 391 / 231 / 1270 / 2422 | 2141 / 925 / 336 / 5244 / 4687 | 3075 / 1914 / 564 / 3821 / 7049 | 3159 / 1893 / 560 / 3804 / 9520 | 4243 / 1926 / 1382 / 6287 / 7165 |
+| CoreMark workloads (iter/s) | 37494 | 52163 | 36822 | 37105 | 53078 |
+| Richards (ms) | 30.0 | 25.9 | 30.2 | 30.1 | 28.1 |
+
+The x87 columns differ mostly by the exact rounding (above): without the
+scaling and reloads, rivr's x87 LINPACK reaches gcc's and SciMark's
+composite 2196. Where rivr loses besides: register pressure with five
+to seven registers (loop counters and pointers spill, CoreMark,
+Richards), SciMark's FFT and sparse product (also with SSE2), and
+`thresh`/`adds` and blur's byte loops. A function with SSE vectors keeps
+its scalar floats on the x87 (all eight `xmm` registers hold vectors),
+which costs LINPACK's unrolled `daxpy` (100-u: 2348 vectorized against
+7000 scalar SSE2). rivr's Dhrystone, the UTF-8 search loops and the
+image's per-pixel table loops lead as on the other targets.
+
+Executed instructions under qemu (`tests/bench/qemu-insns.sh i386`,
+`-cpu 486`, and the Core Duo with `RIVR_FLAGS="--target-ext sse2"`):
+
+| test | i486 | SSE2 |
+|---|---:|---:|
+| sha256 | 183810718 | 179935527 |
+| dhrystone | 160573 | 192298 |
+| coremark | 11542600 | 11540738 |
+| richards | 63339532 | 56599190 |
+| linpack | 26037839 | 20705951 |
+| scimark | 29559234 | 24485853 |
+| image | 2621361 | 2330317 |
+| utf8 | 1718443 | 1584964 |
+| adler32 | 3025491 | 2939681 |
+| vector | 10523270 | 10395414 |
+| mul32 | 754961 | 754961 |
 
 ### UTF-8 kernels
 

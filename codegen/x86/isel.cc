@@ -80,14 +80,23 @@ struct Sel : ISel {
   }
 
   // setcc on the flags of the last compare, zero extended
+  // i386: a byte value in eax-ebx (RegInfo::sub[1]), a copy of r unless
+  // it is the vreg new
+  u32 byteReg(u32 r, bool fresh = false) {
+    if (!m32) return r;
+    u32 b = fresh ? r : newV();
+    if (!fresh) put(mMV(b, r));
+    mf.restrict(b, 1);
+    return b;
+  }
   u32 flag(u8 cc) {
     u32 t = newV();
     MInst s = mP(SETCC);
     s.nd = 1;
-    s.r[0] = t;
+    s.r[0] = m32 ? byteReg(newV(), true) : t;
     s.imm = cc;
     put(s);
-    put(mRR(MOVZX8R, t, t));
+    put(mRR(MOVZX8R, t, s.r[0]));
     return t;
   }
 
@@ -363,7 +372,11 @@ struct Sel : ISel {
   bool memSource(Inst* u, Inst* l) override {
     Inst* a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (isFloatTy(l->ty)) {
-      if ((l->ty != IT_F32 && l->ty != IT_F64) || !sseF(l->ty)) return false;
+      if (l->ty != IT_F32 && l->ty != IT_F64) return false;
+      // x87: fadd, fmul, fsub(r), fdiv(r) with a memory operand
+      if (!sseF(l->ty))
+        return (u->op == ::Op::FAdd || u->op == ::Op::FMul || u->op == ::Op::FSub || u->op == ::Op::FDiv) &&
+               u->ty == l->ty && a != b;
       switch (u->op) {
       case ::Op::FAdd: case ::Op::FMul: return dies(a == l ? b : a, u);
       case ::Op::FEq: case ::Op::FNe: return true;
@@ -418,7 +431,9 @@ struct Sel : ISel {
     bool imm = isC(x) && (s->size < 8 || fits32(x->imm));
     MInst m = rmwInst(s, u, imm);
     m.nu = 1;
-    if (!imm) m.r[m.nu++] = reg(x);
+    if (!imm) m.r[m.nu] = reg(x);
+    if (!imm && s->size == 1) m.r[m.nu] = byteReg(m.r[m.nu]);
+    if (!imm) m.nu++;
     memAt(m, rmwLoad(u), 0);
     put(m);
   }
@@ -465,13 +480,15 @@ struct Sel : ISel {
       put(m);
       return;
     }
+    u32 rv = reg(val);
+    if (i->size == 1 && !f) rv = byteReg(rv);
     if (dataAddr(i->args[0], m, i->size)) {
-      m.r[0] = reg(val);
+      m.r[0] = rv;
       m.nu = 1;
       put(m);
       return;
     }
-    m.r[1] = reg(val);
+    m.r[1] = rv;
     addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
@@ -1228,10 +1245,10 @@ struct Sel : ISel {
         cmp(i);
         MInst s = mP(SETCC);
         s.nd = 1;
-        s.r[0] = v(i);
+        s.r[0] = m32 ? byteReg(newV(), true) : v(i);
         s.imm = cond(i->op);
         put(s);
-        put(mRR(MOVZX8R, v(i), v(i)));
+        put(mRR(MOVZX8R, v(i), s.r[0]));
       }
       break;
     case ::Op::SExt: ext(i, true); break;
@@ -1316,12 +1333,14 @@ struct Sel : ISel {
     return m;
   }
   // d = a * 2^e (|e| = 15360) by the 80-bit power of two
+  // the factors are values of the function from its entry (fld tbyte is
+  // slow, so they stay in registers where loops use them)
+  bool scales = false;
+  u32 scaleV[2] = {};
   void scale(u32 d, u32 a, i32 e) {
-    u32 c = newV(RC_X87);
-    put(poolLoad(XLD, c, 1ull << 63, 10, (u16)(16383 + e)));
     MInst m = mRR(XOP, d, a);
     m.nu = 2;
-    m.r[2] = c;
+    m.r[2] = scaleV[e > 0];
     m.aux = XA_MUL;
     put(m);
   }
@@ -1369,6 +1388,12 @@ struct Sel : ISel {
     put(m);
   }
   void entry32() {
+    for (u32 k = 0; k < 2 && scales; k++) {
+      scaleV[k] = newV(RC_X87);
+      MInst m = poolLoad(XLD, scaleV[k], 1ull << 63, 10, (u16)(16383 + (k ? 15360 : -15360)));
+      m.aux &= ~(u32)XK_POOL;
+      put(m);
+    }
     if (!cw) return;
     cwSlot = mf.slots.n;
     mf.slots.push(MSlot{2, 2, 0});
@@ -1421,13 +1446,28 @@ struct Sel : ISel {
     case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: {
       static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
       bool sc = !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
-      u32 ra = reg(a), rb = reg(b), t = newV(RC_X87);
-      if (sc) { u32 s = newV(RC_X87); scale(s, ra, -15360); ra = s; }
-      MInst m = mRR(XOP, t, ra);
-      m.nu = 2;
-      m.r[2] = rb;
-      m.aux = ops[(int)i->op - (int)::Op::FAdd];
-      put(m);
+      u32 op = ops[(int)i->op - (int)::Op::FAdd], t = newV(RC_X87);
+      // a folded load is the memory operand, the right one or reversed
+      if (memLoad(a) || memLoad(b)) {
+        bool rev = memLoad(a);
+        Inst* x = rev ? b : a, *l = rev ? a : b;
+        u32 rx = reg(x);
+        // a quotient's denominator scales up instead
+        if (sc) { u32 s = newV(RC_X87); scale(s, rx, i->op == ::Op::FDiv && rev ? 15360 : -15360); rx = s; }
+        MInst m = mRR(XOPM, t, rx);
+        m.nu = 2;
+        m.aux = op | (rev ? (u32)XA_REV : 0u) | (f32 ? XK_F32 : XK_F64) << 4;
+        memAt(m, l, 2);
+        put(m);
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        if (sc) { u32 s = newV(RC_X87); scale(s, ra, -15360); ra = s; }
+        MInst m = mRR(XOP, t, ra);
+        m.nu = 2;
+        m.r[2] = rb;
+        m.aux = op;
+        put(m);
+      }
       if (sc) { u32 s = newV(RC_X87); scale(s, t, 15360); t = s; }
       round(i, t);
       break;
@@ -1515,7 +1555,8 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         u8 t = i->op == ::Op::IToF || !i->args.n ? i->ty : i->args[0]->ty;
         if (i->dead || !isFloatTy(t) || s.sseF(t)) continue;
         switch (i->op) {
-        case ::Op::FAdd: case ::Op::FSub: case ::Op::FMul: case ::Op::FDiv: case ::Op::FSqrt: s.pc = true; break;
+        case ::Op::FMul: case ::Op::FDiv: s.pc = true; s.scales |= t == IT_F64; break;
+        case ::Op::FAdd: case ::Op::FSub: case ::Op::FSqrt: s.pc = true; break;
         case ::Op::FToI: conv = true; break;
         default: break;
         }

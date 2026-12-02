@@ -191,13 +191,15 @@ struct Stackifier {
     x.aux = opc | digit << 8;
     x.nd = 0;
     x.cfi = 0;
-    // drop the register: the load's def, the store's value
-    u32 skip = m.op == XLD || (m.flags & MF_DATA) ? 0 : 1;
+    // drop the x87 registers: the load's def, the store's value, the
+    // operation's def and operand (before the address)
+    u32 skip = m.op == XLD || (m.flags & MF_DATA) ? 0 : 1, nx = m.op == XOPM ? 2 : 1;
+    if (m.op == XOPM) skip = 0;
     u32 n = m.nd + m.nu, k = 0;
     for (u32 j = 0; j < n; j++)
-      if (j != skip) x.r[k++] = m.r[j];
+      if (j < skip || j >= skip + nx) x.r[k++] = m.r[j];
     x.nu = (u8)k;
-    if (m.index) { x.index = (u8)(m.index - (skip < m.index ? 1 : 0)); x.base = (u8)(m.base - (skip < m.base ? 1 : 0)); }
+    if (m.index) { x.index = (u8)(m.index - (skip < m.index ? nx : 0)); x.base = (u8)(m.base - (skip < m.base ? nx : 0)); }
     return x;
   }
   void emitMem(const MInst& m, u32 opc, u32 digit) { clean(); out->push(memOp(m, opc, digit)); }
@@ -261,6 +263,16 @@ struct Stackifier {
       if (dd == s) break;
       if (kill(s)) rename(s, dd);
       else dup(s, dd);
+      break;
+    }
+    // st(0) = st(0) op mem: D8 (f32), DC (f64) /0 add, /1 mul, /4 sub,
+    // /5 subr, /6 div, /7 divr
+    case XOPM: {
+      u32 dd = m.r[0], a = m.r[1], o = m.aux & 7, rev = m.aux & XA_REV ? 1 : 0;
+      static const u8 dg[4] = {0, 1, 4, 6};
+      if (kill(a)) { toTop(a); rename(a, dd); }
+      else dup(a, dd);
+      emitMem(m, (m.aux >> 4 & 7) == XK_F32 ? 0xD8 : 0xDC, dg[o] + (o >= XA_SUB ? rev : 0));
       break;
     }
     case XUN: {

@@ -34,6 +34,8 @@ void X86::init32() {
   for (u32 r : {RBX, RSI, RDI, RBP}) ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = RSI;
   ri.scratch[RC_INT][1] = RDI;
+  ri.scratchFree = true;
+  for (u32 r : {RAX, RCX, RDX, RBX}) ri.sub[1].set(r);  // byte registers, for setcc and byte stores
   for (u32 r = 0; r < NFP; r++) {
     ri.cls[FP0 + r] = RC_X87;
     ri.callerSaved.set(FP0 + r);

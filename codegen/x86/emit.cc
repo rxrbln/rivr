@@ -29,7 +29,7 @@ static const char* names[OP_COUNT] = {
   "mov", "la", "jmp", "call", "ret", "entry", "fmov", "callr", "laf",
 };
 static const char* names32[OP32_END - OP_COUNT] = {
-  "xld", "xst", "xop", "xun", "xcmp", "xconst", "xmov", "fldcw", "fnstcw", "x87", "x87.m", "fnstsw", "ah", "int80",
+  "xld", "xst", "xop", "xun", "xcmp", "xconst", "xmov", "fldcw", "fnstcw", "x87", "x87.m", "fnstsw", "ah", "xop.m", "int80",
 };
 
 static const char* regNames[16] = {

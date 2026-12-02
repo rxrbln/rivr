@@ -111,7 +111,9 @@ enum Op : u16 {
 
 // i386 operations. x87 ones on virtual registers until the stackifier
 // (x87.cc): XLD d, mem as the loads and XST mem, s as the stores, aux the
-// memory type (XK_*), XK_POOL a constant; XOP d, a, b (aux XA_*); XUN d, a
+// memory type (XK_*), XK_POOL a constant; XOP d, a, b (aux XA_*); XOPM d,
+// a, mem: d = a op mem (aux XA_* | XA_REV for mem op a | XK_* << 4, the
+// address after the registers as in ADDM); XUN d, a
 // (aux XU_*); XCONST d (imm 0 fldz, 1 fld1); XCMP a, b: flags of a - b as
 // ucomis sets them (aux 1 fucomi), or the status word in ax (aux 0: fnstsw
 // ax, which writes eax; AHOP tests its condition codes, aux 0 test ah, 1
@@ -121,12 +123,12 @@ enum Op : u16 {
 // address as the stores' base; aux: opcode | /digit << 8) and FNSTSW.
 enum Op32 : u16 {
   XLD = OP_COUNT, XST, XOP, XUN, XCMP, XCONST, P_XMV, XLDCW, XSTCW,
-  XSTK, XMEM, FNSTSW, AHOP,
+  XSTK, XMEM, FNSTSW, AHOP, XOPM,
   INT80,                                 // aux = argument count
   OP32_END
 };
 enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_F80, XK_POOL = 8 };
-enum XArith : u32 { XA_ADD, XA_MUL, XA_SUB, XA_DIV };
+enum XArith : u32 { XA_ADD, XA_MUL, XA_SUB, XA_DIV, XA_REV = 8 };
 enum XUnary : u32 { XU_CHS, XU_ABS, XU_SQRT };
 
 // read-modify-write: the r/m opcode (8-bit form one below), the 0x81/0x83 /digit
