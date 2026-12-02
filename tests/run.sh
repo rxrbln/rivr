@@ -465,8 +465,9 @@ for TARGET in $TARGETS; do
 				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
 				# a CPU model needs qemu, also for the host
 				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
-				for vt in vector vsearch utf8; do
-					if run_test tests/$vt.rv $vt-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+				# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87)
+				for vt in vector vsearch utf8 opt/neon; do
+					if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 				done
 				[ -n "$cpu" ] && unset QEMU_CPU
 				RUN=$run0 EXTS=

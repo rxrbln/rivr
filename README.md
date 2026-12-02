@@ -1258,8 +1258,9 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     `mm0`-`mm7`, the x86-64 backend's MMX selection; splats by unpacks
     only (`pshufw` came with SSE and AMD's MMX extensions). The mm
     registers alias the x87 stack: selection marks their instructions
-    (`MF_TGT`), which then define the x87 registers for the allocator, so
-    no x87 value lives across them, and the stackifier puts `emms`
+    (`MF_TGT`), which then define all x87 registers for the allocator (the
+    scratch `FP5` and `FP6` too, which it allocates where no x87 value
+    spills), so no x87 value lives across them, and the stackifier puts `emms`
     (`femms` with 3DNow!) before x87 code that MMX code may have run
     before (a forward dataflow over the blocks), besides the `emms`
     before calls and returns of vector functions that x86-64 has.

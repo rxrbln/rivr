@@ -97,7 +97,7 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   }
   // MMX instructions take the x87 registers: no x87 value lives across them
   if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
-    for (u32 r = 0; r < 5; r++) defs.push(FP0 + r);
+    for (u32 r = 0; r < NFP; r++) defs.push(FP0 + r);
 }
 
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had
