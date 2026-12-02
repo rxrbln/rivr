@@ -28,6 +28,8 @@ SPARC::SPARC(bool w64) : v9(w64) {
   elfFlags = 0;              // V9: total store order, no UltraSPARC extensions
   elfAbs32 = 23;             // R_SPARC_UA32
   elfAbsWord = v9 ? 54 : 23; // R_SPARC_UA64
+  elfRelative = 22;          // R_SPARC_RELATIVE (V8: with pic)
+  elfDynWord = v9 ? 32 : 3;  // R_SPARC_64, R_SPARC_32
   pageSize = v9 ? 0x2000 : 0x1000;
   baseAddr = 0x100000;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
@@ -141,6 +143,10 @@ void SPARC::finalize(MFunc& f) {
     }
   bool leaf = !f.hasCalls && !f.slots.n && !f.outArgs;
   for (u32 r = O0; r < I0 && leaf; r++) leaf = !used.has(r);
+  // V8 pic addresses write %o7, the return address of a leaf
+  if (!v9 && pic)
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts) leaf &= m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
   i64 bias = v9 ? BIAS64 : 0, F = 0;
   if (!leaf) {
     // the register window save area, V8's aggregate result word, the
@@ -423,9 +429,18 @@ struct SparcEmitter : Emitter {
       fmov(fd, fa, m.imm & FMV_SINGLE);
       break;
     }
-    // V8 absolute, V9 PC-relative: rd %pc and a sign extended 32-bit offset
+    // V8 absolute (pic: call .+8 puts the PC into %o7, the offset added
+    // to it), V9 PC-relative: rd %pc and a sign extended 32-bit offset
     case P_LA: case P_LAF: {
       u8 sk = m.op == P_LAF ? (u8)RS_FUNC : (u8)RS_DATA;
+      if (!v9 && T.pic) {
+        b32(1u << 30 | 2);
+        reloc(REL_PC22_PC10, sk, m.sym);
+        b32(d << 25 | 4u << 22);
+        b32(f3i(2, d, 0x02, d, 0));
+        b32(f3(2, d, 0x00, d, O7));
+        break;
+      }
       if (!v9) {
         reloc(REL_HI22_LO10, sk, m.sym);
         b32(d << 25 | 4u << 22);
@@ -441,6 +456,14 @@ struct SparcEmitter : Emitter {
       break;
     }
     case P_LAB: {
+      if (!v9 && T.pic) {
+        u32 off = (u32)(dest(m) - here);
+        b32(1u << 30 | 2);
+        b32(d << 25 | 4u << 22 | off >> 10);
+        b32(f3i(2, d, 0x02, d, off & 0x3ff));
+        b32(f3(2, d, 0x00, d, O7));
+        break;
+      }
       if (!v9) {
         reloc(REL_HI22_LO10, RS_FUNC, f.index, dest(m));
         b32(d << 25 | 4u << 22);

@@ -270,6 +270,8 @@ struct Target {
   u32 elfRelative = 0;
   bool pic = false;
   bool dynRel = false;  // shared objects carry REL relocations (ARM; i386 by elfRel)
+  u32 elfDynWord = 0;   // their symbolic word relocation where it is not elfAbsWord
+  u8 hashEnt = 4;       // DT_HASH entry bytes (Alpha: 8, as BFD and glibc)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits

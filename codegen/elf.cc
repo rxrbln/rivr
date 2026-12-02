@@ -389,7 +389,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
 
   // headers and tables, the code, read-only data, relro data ending at a page
   u32 nph = 6 + (o.rodata.n ? 1 : 0);
-  u64 hashOff = alignUp((T.is64 ? 64 : 52) + nph * (T.is64 ? 56 : 32), 8), hashSize = 4 * (2 + nbucket + nsym);
+  u64 hashOff = alignUp((T.is64 ? 64 : 52) + nph * (T.is64 ? 56 : 32), 8), hashSize = (u64)T.hashEnt * (2 + nbucket + nsym);
   u64 dynsymOff = alignUp(hashOff + hashSize, W), dynstrOff = dynsymOff + (u64)nsym * symEnt;
   u64 relOff = alignUp(dynstrOff + dynstr.n, W), hdrEnd = relOff + (u64)nrel * relEnt;
   u64 dynSize = (u64)ndyn * 2 * W, relroSize = alignUp(o.relro.n, 16) + alignUp(dynSize, 16);
@@ -433,7 +433,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   }
   for (DebugSection& d : dbg) e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
   e.secs[hashIdx].link = dynsymIdx;
-  e.secs[hashIdx].entsize = 4;
+  e.secs[hashIdx].entsize = T.hashEnt;
   e.secs[dynsymIdx].link = dynstrIdx;
   e.secs[dynsymIdx].info = 1;
   e.secs[dynsymIdx].entsize = symEnt;
@@ -456,10 +456,11 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     chain[k + 1] = bucket[b];
     bucket[b] = k + 1;
   }
-  h.u32_(nbucket);
-  h.u32_(nsym);
-  for (u32 v : bucket) h.u32_(v);
-  for (u32 v : chain) h.u32_(v);
+  auto hw = [&](u32 v) { putN(h.b, v, T.hashEnt, h.be); };
+  hw(nbucket);
+  hw(nsym);
+  for (u32 v : bucket) hw(v);
+  for (u32 v : chain) hw(v);
   // RELATIVE ones first (DT_RELACOUNT), their addends the addresses at 0
   // (REL: in the words); then those of exported data against its symbol
   Out rt{Vec<u8>(), e.be, e.is64};
@@ -471,7 +472,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
       i64 a = preempt ? r.addend : (i64)getN(p, W, T.bigEndian);
       if (preempt) setN(p, rel ? (u64)a : 0, W, T.bigEndian);
       rt.word(sectAddr(L, r.sect) + r.off);
-      rt.word(T.elfRelInfo(preempt ? dataDyn[r.sym] : 0, preempt ? T.elfAbsWord : T.elfRelative));
+      rt.word(T.elfRelInfo(preempt ? dataDyn[r.sym] : 0, preempt ? (T.elfDynWord ? T.elfDynWord : T.elfAbsWord) : T.elfRelative));
       if (!rel) rt.word((u64)a);
     }
   Out dy{Vec<u8>(), e.be, e.is64};

@@ -140,6 +140,10 @@ cpu_models() {
 # subnormals (its default, as GCC's, traps on them), m68k's subnormal
 # double products and quotients rounded once
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
+# targets whose position-independent code (--pic, implied by -shared) differs
+has_pic() {
+	case $1 in i386|ppc|sparc) return 0 ;; *) return 1 ;; esac
+}
 has_ext() {
 	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
@@ -220,6 +224,21 @@ shared_cc() {
 	arm) echo "$(shared_root $1)/TOOLCHAIN/cross/bin/armv7-t2-linux-gnueabihf-gcc" ;;
 	esac
 }
+# the linker of the link-only check of a shared object where no C library
+# is at hand: the objects' linker (GNU ld for sparc, sparc64 too)
+shared_ld() {
+	case $1 in
+	hppa64) echo "${HPPA64_CROSS}ld" ;;
+	sparc64) [ -n "$SPARC32_LD" ] && echo "$SPARC32_LD -m elf64_sparc" || echo ld.lld ;;
+	*) obj_ld $1 ;;
+	esac
+}
+# non-PIC C code: ld.lld binds sparc64's R_SPARC_WDISP30 calls directly,
+# which a protected function in a shared object refuses ("cannot preempt")
+shared_cflags() { case $1 in sparc64) [ -n "$SPARC32_LD" ] && echo -fno-pic || echo -fPIC ;; *) echo -fno-pic ;; esac; }
+# the relocation type that relocates by the load address: hppa's DIR32
+# without a symbol, MIPS's REL32 likewise
+shared_relative() { case $1 in hppa) echo R_PARISC_DIR32 ;; mips*) echo R_MIPS_REL32 ;; *) echo _RELATIVE ;; esac; }
 
 # clang triple of a target, for C code calling rivr objects
 clang_target() {
@@ -428,8 +447,8 @@ for TARGET in $TARGETS; do
 		echo "$TARGET $OPT soft$how: $pass passed, $fail failed"
 		total_fail=$((total_fail+fail))
 
-		# position-independent code where it is a mode of its own (i386)
-		if [ $TARGET = i386 ]; then
+		# position-independent code where it is a mode of its own (--pic)
+		if has_pic $TARGET; then
 			pass=0 fail=0
 			MODE=pic
 			run_all
@@ -537,9 +556,11 @@ for TARGET in $TARGETS; do
 			if [ -s $OUT/shared.cerr ]; then
 				echo "FAIL $TARGET $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
 			fi
-			llvm-readelf -h -d -r $OUT/libshared.so > $OUT/shared.dyn 2>&1
-			if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q TEXTREL $OUT/shared.dyn \
-				&& grep -q "REL[A]*COUNT" $OUT/shared.dyn && grep -q "_RELATIVE" $OUT/shared.dyn; then pass=$((pass+1)); else
+			# readelf of binutils knows every target's relocations (llvm-readelf not all)
+			re=readelf; command -v $re > /dev/null || re=llvm-readelf
+			$re -W -h -l -d -r --dyn-syms $OUT/libshared.so > $OUT/shared.dyn 2>&1
+			if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q "TEXTREL\|[Ww]arning\|[Ee]rror" $OUT/shared.dyn \
+				&& grep -q "REL[A]*COUNT" $OUT/shared.dyn && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
 			fi
 			mkdir -p $OUT/g
@@ -569,13 +590,14 @@ for TARGET in $TARGETS; do
 						echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 					fi
 				done
-			elif command -v ld.lld > /dev/null && [ "$(obj_ld $TARGET)" = ld.lld ]; then
-				lonly=" (linked only)"
-				if $(obj_cc $TARGET) -O2 -ffreestanding -fno-pic -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
-					&& ld.lld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
+			elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
+				&& scc=$(obj_cc $TARGET) && command -v ${scc%% *} > /dev/null; then
+				lonly=" (linked only)" scc=
+				if $(obj_cc $TARGET) -O2 -ffreestanding $(shared_cflags $TARGET) -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
+					&& $sld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
 					pass=$((pass+1))
 				else
-					echo "FAIL $TARGET $OPT shared (ld.lld)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
+					echo "FAIL $TARGET $OPT shared (link)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			fi
 			if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then

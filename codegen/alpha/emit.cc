@@ -86,6 +86,8 @@ Alpha::Alpha() {
   features = FT_MUL | FT_SELECT | FT_FDIV;  // EV56: no division, FIX adds sqrt and register moves
   elfAbs32 = 1;     // R_ALPHA_REFLONG
   elfAbsWord = 2;   // R_ALPHA_REFQUAD
+  elfRelative = 27; // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
+  hashEnt = 8;      // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
   baseAddr = 0x120000000;
   // temporaries, v0, the arguments last first, then the callee saved

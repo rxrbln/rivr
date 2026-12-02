@@ -45,7 +45,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
              FT_FMA | FT_FDIV | FT_INDEXED;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
-  elfRelative = w32 ? 0 : 22;  // R_PPC64_RELATIVE
+  elfRelative = 22;            // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
   pageSize = 0x10000;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
@@ -366,8 +366,8 @@ static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 
 namespace {
 struct PpcEmitter : Emitter {
-  bool w32;
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32) : Emitter(fn, ob, bigEndian), w32(word32) {}
+  bool w32, pic;  // 32-bit: absolute addresses, with pic from the PC
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p) : Emitter(fn, ob, bigEndian), w32(word32), pic(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BC; }
@@ -615,7 +615,7 @@ struct PpcEmitter : Emitter {
       b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
       break;
     case P_LA: case P_LAF:
-      if (w32) {
+      if (w32 && !pic) {
         reloc(REL_ADDR_HA_LO, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
         b32(dform(15, d, 0, 0));
         b32(dform(14, d, d, 0));
@@ -650,7 +650,7 @@ struct PpcEmitter : Emitter {
 } // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian, w32);
+  PpcEmitter e(f, o, bigEndian, w32, w32 && pic);
   e.run();
 }
 
