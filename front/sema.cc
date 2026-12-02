@@ -196,6 +196,7 @@ struct Sema {
   Vec<Stmt*> loopStmts;       // the enclosing loops, innermost last
   Sym symSyscall, symMain, symThis, symBase, symVptr, symDiscard;
   bool program = true;
+  bool freestanding = false;
 
   Sym symBuiltin[BI_BITCAST + 1];
   Sema(Module& mod) : m(mod) {
@@ -2488,15 +2489,24 @@ struct Sema {
       if (program) errorAt(noLoc, "no 'main' function");
       return;
     }
-    if (mainFn->params.n) errorAt(mainFn->loc, "'main' takes no parameters");
+    // the process's argument count and vector, as C's main
+    if (mainFn->params.n) {
+      Type* argv = types.ptr(types.ptr(types.tu8));
+      bool known = true, ok = mainFn->params.n == 2;
+      for (Param& p : mainFn->params) known &= p.var && !bad(p.var->ty);
+      ok = ok && known && mainFn->params[0].var->ty == types.tisize && mainFn->params[1].var->ty == argv;
+      if (known && !ok) errorAt(mainFn->loc, "'main' takes no parameters or (isize argc, **u8 argv)");
+      else if (ok && freestanding) errorAt(mainFn->loc, "'main' takes no parameters on a freestanding target, it has no command line");
+    }
     if (mainFn->ret->kind != Type::Void && !mainFn->ret->isInt() && !bad(mainFn->ret))
       errorAt(mainFn->loc, "'main' must return nothing or an integer");
   }
 };
 
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program) {
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding) {
   types.init(ptrBytes, maxAlign);
   Sema s(m);
   s.program = program;
+  s.freestanding = freestanding;
   s.run();
 }

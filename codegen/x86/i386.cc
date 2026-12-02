@@ -167,9 +167,15 @@ u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
   return M.globals.n - 1;
 }
 
-// call main, exit(eax) by int 0x80
-void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy) {
+// call main (argc and argv pushed below 8 bytes of padding: esp stays
+// 16-byte aligned at the call), exit(eax) by int 0x80
+void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
+  if (args) {
+    put8(o.text, 0x8D); put8(o.text, 0x44); put8(o.text, 0x24); put8(o.text, 4);  // lea eax, [esp+4]
+    for (int k = 0; k < 3; k++) put8(o.text, 0x50);                               // push eax
+    put8(o.text, 0xFF); put8(o.text, 0x74); put8(o.text, 0x24); put8(o.text, 12); // push dword [esp+12]
+  }
   put8(o.text, 0xE8);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
   put32(o.text, 0);

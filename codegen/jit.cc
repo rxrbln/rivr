@@ -27,7 +27,7 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
-// main takes nothing and returns in r0 (r1) with soft and hard float alike
+// main takes and returns integers in r0 (r1) with soft and hard float alike
 #elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && !defined(__ARMEB__)
   return "arm";
 #elif defined(__alpha__)
@@ -145,8 +145,12 @@ template <class F> static F fnPtr(void* code) {
 template <class F> static F fnPtr(void* code) { return (F)code; }
 #endif
 
-i64 jitCallMain(void* code, u8 retTy, bool is64) {
-  if (retTy == IT_VOID) { fnPtr<void (*)()>(code)(); return 0; }
-  if (retTy == IT_I64 && !is64) return fnPtr<long long (*)()>(code)();
-  return (i64)fnPtr<intptr_t (*)()>(code)();
+template <class... A> static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
+  if (retTy == IT_VOID) { fnPtr<void (*)(A...)>(code)(a...); return 0; }
+  if (retTy == IT_I64 && !is64) return fnPtr<long long (*)(A...)>(code)(a...);
+  return (i64)fnPtr<intptr_t (*)(A...)>(code)(a...);
+}
+
+i64 jitCallMain(void* code, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
+  return args ? callMain(code, retTy, is64, argc, argv) : callMain(code, retTy, is64);
 }

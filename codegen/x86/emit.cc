@@ -959,10 +959,15 @@ void X86::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
-  if (m32) { emitStart32(o, mainIdx, mainTy); return; }
+void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
+  if (m32) { emitStart32(o, mainIdx, mainTy, args); return; }
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
+  if (args) {
+    put8(o.text, 0x8B); put8(o.text, 0x3C); put8(o.text, 0x24);  // mov edi, [rsp]
+    put8(o.text, 0x48); put8(o.text, 0x8D); put8(o.text, 0x74); put8(o.text, 0x24); put8(o.text, 8);  // lea rsi, [rsp+8]
+  }
   put8(o.text, 0xE8);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
   put32(o.text, 0);

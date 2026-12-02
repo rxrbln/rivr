@@ -66,7 +66,7 @@ struct AVR : Target {
   bool remat(const MInst& m) override { return (m.op == LI || m.op == LA || m.op == LAF) && m.nd == 1 && m.nu == 0; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
-  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   u64 addrWord(u64 S, u8 skind) override;

@@ -272,8 +272,10 @@ run_test() {
 	[ "$MODE" = obj ] && out=$exe.o
 	flags="$(sed -n 's,^// flags: *,,p' $t) $(target_flags $TARGET)"
 	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
+	# "// args: words" are the program's arguments (a batch runner passes none)
+	args=$(sed -n 's,^// args: *,,p' $t)
 	if [ "$MODE" = jit ]; then
-		${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs > $OUT/$n.out 2> $OUT/$n.err
+		${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs ${args:+-- $args} > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	else
 		[ "$MODE" = base ] && flags="$flags --image-base $(high_base $TARGET)"
@@ -302,7 +304,7 @@ run_test() {
 		[ "$RUN" = tests/narrow.sh ] && grep -q "^// narrow: compile only" $t && return 0
 		# a batch runner runs the programs later, check_test compares them
 		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
-		$RUN $exe > $OUT/$n.out 2> $OUT/$n.err
+		$RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	fi
 	check_test $t $n $code

@@ -1,0 +1,3 @@
+// flags: --target avr
+// error: 'main' takes no parameters on a freestanding target, it has no command line
+fn main(isize argc, **u8 argv) {}

@@ -245,7 +245,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcToks.clear();
   srcIds.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !lib);
+  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr);
   exitOnErrors();
 
   M.wordBits = W;
@@ -299,7 +299,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
 
   o.ir = &M;
   o.funcs.resize(M.funcs.n);
-  if (opt.startStub && M.hasMain) T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy);
+  if (opt.startStub && M.hasMain) T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
   for (IRFunc* f : M.funcs) {
     if (!live[f->index]) continue;
     MFunc mf;

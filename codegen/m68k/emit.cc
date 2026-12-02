@@ -685,12 +685,17 @@ void M68K::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-// the FPCR at double precision, rounding to nearest; exit with main's
-// result (the low word of an i64 in d1)
-void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// the FPCR at double precision, rounding to nearest; argc (the word at
+// sp) and argv pushed for main; exit with its result (the low word of an
+// i64 in d1)
+void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto w = [&](u32 v) { putN(o.text, v, 2, true); };
   o.startOff = o.text.n;
   w(0xF23C); w(0x9000); w(0); w(0x80);  // fmove.l #$80, fpcr
+  if (args) {
+    w(0x486F); w(4);                    // pea 4(sp): argv
+    w(0x2F2F); w(4);                    // move.l 4(sp), -(sp): argc
+  }
   w(0x61FF);
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, 0});
   w(0); w(0);

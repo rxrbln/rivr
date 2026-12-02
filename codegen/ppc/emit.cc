@@ -654,9 +654,14 @@ void PPC::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  // argc the word at r1, argv above it
+  if (args) {
+    putN(o.text, dform(w32 ? 32 : 58, R3, R1, 0), 4, bigEndian);  // lwz/ld r3, 0(r1)
+    putN(o.text, dform(14, R3 + 1, R1, w32 ? 4 : 8), 4, bigEndian);  // addi r4, r1, 4/8
+  }
   // a frame for main to save its LR in
   if (w32) putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
   else putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1)

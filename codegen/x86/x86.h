@@ -180,7 +180,7 @@ struct X86 : Target {
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
-  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   const char* opName(u16 op) override;
@@ -191,7 +191,7 @@ struct X86 : Target {
   void init32();
   void operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber);
   bool enableExt32(std::string_view name);
-  void emitStart32(Obj& o, u32 mainIdx, u8 mainTy);
+  void emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args);
   void finishText(Obj& o) override;
   u32 pcThunk(Obj& o, u32 r);
   void stackify(MFunc& f);
