@@ -270,6 +270,17 @@ Working end to end on all targets:
   IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
   sequential streams; Mowry's distance from the memory latency and the
   iteration time needs the latency measured on the machine first.
+- Sinking out of loops (`-O1`, before block placement): a pure value
+  of a loop (no load, division or vector) that only code after the loop
+  uses moves to the latest block dominating its uses where that lies in
+  fewer loops (Click, "Global code motion / global value numbering", PLDI
+  1995: scheduled late, at the least loop depth); a phi uses its operand
+  in the predecessor, the exit edge's own block (critical edges into phis
+  are split before). Adler-32's `zext32` of `a` and `b` for the exit join
+  ran in the loop as `mov %edi,%ecx` and `mov %r8d,%ebx` every byte; sunk,
+  they run once and the allocator coalesces the rest (no callee-saved
+  registers left). Debug markers the new place does not dominate become
+  unavailable, so `-g` keeps the code.
 - Block placement (`-O1`, last before selection): static branch
   probabilities by Ball and Larus' heuristics (1993; the first that
   applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
@@ -3759,7 +3770,7 @@ size (lines of C++, estimates from the code they would extend):
 | F32 | narrowing by `packuswb`/`vpackuswb` where the range allows | 20-40 | SSE2 blur -8%, AVX2 planar-y -29%, blur -13% (cycles) |
 | F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
-| F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) | 30-60 | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
+| F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
 | F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
 | F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
 | F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) | 50-100 | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
@@ -3833,7 +3844,7 @@ measured causes:
 | Rows | Measured cause | Confirmed by | Fix |
 |------|----------------|--------------|-----|
 | UTF-8 latin1 0.67, valid ASCII 0.76, LINPACK 100 0.74 and 500 0.74, sparse 0.82 | loop heads not aligned: latin1's 19-byte loop at offset 0x11 crosses a 16-byte fetch block (the module's two cores share the 32-byte fetch); gcc aligns its loops | latin1 by hand at 32 bytes: 3.25 to 2.23 cycles per byte, gcc's 2.20; a rivr build with `loopAlign()` 32: latin1 +45%, ascii +35-50%, LINPACK 100 +17-26%, 500 +20-28%, sparse +7-21%; the same build on the Zen 5 loses (UTF-8 count -18%, thresh -32%, blur -12%) | F8 |
-| Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 |
+| Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 (fixed: 1928 MB/s, gcc's 1927) |
 | thresh 0.65, adds 0.81, sobel 0.81, blend 0.80 | instructions per pixel: thresh 1931M against 1262M at the same IPC (2.21, 2.24) | (on the Zen 5: F11, F12, F14, F6, F4) | F11, F12, F14, F6 |
 | Richards 0.71 | 32% more instructions (2443M against about 1853M) at the same IPC (1.18) | the task in a local variable (F22): 91.7 to 82.9 ms, -10% | F22, F23 |
 | SHA-256 0.78 | 14% more instructions (29.1G against 25.5G per run) and IPC 1.84 against 2.07; the moves per round are the same (18 of 50 against gcc's 19 of 48), `lea` as `add` changes nothing | reassociation and the shorter `Ch`/`Maj` (F2, F3): 0.79x to 0.83-0.87x | F2, F3; the rest open (a spill reloaded per round) |
