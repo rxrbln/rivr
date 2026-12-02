@@ -1,0 +1,127 @@
+// exit: 0
+// every loop of a function vectorizes, also where one loop leaves into the
+// next one's header: independent loops, loops over arrays that may overlap
+// (their own runtime checks), a reduction feeding the next loop, search
+// loops before and after element-wise ones, two loops in an outer loop
+// ir-target: x86-64
+// ir-count: 52 vstore
+// ir-count: 4 vall
+fn two(*u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { a[i] = a[i] + 1; }
+    for (isize i = 0; i < n; i += 1) { b[i] = b[i] ^ 7; }
+}
+fn three(*u32 a, *u32 b, *u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1) { a[i] = b[i] + c[i]; }
+    for (isize i = 0; i < n; i += 1) { b[i] = a[i] - (c[i] >> 2); }
+    for (isize i = 0; i < n; i += 1) { c[i] = a[i] ^ b[i]; }
+}
+fn u32 sums(*u32 a, *u32 b, isize n) {
+    u32 s = 5;
+    for (isize i = 0; i < n; i += 1) { s += a[i]; }
+    for (isize i = 0; i < n; i += 1) { b[i] = a[i] + s; }
+    u32 t = 3;
+    for (isize i = 0; i < n; i += 1) { t ^= b[i]; }
+    s * 7 + t
+}
+// the search loop's index bounds the next loop
+fn isize find(*u8 a, *u8 b, u8 x, isize n) {
+    isize i = 0;
+    while i < n && a[i] != x { i += 1; }
+    for (isize j = 0; j < i; j += 1) { b[j] = a[j] + 3; }
+    i
+}
+fn isize after(*u8 a, *u8 b, u8 x, isize n) {
+    for (isize j = 0; j < n; j += 1) { b[j] = a[j] | 1; }
+    isize i = 0;
+    while i < n && b[i] != x { i += 1; }
+    i
+}
+fn rows(*u16 m, isize w, isize h) {
+    for (isize r = 0; r < h; r += 1) {
+        *u16 p = &m[r * w];
+        for (isize i = 0; i < w; i += 1) { p[i] = p[i] + r as u16; }
+        for (isize i = 0; i < w; i += 1) { p[i] = p[i] ^ 0x5a5a; }
+    }
+}
+
+// the references index through a division by one, so they stay scalar
+fn isize unity() { 1 }
+fn two_ref(*u8 a, *u8 b, isize n, isize one) {
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; a[i] = a[i] + 1; }
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; b[i] = b[i] ^ 7; }
+}
+fn three_ref(*u32 a, *u32 b, *u32 c, isize n, isize one) {
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; a[i] = b[i] + c[i]; }
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; b[i] = a[i] - (c[i] >> 2); }
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; c[i] = a[i] ^ b[i]; }
+}
+fn u32 sums_ref(*u32 a, *u32 b, isize n, isize one) {
+    u32 s = 5;
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; s += a[i]; }
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; b[i] = a[i] + s; }
+    u32 t = 3;
+    for (isize j = 0; j < n; j += 1) { isize i = (j * one) / one; t ^= b[i]; }
+    s * 7 + t
+}
+fn isize find_ref(*u8 a, *u8 b, u8 x, isize n, isize one) {
+    isize i = 0;
+    while i < n && a[(i * one) / one] != x { i += 1; }
+    for (isize j = 0; j < i; j += 1) { isize k = (j * one) / one; b[k] = a[k] + 3; }
+    i
+}
+fn isize after_ref(*u8 a, *u8 b, u8 x, isize n, isize one) {
+    for (isize j = 0; j < n; j += 1) { isize k = (j * one) / one; b[k] = a[k] | 1; }
+    isize i = 0;
+    while i < n && b[(i * one) / one] != x { i += 1; }
+    i
+}
+fn rows_ref(*u16 m, isize w, isize h, isize one) {
+    for (isize r = 0; r < h; r += 1) {
+        for (isize j = 0; j < w; j += 1) { isize i = (j * one) / one + r * w; m[i] = m[i] + r as u16; }
+        for (isize j = 0; j < w; j += 1) { isize i = (j * one) / one + r * w; m[i] = m[i] ^ 0x5a5a; }
+    }
+}
+
+fn i64 main() {
+    [160]u8 x8;
+    [160]u8 y8;
+    [160]u32 x32;
+    [160]u32 y32;
+    [400]u16 x16;
+    [400]u16 y16;
+    fn isize() unit = unity;
+    isize one = unit();
+    fn(*u8, *u8, isize) k2 = two;
+    fn(*u32, *u32, *u32, isize) k3 = three;
+    fn u32(*u32, *u32, isize) ks = sums;
+    fn isize(*u8, *u8, u8, isize) kf = find;
+    fn isize(*u8, *u8, u8, isize) ka = after;
+    fn(*u16, isize, isize) kr = rows;
+    i64 bad = 0;
+    for (isize n = 0; n < 70; n += 1) {
+        // distinct ranges, then overlapping ones: b an element or two after
+        // a, or the same array as a
+        for (isize v = 0; v < 3; v += 1) {
+            for (isize j = 0; j < 160; j += 1) { isize i = (j * one) / one; x8[i] = (i * 37 + n) as u8; y8[i] = x8[i]; }
+            for (isize j = 0; j < 160; j += 1) { isize i = (j * one) / one; x32[i] = (i as u32 + n as u32) * 0x9e3779b1; y32[i] = x32[i]; }
+            isize ob = if v == 0 { 80 } else if v == 1 { 1 } else { 0 };
+            k2(&x8[0], &x8[ob], n);
+            two_ref(&y8[0], &y8[ob], n, one);
+            isize oc = if v == 0 { 40 } else if v == 1 { 2 } else { 0 };
+            isize oa = if v == 2 { 3 } else { 0 };
+            k3(&x32[oa], &x32[oa + ob / 2 + v], &x32[oc + 72], n / 2);
+            three_ref(&y32[oa], &y32[oa + ob / 2 + v], &y32[oc + 72], n / 2, one);
+            if ks(&x32[0], &x32[ob / 2 + 1], n / 2) != sums_ref(&y32[0], &y32[ob / 2 + 1], n / 2, one) { bad += 1; }
+            u8 key = (n * 37 + 5) as u8;
+            if kf(&x8[0], &x8[ob], key, n) != find_ref(&y8[0], &y8[ob], key, n, one) { bad += 1; }
+            if ka(&x8[0], &x8[ob], key | 1, n) != after_ref(&y8[0], &y8[ob], key | 1, n, one) { bad += 1; }
+            for (isize j = 0; j < 160; j += 1) { isize i = (j * one) / one; if x8[i] != y8[i] { bad += 1; } }
+            for (isize j = 0; j < 160; j += 1) { isize i = (j * one) / one; if x32[i] != y32[i] { bad += 1; } }
+        }
+        for (isize j = 0; j < 400; j += 1) { isize i = (j * one) / one; x16[i] = (i * 2131 + n) as u16; y16[i] = x16[i]; }
+        kr(&x16[0], n, 400 / (n + 1));
+        rows_ref(&y16[0], n, 400 / (n + 1), one);
+        for (isize j = 0; j < 400; j += 1) { isize i = (j * one) / one; if x16[i] != y16[i] { bad += 1; } }
+    }
+    bad
+}

@@ -578,6 +578,33 @@ Working end to end on all targets:
   alignment needed and the lane operations per lane type.
   - Every vector loop is rotated: a test before it, one conditional
     branch at the end of its body.
+  - Every loop of a function is a candidate, in the form of LLVM's
+    LoopSimplify: a header entered from several blocks (the two exits of
+    a search loop before it) gets one preheader for those edges, phis
+    there merging the values that differ, and so does a header entered
+    from a block of a loop that does not contain it (the header of the
+    loop before, which leaves directly into this one; natural loops of
+    the back edges by dominators), so code placed before the loop runs
+    once, not in the other loop. A header of a loop around it stays the
+    preheader (rotation moves its invariants out). Units with partial
+    vectors leave into an exit block of their own (the header its only
+    predecessor, no phis), where the reductions' results meet; the exit of
+    fixed width loops is untouched, so phis there no longer matter. Until
+    then only the last of several loops in sequence vectorized: a loop
+    left into the next one's header, whose phis kept it scalar, and a
+    header with three predecessors was not a loop. Over the test programs
+    and suites (the sources' own functions, `-O2`) the vectorized
+    element-wise loops grew from 170 to 192 on x86-64 (171 to 193 with
+    AVX2), 193 to 215 on arm64 and 203 to 228 on rv64 with V (blocks
+    with vector accesses 509 to 556, 505 to 550, 560 to 607, 290 to 314),
+    search loops stay 48; `tests/opt/vmulti.rv` 7 to 14. Of the benchmark
+    suites only LINPACK (`dgefa`'s scaling of the multipliers, `matgen`'s
+    zeroing of `b`) and SciMark (`array2d_copy`'s remainder loop, in the
+    LU kernel) compile to other code, their times within the noise of the
+    loaded Ryzen (7 alternating runs, identical scalar builds varying by
+    5%): LINPACK AVX2 100 x 100
+    16576-17497 MFLOPS before, 16696-17475 after, SSE2 12587-13119 and
+    12739-13343, SciMark LU AVX2 18523-19254 and 19042-19502 (3 runs).
   - Units with partial vectors strip-mine:
     `while i < n { vl = VLen(n - i); ...; i += vl }`, with no scalar
     remainder. Where `VLen` is exactly `min(rem, lanes)` (SVE `whilelt`),
