@@ -89,9 +89,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `Sink out = { .fd = 1, .cap = 256 };`, positional `Pair<i64> p = { 1, 2 };`,
   omitted fields zero; constant ones initialize globals.
 - rivr code follows STYLE.md: names of one type on one line (`isize n,
-  total;`, also struct fields), statement blocks never on one line (`if c {`,
-  body, `}`), blank lines between top-level items and between a
-  function's major steps.
+  total;`, also struct fields), one statement without braces on the next
+  line (`if (c)` / `while (c)` / `else`, then the statement), more than one
+  in a block over several lines (`if c {`, body, `}`), blank lines between
+  top-level items and between a function's major steps; C++ the same
+  through `.clang-format`.
 - Generics use angle brackets after the name: `struct Pair<T> { ... }`,
   `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
 - Variadic functions are generics: `fn printf<>(*u8 fmt, ...args)`, `<>`
@@ -136,7 +138,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Do not assume. If something is unknown, ask; do not invent facts.
 - Small and efficient code. Comments minimal: none for trivial lines, a
   one-line (at most two-line) comment for complex parts.
-- C++ style: `std::string` / `std::string_view` compared with `==`, never
+- C++ style: formatted by `clang-format -i` (`.clang-format`, STYLE.md);
+  `std::string` / `std::string_view` compared with `==`, never
   `strcmp`, `memcmp` and friends. Never put `std::string` into rivr's
   `Vec` (it relocates with realloc).
 - New files carry `Copyright (C) 2026 René Rebe <rene@exactco.de>` and

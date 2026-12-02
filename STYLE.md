@@ -10,15 +10,24 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
   after an operator or a comma, the continuation indented one more level.
 - Braces open on the line of what they belong to: `fn ... {`, `if c {`,
   `while c {`, `for (...) {`, `switch x {`, `struct S {`.
-- A statement block never stands on one line: the body goes on its own
-  lines and `}` on a line of its own. `} else {` and `} else if c {` stay
-  on one line. Statement bodies are always blocks, also for one statement.
+- A body of one statement has no braces: the condition in parentheses,
+  the statement on the next line, one level deeper (`if (c)`, `else`,
+  `while (c)`, `for (...)`). A body of more than one statement is a block
+  over several lines, `}` on a line of its own; a block never stands on
+  one line. `} else {` and `} else if c {` stay on one line; when one
+  branch of an `if` chain needs a block, every branch gets one.
 
   ```
+  if (n == 0)
+      return;
+  while (s[i] != 0)
+      i += 1;
+
   if n == cap {
       flush();
-  } else {
       total += 1;
+  } else {
+      n += 1;
   }
   ```
 
@@ -89,3 +98,13 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
   field or constant (`const u8 F_NEG = 16;  // a negative value`).
 - A file starts with a comment on what it is, then the copyright and
   `SPDX-License-Identifier: GPL-2.0-only` lines.
+
+## C++ sources
+
+The compiler and the C++ test tools (`.cc`, `.h`) are formatted by
+`clang-format` with the repository's `.clang-format` (LLVM based, 2-space
+indent, no column limit, short functions on one line, no braces around a
+single statement, which goes on the line after its `if`, `else`, `for`,
+`while`): run `clang-format -i` on the files a change touches. The C
+benchmark drivers and the third-party benchmark sources keep their own
+layout.
