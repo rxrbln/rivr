@@ -96,7 +96,8 @@ inline MInst mU(u16 op, u32 rd, i64 imm) { MInst m; m.op = op; m.nd = 1; m.r[0] 
 inline MInst mMV(u32 rd, u32 rs) { MInst m; m.op = P_MV; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = rs; return m; }
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
-enum RelKind : u16 { REL_PCREL_PAIR, REL_CALL_PAIR };
+// auipc and addi, jalr, a load (I-type low part) or a store (S-type)
+enum RelKind : u16 { REL_PCREL_PAIR, REL_CALL_PAIR, REL_PCREL_LD, REL_PCREL_ST };
 
 void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
 
@@ -108,7 +109,9 @@ struct RISCV : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
-  bool remat(const MInst& m) override { return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || (m.op == LUI && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO)); }
+  bool remat(const MInst& m) override {
+    return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO));
+  }
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

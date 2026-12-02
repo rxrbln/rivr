@@ -300,6 +300,10 @@ run_test() {
 		if [ "$MODE" = obj ] && ! $(obj_ld $TARGET) -static -o $exe $exe.o 2> $OUT/$n.lerr; then
 			echo "FAIL $what $n (link)"; sed 's/^/  /' $OUT/$n.lerr | head -5; return 1
 		fi
+		# "// obj-reloc: TARGET TYPE..." are among the object's relocations
+		[ "$MODE" = obj ] && for r in $(sed -n "s,^// obj-reloc: *$TARGET ,,p" $t); do
+			llvm-readelf -r $out | grep -q " $r " || { echo "FAIL $what $n (no $r)"; return 1; }
+		done
 		[ "$RUN" = - ] && return 0
 		[ "$RUN" = tests/narrow.sh ] && grep -q "^// narrow: compile only" $t && return 0
 		# a batch runner runs the programs later, check_test compares them

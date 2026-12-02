@@ -41,6 +41,7 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {
     vec = sve ? sveForms : neonForms;
     nvec = sve ? sizeof sveForms / sizeof *sveForms : sizeof neonForms / sizeof *neonForms;
+    foldsData = true;
   }
 
   bool sve, sve2;     // SVE instead of NEON, SVE2
@@ -141,10 +142,12 @@ struct Sel : ISel {
       return t;
     }
     case ::Op::Global: case ::Op::Func: {
+      if (u32 s = dataReg(i)) return s;
       u32 t = newV();
       MInst m;
       m.op = i->op == ::Op::Func ? P_LAF : P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
       put(m);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -283,12 +286,20 @@ struct Sel : ISel {
   // register offset: base + index, or index << log2(size); no displacement
   u32 indexShifts(u32 size) override { u32 s = 0; while (1u << s < size) s++; return 1u | 1u << s; }
 
+  // adrp and the access with :lo12:, scaled: the address aligned to the size
+  bool dataFold(Inst* g, i64 d, u32 size) override { return M.globals[(u32)g->imm].align >= size && !(d & (size - 1)); }
+  bool dataNear(i64 d, u32 size) override { return (d >= 0 && !(d & (size - 1)) && d / size < 4096) || (d >= -256 && d < 256); }
+
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (!r.index && r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
+      m.r[baseIdx] = XZR;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = regN(r.base);
     }

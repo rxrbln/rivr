@@ -195,7 +195,7 @@ void ARM::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_DBG | MF_DATA;
     }
   if (!F) return;
   Vec<MInst> pro;
@@ -262,6 +262,14 @@ struct A64Emitter : Emitter {
   void ldst(const MInst& m, u32 op, u32 sz, bool st) {
     u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     i64 v = m.imm;
+    // adrp of the global (into an integer destination, else x15), the low 12 bits scaled
+    if (m.flags & MF_DATA) {
+      u32 t = st || m.r[0] >= V0 ? X15 : rt;
+      reloc(REL_ADRP_LDST + log2u(sz), RS_DATA, m.sym, v);
+      b32(0x90000000 | t);
+      b32(op | t << 5 | rt);
+      return;
+    }
     // register offset, shifted by the access size or not
     if (m.index) b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
     else if (v >= 0 && v % sz == 0 && v / sz < 4096) b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
@@ -560,9 +568,10 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     i64 page = (i64)(S >> 12) - (i64)(P >> 12);
     if (page < -(1 << 20) || page >= (1 << 20)) fatal("adrp relocation out of range");
     a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
-    u32 b;
+    u32 b, s = r.kind == REL_ADRP_ADD ? 0 : r.kind - REL_ADRP_LDST;
+    if (S & ((1u << s) - 1)) fatal("internal: misaligned :lo12: access");
     b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
-    b |= (u32)(S & 0xfff) << 10;
+    b |= (u32)((S & 0xfff) >> s) << 10;
     setN(&o.text[r.off + 4], b, 4, bigEndian);
   }
   setN(&o.text[r.off], a, 4, bigEndian);
@@ -593,5 +602,7 @@ Target* targetARM64() { return new arm::ARM(); }
 void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_CALL26) { out.push(ElfReloc{r.off, 283, 0, false}); return; }
   out.push(ElfReloc{r.off, 275, 0, false});      // R_AARCH64_ADR_PREL_PG_HI21
-  out.push(ElfReloc{r.off + 4, 277, 0, false});  // R_AARCH64_ADD_ABS_LO12_NC
+  // R_AARCH64_ADD_ABS_LO12_NC, LDST8, 16, 32, 64, 128_ABS_LO12_NC
+  static const u32 lo[] = {277, 278, 284, 285, 286, 299};
+  out.push(ElfReloc{r.off + 4, lo[r.kind - REL_ADRP_ADD], 0, false});
 }

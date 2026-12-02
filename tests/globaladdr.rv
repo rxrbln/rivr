@@ -1,0 +1,79 @@
+// accesses to globals: the low part of a global's address folded into
+// loads and stores of every size (AArch64 adrp and :lo12:, RISC-V auipc
+// and %pcrel_lo), one address shared by many accesses, offsets that are
+// not aligned to the access (kept as an address and offset), large offsets
+// and indexed accesses
+// obj-reloc: arm64 R_AARCH64_LDST8_ABS_LO12_NC R_AARCH64_LDST16_ABS_LO12_NC R_AARCH64_LDST32_ABS_LO12_NC R_AARCH64_LDST64_ABS_LO12_NC
+// obj-reloc: rv64 R_RISCV_PCREL_LO12_I R_RISCV_PCREL_LO12_S
+struct S { u8 a; i8 b; u16 c; i16 d; u32 e; i32 f; f32 g; u64 h; i64 i; f64 j; }
+S s = { .a = 200, .b = -3, .c = 60000, .d = -2000, .e = 4000000000, .f = -70000, .g = 1.5, .h = 1 << 40, .i = -5, .j = 2.25 };
+S z;
+struct M { u64 w; [24]u8 b; }
+M m;
+[5000]u64 big;
+u8 one;
+
+fn i64 sum(*S p) {
+    p.a as i64 + p.b as i64 + p.c as i64 + p.d as i64 + p.e as i64 + p.f as i64 + p.g as i64 + p.h as i64 + p.i + p.j as i64
+}
+
+fn main() {
+    // one access between calls each
+    printf("%d\n", s.a as i64);
+    printf("%d\n", s.b as i64);
+    printf("%d\n", s.c as i64);
+    printf("%d\n", s.d as i64);
+    printf("%d\n", s.e as i64);
+    printf("%d\n", s.f as i64);
+    printf("%f\n", s.g as f64);
+    printf("%d\n", s.h as i64);
+    printf("%d\n", s.i);
+    printf("%f\n", s.j);
+    z.a = s.a + 1;
+    printf("%d\n", z.a as i64);
+    z.b = s.b - 1;
+    printf("%d\n", z.b as i64);
+    z.c = 65535;
+    printf("%d\n", sum(&z));
+    z.d = -1;
+    printf("%d\n", sum(&z));
+    z.e = 7;
+    printf("%d\n", sum(&z));
+    z.f = -8;
+    printf("%d\n", sum(&z));
+    z.g = 0.5;
+    printf("%d\n", sum(&z));
+    z.h = 9;
+    printf("%d\n", sum(&z));
+    z.i = 10;
+    printf("%d\n", sum(&z));
+    z.j = 11.0;
+    printf("%d\n", sum(&z));
+    // many accesses, one address
+    z.a = 1; z.b = 2; z.c = 3; z.d = 4; z.e = 5; z.f = 6; z.g = 7.0; z.h = 8; z.i = 9; z.j = 10.0;
+    printf("%d\n", sum(&z));
+    i64 t = s.a as i64 + s.b as i64 + s.c as i64 + s.d as i64 + s.e as i64 + s.f as i64 + s.h as i64 + s.i;
+    printf("%d\n", t);
+    // offsets not aligned to the access, aligned ones in the same global
+    for (isize k = 0; k < 24; k += 1) { m.b[k] = (k * 17 + 3) as u8; }
+    m.w = 0x0102030405060708;
+    printf("%x\n", *(&m.b[4] as *u64));
+    printf("%x\n", *(&m.b[1] as *u32));
+    printf("%x\n", *(&m.b[8] as *u64));
+    printf("%x\n", *(&m.b[3] as *u16));
+    *(&m.b[5] as *u64) = 0x1122334455667788;
+    printf("%x\n", *(&m.b[4] as *u64));
+    *(&m.b[2] as *u32) = 0xa1b2c3d4;
+    printf("%x %x\n", m.w, *(&m.b[0] as *u64));
+    // large offsets, alone and next to small ones, and indexed accesses
+    big[4999] = 77;
+    printf("%d\n", big[4999] as i64);
+    big[1] = 5; big[4000] = 6; big[4998] = 7;
+    printf("%d\n", (big[1] + big[4000] + big[4998] + big[4999]) as i64);
+    for (isize k = 0; k < 5000; k += 1) { big[k] = k as u64 * 3; }
+    u64 b = 0;
+    for (isize k = 0; k < 5000; k += 7) { b += big[k]; }
+    printf("%d\n", b as i64);
+    one = 9;
+    printf("%d\n", one as i64);
+}

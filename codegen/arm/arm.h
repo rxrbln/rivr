@@ -105,7 +105,9 @@ enum Ext : u32 { EXT_SVE = 1u << 0, EXT_SVE2 = 1u << 1 };
 
 enum Cond : u8 { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1 : 3; }
-enum RelKind : u16 { REL_CALL26, REL_ADRP_ADD };
+// REL_ADRP_LDST + log2 of the access size: adrp, then a load or store with
+// the low 12 bits scaled
+enum RelKind : u16 { REL_CALL26, REL_ADRP_ADD, REL_ADRP_LDST };
 
 inline MInst mR(u16 op, u32 rd, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = rd; m.r[1] = a; m.r[2] = b; return m; }
 inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = rd; m.r[1] = a; m.imm = imm; return m; }
@@ -142,7 +144,7 @@ struct ARM : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN) && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;

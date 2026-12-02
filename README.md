@@ -133,7 +133,8 @@ Working end to end on all targets:
   weighted by loop depth (natural loops of the retreating edges). Spilled
   values go through reserved per-class scratch registers, and a copy to
   or from a spilled value becomes one load or store. A value whose only
-  definition is a single-instruction constant load is rematerialized
+  definition is a single-instruction constant load (on AArch64 and RISC-V
+  64 also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
@@ -1087,11 +1088,33 @@ Working end to end on all targets:
   - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
     `rsp` bases. Sums and scaled indices also become three-address `lea`.
   - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
-    without displacement; a stack slot base becomes a register.
+    without displacement; a stack slot base becomes a register; a global
+    plus a constant `adrp` and the access at `:lo12:` (see Global addresses).
   - PowerPC: X-form `lwzx`/`stwx`/... without shift or displacement; an
     unsupported shift stays one instruction whose result is the index.
   - RISC-V: base + imm12 only, with the displacement folding; with Zba
-    the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`.
+    the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`;
+    a global plus any constant `auipc` and the access at `%pcrel_lo`.
+- Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
+  backends state `dataFold` and `dataNear`): an access at a global plus a
+  constant takes the low part of the address as its offset (`MF_DATA`):
+  `adrp x, g+d` and `ldr`/`str [x, :lo12:g+d]`, scaled, so only where the
+  global's alignment and d make g+d a multiple of the access size (else
+  `adrp`/`add` and the access at d); `auipc t, %pcrel_hi(g+d)` and
+  `ld`/`sd r, %pcrel_lo(t)` at any offset. A load computes the page in its
+  integer destination, stores and float loads in the emitter's temporary
+  (`x15`, `t2`). In each stretch of a block without calls the driver
+  counts the uses of every global: a folded access costs one instruction
+  more than an access from the address in a register, any other use (the
+  address as a value, an indexed or misaligned access) two; above two, the
+  first use materializes the address (`adrp`/`add`, `auipc`/`addi`) and
+  the stretch shares it, rematerialized where the allocator spills it. A
+  global's access alone 12 to 8 bytes, four fields of a struct global 48
+  to 24 bytes; the test programs' `.text` (127 programs, `-O2`) AArch64
+  787752 to 782084 bytes (-0.7%), RISC-V 64 624524 to 618268 (-1.0%),
+  other targets unchanged; executed instructions under qemu (AArch64,
+  RISC-V 64): Dhrystone -21%, -23%, Richards -7.3%, -9.5%, LINPACK
+  -2.1%, -0.3%, SciMark -1.6%, -1.2%, the others within 0.2%.
 - Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
   tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
   decided as LLVM's `SelectionDAGISel::IsLegalToFold` and
@@ -1305,8 +1328,9 @@ Working end to end on all targets:
 - `-c` writes a relocatable ELF object for the system linker (GNU `ld`,
   `ld.lld`, or `gcc` with libc). It contains unlinked code and data with
   RELA relocations in each target's standard types, for example
-  `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21`, `R_RISCV_PCREL_HI20` with
-  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA` (i386: REL relocations as
+  `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21` with `ADD_ABS_LO12_NC` or
+  the access's `LDST8`..`LDST128_ABS_LO12_NC`, `R_RISCV_PCREL_HI20` with
+  its `PCREL_LO12_I` or `_S` label, `R_PPC64_REL16_HA` (i386: REL relocations as
   its psABI has them, the addends in the relocated fields, `Target::elfRel`,
   which GNU `ld` needs; it ignores RELA addends there). With `-g`, the debug
   sections carry relocations for their addresses and section offsets.
@@ -2898,6 +2922,8 @@ compile without any diagnostics. Per-test compiler options go in a
 (plain words: the executable gets them on its command line, natively,
 under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
 batch runner passes none, so `tests/argv.i860.expect` has its output).
+In the obj mode, each relocation type of a `// obj-reloc: TARGET TYPE...`
+comment must be among that target's object's relocations.
 
 IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
@@ -4311,8 +4337,8 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   |---|---|---|
   | x86-64 | RIP-relative | `R_X86_64_RELATIVE`, `R_X86_64_64` |
   | i386 (pic) | one PC base per function by `call __x86.get_pc_thunk.REG`; `[base + S - anchor]` operands, `lea` | `R_386_RELATIVE`, `R_386_32` (REL) |
-  | AArch64 | `adrp`/`add` | `R_AARCH64_RELATIVE`, `R_AARCH64_ABS64` |
-  | RISC-V 64 | `auipc`/`addi` | `R_RISCV_RELATIVE`, `R_RISCV_64` |
+  | AArch64 | `adrp`/`add`, `adrp` and the access at `:lo12:` | `R_AARCH64_RELATIVE`, `R_AARCH64_ABS64` |
+  | RISC-V 64 | `auipc`/`addi`, `auipc` and the access at `%pcrel_lo` | `R_RISCV_RELATIVE`, `R_RISCV_64` |
   | ppc64, ppc64be | `bcl 20,31`, `mflr`, `addis`/`addi` | `R_PPC64_RELATIVE`, `R_PPC64_ADDR64` |
   | ppc (pic) | the same: `bcl 20,31`, `mflr`, `addis`/`addi` of S - PC | `R_PPC_RELATIVE`, `R_PPC_ADDR32` |
   | arm | `movw`/`movt` of S - PC, `add r, pc, r` | `R_ARM_RELATIVE`, `R_ARM_ABS32` (REL) |

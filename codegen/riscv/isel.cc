@@ -66,6 +66,7 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {
     vec = vecForms;
     nvec = sizeof vecForms / sizeof *vecForms;
+    foldsData = true;
   }
 
   u32 exts;  // Ext bits
@@ -103,10 +104,12 @@ struct Sel : ISel {
       return t;
     }
     case ::Op::Global: case ::Op::Func: {
+      if (u32 s = dataReg(i)) return s;
       u32 t = newV();
       MInst m;
       m.op = i->op == ::Op::Func ? P_LAF : P_LA; m.nd = 1; m.r[0] = t; m.sym = (u32)i->imm;
       put(m);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -304,6 +307,8 @@ struct Sel : ISel {
 
   // base + imm12 only, no indexed mode
   bool dispOk(i64 d) override { return fits12(d); }
+  // auipc and the access with %pcrel_lo: any offset
+  bool dataFold(Inst*, i64, u32) override { return true; }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
@@ -311,6 +316,10 @@ struct Sel : ISel {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
+      m.r[baseIdx] = ZERO;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }

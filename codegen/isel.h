@@ -80,8 +80,10 @@ struct ISel {
   virtual bool absorbed(Inst*) { return false; }
   Addr address(Inst* a, u32 size) {
     Addr r;
+    Inst* top = a;
     a = peel(a, r.disp, true);
     if (a->op == Op::Slot) { r.slot = (i32)a->imm; return r; }
+    if (foldsData && a->op == Op::Add) a = peelData(a, r.disp, a == top);
     r.base = a;
     u32 shifts = indexShifts(size);
     if (!shifts || a->op != Op::Add) return r;
@@ -121,6 +123,67 @@ struct ISel {
       return r;
     }
     return r;
+  }
+
+  // --- global addresses: a target that folds the low part of a global's
+  // address into accesses (MF_DATA: adrp and ldr :lo12:, auipc and ld
+  // %pcrel_lo) counts the uses of each global in a stretch of a block
+  // without calls. A folded access costs one instruction more, any other use
+  // two (the whole address); above two, one address in a register serves
+  // them all (the allocator rematerializes it under pressure) ---
+  bool foldsData = false;
+  // global g plus d folds into an access of size bytes; d is reached from
+  // a base register by the access alone
+  virtual bool dataFold(Inst* g, i64 d, u32 size) { return false; }
+  virtual bool dataNear(i64 d, u32 size) { return dispOk(d); }
+  Vec<u32> gMark, gCost, gReg;  // by global: its stretch, cost, shared register
+  u32 stretch = 0;
+  // constant terms down to a global, taken whole
+  Inst* peelData(Inst* a, i64& d, bool top) {
+    i64 e = d;
+    Inst* x = a;
+    while (x->op == Op::Add && isC(x->args[1]) && (top || onlyAddresses(x))) {
+      top = false;
+      e += x->args[1]->imm;
+      x = x->args[0];
+    }
+    if (x->op != Op::Global || (i64)(i32)e != e) return a;
+    d = e;
+    return x;
+  }
+  bool shared(Inst* g) { u32 k = (u32)g->imm; return gMark[k] == stretch && gCost[k] > 2; }
+  bool dataFolded(Inst* g, i64 d, u32 size) { return dataFold(g, d, size) && (!shared(g) || !dataNear(d, size)); }
+  // the register of g's address shared in this stretch (0: none yet), its definition
+  u32 dataReg(Inst* g) { return foldsData && g->op == Op::Global && shared(g) ? gReg[(u32)g->imm] : 0; }
+  void dataDef(Inst* g, u32 r) { if (foldsData && g->op == Op::Global && shared(g)) gReg[(u32)g->imm] = r; }
+  void dataUse(Inst* g, u32 c) {
+    u32 k = (u32)g->imm;
+    if (gMark[k] != stretch) { gMark[k] = stretch; gCost[k] = 0; gReg[k] = 0; }
+    gCost[k] += c;
+  }
+  static bool isCall(Inst* i) { return !i->dead && (i->op == Op::Call || i->op == Op::CallInd); }
+  void dataCount(Inst* i) {
+    bool mem = i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore || i->op == Op::Prefetch;
+    for (u32 j = 0; j < i->args.n; j++) {
+      Inst* x = i->args[j];
+      if (mem && !j) {
+        Addr r = address(x, i->size);
+        if (r.slot >= 0 || r.base->op != Op::Global) continue;
+        bool scalar = (i->op == Op::Load || i->op == Op::Store) && !r.index;
+        dataUse(r.base, !scalar || !dataFold(r.base, r.disp, i->size) ? 2 : dataNear(r.disp, i->size) ? 1 : 0);
+      } else if (x->op == Op::Global && !(i->op == Op::Add && !j && isC(i->args[1]) && onlyAddresses(i))) {
+        dataUse(x, 2);
+      }
+    }
+  }
+  // the uses from instruction k of b on to its next call
+  void dataStretch(Block* b, u32 k) {
+    stretch++;
+    for (; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (!i->dead && i->op != Op::DbgValue) dataCount(i);
+      if (isCall(i)) return;
+    }
   }
 
   // 32-bit ALU forms of 64-bit targets: ext32 is the extension they produce
@@ -468,6 +531,12 @@ struct ISel {
     ptmp.resize(f.nextId);
     folded.resize(f.nextId);
     at.resize(f.nextId);
+    if (foldsData) {
+      gMark.resize(M.globals.n);
+      gMark.fill(0);
+      gCost.resize(M.globals.n);
+      gReg.resize(M.globals.n);
+    }
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
       if (b->id == 0) { line = mf.line; file = mf.file; site = 0; entry(); }
@@ -476,7 +545,9 @@ struct ISel {
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Select && foldable(i->args[0], b)) folded[i->args[0]->id] = 1;
       memOperands(b);
-      for (Inst* i : b->insts) {
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (foldsData && (!k || isCall(b->insts[k - 1]))) dataStretch(b, k);
         line = i->loc.line;
         file = i->loc.file;
         site = i->loc.site;

@@ -250,7 +250,7 @@ void RISCV::finalize(MFunc& f) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG) m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_DBG | MF_DATA;
     }
   if (!F) return;
   Vec<MInst> pro;
@@ -491,11 +491,25 @@ struct RvEmitter : Emitter {
     case F_VM: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | (u32)in.rs2 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_VU: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
     case F_I: case F_LD:
+      // auipc of the global (into an integer destination, else t2), the access at its low part
+      if (m.flags & MF_DATA) {
+        u32 t = in.fmt == F_LD && m.r[0] < F0 ? m.r[0] : T2;
+        reloc(REL_PCREL_LD, RS_DATA, m.sym, m.imm);
+        b32(encU(0x17, t, 0));
+        b32(encI(in.opc, in.f3, m.r[0], t, 0));
+        break;
+      }
       if (!fits12(m.imm)) { bigImm(m); break; }
       b32(encI(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
     case F_SH: b32(encI(in.opc, in.f3, m.r[0], m.r[1], ((i64)in.f7 << 6) | (m.imm & 63))); break;
     case F_S:
+      if (m.flags & MF_DATA) {
+        reloc(REL_PCREL_ST, RS_DATA, m.sym, m.imm);
+        b32(encU(0x17, T2, 0));
+        b32(encS(in.opc, in.f3, T2, m.r[1], 0));
+        break;
+      }
       if (!fits12(m.imm)) { bigImm(m); break; }
       b32(encS(in.opc, in.f3, m.r[0], m.r[1], m.imm));
       break;
@@ -612,7 +626,8 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
   a = (a & 0xfff) | ((u32)hi & 0xfffff) << 12;
-  b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
+  if (r.kind == REL_PCREL_ST) b = (b & 0x01fff07f) | ((u32)lo & 0x1f) << 7 | ((u32)lo & 0xfe0) << 20;
+  else b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
   setN(&o.text[r.off], a, 4, bigEndian);
   setN(&o.text[r.off + 4], b, 4, bigEndian);
 }
@@ -642,5 +657,5 @@ Target* targetRV64() { return new riscv::RISCV(); }
 void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_CALL_PAIR) { out.push(ElfReloc{r.off, 19, 0, false}); return; }  // R_RISCV_CALL
   out.push(ElfReloc{r.off, 23, 0, false});      // R_RISCV_PCREL_HI20
-  out.push(ElfReloc{r.off + 4, 24, 0, true});   // R_RISCV_PCREL_LO12_I
+  out.push(ElfReloc{r.off + 4, r.kind == REL_PCREL_ST ? 25u : 24u, 0, true});   // R_RISCV_PCREL_LO12_S, _I
 }
