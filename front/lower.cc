@@ -241,6 +241,12 @@ struct Lower {
   // sqrt, abs, min, max and fma: float operations, integers by selects
   Inst* builtin(Expr* e) {
     if (e->builtin == BI_BITCAST) return bitcast(e);
+    if (e->builtin == BI_BUILD_ERROR) {
+      Inst* x = emit(Op::BuildError, toWord(rval(e->args[0])));
+      x->ty = IT_VOID;
+      x->imm = e->args[1]->sym;
+      return nullptr;
+    }
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
@@ -1337,6 +1343,22 @@ struct Lower {
       cur = exit;
       break;
     }
+    // inline for: the copies in order, continue goes to the next one
+    case SK::Inline: {
+      Block* exit = newBlock(false);
+      for (u32 k = 0; k < s->body.n; k++) {
+        Block* next = k + 1 < s->body.n ? newBlock(false) : exit;
+        loops.push(LoopCtx{next, exit, s, defers.n});
+        stmt(s->body[k]);
+        br(next);
+        loops.pop();
+        if (next != exit) { seal(next); cur = next; }
+      }
+      if (!s->body.n) br(exit);
+      seal(exit);
+      cur = exit;
+      break;
+    }
     // the result first, then the deferred statements
     case SK::Return: {
       // return a, b;: in their registers (a piece each), else into their
@@ -1404,6 +1426,7 @@ struct Lower {
       break;
     }
     case SK::Defer: defers.push(s->then_); break;
+    case SK::TypeSwitch: break;  // a Block after sema
     }
   }
 

@@ -198,7 +198,7 @@ struct Sema {
   bool program = true;
   bool freestanding = false;
 
-  Sym symBuiltin[BI_BITCAST + 1];
+  Sym symBuiltin[BI_BUILD_ERROR + 1];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
@@ -206,8 +206,8 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast"};
-    for (u32 k = 0; k <= BI_BITCAST; k++) symBuiltin[k] = strtab.intern(names[k]);
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error"};
+    for (u32 k = 0; k <= BI_BUILD_ERROR; k++) symBuiltin[k] = strtab.intern(names[k]);
   }
 
   static bool bad(Type* t) { return t->isErr(); }
@@ -1356,12 +1356,12 @@ struct Sema {
       args.push(t);
     }
     if (!ok) return nullptr;
-    if (args.n != g->params.n) {
-      errorAt(l, "'%s' takes %u type argument%s, given %u", S(s), g->params.n, g->params.n == 1 ? "" : "s", args.n);
+    if (g->variadic ? args.n < g->params.n : args.n != g->params.n) {
+      errorAt(l, "'%s' takes %s%u type argument%s, given %u", S(s), g->variadic ? "at least " : "", g->params.n, g->params.n == 1 ? "" : "s", args.n);
       return nullptr;
     }
     for (Generic::Inst& in : g->insts) {
-      bool same = true;
+      bool same = in.args.n == args.n;
       for (u32 k = 0; k < args.n && same; k++) same = in.args[k] == args[k];
       if (same) return &in;
     }
@@ -1440,7 +1440,7 @@ struct Sema {
     Generic* g;
     Vec<Type*> args;
     if (Generic::Inst* in = instance(s, targs, l, false, g, args)) return in->fn;
-    if (!g || args.n != g->params.n || tooDeep(g, l)) return nullptr;
+    if (!g || args.n < g->params.n || tooDeep(g, l)) return nullptr;
     Sym name = instName(g, args);
     Outside out(*this);
     u32 mark = errorCount();
@@ -1512,8 +1512,22 @@ struct Sema {
       if (typed[k] || a->k == EK::ArrayLit || a->k == EK::Null) continue;
       ok = deduce(g, d->params[k].te, hasFloatLit(a) ? types.tf64 : types.ti64, bind, a->loc, true);
     }
+    // a pack: the remaining arguments' types, literals by their default
+    for (u32 k = d->params.n; ok && g->variadic && k < e->args.n; k++) {
+      Expr* a = e->args[k];
+      Type* t = typed[k];
+      if (!t && (a->k == EK::ArrayLit || a->k == EK::Null)) {
+        errorAt(a->loc, "the pack of '%s' cannot take the type of '%s' from the context", S(g->name), a->k == EK::Null ? "null" : "[...]");
+        typed[k] = types.terr;
+        ok = false;
+      }
+      else if (!t) t = hasFloatLit(a) ? types.tf64 : types.ti64;
+      else if (bad(t)) ok = false;
+      else if (t->kind == Type::Void) { errorAt(a->loc, "a value without a type is no pack argument"); ok = false; }
+      bind.push(t ? t->plain() : t);
+    }
     Vec<TypeExpr*> targs;
-    for (u32 p = 0; ok && p < g->params.n; p++) {
+    for (u32 p = 0; ok && p < bind.n; p++) {
       if (!bind[p]) {
         errorAt(e->loc, "cannot infer type parameter '%s' of '%s' from the arguments, give it: '%s<...>(...)'", S(g->params[p]), S(g->name), S(g->name));
         ok = false;
@@ -1711,6 +1725,7 @@ struct Sema {
       return types.ti64;
     }
     if (e->sym == symBuiltin[BI_BITCAST] && !defined(e->sym)) return bitcast(e, ex);
+    if (e->sym == symBuiltin[BI_BUILD_ERROR] && !defined(e->sym)) return buildError(e);
     for (u32 k = BI_SQRT; k <= BI_CLZ; k++)
       if (e->sym == symBuiltin[k] && !defined(e->sym)) return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
@@ -1797,6 +1812,22 @@ struct Sema {
     return to;
   }
 
+  // build_error(x, "message"): an error where x is a constant after the
+  // optimizations and the call reachable (Linux's BUILD_BUG_ON and Rust
+  // build_error!, GCC's error attribute); nothing at run time
+  Type* buildError(Expr* e) {
+    if (e->args.n != 2 || e->args[1]->k != EK::Str) {
+      errorAt(e->loc, "'build_error' takes an integer and a message string literal");
+      for (Expr* a : e->args) expr(a, nullptr);
+      return types.terr;
+    }
+    Type* t = value(e->args[0], nullptr);
+    if (!bad(t) && !t->isInt() && t->kind != Type::Bool) errorAt(e->args[0]->loc, "'build_error' of '%s', not an integer", typeName(t));
+    expr(e->args[1], nullptr);
+    e->builtin = BI_BUILD_ERROR;
+    return types.tvoid;
+  }
+
   static bool castable(Type* from, Type* to) {
     bool fi = from->isInt() || from->kind == Type::Bool;
     if (to->isInt() && fi) return true;
@@ -1815,6 +1846,7 @@ struct Sema {
     Var* v = lookup(e->sym);
     if (!v) {
       if (findFn(e->sym)) errorAt(e->loc, "function '%s' used as a value", S(e->sym));
+      else if (fn && fn->pack == e->sym) errorAt(e->loc, "the pack '%s' is no value: 'inline for (auto a : %s)', or '...%s' in a call", S(e->sym), S(e->sym), S(e->sym));
       else errorAt(e->loc, "undefined name '%s'", S(e->sym));
     }
     e->var = v;
@@ -2031,12 +2063,13 @@ struct Sema {
     scope.push(ScopeEnt{nm, v});
     return v;
   }
-
-  // control never reaches the statement following s
+  // control never reaches the statement following s (not taken so for an
+  // inline switch's case, the others may continue)
   static bool terminates(Stmt* s) {
     switch (s->k) {
     case SK::Return: case SK::Break: case SK::Continue: return true;
     case SK::Block:
+      if (s->op == T_INLINE) return false;
       for (Stmt* b : s->body)
         if (terminates(b)) return true;
       return false;
@@ -2210,7 +2243,9 @@ struct Sema {
       same(s->e->loc, value(s->e, types.tbool), types.tbool);
       loopBody(s, s->then_);
       break;
+    case SK::Inline: loopBody(s, nullptr); break;
     case SK::Switch: switchStmt(s); break;
+    case SK::TypeSwitch: typeSwitch(s); break;
     case SK::Return:
       if (deferDepth) errorAt(s->loc, "cannot return from a deferred statement");
       if (s->list.n) {
@@ -2322,7 +2357,8 @@ struct Sema {
     loops++;
     breaks++;
     loopStmts.push(loop);
-    stmt(body);
+    if (body) stmt(body);
+    for (Stmt* c : loop->k == SK::Inline ? loop->body : Slice<Stmt*>()) stmt(c);
     if (loop->else_) stmt(loop->else_);
     loopStmts.pop();
     loops--;
@@ -2370,16 +2406,55 @@ struct Sema {
       }
   }
 
-  void unusedVars(Func* f) {
-    for (Var* v : f->vars) {
-      if (S(v->name)[0] == '_' || v->read) continue;
-      if (v->param) {
-        if (!v->written) warnAt(W_UNUSED_PARAMETER, v->loc, "unused parameter '%s'", S(v->name));
-      } else if (v->written) {
-        warnAt(W_UNUSED_VARIABLE, v->loc, "variable '%s' set but not used", S(v->name));
-      } else {
-        warnAt(W_UNUSED_VARIABLE, v->loc, "unused variable '%s'", S(v->name));
-      }
+  // inline switch e { case T, U: ... }: the first case with a type (or
+  // pattern, '_' any type: *_ any pointer) of e's (e is not evaluated)
+  // replaces the statement, the others are only parsed
+  static bool matches(TypeExpr* te, Type* t, Sema& s) {
+    if (te->k == TypeExpr::Name && te->name == s.symDiscard && !te->params.n) return true;
+    if (te->k == TypeExpr::Ptr) return t->kind == Type::Ptr && matches(te->elem, t->elem, s);
+    return s.resolve(te) == t;
+  }
+  void typeSwitch(Stmt* s) {
+    Type* t = expr(s->e, nullptr);
+    Case* pick = nullptr;
+    for (Case& c : s->cases)
+      for (TypeExpr* te : c.types)
+        if (matches(te, bad(t) ? types.tvoid : t, *this) && !pick && !bad(t)) pick = &c;
+    for (Case& c : s->cases)
+      if (!pick && !c.types.n) pick = &c;
+    if (!pick) {
+      if (!bad(t)) errorAt(s->e->loc, "no case of the 'inline switch' takes '%s', and it has no 'default'", typeName(t));
+      s->k = SK::Block;
+      s->body = Slice<Stmt*>();
+      return;
+    }
+    *s = *pick->body;
+    s->op = T_INLINE;
+    block(s, false, nullptr);
+  }
+
+  void unused(Var* v) {
+    if (S(v->name)[0] == '_' || v->read) return;
+    if (v->param) {
+      if (!v->written) warnAt(W_UNUSED_PARAMETER, v->loc, "unused parameter '%s'", S(v->name));
+    } else if (v->written) {
+      warnAt(W_UNUSED_VARIABLE, v->loc, "variable '%s' set but not used", S(v->name));
+    } else {
+      warnAt(W_UNUSED_VARIABLE, v->loc, "unused variable '%s'", S(v->name));
+    }
+  }
+  // a declaration of a generic is unused when its variables are in every
+  // instance (and every copy of an inline for)
+  Vec<Var*> instVars;
+  void unusedInstVars() {
+    auto before = [](Var* a, Var* b) {
+      return a->loc.file != b->loc.file ? a->loc.file < b->loc.file : a->loc.line != b->loc.line ? a->loc.line < b->loc.line : a->loc.col < b->loc.col;
+    };
+    msort(instVars, before);
+    for (u32 k = 0, j; k < instVars.n; k = j) {
+      bool read = false;
+      for (j = k; j < instVars.n && !before(instVars[k], instVars[j]); j++) read |= instVars[j]->read;
+      if (!read) unused(instVars[k]);
     }
   }
 
@@ -2474,11 +2549,13 @@ struct Sema {
       } else {
         stmt(f->body);
       }
-      // an instance's warnings once, of the generic's first instance
-      if (f->inst != 2) unusedVars(f);
+      for (Var* v : f->vars)
+        if (f->inst) instVars.push(v);
+        else unused(v);
       if (f->inst && errorCount() > mark) noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
     }
     depth = 0;
+    unusedInstVars();
     // pub functions are an interface; an object needs no main
     for (Func* f : m.funcs)
       if (!f->used && !f->pub && !f->inst && S(f->name)[0] != '_')

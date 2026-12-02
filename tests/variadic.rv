@@ -1,0 +1,95 @@
+// variadic generics: packs of no to several arguments of mixed types,
+// deduced (literals by their default types) or given, 'inline for' over
+// the pack with continue, break and a label, compile-time dispatch on an
+// element's type by 'inline switch' (exact types, '*_' any pointer,
+// default), a pack passed on ('...xs') to other variadic generics, a fixed
+// type parameter next to the pack, and a generic function without result
+struct P { i64 x; i64 y; }
+
+i64 seen;
+fn note<T>(T x) { seen = seen * 10 + sizeof(T) as i64; }
+
+fn i64 count<>(...xs) {
+    i64 n = 0;
+    inline for (auto _a : xs) n += 1;
+    n
+}
+
+// integers by value, floats truncated, strings by length, other pointers
+// 1000, anything else 10^6
+fn i64 weigh<>(i64 base, ...xs) {
+    i64 s = base;
+    inline for (const auto a : xs) {
+        inline switch a {
+        case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize: s += a as i64;
+        case f32, f64: s += a as i64;
+        case *u8: s += strlen(a);
+        case *_: s += 1000;
+        default: s += 1000000;
+        }
+    }
+    s
+}
+
+// negative ones skipped, 99 ends it
+fn i64 until<>(...xs) {
+    i64 s = 0;
+    inline for (auto a : xs) {
+        inline switch a {
+        case i64:
+            if a < 0 { continue; }
+            if a == 99 { break; }
+            s += a;
+        default: s += 1;
+        }
+    }
+    s
+}
+
+// the first element that is a pointer, by a label from a nested loop
+fn i64 firstptr<>(...xs) {
+    i64 k = 0;
+    found: inline for (auto a : xs) {
+        while true {
+            inline switch a { case *_: break found; default: }
+            break;
+        }
+        k += 1;
+    }
+    k
+}
+
+fn i64 twice<>(...xs) { weigh(0, ...xs) + weigh(0, ...xs) }
+fn i64 nested<>(...xs) { count(...xs, 1, 2) * 100 + twice(...xs) }
+
+fn T sum<T>(T first, ...rest) {
+    T s = first;
+    inline for (auto a : rest) s += a as T;
+    s
+}
+
+fn each<>(...xs) {
+    inline for (auto a : xs) note(a);
+}
+
+fn main() {
+    println(count());
+    println(count(1, 2.5, "x", true));
+    i32 k = 3;
+    u8 b = 200;
+    P p;
+    println(weigh(0, k, b, 1.5, "four", &k, p, -7));
+    println(weigh(5));
+    println(until(1, -5, 2, 99, 1000));
+    println(until(true, 2, 3));
+    println(firstptr(1, 2.0, "s", 4));
+    println(firstptr(1, 2));
+    println(twice(1, 2, 3));
+    println(nested("ab", 7));
+    println(weigh<i64, f64>(1, 2, 3.5));
+    println(weigh<>(9));
+    println((sum(1.5, 2, 3.25) * 4.0) as i64);
+    println(sum<u8, i64, i64>(250, 3, 4) as i64);
+    each(1, k, b, 2.0, 'c' as u16);
+    println(seen);
+}

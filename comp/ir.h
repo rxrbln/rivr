@@ -74,6 +74,9 @@ enum class Op : u8 {
   // of that load extended into the lanes by sign; VStore(addr, f0 .. f(imm-1),
   // vl) writes them
   VField,
+  // BuildError(x): an error (message string imm) where x is a constant
+  // after the optimizations; removed before the generic expansion
+  BuildError,
 };
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on

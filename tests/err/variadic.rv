@@ -1,0 +1,25 @@
+// error: the pack of 'w' cannot take the type of 'null' from the context
+// error: the pack 'xs' is no value: 'inline for (auto a : xs)', or '...xs' in a call
+// error: cannot assign to const 'a'
+// error: no case of the 'inline switch' takes 'f64', and it has no 'default'
+// error: cannot assign to const 'a'
+// error: unknown type 'i46'
+fn i64 v<T>(T x, ...xs) { xs }
+fn i64 w<>(...xs) {
+    i64 n = 0;
+    inline for (const auto a : xs) {
+        inline switch a { case i64: n += 1; }
+        a = a;
+    }
+    n
+}
+fn i64 typo<>(...xs) {
+    inline for (auto a : xs) { inline switch a { case i46: return 1; default: return 2; } }
+    0
+}
+fn main() {
+    v<i64>(1);
+    w(1, 2.5);
+    w(null);
+    typo(1);
+}

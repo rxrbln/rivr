@@ -144,6 +144,29 @@ static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done)
   exitOnErrors();
 }
 
+// build_error: its message where its operand folded to a constant in code
+// that runs, at the outermost call it was inlined from; then it goes
+static void buildErrors(IRModule& M, const Vec<u8>& done) {
+  for (IRFunc* f : M.funcs)
+    for (Block* b : f->blocks) {
+      u32 n = 0;
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != Op::BuildError) { b->insts[n++] = i; continue; }
+        if (done[f->index] && M.reach[f->index] && i->args[0]->op == Op::Const) {
+          Loc l = i->loc;
+          while (l.site) l = f->sites[l.site - 1].call;
+          errorAt(l, "%s", S((Sym)i->imm));
+          if (i->loc.site) noteAt(i->loc, "build_error in the inlined '%s'", S(M.funcs[f->sites[i->loc.site - 1].callee]->name));
+        }
+        removeUser(i->args[0], i);
+        i->args.clear();
+        i->dead = true;
+      }
+      b->insts.resize(n);
+    }
+  exitOnErrors();
+}
+
 // Shared objects: the code reaches exported data through a read-only word
 // of its address (a GOT entry, relocated against the symbol), so an
 // executable's copy relocation of the data holds for the library too. MIPS
@@ -292,6 +315,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   for (IRFunc* f : M.funcs)
     if (done[f->index]) optimize(M, f, opt.optLevel);
   reach(M, lib, false, M.reach);
+  buildErrors(M, done);
   for (IRFunc* f : M.funcs)
     if (done[f->index]) { expand(M, f); tidyExpanded(M, f, opt.optLevel); }
   if (opt.dumpIr) irPrint(M, stdout, &done);

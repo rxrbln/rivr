@@ -16,7 +16,7 @@ static const char* opNames[] = {
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
   "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes", "vred", "viota",
   "prefetch",
-  "vfield",
+  "vfield", "build_error",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -51,7 +51,7 @@ bool isPure(Op o) {
   // VLen sets the lanes of the following vector operations
   case Op::Store: case Op::Call: case Op::CallInd: case Op::Syscall: case Op::Br: case Op::CondBr: case Op::Ret: case Op::DbgValue:
   case Op::Switch: case Op::JumpTable: case Op::CountSet: case Op::CountBr:
-  case Op::VLen: case Op::VStore: case Op::VLoaded: case Op::Prefetch:
+  case Op::VLen: case Op::VStore: case Op::VLoaded: case Op::Prefetch: case Op::BuildError:
     return false;
   default: return true;
   }

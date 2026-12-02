@@ -1,0 +1,18 @@
+// error: a pack '...xs' needs a variadic generic function, 'fn f<>(..., ...xs)'
+// error: '<>' makes 'nopack' a variadic generic, its last parameter the pack '...name'
+// error: the pack '...xs' must be the last parameter
+// error: 'inline for' takes the pack of a variadic generic, 'fn f<>(..., ...ys)'
+// error: 'ys' is not the pack of a variadic generic, 'fn f<>(..., ...ys)'
+// error: generic struct 'S' without type parameters
+// error: 'inline for' takes the pack of a variadic generic, 'fn f<>(..., ...xs)'
+// error: 'inline' in a function starts 'inline for' or 'inline switch'
+fn plain(i64 a, ...xs) { }
+fn i64 nopack<>(i64 a) { a }
+fn notlast<>(...xs, i64 a) { }
+fn i64 other<>(...xs) { i64 n = 0; inline for (auto a : ys) { n += 1; } n }
+fn i64 spread<>(...xs) { other(...ys) }
+struct S<> { i64 a; }
+fn main() {
+    inline for (auto a : xs) { }
+    inline while true { }
+}

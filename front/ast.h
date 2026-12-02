@@ -84,7 +84,7 @@ struct Stmt;
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define
-enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_CLZ, BI_BITCAST };
+enum Builtin : u8 { BI_NONE, BI_SYSCALL, BI_SQRT, BI_ABS, BI_MIN, BI_MAX, BI_FMA, BI_CLZ, BI_BITCAST, BI_BUILD_ERROR };
 enum class EK : u8 { Int, Float, Bool, Str, Name, Unary, Binary, Call, Index, Deref, AddrOf, Cast, If, Block, Field, ArrayLit, SizeOf, Addr, Null };
 
 struct Expr {
@@ -106,19 +106,22 @@ struct Expr {
   Slice<TypeExpr*> targs;  // Name: type arguments of a generic
 };
 
-enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer };
+enum class SK : u8 { Let, Expr, Assign, If, While, Return, Break, Continue, Block, Switch, Defer, Inline, TypeSwitch };
 
 // a switch case: its constant labels (none for default) and its body
 struct Case {
   Loc loc;
   Slice<Expr*> labels;
+  Slice<TypeExpr*> types;  // of a type switch
   Stmt* body = nullptr;
 };
 
 // While: name is its label (0 without), else_ the step of a for loop;
 // Break and Continue: the label named, then_ the loop it names after sema;
 // Defer: then_ runs when its block is left (end, return, break, continue),
-// the last deferred first
+// the last deferred first; Inline: inline for, body a block per element
+// of the pack (continue goes to the next one, break past the last);
+// TypeSwitch: inline switch, the case matching e's type becomes a Block
 struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;        // compound assignment operator
@@ -264,6 +267,8 @@ struct Func {
   u8 inst = 0;
   Loc instAt;
   u32 depth = 0;
+  // a variadic generic's pack '...name': in an instance, parameters name.0 ...
+  Sym pack = 0;
 };
 
 // a generic struct, union or function: its tokens, parsed again for each
@@ -273,6 +278,7 @@ struct Generic {
   Loc loc;
   bool pub = false;
   bool isStruct = false;
+  bool variadic = false;  // a pack's types follow the parameters' in an instance's arguments
   Slice<Sym> params;
   Vec<Token> toks;  // from 'struct', 'union', 'inline' or 'fn' on, then the end
   Func* decl = nullptr;  // a function: as written (its parameters' types for inference)

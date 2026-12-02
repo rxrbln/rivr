@@ -16,13 +16,16 @@ static u32 parenEnd(const Vec<Token>& v, u32 k) {
   }
   return k;
 }
-// a type parameter list '<' T, U '>' at k: its names
-static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps) {
-  if (k >= v.n || v[k].k != T_LT) return false;
+// a type parameter list '<' T, U '>' at k: its names, end past the '>';
+// '<>' (none) marks a variadic generic
+static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps, u32& end) {
+  if (k + 1 >= v.n || v[k].k != T_LT) return false;
   ps.clear();
+  if (v[k + 1].k == T_GT) { end = k + 2; return true; }
   for (k++;; k += 2) {
     if (k + 1 >= v.n || v[k].k != T_IDENT) return false;
     ps.push(v[k].sym);
+    end = k + 2;
     if (v[k + 1].k == T_GT) return true;
     if (v[k + 1].k != T_COMMA) return false;
   }
@@ -31,10 +34,10 @@ static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps) {
 // name's token and the parameters; a function's are the list right before
 // its parameters' '(' (past function types of the result)
 static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps) {
+  u32 e;
   if (v[k].k == T_STRUCT || v[k].k == T_UNION) {
     nameAt = k + 1;
-    if (v[nameAt].k != T_IDENT || !paramList(v, k + 2, ps)) return false;
-    u32 e = k + 2 + 2 * ps.n + 1;
+    if (v[nameAt].k != T_IDENT || !paramList(v, k + 2, ps, e)) return false;
     return e < v.n && (v[e].k == T_LBRACE || v[e].k == T_COLON);
   }
   if (v[k].k == T_INLINE) k++;
@@ -55,10 +58,11 @@ static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps)
     if (t == T_LPAREN) break;
   }
   if (p >= v.n || v[p - 1].k != T_GT) return false;
-  u32 lt = p - 1;
+  u32 lt = p - 2;
   while (lt > k && v[lt].k != T_LT) lt--;
+  if (lt <= k + 1) return false;
   nameAt = lt - 1;
-  return v[nameAt].k == T_IDENT && paramList(v, lt, ps) && lt + 2 * ps.n + 1 == p;
+  return v[nameAt].k == T_IDENT && paramList(v, lt, ps, e) && e == p;
 }
 
 void importsOf(const Vec<Token>& v, Vec<Import>& out) {
@@ -87,7 +91,7 @@ void markGenerics(const Vec<Token>& v) {
     else if (!depth && genericHeader(v, k, nameAt, ps)) {
       Sym n = v[nameAt].sym;
       if (genericSyms.n <= n) { u32 o = genericSyms.n; genericSyms.resize(n + 1); for (u32 j = o; j < genericSyms.n; j++) genericSyms[j] = 0; }
-      genericSyms[n] = 1;
+      genericSyms[n] = ps.n ? 1 : 2;
     }
   }
 }
@@ -108,6 +112,16 @@ struct Parser {
   Sym genName = 0, instName = 0;
   Slice<Sym> tparams;
   Slice<TypeExpr*> selfArgs;
+  // a variadic generic's pack: its name in the function being parsed, and
+  // in an instance its elements' types (parameters pack.0 ...)
+  Sym pack = 0;
+  bool topFn = false;  // parsing the parameters of a top-level function
+  bool variadic = false;  // an instance of a variadic generic
+  Slice<TypeExpr*> packTys;
+  Sym packSym(u32 k) { return strtab.intern(std::string(S(pack)) + "." + std::to_string(k)); }
+  // the pack's elements: in an instance one per element, else (only the
+  // syntax is checked) the pack itself
+  u32 packCopies() { return instName ? packTys.n : 1; }
 
   Parser(Vec<Token>& toks, Module& mod) : t(toks), m(mod), A(mod.A) {}
 
@@ -217,7 +231,7 @@ struct Parser {
         for (u32 p = 0; p < tparams.n; p++)
           if (tparams[p] == te->name) { te->k = TypeExpr::Bound; te->bound = selfArgs[p]->bound; return te; }
         if (isGeneric(te->name) && is(T_LT)) te->params = typeArgs();
-        else if (instName && te->name == genName) te->params = selfArgs;
+        else if (instName && te->name == genName && !variadic) te->params = selfArgs;
       }
     }
     return te;
@@ -226,7 +240,12 @@ struct Parser {
   Slice<TypeExpr*> typeArgs() {
     i++;
     Vec<TypeExpr*> as;
-    if (is(T_GT)) { err(cur().loc, "empty type argument list"); i++; return A.slice(as); }
+    if (is(T_GT)) {
+      // a variadic generic's empty pack
+      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericSyms[t[i - 2].sym] == 2)) err(cur().loc, "empty type argument list");
+      i++;
+      return A.slice(as);
+    }
     do as.push(type()); while (accept(T_COMMA));
     if (!closeArgs()) err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
     return A.slice(as);
@@ -326,7 +345,10 @@ struct Parser {
         x->k = EK::Call;
         Vec<Expr*> args;
         if (!is(T_RPAREN)) {
-          do args.push(expr()); while (accept(T_COMMA));
+          do {
+            if (is(T_ELLIPSIS)) spread(args);
+            else args.push(expr());
+          } while (accept(T_COMMA));
         }
         expect(T_RPAREN);
         x->args = A.slice(args);
@@ -334,6 +356,18 @@ struct Parser {
       } else {
         return e;
       }
+    }
+  }
+  // '...pack' among a call's arguments: the pack's elements
+  void spread(Vec<Expr*>& args) {
+    i++;
+    Token& p = expect(T_IDENT);
+    if (p.k != T_IDENT) return;
+    if (!pack || p.sym != pack) { err(p.loc, "'%s' is not the pack of a variadic generic, 'fn f<>(..., ...%s)'", S(p.sym), S(p.sym)); return; }
+    for (u32 k = 0; k < packCopies(); k++) {
+      Expr* a = mk(EK::Name, p.loc);
+      a->sym = instName ? packSym(k) : pack;
+      args.push(a);
     }
   }
 
@@ -351,7 +385,7 @@ struct Parser {
       Expr* e = mk(EK::Name, l);
       e->sym = tk.sym;
       if (isGeneric(e->sym) && is(T_LT)) e->targs = typeArgs();
-      else if (instName && e->sym == genName) e->targs = selfArgs;
+      else if (instName && e->sym == genName && !variadic) e->targs = selfArgs;
       return e;
     }
     case T_LPAREN: { i++; Expr* e = expr(); expect(T_RPAREN); return e; }
@@ -656,36 +690,12 @@ struct Parser {
       expect(T_SEMI);
       return s;
     }
-    // switch e { case 1, 2: stmts  default: stmts }, no fallthrough
-    case T_SWITCH: {
-      Stmt* s = mks(SK::Switch, l);
-      i++;
-      s->e = cond();
-      expect(T_LBRACE);
-      Vec<Case> cs;
-      while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
-        Case c;
-        c.loc = cur().loc;
-        if (!accept(T_DEFAULT)) {
-          expect(T_CASE);
-          Vec<Expr*> ls;
-          do ls.push(expr()); while (accept(T_COMMA));
-          c.labels = A.slice(ls);
-        }
-        expect(T_COLON);
-        Stmt* b = mks(SK::Block, cur().loc);
-        Vec<Stmt*> body;
-        while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) body.push(stmtRecover());
-        b->body = A.slice(body);
-        b->end = cur().loc;
-        c.body = b;
-        cs.push(c);
-      }
-      s->end = cur().loc;
-      expect(T_RBRACE);
-      s->cases = A.slice(cs);
-      return s;
-    }
+    case T_SWITCH: return switchStmt(l, false);
+    case T_INLINE:
+      if (at(i + 1).k == T_FOR) return inlineFor(l);
+      if (at(i + 1).k == T_SWITCH) { i++; return switchStmt(l, true); }
+      err(cur().loc, "'inline' in a function starts 'inline for' or 'inline switch'");
+      return mks(SK::Block, l);
     case T_BREAK: case T_CONTINUE: {
       Stmt* s = mks(cur().k == T_BREAK ? SK::Break : SK::Continue, l);
       i++;
@@ -706,7 +716,7 @@ struct Parser {
       if (at(i + 1).k == T_COLON) {
         Sym name = cur().sym;
         i += 2;
-        if (!is(T_WHILE) && !is(T_FOR)) { err(cur().loc, "a label must be followed by a loop, found %s", desc(cur())); return mks(SK::Block, l); }
+        if (!is(T_WHILE) && !is(T_FOR) && !(is(T_INLINE) && at(i + 1).k == T_FOR)) { err(cur().loc, "a label must be followed by a loop, found %s", desc(cur())); return mks(SK::Block, l); }
         Stmt* s = stmt();
         (s->k == SK::Block ? s->body[s->body.n - 1] : s)->name = name;
         return s;
@@ -716,6 +726,81 @@ struct Parser {
       if (startsDecl()) return decl();
       return simple(l, end, true);
     }
+  }
+
+  // switch e { case 1, 2: stmts  default: stmts }, no fallthrough; typed:
+  // inline switch e { case i32, *_: stmts ... } on e's type
+  Stmt* switchStmt(Loc l, bool typed) {
+    Stmt* s = mks(typed ? SK::TypeSwitch : SK::Switch, l);
+    i++;
+    s->e = cond();
+    expect(T_LBRACE);
+    Vec<Case> cs;
+    while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
+      Case c;
+      c.loc = cur().loc;
+      if (!accept(T_DEFAULT)) {
+        expect(T_CASE);
+        if (typed) {
+          Vec<TypeExpr*> ts;
+          do ts.push(type()); while (accept(T_COMMA));
+          c.types = A.slice(ts);
+        } else {
+          Vec<Expr*> ls;
+          do ls.push(expr()); while (accept(T_COMMA));
+          c.labels = A.slice(ls);
+        }
+      }
+      expect(T_COLON);
+      Stmt* b = mks(SK::Block, cur().loc);
+      Vec<Stmt*> body;
+      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) body.push(stmtRecover());
+      b->body = A.slice(body);
+      b->end = cur().loc;
+      c.body = b;
+      cs.push(c);
+    }
+    s->end = cur().loc;
+    expect(T_RBRACE);
+    s->cases = A.slice(cs);
+    return s;
+  }
+
+  // inline for ([const] auto a : pack) body: the body parsed once per
+  // element, a block that declares a = pack.k first
+  Stmt* inlineFor(Loc l) {
+    i += 2;
+    Stmt* s = mks(SK::Inline, l);
+    expect(T_LPAREN);
+    bool mut = !accept(T_CONST);
+    expect(T_AUTO);
+    Token& v = expect(T_IDENT);
+    expect(T_COLON);
+    Token& p = expect(T_IDENT);
+    expect(T_RPAREN);
+    if (panic) return s;
+    if (!pack || p.sym != pack) { err(p.loc, "'inline for' takes the pack of a variadic generic, 'fn f<>(..., ...%s)'", S(p.sym)); return s; }
+    u32 start = i, n = packCopies();
+    if (!n) body();
+    Vec<Stmt*> copies;
+    for (u32 k = 0; k < n; k++) {
+      i = start;
+      Stmt* let = mks(SK::Let, v.loc);
+      let->mut = mut;
+      let->name = v.sym;
+      let->e = mk(EK::Name, p.loc);
+      let->e->sym = instName ? packSym(k) : pack;
+      Vec<Stmt*> st;
+      st.push(let);
+      Stmt* b = body();
+      st.push(b);
+      Stmt* c = mks(SK::Block, l);
+      c->body = A.slice(st);
+      c->end = b->end;
+      copies.push(c);
+    }
+    s->body = A.slice(copies);
+    return s;
   }
 
   // an expression or assignment statement, ending with ';' when semi
@@ -782,15 +867,22 @@ struct Parser {
     f->inlineHint = accept(T_INLINE);
     f->loc = cur().loc;
     expect(T_FN);
-    // no return type when the name is directly followed by '('
-    if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = resultType();
+    // no return type when the name is directly followed by '(', or a
+    // generic's by its parameters
+    bool bare = is(T_IDENT) && (at(i + 1).k == T_LPAREN || (genName && cur().sym == genName && at(i + 1).k == T_LT));
+    if (!bare) f->retTe = resultType();
     f->name = expect(T_IDENT).sym;
     if (genName) { skipParams(); if (instName) f->name = instName; }
+    topFn = true;
     params(f, nullptr);
+    topFn = false;
+    pack = f->pack;
     f->body = body();
+    pack = 0;
     return f;
   }
-  // (params) of f, after 'this' of a member function of d
+  // (params) of f, after 'this' of a member function of d; a variadic
+  // generic's last is its pack, '...name'
   void params(Func* f, StructDecl* d) {
     expect(T_LPAREN);
     Vec<Param> ps;
@@ -809,6 +901,7 @@ struct Parser {
     }
     if (!is(T_RPAREN)) {
       do {
+        if (is(T_ELLIPSIS)) { packParams(f, d, ps); break; }
         Param p{};
         p.mut = !accept(T_CONST);
         p.te = type();
@@ -819,6 +912,23 @@ struct Parser {
     }
     expect(T_RPAREN);
     f->params = A.slice(ps);
+  }
+  void packParams(Func* f, StructDecl* d, Vec<Param>& ps) {
+    Loc l = cur().loc;
+    i++;
+    Token& n = expect(T_IDENT);
+    if (n.k != T_IDENT) return;
+    if (!genName || d || !topFn) { err(l, "a pack '...%s' needs a variadic generic function, 'fn f<>(..., ...%s)'", S(n.sym), S(n.sym)); return; }
+    if (!is(T_RPAREN)) { err(cur().loc, "the pack '...%s' must be the last parameter", S(n.sym)); return; }
+    f->pack = pack = n.sym;
+    for (u32 k = 0; instName && k < packTys.n; k++) {
+      Param p{};
+      p.mut = true;
+      p.te = packTys[k];
+      p.loc = n.loc;
+      p.name = packSym(k);
+      ps.push(p);
+    }
   }
   Sym memberSym(Sym s, const char* m, u32 n = ~0u) {
     std::string x = std::string(S(s)) + "." + m;
@@ -973,6 +1083,9 @@ struct Parser {
     q.genName = g->name;
     if (g->isStruct) q.structDecl();
     else g->decl = q.func();
+    g->variadic = g->decl && g->decl->pack;
+    if (!ps.n && g->isStruct) errorAt(g->loc, "generic %s '%s' without type parameters", is(T_UNION) ? "union" : "struct", S(g->name));
+    else if (!ps.n && !g->variadic && !q.panic) errorAt(g->loc, "'<>' makes '%s' a variadic generic, its last parameter the pack '...name'", S(g->name));
     for (u32 k = i; k < q.i; k++) g->toks.push(t[k]);
     Token eof;
     eof.k = T_EOF;
@@ -1052,7 +1165,16 @@ static void instance(Parser& p, Generic* g, Slice<Type*> args, Sym name) {
     te->bound = a;
     self.push(te);
   }
+  // a variadic one's pack takes the arguments past the parameters; its bare
+  // name is deduced again (recursion with other types)
   p.selfArgs = p.A.slice(self);
+  if (g->variadic) {
+    p.packTys = p.selfArgs;
+    p.packTys.p += g->params.n;
+    p.packTys.n -= g->params.n;
+    p.selfArgs.n = g->params.n;
+    p.variadic = true;
+  }
 }
 StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name) {
   Parser p(g->toks, m);

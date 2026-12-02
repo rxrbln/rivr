@@ -4413,6 +4413,14 @@ fn i64 main() {
   the low word's where the high word is 0); integers by `Select`. Targets
   without `Clz` (feature `clz`; Alpha's CIX `ctlz` so far) get a branch-free
   binary search of shifts and compares.
+- **build_error:** `build_error(x, "message")` reports the message as an
+  error where the integer `x` is a constant after the optimizations and
+  the call is in code that runs (Linux's `BUILD_BUG_ON`, Rust's
+  `build_error!`, GCC's `error` attribute), at the outermost call it was
+  inlined from with a note where it is; otherwise it does nothing. In the
+  IR one `BuildError` op, checked and removed before the generic
+  expansion. So a library checks its use where it folds: `printf` with a
+  literal format at `-O2`.
 - **bitcast:** `bitcast(x)` reinterprets the bits of an integer or float
   as the number type of the same size its context expects (`u64 u =
   bitcast(d);`, `f32 f = bitcast(w);`, arguments, results, constant
@@ -4590,9 +4598,58 @@ fn i64 main() {
   each argument is checked once. Two arguments that give a parameter
   different types are an error, as is a parameter no argument gives. A
   generic function of a builtin's name (`max`) comes before the builtin.
-  For now: a generic's name followed by `<` always starts type arguments,
-  and there are no generic member functions or enums and no constraints
-  (traits).
+  A generic function without a result is `fn show<T>(T x)`. A declaration
+  of a generic is unused (`-Wunused-variable`) when it is in every
+  instance. For now: a generic's name followed by `<` always starts type
+  arguments, and there are no generic member functions or enums and no
+  constraints (traits).
+- **Variadic generics** (an overlay on the generics, no C `va_list`):
+
+  ```
+  fn i64 sum<>(i64 base, ...xs) {
+      i64 s = base;
+      inline for (auto a : xs) {
+          inline switch a {
+          case i8, i16, i32, i64, isize: s += a as i64;
+          case f32, f64: s += a as i64;
+          case *u8: s += strlen(a);
+          case *_: s += 1000;             // any other pointer
+          default: continue;              // the next element
+          }
+      }
+      s
+  }
+  sum(1, 2.5, "abc", &x);  sum(7);  sum<i32, f64>(1, k, 2.0);
+  fn i64 twice<>(...xs) { sum(0, ...xs) * 2 }
+  ```
+
+  `<>` marks a variadic generic, its last parameter `...name` (any name)
+  is the pack: it takes the call's remaining arguments, whose types the
+  call deduces like those of other generics (an untyped literal by its
+  default type, `i64` or `f64`; `null` and array literals have none). There
+  is one instance per argument types, named by them (`sum<f64, *u8, *i32>`
+  in messages, debug information and symbols), in which the pack's
+  elements are plain parameters `xs.0`, `xs.1`, ..., so every target's own
+  calling convention passes them. An empty pack is allowed; explicit
+  arguments name the parameters' types, then the pack's (`sum<i32, f64>`,
+  `sum<>`). Type parameters may come before the pack (`fn T total<T>(T
+  first, ...rest)`). A `...` parameter of a function that is no generic,
+  or not last, is an error. The pack is no value: it is used by `inline
+  for` and passed on to another call as `...xs` among its arguments (its
+  elements in order). In the instance the bare name is deduced again, not
+  bound to the instance.
+- **inline for:** `inline for ([const] auto a : xs) body` copies body once
+  per element of the pack (at parsing, from the generic's tokens), each a
+  block that declares `a` as that element, of its type; there is no loop
+  at run time. `continue` goes to the next element, `break` past the last;
+  a label (`elems: inline for ...`) names it for nested loops.
+- **inline switch:** `inline switch x { case T, U: stmts ... default:
+  stmts }` dispatches at compile time on the type of `x` (which is not
+  evaluated): the first case naming its type, or a pattern of it (`_` is
+  any type, `*_` any pointer), else `default`, replaces the statement; the
+  other cases are only parsed (Go's type switch, C++17's `if constexpr`).
+  Without a match and a `default` it is an error. It is no target of
+  `break`, which leaves the enclosing loop or `inline for`.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
