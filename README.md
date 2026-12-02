@@ -2211,7 +2211,12 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   displacement is `orh` of the high half adjusted for the sign of the low
   one (`R_860_HIGHADJ`) into a register and the access at the low half
   (`R_860_LOW0` to `LOW3` keep the field's size bits, `SPLIT0`/`SPLIT1`
-  for `st.x`), for globals aligned to the access. `ld.x`, `fld` and `fst`
+  for `st.x`), for globals aligned to the access. With `--pic`
+  (`-shared`) addresses come from the PC, which the i860 reads only through
+  `call`: `call .+8`, `orh` of the adjusted high half of S - r1 in its
+  delay slot, `adds` of the low half, `addu r1` (the port's `@pc@ha`/`@pc@l`,
+  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls), globals are
+  accessed through such an address. `ld.x`, `fld` and `fst`
   take base + index registers (`FT_INDEXED` through the shared address
   modes; `st.x` has no register form); the index is unscaled, so scaled
   ones stay with the strength reduction (`indexUnscaled`). Executed
@@ -2721,7 +2726,7 @@ The run tests repeat in more modes:
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
-  sh4, hppa), the position-independent code of their shared objects in every
+  sh4, hppa, i860), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
@@ -3978,6 +3983,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
   | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
   | hppa64 | `mfia`, `addil`/`ldo` of S - PC | `R_PARISC_DIR64` against `__text_seg`, `R_PARISC_DIR64` |
+  | i860 (pic) | `call .+8`, `orh`/`adds` of S - r1, `addu r1` | `R_860_RELATIVE`, `R_860_32` |
 
   i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
   `bcl 20,31`) has no matching return, which return stack predictors do
@@ -4020,12 +4026,13 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   of an exported function is the loader's plabel, not equal to rivr's.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
   ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
-  SH-4, PA-RISC 1.1 and hppa64 (`Target::elfRelative`). The others stop
-  with "target X: no position-independent code yet": IA-64 (absolute
+  SH-4, PA-RISC 1.1, hppa64 and i860 (`Target::elfRelative`). The others
+  stop with "target X: no position-independent code yet": IA-64 (absolute
   `movl`, and its shared objects need function descriptors and a gp,
-  `DT_PLTGOT`), MIPS (absolute addresses, and the MIPS dynamic ABI's GOT
-  and `DT_MIPS_*` entries) and i860 (absolute addresses); AVR is
-  freestanding.
+  `DT_PLTGOT`) and MIPS (absolute addresses, and the MIPS dynamic ABI's
+  GOT and `DT_MIPS_*` entries); AVR is freestanding. i860's dynamic
+  linker is the port's musl (`~/src/i860/doc/musl-port.md`): RELA,
+  `R_860_RELATIVE` and `R_860_32`, `DT_HASH` read.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
   `e_flags` 2, functions without descriptors), which a big-endian ELFv2
   system (musl) loads; glibc's big-endian ppc64 is ELFv1.
@@ -4050,13 +4057,14 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   by the objects' linker (`shared_ld`: ld.lld, GNU ld for sparc in
   `$SPARC32_LD`, also for sparc64 when set, Alpha's in `$ALPHA_LD`,
   m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`,
-  PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`),
+  PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`, the i860 port's in
+  `$I860_CROSS`),
   which reads its dynamic symbols, hash table and dynamic section. These
   libraries were never loaded by a dynamic linker here: what the loaders
   do with them (glibc's `dl-machine.h` of each target was read for the
   relocation types and dynamic entries it needs) is not tested.
   `--pic` executables of the targets where it differs (i386, ppc,
-  sparc, m68k, sh4, hppa) run in the `pic` mode like the plain programs.
+  sparc, m68k, sh4, hppa, i860) run in the `pic` mode like the plain programs.
 
 ## Core language v0
 
