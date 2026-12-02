@@ -1624,11 +1624,11 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (Inst* i : b->insts) vec |= isVecTy(i->ty);
   if (vec && (ext & (EXT_MMX | EXT_3DNOW))) {
     for (u32 r = 0; r < 8; r++) mf.order[RC_VEC].push(MM0 + r);
-  } else if (vec && (ext & EXT_AVX512)) {
-    for (u32 r = 0; r < 16; r++) mf.order[RC_VEC].push(ZMM16 + r);
   } else if (vec) {
-    // i386: all eight, scalar floats then on the x87
+    // i386: all eight, scalar floats then on the x87; AVX-512 zmm16-31 too
     u32 lo = m32 ? 0 : 6, hi = m32 ? 8 : 14;
+    if (ext & EXT_AVX512)
+      for (u32 r = 0; r < 16; r++) mf.order[RC_VEC].push(ZMM16 + r);
     for (u32 r = lo; r < hi; r++) mf.order[RC_VEC].push(XMM0 + r);
     for (u32 r : ri.order[RC_FP])
       if (!m32 && (r < XMM0 + lo || r >= XMM0 + hi)) mf.order[RC_FP].push(r);

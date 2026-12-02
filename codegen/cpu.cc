@@ -84,17 +84,37 @@ static const OpCost r10k[OC_COUNT] = {
   {2, 1, 1, R10_FA}, {2, 1, 1, R10_FM}, {19, 21, 1, R10_FM}, {}, {}, {},
 };
 
+// AMD Bulldozer family (Family 15h) with the Bulldozer's values: Agner
+// Fog's instruction tables (AMD Bulldozer, FX-6100) and microarchitecture
+// manual, chapter 21;
+// two ALUs (EX1 multiplies and jumps, EX0 divides), two AGLUs, one store
+// per cycle, FP pipes P0/P1 (float, vector multiply) and P2/P3 (vector integer)
+enum { BD_EX0 = 1, BD_EX1 = 2, BD_AG = 12, BD_ST = 16, BD_P0 = 32, BD_P1 = 64, BD_P23 = 384 };
+static const OpCost bd[OC_COUNT] = {
+  {}, {1, 1, 1, BD_EX0 | BD_EX1}, {1, 1, 1, BD_EX0 | BD_EX1}, {4, 2, 1, BD_EX1}, {6, 4, 1, BD_EX1}, {48, 43, 1, BD_EX0},
+  {79, 75, 1, BD_EX0}, {4, 1, 1, BD_AG}, {6, 1, 1, BD_AG}, {1, 1, 1, BD_ST}, {1, 2, 1, BD_EX1},
+  {6, 1, 1, BD_P0 | BD_P1}, {6, 1, 1, BD_P0 | BD_P1}, {27, 22, 1, BD_P0 | BD_P1}, {2, 1, 1, BD_P23}, {5, 2, 1, BD_P0},
+  {6, 1, 1, BD_P0 | BD_P1},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
-// (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1).
+// (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
+// Bulldozer's hot loops at 32 bytes, its fetch block (AMD Software
+// Optimization Guide for Family 15h, 47414 rev. 3.08, sections 1.6.4, 7.1.1);
+// i486 and Atom (Bonnell) by GCC's -falign-loops=16 for them (16.2,
+// x86-tune-costs.h, i486_cost and atom_cost), not measured.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
-// Atom (Bonnell) has MMX to SSSE3; the 7400 AltiVec; RVA23U64 makes C, B
+// Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
+// (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
 // (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0)
 static const CpuModel models[] = {
-  {"i486", "i386", "", false, 1, 1, false, i486, 0, 0},
+  {"i486", "i386", "", false, 1, 1, false, i486, 16, 15},
   {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7},
-  {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 0, 0},
-  {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 0, 0},
+  {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15},
+  {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15},
+  {"bulldozer", "i386", "cmov,sse2", true, 4, 0, true, bd, 32, 31},
+  {"bulldozer", "x86-64", "avx", true, 4, 0, true, bd, 32, 31},
   {"603", "ppc", "", false, 2, 0, false, g2, 0, 0},
   {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0},
   {"power8", "ppc64 ppc64be", "", true, 8, 0, true, p8, 0, 0},

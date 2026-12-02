@@ -900,7 +900,15 @@ Working end to end on all targets:
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
-    `zmm31` (apart from the float `xmm` registers) in EVEX forms with
+    `zmm31` and, as below AVX-512, `zmm6` to `zmm13`: a budget of 24
+    (scalar floats take `xmm0` to `xmm5` in functions with vectors, as
+    with SSE and AVX2). Measured on the Zen 5 against 16 (`zmm16` up
+    only) and 20 (`zmm10` up): of the suites only Adler-32 sums
+    changes its loop, interleaved by four instead of two, 0.1145 to
+    0.1027 cycles per byte (1.12x; 20 gives the same); LINPACK and
+    SciMark change register names only, the same cycles; 28 would spill
+    scalar floats in SciMark's `lu_factor`. Every test program compiles
+    at each budget (vectors do not spill). EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
@@ -2554,6 +2562,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power8` | ppc64, ppc64be | (the baseline is POWER8) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
@@ -2570,17 +2579,42 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   7400 two integer units (IU1 multiplies, divides 19), FPU 3 cycles
   pipelined, AltiVec simple 1, complex 3, float 4; R4000 loads 3 (two
   delay cycles), `mult` 12 of which 10 overlap, `div` 75, `add.d` 4, `mul.d`
-  8, `div.d` 36.
+  8, `div.d` 36; Bulldozer (one model for the family, Bulldozer's values)
+  ALU 1 on EX0/EX1, `imul` 4 every 2 cycles on EX1 (64 bits 6 every 4),
+  `idiv` 48 (64 bits 79) on EX0, loads 4 (SSE 6) on two AGLUs, one store
+  per cycle, `addsd`/`mulsd` 6 on P0/P1, `divsd` 27 every 11, vector
+  integer 2 on P2/P3, `pmulld` 5 every 2; `cmp`/`test` fuse with a
+  following `jcc` (Agner ch. 21.5). `--target-ext` adds to the implied
+  extensions (`--cpu bulldozer --target-ext sse4.1` keeps AVX).
 - Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
   a multiple of `loopAlign` where that takes at most `loopPad` bytes of
   the target's nops (the emitter's generic loop placement, which otherwise
   takes the target's values: AArch64 32 and 28, none on x86). Set only
   where the model's documentation gives it: i686 16 and 7 (the Pentium
   Pro's loop entries at 16 bytes when less than 8 bytes away, Intel
-  Architecture Optimization Manual 242816-003, section 3.4.1). The
-  FX-6100 gains up to 45% from 32-byte loop heads where the Zen 5 loses up
-  to 32% (below), so the default stays unaligned; a Bulldozer model would
-  carry it, none is in the table yet.
+  Architecture Optimization Manual 242816-003, section 3.4.1); Bulldozer
+  32 and 31 (AMD's guide 47414 §1.6.4 and §7.1.1: hot loops and branch
+  targets at 32 bytes, the fetch window; the FX-6100 experiment below,
+  F8); i486 and Atom 16 and 15, GCC's loop alignment for `-mtune=i486`
+  and `-mtune=bonnell` (`-falign-loops=16`, up to 15 bytes: GCC 16.2,
+  `gcc/config/i386/x86-tune-costs.h`, `i486_cost` and `atom_cost`;
+  `gcc -Q --help=optimizers` agrees; Agner Fog's manual gives no loop
+  alignment for either), not measured (no such hardware here; i386 pads
+  with one-byte `nop`s). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
+  5 loses up to 32% (below), so the default stays unaligned.
+  Measured on the FX-6100 (`make bench`, `-O2` against `-O2 --cpu
+  bulldozer`, rates from user cycles at a nominal 3.3 GHz, one round, as
+  Turbo Core moved wall-clock rates by about 15%): scalar UTF-8 latin1
+  1.46x, valid ASCII 1.41x, lead 0.93x, LINPACK 100 1.29x, 500 1.35x,
+  CoreMark +2%; the AVX builds UTF-8 count 1.10x, Sobel 1.05x, the rest
+  within 4% (valid ASCII varies between 10.4k and 14.2k MB/s for the same
+  code). Agner Fog's 16 bytes (ch. 21.2; GCC's `bdver1` takes 16:11:8)
+  loses Adler-32 bytes (0.67x) and gains nothing on latin1. The model's
+  constant products lose: scalar image rgba-y 0.55x and planar-y 0.60x,
+  `77 * r` and `150 * g` as four signed digits each (`mulDigits` 4 from
+  the 64-bit `imul`'s latency 6) where the code's multiplies are the
+  32-bit `imul`, latency 4, and the shifts and adds compete for the two
+  ALUs; open.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its multiply
@@ -2668,7 +2702,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   has 159 `nop`s instead of 233 (152 with the one op).
 - Tests: `make test` runs the programs once more per model of each target
   (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
-  `pentium2` for i686, `n270` for i386 atom, `603`, `7400`), and
+  `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
+  bulldozer, `603`, `7400`; x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on
   the 603 and Atom, independent work between the R4000's `mult` and
@@ -3851,9 +3886,9 @@ size (lines of C++, estimates from the code they would extend):
 | # | Fix | Lines | Rows (measured gain) |
 |---|-----|------:|----------------------|
 | F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
-| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table (mechanism done, `CpuModel::loopAlign`; open: the FX needs a Bulldozer model) | 5-10 (15) | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
+| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`) (fixed: `CpuModel::loopAlign`, `--cpu bulldozer` 32 bytes) | 5-10 (15) | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
-| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where 16 registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
+| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where the registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), by four with 24 AVX-512 registers 1.12x (cycles), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
 | F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
@@ -3941,7 +3976,7 @@ measured causes:
 
 | Rows | Measured cause | Confirmed by | Fix |
 |------|----------------|--------------|-----|
-| UTF-8 latin1 0.67, valid ASCII 0.76, LINPACK 100 0.74 and 500 0.74, sparse 0.82 | loop heads not aligned: latin1's 19-byte loop at offset 0x11 crosses a 16-byte fetch block (the module's two cores share the 32-byte fetch); gcc aligns its loops | latin1 by hand at 32 bytes: 3.25 to 2.23 cycles per byte, gcc's 2.20; a rivr build with `loopAlign()` 32: latin1 +45%, ascii +35-50%, LINPACK 100 +17-26%, 500 +20-28%, sparse +7-21%; the same build on the Zen 5 loses (UTF-8 count -18%, thresh -32%, blur -12%) | F8 |
+| UTF-8 latin1 0.67, valid ASCII 0.76, LINPACK 100 0.74 and 500 0.74, sparse 0.82 | loop heads not aligned: latin1's 19-byte loop at offset 0x11 crosses a 16-byte fetch block (the module's two cores share the 32-byte fetch); gcc aligns its loops | latin1 by hand at 32 bytes: 3.25 to 2.23 cycles per byte, gcc's 2.20; a rivr build with `loopAlign()` 32: latin1 +45%, ascii +35-50%, LINPACK 100 +17-26%, 500 +20-28%, sparse +7-21%; the same build on the Zen 5 loses (UTF-8 count -18%, thresh -32%, blur -12%) | F8 (fixed by `--cpu bulldozer`: latin1 1.46x, LINPACK 1.29-1.35x) |
 | Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 (fixed: 1928 MB/s, gcc's 1927) |
 | thresh 0.65, adds 0.81, sobel 0.81, blend 0.80 | instructions per pixel: thresh 1931M against 1262M at the same IPC (2.21, 2.24) | (on the Zen 5: F11, F12, F14, F6, F4) | F11, F12, F14, F6 |
 | Richards 0.71 | 32% more instructions (2443M against about 1853M) at the same IPC (1.18) | the task in a local variable (F22): 91.7 to 82.9 ms, -10% | F22, F23 |
@@ -4096,7 +4131,11 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   PLT entry, which differs from the address the library uses; the
   linkers diagnose it for protected functions (GNU ld on x86-64 refuses
   such a non-PIE executable, glibc 2.43 warns at run time when a RISC-V
-  non-PIE executable gave the symbol a PLT address).
+  non-PIE executable gave the symbol a PLT address). Decided: exported
+  functions stay `STV_PROTECTED`, the cheaper option (direct calls and
+  addresses, no GOT loads in the library); the price is that diagnosis,
+  so C executables that take the address of a rivr library function
+  are linked as PIE.
 - Relocations: every address word in data (function tables, pointers to
   data and strings, vtables) is `R_*_RELATIVE` with its link-time address
   as the addend (in the word for REL), sorted first and counted by
@@ -4146,9 +4185,9 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   the functions, each once per output; rivr's objects have no COMDAT
   groups, so they are local symbols of each object (GCC's are hidden
   COMDAT functions that a link shares). A spilled base goes to a stack
-  slot like other values: rematerializing it by another thunk call,
-  measured (see Benchmark, i386), put calls into SHA-256's inner loop,
-  where a reload is one load. The scheme replaced `call` to the next
+  slot like other values (decided by measurement, the cheaper one):
+  rematerializing it by another thunk call, measured (see Benchmark,
+  i386), put calls into SHA-256's inner loop, where a reload is one load. The scheme replaced `call` to the next
   instruction, `pop r`, `lea` at every use. sparc's `call .+8` has no
   matching return either (ppc's `bcl 20,31` is the form return predictors
   exempt); `%l7` as a per-function base would avoid it. The sequences that
