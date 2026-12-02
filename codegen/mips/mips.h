@@ -8,6 +8,7 @@ namespace mips {
 
 enum Reg : u32 {
   ZERO = 0, AT = 1, V0 = 2, V1 = 3, A0 = 4, A3 = 7, T8 = 24, T9 = 25, GP = 28, SP = 29, S8 = 30, RA = 31,
+  HI = 32, LO = 33,   // never allocated: written by mult and div, read by mfhi and mflo
   F0 = 64, F12 = 76,  // FPRs as their own class
 };
 
@@ -19,8 +20,8 @@ enum Op : u16 {
   SLL, SRL, SRA,                             // d, a, imm (0 .. word bits - 1)
   SLL32,                                     // d, a, imm: n64 32-bit sll, sign extending
   LUI,                                       // d, imm
-  // HI/LO through one instruction each: mult and mflo, ...
-  MUL, MULHU, DIV, DIVU, REM, REMU,          // d, a, b
+  MULT, MULTU, DIV, DIVU,                    // HI, LO, a, b (n64: dmult, ...)
+  MFHI, MFLO,                                // d, HI or LO
   LB, LBU, LH, LHU, LW, LWU, LD,             // d, base, imm
   SB, SH, SW, SD,                            // base, val, imm
   LWC1, LDC1, SWC1, SDC1,                    // FPR loads and stores, like the integer ones
@@ -79,7 +80,7 @@ struct MIPS : Target {
     return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
   }
   void finalize(MFunc& f) override;
-  u32 hazard(const MInst* a, const MInst* b);
+  u32 hazard(const MInst* a, const MInst* b) override;
   void hazards(MFunc& f);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;

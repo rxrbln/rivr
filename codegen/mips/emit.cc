@@ -11,7 +11,7 @@ namespace mips {
 static const char* names[] = {
   "addu", "subu", "and", "or", "xor", "nor", "slt", "sltu", "sllv", "srlv", "srav",
   "addiu", "slti", "sltiu", "andi", "ori", "xori", "sll", "srl", "sra", "sll32", "lui",
-  "mul", "mulhu", "div", "divu", "rem", "remu",
+  "mult", "multu", "div", "divu", "mfhi", "mflo",
   "lb", "lbu", "lh", "lhu", "lw", "lwu", "ld", "sb", "sh", "sw", "sd", "lwc1", "ldc1", "swc1", "sdc1",
   "beq", "bne", "blez", "bgtz", "bltz", "bgez", "bc1t", "bc1f",
   "add.fmt", "sub.fmt", "mul.fmt", "div.fmt", "neg.fmt", "abs.fmt", "sqrt.fmt", "c.cond.fmt", "fset",
@@ -118,8 +118,8 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-// FCC0 as the scheduler's implicit resource; multiplication and division
-// wait for their own result (mflo follows mult); hazard nops come later
+// FCC0 as the scheduler's implicit resource (HI and LO are operands); hazard
+// nops come later
 void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FCC0 = RES0;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
@@ -133,12 +133,12 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   switch (m.op) {
   case ADDU: case SUBU: case AND: case OR: case XOR: case NOR: case SLT: case SLTU: case ADDIU: case SLTI: case SLTIU:
   case ANDI: case ORI: case XORI: case LUI: case MOVN: case MOVZ: case SEB: case SEH: case WSBH: case DSBH: case DSHD:
-  case DEXT: case MTC1: case MFC1: case DMTC1: case DMFC1: case P_MV: case P_LA: case P_LAF:
+  case DEXT: case MFHI: case MFLO: case MTC1: case MFC1: case DMTC1: case DMFC1: case P_MV: case P_LA: case P_LAF:
     s.cls = OC_ALU; break;
   case SLLV: case SRLV: case SRAV: case SLL: case SRL: case SRA: case SLL32: case ROTR: case ROTRV: case ROTR32: case ROTRV32:
     s.cls = OC_SHIFT; break;
-  case MUL: case MULHU: s.cls = w64 ? OC_MUL64 : OC_MUL; s.wait = true; break;
-  case DIV: case DIVU: case REM: case REMU: s.cls = w64 ? OC_DIV64 : OC_DIV; s.wait = true; break;
+  case MULT: case MULTU: s.cls = w64 ? OC_MUL64 : OC_MUL; break;
+  case DIV: case DIVU: s.cls = w64 ? OC_DIV64 : OC_DIV; break;
   case LB: case LBU: mem(OC_LOAD, false, 1); break;
   case LH: case LHU: mem(OC_LOAD, false, 2); break;
   case LW: case LWU: mem(OC_LOAD, false, 4); break;
@@ -180,8 +180,8 @@ bool MIPS::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
-// r0..r31 are 0..31, f0..f31 32..63
-u32 MIPS::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r; }
+// r0..r31 are 0..31, f0..f31 32..63, hi and lo 64 and 65 (as GCC)
+u32 MIPS::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r == HI || r == LO ? 64 + r - HI : r; }
 
 // Frame: the outgoing arguments (o32: from the 16-byte home area of a0-a3
 // on), locals, saved registers and ra; sp 8-byte aligned on o32, 16 on n64
@@ -260,12 +260,12 @@ void MIPS::finalize(MFunc& f) {
 // mfc1 and the FPR of mtc1 are not ready for the next instruction, nor
 // FCC0 of c.cond for bc1t or bc1f. Each instruction counts once, its own
 // first and last word being what matters.
-static bool hilo(const MInst& m) { return m.op >= MUL && m.op <= REMU; }
+static bool hiloW(const MInst& m) { return m.op >= MULT && m.op <= DIVU; }
 static bool bc1(const MInst& m) { return m.op == BC1T || m.op == BC1F; }
 const u32 HAZARD_WINDOW = 2;
 const u32 FCC = NPHYS - 1;  // FCC0 as a register of the delay slot filler
 u32 MIPS::hazard(const MInst* a, const MInst* b) {
-  if ((!a || hilo(*a)) && (!b || hilo(*b))) return 2;
+  if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b))) return 2;
   if (w64) return 0;
   if (!b) return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
   if (a && !(a->op == MFC1 || a->op == MTC1)) return a->op == FCMP && bc1(*b) ? 1 : 0;
@@ -454,14 +454,10 @@ struct MipsEmitter : Emitter {
     }
     case SLL32: b32(rtype(0, a, d, (u32)im, 0)); break;
     case LUI: b32(itype(15, 0, d, im)); break;
-    case MUL: case MULHU: case DIV: case DIVU: case REM: case REMU: {
-      static const u32 fn[] = {0x18, 0x19, 0x1a, 0x1b, 0x1a, 0x1b};
-      u32 k = m.op - MUL;
-      b32(rtype(a, b, 0, 0, fn[k] + (w64 ? 4 : 0)));
-      bool hi = m.op == MULHU || m.op == REM || m.op == REMU;
-      b32(rtype(0, 0, d, 0, hi ? 0x10 : 0x12));  // mfhi, mflo
-      break;
-    }
+    // mult, multu, div, divu (n64: dmult, ...)
+    case MULT: case MULTU: case DIV: case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 ? 4 : 0))); break;
+    case MFHI: b32(rtype(0, 0, d, 0, 0x10)); break;
+    case MFLO: b32(rtype(0, 0, d, 0, 0x12)); break;
     case LB: mem(32, d, a, im); break;
     case LBU: mem(36, d, a, im); break;
     case LH: mem(33, d, a, im); break;
@@ -646,6 +642,7 @@ const char* MIPS::opName(u16 op) { return names[op]; }
 
 const char* MIPS::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "$f%u", r - F0);
+  else if (r == HI || r == LO) snprintf(buf, 16, r == HI ? "$hi" : "$lo");
   else if (r < 32) snprintf(buf, 16, "$%u", r);
   else snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
