@@ -17,6 +17,8 @@ const char* hostTarget() {
   return "arm64";
 #elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
   return "rv64";
+#elif defined(__i386__)
+  return "i386";
 #elif defined(__powerpc64__) && defined(__LITTLE_ENDIAN__)
   return "ppc64";
 #elif defined(__powerpc64__)

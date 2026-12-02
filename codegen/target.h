@@ -17,8 +17,9 @@ struct RegSet {
 };
 
 // register files; a new class (f128 pairs) only needs RegInfo entries;
-// RC_ADDR: address registers beside the data registers in RC_INT (m68k)
-enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_COUNT };
+// RC_ADDR: address registers beside the data registers in RC_INT (m68k);
+// RC_X87: the x87 stack registers beside the SSE ones in RC_FP (i386)
+enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_X87, RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
@@ -26,6 +27,7 @@ enum MFlag : u8 {
   MF_DBG = 1u << 2,    // OP_DBG variable location marker, not an instruction
   MF_DATA = 1u << 3,   // the memory operand is global 'sym' plus imm, without a base register
   MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
+  MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
 };
 
 // a transfer's filled delay slot (codegen/delay.cc): the next instruction
@@ -124,6 +126,7 @@ struct MFunc {
   Vec<MBlock> blocks;
   u32 nvregs = VREG0;
   Vec<u8> vclass;          // register class of each vreg
+  Vec<u8> vsub;            // by vreg: its RegInfo::sub restriction, 0 none (absent: none)
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
@@ -138,6 +141,7 @@ struct MFunc {
   Vec<u8> frameAt;
   Vec<CfiEvent> cfiBody, cfiEntry;
   u32 newVreg(u8 cls) { vclass.push(cls); return nvregs++; }
+  void restrict(u32 r, u8 k) { while (vsub.n <= r - VREG0) vsub.push((u8)0); vsub[r - VREG0] = k; }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }
 };
 
@@ -145,6 +149,8 @@ struct RegInfo {
   Vec<u32> order[RC_COUNT];        // allocation preference per class
   RegSet allocatable, callerSaved, calleeSaved;
   u32 scratch[RC_COUNT][2] = {};   // reserved for spill code
+  bool scratchFree = false;        // allocated in classes that need no spill code (i386)
+  RegSet sub[2];                   // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
   u8 cls[NPHYS] = {};              // class of each physical register
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
 };
@@ -231,6 +237,7 @@ struct Target {
   bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  bool elfRel = false;  // objects carry REL relocations, the addends in the fields (i386)
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   u32 elfFptrWord = 0;
@@ -299,6 +306,7 @@ struct Target {
 Target* targetRV64();
 Target* targetARM64();
 Target* targetX86_64();
+Target* targetI386();
 Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();

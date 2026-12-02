@@ -56,7 +56,10 @@
 // (arguments of their size rounded up to even in registers from r25 down to
 // r8, the first that does not fit and all after it on the stack unaligned;
 // results of up to 8 bytes ending at r25 in 2, 4 or 8 bytes, larger ones
-// through memory). Union fields overlap;
+// through memory), and System V i386 (everything on the stack in 4-byte
+// steps, aggregates as their memory image; results in eax, edx:eax or
+// st(0), aggregates through memory at a hidden pointer that the callee
+// pops and returns in eax). Union fields overlap;
 // RISC-V never passes unions in float registers.
 #include "abi.h"
 
@@ -348,6 +351,13 @@ struct Abi {
       avrImage(a.size, p);
       avr(a.size);
       return;
+    case CC_I386:
+      for (u32 k = 0; k < (a.size + 3) / 4; k++) {
+        p.pieces.push(piece(IT_W, 4, false, 4 * k));
+        loc(sig.locs, true, false, 0, (i32)st);
+        st += 4;
+      }
+      return;
     default:  // CC_PPC32, CC_SPARC32
       indirect(p);
       return;
@@ -607,6 +617,12 @@ struct Abi {
       p.pieces.push(x);
       i860(ty);
       return;
+    // a pair low word first, doubles at 4-byte alignment
+    case CC_I386:
+      p.pieces.push(x);
+      for (u32 k = 0; k < (ty == IT_I64 ? 2u : 1u); k++) loc(sig.locs, true, fp, 0, (i32)st + 4 * k);
+      st += ty == IT_I64 || ty == IT_F64 ? 8 : 4;
+      return;
     case CC_AVR: {
       p.pieces.push(x);
       u32 s = csize ? csize : ty == IT_I64 || ty == IT_F64 ? 8 : ty == IT_I32 || ty == IT_F32 ? 4 : 2;
@@ -833,8 +849,8 @@ struct Abi {
   // f12, f14); more, or 64-bit integers of 32-bit targets, through memory
   bool retMulti(const AbiArg& a, AbiPart& p) {
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K || M.cc == CC_SH4;
-    bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR;
-    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4 : sparc ? 6 : m68k ? 2 : i860 ? 12 : 8;
+    bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR, i386 = M.cc == CC_I386;
+    u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4 : sparc ? 6 : m68k ? 2 : i860 ? 12 : i386 ? 3 : 8;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
@@ -849,7 +865,7 @@ struct Abi {
       p.pieces.push(piece(IT_W, l.size, l.kind == AK_INT, l.off));
     }
     vfp = 0;
-    return fits && ni <= maxi && nf <= (m68k ? 2u : i860 ? 4u : avr ? 0u : 8u) && vfpOk;
+    return fits && ni <= maxi && nf <= (m68k ? 2u : i860 ? 4u : avr ? 0u : i386 ? 1u : 8u) && vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
     // the result's registers, or a hidden pointer to its memory first
@@ -857,7 +873,8 @@ struct Abi {
       if (!(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
-        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860;
+        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386;
+        if (M.cc == CC_I386) sig.pop = 4;
         sig.locFirst.push(sig.locs.n);
         // AAPCS64 and IA-64 pass it in x8 and r8, outside the argument registers
         if (M.cc == CC_AAPCS64 || M.cc == CC_IA64) loc(sig.locs, false, false, 8, 0);

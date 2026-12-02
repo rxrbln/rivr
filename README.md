@@ -54,7 +54,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -63,6 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -88,11 +89,13 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 44500 lines of C++, with 14 backend
-families for 21 targets. Built with `-Os` and stripped, the binary is about
+The bootstrap compiler is about 45500 lines of C++, with 14 backend
+families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
-Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
+The newest target is i386 (`codegen/x86/` in a 32-bit mode, the x87
+through a stackifier): executables, objects and the JIT under qemu, all
+test modes. Before it, Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
 byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
 (`codegen/m68k/`), PA-RISC (`codegen/hppa/`; 1.1 and 2.0 wide mode),
 SuperH SH-4 (`codegen/sh/`) and i860 (`codegen/i860/`) are the newest
@@ -1015,7 +1018,9 @@ Working end to end on all targets:
   `ld.lld`, or `gcc` with libc). It contains unlinked code and data with
   RELA relocations in each target's standard types, for example
   `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21`, `R_RISCV_PCREL_HI20` with
-  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA`. With `-g`, the debug
+  its `PCREL_LO12_I` label, `R_PPC64_REL16_HA` (i386: REL relocations as
+  its psABI has them, the addends in the relocated fields, `Target::elfRel`,
+  which GNU `ld` needs; it ignores RELA addends there). With `-g`, the debug
   sections carry relocations for their addresses and section offsets.
   - An object exports the `pub` functions and globals of its sources (and
     `main`) and needs no `main`, so C code can call rivr functions as a
@@ -1037,6 +1042,159 @@ Working end to end on all targets:
   a gp it computes from the PC; MIPS absolute ones, relocated by the
   linker or the JIT, see below). The code runs at any address, which
   `--image-base` tests for the static mode.
+
+i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
+32-bit mode, `codegen/x86/i386.cc` for what differs):
+
+- Shared with x86-64: one operation set, instruction selection and
+  encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
+  wide, `cqo` becomes `cdq`), addresses data and functions absolutely
+  (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
+  RIP relative, and loads a jump table's address the same way. Alignment
+  padding is single-byte `nop`s (the long `nopl` came with the P6).
+- The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
+  available; no `cmov`, so selects take the generic expansion.
+  `--target-ext cmov` (P6) enables word selects by `cmov`.
+- Registers: `eax`, `ecx`, `edx`, `ebx`, `ebp` are allocated (the
+  byte-addressable ones first), `esi` and `edi` are the spill scratch
+  registers, saved by the frame when used (callee saved, like `ebx` and
+  `ebp`). With so few, the allocator takes the scratch registers too
+  where a function needs no spill code (`RegInfo::scratchFree`: per
+  class, the scan runs again with them reserved when a value of the class
+  spills), seven registers then; likewise `FP5`/`FP6` and `xmm6`/`xmm7`.
+  `setcc` results and the values of byte stores are restricted to
+  `eax`-`ebx` (`MFunc::vsub`, a register subset per vreg as LLVM's
+  `GR8_ABCD` class: the allocator only picks or evicts in it, and other
+  values overlapping such ones prefer registers outside it). A byte
+  operand still in `ebp`, `esi` or `edi` (a spilled value reloaded into
+  a scratch register) goes through `al` with `eax` exchanged around the
+  instruction (`xchg` leaves the flags alone); zero and sign extension
+  from them by `and` and shifts.
+- System V i386 calling convention: all arguments on the stack in 4-byte
+  steps (a 64-bit pair low word first, aggregates as their memory image),
+  results in `eax`, `edx:eax`; aggregates are returned through memory at
+  a hidden pointer that the callee pops (`ret 4`, the caller re-adjusts
+  `esp`) and returns in `eax`. rivr's several results take `eax`, `edx`,
+  `ecx`, a float result `st(0)`. Outgoing arguments are stored into an
+  area at the stack pointer (no pushes), the frame keeps `esp` 16-byte
+  aligned at calls as the current psABI expects. `double` and 64-bit
+  integers are 4-byte aligned in structs (the C layout, like SH-4's).
+- System calls: `int 0x80` with the number in `eax`, the arguments in
+  `ebx`, `ecx`, `edx`, `esi`, `edi`, `ebp`.
+- 64-bit integers are split into register pairs by the generic
+  legalization (`comp/legalize.cc`), as on 32-bit ARM.
+- Floating point on the x87, through a stackifier (`codegen/x86/x87.cc`,
+  the method of LLVM's `X86FloatingPoint` pass): selection and the
+  register allocator see seven virtual registers `FP0`-`FP6` (`RC_X87`,
+  all caller saved; `FP5`/`FP6` are the spill scratch ones), then the
+  pass turns them into stack code from the liveness of each instruction:
+  operands come to `st(0)` by `fxch` or are copied by `fld st(i)` where
+  they live on, the arithmetic takes the `st(0), st(i)` form, its
+  reversed (`fsubr`, `fdivr`) or popping one (`faddp st(i)`) by which
+  operands die, dead values leave by `fstp st(i)` (which moves the top
+  into their slot). Blocks joined by edges form bundles (connected
+  components of block entries and exits, LLVM's EdgeBundles) with one
+  fixed stack order for the registers live into any of their blocks:
+  the first block entering or leaving one fixes it, the others shuffle
+  to it before their branches (two `fxch` per position, from the bottom),
+  popping dead registers and loading `fldz` for missing ones. Calls see an
+  empty stack, results and returns use `st(0)`. Spills are 80-bit
+  (`fstp tbyte`), as intermediates may lie outside the double range.
+  Debug information marks values in x87 registers unavailable (their
+  stack position changes).
+- Precision: every result is the IEEE result of its type, as on the other
+  targets. A function with x87 arithmetic sets the precision control to
+  53 bits on entry (`fnstcw`/`fldcw`, the caller's word restored before
+  each return; constants from read-only data); each result goes through
+  a store and load in its format (skipped where stores of that format are
+  its only users), which gives the format's exponent range (overflow,
+  subnormals) and the f32 rounding, a double rounding from 53 bits that
+  is innocuous for `+`, `-`, `*`, `/` and `sqrt` as 53 >= 2 * 24 + 2
+  (Figueroa, "When is double rounding innocuous?", 1995). The store
+  would round a subnormal f64 product or quotient a second time: those
+  operations run on one operand scaled by 2^-15360 (an 80-bit constant),
+  where the x87's denormals round at the double's subnormal grid with the
+  precision control at 53 bits, and the result is scaled back by 2^15360
+  (the strictfp scaling of HotSpot's x87 code); sums are exact where
+  subnormal and square roots never are. The two factors are values of
+  the function loaded once at its entry (`fld tbyte` is slow; loops keep
+  them in registers, 2.2x LINPACK). This costs two multiplications per
+  f64 product or quotient and a store and load per result, which GCC's
+  x87 code (extended precision, no reload) does not pay: measured
+  without them (an experiment, not a mode), LINPACK runs 4400-5000
+  MFLOPS instead of 2200-2400 and SciMark 2196 instead of 917 (below).
+- x87 arithmetic takes a load as its memory operand (`fadd qword [m]`,
+  `fsubr`/`fdivr` where the load is the left operand; a quotient then
+  scales its denominator up instead).
+- Conversions: `fild`/`fistp` through a stack slot (an unsigned word as
+  the low half of a 64-bit integer), truncation by a control word with
+  round toward zero around `fistp`; 64-bit conversions use the generic
+  helpers. Compares: `fucom`/`fucomp`/`fucompp`, then `fnstsw ax` and
+  tests of the condition codes in `ah` (`test ah, 0x41` for `<`, `and ah,
+  0x44; cmp ah, 0x40` for `==`), as GCC's code without `sahf`: qemu
+  11.0.2 computes the carry flag of `sahf` wrongly when the flags before
+  came from a logical operation (`or edx, 1` then `fucom`, `fnstsw ax`,
+  `sahf`, `setae` gives 1 for `0 < 2^31`; with `-one-insn-per-tb` it is
+  right, as on the host). `--target-ext cmov` (P6) uses `fucomi`/
+  `fucomip` instead, which set the flags directly. Float constants: `fldz`,
+  `fld1`, else loads from a read-only pool; constant stores of floats are
+  integer stores of their bits.
+- Extensions (`--target-ext`), the units of the CPUs that brought them;
+  the last vector unit named holds the vectors, `all` is SSE2 with
+  `cmov`:
+  - `mmx` (Pentium MMX): 8-byte vectors of 8 to 32-bit integers in
+    `mm0`-`mm7`, the x86-64 backend's MMX selection; splats by unpacks
+    only (`pshufw` came with SSE and AMD's MMX extensions). The mm
+    registers alias the x87 stack: selection marks their instructions
+    (`MF_TGT`), which then define the x87 registers for the allocator, so
+    no x87 value lives across them, and the stackifier puts `emms`
+    (`femms` with 3DNow!) before x87 code that MMX code may have run
+    before (a forward dataflow over the blocks), besides the `emms`
+    before calls and returns of vector functions that x86-64 has.
+  - `3dnow` (K6-2): MMX with f32 pairs (`pfadd`, `pfsub`, `pfmul`); an x87
+    scalar reaches the lanes through memory.
+  - `sse` (Pentium III): f32 scalars in `xmm` registers (SSE arithmetic,
+    `ucomiss`, `cvtsi2ss`/`cvttss2si`, constants from memory, `andps`/
+    `xorps` for abs and negation), f64 stays on the x87; f32 vectors of 16
+    bytes (`addps` .. `divps`). SSE's integer operations work on mm
+    registers only, so no integer lanes; moves and bit operations take
+    the `ps` forms (`movups`, `movaps`, `xorps`, `shufps` for splats), not
+    SSE2's.
+  - `sse2` (Pentium 4): f64 scalars in `xmm` too, `movd` for bit casts of
+    f32, and the vector unit of the x86-64 baseline (all integer lane
+    widths up to 32 bits, f32 and f64 lanes, compares, widening and
+    narrowing accesses); no 64-bit integer lanes as rivr's words are 32
+    bits. Results to and from the ABI's `st(0)` go through memory.
+  - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
+  With 8 `xmm` registers, a function with SSE vectors gives all eight to
+  them and keeps its scalar floats on the x87 (they reach a lane through
+  memory); otherwise scalar floats use `xmm0`-`xmm5` (`xmm6`, `xmm7` the
+  spill scratch). x86-64's selection serves all units: one operation
+  table, unit flags, and the encoder's 32-bit mode (no REX, `ps` forms for
+  SSE without SSE2).
+- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on the Core
+  Duo, the vector tests also with `mmx` on the Pentium II, `3dnow` on the
+  Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
+  Pentium 4 model); objects link with `ld.lld` (and
+  C code by `clang -march=i486`), the JIT runs in rivr built for i386
+  (`make cross`, the host compiler with `-m32`) under qemu as the Core Duo
+  (the host's 32-bit libraries need more than a 486), and natively on the
+  x86-64 host. Debug information passes `llvm-dwarfdump --verify`
+  (executables and objects); gdb on the x86-64 host runs i386 code
+  natively and shows the source backtrace, locals (64-bit values in
+  register pairs) and types of `tests/debug.rv` for an executable, an
+  object linked by GNU `ld -m elf_i386` and the JIT (in rivr built for
+  i386), checked by hand, as the runner runs i386 programs under qemu.
+- Limitations: `bitcast` fails at `-O0` only (all modes): the x87 quiets
+  a signaling NaN it loads, and unoptimized code passes the test's
+  doubles through it (`of()` returns one in `st(0)` as the ABI requires,
+  so with SSE2 too; C on this ABI does the same; optimized, the calls
+  are inlined and the bits stay in integer registers), as on m68k. The
+  control word a function with x87 arithmetic loads is a constant (53
+  bits, round to nearest, all exceptions masked; rivr has no rounding
+  modes), the caller's restored at returns. Values in x87 registers have
+  no debug location. No 64-bit integer vector lanes, no AVX; MMX's
+  `pshufw`-less splats; selects without `cmov` are branches.
 
 IA-64 backend:
 
@@ -2183,7 +2341,7 @@ call frame information yet):
 make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
-make cross            # rivr for arm64, rv64, ppc64be, ia64, mips64 (static): make test runs their JIT under qemu
+make cross            # rivr for arm64, rv64, ppc64be, ia64, arm, mips64, i386 (static): make test runs their JIT under qemu
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
@@ -2223,6 +2381,8 @@ and `qemu-sparc64`.
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
+i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
+the Core Duo, its high image base is 0xa0000000.
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
@@ -2299,7 +2459,8 @@ The run tests repeat in more modes:
   implement them; PowerPC AltiVec on a G4, qemu's 7400; 32-bit ARM idiv
   and VFPv4 on qemu's Cortex-A15, the other ARM modes on its Cortex-A8,
   ARMv7-A without them; x86-64 AVX-512 on the host; MIPS r2). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host
-  and 3DNow! on qemu's Phenom. `tests/vector.rv` also runs at other vector lengths.
+  and 3DNow! on qemu's Phenom, i386 MMX, 3DNow!, SSE and SSE2 on the Pentium II,
+  Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `soft`: with `--no-feature all` on every target, so multiplication,
@@ -2716,6 +2877,58 @@ counted loops show only their setup):
 | adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | 2.024 | 2.024 | -0.7% |
 | vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | 0.618 | 0.618 | -1.8% |
 | mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.131 | 1.131 | -3.4% |
+
+### i386
+
+The x86-64 host (AMD Ryzen 9 9950X3D, CPU 14 pinned) runs i386 code
+natively: `tests/bench/kernels.sh` with `RIVR="build/rivr --target i386"`
+against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc
+`-march=i486 -mpc64`, whose x87 code rounds at 53 bits but keeps the
+extended exponent range and rounds no f32 result; with plain extended
+precision SciMark's Monte Carlo result differs from rivr's), then SSE2
+(rivr `--target-ext sse2`, gcc `-march=pentium4 -mfpmath=sse`; both
+IEEE). rivr's "vec" uses the extension's vector unit (none at the
+baseline); gcc's -O3 column is `-march=native` (AVX-512) and not
+comparable. Dhrystone by hand with 10^8 runs.
+
+| benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
+|---|---:|---:|---:|---:|---:|
+| Dhrystone (DMIPS) | 133800 | 40570 | | | |
+| UTF-8 count / lead / valid-m (MB/s) | 3268 / 4276 / 441 | 1021 / 1707 / 487 | 3113 / 4485 / 445 | 1442 / 75055 / 514 | 3171 / 3974 / 505 |
+| image rgba-y / adds / thresh / blur | 1664 / 1715 / 3039 / 344 | 957 / 2441 / 4421 / 734 | 1652 / 1716 / 3082 / 346 | 1664 / 1870 / 66437 / 1277 | 791 / 3206 / 4378 / 1280 |
+| LINPACK 100 / 100-u / 500 (MFLOPS) | 2206 / 2294 / 2329 | 4743 / 4652 / 5010 | 5281 / 7000 / 6838 | 9502 / 2348 / 12942 | 8025 / 8078 / 8601 |
+| SciMark composite (MFLOPS) | 917 | 2667 | 3285 | 3787 | 4201 |
+| SciMark FFT / SOR / MC / sparse / LU | 273 / 391 / 231 / 1270 / 2422 | 2141 / 925 / 336 / 5244 / 4687 | 3075 / 1914 / 564 / 3821 / 7049 | 3159 / 1893 / 560 / 3804 / 9520 | 4243 / 1926 / 1382 / 6287 / 7165 |
+| CoreMark workloads (iter/s) | 37494 | 52163 | 36822 | 37105 | 53078 |
+| Richards (ms) | 30.0 | 25.9 | 30.2 | 30.1 | 28.1 |
+
+The x87 columns differ mostly by the exact rounding (above): without the
+scaling and reloads, rivr's x87 LINPACK reaches gcc's and SciMark's
+composite 2196. Where rivr loses besides: register pressure with five
+to seven registers (loop counters and pointers spill, CoreMark,
+Richards), SciMark's FFT and sparse product (also with SSE2), and
+`thresh`/`adds` and blur's byte loops. A function with SSE vectors keeps
+its scalar floats on the x87 (all eight `xmm` registers hold vectors),
+which costs LINPACK's unrolled `daxpy` (100-u: 2348 vectorized against
+7000 scalar SSE2). rivr's Dhrystone, the UTF-8 search loops and the
+image's per-pixel table loops lead as on the other targets.
+
+Executed instructions under qemu (`tests/bench/qemu-insns.sh i386`,
+`-cpu 486`, and the Core Duo with `RIVR_FLAGS="--target-ext sse2"`):
+
+| test | i486 | SSE2 |
+|---|---:|---:|
+| sha256 | 183810718 | 179935527 |
+| dhrystone | 160573 | 192298 |
+| coremark | 11542600 | 11540738 |
+| richards | 63339532 | 56599190 |
+| linpack | 26037839 | 20705951 |
+| scimark | 29559234 | 24485853 |
+| image | 2621361 | 2330317 |
+| utf8 | 1718443 | 1584964 |
+| adler32 | 3025491 | 2939681 |
+| vector | 10523270 | 10395414 |
+| mul32 | 754961 | 754961 |
 
 ### UTF-8 kernels
 

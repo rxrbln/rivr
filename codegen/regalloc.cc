@@ -11,7 +11,9 @@
 // loop depth. Spilled vregs are accessed through reserved scratch registers;
 // a vreg whose only definition loads a constant is rematerialized instead
 // (Briggs, Cooper and Torczon 1992): no slot, the load again at each use,
-// so it costs a quarter of its weight to spill.
+// so it costs a quarter of its weight to spill. Targets with few registers
+// let a class without spills use its scratch registers too, and restrict
+// vregs to a subset of their class (byte registers of i386).
 #include "target.h"
 
 namespace {
@@ -218,7 +220,12 @@ void regalloc(MFunc& f, Target& T) {
   rok.resize(nv);
   rok.fill(0);
   Ranges fixed[NPHYS];
-  auto alloc = [&](u32 r) { return ri.allocatable.has(r); };
+  auto alloc = [&](u32 r) {
+    if (ri.allocatable.has(r)) return true;
+    for (u32 c = 0; c < RC_COUNT && ri.scratchFree; c++)
+      if (ri.scratch[c][0] != ri.scratch[c][1] && (r == ri.scratch[c][0] || r == ri.scratch[c][1])) return true;
+    return false;
+  };
   Vec<u32> openEnd, opened;
   openEnd.resize(nv);
   openEnd.fill(NONE);
@@ -306,8 +313,25 @@ void regalloc(MFunc& f, Target& T) {
   msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
   Vec<i32> assign, spill;
   assign.resize(nv); spill.resize(nv);
-  assign.fill(-1); spill.fill(-1);
-  auto ord = [&](u8 c) -> const Vec<u32>& { return f.order[c].n ? f.order[c] : ri.order[c]; };
+  // RegInfo::scratchFree: a class's scratch registers are allocated too,
+  // unless a value of the class spills, then it runs again without them
+  u8 withScratch[RC_COUNT] = {};
+  Vec<u32> ordS[RC_COUNT];
+  for (u32 c = 0; c < RC_COUNT && ri.scratchFree; c++) {
+    const Vec<u32>& o = f.order[c].n ? f.order[c] : ri.order[c];
+    if (!o.n || ri.scratch[c][0] == ri.scratch[c][1]) continue;
+    for (u32 r : o) ordS[c].push(r);
+    for (u32 k = 0; k < 2; k++) ordS[c].push(ri.scratch[c][k]);
+    withScratch[c] = 1;
+  }
+  auto ord = [&](u8 c) -> const Vec<u32>& { return withScratch[c] ? ordS[c] : f.order[c].n ? f.order[c] : ri.order[c]; };
+  u32 slots0 = f.slots.n;
+  // a vreg restricted to a subset of its class (MFunc::vsub)
+  auto allowed = [&](u32 x, u32 r) { u8 k = x < f.vsub.n ? f.vsub[x] : 0; return !k || ri.sub[k].has(r); };
+  auto inSub = [&](u32 r) { return ri.sub[1].has(r); };
+  Vec<u32> restricted;
+  for (u32 x = 0; x < f.vsub.n; x++)
+    if (f.vsub[x] && live[x].r.n) restricted.push(x);
   auto spillTo = [&](u32 x) {
     if (remat[x]) return;
     // scalable vectors have no fixed size spill slot yet
@@ -319,72 +343,87 @@ void regalloc(MFunc& f, Target& T) {
   Vec<u32> active, inactive;
   u32 freeUntil[NPHYS];
   double cost[NPHYS];
-  for (u32 x : order) {
-    const Ranges& ix = live[x];
-    u32 pos = ix.start(), end = ix.end();
-    for (u32 k = 0; k < active.n;) {
-      u32 y = active[k];
-      if (live[y].end() < pos) { active[k] = active.back(); active.pop(); }
-      else if (!live[y].covers(pos)) { inactive.push(y); active[k] = active.back(); active.pop(); }
-      else k++;
-    }
-    for (u32 k = 0; k < inactive.n;) {
-      u32 y = inactive[k];
-      if (live[y].end() < pos) { inactive[k] = inactive.back(); inactive.pop(); }
-      else if (live[y].covers(pos)) { active.push(y); inactive[k] = inactive.back(); inactive.pop(); }
-      else k++;
-    }
-    u8 c = f.vclass[x];
-    for (u32 r : ord(c)) {
-      u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
-      freeUntil[r] = fx;
-    }
-    for (u32 y : active)
-      if (f.vclass[y] == c) freeUntil[assign[y]] = 0;
-    for (u32 y : inactive) {
-      if (f.vclass[y] != c) continue;
-      u32 r = (u32)assign[y];
-      if (!freeUntil[r]) continue;
-      u32 p = ix.intersect(live[y]);
-      if (p < freeUntil[r]) freeUntil[r] = p;
-    }
-    // a register free for the whole interval, a copy partner's first
-    i32 pick = -1;
-    for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
-      u32 p = hints[h];
-      i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p : -1;
-      if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end) pick = r;
-    }
-    for (u32 r : ord(c))
-      if (pick < 0 && freeUntil[r] > end) pick = (i32)r;
-    if (pick < 0) {
-      // evict the cheapest register's intervals, or spill x
-      for (u32 r : ord(c)) cost[r] = fixed[r].r.n && ix.intersect(fixed[r]) != NONE ? -1 : 0;
-      for (u32 y : active)
-        if (f.vclass[y] == c && cost[assign[y]] >= 0) cost[assign[y]] += weight[y];
-      for (u32 y : inactive)
-        if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE) cost[assign[y]] += weight[y];
-      i32 best = -1;
-      for (u32 r : ord(c))
-        if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best])) best = (i32)r;
-      if (best < 0 || cost[best] >= weight[x]) { spillTo(x); continue; }
+  for (bool again = true; again;) {
+    assign.fill(-1); spill.fill(-1);
+    f.slots.resize(slots0);
+    active.clear();
+    inactive.clear();
+    for (u32 x : order) {
+      const Ranges& ix = live[x];
+      u32 pos = ix.start(), end = ix.end();
       for (u32 k = 0; k < active.n;) {
         u32 y = active[k];
-        if (assign[y] == best) { assign[y] = -1; spillTo(y); active[k] = active.back(); active.pop(); }
+        if (live[y].end() < pos) { active[k] = active.back(); active.pop(); }
+        else if (!live[y].covers(pos)) { inactive.push(y); active[k] = active.back(); active.pop(); }
         else k++;
       }
       for (u32 k = 0; k < inactive.n;) {
         u32 y = inactive[k];
-        if (assign[y] == best && ix.intersect(live[y]) != NONE) {
-          assign[y] = -1; spillTo(y); inactive[k] = inactive.back(); inactive.pop();
-        } else {
-          k++;
-        }
+        if (live[y].end() < pos) { inactive[k] = inactive.back(); inactive.pop(); }
+        else if (live[y].covers(pos)) { active.push(y); inactive[k] = inactive.back(); inactive.pop(); }
+        else k++;
       }
-      pick = best;
+      u8 c = f.vclass[x];
+      for (u32 r : ord(c)) {
+        u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
+        freeUntil[r] = fx;
+      }
+      for (u32 y : active)
+        if (f.vclass[y] == c) freeUntil[assign[y]] = 0;
+      for (u32 y : inactive) {
+        if (f.vclass[y] != c) continue;
+        u32 r = (u32)assign[y];
+        if (!freeUntil[r]) continue;
+        u32 p = ix.intersect(live[y]);
+        if (p < freeUntil[r]) freeUntil[r] = p;
+      }
+      // a register free for the whole interval, a copy partner's first
+      i32 pick = -1;
+      for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
+        u32 p = hints[h];
+        i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p : -1;
+        if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end && allowed(x, (u32)r)) pick = r;
+      }
+      // an unrestricted vreg overlapping restricted ones leaves them their
+      // subset where another register is free
+      bool avoid = false;
+      if (!(x < f.vsub.n && f.vsub[x]))
+        for (u32 k = 0; k < restricted.n && !avoid; k++) avoid = ix.intersect(live[restricted[k]]) != NONE;
+      for (u32 pass = avoid ? 0 : 1; pass < 2 && pick < 0; pass++)
+        for (u32 r : ord(c))
+          if (pick < 0 && freeUntil[r] > end && allowed(x, r) && (pass || !inSub(r))) pick = (i32)r;
+      if (pick < 0) {
+        // evict the cheapest register's intervals, or spill x
+        for (u32 r : ord(c)) cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersect(fixed[r]) != NONE) ? -1 : 0;
+        for (u32 y : active)
+          if (f.vclass[y] == c && cost[assign[y]] >= 0) cost[assign[y]] += weight[y];
+        for (u32 y : inactive)
+          if (f.vclass[y] == c && cost[assign[y]] >= 0 && ix.intersect(live[y]) != NONE) cost[assign[y]] += weight[y];
+        i32 best = -1;
+        for (u32 r : ord(c))
+          if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best])) best = (i32)r;
+        if (best < 0 || cost[best] >= weight[x]) { spillTo(x); continue; }
+        for (u32 k = 0; k < active.n;) {
+          u32 y = active[k];
+          if (assign[y] == best) { assign[y] = -1; spillTo(y); active[k] = active.back(); active.pop(); }
+          else k++;
+        }
+        for (u32 k = 0; k < inactive.n;) {
+          u32 y = inactive[k];
+          if (assign[y] == best && ix.intersect(live[y]) != NONE) {
+            assign[y] = -1; spillTo(y); inactive[k] = inactive.back(); inactive.pop();
+          } else {
+            k++;
+          }
+        }
+        pick = best;
+      }
+      assign[x] = pick;
+      active.push(x);
     }
-    assign[x] = pick;
-    active.push(x);
+    again = false;
+    for (u32 x : order)
+      if (assign[x] < 0 && withScratch[f.vclass[x]]) { withScratch[f.vclass[x]] = 0; again = true; }
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch

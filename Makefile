@@ -53,7 +53,9 @@ CROSS_mips64 ?= $(T2)/mips64-desktop-26.10-desktop-mips64-EB-r5000-linux/TOOLCHA
 # (ppc is left out: T2's 32-bit libstdc++ needs POWER4 instructions, fcfid,
 # which no qemu-ppc CPU has; ppc64 has no little-endian toolchain)
 CROSS_arm ?= $(T2)/armv7-desktop-26.8.15-desktop-arm-gnueabi-armv7-a-linux/TOOLCHAIN/cross/bin/armv7-t2-linux-gnueabihf-g++ -marm
-CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm mips64
+# i386: the host compiler in 32-bit mode
+CROSS_i386 ?= $(CXX) -m32
+CROSS_TARGETS ?= arm64 rv64 ppc64be ia64 arm mips64 i386
 cross:
 	$(foreach t,$(CROSS_TARGETS),$(MAKE) BUILD=objs/cross/$(t) CXX="$(CROSS_$(t))" LDFLAGS=-static objs/cross/$(t)/rivr &&) true
 

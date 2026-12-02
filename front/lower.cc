@@ -582,6 +582,7 @@ struct Lower {
       for (ArgLoc& l : s.rets) c.rets.push(l);
       for (u32 x : s.locFirst) c.locFirst.push(x);
       c.argStack = s.argStack;
+      c.pop = s.pop;
       ft->sigIndex = M.sigs.n;
     }
     return ft->sigIndex - 1;
@@ -1445,6 +1446,7 @@ struct Lower {
     for (ArgLoc& l : sig.rets) f->abi.rets.push(l);
     for (u32 x : sig.locFirst) f->abi.locFirst.push(x);
     f->abi.argStack = sig.argStack;
+    f->abi.pop = sig.pop;
     Vec<Inst*> pargs;
     auto arg = [&](u8 ty) {
       Inst* a = emit(Op::Arg);

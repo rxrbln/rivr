@@ -163,6 +163,8 @@ int check(void) {
 // process entry: call check, exit with its result
 #if defined(__x86_64__)
 __asm__(".globl _start\n_start:\n call check\n mov %eax, %edi\n mov $60, %eax\n syscall\n");
+#elif defined(__i386__)
+__asm__(".globl _start\n_start:\n call check\n mov %eax, %ebx\n mov $1, %eax\n int $0x80\n");
 #elif defined(__aarch64__)
 __asm__(".globl _start\n_start:\n bl check\n mov x8, #93\n svc #0\n");
 #elif defined(__riscv)
