@@ -63,6 +63,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
+| `i386` | 32-bit x86, the i486 baseline (floating point not yet) | System V i386, static ELF32 |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -89,7 +90,7 @@ matching host and otherwise under qemu user-mode emulation.
 ## Status
 
 The bootstrap compiler is about 44100 lines of C++, with 14 backend
-families for 21 targets. Built with `-Os` and stripped, the binary is about
+families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
 Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
@@ -971,6 +972,39 @@ Working end to end on all targets:
   a gp it computes from the PC; MIPS absolute ones, relocated by the
   linker or the JIT, see below). The code runs at any address, which
   `--image-base` tests for the static mode.
+
+i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
+32-bit mode, `codegen/x86/i386.cc` for what differs):
+
+- Shared with x86-64: one operation set, instruction selection and
+  encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
+  wide, `cqo` becomes `cdq`), addresses data and functions absolutely
+  (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
+  RIP relative, and loads a jump table's address the same way. Alignment
+  padding is single-byte `nop`s (the long `nopl` came with the P6).
+- The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
+  available; no `cmov`, so selects take the generic expansion.
+  `--target-ext cmov` (P6) enables word selects by `cmov`.
+- Registers: `eax`, `ecx`, `edx`, `ebx`, `ebp` are allocated (the
+  byte-addressable ones first), `esi` and `edi` are the spill scratch
+  registers, saved by the frame when used (callee saved, like `ebx` and
+  `ebp`). Byte operands of `ebp`, `esi` or `edi`, which have no byte
+  form, go through `al` with `eax` exchanged around the instruction
+  (`xchg` leaves the flags alone), zero and sign extension from them by
+  `and` and shifts.
+- System V i386 calling convention: all arguments on the stack in 4-byte
+  steps (a 64-bit pair low word first, aggregates as their memory image),
+  results in `eax`, `edx:eax`; aggregates are returned through memory at
+  a hidden pointer that the callee pops (`ret 4`, the caller re-adjusts
+  `esp`) and returns in `eax`. rivr's several results take `eax`, `edx`,
+  `ecx`. Outgoing arguments are stored into an area at the stack pointer
+  (no pushes), the frame keeps `esp` 16-byte aligned at calls as the
+  current psABI expects.
+- System calls: `int 0x80` with the number in `eax`, the arguments in
+  `ebx`, `ecx`, `edx`, `esi`, `edi`, `ebp`.
+- 64-bit integers are split into register pairs by the generic
+  legalization (`comp/legalize.cc`), as on 32-bit ARM.
+- Tests run under `qemu-i386 -cpu 486`.
 
 IA-64 backend:
 

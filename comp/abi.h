@@ -42,7 +42,7 @@ struct AbiSig {
   AbiPart ret;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
-  u32 argStack = 0;
+  u32 argStack = 0, pop = 0;
 };
 
 void abiSignature(const IRModule& M, const Vec<AbiArg>& params, const AbiArg& ret, AbiSig& sig);

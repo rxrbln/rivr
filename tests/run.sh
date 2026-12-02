@@ -9,7 +9,7 @@
 
 cd "$(dirname "$0")/.." || exit 1
 RIVR=${RIVR:-build/rivr}
-TARGETS=${TARGETS:-"rv64 arm64 x86-64 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
+TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
 if [ -n "$ALL" ]; then
@@ -50,6 +50,7 @@ runner() {
 	rv64) m=riscv64 ;;
 	arm64) m=aarch64 ;;
 	x86-64) m=x86_64 ;;
+	i386) m=i386 ;;
 	ppc64) m=ppc64le ;;
 	ppc64be) m=ppc64 ;;
 	ppc) m=ppc ;;
@@ -90,7 +91,7 @@ runner() {
 # MIPS o32 user space ends at 2 GB, SuperH's at 0x7c000000; hppa64 1 GB,
 # tests/narrow.sh gives it 2 GB of address space
 high_base() {
-	case $1 in ppc|arm|sparc|m68k|hppa|i860) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
+	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
 	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
@@ -103,12 +104,13 @@ high_base() {
 # qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
 # PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
-# the SH-4A of the SH7785)
+# the SH-4A of the SH7785); the 486 for i386 (no cmov, MMX or SSE), the
+# Core Duo (32-bit, SSE3) for its extensions
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; esac
+	case $1 in ppc) echo g3 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: T2's R5000 code
 # uses ldxc1, which qemu's VR5432 refuses in user mode
@@ -184,6 +186,7 @@ clang_target() {
 	rv64) echo riscv64-linux-gnu ;;
 	arm64) echo aarch64-linux-gnu ;;
 	x86-64) echo x86_64-linux-gnu ;;
+	i386) echo i386-linux-gnu ;;
 	ppc64) echo powerpc64le-linux-gnu ;;
 	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;

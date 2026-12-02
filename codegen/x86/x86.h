@@ -1,4 +1,4 @@
-// rivr - x86-64 target
+// rivr - x86 targets: x86-64 and 32-bit i386 share the backend
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -11,8 +11,11 @@ enum Reg : u32 {
   R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15,
   XMM0 = 64, XMM14 = 78, XMM15 = 79,  // SSE registers as their own class
   MM0 = 80,                           // MMX mm0..mm7, vectors with the MMX unit
+  FP0 = 88,                           // i386: x87 FP0..FP6, virtual until the stackifier (x87.cc)
   ZMM16 = 112,                        // AVX-512 zmm16..zmm31, vectors with that unit
 };
+const u32 NFP = 7;
+inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
 
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
 // operands d, a, b without the two-address copy; VEX.128 with X_V128),
@@ -21,6 +24,8 @@ enum Reg : u32 {
 enum : u32 { X_W = 1u << 0, X_VEX = 1u << 1, X_MMX = 1u << 2, X_EVEX = 1u << 3, X_MASK = 1u << 4, X_V128 = 1u << 5, X_LANE = 8 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
 enum Ext : u32 { EXT_AVX2 = 1u << 0, EXT_MMX = 1u << 1, EXT_3DNOW = 1u << 2, EXT_AVX512 = 1u << 3, EXT_SSSE3 = 1u << 4, EXT_SSE41 = 1u << 5, EXT_AVX = 1u << 6 };
+// i386: scalar floats in SSE registers (SSE f32, SSE2 also f64), P6 cmov
+enum Ext32 : u32 { EXT_SSE = 1u << 7, EXT_SSE2 = 1u << 8, EXT_CMOV = 1u << 9 };
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -104,6 +109,24 @@ enum Op : u16 {
   OP_COUNT
 };
 
+// i386 operations. x87 ones on virtual registers until the stackifier
+// (x87.cc): XLD d, mem as the loads and XST mem, s as the stores, aux the
+// memory type (XK_*), XK_POOL a constant; XOP d, a, b (aux XA_*); XUN d, a
+// (aux XU_*); XCONST d (imm 0 fldz, 1 fld1); XCMP a, b: flags of a - b as
+// ucomis sets them (aux 1 fucomi, else fnstsw ax and sahf, which write eax);
+// XLDCW, XSTCW mem: the control word. The stackifier emits XSTK (aux: the
+// opcode bytes, the second plus st(imm); one byte below 0x100), XMEM (the
+// address as the stores' base; aux: opcode | /digit << 8) and FNSTSW.
+enum Op32 : u16 {
+  XLD = OP_COUNT, XST, XOP, XUN, XCMP, XCONST, P_XMV, XLDCW, XSTCW,
+  XSTK, XMEM, FNSTSW,
+  INT80,                                 // aux = argument count
+  OP32_END
+};
+enum XKind : u32 { XK_F32, XK_F64, XK_I16, XK_I32, XK_I64, XK_POOL = 8 };
+enum XArith : u32 { XA_ADD, XA_MUL, XA_SUB, XA_DIV };
+enum XUnary : u32 { XU_CHS, XU_ABS, XU_SQRT };
+
 // read-modify-write: the r/m opcode (8-bit form one below), the 0x81/0x83 /digit
 inline constexpr RmwForm rmwForms[] = {
   {::Op::Add, true, ADDMR, ADDMI, 0x01, 0}, {::Op::Sub, false, SUBMR, SUBMI, 0x29, 5},
@@ -113,7 +136,7 @@ inline constexpr RmwForm rmwForms[] = {
 
 enum Cond : u8 { CB = 2, CAE = 3, CE = 4, CNE = 5, CBE = 6, CA = 7, CP = 10, CNP = 11, CL = 12, CLE = 14 };
 inline u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : 0; }  // f16 needs AVX512-FP16, f128 a library
-enum RelKind : u16 { REL_PC32, REL_CALL32 };
+enum RelKind : u16 { REL_PC32, REL_CALL32, REL_ABS32 };
 
 extern const u32 argRegs[6];
 // the registers of integer results 0-6 (several results)
@@ -130,13 +153,18 @@ inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
 inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
 struct X86 : Target {
-  X86();
+  bool m32 = false;  // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
+  explicit X86(bool i386 = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
+  u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return m.op == MOVRI && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override {
+    if (m32 && m.nd == 1 && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF)) return true;
+    return m.op == MOVRI && m.nd == 1 && m.nu == 0;
+  }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
@@ -148,6 +176,17 @@ struct X86 : Target {
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;
   u32 dwarfReg(u32 r) override;
+  // i386
+  void init32();
+  void operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber);
+  bool enableExt32(std::string_view name);
+  void emitStart32(Obj& o, u32 mainIdx, u8 mainTy);
+  void stackify(MFunc& f);
 };
+
+// i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux
+// bits 0-2 for them, bit 3 for st(0); P_RET imm: argument bytes it pops
+extern const u32 retRegs32[3];
+const u32 RET_X87 = 8;
 
 } // namespace x86

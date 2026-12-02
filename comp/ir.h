@@ -163,13 +163,15 @@ struct Slot { u32 size, align; };
 // in a0 as well)
 struct ArgLoc { bool stack = false; bool fp = false, single = false, ptr = false, byte = false; u16 reg = 0; i32 off = 0; };
 // a signature's locations of the parameter words (locFirst[k] is the
-// first of Arg k), the result words, the stack argument bytes
+// first of Arg k), the result words, the stack argument bytes, those the
+// callee removes (i386: the hidden result pointer)
 struct CallSig {
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   u32 argStack = 0;
+  u32 pop = 0;
 };
-enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K, CC_PA32, CC_SH4, CC_I860, CC_PA64, CC_AVR };
+enum CallConv : u8 { CC_SYSV_X64, CC_AAPCS64, CC_LP64D, CC_ELFV2, CC_PPC32, CC_IA64, CC_AAPCS32, CC_ALPHA, CC_O32, CC_N64, CC_SPARC32, CC_SPARC64, CC_M68K, CC_PA32, CC_SH4, CC_I860, CC_PA64, CC_AVR, CC_I386 };
 
 struct IRFunc {
   Sym name = 0;

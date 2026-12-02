@@ -17,8 +17,9 @@ struct RegSet {
 };
 
 // register files; a new class (f128 pairs) only needs RegInfo entries;
-// RC_ADDR: address registers beside the data registers in RC_INT (m68k)
-enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_COUNT };
+// RC_ADDR: address registers beside the data registers in RC_INT (m68k);
+// RC_X87: the x87 stack registers beside the SSE ones in RC_FP (i386)
+enum RegClass : u8 { RC_INT, RC_FP, RC_VEC, RC_ADDR, RC_X87, RC_COUNT };
 
 enum MFlag : u8 {
   MF_FRAME = 1u << 0,  // imm is relative to stack slot 'sym'
@@ -299,6 +300,7 @@ struct Target {
 Target* targetRV64();
 Target* targetARM64();
 Target* targetX86_64();
+Target* targetI386();
 Target* targetPPC64();
 Target* targetPPC64BE();
 Target* targetPPC32();
