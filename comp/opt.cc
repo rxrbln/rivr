@@ -1825,8 +1825,9 @@ struct Opt {
 
   // A value while a loop is evaluated: unknown, a constant, or the address
   // of a global plus an offset.
-  // the address of a global, or of a slot with slot set
-  struct EVal { u8 k = 0; bool slot = false; u32 g = 0; i64 v = 0; };
+  // the address of a global, or of a slot with slot set; data: computed
+  // from what a load of constant memory gave
+  struct EVal { u8 k = 0; bool slot = false; u32 g = 0; i64 v = 0; bool data = false; };
   enum : u8 { EV_NONE, EV_CONST, EV_ADDR };
 
   // x's value, from env for loop values (in[block id]) and from its operands
@@ -1856,6 +1857,7 @@ struct Opt {
     if (a.k == EV_CONST && b.k == EV_CONST) { r.k = EV_CONST; r.v = canonW(a.v + b.v, M.wordBits); }
     else if (a.k == EV_ADDR && b.k == EV_CONST) { r = a; r.v += b.v; }
     else if (a.k == EV_CONST && b.k == EV_ADDR) { r = b; r.v += a.v; }
+    r.data = r.k && (a.data || b.data);
     return r;
   }
   // the value instruction i computes from its operands' values
@@ -1867,7 +1869,10 @@ struct Opt {
     if (i->op == Op::Add) return add(arg(0), arg(1));
     if (i->op == Op::Select) {
       EVal c = arg(0);
-      return c.k == EV_CONST ? arg(c.v ? 1 : 2) : r;
+      if (c.k != EV_CONST) return r;
+      r = arg(c.v ? 1 : 2);
+      r.data |= r.k && c.data;
+      return r;
     }
     if (i->op == Op::Load && i->ty == IT_W && !i->vol) {
       EVal a = arg(0);
@@ -1875,17 +1880,20 @@ struct Opt {
       if (a.k == EV_ADDR && ((!a.slot && rodata(a.g, a.v, i->size, v)) || known(a, i->size, v))) {
         r.k = EV_CONST;
         r.v = extConst((i64)v, i->size * 8, i->sign);
+        r.data = true;
       }
       return r;
     }
     if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
       EVal a = arg(0), b = arg(1);
       if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm)) r.k = EV_CONST;
+      r.data = r.k && (a.data || b.data);
       return r;
     }
     if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
       EVal a = arg(0);
       if (a.k == EV_CONST && foldUnary(i->op, i->ty, i->args[0]->ty, a.v, i->imm, i->sign, M.wordBits, r.v)) r.k = EV_CONST;
+      r.data = r.k && a.data;
     }
     return r;
   }
@@ -2013,9 +2021,14 @@ struct Opt {
   // within a budget of iterations and instructions, runs those iterations
   // as straight code: each iteration's path through the loop is copied with
   // its branches decided (GCC's loop_niter_by_eval, generalized to paths).
-  // The SSA repair joins the copies' values for uses after the loop.
+  // The SSA repair joins the copies' values for uses after the loop. A loop
+  // whose branches read constant data (an interpreter of it, as printf of
+  // its format) is unfolded by its static control as in partial evaluation
+  // (Jones, Gomard and Sestoft 1993): the budget is then of the copies'
+  // operations that do not fold, the evaluation bounded at 16 times that.
   bool unroll(Block* H) {
     const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
+    bool driven = false;
     Vec<Block*> latches, outside;
     for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
     if (!latches.n || !outside.n) return false;
@@ -2056,7 +2069,7 @@ struct Opt {
       starts.push(path.n);
       Block* from = it ? L : P, *b = H;
       for (;;) {
-        if (path.n > MAXINSTS) return false;
+        if (path.n > (driven ? 16 * MAXINSTS : MAXINSTS)) return false;
         path.push(b);
         u32 pk = 0;
         while (b->preds[pk] != from) pk++;
@@ -2067,10 +2080,11 @@ struct Opt {
         for (Inst* i : b->insts) {
           if (i->dead || i->op == Op::DbgValue) continue;
           if (i->op == Op::Phi) { env[i->id] = phis[q++]; continue; }
-          if (++insts > MAXINSTS) return false;
+          if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS)) return false;
           if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
           env[i->id] = evalInst(i, in, env);
           residual += !isC(i) && env[i->id].k == EV_NONE;
+          if (residual > MAXINSTS) return false;
         }
         Inst* t = b->term();
         if (!t || t->op == Op::Ret || t->op == Op::JumpTable) return false;
@@ -2078,6 +2092,7 @@ struct Opt {
         if (t->op == Op::CondBr || t->op == Op::Switch) {
           EVal c = evalOf(t->args[0], in, env);
           if (c.k != EV_CONST) return false;
+          driven |= c.data;
           next = decided(t, c.v);
         }
         if (next == H) { if (b != L) return false; break; }
@@ -2208,13 +2223,14 @@ struct Opt {
     Vec<Block*> heads;
     for (Block* b : f->blocks) heads.push(b);
     // a header removed with an unrolled loop is no longer reachable; the
-    // copy's loads of read-only data fold before the next loop's evaluation
+    // copy's loads of read-only data and its branches fold before the next
+    // loop's evaluation
     // the analyses again only after a change (an unrolled loop, funnel())
     stale = true;
     for (Block* h : heads) {
       if (!h->reachable) continue;
       if (stale) { dominators(); slotEscapeAnalysis(); stale = false; }
-      if (order[h->id] >= 0 && unroll(h)) { irCleanup(f); simplify(); irCleanup(f); any = true; stale = true; }
+      if (order[h->id] >= 0 && unroll(h)) { irCleanup(f); simplify(); foldBranches(); irCleanup(f); any = true; stale = true; }
     }
     return any;
   }

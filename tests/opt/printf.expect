@@ -1,0 +1,2 @@
+x=42 y=3.142
+[    7] a longer literal text that the scan loop and the copy loop of the format both pass over

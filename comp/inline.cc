@@ -254,7 +254,8 @@ struct Inliner {
         for (Inst* call : calls) {
           IRFunc* g = M.funcs[(u32)call->imm];
           u32 gc = costs[g->index];
-          bool once = (program || !g->exported) && sites[g->index] == 1 && !(M.hasMain && g->index == M.mainIdx);
+          // once: its body moves, unless into an inline function, whose copies would each take one
+          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
           bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 ? 2 * SMALL : SMALL) || once) && costs[fi] + gc <= GROWTH;
           if (!want) continue;
           inlineCall(f, call, g);

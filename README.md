@@ -330,7 +330,8 @@ Working end to end on all targets:
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
   callee's IR when the callee is small (cost up to 40, roughly its
-  instructions), when a program calls it only once (objects export every
+  instructions), when a program calls it only once and the call is not in
+  an `inline fn` (whose copies would each take one; objects export every
   function, so there only the size counts), or when it is declared
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
@@ -471,7 +472,32 @@ Working end to end on all targets:
   in `main` globals start with their initial data unless code calls
   `main`). Loops get one entry and one latch funneled first. Unrolling and
   the fixpoint alternate (up to four rounds), so loops whose values only
-  become known through earlier unrolling unroll as well.
+  become known through earlier unrolling unroll as well; after each loop
+  its copies' values and branches fold, so the next loop in the same
+  round sees the values entering it. A loop whose decided branches read
+  constant data (a value loaded from read-only or known memory, or
+  computed from one: an interpreter of that data, as printf of its literal
+  format) is unfolded by its static control as in partial evaluation
+  (Jones, Gomard and Sestoft 1993): its budget is the copies' operations
+  that do not fold (600, 1200 at `-O3`), the evaluation bounded at 16
+  times that; counted loops keep the budget of evaluated instructions, so
+  every other test's code is the same at `-O1`, `-O2` and `-O3` (x86-64,
+  AArch64; RISC-V 64 one function 28 bytes smaller). `printf("x=%d
+  y=%.3f\n", a, b)` at `-O2` becomes (`tests/opt/printf.rv`):
+
+  ```
+  store16 outbuf, 0x3d78        ; "x=", the buffer's n = 2
+  call Sink.int_ s, |a|, 'd', a < 0 ? F_NEG : 0, 0, -1
+  store16 buf+n, 0x7920; store8 buf+n+2, '='   ; " y=" (room checked, else a cold call)
+  call Sink.float_ s, b, 'f', 0, 0, 3
+  store8 buf+n, '\n'
+  write(1, outbuf, n)                          ; the flush
+  ```
+
+  no load of the format, no loop; the 90 bytes of text after the
+  conversion of `printf("[%5d] a longer ...\n", a)` are 11 stores of 8
+  bytes and one of 2. The printf test's code shrinks by 23% (x86-64,
+  171560 to 131432 bytes; AArch64 22%, RISC-V 64 22%).
   `tests/memeval.rv` checks memory that escaped before a loop, is written
   in it or by a call.
 - Loop rotation (`-O2`, after vectorizing): a loop tested at its top,
@@ -4672,11 +4698,13 @@ fn i64 main() {
   1971); both round the exact value to nearest, ties to even, as C does:
   40000 random values match glibc in each of `%f %.3f %.0f %e %.12e %g
   %.15g %.1g %10.4f %-12.2e %+.5g`, and over the whole exponent range in
-  `%e %.16e %g %.17g %.3G %E`. They differ in that `%f` of values from 2^64
-  on prints 17 significant digits and zeros (glibc all digits of the binary
-  value), more than 17 decimals are zeros, and NaN has no sign. No tables
+  `%e %.16e %g %.17g %.3G %E`, and `%f %.2f %.0f` from 1 to 1.7e308. `%f`
+  of values from 2^64 on (integers) prints the integer exactly by dividing
+  its words (1024 bits at most) by 10^9. They differ in that more than 17
+  decimals are zeros (glibc the binary value's) and NaN has no sign. No tables
   (Ryu's) are needed. printf and fprintf collect a call's output in a
-  buffer of 256 bytes, written at once at the end (or when full); a `Sink`
+  buffer of 256 bytes (8-byte aligned), written at once at the end (or
+  when full); a `Sink`
   (`pub struct`) is where output goes, a buffer written to a file
   descriptor or (`fd < 0`) a string. A conversion that does not fit its
   argument, a missing or extra argument and a length modifier are
@@ -4686,7 +4714,8 @@ fn i64 main() {
   generics are `inline`: a call with a literal format has its parsing
   folded away by the optimizer (complete unrolling by evaluation of the
   scanning loops over the constant string, see the optimizer), leaving
-  stores of the literal text, combined into wide stores, and calls of the
+  stores of the literal text, combined into wide stores (behind a check of
+  the room left, a cold out-of-line call when it is full), and calls of the
   small formatters (`Sink.int_`, `Sink.str`, `Sink.float_`, out of line),
   so only those of the printed kinds are linked (no float code without a
   float). At `-O1` the parsing folds too, longer literal text is copied by

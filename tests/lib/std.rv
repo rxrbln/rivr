@@ -91,8 +91,9 @@ const u8 F_PLUS = 4;
 const u8 F_SPACE = 8;
 const u8 F_NEG = 16;  // a negative value's magnitude
 
-// printf's and fprintf's buffer, written at the end of each call
-[256]u8 outbuf;
+// printf's and fprintf's buffer, written at the end of each call; aligned,
+// so the stores of a literal format's text are
+[32]u64 outbuf;
 
 // where formatted output goes: a buffer written to fd when full and at the
 // end, or (fd < 0) a string that keeps what fits and counts the rest
@@ -113,7 +114,13 @@ pub struct Sink {
         if n == cap { flush(); }
         if n < cap { buf[n] = c; n += 1; } else { total += 1; }
     }
-    fn bytes(*u8 p, isize k) { for (isize j = 0; j < k; j += 1) { byte(p[j]); } }
+    // k bytes of p (with pct '%%' as one '%'), flushed when full
+    fn copy(*u8 p, isize k, bool pct) {
+        for (isize j = 0; j < k; j += 1) {
+            if pct && p[j] == '%' { j += 1; }
+            byte(p[j]);
+        }
+    }
     fn fill(u8 c, isize k) { for (isize j = 0; j < k; j += 1) { byte(c); } }
     // a format's text up to its next conversion ('%%' is one '%'); with a
     // literal format the scan and the copy fold to stores of the text
@@ -127,7 +134,8 @@ pub struct Sink {
             k += 1;
             m += 1;
         }
-        if n + m > cap { spill(f, k); return &f[k]; }
+        if m == 0 { return f; }
+        if n + m > cap && !spill(f, k, m) { return &f[k]; }
         *u8 o = &buf[n];
         isize q = 0;
         for (isize j = 0; j < k; j += 1) {
@@ -139,11 +147,13 @@ pub struct Sink {
         n += m;
         &f[k]
     }
-    fn spill(*u8 f, isize k) {
-        for (isize j = 0; j < k; j += 1) {
-            if f[j] == '%' { j += 1; }
-            byte(f[j]);
-        }
+    // no room for text of m bytes (k in f): flushed, true where it fits
+    // then, else copied (a string sink keeps what fits)
+    fn bool spill(*u8 f, isize k, isize m) {
+        flush();
+        if n + m <= cap { return true; }
+        copy(f, k, true);
+        false
     }
     // the padding of a field of len bytes (width w) before it, pre (a sign
     // or 0x) first; zeros after pre for zero (numbers with F_ZERO); the
@@ -154,7 +164,7 @@ pub struct Sink {
         bool left = fl & F_LEFT != 0;
         zero = zero && !left && fl & F_ZERO != 0;
         if !left && !zero { fill(' ', pad); }
-        bytes(pre, np);
+        copy(pre, np, false);
         if zero { fill('0', pad); }
         if left { pad } else 0
     }
@@ -182,7 +192,7 @@ pub struct Sink {
         else if p as isize > nd { z = p as isize - nd; }
         isize r = lead(&pre[0], np, np + z + nd, fl, w, p < 0);
         fill('0', z);
-        bytes(&t[i], nd);
+        copy(&t[i], nd, false);
         fill(' ', r);
     }
     // a number's sign into pre: '-' (F_NEG), else '+' or ' ' by the flags
@@ -194,7 +204,7 @@ pub struct Sink {
         isize k = 0;
         while a[k] != 0 && (p < 0 || k < p as isize) { k += 1; }
         isize r = lead(a, 0, k, fl, w, false);
-        bytes(a, k);
+        copy(a, k, false);
         fill(' ', r);
     }
     // x by f e g (F E G): its decimal digits (print_f64's for f, the
@@ -209,11 +219,11 @@ pub struct Sink {
             *u8 a = if x == x { if up { "INF" } else "inf" } else if up { "NAN" } else "nan";
             if x != x { np = 0; }
             isize r = lead(&pre[0], np, np + 3, fl, w, false);
-            bytes(a, 3);
+            copy(a, 3, false);
             fill(' ', r);
             return;
         }
-        [40]u8 ds;
+        [328]u8 ds;
         if p < 0 { p = 6; }
         bool es = c == 'e' || c == 'E';
         isize n = 0;
@@ -250,7 +260,7 @@ pub struct Sink {
         fill(' ', r);
     }
     fn bad(u8 c) { byte('%'); byte('!'); byte(c); }
-    fn missing(u8 c) { bad(c); bytes("(MISSING)", 9); }
+    fn missing(u8 c) { bad(c); copy("(MISSING)", 9, false); }
     // the conversions after the arguments ran out, and the text between
     fn rest(*u8 f) {
         while f[0] != 0 {
@@ -319,11 +329,38 @@ fn isize, i32 digits(f64 x, i32 nd, *u8 ds) {
     for (isize j = nd as isize - 1; j >= 0; j -= 1) { ds[j] = (d % 10) as u8 + '0'; d /= 10; }
     return nd as isize, e;
 }
+// the decimal digits of an integral x >= 2^64 exactly: its mantissa
+// shifted into 32-bit words (at most 1024 bits), divided by 10^9 in turn
+fn isize big(f64 x, *u8 ds) {
+    u64 b = bitcast(x);
+    i32 e = ((b >> 52) & 0x7ff) as i32 - 1075;
+    u64 m = (b & 0xfffffffffffff) | (1 << 52);
+    [35]u32 w;
+    isize q = (e / 32) as isize;
+    u64 lo = m << (e % 32) as u64;
+    w[q] = lo as u32;
+    w[q + 1] = (lo >> 32) as u32;
+    if e % 32 > 11 { w[q + 2] = (m >> (64 - e % 32) as u64) as u32; }
+    isize nw = q + 3;
+    isize n = 0;
+    while nw > 0 {
+        u64 r = 0;
+        for (isize j = nw - 1; j >= 0; j -= 1) {
+            u64 c = r << 32 | w[j] as u64;
+            w[j] = (c / 1000000000) as u32;
+            r = c % 1000000000;
+        }
+        while nw > 0 && w[nw - 1] == 0 { nw -= 1; }
+        for (i32 k = 0; k < 9 && (nw > 0 || r != 0); k += 1) { ds[n] = (r % 10) as u8 + '0'; r /= 10; n += 1; }
+    }
+    for (isize j = 0; j < n / 2; j += 1) { u8 t = ds[j]; ds[j] = ds[n - 1 - j]; ds[n - 1 - j] = t; }
+    n
+}
 // the digits of x >= 0 for %f with p decimals: the integer part, the
 // fraction scaled and rounded (up to 17 decimals, then zeros); from 2^64
-// on 17 significant digits
+// on (integers) all digits of the integer
 fn isize, i32 fixed(f64 x, i32 p, *u8 ds) {
-    if x >= 18446744073709551616.0 { return digits(x, 17, ds); }
+    if x >= 18446744073709551616.0 { isize n = big(x, ds); return n, (n - 1) as i32; }
     i32 q = min(p, 17);
     u64 s = 1;
     for (i32 j = 0; j < q; j += 1) { s *= 10; }
@@ -355,7 +392,7 @@ pub inline fn format<>(*Sink s, *u8 f, ...args) {
             f = s.text(f);
             if f[0] == 0 {
                 build_error(f[0], "printf: more arguments than conversions");
-                s.bytes("%!(EXTRA)", 9);
+                s.copy("%!(EXTRA)", 9, false);
                 continue;
             }
             isize k = 1;
@@ -390,7 +427,7 @@ pub inline fn format<>(*Sink s, *u8 f, ...args) {
             }
             if sp.conv != 0 { k += 1; }
             f = &f[k];
-            if sp.conv == 0 { s.bytes("%!(NOVERB)", 10); continue; }
+            if sp.conv == 0 { s.copy("%!(NOVERB)", 10, false); continue; }
         }
         if sp.star != 0 {
             i32 v = 0;
@@ -443,7 +480,7 @@ pub inline fn format<>(*Sink s, *u8 f, ...args) {
 }
 
 pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
-    Sink s(fd, &outbuf[0], 256);
+    Sink s(fd, &outbuf[0] as *u8, 256);
     format(&s, f, ...args);
     s.flush();
 }
