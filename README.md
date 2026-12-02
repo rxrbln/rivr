@@ -1616,8 +1616,29 @@ MIPS backend:
   is a register to the filler, `$t9` and `ra` are written by calls before
   their slot runs. Branches reach 128 KB; beyond, the inverted branch
   skips a jump through `$at` to the block's absolute address, its slot the
-  filled one. Multiplication and division are one instruction to the
-  allocator (`mult` and `mflo`, `div` and `mfhi`, ...).
+  filled one.
+- Multiplication and division are two machine ops, `mult`, `multu`, `div`
+  or `divu` (n64: `dmult`, ...) writing HI and LO, and `mflo` or `mfhi`
+  reading one: HI and LO are physical registers (`$hi`, `$lo` in `-S`,
+  DWARF 64 and 65) outside every allocatable class, explicit operands, so
+  the allocator never allocates, spills or copies them, while the list
+  scheduler (true, anti and output dependences: a second `mult` stays
+  after the first one's `mflo`), the delay slot filler and the hazard
+  pass see the dependences through `operands()` as for any register.
+  Selection numbers the HI/LO writers within a block: an operation whose
+  operands the block's last `mult`/`div` already took (no call, no
+  redefinition of an operand in between) only adds the `mfhi` or `mflo`,
+  so a quotient and remainder share one `div`, and a 64-bit product on
+  o32 takes its low word from the `multu` of its high word (`mult` and
+  `multu` have the same low product). Without `--cpu` the two stay
+  adjacent; against the single op before, all MIPS test programs at
+  `-O2` are byte-identical with the delay slot filler off and the
+  sharing off. With both, 17 of 114 programs on `mips` (`mipsel` 18, n64
+  16) change by one-word `mflo`, `mfhi`, `mult` or `div` now filling delay
+  slots (from before, or a target's `mult` in a branch likely's slot;
+  15-18 instructions fewer per target in all), and 13 (n64: 5) by the
+  sharing: on `mips` 28 `mult`, 7 `div` and 53 hazard `nop`s fewer (88
+  instructions; n64 30).
 - Hazards (MIPS IV manual; processors before MIPS32 do not interlock
   them, the load delay slot ended with MIPS II): one predicate
   (`MIPS::hazard`, the instructions needed between two) serves a pass in
@@ -1626,12 +1647,17 @@ MIPS backend:
   and on MIPS II where the next instruction reads the GPR of `mfc1` or
   the FPR of `mtc1`, or `bc1t`/`bc1f` directly follows its `c.cond`, and
   the delay slot filler, which keeps it for every pair a fill brings
-  closer, also across calls and returns into unknown code. A transfer and
+  closer, also across calls and returns into unknown code, and the list
+  scheduler (`Target::hazard`), a minimum distance on its dependence
+  edges, so that independent work takes the place of `nop`s. The `mfhi`
+  and `mflo` rule is per instruction: one that writes HI or LO within two
+  instructions after one that reads them. A transfer and
   its delay slot separate code from the transfer's target, so the pass
   checks only the layout order; an annulled slot counts as an instruction
   (as in GCC). A static check of all control paths through slots and
   targets in the disassembly of every test program at `-O0` to `-O3`
-  finds no hazard.
+  finds no hazard (HI/LO checked again after the split, also scheduled
+  for the R4000).
 - Filled delay slots, measured: of 1068 transfers with a slot in six
   programs (SHA-256, Dhrystone, CoreMark, Richards, LINPACK, SciMark with
   their runtime) on `mips`, 591 take an instruction from before, 271 a
@@ -2441,7 +2467,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`). Anything a backend
   does not classify, calls, transfers, system calls, AVX-512 mask
   operations, `vzeroupper`, `emms`, the x87 control word are barriers.
-  MIPS `mult`/`mflo` pairs (one rivr op) wait for their result.
+  MIPS HI and LO are register operands (`mult` and `div` write both,
+  `mfhi`/`mflo` read one), so the multiplier's latency is open to
+  independent work.
 - The scheduler (Gibbons and Muchnick 1986; Muchnick ch. 17) works on each
   block's regions between barriers after register allocation, before the
   frame is laid out (the x87 stackifier, MIPS hazard nops and delay slot
@@ -2457,7 +2485,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   units. A region whose new order the model estimates slower keeps its
   order. Debug markers stay after the instruction they followed (`-g`
   changes no code, tested in the cpu mode); line rows follow their
-  instructions. It runs from `-O1`.
+  instructions. Hazards the hardware does not interlock (`Target::hazard`,
+  MIPS: `mfhi`/`mflo` then `mult`/`div`, MIPS II `mfc1`/`mtc1`) are
+  minimum distances on the dependence edges (Hennessy and Gross,
+  "Postpass Code Optimization of Pipeline Constraints", ACM TOPLAS 1983),
+  so the estimate counts the `nop`s the hazard pass adds and independent
+  work takes their place. It runs from `-O1`.
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a
@@ -2483,23 +2516,31 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | i386 `atom` | 1076 → 984 | 2494 → 2284 | 3437 → 3138 | 8372 → 7878 | 3752 → 3363 | 482 → 455 |
   | ppc `603` | 613 → 593 | 1940 → 1902 | 1795 → 1716 | 4811 → 4612 | 2025 → 1998 | 632 → 606 |
   | ppc `7400` | 547 → 501 | 1614 → 1519 | 1518 → 1413 | 4237 → 4020 | 1617 → 1534 | 602 → 575 |
-  | mips `r4000` | 1051 → 989 | 2149 → 2084 | 2553 → 2430 | 8993 → 8786 | 3382 → 3311 | 705 → 672 |
+  | mips `r4000` | 1055 → 983 | 2165 → 2079 | 2609 → 2428 | 9234 → 8923 | 3589 → 3303 | 705 → 672 |
 
   SHA-256's block function alone: atom 196 → 178, i486 406 → 374, 603
   178 → 164, 7400 148 → 137, R4000 462 → 405 cycles. No i486, 603, 7400
-  or R4000 is at hand to time them.
+  or R4000 is at hand to time them. The R4000 row is with `mult` and
+  `mflo` as two ops and the hazards on the edges, which count the
+  `mflo`'s own cycle and the hazard `nop`s the one-op model left out
+  (before: 1051 → 989, 2149 → 2084, 2553 → 2430, 8993 → 8786, 3382 →
+  3311); in the same model with the issue held for the whole `mult`, as
+  the single op did, the schedules reach 993, 2096, 2486, 8998 and 3484:
+  the overlap saves 1.0%, 0.8%, 2.3%, 0.8% and 5.2% (image's `blur3x3`
+  169 → 147, `sobel` 177 → 141 cycles). With the hazard edges scimark
+  has 159 `nop`s instead of 233 (152 with the one op).
 - Tests: `make test` runs the programs once more per model of each target
   (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `603`, `7400`), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on
-  the 603 and Atom).
+  the 603 and Atom, independent work between the R4000's `mult` and
+  `mflo` and in a hazard's place).
 - Limitations: one cost per class (square roots as divisions, x87 stores
   as stores, the 603's SRU adds not modeled); an operation with a memory
   operand costs a load plus its class; whether Atom's divisions let other
-  instructions issue is not documented (modeled as their port busy); MIPS
-  `mult` and `mflo` are one op, so the R4000's overlap of the multiplier
-  is unused; no register pressure aware pre-pass; RISC-V profiles name no
+  instructions issue is not documented (modeled as their port busy); no
+  register pressure aware pre-pass; RISC-V profiles name no
   microarchitecture, so `generic` and `rva23` schedule nothing.
 
 ## Building and testing

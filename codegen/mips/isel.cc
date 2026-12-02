@@ -115,6 +115,25 @@ struct Sel : ISel {
     else put(mov(dst, reg(a)));
   }
 
+  // HI and LO of the block's last multiply or divide hold op of a, b (lo:
+  // the low product, mult's and multu's alike) unless something since
+  // changed a or b or called: a quotient and remainder share one div
+  bool hiloOf(u16 op, u32 a, u32 b, bool lo) {
+    for (u32 k = cb->insts.n; k-- > 0;) {
+      const MInst& m = cb->insts[k];
+      if (m.flags & MF_DBG) continue;
+      if (m.op >= MULT && m.op <= DIVU) {
+        bool mul = op <= MULTU && m.op <= MULTU;
+        bool same = (m.r[2] == a && m.r[3] == b) || (mul && m.r[2] == b && m.r[3] == a);
+        return same && (m.op == op || (mul && lo));
+      }
+      if (m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL) return false;
+      for (u32 j = 0; j < m.nd; j++)
+        if (m.r[j] == a || m.r[j] == b) return false;
+    }
+    return false;
+  }
+
   // d = a op b, op with a 16-bit immediate where b (or a, commutative) fits
   void rri(u16 opr, u16 opi, Inst* d, Inst* a, Inst* b, bool commut, bool uimm) {
     auto ok = [&](Inst* c) { return cI(c) && (uimm ? fitsU16(cv(c)) : fits16(cv(c))); };
@@ -551,10 +570,16 @@ struct Sel : ISel {
       { u32 ra = reg(a), rb = reg(b); put(mR(SUBU, v(i), ra, rb)); }
       break;
     case ::Op::Mul: case ::Op::DivS: case ::Op::DivU: case ::Op::RemS: case ::Op::RemU: case ::Op::MulHU: {
-      u16 op = i->op == ::Op::Mul ? MUL : i->op == ::Op::DivS ? DIV : i->op == ::Op::DivU ? DIVU
-             : i->op == ::Op::RemS ? REM : i->op == ::Op::RemU ? REMU : MULHU;
+      u16 op = i->op == ::Op::Mul ? MULT : i->op == ::Op::MulHU ? MULTU
+             : i->op == ::Op::DivS || i->op == ::Op::RemS ? DIV : DIVU;
+      bool hi = i->op == ::Op::MulHU || i->op == ::Op::RemS || i->op == ::Op::RemU;
       u32 ra = reg(a), rb = reg(b);
-      put(mR(op, v(i), ra, rb));
+      if (!hiloOf(op, ra, rb, !hi)) {
+        MInst m;
+        m.op = op; m.nd = 2; m.nu = 2; m.r[0] = HI; m.r[1] = LO; m.r[2] = ra; m.r[3] = rb;
+        put(m);
+      }
+      put(mI(hi ? MFHI : MFLO, v(i), hi ? HI : LO, 0));
       break;
     }
     case ::Op::And: {

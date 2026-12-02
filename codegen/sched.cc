@@ -11,6 +11,8 @@
 // memory (ordered unless the addresses provably differ), priority by the
 // critical path of the model's latencies, cycle by cycle issue within its
 // width and units. A schedule the model estimates slower is not taken.
+// Hazards the hardware does not interlock are minimum distances on the
+// edges (Hennessy and Gross, ACM TOPLAS 5(3), 1983): useful work for nops.
 // Debug markers stay after the instruction they followed: -g changes no code.
 
 namespace {
@@ -53,6 +55,7 @@ struct Sched {
   struct Edge { u32 from, to, lat; };
   Vec<Edge> edges;
   Vec<u32> mem;              // the region's memory accesses
+  const Vec<MInst>* blk = nullptr;  // the block being scheduled
 
   Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
 
@@ -75,7 +78,7 @@ struct Sched {
         si.uses.clear();
         si.defs.clear();
         si.cls = OC_NONE;
-        si.load = si.store = si.wait = false;
+        si.load = si.store = false;
         si.bytes = 0;
         si.base = -1;
         si.addr = 0;
@@ -119,7 +122,7 @@ struct Sched {
         const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
         n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
         n.occ = c.occ;
-        n.iss = si.wait ? n.lat : c.iss;
+        n.iss = c.iss;
         n.units = c.units;
       }
     }
@@ -184,7 +187,11 @@ struct Sched {
     stamp[r] = region;
     lastLive[r] = useHead[r] = deadHead[r] = lastDef[r] = NONE;
   }
-  void edge(u32 from, u32 to, u32 lat) { if (from != to) edges.push(Edge{from, to, lat}); }
+  void edge(u32 from, u32 to, u32 lat) {
+    if (from == to) return;
+    u32 h = T.hazard(&(*blk)[nodes[from].pos], &(*blk)[nodes[to].pos]);
+    edges.push(Edge{from, to, h && h + 1 > lat ? h + 1 : lat});
+  }
 
   // two accesses of one object: disjoint byte ranges at the same index
   static bool overlap(const Node& a, const Node& b) {
@@ -383,6 +390,7 @@ struct Sched {
         while (e < first[b + 1] && !nodes[e].barrier) e++;
         u32 before = 0, after = 0;
         if (e - s > 1) {
+          blk = &in;
           build(s, e, region++);
           listSchedule(s, e, order, before, after);
           for (u32 k : order) seq.push(s + k);

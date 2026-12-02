@@ -230,10 +230,10 @@ const u32 RES0 = 1u << 30;
 // a machine op as the scheduler sees it: its class, its memory access
 // (bytes 0: unknown; base: the r[] index of its address register, -1 none),
 // the r[] indices it reads as addresses (bit mask), resources beyond
-// operands(); wait: it waits for its own result (MIPS mult and mflo)
+// operands()
 struct SchedInfo {
   u8 cls = OC_NONE;
-  bool load = false, store = false, wait = false;
+  bool load = false, store = false;
   u8 bytes = 0;
   i8 base = -1;
   u8 addr = 0;
@@ -295,6 +295,9 @@ struct Target {
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
+  // the instructions needed between a and b that the hardware does not
+  // interlock (MIPS), a or b null for any instruction
+  virtual u32 hazard(const MInst* a, const MInst* b) { return 0; }
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
   // m writes its defs as it reads its uses (an i860 pipelined operation
