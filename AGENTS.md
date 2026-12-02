@@ -88,6 +88,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Struct literals are C designated initializers, the type from the context:
   `Sink out = { .fd = 1, .cap = 256 };`, positional `Pair<i64> p = { 1, 2 };`,
   omitted fields zero; constant ones initialize globals.
+- rivr code follows STYLE.md: names of one type on one line (`isize n,
+  total;`, also struct fields), statement blocks never on one line (`if c {`,
+  body, `}`), blank lines between top-level items and between a
+  function's major steps.
 - Generics use angle brackets after the name: `struct Pair<T> { ... }`,
   `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
 - Variadic functions are generics: `fn printf<>(*u8 fmt, ...args)`, `<>`
