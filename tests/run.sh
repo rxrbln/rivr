@@ -614,8 +614,8 @@ for TARGET in $TARGETS; do
 			fi
 			echo "$TARGET $OPT shared$lonly: $pass passed, $fail failed"
 			total_fail=$((total_fail+fail))
-		elif grep -q "no position-independent code yet" $OUT/shared.cerr; then
-			echo "$TARGET $OPT shared: not supported (no position-independent code yet)"
+		elif grep -q "freestanding, its ABI has no dynamic loader" $OUT/shared.cerr; then
+			echo "$TARGET $OPT shared: not supported (freestanding, no dynamic loader)"
 		else
 			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
 		fi

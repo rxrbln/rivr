@@ -4066,11 +4066,11 @@ the `pub` functions and globals (and `main` if there is one) and needs no
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
   ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
   SH-4, PA-RISC 1.1, hppa64, i860, IA-64 and MIPS (o32 and n64, both byte
-  orders; `Target::elfRelative`). AVR stops with "target avr: no
-  position-independent code yet": it is freestanding, its ABI has no
-  dynamic loader. i860's dynamic
-  linker is the port's musl (`~/src/i860/doc/musl-port.md`): RELA,
-  `R_860_RELATIVE` and `R_860_32`, `DT_HASH` read.
+  orders; `Target::elfRelative`). AVR stops with "target 'avr' is
+  freestanding, its ABI has no dynamic loader" (`Target::syscallFn`).
+  i860's dynamic linker is the port's musl
+  (`~/src/i860/doc/musl-port.md`): RELA, `R_860_RELATIVE` and `R_860_32`,
+  `DT_HASH` read.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
   `e_flags` 2, functions without descriptors), which a big-endian ELFv2
   system (musl) loads; glibc's big-endian ppc64 is ELFv1.
@@ -4096,13 +4096,29 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   `$SPARC32_LD`, also for sparc64 when set, Alpha's in `$ALPHA_LD`,
   m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`,
   PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`, the i860 port's in
-  `$I860_CROSS`),
-  which reads its dynamic symbols, hash table and dynamic section. These
-  libraries were never loaded by a dynamic linker here: what the loaders
-  do with them (glibc's `dl-machine.h` of each target was read for the
-  relocation types and dynamic entries it needs) is not tested.
-  `--pic` executables of the targets where it differs (i386, ppc,
-  sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode like the plain programs.
+  `$I860_CROSS`), which reads its dynamic symbols, hash table and dynamic
+  section. `--pic` executables of the targets where it differs (i386,
+  ppc, sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
+  like the plain programs, which checks the PIC sequences themselves.
+- Untested: the libraries of ppc, ppc64, ppc64be, Alpha, sparc, sparc64,
+  m68k, SH-4, PA-RISC, hppa64, i860, IA-64 and MIPS were never loaded by
+  a dynamic linker here (no C library for them is at hand). What is
+  checked: every test program links with `-shared` (the two-address PIC
+  check) at `-O0`, `-O2` and `-O3`; the test library parses in binutils'
+  readelf (`readelf -A` for the MIPS GOT); C callers link against it with
+  copy relocations and PLT entries: ld.lld (ppc, ppc64, ppc64be, MIPS,
+  sparc64 with `-fPIC`), GNU ld 2.47 for sparc, sparc64, Alpha, m68k,
+  PA-RISC (gcc 16.2 callers, built for this from T2's sources) and for
+  IA-64 and MIPS (T2's cross toolchains), the i860 port's ld; SH-4 and
+  hppa64 (no C compiler built) with a few lines of assembly calling
+  `apply` and reading `counter`. What the loaders do follows from reading
+  their sources (glibc 2.44's `dl-machine.h` per target, the i860 port's
+  musl, BFD's `elf64-hppa.c` for hppa64), not from runs: the relocation
+  types and their addends, Alpha's hash entries, the hppa and IA-64
+  descriptors' gp from `DT_PLTGOT`, the MIPS GOT and its symbol order.
+  Pointer equality of exported functions between C and rivr also differs
+  on IA-64 and PA-RISC (the loader's official descriptors and plabels
+  against rivr's own).
 
 ## Core language v0
 

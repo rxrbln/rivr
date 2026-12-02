@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
   if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
   if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
   if (shared && (jit || object || haveBase)) fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
+  if (shared && T->syscallFn) fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target.c_str());
   if (shared && !T->elfRelative) fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
   if (object && pic && !T->picObjects) fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
   T->pic = shared || pic;
