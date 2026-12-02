@@ -7,24 +7,19 @@
 
 // n bytes from s to d, the two may overlap (C's memmove)
 pub fn mem_move(*u8 d, *u8 s, isize n) {
-    if (d as usize) <= (s as usize) {
-        for (isize i = 0; i < n; i += 1) {
+    if ((d as usize) <= (s as usize))
+        for (isize i = 0; i < n; i += 1)
             d[i] = s[i];
-        }
-    } else {
-        for (isize i = n - 1; i >= 0; i -= 1) {
+    else
+        for (isize i = n - 1; i >= 0; i -= 1)
             d[i] = s[i];
-        }
-    }
 }
 
 // whether n bytes at a and b are equal
 pub fn bool mem_eq(*u8 a, *u8 b, isize n) {
-    for (isize i = 0; i < n; i += 1) {
-        if a[i] != b[i] {
+    for (isize i = 0; i < n; i += 1)
+        if (a[i] != b[i])
             return false;
-        }
-    }
     true
 }
 
@@ -33,11 +28,9 @@ inline fn u8 byte(*u8 x, isize len, bool rev, isize i) return if rev { x[len - 1
 
 // the first l bytes of x and of x at p equal, of the reversed x when rev
 inline fn bool same(*u8 x, isize len, bool rev, isize p, isize l) {
-    for (isize i = 0; i < l; i += 1) {
-        if byte(x, len, rev, i) != byte(x, len, rev, p + i) {
+    for (isize i = 0; i < l; i += 1)
+        if (byte(x, len, rev, i) != byte(x, len, rev, p + i))
             return false;
-        }
-    }
     true
 }
 
@@ -88,30 +81,26 @@ inline fn isize two_way(*u8 h, isize hn, *u8 nd, isize l, isize from, bool rev) 
 
     // a periodic needle remembers how much of its start already matched
     isize mem0 = 0;
-    if same(nd, l, rev, p, ms + 1) {
+    if (same(nd, l, rev, p, ms + 1))
         mem0 = l - p;
-    } else {
+    else
         p = max(ms, l - ms - 1) + 1;
-    }
     isize mem = 0;
     isize pos = from;
     while pos + l <= hn {
         isize k = max(ms + 1, mem);
-        while k < l && byte(nd, l, rev, k) == byte(h, hn, rev, pos + k) {
+        while (k < l && byte(nd, l, rev, k) == byte(h, hn, rev, pos + k))
             k += 1;
-        }
         if k < l {
             pos += k - ms;
             mem = 0;
             continue;
         }
         k = ms + 1;
-        while k > mem && byte(nd, l, rev, k - 1) == byte(h, hn, rev, pos + k - 1) {
+        while (k > mem && byte(nd, l, rev, k - 1) == byte(h, hn, rev, pos + k - 1))
             k -= 1;
-        }
-        if k <= mem {
+        if (k <= mem)
             return pos;
-        }
         pos += p;
         mem = mem0;
     }
@@ -159,11 +148,9 @@ pub struct Str {
     // bytes unsigned, a prefix first (C++'s compare)
     fn i32 cmp(Str o) {
         isize k = min(n, o.n);
-        for (isize i = 0; i < k; i += 1) {
-            if p[i] != o.p[i] {
+        for (isize i = 0; i < k; i += 1)
+            if (p[i] != o.p[i])
                 return p[i] as i32 - o.p[i] as i32;
-            }
-        }
         if n < o.n { -1 } else if n > o.n { 1 } else 0
     }
 
@@ -173,21 +160,17 @@ pub struct Str {
 
     // the first position of c from `from` on, -1 if none
     fn isize find_byte(u8 c, isize from) {
-        for (isize i = max(from, 0); i < n; i += 1) {
-            if p[i] == c {
+        for (isize i = max(from, 0); i < n; i += 1)
+            if (p[i] == c)
                 return i;
-            }
-        }
         -1
     }
 
     // the last position of c, -1 if none
     fn isize rfind_byte(u8 c) {
-        for (isize i = n - 1; i >= 0; i -= 1) {
-            if p[i] == c {
+        for (isize i = n - 1; i >= 0; i -= 1)
+            if (p[i] == c)
                 return i;
-            }
-        }
         -1
     }
 
@@ -195,37 +178,32 @@ pub struct Str {
     // at `from` (clamped)
     fn isize find(Str o, isize from) {
         from = max(0, min(from, n));
-        if o.n == 0 {
+        if (o.n == 0)
             return from;
-        }
-        if o.n == 1 {
+        if (o.n == 1)
             return find_byte(o.p[0], from);
-        }
         two_way(p, n, o.p, o.n, from, false)
     }
 
     // the last position of o, -1 if none; the empty o is at the end
     fn isize rfind(Str o) {
-        if o.n == 0 {
+        if (o.n == 0)
             return n;
-        }
         isize i = two_way(p, n, o.p, o.n, 0, true);
         if i < 0 { -1 } else n - i - o.n
     }
 
     fn Str trim_left() {
         isize i = 0;
-        while i < n && space(p[i]) {
+        while (i < n && space(p[i]))
             i += 1;
-        }
         from(i)
     }
 
     fn Str trim_right() {
         isize j = n;
-        while j > 0 && space(p[j - 1]) {
+        while (j > 0 && space(p[j - 1]))
             j -= 1;
-        }
         slice(0, j)
     }
 
@@ -237,9 +215,8 @@ pub struct Str {
     // FNV-1a, 64 bits (Fowler, Noll and Vo; draft-eastlake-fnv)
     fn u64 hash() {
         u64 h = 14695981039346656037;
-        for (isize i = 0; i < n; i += 1) {
+        for (isize i = 0; i < n; i += 1)
             h = (h ^ p[i] as u64) * 1099511628211;
-        }
         h
     }
 
@@ -248,30 +225,25 @@ pub struct Str {
     fn i64, bool to_i64() {
         isize i = 0;
         bool neg = n > 0 && p[0] == '-';
-        if n > 0 && (p[0] == '-' || p[0] == '+') {
+        if (n > 0 && (p[0] == '-' || p[0] == '+'))
             i = 1;
-        }
-        if i == n {
+        if (i == n)
             return 0, false;
-        }
 
         u64 lim = if neg { 9223372036854775808 } else 9223372036854775807;
         u64 v = 0;
         while i < n {
             u8 c = p[i];
-            if c < '0' || c > '9' {
+            if (c < '0' || c > '9')
                 return 0, false;
-            }
             u64 d = (c - '0') as u64;
-            if v > (lim - d) / 10 {
+            if (v > (lim - d) / 10)
                 return 0, false;
-            }
             v = v * 10 + d;
             i += 1;
         }
-        if neg {
+        if (neg)
             return (0 - v) as i64, true;
-        }
         return v as i64, true;
     }
 }
@@ -289,13 +261,11 @@ pub struct Split {
 
     // the next field into f, false after the last
     fn bool next(*Str f) {
-        if done {
+        if (done)
             return false;
-        }
         isize i = -1;
-        if sep.n > 0 {
+        if (sep.n > 0)
             i = rest.find(sep, 0);
-        }
         if i < 0 {
             *f = rest;
             done = true;
@@ -335,9 +305,8 @@ pub struct String {
     }
 
     ~String() {
-        if cap > 0 {
+        if (cap > 0)
             free(p);
-        }
     }
 
     fn isize len() return n;
@@ -354,14 +323,12 @@ pub struct String {
     // room for k more bytes; the old buffer if it moved, for the caller to
     // free once it copied (the source may be inside), else null
     private fn *u8 room(isize k) {
-        if n + k <= cap {
+        if (n + k <= cap)
             return null;
-        }
         isize c = max(max(n + k, cap * 2), 15);
         *u8 q = alloc((c + 1) as i64);
-        if q == null {
+        if (q == null)
             no_memory();
-        }
         mem_move(q, p, n);
         *u8 old = if cap > 0 { p } else null;
         p = q;
@@ -370,21 +337,18 @@ pub struct String {
     }
 
     private fn end() {
-        if cap > 0 {
+        if (cap > 0)
             p[n] = 0;
-        }
     }
 
     fn reserve(isize c) {
-        if c > n {
+        if (c > n)
             free(room(c - n));
-        }
     }
 
     fn append_bytes(*u8 s, isize k) {
-        if k <= 0 {
+        if (k <= 0)
             return;
-        }
         *u8 old = room(k);
         mem_move(&p[n], s, k);
         free(old);
@@ -401,9 +365,8 @@ pub struct String {
     }
 
     fn push(u8 c) {
-        if n == cap {
+        if (n == cap)
             free(room(1));
-        }
         p[n] = c;
         n += 1;
         p[n] = 0;
@@ -418,13 +381,11 @@ pub struct String {
             i -= 1;
             b[i] = (x % 10) as u8 + '0';
             x /= 10;
-            if x == 0 {
+            if (x == 0)
                 break;
-            }
         }
-        if v < 0 {
+        if (v < 0)
             push('-');
-        }
         append_bytes(&b[i], 20 - i);
     }
 
@@ -442,9 +403,8 @@ pub struct String {
 
     // v before byte i
     fn insert(isize i, Str v) {
-        if v.n <= 0 {
+        if (v.n <= 0)
             return;
-        }
         i = max(0, min(i, n));
         // a view of these bytes moves with them: copy it first
         if (v.p as usize) < (&p[n] as usize) && (&v.p[v.n] as usize) > (p as usize) {
@@ -464,9 +424,8 @@ pub struct String {
     fn erase(isize i, isize k) {
         i = max(0, min(i, n));
         k = max(0, min(k, n - i));
-        if k == 0 {
+        if (k == 0)
             return;
-        }
         mem_move(&p[i], &p[i + k], n - i - k);
         n -= k;
         p[n] = 0;
@@ -477,9 +436,8 @@ pub struct String {
     fn isize replace(Str a, Str b) {
         Str s = view();
         isize i = if a.n > 0 { s.find(a, 0) } else -1;
-        if i < 0 {
+        if (i < 0)
             return 0;
-        }
 
         String r;
         r.reserve(n);
@@ -510,18 +468,14 @@ pub struct String {
 
     // ASCII letters in place
     fn upper() {
-        for (isize i = 0; i < n; i += 1) {
-            if p[i] >= 'a' && p[i] <= 'z' {
+        for (isize i = 0; i < n; i += 1)
+            if (p[i] >= 'a' && p[i] <= 'z')
                 p[i] -= 32;
-            }
-        }
     }
 
     fn lower() {
-        for (isize i = 0; i < n; i += 1) {
-            if p[i] >= 'A' && p[i] <= 'Z' {
+        for (isize i = 0; i < n; i += 1)
+            if (p[i] >= 'A' && p[i] <= 'Z')
                 p[i] += 32;
-            }
-        }
     }
 }
