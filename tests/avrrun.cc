@@ -36,7 +36,8 @@ int main(int argc, char** argv) {
   if (!pid) {
     close(p[0]);
     int null = open("/dev/null", O_RDONLY);
-    if (null < 0 || dup2(null, 0) < 0 || (p[1] != 3 && dup2(p[1], 3) < 0)) _exit(2);
+    if (null < 0 || dup2(null, 0) < 0 || (p[1] != 3 && dup2(p[1], 3) < 0))
+      _exit(2);
     execlp(qemu, qemu, "-machine", "mega2560", "-bios", argv[a], "-display", "none", "-monitor", "none",
            "-serial", "stdio", "-serial", "file:/dev/fd/3", (char*)nullptr);
     perror(qemu);
@@ -46,12 +47,16 @@ int main(int argc, char** argv) {
   pollfd pf{p[0], POLLIN, 0};
   int r = poll(&pf, 1, secs * 1000), code = 124;
   unsigned char c;
-  if (r > 0 && read(p[0], &c, 1) == 1) code = c;
-  else if (r > 0) code = 125;
-  else fprintf(stderr, "avrrun: no exit after %d s\n", secs);
+  if (r > 0 && read(p[0], &c, 1) == 1)
+    code = c;
+  else if (r > 0)
+    code = 125;
+  else
+    fprintf(stderr, "avrrun: no exit after %d s\n", secs);
   kill(pid, SIGKILL);
   int st;
   waitpid(pid, &st, 0);
-  if (code == 125) fprintf(stderr, "avrrun: qemu ended without an exit code\n");
+  if (code == 125)
+    fprintf(stderr, "avrrun: qemu ended without an exit code\n");
   return code;
 }

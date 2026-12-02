@@ -89,21 +89,33 @@ int main(int argc, char** argv) {
       progArgs = i + 1;
       break;
     }
-    if (a == "-o" && i + 1 < argc) out = argv[++i];
-    else if (a == "--jit") jit = true;
-    else if (a == "-c") object = true;
-    else if (a == "-shared") shared = true;
-    else if (a == "--soname" && i + 1 < argc) soname = argv[++i];
-    else if (a == "--pic") pic = true;
+    if (a == "-o" && i + 1 < argc)
+      out = argv[++i];
+    else if (a == "--jit")
+      jit = true;
+    else if (a == "-c")
+      object = true;
+    else if (a == "-shared")
+      shared = true;
+    else if (a == "--soname" && i + 1 < argc)
+      soname = argv[++i];
+    else if (a == "--pic")
+      pic = true;
     else if (a == "--host-target") {
-      if (!host) return 1;
+      if (!host)
+        return 1;
       puts(host);
       return 0;
-    } else if (a == "-S") opt.dumpAsm = true;
-    else if (a == "--dump-ir") opt.dumpIr = true;
-    else if (a == "--dump-mir") opt.dumpMir = true;
-    else if (a == "--target" && i + 1 < argc) target = argv[++i];
-    else if (a == "-I" && i + 1 < argc) opt.importDirs.push(argv[++i]);
+    } else if (a == "-S")
+      opt.dumpAsm = true;
+    else if (a == "--dump-ir")
+      opt.dumpIr = true;
+    else if (a == "--dump-mir")
+      opt.dumpMir = true;
+    else if (a == "--target" && i + 1 < argc)
+      target = argv[++i];
+    else if (a == "-I" && i + 1 < argc)
+      opt.importDirs.push(argv[++i]);
     else if (a == "--image-base" && i + 1 < argc) {
       base = strtoull(argv[++i], nullptr, 0);
       haveBase = true;
@@ -113,20 +125,30 @@ int main(int argc, char** argv) {
         size_t c = list.find(',');
         std::string_view n = list.substr(0, c);
         u32 bit = 0;
-        if (n == "all") bit = FT_ALL;
+        if (n == "all")
+          bit = FT_ALL;
         for (u32 b = 1; b < FT_ALL && !bit; b <<= 1)
-          if (n == featureName(b)) bit = b;
-        if (!bit) fatal("unknown feature '%.*s'", (int)n.size(), n.data());
+          if (n == featureName(b))
+            bit = b;
+        if (!bit)
+          fatal("unknown feature '%.*s'", (int)n.size(), n.data());
         opt.noFeatures |= bit;
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
-    } else if (a == "--target-ext" && i + 1 < argc) exts.push(argv[++i]);
-    else if (a == "--cpu" && i + 1 < argc) cpu = argv[++i];
-    else if (a == "--sched-stats") opt.schedStats = true;
-    else if (a == "--error-limit" && i + 1 < argc) setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
-    else if (a == "-g") opt.debug = true;
-    else if (a == "--free-at-exit") opt.freeAtExit = true;
-    else if (a == "-O0") opt.optLevel = 0;
+    } else if (a == "--target-ext" && i + 1 < argc)
+      exts.push(argv[++i]);
+    else if (a == "--cpu" && i + 1 < argc)
+      cpu = argv[++i];
+    else if (a == "--sched-stats")
+      opt.schedStats = true;
+    else if (a == "--error-limit" && i + 1 < argc)
+      setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
+    else if (a == "-g")
+      opt.debug = true;
+    else if (a == "--free-at-exit")
+      opt.freeAtExit = true;
+    else if (a == "-O0")
+      opt.optLevel = 0;
     else if (a == "-O1") {
       opt.optLevel = 1;
       opt.optSize = false;
@@ -139,44 +161,63 @@ int main(int argc, char** argv) {
     } else if (a == "-Os" || a == "-Oz") {
       opt.optLevel = 2;
       opt.optSize = true;
-    } else if (diagOption(a)) continue;
-    else if (a.size() > 2 && a[1] == 'm' && a[0] == '-') mopts.push(argv[i] + 2);
+    } else if (diagOption(a))
+      continue;
+    else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')
+      mopts.push(argv[i] + 2);
     else if (a[0] == '-') {
       fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str());
       usage();
-    } else inputs.push(argv[i]);
+    } else
+      inputs.push(argv[i]);
   }
-  if (!inputs.n) usage();
+  if (!inputs.n)
+    usage();
 
   Target* T = targetByName(target);
-  if (!T) fatal("unknown target '%s'", target.c_str());
+  if (!T)
+    fatal("unknown target '%s'", target.c_str());
   if (cpu) {
     std::string why;
     opt.cpu = cpuModel(cpu, T->name, why);
-    if (!opt.cpu) fatal("%s", why.c_str());
+    if (!opt.cpu)
+      fatal("%s", why.c_str());
     exts.insert(0, opt.cpu->exts);
   }
   for (const char* e : exts)
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');
       std::string_view n = list.substr(0, c);
-      if (!T->enableExt(n)) fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
+      if (!T->enableExt(n))
+        fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
       list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
     }
   for (const char* o : mopts)
-    if (!T->machineOption(o)) fatal("target '%s' has no option '-m%s'", target.c_str(), o);
-  if (jit && !host) fatal("--jit is not supported on this host");
-  if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
-  if (!jit && progArgs < argc) fatal("program arguments after -- need --jit");
-  if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
-  if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
-  if (shared && (jit || object || haveBase)) fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
-  if (shared && T->syscallFn) fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target.c_str());
-  if (shared && !T->elfRelative) fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
-  if (object && pic && !T->picObjects) fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
+    if (!T->machineOption(o))
+      fatal("target '%s' has no option '-m%s'", target.c_str(), o);
+  if (jit && !host)
+    fatal("--jit is not supported on this host");
+  if (jit && target != host)
+    fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
+  if (!jit && progArgs < argc)
+    fatal("program arguments after -- need --jit");
+  if (jit && (out || haveBase || object))
+    fatal("--jit writes no file, -o, -c and --image-base do not apply");
+  if (object && haveBase)
+    fatal("--image-base does not apply to objects, the linker places them");
+  if (shared && (jit || object || haveBase))
+    fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
+  if (shared && T->syscallFn)
+    fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target.c_str());
+  if (shared && !T->elfRelative)
+    fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
+  if (object && pic && !T->picObjects)
+    fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
   T->pic = shared || pic;
-  if (!haveBase) base = T->baseAddr;
-  if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
+  if (!haveBase)
+    base = T->baseAddr;
+  if (base % T->pageSize)
+    fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
   // destroyed only with --free-at-exit: the exit frees them faster than
   // their destructors (as clang's -disable-free)
@@ -188,7 +229,8 @@ int main(int argc, char** argv) {
       delete &o;
       delete T;
       for (SrcFile& sf : srcFiles)
-        if (sf.owned) free((void*)sf.text);
+        if (sf.owned)
+          free((void*)sf.text);
     }
     return r;
   };
@@ -207,26 +249,32 @@ int main(int argc, char** argv) {
     const IRFunc* mf = M.funcs[M.mainIdx];
     Vec<char*> args;
     args.push((char*)srcFiles[mf->loc.file].name);
-    for (int i = progArgs; i < argc; i++) args.push(argv[i]);
+    for (int i = progArgs; i < argc; i++)
+      args.push(argv[i]);
     args.push(nullptr);
     i64 r = jitCallMain(img.func(o, M.mainIdx), mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
     return done((int)r);
   }
   if (object || shared) {
     std::string path;
-    if (out) path = out;
+    if (out)
+      path = out;
     else {
       std::string_view in = inputs[0];
-      if (size_t sl = in.rfind('/'); sl != std::string_view::npos) in.remove_prefix(sl + 1);
-      if (in.size() > 3 && in.substr(in.size() - 3) == ".rv") in.remove_suffix(3);
+      if (size_t sl = in.rfind('/'); sl != std::string_view::npos)
+        in.remove_prefix(sl + 1);
+      if (in.size() > 3 && in.substr(in.size() - 3) == ".rv")
+        in.remove_suffix(3);
       path = std::string(in) + (shared ? ".so" : ".o");
     }
     std::string so = soname ? soname : path.substr(path.rfind('/') + 1);
     if (!(shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug) : writeElfObject(path.c_str(), o, *T, opt.debug)))
       fatal("cannot write '%s'", path.c_str());
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
-    if (!out) out = "a.out";
-    if (!writeElfExec(out, o, *T, base, opt.debug)) fatal("cannot write '%s'", out);
+    if (!out)
+      out = "a.out";
+    if (!writeElfExec(out, o, *T, base, opt.debug))
+      fatal("cannot write '%s'", out);
   }
   return done(0);
 }

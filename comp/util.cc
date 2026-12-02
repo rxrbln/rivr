@@ -18,7 +18,8 @@ void fatal(const char* fmt, ...) {
 }
 
 Arena::~Arena() {
-  for (u32 i = dtors.n; i-- > 0;) dtors[i].fn(dtors[i].obj);
+  for (u32 i = dtors.n; i-- > 0;)
+    dtors[i].fn(dtors[i].obj);
   while (head) {
     Chunk* n = head->next;
     free(head);
@@ -37,7 +38,8 @@ void* Arena::alloc(size_t sz, size_t align) {
   }
   size_t csz = sz + align > 64 * 1024 ? sz + align : 64 * 1024;
   Chunk* c = (Chunk*)malloc(sizeof(Chunk) + csz);
-  if (!c) fatal("out of memory");
+  if (!c)
+    fatal("out of memory");
   c->next = head;
   c->size = csz;
   c->used = 0;
@@ -47,7 +49,8 @@ void* Arena::alloc(size_t sz, size_t align) {
 
 static u32 fnv(const char* s, u32 len) {
   u32 h = 2166136261u;
-  for (u32 i = 0; i < len; i++) h = (h ^ (u8)s[i]) * 16777619u;
+  for (u32 i = 0; i < len; i++)
+    h = (h ^ (u8)s[i]) * 16777619u;
   return h;
 }
 
@@ -73,9 +76,11 @@ Sym StrTab::intern(const char* s, u32 len) {
   u32 h = fnv(s, len), mask = table.n - 1;
   for (u32 i = h & mask;; i = (i + 1) & mask) {
     u32 id = table[i];
-    if (!id) break;
+    if (!id)
+      break;
     Ent& e = ents[id - 1];
-    if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len)) return id - 1;
+    if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
+      return id - 1;
   }
   char* c = (char*)mem.alloc(len + 1, 1);
   memcpy(c, s, len);
@@ -86,7 +91,8 @@ Sym StrTab::intern(const char* s, u32 len) {
     u32 nt = table.n * 2;
     table.clear();
     table.resize(nt);
-    for (u32 k = 0; k < ents.n; k++) place(k);
+    for (u32 k = 0; k < ents.n; k++)
+      place(k);
   } else {
     place(id);
   }

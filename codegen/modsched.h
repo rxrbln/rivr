@@ -26,11 +26,14 @@ bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, V
         ch = true;
       }
     }
-    if (!ch) break;
-    if (it > n) return false;
+    if (!ch)
+      break;
+    if (it > n)
+      return false;
   }
   Vec<u32> order;
-  for (u32 j = 0; j < n; j++) order.push(j);
+  for (u32 j = 0; j < n; j++)
+    order.push(j);
   msort(order, [&](u32 a, u32 b) { return est[a] < est[b] || (est[a] == est[b] && a < b); });
   const i64 NONE = INT64_MIN;
   t.resize(n);
@@ -40,22 +43,26 @@ bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, V
     for (const Dep& d : deps) {
       if (d.to == u && t[d.from] != NONE) {
         i64 v = t[d.from] + d.lat - (i64)II * d.dist;
-        if (v > lo) lo = v;
+        if (v > lo)
+          lo = v;
       }
       if (d.from == u && t[d.to] != NONE) {
         i64 v = t[d.to] - d.lat + (i64)II * d.dist;
-        if (v < hi) hi = v;
+        if (v < hi)
+          hi = v;
       }
     }
     bool placed = false;
     for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {
       u32 row = (u32)(((x % (i64)II) + II) % II);
-      if (!fits(row, u)) continue;
+      if (!fits(row, u))
+        continue;
       take(row, u);
       t[u] = x;
       placed = true;
     }
-    if (!placed) return false;
+    if (!placed)
+      return false;
   }
   return true;
 }

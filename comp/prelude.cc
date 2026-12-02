@@ -166,9 +166,10 @@ static void instantiate(std::string& out, const char* tmpl, u32 bits) {
     case 'U': out += "u" + b; break;
     case 'I': out += "i" + b; break;
     case 'B': out += b; break;
-    case 'S': out += bits == 64 ? "di" : bits == 32 ? "si"
-                                                    : "hi";
-        break;
+    case 'S':
+      out += bits == 64 ? "di" : bits == 32 ? "si"
+                                            : "hi";
+      break;
     default: fatal("internal: bad soft prelude template");
     }
   }
@@ -199,13 +200,18 @@ fn i64 __moddi3(i64 a, i64 b) {
 
 std::string preludeSoft(u32 wordBits, bool mul, bool div) {
   std::string s;
-  if (mul) instantiate(s, softMul, wordBits);
-  if (div && wordBits == 64 && !mul) s += recipDiv;
-  else if (div) instantiate(s, softDiv, wordBits);
+  if (mul)
+    instantiate(s, softMul, wordBits);
+  if (div && wordBits == 64 && !mul)
+    s += recipDiv;
+  else if (div)
+    instantiate(s, softDiv, wordBits);
   // wider products and 32-bit division of narrower words, called by legalization
   for (u32 b = 2 * wordBits; b <= 64; b *= 2)
-    if (mul) instantiate(s, softMul, b);
-  if (wordBits < 32) instantiate(s, softDiv, 32);
+    if (mul)
+      instantiate(s, softMul, b);
+  if (wordBits < 32)
+    instantiate(s, softDiv, 32);
   return s;
 }
 
@@ -507,11 +513,13 @@ fn f32 __rv_fmaf(f32 x, f32 y, f32 z) {
 // instructions calls, sharing their bit cast helpers
 std::string preludeFloat(bool sqrt, bool fma) {
   std::string s;
-  if (fma) s += softFma;
+  if (fma)
+    s += softFma;
   if (sqrt) {
     std::string q = softSqrt;
     // the bit casts once
-    if (fma) q = q.substr(q.find("fn f64 __rv_sqrt"));
+    if (fma)
+      q = q.substr(q.find("fn f64 __rv_sqrt"));
     s += q;
   }
   return s;

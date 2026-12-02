@@ -208,26 +208,35 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
     ri.allocatable.set(r);
   }
   ri.callerSaved.set(0);
-  for (u32 r = 3; r <= 12; r++) ri.callerSaved.set(r);
-  for (u32 r = 14; r <= 31; r++) ri.calleeSaved.set(r);
+  for (u32 r = 3; r <= 12; r++)
+    ri.callerSaved.set(r);
+  for (u32 r = 14; r <= 31; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R11;
   ri.scratch[RC_INT][1] = R12;
   // f1..f13 volatile arguments, f14..f31 callee saved; f0 and f31 are spill scratch
-  for (u32 r = 13; r >= 1; r--) ri.order[RC_FP].push(F0 + r);
-  for (u32 r = 14; r <= 30; r++) ri.order[RC_FP].push(F0 + r);
+  for (u32 r = 13; r >= 1; r--)
+    ri.order[RC_FP].push(F0 + r);
+  for (u32 r = 14; r <= 30; r++)
+    ri.order[RC_FP].push(F0 + r);
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
-    if (r >= 1 && r <= 30) ri.allocatable.set(F0 + r);
-    if (r <= 13) ri.callerSaved.set(F0 + r);
-    else ri.calleeSaved.set(F0 + r);
+    if (r >= 1 && r <= 30)
+      ri.allocatable.set(F0 + r);
+    if (r <= 13)
+      ri.callerSaved.set(F0 + r);
+    else
+      ri.calleeSaved.set(F0 + r);
   }
   ri.scratch[RC_FP][0] = F0;
   ri.scratch[RC_FP][1] = F31;
   // v0..v19 volatile, v20..v31 callee saved; v2..v19 for vectors
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
-    if (r < 20) ri.callerSaved.set(V0 + r);
-    else ri.calleeSaved.set(V0 + r);
+    if (r < 20)
+      ri.callerSaved.set(V0 + r);
+    else
+      ri.calleeSaved.set(V0 + r);
     if (r >= 2 && r < 20) {
       ri.allocatable.set(V0 + r);
       ri.order[RC_VEC].push(V0 + r);
@@ -239,39 +248,48 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
     features |= FT_VEC;
     vec.bytes = 16;
     vec.regs = 16;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
+    for (u32 k = 0; k < 4; k++)
+      vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13
   case P_ENTRY:
     for (u32 k = 0; k < 21; k++)
-      if (m.aux >> k & 1) defs.push(k < 8 ? R3 + k : F1 + k - 8);
+      if (m.aux >> k & 1)
+        defs.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 21; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? R3 + k : F1 + k - 8);
     // results: r3-r10, f1-f8
-    for (u32 k = 0; k < 8; k++) defs.push(R3 + k);
-    for (u32 k = 0; k < 8; k++) defs.push(F1 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(R3 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(F1 + k);
     clobber = true;
     break;
   case SC:
     // the kernel may clobber all volatile registers
-    for (u32 k = 0; k < m.aux; k++) uses.push(R3 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(R3 + k);
     defs.push(R3);
     clobber = true;
     break;
   case P_RET:
     for (u32 k = 0; k < 21; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? R3 + k : F1 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
   default: break;
   }
@@ -441,7 +459,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_VFP;
     break;
   default:
-    if (m.op >= VADDUBM && m.op <= VRLD) s.cls = OC_VALU;
+    if (m.op >= VADDUBM && m.op <= VRLD)
+      s.cls = OC_VALU;
     break;
   }
 }
@@ -466,7 +485,8 @@ MInst PPC::spillStore(u32 reg, u32 slot) {
 
 // indexed forms take no shift
 MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
-  if (shift) fatal("internal: shifted index");
+  if (shift)
+    fatal("internal: shifted index");
   return mR(ADD, d, base, index);
 }
 
@@ -474,18 +494,21 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // bits, 16-bit multiplication; f32 add, sub and mul (vmaddfp with -0),
 // no division; AltiVec may flush denormals
 bool PPC::enableExt(std::string_view name) {
-  if (!w32 || (name != "all" && name != "altivec")) return false;
+  if (!w32 || (name != "all" && name != "altivec"))
+    return false;
   features |= FT_VEC;
   vec.bytes = 16;
   vec.align = 16;
   vec.regs = 16;
-  for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
+  for (u32 k = 0; k < 3; k++)
+    vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }
 
 bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -509,7 +532,8 @@ void PPC::finalize(MFunc& f) {
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts)
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-        if (m.r[j] == F31) f.usedRegs.set(F31);
+        if (m.r[j] == F31)
+          f.usedRegs.set(F31);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
@@ -518,23 +542,28 @@ void PPC::finalize(MFunc& f) {
     }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(R1);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG;
     }
-  if (!F) return;
+  if (!F)
+    return;
   Vec<MInst> pro;
   if (f.hasCalls) {
     MInst mf = mP(MFLR);
@@ -548,7 +577,8 @@ void PPC::finalize(MFunc& f) {
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
+    for (auto& s : saved)
+      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {
       epi.push(mI(LD, R0, R1, 16));
@@ -577,10 +607,12 @@ void PPC::finalize32(MFunc& f) {
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts)
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-        if (m.r[j] == F31) f.usedRegs.set(F31);
+        if (m.r[j] == F31)
+          f.usedRegs.set(F31);
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++) {
-    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
+      continue;
     bool fp = ri.cls[r] == RC_FP;
     off = alignUp(off, fp ? 8 : 4);
     saved.push(std::make_pair(r, off));
@@ -588,23 +620,28 @@ void PPC::finalize32(MFunc& f) {
   }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(R1);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG;
     }
-  if (!F) return;
+  if (!F)
+    return;
   Vec<MInst> pro;
   if (f.hasCalls) {
     MInst mf = mP(MFLR);
@@ -617,7 +654,8 @@ void PPC::finalize32(MFunc& f) {
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
+    for (auto& s : saved)
+      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {
       epi.push(mI(LWZ, R0, R1, 4));
@@ -652,7 +690,8 @@ struct PpcEmitter : Emitter {
   void invert(MInst& m) override { m.imm ^= 0x10; }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) {
-      if (d < -(1 << 25) || d >= (1 << 25)) fatal("branch out of range in '%s'", S(f.name));
+      if (d < -(1 << 25) || d >= (1 << 25))
+        fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
     return fits16(d) ? 0 : 1;
@@ -679,8 +718,10 @@ struct PpcEmitter : Emitter {
       return;
     }
     if (fits16(d) && (!ds || !(d & 3))) {
-      if (ds) b32(dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | dsxo);
-      else b32(dform(dop, rt, ra, d));
+      if (ds)
+        b32(dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | dsxo);
+      else
+        b32(dform(dop, rt, ra, d));
       return;
     }
     loadR0(d);
@@ -709,7 +750,8 @@ struct PpcEmitter : Emitter {
     case EXTSH: b32(xform(a, d, 0, 922)); break;
     case EXTSW: b32(xform(a, d, 0, 986)); break;
     case ADDI:
-      if (fits16(m.imm)) b32(dform(14, d, a, m.imm));
+      if (fits16(m.imm))
+        b32(dform(14, d, a, m.imm));
       else {
         loadR0(m.imm);
         b32(xform(d, a, R0, 266));
@@ -733,10 +775,12 @@ struct PpcEmitter : Emitter {
     case CMPDI: b32(dform(11, 1, d, m.imm)); break;
     case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
     case SETCR:
-      if (m.imm & 0x20) b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);   // cror eq, lt, eq
+      if (m.imm & 0x20)
+        b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);                   // cror eq, lt, eq
       b32(31u << 26 | d << 21 | 19u << 1);                                                      // mfcr
       b32(21u << 26 | d << 21 | d << 16 | (u32)((m.imm & 3) + 1) << 11 | 31u << 6 | 31u << 1);  // rlwinm
-      if (m.imm & 0x10) b32(dform(26, d, d, 1));                                                // xori
+      if (m.imm & 0x10)
+        b32(dform(26, d, d, 1));  // xori
       break;
     case ISEL: b32(31u << 26 | d << 21 | a << 16 | (m.r[2] & 31) << 11 | (u32)m.imm << 6 | 15u << 1); break;
     case LBZ: mem(34, false, 0, 87, d, a, m.imm); break;
@@ -956,7 +1000,7 @@ struct PpcEmitter : Emitter {
         b32(0x7C0903A6 | d << 21);
         b32(0x4E800421);
         break;
-      }                                           // mtctr, bctrl
+      }  // mtctr, bctrl
       b32(xform(d, R12, d, 444));                 // mr r12, d
       b32(0x7C0903A6 | R12 << 21);                // mtctr r12
       b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
@@ -1016,12 +1060,16 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, dform(14, R3 + 1, R1, w32 ? 4 : 8), 4, bigEndian);  // addi r4, r1, 4/8
   }
   // a frame for main to save its LR in
-  if (w32) putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
-  else putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1)
+  if (w32)
+    putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
+  else
+    putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1)
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
   putN(o.text, 18u << 26 | 1, 4, bigEndian);
-  if (mainTy == IT_I64) putN(o.text, 31u << 26 | 4 << 21 | 3 << 16 | 4 << 11 | 444 << 1, 4, bigEndian);  // mr r3, r4: low word
-  if (!mainRet) putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);
+  if (mainTy == IT_I64)
+    putN(o.text, 31u << 26 | 4 << 21 | 3 << 16 | 4 << 11 | 444 << 1, 4, bigEndian);  // mr r3, r4: low word
+  if (!mainRet)
+    putN(o.text, dform(14, R3, 0, 0), 4, bigEndian);
   putN(o.text, dform(14, R0, 0, 1), 4, bigEndian);  // li r0, exit
   putN(o.text, 0x44000002, 4, bigEndian);
   o.startSize = o.text.n - o.startOff;
@@ -1032,14 +1080,16 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_REL24) {
     i64 d = (i64)(S - P);
-    if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
+    if (d < -(1 << 25) || d >= (1 << 25))
+      fatal("call relocation out of range");
     a |= (u32)d & 0x3fffffc;
   } else {
     // absolute 32-bit addresses wrap, PC-relative ones are from the mflr
     u64 v = S;
     if (r.kind == REL_PCREL_HA_LO) {
       i64 d = (i64)(S - (P - 4));
-      if (d < INT32_MIN || d > INT32_MAX - 0x8000) fatal("data relocation out of range");
+      if (d < INT32_MIN || d > INT32_MAX - 0x8000)
+        fatal("data relocation out of range");
       v = (u64)d;
     }
     u32 b;
@@ -1054,17 +1104,24 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* PPC::opName(u16 op) { return names[op]; }
 
 const char* PPC::regName(u32 r, char* buf) {
-  if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "f%u", r - F0);
-  else if (r >= V0 && r < V0 + 32) snprintf(buf, 16, "vr%u", r - V0);
-  else if (r < 32) snprintf(buf, 16, "r%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r >= F0 && r < F0 + 32)
+    snprintf(buf, 16, "f%u", r - F0);
+  else if (r >= V0 && r < V0 + 32)
+    snprintf(buf, 16, "vr%u", r - V0);
+  else if (r < 32)
+    snprintf(buf, 16, "r%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 PPC::symKind(u16 op) {
-  if (op == P_J || op == BC || op == P_LAB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BC || op == P_LAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

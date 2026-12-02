@@ -15,7 +15,8 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   i64 hi, lo;
   if (hiLo(v, hi, lo)) {
     out.push(mI(LDAH, rd, ZERO, hi));
-    if (lo) out.push(mI(LDA, rd, rd, lo));
+    if (lo)
+      out.push(mI(LDA, rd, rd, lo));
     return;
   }
   // v = u << 32 + hi << 16 + lo, the halves signed (exact, no overflow)
@@ -25,8 +26,10 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   i64 u = (r >> 16) + ((r >> 15) & 1);
   li(out, rd, u);
   out.push(mI(SLL, rd, rd, 32));
-  if (hi) out.push(mI(LDAH, rd, rd, hi));
-  if (lo) out.push(mI(LDA, rd, rd, lo));
+  if (hi)
+    out.push(mI(LDAH, rd, rd, hi));
+  if (lo)
+    out.push(mI(LDA, rd, rd, lo));
 }
 
 struct Sel : ISel {
@@ -42,11 +45,13 @@ struct Sel : ISel {
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) {
     MInst m = mMV(d, s);
-    if (fp(d)) m.op = P_FMV;
+    if (fp(d))
+      m.op = P_FMV;
     return m;
   }
   u32 gp() {
-    if (!gpv) gpv = newV();
+    if (!gpv)
+      gpv = newV();
     return gpv;
   }
   // constants of more than three instructions load from read-only data
@@ -60,7 +65,8 @@ struct Sel : ISel {
       put(m);
       return;
     }
-    for (MInst& m : t) put(m);
+    for (MInst& m : t)
+      put(m);
   }
 
   // the stack slot of moves between integer and float registers
@@ -96,13 +102,15 @@ struct Sel : ISel {
   Vec<std::pair<u64, u32>> pool;
   u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size) return p.second;
+      if (p.first == bits && M.globals[p.second].data.n == size)
+        return p.second;
     Global& g = M.globals.add();
     char nm[32];
     snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
     g.name = strtab.intern(nm);
     g.align = size;
-    for (u32 k = 0; k < size; k++) g.data.push((u8)(bits >> (8 * k)));
+    for (u32 k = 0; k < size; k++)
+      g.data.push((u8)(bits >> (8 * k)));
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
@@ -120,12 +128,14 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
-        if (!i->imm) return FZERO;
+        if (!i->imm)
+          return FZERO;
         u32 d = newV(RC_FP);
         fconst(d, i);
         return d;
       }
-      if (!i->imm) return ZERO;
+      if (!i->imm)
+        return ZERO;
       u32 t = newV();
       liv(t, i->imm);
       return t;
@@ -151,18 +161,23 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a) && isFloatTy(a->ty)) {
-      if (a->imm) fconst(dst, a);
-      else put(mov(dst, FZERO));
-    } else if (isC(a)) liv(dst, a->imm);
-    else put(mov(dst, reg(a)));
+    if (isC(a) && isFloatTy(a->ty))
+      if (a->imm)
+        fconst(dst, a);
+      else
+        put(mov(dst, FZERO));
+    else if (isC(a))
+      liv(dst, a->imm);
+    else
+      put(mov(dst, reg(a)));
   }
 
   // arguments in slots k = 0..5: $16+k or $f16+k; results in $0, $f0, $f1,
   // rivr's further ones in a0-a5, $f16-$f21; mask bits by maskBit
   static u32 argReg(const ArgLoc& l) { return (l.fp ? FA0 : A0) + l.reg; }
   static u32 retReg(const ArgLoc& l) {
-    if (l.fp) return l.reg < 2 ? F0 + l.reg : FA0 + l.reg - 2;
+    if (l.fp)
+      return l.reg < 2 ? F0 + l.reg : FA0 + l.reg - 2;
     return l.reg ? A0 + l.reg - 1 : V0;
   }
 
@@ -192,7 +207,8 @@ struct Sel : ISel {
   // c as a test of one value x against zero, or of its low bit: the
   // branch on x, 0 for none
   static u16 zeroTest(Inst* c, Inst*& x) {
-    if (!isCmp(c->op)) return 0;
+    if (!isCmp(c->op))
+      return 0;
     Inst *a = c->args[0], *b = c->args[1];
     if (isC(b) && !b->imm) {
       x = a;
@@ -239,10 +255,13 @@ struct Sel : ISel {
   // completion reads them again): P_KEEP keeps them live past it
   void trapping(u16 op, u32 d, u32 a, u32 b) {
     put(mR(op, d, a, b));
-    if (!ieee) return;
+    if (!ieee)
+      return;
     MInst k = mP(P_KEEP);
-    if (a != FZERO) k.r[k.nu++] = a;
-    if (b != FZERO) k.r[k.nu++] = b;
+    if (a != FZERO)
+      k.r[k.nu++] = a;
+    if (b != FZERO)
+      k.r[k.nu++] = b;
     put(k);
   }
 
@@ -331,13 +350,16 @@ struct Sel : ISel {
 
   // n for a constant whose bytes are all 0 or 0xff: the zapnot byte mask
   static i32 byteMask(Inst* c) {
-    if (!isC(c)) return -1;
+    if (!isC(c))
+      return -1;
     u64 v = (u64)c->imm;
     u32 m = 0;
     for (u32 k = 0; k < 8; k++) {
       u64 by = v >> (8 * k) & 0xff;
-      if (by == 0xff) m |= 1u << k;
-      else if (by) return -1;
+      if (by == 0xff)
+        m |= 1u << k;
+      else if (by)
+        return -1;
     }
     return (i32)m;
   }
@@ -372,14 +394,16 @@ struct Sel : ISel {
       y = a->args[0];
       std::swap(a, b);
     }
-    if (!y) return false;
+    if (!y)
+      return false;
     u32 ra = reg(a), ry = reg(y);
     put(mR(op, v(d), ra, ry));
     return true;
   }
   // and, or, xor with a constant whose complement is a literal: bic, ornot, eqv
   bool notLit(u16 op, Inst* d, Inst* a, Inst* b) {
-    if (!isC(b) || fitsLit(b->imm) || !fitsLit(~b->imm)) return false;
+    if (!isC(b) || fitsLit(b->imm) || !fitsLit(~b->imm))
+      return false;
     put(mI(op, v(d), reg(a), ~b->imm));
     return true;
   }
@@ -421,8 +445,10 @@ struct Sel : ISel {
     MInst m = mI(op, d, 0, 0);
     addrMode(i->args[0], m, 1, sz);
     put(m);
-    if (sx) put(mR(sz == 1 ? SEXTB : SEXTW, v(i), ZERO, d));
-    if (zx) put(mI(ZAPNOT, v(i), d, 15));
+    if (sx)
+      put(mR(sz == 1 ? SEXTB : SEXTW, v(i), ZERO, d));
+    if (zx)
+      put(mI(ZAPNOT, v(i), d, 15));
   }
 
   void store(Inst* i) {
@@ -443,12 +469,15 @@ struct Sel : ISel {
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    for (u32 k = first; k < i->args.n; k++)
+      av.push(reg(i->args[k]));
     const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    if (g.argStack > mf.outArgs)
+      mf.outArgs = g.argStack;
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++) {
-      if (!al[k].stack) continue;
+      if (!al[k].stack)
+        continue;
       u8 t = i->args[first + k]->ty;
       put(mS(t == IT_F32 ? STS : isFloatTy(t) ? STT
                                               : STQ,
@@ -468,19 +497,23 @@ struct Sel : ISel {
     }
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), retReg(g.rets[0])));
+    if (i->ty != IT_VOID && i->users.n)
+      put(mov(v(i), retReg(g.rets[0])));
   }
 
   // number in v0, arguments in a0-a5
   void syscall(Inst* i) {
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++) put(mMV(A0 + k - 1, av[k]));
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    for (u32 k = 1; k < av.n; k++)
+      put(mMV(A0 + k - 1, av[k]));
     put(mMV(V0, av[0]));
     MInst c = mP(P_SYS);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n) put(mMV(v(i), V0));
+    if (i->users.n)
+      put(mMV(v(i), V0));
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
@@ -550,7 +583,8 @@ struct Sel : ISel {
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe:
-      if (!folded[i->id]) fop(i);
+      if (!folded[i->id])
+        fop(i);
       break;
     case ::Op::FAdd:
     case ::Op::FSub:
@@ -587,7 +621,8 @@ struct Sel : ISel {
         Inst* y = x == b ? a : b;
         u16 op = x->args[1]->imm == 2 ? S4ADDQ : S8ADDQ;
         u32 rx = reg(x->args[0]);
-        if (isC(y) && fitsLit(y->imm)) put(mI(op, v(i), rx, y->imm));
+        if (isC(y) && fitsLit(y->imm))
+          put(mI(op, v(i), rx, y->imm));
         else {
           u32 ry = reg(y);
           put(mR(op, v(i), rx, ry));
@@ -615,7 +650,8 @@ struct Sel : ISel {
     case ::Op::Mul: rri(MULQ, v(i), a, b, true); break;
     case ::Op::MulHU: rri(UMULH, v(i), a, b, true); break;
     case ::Op::And: {
-      if (logicNot(BIC, i, a, b) || notLit(BIC, i, a, b)) break;
+      if (logicNot(BIC, i, a, b) || notLit(BIC, i, a, b))
+        break;
       i32 bm = byteMask(b);
       if (bm >= 0 && !fitsLit(b->imm)) {
         put(mI(ZAPNOT, v(i), reg(a), bm));
@@ -625,17 +661,20 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Or:
-      if (!logicNot(ORNOT, i, a, b) && !notLit(ORNOT, i, a, b)) rri(BIS, v(i), a, b, true);
+      if (!logicNot(ORNOT, i, a, b) && !notLit(ORNOT, i, a, b))
+        rri(BIS, v(i), a, b, true);
       break;
     case ::Op::Xor:
-      if (!logicNot(EQV, i, a, b) && !notLit(EQV, i, a, b)) rri(XOR, v(i), a, b, true);
+      if (!logicNot(EQV, i, a, b) && !notLit(EQV, i, a, b))
+        rri(XOR, v(i), a, b, true);
       break;
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: {
       static const u16 ops[] = {SLL, SRL, SRA};
       u16 op = ops[(int)i->op - (int)::Op::Shl];
-      if (isC(b)) put(mI(op, v(i), reg(a), b->imm & 63));
+      if (isC(b))
+        put(mI(op, v(i), reg(a), b->imm & 63));
       else {
         u32 ra = reg(a), rb = reg(b);
         put(mR(op, v(i), ra, rb));
@@ -663,7 +702,8 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (folded[i->id]) break;
+      if (folded[i->id])
+        break;
       if (i->op != ::Op::Ne) {
         cmpInto(v(i), i->op, a, b);
         break;
@@ -691,7 +731,8 @@ struct Sel : ISel {
       if (folded[a->id]) {
         op = cmovOf(zeroTest(a, t));
         rc = reg(t);
-      } else rc = reg(a);
+      } else
+        rc = reg(a);
       MInst m = mP(op);
       m.nd = 1;
       m.r[0] = v(i);
@@ -757,7 +798,8 @@ struct Sel : ISel {
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
-      if (!l.stack) e.aux |= 1u << maskBit(argReg(l));
+      if (!l.stack)
+        e.aux |= 1u << maskBit(argReg(l));
     put(e);
   }
 };

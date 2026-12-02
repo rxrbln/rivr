@@ -35,18 +35,23 @@ void X86::init32() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r : {RAX, RCX, RDX}) ri.callerSaved.set(r);
-  for (u32 r : {RBX, RSI, RDI, RBP}) ri.calleeSaved.set(r);
+  for (u32 r : {RAX, RCX, RDX})
+    ri.callerSaved.set(r);
+  for (u32 r : {RBX, RSI, RDI, RBP})
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = RSI;
   ri.scratch[RC_INT][1] = RDI;
   ri.scratchFree = true;
-  for (u32 r : {RAX, RCX, RDX, RBX}) ri.sub[1].set(r);  // byte registers, for setcc and byte stores
+  for (u32 r : {RAX, RCX, RDX, RBX})
+    ri.sub[1].set(r);  // byte registers, for setcc and byte stores
   for (u32 r = 0; r < NFP; r++) {
     ri.cls[FP0 + r] = RC_X87;
     ri.callerSaved.set(FP0 + r);
-    if (r < 5) ri.allocatable.set(FP0 + r);
+    if (r < 5)
+      ri.allocatable.set(FP0 + r);
   }
-  for (u32 r = 1; r < 5; r++) ri.order[RC_X87].push(FP0 + r);
+  for (u32 r = 1; r < 5; r++)
+    ri.order[RC_X87].push(FP0 + r);
   ri.order[RC_X87].push(FP0);
   ri.scratch[RC_X87][0] = FP0 + 5;
   ri.scratch[RC_X87][1] = FP0 + 6;
@@ -67,24 +72,31 @@ void X86::init32() {
 
 void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   case P_CALL:
   case P_CALLR:
-    for (u32 r : retRegs32) defs.push(r);
-    if (m.aux & RET_X87) defs.push(FP0);
+    for (u32 r : retRegs32)
+      defs.push(r);
+    if (m.aux & RET_X87)
+      defs.push(FP0);
     clobber = true;
     break;
   case P_RET:
     for (u32 k = 0; k < 3; k++)
-      if (m.aux >> k & 1) uses.push(retRegs32[k]);
-    if (m.aux & RET_X87) uses.push(FP0);
+      if (m.aux >> k & 1)
+        uses.push(retRegs32[k]);
+    if (m.aux & RET_X87)
+      uses.push(FP0);
     break;
   case INT80: {
     static const u32 sysRegs[6] = {RBX, RCX, RDX, RSI, RDI, RBP};
     uses.push(RAX);
-    for (u32 k = 0; k < m.aux; k++) uses.push(sysRegs[k]);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(sysRegs[k]);
     defs.push(RAX);
     break;
   }
@@ -111,13 +123,15 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     break;
   // fnstsw ax
   case XCMP:
-    if (!m.aux) defs.push(RAX);
+    if (!m.aux)
+      defs.push(RAX);
     break;
   default: break;
   }
   // MMX instructions take the x87 registers: no x87 value lives across them
   if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
-    for (u32 r = 0; r < NFP; r++) defs.push(FP0 + r);
+    for (u32 r = 0; r < NFP; r++)
+      defs.push(FP0 + r);
 }
 
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had
@@ -133,9 +147,11 @@ bool X86::enableExt32(std::string_view name) {
   if (name == "cmov" || all) {
     ext |= EXT_CMOV;
     features |= FT_SELECT;
-    if (!all) return true;
+    if (!all)
+      return true;
   }
-  for (u32 k = 0; k < 6; k++) vec.caps[k] = 0;
+  for (u32 k = 0; k < 6; k++)
+    vec.caps[k] = 0;
   vec.partial = false;
   if (name == "mmx" || name == "3dnow") {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
@@ -168,21 +184,25 @@ bool X86::enableExt32(std::string_view name) {
 
 u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
   u8 d[10];
-  for (u32 k = 0; k < 8; k++) d[k] = (u8)(bits >> (8 * k));
+  for (u32 k = 0; k < 8; k++)
+    d[k] = (u8)(bits >> (8 * k));
   d[8] = (u8)top;
   d[9] = (u8)(top >> 8);
   for (u32 g : pool) {
     const Vec<u8>& x = M.globals[g].data;
     bool same = x.n == size;
-    for (u32 k = 0; k < size && same; k++) same = x.p[k] == d[k];
-    if (same) return g;
+    for (u32 k = 0; k < size && same; k++)
+      same = x.p[k] == d[k];
+    if (same)
+      return g;
   }
   Global& g = M.globals.add();
   char nm[32];
   snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
   g.name = strtab.intern(nm);
   g.align = size > 8 ? 16 : size;
-  for (u32 k = 0; k < size; k++) g.data.push(d[k]);
+  for (u32 k = 0; k < size; k++)
+    g.data.push(d[k]);
   pool.push(M.globals.n - 1);
   return M.globals.n - 1;
 }
@@ -195,8 +215,9 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put8(o.text, 0x8D);
     put8(o.text, 0x44);
     put8(o.text, 0x24);
-    put8(o.text, 4);                                 // lea eax, [esp+4]
-    for (int k = 0; k < 3; k++) put8(o.text, 0x50);  // push eax
+    put8(o.text, 4);  // lea eax, [esp+4]
+    for (int k = 0; k < 3; k++)
+      put8(o.text, 0x50);  // push eax
     put8(o.text, 0xFF);
     put8(o.text, 0x74);
     put8(o.text, 0x24);
@@ -232,7 +253,8 @@ static Sym thunkName(u32 r) {
 u32 X86::pcThunk(Obj& o, u32 r) {
   Sym s = thunkName(r);
   for (u32 i = o.ir->funcs.n; i < o.funcs.n; i++)
-    if (o.funcs[i].name == s) return i;
+    if (o.funcs[i].name == s)
+      return i;
   ObjFunc& t = o.funcs.add();
   t.name = s;
   t.local = true;
@@ -244,12 +266,16 @@ void X86::finishText(Obj& o) {
   for (u32 i = o.ir->funcs.n; i < o.funcs.n; i++) {
     ObjFunc& t = o.funcs[i];
     u32 r = 0;
-    while (thunkName(r) != t.name) r++;
-    while (o.text.n % 16) o.text.push(0xCC);
+    while (thunkName(r) != t.name)
+      r++;
+    while (o.text.n % 16)
+      o.text.push(0xCC);
     t.off = o.text.n;
     // no source line
-    if (o.lines.n) o.lines.push(LineRow{t.off, 0, 0});
-    for (u32 c : {0x8Bu, 0x04u | r << 3, 0x24u, 0xC3u}) o.text.push((u8)c);
+    if (o.lines.n)
+      o.lines.push(LineRow{t.off, 0, 0});
+    for (u32 c : {0x8Bu, 0x04u | r << 3, 0x24u, 0xC3u})
+      o.text.push((u8)c);
     t.size = o.text.n - t.off;
     t.emitted = true;
   }

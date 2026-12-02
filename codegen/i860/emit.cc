@@ -119,12 +119,17 @@ I860::I860() {
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
-  for (u32 r = 16; r <= 27; r++) ri.order[RC_INT].push(r);
-  for (u32 r = 15; r >= 3; r--) ri.order[RC_INT].push(r);
-  for (u32 r : ri.order[RC_INT]) ri.allocatable.set(r);
+  for (u32 r = 16; r <= 27; r++)
+    ri.order[RC_INT].push(r);
+  for (u32 r = 15; r >= 3; r--)
+    ri.order[RC_INT].push(r);
+  for (u32 r : ri.order[RC_INT])
+    ri.allocatable.set(r);
   ri.callerSaved.set(R1);
-  for (u32 r = 16; r <= 31; r++) ri.callerSaved.set(r);
-  for (u32 r = 3; r <= 15; r++) ri.calleeSaved.set(r);
+  for (u32 r = 16; r <= 31; r++)
+    ri.callerSaved.set(r);
+  for (u32 r = 3; r <= 15; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R28;
   ri.scratch[RC_INT][1] = R29;
   // pairs f8-f26 caller saved, f4 and f6 callee saved; f28 and f30 spill
@@ -132,12 +137,17 @@ I860::I860() {
   // kernel's trap exit never restores f2/f3 (results the kernel emulated)
   for (u32 k = 0; k < 32; k++) {
     ri.cls[F0 + k] = RC_FP;
-    if (k >= 8) ri.callerSaved.set(F0 + k);
+    if (k >= 8)
+      ri.callerSaved.set(F0 + k);
   }
-  for (u32 k = 8; k <= 26; k += 2) ri.order[RC_FP].push(F0 + k);
-  for (u32 k = 2; k <= 6; k += 2) ri.calleeSaved.set(F0 + k);
-  for (u32 k = 4; k <= 6; k += 2) ri.order[RC_FP].push(F0 + k);
-  for (u32 r : ri.order[RC_FP]) ri.allocatable.set(r);
+  for (u32 k = 8; k <= 26; k += 2)
+    ri.order[RC_FP].push(F0 + k);
+  for (u32 k = 2; k <= 6; k += 2)
+    ri.calleeSaved.set(F0 + k);
+  for (u32 k = 4; k <= 6; k += 2)
+    ri.order[RC_FP].push(F0 + k);
+  for (u32 r : ri.order[RC_FP])
+    ri.allocatable.set(r);
   ri.scratch[RC_FP][0] = F0 + 28;
   ri.scratch[RC_FP][1] = F0 + 30;
 }
@@ -151,32 +161,39 @@ const char* I860::helpers() {
 
 void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   // an odd single is the high word of a pair: written, the other half stays
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isFOdd(m.r[j])) {
       uses.push(m.r[j] - 1);
-      if (j < m.nd) defs.push(m.r[j] - 1);
+      if (j < m.nd)
+        defs.push(m.r[j] - 1);
     }
   // aux bits 0-11 r16-r27, 12-19 the words f8-f15
   auto regs = [&](Vec<u32>& out) {
     for (u32 k = 0; k < 20; k++)
-      if (m.aux >> k & 1) out.push(k < 12 ? R16 + k : F8 + ((k - 12) & ~1u));
+      if (m.aux >> k & 1)
+        out.push(k < 12 ? R16 + k : F8 + ((k - 12) & ~1u));
   };
   switch (m.op) {
   case P_ENTRY: regs(defs); break;
   case P_CALL:
   case P_CALLR:
     regs(uses);
-    for (u32 k = 0; k < 12; k++) defs.push(R16 + k);
-    for (u32 k = 0; k < 8; k += 2) defs.push(F8 + k);
+    for (u32 k = 0; k < 12; k++)
+      defs.push(R16 + k);
+    for (u32 k = 0; k < 8; k += 2)
+      defs.push(F8 + k);
     clobber = true;
     break;
   case P_RET: regs(uses); break;
   // the kernel keeps every register but r16 (and r28 for a restart)
   case SYSCALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(R16 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(R16 + k);
     uses.push(R28);
     defs.push(R16);
     defs.push(R28);
@@ -204,7 +221,8 @@ MInst I860::spillStore(u32 reg, u32 slot) {
 }
 
 bool I860::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -224,7 +242,8 @@ void I860::finalize(MFunc& f) {
   }
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++) {
-    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
+      continue;
     u32 sz = ri.cls[r] == RC_FP ? 8 : 4;
     off = alignUp(off, sz);
     saved.push(std::make_pair(r, off));
@@ -236,22 +255,27 @@ void I860::finalize(MFunc& f) {
     off += 4;
   }
   i64 F = alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG | MF_DATA;
     }
-  if (!F) return;
+  if (!F)
+    return;
   // a pair's odd register holds the high word, 4 bytes up
   auto odd = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     MInst c = mP(P_CFI);
@@ -259,18 +283,22 @@ void I860::finalize(MFunc& f) {
   };
   Vec<MInst> pro;
   pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
-  if (raOff >= 0) pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
+  if (raOff >= 0)
+    pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
   for (auto& s : saved) {
     bool fpr = ri.cls[s.first] == RC_FP;
     pro.push(cfiSave(mS(fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-    if (fpr) odd(pro, s.first, s.second, true);
+    if (fpr)
+      odd(pro, s.first, s.second, true);
   }
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    if (raOff >= 0) epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
+    if (raOff >= 0)
+      epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
     for (auto& s : saved) {
       bool fpr = ri.cls[s.first] == RC_FP;
       epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
-      if (fpr) odd(epi, s.first, s.second, false);
+      if (fpr)
+        odd(epi, s.first, s.second, false);
     }
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
   });
@@ -367,9 +395,12 @@ struct I860Emitter : Emitter {
   // The hardware interlocks, so there are no hazards.
   bool xfer(const MInst& m) { return (m.op >= P_J && m.op <= P_RET) || m.op == BLA || m.op == BLAP; }
   u8 delaySlot(const MInst& m) override {
-    if (m.op == CMPBR) return bteForm(m) || (m.aux & 15) == CK_PFLE ? 0 : FILL_TARGET | FILL_TAKEN;
-    if (m.op == P_J) return FILL_BEFORE | FILL_TARGET;
-    if (m.op == BLA) return FILL_BEFORE | FILL_FALL | FILL_TARGET | FILL_ALWAYS;
+    if (m.op == CMPBR)
+      return bteForm(m) || (m.aux & 15) == CK_PFLE ? 0 : FILL_TARGET | FILL_TAKEN;
+    if (m.op == P_J)
+      return FILL_BEFORE | FILL_TARGET;
+    if (m.op == BLA)
+      return FILL_BEFORE | FILL_FALL | FILL_TARGET | FILL_ALWAYS;
     return xfer(m) ? FILL_BEFORE : 0;
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
@@ -388,20 +419,25 @@ struct I860Emitter : Emitter {
   // bla's count and step
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (m.op == CMPBR || m.op == P_JR || m.op == P_CALLR)
-      for (u32 j = 0; j < m.nu; j++) uses.push(m.r[j]);
+      for (u32 j = 0; j < m.nu; j++)
+        uses.push(m.r[j]);
     if (m.op == BLA || m.op == BLAP) {
       uses.push(m.r[1]);
       uses.push(m.r[2]);
       defs.push(m.r[0]);
     }
-    if (m.op == P_RET) uses.push(R1);
-    if (m.op == P_CALL || m.op == P_CALLR) defs.push(R1);
+    if (m.op == P_RET)
+      uses.push(R1);
+    if (m.op == P_CALL || m.op == P_CALLR)
+      defs.push(R1);
   }
   void slotNop(const MInst& m) {
-    if (!(m.ds & DS_SLOT)) nop();
+    if (!(m.ds & DS_SLOT))
+      nop();
   }
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == BLA) return fits16((d + skip(m) - 4) >> 2) ? 0 : 1;
+    if (m.op == BLA)
+      return fits16((d + skip(m) - 4) >> 2) ? 0 : 1;
     return bteForm(m) && fits16((d - 4) >> 2) ? 0 : 1;
   }
   u32 funcAlign() override { return 8; }
@@ -409,11 +445,14 @@ struct I860Emitter : Emitter {
   // a constant into d
   void li(u32 d, i64 v) {
     u32 u = (u32)v;
-    if (fits16((i32)u)) b32(rri(O_ADDS, u, R0, d));
-    else if (u < 0x10000) b32(rri(O_OR, u, R0, d));
+    if (fits16((i32)u))
+      b32(rri(O_ADDS, u, R0, d));
+    else if (u < 0x10000)
+      b32(rri(O_OR, u, R0, d));
     else {
       b32(rri(O_ORH, u >> 16, R0, d));
-      if (u & 0xffff) b32(rri(O_OR, u, d, d));
+      if (u & 0xffff)
+        b32(rri(O_OR, u, d, d));
     }
   }
   void addi(u32 d, u32 a, i64 v) {
@@ -453,11 +492,14 @@ struct I860Emitter : Emitter {
       return;
     }
     if (!u) {
-      if (d != a) b32(rrr(O_SHL, R0, a, d));
+      if (d != a)
+        b32(rrr(O_SHL, R0, a, d));
       return;
     }
-    if (u & 0xffff) b32(rri(lo, u, a, d));
-    if (u >> 16) b32(rri(hi, u >> 16, u & 0xffff ? d : a, d));
+    if (u & 0xffff)
+      b32(rri(lo, u, a, d));
+    if (u >> 16)
+      b32(rri(hi, u >> 16, u & 0xffff ? d : a, d));
   }
   // the access of m: base + index (the register form), a global through
   // r31 (orh of its adjusted high half, the low half in the field) or base
@@ -490,8 +532,10 @@ struct I860Emitter : Emitter {
       base = R31;
     }
     u32 field = ((u32)off & 0xffff) | bits;
-    if (split) b32(op | 0x04000000 | gr(base) << 21 | (field >> 11) << 16 | r << 11 | (field & 0x7ff));
-    else b32(op | 0x04000000 | gr(base) << 21 | r << 16 | field);
+    if (split)
+      b32(op | 0x04000000 | gr(base) << 21 | (field >> 11) << 16 | r << 11 | (field & 0x7ff));
+    else
+      b32(op | 0x04000000 | gr(base) << 21 | r << 16 | field);
   }
   void nop() { b32(O_NOP); }
   void bla(u32 step, u32 count, i64 words) {
@@ -507,13 +551,15 @@ struct I860Emitter : Emitter {
     bool reg = m.nu == 2;
     if (k >= CK_PFEQ) {
       u32 x = m.r[ai], y = m.r[ai + 1];
-      if (k == CK_PFGTR || k == CK_PFLE) std::swap(x, y);
+      if (k == CK_PFGTR || k == CK_PFLE)
+        std::swap(x, y);
       fcmp(m, k == CK_PFEQ ? F_PFEQ : F_PFGT, x, y);
       return;
     }
     i64 c = (i32)m.imm;
     u32 u = (u32)c;
-    if (reg) b = gr(m.r[ai + 1]);
+    if (reg)
+      b = gr(m.r[ai + 1]);
     else {
       switch (k) {
       case CK_XOR:
@@ -588,14 +634,16 @@ struct I860Emitter : Emitter {
     b32(0x48000000 | R31 << 16 | fr(ah) << 11 | F_XFR);
     b32(rri(neg ? O_XORH : O_ANDNOTH, 0x8000, R31, R31));
     b32(O_IXFR | R31 << 11 | fr(dh) << 16);
-    if (!m.imm && d != a) b32(fop(F_IADD, a, F0, d));
+    if (!m.imm && d != a)
+      b32(fop(F_IADD, a, F0, d));
   }
 
   // an FP half carries the D bit of dual-instruction mode
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 at = buf->n;
     encodeOp(m, st, here);
-    if ((m.aux & AUX_D) && fpHalf(m.op)) (*buf)[at + 1] |= D_BIT >> 8;
+    if ((m.aux & AUX_D) && fpHalf(m.op))
+      (*buf)[at + 1] |= D_BIT >> 8;
   }
 
   // --- dual-instruction mode (i860 Programmer's Reference, and the
@@ -614,7 +662,8 @@ struct I860Emitter : Emitter {
   Vec<u8> dual;
   u32 blockAlign(u32 b) override { return b < dual.n && dual[b] ? 8 : 0; }
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 4) nop();
+    for (u32 k = 0; k < bytes; k += 4)
+      nop();
   }
   static bool fpHalf(u16 op) {
     switch (op) {
@@ -667,37 +716,49 @@ struct I860Emitter : Emitter {
     a.mem = a.store || (m.op >= LDB && m.op <= LDLX);
   }
   static bool conflict(const Acc& x, const Acc& y) {
-    if (x.mem && y.mem && (x.store || y.store)) return true;
+    if (x.mem && y.mem && (x.store || y.store))
+      return true;
     for (u32 d : x.defs) {
       for (u32 r : y.uses)
-        if (r == d) return true;
+        if (r == d)
+          return true;
       for (u32 r : y.defs)
-        if (r == d) return true;
+        if (r == d)
+          return true;
     }
     for (u32 u : x.uses)
       for (u32 r : y.defs)
-        if (r == u) return true;
+        if (r == u)
+          return true;
     return false;
   }
   void prepare() override {
-    if (f.size || !f.level) return;
+    if (f.size || !f.level)
+      return;
     u32 nb = f.blocks.n;
     dual.resize(nb);
     dual.fill(0);
-    for (u32 b = 0; b + 1 < nb; b++) pairLoop(b);
+    for (u32 b = 0; b + 1 < nb; b++)
+      pairLoop(b);
   }
   void pairLoop(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (in.n > 4096) return;
+    if (in.n > 4096)
+      return;
     Vec<u32> real;
     for (u32 k = 0; k < in.n; k++)
-      if (!(in[k].flags & MF_DBG)) real.push(k);
-    if (real.n < 2) return;
+      if (!(in[k].flags & MF_DBG))
+        real.push(k);
+    if (real.n < 2)
+      return;
     u32 ib = real.n - 1;
-    if (in[real[ib]].op != BLA) ib--;
+    if (in[real[ib]].op != BLA)
+      ib--;
     MInst bla = in[real[ib]];
-    if (bla.op != BLA || bla.sym != b || (ib + 1 < real.n && !(bla.ds & DS_SLOT))) return;
-    if (in[real[0]].op == OP_TABLE) return;
+    if (bla.op != BLA || bla.sym != b || (ib + 1 < real.n && !(bla.ds & DS_SLOT)))
+      return;
+    if (in[real[0]].op == OP_TABLE)
+      return;
     // other transfers reach the block at its start only
     for (u32 q = 0; q < f.blocks.n; q++)
       for (const MInst& m : f.blocks[q].insts)
@@ -714,19 +775,23 @@ struct I860Emitter : Emitter {
     for (u32 k = 0; k < ib; k++) {
       const MInst& m = in[real[k]];
       u32 w = words(m);
-      if (!w) continue;
-      if (w != 1) return;
+      if (!w)
+        continue;
+      if (w != 1)
+        return;
       body.push(m);
     }
     Acc ab, as;
     access(bla, ab);
     if (hasSlot && fpHalf(slot.op)) {
       access(slot, as);
-      if (conflict(as, ab)) return;
+      if (conflict(as, ab))
+        return;
       body.push(slot);
       slot = mP(P_NOP);
     }
-    if (hasSlot && words(slot) != 1) return;
+    if (hasSlot && words(slot) != 1)
+      return;
     u32 n = body.n, nf = 0;
     Vec<Acc> acc;
     acc.resize(n);
@@ -736,9 +801,11 @@ struct I860Emitter : Emitter {
       if (fpHalf(body[j].op)) {
         F.push(j);
         nf++;
-      } else C.push(j);
+      } else
+        C.push(j);
     }
-    if (!nf) return;
+    if (!nf)
+      return;
     // pairs of FP and core nodes (-1: fnop, nop), each stream in order
     Vec<std::pair<i32, i32>> pairs;
     for (u32 i = 0, j = 0; i < F.n || j < C.n;) {
@@ -759,15 +826,19 @@ struct I860Emitter : Emitter {
         pairs.push(std::make_pair((i32)F[i++], (i32)C[j++]));
         continue;
       }
-      if (fOK && (!cOK || F[i] < C[j])) pairs.push(std::make_pair((i32)F[i++], -1));
-      else pairs.push(std::make_pair(-1, (i32)C[j++]));
+      if (fOK && (!cOK || F[i] < C[j]))
+        pairs.push(std::make_pair((i32)F[i++], -1));
+      else
+        pairs.push(std::make_pair(-1, (i32)C[j++]));
     }
     // bla with the last FP half alone, if independent
     bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab);
-    if (pairs.n + (joined ? 0 : 1) + 1 >= n + 2) return;
+    if (pairs.n + (joined ? 0 : 1) + 1 >= n + 2)
+      return;
     Vec<MInst> out;
     for (u32 k = 0; k < in.n; k++)
-      if (in[k].flags & MF_DBG) out.push(in[k]);
+      if (in[k].flags & MF_DBG)
+        out.push(in[k]);
     MInst din = mP(P_DIN);
     din.line = bla.line;
     din.file = bla.file;
@@ -782,10 +853,14 @@ struct I860Emitter : Emitter {
         MInst m = body[(u32)fi];
         m.aux |= AUX_D;
         out.push(m);
-      } else out.push(fnop(true));
-      if (ci >= 0) out.push(body[(u32)ci]);
-      else if (k + 1 == pairs.n && joined) out.push(bla);
-      else out.push(cnop());
+      } else
+        out.push(fnop(true));
+      if (ci >= 0)
+        out.push(body[(u32)ci]);
+      else if (k + 1 == pairs.n && joined)
+        out.push(bla);
+      else
+        out.push(cnop());
     }
     if (!joined) {
       out.push(fnop(true));
@@ -873,7 +948,8 @@ struct I860Emitter : Emitter {
     case PFMUL: {
       u32 k = m.op >= PFADD ? m.op - PFADD : m.op - FADD, op = k == 0 ? F_ADD : k == 1 ? F_SUB
                                                                                        : F_MUL;
-      if (m.op >= PFADD) op |= F_PIPE;
+      if (m.op >= PFADD)
+        op |= F_PIPE;
       b32(fop(op | (single ? 0u : (u32)F_DD), m.r[1], m.r[2], m.r[0]));
       break;
     }
@@ -914,8 +990,10 @@ struct I860Emitter : Emitter {
       compare(m, 0);
       // a <= b: a < b, or else a == b
       if ((m.aux & 15) == CK_PFLE) {
-        if (set) ctrl(O_BC, here + (buf->n - at), dest(m));
-        else b32(O_BC | 2);
+        if (set)
+          ctrl(O_BC, here + (buf->n - at), dest(m));
+        else
+          b32(O_BC | 2);
         pfeq(m, 0);
       }
       // a filled slot (from the target) is bc.t's or bnc.t's, run when taken
@@ -930,7 +1008,8 @@ struct I860Emitter : Emitter {
         slotNop(m);
         break;
       }
-      if (m.aux & AUX_D) fatal("internal: a dual-mode loop beyond the reach of bla");
+      if (m.aux & AUX_D)
+        fatal("internal: a dual-mode loop beyond the reach of bla");
       ctrl(O_BR, here, here + 16);
       nop();
       ctrl(O_BR, here + 8, dest(m));
@@ -958,10 +1037,12 @@ struct I860Emitter : Emitter {
     }
     case SYSCALL: b32(O_TRAP); break;
     case P_MV:
-      if (d != a) b32(rrr(O_SHL, R0, a, d));
+      if (d != a)
+        b32(rrr(O_SHL, R0, a, d));
       break;
     case P_FMV:
-      if (m.r[0] == m.r[1]) break;
+      if (m.r[0] == m.r[1])
+        break;
       b32(fop(F_IADD | (single || isFOdd(m.r[0]) || isFOdd(m.r[1]) ? 0u : (u32)F_DD), m.r[1], F0, m.r[0]));
       break;
     case P_HA:
@@ -976,14 +1057,17 @@ struct I860Emitter : Emitter {
       if (T.pic) {
         i64 v = m.op == P_LAB ? dest(m) - (here + 8) : 0;
         b32(O_CALL | 1);
-        if (m.op != P_LAB) reloc(REL_PC_HL, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
+        if (m.op != P_LAB)
+          reloc(REL_PC_HL, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
         b32(rri(O_ORH, (u32)((v + 0x8000) >> 16), R0, d));
         b32(rri(O_ADDS, (u32)v, d, d));
         b32(rrr(O_ADDU, R1, d, d));
         break;
       }
-      if (m.op == P_LAB) reloc(REL_ABS, RS_FUNC, f.index, dest(m));
-      else reloc(REL_ABS, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
+      if (m.op == P_LAB)
+        reloc(REL_ABS, RS_FUNC, f.index, dest(m));
+      else
+        reloc(REL_ABS, m.op == P_LA ? RS_DATA : RS_FUNC, m.sym);
       b32(rri(O_ORH, 0, R0, d));
       b32(rri(O_OR, 0, d, d));
       break;
@@ -1032,11 +1116,13 @@ void I860::emit(MFunc& f, Obj& o) {
 void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, false); };
   o.startOff = o.text.n;
-  if (args) put(rri(O_LDL, 0, SP, R16));  // ld.l 0(sp), r16
+  if (args)
+    put(rri(O_LDL, 0, SP, R16));  // ld.l 0(sp), r16
   o.relocs.push(Reloc{o.text.n, REL_PC26, RS_FUNC, mainIdx, 0});
   put(O_CALL);
   put(args ? rri(O_ADDS, 4, SP, R16 + 1) : O_NOP);  // adds 4, sp, r17
-  if (mainTy == IT_VOID) put(rrr(O_SHL, R0, R0, R16));
+  if (mainTy == IT_VOID)
+    put(rrr(O_SHL, R0, R0, R16));
   put(rri(O_ADDS, 93, R0, R28));
   put(O_TRAP);
   o.startSize = o.text.n - o.startOff;
@@ -1049,7 +1135,8 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 w = (u32)getN(&o.text[r.off], 4, false);
   if (r.kind == REL_PC26) {
     i64 d = (i64)(S - (P + 4));
-    if (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3)) fatal("call relocation out of range");
+    if (d < -(1ll << 27) || d >= (1ll << 27) || (d & 3))
+      fatal("call relocation out of range");
     setN(&o.text[r.off], (w & 0xfc000000) | ((u32)(d >> 2) & 0x3ffffff), 4, false);
     return;
   }
@@ -1059,7 +1146,8 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off + 4], (w2 & 0xffff0000) | (v & 0xffff), 4, false);
     return;
   }
-  if (S > 0xffffffffull) fatal("data relocation out of range");
+  if (S > 0xffffffffull)
+    fatal("data relocation out of range");
   if (r.kind == REL_HA) {
     setN(&o.text[r.off], (w & 0xffff0000) | ((u32)(S + 0x8000) >> 16 & 0xffff), 4, false);
     return;
@@ -1067,7 +1155,8 @@ void I860::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind != REL_ABS) {
     bool split = r.kind >= REL_SPLIT0;
     u32 k = split ? r.kind - REL_SPLIT0 : r.kind - REL_LO0, v = (u32)S & 0xffff, keep = (1u << k) - 1;
-    if (v & keep) fatal("internal: misaligned data relocation");
+    if (v & keep)
+      fatal("internal: misaligned data relocation");
     u32 mask = 0xffff & ~keep;
     if (split) {
       v = (v & 0xf800) << 5 | (v & 0x7ff);
@@ -1102,17 +1191,24 @@ void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* I860::opName(u16 op) { return names[op]; }
 
 const char* I860::regName(u32 r, char* buf) {
-  if (isFP(r)) snprintf(buf, 16, "f%u", r - F0);
-  else if (r == SP) snprintf(buf, 16, "sp");
-  else if (r < 32) snprintf(buf, 16, "r%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (isFP(r))
+    snprintf(buf, 16, "f%u", r - F0);
+  else if (r == SP)
+    snprintf(buf, 16, "sp");
+  else if (r < 32)
+    snprintf(buf, 16, "r%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 I860::symKind(u16 op) {
-  if (op == P_J || op == P_LAB || op == CMPBR || op == BLA) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA || op == P_HA) return SYM_DATA;
+  if (op == P_J || op == P_LAB || op == CMPBR || op == BLA)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA || op == P_HA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

@@ -46,7 +46,8 @@ Insn decode(uint32_t w, uint32_t pc) {
   case 0x1b: return {ALWAYS, false, -1};  // call
   case 0x10: return {ALWAYS, false, -1};  // bri
   case 0x13:
-    if ((w & 0x1f) == 2) return {ALWAYS, false, -1};
+    if ((w & 0x1f) == 2)
+      return {ALWAYS, false, -1};
     break;                               // calli
   case 0x2d: return {ALWAYS, true, st};  // bla
   case 0x1d:
@@ -75,7 +76,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::vector<uint8_t> elf;
-  for (int c; (c = getc(f)) != EOF;) elf.push_back((uint8_t)c);
+  for (int c; (c = getc(f)) != EOF;)
+    elf.push_back((uint8_t)c);
   fclose(f);
   if (elf.size() < 52 || get32(elf, 0) != 0x464c457f) {
     fprintf(stderr, "insns: no ELF\n");
@@ -86,10 +88,12 @@ int main(int argc, char** argv) {
   for (uint32_t k = 0; k < phnum; k++) {
     size_t p = phoff + (size_t)k * phent;
     // the executable PT_LOAD
-    if (get32(elf, p) != 1 || !(get32(elf, p + 24) & 1)) continue;
+    if (get32(elf, p) != 1 || !(get32(elf, p + 24) & 1))
+      continue;
     uint32_t off = get32(elf, p + 4), va = get32(elf, p + 8), sz = get32(elf, p + 16);
     base = va;
-    for (uint32_t o = 0; o + 4 <= sz; o += 4) text.push_back(get32(elf, off + o));
+    for (uint32_t o = 0; o + 4 <= sz; o += 4)
+      text.push_back(get32(elf, off + o));
   }
   size_t n = text.size();
   std::vector<uint64_t> cnt(n + 3, 0);
@@ -102,17 +106,21 @@ int main(int argc, char** argv) {
   while (fgets(line, sizeof line, f)) {
     char* e;
     unsigned long a = strtoul(line, &e, 16);
-    if (e == line || *e != ' ') continue;
-    if (a >= base && a < base + 4 * n && !((a - base) & 3)) cnt[(a - base) / 4] = strtoull(e, nullptr, 10);
+    if (e == line || *e != ' ')
+      continue;
+    if (a >= base && a < base + 4 * n && !((a - base) & 3))
+      cnt[(a - base) / 4] = strtoull(e, nullptr, 10);
   }
   fclose(f);
   std::vector<Insn> in(n);
-  for (size_t i = 0; i < n; i++) in[i] = decode(text[i], base + 4 * (uint32_t)i);
+  for (size_t i = 0; i < n; i++)
+    in[i] = decode(text[i], base + 4 * (uint32_t)i);
   // the core half of a pair (FP escape or fnop before it at 8 bytes) runs with it
   std::vector<uint64_t> runs(cnt);
   for (size_t i = 1; i < n; i++) {
     uint32_t op = text[i - 1] >> 26;
-    if (!cnt[i] && in[i].k != PLAIN && ((base + 4 * i) & 7) == 4 && (op == 0x12 || op == 0x2c)) runs[i] = cnt[i - 1];
+    if (!cnt[i] && in[i].k != PLAIN && ((base + 4 * i) & 7) == 4 && (op == 0x12 || op == 0x2c))
+      runs[i] = cnt[i - 1];
   }
   // flow into an address from elsewhere than its conditional predecessor:
   // the plain instruction before it, a slot's delayed branch (call returns
@@ -130,9 +138,11 @@ int main(int argc, char** argv) {
     std::fill(into.begin(), into.end(), 0);
     for (size_t i = 0; i < n; i++) {
       const Insn& x = in[i];
-      if (x.k == PLAIN && !slotOf(i)) into[i + 1] += (int64_t)cnt[i];
+      if (x.k == PLAIN && !slotOf(i))
+        into[i + 1] += (int64_t)cnt[i];
       // a call returns after its slot
-      if (x.k == ALWAYS && x.tgt < 0 && (text[i] >> 26) != 0x10) into[i + 2] += (int64_t)cnt[i];
+      if (x.k == ALWAYS && x.tgt < 0 && (text[i] >> 26) != 0x10)
+        into[i + 2] += (int64_t)cnt[i];
       if (x.tgt >= base && x.tgt < base + 4 * (int64_t)n) {
         size_t t = (size_t)(x.tgt - base) / 4;
         into[t] += x.cond ? taken[i] : (int64_t)cnt[i];
@@ -140,32 +150,40 @@ int main(int argc, char** argv) {
     }
     bool change = false;
     for (size_t i = 0; i < n; i++) {
-      if (!in[i].cond) continue;
+      if (!in[i].cond)
+        continue;
       size_t a = (size_t)fall[i];
       // the address's count less the other flows into it
       int64_t other = into[a] - (in[i].tgt == base + 4 * (int64_t)a ? taken[i] : 0);
       int64_t nt = (int64_t)cnt[a] - other;
-      if (nt < 0) nt = 0;
-      if (nt > (int64_t)cnt[i]) nt = (int64_t)cnt[i];
+      if (nt < 0)
+        nt = 0;
+      if (nt > (int64_t)cnt[i])
+        nt = (int64_t)cnt[i];
       int64_t t = (int64_t)cnt[i] - nt;
       if (t != taken[i]) {
         taken[i] = t;
         change = true;
       }
     }
-    if (!change) break;
+    if (!change)
+      break;
   }
   uint64_t total = 0, slots = 0, nops = 0;
   for (size_t i = 0; i < n; i++) {
     total += cnt[i];
-    if (text[i] == 0xa0000000) nops += cnt[i];
+    if (text[i] == 0xa0000000)
+      nops += cnt[i];
     uint64_t s = in[i].k == ALWAYS ? runs[i] : in[i].k == TAKEN ? (uint64_t)taken[i]
                                                                 : 0;
     slots += s;
-    if (i + 1 < n && text[i + 1] == 0xa0000000) nops += s;
-    if (each && (cnt[i] || s)) printf("%08x %llu\n", base + 4 * (uint32_t)i, (unsigned long long)(cnt[i] + s));
+    if (i + 1 < n && text[i + 1] == 0xa0000000)
+      nops += s;
+    if (each && (cnt[i] || s))
+      printf("%08x %llu\n", base + 4 * (uint32_t)i, (unsigned long long)(cnt[i] + s));
   }
-  if (each) return 0;
+  if (each)
+    return 0;
   printf("%llu %llu %llu\n", (unsigned long long)(total + slots), (unsigned long long)slots, (unsigned long long)nops);
   return 0;
 }

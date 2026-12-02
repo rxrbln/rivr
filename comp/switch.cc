@@ -43,8 +43,10 @@ struct Lower {
     i->id = f->nextId++;
     i->bb = b;
     i->loc = loc;
-    if (a) addArg(i, a);
-    if (c) addArg(i, c);
+    if (a)
+      addArg(i, a);
+    if (c)
+      addArg(i, c);
     b->insts.push(i);
     return i;
   }
@@ -64,7 +66,8 @@ struct Lower {
     from->succs.push(to);
     to->preds.push(from);
     for (auto& pv : phiVals)
-      if (pv.first->bb == to) addArg(pv.first, pv.second);
+      if (pv.first->bb == to)
+        addArg(pv.first, pv.second);
   }
   void br(Block* b, Block* to) {
     Inst* j = make(b, Op::Br, IT_VOID);
@@ -115,27 +118,35 @@ struct Lower {
   void leaf(Block* b, const Cluster& c, i64 lo, i64 hi) {
     bool below = lo<c.lo, above = hi> c.hi;
     Block* to = c.to;
-    if (!to) to = below || above ? block() : b;
+    if (!to)
+      to = below || above ? block() : b;
     // v - c.lo: the range check's and the table's index
     Inst* d = nullptr;
     if (below || above) {
       Inst* x;
-      if (c.lo == c.hi) x = make(b, Op::Eq, IT_W, v, k(b, c.lo));
-      else if (!below) x = make(b, Op::LeS, IT_W, v, k(b, c.hi));
-      else if (!above) x = make(b, Op::LeS, IT_W, k(b, c.lo), v);
-      else x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, c.hi - c.lo));
+      if (c.lo == c.hi)
+        x = make(b, Op::Eq, IT_W, v, k(b, c.lo));
+      else if (!below)
+        x = make(b, Op::LeS, IT_W, v, k(b, c.hi));
+      else if (!above)
+        x = make(b, Op::LeS, IT_W, k(b, c.lo), v);
+      else
+        x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, c.hi - c.lo));
       condbr(b, x, to, def);
     } else if (c.to) {
       br(b, to);
     }
-    if (c.to) return;
+    if (c.to)
+      return;
     // the table's index is v - lo, every entry a case's target or the default
     make(to, Op::JumpTable, IT_VOID, d ? d : offset(to, c.lo));
     u32 r = c.first;
     for (i64 x = c.lo;; x++) {
-      while (ranges[r].hi < x) r++;
+      while (ranges[r].hi < x)
+        r++;
       edge(to, ranges[r].lo <= x ? ranges[r].to : def);
-      if (x == c.hi) break;
+      if (x == c.hi)
+        break;
     }
   }
   // clusters i..j, v within [lo, hi]: split at the middle one
@@ -161,48 +172,60 @@ struct Lower {
     made.clear();
     phiVals.clear();
     for (u32 x = 1; x < t->args.n; x++)
-      if (b->succs[x] != def) ranges.push(Cluster{t->args[x]->imm, t->args[x]->imm, b->succs[x], 0, 0});
+      if (b->succs[x] != def)
+        ranges.push(Cluster{t->args[x]->imm, t->args[x]->imm, b->succs[x], 0, 0});
     msort(ranges, [](const Cluster& a, const Cluster& c) { return a.lo < c.lo; });
     u32 n = 0;
-    for (Cluster& c : ranges) {
-      if (n && ranges[n - 1].to == c.to && ranges[n - 1].hi + 1 == c.lo) ranges[n - 1].hi = c.hi;
-      else ranges[n++] = c;
-    }
+    for (Cluster& c : ranges)
+      if (n && ranges[n - 1].to == c.to && ranges[n - 1].hi + 1 == c.lo)
+        ranges[n - 1].hi = c.hi;
+      else
+        ranges[n++] = c;
     ranges.resize(n);
     // the edges from b go, their phi values come again on the new ones
     Vec<Block*> ss;
     for (Block* s : b->succs) {
       bool seen = false;
-      for (Block* x : ss) seen |= x == s;
-      if (seen) continue;
+      for (Block* x : ss)
+        seen |= x == s;
+      if (seen)
+        continue;
       ss.push(s);
       u32 pk = 0;
-      while (s->preds[pk] != b) pk++;
+      while (s->preds[pk] != b)
+        pk++;
       for (Inst* p : s->insts)
-        if (!p->dead && p->op == Op::Phi) phiVals.push(std::make_pair(p, p->args[pk]));
+        if (!p->dead && p->op == Op::Phi)
+          phiVals.push(std::make_pair(p, p->args[pk]));
     }
     for (Block* s : ss)
       while (true) {
         bool any = false;
-        for (Block* p : s->preds) any |= p == b;
-        if (!any) break;
+        for (Block* p : s->preds)
+          any |= p == b;
+        if (!any)
+          break;
         removeEdge(b, s);
       }
-    for (Inst* a : t->args) removeUser(a, t);
+    for (Inst* a : t->args)
+      removeUser(a, t);
     t->args.clear();
     t->dead = true;
     irEpoch++;
     b->insts.pop();
     i64 lo = canonW((i64)(1ull << (M.wordBits - 1)), M.wordBits), hi = canonW((i64)((1ull << (M.wordBits - 1)) - 1), M.wordBits);
-    if (!ranges.n) br(b, def);
+    if (!ranges.n)
+      br(b, def);
     else {
       cluster();
       tree(b, 0, cls.n - 1, lo, hi);
     }
     // the new blocks follow b
     u32 at = 0;
-    while (f->blocks[at] != b) at++;
-    for (u32 x = 0; x < made.n; x++) f->blocks.insert(at + 1 + x, made[x]);
+    while (f->blocks[at] != b)
+      at++;
+    for (u32 x = 0; x < made.n; x++)
+      f->blocks.insert(at + 1 + x, made[x]);
   }
 };
 
@@ -211,10 +234,13 @@ struct Lower {
 void lowerSwitches(IRModule& m, IRFunc* f) {
   Lower l(m, f);
   Vec<Block*> blocks;
-  for (Block* b : f->blocks) blocks.push(b);
+  for (Block* b : f->blocks)
+    blocks.push(b);
   for (Block* b : blocks) {
     Inst* t = b->term();
-    if (t && t->op == Op::Switch) l.run(b, t);
+    if (t && t->op == Op::Switch)
+      l.run(b, t);
   }
-  for (u32 x = 0; x < f->blocks.n; x++) f->blocks[x]->id = x;
+  for (u32 x = 0; x < f->blocks.n; x++)
+    f->blocks[x]->id = x;
 }

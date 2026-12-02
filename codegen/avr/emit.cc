@@ -90,11 +90,16 @@ AVR::AVR() {
   // mul (8 x 8 bits), any alignment (byte accesses), byte swaps by moves
   features = FT_MUL | FT_MISALIGNED | FT_BSWAP;
   // r18-r25 caller saved, r4-r17 callee saved; r2:r3 and X spill scratch
-  for (u32 p = P12; p >= P9; p--) ri.order[RC_INT].push(p);
-  for (u32 p = 8; p >= 2; p--) ri.order[RC_INT].push(p);
-  for (u32 p = 2; p <= P12; p++) ri.allocatable.set(p);
-  for (u32 p = P9; p <= Z; p++) ri.callerSaved.set(p);
-  for (u32 p = 1; p <= 8; p++) ri.calleeSaved.set(p);
+  for (u32 p = P12; p >= P9; p--)
+    ri.order[RC_INT].push(p);
+  for (u32 p = 8; p >= 2; p--)
+    ri.order[RC_INT].push(p);
+  for (u32 p = 2; p <= P12; p++)
+    ri.allocatable.set(p);
+  for (u32 p = P9; p <= Z; p++)
+    ri.callerSaved.set(p);
+  for (u32 p = 1; p <= 8; p++)
+    ri.calleeSaved.set(p);
   ri.calleeSaved.set(Y);
   ri.scratch[RC_INT][0] = X;
   ri.scratch[RC_INT][1] = P1;
@@ -102,18 +107,22 @@ AVR::AVR() {
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   auto pairs = [&](Vec<u32>& out) {
     for (u32 p = 0; p < 16; p++)
-      if (m.aux >> p & 1) out.push(p);
+      if (m.aux >> p & 1)
+        out.push(p);
   };
   switch (m.op) {
   case P_ENTRY: pairs(defs); break;
   case P_CALL:
   case P_CALLR:
     pairs(uses);
-    for (u32 p = P9; p <= P12; p++) defs.push(p);
+    for (u32 p = P9; p <= P12; p++)
+      defs.push(p);
     clobber = true;
     break;
   case P_RET: pairs(uses); break;
@@ -136,7 +145,8 @@ MInst AVR::spillStore(u32 reg, u32 slot) {
 }
 
 bool AVR::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV) return false;
+  if (m.op != P_MV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -151,13 +161,15 @@ void AVR::finalize(MFunc& f) {
   bool clob, inArgs = false;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if ((m.flags & MF_DBG) || m.op == P_ENTRY) continue;
+      if ((m.flags & MF_DBG) || m.op == P_ENTRY)
+        continue;
       inArgs |= (m.flags & MF_INARG) != 0;
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
       for (u32 r : defs)
-        if (ri.calleeSaved.has(r)) f.usedRegs.set(r);
+        if (ri.calleeSaved.has(r))
+          f.usedRegs.set(r);
     }
   i64 off = f.outArgs;
   for (MSlot& s : f.slots) {
@@ -165,24 +177,31 @@ void AVR::finalize(MFunc& f) {
     off += s.size;
   }
   i64 F = off;
-  if (F > 0x7fff) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > 0x7fff)
+    fatal("stack frame of '%s' too large", S(f.name));
   bool fp = F || inArgs;
   Vec<u32> saved;
   for (u32 p = 1; p <= 8; p++)
-    if (f.usedRegs.has(p)) saved.push(p);
-  if (fp) saved.push(Y);
+    if (f.usedRegs.has(p))
+      saved.push(p);
+  if (fp)
+    saved.push(Y);
   i64 N = 2 * (i64)saved.n;
   f.frameSize = F + N;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += 1 + f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F + N + 4;
+      if (m.flags & MF_FRAME)
+        m.imm += 1 + f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F + N + 4;
       m.flags &= MF_DBG | MF_DATA;
     }
-  if (!saved.n) return;
+  if (!saved.n)
+    return;
   Vec<u8> need;
   RegSet regs;
-  for (u32 p : saved) regs.set(p);
+  for (u32 p : saved)
+    regs.set(p);
   frameNeed(f, *this, regs, need);
   Vec<MInst> pro;
   for (u32 p : saved) {
@@ -227,12 +246,15 @@ struct AVREmitter : Emitter {
   u32 funcAlign() override { return 2; }
   u32 codeAlign() override { return 2; }
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 2) b16(0);
+    for (u32 k = 0; k < bytes; k += 2)
+      b16(0);
   }
   // brxx within 64 words, else the inverted branch over rjmp (2K words) or jmp
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == P_J) return d - 2 >= -4096 && d - 2 < 4096 ? 0 : 1;
-    if (d - 2 >= -128 && d - 2 < 128) return 0;
+    if (m.op == P_J)
+      return d - 2 >= -4096 && d - 2 < 4096 ? 0 : 1;
+    if (d - 2 >= -128 && d - 2 < 128)
+      return 0;
     return d - 4 >= -4096 && d - 4 < 4096 ? 1 : 2;
   }
 
@@ -246,13 +268,15 @@ struct AVREmitter : Emitter {
   void orr(u32 d, u32 r) { rr(0x2800, d, r); }
   void eor(u32 d, u32 r) { rr(0x2400, d, r); }
   void mov(u32 d, u32 r) {
-    if (d != r) rr(0x2C00, d, r);
+    if (d != r)
+      rr(0x2C00, d, r);
   }
   void cp(u32 d, u32 r) { rr(0x1400, d, r); }
   void cpc(u32 d, u32 r) { rr(0x0400, d, r); }
   void mul(u32 d, u32 r) { rr(0x9C00, d, r); }
   void movw(u32 dp, u32 sp) {
-    if (dp != sp) b16(0x0100 | dp << 4 | sp);
+    if (dp != sp)
+      b16(0x0100 | dp << 4 | sp);
   }
   // register and 8-bit immediate, r16-r31
   void ri8(u32 op, u32 d, u32 k) { b16(op | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); }
@@ -283,7 +307,8 @@ struct AVREmitter : Emitter {
   // Z = p + k (any pair)
   void zAdd(u32 p, i64 k) {
     movw(Z, p);
-    if (!k) return;
+    if (!k)
+      return;
     u32 v = (u32)(-k) & 0xffff;
     ri8(0x5000, 30, v & 0xff);  // subi
     ri8(0x4000, 31, v >> 8);    // sbci
@@ -309,7 +334,8 @@ struct AVREmitter : Emitter {
   void byteImm(u32 op, u32 riOp, u32 d, i64 k) {
     for (u32 j = 0; j < 2; j++) {
       u32 r = j ? hi(d) : lo(d), x = (u32)k >> (8 * j) & 0xff;
-      if ((op == 0x2000 && x == 0xff) || (op != 0x2000 && x == 0)) continue;
+      if ((op == 0x2000 && x == 0xff) || (op != 0x2000 && x == 0))
+        continue;
       if (op == 0x2000 && x == 0) {
         mov(r, 1);
         continue;
@@ -328,7 +354,8 @@ struct AVREmitter : Emitter {
   }
   void addImm(u32 d, i64 k) {
     u32 v = (u32)k & 0xffff;
-    if (!v) return;
+    if (!v)
+      return;
     i32 s = (i16)v;
     if (d >= 12 && s > 0 && s < 64) {
       b16(0x9600 | (s & 0x30) << 2 | (d - 12) << 4 | (s & 15));
@@ -370,13 +397,16 @@ struct AVREmitter : Emitter {
     if (!y) {
       bool fits = q >= 0 && q + size - 1 <= 63;
       zAdd(base, fits ? 0 : q);
-      if (!fits) q = 0;
+      if (!fits)
+        q = 0;
     }
     for (u32 j = 0; j < size; j++) {
       u32 r = zero ? 1 : j ? hi(reg)
                            : lo(reg);
-      if (store) std_(y, (u32)q + j, r);
-      else ldd(r, y, (u32)q + j);
+      if (store)
+        std_(y, (u32)q + j, r);
+      else
+        ldd(r, y, (u32)q + j);
     }
   }
 
@@ -438,17 +468,20 @@ struct AVREmitter : Emitter {
           mov(lo(d), 1);
         } else {
           mov(lo(d), hi(d));
-          if (m.op == LSRI) mov(hi(d), 1);
+          if (m.op == LSRI)
+            mov(hi(d), 1);
           else {
             add(hi(d), hi(d));
             sbc(hi(d), hi(d));
           }
         }
-        for (n -= 8; n; n--) {
-          if (m.op == LSLI) add(hi(d), hi(d));
-          else if (m.op == LSRI) lsr(lo(d));
-          else asr(lo(d));
-        }
+        for (n -= 8; n; n--)
+          if (m.op == LSLI)
+            add(hi(d), hi(d));
+          else if (m.op == LSRI)
+            lsr(lo(d));
+          else
+            asr(lo(d));
         break;
       }
       for (; n; n--) {
@@ -456,8 +489,10 @@ struct AVREmitter : Emitter {
           add(lo(d), lo(d));
           adc(hi(d), hi(d));
         } else {
-          if (m.op == LSRI) lsr(hi(d));
-          else asr(hi(d));
+          if (m.op == LSRI)
+            lsr(hi(d));
+          else
+            asr(hi(d));
           ror(lo(d));
         }
       }
@@ -474,8 +509,10 @@ struct AVREmitter : Emitter {
         add(lo(d), lo(d));
         adc(hi(d), hi(d));
       } else {
-        if (m.op == LSR) lsr(hi(d));
-        else asr(hi(d));
+        if (m.op == LSR)
+          lsr(hi(d));
+        else
+          asr(hi(d));
         ror(lo(d));
       }
       dec(30);
@@ -526,7 +563,8 @@ struct AVREmitter : Emitter {
       }
       if (upper(d)) {
         ri8(0x3000, lo(d), l);  // cpi
-        if (!h) cpc(hi(d), 1);
+        if (!h)
+          cpc(hi(d), 1);
         else {
           ldi(31, h);
           cpc(hi(d), 31);
@@ -553,13 +591,17 @@ struct AVREmitter : Emitter {
         break;
       }
       br((u32)m.imm ^ 1, st == 1 ? 1 : 2);
-      if (st == 1) rjmp((i32)((dist - 4) >> 1));
-      else jmpTo(m.sym);
+      if (st == 1)
+        rjmp((i32)((dist - 4) >> 1));
+      else
+        jmpTo(m.sym);
       break;
     }
     case P_J:
-      if (st == 0) rjmp((i32)((dest(m) - here - 2) >> 1));
-      else jmpTo(m.sym);
+      if (st == 0)
+        rjmp((i32)((dest(m) - here - 2) >> 1));
+      else
+        jmpTo(m.sym);
       break;
     case LI: li(d, m.imm); break;
     case LA:
@@ -633,8 +675,10 @@ struct AVREmitter : Emitter {
         in(28, IO_SPL);
         in(29, IO_SPH);
       }
-      if (!F) break;
-      if (F < 64) b16((m.op == ENTER ? 0x9700 : 0x9600) | (F & 0x30) << 2 | 2 << 4 | (F & 15));  // sbiw/adiw r28
+      if (!F)
+        break;
+      if (F < 64)
+        b16((m.op == ENTER ? 0x9700 : 0x9600) | (F & 0x30) << 2 | 2 << 4 | (F & 15));  // sbiw/adiw r28
       else {
         u32 v = (u32)(m.op == ENTER ? F : -F) & 0xffff;
         ri8(0x5000, 28, v & 0xff);
@@ -738,7 +782,8 @@ void AVR::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u8* p = &o.text[r.off];
   if (r.kind == REL_CALL) {
     u64 k = S >> 1;
-    if (S & 1 || k >= 1u << 22) fatal("call relocation out of range");
+    if (S & 1 || k >= 1u << 22)
+      fatal("call relocation out of range");
     setN(p, getN(p, 2, false) | (k >> 17 & 31) << 4 | (k >> 16 & 1), 2, false);
     setN(p + 2, k & 0xffff, 2, false);
     return;
@@ -765,7 +810,8 @@ void AVR::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_AVR_CALL, R_AVR_16, R_AVR_LO8_LDI, _HI8_, _HH8_, _NEG and _PM forms
 void AVR::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   static const u32 types[] = {3, 4, 24, 25, 26, 21, 22, 28, 29};
-  if (r.skind == RS_LAYOUT) fatal("avr: objects with a startup stub are not supported yet");
+  if (r.skind == RS_LAYOUT)
+    fatal("avr: objects with a startup stub are not supported yet");
   out.push(ElfReloc{r.off, types[r.kind], 0, false});
 }
 
@@ -774,18 +820,26 @@ u64 AVR::addrWord(u64 S, u8 skind) { return (skind == RS_DATA ? S : S >> 1) & 0x
 const char* AVR::opName(u16 op) { return names[op]; }
 
 const char* AVR::regName(u32 r, char* buf) {
-  if (r == Y) snprintf(buf, 16, "Y");
-  else if (r == Z) snprintf(buf, 16, "Z");
-  else if (r == X) snprintf(buf, 16, "X");
-  else if (r < 16) snprintf(buf, 16, "r%u", lo(r));
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r == Y)
+    snprintf(buf, 16, "Y");
+  else if (r == Z)
+    snprintf(buf, 16, "Z");
+  else if (r == X)
+    snprintf(buf, 16, "X");
+  else if (r < 16)
+    snprintf(buf, 16, "r%u", lo(r));
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 AVR::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == JTAB) return SYM_BLOCK;
-  if (op == P_CALL || op == LAF) return SYM_FUNC;
-  if (op == LA) return SYM_DATA;
+  if (op == P_J || op == BCC || op == JTAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == LAF)
+    return SYM_FUNC;
+  if (op == LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

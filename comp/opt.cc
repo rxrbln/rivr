@@ -28,7 +28,8 @@ struct Opt {
   static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
 
   void kill(Inst* i) {
-    for (Inst* a : i->args) removeUser(a, i);
+    for (Inst* a : i->args)
+      removeUser(a, i);
     i->args.clear();
     i->dead = true;
     irEpoch++;
@@ -40,7 +41,8 @@ struct Opt {
   }
   // turns i into a constant in place, keeping its users and position
   void toConst(Inst* i, i64 v, u8 ty) {
-    for (Inst* a : i->args) removeUser(a, i);
+    for (Inst* a : i->args)
+      removeUser(a, i);
     i->args.clear();
     i->op = Op::Const;
     i->ty = ty;
@@ -112,7 +114,8 @@ struct Opt {
   // false outside its data
   bool rodata(u32 g, i64 off, u32 n, u64& v) {
     const Global& gl = M.globals[g];
-    if (gl.sect != Global::RODATA || off < 0 || (u64)off + n > gl.data.n || n > 8) return false;
+    if (gl.sect != Global::RODATA || off < 0 || (u64)off + n > gl.data.n || n > 8)
+      return false;
     v = 0;
     for (u32 k = 0; k < n; k++) {
       u64 b = gl.data[(u32)off + (M.bigEndian ? k : n - 1 - k)];
@@ -123,7 +126,8 @@ struct Opt {
   // a load of read-only data at a constant address is its value; of a
   // function's address in relocated read-only data (a vtable) the function
   bool foldLoad(Inst* i) {
-    if (i->vol) return false;
+    if (i->vol)
+      return false;
     i64 off;
     Inst* b = addrBase(i->args[0], off);
     u64 v;
@@ -134,19 +138,22 @@ struct Opt {
           if (r.func && !r.addend && (i64)r.off == off) {
             i->op = Op::Func;
             i->imm = r.index;
-            for (Inst* a : i->args) removeUser(a, i);
+            for (Inst* a : i->args)
+              removeUser(a, i);
             i->args.clear();
             i->size = 0;
             changed = true;
             return true;
           }
     }
-    if (b->op != Op::Global || !rodata((u32)b->imm, off, i->size, v)) return false;
+    if (b->op != Op::Global || !rodata((u32)b->imm, off, i->size, v))
+      return false;
     if (isFloatTy(i->ty)) {
       toConst(i, (i64)v, i->ty);
       return true;
     }
-    if (i->ty != IT_W) return false;
+    if (i->ty != IT_W)
+      return false;
     toConst(i, extConst((i64)v, i->size * 8, i->sign), IT_W);
     return true;
   }
@@ -156,7 +163,8 @@ struct Opt {
   // value, W if unknown (depth limited like LLVM's computeKnownBits)
   u32 width(Inst* x, u32 depth = 6) {
     u32 W = M.wordBits;
-    if (x->ty != IT_W) return W;
+    if (x->ty != IT_W)
+      return W;
     auto bitsOf = [](u64 v) { u32 n = 0; while (v) { v >>= 1; n++; } return n; };
     auto arg = [&](u32 k) { return depth ? width(x->args[k], depth - 1) : W; };
     auto cap = [&](u32 n) { return n < W ? n : W; };
@@ -192,7 +200,8 @@ struct Opt {
       }
       return W;
     case Op::Shl:
-      if (isC(x->args[1]) && (u64)x->args[1]->imm < W) return cap(arg(0) + (u32)x->args[1]->imm);
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
+        return cap(arg(0) + (u32)x->args[1]->imm);
       return W;
     case Op::DivU: return arg(0);
     case Op::Load:
@@ -202,7 +211,8 @@ struct Opt {
       for (Inst* a : x->args)
         if (a != x) {
           u32 w = depth ? width(a, depth - 1) : W;
-          if (w > n) n = w;
+          if (w > n)
+            n = w;
         }
       return n;
     }
@@ -213,7 +223,8 @@ struct Opt {
   // operations the known bits make redundant: masks keeping every possible
   // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
   bool knownBits(Inst* i) {
-    if (i->ty != IT_W) return false;
+    if (i->ty != IT_W)
+      return false;
     switch (i->op) {
     case Op::And:
       for (u32 k = 0; k < 2; k++) {
@@ -239,7 +250,8 @@ struct Opt {
     case Op::Eq:
     case Op::Ne: {
       Inst *a = i->args[0], *b = i->args[1];
-      if (isC(a)) std::swap(a, b);
+      if (isC(a))
+        std::swap(a, b);
       if (a->ty == IT_W && isK(b, i->op == Op::Eq ? 1 : 0) && width(a) <= 1) {
         replace(i, a);
         return true;
@@ -252,7 +264,8 @@ struct Opt {
 
   bool simplifyInst(Inst* i) {
     i64 r;
-    if (knownBits(i)) return true;
+    if (knownBits(i))
+      return true;
     // a select on a constant, or of one value, is that value
     if (i->op == Op::Select) {
       Inst* c = i->args[0];
@@ -277,7 +290,8 @@ struct Opt {
       }
       return false;
     }
-    if (i->op == Op::Load) return foldLoad(i);
+    if (i->op == Op::Load)
+      return foldLoad(i);
     // a call of a known function is direct (the types match, so the convention)
     if (i->op == Op::CallInd && i->args[0]->op == Op::Func) {
       Inst* t = i->args[0];
@@ -288,14 +302,17 @@ struct Opt {
       return true;
     }
     // lane masks are no scalar truth values
-    if (isVecTy(i->ty) && isCmp(i->op)) return false;
+    if (isVecTy(i->ty) && isCmp(i->op))
+      return false;
     if (binary(i->op)) {
       Inst *a = i->args[0], *b = i->args[1];
       u8 rty = isCmp(i->op) || isFCmp(i->op) ? (u8)IT_W : i->ty;
       Simplified s;
       if (simplifyBinary(i->op, a, b, M.wordBits, s, (u32)i->imm)) {
-        if (s.value) replace(i, s.value);
-        else toConst(i, s.k, rty);
+        if (s.value)
+          replace(i, s.value);
+        else
+          toConst(i, s.k, rty);
         return true;
       }
       // constants of commutative operations on the right, where the rules look
@@ -359,8 +376,10 @@ struct Opt {
     if (i->op == Op::Phi) {
       Inst* same = nullptr;
       for (Inst* a : i->args) {
-        if (a == i || a == same) continue;
-        if (same) return false;
+        if (a == i || a == same)
+          continue;
+        if (same)
+          return false;
         same = a;
       }
       if (same) {
@@ -377,7 +396,8 @@ struct Opt {
       for (Block* b : f->blocks)
         for (u32 k = 0; k < b->insts.n; k++) {
           Inst* i = b->insts[k];
-          if (!i->dead && simplifyInst(i)) again = true;
+          if (!i->dead && simplifyInst(i))
+            again = true;
         }
     }
   }
@@ -390,7 +410,8 @@ struct Opt {
         foldSwitch(b, t);
         continue;
       }
-      if (!t || t->op != Op::CondBr) continue;
+      if (!t || t->op != Op::CondBr)
+        continue;
       Inst* c = t->args[0];
       Block *keep, *drop;
       if (t->tgt[0] == t->tgt[1]) {
@@ -399,7 +420,8 @@ struct Opt {
       } else if (isC(c)) {
         keep = c->imm ? t->tgt[0] : t->tgt[1];
         drop = c->imm ? t->tgt[1] : t->tgt[0];
-      } else continue;
+      } else
+        continue;
       removeEdge(b, drop);
       removeUser(c, t);
       t->args.clear();
@@ -413,15 +435,20 @@ struct Opt {
   // a switch on a constant, or with one target, is a jump
   void foldSwitch(Block* b, Inst* t) {
     Block* keep = nullptr;
-    if (isC(t->args[0])) keep = decided(t, t->args[0]->imm);
+    if (isC(t->args[0]))
+      keep = decided(t, t->args[0]->imm);
     else {
       bool one = true;
-      for (Block* s : b->succs) one &= s == b->succs[0];
-      if (one) keep = b->succs[0];
+      for (Block* s : b->succs)
+        one &= s == b->succs[0];
+      if (one)
+        keep = b->succs[0];
     }
-    if (!keep) return;
+    if (!keep)
+      return;
     Vec<Block*> ss;
-    for (Block* s : b->succs) ss.push(s);
+    for (Block* s : b->succs)
+      ss.push(s);
     bool kept = false;
     for (Block* s : ss) {
       if (s == keep && !kept) {
@@ -430,7 +457,8 @@ struct Opt {
       }
       removeEdge(b, s);
     }
-    for (Inst* a : t->args) removeUser(a, t);
+    for (Inst* a : t->args)
+      removeUser(a, t);
     t->args.clear();
     t->op = Op::Br;
     t->tgt[0] = keep;
@@ -450,9 +478,11 @@ struct Opt {
   // s's operations if it is a side from B to J that may run unconditionally
   bool side(Block* s, Block* B, Block* J, u32& cost) {
     Inst* t = s->term();
-    if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J) return false;
+    if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
+      return false;
     for (Inst* i : s->insts) {
-      if (i->dead || i == t || i->op == Op::DbgValue || isC(i)) continue;
+      if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
+        continue;
       if (i->op == Op::Phi || !isPure(i->op) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
         return false;
@@ -461,7 +491,8 @@ struct Opt {
   }
   void hoist(Block* s, Block* B) {
     for (Inst* i : s->insts) {
-      if (i->dead || i == s->term()) continue;
+      if (i->dead || i == s->term())
+        continue;
       // markers of one path describe values the other does not have
       if (i->op == Op::DbgValue) {
         kill(i);
@@ -477,7 +508,8 @@ struct Opt {
   void ifConvert() {
     for (Block* B : f->blocks) {
       Inst* t = B->term();
-      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1]) continue;
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+        continue;
       Block *s0 = t->tgt[0], *s1 = t->tgt[1], *J = nullptr;
       u32 cost = 0, cost1 = 0;
       bool h0 = false, h1 = false;
@@ -485,19 +517,23 @@ struct Opt {
       if (j0 && j1 && j0->op == Op::Br && j1->op == Op::Br && j0->tgt[0] == j1->tgt[0]) {
         J = j0->tgt[0];
         h0 = h1 = true;
-        if (!side(s0, B, J, cost) || !side(s1, B, J, cost1)) continue;
+        if (!side(s0, B, J, cost) || !side(s1, B, J, cost1))
+          continue;
       } else if (j0 && j0->op == Op::Br && j0->tgt[0] == s1) {
         J = s1;
         h0 = true;
-        if (!side(s0, B, J, cost)) continue;
+        if (!side(s0, B, J, cost))
+          continue;
       } else if (j1 && j1->op == Op::Br && j1->tgt[0] == s0) {
         J = s0;
         h1 = true;
-        if (!side(s1, B, J, cost)) continue;
+        if (!side(s1, B, J, cost))
+          continue;
       } else {
         continue;
       }
-      if (J == B || J->preds.n != 2) continue;
+      if (J == B || J->preds.n != 2)
+        continue;
       Block *p0 = h0 ? s0 : B, *p1 = h1 ? s1 : B;
       u32 k0 = J->preds[0] == p0 ? 0 : 1;
       bool ok = J->preds[k0] == p0 && J->preds[1 - k0] == p1, phis = false;
@@ -506,12 +542,16 @@ struct Opt {
           phis = true;
           ok &= p->ty == IT_W;
         }
-      if (!ok || !phis) continue;
-      if (h0) hoist(s0, B);
-      if (h1) hoist(s1, B);
+      if (!ok || !phis)
+        continue;
+      if (h0)
+        hoist(s0, B);
+      if (h1)
+        hoist(s1, B);
       Inst* c = t->args[0];
       for (Inst* p : J->insts) {
-        if (p->dead || p->op != Op::Phi) continue;
+        if (p->dead || p->op != Op::Phi)
+          continue;
         Inst* sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
         addArg(sel, c);
         addArg(sel, p->args[k0]);
@@ -519,9 +559,12 @@ struct Opt {
         replace(p, sel);
       }
       // B jumps to J, the sides are left unreachable
-      if (h0) removeEdge(s0, J);
-      if (h1) removeEdge(s1, J);
-      while (B->succs.n) removeEdge(B, B->succs[0]);
+      if (h0)
+        removeEdge(s0, J);
+      if (h1)
+        removeEdge(s1, J);
+      while (B->succs.n)
+        removeEdge(B, B->succs[0]);
       removeUser(c, t);
       t->args.clear();
       t->op = Op::Br;
@@ -549,22 +592,26 @@ struct Opt {
   // the values of x where compare c holds, x a value plus a constant; false
   // for an empty set or another condition
   bool condSet(Inst* c, Inst*& x, Ival& s) {
-    if (!isCmp(c->op) || c->imm || c->args[0]->ty != IT_W) return false;
+    if (!isCmp(c->op) || c->imm || c->args[0]->ty != IT_W)
+      return false;
     u64 m = wmask(), smin = (m >> 1) + 1, smax = m >> 1;
     bool left = isC(c->args[1]);
-    if (!left && !isC(c->args[0])) return false;
+    if (!left && !isC(c->args[0]))
+      return false;
     Inst* v = c->args[left ? 0 : 1];
     u64 k = (u64)c->args[left ? 1 : 0]->imm & m;
     switch (c->op) {
     case Op::Eq: s = Ival{k, 0}; break;
     case Op::Ne: s = Ival{(k + 1) & m, m - 1}; break;
     case Op::LtU:
-      if (left ? !k : k == m) return false;
+      if (left ? !k : k == m)
+        return false;
       s = left ? Ival{0, k - 1} : Ival{(k + 1) & m, m - k - 1};
       break;
     case Op::LeU: s = left ? Ival{0, k} : Ival{k, m - k}; break;
     case Op::LtS:
-      if (left ? k == smin : k == smax) return false;
+      if (left ? k == smin : k == smax)
+        return false;
       s = left ? Ival{smin, (k - 1 - smin) & m} : Ival{(k + 1) & m, (smax - k - 1) & m};
       break;
     case Op::LeS: s = left ? Ival{smin, (k - smin) & m} : Ival{k, (smax - k) & m}; break;
@@ -587,7 +634,8 @@ struct Opt {
     u64 m = wmask();
     for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
       u64 d = (b.lo - a.lo) & m;
-      if (a.len != m && d > a.len + 1) continue;
+      if (a.len != m && d > a.len + 1)
+        continue;
       // b's end as an offset from a.lo, at most m
       u64 e = b.len > m - d ? m : d + b.len;
       u = Ival{a.lo, e > a.len ? e : a.len};
@@ -606,9 +654,12 @@ struct Opt {
       addArg(i, b);
       return i;
     };
-    if (!s.len) return op(Op::Eq, x, k(s.lo));
-    if (!s.lo) return op(Op::LeU, x, k(s.len));
-    if (s.lo + s.len == m) return op(Op::LeU, k(s.lo), x);
+    if (!s.len)
+      return op(Op::Eq, x, k(s.lo));
+    if (!s.lo)
+      return op(Op::LeU, x, k(s.len));
+    if (s.lo + s.len == m)
+      return op(Op::LeU, k(s.lo), x);
     return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), k(s.len));
   }
   // a set of words as sorted intervals [lo, hi], disjoint and not adjacent
@@ -623,20 +674,24 @@ struct Opt {
       return;
     }
     u64 hi = (s.lo + s.len) & m;
-    if (hi >= s.lo) r.push(Range{s.lo, hi});
+    if (hi >= s.lo)
+      r.push(Range{s.lo, hi});
     else {
       r.push(Range{0, hi});
       r.push(Range{s.lo, m});
     }
   }
   void uniteRanges(Vec<Range>& a, const Vec<Range>& b) {
-    for (const Range& x : b) a.push(x);
+    for (const Range& x : b)
+      a.push(x);
     msort(a, [](const Range& x, const Range& y) { return x.lo < y.lo; });
     u32 k = 0;
     for (u32 i = 0; i < a.n; i++) {
       if (k && (a[k - 1].hi == wmask() || a[i].lo <= a[k - 1].hi + 1)) {
-        if (a[i].hi > a[k - 1].hi) a[k - 1].hi = a[i].hi;
-      } else a[k++] = a[i];
+        if (a[i].hi > a[k - 1].hi)
+          a[k - 1].hi = a[i].hi;
+      } else
+        a[k++] = a[i];
     }
     a.resize(k);
   }
@@ -644,8 +699,10 @@ struct Opt {
     u64 m = wmask(), next = 0;
     c.clear();
     for (const Range& x : a) {
-      if (x.lo > next) c.push(Range{next, x.lo - 1});
-      if (x.hi == m) return;
+      if (x.lo > next)
+        c.push(Range{next, x.lo - 1});
+      if (x.hi == m)
+        return;
       next = x.hi + 1;
     }
     c.push(Range{next, m});
@@ -702,7 +759,8 @@ struct Opt {
   // one test before A's terminator: an interval, or a pair
   // (x - lo) & ~d == 0, x & ~d == lo where lo lacks d
   Inst* emitTest(Block* A, Inst* x, const Test& te) {
-    if (!te.d) return inSet(A, x, te.iv);
+    if (!te.d)
+      return inSet(A, x, te.iv);
     u64 lo = te.iv.lo, d = te.d;
     Inst* v = x;
     if (lo & d) {
@@ -728,49 +786,63 @@ struct Opt {
       Block* A = f->blocks[ai];
       Inst* ta = A->term();
       // blocks a merge left without a way in keep their branches until cleanup
-      if ((A != f->blocks[0] && !A->preds.n) || !ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1]) continue;
+      if ((A != f->blocks[0] && !A->preds.n) || !ta || ta->op != Op::CondBr || ta->tgt[0] == ta->tgt[1])
+        continue;
       for (u32 bi = 0; bi < 2; bi++) {
         Block* O = ta->tgt[1 - bi];
         Inst* x;
         Ival p;
-        if (!condSet(ta->args[0], x, p) || isC(x) || p.len == m) continue;
+        if (!condSet(ta->args[0], x, p) || isC(x) || p.len == m)
+          continue;
         toRanges(bi == 0 ? complement(p) : p, cur);
         u32 ka = 0;
-        while (ka < O->preds.n && O->preds[ka] != A) ka++;
-        if (ka == O->preds.n) continue;
+        while (ka < O->preds.n && O->preds[ka] != A)
+          ka++;
+        if (ka == O->preds.n)
+          continue;
         chain.clear();
         finals.clear();
         sets.clear();
         for (Block *prev = A, *b = ta->tgt[bi];;) {
           Inst* tb = b->term();
-          if (b == A || b->preds.n != 1 || b->preds[0] != prev || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1]) break;
+          if (b == A || b->preds.n != 1 || b->preds[0] != prev || !tb || tb->op != Op::CondBr || tb->tgt[0] == tb->tgt[1])
+            break;
           u32 oi = tb->tgt[0] == O ? 0 : tb->tgt[1] == O ? 1
                                                          : 2;
-          if (oi == 2) break;
+          if (oi == 2)
+            break;
           Block* F = tb->tgt[1 - oi];
           bool dup = F == b || F == A;
-          for (Block* c : chain) dup |= F == c;
+          for (Block* c : chain)
+            dup |= F == c;
           Inst* c2 = tb->args[0];
           u32 uses = 0;
-          for (Inst* u2 : c2->users) uses += u2->op != Op::DbgValue;
+          for (Inst* u2 : c2->users)
+            uses += u2->op != Op::DbgValue;
           bool only = !dup && c2->bb == b && uses == 1;
-          for (Inst* i : b->insts) only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
+          for (Inst* i : b->insts)
+            only &= i->dead || i == tb || i == c2 || isC(i) || i->op == Op::DbgValue;
           Inst* x2;
           Ival qi;
-          if (!only || !condSet(c2, x2, qi) || x2 != x || qi.len == m) break;
+          if (!only || !condSet(c2, x2, qi) || x2 != x || qi.len == m)
+            break;
           // O's phis take the same value from A and from b
           u32 kb = 0;
-          while (O->preds[kb] != b) kb++;
+          while (O->preds[kb] != b)
+            kb++;
           bool same = true;
           for (Inst* i : O->insts)
-            if (!i->dead && i->op == Op::Phi) same &= i->args[ka] == i->args[kb];
-          if (!same) break;
+            if (!i->dead && i->op == Op::Phi)
+              same &= i->args[ka] == i->args[kb];
+          if (!same)
+            break;
           toRanges(oi == 1 ? complement(qi) : qi, q);
           uniteRanges(cur, q);
           chain.push(b);
           finals.push(F);
           sets.add();
-          for (Range& r : cur) sets.back().push(r);
+          for (Range& r : cur)
+            sets.back().push(r);
           prev = b;
           b = F;
         }
@@ -778,7 +850,8 @@ struct Opt {
         u32 best = 0, saved = 0;
         bool toO = true;
         for (u32 n = chain.n; n > 0; n--) {
-          if (sets[n - 1].n == 1 && sets[n - 1][0].lo == 0 && sets[n - 1][0].hi == m) continue;
+          if (sets[n - 1].n == 1 && sets[n - 1][0].lo == 0 && sets[n - 1][0].hi == m)
+            continue;
           complementRanges(sets[n - 1], neg);
           testsOf(sets[n - 1], ts);
           testsOf(neg, tn);
@@ -788,7 +861,8 @@ struct Opt {
             best = n;
           }
         }
-        if (!best) continue;
+        if (!best)
+          continue;
         u32 n = best;
         complementRanges(sets[n - 1], neg);
         testsOf(sets[n - 1], ts);
@@ -806,10 +880,12 @@ struct Opt {
         // what T and E's phis take: O's from A, F's from the last block
         // (its constants made in A)
         u32 kf = 0;
-        while (F->preds[kf] != last) kf++;
+        while (F->preds[kf] != last)
+          kf++;
         Vec<Inst*> vo, vf;
         for (Inst* i : O->insts)
-          if (!i->dead && i->op == Op::Phi) vo.push(i->args[ka]);
+          if (!i->dead && i->op == Op::Phi)
+            vo.push(i->args[ka]);
         for (Inst* i : F->insts)
           if (!i->dead && i->op == Op::Phi) {
             Inst* v = i->args[kf];
@@ -819,10 +895,13 @@ struct Opt {
         // the chain is left without a way in
         for (u32 k = 0; k < n; k++)
           for (Inst* i : chain[k]->insts)
-            if (!i->dead && i->op == Op::DbgValue) kill(i);
-        for (u32 k = 0; k < n; k++) removeEdge(chain[k], O);
+            if (!i->dead && i->op == Op::DbgValue)
+              kill(i);
+        for (u32 k = 0; k < n; k++)
+          removeEdge(chain[k], O);
         removeEdge(last, F);
-        for (u32 k = n; k-- > 1;) removeEdge(chain[k - 1], chain[k]);
+        for (u32 k = n; k-- > 1;)
+          removeEdge(chain[k - 1], chain[k]);
         removeEdge(A, chain[0]);
         removeEdge(A, O);
         removeUser(ta->args[0], ta);
@@ -834,7 +913,8 @@ struct Opt {
           to->preds.push(from);
           u32 j = 0;
           for (Inst* i : to->insts)
-            if (!i->dead && i->op == Op::Phi) addArg(i, vals[j++]);
+            if (!i->dead && i->op == Op::Phi)
+              addArg(i, vals[j++]);
         };
         Block* b = A;
         for (u32 k = 0; k < tests.n; k++) {
@@ -873,11 +953,14 @@ struct Opt {
     for (Block* b : f->blocks) {
       for (;;) {
         Inst* t = b->term();
-        if (!t || t->op != Op::Br) break;
+        if (!t || t->op != Op::Br)
+          break;
         Block* s = t->tgt[0];
-        if (s == b || s == f->blocks[0] || s->preds.n != 1) break;
+        if (s == b || s == f->blocks[0] || s->preds.n != 1)
+          break;
         for (Inst* p : s->insts)
-          if (p->op == Op::Phi && !p->dead) replace(p, p->args[0]);
+          if (p->op == Op::Phi && !p->dead)
+            replace(p, p->args[0]);
         b->insts.pop();
         t->dead = true;
         irEpoch++;
@@ -891,7 +974,8 @@ struct Opt {
         for (Block* x : s->succs) {
           b->succs.push(x);
           for (Block*& p : x->preds)
-            if (p == s) p = b;
+            if (p == s)
+              p = b;
         }
         s->succs.clear();
         s->preds.clear();
@@ -905,22 +989,30 @@ struct Opt {
   void forward() {
     for (Block* X : f->blocks) {
       Inst* t = X->term();
-      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n) continue;
+      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n)
+        continue;
       Block* S = t->tgt[0];
-      if (S == X) continue;
+      if (S == X)
+        continue;
       bool empty = true;
-      for (Inst* i : X->insts) empty &= i->dead || i == t || i->op == Op::DbgValue;
-      if (!empty) continue;
+      for (Inst* i : X->insts)
+        empty &= i->dead || i == t || i->op == Op::DbgValue;
+      if (!empty)
+        continue;
       u32 xs = 0;
-      while (S->preds[xs] != X) xs++;
+      while (S->preds[xs] != X)
+        xs++;
       bool phis = false;
-      for (Inst* i : S->insts) phis |= !i->dead && i->op == Op::Phi;
+      for (Inst* i : S->insts)
+        phis |= !i->dead && i->op == Op::Phi;
       for (u32 k = X->preds.n; k-- > 0;) {
         Block* p = X->preds[k];
         // a predecessor of S already would need two values in S's phis
         bool already = false;
-        for (Block* q : S->preds) already |= q == p;
-        if (already && phis) continue;
+        for (Block* q : S->preds)
+          already |= q == p;
+        if (already && phis)
+          continue;
         Inst* pt = p->term();
         for (u32 q = 0; q < 2; q++)
           if (pt->tgt[q] == X) {
@@ -935,13 +1027,15 @@ struct Opt {
         X->preds.erase(k);
         S->preds.push(p);
         for (Inst* i : S->insts)
-          if (!i->dead && i->op == Op::Phi) addArg(i, i->args[xs]);
+          if (!i->dead && i->op == Op::Phi)
+            addArg(i, i->args[xs]);
         changed = true;
       }
       // unreachable now, irCleanup removes it and its phi operands
       if (!X->preds.n)
         for (Inst* i : X->insts)
-          if (i->op == Op::DbgValue && !i->dead) kill(i);
+          if (i->op == Op::DbgValue && !i->dead)
+            kill(i);
     }
   }
 
@@ -957,7 +1051,8 @@ struct Opt {
     kids.clear();
     kids.resize(nb);
     for (Block* b : rpo)
-      if (b->id && idom[b->id] >= 0) kids[idom[b->id]].push(b);
+      if (b->id && idom[b->id] >= 0)
+        kids[idom[b->id]].push(b);
   }
 
   // chained hash table, scopes undo their insertions in LIFO order
@@ -975,7 +1070,8 @@ struct Opt {
     u32 mark = ents.n;
     u32 mask = heads.n - 1;
     for (Inst* i : b->insts) {
-      if (!numberable(i)) continue;
+      if (!numberable(i))
+        continue;
       u64 h = valueHash(i);
       Inst* found = nullptr;
       for (i32 e = heads[h & mask]; e >= 0; e = ents[e].next)
@@ -990,7 +1086,8 @@ struct Opt {
       ents.push(Entry{h, i, heads[h & mask]});
       heads[h & mask] = (i32)ents.n - 1;
     }
-    for (Block* k : kids[b->id]) cseBlock(k);
+    for (Block* k : kids[b->id])
+      cseBlock(k);
     while (ents.n > mark) {
       heads[ents.back().h & mask] = ents.back().next;
       ents.pop();
@@ -1000,7 +1097,8 @@ struct Opt {
   void cse() {
     dominators();
     u32 n = 64;
-    while (n < f->nextId) n *= 2;
+    while (n < f->nextId)
+      n *= 2;
     heads.clear();
     heads.resize(n);
     heads.fill(-1);
@@ -1010,8 +1108,10 @@ struct Opt {
 
   bool dominates(Block* a, Block* b) {
     for (i32 x = (i32)b->id;; x = idom[x]) {
-      if (x == (i32)a->id) return true;
-      if (x <= 0 || idom[x] < 0 || idom[x] == x) return x == (i32)a->id;
+      if (x == (i32)a->id)
+        return true;
+      if (x <= 0 || idom[x] < 0 || idom[x] == x)
+        return x == (i32)a->id;
     }
   }
 
@@ -1030,7 +1130,8 @@ struct Opt {
     Inst* dead = nullptr;  // the value in blocks left unreachable, if any
     Repair(Opt& op, u8 t) : o(op), ty(t) {
       u32 n = o.f->blocks.n;
-      for (u32 k = 0; k < n; k++) o.f->blocks[k]->id = k;
+      for (u32 k = 0; k < n; k++)
+        o.f->blocks[k]->id = k;
       end.resize(n);
       phi.resize(n);
       def.resize(n);
@@ -1054,9 +1155,12 @@ struct Opt {
         at = p;
       }
       if (!v && !at->preds.n) {
-        if (dead && at != o.f->blocks[0]) v = dead;
-        else if (!none) fatal("internal: SSA repair without a reaching definition");
-        else v = none;
+        if (dead && at != o.f->blocks[0])
+          v = dead;
+        else if (!none)
+          fatal("internal: SSA repair without a reaching definition");
+        else
+          v = none;
       }
       if (!v) {
         if (!phi[at->id]) {
@@ -1068,32 +1172,43 @@ struct Opt {
           x->loc = at->insts.n ? at->insts[0]->loc : Loc();
           at->insts.insert(0, x);
           phi[at->id] = x;
-          if (!def[at->id]) end[at->id] = x;
-          for (Block* p : at->preds) addArg(x, atEnd(p));
+          if (!def[at->id])
+            end[at->id] = x;
+          for (Block* p : at->preds)
+            addArg(x, atEnd(p));
         }
         v = phi[at->id];
       }
-      for (Block* c : chain) end[c->id] = v;
-      if (at != b && !def[b->id] && b->preds.n == 1) end[b->id] = v;
+      for (Block* c : chain)
+        end[c->id] = v;
+      if (at != b && !def[b->id] && b->preds.n == 1)
+        end[b->id] = v;
       return v;
     }
     // the uses of v outside the defining blocks and the blocks in skip
     void rewrite(Inst* v, const Vec<u8>* skip = nullptr) {
       Vec<Inst*> us;
       for (Inst* u : v->users)
-        if (!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id]) us.push(u);
+        if (!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id])
+          us.push(u);
       for (Inst* u : us) {
-        if (u->dead || u->op == Op::Phi) continue;
-        if (def[u->bb->id]) continue;
+        if (u->dead || u->op == Op::Phi)
+          continue;
+        if (def[u->bb->id])
+          continue;
         Inst* r = atEntry(u->bb);
-        if (r != v) o.swapArg(u, v, r);
+        if (r != v)
+          o.swapArg(u, v, r);
       }
       for (Inst* u : us) {
-        if (u->dead || u->op != Op::Phi || phi[u->bb->id] == u) continue;
+        if (u->dead || u->op != Op::Phi || phi[u->bb->id] == u)
+          continue;
         for (u32 k = 0; k < u->args.n; k++) {
-          if (u->args[k] != v) continue;
+          if (u->args[k] != v)
+            continue;
           Inst* r = atEnd(u->bb->preds[k]);
-          if (r != v) o.setArg(u, k, r);
+          if (r != v)
+            o.setArg(u, k, r);
         }
       }
     }
@@ -1101,7 +1216,8 @@ struct Opt {
   // every operand v of u becomes r
   void swapArg(Inst* u, Inst* v, Inst* r) {
     for (u32 k = 0; k < u->args.n; k++)
-      if (u->args[k] == v) setArg(u, k, r);
+      if (u->args[k] == v)
+        setArg(u, k, r);
   }
 
   // --- jump threading ---
@@ -1116,7 +1232,8 @@ struct Opt {
       v = x->imm;
       return true;
     }
-    if (x->bb != T || depth > 4) return false;
+    if (x->bb != T || depth > 4)
+      return false;
     if (x->op == Op::Phi) {
       Inst* a = x->args[k];
       if (isC(a) && !isFloatTy(a->ty)) {
@@ -1131,7 +1248,8 @@ struct Opt {
       }
       return false;
     }
-    if (!binary(x->op) || x->op == Op::RotL || x->op == Op::RotR || isFloatTy(x->args[0]->ty)) return false;
+    if (!binary(x->op) || x->op == Op::RotL || x->op == Op::RotR || isFloatTy(x->args[0]->ty))
+      return false;
     i64 a, b;
     bool ea, eb;
     if (!edgeValue(T, k, x->args[0], a, ea, depth + 1) || !edgeValue(T, k, x->args[1], b, eb, depth + 1) || !ea || !eb)
@@ -1148,25 +1266,31 @@ struct Opt {
     for (u32 bi = 0; bi < f->blocks.n; bi++) {
       Block* T = f->blocks[bi];
       Inst* t = T->term();
-      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0]) continue;
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0])
+        continue;
       bool ok = true, header = false;
       u32 ops = 0;
       for (Inst* i : T->insts) {
-        if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue) continue;
+        if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
+          continue;
         if (!numberable(i) || ++ops > 4) {
           ok = false;
           break;
         }
       }
-      for (Block* p : T->preds) header |= order[p->id] >= 0 && dominates(T, p);
-      if (!ok || header) continue;
+      for (Block* p : T->preds)
+        header |= order[p->id] >= 0 && dominates(T, p);
+      if (!ok || header)
+        continue;
       for (u32 k = T->preds.n; k-- > 0;) {
         Block* p = T->preds[k];
         Inst* pt = p->term();
-        if (!pt || pt->tgt[0] == pt->tgt[1] || p == T) continue;
+        if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+          continue;
         i64 v;
         bool exact;
-        if (!edgeValue(T, k, t->args[0], v, exact, 0)) continue;
+        if (!edgeValue(T, k, t->args[0], v, exact, 0))
+          continue;
         threadEdge(T, k, t->tgt[v ? 0 : 1]);
         dominators();
         changed = true;
@@ -1181,10 +1305,12 @@ struct Opt {
     Vec<Inst*> map, vals;
     map.resize(f->nextId);
     for (Inst* i : T->insts)
-      if (!i->dead && i->op == Op::Phi) map[i->id] = i->args[k];
+      if (!i->dead && i->op == Op::Phi)
+        map[i->id] = i->args[k];
     auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] && a->bb == T ? map[a->id] : a; };
     for (Inst* i : T->insts) {
-      if (i->dead || i->op == Op::Phi || i == T->term()) continue;
+      if (i->dead || i->op == Op::Phi || i == T->term())
+        continue;
       Inst* c = M.A.make<Inst>();
       c->op = i->op;
       c->ty = i->ty;
@@ -1195,7 +1321,8 @@ struct Opt {
       c->loc = i->loc;
       c->id = f->nextId++;
       c->bb = Tp;
-      for (Inst* a : i->args) addArg(c, mapped(a));
+      for (Inst* a : i->args)
+        addArg(c, mapped(a));
       Tp->insts.push(c);
       map.resize(f->nextId);
       map[i->id] = c;
@@ -1210,22 +1337,28 @@ struct Opt {
     Tp->insts.push(j);
     // S's phis take the values that came from T
     u32 ts = 0;
-    while (S->preds[ts] != T) ts++;
+    while (S->preds[ts] != T)
+      ts++;
     for (Inst* x : S->insts)
-      if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[ts]));
+      if (!x->dead && x->op == Op::Phi)
+        addArg(x, mapped(x->args[ts]));
     S->preds.push(Tp);
     Tp->succs.push(S);
     // p's edge moves from T to Tp
     moveEdge(p, T, Tp);
     u32 at = 0;
-    while (f->blocks[at] != p) at++;
+    while (f->blocks[at] != p)
+      at++;
     f->blocks.insert(at + 1, Tp);
     // T's values now also come from Tp
     for (Inst* i : T->insts) {
-      if (i->dead || i == T->term() || !map[i->id]) continue;
+      if (i->dead || i == T->term() || !map[i->id])
+        continue;
       bool outside = false;
-      for (Inst* u : i->users) outside |= u->bb != T;
-      if (!outside) continue;
+      for (Inst* u : i->users)
+        outside |= u->bb != T;
+      if (!outside)
+        continue;
       Repair r(*this, i->ty);
       r.define(T, i);
       r.define(Tp, map[i->id]);
@@ -1253,13 +1386,16 @@ struct Opt {
     case Op::Arg:
       return x->size && x->size * 8u <= b && (x->sign == sign || (!x->sign && sign && x->size * 8u < b));
     case Op::Const:
-      if (isFloatTy(x->ty)) return false;
+      if (isFloatTy(x->ty))
+        return false;
       return sign ? b >= 64 || (x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)))
                   : x->imm >= 0 && (b >= 63 || x->imm < (1ll << b));
     case Op::Phi: {
       for (const ExtStep& e : extPath)
-        if (e.x == x && e.b == b && e.sign == sign) return true;
-      if (!depth) return false;
+        if (e.x == x && e.b == b && e.sign == sign)
+          return true;
+      if (!depth)
+        return false;
       extPath.push(ExtStep{x, b, sign});
       bool ok = true;
       for (Inst* a : x->args)
@@ -1282,9 +1418,11 @@ struct Opt {
   bool guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
     for (i32 d = (i32)x->bb->id; d > 0 && idom[d] >= 0 && idom[d] != d; d = idom[d]) {
       Block* D = f->blocks[(u32)d];
-      if (D->preds.n != 1) continue;
+      if (D->preds.n != 1)
+        continue;
       Inst* t = D->preds[0]->term();
-      if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign)) return true;
+      if (t && t->op == Op::CondBr && t->tgt[0] == D && t->tgt[1] != D && below(t->args[0], p, b, sign))
+        return true;
     }
     return false;
   }
@@ -1295,9 +1433,12 @@ struct Opt {
     Block *to = blk, *p = blk->preds[k];
     for (u32 d = 0; d < 8; d++) {
       Inst* t = p->term();
-      if (!t) return false;
-      if (t->op == Op::CondBr) return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
-      if (t->op != Op::Br || p->preds.n != 1) return false;
+      if (!t)
+        return false;
+      if (t->op == Op::CondBr)
+        return t->tgt[0] == to && t->tgt[1] != to && below(t->args[0], v, b, sign);
+      if (t->op != Op::Br || p->preds.n != 1)
+        return false;
       to = p;
       p = p->preds[0];
     }
@@ -1308,19 +1449,24 @@ struct Opt {
   // such an n (x itself, or its extension, by induction). Then p is below
   // the largest b-bit value, which x is at most.
   bool fitsIncrement(Inst* x, u32 b, bool sign, u32 depth) {
-    if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1)) return false;
+    if (x->op != Op::Add || x->ty != IT_W || !isK(x->args[1], 1))
+      return false;
     Inst* p = x->args[0];
     auto own = [&](Inst* v) { return v == x || ((v->op == Op::SExt || v->op == Op::ZExt) && v->args[0] == x && v->imm == b); };
     if (p->op == Op::Phi) {
       for (Inst* a : p->args)
-        if (a != p && !own(a) && !extendedFrom(a, b, sign, depth)) return false;
+        if (a != p && !own(a) && !extendedFrom(a, b, sign, depth))
+          return false;
     } else if (!extendedFrom(p, b, sign, depth)) {
       return false;
     }
-    if (guardedBelow(x, p, b, sign)) return true;
-    if (p->op != Op::Phi || p->args.n != p->bb->preds.n) return false;
+    if (guardedBelow(x, p, b, sign))
+      return true;
+    if (p->op != Op::Phi || p->args.n != p->bb->preds.n)
+      return false;
     for (u32 k = 0; k < p->args.n; k++)
-      if (!edgeBelow(p->bb, k, p->args[k], b, sign)) return false;
+      if (!edgeBelow(p->bb, k, p->args[k], b, sign))
+        return false;
     return true;
   }
   // An extension from b bits of an increment that fits b bits is the
@@ -1329,8 +1475,10 @@ struct Opt {
     dominators();
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
-        if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits) continue;
-        if (!fitsIncrement(i->args[0], (u32)i->imm, i->op == Op::SExt, 4)) continue;
+        if (i->dead || (i->op != Op::SExt && i->op != Op::ZExt) || i->imm >= M.wordBits)
+          continue;
+        if (!fitsIncrement(i->args[0], (u32)i->imm, i->op == Op::SExt, 4))
+          continue;
         replace(i, i->args[0]);
         changed = true;
       }
@@ -1352,8 +1500,10 @@ struct Opt {
       Block* H = rpo[hi];
       latches.clear();
       for (Block* p : H->preds)
-        if (order[p->id] >= 0 && dominates(H, p)) latches.push(p);
-      if (!latches.n) continue;
+        if (order[p->id] >= 0 && dominates(H, p))
+          latches.push(p);
+      if (!latches.n)
+        continue;
       body.resize(f->blocks.n);
       body.fill(0);
       body[H->id] = 1;
@@ -1374,27 +1524,38 @@ struct Opt {
       }
       for (u32 pi = 0; pi < H->insts.n; pi++) {
         Inst* p = H->insts[pi];
-        if (p->op != Op::Phi) break;
-        if (p->dead || p->ty != IT_W || p->args.n != H->preds.n) continue;
+        if (p->op != Op::Phi)
+          break;
+        if (p->dead || p->ty != IT_W || p->args.n != H->preds.n)
+          continue;
         // operands from the loop: p, or p + 1
         bool iv = false, ok = true;
         for (u32 k = 0; k < p->args.n && ok; k++) {
-          if (!body[H->preds[k]->id]) continue;
+          if (!body[H->preds[k]->id])
+            continue;
           Inst* a = p->args[k];
-          if (a == p) continue;
-          if (a->op == Op::Add && a->args[0] == p && isK(a->args[1], 1)) iv = true;
-          else ok = false;
+          if (a == p)
+            continue;
+          if (a->op == Op::Add && a->args[0] == p && isK(a->args[1], 1))
+            iv = true;
+          else
+            ok = false;
         }
-        if (!iv || !ok) continue;
+        if (!iv || !ok)
+          continue;
         for (u32 ui = 0; ui < p->users.n; ui++) {
           Inst* u = p->users[ui];
-          if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id]) continue;
+          if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id])
+            continue;
           Inst* v = u->args[0] == p ? u->args[1] : u->args[0];
-          if (v == p || isC(v) || body[v->bb->id]) continue;
+          if (v == p || isC(v) || body[v->bb->id])
+            continue;
           bool avail = true;
           for (Block* q : H->preds)
-            if (!body[q->id]) avail &= dominates(v->bb, q);
-          if (!avail) continue;
+            if (!body[q->id])
+              avail &= dominates(v->bb, q);
+          if (!avail)
+            continue;
           Inst* q = insertAt(H, 0, Op::Phi, IT_W, p->loc);
           pi++;
           for (u32 k = 0; k < H->preds.n; k++) {
@@ -1469,34 +1630,42 @@ struct Opt {
   }
   // the path continues into b from 'from'; true once the switch X is decided
   bool dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
-    if (d.on[b->id] || d.blocks.n >= DFA_PATH) return false;
+    if (d.on[b->id] || d.blocks.n >= DFA_PATH)
+      return false;
     u32 pk = 0, edges = 0;
     for (u32 k = 0; k < b->preds.n; k++)
       if (b->preds[k] == from) {
-        if (!edges) pk = k;
+        if (!edges)
+          pk = k;
         edges++;
       }
-    if (edges != 1) return false;
+    if (edges != 1)
+      return false;
     d.blocks.push(b);
     d.on[b->id] = 1;
     d.set.add();
     u32 added = 0;
     bool ok = true, gone = false;
     for (Inst* i : b->insts) {
-      if (i->dead || i->op == Op::DbgValue) continue;
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
       if (isVecTy(i->ty) || i->op == Op::VLen) {
         ok = false;
         break;
       }
       i64 a, c, r;
       if (i->op == Op::Phi) {
-        if (i->ty == IT_W && dfaKnown(d, i->args[pk], a)) dfaSet(d, i, a);
-        else if (i == d.state && !d.stateGone) gone = d.stateGone = true;
+        if (i->ty == IT_W && dfaKnown(d, i->args[pk], a))
+          dfaSet(d, i, a);
+        else if (i == d.state && !d.stateGone)
+          gone = d.stateGone = true;
         continue;
       }
-      if (i == b->term() || isC(i)) continue;
+      if (i == b->term() || isC(i))
+        continue;
       added++;
-      if (i->ty != IT_W || (i->args.n && isFloatTy(i->args[0]->ty))) continue;
+      if (i->ty != IT_W || (i->args.n && isFloatTy(i->args[0]->ty)))
+        continue;
       if (binary(i->op) && dfaKnown(d, i->args[0], a) && dfaKnown(d, i->args[1], c) &&
           foldBinary(i->op, i->args[0]->ty, a, c, M.wordBits, r, (u32)i->imm))
         dfaSet(d, i, r);
@@ -1515,18 +1684,23 @@ struct Opt {
           return true;
         }
       } else if (t->op == Op::Br) {
-        if (dfaSearch(d, b, t->tgt[0], X)) return true;
+        if (dfaSearch(d, b, t->tgt[0], X))
+          return true;
       } else if (t->op == Op::CondBr || t->op == Op::Switch) {
         if (dfaKnown(d, t->args[0], c)) {
-          if (dfaSearch(d, b, decided(t, c), X)) return true;
+          if (dfaSearch(d, b, decided(t, c), X))
+            return true;
         } else if (t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
-          if (dfaSearch(d, b, t->tgt[0], X) || dfaSearch(d, b, t->tgt[1], X)) return true;
+          if (dfaSearch(d, b, t->tgt[0], X) || dfaSearch(d, b, t->tgt[1], X))
+            return true;
         }
       }
     }
     d.insts -= added;
-    if (gone) d.stateGone = false;
-    for (Inst* x : d.set.back()) d.known[x->id] = 0;
+    if (gone)
+      d.stateGone = false;
+    for (Inst* x : d.set.back())
+      d.known[x->id] = 0;
     d.set.pop();
     d.on[b->id] = 0;
     d.blocks.pop();
@@ -1549,7 +1723,8 @@ struct Opt {
       // to's phis take what orig's edge into it carries
       u32 k = predIdx(to, orig);
       for (Inst* x : to->insts)
-        if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[k]));
+        if (!x->dead && x->op == Op::Phi)
+          addArg(x, mapped(x->args[k]));
       from->succs.push(to);
       to->preds.push(from);
     };
@@ -1557,10 +1732,12 @@ struct Opt {
       Block *b = d.blocks[i], *c = cl[i];
       u32 pk = predIdx(b, i ? d.blocks[i - 1] : P);
       for (Inst* x : b->insts)
-        if (!x->dead && x->op == Op::Phi) map[x->id] = mapped(x->args[pk]);
+        if (!x->dead && x->op == Op::Phi)
+          map[x->id] = mapped(x->args[pk]);
       Inst* t = b->term();
       for (Inst* x : b->insts) {
-        if (x->dead || x->op == Op::Phi || x == t) continue;
+        if (x->dead || x->op == Op::Phi || x == t)
+          continue;
         Inst* y = M.A.make<Inst>();
         y->op = x->op;
         y->ty = x->ty;
@@ -1572,7 +1749,8 @@ struct Opt {
         y->loc = x->loc;
         y->id = f->nextId++;
         y->bb = c;
-        for (Inst* a : x->args) addArg(y, mapped(a));
+        for (Inst* a : x->args)
+          addArg(y, mapped(a));
         c->insts.push(y);
         map.resize(f->nextId);
         map[x->id] = y;
@@ -1591,7 +1769,8 @@ struct Opt {
         // an undecided branch: the path's side continues in the copy
         j->op = Op::CondBr;
         addArg(j, mapped(t->args[0]));
-        for (u32 q = 0; q < 2; q++) j->tgt[q] = t->tgt[q] == next ? cl[i + 1] : t->tgt[q];
+        for (u32 q = 0; q < 2; q++)
+          j->tgt[q] = t->tgt[q] == next ? cl[i + 1] : t->tgt[q];
       } else {
         j->op = Op::Br;
         j->tgt[0] = next ? cl[i + 1] : last;
@@ -1601,15 +1780,18 @@ struct Opt {
       for (u32 q = 0; q < (cond ? 2u : 1u); q++) {
         Block* to = j->tgt[q];
         bool copy = false;
-        for (Block* x : cl) copy |= x == to;
+        for (Block* x : cl)
+          copy |= x == to;
         if (copy) {
           c->succs.push(to);
           to->preds.push(c);
-        } else edge(c, b, to);
+        } else
+          edge(c, b, to);
       }
     }
     u32 at = 0;
-    while (f->blocks[at] != P) at++;
+    while (f->blocks[at] != P)
+      at++;
     for (u32 i = 0; i < n; i++) {
       f->blocks.insert(at + 1 + i, cl[i]);
       dfaMade.push(cl[i]);
@@ -1618,10 +1800,13 @@ struct Opt {
     // the path's values now also come from the copies
     for (u32 i = 0; i < n; i++)
       for (Inst* x : d.blocks[i]->insts) {
-        if (x->dead || x == d.blocks[i]->term() || x->id >= map.n || !map[x->id] || map[x->id] == x) continue;
+        if (x->dead || x == d.blocks[i]->term() || x->id >= map.n || !map[x->id] || map[x->id] == x)
+          continue;
         bool outside = false;
-        for (Inst* u : x->users) outside |= u->bb != d.blocks[i];
-        if (!outside) continue;
+        for (Inst* u : x->users)
+          outside |= u->bb != d.blocks[i];
+        if (!outside)
+          continue;
         Repair r(*this, x->ty);
         r.dead = x;
         r.define(d.blocks[i], x);
@@ -1635,15 +1820,18 @@ struct Opt {
     bool any = false;
     dfaMade.clear();
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts) ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+      for (Inst* i : b->insts)
+        ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
     const u32 budget = ops;
     for (bool again = true; again && grown < budget;) {
       again = false;
-      for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
+      for (u32 k = 0; k < f->blocks.n; k++)
+        f->blocks[k]->id = k;
       for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
         Block* X = f->blocks[bi];
         Inst* t = X->term();
-        if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi) continue;
+        if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi)
+          continue;
         // the state's phis, and the constants on edges into them
         Vec<Inst*> web;
         web.push(t->args[0]);
@@ -1651,17 +1839,22 @@ struct Opt {
           for (Inst* a : web[w]->args)
             if (a->op == Op::Phi && a->ty == IT_W) {
               bool seen = false;
-              for (Inst* x : web) seen |= x == a;
-              if (!seen) web.push(a);
+              for (Inst* x : web)
+                seen |= x == a;
+              if (!seen)
+                web.push(a);
             }
         // a case edge whose path keeps the state: the case's own loop
         for (u32 k = 1; k < t->args.n && !again; k++) {
           Block* T = X->succs[k];
           u32 edges = 0;
-          for (Block* x : X->succs) edges += x == T;
+          for (Block* x : X->succs)
+            edges += x == T;
           bool made = false;
-          for (Block* m : dfaMade) made |= m == T;
-          if (edges != 1 || T == X || made) continue;
+          for (Block* m : dfaMade)
+            made |= m == T;
+          if (edges != 1 || T == X || made)
+            continue;
           DfaPath d;
           d.on.resize(f->blocks.n);
           d.val.resize(f->nextId);
@@ -1669,7 +1862,8 @@ struct Opt {
           d.state = t->args[0];
           d.stateV = t->args[k]->imm;
           d.self = true;
-          if (!dfaSearch(d, X, T, X) || grown + d.insts > budget) continue;
+          if (!dfaSearch(d, X, T, X) || grown + d.insts > budget)
+            continue;
           grown += d.insts;
           dfaClone(X, d);
           again = any = changed = true;
@@ -1678,16 +1872,19 @@ struct Opt {
           Inst* phi = web[w];
           Block* B = phi->bb;
           for (u32 k = 0; k < phi->args.n && !again; k++) {
-            if (!isC(phi->args[k])) continue;
+            if (!isC(phi->args[k]))
+              continue;
             Block* P = B->preds[k];
             Inst* pt = P->term();
-            if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch) continue;
+            if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
+              continue;
             DfaPath d;
             d.on.resize(f->blocks.n);
             d.on[P->id] = 1;
             d.val.resize(f->nextId);
             d.known.resize(f->nextId);
-            if (!dfaSearch(d, P, B, X) || grown + d.insts > budget) continue;
+            if (!dfaSearch(d, P, B, X) || grown + d.insts > budget)
+              continue;
             grown += d.insts;
             dfaClone(P, d);
             again = any = changed = true;
@@ -1729,10 +1926,12 @@ struct Opt {
     };
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
-        if (i->dead || i->op != Op::Slot) continue;
+        if (i->dead || i->op != Op::Slot)
+          continue;
         u32 s = (u32)i->imm;
         for (Inst* u : i->users) {
-          if (u->op == Op::DbgValue) continue;
+          if (u->op == Op::DbgValue)
+            continue;
           if (access(u, i)) {
             acc[s].push(Acc{u, 0});
             continue;
@@ -1743,58 +1942,77 @@ struct Opt {
           }
           offset[s] = 1;
           for (Inst* w : u->users) {
-            if (w->op == Op::DbgValue) continue;
-            if (access(w, u)) acc[s].push(Acc{w, u->args[1]->imm});
-            else bad[s] = 1;
+            if (w->op == Op::DbgValue)
+              continue;
+            if (access(w, u))
+              acc[s].push(Acc{w, u->args[1]->imm});
+            else
+              bad[s] = 1;
           }
         }
       }
     auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
     for (u32 s = 0; s < ns; s++) {
-      if (bad[s] || !acc[s].n) continue;
+      if (bad[s] || !acc[s].n)
+        continue;
       // constant stores spanning more than one field split at the fields
       Vec<Acc> a, wide;
-      for (Acc& x : acc[s]) (cstore(x.u) ? wide : a).push(x);
+      for (Acc& x : acc[s])
+        (cstore(x.u) ? wide : a).push(x);
       for (Acc& w : wide) {
         bool field = false;
-        for (Acc& x : a) field |= x.off == w.off && x.u->size == w.u->size;
-        if (field) a.push(w);
+        for (Acc& x : a)
+          field |= x.off == w.off && x.u->size == w.u->size;
+        if (field)
+          a.push(w);
       }
       msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
       // fields: one size per offset, inside the slot, apart from each other
       u32 groups = 0;
       bool ok = true;
       for (u32 k = 0; k < a.n && ok; k++) {
-        if (a[k].off + a[k].u->size > (i64)f->slots[s].size) ok = false;
-        if (!k || a[k].off != a[k - 1].off) groups++;
-        else if (a[k].u->size != a[k - 1].u->size) ok = false;
-        if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off) ok = false;
+        if (a[k].off + a[k].u->size > (i64)f->slots[s].size)
+          ok = false;
+        if (!k || a[k].off != a[k - 1].off)
+          groups++;
+        else if (a[k].u->size != a[k - 1].u->size)
+          ok = false;
+        if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off)
+          ok = false;
       }
       // a wide store covers fields whole or not at all
       Vec<Acc> split;
       for (Acc& w : wide) {
         bool field = false;
-        for (Acc& x : a) field |= x.u == w.u;
-        if (field) continue;
+        for (Acc& x : a)
+          field |= x.u == w.u;
+        if (field)
+          continue;
         for (u32 k = 0; k < a.n && ok; k++) {
-          if (k && a[k].off == a[k - 1].off) continue;
+          if (k && a[k].off == a[k - 1].off)
+            continue;
           i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
-          if (hi <= wl || lo >= wh) continue;
-          if (lo < wl || hi > wh) ok = false;
+          if (hi <= wl || lo >= wh)
+            continue;
+          if (lo < wl || hi > wh)
+            ok = false;
         }
         split.push(w);
       }
-      if (!ok || (groups == 1 && !offset[s] && !split.n)) continue;
+      if (!ok || (groups == 1 && !offset[s] && !split.n))
+        continue;
       // each field a wide store covers gets the constant's bytes there
       Vec<Acc> made;
       for (Acc& w : split) {
         u64 v = (u64)w.u->args[1]->imm;
         u32 n = w.u->size;
         for (u32 k = 0; k < a.n; k++) {
-          if (k && a[k].off == a[k - 1].off) continue;
+          if (k && a[k].off == a[k - 1].off)
+            continue;
           i64 lo = a[k].off;
           u32 fs = a[k].u->size;
-          if (lo < w.off || lo + fs > w.off + n) continue;
+          if (lo < w.off || lo + fs > w.off + n)
+            continue;
           u64 fv = 0;
           for (u32 j = 0; j < fs; j++) {
             u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
@@ -1803,7 +2021,8 @@ struct Opt {
           }
           // before the wide store; its address becomes the field's slot below
           u32 at = 0;
-          while (w.u->bb->insts[at] != w.u) at++;
+          while (w.u->bb->insts[at] != w.u)
+            at++;
           Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
           st->size = (u8)fs;
           addArg(st, w.u->args[0]);
@@ -1812,7 +2031,8 @@ struct Opt {
         }
         kill(w.u);
       }
-      for (Acc& x : made) a.push(x);
+      for (Acc& x : made)
+        a.push(x);
       msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
       Block* entry = f->blocks[0];
       Inst* ns2 = nullptr;
@@ -1835,7 +2055,8 @@ struct Opt {
                 break;
               }
       for (DbgVar& v : f->dbgVars)
-        if (v.slot == (i32)s) v.slot = -1;
+        if (v.slot == (i32)s)
+          v.slot = -1;
       f->slots[s].size = 0;
       f->slots[s].align = 1;
       changed = true;
@@ -1852,16 +2073,19 @@ struct Opt {
     acc.resize(ns);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
-        if (i->dead || i->op != Op::Slot) continue;
+        if (i->dead || i->op != Op::Slot)
+          continue;
         u32 s = (u32)i->imm;
         for (Inst* u : i->users) {
-          if (u->op == Op::DbgValue) continue;
+          if (u->op == Op::DbgValue)
+            continue;
           Inst* v = u->op == Op::Store ? u->args[1] : u;
           u32 size = u->size;
           bool ok = (u->op == Op::Load || (u->op == Op::Store && v != i)) && u->args[0] == i && size && !u->vol &&
                     size <= f->slots[s].size &&
                     (isFloatTy(v->ty) ? floatBits(v->ty) == size * 8 : v->ty == IT_W && size * 8 <= M.wordBits);
-          if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size)) ok = false;
+          if (ok && kind[s] && (kind[s] != v->ty + 1 || sizes[s] != size))
+            ok = false;
           if (!ok) {
             bad[s] = 1;
             continue;
@@ -1872,7 +2096,8 @@ struct Opt {
         }
       }
     for (u32 s = 0; s < ns; s++) {
-      if (bad[s] || !acc[s].n) continue;
+      if (bad[s] || !acc[s].n)
+        continue;
       u8 ty = (u8)(kind[s] - 1);
       dominators();
       Repair r(*this, ty);
@@ -1888,10 +2113,12 @@ struct Opt {
       // in block order: the last store of each block defines its end
       Vec<u8> mark;
       mark.resize(f->nextId);
-      for (Inst* a : acc[s]) mark[a->id] = 1;
+      for (Inst* a : acc[s])
+        mark[a->id] = 1;
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
-          if (i->id < mark.n && mark[i->id] && i->op == Op::Store) r.define(b, i->args[1]);
+          if (i->id < mark.n && mark[i->id] && i->op == Op::Store)
+            r.define(b, i->args[1]);
       Vec<i32> vars;
       if (M.debug)
         for (u32 v = 0; v < f->dbgVars.n; v++)
@@ -1904,7 +2131,8 @@ struct Opt {
         for (u32 k = 0; k < b->insts.n; k++) {
           Inst* i = b->insts[k];
           // a phi the repair inserts here shifts the instructions
-          if (i->dead || i->id >= mark.n || !mark[i->id] || (i->op != Op::Load && i->op != Op::Store)) continue;
+          if (i->dead || i->id >= mark.n || !mark[i->id] || (i->op != Op::Load && i->op != Op::Store))
+            continue;
           if (i->op == Op::Store) {
             cur = i->args[1];
             for (i32 v : vars) {
@@ -1922,8 +2150,10 @@ struct Opt {
             continue;
           }
           Inst* v = cur ? cur : r.atEntry(b);
-          if (i->size * 8u >= M.wordBits || isFloatTy(ty)) replace(i, v);
-          else toExt(i, v);
+          if (i->size * 8u >= M.wordBits || isFloatTy(ty))
+            replace(i, v);
+          else
+            toExt(i, v);
         }
       }
       f->slots[s].size = 0;
@@ -1943,7 +2173,8 @@ struct Opt {
     Vec<Inst*> work;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts) {
-        if (i->dead || i->op != Op::Slot) continue;
+        if (i->dead || i->op != Op::Slot)
+          continue;
         u32 s = (u32)i->imm;
         work.clear();
         work.push(i);
@@ -1951,9 +2182,12 @@ struct Opt {
           Inst* a = work.back();
           work.pop();
           for (Inst* u : a->users) {
-            if (u->op == Op::DbgValue) continue;
-            if (u->op == Op::Add && u->args[0] == a && isC(u->args[1])) work.push(u);
-            else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a && !u->vol) stores[s].push(u);
+            if (u->op == Op::DbgValue)
+              continue;
+            if (u->op == Op::Add && u->args[0] == a && isC(u->args[1]))
+              work.push(u);
+            else if ((u->op == Op::Store || u->op == Op::VStore) && u->args[0] == a && u->args[1] != a && !u->vol)
+              stores[s].push(u);
             else {
               bad[s] = 1;
               break;
@@ -1962,12 +2196,15 @@ struct Opt {
         }
       }
     for (u32 s = 0; s < ns; s++) {
-      if (bad[s] || !stores[s].n) continue;
+      if (bad[s] || !stores[s].n)
+        continue;
       for (Inst* st : stores[s])
-        if (!st->dead) kill(st);
+        if (!st->dead)
+          kill(st);
       if (M.debug)
         for (DbgVar& v : f->dbgVars)
-          if (v.slot == (i32)s) v.slot = -1;
+          if (v.slot == (i32)s)
+            v.slot = -1;
       f->slots[s].size = 0;
       f->slots[s].align = 1;
     }
@@ -1977,7 +2214,8 @@ struct Opt {
   // from fewer bits is both)
   static bool loadExtends(Inst* e) {
     Inst* a = e->args[0];
-    if ((e->op != Op::SExt && e->op != Op::ZExt) || a->op != Op::Load || a->ty != IT_W) return false;
+    if ((e->op != Op::SExt && e->op != Op::ZExt) || a->op != Op::Load || a->ty != IT_W)
+      return false;
     u32 w = a->size * 8u;
     return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
   }
@@ -1988,8 +2226,10 @@ struct Opt {
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Load && i->sign && i->ty == IT_W && i->lowBits && i->lowBits <= i->size * 8u) {
           bool ext = false;
-          for (Inst* u : i->users) ext |= !u->dead && loadExtends(u);
-          if (!ext) i->sign = false;
+          for (Inst* u : i->users)
+            ext |= !u->dead && loadExtends(u);
+          if (!ext)
+            i->sign = false;
           changed = true;
         }
   }
@@ -2008,7 +2248,8 @@ struct Opt {
     c->loc = i->loc;
     c->id = f->nextId++;
     c->bb = b;
-    for (u32 t = 0; t < 2; t++) c->tgt[t] = i->tgt[t];
+    for (u32 t = 0; t < 2; t++)
+      c->tgt[t] = i->tgt[t];
     b->insts.push(c);
     return c;
   }
@@ -2016,7 +2257,8 @@ struct Opt {
     Block* b = M.A.make<Block>();
     b->sealed = b->reachable = true;
     u32 at = 0;
-    while (f->blocks[at] != after) at++;
+    while (f->blocks[at] != after)
+      at++;
     f->blocks.insert(at + 1, b);
     return b;
   }
@@ -2029,9 +2271,11 @@ struct Opt {
     auto member = [&](Block* b) { for (Block* p : ps) if (p == b) return true; return false; };
     Vec<u32> idx;
     for (u32 k = 0; k < H->preds.n; k++)
-      if (member(H->preds[k])) idx.push(k);
+      if (member(H->preds[k]))
+        idx.push(k);
     for (Inst* x : H->insts) {
-      if (x->dead || x->op != Op::Phi) continue;
+      if (x->dead || x->op != Op::Phi)
+        continue;
       Inst* m = M.A.make<Inst>();
       m->op = Op::Phi;
       m->ty = x->ty;
@@ -2039,16 +2283,19 @@ struct Opt {
       m->bb = N;
       m->loc = x->loc;
       N->insts.push(m);
-      for (u32 k : idx) addArg(m, x->args[k]);
+      for (u32 k : idx)
+        addArg(m, x->args[k]);
       addArg(x, m);
     }
     for (u32 k : idx) {
       Block* p = H->preds[k];
       Inst* pt = p->term();
       for (u32 q = 0; q < 2; q++)
-        if (pt->tgt[q] == H) pt->tgt[q] = N;
+        if (pt->tgt[q] == H)
+          pt->tgt[q] = N;
       for (Block*& s : p->succs)
-        if (s == H) s = N;
+        if (s == H)
+          s = N;
       N->preds.push(p);
     }
     // H's operands of the funneled edges, highest index first
@@ -2094,7 +2341,8 @@ struct Opt {
   // x's value, from env for loop values (in[block id]) and from its operands
   // outside; depth bounds the walk over invariant address arithmetic
   EVal evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth = 0) {
-    if (in[x->bb->id]) return x->id < env.n ? env[x->id] : EVal();
+    if (in[x->bb->id])
+      return x->id < env.n ? env[x->id] : EVal();
     EVal r;
     if (isC(x) && !isFloatTy(x->ty)) {
       r.k = EV_CONST;
@@ -2116,7 +2364,8 @@ struct Opt {
       EVal a = evalOf(x->args[0], in, env, depth + 1);
       for (u32 k = 1; k < x->args.n && a.k; k++) {
         EVal b = evalOf(x->args[k], in, env, depth + 1);
-        if (b.k != a.k || b.slot != a.slot || b.g != a.g || b.v != a.v) a = EVal();
+        if (b.k != a.k || b.slot != a.slot || b.g != a.g || b.v != a.v)
+          a = EVal();
       }
       return a;
     }
@@ -2152,10 +2401,12 @@ struct Opt {
       r.g = (u32)i->imm;
       return r;
     }
-    if (i->op == Op::Add) return add(arg(0), arg(1));
+    if (i->op == Op::Add)
+      return add(arg(0), arg(1));
     if (i->op == Op::Select) {
       EVal c = arg(0);
-      if (c.k != EV_CONST) return r;
+      if (c.k != EV_CONST)
+        return r;
       r = arg(c.v ? 1 : 2);
       r.data |= r.k && c.data;
       return r;
@@ -2172,13 +2423,15 @@ struct Opt {
     }
     if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
       EVal a = arg(0), b = arg(1);
-      if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm)) r.k = EV_CONST;
+      if (a.k == EV_CONST && b.k == EV_CONST && foldBinary(i->op, i->args[0]->ty, a.v, b.v, M.wordBits, r.v, (u32)i->imm))
+        r.k = EV_CONST;
       r.data = r.k && (a.data || b.data);
       return r;
     }
     if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
       EVal a = arg(0);
-      if (a.k == EV_CONST && foldUnary(i->op, i->ty, i->args[0]->ty, a.v, i->imm, i->sign, M.wordBits, r.v)) r.k = EV_CONST;
+      if (a.k == EV_CONST && foldUnary(i->op, i->ty, i->args[0]->ty, a.v, i->imm, i->sign, M.wordBits, r.v))
+        r.k = EV_CONST;
       r.data = r.k && a.data;
     }
     return r;
@@ -2205,7 +2458,8 @@ struct Opt {
   bool known(const EVal& a, u32 n, u64& v) {
     KnownMem* km = nullptr;
     for (KnownMem& k : knownMem)
-      if (k.slot == a.slot && k.obj == a.g) km = &k;
+      if (k.slot == a.slot && k.obj == a.g)
+        km = &k;
     if (!km) {
       knownMem.add();
       km = &knownMem.back();
@@ -2213,11 +2467,13 @@ struct Opt {
       km->obj = a.g;
       km->ok = memoryAt(*km);
     }
-    if (!km->ok || a.v < 0 || (u64)a.v + n > km->bytes.n) return false;
+    if (!km->ok || a.v < 0 || (u64)a.v + n > km->bytes.n)
+      return false;
     v = 0;
     for (u32 k = 0; k < n; k++) {
       i16 b = km->bytes[(u32)a.v + (M.bigEndian ? k : n - 1 - k)];
-      if (b < 0) return false;
+      if (b < 0)
+        return false;
       v = v << 8 | (u64)b;
     }
     return true;
@@ -2226,32 +2482,40 @@ struct Opt {
   // its constant offset in it when known (-1 otherwise)
   bool writes(Inst* i, bool slot, u32 obj, i64& off) {
     off = -1;
-    if (isCall(i->op) || i->op == Op::Syscall) return !slot;
-    if (i->op != Op::Store && i->op != Op::VStore) return false;
+    if (isCall(i->op) || i->op == Op::Syscall)
+      return !slot;
+    if (i->op != Op::Store && i->op != Op::VStore)
+      return false;
     Inst* o = addrObject(i->args[0]);
-    if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj) return false;
+    if (!o || o->op != (slot ? Op::Slot : Op::Global) || (u32)o->imm != obj)
+      return false;
     i64 d;
     Inst* b = addrBase(i->args[0], d);
-    if (i->op == Op::Store && b == o) off = d;
+    if (i->op == Op::Store && b == o)
+      off = d;
     return true;
   }
   // a slot whose address escapes only where no path leads to the loop is
   // private for it
   bool privateAtLoop(u32 slot) {
-    if (!slotPrivateAt(slot, evalP)) return false;
+    if (!slotPrivateAt(slot, evalP))
+      return false;
     for (Block* b : *evalLoop)
-      if (!slotPrivateAt(slot, b)) return false;
+      if (!slotPrivateAt(slot, b))
+        return false;
     return true;
   }
   bool memoryAt(KnownMem& km) {
     bool priv = km.slot ? km.obj < slotEscapes.n && (!slotEscapes[km.obj] || privateAtLoop(km.obj))
                         : km.obj < M.escapes.n && !M.escapes[km.obj];
     u64 size = km.slot ? f->slots[km.obj].size : M.globals[km.obj].size;
-    if (!priv || size > 4096 || !size) return false;
+    if (!priv || size > 4096 || !size)
+      return false;
     i64 off;
     for (Block* b : *evalLoop)
       for (Inst* i : b->insts)
-        if (!i->dead && writes(i, km.slot, km.obj, off)) return false;
+        if (!i->dead && writes(i, km.slot, km.obj, off))
+          return false;
     // initial data of a global at main's entry
     Vec<i16> init;
     init.resize((u32)size);
@@ -2260,14 +2524,17 @@ struct Opt {
     for (IRFunc* g : M.funcs)
       for (Block* b : g->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) mainEntry = false;
+          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx)
+            mainEntry = false;
     if (mainEntry) {
       const Global& gl = M.globals[km.obj];
-      for (u32 k = 0; k < (u32)size; k++) init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k]
-                                                                                               : 0;
+      for (u32 k = 0; k < (u32)size; k++)
+        init[k] = gl.sect == Global::BSS ? 0 : k < gl.data.n ? gl.data[k]
+                                                             : 0;
       // addresses are known after linking
       for (const GlobalRef& r : gl.refs)
-        for (u32 k = 0; k < M.wordBits / 8; k++) init[r.off + k] = -1;
+        for (u32 k = 0; k < M.wordBits / 8; k++)
+          init[r.off + k] = -1;
     }
     u32 nb = f->blocks.n;
     Vec<Vec<i16>> out;
@@ -2280,24 +2547,29 @@ struct Opt {
       for (Block* b : rpo) {
         st.clear();
         if (b == f->blocks[0])
-          for (i16 x : init) st.push(x);
+          for (i16 x : init)
+            st.push(x);
         bool first = st.n == 0;
         for (Block* p : b->preds) {
-          if (!done[p->id]) continue;
+          if (!done[p->id])
+            continue;
           if (first) {
-            for (i16 x : out[p->id]) st.push(x);
+            for (i16 x : out[p->id])
+              st.push(x);
             first = false;
             continue;
           }
           for (u32 k = 0; k < st.n; k++)
-            if (st[k] != out[p->id][k]) st[k] = -1;
+            if (st[k] != out[p->id][k])
+              st[k] = -1;
         }
         if (first) {
           st.resize((u32)size);
           st.fill(-1);
         }
         for (Inst* i : b->insts) {
-          if (i->dead || !writes(i, km.slot, km.obj, off)) continue;
+          if (i->dead || !writes(i, km.slot, km.obj, off))
+            continue;
           bool cst = i->op == Op::Store && off >= 0 && isC(i->args[1]) && !isFloatTy(i->args[1]->ty);
           if (off < 0 || (u64)off + i->size > size) {
             st.fill(-1);
@@ -2309,16 +2581,19 @@ struct Opt {
           }
         }
         bool same = done[b->id];
-        for (u32 k = 0; same && k < st.n; k++) same = st[k] == out[b->id][k];
+        for (u32 k = 0; same && k < st.n; k++)
+          same = st[k] == out[b->id][k];
         if (!same) {
           out[b->id].clear();
-          for (i16 x : st) out[b->id].push(x);
+          for (i16 x : st)
+            out[b->id].push(x);
           done[b->id] = 1;
           changed = true;
         }
       }
     }
-    for (i16 x : out[evalP->id]) km.bytes.push(x);
+    for (i16 x : out[evalP->id])
+      km.bytes.push(x);
     return true;
   }
 
@@ -2335,17 +2610,23 @@ struct Opt {
     const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
     bool driven = false;
     Vec<Block*> latches, outside;
-    for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
-    if (!latches.n || !outside.n) return false;
+    for (Block* p : H->preds)
+      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    if (!latches.n || !outside.n)
+      return false;
     // one entry and one latch, funneled
     if (outside.n > 1 || latches.n > 1) {
-      if (outside.n > 1) funnel(H, outside);
-      if (latches.n > 1) funnel(H, latches);
+      if (outside.n > 1)
+        funnel(H, outside);
+      if (latches.n > 1)
+        funnel(H, latches);
       dominators();
       latches.clear();
       outside.clear();
-      for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
-      if (latches.n != 1 || outside.n != 1) return false;
+      for (Block* p : H->preds)
+        (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+      if (latches.n != 1 || outside.n != 1)
+        return false;
     }
     Block *P = outside[0], *L = latches[0];
     Vec<u8> in;
@@ -2367,7 +2648,8 @@ struct Opt {
     }
     Vec<Block*> loop;
     for (u32 k = 0; k < in.n; k++)
-      if (in[k]) loop.push(f->blocks[k]);
+      if (in[k])
+        loop.push(f->blocks[k]);
     knownMem.clear();
     evalP = P;
     evalLoop = &loop;
@@ -2382,37 +2664,47 @@ struct Opt {
       starts.push(path.n);
       Block *from = it ? L : P, *b = H;
       for (;;) {
-        if (path.n > (driven ? 16 * MAXINSTS : MAXINSTS)) return false;
+        if (path.n > (driven ? 16 * MAXINSTS : MAXINSTS))
+          return false;
         path.push(b);
         u32 pk = 0;
-        while (b->preds[pk] != from) pk++;
+        while (b->preds[pk] != from)
+          pk++;
         phis.clear();
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Phi) phis.push(evalOf(i->args[pk], in, env));
+          if (!i->dead && i->op == Op::Phi)
+            phis.push(evalOf(i->args[pk], in, env));
         u32 q = 0;
         for (Inst* i : b->insts) {
-          if (i->dead || i->op == Op::DbgValue) continue;
+          if (i->dead || i->op == Op::DbgValue)
+            continue;
           if (i->op == Op::Phi) {
             env[i->id] = phis[q++];
             continue;
           }
-          if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS)) return false;
-          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty)) return false;
+          if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
+            return false;
+          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VLen || isVecTy(i->ty))
+            return false;
           env[i->id] = evalInst(i, in, env);
           residual += !isC(i) && env[i->id].k == EV_NONE;
-          if (residual > MAXINSTS) return false;
+          if (residual > MAXINSTS)
+            return false;
         }
         Inst* t = b->term();
-        if (!t || t->op == Op::Ret || t->op == Op::JumpTable) return false;
+        if (!t || t->op == Op::Ret || t->op == Op::JumpTable)
+          return false;
         Block* next = t->tgt[0];
         if (t->op == Op::CondBr || t->op == Op::Switch) {
           EVal c = evalOf(t->args[0], in, env);
-          if (c.k != EV_CONST) return false;
+          if (c.k != EV_CONST)
+            return false;
           driven |= c.data;
           next = decided(t, c.v);
         }
         if (next == H) {
-          if (b != L) return false;
+          if (b != L)
+            return false;
           break;
         }
         if (!in[next->id]) {
@@ -2424,26 +2716,33 @@ struct Opt {
         b = next;
       }
     }
-    if (!exitTo) return false;
+    if (!exitTo)
+      return false;
     // -Os, -O1: only where the copies are no larger than the loop (its
     // branches included), what evaluates to constants folds away
     if (lean()) {
       u32 own = 0;
       for (Block* b : loop)
-        for (Inst* i : b->insts) own += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
-      if (residual > own) return false;
+        for (Inst* i : b->insts)
+          own += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+      if (residual > own)
+        return false;
     }
     starts.push(path.n);
 
     // values used after the loop, defined in each copy
     Vec<Inst*> outsideUsed;
     for (u32 k = 0; k < f->blocks.n; k++) {
-      if (!in[k]) continue;
+      if (!in[k])
+        continue;
       for (Inst* i : f->blocks[k]->insts) {
-        if (i->dead || i->op == Op::DbgValue || i == f->blocks[k]->term()) continue;
+        if (i->dead || i->op == Op::DbgValue || i == f->blocks[k]->term())
+          continue;
         bool out = false;
-        for (Inst* u : i->users) out |= !in[u->bb->id];
-        if (out) outsideUsed.push(i);
+        for (Inst* u : i->users)
+          out |= !in[u->bb->id];
+        if (out)
+          outsideUsed.push(i);
       }
     }
     Vec<Vec<std::pair<Block*, Inst*>>> defs;
@@ -2451,7 +2750,8 @@ struct Opt {
     Vec<i32> slotOf;
     slotOf.resize(f->nextId);
     slotOf.fill(-1);
-    for (u32 k = 0; k < outsideUsed.n; k++) slotOf[outsideUsed[k]->id] = (i32)k;
+    for (u32 k = 0; k < outsideUsed.n; k++)
+      slotOf[outsideUsed[k]->id] = (i32)k;
     Vec<Inst*> map;
     map.resize(f->nextId);
     auto mapped = [&](Inst* a) { return in[a->bb->id] && map[a->id] ? map[a->id] : a; };
@@ -2464,25 +2764,32 @@ struct Opt {
         Block* nb = blockAfter(at);
         at = nb;
         u32 pk = 0;
-        while (b->preds[pk] != from) pk++;
+        while (b->preds[pk] != from)
+          pk++;
         // phis first, all from the values before this block
         vals.clear();
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Phi) vals.push(from == P ? i->args[pk] : mapped(i->args[pk]));
+          if (!i->dead && i->op == Op::Phi)
+            vals.push(from == P ? i->args[pk] : mapped(i->args[pk]));
         u32 q = 0;
         for (Inst* i : b->insts) {
-          if (i->dead) continue;
+          if (i->dead)
+            continue;
           Inst* c;
-          if (i->op == Op::Phi) c = vals[q++];
-          else if (i == b->term()) break;
+          if (i->op == Op::Phi)
+            c = vals[q++];
+          else if (i == b->term())
+            break;
           else {
             c = clone(i, nb);
-            for (Inst* a : i->args) addArg(c, mapped(a));
+            for (Inst* a : i->args)
+              addArg(c, mapped(a));
             c->tgt[0] = c->tgt[1] = nullptr;
           }
           map.resize(f->nextId);
           map[i->id] = c;
-          if (slotOf[i->id] >= 0) defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
+          if (slotOf[i->id] >= 0)
+            defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
         }
         // the jump from the previous copy
         if (prev == P) {
@@ -2505,9 +2812,11 @@ struct Opt {
     }
     // the last copy continues at the exit with the exit edge's phi values
     u32 xk = 0;
-    while (exitTo->preds[xk] != exitFrom) xk++;
+    while (exitTo->preds[xk] != exitFrom)
+      xk++;
     for (Inst* x : exitTo->insts)
-      if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[xk]));
+      if (!x->dead && x->op == Op::Phi)
+        addArg(x, mapped(x->args[xk]));
     prev->term()->tgt[0] = exitTo;
     prev->succs.push(exitTo);
     exitTo->preds.push(prev);
@@ -2519,7 +2828,8 @@ struct Opt {
       for (u32 s = b->succs.n; s-- > 0;) {
         Block* t = b->succs[s];
         bool inside = false;
-        for (Block* x : loop) inside |= x == t;
+        for (Block* x : loop)
+          inside |= x == t;
         if (!inside) {
           removeEdge(b, t);
           lost.push(t);
@@ -2528,7 +2838,8 @@ struct Opt {
     while (lost.n) {
       Block* b = lost.back();
       lost.pop();
-      if (b->preds.n || b == f->blocks[0]) continue;
+      if (b->preds.n || b == f->blocks[0])
+        continue;
       while (b->succs.n) {
         Block* t = b->succs[0];
         removeEdge(b, t);
@@ -2539,10 +2850,12 @@ struct Opt {
       Inst* v = outsideUsed[k];
       Repair r(*this, v->ty);
       r.dead = v;  // uses in exits the copies left unreachable
-      for (auto& d : defs[k]) r.define(d.first, d.second);
+      for (auto& d : defs[k])
+        r.define(d.first, d.second);
       Vec<u8> skip;
       skip.resize(f->blocks.n);
-      for (Block* b : loop) skip[b->id] = 1;
+      for (Block* b : loop)
+        skip[b->id] = 1;
       r.rewrite(v, &skip);
     }
     changed = true;
@@ -2552,14 +2865,16 @@ struct Opt {
   bool unrollLoops() {
     bool any = false;
     Vec<Block*> heads;
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     // a header removed with an unrolled loop is no longer reachable; the
     // copy's loads of read-only data and its branches fold before the next
     // loop's evaluation
     // the analyses again only after a change (an unrolled loop, funnel())
     stale = true;
     for (Block* h : heads) {
-      if (!h->reachable) continue;
+      if (!h->reachable)
+        continue;
       if (stale) {
         dominators();
         slotEscapeAnalysis();
@@ -2583,10 +2898,13 @@ struct Opt {
   // iteration takes one branch instead of a branch and a jump.
   bool rotate(Block* H) {
     Inst* t = H->term();
-    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0]) return false;
+    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0])
+      return false;
     Vec<Block*> latches, outside;
-    for (Block* p : H->preds) (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
-    if (!latches.n || !outside.n) return false;
+    for (Block* p : H->preds)
+      (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+    if (!latches.n || !outside.n)
+      return false;
     // the loop: blocks that reach a latch without passing H
     Vec<u8> in;
     in.resize(f->blocks.n);
@@ -2608,16 +2926,21 @@ struct Opt {
     }
     u32 bk = in[t->tgt[0]->id] ? 0 : 1;
     Block *B = t->tgt[bk], *X = t->tgt[1 - bk];
-    if (!in[B->id] || in[X->id] || B == H) return false;
+    if (!in[B->id] || in[X->id] || B == H)
+      return false;
     u32 ops = 0;
     for (Inst* i : H->insts) {
-      if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue) continue;
-      if (!isPure(i->op) || ++ops > 16) return false;
+      if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
+        continue;
+      if (!isPure(i->op) || ++ops > 16)
+        return false;
     }
-    if (outside.n > 1) funnel(H, outside);
+    if (outside.n > 1)
+      funnel(H, outside);
     Block* L = latches.n > 1 ? funnel(H, latches) : latches[0];
     u32 lk = 0;
-    while (H->preds[lk] != L) lk++;
+    while (H->preds[lk] != L)
+      lk++;
 
     // H2 copies H with phis of one operand, the latch's: a value of H the
     // latch passes is that of the iteration ending, which the repair finds
@@ -2629,10 +2952,12 @@ struct Opt {
     Vec<u8> shared;
     shared.resize(f->nextId);
     for (Inst* i : H->insts) {
-      if (i->dead) continue;
+      if (i->dead)
+        continue;
       bool inv = i->op != Op::Phi && i != t && i->op != Op::DbgValue && isPure(i->op) && i->op != Op::Load &&
                  i->op != Op::VLoad;
-      for (Inst* a : i->args) inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= in.n || !in[a->bb->id]);
+      for (Inst* a : i->args)
+        inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= in.n || !in[a->bb->id]);
       if (inv) {
         shared[i->id] = 1;
         map[i->id] = i;
@@ -2643,27 +2968,35 @@ struct Opt {
     }
     auto mapped = [&](Inst* a) { return a->bb == H && a->id < map.n && map[a->id] ? map[a->id] : a; };
     for (Inst* i : H->insts) {
-      if (i->dead || shared[i->id]) continue;
-      if (i->op == Op::Phi) addArg(map[i->id], i->args[lk]);
+      if (i->dead || shared[i->id])
+        continue;
+      if (i->op == Op::Phi)
+        addArg(map[i->id], i->args[lk]);
       else
-        for (Inst* a : i->args) addArg(map[i->id], mapped(a));
+        for (Inst* a : i->args)
+          addArg(map[i->id], mapped(a));
     }
     // the targets of H2 take what H passed them
     for (Block* s : {B, X}) {
       u32 hs = 0;
-      while (s->preds[hs] != H) hs++;
+      while (s->preds[hs] != H)
+        hs++;
       for (Inst* x : s->insts)
-        if (!x->dead && x->op == Op::Phi) addArg(x, mapped(x->args[hs]));
+        if (!x->dead && x->op == Op::Phi)
+          addArg(x, mapped(x->args[hs]));
       s->preds.push(H2);
       H2->succs.push(s);
     }
     // the latch continues at H2
     moveEdge(L, H, H2);
     for (Inst* i : H->insts) {
-      if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id]) continue;
+      if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id])
+        continue;
       bool outsideUse = false;
-      for (Inst* u : i->users) outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
-      if (!outsideUse) continue;
+      for (Inst* u : i->users)
+        outsideUse |= u->bb != H && (u->bb != H2 || u->op == Op::Phi);
+      if (!outsideUse)
+        continue;
       Repair r(*this, i->ty);
       r.define(H, i);
       r.define(H2, map[i->id]);
@@ -2683,7 +3016,8 @@ struct Opt {
     Block* E = M.A.make<Block>();
     E->sealed = E->reachable = true;
     u32 at = 0;
-    while (f->blocks[at] != S) at++;
+    while (f->blocks[at] != S)
+      at++;
     f->blocks.insert(at, E);
     E->id = f->blocks.n;
     Inst* j = M.A.make<Inst>();
@@ -2711,16 +3045,21 @@ struct Opt {
   }
   void splitCritical() {
     Vec<Block*> blocks;
-    for (Block* b : f->blocks) blocks.push(b);
+    for (Block* b : f->blocks)
+      blocks.push(b);
     for (Block* S : blocks) {
-      if (S->preds.n < 2) continue;
+      if (S->preds.n < 2)
+        continue;
       bool phis = false;
-      for (Inst* i : S->insts) phis |= !i->dead && i->op == Op::Phi;
-      if (!phis) continue;
+      for (Inst* i : S->insts)
+        phis |= !i->dead && i->op == Op::Phi;
+      if (!phis)
+        continue;
       for (u32 k = 0; k < S->preds.n; k++) {
         Block* p = S->preds[k];
         Inst* pt = p->term();
-        if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1])) continue;
+        if (p->succs.n < 2 || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]))
+          continue;
         splitEdge(S, k);
       }
     }
@@ -2739,11 +3078,14 @@ struct Opt {
       latch[k] = order[p->id] >= 0 && dominates(H, p);
       nl += latch[k];
       Inst* pt = p->term();
-      if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr)) return false;
+      if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr))
+        return false;
     }
-    if (nl < 2) return false;
+    if (nl < 2)
+      return false;
     for (Inst* x : H->insts) {
-      if (x->dead || x->op != Op::Phi) continue;
+      if (x->dead || x->op != Op::Phi)
+        continue;
       Vec<Block*> outer;
       bool self = false, outerLatch = false;
       for (u32 k = 0; k < H->preds.n; k++) {
@@ -2754,7 +3096,8 @@ struct Opt {
         outer.push(H->preds[k]);
         outerLatch |= latch[k] != 0;
       }
-      if (!self || !outerLatch) continue;
+      if (!self || !outerLatch)
+        continue;
       funnel(H, outer);
       changed = true;
       return true;
@@ -2764,16 +3107,20 @@ struct Opt {
 
   void rotateLoops() {
     Vec<Block*> heads;
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     bool fresh = false;
     for (Block* h : heads) {
       if (!fresh) {
         dominators();
         fresh = true;
       }
-      if (order[h->id] < 0) continue;
-      if (separateNested(h)) dominators();
-      if (rotate(h)) fresh = false;
+      if (order[h->id] < 0)
+        continue;
+      if (separateNested(h))
+        dominators();
+      if (rotate(h))
+        fresh = false;
     }
   }
 
@@ -2797,7 +3144,8 @@ struct Opt {
     // copies x's sign bit only past the word)
     case Op::ShrL:
     case Op::ShrA:
-      if (k || !isC(u->args[1]) || (u64)u->args[1]->imm >= W) return W;
+      if (k || !isC(u->args[1]) || (u64)u->args[1]->imm >= W)
+        return W;
       return du + (u32)u->args[1]->imm < W ? du + (u32)u->args[1]->imm : W;
     // a rotate count is taken modulo the width
     case Op::RotL:
@@ -2818,9 +3166,11 @@ struct Opt {
     case Op::Store: return k ? u->size * 8u : W;
     case Op::And: {
       Inst* m = u->args[1 - k];
-      if (!isC(m) || m->imm < 0) return du;
+      if (!isC(m) || m->imm < 0)
+        return du;
       u32 n = 0;
-      for (u64 v = (u64)m->imm; v; v >>= 1) n++;
+      for (u64 v = (u64)m->imm; v; v >>= 1)
+        n++;
       return n < du ? n : du;
     }
     case Op::Bitcast: return u->ty == IT_F32 ? 32 : W;
@@ -2857,10 +3207,12 @@ struct Opt {
         for (u32 k = 0; k < u->args.n && d < M.wordBits; k++)
           if (u->args[k] == i) {
             u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits);
-            if (n > d) d = n;
+            if (n > d)
+              d = n;
           }
       }
-      if (d == dem[i->id]) continue;
+      if (d == dem[i->id])
+        continue;
       dem[i->id] = (u8)d;
       for (Inst* a : i->args)
         if (!a->dead && a->ty == IT_W && a->id < queued.n && !queued[a->id]) {
@@ -2872,18 +3224,23 @@ struct Opt {
     // operand (per use; markers keep the extended value)
     for (Block* bb : f->blocks)
       for (Inst* u : bb->insts) {
-        if (u->dead || u->op == Op::DbgValue || u->id >= dem.n) continue;
+        if (u->dead || u->op == Op::DbgValue || u->id >= dem.n)
+          continue;
         for (u32 k = 0; k < u->args.n; k++) {
           Inst* a = u->args[k];
-          if (a->ty != IT_W || a->dead) continue;
+          if (a->ty != IT_W || a->dead)
+            continue;
           u32 n = needs(u, k, u->ty == IT_W ? dem[u->id] : M.wordBits);
-          if (n >= M.wordBits) continue;
+          if (n >= M.wordBits)
+            continue;
           Inst* x = nullptr;
-          if ((a->op == Op::SExt || a->op == Op::ZExt) && n <= a->imm) x = a->args[0];
+          if ((a->op == Op::SExt || a->op == Op::ZExt) && n <= a->imm)
+            x = a->args[0];
           else if (a->op == Op::And)
             for (u32 j = 0; j < 2 && !x; j++) {
               Inst* m = a->args[1 - j];
-              if (isC(m) && ((u64)m->imm & lowMask(n)) == lowMask(n)) x = a->args[j];
+              if (isC(m) && ((u64)m->imm & lowMask(n)) == lowMask(n))
+                x = a->args[j];
             }
           if (x && x->ty == IT_W) {
             setArg(u, k, x);
@@ -2893,11 +3250,13 @@ struct Opt {
       }
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
-        if (i->dead || i->ty != IT_W) continue;
+        if (i->dead || i->ty != IT_W)
+          continue;
         i->lowBits = dem[i->id] < M.wordBits ? dem[i->id] : 0;
         u32 wd = width(i);
         i->zeroAbove = wd && wd < M.wordBits ? (u8)wd : 0;
-        if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm) replace(i, i->args[0]);
+        if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm)
+          replace(i, i->args[0]);
         // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
         else if (i->op == Op::And && dem[i->id] < M.wordBits)
           for (u32 k = 0; k < 2; k++) {
@@ -2924,28 +3283,36 @@ struct Opt {
     Vec<Inst*> phis;
     for (Block* bb : f->blocks)
       for (Inst* p : bb->insts) {
-        if (p->op != Op::Phi) break;
-        if (!p->dead && p->ty == IT_W) phis.push(p);
+        if (p->op != Op::Phi)
+          break;
+        if (!p->dead && p->ty == IT_W)
+          phis.push(p);
       }
     for (Inst* p : phis) {
       u32 b = 0;
       bool sign = false;
       for (u32 w : widths) {
-        if (w >= M.wordBits || b) continue;
+        if (w >= M.wordBits || b)
+          continue;
         if (extendedFrom(p, w, true)) {
           b = w;
           sign = true;
-        } else if (extendedFrom(p, w, false)) b = w;
+        } else if (extendedFrom(p, w, false))
+          b = w;
       }
-      if (!b) continue;
+      if (!b)
+        continue;
       // only an extension among its operands gains: counters have none
       auto ext = [&](Inst* a, auto& self) -> bool {
-        if ((a->op == Op::SExt || a->op == Op::ZExt) && a->imm == b && (a->op == Op::SExt) == sign) return true;
+        if ((a->op == Op::SExt || a->op == Op::ZExt) && a->imm == b && (a->op == Op::SExt) == sign)
+          return true;
         return a->op == Op::Select && (self(a->args[1], self) || self(a->args[2], self));
       };
       bool gain = false;
-      for (Inst* a : p->args) gain |= ext(a, ext);
-      if (!gain) continue;
+      for (Inst* a : p->args)
+        gain |= ext(a, ext);
+      if (!gain)
+        continue;
       // the phi heads a loop, and the users needing more are outside it
       Block* H = p->bb;
       body.resize(f->blocks.n);
@@ -2956,7 +3323,8 @@ struct Opt {
           body[q->id] = 1;
           work.push(q);
         }
-      if (!work.n) continue;
+      if (!work.n)
+        continue;
       body[H->id] = 1;
       while (work.n) {
         Block* x = work.back();
@@ -2973,8 +3341,10 @@ struct Opt {
       for (u32 k = 0; k < H->preds.n; k++) {
         Inst* a = p->args[k];
         bool seen = false;
-        for (Inst* w : web) seen |= w == a;
-        if (!seen && body[H->preds[k]->id] && body[a->bb->id] && a->ty == IT_W) web.push(a);
+        for (Inst* w : web)
+          seen |= w == a;
+        if (!seen && body[H->preds[k]->id] && body[a->bb->id] && a->ty == IT_W)
+          web.push(a);
       }
       auto isWeb = [&](Inst* u) { for (Inst* w : web) if (w == u) return true; return false; };
       bool low = false, high = false, inside = false;
@@ -2990,16 +3360,19 @@ struct Opt {
               high = true;
               inside |= body[u->bb->id] && !isWeb(u);
             }
-      if (!low || !high || inside) continue;
+      if (!low || !high || inside)
+        continue;
       // a new block invalidates the dominators: the rest waits a round
       bool split = false;
       for (Inst* w : web) {
         Vec<Inst*> us;
         for (Inst* u : w->users)
-          if (!isWeb(u)) us.push(u);
+          if (!isWeb(u))
+            us.push(u);
         for (Inst* u : us)
           for (u32 k = 0; k < u->args.n; k++) {
-            if (u->args[k] != w || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b) continue;
+            if (u->args[k] != w || needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits) <= b)
+              continue;
             Block* at = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
             // on an exit edge from the loop, in a block of its own
             if (u->op == Op::Phi && at->id < body.n && body[at->id] && at->succs.n > 1) {
@@ -3007,13 +3380,15 @@ struct Opt {
               split = true;
             }
             u32 pos = u->op == Op::Phi ? at->insts.n - 1 : 0;
-            while (u->op != Op::Phi && at->insts[pos] != u) pos++;
+            while (u->op != Op::Phi && at->insts[pos] != u)
+              pos++;
             Inst* e = insertAt(at, pos, sign ? Op::SExt : Op::ZExt, IT_W, u->loc);
             e->imm = b;
             addArg(e, w);
             setArg(u, k, e);
           }
-        if (split) return;
+        if (split)
+          return;
       }
     }
   }
@@ -3023,18 +3398,23 @@ struct Opt {
   // order of sign extended values is that of i32, unsigned order that of
   // u32, either for zero extended ones; last, so earlier passes see words.
   bool narrowCompares() {
-    if (M.wordBits != 64 || !(M.features & FT_CMP32)) return false;
+    if (M.wordBits != 64 || !(M.features & FT_CMP32))
+      return false;
     dominators();
     bool any = false;
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
-        if (i->dead || !isCmp(i->op) || i->imm || i->args[0]->ty != IT_W) continue;
+        if (i->dead || !isCmp(i->op) || i->imm || i->args[0]->ty != IT_W)
+          continue;
         Inst *a = i->args[0], *b = i->args[1];
         bool s = extendedFrom(a, 32, true) && extendedFrom(b, 32, true);
         bool z = !s && extendedFrom(a, 32, false) && extendedFrom(b, 32, false);
-        if (!s && !z) continue;
-        if (z && i->op == Op::LtS) i->op = Op::LtU;
-        else if (z && i->op == Op::LeS) i->op = Op::LeU;
+        if (!s && !z)
+          continue;
+        if (z && i->op == Op::LtS)
+          i->op = Op::LtU;
+        else if (z && i->op == Op::LeS)
+          i->op = Op::LeU;
         i->imm = 32;
         any = true;
       }
@@ -3050,7 +3430,8 @@ struct Opt {
   Vec<Vec<u8>> slotReach;
   void slotEscapeAnalysis() {
     u32 ns = f->slots.n, nb = f->blocks.n;
-    for (u32 k = 0; k < nb; k++) f->blocks[k]->id = k;
+    for (u32 k = 0; k < nb; k++)
+      f->blocks[k]->id = k;
     slotEscapes.resize(ns);
     slotEscapes.fill(0);
     slotReach.clear();
@@ -3059,10 +3440,12 @@ struct Opt {
     esc.resize(ns);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm])) slotEscapes[(u32)i->imm] = 1;
+        if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm]))
+          slotEscapes[(u32)i->imm] = 1;
     Vec<Block*> work;
     for (u32 s = 0; s < ns; s++) {
-      if (!slotEscapes[s]) continue;
+      if (!slotEscapes[s])
+        continue;
       Vec<u8>& r = slotReach[s];
       r.resize(nb);
       for (Inst* u : esc[s])
@@ -3087,8 +3470,10 @@ struct Opt {
   }
   // an object no pointer of other code or of unknown origin can reach
   bool privateObject(Inst* obj) {
-    if (!obj) return false;
-    if (obj->op == Op::Slot) return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
+    if (!obj)
+      return false;
+    if (obj->op == Op::Slot)
+      return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
     return obj->imm < M.escapes.n && !M.escapes[(u32)obj->imm];
   }
   bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
@@ -3098,7 +3483,8 @@ struct Opt {
   // at: the store's block, for slots private only before their escape
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr) {
     Inst* ol = addrObject(l);
-    if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at)) return false;
+    if (at && !addrObject(s) && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
+      return false;
     return ::mayAlias(M, s, n, l, m, [&](Inst* o) { return privateObject(o); });
   }
   static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
@@ -3108,19 +3494,24 @@ struct Opt {
   // types differ. The load becomes the extension in place.
   bool forwards(Inst* l, Inst* s) {
     Inst* v = s->args[1];
-    if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load) return false;
-    if (isFloatTy(l->ty) || isFloatTy(v->ty)) return l->ty == v->ty;
+    if (s->size != l->size || s->args[0] != l->args[0] || l->op != Op::Load)
+      return false;
+    if (isFloatTy(l->ty) || isFloatTy(v->ty))
+      return l->ty == v->ty;
     return l->ty == IT_W && v->ty == IT_W;
   }
   bool forward(Inst* l, Inst* s) {
     Inst* v = s->args[1];
-    if (!forwards(l, s)) return false;
+    if (!forwards(l, s))
+      return false;
     if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
-      if (l->ty != v->ty) return false;
+      if (l->ty != v->ty)
+        return false;
       replace(l, v);
       return true;
     }
-    if (l->ty != IT_W || v->ty != IT_W) return false;
+    if (l->ty != IT_W || v->ty != IT_W)
+      return false;
     if (l->size * 8u >= M.wordBits) {
       replace(l, v);
       return true;
@@ -3130,7 +3521,8 @@ struct Opt {
   }
   // a narrow load becomes the extension of v from the load's width
   void toExt(Inst* l, Inst* v) {
-    for (Inst* a : l->args) removeUser(a, l);
+    for (Inst* a : l->args)
+      removeUser(a, l);
     l->args.clear();
     l->op = l->sign ? Op::SExt : Op::ZExt;
     l->imm = l->size * 8;
@@ -3151,7 +3543,8 @@ struct Opt {
   void transferLoads(Block* b, Vec<Inst*>& av, Vec<Inst*>& keep, bool apply) {
     const u32 CAP = 128;
     for (Inst* i : b->insts) {
-      if (i->dead) continue;
+      if (i->dead)
+        continue;
       // calls write globals by name, but no slot whose address stays here;
       // volatile accesses order those of memory other hands may reach
       if (isCall(i->op) || i->op == Op::Syscall || i->vol) {
@@ -3167,12 +3560,15 @@ struct Opt {
       if (i->op == Op::Store || i->op == Op::VStore) {
         keep.clear();
         for (Inst* x : av)
-          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b)) keep.push(x);
+          if (!mayAlias(i->args[0], accessBytes(i), x->args[0], accessBytes(x), b))
+            keep.push(x);
         std::swap(av, keep);
-        if (i->op == Op::Store && av.n < CAP) av.push(i);
+        if (i->op == Op::Store && av.n < CAP)
+          av.push(i);
         continue;
       }
-      if (i->op != Op::Load && i->op != Op::VLoad) continue;
+      if (i->op != Op::Load && i->op != Op::VLoad)
+        continue;
       Inst *same = nullptr, *st = nullptr;
       for (Inst* a : av) {
         if (a->op == Op::Store) {
@@ -3189,14 +3585,17 @@ struct Opt {
         }
       }
       if (st) {
-        if (apply) forward(i, st);
+        if (apply)
+          forward(i, st);
         continue;
       }
       if (same) {
-        if (apply) replace(i, same);
+        if (apply)
+          replace(i, same);
         continue;
       }
-      if (av.n < CAP) av.push(i);
+      if (av.n < CAP)
+        av.push(i);
     }
   }
 
@@ -3229,7 +3628,8 @@ struct Opt {
           continue;
         }
         if (first) {
-          for (Inst* x : out[p->id]) av.push(x);
+          for (Inst* x : out[p->id])
+            av.push(x);
           first = false;
           continue;
         }
@@ -3250,30 +3650,36 @@ struct Opt {
         meet(b, false);
         transferLoads(b, av, keep, false);
         bool same = done[b->id] && av.n == out[b->id].n;
-        for (u32 k = 0; same && k < av.n; k++) same = av[k] == out[b->id][k];
+        for (u32 k = 0; same && k < av.n; k++)
+          same = av[k] == out[b->id][k];
         if (!same) {
           stable = false;
           out[b->id].clear();
-          for (Inst* x : av) out[b->id].push(x);
+          for (Inst* x : av)
+            out[b->id].push(x);
           done[b->id] = 1;
         }
       }
     }
     // the entry sets; without convergence the pessimistic ones
     for (Block* b : rpo) {
-      if (!stable) done[b->id] = 0;
+      if (!stable)
+        done[b->id] = 0;
       meet(b, !stable);
-      for (Inst* x : av) in[b->id].push(x);
+      for (Inst* x : av)
+        in[b->id].push(x);
       if (!stable) {
         transferLoads(b, av, keep, false);
         out[b->id].clear();
-        for (Inst* x : av) out[b->id].push(x);
+        for (Inst* x : av)
+          out[b->id].push(x);
         done[b->id] = 1;
       }
     }
     for (Block* b : rpo) {
       av.clear();
-      for (Inst* x : in[b->id]) av.push(x);
+      for (Inst* x : in[b->id])
+        av.push(x);
       transferLoads(b, av, keep, true);
     }
   }
@@ -3295,13 +3701,15 @@ struct Opt {
   static void bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
     t.clear();
     u32 j = 0;
-    while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo))) t.push(v[j++]);
+    while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo)))
+      t.push(v[j++]);
     for (; j < v.n && v[j].key == r.key && v[j].lo <= r.hi; j++) {
       r.lo = std::min(r.lo, v[j].lo);
       r.hi = std::max(r.hi, v[j].hi);
     }
     t.push(r);
-    while (j < v.n) t.push(v[j++]);
+    while (j < v.n)
+      t.push(v[j++]);
     std::swap(v, t);
   }
   // removes bytes [lo, hi) of the objects read(key) selects
@@ -3313,8 +3721,10 @@ struct Opt {
         t.push(x);
         continue;
       }
-      if (x.lo < lo) t.push(Bytes{x.key, x.lo, lo});
-      if (x.hi > hi) t.push(Bytes{x.key, hi, x.hi});
+      if (x.lo < lo)
+        t.push(Bytes{x.key, x.lo, lo});
+      if (x.hi > hi)
+        t.push(Bytes{x.key, hi, x.hi});
     }
     std::swap(v, t);
   }
@@ -3326,21 +3736,25 @@ struct Opt {
         continue;
       }
       i64 lo = std::max(v[i].lo, w[j].lo), hi = std::min(v[i].hi, w[j].hi);
-      if (lo < hi) t.push(Bytes{v[i].key, lo, hi});
+      if (lo < hi)
+        t.push(Bytes{v[i].key, lo, hi});
       v[i].hi < w[j].hi ? i++ : j++;
     }
     std::swap(v, t);
   }
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
-    if (v.n != w.n) return false;
+    if (v.n != w.n)
+      return false;
     for (u32 k = 0; k < v.n; k++)
-      if (v[k].key != w[k].key || v[k].lo != w[k].lo || v[k].hi != w[k].hi) return false;
+      if (v[k].key != w[k].key || v[k].lo != w[k].lo || v[k].hi != w[k].hi)
+        return false;
     return true;
   }
   // the object of access i (null if unknown), exact when at a constant offset
   Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact) {
     Inst* o = addrObject(i->args[0]);
-    if (!o) return nullptr;
+    if (!o)
+      return nullptr;
     key = (u32)o->imm * 2 + (o->op == Op::Global);
     exact = (i->op == Op::Load || i->op == Op::Store) && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
     return o;
@@ -3352,22 +3766,26 @@ struct Opt {
     auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
-      if (i->dead) continue;
+      if (i->dead)
+        continue;
       if (isCall(i->op) || i->op == Op::Syscall) {
         bytesCut(v, called, INT64_MIN, INT64_MAX, t);
         continue;
       }
       bool st = i->op == Op::Store || i->op == Op::VStore;
-      if (!st && i->op != Op::Load && i->op != Op::VLoad) continue;
+      if (!st && i->op != Op::Load && i->op != Op::VLoad)
+        continue;
       u32 key = 0;
       i64 off = 0;
       bool exact = false;
       Inst* o = accessAt(i, key, off, exact);
       if (i->vol) {
         bytesCut(v, reach, INT64_MIN, INT64_MAX, t);
-        if (o) bytesCut(v, [&](u32 k) { return k == key; }, INT64_MIN, INT64_MAX, t);
+        if (o)
+          bytesCut(v, [&](u32 k) { return k == key; }, INT64_MIN, INT64_MAX, t);
       } else if (st) {
-        if (!exact) continue;
+        if (!exact)
+          continue;
         if (apply && bytesCover(v, key, off, off + i->size)) {
           kill(i);
           continue;
@@ -3382,7 +3800,8 @@ struct Opt {
   }
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
     for (const Bytes& x : v)
-      if (x.key == key && x.lo <= lo && hi <= x.hi) return true;
+      if (x.key == key && x.lo <= lo && hi <= x.hi)
+        return true;
     return false;
   }
   void deadStores() {
@@ -3395,13 +3814,16 @@ struct Opt {
         u32 key = 0;
         i64 off = 0;
         bool exact = false;
-        if (!i->dead && i->op == Op::Store && !i->vol && accessAt(i, key, off, exact) && exact) keys.push(key);
+        if (!i->dead && i->op == Op::Store && !i->vol && accessAt(i, key, off, exact) && exact)
+          keys.push(key);
       }
-    if (!keys.n) return;
+    if (!keys.n)
+      return;
     msort(keys, [](u32 a, u32 b) { return a < b; });
     u32 nk = 0;
     for (u32 k : keys)
-      if (!nk || keys[nk - 1] != k) keys[nk++] = k;
+      if (!nk || keys[nk - 1] != k)
+        keys[nk++] = k;
     keys.resize(nk);
     u32 nb = f->blocks.n;
     Vec<Vec<Bytes>> in;
@@ -3415,18 +3837,21 @@ struct Opt {
       v.clear();
       bool any = false;
       for (Block* s : b->succs) {
-        if (!done[s->id]) continue;
+        if (!done[s->id])
+          continue;
         if (any) {
           bytesMeet(v, in[s->id], t);
           continue;
         }
-        for (const Bytes& x : in[s->id]) v.push(x);
+        for (const Bytes& x : in[s->id])
+          v.push(x);
         any = true;
       }
       Inst* r = b->term();
       if (!any && (b->succs.n || (r && r->op == Op::Ret)))
         for (u32 k : keys)
-          if (b->succs.n || !(k & 1)) v.push(Bytes{k, INT64_MIN, INT64_MAX});
+          if (b->succs.n || !(k & 1))
+            v.push(Bytes{k, INT64_MIN, INT64_MAX});
     };
     bool stable = false;
     for (u32 pass = 0; pass < 32 && !stable; pass++) {
@@ -3435,13 +3860,15 @@ struct Opt {
         Block* b = rpo[k];
         exitSet(b);
         dseBlock(b, v, t, false);
-        if (done[b->id] && sameBytes(v, in[b->id])) continue;
+        if (done[b->id] && sameBytes(v, in[b->id]))
+          continue;
         stable = false;
         std::swap(in[b->id], v);
         done[b->id] = 1;
       }
     }
-    if (!stable) return;
+    if (!stable)
+      return;
     for (Block* b : rpo) {
       exitSet(b);
       dseBlock(b, v, t, true);
@@ -3454,8 +3881,10 @@ struct Opt {
   static Inst* soleUser(Inst* i) {
     Inst* x = nullptr;
     for (Inst* u : i->users) {
-      if (u->op == Op::DbgValue) continue;
-      if (x) return nullptr;
+      if (u->op == Op::DbgValue)
+        continue;
+      if (x)
+        return nullptr;
       x = u;
     }
     return x;
@@ -3477,10 +3906,13 @@ struct Opt {
   static u32 byteOrder(const i64* d, const u32* sh, u32 n) {
     u32 seen = 0, le = 1, be = 2;
     for (u32 k = 0; k < n; k++) {
-      if (d[k] < 0 || d[k] >= (i64)n || (seen >> d[k] & 1)) return 0;
+      if (d[k] < 0 || d[k] >= (i64)n || (seen >> d[k] & 1))
+        return 0;
       seen |= 1u << d[k];
-      if (sh[k] != 8 * d[k]) le = 0;
-      if (sh[k] != 8 * (n - 1 - d[k])) be = 0;
+      if (sh[k] != 8 * d[k])
+        le = 0;
+      if (sh[k] != 8 * (n - 1 - d[k]))
+        be = 0;
     }
     return le | be;
   }
@@ -3492,9 +3924,11 @@ struct Opt {
     Vec<Inst*> leaves, stack;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* r = b->insts[j];
-      if (r->dead || r->op != Op::Or || r->ty != IT_W) continue;
+      if (r->dead || r->op != Op::Or || r->ty != IT_W)
+        continue;
       Inst* top = soleUser(r);
-      if (top && top->op == Op::Or && top->bb == b) continue;
+      if (top && top->op == Op::Or && top->bb == b)
+        continue;
       leaves.clear();
       stack.clear();
       stack.push(r);
@@ -3504,10 +3938,12 @@ struct Opt {
         if (x->op == Op::Or && (x == r || (soleUser(x) && x->bb == b))) {
           stack.push(x->args[0]);
           stack.push(x->args[1]);
-        } else leaves.push(x);
+        } else
+          leaves.push(x);
       }
       u32 n = leaves.n;
-      if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits) continue;
+      if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits)
+        continue;
       Inst *ld[8], *base = nullptr;
       i64 off[8], o0 = INT64_MAX;
       u32 sh[8];
@@ -3518,34 +3954,44 @@ struct Opt {
         u32 zw = 64;
         sh[k] = 0;
         for (; x->op == Op::ZExt; x = x->args[0])
-          if (x->imm < zw) zw = (u32)x->imm;
+          if (x->imm < zw)
+            zw = (u32)x->imm;
         if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) {
           sh[k] = (u32)x->args[1]->imm;
           x = x->args[0];
         }
         for (; x->op == Op::ZExt; x = x->args[0])
-          if (x->imm < zw) zw = (u32)x->imm;
+          if (x->imm < zw)
+            zw = (u32)x->imm;
         ok = x->op == Op::Load && !x->vol && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
-        if (!ok) break;
+        if (!ok)
+          break;
         Inst* bs = addrBase(x->args[0], off[k]);
         ok = !base || bs == base;
         base = bs;
         ld[k] = x;
-        if (off[k] < o0) o0 = off[k];
+        if (off[k] < o0)
+          o0 = off[k];
       }
-      if (!ok) continue;
+      if (!ok)
+        continue;
       u32 first = 0;
-      for (u32 k = 0; k < n; k++) off[k] -= o0, first = off[k] ? first : k;
+      for (u32 k = 0; k < n; k++)
+        off[k] -= o0, first = off[k] ? first : k;
       u32 order = byteOrder(off, sh, n);
-      if (!order) continue;
+      if (!order)
+        continue;
       // no store or call from the first byte load on
       bool started = false, clob = false;
       for (u32 q = 0; q < j && !clob; q++) {
         Inst* y = b->insts[q];
-        for (u32 k = 0; k < n && !started; k++) started = y == ld[k];
-        if (started && clobbers(y)) clob = true;
+        for (u32 k = 0; k < n && !started; k++)
+          started = y == ld[k];
+        if (started && clobbers(y))
+          clob = true;
       }
-      if (clob) continue;
+      if (clob)
+        continue;
       Inst* l = insertAt(b, j++, Op::Load, IT_W, r->loc);
       l->size = (u8)n;
       l->aux = 1;
@@ -3566,7 +4012,8 @@ struct Opt {
     Vec<Inst*> g;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* s = b->insts[j];
-      if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W) continue;
+      if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W)
+        continue;
       auto source = [](Inst* st, u32& t) {
         Inst* v = st->args[1];
         t = 0;
@@ -3585,28 +4032,34 @@ struct Opt {
       u32 last[8] = {j};
       for (u32 q = j + 1; q < b->insts.n && g.n < 8; q++) {
         Inst* y = b->insts[q];
-        if (y->dead) continue;
+        if (y->dead)
+          continue;
         if (y->op == Op::Load || clobbers(y)) {
           u32 t;
           i64 oy;
-          if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base) break;
+          if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base)
+            break;
           last[g.n] = q;
           g.push(y);
         }
       }
       for (u32 n = 8; n >= 2; n /= 2) {
-        if (n > g.n || n * 8 > M.wordBits) continue;
+        if (n > g.n || n * 8 > M.wordBits)
+          continue;
         i64 off[8], o0 = INT64_MAX;
         u32 sh[8];
         for (u32 k = 0; k < n; k++) {
           source(g[k], sh[k]);
           addrBase(g[k]->args[0], off[k]);
-          if (off[k] < o0) o0 = off[k];
+          if (off[k] < o0)
+            o0 = off[k];
         }
         u32 first = 0;
-        for (u32 k = 0; k < n; k++) off[k] -= o0, first = off[k] ? first : k;
+        for (u32 k = 0; k < n; k++)
+          off[k] -= o0, first = off[k] ? first : k;
         u32 order = byteOrder(off, sh, n);
-        if (!order) continue;
+        if (!order)
+          continue;
         // the wide store takes the place of the last byte store
         u32 at = last[n - 1] + 1;
         Inst* val = v;
@@ -3620,7 +4073,8 @@ struct Opt {
         w->aux = 1;
         addArg(w, g[first]->args[0]);
         addArg(w, val);
-        for (u32 k = 0; k < n; k++) kill(g[k]);
+        for (u32 k = 0; k < n; k++)
+          kill(g[k]);
         break;
       }
     }
@@ -3645,7 +4099,8 @@ struct Opt {
   bool inLoop(i32 l, Block* b) { return l >= 0 && loopIn[(u32)l][b->id]; }
   static bool calls(Block* b) {
     for (Inst* i : b->insts)
-      if (!i->dead && (isCall(i->op) || i->op == Op::Syscall)) return true;
+      if (!i->dead && (isCall(i->op) || i->op == Op::Syscall))
+        return true;
     return false;
   }
   static bool returns(Block* b) {
@@ -3656,14 +4111,18 @@ struct Opt {
   double edgeProb(Block* b, u32 k) {
     Inst* t = b->term();
     u32 n = b->succs.n;
-    if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || n != 2 || b->succs[0] == b->succs[1]) return n ? 1.0 / n : 0;
+    if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || n != 2 || b->succs[0] == b->succs[1])
+      return n ? 1.0 / n : 0;
     Block *s = b->succs[k], *o = b->succs[1 - k];
     i32 l = innermost[b->id];
     bool si = inLoop(l, s), oi = inLoop(l, o);
-    if (si != oi) return si ? 0.875 : 0.125;
+    if (si != oi)
+      return si ? 0.875 : 0.125;
     bool sr = returns(s), orr = returns(o);
-    if (sr != orr) return sr ? 0.25 : 0.75;
-    if (t->op == Op::CountBr) return 0.5;
+    if (sr != orr)
+      return sr ? 0.25 : 0.75;
+    if (t->op == Op::CountBr)
+      return 0.5;
     Inst* c = t->args[0];
     u32 tk = t->tgt[0] == s ? 0 : 1;
     if (isCmp(c->op) && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS)) {
@@ -3676,7 +4135,8 @@ struct Opt {
       }
     }
     bool sc = calls(s), oc = calls(o);
-    if (sc != oc) return sc ? 0.25 : 0.75;
+    if (sc != oc)
+      return sc ? 0.25 : 0.75;
     return 0.5;
   }
   // A value of a loop that only code after it uses moves to the latest
@@ -3702,7 +4162,8 @@ struct Opt {
           in[p->id] = 1;
           work.push(p);
         }
-      if (!work.n) continue;
+      if (!work.n)
+        continue;
       while (work.n) {
         Block* x = work.back();
         work.pop();
@@ -3712,25 +4173,31 @@ struct Opt {
             work.push(p);
           }
       }
-      for (u32 k = 0; k < nb; k++) depth[k] += in[k];
+      for (u32 k = 0; k < nb; k++)
+        depth[k] += in[k];
     }
     auto lca = [&](Block* a, Block* b) {
       while (a != b) {
-        while (order[a->id] > order[b->id]) a = f->blocks[(u32)idom[a->id]];
-        while (order[b->id] > order[a->id]) b = f->blocks[(u32)idom[b->id]];
+        while (order[a->id] > order[b->id])
+          a = f->blocks[(u32)idom[a->id]];
+        while (order[b->id] > order[a->id])
+          b = f->blocks[(u32)idom[b->id]];
       }
       return a;
     };
     for (u32 r = rpo.n; r-- > 0;) {
       Block* b = rpo[r];
-      if (!depth[b->id]) continue;
+      if (!depth[b->id])
+        continue;
       for (u32 j = b->insts.n; j-- > 0;) {
         Inst* x = b->insts[j];
         Op o = x->op;
-        if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU)) continue;
+        if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
+          continue;
         Block* l = nullptr;
         for (Inst* u : x->users) {
-          if (u->op == Op::DbgValue) continue;
+          if (u->op == Op::DbgValue)
+            continue;
           Block* ub = u->bb;
           if (u->op == Op::Phi)
             for (u32 k = 0; k < u->args.n; k++)
@@ -3738,16 +4205,21 @@ struct Opt {
                 ub = u->bb->preds[k];
                 l = l ? lca(l, ub) : ub;
               }
-          if (u->op != Op::Phi) l = l ? lca(l, ub) : ub;
+          if (u->op != Op::Phi)
+            l = l ? lca(l, ub) : ub;
         }
-        if (!l || depth[l->id] >= depth[b->id] || !dominates(b, l)) continue;
+        if (!l || depth[l->id] >= depth[b->id] || !dominates(b, l))
+          continue;
         Vec<Inst*> dbg;
         for (Inst* u : x->users)
-          if (u->op == Op::DbgValue && !dominates(l, u->bb)) dbg.push(u);
-        for (Inst* u : dbg) kill(u);
+          if (u->op == Op::DbgValue && !dominates(l, u->bb))
+            dbg.push(u);
+        for (Inst* u : dbg)
+          kill(u);
         b->insts.erase(j);
         u32 at = 0;
-        while (at < l->insts.n && l->insts[at]->op == Op::Phi) at++;
+        while (at < l->insts.n && l->insts[at]->op == Op::Phi)
+          at++;
         l->insts.insert(at, x);
         x->bb = l;
         changed = true;
@@ -3758,7 +4230,8 @@ struct Opt {
   void layout() {
     dominators();
     u32 nb = f->blocks.n;
-    if (nb < 3) return;
+    if (nb < 3)
+      return;
     // natural loops of the back edges, by header
     innermost.resize(nb);
     innermost.fill(-1);
@@ -3770,7 +4243,8 @@ struct Opt {
     Vec<Block*> work;
     for (Block* b : rpo)
       for (Block* h : b->succs) {
-        if (!dominates(h, b)) continue;
+        if (!dominates(h, b))
+          continue;
         i32 l = loopOfHead[h->id];
         if (l < 0) {
           l = (i32)loopIn.n;
@@ -3799,7 +4273,8 @@ struct Opt {
       }
     for (u32 k = 0; k < nb; k++)
       for (u32 l = 0; l < loopIn.n; l++)
-        if (loopIn[l][k] && (innermost[k] < 0 || size[l] < size[(u32)innermost[k]])) innermost[k] = (i32)l;
+        if (loopIn[l][k] && (innermost[k] < 0 || size[l] < size[(u32)innermost[k]]))
+          innermost[k] = (i32)l;
     // frequencies in reverse postorder over the forward edges
     Vec<double> freq;
     freq.resize(nb);
@@ -3809,19 +4284,23 @@ struct Opt {
       if (b->id) {
         double v = 0;
         for (Block* p : b->preds) {
-          if (order[p->id] < 0 || dominates(b, p)) continue;
+          if (order[p->id] < 0 || dominates(b, p))
+            continue;
           for (u32 k = 0; k < p->succs.n; k++)
-            if (p->succs[k] == b) v += freq[p->id] * edgeProb(p, k);
+            if (p->succs[k] == b)
+              v += freq[p->id] * edgeProb(p, k);
         }
         freq[b->id] = v;
       }
-      if (loopOfHead[b->id] >= 0) freq[b->id] *= 8;
+      if (loopOfHead[b->id] >= 0)
+        freq[b->id] *= 8;
     }
     // the branches' probabilities of tgt[0], in permille plus one (aux),
     // for targets' hints
     for (Block* b : rpo) {
       Inst* t = b->term();
-      if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || b->succs.n != 2) continue;
+      if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || b->succs.n != 2)
+        continue;
       u32 k0 = b->succs[0] == t->tgt[0] ? 0 : 1;
       t->aux = 1 + (u32)(edgeProb(b, k0) * 1000 + 0.5);
     }
@@ -3835,7 +4314,8 @@ struct Opt {
         Block* s = b->succs[k];
         // a back edge stays a branch: as a fallthrough it would put the
         // latch above its loop's head, and the exit edge would need a jump
-        if (s == b || !s->id || dominates(s, b)) continue;
+        if (s == b || !s->id || dominates(s, b))
+          continue;
         es.push(Edge{freq[b->id] * edgeProb(b, k), b->id, s->id, es.n});
       }
     msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
@@ -3845,14 +4325,17 @@ struct Opt {
     next.fill(-1);
     head.resize(nb);
     tail.resize(nb);
-    for (u32 k = 0; k < nb; k++) head[k] = tail[k] = (i32)k;
+    for (u32 k = 0; k < nb; k++)
+      head[k] = tail[k] = (i32)k;
     auto join = [&]() {
       for (const Edge& e : es) {
         u32 hu = (u32)head[e.from], hv = (u32)head[e.to];
-        if (hu == hv || (u32)tail[hu] != e.from || hv != e.to) continue;
+        if (hu == hv || (u32)tail[hu] != e.from || hv != e.to)
+          continue;
         next[e.from] = (i32)e.to;
         tail[hu] = tail[hv];
-        for (i32 x = (i32)e.to; x >= 0; x = next[(u32)x]) head[(u32)x] = (i32)hu;
+        for (i32 x = (i32)e.to; x >= 0; x = next[(u32)x])
+          head[(u32)x] = (i32)hu;
       }
     };
     join();
@@ -3865,34 +4348,44 @@ struct Opt {
     prev.resize(nb);
     for (u32 h = 1; h < nb; h++) {
       i32 l = loopOfHead[h];
-      if (l < 0 || next[h] < 0) continue;
+      if (l < 0 || next[h] < 0)
+        continue;
       Block* H = f->blocks[h];
       bool exits = false;
-      for (Block* s2 : H->succs) exits |= !loopIn[(u32)l][s2->id];
-      if (!exits) continue;
+      for (Block* s2 : H->succs)
+        exits |= !loopIn[(u32)l][s2->id];
+      if (!exits)
+        continue;
       // the loop's run after H, its last block a latch
       i32 t = -1;
       for (i32 x = next[h]; x >= 0 && loopIn[(u32)l][(u32)x]; x = next[(u32)x])
         for (Block* s2 : f->blocks[(u32)x]->succs)
-          if (s2 == H) t = x;
-      if (t < 0) continue;
+          if (s2 == H)
+            t = x;
+      if (t < 0)
+        continue;
       prev.fill(-1);
       for (u32 k = 0; k < nb; k++)
-        if (next[k] >= 0) prev[(u32)next[k]] = (i32)k;
+        if (next[k] >= 0)
+          prev[(u32)next[k]] = (i32)k;
       i32 p = prev[h], first = next[h], after = next[(u32)t];
       // ..., p, H, first .. t, after  becomes  ..., p, first .. t, H, after
-      if (p >= 0) next[(u32)p] = first;
+      if (p >= 0)
+        next[(u32)p] = first;
       next[(u32)t] = (i32)h;
       next[h] = after;
       u32 c = (u32)head[h];
       if (c == h) {
-        for (i32 x = first; x >= 0; x = next[(u32)x]) head[(u32)x] = first;
+        for (i32 x = first; x >= 0; x = next[(u32)x])
+          head[(u32)x] = first;
         c = (u32)first;
       }
-      if (after < 0) tail[c] = (i32)h;
+      if (after < 0)
+        tail[c] = (i32)h;
       rotated = true;
     }
-    if (rotated) join();
+    if (rotated)
+      join();
     // chains placed from the entry's
     Vec<u8> placed;
     placed.resize(nb);
@@ -3911,14 +4404,19 @@ struct Opt {
         }
       if (pick < 0)
         for (u32 k = 0; k < nb && pick < 0; k++)
-          if (!placed[k] && head[k] == (i32)k) pick = (i32)k;
-      if (pick < 0) break;
+          if (!placed[k] && head[k] == (i32)k)
+            pick = (i32)k;
+      if (pick < 0)
+        break;
       c = (u32)pick;
     }
-    if (out.n != nb) return;
+    if (out.n != nb)
+      return;
     bool same = true;
-    for (u32 k = 0; k < nb; k++) same &= out[k] == f->blocks[k];
-    if (same) return;
+    for (u32 k = 0; k < nb; k++)
+      same &= out[k] == f->blocks[k];
+    if (same)
+      return;
     for (u32 k = 0; k < nb; k++) {
       f->blocks[k] = out[k];
       out[k]->id = k;
@@ -3939,22 +4437,28 @@ struct Opt {
     x->id = f->nextId++;
     x->bb = bb;
     x->loc = loc;
-    if (a) addArg(x, a);
-    if (b) addArg(x, b);
+    if (a)
+      addArg(x, a);
+    if (b)
+      addArg(x, b);
     return x;
   }
   static void insertAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }
   static u32 indexOf(Block* b, Inst* x) {
     for (u32 j = 0; j < b->insts.n; j++)
-      if (b->insts[j] == x) return j;
+      if (b->insts[j] == x)
+        return j;
     return b->insts.n;
   }
   // only addresses of accesses, or of constant offsets from it
   static bool addressOnly(Inst* a) {
     for (Inst* u : a->users) {
-      if (u->op == Op::DbgValue) continue;
-      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a)) continue;
-      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u)) continue;
+      if (u->op == Op::DbgValue)
+        continue;
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a))
+        continue;
+      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u))
+        continue;
       return false;
     }
     return true;
@@ -3965,17 +4469,22 @@ struct Opt {
     u32 nb = f->blocks.n;
     Vec<u8> in;
     Vec<Block*> work, heads;
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     for (Block* H : heads) {
       i32 outIdx = -1;
       bool hasLatch = false, two = false;
       for (u32 k = 0; k < H->preds.n; k++) {
         Block* p = H->preds[k];
-        if (order[p->id] >= 0 && dominates(H, p)) hasLatch = true;
-        else if (outIdx >= 0) two = true;
-        else outIdx = (i32)k;
+        if (order[p->id] >= 0 && dominates(H, p))
+          hasLatch = true;
+        else if (outIdx >= 0)
+          two = true;
+        else
+          outIdx = (i32)k;
       }
-      if (!hasLatch || outIdx < 0 || two) continue;
+      if (!hasLatch || outIdx < 0 || two)
+        continue;
       in.resize(nb);
       in.fill(0);
       in[H->id] = 1;
@@ -3996,40 +4505,51 @@ struct Opt {
       Block* P = H->preds[(u32)outIdx];
       Vec<Inst*> phis;
       for (Inst* x : H->insts) {
-        if (x->op != Op::Phi) break;
-        if (!x->dead && x->ty == IT_W) phis.push(x);
+        if (x->op != Op::Phi)
+          break;
+        if (!x->dead && x->ty == IT_W)
+          phis.push(x);
       }
       for (Inst* iv : phis) {
         Inst* step = nullptr;
         bool ok = true;
         for (u32 k = 0; k < H->preds.n; k++) {
-          if ((i32)k == outIdx) continue;
+          if ((i32)k == outIdx)
+            continue;
           Inst* x = iv->args[k];
-          if (x->op != Op::Add || x->args[0] != iv || !isC(x->args[1]) || (step && x != step)) ok = false;
+          if (x->op != Op::Add || x->args[0] != iv || !isC(x->args[1]) || (step && x != step))
+            ok = false;
           step = x;
         }
-        if (!ok || !step) continue;
+        if (!ok || !step)
+          continue;
         // the scaled forms of iv: itself and its constant left shifts
         Vec<Inst*> forms;
         forms.push(iv);
         for (Inst* u : iv->users)
-          if (u->op == Op::Shl && u->args[0] == iv && isC(u->args[1]) && (u64)u->args[1]->imm < 64 && in[u->bb->id]) forms.push(u);
+          if (u->op == Op::Shl && u->args[0] == iv && isC(u->args[1]) && (u64)u->args[1]->imm < 64 && in[u->bb->id])
+            forms.push(u);
         for (Inst* x : forms) {
           u32 s = x == iv ? 0 : (u32)x->args[1]->imm;
-          if (s < minShift) continue;
+          if (s < minShift)
+            continue;
           Vec<Inst*> users;
-          for (Inst* u : x->users) users.push(u);
+          for (Inst* u : x->users)
+            users.push(u);
           for (Inst* a : users) {
-            if (a->dead || a->op != Op::Add || !in[a->bb->id] || !addressOnly(a)) continue;
+            if (a->dead || a->op != Op::Add || !in[a->bb->id] || !addressOnly(a))
+              continue;
             Inst* base = a->args[0] == x ? a->args[1] : a->args[1] == x ? a->args[0]
                                                                         : nullptr;
-            if (!base || base == x || in[base->bb->id]) continue;
+            if (!base || base == x || in[base->bb->id])
+              continue;
             // the pointer: base + (i0 << s) before P's terminator, the step
             // c << s after i's
             Inst* i0 = iv->args[(u32)outIdx];
             Loc loc = a->loc;
             Inst* sh = s ? make(Op::Shl, i0, constBefore(P->term(), s, IT_W), P, loc) : i0;
-            if (s) insertAt(P, P->insts.n - 1, sh);
+            if (s)
+              insertAt(P, P->insts.n - 1, sh);
             Inst* start = make(Op::Add, base, sh, P, loc);
             insertAt(P, P->insts.n - 1, start);
             Inst* q = M.A.make<Inst>();
@@ -4042,7 +4562,8 @@ struct Opt {
             Inst* inc = constBefore(step, (i64)((u64)step->args[1]->imm << s), IT_W);
             Inst* next = make(Op::Add, q, inc, step->bb, loc);
             insertAt(step->bb, indexOf(step->bb, step) + 1, next);
-            for (u32 k = 0; k < H->preds.n; k++) addArg(q, (i32)k == outIdx ? start : next);
+            for (u32 k = 0; k < H->preds.n; k++)
+              addArg(q, (i32)k == outIdx ? start : next);
             replace(a, q);
             any = true;
           }
@@ -4076,21 +4597,28 @@ struct Opt {
     Inst* t = x;
     if (t->op == Op::Add) {
       Inst *a = t->args[0], *b = t->args[1];
-      if (!in[a->bb->id]) t = b;
-      else if (!in[b->bb->id]) t = a;
-      else return 0;
+      if (!in[a->bb->id])
+        t = b;
+      else if (!in[b->bb->id])
+        t = a;
+      else
+        return 0;
       if ((t->op == Op::Shl || t->op == Op::Mul) && isC(t->args[1])) {
         scale = t->op == Op::Shl ? (i64)1 << (t->args[1]->imm & 31) : t->args[1]->imm;
         t = t->args[0];
       }
-      if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32) t = t->args[0];
+      if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32)
+        t = t->args[0];
     }
-    if (t->op != Op::Phi || t->bb != H) return 0;
+    if (t->op != Op::Phi || t->bb != H)
+      return 0;
     i64 step = 0;
     for (Inst* v : t->args) {
-      if (!in[v->bb->id]) continue;
+      if (!in[v->bb->id])
+        continue;
       Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
-      if (s->op != Op::Add || s->args[0] != t || !isC(s->args[1]) || (step && step != s->args[1]->imm)) return 0;
+      if (s->op != Op::Add || s->args[0] != t || !isC(s->args[1]) || (step && step != s->args[1]->imm))
+        return 0;
       step = s->args[1]->imm;
     }
     return step * scale;
@@ -4108,7 +4636,8 @@ struct Opt {
       bool store;
     };
     Vec<Stream> streams;
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     for (Block* H : heads) {
       Block *L = nullptr, *P = nullptr;
       bool bad = false;
@@ -4121,7 +4650,8 @@ struct Opt {
           P = p;
         }
       }
-      if (bad || !L || !P) continue;
+      if (bad || !L || !P)
+        continue;
       in.resize(nb);
       in.fill(0);
       in[H->id] = 1;
@@ -4141,18 +4671,23 @@ struct Opt {
       bool inner = true;
       for (u32 k = 0; k < nb && inner; k++) {
         Block* b = f->blocks[k];
-        if (!in[b->id] || b == H) continue;
+        if (!in[b->id] || b == H)
+          continue;
         for (Block* p : b->preds)
-          if (in[p->id] && order[p->id] >= 0 && dominates(b, p)) inner = false;
+          if (in[p->id] && order[p->id] >= 0 && dominates(b, p))
+            inner = false;
       }
-      if (!inner) continue;
+      if (!inner)
+        continue;
       streams.clear();
       for (u32 k = 0; k < nb; k++) {
         Block* b = f->blocks[k];
-        if (!in[b->id]) continue;
+        if (!in[b->id])
+          continue;
         for (Inst* i : b->insts) {
           bool st = i->op == Op::Store || i->op == Op::VStore;
-          if (i->dead || i->vol || !(st || i->op == Op::Load || i->op == Op::VLoad)) continue;
+          if (i->dead || i->vol || !(st || i->op == Op::Load || i->op == Op::VLoad))
+            continue;
           Inst* x = i->args[0];
           i64 disp = 0;
           while (x->op == Op::Add && isC(x->args[1]) && in[x->bb->id]) {
@@ -4160,10 +4695,12 @@ struct Opt {
             x = x->args[0];
           }
           i64 s = stride(x, H, in);
-          if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine) continue;
+          if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine)
+            continue;
           Stream* g = nullptr;
           for (Stream& e : streams)
-            if (e.base == x) g = &e;
+            if (e.base == x)
+              g = &e;
           if (!g) {
             streams.push(Stream{x, s, disp, i, st});
             continue;
@@ -4177,7 +4714,8 @@ struct Opt {
       }
       for (Stream& e : streams) {
         i64 a = (i64)M.prefetchAhead, s = e.stride < 0 ? -e.stride : e.stride;
-        if (a < s) a = s;
+        if (a < s)
+          a = s;
         Block* b = e.at->bb;
         u32 j = indexOf(b, e.at);
         Inst* c = make(Op::Const, nullptr, nullptr, b, e.at->loc);
@@ -4197,7 +4735,8 @@ struct Opt {
 
   // x as a W-bit unsigned value is below 2^b
   static bool below(Inst* x, u32 b, u32 W) {
-    if (isC(x)) return ((u64)x->imm << (64 - W) >> (64 - W)) < (1ull << b);
+    if (isC(x))
+      return ((u64)x->imm << (64 - W) >> (64 - W)) < (1ull << b);
     return x->zeroAbove && x->zeroAbove <= b;
   }
   bool countedLoops() {
@@ -4206,7 +4745,8 @@ struct Opt {
     u32 nb = f->blocks.n;
     Vec<u8> in;
     Vec<Block*> work, heads;
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     for (Block* H : heads) {
       Block *L = nullptr, *P = nullptr;
       bool bad = false;
@@ -4219,7 +4759,8 @@ struct Opt {
           P = p;
         }
       }
-      if (bad || !L || !P) continue;
+      if (bad || !L || !P)
+        continue;
       in.resize(nb);
       in.fill(0);
       in[H->id] = 1;
@@ -4240,11 +4781,14 @@ struct Opt {
       bool inner = true;
       for (u32 k = 0; k < nb && inner; k++) {
         Block* b = f->blocks[k];
-        if (!in[b->id] || b == H) continue;
+        if (!in[b->id] || b == H)
+          continue;
         for (Block* p : b->preds)
-          if (in[p->id] && order[p->id] >= 0 && dominates(b, p)) inner = false;
+          if (in[p->id] && order[p->id] >= 0 && dominates(b, p))
+            inner = false;
       }
-      if (!inner) continue;
+      if (!inner)
+        continue;
       // the test: the latch's branch, or that of its only predecessor
       // before a latch of only a jump
       Block *T = L, *C = H;
@@ -4254,24 +4798,32 @@ struct Opt {
         C = L;
         t = T->term();
       }
-      if (!t || t->op != Op::CondBr || t->tgt[0] != C || in[t->tgt[1]->id]) continue;
+      if (!t || t->op != Op::CondBr || t->tgt[0] != C || in[t->tgt[1]->id])
+        continue;
       Inst* c = t->args[0];
-      if (c->op != Op::LtS && c->op != Op::LtU) continue;
+      if (c->op != Op::LtS && c->op != Op::LtU)
+        continue;
       Inst *nx = c->args[0], *n = c->args[1];
-      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id]) continue;
+      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id])
+        continue;
       Inst* iv = nx->args[0];
-      if (iv->op != Op::Phi || iv->bb != H) continue;
+      if (iv->op != Op::Phi || iv->bb != H)
+        continue;
       u32 pk = 0, lk = 0;
-      for (u32 k = 0; k < H->preds.n; k++) (H->preds[k] == P ? pk : lk) = k;
-      if (iv->args[lk] != nx) continue;
+      for (u32 k = 0; k < H->preds.n; k++)
+        (H->preds[k] == P ? pk : lk) = k;
+      if (iv->args[lk] != nx)
+        continue;
       Inst* i0 = iv->args[pk];
       bool w32 = c->imm == 32;
       if (M.cloop & CL_NOCALL) {
         bool call = false;
         for (Block* b : f->blocks)
           if (in[b->id])
-            for (Inst* i : b->insts) call |= !i->dead && isCall(i->op);
-        if (call) continue;
+            for (Inst* i : b->insts)
+              call |= !i->dead && isCall(i->op);
+        if (call)
+          continue;
       }
       bool split = false;
       if (M.cloop & CL_SIGNED) {
@@ -4323,12 +4875,14 @@ struct Opt {
         sh->imm = M.wordBits - 1;
         Inst* sg = make(Op::ShrA, cnt, sh, P, loc);
         r0 = make(Op::And, cnt, sg, P, loc);
-        for (Inst* x : {sh, sg, r0}) seq.push(x);
+        for (Inst* x : {sh, sg, r0})
+          seq.push(x);
       }
       Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
       set->ty = IT_VOID;
       seq.push(set);
-      for (Inst* x : seq) P->insts.insert(at++, x);
+      for (Inst* x : seq)
+        P->insts.insert(at++, x);
       (void)pt;
       Block* E = t->tgt[1];
       Inst* br = make(Op::CountBr, nullptr, nullptr, T, loc);
@@ -4338,11 +4892,13 @@ struct Opt {
       kill(t);
       T->insts.back() = br;
       any = true;
-      if (!split) continue;
+      if (!split)
+        continue;
       Block* X = newBlock(T);
       Block* Xr = newBlock(f->blocks.back());
       Inst* rr = make(Op::Phi, nullptr, nullptr, H, loc);
-      for (Block* p : H->preds) addArg(rr, p == P ? r0 : rr);
+      for (Block* p : H->preds)
+        addArg(rr, p == P ? r0 : rr);
       H->insts.insert(0, rr);
       Inst* zero = make(Op::Const, nullptr, nullptr, X, loc);
       Inst* ne = make(Op::Ne, rr, zero, X, loc);
@@ -4351,12 +4907,15 @@ struct Opt {
       cb->aux = 1;
       cb->tgt[0] = Xr;
       cb->tgt[1] = E;
-      for (Inst* x : {zero, ne, cb}) X->insts.push(x);
+      for (Inst* x : {zero, ne, cb})
+        X->insts.push(x);
       br->tgt[1] = X;
       for (Block*& s : T->succs)
-        if (s == E) s = X;
+        if (s == E)
+          s = X;
       for (Block*& p : E->preds)
-        if (p == T) p = X;
+        if (p == T)
+          p = X;
       X->preds.push(T);
       X->succs.push(Xr);
       X->succs.push(E);
@@ -4376,12 +4935,14 @@ struct Opt {
       Inst* j = make(Op::Br, nullptr, nullptr, Xr, loc);
       j->ty = IT_VOID;
       j->tgt[0] = H;
-      for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1, set1, j}) Xr->insts.push(x);
+      for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1, set1, j})
+        Xr->insts.push(x);
       Xr->preds.push(X);
       Xr->succs.push(H);
       H->preds.push(Xr);
       for (Inst* x : H->insts) {
-        if (x->dead || x->op != Op::Phi) continue;
+        if (x->dead || x->op != Op::Phi)
+          continue;
         addArg(x, x == rr ? r1 : x->args[lk]);
       }
       irCleanup(f);
@@ -4395,7 +4956,8 @@ struct Opt {
     Block* B = M.A.make<Block>();
     B->sealed = B->reachable = true;
     u32 at = 0;
-    while (f->blocks[at] != a) at++;
+    while (f->blocks[at] != a)
+      at++;
     f->blocks.insert(at + 1, B);
     B->id = f->blocks.n;
     return B;
@@ -4410,7 +4972,8 @@ struct Opt {
       irCleanup(f);
       narrow();
       irCleanup(f);
-      if (!changed) break;
+      if (!changed)
+        break;
     }
   }
   void fixpoint() {
@@ -4441,7 +5004,8 @@ struct Opt {
       narrow();
       narrowLoads();
       irCleanup(f);
-      if (!changed) break;
+      if (!changed)
+        break;
     }
   }
 
@@ -4455,7 +5019,8 @@ struct Opt {
     Vec<i16> bytes;
     for (u32 j = 0; j <= b->insts.n; j++) {
       Inst* s = j < b->insts.n ? b->insts[j] : nullptr;
-      if (s && s->dead) continue;
+      if (s && s->dead)
+        continue;
       i64 o;
       bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
       Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
@@ -4466,9 +5031,11 @@ struct Opt {
       }
       bool mem = s && (s->op == Op::Load || s->op == Op::VLoad || clobbers(s) || s->op == Op::VStore);
       if (!s || mem) {
-        if (run.n > 1) j = flushConst(b, run, bytes, j);
+        if (run.n > 1)
+          j = flushConst(b, run, bytes, j);
         run.clear();
-        if (cst) run.push(s);
+        if (cst)
+          run.push(s);
       }
     }
   }
@@ -4479,10 +5046,13 @@ struct Opt {
     Inst* base = addrBase(run[0]->args[0], o);
     for (Inst* s : run) {
       addrBase(s->args[0], o);
-      if (o < lo) lo = o;
-      if (o + s->size > hi) hi = o + s->size;
+      if (o < lo)
+        lo = o;
+      if (o + s->size > hi)
+        hi = o + s->size;
     }
-    if (hi - lo > 4096) return j;
+    if (hi - lo > 4096)
+      return j;
     bytes.resize((u32)(hi - lo));
     bytes.fill(-1);
     for (Inst* s : run) {
@@ -4505,16 +5075,21 @@ struct Opt {
       u32 n = wb;
       for (; n > 1; n /= 2) {
         bool ok = k + n <= bytes.n;
-        for (u32 q = 0; ok && q < n; q++) ok = bytes[k + q] >= 0;
-        if (ok && !mis) ok = balign >= n && (lo + k) % n == 0;
-        if (ok) break;
+        for (u32 q = 0; ok && q < n; q++)
+          ok = bytes[k + q] >= 0;
+        if (ok && !mis)
+          ok = balign >= n && (lo + k) % n == 0;
+        if (ok)
+          break;
       }
       plan.push(std::make_pair((i64)k, n));
       k += n;
     }
-    if (plan.n >= run.n) return j;
+    if (plan.n >= run.n)
+      return j;
     u32 at = 0;
-    while (b->insts[at] != run.back()) at++;
+    while (b->insts[at] != run.back())
+      at++;
     at++;
     for (auto& p : plan) {
       u64 v = 0;
@@ -4539,7 +5114,8 @@ struct Opt {
       addArg(w, a);
       addArg(w, c);
     }
-    for (Inst* s : run) kill(s);
+    for (Inst* s : run)
+      kill(s);
     return at;
   }
 
@@ -4547,14 +5123,16 @@ struct Opt {
   // scalar remainders), unrolling that grows, rotation, DFA path copies
   void run() {
     fixpoint();
-    if (!lean()) vectorize(M, f);
+    if (!lean())
+      vectorize(M, f);
     // unrolled code simplified may decide further loops (-Os: those that
     // shrink, unroll())
     for (u32 round = 0; round < 4; round++) {
       bool any = unrollLoops();
       irCleanup(f);
       fixpoint();
-      if (!any) break;
+      if (!any)
+        break;
     }
     if (!lean()) {
       rotateLoops();
@@ -4581,7 +5159,8 @@ struct Opt {
       narrow();
       irCleanup(f);
     }
-    if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops()) irCleanup(f);
+    if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
+      irCleanup(f);
     splitCritical();
     irCleanup(f);
   }
@@ -4592,7 +5171,8 @@ struct Opt {
 // after the generic expansion (-O1): its shifts, masks and constants
 // simplified, shared and narrowed like the optimizer's own code
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
-  if (!level) return;
+  if (!level)
+    return;
   Opt o(m, f);
   o.tidy();
   irCleanup(f);
@@ -4612,7 +5192,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
 }
 
 void optimize(IRModule& m, IRFunc* f, u32 level) {
-  if (!level) return;
+  if (!level)
+    return;
   Opt o(m, f);
   o.run();
 }

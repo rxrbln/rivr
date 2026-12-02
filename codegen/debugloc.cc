@@ -65,7 +65,8 @@ struct Flow {
 
   bool defined(u32 r) {
     for (u32 d : defs)
-      if (d == r) return true;
+      if (d == r)
+        return true;
     return false;
   }
 
@@ -78,29 +79,38 @@ struct Flow {
     defs.clear();
     bool clob;
     T.operands(m, uses, defs, clob);
-    if (beforeInst && !clob) return;
+    if (beforeInst && !clob)
+      return;
     u32 cd = NOREG, cs = NOREG;
-    if (!beforeInst && !T.isCopy(m, cd, cs)) cd = cs = NOREG;
+    if (!beforeInst && !T.isCopy(m, cd, cs))
+      cd = cs = NOREG;
     for (u32 v = 0; v < nv; v++) {
       DLoc& l = st[v];
-      if (!l.live()) continue;
+      if (!l.live())
+        continue;
       bool dead = false, changed = false;
       for (u32 k = 0; k < l.pieces(); k++) {
-        if (!l.reg(k)) continue;
+        if (!l.reg(k))
+          continue;
         auto gone = [&](u32 r) { return beforeInst ? T.ri.callerSaved.has(r) : defined(r); };
-        if (l.alt[k] != NOREG && gone(l.alt[k])) l.alt[k] = NOREG;
+        if (l.alt[k] != NOREG && gone(l.alt[k]))
+          l.alt[k] = NOREG;
         if (gone(l.r[k])) {
-          if (l.alt[k] == NOREG) dead = true;
+          if (l.alt[k] == NOREG)
+            dead = true;
           else {
             l.r[k] = l.alt[k];
             l.alt[k] = NOREG;
             changed = true;
           }
         }
-        if (!dead && l.r[k] == cs && cd != cs && l.alt[k] == NOREG) l.alt[k] = cd;
+        if (!dead && l.r[k] == cs && cd != cs && l.alt[k] == NOREG)
+          l.alt[k] = cd;
       }
-      if (dead) l = DLoc();
-      if ((dead || changed) && moved) moved->push(v);
+      if (dead)
+        l = DLoc();
+      if ((dead || changed) && moved)
+        moved->push(v);
     }
   }
 
@@ -120,11 +130,13 @@ struct Flow {
   void hoist(MBlock& b) {
     for (u32 i = 0; i < b.insts.n; i++) {
       MInst m = b.insts[i];
-      if (!(m.flags & MF_DBG) || dbgPieces(m) != 1 || dbgKind(m, 0) != DK_REG) continue;
+      if (!(m.flags & MF_DBG) || dbgPieces(m) != 1 || dbgKind(m, 0) != DK_REG)
+        continue;
       for (u32 j = i; j-- > 0;) {
         const MInst& c = b.insts[j];
         if (c.flags & MF_DBG) {
-          if (c.sym == m.sym) break;
+          if (c.sym == m.sym)
+            break;
           continue;
         }
         uses.clear();
@@ -132,7 +144,8 @@ struct Flow {
         bool clob;
         T.operands(c, uses, defs, clob);
         if (!defined(m.r[0])) {
-          if (clob && T.ri.callerSaved.has(m.r[0])) break;
+          if (clob && T.ri.callerSaved.has(m.r[0]))
+            break;
           continue;
         }
         u32 d, s;
@@ -149,14 +162,18 @@ struct Flow {
   void run() {
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
-        if ((m.flags & MF_DBG) && m.sym + 1 > nv) nv = m.sym + 1;
-    if (!nv) return;
-    for (MBlock& b : f.blocks) hoist(b);
+        if ((m.flags & MF_DBG) && m.sym + 1 > nv)
+          nv = m.sym + 1;
+    if (!nv)
+      return;
+    for (MBlock& b : f.blocks)
+      hoist(b);
     u32 nb = f.blocks.n;
     Vec<Vec<u32>> preds;
     preds.resize(nb);
     for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs) preds[s].push(b);
+      for (u32 s : f.blocks[b].succs)
+        preds[s].push(b);
     Vec<Vec<DLoc>> in, out;
     in.resize(nb);
     out.resize(nb);
@@ -174,26 +191,34 @@ struct Flow {
         bool first = true;
         if (b)
           for (u32 p : preds[b]) {
-            if (!done[p]) continue;
+            if (!done[p])
+              continue;
             for (u32 v = 0; v < nv; v++) {
-              if (first) st[v] = out[p][v];
-              else if (!st[v].same(out[p][v])) st[v] = DLoc();
+              if (first)
+                st[v] = out[p][v];
+              else if (!st[v].same(out[p][v]))
+                st[v] = DLoc();
               else
                 for (u32 k = 0; k < 2; k++)
-                  if (st[v].alt[k] != out[p][v].alt[k]) st[v].alt[k] = NOREG;
+                  if (st[v].alt[k] != out[p][v].alt[k])
+                    st[v].alt[k] = NOREG;
             }
             first = false;
           }
         // a predecessor not processed yet must not widen the state later
         for (u32 p : preds[b])
           if (!done[p])
-            for (u32 v = 0; v < nv; v++) st[v] = DLoc();
-        for (u32 v = 0; v < nv; v++) in[b][v] = st[v];
+            for (u32 v = 0; v < nv; v++)
+              st[v] = DLoc();
+        for (u32 v = 0; v < nv; v++)
+          in[b][v] = st[v];
         transfer(f.blocks[b], st);
         bool diff = !done[b];
-        for (u32 v = 0; v < nv && !diff; v++) diff = !(out[b][v] == st[v]);
+        for (u32 v = 0; v < nv && !diff; v++)
+          diff = !(out[b][v] == st[v]);
         if (diff) {
-          for (u32 v = 0; v < nv; v++) out[b][v] = st[v];
+          for (u32 v = 0; v < nv; v++)
+            out[b][v] = st[v];
           done[b] = 1;
           changed = true;
         }
@@ -208,7 +233,8 @@ struct Flow {
       MInst first = mb.insts.n ? mb.insts[0] : MInst();
       for (u32 v = 0; v < nv; v++) {
         st[v] = in[b][v];
-        if (st[v].live()) res.push(marker(v, st[v], first));
+        if (st[v].live())
+          res.push(marker(v, st[v], first));
       }
       Vec<u32> moved;
       for (MInst& m : mb.insts) {
@@ -219,11 +245,13 @@ struct Flow {
         }
         moved.clear();
         kill(m, st, &moved, true);
-        for (u32 v : moved) res.push(marker(v, st[v], m));
+        for (u32 v : moved)
+          res.push(marker(v, st[v], m));
         res.push(m);
         moved.clear();
         kill(m, st, &moved, false);
-        for (u32 v : moved) res.push(marker(v, st[v], m));
+        for (u32 v : moved)
+          res.push(marker(v, st[v], m));
       }
       mb.insts = std::move(res);
     }

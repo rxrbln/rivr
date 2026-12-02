@@ -52,7 +52,8 @@ struct Vec {
   ~Vec() { reset(); }
 
   void clear() {
-    for (u32 i = 0; i < n; i++) p[i].~T();
+    for (u32 i = 0; i < n; i++)
+      p[i].~T();
     n = 0;
   }
   void reset() {
@@ -62,11 +63,14 @@ struct Vec {
     cap = 0;
   }
   void reserve(u32 c) {
-    if (c <= cap) return;
+    if (c <= cap)
+      return;
     u32 nc = cap ? cap * 2 : 8;
-    while (nc < c) nc *= 2;
+    while (nc < c)
+      nc *= 2;
     T* np = (T*)realloc((void*)p, (size_t)nc * sizeof(T));
-    if (!np) fatal("out of memory");
+    if (!np)
+      fatal("out of memory");
     p = np;
     cap = nc;
   }
@@ -76,7 +80,8 @@ struct Vec {
       T tmp(std::forward<U>(v));
       reserve(n + 1);
       new (p + n) T(std::move(tmp));
-    } else new (p + n) T(std::forward<U>(v));
+    } else
+      new (p + n) T(std::forward<U>(v));
     n++;
   }
   T& add() {
@@ -86,16 +91,19 @@ struct Vec {
   }
   void resize(u32 m) {
     if (m < n) {
-      for (u32 i = m; i < n; i++) p[i].~T();
+      for (u32 i = m; i < n; i++)
+        p[i].~T();
       n = m;
       return;
     }
     reserve(m);
-    for (u32 i = n; i < m; i++) new (p + i) T();
+    for (u32 i = n; i < m; i++)
+      new (p + i) T();
     n = m;
   }
   void fill(const T& v) {
-    for (u32 i = 0; i < n; i++) p[i] = v;
+    for (u32 i = 0; i < n; i++)
+      p[i] = v;
   }
   void insert(u32 i, const T& v) {
     T tmp(v);
@@ -184,14 +192,18 @@ void msortRec(T* a, T* tmp, u32 n, L& less) {
   msortRec(a, tmp, h, less);
   msortRec(a + h, tmp, n - h, less);
   u32 i = 0, j = h, k = 0;
-  while (i < h && j < n) tmp[k++] = less(a[j], a[i]) ? a[j++] : a[i++];
-  while (i < h) tmp[k++] = a[i++];
-  while (j < n) tmp[k++] = a[j++];
+  while (i < h && j < n)
+    tmp[k++] = less(a[j], a[i]) ? a[j++] : a[i++];
+  while (i < h)
+    tmp[k++] = a[i++];
+  while (j < n)
+    tmp[k++] = a[j++];
   memcpy((void*)a, (void*)tmp, sizeof(T) * n);
 }
 template <class T, class L>
 void msort(Vec<T>& v, L less) {
-  if (v.n < 2) return;
+  if (v.n < 2)
+    return;
   T* tmp = (T*)malloc(sizeof(T) * v.n);
   msortRec(v.p, tmp, v.n, less);
   free(tmp);
@@ -247,18 +259,22 @@ inline void put64(Vec<u8>& b, u64 v) {
 }
 // explicit byte order, independent of the host
 inline void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
-  for (u32 i = 0; i < bytes; i++) b.push((u8)(v >> (8 * (be ? bytes - 1 - i : i))));
+  for (u32 i = 0; i < bytes; i++)
+    b.push((u8)(v >> (8 * (be ? bytes - 1 - i : i))));
 }
 inline u64 getN(const u8* p, u32 bytes, bool be) {
   u64 v = 0;
-  for (u32 i = 0; i < bytes; i++) v |= (u64)p[i] << (8 * (be ? bytes - 1 - i : i));
+  for (u32 i = 0; i < bytes; i++)
+    v |= (u64)p[i] << (8 * (be ? bytes - 1 - i : i));
   return v;
 }
 inline void setN(u8* p, u64 v, u32 bytes, bool be) {
-  for (u32 i = 0; i < bytes; i++) p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
+  for (u32 i = 0; i < bytes; i++)
+    p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
 }
 inline void padTo(Vec<u8>& b, u64 n) {
-  while (b.n < n) b.push((u8)0);
+  while (b.n < n)
+    b.push((u8)0);
 }
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }

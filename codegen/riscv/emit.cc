@@ -287,9 +287,11 @@ bool RISCV::enableExt(std::string_view name) {
     ext |= EXT_ZBB;
     features |= FT_ROT32 | FT_ROT64 | FT_BSWAP;
   }
-  if (all || name == "zbs") ext |= EXT_ZBS;
+  if (all || name == "zbs")
+    ext |= EXT_ZBS;
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
-  if (all || name == "zicclsm") features |= FT_MISALIGNED;
+  if (all || name == "zicclsm")
+    features |= FT_MISALIGNED;
   // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64; lane
   // compares into v0 and fault-only-first loads for search loops
   if (all || name == "v" || name == "zvbb") {
@@ -300,13 +302,15 @@ bool RISCV::enableExt(std::string_view name) {
     vec.regs = 31;
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+    for (u32 k = 0; k < 4; k++)
+      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
   // vector rotates
   if (all || name == "zvbb") {
     ext |= EXT_ZVBB;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] |= VC_ROT;
+    for (u32 k = 0; k < 4; k++)
+      vec.caps[k] |= VC_ROT;
   }
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
@@ -316,7 +320,8 @@ bool RISCV::enableExt(std::string_view name) {
     static const u32 corder[] = {15, 14, 13, 12, 11, 10, 28, 29, 30, 31, 17, 16,
                                  9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
     ri.order[RC_INT].clear();
-    for (u32 r : corder) ri.order[RC_INT].push(r);
+    for (u32 r : corder)
+      ri.order[RC_INT].push(r);
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicclsm" || name == "v" || name == "zvbb" || name == "c";
 }
@@ -341,8 +346,10 @@ RISCV::RISCV() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r : {5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31}) ri.callerSaved.set(r);
-  for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27}) ri.calleeSaved.set(r);
+  for (u32 r : {5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31})
+    ri.callerSaved.set(r);
+  for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = T0;
   ri.scratch[RC_INT][1] = T1;
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
@@ -354,8 +361,10 @@ RISCV::RISCV() {
   }
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
-    if (r == 8 || r == 9 || (r >= 18 && r <= 27)) ri.calleeSaved.set(F0 + r);
-    else ri.callerSaved.set(F0 + r);
+    if (r == 8 || r == 9 || (r >= 18 && r <= 27))
+      ri.calleeSaved.set(F0 + r);
+    else
+      ri.callerSaved.set(F0 + r);
   }
   ri.scratch[RC_FP][0] = FT10;
   ri.scratch[RC_FP][1] = FT11;
@@ -372,31 +381,39 @@ RISCV::RISCV() {
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   // aux: bits 0-7 for a0-a7, bits 8-15 for fa0-fa7
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : FA0 + k - 8);
+      if (m.aux >> k & 1)
+        defs.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     // results: a0-a7, fa0-fa7
-    for (u32 k = 0; k < 8; k++) defs.push(A0 + k);
-    for (u32 k = 0; k < 8; k++) defs.push(FA0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(A0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(FA0 + k);
     clobber = true;
     break;
   case ECALL:
-    for (u32 k = 0; k < m.aux; k++) uses.push(A0 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(A0 + k);
     uses.push(A7);
     defs.push(A0);
     break;
   case P_RET:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : FA0 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
   default: break;
   }
@@ -417,7 +434,8 @@ MInst RISCV::spillStore(u32 reg, u32 slot) {
 }
 
 bool RISCV::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -443,31 +461,39 @@ void RISCV::finalize(MFunc& f) {
     off += 8;
   }
   i64 F = alignUp(off, 16);
-  if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x1000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG | MF_DATA;
     }
-  if (!F) return;
+  if (!F)
+    return;
   Vec<MInst> pro;
   pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
-  if (raOff >= 0) pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
+  if (raOff >= 0)
+    pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
-    if (raOff >= 0) epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
+    for (auto& s : saved)
+      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
+    if (raOff >= 0)
+      epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
   });
 }
@@ -541,63 +567,81 @@ static u32 compress(u32 w) {
   switch (op) {
   case 0x13:  // OP-IMM
     if (f3 == 0) {
-      if (rd && !rs1 && fits6(immI)) return ci(2, immI, rd, 1);                       // c.li
-      if (rd && rs1 && !immI) return 8u << 12 | rd << 7 | rs1 << 2 | 2;               // c.mv
+      if (rd && !rs1 && fits6(immI))
+        return ci(2, immI, rd, 1);  // c.li
+      if (rd && rs1 && !immI)
+        return 8u << 12 | rd << 7 | rs1 << 2 | 2;                                     // c.mv
       if (rd == 2 && rs1 == 2 && immI && !(immI & 15) && immI >= -512 && immI < 512)  // c.addi16sp
         return 3u << 13 | bit(immI, 9) << 12 | 2u << 7 | bit(immI, 4) << 6 | bit(immI, 6) << 5 | bits(immI, 8, 7) << 3 |
                bit(immI, 5) << 2 | 1;
-      if (rd && rd == rs1 && immI && fits6(immI)) return ci(0, immI, rd, 1);  // c.addi
-      if (rs1 == 2 && rvc(rd) && immI > 0 && immI < 1024 && !(immI & 3))      // c.addi4spn
+      if (rd && rd == rs1 && immI && fits6(immI))
+        return ci(0, immI, rd, 1);                                        // c.addi
+      if (rs1 == 2 && rvc(rd) && immI > 0 && immI < 1024 && !(immI & 3))  // c.addi4spn
         return bits(immI, 5, 4) << 11 | bits(immI, 9, 6) << 7 | bit(immI, 2) << 6 | bit(immI, 3) << 5 | (rd - 8) << 2;
       return 0;
     }
-    if (f3 == 1 && !(immI >> 6) && rd && rd == rs1 && (immI & 63)) return ci(0, immI & 63, rd, 2);    // c.slli
+    if (f3 == 1 && !(immI >> 6) && rd && rd == rs1 && (immI & 63))
+      return ci(0, immI & 63, rd, 2);                                                                 // c.slli
     if (f3 == 5 && rd == rs1 && rvc(rd) && (immI & 63) && ((immI >> 6) == 0 || (immI >> 6) == 0x10))  // c.srli, c.srai
       return 4u << 13 | bit(immI, 5) << 12 | ((immI >> 6) ? 1u : 0u) << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
     if (f3 == 7 && rd == rs1 && rvc(rd) && fits6(immI))  // c.andi
       return 4u << 13 | bit(immI, 5) << 12 | 2u << 10 | (rd - 8) << 7 | bits(immI, 4, 0) << 2 | 1;
     return 0;
-  case 0x1b:                                                                   // ADDIW
-    if (f3 == 0 && rd && rd == rs1 && fits6(immI)) return ci(1, immI, rd, 1);  // c.addiw
+  case 0x1b:  // ADDIW
+    if (f3 == 0 && rd && rd == rs1 && fits6(immI))
+      return ci(1, immI, rd, 1);  // c.addiw
     return 0;
   case 0x33:  // OP
     if (f7 == 0 && f3 == 0 && rd) {
-      if (!rs1 && rs2) return 8u << 12 | rd << 7 | rs2 << 2 | 2;       // c.mv
-      if (rd == rs1 && rs2) return 9u << 12 | rd << 7 | rs2 << 2 | 2;  // c.add
-      if (rd == rs2 && rs1) return 9u << 12 | rd << 7 | rs1 << 2 | 2;
+      if (!rs1 && rs2)
+        return 8u << 12 | rd << 7 | rs2 << 2 | 2;  // c.mv
+      if (rd == rs1 && rs2)
+        return 9u << 12 | rd << 7 | rs2 << 2 | 2;  // c.add
+      if (rd == rs2 && rs1)
+        return 9u << 12 | rd << 7 | rs1 << 2 | 2;
       return 0;
     }
-    if (!rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
-    if (f7 == 0x20 && f3 == 0 && rd == rs1) return ca(0x23, 0, rd, rs2);         // c.sub
+    if (!rvc(rd) || !rvc(rs1) || !rvc(rs2))
+      return 0;
+    if (f7 == 0x20 && f3 == 0 && rd == rs1)
+      return ca(0x23, 0, rd, rs2);                                               // c.sub
     if (f7 == 0 && (f3 == 4 || f3 == 6 || f3 == 7) && (rd == rs1 || rd == rs2))  // c.xor, c.or, c.and
       return ca(0x23, f3 == 4 ? 1 : f3 == 6 ? 2
                                             : 3,
                 rd, rd == rs1 ? rs2 : rs1);
     return 0;
   case 0x3b:  // OP-32
-    if (f3 || !rvc(rd) || !rvc(rs1) || !rvc(rs2)) return 0;
-    if (f7 == 0x20 && rd == rs1) return ca(0x27, 0, rd, rs2);                                // c.subw
-    if (f7 == 0 && (rd == rs1 || rd == rs2)) return ca(0x27, 1, rd, rd == rs1 ? rs2 : rs1);  // c.addw
+    if (f3 || !rvc(rd) || !rvc(rs1) || !rvc(rs2))
+      return 0;
+    if (f7 == 0x20 && rd == rs1)
+      return ca(0x27, 0, rd, rs2);  // c.subw
+    if (f7 == 0 && (rd == rs1 || rd == rs2))
+      return ca(0x27, 1, rd, rd == rs1 ? rs2 : rs1);  // c.addw
     return 0;
   case 0x37: {  // LUI
     i64 v = (i32)(w & 0xfffff000) >> 12;
-    if (rd && rd != 2 && v && fits6(v)) return ci(3, v, rd, 1);  // c.lui
+    if (rd && rd != 2 && v && fits6(v))
+      return ci(3, v, rd, 1);  // c.lui
     return 0;
   }
   case 0x03:
   case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld
     bool fp = op == 0x07;
-    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
+    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3))
+      return 0;
     bool d = f3 == 3;
     u32 c3 = fp ? 1 : d ? 3
                         : 2;
     if (rs1 == 2 && (rd || fp) && immI >= 0) {
-      if (d && !(immI & 7) && immI < 512) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 3) << 5 | bits(immI, 8, 6) << 2 | 2;
-      if (!d && !(immI & 3) && immI < 256) return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 2) << 4 | bits(immI, 7, 6) << 2 | 2;
+      if (d && !(immI & 7) && immI < 512)
+        return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 3) << 5 | bits(immI, 8, 6) << 2 | 2;
+      if (!d && !(immI & 3) && immI < 256)
+        return c3 << 13 | bit(immI, 5) << 12 | rd << 7 | bits(immI, 4, 2) << 4 | bits(immI, 7, 6) << 2 | 2;
       return 0;
     }
     if (rvc(rd) && rvc(rs1) && immI >= 0) {
-      if (d && !(immI & 7) && immI < 256) return c3 << 13 | bits(immI, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immI, 7, 6) << 5 | (rd - 8) << 2;
+      if (d && !(immI & 7) && immI < 256)
+        return c3 << 13 | bits(immI, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immI, 7, 6) << 5 | (rd - 8) << 2;
       if (!d && !(immI & 3) && immI < 128)
         return c3 << 13 | bits(immI, 5, 3) << 10 | (rs1 - 8) << 7 | bit(immI, 2) << 6 | bit(immI, 6) << 5 | (rd - 8) << 2;
     }
@@ -606,24 +650,29 @@ static u32 compress(u32 w) {
   case 0x23:
   case 0x27: {  // STORE: sw, sd; STORE-FP: fsd
     bool fp = op == 0x27;
-    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3)) return 0;
+    if ((fp && f3 != 3) || (!fp && f3 != 2 && f3 != 3))
+      return 0;
     bool d = f3 == 3;
     u32 c3 = fp ? 5 : d ? 7
                         : 6;
     if (rs1 == 2 && immS >= 0) {
-      if (d && !(immS & 7) && immS < 512) return c3 << 13 | bits(immS, 5, 3) << 10 | bits(immS, 8, 6) << 7 | rs2 << 2 | 2;
-      if (!d && !(immS & 3) && immS < 256) return c3 << 13 | bits(immS, 5, 2) << 9 | bits(immS, 7, 6) << 7 | rs2 << 2 | 2;
+      if (d && !(immS & 7) && immS < 512)
+        return c3 << 13 | bits(immS, 5, 3) << 10 | bits(immS, 8, 6) << 7 | rs2 << 2 | 2;
+      if (!d && !(immS & 3) && immS < 256)
+        return c3 << 13 | bits(immS, 5, 2) << 9 | bits(immS, 7, 6) << 7 | rs2 << 2 | 2;
       return 0;
     }
     if (rvc(rs2) && rvc(rs1) && immS >= 0) {
-      if (d && !(immS & 7) && immS < 256) return c3 << 13 | bits(immS, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immS, 7, 6) << 5 | (rs2 - 8) << 2;
+      if (d && !(immS & 7) && immS < 256)
+        return c3 << 13 | bits(immS, 5, 3) << 10 | (rs1 - 8) << 7 | bits(immS, 7, 6) << 5 | (rs2 - 8) << 2;
       if (!d && !(immS & 3) && immS < 128)
         return c3 << 13 | bits(immS, 5, 3) << 10 | (rs1 - 8) << 7 | bit(immS, 2) << 6 | bit(immS, 6) << 5 | (rs2 - 8) << 2;
     }
     return 0;
   }
   case 0x67:  // JALR without offset: c.jr, c.jalr
-    if (f3 == 0 && !immI && rs1 && (rd == 0 || rd == 1)) return (rd ? 9u : 8u) << 12 | rs1 << 7 | 2;
+    if (f3 == 0 && !immI && rs1 && (rd == 0 || rd == 1))
+      return (rd ? 9u : 8u) << 12 | rs1 << 7 | 2;
     return 0;
   default: return 0;
   }
@@ -636,7 +685,8 @@ struct RvEmitter : Emitter {
   u32 codeAlign() override { return c ? 2 : 4; }
   // a branch on a register x8..x15 against zero: c.beqz, c.bnez
   bool cbz(const MInst& m, u32& r) {
-    if (!c || (m.op != BEQ && m.op != BNE)) return false;
+    if (!c || (m.op != BEQ && m.op != BNE))
+      return false;
     u32 a = m.r[0] & 31, b = m.r[1] & 31;
     r = b == ZERO ? a : a == ZERO ? b
                                   : 0;
@@ -653,20 +703,24 @@ struct RvEmitter : Emitter {
   // or c.bnez (or the branch), 1 the branch, 2 the inverted one over a
   // jal, 3 over auipc and jalr
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == P_J) return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0)
-                                                          : 2;
+    if (m.op == P_J)
+      return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0)
+                                           : 2;
     u32 r;
     bool z = cbz(m, r);
-    if (fitsB(d)) return z && !fitsCB(d) ? 1 : 0;
+    if (fitsB(d))
+      return z && !fitsCB(d) ? 1 : 0;
     return fitsJ(d - 4) ? 2 : 3;
   }
   // the 16-bit form of a single 32-bit instruction without relocation
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 at = buf->n, nr = rel->n;
     encode32(m, st, here);
-    if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J) return;
+    if (!c || rel->n != nr || buf->n - at != 4 || info[m.op].fmt == F_B || m.op == P_J)
+      return;
     u32 h = compress((u32)getN(&(*buf)[at], 4, false));
-    if (!h) return;
+    if (!h)
+      return;
     buf->resize(at);
     b16(h);
   }
@@ -678,7 +732,8 @@ struct RvEmitter : Emitter {
     const OpInfo& in = info[m.op];
     b32(encU(0x37, T2, hi));
     if (in.fmt == F_I) {
-      if (m.op != ADDI) fatal("internal: large immediate for '%s'", in.name);
+      if (m.op != ADDI)
+        fatal("internal: large immediate for '%s'", in.name);
       b32(encI(0x13, 0, T2, T2, lo));
       b32(encR(info[ADD], m.r[0], m.r[1], T2));
     } else if (in.fmt == F_LD) {
@@ -856,7 +911,8 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
   put32(o.text, encU(0x17, RA, 0));
   put32(o.text, encI(0x67, 0, RA, RA, 0));
-  if (!mainRet) put32(o.text, encI(0x13, 0, A0, ZERO, 0));
+  if (!mainRet)
+    put32(o.text, encI(0x13, 0, A0, ZERO, 0));
   put32(o.text, encI(0x13, 0, A7, ZERO, 93));  // exit
   put32(o.text, 0x00000073);
   o.startSize = o.text.n - o.startOff;
@@ -864,15 +920,18 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 
 void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   i64 d = (i64)(S - P);
-  if (d < INT32_MIN || d > INT32_MAX - 0x800) fatal("relocation out of range");
+  if (d < INT32_MIN || d > INT32_MAX - 0x800)
+    fatal("relocation out of range");
   i64 hi, lo;
   hiLo(d, hi, lo);
   u32 a, b;
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
   a = (a & 0xfff) | ((u32)hi & 0xfffff) << 12;
-  if (r.kind == REL_PCREL_ST) b = (b & 0x01fff07f) | ((u32)lo & 0x1f) << 7 | ((u32)lo & 0xfe0) << 20;
-  else b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
+  if (r.kind == REL_PCREL_ST)
+    b = (b & 0x01fff07f) | ((u32)lo & 0x1f) << 7 | ((u32)lo & 0xfe0) << 20;
+  else
+    b = (b & 0xfffff) | ((u32)lo & 0xfff) << 20;
   setN(&o.text[r.off], a, 4, bigEndian);
   setN(&o.text[r.off + 4], b, 4, bigEndian);
 }
@@ -880,8 +939,10 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* RISCV::opName(u16 op) { return info[op].name; }
 
 const char* RISCV::regName(u32 r, char* buf) {
-  if (r < 32) return abiNames[r];
-  if (r >= F0 && r < F0 + 32) return fpNames[r - F0];
+  if (r < 32)
+    return abiNames[r];
+  if (r >= F0 && r < F0 + 32)
+    return fpNames[r - F0];
   if (r >= V0 && r < V0 + 32) {
     snprintf(buf, 16, "v%u", r - V0);
     return buf;
@@ -891,9 +952,12 @@ const char* RISCV::regName(u32 r, char* buf) {
 }
 
 u8 RISCV::symKind(u16 op) {
-  if (op == P_J || op == P_LAB || info[op].fmt == F_B) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == P_LAB || info[op].fmt == F_B)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 
@@ -906,7 +970,7 @@ void riscv::RISCV::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_CALL_PAIR) {
     out.push(ElfReloc{r.off, 19, 0, false});
     return;
-  }                                                                            // R_RISCV_CALL
+  }  // R_RISCV_CALL
   out.push(ElfReloc{r.off, 23, 0, false});                                     // R_RISCV_PCREL_HI20
   out.push(ElfReloc{r.off + 4, r.kind == REL_PCREL_ST ? 25u : 24u, 0, true});  // R_RISCV_PCREL_LO12_S, _I
 }

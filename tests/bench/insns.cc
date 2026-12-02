@@ -44,15 +44,19 @@ void tbTrans(qemu_plugin_id_t, qemu_plugin_tb* tb) {
 
 void atExit(qemu_plugin_id_t, void*) {
   uint64_t total = 0;
-  for (Block* b : blocks) total += b->n * b->execs;
+  for (Block* b : blocks)
+    total += b->n * b->execs;
   char line[64];
   snprintf(line, sizeof line, "insns: %" PRIu64 "\n", total);
   qemu_plugin_outs(line);
-  if (profile.empty()) return;
+  if (profile.empty())
+    return;
   FILE* f = fopen(profile.c_str(), "w");
-  if (!f) return;
+  if (!f)
+    return;
   for (Block* b : blocks)
-    if (b->execs) fprintf(f, "%016" PRIx64 " %" PRIu64 "\n", b->vaddr, b->n * b->execs);
+    if (b->execs)
+      fprintf(f, "%016" PRIx64 " %" PRIu64 "\n", b->vaddr, b->n * b->execs);
   fclose(f);
 }
 
@@ -61,7 +65,8 @@ void atExit(qemu_plugin_id_t, void*) {
 extern "C" QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t*, int argc, char** argv) {
   for (int k = 0; k < argc; k++) {
     std::string a = argv[k];
-    if (a.rfind("profile=", 0) == 0) profile = a.substr(8);
+    if (a.rfind("profile=", 0) == 0)
+      profile = a.substr(8);
   }
   qemu_plugin_register_vcpu_tb_trans_cb(id, tbTrans);
   qemu_plugin_register_atexit_cb(id, atExit, nullptr);

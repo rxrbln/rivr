@@ -284,7 +284,8 @@ static const CpuModel models[] = {
 static bool inList(std::string_view list, std::string_view w) {
   while (!list.empty()) {
     size_t s = list.find(' ');
-    if (list.substr(0, s) == w) return true;
+    if (list.substr(0, s) == w)
+      return true;
     list = s == std::string_view::npos ? std::string_view() : list.substr(s + 1);
   }
   return false;
@@ -293,8 +294,10 @@ static bool inList(std::string_view list, std::string_view w) {
 const CpuModel* cpuModel(std::string_view name, std::string_view target, std::string& why) {
   std::string fits;
   for (const CpuModel& c : models) {
-    if (name != c.name) continue;
-    if (inList(c.targets, target)) return &c;
+    if (name != c.name)
+      continue;
+    if (inList(c.targets, target))
+      return &c;
     fits += fits.empty() ? "" : " ";
     fits += c.targets;
   }
@@ -306,15 +309,18 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose cycles on the ALUs stay below the multiplier's latency
 u8 CpuModel::mulDigits() const {
-  if (!cost) return 0;
+  if (!cost)
+    return 0;
   const OpCost& a = of(OC_ALU);
   // the word multiply: 64-bit targets multiply 32-bit values with it too
   u32 units = (u32)__builtin_popcount(a.units), lat = of(OC_MUL).lat;
-  if (units > width) units = width;
+  if (units > width)
+    units = width;
   u8 best = 0;
   for (u32 d = 1; d <= 4; d++) {
     u32 ops = 2 * d - 1, cyc = (ops + units - 1) / units;
-    if ((cyc > d * a.lat ? cyc : d * a.lat) < lat) best = (u8)d;
+    if ((cyc > d * a.lat ? cyc : d * a.lat) < lat)
+      best = (u8)d;
   }
   return best;
 }

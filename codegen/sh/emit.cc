@@ -126,8 +126,10 @@ SH4::SH4() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r = 0; r <= 7; r++) ri.callerSaved.set(r);
-  for (u32 r = 8; r <= 14; r++) ri.calleeSaved.set(r);
+  for (u32 r = 0; r <= 7; r++)
+    ri.callerSaved.set(r);
+  for (u32 r = 8; r <= 14; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R3;
   ri.scratch[RC_INT][1] = R1;
   // dr0-dr10 (fr0-fr11) caller saved, dr12 and dr14 callee saved; dr8 and
@@ -137,7 +139,8 @@ SH4::SH4() {
     if (k < 6) {
       ri.callerSaved.set(D0 + k);
       ri.callerSaved.set(FO0 + k);
-    } else ri.calleeSaved.set(D0 + k);
+    } else
+      ri.calleeSaved.set(D0 + k);
     if (k != 4 && k != 5) {
       ri.order[RC_FP].push(D0 + k);
       ri.allocatable.set(D0 + k);
@@ -150,21 +153,27 @@ SH4::SH4() {
 // an odd single is half of its pair: written, the other half stays
 void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isFO(m.r[j])) {
       uses.push(pairOf(m.r[j]));
-      if (j < m.nd) defs.push(pairOf(m.r[j]));
+      if (j < m.nd)
+        defs.push(pairOf(m.r[j]));
     }
   auto regs = [](u32 mask, Vec<u32>& out) {
     for (u32 k = 0; k < 8; k++)
-      if (mask >> k & 1) out.push(k);
+      if (mask >> k & 1)
+        out.push(k);
     for (u32 n = 0; n < 16; n++) {
-      if (!(mask & frBit(n))) continue;
+      if (!(mask & frBit(n)))
+        continue;
       u32 r = regOfFR(n);
       out.push(r);
-      if (isFO(r)) out.push(pairOf(r));
+      if (isFO(r))
+        out.push(pairOf(r));
     }
   };
   switch (m.op) {
@@ -181,9 +190,12 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   // the kernel keeps every register but r0
   case TRAPA:
     uses.push(R3);
-    for (u32 k = 0; k < m.aux && k < 4; k++) uses.push(R4 + k);
-    if (m.aux > 4) uses.push(R0);
-    if (m.aux > 5) uses.push(R1);
+    for (u32 k = 0; k < m.aux && k < 4; k++)
+      uses.push(R4 + k);
+    if (m.aux > 4)
+      uses.push(R0);
+    if (m.aux > 5)
+      uses.push(R1);
     defs.push(R0);
     break;
   case P_RET: regs(m.aux, uses); break;
@@ -191,7 +203,8 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_LA:
   case P_LAF:
   case P_LAB:
-    if (pic) defs.push(R0);
+    if (pic)
+      defs.push(R0);
     break;
   default: break;
   }
@@ -220,7 +233,8 @@ MInst SH4::spillStore(u32 reg, u32 slot) {
 // a copy from r0 is no copy for the allocator: a spilled destination takes
 // a scratch register, a store of r0 itself could not take r0 for its offset
 bool SH4::isCopy(const MInst& m, u32& d, u32& s) {
-  if ((m.op != P_MV && m.op != P_FMV) || m.r[1] == R0) return false;
+  if ((m.op != P_MV && m.op != P_FMV) || m.r[1] == R0)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -239,43 +253,53 @@ void SH4::finalize(MFunc& f) {
   bool clob;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
       for (u32 r : defs)
-        if (ri.calleeSaved.has(r)) f.usedRegs.set(r);
+        if (ri.calleeSaved.has(r))
+          f.usedRegs.set(r);
     }
   // slots of up to 8 bytes first, near sp, within the displacements of mov.l
   i64 off = f.outArgs;
   for (u32 pass = 0; pass < 2; pass++)
     for (MSlot& s : f.slots) {
-      if ((s.size <= 8) != !pass) continue;
+      if ((s.size <= 8) != !pass)
+        continue;
       off = alignUp(off, s.align);
       s.offset = off;
       off += s.size;
     }
   Vec<u32> saved, fsaved;
   for (u32 r = R8; r <= R14; r++)
-    if (f.usedRegs.has(r)) saved.push(r);
+    if (f.usedRegs.has(r))
+      saved.push(r);
   for (u32 r = D6; r <= D7; r++)
-    if (f.usedRegs.has(r)) fsaved.push(r);
+    if (f.usedRegs.has(r))
+      fsaved.push(r);
   bool pr = f.hasCalls;
   i64 P = 4 * ((i64)pr + saved.n) + 8 * (i64)fsaved.n, L = alignUp(off, 4), F = P + L;
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (u32 r : saved) regs.set(r);
-    for (u32 r : fsaved) regs.set(r);
+    for (u32 r : saved)
+      regs.set(r);
+    for (u32 r : fsaved)
+      regs.set(r);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG;
     }
   if (F) {
@@ -412,30 +436,39 @@ void SH4::fpscrModes(MFunc& f) {
   for (u32 b = 0; b < nb; b++) {
     const Vec<MInst>& is = f.blocks[b].insts;
     u32 k = is.n, r = is.n, real = 0;
-    while (r && ((is[r - 1].flags & MF_DBG) || is[r - 1].op == P_CFI)) r--;
-    while (k && ((is[k - 1].flags & MF_DBG) || is[k - 1].op == P_CFI || isBranch(is[k - 1]))) k--;
+    while (r && ((is[r - 1].flags & MF_DBG) || is[r - 1].op == P_CFI))
+      r--;
+    while (k && ((is[k - 1].flags & MF_DBG) || is[k - 1].op == P_CFI || isBranch(is[k - 1])))
+      k--;
     br[b] = r && isBranch(is[r - 1]);
-    for (const MInst& m : is) real += !(m.flags & MF_DBG) && m.op != P_CFI;
+    for (const MInst& m : is)
+      real += !(m.flags & MF_DBG) && m.op != P_CFI;
     jo[b] = b && real == 1 && is[r - 1].op == P_J;
     first[b] = last[b] = 0;
     for (u32 j = 0; j < k; j++)
       if (!(is[j].flags & MF_DBG) && fpMode(is[j])) {
         last[b] = (u8)fpMode(is[j]);
-        if (!first[b]) first[b] = last[b];
+        if (!first[b])
+          first[b] = last[b];
       }
-    for (const MInst& m : is) anySingle |= !(m.flags & MF_DBG) && fpMode(m) == 1;
+    for (const MInst& m : is)
+      anySingle |= !(m.flags & MF_DBG) && fpMode(m) == 1;
   }
-  if (!anySingle) return;
+  if (!anySingle)
+    return;
   // jumps only (fallthrough() threads them) are edges to their final target
   for (u32 b = 0; b < nb; b++) {
     u32 x = b;
-    for (u32 n = 0; n < nb && jo[x]; n++) x = f.blocks[x].succs[0];
+    for (u32 n = 0; n < nb && jo[x]; n++)
+      x = f.blocks[x].succs[0];
     fin[b] = jo[x] ? b : x;
   }
   for (u32 b = 0; b < nb; b++) {
-    if (jo[b] && fin[b] == b) jo[b] = 0;
+    if (jo[b] && fin[b] == b)
+      jo[b] = 0;
     if (!jo[b])
-      for (u32 s : f.blocks[b].succs) npred[fin[s]]++;
+      for (u32 s : f.blocks[b].succs)
+        npred[fin[s]]++;
   }
   in.resize(nb);
   out.resize(nb);
@@ -446,7 +479,8 @@ void SH4::fpscrModes(MFunc& f) {
   for (bool again = true; again;) {
     again = false;
     for (u32 b = 0; b < nb; b++) {
-      if (jo[b]) continue;
+      if (jo[b])
+        continue;
       bool want = true, o = out[b];
       for (u32 s : f.blocks[b].succs) {
         o &= in[fin[s]];
@@ -466,14 +500,17 @@ void SH4::fpscrModes(MFunc& f) {
     }
   }
   for (u32 b = 0; b < nb; b++)
-    if (jo[b]) in[b] = out[b] = in[fin[b]];
+    if (jo[b])
+      in[b] = out[b] = in[fin[b]];
   Vec<u32> uses, defs;
   bool clob;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
     bool any = in[b] || out[b];
-    for (const MInst& m : mb.insts) any |= !(m.flags & MF_DBG) && fpMode(m) == 1;
-    if (!any) continue;
+    for (const MInst& m : mb.insts)
+      any |= !(m.flags & MF_DBG) && fpMode(m) == 1;
+    if (!any)
+      continue;
     // branches need no mode where the block ends in single precision
     auto mode = [&](const MInst& m) { return (m.flags & MF_DBG) || (out[b] && isBranch(m)) ? 0 : fpMode(m); };
     // r0 live before each instruction (never across blocks)
@@ -487,9 +524,11 @@ void SH4::fpscrModes(MFunc& f) {
         defs.clear();
         operands(mb.insts[k], uses, defs, clob);
         for (u32 r : defs)
-          if (r == R0) l = false;
+          if (r == R0)
+            l = false;
         for (u32 r : uses)
-          if (r == R0) l = true;
+          if (r == R0)
+            l = true;
       }
       live[k] = l;
     }
@@ -497,7 +536,8 @@ void SH4::fpscrModes(MFunc& f) {
     res.reserve(mb.insts.n + 4);
     bool single = in[b];
     auto sw = [&](const MInst& at, bool dbl, bool r0) {
-      if (r0) fatal("internal: FPSCR switch while r0 is live in '%s'", S(f.name));
+      if (r0)
+        fatal("internal: FPSCR switch while r0 is live in '%s'", S(f.name));
       MInst s = mP(P_FPSCR);
       s.imm = dbl;
       s.line = at.line;
@@ -507,22 +547,29 @@ void SH4::fpscrModes(MFunc& f) {
       single = !dbl;
     };
     auto next = [&](u32 j) {
-      while (j < mb.insts.n && !mode(mb.insts[j])) j++;
+      while (j < mb.insts.n && !mode(mb.insts[j]))
+        j++;
       return j;
     };
     // back to double precision unless the run goes on
     auto ends = [&](u32 j) { j = next(j); return j == mb.insts.n ? !out[b] : mode(mb.insts[j]) != 1; };
-    if (single && mb.insts.n && ends(0)) sw(mb.insts[0], true, live[0]);
+    if (single && mb.insts.n && ends(0))
+      sw(mb.insts[0], true, live[0]);
     u32 tail = mb.insts.n;
-    while (tail && ((mb.insts[tail - 1].flags & MF_DBG) || mb.insts[tail - 1].op == P_CFI || isBranch(mb.insts[tail - 1]))) tail--;
+    while (tail && ((mb.insts[tail - 1].flags & MF_DBG) || mb.insts[tail - 1].op == P_CFI || isBranch(mb.insts[tail - 1])))
+      tail--;
     for (u32 k = 0; k < mb.insts.n; k++) {
       const MInst& m = mb.insts[k];
       int md = mode(m);
-      if (k == tail && out[b] && !single) sw(m, false, live[k]);
-      if (md == 1 && !single) sw(m, false, live[k]);
-      if (md == 2 && single) fatal("internal: single precision mode at '%s'", names[m.op]);
+      if (k == tail && out[b] && !single)
+        sw(m, false, live[k]);
+      if (md == 1 && !single)
+        sw(m, false, live[k]);
+      if (md == 2 && single)
+        fatal("internal: single precision mode at '%s'", names[m.op]);
       res.push(m);
-      if (md == 1 && ends(k + 1)) sw(m, true, live[k + 1]);
+      if (md == 1 && ends(k + 1))
+        sw(m, true, live[k + 1]);
     }
     mb.insts = std::move(res);
   }
@@ -574,14 +621,16 @@ struct ShEmitter : Emitter {
   u32 funcAlign() override { return 4; }
   u32 codeAlign() override { return 4; }  // literal pools are aligned from the function start
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 2) h(0x0009);
+    for (u32 k = 0; k < bytes; k += 2)
+      h(0x0009);
   }
 
   // bt/bf reach -252..+258 bytes, bra -4092..+4098; beyond, braf with an
   // offset built in r0 (8 MB)
   u8 relax(const MInst& m, i64 d) override {
-    if (m.op == BCC) return d - 4 >= -256 && d - 4 <= 254 ? 0 : d - 6 >= -4096 && d - 6 <= 4094 ? 1
-                                                                                                : 2;
+    if (m.op == BCC)
+      return d - 4 >= -256 && d - 4 <= 254 ? 0 : d - 6 >= -4096 && d - 6 <= 4094 ? 1
+                                                                                 : 2;
     return d - 4 >= -4096 && d - 4 <= 4094 ? 0 : 1;
   }
 
@@ -592,7 +641,8 @@ struct ShEmitter : Emitter {
 
   // an access without a displacement for r0: indexed, at @Rn or mov.l's
   static bool memDirect(const MInst& m) {
-    if (m.index || !m.imm) return true;
+    if (m.index || !m.imm)
+      return true;
     return (m.op == LDL || m.op == STL) && m.imm > 0 && m.imm <= 60 && !(m.imm & 3);
   }
   // the literal an instruction loads, if any (mov.l or mova, its first
@@ -619,7 +669,8 @@ struct ShEmitter : Emitter {
       l.val = m.aux ? (i64)(u32)m.imm : m.imm;
       return true;
     default:
-      if (!isMem(m.op) || memDirect(m) || fits8(m.imm)) return false;
+      if (!isMem(m.op) || memDirect(m) || fits8(m.imm))
+        return false;
       l.val = (i32)m.imm;
       return true;
     }
@@ -635,7 +686,8 @@ struct ShEmitter : Emitter {
     if (!sizing && curPool >= 0) {
       i64 ea = entryAddr(), base = (pc() & ~3ll) + 4;
       d = (ea - base) / 4;
-      if (final() && (d < 0 || d > 255 || ((ea - base) & 3))) fatal("internal: literal out of range in '%s'", S(f.name));
+      if (final() && (d < 0 || d > 255 || ((ea - base) & 3)))
+        fatal("internal: literal out of range in '%s'", S(f.name));
     } else if (!sizing) {
       fatal("internal: literal without a pool in '%s'", S(f.name));
     }
@@ -643,22 +695,27 @@ struct ShEmitter : Emitter {
   }
 
   void mov(u32 d, u32 s) {
-    if (d != s) h(0x6003 | d << 8 | s << 4);
+    if (d != s)
+      h(0x6003 | d << 8 | s << 4);
   }
   void movi(u32 d, i64 v) { h(0xE000 | d << 8 | ((u32)v & 0xff)); }
   // any constant into r (mov #imm8, else the instruction's literal)
   void konst(u32 r, i64 v) {
-    if (fits8(v)) movi(r, v);
-    else litLoad(r, false);
+    if (fits8(v))
+      movi(r, v);
+    else
+      litLoad(r, false);
   }
   void fmov(u32 d, u32 s) {
-    if (d != s) h(0xF00C | d << 8 | s << 4);
+    if (d != s)
+      h(0xF00C | d << 8 | s << 4);
   }
   // FR numbers: a pair's moves, or a single's
   void fmovr(u32 d, u32 s, bool dbl) {
     u32 fd = frOf(d), fs = frOf(s);
     fmov(fd, fs);
-    if (dbl) fmov(fd + 1, fs + 1);
+    if (dbl)
+      fmov(fd + 1, fs + 1);
   }
   // a skip of the next instruction(s): bt or bf to pc + 4 + 2 * disp
   void bcond(bool t, i64 disp) { h((t ? 0x8900 : 0x8B00) | ((u32)disp & 0xff)); }
@@ -666,7 +723,8 @@ struct ShEmitter : Emitter {
   // not), its delay slot follows
   void far(i64 dest, i64 at) {
     i64 v = dest - (at + 14);
-    if (v < -(1 << 23) || v >= (1 << 23)) fatal("branch out of range in '%s'", S(f.name));
+    if (v < -(1 << 23) || v >= (1 << 23))
+      fatal("branch out of range in '%s'", S(f.name));
     movi(R0, v >> 16);
     h(0x4018);
     h(0xCB00 | ((u32)(v >> 8) & 0xff));
@@ -703,9 +761,12 @@ struct ShEmitter : Emitter {
     u32 base = ld ? m.r[1] : m.r[0], v = ld ? m.r[0] : m.r[1];
     i64 d = m.imm;
     bool viaR0 = !memDirect(m) || m.index, dbl = m.op == FLDD || m.op == FSTD;
-    if (viaR0 && ((!ld && v == R0) || base == R0)) fatal("internal: r0 in a store through r0 in '%s'", S(f.name));
-    if (m.index) mov(R0, m.r[m.index]);
-    else if (viaR0) konst(R0, d);
+    if (viaR0 && ((!ld && v == R0) || base == R0))
+      fatal("internal: r0 in a store through r0 in '%s'", S(f.name));
+    if (m.index)
+      mov(R0, m.r[m.index]);
+    else if (viaR0)
+      konst(R0, d);
     auto one = [&](u32 fr, bool r0) {
       switch (m.op) {
       case LDB:
@@ -713,14 +774,18 @@ struct ShEmitter : Emitter {
       case LDW:
       case LDUW: h((r0 ? 0x000D : 0x6001) | v << 8 | base << 4); break;
       case LDL:
-        if (!r0 && d) h(0x5000 | v << 8 | base << 4 | (u32)(d / 4));
-        else h((r0 ? 0x000E : 0x6002) | v << 8 | base << 4);
+        if (!r0 && d)
+          h(0x5000 | v << 8 | base << 4 | (u32)(d / 4));
+        else
+          h((r0 ? 0x000E : 0x6002) | v << 8 | base << 4);
         break;
       case STB: h((r0 ? 0x0004 : 0x2000) | base << 8 | v << 4); break;
       case STW: h((r0 ? 0x0005 : 0x2001) | base << 8 | v << 4); break;
       case STL:
-        if (!r0 && d) h(0x1000 | base << 8 | v << 4 | (u32)(d / 4));
-        else h((r0 ? 0x0006 : 0x2002) | base << 8 | v << 4);
+        if (!r0 && d)
+          h(0x1000 | base << 8 | v << 4 | (u32)(d / 4));
+        else
+          h((r0 ? 0x0006 : 0x2002) | base << 8 | v << 4);
         break;
       case FLDS:
       case FLDD: h((r0 ? 0xF006 : 0xF008) | fr << 8 | base << 4); break;
@@ -728,15 +793,20 @@ struct ShEmitter : Emitter {
       }
     };
     u32 fr = isFP(v) ? frOf(v) : 0;
-    if (!dbl) one(fr, viaR0);
+    if (!dbl)
+      one(fr, viaR0);
     else {
       one(fr + 1, viaR0);
-      if (viaR0) h(0x7004);  // add #4, r0
-      else movi(R0, 4);
+      if (viaR0)
+        h(0x7004);  // add #4, r0
+      else
+        movi(R0, 4);
       one(fr, true);
     }
-    if (m.op == LDUB) h(0x600C | v << 8 | v << 4);
-    if (m.op == LDUW) h(0x600D | v << 8 | v << 4);
+    if (m.op == LDUB)
+      h(0x600C | v << 8 | v << 4);
+    if (m.op == LDUW)
+      h(0x600D | v << 8 | v << 4);
   }
 
   void pool(const MInst& m) {
@@ -746,7 +816,8 @@ struct ShEmitter : Emitter {
       h(0xA000 | ((u32)((end - here0 - 4) / 2) & 0xfff));
       h(0x0009);
     }
-    if (pc() & 2) h(0x0009);
+    if (pc() & 2)
+      h(0x0009);
     for (const Lit& l : p.ents) {
       switch (l.kind) {
       case L_WORD: b32((u32)l.val); break;
@@ -760,7 +831,8 @@ struct ShEmitter : Emitter {
         b32(0);
         break;
       case L_BLOCK:
-        if (pic) b32(sizing ? 0 : (u32)(boff[l.sym] - pc()));
+        if (pic)
+          b32(sizing ? 0 : (u32)(boff[l.sym] - pc()));
         else {
           reloc(REL_DIR32, RS_FUNC, f.index, sizing ? 0 : boff[l.sym]);
           b32(0);
@@ -772,7 +844,8 @@ struct ShEmitter : Emitter {
 
   // the list index of m: encode runs in list order
   i32 indexOf(const MInst& m) {
-    if (!list.n) return -1;
+    if (!list.n)
+      return -1;
     for (u32 k = cursor; k < list.n; k++)
       if (list[k] == &m) {
         cursor = k + 1;
@@ -807,7 +880,8 @@ struct ShEmitter : Emitter {
     case XOR: {
       static const u32 code[] = {0x300C, 0x3008, 0x2009, 0x200B, 0x200A};
       u32 c = code[m.op - ADD];
-      if (d == b) std::swap(a, b);
+      if (d == b)
+        std::swap(a, b);
       mov(d, a);
       h(c | d << 8 | b << 4);
       break;
@@ -824,7 +898,8 @@ struct ShEmitter : Emitter {
     case ADDI:
       mov(d, a);
       if (fits8(m.imm)) {
-        if (m.imm) h(0x7000 | d << 8 | ((u32)m.imm & 0xff));
+        if (m.imm)
+          h(0x7000 | d << 8 | ((u32)m.imm & 0xff));
         break;
       }
       litLoad(R0, false);
@@ -886,7 +961,8 @@ struct ShEmitter : Emitter {
         h(0x400D | d << 8 | c << 4);
         break;
       }
-      if (below) h(0x600B | c << 4);  // neg c, r0
+      if (below)
+        h(0x600B | c << 4);  // neg c, r0
       else {
         mov(R0, c);
         h(0xC91F);
@@ -912,7 +988,8 @@ struct ShEmitter : Emitter {
       h(0x8800 | ((u32)m.imm & 0xff));
       break;
     case MOVT:
-      if (!m.imm) h(0x0029 | d << 8);
+      if (!m.imm)
+        h(0x0029 | d << 8);
       else {
         movi(d, -1);
         h(0x600A | d << 8 | d << 4);
@@ -924,13 +1001,15 @@ struct ShEmitter : Emitter {
       bool t = m.imm & 1, f2 = m.op == FSEL && (m.imm & 2);
       auto mv = [&](u32 x, u32 y) { if (m.op == SEL) mov(x, y); else fmovr(x, y, f2); };
       i64 skip = f2 ? 1 : 0;
-      if (d == a && d == b) break;
+      if (d == a && d == b)
+        break;
       if (d == a) {
         bcond(t, skip);
         mv(d, b);
         break;
       }
-      if (d != b) mv(d, b);
+      if (d != b)
+        mv(d, b);
       bcond(!t, skip);
       mv(d, a);
       break;
@@ -955,9 +1034,12 @@ struct ShEmitter : Emitter {
     }
     case P_J: {
       i64 to = target(m);
-      if (st == 0) h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff));
-      else far(to, here);
-      if (!(m.imm & 1)) h(0x0009);
+      if (st == 0)
+        h(0xA000 | ((u32)((to - here - 4) / 2) & 0xfff));
+      else
+        far(to, here);
+      if (!(m.imm & 1))
+        h(0x0009);
       break;
     }
     case LDB:
@@ -979,7 +1061,8 @@ struct ShEmitter : Emitter {
     case FMUL:
     case FDIV: {
       if (d != a) {
-        if (d == b) fatal("internal: two-address float operation in '%s'", S(f.name));
+        if (d == b)
+          fatal("internal: two-address float operation in '%s'", S(f.name));
         fmovr(d, a, dbl);
       }
       h(0xF000 | frOf(d) << 8 | frOf(b) << 4 | (u32)(m.op - FADD));
@@ -1056,7 +1139,8 @@ struct ShEmitter : Emitter {
       break;
     case P_POOL: pool(m); break;
     case P_ALIGN:
-      if (pc() & 2) h(0x0009);
+      if (pc() & 2)
+        h(0x0009);
       break;
     case P_MV: mov(d, a); break;
     case P_FMV: fmovr(d, a, !m.imm); break;
@@ -1083,11 +1167,13 @@ struct ShEmitter : Emitter {
     // a nop in the delay slot unless filled
     case P_JR:
       h(0x402B | d << 8);
-      if (!(m.imm & 1)) h(0x0009);
+      if (!(m.imm & 1))
+        h(0x0009);
       break;
     case P_CALLR:
       h(0x400B | d << 8);
-      if (!(m.imm & 1)) h(0x0009);
+      if (!(m.imm & 1))
+        h(0x0009);
       break;
     case P_CALL:
       if (pic) {
@@ -1099,11 +1185,13 @@ struct ShEmitter : Emitter {
         litLoad(R0, false);
         h(0x400B);
       }
-      if (!(m.imm & 1)) h(0x0009);
+      if (!(m.imm & 1))
+        h(0x0009);
       break;
     case P_RET:
       h(0x000B);
-      if (!(m.imm & 1)) h(0x0009);
+      if (!(m.imm & 1))
+        h(0x0009);
       break;
     case P_ENTRY:
     case P_CFI: break;
@@ -1112,8 +1200,10 @@ struct ShEmitter : Emitter {
   }
 
   u32 maxSize(const MInst& m) {
-    if (m.flags & MF_DBG) return 0;
-    if (m.op == P_ALIGN) return 2;
+    if (m.flags & MF_DBG)
+      return 0;
+    if (m.op == P_ALIGN)
+      return 2;
     Vec<u8> tmp;
     Vec<Reloc> dummy;
     Vec<u8>* b = buf;
@@ -1138,7 +1228,8 @@ struct ShEmitter : Emitter {
   // one 16-bit instruction that may run in a delay slot: no transfer, no
   // PC-relative load (slot illegal instructions), no r0 of its own, no pr
   static bool slotable(const MInst& m) {
-    if (m.flags & MF_DBG || m.cfi & CFI_RESTATE) return false;
+    if (m.flags & MF_DBG || m.cfi & CFI_RESTATE)
+      return false;
     switch (m.op) {
     case P_MV: return m.r[0] != m.r[1];
     case P_FMV: return m.imm && m.r[0] != m.r[1];
@@ -1187,10 +1278,13 @@ struct ShEmitter : Emitter {
       i32 slot = -1;
       for (u32 k = 0; k < in.n; k++) {
         MInst& t = in[k];
-        if (!transfer(t)) continue;
+        if (!transfer(t))
+          continue;
         i32 x = (i32)k - 1;
-        while (x >= 0 && ((in[(u32)x].flags & MF_DBG) || in[(u32)x].op == P_CFI)) x--;
-        if (x < 0 || x == slot || !slotable(in[(u32)x])) continue;
+        while (x >= 0 && ((in[(u32)x].flags & MF_DBG) || in[(u32)x].op == P_CFI))
+          x--;
+        if (x < 0 || x == slot || !slotable(in[(u32)x]))
+          continue;
         const MInst& m = in[(u32)x];
         bool ok = true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
@@ -1198,10 +1292,12 @@ struct ShEmitter : Emitter {
           ok &= !(pic && t.op == P_CALL && m.r[j] == R1);
           ok &= !((t.op == P_CALLR || t.op == P_JR) && j < m.nd && m.r[j] == t.r[0]);
         }
-        if (!ok) continue;
+        if (!ok)
+          continue;
         moved.clear();
         dbg.clear();
-        for (u32 j = (u32)x; j < k; j++) (in[j].flags & MF_DBG ? dbg : moved).push(in[j]);
+        for (u32 j = (u32)x; j < k; j++)
+          (in[j].flags & MF_DBG ? dbg : moved).push(in[j]);
         MInst tr = t;
         tr.imm |= 1;
         if (tr.cfi & CFI_RESTATE) {
@@ -1209,10 +1305,12 @@ struct ShEmitter : Emitter {
           moved.back().cfi |= CFI_RESTATE;
         }
         u32 at = (u32)x;
-        for (const MInst& d : dbg) in[at++] = d;
+        for (const MInst& d : dbg)
+          in[at++] = d;
         in[at++] = tr;
         slot = (i32)at;
-        for (const MInst& d : moved) in[at++] = d;
+        for (const MInst& d : moved)
+          in[at++] = d;
         k = at - 1;
       }
     }
@@ -1238,11 +1336,13 @@ struct ShEmitter : Emitter {
     };
     Vec<At> flat;
     for (u32 b = 0; b < tb; b++)
-      for (u32 j = 0; j < f.blocks[b].insts.n; j++) flat.push(At{b, j});
+      for (u32 j = 0; j < f.blocks[b].insts.n; j++)
+        flat.push(At{b, j});
     u32 n = flat.n;
     Vec<u32> size;
     size.resize(n);
-    for (u32 k = 0; k < n; k++) size[k] = maxSize(f.blocks[flat[k].b].insts[flat[k].j]);
+    for (u32 k = 0; k < n; k++)
+      size[k] = maxSize(f.blocks[flat[k].b].insts[flat[k].j]);
     // the slot after a filled transfer stays with it, after a filled jump
     // it ends the code that falls through
     Vec<u8> glue, bar;
@@ -1271,12 +1371,14 @@ struct ShEmitter : Emitter {
     auto inst = [&](u32 k) -> const MInst& { return f.blocks[flat[k].b].insts[flat[k].j]; };
     auto find = [&](const Lit& l, const Vec<Pend>& p) -> i32 {
       for (u32 e = 0; e < p.n; e++)
-        if (p[e].l == l) return (i32)e;
+        if (p[e].l == l)
+          return (i32)e;
       return -1;
     };
     auto fits = [&](i64 s, const Vec<Pend>& p) {
       for (const Pend& e : p)
-        if (s + HDR + e.off - e.ref > LIM) return false;
+        if (s + HDR + e.off - e.ref > LIM)
+          return false;
       return true;
     };
     i64 pos = 0;
@@ -1303,9 +1405,11 @@ struct ShEmitter : Emitter {
       // island before it
       if (pend.n && lastReal >= 0 && !glue[k]) {
         copy(ahead);
-        if (has && find(l, pend) < 0) ahead.push(Pend{l, pos, pbytes});
+        if (has && find(l, pend) < 0)
+          ahead.push(Pend{l, pos, pbytes});
         i64 sz = size[k] + (k + 1 < n && glue[k + 1] ? size[k + 1] : 0);
-        if (!fits(pos + sz, ahead)) dump((u32)lastReal, !bar[(u32)lastReal]);
+        if (!fits(pos + sz, ahead))
+          dump((u32)lastReal, !bar[(u32)lastReal]);
       }
       if (has) {
         i32 e = find(l, pend);
@@ -1318,8 +1422,10 @@ struct ShEmitter : Emitter {
         asEnt[k] = e;
       }
       pos += size[k];
-      if (!(inst(k).flags & MF_DBG)) lastReal = (i32)k;
-      if (!bar[k] || !pend.n) continue;
+      if (!(inst(k).flags & MF_DBG))
+        lastReal = (i32)k;
+      if (!bar[k] || !pend.n)
+        continue;
       // postponed to the next transfer when everything reaches it
       copy(ahead);
       u32 ab = pbytes;
@@ -1332,11 +1438,14 @@ struct ShEmitter : Emitter {
           ab += x.size();
         }
         s += size[j];
-        if (bar[j]) break;
+        if (bar[j])
+          break;
       }
-      if (j == n || !fits(s, ahead)) dump(k, false);
+      if (j == n || !fits(s, ahead))
+        dump(k, false);
     }
-    if (pend.n) dump((u32)lastReal, !bar[(u32)lastReal]);
+    if (pend.n)
+      dump((u32)lastReal, !bar[(u32)lastReal]);
     // the pools into the blocks, from the last on
     for (u32 p = pools.n; p-- > 0;) {
       At at = flat[after[p]];
@@ -1345,18 +1454,22 @@ struct ShEmitter : Emitter {
       m.imm = pools[p].island;
       f.blocks[at.b].insts.insert(at.j + 1, m);
     }
-    if (tb < nb && tb) f.blocks[tb - 1].insts.push(mP(P_ALIGN));
+    if (tb < nb && tb)
+      f.blocks[tb - 1].insts.push(mP(P_ALIGN));
     // by list index (run's order), the literal of each instruction
     u32 k = 0;
     for (u32 b = 0; b < nb; b++)
       for (const MInst& m : f.blocks[b].insts) {
         bool own = b < tb && m.op != P_POOL && m.op != P_ALIGN;
-        if (m.op == P_POOL) poolAt.push(litPool.n);
+        if (m.op == P_POOL)
+          poolAt.push(litPool.n);
         litPool.push(own ? asPool[k] : -1);
         litEnt.push(own ? asEnt[k] : -1);
-        if (own) k++;
+        if (own)
+          k++;
       }
-    if (poolAt.n != pools.n || k != n) fatal("internal: literal pool placement in '%s'", S(f.name));
+    if (poolAt.n != pools.n || k != n)
+      fatal("internal: literal pool placement in '%s'", S(f.name));
   }
 };
 
@@ -1370,7 +1483,8 @@ void SH4::emit(MFunc& f, Obj& o) {
 // _start: main through jsr (argc the word at r15 in r4, argv in r5, its
 // add in the delay slot), exit with its result (trapa, number 1 in r3)
 void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
-  while (o.text.n % 4) o.text.push(0);
+  while (o.text.n % 4)
+    o.text.push(0);
   o.startOff = o.text.n;
   auto put = [&](u32 v) { putN(o.text, v, 2, false); };
   if (args) {
@@ -1393,7 +1507,8 @@ void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], S - P, 4, false);
     return;
   }
-  if (S > 0xffffffffull) fatal("relocation out of range");
+  if (S > 0xffffffffull)
+    fatal("relocation out of range");
   setN(&o.text[r.off], S, 4, false);
 }
 
@@ -1403,18 +1518,26 @@ void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.of
 const char* SH4::opName(u16 op) { return names[op]; }
 
 const char* SH4::regName(u32 r, char* buf) {
-  if (r >= D0 && r < D0 + 8) snprintf(buf, 16, "dr%u", 2 * (r - D0));
-  else if (isFO(r)) snprintf(buf, 16, "fr%u", frOf(r));
-  else if (r == SP) snprintf(buf, 16, "r15");
-  else if (r < 16) snprintf(buf, 16, "r%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r >= D0 && r < D0 + 8)
+    snprintf(buf, 16, "dr%u", 2 * (r - D0));
+  else if (isFO(r))
+    snprintf(buf, 16, "fr%u", frOf(r));
+  else if (r == SP)
+    snprintf(buf, 16, "r15");
+  else if (r < 16)
+    snprintf(buf, 16, "r%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 SH4::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == P_LAB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BCC || op == P_LAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

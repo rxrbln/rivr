@@ -160,10 +160,12 @@ ARM32::ARM32() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r = 0; r <= 3; r++) ri.callerSaved.set(r);
+  for (u32 r = 0; r <= 3; r++)
+    ri.callerSaved.set(r);
   ri.callerSaved.set(R12);
   ri.callerSaved.set(LR);
-  for (u32 r = 4; r <= 11; r++) ri.calleeSaved.set(r);
+  for (u32 r = 4; r <= 11; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R12;
   ri.scratch[RC_INT][1] = LR;
   // d0-d7 caller saved arguments, d8-d15 callee saved; d14 and d15 spill scratch
@@ -173,10 +175,13 @@ ARM32::ARM32() {
       ri.allocatable.set(D0 + r);
       ri.order[RC_FP].push(D0 + r);
     }
-    if (r < 8) ri.callerSaved.set(D0 + r);
-    else ri.calleeSaved.set(D0 + r);
+    if (r < 8)
+      ri.callerSaved.set(D0 + r);
+    else
+      ri.calleeSaved.set(D0 + r);
   }
-  for (u32 k = 1; k < 32; k += 2) ri.cls[S0 + k] = RC_FP;
+  for (u32 k = 1; k < 32; k += 2)
+    ri.cls[S0 + k] = RC_FP;
   ri.scratch[RC_FP][0] = D14;
   ri.scratch[RC_FP][1] = D15;
 }
@@ -202,7 +207,8 @@ bool ARM32::enableExt(std::string_view name) {
     features |= FT_VEC;
     vec.bytes = 16;
     vec.regs = 8;
-    for (u32 k = 0; k < 3; k++) vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
     vec.caps[4] = VC_FADD | VC_FMUL;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
@@ -216,17 +222,21 @@ bool ARM32::enableExt(std::string_view name) {
 
 void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   // an odd single is half of a d register: written, the other half stays
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isSOdd(m.r[j])) {
       uses.push(dOf(m.r[j]));
-      if (j < m.nd) defs.push(dOf(m.r[j]));
+      if (j < m.nd)
+        defs.push(dOf(m.r[j]));
     }
   auto args = [&](Vec<u32>& out) {
     for (u32 k = 0; k < 20; k++)
-      if (m.aux >> k & 1) out.push(k < 4 ? R0 + k : D0 + (k - 4) / 2);
+      if (m.aux >> k & 1)
+        out.push(k < 4 ? R0 + k : D0 + (k - 4) / 2);
   };
   switch (m.op) {
   // aux: bits 0-3 r0-r3, 4-19 s0-s15
@@ -234,13 +244,16 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case P_CALL:
   case P_CALLR:
     args(uses);
-    for (u32 k = 0; k < 4; k++) defs.push(R0 + k);
-    for (u32 k = 0; k < 8; k++) defs.push(D0 + k);
+    for (u32 k = 0; k < 4; k++)
+      defs.push(R0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(D0 + k);
     clobber = true;
     break;
   // the kernel keeps every register but r0
   case SVC:
-    for (u32 k = 0; k < m.aux; k++) uses.push(R0 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(R0 + k);
     uses.push(R7);
     defs.push(R0);
     break;
@@ -268,7 +281,8 @@ MInst ARM32::spillStore(u32 reg, u32 slot) {
 }
 
 bool ARM32::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -292,12 +306,14 @@ void ARM32::finalize(MFunc& f) {
   bool clob, lrUsed = false;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
       for (u32 r : defs) {
-        if (ri.calleeSaved.has(r)) f.usedRegs.set(r);
+        if (ri.calleeSaved.has(r))
+          f.usedRegs.set(r);
         lrUsed |= r == LR;
       }
     }
@@ -306,7 +322,8 @@ void ARM32::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   for (u32 pass = 0; pass < 2; pass++)
     for (MSlot& s : f.slots) {
-      if ((s.size <= 8) != !pass) continue;
+      if ((s.size <= 8) != !pass)
+        continue;
       off = alignUp(off, s.align);
       s.offset = off;
       off += s.size;
@@ -314,42 +331,52 @@ void ARM32::finalize(MFunc& f) {
   u32 mask = 0;
   Vec<u32> dregs;
   for (u32 r = 4; r <= 11; r++)
-    if (f.usedRegs.has(r)) mask |= 1u << r;
+    if (f.usedRegs.has(r))
+      mask |= 1u << r;
   for (u32 r = D8; r <= D15; r++)
-    if (f.usedRegs.has(r)) dregs.push(r);
+    if (f.usedRegs.has(r))
+      dregs.push(r);
   bool frame = f.hasCalls || f.slots.n || mask || dregs.n || lrUsed;
   i64 P = 0, V = 8 * (i64)dregs.n, L = 0;
   if (frame) {
     mask |= 1u << LR;
-    for (u32 r = 0; r < 16; r++) P += 4 * (mask >> r & 1);
+    for (u32 r = 0; r < 16; r++)
+      P += 4 * (mask >> r & 1);
     L = alignUp(P + V + off, 8) - P - V;
   }
   i64 F = P + V + L;
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
     for (u32 r = 0; r < 16; r++)
-      if (mask >> r & 1) regs.set(r);
-    for (u32 r : dregs) regs.set(r);
+      if (mask >> r & 1)
+        regs.set(r);
+    for (u32 r : dregs)
+      regs.set(r);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG;
     }
-  if (!F) return;
+  if (!F)
+    return;
 
   // runs of consecutive d registers, one vpush or vpop each
   Vec<std::pair<u32, u32>> runs;
-  for (u32 k = 0; k < dregs.n; k++) {
-    if (runs.n && runs.back().first + runs.back().second == dregs[k]) runs.back().second++;
-    else runs.push(std::make_pair(dregs[k], 1u));
-  }
+  for (u32 k = 0; k < dregs.n; k++)
+    if (runs.n && runs.back().first + runs.back().second == dregs[k])
+      runs.back().second++;
+    else
+      runs.push(std::make_pair(dregs[k], 1u));
   auto cfi = [](u8 kind, u32 reg, i64 at) {
     MInst c = mP(P_CFI);
     return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
@@ -359,39 +386,48 @@ void ARM32::finalize(MFunc& f) {
   pu.imm = mask;
   pro.push(cfiDef(pu, P));
   for (u32 r = 0, k = 0; r < 16; r++)
-    if (mask >> r & 1) pro.push(cfi(CFI_SAVE, dwarfReg(r), 4 * (i64)k++ - P));
+    if (mask >> r & 1)
+      pro.push(cfi(CFI_SAVE, dwarfReg(r), 4 * (i64)k++ - P));
   i64 at = P;
   for (auto& run : runs) {
     MInst v = mP(VPUSH);
     v.imm = (run.first - D0) | run.second << 8;
     at += 8 * run.second;
     pro.push(cfiDef(v, at));
-    for (u32 k = 0; k < run.second; k++) pro.push(cfi(CFI_SAVE, dwarfReg(run.first + k), 8 * (i64)k - at));
+    for (u32 k = 0; k < run.second; k++)
+      pro.push(cfi(CFI_SAVE, dwarfReg(run.first + k), 8 * (i64)k - at));
   }
-  if (L) pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
+  if (L)
+    pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    if (L) epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
+    if (L)
+      epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
     i64 at = P + V;
     for (u32 k = runs.n; k-- > 0;) {
       MInst v = mP(VPOP);
       v.imm = (runs[k].first - D0) | runs[k].second << 8;
       at -= 8 * runs[k].second;
       epi.push(cfiDef(v, at));
-      for (u32 j = 0; j < runs[k].second; j++) epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
+      for (u32 j = 0; j < runs[k].second; j++)
+        epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
     }
     MInst po = mP(POP);
     po.imm = mask;
     epi.push(cfiDef(po, 0));
     for (u32 r = 0; r < 16; r++)
-      if (mask >> r & 1) epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
+      if (mask >> r & 1)
+        epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
   });
   // pop {..., lr}; bx lr is pop {..., pc}
   for (MBlock& b : f.blocks)
     for (u32 k = 0; k < b.insts.n; k++) {
-      if (b.insts[k].op != P_RET) continue;
+      if (b.insts[k].op != P_RET)
+        continue;
       u32 j = k;
-      while (j > 0 && (b.insts[j - 1].op == P_CFI || (b.insts[j - 1].flags & MF_DBG))) j--;
-      if (!j || b.insts[j - 1].op != POP || !(b.insts[j - 1].imm >> LR & 1)) continue;
+      while (j > 0 && (b.insts[j - 1].op == P_CFI || (b.insts[j - 1].flags & MF_DBG)))
+        j--;
+      if (!j || b.insts[j - 1].op != POP || !(b.insts[j - 1].imm >> LR & 1))
+        continue;
       b.insts[j - 1].imm ^= 1u << LR | 1u << PC;
       b.insts[k].imm = 1;
     }
@@ -440,11 +476,13 @@ struct A32Emitter : Emitter {
   bool isCondBr(const MInst& m) override { return m.op == BCC; }
   void invert(MInst& m) override { m.imm ^= 1; }
   u8 relax(const MInst& m, i64 d) override {
-    if (d - 8 < -(1 << 25) || d - 8 >= (1 << 25)) fatal("branch out of range in '%s'", S(f.name));
+    if (d - 8 < -(1 << 25) || d - 8 >= (1 << 25))
+      fatal("branch out of range in '%s'", S(f.name));
     return 0;
   }
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 4) b32(0xE320F000);
+    for (u32 k = 0; k < bytes; k += 4)
+      b32(0xE320F000);
   }
 
   void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
@@ -466,12 +504,14 @@ struct A32Emitter : Emitter {
       dpi(DP_MVN, d, 0, (u32)e, cond);
       return;
     }
-    w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff));                // movw
-    if (v >> 16) w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff));  // movt
+    w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff));  // movw
+    if (v >> 16)
+      w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff));  // movt
   }
   // d = n + v for any v (op ADD or SUB); a temporary for an unencodable v
   void addImm(u32 op, u32 d, u32 n, u32 v) {
-    if (op == DP_SUB) v = -v;
+    if (op == DP_SUB)
+      v = -v;
     i32 e = armImm(v);
     if (e >= 0) {
       dpi(DP_ADD, d, n, (u32)e);
@@ -492,10 +532,13 @@ struct A32Emitter : Emitter {
   // read it and no reload pending for the next instruction holds it (aux,
   // see ARM32::emit); lr only with r12 taken, by spill code: in a frame
   u32 temp(const MInst& m, u32 t, u32 n, bool load) {
-    if (load && t < 16 && t != n) return t;
+    if (load && t < 16 && t != n)
+      return t;
     u32 busy = m.aux | (t == R12 || n == R12) | (t == LR || n == LR) << 1;
-    if (!(busy & 1)) return R12;
-    if (busy & 2 || n != SP) fatal("internal: no temporary for an offset in '%s'", S(f.name));
+    if (!(busy & 1))
+      return R12;
+    if (busy & 2 || n != SP)
+      fatal("internal: no temporary for an offset in '%s'", S(f.name));
     return LR;
   }
   // ldr, ldrb, str, strb: 12-bit offsets or a shifted index
@@ -544,15 +587,19 @@ struct A32Emitter : Emitter {
   }
   void mov(u32 d, u32 m, u32 cond = AL) { dpr(DP_MOV, d, 0, m, 0, cond); }
   void fmov(u32 d, u32 m, bool single, u32 cond = AL) {
-    if (single) w(cond, 0x0EB00A40 | sd(d) | sm(m));
-    else w(cond, 0x0EB00B40 | dd(d) | dm(m));
+    if (single)
+      w(cond, 0x0EB00A40 | sd(d) | sm(m));
+    else
+      w(cond, 0x0EB00B40 | dd(d) | dm(m));
   }
   void movw(u32 d, u32 v) { w(AL, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff)); }
   void movt(u32 d, u32 v) { w(AL, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff)); }
   // VFP data processing of singles or doubles
   void vdp(u32 sbits, bool dbl, u32 d, u32 n, u32 m) {
-    if (dbl) w(AL, sbits | 0x100 | dd(d) | dn(n) | dm(m));
-    else w(AL, sbits | sd(d) | sn(n) | sm(m));
+    if (dbl)
+      w(AL, sbits | 0x100 | dd(d) | dn(n) | dm(m));
+    else
+      w(AL, sbits | sd(d) | sn(n) | sm(m));
   }
   // NEON of q registers (Q set), unconditional (ARM DDI 0406C, A7.4)
   void nq(u32 bits, u32 d, u32 n, u32 m) { b32(bits | 0x40 | dd(qLow(d)) | dn(qLow(n)) | dm(qLow(m))); }
@@ -631,21 +678,27 @@ struct A32Emitter : Emitter {
     case VCVTSD: w(AL, 0x0EB70BC0 | sd(d) | dm(a)); break;
     // to float from a signed (bit 7) or unsigned integer in a single
     case VCVTFI:
-      if (m.imm & 1) w(AL, 0x0EB80B40 | (m.imm & 2 ? 0 : 0x80) | dd(d) | sm(a));
-      else w(AL, 0x0EB80A40 | (m.imm & 2 ? 0 : 0x80) | sd(d) | sm(a));
+      if (m.imm & 1)
+        w(AL, 0x0EB80B40 | (m.imm & 2 ? 0 : 0x80) | dd(d) | sm(a));
+      else
+        w(AL, 0x0EB80A40 | (m.imm & 2 ? 0 : 0x80) | sd(d) | sm(a));
       break;
     // to an integer, rounding toward zero
     case VCVTIF:
-      if (m.imm & 1) w(AL, (m.imm & 2 ? 0x0EBC0BC0 : 0x0EBD0BC0) | sd(d) | dm(a));
-      else w(AL, (m.imm & 2 ? 0x0EBC0AC0 : 0x0EBD0AC0) | sd(d) | sm(a));
+      if (m.imm & 1)
+        w(AL, (m.imm & 2 ? 0x0EBC0BC0 : 0x0EBD0BC0) | sd(d) | dm(a));
+      else
+        w(AL, (m.imm & 2 ? 0x0EBC0AC0 : 0x0EBD0AC0) | sd(d) | sm(a));
       break;
     case VMOVSR: w(AL, 0x0E000A10 | sn(d) | a << 12); break;
     case VMOVRS: w(AL, 0x0E100A10 | sn(a) | d << 12); break;
     case VMOVDRR: w(AL, 0x0C400B10 | b << 16 | a << 12 | dm(d)); break;
     case VMOVI: {
       u32 e = (u32)m.imm & 0xff;
-      if (m.imm & 0x100) w(AL, 0x0EB00B00 | dd(d) | (e >> 4) << 16 | (e & 15));
-      else w(AL, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
+      if (m.imm & 0x100)
+        w(AL, 0x0EB00B00 | dd(d) | (e >> 4) << 16 | (e & 15));
+      else
+        w(AL, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
       break;
     }
     case NADD:
@@ -683,24 +736,28 @@ struct A32Emitter : Emitter {
     // d = cond ? a : b
     case SEL: {
       u32 c = (u32)m.imm;
-      if (d == a && d == b) break;
+      if (d == a && d == b)
+        break;
       if (d == a) {
         mov(d, b, c ^ 1);
         break;
       }
-      if (d != b) mov(d, b);
+      if (d != b)
+        mov(d, b);
       mov(d, a, c);
       break;
     }
     case FSEL: {
       u32 c = (u32)m.imm & 15;
       bool single = !(m.imm & 16);
-      if (d == a && d == b) break;
+      if (d == a && d == b)
+        break;
       if (d == a) {
         fmov(d, b, single, c ^ 1);
         break;
       }
-      if (d != b) fmov(d, b, single);
+      if (d != b)
+        fmov(d, b, single);
       fmov(d, a, single, c);
       break;
     }
@@ -740,7 +797,8 @@ struct A32Emitter : Emitter {
       w(AL, 0x0B000000);
       break;
     case P_RET:
-      if (!m.imm) w(AL, 0x012FFF1E);
+      if (!m.imm)
+        w(AL, 0x012FFF1E);
       break;
     case P_ENTRY:
     case P_CFI: break;
@@ -757,20 +815,23 @@ void ARM32::emit(MFunc& f, Obj& o) {
   bool clob;
   auto bits = [](const Vec<u32>& rs) {
     u32 x = 0;
-    for (u32 r : rs) x |= r == R12 ? 1 : r == LR ? 2
-                                                 : 0;
+    for (u32 r : rs)
+      x |= r == R12 ? 1 : r == LR ? 2
+                                  : 0;
     return x;
   };
   for (MBlock& b : f.blocks) {
     u32 live = 0;
     for (u32 k = b.insts.n; k-- > 0;) {
       MInst& m = b.insts[k];
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
       u32 u = bits(uses);
-      if (m.op >= LDR && m.op <= VSTRD) m.aux = live | u;
+      if (m.op >= LDR && m.op <= VSTRD)
+        m.aux = live | u;
       live = (live & ~bits(defs)) | u;
     }
   }
@@ -785,10 +846,11 @@ void ARM32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, 0xE28D1004, 4, false);  // add r1, sp, #4: argv
   }
   o.relocs.push(Reloc{o.text.n, REL_CALL, RS_FUNC, mainIdx, 0});
-  putN(o.text, 0xEB000000, 4, false);                         // bl main
-  if (mainTy == IT_VOID) putN(o.text, 0xE3A00000, 4, false);  // mov r0, #0
-  putN(o.text, 0xE3A07001, 4, false);                         // mov r7, #1 (exit)
-  putN(o.text, 0xEF000000, 4, false);                         // svc #0
+  putN(o.text, 0xEB000000, 4, false);  // bl main
+  if (mainTy == IT_VOID)
+    putN(o.text, 0xE3A00000, 4, false);  // mov r0, #0
+  putN(o.text, 0xE3A07001, 4, false);    // mov r7, #1 (exit)
+  putN(o.text, 0xEF000000, 4, false);    // svc #0
   o.startSize = o.text.n - o.startOff;
 }
 
@@ -796,7 +858,8 @@ void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a = (u32)getN(&o.text[r.off], 4, false);
   if (r.kind == REL_CALL) {
     i64 d = (i64)(S - P) - 8;
-    if (d < -(1 << 25) || d >= (1 << 25)) fatal("call relocation out of range");
+    if (d < -(1 << 25) || d >= (1 << 25))
+      fatal("call relocation out of range");
     setN(&o.text[r.off], (a & 0xff000000) | ((u32)(d >> 2) & 0xffffff), 4, false);
     return;
   }
@@ -820,21 +883,32 @@ void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* ARM32::opName(u16 op) { return names[op]; }
 
 const char* ARM32::regName(u32 r, char* buf) {
-  if (isQ(r)) snprintf(buf, 16, "q%u", r - Q0);
-  else if (isSOdd(r)) snprintf(buf, 16, "s%u", r - S0);
-  else if (r >= D0 && r < D0 + 16) snprintf(buf, 16, "d%u", r - D0);
-  else if (r == SP) snprintf(buf, 16, "sp");
-  else if (r == LR) snprintf(buf, 16, "lr");
-  else if (r == PC) snprintf(buf, 16, "pc");
-  else if (r < 16) snprintf(buf, 16, "r%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (isQ(r))
+    snprintf(buf, 16, "q%u", r - Q0);
+  else if (isSOdd(r))
+    snprintf(buf, 16, "s%u", r - S0);
+  else if (r >= D0 && r < D0 + 16)
+    snprintf(buf, 16, "d%u", r - D0);
+  else if (r == SP)
+    snprintf(buf, 16, "sp");
+  else if (r == LR)
+    snprintf(buf, 16, "lr");
+  else if (r == PC)
+    snprintf(buf, 16, "pc");
+  else if (r < 16)
+    snprintf(buf, 16, "r%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 ARM32::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == P_LAB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BCC || op == P_LAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

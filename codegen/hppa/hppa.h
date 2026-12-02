@@ -221,9 +221,11 @@ inline u32 maskReg(bool w64, u32 k) {
   return k < n ? (w64 ? r64[k] : r32[k]) : FR4 + k - n;
 }
 inline u32 maskBit(bool w64, u32 r) {
-  if (r >= F0) return 1u << (maskInts(w64) + r - FR4);
+  if (r >= F0)
+    return 1u << (maskInts(w64) + r - FR4);
   for (u32 k = 0; k < maskInts(w64); k++)
-    if (maskReg(w64, k) == r) return 1u << k;
+    if (maskReg(w64, k) == r)
+      return 1u << k;
   fatal("internal: r%u is no argument register", r);
 }
 

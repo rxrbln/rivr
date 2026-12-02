@@ -75,7 +75,8 @@ void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile(""
 // to nothing there
 static void flushCode(u8* p, u64 n) {
 #if defined(__ia64__)
-  for (u64 k = 0; k < n; k += 32) __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
+  for (u64 k = 0; k < n; k += 32)
+    __asm__ volatile("fc.i %0" ::"r"(p + k) : "memory");
   __asm__ volatile(";;\n\tsync.i\n\t;;\n\tsrlz.i\n\t;;" ::: "memory");
 #else
   __builtin___clear_cache((char*)p, (char*)p + n);
@@ -95,24 +96,30 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   // writable and zeroed data stay read-write, the mapping is zeroed
   size = alignUp(o.text.n, page) + roSize + alignUp(alignUp(o.data.n, 16) + o.bss, page);
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED) fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
+  if (p == MAP_FAILED)
+    fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
   link(o, T, L);
   memcpy(base, o.text.p, o.text.n);
-  if (o.rodata.n) memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
-  if (o.relro.n) memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
-  if (o.data.n) memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
+  if (o.rodata.n)
+    memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+  if (o.relro.n)
+    memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
+  if (o.data.n)
+    memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
   u64 textSize = L.roVA - L.textVA;
   if (mprotect(base, textSize, PROT_READ | PROT_EXEC) ||
       (roSize && mprotect(base + textSize, roSize, PROT_READ)))
     fatal("cannot protect JIT code");
   flushCode(base, o.text.n);
-  if (!debug) return;
+  if (!debug)
+    return;
   buildElf(symfile, o, T, L, true);
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
                                          (const char*)symfile.p, symfile.n};
-  if (e->next_entry) e->next_entry->prev_entry = e;
+  if (e->next_entry)
+    e->next_entry->prev_entry = e;
   __jit_debug_descriptor.first_entry = e;
   entry = e;
   gdbNotify(e, JIT_REGISTER_FN);
@@ -121,13 +128,17 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
 JitImage::~JitImage() {
   if (entry) {
     jit_code_entry* e = (jit_code_entry*)entry;
-    if (e->prev_entry) e->prev_entry->next_entry = e->next_entry;
-    else __jit_debug_descriptor.first_entry = e->next_entry;
-    if (e->next_entry) e->next_entry->prev_entry = e->prev_entry;
+    if (e->prev_entry)
+      e->prev_entry->next_entry = e->next_entry;
+    else
+      __jit_debug_descriptor.first_entry = e->next_entry;
+    if (e->next_entry)
+      e->next_entry->prev_entry = e->prev_entry;
     gdbNotify(e, JIT_UNREGISTER_FN);
     delete e;
   }
-  if (base) munmap(base, size);
+  if (base)
+    munmap(base, size);
 }
 
 // ELFv1 and IA-64 calls go through a function descriptor (entry, TOC or
@@ -155,7 +166,8 @@ static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
     fnPtr<void (*)(A...)>(code)(a...);
     return 0;
   }
-  if (retTy == IT_I64 && !is64) return fnPtr<long long (*)(A...)>(code)(a...);
+  if (retTy == IT_I64 && !is64)
+    return fnPtr<long long (*)(A...)>(code)(a...);
   return (i64)fnPtr<intptr_t (*)(A...)>(code)(a...);
 }
 

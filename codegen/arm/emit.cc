@@ -228,7 +228,8 @@ ARM::ARM() {
   vec.regs = 12;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
   vec.splatLocal = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
+  for (u32 k = 0; k < 4; k++)
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)VC_MUL : 0u) | VC_LT | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   elfAbs32 = 258;      // R_AARCH64_ABS32
   elfAbsWord = 257;    // R_AARCH64_ABS64
@@ -241,19 +242,27 @@ ARM::ARM() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r = 0; r <= 17; r++) ri.callerSaved.set(r);
-  for (u32 r = 19; r <= 28; r++) ri.calleeSaved.set(r);
+  for (u32 r = 0; r <= 17; r++)
+    ri.callerSaved.set(r);
+  for (u32 r = 19; r <= 28; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = X16;
   ri.scratch[RC_INT][1] = X17;
   // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
-  for (u32 r = 16; r <= 29; r++) ri.order[RC_FP].push(V0 + r);
-  for (u32 r = 8; r-- > 0;) ri.order[RC_FP].push(V0 + r);
-  for (u32 r = 8; r <= 15; r++) ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 16; r <= 29; r++)
+    ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 8; r-- > 0;)
+    ri.order[RC_FP].push(V0 + r);
+  for (u32 r = 8; r <= 15; r++)
+    ri.order[RC_FP].push(V0 + r);
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_FP;
-    if (r < 30) ri.allocatable.set(V0 + r);
-    if (r >= 8 && r <= 15) ri.calleeSaved.set(V0 + r);
-    else ri.callerSaved.set(V0 + r);
+    if (r < 30)
+      ri.allocatable.set(V0 + r);
+    if (r >= 8 && r <= 15)
+      ri.calleeSaved.set(V0 + r);
+    else
+      ri.callerSaved.set(V0 + r);
   }
   ri.scratch[RC_FP][0] = V30;
   ri.scratch[RC_FP][1] = V31;
@@ -261,23 +270,29 @@ ARM::ARM() {
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
   case P_ENTRY:
     for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1) defs.push(k == 16 ? X8 : k < 8 ? X0 + k
-                                                         : V0 + k - 8);
+      if (m.aux >> k & 1)
+        defs.push(k == 16 ? X8 : k < 8 ? X0 + k
+                                       : V0 + k - 8);
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1) uses.push(k == 16 ? X8 : k < 8 ? X0 + k
-                                                         : V0 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k == 16 ? X8 : k < 8 ? X0 + k
+                                       : V0 + k - 8);
     // results: x0-x7, v0-v7
-    for (u32 k = 0; k < 8; k++) defs.push(X0 + k);
-    for (u32 k = 0; k < 8; k++) defs.push(V0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(X0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(V0 + k);
     clobber = true;
     break;
   // structures in v28..: loads define them (lane loads keep the other lanes), stores read them
@@ -288,18 +303,22 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case ZSTSEG:
   case VSTSEGL:
     for (u32 k = 0; k < (u32)m.imm; k++) {
-      if (m.op == VLDSEG || m.op == ZLDSEG || m.op == VLDSEGL) defs.push(V0 + 28 + k);
-      if (m.op != VLDSEG && m.op != ZLDSEG) uses.push(V0 + 28 + k);
+      if (m.op == VLDSEG || m.op == ZLDSEG || m.op == VLDSEGL)
+        defs.push(V0 + 28 + k);
+      if (m.op != VLDSEG && m.op != ZLDSEG)
+        uses.push(V0 + 28 + k);
     }
     break;
   case SVC:
-    for (u32 k = 0; k < m.aux; k++) uses.push(X0 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(X0 + k);
     uses.push(X8);
     defs.push(X0);
     break;
   case P_RET:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? X0 + k : V0 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? X0 + k : V0 + k - 8);
     break;
   default: break;
   }
@@ -329,20 +348,23 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // compares and first-faulting loads; SVE2 adds rotates (sri, xar)
 bool ARM::enableExt(std::string_view name) {
   bool sve2 = name == "all" || name == "sve2";
-  if (!sve2 && name != "sve") return false;
+  if (!sve2 && name != "sve")
+    return false;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+  for (u32 k = 0; k < 4; k++)
+    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
 }
 
 bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
   // vector moves: orr of a register with itself
-  if (!(m.op == P_MV || m.op == P_FMV || ((m.op == VORR || m.op == ZORR) && m.r[1] == m.r[2]))) return false;
+  if (!(m.op == P_MV || m.op == P_FMV || ((m.op == VORR || m.op == ZORR) && m.r[1] == m.r[2])))
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -368,31 +390,39 @@ void ARM::finalize(MFunc& f) {
     off += 8;
   }
   i64 F = alignUp(off, 16);
-  if (F > INT32_MAX) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
 
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG | MF_DATA;
     }
-  if (!F) return;
+  if (!F)
+    return;
   Vec<MInst> pro;
   pro.push(cfiDef(mI(SUBI, SP, SP, F), F));
-  if (lrOff >= 0) pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
+  if (lrOff >= 0)
+    pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved) epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
-    if (lrOff >= 0) epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
+    for (auto& s : saved)
+      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
+    if (lrOff >= 0)
+      epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
     epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
   });
 }
@@ -410,18 +440,22 @@ struct A64Emitter : Emitter {
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 4) b32(0xD503201F);
+    for (u32 k = 0; k < bytes; k += 4)
+      b32(0xD503201F);
   }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ; }
   void invert(MInst& m) override {
-    if (m.op == BCC) m.imm ^= 1;
-    else m.op = m.op == CBNZ ? CBZ : CBNZ;
+    if (m.op == BCC)
+      m.imm ^= 1;
+    else
+      m.op = m.op == CBNZ ? CBZ : CBNZ;
   }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) {
-      if (!fits26(d)) fatal("branch out of range in '%s'", S(f.name));
+      if (!fits26(d))
+        fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
     return fits19(d) ? 0 : 1;
@@ -441,8 +475,10 @@ struct A64Emitter : Emitter {
       sub = !sub;
     }
     u32 base = (sub ? 0xD1000000 : 0x91000000) & (w32 ? 0x7fffffffu : ~0u);
-    if (v < 4096) b32(base | (u32)v << 10 | rn << 5 | rd);
-    else if (!(v & 0xfff) && (v >> 12) < 4096) b32(base | 1u << 22 | (u32)(v >> 12) << 10 | rn << 5 | rd);
+    if (v < 4096)
+      b32(base | (u32)v << 10 | rn << 5 | rd);
+    else if (!(v & 0xfff) && (v >> 12) < 4096)
+      b32(base | 1u << 22 | (u32)(v >> 12) << 10 | rn << 5 | rd);
     else {
       li(X15, (u64)v);
       // extended register (uxtx, or uxtw for W), 31 = SP
@@ -464,9 +500,12 @@ struct A64Emitter : Emitter {
       return;
     }
     // register offset, shifted by the access size or not
-    if (m.index) b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
-    else if (v >= 0 && v % sz == 0 && v / sz < 4096) b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
-    else if (v >= -256 && v < 256) b32((op & ~0x01000000u) | ((u32)v & 0x1ff) << 12 | rn << 5 | rt);
+    if (m.index)
+      b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
+    else if (v >= 0 && v % sz == 0 && v / sz < 4096)
+      b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
+    else if (v >= -256 && v < 256)
+      b32((op & ~0x01000000u) | ((u32)v & 0x1ff) << 12 | rn << 5 | rt);
     else {
       li(X15, (u64)v);
       b32((op & ~0x01000000u) | 0x00206800 | X15 << 16 | rn << 5 | rt);
@@ -531,8 +570,10 @@ struct A64Emitter : Emitter {
     // aux: the 32-bit form (sf clear)
     case CMP: b32((m.aux ? 0x6B00001F : 0xEB00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case CMPI:
-      if (m.imm < 0) b32((m.aux ? 0x3100001F : 0xB100001F) | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
-      else b32((m.aux ? 0x7100001F : 0xF100001F) | (u32)m.imm << 10 | E(m.r[0]) << 5);
+      if (m.imm < 0)
+        b32((m.aux ? 0x3100001F : 0xB100001F) | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
+      else
+        b32((m.aux ? 0x7100001F : 0xF100001F) | (u32)m.imm << 10 | E(m.r[0]) << 5);
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -599,8 +640,10 @@ struct A64Emitter : Emitter {
       bool st = m.op == ZST1;
       u32 ms = (u32)m.imm & 3, es = (u32)m.imm >> 2 & 3, zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
       u32 f = st ? 0xE4000000u | ms << 23 | es << 21 : 0xA4000000u | (u32)(m.imm >> 4 & 1 ? sdt : udt)[ms][es] << 21;
-      if (m.index) b32(f | 0x4000 | E(m.r[m.index]) << 16 | rn << 5 | zt);
-      else b32(f | (st ? 0xE000u : 0xA000u) | rn << 5 | zt);
+      if (m.index)
+        b32(f | 0x4000 | E(m.r[m.index]) << 16 | rn << 5 | zt);
+      else
+        b32(f | (st ? 0xE000u : 0xA000u) | rn << 5 | zt);
       break;
     }
     case VLDN:
@@ -634,8 +677,10 @@ struct A64Emitter : Emitter {
     case ZSTSEG: {
       bool st = m.op == ZSTSEG;
       u32 f = (st ? 0xE4000000u : 0xA4000000u) | (m.aux & 3) << 23 | ((u32)m.imm - 1) << 21 | (m.aux >> 2) << 10 | E(m.r[0]) << 5 | 28;
-      if (m.index) b32(f | (st ? 0x6000u : 0xC000u) | E(m.r[m.index]) << 16);
-      else b32(f | (st ? 0x10E000u : 0xE000u));
+      if (m.index)
+        b32(f | (st ? 0x6000u : 0xC000u) | E(m.r[m.index]) << 16);
+      else
+        b32(f | (st ? 0x10E000u : 0xE000u));
       break;
     }
     case ZUNPK: b32((m.aux ? 0x05303800u : 0x05323800u) | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -694,7 +739,8 @@ struct A64Emitter : Emitter {
     // cmpeq p1.T, p0/z, zn, #0 sets Z when no lane is zero; [cset d, eq]
     case ZALL:
       b32(0x25008001 | (u32)m.imm << 22 | E(m.r[m.nd]) << 5);
-      if (m.nd) b32(0x9A9F17E0 | E(m.r[0]));
+      if (m.nd)
+        b32(0x9A9F17E0 | E(m.r[0]));
       break;
     // cmpeq p1.T, p0/z, zn, #0; brkb p1.b, p0/z, p1.b; cntp xd, p0, p1.T
     case ZFIRST:
@@ -769,8 +815,10 @@ struct A64Emitter : Emitter {
       i64 d = dest(m) - here;
       auto enc = [&](u16 op, i64 imm, i64 dd) {
         u32 o19 = (u32)((dd >> 2) & 0x7ffff) << 5;
-        if (op == BCC) b32(0x54000000 | o19 | (u32)imm);
-        else b32((op == CBNZ ? 0xB5000000 : 0xB4000000) | o19 | E(m.r[0]));
+        if (op == BCC)
+          b32(0x54000000 | o19 | (u32)imm);
+        else
+          b32((op == CBNZ ? 0xB5000000 : 0xB4000000) | o19 | E(m.r[0]));
       };
       if (st == 0) {
         enc(m.op, m.imm, d);
@@ -795,7 +843,8 @@ struct A64Emitter : Emitter {
     case P_J: b32(0x14000000 | (u32)(((dest(m) - here) >> 2) & 0x3ffffff)); break;
     case ADRB: {
       i64 d = dest(m) - here;
-      if (d < -(1 << 20) || d >= (1 << 20)) fatal("function too large for a jump table address");
+      if (d < -(1 << 20) || d >= (1 << 20))
+        fatal("function too large for a jump table address");
       b32(0x10000000 | ((u32)d & 3) << 29 | ((u32)(d >> 2) & 0x7ffff) << 5 | E(m.r[0]));
       break;
     }
@@ -825,7 +874,8 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   o.relocs.push(Reloc{o.text.n, REL_CALL26, RS_FUNC, mainIdx, 0});
   put32(o.text, 0x94000000);
-  if (!mainRet) put32(o.text, 0xD2800000);   // movz x0, 0
+  if (!mainRet)
+    put32(o.text, 0xD2800000);               // movz x0, 0
   put32(o.text, 0xD2800000 | 93 << 5 | X8);  // movz x8, exit
   put32(o.text, 0xD4000001);
   o.startSize = o.text.n - o.startOff;
@@ -836,14 +886,17 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_CALL26) {
     i64 d = (i64)(S - P);
-    if (!fits26(d)) fatal("call relocation out of range");
+    if (!fits26(d))
+      fatal("call relocation out of range");
     a |= (u32)((d >> 2) & 0x3ffffff);
   } else {
     i64 page = (i64)(S >> 12) - (i64)(P >> 12);
-    if (page < -(1 << 20) || page >= (1 << 20)) fatal("adrp relocation out of range");
+    if (page < -(1 << 20) || page >= (1 << 20))
+      fatal("adrp relocation out of range");
     a |= ((u32)page & 3) << 29 | (u32)((page >> 2) & 0x7ffff) << 5;
     u32 b, s = r.kind == REL_ADRP_ADD ? 0 : r.kind - REL_ADRP_LDST;
-    if (S & ((1u << s) - 1)) fatal("internal: misaligned :lo12: access");
+    if (S & ((1u << s) - 1))
+      fatal("internal: misaligned :lo12: access");
     b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
     b |= (u32)((S & 0xfff) >> s) << 10;
     setN(&o.text[r.off + 4], b, 4, bigEndian);
@@ -854,18 +907,26 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* ARM::opName(u16 op) { return names[op]; }
 
 const char* ARM::regName(u32 r, char* buf) {
-  if (r == SP) return "sp";
-  if (r == XZR) return "xzr";
-  if (r >= V0 && r < V0 + 32) snprintf(buf, 16, "d%u", r - V0);
-  else if (r < 32) snprintf(buf, 16, "x%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r == SP)
+    return "sp";
+  if (r == XZR)
+    return "xzr";
+  if (r >= V0 && r < V0 + 32)
+    snprintf(buf, 16, "d%u", r - V0);
+  else if (r < 32)
+    snprintf(buf, 16, "x%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 ARM::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == ADRB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == ADRB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

@@ -223,7 +223,8 @@ inline MInst mP(u16 op) {
 inline i32 armImm(u32 v) {
   for (u32 r = 0; r < 16; r++) {
     u32 x = r ? v << (2 * r) | v >> (32 - 2 * r) : v;
-    if (x <= 0xff) return (i32)(r << 8 | x);
+    if (x <= 0xff)
+      return (i32)(r << 8 | x);
   }
   return -1;
 }

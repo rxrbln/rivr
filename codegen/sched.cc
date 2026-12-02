@@ -80,7 +80,8 @@ struct Sched {
       first.push(nodes.n);
       for (u32 p = 0; p < b.insts.n; p++) {
         const MInst& m = b.insts[p];
-        if (m.flags & MF_DBG) continue;
+        if (m.flags & MF_DBG)
+          continue;
         uses.clear();
         defs.clear();
         si.uses.clear();
@@ -106,22 +107,26 @@ struct Sched {
         n.off = m.imm;
         n.shift = m.shift;
         n.idx = n.bver = n.iver = NONE;
-        if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n) taken[m.sym] = 1;
+        if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n)
+          taken[m.sym] = 1;
         n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG           ? MK_INARG
                                             : m.flags & (MF_DATA | MF_PCREL) ? MK_DATA
                                             : si.base >= 0                   ? MK_BASE
                                                                              : MK_ANY;
         n.sym = n.mem == MK_BASE ? res(m.r[si.base]) : m.sym;
-        if ((si.load || si.store) && m.index) n.idx = res(m.r[m.index]);
+        if ((si.load || si.store) && m.index)
+          n.idx = res(m.r[m.index]);
         addr.clear();
         for (u32 k = 0; k < 4; k++)
-          if (si.addr >> k & 1) addr.push(m.r[k]);
+          if (si.addr >> k & 1)
+            addr.push(m.r[k]);
         n.r0 = regs.n;
         n.nu = uses.n + si.uses.n;
         n.nd = defs.n + si.defs.n;
         for (u32 r : uses) {
           bool a = false;
-          for (u32 x : addr) a |= x == r;
+          for (u32 x : addr)
+            a |= x == r;
           regs.push(r);
           flag.push((u8)a);
         }
@@ -138,7 +143,8 @@ struct Sched {
           flag.push((u8)0);
         }
         for (u32 k = n.r0; k < regs.n; k++)
-          if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl) maxImpl = regs[k] - RES0 + 1;
+          if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl)
+            maxImpl = regs[k] - RES0 + 1;
         const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
         n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
         n.occ = c.occ;
@@ -148,7 +154,8 @@ struct Sched {
     }
     first.push(nodes.n);
     nres = f.nvregs + maxImpl;
-    for (u32& r : regs) r = res(r);
+    for (u32& r : regs)
+      r = res(r);
     words = (nres + 63) / 64;
   }
 
@@ -170,8 +177,10 @@ struct Sched {
       for (u32 i = first[b]; i < first[b + 1]; i++) {
         Node& n = nodes[i];
         for (u32 j = n.r0; j < n.r0 + n.nu; j++)
-          if (!(k[regs[j] >> 6] >> (regs[j] & 63) & 1)) g[regs[j] >> 6] |= 1ull << (regs[j] & 63);
-        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) k[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+          if (!(k[regs[j] >> 6] >> (regs[j] & 63) & 1))
+            g[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++)
+          k[regs[j] >> 6] |= 1ull << (regs[j] & 63);
       }
     }
     for (bool changed = true; changed;) {
@@ -179,7 +188,8 @@ struct Sched {
       for (u32 b = nb; b-- > 0;) {
         u64* o = &liveOut[b * words];
         for (u32 s : f.blocks[b].succs)
-          for (u32 w = 0; w < words; w++) o[w] |= in[s * words + w];
+          for (u32 w = 0; w < words; w++)
+            o[w] |= in[s * words + w];
         for (u32 w = 0; w < words; w++) {
           u64 v = gen[b * words + w] | (o[w] & ~kill[b * words + w]);
           if (v != in[b * words + w]) {
@@ -192,41 +202,50 @@ struct Sched {
     Vec<u64> live;
     live.resize(words);
     for (u32 b = 0; b < nb; b++) {
-      for (u32 w = 0; w < words; w++) live[w] = liveOut[b * words + w];
+      for (u32 w = 0; w < words; w++)
+        live[w] = liveOut[b * words + w];
       for (u32 i = first[b + 1]; i-- > first[b];) {
         Node& n = nodes[i];
         for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) {
           u32 r = regs[j];
           flag[j] = !(live[r >> 6] >> (r & 63) & 1);
         }
-        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++) live[regs[j] >> 6] &= ~(1ull << (regs[j] & 63));
-        for (u32 j = n.r0; j < n.r0 + n.nu; j++) live[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+        for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++)
+          live[regs[j] >> 6] &= ~(1ull << (regs[j] & 63));
+        for (u32 j = n.r0; j < n.r0 + n.nu; j++)
+          live[regs[j] >> 6] |= 1ull << (regs[j] & 63);
       }
     }
   }
 
   void touch(u32 r, u32 region) {
-    if (stamp[r] == region) return;
+    if (stamp[r] == region)
+      return;
     stamp[r] = region;
     lastLive[r] = useHead[r] = deadHead[r] = lastDef[r] = NONE;
   }
   void edge(u32 from, u32 to, u32 lat) {
-    if (from == to) return;
+    if (from == to)
+      return;
     u32 h = T.hazard(&(*blk)[nodes[from].pos], &(*blk)[nodes[to].pos]);
     edges.push(Edge{from, to, h && h + 1 > lat ? h + 1 : lat});
   }
 
   // two accesses of one object: disjoint byte ranges at the same index
   static bool overlap(const Node& a, const Node& b) {
-    if (a.idx != b.idx || a.iver != b.iver || (a.idx != NONE && a.shift != b.shift)) return true;
+    if (a.idx != b.idx || a.iver != b.iver || (a.idx != NONE && a.shift != b.shift))
+      return true;
     return !a.bytes || !b.bytes || (a.off < b.off + b.bytes && b.off < a.off + a.bytes);
   }
   bool mayAlias(const Node& a, const Node& b) {
-    if (a.vol || b.vol) return true;
-    if (a.mem > b.mem) return mayAlias(b, a);
+    if (a.vol || b.vol)
+      return true;
+    if (a.mem > b.mem)
+      return mayAlias(b, a);
     switch (a.mem) {
     case MK_FRAME:
-      if (b.mem == MK_FRAME) return a.sym == b.sym && overlap(a, b);
+      if (b.mem == MK_FRAME)
+        return a.sym == b.sym && overlap(a, b);
       return (taken[a.sym] || f.slots[a.sym].taken) && b.mem >= MK_BASE;
     case MK_INARG: return b.mem == MK_INARG ? overlap(a, b) : b.mem >= MK_BASE;
     case MK_DATA: return b.mem == MK_DATA ? a.sym == b.sym && overlap(a, b) : true;
@@ -252,7 +271,8 @@ struct Sched {
       for (u32 k = n.r0; k < n.r0 + n.nu; k++) {
         u32 r = regs[k];
         touch(r, region);
-        if (lastLive[r] != NONE) edge(lastLive[r], j, nodes[lastLive[r]].lat + (flag[k] ? C.agi : 0));
+        if (lastLive[r] != NONE)
+          edge(lastLive[r], j, nodes[lastLive[r]].lat + (flag[k] ? C.agi : 0));
         evs.push(Ev{j, useHead[r]});
         useHead[r] = evs.n - 1;
       }
@@ -260,13 +280,15 @@ struct Sched {
         u32 r = regs[k];
         touch(r, region);
         lastDef[r] = j;
-        for (u32 u = useHead[r]; u != NONE; u = evs[u].next) edge(evs[u].node, j, 0);
+        for (u32 u = useHead[r]; u != NONE; u = evs[u].next)
+          edge(evs[u].node, j, 0);
         if (flag[k]) {
           evs.push(Ev{j, deadHead[r]});
           deadHead[r] = evs.n - 1;
           continue;
         }
-        for (u32 d = deadHead[r]; d != NONE; d = evs[d].next) edge(evs[d].node, j, 0);
+        for (u32 d = deadHead[r]; d != NONE; d = evs[d].next)
+          edge(evs[d].node, j, 0);
         if (lastLive[r] != NONE) {
           u32 pl = nodes[lastLive[r]].lat;
           edge(lastLive[r], j, pl > n.lat ? pl - n.lat : 0);
@@ -279,10 +301,12 @@ struct Sched {
     mem.clear();
     for (u32 j = s; j < e; j++) {
       Node& b = nodes[j];
-      if (!b.load && !b.store) continue;
+      if (!b.load && !b.store)
+        continue;
       for (u32 i : mem) {
         Node& a = nodes[i];
-        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b)) edge(i, j, a.store ? sl : 0);
+        if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b))
+          edge(i, j, a.store ? sl : 0);
       }
       mem.push(j);
     }
@@ -297,24 +321,32 @@ struct Sched {
     for (u32 k : order) {
       Node& n = nodes[s + k];
       u32 at = t > ready[k] ? t : ready[k];
-      if (issueFree > at) at = issueFree;
+      if (issueFree > at)
+        at = issueFree;
       for (;; at++) {
-        if (at == t && slots >= C.width) continue;
-        if (!n.units) break;
+        if (at == t && slots >= C.width)
+          continue;
+        if (!n.units)
+          break;
         u32 u = 0;
-        while (u < 16 && !(n.units >> u & 1 && unitFree[u] <= at)) u++;
+        while (u < 16 && !(n.units >> u & 1 && unitFree[u] <= at))
+          u++;
         if (u < 16) {
           unitFree[u] = at + n.occ;
           break;
         }
       }
-      if (at != t) slots = 0;
+      if (at != t)
+        slots = 0;
       t = at;
       slots++;
-      if (n.iss > 1) issueFree = t + n.iss;
-      if (t + (n.lat ? n.lat : 1) > end) end = t + (n.lat ? n.lat : 1);
+      if (n.iss > 1)
+        issueFree = t + n.iss;
+      if (t + (n.lat ? n.lat : 1) > end)
+        end = t + (n.lat ? n.lat : 1);
       for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
-        if (t + es[x].lat > ready[es[x].to]) ready[es[x].to] = t + es[x].lat;
+        if (t + es[x].lat > ready[es[x].to])
+          ready[es[x].to] = t + es[x].lat;
     }
     return end;
   }
@@ -334,24 +366,28 @@ struct Sched {
       npred[x.to - s]++;
       es.push(Edge{x.from - s, x.to - s, x.lat});
     }
-    for (u32 k = 0; k < n; k++) succ0[k + 1] += succ0[k];
+    for (u32 k = 0; k < n; k++)
+      succ0[k + 1] += succ0[k];
     // the critical path from each node to the end
     Vec<u32> height;
     height.resize(n);
     for (u32 k = n; k-- > 0;) {
       u32 h = nodes[s + k].lat;
       for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
-        if (es[x].lat + height[es[x].to] > h) h = es[x].lat + height[es[x].to];
+        if (es[x].lat + height[es[x].to] > h)
+          h = es[x].lat + height[es[x].to];
       height[k] = h;
     }
     order.clear();
-    for (u32 k = 0; k < n; k++) order.push(k);
+    for (u32 k = 0; k < n; k++)
+      order.push(k);
     before = simulate(order, s, succ0, es);
     order.clear();
     ready.resize(n);
     ready.fill(0);
     for (u32 k = 0; k < n; k++)
-      if (!npred[k]) cand.push(k);
+      if (!npred[k])
+        cand.push(k);
     u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0;
     while (order.n < n) {
       if (issueFree > t) {
@@ -362,9 +398,12 @@ struct Sched {
       for (u32 c = 0; c < cand.n && slots < C.width; c++) {
         u32 k = cand[c], u = 0;
         Node& x = nodes[s + k];
-        if (ready[k] > t) continue;
-        while (x.units && u < 16 && !(x.units >> u & 1 && unitFree[u] <= t)) u++;
-        if (u == 16) continue;
+        if (ready[k] > t)
+          continue;
+        while (x.units && u < 16 && !(x.units >> u & 1 && unitFree[u] <= t))
+          u++;
+        if (u == 16)
+          continue;
         if (best == NONE || height[k] > height[cand[best]] ||
             (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] > succ0[cand[best] + 1] - succ0[cand[best]]) ||
             (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] == succ0[cand[best] + 1] - succ0[cand[best]] && k < cand[best])) {
@@ -381,19 +420,24 @@ struct Sched {
       Node& x = nodes[s + k];
       cand.erase(best);
       order.push(k);
-      if (bu < 16) unitFree[bu] = t + x.occ;
+      if (bu < 16)
+        unitFree[bu] = t + x.occ;
       slots++;
-      if (x.iss > 1) issueFree = t + x.iss;
+      if (x.iss > 1)
+        issueFree = t + x.iss;
       for (u32 q = succ0[k]; q < succ0[k + 1]; q++) {
         u32 to = es[q].to;
-        if (t + es[q].lat > ready[to]) ready[to] = t + es[q].lat;
-        if (!--npred[to]) cand.push(to);
+        if (t + es[q].lat > ready[to])
+          ready[to] = t + es[q].lat;
+        if (!--npred[to])
+          cand.push(to);
       }
     }
     after = simulate(order, s, succ0, es);
     if (after >= before) {
       after = before;
-      for (u32 k = 0; k < n; k++) order[k] = k;
+      for (u32 k = 0; k < n; k++)
+        order[k] = k;
     }
   }
 
@@ -403,16 +447,19 @@ struct Sched {
       for (u32 i = first[b] + 1; i < first[b + 1]; i++) {
         Node& br = nodes[i];
         Node& p = nodes[i - 1];
-        if (!br.barrier || p.barrier) continue;
+        if (!br.barrier || p.barrier)
+          continue;
         for (u32 j = br.r0; j < br.r0 + br.nu; j++)
           for (u32 k = p.r0 + p.nu; k < p.r0 + p.nu + p.nd; k++)
-            if (regs[j] >= f.nvregs && regs[j] == regs[k]) p.barrier = true;
+            if (regs[j] >= f.nvregs && regs[j] == regs[k])
+              p.barrier = true;
       }
   }
 
   void run(u64* est) {
     collect();
-    if (C.fuse) glue();
+    if (C.fuse)
+      glue();
     liveness();
     stamp.resize(nres);
     stamp.fill(NONE);
@@ -433,13 +480,15 @@ struct Sched {
           continue;
         }
         u32 e = s;
-        while (e < first[b + 1] && !nodes[e].barrier) e++;
+        while (e < first[b + 1] && !nodes[e].barrier)
+          e++;
         u32 before = 0, after = 0;
         if (e - s > 1) {
           blk = &in;
           build(s, e, region++);
           listSchedule(s, e, order, before, after);
-          for (u32 k : order) seq.push(s + k);
+          for (u32 k : order)
+            seq.push(s + k);
         } else {
           seq.push(s);
           before = after = nodes[s].lat;
@@ -453,9 +502,11 @@ struct Sched {
       // each node followed by the debug markers after it
       out.clear();
       out.reserve(in.n);
-      for (u32 p = 0; p < in.n && (in[p].flags & MF_DBG); p++) out.push(in[p]);
+      for (u32 p = 0; p < in.n && (in[p].flags & MF_DBG); p++)
+        out.push(in[p]);
       for (u32 k : seq)
-        for (u32 p = nodes[k].pos; p < in.n && (p == nodes[k].pos || (in[p].flags & MF_DBG)); p++) out.push(in[p]);
+        for (u32 p = nodes[k].pos; p < in.n && (p == nodes[k].pos || (in[p].flags & MF_DBG)); p++)
+          out.push(in[p]);
       in = std::move(out);
     }
   }
@@ -466,7 +517,8 @@ struct Sched {
 // out-of-order models are not scheduled: on the out-of-order host it
 // gained nothing (README.md, CPU models)
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
-  if (!C.cost || C.ooo) return false;
+  if (!C.cost || C.ooo)
+    return false;
   Sched s(f, T, C);
   s.run(est);
   return true;

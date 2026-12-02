@@ -57,35 +57,41 @@ struct Filler {
     e.dsInfo(m, d);
   }
   u32 bytes(const MInst& m) {
-    if (m.flags & MF_DBG) return 0;
+    if (m.flags & MF_DBG)
+      return 0;
     Vec<u8>* ob = e.buf;
     Vec<Reloc>* orl = e.rel;
     code.clear();
     rel.clear();
     e.buf = &code;
     e.rel = &rel;
-    if (m.op == OP_TABLE) e.b32(0);
-    else e.encode(m, 0, 0);
+    if (m.op == OP_TABLE)
+      e.b32(0);
+    else
+      e.encode(m, 0, 0);
     e.buf = ob;
     e.rel = orl;
     return code.n;
   }
   bool counts(const MInst& m) { return !(m.flags & MF_DBG) && m.op != OP_TABLE && bytes(m); }
   bool transfer(const MInst& m) {
-    if (e.isJump(m) || e.isCondBr(m) || e.delaySlot(m)) return true;
+    if (e.isJump(m) || e.isCondBr(m) || e.delaySlot(m))
+      return true;
     info(m, di);
     return di.barrier;
   }
   bool real(u32 b) {
     for (const MInst& m : f.blocks[b].insts)
-      if (!(m.flags & MF_DBG)) return true;
+      if (!(m.flags & MF_DBG))
+        return true;
     return false;
   }
   // the instruction at i is the slot of the transfer before it
   bool inSlot(u32 b, u32 i) {
     Vec<MInst>& in = f.blocks[b].insts;
     while (i-- > 0)
-      if (!(in[i].flags & MF_DBG)) return in[i].ds & DS_SLOT;
+      if (!(in[i].flags & MF_DBG))
+        return in[i].ds & DS_SLOT;
     return false;
   }
 
@@ -97,18 +103,22 @@ struct Filler {
     live.resize(nb);
     for (u32 b = 0; b < nb; b++)
       for (const MInst& m : f.blocks[b].insts) {
-        if ((m.flags & MF_DBG) || m.op == OP_TABLE) continue;
+        if ((m.flags & MF_DBG) || m.op == OP_TABLE)
+          continue;
         info(m, xi);
         for (u32 r : xi.uses)
-          if (!kill[b].has(r)) gen[b].set(r);
-        for (u32 r : xi.defs) kill[b].set(r);
+          if (!kill[b].has(r))
+            gen[b].set(r);
+        for (u32 r : xi.defs)
+          kill[b].set(r);
       }
     for (bool changed = true; changed;) {
       changed = false;
       for (u32 b = nb; b-- > 0;) {
         RegSet out;
         for (u32 s : f.blocks[b].succs)
-          for (u32 w = 0; w < W64; w++) out.w[w] |= live[s].w[w];
+          for (u32 w = 0; w < W64; w++)
+            out.w[w] |= live[s].w[w];
         for (u32 w = 0; w < W64; w++) {
           u64 v = gen[b].w[w] | (out.w[w] & ~kill[b].w[w]);
           if (v != live[b].w[w]) {
@@ -128,13 +138,18 @@ struct Filler {
       Vec<MInst>& in = f.blocks[b].insts;
       while (k > 0) {
         const MInst& m = in[--k];
-        if (!(m.flags & MF_DBG) && m.op == OP_TABLE) return;
-        if (!counts(m)) continue;
+        if (!(m.flags & MF_DBG) && m.op == OP_TABLE)
+          return;
+        if (!counts(m))
+          continue;
         seq.push(Ent{&m, --p, G_BEFORE});
-        if (pos - p >= (i32)W) return;
+        if (pos - p >= (i32)W)
+          return;
       }
-      if (!b || refs[b]) seq.push(Ent{nullptr, p - 3, G_BEFORE});
-      if (!b) return;
+      if (!b || refs[b])
+        seq.push(Ent{nullptr, p - 3, G_BEFORE});
+      if (!b)
+        return;
       k = f.blocks[--b].insts.n;
     }
   }
@@ -145,14 +160,17 @@ struct Filler {
       Vec<MInst>& in = f.blocks[b].insts;
       for (; k < in.n; k++) {
         const MInst& m = in[k];
-        if (!(m.flags & MF_DBG) && m.op == OP_TABLE) return;
-        if (!counts(m)) continue;
+        if (!(m.flags & MF_DBG) && m.op == OP_TABLE)
+          return;
+        if (!counts(m))
+          continue;
         seq.push(Ent{&m, p, G_AFTER});
         if (transfer(m)) {
           seq.push(Ent{nullptr, p + 1, G_AFTER});
           return;
         }
-        if (++p - pos >= (i32)W) return;
+        if (++p - pos >= (i32)W)
+          return;
       }
     }
   }
@@ -161,9 +179,12 @@ struct Filler {
   bool safe(bool mid) {
     for (const Ent& a : seq)
       for (const Ent& b : seq) {
-        if (a.pos >= b.pos || b.pos - a.pos - 1 >= (i32)W || (!a.m && !b.m)) continue;
-        if (a.grp != G_SLOT && b.grp != G_SLOT && !(mid && a.grp == G_BEFORE && b.grp == G_MID)) continue;
-        if (e.hazard(a.m, b.m) > (u32)(b.pos - a.pos - 1)) return false;
+        if (a.pos >= b.pos || b.pos - a.pos - 1 >= (i32)W || (!a.m && !b.m))
+          continue;
+        if (a.grp != G_SLOT && b.grp != G_SLOT && !(mid && a.grp == G_BEFORE && b.grp == G_MID))
+          continue;
+        if (e.hazard(a.m, b.m) > (u32)(b.pos - a.pos - 1))
+          return false;
       }
     return true;
   }
@@ -174,7 +195,8 @@ struct Filler {
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
     RegSet yu, yd, early;
-    for (u32 r : eu) early.set(r);
+    for (u32 r : eu)
+      early.set(r);
     for (u32 r : ed) {
       early.set(r);
       yd.set(r);
@@ -182,12 +204,16 @@ struct Filler {
     bool ymem = false, ycfi = false;
     for (u32 i = k; i-- > 0;) {
       const MInst& x = in[i];
-      if (x.flags & MF_DBG) continue;
-      if (x.op == OP_TABLE || transfer(x) || inSlot(b, i)) return false;
+      if (x.flags & MF_DBG)
+        continue;
+      if (x.op == OP_TABLE || transfer(x) || inSlot(b, i))
+        return false;
       info(x, xi);
       bool dep = (xi.load || xi.store) && ymem;
-      for (u32 r : xi.defs) dep |= yu.has(r) || yd.has(r) || early.has(r);
-      for (u32 r : xi.uses) dep |= yd.has(r);
+      for (u32 r : xi.defs)
+        dep |= yu.has(r) || yd.has(r) || early.has(r);
+      for (u32 r : xi.uses)
+        dep |= yd.has(r);
       if (!dep && xi.slot && cfiOK(x, in[k], ycfi) && bytes(x) == e.slotBytes() && hazardFree(b, i, k)) {
         MInst m = x;
         MInst& br = in[k];
@@ -203,8 +229,10 @@ struct Filler {
         in.insert(k, m);
         return true;
       }
-      for (u32 r : xi.uses) yu.set(r);
-      for (u32 r : xi.defs) yd.set(r);
+      for (u32 r : xi.uses)
+        yu.set(r);
+      for (u32 r : xi.defs)
+        yd.set(r);
       ymem |= xi.load || xi.store;
       ycfi |= x.cfi != 0;
     }
@@ -213,28 +241,34 @@ struct Filler {
   // frame events: an instruction's own only into the slot of a transfer
   // out of the function's blocks, none passed; the transfer's move with it
   bool cfiOK(const MInst& x, const MInst& br, bool passed) {
-    if (x.cfi && (passed || e.isJump(br) || e.isCondBr(br))) return false;
+    if (x.cfi && (passed || e.isJump(br) || e.isCondBr(br)))
+      return false;
     u8 a = br.cfi & CFI_AFTER;
     return !a || (a == CFI_RESTATE ? !(x.cfi & (CFI_RESTATE | CFI_WINDOW)) : !x.cfi);
   }
   bool hazardFree(u32 b, u32 i, u32 k) {
-    if (!W) return true;
+    if (!W)
+      return true;
     Vec<MInst>& in = f.blocks[b].insts;
     seq.clear();
     before(b, i, 0);
     i32 p = 0;
     for (u32 j = i + 1; j <= k; j++)
-      if (counts(in[j])) seq.push(Ent{&in[j], p++, G_MID});
+      if (counts(in[j]))
+        seq.push(Ent{&in[j], p++, G_MID});
     seq.push(Ent{&in[i], p++, G_SLOT});
     const MInst& br = in[k];
     u32 n = seq.n;
     if (e.isCondBr(br)) {
       after(b, k + 1, p);
-      if (!safe(true)) return false;
+      if (!safe(true))
+        return false;
       seq.resize(n);
     }
-    if (e.isCondBr(br) || e.isJump(br)) after(br.sym, 0, p);
-    else seq.push(Ent{nullptr, p, G_AFTER});
+    if (e.isCondBr(br) || e.isJump(br))
+      after(br.sym, 0, p);
+    else
+      seq.push(Ent{nullptr, p, G_AFTER});
     return safe(true);
   }
 
@@ -242,11 +276,13 @@ struct Filler {
   i32 first(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 t = 0; t < in.n; t++)
-      if (!(in[t].flags & MF_DBG)) return in[t].op == OP_TABLE ? -1 : (i32)t;
+      if (!(in[t].flags & MF_DBG))
+        return in[t].op == OP_TABLE ? -1 : (i32)t;
     return -1;
   }
   bool slotOK(const MInst& x, bool spec) {
-    if (x.cfi || transfer(x)) return false;
+    if (x.cfi || transfer(x))
+      return false;
     info(x, xi);
     return xi.slot && (!spec || xi.spec) && bytes(x) == e.slotBytes();
   }
@@ -256,14 +292,18 @@ struct Filler {
   const RegSet* fallLive(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 j = k + 1; j < in.n; j++) {
-      if (in[j].flags & MF_DBG) continue;
-      if (in[j].op == OP_TABLE || !e.isJump(in[j]) || in[j].ds) return nullptr;
+      if (in[j].flags & MF_DBG)
+        continue;
+      if (in[j].op == OP_TABLE || !e.isJump(in[j]) || in[j].ds)
+        return nullptr;
       for (u32 q = j + 1; q < in.n; q++)
-        if (!(in[q].flags & MF_DBG)) return nullptr;
+        if (!(in[q].flags & MF_DBG))
+          return nullptr;
       return &live[in[j].sym];
     }
     u32 fb = b + 1;
-    for (; fb < nb && !real(fb); fb++) {}
+    for (; fb < nb && !real(fb); fb++) {
+    }
     return fb < nb ? &live[fb] : nullptr;
   }
 
@@ -277,24 +317,30 @@ struct Filler {
     u32 s = in[k].sym, to = s;
     u8 skip = DS_SKIP;
     i32 t = first(s), at = t + 1;
-    if (t < 0) return false;
+    if (t < 0)
+      return false;
     Vec<MInst>& ts = f.blocks[s].insts;
     const MInst* x = &ts[(u32)t];
     if (e.isJump(*x) && (x->ds & DS_SLOT)) {
       u32 j = (u32)t + 1;
-      while (j < ts.n && (ts[j].flags & MF_DBG)) j++;
-      if (j == ts.n) return false;
+      while (j < ts.n && (ts[j].flags & MF_DBG))
+        j++;
+      if (j == ts.n)
+        return false;
       to = x->sym;
       skip = x->ds & DS_SKIP;
       at = skip ? first(to) + 1 : 0;
       x = &ts[j];
     }
-    if (!slotOK(*x, always)) return false;
+    if (!slotOK(*x, always))
+      return false;
     if (always) {
       const RegSet* fl = fallLive(b, k);
-      if (!fl) return false;
+      if (!fl)
+        return false;
       for (u32 r : xi.defs)
-        if (fl->has(r)) return false;
+        if (fl->has(r))
+          return false;
     }
     if (W) {
       seq.clear();
@@ -302,7 +348,8 @@ struct Filler {
       seq.push(Ent{&in[k], 0, G_MID});
       seq.push(Ent{x, 1, G_SLOT});
       after(to, (u32)at, 2);
-      if (!safe(false)) return false;
+      if (!safe(false))
+        return false;
     }
     MInst c = *x;
     refs[s]--;
@@ -317,25 +364,32 @@ struct Filler {
   // branch, unless it writes what the branch reads or reads what it writes
   void refill(u32 b, u32 k, u8 w) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (W || in[k].ds != DS_SLOT || k + 1 >= in.n) return;
+    if (W || in[k].ds != DS_SLOT || k + 1 >= in.n)
+      return;
     i32 t = first(in[k].sym);
-    if (t < 0) return;
+    if (t < 0)
+      return;
     const MInst& j = f.blocks[in[k].sym].insts[(u32)t];
-    if (!e.isJump(j) || !(j.ds & DS_SLOT)) return;
+    if (!e.isJump(j) || !(j.ds & DS_SLOT))
+      return;
     MInst y = in[k + 1];
-    if (y.cfi || (y.flags & MF_DBG)) return;
+    if (y.cfi || (y.flags & MF_DBG))
+      return;
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
     info(y, xi);
     for (u32 r : xi.defs)
       for (u32 q : eu)
-        if (r == q) return;
+        if (r == q)
+          return;
     for (u32 r : xi.defs)
       for (u32 q : ed)
-        if (r == q) return;
+        if (r == q)
+          return;
     for (u32 r : xi.uses)
       for (u32 q : ed)
-        if (r == q) return;
+        if (r == q)
+          return;
     in.erase(k + 1);
     in[k].ds = 0;
     if (!fromTarget(b, k, w)) {
@@ -351,17 +405,23 @@ struct Filler {
   bool fromFall(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 j = k + 1; j < in.n; j++)
-      if (!(in[j].flags & MF_DBG)) return false;
+      if (!(in[j].flags & MF_DBG))
+        return false;
     u32 fb = b + 1, s = in[k].sym;
-    for (; fb < nb && !refs[fb] && !real(fb); fb++) {}
-    if (fb >= nb || refs[fb] || fb == s) return false;
+    for (; fb < nb && !refs[fb] && !real(fb); fb++) {
+    }
+    if (fb >= nb || refs[fb] || fb == s)
+      return false;
     i32 t = first(fb);
-    if (t < 0) return false;
+    if (t < 0)
+      return false;
     Vec<MInst>& fi = f.blocks[fb].insts;
     const MInst& x = fi[(u32)t];
-    if (!slotOK(x, true)) return false;
+    if (!slotOK(x, true))
+      return false;
     for (u32 r : xi.defs)
-      if (live[s].has(r)) return false;
+      if (live[s].has(r))
+        return false;
     if (W) {
       seq.clear();
       before(b, k, 0);
@@ -369,10 +429,12 @@ struct Filler {
       seq.push(Ent{&x, 1, G_SLOT});
       u32 n = seq.n;
       after(fb, (u32)t + 1, 2);
-      if (!safe(false)) return false;
+      if (!safe(false))
+        return false;
       seq.resize(n);
       after(s, 0, 2);
-      if (!safe(false)) return false;
+      if (!safe(false))
+        return false;
     }
     MInst c = x;
     fi.erase((u32)t);
@@ -386,7 +448,8 @@ struct Filler {
     refs.fill(0);
     for (MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
-        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m))) refs[m.sym]++;
+        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m)))
+          refs[m.sym]++;
     liveness();
     // a conditional branch backward (a loop's) fills from its target first,
     // forward ones from the fall-through (Ball and Larus's static
@@ -396,19 +459,24 @@ struct Filler {
       for (u32 n = 0; n < nb; n++)
         for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
           const MInst& m = f.blocks[b].insts[k];
-          if ((m.flags & MF_DBG) || m.op == OP_TABLE) continue;
+          if ((m.flags & MF_DBG) || m.op == OP_TABLE)
+            continue;
           // -O1 copies no code
           u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
-          if ((w & FILL_TAKEN) && m.sym > b) w &= ~FILL_TARGET;
+          if ((w & FILL_TAKEN) && m.sym > b)
+            w &= ~FILL_TARGET;
           if (m.ds) {
-            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS)) refill(b, k, w);
+            if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS))
+              refill(b, k, w);
             continue;
           }
-          if (!(w & ~(FILL_TAKEN | FILL_ALWAYS))) continue;
+          if (!(w & ~(FILL_TAKEN | FILL_ALWAYS)))
+            continue;
           bool cond = e.isCondBr(m), fall = cond && (w & FILL_FALL);
           bool fallFirst = fall && (m.sym > b || !(w & FILL_TARGET));
           if (!pass) {
-            if (!((w & FILL_BEFORE) && fromBefore(b, k)) && fallFirst) fromFall(b, k);
+            if (!((w & FILL_BEFORE) && fromBefore(b, k)) && fallFirst)
+              fromFall(b, k);
           } else if (!((w & FILL_TARGET) && fromTarget(b, k, w)) && fall && !fallFirst) {
             fromFall(b, k);
           }
@@ -420,10 +488,13 @@ struct Filler {
 
 void Emitter::delaySlots() {
   bool any = false;
-  if (!f.level) return;
+  if (!f.level)
+    return;
   for (MBlock& b : f.blocks)
-    for (const MInst& m : b.insts) any |= !(m.flags & MF_DBG) && m.op != OP_TABLE && delaySlot(m);
-  if (!any) return;
+    for (const MInst& m : b.insts)
+      any |= !(m.flags & MF_DBG) && m.op != OP_TABLE && delaySlot(m);
+  if (!any)
+    return;
   // sizes come from encoding, the transfers' at no distance
   boff.resize(f.blocks.n + 1);
   boff.fill(0);

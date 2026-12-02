@@ -280,12 +280,16 @@ void liGen(u64 v, F cb) {
   u32 skip = inv ? 0xffff : 0;
   bool first = true;
   for (u32 k = 0; k < 4; k++) {
-    if (c[k] == skip) continue;
-    if (first) cb(inv ? MOVN : MOVZ, inv ? ~c[k] & 0xffff : c[k], k);
-    else cb(MOVK, c[k], k);
+    if (c[k] == skip)
+      continue;
+    if (first)
+      cb(inv ? MOVN : MOVZ, inv ? ~c[k] & 0xffff : c[k], k);
+    else
+      cb(MOVK, c[k], k);
     first = false;
   }
-  if (first) cb(inv ? MOVN : MOVZ, 0, 0);
+  if (first)
+    cb(inv ? MOVN : MOVZ, 0, 0);
 }
 
 void li(Vec<MInst>& out, u32 rd, i64 v);

@@ -11,27 +11,32 @@ static bool isGeneric(Sym s) { return s < genericSyms.n && genericSyms[s]; }
 
 // the end of a balanced '(' group at k, past its ')'
 static u32 parenEnd(const Vec<Token>& v, u32 k) {
-  for (u32 d = 0; k < v.n && v[k].k != T_EOF; k++) {
-    if (v[k].k == T_LPAREN) d++;
-    else if (v[k].k == T_RPAREN && !--d) return k + 1;
-  }
+  for (u32 d = 0; k < v.n && v[k].k != T_EOF; k++)
+    if (v[k].k == T_LPAREN)
+      d++;
+    else if (v[k].k == T_RPAREN && !--d)
+      return k + 1;
   return k;
 }
 // a type parameter list '<' T, U '>' at k: its names, end past the '>';
 // '<>' (none) marks a variadic generic
 static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps, u32& end) {
-  if (k + 1 >= v.n || v[k].k != T_LT) return false;
+  if (k + 1 >= v.n || v[k].k != T_LT)
+    return false;
   ps.clear();
   if (v[k + 1].k == T_GT) {
     end = k + 2;
     return true;
   }
   for (k++;; k += 2) {
-    if (k + 1 >= v.n || v[k].k != T_IDENT) return false;
+    if (k + 1 >= v.n || v[k].k != T_IDENT)
+      return false;
     ps.push(v[k].sym);
     end = k + 2;
-    if (v[k + 1].k == T_GT) return true;
-    if (v[k + 1].k != T_COMMA) return false;
+    if (v[k + 1].k == T_GT)
+      return true;
+    if (v[k + 1].k != T_COMMA)
+      return false;
   }
 }
 // a generic declaration at k ('struct', 'union', 'inline' or 'fn'): the
@@ -41,30 +46,40 @@ static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps)
   u32 e;
   if (v[k].k == T_STRUCT || v[k].k == T_UNION) {
     nameAt = k + 1;
-    if (v[nameAt].k != T_IDENT || !paramList(v, k + 2, ps, e)) return false;
+    if (v[nameAt].k != T_IDENT || !paramList(v, k + 2, ps, e))
+      return false;
     return e < v.n && (v[e].k == T_LBRACE || v[e].k == T_COLON);
   }
-  if (v[k].k == T_INLINE) k++;
-  if (v[k].k != T_FN) return false;
+  if (v[k].k == T_INLINE)
+    k++;
+  if (v[k].k != T_FN)
+    return false;
   u32 p = k + 1;
   for (; p < v.n; p++) {
     Tok t = v[p].k;
-    if (t == T_LBRACE || t == T_SEMI || t == T_EOF) return false;
+    if (t == T_LBRACE || t == T_SEMI || t == T_EOF)
+      return false;
     if (t == T_FN) {
-      while (p + 1 < v.n && v[p + 1].k != T_LPAREN && v[p + 1].k != T_LBRACE && v[p + 1].k != T_SEMI) p++;
+      while (p + 1 < v.n && v[p + 1].k != T_LPAREN && v[p + 1].k != T_LBRACE && v[p + 1].k != T_SEMI)
+        p++;
       if (p + 1 < v.n && v[p + 1].k == T_LPAREN) {
         p = parenEnd(v, p + 1);
-        if (p < v.n && v[p].k == T_LPAREN) p = parenEnd(v, p);
+        if (p < v.n && v[p].k == T_LPAREN)
+          p = parenEnd(v, p);
         p--;
       }
       continue;
     }
-    if (t == T_LPAREN) break;
+    if (t == T_LPAREN)
+      break;
   }
-  if (p >= v.n || v[p - 1].k != T_GT) return false;
+  if (p >= v.n || v[p - 1].k != T_GT)
+    return false;
   u32 lt = p - 2;
-  while (lt > k && v[lt].k != T_LT) lt--;
-  if (lt <= k + 1) return false;
+  while (lt > k && v[lt].k != T_LT)
+    lt--;
+  if (lt <= k + 1)
+    return false;
   nameAt = lt - 1;
   return v[nameAt].k == T_IDENT && paramList(v, lt, ps, e) && e == p;
 }
@@ -72,16 +87,21 @@ static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps)
 void importsOf(const Vec<Token>& v, Vec<Import>& out) {
   u32 depth = 0;
   for (u32 k = 0; k < v.n; k++) {
-    if (v[k].k == T_LBRACE) depth++;
-    else if (v[k].k == T_RBRACE && depth) depth--;
+    if (v[k].k == T_LBRACE)
+      depth++;
+    else if (v[k].k == T_RBRACE && depth)
+      depth--;
     else if (!depth && v[k].k == T_IMPORT && (!k || v[k - 1].k == T_SEMI || v[k - 1].k == T_RBRACE)) {
       std::string p;
       for (u32 j = k + 1; j < v.n && v[j].k == T_IDENT; j += 2) {
-        if (!p.empty()) p += '/';
+        if (!p.empty())
+          p += '/';
         p += S(v[j].sym);
-        if (v[j + 1].k != T_DOT) break;
+        if (v[j + 1].k != T_DOT)
+          break;
       }
-      if (!p.empty()) out.push(Import{strtab.intern(p), v[k].loc});
+      if (!p.empty())
+        out.push(Import{strtab.intern(p), v[k].loc});
     }
   }
 }
@@ -90,14 +110,17 @@ void markGenerics(const Vec<Token>& v) {
   Vec<Sym> ps;
   u32 depth = 0, nameAt;
   for (u32 k = 0; k < v.n; k++) {
-    if (v[k].k == T_LBRACE) depth++;
-    else if (v[k].k == T_RBRACE && depth) depth--;
+    if (v[k].k == T_LBRACE)
+      depth++;
+    else if (v[k].k == T_RBRACE && depth)
+      depth--;
     else if (!depth && genericHeader(v, k, nameAt, ps)) {
       Sym n = v[nameAt].sym;
       if (genericSyms.n <= n) {
         u32 o = genericSyms.n;
         genericSyms.resize(n + 1);
-        for (u32 j = o; j < genericSyms.n; j++) genericSyms[j] = 0;
+        for (u32 j = o; j < genericSyms.n; j++)
+          genericSyms[j] = 0;
       }
       genericSyms[n] = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
                                                                           : 2;
@@ -148,7 +171,8 @@ struct Parser {
   // in a statement the lexer already complained about, errors are follow-ons
   bool lexBad() {
     for (u32 k = stmtStart; k <= i && k < t.n; k++)
-      if (t[k].bad) return true;
+      if (t[k].bad)
+        return true;
     return false;
   }
   void err(Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
@@ -175,7 +199,8 @@ struct Parser {
   // a missing token is reported but not consumed; closing tokens are
   // expected right after the previous token
   Token& expect(Tok k) {
-    if (is(k)) return t[i++];
+    if (is(k))
+      return t[i++];
     Loc l = cur().loc;
     if (i && (k == T_SEMI || k == T_RPAREN || k == T_RBRACK)) {
       Token& p = at(i - 1);
@@ -188,17 +213,21 @@ struct Parser {
 
   // skip to the end of the current statement: past ';' or before '}'
   void sync() {
-    if (i && (at(i - 1).k == T_SEMI || at(i - 1).k == T_RBRACE)) return;
+    if (i && (at(i - 1).k == T_SEMI || at(i - 1).k == T_RBRACE))
+      return;
     u32 depth = 0;
     while (!is(T_EOF)) {
       Tok k = cur().k;
-      if (k == T_LBRACE) depth++;
+      if (k == T_LBRACE)
+        depth++;
       else if (k == T_RBRACE) {
-        if (!depth) return;
+        if (!depth)
+          return;
         depth--;
       }
       i++;
-      if ((k == T_SEMI && !depth) || (k == T_RBRACE && !depth)) return;
+      if ((k == T_SEMI && !depth) || (k == T_RBRACE && !depth))
+        return;
     }
   }
   Expr* mk(EK k, Loc l) {
@@ -227,12 +256,14 @@ struct Parser {
       // fn R(A, B): a function's address, R absent for none; fn (R, S)(A)
       // with several results
       te->k = TypeExpr::Fn;
-      if (!is(T_LPAREN)) te->elem = type();
+      if (!is(T_LPAREN))
+        te->elem = type();
       else if (resultList()) {
         Loc l = cur().loc;
         i++;
         Vec<TypeExpr*> rs;
-        do rs.push(type());
+        do
+          rs.push(type());
         while (accept(T_COMMA));
         expect(T_RPAREN);
         te->elem = A.make<TypeExpr>();
@@ -243,14 +274,16 @@ struct Parser {
       expect(T_LPAREN);
       Vec<TypeExpr*> ps;
       if (!is(T_RPAREN))
-        do ps.push(type());
+        do
+          ps.push(type());
         while (accept(T_COMMA));
       expect(T_RPAREN);
       te->params = A.slice(ps);
     } else if (accept(T_LBRACK)) {
       // [N]T: the lengths of nested arrays in indexing order
       te->k = TypeExpr::Array;
-      if (is(T_RBRACK)) err(cur().loc, "an array type needs its length, '[N]T'");
+      if (is(T_RBRACK))
+        err(cur().loc, "an array type needs its length, '[N]T'");
       te->lenExpr = expr();
       expect(T_RBRACK);
       te->elem = type();
@@ -264,8 +297,10 @@ struct Parser {
             te->bound = selfArgs[p]->bound;
             return te;
           }
-        if (isGeneric(te->name) && is(T_LT)) te->params = typeArgs();
-        else if (instName && te->name == genName && !variadic) te->params = selfArgs;
+        if (isGeneric(te->name) && is(T_LT))
+          te->params = typeArgs();
+        else if (instName && te->name == genName && !variadic)
+          te->params = selfArgs;
       }
     }
     return te;
@@ -276,20 +311,24 @@ struct Parser {
     Vec<TypeExpr*> as;
     if (is(T_GT)) {
       // a variadic generic's empty pack
-      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericSyms[t[i - 2].sym] == 2)) err(cur().loc, "empty type argument list");
+      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericSyms[t[i - 2].sym] == 2))
+        err(cur().loc, "empty type argument list");
       i++;
       return A.slice(as);
     }
-    do as.push(type());
+    do
+      as.push(type());
     while (accept(T_COMMA));
-    if (!closeArgs()) err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
+    if (!closeArgs())
+      err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
     return A.slice(as);
   }
   bool closeArgs() {
     u32 closes = is(T_GT) ? 1 : is(T_SHR) ? 2
                             : is(T_ROTR)  ? 3
                                           : 0;
-    if (!closes) return false;
+    if (!closes)
+      return false;
     if (++gtTaken == closes) {
       gtTaken = 0;
       i++;
@@ -304,7 +343,8 @@ struct Parser {
     i++;
     bool ok = accept(T_GT);
     if (!ok) {
-      do ok = skipType();
+      do
+        ok = skipType();
       while (ok && accept(T_COMMA));
       ok = ok && closeArgs();
     }
@@ -317,7 +357,8 @@ struct Parser {
     return ok;
   }
   void skipParams() {
-    while (!is(T_GT) && !is(T_EOF)) i++;
+    while (!is(T_GT) && !is(T_EOF))
+      i++;
     accept(T_GT);
   }
 
@@ -354,11 +395,13 @@ struct Parser {
     for (;;) {
       Tok op = cur().k;
       int p = prec(op);
-      if (!p || p < minp) return l;
+      if (!p || p < minp)
+        return l;
       Loc lc = cur().loc;
       i++;
       Expr* r = binary(p + 1);
-      if (p == 3 && prec(cur().k) == 3) err(cur().loc, "comparison operators cannot be chained");
+      if (p == 3 && prec(cur().k) == 3)
+        err(cur().loc, "comparison operators cannot be chained");
       Expr* e = mk(EK::Binary, lc);
       e->op = op;
       e->a = l;
@@ -435,8 +478,10 @@ struct Parser {
         Vec<Expr*> args;
         if (!is(T_RPAREN)) {
           do {
-            if (is(T_ELLIPSIS)) spread(args);
-            else args.push(expr());
+            if (is(T_ELLIPSIS))
+              spread(args);
+            else
+              args.push(expr());
           } while (accept(T_COMMA));
         }
         expect(T_RPAREN);
@@ -451,7 +496,8 @@ struct Parser {
   void spread(Vec<Expr*>& args) {
     i++;
     Token& p = expect(T_IDENT);
-    if (p.k != T_IDENT) return;
+    if (p.k != T_IDENT)
+      return;
     if (!pack || p.sym != pack) {
       err(p.loc, "'%s' is not the pack of a variadic generic, 'fn f<>(..., ...%s)'", S(p.sym), S(p.sym));
       return;
@@ -497,8 +543,10 @@ struct Parser {
       i++;
       Expr* e = mk(EK::Name, l);
       e->sym = tk.sym;
-      if (isGeneric(e->sym) && is(T_LT) && (genericSyms[e->sym] == 3 || typeArgsAhead())) e->targs = typeArgs();
-      else if (instName && e->sym == genName && !variadic) e->targs = selfArgs;
+      if (isGeneric(e->sym) && is(T_LT) && (genericSyms[e->sym] == 3 || typeArgsAhead()))
+        e->targs = typeArgs();
+      else if (instName && e->sym == genName && !variadic)
+        e->targs = selfArgs;
       return e;
     }
     case T_LPAREN: {
@@ -508,7 +556,8 @@ struct Parser {
       return e;
     }
     case T_LBRACE: {
-      if (at(i + 1).k == T_RBRACE || structLitAhead()) return structLit();
+      if (at(i + 1).k == T_RBRACE || structLitAhead())
+        return structLit();
       Expr* e = mk(EK::Block, l);
       e->st = block();
       return e;
@@ -519,7 +568,8 @@ struct Parser {
       Vec<Expr*> el;
       while (!is(T_RBRACK) && !is(T_EOF)) {
         el.push(expr());
-        if (!accept(T_COMMA)) break;
+        if (!accept(T_COMMA))
+          break;
       }
       expect(T_RBRACK);
       e->args = A.slice(el);
@@ -548,15 +598,18 @@ struct Parser {
   // at '{': a struct literal, designated ('.') or positional: values
   // separated by ',' with no ';' or assignment among them (else a block)
   bool structLitAhead() {
-    if (at(i + 1).k == T_DOT) return true;
+    if (at(i + 1).k == T_DOT)
+      return true;
     u32 save = i, taken = gtTaken;
     bool comma = false;
     i++;
     for (u32 depth = 0; !is(T_EOF);) {
       Tok k = cur().k;
-      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) depth++;
+      if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
+        depth++;
       else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) {
-        if (!depth) break;
+        if (!depth)
+          break;
         depth--;
       } else if (!depth) {
         if (k == T_SEMI || k == T_ASSIGN || compoundOp(k) != T_EOF) {
@@ -588,16 +641,19 @@ struct Parser {
     Vec<Sym> ns;
     bool des = is(T_DOT);
     while (!is(T_RBRACE) && !is(T_EOF)) {
-      if (is(T_DOT) != des) err(cur().loc, "a struct literal's values are all designated, '.name = value', or all positional");
+      if (is(T_DOT) != des)
+        err(cur().loc, "a struct literal's values are all designated, '.name = value', or all positional");
       if (accept(T_DOT)) {
         Sym n = expect(T_IDENT).sym;
         expect(T_ASSIGN);
-        if (des) ns.push(n);
+        if (des)
+          ns.push(n);
       } else if (des) {
         ns.push(0);
       }
       vs.push(expr());
-      if (!accept(T_COMMA)) break;
+      if (!accept(T_COMMA))
+        break;
     }
     expect(T_RBRACE);
     e->args = A.slice(vs);
@@ -613,7 +669,8 @@ struct Parser {
     stmtStart = outer;
     if (panic) {
       sync();
-      if (i == before && !is(T_RBRACE) && !is(T_EOF)) i++;
+      if (i == before && !is(T_RBRACE) && !is(T_EOF))
+        i++;
       panic = false;
     }
     return s;
@@ -679,10 +736,11 @@ struct Parser {
   Expr* cond() {
     if (is(T_LPAREN)) {
       u32 j = i, depth = 0;
-      for (; j < t.n && t[j].k != T_EOF; j++) {
-        if (t[j].k == T_LPAREN) depth++;
-        else if (t[j].k == T_RPAREN && !--depth) break;
-      }
+      for (; j < t.n && t[j].k != T_EOF; j++)
+        if (t[j].k == T_LPAREN)
+          depth++;
+        else if (t[j].k == T_RPAREN && !--depth)
+          break;
       if (j + 1 < t.n && t[j].k == T_RPAREN && !continuesExpr(t[j + 1].k)) {
         i++;
         Expr* e = expr();
@@ -691,7 +749,8 @@ struct Parser {
       }
     }
     Expr* e = expr();
-    if (!is(T_LBRACE)) err(cur().loc, "expected '{' after condition, or put the condition in parentheses");
+    if (!is(T_LBRACE))
+      err(cur().loc, "expected '{' after condition, or put the condition in parentheses");
     return e;
   }
 
@@ -707,7 +766,8 @@ struct Parser {
   // block or single statement, the latter gets its own scope; a single
   // expression followed by end gives the value without ';'
   Stmt* body(Tok end = T_EOF) {
-    if (is(T_LBRACE)) return block();
+    if (is(T_LBRACE))
+      return block();
     tailEnd = end;
     return wrap(stmt());
   }
@@ -717,13 +777,15 @@ struct Parser {
     expect(T_IF);
     s->e = cond();
     s->then_ = body(T_ELSE);
-    if (accept(T_ELSE)) s->else_ = body(end);
+    if (accept(T_ELSE))
+      s->else_ = body(end);
     return s;
   }
 
   // if as a value: each branch is a block or a single expression
   Stmt* exprBody() {
-    if (is(T_LBRACE)) return block();
+    if (is(T_LBRACE))
+      return block();
     Stmt* s = mks(SK::Expr, cur().loc);
     s->e = expr();
     s->tail = true;
@@ -734,7 +796,8 @@ struct Parser {
     expect(T_IF);
     s->e = cond();
     s->then_ = exprBody();
-    if (accept(T_ELSE)) s->else_ = exprBody();
+    if (accept(T_ELSE))
+      s->else_ = exprBody();
     return s;
   }
 
@@ -761,41 +824,53 @@ struct Parser {
     u32 j = i, depth = 0;
     for (;; j++) {
       Tok k = at(j).k;
-      if (k == T_EOF || k == T_SEMI || k == T_LBRACE) return false;
-      if (k == T_LPAREN) depth++;
-      else if (k == T_RPAREN && !--depth) break;
+      if (k == T_EOF || k == T_SEMI || k == T_LBRACE)
+        return false;
+      if (k == T_LPAREN)
+        depth++;
+      else if (k == T_RPAREN && !--depth)
+        break;
     }
     return at(j + 1).k == T_LPAREN;
   }
   // the result type of a function, a list of several separated by ','
   TypeExpr* resultType() {
     TypeExpr* r = type();
-    if (!is(T_COMMA)) return r;
+    if (!is(T_COMMA))
+      return r;
     TypeExpr* te = A.make<TypeExpr>();
     te->k = TypeExpr::Multi;
     te->loc = r->loc;
     Vec<TypeExpr*> rs;
     rs.push(r);
-    while (accept(T_COMMA)) rs.push(type());
+    while (accept(T_COMMA))
+      rs.push(type());
     te->params = A.slice(rs);
     return te;
   }
 
   // skip over a type without diagnostics, false if it is not one
   bool skipType() {
-    if (accept(T_STAR) || accept(T_VOLATILE)) return skipType();
+    if (accept(T_STAR) || accept(T_VOLATILE))
+      return skipType();
     if (accept(T_FN)) {
       if (is(T_LPAREN) && resultList()) {
         i++;
         do
-          if (!skipType()) return false;
+          if (!skipType())
+            return false;
         while (accept(T_COMMA));
-        if (!accept(T_RPAREN)) return false;
-      } else if (!is(T_LPAREN) && !skipType()) return false;
-      if (!accept(T_LPAREN)) return false;
-      if (accept(T_RPAREN)) return true;
+        if (!accept(T_RPAREN))
+          return false;
+      } else if (!is(T_LPAREN) && !skipType())
+        return false;
+      if (!accept(T_LPAREN))
+        return false;
+      if (accept(T_RPAREN))
+        return true;
       do
-        if (!skipType()) return false;
+        if (!skipType())
+          return false;
       while (accept(T_COMMA));
       return accept(T_RPAREN);
     }
@@ -803,21 +878,27 @@ struct Parser {
       // the length: tokens up to the matching ']', then the element type
       for (u32 depth = 0;; i++) {
         Tok k = cur().k;
-        if (k == T_EOF || k == T_SEMI || k == T_LBRACE || k == T_RBRACE) return false;
-        if (k == T_LBRACK || k == T_LPAREN) depth++;
-        else if (k == T_RPAREN && !depth--) return false;
+        if (k == T_EOF || k == T_SEMI || k == T_LBRACE || k == T_RBRACE)
+          return false;
+        if (k == T_LBRACK || k == T_LPAREN)
+          depth++;
+        else if (k == T_RPAREN && !depth--)
+          return false;
         else if (k == T_RBRACK && !depth--) {
           i++;
           return skipType();
         }
       }
     }
-    if (!is(T_IDENT)) return false;
+    if (!is(T_IDENT))
+      return false;
     bool gen = isGeneric(t[i++].sym) && is(T_LT);
-    if (!gen) return true;
+    if (!gen)
+      return true;
     i++;
     do
-      if (!skipType()) return false;
+      if (!skipType())
+        return false;
     while (accept(T_COMMA));
     return closeArgs();
   }
@@ -825,7 +906,8 @@ struct Parser {
   // C-like declaration: a type followed by a name and '=' or ';'
   bool startsDecl() {
     Tok k = cur().k;
-    if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN) return false;
+    if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN)
+      return false;
     u32 save = i, taken = gtTaken;
     bool ok = skipType() && is(T_IDENT) && (at(i + 1).k == T_ASSIGN || at(i + 1).k == T_SEMI || at(i + 1).k == T_LPAREN || at(i + 1).k == T_COMMA);
     i = save;
@@ -836,16 +918,19 @@ struct Parser {
   // at ',' after a declared name: ', name' repeated up to ';'
   bool nameList() {
     u32 j = i;
-    while (at(j).k == T_COMMA && at(j + 1).k == T_IDENT) j += 2;
+    while (at(j).k == T_COMMA && at(j + 1).k == T_IDENT)
+      j += 2;
     return j > i && at(j).k == T_SEMI;
   }
   // a declarator list T a, b; parses as a Let of the Lets without e,
   // which its block or the module takes as separate declarations
   static bool declList(Stmt* s) { return s->k == SK::Let && s->body.n && !s->e; }
   void addStmt(Vec<Stmt*>& v, Stmt* s) {
-    if (!declList(s)) v.push(s);
+    if (!declList(s))
+      v.push(s);
     else
-      for (Stmt* d : s->body) v.push(d);
+      for (Stmt* d : s->body)
+        v.push(d);
   }
 
   // [const] (type | auto) name [= expr];, a declarator list type name, ...;
@@ -855,11 +940,13 @@ struct Parser {
   Stmt* decl() {
     Stmt* s = mks(SK::Let, cur().loc);
     s->mut = !accept(T_CONST);
-    if (!accept(T_AUTO)) s->te = type();
+    if (!accept(T_AUTO))
+      s->te = type();
     s->loc = cur().loc;
     s->name = expect(T_IDENT).sym;
     if (is(T_COMMA) && nameList()) {
-      if (!s->mut || !s->te) err(s->loc, "'%s' needs an initializer, a declarator list 'T a, b;' has none", s->mut ? "auto" : "const");
+      if (!s->mut || !s->te)
+        err(s->loc, "'%s' needs an initializer, a declarator list 'T a, b;' has none", s->mut ? "auto" : "const");
       Stmt* all = mks(SK::Let, s->loc);
       Vec<Stmt*> vs;
       vs.push(s);
@@ -882,13 +969,15 @@ struct Parser {
         Stmt* v = mks(SK::Let, cur().loc);
         v->mut = !accept(T_CONST);
         bool typed = !accept(T_AUTO) && !(is(T_IDENT) && (at(i + 1).k == T_COMMA || at(i + 1).k == T_ASSIGN));
-        if (typed) v->te = type();
+        if (typed)
+          v->te = type();
         v->loc = cur().loc;
         v->name = expect(T_IDENT).sym;
         vs.push(v);
       }
       all->body = A.slice(vs);
-      if (is(T_SEMI)) err(cur().loc, "a declarator list 'T a, b;' names one type, names of several types take a call's results, 'T a, U b = f();'");
+      if (is(T_SEMI))
+        err(cur().loc, "a declarator list 'T a, b;' names one type, names of several types take a call's results, 'T a, U b = f();'");
       expect(T_ASSIGN);
       all->e = expr();
       expect(T_SEMI);
@@ -896,13 +985,15 @@ struct Parser {
     }
     if (accept(T_ASSIGN)) {
       s->e = expr();
-      if (is(T_COMMA)) err(cur().loc, "one initializer per declaration: 'T a = x, b = y;' is not supported, declare each name on its own");
+      if (is(T_COMMA))
+        err(cur().loc, "one initializer per declaration: 'T a = x, b = y;' is not supported, declare each name on its own");
     } else if (accept(T_LPAREN)) {
       // T x(args): constructed
       s->ctor = true;
       Vec<Expr*> args;
       if (!is(T_RPAREN))
-        do args.push(expr());
+        do
+          args.push(expr());
         while (accept(T_COMMA));
       expect(T_RPAREN);
       s->cargs = A.slice(args);
@@ -918,7 +1009,8 @@ struct Parser {
     switch (cur().k) {
     case T_LBRACE:
       // a struct literal (the value ending a block)
-      if (at(i + 1).k != T_RBRACE && structLitAhead()) return simple(l, end, true);
+      if (at(i + 1).k != T_RBRACE && structLitAhead())
+        return simple(l, end, true);
       return block();
     case T_IF: return ifStmt(end);
     case T_WHILE: {
@@ -931,12 +1023,14 @@ struct Parser {
     case T_RETURN: {
       Stmt* s = mks(SK::Return, l);
       i++;
-      if (!is(T_SEMI)) s->e = expr();
+      if (!is(T_SEMI))
+        s->e = expr();
       // return a, b; of a function with several results
       if (is(T_COMMA)) {
         Vec<Expr*> vs;
         vs.push(s->e);
-        while (accept(T_COMMA)) vs.push(expr());
+        while (accept(T_COMMA))
+          vs.push(expr());
         s->list = A.slice(vs);
         s->e = nullptr;
       }
@@ -945,7 +1039,8 @@ struct Parser {
     }
     case T_SWITCH: return switchStmt(l, false);
     case T_INLINE:
-      if (at(i + 1).k == T_FOR) return inlineFor(l);
+      if (at(i + 1).k == T_FOR)
+        return inlineFor(l);
       if (at(i + 1).k == T_SWITCH) {
         i++;
         return switchStmt(l, true);
@@ -956,7 +1051,8 @@ struct Parser {
     case T_CONTINUE: {
       Stmt* s = mks(cur().k == T_BREAK ? SK::Break : SK::Continue, l);
       i++;
-      if (is(T_IDENT)) s->name = t[i++].sym;
+      if (is(T_IDENT))
+        s->name = t[i++].sym;
       expect(T_SEMI);
       return s;
     }
@@ -984,7 +1080,8 @@ struct Parser {
       }
       [[fallthrough]];
     default:
-      if (startsDecl()) return decl();
+      if (startsDecl())
+        return decl();
       return simple(l, end, true);
     }
   }
@@ -1004,12 +1101,14 @@ struct Parser {
         expect(T_CASE);
         if (typed) {
           Vec<TypeExpr*> ts;
-          do ts.push(type());
+          do
+            ts.push(type());
           while (accept(T_COMMA));
           c.types = A.slice(ts);
         } else {
           Vec<Expr*> ls;
-          do ls.push(expr());
+          do
+            ls.push(expr());
           while (accept(T_COMMA));
           c.labels = A.slice(ls);
         }
@@ -1017,7 +1116,8 @@ struct Parser {
       expect(T_COLON);
       Stmt* b = mks(SK::Block, cur().loc);
       Vec<Stmt*> body;
-      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) addStmt(body, stmtRecover());
+      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic)
+        addStmt(body, stmtRecover());
       b->body = A.slice(body);
       b->end = cur().loc;
       c.body = b;
@@ -1041,13 +1141,15 @@ struct Parser {
     expect(T_COLON);
     Token& p = expect(T_IDENT);
     expect(T_RPAREN);
-    if (panic) return s;
+    if (panic)
+      return s;
     if (!pack || p.sym != pack) {
       err(p.loc, "'inline for' takes the pack of a variadic generic, 'fn f<>(..., ...%s)'", S(p.sym));
       return s;
     }
     u32 start = i, n = packCopies();
-    if (!n) body();
+    if (!n)
+      body();
     Vec<Stmt*> copies;
     for (u32 k = 0; k < n; k++) {
       i = start;
@@ -1079,12 +1181,14 @@ struct Parser {
       s = mks(SK::Assign, cur().loc);
       Vec<Expr*> ts;
       ts.push(e);
-      while (accept(T_COMMA)) ts.push(expr());
+      while (accept(T_COMMA))
+        ts.push(expr());
       s->list = A.slice(ts);
       s->loc = cur().loc;
       expect(T_ASSIGN);
       s->e = expr();
-      if (semi) expect(T_SEMI);
+      if (semi)
+        expect(T_SEMI);
       return s;
     }
     if (is(T_ASSIGN) || op != T_EOF) {
@@ -1102,7 +1206,8 @@ struct Parser {
         return s;
       }
     }
-    if (semi) expect(T_SEMI);
+    if (semi)
+      expect(T_SEMI);
     return s;
   }
 
@@ -1115,16 +1220,20 @@ struct Parser {
     Vec<Stmt*> v;
     if (!accept(T_SEMI)) {
       Loc il = cur().loc;
-      if (is(T_CONST) || is(T_AUTO) || startsDecl()) addStmt(v, decl());
-      else v.push(simple(il, T_EOF, true));
+      if (is(T_CONST) || is(T_AUTO) || startsDecl())
+        addStmt(v, decl());
+      else
+        v.push(simple(il, T_EOF, true));
     }
     Stmt* w = mks(SK::While, l);
     if (is(T_SEMI)) {
       w->e = mk(EK::Bool, cur().loc);
       w->e->ival = 1;
-    } else w->e = expr();
+    } else
+      w->e = expr();
     expect(T_SEMI);
-    if (!is(T_RPAREN)) w->else_ = simple(cur().loc, T_EOF, false);
+    if (!is(T_RPAREN))
+      w->else_ = simple(cur().loc, T_EOF, false);
     expect(T_RPAREN);
     w->then_ = body();
     v.push(w);
@@ -1141,11 +1250,13 @@ struct Parser {
     // no return type when the name is directly followed by '(', or a
     // generic's by its parameters
     bool bare = is(T_IDENT) && (at(i + 1).k == T_LPAREN || (genName && cur().sym == genName && at(i + 1).k == T_LT));
-    if (!bare) f->retTe = resultType();
+    if (!bare)
+      f->retTe = resultType();
     f->name = expect(T_IDENT).sym;
     if (genName) {
       skipParams();
-      if (instName) f->name = instName;
+      if (instName)
+        f->name = instName;
     }
     topFn = true;
     params(f, nullptr);
@@ -1194,7 +1305,8 @@ struct Parser {
     Loc l = cur().loc;
     i++;
     Token& n = expect(T_IDENT);
-    if (n.k != T_IDENT) return;
+    if (n.k != T_IDENT)
+      return;
     if (!genName || d || !topFn) {
       err(l, "a pack '...%s' needs a variadic generic function, 'fn f<>(..., ...%s)'", S(n.sym), S(n.sym));
       return;
@@ -1215,7 +1327,8 @@ struct Parser {
   }
   Sym memberSym(Sym s, const char* m, u32 n = ~0u) {
     std::string x = std::string(S(s)) + "." + m;
-    if (n != ~0u) x += "." + std::to_string(n);
+    if (n != ~0u)
+      x += "." + std::to_string(n);
     return strtab.intern(x.c_str());
   }
 
@@ -1226,12 +1339,14 @@ struct Parser {
   StructDecl* structDecl() {
     StructDecl* d = A.make<StructDecl>();
     d->isUnion = accept(T_UNION);
-    if (!d->isUnion) expect(T_STRUCT);
+    if (!d->isUnion)
+      expect(T_STRUCT);
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
     if (genName) {
       skipParams();
-      if (instName) d->name = instName;
+      if (instName)
+        d->name = instName;
     }
     // struct Derived : Base
     if (accept(T_COLON)) {
@@ -1258,7 +1373,8 @@ struct Parser {
         f->inlineHint = accept(T_INLINE);
         f->loc = cur().loc;
         expect(T_FN);
-        if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN)) f->retTe = resultType();
+        if (!(is(T_IDENT) && at(i + 1).k == T_LPAREN))
+          f->retTe = resultType();
         f->mname = expect(T_IDENT).sym;
         f->name = memberSym(d->name, S(f->mname));
         params(f, st ? nullptr : d);
@@ -1274,17 +1390,21 @@ struct Parser {
         Func* f = A.make<Func>();
         f->loc = cur().loc;
         Token& n = expect(T_IDENT);
-        if (n.k == T_IDENT && n.sym != own) err(n.loc, "a destructor is named after its struct, '~%s'", S(own));
+        if (n.k == T_IDENT && n.sym != own)
+          err(n.loc, "a destructor is named after its struct, '~%s'", S(own));
         params(f, d);
-        if (dtor && f->params.n > 1) err(f->loc, "a destructor takes no parameters");
+        if (dtor && f->params.n > 1)
+          err(f->loc, "a destructor takes no parameters");
         // Name(params) : Base(args) { ... }
         if (!dtor && accept(T_COLON)) {
           Token& b = expect(T_IDENT);
-          if (b.k == T_IDENT && b.sym != d->baseName) err(b.loc, "'%s' is not the base of '%s'", S(b.sym), S(d->name));
+          if (b.k == T_IDENT && b.sym != d->baseName)
+            err(b.loc, "'%s' is not the base of '%s'", S(b.sym), S(d->name));
           expect(T_LPAREN);
           Vec<Expr*> args;
           if (!is(T_RPAREN))
-            do args.push(expr());
+            do
+              args.push(expr());
             while (accept(T_COMMA));
           expect(T_RPAREN);
           f->baseCall = true;
@@ -1305,7 +1425,8 @@ struct Parser {
         f.name = expect(T_IDENT).sym;
         fs.push(f);
       } while (accept(T_COMMA));
-      if (is(T_ASSIGN)) err(cur().loc, "struct fields have no initializers, they start zeroed");
+      if (is(T_ASSIGN))
+        err(cur().loc, "struct fields have no initializers, they start zeroed");
       expect(T_SEMI);
     }
     expect(T_RBRACE);
@@ -1321,7 +1442,8 @@ struct Parser {
     m.funcs.push(f);
     d->funcs.push(f);
     if (kind == MK_DTOR) {
-      if (d->dtor) err(f->loc, "'%s' has more than one destructor", S(d->name));
+      if (d->dtor)
+        err(f->loc, "'%s' has more than one destructor", S(d->name));
       d->dtor = f;
     }
   }
@@ -1330,7 +1452,8 @@ struct Parser {
   EnumDecl* enumDecl() {
     EnumDecl* d = A.make<EnumDecl>();
     expect(T_ENUM);
-    if (at(i + 1).k != T_LBRACE) d->base = type();
+    if (at(i + 1).k != T_LBRACE)
+      d->base = type();
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
     expect(T_LBRACE);
@@ -1339,9 +1462,11 @@ struct Parser {
       EnumItem it;
       it.loc = cur().loc;
       it.name = expect(T_IDENT).sym;
-      if (accept(T_ASSIGN)) it.value = expr();
+      if (accept(T_ASSIGN))
+        it.value = expr();
       items.push(it);
-      if (!accept(T_COMMA)) break;
+      if (!accept(T_COMMA))
+        break;
     }
     expect(T_RBRACE);
     d->items = A.slice(items);
@@ -1350,7 +1475,8 @@ struct Parser {
 
   // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT)) i++;
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT))
+      i++;
     panic = false;
   }
 
@@ -1359,7 +1485,8 @@ struct Parser {
   bool generic(bool pub) {
     u32 nameAt;
     Vec<Sym> ps;
-    if (!(is(T_STRUCT) || is(T_UNION) || is(T_FN) || is(T_INLINE)) || !genericHeader(t, i, nameAt, ps)) return false;
+    if (!(is(T_STRUCT) || is(T_UNION) || is(T_FN) || is(T_INLINE)) || !genericHeader(t, i, nameAt, ps))
+      return false;
     Generic* g = A.make<Generic>();
     g->name = t[nameAt].sym;
     g->loc = t[nameAt].loc;
@@ -1367,7 +1494,8 @@ struct Parser {
     g->isStruct = is(T_STRUCT) || is(T_UNION);
     for (u32 a = 0; a < ps.n; a++)
       for (u32 b = 0; b < a; b++)
-        if (ps[a] == ps[b]) errorAt(g->loc, "type parameter '%s' of '%s' appears twice", S(ps[a]), S(g->name));
+        if (ps[a] == ps[b])
+          errorAt(g->loc, "type parameter '%s' of '%s' appears twice", S(ps[a]), S(g->name));
     g->params = A.slice(ps);
     // a struct's member functions would join the module: into a scratch one
     Module scratch;
@@ -1375,18 +1503,24 @@ struct Parser {
     q.i = i;
     q.stmtStart = i;
     q.genName = g->name;
-    if (g->isStruct) q.structDecl();
-    else g->decl = q.func();
+    if (g->isStruct)
+      q.structDecl();
+    else
+      g->decl = q.func();
     g->variadic = g->decl && g->decl->pack;
-    if (!ps.n && g->isStruct) errorAt(g->loc, "generic %s '%s' without type parameters", is(T_UNION) ? "union" : "struct", S(g->name));
-    else if (!ps.n && !g->variadic && !q.panic) errorAt(g->loc, "'<>' makes '%s' a variadic generic, its last parameter the pack '...name'", S(g->name));
-    for (u32 k = i; k < q.i; k++) g->toks.push(t[k]);
+    if (!ps.n && g->isStruct)
+      errorAt(g->loc, "generic %s '%s' without type parameters", is(T_UNION) ? "union" : "struct", S(g->name));
+    else if (!ps.n && !g->variadic && !q.panic)
+      errorAt(g->loc, "'<>' makes '%s' a variadic generic, its last parameter the pack '...name'", S(g->name));
+    for (u32 k = i; k < q.i; k++)
+      g->toks.push(t[k]);
     Token eof;
     eof.k = T_EOF;
     eof.loc = q.cur().loc;
     g->toks.push(eof);
     i = q.i;
-    if (q.panic) skipToFn();
+    if (q.panic)
+      skipToFn();
     m.generics.push(g);
     return true;
   }
@@ -1396,10 +1530,12 @@ struct Parser {
       stmtStart = i;
       // import a.b;: the driver loaded a/b.rv (importedFiles)
       if (accept(T_IMPORT)) {
-        do expect(T_IDENT);
+        do
+          expect(T_IDENT);
         while (accept(T_DOT));
         expect(T_SEMI);
-        if (panic) skipToFn();
+        if (panic)
+          skipToFn();
         continue;
       }
       // pub: exported and visible in all files
@@ -1409,24 +1545,29 @@ struct Parser {
         skipToFn();
         continue;
       }
-      if (generic(pub)) continue;
+      if (generic(pub))
+        continue;
       if (is(T_STRUCT) || is(T_UNION)) {
         m.structs.push(structDecl());
         m.structs.back()->pub = pub;
-        if (panic) skipToFn();
+        if (panic)
+          skipToFn();
         continue;
       }
       if (is(T_ENUM)) {
         m.enums.push(enumDecl());
         m.enums.back()->pub = pub;
-        if (panic) skipToFn();
+        if (panic)
+          skipToFn();
         continue;
       }
       if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
         u32 from = m.globals.n;
         addStmt(m.globals, decl());
-        for (u32 k = from; k < m.globals.n; k++) m.globals[k]->pub = pub;
-        if (panic) skipToFn();
+        for (u32 k = from; k < m.globals.n; k++)
+          m.globals[k]->pub = pub;
+        if (panic)
+          skipToFn();
         continue;
       }
       if (!is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN)) {
@@ -1438,7 +1579,8 @@ struct Parser {
       f->pub = pub;
       f->index = m.funcs.n;
       m.funcs.push(f);
-      if (panic) skipToFn();
+      if (panic)
+        skipToFn();
     }
   }
 };

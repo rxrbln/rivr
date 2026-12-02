@@ -56,7 +56,8 @@ u32 accessSize(u16 op) {
 // nodes of a pipelined loop: no other use of the adder or multiplier
 // (famov, ftrunc, compares, fmlow), no calls or transfers but the loop's
 bool allowed(const MInst& m) {
-  if (m.flags & MF_VOL) return false;
+  if (m.flags & MF_VOL)
+    return false;
   switch (m.op) {
   case ADDU:
   case SUBU:
@@ -113,7 +114,8 @@ bool allowed(const MInst& m) {
 
 i32 lastReal(const Vec<MInst>& in, u32 before) {
   for (u32 k = before; k-- > 0;)
-    if (!(in[k].flags & MF_DBG)) return (i32)k;
+    if (!(in[k].flags & MF_DBG))
+      return (i32)k;
   return -1;
 }
 
@@ -178,22 +180,26 @@ struct Pipeliner {
     Vec<u32> us, ds;
     for (u32 b = 0; b < nb; b++)
       for (const MInst& m : f.blocks[b].insts) {
-        if (m.flags & MF_DBG) continue;
+        if (m.flags & MF_DBG)
+          continue;
         bool clob;
         us.clear();
         ds.clear();
         T.operands(m, us, ds, clob);
         for (u32 r : us)
-          if (isVreg(r) && !(def[b * W + (r - VREG0) / 64] >> ((r - VREG0) % 64) & 1)) use[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
+          if (isVreg(r) && !(def[b * W + (r - VREG0) / 64] >> ((r - VREG0) % 64) & 1))
+            use[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
         for (u32 r : ds)
-          if (isVreg(r)) def[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
+          if (isVreg(r))
+            def[b * W + (r - VREG0) / 64] |= 1ull << ((r - VREG0) % 64);
       }
     for (bool ch = true; ch;) {
       ch = false;
       for (u32 b = nb; b-- > 0;)
         for (u32 w = 0; w < W; w++) {
           u64 out = 0;
-          for (u32 s : f.blocks[b].succs) out |= liveIn[s * W + w];
+          for (u32 s : f.blocks[b].succs)
+            out |= liveIn[s * W + w];
           u64 v = use[b * W + w] | (out & ~def[b * W + w]);
           if (v != liveIn[b * W + w]) {
             liveIn[b * W + w] = v;
@@ -204,7 +210,8 @@ struct Pipeliner {
     preds.clear();
     preds.resize(nb);
     for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs) preds[s].push(b);
+      for (u32 s : f.blocks[b].succs)
+        preds[s].push(b);
   }
 
   // --- the loop being pipelined ---
@@ -239,11 +246,14 @@ struct Pipeliner {
     touched.clear();
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
-      if (!allowed(m)) return false;
+      if (!allowed(m))
+        return false;
       for (u32 k = 0; k < m.nd; k++) {
         u32 r = m.r[k];
-        if (!isVreg(r)) return false;
-        if (!defs(r).n) touched.push(r);
+        if (!isVreg(r))
+          return false;
+        if (!defs(r).n)
+          touched.push(r);
         defs(r).push(j);
       }
     }
@@ -253,12 +263,14 @@ struct Pipeliner {
       for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
         u32 r = m.r[k];
         if (!isVreg(r)) {
-          if (r != R0 && r != SP && r != F0) return false;
+          if (r != R0 && r != SP && r != F0)
+            return false;
           continue;
         }
         Use u{k, r, -1, 0};
         for (u32 d : defs(r))
-          if (d < j) u.def = (i32)d;
+          if (d < j)
+            u.def = (i32)d;
         if (u.def < 0 && defs(r).n) {
           u.def = (i32)defs(r).back();
           u.dist = 1;
@@ -287,12 +299,15 @@ struct Pipeliner {
       u32 b = ld ? m.r[1] : st ? m.r[0]
                                : 0;
       baseVal[j] = Val{0, 0, false};
-      if ((ld || st) && isVreg(b)) baseVal[j] = val(b);
-      if (m.nd != 1) continue;
+      if ((ld || st) && isVreg(b))
+        baseVal[j] = val(b);
+      if (m.nd != 1)
+        continue;
       u32 d = m.r[0];
       Val v{0, 0, false};
       if (f.vregClass(d) == RC_INT) {
-        if (m.op == P_MV && isVreg(m.r[1])) v = val(m.r[1]);
+        if (m.op == P_MV && isVreg(m.r[1]))
+          v = val(m.r[1]);
         else if (m.op == ADDI && isVreg(m.r[1])) {
           v = val(m.r[1]);
           v.off += m.imm;
@@ -322,12 +337,14 @@ struct Pipeliner {
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       bool ld = isLoad(m.op), st = isStore(m.op);
-      if (!ld && !st) continue;
+      if (!ld && !st)
+        continue;
       Acc& a = acc[j];
       a.store = st;
       a.size = accessSize(m.op);
       a.kind = A_UNKNOWN;
-      if (m.index || m.op == LDLX) continue;
+      if (m.index || m.op == LDLX)
+        continue;
       if (m.flags & MF_DATA) {
         a.kind = A_GLOBAL;
         a.obj = m.sym;
@@ -340,10 +357,12 @@ struct Pipeliner {
         a.off = m.imm;
         continue;
       }
-      if (!baseVal[j].known) continue;
+      if (!baseVal[j].known)
+        continue;
       bool ok;
       root(baseVal[j].root, a.step, ok);
-      if (!ok) continue;
+      if (!ok)
+        continue;
       a.kind = A_ROOT;
       a.root = baseVal[j].root;
       a.off = baseVal[j].off + m.imm;
@@ -355,34 +374,45 @@ struct Pipeliner {
     for (u32 a = 0; a < n; a++)
       for (u32 b = 0; b < n; b++) {
         const Acc &x = acc[a], &y = acc[b];
-        if (!x.kind || !y.kind || !(x.store || y.store) || a == b) continue;
-        if (x.kind == A_UNKNOWN || y.kind == A_UNKNOWN) return false;
+        if (!x.kind || !y.kind || !(x.store || y.store) || a == b)
+          continue;
+        if (x.kind == A_UNKNOWN || y.kind == A_UNKNOWN)
+          return false;
         auto over = [&](i64 oa, i64 ob) { return oa < ob + (i64)y.size && ob < oa + (i64)x.size; };
         i32 d = -1;
         if (x.kind == A_ROOT && y.kind == A_ROOT && x.root == y.root) {
           for (u32 k = b > a ? 0 : 1; k <= MAXS + 1 && d < 0; k++)
-            if (over(x.off, y.off + x.step * (i64)k)) d = (i32)k;
+            if (over(x.off, y.off + x.step * (i64)k))
+              d = (i32)k;
         } else if (x.kind == A_ROOT && y.kind == A_ROOT) {
           {
             bool dup = false;
-            for (auto& c : checks) dup |= (c.first == x.root && c.second == y.root) || (c.first == y.root && c.second == x.root);
-            if (!dup) checks.push(std::make_pair(x.root, y.root));
+            for (auto& c : checks)
+              dup |= (c.first == x.root && c.second == y.root) || (c.first == y.root && c.second == x.root);
+            if (!dup)
+              checks.push(std::make_pair(x.root, y.root));
           }
           continue;
         } else if (x.kind == y.kind) {
-          if (x.obj == y.obj && over(x.off, y.off)) d = b > a ? 0 : 1;
+          if (x.obj == y.obj && over(x.off, y.off))
+            d = b > a ? 0 : 1;
         } else if (x.kind == A_ROOT || y.kind == A_ROOT) {
           const Acc& o = x.kind == A_ROOT ? y : x;
-          if (o.kind == A_GLOBAL || f.slots[o.obj].taken) return false;
+          if (o.kind == A_GLOBAL || f.slots[o.obj].taken)
+            return false;
         }
-        if (d >= 0) mdeps.push(MDep{a, b, (u32)d});
+        if (d >= 0)
+          mdeps.push(MDep{a, b, (u32)d});
       }
     for (auto& c : checks) {
       i64 s1 = rootStep[c.first - VREG0], s2 = rootStep[c.second - VREG0];
-      if (!defs(c.first).n) s1 = 0;
-      if (!defs(c.second).n) s2 = 0;
+      if (!defs(c.first).n)
+        s1 = 0;
+      if (!defs(c.second).n)
+        s2 = 0;
       auto pow2 = [](i64 v) { u64 u = (u64)(v < 0 ? -v : v); return !(u & (u - 1)); };
-      if (!pow2(s1) || !pow2(s2)) return false;
+      if (!pow2(s1) || !pow2(s2))
+        return false;
     }
     return true;
   }
@@ -394,7 +424,8 @@ struct Pipeliner {
     Unit u = unitOf(body[j]);
     Vec<u32>& ops = unitOps[u];
     u32 i = 0;
-    while (ops[i] != j) i++;
+    while (ops[i] != j)
+      i++;
     u32 q = i + depth[u];
     k = q / ops.n;
     return ops[q % ops.n];
@@ -406,7 +437,8 @@ struct Pipeliner {
     for (u32 u = 1; u < 3; u++) {
       unitOps[u].clear();
       for (u32 j = 0; j < n; j++)
-        if (piped[j] && unitOf(body[j]) == u) unitOps[u].push(j);
+        if (piped[j] && unitOf(body[j]) == u)
+          unitOps[u].push(j);
       msort(unitOps[u], [&](u32 a, u32 b) { return pos[a] < pos[b]; });
     }
     Vec<Edge> es;
@@ -414,17 +446,21 @@ struct Pipeliner {
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       for (const Use& u : uses[j]) {
-        if (u.def < 0) continue;
+        if (u.def < 0)
+          continue;
         u32 d = (u32)u.def;
-        if (affineBase(j, u.slot)) continue;
+        if (affineBase(j, u.slot))
+          continue;
         if (multiDef(u.reg)) {
-          if (piped[d]) return false;
+          if (piped[d])
+            return false;
           eq(d, j, 0);
           continue;
         }
         if (piped[d]) {
           u32 k, q = popper(d, k);
-          if (q == j) return false;
+          if (q == j)
+            return false;
           eq(d, j, (i32)k + (pos[j] > pos[q] ? 0 : 1) - (i32)u.dist);
         } else {
           eq(d, j, (pos[j] > pos[d] ? 0 : 1) - (i32)u.dist);
@@ -434,20 +470,24 @@ struct Pipeliner {
     }
     // the nodes of a register defined twice keep their order in one stage
     for (u32 r : touched) {
-      if (!multiDef(r)) continue;
+      if (!multiDef(r))
+        continue;
       Vec<u32>& ds = defs(r);
       for (u32 k = 1; k < ds.n; k++) {
-        if (pos[ds[k]] < pos[ds[k - 1]]) return false;
+        if (pos[ds[k]] < pos[ds[k - 1]])
+          return false;
         eq(ds[k - 1], ds[k], 0);
       }
       for (u32 j = 0; j < n; j++)
         for (const Use& u : uses[j])
           if (u.reg == r) {
             for (u32 d : ds)
-              if ((d < j) != (pos[d] < pos[j]) && d != j) return false;
+              if ((d < j) != (pos[d] < pos[j]) && d != j)
+                return false;
           }
     }
-    for (const MDep& d : mdeps) es.push(Edge{d.from, d.to, (pos[d.to] > pos[d.from] ? 0 : 1) - (i32)d.dist});
+    for (const MDep& d : mdeps)
+      es.push(Edge{d.from, d.to, (pos[d.to] > pos[d.from] ? 0 : 1) - (i32)d.dist});
     Vec<i64> s;
     s.resize(n);
     s.fill(0);
@@ -458,16 +498,20 @@ struct Pipeliner {
           s[e.to] = s[e.from] + e.w;
           ch = true;
         }
-      if (!ch) break;
-      if (it > n + 1) return false;
+      if (!ch)
+        break;
+      if (it > n + 1)
+        return false;
     }
     i64 lo = INT64_MAX, hi = 0;
     for (u32 j = 0; j < n; j++)
-      if (s[j] < lo) lo = s[j];
+      if (s[j] < lo)
+        lo = s[j];
     stage.resize(n);
     for (u32 j = 0; j < n; j++) {
       stage[j] = (u32)(s[j] - lo);
-      if ((i64)stage[j] > hi) hi = stage[j];
+      if ((i64)stage[j] > hi)
+        hi = stage[j];
     }
     S = (u32)hi + 1;
     return S <= MAXS;
@@ -485,8 +529,10 @@ struct Pipeliner {
   i64 rootIter(u32 j, i64 r, i64 N, bool clampHi) {
     u32 d = (u32)rootDef[acc[j].root - VREG0];
     i64 it = r - (i64)stage[d] + (pos[d] < pos[j] ? 1 : 0);
-    if (it < 0) it = 0;
-    if (clampHi && it > N) it = N;
+    if (it < 0)
+      it = 0;
+    if (clampHi && it > N)
+      it = N;
     return it;
   }
 
@@ -504,28 +550,34 @@ struct Pipeliner {
     }
     u32 head[3] = {};
     auto expect = [&](const Use& u, i64 i) -> i64 {
-      if (u.def < 0) return INIT;
+      if (u.def < 0)
+        return INIT;
       i64 it = i - (i64)u.dist;
       return it < 0 ? INIT : it * MAXN + u.def;
     };
     Vec<u32> order;
-    for (u32 j = 0; j < n; j++) order.push(j);
+    for (u32 j = 0; j < n; j++)
+      order.push(j);
     msort(order, [&](u32 a, u32 b) { return pos[a] < pos[b]; });
     for (i64 r = 0; r < N + (i64)S - 1; r++) {
       bool drain = r >= N;
       for (u32 j : order) {
         i64 i = r - (i64)stage[j];
         bool valid = i >= 0 && i < N;
-        if (!valid && !piped[j]) continue;
+        if (!valid && !piped[j])
+          continue;
         if (valid)
           for (const Use& u : uses[j]) {
             if (affineBase(j, u.slot)) {
-              if (rootDef[acc[j].root - VREG0] < 0) continue;
+              if (rootDef[acc[j].root - VREG0] < 0)
+                continue;
               i64 w = writer[acc[j].root - VREG0], got = w == INIT ? 0 : w / MAXN + 1;
-              if (got != rootIter(j, r, N, drain)) return false;
+              if (got != rootIter(j, r, N, drain))
+                return false;
               continue;
             }
-            if (writer[u.reg - VREG0] != expect(u, i)) return false;
+            if (writer[u.reg - VREG0] != expect(u, i))
+              return false;
           }
         if (piped[j]) {
           Unit un = unitOf(body[j]);
@@ -537,14 +589,17 @@ struct Pipeliner {
           writer[popDest(j) - VREG0] = out >= 0 ? out : GARBAGE;
           continue;
         }
-        for (u32 k = 0; k < body[j].nd; k++) writer[body[j].r[k] - VREG0] = i * MAXN + j;
+        for (u32 k = 0; k < body[j].nd; k++)
+          writer[body[j].r[k] - VREG0] = i * MAXN + j;
       }
     }
     // the loop's values after it
     for (u32 r : touched) {
-      if (!live(x, r)) continue;
+      if (!live(x, r))
+        continue;
       i64 w = writer[r - VREG0];
-      if (w < 0 || w / MAXN != N - 1 || (u32)(w % MAXN) != defs(r).back() || piped[defs(r).back()]) return false;
+      if (w < 0 || w / MAXN != N - 1 || (u32)(w % MAXN) != defs(r).back() || piped[defs(r).back()])
+        return false;
     }
     return true;
   }
@@ -554,7 +609,8 @@ struct Pipeliner {
     Unit u = unitOf(body[j]);
     Vec<u32>& ops = unitOps[u];
     u32 i = 0;
-    while (ops[i] != j) i++;
+    while (ops[i] != j)
+      i++;
     u32 src = (i + ops.n * depth[u] - depth[u]) % ops.n;
     return body[ops[src]].r[0];
   }
@@ -564,32 +620,40 @@ struct Pipeliner {
   bool order(bool ims) {
     pos.resize(n);
     if (!ims) {
-      for (u32 j = 0; j < n; j++) pos[j] = j;
+      for (u32 j = 0; j < n; j++)
+        pos[j] = j;
       return true;
     }
     Vec<SDep> ds;
     for (u32 j = 0; j < n; j++)
       for (const Use& u : uses[j]) {
-        if (u.def < 0) continue;
+        if (u.def < 0)
+          continue;
         const MInst& d = body[(u32)u.def];
         i32 lat = piped[(u32)u.def] ? 1 : isLoad(d.op) ? 2
                                       : unitOf(d)      ? 3
                                                        : 1;
-        if (multiDef(u.reg)) lat = 1;
+        if (multiDef(u.reg))
+          lat = 1;
         ds.push(SDep{(u32)u.def, j, lat, u.dist});
       }
-    for (const MDep& d : mdeps) ds.push(SDep{d.from, d.to, 1, d.dist});
+    for (const MDep& d : mdeps)
+      ds.push(SDep{d.from, d.to, 1, d.dist});
     for (u32 r : touched) {
-      if (!multiDef(r)) continue;
+      if (!multiDef(r))
+        continue;
       Vec<u32>& dd = defs(r);
-      for (u32 k = 1; k < dd.n; k++) ds.push(SDep{dd[k - 1], dd[k], 1, 0});
+      for (u32 k = 1; k < dd.n; k++)
+        ds.push(SDep{dd[k - 1], dd[k], 1, 0});
     }
     Vec<u8> row;
     row.resize(n);
     row.fill(0);
     Vec<i64> t;
-    if (!moduloSchedule(n, ds, n, [&](u32 r, u32) { return !row[r]; }, [&](u32 r, u32) { row[r] = 1; }, t)) return false;
-    for (u32 j = 0; j < n; j++) pos[j] = (u32)(((t[j] % (i64)n) + n) % n);
+    if (!moduloSchedule(n, ds, n, [&](u32 r, u32) { return !row[r]; }, [&](u32 r, u32) { row[r] = 1; }, t))
+      return false;
+    for (u32 j = 0; j < n; j++)
+      pos[j] = (u32)(((t[j] % (i64)n) + n) % n);
     return true;
   }
 
@@ -606,7 +670,8 @@ struct Pipeliner {
     if (piped[j]) {
       m.op = (u16)(PFADD + (m.op - FADD));
       m.r[0] = popDest(j);
-      if (!valid) m.r[1] = m.r[2] = F0;
+      if (!valid)
+        m.r[1] = m.r[2] = F0;
       out.push(m);
       return;
     }
@@ -620,7 +685,8 @@ struct Pipeliner {
         if (kind == 0) {
           i64 it = r + e;
           delta = r - (i64)stage[j] - (it < 0 ? 0 : it);
-        } else if (kind == 1) delta = -(i64)stage[j] - e;
+        } else if (kind == 1)
+          delta = -(i64)stage[j] - e;
         else {
           i64 it = r + e;
           delta = (r - (i64)stage[j]) - (it > 0 ? 0 : it);
@@ -633,11 +699,13 @@ struct Pipeliner {
   // run r of the prologue, the kernel or drain run r
   void run(Vec<MInst>& out, i64 r, u8 kind) {
     Vec<u32> ord;
-    for (u32 j = 0; j < n; j++) ord.push(j);
+    for (u32 j = 0; j < n; j++)
+      ord.push(j);
     msort(ord, [&](u32 a, u32 b) { return pos[a] < pos[b]; });
     for (u32 j : ord) {
       bool valid = kind == 1 || (kind == 0 ? r >= (i64)stage[j] : r < (i64)stage[j]);
-      if (!valid && !piped[j]) continue;
+      if (!valid && !piped[j])
+        continue;
       put(out, j, r, kind, valid);
     }
   }
@@ -668,10 +736,12 @@ struct Pipeliner {
       pi.push(j);
       Vec<u32>& ps = f.blocks[p].succs;
       for (u32& s : ps)
-        if (s == h) s = o;
+        if (s == h)
+          s = o;
     }
     u32 pass = pro;
-    for (u32 k = checks.n; k-- > 0;) pass = check(checks[k].first, checks[k].second, o, pass);
+    for (u32 k = checks.n; k-- > 0;)
+      pass = check(checks[k].first, checks[k].second, o, pass);
     f.blocks[p].insts.back().sym = pass;
     f.blocks[p].succs.push(pass);
     {
@@ -685,7 +755,8 @@ struct Pipeliner {
     u32 cnt2 = f.newVreg(RC_INT), step2 = f.newVreg(RC_INT);
     {
       Vec<MInst> out;
-      for (u32 r = 0; r + 1 < S; r++) run(out, r, 0);
+      for (u32 r = 0; r + 1 < S; r++)
+        run(out, r, 0);
       out.push(mI(ADDI, cnt2, cnt, -((i64)S - 1)));
       MInst li = mI(LI, step2, 0, -1);
       li.nu = 0;
@@ -714,7 +785,8 @@ struct Pipeliner {
     }
     {
       Vec<MInst> out;
-      for (u32 r = 0; r + 1 < S; r++) run(out, r, 2);
+      for (u32 r = 0; r + 1 < S; r++)
+        run(out, r, 2);
       MInst j = mP(P_J);
       j.sym = x;
       out.push(j);
@@ -728,9 +800,12 @@ struct Pipeliner {
     lo = INT64_MAX;
     hi = INT64_MIN;
     for (u32 j = 0; j < n; j++) {
-      if (acc[j].kind != A_ROOT || acc[j].root != r) continue;
-      if (acc[j].off < lo) lo = acc[j].off;
-      if (acc[j].off + (i64)acc[j].size > hi) hi = acc[j].off + (i64)acc[j].size;
+      if (acc[j].kind != A_ROOT || acc[j].root != r)
+        continue;
+      if (acc[j].off < lo)
+        lo = acc[j].off;
+      if (acc[j].off + (i64)acc[j].size > hi)
+        hi = acc[j].off + (i64)acc[j].size;
     }
   }
   // blocks going on to pass when the ranges of roots a and b over all N
@@ -749,9 +824,11 @@ struct Pipeliner {
       }
       hi[k] = f.newVreg(RC_INT);
       out.push(mI(ADDI, hi[k], rs[k], hgh));
-      if (!st) continue;
+      if (!st)
+        continue;
       u32 sh = 0;
-      while ((1ll << sh) < (st < 0 ? -st : st)) sh++;
+      while ((1ll << sh) < (st < 0 ? -st : st))
+        sh++;
       u32 e = f.newVreg(RC_INT);
       out.push(sh ? mI(SHLI, e, cnt, sh) : mI(P_MV, e, cnt, 0));
       u32 t = f.newVreg(RC_INT);
@@ -794,54 +871,72 @@ struct Pipeliner {
     {
       Vec<MInst>& hi = f.blocks[h].insts;
       i32 kj = lastReal(hi, hi.n), kb = kj >= 0 ? lastReal(hi, (u32)kj) : -1;
-      if (kb < 0 || hi[(u32)kj].op != P_J || hi[(u32)kb].op != BLA) return false;
+      if (kb < 0 || hi[(u32)kj].op != P_J || hi[(u32)kb].op != BLA)
+        return false;
       x = hi[(u32)kj].sym;
       l = hi[(u32)kb].sym;
       cnt = hi[(u32)kb].r[0];
-      if (x == h || x == l) return false;
+      if (x == h || x == l)
+        return false;
       body.clear();
       for (u32 k = 0; k < (u32)kb; k++)
-        if (!(hi[k].flags & MF_DBG)) body.push(hi[k]);
+        if (!(hi[k].flags & MF_DBG))
+          body.push(hi[k]);
     }
     if (l != h) {
       Vec<MInst>& li = f.blocks[l].insts;
       i32 lj = lastReal(li, li.n);
-      if (lj < 0 || li[(u32)lj].op != P_J || li[(u32)lj].sym != h || preds[l].n != 1 || preds[l][0] != h) return false;
+      if (lj < 0 || li[(u32)lj].op != P_J || li[(u32)lj].sym != h || preds[l].n != 1 || preds[l][0] != h)
+        return false;
       for (u32 k = 0; k < (u32)lj; k++) {
-        if (li[k].flags & MF_DBG) continue;
-        if (li[k].op != P_MV && li[k].op != P_FMV) return false;
+        if (li[k].flags & MF_DBG)
+          continue;
+        if (li[k].op != P_MV && li[k].op != P_FMV)
+          return false;
         body.push(li[k]);
       }
     }
     p = NONE;
     for (u32 q : preds[h]) {
-      if (q == l || q == h) continue;
-      if (p != NONE) return false;
+      if (q == l || q == h)
+        continue;
+      if (p != NONE)
+        return false;
       p = q;
     }
-    if (p == NONE) return false;
+    if (p == NONE)
+      return false;
     {
       Vec<MInst>& pi = f.blocks[p].insts;
       i32 pj = lastReal(pi, pi.n), pb = pj >= 0 ? lastReal(pi, (u32)pj) : -1;
-      if (pb < 0 || pi[(u32)pj].op != P_J || pi[(u32)pj].sym != h || pi[(u32)pb].op != BLAP || pi[(u32)pb].r[0] != cnt) return false;
+      if (pb < 0 || pi[(u32)pj].op != P_J || pi[(u32)pj].sym != h || pi[(u32)pb].op != BLAP || pi[(u32)pb].r[0] != cnt)
+        return false;
     }
-    if (body.n < 2 || body.n > MAXN || !analyze()) return false;
+    if (body.n < 2 || body.n > MAXN || !analyze())
+      return false;
     // the units: the multiplier's operations of one source precision
     bool hasA = false, hasM = false, single = false, mixed = false;
     for (u32 j = 0; j < n; j++) {
       Unit u = unitOf(body[j]);
-      if (u == U_ADD) hasA = true;
-      if (u != U_MUL) continue;
-      if (hasM && single != (bool)(body[j].imm & 1)) mixed = true;
+      if (u == U_ADD)
+        hasA = true;
+      if (u != U_MUL)
+        continue;
+      if (hasM && single != (bool)(body[j].imm & 1))
+        mixed = true;
       hasM = true;
       single = body[j].imm & 1;
     }
-    if (mixed) hasM = false;
+    if (mixed)
+      hasM = false;
     depth[U_MUL] = single ? 3 : 2;
     u32 masks[3], nm = 0;
-    if (hasA && hasM) masks[nm++] = 3;
-    if (hasM) masks[nm++] = 2;
-    if (hasA) masks[nm++] = 1;
+    if (hasA && hasM)
+      masks[nm++] = 3;
+    if (hasM)
+      masks[nm++] = 2;
+    if (hasA)
+      masks[nm++] = 1;
     piped.resize(n);
     for (u32 c = 0; c < nm; c++)
       for (u32 ims = 2; ims-- > 0;) {
@@ -849,10 +944,13 @@ struct Pipeliner {
           Unit u = unitOf(body[j]);
           piped[j] = u && (masks[c] >> (u - 1) & 1);
         }
-        if (!order(ims) || !stages()) continue;
+        if (!order(ims) || !stages())
+          continue;
         bool ok = true;
-        for (i64 N : {(i64)S, (i64)S + 1, 2 * (i64)S + 3}) ok = ok && simulate(N);
-        if (!ok) continue;
+        for (i64 N : {(i64)S, (i64)S + 1, 2 * (i64)S + 3})
+          ok = ok && simulate(N);
+        if (!ok)
+          continue;
         generate();
         return true;
       }
@@ -863,14 +961,17 @@ struct Pipeliner {
     u32 nb = f.blocks.n;
     bool any = false;
     for (u32 b = 0; b < nb; b++)
-      for (const MInst& m : f.blocks[b].insts) any |= m.op == BLA;
-    if (!any) return;
+      for (const MInst& m : f.blocks[b].insts)
+        any |= m.op == BLA;
+    if (!any)
+      return;
     liveness();
     defsOf.resize(nv);
     rootStep.resize(nv);
     rootDef.resize(nv);
     rootDef.fill(-1);
-    for (u32 b = 0; b < nb; b++) loop(b);
+    for (u32 b = 0; b < nb; b++)
+      loop(b);
   }
 };
 

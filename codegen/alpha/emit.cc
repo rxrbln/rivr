@@ -171,14 +171,18 @@ bool Alpha::enableExt(std::string_view name) {
     ext |= EXT_CIX;
     features |= FT_CLZ;
   }
-  if (all || name == "mvi") ext |= EXT_MVI;
+  if (all || name == "mvi")
+    ext |= EXT_MVI;
   return all || name == "fix" || name == "cix" || name == "mvi";
 }
 
 bool Alpha::machineOption(std::string_view name) {
-  if (name == "ieee") ieee = true;
-  else if (name == "no-ieee") ieee = false;
-  else return false;
+  if (name == "ieee")
+    ieee = true;
+  else if (name == "no-ieee")
+    ieee = false;
+  else
+    return false;
   return true;
 }
 
@@ -204,8 +208,10 @@ Alpha::Alpha() {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
-  for (u32 r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27}) ri.callerSaved.set(r);
-  for (u32 r = S0; r <= S6; r++) ri.calleeSaved.set(r);
+  for (u32 r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27})
+    ri.callerSaved.set(r);
+  for (u32 r = S0; r <= S6; r++)
+    ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = T8;
   ri.scratch[RC_INT][1] = T9;
   // $f28 is the emitter's, $f29 and $f30 the spill scratch, $f31 zero
@@ -217,8 +223,10 @@ Alpha::Alpha() {
   }
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
-    if (r >= 2 && r <= 9) ri.calleeSaved.set(F0 + r);
-    else if (r < 31) ri.callerSaved.set(F0 + r);
+    if (r >= 2 && r <= 9)
+      ri.calleeSaved.set(F0 + r);
+    else if (r < 31)
+      ri.callerSaved.set(F0 + r);
   }
   ri.scratch[RC_FP][0] = FS0;
   ri.scratch[RC_FP][1] = FS1;
@@ -226,31 +234,40 @@ Alpha::Alpha() {
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) defs.push(maskReg(k));
+      if (m.aux >> k & 1)
+        defs.push(maskReg(k));
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(maskReg(k));
+      if (m.aux >> k & 1)
+        uses.push(maskReg(k));
     for (u32 k = 0; k < 16; k++)
-      if (k != 7) defs.push(maskReg(k));
+      if (k != 7)
+        defs.push(maskReg(k));
     clobber = true;
     break;
   case P_RET:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(maskReg(k));
+      if (m.aux >> k & 1)
+        uses.push(maskReg(k));
     break;
   // the kernel keeps the saved registers, gp and ra, not the temporaries
   case P_SYS:
     uses.push(V0);
-    for (u32 k = 0; k < m.aux; k++) uses.push(A0 + k);
-    for (u32 r = V0; r <= 8; r++) defs.push(r);
-    for (u32 r = A0; r <= 25; r++) defs.push(r);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(A0 + k);
+    for (u32 r = V0; r <= 8; r++)
+      defs.push(r);
+    for (u32 r = A0; r <= 25; r++)
+      defs.push(r);
     defs.push(PV);
     break;
   default: break;
@@ -272,7 +289,8 @@ MInst Alpha::spillStore(u32 reg, u32 slot) {
 }
 
 bool Alpha::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -283,8 +301,10 @@ static bool isLoad(u16 op) { return op >= LDBU && op <= LDT; }
 // a memory access whose high part goes through $at: stores and float
 // loads of globals or beyond 16-bit displacements
 static bool usesAt(const MInst& m) {
-  if (info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH) return false;
-  if (!(m.flags & MF_DATA) && fits16(m.imm)) return false;
+  if (info[m.op].fmt != F_MEM || m.op == LDA || m.op == LDAH)
+    return false;
+  if (!(m.flags & MF_DATA) && fits16(m.imm))
+    return false;
   return isStore(m.op) || m.op == LDS || m.op == LDT;
 }
 // instructions that transfer control or contain a branch
@@ -322,15 +342,20 @@ void Alpha::trapShadows(MFunc& f) {
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
-      if (usesAt(m)) defs.push(AT);
+      if (usesAt(m))
+        defs.push(AT);
       if (open) {
         bool conflict = clob || control(m.op);
-        for (u32 d : defs) conflict |= defd.has(d);
+        for (u32 d : defs)
+          conflict |= defd.has(d);
         if (!conflict) {
-          for (u32 u : uses) used.set(u);
-          for (u32 d : defs) defd.set(d);
+          for (u32 u : uses)
+            used.set(u);
+          for (u32 d : defs)
+            defd.set(d);
           memUsed |= isLoad(m.op);
-          for (u32 d : defs) conflict |= used.has(d);
+          for (u32 d : defs)
+            conflict |= used.has(d);
           conflict |= isStore(m.op) && memUsed;
           if (!conflict) {
             out.push(m);
@@ -359,11 +384,14 @@ void Alpha::trapShadows(MFunc& f) {
       open = true;
       used = RegSet();
       defd = RegSet();
-      for (u32 u : uses) used.set(u);
-      for (u32 d : defs) defd.set(d);
+      for (u32 u : uses)
+        used.set(u);
+      for (u32 d : defs)
+        defd.set(d);
       memUsed = false;
     }
-    if (open) close(out.back());
+    if (open)
+      close(out.back());
     b.insts = std::move(out);
   }
 }
@@ -405,34 +433,43 @@ void Alpha::finalize(MFunc& f) {
     off += s.size;
   }
   i64 F = alignUp(off, 16);
-  if (F > 0x7fff0000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > 0x7fff0000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG | MF_DATA;
     }
   if (F) {
     auto fp = [&](u32 r) { return ri.cls[r] == RC_FP; };
     Vec<MInst> pro;
     pro.push(cfiDef(mI(LDA, SP, SP, -F), F));
-    if (raOff >= 0) pro.push(cfiSave(mS(STQ, SP, RA, raOff), RA, raOff - F));
-    for (auto& s : saved) pro.push(cfiSave(mS(fp(s.first) ? STT : STQ, SP, s.first, s.second), s.first, s.second - F));
+    if (raOff >= 0)
+      pro.push(cfiSave(mS(STQ, SP, RA, raOff), RA, raOff - F));
+    for (auto& s : saved)
+      pro.push(cfiSave(mS(fp(s.first) ? STT : STQ, SP, s.first, s.second), s.first, s.second - F));
     insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
-      for (auto& s : saved) epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
-      if (raOff >= 0) epi.push(cfiRestore(mI(LDQ, RA, SP, raOff), RA));
+      for (auto& s : saved)
+        epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
+      if (raOff >= 0)
+        epi.push(cfiRestore(mI(LDQ, RA, SP, raOff), RA));
       epi.push(cfiDef(mI(LDA, SP, SP, F), 0));
     });
   }
-  if (ieee) trapShadows(f);
+  if (ieee)
+    trapShadows(f);
 }
 
 // --- encoding ---
@@ -462,7 +499,8 @@ struct AlphaEmitter : Emitter {
   // d from the start of the sequence: br $at, ldah and lda of the rest, jmp
   void longJump(i64 d) {
     i64 hi, lo;
-    if (!hiLo(d - 4, hi, lo)) fatal("branch out of range");
+    if (!hiLo(d - 4, hi, lo))
+      fatal("branch out of range");
     b32(bra(OP_BR, AT, 0));
     b32(mem(OP_LDAH, AT, AT, hi));
     b32(mem(OP_LDA, AT, AT, lo));
@@ -471,7 +509,8 @@ struct AlphaEmitter : Emitter {
   // d = PC-relative address of block sym: br, ldah, lda
   void blockAddr(u32 d, i64 dist) {
     i64 hi, lo;
-    if (!hiLo(dist - 4, hi, lo)) fatal("branch out of range");
+    if (!hiLo(dist - 4, hi, lo))
+      fatal("branch out of range");
     b32(bra(OP_BR, d, 0));
     b32(mem(OP_LDAH, d, d, hi));
     b32(mem(OP_LDA, d, d, lo));
@@ -496,19 +535,25 @@ struct AlphaEmitter : Emitter {
         break;
       }
       i64 hi, lo;
-      if (m.op == LDAH || !hiLo(m.imm, hi, lo)) fatal("internal: displacement %lld out of range", (long long)m.imm);
+      if (m.op == LDAH || !hiLo(m.imm, hi, lo))
+        fatal("internal: displacement %lld out of range", (long long)m.imm);
       b32(mem(OP_LDAH, t, rb, hi));
       b32(mem(in.opc, ra, t, lo));
       break;
     }
     case F_OPR:
-      if (m.nu == 1) b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
-      else b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
+      if (m.nu == 1)
+        b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
+      else
+        b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
       break;
     case F_CMOV:
-      if (m.r[0] != m.r[m.nu]) fatal("internal: conditional move operands differ");
-      if (m.nu == 2) b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
-      else b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
+      if (m.r[0] != m.r[m.nu])
+        fatal("internal: conditional move operands differ");
+      if (m.nu == 2)
+        b32(opl(in.opc, in.fn, m.r[1], m.imm, m.r[0]));
+      else
+        b32(opr(in.opc, in.fn, m.r[1], m.r[2], m.r[0]));
       break;
     // without -mieee no /S, /U or /V qualifiers (cvttq/svc becomes cvttq/c)
     case F_FOP: b32(opr(in.opc, ieee || !traps(m.op) ? in.fn : in.fn & ~0x500u, m.r[1], m.r[2], m.r[0])); break;
@@ -531,8 +576,10 @@ struct AlphaEmitter : Emitter {
       case P_RET: b32(jmp(2, ZERO, RA, 1)); break;
       case P_J: {
         i64 d = dest(m) - here;
-        if (st == 0) b32(bra(OP_BR, ZERO, (d - 4) >> 2));
-        else longJump(d);
+        if (st == 0)
+          b32(bra(OP_BR, ZERO, (d - 4) >> 2));
+        else
+          longJump(d);
         break;
       }
       case P_CALL:
@@ -606,7 +653,8 @@ static void patch16(Obj& o, u32 off, i64 v) {
 void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_BRADDR) {
     i64 d = (i64)(S - (P + 4)) >> 2;
-    if (!fits21(d)) fatal("call relocation out of range");
+    if (!fits21(d))
+      fatal("call relocation out of range");
     u32 w = (u32)getN(&o.text[r.off], 4, false);
     setN(&o.text[r.off], (w & ~0x1fffffu) | ((u32)d & 0x1fffff), 4, false);
     return;
@@ -614,7 +662,8 @@ void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   // gp is the start of the text
   u64 gp = P - r.off;
   i64 v = r.kind == REL_GPDISP ? (i64)(gp - P) : (i64)(S - gp), hi, lo;
-  if (!hiLo(v, hi, lo)) fatal("data relocation out of range");
+  if (!hiLo(v, hi, lo))
+    fatal("data relocation out of range");
   patch16(o, r.off, hi);
   patch16(o, r.off + 4, lo);
 }
@@ -622,7 +671,8 @@ void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* Alpha::opName(u16 op) { return info[op].name; }
 
 const char* Alpha::regName(u32 r, char* buf) {
-  if (r < 32) return intNames[r];
+  if (r < 32)
+    return intNames[r];
   if (r < 64) {
     snprintf(buf, 16, "$f%u", r - F0);
     return buf;
@@ -632,9 +682,12 @@ const char* Alpha::regName(u32 r, char* buf) {
 }
 
 u8 Alpha::symKind(u16 op) {
-  if (op == P_J || op == P_LAB || info[op].fmt == F_BR) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == P_LAB || info[op].fmt == F_BR)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

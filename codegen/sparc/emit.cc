@@ -108,7 +108,8 @@ SPARC::SPARC(bool w64) : v9(w64) {
   // V8 hardware multiply and divide (umul/smul/udiv/sdiv with %y), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_INDEXED;
-  if (v9) features |= FT_SELECT | FT_CMP32;
+  if (v9)
+    features |= FT_SELECT | FT_CMP32;
   // outs and globals are caller saved; the locals and ins belong to the
   // function's own window, saved by save and restore
   for (u32 r = 0; r < 6; r++) {
@@ -128,7 +129,8 @@ SPARC::SPARC(bool w64) : v9(w64) {
     ri.order[RC_INT].push(I0 + r);
     ri.allocatable.set(I0 + r);
   }
-  for (u32 r = G1; r <= G4; r++) ri.callerSaved.set(r);
+  for (u32 r = G1; r <= G4; r++)
+    ri.callerSaved.set(r);
   ri.callerSaved.set(O7);
   ri.scratch[RC_INT][0] = G1;
   ri.scratch[RC_INT][1] = G4;
@@ -147,35 +149,44 @@ SPARC::SPARC(bool w64) : v9(w64) {
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   // aux bits 0-5 the integer argument or result registers, 6-21 the doubles
   u32 base = m.imm & RET_LEAF ? O0 : I0;
   switch (m.op) {
   case P_FMV:
-    if (m.imm & FMV_MERGE) uses.push(m.r[0]);
+    if (m.imm & FMV_MERGE)
+      uses.push(m.r[0]);
     break;
   case P_ENTRY:
     for (u32 k = 0; k < 22; k++)
-      if (m.aux >> k & 1) defs.push(k < 6 ? base + k : F0 + k - 6);
+      if (m.aux >> k & 1)
+        defs.push(k < 6 ? base + k : F0 + k - 6);
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 22; k++)
-      if (m.aux >> k & 1) uses.push(k < 6 ? O0 + k : F0 + k - 6);
-    for (u32 k = 0; k < 6; k++) defs.push(O0 + k);
-    for (u32 k = 0; k < 8; k++) defs.push(F0 + k);
+      if (m.aux >> k & 1)
+        uses.push(k < 6 ? O0 + k : F0 + k - 6);
+    for (u32 k = 0; k < 6; k++)
+      defs.push(O0 + k);
+    for (u32 k = 0; k < 8; k++)
+      defs.push(F0 + k);
     clobber = true;
     break;
   case TA:
     uses.push(G1);
-    for (u32 k = 0; k < m.aux; k++) uses.push(O0 + k);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(O0 + k);
     defs.push(O0);
     clobber = true;
     break;
   case P_RET:
     for (u32 k = 0; k < 22; k++)
-      if (m.aux >> k & 1) uses.push(k < 6 ? base + k : F0 + k - 6);
+      if (m.aux >> k & 1)
+        uses.push(k < 6 ? base + k : F0 + k - 6);
     break;
   default: break;
   }
@@ -200,7 +211,8 @@ MInst SPARC::spillStore(u32 reg, u32 slot) {
 }
 
 bool SPARC::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && !(m.op == P_FMV && !(m.imm & ~(i64)FMV_SINGLE))) return false;
+  if (m.op != P_MV && !(m.op == P_FMV && !(m.imm & ~(i64)FMV_SINGLE)))
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -208,7 +220,8 @@ bool SPARC::isCopy(const MInst& m, u32& d, u32& s) {
 
 // register + register addressing, without shift
 MInst SPARC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
-  if (shift) fatal("internal: shifted index");
+  if (shift)
+    fatal("internal: shifted index");
   return mR(ADD, d, base, index);
 }
 
@@ -222,19 +235,24 @@ void SPARC::finalize(MFunc& f) {
   bool clob;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       uses.clear();
       defs.clear();
       operands(m, uses, defs, clob);
-      for (u32 r : uses) used.set(r);
-      for (u32 r : defs) used.set(r);
+      for (u32 r : uses)
+        used.set(r);
+      for (u32 r : defs)
+        used.set(r);
     }
   bool leaf = !f.hasCalls && !f.slots.n && !f.outArgs;
-  for (u32 r = O0; r < I0 && leaf; r++) leaf = !used.has(r);
+  for (u32 r = O0; r < I0 && leaf; r++)
+    leaf = !used.has(r);
   // V8 pic addresses write %o7, the return address of a leaf
   if (!v9 && pic)
     for (MBlock& b : f.blocks)
-      for (MInst& m : b.insts) leaf &= m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
+      for (MInst& m : b.insts)
+        leaf &= m.op != P_LA && m.op != P_LAF && m.op != P_LAB;
   i64 bias = v9 ? BIAS64 : 0, F = 0;
   if (!leaf) {
     // the register window save area, V8's aggregate result word, the
@@ -246,21 +264,28 @@ void SPARC::finalize(MFunc& f) {
       off += s.size;
     }
     F = alignUp(off, v9 ? 16 : 8);
-    if (F > INT32_MAX / 2) fatal("stack frame of '%s' too large", S(f.name));
+    if (F > INT32_MAX / 2)
+      fatal("stack frame of '%s' too large", S(f.name));
   }
   f.frameSize = F;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += bias;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += bias;
       m.flags &= MF_DBG;
-      if (!leaf) continue;
+      if (!leaf)
+        continue;
       u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;
       for (u32 j = 0; j < n; j++)
-        if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG)) m.r[j] -= I0 - O0;
-      if (m.op == P_ENTRY || m.op == P_RET) m.imm |= RET_LEAF;
+        if (m.r[j] >= I0 && m.r[j] <= I7 && (!(m.flags & MF_DBG) || dbgKind(m, j) == DK_REG))
+          m.r[j] -= I0 - O0;
+      if (m.op == P_ENTRY || m.op == P_RET)
+        m.imm |= RET_LEAF;
     }
-  if (leaf) return;
+  if (leaf)
+    return;
   MInst s = mP(SAVE);
   s.imm = -F;
   s.line = f.line;
@@ -293,17 +318,22 @@ struct SparcEmitter : Emitter {
   // after its slot, nor a return with its restore there.
   bool xfer(const MInst& m) { return m.op == BICC || (m.op >= P_J && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
-    if (m.op == BICC) return FILL_BEFORE | FILL_TARGET | FILL_FALL;
-    if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG)) return 0;
-    if (m.op == P_RET && !(m.imm & RET_LEAF)) return 0;
+    if (m.op == BICC)
+      return FILL_BEFORE | FILL_TARGET | FILL_FALL;
+    if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG))
+      return 0;
+    if (m.op == P_RET && !(m.imm & RET_LEAF))
+      return 0;
     return xfer(m) ? FILL_BEFORE : 0;
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == FCMP || m.op == TA) d.defs.push(CC);
-    if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC) d.uses.push(CC);
+    if (m.op == CMP || m.op == FCMP || m.op == TA)
+      d.defs.push(CC);
+    if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
+      d.uses.push(CC);
     d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
@@ -313,19 +343,25 @@ struct SparcEmitter : Emitter {
     d.spec = d.slot && !d.store && !trap && (!d.load || (!m.index && (m.r[1] == SP || m.r[1] == FP)));
   }
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
-    if (m.op == BICC) uses.push(CC);
-    if (m.op == P_JR || m.op == P_CALLR) uses.push(m.r[0]);
-    if (m.op == P_CALL || m.op == P_CALLR) defs.push(O7);
-    if (m.op == P_RET) uses.push(m.imm & RET_LEAF ? O7 : I7);
+    if (m.op == BICC)
+      uses.push(CC);
+    if (m.op == P_JR || m.op == P_CALLR)
+      uses.push(m.r[0]);
+    if (m.op == P_CALL || m.op == P_CALLR)
+      defs.push(O7);
+    if (m.op == P_RET)
+      uses.push(m.imm & RET_LEAF ? O7 : I7);
   }
   void slotNop(const MInst& m) {
-    if (!(m.ds & DS_SLOT)) b32(NOP);
+    if (!(m.ds & DS_SLOT))
+      b32(NOP);
   }
   void invert(MInst& m) override { m.imm ^= 8; }
   static bool fitsDisp(i64 d, u32 bits) { return d >= -(1ll << (bits + 1)) && d < (1ll << (bits + 1)); }
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J) {
-      if (!fitsDisp(d, 22)) fatal("branch out of range in '%s'", S(f.name));
+      if (!fitsDisp(d, 22))
+        fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
     return fitsDisp(d, m.imm & CC_X ? 19 : 22) ? 0 : 1;
@@ -334,16 +370,20 @@ struct SparcEmitter : Emitter {
   // Bicc (V8 and icc), BPcc on xcc (V9), FBfcc; d in bytes
   void br(u32 c, i64 d, bool annul = false) {
     u32 a = annul ? 1u << 29 : 0, cond = (c & 15) << 25;
-    if (c & CC_F) b32(a | cond | 6u << 22 | ((u32)(d >> 2) & 0x3fffff));
-    else if (c & CC_X) b32(a | cond | 1u << 22 | 2u << 20 | 1u << 19 | ((u32)(d >> 2) & 0x7ffff));
-    else b32(a | cond | 2u << 22 | ((u32)(d >> 2) & 0x3fffff));
+    if (c & CC_F)
+      b32(a | cond | 6u << 22 | ((u32)(d >> 2) & 0x3fffff));
+    else if (c & CC_X)
+      b32(a | cond | 1u << 22 | 2u << 20 | 1u << 19 | ((u32)(d >> 2) & 0x7ffff));
+    else
+      b32(a | cond | 2u << 22 | ((u32)(d >> 2) & 0x3fffff));
   }
   void ba(i64 d, bool annul) { br(C_ALWAYS, d, annul); }
   // a temporary for large offsets: %o7 is free in a window, %g1 in a leaf
   u32 tmp() { return leaf ? G1 : O7; }
   void set32(u32 r, u64 v) {
     b32(r << 25 | 4u << 22 | (u32)((v >> 10) & 0x3fffff));
-    if (v & 0x3ff) b32(f3i(2, r, 0x02, r, (i64)(v & 0x3ff)));
+    if (v & 0x3ff)
+      b32(f3i(2, r, 0x02, r, (i64)(v & 0x3ff)));
   }
   void alu(u32 op3, const MInst& m, u32 x = 0) {
     u32 d = m.r[0], a = m.r[1];
@@ -388,7 +428,8 @@ struct SparcEmitter : Emitter {
     b32(f3(2, d, 0x35, 0, rs2) | (c & 15) << 14 | ccSel(c) << 11 | (single ? 1u : 2u) << 5);
   }
   void fmov(u32 d, u32 s, bool single) {
-    if (d == s) return;
+    if (d == s)
+      return;
     if (single || v9) {
       b32(fpop(0x34, single ? 0x01 : 0x02, d, 0, s));
       return;
@@ -404,7 +445,8 @@ struct SparcEmitter : Emitter {
       return;
     }
     b32(fpop(0x34, opfs, d, 0, a));
-    if (d != a) b32(fpop(0x34, 0x01, d + 1, 0, a + 1));
+    if (d != a)
+      b32(fpop(0x34, 0x01, d + 1, 0, a + 1));
   }
 
   void encode(const MInst& m, u8 st, i64 here) override {
@@ -445,8 +487,10 @@ struct SparcEmitter : Emitter {
     case MOVI: b32(f3i(2, d, 0x02, G0, m.imm)); break;
     case SETHI: b32(d << 25 | 4u << 22 | ((u32)m.imm & 0x3fffff)); break;
     case CMP:
-      if (m.nu == 2) b32(f3(2, G0, 0x14, d, a));
-      else b32(f3i(2, G0, 0x14, d, m.imm));
+      if (m.nu == 2)
+        b32(f3(2, G0, 0x14, d, a));
+      else
+        b32(f3i(2, G0, 0x14, d, m.imm));
       break;
     case ADDX: b32(f3i(2, d, 0x08, a, m.imm)); break;
     case SUBX: b32(f3i(2, d, 0x0c, a, m.imm)); break;
@@ -474,12 +518,14 @@ struct SparcEmitter : Emitter {
     }
     case MOVCC: {
       u32 c = (u32)m.imm;
-      if (d == a && d == b) break;
+      if (d == a && d == b)
+        break;
       if (d == a) {
         movcc(d, c ^ 8, b, false);
         break;
       }
-      if (d != b) b32(f3(2, d, 0x02, G0, b));
+      if (d != b)
+        b32(f3(2, d, 0x02, G0, b));
       movcc(d, c, a, false);
       break;
     }
@@ -487,7 +533,8 @@ struct SparcEmitter : Emitter {
       u32 c = (u32)m.imm & 0xff;
       bool s = m.imm & 0x100;
       u32 fd = fr(d), fa = fr(a), fb = fr(b);
-      if (fd == fa && fd == fb) break;
+      if (fd == fa && fd == fb)
+        break;
       if (fd == fa) {
         fmovcc(fd, c ^ 8, fb, s);
         break;
@@ -539,7 +586,8 @@ struct SparcEmitter : Emitter {
     // V8 needs an instruction between fcmp and the branch on its result
     case FCMP:
       b32(fpop(0x35, m.imm ? 0x51 : 0x52, 0, fr(d), fr(a)));
-      if (!v9) b32(NOP);
+      if (!v9)
+        b32(NOP);
       break;
     case FITO: b32(fpop(0x34, m.imm ? 0xc4 : 0xc8, fr(d), 0, fr(a))); break;
     case FXTO: b32(fpop(0x34, m.imm ? 0x84 : 0x88, fr(d), 0, fr(a))); break;
@@ -629,10 +677,12 @@ struct SparcEmitter : Emitter {
       if (m.op == P_CALL) {
         reloc(REL_WDISP30, RS_FUNC, m.sym);
         b32(1u << 30);
-      } else b32(f3i(2, O7, 0x38, d, 0));
+      } else
+        b32(f3i(2, O7, 0x38, d, 0));
       slotNop(m);
       // V8 aggregate results: the callee returns past unimp size
-      if (m.imm & CALL_AGG) b32((u32)m.imm & 0xfff);
+      if (m.imm & CALL_AGG)
+        b32((u32)m.imm & 0xfff);
       break;
     case P_RET: {
       i64 to = m.imm & RET_AGG ? 12 : 8;
@@ -664,13 +714,16 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, true); };
   o.startOff = o.text.n;
   i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
-  if (args) put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
+  if (args)
+    put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
   put(f3i(2, SP, 0x00, SP, -frame));
   o.relocs.push(Reloc{o.text.n, REL_WDISP30, RS_FUNC, mainIdx, 0});
   put(1u << 30);
   put(args ? f3i(2, O0 + 1, 0x00, SP, frame + argc + (v9 ? 8 : 4)) : NOP);  // add sp, argv, o1
-  if (mainTy == IT_I64 && !v9) put(f3(2, O0, 0x02, G0, O0 + 1));
-  if (mainTy == IT_VOID) put(f3i(2, O0, 0x02, G0, 0));
+  if (mainTy == IT_I64 && !v9)
+    put(f3(2, O0, 0x02, G0, O0 + 1));
+  if (mainTy == IT_VOID)
+    put(f3i(2, O0, 0x02, G0, 0));
   put(f3i(2, G1, 0x02, G0, 1));
   put(0x91d02000 | (v9 ? 0x6d : 0x10));
   o.startSize = o.text.n - o.startOff;
@@ -680,7 +733,8 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a = (u32)getN(&o.text[r.off], 4, true);
   if (r.kind == REL_WDISP30) {
     i64 d = (i64)(S - P);
-    if (v9 && (d < INT32_MIN || d > INT32_MAX)) fatal("call relocation out of range");
+    if (v9 && (d < INT32_MIN || d > INT32_MAX))
+      fatal("call relocation out of range");
     setN(&o.text[r.off], a | ((u32)(d >> 2) & 0x3fffffff), 4, true);
     return;
   }
@@ -688,7 +742,8 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   if (r.kind == REL_PC22_PC10) {
     // from the rd %pc before the sethi
     i64 d = (i64)(S - (P - 4));
-    if (d < INT32_MIN || d > INT32_MAX) fatal("data relocation out of range");
+    if (d < INT32_MIN || d > INT32_MAX)
+      fatal("data relocation out of range");
     v = (u64)d;
   }
   u32 b = (u32)getN(&o.text[r.off + 4], 4, true);
@@ -714,16 +769,22 @@ void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* SPARC::opName(u16 op) { return names[op]; }
 
 const char* SPARC::regName(u32 r, char* buf) {
-  if (r >= F0 && r < F0 + 16) snprintf(buf, 16, "%%f%u", 2 * (r - F0));
-  else if (r < 32) snprintf(buf, 16, "%%%c%u", "goli"[r / 8], r % 8);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r >= F0 && r < F0 + 16)
+    snprintf(buf, 16, "%%f%u", 2 * (r - F0));
+  else if (r < 32)
+    snprintf(buf, 16, "%%%c%u", "goli"[r / 8], r % 8);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 SPARC::symKind(u16 op) {
-  if (op == P_J || op == BICC || op == P_LAB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BICC || op == P_LAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

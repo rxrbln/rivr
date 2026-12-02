@@ -171,7 +171,8 @@ M68K::M68K() {
     } else {
       ri.calleeSaved.set(D0 + r);
       ri.calleeSaved.set(FP0 + r);
-      if (r < 7) ri.calleeSaved.set(A0 + r);
+      if (r < 7)
+        ri.calleeSaved.set(A0 + r);
     }
   }
   ri.scratch[RC_INT][0] = D6;
@@ -186,27 +187,34 @@ static const u32 retRegs[5] = {D0, D1, A0, FP0, FP1};
 
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   case P_ENTRY:
-    if (m.aux & B_A1) defs.push(A1);
+    if (m.aux & B_A1)
+      defs.push(A1);
     break;
   case P_CALL:
   case P_CALLR:
-    if (m.aux & B_A1) uses.push(A1);
-    for (u32 r : retRegs) defs.push(r);
+    if (m.aux & B_A1)
+      uses.push(A1);
+    for (u32 r : retRegs)
+      defs.push(r);
     defs.push(A1);
     clobber = true;
     break;
   case P_RET:
     for (u32 k = 0; k < 5; k++)
-      if (m.aux >> k & 1) uses.push(retRegs[k]);
+      if (m.aux >> k & 1)
+        uses.push(retRegs[k]);
     break;
   // the kernel preserves the registers but d0; clobbering is the safe choice
   case TRAP:
     uses.push(D0);
-    for (u32 k = 0; k < m.aux; k++) uses.push(k < 5 ? D0 + 1 + k : A0);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(k < 5 ? D0 + 1 + k : A0);
     defs.push(D0);
     clobber = true;
     break;
@@ -229,7 +237,8 @@ MInst M68K::spillStore(u32 reg, u32 slot) {
 }
 
 bool M68K::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -243,7 +252,8 @@ void M68K::finalize(MFunc& f) {
     for (MInst& m : b.insts)
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         for (u32 s : {D6, D7, A5, A6, FP6, FP7})
-          if (m.r[j] == s && !(m.flags & MF_DBG)) f.usedRegs.set(s);
+          if (m.r[j] == s && !(m.flags & MF_DBG))
+            f.usedRegs.set(s);
   i64 off = alignUp(f.outArgs, 4);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -268,23 +278,29 @@ void M68K::finalize(MFunc& f) {
       off += 12;
     }
   i64 F = off;
-  if (F > INT32_MAX - 0x1000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x1000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (u32 r : isaved) regs.set(r);
-    for (u32 r : fsaved) regs.set(r);
+    for (u32 r : isaved)
+      regs.set(r);
+    for (u32 r : fsaved)
+      regs.set(r);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG | MF_DATA;
     }
-  if (!F) return;
+  if (!F)
+    return;
   // a save of several registers is one instruction with an event per register
   auto cfi = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     out.push(save ? cfiSave(mP(P_CFI), dwarfReg(r), at - F - 4) : cfiRestore(mP(P_CFI), dwarfReg(r)));
@@ -298,14 +314,16 @@ void M68K::finalize(MFunc& f) {
     m.aux = imask;
     m.imm = ioff;
     pro.push(m);
-    for (u32 k = 0; k < isaved.n; k++) cfi(pro, isaved[k], ioff + 4 * k, true);
+    for (u32 k = 0; k < isaved.n; k++)
+      cfi(pro, isaved[k], ioff + 4 * k, true);
   }
   if (fsaved.n) {
     MInst m = mP(FMOVEM_ST);
     m.aux = fmask;
     m.imm = foff;
     pro.push(m);
-    for (u32 k = 0; k < fsaved.n; k++) cfi(pro, fsaved[k], foff + 12 * k, true);
+    for (u32 k = 0; k < fsaved.n; k++)
+      cfi(pro, fsaved[k], foff + 12 * k, true);
   }
   insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
     if (fsaved.n) {
@@ -313,7 +331,8 @@ void M68K::finalize(MFunc& f) {
       m.aux = fmask;
       m.imm = foff;
       epi.push(m);
-      for (u32 r : fsaved) cfi(epi, r, 0, false);
+      for (u32 r : fsaved)
+        cfi(epi, r, 0, false);
     }
     if (isaved.n == 1) {
       epi.push(cfiRestore(mLd(LD32, isaved[0], SP, ioff), dwarfReg(isaved[0])));
@@ -322,7 +341,8 @@ void M68K::finalize(MFunc& f) {
       m.aux = imask;
       m.imm = ioff;
       epi.push(m);
-      for (u32 r : isaved) cfi(epi, r, 0, false);
+      for (u32 r : isaved)
+        cfi(epi, r, 0, false);
     }
     epi.push(cfiDef(m2i(ADDI, SP, F), 4));
   });
@@ -353,14 +373,17 @@ struct M68kEmitter : Emitter {
   // Bcc.b (but not displacement 0 or -1, which select the longer forms), .w, .l; FBcc .w, .l
   u8 relax(const MInst& m, i64 dist) override {
     i64 d = dist - 2;
-    if (m.op == FBCC) return fits16(d) ? 0 : 1;
-    if (fits8(d) && d != 0 && d != -1) return 0;
+    if (m.op == FBCC)
+      return fits16(d) ? 0 : 1;
+    if (fits8(d) && d != 0 && d != -1)
+      return 0;
     return fits16(d) ? 1 : 2;
   }
   u32 funcAlign() override { return 2; }
   u32 codeAlign() override { return 2; }
   void nops(u32 bytes) override {
-    for (u32 k = 0; k < bytes; k += 2) b16(0x4E71);
+    for (u32 k = 0; k < bytes; k += 2)
+      b16(0x4E71);
   }
 
   static u32 reg(u32 r) { return r & 7; }
@@ -373,7 +396,8 @@ struct M68kEmitter : Emitter {
     if (m.flags & MF_DATA) {
       x.data = true;
       x.sym = m.sym;
-    } else x.base = (i32)m.r[at];
+    } else
+      x.base = (i32)m.r[at];
     if (m.index) {
       x.index = (i32)m.r[m.index];
       x.scale = m.shift;
@@ -382,11 +406,16 @@ struct M68kEmitter : Emitter {
   }
   // the mode and register field
   u32 ea(const Mem& x) {
-    if (x.data && pic) return 7u << 3 | 3;
-    if (x.data && x.index < 0) return 7u << 3 | 1;
-    if (x.index >= 0) return 6u << 3 | (x.data ? 0 : reg((u32)x.base));
-    if (!x.disp) return 2u << 3 | reg((u32)x.base);
-    if (fits16(x.disp)) return 5u << 3 | reg((u32)x.base);
+    if (x.data && pic)
+      return 7u << 3 | 3;
+    if (x.data && x.index < 0)
+      return 7u << 3 | 1;
+    if (x.index >= 0)
+      return 6u << 3 | (x.data ? 0 : reg((u32)x.base));
+    if (!x.disp)
+      return 2u << 3 | reg((u32)x.base);
+    if (fits16(x.disp))
+      return 5u << 3 | reg((u32)x.base);
     return 6u << 3 | reg((u32)x.base);
   }
   // the extension words: displacement, brief or full extension word
@@ -404,7 +433,8 @@ struct M68kEmitter : Emitter {
       return;
     }
     if (x.index < 0) {
-      if (!x.disp) return;
+      if (!x.disp)
+        return;
       if (fits16(x.disp)) {
         b16((u32)x.disp);
         return;
@@ -427,7 +457,8 @@ struct M68kEmitter : Emitter {
     if (x.data) {
       reloc(pic ? REL_PC32 : REL_ABS32, RS_DATA, x.sym, x.disp + (pic ? 2 : 0));
       b32(0);
-    } else b32((u32)x.disp);
+    } else
+      b32((u32)x.disp);
   }
   // the destination field of move: register and mode swapped
   static u32 dst(u32 f) { return (f & 7) << 9 | (f >> 3) << 6; }
@@ -485,7 +516,8 @@ struct M68kEmitter : Emitter {
   void addImm(u32 d, i64 v) {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
-    if (!s) return;
+    if (!s)
+      return;
     if (s >= 1 && s <= 8) {
       b16(0x5080 | (u32)(s & 7) << 9 | eaR(d));
       return;
@@ -511,7 +543,8 @@ struct M68kEmitter : Emitter {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
     if (isA(d)) {
-      if (!s) b16(0x91C8 | reg(d) << 9 | reg(d));  // suba.l An, An
+      if (!s)
+        b16(0x91C8 | reg(d) << 9 | reg(d));  // suba.l An, An
       else if (fits16(s)) {
         b16(0x307C | reg(d) << 9);
         b16(imm);
@@ -547,7 +580,8 @@ struct M68kEmitter : Emitter {
   void ffix(const MInst& m) {
     u32 d = m.r[0], b = m.r[2], t[5], nt = 0;
     for (u32 r = FP0; r < FP0 + 8 && nt < 5; r++)
-      if (r != d && r != b) t[nt++] = r;
+      if (r != d && r != b)
+        t[nt++] = r;
     Mem s, sa;
     s.base = sa.base = SP;
     s.disp = m.imm;
@@ -560,7 +594,7 @@ struct M68kEmitter : Emitter {
       for (u32 k = 5; k-- > 0;) {
         b16(0xF21F);
         b16(0x4800 | reg(t[k]) << 7);
-      }             // fmove.x (sp)+
+      }  // fmove.x (sp)+
       b16(0x201F);  // move.l (sp)+, d0
     };
     b16(0xF200 | ea(s));
@@ -576,7 +610,7 @@ struct M68kEmitter : Emitter {
     for (u32 k = 0; k < 5; k++) {
       b16(0xF227);
       b16(0x6800 | reg(t[k]) << 7);
-    }                                 // fmove.x -(sp)
+    }  // fmove.x -(sp)
     fgen(0x18, t[0], d);              // fabs: t = |q| 2^1074
     fimm(0x26, t[0], 0, 1074);        // fscale.l
     fgen(0x03, t[1], t[0]);           // fintrz: k
@@ -622,11 +656,13 @@ struct M68kEmitter : Emitter {
     // P / R below B: the exact quotient is the smaller magnitude, the exact
     // product the larger; above B the other way
     land(down1);
-    if (m.aux) fimm(0x22, t[1], 1, 0x3F800000);  // fadd.s #1.0
-    u32 build = fwd(0x6000);                     // bra.w
+    if (m.aux)
+      fimm(0x22, t[1], 1, 0x3F800000);  // fadd.s #1.0
+    u32 build = fwd(0x6000);            // bra.w
     land(up1);
     land(up2);
-    if (!m.aux) fimm(0x22, t[1], 1, 0x3F800000);
+    if (!m.aux)
+      fimm(0x22, t[1], 1, 0x3F800000);
     land(build);
     fimm(0x26, t[1], 0, (u32)-1074);  // fscale.l
     fgen(0x3A, FP0, d);               // ftst q: its sign
@@ -751,7 +787,8 @@ struct M68kEmitter : Emitter {
     case P_J: {
       u32 cc = m.op == P_J ? (u32)CT : (u32)m.imm;
       i64 dd = dest(m) - (here + 2);
-      if (st == 0) b16(0x6000 | cc << 8 | ((u32)dd & 0xff));
+      if (st == 0)
+        b16(0x6000 | cc << 8 | ((u32)dd & 0xff));
       else if (st == 1) {
         b16(0x6000 | cc << 8);
         b16((u32)dd);
@@ -790,7 +827,8 @@ struct M68kEmitter : Emitter {
       u32 sz = m.op == LD8U ? 0x1000 : 0x3000;
       // moveq #0 first, unless the address reads the register
       bool pre = !uses(x, d);
-      if (pre) b16(0x7000 | d << 9);
+      if (pre)
+        b16(0x7000 | d << 9);
       b16(sz | d << 9 | ea(x));
       ext(x);
       if (!pre) {
@@ -812,8 +850,10 @@ struct M68kEmitter : Emitter {
       }  // movea
       b16(sz | d << 9 | ea(x));
       ext(x);
-      if (m.op == LD8S) b16(0x49C0 | d);
-      else if (m.op == LD16S) b16(0x48C0 | d);
+      if (m.op == LD8S)
+        b16(0x49C0 | d);
+      else if (m.op == LD16S)
+        b16(0x48C0 | d);
       break;
     }
     case ST8:
@@ -839,8 +879,10 @@ struct M68kEmitter : Emitter {
       }  // clr
       static const u32 sz[] = {0x1000, 0x3000, 0x2000};
       b16(sz[k] | dst(ea(x)) | 0x3C);
-      if (k == 2) b32(v);
-      else b16(k ? v & 0xffff : v & 0xff);
+      if (k == 2)
+        b32(v);
+      else
+        b16(k ? v & 0xffff : v & 0xff);
       ext(x);
       break;
     }
@@ -865,8 +907,10 @@ struct M68kEmitter : Emitter {
     case FMOVEI:
       b16(0xF23C);
       b16(0x4000 | (m.aux ? 1u : 5u) << 10 | reg(d) << 7);
-      if (m.aux) b32((u32)m.imm);
-      else b64((u64)m.imm);
+      if (m.aux)
+        b32((u32)m.imm);
+      else
+        b64((u64)m.imm);
       break;
     case FADD: fgen(0x22, d, s); break;
     case FSUB: fgen(0x28, d, s); break;
@@ -877,7 +921,8 @@ struct M68kEmitter : Emitter {
     case FSQRT: fgen(0x04, d, a); break;
     case FINTRZ: fgen(0x03, d, a); break;
     case P_FMV:
-      if (d != a) fgen(0x00, d, a);
+      if (d != a)
+        fgen(0x00, d, a);
       break;
     case FRND: {
       Mem x = mem(m, 2);
@@ -945,7 +990,8 @@ struct M68kEmitter : Emitter {
       x.disp = m.imm;
       u32 list = 0;
       for (u32 k = 0; k < 8; k++)
-        if (m.aux >> k & 1) list |= 0x80u >> k;
+        if (m.aux >> k & 1)
+          list |= 0x80u >> k;
       b16(0xF200 | ea(x));
       b16((m.op == FMOVEM_ST ? 0xF000u : 0xD000u) | list);
       ext(x);
@@ -1023,8 +1069,10 @@ struct M68kEmitter : Emitter {
         b16((sub ? 0x5100u : 0x5000u) | (u32)((v < 0 ? -v : v) & 7) << 9 | sz << 6 | ea(x));
       } else {
         b16(op | sz << 6 | ea(x));
-        if (sz == 2) b32((u32)v);
-        else b16((u32)v & (sz ? 0xffff : 0xff));
+        if (sz == 2)
+          b32((u32)v);
+        else
+          b16((u32)v & (sz ? 0xffff : 0xff));
       }
       ext(x);
       break;
@@ -1043,7 +1091,8 @@ struct M68kEmitter : Emitter {
       break;
     }
     case P_MV:
-      if (d == a) break;
+      if (d == a)
+        break;
       b16((isA(d) ? 0x2040u : 0x2000u) | reg(d) << 9 | eaR(a));
       break;
     // pic: lea (bd, PC), into a data register through pea and a pop
@@ -1054,7 +1103,8 @@ struct M68kEmitter : Emitter {
         b16(0x0170);
         reloc(REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 2);
         b32(0);
-        if (!isA(d)) b16(0x201F | d << 9);
+        if (!isA(d))
+          b16(0x201F | d << 9);
         break;
       }
       b16(isA(d) ? 0x41F9 | reg(d) << 9 : 0x203C | d << 9);  // lea abs.l / move.l #
@@ -1102,10 +1152,12 @@ void M68K::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, 0});
   w(0);
   w(0);
-  if (mainTy == IT_I64) w(0x2001);   // move.l d1, d0
-  if (mainTy == IT_VOID) w(0x7000);  // moveq #0, d0
-  w(0x2200);                         // move.l d0, d1
-  w(0x7001);                         // moveq #1, d0: exit
+  if (mainTy == IT_I64)
+    w(0x2001);  // move.l d1, d0
+  if (mainTy == IT_VOID)
+    w(0x7000);  // moveq #0, d0
+  w(0x2200);    // move.l d0, d1
+  w(0x7001);    // moveq #1, d0: exit
   w(0x4E40);
   o.startSize = o.text.n - o.startOff;
 }
@@ -1123,18 +1175,26 @@ void M68K::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 const char* M68K::opName(u16 op) { return names[op]; }
 
 const char* M68K::regName(u32 r, char* buf) {
-  if (r < 8) snprintf(buf, 16, "d%u", r);
-  else if (r == SP) snprintf(buf, 16, "sp");
-  else if (r < 16) snprintf(buf, 16, "a%u", r - 8);
-  else if (r < 24) snprintf(buf, 16, "fp%u", r - 16);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r < 8)
+    snprintf(buf, 16, "d%u", r);
+  else if (r == SP)
+    snprintf(buf, 16, "sp");
+  else if (r < 16)
+    snprintf(buf, 16, "a%u", r - 8);
+  else if (r < 24)
+    snprintf(buf, 16, "fp%u", r - 16);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 M68K::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == FBCC || op == LEAB) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == BCC || op == FBCC || op == LEAB)
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

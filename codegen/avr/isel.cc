@@ -10,7 +10,8 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
   u8 cls(Inst* i) override {
-    if (isFloatTy(i->ty) || isVecTy(i->ty)) fatal("internal: no float or vector registers on avr");
+    if (isFloatTy(i->ty) || isVecTy(i->ty))
+      fatal("internal: no float or vector registers on avr");
     return RC_INT;
   }
 
@@ -43,8 +44,10 @@ struct Sel : ISel {
     }
   }
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a)) put(mI(dst, a->imm));
-    else put(mMV(dst, reg(a)));
+    if (isC(a))
+      put(mI(dst, a->imm));
+    else
+      put(mMV(dst, reg(a)));
   }
 
   // --- memory: a register base plus a displacement (Z, Y), a frame slot
@@ -67,7 +70,8 @@ struct Sel : ISel {
   void load(Inst* i) {
     MInst m;
     m.op = i->size == 1 ? (i->sign ? LD8S : LD8U) : LD16;
-    if (i->size > 2) fatal("internal: %u-byte load on avr", i->size);
+    if (i->size > 2)
+      fatal("internal: %u-byte load on avr", i->size);
     m.nd = 1;
     m.r[0] = v(i);
     addBase(m, i->args[0], i->size);
@@ -75,20 +79,23 @@ struct Sel : ISel {
   }
   void store(Inst* i) {
     Inst* val = i->args[1];
-    if (i->size > 2) fatal("internal: %u-byte store on avr", i->size);
+    if (i->size > 2)
+      fatal("internal: %u-byte store on avr", i->size);
     bool zero = isC(val) && !val->imm;
     u32 rv = zero ? 0 : reg(val);
     MInst m;
     m.op = zero ? (i->size == 1 ? STZ8 : STZ16) : i->size == 1 ? ST8
                                                                : ST16;
     addBase(m, i->args[0], i->size);
-    if (!zero) m.r[m.nd + m.nu++] = rv;
+    if (!zero)
+      m.r[m.nd + m.nu++] = rv;
     put(m);
   }
 
   // d = a op b in two-address form
   void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
-    if (commut && isC(a) && !isC(b)) std::swap(a, b);
+    if (commut && isC(a) && !isC(b))
+      std::swap(a, b);
     u32 rd = v(d);
     if (ri != OP_COUNT && isC(b)) {
       copyTo(rd, a);
@@ -106,7 +113,8 @@ struct Sel : ISel {
     if (isC(b)) {
       u32 s = (u32)b->imm & 15;
       copyTo(v(i), a);
-      if (s) put(m2i(ri[k], v(i), s));
+      if (s)
+        put(m2i(ri[k], v(i), s));
       return;
     }
     u32 rb = reg(b);
@@ -117,7 +125,8 @@ struct Sel : ISel {
   void extend(Inst* i) {
     u32 b = (u32)i->imm, d = v(i);
     copyTo(d, i->args[0]);
-    if (b >= 16) return;
+    if (b >= 16)
+      return;
     if (i->op == ::Op::ZExt) {
       put(b == 8 ? m2i(ZEXT8, d, 0) : m2i(ANDI, d, (1 << b) - 1));
       return;
@@ -161,9 +170,11 @@ struct Sel : ISel {
       if (isC(b) && !isC(a) && inc(b, op == ::Op::LeS)) {
         cc = op == ::Op::LeS ? CLT : CLO;
         plus = true;
-      } else swap = true;
+      } else
+        swap = true;
     }
-    if (swap) std::swap(a, b);
+    if (swap)
+      std::swap(a, b);
     MInst m;
     m.r[0] = reg(a);
     if (isC(b)) {
@@ -182,7 +193,8 @@ struct Sel : ISel {
     Inst* c = t->args[0];
     MInst j = mP(BCC);
     j.sym = t->tgt[0]->id;
-    if (folded[c->id]) j.imm = cmp(c);
+    if (folded[c->id])
+      j.imm = cmp(c);
     else {
       MInst m = mP(CMPI);
       m.nu = 1;
@@ -202,27 +214,33 @@ struct Sel : ISel {
   void call(Inst* i) {
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    if (g.argStack > mf.outArgs)
+      mf.outArgs = g.argStack;
     Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    for (u32 k = first; k < i->args.n; k++)
+      av.push(reg(i->args[k]));
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++) {
       const ArgLoc& l = g.locs[k];
-      if (l.stack) put(mSt(l.byte ? ST8 : ST16, Y, av[k], 1 + l.off));
+      if (l.stack)
+        put(mSt(l.byte ? ST8 : ST16, Y, av[k], 1 + l.off));
     }
     for (u32 k = 0; k < av.n; k++) {
       const ArgLoc& l = g.locs[k];
-      if (l.stack) continue;
+      if (l.stack)
+        continue;
       put(mMV(l.reg, av[k]));
       c.aux |= bit(l.reg);
     }
     if (first) {
       c.nu = 1;
       c.r[0] = tgt;
-    } else c.sym = (u32)i->imm;
+    } else
+      c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mMV(v(i), g.rets[0].reg));
+    if (i->ty != IT_VOID && i->users.n)
+      put(mMV(v(i), g.rets[0].reg));
   }
 
   void inst(Inst* i) override {
@@ -251,7 +269,8 @@ struct Sel : ISel {
       if (isC(b)) {
         copyTo(v(i), a);
         put(m2i(ADDI, v(i), (i64)(i16)(0 - b->imm)));
-      } else alu(SUB, OP_COUNT, i, a, b, false);
+      } else
+        alu(SUB, OP_COUNT, i, a, b, false);
       break;
     case ::Op::And: alu(AND, ANDI, i, a, b, true); break;
     case ::Op::Or: alu(OR, ORI, i, a, b, true); break;
@@ -285,7 +304,8 @@ struct Sel : ISel {
     case ::Op::SExt:
     case ::Op::ZExt: extend(i); break;
     case ::Op::Bswap:
-      if (i->imm != 16) fatal("internal: %lld-bit byte swap on avr", (long long)i->imm);
+      if (i->imm != 16)
+        fatal("internal: %lld-bit byte swap on avr", (long long)i->imm);
       copyTo(v(i), a);
       put(m2i(SWAPB, v(i), 0));
       break;
@@ -340,7 +360,8 @@ struct Sel : ISel {
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
-      if (!l.stack) e.aux |= bit(l.reg);
+      if (!l.stack)
+        e.aux |= bit(l.reg);
     put(e);
   }
 };

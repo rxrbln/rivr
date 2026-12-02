@@ -53,8 +53,10 @@ struct Promoter {
     } else if (u->op == Op::Store && u->args[0] == p && u->args[1] != p && !u->vol) {
       ty = u->args[1]->ty;
       size = u->size;
-    } else return false;
-    if (isVecTy(ty)) return false;
+    } else
+      return false;
+    if (isVecTy(ty))
+      return false;
     if (a.ty == IT_VOID) {
       a.ty = ty;
       a.size = size;
@@ -66,7 +68,8 @@ struct Promoter {
   // the scalar a parameter of g points to, if g only loads and stores it
   bool param(IRFunc* g, Inst* arg, Acc& a) {
     for (Inst* u : arg->users)
-      if (u->op != Op::DbgValue && !access(u, arg, a)) return false;
+      if (u->op != Op::DbgValue && !access(u, arg, a))
+        return false;
     return a.ty != IT_VOID;
   }
   // a caller's slot passed as argument k of call c: only loaded and stored
@@ -74,16 +77,21 @@ struct Promoter {
   // other argument of them
   bool slotArg(IRFunc* f, Inst* c, u32 k, const Acc& a) {
     Inst* s = c->args[k];
-    if (s->op != Op::Slot || f->slots[(u32)s->imm].size != a.size) return false;
+    if (s->op != Op::Slot || f->slots[(u32)s->imm].size != a.size)
+      return false;
     Acc ca = a;
     for (Block* b : f->blocks)
       for (Inst* x : b->insts) {
-        if (x->dead || x->op != Op::Slot || x->imm != s->imm) continue;
+        if (x->dead || x->op != Op::Slot || x->imm != s->imm)
+          continue;
         for (Inst* u : x->users) {
-          if (u->op == Op::DbgValue || access(u, x, ca)) continue;
-          if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x) return false;
+          if (u->op == Op::DbgValue || access(u, x, ca))
+            continue;
+          if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x)
+            return false;
           for (u32 j = 0; j < u->args.n; j++)
-            if (j != k && u->args[j] == x) return false;
+            if (j != k && u->args[j] == x)
+              return false;
         }
       }
     return true;
@@ -98,20 +106,24 @@ struct Promoter {
     for (IRFunc* f : M.funcs)
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Func) taken[(u32)i->imm] = 1;
+          if (!i->dead && i->op == Op::Func)
+            taken[(u32)i->imm] = 1;
     for (Global& gl : M.globals)
       for (GlobalRef& r : gl.refs)
-        if (r.func) taken[r.index] = 1;
+        if (r.func)
+          taken[r.index] = 1;
     // the calls of each function, with their callers
     Vec<Vec<Site>> calls;
     calls.resize(nf);
     for (IRFunc* f : M.funcs)
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call) calls[(u32)i->imm].push(Site{i, f});
+          if (!i->dead && i->op == Op::Call)
+            calls[(u32)i->imm].push(Site{i, f});
     bool any = false;
     for (IRFunc* g : M.funcs) {
-      if (g->exported || taken[g->index] || g->sret || !calls[g->index].n) continue;
+      if (g->exported || taken[g->index] || g->sret || !calls[g->index].n)
+        continue;
       any |= promote(g, calls[g->index]);
     }
     return any;
@@ -128,37 +140,50 @@ struct Promoter {
     args.fill(nullptr);
     for (Block* b : g->blocks)
       for (Inst* i : b->insts) {
-        if (i->dead) continue;
-        if (i->op == Op::Arg) args[(u32)i->imm] = i;
-        if (i->op == Op::Ret) rets.push(i);
+        if (i->dead)
+          continue;
+        if (i->op == Op::Arg)
+          args[(u32)i->imm] = i;
+        if (i->op == Op::Ret)
+          rets.push(i);
       }
-    if (!rets.n) return false;
+    if (!rets.n)
+      return false;
     u32 old = rets[0]->args.n;
     for (Inst* r : rets)
-      if (r->args.n != old) return false;
+      if (r->args.n != old)
+        return false;
     Vec<u32> ks;
     Vec<Acc> accs;
     for (u32 k = 0; k < g->nparams; k++) {
       Acc a;
-      if (!args[k] || g->paramTy[k] != IT_W || !param(g, args[k], a)) continue;
+      if (!args[k] || g->paramTy[k] != IT_W || !param(g, args[k], a))
+        continue;
       bool ok = true;
-      for (const Site& c : cs) ok &= c.c->args.n == g->nparams && slotArg(c.f, c.c, k, a);
+      for (const Site& c : cs)
+        ok &= c.c->args.n == g->nparams && slotArg(c.f, c.c, k, a);
       if (ok) {
         ks.push(k);
         accs.push(a);
       }
     }
-    if (!ks.n) return false;
+    if (!ks.n)
+      return false;
     // the new signature: the parameters' pieces, the old and new results
     // (several each in its register, or none of it)
     Vec<AbiArg> ps;
-    for (u32 k = 0; k < g->nparams; k++) ps.add().ty = g->paramTy[k];
-    for (u32 j = 0; j < ks.n; j++) ps[ks[j]].ty = accs[j].ty;
+    for (u32 k = 0; k < g->nparams; k++)
+      ps.add().ty = g->paramTy[k];
+    for (u32 j = 0; j < ks.n; j++)
+      ps[ks[j]].ty = accs[j].ty;
     Vec<u8> rts;
-    for (Inst* x : rets[0]->args) rts.push(x->ty);
-    for (const Acc& a : accs) rts.push(a.ty);
+    for (Inst* x : rets[0]->args)
+      rts.push(x->ty);
+    for (const Acc& a : accs)
+      rts.push(a.ty);
     AbiArg r;
-    if (rts.n == 1) r.ty = rts[0];
+    if (rts.n == 1)
+      r.ty = rts[0];
     else {
       r.multi = true;
       for (u8 t : rts) {
@@ -170,23 +195,28 @@ struct Promoter {
     }
     AbiSig sig;
     abiSignature(M, ps, r, sig);
-    if (sig.sret || sig.ret.pieces.n != rts.n) return false;
+    if (sig.sret || sig.ret.pieces.n != rts.n)
+      return false;
     for (u32 j = 0; j < rts.n; j++)
-      if (sig.ret.pieces[j].ty != rts[j]) return false;
+      if (sig.ret.pieces[j].ty != rts[j])
+        return false;
     // the function: each value into a local slot its accesses use, every
     // return also giving the slots' values
     Block* entry = g->blocks[0];
     u32 at = 0;
-    while (at < entry->insts.n && entry->insts[at]->op == Op::Arg) at++;
+    while (at < entry->insts.n && entry->insts[at]->op == Op::Arg)
+      at++;
     Vec<Inst*> slots;
     for (u32 j = 0; j < ks.n; j++) {
       Inst* a = args[ks[j]];
       for (u32 q = a->users.n; q-- > 0;) {
         Inst* u = a->users[q];
-        if (u->op != Op::DbgValue) continue;
+        if (u->op != Op::DbgValue)
+          continue;
         // a marker of the pointer: unavailable now
         for (Inst* x : u->args)
-          if (x != a) removeUser(x, u);
+          if (x != a)
+            removeUser(x, u);
         removeUser(a, u);
         u->args.clear();
       }
@@ -207,7 +237,8 @@ struct Promoter {
     for (Inst* ret : rets) {
       Block* b = ret->bb;
       u32 ri = 0;
-      while (b->insts[ri] != ret) ri++;
+      while (b->insts[ri] != ret)
+        ri++;
       for (u32 j = 0; j < ks.n; j++) {
         Inst* l = make(g, b, Op::Load, accs[j].ty, ret->loc);
         l->size = accs[j].size;
@@ -221,9 +252,12 @@ struct Promoter {
     g->abi.locs.clear();
     g->abi.rets.clear();
     g->abi.locFirst.clear();
-    for (ArgLoc& l : sig.locs) g->abi.locs.push(l);
-    for (ArgLoc& l : sig.rets) g->abi.rets.push(l);
-    for (u32 x : sig.locFirst) g->abi.locFirst.push(x);
+    for (ArgLoc& l : sig.locs)
+      g->abi.locs.push(l);
+    for (ArgLoc& l : sig.rets)
+      g->abi.rets.push(l);
+    for (u32 x : sig.locFirst)
+      g->abi.locFirst.push(x);
     g->abi.argStack = sig.argStack;
     // the calls: the value loaded before, the results stored after (the
     // result pieces right after the call)
@@ -232,9 +266,11 @@ struct Promoter {
       IRFunc* f = site.f;
       Block* b = c->bb;
       u32 ci = 0;
-      while (b->insts[ci] != c) ci++;
+      while (b->insts[ci] != c)
+        ci++;
       u32 after = ci + 1;
-      while (after < b->insts.n && b->insts[after]->op == Op::CallRes) after++;
+      while (after < b->insts.n && b->insts[after]->op == Op::CallRes)
+        after++;
       Vec<Inst*> addrs;
       for (u32 j = 0; j < ks.n; j++) {
         Inst* s = c->args[ks[j]];
@@ -276,5 +312,6 @@ struct Promoter {
 void promoteArgs(IRModule& m) {
   Promoter p(m);
   if (p.run())
-    for (IRFunc* f : m.funcs) irCleanup(f);
+    for (IRFunc* f : m.funcs)
+      irCleanup(f);
 }

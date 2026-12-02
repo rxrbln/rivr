@@ -29,9 +29,11 @@ struct State {
   u32 errors = 0, warnings = 0, limit = 20;
 
   void setup() {
-    if (init) return;
+    if (init)
+      return;
     init = true;
-    for (u32 i = 0; i < W_COUNT; i++) on[i] = warnInfo[i].on;
+    for (u32 i = 0; i < W_COUNT; i++)
+      on[i] = warnInfo[i].on;
     const char* term = getenv("TERM");
     color = isatty(2) && !getenv("NO_COLOR") && !(term && std::string(term) == "dumb");
   }
@@ -42,22 +44,29 @@ const char* esc(const char* c) { return st.color ? c : ""; }
 void report(const char* kind, const char* color, Loc l, const char* flag, const char* fmt, va_list ap) {
   st.setup();
   bool src = l.file < srcFiles.n;
-  if (src) fprintf(stderr, "%s%s:%u:%u: ", esc("\033[1m"), srcFiles[l.file].name, l.line, l.col);
-  else fprintf(stderr, "%srivr: ", esc("\033[1m"));
+  if (src)
+    fprintf(stderr, "%s%s:%u:%u: ", esc("\033[1m"), srcFiles[l.file].name, l.line, l.col);
+  else
+    fprintf(stderr, "%srivr: ", esc("\033[1m"));
   fprintf(stderr, "%s%s:%s%s ", esc(color), kind, esc("\033[0m"), esc("\033[1m"));
   vfprintf(stderr, fmt, ap);
-  if (flag) fprintf(stderr, " [%s]", flag);
+  if (flag)
+    fprintf(stderr, " [%s]", flag);
   fprintf(stderr, "%s\n", esc("\033[0m"));
-  if (!src) return;
+  if (!src)
+    return;
   SrcFile& f = srcFiles[l.file];
   const char *p = f.text, *end = f.text + f.len;
   for (u32 line = 1; line < l.line && p < end; p++)
-    if (*p == '\n') line++;
+    if (*p == '\n')
+      line++;
   const char* e = p;
-  while (e < end && *e != '\n') e++;
+  while (e < end && *e != '\n')
+    e++;
   fprintf(stderr, "  %.*s\n  ", (int)(e - p), p);
   // keep tabs so the caret lines up with the source line
-  for (u32 c = 1; c < l.col && p + c - 1 < e; c++) fputc(p[c - 1] == '\t' ? '\t' : ' ', stderr);
+  for (u32 c = 1; c < l.col && p + c - 1 < e; c++)
+    fputc(p[c - 1] == '\t' ? '\t' : ' ', stderr);
   fprintf(stderr, "%s^%s\n", esc("\033[1;32m"), esc("\033[0m"));
 }
 
@@ -88,7 +97,8 @@ bool warnEnabled(Warn w) {
 }
 
 void warnAt(Warn w, Loc l, const char* fmt, ...) {
-  if (!warnEnabled(w)) return;
+  if (!warnEnabled(w))
+    return;
   char flag[64];
   va_list ap;
   va_start(ap, fmt);
@@ -126,10 +136,12 @@ bool diagOption(const std::string& opt) {
     return true;
   }
   if (opt == "-Wall") {
-    for (u32 i = 0; i < W_COUNT; i++) st.on[i] = true;
+    for (u32 i = 0; i < W_COUNT; i++)
+      st.on[i] = true;
     return true;
   }
-  if (opt.size() < 3 || opt[0] != '-' || opt[1] != 'W') return false;
+  if (opt.size() < 3 || opt[0] != '-' || opt[1] != 'W')
+    return false;
   bool on = true;
   std::string name = opt.substr(2);
   if (name.size() > 3 && name.substr(0, 3) == "no-") {
@@ -148,7 +160,8 @@ void setErrorLimit(u32 n) { st.limit = n; }
 u32 errorCount() { return st.errors; }
 
 void exitOnErrors() {
-  if (!st.errors) return;
+  if (!st.errors)
+    return;
   fprintf(stderr, "%u error%s generated.\n", st.errors, st.errors == 1 ? "" : "s");
   exit(1);
 }

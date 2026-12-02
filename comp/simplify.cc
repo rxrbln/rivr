@@ -27,36 +27,46 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     return true;
   }
   // float identities do not hold for NaN and signed zeros
-  if (isFloatTy(a->ty) || isWideTy(a->ty)) return false;
+  if (isFloatTy(a->ty) || isWideTy(a->ty))
+    return false;
   Inst* v = nullptr;
   switch (op) {
   case Op::Add:
   case Op::Or:
   case Op::Xor:
-    if (isK(b, 0)) v = a;
-    else if (isK(a, 0)) v = b;
+    if (isK(b, 0))
+      v = a;
+    else if (isK(a, 0))
+      v = b;
     break;
   case Op::Sub:
   case Op::Shl:
   case Op::ShrL:
   case Op::ShrA:
-    if (isK(b, 0)) v = a;
+    if (isK(b, 0))
+      v = a;
     break;
   case Op::Mul:
-    if (isK(b, 1)) v = a;
-    else if (isK(a, 1)) v = b;
+    if (isK(b, 1))
+      v = a;
+    else if (isK(a, 1))
+      v = b;
     break;
   case Op::DivS:
   case Op::DivU:
-    if (isK(b, 1)) v = a;
+    if (isK(b, 1))
+      v = a;
     break;
   case Op::And:
-    if (isK(b, -1) || a == b) v = a;
-    else if (isK(a, -1)) v = b;
+    if (isK(b, -1) || a == b)
+      v = a;
+    else if (isK(a, -1))
+      v = b;
     break;
   default: break;
   }
-  if (op == Op::Or && a == b) v = a;
+  if (op == Op::Or && a == b)
+    v = a;
   if (v) {
     s.value = v;
     return true;
@@ -82,21 +92,29 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
 
 // (x op c1) op c2 is x op (c1 op c2) for an associative and commutative op
 bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
-  if (op != Op::Add && op != Op::Mul && op != Op::And && op != Op::Or && op != Op::Xor) return false;
-  if (isC(a)) std::swap(a, b);
-  if (!isC(b) || isC(a) || a->op != op || a->ty != IT_W) return false;
+  if (op != Op::Add && op != Op::Mul && op != Op::And && op != Op::Or && op != Op::Xor)
+    return false;
+  if (isC(a))
+    std::swap(a, b);
+  if (!isC(b) || isC(a) || a->op != op || a->ty != IT_W)
+    return false;
   Inst *y = a->args[0], *c = a->args[1];
-  if (isC(y)) std::swap(y, c);
-  if (!isC(c) || isC(y)) return false;
+  if (isC(y))
+    std::swap(y, c);
+  if (!isC(c) || isC(y))
+    return false;
   x = y;
   return foldBinary(op, IT_W, c->imm, b->imm, wordBits, k);
 }
 
 bool numberable(Inst* i) {
-  if (i->dead || i->args.n > 2) return false;
+  if (i->dead || i->args.n > 2)
+    return false;
   Op o = i->op;
-  if (o == Op::Const || o == Op::Slot || o == Op::Global || o == Op::Func) return true;
-  if (!i->args.n) return false;
+  if (o == Op::Const || o == Op::Slot || o == Op::Global || o == Op::Func)
+    return true;
+  if (!i->args.n)
+    return false;
   return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::FConv) || o == Op::Ext64 ||
          o == Op::Trunc64 || o == Op::MulHU;
 }
@@ -122,7 +140,8 @@ bool commutative(Op o) {
 
 // constant operands compare by value, others by identity
 static bool sameArg(Inst* a, Inst* b) {
-  if (a == b) return true;
+  if (a == b)
+    return true;
   return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
 }
 static u64 argKey(Inst* a) {
@@ -131,9 +150,11 @@ static u64 argKey(Inst* a) {
 
 u64 valueHash(Inst* i) {
   u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
-  if (!i->args.n) return h;
+  if (!i->args.n)
+    return h;
   u64 a0 = argKey(i->args[0]), a1 = i->args.n > 1 ? argKey(i->args[1]) : 0;
-  if (commutative(i->op) && a1 < a0) std::swap(a0, a1);
+  if (commutative(i->op) && a1 < a0)
+    std::swap(a0, a1);
   return h ^ a0 ^ (a1 * 31);
 }
 
@@ -141,8 +162,11 @@ bool valueEqual(Inst* x, Inst* y) {
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
       x->args.n != y->args.n)
     return false;
-  if (!x->args.n) return true;
-  if (x->args.n == 1) return sameArg(x->args[0], y->args[0]);
-  if (sameArg(x->args[0], y->args[0]) && sameArg(x->args[1], y->args[1])) return true;
+  if (!x->args.n)
+    return true;
+  if (x->args.n == 1)
+    return sameArg(x->args[0], y->args[0]);
+  if (sameArg(x->args[0], y->args[0]) && sameArg(x->args[1], y->args[1]))
+    return true;
   return commutative(x->op) && sameArg(x->args[0], y->args[1]) && sameArg(x->args[1], y->args[0]);
 }

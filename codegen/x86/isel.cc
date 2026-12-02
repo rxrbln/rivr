@@ -72,8 +72,10 @@ struct Sel : ISel {
   bool x87(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_X87 : isX87(r); }
   MInst mov(u32 d, u32 s) {
     MInst m = mMV(d, s);
-    if (x87(d)) m.op = P_XMV;
-    else if (fp(d)) m.op = P_FMV;
+    if (x87(d))
+      m.op = P_XMV;
+    else if (fp(d))
+      m.op = P_FMV;
     return m;
   }
   static MInst sse(u16 op, u32 d, u32 b, u32 prec) {
@@ -110,19 +112,23 @@ struct Sel : ISel {
   }
 
   static u32 argBit(u32 r) {
-    if (r >= XMM0) return 1u << (8 + r - XMM0);
+    if (r >= XMM0)
+      return 1u << (8 + r - XMM0);
     for (u32 k = 0; k < 6; k++)
-      if (argRegs[k] == r) return 1u << k;
+      if (argRegs[k] == r)
+        return 1u << k;
     return 0;
   }
   static u32 argReg(const ArgLoc& l) { return l.fp ? XMM0 + l.reg : argRegs[l.reg]; }
   // results in rax, rdx and xmm0, xmm1; P_RET and P_CALL aux bits 1, 4 and 2, 8
   u32 retReg(const ArgLoc& l) {
-    if (m32) return l.fp ? (u32)FP0 : retRegs32[l.reg];
+    if (m32)
+      return l.fp ? (u32)FP0 : retRegs32[l.reg];
     return l.fp ? XMM0 + l.reg : retRegs[l.reg];
   }
   u32 retBit(const ArgLoc& l) {
-    if (m32) return l.fp ? RET_X87 : 1u << l.reg;
+    if (m32)
+      return l.fp ? RET_X87 : 1u << l.reg;
     return l.fp ? 2u << (2 * l.reg) : 1u << (2 * l.reg);
   }
 
@@ -130,9 +136,11 @@ struct Sel : ISel {
   // i386: a byte value in eax-ebx (RegInfo::sub[1]), a copy of r unless
   // it is the vreg new
   u32 byteReg(u32 r, bool fresh = false) {
-    if (!m32) return r;
+    if (!m32)
+      return r;
     u32 b = fresh ? r : newV();
-    if (!fresh) put(mMV(b, r));
+    if (!fresh)
+      put(mMV(b, r));
     mf.restrict(b, 1);
     return b;
   }
@@ -149,7 +157,8 @@ struct Sel : ISel {
 
   // d = a op [m] for the folded load b
   bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
-    if (!memLoad(b)) return false;
+    if (!memLoad(b))
+      return false;
     u32 ra = reg(a);
     MInst m = sse((u16)op, v(d), 0, p);
     memAt(m, b, 2);
@@ -163,8 +172,10 @@ struct Sel : ISel {
     c.nu = 2;
     c.r[0] = reg(x);
     c.aux = p;
-    if (memLoad(y)) memAt(c, y, 1);
-    else c.r[1] = reg(y);
+    if (memLoad(y))
+      memAt(c, y, 1);
+    else
+      c.r[1] = reg(y);
     put(c);
   }
 
@@ -172,7 +183,8 @@ struct Sel : ISel {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 p = fprec(a->ty);
-    if (m32 && fop32(i)) return;
+    if (m32 && fop32(i))
+      return;
     switch (i->op) {
     case ::Op::FAdd:
     case ::Op::FSub:
@@ -184,8 +196,10 @@ struct Sel : ISel {
       if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
           (realUsers(a) > 1 || a->bb != i->bb))
         std::swap(a, b);
-      if (memLoad(a)) std::swap(a, b);
-      if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p)) break;
+      if (memLoad(a))
+        std::swap(a, b);
+      if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p))
+        break;
       u32 ra = reg(a), rb = reg(b);
       put(mov(v(i), ra));
       put(sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p));
@@ -205,7 +219,8 @@ struct Sel : ISel {
     // minsd and maxsd keep the destination where it is less (greater)
     case ::Op::FMin:
     case ::Op::FMax: {
-      if (fmem(i->op == ::Op::FMin ? FMINM : FMAXM, i, a, b, p)) break;
+      if (fmem(i->op == ::Op::FMin ? FMINM : FMAXM, i, a, b, p))
+        break;
       u32 ra = reg(a), rb = reg(b);
       put(mov(v(i), ra));
       put(sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p));
@@ -239,7 +254,8 @@ struct Sel : ISel {
     }
     case ::Op::FEq:
     case ::Op::FNe: {
-      if (memLoad(a)) std::swap(a, b);
+      if (memLoad(a))
+        std::swap(a, b);
       ucomi(a, b, p);
       bool eq = i->op == ::Op::FEq;
       u32 x = flag(eq ? CE : CNE), y = flag(eq ? CNP : CP);
@@ -341,16 +357,20 @@ struct Sel : ISel {
       vcopy(dst, reg(a));
       return;
     }
-    if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
-    else if (isC(a)) put(mRI(dst, a->imm));
-    else put(mov(dst, reg(a)));
+    if (isC(a) && isFloatTy(a->ty))
+      fconst(dst, a);
+    else if (isC(a))
+      put(mRI(dst, a->imm));
+    else
+      put(mov(dst, reg(a)));
   }
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits32(i->imm); }
 
   // d = a op b in two-address form
   void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
-    if (commut && cImm(a) && !cImm(b)) std::swap(a, b);
+    if (commut && cImm(a) && !cImm(b))
+      std::swap(a, b);
     u32 ra = reg(a);
     if (ri != OP_COUNT && cImm(b)) {
       put(mMV(v(d), ra));
@@ -380,8 +400,10 @@ struct Sel : ISel {
       MInst m = mP(cImm(b) ? CMPMI : CMPMR);
       m.msize = c->imm == 32 || m32 ? 4 : 8;
       m.nu = 1;
-      if (cImm(b)) m.aux = (u32)b->imm;
-      else m.r[m.nu++] = reg(b);
+      if (cImm(b))
+        m.aux = (u32)b->imm;
+      else
+        m.r[m.nu++] = reg(b);
       memAt(m, a, 0);
       put(m);
       return;
@@ -426,9 +448,11 @@ struct Sel : ISel {
   // a scalar access: a global plus a displacement is RIP relative, without
   // a base register (MF_DATA); false for other addresses
   bool dataAddr(Inst* a, MInst& m, u32 size) {
-    if (pcb) return false;
+    if (pcb)
+      return false;
     Addr r = address(a, size);
-    if (r.index || !r.base || r.base->op != ::Op::Global) return false;
+    if (r.index || !r.base || r.base->op != ::Op::Global)
+      return false;
     m.flags = MF_DATA;
     m.sym = (u32)r.base->imm;
     m.imm = r.disp;
@@ -447,7 +471,8 @@ struct Sel : ISel {
       m.r[baseIdx] = reg(r.base);
     }
     m.imm = r.disp;
-    if (!r.index) return;
+    if (!r.index)
+      return;
     u32 x = m.nd + m.nu++;
     m.r[x] = reg(r.index);
     m.base = (u8)baseIdx;
@@ -465,7 +490,8 @@ struct Sel : ISel {
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (isFloatTy(l->ty)) {
-      if (l->ty != IT_F32 && l->ty != IT_F64) return false;
+      if (l->ty != IT_F32 && l->ty != IT_F64)
+        return false;
       // x87: fadd, fmul, fsub(r), fdiv(r) with a memory operand
       if (!sseF(l->ty))
         return (u->op == ::Op::FAdd || u->op == ::Op::FMul || u->op == ::Op::FSub || u->op == ::Op::FDiv) &&
@@ -485,15 +511,19 @@ struct Sel : ISel {
       }
     }
     u32 W = M.wordBits / 8;
-    if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W) return false;
-    if (isCmp(u->op)) return l->size == W || u->imm == 32;
-    if (l->size == 4 && W == 8 && !low32(u)) return false;
+    if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
+      return false;
+    if (isCmp(u->op))
+      return l->size == W || u->imm == 32;
+    if (l->size == 4 && W == 8 && !low32(u))
+      return false;
     Inst* x = a == l ? b : a;
     switch (u->op) {
     // a sum the lea of two registers would compute, not one with a scaled
     // index or a displacement, and only without a copy (ISel::dies)
     case ::Op::Add: {
-      if (isC(x) || x->op == ::Op::Slot || !dies(x, u)) return false;
+      if (isC(x) || x->op == ::Op::Slot || !dies(x, u))
+        return false;
       Addr r = address(u, 8);
       return !r.index || (!r.shift && !r.disp && r.slot < 0);
     }
@@ -509,7 +539,8 @@ struct Sel : ISel {
   // counts; RIP relative globals have none, the operands after it move up
   void memAt(MInst& m, Inst* l, u32 k) {
     if (dataAddr(l->args[0], m, l->size)) {
-      for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++) m.r[j] = m.r[j + 1];
+      for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++)
+        m.r[j] = m.r[j + 1];
       m.nu--;
       return;
     }
@@ -517,8 +548,10 @@ struct Sel : ISel {
   }
   // d = a op [m], b the folded load (after commuting), false without one
   bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
-    if (commut && memLoad(a)) std::swap(a, b);
-    if (!memLoad(b)) return false;
+    if (commut && memLoad(a))
+      std::swap(a, b);
+    if (!memLoad(b))
+      return false;
     u32 ra = reg(a);
     MInst m = m2(op, v(d), 0);
     m.aux = b->size == 4;
@@ -533,9 +566,12 @@ struct Sel : ISel {
     bool imm = isC(x) && (s->size < 8 || fits32(x->imm));
     MInst m = rmwInst(s, u, imm);
     m.nu = 1;
-    if (!imm) m.r[m.nu] = reg(x);
-    if (!imm && s->size == 1) m.r[m.nu] = byteReg(m.r[m.nu]);
-    if (!imm) m.nu++;
+    if (!imm)
+      m.r[m.nu] = reg(x);
+    if (!imm && s->size == 1)
+      m.r[m.nu] = byteReg(m.r[m.nu]);
+    if (!imm)
+      m.nu++;
     memAt(m, rmwLoad(u), 0);
     put(m);
   }
@@ -554,8 +590,10 @@ struct Sel : ISel {
       m.op = XLD;
       m.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
     }
-    if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
-    else addrMode(i->args[0], m, 1, i->size);
+    if (dataAddr(i->args[0], m, i->size))
+      m.nu = 0;
+    else
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
@@ -584,8 +622,10 @@ struct Sel : ISel {
       m.op = STI32;
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
-      else addrMode(i->args[0], m, 0, i->size);
+      if (dataAddr(i->args[0], m, i->size))
+        m.nu = 0;
+      else
+        addrMode(i->args[0], m, 0, i->size);
       put(m);
       if (val->ty == IT_F64) {
         m.aux = (u32)((u64)val->imm >> 32);
@@ -600,13 +640,16 @@ struct Sel : ISel {
       m.op = imms[k];
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size)) m.nu = 0;
-      else addrMode(i->args[0], m, 0, i->size);
+      if (dataAddr(i->args[0], m, i->size))
+        m.nu = 0;
+      else
+        addrMode(i->args[0], m, 0, i->size);
       put(m);
       return;
     }
     u32 rv = reg(val);
-    if (i->size == 1 && !f) rv = byteReg(rv);
+    if (i->size == 1 && !f)
+      rv = byteReg(rv);
     if (dataAddr(i->args[0], m, i->size)) {
       m.r[0] = rv;
       m.nu = 1;
@@ -621,8 +664,10 @@ struct Sel : ISel {
   void divide(Inst* i, bool sign, bool rem) {
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]);
     put(mMV(RAX, ra));
-    if (sign) put(mP(CQO));
-    else put(mRI(RDX, 0));
+    if (sign)
+      put(mP(CQO));
+    else
+      put(mRI(RDX, 0));
     MInst d = mP(sign ? IDIV : DIV);
     d.nu = 1;
     d.r[0] = rb;
@@ -635,13 +680,16 @@ struct Sel : ISel {
     // an indirect call's target comes first
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    for (u32 k = first; k < i->args.n; k++)
+      av.push(reg(i->args[k]));
     const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    if (g.argStack > mf.outArgs)
+      mf.outArgs = g.argStack;
     endVec();
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++) {
-      if (!al[k].stack) continue;
+      if (!al[k].stack)
+        continue;
       MInst s = mSt(m32 ? ST32 : ST64, RSP, av[k], al[k].off);
       if (fp(av[k])) {
         s.op = STF;
@@ -661,15 +709,19 @@ struct Sel : ISel {
     if (first) {
       c.nu = 1;
       c.r[0] = tgt;
-    } else c.sym = (u32)i->imm;
+    } else
+      c.sym = (u32)i->imm;
     // i386: a float result is on the x87 stack, the callee may pop the
     // hidden result pointer
     if (m32)
-      for (const ArgLoc& l : g.rets) c.aux |= l.fp ? RET_X87 : 0;
+      for (const ArgLoc& l : g.rets)
+        c.aux |= l.fp ? RET_X87 : 0;
     put(c);
-    if (m32 && g.pop) put(m2i(SUBI, RSP, g.pop));
+    if (m32 && g.pop)
+      put(m2i(SUBI, RSP, g.pop));
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) retCopy(v(i), g.rets[0], i->ty);
+    if (i->ty != IT_VOID && i->users.n)
+      retCopy(v(i), g.rets[0], i->ty);
   }
   // d = result l of type ty
   void retCopy(u32 d, const ArgLoc& l, u8 ty) {
@@ -707,24 +759,30 @@ struct Sel : ISel {
   void syscall(Inst* i) {
     static const u32 sysRegs[6] = {RDI, RSI, RDX, R10, R8, R9}, sysRegs32[6] = {RBX, RCX, RDX, RSI, RDI, RBP};
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
+    for (Inst* a : i->args)
+      av.push(reg(a));
     if (m32) {
       put(mMV(RAX, av[0]));
-      for (u32 k = 1; k < av.n; k++) put(mMV(sysRegs32[k - 1], av[k]));
+      for (u32 k = 1; k < av.n; k++)
+        put(mMV(sysRegs32[k - 1], av[k]));
       MInst c = mP(INT80);
       c.aux = av.n - 1;
       put(c);
-      if (i->users.n) put(mMV(v(i), RAX));
+      if (i->users.n)
+        put(mMV(v(i), RAX));
       return;
     }
     put(mMV(RAX, av[0]));
     for (u32 k = 1; k < av.n; k++)
-      if (k != 4) put(mMV(sysRegs[k - 1], av[k]));
-    if (av.n > 4) put(mMV(R10, av[4]));
+      if (k != 4)
+        put(mMV(sysRegs[k - 1], av[k]));
+    if (av.n > 4)
+      put(mMV(R10, av[4]));
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n) put(mMV(v(i), RAX));
+    if (i->users.n)
+      put(mMV(v(i), RAX));
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
@@ -807,7 +865,8 @@ struct Sel : ISel {
   ::Op ext32() override { return m32 ? ::Op::Const : ::Op::ZExt; }
   bool short32() override { return !m32; }
   bool copy32(MInst& m) override {
-    if (m.op != P_MV) return false;
+    if (m.op != P_MV)
+      return false;
     m.aux = 1;
     return true;
   }
@@ -853,7 +912,8 @@ struct Sel : ISel {
   bool evex() const { return unit & EXT_AVX512; }
   bool mmx() const { return unit & (EXT_MMX | EXT_3DNOW); }
   u32 vaux() const {
-    if (evex()) return X_EVEX | lane << X_LANE | (lane == 3 ? (u32)X_W : 0u);
+    if (evex())
+      return X_EVEX | lane << X_LANE | (lane == 3 ? (u32)X_W : 0u);
     return avx() ? (u32)X_VEX : vex() ? X_VEX | X_V128
                             : mmx()   ? (u32)X_MMX
                                       : 0u;
@@ -868,9 +928,12 @@ struct Sel : ISel {
   // values are never live across a call, so none is lost
   bool vecUsed = false;
   void endVec() {
-    if (!vecUsed) return;
-    if (avx() || evex()) put(mP(VZEROUPPER));
-    else if (mmx()) put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
+    if (!vecUsed)
+      return;
+    if (avx() || evex())
+      put(mP(VZEROUPPER));
+    else if (mmx())
+      put(mP(unit & EXT_3DNOW ? FEMMS : EMMS));
   }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
   // d = a op b
@@ -906,7 +969,8 @@ struct Sel : ISel {
   }
   // a splat's odd lanes are its even ones
   u32 odd(Inst* x, u32 r) {
-    if (x->op == ::Op::VSplat) return r;
+    if (x->op == ::Op::VSplat)
+      return r;
     u32 t = newV(RC_VEC);
     put(vm(mRRi(PSHUFD, t, r, 0xf5)));
     return t;
@@ -922,9 +986,11 @@ struct Sel : ISel {
   u32 vecZero() override { return vconst(VZERO); }
   // a vector not whose only user is an and in its block: part of a pandn
   bool andNot(Inst* x) {
-    if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1)
+      return false;
     for (Inst* u : x->users)
-      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1]) return true;
+      if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1])
+        return true;
     return false;
   }
   u32 vconst(u16 op) {
@@ -939,11 +1005,13 @@ struct Sel : ISel {
   // through a not): each compares into k2 again, no vector mask
   static bool tests(Inst* x) {
     for (Inst* u : x->users)
-      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst) return false;
+      if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst)
+        return false;
     return true;
   }
   bool fusedEq(Inst* e) {
-    if (!evex() || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty)) return false;
+    if (!evex() || e->op != ::Op::Eq || !isVecTy(e->ty) || isVecFloat(e->ty))
+      return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
         return false;
@@ -965,9 +1033,11 @@ struct Sel : ISel {
   // SSE4.1, AVX-512: a vector not whose only user tests all its lanes, which
   // tests its operand instead
   bool ptestNot(Inst* x) {
-    if (!(sse41() || evex()) || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1) return false;
+    if (!(sse41() || evex()) || x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1)
+      return false;
     for (Inst* u : x->users)
-      if (u->op == ::Op::VAll && u->bb == x->bb) return true;
+      if (u->op == ::Op::VAll && u->bb == x->bb)
+        return true;
     return false;
   }
 
@@ -1015,7 +1085,8 @@ struct Sel : ISel {
       MInst m = vm(mLd(PMOVX, d, 0, 0));
       m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                                         : 5));
-      if (part) m.aux |= X_MASK;
+      if (part)
+        m.aux |= X_MASK;
       addrMode(a, m, 1, 16);
       put(m);
       return;
@@ -1036,12 +1107,15 @@ struct Sel : ISel {
     static const u16 unp[3] = {PUNPCKLBW, PUNPCKLWD, PUNPCKLDQ};
     if (!i->sign) {
       u32 z = vconst(VZERO);
-      for (u32 w = s; w < L; w++) put(m2(unp[w], d, z));
+      for (u32 w = s; w < L; w++)
+        put(m2(unp[w], d, z));
       return;
     }
     u32 top = L < 2 ? L : 2;
-    for (u32 w = s; w < top; w++) put(m2(unp[w], d, d));
-    if (top > s) put(m2i(top == 1 ? PSRAW : PSRAD, d, (8u << top) - (8u << s)));
+    for (u32 w = s; w < top; w++)
+      put(m2(unp[w], d, d));
+    if (top > s)
+      put(m2i(top == 1 ? PSRAW : PSRAD, d, (8u << top) - (8u << s)));
     if (L == 3) {
       u32 z = vconst(VZERO);
       put(m2(PCMPGTD, z, d));
@@ -1070,7 +1144,8 @@ struct Sel : ISel {
       put(e);
     }
     if (L == 3) {
-      if (hi) lo = xop(SHUFPS, lo, hi, 0x88);
+      if (hi)
+        lo = xop(SHUFPS, lo, hi, 0x88);
       else {
         u32 t = newV(RC_VEC);
         MInst p = mRRi(PSHUFD, t, lo, 0x08);
@@ -1085,12 +1160,14 @@ struct Sel : ISel {
       u32 sh = (8u << L) - (8u << s);
       u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
       lo = xshift(sr, xshift(sl, lo, sh), sh);
-      if (hi) hi = xshift(sr, xshift(sl, hi, sh), sh);
+      if (hi)
+        hi = xshift(sr, xshift(sl, hi, sh), sh);
       if (L == 2) {
         lo = xop(PACKSSDW, lo, hi ? hi : lo);
         hi = 0;
       }
-      if (s == 0) lo = xop(PACKSSWB, lo, hi ? hi : lo);
+      if (s == 0)
+        lo = xop(PACKSSWB, lo, hi ? hi : lo);
     }
     u32 bytes = ((avx() ? 32u : 16u) >> L0) << s;
     if (bytes == 16) {
@@ -1131,7 +1208,8 @@ struct Sel : ISel {
       mul32(v(i), a, b);
       return;
     }
-    if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i)) return;
+    if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i))
+      return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
     switch (i->op) {
@@ -1141,7 +1219,8 @@ struct Sel : ISel {
         break;
       }
       MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
-      if (part) m.aux |= X_MASK;
+      if (part)
+        m.aux |= X_MASK;
       addrMode(a, m, 1, 16);
       put(m);
       break;
@@ -1152,7 +1231,8 @@ struct Sel : ISel {
         break;
       }
       MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0));
-      if (part) m.aux |= X_MASK;
+      if (part)
+        m.aux |= X_MASK;
       addrMode(a, m, 0, 16);
       put(m);
       break;
@@ -1236,10 +1316,14 @@ struct Sel : ISel {
       if (mmx()) {
         // pshufw for bytes and halves, punpckldq for words (i386: the
         // Pentium MMX and K6-2 have no pshufw, unpacks only)
-        if (k == 0) put(vm(m2(PUNPCKLBW, v(i), v(i))));
-        if (k <= 1 && m32) put(vm(m2(PUNPCKLWD, v(i), v(i))));
-        if (k <= 1 && !m32) put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
-        else if (k <= 2 || fl) put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+        if (k == 0)
+          put(vm(m2(PUNPCKLBW, v(i), v(i))));
+        if (k <= 1 && m32)
+          put(vm(m2(PUNPCKLWD, v(i), v(i))));
+        if (k <= 1 && !m32)
+          put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
+        else if (k <= 2 || fl)
+          put(vm(m2(PUNPCKLDQ, v(i), v(i))));
         break;
       }
       // SSSE3: the low byte into every byte by pshufb with zeros
@@ -1248,10 +1332,14 @@ struct Sel : ISel {
         put(vm(m2(PSHUFB, v(i), z)));
         break;
       }
-      if (k == 0) put(m2(PUNPCKLBW, v(i), v(i)));
-      if (k <= 1) put(m2(PUNPCKLWD, v(i), v(i)));
-      if (k <= 2) put(mRRi(PSHUFD, v(i), v(i), 0));
-      else put(m2(PUNPCKLQDQ, v(i), v(i)));
+      if (k == 0)
+        put(m2(PUNPCKLBW, v(i), v(i)));
+      if (k <= 1)
+        put(m2(PUNPCKLWD, v(i), v(i)));
+      if (k <= 2)
+        put(mRRi(PSHUFD, v(i), v(i), 0));
+      else
+        put(m2(PUNPCKLQDQ, v(i), v(i)));
       break;
     }
     // ~x & y is pandn
@@ -1262,7 +1350,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not: {
-      if (andNot(i) || ptestNot(i) || fusedEq(a)) break;  // in the and's pandn, the ptest, the k2 compare
+      if (andNot(i) || ptestNot(i) || fusedEq(a))
+        break;  // in the and's pandn, the ptest, the k2 compare
       u32 ra = reg(a), o = vconst(VONES);
       vbin(PXOR, v(i), ra, o);
       break;
@@ -1289,7 +1378,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Eq: {
-      if (fusedEq(i)) break;  // in the VAll's compare
+      if (fusedEq(i))
+        break;  // in the VAll's compare
       // AVX-512 compares into k2, then all ones lanes
       if (evex() && !fl) {
         MInst c = mP(KCMPEQ);
@@ -1306,7 +1396,8 @@ struct Sel : ISel {
         break;
       }
       static const u16 ops[4] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
-      if (fl || (k == 3 && mmx())) fatal("internal: x86 vector compare of this lane type");
+      if (fl || (k == 3 && mmx()))
+        fatal("internal: x86 vector compare of this lane type");
       u32 ra = reg(a), rb = reg(b);
       if (k < 3 || sse41()) {
         vbin(ops[k], v(i), ra, rb);
@@ -1361,8 +1452,9 @@ struct Sel : ISel {
       n.aux = evex() ? 0 : 1;
       put(n);
       put(mRR(BSF, v(i), g));
-      if (lb > 1) put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2
-                                                            : 3));
+      if (lb > 1)
+        put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2
+                                                  : 3));
       break;
     }
     case ::Op::FNeg: {
@@ -1458,7 +1550,8 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
-      if (aluMem(ADDM, i, a, b, true)) break;
+      if (aluMem(ADDM, i, a, b, true))
+        break;
       // three-address sums and scaled indices as lea
       Addr r = address(i, 8);
       if (r.index) {
@@ -1466,7 +1559,8 @@ struct Sel : ISel {
         setAddr(r, m, 1);
         put(m);
       } else if (cImm(b) || cImm(a)) {
-        if (cImm(a)) std::swap(a, b);
+        if (cImm(a))
+          std::swap(a, b);
         put(mLd(LEA, v(i), reg(a), b->imm));
       } else {
         alu(ADD, OP_COUNT, i, a, b, true);
@@ -1474,15 +1568,22 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
-      if (aluMem(SUBM, i, a, b, false)) break;
-      if (isC(b) && fits32(-b->imm)) put(mLd(LEA, v(i), reg(a), -b->imm));
-      else alu(SUB, OP_COUNT, i, a, b, false);
+      if (aluMem(SUBM, i, a, b, false))
+        break;
+      if (isC(b) && fits32(-b->imm))
+        put(mLd(LEA, v(i), reg(a), -b->imm));
+      else
+        alu(SUB, OP_COUNT, i, a, b, false);
       break;
     case ::Op::Mul:
-      if (aluMem(IMULM, i, a, b, true)) break;
-      if (cImm(a)) std::swap(a, b);
-      if (cImm(b)) put(mLd(IMUL3, v(i), reg(a), b->imm));
-      else alu(IMUL, OP_COUNT, i, a, b, true);
+      if (aluMem(IMULM, i, a, b, true))
+        break;
+      if (cImm(a))
+        std::swap(a, b);
+      if (cImm(b))
+        put(mLd(IMUL3, v(i), reg(a), b->imm));
+      else
+        alu(IMUL, OP_COUNT, i, a, b, true);
       break;
     case ::Op::DivS: divide(i, true, false); break;
     case ::Op::MulHU: {
@@ -1499,13 +1600,16 @@ struct Sel : ISel {
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
     case ::Op::And:
-      if (!aluMem(ANDM, i, a, b, true)) alu(AND, ANDI, i, a, b, true);
+      if (!aluMem(ANDM, i, a, b, true))
+        alu(AND, ANDI, i, a, b, true);
       break;
     case ::Op::Or:
-      if (!aluMem(ORM, i, a, b, true)) alu(OR, ORI, i, a, b, true);
+      if (!aluMem(ORM, i, a, b, true))
+        alu(OR, ORI, i, a, b, true);
       break;
     case ::Op::Xor:
-      if (!aluMem(XORM, i, a, b, true)) alu(XOR, XORI, i, a, b, true);
+      if (!aluMem(XORM, i, a, b, true))
+        alu(XOR, XORI, i, a, b, true);
       break;
     case ::Op::Shl:
     case ::Op::ShrL:
@@ -1663,8 +1767,10 @@ struct Sel : ISel {
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) {
         const ArgLoc& l = f.abi.rets[k];
-        if (m32 && l.fp && sseF(i->args[k]->ty)) xfer(FP0, reg(i->args[k]), i->args[k]->ty);
-        else copyTo(retReg(l), i->args[k]);
+        if (m32 && l.fp && sseF(i->args[k]->ty))
+          xfer(FP0, reg(i->args[k]), i->args[k]->ty);
+        else
+          copyTo(retReg(l), i->args[k]);
         r.aux |= retBit(l);
       }
       if (m32) {
@@ -1681,7 +1787,8 @@ struct Sel : ISel {
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
-      if (!l.stack) e.aux |= argBit(argReg(l));
+      if (!l.stack)
+        e.aux |= argBit(argReg(l));
     put(e);
     // the PC base, placed by placePcBase (unused, deadDefs removes it)
     if (m32 && T->pic) {
@@ -1690,7 +1797,8 @@ struct Sel : ISel {
       p.r[0] = pcb = newV();
       put(p);
     }
-    if (m32) entry32();
+    if (m32)
+      entry32();
   }
 
   // --- i386 floats: the x87 on virtual registers (x87.cc makes stack code)
@@ -1726,7 +1834,8 @@ struct Sel : ISel {
                                                         : XK_F80) |
                             XK_POOL
                       : size == 8;
-    if (T->pic) poolBase(m);
+    if (T->pic)
+      poolBase(m);
     return m;
   }
   // d = a * 2^e (|e| = 15360) by the 80-bit power of two
@@ -1744,7 +1853,8 @@ struct Sel : ISel {
   // only stores of its format read i, which round it themselves
   static bool stored(Inst* i) {
     for (Inst* u : i->users)
-      if (u->op != ::Op::DbgValue && (u->op != ::Op::Store || u->args[0] == i || u->size != floatBits(i->ty) / 8)) return false;
+      if (u->op != ::Op::DbgValue && (u->op != ::Op::Store || u->args[0] == i || u->size != floatBits(i->ty) / 8))
+        return false;
     return true;
   }
   // v(i) = t in i's format, through memory
@@ -1780,7 +1890,8 @@ struct Sel : ISel {
     MInst m = mP(XLDCW);
     m.flags = MF_DATA;
     m.sym = T->poolEntry(M, word, 2);
-    if (T->pic) poolBase(m);
+    if (T->pic)
+      poolBase(m);
     put(m);
   }
   void cwAt(u16 op) {
@@ -1798,14 +1909,17 @@ struct Sel : ISel {
       m.aux &= ~(u32)XK_POOL;
       put(m);
     }
-    if (!cw) return;
+    if (!cw)
+      return;
     cwSlot = mf.slots.n;
     mf.slots.push(MSlot{2, 2, 0});
     cwAt(XSTCW);
-    if (pc) ldcw(cwWord(pc, false));
+    if (pc)
+      ldcw(cwWord(pc, false));
   }
   void ret32() {
-    if (pc) cwAt(XLDCW);
+    if (pc)
+      cwAt(XLDCW);
   }
   // the integer word r through the slot as an x87 value (unsigned: as the
   // low half of a 64-bit integer)
@@ -1858,7 +1972,8 @@ struct Sel : ISel {
       xfer(v(i), t, i->ty);
       return true;
     }
-    if (sseF(i->op == ::Op::IToF ? i->ty : a->ty)) return false;
+    if (sseF(i->op == ::Op::IToF ? i->ty : a->ty))
+      return false;
     bool f32 = i->ty == IT_F32;
     switch (i->op) {
     case ::Op::FAdd:
@@ -1914,7 +2029,8 @@ struct Sel : ISel {
       m.aux = i->op == ::Op::FNeg ? XU_CHS : i->op == ::Op::FSqrt ? XU_SQRT
                                                                   : XU_ABS;
       put(m);
-      if (sq) round(i, t);
+      if (sq)
+        round(i, t);
       break;
     }
     // without fucomi the condition codes in ah: C0 (0x01) is CF's, C2
@@ -1948,7 +2064,8 @@ struct Sel : ISel {
     case ::Op::IToF: {
       u32 t = f32 ? newV(RC_X87) : v(i);
       ild(t, reg(a), i->sign);
-      if (f32) round(i, t);
+      if (f32)
+        round(i, t);
       break;
     }
     case ::Op::FToI: {
@@ -1957,14 +2074,18 @@ struct Sel : ISel {
       MInst st = slotted(mSt(XST, RSP, ra, 0));
       st.aux = XK_I32;
       put(st);
-      if (pc) ldcw(cwWord(pc, false));
-      else cwAt(XLDCW);
+      if (pc)
+        ldcw(cwWord(pc, false));
+      else
+        cwAt(XLDCW);
       put(slotted(mLd(LD32U, v(i), RSP, 0)));
       break;
     }
     case ::Op::FConv:
-      if (f32 && a->ty != IT_F32) round(i, reg(a));
-      else put(mov(v(i), reg(a)));
+      if (f32 && a->ty != IT_F32)
+        round(i, reg(a));
+      else
+        put(mov(v(i), reg(a)));
       break;
     default: fatal("internal: no x87 form of '%s'", opName(i->op));
     }
@@ -1979,7 +2100,8 @@ struct Sel : ISel {
 static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
   u32 nb = f.blocks.n;
   Vec<u32> id;
-  for (Block* b : f.blocks) id.push(b->id);
+  for (Block* b : f.blocks)
+    id.push(b->id);
   Vec<Block*> rpo;
   Vec<i32> order, idom, pos;
   dominatorTree(&f, rpo, order, idom);
@@ -1993,22 +2115,29 @@ static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
   for (u32 b = 0; b < mf.blocks.n; b++) {
     bool use = false;
     for (MInst& m : mf.blocks[b].insts)
-      for (u32 j = m.nd; j < (u32)m.nd + m.nu && !(m.flags & MF_DBG); j++) use |= m.r[j] == pcb;
-    if (!use) continue;
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu && !(m.flags & MF_DBG); j++)
+        use |= m.r[j] == pcb;
+    if (!use)
+      continue;
     i32 x = pos[b];
-    if (x < 0 || order[x] < 0) return;  // unreachable code: the entry's
+    if (x < 0 || order[x] < 0)
+      return;  // unreachable code: the entry's
     for (i32 y = lca < 0 ? x : lca; x != y;) {
-      while (order[x] > order[y]) x = idom[x];
-      while (order[y] > order[x]) y = idom[y];
+      while (order[x] > order[y])
+        x = idom[x];
+      while (order[y] > order[x])
+        y = idom[y];
     }
     lca = x;
   }
-  if (lca <= 0) return;
+  if (lca <= 0)
+    return;
   Vec<u32> depth;
   loopDepth(mf, depth);
   i32 best = lca;
   for (i32 x = lca; x; x = idom[x])
-    if (depth[id[idom[x]]] < depth[id[best]]) best = idom[x];
+    if (depth[id[idom[x]]] < depth[id[best]])
+      best = idom[x];
   Vec<MInst>& entry = mf.blocks[id[0]].insts;
   for (u32 k = 0; k < entry.n; k++)
     if (entry[k].op == PCBASE) {
@@ -2025,17 +2154,22 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // (ymm with AVX2), or mm0-mm7 with MMX
   bool vec = false;
   for (Block* b : f.blocks)
-    for (Inst* i : b->insts) vec |= isVecTy(i->ty);
+    for (Inst* i : b->insts)
+      vec |= isVecTy(i->ty);
   if (vec && (ext & (EXT_MMX | EXT_3DNOW))) {
-    for (u32 r = 0; r < 8; r++) mf.order[RC_VEC].push(MM0 + r);
+    for (u32 r = 0; r < 8; r++)
+      mf.order[RC_VEC].push(MM0 + r);
   } else if (vec) {
     // i386: all eight, scalar floats then on the x87; AVX-512 zmm16-31 too
     u32 lo = m32 ? 0 : 6, hi = m32 ? 8 : 14;
     if (ext & EXT_AVX512)
-      for (u32 r = 0; r < 16; r++) mf.order[RC_VEC].push(ZMM16 + r);
-    for (u32 r = lo; r < hi; r++) mf.order[RC_VEC].push(XMM0 + r);
+      for (u32 r = 0; r < 16; r++)
+        mf.order[RC_VEC].push(ZMM16 + r);
+    for (u32 r = lo; r < hi; r++)
+      mf.order[RC_VEC].push(XMM0 + r);
     for (u32 r : ri.order[RC_FP])
-      if (!m32 && (r < XMM0 + lo || r >= XMM0 + hi)) mf.order[RC_FP].push(r);
+      if (!m32 && (r < XMM0 + lo || r >= XMM0 + hi))
+        mf.order[RC_FP].push(r);
   }
   Sel s(m, f, mf);
   s.m32 = m32;
@@ -2048,7 +2182,8 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         u8 t = i->op == ::Op::IToF || !i->args.n ? i->ty : i->args[0]->ty;
-        if (i->dead || !isFloatTy(t) || s.sseF(t)) continue;
+        if (i->dead || !isFloatTy(t) || s.sseF(t))
+          continue;
         switch (i->op) {
         case ::Op::FMul:
         case ::Op::FDiv:
@@ -2069,14 +2204,17 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.run();
-  if (s.pcb) placePcBase(f, mf, s.pcb);
+  if (s.pcb)
+    placePcBase(f, mf, s.pcb);
   // i386: the instructions on mm registers (x87.cc keeps the x87 empty there)
   if (m32 && mm && vec)
     for (MBlock& b : mf.blocks)
       for (MInst& x : b.insts) {
-        if (x.flags & MF_DBG) continue;
+        if (x.flags & MF_DBG)
+          continue;
         for (u32 j = 0; j < (u32)x.nd + x.nu; j++)
-          if (isVreg(x.r[j]) && mf.vregClass(x.r[j]) == RC_VEC) x.flags |= MF_TGT;
+          if (isVreg(x.r[j]) && mf.vregClass(x.r[j]) == RC_VEC)
+            x.flags |= MF_TGT;
       }
 }
 

@@ -42,7 +42,8 @@ struct Stackifier {
   Stackifier(X86& t, MFunc& fn) : T(t), f(fn), nb(fn.blocks.n) {}
 
   u32 find(u32 x) {
-    while (parent[x] != x) x = parent[x] = parent[parent[x]];
+    while (parent[x] != x)
+      x = parent[x] = parent[parent[x]];
     return x;
   }
   void fpOperands(const MInst& m, u8& u, u8& d) {
@@ -52,9 +53,11 @@ struct Stackifier {
     T.operands(m, uses, defs, clob);
     u = d = 0;
     for (u32 r : uses)
-      if (isX87(r)) u |= bit(r);
+      if (isX87(r))
+        u |= bit(r);
     for (u32 r : defs)
-      if (isX87(r)) d |= bit(r);
+      if (isX87(r))
+        d |= bit(r);
   }
 
   void liveness() {
@@ -68,7 +71,8 @@ struct Stackifier {
     for (u32 b = 0; b < nb; b++) {
       u8 g = 0, k = 0;
       for (MInst& m : f.blocks[b].insts) {
-        if (m.flags & MF_DBG) continue;
+        if (m.flags & MF_DBG)
+          continue;
         u8 u, d;
         fpOperands(m, u, d);
         g |= u & ~k;
@@ -81,7 +85,8 @@ struct Stackifier {
       changed = false;
       for (u32 b = nb; b-- > 0;) {
         u8 o = 0;
-        for (u32 s : f.blocks[b].succs) o |= liveIn[s];
+        for (u32 s : f.blocks[b].succs)
+          o |= liveIn[s];
         u8 i = gen[b] | (o & ~kill[b]);
         if (o != liveOut[b] || i != liveIn[b]) {
           liveOut[b] = o;
@@ -91,17 +96,21 @@ struct Stackifier {
       }
     }
     parent.resize(2 * nb);
-    for (u32 k = 0; k < 2 * nb; k++) parent[k] = k;
+    for (u32 k = 0; k < 2 * nb; k++)
+      parent[k] = k;
     for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs) parent[find(2 * b + 1)] = find(2 * s);
+      for (u32 s : f.blocks[b].succs)
+        parent[find(2 * b + 1)] = find(2 * s);
     bundles.resize(2 * nb);
-    for (u32 b = 0; b < nb; b++) bundles[find(2 * b)].mask |= liveIn[b];
+    for (u32 b = 0; b < nb; b++)
+      bundles[find(2 * b)].mask |= liveIn[b];
   }
 
   // --- stack operations, emitted before the instruction being translated ---
   i32 pos(u32 r) {
     for (u32 k = 0; k < stk.n; k++)
-      if (stk[k] == r) return (i32)(stk.n - 1 - k);
+      if (stk[k] == r)
+        return (i32)(stk.n - 1 - k);
     return -1;
   }
   // after MMX instructions (dirty) the x87 needs emms (femms with 3DNow!)
@@ -120,7 +129,8 @@ struct Stackifier {
     out->push(m);
   }
   void clean() {
-    if (dirty) op(T.ext & EXT_3DNOW ? FEMMS : EMMS);
+    if (dirty)
+      op(T.ext & EXT_3DNOW ? FEMMS : EMMS);
     dirty = false;
   }
   void raw(u32 bytes, u32 i = 0) {
@@ -128,13 +138,16 @@ struct Stackifier {
     op(XSTK, bytes, i);
   }
   void push(u32 r) {
-    if (stk.n >= 8 || (r != ~0u && pos(r) >= 0)) fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
+    if (stk.n >= 8 || (r != ~0u && pos(r) >= 0))
+      fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
     stk.push(r);
   }
   void toTop(u32 r) {
     i32 i = pos(r);
-    if (i < 0) fatal("internal: x87 register fp%u not on the stack in '%s'", r - FP0, S(f.name));
-    if (!i) return;
+    if (i < 0)
+      fatal("internal: x87 register fp%u not on the stack in '%s'", r - FP0, S(f.name));
+    if (!i)
+      return;
     raw(0xD9C8, (u32)i);  // fxch st(i)
     std::swap(stk[stk.n - 1], stk[stk.n - 1 - (u32)i]);
   }
@@ -152,7 +165,8 @@ struct Stackifier {
   void rename(u32 from, u32 to) { stk[stk.n - 1 - (u32)pos(from)] = to; }
   u8 onStack() {
     u8 m = 0;
-    for (u32 r : stk) m |= bit(r);
+    for (u32 r : stk)
+      m |= bit(r);
     return m;
   }
   // exactly the registers of mask live: dead ones renamed to missing ones
@@ -181,23 +195,28 @@ struct Stackifier {
   void shuffle(const Vec<u32>& order) {
     for (u32 k = 0; k < order.n; k++) {
       u32 want = order[k], old = stk[k];
-      if (want == old) continue;
+      if (want == old)
+        continue;
       toTop(want);
-      if (k != stk.n - 1) toTop(old);
+      if (k != stk.n - 1)
+        toTop(old);
     }
   }
 
   void finishBlock(u32 b) {
-    if (!f.blocks[b].succs.n) return;
+    if (!f.blocks[b].succs.n)
+      return;
     Bundle& B = bundles[find(2 * b + 1)];
     adjust(B.mask);
-    if (!B.mask) return;
+    if (!B.mask)
+      return;
     if (B.fixed) {
       shuffle(B.order);
       return;
     }
     B.fixed = true;
-    for (u32 r : stk) B.order.push(r);
+    for (u32 r : stk)
+      B.order.push(r);
   }
 
   // the memory operand of x87 load or store m as an XMEM instruction
@@ -210,10 +229,12 @@ struct Stackifier {
     // drop the x87 registers: the load's def, the store's value, the
     // operation's def and operand (before the address)
     u32 skip = m.op == XLD || (m.flags & MF_DATA) ? 0 : 1, nx = m.op == XOPM ? 2 : 1;
-    if (m.op == XOPM) skip = 0;
+    if (m.op == XOPM)
+      skip = 0;
     u32 n = m.nd + m.nu, k = 0;
     for (u32 j = 0; j < n; j++)
-      if (j < skip || j >= skip + nx) x.r[k++] = m.r[j];
+      if (j < skip || j >= skip + nx)
+        x.r[k++] = m.r[j];
     x.nu = (u8)k;
     if (m.index) {
       x.index = (u8)(m.index - (skip < m.index ? nx : 0));
@@ -252,7 +273,8 @@ struct Stackifier {
 
   void inst(MInst& m, u8 after) {
     if (mmxOp(m) || emms(m)) {
-      if (stk.n) fatal("internal: x87 values live across MMX code in '%s'", S(f.name));
+      if (stk.n)
+        fatal("internal: x87 values live across MMX code in '%s'", S(f.name));
       out->push(m);
       dirty = mmxOp(m);
       return;
@@ -281,17 +303,22 @@ struct Stackifier {
       if ((k == XK_I64 || k == XK_F80) && !pop) {
         dup(s, ~0u);
         pop = true;
-      } else toTop(s);
+      } else
+        toTop(s);
       storeForm(k, pop, opc, dg);
       emitMem(m, opc, dg);
-      if (pop) stk.pop();
+      if (pop)
+        stk.pop();
       break;
     }
     case P_XMV: {
       u32 dd = m.r[0], s = m.r[1];
-      if (dd == s) break;
-      if (kill(s)) rename(s, dd);
-      else dup(s, dd);
+      if (dd == s)
+        break;
+      if (kill(s))
+        rename(s, dd);
+      else
+        dup(s, dd);
       break;
     }
     // st(0) = st(0) op mem: D8 (f32), DC (f64) /0 add, /1 mul, /4 sub,
@@ -302,7 +329,8 @@ struct Stackifier {
       if (kill(a)) {
         toTop(a);
         rename(a, dd);
-      } else dup(a, dd);
+      } else
+        dup(a, dd);
       emitMem(m, (m.aux >> 4 & 7) == XK_F32 ? 0xD8 : 0xDC, dg[o] + (o >= XA_SUB ? rev : 0));
       break;
     }
@@ -312,7 +340,8 @@ struct Stackifier {
       if (kill(a)) {
         toTop(a);
         rename(a, dd);
-      } else dup(a, dd);
+      } else
+        dup(a, dd);
       raw(ops[m.aux]);
       break;
     }
@@ -322,7 +351,8 @@ struct Stackifier {
         if (kill(a)) {
           toTop(a);
           rename(a, dd);
-        } else dup(a, dd);
+        } else
+          dup(a, dd);
         raw(opTop(op, false), 0);
         break;
       }
@@ -361,7 +391,8 @@ struct Stackifier {
       bool ka = kill(a), kb = kill(b) && a != b;
       if (m.aux) {
         raw(ka ? 0xDFE8 : 0xDBE8, (u32)pos(b));
-        if (ka) stk.pop();
+        if (ka)
+          stk.pop();
       } else if (ka && kb && pos(b) == 1) {
         raw(0xDAE9);  // fucompp
         stk.pop();
@@ -369,7 +400,8 @@ struct Stackifier {
         kb = false;
       } else {
         raw(ka ? 0xDDE8 : 0xDDE0, (u32)pos(b));
-        if (ka) stk.pop();
+        if (ka)
+          stk.pop();
       }
       if (!m.aux) {
         MInst s;
@@ -381,16 +413,19 @@ struct Stackifier {
         s.site = at.site;
         out->push(s);
       }
-      if (kb) drop(b);
+      if (kb)
+        drop(b);
       break;
     }
     default:
       if (u || (d & ~bit(FP0)) || ((d & bit(FP0)) && m.op != P_CALL && m.op != P_CALLR))
         fatal("internal: unexpected x87 operands of '%s'", T.opName(m.op));
       if (m.op == P_CALL || m.op == P_CALLR) {
-        if (stk.n) fatal("internal: x87 values live across a call in '%s'", S(f.name));
+        if (stk.n)
+          fatal("internal: x87 values live across a call in '%s'", S(f.name));
         out->push(m);
-        if (d) push(FP0);
+        if (d)
+          push(FP0);
       } else {
         out->push(m);
       }
@@ -398,8 +433,10 @@ struct Stackifier {
     }
     // dead results and operands leave the stack
     for (u32 k = 0; k < stk.n;)
-      if (dead(stk[k])) drop(stk[k]);
-      else k++;
+      if (dead(stk[k]))
+        drop(stk[k]);
+      else
+        k++;
   }
 
   void block(u32 b, Vec<u8>& done) {
@@ -409,9 +446,11 @@ struct Stackifier {
     stk.clear();
     if (B.mask && !B.fixed) {
       B.fixed = true;
-      for (u8 m = B.mask; m; m &= m - 1) B.order.push(FP0 + __builtin_ctz(m));
+      for (u8 m = B.mask; m; m &= m - 1)
+        B.order.push(FP0 + __builtin_ctz(m));
     }
-    for (u32 r : B.order) stk.push(r);
+    for (u32 r : B.order)
+      stk.push(r);
     Vec<MInst> res;
     out = &res;
     at = mb.insts.n ? mb.insts[0] : MInst();
@@ -424,7 +463,8 @@ struct Stackifier {
     for (u32 k = mb.insts.n; k-- > 0;) {
       MInst& m = mb.insts[k];
       after[k] = live;
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       u8 u, d;
       fpOperands(m, u, d);
       live = (live & ~d) | u;
@@ -436,7 +476,8 @@ struct Stackifier {
       if (m.flags & MF_DBG) {
         // values in x87 registers have no fixed place: unavailable
         for (u32 p = 0; p < dbgPieces(m); p++)
-          if (dbgKind(m, p) == DK_REG && isX87(m.r[p])) setDbgKind(m, p, DK_NONE);
+          if (dbgKind(m, p) == DK_REG && isX87(m.r[p]))
+            setDbgKind(m, p, DK_NONE);
         res.push(m);
         continue;
       }
@@ -455,7 +496,8 @@ struct Stackifier {
       }
       inst(m, after[k]);
     }
-    if (!finished) finishBlock(b);
+    if (!finished)
+      finishBlock(b);
     mb.insts = std::move(res);
   }
 
@@ -471,11 +513,15 @@ struct Stackifier {
       for (u32 b = 0; b < nb; b++) {
         u8 s = dirtyIn[b];
         for (MInst& m : f.blocks[b].insts) {
-          if (m.flags & MF_DBG) continue;
+          if (m.flags & MF_DBG)
+            continue;
           u8 u, d;
-          if (mmxOp(m)) s = 1;
-          else if (emms(m)) s = 0;
-          else if (fpOperands(m, u, d), u | d) s = 0;
+          if (mmxOp(m))
+            s = 1;
+          else if (emms(m))
+            s = 0;
+          else if (fpOperands(m, u, d), u | d)
+            s = 0;
         }
         if (s != out[b]) {
           out[b] = s;
@@ -498,8 +544,10 @@ struct Stackifier {
     done.fill(0);
     // depth first, so a block's bundle is mostly fixed by a predecessor
     Vec<std::pair<u32, u32>> st;
-    if (nb) st.push(std::make_pair(0u, 0u));
-    if (nb) block(0, done);
+    if (nb)
+      st.push(std::make_pair(0u, 0u));
+    if (nb)
+      block(0, done);
     while (st.n) {
       auto& top = st.back();
       MBlock& mb = f.blocks[top.first];
@@ -514,7 +562,8 @@ struct Stackifier {
       }
     }
     for (u32 b = 0; b < nb; b++)
-      if (!done[b]) block(b, done);
+      if (!done[b])
+        block(b, done);
   }
 };
 
@@ -524,11 +573,14 @@ void X86::stackify(MFunc& f) {
   bool any = false;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG) continue;
-      for (u32 j = 0; j < (u32)m.nd + m.nu; j++) any |= isX87(m.r[j]);
+      if (m.flags & MF_DBG)
+        continue;
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+        any |= isX87(m.r[j]);
       any |= m.op == P_CALL && (m.aux & RET_X87);
     }
-  if (!any) return;
+  if (!any)
+    return;
   Stackifier s(*this, f);
   s.run();
 }

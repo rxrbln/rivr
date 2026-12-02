@@ -136,18 +136,24 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   pageSize = 0x10000;
   baseAddr = 0x400000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
-  for (u32 r = n64 ? 12 : 8; r <= 15; r++) ri.order[RC_INT].push(r);
+  for (u32 r = n64 ? 12 : 8; r <= 15; r++)
+    ri.order[RC_INT].push(r);
   ri.order[RC_INT].push(V1);
   ri.order[RC_INT].push(V0);
-  for (u32 r = n64 ? 11 : 7; r >= A0; r--) ri.order[RC_INT].push(r);
-  for (u32 r = 16; r <= 23; r++) ri.order[RC_INT].push(r);
+  for (u32 r = n64 ? 11 : 7; r >= A0; r--)
+    ri.order[RC_INT].push(r);
+  for (u32 r = 16; r <= 23; r++)
+    ri.order[RC_INT].push(r);
   ri.order[RC_INT].push(S8);
-  for (u32 r : ri.order[RC_INT]) ri.allocatable.set(r);
-  for (u32 r = 1; r <= 15; r++) ri.callerSaved.set(r);
+  for (u32 r : ri.order[RC_INT])
+    ri.allocatable.set(r);
+  for (u32 r = 1; r <= 15; r++)
+    ri.callerSaved.set(r);
   ri.callerSaved.set(T8);
   ri.callerSaved.set(T9);
   ri.callerSaved.set(RA);
-  for (u32 r = 16; r <= 23; r++) ri.calleeSaved.set(r);
+  for (u32 r = 16; r <= 23; r++)
+    ri.calleeSaved.set(r);
   ri.calleeSaved.set(S8);
   ri.scratch[RC_INT][0] = T8;
   ri.scratch[RC_INT][1] = T9;
@@ -157,17 +163,22 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
     ri.cls[F0 + r] = RC_FP;
     bool saved = n64 ? r >= 24 : r >= 20;
     if (saved) {
-      if (n64 || !(r & 1)) ri.calleeSaved.set(F0 + r);
-    } else ri.callerSaved.set(F0 + r);
+      if (n64 || !(r & 1))
+        ri.calleeSaved.set(F0 + r);
+    } else
+      ri.callerSaved.set(F0 + r);
   }
   static const u32 o32[] = {2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
   static const u32 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
                              24, 25, 26, 27, 28, 29, 30, 31};
   if (n64)
-    for (u32 r : n64o) ri.order[RC_FP].push(F0 + r);
+    for (u32 r : n64o)
+      ri.order[RC_FP].push(F0 + r);
   else
-    for (u32 r : o32) ri.order[RC_FP].push(F0 + r);
-  for (u32 r : ri.order[RC_FP]) ri.allocatable.set(r);
+    for (u32 r : o32)
+      ri.order[RC_FP].push(F0 + r);
+  for (u32 r : ri.order[RC_FP])
+    ri.allocatable.set(r);
   ri.scratch[RC_FP][0] = F0 + (n64 ? 22 : 16);
   ri.scratch[RC_FP][1] = F0 + (n64 ? 23 : 18);
 }
@@ -175,7 +186,8 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
 // MIPS32r2 and MIPS64r2: rotates, byte swaps within halfwords, sign
 // extension of bytes and halfwords, bit field extraction
 bool MIPS::enableExt(std::string_view n) {
-  if (n != "all" && n != "r2") return false;
+  if (n != "all" && n != "r2")
+    return false;
   ext |= EXT_R2;
   features |= FT_ROT32 | FT_BSWAP | (w64 ? (u32)FT_ROT64 : 0u);
   elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
@@ -187,19 +199,24 @@ bool MIPS::enableExt(std::string_view n) {
 static u32 resInt(u32 k) { return k < 2 ? V0 + k : A0 + k - 2; }
 void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
-  for (u32 j = 0; j < m.nd; j++) defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) uses.push(m.r[j]);
+  for (u32 j = 0; j < m.nd; j++)
+    defs.push(m.r[j]);
+  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+    uses.push(m.r[j]);
   switch (m.op) {
   // pic: t9 holds the function's address at its entry
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) defs.push(k < 8 ? A0 + k : F12 + k - 8);
-    if (pic) defs.push(T9);
+      if (m.aux >> k & 1)
+        defs.push(k < 8 ? A0 + k : F12 + k - 8);
+    if (pic)
+      defs.push(T9);
     break;
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? A0 + k : F12 + k - 8);
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? A0 + k : F12 + k - 8);
     for (u32 k = 0; k < 8; k++) {
       defs.push(resInt(k));
       defs.push(F0 + 2 * k);
@@ -208,11 +225,13 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     break;
   case P_RET:
     for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1) uses.push(k < 8 ? resInt(k) : F0 + 2 * (k - 8));
+      if (m.aux >> k & 1)
+        uses.push(k < 8 ? resInt(k) : F0 + 2 * (k - 8));
     break;
   case SYSCALL:
     uses.push(V0);
-    for (u32 k = 0; k < m.aux && k < (w64 ? 8u : 4u); k++) uses.push(A0 + k);
+    for (u32 k = 0; k < m.aux && k < (w64 ? 8u : 4u); k++)
+      uses.push(A0 + k);
     defs.push(V0);
     clobber = true;
     break;
@@ -344,7 +363,8 @@ MInst MIPS::spillStore(u32 reg, u32 slot) {
 }
 
 bool MIPS::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  if (m.op != P_MV && m.op != P_FMV)
+    return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -365,7 +385,8 @@ void MIPS::finalize(MFunc& f) {
   }
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++) {
-    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r)) continue;
+    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
+      continue;
     u32 sz = ri.cls[r] == RC_FP || w64 ? 8 : 4;
     off = alignUp(off, sz);
     saved.push(std::make_pair(r, off));
@@ -379,19 +400,23 @@ void MIPS::finalize(MFunc& f) {
     off += ws;
   }
   i64 F = alignUp(off, w64 ? 16 : 8);
-  if (F > INT32_MAX - 0x10000) fatal("stack frame of '%s' too large", S(f.name));
+  if (F > INT32_MAX - 0x10000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
   if (F) {
     RegSet regs;
     regs.set(SP);
-    for (auto& s : saved) regs.set(s.first);
+    for (auto& s : saved)
+      regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) m.imm += F;
+      if (m.flags & MF_FRAME)
+        m.imm += f.slots[m.sym].offset;
+      else if (m.flags & MF_INARG)
+        m.imm += F;
       m.flags &= MF_DBG;
     }
   if (F) {
@@ -411,20 +436,24 @@ void MIPS::finalize(MFunc& f) {
     };
     Vec<MInst> pro;
     pro.push(cfiDef(mI(ADDIU, SP, SP, -F), F));
-    if (raOff >= 0) pro.push(cfiSave(mS(w64 ? SD : SW, SP, RA, raOff), RA, raOff - F));
+    if (raOff >= 0)
+      pro.push(cfiSave(mS(w64 ? SD : SW, SP, RA, raOff), RA, raOff - F));
     for (auto& s : saved) {
       // the even register holds the low word, the second one on big endian
       bool pair = !w64 && ri.cls[s.first] == RC_FP;
       i64 lo = pair && bigEndian ? 4 : 0;
       pro.push(cfiSave(mS(saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F));
-      if (pair) cfiPair(pro, s.first, s.second, true);
+      if (pair)
+        cfiPair(pro, s.first, s.second, true);
     }
     insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
       for (auto& s : saved) {
         epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
-        if (!w64 && ri.cls[s.first] == RC_FP) cfiPair(epi, s.first, s.second, false);
+        if (!w64 && ri.cls[s.first] == RC_FP)
+          cfiPair(epi, s.first, s.second, false);
       }
-      if (raOff >= 0) epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
+      if (raOff >= 0)
+        epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
       epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
     });
   }
@@ -443,16 +472,22 @@ static bool bc1(const MInst& m) { return m.op == BC1T || m.op == BC1F; }
 const u32 HAZARD_WINDOW = 2;
 const u32 FCC = NPHYS - 1;  // FCC0 as a register of the delay slot filler
 u32 MIPS::hazard(const MInst* a, const MInst* b) {
-  if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b))) return 2;
-  if (w64) return 0;
-  if (!b) return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
-  if (a && !(a->op == MFC1 || a->op == MTC1)) return a->op == FCMP && bc1(*b) ? 1 : 0;
-  if (bc1(*b)) return !a ? 1 : 0;
+  if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b)))
+    return 2;
+  if (w64)
+    return 0;
+  if (!b)
+    return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
+  if (a && !(a->op == MFC1 || a->op == MTC1))
+    return a->op == FCMP && bc1(*b) ? 1 : 0;
+  if (bc1(*b))
+    return !a ? 1 : 0;
   Vec<u32> uses, defs;
   bool clob;
   operands(*b, uses, defs, clob);
   for (u32 r : uses)
-    if (!a || r == a->r[0]) return 1;
+    if (!a || r == a->r[0])
+      return 1;
   return 0;
 }
 
@@ -462,7 +497,8 @@ u32 MIPS::hazard(const MInst* a, const MInst* b) {
 void MIPS::hazards(MFunc& f) {
   Vec<MInst> win;  // the last instructions, latest last
   auto add = [&](const MInst& m) {
-    if (win.n == HAZARD_WINDOW) win.erase(0);
+    if (win.n == HAZARD_WINDOW)
+      win.erase(0);
     win.push(m);
   };
   for (MBlock& b : f.blocks) {
@@ -477,7 +513,8 @@ void MIPS::hazards(MFunc& f) {
       u32 need = 0;
       for (u32 j = 0; j < win.n; j++) {
         u32 h = hazard(&win[win.n - 1 - j], &m);
-        if (h > j + need) need = h - j;
+        if (h > j + need)
+          need = h - j;
       }
       for (u32 k = 0; k < need; k++) {
         MInst n = mP(P_NOP);
@@ -519,16 +556,20 @@ struct MipsEmitter : Emitter {
   // likely (MIPS II to IV; MIPS32/MIPS64 deprecate it, so not with r2, as GCC)
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
-    if (isCondBr(m)) return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET);
-    if (isJump(m)) return FILL_BEFORE | FILL_TARGET;
+    if (isCondBr(m))
+      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET);
+    if (isJump(m))
+      return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;
   }
   void dsInfo(const MInst& m, DsInfo& d) override {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == FCMP || m.op == FSET) d.defs.push(FCC);
-    if (m.op == MOVT) d.uses.push(FCC);
+    if (m.op == FCMP || m.op == FSET)
+      d.defs.push(FCC);
+    if (m.op == MOVT)
+      d.uses.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL;
     d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1;
     d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1;
@@ -538,23 +579,32 @@ struct MipsEmitter : Emitter {
   }
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (isCondBr(m)) {
-      for (u32 j = 0; j < m.nu; j++) uses.push(m.r[j]);
-      if (m.op == BC1T || m.op == BC1F) uses.push(FCC);
+      for (u32 j = 0; j < m.nu; j++)
+        uses.push(m.r[j]);
+      if (m.op == BC1T || m.op == BC1F)
+        uses.push(FCC);
     }
-    if (m.op == P_JR || m.op == P_CALLR) uses.push(m.r[0]);
-    if (m.op == P_RET) uses.push(RA);
-    if (m.op == P_CALLR || (m.op == P_CALL && T.pic)) defs.push(T9);
-    if (m.op == P_CALL || m.op == P_CALLR) defs.push(RA);
+    if (m.op == P_JR || m.op == P_CALLR)
+      uses.push(m.r[0]);
+    if (m.op == P_RET)
+      uses.push(RA);
+    if (m.op == P_CALLR || (m.op == P_CALL && T.pic))
+      defs.push(T9);
+    if (m.op == P_CALL || m.op == P_CALLR)
+      defs.push(RA);
     // pic: calls read the function's address, long jumps keep ra in t8
-    if (m.op == P_CALL && m.nu) uses.push(m.r[0]);
-    if (T.pic && (m.op == P_J || isCondBr(m))) defs.push(T8);
+    if (m.op == P_CALL && m.nu)
+      uses.push(m.r[0]);
+    if (T.pic && (m.op == P_J || isCondBr(m)))
+      defs.push(T8);
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
   u32 hazardWindow() override { return HAZARD_WINDOW; }
 
   void nop() { b32(0); }
   void slotNop(const MInst& m) {
-    if (!(m.ds & DS_SLOT)) nop();
+    if (!(m.ds & DS_SLOT))
+      nop();
   }
   // the absolute address of sym into d: lui and addiu, on n64 from the
   // highest 16 bits down with shifts (R_MIPS_HIGHEST, HIGHER, HI16, LO16)
@@ -591,12 +641,14 @@ struct MipsEmitter : Emitter {
       addu(AT, AT, RA);
       b32(rtype(T8, 0, RA, 0, 0x25));
       b32(rtype(AT, 0, 0, 0, 8));
-      if (!slot) nop();
+      if (!slot)
+        nop();
       return;
     }
     la(AT, RS_FUNC, f.index, blockOff);
     b32(rtype(AT, 0, 0, 0, 8));
-    if (!slot) nop();
+    if (!slot)
+      nop();
   }
   u32 longWords() { return T.pic ? 8 : w64 ? 8
                                            : 4; }
@@ -666,8 +718,10 @@ struct MipsEmitter : Emitter {
     case SRA: {
       static const u32 fn[] = {0, 2, 3};
       u32 k = m.op - SLL, s = (u32)im;
-      if (!w64) b32(rtype(0, a, d, s, fn[k]));
-      else b32(rtype(0, a, d, s & 31, (s >= 32 ? 0x3c : 0x38) + fn[k]));
+      if (!w64)
+        b32(rtype(0, a, d, s, fn[k]));
+      else
+        b32(rtype(0, a, d, s & 31, (s >= 32 ? 0x3c : 0x38) + fn[k]));
       break;
     }
     case SLL32: b32(rtype(0, a, d, (u32)im, 0)); break;
@@ -765,8 +819,10 @@ struct MipsEmitter : Emitter {
       break;
     case ROTR: {
       u32 s = (u32)im;
-      if (!w64) b32(rtype(1, a, d, s, 0x02));
-      else b32(rtype(1, a, d, s & 31, s >= 32 ? 0x3e : 0x3a));
+      if (!w64)
+        b32(rtype(1, a, d, s, 0x02));
+      else
+        b32(rtype(1, a, d, s & 31, s >= 32 ? 0x3e : 0x3a));
       break;
     }
     case ROTRV: b32(rtype(b, a, d, 1, w64 ? 0x16 : 0x06)); break;
@@ -791,8 +847,10 @@ struct MipsEmitter : Emitter {
       u16 sk = m.op == P_LA ? RS_DATA : RS_FUNC;
       u32 sym = m.op == P_LAB ? f.index : m.sym;
       i64 add = m.op == P_LAB ? dest(m) : 0;
-      if (m.nu) pcAddr(d, gpr(m.r[1]), sk, sym, here + add);
-      else la(d, sk, sym, add);
+      if (m.nu)
+        pcAddr(d, gpr(m.r[1]), sk, sym, here + add);
+      else
+        la(d, sk, sym, add);
       break;
     }
     case P_J:
@@ -821,7 +879,8 @@ struct MipsEmitter : Emitter {
       break;
     // through t9, which position-independent callees expect to hold their address
     case P_CALLR:
-      if (gpr(m.r[0]) != T9) b32(rtype(gpr(m.r[0]), 0, T9, 0, 0x25));
+      if (gpr(m.r[0]) != T9)
+        b32(rtype(gpr(m.r[0]), 0, T9, 0, 0x25));
       b32(rtype(T9, 0, RA, 0, 9));
       slotNop(m);
       break;
@@ -831,7 +890,8 @@ struct MipsEmitter : Emitter {
       break;
     case P_ENTRY: break;
     case P_NOP:
-      if (!im) nop();
+      if (!im)
+        nop();
       break;
     }
   }
@@ -849,7 +909,8 @@ void MIPS::emit(MFunc& f, Obj& o) {
 void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   o.startOff = o.text.n;
-  if (args) put(itype(w64 ? 55 : 35, SP, A0, 0));  // ld/lw a0, 0(sp)
+  if (args)
+    put(itype(w64 ? 55 : 35, SP, A0, 0));  // ld/lw a0, 0(sp)
   put(itype(w64 ? 25 : 9, SP, SP, -16));
   u32 slot = args ? itype(w64 ? 25 : 9, SP, A0 + 1, 16 + (w64 ? 8 : 4)) : 0;  // a1 = argv
   // pic: main through t9 (bal for the PC: t9 = main - 1f + ra)
@@ -880,7 +941,8 @@ void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   // REL_PCHL: S - P (the addend makes it relative to the function or the bal)
   if (r.kind == REL_PCHL) {
     i64 v = (i64)(S - P);
-    if (v != (i32)v) fatal("data out of the PC-relative range of 2 GB");
+    if (v != (i32)v)
+      fatal("data out of the PC-relative range of 2 GB");
     for (u32 at = 0; at < 8; at += 4) {
       u32 x = (u32)getN(&o.text[r.off + at], 4, bigEndian);
       setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)((at ? v : (v + 0x8000) >> 16) & 0xffff), 4, bigEndian);
@@ -888,7 +950,8 @@ void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     return;
   }
   if (r.kind == REL_26) {
-    if ((S >> 28) != ((P + 4) >> 28) || (S & 3)) fatal("call relocation out of the 256 MB region");
+    if ((S >> 28) != ((P + 4) >> 28) || (S & 3))
+      fatal("call relocation out of the 256 MB region");
     setN(&o.text[r.off], (w & 0xfc000000) | (u32)(S >> 2 & 0x3ffffff), 4, bigEndian);
     return;
   }
@@ -897,7 +960,8 @@ void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off + at], (x & 0xffff0000) | (u32)(v & 0xffff), 4, bigEndian);
   };
   if (!is64) {
-    if (S > 0xffffffffull) fatal("data relocation out of range");
+    if (S > 0xffffffffull)
+      fatal("data relocation out of range");
     field(0, (S + 0x8000) >> 16);
     field(4, S);
     return;
@@ -928,24 +992,32 @@ void MIPS::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 // ELF64 MIPS r_info: the symbol, then ssym, type3, type2 and type bytes
 // in this order, whatever the byte order
 u64 MIPS::elfRelInfo(u32 sym, u32 type) {
-  if (!is64) return sym << 8 | (type & 0xff);
+  if (!is64)
+    return sym << 8 | (type & 0xff);
   return bigEndian ? (u64)sym << 32 | type : (u64)(type & 0xff) << 56 | (u64)(type >> 8 & 0xff) << 48 | (u64)(type >> 16 & 0xff) << 40 | sym;
 }
 
 const char* MIPS::opName(u16 op) { return names[op]; }
 
 const char* MIPS::regName(u32 r, char* buf) {
-  if (r >= F0 && r < F0 + 32) snprintf(buf, 16, "$f%u", r - F0);
-  else if (r == HI || r == LO) snprintf(buf, 16, r == HI ? "$hi" : "$lo");
-  else if (r < 32) snprintf(buf, 16, "$%u", r);
-  else snprintf(buf, 16, "v%u", r - VREG0);
+  if (r >= F0 && r < F0 + 32)
+    snprintf(buf, 16, "$f%u", r - F0);
+  else if (r == HI || r == LO)
+    snprintf(buf, 16, r == HI ? "$hi" : "$lo");
+  else if (r < 32)
+    snprintf(buf, 16, "$%u", r);
+  else
+    snprintf(buf, 16, "v%u", r - VREG0);
   return buf;
 }
 
 u8 MIPS::symKind(u16 op) {
-  if (op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F)) return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF) return SYM_FUNC;
-  if (op == P_LA) return SYM_DATA;
+  if (op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F))
+    return SYM_BLOCK;
+  if (op == P_CALL || op == P_LAF)
+    return SYM_FUNC;
+  if (op == P_LA)
+    return SYM_DATA;
   return SYM_NONE;
 }
 

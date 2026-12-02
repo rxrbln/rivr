@@ -200,7 +200,8 @@ struct Block {
   Vec<Inst*> defs;
   Vec<std::pair<u32, Inst*>> incomplete;
   Inst* term() {
-    if (!insts.n) return nullptr;
+    if (!insts.n)
+      return nullptr;
     Op o = insts.back()->op;
     return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ? insts.back() : nullptr;
   }
@@ -487,13 +488,17 @@ bool readOnlyObject(const IRModule& m, Inst* obj);
 template <class P>
 bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
   Inst *os = addrObject(s), *ol = addrObject(l);
-  if (readOnlyObject(M, ol)) return false;
-  if (os && ol && (os->op != ol->op || os->imm != ol->imm)) return false;
-  if ((!os && ol && priv(ol)) || (!ol && os && priv(os))) return false;
+  if (readOnlyObject(M, ol))
+    return false;
+  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
+    return false;
+  if ((!os && ol && priv(ol)) || (!ol && os && priv(os)))
+    return false;
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-  if (n && same) return ds < dl + (i64)m && dl < ds + (i64)n;
+  if (n && same)
+    return ds < dl + (i64)m && dl < ds + (i64)n;
   return true;
 }
 // block ids become positions; rpo in reverse postorder, order[id] its

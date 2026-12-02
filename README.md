@@ -91,9 +91,9 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 62300 lines of C++ in its `clang-format`
-layout (48900 before that reformat, which spread one-line blocks and case
-lists over several lines), with 14 backend families for 22 targets. Built with `-Os` and stripped, the binary is about
+The bootstrap compiler is about 67300 lines of C++ in its `clang-format`
+layout (48900 before that reformat, which put every statement of an `if`,
+`else` or loop and every block statement on a line of its own), with 14 backend families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
 The newest target is i386 (`codegen/x86/` in a 32-bit mode, the x87

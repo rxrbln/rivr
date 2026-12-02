@@ -92,9 +92,12 @@ const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
 static bool isIdStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static bool isDigit(char c) { return c >= '0' && c <= '9'; }
 static int digitVal(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
   return -1;
 }
 
@@ -111,9 +114,11 @@ struct Lexer {
         i++;
         line++;
         lineStart = i;
-      } else if (c == ' ' || c == '\t' || c == '\r') i++;
+      } else if (c == ' ' || c == '\t' || c == '\r')
+        i++;
       else if (c == '/' && i + 1 < n && s[i + 1] == '/') {
-        while (i < n && s[i] != '\n') i++;
+        while (i < n && s[i] != '\n')
+          i++;
       } else if (c == '/' && i + 1 < n && s[i + 1] == '*') {
         Loc l = loc(i);
         i += 2;
@@ -124,16 +129,19 @@ struct Lexer {
           }
           i++;
         }
-        if (i + 1 >= n) errorAt(l, "unterminated comment");
+        if (i + 1 >= n)
+          errorAt(l, "unterminated comment");
         i += 2;
-      } else break;
+      } else
+        break;
     }
   }
 
   u8 escape() {
     Loc l = loc(i);
     char c = s[i++];
-    if (c != '\\') return (u8)c;
+    if (c != '\\')
+      return (u8)c;
     if (i >= n) {
       errorAt(l, "incomplete escape sequence");
       return 0;
@@ -165,13 +173,15 @@ struct Lexer {
   // is kept so each float type can be parsed at its own precision
   bool floatLit(Token& t) {
     u32 j = i;
-    while (j < n && (isDigit(s[j]) || s[j] == '_')) j++;
+    while (j < n && (isDigit(s[j]) || s[j] == '_'))
+      j++;
     bool frac = j + 1 < n && s[j] == '.' && isDigit(s[j + 1]);
     auto expAt = [&](u32 k) {
       return k + 1 < n && (s[k] == 'e' || s[k] == 'E') &&
              (isDigit(s[k + 1]) || (k + 2 < n && (s[k + 1] == '+' || s[k + 1] == '-') && isDigit(s[k + 2])));
     };
-    if (!frac && !expAt(j)) return false;
+    if (!frac && !expAt(j))
+      return false;
     u32 start = i;
     std::string text;
     auto digits = [&]() { while (i < n && (isDigit(s[i]) || s[i] == '_')) { if (s[i] != '_') text += s[i]; i++; } };
@@ -182,12 +192,14 @@ struct Lexer {
     }
     if (expAt(i)) {
       text += s[i++];
-      if (s[i] == '+' || s[i] == '-') text += s[i++];
+      if (s[i] == '+' || s[i] == '-')
+        text += s[i++];
       digits();
     }
     if (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.')) {
       errorAt(loc(i), "invalid suffix in floating-point literal");
-      while (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.')) i++;
+      while (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.'))
+        i++;
       t.bad = true;
     }
     t.k = T_FLOAT;
@@ -297,11 +309,14 @@ struct Lexer {
       char c = s[i];
       if (isIdStart(c)) {
         u32 b = i;
-        while (i < n && (isIdStart(s[i]) || isDigit(s[i]))) i++;
+        while (i < n && (isIdStart(s[i]) || isDigit(s[i])))
+          i++;
         t.k = T_IDENT;
         for (auto& k : kws)
-          if (std::string_view(s + b, i - b) == k.s) t.k = k.t;
-        if (t.k == T_IDENT) t.sym = strtab.intern(s + b, i - b);
+          if (std::string_view(s + b, i - b) == k.s)
+            t.k = k.t;
+        if (t.k == T_IDENT)
+          t.sym = strtab.intern(s + b, i - b);
       } else if (isDigit(c)) {
         int base = 10;
         if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
@@ -328,7 +343,8 @@ struct Lexer {
             continue;
           }
           int d = digitVal(s[i]);
-          if (d < 0 || d >= base) break;
+          if (d < 0 || d >= base)
+            break;
           if (!ovf && v > (UINT64_MAX - (u64)d) / (u64)base) {
             errorAt(t.loc, "integer literal too large");
             ovf = true;
@@ -337,26 +353,35 @@ struct Lexer {
           any = true;
           i++;
         }
-        if (!any) errorAt(t.loc, "malformed integer literal");
+        if (!any)
+          errorAt(t.loc, "malformed integer literal");
         if (i < n && (isIdStart(s[i]) || isDigit(s[i]))) {
           errorAt(loc(i), "invalid digit or suffix in literal");
-          while (i < n && (isIdStart(s[i]) || isDigit(s[i]))) i++;
+          while (i < n && (isIdStart(s[i]) || isDigit(s[i])))
+            i++;
         }
         t.k = T_INT;
         t.ival = v;
       } else if (c == '\'') {
         i++;
         t.k = T_INT;
-        if (i >= n || s[i] == '\'' || s[i] == '\n') errorAt(t.loc, "empty character literal");
-        else t.ival = escape();
-        if (i < n && s[i] == '\'') i++;
-        else errorAt(t.loc, "unterminated character literal");
+        if (i >= n || s[i] == '\'' || s[i] == '\n')
+          errorAt(t.loc, "empty character literal");
+        else
+          t.ival = escape();
+        if (i < n && s[i] == '\'')
+          i++;
+        else
+          errorAt(t.loc, "unterminated character literal");
       } else if (c == '"') {
         i++;
         Vec<char> buf;
-        while (i < n && s[i] != '"' && s[i] != '\n') buf.push((char)escape());
-        if (i < n && s[i] == '"') i++;
-        else errorAt(t.loc, "unterminated string literal");
+        while (i < n && s[i] != '"' && s[i] != '\n')
+          buf.push((char)escape());
+        if (i < n && s[i] == '"')
+          i++;
+        else
+          errorAt(t.loc, "unterminated string literal");
         t.k = T_STR;
         t.sym = strtab.intern(buf.p ? buf.p : "", buf.n);
       } else {
@@ -371,8 +396,10 @@ struct Lexer {
           }
         }
         if (!found) {
-          if (c >= 32 && c < 127) errorAt(t.loc, "unexpected character '%c'", c);
-          else errorAt(t.loc, "unexpected byte 0x%02x", (u8)c);
+          if (c >= 32 && c < 127)
+            errorAt(t.loc, "unexpected character '%c'", c);
+          else
+            errorAt(t.loc, "unexpected byte 0x%02x", (u8)c);
           i++;
           afterBad = true;
           continue;

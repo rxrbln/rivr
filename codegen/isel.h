@@ -41,8 +41,10 @@ struct ISel {
   virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP
                                                                               : RC_INT; }
   u32 v(Inst* i) {
-    if (folded[i->id] >= F_MEM) fatal("internal: '%s' is folded into memory operands", opName(i->op));
-    if (!vr[i->id]) vr[i->id] = newV(cls(i));
+    if (folded[i->id] >= F_MEM)
+      fatal("internal: '%s' is folded into memory operands", opName(i->op));
+    if (!vr[i->id])
+      vr[i->id] = newV(cls(i));
     return vr[i->id];
   }
   // the calling convention's location of a parameter word (comp/abi.cc)
@@ -50,7 +52,8 @@ struct ISel {
   // the signature of a direct or indirect (target args[0]) call
   const CallSig& callSig(Inst* call) { return call->op == Op::CallInd ? M.sigs[(u32)call->imm] : M.funcs[(u32)call->imm]->abi; }
   u32 tmp(Inst* phi) {
-    if (!ptmp[phi->id]) ptmp[phi->id] = newV(cls(phi));
+    if (!ptmp[phi->id])
+      ptmp[phi->id] = newV(cls(phi));
     return ptmp[phi->id];
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
@@ -76,9 +79,11 @@ struct ISel {
   // into a displacement would keep its operand live as well
   static bool onlyAddresses(Inst* x) {
     for (Inst* u : x->users) {
-      if (u->op == Op::DbgValue || u->op == Op::Add) continue;
+      if (u->op == Op::DbgValue || u->op == Op::Add)
+        continue;
       bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
-      if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x)) return false;
+      if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x))
+        return false;
     }
     return true;
   }
@@ -104,12 +109,15 @@ struct ISel {
       r.slot = (i32)a->imm;
       return r;
     }
-    if (foldsData && a->op == Op::Add) a = peelData(a, r.disp, a == top);
+    if (foldsData && a->op == Op::Add)
+      a = peelData(a, r.disp, a == top);
     r.base = a;
     u32 shifts = indexShifts(size);
-    if (!shifts || a->op != Op::Add) return r;
+    if (!shifts || a->op != Op::Add)
+      return r;
     // a sum with a constant left whole (needed elsewhere) is the base
-    if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm)) return r;
+    if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm))
+      return r;
     for (u32 k = 0; k < 2; k++) {
       // a shifted operand is the index, a slot only a base
       Inst *x = a->args[k], *b = a->args[1 - k];
@@ -117,14 +125,17 @@ struct ISel {
       if (x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 32) {
         s = (u32)x->args[1]->imm;
         x = x->args[0];
-      } else if (!k && a->args[1]->op == Op::Shl) continue;
+      } else if (!k && a->args[1]->op == Op::Shl)
+        continue;
       // an unsupported shift stays an instruction, its result the index
       if (!(shifts >> s & 1)) {
-        if (!(shifts & 1)) continue;
+        if (!(shifts & 1))
+          continue;
         x = a->args[k];
         s = 0;
       }
-      if (x->op == Op::Slot) continue;
+      if (x->op == Op::Slot)
+        continue;
       i64 d = r.disp;
       // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
       // (an induction variable's next value): then j would stay live too
@@ -132,12 +143,15 @@ struct ISel {
         d += (i64)((u64)x->args[1]->imm << s);
         x = x->args[0];
       }
-      if (absorbed(x)) continue;
+      if (absorbed(x))
+        continue;
       b = peel(b, d);
-      if (absorbed(b)) continue;
+      if (absorbed(b))
+        continue;
       // without displacements a slot base becomes a register, sp + offset
       bool slot = b->op == Op::Slot && indexDisp();
-      if (d && !indexDisp()) continue;
+      if (d && !indexDisp())
+        continue;
       r.base = slot ? nullptr : b;
       r.slot = slot ? (i32)b->imm : -1;
       r.index = x;
@@ -170,7 +184,8 @@ struct ISel {
       e += x->args[1]->imm;
       x = x->args[0];
     }
-    if (x->op != Op::Global || (i64)(i32)e != e) return a;
+    if (x->op != Op::Global || (i64)(i32)e != e)
+      return a;
     d = e;
     return x;
   }
@@ -182,7 +197,8 @@ struct ISel {
   // the register of g's address shared in this stretch (0: none yet), its definition
   u32 dataReg(Inst* g) { return foldsData && g->op == Op::Global && shared(g) ? gReg[(u32)g->imm] : 0; }
   void dataDef(Inst* g, u32 r) {
-    if (foldsData && g->op == Op::Global && shared(g)) gReg[(u32)g->imm] = r;
+    if (foldsData && g->op == Op::Global && shared(g))
+      gReg[(u32)g->imm] = r;
   }
   void dataUse(Inst* g, u32 c) {
     u32 k = (u32)g->imm;
@@ -200,7 +216,8 @@ struct ISel {
       Inst* x = i->args[j];
       if (mem && !j) {
         Addr r = address(x, i->size);
-        if (r.slot >= 0 || r.base->op != Op::Global) continue;
+        if (r.slot >= 0 || r.base->op != Op::Global)
+          continue;
         bool scalar = (i->op == Op::Load || i->op == Op::Store) && !r.index;
         dataUse(r.base, !scalar || !dataFold(r.base, r.disp, i->size) ? 2 : dataNear(r.disp, i->size) ? 1
                                                                                                       : 0);
@@ -214,8 +231,10 @@ struct ISel {
     stretch++;
     for (; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
-      if (!i->dead && i->op != Op::DbgValue) dataCount(i);
-      if (isCall(i)) return;
+      if (!i->dead && i->op != Op::DbgValue)
+        dataCount(i);
+      if (isCall(i))
+        return;
     }
   }
 
@@ -231,41 +250,52 @@ struct ISel {
   // i's instructions from 'from' on in their 32-bit forms when each one
   // defining its vreg has one and no other reads it
   void narrow32(Inst* i, u32 from, bool fits) {
-    if (i->id >= vr.n || !vr[i->id]) return;
+    if (i->id >= vr.n || !vr[i->id])
+      return;
     u32 r = vr[i->id], n = cb->insts.n;
     bool any = false;
     for (u32 k = from; k < n; k++) {
       MInst& m = cb->insts[k];
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       bool def = m.nd && m.r[0] == r, use = false;
-      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) use |= m.r[j] == r;
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+        use |= m.r[j] == r;
       if (!def) {
-        if (use) return;
+        if (use)
+          return;
         continue;
       }
       bool last = true;
       for (u32 j = k + 1; j < n; j++)
-        if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+        if (cb->insts[j].nd && cb->insts[j].r[0] == r)
+          last = false;
       MInst c = m;
-      if (!(fits && copy32(c)) && !w32(c, last)) return;
+      if (!(fits && copy32(c)) && !w32(c, last))
+        return;
       any |= c.aux != m.aux || c.op != m.op;
     }
-    if (!any) return;
+    if (!any)
+      return;
     for (u32 k = from; k < n; k++) {
       MInst& m = cb->insts[k];
-      if ((m.flags & MF_DBG) || !m.nd || m.r[0] != r) continue;
+      if ((m.flags & MF_DBG) || !m.nd || m.r[0] != r)
+        continue;
       bool last = true;
       for (u32 j = k + 1; j < n; j++)
-        if (cb->insts[j].nd && cb->insts[j].r[0] == r) last = false;
+        if (cb->insts[j].nd && cb->insts[j].r[0] == r)
+          last = false;
       // a copy before a two-address operation (its low half is enough), or
       // of a value that fits
-      if (!((fits || !last) && copy32(m))) w32(m, last);
+      if (!((fits || !last) && copy32(m)))
+        w32(m, last);
     }
   }
 
   // the 32-bit extension that is the only user of i, if i has a 32-bit form
   Inst* fuse32(Inst* i) {
-    if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W) return nullptr;
+    if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W)
+      return nullptr;
     switch (i->op) {
     case Op::Add:
     case Op::Sub:
@@ -278,14 +308,17 @@ struct ISel {
       break;
     // a 32-bit shift takes its count modulo 32
     case Op::Shl:
-      if (isC(i->args[1]) && (u64)i->args[1]->imm < 32) break;
+      if (isC(i->args[1]) && (u64)i->args[1]->imm < 32)
+        break;
       return nullptr;
     default: return nullptr;
     }
     Inst* x = nullptr;
     for (Inst* u : i->users) {
-      if (u->op == Op::DbgValue) continue;
-      if (x) return nullptr;
+      if (u->op == Op::DbgValue)
+        continue;
+      if (x)
+        return nullptr;
       x = u;
     }
     return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb ? x : nullptr;
@@ -308,7 +341,8 @@ struct ISel {
   u32 nrmw = 0;
   const RmwForm* rmwOf(Op op) {
     for (u32 k = 0; k < nrmw; k++)
-      if (rmw[k].op == op) return &rmw[k];
+      if (rmw[k].op == op)
+        return &rmw[k];
     return nullptr;
   }
   virtual bool memUpdate(Inst* s, Inst* u, Inst* l) {
@@ -324,7 +358,8 @@ struct ISel {
     MInst m;
     m.op = imm ? r->mi : r->mr;
     m.msize = s->size;
-    if (imm) m.aux = (u32)rmwOperand(u)->imm;
+    if (imm)
+      m.aux = (u32)rmwOperand(u)->imm;
     return m;
   }
   // --- vector lane operations from the target's table of forms (vec,
@@ -334,16 +369,19 @@ struct ISel {
   const VecForm* vec = nullptr;
   u32 nvec = 0;
   const VecForm* vecOf(Op op, u8 ty) {
-    if (!isVecTy(ty)) return nullptr;
+    if (!isVecTy(ty))
+      return nullptr;
     for (u32 k = 0; k < nvec; k++)
-      if (vec[k].op == op && (vec[k].lanes >> (ty - IT_V8) & 1)) return &vec[k];
+      if (vec[k].op == op && (vec[k].lanes >> (ty - IT_V8) & 1))
+        return &vec[k];
     return nullptr;
   }
   virtual void vecPut(MInst m, const VecForm& f, Inst* i) { put(m); }
   virtual u32 vecZero() { fatal("internal: no vector zero"); }
   bool vecForm(Inst* i) {
     const VecForm* f = vecOf(i->op, i->ty);
-    if (!f) return false;
+    if (!f)
+      return false;
     MInst m;
     m.op = f->mop;
     m.nd = 1;
@@ -368,7 +406,8 @@ struct ISel {
     case VS_ROTL:
     case VS_ROTR: {
       u32 bits = 8 * laneBytes(i->ty), c = (u32)i->args[1]->imm & (bits - 1);
-      if (f->shape != VS_SHIFT && (f->shape == VS_ROTL) != (i->op == Op::RotL)) c = (bits - c) & (bits - 1);
+      if (f->shape != VS_SHIFT && (f->shape == VS_ROTL) != (i->op == Op::RotL))
+        c = (bits - c) & (bits - 1);
       m.imm |= c;
       break;
     }
@@ -383,13 +422,15 @@ struct ISel {
   Vec<u32> at;      // by instruction: its place in its block
   Vec<u8> slotEsc;  // by slot: its address escapes (computed when needed)
   bool privateObj(Inst* o) {
-    if (o->op == Op::Global) return o->imm < M.escapes.n && !M.escapes[(u32)o->imm];
+    if (o->op == Op::Global)
+      return o->imm < M.escapes.n && !M.escapes[(u32)o->imm];
     if (!slotEsc.n) {
       slotEsc.resize(f.slots.n + 1);
       slotEsc.fill(0);
       for (Block* b : f.blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Slot && addressEscapes(i)) slotEsc[(u32)i->imm] = 1;
+          if (!i->dead && i->op == Op::Slot && addressEscapes(i))
+            slotEsc[(u32)i->imm] = 1;
     }
     return !slotEsc[(u32)o->imm];
   }
@@ -406,7 +447,8 @@ struct ISel {
     case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
     case Op::Store:
     case Op::VStore:
-      if (w->vol && !calm && !(o && privateObj(o))) return false;
+      if (w->vol && !calm && !(o && privateObj(o)))
+        return false;
       return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->size,
                        [&](Inst* x) { return privateObj(x); });
     default: return true;
@@ -419,18 +461,22 @@ struct ISel {
     u32 n = 0;
     for (u32 p = at[l->id] + 1; p < e; p++) {
       Inst* w = l->bb->insts[p];
-      if (w->op == Op::DbgValue) continue;
-      if (++n > BUDGET || !keeps(w, l)) return false;
+      if (w->op == Op::DbgValue)
+        continue;
+      if (++n > BUDGET || !keeps(w, l))
+        return false;
     }
     return true;
   }
   // a sum some address takes apart (a memory access at it, or plus a
   // constant), so its operands are read beside its instruction
   static bool takenApart(Inst* u) {
-    if (u->op != Op::Add) return false;
+    if (u->op != Op::Add)
+      return false;
     for (Inst* w : u->users) {
       bool mem = w->op == Op::Load || w->op == Op::VLoad || w->op == Op::Store || w->op == Op::VStore || w->op == Op::Prefetch;
-      if ((mem && w->args[0] == u) || (w->op == Op::Add && isC(w->args[1]) && w->args[0] == u)) return true;
+      if ((mem && w->args[0] == u) || (w->op == Op::Add && isC(w->args[1]) && w->args[0] == u))
+        return true;
     }
     return false;
   }
@@ -449,13 +495,17 @@ struct ISel {
            (x->bb == u->bb && realUsers(x) == 1);
   }
   void memOperands(Block* b) {
-    if (!M.level) return;
-    for (u32 k = 0; k < b->insts.n; k++) at[b->insts[k]->id] = k;
+    if (!M.level)
+      return;
+    for (u32 k = 0; k < b->insts.n; k++)
+      at[b->insts[k]->id] = k;
     // store s of u = l op x (or x op l), l loaded from s's address
     for (Inst* s : b->insts) {
-      if (s->op != Op::Store || s->vol) continue;
+      if (s->op != Op::Store || s->vol)
+        continue;
       Inst* u = s->args[1];
-      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u)) continue;
+      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u))
+        continue;
       for (Inst* l : u->args)
         if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
           folded[l->id] = folded[u->id] = F_RMW;
@@ -465,17 +515,22 @@ struct ISel {
     // a load its user reads from memory, one per instruction: at its
     // user's place, or a compare's branch or select that computes it
     for (Inst* l : b->insts) {
-      if (!single(l, b) || folded[l->id]) continue;
+      if (!single(l, b) || folded[l->id])
+        continue;
       Inst* u = realUser(l);
-      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u)) continue;
+      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u))
+        continue;
       bool other = false;
-      for (Inst* a : u->args) other |= memLoad(a);
+      for (Inst* a : u->args)
+        other |= memLoad(a);
       Inst* e = u;
       if (folded[u->id] == F_COND) {
-        if (realUsers(u) != 1) continue;
+        if (realUsers(u) != 1)
+          continue;
         e = realUser(u);
       }
-      if (!other && memSource(u, l) && unchanged(l, at[e->id])) folded[l->id] = F_MEM;
+      if (!other && memSource(u, l) && unchanged(l, at[e->id]))
+        folded[l->id] = F_MEM;
     }
   }
 
@@ -488,16 +543,20 @@ struct ISel {
   virtual bool foldsSelect(Inst*) { return false; }
   static u32 realUsers(Inst* x) {
     u32 n = 0;
-    for (Inst* u : x->users) n += u->op != Op::DbgValue;
+    for (Inst* u : x->users)
+      n += u->op != Op::DbgValue;
     return n;
   }
   // a condition of its block that each of its selects and its branch
   // compute again themselves
   bool foldable(Inst* c, Block* b) {
-    if (c->bb != b) return false;
+    if (c->bb != b)
+      return false;
     for (Inst* u : c->users) {
-      if (u->op == Op::DbgValue) continue;
-      if (u->bb != b) return false;
+      if (u->op == Op::DbgValue)
+        continue;
+      if (u->bb != b)
+        return false;
       if (u->op == Op::CondBr ? !foldsBranch(c)
                               : u->op != Op::Select || u->args[1] == c || u->args[2] == c || !foldsSelect(c))
         return false;
@@ -507,7 +566,8 @@ struct ISel {
   // the first user that is not a debug marker
   static Inst* realUser(Inst* x) {
     for (Inst* u : x->users)
-      if (u->op != Op::DbgValue) return u;
+      if (u->op != Op::DbgValue)
+        return u;
     return nullptr;
   }
 
@@ -530,18 +590,23 @@ struct ISel {
     for (u32 si = 0; si < b->succs.n; si++) {
       Block* s = b->succs[si];
       bool dup = false;
-      for (u32 k = 0; k < si; k++) dup |= b->succs[k] == s;
-      if (dup) continue;
+      for (u32 k = 0; k < si; k++)
+        dup |= b->succs[k] == s;
+      if (dup)
+        continue;
       u32 pi = 0;
-      while (s->preds[pi] != b) pi++;
+      while (s->preds[pi] != b)
+        pi++;
       for (Inst* p : s->insts) {
-        if (p->op != Op::Phi) break;
+        if (p->op != Op::Phi)
+          break;
         u32 from = cb->insts.n;
         copyTo(tmp(p), p->args[pi]);
         // a phi of values that fit in 32 bits takes them by 32-bit copies
         if (short32() && p->ty == IT_W && p->zeroAbove && p->zeroAbove <= 32)
           for (u32 k = from; k < cb->insts.n; k++)
-            if (cb->insts[k].nd && cb->insts[k].r[0] == ptmp[p->id]) copy32(cb->insts[k]);
+            if (cb->insts[k].nd && cb->insts[k].r[0] == ptmp[p->id])
+              copy32(cb->insts[k]);
       }
     }
   }
@@ -584,10 +649,13 @@ struct ISel {
       } else if (a->op == Op::Func) {
         kind = DK_FUNC;
         val = a->imm;
-      } else m.r[k] = PENDING | a->id;  // resolved after selection: no vreg numbering of its own
+      } else
+        m.r[k] = PENDING | a->id;  // resolved after selection: no vreg numbering of its own
       setDbgKind(m, k, kind);
-      if (k == 0) m.imm = val;
-      else m.coff = (i32)val;
+      if (k == 0)
+        m.imm = val;
+      else
+        m.coff = (i32)val;
     }
     put(m);
   }
@@ -602,9 +670,11 @@ struct ISel {
     tables.resize(f.blocks.n);
     u32 nb = f.blocks.n;
     for (Block* b : f.blocks)
-      if (b->term() && b->term()->op == Op::JumpTable) tables[b->id] = nb++;
+      if (b->term() && b->term()->op == Op::JumpTable)
+        tables[b->id] = nb++;
     mf.blocks.resize(nb);
-    for (Slot& s : f.slots) mf.slots.push(MSlot{s.size, s.align, 0});
+    for (Slot& s : f.slots)
+      mf.slots.push(MSlot{s.size, s.align, 0});
     vr.resize(f.nextId);
     ptmp.resize(f.nextId);
     folded.resize(f.nextId);
@@ -624,22 +694,27 @@ struct ISel {
         entry();
       }
       Inst* t = b->term();
-      if (t && t->op == Op::CondBr && foldable(t->args[0], b)) folded[t->args[0]->id] = 1;
+      if (t && t->op == Op::CondBr && foldable(t->args[0], b))
+        folded[t->args[0]->id] = 1;
       for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Select && foldable(i->args[0], b)) folded[i->args[0]->id] = 1;
+        if (!i->dead && i->op == Op::Select && foldable(i->args[0], b))
+          folded[i->args[0]->id] = 1;
       memOperands(b);
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
-        if (foldsData && (!k || isCall(b->insts[k - 1]))) dataStretch(b, k);
+        if (foldsData && (!k || isCall(b->insts[k - 1])))
+          dataStretch(b, k);
         line = i->loc.line;
         file = i->loc.file;
         site = i->loc.site;
-        if (i == t) phiCopies(b);
+        if (i == t)
+          phiCopies(b);
         if (i->op == Op::DbgValue) {
           dbg(i);
           continue;
         }
-        if (folded[i->id] >= F_EXT32) continue;  // computed by its operand's 32-bit form, or its user
+        if (folded[i->id] >= F_EXT32)
+          continue;  // computed by its operand's 32-bit form, or its user
         // i defines the extension's vreg; if a 32-bit form is missing, the
         // extension still runs on that vreg
         if (Inst* x = fuse32(i)) {
@@ -651,10 +726,13 @@ struct ISel {
             MInst& m = cb->insts[k];
             bool last = true;
             for (u32 j = k + 1; j < cb->insts.n; j++)
-              if (cb->insts[j].nd && cb->insts[j].r[0] == vr[i->id]) last = false;
-            if (m.nd && m.r[0] == vr[i->id] && !w32(m, last)) ok = false;
+              if (cb->insts[j].nd && cb->insts[j].r[0] == vr[i->id])
+                last = false;
+            if (m.nd && m.r[0] == vr[i->id] && !w32(m, last))
+              ok = false;
           }
-          if (ok) folded[x->id] = 2;
+          if (ok)
+            folded[x->id] = 2;
           continue;
         }
         u32 from = cb->insts.n;
@@ -663,20 +741,25 @@ struct ISel {
         // and clear the upper one: exact where only the low half is read,
         // or where the value fits in it
         bool fits = i->zeroAbove && i->zeroAbove <= 32;
-        if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits)) narrow32(i, from, fits);
+        if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits))
+          narrow32(i, from, fits);
         if (i->vol)
-          for (u32 k = from; k < cb->insts.n; k++) cb->insts[k].flags |= MF_VOL;
+          for (u32 k = from; k < cb->insts.n; k++)
+            cb->insts[k].flags |= MF_VOL;
       }
-      for (Block* s : b->succs) cb->succs.push(s->id);
+      for (Block* s : b->succs)
+        cb->succs.push(s->id);
     }
     // a value that never got a vreg is unavailable
     for (MBlock& mb : mf.blocks)
       for (MInst& m : mb.insts) {
-        if (!(m.flags & MF_DBG)) continue;
+        if (!(m.flags & MF_DBG))
+          continue;
         for (u32 k = 0; k < dbgPieces(m); k++)
           if (dbgKind(m, k) == DK_REG && (m.r[k] & PENDING)) {
             m.r[k] = vr[m.r[k] & ~PENDING];
-            if (!m.r[k]) setDbgKind(m, k, DK_NONE);
+            if (!m.r[k])
+              setDbgKind(m, k, DK_NONE);
           }
       }
   }

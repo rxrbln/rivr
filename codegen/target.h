@@ -84,7 +84,8 @@ struct RmwForm {
 // the row of machine op o in table t of n rows
 inline const RmwForm& rmwRow(const RmwForm* t, u32 n, u16 o) {
   for (u32 k = 0; k < n; k++)
-    if (t[k].mr == o || t[k].mi == o) return t[k];
+    if (t[k].mr == o || t[k].mi == o)
+      return t[k];
   fatal("internal: no read-modify-write form");
 }
 
@@ -197,7 +198,8 @@ struct MFunc {
     return nvregs++;
   }
   void restrict(u32 r, u8 k) {
-    while (vsub.n <= r - VREG0) vsub.push((u8)0);
+    while (vsub.n <= r - VREG0)
+      vsub.push((u8)0);
     vsub[r - VREG0] = k;
   }
   u8 vregClass(u32 r) const { return vclass[r - VREG0]; }

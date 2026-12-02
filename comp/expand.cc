@@ -30,8 +30,10 @@ struct Expander {
     i->id = f->nextId++;
     i->bb = cur;
     i->loc = loc;
-    if (a) addArg(i, a);
-    if (b) addArg(i, b);
+    if (a)
+      addArg(i, a);
+    if (b)
+      addArg(i, b);
     out.push(i);
     return i;
   }
@@ -44,10 +46,12 @@ struct Expander {
   Inst* w(Op op, Inst* a, Inst* b = nullptr) {
     if (b) {
       Simplified s;
-      if (simplifyBinary(op, a, b, W, s)) return s.value ? s.value : k(s.k);
+      if (simplifyBinary(op, a, b, W, s))
+        return s.value ? s.value : k(s.k);
     } else if (a->op == Op::Const) {
       i64 r;
-      if (foldUnary(op, IT_W, IT_W, a->imm, 0, false, W, r)) return k(r);
+      if (foldUnary(op, IT_W, IT_W, a->imm, 0, false, W, r))
+        return k(r);
     }
     return raw(op, a, b);
   }
@@ -56,7 +60,8 @@ struct Expander {
 
   u32 helper(const char* name) {
     for (u32 n = 0; n < M.funcs.n; n++)
-      if (S(M.funcs[n]->name) == std::string_view(name)) return n;
+      if (S(M.funcs[n]->name) == std::string_view(name))
+        return n;
     fatal("internal: runtime helper '%s' missing", name);
   }
   Inst* call(const char* name, Inst* a, Inst* b) {
@@ -71,7 +76,8 @@ struct Expander {
     Inst* x = wb < W ? w(Op::And, i->args[0], k((i64)mask(wb))) : i->args[0];
     Inst* s = w(Op::And, i->args[1], k(wb - 1));
     Inst* r = w(Op::And, w(Op::Neg, s), k(wb - 1));
-    if (i->op == Op::RotR) std::swap(s, r);
+    if (i->op == Op::RotR)
+      std::swap(s, r);
     Inst* v = w(Op::Or, w(Op::Shl, x, s), w(Op::ShrL, x, r));
     return wb < W ? w(Op::And, v, k((i64)mask(wb))) : v;
   }
@@ -80,7 +86,8 @@ struct Expander {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
       Inst* b = w(Op::ShrL, x, k(8 * j));
-      if (!(j + 1 == bytes && 8 * bytes == W)) b = w(Op::And, b, k(0xff));
+      if (!(j + 1 == bytes && 8 * bytes == W))
+        b = w(Op::And, b, k(0xff));
       b = w(Op::Shl, b, k(8 * (bytes - 1 - j)));
       v = v ? w(Op::Or, v, b) : b;
     }
@@ -113,8 +120,10 @@ struct Expander {
   static Inst* onlyUser(Inst* i) {
     Inst* x = nullptr;
     for (Inst* u : i->users) {
-      if (u->op == Op::DbgValue) continue;
-      if (x) return nullptr;
+      if (u->op == Op::DbgValue)
+        continue;
+      if (x)
+        return nullptr;
       x = u;
     }
     return x;
@@ -128,7 +137,8 @@ struct Expander {
   bool swappedStores(Inst* s) {
     bool any = false;
     for (Inst* u : s->users) {
-      if (u->op == Op::DbgValue) continue;
+      if (u->op == Op::DbgValue)
+        continue;
       if (!(u->op == Op::Store && misaligned(u) && u->args[1] == s && u->args[0] != s && u->size * 8u == s->imm))
         return false;
       any = true;
@@ -162,10 +172,12 @@ struct Expander {
     // the binary digits where they are no more: sums only (lea, shNadd)
     u32 bits = (u32)__builtin_popcountll(c);
     if (bits <= nz) {
-      for (n = 0; n < W; n++) digit[n] = c >> n & 1;
+      for (n = 0; n < W; n++)
+        digit[n] = c >> n & 1;
       nz = bits;
     }
-    if (nz > maxDigits) return nullptr;
+    if (nz > maxDigits)
+      return nullptr;
     // from the top positive digit down: no negation unless none is positive
     i32 top = -1;
     for (u32 j = n; j-- > 0;)
@@ -175,7 +187,8 @@ struct Expander {
       }
     Inst* acc = top >= 0 ? w(Op::Shl, x, k(top)) : nullptr;
     for (u32 j = n; j-- > 0;) {
-      if (!digit[j] || (i32)j == top) continue;
+      if (!digit[j] || (i32)j == top)
+        continue;
       Inst* t = w(Op::Shl, x, k(j));
       acc = !acc ? w(Op::Neg, t) : w(digit[j] > 0 ? Op::Add : Op::Sub, acc, t);
     }
@@ -183,7 +196,8 @@ struct Expander {
   }
   // a product with a constant as shifts and adds where they are cheaper, or null
   Inst* mulK(Inst* x, u64 c) {
-    if (has(FT_MUL) && !M.mulDigits && !M.shAdd) return nullptr;
+    if (has(FT_MUL) && !M.mulDigits && !M.shAdd)
+      return nullptr;
     return mulConst(x, c, has(FT_MUL) ? M.mulDigits : 4, M.shAdd);
   }
 
@@ -193,28 +207,35 @@ struct Expander {
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
-    if (!c) return nullptr;
+    if (!c)
+      return nullptr;
     bool negd = sign && c >> (W - 1) & 1;
     u64 ad = negd ? (0 - c) & mask(W) : c;
     // a nonnegative dividend (known zero high bits) divides unsigned
-    if (sign && !negd && a->zeroAbove) sign = false;
-    if (ad == 1) return rem ? k(0) : negd ? w(Op::Neg, a)
-                                          : a;
+    if (sign && !negd && a->zeroAbove)
+      sign = false;
+    if (ad == 1)
+      return rem ? k(0) : negd ? w(Op::Neg, a)
+                               : a;
     if (!(ad & (ad - 1))) {
       u32 sh = (u32)__builtin_ctzll(ad);
-      if (!sign) return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
+      if (!sign)
+        return rem ? w(Op::And, a, k((i64)(c - 1))) : w(Op::ShrL, a, k(sh));
       // round toward zero: add |d| - 1 to negative dividends first
       Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
       Inst* t = w(Op::Add, a, bias);
-      if (rem) return w(Op::Sub, a, w(Op::And, t, k(-(i64)ad)));
+      if (rem)
+        return w(Op::Sub, a, w(Op::And, t, k(-(i64)ad)));
       Inst* q = w(Op::ShrA, t, k(sh));
       return negd ? w(Op::Neg, q) : q;
     }
     // other constants by a multiplication (Granlund and Montgomery,
     // "Division by Invariant Integers using Multiplication", PLDI 1994)
-    if (!has(FT_MUL)) return nullptr;
+    if (!has(FT_MUL))
+      return nullptr;
     Inst* q = sign ? divSigned(a, ad) : divUnsigned(a, c);
-    if (!rem) return negd ? w(Op::Neg, q) : q;
+    if (!rem)
+      return negd ? w(Op::Neg, q) : q;
     Inst* p = mulK(q, ad);
     return w(Op::Sub, a, p ? p : w(Op::Mul, q, k((i64)ad)));
   }
@@ -223,7 +244,8 @@ struct Expander {
   Inst* divFast(Inst* i) {
     u32 mark = out.n;
     Inst* r = divConst(i);
-    if (!r || !M.latDiv) return r;
+    if (!r || !M.latDiv)
+      return r;
     Vec<u32> depth;
     depth.resize(out.n - mark);
     u32 d = 0;
@@ -235,13 +257,17 @@ struct Expander {
                                                                          : M.latAlu;
       for (Inst* y : out[j]->args)
         for (u32 t = mark; t < j; t++)
-          if (out[t] == y && depth[t - mark] > in) in = depth[t - mark];
+          if (out[t] == y && depth[t - mark] > in)
+            in = depth[t - mark];
       depth[j - mark] = in + lat;
-      if (in + lat > d) d = in + lat;
+      if (in + lat > d)
+        d = in + lat;
     }
-    if (d < M.latDiv) return r;
+    if (d < M.latDiv)
+      return r;
     for (u32 j = out.n; j-- > mark;)
-      for (Inst* y : out[j]->args) removeUser(y, out[j]);
+      for (Inst* y : out[j]->args)
+        removeUser(y, out[j]);
     out.resize(mark);
     return nullptr;
   }
@@ -249,7 +275,8 @@ struct Expander {
   Inst* divide(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
-    if (Inst* r = divConst(i)) return r;
+    if (Inst* r = divConst(i))
+      return r;
     static const char* names[3][4] = {
         {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
         {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
@@ -257,18 +284,21 @@ struct Expander {
     };
     const char* h = names[W == 64 ? 2 : W == 32][(rem ? 2 : 0) + !sign];
     // the target's own helper is its sequence for the operation
-    if (M.ownHelpers && S(f->name) == std::string_view(h)) return nullptr;
+    if (M.ownHelpers && S(f->name) == std::string_view(h))
+      return nullptr;
     // the generic ones (64-bit words with multiplication) divide unsigned
     // words by the reciprocal, when called
     if (!M.ownHelpers && W == 64 && has(FT_MUL) && divHelper(f, names[2])) {
-      if (sign) fatal("internal: signed division in '%s'", S(f->name));
+      if (sign)
+        fatal("internal: signed division in '%s'", S(f->name));
       return divCalled(names[2]) ? divRecip(a, b, rem) : nullptr;
     }
     return call(h, a, b);
   }
   static bool divHelper(IRFunc* g, const char* const* names) {
     for (u32 j = 0; j < 4; j++)
-      if (S(g->name) == std::string_view(names[j])) return true;
+      if (S(g->name) == std::string_view(names[j]))
+        return true;
     return false;
   }
   // whether a reachable function other than the helpers divides by a
@@ -276,13 +306,17 @@ struct Expander {
   bool divCalled(const char* const* names) {
     auto helper = [&](IRFunc* g) { return divHelper(g, names); };
     for (IRFunc* g : M.funcs) {
-      if (helper(g) || (g->index < M.reach.n && !M.reach[g->index])) continue;
+      if (helper(g) || (g->index < M.reach.n && !M.reach[g->index]))
+        continue;
       for (Block* b : g->blocks)
         for (Inst* i : b->insts) {
-          if (i->dead) continue;
-          if (i->op == Op::Call && helper(M.funcs[i->imm])) return true;
+          if (i->dead)
+            continue;
+          if (i->op == Op::Call && helper(M.funcs[i->imm]))
+            return true;
           bool div = i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU;
-          if (div && i->ty == IT_W && !(i->args[1]->op == Op::Const && (u64)i->args[1]->imm & mask(W))) return true;
+          if (div && i->ty == IT_W && !(i->args[1]->op == Op::Const && (u64)i->args[1]->imm & mask(W)))
+            return true;
         }
     }
     return false;
@@ -301,7 +335,8 @@ struct Expander {
   // the low n bits at the top and ones below them, so that 0 counts n
   Inst* clz(Inst* x, u32 n) {
     Inst* norm;
-    if (n < W) return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)mask(W - n))), norm);
+    if (n < W)
+      return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)mask(W - n))), norm);
     Inst* s = clzSearch(x, norm);
     return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
   }
@@ -310,7 +345,8 @@ struct Expander {
   u32 recipTable() {
     Sym nm = strtab.intern(".Lrecip");
     for (u32 g = 0; g < M.globals.n; g++)
-      if (M.globals[g].name == nm) return g;
+      if (M.globals[g].name == nm)
+        return g;
     Global& g = M.globals.add();
     g.name = nm;
     g.align = 2;
@@ -361,7 +397,8 @@ struct Expander {
     q = w(Op::Add, q, c);
     r = w(Op::Sub, r, w(Op::And, w(Op::Neg, c), x));
     Inst* z = w(Op::Neg, w(Op::Eq, d, k(0)));
-    if (!rem) return w(Op::Or, q, z);
+    if (!rem)
+      return w(Op::Or, q, z);
     r = w(Op::ShrL, r, s);
     return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
   }
@@ -388,7 +425,8 @@ struct Expander {
   }
   static u32 ceilLog2(u64 d) {
     u32 l = 0;
-    while (l < 64 && (1ull << l) < d) l++;
+    while (l < 64 && (1ull << l) < d)
+      l++;
     return l;
   }
   Wide half(Wide v) const { return Wide{false, v.lo >> 1 | (u64)v.top << (W - 1)}; }
@@ -410,7 +448,8 @@ struct Expander {
   // n / d by figure 4.2 for a dividend below 2^prec (its known zero high
   // bits); even divisors whose multiplier exceeds W bits shift n first
   Inst* divUnsigned(Inst* n, u64 d) {
-    if (ceilLog2(d) >= W) return w(Op::LeU, k((i64)d), n);
+    if (ceilLog2(d) >= W)
+      return w(Op::LeU, k((i64)d), n);
     u32 prec = n->zeroAbove && n->zeroAbove > ceilLog2(d) ? n->zeroAbove : W, sh, pre = 0;
     Wide m = chooseMultiplier(d, prec, sh);
     if (m.top && !(d & 1)) {
@@ -443,27 +482,36 @@ struct Expander {
     switch (i->op) {
     case Op::RotL:
     case Op::RotR:
-      if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64))) return nullptr;
+      if (i->ty != IT_W || (i->imm == 32 && has(FT_ROT32)) || (i->imm == 64 && W == 64 && has(FT_ROT64)))
+        return nullptr;
       return rotate(i);
     case Op::Bswap:
       if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && onlyUser(a) == i)
         return loadBytes(a->args[0], a->size, true);
-      if (!has(FT_MISALIGNED) && swappedStores(i)) return nullptr;
-      if (has(FT_BSWAP) || (has(FT_BSWAP_MEM) && (swapLoad(i) || swapStores(i)))) return nullptr;
+      if (!has(FT_MISALIGNED) && swappedStores(i))
+        return nullptr;
+      if (has(FT_BSWAP) || (has(FT_BSWAP_MEM) && (swapLoad(i) || swapStores(i))))
+        return nullptr;
       return bswap(a, (u32)i->imm / 8);
     case Op::Clz:
-      if (i->ty != IT_W || has(FT_CLZ)) return nullptr;
+      if (i->ty != IT_W || has(FT_CLZ))
+        return nullptr;
       return clz(a, (u32)i->imm);
     case Op::Load:
-      if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next)) return nullptr;
+      if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
+        return nullptr;
       return loadBytes(a, i->size, false);
     case Op::Mul: {
-      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd)) return nullptr;
+      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd))
+        return nullptr;
       Inst *x = i->args[0], *y = i->args[1];
-      if (x->op == Op::Const) std::swap(x, y);
+      if (x->op == Op::Const)
+        std::swap(x, y);
       if (y->op == Op::Const)
-        if (Inst* r = mulK(x, (u64)y->imm & mask(W))) return r;
-      if (has(FT_MUL)) return nullptr;
+        if (Inst* r = mulK(x, (u64)y->imm & mask(W)))
+          return r;
+      if (has(FT_MUL))
+        return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
                                                  : "__mulhi3",
                   i->args[0], i->args[1]);
@@ -474,20 +522,24 @@ struct Expander {
     case Op::FMA:
     case Op::FDiv: {
       if (has(i->op == Op::FSqrt ? FT_FSQRT : i->op == Op::FMA ? FT_FMA
-                                                               : FT_FDIV)) return nullptr;
+                                                               : FT_FDIV))
+        return nullptr;
       bool sg = i->ty == IT_F32;
       const char* h = i->op == Op::FSqrt ? (sg ? "__rv_sqrtf" : "__rv_sqrt")
                       : i->op == Op::FMA ? (sg ? "__rv_fmaf" : "__rv_fma")
                                          : (sg ? "__rv_fdivf" : "__rv_fdiv");
-      if (S(f->name) == std::string_view(h)) return nullptr;
+      if (S(f->name) == std::string_view(h))
+        return nullptr;
       Inst* c = call(h, a, i->args.n > 1 ? i->args[1] : nullptr);
-      if (i->args.n > 2) addArg(c, i->args[2]);
+      if (i->args.n > 2)
+        addArg(c, i->args[2]);
       c->ty = i->ty;
       return c;
     }
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
-      if (has(FT_FMOVE)) return nullptr;
+      if (has(FT_FMOVE))
+        return nullptr;
       u32 n = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32 ? 4 : 8;
       Inst* s = raw(Op::Slot, nullptr, nullptr);
       s->imm = f->slots.n;
@@ -502,18 +554,21 @@ struct Expander {
     }
     // without selects: b ^ ((a ^ b) & -(c != 0)), branch free
     case Op::Select: {
-      if (has(FT_SELECT)) return nullptr;
+      if (has(FT_SELECT))
+        return nullptr;
       Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
       return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Sub, k(0), c)));
     }
     case Op::MulHU:
-      if (!has(FT_MUL)) fatal("internal: MulHU without multiplication");
+      if (!has(FT_MUL))
+        fatal("internal: MulHU without multiplication");
       return nullptr;
     case Op::DivS:
     case Op::DivU:
     case Op::RemS:
     case Op::RemU:
-      if (i->ty != IT_W) return nullptr;
+      if (i->ty != IT_W)
+        return nullptr;
       return has(FT_DIV) ? divFast(i) : divide(i);
     default: return nullptr;
     }
@@ -526,7 +581,8 @@ struct Expander {
       out.clear();
       for (u32 j = 0; j < b->insts.n; j++) {
         Inst* i = b->insts[j];
-        if (i->dead) continue;
+        if (i->dead)
+          continue;
         loc = i->loc;
         // a misaligned store as bytes, of a stored byte swap's operand reversed
         if (i->op == Op::Store && misaligned(i) && !has(FT_MISALIGNED)) {
@@ -545,10 +601,12 @@ struct Expander {
         dead.push(i);
       }
       b->insts.clear();
-      for (Inst* i : out) b->insts.push(i);
+      for (Inst* i : out)
+        b->insts.push(i);
     }
     for (Inst* i : dead) {
-      for (Inst* a : i->args) removeUser(a, i);
+      for (Inst* a : i->args)
+        removeUser(a, i);
       i->args.clear();
       i->dead = true;
       irEpoch++;
@@ -573,20 +631,25 @@ static Inst* nonDbgUser(Inst* i, u32& n) {
 bool swapLoad(Inst* s) {
   Inst* a = s->args[0];
   u32 n;
-  if (a->op != Op::Load || a->sign || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb) return false;
-  if (nonDbgUser(a, n) != s || n != 1) return false;
+  if (a->op != Op::Load || a->sign || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb)
+    return false;
+  if (nonDbgUser(a, n) != s || n != 1)
+    return false;
   // the swap directly follows its load, no store comes between
   Block* b = a->bb;
   for (u32 j = 0; j + 1 < b->insts.n; j++)
-    if (b->insts[j] == a) return b->insts[j + 1] == s;
+    if (b->insts[j] == a)
+      return b->insts[j + 1] == s;
   return false;
 }
 
 bool swapStores(Inst* s) {
   bool any = false;
   for (Inst* u : s->users) {
-    if (u->op == Op::DbgValue) continue;
-    if (u->op != Op::Store || u->args[1] != s || u->args[0] == s || u->size * 8u != s->imm) return false;
+    if (u->op == Op::DbgValue)
+      continue;
+    if (u->op != Op::Store || u->args[1] != s || u->args[0] == s || u->size * 8u != s->imm)
+      return false;
     any = true;
   }
   return any;

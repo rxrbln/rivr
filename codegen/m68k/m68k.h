@@ -250,9 +250,12 @@ struct M68K : Target {
   // -mieee: subnormal double products and quotients rounded once
   bool ieee = false;
   bool machineOption(std::string_view name) override {
-    if (name == "ieee") ieee = true;
-    else if (name == "no-ieee") ieee = false;
-    else return false;
+    if (name == "ieee")
+      ieee = true;
+    else if (name == "no-ieee")
+      ieee = false;
+    else
+      return false;
     return true;
   }
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;

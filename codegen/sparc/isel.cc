@@ -47,10 +47,12 @@ struct Sel : ISel {
       put(m);
       return;
     }
-    if (!v9) v = (i64)(u32)v;
+    if (!v9)
+      v = (i64)(u32)v;
     if (v >= 0 && v <= 0xffffffffll) {
       sethi(d, (u64)v);
-      if (v & 0x3ff) put(mI(OR, d, d, v & 0x3ff));
+      if (v & 0x3ff)
+        put(mI(OR, d, d, v & 0x3ff));
       return;
     }
     if (v >= INT32_MIN && v < 0) {
@@ -61,7 +63,8 @@ struct Sel : ISel {
     li(d, v >> 32);
     put(mI(SLLX, d, d, 32));
     u32 lo = (u32)v;
-    if (!lo) return;
+    if (!lo)
+      return;
     if (lo < 4096) {
       put(mI(OR, d, d, lo));
       return;
@@ -85,13 +88,15 @@ struct Sel : ISel {
   Vec<std::pair<u64, u32>> pool;
   u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size) return p.second;
+      if (p.first == bits && M.globals[p.second].data.n == size)
+        return p.second;
     Global& g = M.globals.add();
     char nm[32];
     snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
     g.name = strtab.intern(nm);
     g.align = size;
-    for (u32 k = 0; k < size; k++) g.data.push((u8)(bits >> (8 * (size - 1 - k))));
+    for (u32 k = 0; k < size; k++)
+      g.data.push((u8)(bits >> (8 * (size - 1 - k))));
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
@@ -100,7 +105,8 @@ struct Sel : ISel {
     MInst m = mP(func ? P_LAF : P_LA);
     m.nd = v9 ? 2 : 1;
     m.r[0] = d;
-    if (v9) m.r[1] = newV();
+    if (v9)
+      m.r[1] = newV();
     m.sym = sym;
     put(m);
   }
@@ -119,7 +125,8 @@ struct Sel : ISel {
         fconst(d, i);
         return d;
       }
-      if (!i->imm) return G0;
+      if (!i->imm)
+        return G0;
       u32 t = newV();
       li(t, i->imm);
       return t;
@@ -143,14 +150,18 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
-    else if (isC(a)) li(dst, a->imm);
-    else put(mov(dst, reg(a), a->ty));
+    if (isC(a) && isFloatTy(a->ty))
+      fconst(dst, a);
+    else if (isC(a))
+      li(dst, a->imm);
+    else
+      put(mov(dst, reg(a), a->ty));
   }
 
   // d = a op b, a constant b as simm13
   void alu(u16 op, u32 d, Inst* a, Inst* b, bool commutes) {
-    if (commutes && isC(a) && !isC(b)) std::swap(a, b);
+    if (commutes && isC(a) && !isC(b))
+      std::swap(a, b);
     if (isC(b) && fits13(b->imm)) {
       put(mI(op, d, reg(a), b->imm));
       return;
@@ -229,8 +240,10 @@ struct Sel : ISel {
     if (!v9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
       Inst *a = i->args[0], *b = i->args[1];
       u32 x;
-      if (isC(b) && !b->imm) x = reg(a);
-      else if (isC(a) && !a->imm) x = reg(b);
+      if (isC(b) && !b->imm)
+        x = reg(a);
+      else if (isC(a) && !a->imm)
+        x = reg(b);
       else {
         x = newV();
         alu(XOR, x, a, b, true);
@@ -270,7 +283,8 @@ struct Sel : ISel {
       m.r[baseIdx] = reg(r.base);
     }
     m.imm = r.disp;
-    if (!r.index) return;
+    if (!r.index)
+      return;
     u32 x = m.nd + m.nu++;
     m.r[x] = reg(r.index);
     m.base = (u8)baseIdx;
@@ -279,11 +293,16 @@ struct Sel : ISel {
 
   void load(Inst* i) {
     u16 op;
-    if (isFloatTy(i->ty)) op = i->size == 4 ? LDF : LDDF;
-    else if (i->size == 1) op = i->sign ? LDSB : LDUB;
-    else if (i->size == 2) op = i->sign ? LDSH : LDUH;
-    else if (i->size == 4) op = v9 && i->sign ? LDSW : LDUW;
-    else op = LDX;
+    if (isFloatTy(i->ty))
+      op = i->size == 4 ? LDF : LDDF;
+    else if (i->size == 1)
+      op = i->sign ? LDSB : LDUB;
+    else if (i->size == 2)
+      op = i->sign ? LDSH : LDUH;
+    else if (i->size == 4)
+      op = v9 && i->sign ? LDSW : LDUW;
+    else
+      op = LDX;
     MInst m = mI(op, v(i), 0, 0);
     addrMode(i->args[0], m, 1, i->size);
     put(m);
@@ -308,7 +327,8 @@ struct Sel : ISel {
   static u32 locBit(const ArgLoc& l) { return l.fp ? 1u << (6 + l.reg / 2) : 1u << l.reg; }
   // a stack argument word: V8 words; V9 doublewords, singles and doubles
   u16 stackOp(const ArgLoc& l, u8 ty, bool load) {
-    if (isFloatTy(ty)) return ty == IT_F32 ? (load ? LDF : STF) : (load ? LDDF : STDF);
+    if (isFloatTy(ty))
+      return ty == IT_F32 ? (load ? LDF : STF) : (load ? LDDF : STDF);
     return v9 ? (load ? LDX : STX) : (load ? LDUW : STW);
   }
   // a value into a float location, halves of one double merge (the
@@ -316,8 +336,10 @@ struct Sel : ISel {
   void toFp(const ArgLoc& l, u32 r, u8 ty, u32& written) {
     u32 d = fpReg(l), bit = 1u << (l.reg / 2);
     u32 fl = ty == IT_F32 ? FMV_SINGLE : 0;
-    if (l.reg & 1) fl |= FMV_ODDDST;
-    if (fl & FMV_SINGLE && written & bit) fl |= FMV_MERGE;
+    if (l.reg & 1)
+      fl |= FMV_ODDDST;
+    if (fl & FMV_SINGLE && written & bit)
+      fl |= FMV_MERGE;
     written |= bit;
     put(mI(P_FMV, d, r, fl));
   }
@@ -353,25 +375,31 @@ struct Sel : ISel {
       aty.push(IT_W);
     }
     const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    if (g.argStack > mf.outArgs)
+      mf.outArgs = g.argStack;
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) {
         // V8: the hidden result address word, unimp takes the result size
-        if (!v9 && al[k].off == 64) c.imm = 0x1000 | (al[k].reg & 0xfff);
+        if (!v9 && al[k].off == 64)
+          c.imm = 0x1000 | (al[k].reg & 0xfff);
         put(mS(stackOp(al[k], aty[k], false), SP, av[k], bias + al[k].off));
       }
     u32 written = 0;
     for (u32 k = 0; k < av.n; k++) {
-      if (al[k].stack) continue;
-      if (al[k].fp) toFp(al[k], av[k], aty[k], written);
-      else put(mI(P_MV, O0 + al[k].reg, av[k], 0));
+      if (al[k].stack)
+        continue;
+      if (al[k].fp)
+        toFp(al[k], av[k], aty[k], written);
+      else
+        put(mI(P_MV, O0 + al[k].reg, av[k], 0));
       c.aux |= locBit(al[k]);
     }
     if (first) {
       c.nu = 1;
       c.r[0] = tgt;
-    } else c.sym = (u32)i->imm;
+    } else
+      c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n) {
@@ -391,7 +419,8 @@ struct Sel : ISel {
     poolLoad(c, 0x4330000000000000ull, false);
     MInst s = mR(FSUB, r, d, c);
     put(s);
-    if (i->ty == IT_F32) put(mI(FDTOS, v(i), r, 0));
+    if (i->ty == IT_F32)
+      put(mI(FDTOS, v(i), r, 0));
   }
   // the 64-bit integer x as a float in a new FPR
   u32 xToF(u32 x, bool single) {
@@ -433,7 +462,8 @@ struct Sel : ISel {
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe:
-      if (!folded[i->id]) setcc(i);
+      if (!folded[i->id])
+        setcc(i);
       break;
     case ::Op::IToF: {
       bool sg = i->ty == IT_F32;
@@ -507,8 +537,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FConv:
-      if (i->ty == IT_F32) put(mI(FDTOS, v(i), reg(a), 0));
-      else put(mI(FSTOD, v(i), reg(a), 0));
+      if (i->ty == IT_F32)
+        put(mI(FDTOS, v(i), reg(a), 0));
+      else
+        put(mI(FSTOD, v(i), reg(a), 0));
       break;
     default: fatal("internal: bad float operation");
     }
@@ -516,13 +548,16 @@ struct Sel : ISel {
 
   void syscall(Inst* i) {
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++) put(mI(P_MV, O0 + k - 1, av[k], 0));
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    for (u32 k = 1; k < av.n; k++)
+      put(mI(P_MV, O0 + k - 1, av[k], 0));
     put(mI(P_MV, G1, av[0], 0));
     MInst c = mP(TA);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n) put(mI(P_MV, v(i), O0, 0));
+    if (i->users.n)
+      put(mI(P_MV, v(i), O0, 0));
   }
 
   void branch(Inst* t) {
@@ -542,7 +577,8 @@ struct Sel : ISel {
     MInst l = mP(P_LAB);
     l.nd = v9 ? 2 : 1;
     l.r[0] = t;
-    if (v9) l.r[1] = newV();
+    if (v9)
+      l.r[1] = newV();
     l.sym = table(i->bb);
     put(l);
     put(mI(v9 ? SLLX : SLL, s, reg(i->args[0]), 2));
@@ -565,8 +601,10 @@ struct Sel : ISel {
     u16 op = (u16)((v9 ? SLLX : SLL) + k);
     if (isC(b)) {
       u32 s = (u32)(b->imm & (bits - 1));
-      if (!s) put(mI(P_MV, v(i), reg(a), 0));
-      else put(mI(op, v(i), reg(a), s));
+      if (!s)
+        put(mI(P_MV, v(i), reg(a), 0));
+      else
+        put(mI(op, v(i), reg(a), s));
       return;
     }
     // the hardware takes counts modulo the word size
@@ -659,8 +697,10 @@ struct Sel : ISel {
     case ::Op::Phi: put(mov(v(i), tmp(i), i->ty)); break;
     case ::Op::Add: alu(ADD, v(i), a, b, true); break;
     case ::Op::Sub:
-      if (isC(b) && fits13(-b->imm)) put(mI(ADD, v(i), reg(a), -b->imm));
-      else alu(SUB, v(i), a, b, false);
+      if (isC(b) && fits13(-b->imm))
+        put(mI(ADD, v(i), reg(a), -b->imm));
+      else
+        alu(SUB, v(i), a, b, false);
       break;
     case ::Op::Mul: alu(v9 ? MULX : SMUL, v(i), a, b, true); break;
     case ::Op::MulHU:
@@ -696,7 +736,8 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (!folded[i->id]) setcc(i);
+      if (!folded[i->id])
+        setcc(i);
       break;
     case ::Op::Select: {
       u32 rx = reg(b), ry = reg(i->args[2]);
@@ -751,11 +792,14 @@ struct Sel : ISel {
       for (u32 k = 0; k < i->args.n; k++) {
         const ArgLoc& l = f.abi.rets[k];
         Inst* x = i->args[k];
-        if (l.fp) toFp(l, reg(x), x->ty, written);
-        else copyTo(I0 + l.reg, x);
+        if (l.fp)
+          toFp(l, reg(x), x->ty, written);
+        else
+          copyTo(I0 + l.reg, x);
         r.aux |= locBit(l);
       }
-      if (!v9 && f.sret) r.imm = RET_AGG;
+      if (!v9 && f.sret)
+        r.imm = RET_AGG;
       put(r);
       break;
     }
@@ -766,7 +810,8 @@ struct Sel : ISel {
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
-      if (!l.stack) e.aux |= locBit(l);
+      if (!l.stack)
+        e.aux |= locBit(l);
     put(e);
   }
 };
@@ -777,11 +822,14 @@ void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // without calls the leaf registers first: the ins (the caller's outs
   // when no window is saved) and globals, then those that need a window
   if (!mf.hasCalls) {
-    for (u32 r = 0; r < 6; r++) mf.order[RC_INT].push(I0 + r);
+    for (u32 r = 0; r < 6; r++)
+      mf.order[RC_INT].push(I0 + r);
     mf.order[RC_INT].push(G2);
     mf.order[RC_INT].push(G3);
-    for (u32 r = 0; r < 8; r++) mf.order[RC_INT].push(L0 + r);
-    for (u32 r = 0; r < 6; r++) mf.order[RC_INT].push(O0 + r);
+    for (u32 r = 0; r < 8; r++)
+      mf.order[RC_INT].push(L0 + r);
+    for (u32 r = 0; r < 6; r++)
+      mf.order[RC_INT].push(O0 + r);
   }
 }
 

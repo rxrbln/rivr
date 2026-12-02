@@ -53,13 +53,16 @@ inline void blockDominators(const MFunc& f, Vec<i32>& idom) {
     order.push(b);
     stack.pop();
   }
-  for (u32 k = order.n; k-- > 0;) rpo.push(order[k]);
+  for (u32 k = order.n; k-- > 0;)
+    rpo.push(order[k]);
   pos.fill(-1);
-  for (u32 k = 0; k < rpo.n; k++) pos[rpo[k]] = (i32)k;
+  for (u32 k = 0; k < rpo.n; k++)
+    pos[rpo[k]] = (i32)k;
   Vec<Vec<u32>> preds;
   preds.resize(n);
   for (u32 b = 0; b < n; b++)
-    for (u32 s : f.blocks[b].succs) preds[s].push(b);
+    for (u32 s : f.blocks[b].succs)
+      preds[s].push(b);
   idom.resize(n);
   idom.fill(-1);
   idom[0] = 0;
@@ -69,15 +72,18 @@ inline void blockDominators(const MFunc& f, Vec<i32>& idom) {
       u32 b = rpo[k];
       i32 nd = -1;
       for (u32 p : preds[b]) {
-        if (idom[p] < 0) continue;
+        if (idom[p] < 0)
+          continue;
         if (nd < 0) {
           nd = (i32)p;
           continue;
         }
         i32 x = (i32)p, y = nd;
         while (x != y) {
-          while (pos[x] > pos[y]) x = idom[x];
-          while (pos[y] > pos[x]) y = idom[y];
+          while (pos[x] > pos[y])
+            x = idom[x];
+          while (pos[y] > pos[x])
+            y = idom[y];
         }
         nd = x;
       }
@@ -89,10 +95,13 @@ inline void blockDominators(const MFunc& f, Vec<i32>& idom) {
   }
 }
 inline bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
-  if (idom[b] < 0) return false;
+  if (idom[b] < 0)
+    return false;
   for (;;) {
-    if (a == b) return true;
-    if (!b) return false;
+    if (a == b)
+      return true;
+    if (!b)
+      return false;
     b = (u32)idom[b];
   }
 }
@@ -100,14 +109,16 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) 
   u32 n = f.blocks.n;
   i32 s = -1;
   for (u32 b = 0; b < n; b++) {
-    if (!need[b] || idom[b] < 0) continue;
+    if (!need[b] || idom[b] < 0)
+      continue;
     if (s < 0) {
       s = (i32)b;
       continue;
     }
     // the nearest common dominator of s and b
     u32 x = (u32)s;
-    while (!blockDominates(idom, x, b)) x = (u32)idom[x];
+    while (!blockDominates(idom, x, b))
+      x = (u32)idom[x];
     s = (i32)x;
   }
   // up the dominators to one whose region is closed: everything it
@@ -127,14 +138,16 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) 
     while (work.n && closed) {
       u32 b = work.back();
       work.pop();
-      if (b == (u32)s || !blockDominates(idom, (u32)s, b)) closed = false;
+      if (b == (u32)s || !blockDominates(idom, (u32)s, b))
+        closed = false;
       for (u32 t : f.blocks[b].succs)
         if (!seen[t]) {
           seen[t] = 1;
           work.push(t);
         }
     }
-    if (closed) return (u32)s;
+    if (closed)
+      return (u32)s;
   }
   return 0;
 }
@@ -149,14 +162,17 @@ inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
   Vec<u32> uses, defs;
   for (u32 b = 0; b < f.blocks.n; b++)
     for (const MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG) continue;
+      if (m.flags & MF_DBG)
+        continue;
       bool clob = false;
       uses.clear();
       defs.clear();
       T.operands(m, uses, defs, clob);
       bool n = clob || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m);
-      for (u32 r : uses) n |= regs.has(r);
-      for (u32 r : defs) n |= regs.has(r);
+      for (u32 r : uses)
+        n |= regs.has(r);
+      for (u32 r : defs)
+        n |= regs.has(r);
       if (n) {
         need[b] = 1;
         break;
@@ -188,30 +204,36 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F ep
     m.line = line;
     m.file = file;
   }
-  for (u32 k = 0; k < pro.n; k++) e.insts.insert((s ? 0 : 1) + k, pro[k]);
+  for (u32 k = 0; k < pro.n; k++)
+    e.insts.insert((s ? 0 : 1) + k, pro[k]);
   Vec<MInst> epi;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
-    if (!blockDominates(idom, s, b)) continue;
+    if (!blockDominates(idom, s, b))
+      continue;
     for (u32 k = 0; k < mb.insts.n; k++) {
-      if (mb.insts[k].op != retOp) continue;
+      if (mb.insts[k].op != retOp)
+        continue;
       epi.clear();
       epilogue(epi);
-      if (!epi.n) continue;
+      if (!epi.n)
+        continue;
       for (MInst& m : epi) {
         m.line = mb.insts[k].line;
         m.file = mb.insts[k].file;
       }
       epi[0].cfi |= CFI_REMEMBER;
       mb.insts[k].cfi |= CFI_RESTATE;
-      for (u32 j = 0; j < epi.n; j++) mb.insts.insert(k + j, epi[j]);
+      for (u32 j = 0; j < epi.n; j++)
+        mb.insts.insert(k + j, epi[j]);
       k += epi.n;
     }
   }
   f.frameAt.clear();
   f.cfiBody.clear();
   f.cfiEntry.clear();
-  if (!s) return;
+  if (!s)
+    return;
   for (u32 b = 0; b < nb; b++)
     f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s                   ? FA_SAVE
                                        : blockDominates(idom, s, b) ? FA_IN
@@ -219,9 +241,12 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F ep
   // the events from the entry state to the body's and back
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {
-      if (m.cfi & CFI_DEF) out.push(CfiEvent{0, CFI_DEF, 0, m.coff});
-      if (m.cfi & CFI_SAVE) out.push(CfiEvent{0, CFI_SAVE, m.creg, m.coff});
-      if (m.cfi & CFI_RESTORE) out.push(CfiEvent{0, CFI_RESTORE, m.creg, 0});
+      if (m.cfi & CFI_DEF)
+        out.push(CfiEvent{0, CFI_DEF, 0, m.coff});
+      if (m.cfi & CFI_SAVE)
+        out.push(CfiEvent{0, CFI_SAVE, m.creg, m.coff});
+      if (m.cfi & CFI_RESTORE)
+        out.push(CfiEvent{0, CFI_RESTORE, m.creg, 0});
     }
   };
   events(pro, f.cfiBody);

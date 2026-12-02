@@ -44,16 +44,21 @@ Block* gather(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Loc loc) {
     return i;
   };
   for (Inst* x : b->insts) {
-    if (x->dead || x->op != Op::Phi) continue;
+    if (x->dead || x->op != Op::Phi)
+      continue;
     Inst* v = x->args[ks[0]];
     bool same = true;
-    for (u32 k : ks) same &= x->args[k] == v;
+    for (u32 k : ks)
+      same &= x->args[k] == v;
     if (!same) {
       v = make(Op::Phi, x->ty);
-      for (u32 k : ks) addArg(v, x->args[k]);
+      for (u32 k : ks)
+        addArg(v, x->args[k]);
     }
-    for (u32 j = ks.n; j-- > 0;) removeUser(x->args[ks[j]], x);
-    for (u32 j = ks.n; j-- > 1;) x->args.erase(ks[j]);
+    for (u32 j = ks.n; j-- > 0;)
+      removeUser(x->args[ks[j]], x);
+    for (u32 j = ks.n; j-- > 1;)
+      x->args.erase(ks[j]);
     x->args[ks[0]] = v;
     v->users.push(x);
   }
@@ -74,7 +79,8 @@ Block* gather(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Loc loc) {
       }
     d->preds.push(p);
   }
-  for (u32 j = ks.n; j-- > 1;) b->preds.erase(ks[j]);
+  for (u32 j = ks.n; j-- > 1;)
+    b->preds.erase(ks[j]);
   b->preds[ks[0]] = d;
   d->succs.push(b);
   return d;
@@ -89,8 +95,10 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   dominatorTree(f, rpo, order, idom);
   auto dom = [&](Block* a, Block* b) {
     for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
-      if (x == (i32)a->id) return true;
-      if (!x) break;
+      if (x == (i32)a->id)
+        return true;
+      if (!x)
+        break;
     }
     return false;
   };
@@ -98,7 +106,8 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   Vec<Block*> work;
   for (Block* d : rpo)
     for (Block* t : d->preds) {
-      if (!dom(d, t) || !dom(d, p)) continue;
+      if (!dom(d, t) || !dom(d, p))
+        continue;
       in.resize(f->blocks.n);
       in.fill(0);
       in[d->id] = in[t->id] = 1;
@@ -112,7 +121,8 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
             work.push(q);
           }
       }
-      if (in[p->id] && !in[h->id]) return true;
+      if (in[p->id] && !in[h->id])
+        return true;
     }
   return false;
 }
@@ -245,7 +255,8 @@ struct Vectorizer {
     }
     if (t->op != Op::Add || !depth || !terms(t->args[0], seen, c, ix, depth - 1) || !terms(t->args[1], seen, c, ix, depth - 1))
       return false;
-    if (role[t->id] != 3) role[t->id] = 2;
+    if (role[t->id] != 3)
+      role[t->id] = 2;
     return true;
   }
   // the index term of an address: (iv + c + ix) << log2 sz, c constants
@@ -253,15 +264,18 @@ struct Vectorizer {
   bool index(Inst* t, u32 sz, i64& disp, Inst*& ix) {
     Inst* s = nullptr;
     if (sz > 1) {
-      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (1ull << t->args[1]->imm) != sz) return false;
+      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (1ull << t->args[1]->imm) != sz)
+        return false;
       s = t;
       t = t->args[0];
     }
     i64 c = 0;
     bool seen = false;
     ix = nullptr;
-    if (!terms(t, seen, c, ix, 4) || !seen) return false;
-    if (s) role[s->id] = 2;
+    if (!terms(t, seen, c, ix, 4) || !seen)
+      return false;
+    if (s)
+      role[s->id] = 2;
     disp += c * (i64)sz;
     return true;
   }
@@ -273,10 +287,12 @@ struct Vectorizer {
       role[a->id] = 2;
       a = a->args[0];
     }
-    if (a->op != Op::Add || !inLoop(a)) return false;
+    if (a->op != Op::Add || !inLoop(a))
+      return false;
     for (u32 k = 0; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
-      if (!invariant(b) || !index(t, sz, disp, ix)) continue;
+      if (!invariant(b) || !index(t, sz, disp, ix))
+        continue;
       role[a->id] = 2;
       base = b;
       return true;
@@ -296,15 +312,19 @@ struct Vectorizer {
       c = (u64)t->imm;
       return true;
     }
-    if (!depth || !inLoop(t) || t->ty != IT_W) return false;
+    if (!depth || !inLoop(t) || t->ty != IT_W)
+      return false;
     u64 m0, c0, m1, c1;
     if (t->op == Op::Shl) {
-      if (t->args[1]->op != Op::Const || (u64)t->args[1]->imm > 8 || !stridedIndex(t->args[0], m0, c0, depth - 1)) return false;
+      if (t->args[1]->op != Op::Const || (u64)t->args[1]->imm > 8 || !stridedIndex(t->args[0], m0, c0, depth - 1))
+        return false;
       m = m0 << t->args[1]->imm;
       c = c0 << t->args[1]->imm;
     } else if (t->op == Op::Add || t->op == Op::Sub || t->op == Op::Mul) {
-      if (!stridedIndex(t->args[0], m0, c0, depth - 1) || !stridedIndex(t->args[1], m1, c1, depth - 1)) return false;
-      if (t->op == Op::Mul && m0 && m1) return false;
+      if (!stridedIndex(t->args[0], m0, c0, depth - 1) || !stridedIndex(t->args[1], m1, c1, depth - 1))
+        return false;
+      if (t->op == Op::Mul && m0 && m1)
+        return false;
       m = t->op == Op::Mul ? m0 * c1 + m1 * c0 : t->op == Op::Add ? m0 + m1
                                                                   : m0 - m1;
       c = t->op == Op::Mul ? c0 * c1 : t->op == Op::Add ? c0 + c1
@@ -312,7 +332,8 @@ struct Vectorizer {
     } else {
       return false;
     }
-    if (role[t->id] != 3) role[t->id] = 2;
+    if (role[t->id] != 3)
+      role[t->id] = 2;
     return true;
   }
   // address = base + iv * st * sz + disp, st from 1 to 8 elements
@@ -323,11 +344,13 @@ struct Vectorizer {
       role[a->id] = 2;
       a = a->args[0];
     }
-    if (a->op != Op::Add || !inLoop(a)) return false;
+    if (a->op != Op::Add || !inLoop(a))
+      return false;
     for (u32 k = 0; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
       u64 m, c;
-      if (!invariant(b) || !stridedIndex(t, m, c) || m % sz || m / sz < 1 || m / sz > 8) continue;
+      if (!invariant(b) || !stridedIndex(t, m, c) || m % sz || m / sz < 1 || m / sz > 8)
+        continue;
       role[a->id] = 2;
       base = b;
       disp += (i64)c;
@@ -350,7 +373,8 @@ struct Vectorizer {
   Vec<u8> ranged;
   Range range(Inst* x, u32 depth = 6) {
     bool memo = inLoop(x) && x->id < ranged.n;
-    if (memo && ranged[x->id]) return ranges[x->id];
+    if (memo && ranged[x->id])
+      return ranges[x->id];
     Range r = rangeOf(x, depth);
     if (memo) {
       ranged[x->id] = 1;
@@ -363,18 +387,22 @@ struct Vectorizer {
     i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1)), wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
     auto mk = [&](i64 lo, i64 hi) { Range r; r.lo = lo; r.hi = hi; r.ok = lo >= wmin && hi <= wmax; return r; };
     auto bitsR = [&](u32 b, bool sign) {
-      if (b >= W || b >= 63) return Range();
+      if (b >= W || b >= 63)
+        return Range();
       return sign ? mk(-(1ll << (b - 1)), (1ll << (b - 1)) - 1) : mk(0, (1ll << b) - 1);
     };
-    if (x->ty != IT_W || !depth) return Range();
+    if (x->ty != IT_W || !depth)
+      return Range();
     auto arg = [&](u32 k) { return range(x->args[k], depth - 1); };
     auto cnt = [&]() { Inst* c = x->args[1]; return c->op == Op::Const && c->imm >= 0 && c->imm < (i64)W ? (i32)c->imm : -1; };
     // the counter in the body steps by 1 from i0 while below n: i0 <= iv < n
     // (unsigned compares: below an n known to be nonnegative)
     if (x == iv) {
       Range a = range(i0, depth - 1), b = range(n, depth - 1);
-      if (cmp->imm || (b.ok && b.hi <= wmin)) return Range();
-      if (cmp->op == Op::LtS) return mk(a.ok ? a.lo : wmin, b.ok ? b.hi - 1 : wmax - 1);
+      if (cmp->imm || (b.ok && b.hi <= wmin))
+        return Range();
+      if (cmp->op == Op::LtS)
+        return mk(a.ok ? a.lo : wmin, b.ok ? b.hi - 1 : wmax - 1);
       return b.ok && b.lo >= 0 ? mk(a.ok && a.lo >= 0 ? a.lo : 0, b.hi - 1) : Range();
     }
     switch (x->op) {
@@ -390,7 +418,8 @@ struct Vectorizer {
     case Op::Sub:
     case Op::Mul: {
       Range a = arg(0), b = arg(1);
-      if (!a.ok || !b.ok) return Range();
+      if (!a.ok || !b.ok)
+        return Range();
       i64 v[4];
       bool of = false;
       if (x->op == Op::Mul) {
@@ -403,7 +432,8 @@ struct Vectorizer {
         of |= __builtin_sub_overflow(a.lo, b.hi, &v[0]) | __builtin_sub_overflow(a.hi, b.lo, &v[1]);
         v[2] = v[0], v[3] = v[1];
       }
-      if (of) return Range();
+      if (of)
+        return Range();
       i64 lo = v[0], hi = v[0];
       for (i64 t : v) {
         lo = t < lo ? t : lo;
@@ -421,31 +451,39 @@ struct Vectorizer {
     }
     case Op::And: {
       Range a = arg(0), b = arg(1);
-      if (a.ok && b.ok && a.lo >= 0 && b.lo >= 0) return mk(0, a.hi < b.hi ? a.hi : b.hi);
-      if (a.ok && a.lo >= 0) return mk(0, a.hi);
+      if (a.ok && b.ok && a.lo >= 0 && b.lo >= 0)
+        return mk(0, a.hi < b.hi ? a.hi : b.hi);
+      if (a.ok && a.lo >= 0)
+        return mk(0, a.hi);
       return b.ok && b.lo >= 0 ? mk(0, b.hi) : Range();
     }
     case Op::Or:
     case Op::Xor: {
       Range a = arg(0), b = arg(1);
-      if (!a.ok || !b.ok || a.lo < 0 || b.lo < 0) return Range();
+      if (!a.ok || !b.ok || a.lo < 0 || b.lo < 0)
+        return Range();
       u64 m = (u64)(a.hi > b.hi ? a.hi : b.hi), p = 1;
-      while (p <= m) p <<= 1;
+      while (p <= m)
+        p <<= 1;
       return mk(0, (i64)(p - 1));
     }
     case Op::Shl: {
       Range a = arg(0);
       i32 c = cnt();
-      if (!a.ok || c < 0 || c >= 62) return Range();
+      if (!a.ok || c < 0 || c >= 62)
+        return Range();
       i64 lo, hi;
-      if (__builtin_mul_overflow(a.lo, 1ll << c, &lo) || __builtin_mul_overflow(a.hi, 1ll << c, &hi)) return Range();
+      if (__builtin_mul_overflow(a.lo, 1ll << c, &lo) || __builtin_mul_overflow(a.hi, 1ll << c, &hi))
+        return Range();
       return mk(lo, hi);
     }
     case Op::ShrL: {
       Range a = arg(0);
       i32 c = cnt();
-      if (c < 0) return Range();
-      if (a.ok && a.lo >= 0) return mk(a.lo >> c, a.hi >> c);
+      if (c < 0)
+        return Range();
+      if (a.ok && a.lo >= 0)
+        return mk(a.lo >> c, a.hi >> c);
       return c ? bitsR(W - (u32)c, false) : Range();
     }
     case Op::ShrA: {
@@ -459,7 +497,8 @@ struct Vectorizer {
     }
     // a join's phi: its operands' union (header phis are reductions)
     case Op::Phi: {
-      if (x->bb == H) return Range();
+      if (x->bb == H)
+        return Range();
       Range u = arg(0);
       for (u32 k = 1; k < x->args.n && u.ok; k++) {
         Range a = arg(k);
@@ -471,8 +510,10 @@ struct Vectorizer {
     }
   }
   static bool fits(const Range& r, u32 bits, bool sign) {
-    if (bits >= 64) return true;
-    if (!r.ok) return false;
+    if (bits >= 64)
+      return true;
+    if (!r.ok)
+      return false;
     return sign ? r.lo >= -(1ll << (bits - 1)) && r.hi < (1ll << (bits - 1)) : r.lo >= 0 && r.hi < (1ll << bits);
   }
   // x as the lanes compute it: whole words, or a value that fits
@@ -505,8 +546,10 @@ struct Vectorizer {
     // lanes themselves; narrower ones a mask or two shifts
     case Op::SExt:
     case Op::ZExt:
-      if (fl) return false;
-      if (x->imm >= bits || extIsLane(x)) return true;
+      if (fl)
+        return false;
+      if (x->imm >= bits || extIsLane(x))
+        return true;
       return x->op == Op::ZExt ? (c & VC_LOGIC) != 0 : (c & (VC_SHL | VC_SHRA)) == (VC_SHL | VC_SHRA);
     // compares as lane masks (VC_CMP equality, VC_LT signed less than; the
     // others through not, swapped operands and the sign bit flipped)
@@ -532,11 +575,13 @@ struct Vectorizer {
   // a compare's operands as the lanes hold them: a 32-bit compare (imm 32)
   // of values that fit in 32 bits is the word compare
   bool cmpFits(Inst* x) {
-    if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W) return false;
+    if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
+      return false;
     Range a = range(x->args[0]), b = range(x->args[1]);
     bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
     auto both = [&](u32 bits, bool sign) { return fits(a, bits, sign) && fits(b, bits, sign); };
-    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns))) return false;
+    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
+      return false;
     u32 bits = 8 * S;
     return eq ? both(bits, false) || both(bits, true) : both(bits, !uns);
   }
@@ -554,7 +599,8 @@ struct Vectorizer {
   // a product by a power of two below the lane width, the constant on either
   // side: its shift count, -1 else (a shift needs no splat)
   i32 mulShift(Inst* x) {
-    if (x->op != Op::Mul) return -1;
+    if (x->op != Op::Mul)
+      return -1;
     for (Inst* c : x->args)
       if (c->op == Op::Const && c->imm > 0 && !(c->imm & (c->imm - 1)) && (u64)c->imm < (1ull << (8 * S - 1)))
         return __builtin_ctzll((u64)c->imm);
@@ -566,18 +612,23 @@ struct Vectorizer {
     bool st = m->op == Op::Store;
     Inst* v = st ? m->args[1] : m;
     u8 ty = v->ty;
-    if (ty != IT_W && ty != IT_F32 && ty != IT_F64) return false;
-    if (isFloatTy(ty) && m->size != (ty == IT_F32 ? 4 : 8)) return false;
+    if (ty != IT_W && ty != IT_F32 && ty != IT_F64)
+      return false;
+    if (isFloatTy(ty) && m->size != (ty == IT_F32 ? 4 : 8))
+      return false;
     // float loops access their lane type only; integer loops choose theirs
     // from their accesses and values (chooseLane)
     u8 fl = isFloatTy(ty) ? (ty == IT_F32 ? (u8)IT_VF32 : (u8)IT_VF64) : (u8)IT_V8;
-    if (mem.n && fl != flane) return false;
+    if (mem.n && fl != flane)
+      return false;
     flane = fl;
-    if (m->size > M.wordBits / 8 && !isFloatTy(ty)) return false;
+    if (m->size > M.wordBits / 8 && !isFloatTy(ty))
+      return false;
     Mem a{m, nullptr, 0, m->size, nullptr};
     if (!address(m->args[0], m->size, a.base, a.ix, a.disp)) {
       a.ix = nullptr;
-      if (!strided(m->args[0], m->size, a.base, a.disp, a.st)) return false;
+      if (!strided(m->args[0], m->size, a.base, a.disp, a.st))
+        return false;
     }
     mem.push(a);
     return true;
@@ -588,17 +639,23 @@ struct Vectorizer {
   bool lanesFit(u32 bytes) { return U.bytes == 0 || U.bytes >= 2 * bytes; }
   // the lane ops of the body under lane type lane
   bool opsFit() {
-    if (!U.caps[lane - IT_V8]) return false;
-    if (!redsFit() || !groupsFit()) return false;
+    if (!U.caps[lane - IT_V8])
+      return false;
+    if (!redsFit() || !groupsFit())
+      return false;
     // counter lanes: a vector of i0 + j stepped by adds (fixed width), or VIota
-    if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA)))) return false;
+    if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
+      return false;
     for (u32 j = 0; j < mem.n; j++)
-      if (mem[j].sz != S && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg)) return false;
+      if (mem[j].sz != S && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
+        return false;
     // lane masks: integer lanes and their logic
-    if (masked && (isVecFloat(lane) || !(caps() & VC_LOGIC))) return false;
+    if (masked && (isVecFloat(lane) || !(caps() & VC_LOGIC)))
+      return false;
     for (Inst* x : seq) {
       bool sel = (x->op == Op::CondBr || x->op == Op::Select) && role[x->id] != 1;
-      if ((role[x->id] == 1 && !laneOp(x)) || (sel && !cond(x->args[0]))) return false;
+      if ((role[x->id] == 1 && !laneOp(x)) || (sel && !cond(x->args[0])))
+        return false;
       // a switch's cases as equality masks of the value and the constants
       for (u32 k = 1; x->op == Op::Switch && k < x->args.n; k++) {
         Range a = range(x->args[0]), c = range(x->args[k]);
@@ -619,11 +676,14 @@ struct Vectorizer {
       return lanesFit(S) && opsFit();
     }
     u32 widest = 0;
-    for (const Mem& m : mem) widest = m.sz > widest ? m.sz : widest;
-    for (const Group& g : groups) widest = !g.seg && g.st * g.sz > widest ? g.st * g.sz : widest;
+    for (const Mem& m : mem)
+      widest = m.sz > widest ? m.sz : widest;
+    for (const Group& g : groups)
+      widest = !g.seg && g.st * g.sz > widest ? g.st * g.sz : widest;
     for (S = widest; S <= M.wordBits / 8; S *= 2) {
       lane = laneType(S);
-      if (lanesFit(S) && opsFit()) return true;
+      if (lanesFit(S) && opsFit())
+        return true;
     }
     return false;
   }
@@ -641,22 +701,28 @@ struct Vectorizer {
       while (mem[i].st > 1 && grp[i] == ~0u) {
         u32 lo = i;
         for (u32 j = 0; j < mem.n; j++)
-          if (grp[j] == ~0u && like(mem[i], mem[j]) && mem[j].disp < mem[lo].disp) lo = j;
+          if (grp[j] == ~0u && like(mem[i], mem[j]) && mem[j].disp < mem[lo].disp)
+            lo = j;
         const Mem& s = mem[lo];
         Group g{s.base, s.disp, s.sz, s.st, 0, s.op->op == Op::Store, U.seg >= s.st, false, nullptr, nullptr, nullptr};
         for (u32 j = 0; j < mem.n; j++) {
           i64 d = mem[j].disp - g.start;
-          if (grp[j] != ~0u || !like(s, mem[j]) || d >= (i64)(g.st * g.sz) || d % g.sz) continue;
+          if (grp[j] != ~0u || !like(s, mem[j]) || d >= (i64)(g.st * g.sz) || d % g.sz)
+            continue;
           u32 bit = 1u << (d / g.sz);
-          if (g.store && (g.used & bit)) return false;
+          if (g.store && (g.used & bit))
+            return false;
           g.used |= bit;
           g.sign |= mem[j].op->sign;
-          if (!g.first) g.first = mem[j].op;
+          if (!g.first)
+            g.first = mem[j].op;
           g.last = mem[j].op;
           grp[j] = groups.n;
         }
-        if (g.store && g.used != (1u << g.st) - 1) return false;
-        if (!g.store && !(g.seg && U.segUsed) && !(g.used >> (g.st - 1))) tail = 1;
+        if (g.store && g.used != (1u << g.st) - 1)
+          return false;
+        if (!g.store && !(g.seg && U.segUsed) && !(g.used >> (g.st - 1)))
+          tail = 1;
         groups.push(g);
       }
     }
@@ -668,8 +734,10 @@ struct Vectorizer {
     u32 c = caps();
     for (const Group& g : groups) {
       u32 w = g.st * g.sz, need = g.store ? VC_SHL | VC_LOGIC : VC_SHRL | VC_LOGIC | (g.sign ? VC_SHL | VC_SHRA : 0u);
-      if (g.seg) continue;
-      if (isVecFloat(lane) || (w & (w - 1)) || w > S || (w < S && !(c & VC_WIDEN)) || (c & need) != need) return false;
+      if (g.seg)
+        continue;
+      if (isVecFloat(lane) || (w & (w - 1)) || w > S || (w < S && !(c & VC_WIDEN)) || (c & need) != need)
+        return false;
     }
     return true;
   }
@@ -684,7 +752,8 @@ struct Vectorizer {
   Inst* redX(Inst* o) { return role[o->args[0]->id] == 4 || role[o->args[0]->id] == 5 ? o->args[1] : o->args[0]; }
   static bool isExt(Inst* x) { return x->op == Op::SExt || x->op == Op::ZExt; }
   bool reduction(Inst* r) {
-    if (r->ty != IT_W) return false;
+    if (r->ty != IT_W)
+      return false;
     Inst* u = r->args[pb];
     u32 id = reds.n;
     Red red{r, nullptr, nullptr, u, nullptr};
@@ -695,32 +764,43 @@ struct Vectorizer {
       Inst* v = work.back();
       work.pop();
       for (Inst* y : v->users) {
-        if (dbg(y)) continue;
+        if (dbg(y))
+          continue;
         if (!inLoop(y)) {
-          if (v == r) continue;
+          if (v == r)
+            continue;
           return false;
         }
         if (y == r) {
-          if (v != u) return false;
+          if (v != u)
+            return false;
           continue;
         }
-        if (v == u || (role[y->id] == 5 && chain[y->id] != id)) return false;
-        if (role[y->id] == 5) continue;
-        if (role[y->id] || !inBody(y)) return false;
+        if (v == u || (role[y->id] == 5 && chain[y->id] != id))
+          return false;
+        if (role[y->id] == 5)
+          continue;
+        if (role[y->id] || !inBody(y))
+          return false;
         if (isExt(y)) {
-          if (red.ext && (red.ext->op != y->op || red.ext->imm != y->imm)) return false;
-          if (!red.ext) red.ext = y;
+          if (red.ext && (red.ext->op != y->op || red.ext->imm != y->imm))
+            return false;
+          if (!red.ext)
+            red.ext = y;
         } else if (y->op != Op::Phi && y->op != Op::Select) {
           bool ok = y->op == Op::Add || y->op == Op::Sub || y->op == Op::Xor || y->op == Op::Or || y->op == Op::And;
-          if (!ok || (red.op && red.op->op != y->op)) return false;
-          if (!red.op) red.op = y;
+          if (!ok || (red.op && red.op->op != y->op))
+            return false;
+          if (!red.op)
+            red.op = y;
         }
         role[y->id] = 5;
         chain[y->id] = id;
         work.push(y);
       }
     }
-    if (!red.op || role[u->id] != 5) return false;
+    if (!red.op || role[u->id] != 5)
+      return false;
     // phis and selects of chain nodes only (not a select's condition);
     // operations of one chain operand (Sub: the minuend) and an x outside
     // it; in reverse order, whether every path to root passes an extension
@@ -728,19 +808,23 @@ struct Vectorizer {
     extd.resize(f->nextId);
     for (u32 j = seq.n; j-- > 0;) {
       Inst* x = seq[j];
-      if (role[x->id] != 5 || chain[x->id] != id) continue;
+      if (role[x->id] != 5 || chain[x->id] != id)
+        continue;
       bool sel = x->op == Op::Select, all = x != u;
-      for (Inst* y : x->users) all &= dbg(y) || (role[y->id] == 5 && extd[y->id]);
+      for (Inst* y : x->users)
+        all &= dbg(y) || (role[y->id] == 5 && extd[y->id]);
       extd[x->id] = isExt(x) || all;
       if (x->op == Op::Phi || sel) {
         for (u32 k = 0; k < x->args.n; k++)
-          if (isChain(x->args[k], r, id) != (!sel || k > 0)) return false;
+          if (isChain(x->args[k], r, id) != (!sel || k > 0))
+            return false;
       } else if (!isExt(x) && (isChain(x->args[1], r, id) == isChain(x->args[0], r, id) ||
                                (x->op == Op::Sub && !isChain(x->args[0], r, id)) || (red.ext && !extd[x->id]))) {
         return false;
       }
     }
-    if (red.ext && !isExt(u) && !fits(range(r->args[1 - pb]), (u32)red.ext->imm, red.ext->op == Op::SExt)) return false;
+    if (red.ext && !isExt(u) && !fits(range(r->args[1 - pb]), (u32)red.ext->imm, red.ext->op == Op::SExt))
+      return false;
     reds.push(red);
     return true;
   }
@@ -753,13 +837,18 @@ struct Vectorizer {
     for (const Red& r : reds) {
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
-      if (isVecFloat(lane) || !(c & (add ? VC_ADD : VC_LOGIC)) || (!U.bytes && !(c & VC_RED))) return false;
-      if (bits >= M.wordBits) continue;
+      if (isVecFloat(lane) || !(c & (add ? VC_ADD : VC_LOGIC)) || (!U.bytes && !(c & VC_RED)))
+        return false;
+      if (bits >= M.wordBits)
+        continue;
       // lowBits: the optimizer's demanded bits (Opt::narrow) of r and its users
       u32 low = r.phi->lowBits;
-      if (r.ext && (!low || r.ext->imm < low)) low = (u32)r.ext->imm;
-      if (add && (!low || low > bits)) return false;
-      if (r.op->op == Op::And && (!low || low > bits) && !fits(range(r.phi->args[1 - pb]), bits, false)) return false;
+      if (r.ext && (!low || r.ext->imm < low))
+        low = (u32)r.ext->imm;
+      if (add && (!low || low > bits))
+        return false;
+      if (r.op->op == Op::And && (!low || low > bits) && !fits(range(r.phi->args[1 - pb]), bits, false))
+        return false;
     }
     for (Inst* x : seq)
       if (role[x->id] == 5 && x->op != Op::Phi && x->op != Op::Select && !isExt(x) && x->op != Op::Add && x->op != Op::Sub &&
@@ -772,7 +861,8 @@ struct Vectorizer {
   // cycles, entered only from H, left only by the latch's branch back to H
   static const u32 MAXB = 16;
   bool region() {
-    for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
+    for (u32 k = 0; k < f->blocks.n; k++)
+      f->blocks[k]->id = k;
     Vec<u8> st;  // 1 on the search path, 2 done
     st.resize(f->blocks.n);
     st.fill(0);
@@ -792,8 +882,10 @@ struct Vectorizer {
         continue;
       }
       Block* s = b->succs[next.back()++];
-      if (s == H || st[s->id] == 2) continue;
-      if (st[s->id] == 1 || ++count > MAXB) return false;
+      if (s == H || st[s->id] == 2)
+        continue;
+      if (st[s->id] == 1 || ++count > MAXB)
+        return false;
       st[s->id] = 1;
       path.push(s);
       next.push(0);
@@ -805,15 +897,19 @@ struct Vectorizer {
       R.push(post[j]);
     }
     L = R.back();
-    if (L->succs.n != 1 || L->succs[0] != H || E->preds.n != 1) return false;
+    if (L->succs.n != 1 || L->succs[0] != H || E->preds.n != 1)
+      return false;
     for (Block* b : R) {
       Inst* t = b->term();
-      if (!t || (t->op != Op::Br && t->op != Op::CondBr && t->op != Op::Switch)) return false;
+      if (!t || (t->op != Op::Br && t->op != Op::CondBr && t->op != Op::Switch))
+        return false;
       eoff.push(eoff.n ? eoff.back() + R[eoff.n - 1]->succs.n : 0);
       for (Block* s : b->succs)
-        if (s == H && b != L) return false;
+        if (s == H && b != L)
+          return false;
       for (Block* p : b->preds)
-        if (b == E ? p != H : ri[p->id] == ~0u) return false;
+        if (b == E ? p != H : ri[p->id] == ~0u)
+          return false;
     }
     eoff.push(eoff.back() + L->succs.n);
     // the blocks every path passes, which run for all lanes
@@ -835,7 +931,8 @@ struct Vectorizer {
     seen.resize(R.n);
     for (u32 j = 0; j < R.n; j++) {
       bool reach = !j;
-      for (Block* p : R[j]->preds) reach |= j && seen[ri[p->id]];
+      for (Block* p : R[j]->preds)
+        reach |= j && seen[ri[p->id]];
       seen[j] = reach && !blocked[j];
     }
     return !seen[R.n - 1];
@@ -848,29 +945,37 @@ struct Vectorizer {
   bool predicated() {
     slast.resize(mem.n);
     slast.fill(~0u);
-    if (!masked) return true;
+    if (!masked)
+      return true;
     Vec<u8> blk;
     blk.resize(R.n);
     auto loc = [&](u32 j, u32 k) {
-      if (grp[j] != ~0u || grp[k] != ~0u) return grp[j] == grp[k];
+      if (grp[j] != ~0u || grp[k] != ~0u)
+        return grp[j] == grp[k];
       return same(mem[j], mem[k]) && mem[j].disp == mem[k].disp && mem[j].sz == mem[k].sz;
     };
     for (u32 j = 0; j < mem.n; j++) {
       bool st = mem[j].op->op == Op::Store;
-      if (always(mem[j].op->bb) || slast[j] != ~0u) continue;
-      if (st && grp[j] != ~0u) return false;
+      if (always(mem[j].op->bb) || slast[j] != ~0u)
+        continue;
+      if (st && grp[j] != ~0u)
+        return false;
       blk.fill(0);
       u32 last = j;
       for (u32 k = 0; k < mem.n; k++) {
-        if (!loc(j, k)) continue;
-        if (st && mem[k].op->op == Op::Load) return false;
+        if (!loc(j, k))
+          continue;
+        if (st && mem[k].op->op == Op::Load)
+          return false;
         blk[ri[mem[k].op->bb->id]] = 1;
         last = k;
       }
-      if (!cuts(blk)) return false;
+      if (!cuts(blk))
+        return false;
       if (st)
         for (u32 k = 0; k < mem.n; k++)
-          if (loc(j, k)) slast[k] = last;
+          if (loc(j, k))
+            slast[k] = last;
     }
     return true;
   }
@@ -878,25 +983,32 @@ struct Vectorizer {
   // one preheader (LoopSimplify) for several edges into the header from
   // outside, or for a P that runs in a loop before, so code before H runs once
   void preheader() {
-    if (H->preds.n == 2 && (P->succs.n == 1 || !otherLoop(f, P, H))) return;
+    if (H->preds.n == 2 && (P->succs.n == 1 || !otherLoop(f, P, H)))
+      return;
     Vec<u32> ks;
     for (u32 k = 0; k < H->preds.n; k++)
-      if (H->preds[k] != L) ks.push(k);
+      if (H->preds[k] != L)
+        ks.push(k);
     P = gather(M, f, H, ks, H->term()->loc);
   }
 
   bool analyze(Block* h) {
     H = h;
     Inst* t = H->term();
-    if (!t || t->op != Op::CondBr || H->preds.n < 2) return false;
+    if (!t || t->op != Op::CondBr || H->preds.n < 2)
+      return false;
     E = t->tgt[0];
     X = t->tgt[1];
-    if (E == H || X == E || X == H || !region()) return false;
+    if (E == H || X == E || X == H || !region())
+      return false;
     cmp = t->args[0];
-    if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H) return false;
-    if (H->preds.n > 2) preheader();
+    if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H)
+      return false;
+    if (H->preds.n > 2)
+      preheader();
     u32 pb = H->preds[0] == L ? 0 : 1;
-    if (H->preds[pb] != L) return false;
+    if (H->preds[pb] != L)
+      return false;
     P = H->preds[1 - pb];
     // invariant arithmetic in the header (a bound like w - 1) moves to the
     // preheader, which enters the header once before the loop, with the
@@ -907,7 +1019,8 @@ struct Vectorizer {
                   x->op == Op::Xor || x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::SExt ||
                   x->op == Op::ZExt;
       bool inv = !x->dead && (constLike(x) || (pure && x != cmp));
-      for (Inst* a : x->args) inv &= !inLoop(a);
+      for (Inst* a : x->args)
+        inv &= !inLoop(a);
       if (!inv) {
         j++;
         continue;
@@ -920,27 +1033,34 @@ struct Vectorizer {
     // the counter, compared, and reductions
     Vec<Inst*> phis;
     for (Inst* x : H->insts) {
-      if (x->dead || dbg(x) || x == cmp || x == t || x->op == Op::Const) continue;
-      if (x->op != Op::Phi) return false;
-      if (x == cmp->args[0]) iv = x;
-      else phis.push(x);
+      if (x->dead || dbg(x) || x == cmp || x == t || x->op == Op::Const)
+        continue;
+      if (x->op != Op::Phi)
+        return false;
+      if (x == cmp->args[0])
+        iv = x;
+      else
+        phis.push(x);
     }
     this->pb = pb;
-    if (!iv || iv->ty != IT_W || !invariant(cmp->args[1])) return false;
+    if (!iv || iv->ty != IT_W || !invariant(cmp->args[1]))
+      return false;
     n = cmp->args[1];
     i0 = iv->args[1 - pb];
     inc = iv->args[pb];
     // a 32-bit counter of a 64-bit target is extended after its increment;
     // the vector loop stays below n, so it never needs that
     step = inc;
-    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) step = inc->args[0];
+    if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64)
+      step = inc->args[0];
     if (step->op != Op::Add || !inBody(step) || !always(step->bb) || step->args[0] != iv || step->args[1]->op != Op::Const ||
         step->args[1]->imm != 1)
       return false;
     for (Block* b : R) {
       bstart.push(seq.n);
       for (Inst* x : b->insts)
-        if (!x->dead) seq.push(x);
+        if (!x->dead)
+          seq.push(x);
     }
     bstart.push(seq.n);
     role.resize(f->nextId);
@@ -948,13 +1068,17 @@ struct Vectorizer {
     chain.resize(f->nextId);
     role[inc->id] = role[step->id] = 3;
     for (Inst* r : phis)
-      if (!reduction(r)) return false;
+      if (!reduction(r))
+        return false;
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : seq) {
-      if (isCall(x->op) || x->op == Op::Syscall) return false;
-      if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x))) return false;
+      if (isCall(x->op) || x->op == Op::Syscall)
+        return false;
+      if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x)))
+        return false;
     }
-    if (!mem.n) return false;
+    if (!mem.n)
+      return false;
     for (Inst* x : seq)
       if (!(dbg(x) || constLike(x) || role[x->id] || x->op == Op::Load || x->op == Op::Store || x->op == Op::Br ||
             x->op == Op::CondBr || x->op == Op::Switch))
@@ -966,48 +1090,62 @@ struct Vectorizer {
     };
     for (u32 j = 0; j < H->insts.n + seq.n; j++) {
       Inst* x = j < H->insts.n ? H->insts[j] : seq[j - H->insts.n];
-      if (x->dead || dbg(x)) continue;
-      if (role[x->id] >= 4) continue;  // reductions, checked already
+      if (x->dead || dbg(x))
+        continue;
+      if (role[x->id] >= 4)
+        continue;  // reductions, checked already
       for (Inst* u : x->users) {
-        if (dbg(u)) continue;
-        if (!inLoop(u) && !constLike(x)) return false;
+        if (dbg(u))
+          continue;
+        if (!inLoop(u) && !constLike(x))
+          return false;
         if (x == iv) {
-          if (u == cmp || role[u->id] == 3 || role[u->id] == 2) continue;
-          if (!laneUse(u, x)) return false;
+          if (u == cmp || role[u->id] == 3 || role[u->id] == 2)
+            continue;
+          if (!laneUse(u, x))
+            return false;
           ivLane = true;
           continue;
         }
         if (role[x->id] == 3) {
-          if (u == iv || u == inc || role[u->id] == 2) continue;
-          if (x != step || !laneUse(u, x)) return false;
+          if (u == iv || u == inc || role[u->id] == 2)
+            continue;
+          if (x != step || !laneUse(u, x))
+            return false;
           stepLane = ivLane = true;
           continue;
         }
         if (role[x->id] == 2) {
           bool addr = (u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x);
-          if (!addr && role[u->id] != 2) return false;
+          if (!addr && role[u->id] != 2)
+            return false;
         }
       }
       // lane values feed lane operations, stored values and branches only
       if (role[x->id] == 1 || x->op == Op::Load)
         for (Inst* u : x->users)
-          if (!dbg(u) && !laneUse(u, x)) return false;
+          if (!dbg(u) && !laneUse(u, x))
+            return false;
       if (role[x->id] == 1) {
         bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
         for (u32 k = 0; k < (count ? 1u : x->args.n); k++)
-          if (!operand(x->args[k])) return false;
+          if (!operand(x->args[k]))
+            return false;
       }
       bool br = (x->op == Op::CondBr && x->bb != H) || x->op == Op::Switch;
-      if ((x->op == Op::Store || br) && !operand(x->args[x->op == Op::Store])) return false;
+      if ((x->op == Op::Store || br) && !operand(x->args[x->op == Op::Store]))
+        return false;
     }
     for (Inst* x : seq)
-      if (role[x->id] == 5 && x->op != Op::Phi && !isExt(x) && !operand(x->op == Op::Select ? x->args[0] : redX(x))) return false;
+      if (role[x->id] == 5 && x->op != Op::Phi && !isExt(x) && !operand(x->op == Op::Select ? x->args[0] : redX(x)))
+        return false;
     ranges.resize(f->nextId);
     ranged.resize(f->nextId);
     ranged.fill(0);
     // in body order: each value's operands are known already, only values
     // outside the loop are depth limited
-    for (Inst* x : seq) range(x);
+    for (Inst* x : seq)
+      range(x);
     return interleave() && predicated() && chooseLane();
   }
 
@@ -1021,7 +1159,8 @@ struct Vectorizer {
     i->bb = b;
     i->loc = loc;
     for (Inst* x : {a, c, d})
-      if (x) addArg(i, x);
+      if (x)
+        addArg(i, x);
     b->insts.push(i);
     return i;
   }
@@ -1055,28 +1194,37 @@ struct Vectorizer {
   }
   // an invariant value in block b: constants, slots and globals of the loop are copied
   Inst* use(Inst* x, Block* b) {
-    if (!inLoop(x)) return x;
-    if (b == G && inG[x->id]) return inG[x->id];
+    if (!inLoop(x))
+      return x;
+    if (b == G && inG[x->id])
+      return inG[x->id];
     Inst* y = make(b, x->op, x->ty);
     y->imm = x->imm;
-    if (b == G) inG[x->id] = y;
+    if (b == G)
+      inG[x->id] = y;
     return y;
   }
   Inst* splat(Inst* x) {
-    if (x->id < remat.n && remat[x->id]) return make(curB, Op::VSplat, lane, use(x, curB));
-    if (!splats[x->id]) splats[x->id] = make(G, Op::VSplat, lane, use(x, G));
+    if (x->id < remat.n && remat[x->id])
+      return make(curB, Op::VSplat, lane, use(x, curB));
+    if (!splats[x->id])
+      splats[x->id] = make(G, Op::VSplat, lane, use(x, G));
     return splats[x->id];
   }
   // a compare's value is 0 or 1: the negated mask; the counter of a scalable
   // unit is VIota of the body's index; both made where first used
   Inst* vec(Inst* x) {
-    if (!laneValue(x)) return splat(x);
-    if (isCmp(x->op) && !vmap[x->id]) vmap[x->id] = make(curB, Op::Neg, lane, masks[x->id]);
-    if (x == iv && !vmap[x->id]) vmap[x->id] = make(curB, Op::VIota, lane, curIdx, curVl);
+    if (!laneValue(x))
+      return splat(x);
+    if (isCmp(x->op) && !vmap[x->id])
+      vmap[x->id] = make(curB, Op::Neg, lane, masks[x->id]);
+    if (x == iv && !vmap[x->id])
+      vmap[x->id] = make(curB, Op::VIota, lane, curIdx, curVl);
     return vmap[x->id];
   }
   Inst* splatK(Inst*& s, i64 v) {
-    if (!s) s = make(G, Op::VSplat, lane, k(G, v));
+    if (!s)
+      s = make(G, Op::VSplat, lane, k(G, v));
     return s;
   }
   static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
@@ -1086,16 +1234,19 @@ struct Vectorizer {
   // m's array in block b: its base, with an index term base + (ix << log2
   // sz) computed once in G
   Inst* arr(Block* b, const Mem& m) {
-    if (!m.ix) return use(m.base, b);
+    if (!m.ix)
+      return use(m.base, b);
     for (const Mem& d : derived)
-      if (same(d, m) && d.sz == m.sz) return d.op;
+      if (same(d, m) && d.sz == m.sz)
+        return d.op;
     Inst* a = make(G, Op::Add, IT_W, use(m.base, G), scaled(G, use(m.ix, G), m.sz));
     derived.push(Mem{a, m.base, 0, m.sz, m.ix});
     return a;
   }
   // the address of m's element idx + off; in a body once per array
   Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
-    if (m.st > 1 && idx) return saddr(b, m.base, m.st * m.sz, m.disp, idx, off);
+    if (m.st > 1 && idx)
+      return saddr(b, m.base, m.st * m.sz, m.disp, idx, off);
     i64 disp = m.disp + off * (i64)m.sz;
     if (!idx) {
       Inst* a = arr(b, m);
@@ -1104,21 +1255,26 @@ struct Vectorizer {
     if (b != bodyB || idx != bodyIdx) {
       bodyB = b;
       bodyIdx = idx;
-      for (Inst*& s : bodyScaled) s = nullptr;
+      for (Inst*& s : bodyScaled)
+        s = nullptr;
       bodyAddr.clear();
     }
     for (const Mem& c : bodyAddr)
-      if (same(c, m) && c.disp == disp && c.sz == m.sz) return c.op;
+      if (same(c, m) && c.disp == disp && c.sz == m.sz)
+        return c.op;
     Inst*& sc = bodyScaled[lg(m.sz)];
-    if (!sc) sc = scaled(b, idx, m.sz);
+    if (!sc)
+      sc = scaled(b, idx, m.sz);
     Inst* a = make(b, Op::Add, IT_W, arr(b, m), sc);
-    if (disp) a = make(b, Op::Add, IT_W, a, k(b, disp));
+    if (disp)
+      a = make(b, Op::Add, IT_W, a, k(b, disp));
     bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix});
     return a;
   }
   const Mem* find(Inst* x) {
     for (const Mem& m : mem)
-      if (m.op == x) return &m;
+      if (m.op == x)
+        return &m;
     fatal("internal: vectorizer access missing");
   }
   // base + (idx + off) * bytes + disp, elements of bytes bytes apart
@@ -1133,7 +1289,8 @@ struct Vectorizer {
   // where the vector body accesses mem[j]: a group's loads at its first
   // member, its stores at its last; merged stores at their last
   u32 vpos(u32 j) {
-    if (grp[j] == ~0u) return slast[j] != ~0u ? slast[j] : j;
+    if (grp[j] == ~0u)
+      return slast[j] != ~0u ? slast[j] : j;
     const Group& g = groups[grp[j]];
     return memIdx(g.store ? g.last : g.first);
   }
@@ -1145,11 +1302,14 @@ struct Vectorizer {
   bool sameArray(u32 s, u32 o) {
     const Mem &q = mem[s], &p = mem[o];
     i64 B = (i64)(q.st * q.sz);
-    if (B != (i64)(p.st * p.sz)) return false;
+    if (B != (i64)(p.st * p.sz))
+      return false;
     i64 lo = floorDiv(q.disp - p.disp - (i64)p.sz, B) + 1, hi = -floorDiv(p.disp - q.disp - (i64)q.sz, B) - 1;
-    if (lo > hi) return true;
+    if (lo > hi)
+      return true;
     bool before = vpos(o) < vpos(s);
-    if (p.op->op == Op::Store) return lo == 0 && hi == 0 && !before;
+    if (p.op->op == Op::Store)
+      return lo == 0 && hi == 0 && !before;
     return hi <= 0 && (lo == 0 || before) && (hi < 0 || before == (o < s));
   }
 
@@ -1158,41 +1318,50 @@ struct Vectorizer {
   bool checks(bool emit, Vec<Inst*>& unsafe) {
     Inst* spans[4] = {};
     for (u32 s = 0; s < mem.n; s++) {
-      if (mem[s].op->op != Op::Store) continue;
+      if (mem[s].op->op != Op::Store)
+        continue;
       u32 lo = s;
       for (u32 k = 0; k < s && slast[s] != ~0u && lo == s; k++)
-        if (slast[k] == slast[s]) lo = k;
+        if (slast[k] == slast[s])
+          lo = k;
       // the order of access a and store s in the vector body: 1 a after s, 2
       // a between the stores of a merged s (the scalar order of the path)
       auto cls = [&](u32 a) -> u32 { return slast[s] != ~0u && a > lo && a < slast[s] ? 2 : vpos(a) > vpos(s); };
       for (u32 o = 0; o < mem.n; o++) {
         const Mem &q = mem[s], &p = mem[o];
         bool st = p.op->op == Op::Store, seen = false;
-        if (o == s || (st && o < s)) continue;
+        if (o == s || (st && o < s))
+          continue;
         // a store reaching another iteration's access of the same array
         if (same(q, p)) {
-          if (!sameArray(s, o)) return false;
+          if (!sameArray(s, o))
+            return false;
           continue;
         }
         // one check per pair of distinct arrays, a group's members as one
         auto once = [&](u32 a, u32 b) {
-          if (grp[a] != ~0u || grp[b] != ~0u) return grp[a] == grp[b];
+          if (grp[a] != ~0u || grp[b] != ~0u)
+            return grp[a] == grp[b];
           return same(mem[a], mem[b]) && mem[a].disp == mem[b].disp && mem[a].sz == mem[b].sz;
         };
         for (u32 e = 0; e < o && !seen; e++)
           seen = e != s && once(e, o) && (mem[e].op->op == Op::Store) == st && cls(e) == cls(o);
         for (u32 e = 0; e < s && !seen; e++)
           seen = mem[e].op->op == Op::Store && once(e, s);
-        if (seen) continue;
-        if ((q.base != p.base && q.base->op == Op::Slot && p.base->op == Op::Slot) || !emit) continue;
+        if (seen)
+          continue;
+        if ((q.base != p.base && q.base->op == Op::Slot && p.base->op == Op::Slot) || !emit)
+          continue;
         Inst* cnt = make(G, Op::Sub, IT_W, use(n, G), use(i0, G));
         if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2) {
           // elements of other sizes or strides (groups from their start), an
           // order of the path: the bytes from i0 on do not overlap, qa < pa +
           // ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
           Mem gq = q, gp = p;
-          if (grp[s] != ~0u) gq.disp = groups[grp[s]].start;
-          if (grp[o] != ~0u) gp.disp = groups[grp[o]].start;
+          if (grp[s] != ~0u)
+            gq.disp = groups[grp[s]].start;
+          if (grp[o] != ~0u)
+            gp.disp = groups[grp[o]].start;
           Inst *qa = addr(G, gq, use(i0, G)), *pa = addr(G, gp, use(i0, G));
           Inst *eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
           Inst* d = make(G, Op::Add, IT_W, make(G, Op::Sub, IT_W, qa, pa), make(G, Op::Sub, IT_W, eq, k(G, 1)));
@@ -1202,7 +1371,8 @@ struct Vectorizer {
         // unsafe if 0 < q - p < span, both ways for two stores and for an
         // access after the store (it would read what a later element stored)
         Inst*& span = spans[lg(q.sz)];
-        if (!span) span = make(G, Op::Sub, IT_W, scaled(G, cnt, q.sz), k(G, 1));
+        if (!span)
+          span = make(G, Op::Sub, IT_W, scaled(G, cnt, q.sz), k(G, 1));
         Inst *qa = addr(G, q, nullptr), *pa = addr(G, p, nullptr);
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? make(G, Op::Sub, IT_W, pa, qa) : make(G, Op::Sub, IT_W, qa, pa);
@@ -1228,7 +1398,8 @@ struct Vectorizer {
     aff.fill(0);
     coef.resize(f->nextId);
     inds.clear();
-    if (!U.bytes || !ivLane) return;
+    if (!U.bytes || !ivLane)
+      return;
     aff[iv->id] = 1;
     coef[iv->id] = 1;
     // the coefficient of operand k, 0 for an invariant one
@@ -1238,7 +1409,8 @@ struct Vectorizer {
       return !laneValue(y) || aff[y->id];
     };
     for (Inst* x : seq) {
-      if (x->dead || !laneValue(x) || x->op == Op::Load || isCmp(x->op)) continue;
+      if (x->dead || !laneValue(x) || x->op == Op::Load || isCmp(x->op))
+        continue;
       u64 a = 0, b = 0;
       bool ok = term(x, 0, a);
       switch (x->op) {
@@ -1256,7 +1428,8 @@ struct Vectorizer {
         Inst* c = x->args[1]->op == Op::Const ? x->args[1] : x->args[0]->op == Op::Const ? x->args[0]
                                                                                          : nullptr;
         ok = c && term(x, c == x->args[1] ? 0 : 1, a);
-        if (ok) a *= (u64)c->imm;
+        if (ok)
+          a *= (u64)c->imm;
         break;
       }
       case Op::Shl: a <<= x->args[1]->imm; break;
@@ -1264,7 +1437,8 @@ struct Vectorizer {
       case Op::ZExt: ok &= extIsLane(x); break;
       default: ok = false;
       }
-      if (!ok || !a) continue;
+      if (!ok || !a)
+        continue;
       aff[x->id] = 1;
       coef[x->id] = (i64)a;
     }
@@ -1280,7 +1454,8 @@ struct Vectorizer {
 
   bool feasible() {
     Vec<Inst*> none;
-    if (!checks(false, none)) return false;
+    if (!checks(false, none))
+      return false;
     // vector registers: the peak of lane values live in the body, the splats
     // live throughout, two for temporaries of the selected instructions;
     // groups load their fields at the first member (packed structures live
@@ -1290,7 +1465,8 @@ struct Vectorizer {
     last.resize(f->nextId);
     last.fill(~0u);
     at.resize(f->nextId);
-    for (u32 j = 0; j < nb; j++) at[seq[j]->id] = j;
+    for (u32 j = 0; j < nb; j++)
+      at[seq[j]->id] = j;
     born.resize(nb + 1);
     dies.resize(nb + 1);
     Vec<u32> inv;  // uses of invariant operands
@@ -1304,19 +1480,25 @@ struct Vectorizer {
     for (u32 j = 0; j < nb; j++) {
       Inst* x = seq[j];
       bool br = x->op == Op::CondBr || x->op == Op::Switch;
-      if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id]) continue;
-      if (x->op == Op::ZExt && !extIsLane(x)) splatsNeeded++;
+      if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id])
+        continue;
+      if (x->op == Op::ZExt && !extIsLane(x))
+        splatsNeeded++;
       Inst* c = x->op == Op::CondBr || x->op == Op::Select ? x->args[0] : nullptr;
-      if (c && !(isCmp(c->op) && laneValue(c))) zero = true;
+      if (c && !(isCmp(c->op) && laneValue(c)))
+        zero = true;
       bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR ||
                    x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
       u32 first = x->op == Op::Store ? 1 : 0, end = count ? 1 : x->args.n, p = j;
-      if (x->op == Op::Store && grp[memIdx(x)] != ~0u) p = at[groups[grp[memIdx(x)]].last->id];
+      if (x->op == Op::Store && grp[memIdx(x)] != ~0u)
+        p = at[groups[grp[memIdx(x)]].last->id];
       u32 ninv = 0;
       for (u32 a = first; a < end; a++) {
         Inst* y = x->args[a];
-        if ((mulShift(x) >= 0 && y->op == Op::Const) || role[y->id] == 4) continue;
-        if (lv(y)) last[y->id] = last[y->id] == ~0u || p > last[y->id] ? p : last[y->id];
+        if ((mulShift(x) >= 0 && y->op == Op::Const) || role[y->id] == 4)
+          continue;
+        if (lv(y))
+          last[y->id] = last[y->id] == ~0u || p > last[y->id] ? p : last[y->id];
         else {
           ninv++;
           if (!inv[y->id]++) {
@@ -1335,7 +1517,8 @@ struct Vectorizer {
       live = inds.n;
       for (u32 j = 0; j < inds.n; j++) {
         bool seen = false;
-        for (u32 e = 0; e < j; e++) seen |= coef[inds[e].x->id] == coef[inds[j].x->id];
+        for (u32 e = 0; e < j; e++)
+          seen |= coef[inds[e].x->id] == coef[inds[j].x->id];
         steps += !seen;
       }
       splatsNeeded += steps;
@@ -1346,7 +1529,8 @@ struct Vectorizer {
         splatsNeeded++;
       }
     }
-    for (const Red& r : reds) last[r.root->id] = at[r.root->id];
+    for (const Red& r : reds)
+      last[r.root->id] = at[r.root->id];
     auto later = [](u32 a, u32 b) { return a == ~0u || (b != ~0u && b > a) ? b : a; };
     // chain extensions and first operations r op x are the vector of their
     // operand (x): it lives as long as they do
@@ -1354,16 +1538,19 @@ struct Vectorizer {
     alias.resize(f->nextId);
     for (u32 j = nb; j-- > 0;) {
       Inst* x = seq[j];
-      if (role[x->id] != 5 || x->op == Op::Phi || x->op == Op::Select) continue;
+      if (role[x->id] != 5 || x->op == Op::Phi || x->op == Op::Select)
+        continue;
       Inst* a = isExt(x) ? x->args[0] : role[x->args[0]->id] == 4 || role[x->args[1]->id] == 4 ? redX(x)
                                                                                                : nullptr;
-      if (!a || !lv(a)) continue;
+      if (!a || !lv(a))
+        continue;
       last[a->id] = later(last[a->id], last[x->id]);
       alias[x->id] = 1;
     }
     for (u32 j = 0; j < nb; j++) {
       Inst* x = seq[j];
-      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id]) continue;
+      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id])
+        continue;
       u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
       born[g != ~0u && groups[g].seg ? at[groups[g].first->id] : j]++;
       dies[last[x->id] == ~0u ? nb : last[x->id]]++;
@@ -1379,11 +1566,14 @@ struct Vectorizer {
     // masks from their making to their last user: the mask of p's edge to s
     // the OR of a masked s and the selects of s's phis (but by the last edge)
     auto user = [&](Block* p, Block* s) {
-      if (s == H) return ~0u;
+      if (s == H)
+        return ~0u;
       u32 r = ri[s->id], u = every[r] ? ~0u : bstart[r];
       bool sel = false;
-      for (u32 k = 0; k + 1 < s->preds.n; k++) sel |= s->preds[k] == p;
-      for (u32 j = bstart[r]; sel && j < bstart[r + 1] && seq[j]->op == Op::Phi; j++) u = j;
+      for (u32 k = 0; k + 1 < s->preds.n; k++)
+        sel |= s->preds[k] == p;
+      for (u32 j = bstart[r]; sel && j < bstart[r + 1] && seq[j]->op == Op::Phi; j++)
+        u = j;
       return u;
     };
     for (u32 r = 0; r < R.n; r++) {
@@ -1393,7 +1583,8 @@ struct Vectorizer {
       if (!every[r]) {
         u32 me = t->op != Op::Br ? end : user(R[r], t->tgt[0]);
         for (u32 j = 0; j < mem.n; j++)
-          if (slast[j] != ~0u && mem[j].op->bb == R[r]) me = later(me, at[mem[j].op->id]);
+          if (slast[j] != ~0u && mem[j].op->bb == R[r])
+            me = later(me, at[mem[j].op->id]);
         if (me != ~0u) {
           born[bstart[r]]++;
           dies[me]++;
@@ -1407,7 +1598,8 @@ struct Vectorizer {
     }
     for (u32 j = 0; j < mem.n; j++) {
       bool head = slast[j] != ~0u;
-      for (u32 k = 0; k < j && head; k++) head = slast[k] != slast[j];
+      for (u32 k = 0; k < j && head; k++)
+        head = slast[k] != slast[j];
       if (head) {
         born[at[mem[j].op->id]]++;
         dies[at[mem[slast[j]].op->id]]++;
@@ -1415,7 +1607,8 @@ struct Vectorizer {
     }
     for (u32 j = 0; j < nb; j++) {
       live += born[j];
-      if (live > peak) peak = live;
+      if (live > peak)
+        peak = live;
       live -= dies[j];
     }
     u32 need = peak + splatsNeeded + 2 + reds.n;
@@ -1423,15 +1616,19 @@ struct Vectorizer {
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
     for (inter = U.bytes ? 4 : 1; inter > 1; inter /= 2)
-      if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs) break;
-    if (need <= U.regs) return true;
+      if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs)
+        break;
+    if (need <= U.regs)
+      return true;
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
     u32 over = need + maxInv - U.regs;
-    if (!U.splatLocal || over > invs.n) return false;
+    if (!U.splatLocal || over > invs.n)
+      return false;
     msort(invs, [&](Inst* a, Inst* b) { return inv[a->id] < inv[b->id]; });
     remat.resize(f->nextId);
-    for (u32 j = 0; j < over; j++) remat[invs[j]->id] = 1;
+    for (u32 j = 0; j < over; j++)
+      remat[invs[j]->id] = 1;
     return true;
   }
 
@@ -1447,8 +1644,10 @@ struct Vectorizer {
     if ((x->op == Op::RotL || x->op == Op::RotR) && !(caps() & VC_ROT)) {
       // x << l | x >> (bits - l), the generic rotate
       u32 bits = 8 * S, l = (u32)x->args[1]->imm & (bits - 1);
-      if (x->op == Op::RotR) l = (bits - l) & (bits - 1);
-      if (!l) return a;
+      if (x->op == Op::RotR)
+        l = (bits - l) & (bits - 1);
+      if (!l)
+        return a;
       Inst* hi = make(b, Op::Shl, lane, a, k(b, l));
       Inst* lo = make(b, Op::ShrL, lane, a, k(b, bits - l));
       return make(b, Op::Or, lane, hi, lo);
@@ -1464,11 +1663,13 @@ struct Vectorizer {
   // shifted up and arithmetically back
   Inst* ext(Block* b, Inst* x) {
     Inst* a = vec(x->args[0]);
-    if (extIsLane(x)) return a;
+    if (extIsLane(x))
+      return a;
     u32 from = (u32)x->imm, up = 8 * S - from;
     if (x->op == Op::ZExt) {
       Inst*& m = splats[x->id];
-      if (!m) m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << from) - 1)));
+      if (!m)
+        m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << from) - 1)));
       return make(b, Op::And, lane, a, m);
     }
     return make(b, Op::ShrA, lane, make(b, Op::Shl, lane, a, k(b, up)), k(b, up));
@@ -1494,7 +1695,8 @@ struct Vectorizer {
   }
   // the lane mask of condition c: a compare's, or a value's nonzero lanes
   Inst* condMask(Block* b, Inst* c) {
-    if (isCmp(c->op) && laneValue(c)) return masks[c->id];
+    if (isCmp(c->op) && laneValue(c))
+      return masks[c->id];
     return make(b, Op::Not, lane, make(b, Op::Eq, lane, vec(c), splatK(zeroSplat, 0)));
   }
   Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : make(b, Op::Not, lane, m); }
@@ -1503,12 +1705,15 @@ struct Vectorizer {
   Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
     u64 ones = S >= 8 ? ~0ull : (1ull << (8 * S)) - 1;
     if (!ev && e->op == Op::Const && e->imm == 0) {
-      if (t->op == Op::Const && ((u64)t->imm & ones) == ones) return m;
+      if (t->op == Op::Const && ((u64)t->imm & ones) == ones)
+        return m;
       return make(b, Op::And, lane, m, vec(t));
     }
-    if (t->op == Op::Const && t->imm == 0) return make(b, Op::And, lane, notMask(b, m), ev ? ev : vec(e));
+    if (t->op == Op::Const && t->imm == 0)
+      return make(b, Op::And, lane, notMask(b, m), ev ? ev : vec(e));
     Inst* tv = vec(t);
-    if (!ev) ev = vec(e);
+    if (!ev)
+      ev = vec(e);
     // by a negated mask: e where it is clear
     if (m->op == Op::Not && m->bb == b) {
       m = m->args[0];
@@ -1521,7 +1726,8 @@ struct Vectorizer {
   // the mask of the edges from p to s in the body being emitted
   Inst* edgeMask(Block* p, Block* s) {
     u32 k = 0;
-    while (p->succs[k] != s) k++;
+    while (p->succs[k] != s)
+      k++;
     return emask[eoff[ri[p->id]] + k];
   }
   // the masks of block r's edges by successor: m(k) of each, ORed where
@@ -1532,15 +1738,18 @@ struct Vectorizer {
     for (u32 k = 0; k < p->succs.n; k++) {
       Inst* e = m(k);
       u32 j = 0;
-      while (p->succs[j] != p->succs[k]) j++;
+      while (p->succs[j] != p->succs[k])
+        j++;
       emask[eoff[r] + k] = e;
-      if (j < k) emask[eoff[r] + j] = make(b, Op::Or, lane, emask[eoff[r] + j], e);
+      if (j < k)
+        emask[eoff[r] + j] = make(b, Op::Or, lane, emask[eoff[r] + j], e);
     }
   }
   // phi operand k comes by an edge that a later operand repeats
   static bool repeated(Inst* x, u32 k) {
     for (u32 j = k + 1; j < x->args.n; j++)
-      if (x->bb->preds[j] == x->bb->preds[k]) return true;
+      if (x->bb->preds[j] == x->bb->preds[k])
+        return true;
     return false;
   }
   // a join's phi: its operands chosen by the masks of their edges
@@ -1548,7 +1757,8 @@ struct Vectorizer {
     u32 n = x->args.n;
     Inst* v = nullptr;
     for (u32 k = n - 1; k-- > 0;)
-      if (!repeated(x, k)) v = blend(b, edgeMask(x->bb->preds[k], x->bb), x->args[k], v ? nullptr : x->args[n - 1], v);
+      if (!repeated(x, k))
+        v = blend(b, edgeMask(x->bb->preds[k], x->bb), x->args[k], v ? nullptr : x->args[n - 1], v);
     return v ? v : vec(x->args[n - 1]);
   }
   // a reduction's chain node: what the operations on each lane's path
@@ -1559,16 +1769,20 @@ struct Vectorizer {
     auto d = [&](Inst* y) { return role[y->id] == 4 ? nullptr : vmap[y->id]; };
     // t on the lanes of mask m, else v; null the identity: 0, all ones for And
     auto pick = [&](Inst* m, Inst* t, Inst* v) -> Inst* {
-      if (t == v) return v;
-      if (!v) return op == Op::And ? make(b, Op::Or, lane, notMask(b, m), t) : make(b, Op::And, lane, m, t);
-      if (!t) return op == Op::And ? make(b, Op::Or, lane, m, v) : make(b, Op::And, lane, notMask(b, m), v);
+      if (t == v)
+        return v;
+      if (!v)
+        return op == Op::And ? make(b, Op::Or, lane, notMask(b, m), t) : make(b, Op::And, lane, m, t);
+      if (!t)
+        return op == Op::And ? make(b, Op::Or, lane, m, v) : make(b, Op::And, lane, notMask(b, m), v);
       return make(b, Op::Xor, lane, v, make(b, Op::And, lane, make(b, Op::Xor, lane, t, v), m));
     };
     Inst* v;
     if (x->op == Op::Phi) {
       v = d(x->args[x->args.n - 1]);
       for (u32 k = x->args.n - 1; k-- > 0;)
-        if (!repeated(x, k)) v = pick(edgeMask(x->bb->preds[k], x->bb), d(x->args[k]), v);
+        if (!repeated(x, k))
+          v = pick(edgeMask(x->bb->preds[k], x->bb), d(x->args[k]), v);
     } else if (isExt(x)) {
       v = d(x->args[0]);
     } else if (x->op == Op::Select) {
@@ -1578,7 +1792,8 @@ struct Vectorizer {
       v = c ? make(b, op == Op::Sub ? Op::Add : op, lane, c, y) : y;
     }
     vmap[x->id] = v;
-    if (x != r.root || !v) return;
+    if (x != r.root || !v)
+      return;
     // the accumulator: lanes, or a word and the vector's reduction
     if (U.bytes) {
       r.acc = make(b, op, lane, r.acc, v);
@@ -1587,7 +1802,8 @@ struct Vectorizer {
     Inst* s = make(b, Op::VRed, IT_W, v, curVl);
     s->imm = (i64)(op == Op::Sub ? Op::Add : op);
     // VRed is modulo the lanes' width: logic operations clear the bits above
-    if (op != Op::Add && op != Op::Sub && 8 * S < M.wordBits) s = make(b, Op::And, IT_W, s, k(b, (i64)((1ull << (8 * S)) - 1)));
+    if (op != Op::Add && op != Op::Sub && 8 * S < M.wordBits)
+      s = make(b, Op::And, IT_W, s, k(b, (i64)((1ull << (8 * S)) - 1)));
     r.acc = make(b, op, IT_W, r.acc, s);
   }
 
@@ -1619,7 +1835,8 @@ struct Vectorizer {
     auto at = [&](u32 pos) { return w * (M.bigEndian ? g.st - 1 - pos : pos); };
     auto mask = [&]() -> Inst* {
       Inst*& m = fieldMask[lg(g.sz)];
-      if (!m) m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << w) - 1)));
+      if (!m)
+        m = make(G, Op::VSplat, lane, k(G, (i64)((1ull << w) - 1)));
       return m;
     };
     if (x->op == Op::Load) {
@@ -1638,25 +1855,32 @@ struct Vectorizer {
       } else if (x->sign) {
         // up to the lane's top, arithmetically back
         u32 up = bits - at(pos) - w;
-        if (up) v = make(b, Op::Shl, lane, v, k(b, up));
-        if (bits > w) v = make(b, Op::ShrA, lane, v, k(b, bits - w));
+        if (up)
+          v = make(b, Op::Shl, lane, v, k(b, up));
+        if (bits > w)
+          v = make(b, Op::ShrA, lane, v, k(b, bits - w));
       } else {
         // down, masked unless the top of the structure
-        if (at(pos)) v = make(b, Op::ShrL, lane, v, k(b, at(pos)));
-        if (at(pos) + w < whole) v = make(b, Op::And, lane, v, mask());
+        if (at(pos))
+          v = make(b, Op::ShrL, lane, v, k(b, at(pos)));
+        if (at(pos) + w < whole)
+          v = make(b, Op::And, lane, v, mask());
       }
       vmap[x->id] = v;
       return;
     }
-    if (x != g.last) return;
+    if (x != g.last)
+      return;
     Vec<Inst*> fs;
     fs.resize(g.st);
     for (u32 j = 0; j < mem.n; j++)
-      if (grp[j] == grp[mi]) fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
+      if (grp[j] == grp[mi])
+        fs[(u32)((mem[j].disp - g.start) / g.sz)] = vec(mem[j].op->args[1]);
     Inst *a = saddr(b, g.base, g.st * g.sz, g.start, idx, off), *v = nullptr;
     if (g.seg) {
       Inst* st = make(b, Op::VStore, IT_VOID, a);
-      for (Inst* y : fs) addArg(st, y);
+      for (Inst* y : fs)
+        addArg(st, y);
       addArg(st, vl);
       st->imm = g.st;
       st->size = (u8)g.sz;
@@ -1665,8 +1889,10 @@ struct Vectorizer {
     // the fields masked (the top one truncated or shifted out), shifted and or'ed
     for (u32 pos = 0; pos < g.st; pos++) {
       Inst* y = fs[pos];
-      if (at(pos) + w < whole) y = make(b, Op::And, lane, y, mask());
-      if (at(pos)) y = make(b, Op::Shl, lane, y, k(b, at(pos)));
+      if (at(pos) + w < whole)
+        y = make(b, Op::And, lane, y, mask());
+      if (at(pos))
+        y = make(b, Op::Shl, lane, y, k(b, at(pos)));
       v = v ? make(b, Op::Or, lane, v, y) : y;
     }
     Inst* st = make(b, Op::VStore, IT_VOID, a, v, vl);
@@ -1692,18 +1918,23 @@ struct Vectorizer {
     vmap[iv->id] = a->op == Op::Const ? v : make(G, Op::Add, lane, v, splat(i0));
     curB = G;
     for (Inst* x : seq)
-      if (!x->dead && x != iv && laneValue(x) && aff[x->id]) vmap[x->id] = lane1(G, x);
+      if (!x->dead && x != iv && laneValue(x) && aff[x->id])
+        vmap[x->id] = lane1(G, x);
     for (Ind& d : inds) {
       d.cur = vmap[d.x->id];
       for (const Ind& e : inds)
-        if (e.step && coef[e.x->id] == coef[d.x->id]) d.step = e.step;
-      if (!d.step) d.step = make(G, Op::VSplat, lane, k(G, (i64)((u64)coef[d.x->id] * L)));
+        if (e.step && coef[e.x->id] == coef[d.x->id])
+          d.step = e.step;
+      if (!d.step)
+        d.step = make(G, Op::VSplat, lane, k(G, (i64)((u64)coef[d.x->id] * L)));
     }
   }
   // the vector of lane value x in block b
   Inst* lane1(Block* b, Inst* x) {
-    if (x == step) return make(b, Op::Add, lane, vec(iv), splat(x->args[1]));
-    if (x->op == Op::Phi) return phiSel(b, x);
+    if (x == step)
+      return make(b, Op::Add, lane, vec(iv), splat(x->args[1]));
+    if (x->op == Op::Phi)
+      return phiSel(b, x);
     return x->op == Op::SExt || x->op == Op::ZExt ? ext(b, x) : x->op == Op::Select ? select(b, x)
                                                                                     : laneInst(b, x);
   }
@@ -1715,19 +1946,23 @@ struct Vectorizer {
     curB = b;
     curIdx = idx;
     curVl = vl;
-    if (!U.bytes) vmap[iv->id] = nullptr;
+    if (!U.bytes)
+      vmap[iv->id] = nullptr;
     sval.fill(nullptr);
     for (u32 r = 0; r < R.n; r++) {
       Inst* bm = nullptr;
       for (u32 k = 0; k < R[r]->preds.n && !every[r]; k++) {
         Inst* e = edgeMask(R[r]->preds[k], R[r]);
         u32 j = 0;
-        while (R[r]->preds[j] != R[r]->preds[k]) j++;
-        if (j == k) bm = bm ? make(b, Op::Or, lane, bm, e) : e;
+        while (R[r]->preds[j] != R[r]->preds[k])
+          j++;
+        if (j == k)
+          bm = bm ? make(b, Op::Or, lane, bm, e) : e;
       }
       bmask[r] = bm;
       for (Inst* x : R[r]->insts) {
-        if (x->dead || aff[x->id]) continue;
+        if (x->dead || aff[x->id])
+          continue;
         if (x == step && stepLane) {
           vmap[x->id] = lane1(b, x);
         } else if ((x->op == Op::Load || x->op == Op::Store) && grp[memIdx(x)] != ~0u) {
@@ -1745,7 +1980,8 @@ struct Vectorizer {
           if (slast[j] != ~0u) {
             Inst*& s = sval[slast[j]];
             s = s && bm ? blend(b, bm, x->args[1], nullptr, s) : vec(x->args[1]);
-            if (j != slast[j]) continue;
+            if (j != slast[j])
+              continue;
             v = s;
           } else {
             v = vec(x->args[1]);
@@ -1753,7 +1989,8 @@ struct Vectorizer {
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
         } else if (x->op == Op::Br || (x->op == Op::CondBr && x->tgt[0] == x->tgt[1])) {
-          for (u32 k = 0; k < R[r]->succs.n; k++) emask[eoff[r] + k] = bm;
+          for (u32 k = 0; k < R[r]->succs.n; k++)
+            emask[eoff[r] + k] = bm;
         } else if (x->op == Op::CondBr) {
           Inst *c = condMask(b, x->args[0]), *t = bm ? make(b, Op::And, lane, bm, c) : c;
           Inst* e = bm ? make(b, Op::Xor, lane, bm, t) : notMask(b, c);
@@ -1788,8 +2025,10 @@ struct Vectorizer {
   // whether elements i .. i + count - 1 exist, as the scalar loop counts, and
   // the tail's elements after them (at least one: count 0)
   Inst* fits(Block* b, Inst* i, u32 count) {
-    if (tail) count += count ? tail : tail + 1;
-    if (!count) return make(b, cmp->op, IT_W, i, use(n, b));
+    if (tail)
+      count += count ? tail : tail + 1;
+    if (!count)
+      return make(b, cmp->op, IT_W, i, use(n, b));
     return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(b, Op::Add, IT_W, i, k(b, count)), use(n, b));
   }
 
@@ -1830,7 +2069,8 @@ struct Vectorizer {
       dph.push(make(b, Op::Phi, lane));
       mul.push(nullptr);
       mul.push(d.step);
-      for (u32 j = 2; j <= c; j++) mul.push(make(G, Op::VSplat, lane, k(G, (i64)((u64)coef[d.x->id] * (lanes * j)))));
+      for (u32 j = 2; j <= c; j++)
+        mul.push(make(G, Op::VSplat, lane, k(G, (i64)((u64)coef[d.x->id] * (lanes * j)))));
     }
     if (copies) {
       vl = k(b, lanes);
@@ -1841,20 +2081,25 @@ struct Vectorizer {
           val.push(v);
           vmap[inds[q].x->id] = v;
         }
-        for (u32 q = 0; q < reds.n; q++) reds[q].acc = acc[q * c + j % c];
+        for (u32 q = 0; q < reds.n; q++)
+          reds[q].acc = acc[q * c + j % c];
         body(b, vi, (i64)j * lanes, vl);
-        for (u32 q = 0; q < reds.n; q++) acc[q * c + j % c] = reds[q].acc;
+        for (u32 q = 0; q < reds.n; q++)
+          acc[q * c + j % c] = reds[q].acc;
       }
       for (u32 q = 0; q < inds.n; q++)
         inds[q].cur = make(b, Op::Add, lane, val[(copies - c) * inds.n + q], mul[q * (c + 1) + c]);
     } else {
-      for (u32 q = 0; q < reds.n; q++) reds[q].acc = acc[q];
-      for (u32 q = 0; q < inds.n; q++) inds[q].cur = dph[q];
+      for (u32 q = 0; q < reds.n; q++)
+        reds[q].acc = acc[q];
+      for (u32 q = 0; q < inds.n; q++)
+        inds[q].cur = dph[q];
       Inst* end = tail ? make(b, Op::Sub, IT_W, use(n, b), k(b, tail)) : use(n, b);
       vl = make(b, Op::VLen, IT_W, make(b, Op::Sub, IT_W, end, vi));
       vl->imm = S;
       body(b, vi, 0, vl);
-      for (u32 q = 0; q < reds.n; q++) acc[q] = reds[q].acc;
+      for (u32 q = 0; q < reds.n; q++)
+        acc[q] = reds[q].acc;
     }
     Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : adv ? adv
                                                                                : vl);
@@ -1883,7 +2128,8 @@ struct Vectorizer {
     for (u32 q = 0; q < reds.n; q++) {
       Op comb = reds[q].op->op == Op::Sub ? Op::Add : reds[q].op->op;
       for (u32 w = 1; w < c; w *= 2)
-        for (u32 j = 0; j + w < c; j += 2 * w) xs[q * c + j] = make(exit, comb, lane, xs[q * c + j], xs[q * c + j + w]);
+        for (u32 j = 0; j + w < c; j += 2 * w)
+          xs[q * c + j] = make(exit, comb, lane, xs[q * c + j], xs[q * c + j + w]);
       reds[q].acc = xs[q * c];
     }
     cur = exit;
@@ -1903,11 +2149,13 @@ struct Vectorizer {
     // partial vectors leave to X: an exit of its own (H its only predecessor,
     // no phis) takes their edges and the reductions' phis
     bool phis = false;
-    for (Inst* x : X->insts) phis |= !x->dead && x->op == Op::Phi;
+    for (Inst* x : X->insts)
+      phis |= !x->dead && x->op == Op::Phi;
     if (U.partial && (X->preds.n != 1 || phis)) {
       Vec<u32> ks;
       for (u32 k = 0; k < X->preds.n; k++)
-        if (X->preds[k] == H) ks.push(k);
+        if (X->preds[k] == H)
+          ks.push(k);
       X = gather(M, f, X, ks, loc);
     }
     // constants of the loop used after it: the vector loops may leave past
@@ -1918,7 +2166,8 @@ struct Vectorizer {
         Inst* x = b->insts[j];
         bool out = false;
         if (!x->dead && constLike(x))
-          for (Inst* u : x->users) out |= !dbg(u) && !inLoop(u);
+          for (Inst* u : x->users)
+            out |= !dbg(u) && !inLoop(u);
         if (!out) {
           j++;
           continue;
@@ -1937,7 +2186,8 @@ struct Vectorizer {
     // word (scalable units, which reduce each vector)
     for (Red& r : reds)
       r.acc = U.bytes ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
-    if (inds.n) inductions();
+    if (inds.n)
+      inductions();
     // scalable: partial vectors per step; fixed width: four vectors per step,
     // then one, then a partial vector (AVX-512 masks) or the scalar loop
     if (!U.bytes) {
@@ -1951,7 +2201,8 @@ struct Vectorizer {
         Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
         Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
         vl->imm = S;
-        for (Ind& d : inds) vmap[d.x->id] = d.cur;
+        for (Ind& d : inds)
+          vmap[d.x->id] = d.cur;
         body(t, i, 0, vl);
         br(t, exit);
         cur = exit;
@@ -1970,7 +2221,8 @@ struct Vectorizer {
     Vec<Inst*> result;
     for (Red& r : reds) {
       Inst* v = r.acc;
-      if (U.bytes) v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, use(r.phi->args[1 - pb], cur), lanes(cur, r));
+      if (U.bytes)
+        v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, use(r.phi->args[1 - pb], cur), lanes(cur, r));
       if (r.ext) {
         v = make(cur, r.ext->op, IT_W, v);
         v->imm = r.ext->imm;
@@ -1982,15 +2234,19 @@ struct Vectorizer {
     // the guard enters the vector loops, or the scalar one if a check fails
     Inst* pt = P->term();
     for (u32 j = 0; j < 2; j++)
-      if (pt->tgt[j] == H) pt->tgt[j] = G;
+      if (pt->tgt[j] == H)
+        pt->tgt[j] = G;
     for (Block*& s : P->succs)
-      if (s == H) s = G;
+      if (s == H)
+        s = G;
     G->preds.push(P);
     for (Block*& p : H->preds)
-      if (p == P) p = G;
+      if (p == P)
+        p = G;
     G->succs.push(H);
     Inst* any = nullptr;
-    for (Inst* u : unsafe) any = any ? make(G, Op::Or, IT_W, any, u) : u;
+    for (Inst* u : unsafe)
+      any = any ? make(G, Op::Or, IT_W, any, u) : u;
     if (any) {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;
@@ -2005,19 +2261,23 @@ struct Vectorizer {
     // reductions; past the loop, a reduction's users take it from both ways
     if (after == H) {
       addArg(iv, i);
-      for (u32 j = 0; j < reds.n; j++) addArg(reds[j].phi, result[j]);
+      for (u32 j = 0; j < reds.n; j++)
+        addArg(reds[j].phi, result[j]);
       return;
     }
     for (u32 j = 0; j < reds.n; j++) {
       Inst* r = reds[j].phi;
       Vec<Inst*> out;
       for (Inst* u : r->users)
-        if (!inLoop(u)) out.push(u);
-      if (!out.n) continue;
+        if (!inLoop(u))
+          out.push(u);
+      if (!out.n)
+        continue;
       Inst* p = make(X, Op::Phi, IT_W);
       X->insts.pop();
       X->insts.insert(0, p);
-      for (Block* q : X->preds) addArg(p, q == cur ? result[j] : r);
+      for (Block* q : X->preds)
+        addArg(p, q == cur ? result[j] : r);
       for (Inst* u : out)
         for (Inst*& a : u->args)
           if (a == r) {
@@ -2078,13 +2338,16 @@ struct EarlyExit {
       role[a->id] = 2;
       a = a->args[0];
     }
-    if (a->op != Op::Add || !inLoop(a)) return false;
+    if (a->op != Op::Add || !inLoop(a))
+      return false;
     for (u32 k = 0; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
       bool idx = S == 1 ? t == iv : t->op == Op::Shl && t->args[0] == iv && isC(t->args[1]) && (1ull << t->args[1]->imm) == S;
-      if (!idx || !invariant(b)) continue;
+      if (!idx || !invariant(b))
+        continue;
       role[a->id] = 2;
-      if (t != iv) role[t->id] = 2;
+      if (t != iv)
+        role[t->id] = 2;
       base = b;
       return true;
     }
@@ -2113,8 +2376,10 @@ struct EarlyExit {
 
   bool analyze(Block* h) {
     H = h;
-    for (u32 k = 0; k < f->blocks.n; k++) f->blocks[k]->id = k;
-    if (H->preds.n < 2 || U.align || (!ff && !U.bytes)) return false;
+    for (u32 k = 0; k < f->blocks.n; k++)
+      f->blocks[k]->id = k;
+    if (H->preds.n < 2 || U.align || (!ff && !U.bytes))
+      return false;
     // the loop: blocks reaching the latch without passing H, the other
     // predecessors enter it (through a preheader made by transform)
     for (u32 k = 0; k < H->preds.n && !L; k++) {
@@ -2129,103 +2394,139 @@ struct EarlyExit {
       while (work.n) {
         Block* b = work.back();
         work.pop();
-        if (b == f->blocks[0]) entry = true;
+        if (b == f->blocks[0])
+          entry = true;
         for (Block* q : b->preds)
           if (!in[q->id]) {
             in[q->id] = 1;
             work.push(q);
           }
       }
-      if (!entry) L = p;
+      if (!entry)
+        L = p;
     }
-    if (!L) return false;
+    if (!L)
+      return false;
     for (Block* p : H->preds)
-      if (p != L && in[p->id]) return false;
+      if (p != L && in[p->id])
+        return false;
     // a chain from H to L, each block leaving the loop or going on
     for (Block* b = H;;) {
-      if (chain.n > 8) return false;
+      if (chain.n > 8)
+        return false;
       chain.push(b);
       Inst* t = b->term();
-      if (!t) return false;
+      if (!t)
+        return false;
       if (b == L) {
-        if (t->op != Op::Br || t->tgt[0] != H) return false;
+        if (t->op != Op::Br || t->tgt[0] != H)
+          return false;
         break;
       }
-      if (t->op != Op::CondBr) return false;
+      if (t->op != Op::CondBr)
+        return false;
       u32 k = in[t->tgt[0]->id] ? 0 : 1;
       Block* next = t->tgt[k];
-      if (!in[next->id] || in[t->tgt[1 - k]->id] || next == H || next->preds.n != 1) return false;
+      if (!in[next->id] || in[t->tgt[1 - k]->id] || next == H || next->preds.n != 1)
+        return false;
       b = next;
     }
     u32 nloop = 0;
-    for (u8 x : in) nloop += x;
-    if (nloop != chain.n) return false;
+    for (u8 x : in)
+      nloop += x;
+    if (nloop != chain.n)
+      return false;
     for (Inst* x : H->insts) {
-      if (x->dead || x->op != Op::Phi) continue;
-      if (iv || x->ty != IT_W) return false;
+      if (x->dead || x->op != Op::Phi)
+        continue;
+      if (iv || x->ty != IT_W)
+        return false;
       iv = x;
     }
-    if (!iv) return false;
+    if (!iv)
+      return false;
     u32 pl = H->preds[0] == L ? 0 : 1;
     inc = iv->args[pl];
-    if (inc->op != Op::Add || inc->args[0] != iv || !isC(inc->args[1]) || inc->args[1]->imm != 1 || !inLoop(inc)) return false;
+    if (inc->op != Op::Add || inc->args[0] != iv || !isC(inc->args[1]) || inc->args[1]->imm != 1 || !inLoop(inc))
+      return false;
     role.resize(f->nextId);
     role.fill(0);
     role[inc->id] = 3;
     // loads fix the lane size
     for (Block* b : chain)
       for (Inst* x : b->insts) {
-        if (x->dead) continue;
-        if (x->op == Op::Phi && x != iv) return false;
-        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore) return false;
-        if (x->op != Op::Load) continue;
-        if (x->vol) return false;
-        if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S)) return false;
+        if (x->dead)
+          continue;
+        if (x->op == Op::Phi && x != iv)
+          return false;
+        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::VLoad || x->op == Op::VStore)
+          return false;
+        if (x->op != Op::Load)
+          continue;
+        if (x->vol)
+          return false;
+        if (x->ty != IT_W || x->size > M.wordBits / 8 || (S && x->size != S))
+          return false;
         S = x->size;
         lane = S == 1 ? (u8)IT_V8 : S == 2 ? (u8)IT_V16
                                 : S == 4   ? (u8)IT_V32
                                            : (u8)IT_V64;
-        if ((U.bytes && U.bytes < 2 * S) || !(caps() & VC_CMP)) return false;
+        if ((U.bytes && U.bytes < 2 * S) || !(caps() & VC_CMP))
+          return false;
         Mem a{x, nullptr, 0};
-        if (!address(x->args[0], a.base, a.disp)) return false;
+        if (!address(x->args[0], a.base, a.disp))
+          return false;
         mem.push(a);
       }
-    if (!mem.n) return false;
+    if (!mem.n)
+      return false;
     for (Block* b : chain)
       for (Inst* x : b->insts) {
-        if (x->dead || x == iv || role[x->id] || x->op == Op::DbgValue || constLike(x) || x->op == Op::Load) continue;
-        if (x == b->term()) continue;
+        if (x->dead || x == iv || role[x->id] || x->op == Op::DbgValue || constLike(x) || x->op == Op::Load)
+          continue;
+        if (x == b->term())
+          continue;
         // i < n against an invariant n: a bound, checked for the whole vector
         // first-faulting units take the lanes below one bound
         if ((x->op == Op::LtS || x->op == Op::LtU) && x->args[0] == iv && invariant(x->args[1])) {
-          if (ff && bound) return false;
+          if (ff && bound)
+            return false;
           bound = x;
           role[x->id] = 4;
           continue;
         }
-        if (!laneOp(x)) return false;
+        if (!laneOp(x))
+          return false;
         role[x->id] = 1;
       }
     // operands within roles; conditions are compares or bounds
     for (Block* b : chain)
       for (Inst* x : b->insts) {
-        if (x->dead || x->op == Op::DbgValue) continue;
+        if (x->dead || x->op == Op::DbgValue)
+          continue;
         if (role[x->id] == 1)
           for (Inst* a : x->args)
-            if (!operand(a)) return false;
+            if (!operand(a))
+              return false;
         for (Inst* u : x->users) {
-          if (u->op == Op::DbgValue || !inLoop(u)) continue;
+          if (u->op == Op::DbgValue || !inLoop(u))
+            continue;
           if (x == iv) {
-            if (u != inc && role[u->id] != 2 && role[u->id] != 4) return false;
+            if (u != inc && role[u->id] != 2 && role[u->id] != 4)
+              return false;
             continue;
           }
-          if (role[x->id] == 2 && u->op != Op::Load && role[u->id] != 2) return false;
-          if ((role[x->id] == 1 || x->op == Op::Load) && role[u->id] != 1 && u->op != Op::CondBr) return false;
-          if (role[x->id] == 4 && u->op != Op::CondBr) return false;
+          if (role[x->id] == 2 && u->op != Op::Load && role[u->id] != 2)
+            return false;
+          if ((role[x->id] == 1 || x->op == Op::Load) && role[u->id] != 1 && u->op != Op::CondBr)
+            return false;
+          if (role[x->id] == 4 && u->op != Op::CondBr)
+            return false;
         }
         if (x->op == Op::CondBr) {
           Inst* c = x->args[0];
-          if (!inLoop(c) || (role[c->id] != 4 && !((c->op == Op::Eq || c->op == Op::Ne) && role[c->id] == 1))) return false;
+          if (!inLoop(c) || (role[c->id] != 4 && !((c->op == Op::Eq || c->op == Op::Ne) && role[c->id] == 1)))
+            return false;
         }
       }
     // vector registers: the peak of lane values live in body order (the
@@ -2235,7 +2536,8 @@ struct EarlyExit {
     for (u32 pass = ff ? 0 : 1; pass < 2; pass++)
       for (Block* b : chain)
         for (Inst* x : b->insts)
-          if (!x->dead && x->op != Op::DbgValue && (!ff || (x->op == Op::Load) == !pass)) order.push(x);
+          if (!x->dead && x->op != Op::DbgValue && (!ff || (x->op == Op::Load) == !pass))
+            order.push(x);
     Vec<u32> last;
     last.resize(f->nextId);
     Vec<u8> inv;
@@ -2243,7 +2545,8 @@ struct EarlyExit {
     u32 nsplat = 0, live = 0, peak = 0;
     for (u32 j = 0; j < order.n; j++)
       for (Inst* y : order[j]->args) {
-        if (laneValue(y)) last[y->id] = j;
+        if (laneValue(y))
+          last[y->id] = j;
         else if (role[order[j]->id] == 1 && !inv[y->id]) {
           inv[y->id] = 1;
           nsplat++;
@@ -2251,8 +2554,10 @@ struct EarlyExit {
       }
     for (u32 j = 0; j < order.n; j++) {
       Inst* x = order[j];
-      if (laneValue(x)) live++;
-      if (live > peak) peak = live;
+      if (laneValue(x))
+        live++;
+      if (live > peak)
+        peak = live;
       for (Inst* y : x->args)
         if (laneValue(y) && last[y->id] == j) {
           live--;
@@ -2288,17 +2593,21 @@ struct EarlyExit {
     for (Block* b = f->blocks[(u32)idom[H->id]];; b = f->blocks[(u32)idom[b->id]]) {
       for (u32 j = b->insts.n; j-- > 0 && seen < WINDOW;) {
         Inst* s = b->insts[j];
-        if (s->dead || s->op == Op::DbgValue) continue;
+        if (s->dead || s->op == Op::DbgValue)
+          continue;
         seen++;
-        if ((s->op != Op::Store && s->op != Op::VStore) || (s->op == Op::Store && s->size >= (U.bytes ? U.bytes : 16u))) continue;
+        if ((s->op != Op::Store && s->op != Op::VStore) || (s->op == Op::Store && s->size >= (U.bytes ? U.bytes : 16u)))
+          continue;
         bool so, mo;
         Inst* rs = root(s->args[0], so);
         for (const Mem& m : mem) {
           Inst* rm = root(m.base, mo);
-          if (rs == rm || (so && mo && rs->op == rm->op && rs->imm == rm->imm)) return true;
+          if (rs == rm || (so && mo && rs->op == rm->op && rs->imm == rm->imm))
+            return true;
         }
       }
-      if (seen >= WINDOW || !b->id || idom[b->id] < 0) return false;
+      if (seen >= WINDOW || !b->id || idom[b->id] < 0)
+        return false;
     }
   }
 
@@ -2312,10 +2621,13 @@ struct EarlyExit {
     i->bb = b;
     i->loc = H->term()->loc;
     for (Inst* x : {a, c})
-      if (x) addArg(i, x);
+      if (x)
+        addArg(i, x);
     // before P's terminator, at the end elsewhere
-    if (b == P) b->insts.insert(b->insts.n - 1, i);
-    else b->insts.push(i);
+    if (b == P)
+      b->insts.insert(b->insts.n - 1, i);
+    else
+      b->insts.push(i);
     return i;
   }
   Inst* k(Block* b, i64 v) {
@@ -2327,7 +2639,8 @@ struct EarlyExit {
     Block* b = M.A.make<Block>();
     b->sealed = b->reachable = true;
     u32 at = 0;
-    while (f->blocks[at] != after) at++;
+    while (f->blocks[at] != after)
+      at++;
     f->blocks.insert(at + 1, b);
     return b;
   }
@@ -2344,15 +2657,19 @@ struct EarlyExit {
   }
   // an invariant in P: constants, slots and globals of the loop are copied
   Inst* inv(Inst* x) {
-    if (!inLoop(x)) return x;
-    if (inP[x->id]) return inP[x->id];
+    if (!inLoop(x))
+      return x;
+    if (inP[x->id])
+      return inP[x->id];
     Inst* y = make(P, x->op, x->ty);
     y->imm = x->imm;
     return inP[x->id] = y;
   }
   Inst* vec(Inst* x) {
-    if (laneValue(x)) return vmap[x->id];
-    if (!splats[x->id]) splats[x->id] = make(P, Op::VSplat, lane, inv(x));
+    if (laneValue(x))
+      return vmap[x->id];
+    if (!splats[x->id])
+      splats[x->id] = make(P, Op::VSplat, lane, inv(x));
     return splats[x->id];
   }
   Inst* elem(Block* b, const Mem& m, Inst* idx) {
@@ -2368,9 +2685,11 @@ struct EarlyExit {
     // a preheader for the splats as the Vectorizer's
     Vec<u32> ks;
     for (u32 k = 0; k < H->preds.n; k++)
-      if (H->preds[k] != L) ks.push(k);
+      if (H->preds[k] != L)
+        ks.push(k);
     P = H->preds[ks[0]];
-    if (ks.n > 1 || (P->succs.n != 1 && otherLoop(f, P, H))) P = gather(M, f, H, ks, H->term()->loc);
+    if (ks.n > 1 || (P->succs.n != 1 && otherLoop(f, P, H)))
+      P = gather(M, f, H, ks, H->term()->loc);
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
@@ -2382,9 +2701,11 @@ struct EarlyExit {
     if (!ff)
       for (Block* b : chain) {
         for (u32 j = 0; j < mem.n && al < 0; j++)
-          if (mem[j].op->bb == b) al = (i32)j;
+          if (mem[j].op->bb == b)
+            al = (i32)j;
         Inst* t = b->term();
-        if (al >= 0 || (t->op == Op::CondBr && role[t->args[0]->id] != 4)) break;
+        if (al >= 0 || (t->op == Op::CondBr && role[t->args[0]->id] != 4))
+          break;
       }
     Block* E = blockAfter(L);
     // the latch goes to the vector loop
@@ -2407,19 +2728,24 @@ struct EarlyExit {
       };
       for (Block* b : chain) {
         Inst* t = b->term();
-        if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
+        if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
+          continue;
         Inst* c = t->args[0];
-        if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
+        if (!in[t->tgt[0]->id])
+          fatal("internal: early exit bound on false");
         Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
         check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
       }
       for (u32 j = 0; j < mem.n; j++) {
         // the first lane of a load in H is what the scalar loop loads next
-        if (ff && mem[j].op->bb == H) continue;
+        if (ff && mem[j].op->bb == H)
+          continue;
         const Mem& a = mem[aligned ? (u32)al : j];
         bool seen = aligned && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
-        for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
-        if (seen) continue;
+        for (u32 e = 0; e < j; e++)
+          seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
+        if (seen)
+          continue;
         Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
         Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
         check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
@@ -2484,9 +2810,11 @@ struct EarlyExit {
       }
       for (Block* b : chain)
         for (Inst* x : b->insts) {
-          if (x->dead) continue;
+          if (x->dead)
+            continue;
           if (x->op == Op::Load) {
-            if (part && pass) continue;
+            if (part && pass)
+              continue;
             bool seen = false;
             for (const Mem& m : mem)
               if (m.op == x) {
@@ -2496,7 +2824,8 @@ struct EarlyExit {
                 vmap[x->id] = v;
                 seen = true;
               }
-            if (!seen) fatal("internal: early exit load missing");
+            if (!seen)
+              fatal("internal: early exit load missing");
           } else if (!pass) {
             continue;
           } else if (role[x->id] == 1) {
@@ -2513,7 +2842,8 @@ struct EarlyExit {
           } else if (x->op == Op::CondBr) {
             Inst* c = x->args[0];
             bool onTrue = in[x->tgt[0]->id];
-            if (role[c->id] == 4) continue;
+            if (role[c->id] == 4)
+              continue;
             Inst* m = onTrue ? vmap[c->id] : make(VB, Op::Not, lane, vmap[c->id]);
             all = all ? make(VB, Op::And, lane, all, m) : m;
           }
@@ -2526,9 +2856,11 @@ struct EarlyExit {
 }  // namespace
 
 void vectorize(IRModule& m, IRFunc* f) {
-  if (!(m.features & FT_VEC) || !m.vec.regs) return;
+  if (!(m.features & FT_VEC) || !m.vec.regs)
+    return;
   Vec<Block*> heads;
-  for (Block* b : f->blocks) heads.push(b);
+  for (Block* b : f->blocks)
+    heads.push(b);
   bool any = false;
   for (Block* h : heads) {
     Vectorizer v(m, f);
@@ -2539,10 +2871,12 @@ void vectorize(IRModule& m, IRFunc* f) {
   }
   // search loops on units with lane compares
   bool cmp = false;
-  for (u32 c : m.vec.caps) cmp |= (c & VC_CMP) != 0;
+  for (u32 c : m.vec.caps)
+    cmp |= (c & VC_CMP) != 0;
   if (cmp) {
     heads.clear();
-    for (Block* b : f->blocks) heads.push(b);
+    for (Block* b : f->blocks)
+      heads.push(b);
     for (Block* h : heads) {
       EarlyExit e(m, f);
       if (e.analyze(h)) {
@@ -2551,5 +2885,6 @@ void vectorize(IRModule& m, IRFunc* f) {
       }
     }
   }
-  if (any) irCleanup(f);
+  if (any)
+    irCleanup(f);
 }

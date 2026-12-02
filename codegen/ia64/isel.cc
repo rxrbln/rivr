@@ -94,7 +94,8 @@ struct Sel : ISel {
       cacheOf = cb;
     }
     for (Cached& c : cache)
-      if (c.kind == kind && c.id == id && c.disp == disp) return c.r;
+      if (c.kind == kind && c.id == id && c.disp == disp)
+        return c.r;
     return 0;
   }
   void remember(u8 kind, u32 id, i64 disp, u32 r) { cache.push(Cached{kind, id, disp, r}); }
@@ -107,7 +108,8 @@ struct Sel : ISel {
         fconst(d, i);
         return d;
       }
-      if (!i->imm) return R0;
+      if (!i->imm)
+        return R0;
       u32 t = newV();
       li(t, i->imm);
       return t;
@@ -124,7 +126,8 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: {
       u8 kind = i->op == ::Op::Func;
-      if (u32 r = cached(kind, (u32)i->imm, 0)) return r;
+      if (u32 r = cached(kind, (u32)i->imm, 0))
+        return r;
       MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = newV();
@@ -138,9 +141,12 @@ struct Sel : ISel {
   }
 
   void copyTo(u32 dst, Inst* a) override {
-    if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
-    else if (isC(a) && a->imm) li(dst, a->imm);
-    else put(mov(dst, reg(a)));
+    if (isC(a) && isFloatTy(a->ty))
+      fconst(dst, a);
+    else if (isC(a) && a->imm)
+      li(dst, a->imm);
+    else
+      put(mov(dst, reg(a)));
   }
 
   // memory operands are an address register, frame accesses add their
@@ -189,29 +195,35 @@ struct Sel : ISel {
     m.r[baseIdx] = t;
     m.aux |= 8;
     m.coff = (i32)r.disp;
-    if (!g) m.r[m.nd + m.nu++] = b;
+    if (!g)
+      m.r[m.nd + m.nu++] = b;
     return;
   }
 
   // the increment p + c (c in 9 bits) after access m at address p in its
   // block, not yet taken: the access computes it (post-increment)
   Inst* postInc(Inst* p, Inst* m) {
-    if (p->op == ::Op::Const || p->op == ::Op::Slot || p->op == ::Op::Global || p->op == ::Op::Func) return nullptr;
+    if (p->op == ::Op::Const || p->op == ::Op::Slot || p->op == ::Op::Global || p->op == ::Op::Func)
+      return nullptr;
     for (Inst* u : p->users) {
-      if (u->op != ::Op::Add || u->bb != m->bb || folded[u->id] || onlyAddresses(u)) continue;
+      if (u->op != ::Op::Add || u->bb != m->bb || folded[u->id] || onlyAddresses(u))
+        continue;
       Inst* c = u->args[0] == p ? u->args[1] : u->args[1] == p ? u->args[0]
                                                                : nullptr;
-      if (!c || !isC(c) || c->imm < -256 || c->imm > 255) continue;
+      if (!c || !isC(c) || c->imm < -256 || c->imm > 255)
+        continue;
       // the last access at p before u increments it
       bool after = false, seen = false, later = false;
-      for (Inst* x : m->bb->insts) {
-        if (x == m) seen = true;
+      for (Inst* x : m->bb->insts)
+        if (x == m)
+          seen = true;
         else if (x == u) {
           after = seen;
           break;
-        } else if (seen && !x->dead && (x->op == ::Op::Load || x->op == ::Op::Store) && x->args[0] == p) later = true;
-      }
-      if (after && !later) return u;
+        } else if (seen && !x->dead && (x->op == ::Op::Load || x->op == ::Op::Store) && x->args[0] == p)
+          later = true;
+      if (after && !later)
+        return u;
     }
     return nullptr;
   }
@@ -245,10 +257,13 @@ struct Sel : ISel {
     bool f = isFloatTy(i->ty);
     MInst m = mI(f ? (u16)(i->size == 4 ? LDFS : LDFD) : ops[k], v(i), 0, 0);
     Inst* u = postInc(i->args[0], i);
-    if (u) postAccess(m, i->args[0], u, false);
-    else addrMode(i->args[0], m, 1, i->size);
+    if (u)
+      postAccess(m, i->args[0], u, false);
+    else
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
-    if (!f && i->sign && k < 3) put(mI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8));
+    if (!f && i->sign && k < 3)
+      put(mI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8));
   }
 
   void store(Inst* i) {
@@ -260,8 +275,10 @@ struct Sel : ISel {
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     Inst* u = postInc(i->args[0], i);
-    if (u) postAccess(m, i->args[0], u, true);
-    else addrMode(i->args[0], m, 0, i->size);
+    if (u)
+      postAccess(m, i->args[0], u, true);
+    else
+      addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
@@ -270,8 +287,10 @@ struct Sel : ISel {
   // P_CALL and P_RET aux: bits 0-7 the slot registers, 8 r8-r11 (P_RET:
   // bits 8-11), 12-19 f8-f15
   static u32 argReg(const ArgLoc& l, bool call) {
-    if (l.fp) return F8 + l.reg;
-    if (l.reg == 8) return R8;
+    if (l.fp)
+      return F8 + l.reg;
+    if (l.reg == 8)
+      return R8;
     return (call ? OUT0 : IN0) + l.reg;
   }
   static u32 retReg(const ArgLoc& l) { return l.fp ? F8 + l.reg : R8 + l.reg; }
@@ -280,8 +299,10 @@ struct Sel : ISel {
   static u32 retBit(const ArgLoc& l) { return l.fp ? 1u << (12 + l.reg) : 1u << (8 + l.reg); }
 
   static u16 stackOp(u8 ty, bool load) {
-    if (ty == IT_F32) return load ? LDFS : STFS;
-    if (ty == IT_F64) return load ? LDFD : STFD;
+    if (ty == IT_F32)
+      return load ? LDFS : STFS;
+    if (ty == IT_F64)
+      return load ? LDFD : STFD;
     return load ? LD8 : ST8;
   }
 
@@ -289,12 +310,15 @@ struct Sel : ISel {
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++) av.push(reg(i->args[k]));
+    for (u32 k = first; k < i->args.n; k++)
+      av.push(reg(i->args[k]));
     const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs) mf.outArgs = g.argStack;
+    if (g.argStack > mf.outArgs)
+      mf.outArgs = g.argStack;
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], 16 + al[k].off));
+      if (al[k].stack)
+        put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], 16 + al[k].off));
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
         put(mov(argReg(al[k], true), av[k]));
@@ -303,14 +327,18 @@ struct Sel : ISel {
     if (first) {
       c.nu = 1;
       c.r[0] = tgt;
-    } else c.sym = (u32)i->imm;
+    } else
+      c.sym = (u32)i->imm;
     // the callee's descriptor sets gp, the caller's comes back after
     u32 gp = first ? newV() : 0;
-    if (first) put(mov(gp, GP));
+    if (first)
+      put(mov(gp, GP));
     put(c);
-    if (first) put(mov(GP, gp));
+    if (first)
+      put(mov(GP, gp));
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) put(mov(v(i), retReg(g.rets[0])));
+    if (i->ty != IT_VOID && i->users.n)
+      put(mov(v(i), retReg(g.rets[0])));
   }
 
   // the relation cond = not ^ (x rel y), x an imm8 or a register
@@ -341,11 +369,13 @@ struct Sel : ISel {
     u32 rel = aux & 3;
     bool w = aux & CMP_W32;
     auto imm = [&](Inst* k, i64 v) {
-      if (!isC(k) || !k->imm) return false;
+      if (!isC(k) || !k->imm)
+        return false;
       return rel == CMP_LTU ? v >= 0 && v <= 127 : w ? fits8(v) && v == (i32)v
                                                      : fits8(v);
     };
-    if (rel == CMP_EQ && isC(y) && !isC(x)) std::swap(x, y);
+    if (rel == CMP_EQ && isC(y) && !isC(x))
+      std::swap(x, y);
     // x < k is not k - 1 < x
     if (rel != CMP_EQ && isC(y) && !isC(x) && y->imm != INT64_MIN && (rel != CMP_LTU || y->imm >= 1) && imm(y, y->imm - 1)) {
       MInst m = mP(CMP);
@@ -378,7 +408,8 @@ struct Sel : ISel {
     m.r[1] = reg(c->args[1]);
     m.aux = c->op == ::Op::FLt ? 1 : c->op == ::Op::FLe ? 2
                                                         : 0;
-    if (c->op == ::Op::FNe) m.aux |= CMP_NOT;
+    if (c->op == ::Op::FNe)
+      m.aux |= CMP_NOT;
     put(m);
   }
   // p6 for the condition c (a value: not equal to 0)
@@ -435,13 +466,16 @@ struct Sel : ISel {
 
   void syscall(Inst* i) {
     Vec<u32> av;
-    for (Inst* a : i->args) av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++) put(mov(OUT0 + k - 1, av[k]));
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    for (u32 k = 1; k < av.n; k++)
+      put(mov(OUT0 + k - 1, av[k]));
     put(mov(R15, av[0]));
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n) put(mov(v(i), R8));
+    if (i->users.n)
+      put(mov(v(i), R8));
   }
 
   // products of the significands in the float unit
@@ -458,7 +492,8 @@ struct Sel : ISel {
   // lo16(al bl) + (hi16(al bl) + lo16(al bh) + lo16(ah bl) << 16)
   void mul32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
-    if (isC(a)) std::swap(a, b);
+    if (isC(a))
+      std::swap(a, b);
     u32 ra = reg(a), bh = newV(), bb = newV();
     if (isC(b)) {
       u64 c = (u64)b->imm & 0xffff;
@@ -483,7 +518,8 @@ struct Sel : ISel {
   // the Intel sequences for division and square root on f8 (and f9)
   void fseq(Inst* i, u16 op) {
     put(mov(F8, reg(i->args[0])));
-    if (i->args.n > 1) put(mov(F9, reg(i->args[1])));
+    if (i->args.n > 1)
+      put(mov(F9, reg(i->args[1])));
     put(mP(op));
     put(mov(v(i), F8));
   }
@@ -589,7 +625,8 @@ struct Sel : ISel {
     bool right = i->op == ::Op::RotR;
     if (isC(b)) {
       u32 s = (u32)(b->imm & 63);
-      if (!right) s = (64 - s) & 63;
+      if (!right)
+        s = (64 - s) & 63;
       u32 ra = reg(a);
       if (!s) {
         put(mov(v(i), ra));
@@ -618,7 +655,8 @@ struct Sel : ISel {
     // multimedia unpack4.l takes 4 cycles to an integer consumer)
     if (isC(b)) {
       u32 s = (u32)(b->imm & 31);
-      if (!right) s = (32 - s) & 31;
+      if (!right)
+        s = (32 - s) & 31;
       if (!s) {
         put(mI(EXTRU, v(i), ra, 32 << 8));
         return;
@@ -650,7 +688,8 @@ struct Sel : ISel {
   // imm8 forms, operands commuted
   void logic(Inst* i, u16 rr, u16 ri) {
     Inst *a = i->args[0], *b = i->args[1];
-    if (isC(a)) std::swap(a, b);
+    if (isC(a))
+      std::swap(a, b);
     if (isC(b) && fits8(b->imm)) {
       put(mI(ri, v(i), reg(a), b->imm));
       return;
@@ -661,7 +700,8 @@ struct Sel : ISel {
 
   // vectors: integer lanes in general registers, f32 pairs in float ones
   u8 cls(Inst* i) override {
-    if (isVecTy(i->ty)) return isVecFloat(i->ty) ? RC_FP : RC_INT;
+    if (isVecTy(i->ty))
+      return isVecFloat(i->ty) ? RC_FP : RC_INT;
     return isFloatTy(i->ty) ? RC_FP : RC_INT;
   }
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1
@@ -676,7 +716,8 @@ struct Sel : ISel {
   void vmem(MInst& m, Inst* a, u32 baseIdx) { addrMode(a, m, baseIdx, 8); }
   u32 vecZero() override { return R0; }
   void vinst(Inst* i) {
-    if (vecForm(i)) return;
+    if (vecForm(i))
+      return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 t = i->op == ::Op::VStore ? b->ty : i->ty;
@@ -789,12 +830,15 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Bitcast:
-      if (isFloatTy(i->ty)) put(mI(i->ty == IT_F32 ? SETFS : SETFD, v(i), reg(a), 0));
-      else put(mI(a->ty == IT_F32 ? GETFS : GETFD, v(i), reg(a), 0));
+      if (isFloatTy(i->ty))
+        put(mI(i->ty == IT_F32 ? SETFS : SETFD, v(i), reg(a), 0));
+      else
+        put(mI(a->ty == IT_F32 ? GETFS : GETFD, v(i), reg(a), 0));
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
-      if (isC(a)) std::swap(a, b);
+      if (isC(a))
+        std::swap(a, b);
       if (isC(b) && fits14(b->imm)) {
         put(mI(ADDS, v(i), reg(a), b->imm));
         break;
@@ -829,8 +873,10 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Mul:
-      if (i->lowBits && i->lowBits <= 32) mul32(i);
-      else mul(i, XMAL);
+      if (i->lowBits && i->lowBits <= 32)
+        mul32(i);
+      else
+        mul(i, XMAL);
       break;
     // only in the division helpers
     case ::Op::DivS:
@@ -969,7 +1015,8 @@ struct Sel : ISel {
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
-      if (!l.stack) e.aux |= argBit(l);
+      if (!l.stack)
+        e.aux |= argBit(l);
     put(e);
   }
 };

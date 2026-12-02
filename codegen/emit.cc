@@ -30,7 +30,8 @@ void Emitter::fallthrough() {
   }
   auto final = [&](u32 b) {
     u32 x = b;
-    for (u32 k = 0; k < nb && to[x] >= 0; k++) x = (u32)to[x];
+    for (u32 k = 0; k < nb && to[x] >= 0; k++)
+      x = (u32)to[x];
     return to[x] >= 0 ? b : x;  // a cycle of jumps stays
   };
   Vec<u32> refs;
@@ -42,23 +43,27 @@ void Emitter::fallthrough() {
         refs[m.sym]++;
       }
   for (u32 b = 1; b < nb; b++) {
-    if (to[b] < 0 || refs[b]) continue;
+    if (to[b] < 0 || refs[b])
+      continue;
     Vec<MInst>& in = f.blocks[b].insts;
     u32 k = 0;
     for (MInst& m : in)
-      if (m.flags & MF_DBG) in[k++] = m;
+      if (m.flags & MF_DBG)
+        in[k++] = m;
     in.resize(k);
   }
   // the block that follows b in the code, past empty ones
   auto next = [&](u32 b) {
     u32 x = b + 1;
     MInst* last;
-    while (x < nb && !real(x, &last)) x++;
+    while (x < nb && !real(x, &last))
+      x++;
     return x;
   };
   for (u32 b = 0; b < nb; b++) {
     Vec<MInst>& in = f.blocks[b].insts;
-    if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back())) continue;
+    if (!in.n || (in.back().flags & MF_DBG) || !jump(in.back()))
+      continue;
     u32 nx = next(b);
     if (in.back().sym == nx || in.back().sym == b + 1) {
       in.pop();
@@ -99,7 +104,8 @@ void Emitter::run() {
       for (MInst& m : f.blocks[b].insts)
         if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) {
           head[m.sym] = 1;
-          if (b > last[m.sym]) last[m.sym] = b;
+          if (b > last[m.sym])
+            last[m.sym] = b;
         }
   // innermost loops (no other head within) of at most a line that would
   // cross one start at the next (the loop's size from the previous layout)
@@ -108,10 +114,12 @@ void Emitter::run() {
   inner.fill(0);
   if (ll)
     for (u32 h = 1; h < nb; h++) {
-      if (!head[h]) continue;
+      if (!head[h])
+        continue;
       inner[h] = 1;
       for (u32 b = h + 1; b <= last[h]; b++)
-        if (head[b]) inner[h] = 0;
+        if (head[b])
+          inner[h] = 0;
     }
   u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()
                                                    : la;
@@ -120,7 +128,8 @@ void Emitter::run() {
   span.resize(nb);
   span.fill(0);
   for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) list.push(&m);
+    for (MInst& m : b.insts)
+      list.push(&m);
   off.resize(list.n);
   size.resize(list.n);
   state.resize(list.n);
@@ -136,20 +145,27 @@ void Emitter::run() {
       pad[b] = 0;
       if (head[b] && b && la) {
         u32 p = (la - pos % la) % la;
-        if (p <= lp) pad[b] = p;
+        if (p <= lp)
+          pad[b] = p;
       }
       // the line placement settles in a few rounds, then stays
-      if (inner[b] && round >= 8) pad[b] = old;
-      else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll) pad[b] = ll - (base + pos) % ll;
-      if (inner[b] && pad[b] != old) changed = 1;
-      if (u32 ba = blockAlign(b)) pad[b] += (ba - (base + pos + pad[b]) % ba) % ba;
+      if (inner[b] && round >= 8)
+        pad[b] = old;
+      else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
+        pad[b] = ll - (base + pos) % ll;
+      if (inner[b] && pad[b] != old)
+        changed = 1;
+      if (u32 ba = blockAlign(b))
+        pad[b] += (ba - (base + pos + pad[b]) % ba) % ba;
       pos += pad[b];
       boff[b] = pos;
       for (u32 j = 0; j < f.blocks[b].insts.n; j++, k++) {
         tmp.clear();
         dummy.clear();
-        if (list[k]->op == OP_TABLE) b32(0);
-        else if (!(list[k]->flags & MF_DBG)) encode(*list[k], state[k], pos);
+        if (list[k]->op == OP_TABLE)
+          b32(0);
+        else if (!(list[k]->flags & MF_DBG))
+          encode(*list[k], state[k], pos);
         off[k] = pos;
         size[k] = tmp.n;
         pos += tmp.n;
@@ -166,7 +182,8 @@ void Emitter::run() {
       }
     for (u32 i = 0; i < list.n; i++) {
       MInst& m = *list[i];
-      if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m))) continue;
+      if ((m.flags & MF_DBG) || m.op == OP_TABLE || (!isJump(m) && !isCondBr(m)))
+        continue;
       u8 need = relax(m, dest(m) - (i64)off[i]);
       if (need > state[i]) {
         state[i] = need;
@@ -174,7 +191,8 @@ void Emitter::run() {
       }
     }
   }
-  while (o.text.n % fa) o.text.push(padByte());
+  while (o.text.n % fa)
+    o.text.push(padByte());
   u32 start = o.text.n;
   buf = &o.text;
   rel = &o.relocs;
@@ -183,7 +201,8 @@ void Emitter::run() {
   // variable ranges follow the markers and end at block boundaries
   Vec<i32> open;
   auto closeVar = [&](u32 v) {
-    if (v >= open.n || open[v] < 0) return;
+    if (v >= open.n || open[v] < 0)
+      return;
     of.vars[(u32)open[v]].end = o.text.n;
     open[v] = -1;
   };
@@ -205,16 +224,20 @@ void Emitter::run() {
   u32 cb = 0;
   auto ends = [&]() {
     u8 a = f.frameAt[cb];
-    if (!first && a != FA_NONE) body = a != FA_OUT;
+    if (!first && a != FA_NONE)
+      body = a != FA_OUT;
   };
   for (u32 k = 0; k < list.n; k++) {
     const MInst& m = *list[k];
-    if (padAt[k]) nops(padAt[k]);
+    if (padAt[k])
+      nops(padAt[k]);
     u32 before = o.text.n;
     if (blockStart[k])
-      for (u32 v = 0; v < open.n; v++) closeVar(v);
+      for (u32 v = 0; v < open.n; v++)
+        closeVar(v);
     if (wrapped && blockStart[k]) {
-      if (k) ends();
+      if (k)
+        ends();
       cb = blockAt[k];
       first = true;
     }
@@ -246,7 +269,8 @@ void Emitter::run() {
         if (open.n <= m.sym) {
           u32 n = open.n;
           open.resize(m.sym + 1);
-          for (u32 v = n; v < open.n; v++) open[v] = -1;
+          for (u32 v = n; v < open.n; v++)
+            open[v] = -1;
         }
         open[m.sym] = (i32)of.vars.n;
         of.vars.push(r);
@@ -255,28 +279,43 @@ void Emitter::run() {
     }
     // a row where the source line changes; one address keeps its last row
     if (m.line && (m.line != lastLine || m.file != lastFile)) {
-      if (o.lines.n && o.lines.back().off == before) o.lines.back() = LineRow{before, m.file, m.line};
-      else o.lines.push(LineRow{before, m.file, m.line});
+      if (o.lines.n && o.lines.back().off == before)
+        o.lines.back() = LineRow{before, m.file, m.line};
+      else
+        o.lines.push(LineRow{before, m.file, m.line});
       lastLine = m.line;
       lastFile = m.file;
     }
-    if (m.cfi & CFI_REMEMBER) of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
-    if (m.op == OP_TABLE) b32((u32)(boff[m.sym] - boff[m.aux]));
-    else encode(m, state[k], off[k]);
-    if (o.text.n - before != size[k]) fatal("internal: instruction size changed during emission");
+    if (m.cfi & CFI_REMEMBER)
+      of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
+    if (m.op == OP_TABLE)
+      b32((u32)(boff[m.sym] - boff[m.aux]));
+    else
+      encode(m, state[k], off[k]);
+    if (o.text.n - before != size[k])
+      fatal("internal: instruction size changed during emission");
     u32 after = o.text.n;
     if (m.site && after > before) {
-      if (of.sites.n && of.sites.back().site == m.site && of.sites.back().end == before) of.sites.back().end = after;
-      else of.sites.push(SiteRange{m.site, before, after});
+      if (of.sites.n && of.sites.back().site == m.site && of.sites.back().end == before)
+        of.sites.back().end = after;
+      else
+        of.sites.push(SiteRange{m.site, before, after});
     }
-    if (m.cfi & CFI_DEF) of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
-    if (m.cfi & CFI_SAVE) of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
-    if (m.cfi & CFI_RESTORE) of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
-    if (m.cfi & CFI_RESTATE) of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
-    if (m.cfi & CFI_WINDOW) of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
+    if (m.cfi & CFI_DEF)
+      of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
+    if (m.cfi & CFI_SAVE)
+      of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, m.coff});
+    if (m.cfi & CFI_RESTORE)
+      of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
+    if (m.cfi & CFI_RESTATE)
+      of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
+    if (m.cfi & CFI_WINDOW)
+      of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
   }
-  for (u32 v = 0; v < open.n; v++) closeVar(v);
-  for (MSlot& s : f.slots) of.slotFb.push(s.offset - f.cfaFromSP);
+  for (u32 v = 0; v < open.n; v++)
+    closeVar(v);
+  for (MSlot& s : f.slots)
+    of.slotFb.push(s.offset - f.cfaFromSP);
   of.name = f.name;
   of.off = start;
   of.size = o.text.n - start;
@@ -303,16 +342,19 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
       const char* sep = "\t";
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
         fprintf(out, "%s%s", sep, T.regName(m.r[j], b));
-        if (m.index && j == m.index && m.shift) fprintf(out, " << %u", m.shift);
+        if (m.index && j == m.index && m.shift)
+          fprintf(out, " << %u", m.shift);
         sep = ", ";
-        if (j + 1 == m.nd && m.nu) sep = " <- ";
+        if (j + 1 == m.nd && m.nu)
+          sep = " <- ";
       }
       if (m.imm || (m.flags & (MF_FRAME | MF_INARG)))
         fprintf(out, "%s%lld%s", sep, (long long)m.imm,
                 m.flags & MF_FRAME ? "[slot]" : m.flags & MF_INARG ? "[inarg]"
                                                                    : ""),
             sep = ", ";
-      if (m.flags & (MF_DATA | MF_PCREL)) fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
+      if (m.flags & (MF_DATA | MF_PCREL))
+        fprintf(out, "%s%s", sep, S(M.globals[m.sym].name)), sep = ", ";
       switch (T.symKind(m.op)) {
       case SYM_BLOCK: fprintf(out, "%s.Lb%u", sep, m.sym); break;
       case SYM_FUNC: fprintf(out, "%s%s", sep, S(M.funcs[m.sym]->name)); break;
@@ -326,25 +368,45 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
 }
 
 Target* targetByName(const std::string& name) {
-  if (name == "rv64") return targetRV64();
-  if (name == "arm64") return targetARM64();
-  if (name == "x86-64") return targetX86_64();
-  if (name == "i386") return targetI386();
-  if (name == "ppc64") return targetPPC64();
-  if (name == "ppc64be") return targetPPC64BE();
-  if (name == "ppc") return targetPPC32();
-  if (name == "ia64") return targetIA64();
-  if (name == "arm") return targetARM32();
-  if (name == "alpha") return targetAlpha();
-  if (name == "mips" || name == "mipsel") return targetMIPS(name == "mips", false);
-  if (name == "mips64" || name == "mips64el") return targetMIPS(name == "mips64", true);
-  if (name == "sparc") return targetSPARC();
-  if (name == "sparc64") return targetSPARC64();
-  if (name == "m68k") return targetM68K();
-  if (name == "hppa") return targetHPPA();
-  if (name == "sh4") return targetSH4();
-  if (name == "i860") return targetI860();
-  if (name == "hppa64") return targetHPPA64();
-  if (name == "avr") return targetAVR();
+  if (name == "rv64")
+    return targetRV64();
+  if (name == "arm64")
+    return targetARM64();
+  if (name == "x86-64")
+    return targetX86_64();
+  if (name == "i386")
+    return targetI386();
+  if (name == "ppc64")
+    return targetPPC64();
+  if (name == "ppc64be")
+    return targetPPC64BE();
+  if (name == "ppc")
+    return targetPPC32();
+  if (name == "ia64")
+    return targetIA64();
+  if (name == "arm")
+    return targetARM32();
+  if (name == "alpha")
+    return targetAlpha();
+  if (name == "mips" || name == "mipsel")
+    return targetMIPS(name == "mips", false);
+  if (name == "mips64" || name == "mips64el")
+    return targetMIPS(name == "mips64", true);
+  if (name == "sparc")
+    return targetSPARC();
+  if (name == "sparc64")
+    return targetSPARC64();
+  if (name == "m68k")
+    return targetM68K();
+  if (name == "hppa")
+    return targetHPPA();
+  if (name == "sh4")
+    return targetSH4();
+  if (name == "i860")
+    return targetI860();
+  if (name == "hppa64")
+    return targetHPPA64();
+  if (name == "avr")
+    return targetAVR();
   return nullptr;
 }

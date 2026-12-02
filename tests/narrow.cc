@@ -11,11 +11,13 @@
 
 static uint64_t get(const std::vector<uint8_t>& b, size_t at, int n) {
   uint64_t v = 0;
-  for (int k = 0; k < n; k++) v = v << 8 | b[at + k];
+  for (int k = 0; k < n; k++)
+    v = v << 8 | b[at + k];
   return v;
 }
 static void put(std::vector<uint8_t>& b, size_t at, uint64_t v, int n) {
-  for (int k = n - 1; k >= 0; k--, v >>= 8) b[at + k] = (uint8_t)v;
+  for (int k = n - 1; k >= 0; k--, v >>= 8)
+    b[at + k] = (uint8_t)v;
 }
 
 int main(int argc, char** argv) {
@@ -29,7 +31,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::vector<uint8_t> b;
-  for (int c; (c = fgetc(f)) != EOF;) b.push_back((uint8_t)c);
+  for (int c; (c = fgetc(f)) != EOF;)
+    b.push_back((uint8_t)c);
   fclose(f);
   if (b.size() < 64 || b[0] != 0x7f || b[4] != 2 || b[5] != 2 || get(b, 18, 2) != 15 || get(b, 16, 2) != 2) {
     fprintf(stderr, "%s: no big-endian ELF64 PA-RISC executable\n", argv[1]);
@@ -53,9 +56,11 @@ int main(int argc, char** argv) {
     ph.push_back(h);
   }
   // the ELF32 header and program headers over the ELF64 ones, no sections
-  for (size_t k = 0; k < 64 + 56 * ph.size(); k++) b[k] = 0;
+  for (size_t k = 0; k < 64 + 56 * ph.size(); k++)
+    b[k] = 0;
   const uint8_t ident[8] = {0x7f, 'E', 'L', 'F', 1, 2, 1, 3};
-  for (int k = 0; k < 8; k++) b[k] = ident[k];
+  for (int k = 0; k < 8; k++)
+    b[k] = ident[k];
   put(b, 16, 2, 2);   // ET_EXEC
   put(b, 18, 15, 2);  // EM_PARISC
   put(b, 20, 1, 4);
