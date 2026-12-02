@@ -3,7 +3,8 @@
 // the pack with continue, break and a label, compile-time dispatch on an
 // element's type by 'inline switch' (exact types, '*_' any pointer,
 // default), a pack passed on ('...xs') to other variadic generics, a fixed
-// type parameter next to the pack, and a generic function without result
+// type parameter next to the pack, a generic function without result, and
+// a variable named like a generic function compared with '<'
 struct P { i64 x; i64 y; }
 
 i64 seen;
@@ -72,6 +73,9 @@ fn each<>(...xs) {
     inline for (auto a : xs) note(a);
 }
 
+// a variable of a generic function's name: '<' compares (the list does not close)
+fn i64 below(i64 sum) { if sum < 10 { 1 } else 0 }
+
 fn main() {
     println(count());
     println(count(1, 2.5, "x", true));
@@ -92,4 +96,5 @@ fn main() {
     println(sum<u8, i64, i64>(250, 3, 4) as i64);
     each(1, k, b, 2.0, 'c' as u16);
     println(seen);
+    println(below(3) * 10 + below(30));
 }

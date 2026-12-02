@@ -1139,7 +1139,8 @@ Working end to end on all targets:
 - A built-in linker that writes static ELF32 or ELF64 executables in either
   byte order (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr: printing (`print`, a
-  string and a newline; `put` without it; `putc`, `print_i64`, `println`,
+  string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
+  `snprintf`, see "Formatted output"; `print_i64`, `println`,
   `print_f64`) on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
@@ -4600,9 +4601,12 @@ fn i64 main() {
   generic function of a builtin's name (`max`) comes before the builtin.
   A generic function without a result is `fn show<T>(T x)`. A declaration
   of a generic is unused (`-Wunused-variable`) when it is in every
-  instance. For now: a generic's name followed by `<` always starts type
-  arguments, and there are no generic member functions or enums and no
-  constraints (traits).
+  instance. A generic struct's name followed by `<` always starts type
+  arguments; a generic function's in an expression only when they close
+  with `>` and a token follows that continues no comparison (`( ) [ ] } :
+  ; , . == != & | ^ && ||`, C#'s rule), so a variable of that name still
+  compares (`if first < 0`). For now there are no generic member functions
+  or enums and no constraints (traits).
 - **Variadic generics** (an overlay on the generics, no C `va_list`):
 
   ```
@@ -4650,6 +4654,43 @@ fn i64 main() {
   other cases are only parsed (Go's type switch, C++17's `if constexpr`).
   Without a match and a `default` it is an error. It is no target of
   `break`, which leaves the enclosing loop or `inline for`.
+- **Formatted output** (`tests/lib/std.rv`, in rivr on the variadic
+  generics): `printf(fmt, ...)` to stdout, `fprintf(fd, fmt, ...)` and
+  `snprintf(buf, n, fmt, ...)` (the formatted length; `buf` holds what fits
+  and a 0). C's conversions `%d %i %u %x %X %o %c %s %p %f %e %g` (and
+  `%F %E %G`) and `%%`, the flags `-`, `0`, `+` and space, width and
+  precision, `*` taking either from the arguments (a negative width is
+  left-justified, a negative precision none). There are no length
+  modifiers (an error): the argument's type gives the size, so `%d` of an
+  `i8` is its value, `%x` and `%u` of a signed one its bits in its width
+  (`%x` of an `i32` -1 is `ffffffff`), `%c` an integer's low byte, `%s` a
+  `*u8`, `%p` any pointer (`0x` and hex, a null pointer `0x0` where glibc
+  prints `(nil)`). Floats: `%f` is the integer part and the fraction
+  scaled by 10^p (the method of the former `print_f64`), `%e` and `%g` the
+  17 significant digits scaled by powers of ten in steps of exact ones
+  (10^22 at most) whose errors fma carries along (double-double, Dekker
+  1971); both round the exact value to nearest, ties to even, as C does:
+  40000 random values match glibc in each of `%f %.3f %.0f %e %.12e %g
+  %.15g %.1g %10.4f %-12.2e %+.5g`, and over the whole exponent range in
+  `%e %.16e %g %.17g %.3G %E`. They differ in that `%f` of values from 2^64
+  on prints 17 significant digits and zeros (glibc all digits of the binary
+  value), more than 17 decimals are zeros, and NaN has no sign. No tables
+  (Ryu's) are needed. printf and fprintf collect a call's output in a
+  buffer of 256 bytes, written at once at the end (or when full); a `Sink`
+  (`pub struct`) is where output goes, a buffer written to a file
+  descriptor or (`fd < 0`) a string. A conversion that does not fit its
+  argument, a missing or extra argument and a length modifier are
+  compile-time errors where the format is a literal and folds (`-O2`,
+  `build_error` at the call), else they print `%!d` (the conversion),
+  `%!d(MISSING)`, `%!(EXTRA)` and `%!(NOVERB)` (Go's convention). The
+  generics are `inline`: a call with a literal format has its parsing
+  folded away by the optimizer (complete unrolling by evaluation of the
+  scanning loops over the constant string, see the optimizer), leaving
+  stores of the literal text, combined into wide stores, and calls of the
+  small formatters (`Sink.int_`, `Sink.str`, `Sink.float_`, out of line),
+  so only those of the printed kinds are linked (no float code without a
+  float). At `-O1` the parsing folds too, longer literal text is copied by
+  a loop; at `-O0` the instance parses its format at run time.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`

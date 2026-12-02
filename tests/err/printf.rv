@@ -1,0 +1,27 @@
+// runtime
+// flags: -O2
+// error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
+// error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
+// error: printf: a string takes %s or %p
+// error: printf: a pointer takes %p
+// error: printf: no conversion takes this argument's type
+// error: printf: more conversions than arguments
+// error: printf: more arguments than conversions
+// error: printf: no length modifiers (h, l, ll, z), the arguments' types give their sizes
+// error: printf: '*' takes an integer argument
+// error: printf: more conversions than arguments
+// a conversion that does not fit its argument, with a literal format (-O2)
+fn main() {
+    printf("%s\n", 5);
+    printf("%f\n", 5);
+    printf("%d\n", "x");
+    i64 v;
+    printf("%s\n", &v);
+    printf("%d\n", true);
+    printf("%d %d\n", 1);
+    printf("%d\n", 1, 2);
+    printf("%ld\n", 1);
+    printf("%*d\n", "w", 2);
+    printf("%*d\n", 3);
+    printf("%d %s %x fine\n", 1, "s", 2);
+}

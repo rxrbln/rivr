@@ -1,0 +1,33 @@
+hello
+-5 7 300 ff FF 10 A|
+[   42] [42   ] [00042] [+42] [ 42] [007] [  007] [+3    ] []
+[     bee] [BEE     ] [00000010] [000f] [9] [9]
+-128 -2 -1 255 255 65535 4000000000 -3 7
+80 fffe ffffffff 4294967295 177776
+-9223372036854775808 9223372036854775807 18446744073709551615 ffffffffffffffff
+[abc] [       abc] [abc       ] [ab] [    a] []
+[x] [  y] [z  ] ok
+1.500000 1.500000e+00 1.5
+0.000000 1.234568e+05 0.0001234 1.23457e+06 100000
+1.0e+05 0.4285714286 1E-10 6.020000E+23 1.000E-300
+0.12 0.3333333333 -2.001 0.10000000000000001
+[     3.142] [2.50      ] [-000002.50] [+1.0] [ 1.0] [+1.250000e+01] [1.25e+01]
+0 1e-05 123456 1.23457e+06 0.1 0.666667
+0.5 2e+01 0.00012 10 1e+100
+100000000000000000000.000000 -10000000000000000000000.000000 1.797693e+308 4.94066e-324
+inf -inf INF -inf [  inf] [inf   |
+0.100000 0.1 1.000000e-01
+[     1] [2     ] [3   ] [3.14] [   2.718] [5]
+100% done, 50%
+0x1234 0xbeef [      0x10] [0x20  ]
+abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklm|299
+[   42|ab  |2.35]
+1 %!d(MISSING)
+1
+%!(EXTRA)%!s %!d
+%!ld %!
+7|%|%!q
+12 [12345-a]
+3 [bee]
+3
+fd 1 out

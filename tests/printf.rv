@@ -1,0 +1,64 @@
+// printf, fprintf and snprintf: every conversion with the flags, widths
+// and precisions (also '*' from the arguments), integers of every width
+// and signedness, floats (f32 too), strings and pointers, '%%', a format
+// known only at run time (also with too few and too many arguments and a
+// conversion that does not fit), output longer than the buffer, and
+// snprintf's truncation and length; the output is C's (glibc) where they
+// agree, see tests/printf.expect
+volatile i64 opaque;
+fn *u8 pick(*u8 a, *u8 b) { if opaque != 0 { a } else b }
+
+fn main() {
+    printf("hello\n");
+    printf("%d %i %u %x %X %o %c|\n", -5, 7, 300, 255, 255, 8, 65);
+    printf("[%5d] [%-5d] [%05d] [%+d] [% d] [%.3d] [%5.3d] [%-+6d] [%.0d]\n", 42, 42, 42, 42, 42, 7, 7, 3, 0);
+    printf("[%8x] [%-8X] [%08o] [%.4x] [%+u] [% u]\n", 3054, 3054, 8, 15, 9, 9);
+    i8 b = -128;
+    i16 h = -2;
+    i32 m = -1;
+    u8 ub = 255;
+    u16 uh = 65535;
+    u32 um = 4000000000;
+    isize z = -3;
+    usize uz = 7;
+    printf("%d %d %d %d %u %u %u %d %u\n", b, h, m, ub, ub, uh, um, z, uz);
+    printf("%x %x %x %u %o\n", b, h, m, m, h);
+    u64 big = 18446744073709551615;
+    printf("%d %d %u %x\n", -9223372036854775807 - 1, 9223372036854775807, big, big);
+    printf("[%s] [%10s] [%-10s] [%.2s] [%5.1s] [%s]\n", "abc", "abc", "abc", "abc", "abc", "");
+    printf("[%c] [%3c] [%-3c] %c%c\n", 'x', 'y', 'z', 'o' as u8, 'k' as u8);
+    printf("%f %e %g\n", 1.5, 1.5, 1.5);
+    printf("%f %e %g %g %g\n", 0.0, 123456.789, 0.0001234, 1234567.0, 100000.0);
+    printf("%.1e %.10g %G %E %.3E\n", 99999.0, 3.0 / 7.0, 1e-10, 6.02e23, 1e-300);
+    printf("%.2f %.10f %.3f %.17f\n", 0.125, 1.0 / 3.0, -2.0005, 0.1);
+    printf("[%10.3f] [%-10.2f] [%010.2f] [%+.1f] [% .1f] [%+e] [%08.2e]\n", 3.14159, 2.5, -2.5, 1.0, 1.0, 12.5, 12.5);
+    printf("%g %g %g %g %g %g\n", 0.0, 1e-5, 123456.0, 1234567.0, 0.1, 2.0 / 3.0);
+    printf("%.0g %.1g %.2g %.3g %g\n", 0.5, 25.0, 0.000123456, 9.9999, 1e100);
+    printf("%f %f %e %g\n", 1e20, -1e22, 1.7976931348623157e308, 4.9e-324);
+    printf("%f %f %F %e [%5f] [%-6f|\n", 1.0 / 0.0, -1.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0 / 0.0, 1.0 / 0.0);
+    f32 s = 0.1;
+    printf("%f %g %e\n", s, s, s);
+    printf("[%*d] [%-*d] [%*d] [%.*f] [%*.*f] [%.*d]\n", 6, 1, 6, 2, -4, 3, 2, 3.14159, 8, 3, 2.71828, -1, 5);
+    printf("100%% done, %d%%\n", 50);
+    printf("%p %p [%10p] [%-6p]\n", 0x1234 as usize as *u8, 0xbeef as usize as *i64, 0x10 as usize as *u8, 0x20 as usize as *u8);
+    [300]u8 long;
+    for (isize i = 0; i < 299; i += 1) { long[i] = 'a' + (i % 26) as u8; }
+    printf("%s|%d\n", &long[0], 299);
+    // formats known at run time: no checks at compile time, %! marks
+    *u8 f = pick("x", "[%5d|%-4s|%.2f]\n");
+    printf(f, 42, "ab", 2.345);
+    printf(pick("x", "%d %d\n"), 1);
+    printf(pick("x", "%d\n"), 1, 2);
+    printf(pick("x", "%s %d\n"), 1, "s");
+    printf(pick("x", "%ld %5\n"), 3, 4);
+    printf(pick("x", "%*d|%%|%q\n"), 2.5, 7, 8);
+    [16]u8 buf;
+    isize n = snprintf(&buf[0], 8, "%d-%s", 12345, "abcdef");
+    printf("%d [%s]\n", n, &buf[0]);
+    n = snprintf(&buf[0], 16, "%x", 3054);
+    printf("%d [%s]\n", n, &buf[0]);
+    n = snprintf(&buf[0], 0, "%d", 123);
+    printf("%d\n", n);
+    fprintf(1, "fd %d %s\n", 1, "out");
+    fprintf(2, "");
+}

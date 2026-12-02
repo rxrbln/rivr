@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
 
-// generics: the names declared generic in any file; such a name followed
-// by '<' starts type arguments
+// generics: the names declared generic in any file (1 a function, 2 a
+// variadic one, 3 a struct or union); such a name followed by '<' starts
+// type arguments (a function's in an expression only if typeArgsAhead)
 static Vec<u8> genericSyms;
 static bool isGeneric(Sym s) { return s < genericSyms.n && genericSyms[s]; }
 
@@ -91,7 +92,7 @@ void markGenerics(const Vec<Token>& v) {
     else if (!depth && genericHeader(v, k, nameAt, ps)) {
       Sym n = v[nameAt].sym;
       if (genericSyms.n <= n) { u32 o = genericSyms.n; genericSyms.resize(n + 1); for (u32 j = o; j < genericSyms.n; j++) genericSyms[j] = 0; }
-      genericSyms[n] = ps.n ? 1 : 2;
+      genericSyms[n] = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1 : 2;
     }
   }
 }
@@ -256,6 +257,25 @@ struct Parser {
     if (++gtTaken == closes) { gtTaken = 0; i++; }
     return true;
   }
+  // at '<' after a generic's name in an expression: type arguments if they
+  // close and a token follows that continues no comparison, else '<'
+  // compares (C#'s rule, ECMA-334 "Grammar ambiguities")
+  bool typeArgsAhead() {
+    u32 save = i, taken = gtTaken;
+    i++;
+    bool ok = accept(T_GT);
+    if (!ok) {
+      do ok = skipType(); while (ok && accept(T_COMMA));
+      ok = ok && closeArgs();
+    }
+    Tok n = cur().k;
+    ok = ok && (n == T_LPAREN || n == T_RPAREN || n == T_RBRACK || n == T_LBRACK || n == T_RBRACE || n == T_COLON ||
+                n == T_SEMI || n == T_COMMA || n == T_DOT || n == T_EQ || n == T_NE || n == T_ANDAND || n == T_OROR ||
+                n == T_AMP || n == T_PIPE || n == T_CARET || n == T_EOF);
+    i = save;
+    gtTaken = taken;
+    return ok;
+  }
   void skipParams() {
     while (!is(T_GT) && !is(T_EOF)) i++;
     accept(T_GT);
@@ -384,7 +404,7 @@ struct Parser {
       i++;
       Expr* e = mk(EK::Name, l);
       e->sym = tk.sym;
-      if (isGeneric(e->sym) && is(T_LT)) e->targs = typeArgs();
+      if (isGeneric(e->sym) && is(T_LT) && (genericSyms[e->sym] == 3 || typeArgsAhead())) e->targs = typeArgs();
       else if (instName && e->sym == genName && !variadic) e->targs = selfArgs;
       return e;
     }

@@ -386,7 +386,10 @@ for TARGET in $TARGETS; do
 			[ -e "$t" ] || continue
 			n=err-$(basename $t .rv)
 			flags=$(sed -n 's,^// flags: *,,p' $t)
-			if $RIVR --target $TARGET $OPT $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
+			# "// runtime" compiles it with the runtime (tests/lib/std.rv)
+			rt=
+			grep -q "^// runtime$" $t && rt="tests/lib/sys/$TARGET.rv tests/lib/std.rv"
+			if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
 				echo "FAIL $TARGET $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
 			fi
 			if ! expect_diags $t error $OUT/$n.cerr; then

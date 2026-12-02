@@ -1,6 +1,6 @@
-// rivr - minimal Linux runtime written in rivr: printing, on std.io (open,
-// close, read, write), std.sys (exit, alloc, free) and std.string
-// (strlen, strcmp)
+// rivr - minimal Linux runtime written in rivr: printing and formatted output
+// (printf), on std.io (open, close, read, write), std.sys (exit, alloc, free)
+// and std.string (strlen, strcmp)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -71,4 +71,387 @@ pub fn print_f32(f32 x) print_f64(x as f64);
 pub fn printf_ln(f64 x) {
     print_f64(x);
     putc('\n');
+}
+
+// --- formatted output ---
+// printf(fmt, ...) to stdout, fprintf(fd, fmt, ...) and snprintf(buf, n,
+// fmt, ...): C's conversions d i u x X o c s p f e g (F E G in upper case)
+// with the flags - 0 + and space, width and precision ('*' takes them from
+// the arguments), no length modifiers (the arguments' types give them). A
+// conversion that does not fit its argument is an error where the format
+// folds to a constant (-O2), else prints %!c; a missing argument %!c(MISSING),
+// an extra one %!(EXTRA).
+
+// a conversion: its character, flags, width, precision (-1: none), and
+// the '*' width (1) and precision (2) still to take from the arguments
+pub struct Spec { u8 conv; u8 flags; u8 star; i32 width; i32 prec; }
+const u8 F_LEFT = 1;
+const u8 F_ZERO = 2;
+const u8 F_PLUS = 4;
+const u8 F_SPACE = 8;
+const u8 F_NEG = 16;  // a negative value's magnitude
+
+// printf's and fprintf's buffer, written at the end of each call
+[256]u8 outbuf;
+
+// where formatted output goes: a buffer written to fd when full and at the
+// end, or (fd < 0) a string that keeps what fits and counts the rest
+pub struct Sink {
+    *u8 buf;
+    isize cap;
+    isize n;
+    isize total;
+    i64 fd;
+    Sink(i64 f, *u8 b, isize c) { fd = f; buf = b; cap = c; }
+    fn flush() {
+        if fd < 0 { return; }
+        if n > 0 { write(fd, buf, n as i64); }
+        total += n;
+        n = 0;
+    }
+    fn byte(u8 c) {
+        if n == cap { flush(); }
+        if n < cap { buf[n] = c; n += 1; } else { total += 1; }
+    }
+    fn bytes(*u8 p, isize k) { for (isize j = 0; j < k; j += 1) { byte(p[j]); } }
+    fn fill(u8 c, isize k) { for (isize j = 0; j < k; j += 1) { byte(c); } }
+    // a format's text up to its next conversion ('%%' is one '%'); with a
+    // literal format the scan and the copy fold to stores of the text
+    inline fn *u8 text(*u8 f) {
+        isize k = 0;
+        isize m = 0;
+        while true {
+            u8 c = f[k];
+            if c == 0 || (c == '%' && f[k + 1] != '%') { break; }
+            if c == '%' { k += 1; }
+            k += 1;
+            m += 1;
+        }
+        if n + m > cap { spill(f, k); return &f[k]; }
+        *u8 o = &buf[n];
+        isize q = 0;
+        for (isize j = 0; j < k; j += 1) {
+            u8 c = f[j];
+            if c == '%' { j += 1; }
+            o[q] = c;
+            q += 1;
+        }
+        n += m;
+        &f[k]
+    }
+    fn spill(*u8 f, isize k) {
+        for (isize j = 0; j < k; j += 1) {
+            if f[j] == '%' { j += 1; }
+            byte(f[j]);
+        }
+    }
+    // the padding of a field of len bytes (width w) before it, pre (a sign
+    // or 0x) first; zeros after pre for zero (numbers with F_ZERO); the
+    // padding after it returned
+    fn isize lead(*u8 pre, isize np, isize len, u8 fl, i32 w, bool zero) {
+        isize pad = w as isize - len;
+        if pad < 0 { pad = 0; }
+        bool left = fl & F_LEFT != 0;
+        zero = zero && !left && fl & F_ZERO != 0;
+        if !left && !zero { fill(' ', pad); }
+        bytes(pre, np);
+        if zero { fill('0', pad); }
+        if left { pad } else 0
+    }
+    // v by conversion c: d i (negative with F_NEG) u x X o c p
+    fn int_(u64 v, u8 c, u8 fl, i32 w, i32 p) {
+        [24]u8 t;
+        [2]u8 pre;
+        if c == 'c' {
+            isize r = lead(&pre[0], 0, 1, fl, w, false);
+            byte(v as u8);
+            fill(' ', r);
+            return;
+        }
+        isize np = if c == 'd' || c == 'i' { sign(&pre[0], fl) } else 0;
+        u64 base = 10;
+        if c == 'o' { base = 8; }
+        if c == 'x' || c == 'X' || c == 'p' { base = 16; }
+        if c == 'p' { pre[0] = '0'; pre[1] = 'x'; np = 2; }
+        *u8 dig = if c == 'X' { "0123456789ABCDEF" } else "0123456789abcdef";
+        isize i = 24;
+        while v != 0 { i -= 1; t[i] = dig[(v % base) as isize]; v /= base; }
+        isize nd = 24 - i;
+        isize z = 0;
+        if p < 0 { if nd == 0 { z = 1; } }
+        else if p as isize > nd { z = p as isize - nd; }
+        isize r = lead(&pre[0], np, np + z + nd, fl, w, p < 0);
+        fill('0', z);
+        bytes(&t[i], nd);
+        fill(' ', r);
+    }
+    // a number's sign into pre: '-' (F_NEG), else '+' or ' ' by the flags
+    static fn isize sign(*u8 pre, u8 fl) {
+        pre[0] = if fl & F_NEG != 0 { '-' } else if fl & F_PLUS != 0 { '+' } else ' ';
+        if fl & (F_NEG | F_PLUS | F_SPACE) != 0 { 1 } else 0
+    }
+    fn str(*u8 a, u8 fl, i32 w, i32 p) {
+        isize k = 0;
+        while a[k] != 0 && (p < 0 || k < p as isize) { k += 1; }
+        isize r = lead(a, 0, k, fl, w, false);
+        bytes(a, k);
+        fill(' ', r);
+    }
+    // x by f e g (F E G): its decimal digits (print_f64's for f, the
+    // significant ones by scaling for e and g), laid out
+    fn float_(f64 x, u8 c, u8 fl, i32 w, i32 p) {
+        bool up = c == 'F' || c == 'E' || c == 'G';
+        [2]u8 pre;
+        u64 b = bitcast(x);
+        if b >> 63 != 0 { fl |= F_NEG; x = -x; }
+        isize np = sign(&pre[0], fl);
+        if x != x || x > 1.7976931348623157e308 {
+            *u8 a = if x == x { if up { "INF" } else "inf" } else if up { "NAN" } else "nan";
+            if x != x { np = 0; }
+            isize r = lead(&pre[0], np, np + 3, fl, w, false);
+            bytes(a, 3);
+            fill(' ', r);
+            return;
+        }
+        [40]u8 ds;
+        if p < 0 { p = 6; }
+        bool es = c == 'e' || c == 'E';
+        isize n = 0;
+        i32 e = 0;
+        if c == 'f' || c == 'F' { n, e = fixed(x, p, &ds[0]); }
+        else if es { n, e = digits(x, min(p + 1, 17), &ds[0]); }
+        else {
+            // g: e style below 1e-4 or from 1e(precision), trailing zeros dropped
+            i32 g = if p == 0 { 1 } else p;
+            n, e = digits(x, min(g, 17), &ds[0]);
+            while n > 1 && ds[n - 1] == '0' { n -= 1; }
+            es = e < -4 || e >= g;
+            p = if es { n as i32 - 1 } else max(n as i32 - 1 - e, 0);
+        }
+        isize len = np + (if es || e < 0 { 1 } else e as isize + 1) + (if p > 0 { p as isize + 1 } else 0);
+        i32 ae = abs(e);
+        if es { len += if ae >= 100 { 5 } else 4; }
+        isize r = lead(&pre[0], np, len, fl, w, true);
+        i32 first = if es { 0 } else e;
+        if first < 0 { byte('0'); }
+        for (i32 j = 0; j <= first; j += 1) { byte(if (j as isize) < n { ds[j as isize] } else '0'); }
+        if p > 0 { byte('.'); }
+        for (i32 j = 1; j <= p; j += 1) {
+            isize k = (first + j) as isize;
+            byte(if k >= 0 && k < n { ds[k] } else '0');
+        }
+        if es {
+            byte(if up { 'E' } else 'e');
+            byte(if e < 0 { '-' } else '+');
+            if ae >= 100 { byte((ae / 100) as u8 + '0'); }
+            byte((ae / 10 % 10) as u8 + '0');
+            byte((ae % 10) as u8 + '0');
+        }
+        fill(' ', r);
+    }
+    fn bad(u8 c) { byte('%'); byte('!'); byte(c); }
+    fn missing(u8 c) { bad(c); bytes("(MISSING)", 9); }
+    // the conversions after the arguments ran out, and the text between
+    fn rest(*u8 f) {
+        while f[0] != 0 {
+            isize k = 1;
+            while f[k] == '-' || f[k] == '+' || f[k] == ' ' || f[k] == '.' || f[k] == '*' || (f[k] >= '0' && f[k] <= '9') { k += 1; }
+            missing(f[k]);
+            if f[k] != 0 { k += 1; }
+            f = text(&f[k]);
+        }
+    }
+}
+
+// 10^k for 0 <= k <= 22, exact
+fn f64 pow10(i32 k) {
+    f64 p = 1.0;
+    for (i32 j = 0; j < k; j += 1) { p *= 10.0; }
+    p
+}
+// x * 10^k rounded, and its error: in steps by exact powers (10^22 at
+// most), each one's error by fma carried along (double-double arithmetic,
+// Dekker 1971)
+fn f64, f64 scale10(f64 x, i32 k) {
+    f64 r = 0.0;
+    while k != 0 {
+        i32 j = min(abs(k), 22);
+        f64 p = pow10(j);
+        f64 y = 0.0;
+        if k > 0 { y = x * p; r = fma(x, p, -y) + r * p; k -= j; }
+        else { y = x / p; r = (fma(-y, p, x) + r) / p; k += j; }
+        x = y;
+    }
+    return x, r;
+}
+// the integer nearest to y + r (r at most half an ulp of y), ties to even:
+// C's rounding of the exact value where y + r is it
+fn u64 nearest(f64 y, f64 r) {
+    u64 k = y as u64;
+    f64 f = y - k as f64;
+    // an integral y: the integer part moves by r's (its floor)
+    if f == 0.0 && r != 0.0 {
+        i64 ri = r as i64;
+        if r < ri as f64 { ri -= 1; }
+        k = (k as i64 + ri) as u64;
+        f = r - ri as f64;
+        r = 0.0;
+    }
+    f64 t = (f - 0.5) + r;
+    if t > 0.0 || (t == 0.0 && k & 1 != 0) { k += 1; }
+    k
+}
+// the nd (<= 17) significant digits of x >= 0 into ds, and the exponent
+// of the first
+fn isize, i32 digits(f64 x, i32 nd, *u8 ds) {
+    i32 e = 0;
+    u64 d = 0;
+    if x != 0.0 {
+        u64 b = bitcast(x);
+        e = (((b >> 52) & 0x7ff) as i32 - 1023) * 30103 / 100000;
+        f64 lo = pow10(nd - 1);
+        f64 y, f64 r = scale10(x, nd - 1 - e);
+        while y >= lo * 10.0 { e += 1; y, r = scale10(x, nd - 1 - e); }
+        while y < lo { e -= 1; y, r = scale10(x, nd - 1 - e); }
+        d = nearest(y, r);
+        if d as f64 >= lo * 10.0 { d /= 10; e += 1; }
+    }
+    for (isize j = nd as isize - 1; j >= 0; j -= 1) { ds[j] = (d % 10) as u8 + '0'; d /= 10; }
+    return nd as isize, e;
+}
+// the digits of x >= 0 for %f with p decimals: the integer part, the
+// fraction scaled and rounded (up to 17 decimals, then zeros); from 2^64
+// on 17 significant digits
+fn isize, i32 fixed(f64 x, i32 p, *u8 ds) {
+    if x >= 18446744073709551616.0 { return digits(x, 17, ds); }
+    i32 q = min(p, 17);
+    u64 s = 1;
+    for (i32 j = 0; j < q; j += 1) { s *= 10; }
+    u64 ip = x as u64;
+    f64 fx = x - ip as f64;
+    f64 y = fx * s as f64;
+    // no decimals: a tie goes to the even integer part
+    f64 odd = if q == 0 { (ip & 1) as f64 } else 0.0;
+    u64 fr = nearest(y + odd, fma(fx, s as f64, -y)) - odd as u64;
+    if fr >= s { ip += 1; fr -= s; }
+    isize n = 0;
+    u64 t = ip;
+    while true { n += 1; t /= 10; if t == 0 { break; } }
+    for (isize j = n - 1; j >= 0; j -= 1) { ds[j] = (ip % 10) as u8 + '0'; ip /= 10; }
+    for (isize j = n + q as isize - 1; j >= n; j -= 1) { ds[j] = (fr % 10) as u8 + '0'; fr /= 10; }
+    return n + q as isize, (n - 1) as i32;
+}
+
+inline fn bool intConv(u8 c) { c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o' || c == 'c' }
+inline fn bool floatConv(u8 c) { c == 'f' || c == 'e' || c == 'g' || c == 'F' || c == 'E' || c == 'G' }
+
+// the arguments by the conversions of format f into s; with a literal f
+// (inlined) the optimizer folds the parsing away (constant-driven loop
+// peeling), leaving the text's stores and the formatters' calls
+pub inline fn format<>(*Sink s, *u8 f, ...args) {
+    Spec sp;
+    inline for (auto a : args) {
+        if sp.conv == 0 {
+            f = s.text(f);
+            if f[0] == 0 {
+                build_error(f[0], "printf: more arguments than conversions");
+                s.bytes("%!(EXTRA)", 9);
+                continue;
+            }
+            isize k = 1;
+            sp.flags = 0;
+            while true {
+                u8 x = f[k];
+                if x == '-' { sp.flags |= F_LEFT; }
+                else if x == '0' { sp.flags |= F_ZERO; }
+                else if x == '+' { sp.flags |= F_PLUS; }
+                else if x == ' ' { sp.flags |= F_SPACE; }
+                else { break; }
+                k += 1;
+            }
+            sp.width = 0;
+            sp.prec = -1;
+            sp.star = 0;
+            if f[k] == '*' { sp.star = 1; k += 1; }
+            while f[k] >= '0' && f[k] <= '9' { sp.width = sp.width * 10 + (f[k] - '0') as i32; k += 1; }
+            if f[k] == '.' {
+                k += 1;
+                sp.prec = 0;
+                if f[k] == '*' { sp.star |= 2; k += 1; }
+                while f[k] >= '0' && f[k] <= '9' { sp.prec = sp.prec * 10 + (f[k] - '0') as i32; k += 1; }
+            }
+            sp.conv = f[k];
+            if sp.conv == 'h' || sp.conv == 'l' || sp.conv == 'L' || sp.conv == 'j' || sp.conv == 'z' || sp.conv == 't' || sp.conv == 'q' {
+                build_error(sp.conv, "printf: no length modifiers (h, l, ll, z), the arguments' types give their sizes");
+                s.bad(sp.conv);
+                sp.conv = 0;
+                f = &f[k + 1];
+                continue;
+            }
+            if sp.conv != 0 { k += 1; }
+            f = &f[k];
+            if sp.conv == 0 { s.bytes("%!(NOVERB)", 10); continue; }
+        }
+        if sp.star != 0 {
+            i32 v = 0;
+            inline switch a {
+            case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize: v = a as i32;
+            default: build_error(sp.conv, "printf: '*' takes an integer argument");
+            }
+            if sp.star & 1 != 0 {
+                sp.star &= 2;
+                sp.width = v;
+                if v < 0 { sp.flags |= F_LEFT; sp.width = -v; }
+            } else {
+                sp.star = 0;
+                sp.prec = if v < 0 { -1 } else v;
+            }
+            continue;
+        }
+        u8 c = sp.conv;
+        inline switch a {
+        case i8, i16, i32, i64, isize:
+            // d i: the magnitude and F_NEG, else the bits of a's width
+            u64 v = a as i64 as u64;
+            u8 fl = sp.flags;
+            if c == 'd' || c == 'i' { if a < 0 { v = 0 - v; fl |= F_NEG; } }
+            else if sizeof(a) < 8 { v &= (1 << sizeof(a) * 8) - 1; }
+            if intConv(c) { s.int_(v, c, fl, sp.width, sp.prec); }
+            else { build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c"); s.bad(c); }
+        case u8, u16, u32, u64, usize:
+            if intConv(c) { s.int_(a as u64, c, sp.flags, sp.width, sp.prec); }
+            else { build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c"); s.bad(c); }
+        case f32, f64:
+            if floatConv(c) { s.float_(a as f64, c, sp.flags, sp.width, sp.prec); }
+            else { build_error(c, "printf: a float takes %f, %e or %g"); s.bad(c); }
+        case *u8:
+            if c == 's' { s.str(a, sp.flags, sp.width, sp.prec); }
+            else if c == 'p' { s.int_(a as usize as u64, c, sp.flags, sp.width, sp.prec); }
+            else { build_error(c, "printf: a string takes %s or %p"); s.bad(c); }
+        case *_:
+            if c == 'p' { s.int_(a as usize as u64, c, sp.flags, sp.width, sp.prec); }
+            else { build_error(c, "printf: a pointer takes %p"); s.bad(c); }
+        default:
+            build_error(c, "printf: no conversion takes this argument's type");
+            s.bad(c);
+        }
+        sp.conv = 0;
+    }
+    if sp.conv != 0 { build_error(sp.conv, "printf: more conversions than arguments"); s.missing(sp.conv); }
+    f = s.text(f);
+    if f[0] != 0 { build_error(f[0], "printf: more conversions than arguments"); s.rest(f); }
+}
+
+pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
+    Sink s(fd, &outbuf[0], 256);
+    format(&s, f, ...args);
+    s.flush();
+}
+pub inline fn printf<>(*u8 f, ...args) { fprintf(1, f, ...args); }
+// the formatted length; buf (of n bytes) holds as much as fits and a 0
+pub inline fn isize snprintf<>(*u8 buf, isize n, *u8 f, ...args) {
+    Sink s(-1, buf, if n > 0 { n - 1 } else 0);
+    format(&s, f, ...args);
+    if n > 0 { buf[s.n] = 0; }
+    s.total + s.n
 }
