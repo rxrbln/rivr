@@ -141,8 +141,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   optimizations (debugging), `-O1` without transformations that copy
   code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code
   generators, a change tests at most x86-64, AArch64, RISC-V 64 and IA-64
-  (`TARGETS="x86-64 arm64 rv64 ia64" make test`), plus the backend it changes;
-  the other targets are tested only after major changes.
+  (`TARGETS="x86-64 arm64 rv64 ia64" make test`), also when it touches
+  another backend (compile-only checks of that backend, such as an unchanged
+  output, are fine); the run tests of the other targets only sometimes,
+  after major changes and before releases.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
 - Commit each major step to the local git repository (never push unless
