@@ -8,6 +8,8 @@ Licensed under the GNU General Public License, version 2 (GPL-2.0).
 
 ## Goal
 
+- 90% of the performance of gcc and LLVM/clang with less than 5% of their
+  code size.
 - Small: the whole toolchain should stay within about 10x the size of LuaJIT
   (LuaJIT is about 480 KB, so the budget is about 5 MB).
 - Native code for CISC and RISC CPUs, with their SIMD ISA extensions.

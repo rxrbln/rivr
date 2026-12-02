@@ -43,6 +43,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   interface. `-g` must never change the generated code.
 - The front end generates optimized IR: simplification and value
   numbering while lowering, not only in later passes.
+- The goal: 90% of the performance of gcc and LLVM/clang with less than
+  5% of their code size.
 - The generated code must be efficient. Measure against a system C
   implementation (`make bench`, SHA-256 against `cc -O2` and OpenSSL) and
   fix the code generator where rivr loses.
