@@ -3,7 +3,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-pub fn exit(i64 code) { syscall(NR_EXIT, code); }
+pub fn exit(i64 code) {
+    syscall(NR_EXIT, code);
+}
 
 pub const i64 PROT_READ = 1;
 pub const i64 PROT_WRITE = 2;
@@ -12,23 +14,34 @@ pub const i64 PROT_WRITE = 2;
 // when the kernel refuses (-errno, -4095 to -1)
 pub fn *u8 map(i64 n, i64 prot) {
     i64 r = syscall(NR_MMAP, 0, n, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if r < 0 && r > -4096 { return null; }
+    if r < 0 && r > -4096 {
+        return null;
+    }
     r as usize as *u8
 }
-pub fn i64 protect(*u8 p, i64 n, i64 prot) { syscall(NR_MPROTECT, p, n, prot) }
-pub fn i64 unmap(*u8 p, i64 n) { syscall(NR_MUNMAP, p, n) }
+
+pub fn i64 protect(*u8 p, i64 n, i64 prot) return syscall(NR_MPROTECT, p, n, prot);
+
+pub fn i64 unmap(*u8 p, i64 n) return syscall(NR_MUNMAP, p, n);
 
 // n bytes of memory, 16-byte aligned, null when there is none: pages of
 // their own whose length precedes the bytes, so free returns them
 pub fn *u8 alloc(i64 n) {
-    if n < 0 { return null; }
+    if n < 0 {
+        return null;
+    }
     *u8 p = map(n + 16, PROT_READ | PROT_WRITE);
-    if p == null { return null; }
+    if p == null {
+        return null;
+    }
     *(p as *i64) = n + 16;
     &p[16]
 }
+
 pub fn free(*u8 p) {
-    if p == null { return; }
+    if p == null {
+        return;
+    }
     *u8 b = &p[-16];
     unmap(b, *(b as *i64));
 }
