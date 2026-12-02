@@ -1301,7 +1301,14 @@ IA-64 backend:
   (`R_IA64_FPTR64I` for `movl`, `R_IA64_FPTR64LSB` in data, `RS_FDESC`).
   Indirect calls load entry and gp from the descriptor and restore the
   caller's gp afterwards; objects otherwise use `R_IA64_IMM64` and
-  `R_IA64_PCREL21B`.
+  `R_IA64_PCREL21B`. With `--pic` (`-shared`) addresses are gp-relative:
+  `movl` of S - gp and `add` of gp, gp the start of the text (as Alpha's);
+  `_start` sets gp, rivr's descriptors carry it, a shared object's
+  `DT_PLTGOT` gives it to the descriptors the loader makes for calls from
+  other modules (`R_IA64_IPLTLSB`), so every function is entered with it
+  and direct calls keep it. `-c --pic` is refused: function values would
+  need the linker's descriptors through the linkage table
+  (`LTOFF_FPTR`), not yet.
 - Selection: memory operands are one register: a base plus displacement
   is an `adds` into an allocated register (shared by the block's equal
   addresses; spill code uses r2/r3), the access keeping base and
@@ -2726,7 +2733,7 @@ The run tests repeat in more modes:
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
 - `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
-  sh4, hppa, i860), the position-independent code of their shared objects in every
+  sh4, hppa, i860, ia64), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
@@ -3984,6 +3991,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
   | hppa64 | `mfia`, `addil`/`ldo` of S - PC | `R_PARISC_DIR64` against `__text_seg`, `R_PARISC_DIR64` |
   | i860 (pic) | `call .+8`, `orh`/`adds` of S - r1, `addu r1` | `R_860_RELATIVE`, `R_860_32` |
+  | ia64 (pic) | `movl` of S - gp, `add` gp (gp the start of the text) | `R_IA64_REL64LSB`, `R_IA64_DIR64LSB`; `DT_PLTGOT` the gp |
 
   i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
   `bcl 20,31`) has no matching return, which return stack predictors do
@@ -4026,11 +4034,10 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   of an exported function is the loader's plabel, not equal to rivr's.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
   ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k,
-  SH-4, PA-RISC 1.1, hppa64 and i860 (`Target::elfRelative`). The others
-  stop with "target X: no position-independent code yet": IA-64 (absolute
-  `movl`, and its shared objects need function descriptors and a gp,
-  `DT_PLTGOT`) and MIPS (absolute addresses, and the MIPS dynamic ABI's
-  GOT and `DT_MIPS_*` entries); AVR is freestanding. i860's dynamic
+  SH-4, PA-RISC 1.1, hppa64, i860 and IA-64 (`Target::elfRelative`). The
+  others stop with "target X: no position-independent code yet": MIPS
+  (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
+  entries); AVR is freestanding. i860's dynamic
   linker is the port's musl (`~/src/i860/doc/musl-port.md`): RELA,
   `R_860_RELATIVE` and `R_860_32`, `DT_HASH` read.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
@@ -4064,7 +4071,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   do with them (glibc's `dl-machine.h` of each target was read for the
   relocation types and dynamic entries it needs) is not tested.
   `--pic` executables of the targets where it differs (i386, ppc,
-  sparc, m68k, sh4, hppa, i860) run in the `pic` mode like the plain programs.
+  sparc, m68k, sh4, hppa, i860, ia64) run in the `pic` mode like the plain programs.
 
 ## Core language v0
 

@@ -76,7 +76,7 @@ enum CmpKind : u32 { CMP_EQ = 0, CMP_LT = 1, CMP_LTU = 2, CMP_W32 = 1u << 2, CMP
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0, PC_S = 1, PC_D = 2 };
 
-enum RelKind : u16 { REL_IMM64, REL_PCREL21B };  // REL_PCREL21B | slot << 4
+enum RelKind : u16 { REL_IMM64, REL_PCREL21B, REL_GPREL64 };  // REL_PCREL21B | slot << 4
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }
 inline MInst mI(u16 op, u32 d, u32 a, i64 imm) { MInst m; m.op = op; m.nd = 1; m.nu = 1; m.r[0] = d; m.r[1] = a; m.imm = imm; return m; }

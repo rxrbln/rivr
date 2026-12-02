@@ -18,7 +18,7 @@ static void usage() {
           "                exports the pub functions and globals\n"
           "  --soname NAME its DT_SONAME (default: the output file name)\n"
           "  --pic         position-independent code also in executables and objects\n"
-          "                (i386, ppc, sparc, m68k, sh4, hppa, i860; -shared implies it)\n"
+          "                (i386, ppc, sparc, m68k, sh4, hppa, i860, ia64; -shared implies it)\n"
           "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0 .. -O3    optimization level (default -O0): -O1 without transformations\n"
@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
   if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
   if (shared && (jit || object || haveBase)) fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
   if (shared && !T->elfRelative) fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
+  if (object && pic && !T->picObjects) fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
   T->pic = shared || pic;
   if (!haveBase) base = T->baseAddr;
   if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);

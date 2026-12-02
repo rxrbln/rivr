@@ -142,7 +142,7 @@ cpu_models() {
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 # targets whose position-independent code (--pic, implied by -shared) differs
 has_pic() {
-	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860) return 0 ;; *) return 1 ;; esac
+	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
 	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac

@@ -53,6 +53,11 @@ IA64::IA64() {
   elfAbsWord = 0x27;   // R_IA64_DIR64LSB
   funcDesc = true;
   elfFptrWord = 0x47;  // R_IA64_FPTR64LSB
+  // shared objects: R_IA64_REL64LSB; the loader's descriptors take gp from
+  // DT_PLTGOT, the start of the text as in the code (LS_GP)
+  elfRelative = 0x6f;
+  dynGp = true;
+  picObjects = false;
   // static scratch registers, the outputs, inputs and locals of the frame;
   // r2 and r3 are address temporaries, r30 and r31 spill scratch
   for (u32 r = 8; r <= 11; r++) ri.order[RC_INT].push(r);
@@ -976,14 +981,20 @@ struct IaEmitter : Emitter {
     }
     case P_MV: if (d != a) mov(d, a); break;
     case P_FMV: if (d != a) fmov(d, a); break;
+    // pic: movl of S - gp, add gp (gp the start of the text)
     case P_LA: case P_LAF: case P_LAB: {
       u64 x, l;
       movl(x, l, d, 0);
       Ins& i = add(U_L, x);
       i.lbits = l;
       i.w(d);
-      if (m.op == P_LAB) reloc(i, REL_IMM64, RS_FUNC, f.index, 0, (i32)m.sym);
-      else reloc(i, REL_IMM64, m.op == P_LAF ? RS_FDESC : RS_DATA, m.sym, 0);
+      u16 k = T.pic ? REL_GPREL64 : REL_IMM64;
+      if (m.op == P_LAB) reloc(i, k, RS_FUNC, f.index, 0, (i32)m.sym);
+      else reloc(i, k, m.op == P_LAF ? RS_FDESC : RS_DATA, m.sym, 0);
+      if (T.pic) {
+        Ins& a = add(U_A, aRRR(0, 0, d, d, GP));
+        a.r(d); a.r(GP); a.w(d);
+      }
       break;
     }
     case P_JR: {
@@ -2679,6 +2690,13 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
   while (o.text.n % 16) o.text.push(0);
   o.startOff = o.text.n;
   bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
+  // pic: gp for the code, movl gp = the start of the text
+  if (pic) {
+    u64 x, l;
+    movl(x, l, GP, 0);
+    o.relocs.push(Reloc{o.text.n, REL_IMM64, RS_LAYOUT, LS_GP, 0});
+    bundle(o.text, 0x05, NOP[U_M], l, x);
+  }
   o.relocs.push(Reloc{o.text.n, REL_PCREL21B | 2 << 4, RS_FUNC, mainIdx, 0});
   bundle(o.text, 0x11, NOP[U_M], NOP[U_I], brCall(0));
   bundle(o.text, 0x01, mainTy != IT_VOID ? adds(32, 0, R8) : addl(32, 0), addl(R15, 1025), NOP[U_I]);
@@ -2707,10 +2725,10 @@ static void setSlot(u8* p, u32 k, u64 v) {
 
 void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u8* p = &o.text[r.off];
-  if ((r.kind & 15) == REL_IMM64) {
+  if ((r.kind & 15) == REL_IMM64 || (r.kind & 15) == REL_GPREL64) {
     u64 x, l;
     u32 d = (u32)(getSlot(p, 2) >> 6) & 127;
-    movl(x, l, d, S);
+    movl(x, l, d, (r.kind & 15) == REL_GPREL64 ? S - (P - r.off) : S);
     setSlot(p, 1, l);
     setSlot(p, 2, x | (getSlot(p, 2) & 63));
     return;
@@ -2726,6 +2744,7 @@ void IA64::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_IA64_PCREL21B
 void IA64::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if ((r.kind & 15) == REL_IMM64) { out.push(ElfReloc{r.off + 1, r.skind == RS_FDESC ? 0x43u : 0x23u, 0, false}); return; }
+  if ((r.kind & 15) == REL_GPREL64) { out.push(ElfReloc{r.off + 1, 0x2b, 0, false}); return; }
   out.push(ElfReloc{r.off + (r.kind >> 4), 0x49, 0, false});
 }
 

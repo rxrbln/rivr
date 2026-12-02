@@ -277,6 +277,7 @@ struct Target {
   // relocations by the load address are elfRelative against a local section
   // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
   bool relSegSym = false;
+  bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;     // IRModule::mulDigits
