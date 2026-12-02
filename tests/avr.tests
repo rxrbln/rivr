@@ -6,7 +6,7 @@
 # structarg, superblock, swp, union, vector, opt-argpromote, opt-bitcast,
 # opt-fold), more data than the SRAM (adler32, dhrystone, image, utf8,
 # sha256's 1 MB message, bigframe's frame), files and pages (stdsys,
-# vsearch), debug (no call frame information for avr yet)
+# strings, vsearch), debug (no call frame information for avr yet)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 alias
