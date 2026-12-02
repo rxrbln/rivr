@@ -7,6 +7,7 @@
 // error: 2 targets for one value of 'i64'
 // error: mismatched types: expected 'i32', found 'i64'
 // error: cannot assign to const 'h'
+// error: 'const' needs an initializer
 struct P { i64 x; }
 fn i64, i64 divmod(i64 a, i64 b) { return a / b, a % b; }
 fn i64 one() { 1 }
@@ -17,9 +18,10 @@ fn main() {
     i64 x = divmod(7, 2);
     i64 y = divmod(7, 2) + 1;
     i64 a, b, c = divmod(7, 2);
-    i64 d, e = one();
+    i64 d, i64 e = one();
     i32 f, i64 g = divmod(7, 2);
     const i64 h, i64 k = divmod(7, 2);
     h, k = divmod(1, 1);
+    const i64 m = 1, n;
     syscall(60, x + y + a + b + c + d + e + g + k);
 }

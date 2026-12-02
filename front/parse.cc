@@ -915,13 +915,6 @@ struct Parser {
     return ok;
   }
 
-  // at ',' after a declared name: ', name' repeated up to ';'
-  bool nameList() {
-    u32 j = i;
-    while (at(j).k == T_COMMA && at(j + 1).k == T_IDENT)
-      j += 2;
-    return j > i && at(j).k == T_SEMI;
-  }
   // a declarator list T a, b; parses as a Let of the Lets without e,
   // which its block or the module takes as separate declarations
   static bool declList(Stmt* s) { return s->k == SK::Let && s->body.n && !s->e; }
@@ -933,61 +926,19 @@ struct Parser {
         v.push(d);
   }
 
-  // [const] (type | auto) name [= expr];, a declarator list type name, ...;
-  // (each name of the type, zeroed), or several from a call:
-  // [const] [type | auto] name, ... = call; (a name alone takes its result's
-  // type, '_' discards it)
-  Stmt* decl() {
+  // [const] (type | auto) name [= expr]; or name(args);, a declarator list
+  // of the type, name [= expr], ... (each name with its own initializer or
+  // zeroed), or several from a call: [const] [type | auto] name, ... = call;
+  // (a name alone takes its result's type, '_' discards it). T a, b = x; of
+  // a local call x is decided by sema (its results), else it is a list
+  Stmt* decl(bool top = false) {
     Stmt* s = mks(SK::Let, cur().loc);
     s->mut = !accept(T_CONST);
     if (!accept(T_AUTO))
       s->te = type();
     s->loc = cur().loc;
     s->name = expect(T_IDENT).sym;
-    if (is(T_COMMA) && nameList()) {
-      if (!s->mut || !s->te)
-        err(s->loc, "'%s' needs an initializer, a declarator list 'T a, b;' has none", s->mut ? "auto" : "const");
-      Stmt* all = mks(SK::Let, s->loc);
-      Vec<Stmt*> vs;
-      vs.push(s);
-      while (accept(T_COMMA)) {
-        Stmt* v = mks(SK::Let, cur().loc);
-        v->mut = true;
-        v->te = s->te;
-        v->name = expect(T_IDENT).sym;
-        vs.push(v);
-      }
-      expect(T_SEMI);
-      all->body = A.slice(vs);
-      return all;
-    }
-    if (is(T_COMMA)) {
-      Stmt* all = mks(SK::Let, s->loc);
-      Vec<Stmt*> vs;
-      vs.push(s);
-      while (accept(T_COMMA)) {
-        Stmt* v = mks(SK::Let, cur().loc);
-        v->mut = !accept(T_CONST);
-        bool typed = !accept(T_AUTO) && !(is(T_IDENT) && (at(i + 1).k == T_COMMA || at(i + 1).k == T_ASSIGN));
-        if (typed)
-          v->te = type();
-        v->loc = cur().loc;
-        v->name = expect(T_IDENT).sym;
-        vs.push(v);
-      }
-      all->body = A.slice(vs);
-      if (is(T_SEMI))
-        err(cur().loc, "a declarator list 'T a, b;' names one type, names of several types take a call's results, 'T a, U b = f();'");
-      expect(T_ASSIGN);
-      all->e = expr();
-      expect(T_SEMI);
-      return all;
-    }
-    if (accept(T_ASSIGN)) {
-      s->e = expr();
-      if (is(T_COMMA))
-        err(cur().loc, "one initializer per declaration: 'T a = x, b = y;' is not supported, declare each name on its own");
-    } else if (accept(T_LPAREN)) {
+    if (accept(T_LPAREN)) {
       // T x(args): constructed
       s->ctor = true;
       Vec<Expr*> args;
@@ -997,9 +948,58 @@ struct Parser {
         while (accept(T_COMMA));
       expect(T_RPAREN);
       s->cargs = A.slice(args);
+      expect(T_SEMI);
+      return s;
+    }
+    if (accept(T_ASSIGN))
+      s->e = expr();
+    if (!is(T_COMMA)) {
+      expect(T_SEMI);
+      return s;
+    }
+    // inits: a name before the last has an initializer; bare: the names
+    // after the first have no type, 'const' or 'auto'
+    Stmt* all = mks(SK::Let, s->loc);
+    Vec<Stmt*> vs;
+    vs.push(s);
+    bool inits = false, bare = true;
+    while (accept(T_COMMA)) {
+      inits |= vs.back()->e != nullptr;
+      Stmt* v = mks(SK::Let, cur().loc);
+      v->mut = !accept(T_CONST);
+      bool au = accept(T_AUTO);
+      Tok n = at(i + 1).k;
+      bool typed = !au && !(is(T_IDENT) && (n == T_COMMA || n == T_ASSIGN || n == T_SEMI));
+      if (typed)
+        v->te = type();
+      bare &= v->mut && !au && !typed;
+      v->loc = cur().loc;
+      v->name = expect(T_IDENT).sym;
+      if (accept(T_ASSIGN))
+        v->e = expr();
+      vs.push(v);
+    }
+    all->body = A.slice(vs);
+    Stmt* last = vs.back();
+    if (!inits && last->e && (!bare || !s->te || (!top && last->e->k == EK::Call))) {
+      all->e = last->e;
+      last->e = nullptr;
+      // T a, b = f(): a list if f gives one result
+      if (bare && s->te)
+        all->te = s->te;
+      expect(T_SEMI);
+      return all;
+    }
+    if (!bare)
+      err(cur().loc, "a declarator list 'T a, b;' names one type, names of several types take a call's results, 'T a, U b = f();'");
+    else if (!inits && !last->e && (!s->mut || !s->te))
+      err(s->loc, "'%s' needs an initializer, a declarator list 'T a, b;' has none", s->mut ? "auto" : "const");
+    for (Stmt* v : vs) {
+      v->te = s->te;
+      v->mut = s->mut;
     }
     expect(T_SEMI);
-    return s;
+    return all;
   }
 
   Stmt* stmt() {
@@ -1563,7 +1563,7 @@ struct Parser {
       }
       if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
         u32 from = m.globals.n;
-        addStmt(m.globals, decl());
+        addStmt(m.globals, decl(true));
         for (u32 k = from; k < m.globals.n; k++)
           m.globals[k]->pub = pub;
         if (panic)

@@ -4587,12 +4587,17 @@ fn i64 main() {
   every name with the type, zeroed, for locals, globals (`pub` exports all
   of them) and struct fields (`struct Sink { isize cap, n, total; }`,
   `private` makes all private). Unlike C the type is not split: `*u8 p,
-  q;` declares two pointers, `[4]u8 a, b;` two arrays. With `=` the names
-  take a call's results instead (`i64 q, r = divmod(7, 2);`, see "Several
-  results"), so per-name initializers (`i64 a = 1, b = 2;`) are an error,
-  as are `const` and `auto` lists (no initializer) and names of several
-  types without a call (`i64 a, i32 b;`). The parser splits a list into
-  single declarations.
+  q;` declares two pointers, `[4]u8 a, b;` two arrays. Each name may have
+  its own initializer (`isize i = 2, j = 4;`, `isize i = 2, j;`, for
+  globals constant ones), the earlier names in scope of the later ones; a
+  `const` list needs one per name, an `auto` list deduces each name's type
+  from its own. When only the last name has one, `i64 q, r = x;`, it is
+  the "Several results" form if `x` is a call giving several results
+  (`i64 q, r = divmod(7, 2);`, decided by sema), else a list that
+  initializes the last name only (as in C; for globals always). Errors:
+  `const` and `auto` lists without initializers, names of several types
+  without a call (`i64 a, i32 b;`, `i64 a = 1, i32 b = 2;`). The parser
+  splits a list into single declarations (sema the call case).
 - **Type inference:** `auto name = expr;` takes the initializer's type.
   Variables declared without an initializer start at zero. Untyped integer
   literals take the type of their context.
