@@ -497,6 +497,17 @@ struct Sel : ISel {
       if (L > s) put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
       break;
     }
+    // vid.v under the body's vl and vtype, plus x
+    case ::Op::VIota: {
+      bool zero = isC(a) && a->imm == 0;
+      u32 d = zero ? v(i) : newV(RC_VEC);
+      MInst m = mP(VID_V);
+      m.nd = 1;
+      m.r[0] = d;
+      put(m);
+      if (!zero) { u32 rs = reg(a); put(mR(VADD_VX, v(i), d, rs)); }
+      break;
+    }
     // splats come before the loop's first VLen: vl = VLMAX (rs1 zero, rd t1,
     // a physical def so it stays), vtype valid for the lane width
     case ::Op::VSplat: {
