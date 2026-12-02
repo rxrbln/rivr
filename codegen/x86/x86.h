@@ -168,7 +168,7 @@ struct X86 : Target {
   u32 spillSize(u8 cls) override { return m32 && cls == RC_INT ? 4 : m32 && cls == RC_X87 ? 16 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
-    if (m32 && m.nd == 1 && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF)) return true;
+    if (m32 && m.nd == 1 && ((m.op == XLD && (m.aux & XK_POOL) && !m.nu) || m.op == XCONST || m.op == P_LA || m.op == P_LAF)) return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;

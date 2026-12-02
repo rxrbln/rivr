@@ -26,6 +26,7 @@ void X86::init32() {
   abiExt = ABI_EXT_NONE;
   elfAbs32 = elfAbsWord = 1;  // R_386_32
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them
+  elfRelative = 8;            // R_386_RELATIVE, with pic
   baseAddr = 0x8048000;
   maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
 

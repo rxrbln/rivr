@@ -38,6 +38,8 @@ ARM32::ARM32() {
   pageSize = 4096;
   baseAddr = 0x10000;
   elfAbs32 = elfAbsWord = 2; // R_ARM_ABS32
+  elfRelative = 23;          // R_ARM_RELATIVE, in REL dynamic relocations
+  dynRel = true;
   cc = CC_AAPCS32;
   // no integer division in ARMv7-A (the idiv extension), no fused
   // multiply-add in VFPv3 (vfpv4)

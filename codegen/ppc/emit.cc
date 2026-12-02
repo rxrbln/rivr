@@ -45,6 +45,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
              FT_FMA | FT_FDIV | FT_INDEXED;
   elfAbs32 = 1;                // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;   // R_PPC64_ADDR64
+  elfRelative = w32 ? 0 : 22;  // R_PPC64_RELATIVE
   elfFlags = w32 ? 0 : 2;      // ELFv2 ABI for 64-bit
   pageSize = 0x10000;
   cc = w32 ? CC_PPC32 : CC_ELFV2;

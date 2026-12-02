@@ -68,6 +68,7 @@ X86::X86(bool i386) {
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;   // R_X86_64_32
   elfAbsWord = 1;  // R_X86_64_64
+  elfRelative = 8;  // R_X86_64_RELATIVE
   pageSize = 4096;
   baseAddr = 0x400000;
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
@@ -387,9 +388,11 @@ struct X64Emitter : Emitter {
   // with AVX, scalar SSE in VEX form: legacy SSE after 256 or 512-bit code
   // merges the dirty upper halves (3.4x the time of a daxpy loop on Zen 5)
   bool vexAll;
-  // i386: no REX, absolute addresses; ps: SSE without SSE2's packed doubles
-  bool m32, ps;
-  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false) : Emitter(fn, ob), vexAll(v), m32(i386), ps(p) {}
+  // i386: no REX, absolute addresses (pic: from the PC); ps: SSE without
+  // SSE2's packed doubles
+  bool m32, ps, pic;
+  X64Emitter(MFunc& fn, Obj& ob, bool v, bool i386 = false, bool p = false, bool pc = false)
+      : Emitter(fn, ob), vexAll(v), m32(i386), ps(p), pic(pc) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == JCC; }
@@ -571,8 +574,22 @@ struct X64Emitter : Emitter {
     case MOVSXDR: rr(0, false, {0x8B}, r0, r1); return true;
     case CQO: b8(0x99); return true;
     case MOVRI: b8(0xB8 + r0); b32((u32)m.imm); return true;
-    case LEAB: b8(0xB8 + r0); reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]); b32(0); return true;
-    case P_LA: case P_LAF: b8(0xB8 + r0); reloc(REL_ABS32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 0); b32(0); return true;
+    // position independent: call the next instruction, pop its address,
+    // lea r, [r + S - that address] (no flags change)
+    case LEAB: case P_LA: case P_LAF:
+      if (pic) {
+        b8(0xE8); b32(0);
+        b8(0x58 + r0);
+        b8(0x8D); b8(0x80 | r0 << 3 | r0);
+        if (m.op == LEAB) b32((u32)(dest(m) - (here + 5)));
+        else { reloc(REL_PC32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 3); b32(0); }
+        return true;
+      }
+      b8(0xB8 + r0);
+      if (m.op == LEAB) reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]);
+      else reloc(REL_ABS32, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym, 0);
+      b32(0);
+      return true;
     case P_RET: if (!m.imm) return false; b8(0xC2); b16((u32)m.imm); return true;
     case INT80: b8(0xCD); b8(0x80); return true;
     case XSTK:
@@ -896,7 +913,7 @@ struct X64Emitter : Emitter {
 } // namespace
 
 void X86::emit(MFunc& f, Obj& o) {
-  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2));
+  X64Emitter e(f, o, ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512), m32, m32 && !(ext & EXT_SSE2), m32 && pic);
   e.run();
 }
 

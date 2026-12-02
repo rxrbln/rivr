@@ -9,12 +9,16 @@
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
-          "  -o FILE       output executable (default a.out) or object\n"
+          "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
-          "  --jit         compile into memory and run main, exits with its result\n"
+          "  -shared       shared object of position-independent code (default FILE.so):\n"
+          "                exports the pub functions and globals\n"
+          "  --soname NAME its DT_SONAME (default: the output file name)\n"
+          "  --pic         position-independent code also in executables and objects\n"
+          "                (a mode of i386 only, -shared implies it)\n"          "  --jit         compile into memory and run main, exits with its result\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0 .. -O3    optimization level (default -O0): -O1 without transformations\n"
           "                that copy code, -O2 (-O) all, -O3 larger budgets, prefetching\n"
@@ -68,7 +72,8 @@ int main(int argc, char** argv) {
   const char* out = nullptr;
   const char* host = hostTarget();
   std::string target = host ? host : "rv64";
-  bool jit = false, haveBase = false, object = false;
+  bool jit = false, haveBase = false, object = false, shared = false, pic = false;
+  const char* soname = nullptr;
   u64 base = 0;
   CompileOptions opt;
   Vec<const char*> inputs, exts, mopts;
@@ -78,6 +83,9 @@ int main(int argc, char** argv) {
     if (a == "-o" && i + 1 < argc) out = argv[++i];
     else if (a == "--jit") jit = true;
     else if (a == "-c") object = true;
+    else if (a == "-shared") shared = true;
+    else if (a == "--soname" && i + 1 < argc) soname = argv[++i];
+    else if (a == "--pic") pic = true;
     else if (a == "--host-target") { if (!host) return 1; puts(host); return 0; }
     else if (a == "-S") opt.dumpAsm = true;
     else if (a == "--dump-ir") opt.dumpIr = true;
@@ -138,6 +146,9 @@ int main(int argc, char** argv) {
   if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
   if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
   if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
+  if (shared && (jit || object || haveBase)) fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
+  if (shared && !T->elfRelative) fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
+  T->pic = shared || pic;
   if (!haveBase) base = T->baseAddr;
   if (base % T->pageSize) fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
 
@@ -154,8 +165,9 @@ int main(int argc, char** argv) {
     }
     return r;
   };
-  opt.startStub = !jit;
+  opt.startStub = !jit && !shared;
   opt.object = object;
+  opt.shared = shared;
   compile(inputs, *T, opt, M, o);
 
   if (jit) {
@@ -167,16 +179,18 @@ int main(int argc, char** argv) {
     i64 r = jitCallMain(img.func(o, M.mainIdx), M.funcs[M.mainIdx]->retTy, T->is64);
     return done((int)r);
   }
-  if (object) {
+  if (object || shared) {
     std::string path;
     if (out) path = out;
     else {
       std::string_view in = inputs[0];
       if (size_t sl = in.rfind('/'); sl != std::string_view::npos) in.remove_prefix(sl + 1);
       if (in.size() > 3 && in.substr(in.size() - 3) == ".rv") in.remove_suffix(3);
-      path = std::string(in) + ".o";
+      path = std::string(in) + (shared ? ".so" : ".o");
     }
-    if (!writeElfObject(path.c_str(), o, *T, opt.debug)) fatal("cannot write '%s'", path.c_str());
+    std::string so = soname ? soname : path.substr(path.rfind('/') + 1);
+    if (!(shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug) : writeElfObject(path.c_str(), o, *T, opt.debug)))
+      fatal("cannot write '%s'", path.c_str());
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out) out = "a.out";
     if (!writeElfExec(out, o, *T, base, opt.debug)) fatal("cannot write '%s'", out);

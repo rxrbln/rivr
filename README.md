@@ -51,7 +51,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------------|---------------------------------------------------------------|
 | Implementation   | Bootstrap compiler in lightweight C++ (C++17, no exceptions or RTTI, own containers), later self-hosted in rivr |
 | Compilation      | AOT and JIT share one backend that writes machine code to a buffer |
-| AOT output       | ELF relocatables and executables                               |
+| AOT output       | ELF relocatables, executables and shared objects              |
 | JIT              | The same code buffer, mapped executable and run in-process     |
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
@@ -62,15 +62,15 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
-| `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
-| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
-| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, JIT |
-| `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
-| `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicclsm, V, Zvbb | LP64D, static ELF, shared objects, JIT |
+| `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
+| `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, shared objects, JIT |
+| `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
-| `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, JIT |
+| `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, shared objects, JIT |
 | `alpha` | DEC Alpha, EV56 with BWX, optionally EV6's FIX, CIX, MVI | Linux Alpha (OSF/1 calling standard), static ELF, JIT |
 | `mips` | MIPS big endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
 | `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
@@ -91,7 +91,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 46700 lines of C++, with 14 backend
+The bootstrap compiler is about 47200 lines of C++, with 14 backend
 families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
@@ -1113,8 +1113,10 @@ Working end to end on all targets:
   `bcl 20,31` for the current address, sparc64 `rd %pc`; ppc32 and sparc
   use absolute addresses, which wrap in 32 bits; Alpha addresses data from
   a gp it computes from the PC; MIPS absolute ones, relocated by the
-  linker or the JIT, see below). The code runs at any address, which
-  `--image-base` tests for the static mode.
+  linker or the JIT, see below; i386 absolute ones unless `--pic`). The
+  code runs at any address, which `--image-base` tests for the static
+  mode; where it is position independent, `-shared` links it into shared
+  objects (see Shared objects).
 
 i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
 32-bit mode, `codegen/x86/i386.cc` for what differs):
@@ -1123,7 +1125,9 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
-  RIP relative, and loads a jump table's address the same way. Alignment
+  RIP relative, and loads a jump table's address the same way. With
+  `--pic` (implied by `-shared`) addresses come from the PC instead: `call`
+  to the next instruction, `pop`, `lea` (see Shared objects). Alignment
   padding is single-byte `nop`s (the long `nopl` came with the P6).
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
@@ -2576,6 +2580,7 @@ REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o prog
 build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
+build/rivr -shared lib.rv -o libx.so && cc main.c -L. -lx -Wl,-rpath,.   # shared object
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
@@ -2694,6 +2699,12 @@ The run tests repeat in more modes:
   Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
+- `pic`: with `--pic` on i386, the position-independent code of its
+  shared objects in every program.
+- `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
+  shared object used by C programs, linked and through `dlopen`, natively
+  or under qemu with T2's sysroots (`$T2`), else linked by ld.lld
+  only; see Shared objects.
 - `soft`: with `--no-feature all` on every target, so multiplication,
   division, rotates, byte swaps and misaligned accesses all go through the
   generic expansion and its helpers.
@@ -3674,6 +3685,111 @@ Not described yet: lexical scopes (a shadowing variable of an inner block
 appears at function level), and values that only survive in a caller saved
 register across a call, which show as optimized out in the caller frame.
 
+## Shared objects
+
+`rivr -shared -o libx.so lib.rv` links a shared object with rivr's own
+linker (`buildElfShared` in `codegen/elf.cc`). Like an object it exports
+the `pub` functions and globals (and `main` if there is one) and needs no
+`main`; it has no `_start` and imports nothing (rivr has no `extern`).
+
+- The file: `ET_DYN` linked at address 0. A read-only `PT_LOAD` holds the
+  ELF and program headers and the dynamic linker's tables (`.hash`,
+  `.dynsym`, `.dynstr`, `.rela.dyn` or `.rel.dyn`), then the code (R+X),
+  the read-only data (R), and one writable `PT_LOAD` with the relocated
+  read-only data (`.data.rel.ro`) and `.dynamic` first, ending at a page
+  boundary and covered by `PT_GNU_RELRO`, then `.data` and `.bss`. Further
+  `PT_DYNAMIC`, `PT_GNU_STACK`, no `PT_INTERP`; section headers, `.symtab`
+  and with `-g` the DWARF sections at the link-time addresses, which
+  gdb relocates by the load address. `.dynamic` lies in the writable
+  segment, as GNU ld and ld.lld place it: dynamic linkers may adjust its
+  entries in place.
+- `.dynamic`: `DT_HASH`, `DT_SYMTAB`, `DT_STRTAB`, `DT_STRSZ`,
+  `DT_SYMENT`, `DT_SONAME` (the output's file name, or `--soname NAME`),
+  `DT_RELA`/`DT_RELASZ`/`DT_RELAENT`/`DT_RELACOUNT` (`DT_REL`.. on i386 and
+  ARM). Never `DT_TEXTREL`. `DT_HASH`, not `DT_GNU_HASH`: it is the System
+  V gABI's table, every dynamic linker reads it (glibc, musl, the BSDs,
+  old loaders of the older targets), and its lookup cost does not matter
+  for libraries of a few hundred symbols; the bucket count is the smallest
+  prime not below the number of symbols.
+- `.dynsym`: functions as `STT_FUNC`, globals as `STT_OBJECT`, with sizes.
+- Binding: rivr code calls the library's functions directly and takes
+  their addresses directly, so exported functions are `STV_PROTECTED`
+  (gABI: visible, not preemptible). Exported data cannot be bound that
+  way. C executables reach a library's data directly (x86-64 also as
+  PIE, non-PIC code on all targets), and their linker gives the data a
+  copy relocation: the executable's copy, initialized from the library's,
+  is the variable from then on, and the library must use it too. Direct
+  references inside the library (`-Bsymbolic`, `DF_SYMBOLIC`) would keep
+  using the original, which is silently wrong; protected data makes GNU
+  ld ("copy relocation against non-copyable protected symbol") and
+  ld.lld ("cannot preempt symbol") refuse to link such executables
+  (checked with binutils 2.47, LLD 23 and glibc 2.43). So exported data is
+  `STV_DEFAULT`, and rivr code reaches it through a word holding its
+  address (a GOT entry: `.got.NAME` in `.data.rel.ro`), relocated against
+  the symbol (`R_X86_64_64`, `R_AARCH64_ABS64`, ...), which the dynamic
+  linker resolves to the executable's copy. The front end makes that
+  rewrite in the IR (`indirectExported` in `comp/compile.cc`, before the
+  optimizer, which loads the word once per function where it can), so
+  every backend gets it. Addresses of exported data in initialized data
+  get the same symbolic relocation; nothing else in a library is
+  preemptible. Pointer equality of functions: an executable whose
+  non-PIC code takes the address of a library function gets a canonical
+  PLT entry, which differs from the address the library uses; the
+  linkers diagnose it for protected functions (GNU ld on x86-64 refuses
+  such a non-PIE executable, glibc 2.43 warns at run time when a RISC-V
+  non-PIE executable gave the symbol a PLT address).
+- Relocations: every address word in data (function tables, pointers to
+  data and strings, vtables) is `R_*_RELATIVE` with its link-time address
+  as the addend (in the word for REL), sorted first and counted by
+  `DT_RELACOUNT`, then the symbolic ones of exported data. Jump tables
+  hold offsets from the table and need none.
+- Position-independent code: the linker links the code at two addresses
+  a page apart and requires the same bytes, so a backend that would put
+  an absolute address into an instruction is an internal error, not a
+  text relocation. Measured on every program of the test suite at `-O2`:
+  the code of x86-64, AArch64, RISC-V 64, ppc64, ppc64be, 32-bit ARM
+  (`movw`/`movt` of PC-relative values), Alpha (gp from the PC), sparc64
+  and hppa64 (whose function values are descriptors) is position
+  independent; i386, 32-bit PowerPC, IA-64 (`movl`
+  of absolute addresses), MIPS (`lui`/`addiu`), 32-bit SPARC (`sethi`),
+  m68k, PA-RISC 1.1, SH-4 (literal pools), i860 and AVR use absolute
+  addresses. i386 has a PIC mode (`Target::pic`, set by `-shared`): an
+  address is `call` to the next instruction, `pop r`, `lea r, [r + S -
+  that address]` (no flags written, so the allocator rematerializes it
+  like the absolute `mov`); globals and the x87 constant pool are then
+  accessed through it instead of absolute `[disp32]` operands. The call
+  has no matching return, which return stack predictors do not expect; a
+  PC base register per function (GCC's `ebx`, set through a thunk) would
+  avoid that and the repeated sequences.
+- Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
+  ppc64be and 32-bit ARM (`Target::elfRelative`). The others stop with
+  "target X: no position-independent code yet": IA-64 (absolute `movl`,
+  and its shared objects need function descriptors and a gp, `DT_PLTGOT`),
+  MIPS (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
+  entries), 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1, SH-4, i860 and
+  AVR (absolute addresses), hppa64 (function descriptors), and Alpha and
+  sparc64, whose code is position independent but whose dynamic linking
+  (Alpha's 8-byte `DT_HASH` entries, the relocation types their loaders
+  take) is not checked, as no C library for them is at hand here. ppc64be
+  objects are ELFv2 (as rivr's executables and objects, `e_flags` 2,
+  functions without descriptors), which a big-endian ELFv2 system (musl)
+  loads; glibc's big-endian ppc64 is ELFv1.
+- Tests (`tests/run.sh`, the `shared` mode of every target that has
+  `-shared`): `tests/shared/lib.rv` as a shared object must have no
+  `TEXTREL`, `RELATIVE` relocations with their count, the same code with
+  `-g` and valid DWARF. The C program `tests/shared/main.c` calls its
+  functions, writes and reads its data (the executable's copy relocations,
+  pointer identity of `&counter` in C and rivr), calls through function
+  tables in the library, a jump table, float constants; it is linked
+  with the library (`cc main.c -L. -lshared -Wl,-rpath,...`, as non-PIE
+  and PIE) and, with `-DDL`, loads it by `dlopen`/`dlsym`. x86-64 runs
+  natively (with a gdb check: a breakpoint in the library, the backtrace
+  into C, the executable's copy of the data), i386 natively with `cc
+  -m32`, AArch64, RISC-V 64 and 32-bit ARM under qemu with T2's cross
+  toolchains and their sysroots (`$T2`, `qemu -L`). ppc64 and
+  ppc64be have no C library here: the freestanding `tests/shared/link.c`
+  links against the library with ld.lld only.
+
 ## Core language v0
 
 Declarations are C-like, with the type first.
@@ -4113,9 +4229,10 @@ fn i64 main() {
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
 | `codegen/link.*` | Layout and relocation at any address, shared by executables and JIT |
-| `codegen/elf.cc` | ELF32/ELF64 writer: executables, JIT symbol files, relocatable objects |
+| `codegen/elf.cc` | ELF32/ELF64 writer: executables, JIT symbol files, relocatable objects, shared objects |
 | `codegen/jit.*` | Host detection, executable mapping, gdb JIT interface, calling `main` |
 | `tests/obj/` | rivr library called from C: freestanding on every target, with libc natively |
+| `tests/shared/` | rivr shared object used by C programs: linked, PIE, `dlopen` |
 | `codegen/dwarf.*` | DWARF line table, types, variables, locations and call frames |
 | `codegen/debugloc.cc` | Variable locations across machine blocks, after register allocation |
 | `codegen/frame.h` | Prologue and epilogue insertion with CFI annotations, dominators and shrink-wrapping |
