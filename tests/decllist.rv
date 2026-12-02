@@ -1,0 +1,59 @@
+// declarator lists: T a, b, c; declares each name of T, zeroed, for
+// locals, globals (pub too) and struct fields; pointer and array types
+// apply to every name, for loop init; the multiple-results form keeps '='
+struct Sink {
+    isize cap, n, total;
+    private [2]u8 tag, mark;
+    *u8 buf, end;
+}
+
+i64 hits, misses;
+pub u32 lo, hi;
+[3]u16 ga, gb;
+
+fn i64, i64 divmod(i64 a, i64 b) {
+    return a / b, a % b;
+}
+
+fn main() {
+    isize a, b, c;
+    printf("%d %d %d\n", a, b, c);
+    a = 1;
+    b = 2;
+    c = a + b;
+    printf("%d\n", c);
+
+    [4]u8 x, y;
+    x[3] = 7;
+    y[0] = x[3] + 1;
+    printf("%d %d %d\n", x[3] as i64, y[0] as i64, sizeof(y) as i64);
+
+    *u8 p, q;
+    p = &x[3];
+    q = &y[0];
+    printf("%d\n", (*p + *q) as i64);
+
+    Sink s;
+    s.cap = 16;
+    s.total = s.cap + 4;
+    s.buf = &x[0];
+    s.end = s.buf;
+    printf("%d %d %d %d\n", s.cap, s.n, s.total, (sizeof(Sink) / sizeof(isize)) as i64);
+
+    hits += 3;
+    misses = hits * 2;
+    lo = 5;
+    hi = lo << 4;
+    gb[2] = 9;
+    printf("%d %d %d %d %d\n", hits, misses, lo as i64, hi as i64, (ga[2] + gb[2]) as i64);
+
+    i64 q2, r2 = divmod(17, 5);
+    printf("%d %d\n", q2, r2);
+
+    i64 sum;
+    for (i64 i, j; i < 4; i += 1) {
+        j += i;
+        sum += j;
+    }
+    printf("%d\n", sum);
+}

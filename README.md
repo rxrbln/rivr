@@ -4576,11 +4576,21 @@ fn i64 main() {
   context it is an error.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
   default; `const` makes them immutable and requires an initializer.
+- **Declarator lists:** `isize n, total;` without an initializer declares
+  every name with the type, zeroed, for locals, globals (`pub` exports all
+  of them) and struct fields (`struct Sink { isize cap, n, total; }`,
+  `private` makes all private). Unlike C the type is not split: `*u8 p,
+  q;` declares two pointers, `[4]u8 a, b;` two arrays. With `=` the names
+  take a call's results instead (`i64 q, r = divmod(7, 2);`, see "Several
+  results"), so per-name initializers (`i64 a = 1, b = 2;`) are an error,
+  as are `const` and `auto` lists (no initializer) and names of several
+  types without a call (`i64 a, i32 b;`). The parser splits a list into
+  single declarations.
 - **Type inference:** `auto name = expr;` takes the initializer's type.
   Variables declared without an initializer start at zero. Untyped integer
   literals take the type of their context.
 - **Declaration or expression:** a statement is parsed as a declaration when
-  it starts with a type followed by a name and then `=` or `;`. So
+  it starts with a type followed by a name and then `=`, `;`, `,` or `(`. So
   `*u8 q = p;` declares `q`, while `*q = 1;` assigns through the pointer.
 - **Statements:** `if` / `else if` / `else`, `while`, `for`, `switch`, `break`,
   `continue`, `return`, and assignment including compound forms (`+=` ...
@@ -4609,7 +4619,8 @@ fn i64 main() {
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
 - **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the
-  top level, fields declared type first. The layout is C's (every field at
+  top level, fields declared type first (a list of one type, `i64 x, y;`).
+  The layout is C's (every field at
   its natural alignment, the size a multiple of the largest), so pointers
   to structs pass to and from C (the `obj` tests check it on every
   target). `n.key` reads a field, also through pointers (`p.next.key`, no
@@ -5016,7 +5027,8 @@ fn i64 main() {
   called once is inlined at any size and dropped, and private globals do
   not escape. `-Wunused-function` reports unused private functions only.
 - **Globals:** top-level declarations like local ones:
-  `i64 counter;` is zeroed (`.bss`), `u32 seed = 12345;` writable data
+  `i64 counter;` is zeroed (`.bss`, also a list, `i64 hits, misses;`),
+  `u32 seed = 12345;` writable data
   (`.data`), `const [64]u32 K = [0x428a2f98, ...];` read-only (`.rodata`).
   Initializers are constant expressions and array and struct literals of
   them.

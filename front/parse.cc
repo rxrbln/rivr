@@ -515,7 +515,7 @@ struct Parser {
     while (!is(T_RBRACE)) {
       if (is(T_EOF)) { err(cur().loc, "unexpected end of file, expected '}'"); break; }
       tailEnd = T_RBRACE;
-      body.push(stmtRecover());
+      addStmt(body, stmtRecover());
     }
     s->end = cur().loc;
     accept(T_RBRACE);
@@ -569,7 +569,7 @@ struct Parser {
   Stmt* wrap(Stmt* one) {
     Stmt* b = mks(SK::Block, one->loc);
     Vec<Stmt*> v;
-    v.push(one);
+    addStmt(v, one);
     b->body = A.slice(v);
     b->tail = valued(one);
     return b;
@@ -695,7 +695,22 @@ struct Parser {
     return ok;
   }
 
-  // [const] (type | auto) name [= expr];, or several from a call:
+  // at ',' after a declared name: ', name' repeated up to ';'
+  bool nameList() {
+    u32 j = i;
+    while (at(j).k == T_COMMA && at(j + 1).k == T_IDENT) j += 2;
+    return j > i && at(j).k == T_SEMI;
+  }
+  // a declarator list T a, b; parses as a Let of the Lets without e,
+  // which its block or the module takes as separate declarations
+  static bool declList(Stmt* s) { return s->k == SK::Let && s->body.n && !s->e; }
+  void addStmt(Vec<Stmt*>& v, Stmt* s) {
+    if (!declList(s)) v.push(s);
+    else for (Stmt* d : s->body) v.push(d);
+  }
+
+  // [const] (type | auto) name [= expr];, a declarator list type name, ...;
+  // (each name of the type, zeroed), or several from a call:
   // [const] [type | auto] name, ... = call; (a name alone takes its result's
   // type, '_' discards it)
   Stmt* decl() {
@@ -704,6 +719,22 @@ struct Parser {
     if (!accept(T_AUTO)) s->te = type();
     s->loc = cur().loc;
     s->name = expect(T_IDENT).sym;
+    if (is(T_COMMA) && nameList()) {
+      if (!s->mut || !s->te) err(s->loc, "'%s' needs an initializer, a declarator list 'T a, b;' has none", s->mut ? "auto" : "const");
+      Stmt* all = mks(SK::Let, s->loc);
+      Vec<Stmt*> vs;
+      vs.push(s);
+      while (accept(T_COMMA)) {
+        Stmt* v = mks(SK::Let, cur().loc);
+        v->mut = true;
+        v->te = s->te;
+        v->name = expect(T_IDENT).sym;
+        vs.push(v);
+      }
+      expect(T_SEMI);
+      all->body = A.slice(vs);
+      return all;
+    }
     if (is(T_COMMA)) {
       Stmt* all = mks(SK::Let, s->loc);
       Vec<Stmt*> vs;
@@ -718,13 +749,16 @@ struct Parser {
         vs.push(v);
       }
       all->body = A.slice(vs);
+      if (is(T_SEMI)) err(cur().loc, "a declarator list 'T a, b;' names one type, names of several types take a call's results, 'T a, U b = f();'");
       expect(T_ASSIGN);
       all->e = expr();
       expect(T_SEMI);
       return all;
     }
-    if (accept(T_ASSIGN)) s->e = expr();
-    else if (accept(T_LPAREN)) {
+    if (accept(T_ASSIGN)) {
+      s->e = expr();
+      if (is(T_COMMA)) err(cur().loc, "one initializer per declaration: 'T a = x, b = y;' is not supported, declare each name on its own");
+    } else if (accept(T_LPAREN)) {
       // T x(args): constructed
       s->ctor = true;
       Vec<Expr*> args;
@@ -833,7 +867,7 @@ struct Parser {
       expect(T_COLON);
       Stmt* b = mks(SK::Block, cur().loc);
       Vec<Stmt*> body;
-      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) body.push(stmtRecover());
+      while (!is(T_CASE) && !is(T_DEFAULT) && !is(T_RBRACE) && !is(T_EOF) && !panic) addStmt(body, stmtRecover());
       b->body = A.slice(body);
       b->end = cur().loc;
       c.body = b;
@@ -925,7 +959,7 @@ struct Parser {
     Vec<Stmt*> v;
     if (!accept(T_SEMI)) {
       Loc il = cur().loc;
-      if (is(T_CONST) || is(T_AUTO) || startsDecl()) v.push(decl());
+      if (is(T_CONST) || is(T_AUTO) || startsDecl()) addStmt(v, decl());
       else v.push(simple(il, T_EOF, true));
     }
     Stmt* w = mks(SK::While, l);
@@ -1036,9 +1070,9 @@ struct Parser {
     while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
       if (is(T_PUB)) { err(cur().loc, "struct members are public, 'private' makes one private"); i++; }
       bool pub = !accept(T_PRIVATE);
-      // a field of a function type is a type, a name and ';'
+      // a field of a function type is a type, a name and ';' or ','
       u32 save = i, taken = gtTaken;
-      bool fnField = is(T_FN) && skipType() && is(T_IDENT) && at(i + 1).k == T_SEMI;
+      bool fnField = is(T_FN) && skipType() && is(T_IDENT) && (at(i + 1).k == T_SEMI || at(i + 1).k == T_COMMA);
       i = save;
       gtTaken = taken;
       if (!fnField && (is(T_STATIC) || is(T_VIRTUAL) || is(T_FN) || is(T_INLINE))) {
@@ -1085,13 +1119,17 @@ struct Parser {
         member(d, f, dtor ? MK_DTOR : MK_CTOR, pub);
         continue;
       }
+      // type a, b, c; declares each name of the type
       Field f;
       f.pub = pub;
       f.te = type();
-      f.loc = cur().loc;
-      f.name = expect(T_IDENT).sym;
+      do {
+        f.loc = cur().loc;
+        f.name = expect(T_IDENT).sym;
+        fs.push(f);
+      } while (accept(T_COMMA));
+      if (is(T_ASSIGN)) err(cur().loc, "struct fields have no initializers, they start zeroed");
       expect(T_SEMI);
-      fs.push(f);
     }
     expect(T_RBRACE);
     d->fields = A.slice(fs);
@@ -1207,8 +1245,9 @@ struct Parser {
         continue;
       }
       if (is(T_CONST) || is(T_AUTO) || startsDecl()) {
-        m.globals.push(decl());
-        m.globals.back()->pub = pub;
+        u32 from = m.globals.n;
+        addStmt(m.globals, decl());
+        for (u32 k = from; k < m.globals.n; k++) m.globals[k]->pub = pub;
         if (panic) skipToFn();
         continue;
       }

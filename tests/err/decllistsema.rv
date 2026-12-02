@@ -1,0 +1,14 @@
+// error: redefinition of 'g'
+// error: field 'b' of 'S' is private
+// error: mismatched types: expected '*u8', found 'i64'
+struct S {
+    i64 x;
+    private i64 a, b;
+}
+i64 g, g;
+fn main() {
+    S s;
+    s.b = 1;
+    *u8 p, q;
+    q = s.x;
+}
