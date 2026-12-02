@@ -557,8 +557,9 @@ Working end to end on all targets:
   would still merge the dirty upper halves (a legacy-SSE daxpy loop took
   3.4x the time on Zen 5; LINPACK's unrolled `daxpy_ur`, after a vector
   loop's splat, ran at 2600 instead of 8200 MFLOPS): with AVX enabled,
-  every scalar SSE instruction is VEX-encoded (`vaddsd`, `vmovsd`, ...,
-  the 2-byte prefix where it suffices), as GCC and LLVM do.
+  every SSE instruction is VEX-encoded (`vaddsd`, `vmovsd`, `vmovd`, ...,
+  the 2-byte prefix where it suffices; the 128-bit vector helpers too, by
+  the emitter), as GCC and LLVM do.
 - Vector values stay in their block in CSE and load reuse: they have no
   spill slots, and the vectorizer counts their registers per block.
 - Vector values may cross blocks: every backend copies them for phis
@@ -3701,7 +3702,9 @@ AVX2 runs far behind AVX-512 on the image rows (rgba-y 4016 against
 23814, planar-y 3769 against 30518): the splat moves a word into a vector
 register with the legacy SSE `movd` between VEX instructions (`isel.cc`,
 the `MOVQ_XG` aux without `X_VEX`); `vmovd` takes planar-y from 1.418 to
-0.361 cycles per pixel (3.9x) and rgba-y from 1.337 to 0.846 (F33).
+0.361 cycles per pixel (3.9x) and rgba-y from 1.337 to 0.846 (F33, fixed:
+the emitter VEX-encodes every legacy SSE form when AVX is on; AVX2
+planar-y 3608 to 13714, rgba-y 3849 to 6053 Mpixel/s).
 Narrowing by `vextracti128`, four shifts and `vpacksswb` where the range
 allows `vpackuswb` costs planar-y another 29%. Two facts of Zen 5 measured
 on the way: `cmov` on two flags (`cmovl`, `cmovg`, `cmova`, `cmovle`) runs
@@ -3713,7 +3716,7 @@ size (lines of C++, estimates from the code they would extend):
 
 | # | Fix | Lines | Rows (measured gain) |
 |---|-----|------:|----------------------|
-| F33 | VEX `vmovd` in the AVX splat | 1 | AVX2 planar-y 3.9x, rgba-y 1.6x |
+| F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
 | F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) | 40-60 | UTF-8 ascii, valid ASCII 2.17x |
 | F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) | 25-40 | Adler-32 sums native 1.44x, UTF-8 count native 1.40x |

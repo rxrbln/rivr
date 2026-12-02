@@ -425,6 +425,13 @@ struct X64Emitter : Emitter {
   // register numbers in EVEX: zmm16 and up, xmm, general
   static u32 zi(u32 r) { return r >= ZMM16 ? 16 + r - ZMM16 : r >= XMM0 ? r - XMM0 : r; }
   void vx(const MInst& m, u32 pp, u32 map, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
+    // with AVX, legacy SSE forms as VEX.128 (vvvv: the two-address destination)
+    if (vexAll && !(m.aux & (X_VEX | X_EVEX | X_MMX))) {
+      MInst e = m;
+      e.aux |= X_VEX | X_V128;
+      vx(e, pp, map, opc, reg, vvvv, rmr, mem, disp);
+      return;
+    }
     u32 x = xreg != NONE ? xreg : 0;
     if (m.aux & X_EVEX) {
       u32 ppc = pp == 0x66 ? 1 : pp == 0xF3 ? 2 : pp == 0xF2 ? 3 : 0;
