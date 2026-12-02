@@ -269,7 +269,7 @@ bool X86::enableExt(std::string_view name) {
     ext = EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
-    vec.regs = 16;
+    vec.regs = 24;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;

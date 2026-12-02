@@ -900,7 +900,15 @@ Working end to end on all targets:
   - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
   - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
-    `zmm31` (apart from the float `xmm` registers) in EVEX forms with
+    `zmm31` and, as below AVX-512, `zmm6` to `zmm13`: a budget of 24
+    (scalar floats take `xmm0` to `xmm5` in functions with vectors, as
+    with SSE and AVX2). Measured on the Zen 5 against 16 (`zmm16` up
+    only) and 20 (`zmm10` up): of the suites only Adler-32 sums
+    changes its loop, interleaved by four instead of two, 0.1145 to
+    0.1027 cycles per byte (1.12x; 20 gives the same); LINPACK and
+    SciMark change register names only, the same cycles; 28 would spill
+    scalar floats in SciMark's `lu_factor`. Every test program compiles
+    at each budget (vectors do not spill). EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,
@@ -3851,7 +3859,7 @@ size (lines of C++, estimates from the code they would extend):
 | F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
 | F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table (mechanism done, `CpuModel::loopAlign`; open: the FX needs a Bulldozer model) | 5-10 (15) | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
-| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where 16 registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
+| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where the registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), by four with 24 AVX-512 registers 1.12x (cycles), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
 | F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
