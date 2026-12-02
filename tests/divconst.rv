@@ -38,6 +38,6 @@ fn main() {
         i64 nn = u32v as i64;
         mix((nn / 7) as u64); mix((nn % 10) as u64); mix((nn / -7) as u64);
         mix((x * 77) as u64); mix((x * 150) as u64); mix((x * -29) as u64); mix((x * 0x10001) as u64); mix((x * 1000) as u64);
-        println(h as i64);
+        printf("%d\n", h as i64);
     }
 }

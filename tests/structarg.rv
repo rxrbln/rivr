@@ -40,10 +40,10 @@ fn main() {
     a.x = 1.5;
     a.y = 2.0;
     V b = scale(a, 2.0);
-    println((a.x * 10.0) as i64 + (b.x * 100.0) as i64);
+    printf("%d\n", (a.x * 10.0) as i64 + (b.x * 100.0) as i64);
     V c = add(add(a, b), scale(b, 0.5));
-    println((c.x * 10.0) as i64 * 1000 + (c.y * 10.0) as i64);
-    println((add(a, a).y * 10.0) as i64);
+    printf("%d\n", (c.x * 10.0) as i64 * 1000 + (c.y * 10.0) as i64);
+    printf("%d\n", (add(a, a).y * 10.0) as i64);
     P x;
     x.a = 3;
     x.b = 0.25;
@@ -52,16 +52,16 @@ fn main() {
     y.b = 8.5;
     P r = pick(true, x, y);
     P s = pick(false, x, y);
-    println(r.a as i64 * 100 + (r.b * 100.0) as i64 + s.a as i64 * 10000 + (s.b * 10.0) as i64 * 1000000);
+    printf("%d\n", r.a as i64 * 100 + (r.b * 100.0) as i64 + s.a as i64 * 10000 + (s.b * 10.0) as i64 * 1000000);
     Big f = fill(3);
-    println(total(f) + total(fill(1)) * 1000);
+    printf("%d\n", total(f) + total(fill(1)) * 1000);
     Big g = deep(f, 4);
-    println(g.v[0] * 100 + f.v[0]);
+    printf("%d\n", g.v[0] * 100 + f.v[0]);
     Tiny t;
     t.a = 1;
     t.b = 2;
     t.c = 3;
     Tiny u = rot(rot(t));
-    println(u.a as i64 * 100 + u.b as i64 * 10 + u.c as i64);
-    println(many(1, 2, 3, 4, 5, 6, 7, t, a, f, 0.5));
+    printf("%d\n", u.a as i64 * 100 + u.b as i64 * 10 + u.c as i64);
+    printf("%d\n", many(1, 2, 3, 4, 5, 6, 7, t, a, f, 0.5));
 }

@@ -34,10 +34,8 @@ pub fn u64 hash_f64(*f64 p, isize n) {
 
 // n bytes as hex digits, then a newline
 pub fn print_hex(*u8 p, isize n) {
-    *u8 x = "0123456789abcdef";
     for (isize i = 0; i < n; i += 1) {
-        putc(x[(p[i] >> 4) as isize]);
-        putc(x[(p[i] & 15) as isize]);
+        printf("%02x", p[i]);
     }
-    putc('\n');
+    printf("\n");
 }

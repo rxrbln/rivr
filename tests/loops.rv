@@ -7,8 +7,8 @@ fn main() {
         if i > 50 { break; }
         sum += i as i64;
     }
-    println(sum);
-    println(i as i64);
+    printf("%d\n", sum);
+    printf("%d\n", i as i64);
     // nested loops, primes below 60
     isize n = 2;
     while n < 60 {
@@ -18,7 +18,7 @@ fn main() {
             if n % d == 0 { prime = false; break; }
             d += 1;
         }
-        if prime { print_i64(n as i64); putc(' '); }
+        if prime { printf("%d ", n as i64); }
         n += 1;
     }
     putc('\n');
@@ -27,5 +27,5 @@ fn main() {
     i64 y = 2;
     isize k = 0;
     while k < 5 { const auto t = x; x = y; y = t; k += 1; }
-    println(x * 10 + y);
+    printf("%d\n", x * 10 + y);
 }

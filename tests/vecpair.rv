@@ -56,7 +56,7 @@ fn main() {
                 h = h * 31 + bits32(z[i]) as u64 + bits32(y[i]) as u64;
             }
         }
-        if n == 1 || n == 9 { println(h as i64); }
+        if n == 1 || n == 9 { printf("%d\n", h as i64); }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

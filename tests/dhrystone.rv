@@ -152,7 +152,7 @@ fn i32 func_2(*u8 str_1_par_ref, *u8 str_2_par_ref) {
 
 fn line(*u8 name, i64 v) {
     put(name);
-    println(v);
+    printf("%d\n", v);
 }
 
 fn main() {

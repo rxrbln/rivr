@@ -166,8 +166,8 @@ fn main() {
             saxpyw(&y[0], &x[o], -0.25, n as i32);
             ddiv(&yd[0], &xd[o], 0.75, n);
             fillf(&x[o + 100], n as f32 * 0.5, n / 3);
-            print_u64(h); putc(' ');
-            printf_ln(sumf(&y[0], 160) + sumd(&yd[0], 160));
+            printf("%u ", h);
+            printf("%f\n", sumf(&y[0], 160) + sumd(&yd[0], 160));
             o += 1;
         }
         k += 1;
@@ -176,13 +176,13 @@ fn main() {
     i = 0;
     while i < 160 { c[i] = a[i]; i += 1; }
     kern32(&c[0], &c[0], &b[0], 150);
-    println(hash32(&c[0], 160) as i64);
+    printf("%d\n", hash32(&c[0], 160) as i64);
     kern32(&c[0], &c[1], &b[0], 150);
-    println(hash32(&c[0], 160) as i64);
+    printf("%d\n", hash32(&c[0], 160) as i64);
     kern32(&c[1], &c[0], &b[0], 150);
-    println(hash32(&c[0], 160) as i64);
+    printf("%d\n", hash32(&c[0], 160) as i64);
     kern32(&c[3], &c[0], &c[0], 150);
-    println(hash32(&c[0], 160) as i64);
+    printf("%d\n", hash32(&c[0], 160) as i64);
     // 32-bit lane multiplication
     h = 0;
     k = 0;
@@ -191,5 +191,5 @@ fn main() {
         h = h * 7 + hash32(&c[0], len[k]);
         k += 1;
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

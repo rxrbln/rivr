@@ -58,7 +58,7 @@ fn main() {
         fill(n);
         mix(n as u32, &u[0], &v[0]);
         h = h * 31 + hash(&v[0], 24);
-        if n == 7 || n == 19 { println(h as i64); }
+        if n == 7 || n == 19 { printf("%d\n", h as i64); }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

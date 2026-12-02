@@ -77,24 +77,24 @@ fn each<>(...xs) {
 fn i64 below(i64 sum) { if sum < 10 { 1 } else 0 }
 
 fn main() {
-    println(count());
-    println(count(1, 2.5, "x", true));
+    printf("%d\n", count());
+    printf("%d\n", count(1, 2.5, "x", true));
     i32 k = 3;
     u8 b = 200;
     P p;
-    println(weigh(0, k, b, 1.5, "four", &k, p, -7));
-    println(weigh(5));
-    println(until(1, -5, 2, 99, 1000));
-    println(until(true, 2, 3));
-    println(firstptr(1, 2.0, "s", 4));
-    println(firstptr(1, 2));
-    println(twice(1, 2, 3));
-    println(nested("ab", 7));
-    println(weigh<i64, f64>(1, 2, 3.5));
-    println(weigh<>(9));
-    println((sum(1.5, 2, 3.25) * 4.0) as i64);
-    println(sum<u8, i64, i64>(250, 3, 4) as i64);
+    printf("%d\n", weigh(0, k, b, 1.5, "four", &k, p, -7));
+    printf("%d\n", weigh(5));
+    printf("%d\n", until(1, -5, 2, 99, 1000));
+    printf("%d\n", until(true, 2, 3));
+    printf("%d\n", firstptr(1, 2.0, "s", 4));
+    printf("%d\n", firstptr(1, 2));
+    printf("%d\n", twice(1, 2, 3));
+    printf("%d\n", nested("ab", 7));
+    printf("%d\n", weigh<i64, f64>(1, 2, 3.5));
+    printf("%d\n", weigh<>(9));
+    printf("%d\n", (sum(1.5, 2, 3.25) * 4.0) as i64);
+    printf("%d\n", sum<u8, i64, i64>(250, 3, 4) as i64);
     each(1, k, b, 2.0, 'c' as u16);
-    println(seen);
-    println(below(3) * 10 + below(30));
+    printf("%d\n", seen);
+    printf("%d\n", below(3) * 10 + below(30));
 }

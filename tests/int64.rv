@@ -23,7 +23,7 @@ fn main() {
         h = h * 31 + (-sa) as u64 + (((sa >> 2) as f64) as i64) as u64 + ((b >> 12) as f64) as u64;
         k += 1;
     }
-    print_u64(h);
+    printf("%u", h);
     putc('\n');
     [8]i64 arr;
     i64 i = 0;
@@ -31,8 +31,8 @@ fn main() {
     i64 s = 0;
     i = 0;
     while (i < 8) { s += arr[i] * arr[7 - i]; i += 1; }
-    println(s);
-    println(-9223372036854775807 - 1);
-    print_u64(0xffff_ffff_ffff_ffff / 3); putc('\n');
-    println(-7 / 2 * 1000 + -7 % 2);
+    printf("%d\n", s);
+    printf("%d\n", -9223372036854775807 - 1);
+    printf<u64>("%u\n", 0xffff_ffff_ffff_ffff / 3);
+    printf("%d\n", -7 / 2 * 1000 + -7 % 2);
 }

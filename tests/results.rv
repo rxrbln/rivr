@@ -37,47 +37,47 @@ fn i64, i64 deferred(i64 x) {
 }
 fn main() {
     i64 q, i64 r = divmod(47, 5);
-    println(q); println(r);
+    printf("%d\n", q); printf("%d\n", r);
     auto q2, r2 = divmod(-47, 5);
-    println(q2 * 100 + r2);
+    printf("%d\n", q2 * 100 + r2);
     i32 a, u8 b, i16 c, bool d = narrow(3);
-    println(a as i64); println(b as i64); println(c as i64); println(if d { 1 } else 0);
+    printf("%d\n", a as i64); printf("%d\n", b as i64); printf("%d\n", c as i64); printf("%d\n", if d { 1 } else 0);
     auto e, f, g = mixed(1.5, 4);
-    printf_ln(e); println(f); printf_ln(g as f64);
+    printf("%f\n", e); printf("%d\n", f); printf("%f\n", g as f64);
     i64 t0, t1, t2 = three(10);
-    println(t0 + t1 * 10 + t2 * 100);
+    printf("%d\n", t0 + t1 * 10 + t2 * 100);
     i64 s0, s1, s2, s3, s4, s5, s6 = seven(3);
-    println(s0 + s1 + s2 + s3 + s4 + s5 + s6);
+    printf("%d\n", s0 + s1 + s2 + s3 + s4 + s5 + s6);
     i64 e0, e1, e2, e3, e4, e5, e6, e7 = eight(100);
-    println(e0 - e1 + e2 - e3 + e4 - e5 + e6 - e7);
-    println(e7);
+    printf("%d\n", e0 - e1 + e2 - e3 + e4 - e5 + e6 - e7);
+    printf("%d\n", e7);
     i64 n0, n1, n2, n3, n4, n5, n6, n7, n8 = nine(1);
-    println(n0 + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8);
+    printf("%d\n", n0 + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8);
     f64 x0, x1, x2, x3, x4, x5, x6, x7, x8 = floats(0.5);
-    printf_ln(x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8);
+    printf("%f\n", x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8);
     [3]i64 arr;
     arr[0] = 7; arr[1] = 8; arr[2] = 9;
     *i64 p, Dir dir, fn i64(i64, i64) op = kinds(&arr[0]);
-    println(*p); println(dir as i64); println(op(20, 22));
+    printf("%d\n", *p); printf("%d\n", dir as i64); printf("%d\n", op(20, 22));
     // assignment to places, discards
     Acc acc;
     i64 got;
     arr[2], got = acc.step(5);
     arr[0], _ = acc.step(6);
-    println(arr[0] * 1000 + arr[2] * 10 + got);
+    printf("%d\n", arr[0] * 1000 + arr[2] * 10 + got);
     _, got = divmod(100, 7);
-    println(got);
+    printf("%d\n", got);
     // through a function value
     fn (i64, i64)(i64, i64) dm = divmod;
     i64 dq, dr = dm(29, 4);
-    println(dq * 10 + dr);
+    printf("%d\n", dq * 10 + dr);
     i64 fa, fb = fib2(40);
-    println(fa); println(fb);
+    printf("%d\n", fa); printf("%d\n", fb);
     i64 w0, w1 = forward(1000, 7);
     i64 y0, y1 = tail(1000);
-    println(w0 + w1 + y0 + y1);
+    printf("%d\n", w0 + w1 + y0 + y1);
     i64 v0, v1 = deferred(4);
-    println(v0); println(v1); println(log);
+    printf("%d\n", v0); printf("%d\n", v1); printf("%d\n", log);
     // a call as a statement discards its results
     divmod(1, 1);
 }

@@ -17,10 +17,10 @@ fn i64 cap(i64 N, *[SIZE]u8 p) { N + sizeof([SIZE]u8) as i64 + p[0][0] as i64 }
 
 fn main() {
     [M]u8 local;
-    println(sizeof(Buf) as i64 + sizeof([N]u8) as i64 * 100);
+    printf("%d\n", sizeof(Buf) as i64 + sizeof([N]u8) as i64 * 100);
     words[5] = 7;
-    println(sizeof(words) as i64 / 8 + first(&words) * 10);
-    println(sizeof(early) as i64 + sizeof(local) as i64 * 100);
+    printf("%d\n", sizeof(words) as i64 / 8 + first(&words) * 10);
+    printf("%d\n", sizeof(early) as i64 + sizeof(local) as i64 * 100);
     arr[0] = 3;
-    println(cap(1, &arr));
+    printf("%d\n", cap(1, &arr));
 }

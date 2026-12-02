@@ -32,27 +32,27 @@ fn i64 sum(*Node n) {
 fn main() {
     // layout like C: offsets 0, 8, 16, size 24
     [2]Pad p;
-    println(off(&p[0].a, (&p[0].b) as *u8));
-    println(off(&p[0].a, (&p[0].c) as *u8));
-    println(off(&p[0].a, &p[1].a));
+    printf("%d\n", off(&p[0].a, (&p[0].b) as *u8));
+    printf("%d\n", off(&p[0].a, (&p[0].c) as *u8));
+    printf("%d\n", off(&p[0].a, &p[1].a));
     Box b;
-    println(off((&b) as *u8, &b.tag[0]));
-    println(off((&b) as *u8, (&b.id) as *u8));
+    printf("%d\n", off((&b) as *u8, &b.tag[0]));
+    printf("%d\n", off((&b) as *u8, (&b.id) as *u8));
     b.hi.x = 3.0;
     b.hi.y = 2.0;
     b.id = -7;
-    printf_ln(area(&b));
+    printf("%f\n", area(&b));
     grow(&b, 0.5);
-    printf_ln(area(&b));
-    println(b.tag[2] as i64 * 100 + b.id as i64);
+    printf("%f\n", area(&b));
+    printf("%d\n", b.tag[2] as i64 * 100 + b.id as i64);
     // copies are independent
     Box c = b;
     c.lo.x = 10.0;
     b.id = 42;
-    printf_ln(c.lo.x + b.lo.x);
-    println(c.id as i64);
+    printf("%f\n", c.lo.x + b.lo.x);
+    printf("%d\n", c.id as i64);
     c = b;
-    println(c.id as i64);
+    printf("%d\n", c.id as i64);
     // a list on the stack
     [5]Node ns;
     isize i = 0;
@@ -61,8 +61,8 @@ fn main() {
         ns[i].next = if i < 4 { &ns[i + 1] } else { &ns[i] };
         i += 1;
     }
-    println(sum(&ns[0]));
+    printf("%d\n", sum(&ns[0]));
     *Node q = &ns[1];
     q.next.next.key += 100;
-    println(ns[3].key + sum(q));
+    printf("%d\n", ns[3].key + sum(q));
 }

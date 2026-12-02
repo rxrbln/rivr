@@ -42,6 +42,12 @@ struct Lower {
     f->blocks.push(b);
     return b;
   }
+  void toEnd(Block* b) {
+    u32 k = 0;
+    while (f->blocks[k] != b) k++;
+    f->blocks.erase(k);
+    f->blocks.push(b);
+  }
   // a new block placed right after block 'after', for a fall-through layout
   Block* newBlockAfter(Block* after) {
     Block* b = newBlock(false);
@@ -1352,6 +1358,8 @@ struct Lower {
         stmt(s->body[k]);
         br(next);
         loops.pop();
+        // after the copy's blocks, which define what it uses
+        toEnd(next);
         if (next != exit) { seal(next); cur = next; }
       }
       if (!s->body.n) br(exit);

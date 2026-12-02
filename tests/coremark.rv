@@ -7,7 +7,7 @@
 fn run(i16 s1, i16 s2, i16 s3) {
     [4]u16 out;
     coremark_run(s1, s2, s3, 10, &out[0]);
-    for (isize k = 0; k < 4; k += 1) { println(out[k] as i64); }
+    for (isize k = 0; k < 4; k += 1) { printf("%d\n", out[k] as i64); }
 }
 fn main() {
     run(0, 0, 0x66);

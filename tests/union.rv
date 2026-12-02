@@ -16,23 +16,23 @@ fn i64 area(Tagged t) {
 fn Shape point(i32 x, i32 y) { Shape s; s.p.x = x; s.p.y = y; s }
 
 fn main() {
-    println(sizeof(Bits) as i64 * 100 + alignof(Bits) as i64);
-    println(sizeof(Odd) as i64 * 100 + alignof(Odd) as i64);
-    println(sizeof(Shape) as i64 * 100 + sizeof(Tagged) as i64);
-    println((bitsOf(fromDouble(1.0)) >> 52) as i64);
+    printf("%d\n", sizeof(Bits) as i64 * 100 + alignof(Bits) as i64);
+    printf("%d\n", sizeof(Odd) as i64 * 100 + alignof(Odd) as i64);
+    printf("%d\n", sizeof(Shape) as i64 * 100 + sizeof(Tagged) as i64);
+    printf("%d\n", (bitsOf(fromDouble(1.0)) >> 52) as i64);
     Bits b = fromDouble(-2.0);
-    println((b.u >> 63) as i64 * 10 + (b.w[0] ^ b.w[1]) as i64 % 7);
+    printf("%d\n", (b.u >> 63) as i64 * 10 + (b.w[0] ^ b.w[1]) as i64 % 7);
     Odd o;
     o.c = 0x01020304;
     o.b[4] = 9;
-    println((o.a == 4 || o.a == 1) as i64 * 10 + o.b[4] as i64);
+    printf("%d\n", (o.a == 4 || o.a == 1) as i64 * 10 + o.b[4] as i64);
     Tagged t;
     t.s = point(6, 7);
-    println(area(t));
+    printf("%d\n", area(t));
     t.tag = 1;
     t.s.id = 123456789012;
-    println(area(t));
+    printf("%d\n", area(t));
     t.tag = 2;
     t.s.r = 3.0;
-    println(area(t));
+    printf("%d\n", area(t));
 }

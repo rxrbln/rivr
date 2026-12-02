@@ -31,7 +31,7 @@ fn main() {
     s[4] = f64of(0x7ff8000000000000); s[5] = f64of(1); s[6] = f64of(0x000fffffffffffff);
     s[7] = f64of(0x0010000000000000); s[8] = f64of(0x7fefffffffffffff); s[9] = 1.0; s[10] = -3.0; s[11] = 0.1;
     for (isize i = 0; i < 12; i += 1) { for (isize j = 0; j < 12; j += 1) { check(s[i], s[j]); } }
-    println(h as i64);
+    printf("%d\n", h as i64);
     Rand r(0x9e3779b97f4a7c15);
     h = 0;
     for (isize n = 0; n < 2000; n += 1) {
@@ -41,7 +41,7 @@ fn main() {
         check(gen(&r, 1900, 2046), gen(&r, 900, 1100));
         check(gen(&r, 0, 2), gen(&r, 0, 2));
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     h = 0;
     for (isize n = 0; n < 2000; n += 1) {
         u32 p = r.next() as u32;
@@ -53,7 +53,7 @@ fn main() {
         mix((p / q) as u64 + (p % q) as u64 * 3);
         mix((sp / sq) as u64 + (sp % sq) as u64 * 5);
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // subnormal results near a tie of their grid: a / b and c * b close to
     // (2k + 1) 2^-1075, which a 53-bit result rounds to (twice rounded
     // where the format underflows late, the 68881)
@@ -70,5 +70,5 @@ fn main() {
         f64 c = k / d * s1 * s2;
         mix(b64(c * d));
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

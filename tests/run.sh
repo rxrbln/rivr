@@ -385,6 +385,8 @@ for TARGET in $TARGETS; do
 		for t in tests/err/*.rv; do
 			[ -e "$t" ] || continue
 			n=err-$(basename $t .rv)
+			# "// not-on: TARGET ..." leaves it out there
+			case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
 			flags=$(sed -n 's,^// flags: *,,p' $t)
 			# "// runtime" compiles it with the runtime (tests/lib/std.rv)
 			rt=

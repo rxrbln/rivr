@@ -1,5 +1,5 @@
 // narrow: compile only (qemu-hppa returns -errno zero extended to narrow processes)
 fn main() {
-    println(write(99, "x", 1));
-    println(write(1, "ok\n", 3));
+    printf("%d\n", write(99, "x", 1));
+    printf("%d\n", write(1, "ok\n", 3));
 }

@@ -11,6 +11,6 @@ fn main() {
     buf[0] = 1;
     buf[69999] = 2;
     buf[35000] = 3;
-    println(touch(&buf[0], 70000));
-    println(*px + buf[69999] as i64);
+    printf("%d\n", touch(&buf[0], 70000));
+    printf("%d\n", *px + buf[69999] as i64);
 }

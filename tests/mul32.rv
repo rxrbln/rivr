@@ -20,7 +20,7 @@ fn main() {
         }
         h = h * 31 + mulk(v[i]) + mulkn(v[i] as i32) as u32;
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     u32 g = 0;
     Rand r(7);
     for (isize k = 0; k < 10000; k += 1) {
@@ -29,7 +29,7 @@ fn main() {
         g = g * 31 + wide(a, b) + mulu(a as u32, b as u32) * mulk(b as u32);
         g = g ^ muls((a >> 32) as i32, b as i32) as u32;
     }
-    println(g as i64);
+    printf("%d\n", g as i64);
     // the reference products of 64 bits, truncated
     u64 t = 0;
     Rand q(7);
@@ -39,5 +39,5 @@ fn main() {
         t = t * 31 + ((a & 0xffffffff) * (b & 0xffffffff) & 0xffffffff);
         if (t as u32 != 0) { t = t ^ (mulu(a as u32, b as u32) as u64 ^ ((a * b) & 0xffffffff)); }
     }
-    println(t as i64);
+    printf("%d\n", t as i64);
 }

@@ -42,16 +42,16 @@ fn main() {
         threshold(&o1[0], &c[o], 100, n);
         h = h * 7 + hash(&o1[0], n);
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // 2D: 37 x 23, 64 x 64 and 3 x 3
     blur3x3(&o1[0], &a[1], 37, 23);
-    println(hash(&o1[0], 37 * 23) as i64);
+    printf("%d\n", hash(&o1[0], 37 * 23) as i64);
     sobel(&o2[0], &a[1], 37, 23);
-    println(hash(&o2[0], 37 * 23) as i64);
+    printf("%d\n", hash(&o2[0], 37 * 23) as i64);
     blur3x3(&o1[0], &b[0], 64, 64);
     sobel(&o2[0], &b[0], 64, 64);
-    println((hash(&o1[0], 4096) * 3 + hash(&o2[0], 4096)) as i64);
+    printf("%d\n", (hash(&o1[0], 4096) * 3 + hash(&o2[0], 4096)) as i64);
     blur3x3(&o1[0], &c[0], 3, 3);
     sobel(&o2[0], &c[0], 3, 3);
-    println((hash(&o1[0], 9) * 3 + hash(&o2[0], 9)) as i64);
+    printf("%d\n", (hash(&o1[0], 9) * 3 + hash(&o2[0], 9)) as i64);
 }

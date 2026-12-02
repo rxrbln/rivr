@@ -24,16 +24,16 @@ fn main() {
     for (isize i = 0; i < 40; i += 1) { x[i] = (i as f64) * 0.25; y[i] = 1.0 + i as f64; k[i] = (i * i - 7) as i64; }
     y[40] = 3.0;
     for (isize n = 1; n <= 40; n += 13) {
-        println((dot(n, &x[0], &y[0]) * 1000.0) as i64);
-        println(isum(n, &k[0]));
+        printf("%d\n", (dot(n, &x[0], &y[0]) * 1000.0) as i64);
+        printf("%d\n", isum(n, &k[0]));
     }
-    println((dot(1, &x[1], &y[0]) * 1000.0) as i64);
-    println((dot(2, &x[1], &y[0]) * 1000.0) as i64);
+    printf("%d\n", (dot(1, &x[1], &y[0]) * 1000.0) as i64);
+    printf("%d\n", (dot(2, &x[1], &y[0]) * 1000.0) as i64);
     daxpy(40, 2.0, &x[0], &y[0]);
     // the overlapping form: y as both
     daxpy(39, 0.5, &y[0], &y[1]);
     shift(39, &y[0]);
     f64 h = 0.0;
     for (isize i = 0; i < 41; i += 1) { h = h * 1.0000001 + y[i]; }
-    println((h * 1000.0) as i64);
+    printf("%d\n", (h * 1000.0) as i64);
 }

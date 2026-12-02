@@ -38,9 +38,9 @@ fn main() {
     gb = 1;
     *u8 pb = &gb;
     *pb = 9;
-    println(s);
-    println(t);
-    println(o);
-    println(r1 * 100 + r2);
-    println(gb as i64);
+    printf("%d\n", s);
+    printf("%d\n", t);
+    printf("%d\n", o);
+    printf("%d\n", r1 * 100 + r2);
+    printf("%d\n", gb as i64);
 }

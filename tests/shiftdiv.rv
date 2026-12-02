@@ -7,7 +7,7 @@ fn main() {
         h = h * 31 + (x << s as u64) + (x >> s as u64) + ((n >> s) as u64);
         s += 7;
     }
-    print_u64(h); putc('\n');
+    printf("%u\n", h);
     i64 a = -1000003;
     i64 d = 1;
     i64 acc = 0;
@@ -17,17 +17,17 @@ fn main() {
         acc += (ua / d as u64) as i64 + (ua % d as u64) as i64;
         d += 3;
     }
-    println(acc);
+    printf("%d\n", acc);
     i32 k = -77;
     i32 m = 5;
-    println((k / m) as i64);
-    println((k % m) as i64);
+    printf("%d\n", (k / m) as i64);
+    printf("%d\n", (k % m) as i64);
     u8 b = 200;
     u8 c = 7;
-    println((b / c) as i64 * 1000 + (b % c) as i64);
+    printf("%d\n", (b / c) as i64 * 1000 + (b % c) as i64);
     u32 sh = 3;
     u8 bb = 0xff;
-    println((bb << sh as u8) as i64);
+    printf("%d\n", (bb << sh as u8) as i64);
     // word shifts by 64-bit amounts, as on 32-bit targets
     u32 r = 0x8765_4321;
     i64 t = 1;
@@ -36,5 +36,5 @@ fn main() {
         racc = racc * 3 + (r >> t | r << 32 - t) + (r >> 5) + (r << 9);
         t += 5;
     }
-    println(racc as i64);
+    printf("%d\n", racc as i64);
 }

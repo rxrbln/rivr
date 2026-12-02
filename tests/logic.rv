@@ -6,10 +6,10 @@ fn main() {
     putc('\n');
     const auto x = t(false, 'g') && t(true, 'h');
     const auto y = !x || t(false, 'i');
-    println(x as i64 * 10 + y as i64);
+    printf("%d\n", x as i64 * 10 + y as i64);
     i64 n = 0;
     isize i = 0;
     while i < 20 && n < 50 { n += i as i64; i += 1; }
-    println(n);
+    printf("%d\n", n);
     if i == 10 { print("ten"); } else if i == 11 { print("eleven"); } else { print("other"); }
 }

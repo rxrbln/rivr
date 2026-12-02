@@ -70,7 +70,7 @@ fn main() {
         h = h * 31 + bits32(sum32(n, &w[0])) as u64;
         h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
         h = h * 31 + hash_f64(&w2[0], 24);
-        if n == 7 || n == 19 { println(h as i64); }
+        if n == 7 || n == 19 { printf("%d\n", h as i64); }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

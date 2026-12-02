@@ -5,7 +5,7 @@ fn i64 sign(i64 x)
     if (x < 0) return -1;
     else if (x == 0) return 0;
     else return 1;
-fn put(i64 v) println(v);
+fn put(i64 v) printf("%d\n", v);
 
 fn main() {
     put(sq(12));

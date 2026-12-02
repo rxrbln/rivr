@@ -20,8 +20,8 @@ fn main() {
         x += i as i64;
         i += 1;
     }
-    println(a as i64);
-    println(b as i64);
-    printf_ln(c);
-    println(x * 100 + y);
+    printf("%d\n", a as i64);
+    printf("%d\n", b as i64);
+    printf("%f\n", c);
+    printf("%d\n", x * 100 + y);
 }

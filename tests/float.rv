@@ -38,47 +38,47 @@ fn f64 sum(*f64 p, isize n) {
 fn f64 id(f64 x) return x;
 
 fn main() {
-    printf_ln(1.5 + 2.25);
-    printf_ln(10.0 / 4.0);
-    printf_ln(1e10 * 3.0);
-    printf_ln(0.1 + 0.2);
-    printf_ln(-7.25 * 4);
-    print_f32(add32(0.1, 0.2)); putc('\n');
+    printf("%f\n", 1.5 + 2.25);
+    printf("%f\n", 10.0 / 4.0);
+    printf("%f\n", 1e10 * 3.0);
+    printf("%f\n", 0.1 + 0.2);
+    printf("%f\n", -7.25 * 4);
+    printf("%f\n", add32(0.1, 0.2));
     f32 big = 16777216.0;
-    print_f32(add32(big, 1.0)); putc('\n');
+    printf("%f\n", add32(big, 1.0));
 
     f64 nan = div(0.0, 0.0);
     f64 one = id(1.0);
-    println((nan == nan) as i64);
-    println((nan != nan) as i64);
-    println((nan < one) as i64 + (nan <= one) as i64 + (nan > one) as i64 + (nan >= one) as i64);
-    println((one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 + (one >= 2.0) as i64 * 1000);
-    printf_ln(nan);
-    printf_ln(div(1.0, 0.0));
-    printf_ln(div(-1.0, 0.0));
+    printf("%d\n", (nan == nan) as i64);
+    printf("%d\n", (nan != nan) as i64);
+    printf("%d\n", (nan < one) as i64 + (nan <= one) as i64 + (nan > one) as i64 + (nan >= one) as i64);
+    printf("%d\n", (one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 + (one >= 2.0) as i64 * 1000);
+    printf("%f\n", nan);
+    printf("%f\n", div(1.0, 0.0));
+    printf("%f\n", div(-1.0, 0.0));
 
-    println(trunc(3.9));
-    println(trunc(-3.9));
-    print_u64(utrunc(1e19)); putc('\n');
-    print_u64(utrunc(12345.75)); putc('\n');
-    printf_ln(ufloat(0x8000_0000_0000_0001));
-    printf_ln(ufloat(12345));
-    printf_ln(sfloat(-9007199254740993));
-    println(trunc32(-2.75) as i64);
-    printf_ln(widen(0.1));
-    printf_ln(narrow(1.0 / 3.0) as f64);
+    printf("%d\n", trunc(3.9));
+    printf("%d\n", trunc(-3.9));
+    printf("%u\n", utrunc(1e19));
+    printf("%u\n", utrunc(12345.75));
+    printf("%f\n", ufloat(0x8000_0000_0000_0001));
+    printf("%f\n", ufloat(12345));
+    printf("%f\n", sfloat(-9007199254740993));
+    printf("%d\n", trunc32(-2.75) as i64);
+    printf("%f\n", widen(0.1));
+    printf("%f\n", narrow(1.0 / 3.0) as f64);
 
-    printf_ln(pow(1.5, 10));
-    printf_ln(sqrt(2.0));
-    printf_ln(mix(1, 0.5, 2, 1.5, 3, 2.5, 4, 3.5, 5, 4.5, 6, 5.5, 7, 6.5, 8, 7.5, 9, 8.5, 10, 9.5));
+    printf("%f\n", pow(1.5, 10));
+    printf("%f\n", sqrt(2.0));
+    printf("%f\n", mix(1, 0.5, 2, 1.5, 3, 2.5, 4, 3.5, 5, 4.5, 6, 5.5, 7, 6.5, 8, 7.5, 9, 8.5, 10, 9.5));
 
     [8]f64 arr;
     isize i = 0;
     while (i < 8) { arr[i] = i as f64 * 1.25; i += 1; }
-    printf_ln(sum(&arr[0], 8));
+    printf("%f\n", sum(&arr[0], 8));
     [4]f32 a32;
     a32[0] = 1.5; a32[1] = 2.5; a32[2] = -0.25; a32[3] = 100.125;
-    print_f32(a32[0] + a32[1] + a32[2] + a32[3]); putc('\n');
+    printf("%f\n", a32[0] + a32[1] + a32[2] + a32[3]);
 
     // many floats live across calls
     f64 x0 = id(1.0); f64 x1 = id(2.0); f64 x2 = id(3.0); f64 x3 = id(4.0); f64 x4 = id(5.0);
@@ -92,12 +92,12 @@ fn main() {
         y0 *= 2.0; y9 -= 1.0;
         k += 1;
     }
-    printf_ln(x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9);
-    printf_ln(y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7 + y8 + y9);
+    printf("%f\n", x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9);
+    printf("%f\n", y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7 + y8 + y9);
 
     f32 acc = 0.0;
     isize j = 0;
     while (j < 10) { acc += 0.1; j += 1; }
-    print_f32(acc); putc('\n');
-    println((acc == 1.0) as i64);
+    printf("%f\n", acc);
+    printf("%d\n", (acc == 1.0) as i64);
 }

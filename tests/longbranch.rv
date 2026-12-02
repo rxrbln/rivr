@@ -704,5 +704,5 @@ fn main() {
         if a > 1000000000 { a = 0; } a += 700;
         i += 1;
     }
-    println(a);
+    printf("%d\n", a);
 }

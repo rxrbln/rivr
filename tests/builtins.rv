@@ -19,7 +19,7 @@ fn main() {
     d[10] = 1e300; d[11] = 3.0; d[12] = 0.1; d[13] = 123456.789; d[14] = 1.0000000000000002; d[15] = 4.5e-310;
     isize i;
     for (i = 0; i < 16; i += 1) {
-        println(b64(sqrt(d[i])) as i64);
+        printf("%d\n", b64(sqrt(d[i])) as i64);
         f32 s = d[i] as f32;
         mix(b32(sqrt(s)) as u64);
         mix(b64(abs(d[i])));
@@ -29,11 +29,11 @@ fn main() {
             mix((b32(min(s, d[j] as f32)) + b32(max(s, d[j] as f32)) * 3) as u64);
         }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // fma: the single rounding, special values, and a sweep
     f64 e = f64of(0x3e10000000000000);
-    println(b64(fma(1.0 + e, 1.0 - e, -1.0)) as i64);
-    println(b64((1.0 + e) * (1.0 - e) - 1.0) as i64);
+    printf("%d\n", b64(fma(1.0 + e, 1.0 - e, -1.0)) as i64);
+    printf("%d\n", b64((1.0 + e) * (1.0 - e) - 1.0) as i64);
     h = 0;
     for (i = 0; i < 16; i += 1) {
         for (isize j = 0; j < 16; j += 1) { mix(b64(fma(d[i], d[j], d[(i + j) % 16]))); mix(b32(fma(d[i] as f32, d[j] as f32, 0.5)) as u64); }
@@ -49,14 +49,14 @@ fn main() {
         mix(b64(fma(a, b, c)));
         mix(b32(fma(a as f32, b as f32, c as f32)) as u64);
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // integers
     i8 m8 = -128;
-    println(abs(m8) as i64 + abs(-5) * 1000 + abs(i64_min()) % 1000000);
-    println(min(3, -7) + max(3, -7) * 100 + min(200 as u8, 100 as u8) as i64 * 10000);
+    printf("%d\n", abs(m8) as i64 + abs(-5) * 1000 + abs(i64_min()) % 1000000);
+    printf("%d\n", min(3, -7) + max(3, -7) * 100 + min(200 as u8, 100 as u8) as i64 * 10000);
     u64 ua = 0xffffffffffffffff;
-    println((min(ua, 5) + max(ua, 5)) as i64);
+    printf("%d\n", (min(ua, 5) + max(ua, 5)) as i64);
     i32 n32 = -2147483647 - 1;
-    println(abs(n32) as i64 + min(n32, 0) as i64 + max(-1, n32) as i64);
+    printf("%d\n", abs(n32) as i64 + min(n32, 0) as i64 + max(-1, n32) as i64);
 }
 fn i64 i64_min() { -9223372036854775807 - 1 }

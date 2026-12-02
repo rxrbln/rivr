@@ -11,18 +11,18 @@ fn add(*Acc a, i64 v) { a.n += v; a.tag[1] = a.n as u8; }
 fn bump() { counter += 1; seed = seed * 1103515245 + 12345; }
 fn main() {
     bump(); bump(); bump();
-    println(counter);
-    println(seed as i64);
-    println(K[1] as i64 + K[3] as i64);
-    printf_ln(scale * 2.0);
+    printf("%d\n", counter);
+    printf("%d\n", seed as i64);
+    printf("%d\n", K[1] as i64 + K[3] as i64);
+    printf("%f\n", scale * 2.0);
     hist[2] = 7;
-    println(hist[0] as i64 * 100 + hist[1] as i64 * 10 + hist[2] as i64);
+    printf("%d\n", hist[0] as i64 * 100 + hist[1] as i64 * 10 + hist[2] as i64);
     [5]u8 loc = [1, 2, 3];
-    println(loc[2] as i64 * 10 + loc[4] as i64);
+    printf("%d\n", loc[2] as i64 * 10 + loc[4] as i64);
     add(&acc, 40);
     add(&acc, 2);
-    println(acc.n + acc.tag[1] as i64 * 1000);
+    printf("%d\n", acc.n + acc.tag[1] as i64 * 1000);
     *i64 p = &counter;
     *p *= 7;
-    println(counter);
+    printf("%d\n", counter);
 }

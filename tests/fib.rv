@@ -8,8 +8,8 @@ fn u64 fact(u64 n) {
 }
 fn main() {
     isize i = 0;
-    while i <= 20 { print_i64(fib(i as i64)); putc(' '); i += 1; }
+    while i <= 20 { printf("%d ", fib(i as i64)); i += 1; }
     putc('\n');
-    print_u64(fact(20)); putc('\n');
-    print_u64(fact(21)); putc('\n');
+    printf("%u\n", fact(20));
+    printf("%u\n", fact(21));
 }

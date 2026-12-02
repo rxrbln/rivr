@@ -13,7 +13,7 @@ fn main() {
     u64 h = 0;
     isize i;
     for (i = 0; i < 24; i += 1) {
-        println(bits(rv_sin(x[i])) as i64);
+        printf("%d\n", bits(rv_sin(x[i])) as i64);
         h = h * 31 + bits(rv_cos(x[i]));
     }
     // a sweep over [-50, 50] and over 2^k * pi/2 neighbours
@@ -22,5 +22,5 @@ fn main() {
         f64 v = i as f64 * 1.5707963267948966;
         h = h * 31 + bits(rv_sin(v)) + bits(rv_cos(v)) * 3;
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

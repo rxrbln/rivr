@@ -39,8 +39,8 @@ fn i64 fields(*u8 text) {
     sum * 1000 + count + (w as i64)
 }
 fn i64 main() {
-    println(words("the Quick brown FOX 42 jumps, over the lazy dog 7 times"));
-    println(fields("ab,CD,12,x y,Z9,,end"));
-    println(total);
+    printf("%d\n", words("the Quick brown FOX 42 jumps, over the lazy dog 7 times"));
+    printf("%d\n", fields("ab,CD,12,x y,Z9,,end"));
+    printf("%d\n", total);
     0
 }

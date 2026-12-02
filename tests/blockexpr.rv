@@ -27,21 +27,21 @@ fn u64 big(bool b) { if (b) 0x1_0000_0001 else 7 }
 fn main() {
     const i64 r = 60;
     const i64 len = if r < 56 { 64 } else 128;
-    println(len);
-    println(sq(12) + absv(-5) + absv(6));
-    println(sign(-3) * 100 + sign(0) * 10 + sign(8));
-    println(low(0x1234, true) as i64 + low(0x1234, false) as i64);
-    printf_ln(half(3.0));
-    println(early(5) + early(500));
-    println(clamp(3) + clamp(30));
-    println(loop_sum(10));
-    println((big(true) >> 32) as i64 + big(false) as i64);
+    printf("%d\n", len);
+    printf("%d\n", sq(12) + absv(-5) + absv(6));
+    printf("%d\n", sign(-3) * 100 + sign(0) * 10 + sign(8));
+    printf("%d\n", low(0x1234, true) as i64 + low(0x1234, false) as i64);
+    printf("%f\n", half(3.0));
+    printf("%d\n", early(5) + early(500));
+    printf("%d\n", clamp(3) + clamp(30));
+    printf("%d\n", loop_sum(10));
+    printf("%d\n", (big(true) >> 32) as i64 + big(false) as i64);
     const i64 t = {
         i64 a = 6;
         a * 7
     };
-    println(t);
-    println(if r > 0 { 1 } else { 2 } + 10);
+    printf("%d\n", t);
+    printf("%d\n", if r > 0 { 1 } else { 2 } + 10);
     const f32 q = if r > 0 { 1.5 } else 2;
-    print_f32(q); putc('\n');
+    printf("%f\n", q);
 }

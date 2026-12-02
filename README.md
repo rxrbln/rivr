@@ -91,7 +91,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 47200 lines of C++, with 14 backend
+The bootstrap compiler is about 48400 lines of C++, with 14 backend
 families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
 
@@ -1166,8 +1166,7 @@ Working end to end on all targets:
   byte order (no libc). The
   runtime in `tests/lib/std.rv` is written in rivr: printing (`print`, a
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
-  `snprintf`, see "Formatted output"; `print_i64`, `println`,
-  `print_f64`) on `std.io`
+  `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
@@ -4719,7 +4718,27 @@ fn i64 main() {
   small formatters (`Sink.int_`, `Sink.str`, `Sink.float_`, out of line),
   so only those of the printed kinds are linked (no float code without a
   float). At `-O1` the parsing folds too, longer literal text is copied by
-  a loop; at `-O0` the instance parses its format at run time.
+  a loop; at `-O0` the instance parses its format at run time. On the
+  16-bit avr the folding is not complete yet (the format is parsed at run
+  time, without the compile-time checks; `tests/err/printf.rv` is not run
+  there), and its tests whose code passes 64 KB are left out under qemu
+  (their formats lie in the data image above it, see the AVR backend). The former
+  helpers are gone, every test prints with printf: `println(x)` is
+  `printf("%d\n", x)`, `print_i64` `%d`, `print_u64` `%u`, `print_f64` and
+  `print_f32` `%f`, `printf_ln(x)` `printf("%f\n", x)` (a following
+  `putc(' ')` or `putc('\n')` joins the format); `print_hex` of
+  `lib/testing.rv` prints `%02x` per byte. The outputs stay byte for byte
+  but one: `print_f64` printed `big` from 2^64 on, `%f` the number
+  (`tests/float32.expect`); its rounding (half up, from the scaled
+  fraction) differs from `%f`'s exact one only where no test prints. A u64
+  literal beyond `i64` needs its type, `printf<u64>("%u\n", 0xffff_ffff_ffff_ffff
+  / 3)`, as a literal in a pack takes its default type. Each printf of a
+  literal format costs code at its call: about 220 bytes for
+  `printf("%d\n", x)` on x86-64 (the Sink's setup, the call of
+  `Sink.int_`, the text's store behind its room check, the write), where
+  `println(x)` was a call; the test programs' code grows from 462 to 740 KB
+  (x86-64; AArch64 443 to 669 KB, RISC-V 64 344 to 546 KB), with about
+  1.5 KB of formatters per program that prints an integer.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`

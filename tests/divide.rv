@@ -70,7 +70,7 @@ fn main() {
             }
         }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // random operands of random lengths and divisors near powers of two
     for (isize k = 0; k < 20000; k += 1) {
         u64 n = rnd() >> (rnd() & 63);
@@ -85,6 +85,6 @@ fn main() {
         ucheck32(n as u32, d32);
         if !(sn as i32 == -2147483647 - 1 && d32 as i32 == -1) { scheck32(sn as i32, d32 as i32); }
     }
-    println(h as i64);
-    println(bad);
+    printf("%d\n", h as i64);
+    printf("%d\n", bad);
 }

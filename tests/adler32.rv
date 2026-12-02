@@ -10,7 +10,7 @@ import lib.testing;
 fn both(*u8 p, isize n) {
     u32 x = adler32_bytes(1, p, n);
     if adler32_sums(1, p, n) != x { print("forms differ"); exit(1); }
-    println(x as i64);
+    printf("%d\n", x as i64);
 }
 
 fn main() {
@@ -31,7 +31,7 @@ fn main() {
         if adler32_sums(1, &data[n % 7], n) != x { print("forms differ"); exit(1); }
         h = h * 31 + x as u64;
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // continued over pieces of 1 to 997 bytes
     u32 x = 1;
     u32 y = 1;
@@ -45,5 +45,5 @@ fn main() {
         k = k * 7 % 997 + 1;
     }
     if x != y { print("forms differ"); exit(1); }
-    println(x as i64);
+    printf("%d\n", x as i64);
 }

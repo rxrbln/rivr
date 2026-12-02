@@ -18,7 +18,7 @@ fn hash() {
     nres = 0;
 }
 fn mix32(u32 x) { mix(x as u64); }
-fn done() { hash(); println((h >> 1) as i64); h = 0; }
+fn done() { hash(); printf("%d\n", (h >> 1) as i64); h = 0; }
 
 fn i64 sel(i64 x) {
     switch x {
@@ -93,9 +93,9 @@ fn main() {
     }
     mix(sel(0x100000000) as u64); mix(sel(5) as u64); mix(sel32(0x10000) as u64); mix(sel32(3) as u64);
     done();
-    println(many(1, 2, -3, 4, 5, -6, 7, 8, 9));
-    println(many(0x100000000, 255, 0x7fffffff, -1, 65535, 3, -2147483647 - 1, 1, -7));
+    printf("%d\n", many(1, 2, -3, 4, 5, -6, 7, 8, 9));
+    printf("%d\n", many(0x100000000, 255, 0x7fffffff, -1, 65535, 3, -2147483647 - 1, 1, -7));
     Two t = two(-5, 0x100000000);
-    println(t.a as i64);
-    println(t.b);
+    printf("%d\n", t.a as i64);
+    printf("%d\n", t.b);
 }

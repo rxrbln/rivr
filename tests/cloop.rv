@@ -53,22 +53,22 @@ fn i64 once64(i64 a, i64 n) {
     k
 }
 fn main() {
-    println(sum32(0, 100));
-    println(sum32(-50, 50));
-    println(sum32(10, 10));
-    println(sum32(10, 3));
-    println(sum32(-2147483647, -2147483600));
-    println(sum32(2147483600, 2147483647));
-    println(sumu32(0, 300));
-    println(sumu32(4294967000, 4294967295));
-    println(sumu32(5, 2));
-    println(sum64(-1000, 1000));
-    println(sum64(7, 7));
-    println(once32(5, 9, 1000));
-    println(once32(9, 5, 1000));
+    printf("%d\n", sum32(0, 100));
+    printf("%d\n", sum32(-50, 50));
+    printf("%d\n", sum32(10, 10));
+    printf("%d\n", sum32(10, 3));
+    printf("%d\n", sum32(-2147483647, -2147483600));
+    printf("%d\n", sum32(2147483600, 2147483647));
+    printf("%d\n", sumu32(0, 300));
+    printf("%d\n", sumu32(4294967000, 4294967295));
+    printf("%d\n", sumu32(5, 2));
+    printf("%d\n", sum64(-1000, 1000));
+    printf("%d\n", sum64(7, 7));
+    printf("%d\n", once32(5, 9, 1000));
+    printf("%d\n", once32(9, 5, 1000));
     // i + 1 wraps to the minimum, below n: it goes on (to the limit)
-    println(once32(2147483647, 5, 1000));
-    println(onceu32(4294967295, 5, 1000));
-    println(once64(9223372036854775806, 9223372036854775807));
-    println(once64(3, 1));
+    printf("%d\n", once32(2147483647, 5, 1000));
+    printf("%d\n", onceu32(4294967295, 5, 1000));
+    printf("%d\n", once64(9223372036854775806, 9223372036854775807));
+    printf("%d\n", once64(3, 1));
 }

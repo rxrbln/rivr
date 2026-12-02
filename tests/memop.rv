@@ -105,25 +105,25 @@ fn main() {
         h = h * 31 + bits(floats(&f[0], &f32s[0], (k as f64) * 0.5 - 1.0, k));
         h = h * 31 + bits(floats(&gf[0], &gf32[0], 2.0 - (k as f64), k + 1));
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     i64 s = 9;
-    println(aliased(&s, &s));
+    printf("%d\n", aliased(&s, &s));
     i64 t = 9;
-    println(aliased(&s, &t));
+    printf("%d\n", aliased(&s, &t));
     g = 40;
-    println(called(2));
-    println(g);
-    println(vol(6));
+    printf("%d\n", called(2));
+    printf("%d\n", g);
+    printf("%d\n", vol(6));
     for (isize k = 0; k < 3; k += 1) {
         update(&a[0], &a32[0], &gh[0], &gb[0], k, k as i64 * 1000 - 999);
         update(&ga[0], &ga32[0], &gh[4], &gb[4], k + 4, 77 - k as i64);
     }
-    println(hash<i64>(&a[0], 16) as i64);
-    println(hash<i32>(&a32[0], 16) as i64);
-    println(hash<i64>(&ga[0], 16) as i64);
-    println(hash<i32>(&ga32[0], 16) as i64);
-    println(hash<i16>(&gh[0], 16) as i64);
-    println(hash<u8>(&gb[0], 16) as i64);
-    println(g);
-    println(g32 as i64);
+    printf("%d\n", hash<i64>(&a[0], 16) as i64);
+    printf("%d\n", hash<i32>(&a32[0], 16) as i64);
+    printf("%d\n", hash<i64>(&ga[0], 16) as i64);
+    printf("%d\n", hash<i32>(&ga32[0], 16) as i64);
+    printf("%d\n", hash<i16>(&gh[0], 16) as i64);
+    printf("%d\n", hash<u8>(&gb[0], 16) as i64);
+    printf("%d\n", g);
+    printf("%d\n", g32 as i64);
 }

@@ -9,14 +9,14 @@ struct Mine { i64 x; i64 y; }
 fn main() {
     Ring<i64> r;
     for (isize i = 1; i <= 6; i += 1) { r.put(i as i64 * 10); }
-    println(r.at(0) + r.at(1));
-    println(thrice<i64>(5));
-    println(twice<i64>(5));
-    println(thrice<i32>(7) as i64);
+    printf("%d\n", r.at(0) + r.at(1));
+    printf("%d\n", thrice<i64>(5));
+    printf("%d\n", twice<i64>(5));
+    printf("%d\n", thrice<i32>(7) as i64);
     Ring<Mine> m;
     Mine e;
     e.x = 3;
     e.y = 4;
     m.put(e);
-    println(m.at(0).x * m.at(0).y);
+    printf("%d\n", m.at(0).x * m.at(0).y);
 }

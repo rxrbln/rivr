@@ -35,8 +35,8 @@ fn u64 indexed(*u8 p, *u16 q, *i16 r, *u32 w, *f32 f, *f64 d, isize k) {
 fn main() {
     sb = -5; ub = 250; sh = -30000; uh = 60000; sw = -2000000000; uw = 4000000000;
     dw = -7000000000000; fs = 1.5; fd = -2.25;
-    println(sb as i64 + ub as i64 + sh as i64 + uh as i64 + sw as i64 + uw as i64 + dw);
-    println(bits(fd) as i64 + bits32(fs) as i64);
+    printf("%d\n", sb as i64 + ub as i64 + sh as i64 + uh as i64 + sw as i64 + uw as i64 + dw);
+    printf("%d\n", bits(fd) as i64 + bits32(fs) as i64);
     for (isize i = 0; i < 20000; i += 1) { big[i] = (i as i64 * 2654435761) as u32; half[i] = (i * 40503) as u16; }
     for (isize i = 0; i < 40000; i += 1) { bytes[i] = (i * 7) as u8; }
     for (isize i = 0; i < 8000; i += 1) { dbl[i] = i as f64 * 0.5; }
@@ -50,7 +50,7 @@ fn main() {
     h = h * 31 + half[16383] as u64 + half[16384] as u64;
     h = h * 31 + bytes[32767] as u64 + bytes[32768] as u64 + bytes[32769] as u64;
     h = h * 31 + bits(dbl[4095]) + bits(dbl[4096]);
-    println(h as i64);
+    printf("%d\n", h as i64);
     [32]u8 p;
     [32]u16 q;
     [32]i16 r;
@@ -61,6 +61,6 @@ fn main() {
         p[i] = (i * 37) as u8; q[i] = (i * 3001) as u16; r[i] = (i * -1001) as i16; w[i] = (i * 123456789) as u32;
         f[i] = i as f32 * 0.25; d[i] = i as f64 * -1.75;
     }
-    println(indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 5) as i64);
-    println(indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 11) as i64);
+    printf("%d\n", indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 5) as i64);
+    printf("%d\n", indexed(&p[0], &q[0], &r[0], &w[0], &f[0], &d[0], 11) as i64);
 }

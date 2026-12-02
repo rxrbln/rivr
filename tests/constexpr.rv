@@ -28,11 +28,11 @@ fn i64(i64) op = thrice;
 i64 last = 5;
 
 fn main() {
-    println(N + Size.Small as i64 * 100 + Size.Big as i64 * 10000);
-    println(MASK as i64 + WRAP as i64 + NEG as i64);
-    println((HALF * 4.0) as i64 + (THIRD * 3.0 == 1.0) as i64 * 10 + TRUNC as i64 * 100 + BIG as i64 * 1000);
-    println(tab[0] + tab[1] * 100 + tab[2] * 10000);
-    println(tab[3]);
+    printf("%d\n", N + Size.Small as i64 * 100 + Size.Big as i64 * 10000);
+    printf("%d\n", MASK as i64 + WRAP as i64 + NEG as i64);
+    printf("%d\n", (HALF * 4.0) as i64 + (THIRD * 3.0 == 1.0) as i64 * 10 + TRUNC as i64 * 100 + BIG as i64 * 1000);
+    printf("%d\n", tab[0] + tab[1] * 100 + tab[2] * 10000);
+    printf("%d\n", tab[3]);
     *pc += 1;
     i64 s = 0;
     switch counter {
@@ -40,9 +40,9 @@ fn main() {
         case N - 24: s = 2;
         default: s = 3;
     }
-    println(s + *pt * 10);
+    printf("%d\n", s + *pt * 10);
     *pb = 9;
-    println(pair.b + names[1][1] as i64 * 10 + names[0][2] as i64 * 10000);
-    println(ops[0](5) + ops[1](5) * 100 + op(7) * 10000);
-    println((self == &self as *u8) as i64 + *later * 10);
+    printf("%d\n", pair.b + names[1][1] as i64 * 10 + names[0][2] as i64 * 10000);
+    printf("%d\n", ops[0](5) + ops[1](5) * 100 + op(7) * 10000);
+    printf("%d\n", (self == &self as *u8) as i64 + *later * 10);
 }

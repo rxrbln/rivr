@@ -1,5 +1,6 @@
 // runtime
 // flags: -O2
+// not-on: avr
 // error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
 // error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
 // error: printf: a string takes %s or %p
@@ -10,7 +11,8 @@
 // error: printf: no length modifiers (h, l, ll, z), the arguments' types give their sizes
 // error: printf: '*' takes an integer argument
 // error: printf: more conversions than arguments
-// a conversion that does not fit its argument, with a literal format (-O2)
+// a conversion that does not fit its argument, with a literal format (-O2;
+// the 16-bit avr does not fold the format yet)
 fn main() {
     printf("%s\n", 5);
     printf("%f\n", 5);

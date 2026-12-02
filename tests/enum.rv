@@ -22,17 +22,17 @@ fn main() {
     isize i = 0;
     while i < 4 { put(name(c)); putc(' '); c = next(c); i += 1; }
     putc('\n');
-    println(Mode.Auto as i64 + Mode.Max as i64);
-    println(Big.Neg as i64);
-    println((Big.Huge as i64 > 0) as i64);
+    printf("%d\n", Mode.Auto as i64 + Mode.Max as i64);
+    printf("%d\n", Big.Neg as i64);
+    printf("%d\n", (Big.Huge as i64 > 0) as i64);
     Pixel p;
     p.m = Mode.On;
-    println((p.c == Color.Red) as i64 * 10 + (p.m > Mode.Off) as i64);
-    println(palette[0] as i64 * 100 + palette[1] as i64 * 10 + palette[2] as i64);
+    printf("%d\n", (p.c == Color.Red) as i64 * 10 + (p.m > Mode.Off) as i64);
+    printf("%d\n", palette[0] as i64 * 100 + palette[1] as i64 * 10 + palette[2] as i64);
     // the C sizes of the base types
     [2]Pixel ps;
     *u8 a = (&ps[0]) as *u8;
     isize k = 0;
     while &a[k] != (&ps[1]) as *u8 { k += 1; }
-    println(k as i64);
+    printf("%d\n", k as i64);
 }

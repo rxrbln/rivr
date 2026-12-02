@@ -143,6 +143,6 @@ fn main() {
         if k31i(x as i32) != mix(mix(mix(mix(mix(0, s31), rclr(y, p31)), i31), rbit(y, p31)), rbit(y, p31)) { bad += 1; }
         h = mix(h, consts(x));
     }
-    println(bad);
-    println(h as i64);
+    printf("%d\n", bad);
+    printf("%d\n", h as i64);
 }

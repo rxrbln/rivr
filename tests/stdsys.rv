@@ -6,30 +6,30 @@
 // -EINVAL)
 fn main() {
     [4]u8 b;
-    println(read(-1, &b[0], 4));
-    println(write(-1, &b[0], 4));
-    println(write(1, "ok\n", 3));
+    printf("%d\n", read(-1, &b[0], 4));
+    printf("%d\n", write(-1, &b[0], 4));
+    printf("%d\n", write(1, "ok\n", 3));
     i64 z = open("/dev/zero", O_RDONLY, 0);
     b[2] = 7;
-    println(if z >= 0 { read(z, &b[0], 4) + b[2] as i64 } else z);
-    println(close(z));
-    println(close(z));
+    printf("%d\n", if z >= 0 { read(z, &b[0], 4) + b[2] as i64 } else z);
+    printf("%d\n", close(z));
+    printf("%d\n", close(z));
     i64 d = open("/dev/null", O_WRONLY | O_APPEND, 0);
-    println(write(d, "abc", 3));
-    println(close(d));
-    println(open("/nonexistent/rivr", O_RDONLY, 0));
+    printf("%d\n", write(d, "abc", 3));
+    printf("%d\n", close(d));
+    printf("%d\n", open("/nonexistent/rivr", O_RDONLY, 0));
     *u8 p = alloc(100000);
     for (isize i = 0; i < 100000; i += 1) { p[i] = (i * 7) as u8; }
     i64 s = 0;
     for (isize i = 0; i < 100000; i += 1) { s += p[i] as i64; }
-    println(s);
-    println(((p as usize) & 15) as i64);
+    printf("%d\n", s);
+    printf("%d\n", ((p as usize) & 15) as i64);
     free(p);
     free(null);
-    println(if alloc(-1) == null { 1 } else 0);
+    printf("%d\n", if alloc(-1) == null { 1 } else 0);
     *u8 q = map(8192, PROT_READ | PROT_WRITE);
     q[8191] = 1;
-    println(protect(q, 4096, PROT_READ));
-    println(unmap(&q[1], 4096));
-    println(unmap(q, 8192));
+    printf("%d\n", protect(q, 4096, PROT_READ));
+    printf("%d\n", unmap(&q[1], 4096));
+    printf("%d\n", unmap(q, 8192));
 }

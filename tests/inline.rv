@@ -54,12 +54,12 @@ fn main() {
         count();
         i += 1;
     }
-    println(r);
-    println(sum_to(100) + sum_to(10));
-    println(via_slot(5));
-    println(fact(10));
-    println(odd(7) as i64 * 10 + even(7) as i64);
-    println(calls);
-    println(mix(1) & 0xffffff);
-    println(mix(12345) & 0xffffff);
+    printf("%d\n", r);
+    printf("%d\n", sum_to(100) + sum_to(10));
+    printf("%d\n", via_slot(5));
+    printf("%d\n", fact(10));
+    printf("%d\n", odd(7) as i64 * 10 + even(7) as i64);
+    printf("%d\n", calls);
+    printf("%d\n", mix(1) & 0xffffff);
+    printf("%d\n", mix(12345) & 0xffffff);
 }

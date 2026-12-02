@@ -44,12 +44,12 @@ fn main() {
     // misaligned offsets
     isize o = 1;
     while o < 4 {
-        print_u64(be32(&b[o]) as u64); putc(' ');
-        print_u64(le32(&b[o]) as u64); putc(' ');
-        print_u64(be16(&b[o]) as u64); putc(' ');
-        print_u64(le16(&b[o]) as u64); putc(' ');
-        print_u64(be64(&b[o])); putc(' ');
-        print_u64(le64(&b[o])); putc('\n');
+        printf("%u ", be32(&b[o]) as u64);
+        printf("%u ", le32(&b[o]) as u64);
+        printf("%u ", be16(&b[o]) as u64);
+        printf("%u ", le16(&b[o]) as u64);
+        printf("%u ", be64(&b[o]));
+        printf("%u\n", le64(&b[o]));
         o += 1;
     }
     [24]u8 s;
@@ -59,8 +59,8 @@ fn main() {
     put_le16(&s[17], 0xbeef);
     put_be16(&s[19], 0xbeef);
     print_hex(&s[0], 24);
-    println(gap(&b[2]) as i64);
-    println(wrong(&b[2]) as i64);
-    println(between(&s[0], &s[3]) as i64);
-    println(between(&s[4], &s[5]) as i64);
+    printf("%d\n", gap(&b[2]) as i64);
+    printf("%d\n", wrong(&b[2]) as i64);
+    printf("%d\n", between(&s[0], &s[3]) as i64);
+    printf("%d\n", between(&s[4], &s[5]) as i64);
 }

@@ -49,8 +49,8 @@ fn isize fill(isize max) {
 
 fn main() {
     isize n = fill(2000);
-    println(n as i64);
-    println(utf8_valid(&text[0], n) as i64);
+    printf("%d\n", n as i64);
+    printf("%d\n", utf8_valid(&text[0], n) as i64);
     [16]isize len;
     len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
     len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
@@ -72,21 +72,21 @@ fn main() {
             h = h * 7 + utf8_valid(&text[0], m) as u64;
         }
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
     // the errors at a position past several vectors of ASCII
     for (isize i = 0; i < 300; i += 1) { work[i] = 0x41; }
     work[200] = 0xc0; work[201] = 0x80;
-    println(utf8_valid(&work[0], 300) as i64);
+    printf("%d\n", utf8_valid(&work[0], 300) as i64);
     work[200] = 0xed; work[201] = 0xa0; work[202] = 0x80;
-    println(utf8_valid(&work[0], 300) as i64);
+    printf("%d\n", utf8_valid(&work[0], 300) as i64);
     work[200] = 0xf4; work[201] = 0x90; work[202] = 0x80; work[203] = 0x80;
-    println(utf8_valid(&work[0], 300) as i64);
+    printf("%d\n", utf8_valid(&work[0], 300) as i64);
     work[200] = 0x80;
-    println(utf8_valid(&work[0], 300) as i64);
+    printf("%d\n", utf8_valid(&work[0], 300) as i64);
     work[200] = 0xe2; work[201] = 0x82;
-    println(utf8_valid(&work[0], 202) as i64);
+    printf("%d\n", utf8_valid(&work[0], 202) as i64);
     // the largest code points of each length are valid
     work[200] = 0xdf; work[201] = 0xbf; work[202] = 0xef; work[203] = 0xbf; work[204] = 0xbf;
     work[205] = 0xf4; work[206] = 0x8f; work[207] = 0xbf; work[208] = 0xbf;
-    println(utf8_valid(&work[0], 300) as i64);
+    printf("%d\n", utf8_valid(&work[0], 300) as i64);
 }

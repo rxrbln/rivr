@@ -45,18 +45,18 @@ fn i64 sums(*i64 p, isize n) {
 
 fn main() {
     [7]f64 x = [1.5, -2.0, 9.25, 3.0, 9.25, 0.5, 8.0];
-    println(maxAt(&x[0], 7));
-    println(maxAt(&x[0], 2));
-    println(maxAt(&x[0], 1));
-    println(maxAt(&x[0], 0));
+    printf("%d\n", maxAt(&x[0], 7));
+    printf("%d\n", maxAt(&x[0], 2));
+    printf("%d\n", maxAt(&x[0], 1));
+    printf("%d\n", maxAt(&x[0], 0));
     Node c; c.v = 5; c.next = null;
     Node b; b.v = 7; b.next = &c;
     Node a; a.v = 11; a.next = &b;
-    println(walk(&a, 5));
-    println(walk(&a, 99));
-    println(walk(null, 1));
+    printf("%d\n", walk(&a, 5));
+    printf("%d\n", walk(&a, 99));
+    printf("%d\n", walk(null, 1));
     [6]i64 w = [3, -4, 8, 1, -2, 6];
-    println(get(&w[0], 2));
-    println(get(null, 1000000));
-    println(sums(&w[0], 6));
+    printf("%d\n", get(&w[0], 2));
+    printf("%d\n", get(null, 1000000));
+    printf("%d\n", sums(&w[0], 6));
 }

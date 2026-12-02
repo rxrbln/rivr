@@ -19,7 +19,7 @@ fn main() {
             mix(sdiv(v[i] as i32, v[j] as i32) as u32); mix(srem(v[i] as i32, v[j] as i32) as u32);
             mix(udiv(v[i], v[j])); mix(urem(v[i], v[j]));
         }
-        println(h as i64);
+        printf("%d\n", h as i64);
     }
     Rand r(11);
     for (isize k = 0; k < 20000; k += 1) {
@@ -30,5 +30,5 @@ fn main() {
         mix(sdiv(a as i32, b as i32) as u32); mix(srem(a as i32, b as i32) as u32);
         mix(udiv(a, b)); mix(urem(a, b));
     }
-    println(h as i64);
+    printf("%d\n", h as i64);
 }

@@ -17,18 +17,18 @@ fn main() {
     i64 x = 3;
     i64 y = 4;
     swap(&x, &y);
-    println(x * 10 + y);
+    printf("%d\n", x * 10 + y);
     [10]i32 a;
     isize i = 0;
     while i < 10 { a[i] = (i * i) as i32 - 20; i += 1; }
-    println(sum(&a[0], 10));
+    printf("%d\n", sum(&a[0], 10));
     a[3] += 100;
-    println(a[3] as i64);
+    printf("%d\n", a[3] as i64);
     [100]u16 big;
-    println(big[99] as i64);
+    printf("%d\n", big[99] as i64);
     fill(&big[0], 100, 65530);
-    println(big[0] as i64);
-    println(big[99] as i64);
+    printf("%d\n", big[0] as i64);
+    printf("%d\n", big[99] as i64);
     [4][4]u8 m;
     isize r = 0;
     while r < 4 {
@@ -36,19 +36,19 @@ fn main() {
         while c < 4 { m[r][c] = (r * 4 + c) as u8; c += 1; }
         r += 1;
     }
-    println(m[2][3] as i64 + m[3][0] as i64);
+    printf("%d\n", m[2][3] as i64 + m[3][0] as i64);
     const *[4]u8 pm = &m[1];
-    println((*pm)[2] as i64);
+    printf("%d\n", (*pm)[2] as i64);
     const *u8 p = &m[0][0];
-    println(p[15] as i64);
+    printf("%d\n", p[15] as i64);
     i64 cnt = 0;
     const auto pc = &cnt;
     *pc += 5;
     *pc *= 3;
-    println(cnt);
+    printf("%d\n", cnt);
     *u8 q = &m[0][1];
     *q = 9;
     **u8 qq = &q;
     **qq += 1;
-    println(m[0][1] as i64);
+    printf("%d\n", m[0][1] as i64);
 }
