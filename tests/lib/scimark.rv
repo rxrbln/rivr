@@ -128,8 +128,8 @@ fn fft_transform_internal(isize N, *f64 data, i32 direction) {
         f64 w_real = 1.0;
         f64 w_imag = 0.0;
         f64 theta = 2.0 * direction as f64 * 3.1415926535897932 / (2.0 * dual as f64);
-        f64 s = rv_sin(theta);
-        f64 t = rv_sin(theta / 2.0);
+        f64 s = sin(theta);
+        f64 t = sin(theta / 2.0);
         f64 s2 = 2.0 * t * t;
         isize b;
         for (b = 0; b < n; b += 2 * dual) {
