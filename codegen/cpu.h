@@ -18,6 +18,9 @@ struct CpuModel {
   u8 agi;               // cycles added where a result is used as an address
   bool fuse;            // the condition code writer before a branch stays there
   const OpCost* cost;   // by OpClass; null: neutral, no scheduling
+  // loop heads start at a multiple of loopAlign where that takes at most
+  // loopPad bytes of nops (0: the target's placement)
+  u8 loopAlign, loopPad;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds

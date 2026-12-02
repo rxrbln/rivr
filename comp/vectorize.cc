@@ -176,6 +176,9 @@ struct Vectorizer {
   u32 tail = 0;            // elements past each vector a group's loads read
   Inst* fieldMask[4] = {}; // by log2 field bytes
   Vec<u8> remat;           // by id: an invariant splat at each use, not before the loop
+  // the copies of a step interleave by this factor (LLVM's interleave
+  // count, by the registers): accumulators each, inductions as cur + j * step
+  u32 inter = 1;
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -1181,13 +1184,15 @@ struct Vectorizer {
     splatsNeeded += zero;
     // fixed width: the induction variables and their steps throughout;
     // scalable: the counter's lanes and the step's 1
+    u32 steps = 0;
     if (U.bytes) {
       live = inds.n;
       for (u32 j = 0; j < inds.n; j++) {
         bool seen = false;
         for (u32 e = 0; e < j; e++) seen |= coef[inds[e].x->id] == coef[inds[j].x->id];
-        splatsNeeded += !seen;
+        steps += !seen;
       }
+      splatsNeeded += steps;
     } else if (ivLane) {
       live = 1;
       if (stepLane && !inv[step->args[1]->id]) { inv[step->args[1]->id] = 1; splatsNeeded++; }
@@ -1252,6 +1257,11 @@ struct Vectorizer {
       live -= dies[j];
     }
     u32 need = peak + splatsNeeded + 2 + reds.n;
+    // interleaved: three more accumulators per reduction, steps by 2, 3 and 4
+    // interleaving c of the four copies: c - 1 more accumulators per
+    // reduction and splats per step, below four the inductions of c copies live
+    for (inter = U.bytes ? 4 : 1; inter > 1; inter /= 2)
+      if (need + (inter - 1) * (reds.n + steps * (inter < 4 ? 2 : 1)) <= U.regs) break;
     if (need <= U.regs) return true;
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
@@ -1624,35 +1634,51 @@ struct Vectorizer {
     condbr(cur, fits(cur, i, copies * lanes), b, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
     Inst* vl;
-    // the accumulators through the loop and its exit
-    Vec<Inst*> in, ph;
+    // the accumulators through the loop and its exit, c per reduction:
+    // copy j adds to accumulator j % c, those after the first start from
+    // the identity
+    u32 c = copies >= inter ? inter : 1;
+    Vec<Inst*> in, ph, acc;
     for (Red& r : reds) {
-      in.push(r.acc);
-      ph.push(make(b, Op::Phi, U.bytes ? lane : (u8)IT_W));
-      r.acc = ph.back();
+      for (u32 j = 0; j < c; j++) {
+        in.push(j ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : r.acc);
+        ph.push(make(b, Op::Phi, U.bytes ? lane : (u8)IT_W));
+        acc.push(ph.back());
+      }
     }
-    // fixed width: the induction variables, stepped for each copy
-    Vec<Inst*> din, dph;
+    // fixed width: the induction variables for each copy, copy j < c at j
+    // steps from the start, the others c steps after copy j - c
+    Vec<Inst*> din, dph, mul, val;
     for (Ind& d : inds) {
       din.push(d.cur);
       dph.push(make(b, Op::Phi, lane));
-      d.cur = dph.back();
+      mul.push(nullptr);
+      mul.push(d.step);
+      for (u32 j = 2; j <= c; j++) mul.push(make(G, Op::VSplat, lane, k(G, (i64)((u64)coef[d.x->id] * (lanes * j)))));
     }
     if (copies) {
       vl = k(b, lanes);
       for (u32 j = 0; j < copies; j++) {
-        for (Ind& d : inds) {
-          if (j) d.cur = make(b, Op::Add, lane, d.cur, d.step);
-          vmap[d.x->id] = d.cur;
+        for (u32 q = 0; q < inds.n; q++) {
+          Inst* v = !j ? dph[q] : j < c ? make(b, Op::Add, lane, dph[q], mul[q * (c + 1) + j])
+                                : make(b, Op::Add, lane, val[(j - c) * inds.n + q], mul[q * (c + 1) + c]);
+          val.push(v);
+          vmap[inds[q].x->id] = v;
         }
+        for (u32 q = 0; q < reds.n; q++) reds[q].acc = acc[q * c + j % c];
         body(b, vi, (i64)j * lanes, vl);
+        for (u32 q = 0; q < reds.n; q++) acc[q * c + j % c] = reds[q].acc;
       }
-      for (Ind& d : inds) d.cur = make(b, Op::Add, lane, d.cur, d.step);
+      for (u32 q = 0; q < inds.n; q++)
+        inds[q].cur = make(b, Op::Add, lane, val[(copies - c) * inds.n + q], mul[q * (c + 1) + c]);
     } else {
+      for (u32 q = 0; q < reds.n; q++) reds[q].acc = acc[q];
+      for (u32 q = 0; q < inds.n; q++) inds[q].cur = dph[q];
       Inst* end = tail ? make(b, Op::Sub, IT_W, use(n, b), k(b, tail)) : use(n, b);
       vl = make(b, Op::VLen, IT_W, make(b, Op::Sub, IT_W, end, vi));
       vl->imm = S;
       body(b, vi, 0, vl);
+      for (u32 q = 0; q < reds.n; q++) acc[q] = reds[q].acc;
     }
     Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : adv ? adv : vl);
     condbr(b, fits(b, vi1, copies * lanes), b, exit);
@@ -1666,13 +1692,22 @@ struct Vectorizer {
       addArg(dph[j], inds[j].cur);
       inds[j].cur = make(exit, Op::Phi, lane, din[j], inds[j].cur);
     }
-    for (u32 j = 0; j < reds.n; j++) {
-      Inst* out = reds[j].acc, *x = make(exit, Op::Phi, ph[j]->ty);
-      addArg(ph[j], in[j]);
-      addArg(ph[j], out);
-      addArg(x, in[j]);
-      addArg(x, out);
-      reds[j].acc = x;
+    // interleaved accumulators combined after the loop (its phis first), pairwise
+    Vec<Inst*> xs;
+    for (u32 q = 0; q < reds.n; q++)
+      for (u32 j = 0; j < c; j++) {
+        Inst* o = acc[q * c + j], *x = make(exit, Op::Phi, ph[q * c + j]->ty);
+        addArg(ph[q * c + j], in[q * c + j]);
+        addArg(ph[q * c + j], o);
+        addArg(x, in[q * c + j]);
+        addArg(x, o);
+        xs.push(x);
+      }
+    for (u32 q = 0; q < reds.n; q++) {
+      Op comb = reds[q].op->op == Op::Sub ? Op::Add : reds[q].op->op;
+      for (u32 w = 1; w < c; w *= 2)
+        for (u32 j = 0; j + w < c; j += 2 * w) xs[q * c + j] = make(exit, comb, lane, xs[q * c + j], xs[q * c + j + w]);
+      reds[q].acc = xs[q * c];
     }
     cur = exit;
     i = e;
@@ -2103,57 +2138,85 @@ struct EarlyExit {
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
-    Block* V = blockAfter(L);
+    // fixed units: an array the scalar loop surely loads at the next index
+    // (before any lane condition) is read by aligned vectors, which stay in
+    // one page, without page checks; a page-checked vector ahead of them
+    // continues at an aligned index (GCC peels for alignment)
+    i32 al = -1;
+    if (!ff)
+      for (Block* b : chain) {
+        for (u32 j = 0; j < mem.n && al < 0; j++) if (mem[j].op->bb == b) al = (i32)j;
+        Inst* t = b->term();
+        if (al >= 0 || (t->op == Op::CondBr && role[t->args[0]->id] != 4)) break;
+      }
+    Block* E = blockAfter(L);
     // the latch goes to the vector loop
     removeEdge(L, H);
-    L->term()->tgt[0] = V;
-    edge(L, V);
-    Inst* vi = make(V, Op::Phi, IT_W);
-    addArg(vi, inc);
-    // a branch per check: bounds i < n of all lanes, then every array's
-    // vector within the page of the previous element, else the scalar step
-    Block* cur = V;
-    auto check = [&](Inst* ok) {
-      Block* next = blockAfter(cur);
-      condbr(cur, ok, next, H);
-      addArg(iv, vi);
-      cur = next;
+    L->term()->tgt[0] = E;
+    edge(L, E);
+    Inst* ei = make(E, Op::Phi, IT_W);
+    addArg(ei, inc);
+    auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
+    // the loop from block B at index vi, continuing to phi x of block back
+    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x) {
+      // a branch per check: bounds i < n of all lanes, then every array's
+      // vector within the page of the previous element, else the scalar step
+      Block* cur = B;
+      auto check = [&](Inst* ok) {
+        Block* next = blockAfter(cur);
+        condbr(cur, ok, next, H);
+        addArg(iv, vi);
+        cur = next;
+      };
+      for (Block* b : chain) {
+        Inst* t = b->term();
+        if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
+        Inst* c = t->args[0];
+        if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
+        Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+        check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
+      }
+      for (u32 j = 0; j < mem.n; j++) {
+        // the first lane of a load in H is what the scalar loop loads next
+        if (ff && mem[j].op->bb == H) continue;
+        const Mem& a = mem[aligned ? (u32)al : j];
+        bool seen = aligned && a.base == mem[j].base && (mem[j].disp - a.disp) % (i64)U.bytes == 0;
+        for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
+        if (seen) continue;
+        Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
+        Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
+        check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
+      }
+      // the body continues in the last check's block
+      Block* VB = cur;
+      Inst* got = nullptr;
+      Inst* all = body(VB, vi, got);
+      Inst* go = make(VB, Op::VAll, IT_W, all);
+      Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
+      // down to the aligned index (at least one element on)
+      if (al >= 0 && !aligned) {
+        Inst* m = misalign(VB, vn);
+        vn = make(VB, Op::Sub, IT_W, vn, S == 1 ? m : make(VB, Op::ShrL, IT_W, m, k(VB, S == 2 ? 1 : S == 4 ? 2 : 3)));
+      }
+      addArg(x, vn);
+      // a lane that stops: the scalar step at its index leaves the loop, as
+      // every lane before it continues on all conditions (no stores); the
+      // mask is computed again there, vector values stay in their block
+      Block* VX = blockAfter(VB);
+      condbr(VB, go, back, VX);
+      Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
+      Inst* j = make(VX, Op::Br, IT_VOID);
+      j->tgt[0] = H;
+      edge(VX, H);
+      addArg(iv, at);
     };
-    for (Block* b : chain) {
-      Inst* t = b->term();
-      if (t->op != Op::CondBr || role[t->args[0]->id] != 4) continue;
-      Inst* c = t->args[0];
-      if (!in[t->tgt[0]->id]) fatal("internal: early exit bound on false");
-      Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-      check(make(cur, le, IT_W, make(cur, Op::Add, IT_W, vi, k(cur, lanes)), inv(c->args[1])));
-    }
-    for (u32 j = 0; j < mem.n; j++) {
-      // the first lane of a load in H is what the scalar loop loads next
-      if (ff && mem[j].op->bb == H) continue;
-      bool seen = false;
-      for (u32 e = 0; e < j; e++) seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
-      if (seen) continue;
-      Inst* prev = make(cur, Op::Sub, IT_W, vi, k(cur, 1));
-      Inst* low = make(cur, Op::And, IT_W, elem(cur, mem[j], prev), k(cur, PAGE - 1));
-      check(make(cur, Op::LeU, IT_W, low, k(cur, (i64)PAGE - (i64)(lanes + 1) * S)));
-    }
-    // the body continues in the last check's block
-    Block* VB = cur;
-    Inst* got = nullptr;
-    Inst* all = body(VB, vi, got);
-    Inst* go = make(VB, Op::VAll, IT_W, all);
-    Inst* vn = make(VB, Op::Add, IT_W, vi, got ? got : k(VB, lanes));
-    addArg(vi, vn);
-    // a lane that stops: the scalar step at its index leaves the loop, as
-    // every lane before it continues on all conditions (no stores); the
-    // mask is computed again there, vector values stay in their block
-    Block* VX = blockAfter(VB);
-    condbr(VB, go, V, VX);
-    Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, body(VX, vi, got)));
-    Inst* j = make(VX, Op::Br, IT_VOID);
-    j->tgt[0] = H;
-    edge(VX, H);
-    addArg(iv, at);
+    if (al < 0) { loop(E, ei, false, E, ei); return; }
+    Block* VA = blockAfter(E), *VU = blockAfter(VA);
+    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VA, VU);
+    Inst* vi = make(VA, Op::Phi, IT_W);
+    addArg(vi, ei);
+    loop(VA, vi, true, VA, vi);
+    loop(VU, ei, false, E, ei);
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,

@@ -3036,6 +3036,73 @@ struct Opt {
     if (sc != oc) return sc ? 0.25 : 0.75;
     return 0.5;
   }
+  // A value of a loop that only code after it uses moves to the latest
+  // block dominating its uses, where that is in fewer loops (Click, "Global
+  // code motion / global value numbering", PLDI 1995: scheduled late, in
+  // the block of least loop depth); a phi uses its operand at the end of
+  // the predecessor (the exit edge's block, split for the phi copies).
+  // Debug markers of it that the new place does not dominate are dropped.
+  void sinkFromLoops() {
+    dominators();
+    u32 nb = f->blocks.n;
+    Vec<u32> depth;
+    depth.resize(nb);
+    depth.fill(0);
+    Vec<u8> in;
+    in.resize(nb);
+    Vec<Block*> work;
+    for (Block* h : rpo) {
+      in.fill(0);
+      in[h->id] = 1;
+      for (Block* p : h->preds)
+        if (order[p->id] >= 0 && dominates(h, p) && !in[p->id]) { in[p->id] = 1; work.push(p); }
+      if (!work.n) continue;
+      while (work.n) {
+        Block* x = work.back();
+        work.pop();
+        for (Block* p : x->preds)
+          if (order[p->id] >= 0 && !in[p->id]) { in[p->id] = 1; work.push(p); }
+      }
+      for (u32 k = 0; k < nb; k++) depth[k] += in[k];
+    }
+    auto lca = [&](Block* a, Block* b) {
+      while (a != b) {
+        while (order[a->id] > order[b->id]) a = f->blocks[(u32)idom[a->id]];
+        while (order[b->id] > order[a->id]) b = f->blocks[(u32)idom[b->id]];
+      }
+      return a;
+    };
+    for (u32 r = rpo.n; r-- > 0;) {
+      Block* b = rpo[r];
+      if (!depth[b->id]) continue;
+      for (u32 j = b->insts.n; j-- > 0;) {
+        Inst* x = b->insts[j];
+        Op o = x->op;
+        if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU)) continue;
+        Block* l = nullptr;
+        for (Inst* u : x->users) {
+          if (u->op == Op::DbgValue) continue;
+          Block* ub = u->bb;
+          if (u->op == Op::Phi)
+            for (u32 k = 0; k < u->args.n; k++)
+              if (u->args[k] == x) { ub = u->bb->preds[k]; l = l ? lca(l, ub) : ub; }
+          if (u->op != Op::Phi) l = l ? lca(l, ub) : ub;
+        }
+        if (!l || depth[l->id] >= depth[b->id] || !dominates(b, l)) continue;
+        Vec<Inst*> dbg;
+        for (Inst* u : x->users)
+          if (u->op == Op::DbgValue && !dominates(l, u->bb)) dbg.push(u);
+        for (Inst* u : dbg) kill(u);
+        b->insts.erase(j);
+        u32 at = 0;
+        while (at < l->insts.n && l->insts[at]->op == Op::Phi) at++;
+        l->insts.insert(at, x);
+        x->bb = l;
+        changed = true;
+      }
+    }
+  }
+
   void layout() {
     dominators();
     u32 nb = f->blocks.n;
@@ -3781,6 +3848,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   bool idx = m.features & FT_INDEXED;
   if ((!idx || m.indexUnscaled) && o.strength(idx ? 1 : 0)) { irCleanup(f); o.tidy(); irCleanup(f); }
   if ((m.features & FT_CLOOP) && o.countedLoops()) { irCleanup(f); o.tidy(); irCleanup(f); }
+  o.sinkFromLoops();
   o.layout();
 }
 

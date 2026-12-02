@@ -270,6 +270,17 @@ Working end to end on all targets:
   IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
   sequential streams; Mowry's distance from the memory latency and the
   iteration time needs the latency measured on the machine first.
+- Sinking out of loops (`-O1`, before block placement): a pure value
+  of a loop (no load, division or vector) that only code after the loop
+  uses moves to the latest block dominating its uses where that lies in
+  fewer loops (Click, "Global code motion / global value numbering", PLDI
+  1995: scheduled late, at the least loop depth); a phi uses its operand
+  in the predecessor, the exit edge's own block (critical edges into phis
+  are split before). Adler-32's `zext32` of `a` and `b` for the exit join
+  ran in the loop as `mov %edi,%ecx` and `mov %r8d,%ebx` every byte; sunk,
+  they run once and the allocator coalesces the rest (no callee-saved
+  registers left). Debug markers the new place does not dominate become
+  unavailable, so `-g` keeps the code.
 - Block placement (`-O1`, last before selection): static branch
   probabilities by Ball and Larus' heuristics (1993; the first that
   applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
@@ -528,6 +539,13 @@ Working end to end on all targets:
   iteration, so every load of the previous index has happened; a vector is
   only loaded within the page of that element (4 KiB, the smallest page of
   every target), so it never faults where the scalar loop would not.
+  Fixed width units peel for alignment as GCC does: the first array the
+  scalar loop surely loads at the next index (before any lane condition)
+  is read by aligned vectors, which never cross a page, in a loop without
+  its page check; a page-checked vector ahead of that loop continues at the
+  next aligned index (at least one element on, the lanes already tested
+  again), so short runs still take one vector and arrays whose elements
+  are not aligned stay in the page-checked loop.
   Units with partial vectors and first-faulting loads (SVE `ldff1`, RVV
   `vle*ff.v`) load
   the lanes below the bound (`VLen`), first-faulting (only the first lane
@@ -557,8 +575,9 @@ Working end to end on all targets:
   would still merge the dirty upper halves (a legacy-SSE daxpy loop took
   3.4x the time on Zen 5; LINPACK's unrolled `daxpy_ur`, after a vector
   loop's splat, ran at 2600 instead of 8200 MFLOPS): with AVX enabled,
-  every scalar SSE instruction is VEX-encoded (`vaddsd`, `vmovsd`, ...,
-  the 2-byte prefix where it suffices), as GCC and LLVM do.
+  every SSE instruction is VEX-encoded (`vaddsd`, `vmovsd`, `vmovd`, ...,
+  the 2-byte prefix where it suffices; the 128-bit vector helpers too, by
+  the emitter), as GCC and LLVM do.
 - Vector values stay in their block in CSE and load reuse: they have no
   spill slots, and the vectorizer counts their registers per block.
 - Vector values may cross blocks: every backend copies them for phis
@@ -613,7 +632,13 @@ Working end to end on all targets:
   - Fixed width units run four full vectors per step while they fit,
     then one, then the original loop for the remainder. The copies are
     emitted one after another (the register need stays that of one) and
-    reach their elements through displacements.
+    reach their elements through displacements. Where the registers
+    allow, the copies interleave by four or two (LLVM's interleave count
+    by register pressure): copy j adds to accumulator j mod c of each
+    reduction (the others start from the identity, combined pairwise after
+    the loop; integer reductions only, so the order is exact), and the
+    induction variables of copy j are `cur + j * step` (j < c) or c steps
+    after copy j - c, not one chain through all four copies.
   - Integer loops take the narrowest lanes, at least as wide as their
     widest access, that compute every value as the scalar code does. An
     interval analysis of the body's words decides it: sums, products,
@@ -929,8 +954,12 @@ Working end to end on all targets:
   `(x + (x << (a - b))) << b`: `x * 5` one instruction, `x * 10` two.
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
-  (Granlund and Montgomery 1994, figures 4.1 and 5.2; by -1 a negation, as
-  figure 5.2's multiplier 2^64 + 1 does not fit), other division and
+  (Granlund and Montgomery 1994: the multiplier of figure 6.2, figure 4.2
+  unsigned with a pre-shift for even divisors whose multiplier exceeds a
+  word, the precision of a dividend with known zero high bits, `n >= d`
+  for d above 2^63; figure 5.2 signed, its signed product high as `MulHU`
+  minus m where n is negative; by -1 a negation; nonnegative dividends
+  divide unsigned), also on targets that divide (by cost, below); other division and
   remainder call `__divdi3`, `__udivsi3` and so on. These
   helpers are rivr code (`comp/prelude.cc`), compiled in only when needed,
   as local symbols. Without multiplication, and for 32-bit words, they
@@ -2540,6 +2569,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   pipelined, AltiVec simple 1, complex 3, float 4; R4000 loads 3 (two
   delay cycles), `mult` 12 of which 10 overlap, `div` 75, `add.d` 4, `mul.d`
   8, `div.d` 36.
+- Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
+  a multiple of `loopAlign` where that takes at most `loopPad` bytes of
+  the target's nops (the emitter's generic loop placement, which otherwise
+  takes the target's values: AArch64 32 and 28, none on x86). Set only
+  where the model's documentation gives it: i686 16 and 7 (the Pentium
+  Pro's loop entries at 16 bytes when less than 8 bytes away, Intel
+  Architecture Optimization Manual 242816-003, section 3.4.1). The
+  FX-6100 gains up to 45% from 32-byte loop heads where the Zen 5 loses up
+  to 32% (below), so the default stays unaligned; a Bulldozer model would
+  carry it, none is in the table yet.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its multiply
@@ -2549,6 +2588,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,
   PowerPC 64 252 to 239.
+- Division by constants on targets that divide: the shift or multiply-high
+  sequence replaces the divide unless the model's latencies along the
+  sequence (ALU, shift, multiply) reach its divide latency; without
+  `--cpu` always, as GCC and LLVM do on current cores. The i486 keeps
+  `div` and `idiv` for divisors that are not powers of two (`mul` 42
+  against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
   access, address operands, implicit resources); x86, PowerPC and MIPS
   have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
@@ -3301,7 +3346,9 @@ What the numbers show:
   MB/s.
 - Search loops reach a third to a half of gcc's: rivr checks the bound
   and the page for every vector, gcc peels to an aligned start (an
-  aligned vector never crosses a page) and counts the iterations; its
+  aligned vector never crosses a page) and counts the iterations (since
+  F31 rivr peels too and reaches gcc -O3: ascii 168375 against 159128,
+  valid ASCII 166743 against 169083 MB/s in one run); its
   `vpcmpltb` also takes the `& 0x80` into a signed compare. SVE's
   first-faulting search (`setffr`, `rdffr`) is slower than NEON's at 128
   bits.
@@ -3733,7 +3780,9 @@ AVX2 runs far behind AVX-512 on the image rows (rgba-y 4016 against
 23814, planar-y 3769 against 30518): the splat moves a word into a vector
 register with the legacy SSE `movd` between VEX instructions (`isel.cc`,
 the `MOVQ_XG` aux without `X_VEX`); `vmovd` takes planar-y from 1.418 to
-0.361 cycles per pixel (3.9x) and rgba-y from 1.337 to 0.846 (F33).
+0.361 cycles per pixel (3.9x) and rgba-y from 1.337 to 0.846 (F33, fixed:
+the emitter VEX-encodes every legacy SSE form when AVX is on; AVX2
+planar-y 3608 to 13714, rgba-y 3849 to 6053 Mpixel/s).
 Narrowing by `vextracti128`, four shifts and `vpacksswb` where the range
 allows `vpackuswb` costs planar-y another 29%. Two facts of Zen 5 measured
 on the way: `cmov` on two flags (`cmovl`, `cmovg`, `cmova`, `cmovle`) runs
@@ -3745,10 +3794,10 @@ size (lines of C++, estimates from the code they would extend):
 
 | # | Fix | Lines | Rows (measured gain) |
 |---|-----|------:|----------------------|
-| F33 | VEX `vmovd` in the AVX splat | 1 | AVX2 planar-y 3.9x, rgba-y 1.6x |
-| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table | 5-10 | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
-| F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) | 40-60 | UTF-8 ascii, valid ASCII 2.17x |
-| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) | 25-40 | Adler-32 sums native 1.44x, UTF-8 count native 1.40x |
+| F33 | VEX `vmovd` in the AVX splat (fixed) | 7 | AVX2 planar-y 3.8x, rgba-y 1.58x |
+| F8 | loop heads aligned per CPU model (GCC's `-falign-loops` by `-mtune`), in the planned `--cpu` table (mechanism done, `CpuModel::loopAlign`; open: the FX needs a Bulldozer model) | 5-10 (15) | FX-6100 latin1 1.46x, ascii +35-50%, LINPACK 100 and 500 +17-28%, sparse +7-21%; harmful on the Zen 5 |
+| F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
+| F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where 16 registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
 | F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
 | F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
@@ -3763,8 +3812,8 @@ size (lines of C++, estimates from the code they would extend):
 | F32 | narrowing by `packuswb`/`vpackuswb` where the range allows | 20-40 | SSE2 blur -8%, AVX2 planar-y -29%, blur -13% (cycles) |
 | F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
-| F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) | 30-60 | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
-| F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two | 20-40 | LINPACK 100 unrolled +4% |
+| F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
+| F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
 | F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
 | F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) | 50-100 | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
 | F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
@@ -3778,7 +3827,7 @@ matrix sums, UTF-8 and Adler-32 unrolling, rgba-y's address folding,
 thresh and adds constants, Sobel's spill and sparse's `row[r + 1]` still
 hold, with the numbers above; blur and Sobel's `imul $2` and ycbcr's
 `imul $3` stay fixed (blur 1104 to 1514, Sobel 648 to 768, ycbcr 663 to 744
-scalar). LINPACK's `idiv` measured +4% (was 3.5%). Explained since: SOR's
+scalar). LINPACK's `idiv` measured +4% (was 3.5%); with F16 +6.2%. Explained since: SOR's
 2.46M branch misses are at gcc's level now (105K against 123K for 1000
 sweeps), CoreMark's state machine is front-end bound (above), and the
 last 9% of rgba-y is gcc's
@@ -3837,7 +3886,7 @@ measured causes:
 | Rows | Measured cause | Confirmed by | Fix |
 |------|----------------|--------------|-----|
 | UTF-8 latin1 0.67, valid ASCII 0.76, LINPACK 100 0.74 and 500 0.74, sparse 0.82 | loop heads not aligned: latin1's 19-byte loop at offset 0x11 crosses a 16-byte fetch block (the module's two cores share the 32-byte fetch); gcc aligns its loops | latin1 by hand at 32 bytes: 3.25 to 2.23 cycles per byte, gcc's 2.20; a rivr build with `loopAlign()` 32: latin1 +45%, ascii +35-50%, LINPACK 100 +17-26%, 500 +20-28%, sparse +7-21%; the same build on the Zen 5 loses (UTF-8 count -18%, thresh -32%, blur -12%) | F8 |
-| Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 |
+| Adler-32 bytes 0.67 | the copies of `a` and `b` for the exit join (`mov %edi,%ecx`, `mov %r8d,%ebx`) inside the loop: 8 instructions per byte against 6; Bulldozer executes moves in its two ALU pipes, Zen 5 eliminates them at rename | the copies moved to the exit edge: 3.91 to 2.90 cycles per byte (gcc 2.89); on the Zen 5 1.18 before and after | F9 (fixed: 1928 MB/s, gcc's 1927) |
 | thresh 0.65, adds 0.81, sobel 0.81, blend 0.80 | instructions per pixel: thresh 1931M against 1262M at the same IPC (2.21, 2.24) | (on the Zen 5: F11, F12, F14, F6, F4) | F11, F12, F14, F6 |
 | Richards 0.71 | 32% more instructions (2443M against about 1853M) at the same IPC (1.18) | the task in a local variable (F22): 91.7 to 82.9 ms, -10% | F22, F23 |
 | SHA-256 0.78 | 14% more instructions (29.1G against 25.5G per run) and IPC 1.84 against 2.07; the moves per round are the same (18 of 50 against gcc's 19 of 48), `lea` as `add` changes nothing | reassociation and the shorter `Ch`/`Maj` (F2, F3): 0.79x to 0.83-0.87x | F2, F3; the rest open (a spill reloaded per round) |

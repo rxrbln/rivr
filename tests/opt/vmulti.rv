@@ -2,10 +2,11 @@
 // every loop of a function vectorizes, also where one loop leaves into the
 // next one's header: independent loops, loops over arrays that may overlap
 // (their own runtime checks), a reduction feeding the next loop, search
-// loops before and after element-wise ones, two loops in an outer loop
+// loops before and after element-wise ones (an aligned and a page-checked
+// vector loop each), two loops in an outer loop
 // ir-target: x86-64
 // ir-count: 52 vstore
-// ir-count: 4 vall
+// ir-count: 8 vall
 fn two(*u8 a, *u8 b, isize n) {
     for (isize i = 0; i < n; i += 1) { a[i] = a[i] + 1; }
     for (isize i = 0; i < n; i += 1) { b[i] = b[i] ^ 7; }

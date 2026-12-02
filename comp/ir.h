@@ -304,6 +304,9 @@ struct IRModule {
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
+  // the CPU model's word latencies: divisions by constants stay where the
+  // divide is faster; 0: no model
+  u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0;
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
   bool ownHelpers = false;  // the target's runtime helpers (Target::helpers) replace the generic ones

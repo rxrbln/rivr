@@ -2,7 +2,8 @@
 // reductions in vector loops: a phi r = r op x (+, -, ^, |, &, wrapped by
 // an extension or not) accumulates in lanes of the word or the extension's
 // width, combined with the initial value after the loop (fixed width units)
-// or per vector (VRed, partial vector units)
+// or per vector (VRed, partial vector units); the four copies of a fixed
+// width step interleave where the registers allow (an accumulator each)
 // ir-target: x86-64
 // ir: vload
 fn isize count(*u8 p, isize n) {
@@ -38,19 +39,35 @@ fn u16 all(*u16 a, isize n) {
     m
 }
 
+// inductions in the products of two reductions (Adler-32's weights) and
+// a stepped one; the four copies of a step keep accumulators of their own
+fn u32 weighted(*u8 p, isize m) {
+    u32 s = 1;
+    u32 w = 0;
+    for (isize k = 0; k < m; k += 1) { s += p[k] as u32; w += (m - k) as u32 * p[k] as u32; }
+    w * 3 + s
+}
+fn i64 ramp(*i32 a, isize n) {
+    i64 r = 5;
+    for (isize i = 0; i < n; i += 1) { r += a[i] as i64 * (3 * i as i64 - 7); }
+    r
+}
+
 // 1 through a call the reference loops index by, so they stay scalar
 fn isize unity() { 1 }
 
 fn i64 main() {
-    [100]u8 a8;
-    [100]u16 a16;
-    [100]i64 a64;
+    [300]u8 a8;
+    [300]u16 a16;
+    [300]i64 a64;
+    [300]i32 a32;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < 300; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         a16[i] = (i * 2131 + 7) as u16;
         a64[i] = (i as i64 - 50) * 0x1234567890123;
+        a32[i] = (i * 7919 % 4001) as i32 - 2000;
     }
     fn isize(*u8, isize) kc = count;
     fn u32(u32, *u8, isize) ks = sum32;
@@ -58,8 +75,10 @@ fn i64 main() {
     fn i64(*i64, isize) kd = diff64;
     fn u32(*u16, isize) km = mix;
     fn u16(*u16, isize) ka = all;
+    fn u32(*u8, isize) kw = weighted;
+    fn i64(*i32, isize) kr = ramp;
     i64 bad = 0;
-    for (isize n = 0; n < 100; n += 1) {
+    for (isize n = 0; n < 300; n += 1) {
         isize c = 0;
         u32 s = 0xfffffff0;
         u8 s8 = 7;
@@ -67,6 +86,9 @@ fn i64 main() {
         u32 x = 0x5a5a;
         u32 o = 0;
         u16 m = 0xffff;
+        u32 ws = 1;
+        u32 ww = 0;
+        i64 r = 5;
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             c += ((a8[i] & 0xc0) != 0x80) as isize;
@@ -76,6 +98,9 @@ fn i64 main() {
             x ^= a16[i] as u32;
             o |= a16[i] as u32 & 0x0ff0;
             m &= a16[i] | 0x8001;
+            ws += a8[i] as u32;
+            ww += (n - i) as u32 * a8[i] as u32;
+            r += a32[i] as i64 * (3 * i as i64 - 7);
         }
         if kc(&a8[0], n) != c { bad += 1; }
         if ks(0xfffffff0, &a8[0], n) != s { bad += 1; }
@@ -83,6 +108,8 @@ fn i64 main() {
         if kd(&a64[0], n) != d { bad += 1; }
         if km(&a16[0], n) != x + (o << 16) { bad += 1; }
         if ka(&a16[0], n) != m { bad += 1; }
+        if kw(&a8[0], n) != ww * 3 + ws { bad += 1; }
+        if kr(&a32[0], n) != r { bad += 1; }
     }
     bad
 }

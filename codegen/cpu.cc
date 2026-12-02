@@ -84,21 +84,24 @@ static const OpCost r10k[OC_COUNT] = {
   {2, 1, 1, R10_FA}, {2, 1, 1, R10_FM}, {19, 21, 1, R10_FM}, {}, {}, {},
 };
 
+// Loop alignment only where the model's documentation gives it: the
+// Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
+// (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1).
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; the 7400 AltiVec; RVA23U64 makes C, B
 // (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0)
 static const CpuModel models[] = {
-  {"i486", "i386", "", false, 1, 1, false, i486},
-  {"i686", "i386", "cmov", true, 3, 0, false, p6},
-  {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom},
-  {"atom", "x86-64", "ssse3", false, 2, 2, true, atom},
-  {"603", "ppc", "", false, 2, 0, false, g2},
-  {"7400", "ppc", "altivec", false, 2, 0, false, g4},
-  {"power8", "ppc64 ppc64be", "", true, 8, 0, true, p8},
-  {"r4000", "mips mipsel", "", false, 1, 0, false, r4k},
-  {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k},
-  {"generic", "rv64", "", false, 1, 0, false, nullptr},
-  {"rva23", "rv64", "c,zba,zbb,zbs,zicclsm,v,zvbb", false, 1, 0, false, nullptr},
+  {"i486", "i386", "", false, 1, 1, false, i486, 0, 0},
+  {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7},
+  {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 0, 0},
+  {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 0, 0},
+  {"603", "ppc", "", false, 2, 0, false, g2, 0, 0},
+  {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0},
+  {"power8", "ppc64 ppc64be", "", true, 8, 0, true, p8, 0, 0},
+  {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0},
+  {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0},
+  {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0},
+  {"rva23", "rv64", "c,zba,zbb,zbs,zicclsm,v,zvbb", false, 1, 0, false, nullptr, 0, 0},
 };
 
 static bool inList(std::string_view list, std::string_view w) {

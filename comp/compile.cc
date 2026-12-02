@@ -260,6 +260,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.level = (u8)opt.optLevel;
   M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(W) : T.mulDigits;
   M.shAdd = T.shAdd;
+  if (opt.cpu && opt.cpu->cost) {
+    const CpuModel& c = *opt.cpu;
+    M.latAlu = c.of(OC_ALU).lat;
+    M.latShift = c.of(OC_SHIFT).lat;
+    M.latMul = c.of(W == 64 ? OC_MUL64 : OC_MUL).lat;
+    M.latDiv = c.of(W == 64 ? OC_DIV64 : OC_DIV).lat;
+  }
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
@@ -309,6 +316,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.dumpAsm) printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;
     mf.level = (u8)opt.optLevel;
+    if (opt.cpu) { mf.loopAlign = opt.cpu->loopAlign; mf.loopPad = opt.cpu->loopPad; }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
   }

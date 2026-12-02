@@ -24,6 +24,19 @@ fn main() {
         mix((x / 3) as u64); mix((x / -3) as u64); mix((x / 7) as u64); mix((x / 10) as u64); mix((x / 1000000007) as u64);
         mix((x % 3) as u64); mix((x % 10) as u64); mix((x / 641) as u64); mix((x / -9223372036854775807) as u64);
         mix(u / 3); mix(u / 7); mix(u / 10); mix(u % 10); mix(u / 0x8000000000000001); mix(u / 0xffffffffffffffff); mix(u / 641);
+        // pre-shifted even divisors, add-back multipliers, powers of two,
+        // narrow and nonnegative dividends
+        mix((x / 5) as u64); mix((x % 6) as u64); mix((x / -12) as u64); mix((x % -100) as u64); mix((x / 4) as u64);
+        mix((x % 4) as u64); mix((x % -8) as u64); mix((x / -8) as u64); mix((x / 9223372036854775807) as u64);
+        mix((x / -4611686018427387904) as u64); mix((x % 4294967297) as u64);
+        mix(u / 14); mix(u % 28); mix(u / 1000); mix(u % 6); mix(u / 0x8000000000000000); mix(u % 0x8000000000000003);
+        mix(u / 0x8000000000000003); mix(u / 4294967297); mix(u % 0x7fffffffffffffff);
+        i32 x32 = x as i32;
+        u32 u32v = u as u32;
+        mix((x32 / 7) as u64); mix((x32 % -3) as u64); mix((x32 / 4) as u64); mix((u32v / 10) as u64);
+        mix((u32v % 7) as u64); mix((u32v / 14) as u64); mix((u32v / 641) as u64);
+        i64 nn = u32v as i64;
+        mix((nn / 7) as u64); mix((nn % 10) as u64); mix((nn / -7) as u64);
         mix((x * 77) as u64); mix((x * 150) as u64); mix((x * -29) as u64); mix((x * 0x10001) as u64); mix((x * 1000) as u64);
         println(h as i64);
     }
