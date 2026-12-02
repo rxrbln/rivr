@@ -1,0 +1,352 @@
+// rivr - std.str: byte strings with a stored length, as C++'s and Lua's:
+// the view Str (pointer and length) and the owning String, whose bytes are
+// always followed by a 0, so they are a C string; on std.sys (alloc, free)
+// and std.string (strlen)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// n bytes from s to d, the two may overlap (C's memmove)
+pub fn mem_move(*u8 d, *u8 s, isize n) {
+    if (d as usize) <= (s as usize) {
+        for (isize i = 0; i < n; i += 1) { d[i] = s[i]; }
+    } else {
+        for (isize i = n - 1; i >= 0; i -= 1) { d[i] = s[i]; }
+    }
+}
+
+// whether n bytes at a and b are equal
+pub fn bool mem_eq(*u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) { if a[i] != b[i] { return false; } }
+    true
+}
+
+// byte i of x, of the reversed x when rev
+inline fn u8 byte(*u8 x, isize len, bool rev, isize i) { if rev { x[len - 1 - i] } else x[i] }
+
+// the first l bytes of x and of x at p equal, of the reversed x when rev
+inline fn bool same(*u8 x, isize len, bool rev, isize p, isize l) {
+    for (isize i = 0; i < l; i += 1) {
+        if byte(x, len, rev, i) != byte(x, len, rev, p + i) { return false; }
+    }
+    true
+}
+
+// the first position from `from` on where needle nd (l > 0 bytes) is in
+// haystack h, -1 if nowhere; of the reversed strings when rev. Two-way
+// matching (Crochemore and Perrin, "Two-way string-matching", JACM 38(3),
+// 1991, as musl's twoway_strstr): O(n + l) compares, constant space
+inline fn isize two_way(*u8 h, isize hn, *u8 nd, isize l, isize from, bool rev) {
+    // the critical factorization: the larger maximal suffix of both orders
+    isize ms = -1;
+    isize p0 = 1;
+    isize p = 1;
+    for (isize pass = 0; pass < 2; pass += 1) {
+        isize ip = -1;
+        isize jp = 0;
+        isize k = 1;
+        p = 1;
+        while jp + k < l {
+            u8 a = byte(nd, l, rev, ip + k);
+            u8 b = byte(nd, l, rev, jp + k);
+            if a == b {
+                if k == p { jp += p; k = 1; } else { k += 1; }
+            } else if (a > b) == (pass == 0) {
+                jp += k;
+                k = 1;
+                p = jp - ip;
+            } else {
+                ip = jp;
+                jp += 1;
+                k = 1;
+                p = 1;
+            }
+        }
+        if pass == 0 { ms = ip; p0 = p; } else if ip > ms { ms = ip; } else { p = p0; }
+    }
+    // a periodic needle remembers how much of its start already matched
+    isize mem0 = 0;
+    if same(nd, l, rev, p, ms + 1) { mem0 = l - p; } else { p = max(ms, l - ms - 1) + 1; }
+    isize mem = 0;
+    isize pos = from;
+    while pos + l <= hn {
+        isize k = max(ms + 1, mem);
+        while k < l && byte(nd, l, rev, k) == byte(h, hn, rev, pos + k) { k += 1; }
+        if k < l {
+            pos += k - ms;
+            mem = 0;
+            continue;
+        }
+        k = ms + 1;
+        while k > mem && byte(nd, l, rev, k - 1) == byte(h, hn, rev, pos + k - 1) { k -= 1; }
+        if k <= mem { return pos; }
+        pos += p;
+        mem = mem0;
+    }
+    -1
+}
+
+// C's isspace in the "C" locale
+fn bool space(u8 c) { c == ' ' || (c >= '\t' && c <= '\r') }
+
+// a view of n bytes at p, not necessarily followed by a 0 (the views of a
+// whole String and of a C string are); copied freely, valid while the
+// bytes are. Positions are clamped to the bytes (as Lua's string.sub
+// does), reads outside them give 0 (as C++'s s[s.size()])
+pub struct Str {
+    *u8 p;
+    isize n;
+    Str() { p = ""; }
+    Str(*u8 s) { p = s; n = strlen(s) as isize; }
+    Str(*u8 s, isize len) { p = s; n = len; }
+    fn isize len() { n }
+    fn u8 at(isize i) { if (i as usize) < (n as usize) { p[i] } else 0 }
+    // bytes i up to j
+    fn Str slice(isize i, isize j) {
+        i = max(0, min(i, n));
+        Str r(&p[i], max(i, min(j, n)) - i);
+        r
+    }
+    fn Str from(isize i) { slice(i, n) }
+    // below 0, 0 or above 0 as this orders before, equal to or after o:
+    // bytes unsigned, a prefix first (C++'s compare)
+    fn i32 cmp(Str o) {
+        isize k = min(n, o.n);
+        for (isize i = 0; i < k; i += 1) {
+            if p[i] != o.p[i] { return p[i] as i32 - o.p[i] as i32; }
+        }
+        if n < o.n { -1 } else if n > o.n { 1 } else 0
+    }
+    fn bool eq(Str o) { n == o.n && mem_eq(p, o.p, n) }
+    fn bool starts_with(Str o) { n >= o.n && mem_eq(p, o.p, o.n) }
+    fn bool ends_with(Str o) { n >= o.n && mem_eq(&p[n - o.n], o.p, o.n) }
+    // the first position of c from `from` on, -1 if none
+    fn isize find_byte(u8 c, isize from) {
+        for (isize i = max(from, 0); i < n; i += 1) { if p[i] == c { return i; } }
+        -1
+    }
+    // the last position of c, -1 if none
+    fn isize rfind_byte(u8 c) {
+        for (isize i = n - 1; i >= 0; i -= 1) { if p[i] == c { return i; } }
+        -1
+    }
+    // the first position of o from `from` on, -1 if none; the empty o is
+    // at `from` (clamped)
+    fn isize find(Str o, isize from) {
+        from = max(0, min(from, n));
+        if o.n == 0 { return from; }
+        if o.n == 1 { return find_byte(o.p[0], from); }
+        two_way(p, n, o.p, o.n, from, false)
+    }
+    // the last position of o, -1 if none; the empty o is at the end
+    fn isize rfind(Str o) {
+        if o.n == 0 { return n; }
+        isize i = two_way(p, n, o.p, o.n, 0, true);
+        if i < 0 { -1 } else n - i - o.n
+    }
+    fn Str trim_left() {
+        isize i = 0;
+        while i < n && space(p[i]) { i += 1; }
+        from(i)
+    }
+    fn Str trim_right() {
+        isize j = n;
+        while j > 0 && space(p[j - 1]) { j -= 1; }
+        slice(0, j)
+    }
+    fn Str trim() {
+        Str t = trim_left();
+        t.trim_right()
+    }
+    // FNV-1a, 64 bits (Fowler, Noll and Vo; draft-eastlake-fnv)
+    fn u64 hash() {
+        u64 h = 14695981039346656037;
+        for (isize i = 0; i < n; i += 1) { h = (h ^ p[i] as u64) * 1099511628211; }
+        h
+    }
+    // the decimal integer of all bytes: an optional sign and at least one
+    // digit; false (and 0) for other bytes or beyond i64
+    fn i64, bool to_i64() {
+        isize i = 0;
+        bool neg = n > 0 && p[0] == '-';
+        if n > 0 && (p[0] == '-' || p[0] == '+') { i = 1; }
+        if i == n { return 0, false; }
+        u64 lim = if neg { 9223372036854775808 } else 9223372036854775807;
+        u64 v = 0;
+        while i < n {
+            u8 c = p[i];
+            if c < '0' || c > '9' { return 0, false; }
+            u64 d = (c - '0') as u64;
+            if v > (lim - d) / 10 { return 0, false; }
+            v = v * 10 + d;
+            i += 1;
+        }
+        if neg { return (0 - v) as i64, true; }
+        return v as i64, true;
+    }
+}
+
+// the fields of s between the separators sep, in order: n separators give
+// n + 1 fields, empty ones included; an empty sep gives s whole
+pub struct Split {
+    Str rest;
+    Str sep;
+    bool done;
+    Split(Str s, Str by) { rest = s; sep = by; }
+    // the next field into f, false after the last
+    fn bool next(*Str f) {
+        if done { return false; }
+        isize i = -1;
+        if sep.n > 0 { i = rest.find(sep, 0); }
+        if i < 0 {
+            *f = rest;
+            done = true;
+        } else {
+            *f = rest.slice(0, i);
+            rest = rest.from(i + sep.n);
+        }
+        true
+    }
+}
+
+fn no_memory() {
+    write(2, "std.str: out of memory\n", 23);
+    exit(1);
+}
+
+// an owned, growable byte string: n bytes in a buffer of cap + 1 from
+// alloc, always followed by a 0, so c() is a C string without a copy;
+// zero bytes inside count to the length. Growth doubles (amortized
+// constant appends); the empty String allocates nothing
+pub struct String {
+    private *u8 p;
+    private isize n;
+    private isize cap;
+    String() { p = ""; }
+    String(*u8 s) { p = ""; append_bytes(s, strlen(s) as isize); }
+    String(*u8 s, isize len) { p = ""; append_bytes(s, len); }
+    ~String() { if cap > 0 { free(p); } }
+    fn isize len() { n }
+    fn isize capacity() { cap }
+    fn *u8 c() { p }
+    fn Str view() {
+        Str v(p, n);
+        v
+    }
+    fn u8 at(isize i) { if (i as usize) < (n as usize) { p[i] } else 0 }
+    // room for k more bytes; the old buffer if it moved, for the caller to
+    // free once it copied (the source may be inside), else null
+    private fn *u8 room(isize k) {
+        if n + k <= cap { return null; }
+        isize c = max(max(n + k, cap * 2), 15);
+        *u8 q = alloc((c + 1) as i64);
+        if q == null { no_memory(); }
+        mem_move(q, p, n);
+        *u8 old = if cap > 0 { p } else null;
+        p = q;
+        cap = c;
+        old
+    }
+    private fn end() { if cap > 0 { p[n] = 0; } }
+    fn reserve(isize c) { if c > n { free(room(c - n)); } }
+    fn append_bytes(*u8 s, isize k) {
+        if k <= 0 { return; }
+        *u8 old = room(k);
+        mem_move(&p[n], s, k);
+        free(old);
+        n += k;
+        p[n] = 0;
+    }
+    fn append(Str v) { append_bytes(v.p, v.n); }
+    fn append_c(*u8 s) { append_bytes(s, strlen(s) as isize); }
+    fn push(u8 c) {
+        if n == cap { free(room(1)); }
+        p[n] = c;
+        n += 1;
+        p[n] = 0;
+    }
+    // the decimal digits of v
+    fn append_i64(i64 v) {
+        [20]u8 b;
+        isize i = 20;
+        u64 x = if v < 0 { 0 - v as u64 } else v as u64;
+        while true {
+            i -= 1;
+            b[i] = (x % 10) as u8 + '0';
+            x /= 10;
+            if x == 0 { break; }
+        }
+        if v < 0 { push('-'); }
+        append_bytes(&b[i], 20 - i);
+    }
+    // v in place of the bytes (v may be a view of them)
+    fn assign(Str v) {
+        n = 0;
+        append(v);
+        end();
+    }
+    fn clear() {
+        n = 0;
+        end();
+    }
+    // v before byte i
+    fn insert(isize i, Str v) {
+        if v.n <= 0 { return; }
+        i = max(0, min(i, n));
+        // a view of these bytes moves with them: copy it first
+        if (v.p as usize) < (&p[n] as usize) && (&v.p[v.n] as usize) > (p as usize) {
+            String t(v.p, v.n);
+            insert(i, t.view());
+            return;
+        }
+        *u8 old = room(v.n);
+        mem_move(&p[i + v.n], &p[i], n - i);
+        mem_move(&p[i], v.p, v.n);
+        free(old);
+        n += v.n;
+        p[n] = 0;
+    }
+    // k bytes from i on, clamped
+    fn erase(isize i, isize k) {
+        i = max(0, min(i, n));
+        k = max(0, min(k, n - i));
+        if k == 0 { return; }
+        mem_move(&p[i], &p[i + k], n - i - k);
+        n -= k;
+        p[n] = 0;
+    }
+    // every a, from the left and not overlapping, by b; how many. An empty
+    // a replaces nothing
+    fn isize replace(Str a, Str b) {
+        Str s = view();
+        isize i = if a.n > 0 { s.find(a, 0) } else -1;
+        if i < 0 { return 0; }
+        String r;
+        r.reserve(n);
+        isize j = 0;
+        isize count = 0;
+        while i >= 0 {
+            r.append(s.slice(j, i));
+            r.append(b);
+            count += 1;
+            j = i + a.n;
+            i = s.find(a, j);
+        }
+        r.append(s.from(j));
+        swap(&r);
+        count
+    }
+    fn swap(*String o) {
+        *u8 q = p;
+        isize m = n;
+        isize c = cap;
+        p = o.p;
+        n = o.n;
+        cap = o.cap;
+        o.p = q;
+        o.n = m;
+        o.cap = c;
+    }
+    // ASCII letters in place
+    fn upper() { for (isize i = 0; i < n; i += 1) { if p[i] >= 'a' && p[i] <= 'z' { p[i] -= 32; } } }
+    fn lower() { for (isize i = 0; i < n; i += 1) { if p[i] >= 'A' && p[i] <= 'Z' { p[i] += 32; } } }
+}

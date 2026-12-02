@@ -461,7 +461,9 @@ Working end to end on all targets:
   globals plus offsets, and loads of read-only data at such addresses.
   When an exit is decided within 128 iterations and 600 instructions, the
   iterations' paths become straight code with their branches decided, and
-  the SSA repair gives later uses the last copy's values. A copy of a
+  the SSA repair gives later uses the last copy's values (uses in the
+  exits the copies do not take, now unreachable, keep the loop's value
+  until those blocks go: `tests/opt/unrollexit.rv`). A copy of a
   constant string thereby becomes stores of constants. Loads of read-only
   data at constant addresses fold to their values anywhere. The evaluation
   also reads memory whose contents are known at the loop's entry: a slot
@@ -1168,7 +1170,8 @@ Working end to end on all targets:
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
   `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`. Those use the
+  `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`; `std.str`
+  (`tests/lib/std/str.rv`, see Strings below) is added by the programs that use it. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
@@ -4914,7 +4917,46 @@ fn i64 main() {
   converts between integers and floats (truncating toward zero) and between
   float widths.
 - **Strings:** string literals have type `*u8` and are NUL-terminated
-  read-only data.
+  read-only data. `std.str` (`tests/lib/std/str.rv`, a draft) adds byte
+  strings with a stored length, as C++'s and Lua's, so lengths are O(1)
+  and zero bytes may be inside:
+  - `Str` (`*u8 p; isize n`, C++'s `string_view`): a view, copied freely,
+    valid while its bytes are, not necessarily followed by a 0 (views of
+    a whole `String` and of a C string are). `Str v("text")`, `Str v(p,
+    n)`, `Str v`. Positions are clamped to the bytes, as Lua's
+    `string.sub` does (no trap): `slice(i, j)`, `from(i)`, `find(o, from)`;
+    `at(i)` outside is 0, as C++'s `s[s.size()]`. Also `len`, `cmp`
+    (bytes unsigned, a prefix first), `eq`, `starts_with`, `ends_with`,
+    `find_byte`, `rfind_byte`, `rfind`, `trim`, `trim_left`,
+    `trim_right`, `hash` (64-bit FNV-1a) and `to_i64` (an optional sign
+    and decimal digits; a second result, false for other bytes or beyond
+    `i64`). `find` and `rfind` match by two-way string matching
+    (Crochemore and Perrin, JACM 38(3), 1991, as musl's `strstr`: linear
+    time, constant space), `rfind` on the reversed strings.
+  - `Split s(text, sep)`: `while s.next(&field)` gives the fields between
+    the separators, empty ones too (n separators, n + 1 fields).
+  - `String` (`p`, `n`, `cap`, private): an owned buffer of `cap + 1`
+    bytes from `alloc`, the bytes always followed by a 0, so `c()` is a C
+    string with no copy. The empty `String` points to a literal `""` and
+    allocates nothing. `String s("text")`, `String s(p, n)`, `String s`;
+    `view()`, `append`, `append_c`, `append_bytes`, `push`, `append_i64`,
+    `assign`, `insert`, `erase`, `replace` (all occurrences, from the left;
+    the count), `clear`, `reserve`, `upper` and `lower` (ASCII), `swap`.
+    Growth doubles the capacity (at least 15), so appends are amortized
+    O(1); a source that is a view of the string itself stays valid (the
+    old buffer is freed after the copy, `insert` copies such a view
+    first). No small-string optimization: inline bytes make `p` point
+    into the object itself (fixed up on every swap) or cost a branch per
+    access, and what they save, an allocation per short string, is the
+    job of a heap allocator with size classes (`alloc` maps pages for
+    each block so far). Out of memory ends the process (exit code 1).
+  - Language gaps: no constructor expressions and no member calls on
+    temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
+    no overloading (constructors only by argument count, so `append`,
+    `append_c` and `append_bytes`); a `String` cannot be returned or
+    copied (no move semantics); a literal's length is not known as a
+    constant, so `Str v("x")` calls `strlen` (the vectorizer turns the
+    loop into a vector search before complete unrolling could fold it).
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout

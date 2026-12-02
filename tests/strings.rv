@@ -1,0 +1,318 @@
+// flags: tests/lib/std/str.rv tests/lib/testing.rv
+// std.str: views and owned strings with a stored length, embedded zeros,
+// empty strings, growth over many appends, find and rfind against a plain
+// search on pseudo-random text, replace, insert and erase at the edges
+// and with views of the string itself, and the 0 after the bytes after
+// every change
+i64 bad = 0;
+
+fn show(Str v) {
+    putc('[');
+    write(1, v.p, v.n as i64);
+    putc(']');
+    putc('\n');
+}
+
+fn num(isize v) { printf("%d\n", v as i64); }
+
+// the 0 after the bytes, and a C string up to the first embedded 0
+fn ok(*String s) {
+    *u8 c = s.c();
+    if c[s.len()] != 0 || strlen(c) as isize > s.len() || s.capacity() < s.len() { bad += 1; }
+}
+
+// the first and last position of n in h by trying every position
+fn isize naive(Str h, Str n, bool last) {
+    isize r = -1;
+    for (isize i = 0; i + n.n <= h.n; i += 1) {
+        if mem_eq(&h.p[i], n.p, n.n) {
+            r = i;
+            if !last { break; }
+        }
+    }
+    r
+}
+
+fn basics() {
+    String e;
+    ok(&e);
+    num(e.len());
+    num(e.capacity());
+    num(strlen(e.c()) as isize);
+    String s("hello");
+    ok(&s);
+    s.append_c(", ");
+    s.push('w');
+    Str rest("orld!xyz");
+    s.append(rest.slice(0, 5));
+    ok(&s);
+    print(s.c());
+    num(s.len());
+    // embedded zeros count to the length
+    String z("a\0b\0", 4);
+    ok(&z);
+    num(z.len());
+    num(strlen(z.c()) as isize);
+    z.push(0);
+    z.append_bytes("c", 1);
+    ok(&z);
+    Str zv = z.view();
+    num(zv.len());
+    num(zv.rfind_byte(0));
+    num(zv.find_byte('c', 0));
+    // integers
+    String n;
+    n.append_i64(0);
+    n.push(' ');
+    n.append_i64(-42);
+    n.push(' ');
+    n.append_i64(9223372036854775807);
+    n.push(' ');
+    n.append_i64(-9223372036854775807 - 1);
+    ok(&n);
+    print(n.c());
+}
+
+// doubling: few reallocations for many appends, the bytes intact
+fn growth() {
+    String s;
+    isize moves = 0;
+    *u8 last = s.c();
+    for (isize i = 0; i < 100000; i += 1) {
+        s.push(('a' + (i % 26) as u8) as u8);
+        if s.c() != last { moves += 1; last = s.c(); }
+    }
+    ok(&s);
+    num(s.len());
+    num(moves);
+    isize wrong = 0;
+    *u8 c = s.c();
+    for (isize i = 0; i < 100000; i += 1) { if c[i] != ('a' + (i % 26) as u8) as u8 { wrong += 1; } }
+    num(wrong);
+    // the string appended to itself
+    String t("ab");
+    for (isize i = 0; i < 10; i += 1) { t.append(t.view()); ok(&t); }
+    num(t.len());
+    Str tv = t.view();
+    printf("%u", tv.hash());
+    putc('\n');
+    t.assign(tv.slice(2, 6));
+    ok(&t);
+    print(t.c());
+    t.clear();
+    ok(&t);
+    num(t.len());
+}
+
+fn compare() {
+    Str abc("abc");
+    Str abd("abd");
+    Str ab("ab");
+    Str e;
+    Str hi("\xff");
+    printf("%d\n", abc.cmp(abd) as i64);
+    printf("%d\n", abd.cmp(abc) as i64);
+    printf("%d\n", abc.cmp(abc) as i64);
+    printf("%d\n", ab.cmp(abc) as i64);
+    printf("%d\n", abc.cmp(ab) as i64);
+    printf("%d\n", e.cmp(e) as i64);
+    printf("%d\n", e.cmp(ab) as i64);
+    printf("%d\n", hi.cmp(abc) as i64);
+    num(if abc.eq(abc) && !abc.eq(abd) && !abc.eq(ab) && e.eq(e) { 1 } else 0);
+    num(if abc.starts_with(ab) && !ab.starts_with(abc) && abc.starts_with(e) { 1 } else 0);
+    Str bc("bc");
+    num(if abc.ends_with(bc) && !abd.ends_with(bc) && e.ends_with(e) { 1 } else 0);
+    // FNV-1a's published values
+    printf("%u", e.hash());
+    putc('\n');
+    Str a("a");
+    printf("%u", a.hash());
+    putc('\n');
+    Str foobar("foobar");
+    printf("%u", foobar.hash());
+    putc('\n');
+}
+
+fn finds() {
+    Str h("abcabcabd");
+    Str abd("abd");
+    Str abc("abc");
+    Str x("x");
+    Str e;
+    Str long("abcabcabdabc");
+    num(h.find(abc, 0));
+    num(h.find(abc, 1));
+    num(h.find(abc, 4));
+    num(h.find(abd, 0));
+    num(h.find(x, 0));
+    num(h.find(e, 3));
+    num(h.find(e, 99));
+    num(h.find(long, 0));
+    num(h.rfind(abc));
+    num(h.rfind(abd));
+    num(h.rfind(e));
+    num(h.rfind(x));
+    num(h.find_byte('c', 3));
+    num(h.rfind_byte('a'));
+    num(e.find(e, 0));
+    num(e.find(abc, 0));
+    // periodic needles
+    Str aaab("aaaaaab");
+    Str aab("aab");
+    Str ab("aaba");
+    num(aaab.find(aab, 0));
+    num(aaab.rfind(aab));
+    num(aaab.find(ab, 0));
+    // random text over small alphabets against trying every position
+    Rand r(12345);
+    [64]u8 hb;
+    [8]u8 nb;
+    isize wrong = 0;
+    for (isize t = 0; t < 20000; t += 1) {
+        u64 k = 1 + r.top(2);
+        isize hn = r.top(6) as isize;
+        isize nn = 1 + r.top(3) as isize;
+        for (isize i = 0; i < hn; i += 1) { hb[i] = 'a' + (r.next() >> 32) as u8 % k as u8; }
+        for (isize i = 0; i < nn; i += 1) { nb[i] = 'a' + (r.next() >> 32) as u8 % k as u8; }
+        Str hv(&hb[0], hn);
+        Str nv(&nb[0], nn);
+        if hv.find(nv, 0) != naive(hv, nv, false) { wrong += 1; }
+        if hv.rfind(nv) != naive(hv, nv, true) { wrong += 1; }
+        isize from = r.top(6) as isize;
+        Str tail = hv.from(from);
+        isize f = naive(tail, nv, false);
+        if hv.find(nv, from) != (if f < 0 { -1 } else f + min(from, hn)) { wrong += 1; }
+    }
+    num(wrong);
+}
+
+fn views() {
+    Str s("  \t hello world \n");
+    show(s.trim());
+    show(s.trim_left());
+    show(s.trim_right());
+    Str sp(" \n\t ");
+    show(sp.trim());
+    Str w("hello");
+    show(w.slice(1, 3));
+    show(w.slice(-5, 2));
+    show(w.slice(3, 99));
+    show(w.slice(4, 2));
+    show(w.from(5));
+    show(w.from(9));
+    num(w.at(4) as isize);
+    num(w.at(5) as isize);
+    num(w.at(-1) as isize);
+    // fields
+    Str csv("a,,bc,");
+    Str comma(",");
+    Split f(csv, comma);
+    Str part;
+    while f.next(&part) { show(part); }
+    Str e;
+    Split g(e, comma);
+    while g.next(&part) { show(part); }
+    Str path("usr::local::bin");
+    Str cc("::");
+    Split h(path, cc);
+    while h.next(&part) { show(part); }
+    Split i(path, e);
+    while i.next(&part) { show(part); }
+    // integers
+    [11]*u8 nums = ["123", "-123", "+5", "", "-", "12a", " 1", "9223372036854775807",
+        "-9223372036854775808", "9223372036854775808", "99999999999999999999"];
+    for (isize k = 0; k < 11; k += 1) {
+        Str v(nums[k]);
+        i64 x, bool good = v.to_i64();
+        if good { printf("%d\n", x); } else { print("bad"); }
+    }
+}
+
+fn edits() {
+    String s("Hello, World");
+    s.upper();
+    ok(&s);
+    print(s.c());
+    s.lower();
+    ok(&s);
+    print(s.c());
+    Str x("XY");
+    s.insert(0, x);
+    ok(&s);
+    s.insert(5, x);
+    ok(&s);
+    s.insert(999, x);
+    ok(&s);
+    s.insert(-3, x);
+    ok(&s);
+    print(s.c());
+    // a view of itself, also across the insertion point
+    Str v = s.view();
+    s.insert(4, v.slice(0, 6));
+    ok(&s);
+    print(s.c());
+    s.erase(0, 6);
+    ok(&s);
+    s.erase(3, 2);
+    ok(&s);
+    s.erase(-1, 2);
+    ok(&s);
+    s.erase(14, 100);
+    ok(&s);
+    s.erase(99, 1);
+    ok(&s);
+    print(s.c());
+    String e;
+    e.insert(0, x);
+    ok(&e);
+    e.erase(0, 9);
+    ok(&e);
+    num(e.len());
+    // replace
+    String r("one two one three one");
+    Str one("one");
+    Str uno("uno!");
+    num(r.replace(one, uno));
+    ok(&r);
+    print(r.c());
+    Str bang("!");
+    Str none;
+    num(r.replace(bang, none));
+    ok(&r);
+    print(r.c());
+    String a("aaaaa");
+    Str aa("aa");
+    Str b("b");
+    num(a.replace(aa, b));
+    ok(&a);
+    print(a.c());
+    num(a.replace(none, b));
+    num(a.replace(x, b));
+    ok(&a);
+    print(a.c());
+    // the replacement a view of the string itself
+    Str av = a.view();
+    num(a.replace(b, av));
+    ok(&a);
+    print(a.c());
+    String g;
+    for (isize i = 0; i < 1000; i += 1) { g.push('.'); }
+    Str dot(".");
+    Str dots("<..>");
+    num(g.replace(dot, dots));
+    ok(&g);
+    num(g.len());
+    Str gv = g.view();
+    printf("%u", gv.hash());
+    putc('\n');
+}
+
+fn main() {
+    basics();
+    growth();
+    compare();
+    finds();
+    views();
+    edits();
+    num(bad as isize);
+}
