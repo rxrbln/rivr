@@ -60,7 +60,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, JIT |
@@ -998,7 +998,7 @@ Working end to end on all targets:
 - Optional ISA extensions, off by default so the code runs on the base
   ISA, enabled with `--target-ext LIST` (or `all`). A target maps each
   extension to the generic features it brings and to its own instruction
-  forms. RISC-V (both are mandatory in the RVA22U64 profile):
+  forms. RISC-V (Zba, Zbb, Zbs and Zicclsm are mandatory in the RVA22U64 profile):
   - Zbb: `rol`/`ror`/`rori` and their W forms, `rev8` for byte swaps (and
     `srli` for 16 and 32 bits), `andn`/`orn`/`xnor` for an operand under
     `~`, `sext.b`/`sext.h`/`zext.h`. The W rotates sign extend; the zero
@@ -1006,6 +1006,28 @@ Working end to end on all targets:
     show that users read more than 32 bits (`Inst::lowBits`, from `-O1`).
   - Zba: `sh1add`/`sh2add`/`sh3add`, and `add.uw` as a one-instruction
     `u32` zero extension.
+  - Zbs: `bset`/`bclr`/`binv` for `x | (1 << n)`, `x & ~(1 << n)`,
+    `x ^ (1 << n)`, `bext` for `(x >> n) & 1` (logical or arithmetic) and
+    for a compare of `x & (1 << n)` with zero (the `and`'s only use),
+    `bset` from `zero` for `1 << n`. These are exact for every `n`: the
+    IR's word shifts take the count modulo 64 as the instructions do, so
+    extensions of at least 6 bits and `& 63` on the count are left out.
+    32-bit values need nothing more: the patterns are word operations of
+    the IR, and the `u32`/`i32` normalization after them (`addiw` for a
+    sign extension) stays; an `i32` `1 << n` is a sign extended shift in
+    the IR, not a bit, so it only gets `bset` for the shift. With
+    constants, `bseti`/`bclri`/`binvi` take single bits (all but one for
+    `and`) beyond the 12-bit immediates, `bexti` a constant count (below
+    an extension's width of the operand's own bit) and single-bit tests
+    beyond `andi` (a `!=` of any bit). Constants are built as LLVM's
+    RISCVMatInt does: `bseti` from `zero` for a single bit `lui` or
+    `addi` cannot give, and a 32-bit `lui`/`addiw` value with the bits
+    above bit 30 set by `bseti` or cleared by `bclri` where that is
+    shorter. `tests/bits.rv` checks them against a reference by division.
+    With `--cpu rva23`, executed instructions under qemu: CoreMark
+    -1.4%, the vector test -1.5%, `mul32` -0.9%, Dhrystone -0.6%,
+    SciMark, UTF-8 and LINPACK below 0.1%, SHA-256, Richards, image and
+    Adler-32 unchanged.
   - Zicclsm: misaligned loads and stores to main memory work (perhaps
     slowly), so combined byte accesses stay wide, `lwu` and `rev8` for a
     big-endian word.
@@ -2399,7 +2421,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power8` | ppc64, ppc64be | (the baseline is POWER8) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has; no Zbs yet) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,
@@ -2601,7 +2623,7 @@ The run tests repeat in more modes:
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
 - `ext`: with `--target-ext all` on targets with optional ISA extensions
-  (RISC-V Zba, Zbb, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
+  (RISC-V Zba, Zbb, Zbs, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
   implement them; PowerPC AltiVec on a G4, qemu's 7400; 32-bit ARM idiv
   and VFPv4 on qemu's Cortex-A15, the other ARM modes on its Cortex-A8,
   ARMv7-A without them; x86-64 AVX-512 on the host; MIPS r2). `tests/vector.rv` also runs with x86 AVX2 and MMX on the host

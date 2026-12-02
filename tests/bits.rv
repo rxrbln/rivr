@@ -1,0 +1,148 @@
+// single bits set, cleared, inverted, extracted and tested (RISC-V Zbs
+// bset, bclr, binv, bext and their immediate forms): variable and constant
+// bit numbers, the edge bits 0, 31, 32 and 63, 32-bit values, against a
+// reference by division; constants of single bits and wide ones built from them
+fn u64 mix(u64 h, u64 v) { (h ^ v) * 0x100_0000_01b3 }
+
+// variable bit numbers
+fn u64 set64(u64 x, u64 n) { x | (1 << n) }
+fn u64 clr64(u64 x, u64 n) { x & ~(1 << n) }
+fn u64 inv64(u64 x, u64 n) { x ^ (1 << n) }
+fn u64 ext64(u64 x, u64 n) { (x >> n) & 1 }
+fn u64 sext64(i64 x, u64 n) { ((x >> n) & 1) as u64 }
+fn bool tst64(u64 x, u64 n) { x & (1 << n) != 0 }
+fn bool tstz64(u64 x, u64 n) { x & (1 << n) == 0 }
+fn u64 one(u64 n) { 1 << n }
+fn u64 setm(u64 x, u64 n) { x | (1 << (n & 63)) }
+fn u64 setb(u64 x, u8 n) { x | (1 << n) }
+fn u32 set32(u32 x, u32 n) { x | (1 << n) }
+fn u32 clr32(u32 x, u32 n) { x & ~(1 << n) }
+fn u32 inv32(u32 x, u32 n) { x ^ (1 << n) }
+fn u32 ext32(u32 x, u32 n) { (x >> n) & 1 }
+fn bool tst32(u32 x, u32 n) { x & (1 << n) != 0 }
+fn i32 seti(i32 x, i32 n) { x | (1 << n) }
+fn i32 clri(i32 x, i32 n) { x & ~(1 << n) }
+fn i32 invi(i32 x, i32 n) { x ^ (1 << n) }
+fn i32 exti(i32 x, i32 n) { (x >> n) & 1 }
+fn i64 branch(u64 x, u64 n) {
+    i64 r = 0;
+    if x & (1 << n) != 0 { r = 3; }
+    if ((x >> n) & 1) == 0 { r += 5; }
+    r
+}
+
+// constant bit numbers: every operation of one bit, mixed
+fn u64 k0(u64 x) { mix(mix(mix(mix(mix(mix(0, x | 1), x & ~1), x ^ 1), x & 1), (x & 1 != 0) as u64), (x & 1 == 0) as u64) }
+fn u64 k11(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 11)), x & ~(1 << 11)), x ^ (1 << 11)), (x >> 11) & 1), (x & (1 << 11) != 0) as u64), (x & (1 << 11) == 0) as u64)
+}
+fn u64 k12(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 12)), x & ~(1 << 12)), x ^ (1 << 12)), (x >> 12) & 1), (x & (1 << 12) != 0) as u64), (x & (1 << 12) == 0) as u64)
+}
+fn u64 k31(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 31)), x & ~(1 << 31)), x ^ (1 << 31)), (x >> 31) & 1), (x & (1 << 31) != 0) as u64), (x & (1 << 31) == 0) as u64)
+}
+fn u64 k32(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 32)), x & ~(1 << 32)), x ^ (1 << 32)), (x >> 32) & 1), (x & (1 << 32) != 0) as u64), (x & (1 << 32) == 0) as u64)
+}
+fn u64 k40(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 40)), x & ~(1 << 40)), x ^ (1 << 40)), (x >> 40) & 1), (x & (1 << 40) != 0) as u64), (x & (1 << 40) == 0) as u64)
+}
+fn u64 k63(u64 x) {
+    mix(mix(mix(mix(mix(mix(0, x | (1 << 63)), x & ~(1 << 63)), x ^ (1 << 63)), (x >> 63) & 1), (x & (1 << 63) != 0) as u64), (x & (1 << 63) == 0) as u64)
+}
+fn u64 k31u(u32 x) {
+    mix(mix(mix(mix(mix(0, (x | (1 << 31)) as u64), (x & ~(1 << 31)) as u64), (x ^ (1 << 31)) as u64), ((x >> 31) & 1) as u64), (x & (1 << 31) != 0) as u64)
+}
+fn u64 k30u(u32 x) {
+    mix(mix(mix(mix(mix(0, (x | (1 << 30)) as u64), (x & ~(1 << 30)) as u64), (x ^ (1 << 30)) as u64), ((x >> 30) & 1) as u64), (x & (1 << 30) != 0) as u64)
+}
+fn u64 k31i(i32 x) {
+    mix(mix(mix(mix(mix(0, (x | (1 << 31)) as u64), (x & ~(1 << 31)) as u64), (x ^ (1 << 31)) as u64), ((x >> 31) & 1) as u64), (x & (1 << 31) != 0) as u64)
+}
+fn u64 k20i(i32 x) {
+    mix(mix(mix(mix(mix(0, (x | (1 << 20)) as u64), (x & ~(1 << 20)) as u64), (x ^ (1 << 20)) as u64), ((x >> 20) & 1) as u64), (x & (1 << 20) != 0) as u64)
+}
+// the same by the reference
+fn u64 kref(u64 x, u64 n) {
+    u64 p = pow2(n);
+    mix(mix(mix(mix(mix(mix(0, rset(x, p)), rclr(x, p)), rinv(x, p)), rbit(x, p)), rbit(x, p)), 1 - rbit(x, p))
+}
+fn u64 kref32(u64 x, u64 n) {
+    u64 p = pow2(n);
+    mix(mix(mix(mix(mix(0, rset(x, p)), rclr(x, p)), rinv(x, p)), rbit(x, p)), rbit(x, p))
+}
+
+// constants of one bit and wide ones near them
+fn u64 consts(u64 x) {
+    u64 h = mix(0, x + 0x800);
+    h = mix(h, x + 0x8000_0000);
+    h = mix(h, x + 0x1_0000_0000);
+    h = mix(h, x + 0x100_0000_0000);
+    h = mix(h, x + 0x8000_0000_0000_0000);
+    h = mix(h, x + 0x8000_0000_0000_1234);
+    h = mix(h, x + 0x4000_0100_0000_0800);
+    h = mix(h, x + 0xf000_0000_0765_4321);
+    h = mix(h, x + 0xffff_ffff_7fff_ffff);
+    h = mix(h, x + 0x7fff_ffff_ffff_ffff);
+    h = mix(h, x + 0xbfff_fffe_ffff_f800);
+    mix(h, x + 0x7fff_fffe_8765_4321)
+}
+
+// 2^n without shifts, and single bits by division
+fn u64 pow2(u64 n) {
+    u64 p = 1;
+    for (u64 j = 0; j < n; j += 1) { p *= 2; }
+    p
+}
+fn u64 rbit(u64 x, u64 p) { (x / p) % 2 }
+fn u64 rset(u64 x, u64 p) { if rbit(x, p) == 0 { x + p } else { x } }
+fn u64 rclr(u64 x, u64 p) { if rbit(x, p) == 1 { x - p } else { x } }
+fn u64 rinv(u64 x, u64 p) { if rbit(x, p) == 1 { x - p } else { x + p } }
+
+// 1 through a call, so the reference's bit numbers stay unknown
+fn u64 unity() { 1 }
+
+fn main() {
+    fn u64() unit = unity;
+    u64 u = unit();
+    u64 p20 = pow2(20 * u);
+    u64 p31 = pow2(31 * u);
+    i64 bad = 0;
+    u64 h = 0;
+    u64 st = 0x2545_f491_4f6c_dd1d;
+    for (isize k = 0; k < 1000; k += 1) {
+        st ^= st << 13; st ^= st >> 7; st ^= st << 17;
+        u64 x = st;
+        u64 n = k as u64 % 64;
+        u64 p = pow2(n);
+        if set64(x, n) != rset(x, p) || clr64(x, n) != rclr(x, p) || inv64(x, n) != rinv(x, p) { bad += 1; }
+        if ext64(x, n) != rbit(x, p) || sext64(x as i64, n) != rbit(x, p) || one(n) != p { bad += 1; }
+        if tst64(x, n) != (rbit(x, p) == 1) || tstz64(x, n) != (rbit(x, p) == 0) { bad += 1; }
+        if setm(x, n) != rset(x, p) || setb(x, n as u8) != rset(x, p) { bad += 1; }
+        if branch(x, n) != (if rbit(x, p) == 1 { 3 } else { 5 }) { bad += 1; }
+        // 32-bit values, bits 0 to 31
+        u64 m = n % 32;
+        u64 q = pow2(m);
+        u64 y = x & 0xffff_ffff;
+        if set32(x as u32, m as u32) != rset(y, q) as u32 || clr32(x as u32, m as u32) != rclr(y, q) as u32 { bad += 1; }
+        if inv32(x as u32, m as u32) != rinv(y, q) as u32 || ext32(x as u32, m as u32) != rbit(y, q) as u32 { bad += 1; }
+        if tst32(x as u32, m as u32) != (rbit(y, q) == 1) { bad += 1; }
+        if seti(x as i32, m as i32) != rset(y, q) as u32 as i32 || clri(x as i32, m as i32) != rclr(y, q) as u32 as i32 { bad += 1; }
+        if invi(x as i32, m as i32) != rinv(y, q) as u32 as i32 { bad += 1; }
+        // the arithmetic shift brings the sign bit for 31
+        if exti(x as i32, m as i32) != rbit(y, q) as i32 { bad += 1; }
+        if k0(x) != kref(x, 0 * u) || k11(x) != kref(x, 11 * u) || k12(x) != kref(x, 12 * u) || k31(x) != kref(x, 31 * u) { bad += 1; }
+        if k32(x) != kref(x, 32 * u) || k40(x) != kref(x, 40 * u) || k63(x) != kref(x, 63 * u) { bad += 1; }
+        if k31u(x as u32) != kref32(y, 31 * u) || k30u(x as u32) != kref32(y, 30 * u) { bad += 1; }
+        // i32 results as u64 are sign extended
+        u64 sy = x as i32 as i64 as u64;
+        if k20i(x as i32) != mix(mix(mix(mix(mix(0, rset(sy, p20)), rclr(sy, p20)), rinv(sy, p20)), rbit(y, p20)), rbit(y, p20)) { bad += 1; }
+        u64 s31 = rset(y, p31) as u32 as i32 as i64 as u64;
+        u64 i31 = rinv(y, p31) as u32 as i32 as i64 as u64;
+        if k31i(x as i32) != mix(mix(mix(mix(mix(0, s31), rclr(y, p31)), i31), rbit(y, p31)), rbit(y, p31)) { bad += 1; }
+        h = mix(h, consts(x));
+    }
+    println(bad);
+    println(h as i64);
+}

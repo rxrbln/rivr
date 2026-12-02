@@ -6,8 +6,10 @@
 
 namespace riscv {
 
-void li(Vec<MInst>& out, u32 rd, i64 v) {
+static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
   if (fits12(v)) { out.push(mI(ADDI, rd, ZERO, v)); return; }
+  // Zbs: a single bit neither lui nor addi gives (as LLVM's RISCVMatInt)
+  if (zbs && isPow2((u64)v) && ((u64)v > INT32_MAX || v == 2048)) { out.push(mI(BSETI, rd, ZERO, log2u((u64)v))); return; }
   if (v >= INT32_MIN && v <= INT32_MAX) {
     i64 hi = (v + 0x800) >> 12, lo = v - (hi << 12);
     out.push(mU(LUI, rd, hi & 0xfffff));
@@ -19,9 +21,25 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   i64 hi = (i64)((u64)v - (u64)lo) >> 12;
   u32 sh = 12;
   while (!(hi & 1)) { hi >>= 1; sh++; }
-  li(out, rd, hi);
+  liSeq(out, rd, hi, zbs);
   out.push(mI(SLLI, rd, rd, sh));
   if (lo) out.push(mI(ADDI, rd, rd, lo));
+}
+
+void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs) {
+  u32 from = out.n;
+  liSeq(out, rd, v, zbs);
+  // Zbs, as LLVM's RISCVMatInt: a 32-bit value (lui, addiw) with the bits
+  // above bit 30 set by bseti or cleared by bclri, where that is shorter
+  for (u32 clr = 0; zbs && clr < 2 && out.n - from > 2; clr++) {
+    u64 lo = clr ? (u64)v | 0xffffffff80000000ull : (u64)v & 0x7fffffff, hi = (u64)v ^ lo;
+    Vec<MInst> t;
+    if (lo) liSeq(t, rd, (i64)lo, zbs);
+    if (t.n + __builtin_popcountll(hi) >= out.n - from) continue;
+    for (; hi; hi &= hi - 1) t.push(mI(clr ? BCLRI : BSETI, rd, t.n ? rd : ZERO, __builtin_ctzll(hi)));
+    out.resize(from);
+    for (const MInst& m : t) out.push(m);
+  }
 }
 
 // vv forms; a splat operand takes the vx forms of vxForms
@@ -53,6 +71,7 @@ struct Sel : ISel {
   u32 exts;  // Ext bits
   bool zba() const { return exts & EXT_ZBA; }
   bool zbb() const { return exts & EXT_ZBB; }
+  bool zbs() const { return exts & EXT_ZBS; }
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits12(i->imm); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0 && r < V0; }
@@ -61,7 +80,7 @@ struct Sel : ISel {
   // float constants go through an integer register
   void fconst(u32 d, Inst* c) {
     u32 t = ZERO;
-    if (c->imm) { t = newV(); li(cb->insts, t, c->imm); }
+    if (c->imm) { t = newV(); li(cb->insts, t, c->imm, zbs()); }
     put(mI(FMV_FX, d, t, fpFmt(c->ty)));
   }
 
@@ -72,7 +91,7 @@ struct Sel : ISel {
       if (isFloatTy(i->ty)) { u32 d = newV(RC_FP); fconst(d, i); return d; }
       if (!i->imm) return ZERO;
       u32 t = newV();
-      li(cb->insts, t, i->imm);
+      li(cb->insts, t, i->imm, zbs());
       return t;
     }
     case ::Op::Slot: {
@@ -97,7 +116,7 @@ struct Sel : ISel {
   void copyTo(u32 dst, Inst* a) override {
     if (isVecTy(a->ty)) { put(mI(VMV1R_V, dst, reg(a), (1 << lmul) - 1)); return; }
     if (isC(a) && isFloatTy(a->ty)) fconst(dst, a);
-    else if (isC(a)) li(cb->insts, dst, a->imm);
+    else if (isC(a)) li(cb->insts, dst, a->imm, zbs());
     else put(mov(dst, reg(a)));
   }
 
@@ -172,7 +191,10 @@ struct Sel : ISel {
     }
     case ::Op::Eq: case ::Op::Ne: {
       u32 t;
-      if (isC(b) && b->imm == 0) t = reg(a);
+      bool zero = isC(b) && b->imm == 0;
+      if (zero && op == ::Op::Ne && bitTest(a, true, rd)) break;
+      if (zero && op == ::Op::Eq && (t = bitTest(a, false))) { put(mI(XORI, rd, t, 1)); break; }
+      if (zero) t = reg(a);
       else if (cImm(b)) { t = newV(); put(mI(XORI, t, reg(a), b->imm)); }
       else { u32 ra = reg(a), rb = reg(b); t = newV(); put(mR(XOR, t, ra, rb)); }
       if (op == ::Op::Eq) put(mI(SLTIU, rd, t, 1));
@@ -219,6 +241,65 @@ struct Sel : ISel {
     u32 ra = reg(a), ry = reg(y);
     put(mR(op, v(d), ra, ry));
     return true;
+  }
+
+  // --- Zbs: bit n & 63 of x set, cleared, inverted, extracted, tested;
+  // exact for every n, the IR's word shifts take their counts modulo 64 ---
+  static Inst* bitOf(Inst* s) { return s->op == ::Op::Shl && isC(s->args[0]) && s->args[0]->imm == 1 ? s->args[1] : nullptr; }
+  // k of a constant 2^k (~2^k for inv), else -1
+  static i32 oneBit(Inst* c, bool inv) {
+    if (!isC(c) || isFloatTy(c->ty)) return -1;
+    u64 v = inv ? ~(u64)c->imm : (u64)c->imm;
+    return isPow2(v) ? (i32)log2u(v) : -1;
+  }
+  // the register of a count; extensions and masks that keep bits 0-5 are left out
+  u32 count(Inst* n) {
+    for (;;) {
+      if ((n->op == ::Op::ZExt || n->op == ::Op::SExt) && n->imm >= 6) n = n->args[0];
+      else if (n->op == ::Op::And && isC(n->args[1]) && (n->args[1]->imm & 63) == 63) n = n->args[0];
+      else return reg(n);
+    }
+  }
+  // x | (1 << n), x & ~(1 << n), x ^ (1 << n), and constants of one bit (all
+  // but one for inv) beyond the 12-bit immediates
+  bool bitOp(Inst* d, Inst* a, Inst* b, u16 rr, u16 ri, bool inv) {
+    if (!zbs()) return false;
+    for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
+      Inst* n = !inv ? bitOf(b) : b->op == ::Op::Not ? bitOf(b->args[0]) : nullptr;
+      i32 bit = oneBit(b, inv);
+      if (n) { u32 ra = reg(a), rn = count(n); put(mR(rr, v(d), ra, rn)); return true; }
+      if (bit >= 0 && !fits12(b->imm)) { put(mI(ri, v(d), reg(a), bit)); return true; }
+    }
+    return false;
+  }
+  // (x >> n) & 1, logical or arithmetic; a constant n below an extension's
+  // width reads the bit of the extended value
+  bool bitExt(Inst* d, Inst* a, Inst* b) {
+    if (!zbs()) return false;
+    if (isC(a)) std::swap(a, b);
+    if (!isC(b) || b->imm != 1 || (a->op != ::Op::ShrL && a->op != ::Op::ShrA)) return false;
+    Inst* x = a->args[0], *n = a->args[1];
+    if (!isC(n)) { u32 rx = reg(x), rn = count(n); put(mR(BEXT, v(d), rx, rn)); return true; }
+    i64 k = n->imm & 63;
+    while ((x->op == ::Op::ZExt || x->op == ::Op::SExt) && k < x->imm) x = x->args[0];
+    put(mI(BEXTI, v(d), reg(x), k));
+    return true;
+  }
+  // a compare with zero of x & (1 << n) or of x & 2^k, the and's only use:
+  // bit n (k) of x into d (a new vreg for 0), for constants beyond andi's
+  // unless small; 0 if a is no such test
+  u32 bitTest(Inst* a, bool small, u32 d = 0) {
+    if (!zbs() || a->op != ::Op::And || realUsers(a) != 1) return 0;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* x = a->args[k], *b = a->args[1 - k], *n = bitOf(b);
+      i32 bit = oneBit(b, false);
+      if (!n && (bit < 0 || (!small && fits12(b->imm)))) continue;
+      u32 rx = reg(x), rn = n ? count(n) : 0;
+      if (!d) d = newV();
+      put(n ? mR(BEXT, d, rx, rn) : mI(BEXTI, d, rx, bit));
+      return d;
+    }
+    return 0;
   }
 
   // base + imm12 only, no indexed mode
@@ -294,7 +375,10 @@ struct Sel : ISel {
       put(mB(BEQ, stopLanes(c), ZERO, tb));
     } else if (folded[c->id]) {
       Inst* a = c->args[0], *b = c->args[1];
-      u32 ra = reg(a), rb = reg(b);
+      u32 ra = 0;
+      if ((c->op == ::Op::Eq || c->op == ::Op::Ne) && isC(b) && b->imm == 0) ra = bitTest(a, false);
+      if (!ra) ra = reg(a);
+      u32 rb = reg(b);
       switch (c->op) {
       case ::Op::Eq: put(mB(BEQ, ra, rb, tb)); break;
       case ::Op::Ne: put(mB(BNE, ra, rb, tb)); break;
@@ -620,7 +704,7 @@ struct Sel : ISel {
     }
     case ::Op::MulHU: { u32 ra = reg(a), rb = reg(b); put(mR(MULHU, v(i), ra, rb)); break; }
     case ::Op::And: {
-      if (logicNot(ANDN, i, a, b)) break;
+      if (bitExt(i, a, b) || bitOp(i, a, b, BCLR, BCLRI, true) || logicNot(ANDN, i, a, b)) break;
       // a low mask beyond andi's immediate: zero extension by shifts
       u32 lo = lowOnes(b);
       if (lo == 32) { zext32(v(i), reg(a)); break; }
@@ -628,8 +712,8 @@ struct Sel : ISel {
       rri(AND, ANDI, i, a, b, true);
       break;
     }
-    case ::Op::Or: if (!logicNot(ORN, i, a, b)) rri(OR, ORI, i, a, b, true); break;
-    case ::Op::Xor: if (!logicNot(XNOR, i, a, b)) rri(XOR, XORI, i, a, b, true); break;
+    case ::Op::Or: if (!bitOp(i, a, b, BSET, BSETI, false) && !logicNot(ORN, i, a, b)) rri(OR, ORI, i, a, b, true); break;
+    case ::Op::Xor: if (!bitOp(i, a, b, BINV, BINVI, false) && !logicNot(XNOR, i, a, b)) rri(XOR, XORI, i, a, b, true); break;
     // Zbb only, the generic expansion handles the others
     case ::Op::RotL: case ::Op::RotR: {
       u32 bits = (u32)i->imm;
@@ -657,6 +741,7 @@ struct Sel : ISel {
     case ::Op::Shl: case ::Op::ShrL: case ::Op::ShrA: {
       static const u16 rr[] = {SLL, SRL, SRA}, ri[] = {SLLI, SRLI, SRAI};
       int k = (int)i->op - (int)::Op::Shl;
+      if (zbs() && bitOf(i) && !isC(b)) { u32 rn = count(b); put(mR(BSET, v(i), ZERO, rn)); break; }
       // a 32-bit zero extended value shifted right by 1 to 31: srliw of the
       // value itself (bit 31 of the result is clear, so its sign extension)
       if (i->op == ::Op::ShrL && isC(b) && b->imm >= 1 && b->imm <= 31) {

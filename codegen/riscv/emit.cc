@@ -7,7 +7,7 @@
 
 namespace riscv {
 
-const OpInfo info[OP_COUNT] = {
+const OpInfo info[] = {
   {"add", F_R, 0x33, 0, 0}, {"sub", F_R, 0x33, 0, 0x20}, {"sll", F_R, 0x33, 1, 0},
   {"slt", F_R, 0x33, 2, 0}, {"sltu", F_R, 0x33, 3, 0}, {"xor", F_R, 0x33, 4, 0},
   {"srl", F_R, 0x33, 5, 0}, {"sra", F_R, 0x33, 5, 0x20}, {"or", F_R, 0x33, 6, 0},
@@ -43,6 +43,9 @@ const OpInfo info[OP_COUNT] = {
   {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
   {"add.uw", F_R, 0x3b, 0, 0x04}, {"sh1add", F_R, 0x33, 2, 0x10}, {"sh2add", F_R, 0x33, 4, 0x10},
   {"sh3add", F_R, 0x33, 6, 0x10},
+  // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
+  {"bset", F_R, 0x33, 1, 0x14}, {"bclr", F_R, 0x33, 1, 0x24}, {"binv", F_R, 0x33, 1, 0x34}, {"bext", F_R, 0x33, 5, 0x24},
+  {"bseti", F_SH, 0x13, 1, 0x0a}, {"bclri", F_SH, 0x13, 1, 0x12}, {"binvi", F_SH, 0x13, 1, 0x1a}, {"bexti", F_SH, 0x13, 5, 0x12},
   // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
   {"vsetvli", F_VSET, 0x57, 7, 0},
   {"vle8.v", F_VL, 0x07, 0, 0}, {"vle16.v", F_VL, 0x07, 5, 0}, {"vle32.v", F_VL, 0x07, 6, 0}, {"vle64.v", F_VL, 0x07, 7, 0},
@@ -77,6 +80,7 @@ const OpInfo info[OP_COUNT] = {
   {"ret", F_P, 0, 0, 0}, {"entry", F_P, 0, 0, 0}, {"fmv", F_P, 0, 0, 0},
   {"lab", F_P, 0, 0, 0}, {"jr", F_P, 0, 0, 0}, {"callr", F_P, 0, 0, 0}, {"laf", F_P, 0, 0, 0},
 };
+static_assert(sizeof info / sizeof *info == OP_COUNT, "a row per operation");
 
 static const char* fpNames[32] = {
   "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5",
@@ -92,6 +96,7 @@ bool RISCV::enableExt(std::string_view name) {
   bool all = name == "all";
   if (all || name == "zba") ext |= EXT_ZBA;
   if (all || name == "zbb") { ext |= EXT_ZBB; features |= FT_ROT32 | FT_ROT64 | FT_BSWAP; }
+  if (all || name == "zbs") ext |= EXT_ZBS;
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm") features |= FT_MISALIGNED;
   // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64; lane
@@ -122,7 +127,7 @@ bool RISCV::enableExt(std::string_view name) {
     ri.order[RC_INT].clear();
     for (u32 r : corder) ri.order[RC_INT].push(r);
   }
-  return all || name == "zba" || name == "zbb" || name == "zicclsm" || name == "v" || name == "zvbb" || name == "c";
+  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicclsm" || name == "v" || name == "zvbb" || name == "c";
 }
 
 RISCV::RISCV() {

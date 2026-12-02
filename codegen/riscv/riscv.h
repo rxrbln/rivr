@@ -37,6 +37,8 @@ enum Op : u16 {
   ROL, ROR, RORI, ROLW, RORW, RORIW, ANDN, ORN, XNOR, REV8, SEXTB, SEXTH, ZEXTH,
   // Zba: add.uw (zext.w with zero), rd = (rs1 << n) + rs2
   ADDUW, SH1ADD, SH2ADD, SH3ADD,
+  // Zbs: rd = rs1 with bit rs2 & 63 (imm) set, cleared, inverted / rd = that bit
+  BSET, BCLR, BINV, BEXT, BSETI, BCLRI, BINVI, BEXTI,
   // V: vsetvli rd, rs1, imm = vtype; loads d, base and stores base, value
   VSETVLI, VLE8, VLE16, VLE32, VLE64, VSE8, VSE16, VSE32, VSE64,
   // d, vs2, vs1 / rs1 / imm (vi forms): the operation is vs2 op src
@@ -79,10 +81,10 @@ inline u8 fpFmt(u8 ty) { return ty == IT_F32 ? FMT_S : ty == IT_F64 ? FMT_D : ty
 // F_VM a mask unary (vs1 field fixed in rs2), F_VLS/F_VSS strided loads and stores (stride rs2 last)
 enum Fmt : u8 { F_R, F_I, F_SH, F_LD, F_S, F_B, F_U, F_JAL, F_JALR, F_SYS, F_FP, F_P, F_R1, F_VSET, F_VL, F_VS, F_V, F_VU, F_VM, F_R4, F_VLS, F_VSS };
 // optional extensions
-enum Ext : u32 { EXT_ZBA = 1u << 0, EXT_ZBB = 1u << 1, EXT_V = 1u << 2, EXT_ZVBB = 1u << 3, EXT_C = 1u << 4 };
+enum Ext : u32 { EXT_ZBA = 1u << 0, EXT_ZBB = 1u << 1, EXT_V = 1u << 2, EXT_ZVBB = 1u << 3, EXT_C = 1u << 4, EXT_ZBS = 1u << 5 };
 
 struct OpInfo { const char* name; u8 fmt, opc, f3, f7, rs2 = 0; };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
-extern const OpInfo info[OP_COUNT];
+extern const OpInfo info[];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
 
@@ -96,7 +98,7 @@ inline MInst mP(u16 op) { MInst m; m.op = op; return m; }
 
 enum RelKind : u16 { REL_PCREL_PAIR, REL_CALL_PAIR };
 
-void li(Vec<MInst>& out, u32 rd, i64 v);
+void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
 
 struct RISCV : Target {
   RISCV();
@@ -106,7 +108,7 @@ struct RISCV : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
-  bool remat(const MInst& m) override { return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || (m.op == LUI && m.nu == 0)); }
+  bool remat(const MInst& m) override { return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || (m.op == LUI && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO)); }
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
