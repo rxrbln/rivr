@@ -731,13 +731,15 @@ void I860::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-// call main, exit (93) with its result
-void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// call main (argc the word at sp in r16, argv in r17 set in the call's
+// delay slot), exit (93) with its result
+void I860::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, false); };
   o.startOff = o.text.n;
+  if (args) put(rri(O_LDL, 0, SP, R16));  // ld.l 0(sp), r16
   o.relocs.push(Reloc{o.text.n, REL_PC26, RS_FUNC, mainIdx, 0});
   put(O_CALL);
-  put(O_NOP);
+  put(args ? rri(O_ADDS, 4, SP, R16 + 1) : O_NOP);  // adds 4, sp, r17
   if (mainTy == IT_VOID) put(rrr(O_SHL, R0, R0, R16));
   put(rri(O_ADDS, 93, R0, R28));
   put(O_TRAP);

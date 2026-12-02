@@ -2685,11 +2685,14 @@ static void bundle(Vec<u8>& t, u8 tmpl, u64 s0, u64 s1, u64 s2) {
   putN(t, s1 >> 18 | s2 << 23, 8, false);
 }
 
-// a frame with main's output register, the call, exit with its result
-void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// a frame with main's output registers, the call, exit with its result;
+// argc at sp + 16 (above the scratch area), argv after it: r33 = sp + 16
+// read before sp's update in the same group, ld8 r32 = [r33], 8 with the call
+void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   while (o.text.n % 16) o.text.push(0);
   o.startOff = o.text.n;
-  bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
+  if (args) bundle(o.text, 0x01, allocOp(R2, 2, 0), adds(33, 16, SP), adds(SP, -16, SP));
+  else bundle(o.text, 0x01, allocOp(R2, 1, 0), adds(SP, -16, SP), NOP[U_I]);
   // pic: gp for the code, movl gp = the start of the text
   if (pic) {
     u64 x, l;
@@ -2698,7 +2701,7 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
     bundle(o.text, 0x05, NOP[U_M], l, x);
   }
   o.relocs.push(Reloc{o.text.n, REL_PCREL21B | 2 << 4, RS_FUNC, mainIdx, 0});
-  bundle(o.text, 0x11, NOP[U_M], NOP[U_I], brCall(0));
+  bundle(o.text, 0x11, args ? inc9(opc(5) | fld(3, 30, 6) | fld(32, 6, 7) | fld(33, 20, 7), 8, false) : NOP[U_M], NOP[U_I], brCall(0));
   bundle(o.text, 0x01, mainTy != IT_VOID ? adds(32, 0, R8) : addl(32, 0), addl(R15, 1025), NOP[U_I]);
   bundle(o.text, 0x01, breakM(0x100000), NOP[U_I], NOP[U_I]);
   o.startSize = o.text.n - o.startOff;

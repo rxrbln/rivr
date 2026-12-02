@@ -623,12 +623,15 @@ void MIPS::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-// the o32 home area for main's a0-a3; exit with main's result (the low
-// word of an o32 i64: v1 on big endian)
-void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// the o32 home area for main's a0-a3 (argc the word at sp before it, argv
+// in the call's delay slot); exit with main's result (the low word of an
+// o32 i64: v1 on big endian)
+void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
   o.startOff = o.text.n;
+  if (args) put(itype(w64 ? 55 : 35, SP, A0, 0));  // ld/lw a0, 0(sp)
   put(itype(w64 ? 25 : 9, SP, SP, -16));
+  u32 slot = args ? itype(w64 ? 25 : 9, SP, A0 + 1, 16 + (w64 ? 8 : 4)) : 0;  // a1 = argv
   // pic: main through t9 (bal for the PC: t9 = main - 1f + ra)
   if (pic) {
     put(0x04110001);
@@ -638,11 +641,11 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
     put(itype(w64 ? 25 : 9, T9, T9, 0));
     put(rtype(T9, RA, T9, 0, w64 ? 0x2d : 0x21));
     put(rtype(T9, 0, RA, 0, 9));
-    put(0);
+    put(slot);
   } else {
     o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
     put(3u << 26);
-    put(0);
+    put(slot);
   }
   u32 r = mainTy == IT_I64 && bigEndian ? V1 : V0;
   put(mainTy == IT_VOID ? itype(9, 0, A0, 0) : rtype(r, 0, A0, 0, 0x25));

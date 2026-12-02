@@ -7,4 +7,7 @@ ssh_() {
 	ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPath="$HOME/.ssh/rivr-%r@%h:%p" -o ControlPersist=120 "$REMOTE" "$@"
 }
 [ "$1" = -m ] && { ssh_ uname -m; exit; }
-ssh_ 'd=$(mktemp -d ~/.rivr-XXXXXX) || exit 125; cat > $d/x && chmod +x $d/x && (cd $d && ./x); r=$?; rm -rf $d; exit $r' < "$1"
+# the program's arguments are plain words, the remote shell splits them
+exe=$1
+shift
+ssh_ 'd=$(mktemp -d ~/.rivr-XXXXXX) || exit 125; cat > $d/x && chmod +x $d/x && (cd $d && ./x '"$*"'); r=$?; rm -rf $d; exit $r' < "$exe"

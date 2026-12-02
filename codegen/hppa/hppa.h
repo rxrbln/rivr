@@ -88,7 +88,7 @@ struct HPPA : Target {
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
-  void emitStart(Obj& o, u32 mainIdx, u8 mainTy) override;
+  void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
   const char* opName(u16 op) override;

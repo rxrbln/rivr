@@ -302,5 +302,6 @@ StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym na
 Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 void parseTokens(Vec<Token>& toks, Module& m);
 // a program needs main; names are file-local unless pub, an object exports
-// the pub functions and globals
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program);
+// the pub functions and globals; a freestanding target has no command line
+// for main's parameters
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding);

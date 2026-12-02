@@ -505,14 +505,18 @@ void SPARC::emit(MFunc& f, Obj& o) {
 }
 
 // a frame for main (its window's save area and argument words), the
-// exit code main's result (V8 i64: the low word)
-void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// exit code main's result (V8 i64: the low word); argc is the word above
+// the entry's register window save area (V9: past the stack bias), argv
+// follows it, set in the call's delay slot
+void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   auto put = [&](u32 w) { putN(o.text, w, 4, true); };
   o.startOff = o.text.n;
-  put(f3i(2, SP, 0x00, SP, v9 ? -192 : -96));
+  i64 argc = v9 ? 2047 + 128 : 64, frame = v9 ? 192 : 96;
+  if (args) put(f3i(3, O0, v9 ? 0x0b : 0x00, SP, argc));  // ldx/ld [sp + argc], o0
+  put(f3i(2, SP, 0x00, SP, -frame));
   o.relocs.push(Reloc{o.text.n, REL_WDISP30, RS_FUNC, mainIdx, 0});
   put(1u << 30);
-  put(NOP);
+  put(args ? f3i(2, O0 + 1, 0x00, SP, frame + argc + (v9 ? 8 : 4)) : NOP);  // add sp, argv, o1
   if (mainTy == IT_I64 && !v9) put(f3(2, O0, 0x02, G0, O0 + 1));
   if (mainTy == IT_VOID) put(f3i(2, O0, 0x02, G0, 0));
   put(f3i(2, G1, 0x02, G0, 1));

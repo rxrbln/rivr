@@ -338,7 +338,9 @@ struct Target {
   virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }
   virtual void finalize(MFunc& f) = 0;
   virtual void emit(MFunc& f, Obj& o) = 0;
-  virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy) = 0;
+  // _start: main called (args: with argc and argv from the initial process
+  // stack or registers, in its first two argument registers), exit with its result
+  virtual void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) = 0;
   // after all functions: code their calls need (i386's PC thunks), as
   // functions beyond the module's
   virtual void finishText(Obj& o) {}

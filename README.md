@@ -1160,7 +1160,37 @@ Working end to end on all targets:
   address, makes the code read-only and executable (never writable at the
   same time), flushes the instruction cache, and calls `main` through the
   host ABI. The process exits with `main`'s result, as the executable's
-  `_start` does.
+  `_start` does. A `main(isize argc, **u8 argv)` gets the arguments after
+  `--` on rivr's command line, `argv[0]` the name of `main`'s source
+  file as given, a null after the last (`jitCallMain`).
+- Process start (`Target::emitStart`, the executable's `_start`): `main`
+  is called, its result (or 0) is the `exit` system call's code. Only a
+  `main` with parameters gets code that fetches `argc` and `argv`; a
+  `main()` gets the same `_start` byte for byte. The kernel's ELF loader
+  (`create_elf_tables` in `fs/binfmt_elf.c`) writes `argc` as a word
+  (`elf_addr_t`), then the `argv` pointers, a null, `envp`, the auxiliary
+  vector; `start_thread` sets the stack pointer per architecture. Where
+  `argc` is, as glibc's `start.S` (or musl's `crt_arch.h`) reads it, and
+  rivr's extra code:
+
+  | Target | `argc` at entry | `argv` | extra code in `_start` |
+  |---|---|---|---|
+  | x86-64 | `[rsp]` | `rsp + 8` | `mov edi, [rsp]` (zero extends), `lea rsi, [rsp+8]` |
+  | i386 | `[esp]` | `esp + 4` | `lea eax, [esp+4]`, 3 x `push eax`, `push [esp+12]` (stack args, `esp` 16-byte aligned at the call) |
+  | AArch64 | `[sp]` | `sp + 8` | `ldr x0, [sp]`, `add x1, sp, 8` |
+  | RISC-V 64 | `0(sp)` | `sp + 8` | `ld a0, 0(sp)`, `addi a1, sp, 8` |
+  | ARM | `[sp]` | `sp + 4` | `ldr r0, [sp]`, `add r1, sp, #4` |
+  | PowerPC | `0(r1)` | `r1 + 4` / `+ 8` | `lwz`/`ld r3, 0(r1)`, `addi r4, r1, 4`/`8` (glibc's `libc-start.c`: the static case reads the stack) |
+  | Alpha | `0(sp)` | `sp + 8` | `ldq a0, 0(sp)`, `lda a1, 8(sp)` |
+  | MIPS o32/n64 | `0(sp)` | `sp + 4` / `+ 8` | `lw`/`ld a0, 0(sp)`, `addiu`/`daddiu a1` in the call's delay slot |
+  | SPARC V8 | `[sp + 64]` | `sp + 68` | `ld [sp+64], o0`, `add` to `o1` in the call's delay slot |
+  | SPARC V9 | `[sp + 2047 + 128]` | `+ 136` | `ldx`, `add` in the delay slot (`start_thread`: one register window save area below, the stack bias) |
+  | m68k | `(sp)` | `sp + 4` | `pea 4(sp)`, `move.l 4(sp), -(sp)` (stack args) |
+  | SH-4 | `@r15` | `r15 + 4` | `mov.l @r15, r4`, `mov r15, r5`, `add #4, r5` in the `jsr` delay slot |
+  | PA-RISC 1.1, 2.0 | `r25` | `r24` | `copy r25, r26`, `copy r24, r25` in the `bl` delay slot (`start_thread` in `asm/processor.h` loads them) |
+  | IA-64 | `[sp + 16]` | `sp + 24` | `alloc` with two outputs, `adds r33 = 16, sp`, `ld8 r32 = [r33], 8` in the call's bundle: no extra bundle (T2's glibc `crt1.o`: Linux 7.3 and glibc 2.44 have no IA-64 any more) |
+  | i860 | `0(r2)` | `r2 + 4` | `ld.l 0(sp), r16`, `adds 4, sp, r17` in the call's delay slot (the port's `start_thread` and musl `crt_arch.h`) |
+  | AVR | - | - | freestanding: `main` with parameters is an error |
 - `-c` writes a relocatable ELF object for the system linker (GNU `ld`,
   `ld.lld`, or `gcc` with libc). It contains unlinked code and data with
   RELA relocations in each target's standard types, for example
@@ -1176,6 +1206,10 @@ Working end to end on all targets:
   - An object with `main` carries a weak `_start`, so it links standalone
     into a static executable, while a C runtime's `_start` takes precedence.
   - `main` without a result returns 0, also to a C runtime.
+  - A C runtime calls `main(isize argc, **u8 argv)` as C's `int main(int,
+    char**, char**)`: `argc` is a C `int` there, whose upper half the
+    x86-64, AArch64, IA-64 and PA 2.0 conventions leave unspecified (the
+    host's glibc passes it zero extended, checked on x86-64).
 - rivr functions follow each platform's C calling convention, including
   how narrow integers are passed. x86-64 and AArch64 leave the upper bits
   of narrow arguments unspecified, so rivr extends `i8`..`u32` and `bool`
@@ -2188,7 +2222,9 @@ describes it. Nothing here runs wide mode code (see the limitations).
   by GCC 16.2 for hppa64-linux (both built from T2's sources) passes
   against rivr's library, at `-O0` and `-O2`. Tests whose output depends
   on negative system call results are compiled only there (`// narrow:
-  compile only`): qemu returns them zero extended to narrow processes.
+  compile only`): qemu returns them zero extended to narrow processes;
+  likewise `tests/argv.rv`, a narrow process's `argv` holds 32-bit
+  pointers.
   `tests/pa-roundtrip.sh` checks every word of all test programs against
   GNU binutils (383587 words: 367919 identical, 15668 the same load or
   store in GNU as's short displacement form, none different), DWARF
@@ -2744,7 +2780,10 @@ every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code 
 if a `tests/NAME.expect` file exists (`tests/NAME.TARGET.expect` where the
 output depends on a target's C layout), the program's stdout. It must also
 compile without any diagnostics. Per-test compiler options go in a
-`// flags:` comment.
+`// flags:` comment, the program's arguments in a `// args:` comment
+(plain words: the executable gets them on its command line, natively,
+under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
+batch runner passes none, so `tests/argv.i860.expect` has its output).
 
 IA-64 runs under `$QEMU_IA64` (default
 `/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
@@ -4333,6 +4372,18 @@ fn i64 main() {
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
+- **main:** `fn [type] main()` or `fn [type] main(isize argc, **u8 argv)`
+  (exactly these types; the names are free), returning nothing or an
+  integer, the exit code. `argv` holds `argc` pointers to the
+  NUL-terminated arguments, `argv[0]` the program's name, and a null
+  after them. `argc` is `isize`, signed like C's `int`: the word the
+  kernel stores below `argv`. There is no `envp` (it follows `argv`'s
+  null). The parameters cost nothing when `main` has none: only a `main`
+  with them gets the two or three instructions in `_start` that fetch
+  them (see "Process start"); on a freestanding target (avr) they are an
+  error, there is no command line. The JIT passes the arguments after
+  `--`, `argv[0]` the source file of `main`
+  (`rivr --jit prog.rv -- a b`).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `isize` and `usize`, `f32`, `f64`, `bool`, pointers `*T`,
   fixed arrays `[N]T` (`N` a positive integer constant expression,
   `[SIZE * 2]u8`; nested ones in indexing order like Go and Zig: `[3][4]f64 m`

@@ -587,9 +587,13 @@ void RISCV::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (args) {
+    put32(o.text, encI(0x03, 3, A0, SP, 0));      // ld a0, 0(sp): argc
+    put32(o.text, encI(0x13, 0, A0 + 1, SP, 8));  // addi a1, sp, 8: argv
+  }
   o.relocs.push(Reloc{o.text.n, REL_PCREL_PAIR, RS_FUNC, mainIdx, 0});
   put32(o.text, encU(0x17, RA, 0));
   put32(o.text, encI(0x67, 0, RA, RA, 0));

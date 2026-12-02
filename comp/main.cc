@@ -20,7 +20,9 @@ static void usage() {
           "  --pic         position-independent code also in executables and objects\n"
           "                where it differs (i386, ppc, sparc, m68k, sh4, hppa, i860,\n"
           "                ia64, mips*; -shared implies it)\n"
-          "  --jit         compile into memory and run main, exits with its result\n"
+          "  --jit         compile into memory and run main, exits with its result;\n"
+          "                the arguments after -- are main's argv[1..], argv[0] its\n"
+          "                source file\n"
           "  -g            DWARF debug information (with --jit for gdb's JIT interface)\n"
           "  -O0 .. -O3    optimization level (default -O0): -O1 without transformations\n"
           "                that copy code, -O2 (-O) all, -O3 larger budgets, prefetching\n"
@@ -80,8 +82,10 @@ int main(int argc, char** argv) {
   CompileOptions opt;
   Vec<const char*> inputs, exts, mopts;
   const char* cpu = nullptr;
+  int progArgs = argc;  // after --: the JIT program's arguments
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
+    if (a == "--") { progArgs = i + 1; break; }
     if (a == "-o" && i + 1 < argc) out = argv[++i];
     else if (a == "--jit") jit = true;
     else if (a == "-c") object = true;
@@ -146,6 +150,7 @@ int main(int argc, char** argv) {
     if (!T->machineOption(o)) fatal("target '%s' has no option '-m%s'", target.c_str(), o);
   if (jit && !host) fatal("--jit is not supported on this host");
   if (jit && target != host) fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
+  if (!jit && progArgs < argc) fatal("program arguments after -- need --jit");
   if (jit && (out || haveBase || object)) fatal("--jit writes no file, -o, -c and --image-base do not apply");
   if (object && haveBase) fatal("--image-base does not apply to objects, the linker places them");
   if (shared && (jit || object || haveBase)) fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
@@ -180,7 +185,13 @@ int main(int argc, char** argv) {
     // the program writes with system calls, ours must be out first
     fflush(stdout);
     fflush(stderr);
-    i64 r = jitCallMain(img.func(o, M.mainIdx), M.funcs[M.mainIdx]->retTy, T->is64);
+    // argv[0] main's source file, then the arguments after --, null last
+    const IRFunc* mf = M.funcs[M.mainIdx];
+    Vec<char*> args;
+    args.push((char*)srcFiles[mf->loc.file].name);
+    for (int i = progArgs; i < argc; i++) args.push(argv[i]);
+    args.push(nullptr);
+    i64 r = jitCallMain(img.func(o, M.mainIdx), mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
     return done((int)r);
   }
   if (object || shared) {

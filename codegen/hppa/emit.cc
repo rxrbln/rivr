@@ -862,13 +862,15 @@ void HPPA::emit(MFunc& f, Obj& o) {
 }
 
 // a frame for main (hppa64: its argument home and the 48-byte frame
-// marker), then exit with its result
-void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// marker), then exit with its result; the kernel's start_thread passes
+// argc in r25 and argv in r24, main takes them in r26 and r25
+void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
   putN(o.text, ldo(SP, SP, w64 ? 128 : 64), 4, true);
+  if (args) putN(o.text, copy(25, 26), 4, true);
   o.relocs.push(Reloc{o.text.n, w64 ? REL_PCREL22 : REL_PCREL17, RS_FUNC, mainIdx, 0});
   putN(o.text, w64 ? bl22(0, false) : bl(RP, 0, false), 4, true);
-  putN(o.text, NOP, 4, true);
+  putN(o.text, args ? copy(24, 25) : NOP, 4, true);
   if (mainTy == IT_I64) putN(o.text, copy(RET1, 26), 4, true);
   else if (mainTy != IT_VOID) putN(o.text, copy(RET0, 26), 4, true);
   else putN(o.text, ldo(R0, 26, 0), 4, true);

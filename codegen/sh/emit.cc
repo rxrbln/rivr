@@ -1008,14 +1008,19 @@ void SH4::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-// _start: main through jsr, exit with its result (trapa, number 1 in r3)
-void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// _start: main through jsr (argc the word at r15 in r4, argv in r5, its
+// add in the delay slot), exit with its result (trapa, number 1 in r3)
+void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   while (o.text.n % 4) o.text.push(0);
   o.startOff = o.text.n;
   auto put = [&](u32 v) { putN(o.text, v, 2, false); };
+  if (args) {
+    put(0x64F2);                                // mov.l @r15, r4
+    put(0x65F3);                                // mov r15, r5
+  }
   put(0xD002);                                  // mov.l @(12,pc), r0
   put(0x400B);                                  // jsr @r0
-  put(0x0009);                                  // nop
+  put(args ? 0x7504 : 0x0009);                  // add #4, r5 / nop
   put(mainTy == IT_VOID ? 0xE400 : 0x6403);    // mov #0, r4 / mov r0, r4
   put(0xE301);                                  // mov #1, r3
   put(0xC31F);                                  // trapa #0x1f

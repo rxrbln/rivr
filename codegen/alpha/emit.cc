@@ -444,9 +444,13 @@ void Alpha::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
-// main's result to exit(2)
-void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
+// main (with argc and argv: the words at sp and above), its result to exit(2)
+void Alpha::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
+  if (args) {
+    put32(o.text, mem(0x29, A0, SP, 0));      // ldq a0, 0(sp): argc
+    put32(o.text, mem(OP_LDA, A0 + 1, SP, 8));  // lda a1, 8(sp): argv
+  }
   o.relocs.push(Reloc{o.text.n, REL_BRADDR, RS_FUNC, mainIdx, 0});
   put32(o.text, bra(OP_BSR, RA, 0));
   put32(o.text, opr(0x11, 0x20, ZERO, mainTy != IT_VOID ? V0 : ZERO, A0));
