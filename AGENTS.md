@@ -87,6 +87,13 @@ settled: follow them, do not re-ask. README.md describes the current state.
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.
 - Generics use angle brackets after the name: `struct Pair<T> { ... }`,
   `fn T max<T>(T a, T b)`, uses `Pair<i64>`, `max<i64>(3, 4)`.
+- Variadic functions are generics: `fn printf<>(*u8 fmt, ...args)`, `<>`
+  marks the generic, a last parameter `...name` (any name) takes the rest
+  of the call's arguments as a pack whose types each call deduces (one
+  instance per argument types, the pack's values plain parameters);
+  `inline for (auto a : args)` copies its body per element. No C
+  `va_list`. `printf` uses `%` conversions; with a literal format the
+  optimizer folds its parsing away (constant-driven loop peeling).
 - `isize`/`usize` are the integers of the target's pointer width, distinct
   types (not aliases of `i64`/`u64` or `i32`/`u32`).
 - Bit casts are the builtin `bitcast(x)`, the result type from its context
