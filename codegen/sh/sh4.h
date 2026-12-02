@@ -77,7 +77,7 @@ enum Op : u16 {
 // implicit registers of P_ENTRY, P_CALL and P_RET (aux): bits 0-7 r0-r7,
 // 8 + n for frn
 inline u32 frBit(u32 n) { return 1u << (8 + n); }
-enum RelKind : u16 { REL_DIR32 };
+enum RelKind : u16 { REL_DIR32, REL_REL32 };
 const u32 DWARF_PR = 17, DWARF_FR0 = 25;
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) { MInst m; m.op = op; m.nd = 1; m.nu = 2; m.r[0] = d; m.r[1] = a; m.r[2] = b; return m; }

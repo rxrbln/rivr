@@ -142,7 +142,7 @@ cpu_models() {
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 # targets whose position-independent code (--pic, implied by -shared) differs
 has_pic() {
-	case $1 in i386|ppc|sparc) return 0 ;; *) return 1 ;; esac
+	case $1 in i386|ppc|sparc|m68k|sh4) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
 	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
@@ -591,7 +591,7 @@ for TARGET in $TARGETS; do
 					fi
 				done
 			elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
-				&& scc=$(obj_cc $TARGET) && command -v ${scc%% *} > /dev/null; then
+				&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then
 				lonly=" (linked only)" scc=
 				if $(obj_cc $TARGET) -O2 -ffreestanding $(shared_cflags $TARGET) -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
 					&& $sld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then

@@ -33,6 +33,7 @@ SH4::SH4() {
   pageSize = 4096;
   baseAddr = 0x400000;
   elfAbs32 = elfAbsWord = 1;  // R_SH_DIR32
+  elfRelative = 165;          // R_SH_RELATIVE, with pic
   cc = CC_SH4;
   maxAlign = 4;               // gcc's sh4: doubles and long longs are 4-byte aligned
   // no division (div1 steps are the helpers' job), rotates by one bit only,
@@ -96,6 +97,8 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(R0);
     break;
   case P_RET: regs(m.aux, uses); break;
+  // pic: mova into r0
+  case P_LA: case P_LAF: case P_LAB: if (pic) defs.push(R0); break;
   default: break;
   }
 }
@@ -416,7 +419,8 @@ struct ShEmitter : Emitter {
   u32 n0 = 0;
   i64 here0 = 0;
 
-  ShEmitter(MFunc& fn, Obj& ob) : Emitter(fn, ob) {}
+  bool pic;  // addresses from literals of S - . (mova), calls by jsr @r1
+  ShEmitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob), pic(p) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC; }
@@ -575,8 +579,12 @@ struct ShEmitter : Emitter {
       switch (l.kind) {
       case L_WORD: b32((u32)l.val); break;
       case L_DWORD: b32((u32)l.val); b32((u32)((u64)l.val >> 32)); break;
-      case L_SYM: reloc(REL_DIR32, l.skind, l.sym, l.val); b32(0); break;
-      case L_BLOCK: reloc(REL_DIR32, RS_FUNC, f.index, sizing ? 0 : boff[l.sym]); b32(0); break;
+      // pic: the address from the literal's own (S - .)
+      case L_SYM: reloc(pic ? REL_REL32 : REL_DIR32, l.skind, l.sym, l.val); b32(0); break;
+      case L_BLOCK:
+        if (pic) b32(sizing ? 0 : (u32)(boff[l.sym] - pc()));
+        else { reloc(REL_DIR32, RS_FUNC, f.index, sizing ? 0 : boff[l.sym]); b32(0); }
+        break;
       }
     }
   }
@@ -770,11 +778,19 @@ struct ShEmitter : Emitter {
       h(0xF009 | (frOf(d) + 1) << 8);
       h(0xF008 | frOf(d) << 8);
       break;
-    case P_LA: case P_LAF: case P_LAB: litLoad(d, false); break;
+    // pic: mov.l, mova of the same literal, add
+    case P_LA: case P_LAF: case P_LAB:
+      litLoad(d, false);
+      if (pic) { litLoad(R0, true); h(0x300C | d << 8); }
+      break;
     // a nop in the delay slot unless filled
     case P_JR: h(0x402B | d << 8); if (!(m.imm & 1)) h(0x0009); break;
     case P_CALLR: h(0x400B | d << 8); if (!(m.imm & 1)) h(0x0009); break;
-    case P_CALL: litLoad(R0, false); h(0x400B); if (!(m.imm & 1)) h(0x0009); break;
+    case P_CALL:
+      if (pic) { litLoad(R1, false); litLoad(R0, true); h(0x310C); h(0x410B); }
+      else { litLoad(R0, false); h(0x400B); }
+      if (!(m.imm & 1)) h(0x0009);
+      break;
     case P_RET: h(0x000B); if (!(m.imm & 1)) h(0x0009); break;
     case P_ENTRY: case P_CFI: break;
     default: fatal("internal: cannot encode '%s'", names[m.op]);
@@ -844,6 +860,7 @@ struct ShEmitter : Emitter {
         bool ok = true;
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
           ok &= t.op == P_RET || m.r[j] != R0;
+          ok &= !(pic && t.op == P_CALL && m.r[j] == R1);
           ok &= !((t.op == P_CALLR || t.op == P_JR) && j < m.nd && m.r[j] == t.r[0]);
         }
         if (!ok) continue;
@@ -987,7 +1004,7 @@ struct ShEmitter : Emitter {
 } // namespace
 
 void SH4::emit(MFunc& f, Obj& o) {
-  ShEmitter e(f, o);
+  ShEmitter e(f, o, pic);
   e.run();
 }
 
@@ -1008,12 +1025,13 @@ void SH4::emitStart(Obj& o, u32 mainIdx, u8 mainTy) {
 }
 
 void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
+  if (r.kind == REL_REL32) { setN(&o.text[r.off], S - P, 4, false); return; }
   if (S > 0xffffffffull) fatal("relocation out of range");
   setN(&o.text[r.off], S, 4, false);
 }
 
-// R_SH_DIR32 with the addend in the RELA entry
-void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, 1, 0, false}); }
+// R_SH_DIR32, R_SH_REL32, the addend in the RELA entry
+void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, r.kind == REL_REL32 ? 2u : 1u, 0, false}); }
 
 const char* SH4::opName(u16 op) { return names[op]; }
 

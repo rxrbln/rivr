@@ -1855,7 +1855,11 @@ without a test toolchain here, no JIT):
   operand, as a constant store, the global's address is the base, since
   an index operand first would read as none), constant stores
   `move #`/`clr`; loads folded into arithmetic and read-modify-write
-  (memory operands above);
+  (memory operands above); with `--pic` (`-shared`) globals are read
+  PC-relative, `(bd,PC)` and `(bd,PC,Xn)` with a 32-bit `bd`
+  (`R_68K_PC32` from the extension word), written through their address
+  (`lea (bd,PC),An`; a data register by `pea` and `move.l (sp)+`), as
+  PC-relative modes are not alterable;
   two-address arithmetic, `addq`/`subq`, `lea` as three-address sum in
   address registers, `muls.l`, `divs.l`/`divu.l`, remainders by
   `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
@@ -2129,7 +2133,11 @@ without a test toolchain here, the JIT on an SH-4 host):
   brings them closer, after an unconditional transfer while the pending
   entries still reach the next one, else in an island that a `bra` jumps
   over (like gcc's ARM and SH minipools, `arm_reorg` and `sh_reorg`). Jump
-  tables after the code are aligned to 4 bytes.
+  tables after the code are aligned to 4 bytes. With `--pic` (`-shared`)
+  an address literal holds S minus its own address (`R_SH_REL32`; a
+  block's offset directly): `mov.l` of it, `mova` of the same literal into
+  r0, `add` (gcc's SH PIC sequence without the GOT); calls `mov.l` into
+  r1, `mova`, `add`, `jsr @r1`. Literals stay shared by every user.
 - Branches: `bt`/`bf` (no delay slot) reach 256 bytes, beyond the inverse
   over `bra` (4 KB), beyond that over `braf` with the offset built in r0
   (`mov #`, `shll8`, `or #`: 8 MB). The delay slots of `bra`, `braf`,
@@ -2709,8 +2717,9 @@ The run tests repeat in more modes:
   Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
-- `pic`: with `--pic` where it changes the code (i386, ppc, sparc), the
-  position-independent code of their shared objects in every program.
+- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
+  sh4), the position-independent code of their shared objects in every
+  program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
   shared object used by C programs, linked and through `dlopen`, natively
   or under qemu with T2's sysroots (`$T2`), else linked by the objects'
@@ -3962,6 +3971,8 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | alpha | gp from the PC (`br`, `ldah`/`lda` of `gp - .`), `ldah`/`lda` of S - gp | `R_ALPHA_RELATIVE`, `R_ALPHA_REFQUAD`; 8-byte `.hash` entries |
   | sparc (pic) | `call .+8` (PC into `%o7`), `sethi`/`or` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_32` |
   | sparc64 | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
+  | m68k (pic) | `(bd,PC)`, `(bd,PC,Xn)` operands, `lea (bd,PC),An` | `R_68K_RELATIVE`, `R_68K_32` |
+  | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
 
   i386's `call` to the next instruction (and sparc's `call .+8`, ppc's
   `bcl 20,31`) has no matching return, which return stack predictors do
@@ -3984,13 +3995,13 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   callers restore their own gp after calls, as the calling standard
   requires.
 - Targets: `-shared` works for x86-64, i386, AArch64, RISC-V 64, ppc64,
-  ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc and sparc64
-  (`Target::elfRelative`). The others stop with "target X: no
+  ppc64be, 32-bit PowerPC, 32-bit ARM, Alpha, sparc, sparc64, m68k and
+  SH-4 (`Target::elfRelative`). The others stop with "target X: no
   position-independent code yet": IA-64 (absolute `movl`, and its shared
   objects need function descriptors and a gp, `DT_PLTGOT`), MIPS
   (absolute addresses, and the MIPS dynamic ABI's GOT and `DT_MIPS_*`
-  entries), m68k, PA-RISC 1.1, SH-4 (literal pools), i860 (absolute
-  addresses) and hppa64 (function descriptors); AVR is freestanding.
+  entries), PA-RISC 1.1, i860 (absolute addresses) and hppa64 (function
+  descriptors); AVR is freestanding.
   ppc64be objects are ELFv2 (as rivr's executables and objects,
   `e_flags` 2, functions without descriptors), which a big-endian ELFv2
   system (musl) loads; glibc's big-endian ppc64 is ELFv1.
@@ -4013,13 +4024,15 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   `tests/shared/link.c` (calls, copy relocations of the library's data)
   is compiled by the objects' C compiler and linked against the library
   by the objects' linker (`shared_ld`: ld.lld, GNU ld for sparc in
-  `$SPARC32_LD`, also for sparc64 when set, and Alpha in `$ALPHA_LD`),
+  `$SPARC32_LD`, also for sparc64 when set, Alpha's in `$ALPHA_LD`,
+  m68k's in `$M68K_CROSS`, SH-4's in `$SH4_LD` with `$SH4_CC`),
   which reads its dynamic symbols, hash table and dynamic section. These
   libraries were never loaded by a dynamic linker here: what the loaders
   do with them (glibc's `dl-machine.h` of each target was read for the
   relocation types and dynamic entries it needs) is not tested.
-  `--pic` executables of the targets where it differs (i386, ppc, sparc)
-  run in the `pic` mode like the plain programs.
+  `--pic` executables of the targets where it differs (i386, ppc,
+  sparc, m68k, sh4) run in the `pic` mode like the plain programs.
+
 ## Core language v0
 
 Declarations are C-like, with the type first.
