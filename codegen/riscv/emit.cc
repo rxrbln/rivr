@@ -62,7 +62,7 @@ const OpInfo info[OP_COUNT] = {
   {"vmv.v.x", F_VU, 0x57, 4, 0x17}, {"vfmv.v.f", F_VU, 0x57, 5, 0x17}, {"vmv1r.v", F_V, 0x57, 3, 0x27},
   {"vmseq.vv", F_V, 0x57, 0, 0x18}, {"vmseq.vx", F_V, 0x57, 4, 0x18}, {"vmseq.vi", F_V, 0x57, 3, 0x18},
   {"vmsne.vi", F_V, 0x57, 3, 0x19}, {"vmsne.vv", F_V, 0x57, 0, 0x19}, {"vmsne.vx", F_V, 0x57, 4, 0x19}, {"vmv.v.i", F_V, 0x57, 3, 0x17}, {"vmerge.vim", F_V, 0x57, 3, 0x17},
-  {"vcpop.m", F_VM, 0x57, 2, 0x10, 16}, {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
+  {"vcpop.m", F_VM, 0x57, 2, 0x10, 16}, {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1}, {"vid.v", F_VM, 0x57, 2, 0x14, 17},
   {"vle8ff.v", F_VL, 0x07, 0, 0, 16}, {"vle16ff.v", F_VL, 0x07, 5, 0, 16}, {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
   {"vle64ff.v", F_VL, 0x07, 7, 0, 16}, {"csrr.vl", F_I, 0x73, 2, 0},
   {"vzext.vf2", F_VM, 0x57, 2, 0x12, 6}, {"vzext.vf4", F_VM, 0x57, 2, 0x12, 4}, {"vzext.vf8", F_VM, 0x57, 2, 0x12, 2},
@@ -104,7 +104,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.regs = 31;
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
-    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | (k ? (u32)VC_WIDEN : 0u);
+    for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
   // vector rotates

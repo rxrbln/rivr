@@ -18,7 +18,7 @@ static const char* names[OP_COUNT] = {
   "not.v", "neg.v", "fneg.v", "shl.v", "ushr.v", "sshr.v", "sri.v", "dup.v", "dup.ve", "cmeq.v", "uminv.v", "shrn.v",
   "whilelt", "ptrue", "cntp", "cnt.v", "ld1", "st1", "add.z", "sub.z", "and.z", "orr.z", "eor.z", "fadd.z", "fsub.z", "fmul.z",
   "not.z", "neg.z", "fneg.z", "mul.z", "fdiv.z", "movprfx", "lsl.z", "lsr.z", "asr.z", "dup.z", "dup.ze",
-  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v", "cmgt.v", "cmpgt.z", "red.z",
+  "cmpeq.z", "all.z", "first.z", "loaded.z", "rdffr", "test.z", "firstc.z", "setffr", "ldff1", "sri.z", "xar.z", "ldr.n", "str.n", "xtl.v", "xtn.v", "cmgt.v", "cmpgt.z", "red.z", "index.z",
   "ldseg.v", "stseg.v", "ldsegl.v", "stsegl.v", "ldseg.z", "stseg.z", "unpk.z", "uzp1.z",
   "adr", "br", "blr", "laf",
   "mov", "la", "b", "bl", "ret", "entry", "fmov",
@@ -152,13 +152,14 @@ bool ARM::enableExt(std::string_view name) {
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;
-  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | (k ? (u32)VC_WIDEN : 0u);
+  for (u32 k = 0; k < 4; k++) vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT;
   return true;
 }
 
 bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV) return false;
+  // vector moves: orr of a register with itself
+  if (!(m.op == P_MV || m.op == P_FMV || ((m.op == VORR || m.op == ZORR) && m.r[1] == m.r[2]))) return false;
   d = m.r[0];
   s = m.r[1];
   return true;
@@ -386,6 +387,7 @@ struct A64Emitter : Emitter {
     case ZUZP1: b32(0x05206800u | (u32)m.imm << 22 | E(m.r[1]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VXTL: b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | 1u << (19 + (u32)m.imm) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VXTN: b32(0x0E212800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ZINDEX: b32(0x04214400 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZRED: {
       static const u32 base[4] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
       b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));

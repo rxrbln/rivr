@@ -12,7 +12,7 @@
 
 const char* hostTarget() {
 #if defined(__x86_64__)
-  return "x64";
+  return "x86-64";
 #elif defined(__aarch64__) && defined(__AARCH64EL__)
   return "arm64";
 #elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)

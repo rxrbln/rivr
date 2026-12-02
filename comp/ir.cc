@@ -14,7 +14,7 @@ static const char* opNames[] = {
   "phi", "call", "syscall", "callind",
   "br", "condbr", "ret", "switch", "jumptable", "countset", "countbr",
   "fadd", "fsub", "fmul", "fdiv", "fneg", "feq", "fne", "flt", "fle", "itof", "ftoi", "fconv", "fsqrt", "fabs", "fmin", "fmax", "fma", "bitcast",
-  "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes", "vred",
+  "ext64", "trunc64", "mulhu", "select", "callres", "dbg", "vlen", "vload", "vstore", "vsplat", "vall", "vfirst", "vloaded", "vlanes", "vred", "viota",
   "prefetch",
   "vfield",
 };

@@ -3,7 +3,7 @@
 // compares flip the sign bits where the values reach them, a <= b is not
 // b < a, a compare's value 0 or 1 the negated mask, a select of a value its
 // nonzero lanes
-// ir-target: x64
+// ir-target: x86-64
 // ir: vload
 // ir: vstore
 fn adds(*u8 out, *u8 a, *u8 b, isize n) {

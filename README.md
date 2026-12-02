@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zicclsm, V, Zvbb | LP64D, static ELF, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, JIT |
-| `x64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -566,7 +566,7 @@ Working end to end on all targets:
   integers, or one of `f32` and `f64`), lane operations and the
   increment, without calls; values carried between iterations only as
   reductions (below). The IR has vector types and `VLen`, `VLoad`,
-  `VStore`, `VSplat`, `VRed`. Lane
+  `VStore`, `VSplat`, `VRed`, `VIota`. Lane
   operations are the scalar operations with a vector type. A target
   describes its vector unit (`VecUnit`): the width (fixed, or scalable for
   RVV and SVE), whether a last partial vector exists, the registers, the
@@ -616,8 +616,9 @@ Working end to end on all targets:
     `vmerge`.
   - Reductions: a header phi `r = r op x` (`+`, `-`, `^`, `|`, `&`, maybe
     under an extension) that feeds nothing else in the loop. Sums take
-    lanes of the word, or at least of their extension (the scalar result
-    is modulo it), logic operations values that fit. Fixed width units
+    lanes of the word, or at least of their extension or of the low bits
+    their users read (the optimizer's demanded bits, `Inst::lowBits`; the
+    scalar result is modulo those), logic operations values that fit. Fixed width units
     accumulate in lanes from the identity and combine them after the loop
     through a stack slot (AVX-512 then finishes with the scalar loop, not
     a masked vector); scalable units add a reduction of each vector to
@@ -625,13 +626,39 @@ Working end to end on all targets:
     and friends onto the identity in element 0), and a phi past the loop
     takes the result. Float sums stay scalar: reassociating them changes
     the rounding.
-  - Addresses index the counter plus a constant, `x - 1` or the
-    increment `x + 1` (a displacement); invariant arithmetic of the
-    header, a bound like `w - 1`, moves to the preheader.
+  - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
+    `w += (m - k) * p[i + k]`): lane j of the vector of elements
+    `i..` holds `i + j`, modulo the lane width like every lane value.
+    Its interval for right shifts and compares is `i0 <= i < n` from
+    those of the first index and the bound (unsigned bounds: when `n`
+    is known nonnegative), unknown otherwise. Fixed width units reduce
+    the strength of what is affine in the counter, `a * i + b` (`a` a
+    constant; sums, differences, negations, constant products, left
+    shifts) as in Allen, Cocke and Kennedy, "Reduction of operator
+    strength" (1981): the values other lane operations, stores or
+    reductions use become vector induction variables, one register each
+    and one splat of `a * lanes` per coefficient, stepped by a vector add
+    per copy. Their first vector comes from the counter's `i0 + j`, the
+    constants `j` stored to a stack slot (word stores after
+    `combineConstStores`) and loaded once, plus a splat of `i0`; the
+    four copies of a step add the splat one after another. Scalable
+    units (`VC_IOTA`) take `VIota(i, vl)` per step: SVE `index z.T,
+    xi, #1`, RVV `vid.v` and `vadd.vx` under the step's `vl`, so no splat
+    or `vsetvli` enters the strip-mined loop and a `vl` below VLMAX before
+    the last strip changes nothing; the increment `i + 1` as a value is
+    its sum with a splat of 1.
+  - Addresses index the counter plus constants and at most one invariant
+    term in any association (`p[i + k]` of a loop over `k`, `x - 1`, the
+    increment `x + 1`; constants become a displacement, the invariant
+    term `base + (i << size)` is added once before the loop, and arrays
+    count as the same only with the same base and term); invariant
+    arithmetic of the header, a bound like `w - 1`, moves to the
+    preheader.
   - Interleaved accesses (Nuzman, Rosen and Zaks, "Auto-vectorization of
     interleaved data for SIMD", PLDI 2006): addresses `base + i * st *
     size + c`, an index of sums, constant products and shifts of the
-    counter with a stride of 2 to 8 elements, form groups per array from
+    counter with a stride of 2 to 8 elements (no invariant term yet; the
+    counter may be a lane value beside them), form groups per array from
     their lowest offset on, one structure per lane. A group is loaded
     once per vector at its first member and stored at its last; a store
     group writes every field once (gaps keep the loop scalar). Units with
@@ -723,7 +750,10 @@ Working end to end on all targets:
     `lsl` and `sri`, a rotate of an xor as `movprfx` and `xar`.
 
     Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
-    floats share the registers.
+    floats share the registers. Vector moves (`orr` of a register with
+    itself) are copies to the register allocator: coalesced, and removed
+    where both ends share a register (before, three `mov v.16b` of the
+    accumulators ran in every step of a reduction loop).
   - PowerPC 64 (POWER8 VMX/VSX), the baseline: misaligned `lxvw4x`/`lxvd2x`
     (their element order is the same for loads and stores, which
     element-wise loops need only), native rotates `vrl*`, shift counts by
@@ -2157,8 +2187,8 @@ make cross            # rivr for arm64, rv64, ppc64be, ia64, mips64 (static): ma
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
-build/rivr --target x64 tests/lib/sys/x64.rv tests/lib/std.rv prog.rv -o prog
-build/rivr --jit tests/lib/sys/x64.rv tests/lib/std.rv prog.rv   # compile and run in-process
+build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o prog
+build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
@@ -2802,9 +2832,19 @@ reason AVX2 is slower here), as `rgba-y`'s on AVX2 (one RGBA pixel per
 32-bit lane, its bytes by shifts and masks; before 1692, 1699 with
 AVX-512). `sobel` still exceeds them. `blur` reads three rows at `x - 1`,
 `x` and `x + 1` in 16-bit lanes; `thresh` compares bytes (the sign bits
-flipped) and stores the mask itself. Not vectorized yet: Adler-32's block
-sums (`w += (m - k) * p[k]` needs the counter in the lanes) and `ycbcr`
-on x86 (3-byte pixels, see the loop vectorizer).
+flipped) and stores the mask itself. Not vectorized yet: `ycbcr` on x86
+(3-byte pixels, see the loop vectorizer).
+Adler-32's block sums vectorize with the counter in the lanes (`w +=
+(m - k) * p[i + k]`, two sums in 32-bit lanes; `s` has no extension, its
+users read 32 bits): `m - k` is a vector induction variable stepped by
+`-lanes`, so a step of AVX2 is `vpmovzxbd`, two `vpaddd`, `vpmulld` and
+the `vpaddd` of the variable per 8 bytes. In MB/s on the Ryzen: scalar
+2681, SSE2 2708 (scalar: no 32-bit products), AVX2 17910, AVX-512 31540
+(before: 2761 with every unit); gcc `-O3 -march=native` 30587. Under
+qemu, `tests/adler32.rv` runs 32% fewer instructions on AArch64 NEON
+(2.010M to 1.366M; `adler32_sums` 880K to 237K), 37% on RISC-V V at VLEN
+128 (2.566M to 1.629M; `adler32_sums` 1073K to 136K) and 24% with SVE at
+128 bits (2.017M to 1.540M).
 NEON, SVE and RVV vectorize the same loops: `tests/image.rv` runs 16% fewer
 instructions on AArch64 (NEON) and 17% on RISC-V V (VLEN 128) under qemu,
 `tests/utf8.rv` 5% and 7% (`qemu-insns.sh`). With the interleaved pixels

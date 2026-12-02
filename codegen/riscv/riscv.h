@@ -52,6 +52,7 @@ enum Op : u16 {
   VMSEQ_VV, VMSEQ_VX, VMSEQ_VI, VMSNE_VI, VMSNE_VV, VMSNE_VX,
   VMV_V_I, VMERGE_VIM,                      // d, imm / d, d, imm
   VCPOP_M, VMSBF_M,                         // d, mask s
+  VID_V,                                    // d: lane j is j
   VLE8FF, VLE16FF, VLE32FF, VLE64FF,        // fault-only-first loads, like VLE8
   CSRR_VL,                                  // d = vl
   // narrower elements in lanes: vzext/vsext.vf2, vf4, vf8 d, s (early defs:

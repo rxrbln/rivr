@@ -11,7 +11,7 @@ RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O2}
 TESTS=${TESTS:-sha256 dhrystone coremark richards linpack scimark image utf8 adler32 vector mul32}
 case $T in
-x64) Q=qemu-x86_64 ;; arm64) Q=qemu-aarch64 ;; rv64) Q=qemu-riscv64 ;; ppc64) Q=qemu-ppc64le ;;
+x86-64) Q=qemu-x86_64 ;; arm64) Q=qemu-aarch64 ;; rv64) Q=qemu-riscv64 ;; ppc64) Q=qemu-ppc64le ;;
 ppc64be) Q=qemu-ppc64 ;; ppc) Q=qemu-ppc ;; arm) Q=qemu-arm ;; alpha) Q=qemu-alpha ;;
 mips|mipsel|mips64|mips64el|sparc|sparc64|m68k|sh4) Q=qemu-$T ;; hppa) Q=qemu-hppa ;;
 ia64) Q=${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64} ;;
