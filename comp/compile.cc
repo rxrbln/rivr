@@ -6,7 +6,7 @@
 #include "codegen/emit.h"
 #include "codegen/cpu.h"
 
-static char* readFile(const char* path, u32& len) {
+char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");
   if (!f)
     fatal("cannot open '%s'", path);

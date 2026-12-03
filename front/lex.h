@@ -96,7 +96,18 @@ struct Token {
   Sym sym = 0;
   u32 len = 0;       // source length, for locations after the token
   bool bad = false;  // a lexer error was reported in or right before it
+  u8 fmt = 0;        // FM_* roles the parser found, for the formatter
 };
+
+// FM_PREFIX: a unary or pointer type operator; FM_ANGLE: '<' or a closing
+// '>' ('>>', '>>>') of type parameters or arguments; FM_LIT: '{' or '[' of
+// a literal; FM_EXPR: '{' of a block or 'else' in an expression; FM_BODY:
+// the first token of a function's body
+enum : u8 { FM_PREFIX = 1,
+            FM_ANGLE = 2,
+            FM_LIT = 4,
+            FM_EXPR = 8,
+            FM_BODY = 16 };
 
 const char* tokName(Tok t);
 void lexFile(u32 file, Vec<Token>& out);

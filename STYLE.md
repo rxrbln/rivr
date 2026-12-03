@@ -2,6 +2,8 @@
 
 The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 `tests/lib/std/`) uses it. The language itself is described in README.md.
+`rivr --format -i FILE...` puts files in this layout (README.md,
+"Formatter"); `make test` checks the tree with `rivr --format --check`.
 
 ## Layout
 
@@ -12,10 +14,14 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
   `while c {`, `for (...) {`, `switch x {`, `struct S {`.
 - A body of one statement has no braces: the condition in parentheses,
   the statement on the next line, one level deeper (`if (c)`, `else`,
-  `while (c)`, `for (...)`). A body of more than one statement is a block
-  over several lines, `}` on a line of its own; a block never stands on
-  one line. `} else {` and `} else if c {` stay on one line; when one
-  branch of an `if` chain needs a block, every branch gets one.
+  `while (c)`, `for (...)`); that statement is a simple one, or a loop
+  or an `if` without `else` with such a body. A body of more than one
+  statement, of a comment and a statement, or of another compound
+  statement is a block over several lines, `}` on a line of its own; a
+  block never stands on one line (an empty one is `{}`). `} else {` and
+  `} else if c {` stay on one line; when one branch of an `if` chain
+  needs a block, every branch gets one, and a branch before `else` that
+  would end in an `if` without `else` keeps its block.
 
   ```
   if (n == 0)
@@ -95,7 +101,8 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 - Minimal, as in the compiler: none for trivial lines, a one-line (at
   most two-line) comment above a complex part or a function whose
   purpose its name does not tell. Short trailing comments explain a
-  field or constant (`const u8 F_NEG = 16;  // a negative value`).
+  field or constant (`const u8 F_NEG = 16;  // a negative value`), those
+  of consecutive lines aligned two spaces after the longest code.
 - A file starts with a comment on what it is, then the copyright and
   `SPDX-License-Identifier: GPL-2.0-only` lines.
 

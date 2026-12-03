@@ -719,4 +719,19 @@ for t in tests/sched/*.rv; do
 done
 echo "sched: $pass passed, $fail failed"
 total_fail=$((total_fail+fail))
+
+# tests/format.in formatted (rivr --format) is tests/format.expect, which
+# stays as it is
+OUT=tmp/tests/format
+rm -rf $OUT
+mkdir -p $OUT
+$RIVR --format tests/format.in > $OUT/format.out 2> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
+	echo tests/format.in >> $OUT/differ
+$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
+if [ -s $OUT/differ ] || [ -s $OUT/err ]; then
+	echo "FAIL format"; sed 's/^/  /' $OUT/differ $OUT/err
+	total_fail=$((total_fail+1))
+else
+	echo "format: passed"
+fi
 [ $total_fail = 0 ]

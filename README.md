@@ -2907,6 +2907,7 @@ build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile an
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr -shared lib.rv -o libx.so && cc main.c -L. -lx -Wl,-rpath,.   # shared object
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
+build/rivr --format -i prog.rv        # rewrite in the layout of STYLE.md (--check: name the files that differ)
 build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
 make ulp              # the math library's errors in ulps against the host's libm (TARGET=i386: x87)
@@ -4204,6 +4205,52 @@ is set. Compilation continues after errors and reports all of them:
 `-Werror` turns warnings into errors, and `-w` disables them. Names
 starting with `_` are exempt from the unused warnings.
 
+## Formatter
+
+`rivr --format FILE...` prints each file in the layout of STYLE.md,
+`--format -i` (or `-w`) rewrites the files, `--format --check` names the
+files whose layout differs and exits with 1 (`make test` checks the
+tree's `.rv` files this way, but for the `tests/err` files with syntax
+errors, and that `tests/format.in` gives `tests/format.expect`). It accepts what the parser accepts (a file with errors is left
+alone): the parser marks the roles of tokens the layout needs
+(`Token::fmt`: unary and pointer operators, the angle brackets of
+generics, literal braces and brackets, blocks and `else` in expressions,
+function bodies), the formatter rebuilds the statement structure from
+the tokens and prints them; comments come from the source between the
+tokens, a comment on the line of code stays trailing it (those of
+consecutive lines aligned), the others on their own lines; the author's
+blank lines stay (one at most, none at a block's start or end), top-level
+items over several lines get one around them. The layout:
+
+- 4 spaces per level, `{` on the line of its statement, spaces around
+  binary operators and after commas and `;`, none inside brackets or
+  after unary operators; literals (numbers, characters, strings) keep
+  their spelling.
+- A body (`if`, `else`, `while`, `for`, `inline for`) of one statement
+  without braces, the condition in parentheses: when the statement is a
+  simple one, or a loop or `if` without `else` with such a body, and no
+  comment is in its braces; otherwise a block (`if c {`, the parentheses
+  dropped where that keeps the condition). When one branch of an `if`
+  chain needs a block, all get one; a branch before `else` keeps it when
+  it would end in an `if` without `else`. `else { if ... }` becomes
+  `else if`. `defer` takes its one statement on its line.
+- An `if` giving a value of single expressions stays on one line, a
+  function's one-statement body (`fn T f() return x;`) too; a function
+  block, struct and union body is over lines, an empty block `{}`.
+- Lines over 100 columns break after an operator or comma, continued one
+  level deeper: of the breaks that fill at least half the line the last
+  one of the lowest level (bracket depth, then operator precedence),
+  else the last that fits. Literals and enum bodies the source has over
+  lines (a line break after the `{` or `[`) keep their lines, items one
+  level deeper; others go on one line.
+- Statements stay as written: declarator lists are not merged or split,
+  a function's block body with one expression does not become STYLE.md's
+  `return expr;` one-liner (the tree would change); so does the meaning:
+  formatting the tree changed no object code (`-c -O2`, x86-64 and
+  arm64) and no diagnostic.
+
+Formatting the formatter's output changes nothing.
+
 ## Debug information
 
 `-g` adds DWARF 4 to the executable on every target:
@@ -5174,6 +5221,7 @@ fn i64 main() {
 | `front/lex.*`, `front/parse.cc` | Lexer and parser for the core language |
 | `front/ast.h`, `front/sema.cc` | AST, types, name resolution and type checking, instances of generics |
 | `front/lower.cc` | AST to SSA lowering |
+| `front/format.cc` | Source formatter (`rivr --format`), the layout of STYLE.md |
 | `codegen/target.h` | Machine IR, object model, target interface |
 | `codegen/regalloc.cc` | Target-independent linear scan register allocator |
 | `codegen/link.*` | Layout and relocation at any address, shared by executables and JIT |

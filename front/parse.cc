@@ -246,6 +246,8 @@ struct Parser {
   TypeExpr* type() {
     TypeExpr* te = A.make<TypeExpr>();
     te->loc = cur().loc;
+    if (is(T_STAR))
+      cur().fmt |= FM_PREFIX;
     if (accept(T_STAR)) {
       te->k = TypeExpr::Ptr;
       te->elem = type();
@@ -307,9 +309,10 @@ struct Parser {
   }
   // '<' types '>' of a generic; '>>' and '>>>' close two and three lists
   Slice<TypeExpr*> typeArgs() {
-    i++;
+    t[i++].fmt |= FM_ANGLE;
     Vec<TypeExpr*> as;
     if (is(T_GT)) {
+      cur().fmt |= FM_ANGLE;
       // a variadic generic's empty pack
       if (!(i >= 2 && t[i - 2].k == T_IDENT && genericSyms[t[i - 2].sym] == 2))
         err(cur().loc, "empty type argument list");
@@ -319,6 +322,7 @@ struct Parser {
     do
       as.push(type());
     while (accept(T_COMMA));
+    cur().fmt |= FM_ANGLE;
     if (!closeArgs())
       err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
     return A.slice(as);
@@ -357,8 +361,10 @@ struct Parser {
     return ok;
   }
   void skipParams() {
+    cur().fmt |= FM_ANGLE;
     while (!is(T_GT) && !is(T_EOF))
       i++;
+    cur().fmt |= FM_ANGLE;
     accept(T_GT);
   }
 
@@ -425,6 +431,8 @@ struct Parser {
   Expr* unary() {
     Loc l = cur().loc;
     Tok k = cur().k;
+    if (k == T_MINUS || k == T_BANG || k == T_TILDE || k == T_STAR || k == T_AMP)
+      cur().fmt |= FM_PREFIX;
     if (k == T_MINUS || k == T_BANG || k == T_TILDE) {
       i++;
       Expr* a = unary();
@@ -559,10 +567,12 @@ struct Parser {
       if (at(i + 1).k == T_RBRACE || structLitAhead())
         return structLit();
       Expr* e = mk(EK::Block, l);
+      tk.fmt |= FM_EXPR;
       e->st = block();
       return e;
     }
     case T_LBRACK: {
+      tk.fmt |= FM_LIT;
       i++;
       Expr* e = mk(EK::ArrayLit, l);
       Vec<Expr*> el;
@@ -636,7 +646,7 @@ struct Parser {
   // { .name = value, ... } or { value, ... }, one kind throughout
   Expr* structLit() {
     Expr* e = mk(EK::StructLit, cur().loc);
-    i++;
+    t[i++].fmt |= FM_LIT;
     Vec<Expr*> vs;
     Vec<Sym> ns;
     bool des = is(T_DOT);
@@ -784,8 +794,10 @@ struct Parser {
 
   // if as a value: each branch is a block or a single expression
   Stmt* exprBody() {
-    if (is(T_LBRACE))
+    if (is(T_LBRACE)) {
+      cur().fmt |= FM_EXPR;
       return block();
+    }
     Stmt* s = mks(SK::Expr, cur().loc);
     s->e = expr();
     s->tail = true;
@@ -796,6 +808,8 @@ struct Parser {
     expect(T_IF);
     s->e = cond();
     s->then_ = exprBody();
+    if (is(T_ELSE))
+      cur().fmt |= FM_EXPR;
     if (accept(T_ELSE))
       s->else_ = exprBody();
     return s;
@@ -1262,6 +1276,7 @@ struct Parser {
     params(f, nullptr);
     topFn = false;
     pack = f->pack;
+    cur().fmt |= FM_BODY;
     f->body = body();
     pack = 0;
     return f;
@@ -1379,6 +1394,7 @@ struct Parser {
         f->name = memberSym(d->name, S(f->mname));
         params(f, st ? nullptr : d);
         f->isVirtual = virt;
+        cur().fmt |= FM_BODY;
         f->body = body();
         member(d, f, st ? MK_STATIC : MK_METHOD, pub);
         continue;
@@ -1412,6 +1428,7 @@ struct Parser {
         }
         f->mname = d->name;
         f->name = dtor ? memberSym(d->name, (std::string("~") + S(d->name)).c_str()) : memberSym(d->name, S(d->name), f->params.n - 1);
+        cur().fmt |= FM_BODY;
         f->body = body();
         member(d, f, dtor ? MK_DTOR : MK_CTOR, pub);
         continue;
@@ -1456,6 +1473,7 @@ struct Parser {
       d->base = type();
     d->loc = cur().loc;
     d->name = expect(T_IDENT).sym;
+    cur().fmt |= FM_LIT;
     expect(T_LBRACE);
     Vec<EnumItem> items;
     while (!is(T_RBRACE) && !is(T_EOF) && !panic) {
