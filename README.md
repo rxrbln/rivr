@@ -4543,21 +4543,20 @@ for rivr source (layout, declarations, names, comments).
 
 ```
 fn i64 fib(i64 n) {
-    if n < 2 {
+    if (n < 2)
         return n;
-    }
     fib(n - 1) + fib(n - 2)
 }
 
 fn i64 main() {
-    [16]u8 buf;                 // zero-initialized stack array
+    [16]u8 buf;  // zero-initialized stack array
     const *u8 p = &buf[0];
     isize i = 0;
     while i < 10 {
         p[i] = (i as u8) + '0';
         i += 1;
     }
-    syscall(64, 1, p, 10);      // write(1, buf, 10) on rv64 and arm64
+    syscall(64, 1, p, 10);  // write(1, buf, 10) on rv64 and arm64
     fib(10)
 }
 ```
@@ -4696,15 +4695,29 @@ fn i64 main() {
 
   ```
   struct Counter {
-      private i64 n;                      // only for its member functions
-      Counter(i64 start) { n = start; }   // constructors
-      Counter() { n = 7; }
-      ~Counter() { total += n; }          // destructor
-      fn add(i64 k) { n += k; }           // methods, implicit 'this'
-      fn i64 get() { n }
-      static fn i64 twice(i64 x) { x * 2 }
+      private i64 n;  // only for its member functions
+      Counter(i64 start) {
+          n = start;
+      }  // constructors
+      Counter() {
+          n = 7;
+      }
+      ~Counter() {
+          total += n;
+      }  // destructor
+      fn add(i64 k) {
+          n += k;
+      }  // methods, implicit 'this'
+      fn i64 get() {
+          n
+      }
+      static fn i64 twice(i64 x) {
+          x * 2
+      }
   }
-  Counter c(5);  c.add(1);  Counter.twice(c.get());
+  Counter c(5);
+  c.add(1);
+  Counter.twice(c.get());
   ```
 
   A member function is a function named `Counter.add` with a first
@@ -4732,15 +4745,25 @@ fn i64 main() {
   ```
   struct Shape {
       i64 id;
-      Shape(i64 i) { id = i; }
-      virtual fn i64 area() { 0 }
+      Shape(i64 i) {
+          id = i;
+      }
+      virtual fn i64 area() {
+          0
+      }
   }
+
   struct Square : Shape {
       i64 s;
-      Square(i64 len) : Shape(4) { s = len; }
-      fn i64 area() { s * s }               // overrides: the same name
+      Square(i64 len) : Shape(4) {
+          s = len;
+      }
+      fn i64 area() {
+          s * s
+      }  // overrides: the same name
   }
-  *Shape p = &q;  p.area();                 // Square.area
+  *Shape p = &q;
+  p.area();  // Square.area
   ```
 
   The base is a hidden first field, so a derived struct has its base's
@@ -4825,17 +4848,26 @@ fn i64 main() {
       i64 s = base;
       inline for (auto a : xs) {
           inline switch a {
-          case i8, i16, i32, i64, isize: s += a as i64;
-          case f32, f64: s += a as i64;
-          case *u8: s += strlen(a);
-          case *_: s += 1000;             // any other pointer
-          default: continue;              // the next element
+          case i8, i16, i32, i64, isize:
+              s += a as i64;
+          case f32, f64:
+              s += a as i64;
+          case *u8:
+              s += strlen(a);
+          case *_:
+              s += 1000;  // any other pointer
+          default:
+              continue;  // the next element
           }
       }
       s
   }
-  sum(1, 2.5, "abc", &x);  sum(7);  sum<i32, f64>(1, k, 2.0);
-  fn i64 twice<>(...xs) { sum(0, ...xs) * 2 }
+  sum(1, 2.5, "abc", &x);
+  sum(7);
+  sum<i32, f64>(1, k, 2.0);
+  fn i64 twice<>(...xs) {
+      sum(0, ...xs) * 2
+  }
   ```
 
   `<>` marks a variadic generic, its last parameter `...name` (any name)
