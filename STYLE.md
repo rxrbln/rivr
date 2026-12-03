@@ -9,7 +9,17 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 
 - Indentation is 4 spaces, no tabs. Lines stay within about 100 columns
   (a long string literal may exceed them); a longer expression breaks
-  after an operator or a comma, the continuation indented one more level.
+  after an operator or a comma, the continuation indented one more level;
+  in the head of a statement that opens a body (`if`, `else if`, `while`,
+  `for`, `switch`, a function's parameters before its body, a `struct`
+  header) two more, so it stands apart from the body:
+
+  ```
+  if (ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 ||
+          (iy == 0x7ff00000 && ly != 0))
+      return x + y;
+  ```
+
 - Braces open on the line of what they belong to: `fn ... {`, `if c {`,
   `while c {`, `for (...) {`, `switch x {`, `struct S {`.
 - A body of one statement has no braces: the condition in parentheses,

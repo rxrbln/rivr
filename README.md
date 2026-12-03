@@ -4238,7 +4238,9 @@ items over several lines get one around them. The layout:
   function's one-statement body (`fn T f() return x;`) too; a function
   block, struct and union body is over lines, an empty block `{}`.
 - Lines over 100 columns break after an operator or comma, continued one
-  level deeper: of the breaks that fill at least half the line the last
+  level deeper (two in the head of a statement that opens a body: `if`,
+  `while`, `for`, `switch`, a function's parameters before a block or a
+  body below, a `struct` header): of the breaks that fill at least half the line the last
   one of the lowest level (bracket depth, then operator precedence),
   else the last that fits. Literals and enum bodies the source has over
   lines (a line break after the `{` or `[`) keep their lines, items one

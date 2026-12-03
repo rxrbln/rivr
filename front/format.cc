@@ -91,7 +91,10 @@ struct Fmt {
   u32 curInd = 0, depth = 0, ind = 0;
   // list: in a literal over lines (continued at its level), lineList: the
   // line started there
-  bool pend = false, cont = false, blank = false, atStart = true, glue = false, list = false, lineList = false;
+  // head: in the head of a statement that opens a body (if, while, for,
+  // switch, fn, struct), whose continuations go two levels deeper
+  bool pend = false, blank = false, atStart = true, glue = false, list = false, lineList = false, head = false, lineHead = false;
+  u32 cont = 0;
   Tok lastK = T_EOF;
   u8 lastF = 0;
 
@@ -273,9 +276,9 @@ struct Fmt {
     lines.push(l);
   }
   // the line built, broken where it is too long, continued one level
-  // deeper: of the breaks that fill at least half of the line the last at
-  // the lowest level (bracket depth, then operator precedence), else the
-  // last that fits (or the first)
+  // deeper (a head two): of the breaks that fill at least half of the line
+  // the last at the lowest level (bracket depth, then operator precedence),
+  // else the last that fits (or the first)
   void flush(std::string_view cmt = {}) {
     std::string_view c = cur;
     u32 start = 0, lind = curInd;
@@ -299,7 +302,7 @@ struct Fmt {
         break;
       pushLine(lind, c.substr(start, brk[best].pos - start), {});
       start = brk[best].pos + 1;
-      lind = curInd + (lineList ? 0 : 4);
+      lind = curInd + (lineList ? 0 : 4u << lineHead);
     }
     pushLine(lind, c.substr(start), cmt);
     cur.clear();
@@ -320,10 +323,12 @@ struct Fmt {
       blank = false;
       curInd = (ind + cont) * 4;
       lineList = list;
+      lineHead = false;
     } else if (sp && !glue)
       cur += ' ';
     glue = false;
     cur += x;
+    lineHead |= head;
   }
   static bool space(Tok p, u8 pf, Tok c, u8 cf) {
     if (c == T_DOT)
@@ -354,10 +359,14 @@ struct Fmt {
     lastF = f;
   }
   void sym(Tok k) { emit(tokName(k), k, 0); }
+  void contd(bool start) {
+    if (!start)
+      cont = std::max(cont, head ? 2u : 1u);
+  }
 
   // the comments up to token k's; at a statement's start blank lines
   // before them and between them and k stay (one), else lines they end
-  // continue one level deeper
+  // continue one level deeper (a head: two)
   void comments(u32 k, bool start) {
     for (; ci < cfirst[k + 1]; ci++) {
       Cmt& c = cm[ci];
@@ -366,7 +375,7 @@ struct Fmt {
         // a line comment, or after a statement any: trailing its line
         if (isLineCmt(c) || pend) {
           flush(x);
-          cont |= !start;
+          contd(start);
         } else {
           put(x, true);
           lastK = T_COMMA;
@@ -375,7 +384,7 @@ struct Fmt {
       }
       if (!cur.empty())
         flush();
-      cont |= !start;
+      contd(start);
       blank |= c.nl > 1 && start;
       put(x, false);
       flush();
@@ -425,14 +434,18 @@ struct Fmt {
       tok(m);
       return m;
     }
+    bool h = head;
+    head = false;
     if (!lit) {
       u32 j = k;
       blockBody(block(j));
+      head = h;
       return m;
     }
     tok(k);
-    bool c = cont, l = list;
-    cont = false;
+    u32 c = cont;
+    bool l = list;
+    cont = 0;
     list = true;
     ind++;
     nl();
@@ -444,13 +457,14 @@ struct Fmt {
     nl();
     tok(m);
     cont = c;
+    head = h;
     return m;
   }
 
   // --- statements ---
   void line(Node* x) {
     nl();
-    cont = false;
+    cont = 0;
     lastK = T_EOF;
     comments(x->a, true);
     stmt(x);
@@ -466,7 +480,7 @@ struct Fmt {
     ind--;
     blank = false;
     nl();
-    cont = false;
+    cont = 0;
     if (k)
       tok(k);
     else
@@ -558,7 +572,7 @@ struct Fmt {
     ind++;
     line(single(b));
     ind--;
-    cont = false;
+    cont = 0;
   }
   void stmt(Node* x) {
     switch (x->k) {
@@ -570,9 +584,11 @@ struct Fmt {
         break;
       }
       bool braced = valued(x) || chainBraced(x);
+      head = true;
       tok(x->a);
       for (;;) {
         condition(x, braced);
+        head = false;
         branch(x->body, braced);
         if (!x->els)
           break;
@@ -581,6 +597,7 @@ struct Fmt {
         sym(T_ELSE);
         Node* e = elseIf(x->els);
         if (e) {
+          head = true;
           tok(e->a);
           x = e;
           continue;
@@ -598,10 +615,12 @@ struct Fmt {
         tok(h + 1);
         h += 2;
       }
+      head = t[h].k != T_DEFER;
       run(h, x->b);
       bool braced = needsBlock(x->body, false);
       if (x->ca < x->cb)
         condition(x, braced);
+      head = false;
       if (t[h].k == T_DEFER && !braced)
         stmt(single(x->body));
       else
@@ -609,16 +628,18 @@ struct Fmt {
       break;
     }
     case Node::Switch: {
+      head = true;
       run(x->a, x->b);
       condition(x, true);
       u32 o = x->cb + x->paren;
       tok(o);
+      head = false;
       ind++;
       atStart = true;
       for (Node* c : x->kids) {
         ind--;
         nl();
-        cont = false;
+        cont = 0;
         lastK = T_EOF;
         comments(c->a, true);
         run(c->a, c->b);
@@ -670,14 +691,18 @@ struct Fmt {
     atStart = true;
     for (k++; k < e;) {
       nl();
-      cont = false;
+      cont = 0;
       lastK = T_EOF;
       comments(k, true);
       u32 h = headerEnd(k, false);
       if (t[h].fmt & FM_BODY) {
+        u32 j = h;
+        Node* b = body(j);
+        head = b->k != Node::Run;
         run(k, h);
-        k = h;
-        fnBody(body(k));
+        head = false;
+        k = j;
+        fnBody(b);
       } else {
         run(k, h + 1);
         k = h + 1;
@@ -699,16 +724,20 @@ struct Fmt {
       for (u32 i = k; !b && i <= j; i++)
         multi |= (t[i].fmt & FM_LIT) && nlb[i + 1];
       nl();
-      cont = false;
+      cont = 0;
       blank = k && (multi || prevMulti);
       lastK = T_EOF;
       comments(k, true);
       if (b) {
+        head = b->k != Node::Run;
         run(k, e);
+        head = false;
         fnBody(b);
         k = j;
       } else if (t[e].k == T_LBRACE) {
+        head = true;
         run(k, e);
+        head = false;
         k = x == T_ENUM ? brace(e) + 1 : members(e);
       } else {
         run(k, e + 1);
