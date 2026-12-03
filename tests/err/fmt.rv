@@ -1,0 +1,14 @@
+// runtime
+// flags: -O2 tests/lib/std/str.rv tests/lib/std/fmt.rv
+// not-on: avr
+// error: printf: an integer takes %d, %i, %u, %x, %X, %o or %c
+// error: printf: a float takes %f, %e or %g
+// error: printf: more conversions than arguments
+// std.fmt's literal formats are checked as printf's (-O2)
+fn main() {
+    String s;
+    fmt(&s, "%s\n", 5);
+    fmt(&s, "%d", 1.5);
+    fmt(&s, "%d %d", 1);
+    fmt(&s, "%d %s fine", 1, "s");
+}

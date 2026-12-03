@@ -1,0 +1,37 @@
+// rivr - std.fmt: printf's formatting appended to a String, on the
+// runtime's format and GrowSink (tests/lib/std.rv) and std.str (String)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// a sink on the room of a String after its bytes
+struct StrSink : GrowSink {
+    *String out;
+
+    StrSink(*String s) {
+        buf = s.c();
+        n = s.len();
+        cap = s.capacity();
+        fd = -2;  // a GrowSink
+        more = grow;
+        out = s;
+    }
+}
+
+// full: the bytes so far become out's, which grows (doubling), then c
+fn grow(*GrowSink g, u8 c) {
+    *StrSink s = g as *StrSink;
+    s.out.set_len(s.n);
+    s.out.reserve(s.n + 1);
+    s.buf = s.out.c();
+    s.cap = s.out.capacity();
+    s.buf[s.n] = c;
+    s.n += 1;
+}
+
+// the arguments by format f, as printf's, appended to out; no argument may
+// point into out's bytes (as with C's sprintf)
+pub inline fn fmt<>(*String out, *u8 f, ...args) {
+    StrSink s(out);
+    format(&s, false, f, ...args);
+    out.set_len(s.n);
+}

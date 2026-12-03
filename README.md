@@ -1251,7 +1251,8 @@ Working end to end on all targets:
   `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`; `std.str`
-  (`tests/lib/std/str.rv`, see Strings below) is added by the programs that use it. Those use the
+  (`tests/lib/std/str.rv`, see Strings below) and `std.fmt` (`tests/lib/std/fmt.rv`,
+  printf into a `String`, see "Formatting into strings") are added by the programs that use them. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
@@ -4948,7 +4949,8 @@ fn i64 main() {
   formatter calls printf; there are no threads yet). fprintf and snprintf
   set up a local `Sink` (a struct literal) on that buffer or the string. A
   `Sink` (`pub struct`, plain data) is where output goes, a buffer written
-  to a file descriptor or (`fd < 0`) a string. A conversion that does not fit its
+  to a file descriptor, (`fd < 0`) a string or (`GrowSink`, see "Formatting
+  into strings") a buffer that grows. A conversion that does not fit its
   argument, a missing or extra argument and a length modifier are
   compile-time errors where the format is a literal and folds (`-O2`,
   `build_error` at the call), else they print `%!d` (the conversion),
@@ -5010,6 +5012,38 @@ fn i64 main() {
   text code shrinks it by 2.1%, 2.5%, 2.9% and 3.7%. AArch64 pads each
   target of a backward branch to 32 bytes as a loop's start, also the
   return of a cold path placed after the function's code.
+- **Formatting into strings** (`std.fmt`, `tests/lib/std/fmt.rv`, on
+  `std.str`; added by the programs that use it, as `std.str`):
+  `fmt(&s, fmt, ...)` appends printf's output to the `String` `s`, with
+  printf's engine: the same `format`, formatters, compile-time checks (their
+  messages say `printf:`) and folding of literal formats; `s.clear()` first
+  replaces the contents. The language cannot return a `String` (no move
+  semantics), hence the out-parameter and one function rather than a
+  family. The `Sink` gained a third destination, `GrowSink` (`fd` -2, a
+  derived struct with a function value `more`): `fmt` puts a `StrSink`
+  (`GrowSink` plus the `String`) on the room after the String's bytes
+  (`buf`, `n`, `cap` from `c()`, `len()`, `capacity()`); literal text goes
+  there by the text stores behind their room check, and where the room is
+  full (`Sink.byte` at `n == cap`, also below `Sink.spill`'s copy) `more`
+  hands the bytes so far to the String (`set_len`), grows it by its
+  `reserve` (doubling, so appends stay amortized O(1)) and appends the
+  byte; at the end `set_len` sets the length and the 0. An empty String and
+  an empty format allocate nothing. `fmt(&s, "x=%d\n", x)` at `-O2`
+  (`tests/opt/fmt.rv`) is the sink's stores, a 2-byte store of `x=` behind
+  its room check (`Sink.spill` cold), `call Sink.int_`, the store of `\n`
+  and `set_len`, no format parsing. As with C's `sprintf`, no argument may
+  point into `s`'s bytes (they are overwritten and may move). printf's,
+  fprintf's and snprintf's code stays as it was: the objects of all test
+  programs (`-O2 -c`, x86-64 and AArch64) differ only in `Sink.byte` (and
+  the alignment padding of `Sink.copy` after it), which tests `fd == -2`
+  in its full path and calls `more` there in tail position, so its fast
+  path keeps no frame; the call's zero extension of the byte is placed at
+  the function's entry (one `movzbl` or `ubfx` on the fast path; pure
+  values sink only out of loops, not into colder blocks). The hook is a
+  function value in a derived struct, as `std.rv` cannot name `String`
+  (`std.str` is optional), and has no member functions or constants of its
+  own, which objects would carry; a struct literal of a struct with a base
+  is not supported, so `StrSink` has a constructor.
 - **Function values:** `fn i64(i64, i64) op = add;` holds a function's
   address (`fn(*i64)` for one without a result), in variables, struct
   fields, arrays and globals; `op(1, 2)`, `t.op(x, y)` and `ops[i](a, b)`
@@ -5251,7 +5285,11 @@ fn i64 main() {
     allocates nothing. `String s("text")`, `String s(p, n)`, `String s`;
     `view()`, `append`, `append_c`, `append_bytes`, `push`, `append_i64`,
     `assign`, `insert`, `erase`, `replace` (all occurrences, from the left;
-    the count), `clear`, `reserve`, `upper` and `lower` (ASCII), `swap`.
+    the count), `clear`, `reserve`, `upper` and `lower` (ASCII), `swap`,
+    `set_len` (the first k bytes, at most the capacity, as the contents,
+    those after the length written into the room through `c()`, as
+    `std.fmt` does; C++23's `resize_and_overwrite`), and printf-style
+    appends by `fmt` (`std.fmt`, see "Formatting into strings").
     Growth doubles the capacity (at least 15), so appends are amortized
     O(1); a source that is a view of the string itself stays valid (the
     old buffer is freed after the copy, `insert` copies such a view
@@ -5321,7 +5359,7 @@ fn i64 main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`; `std/str.rv` and `std/fmt.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |

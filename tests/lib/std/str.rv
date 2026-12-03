@@ -346,6 +346,13 @@ pub struct String {
             free(room(c - n));
     }
 
+    // the first k bytes, at most the capacity, as the contents: those
+    // after the length written into the room through c() (std.fmt)
+    fn set_len(isize k) {
+        n = max(0, min(k, cap));
+        end();
+    }
+
     fn append_bytes(*u8 s, isize k) {
         if (k <= 0)
             return;
