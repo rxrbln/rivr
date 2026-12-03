@@ -2,13 +2,17 @@
 // error: 'break' outside of a loop or switch
 // error: 'continue' outside of a loop
 fn i64 f(i64 n) {
-    defer { return 1; }
+    defer return 1;
     while n > 0 {
         defer break;
-        defer { continue; }
-        defer { while n > 9 { break; } }
+        defer continue;
+        defer while (n > 9)
+            break;
         n -= 1;
     }
     n
 }
-fn i64 main() { f(2) }
+
+fn i64 main() {
+    f(2)
+}

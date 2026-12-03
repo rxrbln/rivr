@@ -2,22 +2,57 @@
 // 2^31 on and the edge values (PA-RISC: by divide steps)
 import lib.testing;
 
-fn i32 sdiv(i32 a, i32 b) { a / b }
-fn u32 udiv(u32 a, u32 b) { a / b }
-fn i32 srem(i32 a, i32 b) { a % b }
-fn u32 urem(u32 a, u32 b) { a % b }
+fn i32 sdiv(i32 a, i32 b) {
+    a / b
+}
+
+fn u32 udiv(u32 a, u32 b) {
+    a / b
+}
+
+fn i32 srem(i32 a, i32 b) {
+    a % b
+}
+
+fn u32 urem(u32 a, u32 b) {
+    a % b
+}
+
 u32 h = 0;
-fn mix(u32 v) { h = h * 31 + v; }
+
+fn mix(u32 v) {
+    h = h * 31 + v;
+}
+
 fn main() {
     [14]u32 v;
-    v[0] = 0; v[1] = 1; v[2] = 0xffffffff; v[3] = 7; v[4] = 0xfffffff9; v[5] = 0x7fffffff; v[6] = 0x80000000;
-    v[7] = 0x80000001; v[8] = 3; v[9] = 0xfffffff6; v[10] = 0x12345678; v[11] = 0xedcba987; v[12] = 0xffff; v[13] = 0x10000;
+    v[0] = 0;
+    v[1] = 1;
+    v[2] = 0xffffffff;
+    v[3] = 7;
+    v[4] = 0xfffffff9;
+    v[5] = 0x7fffffff;
+    v[6] = 0x80000000;
+    v[7] = 0x80000001;
+    v[8] = 3;
+    v[9] = 0xfffffff6;
+    v[10] = 0x12345678;
+    v[11] = 0xedcba987;
+    v[12] = 0xffff;
+    v[13] = 0x10000;
     for (isize i = 0; i < 14; i += 1) {
         for (isize j = 0; j < 14; j += 1) {
-            if v[j] == 0 { continue; }
-            if v[i] == 0x80000000 && v[j] == 0xffffffff { mix(udiv(v[i], v[j])); mix(urem(v[i], v[j])); continue; }
-            mix(sdiv(v[i] as i32, v[j] as i32) as u32); mix(srem(v[i] as i32, v[j] as i32) as u32);
-            mix(udiv(v[i], v[j])); mix(urem(v[i], v[j]));
+            if (v[j] == 0)
+                continue;
+            if v[i] == 0x80000000 && v[j] == 0xffffffff {
+                mix(udiv(v[i], v[j]));
+                mix(urem(v[i], v[j]));
+                continue;
+            }
+            mix(sdiv(v[i] as i32, v[j] as i32) as u32);
+            mix(srem(v[i] as i32, v[j] as i32) as u32);
+            mix(udiv(v[i], v[j]));
+            mix(urem(v[i], v[j]));
         }
         printf("%d\n", h as i64);
     }
@@ -25,10 +60,14 @@ fn main() {
     for (isize k = 0; k < 20000; k += 1) {
         u32 a = r.next() as u32;
         u32 b = (r.next() >> (r.top(5) + 32)) as u32;
-        if b == 0 { b = 1; }
-        if a == 0x80000000 && b == 0xffffffff { continue; }
-        mix(sdiv(a as i32, b as i32) as u32); mix(srem(a as i32, b as i32) as u32);
-        mix(udiv(a, b)); mix(urem(a, b));
+        if (b == 0)
+            b = 1;
+        if (a == 0x80000000 && b == 0xffffffff)
+            continue;
+        mix(sdiv(a as i32, b as i32) as u32);
+        mix(srem(a as i32, b as i32) as u32);
+        mix(udiv(a, b));
+        mix(urem(a, b));
     }
     printf("%d\n", h as i64);
 }

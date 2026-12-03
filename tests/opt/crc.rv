@@ -7,15 +7,27 @@
 // ir-count: 0 zext8
 volatile u8 input = 0x5a;
 volatile u16 seed = 0x1234;
+
 fn u16 crcu8(u8 data, u16 crc) {
     u8 carry = 0;
     for (u8 i = 0; i < 8; i += 1) {
         u8 x16 = (data & 1) ^ (crc as u8 & 1);
         data >>= 1;
-        if x16 == 1 { crc ^= 0x4002; carry = 1; } else { carry = 0; }
+        if x16 == 1 {
+            crc ^= 0x4002;
+            carry = 1;
+        } else {
+            carry = 0;
+        }
         crc >>= 1;
-        if carry != 0 { crc |= 0x8000; } else { crc &= 0x7fff; }
+        if (carry != 0)
+            crc |= 0x8000;
+        else
+            crc &= 0x7fff;
     }
     crc
 }
-fn i64 main() { crcu8(input, seed) as i64 - 60563 + 42 }
+
+fn i64 main() {
+    crcu8(input, seed) as i64 - 60563 + 42
+}

@@ -33,7 +33,8 @@ fn halt(u8 code) {
 
 pub fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
     if nr == NR_WRITE as isize {
-        if a != 1 && a != 2 { return -9; }
+        if (a != 1 && a != 2)
+            return -9;
         *u8 p = b as usize as *u8;
         isize k = 0;
         while k < c {
@@ -42,6 +43,7 @@ pub fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e,
         }
         return c;
     }
-    if nr == NR_EXIT as isize { halt(a as u8); }
+    if (nr == NR_EXIT as isize)
+        halt(a as u8);
     -38
 }

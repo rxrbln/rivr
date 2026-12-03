@@ -1,5 +1,11 @@
-fn u8 addu8(u8 a, u8 b) { return a + b; }
-fn i8 muli8(i8 a, i8 b) { return a * b; }
+fn u8 addu8(u8 a, u8 b) {
+    return a + b;
+}
+
+fn i8 muli8(i8 a, i8 b) {
+    return a * b;
+}
+
 fn main() {
     printf("%d\n", addu8(200, 100) as i64);
     printf("%d\n", muli8(100, 3) as i64);

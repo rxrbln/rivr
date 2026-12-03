@@ -1,3 +1,5 @@
 // flags: -Werror
 // error: unused variable 'v'
-fn main() { i64 v = 1; }
+fn main() {
+    i64 v = 1;
+}

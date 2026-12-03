@@ -4,37 +4,56 @@
 // ir-target: x86-64
 // ir: vload
 fn f8(*u8 c, *u8 a, isize i0, isize n) {
-    for (isize i = i0; i < n; i += 1) { c[i] = a[i] + i as u8 * 3; }
+    for (isize i = i0; i < n; i += 1)
+        c[i] = a[i] + i as u8 * 3;
 }
+
 // the increment as a value, and a negative coefficient
 fn f16(*u16 c, *u16 a, isize i0, isize n) {
-    for (isize i = i0; i < n; i += 1) { c[i] = (a[i] ^ (i + 1) as u16) - (i as u16 << 4); }
+    for (isize i = i0; i < n; i += 1)
+        c[i] = (a[i] ^ (i + 1) as u16) - (i as u16 << 4);
 }
+
 fn f32(*u32 c, *u8 a, isize i0, isize n) {
-    for (isize i = i0; i < n; i += 1) { c[i] = (100 - i) as u32 * a[i] as u32; }
+    for (isize i = i0; i < n; i += 1)
+        c[i] = (100 - i) as u32 * a[i] as u32;
 }
+
 fn f64(*i64 c, isize i0, isize n) {
-    for (isize i = i0; i < n; i += 1) { c[i] = c[i] + i as i64 * -7 + 5; }
+    for (isize i = i0; i < n; i += 1)
+        c[i] = c[i] + i as i64 * -7 + 5;
 }
+
 // a compare and a right shift of the counter, in 8-bit lanes by its range
 fn sel(*u8 c, *u8 a, isize i0, isize n) {
-    for (isize i = i0 & 63; i < (n & 127); i += 1) { u8 v = a[i]; c[i] = if (i & 1) == 0 { v } else { v ^ (i >> 2) as u8 }; }
+    for (isize i = i0 & 63; i < (n & 127); i += 1) {
+        u8 v = a[i];
+        c[i] = if (i & 1) == 0 { v } else { v ^ (i >> 2) as u8 };
+    }
 }
+
 // Adler-32's weighted sum: two reductions, an index offset
 fn u32 wsum(*u8 p, isize o, isize m) {
     u32 s = 0;
     u32 w = 0;
-    for (isize k = 0; k < m; k += 1) { s += p[o + k] as u32; w += (m - k) as u32 * p[o + k] as u32; }
+    for (isize k = 0; k < m; k += 1) {
+        s += p[o + k] as u32;
+        w += (m - k) as u32 * p[o + k] as u32;
+    }
     s ^ w
 }
+
 fn u16 isum(*u16 a, isize i0, isize n) {
     u16 s = 0;
-    for (isize i = i0; i < n; i += 1) { s += i as u16 + a[i]; }
+    for (isize i = i0; i < n; i += 1)
+        s += i as u16 + a[i];
     s
 }
 
 // 1 through a call the reference loops index by, so they stay scalar
-fn isize unity() { 1 }
+fn isize unity() {
+    1
+}
 
 fn i64 main() {
     [100]u8 a8;
@@ -64,8 +83,14 @@ fn i64 main() {
     for (isize i0 = 0; i0 < 8; i0 += 7) {
         for (isize n = 0; n < 100; n += 1) {
             for (isize j = 0; j < 100; j += 1) {
-                c8[j] = 0x5a; r8[j] = 0x5a; c16[j] = 0x5a5a; r16[j] = 0x5a5a;
-                c32[j] = 7; r32[j] = 7; c64[j] = j as i64; r64[j] = j as i64;
+                c8[j] = 0x5a;
+                r8[j] = 0x5a;
+                c16[j] = 0x5a5a;
+                r16[j] = 0x5a5a;
+                c32[j] = 7;
+                r32[j] = 7;
+                c64[j] = j as i64;
+                r64[j] = j as i64;
             }
             k8(&c8[0], &a8[0], i0, n);
             k16(&c16[0], &a16[0], i0, n);
@@ -80,17 +105,20 @@ fn i64 main() {
                 r64[i] = r64[i] + i as i64 * -7 + 5;
                 s += i as u16 + a16[i];
             }
-            for (isize j = 0; j < 100; j += 1) {
-                if c8[j] != r8[j] || c16[j] != r16[j] || c32[j] != r32[j] || c64[j] != r64[j] { bad += 1; }
-            }
-            if ki(&a16[0], i0, n) != s { bad += 1; }
+            for (isize j = 0; j < 100; j += 1)
+                if (c8[j] != r8[j] || c16[j] != r16[j] || c32[j] != r32[j] || c64[j] != r64[j])
+                    bad += 1;
+            if (ki(&a16[0], i0, n) != s)
+                bad += 1;
             ks(&c8[0], &a8[0], i0, n);
             for (isize j = i0; j < n; j += 1) {
                 isize i = (j * one) / one;
                 u8 v = a8[i];
                 r8[i] = if (i & 1) == 0 { v } else { v ^ (i >> 2) as u8 };
             }
-            for (isize j = 0; j < 100; j += 1) { if c8[j] != r8[j] { bad += 1; } }
+            for (isize j = 0; j < 100; j += 1)
+                if (c8[j] != r8[j])
+                    bad += 1;
             // the weighted sum of n bytes from i0 on
             if i0 + n <= 100 {
                 u32 ws = 0;
@@ -100,7 +128,8 @@ fn i64 main() {
                     ws += a8[i0 + k] as u32;
                     ww += (n - k) as u32 * a8[i0 + k] as u32;
                 }
-                if kw(&a8[0], i0, n) != ws ^ ww { bad += 1; }
+                if (kw(&a8[0], i0, n) != ws ^ ww)
+                    bad += 1;
             }
         }
     }

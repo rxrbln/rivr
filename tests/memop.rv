@@ -16,7 +16,10 @@ i32 g32;
 [16]f32 gf32;
 volatile i64 vg;
 
-fn bump() { g += 1000; }
+fn bump() {
+    g += 1000;
+}
+
 fn i64 ints(*i64 p, *i32 q, i64 x, isize k) {
     i64 s = x + p[k];
     s = s - p[k + 1];
@@ -26,15 +29,23 @@ fn i64 ints(*i64 p, *i32 q, i64 x, isize k) {
     i32 t = (x as i32) + q[k];
     t = t * q[k + 1] - q[2];
     i64 c = 0;
-    if p[k + 9] < x { c += 1; }
-    if x < p[k + 10] { c += 2; }
-    if p[5] == 7 { c += 4; }
-    if q[k + 4] != 0 { c += 8; }
-    if p[15] != 0 { c += 64; }
-    if (p[6] as u64) < (x as u64) { c += 16; }
-    if q[3] < t { c += 32; }
+    if (p[k + 9] < x)
+        c += 1;
+    if (x < p[k + 10])
+        c += 2;
+    if (p[5] == 7)
+        c += 4;
+    if (q[k + 4] != 0)
+        c += 8;
+    if (p[15] != 0)
+        c += 64;
+    if ((p[6] as u64) < (x as u64))
+        c += 16;
+    if (q[3] < t)
+        c += 32;
     s * 1000 + (t as i64) * 100 + c + x / p[7] + p[8] % x + (t / q[11]) as i64
 }
+
 fn f64 floats(*f64 p, *f32 q, f64 x, isize k) {
     f64 s = x + p[k];
     s = s - p[k + 1];
@@ -45,38 +56,71 @@ fn f64 floats(*f64 p, *f32 q, f64 x, isize k) {
     t = t * q[1] - q[2];
     t = q[3] / t;
     f64 c = 0.0;
-    if p[k + 5] < x { c += 1.0; }
-    if x < p[k + 6] { c += 2.0; }
-    if p[12] <= s { c += 4.0; }
-    if p[13] == x { c += 8.0; }
-    if q[k + 8] != t { c += 16.0; }
+    if (p[k + 5] < x)
+        c += 1.0;
+    if (x < p[k + 6])
+        c += 2.0;
+    if (p[12] <= s)
+        c += 4.0;
+    if (p[13] == x)
+        c += 8.0;
+    if (q[k + 8] != t)
+        c += 16.0;
     s + (t as f64) * 0.001 + c
 }
+
 // the load comes before a store that may alias its address
 fn i64 aliased(*i64 p, *i64 q) {
     i64 x = *p;
     *q = 5;
     x + *q
 }
+
 fn i64 called(i64 y) {
     i64 x = g;
     bump();
     x + y
 }
+
 fn i64 vol(i64 y) {
     i64 x = g;
     vg = y;
     i64 z = vg;
     (x + z) * 3 + y
 }
+
 fn update(*i64 p, *i32 q, *i16 h, *u8 b, isize k, i64 v) {
-    p[k] += v; p[k + 1] -= v; p[2] &= v; p[3] |= v; p[4] ^= v;
-    p[5] += 1; p[6] -= 8; p[7] += -3; p[8] += 100000; p[9] &= 0xff00; p[10] |= -2; p[11] ^= 0x5a5a5a5a;
-    q[k] += v as i32; q[1] -= 7; q[2] ^= v as i32; q[3] += 70000;
-    h[k] += v as i16; h[1] -= 3; h[2] |= 0x80; h[3] += 300;
-    b[k] += v as u8; b[1] -= 1; b[2] ^= 0xff; b[3] += 200;
-    g += v; g32 -= 9; ga[k] += 2; ga32[k + 1] |= 0x100; ga[k + 9] = 12345;
+    p[k] += v;
+    p[k + 1] -= v;
+    p[2] &= v;
+    p[3] |= v;
+    p[4] ^= v;
+    p[5] += 1;
+    p[6] -= 8;
+    p[7] += -3;
+    p[8] += 100000;
+    p[9] &= 0xff00;
+    p[10] |= -2;
+    p[11] ^= 0x5a5a5a5a;
+    q[k] += v as i32;
+    q[1] -= 7;
+    q[2] ^= v as i32;
+    q[3] += 70000;
+    h[k] += v as i16;
+    h[1] -= 3;
+    h[2] |= 0x80;
+    h[3] += 300;
+    b[k] += v as u8;
+    b[1] -= 1;
+    b[2] ^= 0xff;
+    b[3] += 200;
+    g += v;
+    g32 -= 9;
+    ga[k] += 2;
+    ga32[k + 1] |= 0x100;
+    ga[k + 9] = 12345;
 }
+
 fn main() {
     [16]i64 a;
     [16]i32 a32;

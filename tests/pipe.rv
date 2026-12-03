@@ -8,33 +8,49 @@
 import lib.testing;
 
 fn axpy(i32 n, f64 a, *f64 x, *f64 y) {
-    for (i32 i = 0; i < n; i += 1) { y[i] = y[i] + a * x[i]; }
+    for (i32 i = 0; i < n; i += 1)
+        y[i] = y[i] + a * x[i];
 }
+
 fn scale(u32 n, f64 a, *f64 x) {
-    for (u32 i = 0; i < n; i += 1) { x[i] = a * x[i]; }
+    for (u32 i = 0; i < n; i += 1)
+        x[i] = a * x[i];
 }
+
 fn f64 dot(i32 n, *f64 x, *f64 y) {
     f64 s = 0.0;
-    for (i32 i = 0; i < n; i += 1) { s = s + x[i] * y[i]; }
+    for (i32 i = 0; i < n; i += 1)
+        s = s + x[i] * y[i];
     s
 }
+
 fn f32 sum32(i32 n, *f32 x) {
     f32 s = 0.0;
-    for (i32 i = 0; i < n; i += 1) { s = s + x[i]; }
+    for (i32 i = 0; i < n; i += 1)
+        s = s + x[i];
     s
 }
+
 // single precision products (the multiplier's three stages) and sums
 fn scale32(i32 n, f32 a, *f32 x) {
-    for (i32 i = 0; i < n; i += 1) { x[i] = a * x[i] + 1.5; }
+    for (i32 i = 0; i < n; i += 1)
+        x[i] = a * x[i] + 1.5;
 }
+
 fn add3(i32 n, *f64 x, *f64 y, *f64 z) {
-    for (i32 i = 0; i < n; i += 1) { z[i] = x[i] + y[i] - 0.25; }
+    for (i32 i = 0; i < n; i += 1)
+        z[i] = x[i] + y[i] - 0.25;
 }
+
 // each element from the one before it
 fn chain(i32 n, f64 a, *f64 x) {
-    for (i32 i = 0; i < n; i += 1) { x[i + 1] = x[i] * a + 0.5; }
+    for (i32 i = 0; i < n; i += 1)
+        x[i + 1] = x[i] * a + 0.5;
 }
-fn u32 bits32(f32 a) { bitcast(a) }
+
+fn u32 bits32(f32 a) {
+    bitcast(a)
+}
 
 [24]f64 x;
 [24]f64 y;
@@ -70,7 +86,8 @@ fn main() {
         h = h * 31 + bits32(sum32(n, &w[0])) as u64;
         h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
         h = h * 31 + hash_f64(&w2[0], 24);
-        if n == 7 || n == 19 { printf("%d\n", h as i64); }
+        if (n == 7 || n == 19)
+            printf("%d\n", h as i64);
     }
     printf("%d\n", h as i64);
 }

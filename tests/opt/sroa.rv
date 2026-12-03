@@ -3,11 +3,18 @@
 // core_list_find): its fields become values (scalar replacement), the
 // zeroing of the declaration split at them, so no slot is left
 // ir-count: 0 = slot
-struct Key { i16 a; i16 b; }
+struct Key {
+    i16 a;
+    i16 b;
+}
+
 fn i64 find(*i64 v, isize n, *Key k) {
-    for (isize i = 0; i < n; i += 1) { if v[i] == k.b as i64 { return i as i64; } }
+    for (isize i = 0; i < n; i += 1)
+        if (v[i] == k.b as i64)
+            return i as i64;
     -1
 }
+
 fn i64 total(*i64 v, isize n) {
     Key k;
     i64 s = k.a as i64;
@@ -17,5 +24,9 @@ fn i64 total(*i64 v, isize n) {
     }
     s
 }
+
 [5]i64 vals = [3, 9, 4, 7, 1];
-fn i64 main() { total(&vals[0], 5) + 29 }
+
+fn i64 main() {
+    total(&vals[0], 5) + 29
+}

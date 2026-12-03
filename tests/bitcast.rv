@@ -4,48 +4,89 @@
 // payloads, signed zeros and subnormals keep their bits; constants fold, in
 // global initializers too; literals take the unsigned or float type of the
 // result's size
-union B64 { f64 d; u64 u; i64 i; }
-union B32 { f32 d; u32 u; i32 i; }
+union B64 {
+    f64 d;
+    u64 u;
+    i64 i;
+}
+
+union B32 {
+    f32 d;
+    u32 u;
+    i32 i;
+}
+
 const u64 ONE = bitcast(1.0);
 const f32 HALF = bitcast(0x3f000000);
 const i32 NEG = bitcast(-2.0 as f32);
-fn u64 bits(f64 x) { bitcast(x) }
-fn f64 of(u64 u) { bitcast(u) }
-fn u32 bits32(f32 x) { bitcast(x) }
-fn i32 sbits32(f32 x) { bitcast(x) }
-fn f32 of32(u32 u) { bitcast(u) }
-fn f32 ofs32(i32 u) { bitcast(u) }
+
+fn u64 bits(f64 x) {
+    bitcast(x)
+}
+
+fn f64 of(u64 u) {
+    bitcast(u)
+}
+
+fn u32 bits32(f32 x) {
+    bitcast(x)
+}
+
+fn i32 sbits32(f32 x) {
+    bitcast(x)
+}
+
+fn f32 of32(u32 u) {
+    bitcast(u)
+}
+
+fn f32 ofs32(i32 u) {
+    bitcast(u)
+}
+
 // fdlibm's high word of a double
 fn i32 hi(f64 x) {
     u64 u = bitcast(x);
     (u >> 32) as i32
 }
+
 fn i64 main() {
-    [8]u64 pats = [0, 0x8000000000000000, 0x3ff0000000000000, 0x7ff0000000000000, 0x7ff4000000000123,
-                     0xfff8000000000001, 1, 0x000fffffffffffff];
+    [8]u64 pats = [0, 0x8000000000000000, 0x3ff0000000000000, 0x7ff0000000000000,
+        0x7ff4000000000123, 0xfff8000000000001, 1, 0x000fffffffffffff];
     isize k = 0;
     while k < 8 {
         B64 b;
         b.u = pats[k];
-        if bits(b.d) != pats[k] { return 1; }
+        if (bits(b.d) != pats[k])
+            return 1;
         u64 r = bits(of(pats[k]));
-        if r != pats[k] { return 2; }
+        if (r != pats[k])
+            return 2;
         i64 si = bitcast(b.d);
-        if si != b.i { return 3; }
+        if (si != b.i)
+            return 3;
         B32 c;
         c.u = (pats[k] >> 32) as u32 ^ (pats[k] as u32);
-        if bits32(c.d) != c.u || sbits32(c.d) != c.i { return 4; }
-        if bits32(of32(c.u)) != c.u || bits32(ofs32(c.i)) != c.u { return 5; }
+        if (bits32(c.d) != c.u || sbits32(c.d) != c.i)
+            return 4;
+        if (bits32(of32(c.u)) != c.u || bits32(ofs32(c.i)) != c.u)
+            return 5;
         k += 1;
     }
-    if NEG != (0xc0000000 as u32) as i32 { return 11; }
-    if ONE != 0x3ff0000000000000 || HALF != 0.5 || bits(2.0) != 0x4000000000000000 { return 6; }
+    if (NEG != (0xc0000000 as u32) as i32)
+        return 11;
+    if (ONE != 0x3ff0000000000000 || HALF != 0.5 || bits(2.0) != 0x4000000000000000)
+        return 6;
     f64 m = bitcast(0x8000000000000000);
-    if bits(m) != 0x8000000000000000 || m != 0.0 { return 7; }
-    if hi(-1.5) != (0xbff80000 as u32) as i32 { return 8; }
+    if (bits(m) != 0x8000000000000000 || m != 0.0)
+        return 7;
+    if (hi(-1.5) != (0xbff80000 as u32) as i32)
+        return 8;
     i32 n = bitcast(-1.0 as f32);
-    if n != (0xbf800000 as u32) as i32 || n >= 0 { return 9; }
+    if (n != (0xbf800000 as u32) as i32 || n >= 0)
+        return 9;
     u32 w = bitcast(-1 as i32);
-    if w != 0xffffffff { return 10; }
+    if (w != 0xffffffff)
+        return 10;
     42
 }

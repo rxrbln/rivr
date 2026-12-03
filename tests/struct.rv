@@ -1,18 +1,39 @@
 // structs: C layout with padding, nesting, arrays in and of structs,
 // pointers followed by '.', copies by initialization and assignment
-struct Pad { u8 a; u64 b; u16 c; }
-struct Vec2 { f64 x; f64 y; }
-struct Box { Vec2 lo; Vec2 hi; [3]u8 tag; i32 id; }
-struct Node { i64 key; *Node next; }
+struct Pad {
+    u8 a;
+    u64 b;
+    u16 c;
+}
+
+struct Vec2 {
+    f64 x;
+    f64 y;
+}
+
+struct Box {
+    Vec2 lo;
+    Vec2 hi;
+    [3]u8 tag;
+    i32 id;
+}
+
+struct Node {
+    i64 key;
+    *Node next;
+}
 
 // the distance in bytes, by pointer comparisons only (any pointer size)
 fn i64 off(*u8 base, *u8 at) {
     isize k = 0;
-    while &base[k] != at { k += 1; }
+    while (&base[k] != at)
+        k += 1;
     k as i64
 }
 
-fn f64 area(*Box b) { (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y) }
+fn f64 area(*Box b) {
+    (b.hi.x - b.lo.x) * (b.hi.y - b.lo.y)
+}
 
 fn grow(*Box b, f64 d) {
     b.lo.x -= d;
@@ -25,7 +46,10 @@ fn grow(*Box b, f64 d) {
 // the last node points to itself
 fn i64 sum(*Node n) {
     i64 s = n.key;
-    while n.next != n { n = n.next; s += n.key; }
+    while n.next != n {
+        n = n.next;
+        s += n.key;
+    }
     s
 }
 

@@ -9,8 +9,10 @@ fn f64 widen(f32 x) return x as f64;
 fn f32 narrow(f64 x) return x as f32;
 
 fn f64 pow(f64 x, i64 n) {
-    if (n == 0) return 1.0;
-    if (n % 2 == 1) return x * pow(x, n - 1);
+    if (n == 0)
+        return 1.0;
+    if (n % 2 == 1)
+        return x * pow(x, n - 1);
     f64 h = pow(x, n / 2);
     return h * h;
 }
@@ -18,20 +20,26 @@ fn f64 pow(f64 x, i64 n) {
 fn f64 sqrt(f64 v) {
     f64 x = v;
     isize i = 0;
-    while (i < 30) { x = (x + v / x) * 0.5; i += 1; }
+    while i < 30 {
+        x = (x + v / x) * 0.5;
+        i += 1;
+    }
     return x;
 }
 
-fn f64 mix(i64 a, f64 b, i64 c, f64 d, i64 e, f64 f, i64 g, f64 h, i64 i, f64 j,
-           i64 k, f64 l, i64 m, f64 n, i64 o, f64 p, i64 q, f64 r, i64 s, f64 t) {
-    return (a + c * 2 + e * 3 + g * 4 + i * 5 + k * 6 + m * 7 + o * 8 + q * 9 + s * 10) as f64
-         + b + d * 2.0 + f * 3.0 + h * 4.0 + j * 5.0 + l * 6.0 + n * 7.0 + p * 8.0 + r * 9.0 + t * 10.0;
+fn f64 mix(i64 a, f64 b, i64 c, f64 d, i64 e, f64 f, i64 g, f64 h, i64 i, f64 j, i64 k, f64 l,
+    i64 m, f64 n, i64 o, f64 p, i64 q, f64 r, i64 s, f64 t) {
+    return (a + c * 2 + e * 3 + g * 4 + i * 5 + k * 6 + m * 7 + o * 8 + q * 9 + s * 10) as f64 + b +
+        d * 2.0 + f * 3.0 + h * 4.0 + j * 5.0 + l * 6.0 + n * 7.0 + p * 8.0 + r * 9.0 + t * 10.0;
 }
 
 fn f64 sum(*f64 p, isize n) {
     f64 s = 0.0;
     isize i = 0;
-    while (i < n) { s += p[i]; i += 1; }
+    while i < n {
+        s += p[i];
+        i += 1;
+    }
     return s;
 }
 
@@ -51,8 +59,10 @@ fn main() {
     f64 one = id(1.0);
     printf("%d\n", (nan == nan) as i64);
     printf("%d\n", (nan != nan) as i64);
-    printf("%d\n", (nan < one) as i64 + (nan <= one) as i64 + (nan > one) as i64 + (nan >= one) as i64);
-    printf("%d\n", (one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 + (one >= 2.0) as i64 * 1000);
+    printf("%d\n", (nan < one) as i64 + (nan <= one) as i64 + (nan > one) as i64 +
+        (nan >= one) as i64);
+    printf("%d\n", (one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 +
+        (one >= 2.0) as i64 * 1000);
     printf("%f\n", nan);
     printf("%f\n", div(1.0, 0.0));
     printf("%f\n", div(-1.0, 0.0));
@@ -70,26 +80,58 @@ fn main() {
 
     printf("%f\n", pow(1.5, 10));
     printf("%f\n", sqrt(2.0));
-    printf("%f\n", mix(1, 0.5, 2, 1.5, 3, 2.5, 4, 3.5, 5, 4.5, 6, 5.5, 7, 6.5, 8, 7.5, 9, 8.5, 10, 9.5));
+    printf("%f\n", mix(1, 0.5, 2, 1.5, 3, 2.5, 4, 3.5, 5, 4.5, 6, 5.5, 7, 6.5, 8, 7.5, 9, 8.5, 10,
+        9.5));
 
     [8]f64 arr;
     isize i = 0;
-    while (i < 8) { arr[i] = i as f64 * 1.25; i += 1; }
+    while i < 8 {
+        arr[i] = i as f64 * 1.25;
+        i += 1;
+    }
     printf("%f\n", sum(&arr[0], 8));
     [4]f32 a32;
-    a32[0] = 1.5; a32[1] = 2.5; a32[2] = -0.25; a32[3] = 100.125;
+    a32[0] = 1.5;
+    a32[1] = 2.5;
+    a32[2] = -0.25;
+    a32[3] = 100.125;
     printf("%f\n", a32[0] + a32[1] + a32[2] + a32[3]);
 
     // many floats live across calls
-    f64 x0 = id(1.0); f64 x1 = id(2.0); f64 x2 = id(3.0); f64 x3 = id(4.0); f64 x4 = id(5.0);
-    f64 x5 = id(6.0); f64 x6 = id(7.0); f64 x7 = id(8.0); f64 x8 = id(9.0); f64 x9 = id(10.0);
-    f64 y0 = id(0.5); f64 y1 = id(0.25); f64 y2 = id(0.125); f64 y3 = id(1.5); f64 y4 = id(2.5);
-    f64 y5 = id(3.5); f64 y6 = id(4.5); f64 y7 = id(5.5); f64 y8 = id(6.5); f64 y9 = id(7.5);
+    f64 x0 = id(1.0);
+    f64 x1 = id(2.0);
+    f64 x2 = id(3.0);
+    f64 x3 = id(4.0);
+    f64 x4 = id(5.0);
+    f64 x5 = id(6.0);
+    f64 x6 = id(7.0);
+    f64 x7 = id(8.0);
+    f64 x8 = id(9.0);
+    f64 x9 = id(10.0);
+    f64 y0 = id(0.5);
+    f64 y1 = id(0.25);
+    f64 y2 = id(0.125);
+    f64 y3 = id(1.5);
+    f64 y4 = id(2.5);
+    f64 y5 = id(3.5);
+    f64 y6 = id(4.5);
+    f64 y7 = id(5.5);
+    f64 y8 = id(6.5);
+    f64 y9 = id(7.5);
     isize k = 0;
-    while (k < 3) {
-        x0 += y0; x1 += y1; x2 += y2; x3 += y3; x4 += y4; x5 += y5; x6 += y6; x7 += y7; x8 += y8;
+    while k < 3 {
+        x0 += y0;
+        x1 += y1;
+        x2 += y2;
+        x3 += y3;
+        x4 += y4;
+        x5 += y5;
+        x6 += y6;
+        x7 += y7;
+        x8 += y8;
         x9 += id(y9);
-        y0 *= 2.0; y9 -= 1.0;
+        y0 *= 2.0;
+        y9 -= 1.0;
         k += 1;
     }
     printf("%f\n", x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9);
@@ -97,7 +139,10 @@ fn main() {
 
     f32 acc = 0.0;
     isize j = 0;
-    while (j < 10) { acc += 0.1; j += 1; }
+    while j < 10 {
+        acc += 0.1;
+        j += 1;
+    }
     printf("%f\n", acc);
     printf("%d\n", (acc == 1.0) as i64);
 }

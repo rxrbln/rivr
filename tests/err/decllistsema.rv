@@ -5,7 +5,9 @@ struct S {
     i64 x;
     private i64 a, b;
 }
+
 i64 g, g;
+
 fn main() {
     S s;
     s.b = 1;

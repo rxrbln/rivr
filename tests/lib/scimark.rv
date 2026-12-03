@@ -29,9 +29,11 @@ f64 sm_dm1 = 0.0;
 fn sm_initialize(*Random R, i32 seed) {
     sm_dm1 = 1.0 / SM_M1 as f64;
     R.seed = seed;
-    if seed < 0 { seed = -seed; }
+    if (seed < 0)
+        seed = -seed;
     i32 jseed = if seed < SM_M1 { seed } else { SM_M1 };
-    if jseed % 2 == 0 { jseed -= 1; }
+    if (jseed % 2 == 0)
+        jseed -= 1;
     i32 k0 = 9069 % SM_M2;
     i32 k1 = 9069 / SM_M2;
     i32 j0 = jseed % SM_M2;
@@ -59,24 +61,33 @@ fn f64 random_next(*Random R) {
     i32 I = R.i;
     i32 J = R.j;
     i32 k = R.m[I] - R.m[J];
-    if k < 0 { k += SM_M1; }
+    if (k < 0)
+        k += SM_M1;
     R.m[J] = k;
-    if I == 0 { I = 16; } else { I -= 1; }
+    if (I == 0)
+        I = 16;
+    else
+        I -= 1;
     R.i = I;
-    if J == 0 { J = 16; } else { J -= 1; }
+    if (J == 0)
+        J = 16;
+    else
+        J -= 1;
     R.j = J;
-    if R.haveRange != 0 { return R.left + sm_dm1 * k as f64 * R.width; }
+    if (R.haveRange != 0)
+        return R.left + sm_dm1 * k as f64 * R.width;
     sm_dm1 * k as f64
 }
 
 pub fn random_vector(*f64 x, isize N, *Random R) {
-    for (isize i = 0; i < N; i += 1) { x[i] = random_next(R); }
+    for (isize i = 0; i < N; i += 1)
+        x[i] = random_next(R);
 }
 
 pub fn random_matrix(**f64 A, isize M, isize N, *Random R) {
-    for (isize i = 0; i < M; i += 1) {
-        for (isize j = 0; j < N; j += 1) { A[i][j] = random_next(R); }
-    }
+    for (isize i = 0; i < M; i += 1)
+        for (isize j = 0; j < N; j += 1)
+            A[i][j] = random_next(R);
 }
 
 // --- FFT ---
@@ -84,7 +95,10 @@ pub fn random_matrix(**f64 A, isize M, isize N, *Random R) {
 fn isize fft_log2(isize n) {
     isize k = 1;
     isize log = 0;
-    while k < n { k *= 2; log += 1; }
+    while k < n {
+        k *= 2;
+        log += 1;
+    }
     log
 }
 
@@ -111,7 +125,10 @@ fn fft_bitreverse(isize N, *f64 data) {
             data[jj] = tmp_real;
             data[jj + 1] = tmp_imag;
         }
-        while k <= j { j -= k; k >>= 1; }
+        while k <= j {
+            j -= k;
+            k >>= 1;
+        }
         j += k;
     }
 }
@@ -119,9 +136,11 @@ fn fft_bitreverse(isize N, *f64 data) {
 fn fft_transform_internal(isize N, *f64 data, i32 direction) {
     isize n = N / 2;
     isize dual = 1;
-    if n == 1 { return; }
+    if (n == 1)
+        return;
     isize logn = fft_log2(n);
-    if N == 0 { return; }
+    if (N == 0)
+        return;
     fft_bitreverse(N, data);
     isize bit = 0;
     while bit < logn {
@@ -166,13 +185,16 @@ fn fft_transform_internal(isize N, *f64 data, i32 direction) {
     }
 }
 
-pub fn fft_transform(isize N, *f64 data) { fft_transform_internal(N, data, -1); }
+pub fn fft_transform(isize N, *f64 data) {
+    fft_transform_internal(N, data, -1);
+}
 
 pub fn fft_inverse(isize N, *f64 data) {
     isize n = N / 2;
     fft_transform_internal(N, data, 1);
     f64 norm = 1.0 / n as f64;
-    for (isize i = 0; i < N; i += 1) { data[i] *= norm; }
+    for (isize i = 0; i < N; i += 1)
+        data[i] *= norm;
 }
 
 // --- SOR ---
@@ -191,16 +213,18 @@ pub fn sor_execute(isize M, isize N, f64 omega, **f64 G, isize num_iterations) {
             *f64 Gi = G[i];
             *f64 Gim1 = G[i - 1];
             *f64 Gip1 = G[i + 1];
-            for (isize j = 1; j < Nm1; j += 1) {
-                Gi[j] = omega_over_four * (Gim1[j] + Gip1[j] + Gi[j - 1] + Gi[j + 1]) + one_minus_omega * Gi[j];
-            }
+            for (isize j = 1; j < Nm1; j += 1)
+                Gi[j] = omega_over_four * (Gim1[j] + Gip1[j] + Gi[j - 1] + Gi[j + 1]) +
+                    one_minus_omega * Gi[j];
         }
     }
 }
 
 // --- Monte Carlo ---
 
-fn f64 montecarlo_num_flops(isize Num_samples) { Num_samples as f64 * 4.0 }
+fn f64 montecarlo_num_flops(isize Num_samples) {
+    Num_samples as f64 * 4.0
+}
 
 pub fn f64 montecarlo_integrate(isize Num_samples) {
     Random R;
@@ -209,7 +233,8 @@ pub fn f64 montecarlo_integrate(isize Num_samples) {
     for (isize count = 0; count < Num_samples; count += 1) {
         f64 x = random_next(&R);
         f64 y = random_next(&R);
-        if x * x + y * y <= 1.0 { under_curve += 1; }
+        if (x * x + y * y <= 1.0)
+            under_curve += 1;
     }
     under_curve as f64 / Num_samples as f64 * 4.0
 }
@@ -227,7 +252,8 @@ pub fn sparse_matmult(isize M, *f64 y, *f64 val, *i32 row, *i32 col, *f64 x, isi
             f64 sum = 0.0;
             isize rowR = row[r] as isize;
             isize rowRp1 = row[r + 1] as isize;
-            for (isize i = rowR; i < rowRp1; i += 1) { sum += x[col[i]] * val[i]; }
+            for (isize i = rowR; i < rowRp1; i += 1)
+                sum += x[col[i]] * val[i];
             y[r] = sum;
         }
     }
@@ -247,7 +273,8 @@ pub fn array2d_copy(isize M, isize N, **f64 B, **f64 A) {
         *f64 Bi = B[i];
         *f64 Ai = A[i];
         isize j;
-        for (j = 0; j < remainder; j += 1) { Bi[j] = Ai[j]; }
+        for (j = 0; j < remainder; j += 1)
+            Bi[j] = Ai[j];
         for (j = remainder; j < N; j += 4) {
             Bi[j] = Ai[j];
             Bi[j + 1] = Ai[j + 1];
@@ -265,10 +292,14 @@ pub fn i32 lu_factor(isize M, isize N, **f64 A, *i32 pivot) {
         f64 t = abs(A[j][j]);
         for (isize i = j + 1; i < M; i += 1) {
             f64 ab = abs(A[i][j]);
-            if ab > t { jp = i; t = ab; }
+            if ab > t {
+                jp = i;
+                t = ab;
+            }
         }
         pivot[j] = jp as i32;
-        if A[jp][j] == 0.0 { return 1; }
+        if (A[jp][j] == 0.0)
+            return 1;
         if jp != j {
             *f64 tA = A[j];
             A[j] = A[jp];
@@ -276,7 +307,8 @@ pub fn i32 lu_factor(isize M, isize N, **f64 A, *i32 pivot) {
         }
         if j < M - 1 {
             f64 recp = 1.0 / A[j][j];
-            for (isize k = j + 1; k < M; k += 1) { A[k][j] *= recp; }
+            for (isize k = j + 1; k < M; k += 1)
+                A[k][j] *= recp;
         }
         if j < minMN - 1 {
             // the rank-1 update of the trailing submatrix
@@ -284,7 +316,8 @@ pub fn i32 lu_factor(isize M, isize N, **f64 A, *i32 pivot) {
                 *f64 Aii = A[ii];
                 *f64 Aj = A[j];
                 f64 AiiJ = Aii[j];
-                for (isize jj = j + 1; jj < N; jj += 1) { Aii[jj] -= AiiJ * Aj[jj]; }
+                for (isize jj = j + 1; jj < N; jj += 1)
+                    Aii[jj] -= AiiJ * Aj[jj];
             }
         }
     }

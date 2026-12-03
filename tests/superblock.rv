@@ -2,15 +2,23 @@
 // updated there only under a predicate (if-converted), pointers advanced
 // by post-increment accesses, values live across calls and side exits,
 // loads behind null tests that may move above them (ld.sa)
-struct Node { i64 v; *Node next; }
+struct Node {
+    i64 v;
+    *Node next;
+}
 
 fn i64 maxAt(*f64 x, i32 n) {
-    if n < 1 { return -1; }
+    if (n < 1)
+        return -1;
     i64 at = 0;
     f64 m = x[0];
-    if n == 1 { return at; }
+    if (n == 1)
+        return at;
     for (i32 i = 1; i < n; i += 1) {
-        if x[i] > m { at = i as i64; m = x[i]; }
+        if x[i] > m {
+            at = i as i64;
+            m = x[i];
+        }
     }
     at
 }
@@ -21,23 +29,30 @@ fn i64 walk(*Node p, i64 stop) {
         s = s * 3 + p.v;
         p = p.next;
     }
-    if p == null { return -s; }
+    if (p == null)
+        return -s;
     s
 }
 
 fn i64 get(*i64 p, isize k) {
-    if p == null { return -1; }
+    if (p == null)
+        return -1;
     p[k] * 7 + p[k + 1]
 }
 
-fn i64 id(i64 x) { x }
+fn i64 id(i64 x) {
+    x
+}
 
 fn i64 sums(*i64 p, isize n) {
     i64 s = 0;
     i64 t = 1;
     for (isize i = 0; i < n; i += 1) {
         i64 v = p[i];
-        if v < 0 { t = id(t + v); continue; }
+        if v < 0 {
+            t = id(t + v);
+            continue;
+        }
         s = s * 5 + v;
     }
     s * 1000 + t
@@ -49,9 +64,15 @@ fn main() {
     printf("%d\n", maxAt(&x[0], 2));
     printf("%d\n", maxAt(&x[0], 1));
     printf("%d\n", maxAt(&x[0], 0));
-    Node c; c.v = 5; c.next = null;
-    Node b; b.v = 7; b.next = &c;
-    Node a; a.v = 11; a.next = &b;
+    Node c;
+    c.v = 5;
+    c.next = null;
+    Node b;
+    b.v = 7;
+    b.next = &c;
+    Node a;
+    a.v = 11;
+    a.next = &b;
     printf("%d\n", walk(&a, 5));
     printf("%d\n", walk(&a, 99));
     printf("%d\n", walk(null, 1));

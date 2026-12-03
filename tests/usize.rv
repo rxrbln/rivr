@@ -2,7 +2,9 @@
 // the fixed-width types (conversions take 'as'): sizes, pointer round
 // trips and alignment, wrapping at their own width, indices, and generics
 // of them
-fn T first<T>(*T p) { p[0] }
+fn T first<T>(*T p) {
+    p[0]
+}
 
 fn main() {
     usize n = sizeof([10]u64);
@@ -21,7 +23,8 @@ fn main() {
     printf("%d\n", (d / 2) as i64);
     [6]u16 v = [3, 1, 4, 1, 5, 9];
     usize s = 0;
-    for (usize i = 0; i < 6; i += 1) { s += v[i] as usize; }
+    for (usize i = 0; i < 6; i += 1)
+        s += v[i] as usize;
     printf("%d\n", s as i64);
     [3]usize w = [7, 8, 9];
     printf("%d\n", first(&w[1]) as i64);

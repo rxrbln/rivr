@@ -1,3 +1,9 @@
 // error: missing return
-fn i64 f(i64 a) { if a > 0 { return 1; } }
-fn main() { f(1); }
+fn i64 f(i64 a) {
+    if (a > 0)
+        return 1;
+}
+
+fn main() {
+    f(1);
+}

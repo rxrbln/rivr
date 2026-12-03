@@ -2,13 +2,19 @@
 // generics of another file: a pub generic struct and function, their
 // instances in that file (its private helpers) of a private type of this
 // one, and a private generic of the same name in each file, each its own
-fn T twice<T>(T x) { x * 2 + 1 }
+fn T twice<T>(T x) {
+    x * 2 + 1
+}
 
-struct Mine { i64 x; i64 y; }
+struct Mine {
+    i64 x;
+    i64 y;
+}
 
 fn main() {
     Ring<i64> r;
-    for (isize i = 1; i <= 6; i += 1) { r.put(i as i64 * 10); }
+    for (isize i = 1; i <= 6; i += 1)
+        r.put(i as i64 * 10);
     printf("%d\n", r.at(0) + r.at(1));
     printf("%d\n", thrice<i64>(5));
     printf("%d\n", twice<i64>(5));

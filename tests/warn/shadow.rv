@@ -2,6 +2,9 @@
 // warning: declaration of 'x' shadows a previous local
 fn i64 main() {
     i64 x = 1;
-    if (x > 0) { i64 x = 2; return x; }
+    if x > 0 {
+        i64 x = 2;
+        return x;
+    }
     return x;
 }

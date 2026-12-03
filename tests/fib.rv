@@ -1,14 +1,21 @@
 fn i64 fib(i64 n) {
-    if n < 2 { return n; }
+    if (n < 2)
+        return n;
     return fib(n - 1) + fib(n - 2);
 }
+
 fn u64 fact(u64 n) {
-    if n == 0 { return 1; }
+    if (n == 0)
+        return 1;
     return n * fact(n - 1);
 }
+
 fn main() {
     isize i = 0;
-    while i <= 20 { printf("%d ", fib(i as i64)); i += 1; }
+    while i <= 20 {
+        printf("%d ", fib(i as i64));
+        i += 1;
+    }
     putc('\n');
     printf("%u\n", fact(20));
     printf("%u\n", fact(21));

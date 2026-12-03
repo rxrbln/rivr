@@ -3,7 +3,12 @@
 // strings and functions
 const i64 N = 4 * 8 + 1;
 enum Size { Small = N as i32, Big = sizeof(Pair) as i32 * 2 }
-struct Pair { i64 a; i64 b; }
+
+struct Pair {
+    i64 a;
+    i64 b;
+}
+
 const u32 MASK = (1 << 12) - 1 | 0x8000_0000;
 const u8 WRAP = (200 + 100) as u8;
 const i8 NEG = -(1 << 6) * 2;
@@ -18,8 +23,15 @@ const *i64 pt = &tab[2];
 Pair pair;
 *i64 pb = &pair.b;
 [2]*u8 names = ["one", "two"];
-fn i64 twice(i64 x) { x * 2 }
-fn i64 thrice(i64 x) { x * 3 }
+
+fn i64 twice(i64 x) {
+    x * 2
+}
+
+fn i64 thrice(i64 x) {
+    x * 3
+}
+
 const [2]fn i64(i64) ops = [twice, thrice];
 fn i64(i64) op = thrice;
 // a pointer to itself, and to a later global
@@ -30,15 +42,19 @@ i64 last = 5;
 fn main() {
     printf("%d\n", N + Size.Small as i64 * 100 + Size.Big as i64 * 10000);
     printf("%d\n", MASK as i64 + WRAP as i64 + NEG as i64);
-    printf("%d\n", (HALF * 4.0) as i64 + (THIRD * 3.0 == 1.0) as i64 * 10 + TRUNC as i64 * 100 + BIG as i64 * 1000);
+    printf("%d\n", (HALF * 4.0) as i64 + (THIRD * 3.0 == 1.0) as i64 * 10 + TRUNC as i64 * 100 +
+        BIG as i64 * 1000);
     printf("%d\n", tab[0] + tab[1] * 100 + tab[2] * 10000);
     printf("%d\n", tab[3]);
     *pc += 1;
     i64 s = 0;
     switch counter {
-        case N - 25: s = 1;
-        case N - 24: s = 2;
-        default: s = 3;
+    case N - 25:
+        s = 1;
+    case N - 24:
+        s = 2;
+    default:
+        s = 3;
     }
     printf("%d\n", s + *pt * 10);
     *pb = 9;

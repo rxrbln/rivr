@@ -8,7 +8,7 @@ fn main() {
     u64 st = 12345;
     u64 h = 0;
     i64 k = 0;
-    while (k < 200) {
+    while k < 200 {
         u64 a = next(&st);
         u64 b = next(&st) >> (k % 64) as u64;
         i64 sa = a as i64;
@@ -17,8 +17,9 @@ fn main() {
         h = h * 31 + (a + b) + (a - b) + a * b + (a ^ b) + (a & b) + (a | b) + ~a;
         h = h * 31 + (a << n as u64) + (a >> n as u64) + ((sa >> n as i64) as u64);
         h = h * 31 + (a / (b | 1)) + (a % (b | 1)) + ((sa / sb) as u64) + ((sa % sb) as u64);
-        h = h * 31 + (a < b) as u64 + (sa < sb) as u64 * 2 + (a <= b) as u64 * 4 + (sa >= sb) as u64 * 8
-          + (a == b) as u64 * 16 + (sa != sb) as u64 * 32 + (sa > 0) as u64 * 64;
+        h = h * 31 + (a < b) as u64 + (sa < sb) as u64 * 2 + (a <= b) as u64 * 4 +
+            (sa >= sb) as u64 * 8 + (a == b) as u64 * 16 + (sa != sb) as u64 * 32 +
+            (sa > 0) as u64 * 64;
         h = h * 31 + (a as u32) as u64 + (sa as i32) as i64 as u64 + (sa as i16 as i64) as u64;
         h = h * 31 + (-sa) as u64 + (((sa >> 2) as f64) as i64) as u64 + ((b >> 12) as f64) as u64;
         k += 1;
@@ -27,10 +28,16 @@ fn main() {
     putc('\n');
     [8]i64 arr;
     i64 i = 0;
-    while (i < 8) { arr[i] = (i - 4) * 0x1_0000_0001; i += 1; }
+    while i < 8 {
+        arr[i] = (i - 4) * 0x1_0000_0001;
+        i += 1;
+    }
     i64 s = 0;
     i = 0;
-    while (i < 8) { s += arr[i] * arr[7 - i]; i += 1; }
+    while i < 8 {
+        s += arr[i] * arr[7 - i];
+        i += 1;
+    }
     printf("%d\n", s);
     printf("%d\n", -9223372036854775807 - 1);
     printf<u64>("%u\n", 0xffff_ffff_ffff_ffff / 3);

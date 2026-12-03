@@ -1,9 +1,20 @@
 // sizeof and alignof of types and variables are integer constants of
 // the context's type, also in global initializers and enum values
-struct S { u8 a; i32 b; u16 c; }
-struct T { S s; [3]u8 x; f64 d; }
+struct S {
+    u8 a;
+    i32 b;
+    u16 c;
+}
+
+struct T {
+    S s;
+    [3]u8 x;
+    f64 d;
+}
+
 enum u16 E { A = sizeof(S), B }
 const i64 SZ = sizeof(T);
+
 fn main() {
     [7]u32 arr;
     S v;

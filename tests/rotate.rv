@@ -1,6 +1,9 @@
 // rotates <<< and >>> of every width with constant and variable counts,
 // counts beyond the width and negative counts (taken modulo the width)
-fn u64 mix(u64 h, u64 v) { (h ^ v) * 0x100000001b3 }
+fn u64 mix(u64 h, u64 v) {
+    (h ^ v) * 0x100000001b3
+}
+
 fn u64 rots(i64 n) {
     u64 h = 0xcbf29ce484222325;
     const u8 a8 = 0x96;
@@ -11,21 +14,33 @@ fn u64 rots(i64 n) {
     const i16 s16 = -0x1234;
     const i32 s32 = -0x76543211;
     const i64 s64 = -0x123456789abcdef1;
-    h = mix(h, (a8 <<< n) as u64); h = mix(h, (a8 >>> n) as u64);
-    h = mix(h, (a16 <<< n) as u64); h = mix(h, (a16 >>> n) as u64);
-    h = mix(h, (a32 <<< n) as u64); h = mix(h, (a32 >>> n) as u64);
-    h = mix(h, a64 <<< n); h = mix(h, a64 >>> n);
-    h = mix(h, (s8 <<< n) as u64); h = mix(h, (s8 >>> n) as u64);
-    h = mix(h, (s16 <<< n) as u64); h = mix(h, (s16 >>> n) as u64);
-    h = mix(h, (s32 <<< n) as u64); h = mix(h, (s32 >>> n) as u64);
-    h = mix(h, (s64 <<< n) as u64); h = mix(h, (s64 >>> n) as u64);
+    h = mix(h, (a8 <<< n) as u64);
+    h = mix(h, (a8 >>> n) as u64);
+    h = mix(h, (a16 <<< n) as u64);
+    h = mix(h, (a16 >>> n) as u64);
+    h = mix(h, (a32 <<< n) as u64);
+    h = mix(h, (a32 >>> n) as u64);
+    h = mix(h, a64 <<< n);
+    h = mix(h, a64 >>> n);
+    h = mix(h, (s8 <<< n) as u64);
+    h = mix(h, (s8 >>> n) as u64);
+    h = mix(h, (s16 <<< n) as u64);
+    h = mix(h, (s16 >>> n) as u64);
+    h = mix(h, (s32 <<< n) as u64);
+    h = mix(h, (s32 >>> n) as u64);
+    h = mix(h, (s64 <<< n) as u64);
+    h = mix(h, (s64 >>> n) as u64);
     h
 }
+
 fn main() {
     // variable counts
     i64 n = -3;
     u64 h = 0;
-    while n <= 70 { h = mix(h, rots(n)); n += 1; }
+    while n <= 70 {
+        h = mix(h, rots(n));
+        n += 1;
+    }
     printf("%u\n", h);
     // constant counts, folded or immediate
     const u32 x = 0x80000001;

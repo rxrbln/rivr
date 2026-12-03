@@ -4,12 +4,23 @@
 pub struct Ring<T> {
     private [4]T items;
     private i64 head;
-    fn put(T x) { items[head & 3] = x; head = step(head); }
-    fn T at(i64 k) { items[k & 3] }
+    fn put(T x) {
+        items[head & 3] = x;
+        head = step(head);
+    }
+    fn T at(i64 k) {
+        items[k & 3]
+    }
 }
 
-fn i64 step(i64 h) { h + 1 }
+fn i64 step(i64 h) {
+    h + 1
+}
 
-fn T twice<T>(T x) { x + x }
+fn T twice<T>(T x) {
+    x + x
+}
 
-pub fn T thrice<T>(T x) { twice<T>(x) + x }
+pub fn T thrice<T>(T x) {
+    twice<T>(x) + x
+}

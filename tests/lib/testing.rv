@@ -6,14 +6,16 @@
 // the 64-bit linear congruential generator of Knuth's MMIX
 pub struct Rand {
     u64 state;
-    Rand(u64 seed) { state = seed; }
+    Rand(u64 seed) {
+        state = seed;
+    }
     // the next state, all its bits
     fn u64 next() {
         state = state * 6364136223846793005 + 1442695040888963407;
         state
     }
     // the top n bits of the next state (the better ones of an LCG)
-    fn u64 top(u64 n) { next() >> (64 - n) }
+    fn u64 top(u64 n) return next() >> (64 - n);
 }
 
 // the checksum h * 31 + element of n integers
@@ -24,7 +26,7 @@ pub fn u64 hash<T>(*T p, isize n) {
     h
 }
 
-pub fn u64 bits(f64 x) { bitcast(x) }
+pub fn u64 bits(f64 x) return bitcast(x);
 
 // the checksum of n doubles by their bits
 pub fn u64 hash_f64(*f64 p, isize n) {

@@ -13,4 +13,3 @@ pub const i64 NR_EXIT = 93;
 pub const i64 NR_MUNMAP = 215;
 pub const i64 NR_MMAP = 222;
 pub const i64 NR_MPROTECT = 226;
-

@@ -12,9 +12,12 @@
 fn show(i64 a, f64 b) {
     printf("x=%d y=%.3f\n", a, b);
 }
+
 fn more(i64 a) {
-    printf("[%5d] a longer literal text that the scan loop and the copy loop of the format both pass over\n", a);
+    printf("[%5d] a longer literal text that the scan loop and the copy loop of the format both pass over\n",
+        a);
 }
+
 fn main() {
     show(42, 3.14159265);
     more(7);

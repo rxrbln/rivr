@@ -3,5 +3,6 @@
 // error: field 'n' of 'Stack' is private
 fn main() {
     Stack s;
-    if s.full() { s.n = 0; }
+    if (s.full())
+        s.n = 0;
 }

@@ -21,29 +21,57 @@
 // error: member function call on a temporary, store it in a variable first
 struct File {
     private i64 fd;
-    File(i64 f) { fd = f; }
-    ~File() { fd = -1; }
+    File(i64 f) {
+        fd = f;
+    }
+    ~File() {
+        fd = -1;
+    }
     private fn hidden() {}
-    fn i64 get() { fd }
-    static fn i64 make() { fd }
+    fn i64 get() {
+        fd
+    }
+    static fn i64 make() {
+        fd
+    }
 }
+
 struct Locked {
     private Locked() {}
     private ~Locked() {}
 }
+
 struct Twice {
     i64 v;
-    Twice(i64 a) { v = a; }
-    Twice(i64 b) { v = b; }
+    Twice(i64 a) {
+        v = a;
+    }
+    Twice(i64 b) {
+        v = b;
+    }
     fn v() {}
     fn g() {}
     fn g() {}
 }
-struct Plain { i64 x; }
+
+struct Plain {
+    i64 x;
+}
+
 File global(3);
-fn File open() { File f(1); f }
+
+fn File open() {
+    File f(1);
+    f
+}
+
 fn take(File f) {}
-fn File mk() { File f(2); return f; }
+
+fn File mk() {
+    File f(2);
+    return f;
+}
+
 fn main() {
     File a(1);
     i64 x = a.fd;

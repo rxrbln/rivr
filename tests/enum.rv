@@ -3,24 +3,37 @@
 enum Color { Red, Green, Blue }
 enum u8 Mode { Off, On = 5, Auto, Max = 255 }
 enum i64 Big { Neg = -3, Zero = 0, Huge = 0x7fffffffffffffff }
-struct Pixel { Color c; Mode m; }
+
+struct Pixel {
+    Color c;
+    Mode m;
+}
+
 [3]Color palette = [Color.Blue, Color.Red];
 
 fn Color next(Color c) {
-    if c == Color.Blue { return Color.Red; }
+    if (c == Color.Blue)
+        return Color.Red;
     ((c as i32) + 1) as Color
 }
 
 fn *u8 name(Color c) {
-    if c == Color.Red { return "red"; }
-    if c == Color.Green { return "green"; }
+    if (c == Color.Red)
+        return "red";
+    if (c == Color.Green)
+        return "green";
     "blue"
 }
 
 fn main() {
     Color c = Color.Green;
     isize i = 0;
-    while i < 4 { put(name(c)); putc(' '); c = next(c); i += 1; }
+    while i < 4 {
+        put(name(c));
+        putc(' ');
+        c = next(c);
+        i += 1;
+    }
     putc('\n');
     printf("%d\n", Mode.Auto as i64 + Mode.Max as i64);
     printf("%d\n", Big.Neg as i64);
@@ -33,6 +46,7 @@ fn main() {
     [2]Pixel ps;
     *u8 a = (&ps[0]) as *u8;
     isize k = 0;
-    while &a[k] != (&ps[1]) as *u8 { k += 1; }
+    while (&a[k] != (&ps[1]) as *u8)
+        k += 1;
     printf("%d\n", k as i64);
 }

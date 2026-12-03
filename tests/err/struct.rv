@@ -6,11 +6,24 @@
 // error: struct 'P' has no field 'z'
 // error: field access on 'i64', not a struct or union
 // error: arithmetic on non-integer type 'P'
-struct P { i64 x; i64 x; }
-struct Loop { i64 a; Loop self; }
-struct P { i64 y; }
+struct P {
+    i64 x;
+    i64 x;
+}
+
+struct Loop {
+    i64 a;
+    Loop self;
+}
+
+struct P {
+    i64 y;
+}
+
 fn byval([2]i64 a) {}
+
 fn [2]i64 make() {}
+
 fn main() {
     P p;
     p.z = 1;

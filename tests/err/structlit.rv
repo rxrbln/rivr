@@ -12,13 +12,38 @@
 // error: field 'secret' of 'Hidden' is private
 // error: an array is initialized by an array literal
 // error: mismatched types: expected 'i32', found 'f64'
-struct Point { i32 x; i32 y; }
-struct Made { i64 v; Made(i64 a) { v = a; } }
-union Bits { u32 w; f32 f; }
-struct Hidden { i64 open; private i64 secret; }
-struct Buf { [4]u8 b; }
-fn i64 f() { 1 }
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+struct Made {
+    i64 v;
+    Made(i64 a) {
+        v = a;
+    }
+}
+
+union Bits {
+    u32 w;
+    f32 f;
+}
+
+struct Hidden {
+    i64 open;
+    private i64 secret;
+}
+
+struct Buf {
+    [4]u8 b;
+}
+
+fn i64 f() {
+    1
+}
+
 Point g = { .x = f() as i32 };
+
 fn main() {
     Point a = { .z = 1 };
     Point b = { .x = 1, .x = 2 };

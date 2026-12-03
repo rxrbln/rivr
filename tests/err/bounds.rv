@@ -1,2 +1,5 @@
 // error: index out of bounds
-fn main() { [4]i64 a; a[4] = 1; }
+fn main() {
+    [4]i64 a;
+    a[4] = 1;
+}

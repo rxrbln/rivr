@@ -1,10 +1,20 @@
 fn i64 sq(i64 x) return x * x;
+
 // flags: -Wno-unused-variable
-fn i64 abs(i64 x) if (x < 0) return -x; else return x;
+fn i64 abs(i64 x)
+    if (x < 0)
+        return -x;
+    else
+        return x;
+
 fn i64 sign(i64 x)
-    if (x < 0) return -1;
-    else if (x == 0) return 0;
-    else return 1;
+    if (x < 0)
+        return -1;
+    else if (x == 0)
+        return 0;
+    else
+        return 1;
+
 fn put(i64 v) printf("%d\n", v);
 
 fn main() {
@@ -13,24 +23,41 @@ fn main() {
     put(sign(-9) * 100 + sign(0) * 10 + sign(4));
     isize i = 0;
     i64 s = 0;
-    while (i < 10) { s += i as i64; i += 1; }
-    while (s > 40) s -= 7;
+    while i < 10 {
+        s += i as i64;
+        i += 1;
+    }
+    while (s > 40)
+        s -= 7;
     put(s);
     // the paren part alone is the condition, '*' starts the statement
     i64 v = 1;
     *i64 p = &v;
-    if (v == 1) *p = 5;
+    if (v == 1)
+        *p = 5;
     put(v);
     // a binary operator after ')' continues the condition, block required
-    if (v) == 5 && (s) > 1 { put(1); }
-    if (v > 1) && (s > 1) { put(2); }
+    if ((v) == 5 && (s) > 1)
+        put(1);
+    if ((v > 1) && (s > 1))
+        put(2);
     // dangling else binds to the nearest if
-    if (v > 0) if (v > 100) put(3); else put(4);
+    if v > 0 {
+        if (v > 100)
+            put(3);
+        else
+            put(4);
+    }
     // a single statement body has its own scope
     i64 x = 7;
-    if (x > 0) i64 x = 99;
+    if (x > 0)
+        i64 x = 99;
     put(x);
-    while (x > 0) x -= 3;
+    while (x > 0)
+        x -= 3;
     put(x);
-    if s > 100 { put(5); } else put(6);
+    if (s > 100)
+        put(5);
+    else
+        put(6);
 }

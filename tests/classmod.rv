@@ -6,8 +6,9 @@ fn i64 main() {
     i64 got = 0;
     {
         Stack s;
-        for (isize i = 1; i <= 10; i += 1) { s.push(i as i64); }
-        got = s.pop() + s.pop();      // 8 + 7, the pushes past 8 dropped
+        for (isize i = 1; i <= 10; i += 1)
+            s.push(i as i64);
+        got = s.pop() + s.pop();  // 8 + 7, the pushes past 8 dropped
     }
-    got + drops + 21                  // 15 + 6 left + 21
+    got + drops + 21  // 15 + 6 left + 21
 }

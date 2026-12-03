@@ -6,11 +6,28 @@
 pub struct Stack {
     private [8]i64 items;
     private i64 n;
-    Stack() { n = 0; }
-    ~Stack() { drops += n; }
-    fn push(i64 v) { if !full() { items[n] = v; n += 1; } }
-    fn i64 pop() { n -= 1; items[n] }
-    fn i64 size() { n }
-    private fn bool full() { n == 8 }
+    Stack() {
+        n = 0;
+    }
+    ~Stack() {
+        drops += n;
+    }
+    fn push(i64 v) {
+        if !full() {
+            items[n] = v;
+            n += 1;
+        }
+    }
+    fn i64 pop() {
+        n -= 1;
+        items[n]
+    }
+    fn i64 size() {
+        n
+    }
+    private fn bool full() {
+        n == 8
+    }
 }
+
 pub i64 drops = 0;

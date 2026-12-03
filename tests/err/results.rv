@@ -8,12 +8,30 @@
 // error: mismatched types: expected 'i32', found 'i64'
 // error: cannot assign to const 'h'
 // error: 'const' needs an initializer
-struct P { i64 x; }
-fn i64, i64 divmod(i64 a, i64 b) { return a / b, a % b; }
-fn i64 one() { 1 }
-fn i64, P bad() { return 1, 2; }
-fn i64 single() { return 1, 2; }
-fn i64, i64 count() { return 1, 2, 3; }
+struct P {
+    i64 x;
+}
+
+fn i64, i64 divmod(i64 a, i64 b) {
+    return a / b, a % b;
+}
+
+fn i64 one() {
+    1
+}
+
+fn i64, P bad() {
+    return 1, 2;
+}
+
+fn i64 single() {
+    return 1, 2;
+}
+
+fn i64, i64 count() {
+    return 1, 2, 3;
+}
+
 fn main() {
     i64 x = divmod(7, 2);
     i64 y = divmod(7, 2) + 1;

@@ -7,10 +7,14 @@
 // ir-count: 3 zext32
 fn u32 sum(*u32 a, u32 n) {
     u32 s = 0;
-    for (u32 i = 0; i < n; i += 1) {
-        for (u32 j = 0; j < n; j += 1) { s += a[i * n + j]; }
-    }
+    for (u32 i = 0; i < n; i += 1)
+        for (u32 j = 0; j < n; j += 1)
+            s += a[i * n + j];
     s
 }
+
 [16]u32 m = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-fn i64 main() { sum(&m[0], 4) as i64 - 136 + 42 }
+
+fn i64 main() {
+    sum(&m[0], 4) as i64 - 136 + 42
+}

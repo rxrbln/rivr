@@ -11,6 +11,7 @@ const i64 c;
 i64 g;
 [3]u8 t = [1, 2, 3, 4];
 [3]u8 u = 5;
+
 fn main() {
     auto x = [1, 2];
     c = 3;

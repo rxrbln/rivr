@@ -12,7 +12,10 @@ import lib.testing;
 
 // a code point as UTF-8 at text[at..], its length
 fn isize put(isize at, u32 cp) {
-    if cp < 0x80 { text[at] = cp as u8; return 1; }
+    if cp < 0x80 {
+        text[at] = cp as u8;
+        return 1;
+    }
     if cp < 0x800 {
         text[at] = (0xc0 | cp >> 6) as u8;
         text[at + 1] = (0x80 | (cp & 0x3f)) as u8;
@@ -39,9 +42,15 @@ fn isize fill(isize max) {
         u32 r = rng.top(31) as u32;
         u32 k = r % 16;
         u32 cp = 0x20 + (r >> 8) % 95;
-        if k == 12 || k == 13 { cp = 0x80 + (r >> 8) % 0x780; }
-        if k == 14 { cp = 0x800 + (r >> 8) % 0xf800; if cp >= 0xd800 && cp <= 0xdfff { cp = cp - 0x800; } }
-        if k == 15 { cp = 0x10000 + (r >> 8) % 0x100000; }
+        if (k == 12 || k == 13)
+            cp = 0x80 + (r >> 8) % 0x780;
+        if k == 14 {
+            cp = 0x800 + (r >> 8) % 0xf800;
+            if (cp >= 0xd800 && cp <= 0xdfff)
+                cp = cp - 0x800;
+        }
+        if (k == 15)
+            cp = 0x10000 + (r >> 8) % 0x100000;
         n += put(n, cp);
     }
     n
@@ -52,14 +61,29 @@ fn main() {
     printf("%d\n", n as i64);
     printf("%d\n", utf8_valid(&text[0], n) as i64);
     [16]isize len;
-    len[0] = 0; len[1] = 1; len[2] = 7; len[3] = 15; len[4] = 16; len[5] = 17; len[6] = 31; len[7] = 32;
-    len[8] = 33; len[9] = 63; len[10] = 64; len[11] = 65; len[12] = 127; len[13] = 255; len[14] = 1000; len[15] = 1999;
+    len[0] = 0;
+    len[1] = 1;
+    len[2] = 7;
+    len[3] = 15;
+    len[4] = 16;
+    len[5] = 17;
+    len[6] = 31;
+    len[7] = 32;
+    len[8] = 33;
+    len[9] = 63;
+    len[10] = 64;
+    len[11] = 65;
+    len[12] = 127;
+    len[13] = 255;
+    len[14] = 1000;
+    len[15] = 1999;
     u64 h = 0;
     for (isize k = 0; k < 16; k += 1) {
         for (isize o = 0; o < 3; o += 1) {
             isize m = len[k];
             // ASCII up to m, then a non-ASCII byte
-            for (isize i = 0; i < m; i += 1) { work[o + i] = (0x20 + (i * 7) % 95) as u8; }
+            for (isize i = 0; i < m; i += 1)
+                work[o + i] = (0x20 + (i * 7) % 95) as u8;
             work[o + m] = 0xc3;
             h = h * 7 + utf8_ascii(&work[o], m + 1) as u64;
             h = h * 7 + utf8_ascii(&work[o], m) as u64;
@@ -74,19 +98,34 @@ fn main() {
     }
     printf("%d\n", h as i64);
     // the errors at a position past several vectors of ASCII
-    for (isize i = 0; i < 300; i += 1) { work[i] = 0x41; }
-    work[200] = 0xc0; work[201] = 0x80;
+    for (isize i = 0; i < 300; i += 1)
+        work[i] = 0x41;
+    work[200] = 0xc0;
+    work[201] = 0x80;
     printf("%d\n", utf8_valid(&work[0], 300) as i64);
-    work[200] = 0xed; work[201] = 0xa0; work[202] = 0x80;
+    work[200] = 0xed;
+    work[201] = 0xa0;
+    work[202] = 0x80;
     printf("%d\n", utf8_valid(&work[0], 300) as i64);
-    work[200] = 0xf4; work[201] = 0x90; work[202] = 0x80; work[203] = 0x80;
+    work[200] = 0xf4;
+    work[201] = 0x90;
+    work[202] = 0x80;
+    work[203] = 0x80;
     printf("%d\n", utf8_valid(&work[0], 300) as i64);
     work[200] = 0x80;
     printf("%d\n", utf8_valid(&work[0], 300) as i64);
-    work[200] = 0xe2; work[201] = 0x82;
+    work[200] = 0xe2;
+    work[201] = 0x82;
     printf("%d\n", utf8_valid(&work[0], 202) as i64);
     // the largest code points of each length are valid
-    work[200] = 0xdf; work[201] = 0xbf; work[202] = 0xef; work[203] = 0xbf; work[204] = 0xbf;
-    work[205] = 0xf4; work[206] = 0x8f; work[207] = 0xbf; work[208] = 0xbf;
+    work[200] = 0xdf;
+    work[201] = 0xbf;
+    work[202] = 0xef;
+    work[203] = 0xbf;
+    work[204] = 0xbf;
+    work[205] = 0xf4;
+    work[206] = 0x8f;
+    work[207] = 0xbf;
+    work[208] = 0xbf;
     printf("%d\n", utf8_valid(&work[0], 300) as i64);
 }

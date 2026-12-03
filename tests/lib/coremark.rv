@@ -17,9 +17,23 @@
 // Port: Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: Apache-2.0
 
-struct ListData { i16 data16; i16 idx; }
-struct ListHead { *ListHead next; *ListData info; }
-struct MatParams { i32 N; *i16 A; *i16 B; *i32 C; }
+struct ListData {
+    i16 data16;
+    i16 idx;
+}
+
+struct ListHead {
+    *ListHead next;
+    *ListData info;
+}
+
+struct MatParams {
+    i32 N;
+    *i16 A;
+    *i16 B;
+    *i32 C;
+}
+
 struct CoreResults {
     i16 seed1;
     i16 seed2;
@@ -45,18 +59,31 @@ fn u16 crcu8(u8 data, u16 crc) {
     while i < 8 {
         u8 x16 = (data & 1) ^ (crc as u8 & 1);
         data >>= 1;
-        if x16 == 1 { crc ^= 0x4002; carry = 1; } else { carry = 0; }
+        if x16 == 1 {
+            crc ^= 0x4002;
+            carry = 1;
+        } else {
+            carry = 0;
+        }
         crc >>= 1;
-        if carry != 0 { crc |= 0x8000; } else { crc &= 0x7fff; }
+        if (carry != 0)
+            crc |= 0x8000;
+        else
+            crc &= 0x7fff;
         i += 1;
     }
     crc
 }
+
 fn u16 crcu16(u16 newval, u16 crc) {
     crc = crcu8(newval as u8, crc);
     crcu8((newval >> 8) as u8, crc)
 }
-fn u16 crc16(i16 newval, u16 crc) { crcu16(newval as u16, crc) }
+
+fn u16 crc16(i16 newval, u16 crc) {
+    crcu16(newval as u16, crc)
+}
+
 fn u16 crcu32(u32 newval, u16 crc) {
     crc = crc16(newval as i16, crc);
     crc16((newval >> 16) as i16, crc)
@@ -79,7 +106,9 @@ const i32 NUM_CORE_STATES = 8;
 [4]*u8 scipat = ["5.500e+3", "-.123e-2", "-87e+832", "+0.6e-12"];
 [4]*u8 errpat = ["T0.3e-1F", "-T.T++Tq", "1T3.4e4z", "34.0e-T^"];
 
-fn u8 ee_isdigit(u8 c) { if c >= '0' && c <= '9' { 1 } else { 0 } }
+fn u8 ee_isdigit(u8 c) {
+    if c >= '0' && c <= '9' { 1 } else { 0 }
+}
 
 // the state machine over one token: its end state and the input past it
 // (C's core_state_transition advances *instr; several results instead)
@@ -88,33 +117,73 @@ fn i32, *u8 core_state_transition(*u8 instr, *u32 transition_count) {
     i32 state = CORE_START;
     while str[0] != 0 && state != CORE_INVALID {
         u8 c = str[0];
-        if c == ',' { str = &str[1]; break; }
+        if c == ',' {
+            str = &str[1];
+            break;
+        }
         switch state {
         case CORE_START:
-            if ee_isdigit(c) != 0 { state = CORE_INT; }
-            else if c == '+' || c == '-' { state = CORE_S1; }
-            else if c == '.' { state = CORE_FLOAT; }
-            else { state = CORE_INVALID; transition_count[CORE_INVALID] += 1; }
+            if ee_isdigit(c) != 0 {
+                state = CORE_INT;
+            } else if c == '+' || c == '-' {
+                state = CORE_S1;
+            } else if c == '.' {
+                state = CORE_FLOAT;
+            } else {
+                state = CORE_INVALID;
+                transition_count[CORE_INVALID] += 1;
+            }
             transition_count[CORE_START] += 1;
         case CORE_S1:
-            if ee_isdigit(c) != 0 { state = CORE_INT; transition_count[CORE_S1] += 1; }
-            else if c == '.' { state = CORE_FLOAT; transition_count[CORE_S1] += 1; }
-            else { state = CORE_INVALID; transition_count[CORE_S1] += 1; }
+            if ee_isdigit(c) != 0 {
+                state = CORE_INT;
+                transition_count[CORE_S1] += 1;
+            } else if c == '.' {
+                state = CORE_FLOAT;
+                transition_count[CORE_S1] += 1;
+            } else {
+                state = CORE_INVALID;
+                transition_count[CORE_S1] += 1;
+            }
         case CORE_INT:
-            if c == '.' { state = CORE_FLOAT; transition_count[CORE_INT] += 1; }
-            else if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_INT] += 1; }
+            if c == '.' {
+                state = CORE_FLOAT;
+                transition_count[CORE_INT] += 1;
+            } else if ee_isdigit(c) == 0 {
+                state = CORE_INVALID;
+                transition_count[CORE_INT] += 1;
+            }
         case CORE_FLOAT:
-            if c == 'E' || c == 'e' { state = CORE_S2; transition_count[CORE_FLOAT] += 1; }
-            else if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_FLOAT] += 1; }
+            if c == 'E' || c == 'e' {
+                state = CORE_S2;
+                transition_count[CORE_FLOAT] += 1;
+            } else if ee_isdigit(c) == 0 {
+                state = CORE_INVALID;
+                transition_count[CORE_FLOAT] += 1;
+            }
         case CORE_S2:
-            if c == '+' || c == '-' { state = CORE_EXPONENT; transition_count[CORE_S2] += 1; }
-            else { state = CORE_INVALID; transition_count[CORE_S2] += 1; }
+            if c == '+' || c == '-' {
+                state = CORE_EXPONENT;
+                transition_count[CORE_S2] += 1;
+            } else {
+                state = CORE_INVALID;
+                transition_count[CORE_S2] += 1;
+            }
         case CORE_EXPONENT:
-            if ee_isdigit(c) != 0 { state = CORE_SCIENTIFIC; transition_count[CORE_EXPONENT] += 1; }
-            else { state = CORE_INVALID; transition_count[CORE_EXPONENT] += 1; }
+            if ee_isdigit(c) != 0 {
+                state = CORE_SCIENTIFIC;
+                transition_count[CORE_EXPONENT] += 1;
+            } else {
+                state = CORE_INVALID;
+                transition_count[CORE_EXPONENT] += 1;
+            }
         case CORE_SCIENTIFIC:
-            if ee_isdigit(c) == 0 { state = CORE_INVALID; transition_count[CORE_INVALID] += 1; }
-        default: {}
+            if ee_isdigit(c) == 0 {
+                state = CORE_INVALID;
+                transition_count[CORE_INVALID] += 1;
+            }
+        default:
+            {}
         }
         str = &str[1];
     }
@@ -134,7 +203,8 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
     p = memblock;
     *u8 end = &memblock[blksize];
     while p < end {
-        if p[0] != ',' { p[0] ^= seed1 as u8; }
+        if (p[0] != ',')
+            p[0] ^= seed1 as u8;
         p = &p[step];
     }
     p = memblock;
@@ -146,7 +216,8 @@ fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 ste
     // undo it if seed1 and seed2 are equal
     p = memblock;
     while p < end {
-        if p[0] != ',' { p[0] ^= seed2 as u8; }
+        if (p[0] != ',')
+            p[0] ^= seed2 as u8;
         p = &p[step];
     }
     for (i32 i = 0; i < NUM_CORE_STATES; i += 1) {
@@ -164,20 +235,32 @@ fn core_init_state(u32 size, i16 seed, *u8 p) {
     while total + next + 1 < size {
         if next > 0 {
             u32 i;
-            for (i = 0; i < next; i += 1) { p[total + i] = buf[i]; }
+            for (i = 0; i < next; i += 1)
+                p[total + i] = buf[i];
             p[total + i] = ',';
             total += next + 1;
         }
         seed += 1;
         switch seed & 0x7 {
-        case 0, 1, 2: buf = intpat[((seed >> 3) & 0x3) as i64]; next = 4;
-        case 3, 4: buf = floatpat[((seed >> 3) & 0x3) as i64]; next = 8;
-        case 5, 6: buf = scipat[((seed >> 3) & 0x3) as i64]; next = 8;
-        default: buf = errpat[((seed >> 3) & 0x3) as i64]; next = 8;
+        case 0, 1, 2:
+            buf = intpat[((seed >> 3) & 0x3) as i64];
+            next = 4;
+        case 3, 4:
+            buf = floatpat[((seed >> 3) & 0x3) as i64];
+            next = 8;
+        case 5, 6:
+            buf = scipat[((seed >> 3) & 0x3) as i64];
+            next = 8;
+        default:
+            buf = errpat[((seed >> 3) & 0x3) as i64];
+            next = 8;
         }
     }
     size += 1;
-    while total < size { p[total] = 0; total += 1; }
+    while total < size {
+        p[total] = 0;
+        total += 1;
+    }
 }
 
 // --- core_matrix.c (MATDAT i16, MATRES i32) ---
@@ -190,8 +273,12 @@ fn i16 matrix_sum(usize N, *i32 C, i16 clipval) {
         for (usize j = 0; j < N; j += 1) {
             i32 cur = C[i * N + j];
             tmp += cur;
-            if tmp > clipval as i32 { ret += 10; tmp = 0; }
-            else { ret += if cur > prev { 1 } else { 0 }; }
+            if tmp > clipval as i32 {
+                ret += 10;
+                tmp = 0;
+            } else {
+                ret += if cur > prev { 1 } else { 0 };
+            }
             prev = cur;
         }
     }
@@ -199,21 +286,22 @@ fn i16 matrix_sum(usize N, *i32 C, i16 clipval) {
 }
 
 fn matrix_mul_const(usize N, *i32 C, *i16 A, i16 val) {
-    for (usize i = 0; i < N; i += 1) {
-        for (usize j = 0; j < N; j += 1) { C[i * N + j] = A[i * N + j] as i32 * val as i32; }
-    }
+    for (usize i = 0; i < N; i += 1)
+        for (usize j = 0; j < N; j += 1)
+            C[i * N + j] = A[i * N + j] as i32 * val as i32;
 }
 
 fn matrix_add_const(usize N, *i16 A, i16 val) {
-    for (usize i = 0; i < N; i += 1) {
-        for (usize j = 0; j < N; j += 1) { A[i * N + j] += val; }
-    }
+    for (usize i = 0; i < N; i += 1)
+        for (usize j = 0; j < N; j += 1)
+            A[i * N + j] += val;
 }
 
 fn matrix_mul_vect(usize N, *i32 C, *i16 A, *i16 B) {
     for (usize i = 0; i < N; i += 1) {
         C[i] = 0;
-        for (usize j = 0; j < N; j += 1) { C[i] += A[i * N + j] as i32 * B[j] as i32; }
+        for (usize j = 0; j < N; j += 1)
+            C[i] += A[i * N + j] as i32 * B[j] as i32;
     }
 }
 
@@ -221,7 +309,8 @@ fn matrix_mul_matrix(usize N, *i32 C, *i16 A, *i16 B) {
     for (usize i = 0; i < N; i += 1) {
         for (usize j = 0; j < N; j += 1) {
             C[i * N + j] = 0;
-            for (usize k = 0; k < N; k += 1) { C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32; }
+            for (usize k = 0; k < N; k += 1)
+                C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32;
         }
     }
 }
@@ -267,8 +356,12 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
     i32 order = 1;
     u32 i = 0;
     u32 j = 0;
-    if seed == 0 { seed = 1; }
-    while j < blksize { i += 1; j = i * i * 2 * 4; }
+    if (seed == 0)
+        seed = 1;
+    while j < blksize {
+        i += 1;
+        j = i * i * 2 * 4;
+    }
     N = i - 1;
     u32 aoff = 4 + ((off - 1) & ~3);
     *i16 A = &base[aoff] as *i16;
@@ -299,20 +392,26 @@ fn u32 core_init_matrix(u32 blksize, *u8 base, u32 off, i32 seed, *MatParams p) 
 fn i16 calc_func(*i16 pdata, *CoreResults res) {
     i16 data = *pdata;
     i16 optype = (data >> 7) & 1;
-    if optype != 0 { return data & 0x007f; }
+    if (optype != 0)
+        return data & 0x007f;
     i16 flag = data & 0x7;
     i16 dtype = (data >> 3) & 0xf;
     dtype |= dtype << 4;
     i16 retval = 0;
     switch flag {
     case 0:
-        if dtype < 0x22 { dtype = 0x22; }
-        retval = core_bench_state(res.size, res.memblock[3], res.seed1, res.seed2, dtype, res.crc) as i16;
-        if res.crcstate == 0 { res.crcstate = retval as u16; }
+        if (dtype < 0x22)
+            dtype = 0x22;
+        retval = core_bench_state(res.size, res.memblock[3], res.seed1, res.seed2, dtype,
+            res.crc) as i16;
+        if (res.crcstate == 0)
+            res.crcstate = retval as u16;
     case 1:
         retval = core_bench_matrix(&res.mat, dtype, res.crc) as i16;
-        if res.crcmatrix == 0 { res.crcmatrix = retval as u16; }
-    default: retval = data;
+        if (res.crcmatrix == 0)
+            res.crcmatrix = retval as u16;
+    default:
+        retval = data;
     }
     res.crc = crcu16(retval as u16, res.crc);
     retval &= 0x007f;
@@ -341,10 +440,12 @@ fn copy_info(*ListData to, *ListData from) {
 
 fn *ListHead core_list_find(*ListHead list, *ListData info) {
     if info.idx >= 0 {
-        while list != null && list.info.idx != info.idx { list = list.next; }
+        while (list != null && list.info.idx != info.idx)
+            list = list.next;
         return list;
     }
-    while list != null && (list.info.data16 as i32 & 0xff) != info.data16 as i32 { list = list.next; }
+    while (list != null && (list.info.data16 as i32 & 0xff) != info.data16 as i32)
+        list = list.next;
     list
 }
 
@@ -378,10 +479,12 @@ fn *ListHead core_list_undo_remove(*ListHead item_removed, *ListHead item_modifi
     item_removed
 }
 
-fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **ListHead memblock, **ListData datablock,
-                                  *ListHead memblock_end, *ListData datablock_end) {
-    if &(*memblock)[1] >= memblock_end { return null; }
-    if &(*datablock)[1] >= datablock_end { return null; }
+fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **ListHead memblock,
+    **ListData datablock, *ListHead memblock_end, *ListData datablock_end) {
+    if (&(*memblock)[1] >= memblock_end)
+        return null;
+    if (&(*datablock)[1] >= datablock_end)
+        return null;
     *ListHead newitem = *memblock;
     *memblock = &(*memblock)[1];
     newitem.next = insert_point.next;
@@ -393,7 +496,8 @@ fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **List
 }
 
 // sort in place without recursion
-fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *CoreResults) cmp, *CoreResults res) {
+fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *CoreResults) cmp,
+    *CoreResults res) {
     i32 insize = 1;
     while true {
         *ListHead p = list;
@@ -408,23 +512,41 @@ fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *C
             for (i32 i = 0; i < insize; i += 1) {
                 psize += 1;
                 q = q.next;
-                if q == null { break; }
+                if (q == null)
+                    break;
             }
             i32 qsize = insize;
             // merge the two lists
             while psize > 0 || (qsize > 0 && q != null) {
                 *ListHead e = null;
-                if psize == 0 { e = q; q = q.next; qsize -= 1; }
-                else if qsize == 0 || q == null { e = p; p = p.next; psize -= 1; }
-                else if cmp(p.info, q.info, res) <= 0 { e = p; p = p.next; psize -= 1; }
-                else { e = q; q = q.next; qsize -= 1; }
-                if tail != null { tail.next = e; } else { list = e; }
+                if psize == 0 {
+                    e = q;
+                    q = q.next;
+                    qsize -= 1;
+                } else if qsize == 0 || q == null {
+                    e = p;
+                    p = p.next;
+                    psize -= 1;
+                } else if cmp(p.info, q.info, res) <= 0 {
+                    e = p;
+                    p = p.next;
+                    psize -= 1;
+                } else {
+                    e = q;
+                    q = q.next;
+                    qsize -= 1;
+                }
+                if (tail != null)
+                    tail.next = e;
+                else
+                    list = e;
                 tail = e;
             }
             p = q;
         }
         tail.next = null;
-        if nmerges <= 1 { return list; }
+        if (nmerges <= 1)
+            return list;
         insize *= 2;
     }
     list
@@ -448,7 +570,8 @@ fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
             retval += ((list.next.info.data16 >> 8) & 1) as u16;
         } else {
             found += 1;
-            if (this_find.info.data16 & 0x1) != 0 { retval += ((this_find.info.data16 >> 9) & 1) as u16; }
+            if ((this_find.info.data16 & 0x1) != 0)
+                retval += ((this_find.info.data16 >> 9) & 1) as u16;
             // move the next item to the head of the list
             if this_find.next != null {
                 *ListHead finder = this_find.next;
@@ -457,14 +580,17 @@ fn u16 core_bench_list(*CoreResults res, i16 finder_idx) {
                 list.next = finder;
             }
         }
-        if info.idx >= 0 { info.idx += 1; }
+        if (info.idx >= 0)
+            info.idx += 1;
     }
     retval += found * 4 - missed;
     // sort by data, remove one item, CRC from index N on, undo the remove
-    if finder_idx > 0 { list = core_list_mergesort(list, cmp_complex, res); }
+    if (finder_idx > 0)
+        list = core_list_mergesort(list, cmp_complex, res);
     *ListHead remover = core_list_remove(list.next);
     *ListHead finder = core_list_find(list, &info);
-    if finder == null { finder = list.next; }
+    if (finder == null)
+        finder = list.next;
     while finder != null {
         retval = crc16(list.info.data16, retval);
         finder = finder.next;
@@ -538,7 +664,8 @@ fn iterate(*CoreResults res) {
         res.crc = crcu16(crc, res.crc);
         crc = core_bench_list(res, -1);
         res.crc = crcu16(crc, res.crc);
-        if i == 0 { res.crclist = res.crc; }
+        if (i == 0)
+            res.crclist = res.crc;
     }
 }
 
@@ -557,7 +684,8 @@ pub fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
     res.execs = 7;
     res.size = 2000 / 3;
     res.memblock[0] = base;
-    for (u32 j = 0; j < 3; j += 1) { res.memblock[j + 1] = &base[res.size * j]; }
+    for (u32 j = 0; j < 3; j += 1)
+        res.memblock[j + 1] = &base[res.size * j];
     res.list = core_list_init(res.size, res.memblock[1] as *ListHead, res.seed1);
     core_init_matrix(res.size, base, res.size, seed1 as i32 | (seed2 as i32 << 16), &res.mat);
     core_init_state(res.size, res.seed1, res.memblock[3]);

@@ -4,10 +4,13 @@
 fn main() {
     i64 i = 0;
     l: while i < 3 {
-        if i == 1 { break nope; }
-        l: while i < 2 { i += 1; }
+        if (i == 1)
+            break nope;
+        l: while (i < 2)
+            i += 1;
         i += 1;
     }
-    gone: while i < 9 { i += 1; }
+    gone: while (i < 9)
+        i += 1;
     continue gone;
 }

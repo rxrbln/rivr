@@ -21,7 +21,8 @@ fn solve(i32 job, i32 roll) {
     for (isize i = 0; i < 100; i += 1) {
         h = h * 31 + bits(b[i]);
         f64 e = abs(b[i] - 1.0);
-        if e > err { err = e; }
+        if (e > err)
+            err = e;
     }
     printf("%d\n", info as i64);
     printf("%d\n", bits(norma) as i64);

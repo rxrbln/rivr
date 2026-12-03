@@ -3,35 +3,69 @@
 // compile time, against a reference loop
 fn i64 ref(u64 x, i64 bits) {
     i64 n = 0;
-    while n < bits && (x >> (bits - 1 - n) as u64) & 1 == 0 { n += 1; }
+    while (n < bits && (x >> (bits - 1 - n) as u64) & 1 == 0)
+        n += 1;
     n
 }
-fn i64 c8(u8 x) { clz(x) as i64 }
-fn i64 c16(u16 x) { clz(x) as i64 }
-fn i64 c32(u32 x) { clz(x) as i64 }
-fn i64 c64(u64 x) { clz(x) as i64 }
-fn i64 s8(i8 x) { clz(x) as i64 }
-fn i64 s32(i32 x) { clz(x) as i64 }
-fn i64 s64(i64 x) { clz(x) as i64 }
-fn i64 cz(usize x) { clz(x) as i64 }
+
+fn i64 c8(u8 x) {
+    clz(x) as i64
+}
+
+fn i64 c16(u16 x) {
+    clz(x) as i64
+}
+
+fn i64 c32(u32 x) {
+    clz(x) as i64
+}
+
+fn i64 c64(u64 x) {
+    clz(x) as i64
+}
+
+fn i64 s8(i8 x) {
+    clz(x) as i64
+}
+
+fn i64 s32(i32 x) {
+    clz(x) as i64
+}
+
+fn i64 s64(i64 x) {
+    clz(x) as i64
+}
+
+fn i64 cz(usize x) {
+    clz(x) as i64
+}
 
 fn main() {
     i64 bad = 0;
     u64 h = 0;
     u64 st = 0x2545_f491_4f6c_dd1d;
     for (isize k = 0; k < 2000; k += 1) {
-        st ^= st << 13; st ^= st >> 7; st ^= st << 17;
+        st ^= st << 13;
+        st ^= st >> 7;
+        st ^= st << 17;
         u64 x = st >> (k % 65) as u64;
-        if k % 65 == 64 { x = 0; }
-        if c64(x) != ref(x, 64) || s64(x as i64) != ref(x, 64) { bad += 1; }
-        if c32(x as u32) != ref(x & 0xffff_ffff, 32) || s32(x as i32) != ref(x & 0xffff_ffff, 32) { bad += 1; }
-        if c16(x as u16) != ref(x & 0xffff, 16) || c8(x as u8) != ref(x & 0xff, 8) || s8(x as i8) != ref(x & 0xff, 8) { bad += 1; }
-        if cz(x as usize) != ref(x, sizeof(usize) as i64 * 8) { bad += 1; }
+        if (k % 65 == 64)
+            x = 0;
+        if (c64(x) != ref(x, 64) || s64(x as i64) != ref(x, 64))
+            bad += 1;
+        if (c32(x as u32) != ref(x & 0xffff_ffff, 32) || s32(x as i32) != ref(x & 0xffff_ffff, 32))
+            bad += 1;
+        if (c16(x as u16) != ref(x & 0xffff, 16) || c8(x as u8) != ref(x & 0xff, 8) ||
+            s8(x as i8) != ref(x & 0xff, 8))
+            bad += 1;
+        if (cz(x as usize) != ref(x, sizeof(usize) as i64 * 8))
+            bad += 1;
         h = h * 31 + (c64(x) + c32(x as u32) * 3 + c16(x as u16) * 5 + s8(x as i8) * 7) as u64;
     }
     printf("%d\n", bad);
     printf("%d\n", h as i64);
     // folded
-    printf("%d\n", clz(0 as u64) as i64 * 1000000 + clz(1 as u32) as i64 * 1000 + clz(0x80 as u8) as i64);
+    printf("%d\n", clz(0 as u64) as i64 * 1000000 + clz(1 as u32) as i64 * 1000 +
+        clz(0x80 as u8) as i64);
     printf("%d\n", clz(-1 as i16) as i64 * 1000 + clz(0x1234 as i64) as i64);
 }
