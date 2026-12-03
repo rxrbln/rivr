@@ -1,4 +1,4 @@
-// exit: 116
+// exit: 117
 // dead stores: a store whose bytes every path overwrites before anything
 // may read them goes (the zeroing of a declaration that an inlined
 // constructor or later stores replace, also across blocks); stores read
@@ -67,18 +67,20 @@ fn i64 alias(i64 x) {
 }
 
 // 4 stores: a 4-byte store does not end the 8 bytes of a, an 8-byte
-// store ends a 4-byte one
+// store ends a 4-byte one (x in both halves of a and the halves of the
+// sum added: the same result in either byte order)
 fn i64 partial(i64 x) {
     P q;
-    q.a = x;
+    q.a = x * 0x100000001;
     q.b = 2;
     q.c = 3;
-    *u32 lo = &q.a as *u32;
-    lo[0] = 7;
-    *u32 hi = &q.b as *u32;
-    hi[0] = 9;
+    *u32 wa = &q.a as *u32;
+    wa[0] = 7;
+    *u32 wb = &q.b as *u32;
+    wb[0] = 9;
     q.b = x;
-    sum(&q, x)
+    i64 r = sum(&q, x);
+    (r >> 32) + (r & 0xffffffff)
 }
 
 // 5 stores: the zeroing of a and c goes; of b stays, one path stores b
