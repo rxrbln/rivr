@@ -1,15 +1,29 @@
-fn bool t(bool v, u8 c) { putc(c); return v; }
+fn bool t(bool v, u8 c) {
+    putc(c);
+    return v;
+}
+
 fn main() {
-    if t(true, 'a') && t(false, 'b') && t(true, 'c') { putc('X'); }
+    if (t(true, 'a') && t(false, 'b') && t(true, 'c'))
+        putc('X');
     putc('\n');
-    if t(false, 'd') || t(true, 'e') || t(true, 'f') { putc('Y'); }
+    if (t(false, 'd') || t(true, 'e') || t(true, 'f'))
+        putc('Y');
     putc('\n');
     const auto x = t(false, 'g') && t(true, 'h');
     const auto y = !x || t(false, 'i');
     printf("%d\n", x as i64 * 10 + y as i64);
     i64 n = 0;
     isize i = 0;
-    while i < 20 && n < 50 { n += i as i64; i += 1; }
+    while i < 20 && n < 50 {
+        n += i as i64;
+        i += 1;
+    }
     printf("%d\n", n);
-    if i == 10 { print("ten"); } else if i == 11 { print("eleven"); } else { print("other"); }
+    if (i == 10)
+        print("ten");
+    else if (i == 11)
+        print("eleven");
+    else
+        print("other");
 }

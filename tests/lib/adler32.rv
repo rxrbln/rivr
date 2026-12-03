@@ -14,7 +14,11 @@ pub fn u32 adler32_bytes(u32 adler, *u8 p, isize n) {
     isize i = 0;
     while i < n {
         isize e = if n - i < ADLER_NMAX { n } else { i + ADLER_NMAX };
-        while i < e { a += p[i] as u32; b += a; i += 1; }
+        while i < e {
+            a += p[i] as u32;
+            b += a;
+            i += 1;
+        }
         a %= ADLER_MOD;
         b %= ADLER_MOD;
     }
@@ -30,7 +34,10 @@ pub fn u32 adler32_sums(u32 adler, *u8 p, isize n) {
         isize m = if n - i < ADLER_NMAX { n - i } else { ADLER_NMAX };
         u32 s = 0;
         u32 w = 0;
-        for (isize k = 0; k < m; k += 1) { s += p[i + k] as u32; w += (m - k) as u32 * p[i + k] as u32; }
+        for (isize k = 0; k < m; k += 1) {
+            s += p[i + k] as u32;
+            w += (m - k) as u32 * p[i + k] as u32;
+        }
         b = (b + (m as u32 % ADLER_MOD) * a + w % ADLER_MOD) % ADLER_MOD;
         a = (a + s) % ADLER_MOD;
         i += m;

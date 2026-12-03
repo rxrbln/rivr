@@ -24,3 +24,5 @@ struct CompileOptions {
 
 // source files to machine code and read-only data in o, which refers to M
 void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& opt, IRModule& M, Obj& o);
+// the file's bytes, 0-terminated (exits when it cannot be read)
+char* readFile(const char* path, u32& len);

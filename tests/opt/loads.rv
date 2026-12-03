@@ -7,27 +7,35 @@ i64 g = 2;
 i64 h;
 *i64 sink;
 const [2]i64 K = [3, 4];
+
 fn i64 unknown(*i64 p, i64 x) {
     i64 a = g;
-    if x > 0 { *p = 5; }
+    if (x > 0)
+        *p = 5;
     a + g
 }
+
 fn i64 priv(*i64 p, i64 x) {
     i64 a = h;
-    if x > 0 { *p = 5; }
+    if (x > 0)
+        *p = 5;
     a + h
 }
+
 fn i64 rodata(*i64 p, i64 i) {
     i64 a = K[i];
     *p = 1;
     a + K[i]
 }
+
 fn i64 other(i64 x) {
     i64 a = g;
     h = x;
-    if x > 1 { a += g; }
+    if (x > 1)
+        a += g;
     a + g + h
 }
+
 fn i64 main() {
     i64 t = 0;
     sink = &g;

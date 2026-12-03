@@ -1,25 +1,50 @@
 // exit: 42
 // null: the zero pointer of the pointer or function type its context
 // expects, compared either way, in globals, if values and arguments
-struct Node { *Node next; i64 v; }
+struct Node {
+    *Node next;
+    i64 v;
+}
+
 *Node head = null;
 fn i64(i64) hook = null;
 [4]Node pool;
+
 fn i64 sum(*Node n) {
     i64 s = 0;
-    while n != null { s += n.v; n = n.next; }
+    while n != null {
+        s += n.v;
+        n = n.next;
+    }
     s
 }
-fn *Node find(*Node n, i64 v) { while n != null && n.v != v { n = n.next; } n }
-fn i64 twice(i64 x) { x * 2 }
+
+fn *Node find(*Node n, i64 v) {
+    while (n != null && n.v != v)
+        n = n.next;
+    n
+}
+
+fn i64 twice(i64 x) {
+    x * 2
+}
+
 fn i64 main() {
-    if head != null || hook != null { return 1; }
+    if (head != null || hook != null)
+        return 1;
     isize i = 0;
-    while i < 4 { pool[i].v = i as i64 + 9; pool[i].next = if i == 3 { null } else { &pool[i + 1] }; i += 1; }
+    while i < 4 {
+        pool[i].v = i as i64 + 9;
+        pool[i].next = if i == 3 { null } else { &pool[i + 1] };
+        i += 1;
+    }
     head = &pool[0];
-    if null == find(head, 12) { return 2; }
-    if find(head, 13) != null { return 3; }
+    if (null == find(head, 12))
+        return 2;
+    if (find(head, 13) != null)
+        return 3;
     hook = twice;
-    if hook == null { return 4; }
+    if (hook == null)
+        return 4;
     hook(sum(head)) - 42
 }

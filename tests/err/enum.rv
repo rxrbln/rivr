@@ -12,6 +12,7 @@ enum Color { Blue }
 enum Shade { A, A }
 enum u8 Small { Big = 300 }
 enum f64 Bad { X }
+
 fn main() {
     Color c = 1;
     Color d = Color.Red + Color.Green;

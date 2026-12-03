@@ -435,8 +435,8 @@ for TARGET in $TARGETS; do
 		if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
 			gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
 			# outer's x was in a caller saved register, it must not show inner's value
-			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:8" $OUT/debug.gdb \
-				&& grep -q "#2 .* main .*debug.rv:11" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
+			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:9" $OUT/debug.gdb \
+				&& grep -q "#2 .* main .*debug.rv:13" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
 				&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
 				echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 			fi
@@ -553,7 +553,7 @@ for TARGET in $TARGETS; do
 			if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
 				ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
 				gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
-				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/debug-obj.gdb \
+				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
 					&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
 					echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
@@ -617,9 +617,9 @@ for TARGET in $TARGETS; do
 			fi
 			if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
 				$scc -g -o $OUT/g/shared-main tests/shared/main.c -L$OUT/g -lshared -Wl,-rpath,$PWD/$OUT/g
-				gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:18" -ex run -ex bt -ex "print counter" \
+				gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:34" -ex run -ex bt -ex "print counter" \
 					$OUT/g/shared-main > $OUT/shared.gdb 2>&1
-				if grep -q "#0  bump (v=5) .*lib.rv:18" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
+				if grep -q "#0  bump (v=5) .*lib.rv:34" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
 					&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
 					echo "FAIL $TARGET $OPT shared debug (gdb)"; grep "^#\|^\\$" $OUT/shared.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
@@ -641,7 +641,7 @@ for TARGET in $TARGETS; do
 				gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
 					--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
 					> $OUT/jit-debug.gdb 2>&1
-				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:11" $OUT/jit-debug.gdb \
+				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
 					&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
 					echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 				fi
@@ -719,4 +719,21 @@ for t in tests/sched/*.rv; do
 done
 echo "sched: $pass passed, $fail failed"
 total_fail=$((total_fail+fail))
+
+# the sources in the layout of STYLE.md (rivr --format); the tests/err
+# files with syntax errors are left out (they cannot be formatted);
+# tests/format.in formatted is tests/format.expect, which stays as it is
+OUT=tmp/tests/format
+rm -rf $OUT
+mkdir -p $OUT
+$RIVR --format --check $(find tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
+$RIVR --format tests/format.in > $OUT/format.out 2>> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
+	echo tests/format.in >> $OUT/differ
+$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
+if [ -s $OUT/differ ] || grep ": error: " $OUT/err | grep -qv "^tests/err/"; then
+	echo "FAIL format"; sed 's/^/  /' $OUT/differ; grep ": error: " $OUT/err | grep -v "^tests/err/" | sed 's/^/  /'
+	total_fail=$((total_fail+1))
+else
+	echo "format: $(find tests -name "*.rv" | wc -l) files checked"
+fi
 [ $total_fail = 0 ]

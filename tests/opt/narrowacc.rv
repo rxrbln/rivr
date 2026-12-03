@@ -6,8 +6,17 @@
 // ir-count: 2 sext16
 fn i16 count(*i32 c, isize n) {
     i16 ret = 0;
-    for (isize i = 0; i < n; i += 1) { if c[i] > 3 { ret += 10; } else { ret += 1; } }
+    for (isize i = 0; i < n; i += 1) {
+        if (c[i] > 3)
+            ret += 10;
+        else
+            ret += 1;
+    }
     ret
 }
+
 [6]i32 v = [1, 5, 2, 9, 4, 0];
-fn i64 main() { count(&v[0], 6) as i64 - 33 + 42 }
+
+fn i64 main() {
+    count(&v[0], 6) as i64 - 33 + 42
+}

@@ -9,7 +9,10 @@ import lib.testing;
 
 fn both(*u8 p, isize n) {
     u32 x = adler32_bytes(1, p, n);
-    if adler32_sums(1, p, n) != x { print("forms differ"); exit(1); }
+    if adler32_sums(1, p, n) != x {
+        print("forms differ");
+        exit(1);
+    }
     printf("%d\n", x as i64);
 }
 
@@ -18,17 +21,22 @@ fn main() {
     both("abc", 3);
     both("", 0);
     isize i;
-    for (i = 0; i < 20000; i += 1) { data[i] = 0xff; }
+    for (i = 0; i < 20000; i += 1)
+        data[i] = 0xff;
     both(&data[0], 20000);
     both(&data[0], 5552);
     both(&data[0], 5553);
     Rand r(7);
-    for (i = 0; i < 20000; i += 1) { data[i] = r.top(8) as u8; }
+    for (i = 0; i < 20000; i += 1)
+        data[i] = r.top(8) as u8;
     u64 h = 0;
     isize n;
     for (n = 0; n < 300; n += 1) {
         u32 x = adler32_bytes(1, &data[n % 7], n);
-        if adler32_sums(1, &data[n % 7], n) != x { print("forms differ"); exit(1); }
+        if adler32_sums(1, &data[n % 7], n) != x {
+            print("forms differ");
+            exit(1);
+        }
         h = h * 31 + x as u64;
     }
     printf("%d\n", h as i64);
@@ -44,6 +52,9 @@ fn main() {
         at += m;
         k = k * 7 % 997 + 1;
     }
-    if x != y { print("forms differ"); exit(1); }
+    if x != y {
+        print("forms differ");
+        exit(1);
+    }
     printf("%d\n", x as i64);
 }

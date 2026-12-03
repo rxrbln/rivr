@@ -60,14 +60,20 @@ struct Task {
         tasktab[i] = this;
         tasklist = this;
     }
-    virtual fn *Task run(*Packet pkt) { null }
+    virtual fn *Task run(*Packet pkt) {
+        null
+    }
 }
 
 fn append(*Packet pkt, **Packet head) {
     pkt.link = null;
-    if *head == null { *head = pkt; return; }
+    if *head == null {
+        *head = pkt;
+        return;
+    }
     *Packet p = *head;
-    while p.link != null { p = p.link; }
+    while (p.link != null)
+        p = p.link;
     p.link = pkt;
 }
 
@@ -83,28 +89,33 @@ fn *Task holdSelf() {
 }
 
 fn *Task findTask(i32 id) {
-    if id >= 1 && id <= 10 { return tasktab[id]; }
+    if (id >= 1 && id <= 10)
+        return tasktab[id];
     null
 }
 
 fn *Task release(i32 id) {
     *Task t = findTask(id);
-    if t == null { return null; }
+    if (t == null)
+        return null;
     t.state &= NOTHOLDBIT;
-    if t.pri > tcb.pri { return t; }
+    if (t.pri > tcb.pri)
+        return t;
     tcb
 }
 
 fn *Task qpkt(*Packet pkt) {
     *Task t = findTask(pkt.id);
-    if t == null { return null; }
+    if (t == null)
+        return null;
     qpktcount += 1;
     pkt.link = null;
     pkt.id = taskid;
     if t.wkq == null {
         t.wkq = pkt;
         t.state |= PKTBIT;
-        if t.pri > tcb.pri { return t; }
+        if (t.pri > tcb.pri)
+            return t;
     } else {
         append(pkt, &t.wkq);
     }
@@ -115,10 +126,14 @@ fn *Task qpkt(*Packet pkt) {
 struct IdleTask : Task {
     i64 seed;
     i64 count;
-    IdleTask(i64 n) : Task(I_IDLE, 0, null, S_RUN) { seed = 1; count = n; }
+    IdleTask(i64 n) : Task(I_IDLE, 0, null, S_RUN) {
+        seed = 1;
+        count = n;
+    }
     fn *Task run(*Packet pkt) {
         count -= 1;
-        if count == 0 { return holdSelf(); }
+        if (count == 0)
+            return holdSelf();
         if (seed & 1) == 0 {
             seed = (seed >> 1) & MAXINT;
             return release(I_DEVA);
@@ -132,15 +147,20 @@ struct IdleTask : Task {
 struct WorkTask : Task {
     i32 dest;
     i64 chr;
-    WorkTask(*Packet q) : Task(I_WORK, 1000, q, S_WAITPKT) { dest = I_HANDLERA; chr = 0; }
+    WorkTask(*Packet q) : Task(I_WORK, 1000, q, S_WAITPKT) {
+        dest = I_HANDLERA;
+        chr = 0;
+    }
     fn *Task run(*Packet pkt) {
-        if pkt == null { return waitSelf(); }
+        if (pkt == null)
+            return waitSelf();
         dest = I_HANDLERA + I_HANDLERB - dest;
         pkt.id = dest;
         pkt.a1 = 0;
         for (i32 i = 0; i <= BUFSIZE; i += 1) {
             chr += 1;
-            if chr > 26 { chr = 1; }
+            if (chr > 26)
+                chr = 1;
             pkt.a2[i] = alphabet[chr];
         }
         qpkt(pkt)
@@ -154,7 +174,10 @@ struct HandlerTask : Task {
     HandlerTask(i32 id, i32 pri, *Packet q) : Task(id, pri, q, S_WAITPKT) {}
     fn *Task run(*Packet pkt) {
         if pkt != null {
-            if pkt.kind == K_WORK { append(pkt, &workq); } else { append(pkt, &devq); }
+            if (pkt.kind == K_WORK)
+                append(pkt, &workq);
+            else
+                append(pkt, &devq);
         }
         if workq != null {
             *Packet w = workq;
@@ -181,7 +204,8 @@ struct DevTask : Task {
     DevTask(i32 id, i32 pri) : Task(id, pri, null, S_WAIT) {}
     fn *Task run(*Packet pkt) {
         if pkt == null {
-            if pending == null { return waitSelf(); }
+            if (pending == null)
+                return waitSelf();
             *Packet p = pending;
             pending = null;
             return qpkt(p);
@@ -216,13 +240,15 @@ fn *Packet mkpkt(*Packet p, *Packet link, i32 id, i32 kind) {
     p.id = id;
     p.kind = kind;
     p.a1 = 0;
-    for (i32 i = 0; i <= BUFSIZE; i += 1) { p.a2[i] = 0; }
+    for (i32 i = 0; i <= BUFSIZE; i += 1)
+        p.a2[i] = 0;
     p
 }
 
 // one simulation of n idle task runs: out gets qpktcount and holdcount
 pub fn richards(i64 n, *i64 out) {
-    for (i32 i = 0; i < 11; i += 1) { tasktab[i] = null; }
+    for (i32 i = 0; i < 11; i += 1)
+        tasktab[i] = null;
     tasklist = null;
     qpktcount = 0;
     holdcount = 0;

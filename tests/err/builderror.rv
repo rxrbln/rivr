@@ -2,8 +2,13 @@
 // error: the constant 7
 // error: the answer is 42
 // note: build_error in the inlined 'check'
-fn check(i64 x) { if x == 42 { build_error(x, "the answer is 42"); } }
+fn check(i64 x) {
+    if (x == 42)
+        build_error(x, "the answer is 42");
+}
+
 volatile i64 seed;
+
 fn i64 main() {
     build_error(7, "the constant 7");
     check(1);

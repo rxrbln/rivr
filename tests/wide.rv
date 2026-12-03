@@ -5,93 +5,174 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-[8]u64 vals = [0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x123456789abcdef0, 0x8000000000000000, 0xffffffffffffffff];
+[8]u64 vals = [0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x123456789abcdef0, 0x8000000000000000,
+    0xffffffffffffffff];
 
 // a 64-bit hash of the results, printed per group; mix collects them,
 // so the hash's product is in one place
 u64 h = 0;
 [16]u64 res;
 usize nres = 0;
-fn mix(u64 x) { res[nres] = x; nres += 1; }
+
+fn mix(u64 x) {
+    res[nres] = x;
+    nres += 1;
+}
+
 fn hash() {
-    for (usize k = 0; k < nres; k += 1) { h = (h ^ res[k]) * 0x100000001b3 + (h >> 29); }
+    for (usize k = 0; k < nres; k += 1)
+        h = (h ^ res[k]) * 0x100000001b3 + (h >> 29);
     nres = 0;
 }
-fn mix32(u32 x) { mix(x as u64); }
-fn done() { hash(); printf("%d\n", (h >> 1) as i64); h = 0; }
+
+fn mix32(u32 x) {
+    mix(x as u64);
+}
+
+fn done() {
+    hash();
+    printf("%d\n", (h >> 1) as i64);
+    h = 0;
+}
 
 fn i64 sel(i64 x) {
     switch x {
-    case 0: return 1;
-    case 0x100000000: return 2;
-    case -1: return 3;
-    case 0x7fffffffffffffff: return 4;
-    case 5: return 5;
-    default: return 6;
+    case 0:
+        return 1;
+    case 0x100000000:
+        return 2;
+    case -1:
+        return 3;
+    case 0x7fffffffffffffff:
+        return 4;
+    case 5:
+        return 5;
+    default:
+        return 6;
     }
 }
+
 fn u32 sel32(u32 x) {
     switch x {
-    case 0: return 10;
-    case 1: return 11;
-    case 2: return 12;
-    case 3: return 13;
-    case 0x10000: return 14;
-    case 0xffffffff: return 15;
-    default: return 16;
+    case 0:
+        return 10;
+    case 1:
+        return 11;
+    case 2:
+        return 12;
+    case 3:
+        return 13;
+    case 0x10000:
+        return 14;
+    case 0xffffffff:
+        return 15;
+    default:
+        return 16;
     }
 }
 
 // more argument bytes than registers on every convention
 fn i64 many(i64 a, u8 b, i32 c, i64 d, u16 e, i64 f, i32 g, u8 h2, i64 k) {
-    a + b as i64 * 3 + c as i64 * 5 + d * 7 + e as i64 * 11 + f * 13 + g as i64 * 17 + h2 as i64 * 19 + k * 23
+    a + b as i64 * 3 + c as i64 * 5 + d * 7 + e as i64 * 11 + f * 13 + g as i64 * 17 +
+        h2 as i64 * 19 + k * 23
 }
 
-struct Two { i32 a; i64 b; }
-fn Two two(i32 a, i64 b) { Two t; t.a = a * 3; t.b = b - 1; t }
+struct Two {
+    i32 a;
+    i64 b;
+}
+
+fn Two two(i32 a, i64 b) {
+    Two t;
+    t.a = a * 3;
+    t.b = b - 1;
+    t
+}
 
 fn main() {
-    for (isize i = 0; i < 8; i += 1)
+    for (isize i = 0; i < 8; i += 1) {
         for (isize j = 0; j < 8; j += 1) {
             u64 a = vals[i];
             u64 b = vals[j];
-            mix(a + b); mix(a - b); mix(a * b); mix(a & b ^ (a | b));
-            if b != 0 { mix(a / b); mix(a % b); }
+            mix(a + b);
+            mix(a - b);
+            mix(a * b);
+            mix(a & b ^ (a | b));
+            if b != 0 {
+                mix(a / b);
+                mix(a % b);
+            }
             i64 sa = a as i64;
             i64 sb = b as i64;
-            if sb != 0 && !(sa == -9223372036854775807 - 1 && sb == -1) { mix((sa / sb) as u64); mix((sa % sb) as u64); }
-            mix((a < b) as u64 | ((sa < sb) as u64) << 1 | ((a <= b) as u64) << 2 | ((sa <= sb) as u64) << 3 | ((a == b) as u64) << 4);
+            if sb != 0 && !(sa == -9223372036854775807 - 1 && sb == -1) {
+                mix((sa / sb) as u64);
+                mix((sa % sb) as u64);
+            }
+            mix((a < b) as u64 | ((sa < sb) as u64) << 1 | ((a <= b) as u64) << 2 |
+                ((sa <= sb) as u64) << 3 | ((a == b) as u64) << 4);
             u32 x = a as u32;
             u32 y = b as u32;
-            mix32(x + y); mix32(x * y); mix32(x - y);
-            if y != 0 { mix32(x / y); mix32(x % y); }
+            mix32(x + y);
+            mix32(x * y);
+            mix32(x - y);
+            if y != 0 {
+                mix32(x / y);
+                mix32(x % y);
+            }
             i32 sx = x as i32;
             i32 sy = y as i32;
-            if sy != 0 && !(sx == -2147483647 - 1 && sy == -1) { mix32((sx / sy) as u32); mix32((sx % sy) as u32); }
+            if sy != 0 && !(sx == -2147483647 - 1 && sy == -1) {
+                mix32((sx / sy) as u32);
+                mix32((sx % sy) as u32);
+            }
             mix32((x < y) as u32 | ((sx < sy) as u32) << 1 | ((sx >= sy) as u32) << 2);
             hash();
         }
+    }
     done();
-    for (isize i = 0; i < 8; i += 1)
+    for (isize i = 0; i < 8; i += 1) {
         for (u64 s = 0; s < 64; s += 1) {
             u64 a = vals[i];
-            mix(a << s); mix(a >> s); mix((a as i64 >> s) as u64); mix(a <<< s); mix(a >>> s);
+            mix(a << s);
+            mix(a >> s);
+            mix((a as i64 >> s) as u64);
+            mix(a <<< s);
+            mix(a >>> s);
             u32 x = a as u32 ^ 0x5a5a1234;
             u32 t = (s & 31) as u32;
-            mix32(x << t); mix32(x >> t); mix32((x as i32 >> t) as u32); mix32(x <<< t); mix32(x >>> t);
+            mix32(x << t);
+            mix32(x >> t);
+            mix32((x as i32 >> t) as u32);
+            mix32(x <<< t);
+            mix32(x >>> t);
             hash();
         }
-    mix(vals[5] << 4); mix(vals[5] >> 36); mix((vals[6] as i64 >> 40) as u64); mix(vals[5] <<< 12); mix(vals[5] >>> 44);
+    }
+    mix(vals[5] << 4);
+    mix(vals[5] >> 36);
+    mix((vals[6] as i64 >> 40) as u64);
+    mix(vals[5] <<< 12);
+    mix(vals[5] >>> 44);
     done();
     for (isize i = 0; i < 8; i += 1) {
         u64 a = vals[i];
-        mix(a as u8 as u64); mix(a as i8 as i64 as u64); mix(a as u16 as u64); mix(a as i16 as i64 as u64);
-        mix(a as u32 as u64); mix(a as i32 as i64 as u64); mix(a as i32 as u32 as u64);
-        mix((a as u16 as u32 * 70000) as u64); mix((a as i8 as i32 * 70000) as i64 as u64);
-        mix(sel(a as i64) as u64); mix(sel32(a as u32) as u64);
+        mix(a as u8 as u64);
+        mix(a as i8 as i64 as u64);
+        mix(a as u16 as u64);
+        mix(a as i16 as i64 as u64);
+        mix(a as u32 as u64);
+        mix(a as i32 as i64 as u64);
+        mix(a as i32 as u32 as u64);
+        mix((a as u16 as u32 * 70000) as u64);
+        mix((a as i8 as i32 * 70000) as i64 as u64);
+        mix(sel(a as i64) as u64);
+        mix(sel32(a as u32) as u64);
         hash();
     }
-    mix(sel(0x100000000) as u64); mix(sel(5) as u64); mix(sel32(0x10000) as u64); mix(sel32(3) as u64);
+    mix(sel(0x100000000) as u64);
+    mix(sel(5) as u64);
+    mix(sel32(0x10000) as u64);
+    mix(sel32(3) as u64);
     done();
     printf("%d\n", many(1, 2, -3, 4, 5, -6, 7, 8, 9));
     printf("%d\n", many(0x100000000, 255, 0x7fffffff, -1, 65535, 3, -2147483647 - 1, 1, -7));

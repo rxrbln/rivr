@@ -6,48 +6,100 @@
 // comparison next to them, and type arguments inferred from a call's
 // arguments (through pointers, function types and instances, literals and
 // null taking theirs from the others)
-struct Pair<T> { T a; T b; }
+struct Pair<T> {
+    T a;
+    T b;
+}
 
-fn T larger<T>(T a, T b) { if a > b { a } else b }
+fn T larger<T>(T a, T b) {
+    if a > b { a } else b
+}
 
-fn Pair<T> pair<T>(T a, T b) { Pair<T> p; p.a = a; p.b = b; p }
+fn Pair<T> pair<T>(T a, T b) {
+    Pair<T> p;
+    p.a = a;
+    p.b = b;
+    p
+}
 
-fn U convert<T, U>(T x) { x as U }
+fn U convert<T, U>(T x) {
+    x as U
+}
 
-fn T power<T>(T x, i64 n) { if n == 0 { 1 } else x * power(x, n - 1) }
+fn T power<T>(T x, i64 n) {
+    if n == 0 { 1 } else x * power(x, n - 1)
+}
 
 i64 dropped;
 
 struct Stack<T> {
     private [8]T items;
     private i64 n;
-    Stack() { n = 0; }
-    ~Stack() { dropped += n; }
-    fn push(T x) { if n < 8 { items[n] = x; n += 1; } }
-    fn T pop() { n -= 1; items[n] }
-    fn i64 size() { n }
-    static fn i64 capacity() { sizeof(T) as i64 * 8 }
+    Stack() {
+        n = 0;
+    }
+    ~Stack() {
+        dropped += n;
+    }
+    fn push(T x) {
+        if n < 8 {
+            items[n] = x;
+            n += 1;
+        }
+    }
+    fn T pop() {
+        n -= 1;
+        items[n]
+    }
+    fn i64 size() {
+        n
+    }
+    static fn i64 capacity() {
+        sizeof(T) as i64 * 8
+    }
 }
 
 struct Node<T> {
     T v;
     *Node<T> next;
-    Node(T x) { v = x; next = null; }
+    Node(T x) {
+        v = x;
+        next = null;
+    }
 }
 
 fn i64 total<T>(*Node<T> n) {
     i64 s = 0;
-    while n != null { s += n.v as i64; n = n.next; }
+    while n != null {
+        s += n.v as i64;
+        n = n.next;
+    }
     s
 }
 
-struct Box<T> { T v; }
+struct Box<T> {
+    T v;
+}
 
-fn T first<T>(Pair<T> p) { p.a }
-fn U apply<T, U>(fn U(T) f, T x) { f(x) }
-fn i64 square(i32 x) { x as i64 * x as i64 }
-fn T get<T>(*T p, i64 k) { p[k] }
-fn T max<T>(T a, T b) { if a > b { a } else b + 1000 }
+fn T first<T>(Pair<T> p) {
+    p.a
+}
+
+fn U apply<T, U>(fn U(T) f, T x) {
+    f(x)
+}
+
+fn i64 square(i32 x) {
+    x as i64 * x as i64
+}
+
+fn T get<T>(*T p, i64 k) {
+    p[k]
+}
+
+fn T max<T>(T a, T b) {
+    if a > b { a } else b + 1000
+}
 
 const i64 FOUR = 4;
 Pair<i64> origin;
@@ -63,7 +115,8 @@ fn main() {
     printf("%d\n", (power<f64>(0.5, 3) * 1000.0) as i64);
     {
         Stack<i32> s;
-        for (i32 i = 1; i <= 5; i += 1) { s.push(i * i); }
+        for (i32 i = 1; i <= 5; i += 1)
+            s.push(i * i);
         printf("%d\n", s.pop() as i64 + s.pop() as i64);
         printf("%d\n", s.size());
         Stack<f64> t;

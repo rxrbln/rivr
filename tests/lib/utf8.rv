@@ -15,17 +15,20 @@ pub fn isize utf8_ascii(*u8 p, isize n) {
 // the characters: bytes that are not continuation bytes (10xxxxxx)
 pub fn isize utf8_count(*u8 p, isize n) {
     isize c = 0;
-    for (isize i = 0; i < n; i += 1) { c += ((p[i] & 0xc0) != 0x80) as isize; }
+    for (isize i = 0; i < n; i += 1)
+        c += ((p[i] & 0xc0) != 0x80) as isize;
     c
 }
 
 // 0 for continuation bytes, else the byte's top bits flipped
 pub fn utf8_lead(*u8 out, *u8 p, isize n) {
-    for (isize i = 0; i < n; i += 1) { out[i] = (p[i] & 0xc0) ^ 0x80; }
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (p[i] & 0xc0) ^ 0x80;
 }
 
 pub fn latin1_utf16(*u16 out, *u8 p, isize n) {
-    for (isize i = 0; i < n; i += 1) { out[i] = p[i] as u16; }
+    for (isize i = 0; i < n; i += 1)
+        out[i] = p[i] as u16;
 }
 
 // the characters of valid UTF-8, -1 - (offset of the first error) else
@@ -35,24 +38,40 @@ pub fn isize utf8_valid(*u8 p, isize n) {
     while i < n {
         // ASCII runs
         isize s = i;
-        while i < n && (p[i] & 0x80) == 0 { i += 1; }
+        while (i < n && (p[i] & 0x80) == 0)
+            i += 1;
         c += i - s;
-        if i == n { break; }
+        if (i == n)
+            break;
         u32 b = p[i] as u32;
         isize len = 0;
         u32 min = 0;
         u32 cp = 0;
-        if (b & 0xe0) == 0xc0 { len = 2; min = 0x80; cp = b & 0x1f; }
-        else if (b & 0xf0) == 0xe0 { len = 3; min = 0x800; cp = b & 0x0f; }
-        else if (b & 0xf8) == 0xf0 { len = 4; min = 0x10000; cp = b & 0x07; }
-        else { return -1 - i; }
-        if i + len > n { return -1 - i; }
+        if (b & 0xe0) == 0xc0 {
+            len = 2;
+            min = 0x80;
+            cp = b & 0x1f;
+        } else if (b & 0xf0) == 0xe0 {
+            len = 3;
+            min = 0x800;
+            cp = b & 0x0f;
+        } else if (b & 0xf8) == 0xf0 {
+            len = 4;
+            min = 0x10000;
+            cp = b & 0x07;
+        } else {
+            return -1 - i;
+        }
+        if (i + len > n)
+            return -1 - i;
         for (isize k = 1; k < len; k += 1) {
             u32 x = p[i + k] as u32;
-            if (x & 0xc0) != 0x80 { return -1 - i; }
+            if ((x & 0xc0) != 0x80)
+                return -1 - i;
             cp = cp << 6 | (x & 0x3f);
         }
-        if cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { return -1 - i; }
+        if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+            return -1 - i;
         i += len;
         c += 1;
     }

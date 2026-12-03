@@ -3,10 +3,12 @@
 // ir-not: sub
 // ir: shl
 fn i64 f(i64 x) return (x + 0) * 1 - (x - x) + x * 8;
+
 fn i64 g(i64 x) {
     i64 a = x * 3;
     i64 b = x * 3;
     return a - b;
 }
+
 fn f64 c() return 1.5 * 2.0 + 0.25;
 fn i64 main() return f(5) + g(7) + (c() == 3.25) as i64 - 1;

@@ -1,87 +1,289 @@
 // rivr functions called from C: integer and float arguments, narrow
 // types, pointers, data and structs; a library object without main
-pub struct Rec { u8 a; u64 b; u16 c; [3]u8 d; i32 e; }
+pub struct Rec {
+    u8 a;
+    u64 b;
+    u16 c;
+    [3]u8 d;
+    i32 e;
+}
+
 pub fn i64 add3(i64 a, i64 b, i64 c) return a + b + c;
 pub fn i64 widen(i32 k) return k as i64;
 pub fn i64 widenu(u32 k) return k as i64;
 pub fn i32 lowbyte(u8 c, i16 s) return c as i32 + s as i32;
+
 pub fn i64 pick(bool b, i64 x, i64 y) {
-    if (b) return x;
+    if (b)
+        return x;
     return y;
 }
+
 pub fn f64 scale(f64 x, f32 y, i32 k) return x * y as f64 + k as f64;
+
 pub fn i64 sum(*i64 p, i64 n) {
     i64 s = 0;
     i64 i = 0;
-    while (i < n) {
+    while i < n {
         s += p[i];
         i += 1;
     }
     return s;
 }
+
 pub fn u8 nth(i64 k) {
     *u8 s = "rivr";
     return s[k];
 }
+
 // fields at the offsets C gives them, one written back
 pub fn i64 rec(*Rec r) {
     r.e = r.a as i32 * 2;
     r.a as i64 + r.b as i64 + r.c as i64 * 1000 + r.d[2] as i64 * 100000
 }
+
 // data that C reads and writes
 pub i64 total = 5;
-pub fn i64 addTotal(i64 v) { total += v; total }
+
+pub fn i64 addTotal(i64 v) {
+    total += v;
+    total
+}
+
 // structs by value in each class of the calling conventions: integer
 // words, memory, floats (homogeneous aggregates), float and integer
 // mixed, small ones, and after the registers ran out
-pub struct I2 { i64 a; i64 b; }
-pub struct I3 { i64 a; i64 b; i64 c; }
-pub struct F2 { f32 a; f32 b; }
-pub struct D2 { f64 a; f64 b; }
-pub struct FI { f32 f; i32 i; }
-pub struct DI { f64 d; i64 i; }
-pub struct C3 { u8 a; u8 b; u8 c; }
-pub struct H4 { f32 a; f32 b; f32 c; f32 d; }
-pub fn i64 takeI2(I2 s) { s.a + s.b * 10 }
-pub fn i64 takeI3(I3 s) { s.a + s.b * 10 + s.c * 100 }
-pub fn f64 takeF2(F2 s) { s.a as f64 + s.b as f64 * 10.0 }
-pub fn f64 takeD2(D2 s) { s.a + s.b * 10.0 }
-pub fn i64 takeFI(FI s) { s.f as i64 + s.i as i64 * 10 }
-pub fn f64 takeDI(DI s) { s.d + s.i as f64 * 10.0 }
-pub fn i64 takeC3(C3 s) { s.a as i64 + s.b as i64 * 10 + s.c as i64 * 100 }
-pub fn f64 takeH4(H4 s) { s.a as f64 + s.b as f64 * 10.0 + s.c as f64 * 100.0 + s.d as f64 * 1000.0 }
-pub fn f64 lateD(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, D2 s, f64 z) { a + h + s.a * 10.0 + s.b * 100.0 + z * 1000.0 }
-pub fn i64 lateI(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, I2 s, i64 z) { a + g + s.a * 10 + s.b * 100 + z * 1000 }
-pub fn i64 mixed(C3 c, f64 x, I3 m, F2 f, i32 k) { takeC3(c) + x as i64 * 1000 + takeI3(m) * 10000 + takeF2(f) as i64 * 10000000 + k as i64 }
-pub fn I2 makeI2(i64 x) { I2 s; s.a = x; s.b = x * 2; s }
-pub fn I3 makeI3(i64 x) { I3 s; s.a = x; s.b = x * 2; s.c = x * 3; return s; }
-pub fn F2 makeF2(f32 x) { F2 s; s.a = x; s.b = x * 2.0; s }
-pub fn D2 makeD2(f64 x) { D2 s; s.a = x; s.b = x * 2.0; s }
-pub fn FI makeFI(f32 x) { FI s; s.f = x; s.i = 7; s }
-pub fn DI makeDI(f64 x) { DI s; s.d = x; s.i = -9; s }
-pub fn C3 makeC3(u8 x) { C3 s; s.a = x; s.b = x + 1; s.c = x + 2; s }
-pub fn H4 makeH4(f32 x) { H4 s; s.a = x; s.b = x + 1.0; s.c = x + 2.0; s.d = x + 3.0; s }
+pub struct I2 {
+    i64 a;
+    i64 b;
+}
+
+pub struct I3 {
+    i64 a;
+    i64 b;
+    i64 c;
+}
+
+pub struct F2 {
+    f32 a;
+    f32 b;
+}
+
+pub struct D2 {
+    f64 a;
+    f64 b;
+}
+
+pub struct FI {
+    f32 f;
+    i32 i;
+}
+
+pub struct DI {
+    f64 d;
+    i64 i;
+}
+
+pub struct C3 {
+    u8 a;
+    u8 b;
+    u8 c;
+}
+
+pub struct H4 {
+    f32 a;
+    f32 b;
+    f32 c;
+    f32 d;
+}
+
+pub fn i64 takeI2(I2 s) {
+    s.a + s.b * 10
+}
+
+pub fn i64 takeI3(I3 s) {
+    s.a + s.b * 10 + s.c * 100
+}
+
+pub fn f64 takeF2(F2 s) {
+    s.a as f64 + s.b as f64 * 10.0
+}
+
+pub fn f64 takeD2(D2 s) {
+    s.a + s.b * 10.0
+}
+
+pub fn i64 takeFI(FI s) {
+    s.f as i64 + s.i as i64 * 10
+}
+
+pub fn f64 takeDI(DI s) {
+    s.d + s.i as f64 * 10.0
+}
+
+pub fn i64 takeC3(C3 s) {
+    s.a as i64 + s.b as i64 * 10 + s.c as i64 * 100
+}
+
+pub fn f64 takeH4(H4 s) {
+    s.a as f64 + s.b as f64 * 10.0 + s.c as f64 * 100.0 + s.d as f64 * 1000.0
+}
+
+pub fn f64 lateD(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, D2 s, f64 z) {
+    a + h + s.a * 10.0 + s.b * 100.0 + z * 1000.0
+}
+
+pub fn i64 lateI(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, I2 s, i64 z) {
+    a + g + s.a * 10 + s.b * 100 + z * 1000
+}
+
+pub fn i64 mixed(C3 c, f64 x, I3 m, F2 f, i32 k) {
+    takeC3(c) + x as i64 * 1000 + takeI3(m) * 10000 + takeF2(f) as i64 * 10000000 + k as i64
+}
+
+pub fn I2 makeI2(i64 x) {
+    I2 s;
+    s.a = x;
+    s.b = x * 2;
+    s
+}
+
+pub fn I3 makeI3(i64 x) {
+    I3 s;
+    s.a = x;
+    s.b = x * 2;
+    s.c = x * 3;
+    return s;
+}
+
+pub fn F2 makeF2(f32 x) {
+    F2 s;
+    s.a = x;
+    s.b = x * 2.0;
+    s
+}
+
+pub fn D2 makeD2(f64 x) {
+    D2 s;
+    s.a = x;
+    s.b = x * 2.0;
+    s
+}
+
+pub fn FI makeFI(f32 x) {
+    FI s;
+    s.f = x;
+    s.i = 7;
+    s
+}
+
+pub fn DI makeDI(f64 x) {
+    DI s;
+    s.d = x;
+    s.i = -9;
+    s
+}
+
+pub fn C3 makeC3(u8 x) {
+    C3 s;
+    s.a = x;
+    s.b = x + 1;
+    s.c = x + 2;
+    s
+}
+
+pub fn H4 makeH4(f32 x) {
+    H4 s;
+    s.a = x;
+    s.b = x + 1.0;
+    s.c = x + 2.0;
+    s.d = x + 3.0;
+    s
+}
+
 // floats past the float argument registers (RISC-V: in integer registers)
-pub fn f64 tenD(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, f32 j) { a + h * 10.0 + i * 100.0 + j as f64 * 1000.0 }
+pub fn f64 tenD(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, f32 j) {
+    a + h * 10.0 + i * 100.0 + j as f64 * 1000.0
+}
+
 // function values from and to C: C callbacks (ELFv2: r12 and the TOC
 // pointer r2 around the call), a rivr function C calls through
-pub fn i64 callback(fn i64(i64) f, i64 x) { f(x) + 1 }
-pub fn f64 callbackD2(fn D2(D2, f64) f, D2 d) { D2 r = f(d, 3.0); r.a + r.b * 10.0 }
-fn i64 mulAdd(i64 a, i64 b) { a * b + 1 }
-pub fn fn i64(i64, i64) pickFn() { mulAdd }
+pub fn i64 callback(fn i64(i64) f, i64 x) {
+    f(x) + 1
+}
+
+pub fn f64 callbackD2(fn D2(D2, f64) f, D2 d) {
+    D2 r = f(d, 3.0);
+    r.a + r.b * 10.0
+}
+
+fn i64 mulAdd(i64 a, i64 b) {
+    a * b + 1
+}
+
+pub fn fn i64(i64, i64) pickFn() {
+    mulAdd
+}
+
 // unions: overlapping fields, homogeneous float aggregates by their
 // largest member, never flattened on RISC-V
-pub union UF { f32 a; [2]f32 b; }
-pub union UD { f64 d; i64 i; }
-pub union UFD { f32 f; f64 d; }
-pub struct SU { f32 x; UF u; }
-pub fn f64 takeUF(UF u) { u.b[0] as f64 + u.b[1] as f64 * 10.0 }
-pub fn i64 takeUD(UD u) { u.i + 1 }
-pub fn f64 takeUFD(UFD u) { u.d * 2.0 }
-pub fn f64 takeSU(SU s) { s.x as f64 + s.u.b[0] as f64 * 10.0 + s.u.b[1] as f64 * 100.0 }
-pub fn UF makeUF(f32 x) { UF u; u.b[0] = x; u.b[1] = x * 2.0; u }
-pub fn UD makeUD(f64 x) { UD u; u.d = x; u }
-pub fn SU makeSU(f32 x) { SU s; s.x = x; s.u.b[0] = x + 1.0; s.u.b[1] = x + 2.0; s }
+pub union UF {
+    f32 a;
+    [2]f32 b;
+}
+
+pub union UD {
+    f64 d;
+    i64 i;
+}
+
+pub union UFD {
+    f32 f;
+    f64 d;
+}
+
+pub struct SU {
+    f32 x;
+    UF u;
+}
+
+pub fn f64 takeUF(UF u) {
+    u.b[0] as f64 + u.b[1] as f64 * 10.0
+}
+
+pub fn i64 takeUD(UD u) {
+    u.i + 1
+}
+
+pub fn f64 takeUFD(UFD u) {
+    u.d * 2.0
+}
+
+pub fn f64 takeSU(SU s) {
+    s.x as f64 + s.u.b[0] as f64 * 10.0 + s.u.b[1] as f64 * 100.0
+}
+
+pub fn UF makeUF(f32 x) {
+    UF u;
+    u.b[0] = x;
+    u.b[1] = x * 2.0;
+    u
+}
+
+pub fn UD makeUD(f64 x) {
+    UD u;
+    u.d = x;
+    u
+}
+
+pub fn SU makeSU(f32 x) {
+    SU s;
+    s.x = x;
+    s.u.b[0] = x + 1.0;
+    s.u.b[1] = x + 2.0;
+    s
+}
+
 // addresses in data, relocated by the linker (.data.rel.ro when constant)
 pub *i64 totalPtr = &total;
 pub const [2]fn i64(i64, i64) fnTab = [mulAdd, mulAdd];

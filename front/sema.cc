@@ -2642,10 +2642,11 @@ struct Sema {
   bool discard(Expr* x) { return x->k == EK::Name && x->sym == symDiscard; }
   // the results of a call taken apart by n targets, null if it has not
   // that many
-  Type* results(Expr* e, u32 n) {
+  Type* results(Expr* e, u32 n, Type* t = nullptr) {
     if (e->k == EK::Call)
       e->multiOk = true;
-    Type* t = value(e, nullptr);
+    if (!t)
+      t = value(e, nullptr);
     if (bad(t))
       return nullptr;
     if (!isMulti(t)) {
@@ -2850,12 +2851,56 @@ struct Sema {
     return t;
   }
 
+  // a declaration of one name; typed: its initializer's type, checked already
+  void let(Stmt* s, Type* typed) {
+    Type* t = s->te ? resolve(s->te) : nullptr;
+    if (s->e) {
+      Type* it = typed ? typed : init(s->e, t);
+      if (t)
+        same(s->e->loc, it, t);
+      else
+        t = it;
+      if (noCopy(t))
+        copied(s->e->loc, t);
+    } else if (!s->ctor) {
+      if (!s->mut)
+        errorAt(s->loc, "'const' needs an initializer");
+      if (!t) {
+        errorAt(s->loc, "'auto' needs an initializer");
+        t = types.terr;
+      }
+    }
+    s->var = newVar(s->name, s->loc, t, s->mut, false);
+    lifetime(s, t);
+  }
+
   void stmt(Stmt* s) {
     switch (s->k) {
     // several from a call: each its result's type, or the one declared
     case SK::Let:
       if (s->body.n) {
-        Type* rt = results(s->e, s->body.n);
+        Type* rt;
+        if (s->te) {
+          // T a, b = f(): its results, or one for the last of a declarator list
+          Type* t = resolve(s->te);
+          s->e->multiOk = true;
+          Type* it = value(s->e, t);
+          if (!isMulti(it)) {
+            s->e->multiOk = false;
+            Stmt* last = s->body[s->body.n - 1];
+            last->e = s->e;
+            s->e = nullptr;
+            bool mut = s->body[0]->mut;
+            for (Stmt* v : s->body) {
+              v->te = s->te;
+              v->mut = mut;
+              let(v, v == last ? it : nullptr);
+            }
+            break;
+          }
+          rt = results(s->e, s->body.n, it);
+        } else
+          rt = results(s->e, s->body.n);
         for (u32 k = 0; k < s->body.n; k++) {
           Stmt* v = s->body[k];
           if (v->name == symDiscard && !v->te)
@@ -2871,28 +2916,9 @@ struct Sema {
           v->var->written = true;
         }
         break;
-      } else {
-        Type* t = s->te ? resolve(s->te) : nullptr;
-        if (s->e) {
-          Type* it = init(s->e, t);
-          if (t)
-            same(s->e->loc, it, t);
-          else
-            t = it;
-          if (noCopy(t))
-            copied(s->e->loc, t);
-        } else if (!s->ctor) {
-          if (!s->mut)
-            errorAt(s->loc, "'const' needs an initializer");
-          if (!t) {
-            errorAt(s->loc, "'auto' needs an initializer");
-            t = types.terr;
-          }
-        }
-        s->var = newVar(s->name, s->loc, t, s->mut, false);
-        lifetime(s, t);
-        break;
       }
+      let(s, nullptr);
+      break;
     case SK::Assign:
       if (s->list.n) {
         Type* rt = results(s->e, s->list.n);

@@ -1,7 +1,7 @@
 // error: 'const' needs an initializer, a declarator list 'T a, b;' has none
 // error: struct fields have no initializers, they start zeroed
 // error: 'auto' needs an initializer, a declarator list 'T a, b;' has none
-// error: one initializer per declaration: 'T a = x, b = y;' is not supported
+// error: a declarator list 'T a, b;' names one type, names of several types take a call's results
 // error: a declarator list 'T a, b;' names one type, names of several types take a call's results
 const i64 k, l;
 struct S {
@@ -9,6 +9,6 @@ struct S {
 }
 fn main() {
     auto a, b;
-    i64 c = 1, d = 2;
+    i64 c = 1, i32 d = 2;
     i64 e, i32 f;
 }

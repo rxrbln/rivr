@@ -9,6 +9,8 @@
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv...\n"
+          "       rivr --format [-i | -w | --check] file.rv...: formatted (STYLE.md) to\n"
+          "                stdout, in place, or the names of files that differ\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory\n"
@@ -72,7 +74,11 @@ static void usage() {
   exit(1);
 }
 
+int formatMain(int argc, char** argv);
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--format")
+    return formatMain(argc - 2, argv + 2);
   const char* out = nullptr;
   const char* host = hostTarget();
   std::string target = host ? host : "rv64";

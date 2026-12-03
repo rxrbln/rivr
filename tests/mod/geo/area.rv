@@ -2,4 +2,6 @@
 // imports it back
 import unit;
 
-pub fn i64 area(i64 w, i64 h) { w * h * unit() }
+pub fn i64 area(i64 w, i64 h) {
+    w * h * unit()
+}

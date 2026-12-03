@@ -6,17 +6,19 @@ fn f32 sfloat(i64 x) return x as f32;
 fn u32 u32trunc(f32 x) return x as u32;
 fn f32 id(f32 x) return x;
 
-fn f32 many(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f, f32 g, f32 h, f32 i, f32 j,
-            f32 k, f32 l, f32 m, f32 n, f32 o) {
-    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10
-         + k * 11 + l * 12 + m * 13 + n * 14 + o * 15;
+fn f32 many(f32 a, f32 b, f32 c, f32 d, f32 e, f32 f, f32 g, f32 h, f32 i, f32 j, f32 k, f32 l,
+    f32 m, f32 n, f32 o) {
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11 +
+        l * 12 + m * 13 + n * 14 + o * 15;
 }
 
 fn main() {
     f32 nan = div(0.0, 0.0);
     f32 one = id(1.0);
-    printf("%d\n", (nan == nan) as i64 * 1000 + (nan != nan) as i64 * 100 + (nan < one) as i64 * 10 + (nan >= one) as i64);
-    printf("%d\n", (one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 + (one == 1.0) as i64 * 1000);
+    printf("%d\n", (nan == nan) as i64 * 1000 + (nan != nan) as i64 * 100 +
+        (nan < one) as i64 * 10 + (nan >= one) as i64);
+    printf("%d\n", (one < 2.0) as i64 + (one <= 1.0) as i64 * 10 + (one > 0.5) as i64 * 100 +
+        (one == 1.0) as i64 * 1000);
     printf("%f\n", neg(2.5));
     printf("%f\n", -id(0.125));
     printf("%u\n", utrunc(1.5e19));
@@ -26,13 +28,37 @@ fn main() {
     printf("%f\n", sfloat(-123456789));
     printf("%u\n", u32trunc(4000000000.0) as u64);
     printf("%f\n", many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
-    f32 s0 = id(0.5); f32 s1 = id(1.5); f32 s2 = id(2.5); f32 s3 = id(3.5); f32 s4 = id(4.5);
-    f32 s5 = id(5.5); f32 s6 = id(6.5); f32 s7 = id(7.5); f32 s8 = id(8.5); f32 s9 = id(9.5);
-    f32 t0 = id(0.1); f32 t1 = id(0.2); f32 t2 = id(0.3); f32 t3 = id(0.4); f32 t4 = id(0.6);
-    f32 t5 = id(0.7); f32 t6 = id(0.8); f32 t7 = id(0.9); f32 t8 = id(1.1); f32 t9 = id(1.2);
+    f32 s0 = id(0.5);
+    f32 s1 = id(1.5);
+    f32 s2 = id(2.5);
+    f32 s3 = id(3.5);
+    f32 s4 = id(4.5);
+    f32 s5 = id(5.5);
+    f32 s6 = id(6.5);
+    f32 s7 = id(7.5);
+    f32 s8 = id(8.5);
+    f32 s9 = id(9.5);
+    f32 t0 = id(0.1);
+    f32 t1 = id(0.2);
+    f32 t2 = id(0.3);
+    f32 t3 = id(0.4);
+    f32 t4 = id(0.6);
+    f32 t5 = id(0.7);
+    f32 t6 = id(0.8);
+    f32 t7 = id(0.9);
+    f32 t8 = id(1.1);
+    f32 t9 = id(1.2);
     isize k = 0;
-    while (k < 4) {
-        s0 += t0; s1 *= t1; s2 -= t2; s3 += t3; s4 += t4; s5 -= t5; s6 += t6; s7 *= t7; s8 += t8;
+    while k < 4 {
+        s0 += t0;
+        s1 *= t1;
+        s2 -= t2;
+        s3 += t3;
+        s4 += t4;
+        s5 -= t5;
+        s6 += t6;
+        s7 *= t7;
+        s8 += t8;
         s9 += id(t9);
         k += 1;
     }

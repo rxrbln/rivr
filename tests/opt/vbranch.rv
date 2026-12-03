@@ -8,23 +8,29 @@
 // ir: vload
 // a diamond with a load in both arms (32-bit lanes, a byte condition)
 fn pick(*i32 c, *i32 a, *u8 s, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = if s[i] & 3 != 0 { a[i] } else { -a[i] }; }
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if s[i] & 3 != 0 { a[i] } else { -a[i] };
 }
+
 // larger arms (32-bit lanes)
 fn arms(*i32 out, *i32 p, i32 t, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = p[i];
-        out[i] = if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) + 99 - (v >> 4) };
+        out[i] = if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) + 99 -
+            (v >> 4) };
     }
 }
+
 // a triangle (16-bit lanes)
 fn tri(*i16 out, *i16 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i16 x = a[i];
-        if x < 0 { x = (x * 3 + 5) ^ 0x55 ^ (x >> 3); }
+        if (x < 0)
+            x = (x * 3 + 5) ^ 0x55 ^ (x >> 3);
         out[i] = x;
     }
 }
+
 // nested branches, a join of three paths (bytes)
 fn nest(*u8 out, *u8 a, *u8 b, isize n) {
     for (isize i = 0; i < n; i += 1) {
@@ -32,7 +38,10 @@ fn nest(*u8 out, *u8 a, *u8 b, isize n) {
         u8 y = b[i];
         u8 r = 0;
         if x > y {
-            if x > 200 { r = x - y + (x >> 3) + 1; } else { r = (x ^ y) + 17 - (y >> 2); }
+            if (x > 200)
+                r = x - y + (x >> 3) + 1;
+            else
+                r = (x ^ y) + 17 - (y >> 2);
         } else if x == y {
             r = x + 3 + (y << 1) - (x >> 1);
         } else {
@@ -41,15 +50,20 @@ fn nest(*u8 out, *u8 a, *u8 b, isize n) {
         out[i] = r;
     }
 }
+
 // a join of three edges, one of them from a branch (16-bit lanes)
 fn sel3(*i16 out, *i16 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i16 x = a[i];
         i16 r = 7;
-        if x > 1000 { r = (x >> 2) + x * 3 - 5; } else if x < -1000 { r = (x ^ 0x0f0f) + (x << 2) - 9; }
+        if (x > 1000)
+            r = (x >> 2) + x * 3 - 5;
+        else if (x < -1000)
+            r = (x ^ 0x0f0f) + (x << 2) - 9;
         out[i] = r;
     }
 }
+
 // a switch: a join of its cases' edges, two cases of one target (bytes)
 fn classify(*u8 out, *u8 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
@@ -57,56 +71,75 @@ fn classify(*u8 out, *u8 a, isize n) {
         u8 x = v & 7;
         u8 r = 0;
         switch x {
-        case 0: r = (v >> 1) + (v << 3) - 7;
-        case 1, 5: r = (v ^ 0x33) + 1 - (v >> 4);
-        case 3: r = v + 17 + (v << 1);
-        default: r = x;
+        case 0:
+            r = (v >> 1) + (v << 3) - 7;
+        case 1, 5:
+            r = (v ^ 0x33) + 1 - (v >> 4);
+        case 3:
+            r = v + 17 + (v << 1);
+        default:
+            r = x;
         }
         out[i] = r;
     }
 }
+
 // stores on every path, merged (64-bit lanes), and from 3 on (i0 != 0)
 fn split(*i64 out, *i64 a, isize n) {
     for (isize i = 3; i < n; i += 1) {
         i64 v = a[i];
-        if v & 1 != 0 { out[i] = v * 5 + 1 - (v >> 7); } else { out[i] = (v >> 1) ^ 0x1234 ^ (v << 3); }
+        if (v & 1 != 0)
+            out[i] = v * 5 + 1 - (v >> 7);
+        else
+            out[i] = (v >> 1) ^ 0x1234 ^ (v << 3);
     }
 }
+
 // a store before and one under a condition (16-bit lanes)
 fn over(*u16 out, *u16 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
         u16 v = a[i];
         out[i] = v ^ 0x7777;
-        if v > 30000 { out[i] = (v >> 3) + (v << 1) + 1 - (v & 255); }
+        if (v > 30000)
+            out[i] = (v >> 3) + (v << 1) + 1 - (v & 255);
     }
 }
+
 // conditional reductions: a sum and an or
 fn i32 csum(*i32 a, i32 t, isize n) {
     i32 s = 0;
     for (isize i = 0; i < n; i += 1) {
         i32 x = a[i];
-        if x > t { s += (x >> 2) + x * 3 - (x & 7); }
+        if (x > t)
+            s += (x >> 2) + x * 3 - (x & 7);
     }
     s
 }
+
 fn u32 cor(*u16 a, isize n) {
     u32 o = 0x10000;
     for (isize i = 0; i < n; i += 1) {
         u16 x = a[i];
-        if x & 3 == 1 { o |= (x >> 1) as u32 ^ (x << 2) as u32 ^ 0x300; } else if x & 3 == 2 { o |= x as u32 & 0x0f0f; }
+        if (x & 3 == 1)
+            o |= (x >> 1) as u32 ^ (x << 2) as u32 ^ 0x300;
+        else if (x & 3 == 2)
+            o |= x as u32 & 0x0f0f;
     }
     o
 }
+
 // an and on some paths: the lanes without an update keep all ones, the
 // initial value's high bits stay where nothing updates (empty loops too)
 fn u32 cand(*u16 a, isize n) {
     u32 m = 0xffffffff;
     for (isize i = 0; i < n; i += 1) {
         u16 x = a[i];
-        if x & 7 == 5 { m &= (x | 0x8000) as u32 ^ (x >> 9) as u32; }
+        if (x & 7 == 5)
+            m &= (x | 0x8000) as u32 ^ (x >> 9) as u32;
     }
     m
 }
+
 // the counter as a lane value in a branch
 fn ramp(*i32 out, *i32 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
@@ -114,6 +147,7 @@ fn ramp(*i32 out, *i32 a, isize n) {
         out[i] = if v > 0 { v + i as i32 * 2 - (v >> 5) } else { (i as i32 - v) ^ 0x33 ^ (v << 3) };
     }
 }
+
 // loads after the stores of another pointer, which may be the stored one
 // (called with d = c): from a merged store on every path, and between its
 // stores, which keeps the loop scalar where they overlap
@@ -121,15 +155,26 @@ fn mid(*i32 c, *i32 d, *i32 a, *i32 e, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = a[i];
         i32 w = 0;
-        if v > 0 { c[i] = v * 3; w = d[i]; } else { c[i] = v - 1; w = d[i] + 2; }
+        if v > 0 {
+            c[i] = v * 3;
+            w = d[i];
+        } else {
+            c[i] = v - 1;
+            w = d[i] + 2;
+        }
         e[i] = w + d[i];
     }
 }
+
 // a load after a store of another pointer, d = c + 1: the store must not
 // reach the next elements' loads either
 fn after(*i32 c, *i32 d, *i32 e, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = 7; e[i] = d[i]; }
+    for (isize i = 0; i < n; i += 1) {
+        c[i] = 7;
+        e[i] = d[i];
+    }
 }
+
 // stays scalar: b loaded in one arm only (it may not exist elsewhere)
 fn guard(*i32 out, *i32 a, *i32 b, isize n) {
     for (isize i = 0; i < n; i += 1) {
@@ -137,16 +182,20 @@ fn guard(*i32 out, *i32 a, *i32 b, isize n) {
         out[i] = if v > 0 { b[i] * 2 + v - (v >> 1) } else { v ^ 0x42 ^ (v << 2) };
     }
 }
+
 // stays scalar: a store on one path only
 fn some(*i32 out, *i32 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = a[i];
-        if v > 0 { out[i] = v * 7 - (v >> 3) + 1; }
+        if (v > 0)
+            out[i] = v * 7 - (v >> 3) + 1;
     }
 }
 
 // 1 through a call the reference loops index by, so they stay scalar
-fn isize unity() { 1 }
+fn isize unity() {
+    1
+}
 
 fn i64 main() {
     [100]i32 a32;
@@ -173,42 +222,47 @@ fn i64 main() {
         b8[i] = if i % 7 == 0 { a8[i] } else { (i * 101 + 200) as u8 };
         a64[i] = (i as i64 - 50) * 0x1234567891;
     }
-    fn(*i32, *i32, *u8, isize) kp = pick;
-    fn(*i32, *i32, i32, isize) ka = arms;
-    fn(*i16, *i16, isize) kt = tri;
-    fn(*u8, *u8, *u8, isize) kn = nest;
-    fn(*u8, *u8, isize) ky = classify;
-    fn(*i16, *i16, isize) k3 = sel3;
-    fn(*i64, *i64, isize) ks = split;
-    fn(*u16, *u16, isize) ko = over;
+    fn (*i32, *i32, *u8, isize) kp = pick;
+    fn (*i32, *i32, i32, isize) ka = arms;
+    fn (*i16, *i16, isize) kt = tri;
+    fn (*u8, *u8, *u8, isize) kn = nest;
+    fn (*u8, *u8, isize) ky = classify;
+    fn (*i16, *i16, isize) k3 = sel3;
+    fn (*i64, *i64, isize) ks = split;
+    fn (*u16, *u16, isize) ko = over;
     fn i32(*i32, i32, isize) kc = csum;
     fn u32(*u16, isize) kr = cor;
     fn u32(*u16, isize) ka2 = cand;
-    fn(*i32, *i32, isize) km = ramp;
-    fn(*i32, *i32, *i32, *i32, isize) kd = mid;
-    fn(*i32, *i32, *i32, isize) kf = after;
-    fn(*i32, *i32, *i32, isize) kg = guard;
-    fn(*i32, *i32, isize) ke = some;
+    fn (*i32, *i32, isize) km = ramp;
+    fn (*i32, *i32, *i32, *i32, isize) kd = mid;
+    fn (*i32, *i32, *i32, isize) kf = after;
+    fn (*i32, *i32, *i32, isize) kg = guard;
+    fn (*i32, *i32, isize) ke = some;
     i64 bad = 0;
     for (isize n = 0; n < 100; n += 1) {
         i32 t = (n * 1234567 - 50000000) as i32;
         kp(&c32[0], &a32[0], &a8[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
-            if c32[i] != if a8[i] & 3 != 0 { a32[i] } else { -a32[i] } { bad += 1; }
+            if (c32[i] != if a8[i] & 3 != 0 { a32[i] } else { -a32[i] })
+                bad += 1;
         }
         ka(&c32[0], &a32[0], t, n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if c32[i] != if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) + 99 - (v >> 4) } { bad += 1; }
+            if (c32[i] != if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) +
+                99 - (v >> 4) })
+                bad += 1;
         }
         kt(&c16[0], &a16[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i16 x = a16[i];
-            if x < 0 { x = (x * 3 + 5) ^ 0x55 ^ (x >> 3); }
-            if c16[i] != x { bad += 1; }
+            if (x < 0)
+                x = (x * 3 + 5) ^ 0x55 ^ (x >> 3);
+            if (c16[i] != x)
+                bad += 1;
         }
         kn(&c8[0], &a8[0], &b8[0], n);
         for (isize j = 0; j < n; j += 1) {
@@ -217,13 +271,17 @@ fn i64 main() {
             u8 y = b8[i];
             u8 r = 0;
             if x > y {
-                if x > 200 { r = x - y + (x >> 3) + 1; } else { r = (x ^ y) + 17 - (y >> 2); }
+                if (x > 200)
+                    r = x - y + (x >> 3) + 1;
+                else
+                    r = (x ^ y) + 17 - (y >> 2);
             } else if x == y {
                 r = x + 3 + (y << 1) - (x >> 1);
             } else {
                 r = (y - x) ^ 0x5a ^ (x << 2) ^ (y >> 1);
             }
-            if c8[i] != r { bad += 1; }
+            if (c8[i] != r)
+                bad += 1;
         }
         ky(&c8[0], &a8[0], n);
         for (isize j = 0; j < n; j += 1) {
@@ -232,86 +290,116 @@ fn i64 main() {
             u8 x = v & 7;
             u8 r = 0;
             switch x {
-            case 0: r = (v >> 1) + (v << 3) - 7;
-            case 1, 5: r = (v ^ 0x33) + 1 - (v >> 4);
-            case 3: r = v + 17 + (v << 1);
-            default: r = x;
+            case 0:
+                r = (v >> 1) + (v << 3) - 7;
+            case 1, 5:
+                r = (v ^ 0x33) + 1 - (v >> 4);
+            case 3:
+                r = v + 17 + (v << 1);
+            default:
+                r = x;
             }
-            if c8[i] != r { bad += 1; }
+            if (c8[i] != r)
+                bad += 1;
         }
         k3(&c16[0], &a16[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i16 x = a16[i];
             i16 r = 7;
-            if x > 1000 { r = (x >> 2) + x * 3 - 5; } else if x < -1000 { r = (x ^ 0x0f0f) + (x << 2) - 9; }
-            if c16[i] != r { bad += 1; }
+            if (x > 1000)
+                r = (x >> 2) + x * 3 - 5;
+            else if (x < -1000)
+                r = (x ^ 0x0f0f) + (x << 2) - 9;
+            if (c16[i] != r)
+                bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1) { c64[j] = 77; }
+        for (isize j = 0; j < 100; j += 1)
+            c64[j] = 77;
         ks(&c64[0], &a64[0], n);
         for (isize j = 0; j < 100; j += 1) {
             isize i = (j * one) / one;
             i64 v = a64[i];
-            i64 w = if i < 3 || i >= n { 77 } else if v & 1 != 0 { v * 5 + 1 - (v >> 7) } else { (v >> 1) ^ 0x1234 ^ (v << 3) };
-            if c64[i] != w { bad += 1; }
+            i64 w = if i < 3 || i >= n { 77 } else if v & 1 !=
+                0 { v * 5 + 1 - (v >> 7) } else { (v >> 1) ^ 0x1234 ^ (v << 3) };
+            if (c64[i] != w)
+                bad += 1;
         }
         ko(&u16c[0], &u16a[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             u16 v = u16a[i];
             u16 w = v ^ 0x7777;
-            if v > 30000 { w = (v >> 3) + (v << 1) + 1 - (v & 255); }
-            if u16c[i] != w { bad += 1; }
+            if (v > 30000)
+                w = (v >> 3) + (v << 1) + 1 - (v & 255);
+            if (u16c[i] != w)
+                bad += 1;
         }
         i32 s = 0;
         u32 o = 0x10000;
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 x = a32[i];
-            if x > t { s += (x >> 2) + x * 3 - (x & 7); }
+            if (x > t)
+                s += (x >> 2) + x * 3 - (x & 7);
             u16 y = u16a[i];
-            if y & 3 == 1 { o |= (y >> 1) as u32 ^ (y << 2) as u32 ^ 0x300; } else if y & 3 == 2 { o |= y as u32 & 0x0f0f; }
+            if (y & 3 == 1)
+                o |= (y >> 1) as u32 ^ (y << 2) as u32 ^ 0x300;
+            else if (y & 3 == 2)
+                o |= y as u32 & 0x0f0f;
         }
-        if kc(&a32[0], t, n) != s || kr(&u16a[0], n) != o { bad += 1; }
+        if (kc(&a32[0], t, n) != s || kr(&u16a[0], n) != o)
+            bad += 1;
         u32 am = 0xffffffff;
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             u16 x = u16a[i];
-            if x & 7 == 5 { am &= (x | 0x8000) as u32 ^ (x >> 9) as u32; }
+            if (x & 7 == 5)
+                am &= (x | 0x8000) as u32 ^ (x >> 9) as u32;
         }
-        if ka2(&u16a[0], n) != am { bad += 1; }
+        if (ka2(&u16a[0], n) != am)
+            bad += 1;
         km(&c32[0], &a32[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if c32[i] != if v > 0 { v + i as i32 * 2 - (v >> 5) } else { (i as i32 - v) ^ 0x33 ^ (v << 3) } { bad += 1; }
+            if (c32[i] != if v > 0 { v + i as i32 * 2 - (v >> 5) } else { (i as i32 - v) ^ 0x33 ^
+                (v << 3) })
+                bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1) { d32[j] = b32[j]; }
+        for (isize j = 0; j < 100; j += 1)
+            d32[j] = b32[j];
         kd(&d32[0], &d32[0], &a32[0], &c32[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
             i32 w = if v > 0 { v * 3 } else { v - 1 };
-            if d32[i] != w || c32[i] != w + (if v > 0 { 0 } else { 2 }) + w { bad += 1; }
+            if (d32[i] != w || c32[i] != w + (if v > 0 { 0 } else { 2 }) + w)
+                bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1) { d32[j] = b32[j]; }
+        for (isize j = 0; j < 100; j += 1)
+            d32[j] = b32[j];
         kf(&d32[0], &d32[1], &c32[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
-            if d32[i] != 7 || c32[i] != b32[i + 1] { bad += 1; }
+            if (d32[i] != 7 || c32[i] != b32[i + 1])
+                bad += 1;
         }
         kg(&c32[0], &a32[0], &b32[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if c32[i] != if v > 0 { b32[i] * 2 + v - (v >> 1) } else { v ^ 0x42 ^ (v << 2) } { bad += 1; }
+            if (c32[i] != if v > 0 { b32[i] * 2 + v - (v >> 1) } else { v ^ 0x42 ^ (v << 2) })
+                bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1) { c32[j] = -5; }
+        for (isize j = 0; j < 100; j += 1)
+            c32[j] = -5;
         ke(&c32[0], &a32[0], n);
         for (isize j = 0; j < 100; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if c32[i] != if i < n && v > 0 { v * 7 - (v >> 3) + 1 } else { -5 } { bad += 1; }
+            if (c32[i] != if i < n && v > 0 { v * 7 - (v >> 3) + 1 } else { -5 })
+                bad += 1;
         }
     }
     bad

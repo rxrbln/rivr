@@ -5,14 +5,21 @@
 // default), a pack passed on ('...xs') to other variadic generics, a fixed
 // type parameter next to the pack, a generic function without result, and
 // a variable named like a generic function compared with '<'
-struct P { i64 x; i64 y; }
+struct P {
+    i64 x;
+    i64 y;
+}
 
 i64 seen;
-fn note<T>(T x) { seen = seen * 10 + sizeof(T) as i64; }
+
+fn note<T>(T x) {
+    seen = seen * 10 + sizeof(T) as i64;
+}
 
 fn i64 count<>(...xs) {
     i64 n = 0;
-    inline for (auto _a : xs) n += 1;
+    inline for (auto _a : xs)
+        n += 1;
     n
 }
 
@@ -22,11 +29,16 @@ fn i64 weigh<>(i64 base, ...xs) {
     i64 s = base;
     inline for (const auto a : xs) {
         inline switch a {
-        case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize: s += a as i64;
-        case f32, f64: s += a as i64;
-        case *u8: s += strlen(a);
-        case *_: s += 1000;
-        default: s += 1000000;
+        case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize:
+            s += a as i64;
+        case f32, f64:
+            s += a as i64;
+        case *u8:
+            s += strlen(a);
+        case *_:
+            s += 1000;
+        default:
+            s += 1000000;
         }
     }
     s
@@ -38,10 +50,13 @@ fn i64 until<>(...xs) {
     inline for (auto a : xs) {
         inline switch a {
         case i64:
-            if a < 0 { continue; }
-            if a == 99 { break; }
+            if (a < 0)
+                continue;
+            if (a == 99)
+                break;
             s += a;
-        default: s += 1;
+        default:
+            s += 1;
         }
     }
     s
@@ -52,7 +67,11 @@ fn i64 firstptr<>(...xs) {
     i64 k = 0;
     found: inline for (auto a : xs) {
         while true {
-            inline switch a { case *_: break found; default: }
+            inline switch a {
+            case *_:
+                break found;
+            default:
+            }
             break;
         }
         k += 1;
@@ -60,21 +79,30 @@ fn i64 firstptr<>(...xs) {
     k
 }
 
-fn i64 twice<>(...xs) { weigh(0, ...xs) + weigh(0, ...xs) }
-fn i64 nested<>(...xs) { count(...xs, 1, 2) * 100 + twice(...xs) }
+fn i64 twice<>(...xs) {
+    weigh(0, ...xs) + weigh(0, ...xs)
+}
+
+fn i64 nested<>(...xs) {
+    count(...xs, 1, 2) * 100 + twice(...xs)
+}
 
 fn T sum<T>(T first, ...rest) {
     T s = first;
-    inline for (auto a : rest) s += a as T;
+    inline for (auto a : rest)
+        s += a as T;
     s
 }
 
 fn each<>(...xs) {
-    inline for (auto a : xs) note(a);
+    inline for (auto a : xs)
+        note(a);
 }
 
 // a variable of a generic function's name: '<' compares (the list does not close)
-fn i64 below(i64 sum) { if sum < 10 { 1 } else 0 }
+fn i64 below(i64 sum) {
+    if sum < 10 { 1 } else 0
+}
 
 fn main() {
     printf("%d\n", count());

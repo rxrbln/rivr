@@ -10,33 +10,54 @@
 // ir: vfirst
 fn mix8(*i8 c, *i8 a, *i8 b, isize n) {
     isize i = 0;
-    while i < n { c[i] = (a[i] + b[i]) ^ -a[i]; i += 1; }
+    while i < n {
+        c[i] = (a[i] + b[i]) ^ -a[i];
+        i += 1;
+    }
 }
+
 fn mul16(*u16 c, *u16 a, *u16 b, isize n) {
     isize i = 0;
-    while i < n { c[i] = a[i] * b[i] - (a[i] >> 3); i += 1; }
+    while i < n {
+        c[i] = a[i] * b[i] - (a[i] >> 3);
+        i += 1;
+    }
 }
+
 fn rot32(*u32 c, *u32 a, isize n) {
     isize i = 0;
-    while i < n { c[i] = (a[i] <<< 7) ^ ((a[i] as i32 >> 2) as u32); i += 1; }
+    while i < n {
+        c[i] = (a[i] <<< 7) ^ ((a[i] as i32 >> 2) as u32);
+        i += 1;
+    }
 }
+
 fn scale(*f32 c, *f32 a, f32 k, isize n) {
     isize i = 0;
-    while i < n { c[i] = a[i] * k - -a[i]; i += 1; }
+    while i < n {
+        c[i] = a[i] * k - -a[i];
+        i += 1;
+    }
 }
+
 fn isize find(*i8 p, isize n, i8 x) {
     isize i = 0;
-    while i < n && p[i] != x { i += 1; }
+    while (i < n && p[i] != x)
+        i += 1;
     i
 }
+
 fn isize find16(*u16 p, isize n, u16 x) {
     isize i = 0;
-    while i < n && p[i] != x { i += 1; }
+    while (i < n && p[i] != x)
+        i += 1;
     i
 }
+
 fn isize find32(*u32 p, isize n, u32 x) {
     isize i = 0;
-    while i < n && p[i] == x { i += 1; }
+    while (i < n && p[i] == x)
+        i += 1;
     i
 }
 
@@ -62,10 +83,10 @@ fn i64 main() {
         i += 1;
     }
     // through function values: calls of the kernels' own vector loops
-    fn(*i8, *i8, *i8, isize) k8 = mix8;
-    fn(*u16, *u16, *u16, isize) k16 = mul16;
-    fn(*u32, *u32, isize) k32 = rot32;
-    fn(*f32, *f32, f32, isize) kf = scale;
+    fn (*i8, *i8, *i8, isize) k8 = mix8;
+    fn (*u16, *u16, *u16, isize) k16 = mul16;
+    fn (*u32, *u32, isize) k32 = rot32;
+    fn (*f32, *f32, f32, isize) kf = scale;
     k8(&c8[0], &a8[0], &b8[0], 99);
     k16(&c16[0], &a16[0], &b16[0], 99);
     k32(&c32[0], &a32[0], 99);
@@ -76,14 +97,18 @@ fn i64 main() {
         i8 x8 = (a8[i] + b8[i]) ^ -a8[i];
         u16 x16 = a16[i] * b16[i] - (a16[i] >> 3);
         u32 x32 = (a32[i] <<< 7) ^ ((a32[i] as i32 >> 2) as u32);
-        if c8[i] != x8 || c16[i] != x16 || c32[i] != x32 || cf[i] != af[i] * 3.0 + af[i] { bad += 1; }
+        if (c8[i] != x8 || c16[i] != x16 || c32[i] != x32 || cf[i] != af[i] * 3.0 + af[i])
+            bad += 1;
         i += 1;
     }
     fn isize(*u16, isize, u16) f16 = find16;
     fn isize(*u32, isize, u32) f32 = find32;
     [100]u32 same;
     i = 0;
-    while i < 100 { same[i] = if i == 70 { 1 } else 5; i += 1; }
+    while i < 100 {
+        same[i] = if i == 70 { 1 } else 5;
+        i += 1;
+    }
     bad += (f16(&a16[0], 100, a16[63]) - 63) as i64 + (f16(&a16[0], 41, a16[63]) - 41) as i64;
     bad += (f32(&same[0], 100, 5) - 70) as i64 + (f32(&same[0], 33, 5) - 33) as i64;
     bad + (find(&a8[0], 100, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64

@@ -1,19 +1,37 @@
 // blocks and if as values: the last expression of a block without ';'
-fn i64 sq(i64 x) { x * x }
-fn i64 absv(i64 x) { if x < 0 { -x } else x }
+fn i64 sq(i64 x) {
+    x * x
+}
+
+fn i64 absv(i64 x) {
+    if x < 0 { -x } else x
+}
+
 fn i64 sign(i64 x) {
     if x < 0 { -1 } else if x == 0 { 0 } else { 1 }
 }
-fn u32 low(u32 x, bool b) { if (b) x & 0xff else 0 }
-fn f64 half(f64 x) { x / 2.0 }
+
+fn u32 low(u32 x, bool b) {
+    if (b) x & 0xff else 0
+}
+
+fn f64 half(f64 x) {
+    x / 2.0
+}
+
 fn i64 early(i64 x) {
-    if x > 100 { return 100; }
+    if (x > 100)
+        return 100;
     x + 1
 }
+
 fn i64 clamp(i64 x) {
-    const auto y = if x > 9 { return 9; } else x;
+    const auto y = if x > 9 {
+        return 9;
+    } else x;
     y * 2
 }
+
 fn i64 loop_sum(isize n) {
     i64 s = 0;
     isize i = 0;
@@ -23,7 +41,11 @@ fn i64 loop_sum(isize n) {
     }
     s
 }
-fn u64 big(bool b) { if (b) 0x1_0000_0001 else 7 }
+
+fn u64 big(bool b) {
+    if (b) 0x1_0000_0001 else 7
+}
+
 fn main() {
     const i64 r = 60;
     const i64 len = if r < 56 { 64 } else 128;

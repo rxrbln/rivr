@@ -1,6 +1,8 @@
 // declarator lists: T a, b, c; declares each name of T, zeroed, for
 // locals, globals (pub too) and struct fields; pointer and array types
-// apply to every name, for loop init; the multiple-results form keeps '='
+// apply to every name, for loop init; each name may have its own
+// initializer (T a = 1, b;), T a, b = x; initializes the last unless x is a
+// call giving several results (the multiple-results form)
 struct Sink {
     isize cap, n, total;
     private [2]u8 tag, mark;
@@ -10,10 +12,17 @@ struct Sink {
 i64 hits, misses;
 pub u32 lo, hi;
 [3]u16 ga, gb;
+i64 g1 = 3, g2, g3 = 6;
+const i64 C1 = 10, C2 = C1 + 1;
+u16 h1, h2 = 7;
 
 fn i64, i64 divmod(i64 a, i64 b) {
     return a / b, a % b;
 }
+
+fn i64 sq(i64 x) return x * x;
+
+fn T larger<T>(T a, T b) return if a > b { a } else b;
 
 fn main() {
     isize a, b, c;
@@ -56,4 +65,20 @@ fn main() {
         sum += j;
     }
     printf("%d\n", sum);
+
+    // per-name initializers, the earlier names in scope of the later ones
+    isize i = 2, j = 4, k;
+    isize m, n = i + j;
+    const i64 c1 = larger<i64>(3, 9), c2 = c1 * 2;
+    i64 s1, s2 = sq(5);
+    [2]i64 arr = [1, 2], arr2;
+    auto d = 7, e = 2.5;
+    printf("%d %d %d %d %d\n", i, j, k, m, n);
+    printf("%d %d %d %d\n", c1, c2, s1, s2);
+    printf("%d %d %d %f\n", arr[1], arr2[0], d, e);
+    printf("%d %d %d %d %d %d %d\n", g1, g2, g3, C1, C2, h1 as i64, h2 as i64);
+    i64 t;
+    for (i64 u = 0, w = 10; u < w; u += 1)
+        t += u;
+    printf("%d\n", t);
 }

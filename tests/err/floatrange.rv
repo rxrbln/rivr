@@ -1,2 +1,4 @@
 // error: floating-point literal out of range for 'f32'
-fn main() { f32 a = 1e39; }
+fn main() {
+    f32 a = 1e39;
+}

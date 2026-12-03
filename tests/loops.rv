@@ -3,8 +3,10 @@ fn main() {
     isize i = 0;
     while i < 100 {
         i += 1;
-        if i % 3 == 0 { continue; }
-        if i > 50 { break; }
+        if (i % 3 == 0)
+            continue;
+        if (i > 50)
+            break;
         sum += i as i64;
     }
     printf("%d\n", sum);
@@ -15,10 +17,14 @@ fn main() {
         isize d = 2;
         auto prime = true;
         while d * d <= n {
-            if n % d == 0 { prime = false; break; }
+            if n % d == 0 {
+                prime = false;
+                break;
+            }
             d += 1;
         }
-        if prime { printf("%d ", n as i64); }
+        if (prime)
+            printf("%d ", n as i64);
         n += 1;
     }
     putc('\n');
@@ -26,6 +32,11 @@ fn main() {
     i64 x = 1;
     i64 y = 2;
     isize k = 0;
-    while k < 5 { const auto t = x; x = y; y = t; k += 1; }
+    while k < 5 {
+        const auto t = x;
+        x = y;
+        y = t;
+        k += 1;
+    }
     printf("%d\n", x * 10 + y);
 }

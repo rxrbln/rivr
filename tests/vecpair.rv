@@ -7,19 +7,28 @@
 import lib.testing;
 
 fn addw(*u32 c, *u32 a, *u32 b, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = a[i] + b[i] - 0x12345678; }
-}
-fn negw(*i32 c, *i32 a, i32 k, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = k - a[i] + -c[i]; }
-}
-fn fmix(*f32 c, *f32 a, *f32 b, f32 s, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = (a[i] + b[i]) * s - -b[i] * 0.5; }
-}
-fn fneg(*f32 c, *f32 a, isize n) {
-    for (isize i = 0; i < n; i += 1) { c[i] = -a[i] - c[i]; }
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] + b[i] - 0x12345678;
 }
 
-fn u32 bits32(f32 x) { bitcast(x) }
+fn negw(*i32 c, *i32 a, i32 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = k - a[i] + -c[i];
+}
+
+fn fmix(*f32 c, *f32 a, *f32 b, f32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] + b[i]) * s - -b[i] * 0.5;
+}
+
+fn fneg(*f32 c, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = -a[i] - c[i];
+}
+
+fn u32 bits32(f32 x) {
+    bitcast(x)
+}
 
 [48]u32 a;
 [48]u32 b;
@@ -56,7 +65,8 @@ fn main() {
                 h = h * 31 + bits32(z[i]) as u64 + bits32(y[i]) as u64;
             }
         }
-        if n == 1 || n == 9 { printf("%d\n", h as i64); }
+        if (n == 1 || n == 9)
+            printf("%d\n", h as i64);
     }
     printf("%d\n", h as i64);
 }

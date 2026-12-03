@@ -4,10 +4,12 @@
 // unreachable must not stop the SSA repair
 // ir: const 157
 fn i32 cmp(*u8 p, isize n, *u8 q, isize m) {
-    for (isize i = 0; i < min(n, m); i += 1) {
-        if p[i] != q[i] { return p[i] as i32 - q[i] as i32; }
-    }
+    for (isize i = 0; i < min(n, m); i += 1)
+        if (p[i] != q[i])
+            return p[i] as i32 - q[i] as i32;
     if n < m { -1 } else 0
 }
 
-fn i32 main() { cmp("", 0, "ab", 2) + cmp("\xff", 1, "ab", 2) }
+fn i32 main() {
+    cmp("", 0, "ab", 2) + cmp("\xff", 1, "ab", 2)
+}

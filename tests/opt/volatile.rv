@@ -6,6 +6,7 @@
 // ir: loadu32 volatile
 volatile u32 status;
 const volatile i32 id = 7;
+
 fn u32 dev(*volatile u32 p, *volatile u8 q, u32 x) {
     p[0] = 1;
     p[0] = x;
@@ -16,11 +17,13 @@ fn u32 dev(*volatile u32 p, *volatile u8 q, u32 x) {
     q[1] = (x >> 8) as u8;
     a + b
 }
+
 fn i32 local() {
     volatile i32 t = 5;
     t += 1;
     t
 }
+
 fn i64 main() {
     [4]u32 m;
     m[1] = 10;
@@ -28,6 +31,6 @@ fn i64 main() {
     u32 r = dev(&m[0], &w[0], 515);
     status = 1;
     status = 2;
-    while status != 2 { }
+    while status != 2 {}
     (r as i64) + local() as i64 + id as i64 + (w[0] + w[1]) as i64 + 4
 }

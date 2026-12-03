@@ -1,8 +1,21 @@
 // struct literals: C designated initializers and positional values, the
 // struct type from the context, fields left out zero
-struct Point { i32 x; i32 y; }
-struct Pair<T> { T a; T b; }
-union Bits { u32 w; f32 f; [4]u8 b; }
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+struct Pair<T> {
+    T a;
+    T b;
+}
+
+union Bits {
+    u32 w;
+    f32 f;
+    [4]u8 b;
+}
+
 struct Shape {
     u8 kind;
     Point pos;
@@ -11,29 +24,48 @@ struct Shape {
     fn i64(i64) op;
     f64 scale;
 }
-struct Out { *u8 buf; isize cap; isize n; i64 fd; }
 
-fn i64 twice(i64 v) { v * 2 }
-fn i64 thrice(i64 v) { v * 3 }
+struct Out {
+    *u8 buf;
+    isize cap;
+    isize n;
+    i64 fd;
+}
+
+fn i64 twice(i64 v) {
+    v * 2
+}
+
+fn i64 thrice(i64 v) {
+    v * 3
+}
 
 [16]u8 obuf;
 // globals: data at compile time, addresses as relocations
 Out out = { .buf = &obuf[0], .cap = 16, .fd = 1 };
-const Shape tri = { .kind = 3, .pos = { .y = -7 }, .buf = [1, 2], .name = "tri", .op = thrice, .scale = 0.5 };
-[2]Pair<i64> pairs = [{1, 2}, {3, 4}];
+const Shape tri = { .kind = 3, .pos = { .y = -7 }, .buf = [1, 2], .name = "tri", .op = thrice,
+    .scale = 0.5 };
+[2]Pair<i64> pairs = [{ 1, 2 }, { 3, 4 }];
 const Bits one = { .f = 1.0 };
 Point origin = {};
 Point single = { 9 };
 
 fn show(*Shape s) {
-    printf("%s %d (%d,%d) [%d %d %d %d] %d %.2f\n", s.name, s.kind, s.pos.x, s.pos.y,
-           s.buf[0], s.buf[1], s.buf[2], s.buf[3], s.op(7), s.scale);
+    printf("%s %d (%d,%d) [%d %d %d %d] %d %.2f\n", s.name, s.kind, s.pos.x, s.pos.y, s.buf[0],
+        s.buf[1], s.buf[2], s.buf[3], s.op(7), s.scale);
 }
-fn i32 sum(Point p) { p.x + p.y }
+
+fn i32 sum(Point p) {
+    p.x + p.y
+}
+
 fn Point mid(Point a, Point b) {
     return { (a.x + b.x) / 2, (a.y + b.y) / 2 };
 }
-fn Pair<i64> swap(Pair<i64> p) { { .a = p.b, .b = p.a } }
+
+fn Pair<i64> swap(Pair<i64> p) {
+    { .a = p.b, .b = p.a }
+}
 
 fn main() {
     show(&tri);

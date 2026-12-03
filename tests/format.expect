@@ -1,0 +1,175 @@
+/* the input of the formatter's test (tests/format.expect its output): a
+   block comment */
+// rivr --format: braces, parentheses, blank lines, comments, line breaks
+enum Dir {
+    North,  // up
+    East = 4,
+    // the rest
+    South, West
+}
+
+enum Small { A, B }
+
+struct S {
+    i64 a;  /* inline */
+    i64 b;
+}  // trailing S
+
+struct Pair<T> {
+    T a;
+    T b;
+}
+
+union U {
+    i64 x;
+    f64 y;
+}
+
+struct B {
+    i64 v;
+    B(i64 x) {
+        v = x;
+    }
+    virtual fn i64 get() {
+        v
+    }
+}
+
+struct D : B {
+    private i64 w;
+    D(i64 x) : B(x) {
+        w = ~x;
+    }
+    fn i64 get() {
+        B.get() + w
+    }
+    static fn i64 one() {
+        1
+    }
+}
+
+struct E {}
+
+pub const i64 K = -5;
+volatile u32 reg;
+
+const [8]u32 T = [
+    1, 2, 3, 4,
+    5, 6, 7, 8,
+];
+
+fn (i64, i64)(i64) pick;
+
+fn i64, i64 two(i64 x) {
+    return x, -x;
+}
+
+fn T id<T>(T x) return x;
+inline fn bool neg(i64 x) return !(x >= 0) && ~x != 0;
+
+fn i64 abs(i64 x)
+    if (x < 0)
+        return -x;
+    else
+        return x;
+
+fn i64 f(i64 x /* the x */, i64 y) {  // after brace
+    // first
+    i64 r = g(x,  // first arg
+        y);
+    if (x > 0)
+        r += 1;
+    else  // after then
+        r -= 1;
+    if x > 1 {
+        // only a comment
+    }
+    if x > 2 {
+        r = 1;
+    } else if x > 3 {
+        r = 2;
+        r = 3;
+    } else {
+        r = 4;
+    }
+    if x > 4 {
+        if (r > 0)
+            r = 5;
+    } else {
+        r = 6;
+    }
+    if (x > 5)
+        r = 7;
+    else if (r > 0)
+        r = 8;
+    else
+        r = 9;
+    if x > 6 {
+        if (r > 0)
+            r = 10;
+        else
+            r = 11;
+    }
+    while (r > 0)
+        r -= 1;
+    while r < 0 {}
+    switch x {
+    // before case
+    case 1:
+        r = 2;  // two
+    case 2, 3:
+        {
+            r = 3;
+        }
+    default:
+        // nothing
+    }
+    S s = {
+        .a = 1,  // one
+        .b = 2,
+    };
+    Pair<i64> q = { 1, 2 };
+    [3]i64 t = [1, 2, 3];
+    r += aaaaaaaaaaaa * bbbbbbbbbbbbbb + cccccccccccccccccc * (ddddddddddddddd + eeeeeeeeeeeeeee) +
+        fffff * ggggggggg;
+    if (r == 1 || r == 2 || r == 3 || r == 4 || r == 5 || r == 6 || r == 7 || r == 8 || r == 9 ||
+        r == 10)
+        r = 0;
+    r  // the value
+    // end of block
+}
+
+fn i64 main() {
+    Pair<Pair<i64>> p;
+    *u8 s = null;
+    [2][3]*u8 tab;
+    i64 a, b = two(3);
+    i64 c = 1, d;
+    a, b = two(4);
+    *volatile u32 r = &reg;
+    i64 n = sizeof(Pair<i64>) as i64 + alignof(*u8) as i64;
+    outer: for (i64 i = 0; i < 3; i += 1)
+        for (i64 j = 0; j < 3; j += 1)
+            if (j == i)
+                continue outer;
+    defer n += 1;
+    while (true)
+        if (n > 0)
+            break;
+    i64 m = id<i64>(n) * -2 + (n - -1) << 2 >>> 1;
+    i64 v = {
+        i64 w = 6;
+        w * 7
+    };
+    const auto y = if n > 9 {
+        return 9;
+    } else n;
+    n = if m > 0 { m } else { -m };
+    if m < 0 { -1 } else if m == 0 { 0 } else { 1 }
+}
+
+// between
+
+// last
+fn i64 g(i64 a, i64 b) return a + b;  // one-liner
+// file end

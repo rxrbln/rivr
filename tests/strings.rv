@@ -13,12 +13,15 @@ fn show(Str v) {
     putc('\n');
 }
 
-fn num(isize v) { printf("%d\n", v as i64); }
+fn num(isize v) {
+    printf("%d\n", v as i64);
+}
 
 // the 0 after the bytes, and a C string up to the first embedded 0
 fn ok(*String s) {
     *u8 c = s.c();
-    if c[s.len()] != 0 || strlen(c) as isize > s.len() || s.capacity() < s.len() { bad += 1; }
+    if (c[s.len()] != 0 || strlen(c) as isize > s.len() || s.capacity() < s.len())
+        bad += 1;
 }
 
 // the first and last position of n in h by trying every position
@@ -27,7 +30,8 @@ fn isize naive(Str h, Str n, bool last) {
     for (isize i = 0; i + n.n <= h.n; i += 1) {
         if mem_eq(&h.p[i], n.p, n.n) {
             r = i;
-            if !last { break; }
+            if (!last)
+                break;
         }
     }
     r
@@ -80,18 +84,26 @@ fn growth() {
     *u8 last = s.c();
     for (isize i = 0; i < 100000; i += 1) {
         s.push(('a' + (i % 26) as u8) as u8);
-        if s.c() != last { moves += 1; last = s.c(); }
+        if s.c() != last {
+            moves += 1;
+            last = s.c();
+        }
     }
     ok(&s);
     num(s.len());
     num(moves);
     isize wrong = 0;
     *u8 c = s.c();
-    for (isize i = 0; i < 100000; i += 1) { if c[i] != ('a' + (i % 26) as u8) as u8 { wrong += 1; } }
+    for (isize i = 0; i < 100000; i += 1)
+        if (c[i] != ('a' + (i % 26) as u8) as u8)
+            wrong += 1;
     num(wrong);
     // the string appended to itself
     String t("ab");
-    for (isize i = 0; i < 10; i += 1) { t.append(t.view()); ok(&t); }
+    for (isize i = 0; i < 10; i += 1) {
+        t.append(t.view());
+        ok(&t);
+    }
     num(t.len());
     Str tv = t.view();
     printf("%u", tv.hash());
@@ -172,16 +184,21 @@ fn finds() {
         u64 k = 1 + r.top(2);
         isize hn = r.top(6) as isize;
         isize nn = 1 + r.top(3) as isize;
-        for (isize i = 0; i < hn; i += 1) { hb[i] = 'a' + (r.next() >> 32) as u8 % k as u8; }
-        for (isize i = 0; i < nn; i += 1) { nb[i] = 'a' + (r.next() >> 32) as u8 % k as u8; }
+        for (isize i = 0; i < hn; i += 1)
+            hb[i] = 'a' + (r.next() >> 32) as u8 % k as u8;
+        for (isize i = 0; i < nn; i += 1)
+            nb[i] = 'a' + (r.next() >> 32) as u8 % k as u8;
         Str hv(&hb[0], hn);
         Str nv(&nb[0], nn);
-        if hv.find(nv, 0) != naive(hv, nv, false) { wrong += 1; }
-        if hv.rfind(nv) != naive(hv, nv, true) { wrong += 1; }
+        if (hv.find(nv, 0) != naive(hv, nv, false))
+            wrong += 1;
+        if (hv.rfind(nv) != naive(hv, nv, true))
+            wrong += 1;
         isize from = r.top(6) as isize;
         Str tail = hv.from(from);
         isize f = naive(tail, nv, false);
-        if hv.find(nv, from) != (if f < 0 { -1 } else f + min(from, hn)) { wrong += 1; }
+        if (hv.find(nv, from) != (if f < 0 { -1 } else f + min(from, hn)))
+            wrong += 1;
     }
     num(wrong);
 }
@@ -208,23 +225,30 @@ fn views() {
     Str comma(",");
     Split f(csv, comma);
     Str part;
-    while f.next(&part) { show(part); }
+    while (f.next(&part))
+        show(part);
     Str e;
     Split g(e, comma);
-    while g.next(&part) { show(part); }
+    while (g.next(&part))
+        show(part);
     Str path("usr::local::bin");
     Str cc("::");
     Split h(path, cc);
-    while h.next(&part) { show(part); }
+    while (h.next(&part))
+        show(part);
     Split i(path, e);
-    while i.next(&part) { show(part); }
+    while (i.next(&part))
+        show(part);
     // integers
     [11]*u8 nums = ["123", "-123", "+5", "", "-", "12a", " 1", "9223372036854775807",
         "-9223372036854775808", "9223372036854775808", "99999999999999999999"];
     for (isize k = 0; k < 11; k += 1) {
         Str v(nums[k]);
         i64 x, bool good = v.to_i64();
-        if good { printf("%d\n", x); } else { print("bad"); }
+        if (good)
+            printf("%d\n", x);
+        else
+            print("bad");
     }
 }
 
@@ -296,7 +320,8 @@ fn edits() {
     ok(&a);
     print(a.c());
     String g;
-    for (isize i = 0; i < 1000; i += 1) { g.push('.'); }
+    for (isize i = 0; i < 1000; i += 1)
+        g.push('.');
     Str dot(".");
     Str dots("<..>");
     num(g.replace(dot, dots));

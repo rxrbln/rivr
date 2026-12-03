@@ -1,2 +1,4 @@
 // error: 'auto' needs an initializer
-fn main() { auto x; }
+fn main() {
+    auto x;
+}

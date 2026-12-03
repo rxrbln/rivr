@@ -1,19 +1,57 @@
 // unions: all fields at offset 0, the size of the largest rounded to the
 // largest alignment; by value, nested in structs, type punning
-union Bits { f64 d; u64 u; [2]u32 w; }
-union Odd { u8 a; [5]u8 b; u32 c; }
-struct Pt { i32 x; i32 y; }
-union Shape { Pt p; i64 id; f32 r; }
-struct Tagged { u8 tag; Shape s; }
+union Bits {
+    f64 d;
+    u64 u;
+    [2]u32 w;
+}
 
-fn Bits fromDouble(f64 d) { Bits b; b.d = d; b }
-fn u64 bitsOf(Bits b) { b.u }
+union Odd {
+    u8 a;
+    [5]u8 b;
+    u32 c;
+}
+
+struct Pt {
+    i32 x;
+    i32 y;
+}
+
+union Shape {
+    Pt p;
+    i64 id;
+    f32 r;
+}
+
+struct Tagged {
+    u8 tag;
+    Shape s;
+}
+
+fn Bits fromDouble(f64 d) {
+    Bits b;
+    b.d = d;
+    b
+}
+
+fn u64 bitsOf(Bits b) {
+    b.u
+}
+
 fn i64 area(Tagged t) {
-    if t.tag == 0 { return t.s.p.x as i64 * t.s.p.y as i64; }
-    if t.tag == 1 { return t.s.id; }
+    if (t.tag == 0)
+        return t.s.p.x as i64 * t.s.p.y as i64;
+    if (t.tag == 1)
+        return t.s.id;
     (t.s.r * t.s.r) as i64
 }
-fn Shape point(i32 x, i32 y) { Shape s; s.p.x = x; s.p.y = y; s }
+
+fn Shape point(i32 x, i32 y) {
+    Shape s;
+    s.p.x = x;
+    s.p.y = y;
+    s
+}
 
 fn main() {
     printf("%d\n", sizeof(Bits) as i64 * 100 + alignof(Bits) as i64);

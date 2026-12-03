@@ -3,7 +3,9 @@
 fn i64 h(i64 a, i64 b) {
     i64 x = a * b + 7;
     i64 y = a * b + 7;
-    if (a > 0) return b * a + x;
+    if (a > 0)
+        return b * a + x;
     return x + y;
 }
+
 fn i64 main() return h(3, 4) + h(0, 5) - 14 + 1;

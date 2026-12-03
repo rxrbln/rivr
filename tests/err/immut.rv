@@ -1,2 +1,5 @@
 // error: cannot assign to const 'x'
-fn main() { const auto x = 1; x = 2; }
+fn main() {
+    const auto x = 1;
+    x = 2;
+}

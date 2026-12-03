@@ -9,35 +9,51 @@ fn i64 scan(**u8 p, *i64 count, *f64 weight, u8 stop) {
     i64 n = 0;
     while s[0] != 0 && s[0] != stop {
         u8 c = s[0];
-        if c >= 'a' && c <= 'z' { n += 1; *weight = *weight + 0.5; }
-        else if c >= 'A' && c <= 'Z' { n += 2; *weight = *weight * 1.25; }
-        else if c >= '0' && c <= '9' { n += 3; }
-        else { *count = *count + 7; }
+        if c >= 'a' && c <= 'z' {
+            n += 1;
+            *weight = *weight + 0.5;
+        } else if c >= 'A' && c <= 'Z' {
+            n += 2;
+            *weight = *weight * 1.25;
+        } else if c >= '0' && c <= '9' {
+            n += 3;
+        } else {
+            *count = *count + 7;
+        }
         s = &s[1];
     }
-    if s[0] == stop { s = &s[1]; }
+    if (s[0] == stop)
+        s = &s[1];
     *count = *count + n;
     *p = s;
     n
 }
+
 i64 total;
+
 fn i64 words(*u8 text) {
     *u8 p = text;
     i64 count = 0;
     f64 w = 1.0;
     i64 k = 0;
-    while p[0] != 0 { scan(&p, &count, &w, ' '); k += 1; }
+    while p[0] != 0 {
+        scan(&p, &count, &w, ' ');
+        k += 1;
+    }
     total += k;
     count + (w as i64)
 }
+
 fn i64 fields(*u8 text) {
     *u8 p = text;
     i64 count = 100;
     f64 w = 2.0;
     i64 sum = 0;
-    while p[0] != 0 { sum += scan(&p, &count, &w, ','); }
+    while (p[0] != 0)
+        sum += scan(&p, &count, &w, ',');
     sum * 1000 + count + (w as i64)
 }
+
 fn i64 main() {
     printf("%d\n", words("the Quick brown FOX 42 jumps, over the lazy dog 7 times"));
     printf("%d\n", fields("ab,CD,12,x y,Z9,,end"));

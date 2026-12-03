@@ -11,13 +11,13 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn u64 rv_bits(f64 x) { bitcast(x) }
-fn f64 rv_from(u64 u) { bitcast(u) }
-fn i32 rv_hi(f64 x) { (rv_bits(x) >> 32) as i32 }
-fn u32 rv_lo(f64 x) { rv_bits(x) as u32 }
+fn u64 rv_bits(f64 x) return bitcast(x);
+fn f64 rv_from(u64 u) return bitcast(u);
+fn i32 rv_hi(f64 x) return (rv_bits(x) >> 32) as i32;
+fn u32 rv_lo(f64 x) return rv_bits(x) as u32;
 // fdlibm's SET_LOW_WORD(x, 0) and SET_HIGH_WORD(x, h)
-fn f64 rv_lo0(f64 x) { rv_from(rv_bits(x) & 0xffffffff00000000) }
-fn f64 rv_sethi(f64 x, i32 h) { rv_from((h as u32 as u64) << 32 | (rv_bits(x) & 0xffffffff)) }
+fn f64 rv_lo0(f64 x) return rv_from(rv_bits(x) & 0xffffffff00000000);
+fn f64 rv_sethi(f64 x, i32 h) return rv_from((h as u32 as u64) << 32 | (rv_bits(x) & 0xffffffff));
 
 const f64 INF = bitcast(0x7ff0000000000000);
 const f64 HUGE = 1.0e300;
@@ -33,12 +33,13 @@ const f64 PIO2_LO = 6.12323399573676603587e-17;
 const f64 PI = 3.1415926535897931160e+00;
 
 // classification and signs by the bits (musl fabs.c, copysign.c, signbit, isnan, ...)
-pub fn f64 fabs(f64 x) { abs(x) }
-pub fn f64 copysign(f64 x, f64 y) { rv_from(rv_bits(x) & 0x7fffffffffffffff | rv_bits(y) & 0x8000000000000000) }
-pub fn bool signbit(f64 x) { rv_bits(x) >> 63 != 0 }
-pub fn bool isnan(f64 x) { rv_bits(x) << 1 > 0xffe0000000000000 }
-pub fn bool isinf(f64 x) { rv_bits(x) << 1 == 0xffe0000000000000 }
-pub fn bool isfinite(f64 x) { rv_bits(x) << 1 < 0xffe0000000000000 }
+pub fn f64 fabs(f64 x) return abs(x);
+pub fn f64 copysign(f64 x, f64 y) return rv_from(rv_bits(x) & 0x7fffffffffffffff |
+    rv_bits(y) & 0x8000000000000000);
+pub fn bool signbit(f64 x) return rv_bits(x) >> 63 != 0;
+pub fn bool isnan(f64 x) return rv_bits(x) << 1 > 0xffe0000000000000;
+pub fn bool isinf(f64 x) return rv_bits(x) << 1 == 0xffe0000000000000;
+pub fn bool isfinite(f64 x) return rv_bits(x) << 1 < 0xffe0000000000000;
 
 // musl scalbn.c: x * 2^n in at most three exact steps, the last rounding once
 pub fn f64 scalbn(f64 x, i32 n) {
@@ -64,7 +65,8 @@ pub fn f64 scalbn(f64 x, i32 n) {
     }
     x * rv_from(((0x3ff + n) as u64) << 52)
 }
-pub fn f64 ldexp(f64 x, i32 n) { scalbn(x, n) }
+
+pub fn f64 ldexp(f64 x, i32 n) return scalbn(x, n);
 
 // musl frexp.c: x = m 2^e, 0.5 <= |m| < 1
 pub fn f64 frexp(f64 x, *i32 e) {
@@ -140,6 +142,7 @@ const i32 RV_TRUNC = 0;
 const i32 RV_AWAY = 1;
 const i32 RV_ROUND = 2;
 const i32 RV_EVEN = 3;
+
 inline fn f64 rv_round(f64 x, i32 mode) {
     u64 u = bitcast(x);
     i32 ex = (u >> 52 & 0x7ff) as i32;
@@ -163,12 +166,13 @@ inline fn f64 rv_round(f64 x, i32 mode) {
         q += 1;
     copysign(q as i64 as f64, x)
 }
-pub fn f64 trunc(f64 x) { rv_round(x, RV_TRUNC) }
-pub fn f64 floor(f64 x) { rv_round(x, if signbit(x) { RV_AWAY } else { RV_TRUNC }) }
-pub fn f64 ceil(f64 x) { rv_round(x, if signbit(x) { RV_TRUNC } else { RV_AWAY }) }
-pub fn f64 round(f64 x) { rv_round(x, RV_ROUND) }
-pub fn f64 rint(f64 x) { rv_round(x, RV_EVEN) }
-pub fn f64 nearbyint(f64 x) { rv_round(x, RV_EVEN) }
+
+pub fn f64 trunc(f64 x) return rv_round(x, RV_TRUNC);
+pub fn f64 floor(f64 x) return rv_round(x, if signbit(x) { RV_AWAY } else { RV_TRUNC });
+pub fn f64 ceil(f64 x) return rv_round(x, if signbit(x) { RV_TRUNC } else { RV_AWAY });
+pub fn f64 round(f64 x) return rv_round(x, RV_ROUND);
+pub fn f64 rint(f64 x) return rv_round(x, RV_EVEN);
+pub fn f64 nearbyint(f64 x) return rv_round(x, RV_EVEN);
 
 // musl fmod.c: exact, the significands' remainder by shift and subtract
 pub fn f64 fmod(f64 x, f64 y) {
@@ -299,6 +303,7 @@ pub fn f64 remquo(f64 x, f64 y, *i32 quo) {
     *quo = if sx != sy { -(q as i32) } else { q as i32 };
     if sx { -x } else { x }
 }
+
 pub fn f64 remainder(f64 x, f64 y) {
     i32 q;
     remquo(x, y, &q)
@@ -322,8 +327,9 @@ pub fn f64 cbrt(f64 x) {
     }
     f64 t = rv_from(u & 0x8000000000000000 | (hx as u64) << 32);
     f64 r = (t * t) * (t / x);
-    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 + r * 1.621429720105354466140)) +
-        ((r * r) * r) * (-0.758397934778766047437 + r * 0.145996192886612446982));
+    t = t * ((1.87595182427177009643 + r * (-1.88497979543377169875 +
+        r * 1.621429720105354466140)) + ((r * r) * r) *
+        (-0.758397934778766047437 + r * 0.145996192886612446982));
     t = rv_from((rv_bits(t) + 0x80000000) & 0xffffffffc0000000);
     f64 s = t * t;
     r = x / s;
@@ -341,6 +347,7 @@ fn f64, f64 rv_sq(f64 x) {
     f64 hi = x * x;
     return hi, xh * xh - hi + 2.0 * xh * xl + xl * xl;
 }
+
 pub fn f64 hypot(f64 x, f64 y) {
     u64 ux = rv_bits(x) & 0x7fffffffffffffff;
     u64 uy = rv_bits(y) & 0x7fffffffffffffff;
@@ -412,7 +419,8 @@ pub fn f64 exp(f64 x) {
     }
     f64 t = x * x;
     f64 twopk = rv_from(((0x3ff + (if k >= -1021 { k } else { k + 1000 })) as u64) << 52);
-    f64 c = x - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
+    f64 c = x - t * (1.66666666666666019037e-01 + t *
+        (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
         t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
     if (k == 0)
         return 1.0 - ((x * c) / (c - 2.0) - x);
@@ -467,7 +475,8 @@ pub fn f64 expm1(f64 x) {
     }
     f64 hfx = 0.5 * x;
     f64 hxs = x * hfx;
-    f64 r1 = 1.0 + hxs * (-3.33333333333331316428e-02 + hxs * (1.58730158725481460165e-03 + hxs * (-7.93650757867487942473e-05 +
+    f64 r1 = 1.0 + hxs * (-3.33333333333331316428e-02 +
+        hxs * (1.58730158725481460165e-03 + hxs * (-7.93650757867487942473e-05 +
         hxs * (4.00821782732936239552e-06 + hxs * -2.01099218183624371326e-07))));
     f64 t = 3.0 - r1 * hfx;
     f64 e = hxs * ((r1 - t) / (6.0 - x * t));
@@ -500,9 +509,10 @@ fn f64 rv_klog1p(f64 f) {
     f64 s = f / (2.0 + f);
     f64 z = s * s;
     f64 w = z * z;
-    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
-    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 +
-        w * 1.479819860511658591e-01)));
+    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 +
+        w * 1.531383769920937332e-01));
+    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 +
+        w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
     f64 hfsq = 0.5 * f * f;
     s * (hfsq + (t2 + t1))
 }
@@ -546,9 +556,10 @@ pub fn f64 log(f64 x) {
     i = hx - 0x6147a;
     f64 w = z * z;
     i32 j = 0x6b851 - hx;
-    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
-    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 +
-        w * 1.479819860511658591e-01)));
+    f64 t1 = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 +
+        w * 1.531383769920937332e-01));
+    f64 t2 = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 +
+        w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
     i |= j;
     f64 r = t2 + t1;
     if i > 0 {
@@ -630,7 +641,8 @@ pub fn f64 log10(f64 x) {
     f64 vhi = hi * 4.34294481878168880939e-01;
     f64 dk = k as f64;
     f64 y = dk * 3.01029995663611771306e-01;
-    f64 vlo = dk * 3.69423907715893078616e-13 + (lo + hi) * 2.50829467116452752298e-11 + lo * 4.34294481878168880939e-01;
+    f64 vlo = dk * 3.69423907715893078616e-13 + (lo + hi) * 2.50829467116452752298e-11 +
+        lo * 4.34294481878168880939e-01;
     f64 w = y + vhi;
     vlo += (y - w) + vhi;
     vlo + w
@@ -689,7 +701,8 @@ pub fn f64 pow(f64 x, f64 y) {
         return 1.0;
     if (hx == 0x3ff00000 && lx == 0)
         return 1.0;
-    if (ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0))
+    if (ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 ||
+        (iy == 0x7ff00000 && ly != 0))
         return x + y;
     // yisint: 0 y is no integer, 1 an odd one, 2 an even one (x < 0 only)
     i32 yisint = 0;
@@ -797,8 +810,10 @@ pub fn f64 pow(f64 x, f64 y) {
         f64 t_l = ax - (t_h - bp);
         f64 s_l = v * ((u - s_h * t_h) - s_h * t_l);
         f64 s2 = ss * ss;
-        f64 r = s2 * s2 * (5.99999999999994648725e-01 + s2 * (4.28571428578550184252e-01 + s2 * (3.33333329818377432918e-01 +
-            s2 * (2.72728123808534006489e-01 + s2 * (2.30660745775561754067e-01 + s2 * 2.06975017800338417784e-01)))));
+        f64 r = s2 * s2 * (5.99999999999994648725e-01 +
+            s2 * (4.28571428578550184252e-01 + s2 * (3.33333329818377432918e-01 +
+            s2 * (2.72728123808534006489e-01 + s2 * (2.30660745775561754067e-01 +
+            s2 * 2.06975017800338417784e-01)))));
         r += s_l * (s_h + ss);
         s2 = s_h * s_h;
         t_h = rv_lo0(3.0 + s2 + r);
@@ -851,8 +866,9 @@ pub fn f64 pow(f64 x, f64 y) {
     z = u + v;
     f64 w = v - (z - u);
     t = z * z;
-    t1 = z - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
-        t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+    t1 = z - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 +
+        t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 +
+        t * 4.13813679705723846039e-08))));
     f64 r = (z * t1) / (t1 - 2.0) - (w + z * w);
     z = 1.0 - (r - z);
     j = rv_hi(z) + (n << 20);
@@ -873,8 +889,9 @@ fn f64 rv_ksin(f64 x, f64 y, i32 iy) {
         return x;
     f64 z = x * x;
     f64 v = z * x;
-    f64 r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * (2.75573137070700676789e-06 +
-            z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)));
+    f64 r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 +
+        z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 +
+        z * 1.58969099521155010221e-10)));
     if (iy == 0)
         return x + v * (-1.66666666666666324348e-01 + z * r);
     x - ((z * (0.5 * y - v * r) - y) - v * -1.66666666666666324348e-01)
@@ -885,8 +902,9 @@ fn f64 rv_kcos(f64 x, f64 y) {
     if (ix < 0x3e400000 && x as i32 == 0)
         return 1.0;
     f64 z = x * x;
-    f64 r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 +
-            z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)))));
+    f64 r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 +
+        z * (2.48015872894767294178e-05 + z * (-2.75573143513906633035e-07 +
+        z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)))));
     if (ix < 0x3FD33333)
         return 1.0 - (0.5 * z - (z * r - x * y));
     // qx = |x| / 4 with the low word cleared, or 0.28125 above 0.78125
@@ -897,22 +915,27 @@ fn f64 rv_kcos(f64 x, f64 y) {
 }
 
 const [66]i32 RV_TWO_OVER_PI = [
-    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7,
-    0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C,
-    0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11,
-    0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7,
-    0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E,
-    0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
+    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
+    0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+    0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
+    0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+    0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292,
+    0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+    0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA,
+    0x73A8C9, 0x60E27B, 0xC08C6B,
 ];
+
 const [32]i32 RV_NPIO2_HW = [
-    0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A,
-    0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A,
-    0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC,
-    0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
+    0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB,
+    0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB,
+    0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C,
+    0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
 ];
+
 const [8]f64 RV_PIO2 = [
-    1.57079625129699707031e+00, 7.54978941586159635335e-08, 5.39030252995776476554e-15, 3.28200341580791294123e-22,
-    1.27065575308067607349e-29, 1.22933308981111328932e-36, 2.73370053816464559624e-44, 2.16741683877804819444e-51,
+    1.57079625129699707031e+00, 7.54978941586159635335e-08, 5.39030252995776476554e-15,
+    3.28200341580791294123e-22, 1.27065575308067607349e-29, 1.22933308981111328932e-36,
+    2.73370053816464559624e-44, 2.16741683877804819444e-51,
 ];
 
 // __kernel_rem_pio2 with prec 2 (jk 4): x[0..nx] the 24-bit pieces of
@@ -1196,10 +1219,12 @@ fn f64 rv_ktan(f64 x, f64 y, i32 odd) {
     }
     f64 z = x * x;
     f64 w = z * z;
-    f64 r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 + w * (3.59207910759131235356e-03 +
-        w * (5.88041240820264096874e-04 + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))));
-    f64 v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 + w * (1.45620945432529025516e-03 +
-        w * (2.46463134818469906812e-04 + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))));
+    f64 r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 +
+        w * (3.59207910759131235356e-03 + w * (5.88041240820264096874e-04 +
+        w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))));
+    f64 v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 +
+        w * (1.45620945432529025516e-03 + w * (2.46463134818469906812e-04 +
+        w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))));
     f64 s = z * x;
     r = y + z * (s * (r + v) + y) + s * 3.33333333333334091986e-01;
     w = x + r;
@@ -1234,9 +1259,11 @@ pub fn f64 tan(f64 x) {
 
 // the rational of asin(x) = x + x^3 R(x^2) on [-0.5, 0.5] (musl asin.c, acos.c)
 fn f64 rv_asinr(f64 z) {
-    f64 p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 +
-        z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
-    f64 q = 1.0 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 +
+    f64 p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 +
+        z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02 +
+        z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
+    f64 q = 1.0 + z * (-2.40339491173441421878e+00 +
+        z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 +
         z * 7.70381505559019352791e-02)));
     p / q
 }
@@ -1302,8 +1329,11 @@ pub fn f64 acos(f64 x) {
 
 // musl atan.c (FreeBSD s_atan.c): atan(x) = atan(c) + atan((x - c) / (1 + x c))
 // for c in 0.5, 1, 1.5, inf, then a polynomial in odd and even parts
-const [4]f64 RV_ATANHI = [4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00];
-const [4]f64 RV_ATANLO = [2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17];
+const [4]f64 RV_ATANHI = [4.63647609000806093515e-01, 7.85398163397448278999e-01,
+    9.82793723247329054082e-01, 1.57079632679489655800e+00];
+const [4]f64 RV_ATANLO = [2.26987774529616870924e-17, 3.06161699786838301793e-17,
+    1.39033110312309984516e-17, 6.12323399573676603587e-17];
+
 pub fn f64 atan(f64 x) {
     u32 ix = (rv_bits(x) >> 32) as u32;
     bool sign = ix >> 31 != 0;
@@ -1337,10 +1367,12 @@ pub fn f64 atan(f64 x) {
     }
     f64 z = x * x;
     f64 w = z * z;
-    f64 s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 +
-        w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
-    f64 s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 +
-        w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))));
+    f64 s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 +
+        w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 +
+        w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+    f64 s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 +
+        w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 +
+        w * -3.65315727442169155270e-02))));
     if (id < 0)
         return x - x * (s1 + s2);
     z = RV_ATANHI[id] - (x * (s1 + s2) - RV_ATANLO[id] - x);
@@ -1371,17 +1403,25 @@ pub fn f64 atan2(f64 y, f64 x) {
     if ix == 0x7ff00000 {
         if iy == 0x7ff00000 {
             switch m {
-            case 0: return PI / 4.0;
-            case 1: return -PI / 4.0;
-            case 2: return 3.0 * PI / 4.0;
-            default: return -3.0 * PI / 4.0;
+            case 0:
+                return PI / 4.0;
+            case 1:
+                return -PI / 4.0;
+            case 2:
+                return 3.0 * PI / 4.0;
+            default:
+                return -3.0 * PI / 4.0;
             }
         }
         switch m {
-        case 0: return 0.0;
-        case 1: return -0.0;
-        case 2: return PI;
-        default: return -PI;
+        case 0:
+            return 0.0;
+        case 1:
+            return -0.0;
+        case 2:
+            return PI;
+        default:
+            return -PI;
         }
     }
     if (ix + (64 << 20) < iy || iy == 0x7ff00000)
@@ -1389,10 +1429,14 @@ pub fn f64 atan2(f64 y, f64 x) {
     // |y / x| < 2^-64 with x < 0: 0 without a spurious underflow
     f64 z = if m & 2 != 0 && iy + (64 << 20) < ix { 0.0 } else { atan(abs(y / x)) };
     switch m {
-    case 0: return z;
-    case 1: return -z;
-    case 2: return PI - (z - 1.2246467991473531772E-16);
-    default: return (z - 1.2246467991473531772E-16) - PI;
+    case 0:
+        return z;
+    case 1:
+        return -z;
+    case 2:
+        return PI - (z - 1.2246467991473531772E-16);
+    default:
+        return (z - 1.2246467991473531772E-16) - PI;
     }
 }
 
@@ -1510,33 +1554,33 @@ pub fn f64 atanh(f64 x) {
 }
 
 // f32 forms: the f64 function rounded once
-pub fn f32 fabsf(f32 x) { abs(x) }
-pub fn f32 copysignf(f32 x, f32 y) { copysign(x as f64, y as f64) as f32 }
-pub fn f32 truncf(f32 x) { trunc(x as f64) as f32 }
-pub fn f32 floorf(f32 x) { floor(x as f64) as f32 }
-pub fn f32 ceilf(f32 x) { ceil(x as f64) as f32 }
-pub fn f32 roundf(f32 x) { round(x as f64) as f32 }
-pub fn f32 rintf(f32 x) { rint(x as f64) as f32 }
-pub fn f32 fmodf(f32 x, f32 y) { fmod(x as f64, y as f64) as f32 }
-pub fn f32 remainderf(f32 x, f32 y) { remainder(x as f64, y as f64) as f32 }
-pub fn f32 ldexpf(f32 x, i32 n) { scalbn(x as f64, n) as f32 }
-pub fn f32 frexpf(f32 x, *i32 e) { frexp(x as f64, e) as f32 }
-pub fn f32 cbrtf(f32 x) { cbrt(x as f64) as f32 }
-pub fn f32 hypotf(f32 x, f32 y) { hypot(x as f64, y as f64) as f32 }
-pub fn f32 expf(f32 x) { exp(x as f64) as f32 }
-pub fn f32 expm1f(f32 x) { expm1(x as f64) as f32 }
-pub fn f32 logf(f32 x) { log(x as f64) as f32 }
-pub fn f32 log2f(f32 x) { log2(x as f64) as f32 }
-pub fn f32 log10f(f32 x) { log10(x as f64) as f32 }
-pub fn f32 log1pf(f32 x) { log1p(x as f64) as f32 }
-pub fn f32 powf(f32 x, f32 y) { pow(x as f64, y as f64) as f32 }
-pub fn f32 sinf(f32 x) { sin(x as f64) as f32 }
-pub fn f32 cosf(f32 x) { cos(x as f64) as f32 }
-pub fn f32 tanf(f32 x) { tan(x as f64) as f32 }
-pub fn f32 asinf(f32 x) { asin(x as f64) as f32 }
-pub fn f32 acosf(f32 x) { acos(x as f64) as f32 }
-pub fn f32 atanf(f32 x) { atan(x as f64) as f32 }
-pub fn f32 atan2f(f32 y, f32 x) { atan2(y as f64, x as f64) as f32 }
-pub fn f32 sinhf(f32 x) { sinh(x as f64) as f32 }
-pub fn f32 coshf(f32 x) { cosh(x as f64) as f32 }
-pub fn f32 tanhf(f32 x) { tanh(x as f64) as f32 }
+pub fn f32 fabsf(f32 x) return abs(x);
+pub fn f32 copysignf(f32 x, f32 y) return copysign(x as f64, y as f64) as f32;
+pub fn f32 truncf(f32 x) return trunc(x as f64) as f32;
+pub fn f32 floorf(f32 x) return floor(x as f64) as f32;
+pub fn f32 ceilf(f32 x) return ceil(x as f64) as f32;
+pub fn f32 roundf(f32 x) return round(x as f64) as f32;
+pub fn f32 rintf(f32 x) return rint(x as f64) as f32;
+pub fn f32 fmodf(f32 x, f32 y) return fmod(x as f64, y as f64) as f32;
+pub fn f32 remainderf(f32 x, f32 y) return remainder(x as f64, y as f64) as f32;
+pub fn f32 ldexpf(f32 x, i32 n) return scalbn(x as f64, n) as f32;
+pub fn f32 frexpf(f32 x, *i32 e) return frexp(x as f64, e) as f32;
+pub fn f32 cbrtf(f32 x) return cbrt(x as f64) as f32;
+pub fn f32 hypotf(f32 x, f32 y) return hypot(x as f64, y as f64) as f32;
+pub fn f32 expf(f32 x) return exp(x as f64) as f32;
+pub fn f32 expm1f(f32 x) return expm1(x as f64) as f32;
+pub fn f32 logf(f32 x) return log(x as f64) as f32;
+pub fn f32 log2f(f32 x) return log2(x as f64) as f32;
+pub fn f32 log10f(f32 x) return log10(x as f64) as f32;
+pub fn f32 log1pf(f32 x) return log1p(x as f64) as f32;
+pub fn f32 powf(f32 x, f32 y) return pow(x as f64, y as f64) as f32;
+pub fn f32 sinf(f32 x) return sin(x as f64) as f32;
+pub fn f32 cosf(f32 x) return cos(x as f64) as f32;
+pub fn f32 tanf(f32 x) return tan(x as f64) as f32;
+pub fn f32 asinf(f32 x) return asin(x as f64) as f32;
+pub fn f32 acosf(f32 x) return acos(x as f64) as f32;
+pub fn f32 atanf(f32 x) return atan(x as f64) as f32;
+pub fn f32 atan2f(f32 y, f32 x) return atan2(y as f64, x as f64) as f32;
+pub fn f32 sinhf(f32 x) return sinh(x as f64) as f32;
+pub fn f32 coshf(f32 x) return cosh(x as f64) as f32;
+pub fn f32 tanhf(f32 x) return tanh(x as f64) as f32;

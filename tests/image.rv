@@ -21,10 +21,23 @@ fn main() {
         d[i] = r.top(8) as u8;
     }
     // extremes: black, white and full alpha
-    a[5] = 0; b[5] = 0; c[5] = 0; d[5] = 255;
-    a[6] = 255; b[6] = 255; c[6] = 255; d[6] = 0;
+    a[5] = 0;
+    b[5] = 0;
+    c[5] = 0;
+    d[5] = 255;
+    a[6] = 255;
+    b[6] = 255;
+    c[6] = 255;
+    d[6] = 0;
     [8]isize len;
-    len[0] = 1; len[1] = 7; len[2] = 16; len[3] = 17; len[4] = 33; len[5] = 64; len[6] = 100; len[7] = 1000;
+    len[0] = 1;
+    len[1] = 7;
+    len[2] = 16;
+    len[3] = 17;
+    len[4] = 33;
+    len[5] = 64;
+    len[6] = 100;
+    len[7] = 1000;
     u64 h = 0;
     for (isize k = 0; k < 8; k += 1) {
         isize n = len[k];

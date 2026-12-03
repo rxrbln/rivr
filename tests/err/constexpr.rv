@@ -23,8 +23,17 @@ i64 l = { 1 };
 enum E { A = E.B as i32, B }
 enum F { X = v as i32 }
 i64 v = 2;
-fn i64 f() { 1 }
+
+fn i64 f() {
+    1
+}
+
 fn main() {
     i64 k = 3;
-    switch k { case k: return; default: return; }
+    switch k {
+    case k:
+        return;
+    default:
+        return;
+    }
 }

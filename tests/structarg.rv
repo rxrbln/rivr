@@ -1,38 +1,85 @@
 // structs by value: parameters are copies, results come back in registers
 // or through memory, also from several returns, recursion and inlining
-struct V { f64 x; f64 y; }
-struct P { i32 a; f32 b; }
-struct Big { [5]i64 v; u8 tag; }
-struct Tiny { u8 a; u8 b; u8 c; }
+struct V {
+    f64 x;
+    f64 y;
+}
 
-fn V add(V p, V q) { V r; r.x = p.x + q.x; r.y = p.y + q.y; r }
-fn V scale(V p, f64 k) { p.x = p.x * k; p.y = p.y * k; p }
+struct P {
+    i32 a;
+    f32 b;
+}
+
+struct Big {
+    [5]i64 v;
+    u8 tag;
+}
+
+struct Tiny {
+    u8 a;
+    u8 b;
+    u8 c;
+}
+
+fn V add(V p, V q) {
+    V r;
+    r.x = p.x + q.x;
+    r.y = p.y + q.y;
+    r
+}
+
+fn V scale(V p, f64 k) {
+    p.x = p.x * k;
+    p.y = p.y * k;
+    p
+}
+
 fn P pick(bool b, P x, P y) {
-    if b { return x; }
+    if (b)
+        return x;
     y
 }
+
 fn Big fill(i64 n) {
     Big b;
     isize i = 0;
-    while i < 5 { b.v[i] = n * (i as i64 + 1); i += 1; }
+    while i < 5 {
+        b.v[i] = n * (i as i64 + 1);
+        i += 1;
+    }
     b.tag = n as u8;
     b
 }
+
 fn i64 total(Big b) {
     i64 s = b.tag as i64;
     isize i = 0;
-    while i < 5 { s += b.v[i]; i += 1; }
+    while i < 5 {
+        s += b.v[i];
+        i += 1;
+    }
     s
 }
+
 // recursive, never inlined
 fn Big deep(Big b, i64 d) {
-    if d == 0 { return b; }
+    if (d == 0)
+        return b;
     b.v[0] += 1;
     deep(b, d - 1)
 }
-fn Tiny rot(Tiny t) { Tiny r; r.a = t.b; r.b = t.c; r.c = t.a; r }
+
+fn Tiny rot(Tiny t) {
+    Tiny r;
+    r.a = t.b;
+    r.b = t.c;
+    r.c = t.a;
+    r
+}
+
 fn i64 many(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, Tiny t, V v, Big k, f64 z) {
-    a + b + c + d + e + f + g + t.a as i64 * 10 + t.c as i64 * 100 + (v.x + v.y) as i64 * 1000 + total(k) * 10000 + z as i64
+    a + b + c + d + e + f + g + t.a as i64 * 10 + t.c as i64 * 100 + (v.x + v.y) as i64 * 1000 +
+        total(k) * 10000 + z as i64
 }
 
 fn main() {
@@ -52,7 +99,8 @@ fn main() {
     y.b = 8.5;
     P r = pick(true, x, y);
     P s = pick(false, x, y);
-    printf("%d\n", r.a as i64 * 100 + (r.b * 100.0) as i64 + s.a as i64 * 10000 + (s.b * 10.0) as i64 * 1000000);
+    printf("%d\n", r.a as i64 * 100 + (r.b * 100.0) as i64 + s.a as i64 * 10000 +
+        (s.b * 10.0) as i64 * 1000000);
     Big f = fill(3);
     printf("%d\n", total(f) + total(fill(1)) * 1000);
     Big g = deep(f, 4);

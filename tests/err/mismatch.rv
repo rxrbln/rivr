@@ -1,3 +1,9 @@
 // error: mismatched types
-fn i32 f(i32 a) { return a; }
-fn main() { const i64 x = 5; f(x); }
+fn i32 f(i32 a) {
+    return a;
+}
+
+fn main() {
+    const i64 x = 5;
+    f(x);
+}

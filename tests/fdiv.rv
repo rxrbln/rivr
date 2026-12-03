@@ -5,17 +5,30 @@
 // word division
 import lib.testing;
 
-fn u64 b64(f64 x) { if x != x { 0x7ff8000000000000 } else { bitcast(x) } }
-fn u32 b32(f32 x) { if x != x { 0x7fc00000 } else { bitcast(x) } }
-fn f64 f64of(u64 u) { bitcast(u) }
+fn u64 b64(f64 x) {
+    if x != x { 0x7ff8000000000000 } else { bitcast(x) }
+}
+
+fn u32 b32(f32 x) {
+    if x != x { 0x7fc00000 } else { bitcast(x) }
+}
+
+fn f64 f64of(u64 u) {
+    bitcast(u)
+}
+
 u64 h = 0;
-fn mix(u64 v) { h = h * 31 + v; }
+
+fn mix(u64 v) {
+    h = h * 31 + v;
+}
 
 // a double of a biased exponent in [lo, hi], random significand and sign
 fn f64 gen(*Rand r, u64 lo, u64 hi) {
     u64 e = lo + (r.next() >> 8) % (hi - lo + 1);
     f64of(r.next() & 0x800fffffffffffff | e << 52)
 }
+
 fn check(f64 a, f64 b) {
     mix(b64(a / b));
     mix(b64(sqrt(a)));
@@ -27,10 +40,21 @@ fn check(f64 a, f64 b) {
 
 fn main() {
     [12]f64 s;
-    s[0] = 0.0; s[1] = -0.0; s[2] = f64of(0x7ff0000000000000); s[3] = f64of(0xfff0000000000000);
-    s[4] = f64of(0x7ff8000000000000); s[5] = f64of(1); s[6] = f64of(0x000fffffffffffff);
-    s[7] = f64of(0x0010000000000000); s[8] = f64of(0x7fefffffffffffff); s[9] = 1.0; s[10] = -3.0; s[11] = 0.1;
-    for (isize i = 0; i < 12; i += 1) { for (isize j = 0; j < 12; j += 1) { check(s[i], s[j]); } }
+    s[0] = 0.0;
+    s[1] = -0.0;
+    s[2] = f64of(0x7ff0000000000000);
+    s[3] = f64of(0xfff0000000000000);
+    s[4] = f64of(0x7ff8000000000000);
+    s[5] = f64of(1);
+    s[6] = f64of(0x000fffffffffffff);
+    s[7] = f64of(0x0010000000000000);
+    s[8] = f64of(0x7fefffffffffffff);
+    s[9] = 1.0;
+    s[10] = -3.0;
+    s[11] = 0.1;
+    for (isize i = 0; i < 12; i += 1)
+        for (isize j = 0; j < 12; j += 1)
+            check(s[i], s[j]);
     printf("%d\n", h as i64);
     Rand r(0x9e3779b97f4a7c15);
     h = 0;
@@ -46,10 +70,12 @@ fn main() {
     for (isize n = 0; n < 2000; n += 1) {
         u32 p = r.next() as u32;
         u32 q = (r.next() >> (r.next() % 32)) as u32;
-        if q == 0 { q = 7; }
+        if (q == 0)
+            q = 7;
         i32 sp = p as i32;
         i32 sq = q as i32;
-        if sq == -1 { sq = 3; }
+        if (sq == -1)
+            sq = 3;
         mix((p / q) as u64 + (p % q) as u64 * 3);
         mix((sp / sq) as u64 + (sp % sq) as u64 * 5);
     }
@@ -64,7 +90,8 @@ fn main() {
         f64 k = ((r.next() >> 54) * 2 + 1) as f64;
         f64 b = gen(&r, 1000, 1100);
         f64 a = k * b * s1 * s2;
-        if (r.next() & 1) == 1 { a = 0.0 - a; }
+        if ((r.next() & 1) == 1)
+            a = 0.0 - a;
         mix(b64(a / b));
         f64 d = gen(&r, 900, 970);
         f64 c = k / d * s1 * s2;

@@ -9,10 +9,12 @@ fn i64 fwd() {
     *px += 1;
     return x + *px;
 }
+
 fn i64 bytes() {
     [4]u8 b;
     b[0] = 200;
     b[1] = b[0] + 100;
     return b[1] as i64 + b[0] as i64 - 200;
 }
+
 fn i64 main() return fwd() + bytes() - 9;

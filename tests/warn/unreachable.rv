@@ -2,12 +2,16 @@
 // warning: code will never be executed
 // warning: code will never be executed
 fn i64 f(i64 x) {
-    if (x > 0) return 1; else return 2;
+    if (x > 0)
+        return 1;
+    else
+        return 2;
     return 3;
 }
+
 fn main() {
     i64 i = 0;
-    while (i < 3) {
+    while i < 3 {
         i += 1;
         continue;
         i += 2;

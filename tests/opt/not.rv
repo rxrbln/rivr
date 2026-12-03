@@ -1,7 +1,9 @@
 // exit: 12
 // ir-not: xor
 fn i64 m(i64 a, i64 b) {
-    if (!(a < b)) return 1;
+    if (!(a < b))
+        return 1;
     return 2;
 }
+
 fn i64 main() return m(3, 2) * 10 + m(2, 3);

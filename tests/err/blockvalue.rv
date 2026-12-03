@@ -4,20 +4,39 @@
 // error: expression never produces a value
 // error: mismatched types: expected 'i64', found 'bool'
 // error: void value used
-fn i64 noelse(bool b) { if b { 1 } }
+fn i64 noelse(bool b) {
+    if b { 1 }
+}
+
 fn i64 types(bool b, u32 x, i64 y) {
     const auto z = if b { x } else { y };
     z as i64
 }
+
 fn i64 semi() {
-    const i64 x = { 5; };
+    const i64 x = {
+        5;
+    };
     x
 }
+
 fn i64 never(bool b) {
-    const i64 v = if b { return 1; } else { return 2; };
+    const i64 v = if b {
+        return 1;
+    } else {
+        return 2;
+    };
     v
 }
-fn i64 result() { true }
+
+fn i64 result() {
+    true
+}
+
 fn nothing() {}
-fn i64 usevoid() { nothing() }
+
+fn i64 usevoid() {
+    nothing()
+}
+
 fn main() {}
