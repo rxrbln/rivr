@@ -85,6 +85,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   operator.
 - Array types are `[N]T`, prefix like pointers (`*T`), nested ones in
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.
+- Flag enums: `flags enum u8 Fmt { Left = 1, Zero = 2 }` allow `|`, `&`, `^`,
+  `~` among values of the same enum (the result is that enum) and a value as
+  a condition (non-zero); plain enums stay strict (no arithmetic or bits).
 - Struct literals are C designated initializers, the type from the context:
   `Sink out = { .fd = 1, .cap = 256 };`, positional `Pair<i64> p = { 1, 2 };`,
   omitted fields zero; constant ones initialize globals.
