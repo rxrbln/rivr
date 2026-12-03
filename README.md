@@ -2899,7 +2899,9 @@ make                  # builds build/rivr
 make test             # compiles tests/*.rv for every target, runs them under qemu
 make test-all         # also -O0 in every mode, -O1 and -O3 for the programs (releases)
 make cross            # rivr for arm64, rv64, ppc64be, ia64, arm, mips64, i386 (static): make test runs their JIT under qemu
+TARGETS="x86-64 arm64 rv64 ppc" make test   # the targets a change tests
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
+JOBS=4 make test       # at most 4 test jobs at once (default: all; JOBS=1 one after another)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o prog
@@ -2914,6 +2916,22 @@ make ulp              # the math library's errors in ulps against the host's lib
 make bench            # SHA-256 against C and OpenSSL, Dhrystone and the kernels against gcc and tcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
+
+`tests/run.sh` runs each mode of each target and level (plain with the
+error, warning and debug tests, `base`, `soft`, `pic`, `cpu`, `ext`, `obj`,
+`shared`, `jit`, the further levels) and the target-independent `ir`,
+`sched` and `format` checks as jobs of their own, `JOBS` at once (default:
+all); a job is the script itself in a session of its own (`setsid`, no
+terminal; an interrupt ends every job with all its processes), it writes
+to `tmp/tests/TARGETLEVEL` (its file names carry the mode) and its lines
+to a log of its own. A target's lines print together, in the
+sequential order, when its last job ends, then a `total: N passed, M
+failed` line; the exit status is nonzero if anything failed. `JOBS=1` runs
+the jobs one after another and prints as they go. A `REMOTE` target's
+modes stay one job, as its machine runs one program at a time. On the
+16-core host, the four targets of a change take about 1.5 minutes instead
+of 8 one after another; with ia64 about 7, its JIT under qemu (rivr built
+for IA-64 compiling every program) the longest job.
 
 Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
 every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,

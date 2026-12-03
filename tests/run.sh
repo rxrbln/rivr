@@ -2,8 +2,8 @@
 # rivr - test runner: compiles tests/*.rv for each target and optimization
 # level and runs them natively or under qemu user mode emulation; also
 # linked at a high image base, without target features (generic expansion),
-# as objects linked by ld.lld, and in-process
-# with --jit on the host target
+# as objects linked by ld.lld, and in-process with --jit on the host target;
+# the modes of every target run as parallel jobs (JOBS)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 
@@ -17,7 +17,6 @@ if [ -n "$ALL" ]; then
 	LEVELS=${LEVELS-"-O1 -O3"}
 fi
 OPTS=${OPTS:-"-O2"}
-total_fail=0
 
 # every "// KIND: text" line of a test must match one reported diagnostic
 # of that kind, in order, and no other diagnostics of that kind may appear
@@ -363,336 +362,325 @@ run_batch() {
 	done
 }
 
-# REMOTE=user@host runs its target's programs on that machine instead of qemu
-# or the host (EXTS: the extensions it has for the ext mode)
-[ -n "$REMOTE" ] && { export REMOTE; REMOTE_M=$(tests/remote.sh -m) || exit 1; }
+# a summary line, counted in the totals
+summary() {
+	echo "$1: $pass passed, $fail failed"
+	total_pass=$((total_pass+pass)) total_fail=$((total_fail+fail))
+}
 
-# the freestanding avr programs run through tests/avrrun.cc (the exit code
-# from USART1)
-case " $TARGETS " in *" avr "*)
-	[ build/avrrun -nt tests/avrrun.cc ] || ${CXX:-g++} -O2 -Wall -o build/avrrun tests/avrrun.cc || exit 1 ;;
-esac
+# the parts of a target's run at one level, each a job of its own: plain
+# (with the error, warning and debug tests), base, soft, pic, cpu, ext,
+# obj, shared, jit; level: the programs at a further level
+part_plain() {
+	pass=0 fail=0
+	MODE=
+	run_all
 
-for TARGET in $TARGETS; do
-	RUN=$(runner $TARGET)
-	case $RUN in -) how=" (compile only)" ;; tests/narrow.sh) how=" (narrow mode)" ;; *) how= ;; esac
+	for t in tests/err/*.rv; do
+		[ -e "$t" ] || continue
+		n=err-$(basename $t .rv)
+		# "// not-on: TARGET ..." leaves it out there
+		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
+		flags=$(sed -n 's,^// flags: *,,p' $t)
+		# "// runtime" compiles it with the runtime (tests/lib/std.rv)
+		rt=
+		grep -q "^// runtime$" $t && rt="tests/lib/sys/$TARGET.rv tests/lib/std.rv"
+		if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
+			echo "FAIL $TARGET $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
+		fi
+		if ! expect_diags $t error $OUT/$n.cerr; then
+			echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		pass=$((pass+1))
+	done
+
+	for t in tests/warn/*.rv; do
+		[ -e "$t" ] || continue
+		n=warn-$(basename $t .rv)
+		flags=$(sed -n 's,^// flags: *,,p' $t)
+		if ! $RIVR --target $TARGET $OPT $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
+			echo "FAIL $TARGET $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		if ! expect_diags $t warning $OUT/$n.cerr; then
+			echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
+		fi
+		pass=$((pass+1))
+	done
+
+	# debug info: valid DWARF everywhere, the same code as without -g,
+	# a source level backtrace with variables natively
+	if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
+		if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	fi
+	if [ -x $OUT/debug ] && command -v llvm-objcopy > /dev/null; then
+		$RIVR --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/nodebug
+		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
+		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
+		if cmp -s $OUT/debug.text $OUT/nodebug.text; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT debug (-g changes the code)"; fail=$((fail+1))
+		fi
+	fi
+	if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
+		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
+		# outer's x was in a caller saved register, it must not show inner's value
+		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:9" $OUT/debug.gdb \
+			&& grep -q "#2 .* main .*debug.rv:13" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
+			&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	fi
+	summary "$TARGET $OPT$how"
+}
+
+# (avr's code starts at the reset vector)
+part_base() {
+	[ $TARGET = avr ] && return
+	pass=0 fail=0
+	MODE=base
+	run_all
+	summary "$TARGET $OPT base $(high_base $TARGET)$how"
+}
+
+# every target feature replaced by the generic expansion
+part_soft() {
+	pass=0 fail=0
+	MODE=soft
+	run_all
+	summary "$TARGET $OPT soft$how"
+}
+
+# position-independent code where it is a mode of its own (--pic)
+part_pic() {
+	has_pic $TARGET || return
+	pass=0 fail=0
+	MODE=pic
+	run_all
+	summary "$TARGET $OPT pic$how"
+}
+
+# scheduled for each CPU model (-O0 schedules nothing)
+part_cpu() {
+	[ "$OPT" = -O0 ] && return
+	for var in $(cpu_models $TARGET); do
+		pass=0 fail=0
+		MODE=cpu-${var%%/*} cpu=${var#*/}
+		[ -n "$cpu" ] && export QEMU_CPU=$cpu
+		run_all
+		cpu=$(qemu_cpu $TARGET)
+		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
+		summary "$TARGET $OPT cpu ${MODE#cpu-}$how"
+	done
+}
+
+# with all optional ISA extensions (qemu's default CPUs have them)
+part_ext() {
+	has_ext $TARGET || return
+	pass=0 fail=0
+	MODE=ext
+	cpu=$(qemu_cpu_ext $TARGET)
+	[ -n "$cpu" ] && export QEMU_CPU=$cpu
+	run_all
 	cpu=$(qemu_cpu $TARGET)
 	if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
-	for OPT in $OPTS; do
-		OUT=tmp/tests/$TARGET$OPT
-		rm -rf $OUT
-		mkdir -p $OUT
-		pass=0 fail=0
-		MODE=
-		run_all
-
-		for t in tests/err/*.rv; do
-			[ -e "$t" ] || continue
-			n=err-$(basename $t .rv)
-			# "// not-on: TARGET ..." leaves it out there
-			case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
-			flags=$(sed -n 's,^// flags: *,,p' $t)
-			# "// runtime" compiles it with the runtime (tests/lib/std.rv)
-			rt=
-			grep -q "^// runtime$" $t && rt="tests/lib/sys/$TARGET.rv tests/lib/std.rv"
-			if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
-				echo "FAIL $TARGET $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
-			fi
-			if ! expect_diags $t error $OUT/$n.cerr; then
-				echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
-			fi
-			pass=$((pass+1))
+	k=0 exts0=$EXTS
+	# the CPU models need qemu
+	[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do
+		k=$((k+1))
+		EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
+		# a CPU model needs qemu, also for the host
+		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
+		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87)
+		for vt in vector vsearch utf8 opt/neon; do
+			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
+		[ -n "$cpu" ] && unset QEMU_CPU
+		RUN=$run0 EXTS=$exts0
+	done
+	summary "$TARGET $OPT ext"
+}
 
-		for t in tests/warn/*.rv; do
-			[ -e "$t" ] || continue
-			n=warn-$(basename $t .rv)
-			flags=$(sed -n 's,^// flags: *,,p' $t)
-			if ! $RIVR --target $TARGET $OPT $flags $t -o $OUT/$n 2> $OUT/$n.cerr; then
-				echo "FAIL $TARGET $OPT $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
-			fi
-			if ! expect_diags $t warning $OUT/$n.cerr; then
-				echo "FAIL $TARGET $OPT $n (diagnostics)"; sed 's/^/  /' $OUT/$n.cerr; fail=$((fail+1)); continue
-			fi
-			pass=$((pass+1))
-		done
-
-		# debug info: valid DWARF everywhere, the same code as without -g,
-		# a source level backtrace with variables natively
-		if [ -x $OUT/debug ] && command -v llvm-dwarfdump > /dev/null; then
-			if llvm-dwarfdump --verify $OUT/debug > $OUT/debug.verify 2>&1; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT debug (dwarf)"; tail -5 $OUT/debug.verify | sed 's/^/  /'; fail=$((fail+1))
-			fi
-		fi
-		if [ -x $OUT/debug ] && command -v llvm-objcopy > /dev/null; then
-			$RIVR --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/nodebug
-			llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
-			llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
-			if cmp -s $OUT/debug.text $OUT/nodebug.text; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT debug (-g changes the code)"; fail=$((fail+1))
-			fi
-		fi
-		if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
-			gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
-			# outer's x was in a caller saved register, it must not show inner's value
-			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:9" $OUT/debug.gdb \
-				&& grep -q "#2 .* main .*debug.rv:13" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
-				&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
-			fi
-		fi
-
-		echo "$TARGET $OPT$how: $pass passed, $fail failed"
-		total_fail=$((total_fail+fail))
-
-		# (avr's code starts at the reset vector)
-		if [ $TARGET != avr ]; then
-			pass=0 fail=0
-			MODE=base
-			run_all
-			echo "$TARGET $OPT base $(high_base $TARGET)$how: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		fi
-
-		# every target feature replaced by the generic expansion
-		pass=0 fail=0
-		MODE=soft
-		run_all
-		echo "$TARGET $OPT soft$how: $pass passed, $fail failed"
-		total_fail=$((total_fail+fail))
-
-		# position-independent code where it is a mode of its own (--pic)
-		if has_pic $TARGET; then
-			pass=0 fail=0
-			MODE=pic
-			run_all
-			echo "$TARGET $OPT pic$how: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		fi
-
-		# scheduled for each CPU model (-O0 schedules nothing)
-		[ "$OPT" = -O0 ] || for var in $(cpu_models $TARGET); do
-			pass=0 fail=0
-			MODE=cpu-${var%%/*} cpu=${var#*/}
-			[ -n "$cpu" ] && export QEMU_CPU=$cpu
-			run_all
-			cpu=$(qemu_cpu $TARGET)
-			if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
-			echo "$TARGET $OPT cpu ${MODE#cpu-}$how: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		done
-
-		# with all optional ISA extensions (qemu's default CPUs have them)
-		if has_ext $TARGET; then
-			pass=0 fail=0
-			MODE=ext
-			cpu=$(qemu_cpu_ext $TARGET)
-			[ -n "$cpu" ] && export QEMU_CPU=$cpu
-			run_all
-			cpu=$(qemu_cpu $TARGET)
-			if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
-			k=0
-			# the CPU models need qemu
-			[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do
-				k=$((k+1))
-				EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
-				# a CPU model needs qemu, also for the host
-				if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
-				# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87)
-				for vt in vector vsearch utf8 opt/neon; do
-					if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
-				done
-				[ -n "$cpu" ] && unset QEMU_CPU
-				RUN=$run0 EXTS=
-			done
-			echo "$TARGET $OPT ext: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		fi
-
-		# relocatable objects: the programs through ld.lld, C calling a rivr
-		# library on every target, gcc and libc natively, and debug info
-		old=$(obj_ld $TARGET)
-		if [ -n "$old" ] && command -v ${old%% *} > /dev/null; then
-			pass=0 fail=0
-			MODE=obj
-			run_all
-			occ=$(obj_cc $TARGET)
-			if command -v ${occ%% *} > /dev/null; then
-				if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
-						-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
-					&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
-					&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
-					if [ "$RUN" = batch ]; then
-						tests/$TARGET/batch.sh $OUT check > $OUT/batch-check.log 2>&1
-						code=$(cat $OUT/check.code 2> /dev/null || echo missing)
-					elif [ "$RUN" = - ]; then
-						code=0
-					else
-						$RUN $OUT/check
-						code=$?
-					fi
-					if [ $code = 0 ]; then pass=$((pass+1)); else
-						echo "FAIL $TARGET $OPT obj C ABI check $code"; fail=$((fail+1))
-					fi
-				else
-					echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
-				fi
-			fi
-			if [ -z "$RUN" ] && command -v cc > /dev/null; then
-				$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
-					&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
-				if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
-				fi
-			fi
-			$RIVR -c -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
-				&& $(obj_ld $TARGET) -static -o $OUT/debug-obj $OUT/debug-obj.o
-			if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
-			fi
-			if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
-				ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
-				gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
-				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
-					&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
-				fi
-			fi
-			echo "$TARGET $OPT obj$how: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		fi
-
-		# shared objects: C programs linked with a rivr library (as PIE too)
-		# and loading it by dlopen, natively or under qemu with the target's
-		# C library, else linked by ld.lld only; no text relocations, the
-		# same code with -g, valid DWARF, gdb in the library on the host
-		if $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
-			pass=0 fail=0 lonly=
-			if [ -s $OUT/shared.cerr ]; then
-				echo "FAIL $TARGET $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
-			fi
-			# readelf of binutils knows every target's relocations (llvm-readelf not all)
-			re=readelf; command -v $re > /dev/null || re=llvm-readelf
-			$re -W -h -l -d -r --dyn-syms $OUT/libshared.so > $OUT/shared.dyn 2>&1
-			if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q "TEXTREL\|[Ww]arning\|[Ee]rror" $OUT/shared.dyn \
-				&& { grep -q "REL[A]*COUNT" $OUT/shared.dyn || shared_nocount $TARGET; } && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
-			fi
-			mkdir -p $OUT/g
-			$RIVR --target $TARGET $OPT -g -shared tests/shared/lib.rv -o $OUT/g/libshared.so
-			llvm-objcopy -O binary -j .text $OUT/libshared.so $OUT/shared.text
-			llvm-objcopy -O binary -j .text $OUT/g/libshared.so $OUT/shared-g.text
-			if cmp -s $OUT/shared.text $OUT/shared-g.text && llvm-dwarfdump --verify $OUT/g/libshared.so > $OUT/shared.verify 2>&1; then
-				pass=$((pass+1))
+# relocatable objects: the programs through ld.lld, C calling a rivr
+# library on every target, gcc and libc natively, and debug info
+part_obj() {
+	old=$(obj_ld $TARGET)
+	[ -n "$old" ] && command -v ${old%% *} > /dev/null || return
+	pass=0 fail=0
+	MODE=obj
+	run_all
+	occ=$(obj_cc $TARGET)
+	if command -v ${occ%% *} > /dev/null; then
+		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
+				-c tests/obj/check.c -o $OUT/check.o 2> $OUT/check.cerr \
+			&& $RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/lib.o 2>> $OUT/check.cerr \
+			&& $(obj_ld $TARGET) -static -o $OUT/check $OUT/check.o $OUT/lib.o 2>> $OUT/check.cerr; then
+			if [ "$RUN" = batch ]; then
+				tests/$TARGET/batch.sh $OUT check > $OUT/batch-check.log 2>&1
+				code=$(cat $OUT/check.code 2> /dev/null || echo missing)
+			elif [ "$RUN" = - ]; then
+				code=0
 			else
-				echo "FAIL $TARGET $OPT shared (-g: code or DWARF)"; tail -3 $OUT/shared.verify | sed 's/^/  /'; fail=$((fail+1))
+				$RUN $OUT/check
+				code=$?
 			fi
-			scc=$(shared_cc $TARGET) root=$(shared_root $TARGET) srun=
-			[ -n "$root" ] && srun="$RUN -L $root"
-			case $RUN in tests/*|-|batch) scc= ;; esac
-			if [ -n "$scc" ] && command -v ${scc%% *} > /dev/null && { [ -z "$root" ] || [ -d "$root" ]; }; then
-				for v in main pie dl; do
-					case $v in
-					main) $scc -O2 -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
-					pie) $scc -O2 -fPIE -pie -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
-					dl) $scc -O2 -DDL -o $OUT/shared-$v tests/shared/main.c -ldl ;;
-					esac > $OUT/shared-$v.lerr 2>&1
-					if ! [ -x $OUT/shared-$v ]; then
-						echo "FAIL $TARGET $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
-					fi
-					$srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
-					if cmp -s $OUT/shared-$v.out tests/shared/main.expect; then pass=$((pass+1)); else
-						echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
-					fi
-				done
-			elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
-				&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then
-				lonly=" (linked only)" scc=
-				if $(obj_cc $TARGET) -O2 -ffreestanding $(shared_cflags $TARGET) -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
-					&& $sld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
-					pass=$((pass+1))
-				else
-					echo "FAIL $TARGET $OPT shared (link)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
-				fi
+			if [ $code = 0 ]; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT obj C ABI check $code"; fail=$((fail+1))
 			fi
-			if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
-				$scc -g -o $OUT/g/shared-main tests/shared/main.c -L$OUT/g -lshared -Wl,-rpath,$PWD/$OUT/g
-				gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:34" -ex run -ex bt -ex "print counter" \
-					$OUT/g/shared-main > $OUT/shared.gdb 2>&1
-				if grep -q "#0  bump (v=5) .*lib.rv:34" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
-					&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT shared debug (gdb)"; grep "^#\|^\\$" $OUT/shared.gdb | sed 's/^/  /'; fail=$((fail+1))
-				fi
-			fi
-			echo "$TARGET $OPT shared$lonly: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		elif grep -q "freestanding, its ABI has no dynamic loader" $OUT/shared.cerr; then
+		else
+			echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
+		fi
+	fi
+	if [ -z "$RUN" ] && command -v cc > /dev/null; then
+		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
+			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
+		if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	fi
+	$RIVR -c -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
+		&& $(obj_ld $TARGET) -static -o $OUT/debug-obj $OUT/debug-obj.o
+	if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
+		echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
+	fi
+	if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
+		ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
+		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
+		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
+			&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	fi
+	summary "$TARGET $OPT obj$how"
+}
+
+# shared objects: C programs linked with a rivr library (as PIE too)
+# and loading it by dlopen, natively or under qemu with the target's
+# C library, else linked by ld.lld only; no text relocations, the
+# same code with -g, valid DWARF, gdb in the library on the host
+part_shared() {
+	if ! $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
+		if grep -q "freestanding, its ABI has no dynamic loader" $OUT/shared.cerr; then
 			echo "$TARGET $OPT shared: not supported (freestanding, no dynamic loader)"
 		else
 			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; total_fail=$((total_fail+1))
 		fi
-
-		# the JIT runs on the host only
-		if [ -z "$RUN" ] && [ "$($RIVR --host-target)" = "$TARGET" ]; then
-			pass=0 fail=0
-			MODE=jit
-			run_all
-			if command -v gdb > /dev/null; then
-				gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
-					--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
-					> $OUT/jit-debug.gdb 2>&1
-				if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
-					&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
-					echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
-				fi
+		return
+	fi
+	pass=0 fail=0 lonly=
+	if [ -s $OUT/shared.cerr ]; then
+		echo "FAIL $TARGET $OPT shared (unexpected diagnostics)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
+	fi
+	# readelf of binutils knows every target's relocations (llvm-readelf not all)
+	re=readelf; command -v $re > /dev/null || re=llvm-readelf
+	$re -W -h -l -d -r --dyn-syms $OUT/libshared.so > $OUT/shared.dyn 2>&1
+	if grep -q "DYN (Shared object" $OUT/shared.dyn && ! grep -q "TEXTREL\|[Ww]arning\|[Ee]rror" $OUT/shared.dyn \
+		&& { grep -q "REL[A]*COUNT" $OUT/shared.dyn || shared_nocount $TARGET; } && grep -q "$(shared_relative $TARGET)" $OUT/shared.dyn; then pass=$((pass+1)); else
+		echo "FAIL $TARGET $OPT shared (dynamic section, relocations)"; grep "Type:\|TEXTREL\|COUNT" $OUT/shared.dyn | sed 's/^/  /'; fail=$((fail+1))
+	fi
+	mkdir -p $OUT/g
+	$RIVR --target $TARGET $OPT -g -shared tests/shared/lib.rv -o $OUT/g/libshared.so
+	llvm-objcopy -O binary -j .text $OUT/libshared.so $OUT/shared.text
+	llvm-objcopy -O binary -j .text $OUT/g/libshared.so $OUT/shared-g.text
+	if cmp -s $OUT/shared.text $OUT/shared-g.text && llvm-dwarfdump --verify $OUT/g/libshared.so > $OUT/shared.verify 2>&1; then
+		pass=$((pass+1))
+	else
+		echo "FAIL $TARGET $OPT shared (-g: code or DWARF)"; tail -3 $OUT/shared.verify | sed 's/^/  /'; fail=$((fail+1))
+	fi
+	scc=$(shared_cc $TARGET) root=$(shared_root $TARGET) srun=
+	[ -n "$root" ] && srun="$RUN -L $root"
+	case $RUN in tests/*|-|batch) scc= ;; esac
+	if [ -n "$scc" ] && command -v ${scc%% *} > /dev/null && { [ -z "$root" ] || [ -d "$root" ]; }; then
+		for v in main pie dl; do
+			case $v in
+			main) $scc -O2 -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
+			pie) $scc -O2 -fPIE -pie -o $OUT/shared-$v tests/shared/main.c -L$OUT -lshared -Wl,-rpath,$PWD/$OUT ;;
+			dl) $scc -O2 -DDL -o $OUT/shared-$v tests/shared/main.c -ldl ;;
+			esac > $OUT/shared-$v.lerr 2>&1
+			if ! [ -x $OUT/shared-$v ]; then
+				echo "FAIL $TARGET $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
 			fi
-			echo "$TARGET $OPT jit: $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
-		# the JIT of another target: rivr built for it (make cross), in qemu
-		elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
-			pass=0 fail=0
-			cpu=$(qemu_cpu_host $TARGET)
-			MODE=jit JITRIVR="$RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
-			run_all
-			JITRIVR=
-			echo "$TARGET $OPT jit (qemu): $pass passed, $fail failed"
-			total_fail=$((total_fail+fail))
+			$srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
+			if cmp -s $OUT/shared-$v.out tests/shared/main.expect; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
+			fi
+		done
+	elif sld=$(shared_ld $TARGET) && [ -n "$sld" ] && command -v ${sld%% *} > /dev/null \
+		&& scc=$(obj_cc $TARGET) && [ -n "$scc" ] && command -v ${scc%% *} > /dev/null; then
+		lonly=" (linked only)" scc=
+		if $(obj_cc $TARGET) -O2 -ffreestanding $(shared_cflags $TARGET) -c tests/shared/link.c -o $OUT/shared-link.o 2> $OUT/shared-link.err \
+			&& $sld -e use -o $OUT/shared-link $OUT/shared-link.o $OUT/libshared.so 2>> $OUT/shared-link.err; then
+			pass=$((pass+1))
+		else
+			echo "FAIL $TARGET $OPT shared (link)"; head -5 $OUT/shared-link.err | sed 's/^/  /'; fail=$((fail+1))
 		fi
-	done
-	for OPT in $LEVELS; do
-		OUT=tmp/tests/$TARGET$OPT
-		rm -rf $OUT
-		mkdir -p $OUT
-		pass=0 fail=0
-		MODE=
+	fi
+	if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
+		$scc -g -o $OUT/g/shared-main tests/shared/main.c -L$OUT/g -lshared -Wl,-rpath,$PWD/$OUT/g
+		gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:34" -ex run -ex bt -ex "print counter" \
+			$OUT/g/shared-main > $OUT/shared.gdb 2>&1
+		if grep -q "#0  bump (v=5) .*lib.rv:34" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
+			&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT shared debug (gdb)"; grep "^#\|^\\$" $OUT/shared.gdb | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	fi
+	summary "$TARGET $OPT shared$lonly"
+}
+
+# the JIT runs on the host; the JIT of another target: rivr built for it
+# (make cross), in qemu
+part_jit() {
+	pass=0 fail=0
+	MODE=jit
+	if [ -z "$RUN" ] && [ "$($RIVR --host-target)" = "$TARGET" ]; then
 		run_all
-		echo "$TARGET $OPT$how: $pass passed, $fail failed"
-		total_fail=$((total_fail+fail))
-	done
-done
+		if command -v gdb > /dev/null; then
+			gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
+				--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
+				> $OUT/jit-debug.gdb 2>&1
+			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
+				&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+			fi
+		fi
+		summary "$TARGET $OPT jit"
+	elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
+		cpu=$(qemu_cpu_host $TARGET)
+		JITRIVR="$RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
+		run_all
+		JITRIVR=
+		summary "$TARGET $OPT jit (qemu)"
+	fi
+}
+
+part_level() {
+	pass=0 fail=0
+	MODE=
+	run_all
+	summary "$TARGET $OPT$how"
+}
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
 # or the target of "// ir-target: T" for a target feature, with the options
 # of "// ir-flags:")
-OUT=tmp/tests/ir
-rm -rf $OUT
-mkdir -p $OUT
-pass=0 fail=0
-for t in tests/opt/*.rv; do
-	[ -e "$t" ] || continue
-	n=$(basename $t .rv)
-	it=$(sed -n 's,^// ir-target: *,,p' $t)
-	it=${it:-rv64}
-	$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
-	# only the test's own functions, the runtime is not checked
-	awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
-		/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
-	if expect_ir $t $OUT/$n.own > $OUT/$n.why; then pass=$((pass+1)); else
-		echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.why; fail=$((fail+1))
-	fi
-done
-echo "ir -O2: $pass passed, $fail failed"
-total_fail=$((total_fail+fail))
+part_ir() {
+	OUT=tmp/tests/ir
+	pass=0 fail=0
+	for t in tests/opt/*.rv; do
+		[ -e "$t" ] || continue
+		n=$(basename $t .rv)
+		it=$(sed -n 's,^// ir-target: *,,p' $t)
+		it=${it:-rv64}
+		$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
+		# only the test's own functions, the runtime is not checked
+		awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
+			/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
+		if expect_ir $t $OUT/$n.own > $OUT/$n.why; then pass=$((pass+1)); else
+			echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.why; fail=$((fail+1))
+		fi
+	done
+	summary "ir -O2"
+}
 
 # the list scheduler (tests/sched): function k's instructions (-S) in the
 # order of "// plain: a b ..." without --cpu, of "// order:" for the model
@@ -701,39 +689,156 @@ in_order() {
 	awk -v seq="$2" '/^k:/ { f = 1; next } /^[^\t.]/ { f = 0 } f { n++; if (!($1 in at)) at[$1] = n }
 		END { k = split(seq, s, " "); for (i = 1; i <= k; i++) if (!(s[i] in at) || (i > 1 && at[s[i]] <= at[s[i-1]])) exit 1 }' $1
 }
-OUT=tmp/tests/sched
-rm -rf $OUT
-mkdir -p $OUT
-pass=0 fail=0
-for t in tests/sched/*.rv; do
-	[ -e "$t" ] || continue
-	n=$(basename $t .rv)
-	set -- $(sed -n 's,^// sched: *,,p' $t)
-	if $RIVR --target $1 -O2 -c -S $t -o $OUT/$n.o > $OUT/$n.plain && in_order $OUT/$n.plain "$(sed -n 's,^// plain: *,,p' $t)" &&
-		$RIVR --target $1 -O2 -c -S --cpu $2 --sched-stats $t -o $OUT/$n.o > $OUT/$n.s 2> $OUT/$n.stats &&
-		in_order $OUT/$n.s "$(sed -n 's,^// order: *,,p' $t)" && grep -qx "k: $(sed -n 's,^// cycles: *,,p' $t) cycles" $OUT/$n.stats; then
-		pass=$((pass+1))
-	else
-		echo "FAIL sched $n"; grep -h "^k:" $OUT/$n.stats 2> /dev/null | sed 's/^/  /'; fail=$((fail+1))
-	fi
-done
-echo "sched: $pass passed, $fail failed"
-total_fail=$((total_fail+fail))
+part_sched() {
+	OUT=tmp/tests/sched
+	pass=0 fail=0
+	for t in tests/sched/*.rv; do
+		[ -e "$t" ] || continue
+		n=$(basename $t .rv)
+		set -- $(sed -n 's,^// sched: *,,p' $t)
+		if $RIVR --target $1 -O2 -c -S $t -o $OUT/$n.o > $OUT/$n.plain && in_order $OUT/$n.plain "$(sed -n 's,^// plain: *,,p' $t)" &&
+			$RIVR --target $1 -O2 -c -S --cpu $2 --sched-stats $t -o $OUT/$n.o > $OUT/$n.s 2> $OUT/$n.stats &&
+			in_order $OUT/$n.s "$(sed -n 's,^// order: *,,p' $t)" && grep -qx "k: $(sed -n 's,^// cycles: *,,p' $t) cycles" $OUT/$n.stats; then
+			pass=$((pass+1))
+		else
+			echo "FAIL sched $n"; grep -h "^k:" $OUT/$n.stats 2> /dev/null | sed 's/^/  /'; fail=$((fail+1))
+		fi
+	done
+	summary "sched"
+}
 
 # the sources in the layout of STYLE.md (rivr --format); the tests/err
 # files with syntax errors are left out (they cannot be formatted);
 # tests/format.in formatted is tests/format.expect, which stays as it is
-OUT=tmp/tests/format
-rm -rf $OUT
-mkdir -p $OUT
-$RIVR --format --check $(find tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
-$RIVR --format tests/format.in > $OUT/format.out 2>> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
-	echo tests/format.in >> $OUT/differ
-$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
-if [ -s $OUT/differ ] || grep ": error: " $OUT/err | grep -qv "^tests/err/"; then
-	echo "FAIL format"; sed 's/^/  /' $OUT/differ; grep ": error: " $OUT/err | grep -v "^tests/err/" | sed 's/^/  /'
-	total_fail=$((total_fail+1))
-else
-	echo "format: $(find tests -name "*.rv" | wc -l) files checked"
+part_format() {
+	OUT=tmp/tests/format
+	$RIVR --format --check $(find tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
+	$RIVR --format tests/format.in > $OUT/format.out 2>> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
+		echo tests/format.in >> $OUT/differ
+	$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
+	if [ -s $OUT/differ ] || grep ": error: " $OUT/err | grep -qv "^tests/err/"; then
+		echo "FAIL format"; sed 's/^/  /' $OUT/differ; grep ": error: " $OUT/err | grep -v "^tests/err/" | sed 's/^/  /'
+		total_fail=$((total_fail+1))
+	else
+		echo "format: $(find tests -name "*.rv" | wc -l) files checked"
+	fi
+}
+
+# one job: TARGET/STEP+STEP..., a step OPT:PART; the target "-" for the
+# target-independent parts
+run_job() {
+	TARGET=${1%%/*}
+	steps=$(printf "%s\n" "${1#*/}" | tr + ' ')
+	if [ "$TARGET" != - ]; then
+		RUN=$(runner $TARGET)
+		case $RUN in -) how=" (compile only)" ;; tests/narrow.sh) how=" (narrow mode)" ;; *) how= ;; esac
+	fi
+	for s in $steps; do
+		OPT=${s%%:*} OUT=tmp/tests/$TARGET$OPT
+		cpu=$(qemu_cpu $TARGET)
+		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
+		part_${s#*:}
+	done
+}
+
+# a job of a parallel run
+if [ -n "$RIVR_JOB" ]; then
+	total_pass=0 total_fail=0
+	run_job $RIVR_JOB
+	echo "$total_pass $total_fail" > $RIVR_RES
+	exit
 fi
+
+# REMOTE=user@host runs its target's programs on that machine instead of qemu
+# or the host (EXTS: the extensions it has for the ext mode)
+[ -n "$REMOTE" ] && { REMOTE_M=$(tests/remote.sh -m) || exit 1; export REMOTE REMOTE_M; }
+
+# the freestanding avr programs run through tests/avrrun.cc (the exit code
+# from USART1)
+case " $TARGETS " in *" avr "*)
+	[ build/avrrun -nt tests/avrrun.cc ] || ${CXX:-g++} -O2 -Wall -o build/avrrun tests/avrrun.cc || exit 1 ;;
+esac
+
+# the jobs in the order of the sequential run; a remote target's in one job,
+# its machine runs one program at a time
+jobs=
+for TARGET in $TARGETS; do
+	steps=
+	for OPT in $OPTS; do
+		rm -rf tmp/tests/$TARGET$OPT
+		mkdir -p tmp/tests/$TARGET$OPT
+		for p in plain base soft pic cpu ext obj shared jit; do steps="$steps${steps:++}$OPT:$p"; done
+	done
+	for OPT in $LEVELS; do
+		rm -rf tmp/tests/$TARGET$OPT
+		mkdir -p tmp/tests/$TARGET$OPT
+		steps="$steps${steps:++}$OPT:level"
+	done
+	if [ "$(runner $TARGET)" = tests/remote.sh ]; then
+		jobs="$jobs $TARGET/$steps"
+	else
+		for s in $(printf "%s\n" "$steps" | tr + ' '); do jobs="$jobs $TARGET/$s"; done
+	fi
+done
+for p in ir sched format; do
+	rm -rf tmp/tests/$p
+	mkdir -p tmp/tests/$p
+	jobs="$jobs -/:$p"
+done
+total_pass=0 total_fail=0
+
+# JOBS jobs at once (default: all), each target's lines printed together
+# when its last job ends; JOBS=1 runs them one after another as they print
+set -- $jobs
+JOBS=${JOBS:-$#}
+if [ "$JOBS" -le 1 ]; then
+	for j; do run_job $j; done
+else
+	D=tmp/tests/jobs
+	rm -rf $D
+	mkdir -p $D
+	# the jobs report their end by their number on a FIFO
+	mkfifo $D/done && exec 3<> $D/done || exit 1
+	# a job is this script in a session of its own (no terminal), its wrapper
+	# ends it with all its processes and reports its end
+	trap 'k=0; while [ $k -lt $started ]; do k=$((k+1)); eval p=\$pid$k; [ -n "$p" ] && kill $p; done 2> /dev/null; wait; exit 130' INT TERM HUP
+	started=0 running=0 ended=0
+	while [ $ended -lt $# ]; do
+		while [ $running -lt $JOBS ] && [ $started -lt $# ]; do
+			started=$((started+1))
+			eval j=\${$started}
+			( trap 'kill -TERM -$! 2> /dev/null; exit 1' INT TERM HUP
+				RIVR_JOB=$j RIVR_RES=$D/$started.res setsid -w tests/${0##*/} > $D/$started.log 2>&1 < /dev/null 3>&- &
+				wait $!; echo $started >&3 ) &
+			eval pid$started=$!
+			running=$((running+1))
+		done
+		read -r k <&3
+		eval pid$k=
+		running=$((running-1)) ended=$((ended+1))
+		# a target's lines when all its jobs ended, in their order
+		eval j=\${$k}
+		g=${j%%/*} all=
+		i=0
+		for j; do
+			i=$((i+1))
+			[ "${j%%/*}" = "$g" ] || continue
+			[ $i -le $started ] && eval "[ -z \"\$pid$i\" ]" || { all=; break; }
+			all="$all $i"
+		done
+		for i in $all; do
+			cat $D/$i.log
+			if [ -f $D/$i.res ]; then
+				read -r p f < $D/$i.res
+				total_pass=$((total_pass+p)) total_fail=$((total_fail+f))
+			else
+				eval j=\${$i}
+				echo "FAIL job $j (aborted)"; total_fail=$((total_fail+1))
+			fi
+		done
+	done
+	exec 3<&-
+	rm -rf $D
+fi
+echo "total: $total_pass passed, $total_fail failed"
 [ $total_fail = 0 ]
