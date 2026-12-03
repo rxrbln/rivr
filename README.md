@@ -1026,7 +1026,16 @@ Working end to end on all targets:
   level, one target-independent pass replaces the rest. Rotates become
   shifts with counts below the width, and byte swaps become shifts and masks. A
   misaligned access becomes byte accesses, with a byte swap folded into
-  their order. A multiplication by a constant with up to four signed
+  their order (a signed load's top byte signed). Misaligned are the
+  combined accesses and, on targets without misaligned access, every
+  integer access whose address is provably not a multiple of its size:
+  its known low bits (a global's or stack slot's alignment through
+  additions, subtractions, products, shifts and masks with constants, as
+  the trailing bits of LLVM's `computeKnownBits` for `getKnownAlignment`)
+  are not zero, like `*(&m.b[1] as *u32)` of a byte array in an aligned
+  global (`tests/globaladdr.rv`, `tests/opt/misalign.rv`). Accesses
+  through pointers of unknown origin stay assumed aligned, as in C;
+  volatile and float accesses are kept. A multiplication by a constant with up to four signed
   powers of two becomes shifts and adds (also with multiplication, up to
   the target's `mulDigits`, or the CPU model's; a signed digit at the word
   width or above is 0 and dropped; the binary digits where they are no

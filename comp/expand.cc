@@ -96,12 +96,14 @@ struct Expander {
 
   // a wide access as bytes, in target order or reversed
   bool firstHigh(bool reversed) const { return M.bigEndian != reversed; }
-  Inst* loadBytes(Inst* addr, u32 bytes, bool reversed) {
+  // sign: the top byte extends its sign
+  Inst* loadBytes(Inst* addr, u32 bytes, bool reversed, bool sign = false) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
       Inst* b = raw(Op::Load, at(addr, j), nullptr);
       b->size = 1;
       u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
+      b->sign = sign && sh == 8 * (bytes - 1);
       b = w(Op::Shl, b, k(sh));
       v = v ? w(Op::Or, v, b) : b;
     }
@@ -117,6 +119,41 @@ struct Expander {
   }
 
   static bool misaligned(Inst* m) { return (m->op == Op::Load || m->op == Op::Store) && m->aux == 1; }
+  // the known low bits of x: x mod 2^n == v, n returned (the trailing bits
+  // of LLVM's computeKnownBits, as for its getKnownAlignment)
+  u32 knownLow(Inst* x, u64& v, u32 depth = 6) {
+    auto tz = [](u64 a) { return a ? (u32)__builtin_ctzll(a) : 64u; };
+    v = 0;
+    if (x->op == Op::Const)
+      v = (u64)x->imm;
+    if (x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global)
+      return x->op == Op::Const ? 64 : tz(x->op == Op::Slot ? f->slots[(u32)x->imm].align : M.globals[(u32)x->imm].align) & 63;
+    Inst* c = x->args.n == 2 && x->args[1]->op == Op::Const ? x->args[1] : nullptr;
+    bool add = x->op == Op::Add || x->op == Op::Sub;
+    if (!depth || !(add || (c && (x->op == Op::Mul || x->op == Op::And || (x->op == Op::Shl && (u64)c->imm < W)))))
+      return 0;
+    u64 a, b;
+    u32 n = knownLow(x->args[0], a, depth - 1), m;
+    if (add) {
+      m = knownLow(x->args[1], b, depth - 1);
+      v = x->op == Op::Add ? a + b : a - b;
+      return n < m ? n : m;
+    }
+    u64 k = x->op == Op::Shl ? 1ull << c->imm : (u64)c->imm;
+    if (x->op == Op::And) {
+      v = a & k;
+      return n > tz(k) ? n : tz(k);
+    }
+    v = a * k;
+    return n + tz(k) < 64 ? n + tz(k) : 64;
+  }
+  // an integer access whose known address bits are not a multiple of its size
+  bool provablyMisaligned(Inst* m) {
+    u64 v;
+    u32 n = knownLow(m->args[0], v);
+    bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
+    return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & mask(n));
+  }
   static Inst* onlyUser(Inst* i) {
     Inst* x = nullptr;
     for (Inst* u : i->users) {
@@ -500,7 +537,7 @@ struct Expander {
     case Op::Load:
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;
-      return loadBytes(a, i->size, false);
+      return loadBytes(a, i->size, false, i->sign);
     case Op::Mul: {
       if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd))
         return nullptr;
@@ -576,6 +613,11 @@ struct Expander {
 
   void run() {
     Vec<Inst*> dead;
+    if (!has(FT_MISALIGNED))
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if ((i->op == Op::Load || i->op == Op::Store) && !i->dead && provablyMisaligned(i))
+            i->aux = 1;
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
