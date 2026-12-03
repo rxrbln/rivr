@@ -66,7 +66,7 @@ fn scheck32(i32 n, i32 d) {
     i32 q = n / d;
     i32 r = n % d;
     if (q as i64 * d as i64 + r as i64 != n as i64 || uabs(r as i64) >= uabs(d as i64) ||
-        (r != 0 && (r < 0) != (n < 0)))
+            (r != 0 && (r < 0) != (n < 0)))
         bad += 1;
     mix(q as u64);
     mix(r as u64);

@@ -702,7 +702,7 @@ pub fn f64 pow(f64 x, f64 y) {
     if (hx == 0x3ff00000 && lx == 0)
         return 1.0;
     if (ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 ||
-        (iy == 0x7ff00000 && ly != 0))
+            (iy == 0x7ff00000 && ly != 0))
         return x + y;
     // yisint: 0 y is no integer, 1 an odd one, 2 an even one (x < 0 only)
     i32 yisint = 0;

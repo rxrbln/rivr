@@ -186,7 +186,7 @@ fn i64 main() {
             k3(&x32[oa], &x32[oa + ob / 2 + v], &x32[oc + 72], n / 2);
             three_ref(&y32[oa], &y32[oa + ob / 2 + v], &y32[oc + 72], n / 2, one);
             if (ks(&x32[0], &x32[ob / 2 + 1], n / 2) != sums_ref(&y32[0], &y32[ob / 2 + 1], n / 2,
-                one))
+                    one))
                 bad += 1;
             u8 key = (n * 37 + 5) as u8;
             if (kf(&x8[0], &x8[ob], key, n) != find_ref(&y8[0], &y8[ob], key, n, one))

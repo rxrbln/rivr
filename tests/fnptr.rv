@@ -52,7 +52,7 @@ fn V twist(V v, f64 k) {
 }
 
 fn f64 nine(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f, f64 g, f64 h, f64 i, i64 j, i64 k, i64 l,
-    i64 m, i64 n, i64 o, i64 p) {
+        i64 m, i64 n, i64 o, i64 p) {
     a + i * 10.0 + (j + p * 100) as f64 * 1000.0
 }
 

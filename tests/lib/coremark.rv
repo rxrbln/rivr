@@ -480,7 +480,7 @@ fn *ListHead core_list_undo_remove(*ListHead item_removed, *ListHead item_modifi
 }
 
 fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **ListHead memblock,
-    **ListData datablock, *ListHead memblock_end, *ListData datablock_end) {
+        **ListData datablock, *ListHead memblock_end, *ListData datablock_end) {
     if (&(*memblock)[1] >= memblock_end)
         return null;
     if (&(*datablock)[1] >= datablock_end)
@@ -497,7 +497,7 @@ fn *ListHead core_list_insert_new(*ListHead insert_point, *ListData info, **List
 
 // sort in place without recursion
 fn *ListHead core_list_mergesort(*ListHead list, fn i32(*ListData, *ListData, *CoreResults) cmp,
-    *CoreResults res) {
+        *CoreResults res) {
     i32 insize = 1;
     while true {
         *ListHead p = list;

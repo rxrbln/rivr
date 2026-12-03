@@ -235,15 +235,15 @@ fn main() {
         u64 q = pow2(m);
         u64 y = x & 0xffff_ffff;
         if (set32(x as u32, m as u32) != rset(y, q) as u32 ||
-            clr32(x as u32, m as u32) != rclr(y, q) as u32)
+                clr32(x as u32, m as u32) != rclr(y, q) as u32)
             bad += 1;
         if (inv32(x as u32, m as u32) != rinv(y, q) as u32 ||
-            ext32(x as u32, m as u32) != rbit(y, q) as u32)
+                ext32(x as u32, m as u32) != rbit(y, q) as u32)
             bad += 1;
         if (tst32(x as u32, m as u32) != (rbit(y, q) == 1))
             bad += 1;
         if (seti(x as i32, m as i32) != rset(y, q) as u32 as i32 ||
-            clri(x as i32, m as i32) != rclr(y, q) as u32 as i32)
+                clri(x as i32, m as i32) != rclr(y, q) as u32 as i32)
             bad += 1;
         if (invi(x as i32, m as i32) != rinv(y, q) as u32 as i32)
             bad += 1;
@@ -251,7 +251,7 @@ fn main() {
         if (exti(x as i32, m as i32) != rbit(y, q) as i32)
             bad += 1;
         if (k0(x) != kref(x, 0 * u) || k11(x) != kref(x, 11 * u) || k12(x) != kref(x, 12 * u) ||
-            k31(x) != kref(x, 31 * u))
+                k31(x) != kref(x, 31 * u))
             bad += 1;
         if (k32(x) != kref(x, 32 * u) || k40(x) != kref(x, 40 * u) || k63(x) != kref(x, 63 * u))
             bad += 1;
@@ -260,12 +260,12 @@ fn main() {
         // i32 results as u64 are sign extended
         u64 sy = x as i32 as i64 as u64;
         if (k20i(x as i32) != mix(mix(mix(mix(mix(0, rset(sy, p20)), rclr(sy, p20)), rinv(sy, p20)),
-            rbit(y, p20)), rbit(y, p20)))
+                rbit(y, p20)), rbit(y, p20)))
             bad += 1;
         u64 s31 = rset(y, p31) as u32 as i32 as i64 as u64;
         u64 i31 = rinv(y, p31) as u32 as i32 as i64 as u64;
         if (k31i(x as i32) != mix(mix(mix(mix(mix(0, s31), rclr(y, p31)), i31), rbit(y, p31)),
-            rbit(y, p31)))
+                rbit(y, p31)))
             bad += 1;
         h = mix(h, consts(x));
     }
