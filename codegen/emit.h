@@ -50,9 +50,9 @@ struct Emitter {
   virtual u32 funcAlign() { return 4; }
   virtual u32 codeAlign() { return 4; }  // what instructions need
   virtual u8 padByte() { return 0; }
-  // loop heads (blocks a later block branches back to) start at a multiple
-  // of loopAlign() when that takes at most loopPad() bytes of nops(), which
-  // run once where the loop is entered by falling into it
+  // loop heads (a natural loop's first block in the layout) start at a
+  // multiple of loopAlign() when that takes at most loopPad() bytes of
+  // nops(), which run once where the loop is entered by falling into it
   virtual u32 loopAlign() { return 0; }
   // an innermost loop of at most loopLine() bytes that would cross a
   // multiple of it starts at the next one (fetch lines; 0: none)

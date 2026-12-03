@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 // Branches to a block of only a jump go to its target, such blocks nobody
 // reaches any more are dropped, then jumps to the following block (past
@@ -95,18 +96,59 @@ void Emitter::run() {
                                     : loopAlign(),
       ll = f.size ? 0 : loopLine();
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
-  // a loop's last block: the latest block branching back to its head
+  // loop heads: the first block with code of a natural loop (the blocks
+  // reaching a back edge to a dominating header, Muchnick 1997, 7.4), where
+  // its iterations restart; not a cold block laid out later jumping back. A
+  // loop's last block: the latest of its blocks branching back to its head
   Vec<u32> last;
   last.resize(nb);
   last.fill(0);
-  if (la || ll)
+  if (la || ll) {
+    Vec<i32> idom;
+    blockDominators(f, idom);
+    Vec<Vec<u32>> preds;
+    preds.resize(nb);
     for (u32 b = 0; b < nb; b++)
-      for (MInst& m : f.blocks[b].insts)
-        if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym <= b) {
-          head[m.sym] = 1;
-          if (b > last[m.sym])
-            last[m.sym] = b;
-        }
+      for (u32 s : f.blocks[b].succs)
+        preds[s].push(b);
+    Vec<u32> mark, body, work;
+    mark.resize(nb);
+    mark.fill(nb);
+    for (u32 h = 0; h < nb; h++) {
+      work.clear();
+      for (u32 p : preds[h])
+        if (blockDominates(idom, h, p))
+          work.push(p);
+      if (!work.n)
+        continue;
+      body.clear();
+      body.push(h);
+      mark[h] = h;
+      while (work.n) {
+        u32 b = work.back();
+        work.pop();
+        if (mark[b] == h)
+          continue;
+        mark[b] = h;
+        body.push(b);
+        for (u32 p : preds[b])
+          if (mark[p] != h && idom[p] >= 0)
+            work.push(p);
+      }
+      u32 top = nb;
+      for (u32 b : body)
+        for (MInst& m : f.blocks[b].insts)
+          if (!(m.flags & MF_DBG) && b < top)
+            top = b;
+      for (u32 b : body)
+        for (MInst& m : f.blocks[b].insts)
+          if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == top) {
+            head[top] = 1;
+            if (b > last[top])
+              last[top] = b;
+          }
+    }
+  }
   // innermost loops (no other head within) of at most a line that would
   // cross one start at the next (the loop's size from the previous layout)
   Vec<u8> inner;
