@@ -36,6 +36,18 @@ fn i64 sum(*S p) {
         p.h as i64 + p.i + p.j as i64
 }
 
+// the n bytes of v in little-endian order: loads and stores of words give the
+// same output in either byte order
+fn u64 le(u64 v, isize n) {
+    u16 probe = 1;
+    if (*(&probe as *u8) == 1)
+        return v;
+    u64 r = 0;
+    for (isize k = 0; k < n; k += 1)
+        r = r << 8 | v >> (8 * k) & 255;
+    r
+}
+
 fn main() {
     // one access between calls each
     printf("%d\n", s.a as i64);
@@ -87,14 +99,14 @@ fn main() {
     for (isize k = 0; k < 24; k += 1)
         m.b[k] = (k * 17 + 3) as u8;
     m.w = 0x0102030405060708;
-    printf("%x\n", *(&m.b[4] as *u64));
-    printf("%x\n", *(&m.b[1] as *u32));
-    printf("%x\n", *(&m.b[8] as *u64));
-    printf("%x\n", *(&m.b[3] as *u16));
-    *(&m.b[5] as *u64) = 0x1122334455667788;
-    printf("%x\n", *(&m.b[4] as *u64));
-    *(&m.b[2] as *u32) = 0xa1b2c3d4;
-    printf("%x %x\n", m.w, *(&m.b[0] as *u64));
+    printf("%x\n", le(*(&m.b[4] as *u64), 8));
+    printf("%x\n", le(*(&m.b[1] as *u32) as u64, 4));
+    printf("%x\n", le(*(&m.b[8] as *u64), 8));
+    printf("%x\n", le(*(&m.b[3] as *u16) as u64, 2));
+    *(&m.b[5] as *u64) = le(0x1122334455667788, 8);
+    printf("%x\n", le(*(&m.b[4] as *u64), 8));
+    *(&m.b[2] as *u32) = le(0xa1b2c3d4, 4) as u32;
+    printf("%x %x\n", m.w, le(*(&m.b[0] as *u64), 8));
     // large offsets, alone and next to small ones, and indexed accesses
     big[4999] = 77;
     printf("%d\n", big[4999] as i64);
