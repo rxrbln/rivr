@@ -1129,7 +1129,14 @@ Working end to end on all targets:
   787752 to 782084 bytes (-0.7%), RISC-V 64 624524 to 618268 (-1.0%),
   other targets unchanged; executed instructions under qemu (AArch64,
   RISC-V 64): Dhrystone -21%, -23%, Richards -7.3%, -9.5%, LINPACK
-  -2.1%, -0.3%, SciMark -1.6%, -1.2%, the others within 0.2%.
+  -2.1%, -0.3%, SciMark -1.6%, -1.2%, the others within 0.2%. A global
+  as the index register of an access counts too (two): `printf`'s store
+  pair at `outbuf + n` (`strh` with `n` as the base and `outbuf` as the
+  index, `strb` at the sum, `outbuf + n + 2` has no indexed form) built
+  `outbuf`'s address twice, once uncounted; counted, the stretch shares it
+  (AArch64 `printf("a=%d b=%d\n", x, x)` 284 to 276 bytes per call, the
+  test programs' `.text` 744284 to 741644 bytes; RISC-V has no indexed
+  accesses, other targets do not fold globals: unchanged).
 - Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
   tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
   decided as LLVM's `SelectionDAGISel::IsLegalToFold` and

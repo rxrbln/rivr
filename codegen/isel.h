@@ -216,6 +216,9 @@ struct ISel {
       Inst* x = i->args[j];
       if (mem && !j) {
         Addr r = address(x, i->size);
+        // an index register takes the whole address
+        if (r.index && r.index->op == Op::Global)
+          dataUse(r.index, 2);
         if (r.slot >= 0 || r.base->op != Op::Global)
           continue;
         bool scalar = (i->op == Op::Load || i->op == Op::Store) && !r.index;
