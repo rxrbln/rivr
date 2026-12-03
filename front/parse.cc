@@ -150,6 +150,7 @@ struct Parser {
   bool topFn = false;     // parsing the parameters of a top-level function
   bool variadic = false;  // an instance of a variadic generic
   Slice<TypeExpr*> packTys;
+  Sym symFlags = strtab.intern("flags");
   Sym packSym(u32 k) { return strtab.intern(std::string(S(pack)) + "." + std::to_string(k)); }
   // the pack's elements: in an instance one per element, else (only the
   // syntax is checked) the pack itself
@@ -1465,9 +1466,14 @@ struct Parser {
     }
   }
 
-  // enum [base] Name { Item [= value], ... }
+  // [flags] enum [base] Name { Item [= value], ... }; flags is no keyword
+  bool flagsEnum() { return is(T_IDENT) && cur().sym == symFlags && at(i + 1).k == T_ENUM; }
   EnumDecl* enumDecl() {
     EnumDecl* d = A.make<EnumDecl>();
+    if (flagsEnum()) {
+      d->flags = true;
+      i++;
+    }
     expect(T_ENUM);
     if (at(i + 1).k != T_LBRACE)
       d->base = type();
@@ -1493,7 +1499,7 @@ struct Parser {
 
   // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
   void skipToFn() {
-    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT))
+    while (!is(T_EOF) && !is(T_FN) && !is(T_INLINE) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT) && !flagsEnum())
       i++;
     panic = false;
   }
@@ -1558,7 +1564,7 @@ struct Parser {
       }
       // pub: exported and visible in all files
       bool pub = accept(T_PUB);
-      if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_FN) && !is(T_INLINE) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {
+      if (pub && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !flagsEnum() && !is(T_FN) && !is(T_INLINE) && !is(T_CONST) && !is(T_AUTO) && !startsDecl()) {
         err(cur().loc, "'pub' must be followed by a function, type or global, found %s", desc(cur()));
         skipToFn();
         continue;
@@ -1572,7 +1578,7 @@ struct Parser {
           skipToFn();
         continue;
       }
-      if (is(T_ENUM)) {
+      if (is(T_ENUM) || flagsEnum()) {
         m.enums.push(enumDecl());
         m.enums.back()->pub = pub;
         if (panic)

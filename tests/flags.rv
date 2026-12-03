@@ -1,0 +1,67 @@
+// flags enums: combined, tested, cleared and complemented values, conditions,
+// compound assignments, 0 as the empty set, as to and from integers, a u64 base
+flags enum u8 Fmt { Left = 1, Zero = 2, Plus = 4, All = 7 }
+flags enum u64 Wide { Low = 1, Mid = 1 << 40, Top = 0x8000000000000000 }
+flags enum Perm { Read = 4, Write = 2, Exec = 1 }
+
+const Fmt both = Fmt.Left | Fmt.Plus;
+
+struct Spec {
+    Fmt f;
+    i64 width;
+}
+
+fn *u8 yes(bool b) return if b { "y" } else "n";
+
+fn i64 bits(Fmt f) return f as i64;
+
+fn Fmt toggle(Fmt f, Fmt m) return f ^ m;
+
+fn main() {
+    Fmt f = Fmt.Left | Fmt.Zero;
+    printf("%d %d %d\n", bits(f), bits(f & Fmt.Zero), bits(f & Fmt.Plus));
+    printf("%s%s\n", yes((f & Fmt.Plus) == 0), yes(f != 0));
+    if (f & Fmt.Left)
+        put("left ");
+    if (!(f & Fmt.Plus))
+        put("noplus ");
+    if (f & Fmt.Zero && !(f & Fmt.Plus))
+        put("zero ");
+    if (f & Fmt.Plus || f & Fmt.Left)
+        put("either");
+    putc('\n');
+
+    // clear, complement within the base type's width
+    f &= ~Fmt.Left;
+    printf("%d %d\n", bits(f), bits(~f));
+    f |= Fmt.Plus;
+    f ^= Fmt.Zero;
+    printf("%d %d %d\n", bits(f), bits(toggle(f, Fmt.All)), bits(both));
+    f = 0;
+    printf("%s %d\n", yes(f == 0), bits(Fmt.All & ~both));
+
+    // a loop on a flags condition
+    Fmt rest = Fmt.All;
+    i64 n = 0;
+    while rest {
+        rest &= ((rest as u8) - 1) as Fmt;
+        n += 1;
+    }
+    printf("%d\n", n);
+    i64 v = if Fmt.All & Fmt.Zero { 10 } else 20;
+    printf("%d\n", v);
+
+    // a field, from an integer
+    Spec s = { .width = 3 };
+    s.f |= (5 as u8) as Fmt;
+    printf("%d %s\n", bits(s.f), yes(s.f & Fmt.Plus == Fmt.Plus));
+
+    // 64 bits: the top bit and the complement
+    Wide w = Wide.Top | Wide.Low;
+    printf("%x %x\n", w as u64, (~w & ~Wide.Low) as u64);
+    printf("%s%s\n", yes((w & Wide.Mid) != 0), yes(w & Wide.Top == Wide.Top));
+
+    // a signed base: the complement keeps the sign
+    Perm p = Perm.Read | Perm.Exec;
+    printf("%d %d\n", p as i64, ~p as i64);
+}

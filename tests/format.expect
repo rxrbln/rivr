@@ -9,6 +9,7 @@ enum Dir {
 }
 
 enum Small { A, B }
+pub flags enum u8 Bits { Lo = 1, Hi = 2 }
 
 struct S {
     i64 a;  /* inline */

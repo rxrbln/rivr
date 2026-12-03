@@ -868,6 +868,26 @@ struct Sema {
     errorAt(l, "mismatched types: expected '%s', found '%s'", typeName(want), typeName(got));
     return false;
   }
+  static bool isFlags(Type* t) { return t->ed && t->ed->flags; }
+  static bool bitOp(Tok op) { return op == T_PIPE || op == T_AMP || op == T_CARET; }
+  // a condition: a bool, or a flags enum value as 'e != 0'
+  void cond(Expr* e) {
+    Type* t = value(e, types.tbool);
+    if (bad(t) || !isFlags(t)) {
+      same(e->loc, t, types.tbool);
+      return;
+    }
+    Expr *a = mkExpr(EK::Int, e->loc), *z = mkExpr(EK::Int, e->loc);
+    *a = *e;
+    z->ty = t;
+    *e = Expr();
+    e->k = EK::Binary;
+    e->op = T_NE;
+    e->loc = a->loc;
+    e->a = a;
+    e->b = z;
+    e->ty = types.tbool;
+  }
 
   // float literal of type t: the bit pattern of the correctly rounded value
   bool floatBits(std::string_view text, bool neg, Type* t, u64& out) {
@@ -929,8 +949,8 @@ struct Sema {
   Type* litType(Expr* e, Type* ex) {
     if (ex && ex->isFloat())
       return intToFloatLit(e, ex);
-    // untyped literals do not become enums
-    Type* t = ex && ex->isArith() ? ex : types.ti64;
+    // untyped literals do not become enums, but 0 is the empty set of a flags enum
+    Type* t = ex && (ex->isArith() || (isFlags(ex) && e->ival == 0)) ? ex : types.ti64;
     u64 v = e->ival;
     if (t->sign) {
       u64 lim = 1ull << (t->bits - 1);
@@ -1042,8 +1062,8 @@ struct Sema {
           return types.terr;
         }
         e->k = EK::Int;
-        e->neg = it.v < 0;
-        e->ival = it.v < 0 ? 0 - (u64)it.v : (u64)it.v;
+        e->neg = it.v < 0 && d->ty->sign;
+        e->ival = e->neg ? 0 - (u64)it.v : (u64)it.v;
         return d->ty;
       }
     errorAt(e->loc, "enum '%s' has no item '%s'", S(d->name), S(e->sym));
@@ -1078,6 +1098,8 @@ struct Sema {
     scopeBase = scope.n;
     Type* b = d->ty;
     i64 next = 0;
+    // a u64 base takes its values as u64, up to the top bit
+    bool wide = !b->sign && b->bits >= 64, uv = false;
     for (u32 k = 0; k < d->items.n; k++) {
       EnumItem& it = d->items[k];
       for (u32 j = 0; j < k; j++)
@@ -1085,7 +1107,7 @@ struct Sema {
           errorAt(it.loc, "duplicate item '%s'", S(it.name));
       if (it.value) {
         u32 mark = errorCount();
-        Type* vt = value(it.value, types.ti64);
+        Type* vt = value(it.value, wide ? types.tu64 : types.ti64);
         CVal c;
         cfail = false;
         if (!bad(vt) && (!vt->isInt() || !eval(it.value, c) || c.addr)) {
@@ -1094,12 +1116,13 @@ struct Sema {
         } else if (!bad(vt)) {
           fold(it.value, c);
           next = (i64)c.v;
+          uv = !vt->sign;
         }
       }
       it.v = next;
       it.done = true;
       bool fits = b->sign ? (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1))))
-                          : next >= 0 && (b->bits >= 64 || (u64)next >> b->bits == 0);
+                          : (next >= 0 || (wide && uv)) && (b->bits >= 64 || (u64)next >> b->bits == 0);
       if (!fits)
         errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
       next++;
@@ -2137,8 +2160,8 @@ struct Sema {
   Type* binary(Expr* e, Type* ex) {
     Tok op = e->op;
     if (op == T_ANDAND || op == T_OROR) {
-      same(e->a->loc, value(e->a, types.tbool), types.tbool);
-      same(e->b->loc, value(e->b, types.tbool), types.tbool);
+      cond(e->a);
+      cond(e->b);
       return types.tbool;
     }
     // rotates take their count modulo the width, any count is valid
@@ -2179,9 +2202,10 @@ struct Sema {
       return fail;
     }
     if (cmp) {
-      bool ok = ta->isNum() || ta->kind == Type::Ptr || ((ta->kind == Type::Bool || ta->kind == Type::Fn) && (op == T_EQ || op == T_NE));
+      bool eq = op == T_EQ || op == T_NE;
+      bool ok = (ta->isNum() && (eq || !isFlags(ta))) || ta->kind == Type::Ptr || ((ta->kind == Type::Bool || ta->kind == Type::Fn) && eq);
       if (!ok)
-        errorAt(e->loc, "cannot compare values of type '%s'", typeName(ta));
+        errorAt(e->loc, isFlags(ta) ? "values of flags enum '%s' have no order" : "cannot compare values of type '%s'", typeName(ta));
       checkTautology(e, ta);
       return types.tbool;
     }
@@ -2191,6 +2215,8 @@ struct Sema {
       errorAt(e->loc, "operator '%s' is not defined for '%s'", tokName(op), typeName(ta));
       return types.terr;
     }
+    if (isFlags(ta) && bitOp(op))
+      return ta;
     if (!ta->isArith()) {
       errorAt(e->loc, "arithmetic on non-integer type '%s'", typeName(ta));
       return types.terr;
@@ -2516,7 +2542,7 @@ struct Sema {
       break;
     case EK::Unary:
       if (e->op == T_BANG) {
-        same(e->a->loc, value(e->a, types.tbool), types.tbool);
+        cond(e->a);
         t = types.tbool;
       } else {
         t = value(e->a, ex);
@@ -2524,7 +2550,7 @@ struct Sema {
           break;
         if (t->isFloat() && e->op == T_MINUS)
           break;
-        if (!t->isArith()) {
+        if (!t->isArith() && !(isFlags(t) && e->op == T_TILDE)) {
           errorAt(e->loc, "'%s' needs an integer operand", tokName(e->op));
           t = types.terr;
         } else if (e->op == T_MINUS && !t->sign)
@@ -2824,7 +2850,7 @@ struct Sema {
       break;
     case SK::Block: t = block(s, true, ex); break;
     case SK::If: {
-      same(s->e->loc, value(s->e, types.tbool), types.tbool);
+      cond(s->e);
       if (!s->else_) {
         valueOf(s->then_, ex);
         errorAt(s->loc, "'if' used as a value needs an 'else'");
@@ -2954,7 +2980,7 @@ struct Sema {
         } else {
           same(s->e->loc, value(s->e, bad(lt) ? nullptr : lt), lt);
           bool fop = s->op == T_PLUS || s->op == T_MINUS || s->op == T_STAR || s->op == T_SLASH;
-          if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop))
+          if (s->op != T_EOF && !bad(lt) && !lt->isArith() && !(lt->isFloat() && fop) && !(isFlags(lt) && bitOp(s->op)))
             errorAt(s->loc, "compound assignment '%s=' on '%s'", tokName(s->op), typeName(lt));
           if (lt->isInt())
             checkDivisor(s->op, s->e);
@@ -2971,13 +2997,13 @@ struct Sema {
       }
       break;
     case SK::If:
-      same(s->e->loc, value(s->e, types.tbool), types.tbool);
+      cond(s->e);
       stmt(s->then_);
       if (s->else_)
         stmt(s->else_);
       break;
     case SK::While:
-      same(s->e->loc, value(s->e, types.tbool), types.tbool);
+      cond(s->e);
       loopBody(s, s->then_);
       break;
     case SK::Inline: loopBody(s, nullptr); break;

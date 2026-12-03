@@ -33,19 +33,25 @@ pub fn putc(u8 c) {
 // folds to a constant (-O2), else prints %!c; a missing argument %!c(MISSING),
 // an extra one %!(EXTRA).
 
-// a conversion: its character, flags, width, precision (-1: none), and
-// the '*' width (1) and precision (2) still to take from the arguments
-pub struct Spec {
-    u8 conv, flags, star;
-    isize width, prec;
+flags enum u8 Flag {
+    Left = 1,
+    Zero = 2,
+    Plus = 4,
+    Space = 8,
+    Neg = 16,     // a negative value's magnitude
+    Signed = 32,  // a signed value, two's complement
 }
 
-const u8 F_LEFT = 1;
-const u8 F_ZERO = 2;
-const u8 F_PLUS = 4;
-const u8 F_SPACE = 8;
-const u8 F_NEG = 16;     // a negative value's magnitude
-const u8 F_SIGNED = 32;  // a signed value, two's complement
+flags enum u8 Star { Width = 1, Prec = 2 }
+
+// a conversion: its character, flags, width, precision (-1: none), and
+// the '*' width and precision still to take from the arguments
+pub struct Spec {
+    u8 conv;
+    Flag flags;
+    Star star;
+    isize width, prec;
+}
 
 // printf's and fprintf's buffer, written at the end of each call; aligned,
 // so the stores of a literal format's text are
@@ -136,14 +142,14 @@ pub struct Sink {
     }
 
     // the padding of a field of len bytes (width w) before it, pre (a sign
-    // or 0x) first; zeros after pre for zero (numbers with F_ZERO); the
+    // or 0x) first; zeros after pre for zero (numbers with Flag.Zero); the
     // padding after it returned
-    fn isize lead(*u8 pre, isize np, isize len, u8 fl, isize w, bool zero) {
+    fn isize lead(*u8 pre, isize np, isize len, Flag fl, isize w, bool zero) {
         isize pad = w - len;
         if (pad < 0)
             pad = 0;
-        bool left = fl & F_LEFT != 0;
-        zero = zero && !left && fl & F_ZERO != 0;
+        bool left = fl & Flag.Left != 0;
+        zero = zero && !left && fl & Flag.Zero != 0;
         if (!left && !zero)
             fill(' ', pad);
         copy(pre, np, false);
@@ -152,8 +158,8 @@ pub struct Sink {
         if left { pad } else 0
     }
 
-    // v by conversion c: d i (F_SIGNED: v two's complement) u x X o c p
-    fn int_(u64 v, u8 c, u8 fl, isize w, isize p) {
+    // v by conversion c: d i (Flag.Signed: v two's complement) u x X o c p
+    fn int_(u64 v, u8 c, Flag fl, isize w, isize p) {
         [24]u8 t;
         [2]u8 pre;
         if c == 'c' {
@@ -163,9 +169,9 @@ pub struct Sink {
             return;
         }
 
-        if (c == 'd' || c == 'i') && fl & F_SIGNED != 0 && v >> 63 != 0 {
+        if (c == 'd' || c == 'i') && fl & Flag.Signed && v >> 63 != 0 {
             v = 0 - v;
-            fl |= F_NEG;
+            fl |= Flag.Neg;
         }
         isize np = if c == 'd' || c == 'i' { sign(&pre[0], fl) } else 0;
         u64 base = 10;
@@ -201,13 +207,13 @@ pub struct Sink {
         fill(' ', r);
     }
 
-    // a number's sign into pre: '-' (F_NEG), else '+' or ' ' by the flags
-    static fn isize sign(*u8 pre, u8 fl) {
-        pre[0] = if fl & F_NEG != 0 { '-' } else if fl & F_PLUS != 0 { '+' } else ' ';
-        if fl & (F_NEG | F_PLUS | F_SPACE) != 0 { 1 } else 0
+    // a number's sign into pre: '-' (Flag.Neg), else '+' or ' ' by the flags
+    static fn isize sign(*u8 pre, Flag fl) {
+        pre[0] = if fl & Flag.Neg { '-' } else if fl & Flag.Plus { '+' } else ' ';
+        if fl & (Flag.Neg | Flag.Plus | Flag.Space) { 1 } else 0
     }
 
-    fn str(*u8 a, u8 fl, isize w, isize p) {
+    fn str(*u8 a, Flag fl, isize w, isize p) {
         isize k = 0;
         while (a[k] != 0 && (p < 0 || k < p))
             k += 1;
@@ -218,12 +224,12 @@ pub struct Sink {
 
     // x by f e g (F E G): its decimal digits (for f the integer part and
     // the fraction scaled, for e and g the significant ones), laid out
-    fn float_(f64 x, u8 c, u8 fl, isize w, isize pr) {
+    fn float_(f64 x, u8 c, Flag fl, isize w, isize pr) {
         bool up = c == 'F' || c == 'E' || c == 'G';
         [2]u8 pre;
         u64 b = bitcast(x);
         if b >> 63 != 0 {
-            fl |= F_NEG;
+            fl |= Flag.Neg;
             x = -x;
         }
         isize np = sign(&pre[0], fl);
@@ -502,13 +508,13 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
             while true {
                 u8 x = f[k];
                 if (x == '-')
-                    sp.flags |= F_LEFT;
+                    sp.flags |= Flag.Left;
                 else if (x == '0')
-                    sp.flags |= F_ZERO;
+                    sp.flags |= Flag.Zero;
                 else if (x == '+')
-                    sp.flags |= F_PLUS;
+                    sp.flags |= Flag.Plus;
                 else if (x == ' ')
-                    sp.flags |= F_SPACE;
+                    sp.flags |= Flag.Space;
                 else
                     break;
                 k += 1;
@@ -517,7 +523,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
             sp.prec = -1;
             sp.star = 0;
             if f[k] == '*' {
-                sp.star = 1;
+                sp.star = Star.Width;
                 k += 1;
             }
             while f[k] >= '0' && f[k] <= '9' {
@@ -528,7 +534,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
                 k += 1;
                 sp.prec = 0;
                 if f[k] == '*' {
-                    sp.star |= 2;
+                    sp.star |= Star.Prec;
                     k += 1;
                 }
                 while f[k] >= '0' && f[k] <= '9' {
@@ -556,7 +562,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
             }
         }
 
-        if sp.star != 0 {
+        if sp.star {
             isize v = 0;
             inline switch a {
             case i8, i16, i32, i64, isize, u8, u16, u32, u64, usize:
@@ -564,11 +570,11 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
             default:
                 build_error(sp.conv, "printf: '*' takes an integer argument");
             }
-            if sp.star & 1 != 0 {
-                sp.star &= 2;
+            if sp.star & Star.Width {
+                sp.star &= Star.Prec;
                 sp.width = v;
                 if v < 0 {
-                    sp.flags |= F_LEFT;
+                    sp.flags |= Flag.Left;
                     sp.width = -v;
                 }
             } else {
@@ -586,7 +592,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
             if (c != 'd' && c != 'i' && sizeof(a) < 8)
                 v &= (1 << sizeof(a) * 8) - 1;
             if int_conv(c) {
-                s.int_(v, c, sp.flags | F_SIGNED, sp.width, sp.prec);
+                s.int_(v, c, sp.flags | Flag.Signed, sp.width, sp.prec);
             } else {
                 build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c");
                 s.bad(c);
