@@ -272,6 +272,7 @@ struct EnumDecl {
   Type* ty = nullptr;
   bool valued = false;  // items evaluated or in progress
   bool pub = false;
+  bool flags = false;  // flags enum: bit operations, a value as a condition
   EnumDecl* nextSame = nullptr;
 };
 

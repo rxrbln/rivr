@@ -5056,7 +5056,21 @@ fn i64 main() {
   convert with `as` to and from integers, with no arithmetic and no
   untyped literals in their place. The base type gives the size and the C
   calling convention. Debug information describes enumerators, so gdb
-  prints names.
+  prints names. A `u64` base takes its item values as `u64`, up to the
+  top bit.
+- **Flags enums:** `flags enum u8 Fmt { Left = 1, Zero = 2, Plus = 4, All
+  = 7 }` (`flags` is no keyword, only a word before `enum`) is an enum
+  whose values are sets: `|`, `&`, `^` between values of the same flags
+  enum and `~` give that enum (`~` within the base type's width), with
+  `|=`, `&=`, `^=`; a value is a condition (`if`, `while`, `&&`, `||`, `!`,
+  `if` as a value), true when not empty, as if written `f != 0`. The
+  untyped literal `0` is the empty set wherever a flags enum is expected
+  (`Fmt f = 0;`, `f & Fmt.Zero == 0`, an argument), the one literal a
+  flags enum takes; other values come from items, combinations and `as`.
+  Values compare with `==` and `!=`, not ordered; arithmetic, shifts and
+  rotates, mixing two enums and the bit operators on plain enums stay
+  errors. No new IR: the values are integers of the base type, so a flags
+  enum gives the code of the integer constants it replaces.
 - **Named constants:** a `const` scalar global is used as its value, not
   loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
   function value is called directly).

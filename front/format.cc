@@ -715,6 +715,7 @@ struct Fmt {
     bool prevMulti = false;
     for (u32 k = 0; t[k].k != T_EOF;) {
       u32 h = k + (t[k].k == T_PUB);
+      h += t[h].k == T_IDENT && t[h + 1].k == T_ENUM;  // flags enum
       Tok x = t[h].k;
       u32 e = headerEnd(k, x == T_STRUCT || x == T_UNION || x == T_ENUM), j = e;
       Node* b = t[e].fmt & FM_BODY ? body(j) : nullptr;

@@ -1,0 +1,39 @@
+// error: negative literal for unsigned type 'u64'
+// error: mismatched operand types 'Fmt' and 'Other'
+// error: arithmetic on non-integer type 'Fmt'
+// error: shift of non-integer 'Fmt'
+// error: values of flags enum 'Fmt' have no order
+// error: arithmetic on non-integer type 'Color'
+// error: '~' needs an integer operand
+// error: mismatched types: expected 'bool', found 'Color'
+// error: compound assignment '|=' on 'Color'
+// error: compound assignment '+=' on 'Fmt'
+// error: mismatched types: expected 'Fmt', found 'i64'
+// error: mismatched operand types 'Fmt' and 'i64'
+// error: mismatched types: expected 'Color', found 'i64'
+// error: mismatched types: expected 'bool', found 'Fmt'
+flags enum u8 Fmt { Left = 1, Zero = 2 }
+flags enum u8 Other { A = 1 }
+flags enum u64 Wide { Neg = -1, Top = 0xffffffffffffffff }
+enum Color { Red = 1, Green = 2 }
+
+fn bool truth(bool b) return b;
+
+fn main() {
+    Fmt a = Fmt.Left | Other.A;
+    Fmt b = Fmt.Left + Fmt.Zero;
+    Fmt c = Fmt.Left << 1;
+    bool d = Fmt.Left < Fmt.Zero;
+    Color e = Color.Red | Color.Green;
+    Color f = ~Color.Red;
+    if (Color.Red)
+        return;
+    Color g = Color.Red;
+    g |= Color.Green;
+    Fmt h = Fmt.Left;
+    h += Fmt.Zero;
+    Fmt i = 1;
+    bool j = h == 2;
+    Color k = 0;
+    bool l = truth(h);
+}
