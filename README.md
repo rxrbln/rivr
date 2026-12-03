@@ -354,14 +354,28 @@ Working end to end on all targets:
   pointer this way; debug markers of the pointer become unavailable, so
   `-g` keeps the code.
 - AArch64 fuses a word multiplication only a sum or difference uses into
-  `madd`/`msub` (remainders too), and starts loops (blocks a later block
-  branches back to) at a 32-byte boundary with up to 7 `nop`s, run once
-  where the loop is entered by falling into it. x86-64 moves an innermost
-  loop of at most 64 bytes that would cross a 64-byte line to the next one
-  (multi-byte `nop`s): LINPACK's rolled `daxpy` loop ran at half speed
-  on the Ryzen where its 36 bytes crossed a line (4598 instead of 8327
-  MFLOPS, identical code); aligning every loop instead cost the sparse
-  multiply 5%, whose short inner loops run the padding per row.
+  `madd`/`msub` (remainders too), and starts loops at a 32-byte boundary
+  with up to 7 `nop`s, run once where the loop is entered by falling into
+  it. x86-64 moves an innermost loop of at most 64 bytes that would cross
+  a 64-byte line to the next one (multi-byte `nop`s): LINPACK's rolled
+  `daxpy` loop ran at half speed on the Ryzen where its 36 bytes crossed a
+  line (4598 instead of 8327 MFLOPS, identical code); aligning every loop
+  instead cost the sparse multiply 5%, whose short inner loops run the
+  padding per row. A loop here is a natural loop (the blocks reaching a
+  back edge to a header that dominates it, Muchnick 1997, 7.4, on the
+  machine CFG), its head the first of its blocks in the layout, where the
+  iterations restart. Before, every target of a branch from a later block
+  counted, also joins that out-of-line blocks jump back to, as `printf`'s
+  cold `Sink.spill` call or a vector search's exit: AArch64 padded them
+  with up to 7 `nop`s each, on the hot path (`printf("x=%d\n", x)` 185
+  instead of 160 bytes per call), and x86-64 moved such a "loop" of up
+  to 64 bytes to the next line. The test programs' code (`.text` at
+  `-O2`, 129 programs) shrinks by 5.7% on AArch64 (789264 to 744284
+  bytes), 0.9% on x86-64 (847319 to 839645, only `Sink`'s functions and
+  `main`s change; with `--cpu bulldozer`'s 32-byte loop heads 6.3%,
+  924585 to 866408). The benchmark kernels' loops keep their alignment;
+  LINPACK's `daxpy_r` had three `nop` runs in its setup before its
+  loops, Sobel's outer loop ran three `nop`s per row after its inner loop.
 - Narrow induction increments: an extension from b bits of `p + 1`, `p`
   a b-bit value, is dropped where `p < n` for a b-bit `n`: a branch on it
   dominates the increment, or every value entering the phi `p` is below
@@ -1115,7 +1129,14 @@ Working end to end on all targets:
   787752 to 782084 bytes (-0.7%), RISC-V 64 624524 to 618268 (-1.0%),
   other targets unchanged; executed instructions under qemu (AArch64,
   RISC-V 64): Dhrystone -21%, -23%, Richards -7.3%, -9.5%, LINPACK
-  -2.1%, -0.3%, SciMark -1.6%, -1.2%, the others within 0.2%.
+  -2.1%, -0.3%, SciMark -1.6%, -1.2%, the others within 0.2%. A global
+  as the index register of an access counts too (two): `printf`'s store
+  pair at `outbuf + n` (`strh` with `n` as the base and `outbuf` as the
+  index, `strb` at the sum, `outbuf + n + 2` has no indexed form) built
+  `outbuf`'s address twice, once uncounted; counted, the stretch shares it
+  (AArch64 `printf("a=%d b=%d\n", x, x)` 284 to 276 bytes per call, the
+  test programs' `.text` 744284 to 741644 bytes; RISC-V has no indexed
+  accesses, other targets do not fold globals: unchanged).
 - Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
   tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
   decided as LLVM's `SelectionDAGISel::IsLegalToFold` and
