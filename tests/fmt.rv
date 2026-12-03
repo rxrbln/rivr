@@ -1,0 +1,153 @@
+// flags: tests/lib/std/str.rv tests/lib/std/fmt.rv
+// std.fmt: printf's formatting appended to a String: every conversion
+// against snprintf, repeated appends, growth across printf's 256 bytes and
+// far beyond, the empty format, zero bytes from %c, String's other
+// operations in between, and the 0 after the bytes after every call
+i64 bad = 0;
+
+// the 0 after the bytes, the capacity enough
+fn ok(*String s) {
+    if (s.c()[s.len()] != 0 || s.capacity() < s.len())
+        bad += 1;
+}
+
+// the bytes of s from `from` on equal snprintf's k bytes in b
+fn same(*String s, isize from, *u8 b, isize k) {
+    ok(s);
+    Str v = s.view();
+    Str t(b, k);
+    Str w = v.from(from);
+    if (!w.eq(t) || s.len() != from + k)
+        bad += 1;
+}
+
+fn conversions() {
+    [512]u8 b;
+    *u8 np = null;
+    String s("start:");
+    isize at = s.len();
+    isize k = snprintf(&b[0], 512, "%d %i %u %x %X %o %c|", -42, 17, 3000000000 as u32, 0xbeef,
+        0xbeef, 8, 'q');
+    fmt(&s, "%d %i %u %x %X %o %c|", -42, 17, 3000000000 as u32, 0xbeef, 0xbeef, 8, 'q');
+    same(&s, at, &b[0], k);
+
+    at = s.len();
+    k = snprintf(&b[0], 512, "[%-6s][%6s][%.2s][%p]", "ab", "cd", "efgh", np);
+    fmt(&s, "[%-6s][%6s][%.2s][%p]", "ab", "cd", "efgh", np);
+    same(&s, at, &b[0], k);
+
+    at = s.len();
+    k = snprintf(&b[0], 512, "%f %.3e %g %F %E %G %10.4f %-12.2e %+.5g", 3.25, 123456.789, 0.0001,
+        1.5, 2.5e-10, 1e300, -2.71828, 6.02e23, 1.0 / 3.0);
+    fmt(&s, "%f %.3e %g %F %E %G %10.4f %-12.2e %+.5g", 3.25, 123456.789, 0.0001, 1.5, 2.5e-10,
+        1e300, -2.71828, 6.02e23, 1.0 / 3.0);
+    same(&s, at, &b[0], k);
+
+    at = s.len();
+    k = snprintf(&b[0], 512, "%05d|%+d|% d|%-5d|%*d|%.*f|%%|%x", 42, 7, 9, 3, 6, 11, 2, 1.005,
+        -1 as i8);
+    fmt(&s, "%05d|%+d|% d|%-5d|%*d|%.*f|%%|%x", 42, 7, 9, 3, 6, 11, 2, 1.005, -1 as i8);
+    same(&s, at, &b[0], k);
+    print(s.c());
+}
+
+// the empty format adds nothing and an empty String allocates nothing
+fn empty() {
+    String e;
+    fmt(&e, "");
+    ok(&e);
+    printf("%d %d\n", e.len(), e.capacity());
+    String s("x");
+    fmt(&s, "");
+    fmt(&s, "%s", "");
+    ok(&s);
+    print(s.c());
+}
+
+// %c of 0 is a byte of the String, not its end
+fn zeros() {
+    String s;
+    fmt(&s, "a%cb%c", 0, 0);
+    ok(&s);
+    Str v = s.view();
+    printf("%d %d %d %d\n", s.len(), v.find_byte(0, 0), v.rfind_byte(0), strlen(s.c()));
+}
+
+// text and fields beyond printf's 256-byte buffer, appended in turn
+fn growth() {
+    String s;
+    String r;
+    [64]u8 b;
+    for (i64 i = 0; i < 2000; i += 1) {
+        fmt(&s, "%05d,", i);
+        isize k = snprintf(&b[0], 64, "%05d,", i);
+        r.append_bytes(&b[0], k);
+        ok(&s);
+    }
+    Str rv = r.view();
+    Str sv = s.view();
+    if (!sv.eq(rv))
+        bad += 1;
+    printf("%d\n", s.len());
+
+    // one call: a field of 1000, a long text, a string of 3000
+    String w;
+    w.append_c("q");
+    for (i32 i = 0; i < 3000; i += 1)
+        w.push((i % 26) as u8 + 'a');
+    String t;
+    fmt(&t,
+        "%1000d|..........................................................................................................................................................................................................................................................................................|%s|%-300s|",
+        5, w.c(), "end");
+    ok(&t);
+    Str tv = t.view();
+    printf("%d %d %d %d\n", t.len(), tv.find_byte('5', 0), tv.find(w.view(), 0),
+        tv.rfind_byte('d'));
+}
+
+// fmt after and before the String's other operations
+fn mixed() {
+    String s("hello");
+    fmt(&s, " %s %d", "world", 1);
+    Str sv = s.view();
+    s.insert(0, sv.slice(6, 11));
+    ok(&s);
+    print(s.c());
+    s.erase(0, 5);
+    s.upper();
+    fmt(&s, "|%x", 255);
+    ok(&s);
+    print(s.c());
+    Str a("L");
+    Str c("l");
+    s.replace(a, c);
+    fmt(&s, "|%c", 'Z');
+    ok(&s);
+    print(s.c());
+    s.clear();
+    fmt(&s, "%s=%g", "pi", 3.14159);
+    ok(&s);
+    print(s.c());
+    s.reserve(1000);
+    isize cap = s.capacity();
+    fmt(&s, "%500s", "x");
+    ok(&s);
+    if (s.capacity() != cap)
+        bad += 1;
+    printf("%d\n", s.len());
+    String u;
+    sv = s.view();
+    u.assign(sv.slice(0, 3));
+    fmt(&u, "%s", s.c());
+    ok(&u);
+    printf("%d\n", u.len());
+}
+
+fn main() {
+    conversions();
+    empty();
+    zeros();
+    growth();
+    mixed();
+    printf("bad %d\n", bad);
+}
