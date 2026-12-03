@@ -491,7 +491,7 @@ Working end to end on all targets:
 
   ```
   store16 outbuf, 0x3d78; store stdout.n, 2    ; "x=" (n = 0: no room check)
-  call Sink.int_ &stdout, a, 'd', F_SIGNED, 0, -1
+  call Sink.int_ &stdout, a, 'd', Flag.Signed, 0, -1
   store16 outbuf+n, 0x7920; store8 outbuf+n+2, '='  ; " y=" (if n + 3 <= 256, else a cold call)
   call Sink.float_ &stdout, b, 'f', 0, 0, 3
   store8 outbuf+n, '\n'
@@ -5070,7 +5070,9 @@ fn i64 main() {
   Values compare with `==` and `!=`, not ordered; arithmetic, shifts and
   rotates, mixing two enums and the bit operators on plain enums stay
   errors. No new IR: the values are integers of the base type, so a flags
-  enum gives the code of the integer constants it replaces.
+  enum gives the code of the integer constants it replaces (printf's
+  `Flag` and `Star` in `tests/lib/std.rv`: the same `.text` for every test
+  program, x86-64 and arm64, `-O2 -c`).
 - **Named constants:** a `const` scalar global is used as its value, not
   loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
   function value is called directly).

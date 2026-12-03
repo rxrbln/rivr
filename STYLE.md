@@ -94,6 +94,8 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 
 - A struct lists its fields first, then constructors, the destructor and
   the member functions.
+- A set of bits is a `flags enum` (printf's `Flag`), not integer
+  constants; a flags value as a condition needs no `!= 0`.
 
 ## Names
 
@@ -102,7 +104,7 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 - Structs, unions and enums and their values are capitalized words
   (`Sink`, `Str`, `ListHead`, `Dir.North`); generic type parameters are
   single capitals (`T`).
-- Constants are upper case with underscores (`OUTCAP`, `F_LEFT`,
+- Constants are upper case with underscores (`OUTCAP`, `O_RDONLY`,
   `NR_OPENAT`).
 
 ## Comments
