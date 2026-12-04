@@ -128,8 +128,8 @@ struct ElfFile {
     secs.push(Sec{addStr(shstr, name), type, flags, addr, 0, size, 0, 0, align, 0, data, false});
     return (u16)(secs.n - 1);
   }
-  u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size) {
-    locals.push(Sym{*name ? addStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size});
+  u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size, u8 other = 0) {
+    locals.push(Sym{*name ? addStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size, other});
     return locals.n;
   }
   // global symbol indices follow all locals, they are final after the last local
@@ -251,7 +251,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].local)
-      funcSym[i] = e.local(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size);
+      funcSym[i] = e.local(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size, o.funcs[i].other);
 }
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
@@ -264,7 +264,7 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
       funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
-                                          textVA + o.funcs[i].off, o.funcs[i].size, funcOther));
+                                          textVA + o.funcs[i].off, o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)));
 }
 
 // one RELA entry: offset, symbol and type, addend; a REL entry instead
@@ -402,6 +402,14 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   Vec<u32> funcSym;
   addSymbols(e, o, textIdx, secIdx, 0, L0, funcSym);
   addGlobals(e, o, textIdx, secIdx, 0, L0, STB_WEAK, funcSym);
+  // LS_GP is the linker's symbol (ppc64's .TOC.), undefined here
+  u32 gpSym = 0;
+  for (const Reloc& r : o.relocs)
+    if (r.skind == RS_LAYOUT && !gpSym) {
+      if (r.sym != LS_GP || !T.gpSym)
+        fatal("internal: %s: a layout relocation in an object", T.name);
+      gpSym = e.globalIndex(e.global(T.gpSym, STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
+    }
 
   char rname[32];
   auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data) {
@@ -423,7 +431,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       }
       bool fn = r.skind != RS_DATA;
       i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
-      rela(rt, T, x.off, fn ? funcSym[r.sym] : secSym[o.dataSec[r.sym]], x.type, a, o.text, 4);
+      u32 s = r.skind == RS_LAYOUT ? gpSym : fn ? funcSym[r.sym]
+                                                : secSym[o.dataSec[r.sym]];
+      rela(rt, T, x.off, s, x.type, a, o.text, 4);
     }
   }
   e.owned[0] = std::move(rt.b);
@@ -618,7 +628,7 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   for (u32 k = 0; k < dsyms.n; k++) {
     const DynSym& d = dsyms[k];
     if (d.func)
-      e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_FUNC, textIdx, funcAddr(o, L, d.idx), o.funcs[d.idx].size, STV_PROTECTED});
+      e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_FUNC, textIdx, funcAddr(o, L, d.idx), o.funcs[d.idx].size, (u8)(STV_PROTECTED | o.funcs[d.idx].other)});
     else
       e.symbol(sy, ElfSym{d.name, STB_GLOBAL << 4 | STT_OBJECT, secIdx[o.dataSec[d.idx]], dataAddr(o, L, d.idx), o.dataSize[d.idx]});
     u32 b = elfHash((const char*)&dynstr[d.name]) % nbucket;

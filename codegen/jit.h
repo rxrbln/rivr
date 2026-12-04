@@ -21,6 +21,6 @@ struct JitImage {
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
 };
 
-// calls a rivr main, with args its (isize argc, **u8 argv), the result
-// widened per its type
-i64 jitCallMain(void* code, u8 retTy, bool is64, bool args, intptr_t argc, char** argv);
+// calls rivr main, function idx of o, with args its (isize argc, **u8
+// argv), the result widened per its type
+i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv);

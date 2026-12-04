@@ -225,6 +225,7 @@ int main(int argc, char** argv) {
   if (object && pic && !T->picObjects)
     fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
   T->pic = shared || pic;
+  T->object = object;
   if (!haveBase)
     base = T->baseAddr;
   if (base % T->pageSize)
@@ -263,7 +264,7 @@ int main(int argc, char** argv) {
     for (int i = progArgs; i < argc; i++)
       args.push(argv[i]);
     args.push(nullptr);
-    i64 r = jitCallMain(img.func(o, M.mainIdx), mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
+    i64 r = jitCallMain(img, o, M.mainIdx, mf->retTy, T->is64, mf->nparams != 0, (intptr_t)args.n - 1, args.p);
     return done((int)r);
   }
   if (object || shared) {

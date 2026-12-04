@@ -4600,7 +4600,9 @@ struct Opt {
   // below it for an unsigned one), a larger one (negative: no back edge)
   // also goes to a header phi r; the exit continues while r != 0, one back
   // edge now and min(r - 1, 2^(w-1) - 1) in the register, the rest in r.
-  // A register lost across calls (CL_NOCALL) counts only loops without.
+  // A register lost across calls (CL_NOCALL) counts only loops without
+  // (nor system calls or helper calls of the expansion); CL_DEC sets it
+  // to the count plus one, CL_NOJUMP leaves loops with a Switch.
   // Prefetching (FT_PREFETCH; Mowry, Lam and Gupta, ASPLOS 1992): in an
   // innermost loop, the accesses at one base expression stepped by a
   // constant stride (a pointer phi, or invariant + iv * scale) form a
@@ -4831,12 +4833,18 @@ struct Opt {
         continue;
       Inst* i0 = iv->args[pk];
       bool w32 = c->imm == 32;
-      if (M.cloop & CL_NOCALL) {
+      if (M.cloop & (CL_NOCALL | CL_NOJUMP)) {
         bool call = false;
         for (Block* b : f->blocks)
           if (in[b->id])
-            for (Inst* i : b->insts)
-              call |= !i->dead && isCall(i->op);
+            for (Inst* i : b->insts) {
+              if (i->dead)
+                continue;
+              if (M.cloop & CL_NOCALL)
+                call |= isCall(i->op) || i->op == Op::Syscall || expandCalls(M, i);
+              if (M.cloop & CL_NOJUMP)
+                call |= i->op == Op::Switch || i->op == Op::JumpTable;
+            }
         if (call)
           continue;
       }
@@ -4893,6 +4901,16 @@ struct Opt {
         for (Inst* x : {sh, sg, r0})
           seq.push(x);
       }
+      // CL_DEC: one more (guarded word counts: n - i0), one (no back edge)
+      // where the split leaves the count to r
+      if (M.cloop & CL_DEC) {
+        if (split) {
+          cnt = make(Op::Sub, cnt, r0, P, loc);
+          seq.push(cnt);
+        }
+        cnt = guard && !w32 && !split ? make(Op::Sub, n, i0, P, loc) : make(Op::Add, cnt, one, P, loc);
+        seq.push(cnt);
+      }
       Inst* set = make(Op::CountSet, cnt, nullptr, P, loc);
       set->ty = IT_VOID;
       seq.push(set);
@@ -4945,13 +4963,19 @@ struct Opt {
       Inst* sg1 = make(Op::ShrA, t1, sh1, Xr, loc);
       Inst* r1 = make(Op::And, over, sg1, Xr, loc);
       Inst* k1 = make(Op::Sub, t1, r1, Xr, loc);
+      for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1})
+        Xr->insts.push(x);
+      if (M.cloop & CL_DEC) {
+        k1 = make(Op::Add, k1, one1, Xr, loc);
+        Xr->insts.push(k1);
+      }
       Inst* set1 = make(Op::CountSet, k1, nullptr, Xr, loc);
       set1->ty = IT_VOID;
       Inst* j = make(Op::Br, nullptr, nullptr, Xr, loc);
       j->ty = IT_VOID;
       j->tgt[0] = H;
-      for (Inst* x : {one1, t1, mx, sh1, over, sg1, r1, k1, set1, j})
-        Xr->insts.push(x);
+      Xr->insts.push(set1);
+      Xr->insts.push(j);
       Xr->preds.push(X);
       Xr->succs.push(H);
       H->preds.push(Xr);

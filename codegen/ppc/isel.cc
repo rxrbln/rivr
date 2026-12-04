@@ -78,6 +78,7 @@ struct Sel : ISel {
       : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p), ext(e) {
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
+    foldsData = !w32;
   }
   // fmsub, xvmsuba (fnmadd and fnmsub negate the rounded result: other signed zeros)
   u32 fmaNegs(u8 ty) override { return 2; }
@@ -224,8 +225,8 @@ struct Sel : ISel {
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
-  // the table holds the targets' offsets from its start; its address
-  // comes from LR, saved like for calls
+  // the table holds the targets' offsets from its start; its address is
+  // TOC-relative (64-bit) or comes from LR, saved like for calls
   void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     MInst l = mP(P_LAB);
@@ -233,7 +234,7 @@ struct Sel : ISel {
     l.r[0] = t;
     l.sym = table(i->bb);
     put(l);
-    mf.hasCalls = true;
+    mf.hasCalls |= w32;
     put(mI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2));
     MInst ld = mI(w32 ? LWZ : LWA, e, t, 0);
     ld.nu = 2;
@@ -247,7 +248,8 @@ struct Sel : ISel {
     j.r[0] = q;
     put(j);
   }
-  // address of data; the PC-relative sequence (64-bit, 32-bit pic) uses LR, saved like for calls
+  // address of data: TOC-relative (64-bit), absolute or PC-relative (32-bit
+  // pic, its bcl uses LR, saved like for calls)
   void la(u32 d, u32 sym, bool func = false) {
     MInst m;
     m.op = func ? P_LAF : P_LA;
@@ -255,12 +257,20 @@ struct Sel : ISel {
     m.r[0] = d;
     m.sym = sym;
     put(m);
-    if (!w32 || pic)
+    if (w32 && pic)
       mf.hasCalls = true;
   }
   void poolLoad(u32 d, u64 bits, bool single) {
+    u32 g = poolEntry(bits, single ? 4 : 8);
+    if (!w32) {
+      MInst m = mI(single ? LFS : LFD, d, R2, 0);
+      m.flags = MF_DATA;
+      m.sym = g;
+      put(m);
+      return;
+    }
     u32 t = newV();
-    la(t, poolEntry(bits, single ? 4 : 8));
+    la(t, g);
     put(mI(single ? LFS : LFD, d, t, 0));
   }
 
@@ -305,8 +315,11 @@ struct Sel : ISel {
     }
     case ::Op::Global:
     case ::Op::Func: {
+      if (u32 s = dataReg(i))
+        return s;
       u32 t = newV();
       la(t, (u32)i->imm, i->op == ::Op::Func);
+      dataDef(i, t);
       return t;
     }
     default: return v(i);
@@ -381,6 +394,9 @@ struct Sel : ISel {
   // X-form: base + index, without shift or displacement
   u32 indexShifts(u32 size) override { return 1; }
   bool dispOk(i64 d) override { return fits16(d); }
+  // 64-bit: addis of r2 and the access at the low part, DS-form (ld, std,
+  // lwa) where it is a multiple of 4
+  bool dataFold(Inst* g, i64 d, u32 size) override { return size < 4 || (M.globals[(u32)g->imm].align >= 4 && !(d & 3)); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
@@ -388,6 +404,10 @@ struct Sel : ISel {
       m.r[baseIdx] = R1;
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
+    } else if (foldsData && !r.index && r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
+      m.r[baseIdx] = R2;
+      m.flags = MF_DATA;
+      m.sym = (u32)r.base->imm;
     } else {
       m.r[baseIdx] = reg(r.base);
     }
@@ -1046,6 +1066,24 @@ struct Sel : ISel {
     }
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
+    // counted loops: mtctr of the count plus one (CL_DEC), bdnz
+    case ::Op::CountSet: {
+      MInst m = mP(MTCTR);
+      m.nu = 1;
+      m.r[0] = reg(a);
+      put(m);
+      break;
+    }
+    case ::Op::CountBr: {
+      MInst c = mP(BC);
+      c.imm = 0x50;
+      c.sym = i->tgt[0]->id;
+      put(c);
+      MInst j = mP(P_J);
+      j.sym = i->tgt[1]->id;
+      put(j);
+      break;
+    }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) {

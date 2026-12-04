@@ -233,7 +233,7 @@ enum RelocSym : u8 { RS_FUNC,
                      RS_LAYOUT };
 // the load address of the data image in the code memory (Harvard targets),
 // the start of the data, of the zeroed data and its end; LS_GP: the gp of
-// position-independent code (DT_PLTGOT), the start of the text
+// position-independent code (DT_PLTGOT, ppc64's TOC pointer), the start of the text
 enum LayoutSym : u32 { LS_LOAD,
                        LS_DATA,
                        LS_BSS,
@@ -281,6 +281,7 @@ struct ObjFunc {
   u32 off = 0, size = 0;
   bool emitted = false;
   bool local = false;  // not exported from an object, like built-in helpers
+  u8 other = 0;        // ELF st_other bits beyond the visibility (ELFv2: the local entry point)
   u32 line = 0, file = 0;
   Vec<CfiEvent> cfi;
   Vec<VarRange> vars;
@@ -392,7 +393,9 @@ struct Target {
   // relocations by the load address are elfRelative against a local section
   // symbol of the text (hppa64: BFD's __text_seg), not without a symbol
   bool relSegSym = false;
-  bool picObjects = true;  // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
+  bool picObjects = true;       // --pic objects (-c) can express the PIC code (IA-64's descriptors cannot yet)
+  bool object = false;          // the output is a relocatable object (-c)
+  const char* gpSym = nullptr;  // objects: the linker's symbol of LS_GP (ppc64: .TOC.)
   // the MIPS dynamic ABI: a GOT (Obj::got) of two reserved words and one
   // global entry per exported data symbol, which the loader fills, DT_MIPS_*
   // entries, no DT_RELCOUNT (glibc ignores MIPS relative relocations by it)

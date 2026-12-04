@@ -148,22 +148,30 @@ JitImage::~JitImage() {
 }
 
 // ELFv1 and IA-64 calls go through a function descriptor (entry, TOC or
-// gp): rivr code needs no TOC and no gp
+// gp): rivr's ELFv2 code enters at its local entry point with r2 its TOC
+// pointer (LS_GP); IA-64's rivr code needs no gp
 #if (defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)) || defined(__ia64__)
+static void* desc[3];
 // (the barrier hides the descriptor's origin: GCC's IA-64 backend turned a
 // call through it into a direct call of its address)
 template <class F>
 static F fnPtr(void* code) {
-  static void* desc[3];
-  desc[0] = code;
-  desc[1] = desc[2] = nullptr;
   void* d = desc;
   __asm__ volatile("" : "+r"(d)::"memory");
   return (F)d;
 }
+// the local entry point's offset in st_other (ELFv2 ABI, 3.4.1)
+static void* entryOf(const JitImage& img, const Obj& o, u32 idx) {
+  u32 k = o.funcs[idx].other >> 5 & 7;
+  desc[0] = (u8*)img.func(o, idx) + ((1u << k) >> 2 << 2);
+  desc[1] = (void*)(uintptr_t)img.L.textVA;
+  desc[2] = nullptr;
+  return desc[0];
+}
 #else
 template <class F>
 static F fnPtr(void* code) { return (F)code; }
+static void* entryOf(const JitImage& img, const Obj& o, u32 idx) { return img.func(o, idx); }
 #endif
 
 template <class... A>
@@ -177,6 +185,7 @@ static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
   return (i64)fnPtr<intptr_t (*)(A...)>(code)(a...);
 }
 
-i64 jitCallMain(void* code, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
+i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
+  void* code = entryOf(img, o, idx);
   return args ? callMain(code, retTy, is64, argc, argv) : callMain(code, retTy, is64);
 }
