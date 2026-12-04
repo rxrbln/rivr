@@ -2271,7 +2271,7 @@ struct Opt {
   }
 
   // the predecessors ps of H jump to a new block that jumps to H; its phis
-  // merge what they passed to H's phis
+  // merge what they passed to H's phis where that differs
   Block* funnel(Block* H, const Vec<Block*>& ps) {
     stale = true;
     Block* N = blockAfter(ps[ps.n - 1]);
@@ -2283,6 +2283,13 @@ struct Opt {
     for (Inst* x : H->insts) {
       if (x->dead || x->op != Op::Phi)
         continue;
+      bool same = true;
+      for (u32 k : idx)
+        same &= x->args[k] == x->args[idx[0]];
+      if (same) {
+        addArg(x, x->args[idx[0]]);
+        continue;
+      }
       Inst* m = M.A.make<Inst>();
       m->op = Op::Phi;
       m->ty = x->ty;
@@ -4242,6 +4249,19 @@ struct Opt {
     }
   }
 
+  // every natural loop gets a preheader (LLVM's LoopSimplify): one block
+  // that enters it from outside, for the code moved out of it after selection
+  void preheaders() {
+    dominators();
+    for (Block* H : rpo) {
+      Vec<Block*> latches, outside;
+      for (Block* p : H->preds)
+        (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
+      if (latches.n && outside.n && (outside.n > 1 || outside[0]->succs.n > 1))
+        funnel(H, outside);
+    }
+  }
+
   void layout() {
     dominators();
     u32 nb = f->blocks.n;
@@ -5297,6 +5317,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   }
   o.sinkFromLoops();
+  o.preheaders();
   colorSlots(f);
   o.layout();
 }

@@ -171,9 +171,17 @@ Working end to end on all targets:
   predecessors (`blockPreds`) are shared with the emitter's loop
   alignment in `codegen/frame.h`, the dominators' reverse postorder
   (`blockDominators`) gives the dominance order of the moved code.
-  Loops without a preheader (a single outside predecessor ending in a
-  jump to the header; 7 of 249 loops of the tests on x86-64) are left
-  alone. Instructions per iteration of the hottest loops (`-O2
+  The preheader is the single outside predecessor ending in a jump to the
+  header, which the optimizer gives every loop (Preheaders, below); before
+  that 185 of the 4916 loops of the test programs on x86-64 had none and
+  kept their invariant code (5 of 165 in the kernels: CoreMark's
+  `core_state_transition` and `calc_func`, SciMark's `rv_rempio2`); with
+  them the innermost loops of the test programs (sum of instructions)
+  lose 0.04% to 0.3% (AArch64 114702 to 114391, RISC-V 64 98257 to 98159,
+  x86-64 113912 to 113770, 32-bit ARM 285579 to 285477) and `.text`
+  0.03% to 0.11% on all targets but AArch64 (+0.1%: loop alignment
+  `nop`s, the other instructions -0.07%) and AVR (-0.3%).
+  Instructions per iteration of the hottest loops (`-O2
   --no-feature vec`, old/new): `rgb_ycbcr` RISC-V 64 58/38, AArch64
   41/29, 64-bit PowerPC 49/34, MIPS64 59/47, SPARC64 54/35;
   `x[i] * K1 ^ K2` with 64-bit constants 21/7 (RISC-V 64), 15/7
@@ -372,6 +380,15 @@ Working end to end on all targets:
   they run once and the allocator coalesces the rest (no callee-saved
   registers left). Debug markers the new place does not dominate become
   unavailable, so `-g` keeps the code.
+- Preheaders (`-O1`, before block placement; LLVM's LoopSimplify): a
+  natural loop's header entered from several blocks outside, or from one
+  that branches elsewhere too, gets a block of its own that the outside
+  edges enter (`funnel`, with phis only for values that differ), so every
+  loop has one place before it for the machine loop-invariant code
+  motion. Empty, it costs nothing: its phi copies are then those of the
+  edges before, and the emitter forwards its jump. Without the code
+  motion `.text` of the test programs even shrinks slightly (x86-64
+  -0.05%, RISC-V 64 -0.09%: one copy for several edges).
 - Block placement (`-O1`, last before selection): static branch
   probabilities by Ball and Larus' heuristics (1993; the first that
   applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
