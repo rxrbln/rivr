@@ -99,3 +99,11 @@ a\: error at 1: trailing \
 a?^200 a^200: ok
 (a*)*b on a^201: no
 random: 12000 checks, 7292 with groups, 0 wrong
+a\.b ~ axb a.b: 4,7
+\n\t\{x} ~ -\n\t{x}: 1,6
+ ~ abc: 0,0
+{2} ~ a{2}: 1,4
+abc = abc: yes
+abc = abcd: no
+aa in aaaaa: 0,2 2,4
+plain: 2000 checks, 0 wrong

@@ -368,6 +368,31 @@ struct List {
     isize n;
 }
 
+// the bytes p matches when it has no operators (escaped ones are bytes)
+fn bool plain_bytes(Str p, *Buf<u8> out) {
+    for (isize i = 0; i < p.n; i += 1) {
+        u8 c = p.p[i];
+        switch c {
+        case '.', '[', ']', '*', '+', '?', '|', '(', ')', '^', '$':
+            return false;
+        case '\\':
+            if (i + 1 == p.n)
+                return false;
+            i += 1;
+            c = p.p[i];
+            if (c == 'n')
+                c = '\n';
+            else if (c == 't')
+                c = '\t';
+            else if ((c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'))
+                return false;
+        default:
+        }
+        out.push(c);
+    }
+    true
+}
+
 // a compiled pattern, run by the Pike VM (R. Cox, "Regular Expression Matching: the Virtual
 // Machine Approach", 2009) on Thompson's NFA (K. Thompson, CACM 11(6), 1968): O(text * program)
 pub struct Regex {
@@ -378,8 +403,18 @@ pub struct Regex {
     private Str text;
     private List cur, next;
     private *isize mem, mark, stack, scratch, best;
+    private Buf<u8> lit;  // the bytes of a pattern without operators
+    private bool plain;
+    private isize lstart, lend;
 
     Regex(Str pattern) {
+        err = -1;
+        if plain_bytes(pattern, &lit) {
+            plain = true;
+            nslots = 2;
+            return;
+        }
+        lit.n = 0;
         Compiler c(pattern, &prog, &sets);
         c.compile();
         err = c.err;
@@ -415,7 +450,11 @@ pub struct Regex {
     fn *u8 message() return msg;
     fn isize groups() return ngroups;
 
-    private fn isize slot(isize i) return if (i as usize) < (nslots as usize) { best[i] } else -1;
+    private fn isize slot(isize i) {
+        if (plain)
+            return if i == 0 { lstart } else if i == 1 { lend } else -1;
+        if (i as usize) < (nslots as usize) { best[i] } else -1
+    }
 
     // the bounds of group g (0 the whole match) of the last match, -1 for
     // a group that took no part
@@ -478,6 +517,12 @@ pub struct Regex {
     private fn bool run(Str t, isize from, bool full) {
         if (err >= 0)
             return false;
+        if plain {
+            Str l(lit.p, lit.n);
+            lstart = if full { if t.eq(l) { 0 } else -1 } else t.find(l, from);
+            lend = if lstart < 0 { -1 } else lstart + l.n;
+            return lstart >= 0;
+        }
         text = t;
         from = max(0, min(from, t.n));
         for (isize i = 0; i < prog.n; i += 1)

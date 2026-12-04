@@ -5490,7 +5490,12 @@ fn i64 main() {
   checks each element and random patterns over `a`, `b` and `\n` against
   a backtracking matcher in the test: the start of the leftmost match
   and whole-text matches always, its end and groups where no loop
-  repeats an empty match. Not yet: counted repetition `{n,m}`,
+  repeats an empty match. A pattern without operators (escaped ones,
+  `\n` and `\t` are its bytes) is not compiled: its bytes, copied, are
+  found by `Str.find` (Two-Way) and compared whole by `Str.eq`, one
+  allocation instead of the program and the VM's block; the test checks
+  it against the VM's `(pattern)` on random texts. Not yet: counted repetition `{n,m}`,
+
   non-capturing groups, `\b`, multi-line anchors, case folding, UTF-8, a
   DFA cache or literal prefix scan, compiling literal patterns at compile
   time.

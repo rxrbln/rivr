@@ -507,6 +507,47 @@ fn random() {
     printf("random: %d checks, %d with groups, %d wrong\n", checks, strict, wrong);
 }
 
+// patterns without operators take the plain byte search: the same bounds
+// as the program of the pattern in a group, (pattern)
+fn plain() {
+    show("a\\.b", "axb a.b");
+    show("\\n\\t\\{x}", "-\n\t{x}");
+    show("", "abc");
+    show("{2}", "a{2}");
+    whole("abc", "abc");
+    whole("abc", "abcd");
+    all("aa", "aaaaa");
+
+    Rand rnd(4);
+    [6]u8 pp, gp;
+    [32]u8 text;
+    isize checks, wrong;
+    for (isize n = 0; n < 2000; n += 1) {
+        isize pn = 1 + rnd.top(2) as isize;
+        gp[0] = '(';
+        for (isize i = 0; i < pn; i += 1) {
+            pp[i] = 'a' + (rnd.top(8) % 2) as u8;
+            gp[i + 1] = pp[i];
+        }
+        gp[pn + 1] = ')';
+        Str ps(&pp[0], pn);
+        Str gs(&gp[0], pn + 2);
+        Regex p(ps);
+        Regex g(gs);
+        isize tn = rnd.top(5) as isize;
+        for (isize i = 0; i < tn; i += 1)
+            text[i] = 'a' + (rnd.top(8) % 2) as u8;
+        Str t(&text[0], tn);
+        isize from = rnd.top(3) as isize;
+        bool fp = p.search(t, from), fg = g.search(t, from);
+        if (fp != fg || p.start(0) != g.start(1) || p.end(0) != g.end(1) ||
+                p.matches(t) != g.matches(t) || p.groups() != 0)
+            wrong += 1;
+        checks += 1;
+    }
+    printf("plain: %d checks, %d wrong\n", checks, wrong);
+}
+
 fn main() {
     syntax();
     anchors();
@@ -516,4 +557,5 @@ fn main() {
     errors();
     pathological();
     random();
+    plain();
 }
