@@ -88,6 +88,7 @@ static const char* opNames[] = {
     "build_error",
     "sp",
     "pc",
+    "slotend",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -137,6 +138,7 @@ bool isPure(Op o) {
   case Op::VLoaded:
   case Op::Prefetch:
   case Op::BuildError:
+  case Op::SlotEnd:
     return false;
   default: return true;
   }
@@ -404,7 +406,7 @@ void irCleanup(IRFunc* f) {
   live.fill(0);
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
-      if (!i->dead && i->op != Op::DbgValue && !isPure(i)) {
+      if (!i->dead && i->op != Op::DbgValue && i->op != Op::SlotEnd && !isPure(i)) {
         live[i->id] = 1;
         wl.push(i);
       }
@@ -417,6 +419,18 @@ void irCleanup(IRFunc* f) {
         wl.push(a);
       }
   }
+  // the end of a slot stays while its address is used
+  Vec<u8> used;
+  used.resize(f->slots.n);
+  used.fill(0);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Slot && live[i->id])
+        used[(u32)i->imm] = 1;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::SlotEnd && used[(u32)i->imm])
+        live[i->id] = 1;
   // debug markers of a dead value say the variable is unavailable
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
@@ -515,7 +529,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           if (i->aux)
             fprintf(out, ".w%u", i->aux - 1);
           break;
-        case Op::Slot: fprintf(out, " slot%lld", (long long)i->imm); break;
+        case Op::Slot:
+        case Op::SlotEnd: fprintf(out, " slot%lld", (long long)i->imm); break;
         case Op::Global: fprintf(out, " %s", S(m.globals[i->imm].name)); break;
         case Op::SExt:
         case Op::ZExt:

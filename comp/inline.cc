@@ -28,6 +28,7 @@ u32 cost(IRFunc* f) {
       case Op::Const:
       case Op::Arg:
       case Op::Slot:
+      case Op::SlotEnd:
       case Op::Global:
       case Op::Br:
       case Op::Phi: break;
@@ -118,6 +119,12 @@ struct Inliner {
         Loc loc = i->loc;
         loc.site = mapSite(loc.site);
         if (i->op == Op::Ret && i->imm != RET_NEVER) {
+          // the callee's variables end where it returns
+          for (u32 s = slotBase; s < f->slots.n; s++) {
+            Inst* e = make(f, nb, Op::SlotEnd, IT_VOID, loc);
+            e->imm = s;
+            nb->insts.push(e);
+          }
           Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
           j->tgt[0] = cont;
           nb->insts.push(j);
@@ -132,7 +139,7 @@ struct Inliner {
         c->aux = i->aux;
         for (u8 t : i->argTy)
           c->argTy.push(t);
-        if (i->op == Op::Slot)
+        if (i->op == Op::Slot || i->op == Op::SlotEnd)
           c->imm += slotBase;
         if (i->op == Op::DbgValue)
           c->imm += varBase;

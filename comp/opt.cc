@@ -994,9 +994,11 @@ struct Opt {
       Block* S = t->tgt[0];
       if (S == X)
         continue;
-      bool empty = true;
-      for (Inst* i : X->insts)
-        empty &= i->dead || i == t || i->op == Op::DbgValue;
+      bool empty = true, ends = false;
+      for (Inst* i : X->insts) {
+        ends |= !i->dead && i->op == Op::SlotEnd;
+        empty &= i->dead || i == t || i->op == Op::DbgValue || i->op == Op::SlotEnd;
+      }
       if (!empty)
         continue;
       u32 xs = 0;
@@ -1013,6 +1015,11 @@ struct Opt {
           already |= q == p;
         if (already && phis)
           continue;
+        // the ends of slots move to a predecessor without other ways, else
+        // they are left out (the slots stay live longer)
+        for (Inst* i : X->insts)
+          if (!i->dead && i->op == Op::SlotEnd && p->succs.n == 1)
+            insertAt(p, p->insts.n - 1, Op::SlotEnd, IT_VOID, i->loc)->imm = i->imm;
         Inst* pt = p->term();
         for (u32 q = 0; q < 2; q++)
           if (pt->tgt[q] == X) {
@@ -5196,6 +5203,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   }
   o.sinkFromLoops();
+  colorSlots(f);
   o.layout();
 }
 
@@ -5204,4 +5212,194 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
     return;
   Opt o(m, f);
   o.run();
+}
+
+// Stack slot coloring (LLVM's StackColoring): a slot is live from each use
+// of its address (through address arithmetic: a load, store, call, any
+// effect) forward to its SlotEnd markers, a dataflow over the CFG; a slot
+// whose address only loads and stores use also only up to its last use.
+// Slots live at one point interfere (Chaitin et al., "Register allocation
+// via coloring", 1981), colored greedily, the largest slot first.
+void colorSlots(IRFunc* f) {
+  u32 ns = f->slots.n, nb = f->blocks.n;
+  Vec<Inst*> addrs, work, occs;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      if (!i->dead && i->op == Op::Slot && f->slots[(u32)i->imm].size)
+        addrs.push(i);
+  msort(addrs, [](Inst* a, Inst* b) { return a->imm < b->imm; });
+  // candidates by slot (those with uses), whether their address escapes,
+  // and by instruction the chain of the candidates whose address it uses,
+  // (candidate, next) in link
+  Vec<i32> cand;
+  cand.resize(ns);
+  cand.fill(-1);
+  Vec<u32> slot, stamp, head;
+  Vec<u8> esc;
+  stamp.resize(f->nextId);
+  stamp.fill(0);
+  head.resize(f->nextId);
+  head.fill(0);
+  Vec<std::pair<u32, u32>> link;
+  link.add();
+  for (u32 k = 0; k < addrs.n; k++) {
+    u32 s = (u32)addrs[k]->imm, mark = s + 1;
+    stamp[addrs[k]->id] = mark;
+    work.push(addrs[k]);
+    while (work.n) {
+      Inst* x = work.back();
+      work.pop();
+      for (Inst* u : x->users) {
+        if (u->dead || u->op == Op::DbgValue || stamp[u->id] == mark)
+          continue;
+        stamp[u->id] = mark;
+        if (isPure(u) && u->op != Op::Load && u->op != Op::VLoad)
+          work.push(u);
+        else
+          occs.push(u);
+      }
+    }
+    if ((k + 1 < addrs.n && addrs[k + 1]->imm == (i64)s) || !occs.n)
+      continue;
+    cand[s] = (i32)slot.n;
+    slot.push(s);
+    esc.push((u8)0);
+    for (Inst* u : occs) {
+      Op o = u->op;
+      bool access = o == Op::Load || o == Op::VLoad || o == Op::Prefetch || o == Op::Store || o == Op::VStore;
+      for (u32 j = 1; j < u->args.n; j++)
+        access &= stamp[u->args[j]->id] != mark;
+      esc.back() |= !access;
+      link.push(std::make_pair(slot.n - 1, head[u->id]));
+      head[u->id] = link.n - 1;
+    }
+    occs.clear();
+  }
+  u32 n = slot.n, W = (n + 63) / 64;
+  auto on = [](u64* v, u32 c) { v[c / 64] |= 1ull << (c % 64); };
+  auto off = [](u64* v, u32 c) { v[c / 64] &= ~(1ull << (c % 64)); };
+  auto has = [](const u64* v, u32 c) { return (v[c / 64] >> (c % 64) & 1) != 0; };
+  auto events = [&](Block* b, auto fn) {
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op == Op::SlotEnd && cand[(u32)i->imm] >= 0)
+        fn((u32)cand[(u32)i->imm], true);
+      for (u32 l = head[i->id]; l; l = link[l].second)
+        fn(link[l].first, false);
+    }
+  };
+  // per block the candidates it makes live and those it ends; live in and
+  // out forward to the fixpoint, and backward the blocks from which a use
+  // follows, which limit those that do not escape
+  Vec<u64> gen, kill, in, out, use, escs, row, live;
+  gen.resize(nb * W);
+  kill.resize(nb * W);
+  in.resize(nb * W);
+  out.resize(nb * W);
+  use.resize(nb * W);
+  escs.resize(W);
+  for (u32 c = 0; c < n; c++)
+    if (esc[c])
+      on(escs.p, c);
+  for (u32 k = 0; k < nb; k++) {
+    Block* b = f->blocks[k];
+    b->id = k;
+    u64 *g = &gen[k * W], *e = &kill[k * W];
+    events(b, [&](u32 c, bool end) {
+      on(end ? e : g, c);
+      off(end ? g : e, c);
+      if (!end)
+        on(&use[k * W], c);
+    });
+  }
+  for (bool again = true; again;) {
+    again = false;
+    for (Block* b : f->blocks) {
+      u32 at = b->id * W;
+      for (u32 w = 0; w < W; w++) {
+        for (Block* p : b->preds)
+          in[at + w] |= out[p->id * W + w];
+        u64 o = gen[at + w] | (in[at + w] & ~kill[at + w]), u = use[at + w];
+        for (Block* s : b->succs)
+          u |= use[s->id * W + w];
+        again |= o != out[at + w] || u != use[at + w];
+        out[at + w] = o;
+        use[at + w] = u;
+      }
+    }
+  }
+  // interference: what is live where a candidate becomes live
+  row.resize(n * W);
+  live.resize(W);
+  for (Block* b : f->blocks) {
+    u64* m = &use[b->id * W];
+    for (u32 w = 0; w < W; w++) {
+      m[w] |= escs[w];
+      live[w] = in[b->id * W + w] & m[w];
+    }
+    for (u32 w = 0; w < W; w++)
+      for (u64 x = live[w]; x; x &= x - 1)
+        for (u32 v = 0; v < W; v++)
+          row[(w * 64 + (u32)__builtin_ctzll(x)) * W + v] |= live[v];
+    events(b, [&](u32 c, bool end) {
+      if (end) {
+        off(live.p, c);
+      } else if (!has(live.p, c)) {
+        for (u32 w = 0; w < W; w++)
+          row[c * W + w] |= live[w];
+        on(live.p, c);
+      }
+    });
+  }
+  Vec<u32> order, rep, to;
+  for (u32 c = 0; c < n; c++)
+    order.push(c);
+  msort(order, [&](u32 a, u32 b) { return f->slots[slot[a]].size > f->slots[slot[b]].size; });
+  to.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    to[s] = s;
+  // a color's members and what interferes with them
+  Vec<u64> mem, crow;
+  for (u32 c : order) {
+    u32 k = 0;
+    for (; k < rep.n; k++) {
+      bool clash = has(&crow[k * W], c);
+      for (u32 w = 0; w < W && !clash; w++)
+        clash = (row[c * W + w] & mem[k * W + w]) != 0;
+      if (!clash)
+        break;
+    }
+    if (k == rep.n) {
+      rep.push(slot[c]);
+      mem.resize(rep.n * W);
+      crow.resize(rep.n * W);
+    }
+    on(&mem[k * W], c);
+    for (u32 w = 0; w < W; w++)
+      crow[k * W + w] |= row[c * W + w];
+    Slot &r = f->slots[rep[k]], &s = f->slots[slot[c]];
+    if (rep[k] == slot[c])
+      continue;
+    to[slot[c]] = rep[k];
+    r.align = r.align > s.align ? r.align : s.align;
+    s = Slot{0, 1};
+  }
+  // slots nothing uses need no memory
+  for (u32 s = 0; s < ns; s++)
+    if (cand[s] < 0)
+      f->slots[s] = Slot{0, 1};
+  for (DbgVar& v : f->dbgVars)
+    if (v.slot >= 0)
+      v.slot = cand[v.slot] < 0 ? -1 : (i32)to[v.slot];
+  for (Block* b : f->blocks) {
+    u32 k = 0;
+    for (Inst* i : b->insts) {
+      if (i->op == Op::Slot)
+        i->imm = to[(u32)i->imm];
+      if (i->op != Op::SlotEnd)
+        b->insts[k++] = i;
+    }
+    b->insts.resize(k);
+  }
 }

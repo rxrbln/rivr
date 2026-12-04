@@ -21,12 +21,12 @@ struct Lower {
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
   // loop is the While (null for a switch), head where continue goes
-  // defers: the deferred statements pending when the loop was entered
+  // defers, scoped: the deferred statements and scoped slots when the loop was entered
   struct LoopCtx {
     Block* head;
     Block* exit;
     Stmt* loop;
-    u32 defers;
+    u32 defers, scoped;
   };
   Vec<LoopCtx> loops;
   // deferred statements of the enclosing blocks, innermost last
@@ -797,9 +797,7 @@ struct Lower {
   // a new scalar variable v with its first value
   void bind(Var* v, Inst* val) {
     if (v->mem) {
-      slotOf[v->id] = newSlot(v->ty);
-      if (M.debug)
-        f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+      varSlot(v);
       store(slotAddr(v), val, (u32)v->ty->size(), v->ty->vol);
     } else {
       writeVar(v->id, cur, val);
@@ -1043,7 +1041,35 @@ struct Lower {
   u32 newSlot(Type* t) {
     u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
     f->slots.push(Slot{sz, al});
+    isVar.push((u8)0);
+    if (M.level)
+      scoped.push(f->slots.n - 1);
     return f->slots.n - 1;
+  }
+  void varSlot(Var* v) {
+    slotOf[v->id] = newSlot(v->ty);
+    isVar.back() = 1;
+    if (M.debug)
+      f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+  }
+  // slots of the scopes being lowered end where these are left (-O1, for
+  // stack slot coloring): variables with their block, temporaries with
+  // their statement (C11 6.2.4)
+  Vec<u32> scoped;
+  Vec<u8> isVar;  // by slot
+  void endSlots(u32 from, bool temps = false) {
+    u32 k = from;
+    for (u32 j = from; j < scoped.n; j++) {
+      if (temps && isVar[scoped[j]]) {
+        scoped[k++] = scoped[j];
+        continue;
+      }
+      Inst* e = emit(Op::SlotEnd);
+      e->ty = IT_VOID;
+      e->imm = scoped[j];
+    }
+    if (temps)
+      scoped.resize(k);
   }
   // word sized stores, slot sizes are multiples of 8
   void zeroMem(Inst* a, u32 size, bool vol) {
@@ -1531,7 +1557,7 @@ struct Lower {
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr, defers.n});
+      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr, defers.n, scoped.n});
       stmt(s->cases[k].body);
       br(join);
       loops.pop();
@@ -1541,8 +1567,15 @@ struct Lower {
   }
 
   void stmt(Stmt* s) {
+    u32 mark = scoped.n;
     if (s->k != SK::Block)
       curLoc = s->loc;
+    stmtOf(s);
+    endSlots(mark, s->k != SK::Block);
+    if (s->k == SK::Block)
+      scoped.resize(mark);
+  }
+  void stmtOf(Stmt* s) {
     switch (s->k) {
     case SK::Let: {
       // a declarator list sema made of T a, b = f() (f one result)
@@ -1563,9 +1596,7 @@ struct Lower {
       }
       Var* v = s->var;
       if (v->mem) {
-        slotOf[v->id] = newSlot(v->ty);
-        if (M.debug)
-          f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+        varSlot(v);
         if (s->e && (s->e->k == EK::ArrayLit || s->e->k == EK::StructLit)) {
           storeLit(slotAddr(v), s->e, v->ty, f->slots[slotOf[v->id]].align);
         } else if (s->e && v->ty->kind == Type::Struct) {
@@ -1668,7 +1699,7 @@ struct Lower {
       cur = head;
       branch(s->e, body, exit);
       seal(body);
-      loops.push(LoopCtx{step, exit, s, defers.n});
+      loops.push(LoopCtx{step, exit, s, defers.n, scoped.n});
       cur = body;
       stmt(s->then_);
       br(step);
@@ -1689,7 +1720,7 @@ struct Lower {
       Block* exit = newBlock(false);
       for (u32 k = 0; k < s->body.n; k++) {
         Block* next = k + 1 < s->body.n ? newBlock(false) : exit;
-        loops.push(LoopCtx{next, exit, s, defers.n});
+        loops.push(LoopCtx{next, exit, s, defers.n, scoped.n});
         stmt(s->body[k]);
         br(next);
         loops.pop();
@@ -1766,6 +1797,7 @@ struct Lower {
         while (c->loop != s->then_)
           c--;
       runDefers(c->defers);
+      endSlots(c->scoped);
       br(s->k == SK::Break ? c->exit : c->head);
       deadBlock();
       break;
@@ -1820,6 +1852,8 @@ struct Lower {
         d.param = v->param;
       }
     slotOf.clear();
+    scoped.clear();
+    isVar.clear();
     slotOf.resize(nvars);
     loops.clear();
     defers.clear();
@@ -1856,9 +1890,7 @@ struct Lower {
       Var* v = fn->params[k].var;
       const AbiPart& p = sig.params[k];
       if (v->ty->kind == Type::Struct) {
-        slotOf[v->id] = newSlot(v->ty);
-        if (M.debug)
-          f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+        varSlot(v);
         Inst* sa = slotAddr(v);
         if (p.indirect)
           copyMem(sa, pargs[q++], v->ty, v->ty);
@@ -1878,9 +1910,7 @@ struct Lower {
         a = bits(a, ity(v->ty), p.pieces[0].size);
       a = fromAbi(a, v->ty);
       if (v->mem) {
-        slotOf[v->id] = newSlot(v->ty);
-        if (M.debug)
-          f->dbgVars[v->id].slot = (i32)slotOf[v->id];
+        varSlot(v);
         Inst* sa = slotAddr(v);
         store(sa, a, (u32)v->ty->size(), v->ty->vol);
       } else {

@@ -91,7 +91,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 68600 lines of C++ in its `clang-format`
+The bootstrap compiler is about 68900 lines of C++ in its `clang-format`
 layout (48900 before that reformat, which put every statement of an `if`,
 `else` or loop and every block statement on a line of its own), with 14 backend families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
@@ -602,6 +602,33 @@ Working end to end on all targets:
   the address of); a store of an integer constant over whole fields, as
   the zeroing of a declaration, becomes one per field. The struct's debug
   variable is then unavailable.
+- Stack slot coloring (`-O1`, as LLVM's StackColoring, the interference
+  graph of Chaitin et al., "Register allocation via coloring", 1981):
+  slots whose lifetimes do not overlap share memory. Lowering marks where
+  a slot's variable goes out of scope (`SlotEnd`): a block's variables at
+  its end, at `break` and `continue`, a statement's temporaries at the
+  statement's end (C11 6.2.4); the inliner ends a callee's slots at each
+  of its returns. After the last pass that moves code (before the block
+  layout), a slot is live from every use of its address (through address
+  arithmetic: a load, store, call or other effect) forward to such an end,
+  a dataflow over the CFG; a slot whose address only loads and stores use
+  is live only where another use follows (a backward dataflow), so it needs
+  no ends. Slots live at one point interfere; greedily, the largest first,
+  each slot joins the first color of slots it does not interfere with
+  (the strictest alignment of them), and a slot nothing uses gets no
+  memory. The ends are no uses (cleanup drops those of a slot without
+  address uses, inlining costs skip them); a block of only ends and a jump
+  is bypassed, its ends go to a predecessor without other successors, else
+  they are left out (the slot just stays live longer). Three inlined calls
+  of a function with a `[32]u64` buffer whose address escapes to `write`
+  took 776 bytes of frame on x86-64, now 264 (`tests/opt/slots.rv`;
+  `tests/slots.rv` checks values across nested scopes, loops with `break`
+  and `continue`, inlined calls and temporaries). Of the 135 test programs
+  at `-O2`, the frames of 49 (x86-64), 36 (AArch64) and 23 (RISC-V 64)
+  shrink, none grows; `.text` shrinks by 4672 bytes on x86-64 (shorter
+  displacements) and 32 on AArch64, none grows. The register allocator's
+  spill slots stay one per spilled value: a variable's debug location in a
+  spill slot holds beyond the value's live range, until its next marker.
 - A sign-extending load whose users read no more than the loaded bits
   zero extends instead, the plain form on every target (`movl` instead of
   `movslq`, `lhz` instead of `lha`). An extension of a load that already
@@ -4320,7 +4347,9 @@ Formatting the formatter's output changes nothing.
   DWARF base types (integers, floats, `bool`), pointers and arrays.
 - `.debug_loc`: where each variable lives over which code range. Variables
   in stack slots (arrays, address-taken scalars) have one location relative
-  to the frame base, the CFA. Lowering marks every assignment and loop phi
+  to the frame base, the CFA; where stack slot coloring shares a slot, it
+  holds the variable's value while the variable is live, outside that
+  range gdb may show another variable's bytes there. Lowering marks every assignment and loop phi
   of an SSA variable with a debug marker. Markers are not uses, so `-g`
   never changes the generated code: no pass counts them as users or
   instructions, selection gives a marker's value no register of its own

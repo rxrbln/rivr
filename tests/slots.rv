@@ -1,0 +1,99 @@
+// stack slot coloring: slots whose lifetimes do not overlap share memory;
+// values in slots whose addresses escape stay right across nested scopes,
+// loops with break and continue, inlined calls and temporaries
+*u8 kept;
+
+// reads n bytes at p; recursive, so never inlined
+fn i64 sum(*u8 p, isize n) {
+    if (n == 0)
+        return 0;
+    sum(p, n - 1) + p[n - 1] as i64
+}
+
+inline fn put3(i64 v) {
+    [32]u64 b;
+    *u8 p = &b[0] as *u8;
+    p[0] = 'a';
+    p[1] = (v as u8) + '0';
+    write(1, p, 2);
+}
+
+inline fn i64 block(u8 c) {
+    [64]u8 b;
+    for (isize i = 0; i < 64; i += 1)
+        b[i] = c;
+    kept = &b[0];
+    sum(&b[0], 64)
+}
+
+struct Big {
+    [8]i64 v;
+}
+
+fn Big big(i64 x) {
+    Big r;
+    r.v[7] = x;
+    r
+}
+
+fn i64 scopes() {
+    i64 t = 0;
+    {
+        [64]u64 a;
+        a[0] = 1;
+        kept = &a[0] as *u8;
+        {
+            // a is live across this scope: x gets its own memory
+            [64]u64 x;
+            x[0] = 2;
+            t += sum(&x[0] as *u8, 512);
+        }
+        t += sum(kept, 512) * 10;
+    }
+    {
+        // a's memory again, zeroed by the declaration
+        [64]u64 y;
+        t += sum(&y[0] as *u8, 512) * 100;
+    }
+    t
+}
+
+fn i64 loops() {
+    i64 t = 0;
+    [8]u64 w;
+    kept = &w[0] as *u8;
+    w[3] = 7;
+    for (isize k = 0; k < 6; k += 1) {
+        // a new array each iteration, the others' bytes zero
+        [16]u64 v;
+        v[k] = (k + 1) as u64;
+        if (k == 2)
+            continue;
+        t += sum(&v[0] as *u8, 128);
+        if (k == 4)
+            break;
+        isize j = 0;
+        while j < 2 {
+            [4]u64 u;
+            u[j] = 5;
+            t += sum(&u[0] as *u8, 32);
+            j += 1;
+        }
+    }
+    // w's address escaped before the loop, it keeps its value
+    t + sum(kept, 64)
+}
+
+fn i64 temps() {
+    i64 t = big(3).v[7];
+    t += big(4).v[7] * 10;
+    t + big(5).v[7] * 100
+}
+
+fn i64 main() {
+    put3(1);
+    put3(2);
+    put3(3);
+    printf("\n%d %d %d %d\n", scopes(), loops(), block(1) + block(2) * 10, temps());
+    0
+}

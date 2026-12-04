@@ -133,6 +133,9 @@ enum class Op : u8 {
   // in (in the same frame state): where an unwinder starts
   Sp,
   Pc,
+  // the scope of slot imm's variable ends (-O1): its bytes are dead until
+  // its address is used again; stack slot coloring removes the markers
+  SlotEnd,
 };
 
 // Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
@@ -539,6 +542,8 @@ void vectorize(IRModule& m, IRFunc* f);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
+// slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1)
+void colorSlots(IRFunc* f);
 // a Bswap the target performs within a load or within its stores
 bool swapLoad(Inst* bswap);
 bool swapStores(Inst* bswap);

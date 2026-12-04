@@ -1,0 +1,19 @@
+// stack slot coloring: the arrays of the three inlined copies of put3
+// live one after another (each ends where its copy returns), so they
+// share one 256-byte slot although their addresses escape to write
+// ir-count: 1 : 256 bytes
+// ir-count: 2 : 0 bytes
+inline fn put3(i64 v) {
+    [32]u64 b;
+    *u8 p = &b[0] as *u8;
+    p[0] = 'a';
+    p[1] = (v as u8) + '0';
+    write(1, p, 2);
+}
+
+fn main() {
+    put3(1);
+    put3(2);
+    put3(3);
+    write(1, "\n", 1);
+}
