@@ -2,11 +2,11 @@
 // ir-flags: tests/lib/std/str.rv tests/lib/std/fmt.rv
 // flags: tests/lib/std/str.rv tests/lib/std/fmt.rv
 // std.fmt with a literal format folds its parsing away as printf does:
-// no load of the format, no loop left; its text becomes stores into the
-// String's room, its conversions calls of the formatters, a cold call
-// where the room is full
+// no load of the format, no loop left (the one phi zeroes the buffer of
+// main's printf); its text becomes stores into the String's room, its
+// conversions calls of the formatters, a cold call where the room is full
 // ir-not: loadu8
-// ir-not: phi
+// ir-count: 1 phi
 // ir: call Sink.int_
 // ir: call Sink.float_
 // ir: call Sink.spill

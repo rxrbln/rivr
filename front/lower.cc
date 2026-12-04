@@ -1082,22 +1082,20 @@ struct Lower {
       }
       return;
     }
+    // tested at the end: it runs at least once
     u32 pv = newTemp(IT_W);
     writeVar(pv, cur, a);
     Inst* end = bin(Op::Add, a, cnst(size));
-    Block *head = newBlock(false), *body = newBlock(false), *exit = newBlock(false);
-    br(head);
-    cur = head;
-    Inst* p = readVar(pv, head);
-    Inst* c = emit(Op::LtU, p, end);
-    condbr(c, body, exit);
-    seal(body);
+    Block *body = newBlock(false), *exit = newBlock(false);
+    br(body);
     cur = body;
+    Inst* p = readVar(pv, body);
     Inst* z = cnst(0);
     store(p, z, wb, vol);
-    writeVar(pv, cur, bin(Op::Add, p, cnst(wb)));
-    br(head);
-    seal(head);
+    Inst* q = bin(Op::Add, p, cnst(wb));
+    writeVar(pv, cur, q);
+    condbr(emit(Op::LtU, q, end), body, exit);
+    seal(body);
     seal(exit);
     cur = exit;
   }

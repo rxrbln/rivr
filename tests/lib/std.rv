@@ -54,10 +54,9 @@ pub struct Spec {
     isize width, prec;
 }
 
-// printf's and fprintf's buffer, written at the end of each call; aligned,
-// so the stores of a literal format's text are
+// the room of printf's and fprintf's sink: a buffer of each call (reentrant),
+// aligned, so the stores of a literal format's text are
 const isize OUTCAP = 256;
-[OUTCAP / 8]u64 outbuf;
 
 // where formatted output goes: a buffer written to fd when full and at the
 // end, (fd < 0) a string that keeps what fits and counts the rest, or (fd
@@ -109,7 +108,7 @@ pub struct Sink {
 
     // a format's text up to its next conversion ('%%' is one '%'); with a
     // literal format the scan and the copy fold to stores of the text; fixed:
-    // the sink is on outbuf (OUTCAP bytes), the stores and room check constant
+    // the sink has OUTCAP bytes of room (printf's), a constant room check
     inline fn *u8 text(*u8 f, bool fixed) {
         isize k, m;
         while true {
@@ -129,7 +128,7 @@ pub struct Sink {
             spill(f, k);
             return &f[k];
         }
-        *u8 o = &(if fixed { &outbuf[0] as *u8 } else buf)[i];
+        *u8 o = &buf[i];
         isize q = 0;
         for (isize j = 0; j < k; j += 1) {
             u8 c = f[j];
@@ -505,7 +504,7 @@ inline fn bool float_conv(u8 c) {
 // the arguments by the conversions of format f into s; with a literal f
 // (inlined) the optimizer folds the parsing away (constant-driven loop
 // peeling), leaving the text's stores and the formatters' calls; fixed: s
-// is on outbuf (see Sink.text)
+// has OUTCAP bytes of room (see Sink.text)
 pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
     Spec sp;
     inline for (auto a : args) {
@@ -659,22 +658,19 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
     }
 }
 
-// stdout's sink: each printf starts it empty and writes its output at the
-// end, in order with put, putc and print; not reentrant
-Sink stdout = { .buf = &outbuf[0] as *u8, .cap = OUTCAP, .fd = 1 };
-
+// each call's own sink and buffer (reentrant), written at the end and when
+// full, in order with put, putc and print; the sink first: nearer sp on x86-64
 pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
-    Sink s = { .buf = &outbuf[0] as *u8, .cap = OUTCAP, .fd = fd };
+    Sink s = { .cap = OUTCAP, .fd = fd };
+    [OUTCAP / 8]u64 out;
+    s.buf = &out[0] as *u8;
     format(&s, true, f, ...args);
     if (s.n > 0)
-        write(fd, &outbuf[0] as *u8, s.n as i64);
+        write(fd, &out[0] as *u8, s.n as i64);
 }
 
 pub inline fn printf<>(*u8 f, ...args) {
-    stdout.n = 0;
-    format(&stdout, true, f, ...args);
-    if (stdout.n > 0)
-        write(1, &outbuf[0] as *u8, stdout.n as i64);
+    fprintf(1, f, ...args);
 }
 
 // the formatted length; buf (of n bytes) holds as much as fits and a 0

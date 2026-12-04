@@ -508,15 +508,18 @@ Working end to end on all targets:
   y=%.3f\n", a, b)` at `-O2` becomes (`tests/opt/printf.rv`):
 
   ```
-  store16 outbuf, 0x3d78; store stdout.n, 2    ; "x=" (n = 0: no room check)
-  call Sink.int_ &stdout, a, 'd', Flag.Signed, 0, -1
-  store16 outbuf+n, 0x7920; store8 outbuf+n+2, '='  ; " y=" (if n + 3 <= 256, else a cold call)
-  call Sink.float_ &stdout, b, 'f', 0, 0, 3
-  store8 outbuf+n, '\n'
-  write(1, outbuf, n)                          ; the flush
+  store s.cap, 256; store s.total, 0; store s.fd, 1  ; the call's sink s
+  zero out; store s.buf, out                   ; and its buffer out, on the stack
+  store16 out, 0x3d78; store s.n, 2            ; "x=" (n = 0: no room check)
+  call Sink.int_ &s, a, 'd', Flag.Signed, 0, -1
+  store16 s.buf+n, 0x7920; store8 s.buf+n+2, '='  ; " y=" (if n + 3 <= 256, else a cold call)
+  call Sink.float_ &s, b, 'f', 0, 0, 3
+  store8 s.buf+n, '\n'
+  write(1, out, n)                             ; the flush
   ```
 
-  no load of the format, no loop; the 90 bytes of text after the
+  no load of the format, no loop but the zeroing of `out` (a declared
+  local starts at zero); the 90 bytes of text after the
   conversion of `printf("[%5d] a longer ...\n", a)` are 11 stores of 8
   bytes and one of 2. The printf test's code shrinks by 23% (x86-64,
   171560 to 131432 bytes; AArch64 22%, RISC-V 64 22%).
@@ -5112,13 +5115,12 @@ fn i64 main() {
   of values from 2^64 on (integers) prints the integer exactly by dividing
   its words (1024 bits at most) by 10^9. They differ in that more than 17
   decimals are zeros (glibc the binary value's) and NaN has no sign. No tables
-  (Ryu's) are needed. printf collects a call's output in stdout's `Sink`,
-  a global initialized by a struct literal, with its buffer of 256 bytes
-  (8-byte aligned): each call starts it empty and writes it at once at its
-  end (or when full), so the output stays in order with `put`, `putc` and
-  `print`, which write directly. The static sink is not reentrant (no
-  formatter calls printf; there are no threads yet). fprintf and snprintf
-  set up a local `Sink` (a struct literal) on that buffer or the string. A
+  (Ryu's) are needed. printf (fprintf to fd 1) collects a call's output in
+  a `Sink` and a buffer of 256 bytes (8-byte aligned), both locals of the
+  inlined call, on the stack, so it is reentrant: each call starts empty
+  and writes its output at once at its end (or when full), so the output
+  stays in order with `put`, `putc` and `print`, which write directly.
+  snprintf sets up a local `Sink` (a struct literal) on the string. A
   `Sink` (`pub struct`, plain data) is where output goes, a buffer written
   to a file descriptor, (`fd < 0`) a string or (`GrowSink`, see "Formatting
   into strings") a buffer that grows. A conversion that does not fit its
@@ -5154,9 +5156,9 @@ fn i64 main() {
   `Sink.int_`, the text's store behind its room check, the write), where
   `println(x)` was a call; the test programs' code grows from 462 to 740 KB
   (x86-64; AArch64 443 to 669 KB, RISC-V 64 344 to 546 KB), with about
-  1.5 KB of formatters per program that prints an integer. The static
-  sink replaced a `Sink` set up at each call (its stores, three after dead
-  store elimination). Its buffer and size are constants (`outbuf`,
+  1.5 KB of formatters per program that prints an integer. A static sink
+  once replaced the `Sink` set up at each call (its stores, three after dead
+  store elimination). Its buffer and size were constants (`outbuf`,
   `OUTCAP`), and printf and fprintf tell `format` so (`fixed`): the text
   goes to `outbuf` plus `n` and its room check compares with 256, without
   loading the sink's `buf` and `cap`. After the reset of `n`, text before
@@ -5182,7 +5184,32 @@ fn i64 main() {
   AArch64, 3.5% on RISC-V 64 and 4.5% on IA-64; a local sink with the same
   text code shrinks it by 2.1%, 2.5%, 2.9% and 3.7%. AArch64 pads each
   target of a backward branch to 32 bytes as a loop's start, also the
-  return of a cold path placed after the function's code.
+  return of a cold path placed after the function's code. For reentrancy
+  (threads, formatters that print) the sink and its buffer are locals of
+  each call again: `fixed` still makes the room check a constant 256
+  (also after a formatter), the text goes to the sink's `buf` plus `n`,
+  before the first conversion the buffer's stack address (aligned, wide
+  stores at constant offsets from `sp`); each call stores the sink's
+  `cap`, `total`, `fd` and `buf` and zeroes its buffer (a declared local
+  starts at zero: a loop of 32 word stores, rivr has no uninitialized
+  locals). Lowering tests such a loop (any zeroing beyond 64 bytes) at
+  its end, it runs at least once: no guard, which alone shrinks the test
+  programs' `.text` by 0.4% (x86-64), 0.5% (AArch64) and 0.3% (RISC-V
+  64). The sink is declared first, so x86-64's frame (slots in their
+  order) reaches its fields with 8-bit displacements. Per call, the static
+  sink to the local one:
+
+  | format | x86-64 | AArch64 | RISC-V 64 |
+  |---|---|---|---|
+  | `"%d\n"` | 156 → 216 | 144 → 199 | 148 → 176 |
+  | `"x=%d\n"` | 165 → 235 | 160 → 199 | 168 → 192 |
+  | `"a=%d b=%d\n"` | 286 → 324 | 276 → 284 | 298 → 303 |
+  | `fprintf(2, "x=%d\n", x)` | 189 → 235 | 168 → 199 | 176 → 192 |
+
+  The test programs' `.text` at `-O2` grows by 5.0% (x86-64), 2.1%
+  (AArch64) and 1.5% (RISC-V 64); a function that prints has 256 bytes
+  more frame (its calls' buffers share one slot, see stack slot coloring),
+  also on the avr (8 KB of SRAM), whose tests all run with it.
 - **Formatting into strings** (`std.fmt`, `tests/lib/std/fmt.rv`, on
   `std.str`; added by the programs that use it, as `std.str`):
   `fmt(&s, fmt, ...)` appends printf's output to the `String` `s`, with

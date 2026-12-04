@@ -1,10 +1,11 @@
 // ir-target: x86-64
 // a printf with a literal format, inlined, folds its parsing away
 // (constant-driven complete unrolling): no load of the format, no loop
-// left; its text becomes wide stores, its conversions calls of the
-// formatters, a cold call where the buffer is full
+// left but the zeroing of the call's buffer (a phi in show, more and
+// their copies in main); its text becomes wide stores, its conversions
+// calls of the formatters, a cold call where the buffer is full
 // ir-not: loadu8
-// ir-not: phi
+// ir-count: 4 phi
 // ir: call Sink.int_
 // ir: call Sink.float_
 // ir: store16
