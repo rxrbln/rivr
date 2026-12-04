@@ -991,13 +991,15 @@ struct Sel : ISel {
   }
   // defined before a's last use (Neg), so it is another register
   u32 vecZero() override { return vconst(VZERO); }
-  // a vector not whose only user is an and in its block: part of a pandn
+  bool loneNot(Inst* x) { return x->op == ::Op::Not && isVecTy(x->ty) && realUsers(x) == 1; }
+  // a vector not whose only user is an and in its block: part of a pandn;
+  // of an and of two such nots the first, the second is computed
   bool andNot(Inst* x) {
-    if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1)
+    if (!loneNot(x))
       return false;
     for (Inst* u : x->users)
       if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1])
-        return true;
+        return u->args[0] == x || !loneNot(u->args[0]) || u->args[0]->bb != u->bb;
     return false;
   }
   u32 vconst(u16 op) {

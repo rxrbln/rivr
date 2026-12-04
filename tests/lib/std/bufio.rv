@@ -1,0 +1,152 @@
+// rivr - std.bufio: buffered reading of records (lines) of any length and
+// buffered writing on a file descriptor, on std.io and std.str
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// the size of reads and of the buffers at their start
+const isize BLOCK = 65536;
+const i64 EINTR = 4;
+
+// a file descriptor read in blocks into a buffer that grows to hold the
+// longest record
+pub struct Reader {
+    private *u8 buf;
+    private isize cap, pos, end;
+    private bool eof;
+    i64 fd, err;  // err: the read error (-errno), 0 if none
+
+    Reader(i64 f) {
+        fd = f;
+    }
+
+    ~Reader() {
+        free(buf);
+    }
+
+    // the next record up to and including the byte term (the last one may
+    // lack it) as out, valid until the next call; false at the end or on a
+    // read error (err)
+    fn bool line(u8 term, *Str out) {
+        isize scan = pos;
+        while true {
+            Str v(&buf[scan], end - scan);
+            isize i = v.find_byte(term, 0);
+            if i >= 0 {
+                out.p = &buf[pos];
+                out.n = scan + i + 1 - pos;
+                pos = scan + i + 1;
+                return true;
+            }
+            if eof || err != 0 {
+                if (pos == end || err != 0)
+                    return false;
+                out.p = &buf[pos];
+                out.n = end - pos;
+                pos = end;
+                return true;
+            }
+
+            scan = end - pos;
+            fill();
+        }
+    }
+
+    // more bytes after the record so far, which moves to the start
+    private fn fill() {
+        if pos > 0 {
+            mem_move(buf, &buf[pos], end - pos);
+            end -= pos;
+            pos = 0;
+        }
+        if end == cap {
+            isize c = max(cap * 2, BLOCK);
+            *u8 q = alloc(c as i64);
+            if (q == null)
+                throw "std.bufio: out of memory";
+            mem_move(q, buf, end);
+            free(buf);
+            buf = q;
+            cap = c;
+        }
+        i64 r = -EINTR;
+        while (r == -EINTR)
+            r = read(fd, &buf[end], (cap - end) as i64);
+        if (r < 0)
+            err = r;
+        else if (r == 0)
+            eof = true;
+        else
+            end += r as isize;
+    }
+}
+
+// output to a file descriptor through a buffer, written when full, by
+// flush and by the destructor; after a write error (err, -errno) the
+// output is dropped
+pub struct Writer {
+    private *u8 buf;
+    private isize n, cap;
+    i64 fd, err;
+
+    Writer(i64 f) {
+        fd = f;
+    }
+
+    ~Writer() {
+        flush();
+        free(buf);
+    }
+
+    fn flush() {
+        out(buf, n);
+        n = 0;
+    }
+
+    fn byte(u8 c) {
+        if (n == cap)
+            room();
+        buf[n] = c;
+        n += 1;
+    }
+
+    fn bytes(*u8 p, isize k) {
+        if n + k > cap {
+            room();
+            // more than the buffer holds: written directly
+            if k > cap - n {
+                out(p, k);
+                return;
+            }
+        }
+        mem_move(&buf[n], p, k);
+        n += k;
+    }
+
+    fn put(Str s) {
+        bytes(s.p, s.n);
+    }
+
+    // the buffer allocated (first use) or else written
+    private fn room() {
+        if cap == 0 {
+            buf = alloc(BLOCK as i64);
+            if (buf == null)
+                throw "std.bufio: out of memory";
+            cap = BLOCK;
+        } else {
+            flush();
+        }
+    }
+
+    // k bytes of p written, partial writes continued
+    private fn out(*u8 p, isize k) {
+        isize i = 0;
+        while i < k && err == 0 {
+            i64 r = write(fd, &p[i], (k - i) as i64);
+            if (r >= 0)
+                i += r as isize;
+            else if (r != -EINTR)
+                err = r;
+        }
+    }
+}

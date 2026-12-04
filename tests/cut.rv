@@ -1,0 +1,340 @@
+// flags: tests/lib/std/str.rv tests/lib/std/vec.rv tests/lib/std/bufio.rv tests/lib/std/getopt.rv tests/lib/std/errno.rv
+// driver: tests/cut.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// cut: the selected bytes or fields of each line of the files, as POSIX
+// and GNU cut (C locale: characters are bytes)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// "to the end of the line" as a range's end
+const u64 END = 0xffffffffffffffff;
+
+// positions lo to hi, from 1
+struct Range {
+    u64 lo, hi;
+}
+
+fn bool before(*Range a, *Range b) return a.lo < b.lo;
+
+// the selection and the output's form
+struct Cut {
+    *Range r;
+    isize nr;
+    bool fields, suppress, delim_out;  // delim_out: --output-delimiter given
+    u8 delim, eol;
+    Str od;
+}
+
+const [10]LongOpt LONGS = [
+    { "bytes", true, 'b' },
+    { "characters", true, 'c' },
+    { "delimiter", true, 'd' },
+    { "fields", true, 'f' },
+    { "complement", false, 1 },
+    { "only-delimited", false, 's' },
+    { "output-delimiter", true, 'O' },
+    { "zero-terminated", false, 'z' },
+    { "no-partial", false, 'n' },
+    { "help", false, 2 },
+];
+
+fn try_help() {
+    fprintf(2, "Try 'cut --help' for more information.\n");
+    exit(1);
+}
+
+fn fatal(*u8 msg) {
+    fprintf(2, "cut: %s\n", msg);
+    try_help();
+}
+
+fn help() {
+    print("Usage: cut OPTION... [FILE]...");
+    print("Print selected parts of lines from each FILE to standard output.\n");
+    print("With no FILE, or when FILE is -, read standard input.\n");
+    print("  -b, --bytes=LIST        select only these bytes");
+    print("  -c, --characters=LIST   select only these characters (bytes)");
+    print("      --complement        complement the set of selected bytes or fields");
+    print("  -d, --delimiter=DELIM   use DELIM instead of TAB for field delimiter");
+    print("  -f, --fields=LIST       select only these fields; also print any line");
+    print("                            that contains no delimiter, unless -s is given");
+    print("  -n                      (ignored)");
+    print("  -O, --output-delimiter=STRING  use STRING as the output delimiter");
+    print("  -s, --only-delimited    do not print lines not containing delimiters");
+    print("  -z, --zero-terminated   line delimiter is NUL, not newline");
+    print("      --help              display this help and exit\n");
+    print("Each LIST is made up of ranges separated by commas: N, N-M, N- or -M.");
+}
+
+// the ranges of list s (GNU's set_fields): numbers from 1, sorted and
+// overlapping ones merged; pos: bytes (for the messages)
+fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
+    *u8 from1 = if pos { "byte/character positions are numbered from 1" } else "fields are numbered from 1";
+    Vec<Range> all;
+    u64 value, initial;
+    bool dash, lhs, rhs;
+    isize num = -1;  // the first digit of the current number
+    for (isize i = 0; true; i += 1) {
+        u8 c = s[i];
+        if c >= '0' && c <= '9' {
+            if (num < 0)
+                num = i;
+            if (dash)
+                rhs = true;
+            else
+                lhs = true;
+            u64 d = (c - '0') as u64;
+            if value > (END - d) / 10 || value * 10 + d == END {
+                isize k = num;
+                while (s[k] >= '0' && s[k] <= '9')
+                    k += 1;
+                fprintf(2, "cut: %s '%.*s' is too large\n",
+                    if pos { "byte/character offset" } else "field number", k - num, &s[num]);
+                try_help();
+            }
+            value = value * 10 + d;
+            continue;
+        }
+
+        num = -1;
+        if c == '-' {
+            if (dash)
+                fatal(if pos { "invalid byte or character range" } else "invalid field range");
+            dash = true;
+            if (lhs && value == 0)
+                fatal(from1);
+            initial = if lhs { value } else 1;
+            value = 0;
+        } else if c == ',' || c == ' ' || c == '\t' || c == 0 {
+            if dash {
+                dash = false;
+                if (!lhs && !rhs)
+                    fatal("invalid range with no endpoint: -");
+                if (rhs && value < initial)
+                    fatal("invalid decreasing range");
+                Range r = { initial, if rhs { value } else END };
+                all.push(r);
+            } else {
+                if (value == 0)
+                    fatal(from1);
+                Range r = { value, value };
+                all.push(r);
+            }
+            if (c == 0)
+                break;
+            value = 0;
+            lhs = false;
+            rhs = false;
+        } else {
+            fprintf(2, "cut: %s '%s'\n",
+                if pos { "invalid byte/character position" } else "invalid field value", &s[i]);
+            try_help();
+        }
+    }
+
+    sort(all.data(), all.len(), before);
+    for (isize i = 0; i < all.len(); i += 1) {
+        Range r = *all.at(i);
+        isize n = rs.len();
+        if n > 0 && r.lo <= rs.at(n - 1).hi {
+            *Range last = rs.at(n - 1);
+            last.hi = max(last.hi, r.hi);
+        } else {
+            rs.push(r);
+        }
+    }
+}
+
+// the positions not in rs (sorted, disjoint) into out
+fn complement(*Vec<Range> rs, *Vec<Range> out) {
+    u64 next = 1;
+    for (isize i = 0; i < rs.len(); i += 1) {
+        Range r = *rs.at(i);
+        if r.lo > next {
+            Range g = { next, r.lo - 1 };
+            out.push(g);
+        }
+        if (r.hi == END)
+            return;
+        next = r.hi + 1;
+    }
+    Range g = { next, END };
+    out.push(g);
+}
+
+fn cut_bytes(*Cut c, Str line, *Writer w) {
+    u64 len = line.n as u64;
+    bool any = false;
+    for (isize j = 0; j < c.nr && c.r[j].lo <= len; j += 1) {
+        u64 lo = c.r[j].lo;
+        u64 hi = min(c.r[j].hi, len);
+        if (any && c.delim_out)
+            w.put(c.od);
+        w.bytes(&line.p[(lo - 1) as isize], (hi - lo + 1) as isize);
+        any = true;
+    }
+    w.byte(c.eol);
+}
+
+// a line without the delimiter whole (or nothing with -s), else its
+// selected fields joined by the output delimiter
+fn cut_fields(*Cut c, Str line, *Writer w) {
+    isize d = line.find_byte(c.delim, 0);
+    if d < 0 {
+        if !c.suppress {
+            w.put(line);
+            w.byte(c.eol);
+        }
+        return;
+    }
+
+    u64 idx = 1;
+    isize j, start;
+    bool any = false;
+    while true {
+        while (j < c.nr && c.r[j].hi < idx)
+            j += 1;
+        if (j == c.nr)
+            break;
+        isize e = if d < 0 { line.n } else d;
+        if c.r[j].lo <= idx {
+            if (any)
+                w.put(c.od);
+            w.bytes(&line.p[start], e - start);
+            any = true;
+        }
+        if (d < 0)
+            break;
+        start = d + 1;
+        idx += 1;
+        d = line.find_byte(c.delim, start);
+    }
+    w.byte(c.eol);
+}
+
+// the lines of fd; false (after a message) on a read error
+fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
+    Reader r(fd);
+    Str line;
+    if c.fields && c.delim == c.eol {
+        // the delimiter ends lines: the input is one line, its last end no delimiter
+        String all;
+        bool some = false;
+        while r.line(c.eol, &line) {
+            all.append(line);
+            some = true;
+        }
+        Str v = all.view();
+        if (v.n > 0 && v.p[v.n - 1] == c.eol)
+            v.n -= 1;
+        if (some)
+            cut_fields(c, v, w);
+    } else {
+        while r.line(c.eol, &line) {
+            if (line.n > 0 && line.p[line.n - 1] == c.eol)
+                line.n -= 1;
+            if (c.fields)
+                cut_fields(c, line, w);
+            else
+                cut_bytes(c, line, w);
+        }
+    }
+    if r.err != 0 {
+        fprintf(2, "cut: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn i32 main(isize argc, **u8 argv) {
+    Opts o("cut", argc, argv, &LONGS[0], sizeof(LONGS) as isize / sizeof(LongOpt) as isize);
+    *u8 list = null;
+    bool complemented, delim_given;
+    Cut c;
+    c.delim = '\t';
+    c.eol = '\n';
+    Str od;
+    while true {
+        u8 opt = o.next("b:c:d:f:nO:sz");
+        if (opt == 0)
+            break;
+        switch opt {
+        case 'b', 'c', 'f':
+            if (list != null)
+                fatal("only one list may be specified");
+            list = o.arg;
+            c.fields = opt == 'f';
+        case 'd':
+            if (o.arg[0] != 0 && o.arg[1] != 0)
+                fatal("the delimiter must be a single character");
+            c.delim = o.arg[0];
+            delim_given = true;
+        case 'O':
+            // an empty STRING is a NUL byte, as GNU's
+            Str s(o.arg);
+            od = s;
+            if (od.n == 0)
+                od.n = 1;
+            c.delim_out = true;
+        case 'n':
+            continue;
+        case 's':
+            c.suppress = true;
+        case 'z':
+            c.eol = 0;
+        case 1:
+            complemented = true;
+        case 2:
+            help();
+            return 0;
+        default:
+            try_help();
+        }
+    }
+
+    if (list == null)
+        fatal("you must specify a list of bytes, characters, or fields");
+    if (delim_given && !c.fields)
+        fatal("an input delimiter makes sense\n\tonly when operating on fields");
+    if (c.suppress && !c.fields)
+        fatal("suppressing non-delimited lines makes sense\n\tonly when operating on fields");
+    Vec<Range> sel, inv;
+    parse_list(list, !c.fields, &sel);
+    if complemented {
+        complement(&sel, &inv);
+        c.r = inv.data();
+        c.nr = inv.len();
+    } else {
+        c.r = sel.data();
+        c.nr = sel.len();
+    }
+    if c.delim_out {
+        c.od = od;
+    } else {
+        Str d(&c.delim, 1);
+        c.od = d;
+    }
+
+    Writer w(1);
+    i32 status = 0;
+    for (isize i = 0; i < o.ops || (i == 0 && o.ops == 0); i += 1) {
+        *u8 name = if o.ops == 0 { "-" } else o.operand(i);
+        bool stdin = name[0] == '-' && name[1] == 0;
+        i64 fd = if stdin { 0 } else open(name, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "cut: %s: %s\n", name, strerror(fd));
+            status = 1;
+            continue;
+        }
+        if (!cut_fd(&c, fd, name, &w))
+            status = 1;
+        if (!stdin)
+            close(fd);
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "cut: write error: %s\n", strerror(w.err));
+        status = 1;
+    }
+    status
+}
