@@ -14,6 +14,7 @@
 // so it costs a quarter of its weight to spill. Targets with few registers
 // let a class without spills use its scratch registers too, and restrict
 // vregs to a subset of their class (byte registers of i386).
+#include <cmath>
 #include "target.h"
 
 namespace {
@@ -373,6 +374,39 @@ void regalloc(MFunc& f, Target& T) {
     remat[x] = rok[x] && ndefs[x] == 1;
     if (remat[x])
       weight[x] *= 0.25;
+  }
+  // weights per instruction covered, plus 25 so short intervals count by
+  // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
+  Vec<u32> starts[RC_COUNT];
+  for (u32 x = 0; x < nv; x++)
+    if (live[x].r.n)
+      starts[f.vclass[x]].push(live[x].start());
+  for (u32 c = 0; c < RC_COUNT; c++)
+    msort(starts[c], [](u32 a, u32 b) { return a < b; });
+  auto startsUpTo = [&](const Vec<u32>& s, u32 p) {
+    u32 lo = 0, hi = s.n;
+    while (lo < hi) {
+      u32 mid = (lo + hi) / 2;
+      if (s[mid] <= p)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    return lo;
+  };
+  for (u32 x = 0; x < nv; x++) {
+    const Ranges& ix = live[x];
+    if (!ix.r.n)
+      continue;
+    u32 size = 0;
+    for (const Range& r : ix.r)
+      size += r.e - r.s + 1;
+    weight[x] /= size / 2.0 + 25;
+    // no interval of the class starts inside: spilling it frees a register
+    // for nobody (Chaitin 1982: infinite cost), evict others instead
+    const Vec<u32>& s = starts[f.vclass[x]];
+    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()))
+      weight[x] = HUGE_VAL;
   }
   for (u32 r = 0; r < NPHYS; r++)
     fixed[r].finish();

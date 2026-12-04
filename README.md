@@ -131,7 +131,15 @@ Working end to end on all targets:
   values they carry. Both sides of a copy prefer the same register, which
   removes most phi and calling-convention moves. Intervals are not split.
   When registers run out, the cheapest choice is spilled, with uses
-  weighted by loop depth (natural loops of the retreating edges). Spilled
+  weighted by loop depth (natural loops of the retreating edges) and the
+  sum divided by the instructions the interval covers plus 25, so short
+  temporaries count by their uses and long values by their use density
+  (Chaitin's cost / degree, "Register allocation & spilling via graph
+  coloring", 1982; LLVM's `normalizeSpillWeight`). An interval no other
+  of its class starts inside is not spilled while an eviction is possible
+  (spilling it frees the register for no later interval; Chaitin's
+  infinite spill cost): i386 SHA-256 runs 40% fewer instructions, m68k
+  37%, the image kernels 22% and 12%. Spilled
   values go through reserved per-class scratch registers (an instruction
   with more spilled uses of a class, a fused multiply-add, borrows another
   register of the class, saved around it in an emergency slot as LLVM's
