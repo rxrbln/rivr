@@ -2884,6 +2884,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
+  | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
@@ -2910,7 +2911,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and divide 4-16 (64 bits 4-26) in the complex unit, loads 3 (FP 4),
   FP 7, `fdiv` 35 every 31; e6500 the same units with 64-bit multiply 5
   every 2, `fdiv` 35 unpipelined and AltiVec simple 1, complex 4, float 6
-  (its `mfcr`, 4 cycles in SFX0, is not a class of its own). `--target-ext` adds to the implied
+  (its `mfcr`, 4 cycles in SFX0, is not a class of its own); the Cell PPE
+  (one thread) issues two in order to one FXU, LSU, branch unit and two
+  VSU pipes, ALU 2, loads 2 (FP 1-2, model 2), a result used as an
+  address 5 (AGI 3), `mullw` 9, `mulld` 15, `divw` 32, `divd` 64
+  unpipelined and holding the issue (GCC reserves every unit), FP 10 one
+  per cycle, `fdiv` 74 (`fsqrt` 84) holding the FPU only, VMX simple and
+  permute 4, complex 10, float 12. `--target-ext` adds to the implied
   extensions (`--cpu bulldozer --target-ext sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -2928,7 +2935,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `DBRX` or `FP_CVT_ISA206`), the e500mc Core Reference Manual rev. 3,
   table 3-1 (the e5500's 32-bit predecessor: `fsqrt`, `fcfid*`,
   `fctid*`, `lfiwax` unsupported), and `fsqrt` trapping on a real e6500 (T4240); the e6500 adds AltiVec
-  (`rs6000-cpus.def`: the 7400 mask, ISEL, MFCRF; qemu's e6500).
+  (`rs6000-cpus.def`: the 7400 mask, ISEL, MFCRF; qemu's e6500). The
+  Cell PPE has `fsqrt` and AltiVec, the 970's set (`rs6000-cpus.def`:
+  the 7400 mask, GPOPT, MFCRF, POWERPC64; no ISEL or POPCNTD). Its known
+  costs the model's classes cannot carry: microcoded instructions (at
+  least 7 cycles from the ROM, not dual issued; `cell_micro` in GCC's
+  `rs6000.md`: shifts by a register, `lha`/`lwa`, record forms of
+  shifts and multiplies), `mfcr` 34 cycles unpipelined (compare results
+  as values, `SETCR`, are ALU ops here), a load after a store to the same
+  address (load-hit-store), dual issue of pairs at 8-byte aligned
+  addresses (`cell.md`; GCC aligns loops and jumps to 8 bytes; PowerPC has
+  no nop padding for `loopAlign` yet), `mtctr` to `bctr` 10, an FP compare
+  to its branch 6, the PPE's second thread.
   The e5500 manual itself (e5500RM) needs an NXP account and was not
   read. Without `fpcvt` the conversions are sequences of `fcfid` and
   `fctidz`: u64 to float halved from 2^63 with the dropped bit as a
@@ -2939,7 +2957,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   u64 by `fctidz` of x and of x - 2^63, the second plus 2^63 where the
   first saturated. `tests/fcvt.rv` checks the rounding boundaries.
   qemu runs the big-endian modes on its e5500 (baseline, `cpu e5500`), e6500,
-  POWER5+ (`cpu power4`; it has no AltiVec or isel) and POWER8, the
+  POWER5+ (`cpu power4`; it has no AltiVec or isel), the 970 (`cpu
+  cell`: qemu has no Cell; the 970 has its extensions, AltiVec and
+  `fsqrt` without isel) and POWER8, the
   little-endian ones on POWER7 (qemu's first little-endian CPU, which
   catches nothing older), and the AltiVec variant on the 970 and POWER7;
   a disassembly of every test program per model has no newer mnemonic.
@@ -2980,7 +3000,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its 32-bit
   multiply latency (64-bit targets multiply 32-bit values with it too):
-  i486, Atom, 7400, R4000 and R10000 four, i686, Bulldozer, e5500 and e6500 three,
+  i486, Atom, 7400, Cell, R4000 and R10000 four, i686, Bulldozer, e5500 and e6500 three,
   603, POWER4 and POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
   The image kernels' estimates (blur, Sobel): i486 960 to 561 cycles, R4000
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
@@ -3065,7 +3085,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 - Tests: `make test` runs the programs once more per model of each target
   (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
-  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `e5500`, `e6500`, `power8`;
+  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
   x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on

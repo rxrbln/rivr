@@ -247,6 +247,35 @@ static const OpCost e65[OC_COUNT] = {
     {6, 1, 1, E65_VEC},
 };
 
+// Cell BE PPE: GCC's cell.md (from IBM's PPU Book IV, DD3.0), one thread;
+// in-order, two per cycle; FXU multiply and divide unpipelined, stall issue
+// (all units reserved); fdiv holds only the FPU; FP 10, 1 per cycle (its
+// comment); a result as an address 5 cycles; VMX simple 4, complex 10, float 12
+enum { CE_FXU = 1,
+       CE_LSU = 2,
+       CE_BRU = 4,
+       CE_VSU1 = 8,
+       CE_VSU2 = 16 };
+static const OpCost cell[OC_COUNT] = {
+    {},
+    {2, 1, 1, CE_FXU},
+    {2, 1, 1, CE_FXU},
+    {9, 9, 9, CE_FXU},
+    {15, 15, 15, CE_FXU},
+    {32, 32, 32, CE_FXU},
+    {64, 64, 64, CE_FXU},
+    {2, 1, 1, CE_LSU},
+    {2, 1, 1, CE_LSU},
+    {1, 1, 1, CE_LSU},
+    {1, 1, 1, CE_BRU},
+    {10, 1, 1, CE_VSU1},
+    {10, 1, 1, CE_VSU1},
+    {74, 74, 1, CE_VSU1},
+    {4, 1, 1, CE_VSU1 | CE_VSU2},
+    {10, 1, 1, CE_VSU1},
+    {12, 1, 1, CE_VSU1},
+};
+
 // MIPS R4000 Microprocessor User's Manual, 2nd ed. (Heinrich, 1994):
 // section 3.3 (two-cycle load delay), tables 2-2 (multiply and divide:
 // total and overlapped cycles) and 6-16 (FPU latency and repeat rate)
@@ -348,7 +377,8 @@ static const OpCost bd[OC_COUNT] = {
 // POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
-// those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); POWER8 ISA 2.07
+// those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); the Cell PPE
+// fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER8 ISA 2.07
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7},
@@ -361,6 +391,7 @@ static const CpuModel models[] = {
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0},
+    {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 0, 0},
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx", true, 8, 0, true, p8, 0, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0},
