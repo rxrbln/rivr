@@ -209,7 +209,11 @@ Working end to end on all targets:
   recursively. Targets without floating point (`Target::fpu` off) report
   float operations in the functions a program reaches as errors and leave
   the others (the runtime's float printing) uncompiled.
-- Functions that `main` cannot reach are not emitted.
+- Functions that `main` cannot reach are not emitted, and a program's
+  data that neither its code nor the data it keeps refers to is left out
+  (the unused constants and string literals of the library: hello is 8.6 KB
+  instead of 13.6 KB); objects and shared libraries keep all their data,
+  other code may refer to it.
 - Harvard targets (`Target::dataVA`, AVR): the data runs in its own
   address space, its image is loaded after the text in the code memory
   (`harvardLayout`, the segment's `p_paddr`), and startup code reaches the

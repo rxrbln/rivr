@@ -363,13 +363,21 @@ struct FuncInfo {
   Vec<Vec<std::pair<u32, u32>>> ranges;  // by site: text covered, descendants included
   Vec<Vec<u32>> kids;                    // by site (0 the function): inner sites
 
+  // a range whose value is the address of data the program left out
+  bool gone(const VarRange& r) {
+    for (u32 p = 0; p < r.pieces; p++)
+      if (r.kind[p] == DK_GLOBAL && c.o.dataSec[(u32)r.val[p]] == Global::NONE)
+        return true;
+    return false;
+  }
+
   void var(u32 vi) {
     const DbgVar& v = irf.dbgVars[vi];
     u32 size = M.dbgTypes[v.type].size;
     u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
     bool any = false;
     for (VarRange& r : f.vars)
-      any |= r.var == vi && r.end > r.start;
+      any |= r.var == vi && r.end > r.start && !gone(r);
     w.uleb(v.slot >= 0 ? base + 1 : any ? base
                                         : base + 2);
     w.str(S(v.name));
@@ -390,7 +398,7 @@ struct FuncInfo {
       Vec<u8>& loc = lw.b;
       w.secOff(loc.n, DS_LOC);
       for (VarRange& r : f.vars) {
-        if (r.var != vi || r.end <= r.start)
+        if (r.var != vi || r.end <= r.start || gone(r))
           continue;
         lw.addr(r.start);
         lw.addr(r.end);
@@ -538,6 +546,8 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
 
   // globals at their addresses
   for (const DbgGlobal& g : M.dbgGlobals) {
+    if (o.dataSec[g.global] == Global::NONE)
+      continue;
     w.uleb(AB_GVAR);
     w.str(S(g.name));
     w.uleb(g.loc.file + 1);

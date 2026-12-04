@@ -413,10 +413,38 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     o.funcs[f->index].local = !f->exported;
   }
   T.finishText(o);
-  for (Global& g : M.globals) {
-    o.dataSec.push(g.sect);
+  // a program leaves out the data neither its code nor the data it keeps
+  // refers to; libraries keep all, other code may refer to it
+  Vec<u8> keep;
+  keep.resize(M.globals.n);
+  keep.fill(lib);
+  Vec<u32> work;
+  auto use = [&](u32 g) {
+    if (!keep[g]) {
+      keep[g] = 1;
+      work.push(g);
+    }
+  };
+  for (const Reloc& r : o.relocs)
+    if (r.skind == RS_DATA)
+      use(r.sym);
+  while (work.n) {
+    const Global& g = M.globals[work.back()];
+    work.pop();
+    for (const GlobalRef& r : g.refs)
+      if (!r.func)
+        use(r.index);
+  }
+  for (u32 gi = 0; gi < M.globals.n; gi++) {
+    Global& g = M.globals[gi];
+    o.dataSec.push(keep[gi] ? g.sect : (u8)Global::NONE);
     o.dataName.push(g.name);
     o.dataExport.push(g.exported);
+    if (!keep[gi]) {
+      o.dataOff.push(0);
+      o.dataSize.push(0);
+      continue;
+    }
     if (g.sect == Global::BSS) {
       o.bss = alignUp(o.bss, g.align);
       o.dataOff.push(o.bss);

@@ -246,7 +246,7 @@ struct ElfFile {
 // data objects and functions; built-in data and local functions are not exported
 void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, Vec<u32>& funcSym) {
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (!o.dataExport[g])
+    if (!o.dataExport[g] && o.dataSec[g] != Global::NONE)
       e.local(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
@@ -259,7 +259,7 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   if (o.startSize)
     e.global(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataExport[g])
+    if (o.dataExport[g] && o.dataSec[g] != Global::NONE)
       e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)

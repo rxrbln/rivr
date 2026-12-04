@@ -324,12 +324,14 @@ struct GlobalRef {
   u32 index;
   i64 addend;
 };
-// RELRO: read-only data holding addresses (relocated, .data.rel.ro in objects)
+// RELRO: read-only data holding addresses (relocated, .data.rel.ro in objects);
+// NONE: left out of a program, nothing refers to it
 struct Global {
   enum Sect : u8 { RODATA,
                    DATA,
                    BSS,
-                   RELRO };
+                   RELRO,
+                   NONE };
   Sym name = 0;
   Vec<u8> data;
   Vec<GlobalRef> refs;
