@@ -1,0 +1,543 @@
+// rivr - std.regex: regular expressions over bytes, compiled by recursive
+// descent into a Thompson NFA program run by the Pike VM; on std.sys
+// (alloc, free) and std.str (Str, mem_move)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn no_memory() {
+    write(2, "std.regex: out of memory\n", 25);
+    exit(1);
+}
+
+// a growable array from alloc, doubling
+struct Buf<T> {
+    *T p;
+    isize n, cap;
+
+    ~Buf() {
+        free(p as *u8);
+    }
+
+    fn isize push(T v) {
+        if n == cap {
+            isize c = max(cap * 2, 16);
+            *T q = alloc((c * sizeof(T)) as i64) as *T;
+            if (q == null)
+                no_memory();
+            mem_move(q as *u8, p as *u8, n * sizeof(T));
+            free(p as *u8);
+            p = q;
+            cap = c;
+        }
+        p[n] = v;
+        n += 1;
+        n - 1
+    }
+}
+
+// a set of bytes
+struct Set {
+    [4]u64 w;
+
+    fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
+
+    fn add_range(isize lo, isize hi) {
+        for (isize c = lo; c <= hi; c += 1)
+            w[c >> 6] |= (1 as u64) << (c & 63) as u64;
+    }
+
+    fn add(isize c) {
+        add_range(c, c);
+    }
+
+    fn invert() {
+        for (isize i = 0; i < 4; i += 1)
+            w[i] = ~w[i];
+    }
+
+    fn join(*Set o) {
+        for (isize i = 0; i < 4; i += 1)
+            w[i] |= o.w[i];
+    }
+}
+
+// the instructions, the leaves of the syntax tree among them, and its inner nodes
+enum u8 Op {
+    Byte, Any, Class, Bol, Eol, Match, Split, Jmp, Save,
+    Cat, Alt, Star, Plus, Quest, Group
+}
+
+// a syntax tree node: a byte, a set or a child in a, the lazy flag or group
+// number in b; the children of Cat and Alt linked through next
+struct Node {
+    Op op;
+    isize a, b, next;
+}
+
+// an instruction: Split's targets x (preferred) and y, Jmp's x, Save's slot x
+struct Inst {
+    Op op;
+    isize x, y;
+}
+
+// the parser of a pattern into a syntax tree, and its code generator
+struct Compiler {
+    Str re;
+    isize i, err, groups;
+    *u8 msg;
+    Buf<Node> nodes;
+    *Buf<Inst> prog;
+    *Buf<Set> sets;
+
+    Compiler(Str pattern, *Buf<Inst> pr, *Buf<Set> cs) {
+        re = pattern;
+        err = -1;
+        prog = pr;
+        sets = cs;
+    }
+
+    fn isize fail(isize at, *u8 m) {
+        if err < 0 {
+            err = at;
+            msg = m;
+        }
+        -1
+    }
+
+    fn isize node(Op op, isize a, isize b) {
+        Node d = { .op = op, .a = a, .b = b, .next = -1 };
+        nodes.push(d)
+    }
+
+    fn bool peek(u8 c) return i < re.n && re.p[i] == c;
+
+    // the byte of the escape after a backslash, or -1 for a class (\d \w
+    // \s and their negations) added to s
+    fn isize escape(*Set s) {
+        if (i >= re.n)
+            return fail(i - 1, "trailing \\");
+        u8 c = re.p[i];
+        i += 1;
+        Set t;
+        switch c | 32 {
+        case 'd':
+            t.add_range('0', '9');
+        case 'w':
+            t.add_range('0', '9');
+            t.add_range('a', 'z');
+            t.add_range('A', 'Z');
+            t.add('_');
+        case 's':
+            t.add_range('\t', '\r');
+            t.add(' ');
+        default:
+            if (c == 'n')
+                return '\n';
+            if (c == 't')
+                return '\t';
+            if ((c >= '0' && c <= '9') || (c | 32 >= 'a' && c | 32 <= 'z'))
+                return fail(i - 2, "unknown escape");
+            return c as isize;
+        }
+        if (c < 'a')
+            t.invert();
+        s.join(&t);
+        -1
+    }
+
+    // a bracket class after its [
+    fn isize class() {
+        isize start = i - 1;
+        Set s;
+        bool neg = peek('^');
+        if (neg)
+            i += 1;
+        bool first = true;
+        while !peek(']') || first {
+            if (i >= re.n)
+                return fail(start, "missing ]");
+            first = false;
+            u8 c = re.p[i];
+            i += 1;
+            isize lo = c as isize;
+            if c == '\\' {
+                lo = escape(&s);
+                if (lo < 0)
+                    continue;
+            }
+            if !peek('-') || i + 1 >= re.n || re.p[i + 1] == ']' {
+                s.add(lo);
+                continue;
+            }
+            i += 1;
+            u8 d = re.p[i];
+            i += 1;
+            isize hi = d as isize;
+            if (d == '\\')
+                hi = escape(&s);
+            if (err >= 0)
+                return -1;
+            if (hi < lo)
+                return fail(i - 1, "bad range");
+            s.add_range(lo, hi);
+        }
+        i += 1;
+        if (neg)
+            s.invert();
+        node(Op.Class, sets.push(s), 0)
+    }
+
+    fn isize atom() {
+        isize at = i;
+        u8 c = re.p[i];
+        i += 1;
+        switch c {
+        case '(':
+            groups += 1;
+            isize g = groups;
+            isize e = alt();
+            if (err >= 0)
+                return -1;
+            if (!peek(')'))
+                return fail(at, "missing )");
+            i += 1;
+            return node(Op.Group, e, g);
+        case '[':
+            return class();
+        case '.':
+            return node(Op.Any, 0, 0);
+        case '^':
+            return node(Op.Bol, 0, 0);
+        case '$':
+            return node(Op.Eol, 0, 0);
+        case '*', '+', '?':
+            return fail(at, "nothing to repeat");
+        case '\\':
+            Set s;
+            isize b = escape(&s);
+            if (b >= 0)
+                return node(Op.Byte, b, 0);
+            if (err >= 0)
+                return -1;
+            return node(Op.Class, sets.push(s), 0);
+        default:
+            return node(Op.Byte, c as isize, 0);
+        }
+    }
+
+    // an atom and its quantifier, lazy with a ? after it
+    fn isize repeat() {
+        isize a = atom();
+        if (err >= 0 || i >= re.n)
+            return a;
+        Op op = Op.Star;
+        switch re.p[i] {
+        case '*':
+            op = Op.Star;
+        case '+':
+            op = Op.Plus;
+        case '?':
+            op = Op.Quest;
+        default:
+            return a;
+        }
+        i += 1;
+        bool lazy = peek('?');
+        if (lazy)
+            i += 1;
+        if (peek('*') || peek('+') || peek('?'))
+            return fail(i, "nested quantifier");
+        node(op, a, lazy as isize)
+    }
+
+    fn isize cat() {
+        isize head = node(Op.Cat, -1, 0);
+        isize tail = -1;
+        while i < re.n && !peek('|') && !peek(')') {
+            isize r = repeat();
+            if (err >= 0)
+                return -1;
+            if (tail < 0)
+                nodes.p[head].a = r;
+            else
+                nodes.p[tail].next = r;
+            tail = r;
+        }
+        head
+    }
+
+    fn isize alt() {
+        isize first = cat();
+        if (!peek('|') || err >= 0)
+            return first;
+        isize head = node(Op.Alt, first, 0);
+        isize tail = first;
+        while peek('|') {
+            i += 1;
+            isize c = cat();
+            if (err >= 0)
+                return -1;
+            nodes.p[tail].next = c;
+            tail = c;
+        }
+        head
+    }
+
+    fn isize inst(Op op, isize x, isize y) {
+        Inst in = { .op = op, .x = x, .y = y };
+        prog.push(in)
+    }
+
+    // a Split to the next instruction and the end of what follows, the
+    // other way round when lazy, set by split_end
+    fn split_end(isize s, bool lazy) {
+        isize a = s + 1;
+        isize b = prog.n;
+        if lazy {
+            a = prog.n;
+            b = s + 1;
+        }
+        prog.p[s].x = a;
+        prog.p[s].y = b;
+    }
+
+    // the code of node k (Thompson's construction)
+    fn emit(isize k) {
+        Node d = nodes.p[k];
+        switch d.op {
+        case Op.Cat:
+            for (isize c = d.a; c >= 0; c = nodes.p[c].next)
+                emit(c);
+        case Op.Alt:
+            // each alternative but the last: Split to it and the next, then a
+            // Jmp to the end, the Jmps chained through x until the end is known
+            isize jumps = -1;
+            for (isize c = d.a; c >= 0; c = nodes.p[c].next) {
+                bool last = nodes.p[c].next < 0;
+                isize s = if last { -1 } else inst(Op.Split, 0, 0);
+                emit(c);
+                if !last {
+                    jumps = inst(Op.Jmp, jumps, 0);
+                    split_end(s, false);
+                }
+            }
+            while jumps >= 0 {
+                isize j = prog.p[jumps].x;
+                prog.p[jumps].x = prog.n;
+                jumps = j;
+            }
+        case Op.Star, Op.Plus:
+            // e* as (e+)?: an iteration matching nothing ends the loop, as in Perl
+            // (Split, e, Jmp back would drop that path instead)
+            isize s = if d.op == Op.Star { inst(Op.Split, 0, 0) } else -1;
+            isize l = prog.n;
+            emit(d.a);
+            isize after = prog.n + 1;
+            if (d.b != 0)
+                inst(Op.Split, after, l);
+            else
+                inst(Op.Split, l, after);
+            if (s >= 0)
+                split_end(s, d.b != 0);
+        case Op.Quest:
+            isize s = inst(Op.Split, 0, 0);
+            emit(d.a);
+            split_end(s, d.b != 0);
+        case Op.Group:
+            inst(Op.Save, 2 * d.b, 0);
+            emit(d.a);
+            inst(Op.Save, 2 * d.b + 1, 0);
+        default:
+            inst(d.op, d.a, 0);
+        }
+    }
+
+    // the program: Save 0, the pattern, Save 1, Match
+    fn compile() {
+        isize root = alt();
+        if (err < 0 && i < re.n)
+            fail(i, "unmatched )");
+        if (err >= 0)
+            return;
+        inst(Op.Save, 0, 0);
+        emit(root);
+        inst(Op.Save, 1, 0);
+        inst(Op.Match, 0, 0);
+    }
+}
+
+// the threads of one text position in priority order: their instructions
+// and capture slots
+struct List {
+    *isize pc, caps;
+    isize n;
+}
+
+// a compiled pattern, run by the Pike VM (R. Cox, "Regular Expression Matching: the Virtual
+// Machine Approach", 2009) on Thompson's NFA (K. Thompson, CACM 11(6), 1968): O(text * program)
+pub struct Regex {
+    private Buf<Inst> prog;
+    private Buf<Set> sets;
+    private isize err, ngroups, nslots;
+    private *u8 msg;
+    private Str text;
+    private List cur, next;
+    private *isize mem, mark, stack, scratch, best;
+
+    Regex(Str pattern) {
+        Compiler c(pattern, &prog, &sets);
+        c.compile();
+        err = c.err;
+        msg = c.msg;
+        ngroups = c.groups;
+        if (err >= 0)
+            return;
+
+        // the lists, marks, the stack of add (at most 2 pushes per
+        // instruction) and two sets of slots in one block
+        isize n = prog.n;
+        nslots = 2 * (ngroups + 1);
+        isize size = 2 * n + 2 * n * nslots + n + 3 * (2 * n + 1) + 2 * nslots;
+        mem = alloc((size * sizeof(isize)) as i64) as *isize;
+        if (mem == null)
+            no_memory();
+        cur.pc = mem;
+        next.pc = &cur.pc[n];
+        cur.caps = &next.pc[n];
+        next.caps = &cur.caps[n * nslots];
+        mark = &next.caps[n * nslots];
+        stack = &mark[n];
+        scratch = &stack[3 * (2 * n + 1)];
+        best = &scratch[nslots];
+    }
+
+    ~Regex() {
+        free(mem as *u8);
+    }
+
+    // the position of a syntax error in the pattern, -1 if none; its message
+    fn isize error() return err;
+    fn *u8 message() return msg;
+    fn isize groups() return ngroups;
+
+    private fn isize slot(isize i) return if (i as usize) < (nslots as usize) { best[i] } else -1;
+
+    // the bounds of group g (0 the whole match) of the last match, -1 for
+    // a group that took no part
+    fn isize start(isize g) return slot(2 * g);
+    fn isize end(isize g) return slot(2 * g + 1);
+
+    // thread pc at position pos into l with the slots caps, through the
+    // instructions that consume no byte in priority order; each
+    // instruction once per position
+    private fn add(*List l, isize pc0, isize pos, *isize caps) {
+        stack[0] = pc0;
+        stack[1] = -1;
+        isize sp = 3;
+        while sp > 0 {
+            sp -= 3;
+            isize pc = stack[sp];
+            isize slot = stack[sp + 1];
+            if slot >= 0 {
+                caps[slot] = stack[sp + 2];
+                continue;
+            }
+            if (mark[pc] == pos)
+                continue;
+            mark[pc] = pos;
+            Inst in = prog.p[pc];
+            switch in.op {
+            case Op.Jmp:
+                stack[sp] = in.x;
+                stack[sp + 1] = -1;
+                sp += 3;
+            case Op.Split:
+                stack[sp] = in.y;
+                stack[sp + 1] = -1;
+                stack[sp + 3] = in.x;
+                stack[sp + 4] = -1;
+                sp += 6;
+            case Op.Save:
+                // restore the slot once the rest has been added
+                stack[sp + 1] = in.x;
+                stack[sp + 2] = caps[in.x];
+                caps[in.x] = pos;
+                stack[sp + 3] = pc + 1;
+                stack[sp + 4] = -1;
+                sp += 6;
+            case Op.Bol, Op.Eol:
+                if ((in.op == Op.Bol && pos != 0) || (in.op == Op.Eol && pos != text.n))
+                    continue;
+                stack[sp] = pc + 1;
+                stack[sp + 1] = -1;
+                sp += 3;
+            default:
+                l.pc[l.n] = pc;
+                mem_move((&l.caps[l.n * nslots]) as *u8, caps as *u8, nslots * sizeof(isize));
+                l.n += 1;
+            }
+        }
+    }
+
+    // a match starting at from or later, or (full) one of the whole text
+    private fn bool run(Str t, isize from, bool full) {
+        if (err >= 0)
+            return false;
+        text = t;
+        from = max(0, min(from, t.n));
+        for (isize i = 0; i < prog.n; i += 1)
+            mark[i] = -1;
+        for (isize i = 0; i < nslots; i += 1)
+            best[i] = -1;
+        *List cl = &cur;
+        *List nl = &next;
+        cl.n = 0;
+        bool matched = false;
+        for (isize pos = from; pos <= t.n; pos += 1) {
+            if !matched && (!full || pos == from) {
+                for (isize i = 0; i < nslots; i += 1)
+                    scratch[i] = -1;
+                add(cl, 0, pos, scratch);
+            }
+            if (cl.n == 0 && (matched || full))
+                break;
+
+            nl.n = 0;
+            u8 c = if pos < t.n { t.p[pos] } else 0;
+            threads: for (isize i = 0; i < cl.n; i += 1) {
+                Inst in = prog.p[cl.pc[i]];
+                *isize caps = &cl.caps[i * nslots];
+                bool ok = false;
+                switch in.op {
+                case Op.Byte:
+                    ok = c == in.x as u8;
+                case Op.Any:
+                    ok = c != '\n';
+                case Op.Class:
+                    ok = sets.p[in.x].has(c);
+                case Op.Match:
+                    if !full || pos == t.n {
+                        // the threads after this one have lower priority
+                        matched = true;
+                        mem_move(best as *u8, caps as *u8, nslots * sizeof(isize));
+                        break threads;
+                    }
+                default:
+                }
+                if (ok && pos < t.n)
+                    add(nl, cl.pc[i] + 1, pos + 1, caps);
+            }
+            *List l = cl;
+            cl = nl;
+            nl = l;
+        }
+        matched
+    }
+
+    // the leftmost match at from or later (first by priority among those
+    // starting there); its bounds by start and end
+    fn bool search(Str t, isize from) return run(t, from, false);
+
+    // whether the whole text matches
+    fn bool matches(Str t) return run(t, 0, true);
+}

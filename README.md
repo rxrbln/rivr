@@ -1260,8 +1260,9 @@ Working end to end on all targets:
   `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`; `std.str`
-  (`tests/lib/std/str.rv`, see Strings below) and `std.fmt` (`tests/lib/std/fmt.rv`,
-  printf into a `String`, see "Formatting into strings") are added by the programs that use them. Those use the
+  (`tests/lib/std/str.rv`, see Strings below), `std.fmt` (`tests/lib/std/fmt.rv`,
+  printf into a `String`, see "Formatting into strings") and `std.regex` (`tests/lib/std/regex.rv`, see
+  "Regular expressions") are added by the programs that use them. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
@@ -5332,6 +5333,57 @@ fn i64 main() {
     copied (no move semantics); a literal's length is not known as a
     constant, so `Str v("x")` calls `strlen` (the vectorizer turns the
     loop into a vector search before complete unrolling could fold it).
+- **Regular expressions** (`std.regex`, `tests/lib/std/regex.rv`, on
+  `std.str`; added by the programs that use it, a first engine for
+  drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the
+  position of a syntax error (-1 if none) and `re.message()` its text
+  (`missing )`, `unmatched )`, `missing ]`, `bad range`, `nothing to
+  repeat`, `nested quantifier`, `trailing \`, `unknown escape`), nothing
+  aborts. `re.search(text, from)` finds the leftmost match starting at
+  `from` or later, `re.matches(text)` whether the whole text matches;
+  after either `re.start(g)` and `re.end(g)` give the bounds of group `g`
+  (0 the whole match, `re.groups()` the count; -1 for a group that took
+  no part or without a match). Syntax, over bytes (no UTF-8 yet): literal
+  bytes, `.` (any byte but `\n`), bracket classes `[abc]`, `[a-z0-9]`,
+  `[^...]` (a `]` first and a `-` first or last are literal), `\d \w \s`
+  and their negations `\D \W \S` (also inside brackets), `\n`, `\t`, `\`
+  before any other byte but a letter or digit makes it literal; postfix
+  `*`, `+`, `?` and their lazy forms `*?`, `+?`, `??`; alternation `|`;
+  groups `( )`, numbered by their `(`; `^` and `$` the start and end of
+  the text. Matches are leftmost-first as Perl's and PCRE's: of the
+  matches at the leftmost start the first by the priority of
+  alternatives (left first) and quantifiers (greedy longer first, lazy
+  shorter first); a group in a loop keeps the last iteration it took
+  part in (as PCRE: `((a)|(b))+` on `ab` leaves group 2 at 0..1, Perl
+  unsets it). The cases of `tests/regex.rv` agree with Perl 5 but for
+  that one and the empty loops below. The pattern is parsed by
+  recursive descent into a syntax tree and compiled by Thompson's
+  construction (K. Thompson, "Regular Expression Search
+  Algorithm", CACM 11(6), 1968) into a program of `Byte`, `Any`, `Class`
+  (a 256-bit set), `Bol`, `Eol`, `Split` (two targets, the first
+  preferred), `Jmp`, `Save` (a capture slot) and `Match`, run by the Pike
+  VM (R. Cox, "Regular Expression Matching: the Virtual Machine
+  Approach", 2009): all threads advance together over the text, in two
+  lists in priority order, each instruction at most once per position,
+  each thread with its own capture slots; a `Match` ends the threads of
+  lower priority. Time is O(text × program) for every pattern (no
+  backtracking: `a?`×200 `a`×200 against 200 `a`s, 2^200 paths for a
+  backtracker, is immediate), memory O(program × groups), all sized from
+  the pattern when it compiles (one block for the lists, marks, the
+  stack of the closure and the slots; the program and the classes in
+  arrays that double). `e*` compiles as `(e+)?`, so an iteration that
+  matches nothing ends the loop and goes on after it, as in Perl. Where
+  a loop repeats something that can match nothing (`(a*)*`, `(a|b?)+`)
+  the end of the match and the groups may differ from Perl's, which tell
+  such an empty iteration by its start: an NFA state does not
+  (`(a*)*` on `aaa` gives group 1 at 0..3, Perl 3..3). `tests/regex.rv`
+  checks each element and random patterns over `a`, `b` and `\n` against
+  a backtracking matcher in the test: the start of the leftmost match
+  and whole-text matches always, its end and groups where no loop
+  repeats an empty match. Not yet: counted repetition `{n,m}`,
+  non-capturing groups, `\b`, multi-line anchors, case folding, UTF-8, a
+  DFA cache or literal prefix scan, compiling literal patterns at compile
+  time.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout
@@ -5386,7 +5438,7 @@ fn i64 main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`; `std/str.rv` and `std/fmt.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`; `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |

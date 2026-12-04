@@ -1,0 +1,519 @@
+// flags: tests/lib/std/str.rv tests/lib/std/regex.rv tests/lib/testing.rv
+// std.regex: each syntax element, anchors, empty matches, alternation and
+// greediness by priority, groups and their captures, syntax errors, linear
+// time on a pattern exponential for a backtracker, and random patterns
+// checked against a backtracking matcher
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// bytes with the newline and tab escaped
+fn esc(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        if (p[i] == '\n')
+            put("\\n");
+        else if (p[i] == '\t')
+            put("\\t");
+        else
+            putc(p[i]);
+    }
+}
+
+// the leftmost match of pat in text and its groups, or the syntax error
+fn show(*u8 pat, *u8 text) {
+    Str p(pat);
+    Str t(text);
+    Regex re(p);
+    esc(p.p, p.n);
+    if re.error() >= 0 {
+        printf(": error at %d: %s\n", re.error(), re.message());
+        return;
+    }
+    put(" ~ ");
+    esc(t.p, t.n);
+    if !re.search(t, 0) {
+        print(": no");
+        return;
+    }
+    putc(':');
+    for (isize g = 0; g <= re.groups(); g += 1)
+        printf(" %d,%d", re.start(g), re.end(g));
+    putc('\n');
+}
+
+// whether pat matches all of text
+fn whole(*u8 pat, *u8 text) {
+    Str p(pat);
+    Str t(text);
+    Regex re(p);
+    printf("%s = %s: %s\n", pat, text, if re.matches(t) { "yes" } else "no");
+}
+
+// every match from left to right, past an empty one by a byte
+fn all(*u8 pat, *u8 text) {
+    Str p(pat);
+    Str t(text);
+    Regex re(p);
+    printf("%s in %s:", pat, text);
+    isize from = 0;
+    while from <= t.n && re.search(t, from) {
+        printf(" %d,%d", re.start(0), re.end(0));
+        from = if re.end(0) > re.start(0) { re.end(0) } else re.end(0) + 1;
+    }
+    putc('\n');
+}
+
+fn syntax() {
+    show("abc", "xxabcabc");
+    show("abc", "ab");
+    show("a.c", "abc a\nc");
+    show("a.c", "a\nc");
+    show("[abc]+", "xxcabz");
+    show("[a-c0-9]+", "-b9c1d");
+    show("[^a-c]+", "abcxyzab");
+    show("[]a]+", "x]a]b");
+    show("[^]a]+", "]]xy");
+    show("[a-]+", "x-a-");
+    show("\\d+", "ab123c");
+    show("\\D+", "12ab3");
+    show("\\w+", "  foo_12 ");
+    show("\\W+", "ab, cd");
+    show("\\s+", "a \t\nb");
+    show("\\S+", "  xy ");
+    show("[\\d_]+", "ab_1_2c");
+    show("[^\\s]+", " ab c");
+    show("[\\D]+", "12ab3");
+    show("\\.\\*\\[\\]\\(\\)\\|\\\\", "a.*[]()|\\b");
+    show("\\n\\t", "a\n\tb");
+    show("[\\]\\-]+", "a]-]b");
+    show("ab*c", "ac abc abbbc");
+    show("ab+c", "ac abc abbbc");
+    show("ab?c", "abbc abc");
+    show("a|b|c", "xxbca");
+    show("(ab)+", "xababa");
+    show("(a(b(c)))", "abc");
+}
+
+fn anchors() {
+    show("^abc", "abcabc");
+    show("^abc", "xabc");
+    show("abc$", "abcabc");
+    show("abc$", "abcx");
+    show("^$", "");
+    show("^$", "x");
+    show("^", "abc");
+    show("$", "abc");
+    show("a^b", "ab");
+    show("(^a|b)+", "abab");
+    show("x*$", "abxx");
+    all("^a", "aaa");
+    all("a$", "aaa");
+}
+
+fn empties() {
+    show("", "abc");
+    show("", "");
+    show("x*", "abc");
+    show("()", "a");
+    show("(|a)+", "aa");
+    show("(|a)*", "aa");
+    show("a||b", "b");
+    all("x*", "axxb");
+    all("a*", "baaab");
+    all("", "ab");
+}
+
+fn priority() {
+    show("a|ab", "ab");
+    show("ab|a", "ab");
+    show("(a|ab)(c|bcd)", "abcd");
+    show("a*", "aaa");
+    show("a*?", "aaa");
+    show("a+?", "aaa");
+    show("a??b", "ab");
+    show("a*?b", "aaab");
+    show("(a+)(a*)", "aaa");
+    show("(a+?)(a*)", "aaa");
+    show("(a*)(a+)", "aaa");
+    show("<.*>", "<a><b>");
+    show("<.*?>", "<a><b>");
+    show("x(a|b)*?b", "xaabab");
+    whole("a|ab", "ab");
+    whole("ab|a", "a");
+    whole("a*?", "aaa");
+    whole("abc", "abcd");
+    whole("", "");
+    whole("(a|b)*c", "ababc");
+    whole("(a|b)*c", "ababd");
+}
+
+fn groups() {
+    show("(a|b)*c", "xabbac");
+    show("(a*)*", "aaa");
+    show("(a*)*b", "aab");
+    show("(a*)+", "aa");
+    show("(a|b)*", "ab");
+    show("((a)|(b))+", "ab");
+    show("(a)|(b)", "b");
+    show("((a*)b)*", "abaab");
+    show("(a?)?", "a");
+    show("(x)?y", "y");
+    show("(((((((((((a)))))))))))", "a");
+}
+
+fn errors() {
+    show("(ab", "");
+    show("ab)", "");
+    show("a(b|c", "");
+    show("[ab", "");
+    show("[]", "");
+    show("[z-a]", "");
+    show("*a", "");
+    show("a|+", "");
+    show("(?)", "");
+    show("a**", "");
+    show("a+*", "");
+    show("a\\", "");
+    show("\\q", "");
+    show("[\\1]", "");
+    show("[a-\\d]", "");
+}
+
+// a?^n a^n against a^n: 2^n ways for a backtracker, n^2 steps here
+fn pathological() {
+    isize n = 200;
+    String pat;
+    String text;
+    for (isize i = 0; i < n; i += 1)
+        pat.append_c("a?");
+    for (isize i = 0; i < n; i += 1) {
+        pat.push('a');
+        text.push('a');
+    }
+    Str p = pat.view();
+    Str t = text.view();
+    Regex re(p);
+    bool ok = re.matches(t) && re.search(t, 0) && re.start(0) == 0 && re.end(0) == n;
+    printf("a?^%d a^%d: %s\n", n, n, if ok { "ok" } else "wrong");
+
+    // (a*)*b against a^n without a b
+    Str q("(a*)*b");
+    Regex nested(q);
+    text.push('a');
+    t = text.view();
+    printf("(a*)*b on a^%d: %s\n", t.n, if nested.search(t, 0) { "match" } else "no");
+}
+
+// random patterns: a tree of these kinds, rendered as a pattern, matched by
+// backtracking (an iteration of * or + that matches nothing ends the loop,
+// as in Perl)
+enum Kind { Chr, Any, Cls, Bol, Eol, Cat, Alt, Star, Plus, Quest, Grp }
+
+struct Node {
+    Kind kind;
+    u8 c, set;  // a byte; the set of a, b and \n (bits 1, 2, 4), 8 written \S
+    bool lazy;
+    isize l, r, group;
+}
+
+// continuations: match node then go on (Next), after an iteration of node
+// that started at start (Loop), the end of group (Close)
+enum Then { Next, Loop, Close }
+
+struct K {
+    Then then;
+    isize node, start;
+    *K up;
+}
+
+const isize MAXN = 128;
+[MAXN]Node tree;
+isize ntree;
+[3]u8 alpha = ['a', 'b', '\n'];
+*u8 tp;
+isize tn;
+[128]isize caps, found;
+isize ngroups, found_end;
+bool full;
+
+fn isize leaf(*Rand rnd) {
+    isize k = ntree;
+    ntree += 1;
+    tree[k] = {};
+    u64 x = rnd.top(4);
+    if x < 8 {
+        tree[k].kind = Kind.Chr;
+        tree[k].c = alpha[x & 1];
+    } else if x < 10 {
+        tree[k].kind = Kind.Any;
+    } else if x < 13 {
+        tree[k].kind = Kind.Cls;
+        tree[k].set = if x == 10 { 3 } else if x == 11 { 6 } else 11;  // [ab], [^a], \S
+    } else if x < 14 {
+        tree[k].kind = Kind.Bol;
+    } else if x < 15 {
+        tree[k].kind = Kind.Eol;
+    } else {
+        tree[k].kind = Kind.Chr;
+        tree[k].c = '\n';
+    }
+    k
+}
+
+fn isize mk(Kind kind, isize l, isize r) {
+    isize k = ntree;
+    ntree += 1;
+    tree[k] = { .kind = kind, .l = l, .r = r };
+    k
+}
+
+// a group around k unless it is a quantifiable atom
+fn isize atom(isize k) {
+    Kind c = tree[k].kind;
+    if (c == Kind.Chr || c == Kind.Any || c == Kind.Cls || c == Kind.Grp)
+        return k;
+    mk(Kind.Grp, k, -1)
+}
+
+fn isize gen(*Rand rnd, isize depth) {
+    if (depth == 0 || ntree + 4 > MAXN)
+        return leaf(rnd);
+    u64 x = rnd.top(4);
+    if (x < 4)
+        return leaf(rnd);
+    if x < 8 {
+        isize l = gen(rnd, depth - 1);
+        isize r = gen(rnd, depth - 1);
+        // an alternation inside a concatenation needs a group
+        if (tree[l].kind == Kind.Alt)
+            l = mk(Kind.Grp, l, -1);
+        if (tree[r].kind == Kind.Alt)
+            r = mk(Kind.Grp, r, -1);
+        return mk(Kind.Cat, l, r);
+    }
+    if x < 10 {
+        isize l = gen(rnd, depth - 1);
+        return mk(Kind.Alt, l, gen(rnd, depth - 1));
+    }
+    if (x < 11)
+        return mk(Kind.Grp, gen(rnd, depth - 1), -1);
+    isize a = atom(gen(rnd, depth - 1));
+    Kind q = if x < 13 { Kind.Star } else if x < 15 { Kind.Plus } else Kind.Quest;
+    isize k = mk(q, a, -1);
+    tree[k].lazy = rnd.top(2) == 0;
+    k
+}
+
+fn render(*String s, isize k) {
+    Node d = tree[k];
+    switch d.kind {
+    case Kind.Chr:
+        if (d.c == '\n')
+            s.append_c("\\n");
+        else
+            s.push(d.c);
+    case Kind.Any:
+        s.push('.');
+    case Kind.Cls:
+        s.append_c(if d.set == 3 { "[ab]" } else if d.set == 6 { "[^a]" } else "\\S");
+    case Kind.Bol:
+        s.push('^');
+    case Kind.Eol:
+        s.push('$');
+    case Kind.Cat:
+        render(s, d.l);
+        render(s, d.r);
+    case Kind.Alt:
+        render(s, d.l);
+        s.push('|');
+        render(s, d.r);
+    case Kind.Grp:
+        ngroups += 1;
+        tree[k].group = ngroups;
+        s.push('(');
+        render(s, d.l);
+        s.push(')');
+    default:
+        render(s, d.l);
+        s.push(if d.kind == Kind.Star { '*' } else if d.kind == Kind.Plus { '+' } else '?');
+        if (d.lazy)
+            s.push('?');
+    }
+}
+
+fn u8 bit(u8 c) return if c == 'a' { 1 } else if c == 'b' { 2 } else 4;
+
+fn bool go(*K k, isize pos) {
+    if k == null {
+        if (full && pos != tn)
+            return false;
+        found_end = pos;
+        for (isize i = 0; i < 2 * ngroups + 2; i += 1)
+            found[i] = caps[i];
+        return true;
+    }
+    switch k.then {
+    case Then.Next:
+        return m(k.node, pos, k.up);
+    case Then.Loop:
+        return if pos == k.start { go(k.up, pos) } else star(k.node, pos, k.up);
+    default:
+        isize g = tree[k.node].group;
+        isize old = caps[2 * g + 1];
+        caps[2 * g + 1] = pos;
+        if (go(k.up, pos))
+            return true;
+        caps[2 * g + 1] = old;
+        return false;
+    }
+}
+
+// more iterations of node k (Star or Plus) from pos, or none
+fn bool star(isize k, isize pos, *K up) {
+    K more = { .then = Then.Loop, .node = k, .start = pos, .up = up };
+    if (tree[k].lazy)
+        return go(up, pos) || m(tree[k].l, pos, &more);
+    m(tree[k].l, pos, &more) || go(up, pos)
+}
+
+fn bool m(isize k, isize pos, *K up) {
+    Node d = tree[k];
+    switch d.kind {
+    case Kind.Chr:
+        return pos < tn && tp[pos] == d.c && go(up, pos + 1);
+    case Kind.Any:
+        return pos < tn && tp[pos] != '\n' && go(up, pos + 1);
+    case Kind.Cls:
+        return pos < tn && bit(tp[pos]) & d.set != 0 && go(up, pos + 1);
+    case Kind.Bol:
+        return pos == 0 && go(up, pos);
+    case Kind.Eol:
+        return pos == tn && go(up, pos);
+    case Kind.Cat:
+        K next = { .then = Then.Next, .node = d.r, .up = up };
+        return m(d.l, pos, &next);
+    case Kind.Alt:
+        return m(d.l, pos, up) || m(d.r, pos, up);
+    case Kind.Star:
+        return star(k, pos, up);
+    case Kind.Plus:
+        K rest = { .then = Then.Loop, .node = k, .start = pos, .up = up };
+        return m(d.l, pos, &rest);
+    case Kind.Quest:
+        if (d.lazy)
+            return go(up, pos) || m(d.l, pos, up);
+        return m(d.l, pos, up) || go(up, pos);
+    default:
+        isize old = caps[2 * d.group];
+        caps[2 * d.group] = pos;
+        K close = { .then = Then.Close, .node = k, .up = up };
+        if (m(d.l, pos, &close))
+            return true;
+        caps[2 * d.group] = old;
+        return false;
+    }
+}
+
+fn bool nullable(isize k) {
+    Node d = tree[k];
+    switch d.kind {
+    case Kind.Chr, Kind.Any, Kind.Cls:
+        return false;
+    case Kind.Bol, Kind.Eol, Kind.Star, Kind.Quest:
+        return true;
+    case Kind.Cat:
+        return nullable(d.l) && nullable(d.r);
+    case Kind.Alt:
+        return nullable(d.l) || nullable(d.r);
+    default:
+        return nullable(d.l);
+    }
+}
+
+// whether a * or + in k repeats something that can match nothing
+fn bool empty_loop(isize k) {
+    Node d = tree[k];
+    switch d.kind {
+    case Kind.Chr, Kind.Any, Kind.Cls, Kind.Bol, Kind.Eol:
+        return false;
+    case Kind.Cat, Kind.Alt:
+        return empty_loop(d.l) || empty_loop(d.r);
+    case Kind.Star, Kind.Plus:
+        return nullable(d.l) || empty_loop(d.l);
+    default:
+        return empty_loop(d.l);
+    }
+}
+
+// random patterns against random texts: whether and where the leftmost
+// match starts and whole-text matches equal the backtracker's, its end and
+// groups too unless a loop repeats something that can match nothing (an
+// NFA state does not tell whether its iteration was empty)
+fn random() {
+    Rand rnd(2026);
+    isize checks, strict, wrong;
+    [8]u8 text;
+    for (isize n = 0; n < 3000; n += 1) {
+        ntree = 0;
+        ngroups = 0;
+        isize root = gen(&rnd, 1 + rnd.top(2) as isize);
+        String pat;
+        render(&pat, root);
+        Str pv = pat.view();
+        Regex re(pv);
+        if re.error() >= 0 || re.groups() != ngroups {
+            printf("bad pattern %s\n", pat.c());
+            wrong += 1;
+            continue;
+        }
+        bool loose = empty_loop(root);
+        for (isize j = 0; j < 4; j += 1) {
+            tn = rnd.top(3) as isize;
+            for (isize i = 0; i < tn; i += 1)
+                text[i] = alpha[rnd.top(8) as isize % 3];
+            tp = &text[0];
+            Str t(tp, tn);
+
+            full = false;
+            isize s = -1;
+            for (isize i = 0; i <= tn && s < 0; i += 1) {
+                for (isize g = 0; g < 2 * ngroups + 2; g += 1)
+                    caps[g] = -1;
+                if (m(root, i, null))
+                    s = i;
+            }
+            bool same = re.search(t, 0) == (s >= 0) && re.start(0) == s;
+            if s >= 0 && same && !loose {
+                strict += 1;
+                same = re.end(0) == found_end;
+                for (isize g = 1; g <= ngroups; g += 1)
+                    if (re.start(g) != found[2 * g] || re.end(g) != found[2 * g + 1])
+                        same = false;
+            }
+            full = true;
+            if (re.matches(t) != m(root, 0, null))
+                same = false;
+            checks += 1;
+            if !same {
+                wrong += 1;
+                if wrong <= 5 {
+                    put(pat.c());
+                    put(" ~ ");
+                    esc(tp, tn);
+                    putc('\n');
+                }
+            }
+        }
+    }
+    printf("random: %d checks, %d with groups, %d wrong\n", checks, strict, wrong);
+}
+
+fn main() {
+    syntax();
+    anchors();
+    empties();
+    priority();
+    groups();
+    errors();
+    pathological();
+    random();
+}
