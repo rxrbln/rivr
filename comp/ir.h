@@ -489,6 +489,10 @@ const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
+// a block of its own, after `after` in f's blocks (null: last), for the edges into b
+// from its predecessors ks (ascending), in the place of the first: b's phis take their
+// values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)
+Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
 void irCleanup(IRFunc* f);

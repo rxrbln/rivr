@@ -383,7 +383,8 @@ Working end to end on all targets:
 - Preheaders (`-O1`, before block placement; LLVM's LoopSimplify): a
   natural loop's header entered from several blocks outside, or from one
   that branches elsewhere too, gets a block of its own that the outside
-  edges enter (`funnel`, with phis only for values that differ), so every
+  edges enter (`splitEdges` in `comp/ir.cc`, shared with the vectorizer's
+  preheaders and exits; phis only for values that differ), so every
   loop has one place before it for the machine loop-invariant code
   motion. Empty, it costs nothing: its phi copies are then those of the
   edges before, and the emitter forwards its jump. Without the code

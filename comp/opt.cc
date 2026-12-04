@@ -2270,69 +2270,17 @@ struct Opt {
     return b;
   }
 
-  // the predecessors ps of H jump to a new block that jumps to H; its phis
-  // merge what they passed to H's phis where that differs
+  // the predecessors ps of H jump to a new block after the last of them
   Block* funnel(Block* H, const Vec<Block*>& ps) {
     stale = true;
-    Block* N = blockAfter(ps[ps.n - 1]);
-    auto member = [&](Block* b) { for (Block* p : ps) if (p == b) return true; return false; };
-    Vec<u32> idx;
+    Vec<u32> ks;
     for (u32 k = 0; k < H->preds.n; k++)
-      if (member(H->preds[k]))
-        idx.push(k);
-    for (Inst* x : H->insts) {
-      if (x->dead || x->op != Op::Phi)
-        continue;
-      bool same = true;
-      for (u32 k : idx)
-        same &= x->args[k] == x->args[idx[0]];
-      if (same) {
-        addArg(x, x->args[idx[0]]);
-        continue;
-      }
-      Inst* m = M.A.make<Inst>();
-      m->op = Op::Phi;
-      m->ty = x->ty;
-      m->id = f->nextId++;
-      m->bb = N;
-      m->loc = x->loc;
-      N->insts.push(m);
-      for (u32 k : idx)
-        addArg(m, x->args[k]);
-      addArg(x, m);
-    }
-    for (u32 k : idx) {
-      Block* p = H->preds[k];
-      Inst* pt = p->term();
-      for (u32 q = 0; q < 2; q++)
-        if (pt->tgt[q] == H)
-          pt->tgt[q] = N;
-      for (Block*& s : p->succs)
-        if (s == H)
-          s = N;
-      N->preds.push(p);
-    }
-    // H's operands of the funneled edges, highest index first
-    for (u32 j = idx.n; j-- > 0;) {
-      u32 k = idx[j];
-      H->preds.erase(k);
-      for (Inst* x : H->insts)
-        if (!x->dead && x->op == Op::Phi) {
-          removeUser(x->args[k], x);
-          x->args.erase(k);
+      for (Block* p : ps)
+        if (H->preds[k] == p) {
+          ks.push(k);
+          break;
         }
-    }
-    H->preds.push(N);
-    Inst* j = M.A.make<Inst>();
-    j->op = Op::Br;
-    j->ty = IT_VOID;
-    j->id = f->nextId++;
-    j->bb = N;
-    j->loc = H->term()->loc;
-    j->tgt[0] = H;
-    N->insts.push(j);
-    N->succs.push(H);
-    return N;
+    return splitEdges(M, f, H, ks, H->preds[ks.back()], H->term()->loc);
   }
 
   // --- complete unrolling by evaluation ---

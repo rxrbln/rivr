@@ -24,68 +24,6 @@
 
 namespace {
 
-// a block d of its own for the edges into b from its predecessors ks
-// (ascending), in the place of the first: b's phis take their values from
-// d, merged by phis in d where they differ (the preheaders and dedicated
-// exits of LLVM's LoopSimplify)
-Block* gather(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Loc loc) {
-  Block* d = M.A.make<Block>();
-  d->id = f->blocks.n;
-  d->sealed = d->reachable = true;
-  f->blocks.push(d);
-  auto make = [&](Op op, u8 ty) {
-    Inst* i = M.A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = d;
-    i->loc = loc;
-    d->insts.push(i);
-    return i;
-  };
-  for (Inst* x : b->insts) {
-    if (x->dead || x->op != Op::Phi)
-      continue;
-    Inst* v = x->args[ks[0]];
-    bool same = true;
-    for (u32 k : ks)
-      same &= x->args[k] == v;
-    if (!same) {
-      v = make(Op::Phi, x->ty);
-      for (u32 k : ks)
-        addArg(v, x->args[k]);
-    }
-    for (u32 j = ks.n; j-- > 0;)
-      removeUser(x->args[ks[j]], x);
-    for (u32 j = ks.n; j-- > 1;)
-      x->args.erase(ks[j]);
-    x->args[ks[0]] = v;
-    v->users.push(x);
-  }
-  Inst* j = make(Op::Br, IT_VOID);
-  j->tgt[0] = b;
-  for (u32 k : ks) {
-    Block* p = b->preds[k];
-    Inst* t = p->term();
-    for (u32 q = 0; q < 2; q++)
-      if (t->tgt[q] == b) {
-        t->tgt[q] = d;
-        break;
-      }
-    for (Block*& s : p->succs)
-      if (s == b) {
-        s = d;
-        break;
-      }
-    d->preds.push(p);
-  }
-  for (u32 j = ks.n; j-- > 1;)
-    b->preds.erase(ks[j]);
-  b->preds[ks[0]] = d;
-  d->succs.push(b);
-  return d;
-}
-
 // whether p is in a loop without h (one before h's loop, not one around it):
 // code placed in p for h's loop would run in that loop. Natural loops of
 // the back edges t -> d (d dominates t): d and what reaches t avoiding d
@@ -989,7 +927,7 @@ struct Vectorizer {
     for (u32 k = 0; k < H->preds.n; k++)
       if (H->preds[k] != L)
         ks.push(k);
-    P = gather(M, f, H, ks, H->term()->loc);
+    P = splitEdges(M, f, H, ks, nullptr, H->term()->loc);
   }
 
   bool analyze(Block* h) {
@@ -2156,7 +2094,7 @@ struct Vectorizer {
       for (u32 k = 0; k < X->preds.n; k++)
         if (X->preds[k] == H)
           ks.push(k);
-      X = gather(M, f, X, ks, loc);
+      X = splitEdges(M, f, X, ks, nullptr, loc);
     }
     // constants of the loop used after it: the vector loops may leave past
     // H, so they move to the preheader, which dominates every exit
@@ -2689,7 +2627,7 @@ struct EarlyExit {
         ks.push(k);
     P = H->preds[ks[0]];
     if (ks.n > 1 || (P->succs.n != 1 && otherLoop(f, P, H)))
-      P = gather(M, f, H, ks, H->term()->loc);
+      P = splitEdges(M, f, H, ks, nullptr, H->term()->loc);
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);

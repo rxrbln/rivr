@@ -308,6 +308,66 @@ void replaceAllUses(Inst* old, Inst* nw) {
   old->users.clear();
 }
 
+Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc) {
+  Block* d = M.A.make<Block>();
+  d->id = f->blocks.n;
+  d->sealed = d->reachable = true;
+  u32 at = f->blocks.n;
+  while (after && f->blocks[at - 1] != after)
+    at--;
+  f->blocks.insert(at, d);
+  auto make = [&](Op op, u8 ty, Loc l) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = d;
+    i->loc = l;
+    d->insts.push(i);
+    return i;
+  };
+  for (Inst* x : b->insts) {
+    if (x->dead || x->op != Op::Phi)
+      continue;
+    Inst* v = x->args[ks[0]];
+    bool same = true;
+    for (u32 k : ks)
+      same &= x->args[k] == v;
+    if (!same) {
+      v = make(Op::Phi, x->ty, x->loc);
+      for (u32 k : ks)
+        addArg(v, x->args[k]);
+    }
+    for (u32 j = ks.n; j-- > 0;)
+      removeUser(x->args[ks[j]], x);
+    for (u32 j = ks.n; j-- > 1;)
+      x->args.erase(ks[j]);
+    x->args[ks[0]] = v;
+    v->users.push(x);
+  }
+  make(Op::Br, IT_VOID, loc)->tgt[0] = b;
+  for (u32 k : ks) {
+    Block* p = b->preds[k];
+    Inst* t = p->term();
+    for (u32 q = 0; q < 2; q++)
+      if (t->tgt[q] == b) {
+        t->tgt[q] = d;
+        break;
+      }
+    for (Block*& s : p->succs)
+      if (s == b) {
+        s = d;
+        break;
+      }
+    d->preds.push(p);
+  }
+  for (u32 j = ks.n; j-- > 1;)
+    b->preds.erase(ks[j]);
+  b->preds[ks[0]] = d;
+  d->succs.push(b);
+  return d;
+}
+
 static void removePred(Block* s, Block* p) {
   for (u32 k = s->preds.n; k-- > 0;) {
     if (s->preds[k] != p)
