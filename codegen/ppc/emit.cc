@@ -195,6 +195,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfAbsWord = w32 ? 1 : 38;  // R_PPC64_ADDR64
   elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
   elfFlags = w32 ? 0 : 2;     // ELFv2 ABI for 64-bit
+  gpSym = w32 ? nullptr : ".TOC.";
   pageSize = 0x10000;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
   baseAddr = 0x10000000;
@@ -565,14 +566,21 @@ void PPC::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
+  // TOC-relative addresses and direct calls (to local entry points) need r2:
+  // the global entry point (the leading P_ENTRY) sets it up from r12
+  bool toc = false;
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
       if (m.flags & MF_FRAME)
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_HERE | MF_DBG;
+      toc |= !(m.flags & MF_DBG) && ((m.flags & MF_DATA) || m.op == P_LA || m.op == P_LAF || m.op == P_LAB || m.op == P_CALL);
+      m.flags &= MF_HERE | MF_DBG | MF_DATA;
     }
+  if (f.blocks[0].insts[0].op != P_ENTRY)
+    fatal("internal: '%s' does not start with its entry", S(f.name));
+  f.blocks[0].insts[0].imm = toc;
   if (!F)
     return;
   Vec<MInst> pro;
@@ -694,7 +702,9 @@ static u32 vsr(u32 r) { return r >= V0 ? 32 + r - V0 : r - F0; }
 namespace {
 struct PpcEmitter : Emitter {
   bool w32, pic;  // 32-bit: absolute addresses, with pic from the PC
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p) : Emitter(fn, ob, bigEndian), w32(word32), pic(p) {}
+  bool obj;       // a relocatable object
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object)
+      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BC; }
@@ -723,7 +733,18 @@ struct PpcEmitter : Emitter {
   // the index register of the access being encoded, NONE without
   static const u32 NONE = ~0u;
   u32 xreg = NONE;
+  const MInst* cur = nullptr;
   void mem(u32 dop, bool ds, u32 dsxo, u32 xxo, u32 rt, u32 ra, i64 d) {
+    // a global (MF_DATA): addis of r2 into an integer load's destination,
+    // else r12, the access at the low part
+    if (cur->flags & MF_DATA) {
+      bool gpr = dop == 32 || dop == 34 || dop == 40 || dop == 42 || dop == 58;
+      u32 t = gpr ? rt : R12;
+      reloc(ds ? REL_TOC_HA_DS : REL_TOC_HA_LO, RS_DATA, cur->sym, d);
+      b32(dform(15, t, R2, 0));
+      b32(dop << 26 | rt << 21 | t << 16 | dsxo);
+      return;
+    }
     if (xreg != NONE) {
       b32(xform(rt, ra, xreg, xxo));
       return;
@@ -742,6 +763,7 @@ struct PpcEmitter : Emitter {
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
+    cur = &m;
     switch (m.op) {
     case ADD: b32(xform(d, a, b, 266)); break;
     case SUBF: b32(xform(d, a, b, 40)); break;
@@ -1026,6 +1048,12 @@ struct PpcEmitter : Emitter {
         b32(dform(14, d, d, 0));
         break;
       }
+      if (!w32) {
+        reloc(REL_TOC_HA_LO, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+        b32(dform(15, d, R2, 0));
+        b32(dform(14, d, d, 0));
+        break;
+      }
       // PC-relative: bcl 20,31 gets the address of the next instruction
       b32(0x429F0005);
       b32(0x7C0802A6 | d << 21);  // mflr d
@@ -1035,6 +1063,12 @@ struct PpcEmitter : Emitter {
       break;
     case P_J: b32(18u << 26 | ((u32)(dest(m) - here) & 0x3fffffc)); break;
     case P_LAB: {
+      if (!w32) {
+        reloc(REL_TOC_HA_LO, RS_FUNC, f.index, dest(m));
+        b32(dform(15, d, R2, 0));
+        b32(dform(14, d, d, 0));
+        break;
+      }
       i64 off = dest(m) - (here + 4);
       b32(0x429F0005);            // bcl 20,31: LR = the next instruction
       b32(0x7C0802A6 | d << 21);  // mflr d
@@ -1046,20 +1080,36 @@ struct PpcEmitter : Emitter {
       b32(0x7C0903A6 | d << 21);
       b32(0x4E800420);
       break;  // mtctr, bctr
+    // an object's call of a global function may go through the linker's
+    // PLT stub, which saves r2: the nop becomes ld r2, 24(r1) (ELFv2)
     case P_CALL:
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
+      if (!w32 && obj && o.ir->funcs[m.sym]->exported)
+        b32(0x60000000);
       break;
     case P_RET: b32(0x4E800020); break;
-    case P_ENTRY: break;
+    // ELFv2 global entry point: r2 = r12 + .TOC. - the function
+    case P_ENTRY:
+      if (!m.imm)
+        break;
+      if (here)
+        fatal("internal: '%s': global entry point not first", S(f.name));
+      reloc(REL_PCREL_HA_LO, RS_LAYOUT, LS_GP, -4);
+      b32(dform(15, R2, R12, 0));
+      b32(dform(14, R2, R2, 0));
+      break;
     }
   }
 };
 }  // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian, w32, w32 && pic);
+  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object);
   e.run();
+  // st_other 3: the local entry point 8 bytes after the global one
+  if (!w32 && f.blocks[0].insts[0].imm)
+    o.funcs[f.index].other = 3 << 5;
 }
 
 void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
@@ -1073,8 +1123,15 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   // a frame for main to save its LR in
   if (w32)
     putN(o.text, dform(37, R1, R1, -16), 4, bigEndian);  // stwu r1, -16(r1)
-  else
+  else {
+    // r2 the TOC pointer, from the address bcl 20,31 leaves in LR; main at its local entry
+    putN(o.text, 0x429F0005, 4, bigEndian);
+    putN(o.text, 0x7C0802A6 | R2 << 21, 4, bigEndian);  // mflr r2
+    o.relocs.push(Reloc{o.text.n, REL_PCREL_HA_LO, RS_LAYOUT, LS_GP, 0});
+    putN(o.text, dform(15, R2, R2, 0), 4, bigEndian);
+    putN(o.text, dform(14, R2, R2, 0), 4, bigEndian);
     putN(o.text, dform(62, R1, R1, -32) | 1, 4, bigEndian);  // stdu r1, -32(r1)
+  }
   o.relocs.push(Reloc{o.text.n, REL_REL24, RS_FUNC, mainIdx, 0});
   putN(o.text, 18u << 26 | 1, 4, bigEndian);
   if (mainTy == IT_I64)
@@ -1090,23 +1147,29 @@ void PPC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
   if (r.kind == REL_REL24) {
+    // calls enter at the local entry point (ELFv2 st_other)
+    if (r.skind == RS_FUNC)
+      S += (1u << (o.funcs[r.sym].other >> 5 & 7)) >> 2 << 2;
     i64 d = (i64)(S - P);
     if (d < -(1 << 25) || d >= (1 << 25))
       fatal("call relocation out of range");
     a |= (u32)d & 0x3fffffc;
   } else {
-    // absolute 32-bit addresses wrap, PC-relative ones are from the mflr
+    // absolute 32-bit addresses wrap, PC-relative ones are from the mflr,
+    // TOC-relative ones from the TOC pointer, the start of the text (LS_GP)
     u64 v = S;
-    if (r.kind == REL_PCREL_HA_LO) {
-      i64 d = (i64)(S - (P - 4));
+    if (r.kind != REL_ADDR_HA_LO) {
+      i64 d = (i64)(S - (r.kind == REL_PCREL_HA_LO ? P - 4 : P - r.off));
       if (d < INT32_MIN || d > INT32_MAX - 0x8000)
         fatal("data relocation out of range");
+      if (r.kind == REL_TOC_HA_DS && (d & 3))
+        fatal("internal: TOC-relative DS-form offset not a multiple of 4");
       v = (u64)d;
     }
     u32 b;
     b = (u32)getN(&o.text[r.off + 4], 4, bigEndian);
     a |= (u32)((v + 0x8000) >> 16) & 0xffff;
-    b |= (u32)v & 0xffff;
+    b |= (u32)v & (r.kind == REL_TOC_HA_DS ? 0xfffc : 0xffff);
     setN(&o.text[r.off + 4], b, 4, bigEndian);
   }
   setN(&o.text[r.off], a, 4, bigEndian);
@@ -1154,6 +1217,11 @@ void ppc::PPC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_PCREL_HA_LO) {
     out.push(ElfReloc{r.off + h, 252, 4 + (i64)h, false});      // R_PPC64_REL16_HA
     out.push(ElfReloc{r.off + 4 + h, 250, 8 + (i64)h, false});  // R_PPC64_REL16_LO
+    return;
+  }
+  if (r.kind == REL_TOC_HA_LO || r.kind == REL_TOC_HA_DS) {
+    out.push(ElfReloc{r.off + h, 50, 0, false});                                       // R_PPC64_TOC16_HA
+    out.push(ElfReloc{r.off + 4 + h, r.kind == REL_TOC_HA_DS ? 64u : 48u, 0, false});  // R_PPC64_TOC16_LO_DS, _LO
     return;
   }
   out.push(ElfReloc{r.off + h, 6, 0, false});      // R_PPC_ADDR16_HA

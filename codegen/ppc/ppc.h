@@ -185,10 +185,10 @@ enum Op : u16 {
   P_J,
   P_CALL,
   P_RET,
-  P_ENTRY,
+  P_ENTRY,  // imm 1: the ELFv2 global entry sets up r2 from r12
   P_FMV,
   P_LAB,
-  P_JR,  // d = address of block sym (bcl, uses LR) / mtctr s, bctr
+  P_JR,  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
   P_CALLR,
   P_LAF,  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
   OP_COUNT
@@ -199,9 +199,12 @@ enum CrBit : u8 { CR_LT = 0,
                   CR_EQ = 2,
                   CR_SO = 3 };
 const u32 LR_DWARF = 65;  // link register column
+// ELFv2: addis of the TOC pointer r2 and a D-form or DS-form low part
 enum RelKind : u16 { REL_REL24,
                      REL_ADDR_HA_LO,
-                     REL_PCREL_HA_LO };
+                     REL_PCREL_HA_LO,
+                     REL_TOC_HA_LO,
+                     REL_TOC_HA_DS };
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;
@@ -271,9 +274,10 @@ struct PPC : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  // bcl 20,31 of PC-relative addresses (64-bit, 32-bit pic) and jump tables
-  bool writesRA(const MInst& m) override { return m.op == P_LAB || ((!w32 || pic) && (m.op == P_LA || m.op == P_LAF)); }
-  bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS) && m.nd == 1 && m.nu == 0; }
+  // 32-bit: bcl 20,31 of jump tables and PC-relative addresses (pic);
+  // 64-bit addresses are TOC-relative
+  bool writesRA(const MInst& m) override { return w32 && (m.op == P_LAB || (pic && (m.op == P_LA || m.op == P_LAF))); }
+  bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS || (m.op == P_LA && !w32)) && m.nd == 1 && m.nu == 0; }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;

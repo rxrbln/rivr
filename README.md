@@ -134,8 +134,8 @@ Working end to end on all targets:
   weighted by loop depth (natural loops of the retreating edges). Spilled
   values go through reserved per-class scratch registers, and a copy to
   or from a spilled value becomes one load or store. A value whose only
-  definition is a single-instruction constant load (on AArch64 and RISC-V
-  64 also a global's address) is rematerialized
+  definition is a single-instruction constant load (on AArch64, RISC-V
+  64 and 64-bit PowerPC also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
@@ -145,7 +145,7 @@ Working end to end on all targets:
   return address) goes into the nearest common dominator of the blocks
   that need it (slots, stack arguments, calls, the stack pointer, a saved
   register, instructions that write the return address register like
-  PowerPC's `bcl 20,31`), raised to the first dominator whose region is
+  32-bit PowerPC's `bcl 20,31`), raised to the first dominator whose region is
   closed and loop free (`savePoint`, `codegen/frame.h`), and is restored
   before the returns it dominates. Fast paths that return early run
   without it: LINPACK's `ddot` and `daxpy` save `rbx` only on their
@@ -1156,7 +1156,9 @@ Working end to end on all targets:
     without displacement; a stack slot base becomes a register; a global
     plus a constant `adrp` and the access at `:lo12:` (see Global addresses).
   - PowerPC: X-form `lwzx`/`stwx`/... without shift or displacement; an
-    unsupported shift stays one instruction whose result is the index.
+    unsupported shift stays one instruction whose result is the index;
+    64-bit: a global plus a constant `addis` of the TOC pointer and the
+    access at `@toc@l` (see Global addresses).
   - RISC-V: base + imm12 only, with the displacement folding; with Zba
     the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`;
     a global plus any constant `auipc` and the access at `%pcrel_lo`.
@@ -1187,6 +1189,32 @@ Working end to end on all targets:
   (AArch64 `printf("a=%d b=%d\n", x, x)` 284 to 276 bytes per call, the
   test programs' `.text` 744284 to 741644 bytes; RISC-V has no indexed
   accesses, other targets do not fold globals: unchanged).
+  64-bit PowerPC (ELFv2) addresses everything TOC-relative as GCC does:
+  `addis rX, r2, g+d@toc@ha` and the D-form access at `g+d@toc@l(rX)`
+  (DS-form `ld`/`std`/`lwa` only where alignment and d keep the low part
+  a multiple of 4), a load computing it in its destination, stores and
+  float loads in `r12`; addresses are `addis`/`addi` (functions, jump
+  tables, float constants as `lfd` at `@toc@l`). This replaced
+  `bcl 20,31; mflr; addis; addi` at every use, whose `bcl` wrote LR and
+  gave even leaves a frame saving it. r2 holds the TOC pointer: a function
+  with TOC-relative accesses or direct calls has a global entry point
+  `addis r2, r12, .TOC.-f@ha; addi r2, r2, .TOC.-f@l` and its local entry
+  point 8 bytes on (`st_other` 3, ELFv2 ABI "Symbol Values"); calls enter
+  at the local one (`R_PPC64_REL24`, rivr's linker adds the offset), calls
+  through values set `r12` and restore r2 from 24(r1), `_start` sets r2
+  from the PC, the JIT on an ELFv1 host enters main's local entry through
+  a descriptor with the TOC pointer. Objects carry `R_PPC64_TOC16_HA`,
+  `_LO`, `_LO_DS`, the global entry `R_PPC64_REL16_HA`/`_LO` against
+  `.TOC.`, and a `nop` after a call of a global function (the linker's
+  `ld r2, 24(r1)` behind a PLT stub). rivr's own images (executables,
+  `-shared`, JIT) put the TOC pointer at the start of the text (`LS_GP`).
+  ppc64be `-O2`: Richards' `qpkt` 85 to 58 instructions (no frame),
+  `IdleTask.run` 102 to 71, `DevTask.run` 55 to 39, `WorkTask.run` 55 to
+  49; the test programs' `.text` (82 programs) 607512 to 578688 bytes
+  (-4.7%; `--cpu power8` 562604 to 549096, -2.4%); executed instructions
+  under qemu: Richards -22.6%, Dhrystone -40%, SciMark -11.2%, LINPACK
+  -7.9%, SHA-256 -2.5%, CoreMark -1.3%.
+  32-bit PowerPC keeps absolute `lis`/`addi` (pic: `bcl`) at each use.
 - Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
   tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
   decided as LLVM's `SelectionDAGISel::IsLegalToFold` and
@@ -1404,7 +1432,7 @@ Working end to end on all targets:
   RELA relocations in each target's standard types, for example
   `R_X86_64_PLT32`, `R_AARCH64_ADR_PREL_PG_HI21` with `ADD_ABS_LO12_NC` or
   the access's `LDST8`..`LDST128_ABS_LO12_NC`, `R_RISCV_PCREL_HI20` with
-  its `PCREL_LO12_I` or `_S` label, `R_PPC64_REL16_HA` (i386: REL relocations as
+  its `PCREL_LO12_I` or `_S` label, `R_PPC64_TOC16_HA` with `TOC16_LO`/`_LO_DS` (i386: REL relocations as
   its psABI has them, the addends in the relocated fields, `Target::elfRel`,
   which GNU `ld` needs; it ignores RELA addends there). With `-g`, the debug
   sections carry relocations for their addresses and section offsets.
@@ -1426,8 +1454,9 @@ Working end to end on all targets:
   rivr converts `u32` arguments and results at calls, returns and entry.
   PowerPC, 32-bit ARM (AAPCS rule B.2: the caller extends) and SPARC
   extend by type, which is how rivr keeps narrow values anyway.
-- Every target uses a PC-relative code model for calls and data (ppc64 uses
-  `bcl 20,31` for the current address, sparc64 `rd %pc`; ppc32 and sparc
+- Every target uses a PC-relative code model for calls and data (ppc64 data
+  relative to its TOC pointer r2, which it sets from the function address
+  in r12 as ELFv2 has it, sparc64 `rd %pc`; ppc32 and sparc
   use absolute addresses, which wrap in 32 bits, unless `--pic`; Alpha
   addresses data from a gp it computes from the PC; i386, m68k, SH-4,
   PA-RISC 1.1, i860, IA-64 and MIPS (see below) absolute ones unless
@@ -4620,7 +4649,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | i386 (pic) | one PC base per function by `call __x86.get_pc_thunk.REG`; `[base + S - anchor]` operands, `lea` | `R_386_RELATIVE`, `R_386_32` (REL) |
   | AArch64 | `adrp`/`add`, `adrp` and the access at `:lo12:` | `R_AARCH64_RELATIVE`, `R_AARCH64_ABS64` |
   | RISC-V 64 | `auipc`/`addi`, `auipc` and the access at `%pcrel_lo` | `R_RISCV_RELATIVE`, `R_RISCV_64` |
-  | ppc64, ppc64be | `bcl 20,31`, `mflr`, `addis`/`addi` | `R_PPC64_RELATIVE`, `R_PPC64_ADDR64` |
+  | ppc64, ppc64be | TOC-relative `addis`/`addi` from r2 (set from r12 at the global entry, `_start`: `bcl 20,31`, `mflr`) | `R_PPC64_RELATIVE`, `R_PPC64_ADDR64` |
   | ppc (pic) | the same: `bcl 20,31`, `mflr`, `addis`/`addi` of S - PC | `R_PPC_RELATIVE`, `R_PPC_ADDR32` |
   | arm | `movw`/`movt` of S - PC, `add r, pc, r` | `R_ARM_RELATIVE`, `R_ARM_ABS32` (REL) |
   | alpha | gp from the PC (`br`, `ldah`/`lda` of `gp - .`), `ldah`/`lda` of S - gp | `R_ALPHA_RELATIVE`, `R_ALPHA_REFQUAD`; 8-byte `.hash` entries |
@@ -5745,8 +5774,8 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
     sources included. Two objects built from the same runtime sources
     therefore define the same symbols twice.
   - rivr calls C functions only through function values C passes in:
-    there is no `extern`, and no direct calls through PLT stubs or
-    TOC-restoring `nop`s on ppc64.
+    there is no `extern`, and no direct calls of C; calls of global functions in
+    ppc64 objects have the TOC-restoring `nop` for the linker.
   - RISC-V objects carry no `R_RISCV_RELAX`, so the linker does not relax
     them.
 - IA-64, current scope: no DWARF call frames or variable
