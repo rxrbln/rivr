@@ -66,8 +66,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
-| `ppc64` | PowerPC 64 little endian, POWER8 with VSX | ELFv2, static ELF, shared objects, JIT |
-| `ppc64be` | PowerPC 64 big endian, POWER8 with VSX | ELFv2, static ELF, shared objects, JIT |
+| `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
+| `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
 | `ia64` | IA-64 (Itanium 2) | Itanium software conventions, static ELF, JIT |
 | `arm` | 32-bit ARM, ARMv7-A (A32) with VFPv3-D16, little endian, optionally idiv, VFPv4 and NEON | AAPCS-VFP (`gnueabihf`), static ELF32, shared objects, JIT |
@@ -424,7 +424,7 @@ Working end to end on all targets:
   cannot trap (no division), joining in a block that merges words in
   its phis, becomes those operations in the branch's block and a `Select`
   per phi. Targets with selects (`FT_SELECT`) take `cmov` (x86-64),
-  `csel` (AArch64) and `isel` (64-bit PowerPC, POWER7 and later), the
+  `csel` (AArch64) and `isel` (64-bit PowerPC with `--target-ext isel`: POWER7 and later, e5500), the
   compare folded in (a compare of the block that only selects and its
   branch use is computed again by each, not materialized and tested); the others (RISC-V, the G3 and G4) get the branch
   free `b ^ ((a ^ b) & -c)` from the generic expansion.
@@ -972,17 +972,21 @@ Working end to end on all targets:
     itself) are copies to the register allocator: coalesced, and removed
     where both ends share a register (before, three `mov v.16b` of the
     accumulators ran in every step of a reduction loop).
-  - PowerPC 64 (POWER8 VMX/VSX), the baseline: misaligned `lxvw4x`/`lxvd2x`
+  - PowerPC 64 POWER8 VMX/VSX (`--target-ext vsx`, `--cpu power8`; the
+    baseline has no vector unit): misaligned `lxvw4x`/`lxvd2x`
     (their element order is the same for loads and stores, which
     element-wise loops need only), native rotates `vrl*`, shift counts by
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
-  - 32-bit PowerPC AltiVec (`--target-ext altivec`, G4): aligned `lvx`/`stvx`
+  - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
+    970 on 64-bit): aligned `lvx`/`stvx`
     behind a runtime alignment check, integer lanes up to 32 bits, splats
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend. An `f32` splat stores its single by
-    `stfs` (a word by `stw`) and splats element 0 with `vspltw`.
+    `stfs` (a word by `stw`) and splats element 0 with `vspltw` (element
+    3 on little endian, where `lvx` reverses the bytes; tested on qemu's
+    POWER7, the first it runs little endian).
   - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
@@ -1108,11 +1112,14 @@ Working end to end on all targets:
   helpers. Byte reversal on PowerPC is only
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
   stores: a `Bswap` right after its single-use load, or one that is only
-  stored; any other `Bswap` is expanded first. RISC-V has no guaranteed
+  stored; any other `Bswap` is expanded first. 64-bit PowerPC without
+  `ldbrx`/`stdbrx` (ISA 2.06, `--target-ext ldbrx`) swaps doublewords as
+  two `lwbrx`/`stwbrx` (as GCC's `bswapdi2` before POWER7). RISC-V has no guaranteed
   misaligned access, so combined accesses turn back into byte accesses
   there unless Zicclsm is enabled; without Zbb it also has no rotates or
   byte reversal. Square root and fused multiply-add without instructions
-  (features `fsqrt`, `fma`: the G3 and G4 have no `fsqrt`, x86-64 has
+  (features `fsqrt`, `fma`: the G3, G4 and the e500 family have no
+  `fsqrt`, 64-bit PowerPC takes it from `--target-ext fsqrt`, x86-64 has
   FMA3 from AVX2 on) call `__rv_sqrt`/`__rv_sqrtf` (fdlibm's bit by bit
   square root) and `__rv_fma`/`__rv_fmaf` (musl's), both correctly
   rounded; float `min` and `max` without `fminmax` (instructions with
@@ -2805,7 +2812,10 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
-  | `power8` | ppc64, ppc64be | (the baseline is POWER8) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
+  | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
+  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
+  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
+  | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has) | profiles, not scheduled | RVA23 Profiles 1.0 |
@@ -2824,8 +2834,48 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `idiv` 48 (64 bits 79) on EX0, loads 4 (SSE 6) on two AGLUs, one store
   per cycle, `addsd`/`mulsd` 6 on P0/P1, `divsd` 27 every 11, vector
   integer 2 on P2/P3, `pmulld` 5 every 2; `cmp`/`test` fuse with a
-  following `jcc` (Agner ch. 21.5). `--target-ext` adds to the implied
+  following `jcc` (Agner ch. 21.5); POWER4 dependent integer operations a
+  cycle apart (ALU 2), loads 4 (FP 6), `mullw` 5 (`mulld` 7), `divw` 36
+  and `divd` 68 in FX2, FP 6 cycles pipelined in two units, `fdiv` 33;
+  e5500 ALU 1 in two simple units, multiply 4 (64 bits 4-7, every 2-4)
+  and divide 4-16 (64 bits 4-26) in the complex unit, loads 3 (FP 4),
+  FP 7, `fdiv` 35 every 31; e6500 the same units with 64-bit multiply 5
+  every 2, `fdiv` 35 unpipelined and AltiVec simple 1, complex 4, float 6
+  (its `mfcr`, 4 cycles in SFX0, is not a class of its own). `--target-ext` adds to the implied
   extensions (`--cpu bulldozer --target-ext sse4.1` keeps AVX).
+- 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
+  without its optional `fsqrt`, the common part of POWER4 and the e5500,
+  as i386's is the i486. Models and `--target-ext` add (`ext` bits,
+  `PPC::enableExt`): `altivec` (VMX, the 970), `vsx` (POWER8's VSX and
+  VMX of ISA 2.07 with direct moves, the `fmove` feature; implies
+  altivec), `isel` (`select`), `fpcvt` (ISA 2.06 `fcfids`, `fcfidu`,
+  `fcfidus`, `fctiduz`), `ldbrx` (`ldbrx`/`stdbrx`) and `fsqrt`; `all`
+  gives the POWER8 set, `--cpu power8` today's POWER8 code (byte-identical
+  to the former default). Sources for what the models have: GCC's
+  `rs6000-cpus.def` (power4: GPOPT, GFXOPT, MFCRF; e5500: POWERPC64,
+  GFXOPT, ISEL, so no `fsqrt`, `popcntd` group, `ldbrx` or new
+  conversions; `rs6000.h` ties `ldbrx` and `fcfidu`/`fcfids`/`fctiduz` to
+  POPCNTD), qemu's e5500 (`PPC_ISEL`, `POPCNTWD`, no `FLOAT_FSQRT`,
+  `DBRX` or `FP_CVT_ISA206`), the e500mc Core Reference Manual rev. 3,
+  table 3-1 (the e5500's 32-bit predecessor: `fsqrt`, `fcfid*`,
+  `fctid*`, `lfiwax` unsupported), and `fsqrt` trapping on a real e6500 (T4240); the e6500 adds AltiVec
+  (`rs6000-cpus.def`: the 7400 mask, ISEL, MFCRF; qemu's e6500).
+  The e5500 manual itself (e5500RM) needs an NXP account and was not
+  read. Without `fpcvt` the conversions are sequences of `fcfid` and
+  `fctidz`: u64 to float halved from 2^63 with the dropped bit as a
+  sticky bit, converted, and doubled by `fmadd[s]` with the converted top
+  bit (one rounding); a 64-bit integer to `f32` first rounded to odd at
+  bit 11 outside [-2^53, 2^53) (GCC's `floatdisf2_internal2`, branch free
+  by masks), so `fcfid` is exact and `frsp` the only rounding; float to
+  u64 by `fctidz` of x and of x - 2^63, the second plus 2^63 where the
+  first saturated. `tests/fcvt.rv` checks the rounding boundaries.
+  qemu runs the big-endian modes on its e5500 (baseline, `cpu e5500`), e6500,
+  POWER5+ (`cpu power4`; it has no AltiVec or isel) and POWER8, the
+  little-endian ones on POWER7 (qemu's first little-endian CPU, which
+  catches nothing older), and the AltiVec variant on the 970 and POWER7;
+  a disassembly of every test program per model has no newer mnemonic.
+  `--jit` and `make bench` compile for the baseline unless `--cpu` (or
+  `--target-ext`) says otherwise; the host's CPU is not detected.
 - Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
   a multiple of `loopAlign` where that takes at most `loopPad` bytes of
   the target's nops (the emitter's generic loop placement, which otherwise
@@ -2861,8 +2911,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its 32-bit
   multiply latency (64-bit targets multiply 32-bit values with it too):
-  i486, Atom, 7400, R4000 and R10000 four, i686 and Bulldozer three, 603
-  and POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
+  i486, Atom, 7400, R4000 and R10000 four, i686, Bulldozer, e5500 and e6500 three,
+  603, POWER4 and POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
   The image kernels' estimates (blur, Sobel): i486 960 to 561 cycles, R4000
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,
@@ -2946,7 +2996,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 - Tests: `make test` runs the programs once more per model of each target
   (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
-  bulldozer, `603`, `7400`; x86-64 atom and bulldozer natively), and
+  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `e5500`, `e6500`, `power8`;
+  x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on
   the 603 and Atom, independent work between the R4000's `mult` and
@@ -4804,11 +4855,10 @@ fn i64 main() {
   is one). In the IR it is one `Bitcast` op: a register move where the
   target declares `fmove` (`movq`/`movd`, `fmov`, `fmv`, POWER8 `mtvsrd`
   and `mfvsrd`, singles through `xscvspdpn`/`xscvdpspn`), else through a
-  stack slot (32-bit PowerPC, `soft`); constants fold. Without `fmove`
-  64-bit PowerPC also loads float constants from memory and moves the
-  values of int and float conversions through a stack slot, so
-  `--no-feature vec,fmove` runs on 64-bit CPUs before POWER8 (the
-  e6500, without VSX).
+  stack slot (32-bit PowerPC, `soft`, 64-bit PowerPC before POWER8);
+  constants fold. Without `fmove` 64-bit PowerPC also loads float
+  constants from memory and moves the values of int and float
+  conversions through a stack slot.
 - **Unwinder start:** `stack_pointer()` and `program_counter()` (`usize`)
   are the stack pointer and an address of the code of the function they
   are in, in the same frame state (`Op::Sp`, `Op::Pc`); `eh_frame()`

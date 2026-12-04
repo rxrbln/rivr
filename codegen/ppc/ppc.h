@@ -249,6 +249,17 @@ inline MInst mP(u16 op) {
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
 
+// optional ISA extensions (Target::ext); the 64-bit baseline is 64-bit
+// PowerPC of ISA 2.01 (POWER4) without its optional fsqrt
+enum Ext : u32 {
+  EXT_ALTIVEC = 1u << 0,  // VMX (the 970, the G4 on 32-bit)
+  EXT_VSX = 1u << 1,      // POWER8's VSX and VMX of ISA 2.07, direct moves
+  EXT_ISEL = 1u << 2,     // isel (POWER7, e500 family)
+  EXT_FPCVT = 1u << 3,    // fcfids, fcfidu, fcfidus, fctiduz (ISA 2.06, POWER7)
+  EXT_LDBRX = 1u << 4,    // ldbrx, stdbrx (ISA 2.06, POWER7)
+  EXT_FSQRT = 1u << 5,    // fsqrt, fsqrts (POWER4 and later servers, not the e500 family)
+};
+
 struct PPC : Target {
   PPC(bool bigEndian, bool word32);
   bool w32;  // classic 32-bit PowerPC with the SysV ABI

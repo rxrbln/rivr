@@ -187,11 +187,10 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   bigEndian = be;
   is64 = !w32;
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
-  // 64-bit rotates of 32-bit PowerPC become word pairs in legalization
-  // isel from POWER7 on (the 64-bit targets are POWER8), not on the G3 and G4
-  // fsqrt on POWER, not on the G3 and G4; fmadd on all
-  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED |
-             FT_FMA | FT_FDIV | FT_INDEXED;
+  // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
+  // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+             FT_FDIV | FT_INDEXED;
   elfAbs32 = 1;               // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;  // R_PPC64_ADDR64
   elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
@@ -241,16 +240,6 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
       ri.allocatable.set(V0 + r);
       ri.order[RC_VEC].push(V0 + r);
     }
-  }
-  // POWER8 VMX and VSX, 128 bits, misaligned accesses: no 8 and 16-bit,
-  // no 64-bit multiplication; native rotates
-  if (!w32) {
-    features |= FT_VEC;
-    vec.bytes = 16;
-    vec.regs = 16;
-    for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT;
   }
 }
 
@@ -490,16 +479,38 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   return mR(ADD, d, base, index);
 }
 
-// AltiVec on 32-bit PowerPC (G4): aligned accesses, integer lanes up to 32
-// bits, 16-bit multiplication; f32 add, sub and mul (vmaddfp with -0),
-// no division; AltiVec may flush denormals
+// AltiVec (G4, 970): aligned accesses, integer lanes up to 32 bits, 16-bit
+// multiplication; f32 add, sub and mul (vmaddfp with -0), no division;
+// AltiVec may flush denormals. POWER8's VMX and VSX: misaligned accesses,
+// 64-bit lanes, 32-bit multiplication, f32 and f64 with division.
+// The 32-bit target has only AltiVec.
 bool PPC::enableExt(std::string_view name) {
-  if (!w32 || (name != "all" && name != "altivec"))
+  static const struct {
+    const char* name;
+    u32 ext;
+  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}};
+  u32 e = 0;
+  for (auto& x : exts)
+    if ((name == "all" || name == x.name) && (!w32 || x.ext == EXT_ALTIVEC))
+      e |= x.ext;
+  if (!e)
     return false;
+  ext |= e;
+  features |= (ext & EXT_ISEL ? (u32)FT_SELECT : 0u) | (ext & EXT_FSQRT ? (u32)FT_FSQRT : 0u) |
+              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u);
+  if (!(ext & EXT_ALTIVEC))
+    return true;
   features |= FT_VEC;
+  vec = VecUnit();
   vec.bytes = 16;
-  vec.align = 16;
   vec.regs = 16;
+  if (ext & EXT_VSX) {
+    for (u32 k = 0; k < 4; k++)
+      vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
+    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+    return true;
+  }
+  vec.align = 16;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;

@@ -167,6 +167,86 @@ static const OpCost p8[OC_COUNT] = {
     {6, 1, 1, P8_VS},
 };
 
+// POWER4: Tendler et al., "POWER4 System Microarchitecture", IBM J. Res.
+// Dev. 46(1), 2002 (two FX, LS and FP units, groups of five, dependent FX
+// ops a cycle apart, FP six cycles pipelined); loads, multiplication,
+// division and branches from GCC's power4.md (IBM's POWER4 Redbook); FX2 divides
+enum { P4_FX1 = 1,
+       P4_FX2 = 2,
+       P4_LS = 12,
+       P4_FP = 48,
+       P4_BR = 64 };
+static const OpCost p4[OC_COUNT] = {
+    {},
+    {2, 1, 1, P4_FX1 | P4_FX2},
+    {2, 1, 1, P4_FX1 | P4_FX2},
+    {5, 4, 1, P4_FX1 | P4_FX2},
+    {7, 6, 1, P4_FX1 | P4_FX2},
+    {36, 35, 1, P4_FX2},
+    {68, 67, 1, P4_FX2},
+    {4, 1, 1, P4_LS},
+    {6, 1, 1, P4_LS},
+    {1, 1, 1, P4_LS},
+    {2, 1, 1, P4_BR},
+    {6, 1, 1, P4_FP},
+    {6, 1, 1, P4_FP},
+    {33, 28, 1, P4_FP},
+    {},
+    {},
+    {},
+};
+
+// e5500: the e5500 Core Reference Manual (e5500RM rev. 1) as LLVM's
+// PPCScheduleE5500.td and GCC's e5500.md give it: two simple units, the
+// complex one multiplies and divides, one LSU, FPU and branch unit, two per cycle
+enum { E55_SFX = 3,
+       E55_CFX = 4,
+       E55_LSU = 8,
+       E55_FPU = 16,
+       E55_BU = 32 };
+static const OpCost e55[OC_COUNT] = {
+    {},
+    {1, 1, 1, E55_SFX},
+    {2, 2, 1, E55_SFX},
+    {4, 1, 1, E55_CFX},
+    {7, 4, 1, E55_CFX},
+    {16, 16, 1, E55_CFX},
+    {26, 26, 1, E55_CFX},
+    {3, 1, 1, E55_LSU},
+    {4, 1, 1, E55_LSU},
+    {3, 1, 1, E55_LSU},
+    {1, 1, 1, E55_BU},
+    {7, 1, 1, E55_FPU},
+    {7, 1, 1, E55_FPU},
+    {35, 31, 1, E55_FPU},
+    {},
+    {},
+    {},
+};
+
+// e6500: GCC's e6500.md, the e5500's units and an AltiVec unit (simple 1,
+// complex 4, float 6); 64-bit multiply 5 every 2, fdiv 35 not pipelined
+enum { E65_VEC = 64 };
+static const OpCost e65[OC_COUNT] = {
+    {},
+    {1, 1, 1, E55_SFX},
+    {2, 2, 1, E55_SFX},
+    {4, 1, 1, E55_CFX},
+    {5, 2, 1, E55_CFX},
+    {16, 16, 1, E55_CFX},
+    {26, 26, 1, E55_CFX},
+    {3, 1, 1, E55_LSU},
+    {4, 1, 1, E55_LSU},
+    {3, 1, 1, E55_LSU},
+    {1, 1, 1, E55_BU},
+    {7, 1, 1, E55_FPU},
+    {7, 1, 1, E55_FPU},
+    {35, 35, 1, E55_FPU},
+    {1, 1, 1, E65_VEC},
+    {4, 1, 1, E65_VEC},
+    {6, 1, 1, E65_VEC},
+};
+
 // MIPS R4000 Microprocessor User's Manual, 2nd ed. (Heinrich, 1994):
 // section 3.3 (two-cycle load delay), tables 2-2 (multiply and divide:
 // total and overlapped cycles) and 6-16 (FPU latency and repeat rate)
@@ -264,7 +344,11 @@ static const OpCost bd[OC_COUNT] = {
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
-// (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0)
+// (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0).
+// POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
+// GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
+// (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
+// those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); POWER8 ISA 2.07
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7},
@@ -274,7 +358,10 @@ static const CpuModel models[] = {
     {"bulldozer", "x86-64", "avx", true, 4, 0, true, bd, 32, 31},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0},
-    {"power8", "ppc64 ppc64be", "", true, 8, 0, true, p8, 0, 0},
+    {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0},
+    {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0},
+    {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0},
+    {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx", true, 8, 0, true, p8, 0, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0},

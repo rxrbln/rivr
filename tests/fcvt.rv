@@ -1,0 +1,91 @@
+// conversions between 64-bit integers and floats at the rounding
+// boundaries (one rounding, no double rounding through f64), unsigned
+// ones from 2^63 on, and 64-bit loads and stores of the other byte order
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+[12]u64 ints = [0, 1, 0x7fffffff, 0x0020000020000001, 0x1000001000000001, 0x1000001000000000,
+    0x7fffffffffffffff, 0x8000000000000000, 0x8000000000000401, 0x8000000000000400,
+    0x8000008000000001, 0xffffffffffffffff];
+
+[8]f64 dbls = [0.0, 0.75, 1e18, 9223372036854774784.0, 9223372036854775808.0, 9223372036854777856.0,
+    1.5e19, 18446744073709549568.0];
+
+fn f64 uf64(u64 x) return x as f64;
+fn f32 uf32(u64 x) return x as f32;
+fn f32 sf32(i64 x) return x as f32;
+fn f64 sf64(i64 x) return x as f64;
+fn u64 f64u(f64 x) return x as u64;
+fn u64 f32u(f32 x) return x as u64;
+fn i64 f64s(f64 x) return x as i64;
+
+fn u64 b64(f64 x) {
+    bitcast(x)
+}
+
+fn u32 b32(f32 x) {
+    bitcast(x)
+}
+
+fn u64 be64(*u8 q) {
+    q[0] as u64 << 56 | q[1] as u64 << 48 | q[2] as u64 << 40 | q[3] as u64 << 32 |
+        q[4] as u64 << 24 | q[5] as u64 << 16 | q[6] as u64 << 8 | q[7] as u64
+}
+
+fn u64 le64(*u8 q) {
+    q[0] as u64 | q[1] as u64 << 8 | q[2] as u64 << 16 | q[3] as u64 << 24 | q[4] as u64 << 32 |
+        q[5] as u64 << 40 | q[6] as u64 << 48 | q[7] as u64 << 56
+}
+
+fn putBe64(*u8 q, u64 v) {
+    q[0] = (v >> 56) as u8;
+    q[1] = (v >> 48) as u8;
+    q[2] = (v >> 40) as u8;
+    q[3] = (v >> 32) as u8;
+    q[4] = (v >> 24) as u8;
+    q[5] = (v >> 16) as u8;
+    q[6] = (v >> 8) as u8;
+    q[7] = v as u8;
+}
+
+fn putLe64(*u8 q, u64 v) {
+    q[0] = v as u8;
+    q[1] = (v >> 8) as u8;
+    q[2] = (v >> 16) as u8;
+    q[3] = (v >> 24) as u8;
+    q[4] = (v >> 32) as u8;
+    q[5] = (v >> 40) as u8;
+    q[6] = (v >> 48) as u8;
+    q[7] = (v >> 56) as u8;
+}
+
+// called through function values, not inlined into main's known bytes
+[2]fn u64(*u8) rd = [be64, le64];
+[2]fn (*u8, u64) wr = [putBe64, putLe64];
+
+fn main() {
+    for (usize k = 0; k < 12; k += 1) {
+        u64 x = ints[k];
+        printf("%x %x %x %x %x\n", x, b64(uf64(x)), b32(uf32(x)) as u64, b32(sf32(x as i64)) as u64,
+            b64(sf64(x as i64)));
+        printf("%x\n", b32(sf32(-(x as i64))) as u64);
+    }
+    for (usize k = 0; k < 8; k += 1) {
+        f64 d = dbls[k];
+        printf("%x %x %x\n", f64u(d), f32u((if d < 1.8e19 { d } else 1.8e19) as f32),
+            if d < 9.2e18 { f64s(d) as u64 } else 0);
+    }
+
+    [24]u8 buf;
+    for (usize k = 0; k < 24; k += 1)
+        buf[k] = (ints[k % 12] >> (k % 8 * 5) ^ (k * 37) as u64) as u8;
+    for (usize k = 0; k < 4; k += 1)
+        printf("%x ", rd[k % 2](&buf[k * 5]));
+    printf("\n");
+    wr[0](&buf[0], 0x0123456789abcdef);
+    wr[1](&buf[8], 0x0123456789abcdef);
+    wr[0](&buf[17], 0xfedcba9876543210);
+    for (usize k = 0; k < 24; k += 1)
+        printf("%x ", buf[k] as u64);
+    printf("\n");
+}

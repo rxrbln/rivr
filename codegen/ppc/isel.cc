@@ -73,16 +73,19 @@ const u32 NVSXF = 10, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
 
 struct Sel : ISel {
   bool w32, be, pic;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p)
-      : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p) {
-    vec = w32 ? vecForms + NVSXF : vecForms;
-    nvec = w32 ? NVEC - NVSXF : NVEC - NVMXF;
+  u32 ext;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p, u32 e)
+      : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p), ext(e) {
+    vec = vsx() ? vecForms : vecForms + NVSXF;
+    nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
   }
 
-  i32 cvtSlot = -1;  // stack slot for moves between register files without fmove
+  i32 cvtSlot[2] = {-1, -1};  // stack slots for moves between register files without fmove
 
   // POWER8 moves between the register files, else they go through memory
   bool fmove() const { return !w32 && (M.features & FT_FMOVE); }
+  bool vsx() const { return !w32 && (ext & EXT_VSX); }
+  bool fpcvt() const { return !w32 && (ext & EXT_FPCVT); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) {
@@ -93,18 +96,114 @@ struct Sel : ISel {
   }
 
   // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
-  u32 slot() {
-    if (cvtSlot < 0) {
+  u32 slot(u32 k) {
+    if (cvtSlot[k] < 0) {
       mf.slots.push(MSlot{8, 8, 0});
-      cvtSlot = (i32)mf.slots.n - 1;
+      cvtSlot[k] = (i32)mf.slots.n - 1;
     }
-    return (u32)cvtSlot;
+    return (u32)cvtSlot[k];
   }
-  MInst atSlot(MInst m, i64 off) {
+  MInst atSlot(MInst m, i64 off, u32 k = 0) {
     m.flags = MF_FRAME;
-    m.sym = slot();
+    m.sym = slot(k);
     m.imm = off;
     return m;
+  }
+  // a doubleword between the register files (slot k without direct moves)
+  u32 toFpr(u32 x, u32 k) {
+    u32 t = newV(RC_FP);
+    if (fmove())
+      put(mI(MTVSRD, t, x, 0));
+    else {
+      put(atSlot(mS(STD, R1, x, 0), 0, k));
+      put(atSlot(mI(LFD, t, R1, 0), 0, k));
+    }
+    return t;
+  }
+  u32 toGpr(u32 f, u32 k) {
+    u32 t = newV();
+    if (fmove())
+      put(mI(MFVSRD, t, f, 0));
+    else {
+      put(atSlot(mS(STFD, R1, f, 0), 0, k));
+      put(atSlot(mI(LD, t, R1, 0), 0, k));
+    }
+    return t;
+  }
+  // d = m ? y : x for a mask m of all zeros or ones
+  void blend(u32 d, u32 x, u32 y, u32 m) {
+    u32 t = newV(), u = newV();
+    put(mR(XOR, t, x, y));
+    put(mR(AND, u, t, m));
+    put(mR(XOR, d, x, u));
+  }
+
+  // 64-bit conversions to f32 or from u64 without ISA 2.06's fcfids,
+  // fcfidu and fcfidus, from the signed fcfid (POWER4, e5500)
+  void itof(Inst* i) {
+    u32 x = reg(i->args[0]);
+    bool sg = i->ty == IT_F32;
+    u32 y = x, e = 0;
+    // unsigned from 2^63 on: half of it, the dropped bit kept as a sticky
+    // bit, doubled after the conversion
+    if (!i->sign) {
+      u32 h = newV(), l = newV(), hs = newV(), m = newV();
+      put(mI(SRDI, h, x, 1));
+      put(mI(CLRLDI, l, x, 63));
+      put(mR(OR, hs, h, l));
+      put(mI(SRADI, m, x, 63));
+      y = newV();
+      blend(y, x, hs, m);
+      e = newV();
+      put(mI(SRDI, e, x, 63));
+    }
+    // singles: outside [-2^53, 2^53) rounded to odd at bit 11, so fcfid is
+    // exact and the rounding to single the only one (GCC's floatdisf2_internal2)
+    if (sg) {
+      u32 t = newV(), t1 = newV(), t2 = newV(), t3 = newV(), m = newV();
+      put(mI(SRADI, t, y, 53));
+      put(mI(ADDI, t1, t, 1));
+      put(mI(SRDI, t2, t1, 1));
+      put(mI(NEG, t3, t2, 0));
+      put(mI(SRADI, m, t3, 63));
+      u32 s = newV(), s1 = newV(), s2 = newV(), s3 = newV(), s4 = newV(), z = newV();
+      put(mI(CLRLDI, s, y, 53));
+      put(mI(ADDI, s1, s, 2047));
+      put(mR(OR, s2, s1, y));
+      put(mI(SRDI, s3, s2, 11));
+      put(mI(SLDI, s4, s3, 11));
+      blend(z, y, s4, m);
+      y = z;
+    }
+    u32 c = newV(RC_FP);
+    put(mI(FCFID, c, toFpr(y, 0), 0));
+    if (!i->sign) {
+      u32 ec = newV(RC_FP);
+      put(mI(FCFID, ec, toFpr(e, 1), 0));
+      // c * e + c: doubled from 2^63 on, exact, rounded once to single
+      MInst m = mR(FMADD, v(i), c, ec);
+      m.nu = 3;
+      m.r[3] = c;
+      m.imm = sg;
+      put(m);
+    } else
+      put(mI(FRSP, v(i), c, 0));
+  }
+  // unsigned: from 2^63 on fctidz saturates to 2^63 - 1, then the
+  // conversion of x - 2^63 plus 2^63
+  void ftou(Inst* i) {
+    u32 x = reg(i->args[0]), a = newV(RC_FP), c = newV(RC_FP), s = newV(RC_FP), b = newV(RC_FP);
+    put(mI(FCTIDZ, a, x, 0));
+    poolLoad(c, 0x43e0000000000000ull, false);
+    put(mR(FSUB, s, x, c));
+    put(mI(FCTIDZ, b, s, 0));
+    u32 ga = toGpr(a, 0), gb = toGpr(b, 1), t = newV(), m = newV(), u = newV(), u1 = newV(), u2 = newV();
+    put(mI(ADDI, t, ga, 1));
+    put(mI(SRADI, m, t, 63));
+    put(mR(ADD, u, gb, t));
+    put(mR(SUBF, u1, ga, u));
+    put(mR(AND, u2, u1, m));
+    put(mR(ADD, v(i), u2, ga));
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -444,6 +543,9 @@ struct Sel : ISel {
         if (i->ty == IT_F32)
           put(mI(FRSP, v(i), r, 0));
         break;
+      } else if (!fpcvt() && (!i->sign || i->ty == IT_F32)) {
+        itof(i);
+        break;
       } else {
         u32 t = newV(RC_FP);
         if (fmove())
@@ -462,6 +564,9 @@ struct Sel : ISel {
         put(mI(FCTIWZ, t, reg(a), 0));
         put(atSlot(mS(STFD, R1, t, 0), 0));
         put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0));
+        break;
+      } else if (!fpcvt() && !i->sign) {
+        ftou(i);
         break;
       } else {
         u32 t = newV(RC_FP);
@@ -576,16 +681,16 @@ struct Sel : ISel {
     bool d64 = laneBytes(t) == 8;
     switch (i->op) {
     case ::Op::VLoad: {
-      MInst m = mI(w32 ? LVX : d64 ? LXVD2X
-                                   : LXVW4X,
+      MInst m = mI(!vsx() ? LVX : d64 ? LXVD2X
+                                      : LXVW4X,
                    v(i), 0, 0);
       vmem(m, a, 1);
       put(m);
       break;
     }
     case ::Op::VStore: {
-      MInst m = mS(w32 ? STVX : d64 ? STXVD2X
-                                    : STXVW4X,
+      MInst m = mS(!vsx() ? STVX : d64 ? STXVD2X
+                                       : STXVW4X,
                    0, reg(b), 0);
       vmem(m, a, 0);
       put(m);
@@ -593,8 +698,9 @@ struct Sel : ISel {
     }
     case ::Op::VSplat: {
       u32 x = reg(a), tv = newV(RC_VEC);
-      if (w32) {
-        // AltiVec: through an aligned stack slot, the word or single in element 0
+      if (!vsx()) {
+        // AltiVec: through an aligned stack slot, the word or single in
+        // element 0 (little endian: lvx reverses the bytes, element 3)
         mf.slots.push(MSlot{16, 16, 0});
         u32 sa = newV();
         MInst ad = mI(ADDI, sa, R1, 0);
@@ -603,8 +709,9 @@ struct Sel : ISel {
         put(ad);
         put(mS(t == IT_VF32 ? STFS : STW, sa, x, 0));
         put(mI(LVX, tv, sa, 0));
-        put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 3 : k == 1 ? 1
-                                                                : 0));
+        u32 e = k == 0 ? 3 : k == 1 ? 1
+                                    : 0;
+        put(mI((u16)(VSPLTB + k), v(i), tv, be ? e : (16u >> k) - 1));
         break;
       }
       if (t == IT_VF32) {
@@ -882,14 +989,29 @@ struct Sel : ISel {
     case ::Op::Bswap: {
       u32 k = i->imm == 16 ? 0 : i->imm == 32 ? 1
                                               : 2;
-      if (swapLoad(i))
+      if (swapLoad(i) && k == 2 && !(ext & EXT_LDBRX)) {
+        // without ldbrx: two lwbrx, the word at the lower address the high
+        // half on little endian
+        u32 p = reg(a->args[0]), p4 = newV(), x = newV(), y = newV(), h = newV();
+        put(mI(ADDI, p4, p, 4));
+        put(mI(LWBRX, x, p, 0));
+        put(mI(LWBRX, y, p4, 0));
+        put(mI(SLDI, h, be ? y : x, 32));
+        put(mR(OR, v(i), h, be ? x : y));
+      } else if (swapLoad(i))
         put(mI((u16)(LHBRX + k), v(i), reg(a->args[0]), 0));
       else if (!swapStores(i))
         fatal("internal: byte swap outside of a load or store");
       break;
     }
     case ::Op::Store:
-      if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
+      if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b) && i->size == 8 && !(ext & EXT_LDBRX)) {
+        u32 ra = reg(a), rv = reg(b->args[0]), p4 = newV(), h = newV();
+        put(mI(ADDI, p4, ra, 4));
+        put(mI(SRDI, h, rv, 32));
+        put(mS(STWBRX, ra, be ? rv : h, 0));
+        put(mS(STWBRX, p4, be ? h : rv, 0));
+      } else if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         u32 k = i->size == 2 ? 0 : i->size == 4 ? 1
                                                 : 2;
         u32 ra = reg(a), rv = reg(b->args[0]);
@@ -934,7 +1056,7 @@ struct Sel : ISel {
 };
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic);
+  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic, ext);
   s.run();
 }
 

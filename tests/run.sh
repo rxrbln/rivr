@@ -106,12 +106,15 @@ high_base() {
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
 # PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
 # the SH-4A of the SH7785); the 486 for i386 (no cmov, MMX or SSE), the
-# Core Duo (32-bit, SSE3) for its extensions
+# Core Duo (32-bit, SSE3) for its extensions; the e5500 for 64-bit PowerPC
+# big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
+# POWER7 for little endian (the first qemu runs little endian), POWER8 for
+# their extensions
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; esac
+	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: T2's R5000 code
 # uses ldxc1, which qemu's VR5432 refuses in user mode; the host's 32-bit libraries
@@ -128,7 +131,8 @@ cpu_models() {
 	x86-64) echo "atom/ bulldozer/" ;;
 	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4" ;;
 	ppc) echo "603/603 7400/7400" ;;
-	ppc64|ppc64be) echo "power8/" ;;
+	ppc64) echo "power4/ e5500/ e6500/ power8/power8" ;;
+	ppc64be) echo "power4/power5+ e5500/ e6500/e6500 power8/power8" ;;
 	mips|mipsel) echo "r4000/ r10000/" ;;
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
@@ -146,7 +150,7 @@ has_pic() {
 	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
-	case $1 in rv64|arm64|ppc|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -156,6 +160,9 @@ vector_variants() {
 	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
+	# AltiVec without VSX: the 970, POWER7 for little endian
+	ppc64be) echo "altivec/970" ;;
+	ppc64) echo "altivec/power7" ;;
 	# the CPUs that brought the units: Pentium II (MMX, cmov), Athlon (3DNow!),
 	# Pentium III (SSE), Core Duo (SSE2; qemu has no Pentium 4)
 	i386) echo "mmx/pentium2 3dnow/athlon sse/pentium3 sse2/coreduo" ;;
@@ -251,8 +258,8 @@ clang_target() {
 	arm64) echo aarch64-linux-gnu ;;
 	x86-64) echo x86_64-linux-gnu ;;
 	i386) echo "i386-linux-gnu -march=i486" ;;
-	ppc64) echo powerpc64le-linux-gnu ;;
-	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2" ;;
+	ppc64) echo "powerpc64le-linux-gnu -mcpu=pwr7" ;;
+	ppc64be) echo "powerpc64-linux-gnu -mabi=elfv2 -mcpu=e5500" ;;
 	ppc) echo "powerpc-linux-gnu -mcpu=750" ;;
 	arm) echo "armv7a-linux-gnueabihf -marm -mfpu=vfpv3-d16" ;;
 	mips|mipsel) echo "$1-linux-gnu -march=mips2 -mno-abicalls -G0" ;;

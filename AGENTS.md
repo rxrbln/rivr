@@ -30,6 +30,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   X86FloatingPoint pass), and as extensions the vector and float units
   those CPUs had: MMX, 3DNow!, SSE and SSE2 (scalar floats in SSE/SSE2
   registers when enabled).
+- 64-bit PowerPC (`ppc64`, `ppc64be`, ELFv2) has the POWER4 level as its
+  baseline (64-bit ISA 2.01, without the optional `fsqrt` the e500 family
+  lacks; no AltiVec, VSX, isel or ISA 2.06 instructions); CPU models and
+  `--target-ext` add AltiVec, POWER8's VSX, isel, the ISA 2.06
+  conversions, `ldbrx` and `fsqrt` (`--cpu power8` is the POWER8 code).
 - Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
   containers), later self-hosted in rivr.
 - C++-like semantics with RAII; no full borrow checker.
@@ -64,7 +69,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and occupancy per operation class, tuning values. Backends classify
   their machine ops into the shared classes; one generic list scheduler
   orders code for the models. Only a few models, no more for now: x86
-  `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power8`; MIPS `r4000`,
+  `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `e5500`, `e6500`, `power8`; MIPS `r4000`,
   `r10000`; RISC-V `generic`, `rva23`.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
