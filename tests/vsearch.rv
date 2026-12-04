@@ -30,6 +30,14 @@ fn isize span(*u8 a, *u8 b) {
     i
 }
 
+// up to the first of two bytes: an and of two negated lane compares (x86's pandn)
+fn isize upto(*u8 s) {
+    isize n = 0;
+    while (s[n] != 0 && s[n] != '=')
+        n += 1;
+    n
+}
+
 fn isize len32(*u32 p) {
     isize i = 0;
     while (p[i] != 0)
@@ -143,4 +151,15 @@ fn main() {
         n += 1;
     }
     printf("%d\n", total2);
+    // '=' or the end at every position up to 70, also across vectors
+    [80]u8 e;
+    i64 total3 = 0;
+    for (isize k = 0; k <= 70; k += 1) {
+        for (isize j = 0; j < 72; j += 1)
+            e[j] = (j % 26 + 'a') as u8;
+        e[72] = 0;
+        e[k] = if k % 2 == 0 { '=' } else 0;
+        total3 += upto(&e[0]) as i64 * (k as i64 + 1) + upto(&e[k + 1]) as i64;
+    }
+    printf("%d\n", total3);
 }
