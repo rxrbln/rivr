@@ -4804,7 +4804,11 @@ fn i64 main() {
   is one). In the IR it is one `Bitcast` op: a register move where the
   target declares `fmove` (`movq`/`movd`, `fmov`, `fmv`, POWER8 `mtvsrd`
   and `mfvsrd`, singles through `xscvspdpn`/`xscvdpspn`), else through a
-  stack slot (32-bit PowerPC, `soft`); constants fold.
+  stack slot (32-bit PowerPC, `soft`); constants fold. Without `fmove`
+  64-bit PowerPC also loads float constants from memory and moves the
+  values of int and float conversions through a stack slot, so
+  `--no-feature vec,fmove` runs on 64-bit CPUs before POWER8 (the
+  e6500, without VSX).
 - **Unwinder start:** `stack_pointer()` and `program_counter()` (`usize`)
   are the stack pointer and an address of the code of the function they
   are in, in the same frame state (`Op::Sp`, `Op::Pc`); `eh_frame()`

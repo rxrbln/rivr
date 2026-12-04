@@ -79,7 +79,10 @@ struct Sel : ISel {
     nvec = w32 ? NVEC - NVSXF : NVEC - NVMXF;
   }
 
-  i32 cvtSlot = -1;  // 32-bit: stack slot for moves between register files
+  i32 cvtSlot = -1;  // stack slot for moves between register files without fmove
+
+  // POWER8 moves between the register files, else they go through memory
+  bool fmove() const { return !w32 && (M.features & FT_FMOVE); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   MInst mov(u32 d, u32 s) {
@@ -89,7 +92,7 @@ struct Sel : ISel {
     return m;
   }
 
-  // classic 32-bit FPUs cannot move to and from GPRs, data goes through memory
+  // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
   u32 slot() {
     if (cvtSlot < 0) {
       mf.slots.push(MSlot{8, 8, 0});
@@ -162,7 +165,7 @@ struct Sel : ISel {
 
   // FPRs hold singles in double format, so f32 constants use the double bits
   void fconst(u32 d, Inst* c) {
-    if (w32) {
+    if (!fmove()) {
       poolLoad(d, (u64)c->imm, c->ty == IT_F32);
       return;
     }
@@ -443,7 +446,12 @@ struct Sel : ISel {
         break;
       } else {
         u32 t = newV(RC_FP);
-        put(mI(MTVSRD, t, reg(a), 0));
+        if (fmove())
+          put(mI(MTVSRD, t, reg(a), 0));
+        else {
+          put(atSlot(mS(STD, R1, reg(a), 0), 0));
+          put(atSlot(mI(LFD, t, R1, 0), 0));
+        }
         put(mI(FCFID, v(i), t, (i->ty == IT_F32) | (i->sign ? 0 : 2)));
         break;
       }
@@ -458,7 +466,12 @@ struct Sel : ISel {
       } else {
         u32 t = newV(RC_FP);
         put(mI(FCTIDZ, t, reg(a), i->sign ? 0 : 2));
-        put(mI(MFVSRD, v(i), t, 0));
+        if (fmove())
+          put(mI(MFVSRD, v(i), t, 0));
+        else {
+          put(atSlot(mS(STFD, R1, t, 0), 0));
+          put(atSlot(mI(LD, v(i), R1, 0), 0));
+        }
         break;
       }
     // singles already are in double format
