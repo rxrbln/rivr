@@ -247,7 +247,7 @@ Working end to end on all targets:
   A target whose indexed accesses add the index unscaled only
   (`indexUnscaled`, i860) keeps those and has the shifted ones reduced.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
-  IA-64 `ar.lc`): an innermost loop with one latch, reached from a test
+  IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch, reached from a test
   that continues while `i + 1 < n` (signed or unsigned, of words or of
   their low 32 bits: C's `int` counters) for such an `i` from `i0` and a
   loop invariant `n`, takes the back edge `v < n ? n - v : 0` times for
@@ -263,9 +263,17 @@ Working end to end on all targets:
   exit goes on while `r != 0`, with one back edge and
   `min(r - 1, 2^(w-1) - 1)` in the register, the rest in `r` (two rounds
   at most; checked by a model of the code for counts up to 2^32 - 1). A
-  register that calls change (`CL_NOCALL`, i860's one LCC) counts only
-  loops without calls. Constant folding takes the width of 32-bit
-  compares (`imm` 32) into account.
+  register that calls change (`CL_NOCALL`, i860's one LCC, PowerPC's
+  `ctr`) counts only loops without calls, system calls and operations the
+  generic expansion turns into helper calls (`expandCalls`: division
+  without `FT_DIV`, square root without `FT_FSQRT`, ...); one that
+  indirect jumps use (`CL_NOJUMP`, `ctr` of `bctr`) none with a `Switch`.
+  A register decremented before its test (`CL_DEC`, PowerPC's `bdnz`)
+  takes the count plus one, `n - i0` behind the guard; modulo 2^w it is
+  exact for every count (0 stands for 2^w), so PowerPC needs no
+  `CL_SIGNED` split: `mtctr n` before the loop, `bdnz` as its test, as
+  GCC. Constant folding takes the width of 32-bit compares (`imm` 32)
+  into account.
 - Prefetching on targets with `FT_PREFETCH` (`-O3`; IA-64 `lfetch`; Mowry,
   Lam and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
   the accesses at one base expression stepped by a constant stride per
@@ -1213,7 +1221,7 @@ Working end to end on all targets:
   49; the test programs' `.text` (82 programs) 607512 to 578688 bytes
   (-4.7%; `--cpu power8` 562604 to 549096, -2.4%); executed instructions
   under qemu: Richards -22.6%, Dhrystone -40%, SciMark -11.2%, LINPACK
-  -7.9%, SHA-256 -2.5%, CoreMark -1.3%.
+  -7.9%, SHA-256 -2.5%, CoreMark -1.3% (see Benchmark, PowerPC).
   32-bit PowerPC keeps absolute `lis`/`addi` (pic: `bcl`) at each use.
 - Memory operands (`-O1` and up; `ISel::memOperands`): the load folding of
   tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
@@ -3488,6 +3496,35 @@ expansion, and RISC-V shifts a 32-bit zero extended value right by
 | gcc `-O2` | 19.4 M | 11014 | 1.00x |
 | gcc `-O2 -fno-inline` | 12.8 M | 7308 | 0.66x |
 | gcc `-O2 -fno-inline`, byte string loops | 7.6 M | 4304 | 0.39x |
+
+### PowerPC
+
+Executed instructions under qemu (`tests/bench/qemu-insns.sh`, `-O2`) of
+the two code generation fixes found against gcc on an e6500: TOC-relative
+globals (64-bit only, see Global addresses) and `ctr` loops (`mtctr`,
+`bdnz`; see Counted loops). Columns: before, TOC, TOC and `ctr` (change
+from the column before):
+
+| ppc64be default (POWER4 level) | before | TOC | TOC + ctr |
+|---|---:|---:|---:|
+| SHA-256 | 83.87M | 81.80M (-2.5%) | 77.04M (-5.8%) |
+| Dhrystone | 398864 | 238600 (-40.2%) | 238600 |
+| CoreMark | 9.163M | 9.042M (-1.3%) | 9.041M |
+| Richards | 78.98M | 61.12M (-22.6%) | 61.12M |
+| LINPACK | 16.21M | 14.93M (-7.9%) | 14.19M (-5.0%) |
+| SciMark | 24.88M | 22.09M (-11.2%) | 21.65M (-2.0%) |
+| UTF-8 kernels | 1.241M | 1.212M (-2.3%) | 1.145M (-5.5%) |
+| Adler-32 | 2.108M | 2.027M (-3.8%) | 1.796M (-11.4%) |
+
+`--cpu power8` (VSX): SHA-256 -2.7%/-2.4%, Dhrystone -40.2%, Richards
+-22.6%, SciMark -12.8%/-0.8%, LINPACK -6.0%/-0.7%, UTF-8 -2.5%/-5.0%,
+Adler-32 -2.2%/-11.2%, CoreMark -1.4%/0. 32-bit PowerPC (`ctr` only):
+SHA-256 -5.8%, CoreMark -1.7%, LINPACK -3.9%, UTF-8 -4.7%, Adler-32
+-10.0%. A counted loop's body loses its increment compare (`utf8_count`
+10 to 9 instructions per byte, Adler-32's inner loop 6 to 5). The test
+programs' `.text` (82 programs): ppc64be 607512 to 578688 bytes (TOC,
+-4.7%) to 578560, `--cpu power8` 562604 to 549096 (-2.4%) to 549104,
+32-bit 815384 to 814976 bytes.
 
 ### IA-64
 

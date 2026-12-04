@@ -1051,6 +1051,24 @@ struct Sel : ISel {
     }
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
+    // counted loops: mtctr of the count plus one (CL_DEC), bdnz
+    case ::Op::CountSet: {
+      MInst m = mP(MTCTR);
+      m.nu = 1;
+      m.r[0] = reg(a);
+      put(m);
+      break;
+    }
+    case ::Op::CountBr: {
+      MInst c = mP(BC);
+      c.imm = 0x50;
+      c.sym = i->tgt[0]->id;
+      put(c);
+      MInst j = mP(P_J);
+      j.sym = i->tgt[1]->id;
+      put(j);
+      break;
+    }
     case ::Op::Ret: {
       MInst r = mP(P_RET);
       for (u32 k = 0; k < i->args.n; k++) {

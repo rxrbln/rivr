@@ -390,9 +390,15 @@ enum Feature : u32 {
 const char* featureName(u32 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
-// (below 2^(w-1)), a count that does not survive calls
+// (below 2^(w-1)), a count that does not survive calls (system calls and
+// the runtime helpers of the generic expansion too), one decremented
+// before its test (PowerPC's bdnz: CountSet takes the count plus one,
+// which may wrap to 0 for 2^w), one indirect jumps use (PowerPC's ctr: no
+// loops with a Switch)
 enum CloopLimit : u8 { CL_SIGNED = 1,
-                       CL_NOCALL = 2 };
+                       CL_NOCALL = 2,
+                       CL_DEC = 4,
+                       CL_NOJUMP = 8 };
 
 // lane operations of a vector unit, per lane type
 enum VecCap : u32 {
@@ -541,6 +547,8 @@ void legalize(IRModule& m, IRFunc* f);
 void vectorize(IRModule& m, IRFunc* f);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
+// whether the generic expansion may turn i into a call of a runtime helper
+bool expandCalls(const IRModule& m, const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1)
 void colorSlots(IRFunc* f);

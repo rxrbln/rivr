@@ -65,7 +65,7 @@ enum Op : u16 {
   STH,
   STW,
   STD,  // base, val, imm
-  BC,   // imm = cr0 bit | if-true << 4, sym = block
+  BC,   // imm = cr0 bit | if-true << 4, sym = block; 0x40: bdnz (if-true) / bdz on ctr
   SC,
   MFLR,
   MTLR,
@@ -191,6 +191,7 @@ enum Op : u16 {
   P_JR,  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
   P_CALLR,
   P_LAF,  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
+  MTCTR,  // ctr = a, the count of a counted loop
   OP_COUNT
 };
 

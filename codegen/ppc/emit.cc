@@ -173,6 +173,7 @@ static const char* names[] = {
     "jr",
     "callr",
     "laf",
+    "mtctr",
 };
 
 static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
@@ -190,7 +191,10 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
-             FT_FDIV | FT_INDEXED;
+             FT_FDIV | FT_INDEXED | FT_CLOOP;
+  // counted loops in ctr, bdnz decrements before its test (ctr 0 counts
+  // 2^64, 32-bit: 2^32); calls, system calls and bctr of jump tables change it
+  cloop = CL_DEC | CL_NOCALL | CL_NOJUMP;
   elfAbs32 = 1;               // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;  // R_PPC64_ADDR64
   elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
@@ -288,7 +292,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // CR0 as the scheduler's implicit resource (compares, andi., setcr's cror;
 // isel and setcr read it); transfers and frame operations are barriers
 void PPC::schedInfo(const MInst& m, SchedInfo& s) {
-  const u32 CR0 = RES0;
+  const u32 CR0 = RES0, CTR = RES0 + 1;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
     s.cls = cls;
     s.load = !st;
@@ -342,7 +346,17 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_ALU;
     s.uses.push(CR0);
     break;
-  case BC: s.uses.push(CR0); break;
+  case BC:
+    if (m.imm & 0x40) {
+      s.uses.push(CTR);
+      s.defs.push(CTR);
+    } else
+      s.uses.push(CR0);
+    break;
+  case MTCTR:
+    s.cls = OC_ALU;
+    s.defs.push(CTR);
+    break;
   case SC: s.defs.push(CR0); break;
   case SLD:
   case SRD:
@@ -724,9 +738,11 @@ struct PpcEmitter : Emitter {
     b32(dform(24, R0, R0, v & 0xffff));
   }
 
+  // BO 12/4: cr0 bit set/clear; 16/18: ctr - 1 nonzero/zero (bdnz, bdz)
   void bc(u32 imm, i64 d) {
-    u32 bo = (imm & 0x10) ? 12 : 4;
-    b32(16u << 26 | bo << 21 | (imm & 3) << 16 | ((u32)d & 0xfffc));
+    u32 bo = imm & 0x40 ? (imm & 0x10 ? 16 : 18) : imm & 0x10 ? 12
+                                                              : 4;
+    b32(16u << 26 | bo << 21 | (imm & 0x40 ? 0 : imm & 3) << 16 | ((u32)d & 0xfffc));
   }
 
   // D or DS form, indexed through r0 for large or misaligned offsets
@@ -1025,6 +1041,7 @@ struct PpcEmitter : Emitter {
       b32(xform(R3, R3, 0, 104));
       break;
     case MFLR: b32(0x7C0802A6 | d << 21); break;
+    case MTCTR: b32(0x7C0903A6 | d << 21); break;
     case MTLR: b32(0x7C0803A6 | d << 21); break;
     case P_MV: b32(xform(a, d, a, 444)); break;
     // ELFv2: the callee may set up its TOC from r12 and change r2

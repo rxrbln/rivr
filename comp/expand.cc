@@ -697,6 +697,20 @@ bool swapStores(Inst* s) {
   return any;
 }
 
+bool expandCalls(const IRModule& m, const Inst* i) {
+  switch (i->op) {
+  case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL);
+  case Op::FSqrt: return !(m.features & FT_FSQRT);
+  case Op::FMA: return !(m.features & FT_FMA);
+  case Op::FDiv: return !(m.features & FT_FDIV);
+  case Op::DivS:
+  case Op::DivU:
+  case Op::RemS:
+  case Op::RemU: return i->ty == IT_W && !(m.features & FT_DIV);
+  default: return false;
+  }
+}
+
 void expand(IRModule& m, IRFunc* f) {
   lowerSwitches(m, f);
   Expander e(m, f);
