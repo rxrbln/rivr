@@ -42,6 +42,25 @@ fn i64 loops() {
     trail
 }
 
+// continue in a switch runs the loop body's deferred statements, break
+// leaves only the switch
+fn i64 switched() {
+    trail = 0;
+    for (isize i = 0; i < 4; i += 1) {
+        defer note(i as i64);
+        switch i {
+        case 1:
+            continue;
+        case 2:
+            defer note(8);
+            break;
+        default:
+        }
+        note(7);
+    }
+    trail
+}
+
 fn i64 nested() {
     trail = 0;
     defer {
@@ -90,5 +109,8 @@ fn i64 main() {
     };
     if (trail != 1)
         bad += 64;
+    // 7 and 0, 1 at continue, 8 at break, 7 and 2, 7 and 3
+    if (switched() != 70187273)
+        bad += 128;
     v + 2 - bad
 }

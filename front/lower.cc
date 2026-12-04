@@ -20,7 +20,7 @@ struct Lower {
   u32 nvars = 0;
   Vec<u8> varTy;  // IR type of each SSA variable
   Vec<u32> slotOf;
-  // loop is the While (null for a switch), head where continue goes
+  // loop is the While (null for a switch, which continue passes), head where continue goes
   // defers, scoped: the deferred statements and scoped slots when the loop was entered
   struct LoopCtx {
     Block* head;
@@ -1555,7 +1555,7 @@ struct Lower {
     for (u32 k = 0; k < bodies.n; k++) {
       seal(bodies[k]);
       cur = bodies[k];
-      loops.push(LoopCtx{loops.n ? loops.back().head : nullptr, join, nullptr, defers.n, scoped.n});
+      loops.push(LoopCtx{nullptr, join, nullptr, defers.n, scoped.n});
       stmt(s->cases[k].body);
       br(join);
       loops.pop();
@@ -1793,6 +1793,9 @@ struct Lower {
       LoopCtx* c = &loops.back();
       if (s->then_)
         while (c->loop != s->then_)
+          c--;
+      else if (s->k == SK::Continue)
+        while (!c->loop)
           c--;
       runDefers(c->defers);
       endSlots(c->scoped);

@@ -4871,7 +4871,8 @@ fn i64 main() {
   expressions, each value at most once.
   There is no fallthrough: a case runs its statements, in a scope of their
   own, and the switch ends; `break` leaves the switch early, `continue`
-  goes to the enclosing loop. Without `default` no case may match.
+  goes to the enclosing loop, running the deferred statements of the
+  scopes it leaves (also those of the loop body). Without `default` no case may match.
 - **Bodies:** the bodies of `if`, `else`, `while` and functions are a block
   or a single statement. A single statement gets its own scope.
 - **Structs:** `struct Node { i64 key; [4]u8 tag; *Node next; }` at the
