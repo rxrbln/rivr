@@ -280,6 +280,23 @@ struct PPC : Target {
   // 64-bit addresses are TOC-relative
   bool writesRA(const MInst& m) override { return w32 && (m.op == P_LAB || (pic && (m.op == P_LA || m.op == P_LAF))); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS || (m.op == P_LA && !w32)) && m.nd == 1 && m.nu == 0; }
+  // li sequences, addresses, float constants (aux 1: a load from the pool)
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case LI:
+    case LIS:
+    case ORI:
+    case ORIS:
+    case SLDI:
+    case P_LA:
+    case P_LAF:
+    case MTVSRD: return true;
+    case ADDI: return m.flags & MF_FRAME;
+    case LFS:
+    case LFD: return m.aux == 1;
+    default: return false;
+    }
+  }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;

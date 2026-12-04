@@ -262,16 +262,17 @@ struct Sel : ISel {
   }
   void poolLoad(u32 d, u64 bits, bool single) {
     u32 g = poolEntry(bits, single ? 4 : 8);
+    MInst m = mI(single ? LFS : LFD, d, R2, 0);
+    m.aux = 1;
     if (!w32) {
-      MInst m = mI(single ? LFS : LFD, d, R2, 0);
       m.flags = MF_DATA;
       m.sym = g;
       put(m);
       return;
     }
-    u32 t = newV();
-    la(t, g);
-    put(mI(single ? LFS : LFD, d, t, 0));
+    m.r[1] = newV();
+    la(m.r[1], g);
+    put(m);
   }
 
   // FPRs hold singles in double format, so f32 constants use the double bits

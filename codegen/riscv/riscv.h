@@ -372,6 +372,21 @@ struct RISCV : Target {
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO));
   }
+  // li sequences, addresses, float constants from integer registers
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case LUI:
+    case ADDI:
+    case ADDIW:
+    case SLLI:
+    case BSETI:
+    case BCLRI:
+    case P_LA:
+    case P_LAF:
+    case FMV_FX: return true;
+    default: return false;
+    }
+  }
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

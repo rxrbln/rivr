@@ -259,6 +259,22 @@ struct Alpha : Target {
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.nu == 1 && (m.op == LDA || m.op == LDAH) && m.r[1] == ZERO) || (m.op == P_GP && !m.nu));
   }
+  // li sequences, addresses, constants (aux 1: a load from the pool)
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case LDA:
+    case LDAH:
+    case SLL:
+    case P_GP:
+    case P_LA:
+    case P_LAF:
+    case ITOFT: return true;
+    case LDQ:
+    case LDS:
+    case LDT: return m.aux == 1;
+    default: return false;
+    }
+  }
   bool enableExt(std::string_view name) override;
   // -mieee: IEEE floats by software completion (/SU qualifiers, trap
   // shadows), else GCC's default: no qualifiers, special operands trap

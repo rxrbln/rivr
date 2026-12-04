@@ -200,6 +200,7 @@ struct HPPA : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
+  bool invariant(const MInst& m) override { return m.op == LI || m.op == P_LA || m.op == P_LAF || (m.op == LDO && (m.flags & MF_FRAME)); }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

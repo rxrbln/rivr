@@ -223,6 +223,10 @@ struct IA64 : Target {
   u32 spillSize(u8 cls) override { return cls == RC_FP ? 16 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return m.op == MOVI && m.nd == 1 && m.nu == 0; }
+  // constants, addresses, float constants from general registers
+  bool invariant(const MInst& m) override {
+    return m.op == MOVI || m.op == P_LA || m.op == P_LAF || m.op == SETFS || m.op == SETFD || (m.op == ADDS && (m.flags & MF_FRAME));
+  }
   const char* helpers() override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

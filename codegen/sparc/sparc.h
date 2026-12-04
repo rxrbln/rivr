@@ -181,6 +181,22 @@ struct SPARC : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI) && m.nd == 1 && m.nu == 0; }
+  // li sequences, addresses, float constants (aux 1: a load from the pool)
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case MOVI:
+    case SETHI:
+    case OR:
+    case XOR:
+    case SLLX:
+    case P_LA:
+    case P_LAF: return true;
+    case ADD: return m.flags & MF_FRAME;
+    case LDF:
+    case LDDF: return m.aux == 1;
+    default: return false;
+    }
+  }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;

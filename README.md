@@ -143,6 +143,47 @@ Working end to end on all targets:
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
   address arithmetic that selection folded into load and store offsets.
+- Machine loop-invariant code motion (`codegen/licm.cc`, from `-O1` on,
+  between selection and register allocation; LLVM's MachineLICM, Click,
+  "Global Code Motion / Global Value Numbering", PLDI 1995). Selection
+  materializes constants and addresses at each use; per natural loop
+  (Muchnick 1997, 7.4), innermost first, what `Target::invariant`
+  accepts (by default the rematerializable instructions; the backends add
+  their constant chains `lui`/`addiw`/`slli`, `movz`/`movk`,
+  `lis`/`ori`/`sldi`/`oris`, `sethi`/`or`/`sllx`, `lda`/`ldah`, moves of
+  float bits into FPRs, slot addresses and float constant pool loads,
+  which they mark) moves to the end of the preheader when its operands
+  are invariant (defined outside the loop, by moved instructions, or
+  physical registers nobody in the loop writes: zero, stack, gp, TOC),
+  and further out with the outer loops. A vreg moves with all its
+  definitions when they lie in one block that each iteration runs and
+  that dominates its reads, so chains move whole; only while the loop's
+  register pressure (most vregs live at once per class, from block
+  liveness) stays within the allocatable registers, readers decided
+  first so a chain read only by its moved float move takes none. As in
+  LLVM's MachineLICM a cheap value (one rematerializable instruction)
+  read only by copies stays, and beside calls a single definition does
+  (a callee-saved register costs more than it saves); chains move there
+  too. Equal moved definitions in a preheader merge (hashed value
+  numbering of the chains), and a moved single-instruction constant stays
+  rematerializable: spilled, it is built again at its uses, as before.
+  Loops without a preheader (a single outside predecessor ending in a
+  jump to the header; 7 of 249 loops of the tests on x86-64) are left
+  alone. Instructions per iteration of the hottest loops (`-O2
+  --no-feature vec`, old/new): `rgb_ycbcr` RISC-V 64 58/38, AArch64
+  41/29, 64-bit PowerPC 49/34, MIPS64 59/47, SPARC64 54/35;
+  `x[i] * K1 ^ K2` with 64-bit constants 21/7 (RISC-V 64), 15/7
+  (AArch64), 17/7 (PowerPC), 21/9 (MIPS64), 20/8 (SPARC64), 8/7 (x86-64,
+  `movabs`); `y[i] = x[i] * 1.5 + 0.25` 13/7, 10/6, 10/6, 15/9, 20/8,
+  10/7; i386 (immediates) unchanged. All innermost loops of the kernels
+  and probes (sum of instructions): RISC-V 64 4517 to 4420, AArch64 3842
+  to 3756, 64-bit PowerPC 3746 to 3632, 32-bit PowerPC 4192 to 4073,
+  MIPS64 8020 to 7931, SPARC64 4894 to 4779, ARM 5293 to 5217, x86-64
+  4204 to 4177, i386 8407 to 8404; stack accesses in them unchanged on
+  i386, +1 on x86-64 (`utf8_valid` saves one more register). `.text` of
+  the 98 test programs: AArch64 -1.0%, x86-64 -0.5%, IA-64 -0.3%,
+  PowerPC, SPARC64 -0.2%, RISC-V 64, MIPS64 -0.1%, the others within
+  0.1% (hppa +0.07%).
 - Shrink-wrapping on every target (Chow, PLDI 1988; LLVM's ShrinkWrap):
   the frame (stack pointer adjustment, saved callee-saved registers, the
   return address) goes into the nearest common dominator of the blocks

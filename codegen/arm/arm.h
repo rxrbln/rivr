@@ -304,6 +304,11 @@ struct ARM : Target {
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
+  // mov and movk chains, addresses, float constants from integer registers
+  bool invariant(const MInst& m) override {
+    return m.op == MOVZ || m.op == MOVN || m.op == MOVK || m.op == P_LA || m.op == P_LAF || m.op == FMOV_FX ||
+           (m.op == ADDI && (m.flags & MF_FRAME));
+  }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   void finalize(MFunc& f) override;

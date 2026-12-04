@@ -1842,7 +1842,7 @@ struct Sel : ISel {
     m.aux = op == XLD ? (size == 4 ? XK_F32 : size == 8 ? XK_F64
                                                         : XK_F80) |
                             XK_POOL
-                      : size == 8;
+                      : (size == 8) | XK_POOL;
     if (T->pic)
       poolBase(m);
     return m;

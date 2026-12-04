@@ -448,6 +448,10 @@ struct Target {
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   // m loads a constant into r[0] alone, so it may run again at each use
   virtual bool remat(const MInst& m) { return false; }
+  // m builds a constant or an address from its operands alone (no memory
+  // but read-only data, no other state), so it may run wherever they hold
+  // the same values: loop-invariant code motion (codegen/licm.cc)
+  virtual bool invariant(const MInst& m) { return remat(m); }
   // d = base + (index << shift), for indexed accesses with more spilled
   // operands than scratch registers; only targets with indexed modes
   virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }
@@ -493,6 +497,8 @@ Target* targetHPPA64();
 Target* targetAVR();
 Target* targetByName(const std::string& name);
 void regalloc(MFunc& f, Target& T);
+// moves invariant constants and addresses out of loops (codegen/licm.cc)
+void hoistInvariants(MFunc& f, Target& T);
 // loop nesting depth of each block (codegen/regalloc.cc)
 void loopDepth(const MFunc& f, Vec<u32>& depth);
 struct CpuModel;
