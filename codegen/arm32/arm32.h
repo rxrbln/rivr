@@ -238,6 +238,10 @@ struct ARM32 : Target {
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
+  // constants, addresses, float constants from integer registers
+  bool invariant(const MInst& m) override {
+    return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || (m.op == ADDI && (m.flags & MF_FRAME));
+  }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;

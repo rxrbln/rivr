@@ -201,6 +201,22 @@ struct MIPS : Target {
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
   }
+  // li sequences, addresses, float constants (aux 1: a load from the pool)
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case ADDIU:
+    case ORI:
+    case LUI:
+    case SLL:
+    case P_LA:
+    case P_LAF:
+    case MTC1:
+    case DMTC1:
+    case CVT: return true;
+    case LDC1: return m.aux == 1;
+    default: return false;
+    }
+  }
   void finalize(MFunc& f) override;
   u32 hazard(const MInst* a, const MInst* b) override;
   void hazards(MFunc& f);

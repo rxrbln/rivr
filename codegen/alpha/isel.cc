@@ -61,6 +61,7 @@ struct Sel : ISel {
     if (t.n > 3) {
       MInst m = mI(LDQ, d, gp(), 0);
       m.flags = MF_DATA;
+      m.aux = 1;
       m.sym = poolEntry((u64)v, 8);
       put(m);
       return;
@@ -119,6 +120,7 @@ struct Sel : ISel {
     u32 sz = c->ty == IT_F32 ? 4 : 8;
     MInst m = mI(sz == 4 ? LDS : LDT, d, gp(), 0);
     m.flags = MF_DATA;
+    m.aux = 1;
     m.sym = poolEntry(sz == 4 ? (u64)c->imm & 0xffffffff : (u64)c->imm, sz);
     put(m);
   }

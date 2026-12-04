@@ -113,7 +113,9 @@ struct Sel : ISel {
   void poolLoad(u32 d, u64 bits, bool single) {
     u32 t = newV();
     la(t, poolEntry(bits, single ? 4 : 8));
-    put(mI(single ? LDF : LDDF, d, t, 0));
+    MInst m = mI(single ? LDF : LDDF, d, t, 0);
+    m.aux = 1;
+    put(m);
   }
   void fconst(u32 d, Inst* c) { poolLoad(d, (u64)c->imm, c->ty == IT_F32); }
 

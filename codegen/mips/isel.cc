@@ -123,7 +123,9 @@ struct Sel : ISel {
       }
       u32 t = newV();
       la(t, poolEntry(bits, 8));
-      put(mI(LDC1, d, t, 0));
+      MInst m = mI(LDC1, d, t, 0);
+      m.aux = 1;
+      put(m);
       return;
     }
     u32 t = ZERO;

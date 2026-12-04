@@ -430,6 +430,18 @@ struct X86 : Target {
       return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }
+  // immediates, addresses, float constants from integer registers or the pool
+  bool invariant(const MInst& m) override {
+    switch (m.op) {
+    case MOVRI:
+    case MOVQ_FX:
+    case P_LA:
+    case P_LAF: return true;
+    case LEA: return m.flags & MF_FRAME;
+    case LDF: return m.aux & XK_POOL;
+    default: return m32 && (m.op == XCONST || (m.op == XLD && (m.aux & XK_POOL)));
+    }
+  }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
