@@ -99,7 +99,8 @@ struct Stmt;
 // SizeOf: sizeof(te) or alignof(te) (op), an Int literal after sema
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
-// builtin calls: syscall and the numeric functions a program may also define
+// builtin calls: syscall and the numeric functions a program may also define;
+// stack_pointer(), program_counter() and eh_frame() start an unwinder
 enum Builtin : u8 { BI_NONE,
                     BI_SYSCALL,
                     BI_SQRT,
@@ -109,7 +110,10 @@ enum Builtin : u8 { BI_NONE,
                     BI_FMA,
                     BI_CLZ,
                     BI_BITCAST,
-                    BI_BUILD_ERROR };
+                    BI_BUILD_ERROR,
+                    BI_STACK_POINTER,
+                    BI_PROGRAM_COUNTER,
+                    BI_EH_FRAME };
 enum class EK : u8 { Int,
                      Float,
                      Bool,
@@ -163,7 +167,8 @@ enum class SK : u8 { Let,
                      Switch,
                      Defer,
                      Inline,
-                     TypeSwitch };
+                     TypeSwitch,
+                     Throw };
 
 // a switch case: its constant labels (none for default) and its body
 struct Case {
@@ -178,7 +183,8 @@ struct Case {
 // Defer: then_ runs when its block is left (end, return, break, continue),
 // the last deferred first; Inline: inline for, body a block per element
 // of the pack (continue goes to the next one, break past the last);
-// TypeSwitch: inline switch, the case matching e's type becomes a Block
+// TypeSwitch: inline switch, the case matching e's type becomes a Block;
+// Throw: e, after sema the runtime's call that ends the program
 struct Stmt {
   SK k = SK::Expr;
   Tok op = T_EOF;  // compound assignment operator

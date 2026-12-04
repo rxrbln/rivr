@@ -1,0 +1,5 @@
+// runtime
+// error: mismatched types
+fn i64 main() {
+    throw 42;
+}

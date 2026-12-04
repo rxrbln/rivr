@@ -41,3 +41,10 @@ pub fn free(*u8 p) {
     *u8 b = &p[-16];
     unmap(b, *(b as *i64));
 }
+
+// the end of the process as C's abort: SIGABRT (6 on every Linux), exit
+// status 134 as a shell reports it where no signal ends it (AVR)
+pub fn abort() {
+    syscall(NR_KILL, syscall(NR_GETPID), 6);
+    exit(134);
+}

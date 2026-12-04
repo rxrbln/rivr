@@ -8,6 +8,8 @@ pub const i64 NR_EXIT = 1;
 pub const i64 NR_READ = 3;
 pub const i64 NR_WRITE = 4;
 pub const i64 NR_CLOSE = 6;
+pub const i64 NR_GETPID = 20;
+pub const i64 NR_KILL = 37;
 pub const i64 NR_MUNMAP = 91;
 pub const i64 NR_MPROTECT = 125;
 // EABI has no mmap with a byte offset: mmap2 counts 4096-byte pages

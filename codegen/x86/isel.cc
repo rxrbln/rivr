@@ -1489,6 +1489,7 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: break;
     case ::Op::CallRes: retCopy(v(i), callSig(i->args[0]).rets[(u32)i->imm], i->ty); break;
+    case ::Op::Sp: put(mov(v(i), RSP)); break;
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {

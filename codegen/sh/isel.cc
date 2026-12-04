@@ -478,6 +478,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CallRes: break;  // copied at the call
+    case ::Op::Sp: put(mov(v(i), SP, false)); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

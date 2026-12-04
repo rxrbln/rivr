@@ -118,6 +118,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Labels are Java/Go style: `rows: while ...`, `break rows;`, `continue rows;`.
 - `defer stmt;` is a core statement (scope exit, last first, like Zig);
   destructors desugar to it.
+- `throw msg;` (a C string for now) is an overlay: a call of the library's
+  `__rv_throw` that does not return. Until catching exists the program
+  prints the message and a backtrace by itself (its own unwinder over a
+  frame table of `.eh_frame` layout in the image, independent of `-g`,
+  only in programs that throw) and ends with SIGABRT like C++'s
+  `std::terminate`.
 - Classes are `struct` with member functions (no `class` keyword), in
   rivr's `fn` syntax: `Name(...)` constructors (chosen by argument count),
   `~Name()`, `fn`, `static fn`; `T x(args);` constructs. Members are

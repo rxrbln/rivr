@@ -1,0 +1,49 @@
+// throw: nothing catches it yet, the program prints the message and a
+// backtrace on stderr and ends with SIGABRT; the frames are calls through
+// a writable table, which no optimization makes direct (none is inlined):
+// a leaf (a frame only on the throwing path), a shrink-wrapped region, an
+// early return's epilogue before the call, saved registers
+// exit: 134
+// stderr: throw: deep trouble
+// stderr: leaf+
+// stderr: shrink+
+// stderr: early+
+// stderr: saver+
+// stderr: main+
+// stderr-jit: throw: deep trouble
+fn isize leaf(isize n) {
+    if (n == 0)
+        throw "deep trouble";
+    n - 1
+}
+
+fn isize shrink(isize n) {
+    if (n > 100)
+        return n / 3;
+    steps[3](n) + 1
+}
+
+fn isize early(isize n) {
+    isize t = steps[4](n);
+    if (t > 50)
+        return t;
+    steps[2](t) * seed
+}
+
+fn isize saver(isize n) {
+    isize a = n * seed, b = n + seed, c = n ^ seed;
+    isize r = steps[1](n);
+    a * r + b - c
+}
+
+fn isize twice(isize n) return 2 * n;
+
+[5]fn isize(isize) steps = [saver, early, shrink, leaf, twice];
+isize seed = 3;
+
+fn i64 main() {
+    print("before");
+    isize r = steps[0](0);
+    print("after");
+    r as i64
+}

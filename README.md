@@ -91,7 +91,7 @@ matching host and otherwise under qemu user-mode emulation.
 
 ## Status
 
-The bootstrap compiler is about 67300 lines of C++ in its `clang-format`
+The bootstrap compiler is about 68600 lines of C++ in its `clang-format`
 layout (48900 before that reformat, which put every statement of an `if`,
 `else` or loop and every block statement on a line of its own), with 14 backend families for 22 targets. Built with `-Os` and stripped, the binary is about
 1.0 MB.
@@ -1262,8 +1262,8 @@ Working end to end on all targets:
   runtime in `tests/lib/std.rv` is written in rivr: printing (`print`, a
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
   `snprintf`, see "Formatted output") on `std.io`
-  (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`) and `std.string` (`strlen`, `strcmp`) in `tests/lib/std/`; `std.str`
+  (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`, `free`, and pages: `map`,
+  `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `tests/lib/std/`; `std.str`
   (`tests/lib/std/str.rv`, see Strings below), `std.fmt` (`tests/lib/std/fmt.rv`,
   printf into a `String`, see "Formatting into strings") and `std.regex` (`tests/lib/std/regex.rv`, see
   "Regular expressions") are added by the programs that use them. Those use the
@@ -4365,6 +4365,96 @@ Not described yet: lexical scopes (a shadowing variable of an inner block
 appears at function level), and values that only survive in a caller saved
 register across a call, which show as optimized out in the caller frame.
 
+## throw and the frame tables
+
+A first `throw` that nothing catches: the program itself prints the
+message and a backtrace on stderr, then ends with SIGABRT, independent of
+`-g` and of any debugger:
+
+```
+throw: deep trouble
+  #0 0x40194a leaf+0x1a
+  #1 0x40199a shrink+0x4a
+  #2 0x4019db early+0x2b
+  #3 0x401a24 saver+0x34
+  #4 0x401c3c main+0x1dc
+```
+
+One line per frame from the function that threw on: the return address
+and the function containing it with the offset (inlined functions have no
+frame of their own; `tests/throw.rv` calls through a table so none is).
+
+- **The frame table:** the call frame information the backends record for
+  `.debug_frame` (`CfiEvent`), in the layout of `.eh_frame` (LSB 5.0,
+  "Exception Frames"; DWARF 4, 6.4): a CIE (id 0, version 1, or 3 where
+  the return address column does not fit its byte, no augmentation, so
+  the FDEs' start addresses are words) and an FDE per emitted function,
+  ended by a zero length. `codegen/dwarf.cc` writes both from one
+  function. The table is the global `__rv_eh_frame` in `.data.rel.ro`,
+  built once the code is placed and only where code refers to it
+  (`eh_frame()`, so only programs that throw): every FDE's start a word
+  relocated against its function. That one form serves every output:
+  executables (linked), the JIT (in its memory image), shared objects
+  (`R_*_RELATIVE`) and objects (`-c`: plain data with the word
+  relocations against the function symbols, `R_X86_64_64` and the like;
+  not a section named `.eh_frame` that the system linker merges and
+  libgcc or gdb would read, the rivr runtime finds it by its address).
+  Harvard targets (AVR) get an empty table: code is no data there. The
+  code is the same with and without it, and with `-g`.
+- **The start:** `__rv_throw` reads `stack_pointer()` and
+  `program_counter()`. `Op::Sp` is a copy of the stack pointer in each
+  backend (AArch64 `add xd, sp, #0`, AVR `in` of SPL and SPH); `Op::Pc`
+  needs no backend code: before selection it becomes the backend's
+  address of a function (`Op::Func`) with a marker, after it that of the
+  function itself with `MF_HERE`, and the emitter adds the instruction's
+  offset in the function to the addend of each relocation the
+  instruction got (SuperH, whose addresses come from literal pools:
+  `mova @(0,pc), r0`). Both are in the body, the same frame state.
+- **The unwinder** (`tests/lib/std/unwind.rv`, rivr): it finds the FDE of
+  an address, runs the CIE's initial instructions and the FDE's up to it
+  (`DW_CFA_advance_loc` in all forms, `def_cfa`, `def_cfa_register`,
+  `def_cfa_offset(_sf)`, `offset(_extended(_sf))`, `restore(_extended)`,
+  `undefined`, `same_value`, `remember_state` by a nested call and
+  `restore_state`; others end the backtrace) and follows two rules: the
+  CFA from the stack pointer, the return address saved at an offset from
+  it. The caller's stack pointer is the CFA less the CIE's entry offset
+  plus a pushed return address (x86, m68k), its address the saved one;
+  a return address is looked up at the byte before it (its call). The
+  backtrace ends at a frame no FDE covers (`_start`, C code). Names come
+  from `.symtab` of `/proc/self/exe` (mapped, ELF32 and ELF64, the byte
+  order of the machine; qemu-user opens the guest program); in the JIT
+  that file is rivr, so frames show their addresses only, and in a
+  shared library called from C only the executable's functions have
+  names. Then `abort()` (`std.sys`): `kill(getpid(), SIGABRT)`
+  (`NR_GETPID`, `NR_KILL` in every `tests/lib/sys` table; Alpha's
+  `getxpid`), `exit(134)` where that returns (AVR).
+- **Per target:** the full backtrace on x86-64, i386, AArch64, RISC-V 64,
+  the PowerPCs (32-bit, 64-bit both byte orders), 32-bit ARM, Alpha, MIPS
+  (o32 and n64, both byte orders), m68k, SH-4 and PA-RISC 1.1 (tested by
+  `make test` on x86-64, AArch64, RISC-V 64 and 32-bit PowerPC, the others
+  run once under qemu); PA-RISC prints its return pointers with the
+  privilege level in the low two bits (`+0x...3`). The message only on
+  SPARC (register windows: the CFA from `%fp`, the return address in
+  `%i7`, which the generic rules do not describe; the windows would need
+  a flush and the save area), IA-64 (its backend records no call frame
+  information yet, the return address is in a stacked register) and AVR.
+  PA-RISC 2.0 ran once in narrow mode (`tests/narrow.sh`): all frames,
+  without names, the converted ELF32 has no symbol table; its function
+  values are descriptors, so `Op::Pc` takes the code address directly.
+  i860 follows the generic rules but was not run.
+- **Tests:** `tests/throw.rv` throws from a leaf (a frame only on the
+  throwing path), through a shrink-wrapped region, past an early return's
+  epilogue (remember/restore state) and a function with saved registers;
+  the runner checks its exit status 134, its stdout and the frames by
+  name in order (`// stderr:` lines, `// stderr-jit:` in the JIT), sets
+  `ulimit -c 0` (qemu writes core files), and checks that hello carries
+  no frame table. `tests/warn/throw.rv` and `tests/err/throw*.rv` cover
+  the diagnostics.
+- **Next:** catching: landing pads in the table (an augmentation with a
+  personality and language-specific data), deferred statements and
+  destructors run while unwinding, typed exceptions; SPARC's windows,
+  IA-64's unwind information, names in the JIT.
+
 ## Shared objects
 
 `rivr -shared -o libx.so lib.rv` links a shared object with rivr's own
@@ -4679,6 +4769,11 @@ fn i64 main() {
   target declares `fmove` (`movq`/`movd`, `fmov`, `fmv`, POWER8 `mtvsrd`
   and `mfvsrd`, singles through `xscvspdpn`/`xscvdpspn`), else through a
   stack slot (32-bit PowerPC, `soft`); constants fold.
+- **Unwinder start:** `stack_pointer()` and `program_counter()` (`usize`)
+  are the stack pointer and an address of the code of the function they
+  are in, in the same frame state (`Op::Sp`, `Op::Pc`); `eh_frame()`
+  (`*u8`) is the program's frame table. `std.unwind` starts its
+  backtrace from them (see "throw and the frame tables").
 - **null:** `null` is the zero pointer of the pointer or function type its
   context expects (`*Node n = null;`, `p != null`, `null == p`, `if c {
   p } else { null }`, arguments, constant initializers); without such a
@@ -4724,6 +4819,17 @@ fn i64 main() {
   may not `return`, nor `break` or `continue` past its own loops. It is a
   core primitive: lowering places the statement on each way out, and
   destructors desugar to it.
+- **throw:** `throw msg;` with a C string (`*u8`, `throw "std.regex: out
+  of memory";`) ends the program: nothing catches it yet, and deferred
+  statements and destructors do not run. The program prints `throw: `,
+  the message and a backtrace on stderr and ends as C++'s
+  `std::terminate` does, with SIGABRT (see "throw and the frame tables").
+  An overlay: sema makes it a call of the runtime's `__rv_throw(msg)`
+  (`std.unwind`, imported by `std.rv`; without it an error), lowering
+  ends the block with a `Ret` marked `RET_NEVER`. Code after it draws the
+  unreachable-code warning as after `return`; the path to it is cold (the
+  block placement's unreachable heuristic, 1/2^20), its call is never
+  inlined, and an inlined callee keeps its `RET_NEVER` returns.
 - **Switch:** `switch x { case 1, 2: stmts  case Color.Red: stmts
   default: stmts }` on integers, enums and bools. Labels are constant
   expressions, each value at most once.
@@ -5442,7 +5548,7 @@ fn i64 main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`; `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`, `std/unwind.rv` (throw's runtime); `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |
@@ -5467,6 +5573,10 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   cost one move each per iteration.
 - No runtime bounds checks yet; only constant indices are checked at
   compile time.
+- `throw` cannot be caught yet and runs no deferred statements or
+  destructors: landing pads and unwinding through them are next (see
+  "throw and the frame tables"); its backtrace shows only the message on
+  SPARC, IA-64 and AVR, and addresses without names in the JIT.
 - Float to integer conversion of out-of-range values or NaN is
   target-specific for now.
 - `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and

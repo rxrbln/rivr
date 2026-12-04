@@ -330,10 +330,14 @@ void Emitter::run() {
     }
     if (m.cfi & CFI_REMEMBER)
       of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
+    u32 nrel = o.relocs.n;
     if (m.op == OP_TABLE)
       b32((u32)(boff[m.sym] - boff[m.aux]));
     else
       encode(m, state[k], off[k]);
+    if (m.flags & MF_HERE)
+      for (u32 r = nrel; r < o.relocs.n; r++)
+        o.relocs[r].addend += before - start;
     if (o.text.n - before != size[k])
       fatal("internal: instruction size changed during emission");
     u32 after = o.text.n;

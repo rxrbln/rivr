@@ -4083,12 +4083,13 @@ struct Opt {
   // --- block placement ---
 
   // Static branch probabilities (Ball and Larus 1993, the first heuristic
-  // that applies, as LLVM's BranchProbabilityInfo): staying in the
-  // innermost loop 7/8; a successor that returns, or one that calls, 1/4
-  // (the return and call heuristics); x == 0 and x < 0 false 5/8 (the zero
-  // heuristic); otherwise even. Block frequencies follow in reverse
-  // postorder, a loop header's times 8; an edge weighs its block's
-  // frequency times its probability. Chains are formed by Pettis and
+  // that applies, as LLVM's BranchProbabilityInfo): a successor that throws
+  // 1/2^20 (its unreachable heuristic); staying in the innermost loop 7/8; a
+  // successor that returns, or one that calls, 1/4 (the return and call
+  // heuristics); x == 0 and x < 0 false 5/8 (the zero heuristic); otherwise
+  // even. Block frequencies follow in reverse postorder, a loop header's
+  // times 8; an edge weighs its block's frequency times its probability.
+  // Chains are formed by Pettis and
   // Hansen's bottom-up placement (1990): the heaviest edges first join the
   // tail of a chain to the head of another (not back edges, which stay the
   // branch at a loop's bottom; a loop chain from its testing header is
@@ -4107,6 +4108,10 @@ struct Opt {
     Inst* t = b->term();
     return t && t->op == Op::Ret;
   }
+  static bool throws(Block* b) {
+    Inst* t = b->term();
+    return t && t->op == Op::Ret && t->imm == RET_NEVER;
+  }
   // the probability of b's branch to its successor k
   double edgeProb(Block* b, u32 k) {
     Inst* t = b->term();
@@ -4114,6 +4119,9 @@ struct Opt {
     if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || n != 2 || b->succs[0] == b->succs[1])
       return n ? 1.0 / n : 0;
     Block *s = b->succs[k], *o = b->succs[1 - k];
+    bool st = throws(s), ot = throws(o);
+    if (st != ot)
+      return st ? 1.0 / (1 << 20) : 1 - 1.0 / (1 << 20);
     i32 l = innermost[b->id];
     bool si = inLoop(l, s), oi = inLoop(l, o);
     if (si != oi)

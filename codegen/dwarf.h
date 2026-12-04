@@ -36,3 +36,7 @@ struct DebugSection {
 // sections for code at textVA and read-only data at roVA, DS_COUNT entries
 struct Layout;
 void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out);
+// the frame table a program's unwinder reads (eh_frame()): .eh_frame's
+// layout, terminated by a zero word; starts: (offset, function) of the words
+// that take the functions' addresses
+void buildEhFrame(Obj& o, Target& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts);

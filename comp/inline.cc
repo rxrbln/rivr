@@ -117,7 +117,7 @@ struct Inliner {
           continue;
         Loc loc = i->loc;
         loc.site = mapSite(loc.site);
-        if (i->op == Op::Ret) {
+        if (i->op == Op::Ret && i->imm != RET_NEVER) {
           Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
           j->tgt[0] = cont;
           nb->insts.push(j);
@@ -293,9 +293,11 @@ struct Inliner {
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
         calls.clear();
+        // not on a path that throws: cold, and throw's runtime keeps its frame
         for (Block* b : f->blocks)
           for (Inst* i : b->insts)
-            if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi])
+            if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi] &&
+                !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER))
               calls.push(i);
         for (Inst* call : calls) {
           IRFunc* g = M.funcs[(u32)call->imm];

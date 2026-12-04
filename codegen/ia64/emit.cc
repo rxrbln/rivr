@@ -439,7 +439,7 @@ void IA64::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_DBG | MF_VOL;
+      m.flags &= MF_HERE | MF_DBG | MF_VOL;
     }
   // alloc at the entry (values in stacked registers live across all
   // paths); the parts saved where their blocks need them (savePoint), each

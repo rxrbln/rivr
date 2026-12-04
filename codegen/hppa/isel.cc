@@ -85,7 +85,7 @@ struct Sel : ISel {
     return M.globals.n - 1;
   }
   void la(u32 d, u32 sym, bool func = false) {
-    if (func && w64) {
+    if (func && w64 && sym != FUNC_HERE) {
       MInst m = mI(LDD, d, R0, 0);
       m.flags = MF_DATA;
       m.sym = descWord(sym);
@@ -699,6 +699,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
+    case ::Op::Sp: put(mov(v(i), SP)); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

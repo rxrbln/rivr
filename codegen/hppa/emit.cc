@@ -486,7 +486,7 @@ void HPPA::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm -= F;
-      m.flags &= MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA;
     }
   if (!F)
     return;

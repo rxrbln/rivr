@@ -673,6 +673,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
+    case ::Op::Sp: put(mov(v(i), SP, IT_W)); break;
     case ::Op::CallRes: {
       const ArgLoc& r = callSig(i->args[0]).rets[(u32)i->imm];
       put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));

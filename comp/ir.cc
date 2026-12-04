@@ -86,6 +86,8 @@ static const char* opNames[] = {
     "prefetch",
     "vfield",
     "build_error",
+    "sp",
+    "pc",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }

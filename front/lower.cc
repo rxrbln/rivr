@@ -317,6 +317,21 @@ struct Lower {
       x->imm = e->args[1]->sym;
       return nullptr;
     }
+    // the frame table: a global the compiler fills once the code is placed
+    if (e->builtin == BI_EH_FRAME) {
+      if (M.ehFrame < 0) {
+        Global& g = M.globals.add();
+        g.name = strtab.intern("__rv_eh_frame");
+        g.sect = Global::RELRO;
+        g.align = M.wordBits / 8;
+        M.ehFrame = (i32)M.globals.n - 1;
+      }
+      Inst* g = emit(Op::Global);
+      g->imm = M.ehFrame;
+      return vn(g);
+    }
+    if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
+      return emit(e->builtin == BI_STACK_POINTER ? Op::Sp : Op::Pc);
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
@@ -1764,6 +1779,15 @@ struct Lower {
       break;
     }
     case SK::Defer: defers.push(s->then_); break;
+    // the runtime's call, which does not return
+    case SK::Throw: {
+      rval(s->e);
+      Inst* r = emit(Op::Ret);
+      r->ty = IT_VOID;
+      r->imm = RET_NEVER;
+      deadBlock();
+      break;
+    }
     case SK::TypeSwitch: break;  // a Block after sema
     }
   }

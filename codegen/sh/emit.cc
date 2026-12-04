@@ -199,11 +199,11 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(R0);
     break;
   case P_RET: regs(m.aux, uses); break;
-  // pic: mova into r0
+  // pic, and the address of the code here (MF_HERE): mova into r0
   case P_LA:
   case P_LAF:
   case P_LAB:
-    if (pic)
+    if (pic || (m.flags & MF_HERE))
       defs.push(R0);
     break;
   default: break;
@@ -300,7 +300,7 @@ void SH4::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_HERE | MF_DBG;
     }
   if (F) {
     auto cfi = [](u8 kind, u32 reg, i64 at) {
@@ -649,6 +649,8 @@ struct ShEmitter : Emitter {
   // instruction)
   static bool litOf(const MInst& m, Lit& l) {
     l = Lit();
+    if (m.flags & MF_HERE)
+      return false;
     switch (m.op) {
     case P_LI:
     case ADDI:
@@ -1158,6 +1160,11 @@ struct ShEmitter : Emitter {
     case P_LA:
     case P_LAF:
     case P_LAB:
+      if (m.flags & MF_HERE) {
+        h(0xC700);  // mova @(0,pc), r0
+        mov(d, R0);
+        break;
+      }
       litLoad(d, false);
       if (pic) {
         litLoad(R0, true);

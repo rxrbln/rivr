@@ -417,7 +417,7 @@ void MIPS::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      m.flags &= MF_DBG;
+      m.flags &= MF_HERE | MF_DBG;
     }
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word

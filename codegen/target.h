@@ -34,7 +34,12 @@ enum MFlag : u8 {
   MF_VOL = 1u << 4,    // a volatile access: kept even when its result is unused
   MF_TGT = 1u << 5,    // target specific (i386: an MMX instruction, which clobbers the x87 registers)
   MF_PCREL = 1u << 6,  // global 'sym' plus imm, from the PC base in the base register (i386 position-independent code)
+  MF_HERE = 1u << 7,   // the address of this instruction (Op::Pc): its relocations add its offset in the function
 };
+
+// Op::Pc before selection: an Op::Func of this function index (codegen
+// gives it the function's own index and MF_HERE), a code address
+const u32 FUNC_HERE = ~0u;
 
 // a transfer's filled delay slot (codegen/delay.cc): the next instruction
 // runs in it; DS_ANNUL only when taken (a conditional branch's annulling

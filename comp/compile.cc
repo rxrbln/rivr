@@ -5,6 +5,7 @@
 #include "front/ast.h"
 #include "codegen/emit.h"
 #include "codegen/cpu.h"
+#include "codegen/dwarf.h"
 
 char* readFile(const char* path, u32& len) {
   FILE* f = fopen(path, "rb");
@@ -389,7 +390,27 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (!live[f->index])
       continue;
     MFunc mf;
+    // Pc: the backends' address of a function, of this one at the
+    // instruction computing it (MF_HERE)
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (i->op == Op::Pc) {
+          i->op = Op::Func;
+          i->imm = FUNC_HERE;
+        }
     T.isel(M, *f, mf);
+    for (MBlock& b : mf.blocks)
+      for (MInst& m : b.insts) {
+        // (a variable holding it: unavailable)
+        if (m.flags & MF_DBG) {
+          for (u32 k = 0; k < dbgPieces(m); k++)
+            if (dbgKind(m, k) == DK_FUNC && (u32)(k ? m.coff : m.imm) == FUNC_HERE)
+              setDbgKind(m, k, DK_NONE);
+        } else if (m.op != OP_TABLE && T.symKind(m.op) == SYM_FUNC && m.sym == FUNC_HERE) {
+          m.sym = f->index;
+          m.flags |= MF_HERE;
+        }
+      }
     if (opt.dumpMir)
       printMFunc(T, M, mf, stdout);
     checkDefined(mf, T, f);
@@ -418,6 +439,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   Vec<u8> keep;
   keep.resize(M.globals.n);
   keep.fill(lib);
+  if (M.ehFrame >= 0)
+    keep[(u32)M.ehFrame] = 0;
   Vec<u32> work;
   auto use = [&](u32 g) {
     if (!keep[g]) {
@@ -434,6 +457,19 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     for (const GlobalRef& r : g.refs)
       if (!r.func)
         use(r.index);
+  }
+  // the frame table where code refers to it, its words of code addresses
+  // relocated; Harvard targets: an empty one, code is no data there
+  Vec<std::pair<u32, u32>> ehStarts;
+  if (M.ehFrame >= 0 && keep[(u32)M.ehFrame]) {
+    Global& g = M.globals[(u32)M.ehFrame];
+    if (T.dataVA) {
+      g.data.resize(4);
+      g.data.fill(0);
+    } else {
+      buildEhFrame(o, T, g.data, ehStarts);
+    }
+    g.size = g.data.n;
   }
   for (u32 gi = 0; gi < M.globals.n; gi++) {
     Global& g = M.globals[gi];
@@ -462,6 +498,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     for (u8 c : g.data)
       sec.push(c);
   }
+  for (auto& s : ehStarts)
+    o.dataRelocs.push(DataReloc{Global::RELRO, o.dataOff[(u32)M.ehFrame] + s.first, RS_FUNC, s.second, 0});
   // an executable's descriptors of the functions whose values are taken:
   // the entry, and gp 0 (rivr code does not use it; LS_GP with pic, the
   // loader's DT_PLTGOT); objects get the linker's

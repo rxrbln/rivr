@@ -678,15 +678,20 @@ void advance(W& w, u64 d) {
 }
 
 // one CIE with the entry state, then an FDE per function from its events
-void frame(DebugSection& s, Obj& o, Target& T, const Layout& L) {
-  W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, &L, &o};
+// (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
+// 5.0, "Exception Frames"), the functions' start words at eh's offsets
+void frame(W& w, Obj& o, Target& T, Vec<std::pair<u32, u32>>* eh) {
   u32 cie = w.lengthStart();
-  w.u32_(0xffffffff);  // CIE id
-  w.u8_(3);            // version
-  w.u8_(0);            // no augmentation
-  w.uleb(1);           // code alignment, offsets are in bytes
-  w.sleb(1);           // data alignment
-  w.uleb(T.dwarfRA);
+  w.u32_(eh ? 0 : 0xffffffff);  // CIE id
+  bool v1 = eh && T.dwarfRA < 256;
+  w.u8_(v1 ? 1 : 3);  // version: .eh_frame's where the column fits its byte
+  w.u8_(0);           // no augmentation
+  w.uleb(1);          // code alignment, offsets are in bytes
+  w.sleb(1);          // data alignment
+  if (v1)
+    w.u8_(T.dwarfRA);
+  else
+    w.uleb(T.dwarfRA);
   w.u8_(DW_CFA_def_cfa);
   w.uleb(T.dwarfSP);
   w.uleb((u64)T.cfaEntry);
@@ -697,12 +702,19 @@ void frame(DebugSection& s, Obj& o, Target& T, const Layout& L) {
   }
   pad(w, cie);
   w.lengthEnd(cie);
-  for (ObjFunc& f : o.funcs) {
+  for (u32 fi = 0; fi < o.funcs.n; fi++) {
+    ObjFunc& f = o.funcs[fi];
     if (!f.emitted)
       continue;
     u32 fde = w.lengthStart();
-    w.secOff(cie, DS_FRAME);
-    w.text(f.off);
+    if (eh) {
+      w.u32_(w.b.n - cie);
+      eh->push(std::make_pair(w.b.n, fi));
+      w.addr(0);
+    } else {
+      w.secOff(cie, DS_FRAME);
+      w.text(f.off);
+    }
     w.addr(f.size);
     u64 at = f.off;
     for (CfiEvent& e : f.cfi) {
@@ -742,9 +754,16 @@ void frame(DebugSection& s, Obj& o, Target& T, const Layout& L) {
     pad(w, fde);
     w.lengthEnd(fde);
   }
+  if (eh)
+    w.u32_(0);
 }
 
 }  // namespace
+
+void buildEhFrame(Obj& o, Target& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts) {
+  W w{out, T.bigEndian, T.is64 ? 8u : 4u};
+  frame(w, o, T, &starts);
+}
 
 void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out) {
   Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
@@ -756,5 +775,6 @@ void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out) {
   abbrev(out[DS_ABBREV].data, T.bigEndian);
   info(out[DS_INFO], out[DS_LOC], out[DS_RANGES], c);
   line(out[DS_LINE], o, T, L);
-  frame(out[DS_FRAME], o, T, L);
+  W fw{out[DS_FRAME].data, T.bigEndian, T.is64 ? 8u : 4u, &out[DS_FRAME].fixes, &L, &o};
+  frame(fw, o, T, nullptr);
 }

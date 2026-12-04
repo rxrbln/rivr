@@ -274,7 +274,7 @@ void SPARC::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += bias;
-      m.flags &= MF_DBG;
+      m.flags &= MF_HERE | MF_DBG;
       if (!leaf)
         continue;
       u32 n = m.flags & MF_DBG ? dbgPieces(m) : (u32)m.nd + m.nu;

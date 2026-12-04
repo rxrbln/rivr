@@ -129,7 +129,15 @@ enum class Op : u8 {
   // BuildError(x): an error (message string imm) where x is a constant
   // after the optimizations; removed before the generic expansion
   BuildError,
+  // the stack pointer, and an address in the code of the function they are
+  // in (in the same frame state): where an unwinder starts
+  Sp,
+  Pc,
 };
+
+// Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
+// not return (throw): without values, cold, kept by the inliner
+const i64 RET_NEVER = 2;
 
 // IT_W is the integer/pointer word of the target, IT_I64 a 64-bit integer on
 // targets of narrower words and IT_I32 a 32-bit one on 16-bit targets, which
@@ -458,6 +466,7 @@ struct IRModule {
   Vec<u8> escapes;                  // by global: its address may be in other hands (escapeAnalysis)
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
+  i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

@@ -1074,6 +1074,13 @@ struct Parser {
     case T_CONST:
     case T_AUTO: return decl();
     case T_FOR: return forStmt(l);
+    case T_THROW: {
+      Stmt* s = mks(SK::Throw, l);
+      i++;
+      s->e = expr();
+      expect(T_SEMI);
+      return s;
+    }
     case T_DEFER: {
       Stmt* s = mks(SK::Defer, l);
       i++;

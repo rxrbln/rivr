@@ -266,7 +266,7 @@ struct Sema {
   bool program = true;
   bool freestanding = false;
 
-  Sym symBuiltin[BI_BUILD_ERROR + 1];
+  Sym symBuiltin[BI_EH_FRAME + 1];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
@@ -274,8 +274,8 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error"};
-    for (u32 k = 0; k <= BI_BUILD_ERROR; k++)
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame"};
+    for (u32 k = 0; k <= BI_EH_FRAME; k++)
       symBuiltin[k] = strtab.intern(names[k]);
   }
 
@@ -2316,6 +2316,14 @@ struct Sema {
       return bitcast(e, ex);
     if (e->sym == symBuiltin[BI_BUILD_ERROR] && !defined(e->sym))
       return buildError(e);
+    // the stack pointer and an address of this code (usize), the frame table
+    for (u32 k = BI_STACK_POINTER; k <= BI_EH_FRAME; k++)
+      if (e->sym == symBuiltin[k] && !defined(e->sym)) {
+        if (e->args.n)
+          errorAt(e->loc, "'%s' takes no arguments", S(e->sym));
+        e->builtin = (u8)k;
+        return k == BI_EH_FRAME ? types.ptr(types.tu8) : types.tusize;
+      }
     for (u32 k = BI_SQRT; k <= BI_CLZ; k++)
       if (e->sym == symBuiltin[k] && !defined(e->sym))
         return builtin(e, (Builtin)k);
@@ -2762,6 +2770,7 @@ struct Sema {
   static bool terminates(Stmt* s) {
     switch (s->k) {
     case SK::Return:
+    case SK::Throw:
     case SK::Break:
     case SK::Continue: return true;
     case SK::Block:
@@ -3067,6 +3076,25 @@ struct Sema {
       breaks = br;
       for (Stmt* l : outer)
         loopStmts.push(l);
+      break;
+    }
+    // the overlay: a call of the runtime's __rv_throw(msg), which does not return
+    case SK::Throw: {
+      Sym rt = strtab.intern("__rv_throw");
+      if (!findFn(rt)) {
+        errorAt(s->loc, "throw needs the runtime function '__rv_throw' (tests/lib/std.rv)");
+        expr(s->e, nullptr);
+        break;
+      }
+      Expr* c = m.A.make<Expr>();
+      c->k = EK::Call;
+      c->loc = s->loc;
+      c->sym = rt;
+      Vec<Expr*> args;
+      args.push(s->e);
+      c->args = m.A.slice(args);
+      s->e = c;
+      expr(c, nullptr);
       break;
     }
     }

@@ -1,0 +1,4 @@
+// error: throw needs the runtime function '__rv_throw'
+fn main() {
+    throw "no runtime";
+}

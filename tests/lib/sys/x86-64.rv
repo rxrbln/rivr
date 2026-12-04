@@ -10,5 +10,7 @@ pub const i64 NR_CLOSE = 3;
 pub const i64 NR_MMAP = 9;
 pub const i64 NR_MPROTECT = 10;
 pub const i64 NR_MUNMAP = 11;
+pub const i64 NR_GETPID = 39;
 pub const i64 NR_EXIT = 60;
+pub const i64 NR_KILL = 62;
 pub const i64 NR_OPENAT = 257;

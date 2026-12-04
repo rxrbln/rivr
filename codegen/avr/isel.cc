@@ -263,6 +263,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CallRes: put(mMV(v(i), callSig(a).rets[(u32)i->imm].reg)); break;
+    case ::Op::Sp: {
+      MInst m = mP(RDSP);
+      m.nd = 1;
+      m.r[0] = v(i);
+      put(m);
+      break;
+    }
     case ::Op::Phi: put(mMV(v(i), tmp(i))); break;
     case ::Op::Add: alu(ADD, ADDI, i, a, b, true); break;
     case ::Op::Sub:

@@ -144,7 +144,7 @@ struct Promoter {
           continue;
         if (i->op == Op::Arg)
           args[(u32)i->imm] = i;
-        if (i->op == Op::Ret)
+        if (i->op == Op::Ret && i->imm != RET_NEVER)
           rets.push(i);
       }
     if (!rets.n)

@@ -46,6 +46,7 @@ static const char* names[OP_COUNT] = {
     "stz8",
     "stz16",
     "jtab",
+    "rdsp",
     "push",
     "pop",
     "enter",
@@ -194,7 +195,7 @@ void AVR::finalize(MFunc& f) {
         m.imm += 1 + f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F + N + 4;
-      m.flags &= MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA;
     }
   if (!saved.n)
     return;
@@ -666,6 +667,10 @@ struct AVREmitter : Emitter {
       b16(0x9409);  // ijmp
       break;
     }
+    case RDSP:
+      in(lo(d), IO_SPL);
+      in(hi(d), IO_SPH);
+      break;
     case PUSH: b16(0x920F | (u32)m.imm << 4); break;
     case POP: b16(0x900F | (u32)m.imm << 4); break;
     case ENTER:

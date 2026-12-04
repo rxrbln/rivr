@@ -1,0 +1,14 @@
+// warning: code will never be executed
+fn __rv_throw(*u8 msg) {}
+
+fn i64 check(i64 x) {
+    if x < 0 {
+        throw "negative";
+        x = 0;
+    }
+    x
+}
+
+fn main() {
+    check(1);
+}

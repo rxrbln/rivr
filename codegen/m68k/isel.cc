@@ -776,6 +776,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
+    case ::Op::Sp: put(mov(v(i), SP)); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

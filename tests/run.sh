@@ -17,6 +17,8 @@ if [ -n "$ALL" ]; then
 	LEVELS=${LEVELS-"-O1 -O3"}
 fi
 OPTS=${OPTS:-"-O2"}
+# programs that throw end with SIGABRT: no core files (qemu writes them here)
+ulimit -c 0
 
 # every "// KIND: text" line of a test must match one reported diagnostic
 # of that kind, in order, and no other diagnostics of that kind may appear
@@ -328,6 +330,16 @@ check_test() {
 		echo "FAIL $what $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
 		return 1
 	fi
+	# "// stderr: text" lines are in its stderr in this order, in the JIT
+	# (a backtrace without names) "// stderr-jit:" lines
+	k=stderr
+	[ "$MODE" = jit ] && k=stderr-jit
+	sed -n "s,^// $k: *,,p" $t > $OUT/$n.want
+	if [ -s $OUT/$n.want ] && [ -f $OUT/$n.err ] &&
+		! awk 'NR == FNR { w[n++] = $0; next } k < n && index($0, w[k]) { k++ } END { exit k < n }' $OUT/$n.want $OUT/$n.err; then
+		echo "FAIL $what $n (stderr)"; sed 's/^/  /' $OUT/$n.err | head -10
+		return 1
+	fi
 	return 0
 }
 
@@ -375,6 +387,13 @@ part_plain() {
 	pass=0 fail=0
 	MODE=
 	run_all
+
+	# a program without throw has no frame table and no unwinder
+	if [ -f $OUT/hello ] && command -v llvm-readelf > /dev/null; then
+		if ! llvm-readelf -s $OUT/hello | grep -q "__rv_eh_frame\|__rv_throw"; then pass=$((pass+1)); else
+			echo "FAIL $TARGET $OPT hello (a frame table without throw)"; fail=$((fail+1))
+		fi
+	fi
 
 	for t in tests/err/*.rv; do
 		[ -e "$t" ] || continue

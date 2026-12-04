@@ -85,6 +85,7 @@ enum Tok : u16 {
   T_PRIVATE,
   T_VIRTUAL,
   T_IMPORT,
+  T_THROW,
   T_ELLIPSIS,
   T_COUNT
 };

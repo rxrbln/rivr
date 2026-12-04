@@ -63,6 +63,7 @@ enum Op : u16 {
   STZ8,
   STZ16,  // memory: zero
   JTAB,   // t, index: through the table at block sym, t a temporary
+  RDSP,   // d = SP
   PUSH,
   POP,  // imm = register
   ENTER,
