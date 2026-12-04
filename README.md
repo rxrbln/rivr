@@ -4827,7 +4827,13 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   addend; a jump table's is a constant). The call moves from the entry to
   the nearest common dominator of the uses, then up the dominator tree to
   the latest block of the least loop depth (Click 1995, Global Code
-  Motion), so paths without such accesses make none. The thunks follow
+  Motion), so paths without such accesses make none. The machine
+  loop-invariant code motion does not replace this pass (measured on the
+  `--pic` tests): it only hoists, so the base left at the entry holds a
+  register over every loop (`.text` +0.45%, 98 functions with more
+  instructions per loop iteration); and with only the sinking kept, its
+  cost model for constants leaves the call in 35 loops that call
+  functions or lack registers, where it runs each iteration. The thunks follow
   the functions, each once per output; rivr's objects have no COMDAT
   groups, so they are local symbols of each object (GCC's are hidden
   COMDAT functions that a link shares). A spilled base goes to a stack
