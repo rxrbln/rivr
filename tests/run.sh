@@ -283,7 +283,13 @@ run_test() {
 	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
 	# "// args: words" are the program's arguments (a batch runner passes none)
 	args=$(sed -n 's,^// args: *,,p' $t)
-	if [ "$MODE" = jit ]; then
+	# "// driver: SCRIPT" runs the program (the words in PROG) on its own
+	# cases and inputs (in DIR, its argument), its output the program's
+	drv=$(sed -n 's,^// driver: *,,p' $t)
+	if [ "$MODE" = jit ] && [ -n "$drv" ]; then
+		PROG="${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs --" sh $drv $OUT/$n.d > $OUT/$n.out 2> $OUT/$n.err
+		code=$?
+	elif [ "$MODE" = jit ]; then
 		${JITRIVR:-$RIVR} --jit --target $TARGET $OPT $flags $srcs ${args:+-- $args} > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	else
@@ -315,6 +321,14 @@ run_test() {
 		done
 		[ "$RUN" = - ] && return 0
 		[ "$RUN" = tests/narrow.sh ] && grep -q "^// narrow: compile only" $t && return 0
+		# a driver's cases need the runner here: compile only on batch and remote runners
+		if [ -n "$drv" ]; then
+			case $RUN in batch|tests/remote.sh|build/avrrun*) return 0 ;; esac
+			PROG="$RUN $exe" sh $drv $OUT/$n.d > $OUT/$n.out 2> $OUT/$n.err
+			code=$?
+			check_test $t $n $code
+			return
+		fi
 		# a batch runner runs the programs later, check_test compares them
 		if [ "$RUN" = batch ]; then pending="$pending $t:$n"; return 3; fi
 		$RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err

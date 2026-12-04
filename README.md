@@ -1468,8 +1468,9 @@ Working end to end on all targets:
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`, `free`, and pages: `map`,
   `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `tests/lib/std/`; `std.str`
   (`tests/lib/std/str.rv`, see Strings below), `std.fmt` (`tests/lib/std/fmt.rv`,
-  printf into a `String`, see "Formatting into strings") and `std.regex` (`tests/lib/std/regex.rv`, see
-  "Regular expressions") are added by the programs that use them. Those use the
+  printf into a `String`, see "Formatting into strings"), `std.regex` (`tests/lib/std/regex.rv`, see
+  "Regular expressions"), `std.bufio`, `std.getopt`, `std.vec` and `std.errno`
+  (see "Tools' library") are added by the programs that use them. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
@@ -3247,6 +3248,13 @@ compile without any diagnostics. Per-test compiler options go in a
 (plain words: the executable gets them on its command line, natively,
 under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
 batch runner passes none, so `tests/argv.i860.expect` has its output).
+A `// driver: SCRIPT` comment runs the program through a script of
+cases instead (`tests/cut.sh`): the script gets the command that starts
+the program in `PROG` (the runner and executable, or the JIT and the
+sources up to `--`) and a scratch directory, writes its inputs there and
+prints each case's output, messages and exit status, which is compared
+with the `.expect` file; on batch and remote runners such a program is
+compiled only.
 In the obj mode, each relocation type of a `// obj-reloc: TARGET TYPE...`
 comment must be among that target's object's relocations.
 
@@ -5845,6 +5853,47 @@ fn i64 main() {
   non-capturing groups, `\b`, multi-line anchors, case folding, UTF-8, a
   DFA cache or literal prefix scan, compiling literal patterns at compile
   time.
+- **Tools' library** (added by the programs that use them, as `std.str`):
+  `std.bufio` (`tests/lib/std/bufio.rv`, on `std.str`): `Reader r(fd)`
+  reads in 64 KB blocks, `r.line(term, &v)` gives the next record up to
+  and including the byte `term` (the last may lack it, as POSIX
+  `getdelim`) as a `Str` into its buffer, which grows to the longest
+  record (no line length limit), `r.err` the read error (-errno);
+  `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
+  directly), writes partial writes on, keeps the first error in `w.err`
+  and flushes in `flush()` and its destructor. `std.getopt`
+  (`tests/lib/std/getopt.rv`): `Opts o(name, argc, argv, &longs[0], n)`
+  and `o.next("b:c:d:")` parse as GNU `getopt_long`: clustered short
+  options with attached or separate arguments, long ones (`LongOpt`
+  `{ name, arg, val }`) by unique prefix with `=ARG` or a separate
+  argument, operands anywhere (moved in order to `o.operand(j)`, `o.ops`
+  of them), `--`, and GNU's messages (`invalid option -- 'x'`,
+  `option '--c' is ambiguous; possibilities: ...`); `'?'` after an
+  error, 0 at the end. `std.vec` (`tests/lib/std/vec.rv`): `Vec<T>`
+  (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
+  `sort(a, n, less)`, heapsort (Williams 1964, Floyd's construction), in
+  place and O(n log n) in the worst case. `std.errno`: `strerror(e)`, glibc's
+  texts of the errors 1 to 34, the numbers every Linux architecture
+  shares (others are "Unknown error").
+- **cut** (`tests/cut.rv`, 340 lines): POSIX and GNU `cut` on that
+  library: `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
+  UTF-8 decoding), `-f` with `-d` (default TAB; `-d ''` is NUL) and `-s`,
+  LISTs of `N`, `N-M`, `N-`, `-M` separated by commas or blanks, in any
+  order and overlapping (sorted and merged as GNU's `set_fields`, so each
+  selected part is output once, in input order), `--complement`,
+  `--output-delimiter=STR` (`-O`; between fields, and between the
+  byte ranges that GNU separates), `-z`, `-n` (ignored), the long forms,
+  files and `-` (stdin when none), lines of any length and the last line
+  without its newline (output with one, as GNU). Messages and exit status
+  are GNU's (`fields are numbered from 1`, `invalid decreasing range`,
+  `cut: FILE: No such file or directory` and on with the next file,
+  `write error: ...`). `tests/cut.sh` runs 93 cases (fields and bytes,
+  empty lines, delimiters absent with and without `-s`, overlapping and
+  unsorted lists, complements, multi-byte and empty output delimiters,
+  binary bytes and NULs, a 169 KB line, several files and stdin, every
+  error) whose output, `tests/cut.expect`, is GNU cut's (coreutils 9.12,
+  `LC_ALL=C`). Not yet: `-w` and `-F` (blank-separated fields, as coreutils 9.12 has),
+  `--version`, multibyte characters.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout
