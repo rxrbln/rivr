@@ -335,6 +335,9 @@ HPPA::HPPA(bool wide) : w64(wide) {
   }
   ri.scratch[RC_FP][0] = FR30;
   ri.scratch[RC_FP][1] = FR31;
+  // hppa64: dp is the gp that calls through the linker's stubs read
+  ri.scratchFree[RC_INT] = w64 ? 1 : 3;
+  ri.scratchFree[RC_FP] = 3;
 }
 
 void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

@@ -230,6 +230,8 @@ Alpha::Alpha() {
   }
   ri.scratch[RC_FP][0] = FS0;
   ri.scratch[RC_FP][1] = FS1;
+  // not the float ones: finalize drops their frame loads before P_KEEP as spill reloads
+  ri.scratchFree[RC_INT] = 3;
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

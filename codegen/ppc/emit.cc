@@ -235,6 +235,9 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   }
   ri.scratch[RC_FP][0] = F0;
   ri.scratch[RC_FP][1] = F31;
+  // ppc64: r12 holds the global entry's address and the high part of TOC-relative accesses
+  ri.scratchFree[RC_INT] = w32 ? 3 : 1;
+  ri.scratchFree[RC_FP] = 3;
   // v0..v19 volatile, v20..v31 callee saved; v2..v19 for vectors
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;

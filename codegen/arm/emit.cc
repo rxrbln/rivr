@@ -268,6 +268,7 @@ ARM::ARM() {
   }
   ri.scratch[RC_FP][0] = V30;
   ri.scratch[RC_FP][1] = V31;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

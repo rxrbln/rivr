@@ -303,6 +303,7 @@ X86::X86(bool i386) {
   }
   ri.scratch[RC_FP][0] = XMM14;
   ri.scratch[RC_FP][1] = XMM15;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
   for (u32 r = 0; r < 8; r++) {
     ri.cls[MM0 + r] = RC_VEC;
     ri.callerSaved.set(MM0 + r);

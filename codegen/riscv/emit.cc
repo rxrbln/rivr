@@ -369,6 +369,7 @@ RISCV::RISCV() {
   }
   ri.scratch[RC_FP][0] = FT10;
   ri.scratch[RC_FP][1] = FT11;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
   // vectors: v0 stays free for masks, all are caller saved
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;

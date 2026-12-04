@@ -148,6 +148,9 @@ SH4::SH4() {
   }
   ri.scratch[RC_FP][0] = D4;
   ri.scratch[RC_FP][1] = D5;
+  // r3 is the temporary of the prologue's sp adjustment, shrink-wrapped after defs
+  ri.scratchFree[RC_INT] = 2;
+  ri.scratchFree[RC_FP] = 3;
 }
 
 // an odd single is half of its pair: written, the other half stays

@@ -939,6 +939,8 @@ struct Sel : ISel {
 };
 
 void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+  // pic long jumps keep ra in t8
+  ri.scratchFree[RC_INT] = pic ? 2 : 3;
   Sel s(m, f, mf, w64, bigEndian, ext & EXT_R2, pic);
   s.run();
   // pic: the function's address from t9, which calls set (the MIPS ABI's

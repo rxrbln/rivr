@@ -184,6 +184,9 @@ ARM32::ARM32() {
     ri.cls[S0 + k] = RC_FP;
   ri.scratch[RC_FP][0] = D14;
   ri.scratch[RC_FP][1] = D15;
+  // r12 is the emitter's temporary (unencodable immediates, umull); lr in use makes a frame save it
+  ri.scratchFree[RC_INT] = 2;
+  ri.scratchFree[RC_FP] = 3;
 }
 
 // idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma; neon: the
@@ -343,6 +346,13 @@ void ARM32::finalize(MFunc& f) {
     for (u32 r = 0; r < 16; r++)
       P += 4 * (mask >> r & 1);
     L = alignUp(P + V + off, 8) - P - V;
+    // a frame of only saved registers pads to 8 bytes by pushing one more
+    for (u32 r = 4; r <= 11 && L == 4 && !off; r++)
+      if (!(mask >> r & 1)) {
+        mask |= 1u << r;
+        P += 4;
+        L = 0;
+      }
   }
   i64 F = P + V + L;
   if (F > INT32_MAX - 0x10000)

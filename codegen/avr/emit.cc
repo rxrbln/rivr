@@ -104,6 +104,7 @@ AVR::AVR() {
   ri.calleeSaved.set(Y);
   ri.scratch[RC_INT][0] = X;
   ri.scratch[RC_INT][1] = P1;
+  ri.scratchFree[RC_INT] = 3;
 }
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

@@ -279,9 +279,10 @@ void regalloc(MFunc& f, Target& T) {
   auto alloc = [&](u32 r) {
     if (ri.allocatable.has(r))
       return true;
-    for (u32 c = 0; c < RC_COUNT && ri.scratchFree; c++)
-      if (ri.scratch[c][0] != ri.scratch[c][1] && (r == ri.scratch[c][0] || r == ri.scratch[c][1]))
-        return true;
+    for (u32 c = 0; c < RC_COUNT; c++)
+      for (u32 k = 0; k < 2; k++)
+        if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1] && r == ri.scratch[c][k])
+          return true;
     return false;
   };
   Vec<u32> openEnd, opened;
@@ -405,17 +406,27 @@ void regalloc(MFunc& f, Target& T) {
   assign.resize(nv);
   spill.resize(nv);
   // RegInfo::scratchFree: a class's scratch registers are allocated too,
-  // unless a value of the class spills, then it runs again without them
+  // unless a value of the class spills, then it runs again without them;
+  // caller saved ones before the first callee saved register, the others last
   u8 withScratch[RC_COUNT] = {};
   Vec<u32> ordS[RC_COUNT];
-  for (u32 c = 0; c < RC_COUNT && ri.scratchFree; c++) {
+  for (u32 c = 0; c < RC_COUNT; c++) {
     const Vec<u32>& o = f.order[c].n ? f.order[c] : ri.order[c];
-    if (!o.n || ri.scratch[c][0] == ri.scratch[c][1])
+    if (!o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1])
       continue;
-    for (u32 r : o)
-      ordS[c].push(r);
+    u32 at = 0;
+    while (at < o.n && !ri.calleeSaved.has(o[at]))
+      at++;
+    for (u32 j = 0; j <= o.n; j++) {
+      for (u32 k = 0; k < 2 && j == at; k++)
+        if (ri.scratchFree[c] >> k & 1 && !ri.calleeSaved.has(ri.scratch[c][k]))
+          ordS[c].push(ri.scratch[c][k]);
+      if (j < o.n)
+        ordS[c].push(o[j]);
+    }
     for (u32 k = 0; k < 2; k++)
-      ordS[c].push(ri.scratch[c][k]);
+      if (ri.scratchFree[c] >> k & 1 && ri.calleeSaved.has(ri.scratch[c][k]))
+        ordS[c].push(ri.scratch[c][k]);
     withScratch[c] = 1;
   }
   auto ord = [&](u8 c) -> const Vec<u32>& { return withScratch[c] ? ordS[c] : f.order[c].n ? f.order[c]

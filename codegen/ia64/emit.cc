@@ -201,6 +201,7 @@ IA64::IA64() {
       ri.callerSaved.set(F0 + r);
   ri.scratch[RC_FP][0] = F6;
   ri.scratch[RC_FP][1] = F7;
+  // never allocated: the division sequences use f6 and f7, the loop versioning checks r30 and r31
   // 8 aligned bytes: byte, half and word lanes (shifts of halves and
   // words, products of halves), f32 pairs (no division)
   features |= FT_VEC;

@@ -145,6 +145,9 @@ SPARC::SPARC(bool w64) : v9(w64) {
   }
   ri.scratch[RC_FP][0] = F14;
   ri.scratch[RC_FP][1] = F15;
+  // g1 is the emitter's temporary (leaf functions, the save of large frames)
+  ri.scratchFree[RC_INT] = 2;
+  ri.scratchFree[RC_FP] = 3;
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

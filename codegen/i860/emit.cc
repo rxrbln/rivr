@@ -150,6 +150,7 @@ I860::I860() {
     ri.allocatable.set(r);
   ri.scratch[RC_FP][0] = F0 + 28;
   ri.scratch[RC_FP][1] = F0 + 30;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
 }
 
 // division and square root: correctly rounded from multiplications and

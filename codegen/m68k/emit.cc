@@ -181,6 +181,7 @@ M68K::M68K() {
   ri.scratch[RC_ADDR][1] = A6;
   ri.scratch[RC_FP][0] = FP6;
   ri.scratch[RC_FP][1] = FP7;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_ADDR] = ri.scratchFree[RC_FP] = 3;
 }
 
 static const u32 retRegs[5] = {D0, D1, A0, FP0, FP1};

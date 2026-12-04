@@ -143,6 +143,30 @@ Working end to end on all targets:
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
   address arithmetic that selection folded into load and store offsets.
+  A class that needs no spill code allocates its scratch registers too
+  (`RegInfo::scratchFree`, per register; the scan runs again with them
+  reserved when a value of the class spills), caller saved ones before
+  the first callee saved register, so leaf functions take them instead
+  of saving one. Allocated where nothing outside the allocator writes
+  them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
+  `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
+  `FP5`/`FP6`, `xmm6`/`xmm7`; m68k `d6`/`d7`, `a5`/`a6`, `fp6`/`fp7`;
+  PowerPC `r11` and on 32-bit `r12` (ppc64: `r12` holds the global
+  entry's address and the high part of TOC-relative accesses), `f0`/`f31`;
+  MIPS `t9` and, without PIC, `t8` (PIC long jumps keep `ra` in it), the
+  float scratch pair; 32-bit ARM `lr` (a frame saves it then) and
+  `d14`/`d15`, not `r12` (the emitter's temporary for unencodable
+  immediates and `umull`); SH-4 `r1` and `dr8`/`dr10`, not `r3` (the
+  temporary of the prologue's stack adjustment, which shrink-wrapping may
+  place after definitions); Alpha `t8`/`t9`, not `$f29`/`$f30` (finalize
+  removes frame loads into them before `P_KEEP` as spill reloads); SPARC
+  `g4`, `d28`/`d30`, not `g1` (the emitter's temporary); PA-RISC
+  `r19`/`r31` (hppa64 `r31`, not `dp`, the gp of calls through the
+  linker's stubs), `fr30`/`fr31`; i860 `r28`/`r29`, `f28`/`f30`; AVR X and
+  `r2:r3`. IA-64 allocates none: its division sequences use `f6`/`f7`,
+  the loop versioning checks `r30`/`r31`. PowerPC's `r0` is no scratch
+  register: it reads as zero as a base and is the emitter's temporary for
+  large offsets and the link register's save.
 - Machine loop-invariant code motion (`codegen/licm.cc`, from `-O1` on,
   between selection and register allocation; LLVM's MachineLICM, Click,
   "Global Code Motion / Global Value Numbering", PLDI 1995). Selection
@@ -1970,7 +1994,8 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
 - Frame: `push {r4-r11 used, lr}` (`lr` with every frame, so it is free as
   scratch in the body and the epilogue's `pop {..., pc}` returns),
   `vpush` per run of used `d8-d15`, then `sub sp` for slots and outgoing
-  arguments, 8-byte aligned; shrink-wrapped like the other targets, with
+  arguments, 8-byte aligned (a frame of only pushed registers pushes one
+  more unused `r4-r11` instead of `sub sp`); shrink-wrapped like the other targets, with
   CFI per saved register (DWARF `r0-r15` 0-15, `d0-d15` 256-271). Slots of
   up to 8 bytes (spill slots, scalars) are placed nearest `sp`. An offset
   beyond an instruction's immediate is built in a temporary: an integer

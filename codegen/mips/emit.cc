@@ -181,6 +181,7 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
     ri.allocatable.set(r);
   ri.scratch[RC_FP][0] = F0 + (n64 ? 22 : 16);
   ri.scratch[RC_FP][1] = F0 + (n64 ? 23 : 18);
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
 }
 
 // MIPS32r2 and MIPS64r2: rotates, byte swaps within halfwords, sign
