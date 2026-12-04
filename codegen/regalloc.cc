@@ -487,6 +487,10 @@ void regalloc(MFunc& f, Target& T) {
   u32 freeUntil[NPHYS];
   double cost[NPHYS];
   for (bool again = true; again;) {
+    RegSet inOrd[RC_COUNT];
+    for (u32 c = 0; c < RC_COUNT; c++)
+      for (u32 r : ord((u8)c))
+        inOrd[c].set(r);
     assign.fill(-1);
     spill.fill(-1);
     f.slots.resize(slots0);
@@ -537,12 +541,13 @@ void regalloc(MFunc& f, Target& T) {
         if (p < freeUntil[r])
           freeUntil[r] = p;
       }
-      // a register free for the whole interval, a copy partner's first
+      // a register free for the whole interval, a copy partner's first; a
+      // physical partner only from the order of this pass (freeUntil is set)
       i32 pick = -1;
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && pick < 0; h++) {
         u32 p = hints[h];
-        i32 r = isVreg(p) ? assign[p - VREG0] : alloc(p) ? (i32)p
-                                                         : -1;
+        i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                : -1;
         if (r >= 0 && ri.cls[r] == c && freeUntil[r] > end && allowed(x, (u32)r))
           pick = r;
       }

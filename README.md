@@ -153,7 +153,7 @@ Working end to end on all targets:
   address arithmetic that selection folded into load and store offsets.
   A class that needs no spill code allocates its scratch registers too
   (`RegInfo::scratchFree`, per register; the scan runs again with them
-  reserved when a value of the class spills), caller saved ones before
+  reserved when a value of the class spills, copy hints included), caller saved ones before
   the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
