@@ -276,7 +276,10 @@ Working end to end on all targets:
   (`tests/bench/*k.c`, MIPS hazard `nop`s included).
 - 32-bit targets: `i64`/`u64` become word pairs in a target-independent
   legalization pass (carry chains, branchless 64-bit shifts and rotates, pair compares,
-  loads and stores in target byte order). Division and 64-bit int/float
+  loads and stores in target byte order). An addition's carry compares
+  the low sum with the second operand's low half (`lo < y.lo`, unless
+  that is a constant), so the first, often a loop-carried sum, dies at
+  the add and needs no copy. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - 16-bit targets (AVR): the word (`IT_W`, `isize`, pointers) has 16 bits

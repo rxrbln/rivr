@@ -333,7 +333,8 @@ struct Legalizer {
     case Op::Sub: {
       Pair x = P(a), y = P(b);
       Inst* lo = h(i->op, x.lo, y.lo);
-      Inst* carry = i->op == Op::Add ? w(Op::LtU, lo, x.lo) : w(Op::LtU, x.lo, y.lo);
+      // the carry against a variable y: x, often the loop-carried sum, dies at the add
+      Inst* carry = i->op == Op::Add ? w(Op::LtU, lo, y.lo->op == Op::Const ? x.lo : y.lo) : w(Op::LtU, x.lo, y.lo);
       setPair(i, lo, h(i->op, h(i->op, x.hi, y.hi), toH(carry, false)));
       return nullptr;
     }
