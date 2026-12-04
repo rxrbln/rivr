@@ -1,0 +1,18 @@
+// exit: 22
+// -ffp-contract=off: products and sums rounded as written, no fused
+// multiply-add
+// ir-flags: -ffp-contract=off
+// ir-not: fma
+// ir: fmul
+[4]f64 v;
+
+fn f64 madd(f64 a, f64 b, f64 c) {
+    a * b + c
+}
+
+fn i64 main() {
+    v[1] = 3.0;
+    v[2] = 5.0;
+    v[3] = 7.0;
+    madd(v[1], v[2], v[3]) as i64
+}

@@ -152,6 +152,7 @@ const OpInfo info[] = {
     {"vfmul.vf", F_V, 0x57, 5, 0x24},
     {"vfdiv.vf", F_V, 0x57, 5, 0x20},
     {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
+    {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
     {"vmv.v.x", F_VU, 0x57, 4, 0x17},
     {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
     {"vmv1r.v", F_V, 0x57, 3, 0x27},
@@ -304,7 +305,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.segUsed = true;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
   }
   // vector rotates
   if (all || name == "zvbb") {
@@ -434,7 +435,8 @@ MInst RISCV::spillStore(u32 reg, u32 slot) {
 }
 
 bool RISCV::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV)
+  // vmv<n>r.v: whole register groups
+  if (m.op != P_MV && m.op != P_FMV && m.op != VMV1R_V)
     return false;
   d = m.r[0];
   s = m.r[1];
@@ -762,8 +764,14 @@ struct RvEmitter : Emitter {
       u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
       u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
       // vmerge selects by v0 (vm 0); vmv.v.i has no vs2
-      u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31;
-      b32((u32)in.f7 << 26 | hi | vm | vs2 << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
+      u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
+      // vfmacc, vfnmsac, vfmsac, vfnmacc
+      if (m.op == VFMACC_VV) {
+        static const u32 form[4] = {0, 3, 2, 1};
+        vs2 = m.r[3] & 31;
+        f6 += form[m.imm & 3];
+      }
+      b32(f6 << 26 | hi | vm | vs2 << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
       break;
     }
     case F_VM: b32((u32)in.f7 << 26 | 1u << 25 | (m.r[1] & 31) << 20 | (u32)in.rs2 << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57); break;
@@ -826,11 +834,13 @@ struct RvEmitter : Emitter {
     case F_JAL: b32(encJ(m.r[0], m.imm)); break;
     case F_JALR: b32(encI(0x67, 0, m.r[0], m.r[1], m.imm)); break;
     case F_SYS: b32(0x00000073); break;
-    // rd, rs1, rs2, rs3 with the dynamic rounding mode
-    case F_R4:
-      b32(in.opc | (m.r[0] & 31) << 7 | 7u << 12 | (m.r[1] & 31) << 15 | (m.r[2] & 31) << 20 | ((u32)m.imm & 3) << 25 |
-          (m.r[3] & 31) << 27);
+    // rd, rs1, rs2, rs3 with the dynamic rounding mode; fmsub, fnmsub, fnmadd
+    case F_R4: {
+      static const u32 form[4] = {0, 2, 1, 3};
+      b32((in.opc | form[m.imm >> 4 & 3] << 2) | (m.r[0] & 31) << 7 | 7u << 12 | (m.r[1] & 31) << 15 | (m.r[2] & 31) << 20 |
+          ((u32)m.imm & 3) << 25 | (m.r[3] & 31) << 27);
       break;
+    }
     case F_FP: {
       u32 fmt = (u32)m.imm & 3, rs2 = 0;
       switch (m.op) {

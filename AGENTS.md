@@ -59,6 +59,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   (`comp/expand.cc`) replaces what a target lacks (rotates, byte swaps,
   misaligned accesses, multiplication, division; 64-bit integers on 32-bit
   targets through legalization). No per-backend workarounds.
+- Floating-point contraction is on by default, as GCC's for GNU C
+  (`-ffp-contract=fast`, from `-O2` on): `a * b + c` and its negated forms
+  become fused multiply-adds where the target has them (scalars and vector
+  lanes); `-ffp-contract=off` turns it off. Tests that compare bits with
+  code compiled without contraction pass `-ffp-contract=off`.
 - A byte swap is a swap instruction. Byte-reversed loads and stores are
   only an optional fusion that a backend detects (PowerPC `lwbrx`), never
   dedicated swapped load/store IR ops.

@@ -30,6 +30,8 @@ static void usage() {
           "                that copy code, -O2 (-O) all, -O3 larger budgets, prefetching\n"
           "  -Os           -O2 for small code (-Oz too): little inlining, no vectorizing,\n"
           "                unrolling, rotation, path duplication or alignment padding\n"
+          "  -ffp-contract=off|fast  fused multiply-adds from a * b + c and its\n"
+          "                negated forms on targets with them, from -O2 on (default fast)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -168,7 +170,9 @@ int main(int argc, char** argv) {
     } else if (a == "-Os" || a == "-Oz") {
       opt.optLevel = 2;
       opt.optSize = true;
-    } else if (diagOption(a))
+    } else if (a == "-ffp-contract=fast" || a == "-ffp-contract=off")
+      opt.contract = a == "-ffp-contract=fast";
+    else if (diagOption(a))
       continue;
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')
       mopts.push(argv[i] + 2);

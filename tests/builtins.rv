@@ -3,7 +3,9 @@
 // ((1 + 2^-30)(1 - 2^-30) - 1 is -2^-60, separately rounded 0); min and
 // max are a < b ? a : b and a > b ? a : b. The bits equal C's (libm's
 // sqrt and fma are correctly rounded); NaNs count as one, their sign and
-// payload differ between units (IEEE leaves them open)
+// payload differ between units (IEEE leaves them open); without contraction,
+// which would fuse the separately rounded product
+// flags: -ffp-contract=off
 import lib.testing;
 
 fn u64 b64(f64 x) {

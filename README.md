@@ -132,8 +132,11 @@ Working end to end on all targets:
   removes most phi and calling-convention moves. Intervals are not split.
   When registers run out, the cheapest choice is spilled, with uses
   weighted by loop depth (natural loops of the retreating edges). Spilled
-  values go through reserved per-class scratch registers, and a copy to
-  or from a spilled value becomes one load or store. A value whose only
+  values go through reserved per-class scratch registers (an instruction
+  with more spilled uses of a class, a fused multiply-add, borrows another
+  register of the class, saved around it in an emergency slot as LLVM's
+  RegScavenger does), and a copy to or from a spilled value becomes one
+  load or store. A value whose only
   definition is a single-instruction constant load (on AArch64 and RISC-V
   64 also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
@@ -276,6 +279,35 @@ Working end to end on all targets:
   IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
   sequential streams; Mowry's distance from the memory latency and the
   iteration time needs the latency measured on the machine first.
+- Floating-point contraction (`-O2` on; GCC's default `-ffp-contract=fast`
+  for GNU C, its `convert_mult_to_fma` in the `widening_mul` pass, which
+  GCC runs from `-O2` on; `-ffp-contract=off` disables it, `on` is not
+  supported), last in the optimizer: an add or subtract of a float type
+  with the target's fused multiply-add (feature `fma`, `VC_FMA` for vector
+  lanes) whose operand is a product used only there and in its block (also
+  through a negation) becomes one `FMA`; `a * b - c`, `c - a * b` and
+  `-(a * b) - c` get negated operands (an `FNeg`, or a negated constant).
+  A product with other uses stays rounded, so all its uses see one value;
+  where both operands qualify, the first one fuses, as in GCC. Selection
+  folds an `FNeg` that only an `FMA` of its block uses into the target's
+  form (`ISel::fmaNegs`): AArch64 `fmsub`, `fnmadd`, `fnmsub`, NEON
+  `fmla`/`fmls`, SVE `fmla`, `fmls`, `fnmla`, `fnmls`; RISC-V `fmsub`,
+  `fnmsub`, `fnmadd`, V `vfmacc`, `vfnmsac`, `vfmsac`, `vfnmacc`; x86-64
+  FMA3 `vfmadd231`, `vfmsub231`, `vfnmadd231`, `vfnmsub231` (scalar,
+  VEX.256, EVEX.512); PowerPC `fmsub` and VSX `xvmadda`/`xvmsuba` (its
+  `fnmadd` and `fnmsub` negate the rounded sum, which gives other signed
+  zeros: `fneg` and `fmadd` there). 32-bit ARM, IA-64 and AltiVec fuse
+  scalars without the negated forms and no vector lanes yet. With the vector
+  lanes fused too, LINPACK and SciMark give the same bits on every target
+  with FMA (vector loops and their scalar remainders alike).
+  Executed instructions (qemu, `tests/linpack.rv` and `tests/scimark.rv`
+  with contraction against `-ffp-contract=off`, which gives the former
+  code): LINPACK AArch64 -10.0% (`daxpy` unrolled -14.0%, rolled -12.6%),
+  RISC-V -8.7% (-10.7%, -10.9%), with V -6.9% (-10.5%, -5.0%), x86-64
+  with AVX2 -1.5% (rolled -8.5%; unrolled unchanged, its `mulsd` and
+  `addsd` read memory, `vfmadd231sd` takes no memory operand yet), ppc64be
+  -7.9% (-12.2%, -10.5%); SciMark -2.5%, -2.9%, -1.8%, -2.1%, -1.9%, its
+  FFT -8.3%, -5.2%, -5.2%, -7.7%, -5.0%.
 - Sinking out of loops (`-O1`, before block placement): a pure value
   of a loop (no load, division or vector) that only code after the loop
   uses moves to the latest block dominating its uses where that lies in
@@ -3881,11 +3913,12 @@ Cortex-A720 and K3 rows below are from `i32` builds on both sides.
 `tests/linpack.rv` solves the
 original 100 x 100 system (`lda` 200) rolled, unrolled and transposed;
 the bits of every result equal those of netlib's code compiled with
-`-ffp-contract=off` on all six targets. `kernels.sh linpack` times the
-solve (`dgefa` and `dgesl`, MFLOPS) on 100 x 100 and 500 x 500 against
-the original functions (`tests/bench/linpackk.c`); gcc may contract into
-fused multiply-adds (its default on AArch64), rivr rounds every
-operation as written:
+`-ffp-contract=off` on all six targets (the test passes it).
+`kernels.sh linpack` times the solve (`dgefa` and `dgesl`, MFLOPS) on
+100 x 100 and 500 x 500 against the original functions
+(`tests/bench/linpackk.c`); gcc may contract into fused multiply-adds
+(its default on AArch64); rivr, measured before its own contraction,
+rounded every operation as written in these rows:
 
 | MFLOPS | 100 | 100 unrolled | 500 | 500 unrolled |
 |--------|----:|-------------:|----:|-------------:|
@@ -3913,7 +3946,7 @@ sign-extended 32-bit value; arguments the convention extends count as
 extended), and x86 copies the dying operand of a commutative `addsd` or
 `mulsd` into its destination. The unrolled loops step by 4 and keep the
 extension (they could wrap); on the Cortex-A720 they lose to gcc's
-`fmadd`.
+`fmadd` (rivr has contracted since, see the optimizer).
 
 ### SciMark 2.0
 
@@ -3935,7 +3968,8 @@ Ryzen, the same bits): `tests/math.rv` checks them bit for
 bit against fdlibm on every target, and a million random arguments of all
 magnitudes matched fdlibm exactly (glibc within 1 ulp). `tests/scimark.rv`
 runs the default problems: its bits equal those of SciMark's C code
-(compiled without contraction, with fdlibm's `sin`) on all six targets.
+(compiled without contraction, with fdlibm's `sin`; the test passes
+`-ffp-contract=off`) on all six targets.
 `kernels.sh scimark` times the five kernels against SciMark's C files
 (`tests/bench/scimark`, sizes and indices `ptrdiff_t`, renamed per build
 by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
@@ -4174,7 +4208,7 @@ AVX2 and AVX-512 builds against `-O3 -march=native`:
 | LINPACK 500 / 100 unrolled, native | 9418 / 8436 | 26605 / 21093 (gcc) | 0.35 / 0.40 | the manually unrolled `daxpy`/`ddot` loops stay scalar: no SLP vectorizer | rivr's rolled loops reach 20.5k and 17k (an estimate of SLP's reach, 0.81-0.86x of gcc) (F30) |
 | image sobel, SSE2 | 763 | 2048 (clang) | 0.37 | not vectorized: register pressure (`feasible`); the budget is 8 vector registers and vector values cannot spill (12 or 14 stops in the allocator) | AVX2 with a budget of 12: 0.905 cycles per pixel, 7.8x (F24) |
 | UTF-8 ascii / valid ASCII, native | 76179 / 73236 | 201272 / 199543 (gcc) | 0.38 / 0.37 | the early-exit vector loop checks every 64-byte load for a page crossing and runs the last 63 bytes of each page as scalar steps (rivr starts at byte 1, so every load is misaligned; alignment alone does not matter) | the loop without the check: 0.0803 to 0.0370 cycles per byte, 2.17x, gcc 0.0363 (gcc peels to an aligned load) (F31) |
-| SciMark SOR, native | 1992 | 4663 (clang) | 0.43 | as in the scalar row (store-to-load forwarding); gcc and clang contract into FMA | scalar replacement by source: 16.57 to 8.42 cycles per element with AVX-512, gcc -O3 with FMA 7.08 (F1; FMA contraction is a language decision) |
+| SciMark SOR, native | 1992 | 4663 (clang) | 0.43 | as in the scalar row (store-to-load forwarding); gcc and clang contract into FMA | scalar replacement by source: 16.57 to 8.42 cycles per element with AVX-512, gcc -O3 with FMA 7.08 (F1; rivr contracts by default since, measured before) |
 | image planar-y, SSE2 | 7205 | 15482 (clang) | 0.47 | splats of 77 and 150 rebuilt at every use (8-register budget), `pxor` zero per load, half vectors (`movsd`), narrowing by `psllw`/`psraw`/`packsswb` | budget 10: 0.741 to 0.505; full width with `punpck`, `packuswb` and hoisted splats: 0.344 cycles per pixel, clang's speed (F24, F26, F32) |
 | Adler-32 sums, SSE2 | 2778 | 5548 (clang) | 0.50 | not vectorized: no `i32` lane multiply in SSE2 (`pmulld` is SSE4.1) | `--target-ext sse4.1`: 2.08 to 0.725 cycles per byte (gcc -O2 1.14) (F27) |
 | image rgba-y, SSE2 | 1810 | 3342 (clang) | 0.54 | not vectorized: the RGBA group as `i32` lanes needs an `i32` multiply | `pmaddwd` on `(r, b)`/`(g, a)` pairs by hand: 0.514 cycles per pixel, 3.1x of clang (F26, F27) |
@@ -5512,7 +5546,13 @@ fn i64 main() {
   their actual type. An integer literal in float context becomes a float if
   it is exactly representable. There are no implicit conversions: `as`
   converts between integers and floats (truncating toward zero) and between
-  float widths.
+  float widths. Contraction is on by default, as GCC's `-ffp-contract=fast`
+  for GNU C: from `-O2` on, on targets with a fused multiply-add, `a * b + c`
+  and its negated forms may round once (see the optimizer);
+  `-ffp-contract=off` rounds every operation as written (ISO C's default,
+  musl builds with `-std=c99` and so without it). The tests that compare
+  bits with C code compiled without contraction (LINPACK, SciMark, fdlibm's
+  `sin`/`cos`, the math library's hashes, `builtins`, `pipe`) pass it.
 - **Strings:** string literals have type `*u8` and are NUL-terminated
   read-only data. `std.str` (`tests/lib/std/str.rv`, a draft) adds byte
   strings with a stored length, as C++'s and Lua's, so lengths are O(1)
@@ -5836,3 +5876,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   the checker makes from the generic's tokens)
 - How overlays are written (built-in passes, or user-definable in rivr)
 - How SIMD will be exposed, when that work starts
+- Whether a source file or function can turn contraction off for itself
+  (C's `#pragma STDC FP_CONTRACT OFF`): `-ffp-contract` applies to the
+  whole program, the math library built into a contracting program rounds
+  differently from fdlibm (`make ulp` with AVX2 FMA: every function within
+  its limit, the largest errors the same or smaller except `log2` and
+  `log10`, 0.641 to 0.654 and 0.646 to 0.658 ulp)

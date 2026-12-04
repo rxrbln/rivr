@@ -10,6 +10,7 @@ struct CompileOptions {
   // larger budgets and prefetching
   u32 optLevel = 0;
   bool optSize = false;  // -Os: -O2 without transformations that grow code
+  bool contract = true;  // -ffp-contract=fast (off: false)
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional

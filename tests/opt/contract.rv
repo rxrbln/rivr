@@ -1,0 +1,95 @@
+// exit: 0
+// floating-point contraction (-ffp-contract=fast, from -O2 on): a product
+// whose only use is an add or subtract becomes a fused multiply-add, with
+// negated operands for a * b - c, c - a * b and -(a * b) - c; a product
+// with two uses stays (results of exact products, the same either way)
+// ir-flags: --target-ext v
+// ir: :f64 = fma %0, %1, %2
+// ir: :f32 = fma
+// ir: :vf64 = fma
+// ir: :vf32 = fma
+// ir: :f64 = fmul %0, %1
+
+[64]f64 dx;
+[64]f64 dy;
+[64]f32 sx;
+[64]f32 sy;
+
+fn f64 madd(f64 a, f64 b, f64 c) {
+    a * b + c
+}
+
+fn f64 msub(f64 a, f64 b, f64 c) {
+    a * b - c
+}
+
+fn f64 nmsub(f64 a, f64 b, f64 c) {
+    c - a * b
+}
+
+fn f64 nmadd(f64 a, f64 b, f64 c) {
+    -(a * b) - c
+}
+
+fn f32 maddf(f32 a, f32 b, f32 c) {
+    c + a * b
+}
+
+fn f32 nmaddf(f32 a, f32 b, f32 c) {
+    -(a * b) - c
+}
+
+fn f64 twice(f64 a, f64 b, f64 c) {
+    f64 p = a * b;
+    (p + c) / (p - c)
+}
+
+fn axpy(isize n, f64 a, *f64 x, *f64 y) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = y[i] + a * x[i];
+}
+
+fn forms(isize n, *f64 x, *f64 y) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (x[i] * x[i] - y[i]) - (-(x[i] * 3.0) - y[i]);
+}
+
+fn sqsub(isize n, *f64 x, *f64 y) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = x[i] * x[i] - y[i];
+}
+
+fn axpyf(isize n, f32 a, *f32 x, *f32 y) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = y[i] - a * x[i];
+}
+
+fn i64 main() {
+    for (isize i = 0; i < 64; i += 1) {
+        dx[i] = i as f64;
+        dy[i] = 2.0 * i as f64;
+        sx[i] = i as f32;
+        sy[i] = 1.0;
+    }
+    f64 a = dx[3], b = dx[5], c = dx[7], d = dx[2];
+    f32 af = sx[3], bf = sx[5], cf = sx[7];
+    i64 bad = 0;
+    bad += (madd(a, b, c) != 22.0) as i64;
+    bad += (msub(b, c, a) != 32.0) as i64;
+    bad += (nmsub(c, a, b) != -16.0) as i64;
+    bad += (nmadd(d, c, b) != -19.0) as i64;
+    bad += (maddf(af, bf, cf) != 22.0) as i64;
+    bad += (nmaddf(bf, cf, af) != -38.0) as i64;
+    bad += (twice(a, d, d) != 2.0) as i64;
+    axpy(61, a, &dx[0], &dy[0]);
+    forms(61, &dx[0], &dy[0]);
+    sqsub(61, &dx[0], &dy[0]);
+    axpyf(61, bf, &sx[0], &sy[0]);
+    for (isize i = 0; i < 64; i += 1) {
+        f64 x = i as f64;
+        f64 y = if i < 61 { -3.0 * x } else 2.0 * x;
+        f32 s = if i < 61 { 1.0 - 5.0 * i as f32 } else 1.0;
+        bad += (dy[i] != y || sy[i] != s) as i64;
+    }
+    bad
+}

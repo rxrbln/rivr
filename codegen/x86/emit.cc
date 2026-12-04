@@ -726,6 +726,8 @@ bool X86::enableExt(std::string_view name) {
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT;
     vec.caps[2] = vec.caps[3] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT;
+    vec.caps[4] |= VC_FMA;
+    vec.caps[5] |= VC_FMA;
     return true;
   }
   if (name == "avx2") {
@@ -734,6 +736,8 @@ bool X86::enableExt(std::string_view name) {
     ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.caps[3] |= VC_LT;
+    vec.caps[4] |= VC_FMA;
+    vec.caps[5] |= VC_FMA;
     return true;
   }
   if (name == "mmx" || name == "3dnow") {
@@ -1475,11 +1479,15 @@ struct X64Emitter : Emitter {
     case FMIN:
     case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r0, r2, false); break;
     case FSQRT: sx(m, sse(m), 0x51, r0, r1, r1, false); break;
-    // VEX.LIG.66.0F38 B9, W1 for doubles
+    // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF), W1 for
+    // doubles; packed B8 to BE in a vector unit's VEX.256 or EVEX.512
     case VFMADD: {
+      static const u8 form[4] = {0, 4, 2, 6};
       MInst e = m;
-      e.aux = X_VEX | X_V128 | (m.aux ? (u32)X_W : 0u);
-      vx(e, 0x66, 2, 0xB9, r0, r2, m.r[3], false);
+      bool packed = m.aux & (X_VEX | X_EVEX);
+      if (!packed)
+        e.aux = X_VEX | X_V128 | (m.aux & X_W);
+      vx(e, 0x66, 2, (u8)((packed ? 0xB8 : 0xB9) + form[m.imm & 3]), r0, r2, m.r[3], false);
       break;
     }
     case FAND:

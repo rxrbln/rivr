@@ -3,8 +3,8 @@
 // trip counts 0 to 19 of float streams at -O3, where the i860 pipelines
 // them: axpy, scaling, dot products and sums, also on overlapping arrays
 // and with a recurrence through memory, with their results compared bit
-// for bit
-// flags: -O3
+// for bit (without contraction: the same bits on targets without FMA)
+// flags: -O3 -ffp-contract=off
 import lib.testing;
 
 fn axpy(i32 n, f64 a, *f64 x, *f64 y) {

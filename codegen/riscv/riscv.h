@@ -92,7 +92,7 @@ enum Op : u16 {
   FSGNJN,
   FSQRT,
   FSGNJX,  // d, a / d, a, a (fabs)
-  FMADD,   // d, a, b, c: d = a * b + c rounded once (R4)
+  FMADD,   // d, a, b, c: d = a * b + c rounded once (R4); imm >> 4: negated product (1), addend (2)
   FEQ,
   FLT,
   FLE,      // int rd
@@ -179,6 +179,7 @@ enum Op : u16 {
   VFMUL_VF,
   VFDIV_VF,
   VFRDIV_VF,
+  VFMACC_VV,  // d, d, a, b: d += a * b; imm: negated product (1), addend (2)
   VMV_V_X,
   VFMV_V_F,  // d, scalar
   VMV1R_V,   // d, s; imm = registers - 1 (whole group, any vl)
