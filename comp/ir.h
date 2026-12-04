@@ -413,6 +413,7 @@ enum VecCap : u32 {
   VC_LT = 1u << 12,    // signed less-than lane masks
   VC_RED = 1u << 13,   // VRed: reductions of the active lanes
   VC_IOTA = 1u << 14,  // VIota (scalable units)
+  VC_FMA = 1u << 15,   // FMA, fused multiply-add of float lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -441,9 +442,10 @@ struct IRModule {
   Vec<Global> globals;
   u32 mainIdx = 0;
   bool hasMain = false;
-  bool size = false;  // -Os
-  u8 level = 0;       // -O level
-  u32 wordBits = 64;  // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  bool size = false;     // -Os
+  u8 level = 0;          // -O level
+  bool contract = true;  // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
+  u32 wordBits = 64;     // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
   u8 abiExt = 0;  // AbiExt of the target
   // constant products of at most this many signed digits become shifts and

@@ -90,7 +90,7 @@ enum Op : u16 {
   FSQRT,
   FABS,   // rd, rn
   FCSEL,  // rd, rn, rm, imm = type | condition << 4: rd = cond ? rn : rm
-  FMADD,  // rd, rn, rm, ra: rd = ra + rn * rm rounded once
+  FMADD,  // rd, rn, rm, ra: rd = ra + rn * rm rounded once; imm >> 4: negated product (1), addend (2)
   FCMP,   // rn, rm
   FCVT,   // rd, rn; imm = dst type | src type << 4
   SCVTF,
@@ -187,6 +187,8 @@ enum Op : u16 {
   ZSTSEG,
   ZUNPK,  // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
   ZUZP1,  // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
+  VFMLA,  // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
+  ZFMLA,  // d, d, n, m under p0: fmla, fmls, fnmla, fnmls by imm >> 4 as FMADD
   ADRB,
   BRR,  // d = address of block sym / br to n
   P_CALLR,

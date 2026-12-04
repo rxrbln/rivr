@@ -66,7 +66,9 @@ struct Sel : ISel {
     foldsData = true;
   }
 
-  bool sve, sve2;    // SVE instead of NEON, SVE2
+  bool sve, sve2;  // SVE instead of NEON, SVE2
+  // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
+  u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
   bool ffr = false;  // setffr done for the first-faulting loads since the last VLen
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
@@ -128,11 +130,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
       m.nu = 3;
       m.r[3] = rc;
-      m.imm = t;
+      m.imm = t | neg << 4;
       put(m);
       break;
     }
@@ -876,6 +878,16 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Phi: vmove(v(i), tmp(i)); break;
+    // the addend copied into d (coalesced where it dies): fmla d, n, m (SVE under p0)
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      vmove(v(i), rc);
+      MInst m = vm(sve ? ZFMLA : VFMLA, v(i), v(i), ra, fsz | neg << 4);
+      m.nu = 3;
+      m.r[3] = rb;
+      put(m);
+      break;
+    }
     // SVE: destructive under p0, movprfx d, a; op d, p0/m, d, b
     case ::Op::Mul:
     case ::Op::FDiv: {

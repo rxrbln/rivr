@@ -226,19 +226,7 @@ struct Sel : ISel {
       put(sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p));
       break;
     }
-    case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
-      put(mov(v(i), rc));
-      MInst m = mP(VFMADD);
-      m.nd = 1;
-      m.nu = 3;
-      m.r[0] = m.r[1] = v(i);
-      m.r[2] = ra;
-      m.r[3] = rb;
-      m.aux = p;
-      put(m);
-      break;
-    }
+    case ::Op::FMA: fma(i, p); break;
     case ::Op::FNeg: {
       u32 ra = reg(a), mask = fbits(p ? 0x8000000000000000ull : 0x80000000ull);
       put(mov(v(i), ra));
@@ -975,6 +963,25 @@ struct Sel : ISel {
     put(vm(mRRi(PSHUFD, t, r, 0xf5)));
     return t;
   }
+  // d = c; vfmadd231 d, a, b (vfmsub, vfnmadd, vfnmsub by imm); aux: X_W
+  // for doubles, a vector unit's bits
+  u32 fmaNegs(u8 ty) override { return 3; }
+  void fma(Inst* i, u32 aux) {
+    u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+    if (isVecTy(i->ty))
+      vcopy(v(i), rc);
+    else
+      put(mov(v(i), rc));
+    MInst m = mP(VFMADD);
+    m.nd = 1;
+    m.nu = 3;
+    m.r[0] = m.r[1] = v(i);
+    m.r[2] = ra;
+    m.r[3] = rb;
+    m.aux = aux;
+    m.imm = neg;
+    put(m);
+  }
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
     if (!vex() && !evex()) {
       vcopy(m.r[0], m.r[1]);
@@ -1238,6 +1245,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Phi: vcopy(v(i), tmp(i)); break;
+    case ::Op::FMA: fma(i, vaux() | (f64 ? (u32)X_W : 0u)); break;
     // vl = min(rem, lanes), k1 = bzhi(-1, vl)
     case ::Op::VLen: {
       u32 rem = reg(a), vl = v(i), ones = newV(), m = newV();

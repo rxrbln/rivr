@@ -581,6 +581,7 @@ void regalloc(MFunc& f, Target& T) {
     return ld;
   };
   auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
+  Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
   for (MBlock& mb : f.blocks) {
     Vec<MInst> out;
     out.reserve(mb.insts.n);
@@ -645,6 +646,34 @@ void regalloc(MFunc& f, Target& T) {
         }
       }
       const MInst orig = m;
+      // more spilled uses of a class than scratch registers (fused multiply-
+      // adds): another register of the class, saved around the instruction
+      // in an emergency slot (LLVM's RegScavenger)
+      u32 nb = 0, borrowed[4];
+      auto busy = [&](u32 p) {
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+          if (loc(orig.r[j]) == p)
+            return true;
+        for (u32 q = 0; q < nb; q++)
+          if (borrowed[q] == p)
+            return true;
+        return p == ri.scratch[ri.cls[p]][0] || p == ri.scratch[ri.cls[p]][1];
+      };
+      auto borrow = [&](u8 c) {
+        for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
+          if (!busy(p)) {
+            while (emergency.n <= nb)
+              emergency.push(-1);
+            if (emergency[nb] < 0 || f.slots[(u32)emergency[nb]].size < T.spillSize(c)) {
+              u32 sz = T.spillSize(c);
+              f.slots.push(MSlot{sz, sz, 0});
+              emergency[nb] = (i32)f.slots.n - 1;
+            }
+            out.push(T.spillStore(p, (u32)emergency[nb]));
+            return borrowed[nb++] = p;
+          }
+        fatal("internal: too many spilled operands");
+      };
       for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
         u32 r = m.r[j];
         if (!isVreg(r))
@@ -655,9 +684,7 @@ void regalloc(MFunc& f, Target& T) {
           continue;
         }
         u8 c = f.vclass[x];
-        if (k[c] >= 2)
-          fatal("internal: too many spilled operands");
-        u32 s = ri.scratch[c][k[c]++];
+        u32 s = k[c] < 2 ? ri.scratch[c][k[c]++] : borrow(c);
         out.push(reload(s, r, m));
         m.r[j] = s;
       }
@@ -709,6 +736,8 @@ void regalloc(MFunc& f, Target& T) {
         st.site = m.site;
         out.push(st);
       }
+      for (u32 q = 0; q < nb; q++)
+        out.push(T.spillLoad(borrowed[q], (u32)emergency[q]));
     }
     mb.insts = std::move(out);
   }

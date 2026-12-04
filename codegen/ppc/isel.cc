@@ -78,6 +78,8 @@ struct Sel : ISel {
     vec = w32 ? vecForms + NVSXF : vecForms;
     nvec = w32 ? NVEC - NVSXF : NVEC - NVMXF;
   }
+  // fmsub, xvmsuba (fnmadd and fnmsub negate the rounded result: other signed zeros)
+  u32 fmaNegs(u8 ty) override { return 2; }
 
   i32 cvtSlot = -1;  // stack slot for moves between register files without fmove
 
@@ -398,11 +400,12 @@ struct Sel : ISel {
     case ::Op::FAbs: put(mI(FABS, v(i), reg(a), 0)); break;
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
     case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
       m.nu = 3;
       m.r[3] = rc;
       m.imm = single;
+      m.aux = neg >> 1;
       put(m);
       break;
     }
@@ -655,6 +658,18 @@ struct Sel : ISel {
         c = (bits - c) & (bits - 1);
       u32 ra = reg(a), cv = vcount(k, c);
       put(mR(op, v(i), ra, cv));
+      break;
+    }
+    // VSX: the addend copied into d, xvmadda d, a, b (xvmsuba)
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      put(mR(VOR, v(i), rc, rc));
+      MInst m = mR(XVMADDA, v(i), v(i), ra);
+      m.nu = 3;
+      m.r[3] = rb;
+      m.imm = i->ty == IT_VF64;
+      m.aux = neg >> 1;
+      put(m);
       break;
     }
     // AltiVec: a * b + -0, a ^ -0

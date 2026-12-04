@@ -153,6 +153,7 @@ static const char* names[] = {
     "xvnegdp",
     "xscvdpspn",
     "xscvspdpn",
+    "xvmadda",
     "xxspltw",
     "xxpermdi",
     "mtvsrwz",
@@ -250,7 +251,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
     vec.regs = 16;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
   }
 }
 
@@ -456,6 +457,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case VADDFP:
   case VSUBFP:
   case VMADDFP:
+  case XVMADDA:
     s.cls = OC_VFP;
     break;
   default:
@@ -507,7 +509,8 @@ bool PPC::enableExt(std::string_view name) {
 }
 
 bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV && m.op != P_FMV)
+  // vector moves: vor of a register with itself
+  if (!(m.op == P_MV || m.op == P_FMV || (m.op == VOR && m.r[1] == m.r[2])))
     return false;
   d = m.r[0];
   s = m.r[1];
@@ -812,7 +815,7 @@ struct PpcEmitter : Emitter {
     case FABS: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 264u << 1); break;
     // frD = frA * frC + frB
     case FMADD:
-      b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | 29u << 1);
+      b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | (29u - m.aux) << 1);
       break;
     case FRSP: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 12u << 1); break;
     case FCMPU: b32(63u << 26 | (d & 31) << 16 | (a & 31) << 11); break;  // cr0
@@ -920,6 +923,12 @@ struct PpcEmitter : Emitter {
     case XVMULDP:
     case XVDIVDP: {
       u32 t = vsr(d), xa = vsr(a), xb = vsr(b), xo = 64 + 8 * (m.op - XVADDSP);
+      b32(60u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | xo << 3 | (xa >> 5) << 2 | (xb >> 5) << 1 | t >> 5);
+      break;
+    }
+    // xvmaddasp 65, xvmsubasp 81, xvmaddadp 97, xvmsubadp 113: XT = XA * XB +- XT
+    case XVMADDA: {
+      u32 t = vsr(d), xa = vsr(m.r[2]), xb = vsr(m.r[3]), xo = 65 + 32 * (u32)m.imm + 16 * m.aux;
       b32(60u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | xo << 3 | (xa >> 5) << 2 | (xb >> 5) << 1 | t >> 5);
       break;
     }

@@ -21,11 +21,13 @@ struct ISel {
 
   // folded[] codes: 1 a condition its branch or selects compute, 2 an
   // extension its operand's 32-bit form computes, 3 a load its user reads
-  // from memory, 4 a load or operation its store updates memory with
+  // from memory, 4 a load or operation its store updates memory with, 5 a
+  // negation its fused multiply-add takes
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
-              F_RMW = 4 };
+              F_RMW = 4,
+              F_NEG = 5 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -537,6 +539,30 @@ struct ISel {
     }
   }
 
+  // the negations FMA of type ty takes in one instruction (fmsub, fnmadd,
+  // fnmsub): bit 0 of the product, bit 1 of the addend
+  virtual u32 fmaNegs(u8 ty) { return 0; }
+  void fmaOperands(Block* b) {
+    if (!M.level)
+      return;
+    for (Inst* i : b->insts) {
+      u32 n = i->dead || i->op != Op::FMA ? 0 : fmaNegs(i->ty);
+      for (u32 k = 0; n && k < 3; k++) {
+        Inst* a = i->args[k];
+        if (a->op == Op::FNeg && a->bb == b && realUsers(a) == 1 && (n >> (k / 2) & 1))
+          folded[a->id] = F_NEG;
+      }
+    }
+  }
+  // operand k of FMA i, without a negation it takes (flipped in neg)
+  Inst* fmaArg(Inst* i, u32 k, u32& neg) {
+    Inst* a = i->args[k];
+    if (folded[a->id] != F_NEG)
+      return a;
+    neg ^= k / 2 + 1;
+    return a->args[0];
+  }
+
   virtual void entry() = 0;                   // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;  // dst = value of a
   virtual void inst(Inst* i) = 0;             // includes terminators
@@ -702,6 +728,7 @@ struct ISel {
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Select && foldable(i->args[0], b))
           folded[i->args[0]->id] = 1;
+      fmaOperands(b);
       memOperands(b);
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];

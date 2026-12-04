@@ -82,7 +82,7 @@ enum Op : u16 {
   FRSP,  // d, a
   FSQRT,
   FABS,   // d, a; FSQRT imm = 1 for single (POWER)
-  FMADD,  // d, a, b, c: d = a * b + c rounded once; imm = single
+  FMADD,  // d, a, b, c: d = a * b + c rounded once; imm = single, aux 1: a * b - c (fmsub)
   FCMPU,  // a, b into cr0
   FCFID,
   FCTIDZ,  // d, a in FPRs; imm = single | unsigned << 1
@@ -171,6 +171,7 @@ enum Op : u16 {
   XVNEGDP,
   XSCVDPSPN,
   XSCVSPDPN,  // d, b
+  XVMADDA,    // d, d, a, b: d = a * b + d; imm: doubles, aux 1: a * b - d (xvmsuba)
   XXSPLTW,
   XXPERMDI,  // d, b, imm / d, a, b, imm = dm
   MTVSRWZ,   // vector d from general a, the word in element 1

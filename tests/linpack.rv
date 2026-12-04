@@ -1,4 +1,4 @@
-// flags: tests/lib/linpack.rv
+// flags: tests/lib/linpack.rv -ffp-contract=off
 // LINPACK's 100 x 100 system (lda 200), rolled and unrolled, and the
 // transposed one: b holds the row sums, so the first solution is all
 // ones (an error of 0), the transposed one is not. The

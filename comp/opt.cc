@@ -5134,6 +5134,71 @@ struct Opt {
     return at;
   }
 
+  // Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
+  // a product whose only use is an add or subtract of its block (also through
+  // a negation) becomes one fused multiply-add, negated operands FNegs the
+  // backends fold into fmsub, fnmadd and fnmsub
+  bool fusable(u8 ty) {
+    if (ty == IT_F32 || ty == IT_F64)
+      return M.features & FT_FMA;
+    return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
+  }
+  static bool single(Inst* x, Block* b) {
+    u32 n = 0;
+    for (Inst* u : x->users)
+      n += u->op != Op::DbgValue;
+    return n == 1 && x->bb == b;
+  }
+  // x as a product of i's block used only by i, neg when negated
+  Inst* product(Inst* x, Block* b, bool& neg) {
+    neg = x->op == Op::FNeg;
+    if (neg && single(x, b))
+      x = x->args[0];
+    return x->op == Op::FMul && single(x, b) ? x : nullptr;
+  }
+  // -x before instruction k of b
+  Inst* negate(Inst* x, Block* b, u32& k) {
+    if (x->op == Op::FNeg)
+      return x->args[0];
+    if (isC(x))
+      return constBefore(b->insts[k++], x->imm ^ (i64)(1ull << (floatBits(x->ty) - 1)), x->ty);
+    Inst* n = insertAt(b, k, Op::FNeg, x->ty, b->insts[k]->loc);
+    addArg(n, x);
+    k++;
+    return n;
+  }
+  void contract() {
+    for (Block* b : f->blocks)
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (i->dead || (i->op != Op::FAdd && i->op != Op::FSub) || !fusable(i->ty))
+          continue;
+        bool sub = i->op == Op::FSub, neg;
+        for (u32 j = 0; j < 2; j++) {
+          Inst* m = product(i->args[j], b, neg);
+          if (!m)
+            continue;
+          Inst *x = m->args[0], *y = m->args[1], *c = i->args[1 - j];
+          if (neg != (sub && j == 1)) {
+            if (isC(y) || y->op == Op::FNeg)
+              std::swap(x, y);
+            x = negate(x, b, k);
+          }
+          if (sub && j == 0)
+            c = negate(c, b, k);
+          for (Inst* a : i->args)
+            removeUser(a, i);
+          i->args.clear();
+          i->op = Op::FMA;
+          addArg(i, x);
+          addArg(i, y);
+          addArg(i, c);
+          changed = true;
+          break;
+        }
+      }
+  }
+
   // -Os and -O1 leave out what copies code for speed: vector loops (with their
   // scalar remainders), unrolling that grows, rotation, DFA path copies
   void run() {
@@ -5176,6 +5241,11 @@ struct Opt {
     }
     if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
       irCleanup(f);
+    // as GCC, from -O2 on (its widening_mul pass)
+    if (M.contract && M.level >= 2) {
+      contract();
+      irCleanup(f);
+    }
     splitCritical();
     irCleanup(f);
   }

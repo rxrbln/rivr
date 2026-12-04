@@ -105,6 +105,7 @@ struct Sel : ISel {
   }
 
   u32 exts;  // Ext bits
+  u32 fmaNegs(u8 ty) override { return 3; }
   bool zba() const { return exts & EXT_ZBA; }
   bool zbb() const { return exts & EXT_ZBB; }
   bool zbs() const { return exts & EXT_ZBS; }
@@ -213,11 +214,11 @@ struct Sel : ISel {
     }
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), fmt)); break;
     case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
       m.nu = 3;
       m.r[3] = rc;
-      m.imm = fmt;
+      m.imm = fmt | neg << 4;
       put(m);
       break;
     }
@@ -817,6 +818,17 @@ struct Sel : ISel {
     }
     // the whole register group, whatever vl is
     case ::Op::Phi: put(mI(VMV1R_V, v(i), tmp(i), (1 << lmul) - 1)); break;
+    // the addend copied into d: vfmacc d, a, b (or a negated form)
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      put(mI(VMV1R_V, v(i), rc, (1 << lmul) - 1));
+      MInst m = mR(VFMACC_VV, v(i), v(i), ra);
+      m.nu = 3;
+      m.r[3] = rb;
+      m.imm = neg;
+      put(m);
+      break;
+    }
     case ::Op::VStore: {
       if (i->imm >= 2) {
         segStore(i);
