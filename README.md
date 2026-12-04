@@ -5435,7 +5435,7 @@ fn i64 main() {
     into the object itself (fixed up on every swap) or cost a branch per
     access, and what they save, an allocation per short string, is the
     job of a heap allocator with size classes (`alloc` maps pages for
-    each block so far). Out of memory ends the process (exit code 1).
+    each block so far). Out of memory throws (`std.str: out of memory`).
   - Language gaps: no constructor expressions and no member calls on
     temporaries (`Str v("x"); s.append(v);`, `Str t = s.view();` first);
     no overloading (constructors only by argument count, so `append`,

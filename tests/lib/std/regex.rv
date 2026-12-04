@@ -4,11 +4,6 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn no_memory() {
-    write(2, "std.regex: out of memory\n", 25);
-    exit(1);
-}
-
 // a growable array from alloc, doubling
 struct Buf<T> {
     *T p;
@@ -23,7 +18,7 @@ struct Buf<T> {
             isize c = max(cap * 2, 16);
             *T q = alloc((c * sizeof(T)) as i64) as *T;
             if (q == null)
-                no_memory();
+                throw "std.regex: out of memory";
             mem_move(q as *u8, p as *u8, n * sizeof(T));
             free(p as *u8);
             p = q;
@@ -400,7 +395,7 @@ pub struct Regex {
         isize size = 2 * n + 2 * n * nslots + n + 3 * (2 * n + 1) + 2 * nslots;
         mem = alloc((size * sizeof(isize)) as i64) as *isize;
         if (mem == null)
-            no_memory();
+            throw "std.regex: out of memory";
         cur.pc = mem;
         next.pc = &cur.pc[n];
         cur.caps = &next.pc[n];

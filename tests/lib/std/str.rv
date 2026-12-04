@@ -277,11 +277,6 @@ pub struct Split {
     }
 }
 
-fn no_memory() {
-    write(2, "std.str: out of memory\n", 23);
-    exit(1);
-}
-
 // an owned, growable byte string: n bytes in a buffer of cap + 1 from
 // alloc, always followed by a 0, so c() is a C string without a copy;
 // zero bytes inside count to the length. Growth doubles (amortized
@@ -328,7 +323,7 @@ pub struct String {
         isize c = max(max(n + k, cap * 2), 15);
         *u8 q = alloc((c + 1) as i64);
         if (q == null)
-            no_memory();
+            throw "std.str: out of memory";
         mem_move(q, p, n);
         *u8 old = if cap > 0 { p } else null;
         p = q;
