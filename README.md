@@ -5726,7 +5726,11 @@ fn i64 main() {
   An `else` binds to the nearest `if`.
 - **Operators:** Rust-like precedence. Comparisons cannot be chained,
   `&&` and `||` short-circuit, and `as` is an explicit cast.
-- **Integer arithmetic:** wraps at the width of its type.
+- **Integer arithmetic:** wraps at the width of its type. A negative
+  literal for an unsigned type is an error (`u64 x = -1;`); written with
+  `as` it is the wrapped value, folded at compile time. All ones are
+  `~0` (STYLE.md's preferred form) or `-1 as u64`, a high bit `1 << 63`, a low mask `(1 << n) - 1`
+  (rather than long hexadecimal literals).
 - **Rotates:** `x <<< n` and `x >>> n` rotate left and right at the width of
   `x`'s type, also as `<<<=` and `>>>=`, with shift precedence. The count
   may be any integer and is taken modulo the width, so negative counts

@@ -84,7 +84,7 @@ fn main() {
     i8 m8 = -128;
     printf("%d\n", abs(m8) as i64 + abs(-5) * 1000 + abs(i64_min()) % 1000000);
     printf("%d\n", min(3, -7) + max(3, -7) * 100 + min(200 as u8, 100 as u8) as i64 * 10000);
-    u64 ua = 0xffffffffffffffff;
+    u64 ua = ~0;
     printf("%d\n", (min(ua, 5) + max(ua, 5)) as i64);
     i32 n32 = -2147483647 - 1;
     printf("%d\n", abs(n32) as i64 + min(n32, 0) as i64 + max(-1, n32) as i64);

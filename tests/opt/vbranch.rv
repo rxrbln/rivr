@@ -131,7 +131,7 @@ fn u32 cor(*u16 a, isize n) {
 // an and on some paths: the lanes without an update keep all ones, the
 // initial value's high bits stay where nothing updates (empty loops too)
 fn u32 cand(*u16 a, isize n) {
-    u32 m = 0xffffffff;
+    u32 m = ~0;
     for (isize i = 0; i < n; i += 1) {
         u16 x = a[i];
         if (x & 7 == 5)
@@ -350,7 +350,7 @@ fn i64 main() {
         }
         if (kc(&a32[0], t, n) != s || kr(&u16a[0], n) != o)
             bad += 1;
-        u32 am = 0xffffffff;
+        u32 am = ~0;
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             u16 x = u16a[i];

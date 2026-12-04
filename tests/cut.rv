@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 // "to the end of the line" as a range's end
-const u64 END = 0xffffffffffffffff;
+const u64 END = ~0;
 
 // positions lo to hi, from 1
 struct Range {

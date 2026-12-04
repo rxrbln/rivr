@@ -94,6 +94,14 @@ The layout of rivr source, as the standard library (`tests/lib/std.rv`,
 
 - A struct lists its fields first, then constructors, the destructor and
   the member functions.
+- Constants are written in their shortest readable form: all ones as
+  `~0` (the width from the context), a single bit as `1 << 63`, a mask of
+  the low bits as `(1 << n) - 1`, rather than long hexadecimal literals
+  (`0xffffffffffffffff`); `-1 as u64` also works, as an unsigned type
+  takes a negative value only through an explicit `as`. Among other
+  hexadecimal values (a table of boundary values, bit patterns compared
+  in sequence) all ones stays `0xffffffff` as well, so the block reads
+  uniformly: symmetry first.
 - A set of bits is a `flags enum` (printf's `Flag`), not integer
   constants; a flags value as a condition needs no `!= 0`.
 
