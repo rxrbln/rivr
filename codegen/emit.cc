@@ -96,45 +96,19 @@ void Emitter::run() {
                                     : loopAlign(),
       ll = f.size ? 0 : loopLine();
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
-  // loop heads: the first block with code of a natural loop (the blocks
-  // reaching a back edge to a dominating header, Muchnick 1997, 7.4), where
-  // its iterations restart; not a cold block laid out later jumping back. A
+  // loop heads: the first block with code of a natural loop, where its
+  // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head
   Vec<u32> last;
   last.resize(nb);
   last.fill(0);
   if (la || ll) {
     Vec<i32> idom;
+    Vec<Vec<u32>> preds, loops;
     blockDominators(f, idom);
-    Vec<Vec<u32>> preds;
-    preds.resize(nb);
-    for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs)
-        preds[s].push(b);
-    Vec<u32> mark, body, work;
-    mark.resize(nb);
-    mark.fill(nb);
-    for (u32 h = 0; h < nb; h++) {
-      work.clear();
-      for (u32 p : preds[h])
-        if (blockDominates(idom, h, p))
-          work.push(p);
-      if (!work.n)
-        continue;
-      body.clear();
-      body.push(h);
-      mark[h] = h;
-      while (work.n) {
-        u32 b = work.back();
-        work.pop();
-        if (mark[b] == h)
-          continue;
-        mark[b] = h;
-        body.push(b);
-        for (u32 p : preds[b])
-          if (mark[p] != h && idom[p] >= 0)
-            work.push(p);
-      }
+    blockPreds(f, preds);
+    naturalLoops(idom, preds, loops);
+    for (Vec<u32>& body : loops) {
       u32 top = nb;
       for (u32 b : body)
         for (MInst& m : f.blocks[b].insts)

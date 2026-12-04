@@ -8,7 +8,7 @@
 // A forward dataflow carries locations into blocks whose predecessors all
 // agree. The result is explicit: markers at block starts and unavailable
 // markers where a location ends, so emission only follows them in order.
-#include "codegen/target.h"
+#include "codegen/frame.h"
 
 namespace {
 
@@ -170,10 +170,7 @@ struct Flow {
       hoist(b);
     u32 nb = f.blocks.n;
     Vec<Vec<u32>> preds;
-    preds.resize(nb);
-    for (u32 b = 0; b < nb; b++)
-      for (u32 s : f.blocks[b].succs)
-        preds[s].push(b);
+    blockPreds(f, preds);
     Vec<Vec<DLoc>> in, out;
     in.resize(nb);
     out.resize(nb);

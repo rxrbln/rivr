@@ -156,17 +156,21 @@ Working end to end on all targets:
   are invariant (defined outside the loop, by moved instructions, or
   physical registers nobody in the loop writes: zero, stack, gp, TOC),
   and further out with the outer loops. A vreg moves with all its
-  definitions when they lie in one block that each iteration runs and
-  that dominates its reads, so chains move whole; only while the loop's
-  register pressure (most vregs live at once per class, from block
-  liveness) stays within the allocatable registers, readers decided
-  first so a chain read only by its moved float move takes none. As in
-  LLVM's MachineLICM a cheap value (one rematerializable instruction)
-  read only by copies stays, and beside calls a single definition does
-  (a callee-saved register costs more than it saves); chains move there
-  too. Equal moved definitions in a preheader merge (hashed value
-  numbering of the chains), and a moved single-instruction constant stays
+  definitions when they lie in one block that each iteration runs, no
+  other instruction reads it between them and no value of it enters the
+  loop (it is not live into the header), so chains move whole; only while
+  the loop's register pressure (most vregs live at once per class, from
+  the same block liveness) stays within the allocatable registers,
+  readers decided first so a chain read only by its moved float move
+  takes none. Beside calls a single definition stays (a callee-saved
+  register costs more than it saves); chains move there too. Equal moved
+  chains merge (value numbering: same operations of the same operands'
+  representatives), and a moved single-instruction constant stays
   rematerializable: spilled, it is built again at its uses, as before.
+  The pass is about 360 lines; the natural loops (`naturalLoops`) and
+  predecessors (`blockPreds`) are shared with the emitter's loop
+  alignment in `codegen/frame.h`, the dominators' reverse postorder
+  (`blockDominators`) gives the dominance order of the moved code.
   Loops without a preheader (a single outside predecessor ending in a
   jump to the header; 7 of 249 loops of the tests on x86-64) are left
   alone. Instructions per iteration of the hottest loops (`-O2
