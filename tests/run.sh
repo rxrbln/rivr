@@ -330,11 +330,8 @@ check_test() {
 		echo "FAIL $what $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
 		return 1
 	fi
-	# "// stderr: text" lines are in its stderr in this order, in the JIT
-	# (a backtrace without names) "// stderr-jit:" lines
-	k=stderr
-	[ "$MODE" = jit ] && k=stderr-jit
-	sed -n "s,^// $k: *,,p" $t > $OUT/$n.want
+	# "// stderr: text" lines are in its stderr in this order
+	sed -n "s,^// stderr: *,,p" $t > $OUT/$n.want
 	if [ -s $OUT/$n.want ] && [ -f $OUT/$n.err ] &&
 		! awk 'NR == FNR { w[n++] = $0; next } k < n && index($0, w[k]) { k++ } END { exit k < n }' $OUT/$n.want $OUT/$n.err; then
 		echo "FAIL $what $n (stderr)"; sed 's/^/  /' $OUT/$n.err | head -10

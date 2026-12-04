@@ -500,6 +500,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   }
   for (auto& s : ehStarts)
     o.dataRelocs.push(DataReloc{Global::RELRO, o.dataOff[(u32)M.ehFrame] + s.first, RS_FUNC, s.second, 0});
+  if (ehStarts.n)
+    o.ehSyms = (i64)(o.dataOff[(u32)M.ehFrame] + o.dataSize[(u32)M.ehFrame]) - M.wordBits / 8;
   // an executable's descriptors of the functions whose values are taken:
   // the entry, and gp 0 (rivr code does not use it; LS_GP with pic, the
   // loader's DT_PLTGOT); objects get the linker's

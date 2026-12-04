@@ -2,6 +2,7 @@
 // message and a backtrace from the program itself on stderr, then the end
 // as C++'s std::terminate (abort, SIGABRT); the frames from the frame
 // table (eh_frame()), their names from the symbol table of /proc/self/exe
+// or of the JIT's image
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -211,57 +212,74 @@ fn *u8 map_fd(i64 fd, usize n) {
     r as usize as *u8
 }
 
-// the symbols of /proc/self/exe, false without (the JIT: its code is in
-// no file); the sections and symbols as the file's class has them
-fn bool symbols(*Syms s) {
+// the symbol table of the ELF image at h, n bytes of it readable (gABI,
+// "Sections"): the bytes it needs, s filled once they are all there
+fn usize elf(*Syms s, *u8 h, usize n) {
+    if (h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F')
+        return 0;
+    s.w64 = h[4] == 2;
+    usize shoff = s.field(h, 0x28, 0x20);
+    isize shent = *(&h[if s.w64 { 0x3a } else 0x2e] as *u16) as isize,
+        shnum = *(&h[if s.w64 { 0x3c } else 0x30] as *u16) as isize;
+    usize end = shoff + (shent * shnum) as usize;
+    for (isize k = 0; k < shnum && end <= n; k += 1) {
+        // SHT_SYMTAB, its string table the section of sh_link
+        *u8 sh = &h[shoff as isize + k * shent];
+        if (*(&sh[4] as *u32) != 2)
+            continue;
+        *u8 st = &h[shoff as isize + *(&sh[if s.w64 { 0x28 } else 0x18] as *u32) as isize * shent];
+        usize so = s.field(sh, 0x18, 0x10), sn = s.field(sh, 0x20, 0x14);
+        usize to = s.field(st, 0x18, 0x10), tn = s.field(st, 0x20, 0x14);
+        end = max(end, max(so + sn, to + tn));
+        if end <= n {
+            s.ent = s.field(sh, 0x38, 0x24) as isize;
+            s.n = (sn / s.ent as usize) as isize;
+            s.sym = &h[so as isize];
+            s.str = &h[to as isize];
+        }
+        break;
+    }
+    end
+}
+
+// the symbols of the ELF image at image (the JIT's), else of
+// /proc/self/exe, mapped as far as they reach; false without
+fn bool symbols(*Syms s, *u8 image) {
+    if image != null {
+        elf(s, image, ~(0 as usize));
+        return s.sym != null;
+    }
     i64 fd = open("/proc/self/exe", O_RDONLY, 0);
     if (fd < 0)
         return false;
-    *u8 h = map_fd(fd, 64);
-    bool ok = h != null && h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F';
-    if ok {
-        s.w64 = h[4] == 2;
-        usize shoff = s.field(h, 0x28, 0x20);
-        isize shent = *(&h[if s.w64 { 0x3a } else 0x2e] as *u16) as isize,
-            shnum = *(&h[if s.w64 { 0x3c } else 0x30] as *u16) as isize;
-        unmap(h, 64);
-        // the section headers, then all up to the end of the symbols and names
-        usize end = shoff + (shent * shnum) as usize;
-        for (isize pass = 0; pass < 2 && ok; pass += 1) {
-            usize mapped = end;
-            h = map_fd(fd, mapped);
-            ok = h != null;
-            for (isize k = 0; k < shnum && ok; k += 1) {
-                // SHT_SYMTAB, its string table the section of sh_link
-                *u8 sh = &h[shoff as isize + k * shent];
-                if (*(&sh[4] as *u32) != 2)
-                    continue;
-                *u8 st = &h[shoff as isize + *(&sh[if s.w64 { 0x28 } else 0x18] as *u32) as isize *
-                    shent];
-                usize so = s.field(sh, 0x18, 0x10), sn = s.field(sh, 0x20, 0x14);
-                usize to = s.field(st, 0x18, 0x10), tn = s.field(st, 0x20, 0x14);
-                if pass == 0 {
-                    end = max(end, max(so + sn, to + tn));
-                    break;
-                }
-                s.ent = s.field(sh, 0x38, 0x24) as isize;
-                s.n = (sn / s.ent as usize) as isize;
-                s.sym = &h[so as isize];
-                s.str = &h[to as isize];
-            }
-            if (pass == 0 && ok)
-                unmap(h, mapped as i64);
-        }
+    usize n, need = 64;
+    *u8 h = null;
+    while need > n {
+        if (h != null)
+            unmap(h, n as i64);
+        n = need;
+        h = map_fd(fd, n);
+        if (h == null)
+            break;
+        need = elf(s, h, n);
     }
     close(fd);
-    ok && s.sym != null
+    s.sym != null
+}
+
+// the word after the end of the frame table at t: the address of an ELF
+// image with the program's symbols (the JIT's), null for /proc/self/exe
+fn *u8 image(*u8 t) {
+    while (*(t as *u32) != 0)
+        t = &t[4 + *(t as *u32) as isize];
+    *(&t[sizeof(usize) as isize] as *usize) as *u8
 }
 
 // the frames from the caller of the function at (sp, pc) on, until one
 // that no FDE covers or whose rules this unwinder does not follow
 fn backtrace(*u8 t, usize sp, usize pc) {
     Syms syms;
-    bool named = symbols(&syms);
+    bool named = symbols(&syms, image(t));
     for (isize k = -1;; k += 1) {
         // a return address follows its call: the call's rules and name
         usize at = if k < 0 { pc } else pc - 1;

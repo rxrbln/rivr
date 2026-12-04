@@ -754,8 +754,10 @@ void frame(W& w, Obj& o, Target& T, Vec<std::pair<u32, u32>>* eh) {
     pad(w, fde);
     w.lengthEnd(fde);
   }
-  if (eh)
-    w.u32_(0);
+  if (eh) {
+    w.addr(0);
+    w.addr(0);
+  }
 }
 
 }  // namespace

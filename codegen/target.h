@@ -314,6 +314,7 @@ struct Obj {
   Vec<LineRow> lines;
   Vec<i64> fdesc;                // per function: its descriptor in relro, -1 none
   i32 got = -1;                  // Target::mipsDynamic: the global of the GOT's reserved words, its entries after
+  i64 ehSyms = -1;               // relro offset of the frame table's word of the symbols' image, -1 none
   const IRModule* ir = nullptr;  // debug descriptions
 };
 

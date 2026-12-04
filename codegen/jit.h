@@ -13,7 +13,7 @@ struct JitImage {
   u8* base = nullptr;
   u64 size = 0;
   Layout L;
-  Vec<u8> symfile;
+  Vec<u8> symfile;        // as an ELF file: for gdb, the symbols of the frame table
   void* entry = nullptr;  // gdb's jit_code_entry
 
   ~JitImage();

@@ -10,7 +10,6 @@
 // stderr: early+
 // stderr: saver+
 // stderr: main+
-// stderr-jit: throw: deep trouble
 fn isize leaf(isize n) {
     if (n == 0)
         throw "deep trouble";

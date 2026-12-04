@@ -101,6 +101,13 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   base = (u8*)p;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
   link(o, T, L);
+  // the unwinder of a frame table names the frames from the image's symbols
+  if (debug || o.ehSyms >= 0)
+    buildElf(symfile, o, T, L, debug);
+  if (o.ehSyms >= 0) {
+    uintptr_t a = (uintptr_t)symfile.p;
+    memcpy(&o.relro[(u32)o.ehSyms], &a, sizeof a);
+  }
   memcpy(base, o.text.p, o.text.n);
   if (o.rodata.n)
     memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
@@ -115,7 +122,6 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
   flushCode(base, o.text.n);
   if (!debug)
     return;
-  buildElf(symfile, o, T, L, true);
   jit_code_entry* e = new jit_code_entry{__jit_debug_descriptor.first_entry, nullptr,
                                          (const char*)symfile.p, symfile.n};
   if (e->next_entry)

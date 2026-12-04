@@ -52,7 +52,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Implementation   | Bootstrap compiler in lightweight C++ (C++17, no exceptions or RTTI, own containers), later self-hosted in rivr |
 | Compilation      | AOT and JIT share one backend that writes machine code to a buffer |
 | AOT output       | ELF relocatables, executables and shared objects              |
-| JIT              | The same code buffer, mapped executable and run in-process     |
+| JIT              | The same code buffer, mapped executable and run in-process; its ELF image for gdb (`-g`) and the backtraces of `throw` |
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
@@ -4389,8 +4389,9 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   "Exception Frames"; DWARF 4, 6.4): a CIE (id 0, version 1, or 3 where
   the return address column does not fit its byte, no augmentation, so
   the FDEs' start addresses are words) and an FDE per emitted function,
-  ended by a zero length. `codegen/dwarf.cc` writes both from one
-  function. The table is the global `__rv_eh_frame` in `.data.rel.ro`,
+  ended by a zero length (a word); the word after it is the address of
+  an ELF image with the program's symbols, the JIT's, 0 elsewhere.
+  `codegen/dwarf.cc` writes both from one function. The table is the global `__rv_eh_frame` in `.data.rel.ro`,
   built once the code is placed and only where code refers to it
   (`eh_frame()`, so only programs that throw): every FDE's start a word
   relocated against its function. That one form serves every output:
@@ -4422,10 +4423,13 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   a return address is looked up at the byte before it (its call). The
   backtrace ends at a frame no FDE covers (`_start`, C code). Names come
   from `.symtab` of `/proc/self/exe` (mapped, ELF32 and ELF64, the byte
-  order of the machine; qemu-user opens the guest program); in the JIT
-  that file is rivr, so frames show their addresses only, and in a
-  shared library called from C only the executable's functions have
-  names. Then `abort()` (`std.sys`): `kill(getpid(), SIGABRT)`
+  order of the machine; qemu-user opens the guest program). In the JIT
+  that file is rivr: there the table's last word gives the ELF image of
+  the JIT code that `-g` registers with gdb, built also without `-g`
+  where the program has a frame table (`JitImage::load` writes its
+  address before it protects the data), the same symbols and names as
+  the executable's. In a shared library called from C only the
+  executable's functions have names. Then `abort()` (`std.sys`): `kill(getpid(), SIGABRT)`
   (`NR_GETPID`, `NR_KILL` in every `tests/lib/sys` table; Alpha's
   `getxpid`), `exit(134)` where that returns (AVR).
 - **Per target:** the full backtrace on x86-64, i386, AArch64, RISC-V 64,
@@ -4446,7 +4450,7 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   throwing path), through a shrink-wrapped region, past an early return's
   epilogue (remember/restore state) and a function with saved registers;
   the runner checks its exit status 134, its stdout and the frames by
-  name in order (`// stderr:` lines, `// stderr-jit:` in the JIT), sets
+  name in order (`// stderr:` lines, the same in every mode), sets
   `ulimit -c 0` (qemu writes core files), and checks that hello carries
   no frame table. `tests/warn/throw.rv` and `tests/err/throw*.rv` cover
   the diagnostics.
@@ -5581,7 +5585,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - `throw` cannot be caught yet and runs no deferred statements or
   destructors: landing pads and unwinding through them are next (see
   "throw and the frame tables"); its backtrace shows only the message on
-  SPARC, IA-64 and AVR, and addresses without names in the JIT.
+  SPARC, IA-64 and AVR.
 - Float to integer conversion of out-of-range values or NaN is
   target-specific for now.
 - `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and
