@@ -1167,6 +1167,9 @@ fn emit(*Out o, Str s, bool nl) {
         o.w.byte('\n');
     else
         o.missing = true;
+    // standard error unbuffered, as C's stderr
+    if (o.w.fd == 2)
+        o.w.flush();
 }
 
 fn *Re regex_of(isize r) {
