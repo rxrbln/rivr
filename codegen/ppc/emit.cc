@@ -166,6 +166,13 @@ static const char* names[] = {
     "vsubfp",
     "vmaddfp",
     "vmladduhm",
+    "cntlzw",
+    "cntlzd",
+    "subfc",
+    "subfe",
+    "addic",
+    "addze",
+    "xori",
     "mr",
     "la",
     "b",
@@ -305,7 +312,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // CR0 as the scheduler's implicit resource (compares, andi., setcr's cror;
 // isel and setcr read it); transfers and frame operations are barriers
 void PPC::schedInfo(const MInst& m, SchedInfo& s) {
-  const u32 CR0 = RES0, CTR = RES0 + 1;
+  const u32 CR0 = RES0, CTR = RES0 + 1, CA = RES0 + 2;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
     s.cls = cls;
     s.load = !st;
@@ -373,18 +380,34 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.defs.push(CTR);
     break;
   case SC: s.defs.push(CR0); break;
+  case CNTLZW:
+  case CNTLZD:
+  case XORI: s.cls = OC_ALU; break;
+  case SUBFC:
+  case ADDIC:
+  case SUBFE:
+  case ADDZE:
+    s.cls = OC_ALU;
+    if (m.op == SUBFE || m.op == ADDZE)
+      s.uses.push(CA);
+    s.defs.push(CA);
+    break;
+  // the algebraic shifts set CA
+  case SRAD:
+  case SRADI:
+  case SRAW:
+  case SRAWI:
+    s.cls = OC_SHIFT;
+    s.defs.push(CA);
+    break;
   case SLD:
   case SRD:
-  case SRAD:
   case SLDI:
   case SRDI:
-  case SRADI:
   case SLW:
   case SRW:
-  case SRAW:
   case SLWI:
   case SRWI:
-  case SRAWI:
   case ROTLW:
   case ROTLD:
   case ROTLWI:
@@ -821,6 +844,13 @@ struct PpcEmitter : Emitter {
     case SRD: b32(xform(a, d, b, 539)); break;
     case SRAD: b32(xform(a, d, b, 794)); break;
     case NEG: b32(xform(d, a, 0, 104)); break;
+    case CNTLZW: b32(xform(a, d, 0, 26)); break;
+    case CNTLZD: b32(xform(a, d, 0, 58)); break;
+    case SUBFC: b32(xform(d, a, b, 8)); break;
+    case SUBFE: b32(xform(d, a, b, 136)); break;
+    case ADDZE: b32(xform(d, a, 0, 202)); break;
+    case ADDIC: b32(dform(12, d, a, m.imm)); break;
+    case XORI: b32(dform(26, a, d, m.imm)); break;
     case EXTSB: b32(xform(a, d, 0, 954)); break;
     case EXTSH: b32(xform(a, d, 0, 922)); break;
     case EXTSW: b32(xform(a, d, 0, 986)); break;

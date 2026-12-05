@@ -184,6 +184,16 @@ enum Op : u16 {
   VSUBFP,     // d, a, b (AltiVec f32)
   VMADDFP,    // d, a, c, b: a * c + b
   VMLADDUHM,  // d, a, b, c: a * b + c in 16-bit lanes
+  // 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
+  // subfc d = b - a and subfe d = ~a + b + CA (d, a, b), addic d = a + imm,
+  // addze d = a + CA; xori d, a, uimm
+  CNTLZW,
+  CNTLZD,
+  SUBFC,
+  SUBFE,
+  ADDIC,
+  ADDZE,
+  XORI,
   P_MV,
   P_LA,
   P_J,

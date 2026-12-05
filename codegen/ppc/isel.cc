@@ -349,9 +349,15 @@ struct Sel : ISel {
 
   // compare into cr0, signed or unsigned
   // compare c's operands as words, or as words of 32 bits for imm 32
-  void cmp(Inst* c, bool uns) {
+  // a constant first swaps the operands: lt and gt trade places in bit
+  void cmp(Inst* c, bool uns, u32* bit = nullptr) {
     Inst *a = c->args[0], *b = c->args[1];
     bool w = w32 || c->imm == 32;
+    if (bit && isC(a) && !isC(b)) {
+      std::swap(a, b);
+      *bit = *bit == CR_LT ? (u32)CR_GT : *bit == CR_GT ? (u32)CR_LT
+                                                        : *bit;
+    }
     u32 ra = reg(a);
     MInst m;
     m.r[0] = ra;
@@ -556,6 +562,23 @@ struct Sel : ISel {
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe: {
+      // isel of 1 or 0 on the bit (a <= b: neither gt nor unordered)
+      if (M.features & FT_SELECT) {
+        u32 bit, one = newV(), zero = newV(), t = i->op == ::Op::FLe ? newV() : v(i);
+        bool tr;
+        put(mI(LI, one, 0, 1));
+        put(mI(LI, zero, 0, 0));
+        fcmp(i, bit, tr);
+        MInst m = mR(ISEL, t, tr ? one : zero, tr ? zero : one);
+        m.imm = bit;
+        put(m);
+        if (i->op == ::Op::FLe) {
+          m = mR(ISEL, v(i), zero, t);
+          m.imm = 3;
+          put(m);
+        }
+        break;
+      }
       MInst c = mP(FCMPU);
       c.nu = 2;
       c.r[0] = reg(a);
@@ -652,16 +675,142 @@ struct Sel : ISel {
       put(mMV(v(i), R3));
   }
 
-  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
+  // A compare's 0/1 value without mfcr (slow: 4 cycles holding the e6500's
+  // SFX0, 34 unpipelined on the Cell PPE), as GCC's rs6000 back end: isel
+  // where the CPU has it; else (Hacker's Delight 2-12) == by leading zeros,
+  // != and unsigned < by the carry, signed tests of 0 by the sign bit
+  void setCond(Inst* i) {
+    Inst *a = i->args[0], *b = i->args[1];
+    u32 bit, d = v(i);
+    bool tr, uns, w = w32 || i->imm == 32, full = w32 || i->imm != 32;
+    cond(i->op, bit, tr, uns);
+    if (M.features & FT_SELECT) {
+      u32 one = newV(), zero = newV();
+      put(mI(LI, one, 0, 1));
+      put(mI(LI, zero, 0, 0));
+      cmp(i, uns, &bit);
+      MInst m = mR(ISEL, d, tr ? one : zero, tr ? zero : one);
+      m.imm = bit;
+      put(m);
+      return;
+    }
+    auto diff = [&]() {
+      if (isC(a) && !isC(b))
+        std::swap(a, b);
+      if (isC(b) && !b->imm)
+        return reg(a);
+      u32 t = newV(), ra = reg(a);
+      if (isC(b) && b->imm > 0 && b->imm < 0x10000)
+        put(mI(XORI, t, ra, b->imm));
+      else
+        put(mR(XOR, t, ra, reg(b)));
+      return t;
+    };
+    if (i->op == ::Op::Eq || (i->op == ::Op::Ne && !full)) {
+      u32 x = diff(), z = newV();
+      put(mI(w ? CNTLZW : CNTLZD, z, x, 0));
+      put(mI(w32 ? SRWI : SRDI, i->op == ::Op::Ne ? z : d, z, w ? 5 : 6));
+      if (i->op == ::Op::Ne)
+        put(mI(XORI, d, z, 1));
+      return;
+    }
+    if (i->op == ::Op::Ne) {
+      u32 x = diff(), t = newV();
+      put(mI(ADDIC, t, x, -1));
+      put(mR(SUBFE, d, t, x));
+      return;
+    }
+    // a - b borrows (CA clear) exactly for a < b: -(a < b) is CA - 1
+    if (uns && full) {
+      u32 t = newV(), m = newV(), ra = reg(a), rb = reg(b);
+      bool lt = i->op == ::Op::LtU;
+      put(mR(SUBFC, t, lt ? rb : ra, lt ? ra : rb));
+      put(mR(SUBFE, m, t, t));
+      put(lt ? mI(NEG, d, m, 0) : mI(ADDI, d, m, 1));
+      return;
+    }
+    // x < 0 is its sign bit, x >= 0 its complement's (of the low word for imm 32)
+    bool neg = i->op == ::Op::LtS && isK0(b) && !isC(a), nonneg = i->op == ::Op::LeS && isK0(a) && !isC(b);
+    if (neg || nonneg) {
+      u32 x = reg(neg ? a : b);
+      if (nonneg) {
+        u32 n = newV();
+        put(mR(NOR, n, x, x));
+        x = n;
+      }
+      put(mI(w ? SRWI : SRDI, d, x, w ? 31 : 63));
+      return;
+    }
+    cmp(i, uns, &bit);
+    MInst m = mP(SETCR);
+    m.nd = 1;
+    m.r[0] = d;
+    m.imm = bit | (tr ? 0 : 0x10);
+    put(m);
+  }
+  // without isel, x + c, x - c and -c of an unsigned compare take the carry
+  // of its subfc (GCC's rs6000 patterns): addze adds CA, subfe gives CA - 1
+  bool carryForm(Inst* c) { return !(M.features & FT_SELECT) && (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
+  bool foldsUse(Inst* c, Inst* u) override {
+    if (!carryForm(c) || u->ty != IT_W)
+      return false;
+    return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg ||
+           (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU);
+  }
+  // d = x + c, x - c (sub), -c (no x): CA is !c for a < b, c for a <= b
+  void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
+    if (x && sub && isK0(x))
+      x = nullptr;
+    u32 rx = x ? reg(x) : 0, ra = reg(c->args[0]), rb = reg(c->args[1]), t = newV();
+    bool lt = c->op == ::Op::LtU;
+    // its difference unused: kept for CA (MF_VOL) from dead code removal
+    MInst s = mR(SUBFC, t, lt ? rb : ra, lt ? ra : rb);
+    s.flags |= MF_VOL;
+    put(s);
+    if (x && !lt) {
+      put(mI(ADDZE, v(d), rx, 0));
+      return;
+    }
+    u32 m = x || !lt ? newV() : v(d);
+    put(mR(SUBFE, m, t, t));
+    if (x)
+      put(sub ? mR(ADD, v(d), rx, m) : mR(SUBF, v(d), m, rx));
+    else if (!lt)
+      put(mR(NOR, v(d), m, m));
+  }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op) || (isFCmp(c->op) && c->op != ::Op::FLe && isFloatTy(c->args[0]->ty)); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
+  // fcmpu into cr0: unordered sets only SO (bit 3); a <= b is neither gt nor unordered
+  void fcmp(Inst* c, u32& bit, bool& tr) {
+    MInst m = mP(FCMPU);
+    m.nu = 2;
+    m.r[0] = reg(c->args[0]);
+    m.r[1] = reg(c->args[1]);
+    put(m);
+    bit = c->op == ::Op::FLt ? CR_LT : c->op == ::Op::FLe ? CR_GT
+                                                          : CR_EQ;
+    tr = c->op == ::Op::FLt || c->op == ::Op::FEq;
+  }
   void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst b = mP(BC);
     b.sym = t->tgt[0]->id;
-    if (folded[c->id]) {
+    if (folded[c->id] && isFCmp(c->op)) {
+      u32 bit;
+      bool tr;
+      fcmp(c, bit, tr);
+      if (c->op == ::Op::FLe) {
+        MInst u = mP(BC);
+        u.sym = t->tgt[1]->id;
+        u.imm = 3 | 0x10;
+        put(u);
+      }
+      b.imm = bit | (tr ? 0x10 : 0);
+    } else if (folded[c->id]) {
       u32 bit;
       bool tr, uns;
       cond(c->op, bit, tr, uns);
-      cmp(c, uns);
+      cmp(c, uns, &bit);
       b.imm = bit | (tr ? 0x10 : 0);
     } else {
       MInst m;
@@ -882,7 +1031,8 @@ struct Sel : ISel {
     case ::Op::IToF:
     case ::Op::FToI:
     case ::Op::FConv:
-      fop(i);
+      if (!folded[i->id])
+        fop(i);
       break;
     // singles are in double format in FPRs: converted to word 0 and back
     case ::Op::Bitcast:
@@ -908,6 +1058,11 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
+      if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
+        bool ca = folded[a->id] == F_COND;
+        carryOp(i, ca ? b : a, ca ? a : b, false);
+        break;
+      }
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fits16(b->imm))
@@ -916,6 +1071,10 @@ struct Sel : ISel {
         rr(ADD, i, a, b);
       break;
     case ::Op::Sub:
+      if (folded[b->id] == F_COND) {
+        carryOp(i, a, b, true);
+        break;
+      }
       if (isC(b) && fits16(-b->imm))
         put(mI(ADDI, v(i), reg(a), -b->imm));
       else
@@ -1014,7 +1173,12 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Neg: put(mI(NEG, v(i), reg(a), 0)); break;
+    case ::Op::Neg:
+      if (folded[a->id] == F_COND)
+        carryOp(i, nullptr, a, true);
+      else
+        put(mI(NEG, v(i), reg(a), 0));
+      break;
     case ::Op::Not: {
       u32 ra = reg(a);
       put(mR(NOR, v(i), ra, ra));
@@ -1026,26 +1190,19 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (!folded[i->id]) {
-        u32 bit;
-        bool tr, uns;
-        cond(i->op, bit, tr, uns);
-        cmp(i, uns);
-        MInst m = mP(SETCR);
-        m.nd = 1;
-        m.r[0] = v(i);
-        m.imm = bit | (tr ? 0 : 0x10);
-        put(m);
-      }
+      if (!folded[i->id])
+        setCond(i);
       break;
     // isel on the condition's cr0 bit (operands swapped where it must be
     // clear), or on the value's compare with 0
     case ::Op::Select: {
       u32 rx = reg(b), ry = reg(i->args[2]), bit = CR_EQ;
       bool tr = false, uns;
-      if (folded[a->id]) {
+      if (folded[a->id] && isFCmp(a->op)) {
+        fcmp(a, bit, tr);
+      } else if (folded[a->id]) {
         cond(a->op, bit, tr, uns);
-        cmp(a, uns);
+        cmp(a, uns, &bit);
       } else {
         MInst m;
         m.op = w32 ? CMPWI : CMPDI;
