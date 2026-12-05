@@ -451,6 +451,7 @@ struct AddrModes {
   u8 post = 0, pre = 0;
   i16 updLo = 0, updHi = 0;
   u8 intRegs = 16;  // allocatable integer registers (pointers beside them)
+  u8 fpRegs = 16;   // allocatable float registers (the x87 stack without others)
   u32 log2(u32 size) const {
     u32 k = 0;
     while (k < 6 && (1u << k) < size)

@@ -6033,6 +6033,289 @@ struct Opt {
     return any;
   }
 
+  // --- scalar replacement of array references across iterations ---
+
+  // In an innermost loop, a load at B + m * iv + k (B invariant, iv a basic
+  // induction variable of constant step c) that runs every iteration reads
+  // what the latest access to its bytes, d iterations before at k + d * m * c,
+  // stored or loaded: that value rotates through d header phis, preloaded in
+  // the preheader (Callahan, Carr and Kennedy, "Improving register allocation
+  // for subscripted variables", PLDI 1990; Carr and Kennedy, TOPLAS 1994;
+  // GCC's predictive commoning). No calls, volatile or vector stores in the
+  // loop; no other store may write the object.
+  struct Ref {
+    Inst *i, *B;
+    i64 m, k;
+    i32 blk;
+    u32 idx;
+    bool before(const Ref& o) const { return blk < o.blk || (blk == o.blk && idx < o.idx); }
+  };
+  // e as s * (B + m * iv + k), added to B, m and k
+  bool ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i64& k, u32 depth = 0) {
+    if (s > (1 << 24) || s < -(1 << 24) || depth > 8)
+      return false;
+    if (e == iv) {
+      m += s;
+      return true;
+    }
+    if (e->ty != IT_W)
+      return false;
+    if (isC(e)) {
+      k += s * e->imm;
+      return true;
+    }
+    if (invariant(L, e)) {
+      if (s != 1 || B)
+        return false;
+      B = e;
+      return true;
+    }
+    Inst *a = e->args.n == 2 ? e->args[0] : nullptr, *b = a ? e->args[1] : nullptr;
+    switch (e->op) {
+    case Op::Add: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, s, B, m, k, depth + 1);
+    case Op::Sub: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, -s, B, m, k, depth + 1);
+    case Op::Shl: return isC(b) && (u64)b->imm < 16 && ivAffine(L, a, iv, s << b->imm, B, m, k, depth + 1);
+    case Op::Mul:
+      if (isC(a))
+        std::swap(a, b);
+      return isC(b) && b->imm > -(1 << 16) && b->imm < (1 << 16) && ivAffine(L, a, iv, s * b->imm, B, m, k, depth + 1);
+    default: return false;
+    }
+  }
+  static bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a, b)); }
+  // the value type of a word or float access of its full width, else IT_VOID
+  u8 accessTy(Inst* i) {
+    u8 ty = i->op == Op::Load ? i->ty : i->args[1]->ty;
+    bool ok = isFloatTy(ty) ? floatBits(ty) == i->size * 8u : ty == IT_W && i->size * 8u == M.wordBits;
+    return ok ? ty : (u8)IT_VOID;
+  }
+  bool replaceRefs(Loop& L, const u32* budget) {
+    Block* H = L.H;
+    if (L.latches.n != 1 || H->preds.n != 2)
+      return false;
+    Vec<Block*> exits;
+    Vec<Inst*> st, ivs, repl, phis;
+    for (Block* b : f->blocks) {
+      if (!L.in[b->id])
+        continue;
+      for (Block* p : b->preds)
+        if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
+          return false;
+      for (Block* s : b->succs)
+        if (!L.in[s->id]) {
+          exits.push(b);
+          break;
+        }
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
+          return false;
+        if (i->op == Op::Store)
+          st.push(i);
+      }
+    }
+    for (Inst* iv : H->insts)
+      if (iv->op == Op::Phi && ivStep(L, iv))
+        ivs.push(iv);
+    // the accesses of every iteration, iteration 0 included
+    auto every = [&](Block* b) {
+      bool all = dominates(b, L.latches[0]);
+      for (Block* x : exits)
+        all &= dominates(b, x);
+      return all;
+    };
+    Block* P = L.P;
+    Loc loc = H->insts[0]->loc;
+    Vec<Ref> refs, ch;
+    Vec<u32> gen, gs;
+    Vec<i64> dist;
+    u32 used[2] = {};
+    bool any = false;
+    for (Inst* iv : ivs) {
+      i64 c = ivStep(L, iv)->args[1]->imm;
+      refs.clear();
+      for (Block* b : f->blocks) {
+        if (!L.in[b->id] || !every(b))
+          continue;
+        for (u32 q = 0; q < b->insts.n; q++) {
+          Inst* i = b->insts[q];
+          Ref r{i, nullptr, 0, 0, order[b->id], q};
+          if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && accessTy(i) != IT_VOID &&
+              ivAffine(L, i->args[0], iv, 1, r.B, r.m, r.k) && r.m)
+            refs.push(r);
+        }
+      }
+      for (u32 a = 0; a < refs.n; a++) {
+        Ref r = refs[a];
+        i64 mc = r.m * c;
+        if (!r.i || mc == 0 || (mc < 0 ? -mc : mc) < r.i->size)
+          continue;
+        // a chain: the accesses of the same bytes in some iteration
+        ch.clear();
+        Inst* tl = nullptr;
+        u8 ty = accessTy(r.i);
+        bool ok = true;
+        for (u32 q = a; q < refs.n; q++) {
+          Ref& o = refs[q];
+          if (!o.i || !sameBase(o.B, r.B) || o.m != r.m || (o.k - r.k) % mc)
+            continue;
+          ok &= o.i->size == r.i->size && accessTy(o.i) == ty;
+          if (o.i->op == Op::Load) {
+            tl = tl ? tl : o.i;
+            ok &= o.i->sign == tl->sign && o.i->aux == tl->aux && o.i->imm == tl->imm;
+          }
+          ch.push(o);
+          o.i = nullptr;
+        }
+        if (!ok || !tl || ch.n < 2)
+          continue;
+        // no other store writes the chain's object, or with its stride its bytes
+        for (Inst* s : st) {
+          bool in = false;
+          for (Ref& o : ch)
+            in |= o.i == s;
+          if (in)
+            continue;
+          Inst* B = nullptr;
+          i64 m = 0, k = 0;
+          if (ivAffine(L, s->args[0], iv, 1, B, m, k) && sameBase(B, r.B) && m == r.m) {
+            i64 am = mc < 0 ? -mc : mc, rd = ((k - r.k) % am + am) % am;
+            ok &= rd >= r.i->size && am - rd >= s->size;
+            continue;
+          }
+          for (Ref& o : ch)
+            ok &= !mayAlias(s->args[0], 0, o.i->args[0], 0);
+        }
+        if (!ok)
+          continue;
+        // each load's latest earlier access of its bytes: d iterations before
+        gen.clear();
+        dist.clear();
+        for (Ref& l : ch) {
+          u32 g = ~0u;
+          i64 bd = 0;
+          for (u32 q = 0; q < ch.n; q++) {
+            Ref& o = ch[q];
+            i64 d = (o.k - l.k) / mc;
+            if (o.i == l.i || d < 0 || (d == 0 && !o.before(l)))
+              continue;
+            if (g == ~0u || d < bd || (d == bd && ch[g].before(o))) {
+              g = q;
+              bd = d;
+            }
+          }
+          gen.push(l.i->op == Op::Load && bd > 0 ? g : ~0u);
+          dist.push(bd);
+        }
+        // generators by loads saved per carried value, stores first (Carr
+        // and Kennedy's greedy choice under register pressure)
+        gs.clear();
+        for (u32 g = 0; g < ch.n; g++) {
+          i64 dm = 0, n = 0;
+          for (u32 q = 0; q < ch.n; q++)
+            if (gen[q] == g) {
+              dm = std::max(dm, dist[q]);
+              n++;
+            }
+          if (!dm)
+            continue;
+          auto better = [&](u32 o) {
+            i64 dn = 0, nn = 0;
+            for (u32 q = 0; q < ch.n; q++)
+              if (gen[q] == o) {
+                dn = std::max(dn, dist[q]);
+                nn++;
+              }
+            return n * dn > nn * dm || (n * dn == nn * dm && ch[g].i->op == Op::Store && ch[o].i->op != Op::Store);
+          };
+          u32 at = gs.n;
+          while (at && better(gs[at - 1]))
+            at--;
+          gs.insert(at, g);
+        }
+        if (!gs.n)
+          continue;
+        // the phis rotating each generator's value, preloaded in P
+        if (P->succs.n != 1) {
+          P = L.P = splitEdge(H, L.pk);
+          L.in.resize(f->blocks.n + 1);
+        }
+        Inst* base0 = nullptr;
+        u32 j = P->insts.n - 1;
+        auto K = [&](i64 v) {
+          Inst* k = op2(Op::Const, nullptr, nullptr, P, j, loc);
+          k->imm = canonW(v, M.wordBits);
+          return k;
+        };
+        u32& u = used[isFloatTy(ty)];
+        for (u32 g : gs) {
+          i64 dm = 0;
+          for (u32 q = 0; q < ch.n; q++)
+            if (gen[q] == g)
+              dm = std::max(dm, dist[q]);
+          if (u + dm > budget[isFloatTy(ty)])
+            continue;
+          u += (u32)dm;
+          if (!base0) {
+            Inst* iv0 = iv->args[L.pk];
+            base0 = r.m == 1 ? iv0 : op2(Op::Mul, iv0, K(r.m), P, j, loc);
+            if (r.B)
+              base0 = op2(Op::Add, fixedAddr(r.B) ? fixedCopy(r.B, P, j) : r.B, base0, P, j, loc);
+          }
+          Inst* gi = ch[g].i;
+          Inst* v = gi->op == Op::Store ? gi->args[1] : gi;
+          if (v == gi && gi->id < repl.n && repl[gi->id])
+            v = repl[gi->id];
+          phis.clear();
+          for (i64 d = 1; d <= dm; d++) {
+            Inst* ad = op2(Op::Add, base0, K(ch[g].k - d * mc), P, j, loc);
+            Inst* l = insertAt(P, j++, Op::Load, ty, loc);
+            l->size = tl->size;
+            l->sign = tl->sign;
+            l->aux = tl->aux;
+            l->imm = tl->imm;
+            addArg(l, ad);
+            Inst* p = insertAt(H, 0, Op::Phi, ty, gi->loc);
+            for (u32 q = 0; q < 2; q++)
+              addArg(p, q == L.pk ? l : v);
+            phis.push(v = p);
+          }
+          for (u32 q = 0; q < ch.n; q++) {
+            if (gen[q] != g)
+              continue;
+            Inst* by = phis[(u32)dist[q] - 1];
+            repl.resize(f->nextId);
+            repl[ch[q].i->id] = by;
+            replace(ch[q].i, by);
+            any = true;
+          }
+        }
+      }
+    }
+    return any;
+  }
+  bool replaceArrayRefs() {
+    slotEscapeAnalysis();
+    Vec<Block*> heads;
+    for (Block* b : f->blocks)
+      heads.push(b);
+    bool any = false, fresh = false;
+    Loop L;
+    // the carried values per loop: at most a third of the registers of their class
+    u32 budget[2] = {std::max(1u, M.addr.intRegs / 3u), std::max(1u, M.addr.fpRegs / 3u)};
+    for (Block* H : heads) {
+      if (!fresh)
+        dominators();
+      fresh = true;
+      if (order[H->id] < 0 || !loopAt(H, L) || !replaceRefs(L, budget))
+        continue;
+      any = changed = true;
+      fresh = false;
+    }
+    return any;
+  }
+
   // The steps of induction variables after the old value's last use, so
   // value and successor are not live at once (a copy on the back edge):
   // the step x = p + c moves past the last use of p in its block, the
@@ -6828,6 +7111,10 @@ struct Opt {
     loads();
     irCleanup(f);
     if (loadPRE()) {
+      irCleanup(f);
+      fixpoint();
+    }
+    if (!lean() && replaceArrayRefs()) {
       irCleanup(f);
       fixpoint();
     }
