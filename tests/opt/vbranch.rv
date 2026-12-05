@@ -9,15 +9,14 @@
 // a diamond with a load in both arms (32-bit lanes, a byte condition)
 fn pick(*i32 c, *i32 a, *u8 s, isize n) {
     for (isize i = 0; i < n; i += 1)
-        c[i] = if s[i] & 3 != 0 { a[i] } else { -a[i] };
+        c[i] = if (s[i] & 3 != 0) a[i] else -a[i];
 }
 
 // larger arms (32-bit lanes)
 fn arms(*i32 out, *i32 p, i32 t, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = p[i];
-        out[i] = if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) + 99 -
-            (v >> 4) };
+        out[i] = if (v > t) (v * 3 + 7) ^ ((v >> 2) - t) else (v << 1) - (v & 15) + 99 - (v >> 4);
     }
 }
 
@@ -144,7 +143,7 @@ fn u32 cand(*u16 a, isize n) {
 fn ramp(*i32 out, *i32 a, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = a[i];
-        out[i] = if v > 0 { v + i as i32 * 2 - (v >> 5) } else { (i as i32 - v) ^ 0x33 ^ (v << 3) };
+        out[i] = if (v > 0) v + i as i32 * 2 - (v >> 5) else (i as i32 - v) ^ 0x33 ^ (v << 3);
     }
 }
 
@@ -179,7 +178,7 @@ fn after(*i32 c, *i32 d, *i32 e, isize n) {
 fn guard(*i32 out, *i32 a, *i32 b, isize n) {
     for (isize i = 0; i < n; i += 1) {
         i32 v = a[i];
-        out[i] = if v > 0 { b[i] * 2 + v - (v >> 1) } else { v ^ 0x42 ^ (v << 2) };
+        out[i] = if (v > 0) b[i] * 2 + v - (v >> 1) else v ^ 0x42 ^ (v << 2);
     }
 }
 
@@ -219,7 +218,7 @@ fn isize main() {
         a16[i] = (i * 2131 - 90000) as i16;
         u16a[i] = (i * 40503 + 5) as u16;
         a8[i] = (i * 37 + 11) as u8;
-        b8[i] = if i % 7 == 0 { a8[i] } else { (i * 101 + 200) as u8 };
+        b8[i] = if (i % 7 == 0) a8[i] else (i * 101 + 200) as u8;
         a64[i] = (i as i64 - 50) * 0x1234567891;
     }
     fn (*i32, *i32, *u8, isize) kp = pick;
@@ -244,15 +243,15 @@ fn isize main() {
         kp(&c32[0], &a32[0], &a8[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
-            if (c32[i] != if a8[i] & 3 != 0 { a32[i] } else { -a32[i] })
+            if (c32[i] != if (a8[i] & 3 != 0) a32[i] else -a32[i])
                 bad += 1;
         }
         ka(&c32[0], &a32[0], t, n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if (c32[i] != if v > t { (v * 3 + 7) ^ ((v >> 2) - t) } else { (v << 1) - (v & 15) +
-                    99 - (v >> 4) })
+            if (c32[i] != if (v > t) (v * 3 + 7) ^ ((v >> 2) - t) else (v << 1) - (v & 15) + 99 -
+                    (v >> 4))
                 bad += 1;
         }
         kt(&c16[0], &a16[0], n);
@@ -320,8 +319,8 @@ fn isize main() {
         for (isize j = 0; j < 100; j += 1) {
             isize i = (j * one) / one;
             i64 v = a64[i];
-            i64 w = if i < 3 || i >= n { 77 } else if v & 1 !=
-                0 { v * 5 + 1 - (v >> 7) } else { (v >> 1) ^ 0x1234 ^ (v << 3) };
+            i64 w = if (i < 3 || i >= n) 77 else if (v & 1 != 0) v * 5 + 1 -
+                (v >> 7) else (v >> 1) ^ 0x1234 ^ (v << 3);
             if (c64[i] != w)
                 bad += 1;
         }
@@ -363,8 +362,8 @@ fn isize main() {
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if (c32[i] != if v > 0 { v + i as i32 * 2 - (v >> 5) } else { (i as i32 - v) ^ 0x33 ^
-                    (v << 3) })
+            if (c32[i] != if (v > 0) v + i as i32 * 2 - (v >> 5) else (i as i32 - v) ^ 0x33 ^
+                    (v << 3))
                 bad += 1;
         }
         for (isize j = 0; j < 100; j += 1)
@@ -373,8 +372,8 @@ fn isize main() {
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            i32 w = if v > 0 { v * 3 } else { v - 1 };
-            if (d32[i] != w || c32[i] != w + (if v > 0 { 0 } else { 2 }) + w)
+            i32 w = if (v > 0) v * 3 else v - 1;
+            if (d32[i] != w || c32[i] != w + (if (v > 0) 0 else 2) + w)
                 bad += 1;
         }
         for (isize j = 0; j < 100; j += 1)
@@ -389,7 +388,7 @@ fn isize main() {
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if (c32[i] != if v > 0 { b32[i] * 2 + v - (v >> 1) } else { v ^ 0x42 ^ (v << 2) })
+            if (c32[i] != if (v > 0) b32[i] * 2 + v - (v >> 1) else v ^ 0x42 ^ (v << 2))
                 bad += 1;
         }
         for (isize j = 0; j < 100; j += 1)
@@ -398,7 +397,7 @@ fn isize main() {
         for (isize j = 0; j < 100; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
-            if (c32[i] != if i < n && v > 0 { v * 7 - (v >> 3) + 1 } else { -5 })
+            if (c32[i] != if (i < n && v > 0) v * 7 - (v >> 3) + 1 else -5)
                 bad += 1;
         }
     }

@@ -46,7 +46,7 @@ fn main() {
     isize at = 0;
     isize k = 1;
     while at < 20000 {
-        isize m = if 20000 - at < k { 20000 - at } else { k };
+        isize m = if (20000 - at < k) 20000 - at else k;
         x = adler32_bytes(x, &data[at], m);
         y = adler32_sums(y, &data[at], m);
         at += m;

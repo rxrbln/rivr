@@ -107,7 +107,7 @@ const i32 NUM_CORE_STATES = 8;
 [4]*u8 errpat = ["T0.3e-1F", "-T.T++Tq", "1T3.4e4z", "34.0e-T^"];
 
 fn u8 ee_isdigit(u8 c) {
-    if c >= '0' && c <= '9' { 1 } else { 0 }
+    if (c >= '0' && c <= '9') 1 else 0
 }
 
 // the state machine over one token: its end state and the input past it
@@ -277,7 +277,7 @@ fn i16 matrix_sum(usize N, *i32 C, i16 clipval) {
                 ret += 10;
                 tmp = 0;
             } else {
-                ret += if cur > prev { 1 } else { 0 };
+                ret += if (cur > prev) 1 else 0;
             }
             prev = cur;
         }

@@ -22,7 +22,7 @@ fn u64 mulhi(u64 a, u64 b) {
 }
 
 fn u64 uabs(i64 x) {
-    if x < 0 { 0 - x as u64 } else x as u64
+    if (x < 0) 0 - x as u64 else x as u64
 }
 
 u64 h = 0;
@@ -123,11 +123,11 @@ fn main() {
         if (d == 0)
             d = 1;
         ucheck(n, d);
-        i64 sn = if rnd() & 1 != 0 { 0 - n as i64 } else n as i64;
-        i64 sd = if rnd() & 1 != 0 { 0 - d as i64 } else d as i64;
+        i64 sn = if (rnd() & 1 != 0) 0 - n as i64 else n as i64;
+        i64 sd = if (rnd() & 1 != 0) 0 - d as i64 else d as i64;
         if (!(sn == MIN && sd == -1))
             scheck(sn, sd);
-        u32 d32 = if d as u32 != 0 { d as u32 } else (d >> 32) as u32 | 1;
+        u32 d32 = if (d as u32 != 0) d as u32 else (d >> 32) as u32 | 1;
         ucheck32(n as u32, d32);
         if (!(sn as i32 == -2147483647 - 1 && d32 as i32 == -1))
             scheck32(sn as i32, d32 as i32);

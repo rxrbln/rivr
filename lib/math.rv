@@ -168,8 +168,8 @@ inline fn f64 rv_round(f64 x, i32 mode) {
 }
 
 pub fn f64 trunc(f64 x) return rv_round(x, RV_TRUNC);
-pub fn f64 floor(f64 x) return rv_round(x, if signbit(x) { RV_AWAY } else { RV_TRUNC });
-pub fn f64 ceil(f64 x) return rv_round(x, if signbit(x) { RV_TRUNC } else { RV_AWAY });
+pub fn f64 floor(f64 x) return rv_round(x, if (signbit(x)) RV_AWAY else RV_TRUNC);
+pub fn f64 ceil(f64 x) return rv_round(x, if (signbit(x)) RV_TRUNC else RV_AWAY);
 pub fn f64 round(f64 x) return rv_round(x, RV_ROUND);
 pub fn f64 rint(f64 x) return rv_round(x, RV_EVEN);
 pub fn f64 nearbyint(f64 x) return rv_round(x, RV_EVEN);
@@ -300,8 +300,8 @@ pub fn f64 remquo(f64 x, f64 y, *i32 quo) {
         q += 1;
     }
     q &= 0x7fffffff;
-    *quo = if sx != sy { -(q as i32) } else { q as i32 };
-    if sx { -x } else { x }
+    *quo = if (sx != sy) -(q as i32) else q as i32;
+    if (sx) -x else x
 }
 
 pub fn f64 remainder(f64 x, f64 y) {
@@ -390,7 +390,7 @@ pub fn f64 exp(f64 x) {
         if hx >= 0x7ff00000 {
             if (((hx & 0xfffff) as u32 | rv_lo(x)) != 0)
                 return x + x;
-            return if xsb == 0 { x } else { 0.0 };
+            return if (xsb == 0) x else 0.0;
         }
         if (x > 7.09782712893383973096e+02)
             return HUGE * HUGE;
@@ -404,11 +404,11 @@ pub fn f64 exp(f64 x) {
         if hx < 0x3FF0A2B2 {
             if (x == 1.0)
                 return 2.7182818284590452354;
-            hi = if xsb == 0 { x - LN2_HI } else { x + LN2_HI };
-            lo = if xsb == 0 { LN2_LO } else { -LN2_LO };
+            hi = if (xsb == 0) x - LN2_HI else x + LN2_HI;
+            lo = if (xsb == 0) LN2_LO else -LN2_LO;
             k = 1 - xsb - xsb;
         } else {
-            k = (INVLN2 * x + (if xsb == 0 { 0.5 } else { -0.5 })) as i32;
+            k = (INVLN2 * x + (if (xsb == 0) 0.5 else -0.5)) as i32;
             f64 t = k as f64;
             hi = x - t * LN2_HI;
             lo = t * LN2_LO;
@@ -418,7 +418,7 @@ pub fn f64 exp(f64 x) {
         return 1.0 + x;
     }
     f64 t = x * x;
-    f64 twopk = rv_from(((0x3ff + (if k >= -1021 { k } else { k + 1000 })) as u64) << 52);
+    f64 twopk = rv_from(((0x3ff + (if (k >= -1021) k else k + 1000)) as u64) << 52);
     f64 c = x - t * (1.66666666666666019037e-01 + t *
         (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 +
         t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
@@ -463,7 +463,7 @@ pub fn f64 expm1(f64 x) {
                 k = -1;
             }
         } else {
-            k = (INVLN2 * x + (if sign { -0.5 } else { 0.5 })) as i32;
+            k = (INVLN2 * x + (if (sign) -0.5 else 0.5)) as i32;
             f64 t = k as f64;
             hi = x - t * LN2_HI;
             lo = t * LN2_LO;
@@ -494,7 +494,7 @@ pub fn f64 expm1(f64 x) {
     f64 twopk = rv_from(((0x3ff + k) as u64) << 52);
     if k < 0 || k > 56 {
         f64 y = x - e + 1.0;
-        y = if k == 1024 { y * 2.0 * TWO1023 } else { y * twopk };
+        y = if (k == 1024) y * 2.0 * TWO1023 else y * twopk;
         return y - 1.0;
     }
     f64 tk = rv_from(((0x3ff - k) as u64) << 52);
@@ -677,7 +677,7 @@ pub fn f64 log1p(f64 x) {
         u32 hu = (uv >> 32) as u32 + (0x3ff00000 - 0x3fe6a09e);
         k = (hu >> 20) as i32 - 0x3ff;
         if k < 54 {
-            c = if k >= 2 { 1.0 - (v - x) } else { x - (v - 1.0) };
+            c = if (k >= 2) 1.0 - (v - x) else x - (v - 1.0);
             c /= v;
         }
         hu = (hu & 0x000fffff) + 0x3fe6a09e;
@@ -727,11 +727,11 @@ pub fn f64 pow(f64 x, f64 y) {
             if (((ix - 0x3ff00000) as u32 | lx) == 0)
                 return 1.0;
             if (ix >= 0x3ff00000)
-                return if hy >= 0 { y } else { 0.0 };
-            return if hy < 0 { -y } else { 0.0 };
+                return if (hy >= 0) y else 0.0;
+            return if (hy < 0) -y else 0.0;
         }
         if (iy == 0x3ff00000)
-            return if hy < 0 { 1.0 / x } else { x };
+            return if (hy < 0) 1.0 / x else x;
         if (hy == 0x40000000)
             return x * x;
         if (hy == 0x3fe00000 && hx >= 0)
@@ -754,21 +754,21 @@ pub fn f64 pow(f64 x, f64 y) {
     if ((n | yisint) == 0)
         return (x - x) / (x - x);
     // s: the sign of the result, -1 for a negative x to an odd y
-    f64 s = if (n | (yisint - 1)) == 0 { -1.0 } else { 1.0 };
+    f64 s = if ((n | (yisint - 1)) == 0) -1.0 else 1.0;
     f64 t1;
     f64 t2;
     if iy > 0x41e00000 {
         // |y| > 2^31: over- or underflows unless x is near 1
         if iy > 0x43f00000 {
             if (ix <= 0x3fefffff)
-                return if hy < 0 { HUGE * HUGE } else { TINY * TINY };
+                return if (hy < 0) HUGE * HUGE else TINY * TINY;
             if (ix >= 0x3ff00000)
-                return if hy > 0 { HUGE * HUGE } else { TINY * TINY };
+                return if (hy > 0) HUGE * HUGE else TINY * TINY;
         }
         if (ix < 0x3fefffff)
-            return if hy < 0 { s * HUGE * HUGE } else { s * TINY * TINY };
+            return if (hy < 0) s * HUGE * HUGE else s * TINY * TINY;
         if (ix > 0x3ff00000)
-            return if hy > 0 { s * HUGE * HUGE } else { s * TINY * TINY };
+            return if (hy > 0) s * HUGE * HUGE else s * TINY * TINY;
         // |1 - x| <= 2^-20: log(x) by x - x^2 / 2 + x^3 / 3 - x^4 / 4; t has up
         // to 33 bits, 1 / ln2 split at 20 (not fdlibm's 24) makes u exact
         f64 t = ax - 1.0;
@@ -798,9 +798,9 @@ pub fn f64 pow(f64 x, f64 y) {
             }
         }
         ax = rv_sethi(ax, ix);
-        f64 bp = if k == 0 { 1.0 } else { 1.5 };
-        f64 dp_h = if k == 0 { 0.0 } else { 5.84962487220764160156e-01 };
-        f64 dp_l = if k == 0 { 0.0 } else { 1.35003920212974897128e-08 };
+        f64 bp = if (k == 0) 1.0 else 1.5;
+        f64 dp_h = if (k == 0) 0.0 else 5.84962487220764160156e-01;
+        f64 dp_l = if (k == 0) 0.0 else 1.35003920212974897128e-08;
         // ss = s_h + s_l = (x - 1) / (x + 1) or (x - 1.5) / (x + 1.5)
         f64 u = ax - bp;
         f64 v = 1.0 / (ax + bp);
@@ -908,7 +908,7 @@ fn f64 rv_kcos(f64 x, f64 y) {
     if (ix < 0x3FD33333)
         return 1.0 - (0.5 * z - (z * r - x * y));
     // qx = |x| / 4 with the low word cleared, or 0.28125 above 0.78125
-    f64 qx = if ix > 0x3fe90000 { 0.28125 } else { rv_from(((ix - 0x00200000) as u64) << 32) };
+    f64 qx = if (ix > 0x3fe90000) 0.28125 else rv_from(((ix - 0x00200000) as u64) << 32);
     f64 hz = 0.5 * z - qx;
     f64 a = 1.0 - qx;
     a - (hz - (z * r - x * y))
@@ -956,7 +956,7 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
     i32 m = jx + jk;
     i32 i = 0;
     while i <= m {
-        f[i] = if j < 0 { 0.0 } else { RV_TWO_OVER_PI[j] as f64 };
+        f[i] = if (j < 0) 0.0 else RV_TWO_OVER_PI[j] as f64;
         i += 1;
         j += 1;
     }
@@ -1073,11 +1073,11 @@ fn i32 rv_krempio2(*f64 x, *f64 y, i32 e0, i32 nx) {
     fw = 0.0;
     for (i = jz; i >= 0; i -= 1)
         fw += fq[i];
-    y[0] = if ih == 0 { fw } else { -fw };
+    y[0] = if (ih == 0) fw else -fw;
     fw = fq[0] - fw;
     for (i = 1; i <= jz; i += 1)
         fw += fq[i];
-    y[1] = if ih == 0 { fw } else { -fw };
+    y[1] = if (ih == 0) fw else -fw;
     n & 7
 }
 
@@ -1231,7 +1231,7 @@ fn f64 rv_ktan(f64 x, f64 y, i32 odd) {
     if big {
         s = (1 - 2 * odd) as f64;
         v = s - 2.0 * (x + (r - w * w / (w + s)));
-        return if sign { -v } else { v };
+        return if (sign) -v else v;
     }
     if (odd == 0)
         return w;
@@ -1293,7 +1293,7 @@ pub fn f64 asin(f64 x) {
         f64 c = (z - f * f) / (s + f);
         x = 0.5 * PIO2_HI - (2.0 * s * r - (PIO2_LO - 2.0 * c) - (0.5 * PIO2_HI - 2.0 * f));
     }
-    if hx >> 31 != 0 { -x } else { x }
+    if (hx >> 31 != 0) -x else x
 }
 
 // musl acos.c (FreeBSD e_acos.c)
@@ -1342,7 +1342,7 @@ pub fn f64 atan(f64 x) {
     if ix >= 0x44100000 {
         if (isnan(x))
             return x;
-        return if sign { -RV_ATANHI[3] } else { RV_ATANHI[3] };
+        return if (sign) -RV_ATANHI[3] else RV_ATANHI[3];
     }
     if ix < 0x3fdc0000 {
         if (ix < 0x3e400000)
@@ -1376,7 +1376,7 @@ pub fn f64 atan(f64 x) {
     if (id < 0)
         return x - x * (s1 + s2);
     z = RV_ATANHI[id] - (x * (s1 + s2) - RV_ATANLO[id] - x);
-    if sign { -z } else { z }
+    if (sign) -z else z
 }
 
 // musl atan2.c (FreeBSD e_atan2.c): atan(|y / x|) moved to the quadrant
@@ -1396,10 +1396,10 @@ pub fn f64 atan2(f64 y, f64 x) {
     if (iy | ly) == 0 {
         if (m < 2)
             return y;
-        return if m == 2 { PI } else { -PI };
+        return if (m == 2) PI else -PI;
     }
     if ((ix | lx) == 0)
-        return if m & 1 != 0 { -PI / 2.0 } else { PI / 2.0 };
+        return if (m & 1 != 0) -PI / 2.0 else PI / 2.0;
     if ix == 0x7ff00000 {
         if iy == 0x7ff00000 {
             switch m {
@@ -1425,9 +1425,9 @@ pub fn f64 atan2(f64 y, f64 x) {
         }
     }
     if (ix + (64 << 20) < iy || iy == 0x7ff00000)
-        return if m & 1 != 0 { -PI / 2.0 } else { PI / 2.0 };
+        return if (m & 1 != 0) -PI / 2.0 else PI / 2.0;
     // |y / x| < 2^-64 with x < 0: 0 without a spurious underflow
-    f64 z = if m & 2 != 0 && iy + (64 << 20) < ix { 0.0 } else { atan(abs(y / x)) };
+    f64 z = if (m & 2 != 0 && iy + (64 << 20) < ix) 0.0 else atan(abs(y / x));
     switch m {
     case 0:
         return z;
@@ -1449,7 +1449,7 @@ fn f64 rv_expo2(f64 x, f64 sign) {
 // musl sinh.c: (e^x - 1 / e^x) / 2 through expm1
 pub fn f64 sinh(f64 x) {
     u64 u = bitcast(x);
-    f64 h = if u >> 63 != 0 { -0.5 } else { 0.5 };
+    f64 h = if (u >> 63 != 0) -0.5 else 0.5;
     u &= 0x7fffffffffffffff;
     f64 ax = rv_from(u);
     u32 w = (u >> 32) as u32;
@@ -1494,7 +1494,7 @@ pub fn f64 tanh(f64 x) {
     if w > 0x3fe193ea {
         if w > 0x40340000 {
             // |x| > 20 or NaN
-            t = if isnan(x) { x } else { 1.0 };
+            t = if (isnan(x)) x else 1.0;
         } else {
             t = expm1(2.0 * x);
             t = 1.0 - 2.0 / (t + 2.0);
@@ -1508,7 +1508,7 @@ pub fn f64 tanh(f64 x) {
     } else {
         t = x;
     }
-    if sign { -t } else { t }
+    if (sign) -t else t
 }
 
 // musl asinh.c: sign(x) log(|x| + sqrt(x^2 + 1))
@@ -1523,7 +1523,7 @@ pub fn f64 asinh(f64 x) {
         x = log(2.0 * x + 1.0 / (sqrt(x * x + 1.0) + x));
     else if (e >= 0x3ff - 26)
         x = log1p(x + x * x / (sqrt(x * x + 1.0) + 1.0));
-    if s { -x } else { x }
+    if (s) -x else x
 }
 
 // musl acosh.c: log(x + sqrt(x^2 - 1))
@@ -1550,7 +1550,7 @@ pub fn f64 atanh(f64 x) {
     } else {
         y = 0.5 * log1p(2.0 * (y / (1.0 - y)));
     }
-    if s { -y } else { y }
+    if (s) -y else y
 }
 
 // f32 forms: the f64 function rounded once

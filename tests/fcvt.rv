@@ -72,8 +72,8 @@ fn main() {
     }
     for (usize k = 0; k < 8; k += 1) {
         f64 d = dbls[k];
-        printf("%x %x %x\n", f64u(d), f32u((if d < 1.8e19 { d } else 1.8e19) as f32),
-            if d < 9.2e18 { f64s(d) as u64 } else 0);
+        printf("%x %x %x\n", f64u(d), f32u((if (d < 1.8e19) d else 1.8e19) as f32),
+            if (d < 9.2e18) f64s(d) as u64 else 0);
     }
 
     [24]u8 buf;

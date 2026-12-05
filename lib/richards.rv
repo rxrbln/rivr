@@ -222,7 +222,7 @@ fn schedule() {
         if st == S_WAITPKT {
             pkt = tcb.wkq;
             tcb.wkq = pkt.link;
-            tcb.state = if tcb.wkq == null { S_RUN } else { S_RUNPKT };
+            tcb.state = if (tcb.wkq == null) S_RUN else S_RUNPKT;
         }
         if st == S_WAITPKT || st == S_RUN || st == S_RUNPKT {
             taskid = tcb.id;

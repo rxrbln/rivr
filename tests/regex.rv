@@ -45,7 +45,7 @@ fn whole(*u8 pat, *u8 text) {
     Str p(pat);
     Str t(text);
     Regex re(p);
-    printf("%s = %s: %s\n", pat, text, if re.matches(t) { "yes" } else "no");
+    printf("%s = %s: %s\n", pat, text, if (re.matches(t)) "yes" else "no");
 }
 
 // every match from left to right, past an empty one by a byte
@@ -57,7 +57,7 @@ fn all(*u8 pat, *u8 text) {
     isize from = 0;
     while from <= t.n && re.search(t, from) {
         printf(" %d,%d", re.start(0), re.end(0));
-        from = if re.end(0) > re.start(0) { re.end(0) } else re.end(0) + 1;
+        from = if (re.end(0) > re.start(0)) re.end(0) else re.end(0) + 1;
     }
     putc('\n');
 }
@@ -193,14 +193,14 @@ fn pathological() {
     Str t = text.view();
     Regex re(p);
     bool ok = re.matches(t) && re.search(t, 0) && re.start(0) == 0 && re.end(0) == n;
-    printf("a?^%d a^%d: %s\n", n, n, if ok { "ok" } else "wrong");
+    printf("a?^%d a^%d: %s\n", n, n, if (ok) "ok" else "wrong");
 
     // (a*)*b against a^n without a b
     Str q("(a*)*b");
     Regex nested(q);
     text.push('a');
     t = text.view();
-    printf("(a*)*b on a^%d: %s\n", t.n, if nested.search(t, 0) { "match" } else "no");
+    printf("(a*)*b on a^%d: %s\n", t.n, if (nested.search(t, 0)) "match" else "no");
 }
 
 // random patterns: a tree of these kinds, rendered as a pattern, matched by
@@ -247,7 +247,7 @@ fn isize leaf(*Rand rnd) {
         tree[k].kind = Kind.Any;
     } else if x < 13 {
         tree[k].kind = Kind.Cls;
-        tree[k].set = if x == 10 { 3 } else if x == 11 { 6 } else 11;  // [ab], [^a], \S
+        tree[k].set = if (x == 10) 3 else if (x == 11) 6 else 11;  // [ab], [^a], \S
     } else if x < 14 {
         tree[k].kind = Kind.Bol;
     } else if x < 15 {
@@ -297,7 +297,7 @@ fn isize gen(*Rand rnd, isize depth) {
     if (x < 11)
         return mk(Kind.Grp, gen(rnd, depth - 1), -1);
     isize a = atom(gen(rnd, depth - 1));
-    Kind q = if x < 13 { Kind.Star } else if x < 15 { Kind.Plus } else Kind.Quest;
+    Kind q = if (x < 13) Kind.Star else if (x < 15) Kind.Plus else Kind.Quest;
     isize k = mk(q, a, -1);
     tree[k].lazy = rnd.top(2) == 0;
     k
@@ -314,7 +314,7 @@ fn render(*String s, isize k) {
     case Kind.Any:
         s.push('.');
     case Kind.Cls:
-        s.append_c(if d.set == 3 { "[ab]" } else if d.set == 6 { "[^a]" } else "\\S");
+        s.append_c(if (d.set == 3) "[ab]" else if (d.set == 6) "[^a]" else "\\S");
     case Kind.Bol:
         s.push('^');
     case Kind.Eol:
@@ -334,13 +334,13 @@ fn render(*String s, isize k) {
         s.push(')');
     default:
         render(s, d.l);
-        s.push(if d.kind == Kind.Star { '*' } else if d.kind == Kind.Plus { '+' } else '?');
+        s.push(if (d.kind == Kind.Star) '*' else if (d.kind == Kind.Plus) '+' else '?');
         if (d.lazy)
             s.push('?');
     }
 }
 
-fn u8 bit(u8 c) return if c == 'a' { 1 } else if c == 'b' { 2 } else 4;
+fn u8 bit(u8 c) return if (c == 'a') 1 else if (c == 'b') 2 else 4;
 
 fn bool go(*K k, isize pos) {
     if k == null {
@@ -355,7 +355,7 @@ fn bool go(*K k, isize pos) {
     case Then.Next:
         return m(k.node, pos, k.up);
     case Then.Loop:
-        return if pos == k.start { go(k.up, pos) } else star(k.node, pos, k.up);
+        return if (pos == k.start) go(k.up, pos) else star(k.node, pos, k.up);
     default:
         isize g = tree[k.node].group;
         isize old = caps[2 * g + 1];

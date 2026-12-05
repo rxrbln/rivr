@@ -47,8 +47,13 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
   }
   ```
 
-- An `if` that gives a value may stay on one line when it is short:
-  `isize m = if a < b { a } else { b };`, `byte(if up { 'E' } else 'e');`.
+- An `if` that gives a value, with single-expression branches, takes its
+  condition in parentheses and no braces, like a C conditional:
+  `isize m = if (a < b) a else b;`, `byte(if (up) 'E' else 'e');`,
+  `if (m < 0) -1 else if (m == 0) 0 else 1`. Braces remain for branches
+  with statements, a branch that is itself an `if`, and an `else` branch
+  that an operator after it would extend (`if c { 1 } else { 2 } + 3`).
+  `rivr --format` rewrites the braced form.
 - A function whose body is one short expression is written on one line
   with the single-statement body `return expr;`, all others with a block
   over several lines:

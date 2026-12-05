@@ -12,7 +12,7 @@ struct Pair<T> {
 }
 
 fn T larger<T>(T a, T b) {
-    if a > b { a } else b
+    if (a > b) a else b
 }
 
 fn Pair<T> pair<T>(T a, T b) {
@@ -27,7 +27,7 @@ fn U convert<T, U>(T x) {
 }
 
 fn T power<T>(T x, i64 n) {
-    if n == 0 { 1 } else x * power(x, n - 1)
+    if (n == 0) 1 else x * power(x, n - 1)
 }
 
 i64 dropped;
@@ -98,7 +98,7 @@ fn T get<T>(*T p, i64 k) {
 }
 
 fn T max<T>(T a, T b) {
-    if a > b { a } else b + 1000
+    if (a > b) a else b + 1000
 }
 
 const i64 FOUR = 4;
@@ -151,8 +151,8 @@ fn main() {
     printf("%d\n", first(pu) as i64 + total(&b) + apply(square, 12));
     [3]u8 arr = [1, 2, 3];
     printf("%d\n", get(&arr[0], 2) as i64 + max(1, 2));
-    printf("%d\n", if larger(null, &arr[0]) == &arr[0] { 1 } else 0);
+    printf("%d\n", if (larger(null, &arr[0]) == &arr[0]) 1 else 0);
     i64 a = 1;
     i64 z = 2;
-    printf("%d\n", if a < z && z > a { 1 } else 0);
+    printf("%d\n", if (a < z && z > a) 1 else 0);
 }

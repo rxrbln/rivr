@@ -101,7 +101,7 @@ fn each<>(...xs) {
 
 // a variable of a generic function's name: '<' compares (the list does not close)
 fn i64 below(i64 sum) {
-    if sum < 10 { 1 } else 0
+    if (sum < 10) 1 else 0
 }
 
 fn main() {

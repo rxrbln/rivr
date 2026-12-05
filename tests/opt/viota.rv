@@ -28,7 +28,7 @@ fn f64(*i64 c, isize i0, isize n) {
 fn sel(*u8 c, *u8 a, isize i0, isize n) {
     for (isize i = i0 & 63; i < (n & 127); i += 1) {
         u8 v = a[i];
-        c[i] = if (i & 1) == 0 { v } else { v ^ (i >> 2) as u8 };
+        c[i] = if ((i & 1) == 0) v else v ^ (i >> 2) as u8;
     }
 }
 
@@ -114,7 +114,7 @@ fn isize main() {
             for (isize j = i0; j < n; j += 1) {
                 isize i = (j * one) / one;
                 u8 v = a8[i];
-                r8[i] = if (i & 1) == 0 { v } else { v ^ (i >> 2) as u8 };
+                r8[i] = if ((i & 1) == 0) v else v ^ (i >> 2) as u8;
             }
             for (isize j = 0; j < 100; j += 1)
                 if (c8[j] != r8[j])
