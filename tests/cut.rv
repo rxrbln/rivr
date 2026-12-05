@@ -1,4 +1,4 @@
-// flags: tests/lib/std/str.rv tests/lib/std/vec.rv tests/lib/std/bufio.rv tests/lib/std/getopt.rv tests/lib/std/errno.rv
+// flags: tests/lib/std/str.rv tests/lib/std/vec.rv tests/lib/std/bufio.rv tests/lib/std/args.rv tests/lib/std/errno.rv
 // driver: tests/cut.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // cut: the selected bytes or fields of each line of the files, as POSIX
@@ -25,47 +25,6 @@ struct Cut {
     Str od;
 }
 
-const [10]LongOpt LONGS = [
-    { "bytes", true, 'b' },
-    { "characters", true, 'c' },
-    { "delimiter", true, 'd' },
-    { "fields", true, 'f' },
-    { "complement", false, 1 },
-    { "only-delimited", false, 's' },
-    { "output-delimiter", true, 'O' },
-    { "zero-terminated", false, 'z' },
-    { "no-partial", false, 'n' },
-    { "help", false, 2 },
-];
-
-fn try_help() {
-    fprintf(2, "Try 'cut --help' for more information.\n");
-    exit(1);
-}
-
-fn fatal(*u8 msg) {
-    fprintf(2, "cut: %s\n", msg);
-    try_help();
-}
-
-fn help() {
-    print("Usage: cut OPTION... [FILE]...");
-    print("Print selected parts of lines from each FILE to standard output.\n");
-    print("With no FILE, or when FILE is -, read standard input.\n");
-    print("  -b, --bytes=LIST        select only these bytes");
-    print("  -c, --characters=LIST   select only these characters (bytes)");
-    print("      --complement        complement the set of selected bytes or fields");
-    print("  -d, --delimiter=DELIM   use DELIM instead of TAB for field delimiter");
-    print("  -f, --fields=LIST       select only these fields; also print any line");
-    print("                            that contains no delimiter, unless -s is given");
-    print("  -n                      (ignored)");
-    print("  -O, --output-delimiter=STRING  use STRING as the output delimiter");
-    print("  -s, --only-delimited    do not print lines not containing delimiters");
-    print("  -z, --zero-terminated   line delimiter is NUL, not newline");
-    print("      --help              display this help and exit\n");
-    print("Each LIST is made up of ranges separated by commas: N, N-M, N- or -M.");
-}
-
 // the ranges of list s (GNU's set_fields): numbers from 1, sorted and
 // overlapping ones merged; pos: bytes (for the messages)
 fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
@@ -88,9 +47,8 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
                 isize k = num;
                 while (s[k] >= '0' && s[k] <= '9')
                     k += 1;
-                fprintf(2, "cut: %s '%.*s' is too large\n",
+                usage_error("%s '%.*s' is too large",
                     if pos { "byte/character offset" } else "field number", k - num, &s[num]);
-                try_help();
             }
             value = value * 10 + d;
             continue;
@@ -99,24 +57,24 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
         num = -1;
         if c == '-' {
             if (dash)
-                fatal(if pos { "invalid byte or character range" } else "invalid field range");
+                usage_error(if pos { "invalid byte or character range" } else "invalid field range");
             dash = true;
             if (lhs && value == 0)
-                fatal(from1);
+                usage_error(from1);
             initial = if lhs { value } else 1;
             value = 0;
         } else if c == ',' || c == ' ' || c == '\t' || c == 0 {
             if dash {
                 dash = false;
                 if (!lhs && !rhs)
-                    fatal("invalid range with no endpoint: -");
+                    usage_error("invalid range with no endpoint: -");
                 if (rhs && value < initial)
-                    fatal("invalid decreasing range");
+                    usage_error("invalid decreasing range");
                 Range r = { initial, if rhs { value } else END };
                 all.push(r);
             } else {
                 if (value == 0)
-                    fatal(from1);
+                    usage_error(from1);
                 Range r = { value, value };
                 all.push(r);
             }
@@ -126,9 +84,8 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
             lhs = false;
             rhs = false;
         } else {
-            fprintf(2, "cut: %s '%s'\n",
+            usage_error("%s '%s'",
                 if pos { "invalid byte/character position" } else "invalid field value", &s[i]);
-            try_help();
         }
     }
 
@@ -247,57 +204,36 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
 }
 
 fn i32 main(isize argc, **u8 argv) {
-    Opts o("cut", argc, argv, &LONGS[0], sizeof(LONGS) as isize / sizeof(LongOpt) as isize);
-    *u8 list = null;
-    bool complemented, delim_given;
     Cut c;
-    c.delim = '\t';
-    c.eol = '\n';
-    Str od;
-    while true {
-        u8 opt = o.next("b:c:d:f:nO:sz");
-        if (opt == 0)
-            break;
-        switch opt {
-        case 'b', 'c', 'f':
-            if (list != null)
-                fatal("only one list may be specified");
-            list = o.arg;
-            c.fields = opt == 'f';
-        case 'd':
-            if (o.arg[0] != 0 && o.arg[1] != 0)
-                fatal("the delimiter must be a single character");
-            c.delim = o.arg[0];
-            delim_given = true;
-        case 'O':
-            // an empty STRING is a NUL byte, as GNU's
-            Str s(o.arg);
-            od = s;
-            if (od.n == 0)
-                od.n = 1;
-            c.delim_out = true;
-        case 'n':
-            continue;
-        case 's':
-            c.suppress = true;
-        case 'z':
-            c.eol = 0;
-        case 1:
-            complemented = true;
-        case 2:
-            help();
-            return 0;
-        default:
-            try_help();
-        }
-    }
+    *u8 list, delim, od;
+    bool complemented, ignored, zero;
+    Args a("cut", "OPTION... [FILE]...",
+        "Print selected parts of lines from each FILE to standard output.\n\nWith no FILE, or when FILE is -, read standard input.");
+    a.epilog = "Each LIST is made up of ranges separated by commas: N, N-M, N- or -M.";
+    opt(&a, 'b', "bytes=LIST", &list, "select only these bytes");
+    opt(&a, 'c', "characters=LIST", &list, "select only these characters (bytes)");
+    opt(&a, 0, "complement", &complemented, "complement the set of selected bytes or fields");
+    opt(&a, 'd', "delimiter=DELIM", &delim, "use DELIM instead of TAB for field delimiter");
+    opt(&a, 'f', "fields=LIST", &list,
+        "select only these fields; also print any line\n  that contains no delimiter, unless -s is given");
+    opt(&a, 'n', "no-partial", &ignored, "(ignored)");
+    opt(&a, 'O', "output-delimiter=STRING", &od, "use STRING as the output delimiter");
+    opt(&a, 's', "only-delimited", &c.suppress, "do not print lines not containing delimiters");
+    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
+    a.parse(argc, argv);
 
+    if (a.given("bcf") > 1)
+        usage_error("only one list may be specified");
+    if (delim != null && delim[0] != 0 && delim[1] != 0)
+        usage_error("the delimiter must be a single character");
     if (list == null)
-        fatal("you must specify a list of bytes, characters, or fields");
-    if (delim_given && !c.fields)
-        fatal("an input delimiter makes sense\n\tonly when operating on fields");
+        usage_error("you must specify a list of bytes, characters, or fields");
+    c.fields = a.given("f") > 0;
+    if (delim != null && !c.fields)
+        usage_error("an input delimiter makes sense\n\tonly when operating on fields");
     if (c.suppress && !c.fields)
-        fatal("suppressing non-delimited lines makes sense\n\tonly when operating on fields");
+        usage_error("suppressing non-delimited lines makes sense\n\tonly when operating on fields");
+
     Vec<Range> sel, inv;
     parse_list(list, !c.fields, &sel);
     if complemented {
@@ -308,8 +244,14 @@ fn i32 main(isize argc, **u8 argv) {
         c.r = sel.data();
         c.nr = sel.len();
     }
+    c.delim = if delim == null { '\t' } else delim[0];
+    c.eol = if zero { 0 } else '\n';
+    c.delim_out = od != null;
     if c.delim_out {
-        c.od = od;
+        // an empty STRING is a NUL byte, as GNU's
+        Str s(od);
+        c.od = s;
+        c.od.n = max(c.od.n, 1);
     } else {
         Str d(&c.delim, 1);
         c.od = d;
@@ -317,8 +259,8 @@ fn i32 main(isize argc, **u8 argv) {
 
     Writer w(1);
     i32 status = 0;
-    for (isize i = 0; i < o.ops || (i == 0 && o.ops == 0); i += 1) {
-        *u8 name = if o.ops == 0 { "-" } else o.operand(i);
+    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
+        *u8 name = if a.operands == 0 { "-" } else a.operand(i);
         bool stdin = name[0] == '-' && name[1] == 0;
         i64 fd = if stdin { 0 } else open(name, O_RDONLY, 0);
         if fd < 0 {

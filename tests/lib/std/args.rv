@@ -1,0 +1,318 @@
+// rivr - std.args: a program's options declared once, each with the place
+// of its value and its help (as Go's flag package), parsed as GNU
+// getopt_long with its messages, --help generated; on std.str and std.vec
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// what an option sets: by the type of its place, or --help and --version
+pub enum Kind { Flag, Str, Int, List, Help, Version }
+
+pub union Place {
+    *bool flag;
+    **u8 str;
+    *i64 int;
+    *Vec<*u8> list;
+}
+
+// an option: -s, --name or both; spec "name=VALUE" names the value in --help
+pub struct Opt {
+    u8 short;
+    *u8 name, meta, help;  // meta: the value's name, null if none
+    isize len;             // the long name's length, 0 for none
+    Kind kind;
+    Place to;
+    isize seen;  // the times it was given
+
+    fn bool takes() return kind == Kind.Str || kind == Kind.Int || kind == Kind.List;
+
+    // whether the n bytes at s begin the long name
+    fn bool abbrev(*u8 s, isize n) return len > 0 && n <= len && mem_eq(s, name, n);
+
+    // an alias: its long names' prefixes are not ambiguous (getopt_long's rule)
+    fn bool same(*Opt o) return kind == o.kind && to.flag == o.to.flag && short == o.short;
+}
+
+// an option of the names short and spec (see opt) and help
+fn Opt option(u8 short, *u8 spec, *u8 help) {
+    Opt o = { .short = short, .name = spec, .help = help };
+    if (spec == null)
+        return o;
+    while (spec[o.len] != 0 && spec[o.len] != '=')
+        o.len += 1;
+    if (spec[o.len] == '=')
+        o.meta = &spec[o.len + 1];
+    o
+}
+
+// the program's name in messages
+*u8 program;
+
+// the widest names in --help that align the help texts; wider ones are
+// followed by two spaces
+const isize HELP_COLUMN = 30;
+
+fn try_help() {
+    fprintf(2, "Try '%s --help' for more information.\n", program);
+    exit(1);
+}
+
+// a usage error as GNU's: the message after the program's name, the hint
+// to --help, exit status 1
+pub fn usage_error<>(*u8 fmt, ...args) {
+    fprintf(2, "%s: ", program);
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    try_help();
+}
+
+// the options and operands of a program: Args a(name, usage, about), its
+// options by opt(&a, ...), a.parse(argc, argv); the operands in operand(i)
+pub struct Args {
+    *u8 name, usage, about;
+    *u8 epilog, version;  // after the options in --help; --version's text, null for none
+    isize operands;
+    private Vec<Opt> opts;
+    private **u8 argv;
+    private isize argc, next;  // next: the index of the next argument
+
+    Args(*u8 prog, *u8 use, *u8 text) {
+        name = prog;
+        usage = use;
+        about = text;
+        program = prog;
+    }
+
+    fn *u8 operand(isize j) return argv[1 + j];
+
+    fn add(Opt o) {
+        opts.push(o);
+    }
+
+    // the times the options of these short names were given
+    fn isize given(*u8 shorts) {
+        Str s(shorts);
+        isize n = 0;
+        for (isize j = 0; j < opts.len(); j += 1)
+            if (opts.at(j).short != 0 && s.find_byte(opts.at(j).short, 0) >= 0)
+                n += opts.at(j).seen;
+        n
+    }
+
+    // the options of argv, in order, into their places, the operands moved to
+    // argv[1] .. (GNU's permutation); exits after errors, --help and --version
+    fn parse(isize c, **u8 v) {
+        argc = c;
+        argv = v;
+        Opt h = option(0, "help", "display this help and exit");
+        h.kind = Kind.Help;
+        add(h);
+        if version != null {
+            Opt ver = option(0, "version", "output version information and exit");
+            ver.kind = Kind.Version;
+            add(ver);
+        }
+
+        next = 1;
+        while next < argc {
+            *u8 s = argv[next];
+            next += 1;
+            if (s[0] != '-' || s[1] == 0)
+                keep(s);
+            else if (s[1] != '-')
+                shorts(s);
+            else if (s[2] != 0)
+                long_opt(s);
+            else
+                for (; next < argc; next += 1)
+                    keep(argv[next]);
+        }
+    }
+
+    private fn keep(*u8 s) {
+        argv[1 + operands] = s;
+        operands += 1;
+    }
+
+    // a cluster -abc, its last option's value attached (-fLIST) or the next argument
+    private fn shorts(*u8 s) {
+        for (isize k = 1; s[k] != 0; k += 1) {
+            *Opt o = find_short(s[k]);
+            if (o == null)
+                usage_error("invalid option -- '%c'", s[k]);
+            if !o.takes() {
+                set(o, null, false);
+                continue;
+            }
+            if s[k + 1] != 0 {
+                set(o, &s[k + 1], false);
+            } else if next < argc {
+                set(o, argv[next], false);
+                next += 1;
+            } else {
+                usage_error("option requires an argument -- '%c'", s[k]);
+            }
+            return;
+        }
+    }
+
+    private fn *Opt find_short(u8 c) {
+        for (isize j = 0; j < opts.len(); j += 1)
+            if (opts.at(j).short == c)
+                return opts.at(j);
+        null
+    }
+
+    // --name, --name=VALUE or --name VALUE, the name exact or a unique
+    // prefix; prefixes of options of one kind, place and short name are one
+    private fn long_opt(*u8 whole) {
+        *u8 s = &whole[2];
+        isize n = 0;
+        while (s[n] != 0 && s[n] != '=')
+            n += 1;
+        *Opt found = null;
+        bool ambiguous = false;
+        for (isize j = 0; j < opts.len(); j += 1) {
+            *Opt o = opts.at(j);
+            if (!o.abbrev(s, n))
+                continue;
+            if n == o.len {
+                found = o;
+                ambiguous = false;
+                break;
+            }
+            if (found == null)
+                found = o;
+            else if (!o.same(found))
+                ambiguous = true;
+        }
+
+        if (found == null)
+            usage_error("unrecognized option '%s'", whole);
+        if ambiguous {
+            fprintf(2, "%s: option '%s' is ambiguous; possibilities:", program, whole);
+            for (isize j = 0; j < opts.len(); j += 1) {
+                *Opt o = opts.at(j);
+                if (o.abbrev(s, n) && (o == found || !o.same(found)))
+                    fprintf(2, " '--%.*s'", o.len, o.name);
+            }
+            fprintf(2, "\n");
+            try_help();
+        }
+        if s[n] == '=' {
+            if (!found.takes())
+                usage_error("option '--%.*s' doesn't allow an argument", found.len, found.name);
+            set(found, &s[n + 1], true);
+        } else if !found.takes() {
+            set(found, null, true);
+        } else if next < argc {
+            set(found, argv[next], true);
+            next += 1;
+        } else {
+            usage_error("option '--%.*s' requires an argument", found.len, found.name);
+        }
+    }
+
+    // the option given (by its long name if long) with value v
+    private fn set(*Opt o, *u8 v, bool long) {
+        o.seen += 1;
+        switch o.kind {
+        case Kind.Flag:
+            *o.to.flag = true;
+        case Kind.Str:
+            *o.to.str = v;
+        case Kind.Int:
+            Str t(v);
+            i64 x, bool ok = t.to_i64();
+            if (!ok && long)
+                usage_error("invalid argument '%s' for '--%.*s'", v, o.len, o.name);
+            if (!ok)
+                usage_error("invalid argument '%s' for '-%c'", v, o.short);
+            *o.to.int = x;
+        case Kind.List:
+            o.to.list.push(v);
+        case Kind.Help:
+            help();
+            exit(0);
+        case Kind.Version:
+            print(version);
+            exit(0);
+        }
+    }
+
+    // usage, about, the options (names and value, help aligned) and epilog
+    fn help() {
+        printf("Usage: %s %s\n", name, usage);
+        if (about != null)
+            print(about);
+        print("");
+
+        isize col = 0;
+        bool mandatory = false;
+        for (isize j = 0; j < opts.len(); j += 1) {
+            *Opt o = opts.at(j);
+            isize w = width(o);
+            if (w <= HELP_COLUMN)
+                col = max(col, w + 2);
+            mandatory = mandatory || (o.takes() && o.short != 0 && o.len > 0);
+        }
+        if (mandatory)
+            print("Mandatory arguments to long options are mandatory for short options too.");
+        for (isize j = 0; j < opts.len(); j += 1)
+            show(opts.at(j), col);
+        if (epilog != null)
+            printf("\n%s\n", epilog);
+    }
+
+    // "  -b, --bytes=LIST", "      --complement", "  -n N"
+    static fn isize width(*Opt o) {
+        isize w = if o.len > 0 { 8 + o.len } else 4;
+        if (o.takes())
+            w += 1 + strlen(meta(o)) as isize;
+        w
+    }
+
+    static fn *u8 meta(*Opt o) return if o.meta == null { "ARG" } else o.meta;
+
+    // o's names, then its help from column col, its lines indented to col
+    static fn show(*Opt o, isize col) {
+        if (o.short == 0)
+            put("      ");
+        else
+            printf("  -%c%s", o.short, if o.len > 0 { ", " } else "");
+        if (o.len > 0)
+            printf("--%.*s", o.len, o.name);
+        if (o.takes())
+            printf("%c%s", if o.len > 0 { '=' } else ' ', meta(o));
+        printf("%*s", max(col - width(o), 2), "");
+
+        Str h(o.help);
+        isize at = 0;
+        for (isize e = h.find_byte('\n', 0); e >= 0; e = h.find_byte('\n', at)) {
+            printf("%.*s\n%*s", e - at, &h.p[at], col, "");
+            at = e + 1;
+        }
+        printf("%s\n", &h.p[at]);
+    }
+}
+
+// an option of a: short name (0 for none), spec "name", "name=VALUE",
+// "=VALUE" or null, the place of its value, whose type gives the kind (a
+// flag *bool, a string **u8, an integer *i64, a list *Vec<*u8>), help
+pub fn opt<T>(*Args a, u8 short, *u8 spec, T to, *u8 help) {
+    Opt o = option(short, spec, help);
+    inline switch to {
+    case *bool:
+        o.kind = Kind.Flag;
+        o.to.flag = to;
+    case **u8:
+        o.kind = Kind.Str;
+        o.to.str = to;
+    case *i64:
+        o.kind = Kind.Int;
+        o.to.int = to;
+    case *Vec<*u8>:
+        o.kind = Kind.List;
+        o.to.list = to;
+    }
+    a.add(o);
+}

@@ -1,0 +1,161 @@
+== 
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count -1 jobs 0 columns 0
+== -v -o out a b
+-- exit 0
+verbose 1 color 0 x 0 given(vx) 1
+output out count -1 jobs 0 columns 0
+operand a
+operand b
+== a -v b -vx c
+-- exit 0
+verbose 1 color 0 x 1 given(vx) 3
+output - count -1 jobs 0 columns 0
+operand a
+operand b
+operand c
+== -vofile
+-- exit 0
+verbose 1 color 0 x 0 given(vx) 1
+output file count -1 jobs 0 columns 0
+== -vo file -n 5
+-- exit 0
+verbose 1 color 0 x 0 given(vx) 1
+output file count 5 jobs 0 columns 0
+== -n5 -j 3
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count 5 jobs 3 columns 0
+== --count=7 --output out
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output out count 7 jobs 0 columns 0
+== --cou 9 --out=x --verb
+-- exit 0
+verbose 1 color 0 x 0 given(vx) 1
+output x count 9 jobs 0 columns 0
+== -e a --regexp=b --reg c -ed
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count -1 jobs 0 columns 0
+pattern a
+pattern b
+pattern c
+pattern d
+== a -- -v --count -
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count -1 jobs 0 columns 0
+operand a
+operand -v
+operand --count
+operand -
+== --colo --colour
+-- exit 0
+verbose 0 color 1 x 0 given(vx) 0
+output - count -1 jobs 0 columns 0
+== --a-very=1
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output 1 count -1 jobs 0 columns 0
+== -n -3 -n +4
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count 4 jobs 0 columns 0
+== --co
+-- exit 1
+E: opts: option '--co' is ambiguous; possibilities: '--count' '--color' '--colour' '--columns'
+E: Try 'opts --help' for more information.
+== --col
+-- exit 1
+E: opts: option '--col' is ambiguous; possibilities: '--color' '--columns'
+E: Try 'opts --help' for more information.
+== --colu 80
+-- exit 0
+verbose 0 color 0 x 0 given(vx) 0
+output - count -1 jobs 0 columns 80
+== --ver
+-- exit 1
+E: opts: option '--ver' is ambiguous; possibilities: '--verbose' '--version'
+E: Try 'opts --help' for more information.
+== --verbose=1
+-- exit 1
+E: opts: option '--verbose' doesn't allow an argument
+E: Try 'opts --help' for more information.
+== --output
+-- exit 1
+E: opts: option '--output' requires an argument
+E: Try 'opts --help' for more information.
+== -o
+-- exit 1
+E: opts: option requires an argument -- 'o'
+E: Try 'opts --help' for more information.
+== -vq
+-- exit 1
+E: opts: invalid option -- 'q'
+E: Try 'opts --help' for more information.
+== --nope=1
+-- exit 1
+E: opts: unrecognized option '--nope=1'
+E: Try 'opts --help' for more information.
+== -n x
+-- exit 1
+E: opts: invalid argument 'x' for '-n'
+E: Try 'opts --help' for more information.
+== --count=
+-- exit 1
+E: opts: invalid argument '' for '--count'
+E: Try 'opts --help' for more information.
+== -n 99999999999999999999
+-- exit 1
+E: opts: invalid argument '99999999999999999999' for '-n'
+E: Try 'opts --help' for more information.
+== --help
+-- exit 0
+Usage: opts [OPTION]... [FILE]...
+Show the options and operands given.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -v, --verbose         say more
+  -o, --output=FILE     write to FILE
+  -n, --count=N         repeat N times
+  -e, --regexp=PATTERN  match PATTERN;
+                        given again, any of them
+      --color           colorize the output
+      --colour          the same
+      --columns=N       use N columns
+  -x                    a short flag
+  -j N                  run N jobs
+      --a-very-long-option-name=VALUE  a name wider than the column
+      --help            display this help and exit
+      --version         output version information and exit
+
+Report bugs to nobody.
+== --he
+-- exit 0
+Usage: opts [OPTION]... [FILE]...
+Show the options and operands given.
+
+Mandatory arguments to long options are mandatory for short options too.
+  -v, --verbose         say more
+  -o, --output=FILE     write to FILE
+  -n, --count=N         repeat N times
+  -e, --regexp=PATTERN  match PATTERN;
+                        given again, any of them
+      --color           colorize the output
+      --colour          the same
+      --columns=N       use N columns
+  -x                    a short flag
+  -j N                  run N jobs
+      --a-very-long-option-name=VALUE  a name wider than the column
+      --help            display this help and exit
+      --version         output version information and exit
+
+Report bugs to nobody.
+== --version
+-- exit 0
+opts 1.0
+== -v --version --help
+-- exit 0
+opts 1.0
