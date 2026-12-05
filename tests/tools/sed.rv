@@ -97,7 +97,7 @@ struct Bre {
         i += 1;
         if c == '\\' && i < s.n && (s.p[i] == 'n' || s.p[i] == 't') {
             i += 1;
-            return if s.p[i - 1] == 'n' { '\n' } else '\t';
+            return if (s.p[i - 1] == 'n') '\n' else '\t';
         }
         c as isize
     }
@@ -186,7 +186,7 @@ struct Bre {
         }
         if esc('+') || esc('?') {
             i += 2;
-            return (s.p[i - 1] == '+') as i64, if s.p[i - 1] == '+' { -1 } else 1, true;
+            return (s.p[i - 1] == '+') as i64, if (s.p[i - 1] == '+') -1 else 1, true;
         }
         if (!esc('{'))
             return 0, 0, false;
@@ -209,12 +209,12 @@ struct Bre {
                 i += 1;
             }
         } else if !some {
-            fail(if i >= s.n { "Unmatched \\{" } else "Invalid content of \\{\\}");
+            fail(if (i >= s.n) "Unmatched \\{" else "Invalid content of \\{\\}");
             return 0, 0, false;
         }
         if !esc('}') {
-            fail(if i >= s.n || (i + 1 >= s.n && s.p[i] ==
-                '\\') { "Unmatched \\{" } else "Invalid content of \\{\\}");
+            fail(if (i >= s.n || (i + 1 >= s.n && s.p[i] ==
+                '\\')) "Unmatched \\{" else "Invalid content of \\{\\}");
             return 0, 0, false;
         }
         i += 2;
@@ -266,7 +266,7 @@ struct Bre {
                 }
                 i += 2;
                 isize cl = node(Op.Close, g);
-                nodes.at(o).next = if h < 0 { cl } else h;
+                nodes.at(o).next = if (h < 0) cl else h;
                 if (t >= 0)
                     nodes.at(t).next = cl;
                 *closed.at(g - 1) = true;
@@ -375,7 +375,7 @@ fn isize, *u8 compile_re(Str p) {
     isize e = Bre.node(Op.End, 0);
     if (t >= 0)
         nodes.at(t).next = e;
-    Re r = { .start = if h < 0 { e } else h, .groups = b.groups, .lit = lits.len(),
+    Re r = { .start = if (h < 0) e else h, .groups = b.groups, .lit = lits.len(),
         .ambiguous = b.reps };
     isize k = r.start;
     if nodes.at(k).op == Op.Bol {
@@ -795,7 +795,7 @@ fn isize output(Span s) {
     if (is(n, "/dev/stdout"))
         return 0;
     pool.push(0);
-    i64 fd = if is(n, "/dev/stderr") { 2 } else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
+    i64 fd = if (is(n, "/dev/stderr")) 2 else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
         0o666);
     if fd < 0 {
         fprintf(2, "sed: couldn't open file %s: %s\n", &pool.c()[s.at], strerror(fd));
@@ -895,7 +895,7 @@ fn subst(*Cmd c) {
     c.print = p;
     c.re = regex(re.view());
     replacement(c, rhs.view());
-    isize groups = if c.re < 0 { 9 } else res.at(c.re).groups;
+    isize groups = if (c.re < 0) 9 else res.at(c.re).groups;
     for (isize j = c.p0; j < c.pn; j += 1)
         if (parts.at(j).group > groups)
             bad("invalid reference \\%d on 's' command's RHS", parts.at(j).group);
@@ -1088,7 +1088,7 @@ fn fill() {
                 return;
             *u8 name = *files.at(fi);
             fi += 1;
-            i64 fd = if name[0] == '-' && name[1] == 0 { 0 } else open(name, O_RDONLY, 0);
+            i64 fd = if (name[0] == '-' && name[1] == 0) 0 else open(name, O_RDONLY, 0);
             if fd < 0 {
                 fprintf(2, "sed: can't read %s: %s\n", name, strerror(fd));
                 status = 2;
@@ -1316,7 +1316,7 @@ fn bool substitute(*Cmd c) {
                 break;
         }
         prev = e;
-        pos = if e == s { e + 1 } else e;
+        pos = if (e == s) e + 1 else e;
     }
     if (!did)
         return false;
@@ -1594,8 +1594,8 @@ fn isize main(isize argc, **u8 argv) {
     for (isize j = 0; j < outs.len(); j += 1) {
         outs.at(j).w.flush();
         if outs.at(j).w.err != 0 {
-            fprintf(2, "sed: couldn't flush %s: %s\n", if j ==
-                0 { "stdout" } else &pool.c()[outs.at(j).name.at], strerror(outs.at(j).w.err));
+            fprintf(2, "sed: couldn't flush %s: %s\n", if (j ==
+                0) "stdout" else &pool.c()[outs.at(j).name.at], strerror(outs.at(j).w.err));
             return 4;
         }
     }
