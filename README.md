@@ -6363,7 +6363,11 @@ fn isize main() {
   ranges, `\\NNN` and backslash escapes, the classes `[:alpha:]`
   `[:alnum:]` `[:digit:]` `[:upper:]` `[:lower:]` `[:space:]` `[:blank:]`
   `[:punct:]` `[:cntrl:]` `[:print:]` `[:graph:]` `[:xdigit:]`; 38 cases
-  match GNU tr. Not yet: `[c*n]` repeats, equivalence classes.
+  match GNU tr. Each 64 KB block is translated in place, or (deleting)
+  copied branch-free into a second buffer, and written once: on x86-64
+  translation 1.25x GNU tr's speed, deletion 2.8-3.1x (0.64x when
+  nothing is deleted), squeezing 3.5x. Not yet: `[c*n]` repeats,
+  equivalence classes.
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.

@@ -190,7 +190,7 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     Writer w(1);
-    *u8 buf = alloc(1 << 16);
+    *u8 buf = alloc(1 << 16), out = alloc(1 << 16);
     i32 last = -1;
     while true {
         i64 k = read(0, buf, 1 << 16);
@@ -208,6 +208,16 @@ fn isize main(isize argc, **u8 argv) {
             continue;
         }
         isize o = 0;
+        if !squeeze {
+            // into a buffer of its own: stores behind the loads of buf would
+            // wait for them; no branch on the data
+            for (i64 i = 0; i < k; i += 1) {
+                out[o] = buf[i];
+                o += !del[buf[i] as isize] as isize;
+            }
+            w.bytes(out, o);
+            continue;
+        }
         for (i64 i = 0; i < k; i += 1) {
             u8 c = buf[i];
             if (del[c as isize])
