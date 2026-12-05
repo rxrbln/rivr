@@ -96,7 +96,8 @@ enum class Op : u8 {
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
   // than the lanes: extended by sign, truncated; VC_WIDEN); a VLoad with
-  // aux 1 is first-faulting (units with ff): only its first lane faults,
+  // aux 1 is first-faulting (units with ff): only its first lane faults, aux
+  // 2 (VLoad, VStore) an address aligned to the vector size;
   // VLoaded(vl) is the number of lanes the first-faulting loads since that
   // VLen all read (at least one, a prefix); VSplat(x) puts x into every
   // lane; compares of vectors give lane masks (all ones or zero) of the
@@ -475,6 +476,7 @@ struct VecUnit {
   bool exact = false;       // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
   u32 regs = 0;             // vector registers for one loop's values
   u32 align = 0;            // vector accesses need this alignment, 0 for any
+  bool alignOpt = false;    // align only for speed (CPU model): unaligned accesses work
   u32 caps[6] = {};         // VecCap bits for IT_V8 .. IT_VF64
   u8 seg = 0;               // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
   bool segUsed = false;     // they read only the fields VField takes

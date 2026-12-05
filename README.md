@@ -1214,6 +1214,23 @@ Working end to end on all targets:
     does not have yet.
   - Rotates the unit lacks become shifts and `or`; operations a unit lacks
     otherwise keep the loop scalar.
+  - Units that need aligned accesses (AltiVec) and CPU models whose
+    unaligned vector moves are slow (`vecAlign` of the model table: the
+    Atom, where a daxpy loop takes 18.2 cycles per element with `movdqu`,
+    10.6 with `movapd` and 13.6 scalar on a Z550) peel for alignment (Bik,
+    Girkar, Grey and Tian, "Automatic intra-register vectorization for
+    the Intel architecture", IJPP 2002; GCC and LLVM): when the arrays'
+    addresses are congruent modulo the alignment at the start (Larsen,
+    Witchel and Amarasinghe, "Increasing and detecting memory address
+    congruence", PACT 2002) and advance by the same bytes, the scalar loop
+    runs until the first array is aligned, its header then enters the
+    vector loops while a full vector is left; the vector accesses carry
+    the alignment (VLoad/VStore aux 2: x86 `movdqa`, SSE `movaps`).
+    Arrays that are not congruent stay in the scalar loop. Other x86
+    models keep unaligned accesses without peeling: a build that peels for
+    every x86 model gains up to 10% on the Zen 5 (LINPACK, SSE2) but loses
+    up to 94% where rows are not congruent (image blur3x3 SSE2 4781 to
+    1358, AVX-512 21729 to 1353, best of 3, `tests/bench/kernels.sh`).
   - When arrays may overlap so that a store reaches another element's
     access, or the unit needs aligned accesses, a check before the loop
     runs the scalar loop instead. Different stack slots and identical
@@ -1305,7 +1322,7 @@ Working end to end on all targets:
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
   - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
     970 on 64-bit): aligned `lvx`/`stvx`
-    behind a runtime alignment check, integer lanes up to 32 bits, splats
+    behind a runtime alignment check with peeling (below), integer lanes up to 32 bits, splats
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend. An `f32` splat stores its single by
@@ -3237,7 +3254,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   |-------|---------|---------|-------|--------|
   | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
-  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |

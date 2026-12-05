@@ -43,6 +43,7 @@ enum : u32 { X_W = 1u << 0,
              X_EVEX = 1u << 3,
              X_MASK = 1u << 4,
              X_V128 = 1u << 5,
+             X_ALIGN = 1u << 6,
              X_LANE = 8 };
 // SSSE3, SSE4.1 and AVX are levels: each includes the ones before, AVX2 all
 enum Ext : u32 { EXT_AVX2 = 1u << 0,

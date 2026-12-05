@@ -1,0 +1,81 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// peeling for alignment (units or CPU models that align vector accesses):
+// axpy, scaling, an integer dot product and a counter in the lanes for
+// lengths 0 to 19 at every start offset, arrays congruent modulo 16 bytes
+// and not, so that the vector loop runs after scalar steps or not at all
+// flags: -ffp-contract=off
+import lib.testing;
+
+fn daxpy(*f64 y, *f64 x, f64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] += a * x[i];
+}
+
+fn saxpy(*f32 y, *f32 x, f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] += a * x[i];
+}
+
+fn sscal(*f32 x, f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        x[i] = a * x[i];
+}
+
+fn i32 idot(*i32 a, *i32 b, isize n) {
+    i32 s = 7;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] * b[i];
+    s
+}
+
+fn iota(*i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        a[i] = b[i] + i as i32 * 3;
+}
+
+fn u64 hash_f32(*f32 p, isize n) {
+    u64 h = 0;
+    for (isize i = 0; i < n; i += 1) {
+        u32 b = bitcast(p[i]);
+        h = h * 31 + b as u64;
+    }
+    h
+}
+
+[64]f64 dx;
+[64]f64 dy;
+[64]f32 sx;
+[64]f32 sy;
+[64]i32 ia;
+[64]i32 ib;
+
+fn main() {
+    u64 h = 0;
+    for (isize n = 0; n < 20; n += 1) {
+        for (isize o = 0; o < 4; o += 1) {
+            // p 0 and 4: congruent with o (16 bytes of f32 and i32, 2 of 4 f64 starts);
+            // 1 to 3: not
+            for (isize p = 0; p < 6; p += 1) {
+                for (isize i = 0; i < 64; i += 1) {
+                    dx[i] = (i * 3 - n) as f64 * 0.375;
+                    dy[i] = (i + o - p) as f64 * -1.25;
+                    sx[i] = (i * 5 + p) as f32 * 0.125;
+                    sy[i] = (i - o) as f32 * 0.75;
+                    ia[i] = (i * 40503 + n) as i32;
+                    ib[i] = (i * -1001 + o * 977 + p) as i32;
+                }
+                daxpy(&dy[o + p], &dx[o], 1.5, n);
+                saxpy(&sy[o + p], &sx[o], -2.25, n);
+                sscal(&sx[o + 1], 0.5, n);
+                i32 d = idot(&ia[o], &ib[o + p], n);
+                iota(&ia[o + p], &ib[o], n);
+                h = h * 31 + hash_f64(&dy[0], 64) + d as u64;
+                h = h * 31 + hash_f32(&sy[0], 64) + hash_f32(&sx[0], 64) + hash(&ia[0], 64);
+            }
+        }
+        if (n == 1 || n == 9)
+            printf("%d\n", h as i64);
+    }
+    printf("%d\n", h as i64);
+}
