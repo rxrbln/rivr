@@ -5529,7 +5529,11 @@ fn i64 main() {
   arguments; a generic function's in an expression only when they close
   with `>` and a token follows that continues no comparison (`( ) [ ] } :
   ; , . == != & | ^ && ||`, C#'s rule), so a variable of that name still
-  compares (`if first < 0`). For now there are no generic member functions
+  compares (`if first < 0`). Any other name with type arguments that a
+  declared name follows (`Vec<Range> sel;`, `*Vec<Range> rs` as a parameter)
+  is a type, as no comparison continues that way: an unknown generic (its
+  module not given) or a struct that is not generic is reported as such,
+  not as a chained comparison. For now there are no generic member functions
   or enums and no constraints (traits).
 - **Variadic generics** (an overlay on the generics, no C `va_list`):
 

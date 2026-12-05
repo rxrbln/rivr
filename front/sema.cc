@@ -1838,7 +1838,7 @@ struct Sema {
   Generic::Inst* instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args) {
     g = visible(genBySym, s);
     if (!g) {
-      errorAt(l, "unknown generic '%s'", S(s));
+      errorAt(l, named(s) ? "'%s' is not generic" : "unknown generic '%s'", S(s));
       return nullptr;
     }
     if (g->isStruct != isStruct) {
@@ -3109,7 +3109,7 @@ struct Sema {
     while (e->kind == Type::Array)
       e = e->elem->plain();
     if (e->kind != Type::Struct) {
-      if (s->ctor)
+      if (s->ctor && !e->isErr())
         errorAt(s->loc, "'%s' has no constructor", typeName(t));
       return;
     }

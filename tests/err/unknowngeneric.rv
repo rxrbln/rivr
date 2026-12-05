@@ -1,0 +1,19 @@
+// error: unknown generic 'List'
+// error: unknown generic 'List'
+// error: unknown generic 'Map'
+// error: 'Plain' is not generic
+// a generic's name not declared in the compiled files (its module not
+// given): an unknown generic, not a comparison
+struct Plain {
+    i64 x;
+}
+
+fn i64 first(*List<i64> l) return 0;
+
+fn i64 main() {
+    List<i64> l;
+    Map<*u8, Plain> m;
+    Plain<i64> p;
+    i64 a = 1, b = 2;
+    if (a < b) first(&l) else p.x
+}

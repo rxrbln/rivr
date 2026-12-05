@@ -300,7 +300,7 @@ struct Parser {
             te->bound = selfArgs[p]->bound;
             return te;
           }
-        if (isGeneric(te->name) && is(T_LT))
+        if (is(T_LT) && (isGeneric(te->name) || declArgsAhead()))
           te->params = typeArgs();
         else if (instName && te->name == genName && !variadic)
           te->params = selfArgs;
@@ -357,6 +357,20 @@ struct Parser {
     ok = ok && (n == T_LPAREN || n == T_RPAREN || n == T_RBRACK || n == T_LBRACK || n == T_RBRACE || n == T_COLON ||
                 n == T_SEMI || n == T_COMMA || n == T_DOT || n == T_EQ || n == T_NE || n == T_ANDAND || n == T_OROR ||
                 n == T_AMP || n == T_PIPE || n == T_CARET || n == T_EOF);
+    i = save;
+    gtTaken = taken;
+    return ok;
+  }
+  // at '<' after a name not declared generic: type arguments that a declared
+  // name follows, which no comparison continues with (an unknown generic)
+  bool declArgsAhead() {
+    u32 save = i, taken = gtTaken;
+    i++;
+    bool ok;
+    do
+      ok = skipType();
+    while (ok && accept(T_COMMA));
+    ok = ok && closeArgs() && is(T_IDENT);
     i = save;
     gtTaken = taken;
     return ok;
@@ -907,8 +921,8 @@ struct Parser {
     }
     if (!is(T_IDENT))
       return false;
-    bool gen = isGeneric(t[i++].sym) && is(T_LT);
-    if (!gen)
+    Sym s = t[i++].sym;
+    if (!is(T_LT) || !(isGeneric(s) || declArgsAhead()))
       return true;
     i++;
     do
