@@ -193,6 +193,40 @@ struct ISel {
     bool pre = false;
   };
   virtual bool updateOk(Inst* m, Inst* u, i64 c, bool pre) { return M.addr.update(m->size, m->op == Op::Store, c, pre); }
+  // a field of x that one extract (ubfx, sbfx, ext) takes, lsb + width <=
+  // bits: (x >> s) & (2^w - 1), zext or sext of x >> s, (x << l) >> r
+  static bool bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn) {
+    if (i->ty != IT_W || !i->args.n)
+      return false;
+    Inst* a = i->args[0];
+    auto shift = [&](Inst* s, u32& n) {
+      bool ok = isC(s->args[1]) && (u64)s->args[1]->imm - 1 < bits - 1;
+      n = ok ? (u32)s->args[1]->imm : 0;
+      return ok;
+    };
+    u32 w = 0, l = 0;
+    sgn = i->op == Op::SExt;
+    if (i->op == Op::And && isC(i->args[1]) && i->args[1]->imm > 0 && !(i->args[1]->imm & (i->args[1]->imm + 1)))
+      w = 64 - __builtin_clzll((u64)i->args[1]->imm);
+    else if (i->op == Op::ZExt || i->op == Op::SExt)
+      w = (u32)i->imm;
+    else if ((i->op == Op::ShrL || i->op == Op::ShrA) && a->op == Op::Shl && shift(a, l) && shift(i, lsb) && l <= lsb) {
+      x = a->args[0];
+      sgn = i->op == Op::ShrA;
+      width = bits - lsb;
+      lsb -= l;
+      return true;
+    }
+    if (!w || w >= bits || (a->op != Op::ShrL && a->op != Op::ShrA) || !shift(a, lsb))
+      return false;
+    // the field reaching past the top: a mask of a logical shift or the
+    // sign extension of an arithmetic one only repeats the shift
+    if (lsb + w > bits && (a->op == Op::ShrL) == !sgn)
+      w = bits - lsb;
+    x = a->args[0];
+    width = w;
+    return lsb + w <= bits;
+  }
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
   static bool uses(Inst* x, Inst* v) {
     for (Inst* a : x->args)

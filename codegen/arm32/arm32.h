@@ -96,7 +96,7 @@ enum Op : u16 {
   UXTH,
   REV,  // d, a
   UBFX,
-  SBFX,  // d, a, imm = width
+  SBFX,  // d, a, imm = width | lsb << 8
   // loads: d, base [, index << shift]; stores: base, value [, index]; imm displacement
   LDR,
   LDRB,
