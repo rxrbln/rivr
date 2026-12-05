@@ -3670,7 +3670,10 @@ the layer each mode tests, about 20-30 of the 154 programs (`ALL_MODES=1`
 and `make test-all`: every program in every mode). The obj mode's C
 callers, debug and `obj-reloc` checks, the ext mode's vector variants and
 the jit mode's gdb check run as before. `TARGETS="x86-64 ppc"` takes 843
-checks in about 1.4 minutes instead of 2400 in about 3. The selection:
+checks in about 1.4 minutes instead of 2400 in about 3. Each compile,
+the JIT's included, ends after `RIVR_TIMEOUT` seconds (default 300): a
+compiler that loops fails that test instead of holding the run. The
+selection:
 
 - base, pic, obj (24, 21, 25; relocations, addressing, object writer,
   linker): globaladdr, results (`obj-reloc` types), global, globalmem,

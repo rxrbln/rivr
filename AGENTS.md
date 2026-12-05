@@ -169,6 +169,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Environment: source `/etc/profile` for `PATH`. `/tmp` is noexec: keep
   temporary files, scripts and test output in the project's `tmp/`, build
   trees in `objs/`. Clean up stale logs and artifacts.
+- Never let a compile, build or test step run unbounded: a compiler
+  change can loop. `tests/run.sh` and `tests/tools/run.sh` end each
+  compile after `RIVR_TIMEOUT` seconds (default 300); single compiles and
+  builds run outside them go under `timeout` (a few minutes), and a run
+  without progress for several minutes is checked (which process, which
+  file) and stopped, not waited on.
 - Verify for real: make sure changes are rebuilt and tests actually run;
   never report stale results. `make test` covers all targets at
   `-O2` (natively or under qemu) in all modes (plain, high image base,

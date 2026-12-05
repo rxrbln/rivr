@@ -4,7 +4,7 @@
 # of the GNU tool (TOOL.expect); not part of make test (make test-tools)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
-RIVR=${RIVR:-build/rivr}
+RIVR="timeout ${RIVR_TIMEOUT:-300} ${RIVR:-build/rivr}"
 OPT=${OPT:--O2}
 D=tmp/tools
 T=$($RIVR --host-target) || exit 1

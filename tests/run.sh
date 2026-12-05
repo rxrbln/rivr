@@ -8,7 +8,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 cd "$(dirname "$0")/.." || exit 1
-RIVR=${RIVR:-build/rivr}
+RIVR_BIN=${RIVR:-build/rivr}
+# a compile that loops ends after RIVR_TIMEOUT seconds and fails its test
+RIVR="timeout ${RIVR_TIMEOUT:-300} $RIVR_BIN"
 TARGETS=${TARGETS:-"rv64 arm64 x86-64 i386 ppc64 ppc64be ppc ia64 arm alpha mips mipsel mips64 mips64el sparc sparc64 m68k hppa hppa64 sh4 i860 avr"}
 # -O2 in every mode; ALL=1 (before releases) adds -O0 in every mode and
 # the further levels LEVELS with the programs only (plain mode)
@@ -689,7 +691,7 @@ part_jit() {
 		run_all
 		if command -v gdb > /dev/null; then
 			gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
-				--args $RIVR --jit -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv \
+				--args $RIVR_BIN --jit -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv \
 				> $OUT/jit-debug.gdb 2>&1
 			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
 				&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
@@ -699,7 +701,7 @@ part_jit() {
 		summary "$TARGET $OPT jit"
 	elif [ -n "$RUN" ] && [ "$RUN" != tests/remote.sh ] && [ -x objs/cross/$TARGET/rivr ]; then
 		cpu=$(qemu_cpu_host $TARGET)
-		JITRIVR="$RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
+		JITRIVR="timeout ${RIVR_TIMEOUT:-300} $RUN ${cpu:+-cpu $cpu} objs/cross/$TARGET/rivr"
 		run_all
 		JITRIVR=
 		summary "$TARGET $OPT jit (qemu)"
