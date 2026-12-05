@@ -8,7 +8,8 @@
 // the blocks each iteration runs to the preheader, a vreg with all its
 // definitions (chains like lui, addiw, slli) in one block when no value of
 // it enters the loop, within the loop's register pressure. Equal moved
-// chains merge.
+// chains merge. Chains of several instructions (Target::rematCost) also
+// move out of blocks not run each iteration and keep a callee-saved register.
 #include "codegen/frame.h"
 
 namespace {
@@ -17,7 +18,7 @@ namespace {
 // last place there, reads in the loop and by moved code, representative;
 // moved definitions seen and the last one (value numbering)
 struct VReg {
-  u32 ndef, nIn, blk, last, reads, mreads, canon, seen, at;
+  u32 ndef, nIn, blk, last, reads, mreads, canon, seen, at, cost;
   bool used, ok, mark, touched;
 };
 
@@ -157,7 +158,7 @@ struct Licm {
           continue;
         ops(is[k]);
         calls |= clob;
-        bool c = every && !(is[k].flags & MF_VOL) && !is[k].pred && !clob && ds.n && T.invariant(is[k]);
+        bool c = (every || T.rematCost(is[k]) > 1) && !(is[k].flags & MF_VOL) && !is[k].pred && !clob && ds.n && T.invariant(is[k]);
         for (u32 u : us)
           if (isVreg(u) && !self(u)) {
             VReg& x = touch(u);
@@ -174,6 +175,7 @@ struct Licm {
           x.ok = x.nIn++ ? x.ok && x.blk == b && !x.mark : true;
           x.blk = b;
           x.last = k;
+          x.cost += T.rematCost(is[k]);
         }
         if (c)
           cand.push(std::make_pair(b, k));
@@ -187,7 +189,7 @@ struct Licm {
       v[r].ok &= v[r].nIn == v[r].ndef && !(liveIn[h * W + (r >> 6)] >> (r & 63) & 1);
     prune();
     // readers first, so an operand only moved code reads holds no register
-    // in the loop; one definition beside calls saves less than the
+    // in the loop; one instruction beside calls saves less than the
     // callee-saved register it would take
     u32 most[RC_COUNT] = {}, room[RC_COUNT] = {};
     for (u32 b : body)
@@ -203,7 +205,7 @@ struct Licm {
         if (x.ok && x.last == cand[c].second) {
           bool held = x.reads > x.mreads;
           u8 cl = f.vclass[d - VREG0];
-          x.ok = !(x.ndef == 1 && calls && held) && (!held || most[cl] < room[cl]);
+          x.ok = !(x.cost < 2 && calls && held) && (!held || most[cl] < room[cl]);
           most[cl] += x.ok && held;
         }
         all &= x.ok;
@@ -238,7 +240,7 @@ struct Licm {
       is.resize(w);
     }
     for (u32 r : touched)
-      v[r].nIn = v[r].reads = v[r].mreads = v[r].ok = v[r].mark = v[r].touched = 0;
+      v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
     bool merged = number(moved);
     // before the preheader's jump, at its source position
     for (MInst m : moved) {

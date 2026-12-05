@@ -248,6 +248,8 @@ struct ARM32 : Target {
   bool invariant(const MInst& m) override {
     return remat(m) || m.op == VMOVI || m.op == VMOVSR || m.op == VMOVDRR || (m.op == ADDI && (m.flags & MF_FRAME));
   }
+  // movw, movt, add pc
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 3 : 1; }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;

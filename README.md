@@ -203,8 +203,14 @@ Working end to end on all targets:
   the loop's register pressure (most vregs live at once per class, from
   the same block liveness) stays within the allocatable registers,
   readers decided first so a chain read only by its moved float move
-  takes none. Beside calls a single definition stays (a callee-saved
-  register costs more than it saves); chains move there too. Equal moved
+  takes none. Beside calls a single instruction stays (a callee-saved
+  register costs more than it saves); chains move there too, counted in
+  emitted instructions (`Target::rematCost`: 32-bit ARM's address pseudo
+  is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`), and such chains
+  also move out of blocks not run each iteration (speculated as LLVM's
+  MachineLICM does for rematerializable code): Richards' scheduler loop
+  on `arm` keeps `tcb` and `taskid` in r5 and r6 instead of building
+  their addresses 3 times in its body (69 to 60 static instructions). Equal moved
   chains merge (value numbering: same operations of the same operands'
   representatives), and a moved single-instruction constant stays
   rematerializable: spilled, it is built again at its uses, as before.
