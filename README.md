@@ -351,7 +351,12 @@ Working end to end on all targets:
   `b + index` where no mode adds it or a displacement cannot go with an
   index, a shift or product the mode does not scale by) and as a pointer
   `b + m * i0 + d0` stepped by `m * c` (its step, unless an update form
-  takes it, and displacements that do not fit). Every choice of pointer
+  takes it, and displacements that do not fit; the update form at the
+  accesses' own block where they all lie in one on each iteration's path,
+  the pointer stepped there, as IA-64's `ld1 r=[p],1` of a loop whose
+  counter steps in the header). Bases are loop invariants or address
+  constants (a global array `K[i]`, materialized again in the preheader:
+  PowerPC `lwzu`). Every choice of pointer
   groups (up to twelve), and of the scaled index `m * i` as an induction
   variable of its own where only shifts use i (PowerPC's unscaled `lfdx`),
   counts the instructions, i's step where it stays (it leaves when its
@@ -404,8 +409,10 @@ Working end to end on all targets:
   after `lbzx` 3.3; the kernel 286 to 552 MB/s (0.93x gcc, clang's 549),
   sums 224 to 275.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
-  IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch, reached from a test
-  that continues while `i + 1 < n` (signed or unsigned, of words or of
+  IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch and a test
+  on each iteration's path (a block that dominates the latch, anywhere in
+  the loop: the header of `for (i = 0; i < n && p[i] ...)` after rotation;
+  other exits leave the register behind) that continues while `i + 1 < n` (signed or unsigned, of words or of
   their low 32 bits: C's `int` counters) for such an `i` from `i0` and a
   loop invariant `n`, takes the back edge `v < n ? n - v : 0` times for
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
@@ -2171,7 +2178,8 @@ IA-64 backend:
   from the word doubled by `dep.z` and `shrp`, then `shr.u`; `FMin`/`FMax` by
   `fmin`/`fmax` (the same `a < b ? a : b`), byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
-  `cmp4` for 32-bit compares, f32 to f64 conversion by `fnorm.d` (`ldfs` and
+  `cmp4` for 32-bit compares, `tbit.z` for tests of one bit
+  (`(x & 0x80) == 0`, the generic `testsAnd` hook), f32 to f64 conversion by `fnorm.d` (`ldfs` and
   `setf.s` leave f32 denormals unnormalized, which `getf.d` misreads). Loads
   and stores at a pointer that is
   incremented by up to 9 bits after them in their block post-increment
