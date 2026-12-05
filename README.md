@@ -4982,17 +4982,33 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   function itself with `MF_HERE`, and the emitter adds the instruction's
   offset in the function to the addend of each relocation the
   instruction got (SuperH, whose addresses come from literal pools:
-  `mova @(0,pc), r0`). Both are in the body, the same frame state.
+  `mova @(0,pc), r0`; IA-64: the bundle of its `movl`). Both are read
+  after the message's call, in the body's frame state on every target
+  (IA-64's scheduler moves the save of `b0` freely before the first call).
 - **The unwinder** (`lib/std/unwind.rv`, rivr): it finds the FDE of
   an address, runs the CIE's initial instructions and the FDE's up to it
   (`DW_CFA_advance_loc` in all forms, `def_cfa`, `def_cfa_register`,
   `def_cfa_offset(_sf)`, `offset(_extended(_sf))`, `restore(_extended)`,
-  `undefined`, `same_value`, `remember_state` by a nested call and
-  `restore_state`; others end the backtrace) and follows two rules: the
-  CFA from the stack pointer, the return address saved at an offset from
-  it. The caller's stack pointer is the CFA less the CIE's entry offset
-  plus a pushed return address (x86, m68k), its address the saved one;
-  a return address is looked up at the byte before it (its call). The
+  `undefined`, `same_value`, `register`, `remember_state` by a nested
+  call and `restore_state`; others end the backtrace) and follows two
+  rules: the CFA from the stack pointer, the return address saved at an
+  offset from it. The caller's stack pointer is the CFA less the CIE's
+  entry offset plus a pushed return address (x86, m68k), its address the
+  saved one; a return address is looked up at the byte before it (its
+  call). IA-64 keeps return addresses in stacked registers, so its
+  table describes the register stack instead (columns of gdb's
+  numbering): the CFA is `ar.bsp` (351) plus the frame's locals (`sol`
+  of its `alloc`, `def_cfa_offset` after it), where the frames of its
+  callees start, and `b0` (320) is in the stacked register the prologue
+  copied it to (`DW_CFA_register` after that `mov`); the events sit at
+  the bundle plus the slot after the instruction, where the scheduler
+  placed it. `backtrace` reads `register_stack()` (it is the frame
+  above `__rv_throw`'s, whose CFA that is), and per frame the registers
+  start `sol` slots below the CFA and the return address is in slot
+  `rp - 32`, both counted past the NaT collection words at addresses
+  with bits 3 to 8 set (Intel SDM 2, 6.4; Linux's `ia64_rse_skip_regs`);
+  that start is the caller's CFA. The memory stack is not needed: rivr
+  saves `b0` and `ar.pfs` only in registers. The
   backtrace ends at a frame no FDE covers (`_start`, C code). Names come
   from `.symtab` of `/proc/self/exe` (mapped, ELF32 and ELF64, the byte
   order of the machine; qemu-user opens the guest program). In the JIT
@@ -5006,14 +5022,21 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   `getxpid`), `exit(134)` where that returns (AVR).
 - **Per target:** the full backtrace on x86-64, i386, AArch64, RISC-V 64,
   the PowerPCs (32-bit, 64-bit both byte orders), 32-bit ARM, Alpha, MIPS
-  (o32 and n64, both byte orders), m68k, SH-4 and PA-RISC 1.1 (tested by
-  `make test` on x86-64, AArch64, RISC-V 64 and 32-bit PowerPC, the others
-  run once under qemu); PA-RISC prints its return pointers with the
+  (o32 and n64, both byte orders), m68k, SH-4, PA-RISC 1.1 and IA-64
+  (tested by `make test` on x86-64, AArch64, RISC-V 64 and 32-bit
+  PowerPC, IA-64 on an rx2660, the others run once under qemu; qemu
+  keeps IA-64's backing store current, so a missing `flushrs` shows only
+  on the hardware); PA-RISC prints its return pointers with the
   privilege level in the low two bits (`+0x...3`). The message only on
   SPARC (register windows: the CFA from `%fp`, the return address in
   `%i7`, which the generic rules do not describe; the windows would need
-  a flush and the save area), IA-64 (its backend records no call frame
-  information yet, the return address is in a stacked register) and AVR.
+  a flush and the save area) and AVR. IA-64's table holds the rules at
+  every call and after it, what a backtrace reads; a shrink-wrapped save
+  of `b0` leaves blocks laid out after it but outside its region with the
+  rule too, where `b0` itself still holds the address (no asynchronous
+  unwinding yet). Its own unwind format (`.IA_64.unwind`, Intel 245358)
+  would have needed a second table layout and a descriptor decoder for
+  the same two facts.
   PA-RISC 2.0 ran once in narrow mode (`tests/narrow.sh`): all frames,
   without names, the converted ELF32 has no symbol table; its function
   values are descriptors, so `Op::Pc` takes the code address directly.
@@ -5028,8 +5051,8 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   the diagnostics.
 - **Next:** catching: landing pads in the table (an augmentation with a
   personality and language-specific data), deferred statements and
-  destructors run while unwinding, typed exceptions; SPARC's windows,
-  IA-64's unwind information, names in the JIT.
+  destructors run while unwinding, typed exceptions (on IA-64 with the
+  register of `ar.pfs` in the table); SPARC's windows, names in the JIT.
 
 ## Shared objects
 
@@ -5358,8 +5381,12 @@ fn isize main() {
 - **Unwinder start:** `stack_pointer()` and `program_counter()` (`usize`)
   are the stack pointer and an address of the code of the function they
   are in, in the same frame state (`Op::Sp`, `Op::Pc`); `eh_frame()`
-  (`*u8`) is the program's frame table. `std.unwind` starts its
-  backtrace from them (see "throw and the frame tables").
+  (`*u8`) is the program's frame table; `register_stack()` (`usize`) is
+  on IA-64 `ar.bsp` of its function's register stack frame after
+  `flushrs` (`Op::Bsp`; such a function is never inlined, it keeps the
+  frame), 0 on targets without a register stack (`Target::regStack`).
+  `std.unwind` starts its backtrace from them (see "throw and the frame
+  tables").
 - **null:** `null` is the zero pointer of the pointer or function type its
   context expects (`*Node n = null;`, `p != null`, `null == p`, `if c {
   p } else { null }`, arguments, constant initializers); without such a

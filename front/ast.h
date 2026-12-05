@@ -100,7 +100,8 @@ struct Stmt;
 // Addr: an address constant after sema, of global var, function fn or
 // string sym, plus ival bytes
 // builtin calls: syscall and the numeric functions a program may also define;
-// stack_pointer(), program_counter() and eh_frame() start an unwinder
+// stack_pointer(), program_counter(), eh_frame() and register_stack() start
+// an unwinder
 enum Builtin : u8 { BI_NONE,
                     BI_SYSCALL,
                     BI_SQRT,
@@ -113,7 +114,8 @@ enum Builtin : u8 { BI_NONE,
                     BI_BUILD_ERROR,
                     BI_STACK_POINTER,
                     BI_PROGRAM_COUNTER,
-                    BI_EH_FRAME };
+                    BI_EH_FRAME,
+                    BI_REGISTER_STACK };
 enum class EK : u8 { Int,
                      Float,
                      Bool,

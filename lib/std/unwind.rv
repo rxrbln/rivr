@@ -56,11 +56,12 @@ struct Cur {
 
 // the rules of a frame this unwinder follows (DWARF 4, 6.4.1): the CFA is
 // register reg plus cfa, the return address is saved at the CFA plus ra
-// (saved) or still in its register; ok false for other rules
+// (saved), in register ra (inreg: a stacked register of IA-64) or still in
+// its register; ok false for other rules
 struct Row {
     usize reg;
     isize cfa, ra;
-    bool saved, ok;
+    bool saved, inreg, ok;
 }
 
 // a CIE (DWARF 4, 6.4.1; .eh_frame's, LSB 5.0 "Exception Frames"): its
@@ -81,7 +82,7 @@ fn bool rules(*Cur c, *u8 end, *Cie e, usize pc, *usize loc, *Row r) {
         u8 op = c.byte(), hi = op >> 6;
         usize adv = 0;
         isize reg = -1, off = 0;
-        bool save = false, back = false;
+        bool save = false, back = false, inreg = false;
         // advance_loc, offset and restore with their operand in op
         if hi == 1 {
             adv = (op & 0x3f) as usize;
@@ -105,6 +106,11 @@ fn bool rules(*Cur c, *u8 end, *Cie e, usize pc, *usize loc, *Row r) {
                 back = op == 6;
                 if (op != 6 && reg == e.ra)
                     r.saved = false;
+            case 9:
+                reg = c.uleb() as isize;
+                off = c.uleb() as isize;
+                save = true;
+                inreg = true;
             case 0x0c:
                 r.reg = c.uleb();
                 r.cfa = c.uleb() as isize;
@@ -134,10 +140,12 @@ fn bool rules(*Cur c, *u8 end, *Cie e, usize pc, *usize loc, *Row r) {
         if reg == e.ra && save {
             r.ra = off;
             r.saved = true;
+            r.inreg = inreg;
         }
         if reg == e.ra && back {
             r.ra = e.init.ra;
             r.saved = e.init.saved;
+            r.inreg = e.init.inreg;
         }
     }
     false
@@ -275,9 +283,23 @@ fn *u8 image(*u8 t) {
     *(&t[sizeof(usize) as isize] as *usize) as *u8
 }
 
+// the address n registers from backing store address a, past the NaT
+// collections at addresses with bits 3 to 8 all ones (Intel Itanium
+// Architecture SDM 2, 6.4 "RSE Backing Store"; Linux's asm/rse.h)
+fn usize rse(usize a, isize n) {
+    isize d = (a >> 3 & 0x3f) as isize + n;
+    if (n < 0)
+        d -= 0x3e;
+    (a as isize + (n + d / 0x3f) * 8) as usize
+}
+
 // the frames from the caller of the function at (sp, pc) on, until one
-// that no FDE covers or whose rules this unwinder does not follow
+// that no FDE covers or whose rules this unwinder does not follow; on
+// IA-64 the CFA is on the register stack: this function's frame (kept)
 fn backtrace(*u8 t, usize sp, usize pc) {
+    usize bs = register_stack();
+    if (bs != 0)
+        sp = bs;
     Syms syms;
     bool named = symbols(&syms, image(t));
     for (isize k = -1;; k += 1) {
@@ -298,10 +320,17 @@ fn backtrace(*u8 t, usize sp, usize pc) {
         }
         if (!known || !r.saved || r.reg != e.init.reg)
             return;
-        // the caller's: the return address, the stack pointer of its call
-        usize cfa = (sp as isize + r.cfa) as usize;
-        usize ra = *((cfa as isize + r.ra) as usize as *usize);
-        usize up = (cfa as isize - e.init.cfa - (if e.init.saved { e.init.ra } else 0)) as usize;
+        // the caller's: the return address, the stack pointer of its call; on
+        // IA-64 the frame's stacked registers below the CFA, its caller's CFA
+        usize ra, up;
+        if r.inreg {
+            up = rse(sp, -r.cfa);
+            ra = *(rse(up, r.ra - 32) as *usize);
+        } else {
+            usize cfa = (sp as isize + r.cfa) as usize;
+            ra = *((cfa as isize + r.ra) as usize as *usize);
+            up = (cfa as isize - e.init.cfa - (if e.init.saved { e.init.ra } else 0)) as usize;
+        }
         if (ra == pc && up == sp)
             return;
         pc = ra;
@@ -312,8 +341,9 @@ fn backtrace(*u8 t, usize sp, usize pc) {
 // throw msg: its message and backtrace, then abort; every throw calls it
 // (the overlay), never inlined there
 pub fn __rv_throw(*u8 msg) {
-    usize sp = stack_pointer(), pc = program_counter();
     fprintf(2, "throw: %s\n", msg);
+    // after a call: in the body's frame on every target
+    usize sp = stack_pointer(), pc = program_counter();
     backtrace(eh_frame(), sp, pc);
     abort();
 }

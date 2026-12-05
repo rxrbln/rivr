@@ -133,6 +133,9 @@ enum class Op : u8 {
   // in (in the same frame state): where an unwinder starts
   Sp,
   Pc,
+  // IA-64: ar.bsp of the function's register stack frame after flushrs, its
+  // callers' frames in memory; a function with it keeps its frame (not inlined)
+  Bsp,
   // the scope of slot imm's variable ends (-O1): its bytes are dead until
   // its address is used again; stack slot coloring removes the markers
   SlotEnd,
@@ -530,6 +533,7 @@ struct IRModule {
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
+  bool regStack = false;            // a register stack engine (IA-64): Op::Bsp
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

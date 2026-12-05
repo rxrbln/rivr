@@ -331,6 +331,8 @@ void Emitter::run() {
       of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
     if (m.cfi & CFI_WINDOW)
       of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
+    if (m.cfi & CFI_REG)
+      of.cfi.push(CfiEvent{after, CFI_REG, m.creg, m.coff});
   }
   for (u32 v = 0; v < open.n; v++)
     closeVar(v);
