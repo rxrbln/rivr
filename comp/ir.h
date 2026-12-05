@@ -536,6 +536,7 @@ struct IRModule {
   const char* syscallFn = nullptr;  // Target::syscallFn
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   bool regStack = false;            // a register stack engine (IA-64): Op::Bsp
+  bool balance = false;             // sums as balanced trees (wide in-order issue)
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

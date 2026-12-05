@@ -876,6 +876,13 @@ struct Sel : ISel {
           put(mov(v(i), reg(a)));
           break;
         }
+        // by 1-4 on the six A-units (shladd with r0) instead of the two I-units
+        if (s <= 4) {
+          MInst m = mR(SHLADD, v(i), reg(a), R0);
+          m.imm = s;
+          put(m);
+          break;
+        }
         put(mI(DEPZ, v(i), reg(a), s | (64 - s) << 8));
         break;
       }
