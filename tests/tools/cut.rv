@@ -28,7 +28,7 @@ struct Cut {
 // the ranges of list s (GNU's set_fields): numbers from 1, sorted and
 // overlapping ones merged; pos: bytes (for the messages)
 fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
-    *u8 from1 = if pos { "byte/character positions are numbered from 1" } else "fields are numbered from 1";
+    *u8 from1 = if (pos) "byte/character positions are numbered from 1" else "fields are numbered from 1";
     Vec<Range> all;
     u64 value, initial;
     bool dash, lhs, rhs;
@@ -48,7 +48,7 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
                 while (s[k] >= '0' && s[k] <= '9')
                     k += 1;
                 usage_error("%s '%.*s' is too large",
-                    if pos { "byte/character offset" } else "field number", k - num, &s[num]);
+                    if (pos) "byte/character offset" else "field number", k - num, &s[num]);
             }
             value = value * 10 + d;
             continue;
@@ -57,11 +57,11 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
         num = -1;
         if c == '-' {
             if (dash)
-                usage_error(if pos { "invalid byte or character range" } else "invalid field range");
+                usage_error(if (pos) "invalid byte or character range" else "invalid field range");
             dash = true;
             if (lhs && value == 0)
                 usage_error(from1);
-            initial = if lhs { value } else 1;
+            initial = if (lhs) value else 1;
             value = 0;
         } else if c == ',' || c == ' ' || c == '\t' || c == 0 {
             if dash {
@@ -70,7 +70,7 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
                     usage_error("invalid range with no endpoint: -");
                 if (rhs && value < initial)
                     usage_error("invalid decreasing range");
-                Range r = { initial, if rhs { value } else END };
+                Range r = { initial, if (rhs) value else END };
                 all.push(r);
             } else {
                 if (value == 0)
@@ -85,7 +85,7 @@ fn parse_list(*u8 s, bool pos, *Vec<Range> rs) {
             rhs = false;
         } else {
             usage_error("%s '%s'",
-                if pos { "invalid byte/character position" } else "invalid field value", &s[i]);
+                if (pos) "invalid byte/character position" else "invalid field value", &s[i]);
         }
     }
 
@@ -153,7 +153,7 @@ fn cut_fields(*Cut c, Str line, *Writer w) {
             j += 1;
         if (j == c.nr)
             break;
-        isize e = if d < 0 { line.n } else d;
+        isize e = if (d < 0) line.n else d;
         if c.r[j].lo <= idx {
             if (any)
                 w.put(c.od);
@@ -244,8 +244,8 @@ fn isize main(isize argc, **u8 argv) {
         c.r = sel.data();
         c.nr = sel.len();
     }
-    c.delim = if delim == null { '\t' } else delim[0];
-    c.eol = if zero { 0 } else '\n';
+    c.delim = if (delim == null) '\t' else delim[0];
+    c.eol = if (zero) 0 else '\n';
     c.delim_out = od != null;
     if c.delim_out {
         // an empty STRING is a NUL byte, as GNU's
@@ -260,9 +260,9 @@ fn isize main(isize argc, **u8 argv) {
     Writer w(1);
     i32 status = 0;
     for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
-        *u8 name = if a.operands == 0 { "-" } else a.operand(i);
+        *u8 name = if (a.operands == 0) "-" else a.operand(i);
         bool stdin = name[0] == '-' && name[1] == 0;
-        i64 fd = if stdin { 0 } else open(name, O_RDONLY, 0);
+        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
         if fd < 0 {
             fprintf(2, "cut: %s: %s\n", name, strerror(fd));
             status = 1;

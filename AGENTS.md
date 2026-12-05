@@ -91,7 +91,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   encodings.
 - Language decisions so far: C-like declarations (type first), Rust-like
   operator precedence, blocks take the value of their last expression,
-  `if` is an expression (`if r < 56 { 64 } else 128`) instead of a ternary
+  `if` is an expression (`if (r < 56) 64 else 128`, the condition in
+  parentheses and branches without braces where they are single
+  expressions, as `rivr --format` writes it) instead of a ternary
   operator.
 - Array types are `[N]T`, prefix like pointers (`*T`), nested ones in
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.

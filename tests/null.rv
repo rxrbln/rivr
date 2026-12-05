@@ -35,7 +35,7 @@ fn isize main() {
     isize i = 0;
     while i < 4 {
         pool[i].v = i as i64 + 9;
-        pool[i].next = if i == 3 { null } else { &pool[i + 1] };
+        pool[i].next = if (i == 3) null else &pool[i + 1];
         i += 1;
     }
     head = &pool[0];

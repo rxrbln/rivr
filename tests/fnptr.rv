@@ -25,7 +25,7 @@ fn i64 mul(i64 a, i64 b) {
 }
 
 fn i64 low(i64 a, i64 b) {
-    if a < b { a } else b
+    if (a < b) a else b
 }
 
 fn inc(*i64 p) {

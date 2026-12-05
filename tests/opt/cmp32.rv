@@ -19,7 +19,7 @@ fn i32 clip(*i32 c, u32 n, i32 lim) {
             r += 10;
             t = 0;
         } else {
-            r += if c[i] > 2 { 1 } else { 0 };
+            r += if (c[i] > 2) 1 else 0;
         }
     }
     r

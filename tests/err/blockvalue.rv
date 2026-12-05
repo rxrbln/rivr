@@ -9,7 +9,7 @@ fn i64 noelse(bool b) {
 }
 
 fn i64 types(bool b, u32 x, i64 y) {
-    const auto z = if b { x } else { y };
+    const auto z = if (b) x else y;
     z as i64
 }
 

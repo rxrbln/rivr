@@ -62,7 +62,7 @@ pub fn bool mem_eq(*u8 a, *u8 b, isize n) {
 }
 
 // byte i of x, of the reversed x when rev
-inline fn u8 byte(*u8 x, isize len, bool rev, isize i) return if rev { x[len - 1 - i] } else x[i];
+inline fn u8 byte(*u8 x, isize len, bool rev, isize i) return if (rev) x[len - 1 - i] else x[i];
 
 // the first l bytes of x and of x at p equal, of the reversed x when rev
 inline fn bool same(*u8 x, isize len, bool rev, isize p, isize l) {
@@ -171,7 +171,7 @@ pub struct Str {
     }
 
     fn isize len() return n;
-    fn u8 at(isize i) return if (i as usize) < (n as usize) { p[i] } else 0;
+    fn u8 at(isize i) return if ((i as usize) < (n as usize)) p[i] else 0;
 
     // bytes i up to j
     fn Str slice(isize i, isize j) {
@@ -189,7 +189,7 @@ pub struct Str {
         for (isize i = 0; i < k; i += 1)
             if (p[i] != o.p[i])
                 return p[i] as i32 - o.p[i] as i32;
-        if n < o.n { -1 } else if n > o.n { 1 } else 0
+        if (n < o.n) -1 else if (n > o.n) 1 else 0
     }
 
     fn bool eq(Str o) return n == o.n && mem_eq(p, o.p, n);
@@ -228,7 +228,7 @@ pub struct Str {
         if (o.n == 0)
             return n;
         isize i = two_way(p, n, o.p, o.n, 0, true);
-        if i < 0 { -1 } else n - i - o.n
+        if (i < 0) -1 else n - i - o.n
     }
 
     fn Str trim_left() {
@@ -268,7 +268,7 @@ pub struct Str {
         if (i == n)
             return 0, false;
 
-        u64 lim = if neg { 9223372036854775808 } else 9223372036854775807;
+        u64 lim = if (neg) 9223372036854775808 else 9223372036854775807;
         u64 v = 0;
         while i < n {
             u8 c = p[i];
@@ -351,7 +351,7 @@ pub struct String {
         v
     }
 
-    fn u8 at(isize i) return if (i as usize) < (n as usize) { p[i] } else 0;
+    fn u8 at(isize i) return if ((i as usize) < (n as usize)) p[i] else 0;
 
     // room for k more bytes; the old buffer if it moved, for the caller to
     // free once it copied (the source may be inside), else null
@@ -363,7 +363,7 @@ pub struct String {
         if (q == null)
             throw "std.str: out of memory";
         mem_move(q, p, n);
-        *u8 old = if cap > 0 { p } else null;
+        *u8 old = if (cap > 0) p else null;
         p = q;
         cap = c;
         old
@@ -416,7 +416,7 @@ pub struct String {
     fn append_i64(i64 v) {
         [20]u8 b;
         isize i = 20;
-        u64 x = if v < 0 { 0 - v as u64 } else v as u64;
+        u64 x = if (v < 0) 0 - v as u64 else v as u64;
         while true {
             i -= 1;
             b[i] = (x % 10) as u8 + '0';
@@ -475,7 +475,7 @@ pub struct String {
     // a replaces nothing
     fn isize replace(Str a, Str b) {
         Str s = view();
-        isize i = if a.n > 0 { s.find(a, 0) } else -1;
+        isize i = if (a.n > 0) s.find(a, 0) else -1;
         if (i < 0)
             return 0;
 

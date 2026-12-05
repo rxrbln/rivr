@@ -33,12 +33,12 @@ fn u64 values(u64 x, u64 y) {
     h = mix(h, (a < 0) as u64 + (a >= 0) as u64 * 2 + (a > 0) as u64 * 4 + (a <= 0) as u64 * 8);
     h = mix(h, (5 < x) as u64 + (x <= 5) as u64 * 2 + (-3 < a) as u64 * 4 + (a <= -3) as u64 * 8);
     h = mix(h, (x == y) as u64 + (x != y) as u64 * 2 + (x == 0x80000000) as u64 * 4);
-    h = mix(h, if x < y { 0xffffffffffffffff } else 0);
-    h = mix(h, if x <= y { 0 } else 0xffffffffffffffff);
-    h = mix(h, if a < b { 255 } else 0);
-    h = mix(h, if x == 0 { 0 } else 0x7f);
-    h = mix(h, if x < 7 { 0xffffffffffffffff } else 0);
-    h = mix(h, if 7 < x { 0xffffffffffffffff } else 0);
+    h = mix(h, if (x < y) 0xffffffffffffffff else 0);
+    h = mix(h, if (x <= y) 0 else 0xffffffffffffffff);
+    h = mix(h, if (a < b) 255 else 0);
+    h = mix(h, if (x == 0) 0 else 0x7f);
+    h = mix(h, if (x < 7) 0xffffffffffffffff else 0);
+    h = mix(h, if (7 < x) 0xffffffffffffffff else 0);
     h
 }
 
@@ -52,7 +52,7 @@ fn u64 values32(u32 x, u32 y) {
     h = mix(h, (a + (a < b) as i32) as u64);
     h = mix(h, (a < 0) as u64 + (a >= 0) as u64 * 2 + (a > 0) as u64 * 4 + (a <= 0) as u64 * 8);
     h = mix(h, (x == y) as u64 + (x != y) as u64 * 2);
-    h = mix(h, if x < y { 0xffffffff } else 0 as u64);
+    h = mix(h, if (x < y) 0xffffffff else 0 as u64);
     h
 }
 
@@ -124,7 +124,7 @@ fn u64 masks(u64 x) {
     h
 }
 
-fn f64 fl(u32 k) return if k < 5 { F[k] } else bitcast(nan_bits);
+fn f64 fl(u32 k) return if (k < 5) F[k] else bitcast(nan_bits);
 
 fn u64 floats(f64 p, f64 q) {
     u64 h = 0;
@@ -140,10 +140,10 @@ fn u64 floats(f64 p, f64 q) {
         h += 16;
     if (!(p <= q))
         h += 32;
-    h = mix(h, if p < q { 3 } else 7);
-    h = mix(h, if p <= q { 3 } else 7);
-    h = mix(h, if p == q { 11 } else 13);
-    h = mix(h, if p != q { 11 } else 13);
+    h = mix(h, if (p < q) 3 else 7);
+    h = mix(h, if (p <= q) 3 else 7);
+    h = mix(h, if (p == q) 11 else 13);
+    h = mix(h, if (p != q) 11 else 13);
     h = mix(h, (p < q) as u64 + (p <= q) as u64 * 2 + (p == q) as u64 * 4 + (p != q) as u64 * 8);
     h
 }

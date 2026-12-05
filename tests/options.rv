@@ -27,7 +27,7 @@ fn isize main(isize argc, **u8 argv) {
 
     printf("verbose %d color %d x %d given(vx) %d\n", verbose as i32, color as i32, x as i32,
         a.given("vx"));
-    printf("output %s count %d jobs %d columns %d\n", if output == null { "-" } else output, count,
+    printf("output %s count %d jobs %d columns %d\n", if (output == null) "-" else output, count,
         jobs, columns);
     for (isize i = 0; i < patterns.len(); i += 1)
         printf("pattern %s\n", *patterns.at(i));

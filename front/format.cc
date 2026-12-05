@@ -212,7 +212,7 @@ struct Fmt {
       k = r->b = h + 1;
       cond(r, k);
       r->body = body(k);
-      if (t[k].k == T_ELSE && !(t[k].fmt & FM_EXPR)) {
+      if (t[k].k == T_ELSE) {
         k++;
         r->els = body(k);
       }
@@ -406,6 +406,10 @@ struct Fmt {
         if (nlb[k])
           nl();
       }
+      if (x == T_IF) {
+        k = ifExpr(k, b);
+        continue;
+      }
       if (x == T_LBRACE || (x == T_LBRACK && (t[k].fmt & FM_LIT))) {
         k = brace(k);
         continue;
@@ -416,6 +420,61 @@ struct Fmt {
         d--;
       tok(k);
     }
+  }
+  // a branch {e} of one expression on one line, printable without braces
+  bool bare(u32 k) {
+    if (t[k].k != T_LBRACE || (t[k].fmt & FM_LIT))
+      return false;
+    u32 m = match(k);
+    return m > k + 1 && t[k + 1].k != T_IF && !hasSemi(k + 1, m) && !hasCmt(k, m);
+  }
+  // an if expression at k (before b): if (c) a else b where its branches are
+  // single expressions, else as written; the last token's index
+  u32 ifExpr(u32 k, u32 b) {
+    if (t[k + 1].k == T_LPAREN) {
+      u32 m = match(k + 1);
+      if (m + 1 < b && !continues(t[m + 1].k) && t[m + 1].k != T_LBRACE) {
+        tok(k);
+        run(k + 1, m + 1);
+        lastK = T_ELSE;
+        return m;
+      }
+    }
+    u32 lb = k + 1;
+    for (u32 d = 0; lb < b; lb++) {
+      Tok y = t[lb].k;
+      if (y == T_LBRACE && !d && !(t[lb].fmt & FM_LIT))
+        break;
+      if (y == T_LPAREN || y == T_LBRACK || y == T_LBRACE)
+        d++;
+      else if (y == T_RPAREN || y == T_RBRACK || y == T_RBRACE)
+        d--;
+    }
+    tok(k);
+    u32 rb = lb < b ? match(lb) : b, e = rb + 2, m = 0;
+    bool ok = lb < b && bare(lb) && rb + 1 < b && t[rb + 1].k == T_ELSE;
+    // an else block unbraced only where nothing follows it to extend it
+    if (ok && t[e].k == T_LBRACE) {
+      m = match(e);
+      Tok n = m + 1 < b ? t[m + 1].k : T_SEMI;
+      ok = bare(e) && (n == T_SEMI || n == T_RPAREN || n == T_COMMA || n == T_RBRACK || n == T_RBRACE);
+    }
+    if (!ok)
+      return k;
+    bool par = t[k + 1].k == T_LPAREN && match(k + 1) == lb - 1;
+    if (!par)
+      sym(T_LPAREN);
+    run(k + 1, lb);
+    if (!par)
+      sym(T_RPAREN);
+    // the branch apart from the condition as after a keyword (not a call)
+    lastK = T_ELSE;
+    run(lb + 1, rb);
+    tok(rb + 1);
+    if (!m)
+      return rb + 1;
+    run(e + 1, m);
+    return m;
   }
   bool hasSemi(u32 a, u32 b) {
     for (u32 k = a; k < b; k++)

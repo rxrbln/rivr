@@ -5,15 +5,15 @@
 // ir-count: 1 condbr
 // ir-count: 1 divs
 fn i64 clamp(i64 x) {
-    if x > 255 { 255 } else { x }
+    if (x > 255) 255 else x
 }
 
 fn i64 absdiff(i64 a, i64 b) {
-    if a < b { b - a } else { a - b }
+    if (a < b) b - a else a - b
 }
 
 fn i64 safe(i64 a, i64 b) {
-    if b != 0 { a / b } else { 0 }
+    if (b != 0) a / b else 0
 }
 
 fn isize main() {

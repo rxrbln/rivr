@@ -31,7 +31,7 @@ fn sm_initialize(*Random R, i32 seed) {
     R.seed = seed;
     if (seed < 0)
         seed = -seed;
-    i32 jseed = if seed < SM_M1 { seed } else { SM_M1 };
+    i32 jseed = if (seed < SM_M1) seed else SM_M1;
     if (jseed % 2 == 0)
         jseed -= 1;
     i32 k0 = 9069 % SM_M2;
@@ -285,7 +285,7 @@ pub fn array2d_copy(isize M, isize N, **f64 B, **f64 A) {
 }
 
 pub fn i32 lu_factor(isize M, isize N, **f64 A, *i32 pivot) {
-    isize minMN = if M < N { M } else { N };
+    isize minMN = if (M < N) M else N;
     for (isize j = 0; j < minMN; j += 1) {
         // the pivot in column j
         isize jp = j;

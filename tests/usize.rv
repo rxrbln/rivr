@@ -9,7 +9,7 @@ fn T first<T>(*T p) {
 fn main() {
     usize n = sizeof([10]u64);
     printf("%d\n", n as i64);
-    printf("%d\n", if sizeof(usize) == sizeof(*u8) { 1 } else 0);
+    printf("%d\n", if (sizeof(usize) == sizeof(*u8)) 1 else 0);
     i64 x = 42;
     usize a = &x as usize;
     *i64 p = a as *i64;

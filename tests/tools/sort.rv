@@ -46,7 +46,7 @@ fn isize field_end(Str s, i64 f) {
     isize i = field_at(s, f);
     if has_sep {
         isize d = s.find_byte(sep, i);
-        return if d < 0 { s.n } else d;
+        return if (d < 0) s.n else d;
     }
     while (i < s.n && blank(s.p[i]))
         i += 1;
@@ -60,11 +60,11 @@ fn Str key(Str s) {
     if (key_from == 0)
         return s;
     isize a = field_at(s, key_from);
-    isize e = if key_to > 0 { field_end(s, key_to) } else s.n;
+    isize e = if (key_to > 0) field_end(s, key_to) else s.n;
     s.slice(a, max(e, a))
 }
 
-fn u8 folded(u8 c) return if fold && c >= 'a' && c <= 'z' { c - 32 } else c;
+fn u8 folded(u8 c) return if (fold && c >= 'a' && c <= 'z') c - 32 else c;
 
 fn i32 bytes(Str a, Str b) {
     isize n = min(a.n, b.n);
@@ -73,7 +73,7 @@ fn i32 bytes(Str a, Str b) {
         if (x != y)
             return x as i32 - y as i32;
     }
-    if a.n < b.n { -1 } else (a.n > b.n) as i32
+    if (a.n < b.n) -1 else (a.n > b.n) as i32
 }
 
 // a number's parts: its sign, integer digits without leading zeros, fraction
@@ -117,23 +117,23 @@ fn Num num(Str s) {
 // numbers compared as digit strings (any length, as GNU's strnumcmp)
 fn i32 numbers(*Num x, *Num y) {
     if (x.neg != y.neg)
-        return if x.neg { -1 } else 1;
-    i32 c = if x.whole.n < y.whole.n { -1 } else (x.whole.n > y.whole.n) as i32;
+        return if (x.neg) -1 else 1;
+    i32 c = if (x.whole.n < y.whole.n) -1 else (x.whole.n > y.whole.n) as i32;
     if (c == 0)
         c = x.whole.cmp(y.whole);
     if (c == 0)
         c = x.frac.cmp(y.frac);
-    if x.neg { -c } else c
+    if (x.neg) -c else c
 }
 
-fn i32 keys(*Line a, *Line b) return if numeric { numbers(&a.v, &b.v) } else bytes(a.k, b.k);
+fn i32 keys(*Line a, *Line b) return if (numeric) numbers(&a.v, &b.v) else bytes(a.k, b.k);
 
 // keys, then (unless -s or -u) whole lines byte by byte, reversed by -r
 fn i32 order(*Line a, *Line b) {
     i32 c = keys(a, b);
     if (c == 0 && !stable && !unique)
         c = a.s.cmp(b.s);
-    if reverse { -c } else c
+    if (reverse) -c else c
 }
 
 fn bool before(*Line a, *Line b) return order(a, b) < 0;
@@ -235,14 +235,14 @@ fn isize main(isize argc, **u8 argv) {
         if (p[0] != 0)
             fail("stray character in field spec: invalid field specification '%s'", keydef);
     }
-    eol = if zero { 0 } else '\n';
+    eol = if (zero) 0 else '\n';
 
     String text;
     i32 status = 0;
     for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
-        *u8 name = if a.operands == 0 { "-" } else a.operand(i);
+        *u8 name = if (a.operands == 0) "-" else a.operand(i);
         bool stdin = name[0] == '-' && name[1] == 0;
-        i64 fd = if stdin { 0 } else open(name, O_RDONLY, 0);
+        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
         if fd < 0 {
             fprintf(2, "sort: cannot read: %s: %s\n", name, strerror(fd));
             return 2;

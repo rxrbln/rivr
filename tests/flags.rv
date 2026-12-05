@@ -11,7 +11,7 @@ struct Spec {
     i64 width;
 }
 
-fn *u8 yes(bool b) return if b { "y" } else "n";
+fn *u8 yes(bool b) return if (b) "y" else "n";
 
 fn i64 bits(Fmt f) return f as i64;
 
@@ -48,7 +48,7 @@ fn main() {
         n += 1;
     }
     printf("%d\n", n);
-    i64 v = if Fmt.All & Fmt.Zero { 10 } else 20;
+    i64 v = if (Fmt.All & Fmt.Zero) 10 else 20;
     printf("%d\n", v);
 
     // a field, from an integer

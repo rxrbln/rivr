@@ -6173,8 +6173,9 @@ fn isize main() {
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
   function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
-- **`if` as a value:** `const i64 len = if r < 56 { 64 } else 128;` replaces
-  the ternary operator. Branches are blocks or single expressions and must
+- **`if` as a value:** `const i64 len = if (r < 56) 64 else 128;` replaces
+  the ternary operator. Branches are blocks or single expressions (preferred,
+  with the condition in parentheses: STYLE.md) and must
   have the same type, and an untyped literal branch takes the type of the
   other. An `else` is required. A branch that ends with `return`, `break` or
   `continue` gives no value and fits any type. At the end of a block, an

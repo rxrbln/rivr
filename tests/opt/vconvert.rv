@@ -36,17 +36,17 @@ fn ext64(*i64 c, *i8 a, *u16 b, isize n) {
 
 fn smin8(*i8 c, *i8 a, *i8 b, isize n) {
     for (isize i = 0; i < n; i += 1)
-        c[i] = if a[i] < b[i] { a[i] } else { b[i] };
+        c[i] = if (a[i] < b[i]) a[i] else b[i];
 }
 
 fn ugt16(*u16 c, *u16 a, *u16 b, isize n) {
     for (isize i = 0; i < n; i += 1)
-        c[i] = if a[i] > b[i] { a[i] - b[i] } else { 0 };
+        c[i] = if (a[i] > b[i]) a[i] - b[i] else 0;
 }
 
 fn eq32(*u32 c, *u32 a, *u32 b, isize n) {
     for (isize i = 0; i < n; i += 1)
-        c[i] = if a[i] == b[i] { 1 } else { a[i] };
+        c[i] = if (a[i] == b[i]) 1 else a[i];
 }
 
 // 1 through a call the reference loops index by, so they stay scalar
@@ -79,7 +79,7 @@ fn isize main() {
         b16[i] = (i * 40503) as u16;
         s16[i] = (i * 1777 - 30000) as i16;
         a32[i] = (i as u32 * 0x9e3779b1) as u32;
-        b32[i] = if i % 3 == 0 { a32[i] } else { (i * 0x7f4a7c15 + 3) as u32 };
+        b32[i] = if (i % 3 == 0) a32[i] else (i * 0x7f4a7c15 + 3) as u32;
     }
     isize bad = 0;
     // every length up to 72: the vector loops, their remainders, none
@@ -107,9 +107,9 @@ fn isize main() {
             eq32(&c32[o], &a32[o], &b32[o], n);
             for (isize j = o; j < o + n; j += 1) {
                 isize i = (j * one) / one;
-                if (c8[i] != (if s8[i] < t8[i] { s8[i] } else { t8[i] }) ||
-                        c16[i] != (if a16[i] > b16[i] { a16[i] - b16[i] } else { 0 }) ||
-                        c32[i] != (if a32[i] == b32[i] { 1 } else { a32[i] }))
+                if (c8[i] != (if (s8[i] < t8[i]) s8[i] else t8[i]) ||
+                        c16[i] != (if (a16[i] > b16[i]) a16[i] - b16[i] else 0) ||
+                        c32[i] != (if (a32[i] == b32[i]) 1 else a32[i]))
                     bad += 1;
             }
         }

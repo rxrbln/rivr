@@ -22,7 +22,7 @@ fn i64, i64 divmod(i64 a, i64 b) {
 
 fn i64 sq(i64 x) return x * x;
 
-fn T larger<T>(T a, T b) return if a > b { a } else b;
+fn T larger<T>(T a, T b) return if (a > b) a else b;
 
 fn main() {
     isize a, b, c;

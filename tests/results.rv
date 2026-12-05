@@ -88,7 +88,7 @@ fn main() {
     printf("%d\n", a as i64);
     printf("%d\n", b as i64);
     printf("%d\n", c as i64);
-    printf("%d\n", if d { 1 } else 0);
+    printf("%d\n", if (d) 1 else 0);
     auto e, f, g = mixed(1.5, 4);
     printf("%f\n", e);
     printf("%d\n", f);

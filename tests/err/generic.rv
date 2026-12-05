@@ -28,7 +28,7 @@ struct Plain {
 }
 
 fn T larger<T>(T a, T b) {
-    if a > b { a } else b
+    if (a > b) a else b
 }
 
 fn T twice<T>(T x) {
@@ -44,7 +44,7 @@ fn T zero<T>() {
 }
 
 fn i64 deep<T>(i64 n) {
-    if n == 0 { 0 } else deep<*T>(n - 1)
+    if (n == 0) 0 else deep<*T>(n - 1)
 }
 
 fn main() {
