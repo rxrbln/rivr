@@ -1,0 +1,21 @@
+// exit: 16
+// the majority's terms factor (x & y ^ x & z is x & (y ^ z)), and a sum
+// adds its loaded terms first, its loop-carried phi last
+u32 a = 0x0f0f;
+u32 b = 0x00ff;
+u32 c = 0x3333;
+[4]u32 k;
+
+fn u32 maj(u32 x, u32 y, u32 z) {
+    x & y ^ x & z ^ y & z
+}
+
+fn isize main() {
+    u32 s = 0;
+    isize i;
+    for (i = 0; i < 4; i += 1) {
+        k[i] = i as u32;
+        s = s * 3 + k[i] + 5;
+    }
+    ((maj(a, b, c) & 0xff) as isize + s as isize) % 256 - 9
+}

@@ -32,6 +32,10 @@ enum Op : u16 {
   OR,
   XOR,
   NOR,
+  ANDC,
+  ORC,
+  EQV,
+  NAND,  // d, a, b (andc, orc: a op ~b)
   SLD,
   SRD,
   SRAD,  // d, a, b

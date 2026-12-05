@@ -83,6 +83,19 @@ struct Sel : ISel {
   }
   // fmsub, xvmsuba (fnmadd and fnmsub negate the rounded result: other signed zeros)
   u32 fmaNegs(u8 ty) override { return 2; }
+  bool notForms() override { return true; }
+  // x & ~y, x | ~y, x ^ ~y as andc, orc, eqv
+  bool notOperand(Inst* i) {
+    Inst *x = i->args[0], *y = i->args[1];
+    if (folded[x->id] == F_NOT && x->op == ::Op::Not)
+      std::swap(x, y);
+    if (folded[y->id] != F_NOT || y->op != ::Op::Not)
+      return false;
+    put(mR(i->op == ::Op::And ? ANDC : i->op == ::Op::Or ? ORC
+                                                         : EQV,
+           v(i), reg(x), reg(y->args[0])));
+    return true;
+  }
 
   i32 cvtSlot[2] = {-1, -1};  // stack slots for moves between register files without fmove
 
@@ -1143,6 +1156,8 @@ struct Sel : ISel {
     }
     case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
     case ::Op::And:
+      if (notOperand(i))
+        break;
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm)) {
@@ -1159,6 +1174,8 @@ struct Sel : ISel {
       rr(AND, i, a, b);
       break;
     case ::Op::Or:
+      if (notOperand(i))
+        break;
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm))
@@ -1166,7 +1183,10 @@ struct Sel : ISel {
       else
         rr(OR, i, a, b);
       break;
-    case ::Op::Xor: rr(XOR, i, a, b); break;
+    case ::Op::Xor:
+      if (!notOperand(i))
+        rr(XOR, i, a, b);
+      break;
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: {
@@ -1214,6 +1234,13 @@ struct Sel : ISel {
         put(mI(NEG, v(i), reg(a), 0));
       break;
     case ::Op::Not: {
+      // nand, nor, eqv of the logical operation the not inverts
+      if (folded[a->id] == F_NOT) {
+        put(mR(a->op == ::Op::And ? NAND : a->op == ::Op::Or ? NOR
+                                                             : EQV,
+               v(i), reg(a->args[0]), reg(a->args[1])));
+        break;
+      }
       u32 ra = reg(a);
       put(mR(NOR, v(i), ra, ra));
       break;

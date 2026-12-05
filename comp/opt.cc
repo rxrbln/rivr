@@ -403,6 +403,203 @@ struct Opt {
     }
   }
 
+  // --- reassociation by rank (Briggs and Cooper, "Effective partial
+  // redundancy elimination", PLDI 1994; LLVM's Reassociate) ---
+  Vec<u64> rank;           // by id: the block's order in RPO, then the depth in it
+  Vec<u32> fedAt, seenAt;  // stamps: the phis a root feeds within an iteration
+  Vec<u32> treeAt;         // stamps: the operations of the current tree
+  Vec<u64> height;         // by id: of the current tree's operations
+  u32 stamp = 0, tree = 0;
+
+  u64 rankOf(Inst* x) { return isC(x) ? 0 : x->id < rank.n ? rank[x->id]
+                                                           : 0; }
+  Inst* emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc) {
+    Inst* a = op2(op, x, y, b, j, loc);
+    rank.resize(f->nextId);
+    rank[a->id] = (rankOf(x) > rankOf(y) ? rankOf(x) : rankOf(y)) + 1;
+    return a;
+  }
+  void ranks() {
+    dominators();
+    rank.resize(f->nextId);
+    rank.fill(0);
+    for (u32 n = 0; n < rpo.n; n++)
+      for (Inst* i : rpo[n]->insts) {
+        u64 r = (u64)(n + 1) << 32;
+        // phis, loads and effects rank as their block (no expressions); x and ~x alike
+        bool expr = i->op != Op::Phi && i->op != Op::Load && isPure(i);
+        u32 d = i->op != Op::Not && i->op != Op::Neg;
+        for (Inst* a : i->args)
+          if (expr && rankOf(a) + d > r)
+            r = rankOf(a) + d;
+        rank[i->id] = r;
+      }
+  }
+  // the phis r feeds through operations of the same iteration: a recurrence adds them last
+  void feeds(Inst* r, Vec<Inst*>& wl) {
+    stamp++;
+    fedAt.resize(f->nextId);
+    seenAt.resize(f->nextId);
+    wl.clear();
+    wl.push(r);
+    while (wl.n) {
+      Inst* x = wl.back();
+      wl.pop();
+      for (Inst* u : x->users)
+        if (u->dead || u->id >= fedAt.n)
+          continue;
+        else if (u->op == Op::Phi)
+          fedAt[u->id] = stamp;
+        else if (seenAt[u->id] != stamp) {
+          seenAt[u->id] = stamp;
+          wl.push(u);
+        }
+    }
+  }
+  // x is an inner node of r's tree: of its operation, its one user in the tree
+  static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && realUsers(x) == 1; }
+  // x in y out x in z as x in (y out z) among the leaves of an out tree
+  bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc) {
+    bool any = false;
+    for (u32 p = 0; p < ls.n; p++)
+      for (u32 q = p + 1; q < ls.n; q++) {
+        Inst *x = ls[p], *y = ls[q];
+        if (x->op != y->op || x->ty != IT_W || y->ty != IT_W || !distributes(x->op, out) || realUsers(x) != 1 || realUsers(y) != 1)
+          continue;
+        for (u32 s = 0; s < 4; s++) {
+          Inst* c = x->args[s >> 1];
+          if (c != y->args[s & 1])
+            continue;
+          Inst* t = emit(out, x->args[1 - (s >> 1)], y->args[1 - (s & 1)], b, j, loc);
+          ls[p] = emit(x->op, c, t, b, j, loc);
+          ls.erase(q);
+          q = p;
+          any = true;
+          break;
+        }
+      }
+    return any;
+  }
+  // the new operations [from, to) each right after its operands, not before the tree's first
+  void place(Block* b, u32 lo, u32 from, u32 to) {
+    for (u32 j = from; j < to; j++) {
+      Inst* x = b->insts[j];
+      u32 at = lo;
+      for (u32 p = lo; p < j; p++)
+        for (Inst* a : x->args)
+          if (b->insts[p] == a)
+            at = p + 1;
+      if (at < j) {
+        b->insts.erase(j);
+        b->insts.insert(at, x);
+      }
+    }
+  }
+  // chains of an associative and commutative integer operation combine the
+  // earliest available operands first, constants last for immediates and addresses
+  bool reassociateByRank() {
+    ranks();
+    bool any = false;
+    Vec<Inst*> ls, st, sorted;
+    Vec<u64> key;
+    for (Block* b : f->blocks)
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* r = b->insts[k];
+        if (r->dead || !associative(r->op) || r->ty != IT_W || r->args.n != 2)
+          continue;
+        Inst* u = nullptr;
+        for (Inst* x : r->users)
+          if (!x->dead && x->op != Op::DbgValue)
+            u = x;
+        // addresses stay to the address modes and induction variables
+        if ((u && innerOf(r, u)) || (r->op == Op::Add && addressOnly(r)))
+          continue;
+        // the leaves, in chain order when the tree is a chain
+        ls.clear();
+        treeAt.resize(f->nextId);
+        tree++;
+        bool chain = true;
+        for (Inst* n = r; n;) {
+          treeAt[n->id] = tree;
+          bool i0 = innerOf(n->args[0], r), i1 = innerOf(n->args[1], r);
+          chain &= !(i0 && i1);
+          if (i0 && i1)
+            break;
+          if (!i0)
+            ls.push(n->args[0]);
+          if (!i1)
+            ls.push(n->args[1]);
+          n = i0 ? n->args[0] : i1 ? n->args[1]
+                                   : nullptr;
+        }
+        if (!chain) {
+          ls.clear();
+          st.clear();
+          st.push(r);
+          while (st.n) {
+            Inst* n = st.back();
+            st.pop();
+            treeAt[n->id] = tree;
+            for (Inst* a : n->args)
+              (innerOf(a, r) ? st : ls).push(a);
+          }
+        }
+        for (u32 p = 0, q = ls.n - 1; p < q; p++, q--)
+          std::swap(ls[p], ls[q]);
+        if (ls.n < 2 || (ls.n == 2 && !distributes(ls[0]->op, r->op)))
+          continue;
+        bool phi = false;
+        for (Inst* x : ls)
+          phi |= x->op == Op::Phi;
+        if (phi)
+          feeds(r, st);
+        // leaves complete at their rank, a recurrence's phi the latest; the tree's height
+        u64 late = 0, h = 0;
+        for (Inst* x : ls)
+          late = rankOf(x) > late ? rankOf(x) : late;
+        auto at = [&](Inst* x) { return x->op == Op::Phi && fedAt[x->id] == stamp ? late + 1 : rankOf(x); };
+        u32 lo = 0;
+        while (treeAt[b->insts[lo]->id] != tree)
+          lo++;
+        height.resize(f->nextId);
+        for (u32 p = lo; p <= k; p++) {
+          Inst* n = b->insts[p];
+          if (treeAt[n->id] != tree)
+            continue;
+          h = 0;
+          for (Inst* a : n->args) {
+            u64 t = treeAt[a->id] == tree ? height[a->id] : at(a);
+            h = t > h ? t : h;
+          }
+          height[n->id] = ++h;
+        }
+        u32 j = k;
+        bool factored = factor(r->op, ls, b, j, r->loc);
+        key.resize(f->nextId);
+        for (Inst* x : ls)
+          key[x->id] = isC(x) ? ~0ull : x->op == Op::Phi && fedAt[x->id] == stamp ? ~0ull - 1
+                                                                                  : rankOf(x);
+        sorted.clear();
+        for (Inst* x : ls)
+          sorted.push(x);
+        msort(sorted, [&](Inst* x, Inst* y) { return key[x->id] < key[y->id]; });
+        // rewritten when lower (tree height, Baer and Bovet 1968) or with fewer operations
+        u64 g = at(sorted[0]);
+        for (u32 p = 1; p < sorted.n; p++)
+          g = (at(sorted[p]) > g ? at(sorted[p]) : g) + 1;
+        if (!factored && g >= h)
+          continue;
+        Inst* acc = sorted[0];
+        for (u32 p = 1; p < sorted.n; p++)
+          acc = emit(r->op, acc, sorted[p], b, j, r->loc);
+        replace(r, acc);
+        place(b, lo, k, j);
+        k = j;
+        any = true;
+      }
+    return any;
+  }
+
   // constant conditions become jumps, the other edge disappears
   void foldBranches() {
     for (Block* b : f->blocks) {
@@ -6564,6 +6761,10 @@ struct Opt {
     strengthReduce();
     irCleanup(f);
     fixpoint();
+    if (reassociateByRank()) {
+      irCleanup(f);
+      fixpoint();
+    }
     if (!lean() && dfaThread()) {
       irCleanup(f);
       fixpoint();

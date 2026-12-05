@@ -91,9 +91,15 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   return false;
 }
 
+bool associative(Op o) { return o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor; }
+
+bool distributes(Op in, Op out) {
+  return (in == Op::And && (out == Op::Xor || out == Op::Or)) || (in == Op::Or && out == Op::And) || (in == Op::Mul && out == Op::Add);
+}
+
 // (x op c1) op c2 is x op (c1 op c2) for an associative and commutative op
 bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
-  if (op != Op::Add && op != Op::Mul && op != Op::And && op != Op::Or && op != Op::Xor)
+  if (!associative(op))
     return false;
   if (isC(a))
     std::swap(a, b);

@@ -16,6 +16,9 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
 bool commutative(Op o);
 // x and the constant k when op a, b is x op k by reassociation
 bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k);
+bool associative(Op o);
+// x in y out x in z is x in (y out z)
+bool distributes(Op in, Op out);
 
 // pure instructions without memory access, equal ones compute the same value
 bool numberable(Inst* i);
