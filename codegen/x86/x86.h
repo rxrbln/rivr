@@ -256,6 +256,11 @@ enum Op : u16 {
   ANDMI,
   ORMI,
   XORMI,
+  ADCI,
+  SBBI,   // d, d, imm plus or minus the carry flag
+  SBBR,   // d = -CF (sbb d, d), aux = 1 for 32 bits
+  TESTI,  // a, imm: the flags of a & imm
+  SBB,    // d, d, b: d - b - CF
   P_MV,
   P_LA,
   P_J,

@@ -372,25 +372,56 @@ struct Sel : ISel {
   }
 
   // a compare with 0 is a test: the same flags for every condition
-  // compare c's operands, their low 32 bits for imm 32 (aux 1)
-  void cmp(Inst* c) {
+  // compare c's operands, their low 32 bits for imm 32 (aux 1); the
+  // condition of c, of the operands swapped when a constant comes first
+  static bool one(u8 cc) { return cc == CB || cc == CAE || cc == CE || cc == CNE; }
+  u8 cmp(Inst* c, bool cmov = false) {
+    if (c->op == ::Op::Or)
+      return pairCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
+    u8 cc = cond(c->op);
+    // (x & y) == 0 as test x, y
+    if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
+      Inst *x = t->args[0], *y = t->args[1];
+      if (cImm(x))
+        std::swap(x, y);
+      MInst m = mP(cImm(y) ? TESTI : TEST);
+      m.r[0] = reg(x);
+      m.nu = 1;
+      m.aux = c->imm == 32;
+      if (cImm(y))
+        m.imm = y->imm;
+      else
+        m.r[m.nu++] = reg(y);
+      put(m);
+      return cc;
+    }
+    // a cmov keeps a condition of one flag (two run at half throughput on Zen 5)
+    if (cImm(a) && !cImm(b) && (!cmov || !a->imm || one(swapped(cc)) || !one(cc))) {
+      std::swap(a, b);
+      cc = swapped(cc);
+    }
+    cmpOps(a, cImm(b) ? nullptr : b, cImm(b) ? b->imm : 0, c->imm == 32);
+    return cc;
+  }
+  // the flags of a - b, of a - k without b
+  void cmpOps(Inst* a, Inst* b, i64 k, bool w32) {
     // a folded load: cmp a, [m]; cmp [m], b; cmp [m], imm
-    if (memLoad(b)) {
+    if (b && memLoad(b)) {
       MInst m = mP(CMPM);
       m.r[0] = reg(a);
       m.nu = 2;
-      m.aux = c->imm == 32;
+      m.aux = w32;
       memAt(m, b, 1);
       put(m);
       return;
     }
     if (memLoad(a)) {
-      MInst m = mP(cImm(b) ? CMPMI : CMPMR);
-      m.msize = c->imm == 32 || m32 ? 4 : 8;
+      MInst m = mP(b ? CMPMR : CMPMI);
+      m.msize = w32 || m32 ? 4 : 8;
       m.nu = 1;
-      if (cImm(b))
-        m.aux = (u32)b->imm;
+      if (!b)
+        m.aux = (u32)k;
       else
         m.r[m.nu++] = reg(b);
       memAt(m, a, 0);
@@ -401,19 +432,75 @@ struct Sel : ISel {
     MInst m;
     m.op = CMP;
     m.r[0] = ra;
-    m.aux = c->imm == 32;
-    if (cImm(b) && !b->imm) {
+    m.aux = w32;
+    if (!b && !k) {
       m.op = TEST;
       m.nu = 1;
-    } else if (cImm(b)) {
+    } else if (!b) {
       m.op = CMPI;
       m.nu = 1;
-      m.imm = b->imm;
+      m.imm = k;
     } else {
       m.nu = 2;
       m.r[1] = reg(b);
     }
     put(m);
+  }
+
+  // Compare c as the carry flag (CF = c, or !c with inv): LtU as it is,
+  // LeU and ==/!= 0 (x <u 1) through the constant plus one, else swapped
+  bool carryOf(Inst* c, bool& inv, Inst*& x, Inst*& y, i64& k) {
+    Inst *a = c->args[0], *b = c->args[1];
+    u64 top = c->imm == 32 || m32 ? 0xffffffffull : ~0ull;
+    auto plus1 = [&](Inst* q) { return cImm(q) && ((u64)q->imm & top) != top && fits32(q->imm + 1); };
+    x = a;
+    y = cImm(b) ? nullptr : b;
+    k = cImm(b) ? b->imm : 0;
+    switch (c->op) {
+    case ::Op::LtU:
+      inv = cImm(a);
+      if (!inv)
+        return true;
+      if (cImm(b) || !plus1(a))
+        return false;
+      x = b, y = nullptr, k = a->imm + 1;
+      return true;
+    case ::Op::LeU:
+      inv = !cImm(b);
+      if (inv) {
+        x = b;
+        y = cImm(a) ? nullptr : a;
+        k = cImm(a) ? a->imm : 0;
+        return true;
+      }
+      if (!plus1(b))
+        return false;
+      k = b->imm + 1;
+      return true;
+    case ::Op::Eq:
+    case ::Op::Ne:
+      if (cImm(a))
+        std::swap(a, b);
+      if (!cImm(b) || b->imm || cImm(a) || folded[a->id] == F_AND)
+        return false;
+      inv = c->op == ::Op::Ne;
+      x = a, y = nullptr, k = 1;
+      return true;
+    default: return false;
+    }
+  }
+  bool carry(Inst* c, bool& inv) {
+    Inst *x, *y;
+    i64 k;
+    return isCmp(c->op) && carryOf(c, inv, x, y, k);
+  }
+  // the flags of carry form c, its operands read first (reg)
+  void carryCmp(Inst* c) {
+    bool inv;
+    Inst *x, *y;
+    i64 k;
+    carryOf(c, inv, x, y, k);
+    cmpOps(x, y, k, c->imm == 32);
   }
 
   static u8 cond(::Op op) {
@@ -425,6 +512,16 @@ struct Sel : ISel {
     case ::Op::LtU: return CB;
     case ::Op::LeU: return CBE;
     default: fatal("internal: bad compare");
+    }
+  }
+  // the condition of the operands swapped: l and g, b and a
+  static u8 swapped(u8 cc) {
+    switch (cc) {
+    case CL: return 15;
+    case CLE: return 13;
+    case CB: return CA;
+    case CBE: return CAE;
+    default: return cc;
     }
   }
 
@@ -776,8 +873,136 @@ struct Sel : ISel {
       put(mMV(v(i), RAX));
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll; }
-  bool foldsSelect(Inst* c) override { return isCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || pairOf(c, pr); }
+  bool foldsSelect(Inst* c) override { return isCmp(c->op) || sseCmp(c) || pairOf(c, pr); }
+  // i386: a two-word compare as legalization builds it, hi < || (hi == &&
+  // lo < or <=), as the flags of a - b by cmp of the low and sbb of the high
+  // words (GCC's and LLVM's i386 forms), its parts F_PART
+  struct Pair {
+    Inst *ah, *bh, *al, *bl;
+    bool sign, le;
+  } pr;
+  // i = condition cc of the flags, setcc zero extended
+  void setFlag(Inst* i, u8 cc) {
+    MInst s = mP(SETCC);
+    s.nd = 1;
+    s.r[0] = m32 ? byteReg(newV(), true) : v(i);
+    s.imm = cc;
+    put(s);
+    put(mRR(MOVZX8R, v(i), s.r[0]));
+  }
+  static bool part(Inst* x, Inst* u) { return x->bb == u->bb && realUsers(x) == 1 && !x->imm; }
+  bool pairOf(Inst* c, Pair& p) {
+    if (!m32 || c->op != ::Op::Or || c->ty != IT_W)
+      return false;
+    for (u32 k = 0; k < 2; k++) {
+      Inst *l = c->args[k], *x = c->args[1 - k];
+      if ((l->op != ::Op::LtS && l->op != ::Op::LtU) || x->op != ::Op::And || !part(l, c) || !part(x, c))
+        continue;
+      for (u32 j = 0; j < 2; j++) {
+        Inst *e = x->args[j], *lo = x->args[1 - j];
+        if (e->op != ::Op::Eq || (lo->op != ::Op::LtU && lo->op != ::Op::LeU) || !part(e, x) || !part(lo, x))
+          continue;
+        Inst *ah = l->args[0], *bh = l->args[1];
+        if (!((e->args[0] == ah && e->args[1] == bh) || (e->args[0] == bh && e->args[1] == ah)))
+          continue;
+        p = Pair{ah, bh, lo->args[0], lo->args[1], l->op == ::Op::LtS, lo->op == ::Op::LeU};
+        return true;
+      }
+    }
+    return false;
+  }
+  void prepare(Block* b) override {
+    Pair p;
+    for (Inst* i : b->insts)
+      if (!i->dead && pairOf(i, p))
+        for (Inst* x : i->args) {
+          folded[x->id] = F_PART;
+          if (x->op == ::Op::And)
+            folded[x->args[0]->id] = folded[x->args[1]->id] = F_PART;
+        }
+  }
+  // a <= b as b >= a: the flags of b - a
+  u8 pairCmp(Inst* c) {
+    Pair p;
+    pairOf(c, p);
+    Inst *xl = p.al, *yl = p.bl, *xh = p.ah, *yh = p.bh;
+    if (p.le) {
+      std::swap(xl, yl);
+      std::swap(xh, yh);
+    }
+    u32 t = newV(), rx = reg(xh), ry = cImm(yh) ? 0 : reg(yh);
+    cmpOps(xl, cImm(yl) ? nullptr : yl, cImm(yl) ? yl->imm : 0, false);
+    put(mMV(t, rx));
+    MInst s = cImm(yh) ? m2i(SBBI, t, yh->imm) : m2(SBB, t, ry);
+    s.flags |= MF_VOL;
+    put(s);
+    return p.le ? (p.sign ? 13 : CAE) : (p.sign ? CL : CB);
+  }
+  // x + c and x - c by adc and sbb, -c by sbb d, d (c as the carry flag)
+  bool testsAnd(Inst*) override { return true; }
+  bool foldsUse(Inst* c, Inst* u) override {
+    bool inv;
+    if (u->ty != IT_W || !carry(c, inv))
+      return false;
+    switch (u->op) {
+    case ::Op::Add: return u->args[0] != u->args[1];
+    case ::Op::Sub: return u->args[1] == c && u->args[0] != c;
+    case ::Op::Neg: return true;
+    default: return false;
+    }
+  }
+  // d = x + c or x - c (sub), -c without x: CF = c, or !c with inv
+  void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
+    bool inv;
+    carry(c, inv);
+    u32 rx = x ? reg(x) : 0;
+    carryCmp(c);
+    if (!x) {
+      MInst s = mRR(SBBR, v(d), v(d));
+      s.nu = 0;
+      put(s);
+      if (inv)
+        put(mRR(NOT, v(d), v(d)));
+      return;
+    }
+    put(mMV(v(d), rx));
+    // x + 1 - CF, x - 1 + CF for the inverse
+    put(m2i(sub != inv ? SBBI : ADCI, v(d), inv ? -1 : 0));
+  }
+  // select(c, k, 0) and select(c, 0, k) as the mask -CF (sbb d, d), its
+  // inverse, and k (LLVM's X86 SETCC_CARRY); low bits k has set need no and
+  bool maskSelect(Inst* i) {
+    Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
+    bool inv;
+    if (!folded[c->id] || !carry(c, inv) || !cImm(x) || !cImm(y) || (x->imm && y->imm))
+      return false;
+    i64 k = x->imm ? x->imm : y->imm;
+    carryCmp(c);
+    MInst s = mRR(SBBR, v(i), v(i));
+    s.nu = 0;
+    put(s);
+    if (inv == !y->imm)
+      put(mRR(NOT, v(i), v(i)));
+    u64 low = i->lowBits && i->lowBits < 64 ? (1ull << i->lowBits) - 1 : ~0ull;
+    if (((u64)k & low) != low)
+      put(m2i(ANDI, v(i), k));
+    return true;
+  }
+  bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
+  // the flags of float compare c (ucomis) and the condition of its result
+  u8 fcmp(Inst* c) {
+    Inst *a = c->args[0], *b = c->args[1];
+    u32 p = fprec(a->ty);
+    if (c->op == ::Op::FLt || c->op == ::Op::FLe) {
+      ucomi(b, a, p);
+      return c->op == ::Op::FLt ? CA : CAE;
+    }
+    if (memLoad(a))
+      std::swap(a, b);
+    ucomi(a, b, p);
+    return c->op == ::Op::FEq ? CE : CNE;
+  }
   // VAll: the byte sign bits of the mask, ZF when all are set (a compare,
   // no register result the allocator could find dead)
   // VAll: the flags and the condition that holds when every lane is set
@@ -827,9 +1052,17 @@ struct Sel : ISel {
     j.sym = t->tgt[0]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
       j.imm = allLanes(c, newV());
+    } else if (folded[c->id] && isFCmp(c->op)) {
+      // unordered (PF) is false for ==, true for !=
+      j.imm = fcmp(c);
+      if (c->op == ::Op::FEq || c->op == ::Op::FNe) {
+        MInst p = mP(JCC);
+        p.imm = CP;
+        p.sym = t->tgt[c->op == ::Op::FEq ? 1 : 0]->id;
+        put(p);
+      }
     } else if (folded[c->id]) {
-      cmp(c);
-      j.imm = cond(c->op);
+      j.imm = cmp(c);
     } else {
       MInst m = mP(TEST);
       m.nu = 1;
@@ -874,6 +1107,9 @@ struct Sel : ISel {
     case ANDI:
     case ORI:
     case XORI:
+    case ADCI:
+    case SBBI:
+    case SBBR:
     case IMUL3:
     case NEG:
     case NOT:
@@ -1545,7 +1781,8 @@ struct Sel : ISel {
     case ::Op::IToF:
     case ::Op::FToI:
     case ::Op::FConv:
-      fop(i);
+      if (!folded[i->id])
+        fop(i);
       break;
     case ::Op::Bitcast:
       // i386: x87 values through memory
@@ -1569,6 +1806,11 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
+      if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
+        bool ca = folded[a->id] == F_COND;
+        carryOp(i, ca ? b : a, ca ? a : b, false);
+        break;
+      }
       if (aluMem(ADDM, i, a, b, true))
         break;
       // three-address sums and scaled indices as lea
@@ -1587,6 +1829,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
+      if (folded[b->id] == F_COND) {
+        carryOp(i, a, b, true);
+        break;
+      }
       if (aluMem(SUBM, i, a, b, false))
         break;
       if (isC(b) && fits32(-b->imm))
@@ -1623,7 +1869,10 @@ struct Sel : ISel {
         alu(AND, ANDI, i, a, b, true);
       break;
     case ::Op::Or:
-      if (!aluMem(ORM, i, a, b, true))
+      if (pairOf(i, pr)) {
+        if (!folded[i->id])
+          setFlag(i, pairCmp(i));
+      } else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true);
       break;
     case ::Op::Xor:
@@ -1693,6 +1942,10 @@ struct Sel : ISel {
     }
     case ::Op::Neg:
     case ::Op::Not: {
+      if (folded[a->id] == F_COND) {
+        carryOp(i, nullptr, a, true);
+        break;
+      }
       u32 ra = reg(a);
       put(mMV(v(i), ra));
       MInst m;
@@ -1708,11 +1961,26 @@ struct Sel : ISel {
     // compare, or of the value tested); operands come first, so no
     // constant's move is between the flags and the cmov
     case ::Op::Select: {
+      if (maskSelect(i))
+        break;
       u32 rx = reg(b), ry = reg(i->args[2]);
       u8 cc = CNE;
+      // float equality also tests parity: x unless ZF clear or PF set
+      if (folded[a->id] && isFCmp(a->op)) {
+        cc = fcmp(a);
+        bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
+        put(mov(v(i), eq ? rx : ry));
+        for (u8 c : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
+          if (c == 0xff)
+            break;
+          MInst m = m2(CMOVCC, v(i), eq ? ry : rx);
+          m.imm = c;
+          put(m);
+        }
+        break;
+      }
       if (folded[a->id]) {
-        cmp(a);
-        cc = cond(a->op);
+        cc = cmp(a, true);
       } else {
         MInst m = mP(TEST);
         m.nu = 1;
@@ -1731,15 +1999,8 @@ struct Sel : ISel {
     case ::Op::LeS:
     case ::Op::LtU:
     case ::Op::LeU:
-      if (!folded[i->id]) {
-        cmp(i);
-        MInst s = mP(SETCC);
-        s.nd = 1;
-        s.r[0] = m32 ? byteReg(newV(), true) : v(i);
-        s.imm = cond(i->op);
-        put(s);
-        put(mRR(MOVZX8R, v(i), s.r[0]));
-      }
+      if (!folded[i->id])
+        setFlag(i, cmp(i));
       break;
     case ::Op::SExt: ext(i, true); break;
     case ::Op::ZExt: ext(i, false); break;

@@ -1,0 +1,181 @@
+// compare results as 0/1 values, added, subtracted, negated and selected,
+// and branched on, at the signed and unsigned limits and equal operands, in
+// 64 bits (two words on 32-bit targets) and 32 bits; masks tested against
+// 0 (tst, tbz) and bitmask immediates, valid and invalid; float compares
+// with NaN and signed zeros in branches and selects; float immediates
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+[12]u64 W = [0, 1, 2, 0x7fffffff, 0x80000000, 0xffffffff, 0x100000000, 0x7fffffffffffffff,
+    0x8000000000000000, 0xffffffffffffffff, 0xfffffffffffffffe, 0x123456789abcdef0];
+[8]f64 F = [0.0, -0.0, 1.0, -1.5, 2.5, 0.0, 0.0, 0.0];
+u64 nan_bits = 0x7ff8000000000001;
+
+fn u64 mix(u64 h, u64 v) return (h ^ v) * 0x100000001b3 + (h >> 29);
+
+// the 0/1 values in arithmetic
+fn u64 values(u64 x, u64 y) {
+    i64 a = x as i64, b = y as i64;
+    u64 h = 0;
+    h = mix(h, x + (x < y) as u64);
+    h = mix(h, x - (x < y) as u64);
+    h = mix(h, y + (x <= y) as u64);
+    h = mix(h, y - (x <= y) as u64);
+    h = mix(h, x + (y < x) as u64);
+    h = mix(h, (-((x < y) as i64)) as u64);
+    h = mix(h, (-((x <= y) as i64)) as u64);
+    h = mix(h, x + (x == 0) as u64);
+    h = mix(h, y + (x != 0) as u64);
+    h = mix(h, y - (x == 0) as u64);
+    h = mix(h, x + (a < b) as u64);
+    h = mix(h, x - (a <= b) as u64);
+    h = mix(h, (-((a < b) as i64)) as u64);
+    h = mix(h, (a < 0) as u64 + (a >= 0) as u64 * 2 + (a > 0) as u64 * 4 + (a <= 0) as u64 * 8);
+    h = mix(h, (5 < x) as u64 + (x <= 5) as u64 * 2 + (-3 < a) as u64 * 4 + (a <= -3) as u64 * 8);
+    h = mix(h, (x == y) as u64 + (x != y) as u64 * 2 + (x == 0x80000000) as u64 * 4);
+    h = mix(h, if x < y { 0xffffffffffffffff } else 0);
+    h = mix(h, if x <= y { 0 } else 0xffffffffffffffff);
+    h = mix(h, if a < b { 255 } else 0);
+    h = mix(h, if x == 0 { 0 } else 0x7f);
+    h = mix(h, if x < 7 { 0xffffffffffffffff } else 0);
+    h = mix(h, if 7 < x { 0xffffffffffffffff } else 0);
+    h
+}
+
+fn u64 values32(u32 x, u32 y) {
+    i32 a = x as i32, b = y as i32;
+    u64 h = 0;
+    h = mix(h, (x + (x < y) as u32) as u64);
+    h = mix(h, (x - (x <= y) as u32) as u64);
+    h = mix(h, (-((x < y) as i32)) as u64);
+    h = mix(h, (x + (x == 0) as u32) as u64);
+    h = mix(h, (a + (a < b) as i32) as u64);
+    h = mix(h, (a < 0) as u64 + (a >= 0) as u64 * 2 + (a > 0) as u64 * 4 + (a <= 0) as u64 * 8);
+    h = mix(h, (x == y) as u64 + (x != y) as u64 * 2);
+    h = mix(h, if x < y { 0xffffffff } else 0 as u64);
+    h
+}
+
+// the compares as branches (each test in a block of its own)
+fn u64 branches(u64 x, u64 y) {
+    i64 a = x as i64, b = y as i64;
+    u32 lx = x as u32, ly = y as u32;
+    u64 h = 0;
+    if (x < y)
+        h += 1;
+    if (x <= y)
+        h += 2;
+    if (a < b)
+        h += 4;
+    if (a <= b)
+        h += 8;
+    if (x == y)
+        h += 16;
+    if (x != y)
+        h += 32;
+    if (0 < x)
+        h += 64;
+    if (0 < a)
+        h += 128;
+    if (a < 0)
+        h += 256;
+    if (lx < ly)
+        h += 512;
+    if ((lx as i32) < (ly as i32))
+        h += 1024;
+    if (100 <= a)
+        h += 2048;
+    if (x == 0)
+        h += 4096;
+    h
+}
+
+// masks tested against 0, single bits and others, and bitmask immediates
+fn u64 masks(u64 x) {
+    u64 h = 0;
+    if (x & 1 != 0)
+        h += 1;
+    if (x & 0x20 == 0)
+        h += 2;
+    if (x & 0x80000000 != 0)
+        h += 4;
+    if (x & 0x100000000 != 0)
+        h += 8;
+    if (x & 0x8000000000000000 != 0)
+        h += 16;
+    if (x & 0xff00 == 0)
+        h += 32;
+    if (x & 0x5555 != 0)
+        h += 64;
+    if ((x as u32) & 0x80000000 != 0)
+        h += 128;
+    h = mix(h, x & 0x5555555555555555);
+    h = mix(h, x & 0x00ff00ff00ff00ff);
+    h = mix(h, x & 0xfffffffffffffffe);
+    h = mix(h, x & 0x7fffffffffffffff);
+    h = mix(h, x | 0x8000000000000000);
+    h = mix(h, x ^ 0x0000ffff0000ffff);
+    h = mix(h, x | 0xc0);
+    h = mix(h, x & 0x5555);
+    h = mix(h, x ^ 0x1234);
+    h = mix(h, x | 0xff00ff00ff00ff01);
+    h = mix(h, x & 0xf0f0f0f0);
+    h = mix(h, ((x as u32) ^ 0xaaaaaaaa) as u64);
+    h
+}
+
+fn f64 fl(u32 k) return if k < 5 { F[k] } else bitcast(nan_bits);
+
+fn u64 floats(f64 p, f64 q) {
+    u64 h = 0;
+    if (p < q)
+        h += 1;
+    if (p <= q)
+        h += 2;
+    if (p == q)
+        h += 4;
+    if (p != q)
+        h += 8;
+    if (!(p < q))
+        h += 16;
+    if (!(p <= q))
+        h += 32;
+    h = mix(h, if p < q { 3 } else 7);
+    h = mix(h, if p <= q { 3 } else 7);
+    h = mix(h, if p == q { 11 } else 13);
+    h = mix(h, if p != q { 11 } else 13);
+    h = mix(h, (p < q) as u64 + (p <= q) as u64 * 2 + (p == q) as u64 * 4 + (p != q) as u64 * 8);
+    h
+}
+
+fn u64 fimm(f64 p) {
+    f32 s = p as f32;
+    f64 r = p * 2.5 + 1.0 - p * 0.125 + p * 31.0 - p * 0.1 + p * 32.0 - 1.5;
+    f32 t = s * 2.5 + 1.0 - s * 0.125 + s * 31.0 - s * 0.1 - 1.5;
+    u64 rb = bitcast(r);
+    u32 tb = bitcast(t);
+    rb ^ tb as u64
+}
+
+fn main() {
+    u64 h = 0, hb = 0, hm = 0, hf = 0, n = 0;
+    for (u32 i = 0; i < 12; i += 1) {
+        hm = mix(hm, masks(W[i]));
+        for (u32 j = 0; j < 12; j += 1) {
+            h = mix(h, values(W[i], W[j]));
+            h = mix(h, values32(W[i] as u32, W[j] as u32));
+            hb = mix(hb, branches(W[i], W[j]));
+            // counts: the carry of the compare added (adc, cinc, addze)
+            n += (W[i] <= W[j]) as u64 + (W[i] < W[j]) as u64 * 3;
+            n -= (W[j] < W[i]) as u64;
+        }
+    }
+    for (u32 i = 0; i < 6; i += 1) {
+        // (no NaN: its payload through f32 differs between units)
+        if (i < 5)
+            hf = mix(hf, fimm(fl(i)));
+        for (u32 j = 0; j < 6; j += 1)
+            hf = mix(hf, floats(fl(i), fl(j)));
+    }
+    printf("%u %u\n%u %u\n%u\n", h, hb, hm, hf, n);
+}

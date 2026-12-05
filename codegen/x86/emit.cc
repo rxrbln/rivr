@@ -193,6 +193,11 @@ static const char* names[] = {
     "and.mi",
     "or.mi",
     "xor.mi",
+    "adci",
+    "sbbi",
+    "sbbr",
+    "testi",
+    "sbb",
     "mov",
     "la",
     "jmp",
@@ -423,6 +428,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case CMP:
   case CMPI:
   case TEST:
+  case TESTI:
   case BSF:
   case BZHI:
     s.cls = OC_ALU;
@@ -456,6 +462,14 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case CMOVCC:
     s.cls = OC_ALU;
     s.uses.push(FLAGS);
+    break;
+  case SBB:
+  case ADCI:
+  case SBBI:
+  case SBBR:
+    s.cls = OC_ALU;
+    s.uses.push(FLAGS);
+    s.defs.push(FLAGS);
     break;
   // i386 sources without a byte form extend by and or shifts (enc32)
   case MOVZX8R:
@@ -1352,6 +1366,10 @@ struct X64Emitter : Emitter {
       aluImm(ext[m.op - ADDI], r0, m.imm, !m.aux);
       break;
     }
+    case ADCI:
+    case SBBI: aluImm(m.op == ADCI ? 2 : 3, r0, m.imm, !m.aux); break;
+    case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
+    case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
     case IMUL3:
       rex(!m.aux, r0, r1);
       if (fits8(m.imm)) {
@@ -1392,7 +1410,17 @@ struct X64Emitter : Emitter {
     }
     case CMP: rr(0, !m.aux, {0x3B}, r0, r1); break;
     case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
-    case TEST: rr(0, !m.aux, {0x85}, r0, r0); break;
+    case TEST: rr(0, !m.aux, {0x85}, m.nu > 1 ? r1 : r0, r0); break;
+    // test r, imm: a byte immediate on byte registers, imm32 zero extended
+    case TESTI:
+      if (m.imm >= 0 && m.imm < 256 && (!m32 || r0 < 4)) {
+        rr(0, false, {0xF6}, 0, r0, true);
+        b8((u32)m.imm);
+      } else {
+        rr(0, !m.aux && m.imm < 0, {0xF7}, 0, r0);
+        b32((u32)m.imm);
+      }
+      break;
     case SETCC: rr(0, false, {0x0F, (u8)(0x90 + m.imm)}, 0, r0, true); break;
     case MOVZX8R: rr(0, false, {0x0F, 0xB6}, r0, r1, true); break;
     case MOVSX8R: rr(0, true, {0x0F, 0xBE}, r0, r1); break;

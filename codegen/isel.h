@@ -23,12 +23,15 @@ struct ISel {
   // extension its operand's 32-bit form computes (or a step its access's
   // update form), 3 a load its user reads from memory, 4 a load or
   // operation its store updates memory with, 5 a negation its fused
-  // multiply-add takes
+  // multiply-add takes, 6 a bit mask its compare with 0 tests, 7 a part of
+  // a condition its user computes (prepare)
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
               F_RMW = 4,
-              F_NEG = 5 };
+              F_NEG = 5,
+              F_AND = 6,
+              F_PART = 7 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -60,6 +63,7 @@ struct ISel {
     return ptmp[phi->id];
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
+  static bool isK0(Inst* i) { return isC(i) && !isFloatTy(i->ty) && !i->imm; }
 
   // --- addresses: base (a value or a stack slot) + (index << shift) + disp ---
   struct Addr {
@@ -95,7 +99,7 @@ struct ISel {
   // constant terms of an add chain go to d while they fit; below the top
   // (the value an address or lea computes) only of sums nothing else needs
   Inst* peel(Inst* a, i64& d, bool top = false) {
-    while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && dispOk(d + a->args[1]->imm)) {
+    while (a->op == Op::Add && isC(a->args[1]) && (top || onlyAddresses(a)) && !condUser(a) && dispOk(d + a->args[1]->imm)) {
       top = false;
       d += a->args[1]->imm;
       a = a->args[0];
@@ -127,7 +131,7 @@ struct ISel {
       a = peelData(a, r.disp, a == top);
     r.base = a;
     u32 shifts = indexShifts(size);
-    if (!shifts || a->op != Op::Add)
+    if (!shifts || a->op != Op::Add || condUser(a))
       return r;
     // a sum with a constant left whole (needed elsewhere) is the base
     if (isC(a->args[1]) && dispOk(r.disp + a->args[1]->imm))
@@ -632,6 +636,13 @@ struct ISel {
     return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global || x->op == Op::Func ||
            (x->bb == u->bb && realUsers(x) == 1);
   }
+  // an operation that computes a condition of its operands itself (foldsUse)
+  bool condUser(Inst* u) {
+    for (Inst* a : u->args)
+      if (a->id < folded.n && folded[a->id] == F_COND && u->op != Op::CondBr && u->op != Op::Select)
+        return true;
+    return false;
+  }
   void memOperands(Block* b) {
     if (!M.level)
       return;
@@ -642,7 +653,7 @@ struct ISel {
       if (s->op != Op::Store || s->vol)
         continue;
       Inst* u = s->args[1];
-      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u))
+      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u) || condUser(u))
         continue;
       for (Inst* l : u->args)
         if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
@@ -656,7 +667,7 @@ struct ISel {
       if (!single(l, b) || folded[l->id])
         continue;
       Inst* u = realUser(l);
-      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u))
+      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u) || condUser(u))
         continue;
       bool other = false;
       for (Inst* a : u->args)
@@ -703,6 +714,24 @@ struct ISel {
   virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
   // a condition its select computes itself (targets with select instructions)
   virtual bool foldsSelect(Inst*) { return false; }
+  // a condition that user u (an add, subtract or negation of its 0/1
+  // value) computes itself: adc/sbb on x86, cinc/csetm on AArch64
+  virtual bool foldsUse(Inst* c, Inst* u) { return false; }
+  // marks the parts of conditions the target computes in one (F_PART)
+  virtual void prepare(Block*) {}
+  // an And the target tests against 0 in its compare (x86 test, AArch64 tst)
+  virtual bool testsAnd(Inst* a) { return false; }
+  // of == or != 0 of an And used only there: the And (F_AND), else null
+  Inst* tested(Inst* c) {
+    if ((c->op != Op::Eq && c->op != Op::Ne) || c->args[0]->ty != IT_W)
+      return nullptr;
+    Inst *a = c->args[0], *z = c->args[1];
+    if (isC(a))
+      std::swap(a, z);
+    if (!isC(z) || z->imm || a->op != Op::And || a->bb != c->bb || realUsers(a) != 1 || (a->id < folded.n && folded[a->id] && folded[a->id] != F_AND))
+      return nullptr;
+    return a;
+  }
   static u32 realUsers(Inst* x) {
     u32 n = 0;
     for (Inst* u : x->users)
@@ -719,8 +748,9 @@ struct ISel {
         continue;
       if (u->bb != b)
         return false;
-      if (u->op == Op::CondBr ? !foldsBranch(c)
-                              : u->op != Op::Select || u->args[1] == c || u->args[2] == c || !foldsSelect(c))
+      bool sel = u->op == Op::Select && u->args[1] != c && u->args[2] != c;
+      if (u->op == Op::CondBr ? !foldsBranch(c) : sel ? !foldsSelect(c)
+                                                      : !foldsUse(c, u))
         return false;
     }
     return true;
@@ -856,12 +886,21 @@ struct ISel {
         site = 0;
         entry();
       }
+      prepare(b);
+      for (Inst* i : b->insts)
+        if (Inst* a = i->dead ? nullptr : tested(i))
+          if (testsAnd(a))
+            folded[a->id] = F_AND;
       Inst* t = b->term();
       if (t && t->op == Op::CondBr && foldable(t->args[0], b))
         folded[t->args[0]->id] = 1;
-      for (Inst* i : b->insts)
+      for (Inst* i : b->insts) {
         if (!i->dead && i->op == Op::Select && foldable(i->args[0], b))
           folded[i->args[0]->id] = 1;
+        for (Inst* c : i->args)
+          if (!i->dead && i->op != Op::Select && i->op != Op::CondBr && !condUser(i) && foldsUse(c, i) && foldable(c, b))
+            folded[c->id] = 1;
+      }
       fmaOperands(b);
       memOperands(b);
       updates(b);
