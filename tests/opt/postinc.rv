@@ -1,0 +1,139 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// address induction variables with update forms: accesses of each width,
+// signed and unsigned, stepped by a constant or a loop invariant register
+// (ARM [rn], rm; PowerPC lhaux), at an invariant offset, pointers whose
+// counter is read after the loop; CoreMark's matrix product
+fn i64 sum16(*i16 a, usize n, usize s) {
+    i64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[k * s] as i64;
+    t
+}
+
+fn u64 sumu16(*u16 a, usize n, usize s) {
+    u64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[k * s] as u64;
+    t
+}
+
+fn i64 sum8(*i8 a, usize off, usize n, usize s) {
+    i64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[off + k * s] as i64;
+    t
+}
+
+fn u64 sumu8(*u8 a, usize off, usize n) {
+    u64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[off + k] as u64;
+    t
+}
+
+fn i64 sum32(*i32 a, usize off, usize n, usize s) {
+    i64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[k * s + off] as i64;
+    t
+}
+
+fn u64 sumu32(*u32 a, usize n, usize s) {
+    u64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[k * s] as u64;
+    t
+}
+
+fn u64 sum64(*u64 a, usize off, usize n, usize s) {
+    u64 t = 0;
+    for (usize k = 0; k < n; k += 1)
+        t += a[off + k * s];
+    t
+}
+
+// stores by a register step, the counter and the last element read after the loop
+fn usize fill16(*u16 a, usize n, usize s, u16 v) {
+    usize k = 0;
+    while k < n {
+        a[k * s] = v + k as u16;
+        k += 1;
+    }
+    k * 1000 + a[(k - 1) * s] as usize
+}
+
+fn fill8(*u8 a, usize off, usize n, usize s) {
+    for (usize k = 0; k < n; k += 1)
+        a[off + k * s] = (k * 7) as u8;
+}
+
+fn fill32(*u32 a, usize off, usize n, usize s) {
+    for (usize k = 0; k < n; k += 1)
+        a[k * s + off] = (k * 3 + 1) as u32;
+}
+
+fn fill64(*u64 a, usize n, usize s) {
+    for (usize k = 0; k < n; k += 1)
+        a[k * s] = k as u64 * 11;
+}
+
+// a copy between strides, the source by a register, the destination by one element
+fn copy16(*i16 d, *i16 a, usize off, usize n, usize s) {
+    for (usize k = 0; k < n; k += 1)
+        d[off + k] = a[k * s];
+}
+
+fn matmul(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
+            C[i * N + j] = 0;
+            for (usize k = 0; k < N; k += 1)
+                C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32;
+        }
+    }
+}
+
+[96]i16 h;
+[96]u8 b;
+[96]u32 w;
+[48]u64 q;
+[25]i32 c;
+[32]i16 d;
+volatile usize vn;
+
+// n through a volatile: strides and offsets stay registers after inlining
+fn usize r(usize n) {
+    vn = n;
+    vn
+}
+
+fn main() {
+    for (usize k = 0; k < 96; k += 1) {
+        h[k] = (k as i16 - 40) * 301;
+        b[k] = (k * 37 + 5) as u8;
+        w[k] = (k * 2654435761) as u32;
+    }
+    for (usize k = 0; k < 48; k += 1)
+        q[k] = k as u64 * 0x100000001;
+    printf("%d %d\n", sum16(&h[0], r(30), r(3)), sumu16(&h[0] as *u16, r(19), r(5)) as i64);
+    printf("%d %d\n", sum8(&b[0] as *i8, r(7), r(22), r(4)), sumu8(&b[0], r(11), r(60)) as i64);
+    printf("%d %d %d\n", sum32(&w[0] as *i32, r(3), r(18), r(5)), sumu32(&w[0], r(30), r(3)) as i64,
+        sum64(&q[0], r(2), r(11), r(4)) as i64);
+    printf("%d\n", fill16(&h[0] as *u16, r(13), r(7), 500) as i64);
+    fill8(&b[0], r(3), r(23), r(4));
+    fill32(&w[0], r(1), r(19), r(5));
+    fill64(&q[0], r(9), r(5));
+    printf("%d %d %d\n", sumu16(&h[0] as *u16, r(96), r(1)) as i64,
+        sumu8(&b[0], r(0), r(96)) as i64, sumu32(&w[0], r(96), r(1)) as i64);
+    printf("%d\n", sum64(&q[0], r(0), r(48), r(1)) as i64);
+    copy16(&d[0], &h[1], r(2), r(25), r(3));
+    printf("%d\n", sum16(&d[0], r(32), r(1)));
+    for (usize k = 0; k < 25; k += 1)
+        h[k] = (k as i16 * 13) - 100;
+    matmul(r(5), &c[0], &h[0], &h[25]);
+    i64 t = 0;
+    for (usize k = 0; k < 25; k += 1)
+        t = t * 31 + c[k] as i64;
+    printf("%d\n", t);
+}

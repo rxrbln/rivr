@@ -457,7 +457,7 @@ struct Sel : ISel {
     bool f = isFloatTy(st ? m->args[1]->ty : m->ty);
     if (!f && m->size == 8 && (c & 3))
       return false;
-    if (!f && !st && !w32 && m->sign && m->size == 4)
+    if (!f && !st && !w32 && m->sign && m->size == 4 && isC(u->args[1]))
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
@@ -467,7 +467,7 @@ struct Sel : ISel {
       return false;
     updateRegs(m, up, store);
     m.imm = up.c;
-    m.aux |= AUX_UPD;
+    m.aux |= AUX_UPD | (up.s ? AUX_UREG : 0);
     return true;
   }
 

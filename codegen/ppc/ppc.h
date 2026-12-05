@@ -258,8 +258,9 @@ enum CrBit : u8 { CR_LT = 0,
 const u32 CR_6 = 0x80;
 inline u32 crBit(u32 imm) { return (imm & 3) + (imm & CR_6 ? 24 : 0); }
 const u32 LR_DWARF = 65;  // link register column
-// aux of a load or store: the update form (lwzu, stfdu): rA += d, the access at rA
-const u32 AUX_UPD = 1u << 30;
+// aux of a load or store: the update form (lwzu, stfdu): rA += d, the access at rA;
+// UREG: rA += the register of the last use (lwzux, stfdux)
+const u32 AUX_UPD = 1u << 30, AUX_UREG = 1u << 29;
 // ELFv2: addis of the TOC pointer r2 and a D-form or DS-form low part
 enum RelKind : u16 { REL_REL24,
                      REL_ADDR_HA_LO,

@@ -338,7 +338,7 @@ struct Sel : ISel {
       return false;
     updateRegs(m, up, store);
     m.imm = up.c;
-    m.aux |= up.pre ? AUX_PRE : AUX_POST;
+    m.aux |= (up.pre ? AUX_PRE : AUX_POST) | (up.s ? AUX_UREG : 0);
     return true;
   }
 

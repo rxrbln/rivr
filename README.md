@@ -349,18 +349,21 @@ Working end to end on all targets:
   Strength", 1981, with the formulae and costs of LLVM's
   LoopStrengthReduce reduced to the choices below): for each basic
   induction variable i of a loop (a header phi every latch steps by the
-  same constant c), the addresses `b + (m * i + k)` of loop invariant bases
-  b (m a factor or shift, i or its step, sums, differences and products
-  by constants of them) are grouped by (b, m) and displacements that fit
-  apart (IA-64, without displacements: one group per offset, each a
+  same constant c, or by the same loop invariant register r), the
+  addresses `b + (m * i + k + s)` of loop invariant bases b (m a factor
+  or shift, i or its step, sums, differences and products by constants of
+  them, s a sum of loop invariant registers by constant factors, as
+  CoreMark's `A[i * N + k]`) are grouped by (b, m, s) and displacements
+  that fit apart (IA-64, without displacements: one group per offset, each a
   pointer with its own update form). The target's address modes
   (`AddrModes`, shared by the backends' selection: index shifts by access
   size, displacements with an index, the displacements that cost nothing,
   update forms) price each group per iteration in the index form (the sum
   `b + index` where no mode adds it or a displacement cannot go with an
-  index, a shift or product the mode does not scale by) and as a pointer
-  `b + m * i0 + d0` stepped by `m * c` (its step, unless an update form
-  takes it, and displacements that do not fit; the update form at the
+  index, a shift or product the mode does not scale by; the sum with s) and
+  as a pointer `b + s + m * i0 + d0` stepped by `m * c` or by `m * r`
+  (computed before the loop; its step, unless an update form takes it,
+  one stepping by a register where the target has those, and displacements that do not fit; the update form at the
   accesses' own block where they all lie in one on each iteration's path,
   the pointer stepped there, as IA-64's `ld1 r=[p],1` of a loop whose
   counter steps in the header). Bases are loop invariants or address
@@ -386,7 +389,11 @@ Working end to end on all targets:
   5307 to 5137, SPARC64 5270 to 5175, 32-bit ARM 5322 to 5142, SH-4 7152
   to 7011, m68k 7494 to 7355, i386 8070 to 8005; the test programs'
   `.text` -0.7% (RISC-V, AArch64) to -0.02% (i386), 32-bit PowerPC +0.24%
-  (pointer biases and test bounds before the loops).
+  (pointer biases and test bounds before the loops). The invariant sums
+  and register steps: CoreMark's executed instructions (qemu,
+  `tests/bench/qemu-insns.sh`) 32-bit ARM -8.3%, RISC-V -8.6%, AArch64
+  -3.8%, x86-64 -1.9%; Adler-32 ARM and RISC-V -5.6%; UTF-8 ARM +0.4%
+  (a decoder loop of 1 to 3 iterations pays the pointer's start).
 - Linear function test replacement (Cocke and Kennedy, "An algorithm for
   reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
   `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
@@ -1774,6 +1781,16 @@ Working end to end on all targets:
   - IA-64: post-increments by 9 bits; PA-RISC: `,ma` by 5 bits.
   PowerPC `daxpy`: `lfdu`, `lfdu`, `fmadd`, `stfd 0(p)`, `bdnz` (gcc's 5);
   AArch64 `p_copy32` `ldr w, [x1], #4`, `str w, [x0], #4`, `cmp`, `b.ne`.
+  The step may be a register from outside the block (`u = p + r`;
+  `AddrModes::postReg` and `preReg`, the register the access's last use):
+  32-bit ARM `ldrh r, [p], rm` and `[p, rm]!` of words, bytes and
+  halfwords; PowerPC `lhaux`, `lwzux`, `ldux`, `lwaux`, `lfdux` and the
+  stores (the X forms' update opcodes). CoreMark's matrix product, whose
+  column `B[k * N + j]` steps by `2 * N`, 32-bit ARM `ldrsh r, [p], #2`,
+  `ldrsh r, [q], rs`, `mla`, `add`, `cmp`, `blo` (gcc's `ldrsh`, `ldrh
+  [r10], r8`, 9 in all); PowerPC `lhau`, `lhaux`, `mullw`, `add`, `bdnz`.
+  Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
+  immediate post-increments only).
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
   constant takes the low part of the address as its offset (`MF_DATA`):

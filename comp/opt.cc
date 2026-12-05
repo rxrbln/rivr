@@ -5073,13 +5073,38 @@ struct Opt {
     }
     return x;
   }
-  // e as m * iv + k, linear through additions, subtractions, shifts and
-  // products by constants (the step x is iv plus its constant); extra: a
-  // constant term other than x's
-  static bool linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, u32 depth = 0) {
+  // or, with reg, by a loop invariant register: an induction variable for
+  // the address induction variables only
+  static Inst* ivStepReg(const Loop& L, Inst* iv) {
+    if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W)
+      return nullptr;
+    Inst* x = nullptr;
+    for (u32 k = 0; k < L.H->preds.n; k++) {
+      Inst* a = iv->args[k];
+      if (k != L.pk && (a->op != Op::Add || a->args[0] != iv || (x && a != x)))
+        return nullptr;
+      x = k != L.pk ? a : x;
+    }
+    Inst* s = x ? x->args[1] : nullptr;
+    return s && !isC(s) && s->ty == IT_W && !L.in[s->bb->id] ? x : ivStep(L, iv);
+  }
+  // e as m * iv + k + the invariant terms sym (f * v; with L), linear
+  // through additions, subtractions, shifts and products by constants (the
+  // step x is iv plus its constant or invariant); extra: a term other than x's
+  struct Sym {
+    Inst* v;
+    i64 f;
+  };
+  static bool linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L = nullptr, Vec<Sym>* sym = nullptr,
+                     u32 depth = 0) {
     if (e == iv || e == x) {
       m = 1;
-      k = e == x ? x->args[1]->imm : 0;
+      k = e == x && isC(x->args[1]) ? x->args[1]->imm : 0;
+      if (e == x && !isC(x->args[1])) {
+        if (!sym)
+          return false;
+        sym->push(Sym{x->args[1], 1});
+      }
       return true;
     }
     if (isC(e) && !isFloatTy(e->ty)) {
@@ -5088,18 +5113,28 @@ struct Opt {
       extra = true;
       return true;
     }
+    if (sym && e->ty == IT_W && !L->in[e->bb->id]) {
+      m = k = 0;
+      sym->push(Sym{e, 1});
+      extra = true;
+      return true;
+    }
     i64 m1, k1, m2, k2;
-    if (depth > 6 || e->ty != IT_W || e->args.n != 2 || !linear(e->args[0], iv, x, m1, k1, extra, depth + 1))
+    u32 n0 = sym ? sym->n : 0;
+    if (depth > 6 || e->ty != IT_W || e->args.n != 2 || !linear(e->args[0], iv, x, m1, k1, extra, L, sym, depth + 1))
       return false;
     Inst* b = e->args[1];
+    u32 n1 = sym ? sym->n : 0;
     switch (e->op) {
     case Op::Add:
     case Op::Sub:
-      if (!linear(b, iv, x, m2, k2, extra, depth + 1))
+      if (!linear(b, iv, x, m2, k2, extra, L, sym, depth + 1))
         return false;
       if (e->op == Op::Sub) {
         m2 = (i64)(0 - (u64)m2);
         k2 = (i64)(0 - (u64)k2);
+        for (u32 j = n1; j < (sym ? sym->n : 0); j++)
+          (*sym)[j].f = (i64)(0 - (u64)(*sym)[j].f);
       }
       m = (i64)((u64)m1 + (u64)m2);
       k = (i64)((u64)k1 + (u64)k2);
@@ -5111,17 +5146,33 @@ struct Opt {
       m2 = e->op == Op::Shl ? 1ll << b->imm : b->imm;
       m = (i64)((u64)m1 * (u64)m2);
       k = (i64)((u64)k1 * (u64)m2);
+      for (u32 j = n0; j < (sym ? sym->n : 0); j++)
+        (*sym)[j].f = (i64)((u64)(*sym)[j].f * (u64)m2);
       return true;
     default: return false;
     }
   }
-  // an index term of iv: m * iv + k with m > 0; plain: iv or x scaled, no
+  // an index term of iv: m * iv + k + sym with m > 0, sym sorted by value
+  // with the factors of equal ones summed; plain: iv or x scaled, no
   // displacement of its own
-  static bool ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain) {
+  static bool ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const Loop& L, Vec<Sym>& sym) {
     bool extra = false;
-    if (!linear(e, iv, x, m, k, extra) || m <= 0)
+    sym.clear();
+    if (!linear(e, iv, x, m, k, extra, &L, &sym) || m <= 0)
       return false;
     plain = !extra;
+    msort(sym, [](const Sym& a, const Sym& b) { return a.v->id < b.v->id; });
+    u32 n = 0;
+    for (u32 j = 0; j < sym.n; j++)
+      if (n && sym[n - 1].v == sym[j].v)
+        sym[n - 1].f = (i64)((u64)sym[n - 1].f + (u64)sym[j].f);
+      else
+        sym[n++] = sym[j];
+    u32 z = 0;
+    for (u32 j = 0; j < n; j++)
+      if (sym[j].f)
+        sym[z++] = sym[j];
+    sym.n = z;
     return true;
   }
 
@@ -5211,14 +5262,24 @@ struct Opt {
     Inst* b;
     i64 m;
     u32 s;  // log2 of m, 64 if no power of two
+    Vec<Sym> sym;
     Vec<Inst*> uses;
     Vec<i64> ks;
     Vec<Acc> acc;
     i64 d0 = 0;
     u8 idx = 0, ptr = 0, reg = 0;
     bool shift = false;
-    Block* at;  // the block of a pointer's step
+    bool back = false;  // a pre form of a register step: the pointer starts a step before d0
+    Block* at;          // the block of a pointer's step
   };
+  static bool sameSym(const Vec<Sym>& a, const Vec<Sym>& b) {
+    if (a.n != b.n)
+      return false;
+    for (u32 j = 0; j < a.n; j++)
+      if (a[j].v != b[j].v || a[j].f != b[j].f)
+        return false;
+    return true;
+  }
   void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
     for (Inst* u : a->users)
       if (u->op == Op::Load || u->op == Op::Store)
@@ -5226,8 +5287,9 @@ struct Opt {
       else if (u->op == Op::Add)
         accessesAt(u, d + u->args[1]->imm, false, out);
   }
-  // the cost model of one group, for iv stepped by c in block X
-  void costs(Group& g, const Loop& L, i64 c, Block* X, const Vec<Group>& gs) {
+  // the cost model of one group, for iv stepped by c (or by a register:
+  // reg) in block X
+  void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs) {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
@@ -5238,7 +5300,8 @@ struct Opt {
         shift = true;
       disp |= a.d && !a.plain && !am.indexDisp;
     }
-    g.idx = none || disp;
+    // the invariant terms: one more sum
+    g.idx = (none || disp) + (g.sym.n > 0);
     // b + (i << s) in one instruction (shAdd) where the sum is needed; a
     // factor of no power of two is a multiplication
     g.shift = g.m != 1 && (none || shift) && !(g.idx && g.s < 64 && (M.shAdd >> g.s & 1));
@@ -5253,20 +5316,30 @@ struct Opt {
     i64 cs = (i64)((u64)c * (u64)g.m);
     i32 post = -1, pre = -1;
     u32 at = 0, best = ~0u;
+    // a register step's pre form steps before the group's first address
+    bool inX = true;
+    for (Inst* a : g.uses)
+      inX &= a->bb == X;
     for (u32 k = 0; k < g.acc.n; k++) {
       Inst* m = g.acc[k].m;
+      inX &= m->bb == X;
       if (m->bb != X)
         continue;
       u32 j = indexOf(X, m);
-      if (am.update(m->size, m->op == Op::Store, cs, false) && (post < 0 || j > at))
+      bool st = m->op == Op::Store;
+      if ((reg ? am.updateReg(m->size, st, false) : am.update(m->size, st, cs, false)) && (post < 0 || j > at))
         post = (i32)k, at = j;
-      if (am.update(m->size, m->op == Op::Store, cs, true) && (pre < 0 || j < best))
+      if ((reg ? am.updateReg(m->size, st, true) : am.update(m->size, st, cs, true)) && (pre < 0 || j < best))
         pre = (i32)k, best = j;
     }
+    if (reg && !inX)
+      pre = -1;
     g.ptr = 1;
+    g.back = false;
     if (post >= 0 || pre >= 0) {
       g.ptr = 0;
-      g.d0 = post >= 0 ? g.acc[(u32)post].d : g.acc[(u32)pre].d - cs;
+      g.back = reg && post < 0;
+      g.d0 = post >= 0 ? g.acc[(u32)post].d : g.acc[(u32)pre].d - (reg ? 0 : cs);
     } else {
       best = ~0u;
       for (i32 k = -1; k < (i32)g.acc.n; k++) {
@@ -5342,6 +5415,7 @@ struct Opt {
     Vec<u8> gone;
     Vec<i64> ms;
     Vec<Inst*> scaled;
+    Vec<Sym> sym;
     for (Block* H : heads) {
       if (!loopAt(H, L))
         continue;
@@ -5352,10 +5426,12 @@ struct Opt {
         phis.push(x);
       }
       for (Inst* iv : phis) {
-        Inst* x = ivStep(L, iv);
+        Inst* x = ivStepReg(L, iv);
         if (!x)
           continue;
-        i64 c = x->args[1]->imm;
+        // a register step: pointers stepped by its multiples
+        Inst* sr = isC(x->args[1]) ? nullptr : x->args[1];
+        i64 c = sr ? 0 : x->args[1]->imm;
         // the address groups
         gs.clear();
         for (Block* b : f->blocks) {
@@ -5368,17 +5444,20 @@ struct Opt {
               Inst* base = a->args[1 - k];
               i64 m, d;
               bool plain;
-              if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain))
+              if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain, L, sym))
                 continue;
               Group* g = nullptr;
               for (Group& e : gs)
-                if (e.b == base && e.m == m && M.addr.dispFits(d - e.ks[0]))
+                if (e.b == base && e.m == m && M.addr.dispFits(d - e.ks[0]) && sameSym(e.sym, sym))
                   g = &e;
               if (!g) {
                 g = &gs.add();
                 g->b = base;
                 g->m = m;
                 g->s = log2of(m);
+                g->sym.clear();
+                for (Sym& t : sym)
+                  g->sym.push(t);
               }
               g->uses.push(a);
               g->ks.push(d);
@@ -5390,13 +5469,13 @@ struct Opt {
         if (!gs.n || gs.n > 12)
           continue;
         for (Group& g : gs)
-          costs(g, L, c, x->bb, gs);
+          costs(g, L, c, sr, x->bb, gs);
         // the exit: a counted loop's register (FT_CLOOP), or a test of
         // another induction variable (linear function test replacement)
         Inst* n = nullptr;
         bool down = false;
         Block* T = nullptr;
-        Inst* cmp = exitTest(L, x, n, down, T);
+        Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
         bool counted = cmp && !down && countable(L);
         bool exitOk = cmp && (counted ||
                               (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n)));
@@ -5423,7 +5502,8 @@ struct Opt {
               bool p = mask >> k & 1;
               if (p) {
                 cost += g.ptr;
-                regs++;
+                // and a scaled register step
+                regs += 1 + (sr && g.m != 1);
               } else {
                 cost += g.idx;
                 bool seen = false;
@@ -5447,7 +5527,7 @@ struct Opt {
                 }
               regs -= first && all;
             }
-            if (sc && (!scaledOk || !ms.n))
+            if (sc && (sr || !scaledOk || !ms.n))
               continue;
             cost += ms.n;
             regs += sc ? (i32)ms.n : 0;
@@ -5478,11 +5558,13 @@ struct Opt {
         bool did = false;
         // pointers and scaled induction variables: i0 * m on entry, stepped
         // after x by c * m, or at the end of its accesses' block B
-        auto newIV = [&](Inst* start, i64 step, Block* B) {
+        // (a register step rs: at the end of B, or before at)
+        auto newIV = [&](Inst* start, i64 step, Block* B, Inst* rs = nullptr, Inst* before = nullptr) {
           Inst* q = make(Op::Phi, nullptr, nullptr, H, loc);
           insertAt(H, 0, q);
-          u32 at = B == x->bb ? indexOf(B, x) + 1 : B->insts.n - 1;
-          Inst* next = addK(q, step, B, at, loc);
+          u32 at = before ? indexOf(B, before) : B == x->bb && !rs ? indexOf(B, x) + 1
+                                                                   : B->insts.n - 1;
+          Inst* next = rs ? op2(Op::Add, q, rs, B, at, loc) : addK(q, step, B, at, loc);
           for (u32 e = 0; e < H->preds.n; e++)
             addArg(q, e == L.pk ? start : next);
           return q;
@@ -5500,15 +5582,31 @@ struct Opt {
               P->insts.pop();
               insertAt(P, j++, b);
             }
-            Inst* q = newIV(addK(op2(Op::Add, b, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc), cm, g.at);
+            Inst* st = b;
+            for (Sym& t : g.sym)
+              st = t.f < 0 ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc) : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
+            st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
+            Inst* rs = sr ? scaleK(sr, g.m, P, j, loc) : nullptr;
+            // a pre form of a register step: the step before the first address, which the addresses take
+            Inst* first = nullptr;
+            if (g.back) {
+              st = op2(Op::Sub, st, rs, P, j, loc);
+              for (Inst* a : g.uses)
+                if (!first || indexOf(g.at, a) < indexOf(g.at, first))
+                  first = a;
+            }
+            Inst* q = newIV(st, cm, g.at, rs, first);
+            Inst* from = g.back ? q->args[L.pk == 0 ? 1 : 0] : q;
             for (u32 u = 0; u < g.uses.n; u++) {
               Inst* a = g.uses[u];
               u32 ja = indexOf(a->bb, a);
-              replace(a, addK(q, g.ks[u] - g.d0, a->bb, ja, a->loc));
+              replace(a, addK(from, g.ks[u] - g.d0, a->bb, ja, a->loc));
             }
             did = true;
             continue;
           }
+          if (g.sym.n)
+            continue;
           bool sc = bestScaled && g.shift;
           // the index form: one sum b + index for several addresses, the
           // accesses at displacements

@@ -170,7 +170,7 @@ ARM32::ARM32() {
   addr.dispLo = -255;
   addr.dispHi = 255;
   // post- and pre-indexed ldr, ldrb, ldrh, ...: 8 bits (12 for words and bytes)
-  addr.post = addr.pre = 0x77;
+  addr.post = addr.pre = addr.postReg = addr.preReg = 0x77;
   addr.updLo = -255;
   addr.updHi = 255;
   // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch
@@ -579,6 +579,10 @@ struct A32Emitter : Emitter {
     i64 o = m.imm;
     u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
     // post-indexed: P 0, pre-indexed: P 1 and W 1
+    if (m.aux & AUX_UREG) {
+      w(AL, (m.aux & AUX_PRE ? 0x07200000u : 0x06000000u) | 1u << 23 | bits | n << 16 | t << 12 | m.r[m.nd + m.nu - 1]);
+      return;
+    }
     if (m.aux & (AUX_POST | AUX_PRE)) {
       w(AL, (m.aux & AUX_PRE ? 0x05200000u : 0x04000000u) | u << 23 | bits | n << 16 | t << 12 | a);
       return;
@@ -599,6 +603,10 @@ struct A32Emitter : Emitter {
     }
     i64 o = m.imm;
     u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    if (m.aux & AUX_UREG) {
+      w(AL, (m.aux & AUX_PRE ? 0x01200090u : 0x00000090u) | 1u << 23 | bits | n << 16 | t << 12 | m.r[m.nd + m.nu - 1]);
+      return;
+    }
     if (m.aux & (AUX_POST | AUX_PRE)) {
       w(AL, (m.aux & AUX_PRE ? 0x01600090u : 0x00400090u) | u << 23 | bits | n << 16 | t << 12 | (a >> 4) << 8 | (a & 15));
       return;
@@ -891,7 +899,7 @@ void ARM32::emit(MFunc& f, Obj& o) {
       operands(m, uses, defs, clob);
       u32 u = bits(uses);
       if (m.op >= LDR && m.op <= VSTRD)
-        m.aux = (m.aux & (AUX_POST | AUX_PRE)) | live | u;
+        m.aux = (m.aux & (AUX_POST | AUX_PRE | AUX_UREG)) | live | u;
       live = (live & ~bits(defs)) | u;
     }
   }

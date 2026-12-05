@@ -245,8 +245,8 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
              FT_FDIV | FT_INDEXED | FT_CLOOP;
   // X-form indexed accesses: the index unscaled
   addr.index(1);
-  // update forms (lwzu, stfdu): pre-increments by 16 bits
-  addr.pre = 0xff;
+  // update forms (lwzu, stfdu): pre-increments by 16 bits or a register
+  addr.pre = addr.preReg = 0xff;
   addr.updLo = -32768;
   addr.updHi = 32767;
   // counted loops in ctr, bdnz decrements before its test (ctr 0 counts
@@ -858,7 +858,11 @@ struct PpcEmitter : Emitter {
       b32(dop << 26 | rt << 21 | t << 16 | dsxo);
       return;
     }
-    // update forms: the D or DS form's update opcode
+    // update forms: the D or DS form's update opcode, X forms' 32 above
+    if (cur->aux & AUX_UREG) {
+      b32(xform(rt, ra, cur->r[cur->nd + cur->nu - 1], xxo + 32));
+      return;
+    }
     if (cur->aux & AUX_UPD) {
       b32(ds ? dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | 1 : dform(dop + 1, rt, ra, d));
       return;

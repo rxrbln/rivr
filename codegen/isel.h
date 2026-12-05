@@ -186,13 +186,23 @@ struct ISel {
   // CombineToPreIndexedLoadStore and CombineToPostIndexedLoadStore): an
   // access at p computes the step u = p + c of its block that is computed
   // anyway: post, the last access at p before u; pre, an access at u as
-  // its first use. M.addr has the target's forms, updateOk refines them ---
+  // its first use; the step c a constant, or a register s (u = p + s).
+  // M.addr has the target's forms, updateOk refines them ---
   struct Update {
-    Inst *u = nullptr, *p = nullptr;
+    Inst *u = nullptr, *p = nullptr, *s = nullptr;
     i64 c = 0;
     bool pre = false;
   };
-  virtual bool updateOk(Inst* m, Inst* u, i64 c, bool pre) { return M.addr.update(m->size, m->op == Op::Store, c, pre); }
+  virtual bool updateOk(Inst* m, Inst* u, i64 c, bool pre) {
+    bool st = m->op == Op::Store;
+    return isC(u->args[1]) ? M.addr.update(m->size, st, c, pre) : M.addr.updateReg(m->size, st, pre);
+  }
+  // u = p + step, the step a constant or a register other than p from another block
+  bool stepAdd(Inst* u) {
+    Inst* s = u->op == Op::Add ? u->args[1] : nullptr;
+    return s && (isC(s) || (s != u->args[0] && s->ty == IT_W && s->bb != u->bb && !fixedAddr(s) && !folded[s->id]));
+  }
+  static i64 stepC(Inst* u) { return isC(u->args[1]) ? u->args[1]->imm : 0; }
   // a field of x that one extract (ubfx, sbfx, ext) takes, lsb + width <=
   // bits: (x >> s) & (2^w - 1), zext or sext of x >> s, (x << l) >> r
   static bool bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn) {
@@ -241,8 +251,8 @@ struct ISel {
     Vec<Inst*>& bi = m->bb->insts;
     if (!M.level || m->vol)
       return r;
-    if (a->op == Op::Add && isC(a->args[1]) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) &&
-        !onlyAddresses(a) && !(st && m->args[1] == a) && updateOk(m, a, a->args[1]->imm, true)) {
+    if (stepAdd(a) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) && !onlyAddresses(a) &&
+        !(st && m->args[1] == a) && updateOk(m, a, stepC(a), true)) {
       u32 k = 0;
       while (bi[k] != a)
         k++;
@@ -252,7 +262,6 @@ struct ISel {
       if (first && k < bi.n) {
         r.u = a;
         r.p = a->args[0];
-        r.c = a->args[1]->imm;
         r.pre = true;
         return r;
       }
@@ -260,8 +269,8 @@ struct ISel {
     if (fixedAddr(a))
       return r;
     for (Inst* u : a->users) {
-      if (u->op != Op::Add || u->bb != m->bb || u->args[0] != a || !isC(u->args[1]) || folded[u->id] ||
-          onlyAddresses(u) || (st && m->args[1] == u) || !updateOk(m, u, u->args[1]->imm, false))
+      if (!stepAdd(u) || u->bb != m->bb || u->args[0] != a || folded[u->id] || onlyAddresses(u) ||
+          (st && m->args[1] == u) || !updateOk(m, u, stepC(u), false))
         continue;
       bool seen = false, after = false, later = false;
       for (Inst* x : bi)
@@ -276,7 +285,6 @@ struct ISel {
       if (after && !later) {
         r.u = u;
         r.p = a;
-        r.c = u->args[1]->imm;
         return r;
       }
     }
@@ -307,13 +315,15 @@ struct ISel {
       return r;
     r.pre = m->args[0] == r.u;
     r.p = r.pre ? r.u->args[0] : m->args[0];
-    r.c = r.u->args[1]->imm;
+    r.c = stepC(r.u);
+    r.s = isC(r.u->args[1]) ? nullptr : r.u->args[1];
     updStep[m->id] = nullptr;
     return r;
   }
   // the registers of an update form: the step's from a copy of p, defined
   // and read by the access (loads: value, step; stores: step, then the
-  // value in r[2]); the target encodes r.c and r.pre
+  // value in r[2]), a register step the last use r[3]; the target encodes
+  // r.c and r.pre
   void updateRegs(MInst& m, const Update& r, bool store) {
     u32 nb = v(r.u);
     copyTo(nb, r.p);
@@ -322,11 +332,13 @@ struct ISel {
       m.nu = 2;
       m.r[2] = m.r[1];
       m.r[0] = m.r[1] = nb;
-      return;
+    } else {
+      m.nd = 2;
+      m.nu = 1;
+      m.r[1] = m.r[2] = nb;
     }
-    m.nd = 2;
-    m.nu = 1;
-    m.r[1] = m.r[2] = nb;
+    if (r.s)
+      m.r[m.nd + m.nu++] = v(r.s);
   }
 
   // --- global addresses: a target that folds the low part of a global's

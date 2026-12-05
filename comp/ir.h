@@ -443,12 +443,13 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 // instruction; update forms by log2 of the size (bits 0-3 loads, 4-7
 // stores): post (the access at p, then p += c), pre (p += c, the access at
 // p) for c in [updLo, updHi], where both are 0 post-increments and
-// pre-decrements by the access size only (m68k, SH-4)
+// pre-decrements by the access size only (m68k, SH-4); postReg and preReg
+// the same forms stepping by a register
 struct AddrModes {
   u8 shifts[7] = {};
   bool indexDisp = false;
   i32 dispLo = -32768, dispHi = 32767;
-  u8 post = 0, pre = 0;
+  u8 post = 0, pre = 0, postReg = 0, preReg = 0;
   i16 updLo = 0, updHi = 0;
   u8 intRegs = 16;  // allocatable integer registers (pointers beside them)
   u8 fpRegs = 16;   // allocatable float registers (the x87 stack without others)
@@ -473,6 +474,10 @@ struct AddrModes {
     if (!updLo && !updHi)
       return c == (pre_ ? -(i64)size : (i64)size);
     return c && c >= updLo && c <= updHi;
+  }
+  bool updateReg(u32 size, bool store, bool pre_) const {
+    u32 k = log2(size);
+    return k <= 3 && ((pre_ ? preReg : postReg) >> (k + (store ? 4 : 0)) & 1);
   }
 };
 
