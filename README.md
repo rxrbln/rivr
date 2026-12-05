@@ -577,7 +577,10 @@ Working end to end on all targets:
   `daxpy` loop ran at half speed on the Ryzen where its 36 bytes crossed a
   line (4598 instead of 8327 MFLOPS, identical code); aligning every loop
   instead cost the sparse multiply 5%, whose short inner loops run the
-  padding per row. A loop here is a natural loop (the blocks reaching a
+  padding per row. RISC-V does the same with 32-byte lines (`nop`, `c.nop`):
+  SciMark's LU update loop, 28 bytes, took 1.25x the time on the SpacemiT
+  X100 where code before it moved it across a 16-byte block (LU 1327
+  instead of 1672 MFLOPS; 16-byte lines 1662, 64-byte 1675). A loop here is a natural loop (the blocks reaching a
   back edge to a header that dominates it, Muchnick 1997, 7.4, on the
   machine CFG), its head the first of its blocks in the layout, where the
   iterations restart. Before, every target of a branch from a later block
@@ -948,7 +951,13 @@ Working end to end on all targets:
   MFLOPS on this host (PIN=6): x86-64 2140 to 4160 scalar, 2136 to 4175
   vector (gcc -O2 4168), composite 6168 to 6559; i386 `--cpu atom` code
   2124 to 4174 scalar, composite 4356 to 4716. linpack, image and
-  coremark unchanged within noise (`tests/opt/scalarrepl.rv`).
+  coremark unchanged within noise (`tests/opt/scalarrepl.rv`). On
+  hardware: RISC-V (SpacemiT X100) SOR 741 to 1198 (gcc -O2 1197); the
+  Atom 268 to 245 at first, two copies of the carried value on the
+  recurrence (x86's two-operand add wrote a new register), 261 since the
+  add whose operands both die keeps the loop-carried phi's register. The
+  remaining copy rotates `Gi[j]`; unrolling by two would alternate
+  registers (future work).
 - Escape analysis: a slot or global is private when every value derived
   from its address by adding or subtracting integers free of other
   addresses is only the address of loads and stores into it, or compared,

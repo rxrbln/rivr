@@ -693,6 +693,16 @@ struct RvEmitter : Emitter {
   RvEmitter(MFunc& fn, Obj& ob, bool compressed) : Emitter(fn, ob), c(compressed) {}
   bool c;  // C: 16-bit forms where they exist
   u32 codeAlign() override { return c ? 2 : 4; }
+  // a short loop in one 32-byte line: SciMark's LU update loop took 1.25x
+  // the time where its 28 bytes crossed one (SpacemiT X100)
+  u32 loopLine() override { return 32; }
+  // addi x0, x0, 0; c.nop for an odd half word
+  void nops(u32 bytes) override {
+    for (; bytes >= 4; bytes -= 4)
+      b32(0x00000013);
+    if (bytes)
+      b16(0x0001);
+  }
   // a branch on a register x8..x15 against zero: c.beqz, c.bnez
   bool cbz(const MInst& m, u32& r) {
     if (!c || (m.op != BEQ && m.op != BNE))

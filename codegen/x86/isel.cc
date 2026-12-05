@@ -193,8 +193,9 @@ struct Sel : ISel {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
       // commutative: the copy into the destination is of the operand that
       // dies here, so it coalesces away
+      // (both dying: the loop-carried phi, so the recurrence keeps its register)
       if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
-          (realUsers(a) > 1 || a->bb != i->bb))
+          (realUsers(a) > 1 || a->bb != i->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
         std::swap(a, b);
       if (memLoad(a))
         std::swap(a, b);
