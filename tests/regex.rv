@@ -1,4 +1,4 @@
-// flags: tests/lib/std/str.rv tests/lib/std/regex.rv tests/lib/testing.rv
+// flags: lib/std/str.rv lib/std/regex.rv lib/testing.rv
 // std.regex: each syntax element, anchors, empty matches, alternation and
 // greediness by priority, groups and their captures, syntax errors, linear
 // time on a pattern exponential for a backtracker, and random patterns

@@ -1,4 +1,4 @@
-// rivr - SHA-256 benchmark: tests/lib/sha256.rv as an object against the
+// rivr - SHA-256 benchmark: lib/sha256.rv as an object against the
 // same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc) and
 // OpenSSL; checks that all digests agree first
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

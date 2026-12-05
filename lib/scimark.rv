@@ -8,7 +8,7 @@
 // lengths must be powers of two (C exits otherwise)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// needs: tests/lib/math.rv
+// needs: lib/math.rv
 
 pub struct Random {
     [17]i32 m;

@@ -1,7 +1,7 @@
 # rivr code style
 
-The layout of rivr source, as the standard library (`tests/lib/std.rv`,
-`tests/lib/std/`) uses it. The language itself is described in README.md.
+The layout of rivr source, as the standard library (`lib/std.rv`,
+`lib/std/`) uses it. The language itself is described in README.md.
 `rivr --format -i FILE...` puts files in this layout (README.md,
 "Formatter"); `make test` checks the tree with `rivr --format --check`.
 

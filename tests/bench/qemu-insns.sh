@@ -23,7 +23,7 @@ ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config 
 	-o $D/insns.so tests/bench/insns.cc || exit 1
 printf "%-10s %14s\n" test insns
 for t in $TESTS; do
-	src="tests/lib/sys/$T.rv tests/lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
+	src="lib/sys/$T.rv lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
 	$RIVR --target $T $OPT $RIVR_FLAGS $src -o $D/$t || exit 1
 	$Q -plugin $D/insns.so${PROFILE:+,profile=$D/$t.raw} -d plugin -D $D/$t.log $D/$t > $D/$t.out
 	rc=$?

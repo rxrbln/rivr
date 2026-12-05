@@ -24,7 +24,7 @@ rm -rf $D
 mkdir -p $D
 base=$((0x20000000))
 for t in $TESTS; do
-	src="tests/lib/sys/i860.rv tests/lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
+	src="lib/sys/i860.rv lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
 	$RIVR --target i860 $OPT $RIVR_FLAGS --image-base $(printf 0x%x $base) $src -o $D/$t || exit 1
 	base=$((base + 0x1000000))
 done

@@ -1,7 +1,7 @@
 // rivr - Martin Richards' benchmark (1980; the C version by M. J. Jordan,
 // Cambridge Computer Laboratory, made ANSI C by M. Richards 1996, which
 // invites re-implementations in any language) in C++ with the structure
-// of tests/lib/richards.rv: a task class per kind with a virtual run(pkt),
+// of lib/richards.rv: a task class per kind with a virtual run(pkt),
 // its registers as fields; the scheduler, queues and counts as in the C
 // version. PFX_richards(n, out) for tests/bench/richards.c, one object per
 // set of compiler flags (-fno-exceptions -fno-rtti: no C++ runtime).

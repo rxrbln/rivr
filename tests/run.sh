@@ -279,8 +279,8 @@ run_test() {
 	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
-	flags="$(sed -n 's,^// flags: *,,p' $t) $(target_flags $TARGET)"
-	srcs="tests/lib/sys/$TARGET.rv tests/lib/std.rv $t"
+	flags="$(sed -n 's,^// flags: *,,p' $t) $(target_flags $TARGET) -I ."
+	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
 	# "// args: words" are the program's arguments (a batch runner passes none)
 	args=$(sed -n 's,^// args: *,,p' $t)
 	# "// driver: SCRIPT" runs the program (the words in PROG) on its own
@@ -420,9 +420,9 @@ part_plain() {
 		# "// not-on: TARGET ..." leaves it out there
 		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
 		flags=$(sed -n 's,^// flags: *,,p' $t)
-		# "// runtime" compiles it with the runtime (tests/lib/std.rv)
+		# "// runtime" compiles it with the runtime (lib/std.rv)
 		rt=
-		grep -q "^// runtime$" $t && rt="tests/lib/sys/$TARGET.rv tests/lib/std.rv"
+		grep -q "^// runtime$" $t && rt="lib/sys/$TARGET.rv lib/std.rv"
 		if $RIVR --target $TARGET $OPT $flags $rt $t -o $OUT/$n 2> $OUT/$n.cerr; then
 			echo "FAIL $TARGET $OPT $n (compiled, expected error)"; fail=$((fail+1)); continue
 		fi
@@ -453,7 +453,7 @@ part_plain() {
 		fi
 	fi
 	if [ -x $OUT/debug ] && command -v llvm-objcopy > /dev/null; then
-		$RIVR --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/nodebug
+		$RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/nodebug
 		llvm-objcopy -O binary -j .text $OUT/debug $OUT/debug.text
 		llvm-objcopy -O binary -j .text $OUT/nodebug $OUT/nodebug.text
 		if cmp -s $OUT/debug.text $OUT/nodebug.text; then pass=$((pass+1)); else
@@ -576,7 +576,7 @@ part_obj() {
 			echo "FAIL $TARGET $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
-	$RIVR -c -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
+	$RIVR -c -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv -o $OUT/debug-obj.o \
 		&& $(obj_ld $TARGET) -static -o $OUT/debug-obj $OUT/debug-obj.o
 	if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
 		echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
@@ -674,7 +674,7 @@ part_jit() {
 		run_all
 		if command -v gdb > /dev/null; then
 			gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
-				--args $RIVR --jit -g --target $TARGET $OPT tests/lib/sys/$TARGET.rv tests/lib/std.rv tests/debug.rv \
+				--args $RIVR --jit -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv \
 				> $OUT/jit-debug.gdb 2>&1
 			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
 				&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
@@ -709,7 +709,7 @@ part_ir() {
 		n=$(basename $t .rv)
 		it=$(sed -n 's,^// ir-target: *,,p' $t)
 		it=${it:-rv64}
-		$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir tests/lib/sys/$it.rv tests/lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
+		$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir lib/sys/$it.rv lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
 		# only the test's own functions, the runtime is not checked
 		awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
 			/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
@@ -750,7 +750,7 @@ part_sched() {
 # tests/format.in formatted is tests/format.expect, which stays as it is
 part_format() {
 	OUT=tmp/tests/format
-	$RIVR --format --check $(find tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
+	$RIVR --format --check $(find lib tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
 	$RIVR --format tests/format.in > $OUT/format.out 2>> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
 		echo tests/format.in >> $OUT/differ
 	$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
@@ -758,7 +758,7 @@ part_format() {
 		echo "FAIL format"; sed 's/^/  /' $OUT/differ; grep ": error: " $OUT/err | grep -v "^tests/err/" | sed 's/^/  /'
 		total_fail=$((total_fail+1))
 	else
-		echo "format: $(find tests -name "*.rv" | wc -l) files checked"
+		echo "format: $(find lib tests -name "*.rv" | wc -l) files checked"
 	fi
 }
 

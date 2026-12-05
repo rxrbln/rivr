@@ -1,4 +1,4 @@
-// flags: tests/lib/utf8.rv
+// flags: lib/utf8.rv
 // UTF-8 kernels on pseudo-random text of 1 to 4 byte characters, at
 // lengths around the vector widths and from misaligned starts, and the
 // validator on the classic errors: overlong, surrogate, beyond U+10FFFF,

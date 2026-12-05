@@ -3082,7 +3082,7 @@ struct Sema {
     case SK::Throw: {
       Sym rt = strtab.intern("__rv_throw");
       if (!findFn(rt)) {
-        errorAt(s->loc, "throw needs the runtime function '__rv_throw' (tests/lib/std.rv)");
+        errorAt(s->loc, "throw needs the runtime function '__rv_throw' (lib/std.rv)");
         expr(s->e, nullptr);
         break;
       }

@@ -1,4 +1,4 @@
-// rivr - LINPACK benchmark (tests/lib/linpack.rv) against netlib's C code
+// rivr - LINPACK benchmark (lib/linpack.rv) against netlib's C code
 // (tests/bench/linpackk.c, bench.h's builds): MFLOPS of dgefa and dgesl,
 // rolled and unrolled, on the original 100 x 100 system (lda 200) and on
 // 500 x 500 (lda 1000), best of 5; each build's solution must be all ones

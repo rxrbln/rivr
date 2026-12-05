@@ -1,11 +1,11 @@
 // rivr - std.io: opening, reading, writing and closing files, on the
-// target's system calls (tests/lib/sys/TARGET.rv); the results are file
+// target's system calls (lib/sys/TARGET.rv); the results are file
 // descriptors, byte counts or -errno
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 // open's flags (O_RDONLY, O_CREAT, ...) are the target's, from
-// tests/lib/sys/TARGET.rv
+// lib/sys/TARGET.rv
 
 // the file at path (relative to the working directory), mode for a new one
 pub fn i64 open(*u8 path, i64 flags, i64 mode) return syscall(NR_OPENAT, -100, path, flags, mode);

@@ -1,4 +1,4 @@
-// flags: tests/lib/std/str.rv tests/lib/std/vec.rv tests/lib/std/bufio.rv tests/lib/std/args.rv tests/lib/std/errno.rv
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
 // driver: tests/cut.sh
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // cut: the selected bytes or fields of each line of the files, as POSIX

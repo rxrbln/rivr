@@ -16,7 +16,7 @@ ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config 
 	-o $D/ia64cycles.so tests/bench/ia64cycles.cc || exit 1
 printf "%-10s %12s %12s %12s %12s %11s\n" test cycles stalls bundles slots slots/cycle
 for t in $TESTS; do
-	src="tests/lib/sys/ia64.rv tests/lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
+	src="lib/sys/ia64.rv lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
 	$RIVR --target ia64 $OPT $src -o $D/$t || exit 1
 	# PROFILE=1: modeled cycles per function, the top ones in $D/$t.prof
 	$QEMU -plugin $D/ia64cycles.so${PROFILE:+,profile=$D/$t.raw} -d plugin -D $D/$t.log $D/$t >$D/$t.out
