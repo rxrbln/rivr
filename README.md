@@ -5266,13 +5266,13 @@ Declarations are C-like, with the type first. STYLE.md is the style guide
 for rivr source (layout, declarations, names, comments).
 
 ```
-fn i64 fib(i64 n) {
+fn isize fib(isize n) {
     if (n < 2)
         return n;
     fib(n - 1) + fib(n - 2)
 }
 
-fn i64 main() {
+fn isize main() {
     [16]u8 buf;  // zero-initialized stack array
     const *u8 p = &buf[0];
     isize i = 0;
@@ -5291,9 +5291,10 @@ fn i64 main() {
   may be a single statement: `fn i64 sq(i64 x) return x * x;`.
   `inline fn` asks `-O1` to inline the function's calls whatever its size
   (except recursive ones).
-- **main:** `fn [type] main()` or `fn [type] main(isize argc, **u8 argv)`
-  (exactly these types; the names are free), returning nothing or an
-  integer, the exit code. `argv` holds `argc` pointers to the
+- **main:** `fn main()`, `fn isize main()` or the same with
+  `(isize argc, **u8 argv)` (exactly these types; the names are free),
+  returning nothing or an `isize`, the exit status (the kernel keeps its
+  low 8 bits), the word like `argc`. `argv` holds `argc` pointers to the
   NUL-terminated arguments, `argv[0]` the program's name, and a null
   after them. `argc` is `isize`, signed like C's `int`: the word the
   kernel stores below `argv`. There is no `envp` (it follows `argv`'s

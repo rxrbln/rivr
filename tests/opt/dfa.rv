@@ -42,6 +42,6 @@ fn i64 classify(*u8 s) {
     words * 100 + nums
 }
 
-fn i64 main() {
-    classify("abc 12 de 345 x") - 260 + end - 13
+fn isize main() {
+    (classify("abc 12 de 345 x") - 260 + end - 13) as isize
 }

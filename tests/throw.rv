@@ -40,9 +40,9 @@ fn isize twice(isize n) return 2 * n;
 [5]fn isize(isize) steps = [saver, early, shrink, leaf, twice];
 isize seed = 3;
 
-fn i64 main() {
+fn isize main() {
     print("before");
     isize r = steps[0](0);
     print("after");
-    r as i64
+    r as isize
 }

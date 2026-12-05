@@ -17,4 +17,4 @@ fn i64 bytes() {
     return b[1] as i64 + b[0] as i64 - 200;
 }
 
-fn i64 main() return fwd() + bytes() - 9;
+fn isize main() return (fwd() + bytes() - 9) as isize;

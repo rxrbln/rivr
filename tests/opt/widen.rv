@@ -67,7 +67,7 @@ fn isize unity() {
     1
 }
 
-fn i64 main() {
+fn isize main() {
     [100]u8 a8;
     [100]u8 b8;
     [100]u8 m8;
@@ -105,7 +105,7 @@ fn i64 main() {
     fn (*i32, *i16, *u8, *u8, isize) kws = wraps8;
     fn (*i64, *i32, *u32, isize) k64 = s32to64;
     fn (*u8, *u8, *u8, isize) kst = stencil;
-    i64 bad = 0;
+    isize bad = 0;
     // every length up to 99: the vector loops, their remainders, none
     for (isize n = 0; n < 100; n += 1) {
         kl(&c16[0], &a8[0], n);

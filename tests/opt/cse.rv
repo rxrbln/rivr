@@ -8,4 +8,4 @@ fn i64 h(i64 a, i64 b) {
     return x + y;
 }
 
-fn i64 main() return h(3, 4) + h(0, 5) - 14 + 1;
+fn isize main() return (h(3, 4) + h(0, 5) - 14 + 1) as isize;

@@ -61,7 +61,7 @@ fn isize find32(*u32 p, isize n, u32 x) {
     i
 }
 
-fn i64 main() {
+fn isize main() {
     [100]i8 a8;
     [100]i8 b8;
     [100]i8 c8;
@@ -111,5 +111,5 @@ fn i64 main() {
     }
     bad += (f16(&a16[0], 100, a16[63]) - 63) as i64 + (f16(&a16[0], 41, a16[63]) - 41) as i64;
     bad += (f32(&same[0], 100, 5) - 70) as i64 + (f32(&same[0], 33, 5) - 33) as i64;
-    bad + (find(&a8[0], 100, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64
+    (bad + (find(&a8[0], 100, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64) as isize
 }

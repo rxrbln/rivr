@@ -9,12 +9,12 @@ fn check(i64 x) {
 
 volatile i64 seed;
 
-fn i64 main() {
+fn isize main() {
     build_error(7, "the constant 7");
     check(1);
     check(42);
     i64 r = seed;
     // a value known only at run time
     build_error(r, "never reported");
-    r
+    r as isize
 }

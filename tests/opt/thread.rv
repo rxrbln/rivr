@@ -14,4 +14,4 @@ fn i64 value(i64 a, i64 b) {
     if c { 1 } else { 2 }
 }
 
-fn i64 main() return cond(1, 2) * 10 + cond(0, 1) * 10 + value(1, 1) + value(1, 0) * 5;
+fn isize main() return (cond(1, 2) * 10 + cond(0, 1) * 10 + value(1, 1) + value(1, 0) * 5) as isize;

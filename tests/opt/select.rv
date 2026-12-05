@@ -16,6 +16,6 @@ fn i64 safe(i64 a, i64 b) {
     if b != 0 { a / b } else { 0 }
 }
 
-fn i64 main() {
-    clamp(300) - 255 + absdiff(3, 10) + absdiff(40, 5) + safe(0, 3)
+fn isize main() {
+    (clamp(300) - 255 + absdiff(3, 10) + absdiff(40, 5) + safe(0, 3)) as isize
 }

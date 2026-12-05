@@ -10,6 +10,6 @@ fn i64 outer(i64 x) {
     return r;
 }
 
-fn i64 main() return outer(seed);
+fn isize main() return outer(seed) as isize;
 // not a constant, so inlined code remains when optimized
 i64 seed = 3;

@@ -17,6 +17,6 @@ fn i64 pick(i64 x) {
     }
 }
 
-fn i64 main() {
-    pick(2)
+fn isize main() {
+    pick(2) as isize
 }

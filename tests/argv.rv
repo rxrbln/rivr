@@ -1,7 +1,7 @@
 // args: one two three
 // narrow: compile only (a narrow process's argv holds 32-bit pointers)
 // the process's arguments: argv[0] is the runner's path, not compared
-fn i32 main(isize argc, **u8 argv) {
+fn isize main(isize argc, **u8 argv) {
     printf("%d\n", argc as i64);
     for (isize i = 1; i < argc; i += 1)
         print(argv[i]);

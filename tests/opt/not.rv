@@ -6,4 +6,4 @@ fn i64 m(i64 a, i64 b) {
     return 2;
 }
 
-fn i64 main() return m(3, 2) * 10 + m(2, 3);
+fn isize main() return (m(3, 2) * 10 + m(2, 3)) as isize;

@@ -10,11 +10,11 @@ fn f64 back(u64 u) {
     bitcast(u)
 }
 
-fn i64 main() {
+fn isize main() {
     u64 c = bitcast(1.0);
     if (c != 0x3ff0000000000000)
         return 1;
     if (bits(back(0x4045000000000000)) != 0x4045000000000000)
         return 2;
-    back(0x4045000000000000) as i64
+    back(0x4045000000000000) as isize
 }

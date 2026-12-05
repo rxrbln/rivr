@@ -155,7 +155,7 @@ fn i64 diff(*u8 a, *u8 b, isize n) {
     d
 }
 
-fn i64 main() {
+fn isize main() {
     [400]u8 a8;
     [400]i8 s8;
     [400]i16 a16;
@@ -196,7 +196,7 @@ fn i64 main() {
     fn (*u16, *u8, isize) ka4 = acc4;
     fn (*u8, *u32, isize) ks3w = st3w;
     fn (*u32, *u8, isize, isize) kiv = ivs3;
-    i64 bad = 0;
+    isize bad = 0;
     // every length up to 99: the vector loops, their remainders, none; the
     // outputs compared as bytes, the ones past n untouched
     for (isize n = 0; n < 100; n += 1) {
@@ -364,7 +364,7 @@ fn i64 main() {
                         r[400 + i0 + 2 * i + 1] = v + 1;
                     }
                 }
-                bad += diff(&x[0], &r[0], 800);
+                bad += diff(&x[0], &r[0], 800) as isize;
             }
         }
     }

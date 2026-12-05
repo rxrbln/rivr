@@ -76,7 +76,7 @@ fn isize unity() {
     1
 }
 
-fn i64 main() {
+fn isize main() {
     [300]u8 a8;
     [300]u16 a16;
     [300]i64 a64;
@@ -97,7 +97,7 @@ fn i64 main() {
     fn u16(*u16, isize) ka = all;
     fn u32(*u8, isize) kw = weighted;
     fn i64(*i32, isize) kr = ramp;
-    i64 bad = 0;
+    isize bad = 0;
     for (isize n = 0; n < 300; n += 1) {
         isize c = 0;
         u32 s = 0xfffffff0;

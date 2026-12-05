@@ -10,10 +10,10 @@ struct Plain {
 
 fn i64 first(*List<i64> l) return 0;
 
-fn i64 main() {
+fn isize main() {
     List<i64> l;
     Map<*u8, Plain> m;
     Plain<i64> p;
     i64 a = 1, b = 2;
-    if (a < b) first(&l) else p.x
+    if (a < b) first(&l) as isize else p.x as isize
 }

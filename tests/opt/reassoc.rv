@@ -34,8 +34,8 @@ fn i64 flip(i64 x) {
     x ^ 6 ^ 3
 }
 
-fn i64 main() {
+fn isize main() {
     r.v.s[3] = 9;
     r.v.s[4] = 4;
-    *field(&r) as i64 + next(&r) as i64 + scale(1) + flip(5) - 1
+    (*field(&r) as i64 + next(&r) as i64 + scale(1) + flip(5) - 1) as isize
 }

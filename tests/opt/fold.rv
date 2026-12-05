@@ -11,4 +11,4 @@ fn i64 g(i64 x) {
 }
 
 fn f64 c() return 1.5 * 2.0 + 0.25;
-fn i64 main() return f(5) + g(7) + (c() == 3.25) as i64 - 1;
+fn isize main() return (f(5) + g(7) + (c() == 3.25) as i64 - 1) as isize;

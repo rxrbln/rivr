@@ -148,7 +148,7 @@ fn rows_ref(*u16 m, isize w, isize h, isize one) {
     }
 }
 
-fn i64 main() {
+fn isize main() {
     [160]u8 x8;
     [160]u8 y8;
     [160]u32 x32;
@@ -163,7 +163,7 @@ fn i64 main() {
     fn isize(*u8, *u8, u8, isize) kf = find;
     fn isize(*u8, *u8, u8, isize) ka = after;
     fn (*u16, isize, isize) kr = rows;
-    i64 bad = 0;
+    isize bad = 0;
     for (isize n = 0; n < 70; n += 1) {
         // distinct ranges, then overlapping ones: b an element or two after
         // a, or the same array as a

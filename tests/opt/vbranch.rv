@@ -197,7 +197,7 @@ fn isize unity() {
     1
 }
 
-fn i64 main() {
+fn isize main() {
     [100]i32 a32;
     [100]i32 b32;
     [100]i32 c32;
@@ -238,7 +238,7 @@ fn i64 main() {
     fn (*i32, *i32, *i32, isize) kf = after;
     fn (*i32, *i32, *i32, isize) kg = guard;
     fn (*i32, *i32, isize) ke = some;
-    i64 bad = 0;
+    isize bad = 0;
     for (isize n = 0; n < 100; n += 1) {
         i32 t = (n * 1234567 - 50000000) as i32;
         kp(&c32[0], &a32[0], &a8[0], n);

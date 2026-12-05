@@ -11,7 +11,7 @@ fn i64 apply(fn i64(i64) f, i64 x) {
     f(x)
 }
 
-fn i64 main() {
+fn isize main() {
     fn i64(i64) g = twice;
-    apply(g, 6)
+    apply(g, 6) as isize
 }

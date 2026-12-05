@@ -59,7 +59,7 @@ fn isize unity() {
     1
 }
 
-fn i64 main() {
+fn isize main() {
     [100]u8 a8;
     [100]u8 b8;
     [100]u8 c8;
@@ -99,7 +99,7 @@ fn i64 main() {
     fn (*u16, *u16, *u16, isize) kl = ule16;
     fn (*u8, *u8, *u8, isize) kf = flags;
     fn (*i32, *i32, *u8, isize) kp = pick;
-    i64 bad = 0;
+    isize bad = 0;
     for (isize n = 0; n < 100; n += 1) {
         ka(&c8[0], &a8[0], &b8[0], n);
         for (isize j = 0; j < n; j += 1) {

@@ -2,7 +2,7 @@
 // exit: 42
 // Martin Richards' benchmark (lib/richards.rv): the packet and hold
 // counts its C version prints for 10000 and 100000 idle runs
-fn i64 main() {
+fn isize main() {
     [2]i64 r;
     i64 bad = 0;
     richards(10000, &r[0]);
@@ -11,5 +11,5 @@ fn i64 main() {
     richards(100000, &r[0]);
     if (r[0] != 232625 || r[1] != 93050)
         bad += 2;
-    42 - bad
+    (42 - bad) as isize
 }

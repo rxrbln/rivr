@@ -28,6 +28,6 @@ fn u16 crcu8(u8 data, u16 crc) {
     crc
 }
 
-fn i64 main() {
-    crcu8(input, seed) as i64 - 60563 + 42
+fn isize main() {
+    (crcu8(input, seed) as i64 - 60563 + 42) as isize
 }

@@ -3465,8 +3465,8 @@ struct Sema {
       else if (ok && freestanding)
         errorAt(mainFn->loc, "'main' takes no parameters on a freestanding target, it has no command line");
     }
-    if (mainFn->ret->kind != Type::Void && !mainFn->ret->isInt() && !bad(mainFn->ret))
-      errorAt(mainFn->loc, "'main' must return nothing or an integer");
+    if (mainFn->ret->kind != Type::Void && mainFn->ret != types.tisize && !bad(mainFn->ret))
+      errorAt(mainFn->loc, "'main' returns nothing or isize, the exit status");
   }
 };
 

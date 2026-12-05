@@ -1,5 +1,5 @@
 // runtime
 // error: mismatched types
-fn i64 main() {
+fn isize main() {
     throw 42;
 }

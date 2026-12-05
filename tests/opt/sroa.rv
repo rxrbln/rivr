@@ -27,6 +27,6 @@ fn i64 total(*i64 v, isize n) {
 
 [5]i64 vals = [3, 9, 4, 7, 1];
 
-fn i64 main() {
-    total(&vals[0], 5) + 29
+fn isize main() {
+    (total(&vals[0], 5) + 29) as isize
 }

@@ -203,7 +203,7 @@ fn bool cut_fd(*Cut c, i64 fd, *u8 name, *Writer w) {
     true
 }
 
-fn i32 main(isize argc, **u8 argv) {
+fn isize main(isize argc, **u8 argv) {
     Cut c;
     *u8 list, delim, od;
     bool complemented, ignored, zero;
@@ -278,5 +278,5 @@ fn i32 main(isize argc, **u8 argv) {
         fprintf(2, "cut: write error: %s\n", strerror(w.err));
         status = 1;
     }
-    status
+    status as isize
 }

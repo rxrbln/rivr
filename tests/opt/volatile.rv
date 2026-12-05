@@ -24,7 +24,7 @@ fn i32 local() {
     t
 }
 
-fn i64 main() {
+fn isize main() {
     [4]u32 m;
     m[1] = 10;
     [2]u8 w;
@@ -32,5 +32,5 @@ fn i64 main() {
     status = 1;
     status = 2;
     while status != 2 {}
-    (r as i64) + local() as i64 + id as i64 + (w[0] + w[1]) as i64 + 4
+    ((r as i64) + local() as i64 + id as i64 + (w[0] + w[1]) as i64 + 4) as isize
 }

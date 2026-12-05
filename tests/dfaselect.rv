@@ -34,6 +34,6 @@ fn i64 none(*u8 s) {
 
 [2]fn i64(*u8) counters = [none, nums];
 
-fn i64 main() {
-    counters[text[12] as i64 + 1](&text[0]) * 10 + 22
+fn isize main() {
+    (counters[text[12] as i64 + 1](&text[0]) * 10 + 22) as isize
 }

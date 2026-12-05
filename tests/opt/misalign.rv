@@ -32,7 +32,7 @@ fn store(u32 v) {
     *(&m.b[1] as *u32) = v;
 }
 
-fn i64 main() {
+fn isize main() {
     for (isize k = 0; k < 24; k += 1)
         m.b[k] = 0x81;
     i64 r = 0;
@@ -45,5 +45,5 @@ fn i64 main() {
     store(0x01020304);
     if (m.b[0] == 0x81 && m.b[1] + m.b[2] + m.b[3] + m.b[4] == 10 && m.b[5] == 0x81)
         r += 8;
-    r
+    r as isize
 }

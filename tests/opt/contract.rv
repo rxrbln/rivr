@@ -64,7 +64,7 @@ fn axpyf(isize n, f32 a, *f32 x, *f32 y) {
         y[i] = y[i] - a * x[i];
 }
 
-fn i64 main() {
+fn isize main() {
     for (isize i = 0; i < 64; i += 1) {
         dx[i] = i as f64;
         dy[i] = 2.0 * i as f64;
@@ -73,14 +73,14 @@ fn i64 main() {
     }
     f64 a = dx[3], b = dx[5], c = dx[7], d = dx[2];
     f32 af = sx[3], bf = sx[5], cf = sx[7];
-    i64 bad = 0;
-    bad += (madd(a, b, c) != 22.0) as i64;
-    bad += (msub(b, c, a) != 32.0) as i64;
-    bad += (nmsub(c, a, b) != -16.0) as i64;
-    bad += (nmadd(d, c, b) != -19.0) as i64;
-    bad += (maddf(af, bf, cf) != 22.0) as i64;
-    bad += (nmaddf(bf, cf, af) != -38.0) as i64;
-    bad += (twice(a, d, d) != 2.0) as i64;
+    isize bad = 0;
+    bad += (madd(a, b, c) != 22.0) as isize;
+    bad += (msub(b, c, a) != 32.0) as isize;
+    bad += (nmsub(c, a, b) != -16.0) as isize;
+    bad += (nmadd(d, c, b) != -19.0) as isize;
+    bad += (maddf(af, bf, cf) != 22.0) as isize;
+    bad += (nmaddf(bf, cf, af) != -38.0) as isize;
+    bad += (twice(a, d, d) != 2.0) as isize;
     axpy(61, a, &dx[0], &dy[0]);
     forms(61, &dx[0], &dy[0]);
     sqsub(61, &dx[0], &dy[0]);
@@ -89,7 +89,7 @@ fn i64 main() {
         f64 x = i as f64;
         f64 y = if i < 61 { -3.0 * x } else 2.0 * x;
         f32 s = if i < 61 { 1.0 - 5.0 * i as f32 } else 1.0;
-        bad += (dy[i] != y || sy[i] != s) as i64;
+        bad += (dy[i] != y || sy[i] != s) as isize;
     }
     bad
 }

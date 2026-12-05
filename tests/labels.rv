@@ -18,7 +18,7 @@ fn isize firstNeg(*i64 m, isize rows, isize cols) {
     found
 }
 
-fn i64 main() {
+fn isize main() {
     [12]i64 m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
     if (firstNeg(&m[0], 3, 4) != 7)
         return 1;
@@ -65,5 +65,5 @@ fn i64 main() {
             }
         }
     }
-    n + 36
+    (n + 36) as isize
 }

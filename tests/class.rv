@@ -114,7 +114,7 @@ struct Op {
     }
 }
 
-fn i64 main() {
+fn isize main() {
     i64 bad = 0;
     if (scoped() != 23)
         bad += 1;
@@ -149,5 +149,5 @@ fn i64 main() {
     op.f = inc;
     if (op.apply(1) != 3 || op.f(4) != 5)
         bad += 512;
-    Counter.twice(21) - bad
+    (Counter.twice(21) - bad) as isize
 }

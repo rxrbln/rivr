@@ -90,7 +90,7 @@ fn i64 temps() {
     t + big(5).v[7] * 100
 }
 
-fn i64 main() {
+fn isize main() {
     put3(1);
     put3(2);
     put3(3);

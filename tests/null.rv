@@ -29,7 +29,7 @@ fn i64 twice(i64 x) {
     x * 2
 }
 
-fn i64 main() {
+fn isize main() {
     if (head != null || hook != null)
         return 1;
     isize i = 0;
@@ -46,5 +46,5 @@ fn i64 main() {
     hook = twice;
     if (hook == null)
         return 4;
-    hook(sum(head)) - 42
+    (hook(sum(head)) - 42) as isize
 }

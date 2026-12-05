@@ -108,7 +108,7 @@ fn i64 tagOf(*Tagged t) {
     t.tag()
 }
 
-fn i64 main() {
+fn isize main() {
     i64 bad = 0;
     trail = 0;
     {
@@ -144,5 +144,5 @@ fn i64 main() {
         sum += all[i].sides();
     if (sum != 9)
         bad += 128;
-    42 - bad
+    (42 - bad) as isize
 }

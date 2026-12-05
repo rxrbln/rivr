@@ -33,6 +33,6 @@ fn i64 high(i64 x) {
     }
 }
 
-fn i64 main() {
-    low(4) + high(11)
+fn isize main() {
+    (low(4) + high(11)) as isize
 }

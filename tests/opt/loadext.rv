@@ -22,8 +22,8 @@ fn i64 pick(*R q) {
     isc(g) + isc(q.a as E)
 }
 
-fn i64 main() {
+fn isize main() {
     r.a = -1;
     r.e = E.C;
-    pick(&r) + 2
+    (pick(&r) + 2) as isize
 }

@@ -9,7 +9,7 @@ fn i64 helper(i64 v) {
 
 i64 counter = 100;
 
-fn i64 main() {
+fn isize main() {
     Pt p;
     p.x = 2;
     p.y = 3;

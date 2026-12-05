@@ -15,6 +15,6 @@ const fn i64(i64) F = twice;
 i64 cell = K;
 const *i64 P = &cell;
 
-fn i64 main() {
-    F(*P)
+fn isize main() {
+    F(*P) as isize
 }

@@ -18,4 +18,4 @@ fn i64 sum() {
     s
 }
 
-fn i64 main() return sum();
+fn isize main() return sum() as isize;

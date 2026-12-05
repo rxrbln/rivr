@@ -16,4 +16,4 @@ fn i64 dead(i64 x) {
     return r;
 }
 
-fn i64 main() return pick(40) + dead(1);
+fn isize main() return (pick(40) + dead(1)) as isize;

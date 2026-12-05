@@ -36,8 +36,8 @@ fn i64 other(i64 x) {
     a + g + h
 }
 
-fn i64 main() {
+fn isize main() {
     i64 t = 0;
     sink = &g;
-    priv(&t, 2) + unknown(&t, 1) + rodata(&t, 1) + other(3) + t + h
+    (priv(&t, 2) + unknown(&t, 1) + rodata(&t, 1) + other(3) + t + h) as isize
 }

@@ -84,7 +84,7 @@ fn Pair pair(i64 v) {
     return p;
 }
 
-fn i64 main() {
+fn isize main() {
     i64 bad = 0;
     if (order() != 321)
         bad += 1;
@@ -112,5 +112,5 @@ fn i64 main() {
     // 7 and 0, 1 at continue, 8 at break, 7 and 2, 7 and 3
     if (switched() != 70187273)
         bad += 128;
-    v + 2 - bad
+    (v + 2 - bad) as isize
 }

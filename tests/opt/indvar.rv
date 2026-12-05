@@ -24,11 +24,11 @@ fn i64 sum2(*i64 p, i32 n) {
 
 [8]i64 v;
 
-fn i64 main() {
+fn isize main() {
     i64 k = 0;
     while k < 8 {
         v[k] = k;
         k += 1;
     }
-    sum(&v[0], 5) - sum2(&v[0], 6) + 9
+    (sum(&v[0], 5) - sum2(&v[0], 6) + 9) as isize
 }

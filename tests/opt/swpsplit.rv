@@ -9,12 +9,12 @@ fn narrow64(*u16 c, *u8 d, *u64 a, isize n) {
     }
 }
 
-fn i64 main() {
+fn isize main() {
     [100]u64 a64;
     [100]u16 c16;
     [100]u8 c8;
     fn (*u16, *u8, *u64, isize) kn = narrow64;
-    i64 bad = 0;
+    isize bad = 0;
 
     for (isize i = 0; i < 100; i += 1)
         a64[i] = i as u64 * 0x9e3779b97f4a7c15;

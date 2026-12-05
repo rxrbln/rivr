@@ -56,7 +56,7 @@ fn isize unity() {
     1
 }
 
-fn i64 main() {
+fn isize main() {
     [64]i64 x;
     [64]i64 y;
     [64]u64 z;
@@ -94,7 +94,7 @@ fn i64 main() {
     fn (*i32, *i32, isize) kq = sq32;
     fn u32(*u8, isize) kw = wsum;
     fn (*u16, *u16, *u16, isize) kh = mul16;
-    i64 bad = 0;
+    isize bad = 0;
     for (isize n = 0; n < 64; n += 1) {
         isize e = 0;
         isize d = 0;

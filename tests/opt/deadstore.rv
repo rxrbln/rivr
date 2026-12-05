@@ -119,7 +119,7 @@ fn i64 back(i64 x) {
     r + sum(&q, x)
 }
 
-fn i64 main(isize argc, **u8 argv) {
+fn isize main(isize argc, **u8 argv) {
     i64 x = argc as i64;
-    over(x) + called(x) + alias(x + 1) + partial(x) + paths(x + 2) + vol(x) + back(x)
+    (over(x) + called(x) + alias(x + 1) + partial(x) + paths(x + 2) + vol(x) + back(x)) as isize
 }

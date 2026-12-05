@@ -13,6 +13,6 @@ fn i64 f(i64 n) {
     n
 }
 
-fn i64 main() {
-    f(2)
+fn isize main() {
+    f(2) as isize
 }
