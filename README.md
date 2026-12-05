@@ -1523,7 +1523,11 @@ Working end to end on all targets:
   displacements that cost no instruction, the update forms; and the
   displacements its selection folds (`dispOk`).
   - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
-    `rsp` bases. Sums and scaled indices also become three-address `lea`.
+    `rsp` bases. Sums and scaled indices also become three-address `lea`;
+    after register allocation an `lea d, [d + x]` or `[d + imm]` whose
+    flags are dead is `add`, shorter and an ALU operation: on the Atom an
+    address input from the ALU or a load waits, and the Adler-32 byte loop
+    took 9.2 cycles per byte, with `add` 6.2 (gcc 3.2; the rest a reload).
   - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
     without displacement; a stack slot base becomes a register; a global
     plus a constant `adrp` and the access at `:lo12:` (see Global addresses).

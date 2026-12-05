@@ -184,6 +184,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   after major changes and before releases.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
+- Remote machines with several cores run work in parallel: a benchmark
+  pinned to one core (`PIN=n`), test runs and profiling on the others
+  (the rx2660: 2 sockets x 2 cores x 2 threads; pin a benchmark to a core
+  whose sibling thread stays idle). Only single-core machines (the Atom
+  Z550: one core, two threads) run one thing at a time.
 - Commit each major step to the local git repository (never push unless
   asked) and update README.md in the same step. Commit messages end with
   the `Co-Authored-By:` trailer of the agent.

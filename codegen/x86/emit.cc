@@ -794,8 +794,41 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
 }
 
 // at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)
+// whether the flags are written before anything reads them after b's
+// instruction k (live at the block's end)
+bool X86::flagsDead(const MBlock& b, u32 k) {
+  for (u32 j = k + 1; j < b.insts.n; j++) {
+    SchedInfo s;
+    schedInfo(b.insts[j], s);
+    for (u32 r : s.uses)
+      if (r == RES0)
+        return false;
+    for (u32 r : s.defs)
+      if (r == RES0)
+        return true;
+  }
+  return false;
+}
+
 void X86::finalize(MFunc& f) {
   u32 W = m32 ? 4 : 8;
+  // lea d, [d + x] is add d, x where the flags are dead: shorter, and an
+  // ALU operation (Atom: address generation waits on ALU and load results)
+  for (MBlock& b : f.blocks)
+    for (u32 k = 0; k < b.insts.n; k++) {
+      MInst& m = b.insts[k];
+      if (m.op != LEA || (m.flags & (MF_FRAME | MF_INARG | MF_PCREL | MF_DATA)) || m.sym || !flagsDead(b, k))
+        continue;
+      u32 d = m.r[0], base = m.r[1], x = m.index ? m.r[m.index] : 0;
+      bool aux = m.aux;
+      if (!m.index && base == d && m.imm)
+        m = m2i(ADDI, d, m.imm);
+      else if (m.index && !m.shift && !m.imm && (base == d || x == d))
+        m = m2(ADD, d, base == d ? x : base);
+      else
+        continue;
+      m.aux = aux;
+    }
   if (m32) {
     stackify(f);
     // the scratch registers and system call arguments are callee saved too
