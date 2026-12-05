@@ -138,6 +138,35 @@ static const char* names[] = {
     "vrlh",
     "vrlw",
     "vrld",
+    "vmrghb",
+    "vmrghh",
+    "vmrghw",
+    "vmrglb",
+    "vmrglh",
+    "vmrglw",
+    "vpkuhum",
+    "vpkuwum",
+    "vpkudum",
+    "vmulouh",
+    "vcmpequb",
+    "vcmpequh",
+    "vcmpequw",
+    "vcmpequd",
+    "vcmpgtsb",
+    "vcmpgtsh",
+    "vcmpgtsw",
+    "vcmpgtsd",
+    "vcmpgtub",
+    "vcmpgtuh",
+    "vcmpgtuw",
+    "vcmpgtud",
+    "vbpermq",
+    "vupkhsb",
+    "vupkhsh",
+    "vupkhsw",
+    "vupklsb",
+    "vupklsh",
+    "vupklsw",
     "vspltisb",
     "vspltish",
     "vspltisw",
@@ -166,11 +195,14 @@ static const char* names[] = {
     "mtvsrwz",
     "lvx",
     "stvx",
+    "stvewx",
     "vaddfp",
     "vsubfp",
     "vmaddfp",
     "vmladduhm",
+    "vmsumuhm",
     "vperm",
+    "vsel",
     "lvsl",
     "lvsr",
     "cntlzw",
@@ -462,7 +494,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case LVX: mem(OC_FLOAD, false, 0); break;
   case STXVW4X:
   case STXVD2X: mem(OC_STORE, true, 16); break;
-  case STVX: mem(OC_STORE, true, 0); break;
+  case STVX:
+  case STVEWX: mem(OC_STORE, true, 0); break;
   case FADD:
   case FSUB:
   case FNEG:
@@ -502,8 +535,11 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_VALU;
     break;
   case VMULUWM:
+  case VMULOUH:
+  case VMSUMUHM:
   case VMLADDUHM: s.cls = OC_VMUL; break;
   case VPERM:
+  case VSEL:
   case LVSL:
   case LVSR: s.cls = OC_VALU; break;
   case XVADDSP:
@@ -519,8 +555,10 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_VFP;
     break;
   default:
-    if (m.op >= VADDUBM && m.op <= VRLD)
+    if (m.op >= VADDUBM && m.op <= VUPKLSW)
       s.cls = OC_VALU;
+    if (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.aux)
+      s.defs.push(CR0);
     break;
   }
 }
@@ -550,10 +588,11 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   return mR(ADD, d, base, index);
 }
 
-// AltiVec (G4, 970): aligned accesses, integer lanes up to 32 bits, 16-bit
-// multiplication; f32 add, sub and mul (vmaddfp with -0), no division;
+// AltiVec (G4, 970): aligned accesses, integer lanes up to 32 bits, 16- and
+// 32-bit multiplication; f32 add, sub and mul (vmaddfp with -0), no division;
 // AltiVec may flush denormals. POWER8's VMX and VSX: misaligned accesses,
-// 64-bit lanes, 32-bit multiplication, f32 and f64 with division.
+// 64-bit lanes, 32-bit multiplication, f32 and f64 with division. Both:
+// integer lane compares, extending loads and truncating stores (VC_WIDEN).
 // The 32-bit target has only AltiVec.
 bool PPC::enableExt(std::string_view name) {
   static const struct {
@@ -577,14 +616,14 @@ bool PPC::enableExt(std::string_view name) {
   vec.regs = 16;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_ROT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u);
+      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
   }
   vec.align = 16;
   vec.realign = true;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }
@@ -800,7 +839,7 @@ struct PpcEmitter : Emitter {
   void bc(u32 imm, i64 d) {
     u32 bo = imm & 0x40 ? (imm & 0x10 ? 16 : 18) : imm & 0x10 ? 12
                                                               : 4;
-    b32(16u << 26 | bo << 21 | (imm & 0x40 ? 0 : imm & 3) << 16 | ((u32)d & 0xfffc));
+    b32(16u << 26 | bo << 21 | (imm & 0x40 ? 0 : crBit(imm)) << 16 | ((u32)d & 0xfffc));
   }
 
   // D or DS form, indexed through r0 for large or misaligned offsets
@@ -903,9 +942,9 @@ struct PpcEmitter : Emitter {
     case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
     case SETCR:
       if (m.imm & 0x20)
-        b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);                   // cror eq, lt, eq
-      b32(31u << 26 | d << 21 | 19u << 1);                                                      // mfcr
-      b32(21u << 26 | d << 21 | d << 16 | (u32)((m.imm & 3) + 1) << 11 | 31u << 6 | 31u << 1);  // rlwinm
+        b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);                    // cror eq, lt, eq
+      b32(31u << 26 | d << 21 | 19u << 1);                                                       // mfcr
+      b32(21u << 26 | d << 21 | d << 16 | (crBit((u32)m.imm) + 1) << 11 | 31u << 6 | 31u << 1);  // rlwinm
       if (m.imm & 0x10)
         b32(dform(26, d, d, 1));  // xori
       break;
@@ -950,7 +989,7 @@ struct PpcEmitter : Emitter {
       b32(31u << 26 | (t & 31) << 21 | a << 16 | 179u << 1 | t >> 5);
       break;
     }
-    case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1); break;
+    case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1 | vsr(a) >> 5); break;
     case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
     case MULLW: b32(xform(d, a, b, 235)); break;
     case MULLI: b32(dform(7, d, a, m.imm)); break;
@@ -1008,10 +1047,49 @@ struct PpcEmitter : Emitter {
     case VRLB:
     case VRLH:
     case VRLW:
-    case VRLD: {
-      static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137,
-                               260, 324, 388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196};
-      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | xo[m.op - VADDUBM]);
+    case VRLD:
+    case VMRGHB:
+    case VMRGHH:
+    case VMRGHW:
+    case VMRGLB:
+    case VMRGLH:
+    case VMRGLW:
+    case VPKUHUM:
+    case VPKUWUM:
+    case VPKUDUM:
+    case VMULOUH:
+    case VBPERMQ: {
+      static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137, 260, 324,
+                               388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196, 12, 76,
+                               140, 268, 332, 396, 14, 78, 1102, 72};
+      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VBPERMQ ? 1356u : xo[m.op - VADDUBM]));
+      break;
+    }
+    // VC-form, Rc (bit 21) for the record form
+    case VCMPEQUB:
+    case VCMPEQUH:
+    case VCMPEQUW:
+    case VCMPEQUD:
+    case VCMPGTSB:
+    case VCMPGTSH:
+    case VCMPGTSW:
+    case VCMPGTSD:
+    case VCMPGTUB:
+    case VCMPGTUH:
+    case VCMPGTUW:
+    case VCMPGTUD: {
+      static const u16 xo[] = {6, 70, 134, 199, 774, 838, 902, 967, 518, 582, 646, 711};
+      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.aux ? 1024u : 0u) | xo[m.op - VCMPEQUB]);
+      break;
+    }
+    case VUPKHSB:
+    case VUPKHSH:
+    case VUPKHSW:
+    case VUPKLSB:
+    case VUPKLSH:
+    case VUPKLSW: {
+      static const u16 xo[] = {526, 590, 1614, 654, 718, 1742};
+      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 11 | xo[m.op - VUPKHSB]);
       break;
     }
     case VSPLTISB:
@@ -1088,16 +1166,20 @@ struct PpcEmitter : Emitter {
     case VSUBFP: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VADDFP ? 10u : 74u)); break;
     // VA-form: vmaddfp computes A * C + B, vmladduhm A * B + C
     case VMADDFP: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | 46u); break;
-    case VMLADDUHM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | 34u); break;
-    case VPERM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | 43u); break;
+    case VMLADDUHM:
+    case VMSUMUHM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | (m.op == VMSUMUHM ? 38u : 34u)); break;
+    case VPERM:
+    case VSEL: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | (m.op == VPERM ? 43u : 42u)); break;
     case LVSL:
     case LVSR: b32(31u << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.op == LVSL ? 6u : 38u) << 1); break;
     case LVX:
-    case STVX: {
-      bool st = m.op == STVX;
+    case STVX:
+    case STVEWX: {
+      static const u16 xo[] = {103, 231, 199};
+      bool st = m.op != LVX;
       u32 vt = (st ? a : d) & 31, base = st ? d : a;
       u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
-      b32(31u << 26 | vt << 21 | ra << 16 | rb << 11 | (st ? 231u : 103u) << 1);
+      b32(31u << 26 | vt << 21 | ra << 16 | rb << 11 | (u32)xo[m.op - LVX] << 1);
       break;
     }
     case STHBRX:
