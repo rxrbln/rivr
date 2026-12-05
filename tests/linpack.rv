@@ -4,6 +4,7 @@
 // ones (an error of 0), the transposed one is not. The
 // bits of the results must be those of netlib's C code compiled without
 // contraction: IEEE double operations in the same order on every target
+// modes: soft cpu ext
 import lib.testing;
 
 [40000]f64 a;

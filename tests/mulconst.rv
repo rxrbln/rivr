@@ -1,5 +1,6 @@
 // products by constants (shift and add chains where the multiplier is
 // slow) against those by the same values in memory, 64 and 32-bit
+// modes: soft cpu
 import lib.testing;
 
 [20]i64 ks = [3, 7, 10, 45, 77, 150, 255, 641, 19595, 38470, -11059, -21709, 27439, -5329, -3, -1,

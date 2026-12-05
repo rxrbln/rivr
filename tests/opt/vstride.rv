@@ -8,6 +8,7 @@
 // ir-target: x86-64
 // ir: vload
 // ir: vstore
+// modes: ext
 fn ld2(*u8 y, *u8 a, isize n) {
     for (isize i = 0; i < n; i += 1)
         y[i] = a[2 * i] + (a[2 * i + 1] >> 1);

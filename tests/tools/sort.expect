@@ -1,0 +1,319 @@
+==  <words
+-- exit 0
+
+-3
+10
+9
+Banana
+apple
+apple
+pear
+zebra
+== -r <words
+-- exit 0
+zebra
+pear
+apple
+apple
+Banana
+9
+10
+-3
+
+== -f <words
+-- exit 0
+
+-3
+10
+9
+apple
+apple
+Banana
+pear
+zebra
+== -u <words
+-- exit 0
+
+-3
+10
+9
+Banana
+apple
+pear
+zebra
+== -fu <words
+-- exit 0
+
+-3
+10
+9
+apple
+Banana
+pear
+zebra
+== -fs <words
+-- exit 0
+
+-3
+10
+9
+apple
+apple
+Banana
+pear
+zebra
+== -n <words
+-- exit 0
+-3
+
+Banana
+apple
+apple
+pear
+zebra
+9
+10
+== -n <nums
+-- exit 0
+-10.25
+-2
+-0
+0
+abc
+.5
+1e3
+3.5
+3.50
+ 4
+007
+10
+== -nr <nums
+-- exit 0
+10
+007
+ 4
+3.50
+3.5
+1e3
+.5
+abc
+0
+-0
+-2
+-10.25
+== -nu <nums
+-- exit 0
+-10.25
+-2
+-0
+.5
+1e3
+3.5
+ 4
+007
+10
+==  <nums
+-- exit 0
+ 4
+-0
+-10.25
+-2
+.5
+0
+007
+10
+1e3
+3.5
+3.50
+abc
+== -t: -k2 <colon
+-- exit 0
+b:10:v
+a:10:y
+a:1:w
+b:2:x
+c:2:z
+== -t: -k2 -n <colon
+-- exit 0
+a:1:w
+b:2:x
+c:2:z
+a:10:y
+b:10:v
+== -t: -k2,2 -n <colon
+-- exit 0
+a:1:w
+b:2:x
+c:2:z
+a:10:y
+b:10:v
+== -t: -k2,2n <colon
+-- exit 0
+a:1:w
+b:2:x
+c:2:z
+a:10:y
+b:10:v
+== -t: -k1,1 -u <colon
+-- exit 0
+a:10:y
+b:2:x
+c:2:z
+== -t: -k1,1 -s <colon
+-- exit 0
+a:10:y
+a:1:w
+b:2:x
+b:10:v
+c:2:z
+== -t: -k1,1 -r <colon
+-- exit 0
+c:2:z
+b:2:x
+b:10:v
+a:1:w
+a:10:y
+== -t: -k3 <colon
+-- exit 0
+b:10:v
+a:1:w
+b:2:x
+a:10:y
+c:2:z
+== -t: -k9 <colon
+-- exit 0
+a:10:y
+a:1:w
+b:10:v
+b:2:x
+c:2:z
+== --field-separator=: --key=2,2 --numeric-sort --reverse <colon
+-- exit 0
+b:10:v
+a:10:y
+c:2:z
+b:2:x
+a:1:w
+== -k2 <blanks
+-- exit 0
+dave	7	red
+bob  42  red
+  carl 42 green
+ann 7 blue
+== -k2 -n <blanks
+-- exit 0
+ann 7 blue
+dave	7	red
+  carl 42 green
+bob  42  red
+== -k3,3 <blanks
+-- exit 0
+dave	7	red
+bob  42  red
+ann 7 blue
+  carl 42 green
+== -k2,2 -n -s <blanks
+-- exit 0
+ann 7 blue
+dave	7	red
+bob  42  red
+  carl 42 green
+==  <nonl
+-- exit 0
+last
+line
+newline
+without
+== -r <nonl
+-- exit 0
+without
+newline
+line
+last
+==  <empty
+-- exit 0
+== -n <empty
+-- exit 0
+== -z <nul
+-- exit 0
+   a  \0   b  \0   c  \0
+== -zr <nul
+-- exit 0
+   c  \0   b  \0   a  \0
+==  <bytes
+-- exit 0
+ 001  \n   A  \n   a  \n 200  \n 377  \n
+== -u <dups
+-- exit 0
+x
+y
+== @dups @nonl <words
+-- exit 0
+last
+line
+newline
+without
+x
+x
+y
+== - @dups <words
+-- exit 0
+
+-3
+10
+9
+Banana
+apple
+apple
+pear
+x
+x
+y
+zebra
+== @missing <words
+-- exit 2
+E: sort: cannot read: missing: No such file or directory
+== -t <words
+-- exit 2
+E: sort: option requires an argument -- 't'
+E: Try 'sort --help' for more information.
+== -t ab <words
+-- exit 2
+E: sort: multi-character tab 'ab'
+== -k0 <words
+-- exit 2
+E: sort: field number is zero: invalid field specification '0'
+== -k2,1 <words
+-- exit 0
+
+-3
+10
+9
+Banana
+apple
+apple
+pear
+zebra
+== -k x <words
+-- exit 2
+E: sort: invalid number at field start: invalid count at start of 'x'
+== -o @sorted <words
+-- exit 0
+
+-3
+10
+9
+Banana
+apple
+apple
+pear
+zebra
+== -n <many
+-- exit 0
+1443949906 14670
+==  <many
+-- exit 0
+675347019 14670
+== -t, -k3 -n <long
+-- exit 0
+4289218170 78904

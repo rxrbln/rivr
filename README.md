@@ -351,7 +351,12 @@ Working end to end on all targets:
   `b + index` where no mode adds it or a displacement cannot go with an
   index, a shift or product the mode does not scale by) and as a pointer
   `b + m * i0 + d0` stepped by `m * c` (its step, unless an update form
-  takes it, and displacements that do not fit). Every choice of pointer
+  takes it, and displacements that do not fit; the update form at the
+  accesses' own block where they all lie in one on each iteration's path,
+  the pointer stepped there, as IA-64's `ld1 r=[p],1` of a loop whose
+  counter steps in the header). Bases are loop invariants or address
+  constants (a global array `K[i]`, materialized again in the preheader:
+  PowerPC `lwzu`). Every choice of pointer
   groups (up to twelve), and of the scaled index `m * i` as an induction
   variable of its own where only shifts use i (PowerPC's unscaled `lfdx`),
   counts the instructions, i's step where it stays (it leaves when its
@@ -404,8 +409,10 @@ Working end to end on all targets:
   after `lbzx` 3.3; the kernel 286 to 552 MB/s (0.93x gcc, clang's 549),
   sums 224 to 275.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
-  IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch, reached from a test
-  that continues while `i + 1 < n` (signed or unsigned, of words or of
+  IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch and a test
+  on each iteration's path (a block that dominates the latch, anywhere in
+  the loop: the header of `for (i = 0; i < n && p[i] ...)` after rotation;
+  other exits leave the register behind) that continues while `i + 1 < n` (signed or unsigned, of words or of
   their low 32 bits: C's `int` counters) for such an `i` from `i0` and a
   loop invariant `n`, takes the back edge `v < n ? n - v : 0` times for
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
@@ -1263,6 +1270,12 @@ Working end to end on all targets:
     runs until the first array is aligned, its header then enters the
     vector loops while a full vector is left; the vector accesses carry
     the alignment (VLoad/VStore aux 2: x86 `movdqa`, SSE `movaps`).
+    Two checked accesses of one array a distance apart that is no multiple
+    of the alignment (a stencil's `x - 1`, `x`, `x + 1` of narrower
+    elements, which realignment does not cover) would never pass the
+    checks: such loops stay scalar instead of paying for checks and code
+    that never runs (measured on the Cell: the 3x3 blur 83 Mpixel/s
+    scalar, 44 with those checks; Sobel 51 and 35).
     On AltiVec, loads of arrays that are not congruent are realigned
     (Eichenberger, Wu and O'Brien, "Vectorization for SIMD architectures
     with alignment constraints", PLDI 2004; GCC's explicit realignment,
@@ -1375,7 +1388,10 @@ Working end to end on all targets:
   - PowerPC 64 POWER8 VMX/VSX (`--target-ext vsx`, `--cpu power8`; the
     baseline has no vector unit): misaligned `lxvw4x`/`lxvd2x`
     (their element order is the same for loads and stores, which
-    element-wise loops need only), native rotates `vrl*`, shift counts by
+    element-wise loops need only; on little endian, functions with
+    extending loads, truncating stores or `VFirst` keep the lanes in
+    memory order by `lxvd2x`/`stxvd2x` and `xxswapd`, as GCC's code for
+    POWER8 before its swap optimization), native rotates `vrl*`, shift counts by
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
   - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
@@ -1388,6 +1404,36 @@ Working end to end on all targets:
     `stfs` (a word by `stw`) and splats element 0 with `vspltw` (element
     3 on little endian, where `lvx` reverses the bytes; tested on qemu's
     POWER7, the first it runs little endian).
+  - Lane capabilities of both PowerPC units (Motorola's AltiVec Technology
+    Programming Environments Manual, ALTIVECPEM; Power ISA 2.07B, Book I
+    ch. 6 and 7 for POWER8's additions): compares `vcmpequ*`, `vcmpgts*`
+    (less-than with swapped operands) and `vcmpgtu*` where both operands
+    are sign-flipped (the
+    vectorizer's unsigned compare); the blend `e ^ ((t ^ e) & m)` is one
+    `vsel`; a 16-bit product feeding an add `vmladduhm` with that addend;
+    AltiVec's 32-bit products `vmulouh` plus the cross products of
+    `vmsumuhm` (the halves of b rotated) shifted up by 16 (POWER8:
+    `vmuluwm`). Loads of narrower integers (VC_WIDEN) take their n bytes
+    into the vector, POWER8 by a general register load and `mtvsrd`
+    (shifted to the top on big endian), AltiVec by `vperm` of the aligned
+    vectors of the first and the last byte with the control of `lvsl`
+    (`lvsr` and the operands swapped on little endian; one `lvx` where the
+    vectorizer's alignment checks make the access aligned to its bytes,
+    VLoad aux 2), and extend by merges with zero (`vmrgh*`, or `vmrgl*`
+    where little endian left the lanes in the low half) or the signed
+    unpacks `vupk[hl]s*`. Truncating stores pack modulo (`vpkuhum`,
+    `vpkuwum`, `vpkudum`) a vector with itself, which repeats the n bytes
+    over the whole vector, and store them by `mfvsrd` and `std`/`stw`/`sth`
+    (POWER8) or by `stvewx` at the address aligned to n (AltiVec, the word
+    elements of its offset). `VAll` is the record form of the fused
+    compare (all lanes true in cr6) or of `vcmpequ*.` against zero (no
+    lane zero), branched on by `bc` on cr6; POWER8's `VFirst` gathers the
+    zero lanes' bits by `vbpermq` with the bit numbers 8 j of the bytes in
+    lane order and counts leading zeros. Search loops stay scalar on
+    AltiVec (aligned loads only). `vspltis*` comes once per block and
+    leaves loops (LICM). The image kernels and Latin-1 to UTF-16 vectorize
+    on both units (RGB to YCbCr, which has three stores, on neither, as on
+    x86).
   - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
@@ -2142,7 +2188,8 @@ IA-64 backend:
   from the word doubled by `dep.z` and `shrp`, then `shr.u`; `FMin`/`FMax` by
   `fmin`/`fmax` (the same `a < b ? a : b`), byte swaps by `mux1 @rev`,
   shifts and extensions by `dep.z`/`extr`, `shladd` for scaled adds,
-  `cmp4` for 32-bit compares, f32 to f64 conversion by `fnorm.d` (`ldfs` and
+  `cmp4` for 32-bit compares, `tbit.z` for tests of one bit
+  (`(x & 0x80) == 0`, the generic `testsAnd` hook), f32 to f64 conversion by `fnorm.d` (`ldfs` and
   `setf.s` leave f32 denormals unnormalized, which `getf.d` misreads). Loads
   and stores at a pointer that is
   incremented by up to 9 bits after them in their block post-increment
@@ -3609,6 +3656,48 @@ modes stay one job, as its machine runs one program at a time. On the
 of 8 one after another; with ia64 about 7, its JIT under qemu (rivr built
 for IA-64 compiling every program) the longest job.
 
+The plain mode runs every program; the other modes run the programs whose
+`// modes:` comment names them (`// modes: base pic obj jit`), chosen for
+the layer each mode tests, about 20-30 of the 154 programs (`ALL_MODES=1`
+and `make test-all`: every program in every mode). The obj mode's C
+callers, debug and `obj-reloc` checks, the ext mode's vector variants and
+the jit mode's gdb check run as before. `TARGETS="x86-64 ppc"` takes 843
+checks in about 1.4 minutes instead of 2400 in about 3. The selection:
+
+- base, pic, obj (24, 21, 25; relocations, addressing, object writer,
+  linker): globaladdr, results (`obj-reloc` types), global, globalmem,
+  opt/constaddr (global addresses and data), fnptr, opt/fnptr, inherit
+  (function pointers, vtables), switch, opt/jumptable (jump tables),
+  longbranch (long branches), strings, printf, struct, structlit (constant
+  data, literals), float, mathlib, sha256 (constant pools and tables),
+  throw (`.eh_frame` table), alias (address escapes, b2c7f8a), image,
+  dhrystone, richards, hello; obj also import and vis (modules, symbol
+  visibility).
+- soft (28; the generic expansion without features): rotate, bits, bitops,
+  clz, bytes, wide, opt/misalign (rotates, bit counts, byte swaps,
+  misaligned accesses), mul32, mulconst, div32, divide, divconst, divmagic,
+  shiftdiv, int64 (multiplication, division, 64-bit legalization), fcvt,
+  fdiv, float, float32, math (float), sha256, opt/crc, utf8, linpack
+  (kernels), vector, opt/vlanes (vectors), trips, swp (loop code with soft
+  ops, fixes of the soft modes).
+- cpu (19; scheduling and model-dependent selection): divconst, mulconst,
+  divmagic (constant costs from the model's latencies, af19989, e1de08a),
+  bits (rva23's implied zbs, 0832fda), swp, superblock, opt/swpsplit,
+  opt/unroll, loops, spill, alias (scheduled loop kernels), sha256, linpack,
+  coremark, dhrystone, richards, scimark, image, vector (benchmarks).
+- ext (28; extensions and vector code): vector, vsearch, utf8, realign,
+  opt/neon (also its vector variants), opt/vconvert, opt/vreduce,
+  opt/vselect, opt/vstride, opt/vmulti, opt/indvar (vector loops), bits,
+  bitops, clz, rotate, bytes, opt/misalign, opt/loadext (bit and byte ops),
+  float, float32, fcvt, fdiv, mathlib, opt/contract (float units, fused
+  multiply-add), linpack, dhrystone, opt/reassoc, opt/jumptable (programs
+  of earlier ext fixes).
+- jit (22; in-memory linker, calls, globals, unwinding): throw (backtraces
+  with JIT function names, 087294d), hello (the image's globals, a88d003),
+  global, globaladdr, globalmem, results, fnptr, opt/fnptr, longbranch,
+  switch, strings, class, inherit, defer, mathlib, float, printf,
+  variadic, stdsys, errno, args, argv (arguments after `--`).
+
 Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
 every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,
 if a `tests/NAME.expect` file exists (`tests/NAME.TARGET.expect` where the
@@ -3619,7 +3708,7 @@ compile without any diagnostics. Per-test compiler options go in a
 under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
 batch runner passes none, so `tests/argv.i860.expect` has its output).
 A `// driver: SCRIPT` comment runs the program through a script of
-cases instead (`tests/cut.sh`): the script gets the command that starts
+cases instead (`tests/options.sh`): the script gets the command that starts
 the program in `PROG` (the runner and executable, or the JIT and the
 sources up to `--`) and a scratch directory, writes its inputs there and
 prints each case's output, messages and exit status, which is compared
@@ -6142,8 +6231,9 @@ fn isize main() {
 - **Block values:** a block whose last expression has no `;` takes its
   value, as in Rust: `const i64 t = { i64 a = 6; a * 7 };`. The body of a
   function with a result returns it: `fn i64 sq(i64 x) { x * x }`.
-- **`if` as a value:** `const i64 len = if r < 56 { 64 } else 128;` replaces
-  the ternary operator. Branches are blocks or single expressions and must
+- **`if` as a value:** `const i64 len = if (r < 56) 64 else 128;` replaces
+  the ternary operator. Branches are blocks or single expressions (preferred,
+  with the condition in parentheses: STYLE.md) and must
   have the same type, and an untyped literal branch takes the type of the
   other. An `else` is required. A branch that ends with `return`, `break` or
   `continue` gives no value and fits any type. At the end of a block, an
@@ -6199,11 +6289,16 @@ fn isize main() {
     and decimal digits; a second result, false for other bytes or beyond
     `i64`). `find` and `rfind` match by two-way string matching
     (Crochemore and Perrin, JACM 38(3), 1991, as musl's `strstr`: linear
-    time, constant space), `rfind` on the reversed strings. `mem_move` (C's
-    `memmove`) moves up to 16 bytes with both ends loaded before the
-    stores, as glibc's: two overlapping 8- or 4-byte words, combined byte
-    accesses (one access where the target has misaligned ones); `cut`
-    with short fields 9-17% fewer cycles than the byte loop.
+    time, constant space), `rfind` on the reversed strings; forward, the
+    search skips to the next position that starts with the needle's first
+    byte. `finder(needle)` gives a `Finder` whose `find(h, from)` searches
+    for one needle many times, its factorization computed once (`sed`
+    10-20% fewer cycles on short lines). `mem_move` (C's `memmove`) moves
+    up to 16 bytes with both ends loaded before the stores, as glibc's: two
+    overlapping 8- or 4-byte words, combined byte accesses (one access
+    where the target has misaligned ones); `cut` with short fields 9-17%
+    fewer cycles than the byte loop. Up to 64 bytes it moves 8-byte words,
+    the one at the far end loaded first and stored last.
   - `Split s(text, sep)`: `while s.next(&field)` gives the fields between
     the separators, empty ones too (n separators, n + 1 fields).
   - `String` (`p`, `n`, `cap`, private): an owned buffer of `cap + 1`
@@ -6340,11 +6435,13 @@ fn isize main() {
   the generated help; its messages are those of glibc's `getopt_long`
   on the same table. `std.vec` (`lib/std/vec.rv`): `Vec<T>`
   (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
-  `sort(a, n, less)`, heapsort (Williams 1964, Floyd's construction), in
-  place and O(n log n) in the worst case. `std.errno`: `strerror(e)`, glibc's
+  `sort(a, n, less)`, merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
+  5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
+  run already in order merged by one comparison, a buffer of n / 2 values
+  (the heapsort before took 1.6x the cycles in `sort`). `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
   shares (others are "Unknown error").
-- **cut** (`tests/cut.rv`, 282 lines): POSIX and GNU `cut` on that
+- **cut** (`tests/tools/cut.rv`, 282 lines): POSIX and GNU `cut` on that
   library (its options a table of `opt` lines, `--help` generated): `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
   UTF-8 decoding), `-f` with `-d` (default TAB; `-d ''` is NUL) and `-s`,
   LISTs of `N`, `N-M`, `N-`, `-M` separated by commas or blanks, in any
@@ -6356,13 +6453,58 @@ fn isize main() {
   without its newline (output with one, as GNU). Messages and exit status
   are GNU's (`fields are numbered from 1`, `invalid decreasing range`,
   `cut: FILE: No such file or directory` and on with the next file,
-  `write error: ...`). `tests/cut.sh` runs 93 cases (fields and bytes,
+  `write error: ...`). `tests/tools/cut.sh` runs 93 cases (fields and bytes,
   empty lines, delimiters absent with and without `-s`, overlapping and
   unsorted lists, complements, multi-byte and empty output delimiters,
-  binary bytes and NULs, a 169 KB line, several files and stdin, every
-  error) whose output, `tests/cut.expect`, is GNU cut's (coreutils 9.12,
+  binary bytes and NULs, a 78 KB line, several files and stdin, every
+  error) whose output, `tests/tools/cut.expect`, is GNU cut's (coreutils 9.12,
   `LC_ALL=C`). Not yet: `-w` and `-F` (blank-separated fields, as coreutils 9.12 has),
   `--version`, multibyte characters.
+- **sort** (`tests/tools/sort.rv`): POSIX and GNU `sort` in the C locale:
+  `-r`, `-n` (numbers compared as digit strings of any length, as GNU's
+  `strnumcmp`), `-f`, `-u` (the first of an equal run), `-s`, `-z`,
+  `-t SEP`, `-k F[,F2]` with the key letters `n`, `r`, `f`, `-o FILE`;
+  the last resort a byte comparison of whole lines (not with `-s`, `-u`).
+  Each line's key (and number) is found once; `std.vec`'s merge sort.
+  44 cases match GNU sort's output (coreutils 9.12), messages and exit
+  status 2. Not yet: character positions in keys, `-b`, `-g`, `-M`,
+  `-h`, `-V`, merging (`-m`), external sorting.
+- **tr** (`tests/tools/tr.rv`): POSIX and GNU `tr` in the C locale:
+  translation (SET2 extended by its last byte), `-d`, `-s`, `-c`, `-t`;
+  ranges, `\\NNN` and backslash escapes, the classes `[:alpha:]`
+  `[:alnum:]` `[:digit:]` `[:upper:]` `[:lower:]` `[:space:]` `[:blank:]`
+  `[:punct:]` `[:cntrl:]` `[:print:]` `[:graph:]` `[:xdigit:]`; 38 cases
+  match GNU tr. Each 64 KB block is translated in place, or (deleting)
+  copied branch-free into a second buffer, and written once: on x86-64
+  translation 1.25x GNU tr's speed, deletion 2.8-3.1x (0.64x when
+  nothing is deleted), squeezing 3.5x. Not yet: `[c*n]` repeats,
+  equivalence classes.
+- **sed** (`tests/tools/sed.rv`, 1605 lines): POSIX and GNU `sed` in the C
+  locale, after minised's structure: the commands `s` (flags `g`, `p`, `N`,
+  `Ng`, `w FILE`), `d D p P n N g G h H x a i c y = l q [STATUS] r w b t :label
+  { } !` and `#` comments (`#n` first), addresses (line numbers, `$`, `/RE/`,
+  `\cREc`, ranges `A1,A2` as GNU's), `-n`, `-e`, `-f` (in the order given),
+  `-s`, files and stdin, lines of any length, the last line without its
+  newline kept so. GNU's forms of `a`, `i`, `c` (one-line text, `a\` across
+  `-e`), `w /dev/stdout`, empty regex the last one used; errors and exit
+  status as GNU's (`-e expression #1, char 7: Unmatched ( or \(`, missing
+  input files status 2). The regex: POSIX basic regular expressions (`.`
+  `*` brackets with ranges and classes, `^` `$`, `\(\)`, `\1`-`\9`,
+  `\{m,n\}`, GNU's `\+` `\?`, `\n` `\t`) compiled into a node chain and
+  matched by backtracking, leftmost-longest as POSIX (the search goes on
+  past the first match where repetitions make it ambiguous); a literal
+  prefix found by a `Finder`, a pattern of only bytes found by it alone.
+  `std.bufio`'s `Reader.reset` reads the files with one buffer. 85 cases
+  (a 90 KB line, every script error) match GNU sed 4.10, and all 69 of
+  minised's tests pass. On 95 MB of words (x86-64, user cycles, GNU / rivr and
+  minised / rivr): `s/foo/bar/g` 1.56x and 1.14x, `/fox/d` 1.54x and 1.05x,
+  `-n /l[a-z]*y d/p` 0.99x and 0.90x, `y/abc/xyz/` 1.15x and 1.02x,
+  `s/\(o\)\([a-z]\)/\2\1/g` 1.61x and 0.91x, `s/^[a-z]* //` 1.55x and 0.92x.
+  Not yet: GNU's `\|`, `addr,+N`, `first~step`, `0,/RE/`, `l N`, `s`
+  flags `I` `M` `e`, `\U` `\L` in replacements, `-E`, `-i`, `-z`, `T`,
+  `Q`, `R`, `W`, `z`, `F`, `e`.
+- The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
+  the host, each driver's output against GNU's), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout

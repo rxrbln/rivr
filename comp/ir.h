@@ -97,7 +97,8 @@ enum class Op : u8 {
   // (all of them on fixed width units), elements of size bytes (narrower
   // than the lanes: extended by sign, truncated; VC_WIDEN); a VLoad with
   // aux 1 is first-faulting (units with ff): only its first lane faults, aux
-  // 2 (VLoad, VStore) an address aligned to the vector size;
+  // 2 (VLoad, VStore) an address aligned to the vector size (narrower
+  // elements on units without alignOpt: to their bytes);
   // VLoaded(vl) is the number of lanes the first-faulting loads since that
   // VLen all read (at least one, a prefix); VSplat(x) puts x into every
   // lane; compares of vectors give lane masks (all ones or zero) of the

@@ -2,6 +2,7 @@
 // bset, bclr, binv, bext and their immediate forms): variable and constant
 // bit numbers, the edge bits 0, 31, 32 and 63, 32-bit values, against a
 // reference by division; constants of single bits and wide ones built from them
+// modes: soft cpu ext
 fn u64 mix(u64 h, u64 v) {
     (h ^ v) * 0x100_0000_01b3
 }
@@ -189,15 +190,15 @@ fn u64 rbit(u64 x, u64 p) {
 }
 
 fn u64 rset(u64 x, u64 p) {
-    if rbit(x, p) == 0 { x + p } else { x }
+    if (rbit(x, p) == 0) x + p else x
 }
 
 fn u64 rclr(u64 x, u64 p) {
-    if rbit(x, p) == 1 { x - p } else { x }
+    if (rbit(x, p) == 1) x - p else x
 }
 
 fn u64 rinv(u64 x, u64 p) {
-    if rbit(x, p) == 1 { x - p } else { x + p }
+    if (rbit(x, p) == 1) x - p else x + p
 }
 
 // 1 through a call, so the reference's bit numbers stay unknown
@@ -228,7 +229,7 @@ fn main() {
             bad += 1;
         if (setm(x, n) != rset(x, p) || setb(x, n as u8) != rset(x, p))
             bad += 1;
-        if (branch(x, n) != (if rbit(x, p) == 1 { 3 } else { 5 }))
+        if (branch(x, n) != (if (rbit(x, p) == 1) 3 else 5))
             bad += 1;
         // 32-bit values, bits 0 to 31
         u64 m = n % 32;

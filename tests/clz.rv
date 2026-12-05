@@ -1,6 +1,7 @@
 // clz, the leading zero bits of an integer in its type's width (the width
 // for 0): every width and sign, every bit position, constants folded at
 // compile time, against a reference loop
+// modes: soft ext
 fn i64 ref(u64 x, i64 bits) {
     i64 n = 0;
     while (n < bits && (x >> (bits - 1 - n) as u64) & 1 == 0)

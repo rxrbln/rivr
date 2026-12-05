@@ -1335,7 +1335,13 @@ struct Vectorizer {
       }
     }
     // the first vector of every array aligned; full vectors keep it so. With equal steps,
-    // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it
+    // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it;
+    // two checked accesses of one array apart by no multiple of it never pass
+    auto checked = [&](u32 j) { return (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) && !realignable(j); };
+    for (u32 j = 0; U.align && !U.alignOpt && j < mem.n; j++)
+      for (u32 k = 0; k < j; k++)
+        if (checked(j) && checked(k) && same(mem[j], mem[k]) && mem[j].st == mem[k].st && (mem[j].disp - mem[k].disp) % (i64)U.align)
+          return false;
     if (!emit || !U.align)
       return true;
     Vec<u32> al;
@@ -1805,8 +1811,9 @@ struct Vectorizer {
     r.acc = make(b, op, IT_W, r.acc, s);
   }
 
-  // VLoad and VStore aux 2: an access of full vectors aligned by the checks
-  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && m.sz == S ? 2 : 0; }
+  // VLoad and VStore aux 2: an access aligned by the checks (narrower elements
+  // to their bytes, where the unit needs it)
+  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && (m.sz == S || !U.alignOpt) ? 2 : 0; }
   // the access of a load's vector: its own, a group's structures
   Mem streamOf(u32 j) {
     if (grp[j] == ~0u)

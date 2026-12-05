@@ -1,0 +1,294 @@
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+
+// driver: tests/tools/sort.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sort: the lines of the files in order, as POSIX and GNU sort (C locale:
+// bytes compare unsigned); keys of whole fields
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// a line, its key and (-n) the key's number, found once
+struct Line {
+    Str s, k;
+    Num v;
+}
+
+// the options, read by the comparison
+bool numeric, reverse, fold, unique, stable;
+i64 key_from, key_to;  // fields from 1, 0: the whole line, the line's end
+u8 sep, eol;
+bool has_sep;
+
+fn bool blank(u8 c) return c == ' ' || c == '\t';
+
+// the start of field f (from 1) of s: separated by sep, or else each field
+// is blanks then non-blanks (GNU: the blanks belong to the field)
+fn isize field_at(Str s, i64 f) {
+    isize i = 0;
+    for (i64 k = 1; k < f; k += 1) {
+        if has_sep {
+            isize d = s.find_byte(sep, i);
+            if (d < 0)
+                return s.n;
+            i = d + 1;
+        } else {
+            while (i < s.n && blank(s.p[i]))
+                i += 1;
+            while (i < s.n && !blank(s.p[i]))
+                i += 1;
+        }
+    }
+    i
+}
+
+// the end of field f of s: its separator or the line's end
+fn isize field_end(Str s, i64 f) {
+    isize i = field_at(s, f);
+    if has_sep {
+        isize d = s.find_byte(sep, i);
+        return if (d < 0) s.n else d;
+    }
+    while (i < s.n && blank(s.p[i]))
+        i += 1;
+    while (i < s.n && !blank(s.p[i]))
+        i += 1;
+    i
+}
+
+// the key of s: from field key_from to the end of field key_to
+fn Str key(Str s) {
+    if (key_from == 0)
+        return s;
+    isize a = field_at(s, key_from);
+    isize e = if (key_to > 0) field_end(s, key_to) else s.n;
+    s.slice(a, max(e, a))
+}
+
+fn u8 folded(u8 c) return if (fold && c >= 'a' && c <= 'z') c - 32 else c;
+
+fn i32 bytes(Str a, Str b) {
+    isize n = min(a.n, b.n);
+    for (isize i = 0; i < n; i += 1) {
+        u8 x = folded(a.p[i]), y = folded(b.p[i]);
+        if (x != y)
+            return x as i32 - y as i32;
+    }
+    if (a.n < b.n) -1 else (a.n > b.n) as i32
+}
+
+// a number's parts: its sign, integer digits without leading zeros, fraction
+struct Num {
+    bool neg;
+    Str whole, frac;
+}
+
+fn Num num(Str s) {
+    Num r;
+    isize i = 0;
+    while (i < s.n && blank(s.p[i]))
+        i += 1;
+    if i < s.n && s.p[i] == '-' {
+        r.neg = true;
+        i += 1;
+    }
+    while (i < s.n && s.p[i] == '0')
+        i += 1;
+    isize w = i;
+    while (i < s.n && s.p[i] >= '0' && s.p[i] <= '9')
+        i += 1;
+    r.whole = s.slice(w, i);
+    if i < s.n && s.p[i] == '.' {
+        isize f = i + 1;
+        i = f;
+        while (i < s.n && s.p[i] >= '0' && s.p[i] <= '9')
+            i += 1;
+        // trailing zeros of the fraction do not count
+        isize e = i;
+        while (e > f && s.p[e - 1] == '0')
+            e -= 1;
+        r.frac = s.slice(f, e);
+    }
+    // -0 is 0
+    if (r.whole.n == 0 && r.frac.n == 0)
+        r.neg = false;
+    r
+}
+
+// numbers compared as digit strings (any length, as GNU's strnumcmp)
+fn i32 numbers(*Num x, *Num y) {
+    if (x.neg != y.neg)
+        return if (x.neg) -1 else 1;
+    i32 c = if (x.whole.n < y.whole.n) -1 else (x.whole.n > y.whole.n) as i32;
+    if (c == 0)
+        c = x.whole.cmp(y.whole);
+    if (c == 0)
+        c = x.frac.cmp(y.frac);
+    if (x.neg) -c else c
+}
+
+fn i32 keys(*Line a, *Line b) return if (numeric) numbers(&a.v, &b.v) else bytes(a.k, b.k);
+
+// keys, then (unless -s or -u) whole lines byte by byte, reversed by -r
+fn i32 order(*Line a, *Line b) {
+    i32 c = keys(a, b);
+    if (c == 0 && !stable && !unique)
+        c = a.s.cmp(b.s);
+    if (reverse) -c else c
+}
+
+fn bool before(*Line a, *Line b) return order(a, b) < 0;
+
+// an error as GNU sort's: the message after the program's name, exit status 2
+fn fail<>(*u8 fmt, ...args) {
+    fprintf(2, "sort: ");
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(2);
+}
+
+// the decimal number at p into v, the bytes after it; null without digits
+fn *u8 number(*u8 p, *i64 v) {
+    if (p[0] < '0' || p[0] > '9')
+        return null;
+    *v = 0;
+    while p[0] >= '0' && p[0] <= '9' {
+        *v = *v * 10 + (p[0] - '0') as i64;
+        p = &p[1];
+    }
+    p
+}
+
+// a key's option letters (n, r, f) after p, which apply to the key alone in
+// GNU sort and here to the one key there is
+fn *u8 modifiers(*u8 p) {
+    while true {
+        if (p[0] == 'n')
+            numeric = true;
+        else if (p[0] == 'r')
+            reverse = true;
+        else if (p[0] == 'f')
+            fold = true;
+        else
+            return p;
+        p = &p[1];
+    }
+    p
+}
+
+// the lines of fd appended to text; false (after a message) on a read error
+fn bool read_fd(i64 fd, *u8 name, *String text) {
+    Reader r(fd);
+    Str line;
+    Str end(&eol, 1);
+    while r.line(eol, &line) {
+        text.append(line);
+        // a last line without its end gets one
+        if (line.n > 0 && line.p[line.n - 1] != eol)
+            text.append(end);
+    }
+    if r.err != 0 {
+        fprintf(2, "sort: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    *u8 keydef, tab, output;
+    bool zero;
+    Args a("sort", "[OPTION]... [FILE]...",
+        "Write sorted concatenation of all FILE(s) to standard output.\n\nWith no FILE, or when FILE is -, read standard input.");
+    a.epilog = "KEYDEF is F[,F2]: fields F to F2 (the line's end if F2 is omitted), from 1.";
+    opt(&a, 'f', "ignore-case", &fold, "fold lower case to upper case characters");
+    opt(&a, 'k', "key=KEYDEF", &keydef, "sort via a key; KEYDEF gives location");
+    opt(&a, 'n', "numeric-sort", &numeric, "compare according to string numerical value");
+    opt(&a, 'o', "output=FILE", &output, "write result to FILE instead of standard output");
+    opt(&a, 'r', "reverse", &reverse, "reverse the result of comparisons");
+    opt(&a, 's', "stable", &stable, "stabilize sort by disabling last-resort comparison");
+    opt(&a, 't', "field-separator=SEP", &tab, "use SEP instead of non-blank to blank transition");
+    opt(&a, 'u', "unique", &unique, "output only the first of an equal run");
+    opt(&a, 'z', "zero-terminated", &zero, "line delimiter is NUL, not newline");
+    usage_status = 2;
+    a.parse(argc, argv);
+
+    if tab != null {
+        if (tab[0] == 0)
+            fail("empty tab");
+        if (tab[1] != 0)
+            fail("multi-character tab '%s'", tab);
+        sep = tab[0];
+        has_sep = true;
+    }
+    if keydef != null {
+        *u8 p = number(keydef, &key_from);
+        if (p == null)
+            fail("invalid number at field start: invalid count at start of '%s'", keydef);
+        if (key_from == 0)
+            fail("field number is zero: invalid field specification '%s'", keydef);
+        p = modifiers(p);
+        if p[0] == ',' {
+            *u8 q = number(&p[1], &key_to);
+            if (q == null)
+                fail("invalid number after ',': invalid count at start of '%s'", &p[1]);
+            p = modifiers(q);
+        }
+        if (p[0] != 0)
+            fail("stray character in field spec: invalid field specification '%s'", keydef);
+    }
+    eol = if (zero) 0 else '\n';
+
+    String text;
+    i32 status = 0;
+    for (isize i = 0; i < a.operands || (i == 0 && a.operands == 0); i += 1) {
+        *u8 name = if (a.operands == 0) "-" else a.operand(i);
+        bool stdin = name[0] == '-' && name[1] == 0;
+        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "sort: cannot read: %s: %s\n", name, strerror(fd));
+            return 2;
+        }
+        if (!read_fd(fd, name, &text))
+            status = 2;
+        if (!stdin)
+            close(fd);
+    }
+
+    Vec<Line> lines;
+    Str all = text.view();
+    for (isize s = 0; s < all.n;) {
+        isize e = all.find_byte(eol, s);
+        Line l;
+        l.s = all.slice(s, e);
+        l.k = key(l.s);
+        if (numeric)
+            l.v = num(l.k);
+        lines.push(l);
+        s = e + 1;
+    }
+    sort(lines.data(), lines.len(), before);
+
+    i64 out = 1;
+    if output != null {
+        out = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+        if out < 0 {
+            fprintf(2, "sort: open failed: %s: %s\n", output, strerror(out));
+            return 2;
+        }
+    }
+    Writer w(out);
+    *Line l = lines.data();
+    for (isize i = 0; i < lines.len(); i += 1) {
+        if (unique && i > 0 && keys(&l[i - 1], &l[i]) == 0)
+            continue;
+        w.put(l[i].s);
+        w.byte(eol);
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "sort: write failed: %s\n", strerror(w.err));
+        status = 2;
+    }
+    if (out != 1)
+        close(out);
+    status as isize
+}

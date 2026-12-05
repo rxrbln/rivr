@@ -5,6 +5,7 @@
 // final value equals C's (60563 for 0x5a, 0x1234)
 // ir-count: 0 condbr
 // ir-count: 0 zext8
+// modes: soft
 volatile u8 input = 0x5a;
 volatile u16 seed = 0x1234;
 

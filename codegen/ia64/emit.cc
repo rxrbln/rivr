@@ -1113,8 +1113,10 @@ struct IaEmitter : Emitter {
     case CMP: {
       bool imm = m.aux & CMP_IMM, neg = m.aux & CMP_NOT;
       u32 p1 = neg ? 7 : 6, p2 = neg ? 6 : 7;
-      Ins& x = imm ? add(U_A, cmpOp(m.aux & 3, m.aux & CMP_W32, true, p1, p2, m.imm, m.r[0]))
-                   : add(U_A, cmpOp(m.aux & 3, m.aux & CMP_W32, false, p1, p2, m.r[0], m.r[1]));
+      // tbit.z p1, p2 = r, pos (I16): p1 for a clear bit
+      Ins& x = m.aux & CMP_BIT ? add(U_I, opc(5) | fld(p2, 27, 6) | fld(m.r[0], 20, 7) | fld((u64)m.imm, 14, 6) | fld(p1, 6, 6))
+               : imm           ? add(U_A, cmpOp(m.aux & 3, m.aux & CMP_W32, true, p1, p2, m.imm, m.r[0]))
+                               : add(U_A, cmpOp(m.aux & 3, m.aux & CMP_W32, false, p1, p2, m.r[0], m.r[1]));
       x.r(m.r[0]);
       if (!imm)
         x.r(m.r[1]);

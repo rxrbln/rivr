@@ -21,7 +21,7 @@ struct Cur {
         usize v, one = 1;
         bool be = *(&one as *u8) == 0;
         *u8 d = &v as *u8;
-        isize at = if be { sizeof(usize) as isize - n } else 0;
+        isize at = if (be) sizeof(usize) as isize - n else 0;
         for (isize k = 0; k < n; k += 1)
             d[at + k] = byte();
         v
@@ -99,7 +99,7 @@ fn bool rules(*Cur c, *u8 end, *Cie e, usize pc, *usize loc, *Row r) {
                 adv = c.num(1 << (op - 2) as isize);
             case 5, 0x11:
                 reg = c.uleb() as isize;
-                off = (if op == 5 { c.uleb() as isize } else c.sleb()) * e.daf;
+                off = (if (op == 5) c.uleb() as isize else c.sleb()) * e.daf;
                 save = true;
             case 6, 7, 8:
                 reg = c.uleb() as isize;
@@ -160,7 +160,7 @@ fn bool row(*u8 t, usize pc, *Row r, *Cie e) {
         if (len == 0)
             return false;
         u32 id = *(&t[4] as *u32);
-        usize lo = if id != 0 { *(&t[8] as *usize) } else 0;
+        usize lo = if (id != 0) *(&t[8] as *usize) else 0;
         if id != 0 && pc >= lo && pc - lo < *(&t[8 + w] as *usize) {
             // the CIE: version, augmentation (none), factors, column, rules
             *u8 ci = &t[4 - id as isize];
@@ -170,7 +170,7 @@ fn bool row(*u8 t, usize pc, *Row r, *Cie e) {
                 return false;
             e.caf = c.uleb();
             e.daf = c.sleb();
-            e.ra = if v == 1 { c.byte() as isize } else c.uleb() as isize;
+            e.ra = if (v == 1) c.byte() as isize else c.uleb() as isize;
             Row init = { .ok = true };
             usize at = lo;
             e.init = init;
@@ -205,7 +205,7 @@ struct Syms {
         for (isize k = 0; k < n; k += 1) {
             *u8 s = &sym[k * ent];
             usize v = field(s, 8, 4), size = field(s, 16, 8);
-            if (s[if w64 { 4 } else 12] & 15 == 2 && pc >= v && pc - v < size)
+            if (s[if (w64) 4 else 12] & 15 == 2 && pc >= v && pc - v < size)
                 return &str[*(s as *u32) as isize], v;
         }
         return null, 0;
@@ -227,15 +227,15 @@ fn usize elf(*Syms s, *u8 h, usize n) {
         return 0;
     s.w64 = h[4] == 2;
     usize shoff = s.field(h, 0x28, 0x20);
-    isize shent = *(&h[if s.w64 { 0x3a } else 0x2e] as *u16) as isize,
-        shnum = *(&h[if s.w64 { 0x3c } else 0x30] as *u16) as isize;
+    isize shent = *(&h[if (s.w64) 0x3a else 0x2e] as *u16) as isize,
+        shnum = *(&h[if (s.w64) 0x3c else 0x30] as *u16) as isize;
     usize end = shoff + (shent * shnum) as usize;
     for (isize k = 0; k < shnum && end <= n; k += 1) {
         // SHT_SYMTAB, its string table the section of sh_link
         *u8 sh = &h[shoff as isize + k * shent];
         if (*(&sh[4] as *u32) != 2)
             continue;
-        *u8 st = &h[shoff as isize + *(&sh[if s.w64 { 0x28 } else 0x18] as *u32) as isize * shent];
+        *u8 st = &h[shoff as isize + *(&sh[if (s.w64) 0x28 else 0x18] as *u32) as isize * shent];
         usize so = s.field(sh, 0x18, 0x10), sn = s.field(sh, 0x20, 0x14);
         usize to = s.field(st, 0x18, 0x10), tn = s.field(st, 0x20, 0x14);
         end = max(end, max(so + sn, to + tn));
@@ -304,7 +304,7 @@ fn backtrace(*u8 t, usize sp, usize pc) {
     bool named = symbols(&syms, image(t));
     for (isize k = -1;; k += 1) {
         // a return address follows its call: the call's rules and name
-        usize at = if k < 0 { pc } else pc - 1;
+        usize at = if (k < 0) pc else pc - 1;
         Row r;
         Cie e;
         bool known = row(t, at, &r, &e);
@@ -329,7 +329,7 @@ fn backtrace(*u8 t, usize sp, usize pc) {
         } else {
             usize cfa = (sp as isize + r.cfa) as usize;
             ra = *((cfa as isize + r.ra) as usize as *usize);
-            up = (cfa as isize - e.init.cfa - (if e.init.saved { e.init.ra } else 0)) as usize;
+            up = (cfa as isize - e.init.cfa - (if (e.init.saved) e.init.ra else 0)) as usize;
         }
         if (ra == pc && up == sp)
             return;

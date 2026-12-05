@@ -89,7 +89,7 @@ pub fn sha256(*u8 p, isize n, *u8 out) {
         tail[i] = p[full * 64 + i];
     tail[r] = 0x80;
     i = r + 1;
-    const isize len = if r < 56 { 64 } else 128;
+    const isize len = if (r < 56) 64 else 128;
     while i < len - 8 {
         tail[i] = 0;
         i += 1;

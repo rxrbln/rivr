@@ -47,17 +47,20 @@ fn Opt option(u8 short, *u8 spec, *u8 help) {
 // the program's name in messages
 *u8 program;
 
+// the exit status of usage errors (GNU sort: 2)
+pub i64 usage_status = 1;
+
 // the widest names in --help that align the help texts; wider ones are
 // followed by two spaces
 const isize HELP_COLUMN = 30;
 
 fn try_help() {
     fprintf(2, "Try '%s --help' for more information.\n", program);
-    exit(1);
+    exit(usage_status);
 }
 
 // a usage error as GNU's: the message after the program's name, the hint
-// to --help, exit status 1
+// to --help, exit status usage_status
 pub fn usage_error<>(*u8 fmt, ...args) {
     fprintf(2, "%s: ", program);
     fprintf(2, fmt, ...args);
@@ -265,24 +268,24 @@ pub struct Args {
 
     // "  -b, --bytes=LIST", "      --complement", "  -n N"
     static fn isize width(*Opt o) {
-        isize w = if o.len > 0 { 8 + o.len } else 4;
+        isize w = if (o.len > 0) 8 + o.len else 4;
         if (o.takes())
             w += 1 + strlen(meta(o)) as isize;
         w
     }
 
-    static fn *u8 meta(*Opt o) return if o.meta == null { "ARG" } else o.meta;
+    static fn *u8 meta(*Opt o) return if (o.meta == null) "ARG" else o.meta;
 
     // o's names, then its help from column col, its lines indented to col
     static fn show(*Opt o, isize col) {
         if (o.short == 0)
             put("      ");
         else
-            printf("  -%c%s", o.short, if o.len > 0 { ", " } else "");
+            printf("  -%c%s", o.short, if (o.len > 0) ", " else "");
         if (o.len > 0)
             printf("--%.*s", o.len, o.name);
         if (o.takes())
-            printf("%c%s", if o.len > 0 { '=' } else ' ', meta(o));
+            printf("%c%s", if (o.len > 0) '=' else ' ', meta(o));
         printf("%*s", max(col - width(o), 2), "");
 
         Str h(o.help);

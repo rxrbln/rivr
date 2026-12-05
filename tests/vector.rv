@@ -1,6 +1,7 @@
 // element-wise loops the vectorizer turns into vector loops: every lane
 // type, lengths around the vector widths, misaligned, in-place and
 // overlapping arrays (a store ahead of a later load must stay scalar)
+// modes: soft cpu ext
 fn kern32(*u32 c, *u32 a, *u32 b, isize n) {
     isize i = 0;
     while i < n {

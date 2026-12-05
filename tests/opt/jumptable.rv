@@ -3,6 +3,7 @@
 // table, and is the value itself for tables from 0
 // ir-count: 2 jumptable
 // ir-count: 1 add
+// modes: base pic obj ext
 fn i64 low(i64 x) {
     switch x {
     case 0:

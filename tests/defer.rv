@@ -2,6 +2,7 @@
 // defer runs its statement when the block is left: at its end, by return
 // (after the result is taken), break or continue (before the step of a
 // for loop), the last deferred first; a deferred block defers its own
+// modes: jit
 i64 trail = 0;
 
 fn note(i64 d) {

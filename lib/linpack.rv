@@ -15,7 +15,7 @@ pub fn matgen(*f64 a, isize lda, isize n, *f64 b, *f64 norma) {
         for (isize i = 0; i < n; i += 1) {
             init = (3125 * init as i64 % 65536) as i32;
             a[lda * j + i] = (init as f64 - 32768.0) / 16384.0;
-            *norma = if a[lda * j + i] > *norma { a[lda * j + i] } else { *norma };
+            *norma = if (a[lda * j + i] > *norma) a[lda * j + i] else *norma;
         }
     }
     isize i;
@@ -277,15 +277,15 @@ pub fn dgesl(*f64 a, isize lda, isize n, *i32 ipvt, *f64 b, i32 job, i32 roll) {
         // trans(a) * x = b: first trans(u) * y = b
         isize k;
         for (k = 0; k < n; k += 1) {
-            f64 t = if roll != 0 { ddot_r(k, &a[lda * k + 0], 1, &b[0], 1) } else { ddot_ur(k,
-                &a[lda * k + 0], 1, &b[0], 1) };
+            f64 t = if (roll != 0) ddot_r(k, &a[lda * k + 0], 1, &b[0], 1) else ddot_ur(k,
+                &a[lda * k + 0], 1, &b[0], 1);
             b[k] = (b[k] - t) / a[lda * k + k];
         }
         // then trans(l) * x = y
         for (isize kb = 1; nm1 >= 1 && kb < nm1; kb += 1) {
             k = n - (kb + 1);
-            b[k] = b[k] + if roll != 0 { ddot_r(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1],
-                1) } else { ddot_ur(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1], 1) };
+            b[k] = b[k] + if (roll != 0) ddot_r(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1],
+                1) else ddot_ur(n - (k + 1), &a[lda * k + k + 1], 1, &b[k + 1], 1);
             isize l = ipvt[k] as isize;
             if l != k {
                 f64 t = b[l];

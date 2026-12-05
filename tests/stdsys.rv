@@ -4,6 +4,7 @@
 // write and close (twice: -EBADF), memory from alloc is usable and
 // returned by free, pages map, protect and unmap (a misaligned address is
 // -EINVAL)
+// modes: jit
 fn main() {
     [4]u8 b;
     printf("%d\n", read(-1, &b[0], 4));
@@ -11,7 +12,7 @@ fn main() {
     printf("%d\n", write(1, "ok\n", 3));
     i64 z = open("/dev/zero", O_RDONLY, 0);
     b[2] = 7;
-    printf("%d\n", if z >= 0 { read(z, &b[0], 4) + b[2] as i64 } else z);
+    printf("%d\n", if (z >= 0) read(z, &b[0], 4) + b[2] as i64 else z);
     printf("%d\n", close(z));
     printf("%d\n", close(z));
     i64 d = open("/dev/null", O_WRONLY | O_APPEND, 0);
@@ -28,7 +29,7 @@ fn main() {
     printf("%d\n", ((p as usize) & 15) as i64);
     free(p);
     free(null);
-    printf("%d\n", if alloc(-1) == null { 1 } else 0);
+    printf("%d\n", if (alloc(-1) == null) 1 else 0);
     *u8 q = map(8192, PROT_READ | PROT_WRITE);
     q[8191] = 1;
     printf("%d\n", protect(q, 4096, PROT_READ));

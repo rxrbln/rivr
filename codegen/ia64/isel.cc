@@ -331,6 +331,16 @@ struct Sel : ISel {
       return rel == CMP_LTU ? v >= 0 && v <= 127 : w ? fits8(v) && v == (i32)v
                                                      : fits8(v);
     };
+    if (Inst* a = tested(c); a && folded[a->id] == F_AND) {
+      Inst* k = isC(a->args[1]) ? a->args[1] : a->args[0];
+      MInst m = mP(CMP);
+      m.nu = 1;
+      m.r[0] = reg(k == a->args[1] ? a->args[0] : a->args[1]);
+      m.imm = __builtin_ctzll((u64)k->imm);
+      m.aux = CMP_BIT | CMP_IMM | (neg ? (u32)CMP_NOT : 0);
+      put(m);
+      return;
+    }
     if (rel == CMP_EQ && isC(y) && !isC(x))
       std::swap(x, y);
     // x < k is not k - 1 < x
@@ -387,6 +397,16 @@ struct Sel : ISel {
     put(m);
   }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  // a test of one bit (of the compared width) as tbit
+  bool testsAnd(Inst* a) override {
+    Inst* k = isC(a->args[1]) ? a->args[1] : isC(a->args[0]) ? a->args[0]
+                                                             : nullptr;
+    u64 v = k ? (u64)k->imm : 0;
+    bool w32 = false;
+    for (Inst* c : a->users)
+      w32 |= c->op != ::Op::DbgValue && c->imm == 32;
+    return v && !(v & (v - 1)) && (!w32 || v >> 32 == 0);
+  }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
 
   void branch(Inst* t) {

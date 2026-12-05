@@ -1,5 +1,6 @@
 // globals: zeroed (.bss), initialized (.data), const (.rodata) with array
 // literals, a struct global, pointers to globals; local array literals
+// modes: base pic obj jit
 i64 counter;
 u32 seed = 12345;
 const [4]u32 K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5];

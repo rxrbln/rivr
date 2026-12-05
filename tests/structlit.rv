@@ -1,5 +1,6 @@
 // struct literals: C designated initializers and positional values, the
 // struct type from the context, fields left out zero
+// modes: base pic obj
 struct Point {
     i32 x;
     i32 y;

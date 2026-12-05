@@ -1,5 +1,6 @@
 // and-not, or-not, xnor and narrow extensions of values the compiler does
 // not know (RISC-V Zbb andn/orn/xnor, sext.b, sext.h, zext.h)
+// modes: soft ext
 fn i64 id(i64 x) {
     return x;
 }

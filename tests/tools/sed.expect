@@ -1,0 +1,461 @@
+== s/foo/FOO/ <text
+-- exit 0
+one FOO
+two bar
+three FOO bar
+four
+five FOO
+== s/o/0/g <text
+-- exit 0
+0ne f00
+tw0 bar
+three f00 bar
+f0ur
+five f00
+== s/o/0/2 <text
+-- exit 0
+one f0o
+two bar
+three fo0 bar
+four
+five fo0
+== s/o/0/2g <text
+-- exit 0
+one f00
+two bar
+three fo0 bar
+four
+five fo0
+== -n s/foo/X/p <text
+-- exit 0
+one X
+three X bar
+five X
+== s/\(t[a-z]*\) \(.*\)/\2 \1/ <text
+-- exit 0
+one foo
+bar two
+foo bar three
+four
+five foo
+== s/[aeiou]/<&>/g;s/\&/and/ <text
+-- exit 0
+<o>n<e> f<o><o>
+tw<o> b<a>r
+thr<e><e> f<o><o> b<a>r
+f<o><u>r
+f<i>v<e> f<o><o>
+== s|o\|f|[\|]|g <text
+-- exit 0
+one foo
+two bar
+three foo bar
+four
+five foo
+== s/x*/-/g <text
+-- exit 0
+-o-n-e- -f-o-o-
+-t-w-o- -b-a-r-
+-t-h-r-e-e- -f-o-o- -b-a-r-
+-f-o-u-r-
+-f-i-v-e- -f-o-o-
+== s/o*/-/g <text
+-- exit 0
+-n-e- -f-
+-t-w- -b-a-r-
+-t-h-r-e-e- -f- -b-a-r-
+-f-u-r-
+-f-i-v-e- -f-
+== s/^/> /;s/$/ </ <text
+-- exit 0
+> one foo <
+> two bar <
+> three foo bar <
+> four <
+> five foo <
+== s/[[:space:]]\{1,\}/_/g <text
+-- exit 0
+one_foo
+two_bar
+three_foo_bar
+four
+five_foo
+== s/o\{2\}/00/;s/e\{1,2\}$/E/ <text
+-- exit 0
+one f00
+two bar
+three f00 bar
+four
+five f00
+== s/\(.\)\1/<\1\1>/g <text
+-- exit 0
+one f<oo>
+two bar
+thr<ee> f<oo> bar
+four
+five f<oo>
+== s/[^a-f ]/./g <text
+-- exit 0
+..e f..
+... ba.
+...ee f.. ba.
+f...
+f..e f..
+== s/.*/"&"/;s/"\(.*\)"/\1\n/ <text
+-- exit 0
+one foo
+
+two bar
+
+three foo bar
+
+four
+
+five foo
+
+== -n /foo/p <text
+-- exit 0
+one foo
+three foo bar
+five foo
+== /foo/d <text
+-- exit 0
+two bar
+four
+== -n /two/,/four/p <text
+-- exit 0
+two bar
+three foo bar
+four
+== -n 2,3p;$p <text
+-- exit 0
+two bar
+three foo bar
+five foo
+== -n 4,2p <text
+-- exit 0
+four
+== 2!d <text
+-- exit 0
+two bar
+== -n \,bar,= <text
+-- exit 0
+2
+3
+== /foo/!s/^/-/ <text
+-- exit 0
+one foo
+-two bar
+three foo bar
+-four
+five foo
+== 2q <text
+-- exit 0
+one foo
+two bar
+== 3q7 <text
+-- exit 7
+one foo
+two bar
+three foo bar
+== -n $= <text
+-- exit 0
+5
+== 2{s/two/2/;s/bar/B/} <text
+-- exit 0
+one foo
+2 B
+three foo bar
+four
+five foo
+== -e 1{ -e h;d -e } -e G <text
+-- exit 0
+two bar
+one foo
+three foo bar
+one foo
+four
+one foo
+five foo
+one foo
+== n;d <text
+-- exit 0
+one foo
+three foo bar
+five foo
+== $!N;s/\n/ + / <text
+-- exit 0
+one foo + two bar
+three foo bar + four
+five foo
+== -n h;n;G;p <text
+-- exit 0
+two bar
+one foo
+four
+three foo bar
+== :a;N;$!ba;s/\n/,/g <text
+-- exit 0
+one foo,two bar,three foo bar,four,five foo
+== $!N;P;D <text
+-- exit 0
+one foo
+two bar
+three foo bar
+four
+five foo
+== x;$!d;x;G <text
+-- exit 0
+five foo
+four
+== 1i\
+first -e $a\ -e last <text
+-- exit 2
+E: sed: can't read 1i\
+E: first: No such file or directory
+== 2,4c\
+changed <text
+-- exit 0
+one foo
+changed
+five foo
+== 3!c\
+other <text
+-- exit 0
+other
+other
+three foo bar
+other
+other
+== 2a   appended\tx <text
+-- exit 0
+one foo
+two bar
+appended	x
+three foo bar
+four
+five foo
+== 1i\  lead\
+second <text
+-- exit 0
+  lead
+second
+one foo
+two bar
+three foo bar
+four
+five foo
+== y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/ <text
+-- exit 0
+ONE FOO
+TWO BAR
+THREE FOO BAR
+FOUR
+FIVE FOO
+== /foo/{s/foo/[&]/;t;s/^/no:/} <text
+-- exit 0
+one [foo]
+two bar
+three [foo] bar
+four
+five [foo]
+== s/x/y/;tl;s/^/nosub /;:l <text
+-- exit 0
+nosub one foo
+nosub two bar
+nosub three foo bar
+nosub four
+nosub five foo
+== 2r rfile <text
+-- exit 0
+one foo
+two bar
+inserted
+three foo bar
+four
+five foo
+== -n /bar/w wout <text
+-- exit 0
+two bar
+three foo bar
+== s/foo/F/w /dev/stdout <text
+-- exit 0
+one F
+one F
+two bar
+three F bar
+three F bar
+four
+five F
+five F
+== -f script <text
+-- exit 0
+one FOO
+two BAR
+two BAR
+three FOO bar
+four
+five FOO
+== -n -e s/o/O/ -f script -e p <text
+-- exit 0
+One FOO
+twO bar
+three fOo bar
+fOur
+five fOo
+== #n
+/three/p <text
+-- exit 0
+three foo bar
+== s/\(o\)\(n\)*e/[\1\2]/ <text
+-- exit 0
+[on] foo
+two bar
+three foo bar
+four
+five foo
+== s/x*\(o*\)*/<\1>/ <text
+-- exit 0
+<o>ne foo
+<>two bar
+<>three foo bar
+<>four
+<>five foo
+== p <nonl
+-- exit 0
+a
+a
+b
+b== $a\
+end <nonl
+-- exit 0
+a
+b
+end
+== N;P;D <nonl
+-- exit 0
+a
+b== -n l <misc
+-- exit 0
+x=1;y=22$
+(ab)(cd)$
+aaa bbb aaa$
+Tab\there\\back\001$
+== s/[[:punct:]]/./g;s/[[:digit:]]\{2,\}/N/ <misc
+-- exit 0
+x.1.y.N
+.ab..cd.
+aaa bbb aaa
+Tab	here.back
+== s/\(a*\) \(b*\) \1/\2-\1/;s/(\(..\))/[\1]/g <misc
+-- exit 0
+x=1;y=22
+[ab][cd]
+bbb-aaa
+Tab	here\back
+== s/[]]//;s/[\t]/TAB/;s/\\/BS/ <misc
+-- exit 0
+x=1;y=22
+(ab)(cd)
+aaa bbb aaa
+TabTABhereBSback
+== s/[.]/X/;s/^\(.*\)=\(.*\);\(.*\)$/\3 \2 \1/ <misc
+-- exit 0
+y=22 1 x
+(ab)(cd)
+aaa bbb aaa
+Tab	here\back
+== p <empty
+-- exit 0
+== -s -n $= text nonl <text
+-- exit 0
+5
+2
+== -n $= text nonl <text
+-- exit 0
+7
+== p nofile text <text
+-- exit 2
+one foo
+one foo
+two bar
+two bar
+three foo bar
+three foo bar
+four
+four
+five foo
+five foo
+E: sed: can't read nofile: No such file or directory
+== s/word\([0-9]*5\) /\1,/g <long
+-- exit 0
+440450754 76295
+== -n $!{s/.*\(word899[0-9]\).*/\1/;l} <long
+-- exit 0
+word8999$
+== s/\(/x/ <text
+-- exit 1
+E: sed: -e expression #1, char 7: Unmatched ( or \(
+== s/a/b <text
+-- exit 1
+E: sed: -e expression #1, char 5: unterminated 's' command
+== k <text
+-- exit 1
+E: sed: -e expression #1, char 1: unknown command: 'k'
+== {p <text
+-- exit 1
+E: sed: -e expression #1, char 0: unmatched '{'
+== p} <text
+-- exit 1
+E: sed: -e expression #1, char 2: unexpected '}'
+== 1,2q <text
+-- exit 1
+E: sed: -e expression #1, char 4: command only uses one address
+== s/a/b/0 <text
+-- exit 1
+E: sed: -e expression #1, char 7: number option to 's' command may not be zero
+== s/a/\1/ <text
+-- exit 1
+E: sed: -e expression #1, char 7: invalid reference \1 on 's' command's RHS
+== bfoo <text
+-- exit 4
+E: sed: can't find label for jump to 'foo'
+== y/ab/x/ <text
+-- exit 1
+E: sed: -e expression #1, char 7: 'y' command strings have different lengths
+== 1,p <text
+-- exit 1
+E: sed: -e expression #1, char 3: unexpected ','
+== 0p <text
+-- exit 1
+E: sed: -e expression #1, char 2: invalid usage of line address 0
+== pq <text
+-- exit 1
+E: sed: -e expression #1, char 2: extra characters after command
+== s/x*\{2,1\}/y/ <text
+-- exit 1
+E: sed: -e expression #1, char 14: Invalid content of \{\}
+== /[[:foo:]]/p <text
+-- exit 1
+E: sed: -e expression #1, char 11: Invalid character class name
+== /a\{1/p <text
+-- exit 1
+E: sed: -e expression #1, char 6: Unmatched \{
+== s/a/b/gg <text
+-- exit 1
+E: sed: -e expression #1, char 8: multiple 'g' options to 's' command
+== //p <text
+-- exit 1
+E: sed: -e expression #1, char 0: no previous regular expression
+== -f badscript <text
+-- exit 1
+E: sed: file badscript line 2: unknown command: 'k'
+== -e p -e k <text
+-- exit 1
+E: sed: -e expression #2, char 1: unknown command: 'k'
+== /x <text
+-- exit 1
+E: sed: -e expression #1, char 2: unterminated address regex
+== 1#c <text
+-- exit 1
+E: sed: -e expression #1, char 2: comments don't accept any addresses

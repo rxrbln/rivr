@@ -1,3 +1,4 @@
+// modes: soft
 fn main() {
     const u64 x = 0x1234_5678_9abc_def0;
     const i64 n = -0x1234_5678_9abc_def0;

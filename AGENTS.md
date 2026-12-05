@@ -91,7 +91,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   encodings.
 - Language decisions so far: C-like declarations (type first), Rust-like
   operator precedence, blocks take the value of their last expression,
-  `if` is an expression (`if r < 56 { 64 } else 128`) instead of a ternary
+  `if` is an expression (`if (r < 56) 64 else 128`, the condition in
+  parentheses and branches without braces where they are single
+  expressions, as `rivr --format` writes it) instead of a ternary
   operator.
 - Array types are `[N]T`, prefix like pointers (`*T`), nested ones in
   indexing order: `[3][4]f64 m` is indexed `m[i][j]`, `i < 3`, `j < 4`.
@@ -171,17 +173,21 @@ settled: follow them, do not re-ask. README.md describes the current state.
   never report stale results. `make test` covers all targets at
   `-O2` (natively or under qemu) in all modes (plain, high image base,
   `soft` without target features, objects through `ld.lld` and C callers,
-  JIT and gdb on the host); test that for major changes. `make test-all`
-  adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
+  JIT and gdb on the host): every program in the plain mode, the other
+  modes the programs their `// modes:` comment names; test that for major
+  changes. `make test-all` runs every program in every mode (as
+  `ALL_MODES=1`) and adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
   releases or for changes specific to those levels. Levels: `-O0` no
   optimizations (debugging), `-O1` without transformations that copy
   code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code
-  generators, a change tests at most x86-64, AArch64, RISC-V 64 and 32-bit
-  PowerPC (big endian, 32-bit code paths)
-  (`TARGETS="x86-64 arm64 rv64 ppc" make test`; IA-64 not by default), also when it touches
-  another backend (compile-only checks of that backend, such as an unchanged
-  output, are fine); the run tests of the other targets only sometimes,
-  after major changes and before releases.
+  generators, feature development tests two targets: the one being worked
+  on and one from the opposite bit width and/or byte order group (x86-64
+  and `ppc`, 32-bit big endian; for a 32-bit or big-endian target, x86-64;
+  target-independent work: x86-64 and `ppc`), e.g. `TARGETS="x86-64 ppc"
+  make test`; other backends a change touches get compile-only checks (such
+  as an unchanged output). The wider set (x86-64, AArch64, RISC-V 64, `ppc`)
+  runs after major changes, the other targets (IA-64 under qemu among
+  them) before releases.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
 - Remote machines with several cores run work in parallel: a benchmark

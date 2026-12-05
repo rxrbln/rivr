@@ -3,6 +3,7 @@
 // loads and stores of globals of every width at constant offsets (low
 // halves at and around 0x8000, where the high half takes the carry), and
 // loads at a base plus an index register of every width
+// modes: base pic obj jit
 import lib.testing;
 
 i8 sb;

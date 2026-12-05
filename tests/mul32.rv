@@ -1,6 +1,7 @@
 // 32-bit products whose users read only the low word: of variables and
 // constants of many bits, signed, of values with garbage above the word,
 // with carries between the 16-bit partial products
+// modes: soft
 import lib.testing;
 
 fn u32 mulu(u32 a, u32 b) {

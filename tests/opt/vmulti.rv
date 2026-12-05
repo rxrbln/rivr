@@ -7,6 +7,7 @@
 // ir-target: x86-64
 // ir-count: 52 vstore
 // ir-count: 8 vall
+// modes: ext
 fn two(*u8 a, *u8 b, isize n) {
     for (isize i = 0; i < n; i += 1)
         a[i] = a[i] + 1;
@@ -178,11 +179,11 @@ fn isize main() {
                 x32[i] = (i as u32 + n as u32) * 0x9e3779b1;
                 y32[i] = x32[i];
             }
-            isize ob = if v == 0 { 80 } else if v == 1 { 1 } else { 0 };
+            isize ob = if (v == 0) 80 else if (v == 1) 1 else 0;
             k2(&x8[0], &x8[ob], n);
             two_ref(&y8[0], &y8[ob], n, one);
-            isize oc = if v == 0 { 40 } else if v == 1 { 2 } else { 0 };
-            isize oa = if v == 2 { 3 } else { 0 };
+            isize oc = if (v == 0) 40 else if (v == 1) 2 else 0;
+            isize oa = if (v == 2) 3 else 0;
             k3(&x32[oa], &x32[oa + ob / 2 + v], &x32[oc + 72], n / 2);
             three_ref(&y32[oa], &y32[oa + ob / 2 + v], &y32[oc + 72], n / 2, one);
             if (ks(&x32[0], &x32[ob / 2 + 1], n / 2) != sums_ref(&y32[0], &y32[ob / 2 + 1], n / 2,

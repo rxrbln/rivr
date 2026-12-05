@@ -5,10 +5,11 @@
 // conversion that does not fit), output longer than the buffer, and
 // snprintf's truncation and length; the output is C's (glibc) where they
 // agree, see tests/printf.expect
+// modes: base pic obj jit
 volatile i64 opaque;
 
 fn *u8 pick(*u8 a, *u8 b) {
-    if opaque != 0 { a } else b
+    if (opaque != 0) a else b
 }
 
 fn main() {

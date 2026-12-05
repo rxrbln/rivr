@@ -1,5 +1,6 @@
 // structs: C layout with padding, nesting, arrays in and of structs,
 // pointers followed by '.', copies by initialization and assignment
+// modes: base obj
 struct Pad {
     u8 a;
     u64 b;
@@ -82,7 +83,7 @@ fn main() {
     isize i = 0;
     while i < 5 {
         ns[i].key = (i * i + 1) as i64;
-        ns[i].next = if i < 4 { &ns[i + 1] } else { &ns[i] };
+        ns[i].next = if (i < 4) &ns[i + 1] else &ns[i];
         i += 1;
     }
     printf("%d\n", sum(&ns[0]));

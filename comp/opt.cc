@@ -5130,28 +5130,28 @@ struct Opt {
   // into the loop on a compare of the step x with an invariant n: x < n
   // for a step of +1, n < x for -1 (down); its compare, nullptr if none
   Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T) {
-    if (L.latches.n != 1)
-      return nullptr;
-    Block* l = L.latches[0];
-    T = l;
-    Block* C = L.H;
-    Inst* t = l->term();
-    if (t && t->op == Op::Br && l->insts.n == 1 && l->preds.n == 1 && l != L.H) {
-      T = l->preds[0];
-      C = l;
-      t = T->term();
+    for (Block* b : f->blocks) {
+      Inst* c = loopTest(L, b);
+      if (!c || c->users.n != 1)
+        continue;
+      i64 step = x->args[1]->imm;
+      down = c->args[1] == x;
+      n = c->args[!down];
+      if (c->args[down] == x && !L.in[n->bb->id] && step == (down ? -1 : 1)) {
+        T = b;
+        return c;
+      }
     }
-    if (!t || t->op != Op::CondBr || t->tgt[0] != C || L.in[t->tgt[1]->id])
+    return nullptr;
+  }
+  // the compare of b's branch on each iteration's path (b dominates the
+  // only latch) that stays in the loop on a < b and leaves it otherwise
+  Inst* loopTest(const Loop& L, Block* b) {
+    Inst* t = L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) ? b->term() : nullptr;
+    if (!t || t->op != Op::CondBr || !L.in[t->tgt[0]->id] || L.in[t->tgt[1]->id])
       return nullptr;
     Inst* c = t->args[0];
-    if ((c->op != Op::LtS && c->op != Op::LtU) || c->users.n != 1)
-      return nullptr;
-    i64 step = x->args[1]->imm;
-    down = c->args[1] == x;
-    n = c->args[!down];
-    if (c->args[down] != x || L.in[n->bb->id] || step != (down ? -1 : 1))
-      return nullptr;
-    return c;
+    return c->op == Op::LtS || c->op == Op::LtU ? c : nullptr;
   }
   // P is entered only where a < b holds (compare c's kind): the branch of
   // its only predecessor on a < b, or the other way on b <= a (with to: P's
@@ -5217,6 +5217,7 @@ struct Opt {
     i64 d0 = 0;
     u8 idx = 0, ptr = 0, reg = 0;
     bool shift = false;
+    Block* at;  // the block of a pointer's step
   };
   void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
     for (Inst* u : a->users)
@@ -5242,7 +5243,13 @@ struct Opt {
     // factor of no power of two is a multiplication
     g.shift = g.m != 1 && (none || shift) && !(g.idx && g.s < 64 && (M.shAdd >> g.s & 1));
     // the pointer: an update form at the last access of X (post) or the
-    // first (pre) takes the step; else the offset all displacements fit
+    // first (pre) takes the step; else the offset all displacements fit.
+    // X: the step's block, or the one block of all accesses on every iteration
+    g.at = g.acc[0].m->bb;
+    for (Acc& a : g.acc)
+      if (a.m->bb != g.at || L.latches.n != 1 || !dominates(g.at, L.latches[0]))
+        g.at = X;
+    X = g.at;
     i64 cs = (i64)((u64)c * (u64)g.m);
     i32 post = -1, pre = -1;
     u32 at = 0, best = ~0u;
@@ -5297,7 +5304,7 @@ struct Opt {
     for (Block* b : f->blocks)
       if (L.in[b->id])
         for (Inst* i : b->insts) {
-          if (i->dead)
+          if (i->dead || i->op == Op::DbgValue)
             continue;
           if (i->ty != IT_VOID && !seen[i->id]++)
             n++;
@@ -5321,6 +5328,8 @@ struct Opt {
     return true;
   }
 
+  // an address constant, materialized anywhere
+  static bool symbolic(Inst* x) { return x->op == Op::Global || x->op == Op::Func; }
   bool reduceIVs() {
     dominators();
     bool any = false;
@@ -5359,7 +5368,7 @@ struct Opt {
               Inst* base = a->args[1 - k];
               i64 m, d;
               bool plain;
-              if (isC(base) || L.in[base->bb->id] || !ivTerm(a->args[k], iv, x, m, d, plain))
+              if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain))
                 continue;
               Group* g = nullptr;
               for (Group& e : gs)
@@ -5468,12 +5477,12 @@ struct Opt {
         Inst* i0 = iv->args[L.pk];
         bool did = false;
         // pointers and scaled induction variables: i0 * m on entry, stepped
-        // after x by c * m
-        auto newIV = [&](Inst* start, i64 step) {
+        // after x by c * m, or at the end of its accesses' block B
+        auto newIV = [&](Inst* start, i64 step, Block* B) {
           Inst* q = make(Op::Phi, nullptr, nullptr, H, loc);
           insertAt(H, 0, q);
-          u32 at = indexOf(x->bb, x) + 1;
-          Inst* next = addK(q, step, x->bb, at, loc);
+          u32 at = B == x->bb ? indexOf(B, x) + 1 : B->insts.n - 1;
+          Inst* next = addK(q, step, B, at, loc);
           for (u32 e = 0; e < H->preds.n; e++)
             addArg(q, e == L.pk ? start : next);
           return q;
@@ -5485,7 +5494,13 @@ struct Opt {
           i64 cm = (i64)((u64)c * (u64)g.m);
           if (bestMask >> k & 1) {
             u32 j = P->insts.n - 1;
-            Inst* q = newIV(addK(op2(Op::Add, g.b, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc), cm);
+            Inst* b = g.b;
+            if (L.in[b->bb->id]) {
+              b = clone(b, P);
+              P->insts.pop();
+              insertAt(P, j++, b);
+            }
+            Inst* q = newIV(addK(op2(Op::Add, b, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc), cm, g.at);
             for (u32 u = 0; u < g.uses.n; u++) {
               Inst* a = g.uses[u];
               u32 ja = indexOf(a->bb, a);
@@ -5511,7 +5526,7 @@ struct Opt {
               j0 = scaled[e];
           if (sc && !j0) {
             u32 j = P->insts.n - 1;
-            j0 = newIV(scaleK(i0, g.m, P, j, loc), cm);
+            j0 = newIV(scaleK(i0, g.m, P, j, loc), cm, x->bb);
             ms.push(g.m);
             scaled.push(j0);
           }
@@ -6379,32 +6394,32 @@ struct Opt {
         continue;
       Block *L = lp.latches[0], *P = lp.P;
       Vec<u8>& in = lp.in;
-      // the test: the latch's branch, or that of its only predecessor
-      // before a latch of only a jump
-      Block *T = L, *C = H;
-      Inst* t = L->term();
-      if (t && t->op == Op::Br && L->insts.n == 1 && L->preds.n == 1 && L != H) {
-        T = L->preds[0];
-        C = L;
-        t = T->term();
-      }
-      if (!t || t->op != Op::CondBr || t->tgt[0] != C || in[t->tgt[1]->id])
-        continue;
-      Inst* c = t->args[0];
-      if (c->op != Op::LtS && c->op != Op::LtU)
-        continue;
-      Inst *nx = c->args[0], *n = c->args[1];
-      if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id])
-        continue;
-      Inst* iv = nx->args[0];
-      if (iv->op != Op::Phi || iv->bb != H)
-        continue;
+      // the test: the branch of a block on each iteration's path (one that
+      // dominates the latch) staying while i + 1 < n; other exits of the
+      // loop leave the count register behind
       u32 pk = 0, lk = 0;
       for (u32 k = 0; k < H->preds.n; k++)
         (H->preds[k] == P ? pk : lk) = k;
-      if (iv->args[lk] != nx)
+      Block* T = nullptr;
+      Inst *t = nullptr, *c = nullptr, *n = nullptr, *i0 = nullptr;
+      for (Block* b : f->blocks) {
+        c = loopTest(lp, b);
+        if (!c)
+          continue;
+        t = b->term();
+        Inst* nx = c->args[0];
+        n = c->args[1];
+        if (nx->op != Op::Add || !isK(nx->args[1], 1) || in[n->bb->id])
+          continue;
+        Inst* iv = nx->args[0];
+        if (iv->op == Op::Phi && iv->bb == H && iv->args[lk] == nx) {
+          T = b;
+          i0 = iv->args[pk];
+          break;
+        }
+      }
+      if (!T)
         continue;
-      Inst* i0 = iv->args[pk];
       bool w32 = c->imm == 32;
       bool split = false;
       if (M.cloop & CL_SIGNED) {

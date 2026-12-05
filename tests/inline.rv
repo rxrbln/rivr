@@ -32,15 +32,15 @@ fn i64 via_slot(i64 v) {
 }
 
 fn i64 fact(i64 n) {
-    if n <= 1 { 1 } else { n * fact(n - 1) }
+    if (n <= 1) 1 else n * fact(n - 1)
 }
 
 fn bool odd(i64 n) {
-    if n == 0 { false } else { even(n - 1) }
+    if (n == 0) false else even(n - 1)
 }
 
 fn bool even(i64 n) {
-    if n == 0 { true } else { odd(n - 1) }
+    if (n == 0) true else odd(n - 1)
 }
 
 i64 calls;

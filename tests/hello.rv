@@ -1,3 +1,4 @@
+// modes: base pic obj jit
 fn main() {
     print("hello, rivr");
     print("tab\tand \"quotes\"");

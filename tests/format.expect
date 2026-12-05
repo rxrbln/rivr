@@ -168,8 +168,8 @@ fn i64 main() {
     const auto y = if n > 9 {
         return 9;
     } else n;
-    n = if m > 0 { m } else { -m };
-    if m < 0 { -1 } else if m == 0 { 0 } else { 1 }
+    n = if (m > 0) m else -m;
+    if (m < 0) -1 else if (m == 0) 0 else 1
 }
 
 fn i64 sum(i64 aaaaaaaaaaaa, i64 bbbbbbbbbbbbbbb, i64 ccccccccccccccc, i64 dddddddddddddd,

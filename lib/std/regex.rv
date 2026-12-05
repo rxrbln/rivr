@@ -309,7 +309,7 @@ struct Compiler {
             isize jumps = -1;
             for (isize c = d.a; c >= 0; c = nodes.p[c].next) {
                 bool last = nodes.p[c].next < 0;
-                isize s = if last { -1 } else inst(Op.Split, 0, 0);
+                isize s = if (last) -1 else inst(Op.Split, 0, 0);
                 emit(c);
                 if !last {
                     jumps = inst(Op.Jmp, jumps, 0);
@@ -324,7 +324,7 @@ struct Compiler {
         case Op.Star, Op.Plus:
             // e* as (e+)?: an iteration matching nothing ends the loop, as in Perl
             // (Split, e, Jmp back would drop that path instead)
-            isize s = if d.op == Op.Star { inst(Op.Split, 0, 0) } else -1;
+            isize s = if (d.op == Op.Star) inst(Op.Split, 0, 0) else -1;
             isize l = prog.n;
             emit(d.a);
             isize after = prog.n + 1;
@@ -452,8 +452,8 @@ pub struct Regex {
 
     private fn isize slot(isize i) {
         if (plain)
-            return if i == 0 { lstart } else if i == 1 { lend } else -1;
-        if (i as usize) < (nslots as usize) { best[i] } else -1
+            return if (i == 0) lstart else if (i == 1) lend else -1;
+        if ((i as usize) < (nslots as usize)) best[i] else -1
     }
 
     // the bounds of group g (0 the whole match) of the last match, -1 for
@@ -519,8 +519,8 @@ pub struct Regex {
             return false;
         if plain {
             Str l(lit.p, lit.n);
-            lstart = if full { if t.eq(l) { 0 } else -1 } else t.find(l, from);
-            lend = if lstart < 0 { -1 } else lstart + l.n;
+            lstart = if full { if (t.eq(l)) 0 else -1 } else t.find(l, from);
+            lend = if (lstart < 0) -1 else lstart + l.n;
             return lstart >= 0;
         }
         text = t;
@@ -543,7 +543,7 @@ pub struct Regex {
                 break;
 
             nl.n = 0;
-            u8 c = if pos < t.n { t.p[pos] } else 0;
+            u8 c = if (pos < t.n) t.p[pos] else 0;
             threads: for (isize i = 0; i < cl.n; i += 1) {
                 Inst in = prog.p[cl.pc[i]];
                 *isize caps = &cl.caps[i * nslots];

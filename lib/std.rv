@@ -124,7 +124,7 @@ pub struct Sink {
             return f;
 
         isize i = n;
-        if i + m > (if fixed { OUTCAP } else cap) {
+        if i + m > (if (fixed) OUTCAP else cap) {
             spill(f, k);
             return &f[k];
         }
@@ -162,7 +162,7 @@ pub struct Sink {
         copy(pre, np, false);
         if (zero)
             fill('0', pad);
-        if left { pad } else 0
+        if (left) pad else 0
     }
 
     // v by conversion c: d i (Flag.Signed: v two's complement) u x X o c p
@@ -180,7 +180,7 @@ pub struct Sink {
             v = 0 - v;
             fl |= Flag.Neg;
         }
-        isize np = if c == 'd' || c == 'i' { sign(&pre[0], fl) } else 0;
+        isize np = if (c == 'd' || c == 'i') sign(&pre[0], fl) else 0;
         u64 base = 10;
         if (c == 'o')
             base = 8;
@@ -192,7 +192,7 @@ pub struct Sink {
             np = 2;
         }
 
-        *u8 dig = if c == 'X' { "0123456789ABCDEF" } else "0123456789abcdef";
+        *u8 dig = if (c == 'X') "0123456789ABCDEF" else "0123456789abcdef";
         isize i = 24;
         while v != 0 {
             i -= 1;
@@ -216,8 +216,8 @@ pub struct Sink {
 
     // a number's sign into pre: '-' (Flag.Neg), else '+' or ' ' by the flags
     static fn isize sign(*u8 pre, Flag fl) {
-        pre[0] = if fl & Flag.Neg { '-' } else if fl & Flag.Plus { '+' } else ' ';
-        if fl & (Flag.Neg | Flag.Plus | Flag.Space) { 1 } else 0
+        pre[0] = if (fl & Flag.Neg) '-' else if (fl & Flag.Plus) '+' else ' ';
+        if (fl & (Flag.Neg | Flag.Plus | Flag.Space)) 1 else 0
     }
 
     fn str(*u8 a, Flag fl, isize w, isize p) {
@@ -241,7 +241,7 @@ pub struct Sink {
         }
         isize np = sign(&pre[0], fl);
         if x != x || x > 1.7976931348623157e308 {
-            *u8 a = if x == x { if up { "INF" } else "inf" } else if up { "NAN" } else "nan";
+            *u8 a = if x == x { if (up) "INF" else "inf" } else if (up) "NAN" else "nan";
             if (x != x)
                 np = 0;
             isize r = lead(&pre[0], np, np + 3, fl, w, false);
@@ -251,7 +251,7 @@ pub struct Sink {
         }
 
         [328]u8 ds;
-        i32 p = if pr < 0 { 6 } else pr as i32;
+        i32 p = if (pr < 0) 6 else pr as i32;
         bool es = c == 'e' || c == 'E';
         isize n = 0;
         i32 e = 0;
@@ -261,34 +261,34 @@ pub struct Sink {
             n, e = digits(x, min(p + 1, 17), &ds[0]);
         } else {
             // g: e style below 1e-4 or from 1e(precision), trailing zeros dropped
-            i32 g = if p == 0 { 1 } else p;
+            i32 g = if (p == 0) 1 else p;
             n, e = digits(x, min(g, 17), &ds[0]);
             while (n > 1 && ds[n - 1] == '0')
                 n -= 1;
             es = e < -4 || e >= g;
-            p = if es { n as i32 - 1 } else max(n as i32 - 1 - e, 0);
+            p = if (es) n as i32 - 1 else max(n as i32 - 1 - e, 0);
         }
 
-        isize len = np + (if es || e < 0 { 1 } else e as isize + 1) +
-            (if p > 0 { p as isize + 1 } else 0);
+        isize len = np + (if (es || e < 0) 1 else e as isize + 1) +
+            (if (p > 0) p as isize + 1 else 0);
         i32 ae = abs(e);
         if (es)
-            len += if ae >= 100 { 5 } else 4;
+            len += if (ae >= 100) 5 else 4;
         isize r = lead(&pre[0], np, len, fl, w, true);
-        i32 first = if es { 0 } else e;
+        i32 first = if (es) 0 else e;
         if (first < 0)
             byte('0');
         for (i32 j = 0; j <= first; j += 1)
-            byte(if (j as isize) < n { ds[j as isize] } else '0');
+            byte(if ((j as isize) < n) ds[j as isize] else '0');
         if (p > 0)
             byte('.');
         for (i32 j = 1; j <= p; j += 1) {
             isize k = (first + j) as isize;
-            byte(if k >= 0 && k < n { ds[k] } else '0');
+            byte(if (k >= 0 && k < n) ds[k] else '0');
         }
         if es {
-            byte(if up { 'E' } else 'e');
-            byte(if e < 0 { '-' } else '+');
+            byte(if (up) 'E' else 'e');
+            byte(if (e < 0) '-' else '+');
             if (ae >= 100)
                 byte((ae / 100) as u8 + '0');
             byte((ae / 10 % 10) as u8 + '0');
@@ -467,7 +467,7 @@ fn isize, i32 fixed(f64 x, i32 p, *u8 ds) {
     f64 fx = x - ip as f64;
     f64 y = fx * s as f64;
     // no decimals: a tie goes to the even integer part
-    f64 odd = if q == 0 { (ip & 1) as f64 } else 0.0;
+    f64 odd = if (q == 0) (ip & 1) as f64 else 0.0;
     u64 fr = nearest(y + odd, fma(fx, s as f64, -y)) - odd as u64;
     if fr >= s {
         ip += 1;
@@ -592,7 +592,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
                 }
             } else {
                 sp.star = 0;
-                sp.prec = if v < 0 { -1 } else v;
+                sp.prec = if (v < 0) -1 else v;
             }
             continue;
         }
@@ -675,7 +675,7 @@ pub inline fn printf<>(*u8 f, ...args) {
 
 // the formatted length; buf (of n bytes) holds as much as fits and a 0
 pub inline fn isize snprintf<>(*u8 buf, isize n, *u8 f, ...args) {
-    Sink s = { .buf = buf, .cap = if n > 0 { n - 1 } else 0, .fd = -1 };
+    Sink s = { .buf = buf, .cap = if (n > 0) n - 1 else 0, .fd = -1 };
     format(&s, false, f, ...args);
     if (n > 0)
         buf[s.n] = 0;

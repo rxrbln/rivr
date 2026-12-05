@@ -2,6 +2,7 @@
 // sine and cosine bit for bit as fdlibm's (without contraction, as it was
 // compiled): small, near multiples of pi/2, medium and huge arguments
 // (Payne-Hanek), signed zeros and subnormals
+// modes: soft
 import lib.testing;
 
 fn f64 from(u64 u) {

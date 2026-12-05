@@ -1,0 +1,1613 @@
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/sed.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// sed: the stream editor, as POSIX and GNU sed (C locale: characters are
+// bytes) with POSIX basic regular expressions; after minised's structure
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn bool is(Str name, *u8 s) {
+    Str t(s);
+    name.eq(t)
+}
+
+// --- basic regular expressions, matched by backtracking ---
+
+enum u8 Op { Char, Any, Set, Bol, Eol, Open, Close, Back, Rep, Loop, Next, End }
+
+// a node of a pattern's chain: a byte, set, group, the repeated node (Rep)
+// or body (Loop, Next: its Loop) in a; repetitions from lo to hi (-1: no
+// limit), a Loop's counter in id
+struct Node {
+    Op op;
+    isize a, next, id;
+    i64 lo, hi;
+}
+
+struct Set {
+    [4]u64 w;
+
+    fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
+
+    fn add(isize c) {
+        w[c >> 6] |= (1 as u64) << (c & 63) as u64;
+    }
+}
+
+// a compiled pattern: its first node, groups, the bytes every match starts
+// with (lits[lit..lit + nlit]); bol: anchored, exact: only those bytes,
+// ambiguous: repetitions, so the longest match takes a search
+struct Re {
+    isize start, groups, lit, nlit;
+    bool bol, exact, ambiguous;
+    Finder fd;
+}
+
+*Vec<Node> nodes;
+*Vec<Set> sets;
+*Vec<Re> res;
+*Vec<u8> lits;
+isize nloops, maxgroups;
+
+// the parser of a pattern into nodes; msg the first error (regcomp's texts)
+struct Bre {
+    Str s;
+    isize i, groups;
+    *u8 msg;
+    bool reps;
+    Vec<bool> closed;
+
+    fn isize fail(*u8 m) {
+        if (msg == null)
+            msg = m;
+        -1
+    }
+
+    static fn isize node(Op op, isize a) {
+        Node d = { .op = op, .a = a, .next = -1, .hi = -1 };
+        nodes.push(d);
+        nodes.len() - 1
+    }
+
+    fn bool at(u8 c) return i < s.n && s.p[i] == c;
+    fn bool esc(u8 c) return i + 1 < s.n && s.p[i] == '\\' && s.p[i + 1] == c;
+
+    // a bracket expression's end point at i: a byte, [.c.] or [=c=]; -1
+    // after a class [:name:] added to st
+    fn isize point(*Set st) {
+        u8 c = s.p[i];
+        if c == '[' && i + 1 < s.n && (s.p[i + 1] == ':' || s.p[i + 1] == '.' ||
+                s.p[i + 1] == '=') {
+            u8 k = s.p[i + 1];
+            isize e = i + 2;
+            while (e + 1 < s.n && !(s.p[e] == k && s.p[e + 1] == ']'))
+                e += 1;
+            if (e + 1 >= s.n)
+                return fail("Unmatched [, [^, [:, [., or [=");
+            Str name = s.slice(i + 2, e);
+            i = e + 2;
+            if k != ':' {
+                if (name.n != 1)
+                    return fail("Invalid collation character");
+                return name.p[0] as isize;
+            }
+            if (!class(name, st))
+                return fail("Invalid character class name");
+            return -1;
+        }
+        i += 1;
+        if c == '\\' && i < s.n && (s.p[i] == 'n' || s.p[i] == 't') {
+            i += 1;
+            return if (s.p[i - 1] == 'n') '\n' else '\t';
+        }
+        c as isize
+    }
+
+    static fn bool class(Str name, *Set st) {
+        for (isize c = 0; c < 256; c += 1) {
+            bool up = c >= 'A' && c <= 'Z', low = c >= 'a' && c <= 'z', dig = c >= '0' && c <= '9';
+            bool graph = c > 32 && c < 127;
+            bool in = false;
+            if (is(name, "alpha"))
+                in = up || low;
+            else if (is(name, "digit"))
+                in = dig;
+            else if (is(name, "alnum"))
+                in = up || low || dig;
+            else if (is(name, "upper"))
+                in = up;
+            else if (is(name, "lower"))
+                in = low;
+            else if (is(name, "space"))
+                in = c == ' ' || (c >= '\t' && c <= '\r');
+            else if (is(name, "blank"))
+                in = c == ' ' || c == '\t';
+            else if (is(name, "punct"))
+                in = graph && !up && !low && !dig;
+            else if (is(name, "print"))
+                in = c >= 32 && c < 127;
+            else if (is(name, "graph"))
+                in = graph;
+            else if (is(name, "cntrl"))
+                in = c < 32 || c == 127;
+            else if (is(name, "xdigit"))
+                in = dig || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            else
+                return false;
+            if (in)
+                st.add(c);
+        }
+        true
+    }
+
+    // a bracket expression after its [
+    fn isize bracket() {
+        Set st;
+        bool neg = at('^');
+        if (neg)
+            i += 1;
+        bool first = true;
+        while true {
+            if (i >= s.n)
+                return fail("Unmatched [, [^, [:, [., or [=");
+            if (s.p[i] == ']' && !first)
+                break;
+            first = false;
+            isize lo = point(&st);
+            if (msg != null)
+                return -1;
+            if (lo < 0)
+                continue;
+            if !at('-') || i + 1 >= s.n || s.p[i + 1] == ']' {
+                st.add(lo);
+                continue;
+            }
+            i += 1;
+            isize hi = point(&st);
+            if (msg != null)
+                return -1;
+            if (hi < lo)
+                return fail("Invalid range end");
+            for (isize c = lo; c <= hi; c += 1)
+                st.add(c);
+        }
+        i += 1;
+        if (neg)
+            for (isize k = 0; k < 4; k += 1)
+                st.w[k] = ~st.w[k];
+        sets.push(st);
+        node(Op.Set, sets.len() - 1)
+    }
+
+    // a repetition after an atom: *, \+, \?, \{m,n\}; false if none
+    fn i64, i64, bool quant() {
+        if at('*') {
+            i += 1;
+            return 0, -1, true;
+        }
+        if esc('+') || esc('?') {
+            i += 2;
+            return (s.p[i - 1] == '+') as i64, if (s.p[i - 1] == '+') -1 else 1, true;
+        }
+        if (!esc('{'))
+            return 0, 0, false;
+        i += 2;
+        i64 lo = 0, hi = -1;
+        bool some = false;
+        while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
+            lo = min(lo * 10 + (s.p[i] - '0') as i64, 100000);
+            i += 1;
+            some = true;
+        }
+        hi = lo;
+        if at(',') {
+            i += 1;
+            hi = -1;
+            if (i < s.n && s.p[i] >= '0' && s.p[i] <= '9')
+                hi = 0;
+            while i < s.n && s.p[i] >= '0' && s.p[i] <= '9' {
+                hi = min(hi * 10 + (s.p[i] - '0') as i64, 100000);
+                i += 1;
+            }
+        } else if !some {
+            fail(if (i >= s.n) "Unmatched \\{" else "Invalid content of \\{\\}");
+            return 0, 0, false;
+        }
+        if !esc('}') {
+            fail(if (i >= s.n || (i + 1 >= s.n && s.p[i] ==
+                '\\')) "Unmatched \\{" else "Invalid content of \\{\\}");
+            return 0, 0, false;
+        }
+        i += 2;
+        if hi >= 0 && hi < lo {
+            fail("Invalid content of \\{\\}");
+            return 0, 0, false;
+        }
+        if lo > 32767 || hi > 32767 {
+            fail("Regular expression too big");
+            return 0, 0, false;
+        }
+        return lo, hi, true;
+    }
+
+    // an atom's first and last node; single: one node of one byte
+    fn isize, isize, bool atom(bool lead) {
+        u8 c = s.p[i];
+        i += 1;
+        switch c {
+        case '.':
+            isize k = node(Op.Any, 0);
+            return k, k, true;
+        case '[':
+            isize k = bracket();
+            return k, k, true;
+        case '$':
+            if i == s.n || esc(')') {
+                isize k = node(Op.Eol, 0);
+                return k, k, false;
+            }
+        case '\\':
+            if i == s.n {
+                fail("Trailing backslash");
+                return -1, -1, false;
+            }
+            u8 d = s.p[i];
+            i += 1;
+            if d == '(' {
+                groups += 1;
+                isize g = groups;
+                closed.push(false);
+                isize o = node(Op.Open, g);
+                isize h, isize t = seq(true);
+                if (msg != null)
+                    return -1, -1, false;
+                if !esc(')') {
+                    fail("Unmatched ( or \\(");
+                    return -1, -1, false;
+                }
+                i += 2;
+                isize cl = node(Op.Close, g);
+                nodes.at(o).next = if (h < 0) cl else h;
+                if (t >= 0)
+                    nodes.at(t).next = cl;
+                *closed.at(g - 1) = true;
+                return o, cl, false;
+            }
+            if d == ')' {
+                fail("Unmatched ) or \\)");
+                return -1, -1, false;
+            }
+            if d >= '1' && d <= '9' {
+                isize g = (d - '0') as isize;
+                if g > groups || !*closed.at(g - 1) {
+                    fail("Invalid back reference");
+                    return -1, -1, false;
+                }
+                reps = true;
+                isize k = node(Op.Back, g);
+                return k, k, false;
+            }
+            if (d == 'n')
+                d = '\n';
+            else if (d == 't')
+                d = '\t';
+            isize k = node(Op.Char, d as isize);
+            return k, k, true;
+        default:
+        }
+        isize k = node(Op.Char, c as isize);
+        return k, k, true;
+    }
+
+    // a sequence up to the end or (inner) \): its first and last node, -1 if empty
+    fn isize, isize seq(bool inner) {
+        isize head = -1, tail = -1;
+        bool lead = true;
+        while i < s.n && !(inner && esc(')')) {
+            if lead && at('^') {
+                i += 1;
+                isize k = node(Op.Bol, 0);
+                if (head < 0)
+                    head = k;
+                else
+                    nodes.at(tail).next = k;
+                tail = k;
+                continue;
+            }
+            if (!inner && esc(')'))
+                return fail("Unmatched ) or \\)"), -1;
+            isize h, t;
+            bool single;
+            if lead && at('*') {
+                i += 1;
+                h = node(Op.Char, '*');
+                t = h;
+                single = true;
+            } else {
+                h, t, single = atom(lead);
+                if (msg != null)
+                    return -1, -1;
+            }
+            lead = false;
+            while true {
+                i64 lo, hi;
+                bool q;
+                lo, hi, q = quant();
+                if (msg != null)
+                    return -1, -1;
+                if (!q)
+                    break;
+                reps = true;
+                if single {
+                    isize r = node(Op.Rep, h);
+                    nodes.at(r).lo = lo;
+                    nodes.at(r).hi = hi;
+                    h = r;
+                } else {
+                    isize l = node(Op.Loop, h);
+                    nodes.at(l).lo = lo;
+                    nodes.at(l).hi = hi;
+                    nodes.at(l).id = nloops;
+                    nloops += 1;
+                    isize x = node(Op.Next, l);
+                    nodes.at(t).next = x;
+                    h = l;
+                }
+                t = h;
+                single = false;
+            }
+            if (head < 0)
+                head = h;
+            else
+                nodes.at(tail).next = h;
+            tail = t;
+        }
+        return head, tail;
+    }
+}
+
+// the pattern p compiled into res; its index, or -1 and the error
+fn isize, *u8 compile_re(Str p) {
+    Bre b;
+    b.s = p;
+    isize h, isize t = b.seq(false);
+    if (b.msg != null)
+        return -1, b.msg;
+    isize e = Bre.node(Op.End, 0);
+    if (t >= 0)
+        nodes.at(t).next = e;
+    Re r = { .start = if (h < 0) e else h, .groups = b.groups, .lit = lits.len(),
+        .ambiguous = b.reps };
+    isize k = r.start;
+    if nodes.at(k).op == Op.Bol {
+        r.bol = true;
+        k = nodes.at(k).next;
+    }
+    while nodes.at(k).op == Op.Char {
+        lits.push(nodes.at(k).a as u8);
+        k = nodes.at(k).next;
+    }
+    r.nlit = lits.len() - r.lit;
+    r.exact = !r.bol && nodes.at(k).op == Op.End;
+    maxgroups = max(maxgroups, b.groups);
+    res.push(r);
+    return res.len() - 1, null;
+}
+
+// the matcher's state: the text, the nodes, group bounds (caps while
+// trying, best of the match found), loop counters and their iterations' starts
+*Node nd;
+*Set st;
+*u8 tp;
+isize tn, bend, ngroups;
+*Vec<isize> caps, best, cnt, from;
+bool longest;
+
+fn bool one(*Node d, u8 c) {
+    if (d.op == Op.Char)
+        return c == d.a as u8;
+    d.op == Op.Any || st[d.a].has(c)
+}
+
+// a match of the chain from node k at pos to its end; with longest it
+// goes on until the text's end is reached, keeping the longest (POSIX)
+fn bool walk(isize k, isize pos) {
+    while true {
+        *Node d = &nd[k];
+        switch d.op {
+        case Op.Char:
+            if (pos >= tn || tp[pos] != d.a as u8)
+                return false;
+            pos += 1;
+        case Op.Any:
+            if (pos >= tn)
+                return false;
+            pos += 1;
+        case Op.Set:
+            if (pos >= tn || !st[d.a].has(tp[pos]))
+                return false;
+            pos += 1;
+        case Op.Bol:
+            if (pos != 0)
+                return false;
+        case Op.Eol:
+            if (pos != tn)
+                return false;
+        case Op.Back:
+            isize s = *caps.at(2 * d.a), e = *caps.at(2 * d.a + 1);
+            if (s < 0 || e < 0 || pos + e - s > tn || !mem_eq(&tp[pos], &tp[s], e - s))
+                return false;
+            pos += e - s;
+        case Op.Open, Op.Close:
+            *isize slot = caps.at(2 * d.a + (d.op == Op.Close) as isize);
+            isize old = *slot;
+            *slot = pos;
+            if (walk(d.next, pos))
+                return true;
+            *slot = old;
+            return false;
+        case Op.Rep:
+            // greedy: as many as match, then fewer
+            *Node x = &nd[d.a];
+            isize lim = tn - pos;
+            if (d.hi >= 0 && d.hi < lim as i64)
+                lim = d.hi as isize;
+            isize j = 0;
+            if (x.op == Op.Any)
+                j = lim;
+            else
+                while (j < lim && one(x, tp[pos + j]))
+                    j += 1;
+            if (j < d.lo as isize)
+                return false;
+            for (; j > d.lo as isize; j -= 1)
+                if (walk(d.next, pos + j))
+                    return true;
+            pos += j;
+        case Op.Loop:
+            isize c0 = *cnt.at(d.id), f0 = *from.at(d.id);
+            *cnt.at(d.id) = 0;
+            *from.at(d.id) = pos;
+            bool ok = d.hi != 0 && walk(d.a, pos);
+            if (!ok && d.lo == 0)
+                ok = walk(d.next, pos);
+            *cnt.at(d.id) = c0;
+            *from.at(d.id) = f0;
+            return ok;
+        case Op.Next:
+            // an iteration that matched nothing only counts towards lo
+            *Node l = &nd[d.a];
+            isize c = *cnt.at(l.id) + 1, f = *from.at(l.id);
+            if (pos == f && c as i64 > l.lo)
+                return false;
+            *cnt.at(l.id) = c;
+            if l.hi < 0 || (c as i64) < l.hi {
+                *from.at(l.id) = pos;
+                if (walk(l.a, pos))
+                    return true;
+                *from.at(l.id) = f;
+            }
+            bool ok = c as i64 >= l.lo && walk(l.next, pos);
+            *cnt.at(l.id) = c - 1;
+            return ok;
+        case Op.End:
+            if pos > bend {
+                bend = pos;
+                for (isize g = 2; g < 2 * ngroups + 2; g += 1)
+                    *best.at(g) = *caps.at(g);
+            }
+            return !longest || pos == tn;
+        default:
+        }
+        k = d.next;
+    }
+}
+
+// the leftmost match of r in t at from or later, the longest there (lng)
+// or the first found; its groups' bounds in best
+fn bool search(*Re r, Str t, isize from, bool lng) {
+    if r.exact {
+        isize at = r.fd.find(t, from);
+        *best.at(0) = at;
+        *best.at(1) = at + r.nlit;
+        return at >= 0;
+    }
+    tp = t.p;
+    tn = t.n;
+    ngroups = r.groups;
+    longest = lng && r.ambiguous;
+    for (isize g = 0; g < 2 * r.groups + 2; g += 1)
+        *caps.at(g) = -1;
+    for (isize s = from; s <= t.n; s += 1) {
+        if r.nlit > 0 {
+            s = r.fd.find(t, s);
+            if (s < 0)
+                return false;
+        }
+        if (r.bol && s > 0)
+            return false;
+        bend = -1;
+        walk(r.start, s);
+        if bend >= 0 {
+            *best.at(0) = s;
+            *best.at(1) = bend;
+            return true;
+        }
+    }
+    false
+}
+
+// --- the script ---
+
+// bytes of the pool (texts, labels, file names, y's maps)
+struct Span {
+    isize at, n;
+}
+
+*String pool;
+
+fn bool same(Span a, Span b) {
+    Str x = text(a);
+    x.eq(text(b))
+}
+
+fn Str text(Span s) {
+    Str v(&pool.c()[s.at], s.n);
+    v
+}
+
+// an address: kind 0 (none), 'n' (line), '$' (last line), '/' (regex)
+struct Addr {
+    u8 kind;
+    i64 line;
+    isize re;
+}
+
+// a command: its addresses, the range active; arg the jump target, the
+// block's end, the output; txt its text, label or file; s's regex (-1:
+// the last used), replacement parts, occurrence (also q's exit status)
+struct Cmd {
+    Addr a1, a2;
+    bool neg, active, global, print;
+    u8 op;
+    isize arg, re, p0, pn;
+    i64 nth;
+    Span txt;
+}
+
+// a replacement's part: a group's bytes, or (group -1) literal bytes
+struct Part {
+    isize group;
+    Span lit;
+}
+
+// an output: stdout, stderr or a w file; missing: its last line lacks a newline
+struct Out {
+    *Writer w;
+    bool missing;
+    Span name;
+}
+
+// a piece of the script: an -e expression (its number) or -f file
+struct Chunk {
+    isize at, end, expr;
+    *u8 file;
+}
+
+*Vec<Cmd> cmds;
+*Vec<Part> parts;
+*Vec<Out> outs;
+*Vec<Chunk> chunks;
+*String script;
+isize ci, cend, chunk;
+bool quiet;
+
+// a script error as GNU's, with its place, exit status 1
+fn bad<>(*u8 fmt, ...args) {
+    *Chunk k = chunks.at(chunk);
+    if k.file == null {
+        fprintf(2, "sed: -e expression #%d, char %d: ", k.expr, ci - k.at);
+    } else {
+        isize line = 1;
+        for (isize j = k.at; j < ci; j += 1)
+            line += (script.c()[j] == '\n') as isize;
+        fprintf(2, "sed: file %s line %d: ", k.file, line);
+    }
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(1);
+}
+
+fn i32 inch() {
+    if (ci >= cend)
+        return -1;
+    ci += 1;
+    script.c()[ci - 1] as i32
+}
+
+fn unget(i32 c) {
+    if (c >= 0)
+        ci -= 1;
+}
+
+fn bool blank(i32 c) return c == ' ' || c == '\t';
+
+fn i32 nonblank() {
+    i32 c = inch();
+    while (blank(c))
+        c = inch();
+    c
+}
+
+// the end of a command: a newline, ;, } or # (these two left), or the end
+fn end_cmd() {
+    i32 c = nonblank();
+    if (c == '}' || c == '#')
+        unget(c);
+    else if (c != -1 && c != '\n' && c != ';')
+        bad("extra characters after command");
+}
+
+fn Span span(Str s) {
+    Span r = { .at = pool.len(), .n = s.n };
+    pool.append(s);
+    r
+}
+
+// the bytes up to the delimiter d into b: \d is d, \n a newline in a
+// regex, a backslash and a newline a newline; false when unterminated
+fn bool delimited(i32 d, bool regex, *String b) {
+    b.clear();
+    while true {
+        i32 c = inch();
+        if (c == -1 || c == '\n')
+            return false;
+        if (c == d)
+            return true;
+        if c == '\\' {
+            c = inch();
+            if (c == -1)
+                return false;
+            if (c == 'n' && regex)
+                c = '\n';
+            else if (c != '\n' && (c != d || (!regex && c == '&')))
+                b.push('\\');
+        }
+        b.push(c as u8);
+    }
+}
+
+fn isize regex(Str p) {
+    if (p.n == 0)
+        return -1;
+    isize r, *u8 msg = compile_re(p);
+    if (msg != null)
+        bad("%s", msg);
+    r
+}
+
+fn bool digit(i32 c) return c >= '0' && c <= '9';
+
+fn i64 number() {
+    i64 v = 0;
+    i32 c = inch();
+    while digit(c) {
+        v = v * 10 + (c - '0') as i64;
+        c = inch();
+    }
+    unget(c);
+    v
+}
+
+fn bool addr(*Addr a, *String tmp) {
+    i32 c = inch();
+    if c == '$' {
+        a.kind = '$';
+        return true;
+    }
+    if digit(c) {
+        unget(c);
+        a.kind = 'n';
+        a.line = number();
+        return true;
+    }
+    if c == '/' || c == '\\' {
+        if (c == '\\')
+            c = inch();
+        if (c == -1 || c == '\n' || !delimited(c, true, tmp))
+            bad("unterminated address regex");
+        a.kind = '/';
+        a.re = regex(tmp.view());
+        return true;
+    }
+    unget(c);
+    false
+}
+
+// a label or file name: to the line's end, labels to a blank or ; too
+fn Span name(bool label) {
+    i32 c = nonblank();
+    unget(c);
+    isize at = ci;
+    c = inch();
+    while (c != -1 && c != '\n' && !(label && (c == ';' || blank(c))))
+        c = inch();
+    unget(c);
+    Str s(&script.c()[at], ci - at);
+    span(s)
+}
+
+// the text of a, i or c: GNU's one-line form, or after a backslash and
+// newline lines continued by a backslash; escapes as GNU's
+fn Span read_text() {
+    i32 c = nonblank();
+    if (c == -1)
+        bad("expected \\ after 'a', 'c' or 'i'");
+    String t;
+    if c == '\\' {
+        c = inch();
+        if c == -1 && chunk + 1 < chunks.len() {
+            // a\ ending an -e: the text is the next one's
+            chunk += 1;
+            ci = chunks.at(chunk).at;
+            cend = chunks.at(chunk).end;
+            c = '\n';
+        }
+        if (c == -1)
+            return span(t.view());
+        if (c != '\n')
+            unget(c);
+    } else {
+        unget(c);
+    }
+    c = inch();
+    while c != -1 && c != '\n' {
+        if c == '\\' {
+            c = inch();
+            if (c == -1)
+                break;
+            if (c == 'a')
+                c = 7;
+            else if (c == 'f')
+                c = 12;
+            else if (c == 'n')
+                c = '\n';
+            else if (c == 'r')
+                c = '\r';
+            else if (c == 't')
+                c = '\t';
+            else if (c == 'v')
+                c = 11;
+        }
+        t.push(c as u8);
+        c = inch();
+    }
+    t.push('\n');
+    span(t.view())
+}
+
+// the output of file name s, opened once (truncated)
+fn isize output(Span s) {
+    Str n = text(s);
+    for (isize j = 0; j < outs.len(); j += 1)
+        if (outs.at(j).name.n > 0 && same(outs.at(j).name, s))
+            return j;
+    if (is(n, "/dev/stdout"))
+        return 0;
+    pool.push(0);
+    i64 fd = if (is(n, "/dev/stderr")) 2 else open(&pool.c()[s.at], O_WRONLY | O_CREAT | O_TRUNC,
+        0o666);
+    if fd < 0 {
+        fprintf(2, "sed: couldn't open file %s: %s\n", &pool.c()[s.at], strerror(fd));
+        exit(4);
+    }
+    *Writer w = alloc(sizeof(Writer) as i64) as *Writer;
+    w.fd = fd;
+    Out o = { .w = w, .name = s };
+    outs.push(o);
+    outs.len() - 1
+}
+
+// s's replacement into parts: & and \0 the match, \1 to \9 groups
+fn replacement(*Cmd c, Str r) {
+    c.p0 = parts.len();
+    String lit;
+    isize i = 0;
+    while i <= r.n {
+        isize g = -1;
+        if i < r.n && r.p[i] == '\\' && i + 1 < r.n {
+            u8 e = r.p[i + 1];
+            i += 2;
+            if e >= '0' && e <= '9' {
+                g = (e - '0') as isize;
+            } else {
+                if (e == 'n')
+                    e = '\n';
+                else if (e == 't')
+                    e = '\t';
+                lit.push(e);
+                continue;
+            }
+        } else if i < r.n && r.p[i] == '&' {
+            g = 0;
+            i += 1;
+        } else if i < r.n {
+            lit.push(r.p[i]);
+            i += 1;
+            continue;
+        } else {
+            i += 1;
+        }
+        if lit.len() > 0 {
+            Part p = { .group = -1, .lit = span(lit.view()) };
+            parts.push(p);
+            lit.clear();
+        }
+        if g >= 0 {
+            Part p = { .group = g };
+            parts.push(p);
+        }
+    }
+    c.pn = parts.len();
+}
+
+fn subst(*Cmd c) {
+    String re, rhs;
+    i32 d = inch();
+    if (d == -1 || d == '\n' || d == '\\' || !delimited(d, true, &re) || !delimited(d, false, &rhs))
+        bad("unterminated 's' command");
+    c.nth = 1;
+    bool p, g, n;
+    while true {
+        i32 f = inch();
+        if f == 'g' {
+            if (g)
+                bad("multiple 'g' options to 's' command");
+            g = true;
+        } else if f == 'p' {
+            if (p)
+                bad("multiple 'p' options to 's' command");
+            p = true;
+        } else if digit(f) {
+            if (n)
+                bad("multiple number options to 's' command");
+            unget(f);
+            c.nth = number();
+            if (c.nth == 0)
+                bad("number option to 's' command may not be zero");
+            n = true;
+        } else if f == 'w' {
+            Span n = name(false);
+            if (n.n == 0)
+                bad("missing filename in r/R/w/W commands");
+            c.arg = output(n);
+            break;
+        } else if f == '}' || f == '#' {
+            unget(f);
+            break;
+        } else if f == -1 || f == '\n' || f == ';' {
+            break;
+        } else if !blank(f) {
+            bad("unknown option to 's'");
+        }
+    }
+    c.global = g;
+    c.print = p;
+    c.re = regex(re.view());
+    replacement(c, rhs.view());
+    isize groups = if (c.re < 0) 9 else res.at(c.re).groups;
+    for (isize j = c.p0; j < c.pn; j += 1)
+        if (parts.at(j).group > groups)
+            bad("invalid reference \\%d on 's' command's RHS", parts.at(j).group);
+}
+
+// y's strings, \\ a backslash and \n a newline, into a map of 256 bytes
+fn translit(*Cmd c) {
+    String a, b;
+    i32 d = inch();
+    if (d == -1 || d == '\n' || d == '\\' || !delimited(d, false, &a) || !delimited(d, false, &b))
+        bad("unterminated 'y' command");
+    [256]u8 map;
+    for (isize j = 0; j < 256; j += 1)
+        map[j] = j as u8;
+    Str x = a.view(), y = b.view();
+    isize i = 0, j = 0;
+    while i < x.n && j < y.n {
+        u8 f, t;
+        f, i = unescape(x, i);
+        t, j = unescape(y, j);
+        map[f as isize] = t;
+    }
+    if (i < x.n || j < y.n)
+        bad("'y' command strings have different lengths");
+    end_cmd();
+    Str m(&map[0], 256);
+    c.txt = span(m);
+}
+
+fn u8, isize unescape(Str s, isize i) {
+    if s.p[i] == '\\' && i + 1 < s.n {
+        u8 e = s.p[i + 1];
+        if (e == '\\')
+            return '\\', i + 2;
+        if (e == 'n')
+            return '\n', i + 2;
+    }
+    return s.p[i], i + 1;
+}
+
+// a label of the script: its name and command
+struct Label {
+    Span name;
+    isize at;
+}
+
+fn compile_script() {
+    Vec<isize> blocks;
+    Vec<Label> labels;
+    String tmp;
+    for (chunk = 0; chunk < chunks.len(); chunk += 1) {
+        ci = chunks.at(chunk).at;
+        cend = chunks.at(chunk).end;
+        while true {
+            i32 c = inch();
+            while (c == ' ' || c == '\t' || c == '\n' || c == ';')
+                c = inch();
+            if (c == -1)
+                break;
+            unget(c);
+            Cmd cmd = { .arg = -1 };
+            if addr(&cmd.a1, &tmp) {
+                c = nonblank();
+                if c == ',' {
+                    c = nonblank();
+                    unget(c);
+                    if !addr(&cmd.a2, &tmp) {
+                        inch();
+                        bad("unexpected ','");
+                    }
+                } else {
+                    unget(c);
+                }
+            }
+            c = nonblank();
+            if c == '!' {
+                cmd.neg = true;
+                c = nonblank();
+                if (c == '!')
+                    bad("multiple '!'s");
+            }
+            if (c == -1 || c == '\n' || c == ';')
+                bad("missing command");
+            if (cmd.a1.kind == 'n' && cmd.a1.line == 0)
+                bad("invalid usage of line address 0");
+            bool one = cmd.a2.kind == 0, none = cmd.a1.kind == 0;
+            cmd.op = c as u8;
+            switch c {
+            case '#':
+                if (!none)
+                    bad("comments don't accept any addresses");
+                // #n on the script's first line is -n
+                if (ci == 1 && chunk == 0 && ci < cend && script.c()[ci] == 'n' &&
+                        (ci + 1 == cend || script.c()[ci + 1] == '\n'))
+                    quiet = true;
+                while (c != -1 && c != '\n')
+                    c = inch();
+                continue;
+            case '{':
+                blocks.push(cmds.len());
+            case '}':
+                if (!none || blocks.len() == 0)
+                    bad("unexpected '}'");
+                cmds.at(*blocks.at(blocks.len() - 1)).arg = cmds.len();
+                blocks.truncate(blocks.len() - 1);
+                end_cmd();
+            case ':':
+                if (!none)
+                    bad(": doesn't want any addresses");
+                cmd.txt = name(true);
+                if (cmd.txt.n == 0)
+                    bad("\":\" lacks a label");
+                Label l = { .name = cmd.txt, .at = cmds.len() };
+                labels.push(l);
+                end_cmd();
+            case 'a', 'i', 'c':
+                cmd.txt = read_text();
+            case '=', 'd', 'D', 'g', 'G', 'h', 'H', 'l', 'n', 'N', 'p', 'P', 'x':
+                end_cmd();
+            case 'q':
+                if (!one)
+                    bad("command only uses one address");
+                c = nonblank();
+                unget(c);
+                cmd.nth = number();
+                end_cmd();
+            case 'r':
+                cmd.txt = name(false);
+                if (cmd.txt.n == 0)
+                    bad("missing filename in r/R/w/W commands");
+            case 'w':
+                Span f = name(false);
+                if (f.n == 0)
+                    bad("missing filename in r/R/w/W commands");
+                cmd.arg = output(f);
+            case 'b', 't':
+                cmd.txt = name(true);
+                end_cmd();
+            case 's':
+                subst(&cmd);
+            case 'y':
+                translit(&cmd);
+            default:
+                bad("unknown command: '%c'", c);
+            }
+            cmds.push(cmd);
+        }
+    }
+    if blocks.len() > 0 {
+        chunk = 0;
+        ci = chunks.at(0).at;
+        bad("unmatched '{'");
+    }
+    // the jumps' targets: the label's command, or the end
+    for (isize j = 0; j < cmds.len(); j += 1) {
+        *Cmd c = cmds.at(j);
+        if (c.op != 'b' && c.op != 't')
+            continue;
+        c.arg = cmds.len();
+        if (c.txt.n == 0)
+            continue;
+        isize k = 0;
+        while (k < labels.len() && !same(labels.at(k).name, c.txt))
+            k += 1;
+        if k == labels.len() {
+            fprintf(2, "sed: can't find label for jump to '%.*s'\n", c.txt.n, &pool.c()[c.txt.at]);
+            exit(4);
+        }
+        c.arg = labels.at(k).at;
+    }
+}
+
+// --- the input ---
+
+*Vec<*u8> files;
+*Reader rd;
+isize fi, rfile, cur_file;
+bool reading, separate, has_la, la_nl, chomped;
+*String la;  // the line after the current one, without its newline
+isize la_file;
+i64 lineno;
+i32 status;
+
+// the next line into la, through the files in turn
+fn fill() {
+    has_la = false;
+    while true {
+        if !reading {
+            if (fi >= files.len())
+                return;
+            *u8 name = *files.at(fi);
+            fi += 1;
+            i64 fd = if (name[0] == '-' && name[1] == 0) 0 else open(name, O_RDONLY, 0);
+            if fd < 0 {
+                fprintf(2, "sed: can't read %s: %s\n", name, strerror(fd));
+                status = 2;
+                continue;
+            }
+            rd.reset(fd);
+            reading = true;
+            rfile = fi - 1;
+        }
+        Str l;
+        if rd.line('\n', &l) {
+            la_nl = l.n > 0 && l.p[l.n - 1] == '\n';
+            if (la_nl)
+                l.n -= 1;
+            la.assign(l);
+            has_la = true;
+            la_file = rfile;
+            return;
+        }
+        if rd.err != 0 {
+            fprintf(2, "sed: read error on %s: %s\n", *files.at(rfile), strerror(rd.err));
+            status = 2;
+        }
+        if (rd.fd != 0)
+            close(rd.fd);
+        reading = false;
+    }
+}
+
+bool tflag;
+
+// the next line into the pattern space (or appended); false at the end
+fn bool next_line(*String ps, bool append) {
+    if (!has_la)
+        return false;
+    if separate && la_file != cur_file {
+        lineno = 0;
+        for (isize j = 0; j < cmds.len(); j += 1)
+            cmds.at(j).active = false;
+    }
+    if append {
+        ps.push('\n');
+        ps.append(la.view());
+    } else {
+        ps.swap(la);
+    }
+    chomped = la_nl;
+    cur_file = la_file;
+    lineno += 1;
+    tflag = false;
+    fill();
+    true
+}
+
+fn bool last() return !has_la || (separate && la_file != cur_file);
+
+// --- the execution ---
+
+*String ps, hold, sb;
+
+struct App {
+    Span t;
+    bool file;
+}
+
+*Vec<App> apps;
+isize last_re = -1;
+
+fn emit(*Out o, Str s, bool nl) {
+    if o.missing {
+        o.w.byte('\n');
+        o.missing = false;
+    }
+    o.w.put(s);
+    if (nl)
+        o.w.byte('\n');
+    else
+        o.missing = true;
+    // standard error unbuffered, as C's stderr
+    if (o.w.fd == 2)
+        o.w.flush();
+}
+
+fn *Re regex_of(isize r) {
+    if (r >= 0)
+        last_re = r;
+    if last_re < 0 {
+        fprintf(2, "sed: -e expression #1, char 0: no previous regular expression\n");
+        exit(1);
+    }
+    res.at(last_re)
+}
+
+fn bool match1(*Addr a) {
+    if (a.kind == 'n')
+        return lineno == a.line;
+    if (a.kind == '$')
+        return last();
+    search(regex_of(a.re), ps.view(), 0, false)
+}
+
+// whether c's addresses select the line (before !), as GNU's ranges
+fn bool selected(*Cmd c) {
+    if (c.a1.kind == 0)
+        return true;
+    if (c.a2.kind == 0)
+        return match1(&c.a1);
+    if c.active {
+        if c.a2.kind == 'n' {
+            if (lineno >= c.a2.line)
+                c.active = false;
+            return lineno <= c.a2.line || match1(&c.a1);
+        }
+        if (match1(&c.a2))
+            c.active = false;
+        return true;
+    }
+    if (!match1(&c.a1))
+        return false;
+    c.active = c.a2.kind != 'n' || lineno < c.a2.line;
+    true
+}
+
+fn flush_apps() {
+    *Out o = outs.at(0);
+    for (isize j = 0; j < apps.len(); j += 1) {
+        *App a = apps.at(j);
+        if !a.file {
+            emit(o, text(a.t), false);
+            o.missing = false;
+            continue;
+        }
+        i64 fd = open(&pool.c()[a.t.at], O_RDONLY, 0);
+        if (fd < 0)
+            continue;
+        if o.missing {
+            o.w.byte('\n');
+            o.missing = false;
+        }
+        [4096]u8 buf;
+        i64 k = read(fd, &buf[0], 4096);
+        while k > 0 {
+            o.w.bytes(&buf[0], k as isize);
+            k = read(fd, &buf[0], 4096);
+        }
+        close(fd);
+    }
+    apps.truncate(0);
+}
+
+// the pattern space as l shows it: escapes, octal, lines folded at 70
+fn list(*Out o) {
+    sb.clear();
+    isize w = 0;
+    Str s = ps.view();
+    for (isize j = 0; j < s.n; j += 1) {
+        u8 c = s.p[j];
+        [4]u8 e;
+        isize k = 2;
+        e[0] = '\\';
+        e[1] = c;
+        switch c {
+        case 7:
+            e[1] = 'a';
+        case 8:
+            e[1] = 'b';
+        case 9:
+            e[1] = 't';
+        case 10:
+            e[1] = 'n';
+        case 11:
+            e[1] = 'v';
+        case 12:
+            e[1] = 'f';
+        case 13:
+            e[1] = 'r';
+        case '\\':
+        default:
+            if c >= 32 && c < 127 {
+                e[0] = c;
+                k = 1;
+            } else {
+                e[1] = '0' + (c >> 6);
+                e[2] = '0' + ((c >> 3) & 7);
+                e[3] = '0' + (c & 7);
+                k = 4;
+            }
+        }
+        if w + k > 69 {
+            sb.append_c("\\\n");
+            w = 0;
+        }
+        sb.append_bytes(&e[0], k);
+        w += k;
+    }
+    sb.push('$');
+    emit(o, sb.view(), true);
+}
+
+// s: the matches from the nth (all from it with g) replaced; an empty
+// match right after the previous match is none (GNU)
+fn bool substitute(*Cmd c) {
+    *Re r = regex_of(c.re);
+    Str t = ps.view();
+    sb.clear();
+    isize pos = 0, copied = 0, prev = -1;
+    i64 count = 0;
+    bool did = false;
+    while pos <= t.n && search(r, t, pos, true) {
+        isize s = *best.at(0), e = *best.at(1);
+        if s == e && s == prev {
+            pos = s + 1;
+            continue;
+        }
+        count += 1;
+        if count >= c.nth {
+            sb.append(t.slice(copied, s));
+            for (isize j = c.p0; j < c.pn; j += 1) {
+                *Part p = parts.at(j);
+                if (p.group < 0)
+                    sb.append(text(p.lit));
+                else if (p.group <= r.groups && *best.at(2 * p.group) >= 0)
+                    sb.append(t.slice(*best.at(2 * p.group), *best.at(2 * p.group + 1)));
+            }
+            copied = e;
+            did = true;
+            if (!c.global)
+                break;
+        }
+        prev = e;
+        pos = if (e == s) e + 1 else e;
+    }
+    if (!did)
+        return false;
+    sb.append(t.from(copied));
+    ps.swap(sb);
+    true
+}
+
+// how a cycle ends: on to the next, d (no output), D (again without
+// reading unless the pattern space is empty), q
+enum Flow { End, Delete, Again, Quit }
+
+fn Flow, i64 execute() {
+    *Out o = outs.at(0);
+    isize pc = 0;
+    while pc < cmds.len() {
+        *Cmd c = cmds.at(pc);
+        pc += 1;
+        if selected(c) == c.neg {
+            if (c.op == '{')
+                pc = c.arg + 1;
+            continue;
+        }
+        switch c.op {
+        case '=':
+            sb.clear();
+            sb.append_i64(lineno);
+            emit(o, sb.view(), true);
+            o.missing = false;
+        case 'a':
+            App a = { .t = c.txt };
+            apps.push(a);
+        case 'r':
+            pool.push(0);
+            App a = { .t = c.txt, .file = true };
+            apps.push(a);
+        case 'b':
+            pc = c.arg;
+        case 'c':
+            if c.a2.kind == 0 || !c.active {
+                emit(o, text(c.txt), false);
+                o.missing = false;
+            }
+            return Flow.Delete, 0;
+        case 'd':
+            return Flow.Delete, 0;
+        case 'D':
+            Str v = ps.view();
+            isize nl = v.find_byte('\n', 0);
+            if (nl < 0)
+                return Flow.Delete, 0;
+            ps.erase(0, nl + 1);
+            return Flow.Again, 0;
+        case 'g':
+            ps.assign(hold.view());
+        case 'G':
+            ps.push('\n');
+            ps.append(hold.view());
+        case 'h':
+            hold.assign(ps.view());
+        case 'H':
+            hold.push('\n');
+            hold.append(ps.view());
+        case 'i':
+            emit(o, text(c.txt), false);
+            o.missing = false;
+        case 'l':
+            list(o);
+        case 'n':
+            if (!has_la)
+                return Flow.Quit, 0;
+            if (!quiet)
+                emit(o, ps.view(), chomped);
+            flush_apps();
+            next_line(ps, false);
+        case 'N':
+            if (!has_la)
+                return Flow.Quit, 0;
+            flush_apps();
+            next_line(ps, true);
+        case 'p':
+            emit(o, ps.view(), chomped);
+        case 'P':
+            Str s = ps.view();
+            isize nl = s.find_byte('\n', 0);
+            if (nl >= 0)
+                emit(o, s.slice(0, nl), true);
+            else
+                emit(o, s, chomped);
+        case 'q':
+            return Flow.Quit, c.nth;
+        case 's':
+            if substitute(c) {
+                tflag = true;
+                if (c.print)
+                    emit(o, ps.view(), chomped);
+                if (c.arg >= 0)
+                    emit(outs.at(c.arg), ps.view(), chomped);
+            }
+        case 't':
+            if tflag {
+                tflag = false;
+                pc = c.arg;
+            }
+        case 'w':
+            emit(outs.at(c.arg), ps.view(), chomped);
+        case 'x':
+            ps.swap(hold);
+        case 'y':
+            *u8 map = &pool.c()[c.txt.at];
+            *u8 p = ps.c();
+            isize n = ps.len();
+            for (isize j = 0; j < n; j += 1)
+                p[j] = map[p[j] as isize];
+        default:
+        }
+    }
+    return Flow.End, 0;
+}
+
+fn i64 run() {
+    bool again = false;
+    while true {
+        if (!again && !next_line(ps, false))
+            return 0;
+        again = false;
+        Flow f, i64 code = execute();
+        if (f != Flow.Delete && f != Flow.Again && !quiet)
+            emit(outs.at(0), ps.view(), chomped);
+        flush_apps();
+        if (f == Flow.Quit)
+            return code;
+        again = f == Flow.Again;
+    }
+    0
+}
+
+// a script piece: an -e expression's text or an -f file's
+struct Source {
+    *u8 p;
+    bool file;
+}
+
+fn bool before(*Source a, *Source b) return (a.p as usize) < (b.p as usize);
+
+fn add_chunk(Str s, isize expr, *u8 file) {
+    Chunk k = { .at = script.len(), .expr = expr, .file = file };
+    script.append(s);
+    k.end = script.len();
+    chunks.push(k);
+}
+
+// the program's growing data (globals point to it: globals with
+// destructors are not supported yet)
+struct Store {
+    Vec<Node> nodes;
+    Vec<Set> sets;
+    Vec<Re> res;
+    Vec<u8> lits;
+    Vec<isize> caps, best, cnt, from;
+    Vec<Cmd> cmds;
+    Vec<Part> parts;
+    Vec<Out> outs;
+    Vec<Chunk> chunks;
+    Vec<*u8> files;
+    Vec<App> apps;
+    String pool, script, la, ps, hold, sb;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Store d;
+    nodes = &d.nodes;
+    sets = &d.sets;
+    res = &d.res;
+    lits = &d.lits;
+    caps = &d.caps;
+    best = &d.best;
+    cnt = &d.cnt;
+    from = &d.from;
+    cmds = &d.cmds;
+    parts = &d.parts;
+    outs = &d.outs;
+    chunks = &d.chunks;
+    files = &d.files;
+    apps = &d.apps;
+    pool = &d.pool;
+    script = &d.script;
+    la = &d.la;
+    ps = &d.ps;
+    hold = &d.hold;
+    sb = &d.sb;
+    Vec<*u8> exprs, sfiles;
+    Args a("sed", "[OPTION]... {script-only-if-no-other-script} [input-file]...",
+        "Edit the input files (standard input when none or -) by the script,\nto standard output.");
+    a.epilog = "If no -e or -f is given, the first operand is the script.";
+    opt(&a, 'n', "quiet", &quiet, "suppress automatic printing of pattern space");
+    opt(&a, 0, "silent", &quiet, "the same as --quiet");
+    opt(&a, 'e', "expression=script", &exprs, "add the script to the commands to be executed");
+    opt(&a, 'f', "file=script-file", &sfiles,
+        "add the contents of script-file to the commands to be executed");
+    opt(&a, 's', "separate", &separate,
+        "consider files as separate rather than as a single\n  continuous long stream");
+    a.parse(argc, argv);
+
+    // -e and -f in the order given: their arguments' strings lie in argv's order
+    Vec<Source> src;
+    for (isize j = 0; j < exprs.len(); j += 1) {
+        Source s = { .p = *exprs.at(j) };
+        src.push(s);
+    }
+    for (isize j = 0; j < sfiles.len(); j += 1) {
+        Source s = { .p = *sfiles.at(j), .file = true };
+        src.push(s);
+    }
+    sort(src.data(), src.len(), before);
+    isize first = 0;
+    if src.len() == 0 {
+        if (a.operands == 0)
+            usage_error("no script specified");
+        Source s = { .p = a.operand(0) };
+        src.push(s);
+        first = 1;
+    }
+
+    isize expr = 0;
+    for (isize j = 0; j < src.len(); j += 1) {
+        *Source s = src.at(j);
+        if !s.file {
+            expr += 1;
+            Str e(s.p);
+            add_chunk(e, expr, null);
+            continue;
+        }
+        i64 fd = open(s.p, O_RDONLY, 0);
+        if fd < 0 {
+            fprintf(2, "sed: couldn't open file %s: %s\n", s.p, strerror(fd));
+            return 1;
+        }
+        Reader r(fd);
+        String t;
+        Str l;
+        while (r.line('\n', &l))
+            t.append(l);
+        close(fd);
+        add_chunk(t.view(), 0, s.p);
+    }
+
+    Writer w(1);
+    Out so = { .w = &w };
+    outs.push(so);
+    compile_script();
+    nd = nodes.data();
+    st = sets.data();
+    for (isize g = 0; g < 2 * maxgroups + 2; g += 1) {
+        caps.push(-1);
+        best.push(-1);
+    }
+    for (isize j = 0; j < nloops; j += 1) {
+        cnt.push(0);
+        from.push(0);
+    }
+    if (lits.len() == 0)
+        lits.push(0);
+    // the literals stay where they are now: each pattern's finder
+    for (isize j = 0; j < res.len(); j += 1) {
+        Str lit(lits.at(res.at(j).lit), res.at(j).nlit);
+        res.at(j).fd = finder(lit);
+    }
+
+    for (isize j = first; j < a.operands; j += 1)
+        files.push(a.operand(j));
+    if (files.len() == 0)
+        files.push("-");
+    Reader r(0);
+    rd = &r;
+    cur_file = -1;
+    fill();
+    cur_file = la_file;
+    i64 code = run();
+    for (isize j = 0; j < outs.len(); j += 1) {
+        outs.at(j).w.flush();
+        if outs.at(j).w.err != 0 {
+            fprintf(2, "sed: couldn't flush %s: %s\n", if (j ==
+                0) "stdout" else &pool.c()[outs.at(j).name.at], strerror(outs.at(j).w.err));
+            return 4;
+        }
+    }
+    if (code != 0)
+        return code as isize;
+    status as isize
+}

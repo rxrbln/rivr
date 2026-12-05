@@ -155,6 +155,36 @@ enum Op : u16 {
   VRLH,
   VRLW,
   VRLD,
+  VMRGHB,
+  VMRGHH,
+  VMRGHW,
+  VMRGLB,
+  VMRGLH,
+  VMRGLW,
+  VPKUHUM,
+  VPKUWUM,
+  VPKUDUM,
+  VMULOUH,
+  // lane compares, aux 1 the record form (CR6: bit 0 all lanes true, bit 2 none)
+  VCMPEQUB,
+  VCMPEQUH,
+  VCMPEQUW,
+  VCMPEQUD,
+  VCMPGTSB,
+  VCMPGTSH,
+  VCMPGTSW,
+  VCMPGTSD,
+  VCMPGTUB,
+  VCMPGTUH,
+  VCMPGTUW,
+  VCMPGTUD,
+  VBPERMQ,
+  VUPKHSB,
+  VUPKHSH,
+  VUPKHSW,
+  VUPKLSB,
+  VUPKLSH,
+  VUPKLSW,  // d, b
   VSPLTISB,
   VSPLTISH,
   VSPLTISW,  // d, imm
@@ -183,12 +213,15 @@ enum Op : u16 {
   XXPERMDI,  // d, b, imm / d, a, b, imm = dm
   MTVSRWZ,   // vector d from general a, the word in element 1
   LVX,
-  STVX,  // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+  STVX,    // AltiVec, 16-byte aligned: like LXVW4X / STXVW4X
+  STVEWX,  // base, val [, index]: the word element of the address
   VADDFP,
   VSUBFP,     // d, a, b (AltiVec f32)
   VMADDFP,    // d, a, c, b: a * c + b
   VMLADDUHM,  // d, a, b, c: a * b + c in 16-bit lanes
+  VMSUMUHM,   // d, a, b, c: the words of c plus their halves' products of a and b
   VPERM,      // d, a, b, c: the bytes of a:b that c's bytes select
+  VSEL,       // d, a, b, c: b where c is set, else a
   LVSL,
   LVSR,  // d, b: the permute controls of address b
   // 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
@@ -221,6 +254,9 @@ enum CrBit : u8 { CR_LT = 0,
                   CR_GT = 1,
                   CR_EQ = 2,
                   CR_SO = 3 };
+// a condition's bit in cr0, or with CR_6 in cr6 (the vector compares' record)
+const u32 CR_6 = 0x80;
+inline u32 crBit(u32 imm) { return (imm & 3) + (imm & CR_6 ? 24 : 0); }
 const u32 LR_DWARF = 65;  // link register column
 // aux of a load or store: the update form (lwzu, stfdu): rA += d, the access at rA
 const u32 AUX_UPD = 1u << 30;
@@ -323,7 +359,8 @@ struct PPC : Target {
   // 64-bit addresses are TOC-relative
   bool writesRA(const MInst& m) override { return w32 && (m.op == P_LAB || (pic && (m.op == P_LA || m.op == P_LAF))); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS || (m.op == P_LA && !w32)) && m.nd == 1 && m.nu == 0; }
-  // li sequences, addresses, float constants (aux 1: a load from the pool)
+  // li sequences, addresses, float constants (aux 1: a load from the pool),
+  // vector splats of immediates
   bool invariant(const MInst& m) override {
     switch (m.op) {
     case LI:
@@ -333,7 +370,10 @@ struct PPC : Target {
     case SLDI:
     case P_LA:
     case P_LAF:
-    case MTVSRD: return true;
+    case MTVSRD:
+    case VSPLTISB:
+    case VSPLTISH:
+    case VSPLTISW: return true;
     case ADDI: return m.flags & MF_FRAME;
     case LFS:
     case LFD: return m.aux == 1;

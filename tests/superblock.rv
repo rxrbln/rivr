@@ -2,6 +2,7 @@
 // updated there only under a predicate (if-converted), pointers advanced
 // by post-increment accesses, values live across calls and side exits,
 // loads behind null tests that may move above them (ld.sa)
+// modes: cpu
 struct Node {
     i64 v;
     *Node next;

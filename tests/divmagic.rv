@@ -3,6 +3,7 @@
 // above the dividend's range) against the division by the same value at run
 // time, which is in turn checked against 64-bit division; dividends at the
 // edges (0, 1, 2^31 - 1, 2^31, 2^32 - 1, signed minimum, -1) and pseudo-random
+// modes: soft cpu
 volatile u32 vu;
 volatile i32 vs;
 volatile u64 vq;
@@ -100,7 +101,7 @@ fn main() {
     u32 bad = 0;
     u32 x = 12345;
     for (isize k = 0; k < 16 + 2000; k += 1) {
-        u32 a = if k < 16 { edges[k] } else x;
+        u32 a = if (k < 16) edges[k] else x;
         x = x * 1664525 + 1013904223;
         bad += checkU(a, &h);
         bad += checkS(a as i32, &h);

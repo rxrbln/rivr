@@ -5,6 +5,7 @@
 // and its body; destruction the other way round. Virtual member functions
 // dispatch through a pointer by the object's struct, a member function of
 // the same name overrides; Base.f() in a derived one calls the base's
+// modes: base pic obj jit
 i64 trail = 0;
 
 fn note(i64 d) {

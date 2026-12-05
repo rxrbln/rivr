@@ -4,6 +4,7 @@
 // search on pseudo-random text, replace, insert and erase at the edges
 // and with views of the string itself, and the 0 after the bytes after
 // every change
+// modes: base pic obj jit
 i64 bad = 0;
 
 fn show(Str v) {
@@ -130,10 +131,10 @@ fn compare() {
     printf("%d\n", e.cmp(e) as i64);
     printf("%d\n", e.cmp(ab) as i64);
     printf("%d\n", hi.cmp(abc) as i64);
-    num(if abc.eq(abc) && !abc.eq(abd) && !abc.eq(ab) && e.eq(e) { 1 } else 0);
-    num(if abc.starts_with(ab) && !ab.starts_with(abc) && abc.starts_with(e) { 1 } else 0);
+    num(if (abc.eq(abc) && !abc.eq(abd) && !abc.eq(ab) && e.eq(e)) 1 else 0);
+    num(if (abc.starts_with(ab) && !ab.starts_with(abc) && abc.starts_with(e)) 1 else 0);
     Str bc("bc");
-    num(if abc.ends_with(bc) && !abd.ends_with(bc) && e.ends_with(e) { 1 } else 0);
+    num(if (abc.ends_with(bc) && !abd.ends_with(bc) && e.ends_with(e)) 1 else 0);
     // FNV-1a's published values
     printf("%u", e.hash());
     putc('\n');
@@ -197,7 +198,7 @@ fn finds() {
         isize from = r.top(6) as isize;
         Str tail = hv.from(from);
         isize f = naive(tail, nv, false);
-        if (hv.find(nv, from) != (if f < 0 { -1 } else f + min(from, hn)))
+        if (hv.find(nv, from) != (if (f < 0) -1 else f + min(from, hn)))
             wrong += 1;
     }
     num(wrong);
