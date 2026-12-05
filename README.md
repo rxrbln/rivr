@@ -354,11 +354,14 @@ Working end to end on all targets:
   (the base, i), one more with 24 registers or more. A group left in the
   index form with several addresses shares one `b + m * i`, the accesses
   at displacements. AArch64 `rgba_gray` 17 to 11 instructions per pixel
-  (clang's), RISC-V `rgb_ycbcr` 38 to 33, e6500 `daxpy` unrolled 26 to 19
-  (gcc's); all innermost loops of the kernel suites, x86-64 4613 to 4558,
-  AArch64 4309 to 4217, RISC-V 4982 to 4824, e6500 4025 to 3893, MIPS64
-  5308 to 5140, 32-bit ARM 5322 to 5144, SH-4 7152 to 7011, m68k 7494 to
-  7360, i386 8070 to 8005.
+  (clang's), RISC-V `rgb_ycbcr` 38 to 32, e6500 `daxpy` unrolled 26 to 19
+  (gcc's); all innermost loops of the kernel suites (`-O2`, scalar, with
+  the update forms and the test replacement below), x86-64 4609 to 4554,
+  AArch64 4183 to 4088, RISC-V 4980 to 4821, e6500 3863 to 3730, MIPS64
+  5307 to 5137, SPARC64 5270 to 5175, 32-bit ARM 5322 to 5142, SH-4 7152
+  to 7011, m68k 7494 to 7355, i386 8070 to 8005; the test programs'
+  `.text` -0.7% (RISC-V, AArch64) to -0.02% (i386), 32-bit PowerPC +0.24%
+  (pointer biases and test bounds before the loops).
 - Linear function test replacement (Cocke and Kennedy, "An algorithm for
   reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
   `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
@@ -369,8 +372,10 @@ Working end to end on all targets:
   q's step y, the counter dead: RISC-V `p_copy32` `bne a1, t3` without the
   counter, MIPS64 8 to 5 instructions (gcc's). Exact for k = 0; for k > 0
   an access at q on every iteration keeps its values in one object (fewer
-  than 2^(w-k) steps, as LLVM's inbounds). Word compares only (a 32-bit
-  compare of a wider counter wraps where the word does not).
+  than 2^(w-k) steps, as LLVM's inbounds). A 32-bit compare (C's `int`)
+  only of i0 and n extended from 32 bits as it compares (the counter runs
+  between them, so the word compare is the same; SPARC64 `sparse_matmult`
+  11 to 10).
 - Induction steps after the old value's last use (`placeSteps`), so the
   value and its successor are not live at once (a copy on the back edge):
   the step `x = p + c` moves past the last use of p in its block (uses
