@@ -3,10 +3,13 @@
 // i32 values compared at 32 bits (CoreMark's matrix_sum): the sum's sign
 // extension before its compare goes, the compare of the u32 counter needs
 // no zero extension of the bound; the result's extension stays (in clip
-// and its copy in main, the count a global so the loop stays)
+// and its copy in main, the count a global so the loop stays); a branch on
+// a constant compared with a value tests the value (the loop guards `0 < n`
+// as `!(n <= 0)`)
 // ir-count: 2 sext32
 // ir-count: 4 lts32
-// ir-count: 4 ltu32
+// ir-count: 2 ltu32
+// ir-count: 2 leu32
 fn i32 clip(*i32 c, u32 n, i32 lim) {
     i32 t = 0;
     i32 r = 0;

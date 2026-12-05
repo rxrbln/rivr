@@ -4148,35 +4148,8 @@ struct Opt {
   // Debug markers of it that the new place does not dominate are dropped.
   void sinkFromLoops() {
     dominators();
-    u32 nb = f->blocks.n;
     Vec<u32> depth;
-    depth.resize(nb);
-    depth.fill(0);
-    Vec<u8> in;
-    in.resize(nb);
-    Vec<Block*> work;
-    for (Block* h : rpo) {
-      in.fill(0);
-      in[h->id] = 1;
-      for (Block* p : h->preds)
-        if (order[p->id] >= 0 && dominates(h, p) && !in[p->id]) {
-          in[p->id] = 1;
-          work.push(p);
-        }
-      if (!work.n)
-        continue;
-      while (work.n) {
-        Block* x = work.back();
-        work.pop();
-        for (Block* p : x->preds)
-          if (order[p->id] >= 0 && !in[p->id]) {
-            in[p->id] = 1;
-            work.push(p);
-          }
-      }
-      for (u32 k = 0; k < nb; k++)
-        depth[k] += in[k];
-    }
+    loopDepth(depth);
     auto lca = [&](Block* a, Block* b) {
       while (a != b) {
         while (order[a->id] > order[b->id])
@@ -4226,6 +4199,112 @@ struct Opt {
         changed = true;
       }
     }
+  }
+  // by block id: the number of natural loops the block is in (after dominators())
+  void loopDepth(Vec<u32>& depth) {
+    u32 nb = f->blocks.n;
+    depth.resize(nb);
+    depth.fill(0);
+    Vec<u8> in;
+    in.resize(nb);
+    Vec<Block*> work;
+    for (Block* h : rpo) {
+      in.fill(0);
+      in[h->id] = 1;
+      for (Block* p : h->preds)
+        if (order[p->id] >= 0 && dominates(h, p) && !in[p->id]) {
+          in[p->id] = 1;
+          work.push(p);
+        }
+      if (!work.n)
+        continue;
+      while (work.n) {
+        Block* x = work.back();
+        work.pop();
+        for (Block* p : x->preds)
+          if (order[p->id] >= 0 && !in[p->id]) {
+            in[p->id] = 1;
+            work.push(p);
+          }
+      }
+      for (u32 k = 0; k < nb; k++)
+        depth[k] += in[k];
+    }
+  }
+
+  // A compare only branches and selects use, some in other blocks, is
+  // computed again right before each block's tests, so the backends branch and select on
+  // the compare itself (LLVM's CodeGenPrepare, sinkCmpExpression); a loop's
+  // test of a value from outside it stays a test of a register. A branch on
+  // a constant compared with a value tests the value: c < x as !(x <= c).
+  void sinkCompares() {
+    bool sel = M.features & FT_SELECT;
+    dominators();
+    Vec<u32> depth;
+    loopDepth(depth);
+    auto test = [&](Inst* u, Inst* c) {
+      return u->op == Op::CondBr || (sel && u->op == Op::Select && u->args[0] == c && u->args[1] != c && u->args[2] != c);
+    };
+    Vec<Inst*> cmps, tests;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && (isCmp(i->op) || isFCmp(i->op)) && !isVecTy(i->ty))
+          cmps.push(i);
+    for (Inst* c : cmps) {
+      // a 0/1 value that stays: its register tests are no longer than compares
+      bool value = false;
+      for (Inst* u : c->users)
+        value |= u->op != Op::DbgValue && (!test(u, c) || depth[u->bb->id] > depth[c->bb->id]);
+      while (!value) {
+        tests.clear();
+        for (Inst* u : c->users)
+          if (u->op != Op::DbgValue && u->bb != c->bb)
+            tests.push(u);
+        if (!tests.n)
+          break;
+        // a copy for the first one's block, before its first test there
+        Block* b = tests[0]->bb;
+        u32 at = b->insts.n;
+        for (Inst* u : tests)
+          if (u->bb == b && indexOf(b, u) < at)
+            at = indexOf(b, u);
+        Inst* d = insertAt(b, at, c->op, c->ty, c->loc);
+        d->imm = c->imm;
+        d->size = c->size;
+        d->sign = c->sign;
+        for (Inst* a : c->args)
+          addArg(d, a);
+        for (Inst* u : tests)
+          if (u->bb == b)
+            setArg(u, 0, d);
+      }
+    }
+    for (Block* b : f->blocks)
+      for (Inst* c : b->insts) {
+        if (c->dead || !isCmp(c->op) || !isC(c->args[0]) || isC(c->args[1]))
+          continue;
+        bool only = true;
+        for (Inst* u : c->users)
+          only &= u->op == Op::DbgValue || u->op == Op::CondBr;
+        if (only && (c->op == Op::Eq || c->op == Op::Ne))
+          std::swap(c->args[0], c->args[1]);
+        if (!only || c->op == Op::Eq || c->op == Op::Ne || !invert(c))
+          continue;
+        // its debug markers say the variable is unavailable
+        for (u32 k = c->users.n; k-- > 0;) {
+          Inst* u = c->users[k];
+          if (u->op == Op::DbgValue) {
+            for (Inst* a : u->args)
+              removeUser(a, u);
+            u->args.clear();
+          }
+        }
+        for (Inst* u : c->users)
+          if (u->op == Op::CondBr) {
+            std::swap(u->tgt[0], u->tgt[1]);
+            u->aux = u->aux ? 1002 - u->aux : 0;
+          }
+      }
   }
 
   // every natural loop gets a preheader (LLVM's LoopSimplify): one block
@@ -5921,6 +6000,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
   o.preheaders();
   colorSlots(f);
   o.layout();
+  o.sinkCompares();
 }
 
 void optimize(IRModule& m, IRFunc* f, u32 level) {
