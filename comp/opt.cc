@@ -883,6 +883,19 @@ struct Opt {
         u32 kf = 0;
         while (F->preds[kf] != last)
           kf++;
+        // constants of the chain that value numbering shares with other blocks move to A
+        for (u32 k = 0; k < n; k++)
+          for (u32 j = chain[k]->insts.n; j-- > 0;) {
+            Inst* i = chain[k]->insts[j];
+            bool out = false;
+            for (Inst* u : i->users)
+              out |= !i->dead && isC(i) && u->op != Op::DbgValue && u->bb != chain[k];
+            if (!out)
+              continue;
+            chain[k]->insts.erase(j);
+            A->insts.insert(indexOf(A, ta), i);
+            i->bb = A;
+          }
         Vec<Inst*> vo, vf;
         for (Inst* i : O->insts)
           if (!i->dead && i->op == Op::Phi)
