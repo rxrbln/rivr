@@ -1608,7 +1608,7 @@ struct Lower {
           zeroMem(slotAddr(v), f->slots[slotOf[v->id]].size, v->ty->anyVol());
         } else {
           // a scalar: one zero of its type, like its other stores
-          Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : cnst(0);
+          Inst* z = v->ty->isFloat() ? fcnst(0, ity(v->ty)) : icnst(0, ity(v->ty));
           store(slotAddr(v), z, (u32)v->ty->size(), v->ty->vol);
         }
       } else {
