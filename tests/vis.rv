@@ -3,6 +3,7 @@
 // visibility: pub types, functions and globals of tests/mod/vis.rv are
 // visible here; private ones of the same name in both files are each
 // their own (helper, counter)
+// modes: obj
 fn i64 helper(i64 v) {
     v * 10
 }

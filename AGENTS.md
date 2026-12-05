@@ -173,8 +173,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   never report stale results. `make test` covers all targets at
   `-O2` (natively or under qemu) in all modes (plain, high image base,
   `soft` without target features, objects through `ld.lld` and C callers,
-  JIT and gdb on the host); test that for major changes. `make test-all`
-  adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
+  JIT and gdb on the host): every program in the plain mode, the other
+  modes the programs their `// modes:` comment names; test that for major
+  changes. `make test-all` runs every program in every mode (as
+  `ALL_MODES=1`) and adds `-O0` in all modes and `-O1` and `-O3` for the programs: before
   releases or for changes specific to those levels. Levels: `-O0` no
   optimizations (debugging), `-O1` without transformations that copy
   code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code

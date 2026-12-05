@@ -1,6 +1,7 @@
 // function values: in variables, struct fields and arrays, passed,
 // returned, compared and cast; calls through them with structs, floats
 // and stack arguments
+// modes: base pic obj jit
 struct V {
     f64 x;
     f64 y;

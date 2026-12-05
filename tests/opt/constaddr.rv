@@ -5,6 +5,7 @@
 // ir: call twice
 // ir-count: 1 global cell
 // ir-count: 1 loads64
+// modes: base pic obj
 const i64 K = 3 * 7;
 
 fn i64 twice(i64 x) {

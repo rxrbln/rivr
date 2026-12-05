@@ -374,7 +374,9 @@ check_test() {
 }
 
 # all run tests in one MODE; a batch runner runs the compiled ones at once;
-# a target with a list (tests/TARGET.tests) runs only the programs named there
+# a target with a list (tests/TARGET.tests) runs only the programs named there;
+# the other modes than plain run the programs naming them in "// modes:"
+# (all programs with ALL_MODES=1 or ALL=1)
 run_all() {
 	pending=
 	for t in tests/*.rv tests/opt/*.rv; do
@@ -382,6 +384,7 @@ run_all() {
 		n=$(basename $t .rv)
 		case $t in tests/opt/*) n=opt-$n ;; esac
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
+		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
 		run_test $t $n
 		case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
 	done

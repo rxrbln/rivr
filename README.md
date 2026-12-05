@@ -3640,6 +3640,48 @@ modes stay one job, as its machine runs one program at a time. On the
 of 8 one after another; with ia64 about 7, its JIT under qemu (rivr built
 for IA-64 compiling every program) the longest job.
 
+The plain mode runs every program; the other modes run the programs whose
+`// modes:` comment names them (`// modes: base pic obj jit`), chosen for
+the layer each mode tests, about 20-30 of the 154 programs (`ALL_MODES=1`
+and `make test-all`: every program in every mode). The obj mode's C
+callers, debug and `obj-reloc` checks, the ext mode's vector variants and
+the jit mode's gdb check run as before. `TARGETS="x86-64 ppc"` takes 843
+checks in about 1.4 minutes instead of 2400 in about 3. The selection:
+
+- base, pic, obj (24, 21, 25; relocations, addressing, object writer,
+  linker): globaladdr, results (`obj-reloc` types), global, globalmem,
+  opt/constaddr (global addresses and data), fnptr, opt/fnptr, inherit
+  (function pointers, vtables), switch, opt/jumptable (jump tables),
+  longbranch (long branches), strings, printf, struct, structlit (constant
+  data, literals), float, mathlib, sha256 (constant pools and tables),
+  throw (`.eh_frame` table), alias (address escapes, b2c7f8a), image,
+  dhrystone, richards, hello; obj also import and vis (modules, symbol
+  visibility).
+- soft (28; the generic expansion without features): rotate, bits, bitops,
+  clz, bytes, wide, opt/misalign (rotates, bit counts, byte swaps,
+  misaligned accesses), mul32, mulconst, div32, divide, divconst, divmagic,
+  shiftdiv, int64 (multiplication, division, 64-bit legalization), fcvt,
+  fdiv, float, float32, math (float), sha256, opt/crc, utf8, linpack
+  (kernels), vector, opt/vlanes (vectors), trips, swp (loop code with soft
+  ops, fixes of the soft modes).
+- cpu (19; scheduling and model-dependent selection): divconst, mulconst,
+  divmagic (constant costs from the model's latencies, af19989, e1de08a),
+  bits (rva23's implied zbs, 0832fda), swp, superblock, opt/swpsplit,
+  opt/unroll, loops, spill, alias (scheduled loop kernels), sha256, linpack,
+  coremark, dhrystone, richards, scimark, image, vector (benchmarks).
+- ext (28; extensions and vector code): vector, vsearch, utf8, realign,
+  opt/neon (also its vector variants), opt/vconvert, opt/vreduce,
+  opt/vselect, opt/vstride, opt/vmulti, opt/indvar (vector loops), bits,
+  bitops, clz, rotate, bytes, opt/misalign, opt/loadext (bit and byte ops),
+  float, float32, fcvt, fdiv, mathlib, opt/contract (float units, fused
+  multiply-add), linpack, dhrystone, opt/reassoc, opt/jumptable (programs
+  of earlier ext fixes).
+- jit (22; in-memory linker, calls, globals, unwinding): throw (backtraces
+  with JIT function names, 087294d), hello (the image's globals, a88d003),
+  global, globaladdr, globalmem, results, fnptr, opt/fnptr, longbranch,
+  switch, strings, class, inherit, defer, mathlib, float, printf,
+  variadic, stdsys, errno, args, argv (arguments after `--`).
+
 Every test runs for each target at `-O2` (`make test-all`: also `-O0` in
 every mode, `-O1` and `-O3` in the plain one). Each test compares the exit code (a `// exit: N` comment, default 0) and,
 if a `tests/NAME.expect` file exists (`tests/NAME.TARGET.expect` where the

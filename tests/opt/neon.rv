@@ -8,6 +8,7 @@
 // ir: vsplat
 // ir: vall
 // ir: vfirst
+// modes: ext
 fn mix8(*i8 c, *i8 a, *i8 b, isize n) {
     isize i = 0;
     while i < n {

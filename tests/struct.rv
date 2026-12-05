@@ -1,5 +1,6 @@
 // structs: C layout with padding, nesting, arrays in and of structs,
 // pointers followed by '.', copies by initialization and assignment
+// modes: base obj
 struct Pad {
     u8 a;
     u64 b;

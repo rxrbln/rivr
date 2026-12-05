@@ -9,6 +9,7 @@
 // ir-count: 1 store32
 // ir-count: 2 loadu64
 // ir-count: 2 loadu32
+// modes: soft ext
 struct M {
     u64 w;
     [24]u8 b;

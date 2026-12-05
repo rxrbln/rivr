@@ -10,6 +10,7 @@
 // stderr: early+
 // stderr: saver+
 // stderr: main+
+// modes: base pic obj jit
 fn isize leaf(isize n) {
     if (n == 0)
         throw "deep trouble";

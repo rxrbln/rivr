@@ -3,6 +3,7 @@
 // inlining apply into main; apply's own body keeps its indirect call)
 // ir-count: 1 callind
 // ir: call twice
+// modes: base pic obj jit
 fn i64 twice(i64 x) {
     x * 2
 }

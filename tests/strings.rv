@@ -4,6 +4,7 @@
 // search on pseudo-random text, replace, insert and erase at the edges
 // and with views of the string itself, and the 0 after the bytes after
 // every change
+// modes: base pic obj jit
 i64 bad = 0;
 
 fn show(Str v) {

@@ -2,6 +2,7 @@
 // with the program): a module in a subdirectory, one imported from here and
 // from another module (loaded once), a cycle of imports, and the generics
 // of an imported module
+// modes: obj
 import mod.geo.area;
 import mod.geo.unit;
 import mod.generic;

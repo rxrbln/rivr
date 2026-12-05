@@ -1,5 +1,6 @@
 // software pipelined loops: reductions, strided and overlapping accesses
 // through one pointer, accumulators live out, short trip counts (1, 2)
+// modes: soft cpu
 fn f64 dot(isize n, *f64 x, *f64 y) {
     f64 s = 0.0;
     for (isize i = 0; i < n; i += 1)

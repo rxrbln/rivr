@@ -5,6 +5,7 @@
 // default), a pack passed on ('...xs') to other variadic generics, a fixed
 // type parameter next to the pack, a generic function without result, and
 // a variable named like a generic function compared with '<'
+// modes: jit
 struct P {
     i64 x;
     i64 y;

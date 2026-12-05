@@ -1,6 +1,7 @@
 // byte loads and stores that combine into wide accesses: big and little
 // endian orders of 16, 32 and 64 bits at misaligned addresses, and patterns
 // that must stay byte accesses (a gap, a wrong shift, a store in between)
+// modes: soft ext
 import lib.testing;
 
 fn u32 be32(*u8 q) {

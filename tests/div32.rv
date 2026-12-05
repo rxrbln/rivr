@@ -1,5 +1,6 @@
 // 32-bit division and remainder by variables, every sign, divisors from
 // 2^31 on and the edge values (PA-RISC: by divide steps)
+// modes: soft
 import lib.testing;
 
 fn i32 sdiv(i32 a, i32 b) {

@@ -2,6 +2,7 @@
 // exit: 42
 // Martin Richards' benchmark (lib/richards.rv): the packet and hold
 // counts its C version prints for 10000 and 100000 idle runs
+// modes: base pic obj cpu
 fn isize main() {
     [2]i64 r;
     i64 bad = 0;

@@ -1,6 +1,7 @@
 // exit: 0
 // a pointer read twice per iteration, stepped by its last access: the
 // software pipeliner (IA-64) gives the last access a copy of the pointer
+// modes: cpu
 
 fn narrow64(*u16 c, *u8 d, *u64 a, isize n) {
     for (isize i = 0; i < n; i += 1) {

@@ -3,6 +3,7 @@
 // and signed ones, floats, pointers, enums, function values; declared,
 // inferred, discarded and assigned to places; passed on by return and a
 // body's tail, through function values and member functions, after defer
+// modes: base pic obj jit
 enum Dir { North, East, South }
 
 struct Acc {

@@ -1,6 +1,7 @@
 // switch: no fallthrough, several labels per case, enum and bool labels,
 // break leaves the switch, continue the loop; dense cases become jump
 // tables, sparse ones compare trees, also of 64-bit values on 32-bit targets
+// modes: base pic obj jit
 enum Op { Add, Sub, Mul, Div, Neg, Nop }
 const i64 TEN = 10;
 

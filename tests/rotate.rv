@@ -1,5 +1,6 @@
 // rotates <<< and >>> of every width with constant and variable counts,
 // counts beyond the width and negative counts (taken modulo the width)
+// modes: soft ext
 fn u64 mix(u64 h, u64 v) {
     (h ^ v) * 0x100000001b3
 }

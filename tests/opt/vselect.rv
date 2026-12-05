@@ -6,6 +6,7 @@
 // ir-target: x86-64
 // ir: vload
 // ir: vstore
+// modes: ext
 fn adds(*u8 out, *u8 a, *u8 b, isize n) {
     for (isize i = 0; i < n; i += 1) {
         u32 s = a[i] as u32 + b[i] as u32;

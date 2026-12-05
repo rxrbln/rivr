@@ -6,6 +6,7 @@
 // width step interleave where the registers allow (an accumulator each)
 // ir-target: x86-64
 // ir: vload
+// modes: ext
 fn isize count(*u8 p, isize n) {
     isize c = 0;
     for (isize i = 0; i < n; i += 1)

@@ -1,3 +1,4 @@
+// modes: cpu
 fn i64 id(i64 x) {
     return x;
 }

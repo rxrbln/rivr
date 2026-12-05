@@ -1,6 +1,7 @@
 // flags: lib/sha256.rv
 // SHA-256 test vectors (FIPS 180-2 examples, one million 'a'), and the
 // digest of the digests of all message lengths up to 200 bytes
+// modes: base pic obj soft cpu
 import lib.testing;
 
 fn main() {

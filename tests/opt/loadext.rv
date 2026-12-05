@@ -3,6 +3,7 @@
 // inlining and store to load forwarding bring them together
 // ir-not: sext32
 // ir-not: loadu32
+// modes: ext
 enum E { A, B, C }
 
 struct R {

@@ -2,6 +2,7 @@
 // from globals instead of malloc; only the first variant of the record
 // union is used, as in the original. The final values are printed as the
 // original does, without its timing.
+// modes: base obj cpu ext
 const isize RUNS = 2000;
 
 enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }

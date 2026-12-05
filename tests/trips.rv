@@ -4,6 +4,7 @@
 // loops take: signed and unsigned 32-bit counters from 0 and from a
 // variable start, loops with phi copies on the back edge and an integer
 // stream (the float streams are in pipe.rv)
+// modes: soft
 import lib.testing;
 
 fn i32 sums(i32 n) {

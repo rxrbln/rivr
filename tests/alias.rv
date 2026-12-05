@@ -2,6 +2,7 @@
 // into an address-taken local array and a global, the same base at
 // overlapping and disjoint offsets, and a base register that changes
 // between a store and a load (a scheduler's alias classes)
+// modes: base pic obj cpu
 [4]i64 g;
 u8 gb;
 

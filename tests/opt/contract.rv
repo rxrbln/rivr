@@ -9,6 +9,7 @@
 // ir: :vf64 = fma
 // ir: :vf32 = fma
 // ir: :f64 = fmul %0, %1
+// modes: ext
 
 [64]f64 dx;
 [64]f64 dy;

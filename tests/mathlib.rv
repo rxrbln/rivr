@@ -4,6 +4,7 @@
 // per function a hash of its results' bits (NaNs as one) over special
 // values, their negations and pseudo-random arguments (any bits, or
 // uniform in [-8, 8])
+// modes: base pic obj ext jit
 import lib.testing;
 
 const [32]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff),

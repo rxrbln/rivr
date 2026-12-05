@@ -3,6 +3,7 @@
 // above the dividend's range) against the division by the same value at run
 // time, which is in turn checked against 64-bit division; dividends at the
 // edges (0, 1, 2^31 - 1, 2^31, 2^32 - 1, signed minimum, -1) and pseudo-random
+// modes: soft cpu
 volatile u32 vu;
 volatile i32 vs;
 volatile u64 vq;

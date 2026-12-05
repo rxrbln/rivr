@@ -6,6 +6,7 @@
 // ir-count: 1 loadu8
 // ir-count: 1 mul
 // ir-count: 1 xor
+// modes: ext
 struct In {
     i64 a;
     [8]u8 s;

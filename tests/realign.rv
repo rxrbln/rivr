@@ -6,6 +6,7 @@
 // of one array, structures packed in the lanes; the whole destination
 // buffers hashed, so a store past an array shows
 // flags: -ffp-contract=off
+// modes: ext
 import lib.testing;
 
 fn addb(*u8 o, *u8 a, *u8 b, isize n) {

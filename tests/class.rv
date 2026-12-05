@@ -4,6 +4,7 @@
 // run when the block is left (end, return, break, continue; the last
 // constructed first), members constructed in field order before the
 // constructor's body and destroyed after the destructor's, last first
+// modes: jit
 i64 trail = 0;
 
 fn note(i64 d) {

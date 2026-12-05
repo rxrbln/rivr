@@ -1,3 +1,4 @@
+// modes: base pic obj soft ext jit
 fn f64 div(f64 a, f64 b) return a / b;
 fn f32 add32(f32 a, f32 b) return a + b;
 fn i64 trunc(f64 x) return x as i64;

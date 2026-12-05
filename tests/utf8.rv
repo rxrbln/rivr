@@ -3,6 +3,7 @@
 // lengths around the vector widths and from misaligned starts, and the
 // validator on the classic errors: overlong, surrogate, beyond U+10FFFF,
 // stray continuation and truncated sequences
+// modes: soft ext
 import lib.testing;
 
 [2100]u8 text;

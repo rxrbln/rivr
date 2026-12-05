@@ -7,6 +7,7 @@
 // ir: :v64 = eq
 // ir: :v32 = mul
 // ir: :v16 = mul
+// modes: soft
 fn isize eq64(*i64 a, *i64 b, isize n) {
     isize c = 0;
     for (isize i = 0; i < n; i += 1)

@@ -2,6 +2,7 @@
 // an i32 counter below an i32 bound fits 32 bits after += 1, so it needs
 // no sign extension; after += 2 it might wrap, and extends
 // ir-count: 1 sext32
+// modes: ext
 fn i64 sum(*i64 p, i32 n) {
     i64 s = 0;
     i32 i = 0;

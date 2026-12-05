@@ -3,6 +3,7 @@
 // ones from 2^63 on, and 64-bit loads and stores of the other byte order
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+// modes: soft ext
 
 [12]u64 ints = [0, 1, 0x7fffffff, 0x0020000020000001, 0x1000001000000001, 0x1000001000000000,
     0x7fffffffffffffff, 0x8000000000000000, 0x8000000000000401, 0x8000000000000400,

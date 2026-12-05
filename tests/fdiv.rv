@@ -3,6 +3,7 @@
 // of random operands of every exponent, results near the underflow and
 // overflow thresholds, subnormals and specials (NaNs count as one), and
 // word division
+// modes: soft ext
 import lib.testing;
 
 fn u64 b64(f64 x) {

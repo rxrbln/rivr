@@ -1,5 +1,6 @@
 // division by variables and constants (by multiplication where there is no
 // division instruction) and products of constants, every sign and width
+// modes: soft cpu
 fn i64 sdiv(i64 a, i64 b) {
     a / b
 }

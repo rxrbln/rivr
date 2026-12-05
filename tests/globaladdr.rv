@@ -5,6 +5,7 @@
 // and indexed accesses
 // obj-reloc: arm64 R_AARCH64_LDST8_ABS_LO12_NC R_AARCH64_LDST16_ABS_LO12_NC R_AARCH64_LDST32_ABS_LO12_NC R_AARCH64_LDST64_ABS_LO12_NC
 // obj-reloc: rv64 R_RISCV_PCREL_LO12_I R_RISCV_PCREL_LO12_S
+// modes: base pic obj jit
 struct S {
     u8 a;
     i8 b;

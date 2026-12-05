@@ -4,6 +4,7 @@
 // iterations each: the list, matrix and state CRCs must be EEMBC's known
 // values (0xe714, 0x1fd7, 0x8e3a and 0xe3c1, 0x0747, 0x8d84), the final
 // CRC that of the C code
+// modes: cpu
 fn run(i16 s1, i16 s2, i16 s3) {
     [4]u16 out;
     coremark_run(s1, s2, s3, 10, &out[0]);
