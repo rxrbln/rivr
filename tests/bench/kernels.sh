@@ -77,7 +77,9 @@ for S in $SUITES; do
 	libs=
 	[ $S = adler32 ] && libs=-lz
 	[ $S = linpack ] || [ $S = scimark ] && libs=-lm
+	# RIVR_ONLY: rivr's builds only, the C rows of an earlier run stand
 	first=c
+	[ -n "$RIVR_ONLY" ] && first=
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)
 		$CC -O2 -Itests/bench $tcc -o $D/$S/$n tests/bench/$S.c $o $D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $tobj $libs || exit 1

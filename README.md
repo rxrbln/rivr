@@ -3870,7 +3870,9 @@ Dhrystone and Richards within the run to run variation.
 `REMOTE=user@host make bench` builds rivr's code here for the remote
 machine's target, the C side there (`CC`, default gcc, and tcc where
 installed), and runs both there, on CPU `PIN` when set (`taskset`); `SUITES`
-limits the kernel suites. On a Cortex-A720 (2.6 GHz,
+limits the kernel suites. `RIVR_ONLY=1` (also for `make bench` here) times
+only rivr's builds of the kernels and Dhrystone, for comparing compiler
+changes when the C rows of an earlier run on the same machine stand. On a Cortex-A720 (2.6 GHz,
 pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |

@@ -38,12 +38,15 @@ best() {
 	echo $b
 }
 
-ref=$(best $D/dhry-cc) || exit 1
+# RIVR_ONLY: rivr's port only, no reference run (no ratio)
+ref=0
+[ -z "$RIVR_ONLY" ] && { ref=$(best $D/dhry-cc) || exit 1; }
 printf "%-22s %10s %12s %8s %8s\n" "" "ms" "Dhry/s" "DMIPS" "vs $CC"
 for p in "rivr $OPT:dhry-rivr" "$CC -O2:dhry-cc" "$CC -O2 -fno-inline:dhry-cc-noinline" \
 	"  + byte string loops:dhry-cc-bytestr" $tcc; do
+	[ -n "$RIVR_ONLY" ] && [ "${p#*:}" != dhry-rivr ] && continue
 	t=$(best $D/${p#*:}) || exit 1
 	awk -v n="${p%%:*}" -v t=$t -v r=$RUNS -v ref=$ref 'BEGIN {
-		d = r / (t / 1e9); printf "%-22s %10.1f %12.0f %8.0f %7.2fx\n", n, t / 1e6, d, d / 1757, ref / t }'
+		d = r / (t / 1e9); printf "%-22s %10.1f %12.0f %8.0f %8s\n", n, t / 1e6, d, d / 1757, ref ? sprintf("%.2fx", ref / t) : "-" }'
 done
 rm -f $D/out
