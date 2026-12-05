@@ -384,7 +384,14 @@ Working end to end on all targets:
   rewritten access must fold the constant (a displacement, or an index
   with one); targets with pre-update forms only rewrite, so an access at x
   takes the step. x86-64 SciMark SOR 14 to 11 instructions (gcc's): the
-  `leaq -1(%r14),%r13` per neighbor and the IV copy gone.
+  `leaq -1(%r14),%r13` per neighbor and the IV copy gone. A step with no
+  use of p after it moves up to just after p's last use instead, as far
+  as it can be from the next iteration's address (gcc's `lbz; addi`): an
+  address computed just before its load waits on in-order cores. On the
+  e6500 (timed, its counters do not count for users) the Adler-32 byte
+  loop `lbzx; add; add; addi; bdnz` took 5.4 cycles per byte, with `addi`
+  after `lbzx` 3.3; the kernel 286 to 552 MB/s (0.93x gcc, clang's 549),
+  sums 224 to 275.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
   IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch, reached from a test
   that continues while `i + 1 < n` (signed or unsigned, of words or of

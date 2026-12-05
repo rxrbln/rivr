@@ -5276,18 +5276,33 @@ struct Opt {
     u32 j = indexOf(u->bb, u);
     setArg(u, 0, rebase(u->args[0], from, to, k, u->bb, j));
   }
+  // x after a in its block, its debug markers following it
+  void moveAfter(Block* B, Inst* x, Inst* a) {
+    B->insts.erase(indexOf(B, x));
+    insertAt(B, indexOf(B, a) + 1, x);
+    for (Inst* u : x->users)
+      if (u->op == Op::DbgValue && u->bb == B && indexOf(B, u) < indexOf(B, x)) {
+        B->insts.erase(indexOf(B, u));
+        insertAt(B, indexOf(B, x) + 1, u);
+      }
+  }
   bool placeSteps() {
     dominators();
     bool any = false;
     Loop L;
-    Vec<Inst*> ps, xs, rs;
+    Vec<Inst*> ps, xs, rs, phis;
     bool preOnly = M.addr.pre && !M.addr.post;
     for (Block* H : f->blocks) {
       if (!loopAt(H, L))
         continue;
+      // the phis first: rebased accesses insert into the header's block
+      phis.clear();
       for (Inst* p : H->insts) {
         if (p->op != Op::Phi)
           break;
+        phis.push(p);
+      }
+      for (Inst* p : phis) {
         Inst* x = ivStep(L, p);
         if (!x)
           continue;
@@ -5306,7 +5321,23 @@ struct Opt {
             lastUse = u;
           }
         }
-        if (!lastUse || other)
+        if (!lastUse && !other) {
+          // no use after x: x right after p's last use, as far as can be
+          // from the next iteration's address (address generation interlocks)
+          Inst* a = nullptr;
+          for (Inst* u : ps)
+            if (u->bb == B && indexOf(B, u) < px && (!a || indexOf(B, u) > indexOf(B, a)))
+              a = u;
+          bool between = false;
+          for (u32 k = a ? indexOf(B, a) + 1 : px; k < px; k++)
+            between |= B->insts[k]->op != Op::DbgValue;
+          if (between) {
+            moveAfter(B, x, a);
+            any = true;
+          }
+          continue;
+        }
+        if (other)
           continue;
         // sink x after p's last use
         bool ok = !preOnly && lastUse != B->term();
@@ -5324,14 +5355,7 @@ struct Opt {
         if (ok) {
           for (Inst* u : rs)
             rebaseAccess(u, x, p, c);
-          B->insts.erase(indexOf(B, x));
-          insertAt(B, indexOf(B, lastUse) + 1, x);
-          // debug markers of x follow it
-          for (Inst* u : x->users)
-            if (u->op == Op::DbgValue && u->bb == B && indexOf(B, u) < indexOf(B, x)) {
-              B->insts.erase(indexOf(B, u));
-              insertAt(B, indexOf(B, x) + 1, u);
-            }
+          moveAfter(B, x, lastUse);
           any = true;
           continue;
         }
