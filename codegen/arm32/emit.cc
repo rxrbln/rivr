@@ -149,6 +149,9 @@ ARM32::ARM32() {
   elfAbs32 = elfAbsWord = 2;  // R_ARM_ABS32
   elfRelative = 23;           // R_ARM_RELATIVE, in REL dynamic relocations
   dynRel = true;
+  // objects too: the AAELF's REL relocations, which GNU ld needs (it took a
+  // RELA call's addend from the bl, 0, and jumped past the prologue)
+  elfRel = true;
   cc = CC_AAPCS32;
   // no integer division in ARMv7-A (the idiv extension), no fused
   // multiply-add in VFPv3 (vfpv4)
@@ -804,7 +807,13 @@ struct A32Emitter : Emitter {
     case POP: w(AL, 0x08BD0000 | (u32)m.imm); break;
     case VPUSH: w(AL, 0x0D2D0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
     case VPOP: w(AL, 0x0CBD0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
-    case P_MV: mov(d, a); break;
+    case P_MV:
+      // a copy of q registers (the generic copies of vector values): vorr d, a, a
+      if (isQ(d))
+        nq(0xF2200110, d, a, a);
+      else
+        mov(d, a);
+      break;
     case P_FMV: fmov(d, a, m.imm || isSOdd(d) || isSOdd(a)); break;
     case P_LI: li(d, (u32)m.imm); break;
     // PC-relative: pc reads 8 ahead of the add, 16 past the movw
@@ -910,6 +919,19 @@ void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   }
   out.push(ElfReloc{r.off, 45, -16, false});
   out.push(ElfReloc{r.off + 4, 46, -12, false});
+}
+
+// REL addends in the instruction fields (AAELF 4.6.1.1): bl's word offset,
+// movw's and movt's 16 bits as imm4:imm12 (movt's signed); data words as is
+void ARM32::relAddend(u32 type, u8* p, i64 addend, u32 size) {
+  u32 a = (u32)getN(p, 4, false), v = (u32)addend;
+  if (type == 28)
+    a = (a & 0xff000000) | (v >> 2 & 0xffffff);
+  else if (type == 45 || type == 46)
+    a = (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff);
+  else
+    a = v;
+  setN(p, a, size, false);
 }
 
 const char* ARM32::opName(u16 op) { return names[op]; }

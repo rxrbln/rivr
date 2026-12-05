@@ -244,10 +244,13 @@ struct ElfFile {
 };
 
 // data objects and functions; built-in data and local functions are not exported
-void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, Vec<u32>& funcSym) {
+void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, Vec<u32>& funcSym,
+                Vec<u32>& dataSym) {
+  dataSym.resize(o.dataOff.n);
+  dataSym.fill(0);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (!o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      e.local(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      dataSym[g] = e.local(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].local)
@@ -255,12 +258,15 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
 }
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
-                Vec<u32>& funcSym, u8 funcOther = STV_DEFAULT) {
+                Vec<u32>& funcSym, Vec<u32>* dataSym, u8 funcOther = STV_DEFAULT) {
   if (o.startSize)
     e.global(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
-    if (o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+    if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
+      u32 s = e.global(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      if (dataSym)
+        (*dataSym)[g] = e.globalIndex(s);
+    }
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
       funcSym[i] = e.globalIndex(e.global(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
@@ -273,7 +279,7 @@ void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& se
   r.word(off);
   r.word(T.elfRelInfo(sym, type));
   if (T.elfRel)
-    setN(&sec[off], (u64)addend, size, T.bigEndian);
+    T.relAddend(type, &sec[off], addend, size);
   else
     r.word((u64)addend);
 }
@@ -323,8 +329,9 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   for (DebugSection& d : dbg)
     e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
   Vec<u32> funcSym;
-  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym);
-  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym);
+  Vec<u32> dataSym;
+  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym, dataSym);
+  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym, nullptr);
 
   Vec<Seg> segs;
   segs.push(Seg{PT_LOAD, PF_R | PF_X, textOff, L.textVA, o.text.n});
@@ -400,8 +407,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       }
   }
   Vec<u32> funcSym;
-  addSymbols(e, o, textIdx, secIdx, 0, L0, funcSym);
-  addGlobals(e, o, textIdx, secIdx, 0, L0, STB_WEAK, funcSym);
+  Vec<u32> dataSym;
+  addSymbols(e, o, textIdx, secIdx, 0, L0, funcSym, dataSym);
+  addGlobals(e, o, textIdx, secIdx, 0, L0, STB_WEAK, funcSym, &dataSym);
   // LS_GP is the linker's symbol (ppc64's .TOC.), undefined here
   u32 gpSym = 0;
   for (const Reloc& r : o.relocs)
@@ -430,8 +438,12 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
         continue;
       }
       bool fn = r.skind != RS_DATA;
-      i64 a = r.addend + x.addend + (fn ? 0 : (i64)o.dataOff[r.sym]);
+      // REL addends live in the instruction's field (ARM movw/movt: 16
+      // bits): data by its own symbol, not its section's and offset
+      bool own = !fn && T.elfRel && dataSym[r.sym];
+      i64 a = r.addend + x.addend + (fn || own ? 0 : (i64)o.dataOff[r.sym]);
       u32 s = r.skind == RS_LAYOUT ? gpSym : fn ? funcSym[r.sym]
+                                         : own  ? dataSym[r.sym]
                                                 : secSym[o.dataSec[r.sym]];
       rela(rt, T, x.off, s, x.type, a, o.text, 4);
     }
@@ -706,8 +718,9 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
     fatal("internal: shared object tables");
 
   Vec<u32> funcSym;
-  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym);
-  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym, STV_PROTECTED);
+  Vec<u32> dataSym;
+  addSymbols(e, o, textIdx, secIdx, L.textVA, L, funcSym, dataSym);
+  addGlobals(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL, funcSym, nullptr, STV_PROTECTED);
   Vec<Seg> segs;
   segs.push(Seg{PT_LOAD, PF_R, 0, 0, hdrEnd});
   segs.push(Seg{PT_LOAD, PF_R | PF_X, L.textVA, L.textVA, o.text.n});

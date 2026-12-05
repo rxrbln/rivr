@@ -376,7 +376,9 @@ struct Target : TargetCost {
   bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
-  bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386)
+  bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386, ARM)
+  // a REL relocation of type at p: its addend into the field (default: the size bytes)
+  virtual void relAddend(u32 type, u8* p, i64 addend, u32 size) { setN(p, (u64)addend, size, bigEndian); }
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
   bool regStack = false;  // stacked registers in a backing store (IA-64): register_stack()

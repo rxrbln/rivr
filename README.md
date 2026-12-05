@@ -2460,7 +2460,12 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   (rematerialized like a constant); no literal pools. Addresses of data
   and functions are PC-relative `movw`/`movt` and `add rd, pc, rd`
   (`R_ARM_MOVW_PREL_NC`, `R_ARM_MOVT_PREL` in objects), so the code runs at
-  any address; calls are `bl` (`R_ARM_CALL`), indirect ones `blx`. VFP
+  any address; calls are `bl` (`R_ARM_CALL`), indirect ones `blx`.
+  Objects carry REL relocations as the AAELF has them, the addends in the
+  instruction fields (`bl`'s word offset, `movw`/`movt`'s 16 bits), data
+  by its own symbol so they fit: with RELA, GNU ld took a call's addend
+  from the `bl` (0) and entered callees past their prologue (found on a
+  Cortex-A9; `ld.lld` reads RELA). Copies of q registers are `vorr`. VFP
   constants of the 8-bit form are `vmov.f64 #imm`, others come from core
   registers (`vmov d, rlo, rhi`).
 - Selection: immediates as modified immediates (`sub` for a negative
