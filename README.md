@@ -498,8 +498,8 @@ Working end to end on all targets:
 - Optimization levels: `-O0` optimizes nothing (debugging: no inlining,
   no IR passes, on IA-64 no if-conversion, pipelining or scheduling);
   `-O1` runs the optimizer without the transformations that copy code
-  (vectorization, unrolling that grows, loop rotation, DFA path copies,
-  IA-64 loop versioning); `-O2` (also `-O`) all of them; `-O3` doubles the
+  (vectorization, unrolling that grows, loop rotation, scalar promotion
+  with loop versioning, DFA path copies, IA-64 loop versioning); `-O2` (also `-O`) all of them; `-O3` doubles the
   budgets of complete unrolling (1200 instructions), inlining (callees up
   to a cost of 80) and IA-64 software pipelining (128 instructions),
   prefetches, and enables the i860's FP pipelining (MAME, without a cycle
@@ -509,9 +509,10 @@ Working end to end on all targets:
 - `-Os` (also `-Oz`, a first version): `-O2` without what copies code for
   speed. Callees are inlined up to a cost of 10 (about a call, like
   LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
-  vectorization, loop rotation or DFA path copies; complete unrolling only
-  where the copies' operations of unknown value (what does not evaluate to
-  constants) are no more than the loop's own, branches included; no
+  vectorization, loop rotation, scalar promotion or DFA path copies;
+  complete unrolling only where the copies' operations of unknown value
+  (what does not evaluate to constants) are no more than the loop's own,
+  branches included; no
   loop alignment padding, functions at the instruction alignment. Text
   size against `-O1` (then the full set, today's `-O2`; and `-O0`),
   x86-64 / AArch64 / RV64:
@@ -828,6 +829,29 @@ Working end to end on all targets:
   again afterwards. Last, edges from a branch into a block with phis get
   blocks of their own, so the phi copies only run on that edge (loop
   exits).
+- Scalar promotion with loop versioning (`-O2`, after loop rotation; Lu
+  and Cooper, "Register promotion in C programs", PLDI 1997; LLVM LICM's
+  promoteLoopAccessesToScalars and LoopVersioningLICM): a location at a
+  loop-invariant address that an innermost loop without calls loads and
+  stores, only at that address and in one size and kind of value, is
+  loaded in the preheader, kept in a phi, and stored once on every exit
+  edge. A store of it must run before every exit (its block dominates the
+  exiting blocks; a rotated loop runs its header once entered), so the
+  loop wrote it on every path and the store after the loop writes no
+  memory the loop did not. Other accesses that alias analysis cannot
+  separate from it must be affine in the iteration (`a + t * s`, `a` and
+  `s` invariant, `s` also unknown at compile time) in blocks of every
+  iteration, in a loop left only by its counted exit test: one unsigned
+  compare each before the loop checks that the bytes they touch over the
+  trip count stay apart from the location's (at most 8, LLVM's runtime
+  check threshold), and a copy of the loop that promotes runs then, the
+  original loop otherwise. Loops of at most 64 operations (`-O3` 128).
+  CoreMark's matrix products keep their sums in registers: the inner
+  loops on ppc64be from 10 to 8 and from 18 to 16 instructions, without
+  a load and a store of `C[i * N + j]` per iteration (x86-64: no change in
+  the CoreMark score within the host's noise; `add` to memory was one
+  instruction there, and the CPU forwards it). `tests/loopversion.rv`,
+  `tests/opt/loopversion.rv`.
 - Redundant loads (`-O1`, in the fixpoint and after vectorizing): a load
   of the same address, size and lanes as one available on every path to
   it is that load. The available loads and stores are a forward dataflow

@@ -1,0 +1,93 @@
+// scalar promotion of a location the loop loads and stores: with run-time
+// overlap checks the promoting copy runs where the other accesses stay apart
+// and the original loop where they overlap; loops that run no iteration
+// leave the location alone; a location alias analysis separates is
+// promoted in place, also in loops with several exits
+fn mm(usize N, *i32 C, *i16 A, *i16 B) {
+    for (usize i = 0; i < N; i += 1) {
+        for (usize j = 0; j < N; j += 1) {
+            C[i * N + j] = 0;
+            for (usize k = 0; k < N; k += 1)
+                C[i * N + j] += A[i * N + k] as i32 * B[k * N + j] as i32;
+        }
+    }
+}
+
+// x may lie in a's elements: the later ones then read the sum
+fn acc(*i64 x, *i64 a, usize n) {
+    for (usize k = 0; k < n; k += 1)
+        *x += a[k];
+}
+
+// a falling stride
+fn down(*i64 x, *i64 a, usize n) {
+    for (usize k = 0; k < n; k += 1)
+        *x = *x * 3 + a[n - 1 - k];
+}
+
+// a stride only known at run time
+fn col(*i32 x, *i32 a, usize n, usize s) {
+    for (usize k = 0; k < n; k += 1)
+        *x = *x * 2 + a[k * s];
+}
+
+i64 total;
+[16]i64 data;
+
+// several exits; total is not reachable through data
+fn i64 search(i64 v) {
+    for (usize k = 0; k < 16; k += 1) {
+        total += data[k];
+        if (data[k] == v)
+            return k as i64;
+    }
+    -1
+}
+
+fn main() {
+    [16]i32 c;
+    [32]i16 ab;
+    for (usize k = 0; k < 32; k += 1)
+        ab[k] = (k * 7 % 11) as i16 - 5;
+    mm(4, &c[0], &ab[0], &ab[16]);
+    i64 s = 0;
+    for (usize k = 0; k < 16; k += 1)
+        s = s * 3 + c[k] as i64;
+    printf("%d\n", s);
+    // C overlapping A: the original loop
+    [24]i16 m;
+    for (usize k = 0; k < 24; k += 1)
+        m[k] = (k % 5) as i16;
+    mm(2, (&m[0]) as *i32, &m[0], &m[8]);
+    s = 0;
+    for (usize k = 0; k < 24; k += 1)
+        s = s * 3 + m[k] as i64;
+    printf("%d\n", s);
+    [8]i64 a;
+    for (usize k = 0; k < 8; k += 1)
+        a[k] = k as i64 + 1;
+    i64 x = 100;
+    acc(&x, &a[0], 8);
+    acc(&a[3], &a[0], 8);
+    printf("%d %d\n", x, a[3]);
+    acc(&x, &a[0], 0);
+    printf("%d\n", x);
+    down(&x, &a[0], 8);
+    down(&a[0], &a[0], 8);
+    down(&a[7], &a[0], 8);
+    printf("%d %d %d\n", x, a[0], a[7]);
+    [12]i32 b;
+    for (usize k = 0; k < 12; k += 1)
+        b[k] = k as i32;
+    i32 y = 1;
+    col(&y, &b[0], 4, 3);
+    col(&b[6], &b[0], 4, 3);
+    col(&b[7], &b[0], 4, 3);
+    col(&b[1], &b[0], 0, 3);
+    printf("%d %d %d %d\n", y, b[6], b[7], b[1]);
+    for (usize k = 0; k < 16; k += 1)
+        data[k] = k as i64 * 2;
+    i64 f = search(10);
+    i64 g = search(7);
+    printf("%d %d %d\n", f, g, total);
+}
