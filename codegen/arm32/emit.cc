@@ -38,6 +38,7 @@ static const char* names[OP_COUNT] = {
     "mulhu",
     "sdiv",
     "udiv",
+    "mla",
     "mls",
     "sxtb",
     "sxth",
@@ -682,6 +683,7 @@ struct A32Emitter : Emitter {
     case MULHU: w(AL, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
     case SDIV: w(AL, 0x0710F010 | d << 16 | b << 8 | a); break;
     case UDIV: w(AL, 0x0730F010 | d << 16 | b << 8 | a); break;
+    case MLA: w(AL, 0x00200090 | d << 16 | m.r[3] << 12 | b << 8 | a); break;
     case MLS: w(AL, 0x00600090 | d << 16 | m.r[3] << 12 | b << 8 | a); break;
     case SXTB: w(AL, 0x06AF0070 | d << 12 | a); break;
     case SXTH: w(AL, 0x06BF0070 | d << 12 | a); break;

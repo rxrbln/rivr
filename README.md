@@ -2491,6 +2491,8 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   constant that only one ALU operation or compare reads as its shifted
   register operand (`orr r0, r1, r2, lsl #5`), `a & ~b` as `bic`,
   products by 2^k + 1 and 2^k - 1 as `add`/`rsb` with a shifted operand,
+  a product only a sum or difference reads as `mla`/`mls` (as AArch64's
+  `madd`/`msub`; CoreMark's bit-extract loop 15 to 14 instructions),
   `umull` for `MulHU`, `rev` for byte swaps, `uxtb`/`uxth`/`sxtb`/`sxth` and
   `ubfx`/`sbfx` for extensions, low masks and bit fields (the shared
   `ISel::bitField`: `(x >> s) & (2^w - 1)`, an extension of `x >> s`,
