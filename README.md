@@ -1523,7 +1523,9 @@ Working end to end on all targets:
     `vcgt.s` (`VC_LT`). Splats are `vdup` from a core register or the
     single's `d` register, made again at each use beyond the 8 registers.
     The image kernels vectorize but for `rgb_ycbcr` (three stores) and
-    `sobel` (7 vectors live at its peak, 11 with its splats). Search loops: lane masks are
+    `sobel` (7 vectors live at its peak, 11 with its splats). Cortex-A9,
+    Mpixel/s: planar-y 107 to 220 (gcc -O3 NEON 222), blur 88 to 172 (247),
+    thresh 238 to 297 (299), adds 212 to 247 (255). Search loops: lane masks are
     `vceq`; `VAll` takes the zero lanes (`vceq #0`, or the compare's mask
     for a negated compare), ors the halves (`vorr d`), moves them to two
     core registers (`vmov r, r, d`) and compares their `orr` with 0;
