@@ -1250,21 +1250,25 @@ Working end to end on all targets:
   word, the precision of a dividend with known zero high bits, `n >= d`
   for d above 2^63; figure 5.2 signed, its signed product high as `MulHU`
   minus m where n is negative; by -1 a negation; nonnegative dividends
-  divide unsigned), also on targets that divide (by cost, below). A
-  dividend of at most half a word (`u32` and narrower: its known zero high
-  bits, a zero extension, an unsigned load or argument; signed: a sign
-  extension or signed load) takes the multiplier of its own width p
-  (CHOOSE_MULTIPLIER for N = p, Hacker's Delight 10-8 and 10-9), as clang
-  and GCC: m * n fits the word, so q = m * n >> (p + sh) in the product's
-  low word. With a high-word multiply instruction (`TargetCost::mulHighCost`
-  1) m shifted into the word's top makes it one `MulHU` per use, its
-  constant loop invariant and cheaper than a word multiplier (trailing
-  zeros: `u32 / 10` is `umulh` by `0x19999999a0000000`, three `mov`s
-  instead of four on AArch64); SPARC V9, whose `MulHU` is four `mulx`, takes
-  `mulx` and a shift. A p + 1 bit m of an odd divisor with 2p = W there
-  uses figure 4.2's correction on the low product. Signed dividends of s
-  bits multiply by the s-bit m and shift arithmetically: (m * n >> (s +
-  sh)) - (n >> 63), no `MulHU` correction. `tests/divmagic.rv` checks every
+  divide unsigned), also on targets that divide (by cost, below). The
+  precision p of the dividend is its known zero high bits, a zero
+  extension, an unsigned load or argument (signed: a sign extension or a
+  signed load). Every multiplier in figure 6.2's interval (m_low, m_high]
+  divides exactly (theorem 4.2): rivr takes the one of the lowest
+  constant cost (`TargetCost::constCost`; m_high with low bits cleared, the
+  most where equal). For p <= W / 2 the word multiplier needs no shift: a
+  `u32 / 10` is one `MulHU` by `0x19999999a0000000` (three `mov`s on
+  AArch64 instead of four for GM's m_high, one `mulhdu` on PowerPC where
+  `u32 / 7` took five instructions), its constant loop invariant. SPARC
+  V9 and PA 2.0 wide mode, whose `MulHU` are sequences of four `mulx` or
+  `xmpyu` (`TargetCost::mulHighCost`), instead
+  takes the multiplier of the dividend's own width (CHOOSE_MULTIPLIER for N
+  = p, Hacker's Delight 10-8 and 10-9, as clang and GCC): m * n fits the
+  word, q = m * n >> (p + sh) (SPARC `mulx` and `srlx`); a p + 1 bit m of an odd
+  divisor with 2p = W uses figure 4.2's correction on the low product.
+  Signed dividends of s <= W / 2 bits multiply by the s-bit m on every
+  target and shift arithmetically: (m * n >> (s + sh)) - (n >> 63), no
+  `MulHU` correction. `tests/divmagic.rv` checks every
   divisor class (33-bit multipliers, even divisors, near 2^31 and 2^32,
   negative, 16- and 8-bit dividends) against division at run time; other division and
   remainder call `__divdi3`, `__udivsi3` and so on. These

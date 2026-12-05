@@ -483,8 +483,8 @@ struct Expander {
   static Wide half(Wide v, u32 N) { return Wide{false, v.lo >> 1 | (u64)v.top << (N - 1)}; }
   // CHOOSE_MULTIPLIER (figure 6.2) for N-bit words, 1 < d < 2^N, d <= 2^prec:
   // the multiplier m of N + 1 bits and the shift sh, n / d = m * n >> (N + sh)
-  // for every n < 2^prec
-  static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh) {
+  // for every n < 2^prec; every multiplier above low up to m does (theorem 4.2)
+  static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr) {
     u32 l = ceilLog2(d), x = N + l - prec;
     sh = l;
     Wide lo = divWide(1ull << l, 0, d, N);
@@ -494,7 +494,19 @@ struct Expander {
       hi = half(hi, N);
       sh--;
     }
+    if (low)
+      *low = lo;
     return hi;
+  }
+  u32 constCost(u64 v) const { return M.cost ? M.cost->constCost(canonW((i64)v, W)) : 1; }
+  // the multiplier of the lowest constant cost in (lo, hi]: hi with low bits
+  // cleared, the most where equal
+  u64 cheapest(u64 lo, u64 hi) const {
+    u64 best = hi;
+    for (u32 t = 1; t < W && (hi >> t << t) > lo; t++)
+      if (constCost(hi >> t << t) <= constCost(best))
+        best = hi >> t << t;
+    return best;
   }
   // the bits of x as an unsigned value, and as a signed one (|x| <= 2^(b - 1))
   u32 unsignedBits(Inst* x) const { return ::unsignedBits(x, W); }
@@ -509,27 +521,23 @@ struct Expander {
   }
   // n / d by figure 4.2 for a dividend of p bits (its known zero high bits),
   // even divisors whose multiplier exceeds the precision shifting n first.
-  // With 2p <= W the multiplier m has p (+ 1) bits (Hacker's Delight 10-8):
-  // m * n >> (p + sh), as MulHU of m shifted to the word's top, or the low
-  // product and a shift where MulHU is a sequence; else MulHU by W bits
+  // With a high-word multiply the multiplier of the lowest constant cost
+  // (a p <= W / 2 bit dividend: one MulHU, no shift); else, with 2p <= W,
+  // the p-bit multiplier and the product's low word (Hacker's Delight 10-8)
   Inst* divUnsigned(Inst* n, u64 d) {
     u32 p = unsignedBits(n), sh, pre = 0;
     // n < 2^p <= 2d: the quotient is 0 or 1
     if (ceilLog2(d) >= p)
       return w(Op::LeU, k((i64)d), n);
-    u32 N = 2 * p <= W ? p : W;
-    Wide m = chooseMultiplier(d, N, p, sh);
+    u32 N = M.cost && M.cost->mulHighCost() > 1 && 2 * p <= W ? p : W;
+    Wide lo, m = chooseMultiplier(d, N, p, sh, &lo);
     if (m.top && !(d & 1)) {
       pre = (u32)__builtin_ctzll(d);
-      m = chooseMultiplier(d >> pre, N, p - pre, sh);
+      m = chooseMultiplier(d >> pre, N, p - pre, sh, &lo);
     }
     Inst* x = pre ? w(Op::ShrL, n, k(pre)) : n;
     if (N < W) {
-      // with a high-word multiply instruction, m shifted into place gives
-      // q in one instruction per use (the constant is loop invariant)
       u64 mm = m.lo | (u64)m.top << N;
-      if ((!M.cost || M.cost->mulHighCost() <= 1) && (!m.top || sh))
-        return w(Op::MulHU, x, k((i64)(mm << (W - N - sh))));
       if (!m.top || 2 * p < W)
         return w(Op::ShrL, w(Op::Mul, x, k((i64)mm)), k(N + sh));
       // m of N + 1 bits and 2N = W: figure 4.2's correction
@@ -538,7 +546,7 @@ struct Expander {
       return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
     }
     if (!m.top) {
-      Inst* t = w(Op::MulHU, x, k((i64)m.lo));
+      Inst* t = w(Op::MulHU, x, k((i64)cheapest(lo.lo, m.lo)));
       return sh ? w(Op::ShrL, t, k(sh)) : t;
     }
     Inst* t = w(Op::MulHU, n, k((i64)m.lo));
