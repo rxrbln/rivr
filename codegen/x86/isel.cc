@@ -1465,6 +1465,8 @@ struct Sel : ISel {
       return;
     // a partial vector (AVX-512): accesses under k1
     bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
+    // movdqa (movaps) for 16-byte vectors known aligned
+    u32 al = i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u;
     switch (i->op) {
     case ::Op::VLoad: {
       if (i->size < laneBytes(i->ty)) {
@@ -1472,6 +1474,7 @@ struct Sel : ISel {
         break;
       }
       MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
+      m.aux |= al;
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 1, 16);
@@ -1484,6 +1487,7 @@ struct Sel : ISel {
         break;
       }
       MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0));
+      m.aux |= al;
       if (part)
         m.aux |= X_MASK;
       addrMode(a, m, 0, 16);

@@ -331,6 +331,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.regStack = T.regStack;
   M.features = features;
   M.vec = T.vec;
+  if (opt.cpu && opt.cpu->vecAlign && !M.vec.align && M.vec.bytes >= opt.cpu->vecAlign) {
+    M.vec.align = opt.cpu->vecAlign;
+    M.vec.alignOpt = true;
+  }
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.contract = opt.contract;

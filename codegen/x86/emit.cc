@@ -1291,8 +1291,8 @@ struct X64Emitter : Emitter {
       if (!ps || (m.aux & X_MMX))
         return false;
       switch (m.op) {
-      case MOVDQU_LD: rm(0, false, {0x0F, 0x10}, r0, r1, m.imm); break;
-      case MOVDQU_ST: rm(0, false, {0x0F, 0x11}, r1, r0, m.imm); break;
+      case MOVDQU_LD: rm(0, false, {0x0F, (u8)(m.aux & X_ALIGN ? 0x28 : 0x10)}, r0, r1, m.imm); break;
+      case MOVDQU_ST: rm(0, false, {0x0F, (u8)(m.aux & X_ALIGN ? 0x29 : 0x11)}, r1, r0, m.imm); break;
       case MOVDQA: rr(0, false, {0x0F, 0x28}, r0, r1); break;
       case VZERO: rr(0, false, {0x0F, 0x57}, r0, r0); break;
       case PSHUFD:
@@ -1659,8 +1659,9 @@ struct X64Emitter : Emitter {
       MInst e = m;
       if (m.aux & X_EVEX)
         e.aux = (e.aux & ~X_W) | (lg & 1);
-      u32 pp = m.aux & X_MMX ? 0 : m.aux & X_EVEX && lg <= 1 ? 0xF2
-                                                             : 0xF3;
+      u32 pp = m.aux & X_MMX ? 0 : m.aux & X_ALIGN         ? 0x66
+                               : m.aux & X_EVEX && lg <= 1 ? 0xF2
+                                                           : 0xF3;
       if (m.op == MOVDQU_LD)
         vx(e, pp, 1, 0x6F, r0, 0, r1, true, m.imm);
       else

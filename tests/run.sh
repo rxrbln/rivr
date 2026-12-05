@@ -127,10 +127,12 @@ qemu_cpu_host() {
 # they imply) and the qemu CPU that has those (none: the target's); qemu
 # has no Pentium Pro, the Pentium II has its cmov; Opteron_G4 is Bulldozer;
 # no Cell either, the 970 has its AltiVec and fsqrt without isel; without
-# ALL one mainstream model per instruction set
+# ALL one mainstream model per instruction set (x86-64: the Atom, which
+# peels vector loops for alignment)
 cpu_models() {
 	if [ -z "$ALL" ]; then
 		case $1 in
+		x86-64) echo "atom/" ;;
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;

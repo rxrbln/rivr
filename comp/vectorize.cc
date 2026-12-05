@@ -18,7 +18,8 @@
 //     while i + lanes <= n { vector body; i += lanes }  scalar loop
 // A check before the loop runs the scalar loop instead when arrays may
 // overlap so that a store reaches a later element's load, or when the unit
-// needs aligned accesses and an array is not aligned. Search loops that
+// needs aligned accesses and the arrays are not congruent modulo the
+// alignment; congruent ones run scalar steps up to it first. Search loops that
 // leave on lane conditions get a vector loop ahead of them (EarlyExit).
 #include "fold.h"
 
@@ -161,6 +162,7 @@ struct Vectorizer {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
+  u32 peel = ~0u;  // the access the scalar loop steps to an aligned address, ~0u none
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -1318,11 +1320,26 @@ struct Vectorizer {
         }
       }
     }
-    // the first vector of every array aligned; full vectors keep it so
-    if (emit && U.align)
-      for (u32 j = 0; j < mem.n; j++)
-        if (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start)
-          unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, addr(G, mem[j], use(i0, G)), k(G, U.align - 1)), k(G, 0)));
+    // the first vector of every array aligned; full vectors keep it so. With equal steps,
+    // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it
+    if (!emit || !U.align)
+      return true;
+    Vec<u32> al;
+    bool even = true;
+    for (u32 j = 0; j < mem.n; j++)
+      if (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) {
+        al.push(j);
+        even &= mem[j].st * mem[j].sz == mem[al[0]].st * mem[al[0]].sz;
+      }
+    peel = al.n && even && U.bytes ? al[0] : ~0u;
+    for (u32 j : al) {
+      Inst* a = addr(G, mem[j], use(i0, G));
+      if (peel != ~0u && j == peel)
+        continue;
+      if (peel != ~0u)
+        a = make(G, Op::Sub, IT_W, a, addr(G, mem[peel], use(i0, G)));
+      unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, a, k(G, U.align - 1)), k(G, 0)));
+    }
     return true;
   }
 
@@ -1745,6 +1762,8 @@ struct Vectorizer {
     r.acc = make(b, op, IT_W, r.acc, s);
   }
 
+  // VLoad and VStore aux 2: an access of full vectors aligned by the checks
+  u32 aligned(const Mem& m) { return U.align >= U.bytes && m.st == 1 && m.sz == S ? 2 : 0; }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
   Inst* lanes(Block* b, const Red& r) {
@@ -1839,13 +1858,12 @@ struct Vectorizer {
 
   // fixed width: the induction variables' first vectors from the counter's
   // i0 + j: constants j (i0 + j for a constant i0) stored to a stack slot
-  // and loaded, plus i0; their steps a * lanes
-  void inductions() {
+  // and loaded, plus i0 (with peeling the counter a); their steps a * lanes
+  void inductions(Inst* a) {
     u32 L = U.bytes / S;
     Inst* s = make(G, Op::Slot, IT_W);
     s->imm = f->slots.n;
     f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
-    Inst* a = use(i0, G);
     i64 c = a->op == Op::Const ? a->imm : 0;
     for (u32 j = 0; j < L; j++) {
       Inst* st = make(G, Op::Store, IT_VOID, j ? make(G, Op::Add, IT_W, s, k(G, j * S)) : s, k(G, (i64)((u64)c + j)));
@@ -1853,7 +1871,7 @@ struct Vectorizer {
     }
     Inst* v = make(G, Op::VLoad, lane, s, k(G, L));
     v->size = (u8)S;
-    vmap[iv->id] = a->op == Op::Const ? v : make(G, Op::Add, lane, v, splat(i0));
+    vmap[iv->id] = a->op == Op::Const ? v : make(G, Op::Add, lane, v, a == iv ? make(G, Op::VSplat, lane, a) : splat(i0));
     curB = G;
     for (Inst* x : seq)
       if (!x->dead && x != iv && laneValue(x) && aff[x->id])
@@ -1910,6 +1928,7 @@ struct Vectorizer {
           Inst* v = make(b, Op::VLoad, lane, addr(b, m, idx, off), vl);
           v->size = (u8)m.sz;
           v->sign = x->sign;
+          v->aux = aligned(m);
           vmap[x->id] = v;
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
@@ -1926,6 +1945,7 @@ struct Vectorizer {
           }
           Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
+          st->aux = aligned(mem[j]);
         } else if (x->op == Op::Br || (x->op == Op::CondBr && x->tgt[0] == x->tgt[1])) {
           for (u32 k = 0; k < R[r]->succs.n; k++)
             emask[eoff[r] + k] = bm;
@@ -2118,14 +2138,19 @@ struct Vectorizer {
     G = block();
     Vec<Inst*> unsafe;
     checks(true, unsafe);
-    Block *cur = block(), *start = cur;
-    Inst* i = use(i0, G);
+    Block *cur = block(), *start = cur, *GC = G;
+    // peeling: the vector loops start where H's counter reached an aligned
+    // address, their splats in a block of their own, not live in H's loop
+    bool pl = peel != ~0u;
+    if (pl)
+      G = block();
+    Inst* i = pl ? iv : use(i0, G);
     // accumulators: lanes from the identity (fixed width), or the initial
     // word (scalable units, which reduce each vector)
     for (Red& r : reds)
       r.acc = U.bytes ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
     if (inds.n)
-      inductions();
+      inductions(i);
     // scalable: partial vectors per step; fixed width: four vectors per step,
     // then one, then a partial vector (AVX-512 masks) or the scalar loop
     if (!U.bytes) {
@@ -2160,7 +2185,7 @@ struct Vectorizer {
     for (Red& r : reds) {
       Inst* v = r.acc;
       if (U.bytes)
-        v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, use(r.phi->args[1 - pb], cur), lanes(cur, r));
+        v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, pl ? r.phi : use(r.phi->args[1 - pb], cur), lanes(cur, r));
       if (r.ext) {
         v = make(cur, r.ext->op, IT_W, v);
         v->imm = r.ext->imm;
@@ -2173,19 +2198,46 @@ struct Vectorizer {
     Inst* pt = P->term();
     for (u32 j = 0; j < 2; j++)
       if (pt->tgt[j] == H)
-        pt->tgt[j] = G;
+        pt->tgt[j] = GC;
     for (Block*& s : P->succs)
       if (s == H)
-        s = G;
-    G->preds.push(P);
+        s = GC;
+    GC->preds.push(P);
     for (Block*& p : H->preds)
       if (p == P)
-        p = G;
-    G->succs.push(H);
+        p = GC;
+    GC->succs.push(H);
     Inst* any = nullptr;
     for (Inst* u : unsafe)
-      any = any ? make(G, Op::Or, IT_W, any, u) : u;
-    if (any) {
+      any = any ? make(GC, Op::Or, IT_W, any, u) : u;
+    if (pl) {
+      // peeling for alignment (Bik, Girkar, Grey and Tian, IJPP 2002; GCC,
+      // LLVM): H enters the vector loops at an aligned mem[peel], never after a failed check
+      Inst* want = any ? make(GC, Op::Mul, IT_W, any, k(GC, U.align)) : k(GC, 0);
+      Inst* gb = make(GC, Op::Br, IT_VOID);
+      gb->tgt[0] = H;
+      br(G, start);
+      Block *H2 = block(), *D = block();
+      u32 p = 0;
+      while (p < H->insts.n && H->insts[p]->op == Op::Phi)
+        p++;
+      for (u32 j = p; j < H->insts.n; j++) {
+        H->insts[j]->bb = H2;
+        H2->insts.push(H->insts[j]);
+      }
+      while (H->insts.n > p)
+        H->insts.pop();
+      for (Block* s : H->succs) {
+        H2->succs.push(s);
+        for (Block*& q : s->preds)
+          if (q == H)
+            q = H2;
+      }
+      H->succs.clear();
+      Inst* m = make(H, Op::And, IT_W, addr(H, mem[peel], iv), k(H, U.align - 1));
+      condbr(H, make(H, Op::Eq, IT_W, m, want), D, H2);
+      condbr(D, fits(D, iv, U.bytes / S), G, H2);
+    } else if (any) {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;
       gb->tgt[1] = start;
@@ -2316,7 +2368,7 @@ struct EarlyExit {
     H = h;
     for (u32 k = 0; k < f->blocks.n; k++)
       f->blocks[k]->id = k;
-    if (H->preds.n < 2 || U.align || (!ff && !U.bytes))
+    if (H->preds.n < 2 || (U.align && !U.alignOpt) || (!ff && !U.bytes))
       return false;
     // the loop: blocks reaching the latch without passing H, the other
     // predecessors enter it (through a preheader made by transform)
