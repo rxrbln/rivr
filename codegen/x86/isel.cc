@@ -874,7 +874,6 @@ struct Sel : ISel {
     case IMUL3:
     case NEG:
     case NOT:
-    case SHLI:
     case LEA:
     case ADDM:
     case SUBM:
@@ -882,6 +881,12 @@ struct Sel : ISel {
     case ORM:
     case XORM:
     case IMULM:  // the low 4 bytes of the operand
+      m.aux = 1;
+      return true;
+    // a 32-bit shift takes its count modulo 32
+    case SHLI:
+      if ((m.imm & 63) >= 32)
+        return false;
       m.aux = 1;
       return true;
     case P_MV: return !last;
