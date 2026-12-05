@@ -2872,7 +2872,11 @@ struct IaEmitter : Emitter {
     // iteration: the earlier access steps it, the last one gets a copy of
     // its own in a static register the function does not use (for the
     // alias classes it stays the same pointer)
-    Vec<std::pair<u32, u32>> split;  // last access, logical base
+    // the last access, its logical base and the copy it steps
+    struct Split {
+      u32 node, base, copy;
+    };
+    Vec<Split> split;
     for (u32 r = 1; r < 128; r++) {
       i32 j1 = -1, j2 = -1;
       u32 uses = 0;
@@ -2908,7 +2912,7 @@ struct IaEmitter : Emitter {
             for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
               seen |= m.r[k] == c;
         for (auto& sp : split)
-          seen |= body[sp.first].r[0] == c;
+          seen |= sp.copy == c;
         if (!seen)
           q = c;
       }
@@ -2934,7 +2938,7 @@ struct IaEmitter : Emitter {
       for (u32 k = 0; k < (u32)b.nd + b.nu; k++)
         if (b.r[k] == r)
           b.r[k] = q;
-      split.push(std::make_pair((u32)j2, r));
+      split.push(Split{(u32)j2, r, q});
       f.usedRegs.set(q);
     }
     // float registers whose definitions all rotate (none carried into the
@@ -3072,8 +3076,8 @@ struct IaEmitter : Emitter {
     for (u32 j = 0; j < n; j++)
       isMem[j] = smem(body[j], mi[j]);
     for (auto& sp : split) {
-      mi[sp.first].base = sp.second;
-      before[sp.first] = 0;
+      mi[sp.node].base = sp.base;
+      before[sp.node] = 0;
     }
     const u32 DMAX = 32;
     for (u32 a = 0; a < n; a++) {
@@ -3219,7 +3223,7 @@ struct IaEmitter : Emitter {
       Vec<MInst>& pi = f.blocks[(u32)P].insts;
       u32 at = beforeBranches(pi);
       for (auto& sp : split)
-        pi.insert(at, mI(P_MV, body[sp.first].r[0], sp.second, 0));
+        pi.insert(at, mI(P_MV, sp.copy, sp.base, 0));
     }
     if (ver || (all && byCount)) {
       Vec<MInst> orig;

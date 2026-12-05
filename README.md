@@ -2123,8 +2123,9 @@ IA-64 backend:
 - Loop versioning for pipelining (`-O2`): when only accesses through different
   pointers stand in the way of a shorter II, the loop runs pipelined
   after runtime checks that their ranges over the trip count (`ar.lc`)
-  are apart, the original loop otherwise. A store's pointer stepped by
-  the same post-increment as a load's moves to a free static register,
+  are apart, the original loop otherwise. A pointer stepped by the
+  post-increment of its last access (load or store) after an earlier one
+  gives that access a copy in a free static register, set in the preheader,
   so the recurrence through the shared base disappears.
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
