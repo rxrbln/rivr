@@ -622,11 +622,13 @@ struct Opt {
           g = (at(sorted[p]) > g ? at(sorted[p]) : g) + 1;
         if (!factored && g >= h)
           continue;
-        // a recurrence's or with registers to spare; else not more leaves live at once
+        // a recurrence's or with registers to spare; else not more leaves live
+        // at once (a factored tree is already rewritten in place)
         bool rec = false;
         for (Inst* x : ls)
           rec |= x->op == Op::Phi && fedAt[x->id] == stamp;
-        if (!rec && M.addr.intRegs < 24 && liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
+        if (!factored && !rec && M.addr.intRegs < 24 &&
+            liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
           continue;
         Inst* acc = sorted[0];
         for (u32 p = 1; p < sorted.n; p++)
