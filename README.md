@@ -635,7 +635,17 @@ Working end to end on all targets:
   `|` tree factor to `x & (y ^ z)` (also `|` over `&`, `*` over `+`), so
   SHA-256's majority is four operations. SHA-256's round adds `h`, `K[i]`,
   `w[i]` and `Ch` before `S1`: from `e` to the next `e` 5 dependent
-  operations instead of 8 (ppc64be `--cpu cell`).
+  operations instead of 8 (ppc64be `--cpu cell`). Register pressure: with
+  fewer than 24 integer registers a tree that feeds no recurrence is
+  rewritten only where no more of its leaves are live at once than
+  before (definition to use, the chain placed as early as its leaves
+  allow). On i386 the rank order kept 5 of blur's 9 scalar loads live
+  instead of 2, and as the allocator spills whole live ranges, the
+  pointers of the vector loop went to the stack as well (the vector
+  loop's IR is the same): `--cpu atom` blur's vector loop 41 stack
+  accesses, now 13 again (scalar loop 13 to 4, 35 to 26 instructions);
+  SHA-256 and the targets with 24 or more registers (Cell's round path
+  5) are unchanged.
 - DFA jump threading (`-O2`, after the loop passes; LLVM's
   DFAJumpThreading, after Mueller and Whalley's path duplication): a
   switch on a state that a loop carries in phis dispatches on every

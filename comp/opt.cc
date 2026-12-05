@@ -495,6 +495,39 @@ struct Opt {
       }
     }
   }
+  // the most leaves of b[lo..k] live at once, from definition to use: the
+  // tree's operations (old) or a chain placed as early as its leaves allow
+  u32 liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
+    Vec<i32> def, use;
+    i32 c = -1;
+    for (u32 p = 0; p < xs.n; p++) {
+      i32 d = -1;
+      for (u32 q = lo; q <= k; q++)
+        if (b->insts[q] == xs[p])
+          d = (i32)q;
+      def.push(d);
+    }
+    for (u32 p = 0; p < xs.n; p++) {
+      i32 u = -1;
+      if (chain) {
+        c = def[p] > c ? def[p] : c;
+        u = p ? c : def[1] > def[0] ? def[1]
+                                    : def[0];
+      } else
+        for (u32 q = lo; q <= k; q++)
+          for (Inst* a : b->insts[q]->args)
+            u = a == xs[p] && treeAt[b->insts[q]->id] == tree ? (i32)q : u;
+      use.push(u);
+    }
+    u32 most = 0;
+    for (i32 t : def) {
+      u32 n = 0;
+      for (u32 p = 0; p < xs.n; p++)
+        n += def[p] >= 0 && def[p] <= t && t < use[p];
+      most = n > most ? n : most;
+    }
+    return most;
+  }
   // chains of an associative and commutative integer operation combine the
   // earliest available operands first, constants last for immediates and addresses
   bool reassociateByRank() {
@@ -588,6 +621,12 @@ struct Opt {
         for (u32 p = 1; p < sorted.n; p++)
           g = (at(sorted[p]) > g ? at(sorted[p]) : g) + 1;
         if (!factored && g >= h)
+          continue;
+        // a recurrence's or with registers to spare; else not more leaves live at once
+        bool rec = false;
+        for (Inst* x : ls)
+          rec |= x->op == Op::Phi && fedAt[x->id] == stamp;
+        if (!rec && M.addr.intRegs < 24 && liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
           continue;
         Inst* acc = sorted[0];
         for (u32 p = 1; p < sorted.n; p++)
