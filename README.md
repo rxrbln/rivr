@@ -840,6 +840,17 @@ Working end to end on all targets:
   points into a private object, nor into a slot whose address escapes
   only where no path leads to the store (flow sensitive). A call ends all
   but loads of read-only data and of slots private at the call.
+- Load PRE (`-O1`, after the last redundant load elimination; Kennedy et
+  al., "Partial redundancy elimination in SSA form", TOPLAS 1999; LLVM
+  GVN's load PRE): a word or float load at a join, its address from a
+  block strictly dominating it and nothing before it in its block that
+  may write memory, takes a phi of what each predecessor provides at its
+  end (a stored value or an equal load, from the converged dataflow);
+  one predecessor that provides none and leads only there loads it at its
+  end. Richards' scheduler reloaded the global `tcb` each iteration after
+  every path had just stored it (gcc keeps it in a register): e6500
+  276.2 to 215.9 ms (gcc 186.8); `std.fmt` and `printf` keep a String's
+  or buffer's length across the cold call that empties a full one.
 - Escape analysis: a slot or global is private when every value derived
   from its address by adding or subtracting integers free of other
   addresses is only the address of loads and stores into it, or compared,

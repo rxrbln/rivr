@@ -10,7 +10,7 @@ RUNS=${RUNS:-100000000}
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
 case $(tests/remote.sh -m) in
-aarch64) T=arm64 ;; x86_64) T=x86-64 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;;
+aarch64) T=arm64 ;; x86_64) T=x86-64 ;; i?86) T=i386 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
 esac
 D=build/bench/remote

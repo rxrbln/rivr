@@ -3613,10 +3613,23 @@ struct Opt {
   // loaded before a loop that does not overwrite it stays available in it;
   // the replacements follow from the converged sets.
   void loads() {
+    Vec<Vec<Inst*>> in, out;
+    Vec<Inst*> av, keep;
+    availLoads(in, out);
+    for (Block* b : rpo) {
+      av.clear();
+      for (Inst* x : in[b->id])
+        av.push(x);
+      transferLoads(b, av, keep, true);
+    }
+  }
+  // the accesses available at each block's entry and end
+  bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
     dominators();
     slotEscapeAnalysis();
     u32 nb = f->blocks.n;
-    Vec<Vec<Inst*>> in, out;
+    in.clear();
+    out.clear();
     in.resize(nb);
     out.resize(nb);
     Vec<u8> done;
@@ -3682,12 +3695,77 @@ struct Opt {
         done[b->id] = 1;
       }
     }
+    return stable;
+  }
+
+  // Load PRE (Kennedy et al., "Partial redundancy elimination in SSA form",
+  // TOPLAS 21(3), 1999; LLVM GVN's PerformLoadPRE): a load at a join that
+  // nothing before it in its block may overwrite takes a phi of what each
+  // predecessor provides at its end, a store's value or an equal load;
+  // one predecessor that provides none and leads only here loads it there.
+  bool loadPRE() {
+    Vec<Vec<Inst*>> in, out;
+    if (!availLoads(in, out))
+      return false;
+    bool any = false;
+    Vec<Inst*> vals;
     for (Block* b : rpo) {
-      av.clear();
-      for (Inst* x : in[b->id])
-        av.push(x);
-      transferLoads(b, av, keep, true);
+      if (b->preds.n < 2)
+        continue;
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (i->dead)
+          continue;
+        if (isCall(i->op) || i->op == Op::Syscall || i->vol || i->op == Op::Store || i->op == Op::VStore)
+          break;
+        if (i->op != Op::Load || (!isFloatTy(i->ty) && (i->ty != IT_W || i->size * 8u < M.wordBits)))
+          continue;
+        // one address on every edge: from a block strictly dominating b
+        Inst* ad = i->args[0];
+        if (!isC(ad) && (ad->bb == b || !dominates(ad->bb, b)))
+          continue;
+        vals.clear();
+        u32 miss = ~0u;
+        for (Block* p : b->preds) {
+          Inst* v = nullptr;
+          for (Inst* a : out[p->id]) {
+            if (a->dead)
+              continue;
+            if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
+                                   : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
+                                         a->imm == i->imm && a->args[0] == i->args[0]) {
+              v = a->op == Op::Store ? a->args[1] : a;
+              break;
+            }
+          }
+          if (!v) {
+            if (miss != ~0u || p->succs.n != 1 || !(isC(i->args[0]) || dominates(i->args[0]->bb, p)))
+              break;
+            miss = vals.n;
+          }
+          vals.push(v);
+        }
+        if (vals.n != b->preds.n)
+          continue;
+        if (miss != ~0u) {
+          Block* p = b->preds[miss];
+          Inst* l = insertAt(p, p->insts.n - 1, Op::Load, i->ty, i->loc);
+          l->size = i->size;
+          l->sign = i->sign;
+          l->aux = i->aux;
+          l->imm = i->imm;
+          addArg(l, i->args[0]);
+          vals[miss] = l;
+        }
+        Inst* q = insertAt(b, 0, Op::Phi, i->ty, i->loc);
+        k++;
+        for (Inst* v : vals)
+          addArg(q, v);
+        replace(i, q);
+        any = true;
+      }
     }
+    return any;
   }
 
   // --- dead stores ---
@@ -5982,6 +6060,10 @@ struct Opt {
     }
     loads();
     irCleanup(f);
+    if (loadPRE()) {
+      irCleanup(f);
+      fixpoint();
+    }
     deadStores();
     for (Block* b : f->blocks) {
       combineLoads(b);
