@@ -452,6 +452,7 @@ struct X86 : Target {
   bool enableExt(std::string_view name) override;
   void finalize(MFunc& f) override;
   bool flagsDead(const MBlock& b, u32 k);
+  bool fromAlu(const MBlock& b, u32 k, u32 r);
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;

@@ -810,16 +810,38 @@ bool X86::flagsDead(const MBlock& b, u32 k) {
   return false;
 }
 
+// whether register r was last written in b before instruction k by an
+// operation other than lea (an ALU operation or a load)
+bool X86::fromAlu(const MBlock& b, u32 k, u32 r) {
+  Vec<u32> uses, defs;
+  bool clob;
+  for (u32 j = k; j-- > 0;) {
+    const MInst& p = b.insts[j];
+    if (p.flags & MF_DBG)
+      continue;
+    uses.clear();
+    defs.clear();
+    operands(p, uses, defs, clob);
+    for (u32 x : defs)
+      if (x == r)
+        return p.op != LEA;
+  }
+  return false;
+}
+
 void X86::finalize(MFunc& f) {
   u32 W = m32 ? 4 : 8;
-  // lea d, [d + x] is add d, x where the flags are dead: shorter, and an
-  // ALU operation (Atom: address generation waits on ALU and load results)
+  // lea d, [d + x] is add d, x where the flags are dead and an input comes
+  // from an ALU operation or a load in the block: address generation waits
+  // on those (Atom); fed by another lea it stays off the ALUs
   for (MBlock& b : f.blocks)
     for (u32 k = 0; k < b.insts.n; k++) {
       MInst& m = b.insts[k];
       if (m.op != LEA || (m.flags & (MF_FRAME | MF_INARG | MF_PCREL | MF_DATA)) || m.sym || !flagsDead(b, k))
         continue;
       u32 d = m.r[0], base = m.r[1], x = m.index ? m.r[m.index] : 0;
+      if (!fromAlu(b, k, base) && !(m.index && fromAlu(b, k, x)))
+        continue;
       bool aux = m.aux;
       if (!m.index && base == d && m.imm)
         m = m2i(ADDI, d, m.imm);

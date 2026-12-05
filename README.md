@@ -1525,9 +1525,12 @@ Working end to end on all targets:
   - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
     `rsp` bases. Sums and scaled indices also become three-address `lea`;
     after register allocation an `lea d, [d + x]` or `[d + imm]` whose
-    flags are dead is `add`, shorter and an ALU operation: on the Atom an
-    address input from the ALU or a load waits, and the Adler-32 byte loop
-    took 9.2 cycles per byte, with `add` 6.2 (gcc 3.2; the rest a reload).
+    flags are dead and that an ALU operation or a load in the block feeds
+    is `add`: the Atom's address generation waits on those, and the
+    Adler-32 byte loop took 9.2 cycles per byte, with `add` 6.2 (gcc 3.2;
+    the rest a reload). A `lea` fed by another or from outside the block
+    stays, off the ALUs: rewriting those as well cost UTF-8 lead 27%,
+    thresh 23%, SciMark LU 11% on the Atom.
   - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
     without displacement; a stack slot base becomes a register; a global
     plus a constant `adrp` and the access at `:lo12:` (see Global addresses).
