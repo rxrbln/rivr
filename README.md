@@ -151,10 +151,16 @@ Working end to end on all targets:
   use, a quarter of its spill weight. Before allocation,
   machine instructions whose results nobody reads are removed, like
   address arithmetic that selection folded into load and store offsets.
-  A class that needs no spill code allocates its scratch registers too
-  (`RegInfo::scratchFree`, per register; the scan runs again with them
-  reserved when a value of the class spills, copy hints included), caller saved ones before
-  the first callee saved register, so leaf functions take them instead
+  Classes with scratch registers to spare allocate them too
+  (`RegInfo::scratchFree`, per register): their spilled values are
+  rewritten into short-lived temporaries, loaded before each use and
+  stored after each definition, and the scan runs again with the full
+  set until nothing new spills (spill everywhere, iterated: Chaitin 1982,
+  Poletto and Sarkar 1999), so one cold spill no longer costs a function
+  two registers (i386 adler32: no stack reload in the inner loop; the
+  kernel suites 9% less i386 code, 21-23% fewer stack accesses in
+  loops); only a temporary without a register makes the scan reserve
+  them. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
   `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
@@ -1882,9 +1888,9 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   byte-addressable ones first), `esi` and `edi` are the spill scratch
   registers, saved by the frame when used (callee saved, like `ebx` and
   `ebp`). With so few, the allocator takes the scratch registers too
-  where a function needs no spill code (`RegInfo::scratchFree`: per
-  class, the scan runs again with them reserved when a value of the class
-  spills), seven registers then; likewise `FP5`/`FP6` and `xmm6`/`xmm7`.
+  (`RegInfo::scratchFree`: spilled values go through short-lived
+  temporaries, reserving them only if a temporary finds no register),
+  seven registers; likewise `FP5`/`FP6` and `xmm6`/`xmm7`.
   `setcc` results and the values of byte stores are restricted to
   `eax`-`ebx` (`MFunc::vsub`, a register subset per vreg as LLVM's
   `GR8_ABCD` class: the allocator only picks or evicts in it, and other
