@@ -14,7 +14,8 @@ case $(tests/remote.sh -m) in
 aarch64) T=arm64 ;; x86_64) T=x86-64 ;; i?86) T=i386 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
 esac
-D=build/bench/remote
+# one build directory per machine: benches on several hosts at once
+D=build/bench/remote/${REMOTE#*@}
 rm -rf $D
 mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT lib/sha256.rv -o $D/sha256-rv.o || exit 1
