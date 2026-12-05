@@ -1,0 +1,54 @@
+// exit: 170
+// scalar replacement across iterations: smooth reloads neither g[j - 1],
+// which the previous iteration stored, nor g[j], which it loaded as
+// g[j + 1] (two f64 phis); mix keeps a[i + 2] two iterations through phis
+// (one load in the loop, two before it); pairs reloads where its store may
+// write a, and clip where a conditional store may write the chain's bytes
+// ir-count: 2 :f64 = phi
+// ir-count: 3 loads64
+// ir-count: 0 :f32 = phi
+fn smooth(*f64 g, isize n) {
+    for (isize j = 1; j < n - 1; j += 1)
+        g[j] = (g[j - 1] + g[j] + g[j + 1]) * 0.25;
+}
+
+fn isize mix(*isize a, isize n) {
+    isize x = 1;
+    for (isize i = 0; i < n; i += 1)
+        x = x * a[i + 2] + a[i];
+    x
+}
+
+fn pairs(*f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        b[i] = a[i] + a[i + 1];
+}
+
+fn clip(*f32 a, isize n) {
+    for (isize i = 1; i < n; i += 1)
+        if (a[i] + a[i - 1] > 8.0)
+            a[i - 1] = 0.0;
+}
+
+fn isize main() {
+    [8]f64 g;
+    [10]isize a;
+    [9]f32 f;
+    for (isize k = 0; k < 8; k += 1)
+        g[k] = (k * 4) as f64;
+    smooth(&g[0], 8);
+    for (isize k = 0; k < 10; k += 1)
+        a[k] = k % 3;
+    for (isize k = 0; k < 9; k += 1)
+        f[k] = k as f32;
+    pairs(&f[0], &f[1], 4);
+    pairs(&f[4], &f[5], 3);
+    clip(&f[0], 9);
+    clip(&f[1], 3);
+    isize s = 0;
+    for (isize k = 0; k < 8; k += 1)
+        s += (g[k] * 64.0) as isize;
+    for (isize k = 0; k < 9; k += 1)
+        s += f[k] as isize;
+    (s + mix(&a[0], 8)) % 256
+}

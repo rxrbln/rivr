@@ -927,6 +927,28 @@ Working end to end on all targets:
   every path had just stored it (gcc keeps it in a register): e6500
   276.2 to 215.9 ms (gcc 186.8); `std.fmt` and `printf` keep a String's
   or buffer's length across the cold call that empties a full one.
+- Scalar replacement of array references across iterations (`-O2`, after
+  load PRE; Callahan, Carr and Kennedy, "Improving register allocation
+  for subscripted variables", PLDI 1990; Carr and Kennedy, TOPLAS 1994;
+  GCC's predictive commoning): in an innermost loop of one latch, word
+  and float accesses at `B + m * iv + k` (B invariant, iv a basic
+  induction variable of constant step c, the access in a block of every
+  iteration, iteration 0 included) form chains of the same bytes
+  (`k` congruent modulo `m * c`, `|m * c|` at least the access size). A
+  load whose latest earlier access in its chain lies d > 0 iterations
+  back takes that access's stored or loaded value through d header phis,
+  preloaded in the preheader (between two addresses iteration 0 accesses,
+  so no new fault). No calls, volatile or vector stores in the loop; any
+  other store must be of a different object (iteration independent alias
+  analysis) or, at the chain's base and stride, miss its bytes. The
+  carried values per loop are at most a third of the target's integer or
+  float registers (i386 x87: 2), generators ranked by loads saved per
+  value, stores first. scimark SOR (`Gi[j-1]` from the previous store,
+  `Gi[j]` from the previous `Gi[j+1]`, 3 loads per point instead of 5),
+  MFLOPS on this host (PIN=6): x86-64 2140 to 4160 scalar, 2136 to 4175
+  vector (gcc -O2 4168), composite 6168 to 6559; i386 `--cpu atom` code
+  2124 to 4174 scalar, composite 4356 to 4716. linpack, image and
+  coremark unchanged within noise (`tests/opt/scalarrepl.rv`).
 - Escape analysis: a slot or global is private when every value derived
   from its address by adding or subtracting integers free of other
   addresses is only the address of loads and stores into it, or compared,

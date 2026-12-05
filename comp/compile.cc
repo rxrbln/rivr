@@ -354,9 +354,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.prefetchLine = T.prefetchLine;
   M.cloop = T.cloop;
   M.addr = T.addr;
-  M.addr.intRegs = 0;
-  for (u32 r = 0; r < NPHYS; r++)
-    M.addr.intRegs += T.ri.allocatable.has(r) && (T.ri.cls[r] == RC_INT || T.ri.cls[r] == RC_ADDR);
+  M.addr.intRegs = M.addr.fpRegs = 0;
+  u8 x87 = 0;
+  for (u32 r = 0; r < NPHYS; r++) {
+    bool a = T.ri.allocatable.has(r);
+    M.addr.intRegs += a && (T.ri.cls[r] == RC_INT || T.ri.cls[r] == RC_ADDR);
+    M.addr.fpRegs += a && T.ri.cls[r] == RC_FP;
+    x87 += a && T.ri.cls[r] == RC_X87;
+  }
+  if (!M.addr.fpRegs)
+    M.addr.fpRegs = x87;
   lowerModule(m, M);
   exitOnErrors();
   if (opt.shared)
