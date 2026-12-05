@@ -203,6 +203,8 @@ struct HPPA : Target {
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool remat(const MInst& m) override { return m.op == LI && m.nd == 1 && m.nu == 0; }
   bool invariant(const MInst& m) override { return m.op == LI || m.op == P_LA || m.op == P_LAF || (m.op == LDO && (m.flags & MF_FRAME)); }
+  // ldil, ldo; mfia or the PC base, addil, ldo
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (w64 || pic ? 3 : 2) : 1; }
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

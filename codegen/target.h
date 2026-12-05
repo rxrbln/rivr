@@ -458,6 +458,8 @@ struct Target : TargetCost {
   // but read-only data, no other state), so it may run wherever they hold
   // the same values: loop-invariant code motion (codegen/licm.cc)
   virtual bool invariant(const MInst& m) { return remat(m); }
+  // the instructions m emits (a pseudo address load may take several)
+  virtual u32 rematCost(const MInst& m) { return 1; }
   // d = base + (index << shift), for indexed accesses with more spilled
   // operands than scratch registers; only targets with indexed modes
   virtual MInst addIndex(u32 d, u32 base, u32 index, u32 shift) { fatal("internal: no indexed addressing"); }
