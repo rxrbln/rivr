@@ -5,8 +5,46 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-// n bytes from s to d, the two may overlap (C's memmove)
+// words of bytes in little-endian order, any alignment: one access where the
+// target has misaligned ones (combined loads and stores), bytes elsewhere
+inline fn u64 load64(*u8 p) {
+    p[0] as u64 | p[1] as u64 << 8 | p[2] as u64 << 16 | p[3] as u64 << 24 | p[4] as u64 << 32 |
+        p[5] as u64 << 40 | p[6] as u64 << 48 | p[7] as u64 << 56
+}
+
+inline fn store64(*u8 p, u64 v) {
+    for (isize k = 0; k < 8; k += 1)
+        p[k] = (v >> 8 * k) as u8;
+}
+
+inline fn u32 load32(*u8 p) return p[0] as u32 | p[1] as u32 << 8 | p[2] as u32 << 16 |
+    p[3] as u32 << 24;
+
+inline fn store32(*u8 p, u32 v) {
+    for (isize k = 0; k < 4; k += 1)
+        p[k] = (v >> 8 * k) as u8;
+}
+
+// n bytes from s to d, the two may overlap (C's memmove); up to 16 bytes
+// both ends loaded before the stores, overlapping (as glibc's memmove)
 pub fn mem_move(*u8 d, *u8 s, isize n) {
+    if n <= 16 {
+        if n >= 8 {
+            u64 a = load64(s), z = load64(&s[n - 8]);
+            store64(d, a);
+            store64(&d[n - 8], z);
+        } else if n >= 4 {
+            u32 a = load32(s), z = load32(&s[n - 4]);
+            store32(d, a);
+            store32(&d[n - 4], z);
+        } else if n > 0 {
+            u8 a = s[0], m = s[n / 2], z = s[n - 1];
+            d[0] = a;
+            d[n / 2] = m;
+            d[n - 1] = z;
+        }
+        return;
+    }
     if ((d as usize) <= (s as usize))
         for (isize i = 0; i < n; i += 1)
             d[i] = s[i];

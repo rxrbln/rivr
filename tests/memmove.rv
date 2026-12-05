@@ -1,0 +1,31 @@
+// flags: lib/std/str.rv
+// exit: 0
+// mem_move of 0 to 40 bytes at every offset from -9 to 9, overlapping
+// both ways: the short paths (both ends loaded first) and the loops,
+// against a byte by byte copy through a buffer of its own
+fn isize check(isize n, isize off) {
+    [96]u8 a, b, t;
+    for (isize i = 0; i < 96; i += 1) {
+        a[i] = (i * 7 + 3) as u8;
+        b[i] = a[i];
+    }
+    isize s = 30, d = 30 + off;
+    mem_move(&a[d], &a[s], n);
+    for (isize i = 0; i < n; i += 1)
+        t[i] = b[s + i];
+    for (isize i = 0; i < n; i += 1)
+        b[d + i] = t[i];
+    isize bad = 0;
+    for (isize i = 0; i < 96; i += 1)
+        if (a[i] != b[i])
+            bad += 1;
+    bad
+}
+
+fn isize main() {
+    isize bad = 0;
+    for (isize n = 0; n <= 40; n += 1)
+        for (isize off = -9; off <= 9; off += 1)
+            bad += check(n, off);
+    bad
+}
