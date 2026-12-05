@@ -178,12 +178,14 @@ settled: follow them, do not re-ask. README.md describes the current state.
   releases or for changes specific to those levels. Levels: `-O0` no
   optimizations (debugging), `-O1` without transformations that copy
   code, `-O2` all of them, `-O3` larger budgets and prefetching. With this many code
-  generators, a change tests at most x86-64, AArch64, RISC-V 64 and 32-bit
-  PowerPC (big endian, 32-bit code paths)
-  (`TARGETS="x86-64 arm64 rv64 ppc" make test`; IA-64 not by default), also when it touches
-  another backend (compile-only checks of that backend, such as an unchanged
-  output, are fine); the run tests of the other targets only sometimes,
-  after major changes and before releases.
+  generators, feature development tests two targets: the one being worked
+  on and one from the opposite bit width and/or byte order group (x86-64
+  and `ppc`, 32-bit big endian; for a 32-bit or big-endian target, x86-64;
+  target-independent work: x86-64 and `ppc`), e.g. `TARGETS="x86-64 ppc"
+  make test`; other backends a change touches get compile-only checks (such
+  as an unchanged output). The wider set (x86-64, AArch64, RISC-V 64, `ppc`)
+  runs after major changes, the other targets (IA-64 under qemu among
+  them) before releases.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
 - Remote machines with several cores run work in parallel: a benchmark
