@@ -42,7 +42,8 @@ enum Op : u16 {
   // rd, rn, imm (31 is SP)
   ADDI,
   SUBI,
-  // rd, rn, imm = N:immr:imms of a logical immediate (logImm)
+  // rd, rn, imm = N:immr:imms of a logical immediate (logImm); ORRI without
+  // rn is from xzr
   ANDI,
   ORRI,
   EORI,
@@ -193,6 +194,14 @@ enum Op : u16 {
   ZUZP1,  // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
   VFMLA,  // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
   ZFMLA,  // d, d, n, m under p0: fmla, fmls, fnmla, fnmls by imm >> 4 as FMADD
+  // TSTI rn, imm (N:immr:imms of logImm) and TST rn, rm: the flags of rn & imm
+  TSTI,
+  TST,
+  CSINC,
+  CSINV,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm
+  TBZ,
+  TBNZ,   // rn, imm = bit, sym = block
+  FMOVI,  // rd, imm = imm8 | type << 8: fmov of a float immediate
   ADRB,
   BRR,  // d = address of block sym / br to n
   P_CALLR,
@@ -298,6 +307,21 @@ void liGen(u64 v, F cb) {
     cb(inv ? MOVN : MOVZ, 0, 0);
 }
 
+// the float bits of type ty as fmov's 8-bit immediate (VFPExpandImm: sign,
+// exponent NOT(b):b..b:cd, fraction efgh, the rest zero), 0x100 | imm8, or 0
+inline u32 fpImm8(u64 v, u8 ty) {
+  u32 fb = ty == IT_F64 ? 52 : ty == IT_F32 ? 23
+                                            : 0,
+      rep = ty == IT_F64 ? 8 : 5;
+  if (!fb || v & ((1ull << (fb - 4)) - 1))
+    return 0;
+  u32 top = fb + rep + 3, b = (u32)(v >> (top - 2)) & 1;
+  u64 run = (v >> (fb + 2)) & ((1ull << rep) - 1);
+  if (((v >> (top - 1)) & 1) == b || run != (b ? (1ull << rep) - 1 : 0))
+    return 0;
+  return 0x100 | (u32)(v >> top & 1) << 7 | b << 6 | (u32)(v >> (fb - 4) & 0x3f);
+}
+
 void li(Vec<MInst>& out, u32 rd, i64 v);
 // the N:immr:imms encoding of v as a logical immediate of the 64-bit form
 // (w32: of the 32-bit form, from v's low half), -1 if it has none: a
@@ -350,10 +374,10 @@ struct ARM : Target {
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override { return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA) && m.nd == 1 && m.nu == 0; }
   // mov and movk chains, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
-    return m.op == MOVZ || m.op == MOVN || m.op == MOVK || m.op == P_LA || m.op == P_LAF || m.op == FMOV_FX ||
+    return m.op == MOVZ || m.op == MOVN || m.op == MOVK || (m.op == ORRI && !m.nu) || m.op == FMOVI || m.op == P_LA || m.op == P_LAF || m.op == FMOV_FX ||
            (m.op == ADDI && (m.flags & MF_FRAME));
   }
   bool enableExt(std::string_view name) override;

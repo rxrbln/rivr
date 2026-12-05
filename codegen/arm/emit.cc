@@ -160,6 +160,13 @@ static const char* names[OP_COUNT] = {
     "uzp1.z",
     "fmla.v",
     "fmla.z",
+    "tsti",
+    "tst",
+    "csinc",
+    "csinv",
+    "tbz",
+    "tbnz",
+    "fmovi",
     "adr",
     "br",
     "blr",
@@ -459,10 +466,12 @@ struct A64Emitter : Emitter {
   }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ; }
+  bool isCondBr(const MInst& m) override { return m.op == BCC || m.op == CBNZ || m.op == CBZ || m.op == TBZ || m.op == TBNZ; }
   void invert(MInst& m) override {
     if (m.op == BCC)
       m.imm ^= 1;
+    else if (m.op == TBZ || m.op == TBNZ)
+      m.op = m.op == TBNZ ? TBZ : TBNZ;
     else
       m.op = m.op == CBNZ ? CBZ : CBNZ;
   }
@@ -472,6 +481,9 @@ struct A64Emitter : Emitter {
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
+    // tbz and tbnz reach 32 KiB
+    if (m.op == TBZ || m.op == TBNZ)
+      return d >= -(1 << 15) && d < (1 << 15) ? 0 : 1;
     return fits19(d) ? 0 : 1;
   }
 
@@ -559,7 +571,7 @@ struct A64Emitter : Emitter {
     case ORRI:
     case EORI: {
       static const u32 base[] = {0x92000000, 0xB2000000, 0xD2000000};
-      b32((base[m.op - ANDI] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      b32((base[m.op - ANDI] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | (m.nu ? E(m.r[1]) : 31u) << 5 | E(m.r[0]));
       break;
     }
     case UBFM:
@@ -606,6 +618,12 @@ struct A64Emitter : Emitter {
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CSINC: b32(0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CSINV: b32(0xDA800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    // and, orr, eor, ands (tst into xzr) of a bitmask immediate; orr without rn from xzr
+    // ands into xzr
+    case TSTI: b32((m.aux ? 0x7200001Fu : 0xF200001Fu) | (u32)m.imm << 10 | E(m.r[0]) << 5); break;
+    case TST: b32((m.aux ? 0x6A00001F : 0xEA00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case LDRB:
     case LDRH:
     case LDRW:
@@ -848,25 +866,32 @@ struct A64Emitter : Emitter {
     case FMOV_FX: b32(((m.imm & 3) == 0 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FMOV_XF: b32(((m.imm & 3) == 0 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case P_FMV: b32(0x1E604000 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FMOVI: b32(0x1E201000 | (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 0xff) << 13 | E(m.r[0])); break;
     case BCC:
     case CBNZ:
-    case CBZ: {
+    case CBZ:
+    case TBZ:
+    case TBNZ: {
       i64 d = dest(m) - here;
+      // cbz, cbnz of w registers with aux; tbz, tbnz imm = the bit
       auto enc = [&](u16 op, i64 imm, i64 dd) {
         u32 o19 = (u32)((dd >> 2) & 0x7ffff) << 5;
         if (op == BCC)
           b32(0x54000000 | o19 | (u32)imm);
+        else if (op == TBZ || op == TBNZ)
+          b32((op == TBNZ ? 0x37000000u : 0x36000000u) | (u32)(imm >> 5) << 31 | (u32)(imm & 31) << 19 |
+              (u32)((dd >> 2) & 0x3fff) << 5 | E(m.r[0]));
         else
-          b32((op == CBNZ ? 0xB5000000 : 0xB4000000) | o19 | E(m.r[0]));
+          b32(((op == CBNZ ? 0xB5000000u : 0xB4000000u) & (m.aux ? 0x7fffffffu : ~0u)) | o19 | E(m.r[0]));
       };
       if (st == 0) {
         enc(m.op, m.imm, d);
         break;
       }
       // inverted condition skips an unconditional branch
-      enc(m.op == BCC ? BCC : m.op == CBNZ ? CBZ
-                                           : CBNZ,
-          m.imm ^ 1, 8);
+      MInst x = m;
+      invert(x);
+      enc(x.op, x.imm, 8);
       b32(0x14000000 | (u32)(((d - 4) >> 2) & 0x3ffffff));
       break;
     }
@@ -960,7 +985,7 @@ const char* ARM::regName(u32 r, char* buf) {
 }
 
 u8 ARM::symKind(u16 op) {
-  if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == ADRB)
+  if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == TBZ || op == TBNZ || op == ADRB)
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF)
     return SYM_FUNC;
