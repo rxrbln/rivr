@@ -3596,8 +3596,9 @@ compiled only.
 In the obj mode, each relocation type of a `// obj-reloc: TARGET TYPE...`
 comment must be among that target's object's relocations.
 
-IA-64 runs under `$QEMU_IA64` (default
-`/srv/qemu-system-ia64/build/qemu-ia64`), its high image base is
+IA-64 runs under `$QEMU_IA64` (default `objs/qemu-ia64/build/qemu-ia64`, a
+qemu with the floating-point fixes of `tmp/qemu-ia64-fp.patch` and
+`tmp/qemu-ia64-fpneg.patch`), its high image base is
 0x6000000000000000 (region 3; executables load in region 2 by default).
 Alpha runs under qemu-alpha as the EV56 (`QEMU_CPU=ev56`, the ext mode as
 the EV67); its obj mode needs GNU ld and gcc for Alpha (`$ALPHA_LD`,

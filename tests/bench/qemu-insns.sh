@@ -14,7 +14,7 @@ case $T in
 x86-64) Q=qemu-x86_64 ;; i386) Q=qemu-i386 ;; arm64) Q=qemu-aarch64 ;; rv64) Q=qemu-riscv64 ;; ppc64) Q=qemu-ppc64le ;;
 ppc64be) Q=qemu-ppc64 ;; ppc) Q=qemu-ppc ;; arm) Q=qemu-arm ;; alpha) Q=qemu-alpha ;;
 mips|mipsel|mips64|mips64el|sparc|sparc64|m68k|sh4) Q=qemu-$T ;; hppa) Q=qemu-hppa ;;
-ia64) Q=${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64} ;;
+ia64) Q=${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64} ;;
 *) echo "qemu-insns.sh: no qemu for $T" >&2; exit 1 ;;
 esac
 D=build/bench/insns-$T

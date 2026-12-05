@@ -7,7 +7,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O2}
-QEMU=${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}
+QEMU=${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64}
 QINC=${QEMU_INC:-$(dirname "$(dirname "$QEMU")")/include/plugins}
 TESTS=${TESTS:-sha256 dhrystone coremark richards linpack scimark image utf8 adler32 vector mul32}
 D=build/bench/qemu-ia64

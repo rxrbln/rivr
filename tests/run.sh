@@ -77,7 +77,7 @@ runner() {
 	if [ -n "$REMOTE" ] && [ "$rm" = "$m" ]; then echo tests/remote.sh
 	elif [ "$hm" = "$m" ]; then echo ""
 	elif [ $m = i860 ]; then echo batch
-	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-/srv/qemu-system-ia64/build/qemu-ia64}"
+	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64}"
 	elif [ $m = parisc ]; then echo qemu-hppa
 	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
 	# (tests/narrow.sh), else compile only
