@@ -1232,7 +1232,14 @@ Working end to end on all targets:
     runs until the first array is aligned, its header then enters the
     vector loops while a full vector is left; the vector accesses carry
     the alignment (VLoad/VStore aux 2: x86 `movdqa`, SSE `movaps`).
-    Arrays that are not congruent stay in the scalar loop. Other x86
+    On AltiVec arrays that are not congruent stay in the scalar loop. A
+    CPU model only prefers alignment, so there a second copy of the vector
+    loops with unaligned accesses runs instead, entered when the
+    congruence check fails and the overlap checks pass; loops without a
+    full-width access to align (bytes widened to 16-bit lanes, as image
+    rows) are not peeled at all. On the Atom Z550 the image kernel
+    `blur` (rows not congruent) ran 32 Mpixel/s with peeling and the
+    scalar loop, 201 with unaligned vectors, 36 scalar. Other x86
     models keep unaligned accesses without peeling: a build that peels for
     every x86 model gains up to 10% on the Zen 5 (LINPACK, SSE2) but loses
     up to 94% where rows are not congruent (image blur3x3 SSE2 4781 to

@@ -19,7 +19,8 @@
 // A check before the loop runs the scalar loop instead when arrays may
 // overlap so that a store reaches a later element's load, or when the unit
 // needs aligned accesses and the arrays are not congruent modulo the
-// alignment; congruent ones run scalar steps up to it first. Search loops that
+// alignment (a CPU model that only prefers it: unaligned vector loops);
+// congruent ones run scalar steps up to it first. Search loops that
 // leave on lane conditions get a vector loop ahead of them (EarlyExit).
 #include "fold.h"
 
@@ -162,7 +163,9 @@ struct Vectorizer {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
-  u32 peel = ~0u;  // the access the scalar loop steps to an aligned address, ~0u none
+  u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
+  u32 nov = 0;        // the overlap checks, before the alignment checks
+  bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -1331,7 +1334,16 @@ struct Vectorizer {
         al.push(j);
         even &= mem[j].st * mem[j].sz == mem[al[0]].st * mem[al[0]].sz;
       }
-    peel = al.n && even && U.bytes ? al[0] : ~0u;
+    // alignOpt (CPU model): peeled only where an access gains, else unaligned
+    unal = false;
+    bool gain = !U.alignOpt;
+    for (u32 j : al)
+      gain |= aligned(mem[j]) != 0;
+    peel = al.n && even && gain && U.bytes ? al[0] : ~0u;
+    nov = unsafe.n;
+    unal = peel == ~0u && U.alignOpt;
+    if (unal)
+      return true;
     for (u32 j : al) {
       Inst* a = addr(G, mem[j], use(i0, G));
       if (peel != ~0u && j == peel)
@@ -1763,7 +1775,7 @@ struct Vectorizer {
   }
 
   // VLoad and VStore aux 2: an access of full vectors aligned by the checks
-  u32 aligned(const Mem& m) { return U.align >= U.bytes && m.st == 1 && m.sz == S ? 2 : 0; }
+  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && m.sz == S ? 2 : 0; }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
   Inst* lanes(Block* b, const Red& r) {
@@ -2094,6 +2106,58 @@ struct Vectorizer {
     i = e;
   }
 
+  // the vector loops from G and cur (peeled: from H's counter), ending in a
+  // branch to after; returns the index there, result the reductions
+  Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
+    Inst* i = pl ? iv : use(i0, G);
+    // accumulators: lanes from the identity (fixed width), or the initial
+    // word (scalable units, which reduce each vector)
+    for (Red& r : reds)
+      r.acc = U.bytes ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
+    if (inds.n)
+      inductions(i);
+    // scalable: partial vectors per step; fixed width: four vectors per step,
+    // then one, then a partial vector (AVX-512 masks) or the scalar loop
+    if (!U.bytes) {
+      loop(cur, i, 0);
+    } else {
+      loop(cur, i, 4);
+      loop(cur, i, 1);
+      if (U.partial && !reds.n) {
+        Block *t = block(), *exit = block();
+        condbr(cur, fits(cur, i, 0), t, exit);
+        Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
+        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
+        vl->imm = S;
+        for (Ind& d : inds)
+          vmap[d.x->id] = d.cur;
+        body(t, i, 0, vl);
+        br(t, exit);
+        cur = exit;
+        // with a tail the scalar loop continues past the partial vector
+        if (tail) {
+          Inst* e = make(exit, Op::Phi, IT_W);
+          addArg(e, i);
+          addArg(e, end);
+          i = e;
+        }
+      }
+    }
+    // reductions combine the lanes and the initial value there
+    for (Red& r : reds) {
+      Inst* v = r.acc;
+      if (U.bytes)
+        v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, pl ? r.phi : use(r.phi->args[1 - pb], cur), lanes(cur, r));
+      if (r.ext) {
+        v = make(cur, r.ext->op, IT_W, v);
+        v->imm = r.ext->imm;
+      }
+      result.push(v);
+    }
+    br(cur, after);
+    return i;
+  }
+
   void transform() {
     loc = H->term()->loc;
     vmap.resize(f->nextId);
@@ -2144,55 +2208,33 @@ struct Vectorizer {
     bool pl = peel != ~0u;
     if (pl)
       G = block();
-    Inst* i = pl ? iv : use(i0, G);
-    // accumulators: lanes from the identity (fixed width), or the initial
-    // word (scalable units, which reduce each vector)
-    for (Red& r : reds)
-      r.acc = U.bytes ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
-    if (inds.n)
-      inductions(i);
-    // scalable: partial vectors per step; fixed width: four vectors per step,
-    // then one, then a partial vector (AVX-512 masks) or the scalar loop
-    if (!U.bytes) {
-      loop(cur, i, 0);
-    } else {
-      loop(cur, i, 4);
-      loop(cur, i, 1);
-      if (U.partial && !reds.n) {
-        Block *t = block(), *exit = block();
-        condbr(cur, fits(cur, i, 0), t, exit);
-        Inst* end = tail ? make(t, Op::Sub, IT_W, use(n, t), k(t, tail)) : use(n, t);
-        Inst* vl = make(t, Op::VLen, IT_W, make(t, Op::Sub, IT_W, end, i));
-        vl->imm = S;
-        for (Ind& d : inds)
-          vmap[d.x->id] = d.cur;
-        body(t, i, 0, vl);
-        br(t, exit);
-        cur = exit;
-        // with a tail the scalar loop continues past the partial vector
-        if (tail) {
-          Inst* e = make(exit, Op::Phi, IT_W);
-          addArg(e, i);
-          addArg(e, end);
-          i = e;
-        }
-      }
-    }
-    // the scalar loop finishes fixed width loops, partial vectors the others;
-    // reductions combine the lanes and the initial value there
+    // the scalar loop finishes fixed width loops, partial vectors the others
     Block* after = U.partial && (!U.bytes || !reds.n) && !tail ? X : H;
     Vec<Inst*> result;
-    for (Red& r : reds) {
-      Inst* v = r.acc;
-      if (U.bytes)
-        v = make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, pl ? r.phi : use(r.phi->args[1 - pb], cur), lanes(cur, r));
-      if (r.ext) {
-        v = make(cur, r.ext->op, IT_W, v);
-        v->imm = r.ext->imm;
-      }
-      result.push(v);
+    Inst* i = vectors(cur, pl, after, result);
+    // alignOpt: arrays not congruent run unaligned vector loops (from GU)
+    // instead of the scalar loop; they need the scalar loop after them
+    Block* GU = nullptr;
+    Inst* ui = nullptr;
+    Vec<Inst*> uresult;
+    bool alt = pl && U.alignOpt && unsafe.n > nov && after == H;
+    if (alt) {
+      Block *GA = G, *us = block(), *uc = us;
+      vmap.fill(nullptr);
+      splats.fill(nullptr);
+      inG.fill(nullptr);
+      signSplat = zeroSplat = nullptr;
+      for (Inst*& m : fieldMask)
+        m = nullptr;
+      for (Ind& d : inds)
+        d.step = nullptr;
+      unal = true;
+      G = GU = block();
+      ui = vectors(uc, false, after, uresult);
+      unal = false;
+      br(GU, us);
+      G = GA;
     }
-    br(cur, after);
 
     // the guard enters the vector loops, or the scalar one if a check fails
     Inst* pt = P->term();
@@ -2214,8 +2256,21 @@ struct Vectorizer {
       // peeling for alignment (Bik, Girkar, Grey and Tian, IJPP 2002; GCC,
       // LLVM): H enters the vector loops at an aligned mem[peel], never after a failed check
       Inst* want = any ? make(GC, Op::Mul, IT_W, any, k(GC, U.align)) : k(GC, 0);
-      Inst* gb = make(GC, Op::Br, IT_VOID);
-      gb->tgt[0] = H;
+      // not congruent but free of overlap (alt): the unaligned vector loops
+      Inst *ov = nullptr, *na = nullptr;
+      for (u32 j = 0; alt && j < unsafe.n; j++) {
+        Inst*& a = j < nov ? ov : na;
+        a = a ? make(GC, Op::Or, IT_W, a, unsafe[j]) : unsafe[j];
+      }
+      if (ov)
+        na = make(GC, Op::And, IT_W, na, make(GC, Op::Xor, IT_W, ov, k(GC, 1)));
+      Inst* gb = make(GC, alt ? Op::CondBr : Op::Br, IT_VOID, na);
+      gb->tgt[0] = alt ? GU : H;
+      if (alt) {
+        gb->tgt[1] = H;
+        GC->succs.insert(0, GU);
+        GU->preds.push(GC);
+      }
       br(G, start);
       Block *H2 = block(), *D = block();
       u32 p = 0;
@@ -2253,6 +2308,11 @@ struct Vectorizer {
       addArg(iv, i);
       for (u32 j = 0; j < reds.n; j++)
         addArg(reds[j].phi, result[j]);
+      if (alt) {
+        addArg(iv, ui);
+        for (u32 j = 0; j < reds.n; j++)
+          addArg(reds[j].phi, uresult[j]);
+      }
       return;
     }
     for (u32 j = 0; j < reds.n; j++) {

@@ -3,7 +3,9 @@
 // peeling for alignment (units or CPU models that align vector accesses):
 // axpy, scaling, an integer dot product and a counter in the lanes for
 // lengths 0 to 19 at every start offset, arrays congruent modulo 16 bytes
-// and not, so that the vector loop runs after scalar steps or not at all
+// and not, so that the vector loop runs after scalar steps, unaligned (CPU
+// models that prefer alignment: bytes in full vectors and widened) or not
+// at all
 // flags: -ffp-contract=off
 import lib.testing;
 
@@ -34,6 +36,17 @@ fn iota(*i32 a, *i32 b, isize n) {
         a[i] = b[i] + i as i32 * 3;
 }
 
+// bytes in full vectors, and widened (as image rows: no access to align)
+fn addb(*u8 o, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = a[i] + b[i];
+}
+
+fn avgb(*u8 o, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = ((a[i] as u32 + 2 * b[i] as u32 + 2) >> 2) as u8;
+}
+
 fn u64 hash_f32(*f32 p, isize n) {
     u64 h = 0;
     for (isize i = 0; i < n; i += 1) {
@@ -49,6 +62,9 @@ fn u64 hash_f32(*f32 p, isize n) {
 [64]f32 sy;
 [64]i32 ia;
 [64]i32 ib;
+[96]u8 ua;
+[96]u8 ub;
+[96]u8 uc;
 
 fn main() {
     u64 h = 0;
@@ -65,6 +81,13 @@ fn main() {
                     ia[i] = (i * 40503 + n) as i32;
                     ib[i] = (i * -1001 + o * 977 + p) as i32;
                 }
+                for (isize i = 0; i < 96; i += 1) {
+                    ua[i] = (i * 37 + n) as u8;
+                    ub[i] = (i * 11 - p) as u8;
+                    uc[i] = 0;
+                }
+                addb(&uc[o * 4 + p], &ua[o], &ub[o * 2], n * 3);
+                avgb(&uc[o * 4 + 1 + n * 3], &ub[o + p], &ua[o * 4], n);
                 daxpy(&dy[o + p], &dx[o], 1.5, n);
                 saxpy(&sy[o + p], &sx[o], -2.25, n);
                 sscal(&sx[o + 1], 0.5, n);
@@ -72,6 +95,7 @@ fn main() {
                 iota(&ia[o + p], &ib[o], n);
                 h = h * 31 + hash_f64(&dy[0], 64) + d as u64;
                 h = h * 31 + hash_f32(&sy[0], 64) + hash_f32(&sx[0], 64) + hash(&ia[0], 64);
+                h = h * 31 + hash(&uc[0], 96);
             }
         }
         if (n == 1 || n == 9)
