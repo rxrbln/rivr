@@ -1391,7 +1391,9 @@ Working end to end on all targets:
     of invariants exceed them, those used least are made at each use
     instead of before the loop (rematerialized, Briggs, Cooper and Torczon
     1992; x86 and AArch64, `VecUnit::splatLocal`): AVX2 `rgba-y` and
-    `planar-y`, NEON and SVE `ycbcr` with its nine constants.
+    `planar-y`, NEON and SVE `ycbcr` with its nine constants. i386 with
+    SSE2 too (8 registers): on the Atom `planar-y` 46 to 277 Mpixel/s and
+    `rgba-y` 51 to 91 (gcc -O2 71 and 70), before scalar for one register.
   - Lane operations are selected from a table (`ISel::vecForm` in
     `codegen/isel.h`), as the read-modify-write forms are: a backend
     lists its forms (`VecForm`: the IR operation, the lane types, the

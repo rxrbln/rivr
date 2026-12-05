@@ -179,6 +179,8 @@ bool X86::enableExt32(std::string_view name) {
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
     vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN;
     vec.caps[4] = vec.caps[5] = VC_FLOAT;
+    // splats beyond the 8 registers made at each use, as on x86-64
+    vec.splatLocal = true;
   } else {
     return false;
   }
