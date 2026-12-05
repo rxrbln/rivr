@@ -196,6 +196,12 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP;
+  // X-form indexed accesses: the index unscaled
+  addr.index(1);
+  // update forms (lwzu, stfdu): pre-increments by 16 bits
+  addr.pre = 0xff;
+  addr.updLo = -32768;
+  addr.updHi = 32767;
   // counted loops in ctr, bdnz decrements before its test (ctr 0 counts
   // 2^64, 32-bit: 2^32); calls, system calls and bctr of jump tables change it
   cloop = CL_DEC | CL_NOCALL | CL_NOJUMP;
@@ -773,6 +779,11 @@ struct PpcEmitter : Emitter {
       b32(dop << 26 | rt << 21 | t << 16 | dsxo);
       return;
     }
+    // update forms: the D or DS form's update opcode
+    if (cur->aux & AUX_UPD) {
+      b32(ds ? dop << 26 | rt << 21 | ra << 16 | ((u32)d & 0xfffc) | 1 : dform(dop + 1, rt, ra, d));
+      return;
+    }
     if (xreg != NONE) {
       b32(xform(rt, ra, xreg, xxo));
       return;
@@ -792,6 +803,9 @@ struct PpcEmitter : Emitter {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     cur = &m;
+    // an update form's store: the value after the base
+    if ((m.aux & AUX_UPD) && (m.op == STB || m.op == STH || m.op == STW || m.op == STD || m.op == STFS || m.op == STFD))
+      a = m.r[2];
     switch (m.op) {
     case ADD: b32(xform(d, a, b, 266)); break;
     case SUBF: b32(xform(d, a, b, 40)); break;

@@ -227,8 +227,6 @@ struct Sel : ISel {
   // --- memory operands: (d, An), (d, An, Dn.l * 1/2/4/8), absolute
   // globals with an optional index; any 32-bit displacement (the 68020's
   // full extension word) ---
-  u32 indexShifts(u32) override { return 15; }
-  bool indexDisp() override { return true; }
   bool dispOk(i64 d) override { return fits32(d); }
 
   struct Mem {
@@ -239,9 +237,9 @@ struct Sel : ISel {
   // alone: no register operand comes before the memory operand, so an
   // indexed global takes its address in a base register (index 0 is none)
   // write: a destination, which PC-relative modes cannot be (pic)
-  Mem memOf(Inst* a, u32 size, bool alone = false, bool write = false) {
+  Mem memOf(Inst* a, u32 size, bool alone = false, bool write = false, bool self = false) {
     Mem x;
-    x.r = address(a, size);
+    x.r = address(a, size, self);
     Addr& r = x.r;
     // an unshifted index that is in an address register is the base
     if (r.index && !r.shift && r.base && r.base->op != ::Op::Global && cls(r.base) != RC_ADDR && !isC(r.index) &&
@@ -280,6 +278,22 @@ struct Sel : ISel {
     m.shift = (u8)x.r.shift;
   }
 
+  // (an)+ and -(an): a step in an address register, no immediate stores
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
+    if (cls(u) != RC_ADDR || (m->op == ::Op::Store && !isFloatTy(m->args[1]->ty) && isC(m->args[1])))
+      return false;
+    return ISel::updateOk(m, u, c, pre);
+  }
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = ISel::update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.base = store ? 1 : 2;
+    m.aux = up.pre ? AUX_PRE : AUX_POST;
+    return true;
+  }
+
   void load(Inst* i) {
     MInst m;
     m.nd = 1;
@@ -289,9 +303,11 @@ struct Sel : ISel {
     else
       m.op = i->size == 1 ? (i->sign ? LD8S : LD8U) : i->size == 2 ? (i->sign ? LD16S : LD16U)
                                                                    : LD32;
-    Mem x = memOf(i->args[0], i->size);
-    addBase(m, x);
-    addIndex(m, x);
+    if (!updateForm(m, i, false)) {
+      Mem x = memOf(i->args[0], i->size);
+      addBase(m, x);
+      addIndex(m, x);
+    }
     put(m);
   }
 
@@ -318,6 +334,12 @@ struct Sel : ISel {
                                                : ST32;
       rv = i->size == 1 ? dr(val) : reg(val);
     }
+    m.r[1] = rv;
+    if (updateForm(m, i, true)) {
+      put(m);
+      return;
+    }
+    m.r[1] = 0;
     addBase(m, x);
     if (!imm)
       m.r[m.nd + m.nu++] = rv;
@@ -356,7 +378,7 @@ struct Sel : ISel {
         return false;
       if (cls(u) != RC_ADDR)
         return true;
-      Addr r = address(u, 4);
+      Addr r = address(u, 4, true);
       return dies(x, u) && (!r.index || (!r.shift && !r.disp && r.slot < 0));
     }
     case ::Op::Mul:
@@ -426,7 +448,7 @@ struct Sel : ISel {
       alu(ADD, ADDI, i, i->args[0], i->args[1], true, false);
       return;
     }
-    Mem x = memOf(i, 4);
+    Mem x = memOf(i, 4, false, false, true);
     if (!x.index && !x.r.disp && x.r.slot < 0 && !x.data) {
       // a plain sum: the base's copy plus the other operand
       Inst *a = i->args[0], *b = i->args[1];

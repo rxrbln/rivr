@@ -425,6 +425,45 @@ enum VecCap : u32 {
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 
+// a target's address modes, for the address induction variables and the
+// instruction selection: by log2 of the access size (1 to 64 bytes) the
+// index shifts (bit s: base + (index << s); with FT_INDEXED), whether a
+// displacement goes with an index, the displacements without an extra
+// instruction; update forms by log2 of the size (bits 0-3 loads, 4-7
+// stores): post (the access at p, then p += c), pre (p += c, the access at
+// p) for c in [updLo, updHi], where both are 0 post-increments and
+// pre-decrements by the access size only (m68k, SH-4)
+struct AddrModes {
+  u8 shifts[7] = {};
+  bool indexDisp = false;
+  i32 dispLo = -32768, dispHi = 32767;
+  u8 post = 0, pre = 0;
+  i16 updLo = 0, updHi = 0;
+  u8 intRegs = 16;  // allocatable integer registers (pointers beside them)
+  u32 log2(u32 size) const {
+    u32 k = 0;
+    while (k < 6 && (1u << k) < size)
+      k++;
+    return k;
+  }
+  // every size takes the shifts s, with bySize also its own log2
+  void index(u8 s, bool bySize = false) {
+    for (u32 k = 0; k < 7; k++)
+      shifts[k] = (u8)(s | (bySize ? 1u << k : 0));
+  }
+  u32 shiftsOf(u32 size) const { return shifts[log2(size)]; }
+  bool dispFits(i64 d) const { return d >= dispLo && d <= dispHi; }
+  // an update form of an access of size bytes stepping by c
+  bool update(u32 size, bool store, i64 c, bool pre_) const {
+    u32 k = log2(size);
+    if (k > 3 || !((pre_ ? pre : post) >> (k + (store ? 4 : 0)) & 1))
+      return false;
+    if (!updLo && !updHi)
+      return c == (pre_ ? -(i64)size : (i64)size);
+    return c && c >= updLo && c <= updHi;
+  }
+};
+
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
   u32 bytes = 0;            // vector size, 0 for scalable (lanes known at run time)
@@ -479,11 +518,11 @@ struct IRModule {
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;                // CloopLimit bits of the target's count register
-  bool indexUnscaled = false;  // FT_INDEXED adds an index unscaled only
-  u8 cc = 0;                   // CallConv of the target
-  u32 features = 0;            // Feature bits of the target
-  VecUnit vec;                 // the target's vector unit (FT_VEC)
+  u8 cloop = 0;      // CloopLimit bits of the target's count register
+  AddrModes addr;    // the target's address modes
+  u8 cc = 0;         // CallConv of the target
+  u32 features = 0;  // Feature bits of the target
+  VecUnit vec;       // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;

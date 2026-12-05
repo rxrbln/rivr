@@ -259,6 +259,11 @@ X86::X86(bool i386) {
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
+  // [base + index * 1/2/4/8 + disp32]
+  addr.index(15);
+  addr.indexDisp = true;
+  addr.dispLo = INT32_MIN;
+  addr.dispHi = INT32_MAX;
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;

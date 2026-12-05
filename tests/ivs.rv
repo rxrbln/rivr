@@ -1,0 +1,143 @@
+// address induction variables: strength reduction to pointers and scaled
+// indices, linear function test replacement and update forms, at their
+// edges: loops of zero and one iteration, negative steps, counters of
+// narrow types that wrap, pointers that end before or past an object,
+// accesses at the stepped pointer itself and overlapping copies
+[64]i64 g;
+[256]u8 bytes;
+
+fn i64 sum(*i64 a, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+// down to the first element: the pointer ends one before the object
+fn i64 down(*i64 a, isize n) {
+    i64 s = 0;
+    for (isize i = n - 1; i >= 0; i -= 1)
+        s = s * 3 + a[i];
+    s
+}
+
+fn i64 range(*i64 a, usize lo, usize hi) {
+    i64 s = 0;
+    for (usize i = lo; i < hi; i += 1)
+        s += a[i] * (i as i64);
+    s
+}
+
+// a u8 counter that wraps: 250 .. 255, 0 .. 3
+fn i64 wrap8(u8 from, u8 to) {
+    i64 s = 0;
+    u8 i = from;
+    while i != to {
+        s += bytes[i as isize] as i64;
+        i += 1;
+    }
+    s
+}
+
+fn i64 wrap16(i16 from, i16 n) {
+    i64 s = 0;
+    i16 k = 0;
+    for (i16 i = from; k < n; i += 1) {
+        s += bytes[(i & 255) as isize] as i64;
+        k += 1;
+    }
+    s
+}
+
+// sub-element offsets of a stride of 3, and neighbors
+fn rgb(*u8 y, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = ((p[3 * i] as u32 + 2 * p[3 * i + 1] as u32 + p[3 * i + 2] as u32) >> 2) as u8;
+}
+
+fn smooth(*i64 out, *i64 a, isize n) {
+    for (isize j = 1; j < n - 1; j += 1)
+        out[j] = a[j - 1] + 2 * a[j] + a[j + 1];
+}
+
+// the counter after the loop
+fn isize find(*i64 a, isize n, i64 v) {
+    isize i = 0;
+    while (i < n && a[i] != v)
+        i += 1;
+    i
+}
+
+// overlapping copies, forward and backward
+fn shiftDown(*i64 a, isize n) {
+    for (isize i = 0; i < n - 1; i += 1)
+        a[i] = a[i + 1];
+}
+
+fn shiftUp(*i64 a, isize n) {
+    for (isize i = n - 1; i > 0; i -= 1)
+        a[i] = a[i - 1];
+}
+
+// the pointer itself and its step stored through it
+fn links(**i64 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        p[i] = &p[i] as *i64;
+}
+
+fn nexts(**i64 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        p[i] = &p[i + 1] as *i64;
+}
+
+fn i64 strided(*i64 a, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 2)
+        s += a[i] - a[i + 1];
+    s
+}
+
+fn main() {
+    for (isize k = 0; k < 64; k += 1)
+        g[k] = (k * k - 7 * k) as i64;
+    for (isize k = 0; k < 256; k += 1)
+        bytes[k] = (k * 37 + 11) as u8;
+    printf("%d %d %d %d\n", sum(&g[0], 0), sum(&g[5], 1), sum(&g[0], 64), sum(&g[63], 1));
+    printf("%d %d %d\n", down(&g[0], 0), down(&g[0], 1), down(&g[3], 9));
+    printf("%d %d %d\n", range(&g[0], 5, 3), range(&g[0], 7, 8), range(&g[0], 0, 64));
+    printf("%d %d %d\n", wrap8(250, 4), wrap8(9, 9), wrap8(255, 0));
+    printf("%d %d\n", wrap16(32760, 20), wrap16(-3, 0));
+    [12]u8 px;
+    [4]u8 y;
+    for (isize k = 0; k < 12; k += 1)
+        px[k] = (k * 21) as u8;
+    rgb(&y[0], &px[0], 4);
+    printf("%d %d %d %d\n", y[0], y[1], y[2], y[3]);
+    rgb(&y[0], &px[0], 0);
+    [8]i64 o;
+    for (isize k = 0; k < 8; k += 1)
+        o[k] = 0;
+    smooth(&o[0], &g[10], 8);
+    printf("%d %d %d\n", o[0], o[1], o[6]);
+    smooth(&o[0], &g[0], 2);
+    printf("%d %d %d %d\n", find(&g[0], 64, 18), find(&g[0], 64, -5), find(&g[0], 0, 0),
+        find(&g[0], 1, 0));
+    [6]i64 c;
+    for (isize k = 0; k < 6; k += 1)
+        c[k] = (k + 1) as i64;
+    shiftDown(&c[0], 6);
+    printf("%d %d %d %d %d %d\n", c[0], c[1], c[2], c[3], c[4], c[5]);
+    shiftUp(&c[0], 6);
+    printf("%d %d %d %d %d %d\n", c[0], c[1], c[2], c[3], c[4], c[5]);
+    shiftUp(&c[0], 1);
+    [5]*i64 l;
+    links(&l[0], 5);
+    isize same = 0;
+    for (isize k = 0; k < 5; k += 1)
+        same += (l[k] == &l[k] as *i64) as isize;
+    nexts(&l[0], 4);
+    for (isize k = 0; k < 4; k += 1)
+        same += (l[k] == &l[k + 1] as *i64) as isize;
+    printf("%d\n", same);
+    printf("%d %d %d\n", strided(&g[0], 64), strided(&g[1], 2), strided(&g[0], 0));
+}

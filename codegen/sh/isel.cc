@@ -206,7 +206,6 @@ struct Sel : ISel {
 
   // --- memory: @Rn, @(disp,Rn) of words, @(r0,Rn) with an index or
   // other displacements in r0 ---
-  u32 indexShifts(u32) override { return 1; }
   bool dispOk(i64 d) override { return d >= INT32_MIN && d <= INT32_MAX; }
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     Addr r = address(a, size);
@@ -226,6 +225,16 @@ struct Sel : ISel {
     m.base = (u8)bi;
     m.index = (u8)k;
   }
+  // mov.l @rm+, rn and mov.l rm, @-rn (fmov.s alike, doubles in two)
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.imm = up.c;
+    m.aux = AUX_UPD;
+    return true;
+  }
   void load(Inst* i) {
     MInst m = mI(LDL, v(i), 0, 0);
     if (isFloatTy(i->ty))
@@ -234,7 +243,8 @@ struct Sel : ISel {
       m.op = i->sign ? LDB : LDUB;
     else if (i->size == 2)
       m.op = i->sign ? LDW : LDUW;
-    addrMode(i->args[0], m, 1, i->size);
+    if (!updateForm(m, i, false))
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
   void store(Inst* i) {
@@ -246,7 +256,8 @@ struct Sel : ISel {
       m.op = STB;
     else if (i->size == 2)
       m.op = STW;
-    addrMode(i->args[0], m, 0, i->size);
+    if (!updateForm(m, i, true))
+      addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 

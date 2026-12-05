@@ -143,6 +143,8 @@ inline u32 frBit(u32 n) { return 1u << (8 + n); }
 enum RelKind : u16 { REL_DIR32,
                      REL_REL32 };
 const u32 DWARF_PR = 17, DWARF_FR0 = 25;
+// aux of a load or store: the update form, loads @rm+ and stores @-rn
+const u32 AUX_UPD = 1u << 30;
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;

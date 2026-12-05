@@ -182,6 +182,8 @@ enum Op : u16 {
 };
 
 const u32 DWARF_D0 = 256;
+// aux of ldr, str, ldrh, ...: post-indexed [rn], #c and pre-indexed [rn, #c]!
+const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29;
 enum RelKind : u16 { REL_CALL,
                      REL_MOVWT };
 

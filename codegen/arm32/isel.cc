@@ -243,8 +243,6 @@ struct Sel : ISel {
   enum Form { FW,
               FH,
               FV };
-  u32 indexShifts(u32 size) override { return size == 4 || size == 1 ? ~0u : size == 2 ? 1
-                                                                                       : 0; }
   bool dispOk(i64 d) override { return d >= -4095 && d <= 4095; }
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size, Form form) {
     Addr r = address(a, form == FV ? 8 : size);
@@ -297,6 +295,20 @@ struct Sel : ISel {
     m.shift = (u8)sh;
   }
 
+  // update forms of the integer accesses (vldr and vstr have none)
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
+    return !isFloatTy(m->op == ::Op::Store ? m->args[1]->ty : m->ty) && ISel::updateOk(m, u, c, pre);
+  }
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.imm = up.c;
+    m.aux |= up.pre ? AUX_PRE : AUX_POST;
+    return true;
+  }
+
   void load(Inst* i) {
     MInst m = mI(LDR, v(i), 0, 0);
     Form form = FW;
@@ -310,7 +322,8 @@ struct Sel : ISel {
       m.op = i->sign ? LDRSH : LDRH;
       form = FH;
     }
-    addrMode(i->args[0], m, 1, i->size, form);
+    if (!updateForm(m, i, false))
+      addrMode(i->args[0], m, 1, i->size, form);
     put(m);
   }
   void store(Inst* i) {
@@ -326,7 +339,8 @@ struct Sel : ISel {
       m.op = STRH;
       form = FH;
     }
-    addrMode(i->args[0], m, 0, i->size, form);
+    if (!updateForm(m, i, true))
+      addrMode(i->args[0], m, 0, i->size, form);
     put(m);
   }
 

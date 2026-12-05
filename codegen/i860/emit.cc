@@ -115,7 +115,7 @@ I860::I860() {
   // bla's LCC: count >= 1 as a signed word, one flag that calls change
   cloop = CL_SIGNED | CL_NOCALL;
   // ld.x, fld and fst add an index register, unscaled
-  indexUnscaled = true;
+  addr.index(1);
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's

@@ -183,6 +183,8 @@ enum : u32 { B_D0 = 1,
 enum RelKind : u16 { REL_ABS32,
                      REL_PC32 };
 const u32 RA_DWARF = 24;
+// aux of a load or store: (an)+ and -(an), the address register stepped by the size
+const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29;
 
 inline MInst m2(u16 op, u32 d, u32 s) {
   MInst m;

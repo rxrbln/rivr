@@ -146,6 +146,11 @@ IA64::IA64() {
   // misaligned accesses trap (the kernel emulates them)
   mulDigits = 4;
   features = FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
+  // no displacements; post-increments by 9 bits
+  addr.dispLo = addr.dispHi = 0;
+  addr.post = 0xff;
+  addr.updLo = -256;
+  addr.updHi = 255;
   // lfetch 352 bytes ahead, as IA-32 EL's translated streams (to be tuned
   // on the 9140M), of 64-byte L1D lines
   prefetchAhead = 352;

@@ -285,7 +285,6 @@ struct Sel : ISel {
   }
 
   // X-form: base + index, without shift or displacement
-  u32 indexShifts(u32 size) override { return 1; }
   bool dispOk(i64 d) override { return fits13(d); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return v9 && (isCmp(c->op) || isFCmp(c->op)); }

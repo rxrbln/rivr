@@ -143,6 +143,11 @@ M68K::M68K() {
   // 68020: 32-bit products and quotients, 64-bit products, misaligned
   // accesses; the 68881 has fsqrt, no fused multiply-add
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  // (d8, an, xn.l * 1/2/4/8) and (d16, an)
+  addr.index(15);
+  addr.indexDisp = true;
+  // (an)+ and -(an) by the access size
+  addr.post = addr.pre = 0xff;
   elfAbs32 = elfAbsWord = 1;  // R_68K_32
   elfRelative = 22;           // R_68K_RELATIVE, with pic
   pageSize = 0x2000;          // binutils' maximum page size of m68k
@@ -358,6 +363,7 @@ namespace {
 // index register << scale, displacement; absolute data is global sym
 struct Mem {
   i32 base = -1, index = -1;
+  u32 upd = 0;  // (an)+ 2, -(an) 1
   u32 scale = 0;
   i64 disp = 0;
   bool data = false;
@@ -407,6 +413,8 @@ struct M68kEmitter : Emitter {
   }
   // the mode and register field
   u32 ea(const Mem& x) {
+    if (x.upd)
+      return (x.upd == 2 ? 3u : 4u) << 3 | reg((u32)x.base);
     if (x.data && pic)
       return 7u << 3 | 3;
     if (x.data && x.index < 0)
@@ -421,6 +429,8 @@ struct M68kEmitter : Emitter {
   }
   // the extension words: displacement, brief or full extension word
   void ext(const Mem& x) {
+    if (x.upd)
+      return;
     // PC-relative: from the extension word, 2 bytes before the displacement
     if (x.data && x.index < 0 && pic) {
       b16(0x0170);
@@ -825,6 +835,7 @@ struct M68kEmitter : Emitter {
     case LD8U:
     case LD16U: {
       Mem x = mem(m, 1);
+      x.upd = m.aux >> 29 & 3;
       u32 sz = m.op == LD8U ? 0x1000 : 0x3000;
       // moveq #0 first, unless the address reads the register
       bool pre = !uses(x, d);
@@ -842,6 +853,7 @@ struct M68kEmitter : Emitter {
     case LD16S:
     case LD32: {
       Mem x = mem(m, 1);
+      x.upd = m.aux >> 29 & 3;
       u32 sz = m.op == LD8S ? 0x1000 : m.op == LD16S ? 0x3000
                                                      : 0x2000;
       if (isA(d)) {
@@ -862,6 +874,9 @@ struct M68kEmitter : Emitter {
     case ST32: {
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1];
+      x.upd = m.aux >> 29 & 3;
+      if (x.upd)
+        v = m.r[2];
       u32 sz = m.op == ST8 ? 0x1000 : m.op == ST16 ? 0x3000
                                                    : 0x2000;
       b16(sz | dst(ea(x)) | eaR(v));
@@ -891,6 +906,7 @@ struct M68kEmitter : Emitter {
     case FLDS:
     case FLDD: {
       Mem x = mem(m, 1);
+      x.upd = m.aux >> 29 & 3;
       b16(0xF200 | ea(x));
       b16(0x4000 | (m.op == FLDS ? 1u : 5u) << 10 | reg(d) << 7);
       ext(x);
@@ -900,6 +916,9 @@ struct M68kEmitter : Emitter {
     case FSTD: {
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1];
+      x.upd = m.aux >> 29 & 3;
+      if (x.upd)
+        v = m.r[2];
       b16(0xF200 | ea(x));
       b16(0x6000 | (m.op == FSTS ? 1u : 5u) << 10 | reg(v) << 7);
       ext(x);
