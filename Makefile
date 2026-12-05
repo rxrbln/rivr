@@ -27,6 +27,10 @@ test: build/rivr
 test-all: build/rivr
 	ALL=1 tests/run.sh
 
+# the Unix tool ports (cut, sort, tr) against GNU's output, on the host
+test-tools: build/rivr
+	tests/tools/run.sh
+
 # the math library's errors in ulps against the host's libm (TARGET=i386: x87)
 ulp: build/rivr
 	tests/libm/ulp.sh
@@ -66,6 +70,6 @@ cross:
 clean:
 	rm -rf build tmp
 
-.PHONY: all test test-all ulp bench cross clean
+.PHONY: all test test-all test-tools ulp bench cross clean
 
 -include $(OBJ:.o=.d)

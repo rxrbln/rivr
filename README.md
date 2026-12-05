@@ -3603,7 +3603,7 @@ compile without any diagnostics. Per-test compiler options go in a
 under qemu and through `tests/remote.sh`, the JIT after `--`; the i860
 batch runner passes none, so `tests/argv.i860.expect` has its output).
 A `// driver: SCRIPT` comment runs the program through a script of
-cases instead (`tests/cut.sh`): the script gets the command that starts
+cases instead (`tests/options.sh`): the script gets the command that starts
 the program in `PROG` (the runner and executable, or the JIT and the
 sources up to `--`) and a scratch directory, writes its inputs there and
 prints each case's output, messages and exit status, which is compared
@@ -6324,11 +6324,13 @@ fn isize main() {
   the generated help; its messages are those of glibc's `getopt_long`
   on the same table. `std.vec` (`lib/std/vec.rv`): `Vec<T>`
   (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
-  `sort(a, n, less)`, heapsort (Williams 1964, Floyd's construction), in
-  place and O(n log n) in the worst case. `std.errno`: `strerror(e)`, glibc's
+  `sort(a, n, less)`, merge sort (von Neumann 1945; Knuth, TAOCP vol. 3,
+  5.2.4): stable, O(n log n) comparisons, runs of up to 16 by insertion, a
+  run already in order merged by one comparison, a buffer of n / 2 values
+  (the heapsort before took 1.6x the cycles in `sort`). `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
   shares (others are "Unknown error").
-- **cut** (`tests/cut.rv`, 282 lines): POSIX and GNU `cut` on that
+- **cut** (`tests/tools/cut.rv`, 282 lines): POSIX and GNU `cut` on that
   library (its options a table of `opt` lines, `--help` generated): `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
   UTF-8 decoding), `-f` with `-d` (default TAB; `-d ''` is NUL) and `-s`,
   LISTs of `N`, `N-M`, `N-`, `-M` separated by commas or blanks, in any
@@ -6340,13 +6342,30 @@ fn isize main() {
   without its newline (output with one, as GNU). Messages and exit status
   are GNU's (`fields are numbered from 1`, `invalid decreasing range`,
   `cut: FILE: No such file or directory` and on with the next file,
-  `write error: ...`). `tests/cut.sh` runs 93 cases (fields and bytes,
+  `write error: ...`). `tests/tools/cut.sh` runs 93 cases (fields and bytes,
   empty lines, delimiters absent with and without `-s`, overlapping and
   unsorted lists, complements, multi-byte and empty output delimiters,
-  binary bytes and NULs, a 169 KB line, several files and stdin, every
-  error) whose output, `tests/cut.expect`, is GNU cut's (coreutils 9.12,
+  binary bytes and NULs, a 78 KB line, several files and stdin, every
+  error) whose output, `tests/tools/cut.expect`, is GNU cut's (coreutils 9.12,
   `LC_ALL=C`). Not yet: `-w` and `-F` (blank-separated fields, as coreutils 9.12 has),
   `--version`, multibyte characters.
+- **sort** (`tests/tools/sort.rv`): POSIX and GNU `sort` in the C locale:
+  `-r`, `-n` (numbers compared as digit strings of any length, as GNU's
+  `strnumcmp`), `-f`, `-u` (the first of an equal run), `-s`, `-z`,
+  `-t SEP`, `-k F[,F2]` with the key letters `n`, `r`, `f`, `-o FILE`;
+  the last resort a byte comparison of whole lines (not with `-s`, `-u`).
+  Each line's key (and number) is found once; `std.vec`'s merge sort.
+  44 cases match GNU sort's output (coreutils 9.12), messages and exit
+  status 2. Not yet: character positions in keys, `-b`, `-g`, `-M`,
+  `-h`, `-V`, merging (`-m`), external sorting.
+- **tr** (`tests/tools/tr.rv`): POSIX and GNU `tr` in the C locale:
+  translation (SET2 extended by its last byte), `-d`, `-s`, `-c`, `-t`;
+  ranges, `\\NNN` and backslash escapes, the classes `[:alpha:]`
+  `[:alnum:]` `[:digit:]` `[:upper:]` `[:lower:]` `[:space:]` `[:blank:]`
+  `[:punct:]` `[:cntrl:]` `[:print:]` `[:graph:]` `[:xdigit:]`; 38 cases
+  match GNU tr. Not yet: `[c*n]` repeats, equivalence classes.
+- The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
+  the host, each driver's output against GNU's), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout

@@ -1,0 +1,230 @@
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv
+// driver: tests/tools/tr.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tr: standard input to standard output with bytes translated, deleted or
+// squeezed, as POSIX and GNU tr (C locale: characters are bytes)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// an error as GNU tr's, exit status 1
+fn fail<>(*u8 fmt, ...args) {
+    fprintf(2, "tr: ");
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(1);
+}
+
+fn bool is(Str name, *u8 s) {
+    Str t(s);
+    name.eq(t)
+}
+
+fn bool in_class(Str name, u8 c) {
+    bool upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z', digit = c >= '0' && c <= '9';
+    if (is(name, "alpha"))
+        return upper || lower;
+    if (is(name, "alnum"))
+        return upper || lower || digit;
+    if (is(name, "digit"))
+        return digit;
+    if (is(name, "upper"))
+        return upper;
+    if (is(name, "lower"))
+        return lower;
+    if (is(name, "space"))
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    if (is(name, "blank"))
+        return c == ' ' || c == '\t';
+    if (is(name, "cntrl"))
+        return c < 32 || c == 127;
+    if (is(name, "print"))
+        return c >= 32 && c < 127;
+    if (is(name, "graph"))
+        return c > 32 && c < 127;
+    if (is(name, "punct"))
+        return c > 32 && c < 127 && !upper && !lower && !digit;
+    if (is(name, "xdigit"))
+        return digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    fail("invalid character class '%.*s'", name.n as i32, name.p);
+    false
+}
+
+// the byte at s[i] with backslash escapes (\\, \a, \b, \f, \n, \r, \t, \v and
+// one to three octal digits), the position after it
+fn u8, isize escaped(Str s, isize i) {
+    if (s.p[i] != '\\' || i + 1 == s.n)
+        return s.p[i], i + 1;
+    u8 c = s.p[i + 1];
+    if c >= '0' && c <= '7' {
+        u32 v = 0;
+        isize j = i + 1;
+        while j < s.n && j < i + 4 && s.p[j] >= '0' && s.p[j] <= '7' &&
+                v * 8 + (s.p[j] - '0') as u32 < 256 {
+            v = v * 8 + (s.p[j] - '0') as u32;
+            j += 1;
+        }
+        return v as u8, j;
+    }
+    u8 e = c;
+    if (c == 'a')
+        e = 7;
+    else if (c == 'b')
+        e = 8;
+    else if (c == 'f')
+        e = 12;
+    else if (c == 'n')
+        e = '\n';
+    else if (c == 'r')
+        e = '\r';
+    else if (c == 't')
+        e = '\t';
+    else if (c == 'v')
+        e = 11;
+    return e, i + 2;
+}
+
+// the bytes of a set in order: ranges a-z and classes [:name:] expanded
+fn expand(Str s, *Vec<u8> out) {
+    isize i = 0;
+    while i < s.n {
+        if s.p[i] == '[' && i + 1 < s.n && s.p[i + 1] == ':' {
+            Str rest = s.from(i + 2);
+            isize e = rest.find_byte(':', 0);
+            if e >= 0 && e + 1 < rest.n && rest.p[e + 1] == ']' {
+                Str name = rest.slice(0, e);
+                for (u32 c = 0; c < 256; c += 1)
+                    if (in_class(name, c as u8))
+                        out.push(c as u8);
+                i += e + 4;
+                continue;
+            }
+        }
+        u8 lo, hi;
+        isize j;
+        lo, j = escaped(s, i);
+        if j + 1 < s.n && s.p[j] == '-' {
+            isize k;
+            hi, k = escaped(s, j + 1);
+            if (hi < lo)
+                fail("range-endpoints of '%.*s' are in reverse collating sequence order",
+                    (k - i) as i32, &s.p[i]);
+            for (u32 c = lo as u32; c <= hi as u32; c += 1)
+                out.push(c as u8);
+            i = k;
+            continue;
+        }
+        out.push(lo);
+        i = j;
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    bool complement, delete, squeeze, truncate;
+    Args a("tr", "[OPTION]... STRING1 [STRING2]",
+        "Translate, squeeze, and/or delete characters from standard input,\nwriting to standard output.");
+    a.epilog = "STRINGs are bytes, ranges CHAR1-CHAR2, classes [:alnum:] [:alpha:] [:blank:]\n[:digit:] [:lower:] [:space:] [:upper:], and escapes \\NNN \\\\ \\a \\b \\f \\n \\r \\t \\v.";
+    opt(&a, 'c', "complement", &complement, "use the complement of STRING1");
+    opt(&a, 'd', "delete", &delete, "delete characters in STRING1, do not translate");
+    opt(&a, 's', "squeeze-repeats", &squeeze,
+        "replace each sequence of a repeated character\n  listed in the last specified STRING with a single one");
+    opt(&a, 't', "truncate-set1", &truncate, "first truncate STRING1 to length of STRING2");
+    a.parse(argc, argv);
+
+    // translating takes two strings, -d one, -ds two, -s one or two
+    isize least = if delete == squeeze { 2 } else 1;
+    isize most = if delete && !squeeze { 1 } else 2;
+    if (a.operands == 0)
+        usage_error("missing operand");
+    if a.operands < least {
+        if (delete && squeeze)
+            usage_error("missing operand after '%s'\nTwo strings must be given when both deleting and squeezing repeats.",
+                a.operand(0));
+        usage_error("missing operand after '%s'\nTwo strings must be given when translating.",
+            a.operand(0));
+    }
+    if a.operands > most {
+        if (most == 1)
+            usage_error("extra operand '%s'\nOnly one string may be given when deleting without squeezing repeats.",
+                a.operand(most));
+        usage_error("extra operand '%s'", a.operand(most));
+    }
+
+    Vec<u8> s1, s2;
+    Str t1(a.operand(0));
+    expand(t1, &s1);
+    bool two = a.operands == 2;
+    if two {
+        Str t2(a.operand(1));
+        expand(t2, &s2);
+    }
+    // the complement: every byte not in STRING1, in increasing order
+    if complement {
+        [256]bool in;
+        for (isize i = 0; i < s1.len(); i += 1)
+            in[s1.data()[i] as isize] = true;
+        s1.truncate(0);
+        for (u32 c = 0; c < 256; c += 1)
+            if (!in[c as isize])
+                s1.push(c as u8);
+    }
+
+    [256]u8 map;
+    [256]bool del, sq;
+    for (u32 c = 0; c < 256; c += 1)
+        map[c as isize] = c as u8;
+    if delete {
+        for (isize i = 0; i < s1.len(); i += 1)
+            del[s1.data()[i] as isize] = true;
+    } else if two {
+        if (s2.len() == 0 && !truncate && s1.len() > 0)
+            fail("when not truncating set1, string2 must be non-empty");
+        isize n = if truncate { min(s1.len(), s2.len()) } else s1.len();
+        for (isize i = 0; i < n; i += 1)
+            map[s1.data()[i] as isize] = s2.data()[min(i, s2.len() - 1)];
+    }
+    // the squeezed set: the last STRING given
+    if squeeze {
+        *Vec<u8> q = if two { &s2 } else &s1;
+        for (isize i = 0; i < q.len(); i += 1)
+            sq[q.data()[i] as isize] = true;
+    }
+
+    Writer w(1);
+    *u8 buf = alloc(1 << 16);
+    i32 last = -1;
+    while true {
+        i64 k = read(0, buf, 1 << 16);
+        if k < 0 {
+            fprintf(2, "tr: read error: %s\n", strerror(k));
+            return 1;
+        }
+        if (k == 0)
+            break;
+        // the block in place: the bytes kept, translated, then one write
+        if !delete && !squeeze {
+            for (i64 i = 0; i < k; i += 1)
+                buf[i] = map[buf[i] as isize];
+            w.bytes(buf, k as isize);
+            continue;
+        }
+        isize o = 0;
+        for (i64 i = 0; i < k; i += 1) {
+            u8 c = buf[i];
+            if (del[c as isize])
+                continue;
+            c = map[c as isize];
+            if (sq[c as isize] && c as i32 == last)
+                continue;
+            buf[o] = c;
+            o += 1;
+            last = c as i32;
+        }
+        w.bytes(buf, o);
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "tr: write error: %s\n", strerror(w.err));
+        return 1;
+    }
+    0
+}

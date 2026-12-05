@@ -1,8 +1,8 @@
 #!/bin/sh
-# rivr - the cases of tests/cut.rv: runs the program (the command words in
+# rivr - the cases of tests/tools/cut.rv: runs the program (the command words in
 # $PROG) on inputs written into the directory $1 and prints each case's
-# output, messages and exit status; tests/cut.expect is this output of GNU
-# cut (PROG=cut tests/cut.sh DIR > tests/cut.expect)
+# output, messages and exit status; tests/tools/cut.expect is this output of GNU
+# cut (PROG=cut tests/tools/cut.sh DIR > tests/tools/cut.expect)
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 d=$1
@@ -18,8 +18,8 @@ printf 'x\ny\nz\n' > $d/lines
 : > $d/empty
 mkdir -p $d/dir
 printf '\n' > $d/newline
-# a line longer than the reader's block (64 KB): 30000 numbers and commas
-awk 'BEGIN { for (i = 1; i <= 30000; i++) printf "%d,", i; print "end"; print "short,line" }' > $d/long
+# a line longer than the reader's block (64 KB): 15000 numbers and commas
+awk 'BEGIN { for (i = 1; i <= 15000; i++) printf "%d,", i; print "end"; print "short,line" }' > $d/long
 
 # the input file, then the arguments (@name: the file name in $d); the
 # output into $d/out, or into the file $to
