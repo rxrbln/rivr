@@ -12,7 +12,10 @@
 // a vreg whose only definition loads a constant is rematerialized instead
 // (Briggs, Cooper and Torczon 1992): no slot, the load again at each use,
 // so it costs a quarter of its weight to spill. Targets with few registers
-// let a class without spills use its scratch registers too, and restrict
+// allocate a class's scratch registers too: its spilled vregs are rewritten
+// into short-lived temporaries and the scan runs again (spill everywhere,
+// iterated: Chaitin 1982, Poletto and Sarkar 1999), the scratch registers
+// reserved only if a temporary cannot get a register. They also restrict
 // vregs to a subset of their class (byte registers of i386).
 #include <cmath>
 #include "target.h"
@@ -195,10 +198,117 @@ void deadDefs(MFunc& f, Target& T) {
   }
 }
 
-}  // namespace
+// state of the iterated spill everywhere rewriting
+struct Split {
+  Vec<i32> home;   // by vreg: its stack slot once rewritten into temporaries
+  Vec<u8> temp;    // by vreg: a temporary of spill code
+  Vec<u8> isHome;  // by slot: a home slot, accessed by placeholder spill code
+  u8 noTemps[RC_COUNT] = {};
+};
 
-void regalloc(MFunc& f, Target& T) {
-  deadDefs(f, T);
+// a spill load or store of vreg (or register) v and slot s, built on a
+// placeholder register of v's class; the final rewrite builds it again
+MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at) {
+  u32 ph = isVreg(v) ? T.ri.order[T.ri.classOf(f, v)][0] : v;
+  MInst m = load ? T.spillLoad(ph, s) : T.spillStore(ph, s);
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+    if (m.r[j] == ph)
+      m.r[j] = v;
+  m.line = at.line;
+  m.file = at.file;
+  m.site = at.site;
+  return m;
+}
+
+// each use of a vreg in out reads a new temporary loaded (or rematerialized)
+// before it, each def writes one stored to the vreg's home slot after it
+void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat, const Vec<MInst>& rdef) {
+  const RegInfo& ri = T.ri;
+  u32 nv = f.nvregs - VREG0;
+  for (u32 x = 0; x < nv; x++)
+    if (out[x] && !remat[x]) {
+      u32 sz = T.spillSize(f.vclass[x]);
+      f.slots.push(MSlot{sz, sz, 0});
+      sp.home[x] = (i32)f.slots.n - 1;
+    }
+  while (sp.isHome.n < f.slots.n)
+    sp.isHome.push((u8)0);
+  for (u32 x = 0; x < nv; x++)
+    if (out[x] && !remat[x])
+      sp.isHome[(u32)sp.home[x]] = 1;
+  auto in = [&](u32 r) { return isVreg(r) && r - VREG0 < nv && out[r - VREG0]; };
+  auto load = [&](u32 v, u32 r, const MInst& at) {
+    u32 x = r - VREG0;
+    if (!remat[x])
+      return access(f, T, true, v, (u32)sp.home[x], at);
+    MInst m = rdef[x];
+    m.r[0] = v;
+    m.line = at.line;
+    m.file = at.file;
+    m.site = at.site;
+    return m;
+  };
+  Vec<std::pair<u32, u32>> tm;  // vreg, its temporary in this instruction
+  Vec<MInst> post;
+  for (MBlock& mb : f.blocks) {
+    Vec<MInst> o;
+    o.reserve(mb.insts.n);
+    for (MInst m : mb.insts) {
+      u32 cd, cs;
+      if (m.flags & MF_DBG)
+        o.push(m);
+      else if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
+        continue;
+      else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs))
+        o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m));
+      else {
+        tm.clear();
+        post.clear();
+        auto tempOf = [&](u32 r, bool& fresh) {
+          for (auto& p : tm)
+            if (p.first == r) {
+              fresh = false;
+              return p.second;
+            }
+          u32 t = f.newVreg(f.vclass[r - VREG0]);
+          if (r - VREG0 < f.vsub.n && f.vsub[r - VREG0])
+            f.restrict(t, f.vsub[r - VREG0]);
+          while (sp.temp.n <= t - VREG0)
+            sp.temp.push((u8)0);
+          sp.temp[t - VREG0] = 1;
+          tm.push(std::make_pair(r, t));
+          fresh = true;
+          return t;
+        };
+        bool fresh;
+        for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+          if (in(m.r[j])) {
+            u32 t = tempOf(m.r[j], fresh);
+            if (fresh)
+              o.push(load(t, m.r[j], m));
+            m.r[j] = t;
+          }
+        for (u32 j = 0; j < m.nd; j++)
+          if (in(m.r[j])) {
+            u32 t = tempOf(m.r[j], fresh);
+            post.push(access(f, T, false, t, (u32)sp.home[m.r[j] - VREG0], m));
+            m.r[j] = t;
+          }
+        o.push(m);
+        for (MInst& s : post)
+          o.push(s);
+      }
+    }
+    mb.insts = std::move(o);
+  }
+  while (sp.home.n < f.nvregs - VREG0)
+    sp.home.push(-1);
+  while (sp.temp.n < f.nvregs - VREG0)
+    sp.temp.push((u8)0);
+}
+
+// one linear scan; false after rewriting spilled vregs, to run again
+bool allocate(MFunc& f, Target& T, Split& sp) {
   const RegInfo& ri = T.ri;
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> first;
@@ -405,7 +515,7 @@ void regalloc(MFunc& f, Target& T) {
     // no interval of the class starts inside: spilling it frees a register
     // for nobody (Chaitin 1982: infinite cost), evict others instead
     const Vec<u32>& s = starts[f.vclass[x]];
-    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()))
+    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x])
       weight[x] = HUGE_VAL;
   }
   for (u32 r = 0; r < NPHYS; r++)
@@ -446,7 +556,7 @@ void regalloc(MFunc& f, Target& T) {
   Vec<u32> ordS[RC_COUNT];
   for (u32 c = 0; c < RC_COUNT; c++) {
     const Vec<u32>& o = f.order[c].n ? f.order[c] : ri.order[c];
-    if (!o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1])
+    if (!o.n || !ri.scratchFree[c] || ri.scratch[c][0] == ri.scratch[c][1] || sp.noTemps[c])
       continue;
     u32 at = 0;
     while (at < o.n && !ri.calleeSaved.has(o[at]))
@@ -605,12 +715,26 @@ void regalloc(MFunc& f, Target& T) {
       assign[x] = pick;
       active.push(x);
     }
+    // a temporary without a register: the class reserves its scratch registers
     again = false;
     for (u32 x : order)
-      if (assign[x] < 0 && withScratch[f.vclass[x]]) {
+      if (assign[x] < 0 && sp.temp[x] && withScratch[f.vclass[x]]) {
         withScratch[f.vclass[x]] = 0;
+        sp.noTemps[f.vclass[x]] = 1;
         again = true;
       }
+  }
+  Vec<u8> split;
+  split.resize(nv);
+  split.fill(0);
+  bool rewrite = false;
+  for (u32 x : order)
+    if (assign[x] < 0 && withScratch[f.vclass[x]])
+      rewrite = (split[x] = 1);
+  if (rewrite) {
+    f.slots.resize(slots0);
+    spillEverywhere(f, T, sp, split, remat, rdef);
+    return false;
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch
@@ -644,13 +768,34 @@ void regalloc(MFunc& f, Target& T) {
           u32 x = m.r[p] - VREG0;
           if (assign[x] >= 0)
             m.r[p] = (u32)assign[x];
-          else if (spill[x] >= 0) {
+          else if (spill[x] >= 0 || sp.home[x] >= 0) {
             setDbgKind(m, p, DK_SPILL);
-            m.r[p] = (u32)spill[x];
+            m.r[p] = (u32)(spill[x] >= 0 ? spill[x] : sp.home[x]);
           } else
             setDbgKind(m, p, DK_NONE);
         }
         out.push(m);
+        continue;
+      }
+      // spill code of a home slot again on the register (or scratch) of its vreg
+      if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym]) {
+        u32 v = 0;
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+          if (isVreg(m.r[j]))
+            v = m.r[j];
+        if (!v)
+          out.push(m);
+        else if (spilled(v)) {
+          u32 s = ri.scratch[ri.classOf(f, v)][0];
+          if (m.nd) {
+            out.push(access(f, T, true, s, m.sym, m));
+            out.push(access(f, T, false, s, (u32)spill[v - VREG0], m));
+          } else {
+            out.push(reload(s, v, m));
+            out.push(access(f, T, false, s, m.sym, m));
+          }
+        } else
+          out.push(access(f, T, m.nd, loc(v), m.sym, m));
         continue;
       }
       // a copy with one side in memory is a single load or store
@@ -791,4 +936,18 @@ void regalloc(MFunc& f, Target& T) {
     }
     mb.insts = std::move(out);
   }
+  return true;
+}
+
+}  // namespace
+
+void regalloc(MFunc& f, Target& T) {
+  deadDefs(f, T);
+  Split sp;
+  sp.home.resize(f.nvregs - VREG0);
+  sp.home.fill(-1);
+  sp.temp.resize(f.nvregs - VREG0);
+  sp.temp.fill(0);
+  while (!allocate(f, T, sp))
+    ;
 }
