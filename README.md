@@ -620,7 +620,8 @@ Working end to end on all targets:
   values a power of two d apart in one, `((x - lo) & ~d) == 0` or
   `(x & ~d) == lo` (`c == 'E' || c == 'e'`); `st == 3 || st == 0 || st
   == 1` becomes `st <=u 1` and `st == 3`. The prefix of a chain that saves
-  the most branches is taken. (A bit test of the set instead cost
+  the most branches is taken; constants of the bypassed blocks that value
+  numbering shared with others move to its head. (A bit test of the set instead cost
   Richards 16% more instructions: the chain usually ends at its first
   compare.)
 - If-conversion (`-O1`, Allen et al. 1983): a diamond or triangle whose
@@ -636,6 +637,79 @@ Working end to end on all targets:
 - Conditions of `if` and `while` branch directly: `&&` and `||`
   short-circuit into the two targets and `!` swaps them, without a boolean
   value (also at `-O0`).
+- Compares sunk to their tests (`-O1`, after the generic expansion; LLVM's
+  CodeGenPrepare `sinkCmpExpression`): a compare that only branches and
+  selects use, some of them in other blocks, is computed again right before
+  the tests of each block, so the backends branch on the compare instead of
+  materializing a boolean and testing it (`setcc`, `movzbl`, `test`, `jcc`;
+  `cset`, `cbz`; `slt`, `bnez`; `mfcr`, `rlwinm`, `cmpdi`, `bc`). A
+  boolean that stays (other users, or a test inside a loop of a compare
+  from outside it) keeps its register tests: `cbz`, `beqz` are shorter
+  than a compare and branch (`li`, `bne` against a constant on RISC-V),
+  `test` as long. A branch on a constant compared with a value tests the
+  value: `c < x` as `!(x <= c)` with the targets swapped (loop guards `0 <
+  n` as `test`/`jle`). In the kernels (below) the booleans tested after
+  materializing went from 29 to 5 on x86-64, 46 to 8 on AArch64, 16 to 3
+  on RISC-V.
+- Conditions computed by their users (`ISel::foldsUse`, `testsAnd`,
+  `prepare` in `codegen/isel.h`): a target computes the 0/1 value of a
+  compare inside an add, subtract or negation of it, tests an `and` against
+  0 in one instruction, or takes the parts of a two-word compare as one.
+  x86: float compares branch and select (`ucomis` with `ja`/`jae`, `==`
+  and `!=` with `jp` or a second `cmov`); `x + c`, `x - c`, `-c` and
+  `select(c, k, 0)` of a compare that is the carry flag (unsigned `<` and
+  `<=`, `== 0` and `!= 0` through the constant plus one) as `cmp` and
+  `adc $0`, `sbb $0`, `sbb $-1`, `sbb r, r` (LLVM's X86 `SETCC_CARRY`; F12),
+  the mask anded with k where the low bits a store reads are not all set;
+  `(x & y) == 0` as `test`, `test $imm`; a constant compared first swapped
+  (`test` for 0), a `cmov` keeping a condition of one flag (two run at
+  half throughput on Zen 5); i386: the legalized 64-bit compare `hi < ||
+  (hi == && lo <)` as `cmp` of the low and `sbb` of the high words, then
+  `setl`/`setb`/`jl`/`cmovl` (11 instructions to 4). AArch64: float
+  compares branch and select (`fcmp`, `b.mi`, `b.ls`); `x + c` as `cinc`,
+  `-c` and `select(c, -1, 0)` as `csetm`; `== 0` and `!= 0` as `cbz`,
+  `cbnz` (of `w` registers for 32-bit compares), a one-bit mask's as
+  `tbz`, `tbnz` (32 KiB, relaxed by inversion), others as `tst` (of a
+  bitmask immediate, `logImm`, valid for both widths); constants that
+  `movz`/`movk` need two or more instructions for by `orr` from `xzr`
+  where they are bitmask immediates; float constants as
+  `fmov`'s 8-bit immediate (the Arm ARM's `VFPExpandImm`). PowerPC: a
+  compare's value without `mfcr` (4 cycles holding the e6500's SFX0, 34
+  unpipelined on the Cell PPE), as GCC's rs6000 back end builds it: `cmp`
+  and `isel` of 1 and 0 where the CPU has `isel` (e5500, e6500, POWER8);
+  else `==` by `cntlzw`/`cntlzd` and a shift, `!=` by `addic` and `subfe`,
+  unsigned `<` and `<=` by `subfc` and `subfe` (Hacker's Delight 2-12), `x
+  < 0` and `x >= 0` by the sign bit, other signed orders still by `mfcr`;
+  `x + c`, `x - c`, `-c` of an unsigned compare by the carry of its `subfc`
+  (`addze`, `subfe`), CA a scheduler resource the algebraic shifts set
+  too; float compares branch (`a <= b`: neither `gt` nor unordered) and
+  select by `isel`. SPARC V8: signed `<` and `<=` and a constant first by
+  the carry with the sign bits flipped (Hacker's Delight 2-12), the sign
+  bit for 0, no branch.
+
+  Measured on the kernel suites (`tests/lib` adler32, coremark, image,
+  linpack, richards, scimark with math, sha256, utf8, and the audit's
+  probes) at `-O2 --no-feature vec`, objects disassembled (`nop`s left
+  out), against master before these steps:
+
+  | Target | instructions | in innermost loops | 0/1 materialized |
+  |--------|-------------:|-------------------:|------------------|
+  | x86-64 | 11647 to 11247 (-3.4%) | 4752 to 4617 | `setcc` 125 to 70 |
+  | AArch64 | 11156 to 10712 (-4.0%) | 4275 to 4119 | `cset` 111 to 71 (with `cinc`, `csetm`) |
+  | RISC-V 64 | 13057 to 13030 | 5005 to 5010 | `slt`, `seqz`, ... 134 to 122 |
+  | ppc64be `--cpu e6500` | 12748 to 12501 (-1.9%) | 3876 to 3821 | `mfcr` 122 to 0 (`isel` 91 to 176) |
+  | i386 | 22019 to 21319 (-3.2%) | 8281 to 8111 | `setcc` 322 to 178 |
+
+  Hot loops in instructions per iteration (before/after): threshold 8/7
+  (x86-64, `sbb`), 10/8 (i386); Monte Carlo 25/22 (x86-64), 19/16
+  (AArch64); LU factorization 16/13, 14/13, 16/13 (x86-64, AArch64,
+  e6500); `idamax` 20/17, 11/10, 13/10; UTF-8 count 7/6 (AArch64, `cinc`),
+  8/6 (e6500); `adds` 21/17 and the audit's count `c += a[i] > t` 28/17
+  (i386, the 64-bit compare by `cmp`/`sbb`). RISC-V's extra 5 are cold
+  paths of `pow` and `rv_ktan` whose branches on a compare with a
+  constant need the constant (`li`) at each test. The `.text` of all 101
+  tests at `-O2`: x86-64 -5.1%, AArch64 -3.4%, RISC-V -0.1%, ppc64be
+  -3.7%, i386 -3.9%.
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, forwarding of jumps through empty blocks,
@@ -2424,8 +2498,9 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
   32-bit products. No rotates, byte swaps or misaligned accesses (the
-  generic expansion). Compares: V8 equality and unsigned order from the
-  carry (`addx`/`subx`), the rest over a branch; V9 `movcc` on icc, xcc
+  generic expansion). Compares: V8 values from the carry (`addx`/`subx`):
+  equality, unsigned order, signed order with the sign bits flipped, a
+  sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
   (`FT_CMP32`). Constants: simm13, `sethi`/`or`, negative V9 words by
   `sethi` of the complement and `xor` with a negative simm13, others from
@@ -4515,7 +4590,8 @@ again, and keeps `st == S_WAITPKT` as a `sete`/`movzbl`/`test` value tested
 twice: the task in a local variable (source) takes -10% of the cycles (2.43G
 to 2.07G instructions), and `qpkt` inlined (`-O3`; its cost is above the
 `-O2` limit of 40) another -6%, ahead of clang `-O3 -march=native` (F22,
-F23).
+F23). (The `sete`/`movzbl`/`test` value is gone since: its compare is
+computed again at each of its branches.)
 
 Vector builds: rivr `-O2` (SSE2) against gcc and clang `-O2` (T2's gcc
 defaults to `-march=nocona`, SSE3: its FFT uses `addsubpd`; against gcc
@@ -4572,7 +4648,7 @@ size (lines of C++, estimates from the code they would extend):
 | F10 | masked compares as range compares (`(x & 0xc0) != 0x80` as the signed byte `>= -64`; LLVM InstCombine) and vector compares in the narrow type before widening | 30-60 | UTF-8 count native 1.51x (with F28), scalar count |
 | F29 | vector constants (all ones, zero) built once per loop, not at every use | 10-20 | part of UTF-8 count native |
 | F11 | constants hoisted out of loops, rematerialized only under pressure (Briggs, Cooper, Torczon, PLDI 1992; LLVM's MachineLICM) | 40-60 | thresh +18%, adds +13%, sobel +4% |
-| F12 | `sbb r, r` for `select(c, -1, 0)` (LLVM's X86 `SETCC_CARRY`) | 15-25 | thresh 1.18 to 1.15 cycles per pixel, gcc's |
+| F12 | `sbb r, r` for `select(c, -1, 0)` (LLVM's X86 `SETCC_CARRY`) (fixed: with `adc`/`sbb` for adding a carry compare, by `ISel::foldsUse`; thresh 8 to 7 instructions per pixel, gcc's loop) | 15-25 (60) | thresh 1.18 to 1.15 cycles per pixel, gcc's |
 | F14 | saturating add as an IR op (LLVM `uadd.sat`): `paddusb`/`paddusw`, scalar `add`+`sbb`+`or`, a generic expansion | 60-80 | adds SSE2 4.5x, scalar +13% |
 | F6, F7 | integer `abs`/`min`/`max` as IR ops (`pabs`, `pminsw`, `vpabsw`; scalar `neg`+`cmovns`) and single-flag conditions (`S`/`NS`, `B`/`AE` for non-negative ranges) | 120-190 | sobel native 1.65x, scalar 1.27x |
 | F24 | vector spill slots and the real register budget (14 xmm, 16 ymm), splats and zeros hoisted | 40-80 | SSE2 planar-y +47%, sobel vectorized (AVX2 7.8x), blur |
@@ -4581,9 +4657,9 @@ size (lines of C++, estimates from the code they would extend):
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
 | F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
 | F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
-| F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
 | F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) (fixed: address induction variables by the target's `AddrModes`, test replacement, step placement, shared update forms; FFT's `2 * (b + a)` steps by a variable and stays) | 50-100 (910) | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
-| F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
+| F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans (the boolean: fixed, compares sunk to their branches); a larger inlining limit | 100 + a few | Richards -10%, -6% more |
+| F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches (F21 fixed: float compares branch, `ISel::foldsBranch`) | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
 | F17, F18 | function specialization on constant arguments (Callahan, Cooper, Kennedy, Torczon 1986); shrink-wrapping (Chow, PLDI 1988) | 300-400 | CoreMark 2.4%, LINPACK 1.5% |
 | F26, F27 | mixed-width vectors (LLVM's minimal bit widths, GCC's over-widening patterns); `i32` multiply on SSE2 by `pmuludq` or `pmaddwd` (operands under 2^15) | 280-450 | SSE2 blend 3x, rgba-y 3x, planar-y 2x, Adler-32 sums |
 | F25 | stride-3 interleaved groups by shuffles (Nuzman, Rosen, Zaks, PLDI 2006, generalized; `vpermt2b`) | 120-250 | ycbcr native 9.3x |
