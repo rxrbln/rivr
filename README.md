@@ -1176,7 +1176,9 @@ Working end to end on all targets:
     unpacking with zeros or the sign on SSE2; stores through packs with
     signed saturation of lanes sign-extended from their low bits, or
     AVX-512's `vpmov`, masked in the partial vector. NEON: `ldr` of the
-    narrow bytes, `ushll`/`sshll #0` a width at a time, `xtn` and `str`.
+    narrow bytes, `ushll`/`sshll #0` a width at a time, `xtn` and `str`;
+    32-bit ARM NEON: `vld1.8 {d}` or `vld1.32 {d[0]}`, `vmovl.u`/`vmovl.s`
+    a width at a time, `vmovn.i16`/`vmovn.i32` and `vst1`.
     SVE: `ld1b {z.s}` to `ld1sw {z.d}` and `st1b {z.s}` to `st1w {z.d}`
     directly. RVV: `vle8` under the lanes' SEW (a fractional EMUL), then
     `vzext`/`vsext.vf2` to `vf8` (an early def: the wider destination
@@ -1193,7 +1195,7 @@ Working end to end on all targets:
     an `and` (`pandn` on x86) when one side is 0, the mask itself for all
     ones and 0; a compare used as a value is the negated mask (0 or 1).
     Units: x86 `pcmpgt` (`pcmpgtq` from AVX2, AVX-512 through `k2`),
-    NEON `cmgt`, SVE `cmpgt` into a predicate, RVV `vmslt.vv` and
+    NEON `cmgt` (32-bit ARM `vcgt.s`), SVE `cmpgt` into a predicate, RVV `vmslt.vv` and
     `vmerge`.
   - Bodies with branches are predicated (Allen, Kennedy, Porterfield and
     Warren, "Conversion of control dependence to data dependence", POPL
@@ -1515,8 +1517,13 @@ Working end to end on all targets:
     (`vadd`, `vsub`, `vmul`, `vand`, `vorr`, `veor`, `vmvn`, `vneg`,
     `vshl`/`vshr` by constants, a right shift by 0 as `vshl #0`), rotates
     as `vshl` and `vsri`, `f32` add, sub, mul and neg; no `f64` lanes and
-    no division (`vrecpe` is not IEEE). Splats are `vdup` from a core
-    register or the single's `d` register. Search loops: lane masks are
+    no division (`vrecpe` is not IEEE). Bytes and halves extend into
+    wider lanes and narrow on stores (`VC_WIDEN`: `vld1.8 {d}`/`vld1.32
+    {d[0]}`, `vmovl`, `vmovn`, `vst1`), signed less-than masks are
+    `vcgt.s` (`VC_LT`). Splats are `vdup` from a core register or the
+    single's `d` register, made again at each use beyond the 8 registers.
+    The image kernels vectorize but for `rgb_ycbcr` (three stores) and
+    `sobel` (7 vectors live at its peak, 11 with its splats). Search loops: lane masks are
     `vceq`; `VAll` takes the zero lanes (`vceq #0`, or the compare's mask
     for a negated compare), ors the halves (`vorr d`), moves them to two
     core registers (`vmov r, r, d`) and compares their `orr` with 0;

@@ -2,7 +2,7 @@
 // the image kernels on pseudo-random images of odd sizes and pixel counts
 // around the vector widths, from misaligned starts; the expected values
 // are those of the same loops in C (tests/bench/imagek.c)
-// modes: base cpu
+// modes: base cpu ext
 import lib.testing;
 
 [4200]u8 a;

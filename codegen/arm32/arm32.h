@@ -135,7 +135,8 @@ enum Op : u16 {
   NAND,
   NORR,
   NEOR,
-  NCEQ,  // d, a, b
+  NCEQ,
+  NCGT,  // d, a, b: signed a > b
   NFADD,
   NFSUB,
   NFMUL,  // d, a, b: f32 lanes
@@ -150,7 +151,10 @@ enum Op : u16 {
   NDUP,   // d, core register a
   NDUPS,  // d, the single in a's low half
   NLD1,
-  NST1,     // d, address / address, val: vld1.8 and vst1.8 of the two d registers
+  NST1,     // d, address / address, val: vld1.8 and vst1.8 of the two d registers, of aux 8
+            // bytes one d register, of 4 its first word (vld1.32/vst1.32 lane 0)
+  NMOVL,    // d, a: vmovl of a's low d register, imm = log2 source lane bytes, aux 1 signed
+  NMOVN,    // d, a: d's low d register = vmovn of a, imm = log2 narrowed lane bytes
   NFOLD,    // d, a: d's low d register = a's halves or'ed
   NSHRN,    // d, a: d's low d register = a's halves shifted right by 4, narrowed to bytes
   VMOVRRD,  // lo, hi, a: the core registers of q a's low d register

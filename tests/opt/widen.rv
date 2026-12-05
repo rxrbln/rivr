@@ -7,6 +7,7 @@
 // ir-target: x86-64
 // ir: vload
 // ir: vstore
+// modes: ext
 fn latin1(*u16 out, *u8 p, isize n) {
     for (isize i = 0; i < n; i += 1)
         out[i] = p[i] as u16;

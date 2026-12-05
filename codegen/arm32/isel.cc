@@ -574,10 +574,38 @@ struct Sel : ISel {
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
                                                                                         : i->ty;
     switch (i->op) {
-    case ::Op::VLoad: put(mI(NLD1, v(i), reg(a), 0)); break;
+    case ::Op::VLoad: {
+      u32 s = (u32)__builtin_ctz(i->size), L = lanes(t), cur = i->size < laneBytes(t) ? newV(RC_VEC) : v(i);
+      MInst m = mI(NLD1, cur, reg(a), 0);
+      m.aux = 16u >> (L - s);
+      put(m);
+      for (u32 w = s; w < L; w++) {
+        u32 d = w + 1 == L ? v(i) : newV(RC_VEC);
+        MInst x = mI(NMOVL, d, cur, w);
+        x.aux = i->sign;
+        put(x);
+        cur = d;
+      }
+      break;
+    }
+    // narrower elements: vmovn a lane width at a time
     case ::Op::VStore: {
-      u32 ra = reg(a), rv = reg(b);
-      put(mS(NST1, ra, rv, 0));
+      u32 ra = reg(a), rv = reg(b), s = (u32)__builtin_ctz(i->size), L = lanes(t);
+      for (u32 w = L; w > s; w--) {
+        u32 d = newV(RC_VEC);
+        put(mI(NMOVN, d, rv, w - 1));
+        rv = d;
+      }
+      MInst m = mS(NST1, ra, rv, 0);
+      m.aux = 16u >> (L - s);
+      put(m);
+      break;
+    }
+    // a < b as b > a
+    case ::Op::LtS: {
+      MInst m = mR(NCGT, v(i), reg(b), reg(a));
+      m.imm = lanes(t);
+      put(m);
       break;
     }
     // a float from the low half of its d register

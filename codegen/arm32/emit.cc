@@ -82,6 +82,7 @@ static const char* names[OP_COUNT] = {
     "vorr",
     "veor",
     "vceq.i",
+    "vcgt.s",
     "vadd.f32",
     "vsub.f32",
     "vmul.f32",
@@ -97,6 +98,8 @@ static const char* names[OP_COUNT] = {
     "vdup.32",
     "vld1.8",
     "vst1.8",
+    "vmovl",
+    "vmovn",
     "vorr.d",
     "vshrn.i16",
     "vmov.rrd",
@@ -223,8 +226,9 @@ bool ARM32::enableExt(std::string_view name) {
     features |= FT_VEC;
     vec.bytes = 16;
     vec.regs = 8;
+    vec.splatLocal = true;
     for (u32 k = 0; k < 3; k++)
-      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP;
+      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = VC_FADD | VC_FMUL;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
@@ -744,6 +748,7 @@ struct A32Emitter : Emitter {
       nq(base[m.op == NCEQ ? 3 : m.op - NADD] | (u32)m.imm << 20, d, a, b);
       break;
     }
+    case NCGT: nq(0xF2000300 | (u32)m.imm << 20, d, a, b); break;
     case NAND: nq(0xF2000110, d, a, b); break;
     case NORR: nq(0xF2200110, d, a, b); break;
     case NEOR: nq(0xF3000110, d, a, b); break;
@@ -761,8 +766,19 @@ struct A32Emitter : Emitter {
     // B:E 10 bytes, 01 halves, 00 words
     case NDUP: w(AL, 0x0EA00B10 | (m.imm == 0) << 22 | (m.imm == 1) << 5 | dn(qLow(d)) | a << 12); break;
     case NDUPS: b32(0xF3B40C40 | dd(qLow(d)) | dm(a)); break;
-    case NLD1: b32(0xF4200A0F | dd(qLow(d)) | a << 16); break;
-    case NST1: b32(0xF4000A0F | dd(qLow(a)) | d << 16); break;
+    // two d registers (type 1010), one (0111), or lane 0 of 32 bits
+    case NLD1:
+      b32((m.aux == 4 ? 0xF4A0080F : m.aux == 8 ? 0xF420070F
+                                                : 0xF4200A0F) |
+          dd(qLow(d)) | a << 16);
+      break;
+    case NST1:
+      b32((m.aux == 4 ? 0xF480080F : m.aux == 8 ? 0xF400070F
+                                                : 0xF4000A0F) |
+          dd(qLow(a)) | d << 16);
+      break;
+    case NMOVL: b32((m.aux ? 0xF2800A10 : 0xF3800A10) | 1u << (19 + (u32)m.imm) | dd(qLow(d)) | dm(qLow(a))); break;
+    case NMOVN: b32(0xF3B20200 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
     case NSHRN: b32(0xF2800810 | 12u << 16 | dd(qLow(d)) | dm(qLow(a))); break;
     case VMOVRRD: w(AL, 0x0C500B10 | m.r[1] << 16 | d << 12 | dm(qLow(m.r[2]))); break;
