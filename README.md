@@ -652,7 +652,15 @@ Working end to end on all targets:
   loop's IR is the same): `--cpu atom` blur's vector loop 41 stack
   accesses, now 13 again (scalar loop 13 to 4, 35 to 26 instructions);
   SHA-256 and the targets with 24 or more registers (Cell's round path
-  5) are unchanged.
+  5) are unchanged. A factored tree is kept (it is rewritten in place
+  before the check). Measured on the Atom (1.333 GHz, Mpixel/s): vector
+  blur 168 to 201, scalar blur 43 to 36: the scalar sum keeps the
+  source's serial chain (about 9 dependent operations instead of 5), and
+  the in-order core cannot overlap its loads. Future work: live ranges
+  split around loops in the register allocator (Chow and Hennessy's
+  priority-based coloring with splitting), so one loop's pressure does
+  not spill another's values; then the scalar loop keeps its parallel
+  tree with its pointers spilled, and this rule can be relaxed.
 - DFA jump threading (`-O2`, after the loop passes; LLVM's
   DFAJumpThreading, after Mueller and Whalley's path duplication): a
   switch on a state that a loop carries in phis dispatches on every
