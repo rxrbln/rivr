@@ -152,6 +152,7 @@ ARM32::ARM32() {
   elfAbs32 = elfAbsWord = 2;  // R_ARM_ABS32
   elfRelative = 23;           // R_ARM_RELATIVE, in REL dynamic relocations
   dynRel = true;
+  codeMap = "$a";
   // objects too: the AAELF's REL relocations, which GNU ld needs (it took a
   // RELA call's addend from the bl, 0, and jumped past the prologue)
   elfRel = true;

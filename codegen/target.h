@@ -376,6 +376,7 @@ struct Target : TargetCost {
   bool stackUp = false;
   u64 baseAddr = 0x10000;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
+  const char* codeMap = nullptr;     // a mapping symbol at the text start (ARM: $a, AAELF 5.5.5)
   bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386, ARM)
   // a REL relocation of type at p: its addend into the field (default: the size bytes)
   virtual void relAddend(u32 type, u8* p, i64 addend, u32 size) { setN(p, (u64)addend, size, bigEndian); }

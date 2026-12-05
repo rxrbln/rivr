@@ -246,6 +246,8 @@ struct ElfFile {
 // data objects and functions; built-in data and local functions are not exported
 void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, Vec<u32>& funcSym,
                 Vec<u32>& dataSym) {
+  if (e.T.codeMap)
+    e.local(e.T.codeMap, STT_NOTYPE, textIdx, textVA, 0);
   dataSym.resize(o.dataOff.n);
   dataSym.fill(0);
   for (u32 g = 0; g < o.dataOff.n; g++)

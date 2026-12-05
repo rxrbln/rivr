@@ -2474,7 +2474,9 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   instruction fields (`bl`'s word offset, `movw`/`movt`'s 16 bits), data
   by its own symbol so they fit: with RELA, GNU ld took a call's addend
   from the `bl` (0) and entered callees past their prologue (found on a
-  Cortex-A9; `ld.lld` reads RELA). Copies of q registers are `vorr`. VFP
+  Cortex-A9; `ld.lld` reads RELA). Copies of q registers are `vorr`. A
+  `$a` mapping symbol marks the text as A32 code (AAELF), so disassemblers
+  and perf decode it. VFP
   constants of the 8-bit form are `vmov.f64 #imm`, others come from core
   registers (`vmov d, rlo, rhi`).
 - Selection: immediates as modified immediates (`sub` for a negative
