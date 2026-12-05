@@ -6231,11 +6231,16 @@ fn isize main() {
     and decimal digits; a second result, false for other bytes or beyond
     `i64`). `find` and `rfind` match by two-way string matching
     (Crochemore and Perrin, JACM 38(3), 1991, as musl's `strstr`: linear
-    time, constant space), `rfind` on the reversed strings. `mem_move` (C's
-    `memmove`) moves up to 16 bytes with both ends loaded before the
-    stores, as glibc's: two overlapping 8- or 4-byte words, combined byte
-    accesses (one access where the target has misaligned ones); `cut`
-    with short fields 9-17% fewer cycles than the byte loop.
+    time, constant space), `rfind` on the reversed strings; forward, the
+    search skips to the next position that starts with the needle's first
+    byte. `finder(needle)` gives a `Finder` whose `find(h, from)` searches
+    for one needle many times, its factorization computed once (`sed`
+    10-20% fewer cycles on short lines). `mem_move` (C's `memmove`) moves
+    up to 16 bytes with both ends loaded before the stores, as glibc's: two
+    overlapping 8- or 4-byte words, combined byte accesses (one access
+    where the target has misaligned ones); `cut` with short fields 9-17%
+    fewer cycles than the byte loop. Up to 64 bytes it moves 8-byte words,
+    the one at the far end loaded first and stored last.
   - `Split s(text, sep)`: `while s.next(&field)` gives the fields between
     the separators, empty ones too (n separators, n + 1 fields).
   - `String` (`p`, `n`, `cap`, private): an owned buffer of `cap + 1`
@@ -6430,14 +6435,16 @@ fn isize main() {
   `\{m,n\}`, GNU's `\+` `\?`, `\n` `\t`) compiled into a node chain and
   matched by backtracking, leftmost-longest as POSIX (the search goes on
   past the first match where repetitions make it ambiguous); a literal
-  prefix found by `Str.find`, a pattern of only bytes found by it alone.
+  prefix found by a `Finder`, a pattern of only bytes found by it alone.
   `std.bufio`'s `Reader.reset` reads the files with one buffer. 85 cases
-  (a 90 KB line, every script error) match GNU sed 4.10. On a 95 MB text
-  (x86-64, user cycles, GNU / rivr): `s/foo/bar/g` 1.05x, `/fox/d` 1.27x,
-  `-n /l[a-z]*y d/p` 0.96x, `y/abc/xyz/` 0.93x, `s/\(o\)\([a-z]\)/\2\1/g`
-  1.60x, `s/^[a-z]* //` 1.33x. Not yet: GNU's `\|`, `addr,+N`, `first~step`,
-  `0,/RE/`, `l N`, `s` flags `I` `M` `e`, `\U` `\L` in replacements, `-E`,
-  `-i`, `-z`, `T`, `Q`, `R`, `W`, `z`, `F`, `e`.
+  (a 90 KB line, every script error) match GNU sed 4.10, and all 69 of
+  minised's tests pass. On 95 MB of words (x86-64, user cycles, GNU / rivr and
+  minised / rivr): `s/foo/bar/g` 1.56x and 1.14x, `/fox/d` 1.54x and 1.05x,
+  `-n /l[a-z]*y d/p` 0.99x and 0.90x, `y/abc/xyz/` 1.15x and 1.02x,
+  `s/\(o\)\([a-z]\)/\2\1/g` 1.61x and 0.91x, `s/^[a-z]* //` 1.55x and 0.92x.
+  Not yet: GNU's `\|`, `addr,+N`, `first~step`, `0,/RE/`, `l N`, `s`
+  flags `I` `M` `e`, `\U` `\L` in replacements, `-E`, `-i`, `-z`, `T`,
+  `Q`, `R`, `W`, `z`, `F`, `e`.
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.

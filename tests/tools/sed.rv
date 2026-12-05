@@ -40,6 +40,7 @@ struct Set {
 struct Re {
     isize start, groups, lit, nlit;
     bool bol, exact, ambiguous;
+    Finder fd;
 }
 
 *Vec<Node> nodes;
@@ -505,9 +506,8 @@ fn bool walk(isize k, isize pos) {
 // the leftmost match of r in t at from or later, the longest there (lng)
 // or the first found; its groups' bounds in best
 fn bool search(*Re r, Str t, isize from, bool lng) {
-    Str lit(lits.at(r.lit), r.nlit);
     if r.exact {
-        isize at = t.find(lit, from);
+        isize at = r.fd.find(t, from);
         *best.at(0) = at;
         *best.at(1) = at + r.nlit;
         return at >= 0;
@@ -520,7 +520,7 @@ fn bool search(*Re r, Str t, isize from, bool lng) {
         *caps.at(g) = -1;
     for (isize s = from; s <= t.n; s += 1) {
         if r.nlit > 0 {
-            s = t.find(lit, s);
+            s = r.fd.find(t, s);
             if (s < 0)
                 return false;
         }
@@ -1583,6 +1583,11 @@ fn isize main(isize argc, **u8 argv) {
     }
     if (lits.len() == 0)
         lits.push(0);
+    // the literals stay where they are now: each pattern's finder
+    for (isize j = 0; j < res.len(); j += 1) {
+        Str lit(lits.at(res.at(j).lit), res.at(j).nlit);
+        res.at(j).fd = finder(lit);
+    }
 
     for (isize j = first; j < a.operands; j += 1)
         files.push(a.operand(j));
