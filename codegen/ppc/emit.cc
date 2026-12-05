@@ -170,6 +170,7 @@ static const char* names[] = {
     "cntlzd",
     "subfc",
     "subfe",
+    "adde",
     "addic",
     "addze",
     "xori",
@@ -386,9 +387,10 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case SUBFC:
   case ADDIC:
   case SUBFE:
+  case ADDE:
   case ADDZE:
     s.cls = OC_ALU;
-    if (m.op == SUBFE || m.op == ADDZE)
+    if (m.op == SUBFE || m.op == ADDE || m.op == ADDZE)
       s.uses.push(CA);
     s.defs.push(CA);
     break;
@@ -848,6 +850,7 @@ struct PpcEmitter : Emitter {
     case CNTLZD: b32(xform(a, d, 0, 58)); break;
     case SUBFC: b32(xform(d, a, b, 8)); break;
     case SUBFE: b32(xform(d, a, b, 136)); break;
+    case ADDE: b32(xform(d, a, b, 138)); break;
     case ADDZE: b32(xform(d, a, 0, 202)); break;
     case ADDIC: b32(dform(12, d, a, m.imm)); break;
     case XORI: b32(dform(26, a, d, m.imm)); break;

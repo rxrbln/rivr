@@ -686,7 +686,11 @@ Working end to end on all targets:
   and `isel` of 1 and 0 where the CPU has `isel` (e5500, e6500, POWER8);
   else `==` by `cntlzw`/`cntlzd` and a shift, `!=` by `addic` and `subfe`,
   unsigned `<` and `<=` by `subfc` and `subfe` (Hacker's Delight 2-12), `x
-  < 0` and `x >= 0` by the sign bit, other signed orders still by `mfcr`;
+  < 0` and `x >= 0` by the sign bit, other signed orders by the sign bits
+  and the carry (`a >= b` is `sradi a` + `srdi b` + CA of `subfc`, one
+  `adde`; `<` its `xori` complement), compares of 32-bit low words on
+  ppc64 by the sign of the difference of their extensions (`extsw` or
+  `clrldi`, `subf`, `srdi`), so no integer compare value takes `mfcr`;
   `x + c`, `x - c`, `-c` of an unsigned compare by the carry of its `subfc`
   (`addze`, `subfe`), CA a scheduler resource the algebraic shifts set
   too; float compares branch (`a <= b`: neither `gt` nor unordered) and

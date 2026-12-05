@@ -678,7 +678,8 @@ struct Sel : ISel {
   // A compare's 0/1 value without mfcr (slow: 4 cycles holding the e6500's
   // SFX0, 34 unpipelined on the Cell PPE), as GCC's rs6000 back end: isel
   // where the CPU has it; else (Hacker's Delight 2-12) == by leading zeros,
-  // != and unsigned < by the carry, signed tests of 0 by the sign bit
+  // != and unsigned < by the carry, signed < by the sign bits and the carry,
+  // tests of 0 by the sign bit, of low words by the sign of a wide difference
   void setCond(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     u32 bit, d = v(i);
@@ -741,12 +742,30 @@ struct Sel : ISel {
       put(mI(w ? SRWI : SRDI, d, x, w ? 31 : 63));
       return;
     }
-    cmp(i, uns, &bit);
-    MInst m = mP(SETCR);
-    m.nd = 1;
-    m.r[0] = d;
-    m.imm = bit | (tr ? 0 : 0x10);
-    put(m);
+    // a < b of low words: the sign of their extensions' difference, which
+    // cannot overflow; a <= b is !(b < a)
+    bool lt = i->op == ::Op::LtS || i->op == ::Op::LtU;
+    if (!full) {
+      u32 x = newV(), y = newV(), t = newV(), s = lt ? d : newV();
+      put(uns ? mI(CLRLDI, x, reg(lt ? a : b), 32) : mI(EXTSW, x, reg(lt ? a : b), 0));
+      put(uns ? mI(CLRLDI, y, reg(lt ? b : a), 32) : mI(EXTSW, y, reg(lt ? b : a), 0));
+      put(mR(SUBF, t, y, x));
+      put(mI(SRDI, s, t, 63));
+      if (!lt)
+        put(mI(XORI, d, s, 1));
+      return;
+    }
+    // signed a >= b is (a >> 63) + (b >>> 63) + CA of a - b; a < b its
+    // complement, a <= b is b >= a
+    u32 rx = reg(lt ? a : b), ry = reg(lt ? b : a), sx = newV(), sy = newV(), t = newV(), g = lt ? newV() : d;
+    put(mI(w ? SRAWI : SRADI, sx, rx, w ? 31 : 63));
+    put(mI(w ? SRWI : SRDI, sy, ry, w ? 31 : 63));
+    MInst s = mR(SUBFC, t, ry, rx);
+    s.flags |= MF_VOL;
+    put(s);
+    put(mR(ADDE, g, sx, sy));
+    if (lt)
+      put(mI(XORI, d, g, 1));
   }
   // without isel, x + c, x - c and -c of an unsigned compare take the carry
   // of its subfc (GCC's rs6000 patterns): addze adds CA, subfe gives CA - 1
