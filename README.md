@@ -1237,6 +1237,12 @@ Working end to end on all targets:
     runs until the first array is aligned, its header then enters the
     vector loops while a full vector is left; the vector accesses carry
     the alignment (VLoad/VStore aux 2: x86 `movdqa`, SSE `movaps`).
+    Two checked accesses of one array a distance apart that is no multiple
+    of the alignment (a stencil's `x - 1`, `x`, `x + 1` of narrower
+    elements, which realignment does not cover) would never pass the
+    checks: such loops stay scalar instead of paying for checks and code
+    that never runs (measured on the Cell: the 3x3 blur 83 Mpixel/s
+    scalar, 44 with those checks; Sobel 51 and 35).
     On AltiVec, loads of arrays that are not congruent are realigned
     (Eichenberger, Wu and O'Brien, "Vectorization for SIMD architectures
     with alignment constraints", PLDI 2004; GCC's explicit realignment,
