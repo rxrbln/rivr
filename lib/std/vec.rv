@@ -45,32 +45,50 @@ pub struct Vec<T> {
     }
 }
 
-// a[i]'s subtree a max-heap by less, its children's subtrees heaps already
-fn sift<T>(*T a, isize i, isize n, fn bool(*T, *T) less) {
-    T x = a[i];
-    while true {
-        isize c = 2 * i + 1;
-        if (c >= n)
-            break;
-        if (c + 1 < n && less(&a[c], &a[c + 1]))
-            c += 1;
-        if (!less(&x, &a[c]))
-            break;
-        a[i] = a[c];
-        i = c;
+// a[0..n) in order by less, t room for n / 2 values: runs of up to 16 by
+// insertion, else both halves sorted and merged unless already in order
+fn msort<T>(*T a, *T t, isize n, fn bool(*T, *T) less) {
+    if n <= 16 {
+        for (isize i = 1; i < n; i += 1) {
+            T x = a[i];
+            isize j = i;
+            for (; j > 0 && less(&x, &a[j - 1]); j -= 1)
+                a[j] = a[j - 1];
+            a[j] = x;
+        }
+        return;
     }
-    a[i] = x;
+    isize h = n / 2;
+    msort(a, t, h, less);
+    msort(&a[h], t, n - h, less);
+    if (!less(&a[h], &a[h - 1]))
+        return;
+    for (isize i = 0; i < h; i += 1)
+        t[i] = a[i];
+    // the left run from t, the right in place; equal values keep their order
+    isize i = 0, j = h, k = 0;
+    while i < h && j < n {
+        if less(&a[j], &t[i]) {
+            a[k] = a[j];
+            j += 1;
+        } else {
+            a[k] = t[i];
+            i += 1;
+        }
+        k += 1;
+    }
+    for (; i < h; i += 1) {
+        a[k] = t[i];
+        k += 1;
+    }
 }
 
-// the n values at a in the order of less, in place, O(n log n) also in the
-// worst case: heapsort (Williams, CACM 7(6), 1964; Floyd's heap construction)
+// the n values at a in the order of less, in place and stable, O(n log n)
+// comparisons: merge sort (von Neumann 1945; Knuth, TAOCP vol. 3, 5.2.4)
 pub fn sort<T>(*T a, isize n, fn bool(*T, *T) less) {
-    for (isize i = n / 2 - 1; i >= 0; i -= 1)
-        sift(a, i, n, less);
-    for (isize e = n - 1; e > 0; e -= 1) {
-        T t = a[0];
-        a[0] = a[e];
-        a[e] = t;
-        sift(a, 0, e, less);
-    }
+    if (n < 2)
+        return;
+    *T t = alloc((n / 2) as i64 * sizeof(T) as i64) as *T;
+    msort(a, t, n, less);
+    free(t as *u8);
 }

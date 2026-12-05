@@ -47,17 +47,20 @@ fn Opt option(u8 short, *u8 spec, *u8 help) {
 // the program's name in messages
 *u8 program;
 
+// the exit status of usage errors (GNU sort: 2)
+pub i64 usage_status = 1;
+
 // the widest names in --help that align the help texts; wider ones are
 // followed by two spaces
 const isize HELP_COLUMN = 30;
 
 fn try_help() {
     fprintf(2, "Try '%s --help' for more information.\n", program);
-    exit(1);
+    exit(usage_status);
 }
 
 // a usage error as GNU's: the message after the program's name, the hint
-// to --help, exit status 1
+// to --help, exit status usage_status
 pub fn usage_error<>(*u8 fmt, ...args) {
     fprintf(2, "%s: ", program);
     fprintf(2, fmt, ...args);
