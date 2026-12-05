@@ -688,8 +688,8 @@ struct A32Emitter : Emitter {
     case UXTB: w(AL, 0x06EF0070 | d << 12 | a); break;
     case UXTH: w(AL, 0x06FF0070 | d << 12 | a); break;
     case REV: w(AL, 0x06BF0F30 | d << 12 | a); break;
-    case UBFX: w(AL, 0x07E00050 | ((u32)m.imm - 1) << 16 | d << 12 | a); break;
-    case SBFX: w(AL, 0x07A00050 | ((u32)m.imm - 1) << 16 | d << 12 | a); break;
+    case UBFX: w(AL, 0x07E00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
+    case SBFX: w(AL, 0x07A00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
     case LDR: memW(1u << 20, d, a, m); break;
     case LDRB: memW(1u << 22 | 1u << 20, d, a, m); break;
     case STR: memW(0, a, d, m); break;

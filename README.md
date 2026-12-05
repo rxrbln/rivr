@@ -2492,7 +2492,11 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   register operand (`orr r0, r1, r2, lsl #5`), `a & ~b` as `bic`,
   products by 2^k + 1 and 2^k - 1 as `add`/`rsb` with a shifted operand,
   `umull` for `MulHU`, `rev` for byte swaps, `uxtb`/`uxth`/`sxtb`/`sxth` and
-  `ubfx`/`sbfx` for extensions and low masks, shift counts masked to 5
+  `ubfx`/`sbfx` for extensions, low masks and bit fields (the shared
+  `ISel::bitField`: `(x >> s) & (2^w - 1)`, an extension of `x >> s`,
+  `(x << l) >> r`; also AArch64's `ubfm`/`sbfm`; CoreMark's
+  `matrix_mul_matrix_bitextract` loop 17 to 15 instructions on `arm`,
+  16 to 14 on `arm64`), shift counts masked to 5
   bits unless known to be below 32. Addresses: `[rn, #+-imm12]` and
   `[rn, rm, lsl #s]` for words and bytes, `[rn, #+-imm8]` and `[rn, rm]`
   for halfwords and signed bytes, `vldr`/`vstr` with word offsets up to

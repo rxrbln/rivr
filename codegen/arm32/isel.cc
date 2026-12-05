@@ -672,8 +672,14 @@ struct Sel : ISel {
       vinst(i);
       return;
     }
-    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst *a = i->args.n > 0 ? i->args[0] : nullptr, *x;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u32 lsb, w;
+    bool sgn;
+    if (bitField(i, 32, x, lsb, w, sgn)) {
+      put(mI(sgn ? SBFX : UBFX, v(i), reg(x), w | lsb << 8));
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:
