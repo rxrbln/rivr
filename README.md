@@ -160,7 +160,10 @@ Working end to end on all targets:
   two registers (i386 adler32: no stack reload in the inner loop; the
   kernel suites 9% less i386 code, 21-23% fewer stack accesses in
   loops); only a temporary without a register makes the scan reserve
-  them. Caller saved ones come before the first callee saved register, so leaf functions take them instead
+  them. After allocation a reload of a spill slot into a register that
+  still holds it goes (per block, until the register or the slot is
+  written or a call clobbers; spill slots have no address): on the Atom
+  CoreMark +0.9%, SciMark's sparse multiply +10%. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
   `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,

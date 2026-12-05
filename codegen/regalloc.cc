@@ -941,6 +941,63 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 
 }  // namespace
 
+static bool sameInst(const MInst& a, const MInst& b) {
+  if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
+    return false;
+  for (u32 j = 0; j < 4; j++)
+    if (a.r[j] != b.r[j])
+      return false;
+  return true;
+}
+
+// a reload of a spill slot into a register that still holds it goes: per
+// block, from spill loads and stores until the register or the slot is
+// written again or a call clobbers (spill slots are not addressed otherwise)
+static void redundantReloads(MFunc& f, Target& T, u32 first) {
+  Vec<u32> uses, defs;
+  Vec<i32> holds;
+  holds.resize(NPHYS);
+  for (MBlock& mb : f.blocks) {
+    holds.fill(-1);
+    Vec<MInst> out;
+    out.reserve(mb.insts.n);
+    for (const MInst& m : mb.insts) {
+      bool spill = !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n;
+      i32 s = (i32)m.sym;
+      if (spill && m.nd == 1 && m.r[0] < NPHYS && sameInst(m, T.spillLoad(m.r[0], m.sym))) {
+        if (holds[m.r[0]] == s)
+          continue;
+        holds[m.r[0]] = s;
+        out.push(m);
+        continue;
+      }
+      if (spill && m.nd == 0) {
+        for (u32 r = 0; r < NPHYS; r++)
+          if (holds[r] == s)
+            holds[r] = -1;
+        for (u32 j = 0; j < m.nu; j++)
+          if (m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym)))
+            holds[m.r[j]] = s;
+        out.push(m);
+        continue;
+      }
+      if (!(m.flags & MF_DBG)) {
+        bool clobber = false;
+        uses.clear();
+        defs.clear();
+        T.operands(m, uses, defs, clobber);
+        if (clobber)
+          holds.fill(-1);
+        for (u32 d : defs)
+          if (d < NPHYS)
+            holds[d] = -1;
+      }
+      out.push(m);
+    }
+    mb.insts = std::move(out);
+  }
+}
+
 void regalloc(MFunc& f, Target& T) {
   deadDefs(f, T);
   Split sp;
@@ -948,6 +1005,9 @@ void regalloc(MFunc& f, Target& T) {
   sp.home.fill(-1);
   sp.temp.resize(f.nvregs - VREG0);
   sp.temp.fill(0);
+  // slots from here on are spill slots
+  u32 first = f.slots.n;
   while (!allocate(f, T, sp))
     ;
+  redundantReloads(f, T, first);
 }
