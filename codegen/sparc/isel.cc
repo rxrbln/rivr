@@ -274,6 +274,36 @@ struct Sel : ISel {
     } else if (!v9 && i->op == ::Op::LeU) {
       cmpOp(reg(i->args[1]), i->args[0]);
       cond = C_CC;
+    } else if (!v9 && (i->op == ::Op::LtU || i->op == ::Op::LtS || i->op == ::Op::LeS)) {
+      // the carry of a - b (b - a for <=); signed as unsigned with the sign
+      // bits flipped (Hacker's Delight 2-12), a sign test of 0 its sign bit
+      Inst *a = i->args[0], *b = i->args[1];
+      bool sgn = i->op != ::Op::LtU, le = i->op == ::Op::LeS;
+      if (sgn && !le && isK0(b)) {
+        put(mI(SRL, v(i), reg(a), 31));
+        return;
+      }
+      if (le && isK0(a)) {
+        u32 n = newV();
+        put(mR(XNOR, n, reg(b), G0));
+        put(mI(SRL, v(i), n, 31));
+        return;
+      }
+      u32 x = reg(le ? b : a), y = reg(le ? a : b);
+      if (sgn) {
+        u32 m = newV(), fx = newV(), fy = newV();
+        li(m, (i64)0x80000000);
+        put(mR(XOR, fx, x, m));
+        put(mR(XOR, fy, y, m));
+        x = fx;
+        y = fy;
+      }
+      MInst m = mP(CMP);
+      m.nu = 2;
+      m.r[0] = x;
+      m.r[1] = y;
+      put(m);
+      cond = le ? C_CC : C_CS;
     } else {
       cond = compare(i);
     }
