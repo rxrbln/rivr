@@ -197,59 +197,78 @@ struct Expander {
     return any;
   }
 
-  // a product with a constant of at most four signed powers of two
-  Inst* mulConst(Inst* x, u64 c, u32 maxDigits, u64 shAdd) {
-    // 2^a + 2^b: (x + (x << (a - b))) << b, one instruction where shAdd has a - b
-    if (__builtin_popcountll(c) == 2) {
-      u32 b = (u32)__builtin_ctzll(c), a = 63 - (u32)__builtin_clzll(c);
-      if (maxDigits >= 2 || (shAdd >> (a - b) & 1)) {
-        Inst* s = w(Op::Add, x, w(Op::Shl, x, k(a - b)));
-        return b ? w(Op::Shl, s, k(b)) : s;
+  // the steps from an odd n > 1 to a smaller odd m, f(m, sh, s, factor):
+  // n = (m << sh) + s or n = m (2^sh + s), s = 1 or -1
+  template <class F>
+  void mulSteps(u64 n, F f) {
+    for (i32 s = -1; s <= 1; s += 2) {
+      u64 m = n - (u64)(i64)s;
+      if (m) {
+        u32 sh = (u32)__builtin_ctzll(m);
+        f(m >> sh, sh, s, false);
+      }
+      for (u32 sh = 1; sh < W; sh++) {
+        u64 d = ((u64)1 << sh) + (u64)(i64)s;
+        if (d > 1 && d < n && n % d == 0)
+          f(n / d, sh, s, true);
       }
     }
-    i32 digit[65];
-    u32 n = 0, nz = 0;
-    for (u64 v = c; v; n++) {
-      i32 d = 0;
-      if (v & 1) {
-        d = (v & 3) == 3 ? -1 : 1;
-        v -= (u64)(i64)d;
-      }
-      // a digit at W or above is 0 modulo 2^W
-      digit[n] = n < W ? d : 0;
-      nz += digit[n] != 0;
-      v >>= 1;
-    }
-    // the binary digits where they are no more: sums only (lea, shNadd)
-    u32 bits = (u32)__builtin_popcountll(c);
-    if (bits <= nz) {
-      for (n = 0; n < W; n++)
-        digit[n] = c >> n & 1;
-      nz = bits;
-    }
-    if (nz > maxDigits)
-      return nullptr;
-    // from the top positive digit down: no negation unless none is positive
-    i32 top = -1;
-    for (u32 j = n; j-- > 0;)
-      if (digit[j] > 0) {
-        top = (i32)j;
-        break;
-      }
-    Inst* acc = top >= 0 ? w(Op::Shl, x, k(top)) : nullptr;
-    for (u32 j = n; j-- > 0;) {
-      if (!digit[j] || (i32)j == top)
-        continue;
-      Inst* t = w(Op::Shl, x, k(j));
-      acc = !acc ? w(Op::Neg, t) : w(digit[j] > 0 ? Op::Add : Op::Sub, acc, t);
-    }
-    return acc ? acc : k(0);
   }
-  // a product with a constant as shifts and adds where they are cheaper, or null
+  // a step's instructions: one for an add with a shift that shAdd has
+  static u32 stepOps(u32 sh, i32 s, u64 shAdd) { return s > 0 && (shAdd >> sh & 1) ? 1 : 2; }
+  // the fewest instructions computing x n for an odd n by shifts, adds and
+  // subtracts, branch and bound, above bound if none fits (Bernstein,
+  // "Multiplication by Integer Constants", Software: Practice and Experience 16(7), 1986)
+  u32 mulCost(u64 n, u32 bound, u64 shAdd) {
+    if (n == 1)
+      return 0;
+    u32 best = bound + 1;
+    mulSteps(n, [&](u64 m, u32 sh, i32 s, bool) {
+      u32 c = stepOps(sh, s, shAdd);
+      if (c < best)
+        c += mulCost(m, best - 1 - c, shAdd);
+      if (c < best)
+        best = c;
+    });
+    return best;
+  }
+  Inst* mulChain(Inst* x, u64 n, u32 cost, u64 shAdd) {
+    if (n == 1)
+      return x;
+    Inst* r = nullptr;
+    mulSteps(n, [&](u64 m, u32 sh, i32 s, bool factor) {
+      u32 c = stepOps(sh, s, shAdd);
+      if (r || c > cost || c + mulCost(m, cost - c, shAdd) != cost)
+        return;
+      Inst* y = mulChain(x, m, cost - c, shAdd);
+      r = w(s > 0 ? Op::Add : Op::Sub, w(Op::Shl, y, k(sh)), factor ? y : x);
+    });
+    return r;
+  }
+  // a product with a constant by at most budget instructions: the odd
+  // part's chain and a shift, or the negated constant's and a negation
+  Inst* mulConst(Inst* x, u64 c, u32 budget, u64 shAdd) {
+    u64 neg = (0 - c) & mask(W);
+    u32 t = (u32)__builtin_ctzll(c), tn = (u32)__builtin_ctzll(neg);
+    u32 cp = mulCost(c >> t, budget, shAdd) + (t > 0), cn = mulCost(neg >> tn, budget, shAdd) + (tn > 0) + 1;
+    if (cp > budget && cn > budget)
+      return nullptr;
+    bool p = cp <= cn;
+    u32 sh = p ? t : tn;
+    Inst* r = mulChain(x, (p ? c : neg) >> sh, (p ? cp : cn - 1) - (sh > 0), shAdd);
+    r = sh ? w(Op::Shl, r, k(sh)) : r;
+    return p ? r : w(Op::Neg, r);
+  }
+  // a product with a constant as shifts and adds where they are cheaper, or
+  // null: what mulDigits signed digits take (d shifts, d - 1 adds), two
+  // instructions with a fast multiplier
   Inst* mulK(Inst* x, u64 c) {
+    if (!c)
+      return k(0);
     if (has(FT_MUL) && !M.mulDigits && !M.shAdd)
       return nullptr;
-    return mulConst(x, c, has(FT_MUL) ? M.mulDigits : 4, M.shAdd);
+    u32 d = has(FT_MUL) ? M.mulDigits : 4;
+    return mulConst(x, c, d ? 2 * d - 1 : 2, M.shAdd);
   }
 
   // a constant divisor's quotient or remainder by shifts or a

@@ -342,7 +342,9 @@ Working end to end on all targets:
   induction variable i of a loop (a header phi every latch steps by the
   same constant c), the addresses `b + (m * i + k)` of loop invariant bases
   b (m a factor or shift, i or its step, sums, differences and products
-  by constants of them) are grouped by (b, m). The target's address modes
+  by constants of them) are grouped by (b, m) and displacements that fit
+  apart (IA-64, without displacements: one group per offset, each a
+  pointer with its own update form). The target's address modes
   (`AddrModes`, shared by the backends' selection: index shifts by access
   size, displacements with an index, the displacements that cost nothing,
   update forms) price each group per iteration in the index form (the sum
@@ -350,14 +352,17 @@ Working end to end on all targets:
   index, a shift or product the mode does not scale by) and as a pointer
   `b + m * i0 + d0` stepped by `m * c` (its step, unless an update form
   takes it, and displacements that do not fit). Every choice of pointer
-  groups (up to eight), and of the scaled index `m * i` as an induction
+  groups (up to twelve), and of the scaled index `m * i` as an induction
   variable of its own where only shifts use i (PowerPC's unscaled `lfdx`),
   counts the instructions, i's step where it stays (it leaves when its
   only other use is the exit test the counted loop pass or the test
   replacement below takes over), then fewer multiplications in the loop
   (LLVM's NumIVMuls; where a pointer is no spill candidate, more than 8
   registers); a choice may not add live registers beyond those it frees
-  (the base, i), one more with 24 registers or more. A group left in the
+  (the bases, i: a base whose groups all become pointers), one more with
+  24 registers or more, or what a bound of the loop's pressure leaves
+  (the registers less the values it reads from before and all it
+  defines: IA-64's blur takes nine pointers). A group left in the
   index form with several addresses shares one `b + m * i`, the accesses
   at displacements. AArch64 `rgba_gray` 17 to 11 instructions per pixel
   (clang's), RISC-V `rgb_ycbcr` 38 to 32, e6500 `daxpy` unrolled 26 to 19
@@ -1404,19 +1409,22 @@ Working end to end on all targets:
   are not zero, like `*(&m.b[1] as *u32)` of a byte array in an aligned
   global (`tests/globaladdr.rv`, `tests/opt/misalign.rv`). Accesses
   through pointers of unknown origin stay assumed aligned, as in C;
-  volatile and float accesses are kept. A multiplication by a constant with up to four signed
-  powers of two becomes shifts and adds (also with multiplication, up to
-  the target's `mulDigits`, or the CPU model's; a signed digit at the word
-  width or above is 0 and dropped; the binary digits where they are no
-  more than the non-adjacent form's, so `x * 3` is one `lea` or `sh1add`;
-  from the top positive digit down, without a negation), and other
-  multiplications call `__muldi3`/`__mulsi3`. Constants of commutative
-  operations go to the right before (`2 * x` is `x << 1` on every target).
-  Without such a budget, a target with a fused shift and add (`shAdd`: the
-  counts k of one `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM
-  `add` with a shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and
-  `s8addq`, PA-RISC `shladd`) takes the products by 2^a + 2^b as
-  `(x + (x << (a - b))) << b`: `x * 5` one instruction, `x * 10` two.
+  volatile and float accesses are kept. A multiplication by a constant
+  becomes the shortest chain of shifts, adds and subtracts (Bernstein,
+  "Multiplication by Integer Constants", Software: Practice and
+  Experience 16(7), 1986: branch and bound over the steps of an odd n,
+  `n = (m << k) +- 1` and `n = m (2^k +- 1)`, then the shift of the even
+  part, or the negated constant's chain and a negation) where it takes
+  at most the instructions of the target's `mulDigits` signed digits (d
+  shifts and d - 1 adds, or the CPU model's; 7 without multiplication)
+  or, with only a fused shift and add (`shAdd`: the counts k of one
+  `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM `add` with a
+  shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and `s8addq`,
+  PA-RISC and IA-64 `shladd`), two: an add with a shift in `shAdd`
+  counts one. `x * 5` is one instruction, `x * 10` and `x * 45` two,
+  IA-64's `x * 19595` five `shladd`. Other multiplications
+  call `__muldi3`/`__mulsi3`. Constants of commutative operations go to
+  the right before (`2 * x` is `x << 1` on every target).
   Division by a power of two becomes shifts, by other constants (with
   multiplication) a multiply-high `MulHU` with shifts and corrections
   (Granlund and Montgomery 1994: the multiplier of figure 6.2, figure 4.2
@@ -2076,9 +2084,15 @@ IA-64 backend:
   it (`ld8 r=[p],8`), the last access of the pointer taking the step (the shared update forms). Inner
   loops of the counted loop pass (`FT_CLOOP`) end in `br.cloop`, with
   `ar.lc` set before the loop and saved and restored by the function.
-  Constant products of up to four signed digits become `shladd`, shift
-  and add sequences (`mulDigits`); misaligned accesses trap, so wide
-  accesses are only formed where alignment is known.
+  Constant products of up to seven instructions become `shladd`, shift
+  and add chains (`mulDigits` 4, `shAdd` 1-4), shifts by 1 to 4
+  `shladd` with `r0` (six A-units instead of two I-units); misaligned
+  accesses trap, so wide accesses are only formed where alignment is
+  known. Sums of four or more terms become balanced trees (`balance`:
+  tree-height reduction, Baer and Bovet, "Compilation of arithmetic
+  expressions for parallel computations", IFIP 1968; level by level a
+  shift that `shladd` takes pairs with another term, constants last), so
+  the in-order groups and the pipelined values stay short.
 - Vectors for the loop vectorizer: 8 aligned bytes in general registers
   for byte, half and word lanes (`padd`, `psub`, `pmpyshr2` for half
   products, word products from the three 16-bit products of each lane's
@@ -2198,6 +2212,19 @@ IA-64 backend:
   ready there; loads count as late). Not renamed: post-increment bases
   (one field read and written), values across calls, rotating registers
   of functions with a pipelined loop.
+- Renaming against false dependences before pipelining and scheduling
+  (as GCC's `regrename`): in every block a value defined and read there,
+  dead after its last reader or redefined, takes the free scratch
+  register referenced longest ago (`r8` to `r11`, `r14` to `r29`, `f8`
+  to `f15`, `f32` and up outside counted loops), and in a counted loop
+  of a leaf without system calls also registers past the frame (`alloc`
+  grows its size; callees and the kernel's out0-out7 see none). The
+  linear-scan allocator hands the lowest free register to the next value,
+  so `rgb_ycbcr`'s three sums ran through `r25` to `r28` one after the
+  other (39 groups for 84 instructions); renamed they interleave, and
+  values no longer bound the initiation interval of the pipeliner by
+  their reuse. The versioning checks multiply the iterations by steps
+  other than powers of two in the float unit (`xma.l`).
 - Speculation chosen on the bundles: when the list schedule with
   `ld.a`/`ld.sa` is shorter, both schedules are placed on trial and the
   one whose bundles issue in fewer cycles (a group waits for its
@@ -3998,6 +4025,21 @@ the pipeliner could not rotate the loaded `y` and fell back to 2 stages
 15 stages: in the model `-O3` LINPACK now equals `-O2`, and at `-O2`
 mul32 takes 21% fewer cycles, Adler-32 3%, the image kernels 2%. The
 machine has not measured the fixed build yet.
+
+The image kernels against gcc 16.1 `-O2` (`tests/bench/imagek.c`,
+Mpixel/s, scalar, CPU 4, before and after the shift and add chains, the
+renaming against false dependences, balanced sums and one pointer per
+offset): rgba-y 88 to 177 (gcc 104), planar-y 89 to 251 (134), ycbcr 25
+to 77 (71), blend 60 to 90, adds 293 to 316, threshold 345, blur 82 to
+230 (164), Sobel 79 to 117 (117). `ycbcr`'s products by 16-bit constants
+were each the general 32-bit multiply (three `pmpyshr2` on the two
+I-units), its pipelined loop now 10 groups for 57 instructions where
+gcc's has 19 for 87; `blur`'s loop did not pipeline: its loads at
+`b + i + d` (three adds for nine loads, no displacements) were no
+induction pointers the versioning could separate from the store, and
+one register for its running sum bound the interval; with nine
+post-incremented pointers, a balanced sum and renamed values it pipelines
+at 5 cycles a pixel (gcc: 6 groups, not pipelined).
 
 Open findings of the run: the kernel's floating-point software assist
 faults (emulated, correct, slow) come from `tests/builtins.rv`, which

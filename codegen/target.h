@@ -407,6 +407,7 @@ struct Target : TargetCost {
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;                         // IRModule::mulDigits
   u64 shAdd = 0;                            // IRModule::shAdd
+  bool balance = false;                     // IRModule::balance
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
   u8 cloop = 0;                             // IRModule::cloop
   AddrModes addr;                           // IRModule's

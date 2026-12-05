@@ -149,6 +149,8 @@ IA64::IA64() {
   // multiplication in the float unit, division and square root by helpers;
   // misaligned accesses trap (the kernel emulates them)
   mulDigits = 4;
+  shAdd = 0x1e;  // shladd
+  balance = true;
   features = FT_MUL | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_SELECT | FT_FMA | FT_FMOVE | FT_CMP32 | FT_CLOOP | FT_FMINMAX | FT_PREFETCH;
   // no displacements; post-increments by 9 bits
   addr.dispLo = addr.dispHi = 0;
@@ -3134,9 +3136,7 @@ struct IaEmitter : Emitter {
             dmin = 0;
         } else if (same && x.kind == MK_BASE) {
           dmin = 0;
-          i64 sa = step[x.base], sb = step[y.base];
-          auto pow2 = [](i64 v) { u64 u = (u64)(v < 0 ? -v : v); return !(u & (u - 1)); };
-          if (affine[x.base] && affine[y.base] && pow2(sa) && pow2(sb)) {
+          if (affine[x.base] && affine[y.base]) {
             if (dmin == 0 && b <= a)
               dmin = 1;
             deps.push(SDep{a, b, 0, (u32)dmin, true});
@@ -3475,9 +3475,27 @@ struct IaEmitter : Emitter {
     n1.nd = 1;
     n1.r[0] = R2;
     ck.push(n1);
+    // the iterations' span in d, or in r2 for a step of 1; other steps
+    // than powers of two multiply in the float unit
     auto spanTo = [&](u32 d, const Range& r) {
-      u32 k = log2u((u64)(r.step < 0 ? -r.step : r.step));
-      ck.push(mI(DEPZ, d, R2, k | (64 - k) << 8));
+      u64 s = (u64)(r.step < 0 ? -r.step : r.step);
+      u32 k = log2u(s);
+      if (s == 1ull << k) {
+        if (!k)
+          return (u32)R2;
+        ck.push(mI(DEPZ, d, R2, k | (64 - k) << 8));
+        return d;
+      }
+      MInst c = mP(MOVI);
+      c.nd = 1;
+      c.r[0] = d;
+      c.imm = (i64)s;
+      ck.push(c);
+      ck.push(mI(SETFSIG, F6, R2, 0));
+      ck.push(mI(SETFSIG, F7, d, 0));
+      ck.push(mR(XMAL, F6, F6, F7));
+      ck.push(mI(GETFSIG, d, F6, 0));
+      return d;
     };
     // lo and hi of range r into d
     auto lo = [&](u32 d, const Range& r) {
@@ -3485,8 +3503,7 @@ struct IaEmitter : Emitter {
         ck.push(mI(ADDS, d, r.base, r.lo));
         return;
       }
-      spanTo(d, r);
-      ck.push(mR(SUB, d, r.base, d));
+      ck.push(mR(SUB, d, r.base, spanTo(d, r)));
       ck.push(mI(ADDS, d, d, r.lo));
     };
     auto hi = [&](u32 d, const Range& r) {
@@ -3494,8 +3511,7 @@ struct IaEmitter : Emitter {
         ck.push(mI(ADDS, d, r.base, r.hi));
         return;
       }
-      spanTo(d, r);
-      ck.push(mR(ADD, d, d, r.base));
+      ck.push(mR(ADD, d, spanTo(d, r), r.base));
       ck.push(mI(ADDS, d, d, r.hi));
     };
     auto cmpLtu = [&](u32 a, u32 b, u8 pred) {
@@ -3767,6 +3783,159 @@ struct IaEmitter : Emitter {
     }
     return any;
   }
+  // renaming against the anti and output dependences register allocation
+  // leaves in block b for the schedulers (as GCC's regrename): a value
+  // defined and read in it takes the free scratch register referenced
+  // longest ago; a counted loop of a leaf also registers past the frame
+  void renameFalse(u32 b) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    u32 n = in.n, sol = 0;
+    Vec<u32> us, ds;
+    bool clob, loop = false;
+    MInst* alloc = nullptr;
+    for (MInst& m : f.blocks[0].insts)
+      if (m.op == ALLOC) {
+        sol = (u32)(m.imm >> 8 & 255);
+        alloc = &m;
+      }
+    auto opers = [&](const MInst& m) {
+      us.clear();
+      ds.clear();
+      T.operands(m, us, ds, clob);
+      for (u32 k = m.nu; k < us.n; k++)
+        if (us[k] >= OUT0 && us[k] < F0)
+          us[k] = 32 + sol + (us[k] - OUT0);
+    };
+    for (MInst& m : in)
+      loop |= m.op == CLOOP;
+    auto isBranch = [&](const MInst& m) { return (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP) && m.sym < liveIn.n; };
+    // the scratch registers; a loop to pipeline keeps to f8-f15
+    Vec<u32> pool;
+    for (u32 r = 8; r <= 29; r++)
+      if (r < 12 || r > 13)
+        pool.push(r);
+    // registers past the frame only in a leaf: they are the output area
+    // callees and system calls (out0-out7) see
+    bool leaf = loop && alloc && !f.hasCalls;
+    for (MBlock& bb : f.blocks)
+      for (MInst& m : bb.insts)
+        leaf &= m.op != SYSCALL;
+    for (u32 r = 32 + (leaf ? (u32)alloc->imm & 255 : 96); r < 128; r++)
+      pool.push(r);
+    for (u32 r = 8; r < 128; r++)
+      if (r < 16 || (r >= 32 && !loop))
+        pool.push(F0 + r);
+    RegSet out = retLive;
+    for (u32 s : f.blocks[b].succs)
+      for (u32 w = 0; w < NPHYS / 64; w++)
+        out.w[w] |= liveIn[s].w[w];
+    // live[k]: the registers live after instruction k
+    Vec<RegSet> live;
+    live.resize(n);
+    auto liveAfter = [&]() {
+      RegSet l = out;
+      for (u32 k = n; k-- > 0;) {
+        MInst& m = in[k];
+        live[k] = l;
+        if (m.flags & MF_DBG)
+          continue;
+        if (isBranch(m))
+          for (u32 w = 0; w < NPHYS / 64; w++)
+            l.w[w] |= liveIn[m.sym].w[w];
+        opers(m);
+        if (!m.pred)
+          for (u32 d : ds)
+            if (d < NPHYS)
+              l.clr(d);
+        for (u32 u : us)
+          if (u < NPHYS)
+            l.set(u);
+      }
+    };
+    liveAfter();
+    Vec<i32> tick;
+    tick.resize(NPHYS);
+    tick.fill(-1);
+    for (u32 k = 0; k < n; k++) {
+      MInst& m = in[k];
+      if (m.flags & MF_DBG)
+        continue;
+      opers(m);
+      // the first definition, not also an updated base (reads of it stay)
+      u32 d = m.r[0], refs = 0;
+      for (u32 j = 0; j < m.nd; j++)
+        refs += m.r[j] == d;
+      refs += postInc(m) && m.r[m.nd - 1] == d;
+      bool one = m.nd && refs == 1 && ds.n == m.nd && us.n == m.nu && !clob && !m.pred && !m.cfi && !m.creg && !(m.flags & MF_VOL) && m.op != ALLOC;
+      bool ok = false, redef = false;
+      for (u32 r : pool)
+        ok |= one && r == d && tick[d] >= 0;
+      // its readers up to the next definition, all in the block
+      i32 last = -1;
+      for (u32 j = k + 1; ok && j < n; j++) {
+        MInst& x = in[j];
+        if (x.flags & MF_DBG)
+          continue;
+        opers(x);
+        bool reads = false, writes = false;
+        for (u32 q = 0; q < us.n; q++)
+          if (us[q] == d) {
+            reads = true;
+            ok &= q < x.nu && !x.cfi && !x.creg;
+          }
+        for (u32 u : ds)
+          writes |= u == d;
+        ok &= !clob && !(isBranch(x) && liveIn[x.sym].has(d));
+        if (reads)
+          last = (i32)j;
+        if (writes) {
+          ok &= !x.pred && !(reads && postInc(x));
+          redef = true;
+          break;
+        }
+      }
+      ok &= redef || !out.has(d);
+      if (ok && last >= 0) {
+        // dead after k and not written up to the last reader
+        i32 pick = -1;
+        for (u32 r : pool) {
+          if (r == d || T.ri.cls[r] != T.ri.cls[d] || live[k].has(r) || tick[r] >= (pick < 0 ? tick[d] : tick[(u32)pick]))
+            continue;
+          bool free = true;
+          for (u32 j = k + 1; free && j <= (u32)last; j++) {
+            if (in[j].flags & MF_DBG)
+              continue;
+            opers(in[j]);
+            for (u32 u : ds)
+              free &= u != r;
+          }
+          if (free)
+            pick = (i32)r;
+        }
+        if (pick >= 0) {
+          u32 r = (u32)pick;
+          m.r[0] = r;
+          if (r >= 32 && r < F0 && r - 31 > (u32)(alloc->imm & 255))
+            alloc->imm = (alloc->imm & ~255ll) | (r - 31);
+          for (u32 j = k + 1; j <= (u32)last; j++) {
+            MInst& x = in[j];
+            u32 from = (x.flags & MF_DBG) ? 0 : x.nd, to = (x.flags & MF_DBG) ? dbgPieces(x) : (u32)x.nd + x.nu;
+            for (u32 q = from; q < to; q++)
+              if (x.r[q] == d && (!(x.flags & MF_DBG) || dbgKind(x, q) == DK_REG))
+                x.r[q] = r;
+          }
+          liveAfter();
+        }
+      }
+      opers(m);
+      for (u32 u : us)
+        if (u < NPHYS)
+          tick[u] = (i32)k;
+      for (u32 u : ds)
+        if (u < NPHYS)
+          tick[u] = (i32)k;
+    }
+  }
   // tail duplication (Hwu et al. 1993): a block its layout predecessor
   // falls into that forward branches enter too gets, for those branches, a
   // copy of the trace's tail from it on (after the code, jumping back
@@ -3871,8 +4040,12 @@ struct IaEmitter : Emitter {
     fallthrough();
     kernel.resize(f.blocks.n);
     kernel.fill(0);
-    if (f.level)
+    if (f.level) {
+      liveness(true);
+      for (u32 b = 0; b < f.blocks.n; b++)
+        renameFalse(b);
       pipelineLoops();
+    }
     if (f.level >= 2)
       tailDuplicate();
     u32 nb = f.blocks.n;

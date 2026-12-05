@@ -4662,6 +4662,75 @@ struct Opt {
     insertAt(b, j++, a);
     return a;
   }
+  static u32 realUsers(Inst* x) {
+    u32 n = 0;
+    for (Inst* u : x->users)
+      n += !u->dead && u->op != Op::DbgValue;
+    return n;
+  }
+  // the leaves of the word sum at x: its operands that are no sums of one user in its block
+  void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1) {
+    depth = d > depth ? d : depth;
+    for (Inst* a : x->args)
+      if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && realUsers(a) == 1)
+        sumLeaves(a, out, depth, d + 1);
+      else
+        out.push(a);
+  }
+  // sums as balanced trees for wide in-order issue (tree-height reduction,
+  // Baer and Bovet, "Compilation of arithmetic expressions for parallel
+  // computations", IFIP 1968), level by level a shift that fuses (shAdd) with another term
+  bool balanceSums() {
+    bool any = false;
+    Vec<Inst*> items, next, fuse, rest;
+    for (Block* b : f->blocks)
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* r = b->insts[k];
+        if (r->dead || r->op != Op::Add || r->ty != IT_W)
+          continue;
+        bool inner = realUsers(r) == 1;
+        for (Inst* u : r->users)
+          inner &= u->op == Op::DbgValue || u->dead || u->op == Op::Add && u->ty == IT_W && u->bb == b;
+        u32 depth = 0, levels = 0;
+        items.clear();
+        if (!inner)
+          sumLeaves(r, items, depth);
+        while ((1u << levels) < items.n)
+          levels++;
+        if (inner || items.n < 4 || depth <= levels)
+          continue;
+        u32 j = k;
+        while (items.n > 1) {
+          fuse.clear();
+          rest.clear();
+          for (Inst* x : items) {
+            bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && realUsers(x) == 1;
+            (sh ? fuse : rest).push(x);
+          }
+          // constants last, where the sum adds them
+          msort(rest, [](Inst* x, Inst* y) { return !isC(x) && isC(y); });
+          next.clear();
+          u32 p = 0, q = 0;
+          for (; p < rest.n && !isC(rest[p]) && q < fuse.n; p++, q++)
+            next.push(op2(Op::Add, rest[p], fuse[q], b, j, r->loc));
+          for (; q + 1 < fuse.n; q += 2)
+            next.push(op2(Op::Add, fuse[q], fuse[q + 1], b, j, r->loc));
+          for (; p + 1 < rest.n; p += 2)
+            next.push(op2(Op::Add, rest[p], rest[p + 1], b, j, r->loc));
+          if (!next.n)
+            next.push(op2(Op::Add, rest[p++], fuse[q++], b, j, r->loc));
+          if (p < rest.n)
+            next.push(rest[p]);
+          if (q < fuse.n)
+            next.push(fuse[q]);
+          std::swap(items, next);
+        }
+        replace(r, items[0]);
+        k = j;
+        any = true;
+      }
+    return any;
+  }
   // x * m: a shift for a power of two
   Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc) {
     if (m == 1)
@@ -4919,7 +4988,7 @@ struct Opt {
         accessesAt(u, d + u->args[1]->imm, false, out);
   }
   // the cost model of one group, for iv stepped by c in block X
-  void costs(Group& g, const Loop& L, i64 c, Block* X) {
+  void costs(Group& g, const Loop& L, i64 c, Block* X, const Vec<Group>& gs) {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
@@ -4968,16 +5037,37 @@ struct Opt {
     }
     for (Acc& a : g.acc)
       g.ptr += !am.dispFits(a.d - g.d0);
-    // the base: a register only while it has users in the loop besides these
+    // the base: a register only while it has users in the loop besides
+    // the groups at it
     Inst* b = g.b;
     g.reg = b->op == Op::Global || b->op == Op::Slot || b->op == Op::Func;
     for (Inst* u : b->users)
       if (!u->dead && L.in[u->bb->id] && u->op != Op::DbgValue) {
         bool own = false;
-        for (Inst* a : g.uses)
-          own |= a == u;
+        for (const Group& e : gs)
+          for (Inst* a : e.uses)
+            own |= e.b == b && a == u;
         g.reg |= !own;
       }
+  }
+  // a bound of the registers a loop takes: the values it reads from before and all it defines
+  i32 loopValues(const Loop& L) {
+    Vec<u8> seen;
+    seen.resize(f->nextId);
+    seen.fill(0);
+    i32 n = 0;
+    for (Block* b : f->blocks)
+      if (L.in[b->id])
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->ty != IT_VOID && !seen[i->id]++)
+            n++;
+          for (Inst* a : i->args)
+            if (!isC(a) && !L.in[a->bb->id] && !seen[a->id]++)
+              n++;
+        }
+    return n;
   }
   // iv dies when the uses in `gone` (marked by id) leave: only its step,
   // the exit compare and those reach it (through the arithmetic of terms)
@@ -5035,7 +5125,7 @@ struct Opt {
                 continue;
               Group* g = nullptr;
               for (Group& e : gs)
-                if (e.b == base && e.m == m)
+                if (e.b == base && e.m == m && M.addr.dispFits(d - e.ks[0]))
                   g = &e;
               if (!g) {
                 g = &gs.add();
@@ -5050,10 +5140,10 @@ struct Opt {
             }
           }
         }
-        if (!gs.n || gs.n > 8)
+        if (!gs.n || gs.n > 12)
           continue;
         for (Group& g : gs)
-          costs(g, L, c, x->bb);
+          costs(g, L, c, x->bb, gs);
         // the exit: a counted loop's register (FT_CLOOP), or a test of
         // another induction variable (linear function test replacement)
         Inst* n = nullptr;
@@ -5071,7 +5161,9 @@ struct Opt {
         u32 bestMask = 0;
         bool bestScaled = false;
         i64 bestCost = -1;
-        i32 slack = M.addr.intRegs >= 24 ? 1 : 0;
+        // beyond the old margin what a bound of the loop's pressure leaves
+        i32 slack = M.addr.intRegs >= 24 ? 1 : 0, room = (i32)M.addr.intRegs - loopValues(L);
+        slack = room > slack ? room : slack;
         for (u32 mask = 0; mask < 1u << gs.n; mask++)
           for (u32 sc = 0; sc < 2; sc++) {
             i64 cost = 0;
@@ -5084,7 +5176,7 @@ struct Opt {
               bool p = mask >> k & 1;
               if (p) {
                 cost += g.ptr;
-                regs += g.reg;
+                regs++;
               } else {
                 cost += g.idx;
                 bool seen = false;
@@ -5097,6 +5189,16 @@ struct Opt {
               if (p || sc)
                 for (Inst* a : g.uses)
                   gone[a->id] = 1;
+            }
+            // a base whose groups all become pointers dies: one takes its register
+            for (u32 k = 0; k < gs.n; k++) {
+              bool first = true, all = !gs[k].reg;
+              for (u32 e = 0; e < gs.n; e++)
+                if (gs[e].b == gs[k].b) {
+                  first &= e >= k;
+                  all &= mask >> e & 1;
+                }
+              regs -= first && all;
             }
             if (sc && (!scaledOk || !ms.n))
               continue;
@@ -6521,6 +6623,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     o.tidy();
     irCleanup(f);
   }
+  if (m.balance && level >= 2 && !m.size && o.balanceSums())
+    irCleanup(f);
   if (o.placeSteps())
     irCleanup(f);
   o.sinkFromLoops();
