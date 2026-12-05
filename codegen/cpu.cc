@@ -196,6 +196,57 @@ static const OpCost p4[OC_COUNT] = {
     {},
 };
 
+// 970 (G5): the POWER4 core with a VMX unit (GCC's power4.md for both:
+// vector simple 2, complex 5, float 8)
+enum { G5_VX = 128 };
+static const OpCost g5[OC_COUNT] = {
+    {},
+    {2, 1, 1, P4_FX1 | P4_FX2},
+    {2, 1, 1, P4_FX1 | P4_FX2},
+    {5, 4, 1, P4_FX1 | P4_FX2},
+    {7, 6, 1, P4_FX1 | P4_FX2},
+    {36, 35, 1, P4_FX2},
+    {68, 67, 1, P4_FX2},
+    {4, 1, 1, P4_LS},
+    {6, 1, 1, P4_LS},
+    {1, 1, 1, P4_LS},
+    {2, 1, 1, P4_BR},
+    {6, 1, 1, P4_FP},
+    {6, 1, 1, P4_FP},
+    {33, 28, 1, P4_FP},
+    {2, 1, 1, G5_VX},
+    {5, 1, 1, G5_VX},
+    {8, 1, 1, G5_VX},
+};
+
+// POWER6: in order, two FX, LS and FP units and a branch unit, GCC's
+// power6.md: FX 1, loads 2 (floats 1), multiply 16 and divide 44 and 56
+// unpipelined (GCC holds both FX units), FP 6, divide 32; VMX on the FP
+// units, simple 3, complex and float 7
+enum { P6_FX = 3,
+       P6_LS = 12,
+       P6_FP = 48,
+       P6_BR = 64 };
+static const OpCost p6s[OC_COUNT] = {
+    {},
+    {1, 1, 1, P6_FX},
+    {1, 1, 1, P6_FX},
+    {16, 16, 1, P6_FX},
+    {16, 16, 1, P6_FX},
+    {44, 44, 1, P6_FX},
+    {56, 56, 1, P6_FX},
+    {2, 1, 1, P6_LS},
+    {1, 1, 1, P6_LS},
+    {1, 1, 1, P6_LS},
+    {2, 1, 1, P6_BR},
+    {6, 1, 1, P6_FP},
+    {6, 1, 1, P6_FP},
+    {32, 1, 1, P6_FP},
+    {3, 1, 1, P6_FP},
+    {7, 1, 1, P6_FP},
+    {7, 1, 1, P6_FP},
+};
+
 // e5500: the e5500 Core Reference Manual (e5500RM rev. 1) as LLVM's
 // PPCScheduleE5500.td and GCC's e5500.md give it: two simple units, the
 // complex one multiplies and divides, one LSU, FPU and branch unit, two per cycle
@@ -378,7 +429,8 @@ static const OpCost bd[OC_COUNT] = {
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
 // those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); the Cell PPE
-// fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER8 ISA 2.07
+// fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER6 fsqrt and
+// its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7},
@@ -389,6 +441,8 @@ static const CpuModel models[] = {
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0},
+    {"970", "ppc64 ppc64be", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0},
+    {"power6", "ppc64 ppc64be", "fsqrt,altivec", false, 5, 0, false, p6s, 0, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0},
     {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 0, 0},

@@ -3237,6 +3237,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
+  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
+  | `power6` | ppc64, ppc64be | fsqrt, altivec (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
@@ -3437,10 +3439,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   the overlap saves 1.0%, 0.8%, 2.3%, 0.8% and 5.2% (image's `blur3x3`
   169 → 147, `sobel` 177 → 141 cycles). With the hazard edges scimark
   has 159 `nop`s instead of 233 (152 with the one op).
-- Tests: `make test` runs the programs once more per model of each target
-  (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
+- Tests: `make test` runs the programs once more for one mainstream model
+  per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`), `make
+  test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
-  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
+  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
   x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on

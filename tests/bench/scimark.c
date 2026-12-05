@@ -102,7 +102,9 @@ static int differs(const struct Impl* m, const struct Impl* ref) {
   memcpy(b, sorg, sizeof b);
   run(m, 1, 10);
   if (!near(sorg, b, SORN * SORN)) return 1;
-  if (run(m, 2, 100000) != run(ref, 2, 100000)) return 2;
+  // as doubles: x87 returns may carry 80-bit bits beyond them
+  volatile double mc = run(m, 2, 100000), mcref = run(ref, 2, 100000);
+  if (mc != mcref) return 2;
   run(ref, 3, 1);
   memcpy(a, spy, sizeof spy);
   run(m, 3, 1);
