@@ -1,0 +1,69 @@
+// exit: 0
+// sums of small nonnegative terms into a wider result accumulate in the
+// narrowest lanes (bytes here) and flush them into the word before a lane
+// could wrap: counts over long arrays of all-counted bytes, two terms per
+// step, a bounded term, lengths not a multiple of the lanes
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// ir-target: x86-64
+// ir: v8 = vload
+fn isize count(*u8 p, isize n) {
+    isize c = 0;
+    for (isize i = 0; i < n; i += 1)
+        c += ((p[i] & 0xc0) != 0x80) as isize;
+    c
+}
+
+fn i64 two(i64 c0, *u8 p, isize n) {
+    i64 c = c0;
+    for (isize i = 0; i < n; i += 1) {
+        c += (p[i] < 0x80) as i64;
+        c += (p[i] & 3) as i64;
+    }
+    c
+}
+
+fn u32 low(*u8 p, isize n) {
+    u32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += (p[i] >> 2) as u32;
+    s
+}
+
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() {
+    1
+}
+
+fn isize main() {
+    [9000]u8 a;
+    fn isize() unit = unity;
+    isize one = unit();
+    fn isize(*u8, isize) kc = count;
+    fn i64(i64, *u8, isize) kt = two;
+    fn u32(*u8, isize) kl = low;
+    isize bad = 0;
+    for (isize fill = 0; fill < 2; fill += 1) {
+        for (isize i = 0; i < 9000; i += 1)
+            a[i] = if (fill == 0) 0x7f else (i * 37 + 11) as u8;
+        isize n = 0;
+        while n < 9000 {
+            isize c = 0, l = 0;
+            i64 t = -5;
+            for (isize j = 0; j < n; j += 1) {
+                isize i = (j * one) / one;
+                c += ((a[i] & 0xc0) != 0x80) as isize;
+                t += (a[i] < 0x80) as i64 + (a[i] & 3) as i64;
+                l += (a[i] >> 2) as isize;
+            }
+            if (kc(&a[0], n) != c)
+                bad += 1;
+            if (kt(-5, &a[0], n) != t)
+                bad += 1;
+            if (kl(&a[0], n) != l as u32)
+                bad += 1;
+            n = if (n < 70) n + 1 else n * 5 / 4 + 13;
+        }
+    }
+    bad
+}

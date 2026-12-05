@@ -1209,6 +1209,35 @@ Working end to end on all targets:
     and friends onto the identity in element 0), and a phi past the loop
     takes the result. Float sums stay scalar: reassociating them changes
     the rounding.
+  - Narrow sums (LLVM LoopVectorize's VF from the narrowest type, with
+    the wider accumulator split off): a sum whose terms are nonnegative
+    and bounded (their intervals) may take lanes narrower than its result
+    on fixed width units. The lanes stay exact for `(2^bits - 1) / (sum of
+    the terms' maxima)` vector steps per accumulator (at least four); a
+    counter in each vector loop adds every accumulator's lanes to a word
+    (through the stack slot) when they are used up, and the exits do the
+    same, so `c += ((p[i] & 0xc0) != 0x80) as isize` compares 16 bytes per
+    SSE2/NEON vector (`pcmpeqb`, `cmeq .16b`) and subtracts the mask,
+    flushing every 255 steps, where it took `i64` lanes before (two bytes
+    per vector, each widened). Wider operations of the other values still
+    split through the four copies of a step and widening loads and
+    truncating stores (no register widen or narrow ops yet). Scalable
+    units keep word lanes: their per-vector `VRed` is modulo the lane
+    width (`tests/opt/vnarrow.rv`).
+  - Cost model (as LLVM LoopVectorize's: `VectorCost(VF) / VF` against
+    the scalar cost, runtime checks against small trip counts): every
+    operation costs one, an access narrower than the lanes one more per
+    halving, compares, selects and join phis two (their masks), address
+    arithmetic one per vector step. A loop whose vector step is not
+    cheaper than its lanes' scalar iterations stays scalar; a trip count
+    the intervals bound below 64 vectors also weighs the setup (the two
+    fixed width loop guards, six per overlap check, the splats) and the
+    scalar remainder. Intervals know remainders by constants and their
+    expansion `a - ((a + t) & -2^k)`, so LINPACK's unrolled prologues
+    (`n % 4`, at most three iterations) stay scalar; on i386 a vector loop
+    anywhere in a function also moves its scalar floats to the x87, which
+    made `daxpy_ur`'s unrolled main loop x87 code (Atom model on this
+    host: 100-u 2479 to 7533 MFLOPS, scalar 7650).
   - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
     `w += (m - k) * p[i + k]`): lane j of the vector of elements
     `i..` holds `i + j`, modulo the lane width like every lane value.
