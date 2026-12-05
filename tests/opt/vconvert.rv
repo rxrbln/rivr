@@ -1,0 +1,118 @@
+// exit: 0
+// extending loads, truncating stores and lane compares at the lane sizes of
+// PowerPC's AltiVec (here the Cell's, its accesses checked to be aligned to
+// their bytes) and VSX: signed and unsigned, 8 to 64 bits, from offsets 0
+// to 3 (with VSX vector loops at each)
+// ir-target: ppc64be
+// ir-flags: --cpu cell
+// ir: vload
+// ir: vstore
+fn ext16s(*i16 c, *i8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as i16 * 3;
+}
+
+fn ext32u(*u32 c, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as u32 * 40503 + 1;
+}
+
+fn ext32s(*i32 c, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as i32 - 9;
+}
+
+fn nar32(*u16 c, *u8 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        c[i] = (a[i] >> 3) as u16;
+        d[i] = a[i] as u8;
+    }
+}
+
+fn ext64(*i64 c, *i8 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as i64 + b[i] as i64;
+}
+
+fn smin8(*i8 c, *i8 a, *i8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if a[i] < b[i] { a[i] } else { b[i] };
+}
+
+fn ugt16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if a[i] > b[i] { a[i] - b[i] } else { 0 };
+}
+
+fn eq32(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if a[i] == b[i] { 1 } else { a[i] };
+}
+
+// 1 through a call the reference loops index by, so they stay scalar
+fn isize unity() {
+    1
+}
+
+[80]i8 s8;
+[80]i8 t8;
+[80]u16 a16;
+[80]u16 b16;
+[80]i16 s16;
+[80]u32 a32;
+[80]u32 b32;
+[80]i8 c8;
+[80]u8 d8;
+[80]u16 c16;
+[80]i16 e16;
+[80]u32 c32;
+[80]i32 e32;
+[80]i64 c64;
+
+fn isize main() {
+    fn isize() unit = unity;
+    isize one = unit();
+    for (isize i = 0; i < 80; i += 1) {
+        s8[i] = (i * 29 - 50) as i8;
+        t8[i] = (i * 71 + 3) as i8;
+        a16[i] = (i * 2131 + 7) as u16;
+        b16[i] = (i * 40503) as u16;
+        s16[i] = (i * 1777 - 30000) as i16;
+        a32[i] = (i as u32 * 0x9e3779b1) as u32;
+        b32[i] = if i % 3 == 0 { a32[i] } else { (i * 0x7f4a7c15 + 3) as u32 };
+    }
+    isize bad = 0;
+    // every length up to 72: the vector loops, their remainders, none
+    for (isize o = 0; o < 4; o += 1) {
+        for (isize n = 0; n < 73; n += 1) {
+            ext16s(&e16[o], &s8[o], n);
+            ext32u(&c32[o], &a16[o], n);
+            ext32s(&e32[o], &s16[o], n);
+            for (isize j = o; j < o + n; j += 1) {
+                isize i = (j * one) / one;
+                if (e16[i] != s8[i] as i16 * 3 || c32[i] != a16[i] as u32 * 40503 + 1 ||
+                        e32[i] != s16[i] as i32 - 9)
+                    bad += 1;
+            }
+            nar32(&c16[o], &d8[o], &a32[o], n);
+            ext64(&c64[o], &s8[o], &a16[o], n);
+            for (isize j = o; j < o + n; j += 1) {
+                isize i = (j * one) / one;
+                if (c16[i] != (a32[i] >> 3) as u16 || d8[i] != a32[i] as u8 ||
+                        c64[i] != s8[i] as i64 + a16[i] as i64)
+                    bad += 1;
+            }
+            smin8(&c8[o], &s8[o], &t8[o], n);
+            ugt16(&c16[o], &a16[o], &b16[o], n);
+            eq32(&c32[o], &a32[o], &b32[o], n);
+            for (isize j = o; j < o + n; j += 1) {
+                isize i = (j * one) / one;
+                if (c8[i] != (if s8[i] < t8[i] { s8[i] } else { t8[i] }) ||
+                        c16[i] != (if a16[i] > b16[i] { a16[i] - b16[i] } else { 0 }) ||
+                        c32[i] != (if a32[i] == b32[i] { 1 } else { a32[i] }))
+                    bad += 1;
+            }
+        }
+    }
+    bad
+}

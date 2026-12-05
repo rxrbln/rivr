@@ -5059,7 +5059,7 @@ struct Opt {
     for (Block* b : f->blocks)
       if (L.in[b->id])
         for (Inst* i : b->insts) {
-          if (i->dead)
+          if (i->dead || i->op == Op::DbgValue)
             continue;
           if (i->ty != IT_VOID && !seen[i->id]++)
             n++;

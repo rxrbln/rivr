@@ -1805,8 +1805,9 @@ struct Vectorizer {
     r.acc = make(b, op, IT_W, r.acc, s);
   }
 
-  // VLoad and VStore aux 2: an access of full vectors aligned by the checks
-  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && m.sz == S ? 2 : 0; }
+  // VLoad and VStore aux 2: an access aligned by the checks (narrower elements
+  // to their bytes, where the unit needs it)
+  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && (m.sz == S || !U.alignOpt) ? 2 : 0; }
   // the access of a load's vector: its own, a group's structures
   Mem streamOf(u32 j) {
     if (grp[j] == ~0u)

@@ -1349,7 +1349,10 @@ Working end to end on all targets:
   - PowerPC 64 POWER8 VMX/VSX (`--target-ext vsx`, `--cpu power8`; the
     baseline has no vector unit): misaligned `lxvw4x`/`lxvd2x`
     (their element order is the same for loads and stores, which
-    element-wise loops need only), native rotates `vrl*`, shift counts by
+    element-wise loops need only; on little endian, functions with
+    extending loads, truncating stores or `VFirst` keep the lanes in
+    memory order by `lxvd2x`/`stxvd2x` and `xxswapd`, as GCC's code for
+    POWER8 before its swap optimization), native rotates `vrl*`, shift counts by
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
   - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
@@ -1362,6 +1365,36 @@ Working end to end on all targets:
     `stfs` (a word by `stw`) and splats element 0 with `vspltw` (element
     3 on little endian, where `lvx` reverses the bytes; tested on qemu's
     POWER7, the first it runs little endian).
+  - Lane capabilities of both PowerPC units (Motorola's AltiVec Technology
+    Programming Environments Manual, ALTIVECPEM; Power ISA 2.07B, Book I
+    ch. 6 and 7 for POWER8's additions): compares `vcmpequ*`, `vcmpgts*`
+    (less-than with swapped operands) and `vcmpgtu*` where both operands
+    are sign-flipped (the
+    vectorizer's unsigned compare); the blend `e ^ ((t ^ e) & m)` is one
+    `vsel`; a 16-bit product feeding an add `vmladduhm` with that addend;
+    AltiVec's 32-bit products `vmulouh` plus the cross products of
+    `vmsumuhm` (the halves of b rotated) shifted up by 16 (POWER8:
+    `vmuluwm`). Loads of narrower integers (VC_WIDEN) take their n bytes
+    into the vector, POWER8 by a general register load and `mtvsrd`
+    (shifted to the top on big endian), AltiVec by `vperm` of the aligned
+    vectors of the first and the last byte with the control of `lvsl`
+    (`lvsr` and the operands swapped on little endian; one `lvx` where the
+    vectorizer's alignment checks make the access aligned to its bytes,
+    VLoad aux 2), and extend by merges with zero (`vmrgh*`, or `vmrgl*`
+    where little endian left the lanes in the low half) or the signed
+    unpacks `vupk[hl]s*`. Truncating stores pack modulo (`vpkuhum`,
+    `vpkuwum`, `vpkudum`) a vector with itself, which repeats the n bytes
+    over the whole vector, and store them by `mfvsrd` and `std`/`stw`/`sth`
+    (POWER8) or by `stvewx` at the address aligned to n (AltiVec, the word
+    elements of its offset). `VAll` is the record form of the fused
+    compare (all lanes true in cr6) or of `vcmpequ*.` against zero (no
+    lane zero), branched on by `bc` on cr6; POWER8's `VFirst` gathers the
+    zero lanes' bits by `vbpermq` with the bit numbers 8 j of the bytes in
+    lane order and counts leading zeros. Search loops stay scalar on
+    AltiVec (aligned loads only). `vspltis*` comes once per block and
+    leaves loops (LICM). The image kernels and Latin-1 to UTF-16 vectorize
+    on both units (RGB to YCbCr, which has three stores, on neither, as on
+    x86).
   - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
