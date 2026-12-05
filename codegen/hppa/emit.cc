@@ -273,6 +273,15 @@ HPPA::HPPA(bool wide) : w64(wide) {
   mulDigits = 4;
   shAdd = 0xe;  // shladd
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_FSQRT | FT_FDIV | FT_SELECT | FT_INDEXED;
+  // ldwx/flddx unscaled or scaled by the size (,s), 14-bit displacements
+  addr.index(1, true);
+  addr.shifts[4] = addr.shifts[5] = addr.shifts[6] = 1;
+  addr.dispLo = -8192;
+  addr.dispHi = 8191;
+  // ,ma: post-modify by 5 bits
+  addr.post = 0xff;
+  addr.updLo = -16;
+  addr.updHi = 15;
   if (w64)
     features |= FT_ROT64 | FT_CMP32;
   else

@@ -90,6 +90,9 @@ AVR::AVR() {
   syscallFn = "__rv_syscall";
   // mul (8 x 8 bits), any alignment (byte accesses), byte swaps by moves
   features = FT_MUL | FT_MISALIGNED | FT_BSWAP;
+  // Y+q and Z+q: 6 bits
+  addr.dispLo = 0;
+  addr.dispHi = 63;
   // r18-r25 caller saved, r4-r17 callee saved; r2:r3 and X spill scratch
   for (u32 p = P12; p >= P9; p--)
     ri.order[RC_INT].push(p);

@@ -108,6 +108,10 @@ SPARC::SPARC(bool w64) : v9(w64) {
   // V8 hardware multiply and divide (umul/smul/udiv/sdiv with %y), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  // [rs1 + rs2] or [rs1 + simm13]
+  addr.index(1);
+  addr.dispLo = -4096;
+  addr.dispHi = 4095;
   if (v9)
     features |= FT_SELECT | FT_CMP32;
   // outs and globals are caller saved; the locals and ins belong to the

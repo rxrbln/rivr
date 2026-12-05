@@ -155,6 +155,16 @@ ARM32::ARM32() {
   shAdd = 0xfffffffe;  // add with a shifted register
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
              FT_INDEXED | FT_FDIV;
+  // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
+  addr.index(0);
+  addr.shifts[0] = addr.shifts[2] = 0xff;
+  addr.shifts[1] = 1;
+  addr.dispLo = -255;
+  addr.dispHi = 255;
+  // post- and pre-indexed ldr, ldrb, ldrh, ...: 8 bits (12 for words and bytes)
+  addr.post = addr.pre = 0x77;
+  addr.updLo = -255;
+  addr.updHi = 255;
   // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch
   for (u32 r = 0; r <= 11; r++) {
     ri.order[RC_INT].push(r);
@@ -559,8 +569,13 @@ struct A32Emitter : Emitter {
     }
     i64 o = m.imm;
     u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    // post-indexed: P 0, pre-indexed: P 1 and W 1
+    if (m.aux & (AUX_POST | AUX_PRE)) {
+      w(AL, (m.aux & AUX_PRE ? 0x05200000u : 0x04000000u) | u << 23 | bits | n << 16 | t << 12 | a);
+      return;
+    }
     if (a <= 4095) {
-      w(AL, 0x05000000 | u << 23 | bits | n << 16 | t << 12 | a);
+      w(AL, 0x05000000 | u << 23 | u << 23 | bits | n << 16 | t << 12 | a);
       return;
     }
     u32 x = temp(m, t, n, bits >> 20 & 1);
@@ -575,6 +590,10 @@ struct A32Emitter : Emitter {
     }
     i64 o = m.imm;
     u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
+    if (m.aux & (AUX_POST | AUX_PRE)) {
+      w(AL, (m.aux & AUX_PRE ? 0x01600090u : 0x00400090u) | u << 23 | bits | n << 16 | t << 12 | (a >> 4) << 8 | (a & 15));
+      return;
+    }
     if (a <= 255) {
       w(AL, 0x01400090 | u << 23 | bits | n << 16 | t << 12 | (a >> 4) << 8 | (a & 15));
       return;
@@ -618,6 +637,9 @@ struct A32Emitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    // an update form's store: the value after the base
+    if ((m.aux & (AUX_POST | AUX_PRE)) && (m.op == STR || m.op == STRB || m.op == STRH))
+      a = m.r[2];
     switch (m.op) {
     case ANDR:
     case EORR:
@@ -841,7 +863,7 @@ void ARM32::emit(MFunc& f, Obj& o) {
       operands(m, uses, defs, clob);
       u32 u = bits(uses);
       if (m.op >= LDR && m.op <= VSTRD)
-        m.aux = live | u;
+        m.aux = (m.aux & (AUX_POST | AUX_PRE)) | live | u;
       live = (live & ~bits(defs)) | u;
     }
   }

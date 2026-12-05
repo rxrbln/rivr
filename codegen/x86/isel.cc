@@ -429,8 +429,6 @@ struct Sel : ISel {
   }
 
   // base + index * 1, 2, 4 or 8 + disp32, stack slots as rsp-relative bases
-  u32 indexShifts(u32 size) override { return 15; }
-  bool indexDisp() override { return true; }
   bool dispOk(i64 d) override { return fits32(d); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
@@ -513,7 +511,7 @@ struct Sel : ISel {
     case ::Op::Add: {
       if (isC(x) || x->op == ::Op::Slot || !dies(x, u))
         return false;
-      Addr r = address(u, 8);
+      Addr r = address(u, 8, true);
       return !r.index || (!r.shift && !r.disp && r.slot < 0);
     }
     case ::Op::Sub: return b == l;
@@ -1574,7 +1572,7 @@ struct Sel : ISel {
       if (aluMem(ADDM, i, a, b, true))
         break;
       // three-address sums and scaled indices as lea
-      Addr r = address(i, 8);
+      Addr r = address(i, 8, true);
       if (r.index) {
         MInst m = mLd(LEA, v(i), 0, 0);
         setAddr(r, m, 1);

@@ -120,6 +120,13 @@ SH4::SH4() {
   // no division (div1 steps are the helpers' job), rotates by one bit only,
   // no misaligned accesses, single precision fmac only
   features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_INDEXED | FT_FDIV;
+  // @(r0, rn), @(disp4 * size, rn) (bytes: 0-15)
+  addr.index(1);
+  addr.dispLo = 0;
+  addr.dispHi = 15;
+  // loads @rm+, stores @-rn by the access size
+  addr.post = 0x0f;
+  addr.pre = 0xf0;
   // r4-r7 and r2 caller saved, r8-r14 callee saved; r1 and r3 spill scratch
   static const u32 order[] = {4, 5, 6, 7, 2, 8, 9, 10, 11, 12, 13, 14};
   for (u32 r : order) {
@@ -765,6 +772,27 @@ struct ShEmitter : Emitter {
     bool ld = isLoad(m.op) || m.op == FLDS || m.op == FLDD;
     u32 base = ld ? m.r[1] : m.r[0], v = ld ? m.r[0] : m.r[1];
     i64 d = m.imm;
+    // update forms: @rm+ loads (doubles low word first), @-rn stores (high first)
+    if (m.aux & AUX_UPD) {
+      static const u16 lds[] = {0x6004, 0x6005, 0x6006}, sts[] = {0x2004, 0x2005, 0x2006};
+      u32 k = m.op == LDB || m.op == LDUB || m.op == STB ? 0 : m.op == LDW || m.op == LDUW || m.op == STW ? 1
+                                                                                                          : 2;
+      if (!ld)
+        v = m.r[2];
+      if (isFP(v)) {
+        u32 fr = frOf(v);
+        bool dbl = m.op == FLDD || m.op == FSTD;
+        for (u32 j = 0; j < (dbl ? 2u : 1u); j++)
+          h(ld ? 0xF009 | (fr + (dbl && !j)) << 8 | base << 4 : 0xF00B | base << 8 | (fr + (dbl && j)) << 4);
+      } else {
+        h(ld ? lds[k] | v << 8 | base << 4 : sts[k] | base << 8 | v << 4);
+      }
+      if (m.op == LDUB)
+        h(0x600C | v << 8 | v << 4);
+      if (m.op == LDUW)
+        h(0x600D | v << 8 | v << 4);
+      return;
+    }
     bool viaR0 = !memDirect(m) || m.index, dbl = m.op == FLDD || m.op == FSTD;
     if (viaR0 && ((!ld && v == R0) || base == R0))
       fatal("internal: r0 in a store through r0 in '%s'", S(f.name));

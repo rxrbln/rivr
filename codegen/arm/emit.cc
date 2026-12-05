@@ -173,7 +173,7 @@ static const char* names[OP_COUNT] = {
     "fmov",
 };
 
-// R-form base opcodes, rd | rn << 5 | rm << 16
+// R-form base opcodes, rd || rm << 16
 static const u32 rOps[] = {
     0x8B000000,
     0xCB000000,
@@ -228,6 +228,14 @@ ARM::ARM() {
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
              FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
+  // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
+  addr.index(1, true);
+  addr.dispLo = -256;
+  addr.dispHi = 4095;
+  // post- and pre-index by 9 bits
+  addr.post = addr.pre = 0xff;
+  addr.updLo = -256;
+  addr.updHi = 255;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -493,7 +501,15 @@ struct A64Emitter : Emitter {
     }
   }
 
-  void ldst(const MInst& m) { ldst(m, lsOps[m.op - LDRB].op, lsOps[m.op - LDRB].size, isStore(m.op)); }
+  void ldst(const MInst& m) {
+    u32 op = lsOps[m.op - LDRB].op;
+    bool st = isStore(m.op);
+    // update forms: post-index (aux 1), pre-index (aux 2), a store's value in r[2]
+    if (m.aux & 3)
+      b32((op & ~0x01000000u) | ((u32)m.imm & 0x1ff) << 12 | (m.aux & 2 ? 0xC00u : 0x400u) | E(st ? m.r[0] : m.r[1]) << 5 | E(m.r[st ? 2 : 0]));
+    else
+      ldst(m, op, lsOps[m.op - LDRB].size, st);
+  }
   void ldst(const MInst& m, u32 op, u32 sz, bool st) {
     u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     i64 v = m.imm;

@@ -340,10 +340,12 @@ RISCV::RISCV() {
   cc = CC_LP64D;
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
   features |= FT_DIV32;                                                 // divw, divuw, remw, remuw
-  elfAbs32 = 1;                                                         // R_RISCV_32
-  elfAbsWord = 2;                                                       // R_RISCV_64
-  elfRelative = 3;                                                      // R_RISCV_RELATIVE
-  elfFlags = 4;                                                         // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
+  addr.dispLo = -2048;
+  addr.dispHi = 2047;
+  elfAbs32 = 1;     // R_RISCV_32
+  elfAbsWord = 2;   // R_RISCV_64
+  elfRelative = 3;  // R_RISCV_RELATIVE
+  elfFlags = 4;     // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
   pageSize = 4096;
   baseAddr = 0x10000;
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,

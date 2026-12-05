@@ -394,7 +394,6 @@ struct Sel : ISel {
   }
 
   // X-form: base + index, without shift or displacement
-  u32 indexShifts(u32 size) override { return 1; }
   bool dispOk(i64 d) override { return fits16(d); }
   // 64-bit: addis of r2 and the access at the low part, DS-form (ld, std,
   // lwa) where it is a multiple of 4
@@ -422,6 +421,27 @@ struct Sel : ISel {
     m.index = (u8)x;
   }
 
+  // update forms (pre: lwzu, stfdu): not lwa (no D form), DS forms (ldu,
+  // stdu) only at multiples of 4
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
+    bool st = m->op == ::Op::Store;
+    bool f = isFloatTy(st ? m->args[1]->ty : m->ty);
+    if (!f && m->size == 8 && (c & 3))
+      return false;
+    if (!f && !st && !w32 && m->sign && m->size == 4)
+      return false;
+    return ISel::updateOk(m, u, c, pre);
+  }
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.imm = up.c;
+    m.aux |= AUX_UPD;
+    return true;
+  }
+
   void load(Inst* i) {
     static const u16 ops[2][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
@@ -431,7 +451,8 @@ struct Sel : ISel {
     if (w32 && op == LWA)
       op = LWZ;
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    if (!updateForm(m, i, false))
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
     if (!isFloatTy(i->ty) && i->sign && k == 0)
       put(mI(EXTSB, v(i), v(i), 0));
@@ -445,7 +466,8 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    if (!updateForm(m, i, true))
+      addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 

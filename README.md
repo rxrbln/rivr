@@ -329,14 +329,62 @@ Working end to end on all targets:
   It saves little so far (CoreMark at `-Os` 5943 to 5898 bytes): most
   values left are pointers and 64-bit counters, and loop counters get no
   width bound yet.
-- Strength reduction of address induction variables (Allen, Cocke and
-  Kennedy 1981), after the expansion on targets without indexed
-  addressing (`FT_INDEXED`: RISC-V, IA-64): an address `base + (i << s)`
-  in a loop, of a loop invariant base and a header phi `i` stepping by a
-  constant on every back edge, becomes a pointer phi starting at
-  `base + (i0 << s)` and stepping by `c << s` right after `i`'s step.
-  A target whose indexed accesses add the index unscaled only
-  (`indexUnscaled`, i860) keeps those and has the shifted ones reduced.
+- Address induction variables (`-O1`, after the expansion; strength
+  reduction after Allen, Cocke and Kennedy, "Reduction of Operator
+  Strength", 1981, with the formulae and costs of LLVM's
+  LoopStrengthReduce reduced to the choices below): for each basic
+  induction variable i of a loop (a header phi every latch steps by the
+  same constant c), the addresses `b + (m * i + k)` of loop invariant bases
+  b (m a factor or shift, i or its step, sums, differences and products
+  by constants of them) are grouped by (b, m). The target's address modes
+  (`AddrModes`, shared by the backends' selection: index shifts by access
+  size, displacements with an index, the displacements that cost nothing,
+  update forms) price each group per iteration in the index form (the sum
+  `b + index` where no mode adds it or a displacement cannot go with an
+  index, a shift or product the mode does not scale by) and as a pointer
+  `b + m * i0 + d0` stepped by `m * c` (its step, unless an update form
+  takes it, and displacements that do not fit). Every choice of pointer
+  groups (up to eight), and of the scaled index `m * i` as an induction
+  variable of its own where only shifts use i (PowerPC's unscaled `lfdx`),
+  counts the instructions, i's step where it stays (it leaves when its
+  only other use is the exit test the counted loop pass or the test
+  replacement below takes over), then fewer multiplications in the loop
+  (LLVM's NumIVMuls; where a pointer is no spill candidate, more than 8
+  registers); a choice may not add live registers beyond those it frees
+  (the base, i), one more with 24 registers or more. A group left in the
+  index form with several addresses shares one `b + m * i`, the accesses
+  at displacements. AArch64 `rgba_gray` 17 to 11 instructions per pixel
+  (clang's), RISC-V `rgb_ycbcr` 38 to 32, e6500 `daxpy` unrolled 26 to 19
+  (gcc's); all innermost loops of the kernel suites (`-O2`, scalar, with
+  the update forms and the test replacement below), x86-64 4609 to 4554,
+  AArch64 4183 to 4088, RISC-V 4980 to 4821, e6500 3863 to 3730, MIPS64
+  5307 to 5137, SPARC64 5270 to 5175, 32-bit ARM 5322 to 5142, SH-4 7152
+  to 7011, m68k 7494 to 7355, i386 8070 to 8005; the test programs'
+  `.text` -0.7% (RISC-V, AArch64) to -0.02% (i386), 32-bit PowerPC +0.24%
+  (pointer biases and test bounds before the loops).
+- Linear function test replacement (Cocke and Kennedy, "An algorithm for
+  reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
+  `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
+  against an invariant n (`x < n`, `n < x` down), entered only where `i0 <
+  n` holds (a guarding branch, or constants), leaves at `x == n`; another
+  induction variable q stepped by +-2^k in a block before the test then
+  leaves at `q0 +- ((n - i0) << k)`, and the test becomes `y != end` for
+  q's step y, the counter dead: RISC-V `p_copy32` `bne a1, t3` without the
+  counter, MIPS64 8 to 5 instructions (gcc's). Exact for k = 0; for k > 0
+  an access at q on every iteration keeps its values in one object (fewer
+  than 2^(w-k) steps, as LLVM's inbounds). A 32-bit compare (C's `int`)
+  only of i0 and n extended from 32 bits as it compares (the counter runs
+  between them, so the word compare is the same; SPARC64 `sparse_matmult`
+  11 to 10).
+- Induction steps after the old value's last use (`placeSteps`), so the
+  value and its successor are not live at once (a copy on the back edge):
+  the step `x = p + c` moves past the last use of p in its block (uses
+  through address arithmetic count where their access is), the uses of x
+  it passes take `p + c`; or the uses of p after x take `x - c`. Each
+  rewritten access must fold the constant (a displacement, or an index
+  with one); targets with pre-update forms only rewrite, so an access at x
+  takes the step. x86-64 SciMark SOR 14 to 11 instructions (gcc's): the
+  `leaq -1(%r14),%r13` per neighbor and the IV copy gone.
 - Counted loops on targets with a loop count register (`FT_CLOOP`:
   IA-64 `ar.lc`, PowerPC `ctr`): an innermost loop with one latch, reached from a test
   that continues while `i + 1 < n` (signed or unsigned, of words or of
@@ -1345,10 +1393,15 @@ Working end to end on all targets:
   (branch relaxation by encoding, delay slot filling)
 - Address modes: the instruction-selection driver decomposes every load and store address
   into base (a value or a stack slot), index, shift and displacement. It
-  folds constant terms anywhere in an add chain, including `(i + c) << k`.
-  A backend only states what it encodes: the index shifts for an access
-  size, whether a displacement or a stack slot base can go with an index,
-  and which displacements fit.
+  folds constant terms anywhere in an add chain, including `(i + c) << k`
+  where a displacement goes with the index and `i + c` only feeds
+  addresses (also through a shift). An access at an induction step
+  (`p + c` a phi takes) is at the step itself, so p need not live on. A
+  backend states what it encodes in one table, `AddrModes` (`comp/ir.h`),
+  which the address induction variables price too: the index shifts by
+  access size, whether a displacement goes with an index, the
+  displacements that cost no instruction, the update forms; and the
+  displacements its selection folds (`dispOk`).
   - x86-64: `[base + index * 1/2/4/8 + disp32]` with SIB, stack slots as
     `rsp` bases. Sums and scaled indices also become three-address `lea`.
   - AArch64: register offset `[xn, xm]` or `[xn, xm, lsl #log2(size)]`,
@@ -1361,6 +1414,26 @@ Working end to end on all targets:
   - RISC-V: base + imm12 only, with the displacement folding; with Zba
     the address arithmetic `base + (i << 1..3)` is one `sh1add`..`sh3add`;
     a global plus any constant `auipc` and the access at `%pcrel_lo`.
+- Update forms (pre- and post-indexed accesses, as LLVM's DAGCombiner
+  `CombineToPreIndexedLoadStore` and `CombineToPostIndexedLoadStore`;
+  `ISel::updates`, decided per block before its selection): an access at
+  p computes its block's step `u = p + c` of a value computed anyway: a
+  post form, the last access at p before u; a pre form, an access at u as
+  its first use. The access defines u from a copy of p (coalesced where p
+  dies there); stores of u itself keep the plain form. The targets (bits
+  of `AddrModes::post` and `pre` by size, loads and stores, the steps
+  that fit; `updateOk` refines them):
+  - AArch64: `ldr x, [p], #c` and `ldr x, [p, #c]!` (9 bits, all sizes).
+  - 32-bit ARM: `ldr r, [p], #c` and `[p, #c]!` of words, bytes and
+    halfwords (8 bits; `vldr` has none).
+  - PowerPC: `lwzu`, `lbzu`, `lhzu`, `lhau`, `ldu`, `lfsu`, `lfdu` and the
+    stores (pre, 16 bits; `ldu`/`stdu` at multiples of 4, no `lwa` form).
+  - m68k: `(an)+` and `-(an)` of an address register by the size.
+  - SH-4: `mov.l @rm+, rn` loads and `mov.l rm, @-rn` stores by the size
+    (`fmov.s` alike, doubles in two).
+  - IA-64: post-increments by 9 bits; PA-RISC: `,ma` by 5 bits.
+  PowerPC `daxpy`: `lfdu`, `lfdu`, `fmadd`, `stfd 0(p)`, `bdnz` (gcc's 5);
+  AArch64 `p_copy32` `ldr w, [x1], #4`, `str w, [x0], #4`, `cmp`, `b.ne`.
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
   constant takes the low part of the address as its offset (`MF_DATA`):
@@ -1867,7 +1940,7 @@ IA-64 backend:
   `setf.s` leave f32 denormals unnormalized, which `getf.d` misreads). Loads
   and stores at a pointer that is
   incremented by up to 9 bits after them in their block post-increment
-  it (`ld8 r=[p],8`), the last access of the pointer taking the step. Inner
+  it (`ld8 r=[p],8`), the last access of the pointer taking the step (the shared update forms). Inner
   loops of the counted loop pass (`FT_CLOOP`) end in `br.cloop`, with
   `ar.lc` set before the loop and saved and restored by the function.
   Constant products of up to four signed digits become `shladd`, shift
@@ -2545,7 +2618,7 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   `fldwx,s`) and float stores (`FT_INDEXED`, PA 1.1 has no indexed
   integer stores), and post-modify loads and stores (`ldws,ma 4(r)`,
   `fldds,ma 8(r)`) where a pointer is incremented by a 5-bit constant
-  after its last access in the block (as IA-64's post-increment).
+  after its last access in the block (the shared update forms, as IA-64's post-increment).
 - Selects (`FT_SELECT`) by nullification: `copy y,d`, `cmpiclr` of the
   inverted condition against an 11-bit constant, `copy x,d` (two
   instructions when d is x or y). Counted loops (`FT_CLOOP`): the
@@ -4509,7 +4582,7 @@ size (lines of C++, estimates from the code they would extend):
 | F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
 | F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
 | F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans; a larger inlining limit | 100 + a few | Richards -10%, -6% more |
-| F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) | 50-100 | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
+| F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) (fixed: address induction variables by the target's `AddrModes`, test replacement, step placement, shared update forms; FFT's `2 * (b + a)` steps by a variable and stays) | 50-100 (910) | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
 | F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
 | F17, F18 | function specialization on constant arguments (Callahan, Cooper, Kennedy, Torczon 1986); shrink-wrapping (Chow, PLDI 1988) | 300-400 | CoreMark 2.4%, LINPACK 1.5% |
 | F26, F27 | mixed-width vectors (LLVM's minimal bit widths, GCC's over-widening patterns); `i32` multiply on SSE2 by `pmuludq` or `pmaddwd` (operands under 2^15) | 280-450 | SSE2 blend 3x, rgba-y 3x, planar-y 2x, Adler-32 sums |

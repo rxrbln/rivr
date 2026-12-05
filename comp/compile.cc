@@ -347,7 +347,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
   M.cloop = T.cloop;
-  M.indexUnscaled = T.indexUnscaled;
+  M.addr = T.addr;
+  M.addr.intRegs = 0;
+  for (u32 r = 0; r < NPHYS; r++)
+    M.addr.intRegs += T.ri.allocatable.has(r) && (T.ri.cls[r] == RC_INT || T.ri.cls[r] == RC_ADDR);
   lowerModule(m, M);
   exitOnErrors();
   if (opt.shared)

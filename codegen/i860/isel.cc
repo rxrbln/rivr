@@ -213,7 +213,7 @@ struct Sel : ISel {
 
   bool dispOk(i64 d) override { return fits16(d); }
   bool intStore = false;
-  u32 indexShifts(u32) override { return intStore ? 0 : 1; }
+  u32 indexShifts(u32 size) override { return intStore ? 0 : ISel::indexShifts(size); }
   void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     Addr r = address(a, size);
     if (r.index) {

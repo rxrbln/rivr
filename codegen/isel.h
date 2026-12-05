@@ -20,9 +20,10 @@ struct ISel {
   virtual ~ISel() {}
 
   // folded[] codes: 1 a condition its branch or selects compute, 2 an
-  // extension its operand's 32-bit form computes, 3 a load its user reads
-  // from memory, 4 a load or operation its store updates memory with, 5 a
-  // negation its fused multiply-add takes
+  // extension its operand's 32-bit form computes (or a step its access's
+  // update form), 3 a load its user reads from memory, 4 a load or
+  // operation its store updates memory with, 5 a negation its fused
+  // multiply-add takes
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
@@ -72,16 +73,18 @@ struct ISel {
   // what the target's loads and stores of size bytes take: index shifts
   // (bit s for index << s, 0 for no indexed mode), whether a displacement
   // or a stack slot base goes with an index, and which displacements fit
-  virtual u32 indexShifts(u32 size) { return 0; }
-  virtual bool indexDisp() { return false; }
+  virtual u32 indexShifts(u32 size) { return M.addr.shiftsOf(size); }
+  virtual bool indexDisp() { return M.addr.indexDisp; }
   virtual bool dispOk(i64 d) { return true; }
 
-  // x only feeds addresses: additions, and memory accesses at x (debug
-  // markers aside); else x is computed anyway, and folding its constant
-  // into a displacement would keep its operand live as well
+  // x only feeds addresses: additions, shifts that only do, and memory
+  // accesses at x (debug markers aside); else x is computed anyway, and
+  // folding its constant into a displacement would keep its operand live
   static bool onlyAddresses(Inst* x) {
     for (Inst* u : x->users) {
       if (u->op == Op::DbgValue || u->op == Op::Add)
+        continue;
+      if (u->op == Op::Shl && u->args[0] == x && isC(u->args[1]) && onlyAddresses(u))
         continue;
       bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Store || u->op == Op::VStore;
       if (!mem || u->args[0] != x || (u->args.n > 1 && u->args[1] == x))
@@ -99,14 +102,23 @@ struct ISel {
     }
     return a;
   }
+  static bool stepped(Inst* a) {
+    for (Inst* u : a->users)
+      if (u->op == Op::Phi)
+        return true;
+    return false;
+  }
   // the address a as the target can encode it, for an access of size bytes
   // an instruction a user absorbs (AArch64 madd), without a register of
   // its own, so no address takes it as the index
   virtual bool absorbed(Inst*) { return false; }
-  Addr address(Inst* a, u32 size) {
+  Addr address(Inst* a, u32 size, bool self = false) {
     Addr r;
     Inst* top = a;
-    a = peel(a, r.disp, true);
+    // an induction step is computed anyway: an access (not self, the sum
+    // itself) takes it, so its operand need not live on (and an update
+    // form may compute it)
+    a = peel(a, r.disp, self || !stepped(a));
     if (a->op == Op::Slot) {
       r.slot = (i32)a->imm;
       return r;
@@ -141,7 +153,7 @@ struct ISel {
       i64 d = r.disp;
       // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
       // (an induction variable's next value): then j would stay live too
-      if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
+      if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() && dispOk(d + (i64)((u64)x->args[1]->imm << s))) {
         d += (i64)((u64)x->args[1]->imm << s);
         x = x->args[0];
       }
@@ -162,6 +174,119 @@ struct ISel {
       return r;
     }
     return r;
+  }
+
+  // --- update forms (pre- and post-indexed accesses; LLVM's DAGCombiner
+  // CombineToPreIndexedLoadStore and CombineToPostIndexedLoadStore): an
+  // access at p computes the step u = p + c of its block that is computed
+  // anyway: post, the last access at p before u; pre, an access at u as
+  // its first use. M.addr has the target's forms, updateOk refines them ---
+  struct Update {
+    Inst *u = nullptr, *p = nullptr;
+    i64 c = 0;
+    bool pre = false;
+  };
+  virtual bool updateOk(Inst* m, Inst* u, i64 c, bool pre) { return M.addr.update(m->size, m->op == Op::Store, c, pre); }
+  static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
+  static bool uses(Inst* x, Inst* v) {
+    for (Inst* a : x->args)
+      if (a == v)
+        return true;
+    return false;
+  }
+  Update findUpdate(Inst* m) {
+    Update r;
+    Inst* a = m->args[0];
+    bool st = m->op == Op::Store;
+    Vec<Inst*>& bi = m->bb->insts;
+    if (!M.level || m->vol)
+      return r;
+    if (a->op == Op::Add && isC(a->args[1]) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) &&
+        !onlyAddresses(a) && !(st && m->args[1] == a) && updateOk(m, a, a->args[1]->imm, true)) {
+      u32 k = 0;
+      while (bi[k] != a)
+        k++;
+      bool first = true;
+      for (k++; k < bi.n && bi[k] != m; k++)
+        first &= bi[k]->dead || bi[k]->op == Op::DbgValue || !uses(bi[k], a);
+      if (first && k < bi.n) {
+        r.u = a;
+        r.p = a->args[0];
+        r.c = a->args[1]->imm;
+        r.pre = true;
+        return r;
+      }
+    }
+    if (fixedAddr(a))
+      return r;
+    for (Inst* u : a->users) {
+      if (u->op != Op::Add || u->bb != m->bb || u->args[0] != a || !isC(u->args[1]) || folded[u->id] ||
+          onlyAddresses(u) || (st && m->args[1] == u) || !updateOk(m, u, u->args[1]->imm, false))
+        continue;
+      bool seen = false, after = false, later = false;
+      for (Inst* x : bi)
+        if (x == m) {
+          seen = true;
+        } else if (x == u) {
+          after = seen;
+          break;
+        } else if (seen && !x->dead && (x->op == Op::Load || x->op == Op::Store) && x->args[0] == a) {
+          later = true;
+        }
+      if (after && !later) {
+        r.u = u;
+        r.p = a;
+        r.c = u->args[1]->imm;
+        return r;
+      }
+    }
+    return r;
+  }
+  // the forms of a block, decided before its selection (a pre-update
+  // access computes a step that comes before it): by access, the step
+  Vec<Inst*> updStep;
+  void updates(Block* b) {
+    if (!M.level || !(M.addr.post | M.addr.pre))
+      return;
+    for (Inst* m : b->insts) {
+      updStep[m->id] = nullptr;
+      if (m->dead || (m->op != Op::Load && m->op != Op::Store) || folded[m->id] ||
+          (m->op == Op::Store && folded[m->args[1]->id] == F_RMW))
+        continue;
+      Update r = findUpdate(m);
+      if (r.u) {
+        updStep[m->id] = r.u;
+        folded[r.u->id] = F_EXT32;
+      }
+    }
+  }
+  Update update(Inst* m) {
+    Update r;
+    r.u = updStep.n > m->id ? updStep[m->id] : nullptr;
+    if (!r.u)
+      return r;
+    r.pre = m->args[0] == r.u;
+    r.p = r.pre ? r.u->args[0] : m->args[0];
+    r.c = r.u->args[1]->imm;
+    updStep[m->id] = nullptr;
+    return r;
+  }
+  // the registers of an update form: the step's from a copy of p, defined
+  // and read by the access (loads: value, step; stores: step, then the
+  // value in r[2]); the target encodes r.c and r.pre
+  void updateRegs(MInst& m, const Update& r, bool store) {
+    u32 nb = v(r.u);
+    copyTo(nb, r.p);
+    if (store) {
+      m.nd = 1;
+      m.nu = 2;
+      m.r[2] = m.r[1];
+      m.r[0] = m.r[1] = nb;
+      return;
+    }
+    m.nd = 2;
+    m.nu = 1;
+    m.r[1] = m.r[2] = nb;
   }
 
   // --- global addresses: a target that folds the low part of a global's
@@ -716,6 +841,7 @@ struct ISel {
     ptmp.resize(f.nextId);
     folded.resize(f.nextId);
     at.resize(f.nextId);
+    updStep.resize(f.nextId);
     if (foldsData) {
       gMark.resize(M.globals.n);
       gMark.fill(0);
@@ -738,6 +864,7 @@ struct ISel {
           folded[i->args[0]->id] = 1;
       fmaOperands(b);
       memOperands(b);
+      updates(b);
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
         if (foldsData && (!k || isCall(b->insts[k - 1])))
@@ -775,6 +902,8 @@ struct ISel {
         }
         u32 from = cb->insts.n;
         inst(i);
+        if (updStep.n && updStep[i->id])
+          fatal("internal: an update form not taken");
         // 32-bit forms compute the low half from the operands' low halves
         // and clear the upper one: exact where only the low half is read,
         // or where the value fits in it

@@ -22,6 +22,10 @@ void X86::init32() {
   elfMachine = 3;  // EM_386
   shAdd = 0xe;     // lea
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  addr.index(15);
+  addr.indexDisp = true;
+  addr.dispLo = INT32_MIN;
+  addr.dispHi = INT32_MAX;
   cc = CC_I386;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = elfAbsWord = 1;  // R_386_32

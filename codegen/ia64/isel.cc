@@ -200,55 +200,12 @@ struct Sel : ISel {
     return;
   }
 
-  // the increment p + c (c in 9 bits) after access m at address p in its
-  // block, not yet taken: the access computes it (post-increment)
-  Inst* postInc(Inst* p, Inst* m) {
-    if (p->op == ::Op::Const || p->op == ::Op::Slot || p->op == ::Op::Global || p->op == ::Op::Func)
-      return nullptr;
-    for (Inst* u : p->users) {
-      if (u->op != ::Op::Add || u->bb != m->bb || folded[u->id] || onlyAddresses(u))
-        continue;
-      Inst* c = u->args[0] == p ? u->args[1] : u->args[1] == p ? u->args[0]
-                                                               : nullptr;
-      if (!c || !isC(c) || c->imm < -256 || c->imm > 255)
-        continue;
-      // the last access at p before u increments it
-      bool after = false, seen = false, later = false;
-      for (Inst* x : m->bb->insts)
-        if (x == m)
-          seen = true;
-        else if (x == u) {
-          after = seen;
-          break;
-        } else if (seen && !x->dead && (x->op == ::Op::Load || x->op == ::Op::Store) && x->args[0] == p)
-          later = true;
-      if (after && !later)
-        return u;
-    }
-    return nullptr;
-  }
-  // an access at p updating p's increment u: from a copy of p
-  void postAccess(MInst& m, Inst* p, Inst* u, bool store) {
-    u32 nb = v(u);
-    put(mov(nb, reg(p)));
-    folded[u->id] = 2;
-    Inst* c = u->args[0] == p ? u->args[1] : u->args[0];
-    m.imm = c->imm;
+  // a post-increment (aux 1) by the step of an update form
+  void postForm(MInst& m, const Update& up, bool store) {
+    updateRegs(m, up, store);
+    m.imm = up.c;
     m.aux = 1;
-    if (store) {
-      m.nd = 1;
-      m.nu = 2;
-      m.r[2] = m.r[1];
-      m.r[1] = nb;
-      m.r[0] = nb;
-      return;
-    }
-    m.nd = 2;
-    m.nu = 1;
-    m.r[1] = nb;
-    m.r[2] = nb;
   }
-
   void load(Inst* i) {
     static const u16 ops[4] = {LD1, LD2, LD4, LD8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
@@ -256,9 +213,9 @@ struct Sel : ISel {
                                             : 3;
     bool f = isFloatTy(i->ty);
     MInst m = mI(f ? (u16)(i->size == 4 ? LDFS : LDFD) : ops[k], v(i), 0, 0);
-    Inst* u = postInc(i->args[0], i);
-    if (u)
-      postAccess(m, i->args[0], u, false);
+    Update up = update(i);
+    if (up.u)
+      postForm(m, up, false);
     else
       addrMode(i->args[0], m, 1, i->size);
     put(m);
@@ -274,9 +231,9 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STFS : STFD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    Inst* u = postInc(i->args[0], i);
-    if (u)
-      postAccess(m, i->args[0], u, true);
+    Update up = update(i);
+    if (up.u)
+      postForm(m, up, true);
     else
       addrMode(i->args[0], m, 0, i->size);
     put(m);

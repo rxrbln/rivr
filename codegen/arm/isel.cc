@@ -383,14 +383,6 @@ struct Sel : ISel {
     }
   }
 
-  // register offset: base + index, or index << log2(size); no displacement
-  u32 indexShifts(u32 size) override {
-    u32 s = 0;
-    while (1u << s < size)
-      s++;
-    return 1u | 1u << s;
-  }
-
   // adrp and the access with :lo12:, scaled: the address aligned to the size
   bool dataFold(Inst* g, i64 d, u32 size) override { return M.globals[(u32)g->imm].align >= size && !(d & (size - 1)); }
   bool dataNear(i64 d, u32 size) override { return (d >= 0 && !(d & (size - 1)) && d / size < 4096) || (d >= -256 && d < 256); }
@@ -418,6 +410,17 @@ struct Sel : ISel {
     m.shift = (u8)r.shift;
   }
 
+  // post-index [xn], #c (aux 1) and pre-index [xn, #c]! (aux 2)
+  bool updateForm(MInst& m, Inst* i, bool store) {
+    Update up = update(i);
+    if (!up.u)
+      return false;
+    updateRegs(m, up, store);
+    m.imm = up.c;
+    m.aux = up.pre ? 2 : 1;
+    return true;
+  }
+
   void load(Inst* i) {
     static const u16 ops[2][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
@@ -425,7 +428,8 @@ struct Sel : ISel {
                                             : 3;
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LDRS : LDRD) : ops[i->sign][k];
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    if (!updateForm(m, i, false))
+      addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
 
@@ -437,7 +441,8 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? STRS : STRD) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    if (!updateForm(m, i, true))
+      addrMode(i->args[0], m, 0, i->size);
     put(m);
   }
 
