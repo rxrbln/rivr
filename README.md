@@ -3451,10 +3451,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   again).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
-  to four) whose cycles, max(d, (2d - 1) / ALUs), stay below its 32-bit
-  multiply latency (64-bit targets multiply 32-bit values with it too):
-  i486, Atom, 7400, Cell, R4000 and R10000 four, i686, Bulldozer, e5500 and e6500 three,
-  603, POWER4 and POWER8 two. MIPS without `--cpu` takes four, what both MIPS models give.
+  to four) whose depth d stays below its 32-bit multiply latency (64-bit
+  targets multiply 32-bit values with it too) and whose 2d - 1 ALU
+  operations take fewer cycles on the ALUs than the multiply occupies
+  its units: independent products (the three of `rgb_ycbcr`) overlap,
+  so throughput decides. i486, 7400, POWER6, Cell, R4000 and R10000
+  four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500 and e6500
+  one, POWER8 none (pipelined multipliers). On the Atom `rgb_ycbcr`
+  multiplies with `imul` again (7 per pixel, gcc 6) instead of about five
+  `lea`, `shl` and `add` per product (ycbcr had dropped from 23 to 15
+  Mpixel/s, gcc 28); IA-64 (no model) keeps its `shladd` chains. MIPS without `--cpu` takes four, what both MIPS models give.
   The image kernels' estimates (blur, Sobel): i486 960 to 561 cycles, R4000
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,

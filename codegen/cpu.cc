@@ -483,20 +483,19 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 }
 
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
-// digits whose cycles on the ALUs stay below the multiplier's latency
+// digits whose chain is shorter than the multiplier's latency and, as
+// independent products overlap, takes fewer ALU cycles than its occupancy
 u8 CpuModel::mulDigits() const {
   if (!cost)
     return 0;
-  const OpCost& a = of(OC_ALU);
   // the word multiply: 64-bit targets multiply 32-bit values with it too
-  u32 units = (u32)__builtin_popcount(a.units), lat = of(OC_MUL).lat;
+  const OpCost &a = of(OC_ALU), &m = of(OC_MUL);
+  u32 units = (u32)__builtin_popcount(a.units), mu = (u32)__builtin_popcount(m.units);
   if (units > width)
     units = width;
   u8 best = 0;
-  for (u32 d = 1; d <= 4; d++) {
-    u32 ops = 2 * d - 1, cyc = (ops + units - 1) / units;
-    if ((cyc > d * a.lat ? cyc : d * a.lat) < lat)
+  for (u32 d = 1; d <= 4; d++)
+    if (d * a.lat < m.lat && (2 * d - 1) * a.occ * mu < units * m.occ)
       best = (u8)d;
-  }
   return best;
 }
