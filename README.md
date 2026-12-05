@@ -687,7 +687,7 @@ Working end to end on all targets:
   the carry with the sign bits flipped (Hacker's Delight 2-12), the sign
   bit for 0, no branch.
 
-  Measured on the kernel suites (`tests/lib` adler32, coremark, image,
+  Measured on the kernel suites (`lib` adler32, coremark, image,
   linpack, richards, scimark with math, sha256, utf8, and the audit's
   probes) at `-O2 --no-feature vec`, objects disassembled (`nop`s left
   out), against master before these steps:
@@ -1670,16 +1670,16 @@ Working end to end on all targets:
   (condition-register compares, DS-form offsets, ELFv2 frames)
 - A built-in linker that writes static ELF32 or ELF64 executables in either
   byte order (no libc). The
-  runtime in `tests/lib/std.rv` is written in rivr: printing (`print`, a
+  runtime in `lib/std.rv` is written in rivr: printing (`print`, a
   string and a newline; `put` without it; `putc`; `printf`, `fprintf` and
   `snprintf`, see "Formatted output") on `std.io`
   (`open`, `close`, `read`, `write`), `std.sys` (`exit`, `abort`, `alloc`, `free`, and pages: `map`,
-  `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `tests/lib/std/`; `std.str`
-  (`tests/lib/std/str.rv`, see Strings below), `std.fmt` (`tests/lib/std/fmt.rv`,
-  printf into a `String`, see "Formatting into strings"), `std.regex` (`tests/lib/std/regex.rv`, see
+  `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `lib/std/`; `std.str`
+  (`lib/std/str.rv`, see Strings below), `std.fmt` (`lib/std/fmt.rv`,
+  printf into a `String`, see "Formatting into strings"), `std.regex` (`lib/std/regex.rv`, see
   "Regular expressions"), `std.bufio`, `std.args`, `std.vec` and `std.errno`
   (see "Tools' library") are added by the programs that use them. Those use the
-  target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
+  target's Linux system call numbers from `lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
   RISC-V, `powerpc.rv` for the PowerPCs, `o32.rv` and `n64.rv` for MIPS in
   both byte orders, `sparclinux.rv` for SPARC, `hppa.rv` for PA-RISC, 32 and 64-bit), with the `open` and `mmap`
@@ -1688,7 +1688,7 @@ Working end to end on all targets:
   MIPS `mipsflags.rv`, SPARC `sparcflags.rv`, PA-RISC in `hppa.rv`); addresses the kernel
   returns become pointers through `usize`. System calls return `-errno` on
   every target.
-- The math library `tests/lib/math.rv` (1400 lines, 31 KB of x86-64
+- The math library `lib/math.rv` (1400 lines, 31 KB of x86-64
   code, its only table Payne-Hanek's 2/pi bits): C99's double functions
   under their C names, ported as they are from freely licensed C, each
   function naming its source: fdlibm 5.3 (`sin`, `cos`, the existing
@@ -2794,7 +2794,7 @@ describes it. Nothing here runs wide mode code (see the limitations).
   executables as wide processes (`asm/elf.h`, `start_thread`) and enters
   `sys_call_table64` from the same gateway `ble 0x100(%sr2, %r0)`
   (`kernel/syscall.S`, which saves the W bit and returns to wide mode);
-  `tests/lib/sys/hppa64.rv` uses those numbers, the calls rivr's runtime
+  `lib/sys/hppa64.rv` uses those numbers, the calls rivr's runtime
   makes are "common" ones of `syscall.tbl`, so it imports `hppa.rv`. There
   is no 64-bit C library, which rivr does not need.
 - ELF64: `EFA_PARISC_2_0 | EF_PARISC_WIDE`, `ELFOSABI_GNU` (BFD tells
@@ -3148,7 +3148,7 @@ call frame information yet):
   (relocations of the layout's addresses, `RS_LAYOUT`), clears the zeroed
   data, calls `main` and sends the low byte of its result to USART1, then
   sleeps with interrupts off.
-- The runtime (`tests/lib/sys/avr.rv`): on a freestanding target system
+- The runtime (`lib/sys/avr.rv`): on a freestanding target system
   calls are calls of the runtime's function `__rv_syscall`
   (`Target::syscallFn`, words, missing arguments 0), so `std.rv` works
   unchanged: `write` sends to USART0, `exit` sends the code to USART1 and
@@ -3419,8 +3419,8 @@ TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels 
 JOBS=4 make test       # at most 4 test jobs at once (default: all; JOBS=1 one after another)
 RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
-build/rivr --target x86-64 tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv -o prog
-build/rivr --jit tests/lib/sys/x86-64.rv tests/lib/std.rv prog.rv   # compile and run in-process
+build/rivr --target x86-64 lib/sys/x86-64.rv lib/std.rv prog.rv -o prog
+build/rivr --jit lib/sys/x86-64.rv lib/std.rv prog.rv   # compile and run in-process
 build/rivr -c lib.rv -o lib.o && cc main.c lib.o    # object for the system linker
 build/rivr -shared lib.rv -o libx.so && cc main.c -L. -lx -Wl,-rpath,.   # shared object
 build/rivr prog.rv --dump-ir -S       # print SSA IR and allocated assembly
@@ -3532,7 +3532,7 @@ SRAM, or files and pages) under `qemu-system-avr -machine mega2560`
 through `tests/avrrun.cc` (built by `tests/run.sh` into `build/avrrun`;
 `$QEMU_AVR` names another qemu), in the plain and the `soft` mode; its
 code is at the reset vector (no `base` mode) and it has no objects or JIT
-yet. `build/rivr --target avr tests/lib/sys/avr.rv tests/lib/std.rv
+yet. `build/rivr --target avr lib/sys/avr.rv lib/std.rv
 prog.rv -o prog && build/avrrun prog` runs one.
 
 With `REMOTE=user@host`, the programs of the target matching that
@@ -3660,7 +3660,7 @@ its vectorizer slows SciMark's Monte Carlo to a quarter of its scalar
 build (529 against 2109 MFLOPS), and at `-O3 -march=native` LINPACK's
 unrolled loops stay near its scalar speed (9094 against gcc's 19775).
 
-`tests/lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round
+`lib/sha256.rv` is a FIPS 180-4 SHA-256 in rivr, with its round
 constants in a `const` global table. The run test
 `tests/sha256.rv` checks it on every target with the standard vectors (one
 million `a` included) and a digest over all message lengths up to 200
@@ -4138,7 +4138,7 @@ Bulldozer, 214 against 219 on Zen 5).
 
 ### UTF-8 kernels
 
-`tests/lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
+`lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
 (a search loop), the character count (a sum over the bytes), continuation
 byte marks (element-wise), Latin-1 to UTF-16 (two lane widths) and a
 validating decoder (RFC 3629) with an inner ASCII loop. `tests/utf8.rv`
@@ -4212,11 +4212,11 @@ What the numbers show:
 
 ### Integer kernels
 
-`tests/lib/adler32.rv` is Adler-32 (RFC 1950) twice: zlib's running sums
+`lib/adler32.rv` is Adler-32 (RFC 1950) twice: zlib's running sums
 byte by byte, and per block as two sums over the bytes (`b` weighted).
 `tests/adler32.rv` checks both against zlib's values (`"Wikipedia"` is
 0x11e60398) at all lengths up to 300, past the block size and continued
-piece by piece. `tests/lib/image.rv` holds 8-bit image kernels: gray from
+piece by piece. `lib/image.rv` holds 8-bit image kernels: gray from
 RGBA and from planes (BT.601), RGB to YCbCr (libjpeg's `jccolor.c` fixed
 point), alpha blending (exact `/ 255`), saturating add, threshold, 3x3
 Gaussian blur and Sobel magnitude; `tests/image.rv` checks them against
@@ -4302,7 +4302,7 @@ What the scalar numbers show:
 
 ### LINPACK
 
-`tests/lib/linpack.rv` is netlib's `linpackc.new` (Bonnie Toy, Will
+`lib/linpack.rv` is netlib's `linpackc.new` (Bonnie Toy, Will
 Menninger, Jack Dongarra) in double precision, ported as it is: `matgen`,
 `dgefa`, `dgesl` and the BLAS `daxpy`, `ddot`, `dscal` (rolled and
 unrolled), `idamax`, C's `int` as `isize` for indices and sizes (`i32` for
@@ -4352,7 +4352,7 @@ extension (they could wrap); on the Cortex-A720 they lose to gcc's
 
 ### SciMark 2.0
 
-`tests/lib/scimark.rv` is SciMark 2.0 (Roldan Pozo and Bruce Miller,
+`lib/scimark.rv` is SciMark 2.0 (Roldan Pozo and Bruce Miller,
 NIST, public domain) ported from its C version as it is: the generator,
 FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
 2D arrays as row pointers, C's `int` as `isize` for sizes and indices
@@ -4360,7 +4360,7 @@ FFT, SOR, Monte Carlo, sparse matrix multiply (compressed rows) and LU;
 the C driver shares; SciMark's C kernels are retyped the same way, with
 `ptrdiff_t`): 1.2% fewer instructions than with `i32` on x86-64, 0.9% on
 AArch64 (qemu).
-The FFT's sine comes from `tests/lib/math.rv`,
+The FFT's sine comes from `lib/math.rv`,
 fdlibm 5.3's `sin` and `cos` ported as they are (the kernels, Cody-Waite
 and Payne-Hanek argument reduction; `__HI`/`__LO` by `bitcast`, its `goto
 recompute` a labelled loop; `__ieee754_rem_pio2` returns its quadrant and
@@ -4399,7 +4399,7 @@ by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
 
 ### CoreMark workloads
 
-`tests/lib/coremark.rv` ports the workloads of EEMBC's CoreMark
+`lib/coremark.rv` ports the workloads of EEMBC's CoreMark
 (Apache-2.0, kept in the file): the linked list find, reverse and merge
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
@@ -4457,7 +4457,7 @@ an operating system kernel's scheduler passing packets between tasks and
 devices) is the classic test of dynamic dispatch. His distribution
 (cl.cam.ac.uk/~mr10/Bench.html, a C version by M. J. Jordan made ANSI C
 by Richards) invites re-implementations in any language; there is no C++
-one in it. `tests/lib/richards.rv` re-implements it with the struct
+one in it. `lib/richards.rv` re-implements it with the struct
 overlay: a task struct per kind derived from `Task` with a virtual
 `run(pkt)`, its simulated registers as fields, the scheduler and queues
 as in the C version. `tests/bench/richardsk.cpp` is the same in C++
@@ -4927,7 +4927,7 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   offset in the function to the addend of each relocation the
   instruction got (SuperH, whose addresses come from literal pools:
   `mova @(0,pc), r0`). Both are in the body, the same frame state.
-- **The unwinder** (`tests/lib/std/unwind.rv`, rivr): it finds the FDE of
+- **The unwinder** (`lib/std/unwind.rv`, rivr): it finds the FDE of
   an address, runs the CIE's initial instructions and the FDE's up to it
   (`DW_CFA_advance_loc` in all forms, `def_cfa`, `def_cfa_register`,
   `def_cfa_offset(_sf)`, `offset(_extended(_sf))`, `restore(_extended)`,
@@ -4946,7 +4946,7 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   address before it protects the data), the same symbols and names as
   the executable's. In a shared library called from C only the
   executable's functions have names. Then `abort()` (`std.sys`): `kill(getpid(), SIGABRT)`
-  (`NR_GETPID`, `NR_KILL` in every `tests/lib/sys` table; Alpha's
+  (`NR_GETPID`, `NR_KILL` in every `lib/sys` table; Alpha's
   `getxpid`), `exit(134)` where that returns (AVR).
 - **Per target:** the full backtrace on x86-64, i386, AArch64, RISC-V 64,
   the PowerPCs (32-bit, 64-bit both byte orders), 32-bit ARM, Alpha, MIPS
@@ -5591,7 +5591,7 @@ fn i64 main() {
   other cases are only parsed (Go's type switch, C++17's `if constexpr`).
   Without a match and a `default` it is an error. It is no target of
   `break`, which leaves the enclosing loop or `inline for`.
-- **Formatted output** (`tests/lib/std.rv`, in rivr on the variadic
+- **Formatted output** (`lib/std.rv`, in rivr on the variadic
   generics): `printf(fmt, ...)` to stdout, `fprintf(fd, fmt, ...)` and
   `snprintf(buf, n, fmt, ...)` (the formatted length; `buf` holds what fits
   and a 0). C's conversions `%d %i %u %x %X %o %c %s %p %f %e %g` (and
@@ -5708,7 +5708,7 @@ fn i64 main() {
   (AArch64) and 1.5% (RISC-V 64); a function that prints has 256 bytes
   more frame (its calls' buffers share one slot, see stack slot coloring),
   also on the avr (8 KB of SRAM), whose tests all run with it.
-- **Formatting into strings** (`std.fmt`, `tests/lib/std/fmt.rv`, on
+- **Formatting into strings** (`std.fmt`, `lib/std/fmt.rv`, on
   `std.str`; added by the programs that use it, as `std.str`):
   `fmt(&s, fmt, ...)` appends printf's output to the `String` `s`, with
   printf's engine: the same `format`, formatters, compile-time checks (their
@@ -5822,7 +5822,7 @@ fn i64 main() {
   rotates, mixing two enums and the bit operators on plain enums stay
   errors. No new IR: the values are integers of the base type, so a flags
   enum gives the code of the integer constants it replaces (printf's
-  `Flag` and `Star` in `tests/lib/std.rv`: the same `.text` for every test
+  `Flag` and `Star` in `lib/std.rv`: the same `.text` for every test
   program, x86-64 and arm64, `-O2 -c`).
 - **Named constants:** a `const` scalar global is used as its value, not
   loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
@@ -5869,7 +5869,8 @@ fn i64 main() {
   emitted. Debug information has `DW_TAG_volatile_type`.
 - **Imports** (a prototype): `import a.b;` at the top level adds the
   module `a/b.rv` to the program, looked for next to the importing file,
-  then in the `-I DIR` directories. Each file is loaded once, by its real
+  then in the `-I DIR` directories (the tests' `import lib.testing;` with
+  `-I .`, the project root). Each file is loaded once, by its real
   path, however often it is imported, also when it is named on the
   command line; imports may form cycles. The module's source is compiled
   with the rest of the program, as if included, and its names follow the
@@ -5967,7 +5968,7 @@ fn i64 main() {
   bits with C code compiled without contraction (LINPACK, SciMark, fdlibm's
   `sin`/`cos`, the math library's hashes, `builtins`, `pipe`) pass it.
 - **Strings:** string literals have type `*u8` and are NUL-terminated
-  read-only data. `std.str` (`tests/lib/std/str.rv`, a draft) adds byte
+  read-only data. `std.str` (`lib/std/str.rv`, a draft) adds byte
   strings with a stored length, as C++'s and Lua's, so lengths are O(1)
   and zero bytes may be inside:
   - `Str` (`*u8 p; isize n`, C++'s `string_view`): a view, copied freely,
@@ -6011,7 +6012,7 @@ fn i64 main() {
     copied (no move semantics); a literal's length is not known as a
     constant, so `Str v("x")` calls `strlen` (the vectorizer turns the
     loop into a vector search before complete unrolling could fold it).
-- **Regular expressions** (`std.regex`, `tests/lib/std/regex.rv`, on
+- **Regular expressions** (`std.regex`, `lib/std/regex.rv`, on
   `std.str`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the
   position of a syntax error (-1 if none) and `re.message()` its text
@@ -6068,7 +6069,7 @@ fn i64 main() {
   DFA cache or literal prefix scan, compiling literal patterns at compile
   time.
 - **Tools' library** (added by the programs that use them, as `std.str`):
-  `std.bufio` (`tests/lib/std/bufio.rv`, on `std.str`): `Reader r(fd)`
+  `std.bufio` (`lib/std/bufio.rv`, on `std.str`): `Reader r(fd)`
   reads in 64 KB blocks, `r.line(term, &v)` gives the next record up to
   and including the byte `term` (the last may lack it, as POSIX
   `getdelim`) as a `Str` into its buffer, which grows to the longest
@@ -6076,7 +6077,7 @@ fn i64 main() {
   `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
   directly), writes partial writes on, keeps the first error in `w.err`
   and flushes in `flush()` and its destructor. `std.args`
-  (`tests/lib/std/args.rv`, on `std.str` and `std.vec`): a program
+  (`lib/std/args.rv`, on `std.str` and `std.vec`): a program
   declares each option once, with the place of its value and its help
   (as Go's `flag` package), and gets parsing, values, messages and
   `--help`:
@@ -6117,7 +6118,7 @@ fn i64 main() {
   were given. `tests/options.rv` (its driver `tests/options.sh`) checks
   the kinds, clusters, abbreviations, aliases, `--`, every message and
   the generated help; its messages are those of glibc's `getopt_long`
-  on the same table. `std.vec` (`tests/lib/std/vec.rv`): `Vec<T>`
+  on the same table. `std.vec` (`lib/std/vec.rv`): `Vec<T>`
   (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
   `sort(a, n, less)`, heapsort (Williams 1964, Floyd's construction), in
   place and O(n log n) in the worst case. `std.errno`: `strerror(e)`, glibc's
@@ -6196,7 +6197,7 @@ fn i64 main() {
 | `codegen/i860/` | Intel i860 instruction selection, frame layout, encoding; division and square root helpers in rivr |
 | `codegen/avr/` | AVR (ATmega2560) instruction selection on register pairs, Y frames, encoding, startup stub |
 | `tests/i860/` | Batch runner of i860 programs in Linux/i860 on MAME: kernel build, guest init, disk tool, MAME script |
-| `tests/lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`, `std/unwind.rv` (throw's runtime); `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
+| `lib/` | Runtime library in rivr (`std.rv`, `std/io.rv`, `std/sys.rv`, `std/string.rv`, `std/unwind.rv` (throw's runtime); `std/str.rv`, `std/fmt.rv` and `std/regex.rv` where a program adds them), the system call numbers per target (`sys/`), the math library (`math.rv`), the kernel suites, `testing.rv` (shared test helpers: `Rand`, checksums, hex output; `import lib.testing;`) |
 | `tests/bench/` | Benchmark drivers in C, run by `make bench` |
 | `tests/libm/` | The math library's errors in ulps against the host's libm (`ulp.sh`, `ulp.cc`; `make ulp`) |
 | `tests/narrow.cc`, `tests/narrow.sh` | hppa64 executables as ELF32, run in narrow mode under qemu-hppa's PA-8700 |

@@ -1,4 +1,4 @@
-// rivr - benchmark of the image kernels (tests/lib/image.rv) against the
+// rivr - benchmark of the image kernels (lib/image.rv) against the
 // same loops in C (bench.h) on a 1920 x 1080 image: checks that all
 // agree, then prints megapixels per second; argv[1] names the rivr build,
 // argv[2] "c" adds the C rows

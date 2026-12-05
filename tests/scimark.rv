@@ -1,4 +1,4 @@
-// flags: tests/lib/math.rv tests/lib/scimark.rv -ffp-contract=off
+// flags: lib/math.rv lib/scimark.rv -ffp-contract=off
 // SciMark 2.0's kernels on its default (small) problems, data from its
 // generator in its order: the bits of every result equal those of the C
 // version compiled without contraction and with fdlibm's sin

@@ -1,4 +1,4 @@
-// rivr - benchmark of the UTF-8 kernels (tests/lib/utf8.rv) against the
+// rivr - benchmark of the UTF-8 kernels (lib/utf8.rv) against the
 // same loops in C (bench.h): checks that all agree on the data, then
 // prints MB/s, best of 5 runs over 64 MiB each; argv[1] is the rivr
 // build's name, with argv[2] "c" also the C rows

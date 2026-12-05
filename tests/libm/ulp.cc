@@ -1,4 +1,4 @@
-// rivr - accuracy of the math library (tests/lib/math.rv, its symbols
+// rivr - accuracy of the math library (lib/math.rv, its symbols
 // prefixed rv_) against the host's libm: the error in ulps against the
 // long double function (the double functions) or the double one (the f32
 // forms) over special values and random and log-uniform sweeps; exact

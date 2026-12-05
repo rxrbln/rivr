@@ -1,5 +1,5 @@
 // rivr - std.sys: the process's end and memory from the kernel, on the
-// target's system calls (tests/lib/sys/TARGET.rv)
+// target's system calls (lib/sys/TARGET.rv)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 

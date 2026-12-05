@@ -1,4 +1,4 @@
-// rivr - benchmark of Martin Richards' benchmark (tests/lib/richards.rv,
+// rivr - benchmark of Martin Richards' benchmark (lib/richards.rv,
 // virtual member functions) against the same classes in C++
 // (tests/bench/richardsk.cpp, bench.h's builds): every build must give the
 // packet and hold counts of the C version for 10000 and 1000000 idle task

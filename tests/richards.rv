@@ -1,6 +1,6 @@
-// flags: tests/lib/richards.rv
+// flags: lib/richards.rv
 // exit: 42
-// Martin Richards' benchmark (tests/lib/richards.rv): the packet and hold
+// Martin Richards' benchmark (lib/richards.rv): the packet and hold
 // counts its C version prints for 10000 and 100000 idle runs
 fn i64 main() {
     [2]i64 r;

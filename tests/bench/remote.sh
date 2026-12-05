@@ -16,14 +16,14 @@ esac
 D=build/bench/remote
 rm -rf $D
 mkdir -p $D/tests/bench
-$RIVR --target $T -c $OPT tests/lib/sha256.rv -o $D/sha256-rv.o || exit 1
+$RIVR --target $T -c $OPT lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
-$RIVR --target $T $OPT tests/lib/sys/$T.rv tests/lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
+$RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; *) EXTS=${EXTS-} ;; esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards}
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S
-	src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
+	src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"
 	$RIVR --target $T $OPT --no-feature vec -c $src -o $D/kernels/$S/rivr-scalar.o || exit 1
 	$RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
 	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done

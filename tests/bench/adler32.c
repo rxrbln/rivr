@@ -1,4 +1,4 @@
-// rivr - benchmark of Adler-32 (tests/lib/adler32.rv) against the same
+// rivr - benchmark of Adler-32 (lib/adler32.rv) against the same
 // loops in C (bench.h) and zlib's adler32: checks that all agree, then
 // prints MB/s over 64 MiB; argv[1] names the rivr build, argv[2] "c" adds
 // the C rows

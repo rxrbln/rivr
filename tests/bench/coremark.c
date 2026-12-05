@@ -1,4 +1,4 @@
-// rivr - benchmark of the CoreMark workloads (tests/lib/coremark.rv, a
+// rivr - benchmark of the CoreMark workloads (lib/coremark.rv, a
 // port; no CoreMark scores) against EEMBC's C sources (tests/bench/coremark,
 // bench.h's builds): each build must give EEMBC's known CRCs of the 2K
 // performance and validation runs, and the C -O2 build's final CRC; then

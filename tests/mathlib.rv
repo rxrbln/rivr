@@ -1,4 +1,4 @@
-// flags: tests/lib/math.rv -ffp-contract=off
+// flags: lib/math.rv -ffp-contract=off
 // the math library bit for bit as on x86-64 (without contraction, as musl
 // builds it), where tests/libm/ulp.sh checks it against the host's libm:
 // per function a hash of its results' bits (NaNs as one) over special

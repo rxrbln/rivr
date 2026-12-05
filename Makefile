@@ -31,7 +31,7 @@ test-all: build/rivr
 ulp: build/rivr
 	tests/libm/ulp.sh
 
-# SHA-256 of tests/lib/sha256.rv against C (cc -O2, tcc) and OpenSSL, Dhrystone
+# SHA-256 of lib/sha256.rv against C (cc -O2, tcc) and OpenSSL, Dhrystone
 # and the kernel suites against gcc and tcc (where installed) on the host
 BENCH_OPT ?= -O2
 # REMOTE=user@host runs them on that machine (PIN=cpu for one core)

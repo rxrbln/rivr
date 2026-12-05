@@ -1,4 +1,4 @@
-// rivr - SciMark 2.0 benchmark (tests/lib/scimark.rv) against its C
+// rivr - SciMark 2.0 benchmark (lib/scimark.rv) against its C
 // kernels (tests/bench/scimark, bench.h's builds) on the default problems:
 // FFT of 1024, SOR 100 x 100, Monte Carlo, sparse 1000 x 1000 with 5000
 // nonzeros, LU 100 x 100; MFLOPS by SciMark's counts, best of 5 runs of a

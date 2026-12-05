@@ -1,4 +1,4 @@
-// rivr - the UTF-8 kernels of tests/lib/utf8.rv in C, the same loops,
+// rivr - the UTF-8 kernels of lib/utf8.rv in C, the same loops,
 // compiled with the prefix PFX (one object per set of compiler flags)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

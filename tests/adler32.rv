@@ -1,4 +1,4 @@
-// flags: tests/lib/adler32.rv
+// flags: lib/adler32.rv
 // Adler-32 of known strings ("Wikipedia" 0x11e60398, "abc" 0x024d0127),
 // of 0xff bytes past the block size (the largest sums), of pseudo-random
 // data at lengths around the vector widths and continued piece by piece;

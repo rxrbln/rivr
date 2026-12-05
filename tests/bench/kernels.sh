@@ -1,5 +1,5 @@
 #!/bin/bash
-# rivr - kernel suites (tests/lib/SUITE.rv: utf8 adler32 image linpack scimark coremark richards, or those
+# rivr - kernel suites (lib/SUITE.rv: utf8 adler32 image linpack scimark coremark richards, or those
 # named) against the same loops in C (tests/bench/SUITEk.c, or C++ in SUITEk.cpp, at -O2 without
 # vectorization, -O2 and -O3 -march=native, or the ISA the compiler and
 # /proc/cpuinfo agree on): rivr scalar, with its
@@ -36,7 +36,7 @@ for S in $SUITES; do
 		T=$($RIVR --host-target)
 		case $T in x86-64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
 		# a suite's rivr sources: its flags line (libraries it needs) and itself
-		src="$(sed -n 's,^// needs: *,,p' tests/lib/$S.rv) tests/lib/$S.rv"
+		src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"
 		rm -f $D/$S/rivr-*.o
 		$RIVR $OPT --no-feature vec -c $src -o $D/$S/rivr-scalar.o || exit 1
 		$RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1

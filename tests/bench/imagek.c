@@ -1,4 +1,4 @@
-// rivr - the image kernels of tests/lib/image.rv in C, the same loops,
+// rivr - the image kernels of lib/image.rv in C, the same loops,
 // compiled with the prefix PFX (one object per set of compiler flags)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

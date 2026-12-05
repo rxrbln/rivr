@@ -1,4 +1,4 @@
-// flags: tests/lib/math.rv -ffp-contract=off
+// flags: lib/math.rv -ffp-contract=off
 // sine and cosine bit for bit as fdlibm's (without contraction, as it was
 // compiled): small, near multiples of pi/2, medium and huge arguments
 // (Payne-Hanek), signed zeros and subnormals
