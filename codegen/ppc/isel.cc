@@ -950,6 +950,21 @@ struct Sel : ISel {
                                                               : 1));
       break;
     }
+    // realignment by -a (GCC's mask_for_load): an aligned a takes all of hi;
+    // little endian reverses the bytes, the control and the operands
+    case ::Op::VAlignCtl: {
+      u32 n = newV();
+      put(mI(NEG, n, reg(a), 0));
+      put(mI(be ? LVSR : LVSL, v(i), n, 0));
+      break;
+    }
+    case ::Op::VRealign: {
+      MInst m = mR(VPERM, v(i), reg(be ? a : b), reg(be ? b : a));
+      m.nu = 3;
+      m.r[3] = reg(i->args[2]);
+      put(m);
+      break;
+    }
     // 16-bit products: a * b + 0
     case ::Op::Mul: {
       u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0);

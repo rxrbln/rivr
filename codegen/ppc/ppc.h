@@ -184,6 +184,9 @@ enum Op : u16 {
   VSUBFP,     // d, a, b (AltiVec f32)
   VMADDFP,    // d, a, c, b: a * c + b
   VMLADDUHM,  // d, a, b, c: a * b + c in 16-bit lanes
+  VPERM,      // d, a, b, c: the bytes of a:b that c's bytes select
+  LVSL,
+  LVSR,  // d, b: the permute controls of address b
   // 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
   // subfc d = b - a, subfe d = ~a + b + CA and adde d = a + b + CA (d, a, b),
   // addic d = a + imm, addze d = a + CA; xori d, a, uimm

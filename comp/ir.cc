@@ -83,6 +83,8 @@ static const char* opNames[] = {
     "vlanes",
     "vred",
     "viota",
+    "valignctl",
+    "vrealign",
     "prefetch",
     "vfield",
     "build_error",
@@ -576,8 +578,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::FToI:
         case Op::Ext64: fprintf(out, ".%c", i->sign ? 's' : 'u'); break;
         case Op::VLoad:
-          if (i->aux == 1)
-            fprintf(out, ".ff");
+          if (i->aux == 1 || i->aux == 3)
+            fprintf(out, i->aux == 1 ? ".ff" : ".block");
           if (i->imm)
             fprintf(out, ".seg%lld", (long long)i->imm);
           break;

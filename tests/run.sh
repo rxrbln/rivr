@@ -540,8 +540,9 @@ part_ext() {
 		EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
 		# a CPU model needs qemu, also for the host
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
-		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87)
-		for vt in vector vsearch utf8 opt/neon; do
+		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
+		# realign: AltiVec without VSX in both byte orders
+		for vt in vector vsearch utf8 realign opt/neon; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

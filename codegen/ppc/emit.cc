@@ -166,6 +166,9 @@ static const char* names[] = {
     "vsubfp",
     "vmaddfp",
     "vmladduhm",
+    "vperm",
+    "lvsl",
+    "lvsr",
     "cntlzw",
     "cntlzd",
     "subfc",
@@ -492,6 +495,9 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case VMULUWM:
   case VMLADDUHM: s.cls = OC_VMUL; break;
+  case VPERM:
+  case LVSL:
+  case LVSR: s.cls = OC_VALU; break;
   case XVADDSP:
   case XVSUBSP:
   case XVMULSP:
@@ -568,6 +574,7 @@ bool PPC::enableExt(std::string_view name) {
     return true;
   }
   vec.align = 16;
+  vec.realign = true;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] = VC_INT | VC_ROT | (k == 1 ? (u32)VC_MUL : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
@@ -1070,6 +1077,9 @@ struct PpcEmitter : Emitter {
     // VA-form: vmaddfp computes A * C + B, vmladduhm A * B + C
     case VMADDFP: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | 46u); break;
     case VMLADDUHM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | 34u); break;
+    case VPERM: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.r[3] & 31) << 6 | 43u); break;
+    case LVSL:
+    case LVSR: b32(31u << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.op == LVSL ? 6u : 38u) << 1); break;
     case LVX:
     case STVX: {
       bool st = m.op == STVX;

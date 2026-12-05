@@ -108,7 +108,11 @@ enum class Op : u8 {
   // VLanes is the lanes of imm bytes of a whole vector (units with exact);
   // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
   // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED);
-  // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA)
+  // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA);
+  // VLoad aux 3 reads the aligned vector containing addr (units with
+  // realign); VRealign(lo, hi, c) is the vector at address a from hi, the
+  // aligned one of a + bytes - 1, and lo, that of a (unused if a is aligned),
+  // by c = VAlignCtl(a) (or of an address congruent modulo the vector size)
   VLen,
   VLoad,
   VStore,
@@ -119,6 +123,8 @@ enum class Op : u8 {
   VLanes,
   VRed,
   VIota,
+  VAlignCtl,
+  VRealign,
   // Prefetch(addr): a hint to load the line at addr (imm 1: for a store);
   // it never faults
   Prefetch,
@@ -481,6 +487,7 @@ struct VecUnit {
   u8 seg = 0;               // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
   bool segUsed = false;     // they read only the fields VField takes
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
+  bool realign = false;     // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's

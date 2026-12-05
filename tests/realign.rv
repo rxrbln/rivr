@@ -1,0 +1,112 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// misaligned vector loads by realignment (AltiVec): arrays not congruent
+// modulo 16 bytes at every offset, lengths 0 to 40; bytes, a 3-tap
+// stencil, halves, a reduction without stores, f32 with a load and store
+// of one array, structures packed in the lanes; the whole destination
+// buffers hashed, so a store past an array shows
+// flags: -ffp-contract=off
+import lib.testing;
+
+fn addb(*u8 o, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = a[i] + b[i];
+}
+
+fn tap3(*u8 o, *u8 a, isize n) {
+    for (isize i = 1; i < n; i += 1)
+        o[i] = a[i - 1] + 2 * a[i] + (a[i + 1] ^ 0x55);
+}
+
+fn mulh(*u16 o, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = a[i] * 3 + b[i];
+}
+
+fn u32 xsum(*u32 a, *u32 b, isize n) {
+    u32 s = 5;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] ^ b[i];
+    s
+}
+
+fn saxpy(*f32 y, *f32 x, f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] += a * x[i];
+}
+
+fn pack(*u32 o, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = (p[4 * i] as u32 + (p[4 * i + 2] as u32 << 9)) ^ 0x1234;
+}
+
+[128]u8 ba;
+[128]u8 bb;
+[128]u8 bo;
+[64]u16 ha;
+[64]u16 hb;
+[64]u16 ho;
+[64]u32 wa;
+[64]u32 wb;
+[64]u32 wo;
+[64]f32 fx;
+[64]f32 fy;
+[256]u8 pp;
+
+fn fill(isize n, isize d) {
+    for (isize i = 0; i < 128; i += 1) {
+        ba[i] = (i * 37 + n) as u8;
+        bb[i] = (i * 11 - d) as u8;
+        bo[i] = 0xee;
+    }
+    for (isize i = 0; i < 64; i += 1) {
+        ha[i] = (i * 4099 + n) as u16;
+        hb[i] = (i * 77 + d) as u16;
+        ho[i] = 0xeeee;
+        wa[i] = (i * 40503 + n) as u32;
+        wb[i] = (i * 1001 + d) as u32;
+        wo[i] = 0xeeeeeeee;
+        fx[i] = (i * 5 + d) as f32 * 0.125;
+        fy[i] = (i - n) as f32 * 0.75;
+    }
+    for (isize i = 0; i < 256; i += 1)
+        pp[i] = (i * 13 + d) as u8;
+}
+
+fn main() {
+    u64 h = 0;
+    for (isize n = 0; n <= 40; n += 1) {
+        // destination offset d, sources at s and (3 d + 7 s) modulo 16 bytes
+        for (isize d = 0; d < 16; d += 1) {
+            for (isize s = 0; s < 16; s += 1) {
+                isize t = (3 * d + 7 * s) % 16;
+                fill(n, d);
+                addb(&bo[d], &ba[s], &bb[t], n);
+                h = h * 31 + hash(&bo[0], 128);
+                fill(n, d);
+                tap3(&bo[d], &ba[s], n);
+                h = h * 31 + hash(&bo[0], 128);
+                fill(n, d);
+                mulh(&ho[d / 2], &ha[s / 2], &hb[t / 2], n);
+                h = h * 31 + hash(&ho[0], 64);
+                h = h * 31 + xsum(&wa[d / 4], &wb[s / 4], n) as u64;
+                saxpy(&fy[d / 4], &fx[s / 4], -2.25, n);
+                h = h * 31 + hash_f32(&fy[0], 64);
+                pack(&wo[d / 4], &pp[s], n);
+                h = h * 31 + hash(&wo[0], 64);
+            }
+        }
+        if (n % 8 == 0)
+            printf("%d\n", h as i64);
+    }
+    printf("%d\n", h as i64);
+}
+
+fn u64 hash_f32(*f32 p, isize n) {
+    u64 h = 0;
+    for (isize i = 0; i < n; i += 1) {
+        u32 b = bitcast(p[i]);
+        h = h * 31 + b as u64;
+    }
+    h
+}

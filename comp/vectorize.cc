@@ -166,6 +166,17 @@ struct Vectorizer {
   u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
   u32 nov = 0;        // the overlap checks, before the alignment checks
   bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
+  // realignment (units with realign): the loads of arrays not congruent to the
+  // peeled one read the aligned vectors around each (Eichenberger, Wu and
+  // O'Brien, PLDI 2004), a step's last that of the next (s.prev, carried)
+  struct Stream {
+    Mem m;
+    Inst *ctl, *prev, *phi, *init, *at, *v;
+  };
+  Vec<Stream> streams;
+  u32 nld = 0;         // the alignment checks of loads that may realign, from here on
+  bool ral = false;    // the vector loops being emitted realign them
+  bool ralOk = false;  // registers for their streams
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -1340,17 +1351,26 @@ struct Vectorizer {
     for (u32 j : al)
       gain |= aligned(mem[j]) != 0;
     peel = al.n && even && gain && U.bytes ? al[0] : ~0u;
+    // realignment: a store peeled where there is one, the loads' checks last
+    for (u32 j : al)
+      if (U.realign && peel != ~0u && mem[j].op->op == Op::Store && mem[peel].op->op != Op::Store)
+        peel = j;
     nov = unsafe.n;
     unal = peel == ~0u && U.alignOpt;
     if (unal)
       return true;
-    for (u32 j : al) {
-      Inst* a = addr(G, mem[j], use(i0, G));
-      if (peel != ~0u && j == peel)
-        continue;
-      if (peel != ~0u)
-        a = make(G, Op::Sub, IT_W, a, addr(G, mem[peel], use(i0, G)));
-      unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, a, k(G, U.align - 1)), k(G, 0)));
+    for (u32 pass = 0; pass < 2; pass++) {
+      nld = unsafe.n;
+      for (u32 j : al) {
+        if (realignable(j) != (pass == 1))
+          continue;
+        Inst* a = addr(G, mem[j], use(i0, G));
+        if (peel != ~0u && j == peel)
+          continue;
+        if (peel != ~0u)
+          a = make(G, Op::Sub, IT_W, a, addr(G, mem[peel], use(i0, G)));
+        unsafe.push(make(G, Op::Ne, IT_W, make(G, Op::And, IT_W, a, k(G, U.align - 1)), k(G, 0)));
+      }
     }
     return true;
   }
@@ -1579,6 +1599,17 @@ struct Vectorizer {
       live -= dies[j];
     }
     u32 need = peak + splatsNeeded + 2 + reds.n;
+    // realignment: per stream its control and carried vector
+    u32 ns = 0;
+    for (u32 j = 0; j < mem.n; j++) {
+      bool first = realignable(j);
+      for (u32 e = 0; e < j && first; e++)
+        first = !realignable(e) || !sameAt(streamOf(e), streamOf(j));
+      ns += first;
+    }
+    ralOk = ns && need + 2 * ns <= U.regs;
+    if (ralOk)
+      need += 2 * ns;
     // interleaving c of the four copies: c - 1 more accumulators per
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
@@ -1776,6 +1807,55 @@ struct Vectorizer {
 
   // VLoad and VStore aux 2: an access of full vectors aligned by the checks
   u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && m.sz == S ? 2 : 0; }
+  // the access of a load's vector: its own, a group's structures
+  Mem streamOf(u32 j) {
+    if (grp[j] == ~0u)
+      return mem[j];
+    const Group& g = groups[grp[j]];
+    return Mem{nullptr, g.base, g.start, g.sz, nullptr, g.st};
+  }
+  static bool sameAt(const Mem& a, const Mem& b) { return same(a, b) && a.disp == b.disp && a.sz == b.sz && a.st == b.st; }
+  // a load that realigns: whole vectors, one per step
+  bool realignable(u32 j) {
+    if (!U.realign || mem[j].op->op != Op::Load)
+      return false;
+    if (grp[j] == ~0u)
+      return mem[j].st == 1 && mem[j].sz == S;
+    const Group& g = groups[grp[j]];
+    return !g.seg && g.st * g.sz == S;
+  }
+  // the streams of the vector loops from index i: those of loads not at the
+  // peeled array, their permute controls (the address modulo the vector)
+  void openStreams(Inst* i) {
+    streams.clear();
+    for (u32 j = 0; ral && j < mem.n; j++) {
+      Mem m = streamOf(j);
+      bool dup = !realignable(j) || sameAt(m, streamOf(peel));
+      for (const Stream& s : streams)
+        dup |= sameAt(s.m, m);
+      if (!dup)
+        streams.push(Stream{m, make(G, Op::VAlignCtl, IT_V8, addr(G, m, i)), nullptr, nullptr, nullptr, nullptr, nullptr});
+    }
+  }
+  // the vector at a of a load: aligned, or realigned by its stream from the
+  // previous aligned vector and the one of its last byte (never a later one)
+  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl) {
+    Stream* s = nullptr;
+    for (Stream& t : streams)
+      if (sameAt(t.m, m))
+        s = &t;
+    if (!s)
+      return make(b, Op::VLoad, lane, a, vl);
+    if (s->at == a)
+      return s->v;
+    Inst* hi = make(b, Op::VLoad, lane, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
+    hi->size = (u8)S;
+    hi->aux = 3;
+    s->at = a;
+    s->v = make(b, Op::VRealign, lane, s->prev, hi, s->ctl);
+    s->prev = hi;
+    return s->v;
+  }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
   Inst* lanes(Block* b, const Red& r) {
@@ -1811,9 +1891,11 @@ struct Vectorizer {
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
       if (x == g.first) {
-        g.v = make(b, Op::VLoad, lane, saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl);
-        g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
-        g.v->imm = g.seg ? g.st : 0;
+        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl);
+        if (g.v->op == Op::VLoad) {
+          g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
+          g.v->imm = g.seg ? g.st : 0;
+        }
       }
       Inst* v = g.v;
       if (g.seg) {
@@ -1937,10 +2019,12 @@ struct Vectorizer {
           member(b, x, idx, off, vl);
         } else if (x->op == Op::Load) {
           const Mem& m = *find(x);
-          Inst* v = make(b, Op::VLoad, lane, addr(b, m, idx, off), vl);
-          v->size = (u8)m.sz;
-          v->sign = x->sign;
-          v->aux = aligned(m);
+          Inst* v = vload(b, m, addr(b, m, idx, off), vl);
+          if (v->op == Op::VLoad) {
+            v->size = (u8)m.sz;
+            v->sign = x->sign;
+            v->aux = aligned(m);
+          }
           vmap[x->id] = v;
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
@@ -2015,9 +2099,19 @@ struct Vectorizer {
       adv = make(cur, Op::VLanes, IT_W);
       adv->imm = S;
     }
-    Block *b = block(), *exit = block();
-    condbr(cur, fits(cur, i, copies * lanes), b, exit);
+    // realigned loads: the first aligned vector before the loop, only where it runs
+    Block *b = block(), *exit = block(), *pre = streams.n ? block() : b;
+    condbr(cur, fits(cur, i, copies * lanes), pre, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
+    for (Stream& s : streams) {
+      s.prev = s.phi = make(b, Op::Phi, lane);
+      s.init = make(pre, Op::VLoad, lane, addr(pre, s.m, i), k(pre, lanes));
+      s.init->size = (u8)S;
+      s.init->aux = 3;
+      s.at = nullptr;
+    }
+    if (pre != b)
+      br(pre, b);
     Inst* vl;
     // the accumulators through the loop and its exit, c per reduction:
     // copy j adds to accumulator j % c, those after the first start from
@@ -2076,6 +2170,10 @@ struct Vectorizer {
     condbr(b, fits(b, vi1, copies * lanes), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);
+    for (Stream& s : streams) {
+      addArg(s.phi, s.init);
+      addArg(s.phi, s.prev);
+    }
     Inst* e = make(exit, Op::Phi, IT_W);
     addArg(e, i);
     addArg(e, vi1);
@@ -2110,6 +2208,7 @@ struct Vectorizer {
   // branch to after; returns the index there, result the reductions
   Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
     Inst* i = pl ? iv : use(i0, G);
+    openStreams(i);
     // accumulators: lanes from the identity (fixed width), or the initial
     // word (scalable units, which reduce each vector)
     for (Red& r : reds)
@@ -2213,11 +2312,13 @@ struct Vectorizer {
     Vec<Inst*> result;
     Inst* i = vectors(cur, pl, after, result);
     // alignOpt: arrays not congruent run unaligned vector loops (from GU)
-    // instead of the scalar loop; they need the scalar loop after them
+    // instead of the scalar loop; they need the scalar loop after them.
+    // Realignment: peeled vector loops that realign the loads (ra)
     Block* GU = nullptr;
     Inst* ui = nullptr;
     Vec<Inst*> uresult;
-    bool alt = pl && U.alignOpt && unsafe.n > nov && after == H;
+    bool ra = pl && ralOk && unsafe.n > nld && after == H;
+    bool alt = ra || (pl && U.alignOpt && unsafe.n > nov && after == H);
     if (alt) {
       Block *GA = G, *us = block(), *uc = us;
       vmap.fill(nullptr);
@@ -2228,10 +2329,12 @@ struct Vectorizer {
         m = nullptr;
       for (Ind& d : inds)
         d.step = nullptr;
-      unal = true;
+      unal = !ra;
+      ral = ra;
       G = GU = block();
-      ui = vectors(uc, false, after, uresult);
-      unal = false;
+      ui = vectors(uc, ra, after, uresult);
+      unal = ral = false;
+      streams.clear();
       br(GU, us);
       G = GA;
     }
@@ -2249,24 +2352,27 @@ struct Vectorizer {
       if (p == P)
         p = GC;
     GC->succs.push(H);
-    Inst* any = nullptr;
-    for (Inst* u : unsafe)
-      any = any ? make(GC, Op::Or, IT_W, any, u) : u;
+    // ra: the loads' alignment checks (soft) choose between the peeled loops
+    Inst *any = nullptr, *soft = nullptr;
+    for (u32 j = 0; j < unsafe.n; j++) {
+      Inst*& a = ra && j >= nld ? soft : any;
+      a = a ? make(GC, Op::Or, IT_W, a, unsafe[j]) : unsafe[j];
+    }
     if (pl) {
       // peeling for alignment (Bik, Girkar, Grey and Tian, IJPP 2002; GCC,
       // LLVM): H enters the vector loops at an aligned mem[peel], never after a failed check
       Inst* want = any ? make(GC, Op::Mul, IT_W, any, k(GC, U.align)) : k(GC, 0);
       // not congruent but free of overlap (alt): the unaligned vector loops
       Inst *ov = nullptr, *na = nullptr;
-      for (u32 j = 0; alt && j < unsafe.n; j++) {
+      for (u32 j = 0; alt && !ra && j < unsafe.n; j++) {
         Inst*& a = j < nov ? ov : na;
         a = a ? make(GC, Op::Or, IT_W, a, unsafe[j]) : unsafe[j];
       }
       if (ov)
         na = make(GC, Op::And, IT_W, na, make(GC, Op::Xor, IT_W, ov, k(GC, 1)));
-      Inst* gb = make(GC, alt ? Op::CondBr : Op::Br, IT_VOID, na);
-      gb->tgt[0] = alt ? GU : H;
-      if (alt) {
+      Inst* gb = make(GC, na ? Op::CondBr : Op::Br, IT_VOID, na);
+      gb->tgt[0] = na ? GU : H;
+      if (na) {
         gb->tgt[1] = H;
         GC->succs.insert(0, GU);
         GU->preds.push(GC);
@@ -2291,7 +2397,10 @@ struct Vectorizer {
       H->succs.clear();
       Inst* m = make(H, Op::And, IT_W, addr(H, mem[peel], iv), k(H, U.align - 1));
       condbr(H, make(H, Op::Eq, IT_W, m, want), D, H2);
-      condbr(D, fits(D, iv, U.bytes / S), G, H2);
+      Block* Q = ra ? block() : G;
+      condbr(D, fits(D, iv, U.bytes / S), Q, H2);
+      if (ra)
+        condbr(Q, soft, GU, G);
     } else if (any) {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;

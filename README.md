@@ -1237,8 +1237,22 @@ Working end to end on all targets:
     runs until the first array is aligned, its header then enters the
     vector loops while a full vector is left; the vector accesses carry
     the alignment (VLoad/VStore aux 2: x86 `movdqa`, SSE `movaps`).
-    On AltiVec arrays that are not congruent stay in the scalar loop. A
-    CPU model only prefers alignment, so there a second copy of the vector
+    On AltiVec, loads of arrays that are not congruent are realigned
+    (Eichenberger, Wu and O'Brien, "Vectorization for SIMD architectures
+    with alignment constraints", PLDI 2004; GCC's explicit realignment,
+    Motorola's AltiVec PEM `lvsl`/`lvsr` and `vperm`): the scalar loop
+    peels a stored array to alignment (the first array without stores),
+    and a second copy of the vector loops, entered when only loads are not
+    congruent, reads each such load as `vperm` of two aligned `lvx`
+    (VLoad aux 3) by a control from `lvsr` of the negated address (`lvsl`
+    and swapped operands on little endian; VAlignCtl, VRealign), made once
+    before the loops. The `lvx` of a vector's last byte is the next
+    vector's first (carried in a phi, one `lvx` per vector and one before
+    each loop where it runs), so an aligned address takes the whole second
+    vector and no block past an array's last byte is read; stores stay
+    aligned and never touch bytes outside their array. Two registers per
+    stream count against the unit's; other stores not congruent keep the
+    scalar loop. A CPU model only prefers alignment, so there a second copy of the vector
     loops with unaligned accesses runs instead, entered when the
     congruence check fails and the overlap checks pass; loops without a
     full-width access to align (bytes widened to 16-bit lanes, as image
@@ -1340,7 +1354,8 @@ Working end to end on all targets:
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
   - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
     970 on 64-bit): aligned `lvx`/`stvx`
-    behind a runtime alignment check with peeling (below), integer lanes up to 32 bits, splats
+    behind a runtime alignment check with peeling, loads realigned by
+    `lvsr`/`vperm` (below), integer lanes up to 32 bits, splats
     through an aligned stack slot, `f32` add, sub and mul (`vmaddfp` with
     `-0.0`), no division. Both PowerPC units multiply 16-bit lanes with
     `vmladduhm` and a zero addend. An `f32` splat stores its single by
