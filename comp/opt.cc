@@ -203,7 +203,8 @@ struct Opt {
       if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
         return cap(arg(0) + (u32)x->args[1]->imm);
       return W;
-    case Op::DivU: return arg(0);
+    case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
+    case Op::RemU: return x->imm ? (u32)x->imm : W;
     case Op::Load:
     case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
     case Op::Phi: {
@@ -3118,6 +3119,10 @@ struct Opt {
     case Op::SExt:
     case Op::ZExt: return du < u->imm ? du : (u32)u->imm;
     case Op::Clz: return (u32)u->imm;
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU: return u->imm ? (u32)u->imm : W;
     case Op::Select: return k ? du : W;
     case Op::Eq:
     case Op::Ne:
@@ -3377,6 +3382,32 @@ struct Opt {
           i->op = Op::LtU;
         else if (z && i->op == Op::LeS)
           i->op = Op::LeU;
+        i->imm = 32;
+        any = true;
+      }
+    return any;
+  }
+  // Likewise a division of such values by a variable (FT_DIV32: 32-bit
+  // divide instructions, faster than the 64-bit ones; constant divisors
+  // multiply): signed of sign extended values, unsigned of zero extended ones
+  bool narrowDivisions() {
+    if (M.wordBits != 64 || (M.features & (FT_DIV | FT_DIV32)) != (FT_DIV | FT_DIV32))
+      return false;
+    bool any = false;
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts) {
+        if (i->dead || i->imm || i->ty != IT_W || i->op < Op::DivS || i->op > Op::RemU || isC(i->args[1]))
+          continue;
+        Inst *a = i->args[0], *b = i->args[1];
+        bool s = i->op == Op::DivS || i->op == Op::RemS;
+        // signed division of zero extended values is unsigned
+        if (s && !(extendedFrom(a, 32, true) && extendedFrom(b, 32, true))) {
+          if (!extendedFrom(a, 32, false) || !extendedFrom(b, 32, false))
+            continue;
+          i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
+        } else if (!s && !(extendedFrom(a, 32, false) && extendedFrom(b, 32, false))) {
+          continue;
+        }
         i->imm = 32;
         any = true;
       }
@@ -5227,7 +5258,7 @@ struct Opt {
       combineConstStores(b);
     }
     irCleanup(f);
-    if (narrowCompares()) {
+    if (narrowCompares() | narrowDivisions()) {
       narrow();
       irCleanup(f);
     }

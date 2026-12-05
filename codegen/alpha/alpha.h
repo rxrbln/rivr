@@ -250,6 +250,13 @@ void li(Vec<MInst>& out, u32 rd, i64 v);
 
 struct Alpha : Target {
   Alpha();
+  u32 constCost(i64 v) const override {
+    Vec<MInst> t;
+    li(t, 0, v);
+    return t.n;
+  }
+  // 8-bit literals, of the complement through bic, ornot, eqv
+  u32 immCost(::Op op, i64 v) const override { return fitsLit(v) || fitsLit(op == ::Op::Add ? -v : ~v) ? 0 : constCost(v); }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;

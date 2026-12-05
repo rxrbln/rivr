@@ -173,6 +173,9 @@ inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
 
 struct SPARC : Target {
   explicit SPARC(bool v9);
+  u32 constCost(i64 v) const override;
+  u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
+  u32 mulHighCost() const override { return v9 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
   bool v9;
   u32 spillSize(u8 cls) override { return cls == RC_INT && !v9 ? 4 : 8; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;

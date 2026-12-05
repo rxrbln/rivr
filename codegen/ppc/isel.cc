@@ -29,7 +29,8 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
     return;
   }
   li(out, rd, (i32)(v >> 32));
-  out.push(mI(SLDI, rd, rd, 32));
+  if (v >> 32)
+    out.push(mI(SLDI, rd, rd, 32));
   if ((v >> 16) & 0xffff)
     orImm(ORIS, (u32)((v >> 16) & 0xffff));
   if (v & 0xffff)
@@ -898,28 +899,58 @@ struct Sel : ISel {
       else
         rr(SUBF, i, b, a);
       break;
-    case ::Op::Mul: rr(w32 ? MULLW : MULLD, i, a, b); break;
-    case ::Op::DivS: rr(w32 ? DIVW : DIVD, i, a, b); break;
-    case ::Op::DivU: rr(w32 ? DIVWU : DIVDU, i, a, b); break;
-    case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
+    case ::Op::Mul:
+      if (isC(a))
+        std::swap(a, b);
+      if (isC(b) && fits16(b->imm))
+        put(mI(MULLI, v(i), reg(a), b->imm));
+      else
+        rr(w32 || (i->lowBits && i->lowBits <= 32) ? MULLW : MULLD, i, a, b);
+      break;
+    case ::Op::DivS:
+    case ::Op::DivU:
     case ::Op::RemS:
     case ::Op::RemU: {
-      u32 ra = reg(a), rb = reg(b), q = newV(), p = newV();
-      bool s = i->op == ::Op::RemS;
-      put(mR(w32 ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), q, ra, rb));
-      put(mR(w32 ? MULLW : MULLD, p, q, rb));
-      put(mR(SUBF, v(i), p, ra));
+      // 32-bit divides leave the upper half undefined in 64-bit mode: extended
+      // where the users read it
+      bool w = w32 || i->imm == 32, s = i->op == ::Op::DivS || i->op == ::Op::RemS;
+      bool ext = !w32 && w && !(i->lowBits && i->lowBits <= 32);
+      u32 ra = reg(a), rb = reg(b), q = newV(), d = ext ? newV() : v(i);
+      put(mR(w ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), i->op <= ::Op::DivU ? d : q, ra, rb));
+      if (i->op >= ::Op::RemS) {
+        u32 p = newV();
+        put(mR(w ? MULLW : MULLD, p, q, rb));
+        put(mR(SUBF, d, p, ra));
+      }
+      if (ext)
+        put(s ? mI(EXTSW, v(i), d, 0) : mI(CLRLDI, v(i), d, 32));
       break;
     }
+    case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
     case ::Op::And:
       if (isC(a))
         std::swap(a, b);
-      if (isC(b) && fitsU16(b->imm))
+      if (isC(b) && fitsU16(b->imm)) {
         put(mI(ANDI, v(i), reg(a), b->imm));
-      else
-        rr(AND, i, a, b);
+        break;
+      }
+      if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32, n, len)) {
+        if (n + len <= 32)
+          put(mI(RLWINM, v(i), reg(a), (32 - n - len) | (31 - n) << 8));
+        else
+          put(n ? mI(CLRRDI, v(i), reg(a), n) : mI(CLRLDI, v(i), reg(a), 64 - len));
+        break;
+      }
+      rr(AND, i, a, b);
       break;
-    case ::Op::Or: rr(OR, i, a, b); break;
+    case ::Op::Or:
+      if (isC(a))
+        std::swap(a, b);
+      if (isC(b) && fitsU16(b->imm))
+        put(mI(ORI, v(i), reg(a), b->imm));
+      else
+        rr(OR, i, a, b);
+      break;
     case ::Op::Xor: rr(XOR, i, a, b); break;
     case ::Op::Shl:
     case ::Op::ShrL:

@@ -105,7 +105,11 @@ enum Op : u16 {
   SUBW,
   MULW,
   SLLIW,
-  SRLIW,  // RV64 32-bit forms, sign extending
+  SRLIW,
+  DIVW,
+  DIVUW,
+  REMW,
+  REMUW,  // RV64 32-bit forms, sign extending
   // Zbb: rotates (W forms sign extend), and-not, or-not, xnor, byte
   // reversal and narrow extensions
   ROL,
@@ -363,6 +367,12 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs);
 
 struct RISCV : Target {
   RISCV();
+  u32 constCost(i64 v) const override {
+    Vec<MInst> t;
+    li(t, 0, v, ext & EXT_ZBS);
+    return t.n;
+  }
+  u32 immCost(::Op op, i64 v) const override { return fits12(v) ? 0 : constCost(v); }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;

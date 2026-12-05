@@ -164,8 +164,14 @@ bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
   if (isFloatTy(ty))
     return false;
   bool cmp = op == Op::Eq || op == Op::Ne || op == Op::LtS || op == Op::LeS || op == Op::LtU || op == Op::LeU;
-  u32 n = cmp && cmpBits == 32 ? 32 : intBits(ty, wordBits);
-  return n < 64 ? foldN(op, a, b, n, r) : fold64(op, a, b, r);
+  bool div = op >= Op::DivS && op <= Op::RemU;
+  u32 n = (cmp || div) && cmpBits == 32 ? 32 : intBits(ty, wordBits);
+  if (!(n < 64 ? foldN(op, a, b, n, r) : fold64(op, a, b, r)))
+    return false;
+  // an unsigned 32-bit division's result is zero extended
+  if (div && cmpBits == 32 && (op == Op::DivU || op == Op::RemU))
+    r = extConst(r, 32, false);
+  return true;
 }
 
 bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, i64& r) {

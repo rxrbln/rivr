@@ -530,6 +530,25 @@ Working end to end on all targets:
   extended values is that of `i32`, unsigned order that of `u32`, either
   for zero extended ones), so the extensions only the compares needed go.
   RISC-V compares words; its `addw` results are sign extended already.
+- 32-bit divisions (`-O1`, last; `FT_DIV32`: x86-64 `divl`/`idivl`,
+  AArch64 `udiv`/`sdiv` on `w` registers, RISC-V `divw`/`divuw`/`remw`/
+  `remuw`, 64-bit PowerPC `divw`/`divwu`, MIPS n64 `div`/`divu`): a
+  division or remainder by a variable of two values extended from 32 bits
+  (signed of sign extended ones, unsigned of zero extended ones, a signed
+  one of zero extended values unsigned) divides their low 32 bits (`imm`
+  32, the result extended by its signedness), so the operands'
+  extensions go and the 32-bit divide runs (POWER8 15 cycles instead of
+  23, the R10000 35 instead of 67, by the CPU models). Where the
+  instruction's own extension differs and the users read more than the
+  low half, the backend extends the result: x86-64 and AArch64 zero
+  extend (`movslq`/`sxtw` for signed ones), RISC-V sign extends (a zero
+  extension for unsigned ones), PowerPC leaves the upper half undefined
+  (`extsw`/`clrldi`); MIPS n64 needs sign extended operands (`sll x, 0`
+  unless known). Constant divisors are the generic expansion's
+  multiplications (below). `i32::MIN / -1` behaves as on the 32-bit
+  targets (x86 traps, as `i64::MIN / -1` already does). Constant folding
+  takes the width into account; a division by 1 of `imm` 32 is not its
+  operand.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
   product of an induction variable stepped by one and a loop invariant
@@ -1231,7 +1250,23 @@ Working end to end on all targets:
   word, the precision of a dividend with known zero high bits, `n >= d`
   for d above 2^63; figure 5.2 signed, its signed product high as `MulHU`
   minus m where n is negative; by -1 a negation; nonnegative dividends
-  divide unsigned), also on targets that divide (by cost, below); other division and
+  divide unsigned), also on targets that divide (by cost, below). A
+  dividend of at most half a word (`u32` and narrower: its known zero high
+  bits, a zero extension, an unsigned load or argument; signed: a sign
+  extension or signed load) takes the multiplier of its own width p
+  (CHOOSE_MULTIPLIER for N = p, Hacker's Delight 10-8 and 10-9), as clang
+  and GCC: m * n fits the word, so q = m * n >> (p + sh) in the product's
+  low word. With a high-word multiply instruction (`TargetCost::mulHighCost`
+  1) m shifted into the word's top makes it one `MulHU` per use, its
+  constant loop invariant and cheaper than a word multiplier (trailing
+  zeros: `u32 / 10` is `umulh` by `0x19999999a0000000`, three `mov`s
+  instead of four on AArch64); SPARC V9, whose `MulHU` is four `mulx`, takes
+  `mulx` and a shift. A p + 1 bit m of an odd divisor with 2p = W there
+  uses figure 4.2's correction on the low product. Signed dividends of s
+  bits multiply by the s-bit m and shift arithmetically: (m * n >> (s +
+  sh)) - (n >> 63), no `MulHU` correction. `tests/divmagic.rv` checks every
+  divisor class (33-bit multipliers, even divisors, near 2^31 and 2^32,
+  negative, 16- and 8-bit dividends) against division at run time; other division and
   remainder call `__divdi3`, `__udivsi3` and so on. These
   helpers are rivr code (`comp/prelude.cc`), compiled in only when needed,
   as local symbols. Without multiplication, and for 32-bit words, they
@@ -1276,9 +1311,31 @@ Working end to end on all targets:
   returns). An operation whose only user is a 32-bit extension is emitted
   in the ISA's 32-bit form when that form performs the extension: x86-64
   and AArch64 W registers zero extend, RISC-V `addw`/`subw`/`mulw`/`slliw`
-  sign extend. 8- and 16-bit ALU forms would not save instructions: x86's
-  keep the upper bits (and stall on partial registers), and the other ISAs
-  have none.
+  sign extend (also the 32-bit divisions, above). 8- and 16-bit ALU forms
+  would not save instructions: x86's keep the upper bits (and stall on
+  partial registers), and the other ISAs have none. Products whose users
+  read only the low 32 bits use the faster 32-bit multiplies (AArch64
+  `mul`/`madd`/`msub` on `w` registers, 64-bit PowerPC `mullw`; RISC-V's
+  `mulw` above); PowerPC multiplies by 16-bit constants with `mulli`.
+  Arguments that the calling convention extends by type (PowerPC, and
+  narrower than 32 bits RISC-V and MIPS n64) are known zero or sign
+  extended from their width, unsigned ones too.
+- Constants by demanded bits (`-O1`, after the generic expansion; LLVM's
+  `TargetLowering::ShrinkDemandedConstant` and the RISC-V and AArch64
+  `targetShrinkDemandedConstant`): the constant of an `&`, `|`, `^` or `+`
+  of whose bits only the low b matter (the users' demanded bits; for a
+  mask also the other operand's known zero high bits) becomes the one of
+  lowest immediate cost (`TargetCost::immCost`: 0 where the instruction
+  takes it as an immediate, else the target's constant materialization)
+  among those with the same low b bits, zero, one or sign filled above:
+  `u32 & 0xffff0000` is `lui` and `and` on RISC-V and MIPS (one instead of
+  three), `andq $-65536` on x86-64, while MIPS keeps `andi 0x80` of a byte
+  (unsigned immediates). x86-64 32-bit forms take a constant's low 32
+  bits as their immediate (`andl $0xffff0000`). 64-bit PowerPC selects
+  masks of contiguous ones as one rotate and mask (`rlwinm` within the
+  low word, `rldicl`/`rldicr` from either end), `ori` for 16-bit
+  constants, and builds a 32-bit constant with bit 31 set without the
+  shift of a zero upper half (`li 0`, `oris`, `ori`).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)

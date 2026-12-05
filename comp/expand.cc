@@ -9,6 +9,20 @@
 // runtime helpers of the builtin soft prelude (libgcc names).
 #include "simplify.h"
 
+static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
+
+// the bits of x as an unsigned value: its known zero high bits
+static u32 unsignedBits(Inst* x, u32 W) {
+  u32 b = x->zeroAbove ? x->zeroAbove : W;
+  if (x->op == Op::ZExt && x->imm < b)
+    b = (u32)x->imm;
+  if ((x->op == Op::Load || x->op == Op::Arg) && !x->sign && x->size && x->size * 8u < b)
+    b = x->size * 8u;
+  if (x->op == Op::Const)
+    b = 64 - (u32)__builtin_clzll(((u64)x->imm & lowMask(W)) | 1);
+  return b;
+}
+
 namespace {
 
 struct Expander {
@@ -439,22 +453,22 @@ struct Expander {
     r = w(Op::ShrL, r, s);
     return w(Op::Xor, r, w(Op::And, w(Op::Xor, r, n), z));
   }
-  // a value of W + 1 bits: top is bit W
+  // a value of N + 1 bits: top is bit N
   struct Wide {
     bool top;
     u64 lo;
   };
-  // floor((hi * 2^W + lo) / d), the quotient at most W + 1 bits
-  Wide divWide(u64 hi, u64 lo, u64 d) {
+  // floor((hi * 2^N + lo) / d) for d < 2^N, the quotient at most N + 1 bits
+  static Wide divWide(u64 hi, u64 lo, u64 d, u32 N) {
     u64 r = 0, q = 0;
     bool top = false;
-    for (u32 j = 2 * W; j-- > 0;) {
-      bool carry = r >> (W - 1) & 1;
-      r = ((r << 1) | (j >= W ? hi >> (j - W) & 1 : lo >> j & 1)) & mask(W);
-      top = top || (q >> (W - 1) & 1);
-      q = q << 1 & mask(W);
+    for (u32 j = 2 * N; j-- > 0;) {
+      bool carry = r >> (N - 1) & 1;
+      r = ((r << 1) | (j >= N ? hi >> (j - N) & 1 : lo >> j & 1)) & mask(N);
+      top = top || (q >> (N - 1) & 1);
+      q = q << 1 & mask(N);
       if (carry || r >= d) {
-        r = (r - d) & mask(W);
+        r = (r - d) & mask(N);
         q |= 1;
       }
     }
@@ -466,50 +480,88 @@ struct Expander {
       l++;
     return l;
   }
-  Wide half(Wide v) const { return Wide{false, v.lo >> 1 | (u64)v.top << (W - 1)}; }
-  // CHOOSE_MULTIPLIER (figure 6.2) for 1 < d < 2^W, d <= 2^prec: the
-  // multiplier m of W + 1 bits and the shift sh, n / d = m * n >> (W + sh)
+  static Wide half(Wide v, u32 N) { return Wide{false, v.lo >> 1 | (u64)v.top << (N - 1)}; }
+  // CHOOSE_MULTIPLIER (figure 6.2) for N-bit words, 1 < d < 2^N, d <= 2^prec:
+  // the multiplier m of N + 1 bits and the shift sh, n / d = m * n >> (N + sh)
   // for every n < 2^prec
-  Wide chooseMultiplier(u64 d, u32 prec, u32& sh) {
-    u32 l = ceilLog2(d), x = W + l - prec;
+  static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh) {
+    u32 l = ceilLog2(d), x = N + l - prec;
     sh = l;
-    Wide lo = divWide(1ull << l, 0, d);
-    Wide hi = divWide((1ull << l) + (x >= W ? 1ull << (x - W) : 0), x >= W ? 0 : 1ull << x, d);
-    while (sh > 0 && half(lo).lo < half(hi).lo) {
-      lo = half(lo);
-      hi = half(hi);
+    Wide lo = divWide(1ull << l, 0, d, N);
+    Wide hi = divWide((1ull << l) + (x >= N ? 1ull << (x - N) : 0), x >= N ? 0 : 1ull << x, d, N);
+    while (sh > 0 && half(lo, N).lo < half(hi, N).lo) {
+      lo = half(lo, N);
+      hi = half(hi, N);
       sh--;
     }
     return hi;
   }
-  // n / d by figure 4.2 for a dividend below 2^prec (its known zero high
-  // bits); even divisors whose multiplier exceeds W bits shift n first
+  // the bits of x as an unsigned value, and as a signed one (|x| <= 2^(b - 1))
+  u32 unsignedBits(Inst* x) const { return ::unsignedBits(x, W); }
+  u32 signedBits(Inst* x) const {
+    u32 b = unsignedBits(x);
+    b = b < W ? b + 1 : W;
+    if (x->op == Op::SExt && x->imm < b)
+      b = (u32)x->imm;
+    if ((x->op == Op::Load || x->op == Op::Arg) && x->sign && x->size && x->size * 8u < b)
+      b = x->size * 8u;
+    return b;
+  }
+  // n / d by figure 4.2 for a dividend of p bits (its known zero high bits),
+  // even divisors whose multiplier exceeds the precision shifting n first.
+  // With 2p <= W the multiplier m has p (+ 1) bits (Hacker's Delight 10-8):
+  // m * n >> (p + sh), as MulHU of m shifted to the word's top, or the low
+  // product and a shift where MulHU is a sequence; else MulHU by W bits
   Inst* divUnsigned(Inst* n, u64 d) {
-    if (ceilLog2(d) >= W)
+    u32 p = unsignedBits(n), sh, pre = 0;
+    // n < 2^p <= 2d: the quotient is 0 or 1
+    if (ceilLog2(d) >= p)
       return w(Op::LeU, k((i64)d), n);
-    u32 prec = n->zeroAbove && n->zeroAbove > ceilLog2(d) ? n->zeroAbove : W, sh, pre = 0;
-    Wide m = chooseMultiplier(d, prec, sh);
+    u32 N = 2 * p <= W ? p : W;
+    Wide m = chooseMultiplier(d, N, p, sh);
     if (m.top && !(d & 1)) {
       pre = (u32)__builtin_ctzll(d);
-      m = chooseMultiplier(d >> pre, prec - pre, sh);
+      m = chooseMultiplier(d >> pre, N, p - pre, sh);
+    }
+    Inst* x = pre ? w(Op::ShrL, n, k(pre)) : n;
+    if (N < W) {
+      // with a high-word multiply instruction, m shifted into place gives
+      // q in one instruction per use (the constant is loop invariant)
+      u64 mm = m.lo | (u64)m.top << N;
+      if ((!M.cost || M.cost->mulHighCost() <= 1) && (!m.top || sh))
+        return w(Op::MulHU, x, k((i64)(mm << (W - N - sh))));
+      if (!m.top || 2 * p < W)
+        return w(Op::ShrL, w(Op::Mul, x, k((i64)mm)), k(N + sh));
+      // m of N + 1 bits and 2N = W: figure 4.2's correction
+      Inst* t = w(Op::ShrL, w(Op::Mul, n, k((i64)m.lo)), k(N));
+      Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
+      return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
     }
     if (!m.top) {
-      Inst* t = w(Op::MulHU, pre ? w(Op::ShrL, n, k(pre)) : n, k((i64)m.lo));
+      Inst* t = w(Op::MulHU, x, k((i64)m.lo));
       return sh ? w(Op::ShrL, t, k(sh)) : t;
     }
     Inst* t = w(Op::MulHU, n, k((i64)m.lo));
     Inst* s = w(Op::Add, t, w(Op::ShrL, w(Op::Sub, n, t), k(1)));
     return sh > 1 ? w(Op::ShrL, s, k(sh - 1)) : s;
   }
-  // n / d by figure 5.2: floor(m * n / 2^W) as MULUH(m, n) minus m where n
-  // is negative (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
+  // n / d by figure 5.2. A dividend of s bits with 2s <= W: the s-bit m and
+  // the product's low word, m * n >> (s + sh) plus 1 where n is negative;
+  // else floor(m * n / 2^W) as MULUH(m, n) minus m where n is negative
+  // (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
   Inst* divSigned(Inst* n, i64 d) {
     u64 ad = d < 0 ? (u64)-d & mask(W) : (u64)d;
-    u32 sh;
-    Wide m = chooseMultiplier(ad, W - 1, sh);
-    Inst *neg = w(Op::ShrA, n, k(W - 1)), *mk = k((i64)m.lo);
-    Inst* hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
-    Inst* q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
+    u32 s = signedBits(n), sh;
+    Inst *neg = w(Op::ShrA, n, k(W - 1)), *q;
+    Wide m;
+    if (2 * s <= W && ceilLog2(ad) < s && !(m = chooseMultiplier(ad, s, s - 1, sh)).top) {
+      q = w(Op::Sub, w(Op::ShrA, w(Op::Mul, n, k((i64)m.lo)), k(s + sh)), neg);
+    } else {
+      m = chooseMultiplier(ad, W, W - 1, sh);
+      Inst* mk = k((i64)m.lo);
+      Inst* hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
+      q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
+    }
     return d < 0 ? w(Op::Neg, q) : q;
   }
 
@@ -715,4 +767,54 @@ void expand(IRModule& m, IRFunc* f) {
   lowerSwitches(m, f);
   Expander e(m, f);
   e.run();
+}
+
+// The constant of x & c, x | c, x ^ c and x + c, of whose bits only those
+// below b matter (the users' demanded bits; of a mask also x's known zero
+// high bits), becomes the one of the target's lowest immediate cost among
+// those with the same low b bits: zero, one or sign filled above (LLVM's
+// TargetLowering::ShrinkDemandedConstant and targetShrinkDemandedConstant).
+void shrinkConstants(IRModule& m, IRFunc* f) {
+  u32 W = m.wordBits;
+  auto cost = [&](Op op, u64 v) { return m.cost ? m.cost->immCost(op, canonW((i64)v, W)) : 1; };
+  for (Block* bb : f->blocks)
+    for (u32 j = 0; j < bb->insts.n; j++) {
+      Inst* i = bb->insts[j];
+      bool andOp = i->op == Op::And;
+      if (i->dead || i->ty != IT_W || !(andOp || i->op == Op::Or || i->op == Op::Xor || i->op == Op::Add))
+        continue;
+      Inst *x = i->args[0], *c = i->args[1];
+      if (c->op != Op::Const || x->op == Op::Const)
+        continue;
+      // the bits that matter: those users read, of a mask those x may have set
+      u32 b = i->lowBits ? i->lowBits : W;
+      if (andOp && unsignedBits(x, W) < b)
+        b = unsignedBits(x, W);
+      if (b >= W)
+        continue;
+      u64 care = lowMask(b), v = (u64)c->imm & lowMask(W), best = v;
+      u64 cand[3] = {v & care, (v | ~care) & lowMask(W), (u64)extConst((i64)v, b, true) & lowMask(W)};
+      for (u64 k : cand)
+        if (cost(i->op, k) < cost(i->op, best))
+          best = k;
+      // all bits that matter kept, or none changed
+      if ((andOp && (best | ~care) == ~0ull) || (!andOp && !(best & care))) {
+        replaceAllUses(i, x);
+        continue;
+      }
+      if (best == v)
+        continue;
+      Inst* k = m.A.make<Inst>();
+      k->op = Op::Const;
+      k->imm = canonW((i64)best, W);
+      k->id = f->nextId++;
+      k->bb = bb;
+      k->loc = i->loc;
+      bb->insts.insert(j++, k);
+      removeUser(c, i);
+      i->args[1] = k;
+      k->users.push(i);
+      irEpoch++;
+    }
+  irCleanup(f);
 }

@@ -74,6 +74,7 @@ static const char* names[] = {
     "mtvsrd",
     "mfvsrd",
     "mullw",
+    "mulli",
     "divw",
     "divwu",
     "mulhwu",
@@ -85,6 +86,8 @@ static const char* names[] = {
     "srwi",
     "srawi",
     "clrlwi",
+    "rlwinm",
+    "clrrdi",
     "cmpw",
     "cmplw",
     "cmpwi",
@@ -191,7 +194,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfMachine = w32 ? 20 : 21;  // EM_PPC, EM_PPC64
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
-  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
+  features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
              FT_FDIV | FT_INDEXED | FT_CLOOP;
   // counted loops in ctr, bdnz decrements before its test (ctr 0 counts
   // 2^64, 32-bit: 2^32); calls, system calls and bctr of jump tables change it
@@ -324,6 +327,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case LIS:
   case CLRLDI:
   case CLRLWI:
+  case RLWINM:
+  case CLRRDI:
   case P_MV:
   case P_LA:
   case P_LAF:
@@ -381,6 +386,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_SHIFT;
     break;
   case MULLW:
+  case MULLI:
   case MULHWU: s.cls = OC_MUL; break;
   case MULLD:
   case MULHDU: s.cls = OC_MUL64; break;
@@ -881,6 +887,7 @@ struct PpcEmitter : Emitter {
     case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1); break;
     case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
     case MULLW: b32(xform(d, a, b, 235)); break;
+    case MULLI: b32(dform(7, d, a, m.imm)); break;
     case DIVW: b32(xform(d, a, b, 491)); break;
     case DIVWU: b32(xform(d, a, b, 459)); break;
     case MULHWU: b32(xform(d, a, b, 11)); break;
@@ -892,6 +899,8 @@ struct PpcEmitter : Emitter {
     case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31)); break;
     case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824)); break;
     case CLRLWI: b32(rlwinm(a, d, 0, (u32)m.imm, 31)); break;
+    case RLWINM: b32(rlwinm(a, d, 0, (u32)m.imm & 31, (u32)(m.imm >> 8) & 31)); break;
+    case CLRRDI: b32(rld(1, a, d, 0, 63 - (u32)m.imm)); break;
     case ROTLW: b32(23u << 26 | a << 21 | d << 16 | b << 11 | 31u << 1); break;
     case ROTLD: b32(30u << 26 | a << 21 | d << 16 | b << 11 | 8u << 1); break;
     case ROTLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31)); break;

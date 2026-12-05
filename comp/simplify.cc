@@ -52,9 +52,10 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
     else if (isK(a, 1))
       v = b;
     break;
+  // (not of 32-bit divisions: their operands may not be extended)
   case Op::DivS:
   case Op::DivU:
-    if (isK(b, 1))
+    if (isK(b, 1) && !imm)
       v = a;
     break;
   case Op::And:

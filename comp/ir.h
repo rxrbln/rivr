@@ -18,7 +18,7 @@ enum class Op : u8 {
   DivS,
   DivU,
   RemS,
-  RemU,
+  RemU,  // imm 32: of the operands' low 32 bits, extended by sign or zero (FT_DIV32)
   And,
   Or,
   Xor,
@@ -382,10 +382,11 @@ enum Feature : u32 {
   FT_CLOOP = 1u << 15,      // a loop count register (CountSet, CountBr)
   FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
   FT_CLZ = 1u << 17,        // leading zero counts (Clz)
-  FT_ALL = (1u << 18) - 1,
+  FT_DIV32 = 1u << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
+  FT_ALL = (1u << 19) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 18,
+  FT_FDIV = 1u << 19,
 };
 const char* featureName(u32 bit);
 
@@ -438,6 +439,16 @@ struct VecUnit {
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
 };
 
+// costs of a target's instructions that the generic passes weigh (codegen's
+// Target implements them): the instructions that put constant v into a
+// register, those for v as the second operand of op (Add, And, Or, Xor; 0
+// for an immediate), and those of a word MulHU
+struct TargetCost {
+  virtual u32 constCost(i64 v) const { return 1; }
+  virtual u32 immCost(Op op, i64 v) const { return constCost(v); }
+  virtual u32 mulHighCost() const { return 1; }
+};
+
 enum AbiExt : u8 { ABI_EXT_TYPE,
                    ABI_EXT_NONE,
                    ABI_EXT_SEXT32 };
@@ -462,6 +473,8 @@ struct IRModule {
   u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0;
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
+  // the target's costs, null: TargetCost's defaults
+  const TargetCost* cost = nullptr;
   bool ownHelpers = false;  // the target's runtime helpers (Target::helpers) replace the generic ones
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
@@ -556,6 +569,9 @@ void expand(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
+// constants of masks and sums replaced by cheaper ones with the bits that
+// matter (-O1: the users' demanded bits, a mask's operand's known zeros)
+void shrinkConstants(IRModule& m, IRFunc* f);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1)
 void colorSlots(IRFunc* f);
 // a Bswap the target performs within a load or within its stores

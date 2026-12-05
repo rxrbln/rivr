@@ -113,6 +113,7 @@ const char* featureName(u32 bit) {
   case FT_CLOOP: return "cloop";
   case FT_PREFETCH: return "prefetch";
   case FT_CLZ: return "clz";
+  case FT_DIV32: return "div32";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }

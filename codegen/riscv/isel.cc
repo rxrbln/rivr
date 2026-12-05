@@ -568,6 +568,10 @@ struct Sel : ISel {
     case MUL: m.op = MULW; return true;
     case ADDI: m.op = ADDIW; return true;
     case SLLI: m.op = SLLIW; return true;
+    case DIVW:
+    case DIVUW:
+    case REMW:
+    case REMUW: return true;
     case P_MV: return !last;
     default: return false;
     }
@@ -956,9 +960,17 @@ struct Sel : ISel {
     case ::Op::DivU:
     case ::Op::RemS:
     case ::Op::RemU: {
-      static const u16 ops[] = {MUL, DIV, DIVU, REM, REMU};
-      u32 ra = reg(a), rb = reg(b);
-      put(mR(ops[(int)i->op - (int)::Op::Mul], v(i), ra, rb));
+      static const u16 ops[] = {MUL, DIV, DIVU, REM, REMU}, ops32[] = {MULW, DIVW, DIVUW, REMW, REMUW};
+      u32 ra = reg(a), rb = reg(b), k = (u32)i->op - (u32)::Op::Mul;
+      bool w = i->op != ::Op::Mul && i->imm == 32;
+      // the W forms sign extend: an unsigned result read in full is zero extended
+      if (w && (i->op == ::Op::DivU || i->op == ::Op::RemU) && !(i->lowBits && i->lowBits <= 32)) {
+        u32 t = newV();
+        put(mR(ops32[k], t, ra, rb));
+        zext32(v(i), t);
+      } else {
+        put(mR(w ? ops32[k] : ops[k], v(i), ra, rb));
+      }
       break;
     }
     case ::Op::MulHU: {

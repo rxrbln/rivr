@@ -5,6 +5,21 @@
 #include "codegen/isel.h"
 
 namespace sparc {
+// the instructions of Sel::li for v
+static u32 liCost(i64 v, bool v9) {
+  if (fits13(v))
+    return 1;
+  if (!v9)
+    v = (i64)(u32)v;
+  if (v >= 0 && v <= 0xffffffffll)
+    return 1 + ((v & 0x3ff) != 0);
+  if (v >= INT32_MIN && v < 0)
+    return 2;
+  u32 lo = (u32)v;
+  return liCost(v >> 32, v9) + 1 + (!lo ? 0 : lo < 4096 ? 1
+                                                        : liCost(lo, v9) + 1);
+}
+u32 SPARC::constCost(i64 v) const { return liCost(v, v9); }
 
 struct Sel : ISel {
   bool v9;

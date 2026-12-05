@@ -90,6 +90,7 @@ enum Op : u16 {
   MFVSRD,  // bit moves between register files (POWER8)
   // 32-bit words (classic 32-bit PowerPC)
   MULLW,
+  MULLI,  // d, a, imm: the low product with a 16-bit immediate (also 64-bit)
   DIVW,
   DIVWU,
   MULHWU,
@@ -101,6 +102,8 @@ enum Op : u16 {
   SRWI,
   SRAWI,
   CLRLWI,  // d, a, imm
+  RLWINM,  // d, a, imm = mb | me << 8: a & the mask of bits mb to me (rotate 0)
+  CLRRDI,  // d, a, imm: a with its low imm bits cleared (rldicr)
   CMPW,
   CMPLW,
   CMPWI,
@@ -253,6 +256,16 @@ inline MInst mP(u16 op) {
 }
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
+// c a run of ones (c >> n has len trailing ones and nothing above) that one
+// rotate and mask selects: rlwinm within the low word, rldicl or rldicr
+// from either end of a doubleword
+inline bool maskRun(u64 c, bool w32, u32& n, u32& len) {
+  if (w32)
+    c &= 0xffffffffull;
+  n = c ? (u32)__builtin_ctzll(c) : 0;
+  len = (u32)__builtin_popcountll(c);
+  return c && ((c >> n) & ((c >> n) + 1)) == 0 && (n + len <= 32 || !n || n + len == 64);
+}
 
 // optional ISA extensions (Target::ext); the 64-bit baseline is 64-bit
 // PowerPC of ISA 2.01 (POWER4) without its optional fsqrt
@@ -268,6 +281,16 @@ enum Ext : u32 {
 struct PPC : Target {
   PPC(bool bigEndian, bool word32);
   bool w32;  // classic 32-bit PowerPC with the SysV ABI
+  u32 constCost(i64 v) const override {
+    Vec<MInst> t;
+    li(t, 0, v);
+    return t.n;
+  }
+  u32 immCost(::Op op, i64 v) const override {
+    u32 n, len;
+    bool imm = op == ::Op::Add ? v >= -32768 && v <= 32767 : (v >= 0 && v <= 0xffff && op != ::Op::Xor) || (op == ::Op::And && maskRun((u64)v, w32, n, len));
+    return imm ? 0 : constCost(v);
+  }
   u32 spillSize(u8 cls) override { return cls == RC_INT && w32 ? 4 : 8; }
   void finalize32(MFunc& f);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;

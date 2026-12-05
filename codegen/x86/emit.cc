@@ -258,7 +258,7 @@ X86::X86(bool i386) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_FDIV | FT_INDEXED;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
@@ -1396,11 +1396,12 @@ struct X64Emitter : Emitter {
     case MOVZX16R: rr(0, false, {0x0F, 0xB7}, r0, r1); break;
     case MOV32R: rr(0, false, {0x8B}, r0, r1); break;
     case CQO:
-      b8(0x48);
+      if (!m.aux)
+        b8(0x48);
       b8(0x99);
       break;
-    case IDIV: rr(0, true, {0xF7}, 7, r0); break;
-    case DIV: rr(0, true, {0xF7}, 6, r0); break;
+    case IDIV: rr(0, !m.aux, {0xF7}, 7, r0); break;
+    case DIV: rr(0, !m.aux, {0xF7}, 6, r0); break;
     case MULW: rr(0, true, {0xF7}, 4, r0); break;
     case MOVRI: movImm(r0, m.imm); break;
     case LD8U: rm(0, false, {0x0F, 0xB6}, r0, r1, m.imm); break;

@@ -130,7 +130,7 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   abiExt = n64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs,
   // madd.d does not round once on the R5000
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)FT_SELECT : 0u);
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32) : 0u);
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
   pageSize = 0x10000;
@@ -303,7 +303,7 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   case MULT:
   case MULTU: s.cls = w64 ? OC_MUL64 : OC_MUL; break;
   case DIV:
-  case DIVU: s.cls = w64 ? OC_DIV64 : OC_DIV; break;
+  case DIVU: s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV; break;
   case LB:
   case LBU: mem(OC_LOAD, false, 1); break;
   case LH:
@@ -731,7 +731,7 @@ struct MipsEmitter : Emitter {
     case MULT:
     case MULTU:
     case DIV:
-    case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 ? 4 : 0))); break;
+    case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 && !m.aux ? 4 : 0))); break;
     case MFHI: b32(rtype(0, 0, d, 0, 0x10)); break;
     case MFLO: b32(rtype(0, 0, d, 0, 0x12)); break;
     case LB: mem(32, d, a, im); break;

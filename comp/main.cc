@@ -62,7 +62,7 @@ static void usage() {
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, vec, select, fsqrt, fma, fminmax, fmove, cmp32,\n"
-          "                indexed, cloop, prefetch, clz, all), to test the fallbacks\n"
+          "                indexed, cloop, prefetch, clz, div32, all), to test the fallbacks\n"
           "  --free-at-exit  free the syntax tree, IR and code before exiting (for leak\n"
           "                checkers like valgrind; otherwise the exit frees them)\n"
           "  -Wall         enable all warnings\n"

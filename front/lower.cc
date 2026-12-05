@@ -1902,9 +1902,11 @@ struct Lower {
       }
       Inst* a = pargs[q++];
       // conventions that extend narrow arguments deliver signed ones sign
-      // extended from their width
-      if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && v->ty->sign && v->ty->bits <= 32 && a->ty == IT_W) {
-        a->sign = true;
+      // extended from their width, unsigned ones zero extended (RV64: but
+      // 32-bit ones sign extended)
+      bool ext = v->ty->sign || M.abiExt == ABI_EXT_TYPE || v->ty->bits < 32;
+      if (M.abiExt != ABI_EXT_NONE && v->ty->isInt() && ext && v->ty->bits <= 32 && a->ty == IT_W) {
+        a->sign = v->ty->sign;
         a->size = (u8)(v->ty->bits / 8);
       }
       if (a->ty != ity(v->ty))

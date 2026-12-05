@@ -228,6 +228,15 @@ struct Sel : ISel {
       put(mov(dst, reg(a)));
   }
 
+  // only the low 32 bits of i are read: W forms of multiplications (faster)
+  static bool low32(Inst* i) { return i->lowBits && i->lowBits <= 32; }
+  // a signed 32-bit division's W form result (zero extended) sign extended
+  // where its users read more than the low half
+  void sext32(Inst* i) {
+    if (i->imm == 32 && (i->op == ::Op::DivS || i->op == ::Op::RemS) && !(i->lowBits && i->lowBits <= 32))
+      put(mI(SBFM, v(i), v(i), 31 << 8));
+  }
+
   // W register forms clear the upper half
   ::Op ext32() override { return ::Op::ZExt; }
   bool w32(MInst& m, bool last) override {
@@ -243,6 +252,16 @@ struct Sel : ISel {
     case SUBI:
     case MADD:
     case MSUB:
+    case SDIV:
+    case UDIV:
+      m.aux = 1;
+      return true;
+    // an element of at most 32 bits (N 0): the low half's pattern
+    case ANDI:
+    case ORRI:
+    case EORI:
+      if (m.imm >> 12 & 1)
+        return false;
       m.aux = 1;
       return true;
     case UBFM: {
@@ -304,6 +323,7 @@ struct Sel : ISel {
       u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
       MInst x = mR(sub ? MSUB : MADD, v(d), rn, rm);
       x.nu = 3;
+      x.aux = low32(d);
       x.r[3] = ro;
       put(x);
       return;
@@ -1003,8 +1023,27 @@ struct Sel : ISel {
                                       : i->op == ::Op::And    ? AND
                                       : i->op == ::Op::Or     ? ORR
                                                               : EOR;
+      // a logical immediate, of the 32-bit form (zero extending) where the
+      // low half is read or the value fits it
+      if (op == AND || op == ORR || op == EOR) {
+        if (isC(a))
+          std::swap(a, b);
+        i32 e = isC(b) ? logImm((u64)b->imm, false) : -1;
+        bool w = e < 0 && isC(b) && (low32(i) || (i->zeroAbove && i->zeroAbove <= 32));
+        if (w)
+          e = logImm((u64)b->imm, true);
+        if (e >= 0) {
+          MInst m = mI((u16)(ANDI + (op - AND)), v(i), reg(a), e);
+          m.aux = w;
+          put(m);
+          break;
+        }
+      }
       u32 ra = reg(a), rb = reg(b);
-      put(mR(op, v(i), ra, rb));
+      MInst m = mR(op, v(i), ra, rb);
+      m.aux = (i->imm == 32 && (i->op == ::Op::DivS || i->op == ::Op::DivU)) || (i->op == ::Op::Mul && low32(i));
+      put(m);
+      sext32(i);
       break;
     }
     case ::Op::MulHU: {
@@ -1015,11 +1054,15 @@ struct Sel : ISel {
     case ::Op::RemS:
     case ::Op::RemU: {
       u32 ra = reg(a), rb = reg(b), q = newV();
-      put(mR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb));
+      MInst d = mR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb);
+      d.aux = i->imm == 32;
+      put(d);
       MInst x = mR(MSUB, v(i), q, rb);
       x.nu = 3;
       x.r[3] = ra;
+      x.aux = d.aux;
       put(x);
+      sext32(i);
       break;
     }
     case ::Op::Shl:

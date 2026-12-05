@@ -42,6 +42,10 @@ enum Op : u16 {
   // rd, rn, imm (31 is SP)
   ADDI,
   SUBI,
+  // rd, rn, imm = N:immr:imms of a logical immediate (logImm)
+  ANDI,
+  ORRI,
+  EORI,
   // rd, rn, imm = immr | imms << 8
   UBFM,
   SBFM,
@@ -295,9 +299,52 @@ void liGen(u64 v, F cb) {
 }
 
 void li(Vec<MInst>& out, u32 rd, i64 v);
+// the N:immr:imms encoding of v as a logical immediate of the 64-bit form
+// (w32: of the 32-bit form, from v's low half), -1 if it has none: a
+// rotated run of ones in an element of 2 to 64 bits, repeated (LLVM's
+// AArch64_AM::processLogicalImmediate)
+inline i32 logImm(u64 v, bool w32) {
+  if (w32)
+    v = (v & 0xffffffffull) | v << 32;
+  if (!v || v == ~0ull)
+    return -1;
+  u32 size = 64;
+  while (size > 2) {
+    u32 h = size / 2;
+    u64 m = (1ull << h) - 1;
+    if ((v & m) != (v >> h & m))
+      break;
+    size = h;
+  }
+  u64 mask = size == 64 ? ~0ull : (1ull << size) - 1;
+  v &= mask;
+  auto shifted = [](u64 x) { return x && !(((x | (x - 1)) + 1) & (x | (x - 1))); };
+  u32 rot, ones = (u32)__builtin_popcountll(v);
+  if (shifted(v)) {
+    rot = (u32)__builtin_ctzll(v);
+  } else {
+    // the ones wrap around: the zeros are the run
+    if (!shifted(~v & mask))
+      return -1;
+    rot = (u32)__builtin_ctzll(~v & mask) + size - ones;
+  }
+  u32 immr = (size - rot) & (size - 1);
+  u32 imms = ((~(size - 1) << 1) | (ones - 1)) & 0x3f;
+  u32 n = size == 64;
+  return (i32)(n << 12 | immr << 6 | imms);
+}
 
 struct ARM : Target {
   ARM();
+  u32 constCost(i64 v) const override {
+    Vec<MInst> t;
+    li(t, 0, v);
+    return t.n;
+  }
+  u32 immCost(::Op op, i64 v) const override {
+    bool imm = op == ::Op::Add ? v > -4096 && v < 4096 : logImm((u64)v, false) >= 0;
+    return imm ? 0 : constCost(v);
+  }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;

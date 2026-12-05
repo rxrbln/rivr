@@ -180,7 +180,17 @@ struct Sel : ISel {
   // HI and LO of the block's last multiply or divide hold op of a, b (lo:
   // the low product, mult's and multu's alike) unless something since
   // changed a or b or called: a quotient and remainder share one div
-  bool hiloOf(u16 op, u32 a, u32 b, bool lo) {
+  // x's register sign extended from 32 bits
+  u32 sext32(Inst* x) {
+    u32 r = reg(x);
+    bool load = (x->op == ::Op::Load || x->op == ::Op::Arg) && x->size && x->size * 8u <= (x->sign ? 32u : 31u);
+    if ((x->op == ::Op::SExt && x->imm <= 32) || load)
+      return r;
+    u32 t = newV();
+    put(mI(SLL32, t, r, 0));
+    return t;
+  }
+  bool hiloOf(u16 op, u32 a, u32 b, bool lo, bool w) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       const MInst& m = cb->insts[k];
       if (m.flags & MF_DBG)
@@ -188,7 +198,7 @@ struct Sel : ISel {
       if (m.op >= MULT && m.op <= DIVU) {
         bool mul = op <= MULTU && m.op <= MULTU;
         bool same = (m.r[2] == a && m.r[3] == b) || (mul && m.r[2] == b && m.r[3] == a);
-        return same && (m.op == op || (mul && lo));
+        return same && m.aux == w && (m.op == op || (mul && lo));
       }
       if (m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL)
         return false;
@@ -803,8 +813,11 @@ struct Sel : ISel {
                                        : i->op == ::Op::DivS || i->op == ::Op::RemS ? DIV
                                                                                     : DIVU;
       bool hi = i->op == ::Op::MulHU || i->op == ::Op::RemS || i->op == ::Op::RemU;
-      u32 ra = reg(a), rb = reg(b);
-      if (!hiloOf(op, ra, rb, !hi)) {
+      // n64 divides of the low 32 bits (aux 1): of sign extended operands,
+      // with sign extended results
+      bool w = w64 && i->op != ::Op::Mul && i->op != ::Op::MulHU && i->imm == 32;
+      u32 ra = w ? sext32(a) : reg(a), rb = w ? sext32(b) : reg(b);
+      if (!hiloOf(op, ra, rb, !hi, w)) {
         MInst m;
         m.op = op;
         m.nd = 2;
@@ -813,9 +826,16 @@ struct Sel : ISel {
         m.r[1] = LO;
         m.r[2] = ra;
         m.r[3] = rb;
+        m.aux = w;
         put(m);
       }
-      put(mI(hi ? MFHI : MFLO, v(i), hi ? HI : LO, 0));
+      bool zx = w && op == DIVU && !(i->lowBits && i->lowBits <= 32);
+      u32 d = zx ? newV() : v(i);
+      MInst mf = mI(hi ? MFHI : MFLO, d, hi ? HI : LO, 0);
+      mf.aux = w;
+      put(mf);
+      if (zx)
+        zext(v(i), d, 32);
       break;
     }
     case ::Op::And: {
@@ -926,6 +946,9 @@ struct Sel : ISel {
       m.op = SLL32;
       return true;
     }
+    // moves from a 32-bit divide's HI or LO
+    if ((m.op == MFLO || m.op == MFHI) && m.aux)
+      return true;
     return m.op == P_MV && !last;
   }
 

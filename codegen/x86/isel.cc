@@ -360,9 +360,10 @@ struct Sel : ISel {
     if (commut && cImm(a) && !cImm(b))
       std::swap(a, b);
     u32 ra = reg(a);
-    if (ri != OP_COUNT && cImm(b)) {
+    // the 32-bit form (narrow32, fuse32) takes the constant's low 32 bits
+    if (ri != OP_COUNT && (cImm(b) || (isC(b) && !m32 && low32(d)))) {
       put(mMV(v(d), ra));
-      put(m2i(ri, v(d), b->imm));
+      put(m2i(ri, v(d), cImm(b) ? b->imm : (i32)b->imm));
       return;
     }
     u32 rb = reg(b);
@@ -651,16 +652,20 @@ struct Sel : ISel {
 
   void divide(Inst* i, bool sign, bool rem) {
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]);
+    bool w = i->imm == 32 && !m32;
     put(mMV(RAX, ra));
-    if (sign)
-      put(mP(CQO));
-    else
-      put(mRI(RDX, 0));
+    MInst c = mP(CQO);
+    c.aux = w;
+    put(sign ? c : mRI(RDX, 0));
     MInst d = mP(sign ? IDIV : DIV);
     d.nu = 1;
     d.r[0] = rb;
+    d.aux = w;
     put(d);
     put(mMV(v(i), rem ? RDX : RAX));
+    // divl and idivl zero extend: a signed result read in full is sign extended
+    if (w && sign && !(i->lowBits && i->lowBits <= 32))
+      put(mRR(MOVSXDR, v(i), v(i)));
   }
 
   void call(Inst* i) {

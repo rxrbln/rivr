@@ -190,6 +190,12 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool w64);
 struct MIPS : Target {
   MIPS(bool bigEndian, bool n64);
   bool w64;  // n64 (MIPS IV), else o32 (MIPS II)
+  u32 constCost(i64 v) const override {
+    Vec<MInst> t;
+    li(t, 0, v, w64);
+    return t.n;
+  }
+  u32 immCost(::Op op, i64 v) const override { return (op == ::Op::Add ? fits16(v) : fitsU16(v)) ? 0 : constCost(v); }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }
   bool enableExt(std::string_view name) override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;

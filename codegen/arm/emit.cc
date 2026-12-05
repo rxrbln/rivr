@@ -25,6 +25,9 @@ static const char* names[OP_COUNT] = {
     "umulh",
     "addi",
     "subi",
+    "andi",
+    "orri",
+    "eori",
     "ubfm",
     "sbfm",
     "extr",
@@ -224,7 +227,7 @@ ARM::ARM() {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
-             FT_FMINMAX | FT_CMP32 | FT_FDIV | FT_INDEXED;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
   vec.regs = 12;
@@ -536,6 +539,13 @@ struct A64Emitter : Emitter {
     case UMULH: b32(0x9BC07C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ADDI:
     case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
+    case ANDI:
+    case ORRI:
+    case EORI: {
+      static const u32 base[] = {0x92000000, 0xB2000000, 0xD2000000};
+      b32((base[m.op - ANDI] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    }
     case UBFM:
     case SBFM:
       b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000

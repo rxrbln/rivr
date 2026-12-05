@@ -356,7 +356,7 @@ struct SchedInfo {
   Vec<u32> uses, defs;
 };
 
-struct Target {
+struct Target : TargetCost {
   const char* name = "";
   u16 elfMachine = 0;
   u32 elfFlags = 0;

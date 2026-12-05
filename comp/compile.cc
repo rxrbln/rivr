@@ -335,6 +335,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.contract = opt.contract;
   M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits() : T.mulDigits;
   M.shAdd = T.shAdd;
+  M.cost = &T;
   if (opt.cpu && opt.cpu->cost) {
     const CpuModel& c = *opt.cpu;
     M.latAlu = c.of(OC_ALU).lat;
@@ -378,6 +379,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (done[f->index]) {
       expand(M, f);
       tidyExpanded(M, f, opt.optLevel);
+      if (opt.optLevel)
+        shrinkConstants(M, f);
     }
   if (opt.dumpIr)
     irPrint(M, stdout, &done);

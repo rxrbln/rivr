@@ -83,6 +83,10 @@ const OpInfo info[] = {
     {"mulw", F_R, 0x3b, 0, 1},
     {"slliw", F_SH, 0x1b, 1, 0},
     {"srliw", F_SH, 0x1b, 5, 0},
+    {"divw", F_R, 0x3b, 4, 1},
+    {"divuw", F_R, 0x3b, 5, 1},
+    {"remw", F_R, 0x3b, 6, 1},
+    {"remuw", F_R, 0x3b, 7, 1},
     {"rol", F_R, 0x33, 1, 0x30},
     {"ror", F_R, 0x33, 5, 0x30},
     {"rori", F_SH, 0x13, 5, 0x18},
@@ -335,6 +339,7 @@ RISCV::RISCV() {
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
+  features |= FT_DIV32;                                                 // divw, divuw, remw, remuw
   elfAbs32 = 1;                                                         // R_RISCV_32
   elfAbsWord = 2;                                                       // R_RISCV_64
   elfRelative = 3;                                                      // R_RISCV_RELATIVE

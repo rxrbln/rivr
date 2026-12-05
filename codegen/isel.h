@@ -316,6 +316,14 @@ struct ISel {
       if (isC(i->args[1]) && (u64)i->args[1]->imm < 32)
         break;
       return nullptr;
+    // divisions of the low 32 bits (FT_DIV32)
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU:
+      if (i->imm == 32)
+        break;
+      return nullptr;
     default: return nullptr;
     }
     Inst* x = nullptr;
