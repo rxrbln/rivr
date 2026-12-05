@@ -24,14 +24,16 @@ struct ISel {
   // update form), 3 a load its user reads from memory, 4 a load or
   // operation its store updates memory with, 5 a negation its fused
   // multiply-add takes, 6 a bit mask its compare with 0 tests, 7 a part of
-  // a condition its user computes (prepare)
+  // a condition its user computes (prepare), 8 a not its logical user takes
+  // or a logical operation its not inverts
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
               F_RMW = 4,
               F_NEG = 5,
               F_AND = 6,
-              F_PART = 7 };
+              F_PART = 7,
+              F_NOT = 8 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -698,6 +700,31 @@ struct ISel {
       }
     }
   }
+  // whether the logical operations take an inverted operand (and with
+  // complement, or with complement, equivalence) or invert their result
+  virtual bool notForms() { return false; }
+  static bool logical(Inst* x) { return (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) && x->ty == IT_W; }
+  static Inst* otherOf(Inst* u, Inst* x) { return u->args[0] == x ? u->args[1] : u->args[0]; }
+  // a not its logical users take (F_NOT), else the logical operation it inverts (F_NOT)
+  void notOperands(Block* b) {
+    if (!M.level || !notForms())
+      return;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Not || i->ty != IT_W || folded[i->id])
+        continue;
+      bool all = realUsers(i) > 0;
+      for (Inst* u : i->users)
+        if (!u->dead && u->op != Op::DbgValue) {
+          Inst* o = otherOf(u, i);
+          all &= u->bb == b && logical(u) && !folded[u->id] && o != i && !isC(o) && o->op != Op::Not;
+        }
+      Inst* a = i->args[0];
+      if (all)
+        folded[i->id] = F_NOT;
+      else if (logical(a) && a->bb == b && realUsers(a) == 1 && !folded[a->id] && !isC(a->args[0]) && !isC(a->args[1]))
+        folded[a->id] = F_NOT;
+    }
+  }
   // operand k of FMA i, without a negation it takes (flipped in neg)
   Inst* fmaArg(Inst* i, u32 k, u32& neg) {
     Inst* a = i->args[k];
@@ -902,6 +929,7 @@ struct ISel {
             folded[c->id] = 1;
       }
       fmaOperands(b);
+      notOperands(b);
       memOperands(b);
       updates(b);
       for (u32 k = 0; k < b->insts.n; k++) {

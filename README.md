@@ -620,6 +620,22 @@ Working end to end on all targets:
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
   product of an induction variable stepped by one and a loop invariant
   becomes an induction variable of its own, stepped by the invariant.
+- Reassociation by rank (`-O1`, after strength reduction; Briggs and
+  Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's
+  Reassociate): a tree of one associative and commutative integer
+  operation (`+`, `*`, `&`, `|`, `^`) in a block becomes a chain that
+  combines its operands earliest available first. A value's rank is its
+  block's position in reverse postorder, then its depth in the block;
+  phis, loads and effects take their block's rank, a phi the tree feeds
+  within the iteration (a recurrence) comes last, constants after it
+  (immediates, address offsets). A tree is rewritten only when the chain
+  is lower than the tree (tree height, Baer and Bovet 1968) or factors;
+  each new operation goes right after its operands, not before the tree's
+  first; sums used only as addresses stay to the address modes. Leaves `x & y` and `x & z` of a `^` or
+  `|` tree factor to `x & (y ^ z)` (also `|` over `&`, `*` over `+`), so
+  SHA-256's majority is four operations. SHA-256's round adds `h`, `K[i]`,
+  `w[i]` and `Ch` before `S1`: from `e` to the next `e` 5 dependent
+  operations instead of 8 (ppc64be `--cpu cell`).
 - DFA jump threading (`-O2`, after the loop passes; LLVM's
   DFAJumpThreading, after Mueller and Whalley's path duplication): a
   switch on a state that a loop carries in phis dispatches on every
@@ -4010,6 +4026,14 @@ programs' `.text` (82 programs): ppc64be 607512 to 578688 bytes (TOC,
 -4.7%) to 578560, `--cpu power8` 562604 to 549096 (-2.4%) to 549104,
 32-bit 815384 to 814976 bytes.
 
+A `not` whose users in its block are all `and`, `or` or `xor` folds into
+them as `andc`, `orc`, `eqv`; a `not` of a lone `and`, `or`, `xor` is
+`nand`, `nor`, `eqv` (`ISel::notOperands`, `F_NOT`, for any target with
+such forms). With reassociation by rank and the factored majority,
+SHA-256's round on `--cpu cell` is 37 instructions instead of 39 (gcc
+-mcpu=cell: 35), 5 dependent operations from `e` to the next `e`
+instead of 8.
+
 ### IA-64
 
 On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
@@ -4773,8 +4797,8 @@ size (lines of C++, estimates from the code they would extend):
 | F31 | early exits: peel to an aligned vector load instead of the per-load page check (GCC's early-break vectorization) (fixed) | 40-60 (55) | UTF-8 ascii AVX-512 71.3k to 165k MB/s (2.3x), AVX2 2.2x, SSE2 1.85x; valid ASCII AVX-512 2.3x; valid mixed unchanged |
 | F28 | interleaved reductions and inductions in the four-copy vector loop: an accumulator per copy, inductions as `cur + j * step` (LLVM's interleave count) (fixed; by two where the registers are short) | 25-40 (60) | Adler-32 sums AVX-512 33.5k to 46.3k MB/s (1.38x, interleaved by two), by four with 24 AVX-512 registers 1.12x (cycles), UTF-8 count AVX-512 +4%, AVX2 +9% (the rest of the 1.40x needs F10, F29) |
 | F1 | scalar replacement of array references across iterations (Callahan, Carr, Kennedy, PLDI 1990; Carr, Kennedy, TOPLAS 1994; GCC's predictive commoning, LLVM's LoopLoadElimination) | 100-200 | SOR 1.95x (scalar and native), sparse +14%, CoreMark matrix 1.5% |
-| F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) | 60-120 | SHA-256 1.11x, blur +11% |
-| F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
+| F2 | reassociation by rank, the late operand last (Briggs, Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's Reassociate; tree height: Baer, Bovet 1968) (fixed: `reassociateByRank`, Zen 5 SHA-256 427 to 464 MB/s) | 60-120 (150) | SHA-256 1.11x, blur +11% |
+| F3 | the bitwise select and majority as `(f ^ g) & e ^ g` and `(b ^ c) & a ^ b & c` (LLVM InstCombine) (majority fixed: factoring in the reassociation; PowerPC `andc` for the select) | 20-30 | SHA-256 -5% instructions (FX-6100: with F2 0.79x to 0.83-0.87x of gcc) |
 | F5 | compare with 0 by the flags of the `sub` that computed it (LLVM's `optimizeCompareInstr`); `i32` arithmetic in 32-bit forms without sign extensions; a dependency-breaking `xorps` before `cvtsi2sd` and other partial register writes (LLVM's BreakFalseDeps); adding a condition by `setcc`+`add` or `adc`/`sbb` | 60-100 | Monte Carlo 1.43x |
 | F10 | masked compares as range compares (`(x & 0xc0) != 0x80` as the signed byte `>= -64`; LLVM InstCombine) and vector compares in the narrow type before widening | 30-60 | UTF-8 count native 1.51x (with F28), scalar count |
 | F29 | vector constants (all ones, zero) built once per loop, not at every use | 10-20 | part of UTF-8 count native |

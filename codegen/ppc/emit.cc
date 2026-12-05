@@ -17,6 +17,10 @@ static const char* names[] = {
     "or",
     "xor",
     "nor",
+    "andc",
+    "orc",
+    "eqv",
+    "nand",
     "sld",
     "srd",
     "srad",
@@ -329,6 +333,10 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case OR:
   case XOR:
   case NOR:
+  case ANDC:
+  case ORC:
+  case EQV:
+  case NAND:
   case NEG:
   case EXTSB:
   case EXTSH:
@@ -842,6 +850,10 @@ struct PpcEmitter : Emitter {
     case OR: b32(xform(a, d, b, 444)); break;
     case XOR: b32(xform(a, d, b, 316)); break;
     case NOR: b32(xform(a, d, b, 124)); break;
+    case ANDC: b32(xform(a, d, b, 60)); break;
+    case ORC: b32(xform(a, d, b, 412)); break;
+    case EQV: b32(xform(a, d, b, 284)); break;
+    case NAND: b32(xform(a, d, b, 476)); break;
     case SLD: b32(xform(a, d, b, 27)); break;
     case SRD: b32(xform(a, d, b, 539)); break;
     case SRAD: b32(xform(a, d, b, 794)); break;
