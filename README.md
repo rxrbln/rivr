@@ -1530,7 +1530,7 @@ Working end to end on all targets:
   `protect`, `unmap`), `std.string` (`strlen`, `strcmp`) and `std.unwind` (throw's runtime) in `tests/lib/std/`; `std.str`
   (`tests/lib/std/str.rv`, see Strings below), `std.fmt` (`tests/lib/std/fmt.rv`,
   printf into a `String`, see "Formatting into strings"), `std.regex` (`tests/lib/std/regex.rv`, see
-  "Regular expressions"), `std.bufio`, `std.getopt`, `std.vec` and `std.errno`
+  "Regular expressions"), `std.bufio`, `std.args`, `std.vec` and `std.errno`
   (see "Tools' library") are added by the programs that use them. Those use the
   target's Linux system call numbers from `tests/lib/sys/TARGET.rv`, which
   shares a table where targets share one (`generic.rv` for AArch64 and
@@ -5922,22 +5922,56 @@ fn i64 main() {
   record (no line length limit), `r.err` the read error (-errno);
   `Writer w(fd)` buffers `byte`, `bytes` and `put(Str)` (larger writes go
   directly), writes partial writes on, keeps the first error in `w.err`
-  and flushes in `flush()` and its destructor. `std.getopt`
-  (`tests/lib/std/getopt.rv`): `Opts o(name, argc, argv, &longs[0], n)`
-  and `o.next("b:c:d:")` parse as GNU `getopt_long`: clustered short
-  options with attached or separate arguments, long ones (`LongOpt`
-  `{ name, arg, val }`) by unique prefix with `=ARG` or a separate
-  argument, operands anywhere (moved in order to `o.operand(j)`, `o.ops`
-  of them), `--`, and GNU's messages (`invalid option -- 'x'`,
-  `option '--c' is ambiguous; possibilities: ...`); `'?'` after an
-  error, 0 at the end. `std.vec` (`tests/lib/std/vec.rv`): `Vec<T>`
+  and flushes in `flush()` and its destructor. `std.args`
+  (`tests/lib/std/args.rv`, on `std.str` and `std.vec`): a program
+  declares each option once, with the place of its value and its help
+  (as Go's `flag` package), and gets parsing, values, messages and
+  `--help`:
+
+  ```
+  Args a("cut", "OPTION... [FILE]...", "Print selected parts of lines ...");
+  opt(&a, 'b', "bytes=LIST", &list, "select only these bytes");
+  opt(&a, 0, "complement", &complemented, "complement the set of ...");
+  opt(&a, 'n', null, &ignored, "(ignored)");
+  a.parse(argc, argv);
+  if (a.given("bcf") > 1)
+      usage_error("only one list may be specified");
+  ```
+
+  `opt(&a, short, spec, place, help)` takes a short name (0 for none),
+  the long name with the value's name for `--help` (`"name"`,
+  `"name=VALUE"`, `"=VALUE"` for a short one only, or `null`), and the
+  place, whose type gives the kind (an `inline switch` in the generic):
+  a flag `*bool`, a string `**u8`, a decimal integer `*i64` (else
+  `invalid argument 'x' for '--count'`) or a list `*Vec<*u8>` that each
+  occurrence appends to. `a.parse(argc, argv)` parses as GNU
+  `getopt_long`: clustered short options (`-sd:`) with attached or
+  separate values (`-f2`, `-f 2`), long ones exact or by a unique prefix
+  with `=VALUE` or a separate argument (prefixes of aliases, options of
+  one kind, place and short name, are not ambiguous), operands anywhere
+  (moved in order to `a.operand(i)`, `a.operands` of them, GNU's
+  permutation), `--` ends the options. Errors print GNU's messages
+  (`invalid option -- 'x'`, `option requires an argument -- 'f'`,
+  `unrecognized option '--foo=1'`, `option '--c' is ambiguous;
+  possibilities: '--characters' '--complement'`, `doesn't allow an
+  argument`), then `Try 'cut --help' for more information.`, and exit
+  with 1; the program's own usage errors do the same through
+  `usage_error(fmt, ...)`. `--help` (and `--version` when `a.version` is
+  set) are added: the usage line, the description, the options with
+  their help aligned (from the widest names up to 30 columns; continuation
+  lines of a help text indented to the column), `a.epilog`.
+  `a.given("bcf")` counts how often the options of these short names
+  were given. `tests/options.rv` (its driver `tests/options.sh`) checks
+  the kinds, clusters, abbreviations, aliases, `--`, every message and
+  the generated help; its messages are those of glibc's `getopt_long`
+  on the same table. `std.vec` (`tests/lib/std/vec.rv`): `Vec<T>`
   (`push`, `at`, `data`, `len`, `reserve`, `truncate`; doubling) and
   `sort(a, n, less)`, heapsort (Williams 1964, Floyd's construction), in
   place and O(n log n) in the worst case. `std.errno`: `strerror(e)`, glibc's
   texts of the errors 1 to 34, the numbers every Linux architecture
   shares (others are "Unknown error").
-- **cut** (`tests/cut.rv`, 340 lines): POSIX and GNU `cut` on that
-  library: `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
+- **cut** (`tests/cut.rv`, 282 lines): POSIX and GNU `cut` on that
+  library (its options a table of `opt` lines, `--help` generated): `-b`, `-c` (bytes, as GNU cut in the C locale; `std` has no
   UTF-8 decoding), `-f` with `-d` (default TAB; `-d ''` is NUL) and `-s`,
   LISTs of `N`, `N-M`, `N-`, `-M` separated by commas or blanks, in any
   order and overlapping (sorted and merged as GNU's `set_fields`, so each

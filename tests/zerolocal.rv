@@ -1,0 +1,28 @@
+// local scalars wider than the word, zeroed in their stack slot (their
+// addresses escape): on 32-bit targets both halves, as two word stores
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+*i64 seen;
+*u64 other;
+
+fn i64 dirty() {
+    [16]i64 junk;
+    for (isize i = 0; i < 16; i += 1)
+        junk[i] = -1;
+    seen = &junk[3];
+    junk[7]
+}
+
+fn i64 zeroed() {
+    i64 a;
+    u64 b;
+    seen = &a;
+    other = &b;
+    *seen += 5;
+    a + b as i64
+}
+
+fn main() {
+    printf("%d %d\n", dirty(), zeroed());
+}
