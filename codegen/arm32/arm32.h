@@ -89,6 +89,7 @@ enum Op : u16 {
   MULHU,
   SDIV,
   UDIV,  // d, a, b (mulhu: umull into a scratch low word)
+  MLA,   // d, a, b, c: d = c + a * b
   MLS,   // d, a, b, c: d = c - a * b
   SXTB,
   SXTH,

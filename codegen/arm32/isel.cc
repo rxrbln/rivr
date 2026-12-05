@@ -133,6 +133,39 @@ struct Sel : ISel {
       put(mov(dst, reg(a), a->ty == IT_F32));
   }
 
+  // the product of a sum or difference that mla or mls takes: a
+  // multiplication only it uses, in its block, not beside an immediate
+  static Inst* fusedProduct(Inst* s) {
+    if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub))
+      return nullptr;
+    for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
+      Inst *m = s->args[k], *o = s->args[1 - k];
+      if (m->op != ::Op::Mul || m->ty != IT_W || m->bb != s->bb || realUsers(m) != 1)
+        continue;
+      if (isC(o) && (armImm((u32)o->imm) >= 0 || armImm((u32)-o->imm) >= 0))
+        continue;
+      return m;
+    }
+    return nullptr;
+  }
+  bool fusedMul(Inst* m) {
+    Inst* u = realUser(m);
+    return m->op == ::Op::Mul && u && fusedProduct(u) == m;
+  }
+  bool absorbed(Inst* x) override { return fusedMul(x); }
+  bool mulAdd(Inst* d) {
+    Inst* m = fusedProduct(d);
+    if (!m)
+      return false;
+    Inst* o = m == d->args[1] ? d->args[0] : d->args[1];
+    u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
+    MInst x = mR(d->op == ::Op::Sub ? MLS : MLA, v(d), rn, rm);
+    x.nu = 3;
+    x.r[3] = ro;
+    put(x);
+    return true;
+  }
+
   // a shift by a constant only x uses: x takes it as its shifted register
   // operand (the shift's own instruction is then dead)
   bool shifted(Inst* b, Inst* x) {
@@ -725,6 +758,8 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add:
+      if (mulAdd(i))
+        break;
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && armImm((u32)b->imm) < 0 && armImm((u32)-b->imm) >= 0)
@@ -733,6 +768,8 @@ struct Sel : ISel {
         comm(ADDR, ADDI, i, a, b);
       break;
     case ::Op::Sub:
+      if (mulAdd(i))
+        break;
       if (isC(b) && armImm((u32)b->imm) < 0 && armImm((u32)-b->imm) >= 0)
         put(mI(ADDI, v(i), reg(a), (u32)-b->imm));
       else if ((isC(a) && armImm((u32)a->imm) >= 0) || (!isC(b) && !shifted(b, i) && shifted(a, i)))
@@ -741,6 +778,8 @@ struct Sel : ISel {
         alu(SUBR, SUBI, i, a, b);
       break;
     case ::Op::Mul: {
+      if (fusedMul(i))
+        break;  // in the sum's mla or mls
       if (isC(a))
         std::swap(a, b);
       u32 c = isC(b) ? (u32)b->imm : 0;
