@@ -6368,6 +6368,28 @@ fn isize main() {
   translation 1.25x GNU tr's speed, deletion 2.8-3.1x (0.64x when
   nothing is deleted), squeezing 3.5x. Not yet: `[c*n]` repeats,
   equivalence classes.
+- **sed** (`tests/tools/sed.rv`, 1605 lines): POSIX and GNU `sed` in the C
+  locale, after minised's structure: the commands `s` (flags `g`, `p`, `N`,
+  `Ng`, `w FILE`), `d D p P n N g G h H x a i c y = l q [STATUS] r w b t :label
+  { } !` and `#` comments (`#n` first), addresses (line numbers, `$`, `/RE/`,
+  `\cREc`, ranges `A1,A2` as GNU's), `-n`, `-e`, `-f` (in the order given),
+  `-s`, files and stdin, lines of any length, the last line without its
+  newline kept so. GNU's forms of `a`, `i`, `c` (one-line text, `a\` across
+  `-e`), `w /dev/stdout`, empty regex the last one used; errors and exit
+  status as GNU's (`-e expression #1, char 7: Unmatched ( or \(`, missing
+  input files status 2). The regex: POSIX basic regular expressions (`.`
+  `*` brackets with ranges and classes, `^` `$`, `\(\)`, `\1`-`\9`,
+  `\{m,n\}`, GNU's `\+` `\?`, `\n` `\t`) compiled into a node chain and
+  matched by backtracking, leftmost-longest as POSIX (the search goes on
+  past the first match where repetitions make it ambiguous); a literal
+  prefix found by `Str.find`, a pattern of only bytes found by it alone.
+  `std.bufio`'s `Reader.reset` reads the files with one buffer. 85 cases
+  (a 90 KB line, every script error) match GNU sed 4.10. On a 95 MB text
+  (x86-64, user cycles, GNU / rivr): `s/foo/bar/g` 1.05x, `/fox/d` 1.27x,
+  `-n /l[a-z]*y d/p` 0.96x, `y/abc/xyz/` 0.93x, `s/\(o\)\([a-z]\)/\2\1/g`
+  1.60x, `s/^[a-z]* //` 1.33x. Not yet: GNU's `\|`, `addr,+N`, `first~step`,
+  `0,/RE/`, `l N`, `s` flags `I` `M` `e`, `\U` `\L` in replacements, `-E`,
+  `-i`, `-z`, `T`, `Q`, `R`, `W`, `z`, `F`, `e`.
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
   the host, each driver's output against GNU's), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.

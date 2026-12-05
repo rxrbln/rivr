@@ -23,6 +23,15 @@ pub struct Reader {
         free(buf);
     }
 
+    // reading file descriptor f from here on, the buffer kept
+    fn reset(i64 f) {
+        fd = f;
+        err = 0;
+        pos = 0;
+        end = 0;
+        eof = false;
+    }
+
     // the next record up to and including the byte term (the last one may
     // lack it) as out, valid until the next call; false at the end or on a
     // read error (err)
