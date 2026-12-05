@@ -170,7 +170,8 @@ enum CmpKind : u32 { CMP_EQ = 0,
                      CMP_LTU = 2,
                      CMP_W32 = 1u << 2,
                      CMP_IMM = 1u << 3,
-                     CMP_NOT = 1u << 4 };
+                     CMP_NOT = 1u << 4,
+                     CMP_BIT = 1u << 5 };
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0,
                  PC_S = 1,
