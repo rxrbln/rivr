@@ -88,6 +88,7 @@ static const char* opNames[] = {
     "build_error",
     "sp",
     "pc",
+    "bsp",
     "slotend",
 };
 

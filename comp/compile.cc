@@ -328,6 +328,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
   M.cc = T.cc;
+  M.regStack = T.regStack;
   M.features = features;
   M.vec = T.vec;
   M.size = opt.optSize;

@@ -295,6 +295,15 @@ struct Inliner {
     Vec<u32> costs;
     for (IRFunc* f : M.funcs)
       costs.push(cost(f));
+    // functions that read their register stack frame (Op::Bsp) keep it
+    Vec<u8> own;
+    for (IRFunc* f : M.funcs) {
+      bool b = false;
+      for (Block* x : f->blocks)
+        for (Inst* i : x->insts)
+          b |= !i->dead && i->op == Op::Bsp;
+      own.push(b);
+    }
     Vec<Inst*> calls;
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
@@ -308,6 +317,8 @@ struct Inliner {
               calls.push(i);
         for (Inst* call : calls) {
           IRFunc* g = M.funcs[(u32)call->imm];
+          if (own[g->index])
+            continue;
           u32 gc = costs[g->index];
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);

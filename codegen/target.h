@@ -74,6 +74,7 @@ enum CfiFlag : u8 {
   CFI_REMEMBER = 1u << 3,  // before: the state of the function body, an epilogue starts
   CFI_RESTATE = 1u << 4,   // after: back to the remembered body state
   CFI_WINDOW = 1u << 5,    // after: SPARC save, CFA = creg + its offset, the window saved, RA in coff
+  CFI_REG = 1u << 6,       // after: creg in register coff (IA-64: b0 and ar.pfs in stacked registers)
 };
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
@@ -378,6 +379,7 @@ struct Target : TargetCost {
   bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386)
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
+  bool regStack = false;  // stacked registers in a backing store (IA-64): register_stack()
   u32 elfFptrWord = 0;
   u32 fdescEntry = 0;  // offset of (entry, gp) in a descriptor (PA-RISC 64-bit: 16)
   u8 elfOsabi = 0;     // EI_OSABI (PA-RISC: ELFOSABI_GNU, which BFD needs to tell Linux from HP-UX)

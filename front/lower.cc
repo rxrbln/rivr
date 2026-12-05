@@ -332,6 +332,9 @@ struct Lower {
     }
     if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
       return emit(e->builtin == BI_STACK_POINTER ? Op::Sp : Op::Pc);
+    // the flushed register stack where the target has one, else 0
+    if (e->builtin == BI_REGISTER_STACK)
+      return M.regStack ? emit(Op::Bsp) : cnst(0);
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);

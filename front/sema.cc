@@ -266,7 +266,7 @@ struct Sema {
   bool program = true;
   bool freestanding = false;
 
-  Sym symBuiltin[BI_EH_FRAME + 1];
+  Sym symBuiltin[BI_REGISTER_STACK + 1];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
@@ -274,8 +274,8 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame"};
-    for (u32 k = 0; k <= BI_EH_FRAME; k++)
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
+    for (u32 k = 0; k <= BI_REGISTER_STACK; k++)
       symBuiltin[k] = strtab.intern(names[k]);
   }
 
@@ -2316,8 +2316,8 @@ struct Sema {
       return bitcast(e, ex);
     if (e->sym == symBuiltin[BI_BUILD_ERROR] && !defined(e->sym))
       return buildError(e);
-    // the stack pointer and an address of this code (usize), the frame table
-    for (u32 k = BI_STACK_POINTER; k <= BI_EH_FRAME; k++)
+    // the stack pointer, an address of this code, the register stack (usize), the frame table
+    for (u32 k = BI_STACK_POINTER; k <= BI_REGISTER_STACK; k++)
       if (e->sym == symBuiltin[k] && !defined(e->sym)) {
         if (e->args.n)
           errorAt(e->loc, "'%s' takes no arguments", S(e->sym));

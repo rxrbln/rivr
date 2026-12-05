@@ -147,6 +147,7 @@ enum Op : u16 {
   MOVPRROT,
   CLRRRB,
   CTOP,
+  BSP,      // d = ar.bsp after flushrs
   SYSCALL,  // r15, out0..: break, -errno in r8
   P_MV,
   P_FMV,

@@ -16,6 +16,12 @@ inline MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset) {
   m.coff = (i32)cfaOffset;
   return m;
 }
+inline MInst cfiReg(MInst m, u32 dwarfReg, u32 reg) {
+  m.cfi |= CFI_REG;
+  m.creg = (u16)dwarfReg;
+  m.coff = (i32)reg;
+  return m;
+}
 inline MInst cfiRestore(MInst m, u32 dwarfReg) {
   m.cfi |= CFI_RESTORE;
   m.creg = (u16)dwarfReg;

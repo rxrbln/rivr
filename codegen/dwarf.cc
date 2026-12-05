@@ -749,6 +749,11 @@ void frame(W& w, Obj& o, Target& T, Vec<std::pair<u32, u32>>* eh) {
         w.uleb(T.dwarfRA);
         w.uleb((u64)e.val);
         break;
+      case CFI_REG:
+        w.u8_(DW_CFA_register);
+        w.uleb(e.reg);
+        w.uleb((u64)e.val);
+        break;
       }
     }
     pad(w, fde);

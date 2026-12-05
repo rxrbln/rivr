@@ -115,6 +115,7 @@ static const char* names[OP_COUNT] = {
     "mov.prrot",
     "clrrrb",
     "br.ctop",
+    "bsp",
     "syscall",
     "mov",
     "fmov",
@@ -136,8 +137,11 @@ IA64::IA64() {
   name = "ia64";
   elfMachine = 50;  // EM_IA_64
   elfFlags = 0x10;  // EF_IA_64_ABI64
-  dwarfSP = SP;
-  dwarfRA = 321;  // b0
+  // the frame table's CFA on the register stack (gdb's numbers): ar.bsp plus the
+  // locals of the frame, where its callees' frames start; b0 in a stacked register
+  dwarfSP = 351;
+  dwarfRA = 320;
+  regStack = true;
   pageSize = 0x10000;
   baseAddr = 0x4000000000000000ull;  // region 2, the text region of Linux
   cc = CC_IA64;
@@ -459,13 +463,13 @@ void IA64::finalize(MFunc& f) {
     a.nd = 1;
     a.r[0] = pfs;
     a.imm = (i64)(nin + nloc + nout) | (i64)(nin + nloc) << 8;
-    proA.push(a);
+    proA.push(cfiDef(a, nin + nloc));
   }
   if (calls) {
     MInst m = mP(MOVFB0);
     m.nd = 1;
     m.r[0] = rp;
-    proC.push(m);
+    proC.push(cfiReg(m, dwarfRA, rp));
   }
   if (lc) {
     MInst m = mP(MOVFLC);
@@ -743,6 +747,9 @@ struct Ins {
   bool cspec = false;  // ld.sa: may cross side exits (its check stays)
   bool ret = false;    // br.ret
   i32 rel = -1;        // pending relocation
+  u8 cfi = 0;          // CfiFlag events after it, of its MInst
+  u16 creg = 0;
+  i32 coff = 0;
   u32 line = 0, file = 0;
   // the rotating predicates p16-p63 are one resource
   static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
@@ -813,6 +820,12 @@ struct IaEmitter : Emitter {
     tmpToggle ^= 1;
     return tmpToggle ? R2 : R3;
   }
+  void cfiOf(Ins& x, const MInst& m) {
+    x.cfi = m.cfi;
+    x.creg = m.creg;
+    x.coff = m.coff;
+  }
+  static const i32 HERE = -2;  // a relocation's block: the bundle of its instruction (Op::Pc)
   void reloc(Ins& x, u16 kind, u8 skind, u32 sym, i64 addend, i32 block = -1) {
     x.rel = (i32)prel.n;
     prel.push(PendingRel{kind, skind, sym, addend, block});
@@ -1465,12 +1478,22 @@ struct IaEmitter : Emitter {
       x.w(d);
       x.w(RES_CFM);
       x.flags = SF_FIRST;
+      cfiOf(x, m);
+      break;
+    }
+    // flushrs (M25, first in its group), then mov d = ar.bsp (M31)
+    case BSP: {
+      Ins& fl = add(U_M, opc(0) | fld(0xc, 27, 4));
+      fl.flags = SF_FIRST;
+      Ins& x = add(U_M, opc(1) | fld(0x22, 27, 6) | fld(17, 20, 7) | fld(d, 6, 7));
+      x.w(d);
       break;
     }
     case MOVFB0: {
       Ins& x = add(U_I, movFromB(d, 0));
       x.r(RES_B);
       x.w(d);
+      cfiOf(x, m);
       break;
     }
     case MOVTB0: {
@@ -1584,6 +1607,8 @@ struct IaEmitter : Emitter {
       u16 k = T.pic ? REL_GPREL64 : REL_IMM64;
       if (m.op == P_LAB)
         reloc(i, k, RS_FUNC, f.index, 0, (i32)m.sym);
+      else if (m.flags & MF_HERE)
+        reloc(i, k, RS_FUNC, f.index, 0, HERE);
       else
         reloc(i, k, m.op == P_LAF ? RS_FDESC : RS_DATA, m.sym, 0);
       if (T.pic) {
@@ -2316,6 +2341,7 @@ struct IaEmitter : Emitter {
     case IDIVU:
     case IREMS:
     case IREMU:
+    case BSP:
     case MOVFB0:
     case MOVFLC:
     case OP_TABLE:
@@ -3992,7 +4018,8 @@ struct IaEmitter : Emitter {
         }
         if (x.rel >= 0) {
           PendingRel& p = prel[(u32)x.rel];
-          i64 add = p.block >= 0 ? (i64)boff[(u32)p.block] : p.addend;
+          i64 add = p.block >= 0 ? (i64)boff[(u32)p.block] : p.block == HERE ? 16 * bi
+                                                                             : p.addend;
           o.relocs.push(Reloc{here, (u16)(p.kind | (p.kind == REL_PCREL21B ? k << 4 : 0)), p.skind, p.sym, add});
         }
         if (x.line && (x.line != lastLine || x.file != lastFile)) {
@@ -4000,6 +4027,11 @@ struct IaEmitter : Emitter {
           lastLine = x.line;
           lastFile = x.file;
         }
+        // at the next slot (addresses: the bundle plus the slot, as the lines)
+        if (x.cfi & CFI_DEF)
+          of.cfi.push(CfiEvent{here + k + 1, CFI_DEF, 0, x.coff});
+        if (x.cfi & CFI_REG)
+          of.cfi.push(CfiEvent{here + k + 1, CFI_REG, x.creg, x.coff});
       }
       u64 lo = bu.tmpl | s[0] << 5 | s[1] << 46;
       u64 hi = s[1] >> 18 | s[2] << 23;
