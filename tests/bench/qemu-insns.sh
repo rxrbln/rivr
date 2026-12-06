@@ -3,7 +3,7 @@
 # (tests/bench/insns.cc), per test and, with PROFILE=1, per function in
 # build/bench/insns-TARGET/TEST.prof: compares builds of one target, not
 # clocks. TARGET as for --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
-# adds options (-mieee, --target-ext ...).
+# adds options (-mieee, --cpu +EXT ...).
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 T=${1:?usage: qemu-insns.sh TARGET}

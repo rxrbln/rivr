@@ -728,7 +728,7 @@ Working end to end on all targets:
   cannot trap (no division), joining in a block that merges words in
   its phis, becomes those operations in the branch's block and a `Select`
   per phi. Targets with selects (`FT_SELECT`) take `cmov` (x86-64),
-  `csel` (AArch64) and `isel` (64-bit PowerPC with `--target-ext isel`: POWER7 and later, e5500), the
+  `csel` (AArch64) and `isel` (64-bit PowerPC with `--cpu +isel`: POWER7 and later, e5500), the
   compare folded in (a compare of the block that only selects and its
   branch use is computed again by each, not materialized and tested); the others (RISC-V, the G3 and G4) get the branch
   free `b ^ ((a ^ b) & -c)` from the generic expansion.
@@ -1232,7 +1232,7 @@ Working end to end on all targets:
     (the constant on either side) shifts.
   - `f16` (`IT_VF16` lanes, `VC_HALF`): a loop whose float accesses are
     all `f16` takes `f16` lanes where the unit has their arithmetic
-    (RVV Zvfh, `--target-ext zvfh`: the `f32` instructions under SEW 16;
+    (RVV Zvfh, `--cpu +zvfh`: the `f32` instructions under SEW 16;
     NEON with `fp16`: the FP16 forms `fadd`, `fsub`, `fmul`, `fdiv`,
     `fmla`, `fneg` `.8h`, `dup .h`; SVE: its `.h` forms), else `f32` lanes
     with the `f16` elements converted by the accesses (`VC_HALF`) where
@@ -1496,7 +1496,7 @@ Working end to end on all targets:
     weighs such a sequence against the scalar loop. Functions with vectors
     use `xmm6` to `xmm13` for them, as floats share the `xmm` registers.
     i386 SSE2 takes the same products (`tests/opt/vlanes.rv`).
-  - x86-64 SSSE3, SSE4.1 and AVX (`--target-ext ssse3`, `sse4.1`, `avx`;
+  - x86-64 SSSE3, SSE4.1 and AVX (`--cpu +ssse3`, `sse4.1`, `avx`;
     each includes the ones before, AVX2 all of them): SSSE3 splats bytes
     by `pshufb` with zeros; SSE4.1 multiplies 32-bit lanes by `pmulld`,
     compares 64-bit ones by `pcmpeqq` and tests a negated mask by `ptest`,
@@ -1508,7 +1508,7 @@ Working end to end on all targets:
     AVX takes the same operations in three-operand VEX.128 forms (no
     copies, no `vzeroupper`). The tests run them on qemu's Conroe, Penryn
     and SandyBridge, which have nothing newer.
-  - RISC-V V (`--target-ext v`, with Zvbb also `vror.vi`): partial vectors
+  - RISC-V V (`--cpu +v`, with Zvbb also `vror.vi`): partial vectors
     through `vsetvli` (tail and mask agnostic), every integer lane width
     and `f32`/`f64`. Operands that are splats use the `.vx`/`.vf` forms.
     The register groups (LMUL 1 to 8) are as large as the function's
@@ -1525,7 +1525,7 @@ Working end to end on all targets:
     multiplication, rotates as `shl` and `sri`; lane masks by `cmeq`,
     `VAll` as `uminv`, `VFirst` from `shrn` (4 bits per byte), `rbit` and
     `clz`.
-  - AArch64 SVE (`--target-ext sve`): partial vectors through
+  - AArch64 SVE (`--cpu +sve`): partial vectors through
     `whilelt p0` (`ptrue` without a bound) and `cntp`, `ld1`/`st1` with
     `[xn, xm, lsl #size]`, the destructive `mul`/`fdiv` after `movprfx`;
     rotates as shifts and `or`. Lane masks are `cmpeq` into `p1`, then
@@ -1533,7 +1533,7 @@ Working end to end on all targets:
     `brkb` and `cntp`; first-faulting `ldff1` after `setffr`, `rdffr`
     gives the lanes read. The tests run at 128, 256, 512 and 2048 bits,
     and natively on a Cortex-A720 (128 bits, `REMOTE`).
-  - AArch64 SVE2 (`--target-ext sve2`, included in `all`): rotates as
+  - AArch64 SVE2 (`--cpu +sve2`, included in `all`): rotates as
     `lsl` and `sri`, a rotate of an xor as `movprfx` and `xar`.
 
     Both use `v16` to `v27` (`z16` to `z27`) in functions with vectors, as
@@ -1541,7 +1541,7 @@ Working end to end on all targets:
     itself) are copies to the register allocator: coalesced, and removed
     where both ends share a register (before, three `mov v.16b` of the
     accumulators ran in every step of a reduction loop).
-  - PowerPC 64 POWER8 VMX/VSX (`--target-ext vsx`, `--cpu power8`; the
+  - PowerPC 64 POWER8 VMX/VSX (`--cpu +vsx`, `--cpu power8`; the
     baseline has no vector unit): misaligned `lxvw4x`/`lxvd2x`
     (their element order is the same for loads and stores, which
     element-wise loops need only; on little endian, functions with
@@ -1550,7 +1550,7 @@ Working end to end on all targets:
     POWER8 before its swap optimization), native rotates `vrl*`, shift counts by
     `vspltis*` or `mtvsrd`, `vmuluwm` for 32-bit lanes only, VSX `xv*` for
     floats. Vectors are `v2` to `v19`, apart from the FPRs.
-  - PowerPC AltiVec (`--target-ext altivec`: the G4 on 32-bit PowerPC, the
+  - PowerPC AltiVec (`--cpu +altivec`: the G4 on 32-bit PowerPC, the
     970 on 64-bit): aligned `lvx`/`stvx`
     behind a runtime alignment check with peeling, loads realigned by
     `lvsr`/`vperm` (below), integer lanes up to 32 bits, splats
@@ -1590,7 +1590,7 @@ Working end to end on all targets:
     leaves loops (LICM). The image kernels and Latin-1 to UTF-16 vectorize
     on both units (RGB to YCbCr, which has three stores, on neither, as on
     x86).
-  - 32-bit ARM NEON (`--target-ext neon`, ARMv7 Advanced SIMD per the ARM
+  - 32-bit ARM NEON (`--cpu +neon`, ARMv7 Advanced SIMD per the ARM
     Architecture Reference Manual ARMv7-A/R, ARM DDI 0406C, A7.4 and
     A8.8): 128-bit `q8` to `q15` (`d16` to `d31` of the D32 register file
     NEON brings, caller saved, apart from the VFP registers `d0` to `d15`),
@@ -1624,9 +1624,9 @@ Working end to end on all targets:
     1.3x. The kernel suites and examples count with `isize`, so their
     loops vectorize here too (see the benchmark section: UTF-8, Adler-32,
     SHA-256's padding, the vector and search tests).
-  - x86-64 AVX2 (`--target-ext avx2`): 256-bit `ymm` in three-operand VEX
+  - x86-64 AVX2 (`--cpu +avx2`): 256-bit `ymm` in three-operand VEX
     forms, `vpmulld`, `vpbroadcast`, `vpcmpeqq`, `vptest`.
-  - x86-64 AVX-512 F/BW/DQ (`--target-ext avx512`): 512-bit `zmm16` to
+  - x86-64 AVX-512 F/BW/DQ (`--cpu +avx512`): 512-bit `zmm16` to
     `zmm31` and, as below AVX-512, `zmm6` to `zmm13`: a budget of 24
     (scalar floats take `xmm0` to `xmm5` in functions with vectors, as
     with SSE and AVX2). Measured on the Zen 5 against 16 (`zmm16` up
@@ -1643,7 +1643,7 @@ Working end to end on all targets:
     Search loops take full vectors: lane masks are `vpcmpeq*` into `k2`
     and `vpmovm2*`; `VAll` is `vpmovb2m` and `kortestq` (`vptestmb` for a
     negated mask), `VFirst` `kmovq`, `not` and `bsf`.
-  - x86-64 MMX (`--target-ext mmx`) and 3DNow! (`--target-ext 3dnow`):
+  - x86-64 MMX (`--cpu +mmx`) and 3DNow! (`--cpu +3dnow`):
     64-bit `mm0` to `mm7`, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
 
@@ -1746,13 +1746,13 @@ Working end to end on all targets:
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
   stores: a `Bswap` right after its single-use load, or one that is only
   stored; any other `Bswap` is expanded first. 64-bit PowerPC without
-  `ldbrx`/`stdbrx` (ISA 2.06, `--target-ext ldbrx`) swaps doublewords as
+  `ldbrx`/`stdbrx` (ISA 2.06, `--cpu +ldbrx`) swaps doublewords as
   two `lwbrx`/`stwbrx` (as GCC's `bswapdi2` before POWER7). RISC-V has no guaranteed
   misaligned access, so combined accesses turn back into byte accesses
   there unless Zicclsm is enabled; without Zbb it also has no rotates or
   byte reversal. Square root and fused multiply-add without instructions
   (features `fsqrt`, `fma`: the G3, G4 and the e500 family have no
-  `fsqrt`, 64-bit PowerPC takes it from `--target-ext fsqrt`, x86-64 has
+  `fsqrt`, 64-bit PowerPC takes it from `--cpu +fsqrt`, x86-64 has
   FMA3 from AVX2 on) call `__rv_sqrt`/`__rv_sqrtf` (fdlibm's bit by bit
   square root) and `__rv_fma`/`__rv_fmaf` (musl's), both correctly
   rounded; float `min` and `max` without `fminmax` (instructions with
@@ -1781,8 +1781,8 @@ Working end to end on all targets:
   manipulation, rounding to nearest even) and `__truncdfhf2` (`f64`
   rounded to odd into `f32`, then once to `f16`: Boldo and Melquiond,
   "Emulation of FMA and correctly rounded sums: proved algorithms using
-  rounding to odd", IEEE TC 57(4), 2008). x86-64 with F16C (`--target-ext
-  f16c`, implied by `avx2`, `avx512` and the `bulldozer` model; it implies
+  rounding to odd", IEEE TC 57(4), 2008). x86-64 with F16C (`--cpu +f16c`,
+  implied by `avx2`, `avx512` and the `bulldozer` model; it implies
   `avx`, all F16C CPUs have it, and the scalar code in VEX form avoids
   mixing with legacy SSE, which took GELU to 0.4x on Zen 5) converts with
   `vcvtph2ps` and `vcvtps2ph` (imm8 4: MXCSR rounding); its `f16` bits
@@ -1791,7 +1791,7 @@ Working end to end on all targets:
   would differ). i386, PowerPC, 32-bit ARM (VFPv3 has no `vcvtb`) and the
   other targets take the soft path; `--no-feature f16,f16cvt` (and `all`)
   selects it anywhere.
-  AArch64 FP16 (`--target-ext fp16`, in `all`; ARMv8.2-A FEAT_FP16):
+  AArch64 FP16 (`--cpu +fp16`, in `all`; ARMv8.2-A FEAT_FP16):
   the `h` forms of `fadd` .. `fsqrt`, `fcmp`, `fcsel`, `scvtf` and
   `fcvtzs`; bit moves are `fmov` of `s` on every level (writes of `h`
   clear the register above it), `uxth` where the bits must be zero
@@ -1997,7 +1997,7 @@ Working end to end on all targets:
     and `addq`/`subq`/`addi`/`subi`/`andi`/`ori`/`eori #,<ea>` in
     `.b`/`.w`/`.l`.
 - Optional ISA extensions, off by default so the code runs on the base
-  ISA, enabled with `--target-ext LIST` (or `all`). A target maps each
+  ISA, enabled with `--cpu NAME+EXT+...` (or `+all`; NAME `generic` or empty for the target's baseline). A target maps each
   extension to the generic features it brings and to its own instruction
   forms. RISC-V (Zba, Zbb, Zbs and Zicclsm are mandatory in the RVA22U64 profile):
   - Zbb: `rol`/`ror`/`rori` and their W forms, `rev8` for byte swaps (and
@@ -2240,7 +2240,7 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   padding is single-byte `nop`s (the long `nopl` came with the P6).
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
-  `--target-ext cmov` (P6) enables word selects by `cmov`.
+  `--cpu +cmov` (P6) enables word selects by `cmov`.
 - Registers: `eax`, `ecx`, `edx`, `ebx`, `ebp` are allocated (the
   byte-addressable ones first), `esi` and `edi` are the spill scratch
   registers, saved by the frame when used (callee saved, like `ebx` and
@@ -2321,11 +2321,11 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   11.0.2 computes the carry flag of `sahf` wrongly when the flags before
   came from a logical operation (`or edx, 1` then `fucom`, `fnstsw ax`,
   `sahf`, `setae` gives 1 for `0 < 2^31`; with `-one-insn-per-tb` it is
-  right, as on the host). `--target-ext cmov` (P6) uses `fucomi`/
+  right, as on the host). `--cpu +cmov` (P6) uses `fucomi`/
   `fucomip` instead, which set the flags directly. Float constants: `fldz`,
   `fld1`, else loads from a read-only pool; constant stores of floats are
   integer stores of their bits.
-- Extensions (`--target-ext`), the units of the CPUs that brought them;
+- Extensions (`--cpu +EXT`), the units of the CPUs that brought them;
   the last vector unit named holds the vectors, `all` is SSE2 with
   `cmov`:
   - `mmx` (Pentium MMX): 8-byte vectors of 8 to 32-bit integers in
@@ -2660,7 +2660,7 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   Float compares fold into branches and selects like integer ones (`MI`
   and `LS` are false for unordered operands, `NE` true).
 - Division: none in ARMv7-A, so word division and remainders call the
-  generic helpers; `--target-ext idiv` uses `sdiv`/`udiv` and `mls`,
+  generic helpers; `--cpu +idiv` uses `sdiv`/`udiv` and `mls`,
   `vfpv4` takes `vfma` for `fma` (both on qemu's Cortex-A15).
 - Frame: `push {r4-r11 used, lr}` (`lr` with every frame, so it is free as
   scratch in the body and the epilogue's `pop {..., pc}` returns),
@@ -2683,7 +2683,7 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
 Alpha backend (`codegen/alpha/`):
 
 - Linux on Alpha, little endian, the EV56 baseline with BWX (`ldbu`,
-  `ldwu`, `stb`, `stw`, `sextb`, `sextw`). `--target-ext fix` (EV6) adds
+  `ldwu`, `stb`, `stw`, `sextb`, `sextw`). `--cpu +fix` (EV6) adds
   `sqrtt`/`sqrts` (`FT_FSQRT`) and the moves between the register files
   `itoft`, `ftoit`, `itofs`, `ftois` (`FT_FMOVE`); `cix` adds `ctlz` for
   `Clz` (`FT_CLZ`; for narrower widths of the zero-extended operand, less
@@ -2771,7 +2771,7 @@ MIPS backend:
   doubleword ones (`daddu`, `dsll`, `dmult`, ...); MIPS64 leaves 32-bit
   `addu`, `srl` or `mult` of words that are not sign-extended undefined,
   so only `sll` (by 0 the 32-bit sign extension, and the 32-bit form of a
-  shift whose user sign-extends) works on words. `--target-ext r2` adds
+  shift whose user sign-extends) works on words. `--cpu +r2` adds
   MIPS32r2/MIPS64r2: rotates (`rotr`, `drotr`, `rotrv`, n64's 32-bit
   rotates on sign-extended words), byte swaps (`wsbh` and `rotr`, `dsbh`
   and `dshd`), `seb`/`seh` and `dext` for zero extension; objects then
@@ -2782,7 +2782,7 @@ MIPS backend:
   `bltzl`, `bgezl`, `bc1tl`, `bc1fl`, the slot annulled when not taken),
   from their target, jumps from their target too. Branch likely is part
   of MIPS II to IV and helps loops; MIPS32/MIPS64 deprecate it (MIPS32r6
-  removed it), so with `--target-ext r2` it is not used, as GCC does. FCC0
+  removed it), so with `--cpu +r2` it is not used, as GCC does. FCC0
   is a register to the filler, `$t9` and `ra` are written by calls before
   their slot runs. Branches reach 128 KB; beyond, the inverted branch
   skips a jump through `$at` to the block's absolute address, its slot the
@@ -3622,7 +3622,7 @@ call frame information yet):
 CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 `codegen/sched.cc`):
 - One table of models: the targets each applies to, the extensions it
-  implies (through the target's `enableExt`, `--target-ext` adds to them),
+  implies (through the target's `enableExt`, `--cpu +EXT` adds to them),
   in-order or out-of-order, issue width, the cycles an address register
   costs right after its definition (AGI), whether a branch's condition
   code writer stays before it, and per operation class (ALU, shift,
@@ -3679,11 +3679,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   address 5 (AGI 3), `mullw` 9, `mulld` 15, `divw` 32, `divd` 64
   unpipelined and holding the issue (GCC reserves every unit), FP 10 one
   per cycle, `fdiv` 74 (`fsqrt` 84) holding the FPU only, VMX simple and
-  permute 4, complex 10, float 12. `--target-ext` adds to the implied
-  extensions (`--cpu bulldozer --target-ext sse4.1` keeps AVX).
+  permute 4, complex 10, float 12. `--cpu +EXT` adds to the implied
+  extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
-  as i386's is the i486. Models and `--target-ext` add (`ext` bits,
+  as i386's is the i486. Models and `--cpu +EXT` add (`ext` bits,
   `PPC::enableExt`): `altivec` (VMX, the 970), `vsx` (POWER8's VSX and
   VMX of ISA 2.07 with direct moves, the `fmove` feature; implies
   altivec), `isel` (`select`), `fpcvt` (ISA 2.06 `fcfids`, `fcfidu`,
@@ -3730,7 +3730,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   catches nothing older), and the AltiVec variant on the 970 and POWER7;
   a disassembly of every test program per model has no newer mnemonic.
   `--jit` and `make bench` compile for the baseline unless `--cpu` (or
-  `--target-ext`) says otherwise; the host's CPU is not detected.
+  `--cpu +EXT`) says otherwise; the host's CPU is not detected.
 - Loop alignment (`CpuModel::loopAlign`, `loopPad`): loop heads start at
   a multiple of `loopAlign` where that takes at most `loopPad` bytes of
   the target's nops (the emitter's generic loop placement, which otherwise
@@ -3881,7 +3881,7 @@ make cross            # rivr for arm64, rv64, ppc64be, ia64, arm, mips64, i386 (
 TARGETS="x86-64 arm64 rv64 ppc" make test   # the targets a change tests
 TARGETS=arm64 OPTS=-O1 make test     # restrict targets and optimization levels (also -Os)
 JOBS=4 make test       # at most 4 test jobs at once (default: all; JOBS=1 one after another)
-RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --target-ext c
+RIVR=wrapper TARGETS=rv64 tests/run.sh  # another compiler command, e.g. one adding --cpu +c
 REMOTE=user@host TARGETS=arm64 make test   # run that machine's target there
 build/rivr --target x86-64 lib/sys/x86-64.rv lib/std.rv prog.rv -o prog
 build/rivr --jit lib/sys/x86-64.rv lib/std.rv prog.rv   # compile and run in-process
@@ -4072,7 +4072,7 @@ The run tests repeat in more modes:
   - The `-g` object `tests/debug.rv`, linked, must pass
     `llvm-dwarfdump --verify`. On the host, linked by GNU `ld`, it must
     also pass the gdb check.
-- `ext`: with `--target-ext all` on targets with optional ISA extensions
+- `ext`: with `--cpu +all` on targets with optional ISA extensions
   (RISC-V Zba, Zbb, Zbs, Zicclsm, V, Zvbb; AArch64 SVE; qemu's default CPUs
   implement them; PowerPC AltiVec on a G4, qemu's 7400; 32-bit ARM idiv
   and VFPv4 on qemu's Cortex-A15, the other ARM modes on its Cortex-A8,
@@ -4574,7 +4574,7 @@ against gcc 16.1 `-m32`, first the baselines (rivr's x87 code, gcc
 `-march=i486 -mpc64`, whose x87 code rounds at 53 bits but keeps the
 extended exponent range and rounds no f32 result; with plain extended
 precision SciMark's Monte Carlo result differs from rivr's), then SSE2
-(rivr `--target-ext sse2`, gcc `-march=pentium4 -mfpmath=sse`; both
+(rivr `--cpu +sse2`, gcc `-march=pentium4 -mfpmath=sse`; both
 IEEE). rivr's "vec" uses the extension's vector unit (none at the
 baseline); gcc's -O3 column is `-march=native` (AVX-512) and not
 comparable. Dhrystone by hand with 10^8 runs.
@@ -4602,7 +4602,7 @@ which costs LINPACK's unrolled `daxpy` (100-u: 2348 vectorized against
 image's per-pixel table loops lead as on the other targets.
 
 Executed instructions under qemu (`tests/bench/qemu-insns.sh i386`,
-`-cpu 486`, and the Core Duo with `RIVR_FLAGS="--target-ext sse2"`):
+`-cpu 486`, and the Core Duo with `RIVR_FLAGS="--cpu +sse2"`):
 
 | test | i486 | SSE2 |
 |---|---:|---:|
@@ -5039,15 +5039,15 @@ products scalar too. Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
 | | matvec | matmul | relu | gelu | softmax |
 |---|---:|---:|---:|---:|---:|
 | rivr `-O2` scalar (soft conversions) | 939 | 996 | 1095 | 150 | 128 |
-| rivr `-O2 --target-ext f16c` | 4012 | 4734 | 2462 | 195 | 253 |
-| rivr `-O2 --target-ext avx2` | 3284 | 4429 | 2500 | 238 | 251 |
+| rivr `-O2 --cpu +f16c` | 4012 | 4734 | 2462 | 195 | 253 |
+| rivr `-O2 --cpu +avx2` | 3284 | 4429 | 2500 | 238 | 251 |
 | C `-O2` (libgcc conversions) | 316 | 312 | 299 | 49 | 15 |
 | C `-O3 -march=native` (F16C conversions) | 4883 | 5968 | 2777 | 223 | 169 |
 
 The AVX2 row's products lose to F16C alone by the fused accumulator
 (`vfmadd231ss` 4 cycles a step against `vaddss` 2 on Zen 5): without a
 CPU model contraction fuses it (a model of higher FMA than add latency
-keeps it apart). SpacemiT X100 (`--cpu rva23 --target-ext zfh,zvfh`; gcc's
+keeps it apart). SpacemiT X100 (`--cpu rva23 --cpu +zfh+zvfh`; gcc's
 `-O2` lacks Zfh, only its `-march=native` row is at rivr's level):
 matvec 1428, matmul 1441, relu 210 against gcc `-march=native` 878, 873,
 2913 MFLOPS / Melem/s.
@@ -5182,9 +5182,9 @@ AVX2 and AVX-512 builds against `-O3 -march=native`:
 | UTF-8 ascii / valid ASCII, native | 76179 / 73236 | 201272 / 199543 (gcc) | 0.38 / 0.37 | the early-exit vector loop checks every 64-byte load for a page crossing and runs the last 63 bytes of each page as scalar steps (rivr starts at byte 1, so every load is misaligned; alignment alone does not matter) | the loop without the check: 0.0803 to 0.0370 cycles per byte, 2.17x, gcc 0.0363 (gcc peels to an aligned load) (F31) |
 | SciMark SOR, native | 1992 | 4663 (clang) | 0.43 | as in the scalar row (store-to-load forwarding); gcc and clang contract into FMA | scalar replacement by source: 16.57 to 8.42 cycles per element with AVX-512, gcc -O3 with FMA 7.08 (F1; rivr contracts by default since, measured before) |
 | image planar-y, SSE2 | 7205 | 15482 (clang) | 0.47 | splats of 77 and 150 rebuilt at every use (8-register budget), `pxor` zero per load, half vectors (`movsd`), narrowing by `psllw`/`psraw`/`packsswb` | budget 10: 0.741 to 0.505; full width with `punpck`, `packuswb` and hoisted splats: 0.344 cycles per pixel, clang's speed (F24, F26, F32) |
-| Adler-32 sums, SSE2 | 2778 | 5548 (clang) | 0.50 | not vectorized: no `i32` lane multiply in SSE2 (`pmulld` is SSE4.1) | `--target-ext sse4.1`: 2.08 to 0.725 cycles per byte (gcc -O2 1.14) (F27) |
+| Adler-32 sums, SSE2 | 2778 | 5548 (clang) | 0.50 | not vectorized: no `i32` lane multiply in SSE2 (`pmulld` is SSE4.1) | `--cpu +sse4.1`: 2.08 to 0.725 cycles per byte (gcc -O2 1.14) (F27) |
 | image rgba-y, SSE2 | 1810 | 3342 (clang) | 0.54 | not vectorized: the RGBA group as `i32` lanes needs an `i32` multiply | `pmaddwd` on `(r, b)`/`(g, a)` pairs by hand: 0.514 cycles per pixel, 3.1x of clang (F26, F27) |
-| UTF-8 count, SSE2 | 3450 | 5489 (clang) | 0.63 | not vectorized: no `i64` lane compare (`pcmpeqq` is SSE4.1) | `--target-ext sse4.1`: 1.674 to 1.150 cycles per byte, gcc's (F10, F27) |
+| UTF-8 count, SSE2 | 3450 | 5489 (clang) | 0.63 | not vectorized: no `i64` lane compare (`pcmpeqq` is SSE4.1) | `--cpu +sse4.1`: 1.674 to 1.150 cycles per byte, gcc's (F10, F27) |
 | image blur, SSE2 | 4743 | 7298 (clang) | 0.65 | `pxor` zero per load, five-instruction narrowing, half width | zero hoisted 1.13 to 0.97, `packuswb` 0.90 cycles per pixel (F24, F32, F26) |
 | image sobel, native | 11950 | 18146 (gcc) | 0.66 | `abs` in seven instructions, the clamp in five | `vpabsw` 0.443 to 0.318, with `vpminsw` 0.269 cycles per pixel, ahead of gcc (F6) |
 | SciMark Monte Carlo, SSE2 and native | 1417 | 1947 (gcc) | 0.73 | not vectorized; the scalar causes (above) | (F5) |

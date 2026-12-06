@@ -3,7 +3,7 @@
 // whose only use is an add or subtract becomes a fused multiply-add, with
 // negated operands for a * b - c, c - a * b and -(a * b) - c; a product
 // with two uses stays (results of exact products, the same either way)
-// ir-flags: --target-ext v
+// ir-flags: --cpu +v
 // ir: :f64 = fma %0, %1, %2
 // ir: :f32 = fma
 // ir: :vf64 = fma

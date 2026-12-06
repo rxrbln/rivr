@@ -28,7 +28,7 @@ for S in $SUITES; do
 	src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"
 	$RIVR --target $T $OPT --no-feature vec -c $src -o $D/kernels/$S/rivr-scalar.o || exit 1
 	$RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
-	for e in $EXTS; do $RIVR --target $T $OPT --target-ext $e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done
+	for e in $EXTS; do $RIVR --target $T $OPT --cpu +$e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done
 	tests/bench/libsyms.sh $S $D/kernels/$S/rivr-*.o || exit 1
 	cp tests/bench/$S.c $D/tests/bench/
 	for x in tests/bench/${S}k.c tests/bench/${S}k.h tests/bench/${S}k.cpp; do [ -f $x ] && cp $x $D/tests/bench/; done

@@ -4,7 +4,7 @@
 // than the lanes; results against scalar code (calls)
 // flags: -ffp-contract=off
 // ir-target: rv64
-// ir-flags: --cpu rva23 --target-ext zfh,zvfh -ffp-contract=off
+// ir-flags: --cpu rva23+zfh+zvfh -ffp-contract=off
 // ir: vload
 // ir: vf16
 // modes: ext

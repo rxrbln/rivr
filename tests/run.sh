@@ -153,7 +153,7 @@ cpu_models() {
 	esac
 }
 
-# targets with optional ISA extensions (--target-ext), the vector length
+# targets with optional ISA extensions (--cpu +EXT), the vector length
 # variants of the vector test name them by their last field
 # options the tests' semantics need: Alpha's IEEE infinities, NaN and
 # subnormals (its default, as GCC's, traps on them), m68k's subnormal
@@ -310,7 +310,7 @@ run_test() {
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
 		[ "$MODE" = pic ] && flags="$flags --pic"
 		case $MODE in cpu-*) flags="$flags --cpu ${MODE#cpu-}" ;; esac
-		[ "$MODE" = ext ] && flags="$flags --target-ext ${EXTS:-all}"
+		[ "$MODE" = ext ] && flags="$flags --cpu +$(echo ${EXTS:-all} | tr , +)"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1

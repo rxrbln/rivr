@@ -43,16 +43,17 @@ static void usage() {
           "                (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
           "  --host-target print the target of this host for --jit\n"
-          "  --target-ext LIST  enable optional ISA extensions of the target (comma\n"
-          "                separated, or all): rv64 zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh; arm64 sve, fp16;\n"
+          "  --cpu NAME+EXT+...  a CPU model and optional ISA extensions (NAME\n"
+          "                generic or empty: the target's baseline; --cpu +EXT adds to the\n"
+          "                model chosen; all: every extension): rv64 zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb, zvfhmin, zvfh; arm64 sve, fp16;\n"
           "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd;\n"
           "                x86-64 avx512, avx2, f16c, mmx, 3dnow; arm idiv, vfpv4, neon; alpha\n"
           "                fix, cix, mvi; mips* r2; i386 mmx, 3dnow, sse, sse2, cmov\n"
-          "  --cpu NAME    a CPU model: the extensions it implies (--target-ext adds to\n"
-          "                them) and, from -O1 on, list scheduling for it: i386 i486,\n"
-          "                i686, atom; x86-64 atom; ppc 603, 7400; ppc64* power4, e5500,\n"
-          "                e6500, cell, power8; mips, mipsel r4000; mips* r10000; rv64\n"
-          "                generic, rva23 (profiles, no scheduling)\n"
+          "                Models, with the extensions they imply and, from -O1 on,\n"
+          "                list scheduling for them: i386 i486, i686, atom, bulldozer;\n"
+          "                x86-64 atom, bulldozer; ppc 603, 7400; ppc64* power4, 970,\n"
+          "                power6, e5500, e6500, cell, power8; mips, mipsel r4000; mips*\n"
+          "                r10000; rv64 generic, rva23 (profiles, no scheduling)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
           "                before and after scheduling\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
@@ -88,9 +89,9 @@ int main(int argc, char** argv) {
   const char* soname = nullptr;
   u64 base = 0;
   CompileOptions opt;
-  Vec<const char*> inputs, exts, mopts;
-  const char* cpu = nullptr;
-  int progArgs = argc;  // after --: the JIT program's arguments
+  Vec<const char*> inputs, mopts;
+  std::string cpuName, extList;  // --cpu NAME+ext: the model, the extensions (comma separated)
+  int progArgs = argc;           // after --: the JIT program's arguments
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--") {
@@ -143,11 +144,20 @@ int main(int argc, char** argv) {
         opt.noFeatures |= bit;
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
-    } else if (a == "--target-ext" && i + 1 < argc)
-      exts.push(argv[++i]);
-    else if (a == "--cpu" && i + 1 < argc)
-      cpu = argv[++i];
-    else if (a == "--sched-stats")
+    } else if (a == "--cpu" && i + 1 < argc) {
+      // NAME+ext+ext: a model (none for generic, the target's baseline)
+      // and extensions; +ext alone adds to the model chosen
+      std::string_view s = argv[++i];
+      size_t p = s.find('+');
+      std::string_view name = s.substr(0, p);
+      if (!name.empty())
+        cpuName = std::string(name);
+      for (; p != std::string_view::npos;) {
+        size_t q = s.find('+', p + 1);
+        extList += (extList.empty() ? "" : ",") + std::string(s.substr(p + 1, q == std::string_view::npos ? q : q - p - 1));
+        p = q;
+      }
+    } else if (a == "--sched-stats")
       opt.schedStats = true;
     else if (a == "--error-limit" && i + 1 < argc)
       setErrorLimit((u32)strtoul(argv[++i], nullptr, 10));
@@ -187,14 +197,13 @@ int main(int argc, char** argv) {
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target.c_str());
-  if (cpu) {
-    std::string why;
-    opt.cpu = cpuModel(cpu, T->name, why);
-    if (!opt.cpu)
+  std::string why;
+  if (!cpuName.empty()) {
+    opt.cpu = cpuModel(cpuName.c_str(), T->name, why);
+    if (!opt.cpu && cpuName != "generic")
       fatal("%s", why.c_str());
-    exts.insert(0, opt.cpu->exts);
   }
-  for (const char* e : exts)
+  for (std::string_view e : {std::string_view(opt.cpu ? opt.cpu->exts : ""), std::string_view(extList)})
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');
       std::string_view n = list.substr(0, c);

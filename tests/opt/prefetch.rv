@@ -1,5 +1,5 @@
 // ir-target: rv64
-// ir-flags: -O3 --target-ext zicbop
+// ir-flags: -O3 --cpu +zicbop
 // flags: -O3
 // exit: 42
 // -O3 prefetches strided streams (Zicbop on rv64): a read stream, a

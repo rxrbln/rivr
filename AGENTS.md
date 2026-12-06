@@ -33,7 +33,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - 64-bit PowerPC (`ppc64`, `ppc64be`, ELFv2) has the POWER4 level as its
   baseline (64-bit ISA 2.01, without the optional `fsqrt` the e500 family
   lacks; no AltiVec, VSX, isel or ISA 2.06 instructions); CPU models and
-  `--target-ext` add AltiVec, POWER8's VSX, isel, the ISA 2.06
+  `--cpu +EXT` add AltiVec, POWER8's VSX, isel, the ISA 2.06
   conversions, `ldbrx` and `fsqrt` (`--cpu power8` is the POWER8 code).
 - Bootstrap compiler in lightweight C++17 (no exceptions or RTTI, own
   containers), later self-hosted in rivr.
@@ -56,7 +56,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - Compare at equal levels, checked before the first benchmark on a machine
   or toolchain: the C compiler's real default (`gcc -Q --help=target`,
   `echo | gcc -dM -E -` for extension macros), then rivr's matching
-  `--cpu`/`--target-ext`; report both levels with the numbers. A distro
+  `--cpu NAME+EXT`; report both levels with the numbers. A distro
   gcc often defaults higher than rivr's baseline (T2's RISC-V gcc:
   RV64GC + V + Zba/Zbb/Zbs; i386: pentium-m), which makes comparisons false.
 - Operations are first class in the IR and the language, even where a
