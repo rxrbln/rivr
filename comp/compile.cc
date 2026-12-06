@@ -381,7 +381,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     M.latMul = c.of(W == 64 ? OC_MUL64 : OC_MUL).lat;
     M.latDiv = c.of(W == 64 ? OC_DIV64 : OC_DIV).lat;
     M.latFAdd = c.of(OC_FADD).lat;
-    M.latFMA = c.of(OC_FMUL).lat;  // backends class fused multiply-adds as products
+    // backends class fused multiply-adds as products; a late forwarded addend shortens a chain of them
+    M.latFMA = c.fmaAcc ? c.fmaAcc : c.of(OC_FMUL).lat;
   }
   M.ownHelpers = own;
   M.prefetchAhead = opt.cpu && opt.cpu->ahead ? opt.cpu->ahead : T.prefetchAhead;

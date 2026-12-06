@@ -41,6 +41,9 @@ struct CpuModel {
   // x86 bit test and modify instructions (bt, bts, btr, btc) no faster than
   // the shifts and logic they replace
   bool slowBitOps = false;
+  // a fused multiply-add's latency through its addend where that is
+  // forwarded late (0: the product class's)
+  u8 fmaAcc = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)

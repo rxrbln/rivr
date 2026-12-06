@@ -4704,6 +4704,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 (pipes A, B) | an in-order dual-issue core: GCC 16.2's `sifive-7.md` (the SiFive U74, GCC's dual-issue in-order RISC-V description) |
   | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4 | an out-of-order core: GCC 16.2's `generic-ooo.md` and `generic-vector-ooo.md` (which issue six); RVA23 Profiles 1.0 |
+  | `armv8.2` | arm64 | fp16 (the Cortex-A76 class: FP16 arithmetic, optional in Armv8.2-A, GCC's `aarch64-cores.def` for the A76) | out-of-order, 3 (GCC's `issue_rate`) | Arm's Neoverse N1 Software Optimization Guide (the A76's core) as LLVM 23's `AArch64SchedNeoverseN1.td` transcribes it; GCC 16.2 has no latencies for the A76 (its `cortexa76` schedules by `cortex-a57.md`, `cortexa76_extra_costs` are relative costs) |
+  | `armv9` | arm64 | fp16, sve2 (with SVE; GCC's `aarch64-arches.def`: armv9-a is Armv8.5-A and SVE2) | out-of-order, 5 | the Cortex-A710 class: Arm's Neoverse N2 Software Optimization Guide (the A710's core) as LLVM 23's `AArch64SchedNeoverseN2.td` transcribes it; GCC 16.2's `neoversen2` tuning (issue rates only) |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,
@@ -4779,7 +4781,37 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   multiply-adds), FP divides 16 (single 12), vector ALU 3, multiplies
   and reductions 8 (the multi-cycle unit), float 6; out of order, so not
   scheduled (its costs serve `mulDigits` and the latencies the optimizer
-  weighs). `--cpu +EXT` adds to the implied
+  weighs); `armv8.2` (the Cortex-A76 and Neoverse N1 core) two
+  single-cycle integer pipes and a multi-cycle one (multiplies, divides,
+  `add` with an `lsl` beyond 4 and `bfi`, 2 cycles), two load-store and
+  two FP/ASIMD pipes: word `madd` 2, X-form 4 over 3 cycles and `umulh` 5
+  over 4 (the 64-bit class 5), `sdiv` 12 (X 20) over 5, loads 4 (FP and
+  vector 5), FP add 2, `fmul` 3 and `fmadd` 4 (class 4), `fdiv` 15 (single
+  10) over 7 on V0, ASIMD integer 2, Q-form `mul` 5 as two V0 operations,
+  float 2 to 4; `armv9` (the Cortex-A710 and Neoverse N2 core) two branch,
+  two single-cycle and two multi-cycle integer pipes, three load-store (two
+  of them stores) and two FP/ASIMD/SVE pipes: multiply 2 on either
+  multi-cycle pipe, `umulh` 3, `sdiv` 12 (X 20) holding M0, loads 4 (FP
+  and vector 6), FP add 2, `fmul` 3, `fmadd` 4, `fdiv` 15 (single 10)
+  holding V0, vector integer 2, multiply 4, float 2 to 4. Both forward an
+  `fmadd`'s addend 2 cycles late, so a chain of them through the addend
+  takes 2 cycles, an add's (`CpuModel::fmaAcc`, read by the
+  accumulator rule of the FP contraction): loop-carried sums stay fused,
+  as in GCC (only its Ampere tunings avoid such FMAs); with the product
+  class's 4 instead the LINPACK, SciMark and nn16 kernels' sums split into
+  `fmul` and `fadd` (32 bytes each). Out of order, so not scheduled; at
+  `-O2` all test programs and kernels are byte-identical to `--cpu +fp16`
+  and `--cpu +fp16+sve2` (the constant divisions stay sequences: their
+  depth stays below the divide latency). The classification was checked by
+  scheduling both models as in-order ones for a run (all programs pass
+  under qemu's `cortex-a76` and `neoverse-n2`). Of the architecture levels
+  rivr lacks: Armv8.1's LSE atomics, CRC32 and RDMA, Armv8.2's RCpc
+  (`ldapr`) and the A76's dot product (`sdot`, `udot`) for `armv8.2`; for
+  `armv9` also Armv8.3's pointer authentication, `fjcvtzs` and complex
+  arithmetic (FCMA), Armv8.4's `fmlal` (FP16FML), flag manipulation,
+  RCpc2, Armv8.5's BTI, `frint32`/`frint64` (FRINTTS), SB and SSBS, and
+  the A710's SVE2 bit permutes, I8MM and BF16; rivr has no atomics, so
+  those wait for them. `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -5132,12 +5164,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   43 → 47 Mpixel/s, Adler-32 256 → 293 MB/s (the first kernel 415 →
   404), with NEON UTF-8 valid-m 83 → 98 MB/s (`vecXfer` 11).
 - Tests: `make test` runs the programs once more for one mainstream model
-  per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`, arm `armv7`
-  under qemu's `cortex-a9`, sparc `ultrasparc3` (V8+) under `qemu-sparc32plus`'s `Sun-UltraSparc-IIIi`, sparc64 `ultrasparc3`
+  per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`, arm64 `armv8.2`
+  under qemu's `cortex-a76`, arm `armv7` under qemu's `cortex-a9`, sparc `ultrasparc3` (V8+) under `qemu-sparc32plus`'s `Sun-UltraSparc-IIIi`, sparc64 `ultrasparc3`
   under qemu's `Sun-UltraSparc-IIIi`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
-  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
+  bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`, `cortex-a76` and `neoverse-n2` for
+  arm64 armv8.2 and armv9;
   x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on

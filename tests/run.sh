@@ -181,6 +181,7 @@ cpu_models() {
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
+		arm64) echo "armv8.2/cortex-a76" ;;
 		arm) echo "armv7/cortex-a9" ;;
 		sparc) echo "ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
@@ -196,6 +197,7 @@ cpu_models() {
 	mips|mipsel) echo "r4000/ r10000/" ;;
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
+	arm64) echo "armv8.2/cortex-a76 armv9/neoverse-n2" ;;
 	arm) echo "armv7/cortex-a9" ;;
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
