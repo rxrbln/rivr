@@ -180,69 +180,52 @@ Type* Types::array(Type* e, u64 n) {
   return t;
 }
 
-static void typeStr(Type* t, char* b, size_t n) {
-  if (t->vol && n > 9) {
-    memcpy(b, "volatile ", 9);
-    b += 9;
-    n -= 9;
-  }
+static void typeStr(Type* t, std::string& s) {
+  if (t->vol)
+    s += "volatile ";
   switch (t->kind) {
-  case Type::Void: snprintf(b, n, "void"); break;
-  case Type::Error: snprintf(b, n, "<error>"); break;
-  case Type::Bool: snprintf(b, n, "bool"); break;
+  case Type::Void: s += "void"; break;
+  case Type::Error: s += "<error>"; break;
+  case Type::Bool: s += "bool"; break;
   case Type::Int:
     if (t->ed)
-      snprintf(b, n, "%s", S(t->ed->name));
-    else if (t->word)
-      snprintf(b, n, "%csize", t->sign ? 'i' : 'u');
+      s += S(t->ed->name);
     else
-      snprintf(b, n, "%c%u", t->sign ? 'i' : 'u', t->bits);
+      s += (t->sign ? "i" : "u") + (t->word ? std::string("size") : std::to_string(t->bits));
     break;
-  case Type::Float: snprintf(b, n, "f%u", t->bits); break;
-  case Type::Struct: snprintf(b, n, "%s", S(t->sd->name)); break;
+  case Type::Float: s += "f" + std::to_string(t->bits); break;
+  case Type::Struct: s += S(t->sd->name); break;
   case Type::Ptr:
-    if (n > 1) {
-      b[0] = '*';
-      typeStr(t->elem, b + 1, n - 1);
-    }
+    s += '*';
+    typeStr(t->elem, s);
     break;
-  case Type::Fn: {
-    size_t k = (size_t)snprintf(b, n, "fn");
-    if (t->elem->kind != Type::Void && k + 1 < n) {
-      b[k++] = ' ';
-      typeStr(t->elem, b + k, n - k);
-      k += strlen(b + k);
+  case Type::Fn:
+    s += "fn";
+    if (t->elem->kind != Type::Void) {
+      s += ' ';
+      typeStr(t->elem, s);
     }
-    for (u32 j = 0; j < t->params.n && k + 2 < n; j++) {
-      b[k++] = j ? ',' : '(';
-      if (j && k + 1 < n)
-        b[k++] = ' ';
-      typeStr(t->params[j], b + k, n - k);
-      k += strlen(b + k);
+    for (u32 j = 0; j < t->params.n; j++) {
+      s += j ? ", " : "(";
+      typeStr(t->params[j], s);
     }
-    if (!t->params.n && k + 1 < n)
-      b[k++] = '(';
-    if (k + 1 < n) {
-      b[k++] = ')';
-      b[k] = 0;
-    }
+    s += t->params.n ? ")" : "()";
     break;
-  }
-  case Type::Array: {
-    char e[96];
-    typeStr(t->elem, e, sizeof e);
-    snprintf(b, n, "[%llu]%s", (unsigned long long)t->len, e);
+  case Type::Array:
+    s += "[" + std::to_string(t->len) + "]";
+    typeStr(t->elem, s);
     break;
-  }
   }
 }
 
+// valid until as many later calls as one message may name types
 const char* typeName(Type* t) {
-  static char bufs[4][128];
-  static int k = 0;
-  char* b = bufs[k++ & 3];
-  typeStr(t, b, 128);
-  return b;
+  static std::string names[4];
+  static u32 k = 0;
+  std::string& s = names[k++ % countof(names)];
+  s.clear();
+  typeStr(t, s);
+  return s.c_str();
 }
 
 // Errors do not stop checking: a failed expression gets the error type,
@@ -269,7 +252,7 @@ struct Sema {
   bool program = true;
   bool freestanding = false;
 
-  Sym symBuiltin[BI_REGISTER_STACK + 1];
+  Sym symBuiltin[BI_COUNT];
   Sema(Module& mod) : m(mod) {
     symSyscall = strtab.intern("syscall");
     symMain = strtab.intern("main");
@@ -277,8 +260,8 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
-    for (u32 k = 0; k <= BI_REGISTER_STACK; k++)
+    static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
+    for (u32 k = 0; k < BI_COUNT; k++)
       symBuiltin[k] = strtab.intern(names[k]);
   }
 

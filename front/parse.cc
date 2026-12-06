@@ -186,16 +186,16 @@ struct Parser {
     panic = true;
   }
   const char* desc(Token& tk) {
-    static char buf[96];
+    static std::string buf;
     switch (tk.k) {
-    case T_IDENT: snprintf(buf, sizeof buf, "identifier '%s'", S(tk.sym)); break;
-    case T_INT: snprintf(buf, sizeof buf, "integer literal"); break;
-    case T_FLOAT: snprintf(buf, sizeof buf, "floating-point literal"); break;
-    case T_STR: snprintf(buf, sizeof buf, "string literal"); break;
-    case T_EOF: snprintf(buf, sizeof buf, "end of file"); break;
-    default: snprintf(buf, sizeof buf, "'%s'", tokName(tk.k));
+    case T_IDENT: buf = std::string("identifier '") + S(tk.sym) + "'"; break;
+    case T_INT: buf = "integer literal"; break;
+    case T_FLOAT: buf = "floating-point literal"; break;
+    case T_STR: buf = "string literal"; break;
+    case T_EOF: buf = "end of file"; break;
+    default: buf = std::string("'") + tokName(tk.k) + "'";
     }
-    return buf;
+    return buf.c_str();
   }
   // a missing token is reported but not consumed; closing tokens are
   // expected right after the previous token
