@@ -195,6 +195,10 @@ inline MInst mP(u16 op) {
   return m;
 }
 
+// registers per file in the aux masks of P_ENTRY, P_CALL and P_RET: the
+// argument registers $4-$11 and f12-f19, the result registers
+constexpr u32 AUX_REGS = 8;
+
 void li(Vec<MInst>& out, u32 rd, i64 v, bool w64);
 
 struct MIPS : Target {

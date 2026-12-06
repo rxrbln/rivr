@@ -403,7 +403,11 @@ Working end to end on all targets:
   `sub`/`sbb`, `subfc`/`subfe` for subtractions) instead of a compare,
   a set and an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
-  (`comp/prelude.cc`, with libgcc names).
+  (`comp/prelude.cc`, with libgcc names), but by a constant power of two
+  or its negation: masks and shifts of the halves, signed ones with the
+  bias of a negative dividend as on words (legalization runs before the
+  optimizer and `expand.cc`'s `divConst`, which see only words;
+  `tests/opt/divpow2.rv`).
 - 16-bit targets (AVR): the word (`IT_W`, `isize`, pointers) has 16 bits
   (`Target::wordBits()`), `i32`/`u32` are the IR type `IT_I32` beside
   `IT_I64`. Legalization expands recursively by halves, as LLVM's type

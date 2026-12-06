@@ -6,7 +6,7 @@
 
 namespace sparc {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -116,6 +116,7 @@ static const char* names[OP_COUNT] = {
     "bshuffle",
     "cbcond",
 };
+static_assert(countof(names) == OP_COUNT, "SPARC op names");
 // the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
 // Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
 static const u16 visOpf[] = {0x050, 0x052, 0x054, 0x056, 0x070, 0x07c, 0x06c, 0x064, 0x076, 0x072, 0x06a, 0x060};
@@ -289,7 +290,7 @@ const char* SPARC::helpers() {
 u32 SPARC::hazard(const MInst* a, const MInst* b) {
   if (v9 || v8plus || !a || a->op != WRY)
     return 0;
-  return !b || b->op == MULSCC || b->op == RDY ? 3 : 0;
+  return !b || b->op == MULSCC || b->op == RDY ? WRY_DELAY : 0;
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -306,18 +307,18 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(m.r[0]);
     break;
   case P_ENTRY:
-    for (u32 k = 0; k < 22; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 6 ? base + k : F0 + k - 6);
+        defs.push(k < ARG_GPRS ? base + k : F0 + k - ARG_GPRS);
     break;
   case P_CALL:
   case P_CALLR:
-    for (u32 k = 0; k < 22; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 6 ? O0 + k : F0 + k - 6);
-    for (u32 k = 0; k < 6; k++)
+        uses.push(k < ARG_GPRS ? O0 + k : F0 + k - ARG_GPRS);
+    for (u32 k = 0; k < ARG_GPRS; k++)
       defs.push(O0 + k);
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < RET_FPRS; k++)
       defs.push(F0 + k);
     clobber = true;
     break;
@@ -330,9 +331,9 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     break;
   case FLUSHW: clobber = true; break;
   case P_RET:
-    for (u32 k = 0; k < 22; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 6 ? base + k : F0 + k - 6);
+        uses.push(k < ARG_GPRS ? base + k : F0 + k - ARG_GPRS);
     break;
   default: break;
   }
@@ -581,11 +582,11 @@ struct SparcEmitter : Emitter {
   // where %y is read: nops after a delayed write (SPARC::hazard)
   i64 wrAt = INT32_MIN;
   void wrDelay(i64 here) {
-    for (i64 p = here; !isa9 && p - wrAt < 16; p += 4)
+    for (i64 p = here; !isa9 && p - wrAt <= 4 * WRY_DELAY; p += 4)
       b32(NOP);
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
-  u32 hazardWindow() override { return 3; }
+  u32 hazardWindow() override { return WRY_DELAY; }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BICC || m.op == CBCOND; }
@@ -1169,10 +1170,10 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     bool hh = r.kind == REL_HH;
     if (!hh && S >> 44)
       fatal("data relocation out of range");
-    u32 at[4] = {0, 4, hh ? 8u : 12u, hh ? 20u : 0u};
-    u32 v[4] = {(u32)(hh ? S >> 42 : S >> 22) & 0x3fffff, (u32)(hh ? S >> 10 & 0x3fffff : S >> 12 & 0x3ff),
-                (u32)(hh ? S >> 32 & 0x3ff : S & 0xfff), (u32)S & 0x3ff};
-    for (u32 k = 0; k < (hh ? 4u : 3u); k++)
+    u32 at[] = {0, 4, hh ? 8u : 12u, hh ? 20u : 0u};
+    u32 v[] = {(u32)(hh ? S >> 42 : S >> 22) & 0x3fffff, (u32)(hh ? S >> 10 & 0x3fffff : S >> 12 & 0x3ff),
+               (u32)(hh ? S >> 32 & 0x3ff : S & 0xfff), (u32)S & 0x3ff};
+    for (u32 k = 0; k < countof(at) - !hh; k++)
       setN(&o.text[r.off + at[k]], (u32)getN(&o.text[r.off + at[k]], 4, true) | v[k], 4, true);
     return;
   }
@@ -1224,11 +1225,11 @@ const char* SPARC::opName(u16 op) { return names[op]; }
 
 const char* SPARC::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 16)
-    snprintf(buf, 16, "%%f%u", 2 * (r - F0));
+    snprintf(buf, REG_NAME_SIZE, "%%f%u", 2 * (r - F0));
   else if (r < 32)
-    snprintf(buf, 16, "%%%c%u", "goli"[r / 8], r % 8);
+    snprintf(buf, REG_NAME_SIZE, "%%%c%u", "goli"[r / 8], r % 8);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

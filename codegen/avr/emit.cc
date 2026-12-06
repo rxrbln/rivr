@@ -7,7 +7,7 @@
 
 namespace avr {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -58,6 +58,7 @@ static const char* names[OP_COUNT] = {
     "ret",
     "entry",
 };
+static_assert(countof(names) == OP_COUNT, "AVR op names");
 
 // I/O addresses (in/out) and data addresses of the ATmega2560
 enum : u32 { IO_RAMPZ = 0x3b,
@@ -117,7 +118,7 @@ void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
   auto pairs = [&](Vec<u32>& out) {
-    for (u32 p = 0; p < 16; p++)
+    for (u32 p = P0; p <= Z; p++)
       if (m.aux >> p & 1)
         out.push(p);
   };
@@ -830,15 +831,15 @@ const char* AVR::opName(u16 op) { return names[op]; }
 
 const char* AVR::regName(u32 r, char* buf) {
   if (r == Y)
-    snprintf(buf, 16, "Y");
+    snprintf(buf, REG_NAME_SIZE, "Y");
   else if (r == Z)
-    snprintf(buf, 16, "Z");
+    snprintf(buf, REG_NAME_SIZE, "Z");
   else if (r == X)
-    snprintf(buf, 16, "X");
+    snprintf(buf, REG_NAME_SIZE, "X");
   else if (r < 16)
-    snprintf(buf, 16, "r%u", lo(r));
+    snprintf(buf, REG_NAME_SIZE, "r%u", lo(r));
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

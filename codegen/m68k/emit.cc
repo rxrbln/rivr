@@ -9,7 +9,7 @@
 
 namespace m68k {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -127,6 +127,7 @@ static const char* names[OP_COUNT] = {
     "entry",
     "cfi",
 };
+static_assert(countof(names) == OP_COUNT, "m68k op names");
 
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
@@ -155,7 +156,7 @@ M68K::M68K() {
   baseAddr = 0x10000000;
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)
-  for (u32 r = 0; r < 8; r++) {
+  for (u32 r = 0; r < NFILE; r++) {
     ri.cls[D0 + r] = RC_INT;
     ri.cls[A0 + r] = RC_ADDR;
     ri.cls[FP0 + r] = RC_FP;
@@ -189,7 +190,7 @@ M68K::M68K() {
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_ADDR] = ri.scratchFree[RC_FP] = 3;
 }
 
-static const u32 retRegs[5] = {D0, D1, A0, FP0, FP1};
+static const u32 retRegs[] = {D0, D1, A0, FP0, FP1};
 
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
@@ -212,7 +213,7 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     clobber = true;
     break;
   case P_RET:
-    for (u32 k = 0; k < 5; k++)
+    for (u32 k = 0; k < countof(retRegs); k++)
       if (m.aux >> k & 1)
         uses.push(retRegs[k]);
     break;
@@ -220,7 +221,7 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   case TRAP:
     uses.push(D0);
     for (u32 k = 0; k < m.aux; k++)
-      uses.push(k < 5 ? D0 + 1 + k : A0);
+      uses.push(sysRegs[k]);
     defs.push(D0);
     clobber = true;
     break;
@@ -270,14 +271,14 @@ void M68K::finalize(MFunc& f) {
   u32 imask = 0, fmask = 0;
   i64 ioff = off;
   Vec<u32> isaved, fsaved;
-  for (u32 r = 0; r < 16; r++)
+  for (u32 r = D0; r < FP0; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
       imask |= 1u << r;
       isaved.push(r);
       off += 4;
     }
   i64 foff = off;
-  for (u32 r = 0; r < 8; r++)
+  for (u32 r = 0; r < NFILE; r++)
     if (ri.calleeSaved.has(FP0 + r) && f.usedRegs.has(FP0 + r)) {
       fmask |= 1u << r;
       fsaved.push(FP0 + r);
@@ -590,19 +591,19 @@ struct M68kEmitter : Emitter {
   // quotient is B. The result is k or k + 1 times 2^-1074
   void ffix(const MInst& m) {
     u32 d = m.r[0], b = m.r[2], t[5], nt = 0;
-    for (u32 r = FP0; r < FP0 + 8 && nt < 5; r++)
+    for (u32 r = FP0; r < FP0 + NFILE && nt < countof(t); r++)
       if (r != d && r != b)
         t[nt++] = r;
     Mem s, sa;
     s.base = sa.base = SP;
     s.disp = m.imm;
-    sa.disp = m.imm + 8 + 4 + 5 * 12;  // a, past the saved registers
+    sa.disp = m.imm + 8 + 4 + countof(t) * 12;  // a, past the saved registers
     auto fmem = [&](u32 op, u32 n, const Mem& x, u32 spec) { b16(0xF200 | ea(x)); b16(0x4000 | spec << 10 | reg(n) << 7 | op); ext(x); };
     auto fimm = [&](u32 op, u32 n, u32 spec, u32 v) { b16(0xF23C); b16(0x4000 | spec << 10 | reg(n) << 7 | op); b32(v); };
     auto fwd = [&](u32 opc) { b16(opc); u32 p = buf->n; b16(0); return p; };
     auto land = [&](u32 p) { u32 x = buf->n - p; (*buf)[p] = (u8)(x >> 8); (*buf)[p + 1] = (u8)x; };
     auto restore = [&]() {
-      for (u32 k = 5; k-- > 0;) {
+      for (u32 k = countof(t); k-- > 0;) {
         b16(0xF21F);
         b16(0x4800 | reg(t[k]) << 7);
       }  // fmove.x (sp)+
@@ -620,7 +621,7 @@ struct M68kEmitter : Emitter {
     fgen(0x3A, FP0, d);        // ftst d
     u32 zero = fwd(0xF281);    // fbeq.w
     b16(0x2F00);               // move.l d0, -(sp)
-    for (u32 k = 0; k < 5; k++) {
+    for (u32 k = 0; k < countof(t); k++) {
       b16(0xF227);
       b16(0x6800 | reg(t[k]) << 7);
     }  // fmove.x -(sp)
@@ -1011,7 +1012,7 @@ struct M68kEmitter : Emitter {
       x.base = SP;
       x.disp = m.imm;
       u32 list = 0;
-      for (u32 k = 0; k < 8; k++)
+      for (u32 k = 0; k < NFILE; k++)
         if (m.aux >> k & 1)
           list |= 0x80u >> k;
       b16(0xF200 | ea(x));
@@ -1080,7 +1081,7 @@ struct M68kEmitter : Emitter {
     case ANDMI:
     case ORMI:
     case EORMI: {
-      u32 op = m.op == CMPIM ? 0x0C00 : rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).encImm;
+      u32 op = m.op == CMPIM ? 0x0C00 : rmwRow(rmwForms, countof(rmwForms), m.op).encImm;
       Mem x = mem(m, 0);
       u32 sz = m.msize == 1 ? 0 : m.msize == 2 ? 1
                                                : 2;
@@ -1104,7 +1105,7 @@ struct M68kEmitter : Emitter {
     case ANDMR:
     case ORMR:
     case EORMR: {
-      u32 op = rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).enc;
+      u32 op = rmwRow(rmwForms, countof(rmwForms), m.op).enc;
       Mem x = mem(m, 0);
       u32 v = m.r[m.flags & MF_DATA ? 0 : 1], sz = m.msize == 1 ? 0 : m.msize == 2 ? 1
                                                                                    : 2;
@@ -1198,15 +1199,15 @@ const char* M68K::opName(u16 op) { return names[op]; }
 
 const char* M68K::regName(u32 r, char* buf) {
   if (r < 8)
-    snprintf(buf, 16, "d%u", r);
+    snprintf(buf, REG_NAME_SIZE, "d%u", r);
   else if (r == SP)
-    snprintf(buf, 16, "sp");
+    snprintf(buf, REG_NAME_SIZE, "sp");
   else if (r < 16)
-    snprintf(buf, 16, "a%u", r - 8);
+    snprintf(buf, REG_NAME_SIZE, "a%u", r - 8);
   else if (r < 24)
-    snprintf(buf, 16, "fp%u", r - 16);
+    snprintf(buf, REG_NAME_SIZE, "fp%u", r - 16);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

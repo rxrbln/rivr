@@ -758,11 +758,17 @@ struct Ins {
   static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
   void r(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      rd[nr++] = (u16)res1(x);
+      rd[slot(nr, countof(rd))] = (u16)res1(x);
   }
   void w(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      wr[nw++] = (u16)res1(x);
+      wr[slot(nw, countof(wr))] = (u16)res1(x);
+  }
+  // the next entry of a resource list, fatal past INS_RES
+  static u32 slot(u8& n, u32 cap) {
+    if (n == cap)
+      fatal("ia64: more than %u resources in one instruction", cap);
+    return n++;
   }
 };
 // a physical register as a resource
@@ -865,9 +871,13 @@ struct IaEmitter : Emitter {
     x.mbase = (u16)((m.aux & 8) ? m.r[m.nd + m.nu - 1] : base);
     x.moff = (m.aux & 1) ? 0 : disp;
   }
+  // bytes of the loads LD1-LDFF and the stores ST1-STFSP
   static u32 accessSize(u16 op) {
     static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
-    return op >= ST1 ? sz[op - ST1] : sz[op - LD1];
+    u32 k = op >= ST1 ? op - ST1 : op - LD1;
+    if (op < LD1 || k >= countof(sz))
+      fatal("internal: IA-64 access size of op %u", op);
+    return sz[k];
   }
 
   void movi(u32 d, i64 v) {
@@ -2800,8 +2810,9 @@ struct IaEmitter : Emitter {
     u32 size;
   };
   bool smem(const MInst& m, SMem& x) {
+    // lfetch is a hint: it accesses no memory, so it has no memory dependences
     u32 u = swpUnit(m);
-    if (u > 1)
+    if (u > 1 || m.op == LFETCH)
       return false;
     x.store = u == 1;
     x.size = m.op == LDF8 || m.op == STF8 ? 8 : accessSize(m.op);

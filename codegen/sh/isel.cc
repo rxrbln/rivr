@@ -323,14 +323,12 @@ struct Sel : ISel {
     }
   }
 
-  // trapa: the number in r3, arguments in r4-r7, r0, r1; r0 last, the
-  // copies before may take it as a temporary
+  // r0 last, the copies before may take it as a temporary
   void syscall(Inst* i) {
-    static const u32 sysRegs[6] = {R4, R4 + 1, R4 + 2, R7, R0, R1};
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
-    if (av.n > 7)
+    if (av.n > countof(sysRegs) + 1)
       fatal("system call with more than six arguments");
     for (u32 k = av.n; k-- > 1;)
       if (sysRegs[k - 1] != R0)

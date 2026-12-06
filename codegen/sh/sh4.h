@@ -29,8 +29,9 @@ enum Reg : u32 {
   D7 = 23,
   FO0 = 24,  // FO0 + k: fr2k+1
 };
-inline bool isFO(u32 r) { return r >= FO0 && r < FO0 + 8; }
-inline bool isFP(u32 r) { return r >= D0 && r < FO0 + 8; }
+constexpr u32 NDR = 8;  // the double registers dr0-dr14, pairs of fr0-fr15
+inline bool isFO(u32 r) { return r >= FO0 && r < FO0 + NDR; }
+inline bool isFP(u32 r) { return r >= D0 && r < FO0 + NDR; }
 inline u32 pairOf(u32 r) { return isFO(r) ? D0 + (r - FO0) : r; }
 // the FR number of a single register (its even half for a pair)
 inline u32 frOf(u32 r) { return isFO(r) ? 2 * (r - FO0) + 1 : 2 * (r - D0); }
@@ -139,7 +140,10 @@ enum Op : u16 {
 
 // implicit registers of P_ENTRY, P_CALL and P_RET (aux): bits 0-7 r0-r7,
 // 8 + n for frn
-inline u32 frBit(u32 n) { return 1u << (8 + n); }
+constexpr u32 AUX_GPRS = 8;
+inline u32 frBit(u32 n) { return 1u << (AUX_GPRS + n); }
+// trapa: the number in r3, arguments in r4-r7, r0, r1
+inline constexpr u32 sysRegs[] = {R4, R4 + 1, R4 + 2, R7, R0, R1};
 enum RelKind : u16 { REL_DIR32,
                      REL_REL32 };
 const u32 DWARF_PR = 17, DWARF_FR0 = 25;

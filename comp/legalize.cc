@@ -174,33 +174,69 @@ struct Legalizer {
             h(Op::Or, h(Op::Shl, hi, t), h(Op::ShrL, h(Op::ShrL, lo, kw(1)), inv)));
   }
 
+  Pair shiftK(Op op, Pair a, u32 s) {
+    s &= 2 * H - 1;
+    if (!s)
+      return a;
+    if (op == Op::Shl) {
+      if (s >= H)
+        return Pair{kh(0), h(Op::Shl, a.lo, kw(s - H))};
+      Inst* hi = h(Op::Or, h(Op::Shl, a.hi, kw(s)), h(Op::ShrL, a.lo, kw(H - s)));
+      return Pair{h(Op::Shl, a.lo, kw(s)), hi};
+    }
+    if (s >= H)
+      return Pair{h(op, a.hi, kw(s - H)), op == Op::ShrA ? h(Op::ShrA, a.hi, kw(H - 1)) : kh(0)};
+    Inst* lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), h(Op::Shl, a.hi, kw(H - s)));
+    return Pair{lo, h(op, a.hi, kw(s))};
+  }
+  Pair addSub(Op op, Pair x, Pair y) {
+    Inst* lo = h(op, x.lo, y.lo);
+    // the carry against a variable y: x, often the loop-carried sum, dies at the add
+    Inst* carry = op == Op::Add ? w(Op::LtU, lo, y.lo->op == Op::Const ? x.lo : y.lo) : w(Op::LtU, x.lo, y.lo);
+    return Pair{lo, h(op, h(op, x.hi, y.hi), toH(carry, false))};
+  }
+  Pair negate(Pair x) { return Pair{h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false))}; }
+  Pair andK(Pair x, i64 m) { return Pair{h(Op::And, x.lo, kh(m)), h(Op::And, x.hi, kh(m >> H))}; }
+
+  // by a constant power of two or its negation: masks and shifts, as
+  // expand.cc's divConst on words; false for other divisors
+  bool divPow2(Inst* i) {
+    Inst* b = i->args[1];
+    if (b->op != Op::Const)
+      return false;
+    bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
+    u32 n = 2 * H;
+    u64 m = n < 64 ? (1ull << n) - 1 : ~0ull, c = (u64)b->imm & m;
+    bool neg = sign && c >> (n - 1) & 1;
+    u64 ad = neg ? (0 - c) & m : c;
+    if (!c || (ad & (ad - 1)))
+      return false;
+    Pair a = P(i->args[0]), r;
+    u32 sh = (u32)__builtin_ctzll(ad);
+    if (!sign)
+      r = rem ? andK(a, (i64)(c - 1)) : shiftK(Op::ShrL, a, sh);
+    else if (!sh)
+      r = rem ? Pair{kh(0), kh(0)} : neg ? negate(a)
+                                         : a;
+    else {
+      // round toward zero: add |d| - 1 to negative dividends first
+      Pair t = addSub(Op::Add, a, shiftK(Op::ShrL, shiftK(Op::ShrA, a, n - 1), n - sh));
+      r = rem ? addSub(Op::Sub, a, andK(t, -(i64)ad)) : shiftK(Op::ShrA, t, sh);
+      if (!rem && neg)
+        r = negate(r);
+    }
+    setPair(i, r.lo, r.hi);
+    return true;
+  }
+
   void shift(Inst* i) {
     Pair a = P(i->args[0]);
     Inst* amt = i->args[1];
     Op op = i->op;
     bool ar = op == Op::ShrA;
     if (amt->op == Op::Const) {
-      u32 s = (u32)amt->imm & (2 * H - 1);
-      Inst *lo, *hi;
-      if (!s) {
-        lo = a.lo;
-        hi = a.hi;
-      } else if (op == Op::Shl) {
-        if (s < H) {
-          hi = h(Op::Or, h(Op::Shl, a.hi, kw(s)), h(Op::ShrL, a.lo, kw(H - s)));
-          lo = h(Op::Shl, a.lo, kw(s));
-        } else {
-          hi = h(Op::Shl, a.lo, kw(s - H));
-          lo = kh(0);
-        }
-      } else if (s < H) {
-        lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), h(Op::Shl, a.hi, kw(H - s)));
-        hi = h(op, a.hi, kw(s));
-      } else {
-        lo = h(op, a.hi, kw(s - H));
-        hi = ar ? h(Op::ShrA, a.hi, kw(H - 1)) : kh(0);
-      }
-      setPair(i, lo, hi);
+      Pair r = shiftK(op, a, (u32)amt->imm);
+      setPair(i, r.lo, r.hi);
       return;
     }
     // branchless: t = s mod H, m all ones when s >= H; shifts stay below H
@@ -331,11 +367,8 @@ struct Legalizer {
     }
     case Op::Add:
     case Op::Sub: {
-      Pair x = P(a), y = P(b);
-      Inst* lo = h(i->op, x.lo, y.lo);
-      // the carry against a variable y: x, often the loop-carried sum, dies at the add
-      Inst* carry = i->op == Op::Add ? w(Op::LtU, lo, y.lo->op == Op::Const ? x.lo : y.lo) : w(Op::LtU, x.lo, y.lo);
-      setPair(i, lo, h(i->op, h(i->op, x.hi, y.hi), toH(carry, false)));
+      Pair r = addSub(i->op, P(a), P(b));
+      setPair(i, r.lo, r.hi);
       return nullptr;
     }
     case Op::Mul: {
@@ -377,8 +410,8 @@ struct Legalizer {
       return nullptr;
     }
     case Op::Neg: {
-      Pair x = P(a);
-      setPair(i, h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false)));
+      Pair r = negate(P(a));
+      setPair(i, r.lo, r.hi);
       return nullptr;
     }
     case Op::Shl:
@@ -399,10 +432,18 @@ struct Legalizer {
       setPair(i, h(Op::Add, hc, h(Op::And, toH(w(Op::Neg, w(Op::Eq, x.hi, kh(0))), true), lc)), kh(0));
       return nullptr;
     }
-    case Op::DivS: callHelper("__div" + sfx + "3", i, WT); return nullptr;
-    case Op::DivU: callHelper("__udiv" + sfx + "3", i, WT); return nullptr;
-    case Op::RemS: callHelper("__mod" + sfx + "3", i, WT); return nullptr;
-    case Op::RemU: callHelper("__umod" + sfx + "3", i, WT); return nullptr;
+    case Op::DivS:
+    case Op::DivU:
+    case Op::RemS:
+    case Op::RemU: {
+      if (divPow2(i))
+        return nullptr;
+      const char* name = i->op == Op::DivS ? "__div" : i->op == Op::DivU ? "__udiv"
+                                                   : i->op == Op::RemS   ? "__mod"
+                                                                         : "__umod";
+      callHelper(name + sfx + "3", i, WT);
+      return nullptr;
+    }
     case Op::Eq:
     case Op::Ne:
     case Op::LtS:
