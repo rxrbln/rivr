@@ -55,20 +55,22 @@ fn isize unity() {
     1
 }
 
+const isize N = 100;
+
 fn isize main() {
-    [100]u8 a8;
-    [100]u16 a16;
-    [100]u8 c8;
-    [100]u8 r8;
-    [100]u16 c16;
-    [100]u16 r16;
-    [100]u32 c32;
-    [100]u32 r32;
-    [100]i64 c64;
-    [100]i64 r64;
+    [N]u8 a8;
+    [N]u16 a16;
+    [N]u8 c8;
+    [N]u8 r8;
+    [N]u16 c16;
+    [N]u16 r16;
+    [N]u32 c32;
+    [N]u32 r32;
+    [N]i64 c64;
+    [N]i64 r64;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         a16[i] = (i * 2131 + 7) as u16;
     }
@@ -81,8 +83,8 @@ fn isize main() {
     fn u16(*u16, isize, isize) ki = isum;
     isize bad = 0;
     for (isize i0 = 0; i0 < 8; i0 += 7) {
-        for (isize n = 0; n < 100; n += 1) {
-            for (isize j = 0; j < 100; j += 1) {
+        for (isize n = 0; n < N; n += 1) {
+            for (isize j = 0; j < N; j += 1) {
                 c8[j] = 0x5a;
                 r8[j] = 0x5a;
                 c16[j] = 0x5a5a;
@@ -105,7 +107,7 @@ fn isize main() {
                 r64[i] = r64[i] + i as i64 * -7 + 5;
                 s += i as u16 + a16[i];
             }
-            for (isize j = 0; j < 100; j += 1)
+            for (isize j = 0; j < N; j += 1)
                 if (c8[j] != r8[j] || c16[j] != r16[j] || c32[j] != r32[j] || c64[j] != r64[j])
                     bad += 1;
             if (ki(&a16[0], i0, n) != s)
@@ -116,11 +118,11 @@ fn isize main() {
                 u8 v = a8[i];
                 r8[i] = if ((i & 1) == 0) v else v ^ (i >> 2) as u8;
             }
-            for (isize j = 0; j < 100; j += 1)
+            for (isize j = 0; j < N; j += 1)
                 if (c8[j] != r8[j])
                     bad += 1;
             // the weighted sum of n bytes from i0 on
-            if i0 + n <= 100 {
+            if i0 + n <= N {
                 u32 ws = 0;
                 u32 ww = 0;
                 for (isize j = 0; j < n; j += 1) {

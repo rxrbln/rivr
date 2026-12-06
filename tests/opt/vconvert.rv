@@ -55,25 +55,27 @@ fn isize unity() {
     1
 }
 
-[80]i8 s8;
-[80]i8 t8;
-[80]u16 a16;
-[80]u16 b16;
-[80]i16 s16;
-[80]u32 a32;
-[80]u32 b32;
-[80]i8 c8;
-[80]u8 d8;
-[80]u16 c16;
-[80]i16 e16;
-[80]u32 c32;
-[80]i32 e32;
-[80]i64 c64;
+const isize N = 80;
+
+[N]i8 s8;
+[N]i8 t8;
+[N]u16 a16;
+[N]u16 b16;
+[N]i16 s16;
+[N]u32 a32;
+[N]u32 b32;
+[N]i8 c8;
+[N]u8 d8;
+[N]u16 c16;
+[N]i16 e16;
+[N]u32 c32;
+[N]i32 e32;
+[N]i64 c64;
 
 fn isize main() {
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 80; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         s8[i] = (i * 29 - 50) as i8;
         t8[i] = (i * 71 + 3) as i8;
         a16[i] = (i * 2131 + 7) as u16;

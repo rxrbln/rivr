@@ -27,7 +27,7 @@ fn i32 clip(*i32 c, u32 n, i32 lim) {
 }
 
 [6]i32 v = [1, 5, 2, 9, 4, 0];
-u32 n = 6;
+u32 n = sizeof(v) / sizeof(i32);
 
 fn isize main() {
     (clip(&v[0], n, 7) as i64 + 20) as isize

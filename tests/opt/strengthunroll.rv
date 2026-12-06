@@ -10,11 +10,13 @@ fn i64 colsum(*i64 a, usize n, usize j) {
     s
 }
 
+const usize N = 7;
+
 fn isize main() {
-    [49]i64 m;
-    for (usize k = 0; k < 49; k += 1)
+    [N * N]i64 m;
+    for (usize k = 0; k < N * N; k += 1)
         m[k] = k as i64;
     // column 3 of the 7x7 matrix: 3 + 10 + ... + 45 = 168
-    i64 r = colsum(&m[0], 7, 3) + colsum(&m[0], 1, 0) + colsum(&m[0], 0, 0);
+    i64 r = colsum(&m[0], N, 3) + colsum(&m[0], 1, 0) + colsum(&m[0], 0, 0);
     (r - 168 + 42) as isize
 }

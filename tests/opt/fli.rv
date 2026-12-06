@@ -26,10 +26,10 @@ fn u32 s(isize k) {
 [7]u32 sw = [0x00800000, 0x38000000, 0x3ea00000, 0x43800000, 0x7f800000, 0x3f8ccccd, 0xc0000000];
 
 fn isize main() {
-    for (isize k = 0; k < 9; k += 1)
+    for (isize k = 0; k < sizeof(dw) / sizeof(u64); k += 1)
         if (d(k) != dw[k])
             return k + 1;
-    for (isize k = 0; k < 7; k += 1)
+    for (isize k = 0; k < sizeof(sw) / sizeof(u32); k += 1)
         if (s(k) != sw[k])
             return k + 11;
     42

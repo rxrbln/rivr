@@ -18,7 +18,7 @@ i64 hits;
 [16]i64 data;
 
 fn i64 find(i64 v) {
-    for (usize k = 0; k < 16; k += 1) {
+    for (usize k = 0; k < sizeof(data) / sizeof(i64); k += 1) {
         hits += 1;
         if (data[k] == v)
             return k as i64;
@@ -29,6 +29,6 @@ fn i64 find(i64 v) {
 fn isize main() {
     i16 s = 0;
     [4]i32 a;
-    sum(&s, &a[0], 4);
+    sum(&s, &a[0], sizeof(a) / sizeof(i32));
     (s as i64 + find(3)) as isize
 }
