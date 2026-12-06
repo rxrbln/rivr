@@ -5073,9 +5073,12 @@ vectorizer), ReLU needs float lane compares, GELU and softmax call
 (`-fassociative-math`) the products are partial sums in lanes: rivr
 `-O3 --cpu +avx2` matvec 65329, matmul 35994 against gcc's "C -O3 native
 assoc" 4878, 5975 (gcc does not vectorize sums of converted `f16`); on
-the X100 matvec 5621, matmul 3504 against gcc 5180, 3842 (matmul 0.91x:
-one accumulator vector per whole-vector step, scalable loops do not
-interleave yet). Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
+the X100 matvec 5621, matmul 3504 against gcc 5180, 3842 (matmul 0.91x;
+one accumulator vector per whole-vector step: interleaving the scalable
+whole-vector loop with 2 or 4 accumulators measured slower on the X100,
+matvec/matmul 5230/2947 for 4 at LMUL 2, 5511/3299 for 2 at LMUL 2,
+5254/2824 for 2 at LMUL 4, 3107/2282 for 4 at the LMUL 1 the larger loop leaves, so the FMA chain
+is not the limit at these lengths and it was not kept). Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
 `avx`, `avx2` implies `f16c`; without F16C the soft conversions):
 
 | | matvec | matmul | relu | gelu | softmax |
