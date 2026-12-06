@@ -56,7 +56,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, bodies with branches predicated, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, bodies with branches predicated, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, SPARC VIS, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -77,7 +77,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
-| `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
+| `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
@@ -163,7 +163,11 @@ Working end to end on all targets:
   them. After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
-  CoreMark +0.9%, SciMark's sparse multiply +10%. Spill slot coalescing
+  CoreMark +0.9%, SciMark's sparse multiply +10%. A reload of a slot
+  another register holds becomes a register copy where the target offers
+  one (x86: a store and its reload, or two reloads of one slot, as
+  `mov %ebx,8(%esp)` then `mov %ebx,%edx`), and a spill store that the
+  block overwrites before any reload goes. Spill slot coalescing
   (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
   spilled values joined by a copy whose live intervals are disjoint share
   one slot, innermost loops' copies first, and the copy goes; the rotated
@@ -440,7 +444,9 @@ Working end to end on all targets:
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
   for the difference); the entry sets the register to that (`CountSet`)
   and the test becomes `CountBr`. Entered only through a branch on
-  `i0 < n` (the rotated loop's guard), `v <= n` and the count is `n - v`
+  `i0 < n` (the rotated loop's guard, or a dominating branch whose value
+  ranges decide it, as jump threading's: PowerPC's `utf8_ascii` sets `ctr`
+  to `n` instead of a branch-free max), `v <= n` and the count is `n - v`
   without the select. A register tested as a signed word (`CL_SIGNED`,
   i860's `bla`: counts below 2^(w-1)) takes larger counts in two parts
   where they are not known to be smaller (`v >= 0` for a signed test, `n`
@@ -858,6 +864,16 @@ Working end to end on all targets:
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
   values meet the original's. Loop headers are left to the vectorizer.
+  After the loop passes and DFA jump threading the same copies also take
+  branches that the value ranges known on the incoming edge decide (as
+  LLVM's JumpThreading with LazyValueInfo): the conditions of the branches
+  that lead to the edge (the predecessor's, then those of each dominator
+  entered over a single conditional edge) give equalities, exclusions and
+  signed and unsigned ranges of a value, which decide its compares with
+  constants; one edge after the other this threads whole chains of
+  conditions (Richards' `st == 3` goes straight to the dispatch instead of
+  testing `st <= 1 || st == 3` again), within a budget of copied
+  operations of an eighth of the function's.
 - Switches: a `Switch` terminator in the IR, its targets the block's
   successors, so a switch on a constant folds to a jump (also inside
   unrolling by evaluation). The generic expansion turns each into a
@@ -1140,7 +1156,12 @@ Working end to end on all targets:
   tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
   measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
   bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
-  every step before), ASCII text unchanged at 3516.
+  every step before), ASCII text unchanged at 3516. Measured and not
+  taken for fixed units: the same rent on the Atom (i386 SSE2; `kc` 4)
+  left valid-m at 58 MB/s (no attempt at all: 62, the build without vectors
+  71) and cost x86-64 12% (699 to 616), the loss is the scalar loop's own
+  code in the vector build (`lim` and the splats take registers), not the
+  attempts.
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
@@ -1696,6 +1717,40 @@ Working end to end on all targets:
   - x86-64 MMX (`--cpu +mmx`) and 3DNow! (`--cpu +3dnow`):
     64-bit `mm0` to `mm7`, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
+  - SPARC VIS 1, the sparc64 baseline (UltraSPARC Architecture 2005; Sun's
+    VIS Instruction Set User's Manual): 8 bytes in the doubles `%d0` to
+    `%d26` with the scalar floats (all caller saved, as the V9 ABI's),
+    12 for one loop. Integer lanes of 16 and 32 bits add and subtract
+    (`fpadd16/32`, `fpsub16/32`, negation from `fzero`), logic on any
+    lanes (`fand`, `for`, `fxor`, `fnot1`, an and of a not `fandnot2`); no
+    8-bit adds, shifts, multiplications or float lanes, so those loops
+    stay scalar. Compares (`fcmpeq`, `fcmpne`, `fcmpgt` for signed
+    less-than with swapped operands, `fcmple` for its not; 16 and 32-bit)
+    give their lanes' bits in an integer register (bit L - 1 the first
+    lane); a mask is the double of those bits in a 16 (or 4) entry table,
+    one per module. `ldd`/`std` need 8-byte alignment: stores are peeled
+    to it, loads of other arrays realigned (the vectorizer's realignment,
+    as AltiVec's) by `alignaddr` of the address (GSR.align, set again
+    before each `faligndata`, as streams differ) and `faligndata` of the
+    two aligned doubles; an aligned address takes the
+    second whole (`fmovrdz` on the address modulo 8, a V9 move on an
+    integer register's value). Splats of constants load from the pool,
+    others go through a stack slot (`stx`, `ldd`). Search loops stay
+    scalar (aligned loads only). GSR is a resource of the delay slot
+    filler. Executed instructions under qemu-sparc64, before to after
+    (`tests/bench/qemu-insns.sh`): UTF-8 1171820 to 1105884 (-5.6%),
+    Adler-32 1726481 to 1652150 (-4.3%), SHA-256 82033 to 81374, vector
+    701266 to 697933 (its loops shift and multiply), the others the same.
+    VIS 3 (`--cpu +vis3`) adds shifts of 16 and 32-bit lanes (and so
+    rotates) and splats by `movxtod`; VIS 1 to VIS 3 (on the T2 with
+    `+vis3`, also its scalar instructions): UTF-8 1105884 to 937069
+    (-15.3%), vector 697933 to 670384 (-3.9%), SciMark 15620639 to
+    15340281 (-1.8%, conversions by register moves), Adler-32 -0.9%,
+    LINPACK -0.3%, image -0.02%, SHA-256 81374 to 81658 (+0.3%: the
+    output loop of `sha256`, 8 words stored as bytes, vectorizes as words
+    of shifted and masked bytes, which the scalar loop unrolls into byte
+    stores instead; the shifts and masks that rebuild the word are not
+    simplified away).
 
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
   may flush denormals, 3DNow! has no denormals, infinities or NaNs.
@@ -1881,6 +1936,10 @@ Working end to end on all targets:
   low word, `rldicl`/`rldicr` from either end), `ori` for 16-bit
   constants, and builds a 32-bit constant with bit 31 set without the
   shift of a zero upper half (`li 0`, `oris`, `ori`).
+  A compare of an `andi.` result with 0 in the same block, CR0 unchanged
+  since, is dropped: the record form's CR0 (of a value from 0 to 0xffff)
+  answers every compare of it with 0 (GCC's dot forms by combine;
+  `ISel::recorded`, the `andi.` kept for its CR0).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3038,7 +3097,7 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
 - Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
-  32-bit products. No rotates, byte swaps or misaligned accesses (the
+  32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
   generic expansion). Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
@@ -3050,7 +3109,8 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   `%d32-%d62` are not used yet), `%d28` and `%d30` spill scratch, all
   caller saved; V8 negates and moves doubles by their halves and needs a
   `nop` between `fcmp` and `fb`. Integers move to and from floats through
-  a stack slot; V8 converts unsigned words as 2^52 + x, V9 `u64` halved
+  a stack slot (VIS 3: `movxtod`, `movwtos`, `movdtox`, `movstouw`, also
+  for bit casts, `FT_FMOVE`); V8 converts unsigned words as 2^52 + x, V9 `u64` halved
   with its low bit and `fmovd` on xcc, floats to `u64` as x - 2^63 with
   `movcc` on fcc0.
 - Calling conventions: V8 passes words, floats as their bits too, in
@@ -3073,9 +3133,25 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   the kernel sets the carry (of xcc for 64-bit processes) with a positive
   errno, negated in the annulled delay slot of `bcs,a`, so they return
   `-errno` too.
-- ELF: `EM_SPARC` and `EM_SPARCV9` with flags 0 (no extensions, total
-  store order), 4 and 8 KB pages, `R_SPARC_UA32`/`UA64` for data and
-  debug words.
+- VIS 1 (UltraSPARC I) is the V9 baseline: the loop vectorizer's 8-byte
+  unit in the doubles (see the vector units). Its encodings follow the
+  UltraSPARC Architecture 2005 and Sun's VIS Instruction Set User's
+  Manual (805-1394), each checked against binutils' `sparc-opc.c` and
+  disassembled by `llvm-objdump --mattr=+vis`.
+- `--cpu +vis3` (UltraSPARC T4; `all`) follows the UltraSPARC
+  Architecture 2011, its encodings checked the same way
+  (`--mattr=+vis3`): lane shifts `fsll16/32`, `fsrl16/32`, `fsra16/32`
+  by a constant vector of counts (VC_SHL, VC_SHRL, VC_SHRA, rotates as
+  shifts and `or`), `movxtod` for splats of variables, the moves between
+  the register files above, `lzcnt` for `Clz` (`FT_CLZ`; narrower widths
+  zero-extended, less the bits above them) and `umulxhi` for `MulHU`.
+  VIS 3 implies VIS 2 (`--cpu +vis2`), whose `bmask` and `bshuffle` no
+  IR operation needs yet (vector permutes and byte swaps would; qemu
+  11's `bshuffle` also fills the bytes of its result in reverse order,
+  `helper_bshuffle` numbering them from the least significant).
+- ELF: `EM_SPARC` with flags 0 (no extensions) and `EM_SPARCV9` with
+  `EF_SPARC_SUN_US1` (VIS 1), total store order, 4 and 8 KB pages,
+  `R_SPARC_UA32`/`UA64` for data and debug words.
 
 m68k backend (`codegen/m68k/`, a first version: executables; objects
 without a test toolchain here, no JIT):
@@ -3928,6 +4004,19 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   150), Monte Carlo 31 to 40 (gcc 36), LU 240 to 266, SciMark composite
   183 to 209, CoreMark 2475 to 2890 (gcc 2704), Dhrystone +18%; SHA-256
   45.4 to 44.7 MB/s (the alignment padding).
+  Record forms are slow on the PPE as well (`CpuModel::slowRecord`):
+  `andi.` measured about 13 cycles and not pipelined (two independent
+  ones 8.89 ns per iteration against 1.26 ns for two `rlwinm`), `andi.`
+  and `cmpdi` 4.8 ns against `rlwinm`, `cmpwi`, `beq` 2.42 ns. The model
+  selects masks of contiguous ones as rotates (`rlwinm`, `rldicl`,
+  `rldicr`; GCC's `and<mode>3` takes the mask form first on every CPU),
+  other 16-bit ones as `li` and `and`, the shift count masks as
+  `rldicl`, and compares apart; no `andi.` is left in the Cell objects
+  (UTF-8 15, CoreMark 124, SciMark 136 before). UTF-8 ascii 130 to 223
+  MB/s, count 126 to 184 (gcc 195), lead 55 to 69 (gcc 68), valid ASCII
+  130 to 223, valid mixed 57 to 86 (gcc 75), CoreMark 2916 to 3722
+  (gcc 2725); SciMark unchanged (scalar builds against gcc 16.2 `-O2`,
+  whose default is `-mcpu=power4 -mtune=cell` without AltiVec).
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a
@@ -4110,7 +4199,10 @@ FPU, so o32 runs on the 24Kf (MIPS32r2), which would not trap MIPS32
 instructions in the baseline code. The o32 high image base is
 0x60000000, as user space ends at 2 GB there.
 SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
-and `qemu-sparc64`.
+and `qemu-sparc64`, the baseline on the UltraSPARC II without VIS 2
+(`TI-UltraSparc-II,-vis2`: qemu gives every model VIS 2), the ext mode
+(VIS 3) on the T2 with `+vis3` (qemu has no T4); VIS 3 code faults on
+the former.
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
@@ -7122,7 +7214,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   not shrink-wrapped; V9's
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
-  four `mulx`. No hardware measurements yet.
+  four `mulx` without VIS 3. No hardware measurements yet; VIS runs under
+  qemu only. VIS 2's `bshuffle`, the partial stores (`stda` with
+  `ASI_PST*`, for tails and misaligned stores), `fexpand`/`fpack` and
+  `fmul8x16` (widening, narrowing, 16-bit products) and `pdist` are not
+  used yet.
 - PA-RISC 1.1 (`hppa`), current scope: verified under qemu-hppa, its
   objects linked by GNU ld 2.47 run too. Not checked against real
   hardware or gcc (no 32-bit PA-RISC compiler here): the C ABI test

@@ -365,6 +365,7 @@ struct Target : TargetCost {
   u64 pageSize = 4096;
   bool bigEndian = false;
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
+  bool slowRecord = false;    // CpuModel::slowRecord
   bool is64 = true;           // ELF class and pointer size
   bool word16 = false;        // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
@@ -458,6 +459,8 @@ struct Target : TargetCost {
   virtual bool earlyDef(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
+  // a register copy d = s cheaper than a reload, for a slot s still holds
+  virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
   virtual u32 spillSize(u8 cls) { return 8; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   // m loads a constant into r[0] alone, so it may run again at each use

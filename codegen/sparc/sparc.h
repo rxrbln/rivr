@@ -102,6 +102,40 @@ enum Op : u16 {
   P_CALLR,  // call function sym / register r[0]; imm: V8 result size (unimp)
   P_RET,
   P_ENTRY,  // imm: 1 leaf (no window), 2 V8 aggregate result (return + 12)
+  // VIS 1 (V9): d, a, b of doubles; FNOT1 d, a; FZERO d; FPCMP d (an
+  // integer), a, b with imm the opf; ALIGNADDR a sets GSR.align (alignaddr
+  // a, %g0, %g0); FALIGNDATA d, a, b by it; FMOVRZ d, x, y, k: k ? x : y (V9 fmovr)
+  FPADD16,
+  FPADD32,
+  FPSUB16,
+  FPSUB32,
+  FAND,
+  FOR,
+  FXOR,
+  FANDNOT2,
+  FORNOT2,
+  FXNOR,
+  FNOT1,
+  FZERO,
+  FPCMP,
+  ALIGNADDR,
+  FALIGNDATA,
+  FMOVRZ,
+  // VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
+  // MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
+  // UMULXHI d, a, b
+  FSLL16,
+  FSRL16,
+  FSRA16,
+  FSLL32,
+  FSRL32,
+  FSRA32,
+  MOVXTOD,
+  MOVWTOS,
+  MOVDTOX,
+  MOVSTOUW,
+  LZCNT,
+  UMULXHI,
   OP_COUNT
 };
 
@@ -173,17 +207,21 @@ inline bool fits13(i64 v) { return v >= -4096 && v <= 4095; }
 
 struct SPARC : Target {
   explicit SPARC(bool v9);
+  bool enableExt(std::string_view name) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
-  u32 mulHighCost() const override { return v9 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  bool v9;
+  u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
+  bool v9, vis3 = false;
+  // Sel::maskTable's tables of the module being compiled
+  const IRModule* tabMod = nullptr;
+  u32 tabGlobal[2] = {};
   u32 spillSize(u8 cls) override { return cls == RC_INT && !v9 ? 4 : 8; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI) && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override { return (m.op == MOVI || m.op == SETHI || m.op == FZERO) && m.nd == 1 && m.nu == 0; }
   // li sequences, addresses, float constants (aux 1: a load from the pool)
   bool invariant(const MInst& m) override {
     switch (m.op) {

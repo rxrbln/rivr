@@ -18,8 +18,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   EV6's FIX/CIX/MVI as an extension), 32-bit ARM (ARMv7-A, A32 encoding,
   VFPv3, hard-float EABI `gnueabihf`, little endian), MIPS o32 (MIPS II)
   and n64 (MIPS IV, as the R5000) in both byte orders (r2 instructions as
-  an extension), SPARC V8 32-bit and V9 64-bit (stack bias 2047), m68k
-  (68020 with a 68881/2 FPU, Linux ABI), PA-RISC 1.1 32-bit (Linux hppa ABI)
+  an extension), SPARC V8 32-bit and V9 64-bit with VIS 1 (UltraSPARC I;
+  stack bias 2047), m68k (68020 with a 68881/2 FPU, Linux ABI), PA-RISC
+  1.1 32-bit (Linux hppa ABI)
   and PA 2.0 64-bit (wide mode), SuperH SH-4 (little endian, its FPU,
   Linux SH ABI), i860XR (the Linux/i860 ABI of ~/src/i860's port), and as a
   freestanding proof of concept the 8-bit AVR ATmega2560 (avr-gcc's ABI).

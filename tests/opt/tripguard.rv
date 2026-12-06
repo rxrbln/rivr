@@ -1,0 +1,12 @@
+// exit: 7
+// ir-target: ppc
+// the count register's trip count takes n - i0 where a dominating branch
+// already decided 0 < n, also above the loop's first test (no max(n - v, 0))
+// ir-not: neg
+fn isize prefix(*u8 p, isize n) {
+    isize i;
+    for (i = 0; i < n && (p[i] & 0x80) == 0; i += 1) {}
+    i
+}
+
+fn isize main() return prefix("abcdefg\xc3\xa4x", 10) + prefix("", 0);
