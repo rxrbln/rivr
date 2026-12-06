@@ -603,6 +603,7 @@ static bool oneWord(const MInst& m, bool w64) {
   case SHRAI:
   case EXTRU:
   case EXTRS:
+    return true;
   // hppa64 fixed point conversions of singles take two
   case FCNV: return !w64 || !(m.imm & 15) || (m.imm >> 4 & 3 && m.imm >> 6 & 3);
   case FADD:
