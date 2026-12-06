@@ -2244,6 +2244,12 @@ Working end to end on all targets:
     elsewhere `ubfx` first; a constant one where `orr` takes no logical
     immediate of it): 61 insertions, 160 bytes less code (3 programs);
     every case of the test is one `bfm` (two with a `ubfx`).
+  - PowerPC `rlwimi` (any field of y's low word, rotated; on 64-bit
+    keeping x's upper half, else after a `clrldi`) and `rldimi` (y's low
+    bits into a doubleword field); a constant field from `li` where `andi.`
+    or `rlwinm` and `ori` would not do: `ppc` 104 insertions, 592 bytes
+    less (11 programs; the library's 64-bit division steps 3 more),
+    `ppc64` 85 and 860 bytes, `ppc64be` 80 and 856 bytes.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
