@@ -1,0 +1,28 @@
+// countof of non-arrays (a pointer to an array counts through p[0]) and
+// sizeof of expressions other than variables, their fields and elements
+// error: countof needs an array, not 'i64'
+// error: countof needs an array, not 'i64'
+// error: countof needs an array, not '*[4]u8'
+// error: countof needs an array, not 'u8'
+// error: the operand of 'sizeof' is a type or a variable, its fields and elements
+// error: the operand of 'sizeof' is a type or a variable, its fields and elements
+struct S {
+    i64 v;
+    [4]u8 b;
+}
+
+S s;
+const isize G = countof(s.v);
+
+fn isize f() {
+    1
+}
+
+fn main() {
+    *[4]u8 p = &s.b;
+    isize a = countof(i64);
+    isize b = countof(p);
+    isize c = countof(s.b[0]);
+    isize d = sizeof(s.v + 1);
+    isize e = sizeof(f());
+}

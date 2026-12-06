@@ -103,8 +103,12 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
   functions such as `fail` first, `main` last.
 - No hardcoded capacity numbers: a fixed array's length is written once,
   in its declaration or a named constant, and loop bounds, offsets and
-  lengths over it come from `sizeof` or that constant: `[sizeof(i64) * 5 /
-  2]u8 d; isize end = sizeof(d) as isize;`, not `[20]u8 d;` with `d[19 - n]`.
+  lengths over it come from `countof` (element counts, `countof(a)`,
+  `countof(s.rows[0])`), `sizeof` (bytes) or that constant: `[sizeof(i64)
+  * 5 / 2]u8 d; isize end = sizeof(d) as isize;`, not `[20]u8 d;` with
+  `d[19 - n]`, and `countof(tab)` rather than `sizeof(tab) / sizeof(u64)`.
+  A length derived from another lives in a local `const` where only one
+  function uses it.
 - Constants are written in their shortest readable form: all ones as
   `~0` (the width from the context), a single bit as `1 << 63`, a mask of
   the low bits as `(1 << n) - 1`, rather than long hexadecimal literals

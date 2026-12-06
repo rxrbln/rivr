@@ -1,0 +1,72 @@
+// countof(x): the element count of an array, of a variable, its fields
+// and elements (through pointers too) or of an array type; an untyped
+// integer constant like sizeof, also in array lengths, local and global
+// consts, generics and loops
+struct Grid {
+    [3][5]u16 rows;
+    [7]u8 tag;
+
+    fn isize cells() return countof(rows) * countof(rows[0]) + countof(this.tag) * 100;
+}
+
+struct Buf<T> {
+    [4]T data;
+    isize n;
+}
+
+[6]i32 table;
+const isize TN = countof(table);
+const usize TB = sizeof(table[0]) * countof(table);
+[countof(table) * 2]u8 twice;
+
+fn isize sum(*Grid g, isize i) {
+    isize s = 0;
+    for (isize j = 0; j < countof(g.rows[i]); j += 1)
+        s += g.rows[i][j] as isize;
+    s
+}
+
+fn isize slots<T>(*Buf<T> b) {
+    countof(b.data) * 100 + sizeof(b.data[0]) as isize
+}
+
+fn isize params(*[5]u32 a, *[9]u8 p) {
+    const isize N = countof(a[0]) + countof(p[0]);
+    [N]u8 tmp;
+    sizeof(tmp) as isize
+}
+
+fn main() {
+    [3][4]f64 m;
+    Grid g;
+    *Grid p = &g;
+    printf("%d %d %d\n", countof(m), countof(m[0]), countof([2][8]u8));
+    printf("%d %d %d\n", countof(g.rows), countof(g.rows[2]), countof(p.tag));
+    for (isize i = 0; i < countof(g.rows); i += 1)
+        for (isize j = 0; j < countof(g.rows[i]); j += 1)
+            g.rows[i][j] = (i * 10 + j) as u16;
+    printf("%d %d\n", sum(p, 2), p.cells());
+    printf("%d %d %d\n", TN, TB as i64, sizeof(twice));
+
+    // a local const as an array length, from countof and sizeof
+    const isize HALF = countof(g.tag) / 2, K = sizeof(m) / 4;
+    [HALF]u8 half;
+    [K + countof(m[0])]u16 wide;
+    printf("%d %d\n", sizeof(half), countof(wide));
+    {
+        const isize HALF = 2;
+        [HALF * 5]u8 inner;
+        printf("%d\n", countof(inner));
+    }
+    printf("%d\n", countof(half));
+
+    Buf<i64> b8;
+    Buf<u16> b2;
+    printf("%d %d %d\n", slots(&b8), slots(&b2), countof(b2.data));
+    [5]u32 a;
+    [9]u8 q;
+    printf("%d\n", params(&a, &q));
+    u8 c = countof(m[1]);
+    usize n = countof(table);
+    printf("%d %d\n", c as i64, n as i64);
+}

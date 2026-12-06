@@ -606,12 +606,19 @@ struct Parser {
       return e;
     }
     case T_SIZEOF:
-    case T_ALIGNOF: {
+    case T_ALIGNOF:
+    case T_COUNTOF: {
       i++;
       Expr* e = mk(EK::SizeOf, l);
       e->op = tk.k;
       expect(T_LPAREN);
-      e->te = type();
+      // a name followed by '.', '[' or '(' starts an expression (no type
+      // continues so), all else is a type or a lone name
+      Tok n = at(i + 1).k;
+      if (is(T_IDENT) && (n == T_DOT || n == T_LBRACK || n == T_LPAREN))
+        e->a = expr();
+      else
+        e->te = type();
       expect(T_RPAREN);
       return e;
     }
