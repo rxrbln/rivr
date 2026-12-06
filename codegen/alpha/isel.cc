@@ -688,6 +688,14 @@ struct Sel : ISel {
     case ::Op::ShrA: {
       static const u16 ops[] = {SLL, SRL, SRA};
       u16 op = ops[(int)i->op - (int)::Op::Shl];
+      // x << 1 to 3 as addq, s4addq and s8addq: both integer pipes issue them, shifts only E0
+      i64 sh = isC(b) ? b->imm & 63 : 0;
+      if (i->op == ::Op::Shl && sh >= 1 && sh <= 3) {
+        static const u16 sa[] = {ADDQ, S4ADDQ, S8ADDQ};
+        u32 ra = reg(a);
+        put(mR(sa[sh - 1], v(i), ra, sh == 1 ? ra : ZERO));
+        break;
+      }
       if (isC(b))
         put(mI(op, v(i), reg(a), b->imm & 63));
       else {

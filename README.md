@@ -3120,7 +3120,10 @@ Alpha backend (`codegen/alpha/`):
   4, `mulq` 12 and 8 (GCC's `ev5.md`), so constant products of up to four
   signed digits become shift and add chains (`mulDigits` 4, as
   `CpuModel::mulDigits` gives for those costs; with `s4subq` and `s8subq`,
-  `x * 77` is three instructions, as GCC's `s4subl` chains).
+  `x * 77` is three instructions, as GCC's `s4subl` chains). Shifts left by
+  1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
+  `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
+  (GCC's `ev5.md`), and E0 also takes the stores and byte operations.
 - IEEE: as GCC, by default float operations carry no trap qualifiers and
   need no trap shadows (`adds`, `cvttq/c`), and infinities, NaNs and
   subnormal operands trap (SIGFPE). `-mieee` (GCC's option, a target option
