@@ -326,10 +326,11 @@ struct Sel : ISel {
     return C_NE | (v9 ? CC_X : 0);
   }
 
-  // V8 has no conditional moves: equality and unsigned order from the carry
+  // 32-bit: equality and unsigned order from the carry (GCC's sltu, also
+  // V8+); V8 has no conditional moves, signed order flips the sign bits
   void setcc(Inst* i) {
     u32 cond;
-    if (!isa9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
+    if (!v9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
       Inst *a = i->args[0], *b = i->args[1];
       u32 x;
       if (isC(b) && !b->imm)
@@ -346,10 +347,10 @@ struct Sel : ISel {
       m.r[1] = x;
       put(m);
       cond = i->op == ::Op::Ne ? C_CS : C_CC;
-    } else if (!isa9 && i->op == ::Op::LeU) {
+    } else if (!v9 && i->op == ::Op::LeU) {
       cmpOp(reg(i->args[1]), i->args[0]);
       cond = C_CC;
-    } else if (!isa9 && (i->op == ::Op::LtU || i->op == ::Op::LtS || i->op == ::Op::LeS)) {
+    } else if (!v9 && (i->op == ::Op::LtU || (!isa9 && (i->op == ::Op::LtS || i->op == ::Op::LeS)))) {
       // the carry of a - b (b - a for <=); signed as unsigned with the sign
       // bits flipped (Hacker's Delight 2-12), a sign test of 0 its sign bit
       Inst *a = i->args[0], *b = i->args[1];

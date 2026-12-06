@@ -3431,7 +3431,9 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   Definition 2.4's V8+ ABI): V9 instructions in the 32-bit ABI on a 64-bit
   CPU, ELF `EM_SPARC32PLUS` (18) with `EF_SPARC_32PLUS` (0x100) and the
   VIS flags. Word selects by `movcc` on icc, comparisons into a register
-  by `movcc` (not V8's carry and branch forms), `fcmp` without V8's
+  of signed order by `movcc`, of equality and unsigned order by the carry
+  (`addx`, `subx`, as V8 and GCC's `sltu`; also sparc64's 32-bit compares:
+  one instruction to `clr` and `movcc`'s two), `fcmp` without V8's
   `nop` before a float branch, `fmovd`/`fnegd`/`fabsd`, no `nop`s after
   `wr %y` (V9 has no write delay, GCC's `divsi3_sp32`), `flushw`, and the
   VIS unit at the CPU's level as on sparc64 (a variable splat through a
@@ -3459,10 +3461,11 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   helpers return all ones). Multiply-high stays `umul` and `rd %y`
   (`umulxhi` and V9's four-product high doubleword are 64-bit ABI only).
   Executed instructions under qemu, `--cpu +v8plus` against `+v8`:
-  SHA-256 79.0K/89.7K, CoreMark 7.40M/7.72M, LINPACK 11.4M/14.0M,
-  SciMark 12.5M/15.9M, image 0.97M/1.22M, UTF-8 1.02M/1.05M, Adler-32
-  1.46M/1.49M, vector 0.83M/3.94M and mul32 3.5K/54.9K (their 64-bit
-  products), Dhrystone the same, Richards 50.1M/49.3M (+1.7%); with
+  SHA-256 78.6K/89.7K, CoreMark 7.40M/7.72M, LINPACK 11.4M/14.0M,
+  SciMark 12.5M/15.9M, image 0.93M/1.22M, UTF-8 0.99M/1.05M, Adler-32
+  1.43M/1.49M, vector 0.80M/3.94M and mul32 3.4K/54.9K (their 64-bit
+  products), Dhrystone and Richards the same (Richards 50.1M before the
+  carry forms replaced `movcc` in comparisons); with
   `ultrasparc3`'s VIS 2 and scheduling image 1.06M, SciMark 12.1M.
   qemu runs V8+ as
   `qemu-sparc32plus` (the qemu notes below). V9
@@ -4968,7 +4971,8 @@ bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O2`) and
 links it into `tests/bench/sha256.c` (`tests/bench/sha256.sh`). That driver
 runs the same algorithm in portable C (`tests/bench/sha256k.c`), built with
 `cc -O2` and with tcc where installed, and also calls OpenSSL's
-`EVP_Digest`. It first checks that all digests agree for every length up to
+`EVP_Digest` where `-lcrypto` links (else `BENCH_NO_SSL`: the C reference
+checks the others; the 32-bit SPARC side of a 64-bit machine). It first checks that all digests agree for every length up to
 1 KiB and for the whole buffer, then reports the best of 5 runs over
 64 MiB.
 
