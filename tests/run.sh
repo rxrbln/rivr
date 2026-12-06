@@ -53,6 +53,12 @@ expect_ir() {
 	done
 }
 
+# a gdb check's output for its FAIL line: the last lines, without gdb's
+# auto-load advice
+gdb_log() {
+	grep -v 'auto-load\|Auto-loading\|^To \|^line to \|^For more \|^	\(info\|set\|add-auto-load\) \|^$' $1 | tail -n 25 | sed 's/^/  /'
+}
+
 runner() {
 	case $1 in
 	rv64) m=riscv64 ;;
@@ -521,14 +527,14 @@ part_plain() {
 		fi
 	fi
 	if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
-		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" -ex "print STEP" $OUT/debug > $OUT/debug.gdb 2>&1
+		timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" -ex "print STEP" $OUT/debug > $OUT/debug.gdb 2>&1
 		# outer's x was in a caller saved register, it must not show inner's value
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:9" $OUT/debug.gdb \
 			&& grep -q "#2 .* main .*debug.rv:13" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
 			&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb && grep -q '^\$1 = 2$' $OUT/debug.gdb; then
 			pass=$((pass+1))
 		else
-			echo "FAIL $TARGET $OPT debug (gdb)"; grep '^#\|^y\|^type\|^\$' $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $TARGET $OPT debug (gdb)"; gdb_log $OUT/debug.gdb; fail=$((fail+1))
 		fi
 	fi
 	summary "$TARGET $OPT$how"
@@ -650,10 +656,10 @@ part_obj() {
 	fi
 	if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
 		ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
-		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
+		timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
 			&& grep -q "^y = 9$" $OUT/debug-obj.gdb; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT obj debug (gdb)"; grep "^#\|^y" $OUT/debug-obj.gdb | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $TARGET $OPT obj debug (gdb)"; gdb_log $OUT/debug-obj.gdb; fail=$((fail+1))
 		fi
 	fi
 	summary "$TARGET $OPT obj$how"
@@ -722,11 +728,11 @@ part_shared() {
 	fi
 	if [ -z "$RUN" ] && [ -n "$scc" ] && command -v gdb > /dev/null; then
 		$scc -g -o $OUT/g/shared-main tests/shared/main.c -L$OUT/g -lshared -Wl,-rpath,$PWD/$OUT/g
-		gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:34" -ex run -ex bt -ex "print counter" \
+		timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "set breakpoint pending on" -ex "break lib.rv:34" -ex run -ex bt -ex "print counter" \
 			$OUT/g/shared-main > $OUT/shared.gdb 2>&1
 		if grep -q "#0  bump (v=5) .*lib.rv:34" $OUT/shared.gdb && grep -q "#1 .* main .*main.c" $OUT/shared.gdb \
 			&& grep -q "^\$1 = 37$" $OUT/shared.gdb; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT shared debug (gdb)"; grep "^#\|^\\$" $OUT/shared.gdb | sed 's/^/  /'; fail=$((fail+1))
+			echo "FAIL $TARGET $OPT shared debug (gdb)"; gdb_log $OUT/shared.gdb; fail=$((fail+1))
 		fi
 	fi
 	summary "$TARGET $OPT shared$lonly"
@@ -740,12 +746,13 @@ part_jit() {
 	if [ -z "$RUN" ] && [ "$($RIVR --host-target)" = "$TARGET" ]; then
 		run_all
 		if command -v gdb > /dev/null; then
-			gdb -batch -ex "set breakpoint pending on" -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" \
-				--args $RIVR_BIN --jit -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/debug.rv \
-				> $OUT/jit-debug.gdb 2>&1
+			# gdb's JIT events logged: a failure shows whether it saw the registration
+			timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "set debug jit on" -ex "set breakpoint pending on" -ex "break debug.rv:5" \
+				-ex run -ex bt -ex "info locals" --args $RIVR_BIN --jit -g --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv \
+				tests/debug.rv > $OUT/jit-debug.gdb 2>&1
 			if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/jit-debug.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/jit-debug.gdb \
 				&& grep -q "^y = 9$" $OUT/jit-debug.gdb; then pass=$((pass+1)); else
-				echo "FAIL $TARGET $OPT jit debug (gdb)"; grep "^#\|^y" $OUT/jit-debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+				echo "FAIL $TARGET $OPT jit debug (gdb)"; gdb_log $OUT/jit-debug.gdb; fail=$((fail+1))
 			fi
 		fi
 		summary "$TARGET $OPT jit"
