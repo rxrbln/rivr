@@ -87,12 +87,16 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and occupancy per operation class, tuning values. Backends classify
   their machine ops into the shared classes; one generic list scheduler
   orders code for the models. Never a model for each individual CPU (there
-  are thousands): a few models of major generations or classes of cores,
-  no more for now: x86
-  `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
-  `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs), `ultrasparc3`,
-  `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far);
-  Alpha `ev5` (the 21164 and 21164A).
+  are thousands) nor GCC's and clang's fine-grained lists: only major
+  generations or classes of cores with significant ISA or pipeline changes.
+  The models: x86 `i486`, `i586` (the Pentium), `i686`, `atom`, `bulldozer`
+  (the FX-6100); x86-64 also `x86-64-v2`, `x86-64-v3`, `x86-64-v4` (the
+  psABI levels as core classes); AArch64 `armv8.2`, `armv9`; PowerPC `603`,
+  `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`,
+  `power10`; MIPS `r4000`, `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM
+  `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs),
+  `ultrasparc3`, `niagara4` (the T4, with VIS 3 and CBcond; untested on
+  hardware so far); Alpha `ev5` (the 21164 and 21164A), `ev6` (the 21264).
 - Without `--cpu`, `sparc` and `sparc64` are scheduled for the
   `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
   V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
