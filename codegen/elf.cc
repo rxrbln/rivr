@@ -306,27 +306,27 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 64, &o.text);
   e.secs[textIdx].fixed = true;
   e.secs[textIdx].off = textOff;
-  u16 secIdx[4] = {};
+  u16 secIdx[Global::NONE] = {};  // by Global::Sect
   if (o.rodata.n) {
-    secIdx[0] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
-    e.secs[secIdx[0]].fixed = true;
-    e.secs[secIdx[0]].off = roOff;
+    secIdx[Global::RODATA] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
+    e.secs[secIdx[Global::RODATA]].fixed = true;
+    e.secs[secIdx[Global::RODATA]].off = roOff;
   }
   // relocated by now, read-only after the rest
   if (o.relro.n) {
-    secIdx[3] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC, L.relroVA, o.relro.n, 16, &o.relro);
-    e.secs[secIdx[3]].fixed = true;
-    e.secs[secIdx[3]].off = roOff + (L.relroVA - L.roVA);
+    secIdx[Global::RELRO] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC, L.relroVA, o.relro.n, 16, &o.relro);
+    e.secs[secIdx[Global::RELRO]].fixed = true;
+    e.secs[secIdx[Global::RELRO]].off = roOff + (L.relroVA - L.roVA);
   }
   if (o.data.n) {
-    secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
-    e.secs[secIdx[1]].fixed = true;
-    e.secs[secIdx[1]].off = dataOff;
+    secIdx[Global::DATA] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
+    e.secs[secIdx[Global::DATA]].fixed = true;
+    e.secs[secIdx[Global::DATA]].off = dataOff;
   }
   if (o.bss) {
-    secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
-    e.secs[secIdx[2]].fixed = true;
-    e.secs[secIdx[2]].off = dataOff + (L.bssVA - L.dataVA);
+    secIdx[Global::BSS] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
+    e.secs[secIdx[Global::BSS]].fixed = true;
+    e.secs[secIdx[Global::BSS]].off = dataOff + (L.bssVA - L.dataVA);
   }
   for (DebugSection& d : dbg)
     e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
@@ -371,16 +371,16 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   const char* rel = T.elfRel ? ".rel" : ".rela";
   // loop heads align within it (Emitter::loopAlign)
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, o.text.n, 64, &o.text);
-  u16 secIdx[4] = {};
+  u16 secIdx[Global::NONE] = {};  // by Global::Sect
   if (o.rodata.n)
-    secIdx[0] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata);
+    secIdx[Global::RODATA] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, 0, o.rodata.n, 16, &o.rodata);
   if (o.data.n)
-    secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.data.n, 16, &o.data);
+    secIdx[Global::DATA] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.data.n, 16, &o.data);
   if (o.bss)
-    secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, 0, o.bss, 16, nullptr);
+    secIdx[Global::BSS] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, 0, o.bss, 16, nullptr);
   // written by the dynamic linker of a position-independent program
   if (o.relro.n)
-    secIdx[3] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.relro.n, 16, &o.relro);
+    secIdx[Global::RELRO] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 0, o.relro.n, 16, &o.relro);
   u16 dbgIdx[DS_COUNT] = {};
   for (u32 k = 0; k < dbg.n; k++)
     dbgIdx[k] = e.section(dbg[k].name, SHT_PROGBITS, 0, 0, dbg[k].data.n, 1, &dbg[k].data);
@@ -388,8 +388,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
 
   // section symbols are relocation bases, then labels, data and functions
   u32 textSym = e.local("", STT_SECTION, textIdx, 0, 0);
-  u32 secSym[4] = {};
-  for (u32 k = 0; k < 4; k++)
+  u32 secSym[Global::NONE] = {};
+  for (u32 k = 0; k < countof(secSym); k++)
     if (secIdx[k])
       secSym[k] = e.local("", STT_SECTION, secIdx[k], 0, 0);
   u32 dbgSym[DS_COUNT] = {};
@@ -399,13 +399,12 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
   Vec<u32> label;
   perReloc.resize(o.relocs.n);
   label.resize(o.relocs.n);
-  char name[32];
   for (u32 i = 0; i < o.relocs.n; i++) {
     T.elfRelocs(o.relocs[i], perReloc[i]);
     for (ElfReloc& x : perReloc[i])
       if (x.atLabel && !label[i]) {
-        snprintf(name, sizeof name, ".Lpcrel_hi%u", i);
-        label[i] = e.local(name, STT_NOTYPE, textIdx, o.relocs[i].off, 0);
+        std::string name = ".Lpcrel_hi" + std::to_string(i);
+        label[i] = e.local(name.c_str(), STT_NOTYPE, textIdx, o.relocs[i].off, 0);
       }
   }
   Vec<u32> funcSym;
@@ -421,12 +420,10 @@ void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
       gpSym = e.globalIndex(e.global(T.gpSym, STB_GLOBAL, STT_NOTYPE, 0, 0, 0));
     }
 
-  char rname[32];
   auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data) {
     if (!data.n)
       return;
-    snprintf(rname, sizeof rname, "%s%s", rel, sfx);
-    u16 s = e.section(rname, T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
+    u16 s = e.section((std::string(rel) + sfx).c_str(), T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
     e.secs[s].info = target;
     e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
   };
@@ -602,16 +599,16 @@ void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool de
   u16 dynstrIdx = e.section(".dynstr", SHT_STRTAB, SHF_ALLOC, dynstrOff, dynstr.n, 1, &dynstr);
   u16 relIdx = nrel ? e.section(rel ? ".rel.dyn" : ".rela.dyn", rel ? SHT_REL : SHT_RELA, SHF_ALLOC, relOff, (u64)nrel * relEnt, W, &e.owned[2]) : 0;
   u16 textIdx = e.section(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, L.textVA, o.text.n, 64, &o.text);
-  u16 secIdx[4] = {};
+  u16 secIdx[Global::NONE] = {};  // by Global::Sect
   if (o.rodata.n)
-    secIdx[0] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
+    secIdx[Global::RODATA] = e.section(".rodata", SHT_PROGBITS, SHF_ALLOC, L.roVA, o.rodata.n, 16, &o.rodata);
   if (o.relro.n)
-    secIdx[3] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroVA, o.relro.n, 16, &o.relro);
+    secIdx[Global::RELRO] = e.section(".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.relroVA, o.relro.n, 16, &o.relro);
   u16 dynIdx = e.section(".dynamic", SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, dynVA, dynSize, W, &e.owned[3]);
   if (o.data.n)
-    secIdx[1] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
+    secIdx[Global::DATA] = e.section(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, L.dataVA, o.data.n, 16, &o.data);
   if (o.bss)
-    secIdx[2] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
+    secIdx[Global::BSS] = e.section(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, L.bssVA, o.bss, 16, nullptr);
   for (u16 k = 1; k < e.secs.n; k++) {
     e.secs[k].fixed = true;
     e.secs[k].off = e.secs[k].addr;

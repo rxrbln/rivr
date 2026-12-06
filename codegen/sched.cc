@@ -18,6 +18,7 @@
 namespace {
 
 const u32 NONE = ~0u;
+const u32 UNITS = 8 * sizeof(OpCost::units);  // one bit per unit
 
 // a memory access: frame slot, incoming argument, global, register based
 enum MemKind : u8 { MK_FRAME,
@@ -126,7 +127,7 @@ struct Sched {
         if ((si.load || si.store) && m.index)
           n.idx = res(m.r[m.index]);
         addr.clear();
-        for (u32 k = 0; k < 4; k++)
+        for (u32 k = 0; k < MI_OPS; k++)
           if (si.addr >> k & 1)
             addr.push(m.r[k]);
         n.r0 = regs.n;
@@ -354,7 +355,7 @@ struct Sched {
     ready.fill(0);
     done.resize(order.n);
     done.fill(0);
-    u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0, end = 0;
+    u32 unitFree[UNITS] = {}, t = 0, slots = 0, issueFree = 0, end = 0;
     for (u32 k : order) {
       Node& n = nodes[s + k];
       u32 at = t > ready[k] ? t : ready[k];
@@ -366,9 +367,9 @@ struct Sched {
         if (!n.units)
           break;
         u32 u = 0;
-        while (u < 16 && !(n.units >> u & 1 && unitFree[u] <= at))
+        while (u < UNITS && !(n.units >> u & 1 && unitFree[u] <= at))
           u++;
-        if (u < 16) {
+        if (u < UNITS) {
           unitFree[u] = at + n.occ;
           break;
         }
@@ -435,27 +436,27 @@ struct Sched {
     for (u32 k = 0; k < n; k++)
       if (!npred[k])
         cand.push(k);
-    u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0;
+    u32 unitFree[UNITS] = {}, t = 0, slots = 0, issueFree = 0;
     while (order.n < n) {
       if (issueFree > t) {
         t = issueFree;
         slots = 0;
       }
-      u32 best = NONE, bu = 16;
+      u32 best = NONE, bu = UNITS;
       for (u32 c = 0; c < cand.n && slots < C.width; c++) {
         u32 k = cand[c], u = 0;
         Node& x = nodes[s + k];
         if (ready[k] > t)
           continue;
-        while (x.units && u < 16 && !(x.units >> u & 1 && unitFree[u] <= t))
+        while (x.units && u < UNITS && !(x.units >> u & 1 && unitFree[u] <= t))
           u++;
-        if (u == 16)
+        if (u == UNITS)
           continue;
         if (best == NONE || height[k] > height[cand[best]] ||
             (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] > succ0[cand[best] + 1] - succ0[cand[best]]) ||
             (height[k] == height[cand[best]] && succ0[k + 1] - succ0[k] == succ0[cand[best] + 1] - succ0[cand[best]] && k < cand[best])) {
           best = c;
-          bu = x.units ? u : 16;
+          bu = x.units ? u : UNITS;
         }
       }
       if (best == NONE) {
@@ -467,7 +468,7 @@ struct Sched {
       Node& x = nodes[s + k];
       cand.erase(best);
       order.push(k);
-      if (bu < 16)
+      if (bu < UNITS)
         unitFree[bu] = t + x.occ;
       slots++;
       if (x.iss > 1)

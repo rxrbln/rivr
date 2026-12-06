@@ -270,8 +270,8 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_call_line, DW_FORM_udata);
   end();
   // parameters and variables with a location list, a fixed location or none
-  static const u32 tags[2] = {DW_TAG_formal_parameter, DW_TAG_variable};
-  for (u32 t = 0; t < 2; t++)
+  static const u32 tags[] = {DW_TAG_formal_parameter, DW_TAG_variable};
+  for (u32 t = 0; t < countof(tags); t++)
     for (u32 form = 0; form < 3; form++) {
       start((t ? AB_VAR_LIST : AB_PARAM_LIST) + form, tags[t], false);
       attr(DW_AT_name, DW_FORM_string);
@@ -341,7 +341,7 @@ void location(W& w, Ctx& c, const VarRange& r, u32 size) {
     piece(w, c, r, 0, size);
     return;
   }
-  for (u32 k = 0; k < 2; k++) {
+  for (u32 k = 0; k < countof(r.kind); k++) {
     u32 p = c.be ? 1 - k : k;
     piece(w, c, r, p, 4);
     w.u8_(DW_OP_piece);
@@ -609,8 +609,9 @@ void line(DebugSection& s, Obj& o, Target& T, const Layout& L) {
   w.u8_(1);       // default_is_stmt
   w.u8_((u8)-5);  // line_base
   w.u8_(14);      // line_range
-  w.u8_(13);      // opcode_base
-  static const u8 lengths[12] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+  // the operand counts of the standard opcodes 1 .. opcode_base - 1
+  static const u8 lengths[] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
+  w.u8_(countof(lengths) + 1);  // opcode_base
   for (u8 c : lengths)
     w.u8_(c);
   w.u8_(0);  // no include directories, names are relative to comp_dir

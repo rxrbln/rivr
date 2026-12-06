@@ -405,7 +405,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (ri.allocatable.has(r))
       return true;
     for (u32 c = 0; c < RC_COUNT; c++)
-      for (u32 k = 0; k < 2; k++)
+      for (u32 k = 0; k < countof(ri.scratch[c]); k++)
         if (ri.scratchFree[c] >> k & 1 && ri.scratch[c][0] != ri.scratch[c][1] && r == ri.scratch[c][k])
           return true;
     return false;
@@ -591,13 +591,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     while (at < o.n && !ri.calleeSaved.has(o[at]))
       at++;
     for (u32 j = 0; j <= o.n; j++) {
-      for (u32 k = 0; k < 2 && j == at; k++)
+      for (u32 k = 0; k < countof(ri.scratch[c]) && j == at; k++)
         if (ri.scratchFree[c] >> k & 1 && !ri.calleeSaved.has(ri.scratch[c][k]))
           ordS[c].push(ri.scratch[c][k]);
       if (j < o.n)
         ordS[c].push(o[j]);
     }
-    for (u32 k = 0; k < 2; k++)
+    for (u32 k = 0; k < countof(ri.scratch[c]); k++)
       if (ri.scratchFree[c] >> k & 1 && ri.calleeSaved.has(ri.scratch[c][k]))
         ordS[c].push(ri.scratch[c][k]);
     withScratch[c] = 1;
@@ -970,11 +970,11 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         u32 ns = 0;
         for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
           ns += spilled(m.r[j]) && ri.classOf(f, m.r[j]) == RC_INT;
-        if (ns > 2) {
+        if (ns > countof(ri.scratch[RC_INT])) {
           if (m.index != m.nd + m.nu - 1)
             fatal("internal: the index is not the last use");
           u32 rb[2];
-          for (u32 p = 0; p < 2; p++) {
+          for (u32 p = 0; p < countof(rb); p++) {
             u32 r = m.r[p ? m.index : m.base];
             rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
             if (!spilled(r))
@@ -996,7 +996,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // more spilled uses of a class than scratch registers (fused multiply-
       // adds): another register of the class, saved around the instruction
       // in an emergency slot (LLVM's RegScavenger)
-      u32 nb = 0, borrowed[4];
+      u32 nb = 0, borrowed[MI_OPS];
       auto busy = [&](u32 p) {
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (loc(orig.r[j]) == p)
@@ -1031,13 +1031,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           continue;
         }
         u8 c = f.vclass[x];
-        u32 s = k[c] < 2 ? ri.scratch[c][k[c]++] : borrow(c);
+        u32 s = k[c] < countof(ri.scratch[c]) ? ri.scratch[c][k[c]++] : borrow(c);
         out.push(reload(s, r, m));
         m.r[j] = s;
       }
       // spilled defs: one that is also read keeps the scratch register of
       // its use (an updated address), the others take the free ones
-      u32 posts[4], np = 0, taken[RC_COUNT] = {};
+      u32 posts[MI_OPS], np = 0, taken[RC_COUNT] = {};
       for (u32 j = 0; j < m.nd; j++) {
         u32 r = m.r[j];
         if (!isVreg(r) || assign[r - VREG0] >= 0)
@@ -1065,9 +1065,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         }
         u8 c = f.vclass[x];
         if (isVreg(m.r[j])) {
-          while (next[c] < 2 && (taken[c] >> next[c] & 1))
+          while (next[c] < countof(ri.scratch[c]) && (taken[c] >> next[c] & 1))
             next[c]++;
-          if (next[c] >= 2)
+          if (next[c] >= countof(ri.scratch[c]))
             fatal("internal: too many spilled operands");
           m.r[j] = ri.scratch[c][next[c]++];
         }
@@ -1096,7 +1096,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
 static bool sameInst(const MInst& a, const MInst& b) {
   if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
     return false;
-  for (u32 j = 0; j < 4; j++)
+  for (u32 j = 0; j < MI_OPS; j++)
     if (a.r[j] != b.r[j])
       return false;
   return true;

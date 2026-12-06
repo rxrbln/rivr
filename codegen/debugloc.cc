@@ -196,7 +196,7 @@ struct Flow {
               else if (!st[v].same(out[p][v]))
                 st[v] = DLoc();
               else
-                for (u32 k = 0; k < 2; k++)
+                for (u32 k = 0; k < countof(st[v].alt); k++)
                   if (st[v].alt[k] != out[p][v].alt[k])
                     st[v].alt[k] = NOREG;
             }

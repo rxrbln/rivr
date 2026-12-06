@@ -274,13 +274,14 @@ struct Licm {
     }
     for (MBlock& mb : f.blocks)
       for (MInst& m : mb.insts)
-        for (u32 j = 0; merged && j < 4; j++)
+        for (u32 j = 0; merged && j < MI_OPS; j++)
           if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
             m.r[j] = rep(m.r[j]);
   }
 
   // an instruction of a chain as numbers: its operands' representatives,
   // the chain's own vreg as ~0
+  static constexpr u32 KEY_FIELDS = 4, KEY_WORDS = KEY_FIELDS + MI_OPS - 1;
   void key(const MInst& m, u64* k) {
     u32 x = m.r[0] - VREG0;
     k[0] = m.op | (u64)m.nd << 16 | (u64)m.nu << 20 | (u64)m.flags << 24 | (u64)m.base << 32 | (u64)m.index << 40 |
@@ -288,9 +289,9 @@ struct Licm {
     k[1] = (u64)m.imm;
     k[2] = m.sym | (u64)m.aux << 32;
     k[3] = m.msize | (u64)f.vclass[x] << 8 | (u64)(x < f.vsub.n ? f.vsub[x] : 0) << 16;
-    for (u32 j = 0; j < 3; j++)
-      k[4 + j] = j >= m.nu ? 0 : m.r[m.nd + j] == m.r[0] ? ~0ull
-                                                         : rep(m.r[m.nd + j]);
+    for (u32 j = 0; j < MI_OPS - 1; j++)
+      k[KEY_FIELDS + j] = j >= m.nu ? 0 : m.r[m.nd + j] == m.r[0] ? ~0ull
+                                                                  : rep(m.r[m.nd + j]);
   }
 
   // value numbering: a moved chain (the definitions of a vreg, besides
@@ -300,22 +301,22 @@ struct Licm {
     Vec<u64> keys;
     Vec<u8> drop;
     prev.resize(moved.n);
-    keys.resize(moved.n * 7);
+    keys.resize(moved.n * KEY_WORDS);
     drop.resize(moved.n);
     bool any = false;
     for (u32 i = 0; i < moved.n; i++) {
       VReg& x = v[moved[i].r[0] - VREG0];
       prev[i] = x.seen++ ? x.at : NO;
       x.at = i;
-      key(moved[i], &keys[7 * i]);
+      key(moved[i], &keys[KEY_WORDS * i]);
       for (u32 d = 1; d < moved[i].nd; d++)
         x.mark |= !isVreg(moved[i].r[d]) || v[moved[i].r[d] - VREG0].used;
       bool eq = false;
       for (u32 j = 0; j < done.n && !eq && x.seen == x.ndef && !x.mark; j++) {
         u32 a = i, b = done[j];
         for (eq = true; eq && a != NO && b != NO; a = prev[a], b = prev[b])
-          for (u32 t = 0; t < 7; t++)
-            eq &= keys[7 * a + t] == keys[7 * b + t];
+          for (u32 t = 0; t < KEY_WORDS; t++)
+            eq &= keys[KEY_WORDS * a + t] == keys[KEY_WORDS * b + t];
         eq &= a == b;
         x.canon = eq ? moved[done[j]].r[0] : x.canon;
       }
@@ -433,8 +434,8 @@ struct Licm {
               good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u));
             else if (!self(u))
               good &= once(u - VREG0);
-          kx.resize(kx.n + 7);
-          key(is[j], &kx[kx.n - 7]);
+          kx.resize(kx.n + KEY_WORDS);
+          key(is[j], &kx[kx.n - KEY_WORDS]);
         }
         if (!good)
           continue;
@@ -443,7 +444,7 @@ struct Licm {
         u32 y = NO;
         for (u32 e = tab.n, o = keys.n; e-- > 0 && y == NO;) {
           u32 t = tab[e] - VREG0;
-          o -= 7 * nd[t];
+          o -= KEY_WORDS * nd[t];
           bool eq = nd[t] == nd[x];
           for (u32 i = 0; eq && i < kx.n; i++)
             eq = keys[o + i] == kx[i];
@@ -468,7 +469,7 @@ struct Licm {
         MInst m = mb.insts[k];
         if (!(m.flags & MF_DBG) && m.nd == 1 && isVreg(m.r[0]) && drop[m.r[0] - VREG0])
           continue;
-        for (u32 j = 0; j < 4; j++)
+        for (u32 j = 0; j < MI_OPS; j++)
           if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
             m.r[j] = rep(m.r[j]);
         mb.insts[w++] = m;
