@@ -2864,7 +2864,14 @@ IA-64 backend:
   are apart, the original loop otherwise. A pointer stepped by the
   post-increment of its last access (load or store) after an earlier one
   gives that access a copy in a free static register, set in the preheader,
-  so the recurrence through the shared base disappears.
+  so the recurrence through the shared base disappears. Base registers the
+  preheader sets from one register value plus constants (copies and
+  `adds`) and the loop steps alike are one base at offsets: their
+  dependences are exact, and the checks take one range per such group.
+  Runtime unrolling's copies have a pointer per offset (`y`, `y + 8`,
+  `y + 16`, `y + 24`, each stepped by 32): before, daxpy's 4 copies had
+  22 checks, among them the always overlapping `y` pointers, so it ran
+  the original loop every time.
 - Before bundling, a list scheduler orders each block's instructions
   between calls, `alloc` and system calls, by the longest latency path to
   the region's end (Itanium 2 latencies: 1 for integer operations and
@@ -5302,6 +5309,22 @@ the pipeliner could not rotate the loaded `y` and fell back to 2 stages
 15 stages: in the model `-O3` LINPACK now equals `-O2`, and at `-O2`
 mul32 takes 21% fewer cycles, Adler-32 3%, the image kernels 2%. The
 machine has not measured the fixed build yet.
+
+Later, at f140d51, LINPACK 100 / 500 and SciMark LU fell to 212 / 213 /
+217 (gcc 217 / 214 / 222). The cause was runtime unrolling (3a2d70b).
+Rolled `daxpy` and LU's update ran as 4 copies, with a pointer per
+offset (`y`, `y + 8`, ...). The pipeliner did pipeline the copies (II 4
+for 4 elements), but it checked every pair of base registers at run
+time. Of its 22 checks, those between the `y` pointers always overlap,
+so every call ran the original loop. Bases set from one register plus
+constants now compare exactly (Loop versioning for pipelining): 1 check
+for `daxpy` and LU, none for `daxpy_ur` and `dscal` (II 3). With the
+folded phi of constants (Runtime unrolling) the IA-64 objects shrink:
+LINPACK 34672 to 24064 bytes, SciMark 88888 to
+85112, image 9200 to 6864, UTF-8 5408 to 4048, CoreMark 36064 to 32896.
+SHA-256 (43.2 MB/s) and Dhrystone (16242 DMIPS) are unchanged on the
+rx2660. The machine was shut down before it measured LINPACK and SciMark
+with the fix.
 
 The image kernels against gcc 16.1 `-O2` (`tests/bench/imagek.c`,
 Mpixel/s, scalar, CPU 4, before and after the shift and add chains, the

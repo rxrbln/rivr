@@ -3109,6 +3109,52 @@ struct IaEmitter : Emitter {
       mi[sp.node].base = sp.base;
       before[sp.node] = 0;
     }
+    // the entry values of P's copies and constant adds: one register at one
+    // of its definitions (aDef) plus aOff, as the pointers of unrolled copies
+    Vec<u32> aReg, aDef;
+    Vec<i64> aOff;
+    aReg.resize(NPHYS);
+    aDef.resize(NPHYS);
+    aOff.resize(NPHYS);
+    for (u32 r = 0; r < NPHYS; r++) {
+      aReg[r] = r;
+      aDef[r] = 0;
+      aOff[r] = 0;
+    }
+    {
+      u32 stamp = 0;
+      Vec<u32> us, ds;
+      bool clob;
+      auto fresh = [&](u32 r) {
+        if (r < NPHYS) {
+          aReg[r] = r;
+          aDef[r] = ++stamp;
+          aOff[r] = 0;
+        }
+      };
+      for (MInst& m : f.blocks[(u32)P].insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        if (!m.pred && (m.op == ADDS || m.op == P_MV) && m.r[0] < F0 && m.r[1] < F0) {
+          u32 d = m.r[0], s = m.r[1];
+          aOff[d] = aOff[s] + (m.op == ADDS ? m.imm : 0);
+          aReg[d] = aReg[s];
+          aDef[d] = aDef[s];
+          continue;
+        }
+        us.clear();
+        ds.clear();
+        T.operands(m, us, ds, clob);
+        for (u32 d : ds)
+          fresh(d);
+        if (clob)
+          for (u32 r = 0; r < NPHYS; r++)
+            if (T.ri.callerSaved.has(r))
+              fresh(r);
+      }
+    }
+    // bases stepped alike from one entry value: their accesses compare exactly
+    auto related = [&](u32 p, u32 q) { return affine[p] && affine[q] && step[p] == step[q] && aReg[p] == aReg[q] && aDef[p] == aDef[q]; };
     const u32 DMAX = 32;
     for (u32 a = 0; a < n; a++) {
       if (!isMem[a])
@@ -3123,8 +3169,8 @@ struct IaEmitter : Emitter {
         bool same = x.kind == y.kind;
         if (x.kind == MK_ANY || y.kind == MK_ANY)
           dmin = 0;
-        else if (same && x.kind == MK_BASE && x.base == y.base && affine[x.base]) {
-          i64 oa = x.off + before[a], ob = y.off + before[b], st = step[x.base];
+        else if (same && x.kind == MK_BASE && related(x.base, y.base)) {
+          i64 oa = x.off + before[a] + aOff[x.base], ob = y.off + before[b] + aOff[y.base], st = step[x.base];
           for (u32 d = 0; d <= DMAX && dmin < 0; d++) {
             if (!d && b <= a)
               continue;
@@ -3198,26 +3244,19 @@ struct IaEmitter : Emitter {
         dv.push(d);
         continue;
       }
-      u32 pb = mi[d.from].base, qb = mi[d.to].base;
-      if (pb > qb)
-        std::swap(pb, qb);
-      bool dup = false;
-      for (auto& pq : pairs)
-        dup |= rs[pq.first].base == pb && rs[pq.second].base == qb;
-      if (dup)
-        continue;
+      // one range per group of related bases, over its members' offsets
       u32 ri[2];
-      u32 bs[2] = {pb, qb};
+      u32 bs[2] = {mi[d.from].base, mi[d.to].base};
       for (u32 k = 0; k < 2; k++) {
         i32 found = -1;
         for (u32 x = 0; x < rs.n; x++)
-          if (rs[x].base == bs[k])
+          if (related(rs[x].base, bs[k]))
             found = (i32)x;
         if (found < 0) {
           Range r{bs[k], INT64_MAX, INT64_MIN, step[bs[k]]};
           for (u32 j = 0; j < n; j++)
-            if (isMem[j] && mi[j].kind == MK_BASE && mi[j].base == bs[k]) {
-              i64 o = mi[j].off + before[j];
+            if (isMem[j] && mi[j].kind == MK_BASE && related(mi[j].base, bs[k])) {
+              i64 o = mi[j].off + before[j] + aOff[mi[j].base] - aOff[bs[k]];
               if (o < r.lo)
                 r.lo = o;
               if (o + (i64)mi[j].size > r.hi)
@@ -3228,6 +3267,13 @@ struct IaEmitter : Emitter {
         }
         ri[k] = (u32)found;
       }
+      if (ri[0] > ri[1])
+        std::swap(ri[0], ri[1]);
+      bool dup = false;
+      for (auto& pq : pairs)
+        dup |= pq.first == ri[0] && pq.second == ri[1];
+      if (dup)
+        continue;
       pairs.push(std::make_pair(ri[0], ri[1]));
     }
     bool offsets = true;
