@@ -2849,17 +2849,16 @@ struct Opt {
     }
     return r;
   }
+  // sums wrap around as the machine's (two's complement)
   EVal add(EVal a, EVal b) {
     EVal r;
+    i64 s = (i64)((u64)a.v + (u64)b.v);
     if (a.k == EV_CONST && b.k == EV_CONST) {
       r.k = EV_CONST;
-      r.v = canonW(a.v + b.v, M.wordBits);
-    } else if (a.k == EV_ADDR && b.k == EV_CONST) {
-      r = a;
-      r.v += b.v;
-    } else if (a.k == EV_CONST && b.k == EV_ADDR) {
-      r = b;
-      r.v += a.v;
+      r.v = canonW(s, M.wordBits);
+    } else if ((a.k == EV_ADDR && b.k == EV_CONST) || (a.k == EV_CONST && b.k == EV_ADDR)) {
+      r = a.k == EV_ADDR ? a : b;
+      r.v = s;
     }
     r.data = r.k && (a.data || b.data);
     return r;

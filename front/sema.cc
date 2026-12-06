@@ -1140,13 +1140,14 @@ struct Sema {
     Type* b = d->ty;
     i64 next = 0;
     // a u64 base takes its values as u64, up to the top bit
-    bool wide = !b->sign && b->bits >= 64, uv = false;
+    bool wide = !b->sign && b->bits >= 64, uv = false, past = false;
     for (u32 k = 0; k < d->items.n; k++) {
       EnumItem& it = d->items[k];
       for (u32 j = 0; j < k; j++)
         if (d->items[j].name == it.name)
           errorAt(it.loc, "duplicate item '%s'", S(it.name));
       if (it.value) {
+        past = false;
         u32 mark = errorCount();
         Type* vt = value(it.value, wide ? types.tu64 : types.ti64);
         CVal c;
@@ -1164,9 +1165,14 @@ struct Sema {
       it.done = true;
       bool fits = b->sign ? (b->bits >= 64 || (next >= -(1ll << (b->bits - 1)) && next < (1ll << (b->bits - 1))))
                           : (next >= 0 || (wide && uv)) && (b->bits >= 64 || (u64)next >> b->bits == 0);
-      if (!fits)
+      if (past)
+        errorAt(it.loc, "item '%s' after the largest '%c%u' does not fit", S(it.name), b->sign ? 'i' : 'u', b->bits);
+      else if (!fits)
         errorAt(it.loc, "item '%s' = %lld does not fit '%c%u'", S(it.name), (long long)next, b->sign ? 'i' : 'u', b->bits);
-      next++;
+      // the next value in 64 bits, a wide base's past the top bit as u64
+      past = wide ? (u64)next == ~0ull : next == INT64_MAX;
+      uv |= wide && next == INT64_MAX;
+      next = (i64)((u64)next + 1);
     }
     fn = outer;
     scopeBase = base;

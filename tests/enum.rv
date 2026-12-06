@@ -3,6 +3,7 @@
 enum Color { Red, Green, Blue }
 enum u8 Mode { Off, On = 5, Auto, Max = 255 }
 enum i64 Big { Neg = -3, Zero = 0, Huge = 0x7fffffffffffffff }
+enum u64 Top { Half = 0x7fffffffffffffff, Above }
 
 struct Pixel {
     Color c;
@@ -38,6 +39,7 @@ fn main() {
     printf("%d\n", Mode.Auto as i64 + Mode.Max as i64);
     printf("%d\n", Big.Neg as i64);
     printf("%d\n", (Big.Huge as i64 > 0) as i64);
+    printf("%d\n", (Top.Above as u64 == 0x8000000000000000) as i64);
     Pixel p;
     p.m = Mode.On;
     printf("%d\n", (p.c == Color.Red) as i64 * 10 + (p.m > Mode.Off) as i64);

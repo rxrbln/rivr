@@ -7456,7 +7456,9 @@ fn isize main() {
   untyped literals in their place. The base type gives the size and the C
   calling convention. Debug information describes enumerators, so gdb
   prints names. A `u64` base takes its item values as `u64`, up to the
-  top bit.
+  top bit (an implicit one after `0x7fffffffffffffff` is
+  `0x8000000000000000`); an implicit value after the base's largest one
+  is an error, not a wrap around.
 - **Flags enums:** `flags enum u8 Fmt { Left = 1, Zero = 2, Plus = 4, All
   = 7 }` (`flags` is no keyword, only a word before `enum`) is an enum
   whose values are sets: `|`, `&`, `^` between values of the same flags
