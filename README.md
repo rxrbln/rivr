@@ -5174,8 +5174,10 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   model is checked by its estimates and qemu: over the test programs and
   `lib` suites the scheduler's estimate falls 14.5% at `-O2` (15.7% at
   `-O3`; SHA-256 29%, CoreMark 17%, LINPACK 13%), the code size stays
-  (-0.05%); with `--cpu +c` it grows 3.1% (the least recently used
-  registers leave x8-x15, which most 16-bit forms need).
+  (-0.05%). With `--cpu +c` the least recently used choice takes x8-x15
+  first (`RegInfo::spread`: most 16-bit forms reach only those): the text
+  2.7% below spreading over all registers (0.7% above the unscheduled
+  code of baf9b72), the estimate 1.3% above it.
   Measured on the out-of-order SpacemiT K3 (X100 core, CPU 5, `make bench`
   remote, `-O2`, rivr at 830c70e unscheduled against scheduled; T2's
   gcc 16.1 `-O2` defaults to RV64GV with Zba, Zbb, Zbs (`--with-arch`,

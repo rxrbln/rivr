@@ -223,6 +223,7 @@ struct RegInfo {
   u32 scratch[RC_COUNT][2] = {};  // reserved for spill code
   u8 scratchFree[RC_COUNT] = {};  // bit k: scratch[c][k] allocated in a class that needs no spill code
   RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
+  RegSet spread;                  // what the least recently used choice (Target::spreadRegs) takes first
   u8 cls[NPHYS] = {};             // class of each physical register
   Vec<u32> alias[NPHYS];          // registers of other classes sharing storage (SH-4 quads and their pairs)
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }

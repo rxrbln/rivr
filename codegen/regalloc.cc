@@ -803,6 +803,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       for (u32 pass = avoid ? 0 : 1; pass < 2 && pick < 0; pass++) {
         i32 lru = -1;
         u32 at = 0;
+        bool lruPref = false;
         for (u32 r : ord(c)) {
           if (freeUntil[r] > end && allowed(x, r) && (pass || !inSub(r))) {
             if (!spread) {
@@ -817,9 +818,12 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             if (u + 1 == pos)
               u = 1;
             bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || r == ri.scratch[c][0] || r == ri.scratch[c][1];
-            if ((used.has(r) || !save) && (lru < 0 || u < at)) {
+            // RegInfo::spread first, then the least recently used
+            bool p = ri.spread.has(r);
+            if ((used.has(r) || !save) && (lru < 0 || p > lruPref || (p == lruPref && u < at))) {
               lru = (i32)r;
               at = u;
+              lruPref = p;
             }
           }
         }

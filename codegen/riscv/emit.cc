@@ -374,6 +374,8 @@ bool RISCV::enableExt(std::string_view name) {
     ri.order[RC_INT].clear();
     for (u32 r : corder)
       ri.order[RC_INT].push(r);
+    for (u32 r = 8; r < 16; r++)
+      ri.spread.set(r);
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
          name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
