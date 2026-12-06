@@ -143,8 +143,12 @@ Working end to end on all targets:
   values go through reserved per-class scratch registers (an instruction
   with more spilled uses of a class, a fused multiply-add, borrows another
   register of the class, saved around it in an emergency slot as LLVM's
-  RegScavenger does), and a copy to or from a spilled value becomes one
-  load or store. A value whose only
+  RegScavenger does; also where a scratch register shares storage with
+  another operand's), and a copy to or from a spilled value becomes one
+  load or store. Registers of classes that share storage
+  (`RegInfo::alias`: SH-4's quads and their pairs) block each other in
+  the scan, are not evicted across classes, and spill code of one class
+  keeps the other from allocating scratch registers sharing its own. A value whose only
   definition is a single-instruction constant load (on AArch64, RISC-V
   64 and 64-bit PowerPC also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
@@ -1594,7 +1598,12 @@ Working end to end on all targets:
     `+0.0` (the four interleaved copies in four accumulators), scalable
     units over whole vectors, then add the lanes to the sum once
     (`VRed` of floats: RVV `vfredusum.vs`, SVE `faddv`) and each partial
-    vector after it. Otherwise they stay scalar. Ordered sums of each
+    vector after it. Units whose float lanes only take inner products
+    (`VC_DOT`, `VDot(a, b)` the sum of the lanes' products in any order,
+    possibly approximate) vectorize sums of adds in loops without stores:
+    each vector's `VDot` (of a product term's operands, of other terms with
+    a splat of 1) goes onto a scalar accumulator, the products are no
+    vectors. Otherwise they stay scalar. Ordered sums of each
     vector onto the sum (RVV `vfredosum.vs`, SVE `fadda`) were measured
     and dropped: the `f16` matrix-vector product of `lib/nn16.rv` on the
     SpacemiT X100 1428 MFLOPS scalar, 1112 with `vfredosum` (its latency

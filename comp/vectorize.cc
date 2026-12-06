@@ -113,7 +113,7 @@ struct Vectorizer {
   Vec<Inst*> vmap, splats, inG;  // by original id
   Vec<Inst*> masks;              // by original id: the lane masks of compares
   Block* curB = nullptr;         // the body being emitted
-  Inst *signSplat = nullptr, *zeroSplat = nullptr;
+  Inst *signSplat = nullptr, *zeroSplat = nullptr, *oneSplat = nullptr;
   // reductions r = phi(init, root), root r op x1 op x2 ... on each path by
   // operations of one kind (op: Add, Sub, Xor, Or or And), phis and selects,
   // maybe extended (ext); acc their accumulator in the loops being emitted,
@@ -199,6 +199,16 @@ struct Vectorizer {
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
   u32 caps() const { return U.caps[lane - IT_V8]; }
+  // float lanes of a unit with dot products only (VC_DOT): float sums of
+  // lane products or lanes, each vector's VDot added to a scalar
+  bool dotOnly() const { return isVecFloat(lane) && (caps() & VC_DOT) && !(caps() & (VC_FADD | VC_FMUL)); }
+  // a product that only sum reductions add
+  bool dotTerm(Inst* x) {
+    for (Inst* u : x->users)
+      if (!dbg(u) && (role[u->id] != 5 || u->op != Op::FAdd))
+        return false;
+    return true;
+  }
 
   // --- recognition ---
 
@@ -559,7 +569,7 @@ struct Vectorizer {
     case Op::FAdd:
     case Op::FSub:
     case Op::FNeg: return fl && x->ty == laneTy(lane) && (c & VC_FADD);
-    case Op::FMul: return fl && x->ty == laneTy(lane) && (c & VC_FMUL);
+    case Op::FMul: return fl && x->ty == laneTy(lane) && ((c & VC_FMUL) || (dotOnly() && dotTerm(x)));
     case Op::FDiv: return fl && x->ty == laneTy(lane) && (c & VC_FDIV);
     // f16 to and from f32 lanes: the accesses convert
     case Op::FConv:
@@ -637,7 +647,7 @@ struct Vectorizer {
   bool opsFit() {
     if (!U.caps[lane - IT_V8])
       return false;
-    if (!redsFit() || !groupsFit())
+    if (!redsFit() || !groupsFit() || (dotOnly() && !reds.n))
       return false;
     // counter lanes: a vector of i0 + j stepped by adds (fixed width), or VIota
     if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
@@ -769,7 +779,7 @@ struct Vectorizer {
       return make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0));
     Inst* z = make(G, Op::Const, r.phi->ty);
     z->imm = 0;
-    return make(G, Op::VSplat, lane, z);
+    return dotOnly() ? z : make(G, Op::VSplat, lane, z);
   }
   // float sums (FAdd, FSub) only where they may be reassociated (GCC's
   // -fassociative-math, LLVM's reassoc reductions): partial sums in lanes
@@ -861,6 +871,19 @@ struct Vectorizer {
   // value too (lanes without updates keep the identity, ones of the lane's
   // width only); units with partial vectors reduce per vector (VC_RED), or
   // narrow sums of whole vectors in lanes (sums only)
+  // reduction q on a dot product unit: a sum of adds only, in loops that
+  // store nothing (copies gain nothing)
+  bool dotSum(u32 q) {
+    if (!dotOnly() || !U.bytes)
+      return false;
+    for (const Mem& m : mem)
+      if (m.op->op == Op::Store || m.st > 1)
+        return false;
+    for (Inst* x : seq)
+      if (role[x->id] == 5 && chain[x->id] == q && x->op != Op::FAdd)
+        return false;
+    return true;
+  }
   bool redsFit() {
     flushAt = 0;
     for (u32 q = 0; q < reds.n; q++) {
@@ -868,7 +891,7 @@ struct Vectorizer {
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
       if (isFloat(r)) {
-        if (!isVecFloat(lane) || laneTy(lane) != r.phi->ty || !(c & VC_FADD) || (!U.bytes && !(c & VC_RED)))
+        if (!isVecFloat(lane) || laneTy(lane) != r.phi->ty || (!(c & VC_FADD) && !dotSum(q)) || (!U.bytes && !(c & VC_RED)))
           return false;
         continue;
       }
@@ -1697,9 +1720,14 @@ struct Vectorizer {
       last[a->id] = later(last[a->id], last[x->id]);
       alias[x->id] = 1;
     }
+    // dot products: their terms and sums are no vectors, sums of lanes take
+    // a splat of 1
+    bool ones = false;
     for (u32 j = 0; j < nb; j++) {
       Inst* x = seq[j];
-      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id])
+      if (dotOnly() && role[x->id] == 5 && redX(x)->op != Op::FMul)
+        ones = true;
+      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id] || (dotOnly() && (x->op == Op::FMul || role[x->id] == 5)))
         continue;
       u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
       born[g != ~0u && groups[g].seg ? at[groups[g].first->id] : j]++;
@@ -1763,7 +1791,9 @@ struct Vectorizer {
     }
     // flushed sums: their zero lanes
     nsplats = splatsNeeded;
-    u32 need = peak + splatsNeeded + 2 + reds.n + (flushAt ? 1 : 0);
+    // two for temporaries, an accumulator per reduction; units of dot
+    // products only take the operands that die at VDot, accumulators are scalars
+    u32 need = dotOnly() ? peak + splatsNeeded + ones : peak + splatsNeeded + 2 + reds.n + (flushAt ? 1 : 0);
     // realignment: per stream its control and carried vector
     u32 ns = 0;
     for (u32 j = 0; j < mem.n; j++) {
@@ -1926,6 +1956,17 @@ struct Vectorizer {
         v = blend(b, edgeMask(x->bb->preds[k], x->bb), x->args[k], v ? nullptr : x->args[n - 1], v);
     return v ? v : vec(x->args[n - 1]);
   }
+  // the sum of the lanes of term t (a product: of its operands' lanes)
+  Inst* dot(Block* b, Inst* t) {
+    if (t->op == Op::FMul && role[t->id] == 1)
+      return make(b, Op::VDot, t->ty, vec(t->args[0]), vec(t->args[1]));
+    if (!oneSplat) {
+      Inst* one = make(G, Op::Const, t->ty);
+      one->imm = encodeFloat(t->ty, 1.0);
+      oneSplat = make(G, Op::VSplat, lane, one);
+    }
+    return make(b, Op::VDot, t->ty, vec(t), oneSplat);
+  }
   // a reduction's chain node: what the operations on each lane's path
   // combined (null: nothing, the identity); the root's goes to the accumulator
   void delta(Block* b, Inst* x) {
@@ -1952,6 +1993,11 @@ struct Vectorizer {
       v = d(x->args[0]);
     } else if (x->op == Op::Select) {
       v = pick(condMask(b, x->args[0]), d(x->args[1]), d(x->args[2]));
+    } else if (dotOnly()) {
+      // each term's VDot onto the scalar accumulator (dotSum: adds only)
+      r.acc = make(b, Op::FAdd, r.phi->ty, r.acc, dot(b, redX(x)));
+      vmap[x->id] = r.acc;
+      return;
     } else {
       Inst *c = d(role[x->args[0]->id] >= 4 ? x->args[0] : x->args[1]), *y = vec(redX(x));
       v = c ? make(b, comb(r), lane, c, y) : y;
@@ -2256,7 +2302,7 @@ struct Vectorizer {
           masks[x->id] = cmpMask(b, x);
           vmap[x->id] = nullptr;
         } else if (role[x->id] == 1) {
-          vmap[x->id] = lane1(b, x);
+          vmap[x->id] = dotOnly() && x->op == Op::FMul ? nullptr : lane1(b, x);
         }
       }
     }
@@ -2443,7 +2489,7 @@ struct Vectorizer {
       Red& r = reds[q];
       for (u32 w = 1; w < c; w *= 2)
         for (u32 j = 0; j + w < c; j += 2 * w)
-          xs[q * c + j] = make(exit, comb(r), lane, xs[q * c + j], xs[q * c + j + w]);
+          xs[q * c + j] = make(exit, comb(r), xs[q * c + j]->ty, xs[q * c + j], xs[q * c + j + w]);
       r.acc = xs[q * c];
       // scalable float sums: the whole vectors' lanes onto the sum, the
       // partial vectors after it reduce per vector
@@ -2506,7 +2552,7 @@ struct Vectorizer {
     for (Red& r : reds) {
       Inst* v = r.acc;
       if (U.bytes)
-        v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, lanes(cur, r));
+        v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, dotOnly() ? r.acc : lanes(cur, r));
       if (r.ext) {
         v = make(cur, r.ext->op, IT_W, v);
         v->imm = r.ext->imm;
@@ -2584,7 +2630,7 @@ struct Vectorizer {
       vmap.fill(nullptr);
       splats.fill(nullptr);
       inG.fill(nullptr);
-      signSplat = zeroSplat = nullptr;
+      signSplat = zeroSplat = oneSplat = nullptr;
       for (Inst*& m : fieldMask)
         m = nullptr;
       for (Ind& d : inds)
