@@ -110,9 +110,10 @@ enum Op : u16 {
   DIVS,
   DIVU,
   REMS,
-  REMU,  // r28 = r26 op r25 by divide steps, r29 clobbered
-  FSET,  // d, a, b; aux = float condition: d = a cond b
-  FBR,   // a, b; aux = float condition, sym = block
+  REMU,      // r28 = r26 op r25 by divide steps, r29 clobbered
+  FSET,      // d, a, b; aux = float condition: d = a cond b
+  FBR,       // a, b; aux = float condition, sym = block
+  PREFETCH,  // base [, index], imm: ldw (aux 1: ldd) into r0, PA 2.0
   P_MV,
   P_FMV,
   P_LA,

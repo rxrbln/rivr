@@ -922,6 +922,15 @@ struct Sel : ISel {
     case ::Op::Select: select(i); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    // indexed forms scaled by the size of ldw or ldd
+    case ::Op::Prefetch: {
+      MInst m = mS(PREFETCH, 0, 0, 0);
+      m.nu = 1;
+      m.aux = i->imm != 0;
+      addrMode(a, m, 0, m.aux ? 8 : 4);
+      put(m);
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

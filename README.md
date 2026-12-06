@@ -678,6 +678,13 @@ Working end to end on all targets:
     GCC's alpha.md says the EV5 executes them as normal loads that can
     trap; Linux's `do_page_fault` skips such a load to `$31`/`$f31`
     either way. 32-byte lines (the EV56, GCC's alpha.cc CPU table).
+  - PA-RISC 2.0 (`--cpu +prefetch`, on 32-bit `hppa` a PA 2.0 extension
+    as `fma`): `ldw` into r0 for a read stream, `ldd` into r0 for a
+    written one, in all load address forms. All interruptions of a
+    prefetch are suppressed and its address is never unaligned (PA-RISC
+    2.0 Architecture, 6-11, table 6-10); PA 1.1 defines none (a load
+    into r0 is an ordinary load there, PA-RISC 1.1 Architecture, 2-7).
+    64-byte lines until measured (no PA-8x00 manual at hand).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from

@@ -85,6 +85,7 @@ static const char* names[] = {
     "remu",
     "fset",
     "fbr",
+    "prefetch",
     "copy",
     "fcpy",
     "la",
@@ -311,6 +312,7 @@ HPPA::HPPA(bool wide) : w64(wide) {
   if (w64) {
     features |= FT_ROT64 | FT_CMP32;
     enableExt("all");
+    features &= ~(u32)FT_PREFETCH;  // opt-in (--cpu +prefetch)
   } else {
     features |= FT_CLOOP | FT_CARRY;
   }
@@ -328,6 +330,9 @@ HPPA::HPPA(bool wide) : w64(wide) {
   relSegSym = w64;
   dynGp = true;
   pageSize = 4096;
+  // PA-8x00 line sizes not at hand (no manual): 64 bytes until measured
+  prefetchAhead = 256;
+  prefetchLine = 64;
   baseAddr = 0x10000;
   // caller saved first; r1 (addil, long displacements), rp, dp and sp are
   // not allocated. Spill scratch: r19 and r31 (32-bit); r31 and dp (r27,
@@ -384,10 +389,13 @@ HPPA::HPPA(bool wide) : w64(wide) {
 bool HPPA::enableExt(std::string_view name) {
   bool all = name == "all";
   u32 e = (all || name == "fma" ? EXT_PA20 | EXT_FMA : 0u) | (all || name == "max2" ? EXT_PA20 | EXT_MAX2 | EXT_MAX1 : 0u) |
-          (all || name == "max1" ? (u32)EXT_MAX1 : 0u);
+          (all || name == "max1" ? (u32)EXT_MAX1 : 0u) | (all || name == "prefetch" ? (u32)EXT_PA20 : 0u);
   if (!e)
     return false;
   ext |= e;
+  // PA 2.0's prefetches for the -O3 prefetching
+  if (all || name == "prefetch")
+    features |= FT_PREFETCH;
   if (ext & EXT_FMA)
     features |= FT_FMA;
   // halfword lanes of the integer registers: two in words (also on PA 2.0
@@ -1130,6 +1138,16 @@ struct HppaEmitter : Emitter {
         dwmem(true, false, d, a, m.imm);
       else
         imem(0x18 + (m.op - STB), d, a, m.imm);
+      break;
+    // loads into r0 prefetch, for writes ldd, and never interrupt (PA-RISC
+    // 2.0 Architecture, 6-11 and table 6-10)
+    case PREFETCH:
+      if (m.index)
+        b32(0x0c000000u | d << 21 | m.r[m.index] << 16 | (m.shift ? 1u : 0u) << 13 | (m.aux ? 3u : 2u) << 6 | R0);
+      else if (m.aux)
+        dwmem(false, false, d, R0, m.imm);
+      else
+        imem(0x12, d, R0, m.imm);
       break;
     case FLDW:
     case FLDD:
