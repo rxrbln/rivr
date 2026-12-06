@@ -7,7 +7,8 @@
 // modes: base pic obj ext jit
 import lib.testing;
 
-const [32]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff),
+const isize NSP = 32, NSPECIAL = 2 * NSP;
+const [NSP]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff),
     bitcast(0x0010000000000000), bitcast(0x3c30000000000000), 1e-10, 0.25, 0.5, 0.7,
     bitcast(0x3fefffffffffffff), 1.0, bitcast(0x3ff0000000000001), 1.5, 1.5707963267948966, 2.0,
     3.0, 3.141592653589793, 10.0, 22.0, 100.0, 709.782712893384, 710.0, 745.1332191019411, 1e22,
@@ -16,10 +17,10 @@ const [32]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff
 const isize NRAND = 500;
 
 fn f64 input(isize i, *Rand r) {
-    if (i < 32)
+    if (i < NSP)
         return SP[i];
-    if (i < 64)
-        return -SP[i - 32];
+    if (i < NSPECIAL)
+        return -SP[i - NSP];
     if (i & 1 != 0)
         return bitcast(r.next());
     (r.top(32) as i64 - 2147483648) as f64 * 3.7252902984619140625e-09
@@ -40,51 +41,53 @@ fn show(*u8 name, u64 h) {
     printf("%d\n", h as i64);
 }
 
-const [24]fn f64(f64) F1 = [sin, cos, tan, asin, acos, atan, exp, expm1, log, log2, log10, log1p,
+const isize NF1 = 24, NF2 = 7, NF1F = 12;
+const [NF1]fn f64(f64) F1 = [sin, cos, tan, asin, acos, atan, exp, expm1, log, log2, log10, log1p,
     cbrt, sinh, cosh, tanh, asinh, acosh, atanh, floor, ceil, trunc, round, rint];
-const [24]*u8 N1 = ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "expm1", "log", "log2",
+const [NF1]*u8 N1 = ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "expm1", "log", "log2",
     "log10", "log1p", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "floor", "ceil",
     "trunc", "round", "rint"];
-const [7]fn f64(f64, f64) F2 = [pow, atan2, hypot, fmod, remainder, copysign, nextafter];
-const [7]*u8 N2 = ["pow", "atan2", "hypot", "fmod", "remainder", "copysign", "nextafter"];
-const [12]fn f32(f32) F1F = [sinf, cosf, tanf, expf, logf, log2f, cbrtf, tanhf, floorf, ceilf,
+const [NF2]fn f64(f64, f64) F2 = [pow, atan2, hypot, fmod, remainder, copysign, nextafter];
+const [NF2]*u8 N2 = ["pow", "atan2", "hypot", "fmod", "remainder", "copysign", "nextafter"];
+const [NF1F]fn f32(f32) F1F = [sinf, cosf, tanf, expf, logf, log2f, cbrtf, tanhf, floorf, ceilf,
     roundf, rintf];
-const [12]*u8 N1F = ["sinf", "cosf", "tanf", "expf", "logf", "log2f", "cbrtf", "tanhf", "floorf",
+const [NF1F]*u8 N1F = ["sinf", "cosf", "tanf", "expf", "logf", "log2f", "cbrtf", "tanhf", "floorf",
     "ceilf", "roundf", "rintf"];
 
 // expf and tanhf edges: zeros, infinities, NaN, expf's overflow and
 // underflow thresholds, a subnormal result, tiny, tanhf's saturation
-const [14]u32 EDGE32 = [0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x42b17217,
+const isize NEDGE = 14;
+const [NEDGE]u32 EDGE32 = [0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x42b17217,
     0x42b17218, 0xc2cff1b4, 0xc2cff1b5, 0xc2b00000, 0x0da24260, 0x41102cb3, 0x41102cb4, 0xc1a00000];
 
 fn main() {
-    for (isize i = 0; i < 14; i += 1) {
+    for (isize i = 0; i < NEDGE; i += 1) {
         f32 x = bitcast(EDGE32[i]);
         printf("%x expf %x tanhf %x\n", EDGE32[i], key32(expf(x)), key32(tanhf(x)));
     }
-    for (isize k = 0; k < 24; k += 1) {
+    for (isize k = 0; k < NF1; k += 1) {
         Rand r(12345);
         u64 h = 0;
-        for (isize i = 0; i < 64 + NRAND; i += 1)
+        for (isize i = 0; i < NSPECIAL + NRAND; i += 1)
             h = h * 31 + key(F1[k](input(i, &r)));
         show(N1[k], h);
     }
-    for (isize k = 0; k < 7; k += 1) {
+    for (isize k = 0; k < NF2; k += 1) {
         Rand r(777);
         u64 h = 0;
-        for (isize i = 0; i < 64; i += 1)
-            for (isize j = 0; j < 64; j += 1)
+        for (isize i = 0; i < NSPECIAL; i += 1)
+            for (isize j = 0; j < NSPECIAL; j += 1)
                 h = h * 31 + key(F2[k](input(i, &r), input(j, &r)));
         for (isize i = 0; i < NRAND; i += 1) {
-            f64 x = input(64 + i, &r);
-            h = h * 31 + key(F2[k](x, input(64 + i / 2, &r)));
+            f64 x = input(NSPECIAL + i, &r);
+            h = h * 31 + key(F2[k](x, input(NSPECIAL + i / 2, &r)));
         }
         show(N2[k], h);
     }
-    for (isize k = 0; k < 12; k += 1) {
+    for (isize k = 0; k < NF1F; k += 1) {
         Rand r(4242);
         u64 h = 0;
-        for (isize i = 0; i < 64 + NRAND; i += 1)
+        for (isize i = 0; i < NSPECIAL + NRAND; i += 1)
             h = h * 31 + key32(F1F[k](input(i, &r) as f32));
         show(N1F[k], h);
     }
@@ -93,9 +96,9 @@ fn main() {
     // legacy MIPS 7ff7ffff...)
     Rand r(99);
     u64 h = 0;
-    for (isize i = 0; i < 64 + NRAND; i += 1) {
+    for (isize i = 0; i < NSPECIAL + NRAND; i += 1) {
         f64 x = input(i, &r);
-        f64 y = input(64 + i, &r);
+        f64 y = input(NSPECIAL + i, &r);
         i32 q;
         f64 m = remquo(x, y, &q);
         h = h * 31 + key(m) + (q & 7) as u64;

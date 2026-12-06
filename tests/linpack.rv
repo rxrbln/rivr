@@ -7,19 +7,20 @@
 // modes: soft cpu ext
 import lib.testing;
 
-[40000]f64 a;
-[200]f64 b;
-[200]i32 ipvt;
+const isize LDA = 200, N = 100;
+[LDA * LDA]f64 a;
+[LDA]f64 b;
+[LDA]i32 ipvt;
 
 fn solve(i32 job, i32 roll) {
     f64 norma = 0.0;
     i32 info = 0;
-    matgen(&a[0], 200, 100, &b[0], &norma);
-    dgefa(&a[0], 200, 100, &ipvt[0], &info, roll);
-    dgesl(&a[0], 200, 100, &ipvt[0], &b[0], job, roll);
+    matgen(&a[0], LDA, N, &b[0], &norma);
+    dgefa(&a[0], LDA, N, &ipvt[0], &info, roll);
+    dgesl(&a[0], LDA, N, &ipvt[0], &b[0], job, roll);
     u64 h = 0;
     f64 err = 0.0;
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         h = h * 31 + bits(b[i]);
         f64 e = abs(b[i] - 1.0);
         if (e > err)

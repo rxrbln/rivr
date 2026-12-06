@@ -18,19 +18,21 @@ fn isize firstNeg(*i64 m, isize rows, isize cols) {
     found
 }
 
+const isize ROWS = 3, COLS = 4, N = 3;
+
 fn isize main() {
-    [12]i64 m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
-    if (firstNeg(&m[0], 3, 4) != 7)
+    [ROWS * COLS]i64 m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
+    if (firstNeg(&m[0], ROWS, COLS) != 7)
         return 1;
     // rows with a zero are skipped: continue outer from inside a switch
-    [9]i64 a = [1, 2, 3, 4, 0, 6, 7, 8, 9];
+    [N * N]i64 a = [1, 2, 3, 4, 0, 6, 7, 8, 9];
     i64 sum = 0;
     isize i = 0;
-    outer: while i < 3 {
+    outer: while i < N {
         isize j = 0;
         i += 1;
-        while j < 3 {
-            switch a[(i - 1) * 3 + j] {
+        while j < N {
+            switch a[(i - 1) * N + j] {
             case 0:
                 continue outer;
             case 9:
@@ -40,7 +42,7 @@ fn isize main() {
             }
             j += 1;
         }
-        sum += a[(i - 1) * 3] + a[(i - 1) * 3 + 1] + a[(i - 1) * 3 + 2];
+        sum += a[(i - 1) * N] + a[(i - 1) * N + 1] + a[(i - 1) * N + 2];
     }
     if (sum != 6)
         return 2;

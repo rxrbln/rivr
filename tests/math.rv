@@ -9,8 +9,10 @@ fn f64 from(u64 u) {
     bitcast(u)
 }
 
+const isize N = 24;
+
 fn main() {
-    [24]f64 x;
+    [N]f64 x;
     x[0] = 0.0;
     x[1] = -0.0;
     x[2] = 1e-310;
@@ -37,7 +39,7 @@ fn main() {
     x[23] = from(0x3FF921FB54442D18);
     u64 h = 0;
     isize i;
-    for (i = 0; i < 24; i += 1) {
+    for (i = 0; i < N; i += 1) {
         printf("%d\n", bits(sin(x[i])) as i64);
         h = h * 31 + bits(cos(x[i]));
     }
