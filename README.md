@@ -234,13 +234,28 @@ Working end to end on all targets:
   over all targets -148 bytes (i386 +128, sparc64 -128, hppa -120). Beside calls a single instruction stays (a callee-saved
   register costs more than it saves); chains move there too, counted in
   emitted instructions (`Target::rematCost`: 32-bit ARM's address pseudo
-  is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`), and such chains
+  is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`, MIPS's `lui`,
+  `daddiu` and two `dsll`/`daddiu` pairs on n64, `lui`/`addiu` on o32,
+  `lui`/`addiu`/`addu` pic), and such chains
   also move out of blocks not run each iteration (speculated as LLVM's
   MachineLICM does for rematerializable code): Richards' scheduler loop
   on `arm` keeps `tcb` and `taskid` in r5 and r6 instead of building
   their addresses 3 times in its body (69 to 60 static instructions). Equal moved
   chains merge (value numbering: same operations of the same operands'
-  representatives), and a moved single-instruction constant stays
+  representatives), so a one-instruction chain equal to one already held
+  adds no register to the pressure count (Dhrystone's inlined main loop
+  builds the same global addresses up to twelve times: they filled the
+  count, and other addresses stayed in the loop). MIPS n64 with its
+  6-instruction addresses counted as one moved none of them out of
+  conditional blocks nor merged them across blocks: Richards' `qpkt`
+  loaded and stored `qpktcount` through two chains, its scheduler loop
+  rebuilt `tcb` and `taskid` (36% of its executed instructions were
+  address chains). Executed instructions (qemu) MIPS64 Richards -19.2%,
+  SciMark -10.9%, Dhrystone -44.5%, LINPACK -1.5%, o32 Richards -10.1%,
+  Dhrystone -29.2%; the held-duplicate count alone: PowerPC Dhrystone
+  -24.7%, 32-bit ARM Dhrystone -6.8%, SciMark -5.1%, x86-64 Dhrystone
+  -4.6%, RISC-V -2.5%. Kernel text MIPS64 -1024 bytes, o32 -1284, hppa
+  +16, arm -20. A moved single-instruction constant stays
   rematerializable: spilled, it is built again at its uses, as before.
   The pass is about 360 lines; the natural loops (`naturalLoops`) and
   predecessors (`blockPreds`) are shared with the emitter's loop

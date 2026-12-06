@@ -232,6 +232,9 @@ struct MIPS : Target {
     default: return false;
     }
   }
+  // P_LA, P_LAF: lui, addiu (n64 lui, then daddiu and dsll by 16 twice and
+  // daddiu); pic lui, addiu, addu from the function's address
+  u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? (m.nu ? 3 : w64 ? 6 : 2) : 1; }
   void finalize(MFunc& f) override;
   u32 hazard(const MInst* a, const MInst* b) override;
   void hazards(MFunc& f);
