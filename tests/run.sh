@@ -85,6 +85,11 @@ runner() {
 	elif [ "$hm" = "$m" ]; then echo ""
 	elif [ $m = i860 ]; then echo batch
 	elif [ $m = ia64 ]; then echo "${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64}"
+	# VIS 2's bshuffle needs a qemu with T2's bshuffle fix (README), else the system's
+	elif [ $m = sparc64 ]; then
+		q=${QEMU_SPARC64:-objs/qemu-sparc64/build/qemu-sparc64}
+		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sparc64
+		echo "$q"
 	elif [ $m = parisc ]; then echo qemu-hppa
 	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
 	# (tests/narrow.sh), else compile only

@@ -108,6 +108,8 @@ static const char* names[OP_COUNT] = {
     "movstouw",
     "lzcnt",
     "umulxhi",
+    "bmask",
+    "bshuffle",
 };
 // the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
 // Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
@@ -200,20 +202,26 @@ SPARC::SPARC(bool w64) : v9(w64) {
   ri.scratchFree[RC_FP] = 3;
 }
 
-// VIS 1 is the V9 baseline. VIS 3 (UltraSPARC T4) implies VIS 2, whose
-// bmask and bshuffle no IR operation needs yet: lane shifts, moves between
-// the register files, lzcnt and umulxhi
+// VIS 1 is the V9 baseline. VIS 2 (UltraSPARC III): bytes of 16-bit lanes
+// extended and truncated by bshuffle. VIS 3
+// (UltraSPARC T4) implies it: lane shifts, moves between the register
+// files, lzcnt and umulxhi
 bool SPARC::enableExt(std::string_view name) {
   if (!v9)
     return false;
-  if (name == "all" || name == "vis3") {
+  bool all = name == "all", v3 = all || name == "vis3";
+  if (v3 || name == "vis2") {
+    vis2 = true;
+    elfFlags |= 0x800;  // EF_SPARC_SUN_US3
+    vec.caps[1] |= VC_WIDEN;
+  }
+  if (v3) {
     vis3 = true;
     features |= FT_FMOVE | FT_CLZ;
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
-    return true;
   }
-  return name == "vis" || name == "vis2";
+  return v3 || name == "vis2" || name == "vis";
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -403,9 +411,9 @@ struct SparcEmitter : Emitter {
       d.defs.push(CC);
     if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
-    if (m.op == ALIGNADDR)
+    if (m.op == ALIGNADDR || m.op == BMASK)
       d.defs.push(GSR);
-    if (m.op == FALIGNDATA)
+    if (m.op == FALIGNDATA || m.op == BSHUFFLE)
       d.uses.push(GSR);
     d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
@@ -796,6 +804,8 @@ struct SparcEmitter : Emitter {
     case MOVSTOUW: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, fr(a))); break;
     case LZCNT: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, a)); break;
     case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
+    case BMASK: b32(fpop(0x36, 0x019, G0, d, G0)); break;
+    case BSHUFFLE: b32(fpop(0x36, 0x04c, fr(d), fr(a), fr(b))); break;
     default:
       b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), m.op == FZERO ? 0 : fr(a), m.op >= FNOT1 ? 0 : fr(b)));
       break;

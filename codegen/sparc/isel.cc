@@ -806,6 +806,56 @@ struct Sel : ISel {
     g = M.globals.n - 1;
     return g;
   }
+  // VIS 2: d = the bytes of x:y that the nibbles of m select (bmask, bshuffle)
+  void shuffle(u32 d, u32 x, u32 y, u32 m) {
+    u32 k = newV();
+    li(k, (i32)m);
+    MInst b = mP(BMASK);
+    b.nu = 1;
+    b.r[0] = k;
+    put(b);
+    put(mR(BSHUFFLE, d, x, y));
+  }
+  // the n = lanes * s bytes of a load of s-byte elements, aligned to n
+  // (VLoad aux 2), in the upper single, each moved to the low end of its
+  // lane next to zeros (byte 8 of x:0); signed: (v ^ h) - h, h the sign bit
+  void widen(Inst* i) {
+    u32 L = laneBytes(i->ty), s = i->size, n = 8 / L * s, m = 0;
+    if (n != 4 || i->aux != 2)
+      fatal("internal: no VIS form of this extending load");
+    u32 x = newV(RC_FP), z = i->sign ? newV(RC_FP) : v(i);
+    MInst l = mI(LDF, x, 0, 0);
+    addrMode(i->args[0], l, 1, 4);
+    put(l);
+    for (u32 j = 0; j < 8; j++) {
+      u32 p = j % L;
+      m = m << 4 | (p < L - s ? 8 : j / L * s + p - (L - s));
+    }
+    shuffle(z, x, vecZero(), m);
+    if (!i->sign)
+      return;
+    u64 h = 1ull << (8 * s - 1);
+    for (u32 w = 8 * L; w < 64; w *= 2)
+      h |= h << w;
+    u32 c = newV(RC_FP), t = newV(RC_FP);
+    poolLoad(c, h, false);
+    put(mR(FXOR, t, z, c));
+    put(mR(L == 2 ? FPSUB16 : FPSUB32, v(i), t, c));
+  }
+  // lanes truncated to s bytes, packed into the upper single, stored there
+  void narrow(Inst* i) {
+    Inst* x = i->args[1];
+    u32 L = laneBytes(x->ty), s = i->size, n = 8 / L * s, m = 0;
+    if (n != 4 || i->aux != 2)
+      fatal("internal: no VIS form of this truncating store");
+    for (u32 j = 0; j < 8; j++)
+      m = m << 4 | ((j % n) / s * L + L - s + j % s);
+    u32 r = reg(x), t = newV(RC_FP);
+    shuffle(t, r, r, m);
+    MInst st = mS(STF, 0, t, 0);
+    addrMode(i->args[0], st, 0, 4);
+    put(st);
+  }
   // a word in every lane of a double
   void splat(Inst* i) {
     u32 S = laneBytes(i->ty), w = 8 * S;
@@ -880,6 +930,10 @@ struct Sel : ISel {
       return;
     switch (i->op) {
     case ::Op::VLoad: {
+      if (i->size != laneBytes(i->ty) && !i->imm) {
+        widen(i);
+        break;
+      }
       if (i->size != laneBytes(i->ty) || i->imm)
         fatal("internal: no VIS form of this vector load");
       MInst m = mI(LDDF, v(i), 0, 0);
@@ -893,6 +947,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VStore: {
+      if (i->size != laneBytes(b->ty) && !i->imm) {
+        narrow(i);
+        break;
+      }
       if (i->size != laneBytes(b->ty) || i->imm)
         fatal("internal: no VIS form of this vector store");
       MInst m = mS(STDF, 0, reg(b), 0);

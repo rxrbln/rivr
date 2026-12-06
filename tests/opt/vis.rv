@@ -2,10 +2,13 @@
 // VIS (sparc64): 16 and 32-bit adds, subtractions, negations, logic on
 // any lanes, compares as lane masks (selects of ==, !=, <, >=, unsigned <),
 // splats of a variable, a sum of 32-bit lanes, VIS 3 lane shifts (ext
-// mode; rotates as shifts and or); arrays at every offset
+// mode; rotates as shifts and or), VIS 2 bytes extended into 16-bit lanes
+// (zero, sign) and lanes truncated to bytes (bshuffle of masks that are
+// not symmetric); arrays at every offset
 // modulo 8 bytes (realigned loads, peeled stores) and tails; results
 // against scalar code (calls)
 // ir-target: sparc64
+// ir-flags: --cpu +vis2
 // ir: vload
 // ir: vstore
 // ir: vsplat
@@ -75,6 +78,28 @@ fn sra16(*i16 c, *i16 a, isize n) {
 fn rot32(*u32 c, *u32 a, isize n) {
     for (isize i = 0; i < n; i += 1)
         c[i] = (a[i] >>> 7) ^ (a[i] as i32 >> 9) as u32;
+}
+
+fn wadd(*u16 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as u16 + b[i] as u16;
+}
+
+fn wsub(*i16 c, *i8 a, *i8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] as i16 - b[i] as i16;
+}
+
+fn nadd(*u8 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] + b[i]) as u8;
+}
+
+fn sat(*u8 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        c[i] = (if (s > 255) 255 else s) as u8;
+    }
 }
 
 fn u32 sum32(*u32 a, isize n) {
@@ -192,6 +217,26 @@ fn isize main() {
             for (isize i = 0; i < n; i += 1) {
                 u32 x = g32(wa[p + i]);
                 if (wc[o + i] != (x >>> 7) ^ (x as i32 >> 9) as u32)
+                    bad += 1;
+            }
+            // mixed widths: aligned (no peeling); bytes: congruent (peeled)
+            isize e = 8 * (o & 1), h = 4 * (o & 1);
+            wadd(&hc[h], &ba[e], &bb[e], n);
+            for (isize i = 0; i < n; i += 1)
+                if (hc[h + i] != g8(ba[e + i]) as u16 + bb[e + i] as u16)
+                    bad += 1;
+            wsub(&hc[h] as *i16, &ba[e] as *i8, &bb[e] as *i8, n);
+            for (isize i = 0; i < n; i += 1)
+                if (hc[h + i] as i16 != g8(ba[e + i]) as i8 as i16 - bb[e + i] as i8 as i16)
+                    bad += 1;
+            nadd(&bc[e], &ha[h], &hb[h], n);
+            for (isize i = 0; i < n; i += 1)
+                if (bc[e + i] != (g16(ha[h + i]) + hb[h + i]) as u8)
+                    bad += 1;
+            sat(&bc[o], &ba[o], &bb[o], n);
+            for (isize i = 0; i < n; i += 1) {
+                u32 s = g8(ba[o + i]) as u32 + bb[o + i] as u32;
+                if (bc[o + i] != (if (s > 255) 255 else s) as u8)
                     bad += 1;
             }
             u32 s = 9;

@@ -1734,7 +1734,17 @@ Working end to end on all targets:
     output loop of `sha256`, 8 words stored as bytes, vectorizes as words
     of shifted and masked bytes, which the scalar loop unrolls into byte
     stores instead; the shifts and masks that rebuild the word are not
-    simplified away).
+    simplified away). VIS 2 (`--cpu +vis2`) extends bytes into 16-bit
+    lanes and truncates them back (bshuffle, see the SPARC backend);
+    executed instructions with all extensions before and after (qemu
+    11.1.4 with the bshuffle fix): UTF-8 938068 to 878658 (-6.3%), image
+    662233 to 700575 (+5.8%) and vector 669308 to 689325 (+3.0%), whose
+    byte loops (`adds`, `threshold`, `kern8`) now vectorize but mostly run
+    with arrays not congruent modulo 8, where the scalar fallback is
+    slower than the plain loop (see the limitations); Adler-32 unchanged
+    (its sums multiply 32-bit lanes, VIS has no exact product of them).
+    With congruent arrays, per pixel: `threshold` 8.0 to 3.6, `adds` 9.0
+    to 7.2 instructions.
 
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
   may flush denormals, 3DNow! has no denormals, infinities or NaNs.
@@ -3118,12 +3128,26 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   shifts and `or`), `movxtod` for splats of variables, the moves between
   the register files above, `lzcnt` for `Clz` (`FT_CLZ`; narrower widths
   zero-extended, less the bits above them) and `umulxhi` for `MulHU`.
-  VIS 3 implies VIS 2 (`--cpu +vis2`), whose `bmask` and `bshuffle` no
-  IR operation needs yet (vector permutes and byte swaps would; qemu
-  11's `bshuffle` also fills the bytes of its result in reverse order,
-  `helper_bshuffle` numbering them from the least significant).
+  VIS 3 implies VIS 2.
+- `--cpu +vis2` (UltraSPARC III; UltraSPARC Architecture 2005 `BMASK`,
+  `BSHUFFLE`; encodings checked as above): `bmask` sets GSR.mask, whose
+  eight nibbles select the bytes of the result (the first its most
+  significant) from the 16 of rs1:rs2 (0 the most significant byte of
+  rs1), as GCC's `vector_init_bshuffle` and `sparc_expand_vec_perm_bmask`
+  use it. Bytes extend into 16-bit lanes (VC_WIDEN): the four of a 4-byte
+  aligned `ld` into the upper single, `bshuffle` with a zero double (mask
+  `0x80818283`), signed ones `(v ^ 0x80) - 0x80` per lane (`fxor`,
+  `fpsub16`); 16-bit lanes truncate to bytes by `bshuffle` (`0x13571357`)
+  and `st` of the upper single. Narrower accesses are aligned to their 4
+  bytes by the vectorizer's checks (VLoad/VStore aux 2). `bmask` comes
+  before each `bshuffle` (GSR is one resource of the delay slot filler).
+  32-bit lanes of bytes or halves would need 2-byte FP stores
+  (`ASI_FL16_P`), not used; exact 16-bit products by `fmuld8sux16` and
+  `fmuld8ulx16` (8 instructions per 4 lanes) were measured slower than
+  the scalar code of the image kernels' constant products (`planar_gray`
+  14.0 to 15.7 instructions per pixel), so 16-bit lanes do not multiply.
 - ELF: `EM_SPARC` with flags 0 (no extensions) and `EM_SPARCV9` with
-  `EF_SPARC_SUN_US1` (VIS 1), total store order, 4 and 8 KB pages,
+  `EF_SPARC_SUN_US1` (VIS 1; with VIS 2 also `EF_SPARC_SUN_US3`), total store order, 4 and 8 KB pages,
   `R_SPARC_UA32`/`UA64` for data and debug words.
 
 m68k backend (`codegen/m68k/`, a first version: executables; objects
@@ -4175,7 +4199,20 @@ SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
 and `qemu-sparc64`, the baseline on the UltraSPARC II without VIS 2
 (`TI-UltraSparc-II,-vis2`: qemu gives every model VIS 2), the ext mode
 (VIS 3) on the T2 with `+vis3` (qemu has no T4); VIS 3 code faults on
-the former.
+the former. qemu 11's `bshuffle` fills the bytes of its result in reverse
+order (`helper_bshuffle` stores the byte of mask nibble i, the most
+significant first, into `VIS_B64(i)`, which counts from the least
+significant byte), so tests/run.sh runs sparc64 under `$QEMU_SPARC64`
+(default `objs/qemu-sparc64/build/qemu-sparc64` where it exists, else the
+system's `qemu-sparc64`, under which `tests/opt/vis.rv` fails in the ext
+mode): qemu 11.1.4 with T2's
+`package/emulators/qemu/sparc-vis2-bshuffle-byte-order.patch`, only its
+`sparc64-linux-user` target built out of tree:
+`../qemu-11.1.4/configure --target-list=sparc64-linux-user --disable-docs
+--disable-werror` in `objs/qemu-sparc64/build`. `tests/bench/qemu-insns.sh`
+takes it as `QEMU_SPARC64` with its plugin header in `QEMU_INC`
+(`objs/qemu-sparc64/qemu-11.1.4/include/plugins`; `insns.cc` builds for
+plugin API 6 and 7).
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
@@ -7188,10 +7225,17 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
   four `mulx` without VIS 3. No hardware measurements yet; VIS runs under
-  qemu only. VIS 2's `bshuffle`, the partial stores (`stda` with
-  `ASI_PST*`, for tails and misaligned stores), `fexpand`/`fpack` and
-  `fmul8x16` (widening, narrowing, 16-bit products) and `pdist` are not
-  used yet.
+  qemu only. `bshuffle` for permutes and byte swaps, the partial stores
+  (`stda` with `ASI_PST*`, for tails and misaligned stores), the short
+  FP loads and stores (`ASI_FL8/FL16`), `fexpand`/`fpack`, `fmul8x16`
+  and `pdist` are not used yet. Loops with arrays not congruent modulo 8
+  run their scalar loop through the vector loops' header (the alignment
+  check every iteration) and, in the image test's `main` with global
+  arrays, rematerialize the arrays' addresses (5 instructions on V9) in
+  each iteration, as register pressure of the vector loops keeps machine
+  LICM from hoisting them: `adds` with arrays at offsets 0 to 2 runs about
+  31 instructions per pixel there instead of 9 when it stays scalar (7.2
+  vectorized, congruent arrays).
 - PA-RISC 1.1 (`hppa`), current scope: verified under qemu-hppa, its
   objects linked by GNU ld 2.47 run too. Not checked against real
   hardware or gcc (no 32-bit PA-RISC compiler here): the C ABI test
