@@ -70,6 +70,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   become fused multiply-adds where the target has them (scalars and vector
   lanes); `-ffp-contract=off` turns it off. Tests that compare bits with
   code compiled without contraction pass `-ffp-contract=off`.
+- Floating-point sums may be reassociated by default from `-O2` on (as
+  GCC's `-fassociative-math`): reductions vectorize into partial sums
+  combined at the end, results may differ in the last bits from the
+  sequential order; `-fno-associative-math` turns it off, and tests that
+  compare bits pass it.
 - A byte swap is a swap instruction. Byte-reversed loads and stores are
   only an optional fusion that a backend detects (PowerPC `lwbrx`), never
   dedicated swapped load/store IR ops.
