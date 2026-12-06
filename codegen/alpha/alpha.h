@@ -147,6 +147,7 @@ enum Op : u16 {
   P_FSET,    // d = (r[1] != 0.0), imm 1; (r[1] == 0.0), imm 0: by a float branch
   P_UFLOAT,  // r[0] = r[0] * 2 when r[1] < 0 (unsigned conversion), r[2] tied; imm 1 for f32
   P_KEEP,    // reads the sources of the trapping operation before it, until finalize
+  PREFETCH,  // base, imm (MF_DATA from gp): ldl $31, aux 1 lds $f31 (modify intent)
   OP_COUNT
 };
 

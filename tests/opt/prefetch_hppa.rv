@@ -1,0 +1,25 @@
+// exit: 42
+// PA 2.0 prefetching (hppa64 --cpu +prefetch) at -O3: ldw into r0 for a
+// read stream, ldd into r0 for a written one (PA-RISC 2.0 Architecture,
+// table 6-10), 256 bytes ahead
+// ir-target: hppa64
+// ir-flags: -O3 --cpu +prefetch
+// ir: prefetch0
+// ir: prefetch1
+// asm: prefetch
+const isize N = 4000;
+
+[N]i64 a;
+[N]i64 b;
+
+fn scale(*i64 d, *i64 s, isize n) {
+    for (isize i = 0; i < n; i += 5)
+        d[i] = s[i] * 3;
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1)
+        a[i] = i as i64;
+    scale(&b[0], &a[0], N);
+    (b[3995] - 11985 + b[5] + 27) as isize
+}

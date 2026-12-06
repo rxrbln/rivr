@@ -210,7 +210,8 @@ enum Op : u16 {
   TBNZ,   // rn, imm = bit, sym = block
   FMOVI,  // rd, imm = imm8 | type << 8: fmov of a float immediate
   ADRB,
-  BRR,  // d = address of block sym / br to n
+  BRR,   // d = address of block sym / br to n
+  PRFM,  // base, imm as the stores' (no update forms); aux = prfop (0 pldl1keep, 16 pstl1keep)
   P_CALLR,
   P_LAF,  // blr n / d = address of function sym
   P_MV,

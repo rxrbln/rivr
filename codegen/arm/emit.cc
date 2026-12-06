@@ -7,7 +7,7 @@
 
 namespace arm {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -155,6 +155,7 @@ static const char* names[OP_COUNT] = {
     "cmgt.v",
     "cmpgt.z",
     "red.z",
+    "faddv.z",
     "index.z",
     "ldseg.v",
     "stseg.v",
@@ -175,6 +176,7 @@ static const char* names[OP_COUNT] = {
     "fmovi",
     "adr",
     "br",
+    "prfm",
     "blr",
     "laf",
     "mov",
@@ -186,6 +188,7 @@ static const char* names[OP_COUNT] = {
     "fmov",
     "tail",
 };
+static_assert(countof(names) == OP_COUNT, "a name per operation");
 
 // R-form base opcodes, rd || rm << 16
 static const u32 rOps[] = {
@@ -265,6 +268,8 @@ ARM::ARM() {
   elfAbsWord = 257;        // R_AARCH64_ABS64
   elfRelative = 1027;      // R_AARCH64_RELATIVE
   pageSize = 0x10000;
+  prefetchAhead = 256;
+  prefetchLine = 64;
   baseAddr = 0x400000;
   static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                               19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
@@ -381,6 +386,11 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // SVE: scalable, partial vectors under the governing predicate p0, lane
 // compares and first-faulting loads; SVE2 adds rotates (sri, xar)
 bool ARM::enableExt(std::string_view name) {
+  // prfm (ARMv8.0) for the -O3 prefetching
+  if (name == "all" || name == "prefetch")
+    features |= FT_PREFETCH;
+  if (name == "prefetch")
+    return true;
   // ARMv8.2-A half-precision arithmetic (Arm ARM, FEAT_FP16)
   // with it the FP16 vector forms (f16 lanes of NEON; SVE has them anyway)
   if (name == "all" || name == "fp16") {
@@ -544,8 +554,9 @@ struct A64Emitter : Emitter {
     else
       ldst(m, op, lsOps[m.op - LDRB].size, st);
   }
-  void ldst(const MInst& m, u32 op, u32 sz, bool st) {
-    u32 rt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
+  // prfm: rt the prfop
+  void ldst(const MInst& m, u32 op, u32 sz, bool st, bool prfm = false) {
+    u32 rt = prfm ? m.aux : E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     i64 v = m.imm;
     // adrp of the global (into an integer destination, else x15), the low 12 bits scaled
     if (m.flags & MF_DATA) {
@@ -956,6 +967,7 @@ struct A64Emitter : Emitter {
       break;
     }
     case BRR: b32(0xD61F0000 | E(m.r[0]) << 5); break;
+    case PRFM: ldst(m, 0xF9800000, 8, true, true); break;
     case P_CALL:
       reloc(REL_CALL26, RS_FUNC, m.sym);
       b32(0x94000000);

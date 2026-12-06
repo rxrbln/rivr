@@ -1,9 +1,11 @@
 // ir-target: rv64
 // ir-flags: -O3 --cpu +zicbop
 // flags: -O3
+// modes: ext cpu
 // exit: 42
-// -O3 prefetches strided streams (Zicbop on rv64): a read stream, a
-// written one, and a pointer stream whose lead offset is no multiple of 32
+// -O3 prefetches strided streams (Zicbop on rv64; run where the ext and
+// cpu modes enable prefetching): a read stream, a written one, and a
+// pointer stream whose lead offset is no multiple of 32
 // ir: prefetch0
 // ir: prefetch1
 const isize N = 4000;

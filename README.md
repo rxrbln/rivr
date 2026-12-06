@@ -640,6 +640,51 @@ Working end to end on all targets:
   so its stream still becomes a pointer (RISC-V's prefetching loops
   stepped an index and computed each address by a shift and an add;
   IA-64's `lfetch` takes no displacement, which the cost model now sees).
+  The other targets' prefetches are `--cpu +prefetch` (opt-in until
+  measured on the machines; CPU models imply it where documented to
+  pay); each instruction never faults on any address, the pass's
+  contract (streams run past the arrays' ends):
+  - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
+    store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
+    register offset); a prefetch cannot cause a synchronous exception
+    (Arm ARM DDI 0487 M.d, B2.7.5, C3.2.16). No model implies it yet:
+    GCC enables its loop prefetching only for the qdf24xx and ThunderX
+    T88 tunings.
+  - PowerPC (`--cpu +prefetch`, all PowerPC): `dcbt`, `dcbtst` for a
+    store stream (TH/CT 0: the L1 cache), X-form only: base + index, or
+    base + the displacement in a register set before the loop. Never an
+    interrupt: Power ISA 2.07B Book II 4.3.2 (no data storage error
+    handler), Book III-E 7.6.4 (no Data Storage interrupt for any
+    address), the 603e and 7400 manuals (a missing translation makes it
+    a no-op), the e500mc and e6500 reference manuals (NOP where a DSI or
+    DTLB miss would occur, no alignment interrupt). Lines of 32 bytes on
+    `ppc` (603, 7400), 128 on `ppc64*` (POWER4 to POWER8, the 970FX
+    manual 2.2.8.4), 64 with the `e5500` and `e6500` models
+    (`CpuModel::line`; GCC's rs6000.cc processor costs).
+  - SPARC V9 (`--cpu +prefetch` on sparc64 and on V8+ sparc, implied by
+    `ultrasparc3`): `prefetch` fcn 0 (several reads) or 2 (several
+    writes). It "shall not trap if it is applied to an illegal or
+    nonexistent memory address" (SPARC V9 manual A.42); the UltraSPARC
+    I and II execute it as a NOP (UltraSPARC User's Manual 802-7220-02,
+    14.4.5), so the `ultrasparc` model leaves it out; the UltraSPARC
+    III takes no MMU miss trap for fcn 0-4 (JPS1 Commonality 1.0.4,
+    A.49). 64-byte blocks (A.42: at least 64 bytes prefetched).
+  - Alpha (`--cpu +prefetch`, implied by `ev5`): `ldl $31` (normal
+    prefetch) and for a store stream `lds $f31` (with modify intent),
+    the Alpha Architecture Handbook v4's table A-1 from the 21164 on; "an
+    exception is never signaled for a load that specifies R31 as a
+    destination" (3.1.2, F31 3.1.3), whatever the address and its
+    alignment (the 21264 dismisses them in PALcode, 21264 HRM 2.6).
+    GCC's alpha.md says the EV5 executes them as normal loads that can
+    trap; Linux's `do_page_fault` skips such a load to `$31`/`$f31`
+    either way. 32-byte lines (the EV56, GCC's alpha.cc CPU table).
+  - PA-RISC 2.0 (`--cpu +prefetch`, on 32-bit `hppa` a PA 2.0 extension
+    as `fma`): `ldw` into r0 for a read stream, `ldd` into r0 for a
+    written one, in all load address forms. All interruptions of a
+    prefetch are suppressed and its address is never unaligned (PA-RISC
+    2.0 Architecture, 6-11, table 6-10); PA 1.1 defines none (a load
+    into r0 is an ordinary load there, PA-RISC 1.1 Architecture, 2-7).
+    64-byte lines until measured (no PA-8x00 manual at hand).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
@@ -4469,17 +4514,17 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
   | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
   | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
-  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
-  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
+  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions); 64-byte lines for the prefetching | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
+  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt); 64-byte lines for the prefetching | out-of-order, 2 | GCC's `e6500.md` |
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2; fetch blocks §1.6 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
   | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
-  | `ultrasparc3` | sparc, sparc64 | vis2; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
+  | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
-  | `ev5` | alpha | (baseline: the 21164A is the EV56) | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
+  | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
