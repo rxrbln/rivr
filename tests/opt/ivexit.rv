@@ -19,4 +19,5 @@ fn isize tail(*u8 p, isize n, isize i, isize len) {
     len
 }
 
-fn isize main() return tail("a\xc3\xa4", 3, 1, 2) + tail("\xe2\x82\xac", 3, 0, 3) - tail("\xc3\x28", 2, 0, 2) - 3;
+fn isize main() return tail("a\xc3\xa4", 3, 1, 2) + tail("\xe2\x82\xac", 3, 0, 3) -
+    tail("\xc3\x28", 2, 0, 2) - 3;

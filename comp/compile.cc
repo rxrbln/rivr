@@ -339,6 +339,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     M.vec.align = opt.cpu->vecAlign;
     M.vec.alignOpt = true;
   }
+  if (opt.cpu && opt.cpu->vecXfer)
+    M.vec.xfer = opt.cpu->vecXfer;
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.contract = opt.contract;

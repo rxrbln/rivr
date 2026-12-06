@@ -3058,8 +3058,8 @@ struct EarlyExit {
   }
   // ski rental (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
   // caching", 1988): scalar steps until they cost what a vector attempt
-  // does, its words from lanes at the unit's xfer
-  u32 rent() {
+  // does (made's blocks but skip0..skip1), its words from lanes at the unit's xfer
+  u32 rent(u32 skip0, u32 skip1) {
     u32 a = 0, s = 0;
     auto count = [&](Block* b) {
       u32 c = 0;
@@ -3070,8 +3070,9 @@ struct EarlyExit {
       }
       return c;
     };
-    for (Block* b : made)
-      a += count(b);
+    for (u32 j = 0; j < made.n; j++)
+      if (j < skip0 || j >= skip1)
+        a += count(made[j]);
     for (Block* b : chain)
       s += count(b);
     return s ? (a + s - 1) / s : 1;
@@ -3152,32 +3153,11 @@ struct EarlyExit {
       }
     Block* E = blockAfter(L);
     made.clear();
-    // the latch goes to the vector loop; on first-faulting units once the
-    // next index reaches lim: kc scalar steps after the preheader (rent),
-    // none after a vector's exit or failed check (lim its index)
+    // the latch goes to the vector loop: after a vector's exit or a failed
+    // check one scalar step, from the preheader the probe's (probe())
     removeEdge(L, H);
-    Inst *lim = nullptr, *kc = nullptr;
-    Block* to = E;
-    if (ff) {
-      to = blockAfter(L);
-      made.pop();
-      kc = k(P, 1);
-      lim = M.A.make<Inst>();
-      lim->op = Op::Phi;
-      lim->ty = IT_W;
-      lim->id = f->nextId++;
-      lim->bb = H;
-      lim->loc = H->term()->loc;
-      H->insts.insert(0, lim);
-      addArg(lim, make(P, Op::Add, IT_W, iv->args[0], kc));
-    }
-    L->term()->tgt[0] = to;
-    edge(L, to);
-    if (ff) {
-      condbr(to, make(to, Op::LtS, IT_W, inc, lim), H, E);
-      addArg(iv, inc);
-      addArg(lim, lim);
-    }
+    L->term()->tgt[0] = E;
+    edge(L, E);
     Inst* ei = make(E, Op::Phi, IT_W);
     addArg(ei, inc);
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
@@ -3190,8 +3170,6 @@ struct EarlyExit {
         Block* next = blockAfter(cur);
         condbr(cur, ok, next, H);
         addArg(iv, vi);
-        if (lim)
-          addArg(lim, vi);
         cur = next;
       };
       for (Block* b : chain) {
@@ -3241,21 +3219,83 @@ struct EarlyExit {
       j->tgt[0] = H;
       edge(VX, H);
       addArg(iv, at);
-      if (lim)
-        addArg(lim, at);
     };
     if (al < 0) {
       loop(E, ei, false, E, ei);
-      if (kc)
-        kc->imm = rent();
+      probe(E, ei, ff || U.xfer ? rent(0, 0) : 0);
       return;
     }
     Block *VA = blockAfter(E), *VU = blockAfter(VA);
     condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VA, VU);
     Inst* vi = make(VA, Op::Phi, IT_W);
     addArg(vi, ei);
+    // an attempt runs the unaligned loop's checks, not the aligned loop
+    u32 a0 = made.n;
     loop(VA, vi, true, VA, vi);
+    u32 a1 = made.n;
     loop(VU, ei, false, E, ei);
+    probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);
+  }
+
+  // The preheader enters a copy of the scalar chain, a loop of its own that
+  // runs at most kc steps (the rent) before the vector loop E; where the
+  // copy would leave, the original step at its index does instead. Without
+  // a cost for words from lanes, attempts on fixed units are cheap: none
+  void probe(Block* E, Inst* ei, u32 kc) {
+    u32 pk = 0;
+    while (H->preds[pk] != P)
+      pk++;
+    Inst* j0 = iv->args[pk];
+    if (!kc)
+      return;
+    Inst* lim = make(P, Op::Add, IT_W, j0, k(P, kc));
+    Vec<Block*> copy;
+    for (u32 c = 0; c <= chain.n; c++) {
+      Block* b = M.A.make<Block>();
+      b->sealed = b->reachable = true;
+      f->blocks.push(b);
+      copy.push(b);
+    }
+    // X: where the copy would leave, the original step at the same index
+    Block* X = copy.back();
+    moveEdge(P, H, copy[0]);
+    Inst* j = make(copy[0], Op::Phi, IT_W, j0);
+    Vec<Inst*> map;
+    map.resize(f->nextId);
+    map[iv->id] = j;
+    auto mapped = [&](Inst* a) { return a->id < map.n && map[a->id] ? map[a->id] : a; };
+    for (u32 c = 0; c < chain.n; c++) {
+      Block *b = chain[c], *d = copy[c];
+      for (Inst* x : b->insts) {
+        if (x->dead || x->op == Op::Phi || x->op == Op::DbgValue || x == b->term())
+          continue;
+        Inst* y = make(d, x->op, x->ty);
+        y->imm = x->imm;
+        y->size = x->size;
+        y->sign = x->sign;
+        y->aux = x->aux;
+        y->vol = x->vol;
+        y->loc = x->loc;
+        for (Inst* a : x->args)
+          addArg(y, mapped(a));
+        map.resize(f->nextId);
+        map[x->id] = y;
+      }
+      if (b == L) {
+        Inst* jn = mapped(inc);
+        condbr(d, make(d, Op::LtS, IT_W, jn, lim), copy[0], E);
+        addArg(j, jn);
+        addArg(ei, jn);
+        break;
+      }
+      Inst* t = b->term();
+      bool on = in[t->tgt[0]->id];
+      condbr(d, mapped(t->args[0]), on ? copy[c + 1] : X, on ? X : copy[c + 1]);
+    }
+    Inst* x = make(X, Op::Br, IT_VOID);
+    x->tgt[0] = H;
+    edge(X, H);
+    addArg(iv, j);
   }
 
   // the vector body in block b for elements idx..: loads, lane operations,

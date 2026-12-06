@@ -1232,17 +1232,26 @@ Working end to end on all targets:
   problem (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
   caching", 1988): `kc` scalar steps from the preheader, as many as cost
   what one attempt does (the vector blocks' instructions, each word from
-  lanes at `xfer`, over the chain's), a `lim` phi in the header compared
-  at the latch; after a vector's exit or a failed check the vector is
-  tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
-  measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
-  bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
-  every step before), ASCII text unchanged at 3516. Measured and not
-  taken for fixed units: the same rent on the Atom (i386 SSE2; `kc` 4)
-  left valid-m at 58 MB/s (no attempt at all: 62, the build without vectors
-  71) and cost x86-64 12% (699 to 616), the loss is the scalar loop's own
-  code in the vector build (`lim` and the splats take registers), not the
-  attempts.
+  lanes at `xfer`, over the chain's; of an aligned and an unaligned loop
+  the unaligned one's), in a copy of the scalar chain that is a loop of
+  its own (the probe): only its latch compares with `lim`, and where it
+  would leave, the original step at that index does instead. The scalar
+  loop itself keeps no `lim`; after a vector's exit or a failed check the
+  vector is tried again after one step. On the SpacemiT X100 (RVV `xfer`
+  32, measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of
+  a few bytes) went from 144 to 211 MB/s (scalar code 220, the attempt
+  after every step before), ASCII text unchanged at 3516. Fixed units
+  probe where the CPU model prices the words from lanes
+  (`CpuModel::vecXfer`, which sets `xfer`): on the Atom a word from
+  lanes ends in `bsf`, 16 cycles (Agner Fog's instruction tables), and
+  valid-m on the Z550 went from 59.4 to 62.5 MB/s (i386 `--cpu atom`;
+  the build without vectors 70.5), ASCII text unchanged; units without
+  a price (x86-64 by default, NEON, VIS, AltiVec) keep their code. With
+  ASCII runs of about three bytes the probe (`kc` 7) takes them: the
+  vector code has 6% of the cycles, the probe 20% (its bound and n, n
+  reloaded from the stack on i386), the multibyte decoding 59%. Measured
+  and not taken: the probe's lim in the scalar loop itself (57.2), an
+  exit block per exit of the probe (unchanged).
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
