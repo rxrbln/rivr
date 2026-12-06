@@ -136,6 +136,9 @@ enum Op : u16 {
   MOVSTOUW,
   LZCNT,
   UMULXHI,
+  // VIS 2: BMASK a sets GSR.mask (bmask a, %g0, %g0); BSHUFFLE d, a, b by it
+  BMASK,
+  BSHUFFLE,
   OP_COUNT
 };
 
@@ -211,7 +214,7 @@ struct SPARC : Target {
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  bool v9, vis3 = false;
+  bool v9, vis2 = false, vis3 = false;
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};

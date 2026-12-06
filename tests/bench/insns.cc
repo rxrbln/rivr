@@ -31,7 +31,12 @@ std::vector<Block*> blocks;
 std::map<std::pair<uint64_t, uint64_t>, Block*> byAddr;  // by address and length
 std::string profile;
 
+// plugin API 7 (qemu 11.1) dropped the plugin id from the callbacks
+#if QEMU_PLUGIN_VERSION >= 7
+void tbTrans(qemu_plugin_tb* tb, void*) {
+#else
 void tbTrans(qemu_plugin_id_t, qemu_plugin_tb* tb) {
+#endif
   uint64_t va = qemu_plugin_tb_vaddr(tb);
   size_t n = qemu_plugin_tb_n_insns(tb);
   Block*& b = byAddr[std::make_pair(va, (uint64_t)n)];
@@ -42,7 +47,11 @@ void tbTrans(qemu_plugin_id_t, qemu_plugin_tb* tb) {
   qemu_plugin_register_vcpu_tb_exec_cb(tb, [](unsigned, void* p) { ((Block*)p)->execs++; }, QEMU_PLUGIN_CB_NO_REGS, b);
 }
 
+#if QEMU_PLUGIN_VERSION >= 7
+void atExit(void*) {
+#else
 void atExit(qemu_plugin_id_t, void*) {
+#endif
   uint64_t total = 0;
   for (Block* b : blocks)
     total += b->n * b->execs;
@@ -68,7 +77,11 @@ extern "C" QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const
     if (a.rfind("profile=", 0) == 0)
       profile = a.substr(8);
   }
+#if QEMU_PLUGIN_VERSION >= 7
+  qemu_plugin_register_vcpu_tb_trans_cb(id, tbTrans, nullptr);
+#else
   qemu_plugin_register_vcpu_tb_trans_cb(id, tbTrans);
+#endif
   qemu_plugin_register_atexit_cb(id, atExit, nullptr);
   return 0;
 }
