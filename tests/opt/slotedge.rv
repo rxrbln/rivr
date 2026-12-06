@@ -1,0 +1,25 @@
+// stack slot coloring: b's scope ends after an if, on the edge from its
+// condition to the code after the outer if (a critical edge); its end
+// stays there, so b and c share one 256-byte slot (in main inlined too)
+// ir-count: 2 : 256 bytes
+fn show(i64 n) {
+    if n > 0 {
+        [32]u64 b;
+        *u8 p = &b[0] as *u8;
+        p[0] = 'a';
+        write(1, p, 1);
+        if (n > 5)
+            write(1, p, 1);
+    }
+    [32]u64 c;
+    *u8 q = &c[0] as *u8;
+    q[0] = 'b';
+    write(1, q, 1);
+}
+
+fn main() {
+    show(1);
+    show(7);
+    show(0);
+    write(1, "\n", 1);
+}

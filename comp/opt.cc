@@ -1246,11 +1246,12 @@ struct Opt {
   }
 
   // a block of only a jump: its predecessors jump to the target directly,
-  // the target's phis take the block's value for each of them
-  void forward() {
+  // the target's phis take the block's value for each of them; only: just
+  // the blocks it marks (by id), into targets without phis
+  void forward(const Vec<u8>* only = nullptr) {
     for (Block* X : f->blocks) {
       Inst* t = X->term();
-      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n)
+      if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n || (only && !(*only)[X->id]))
         continue;
       Block* S = t->tgt[0];
       if (S == X)
@@ -1268,18 +1269,20 @@ struct Opt {
       bool phis = false;
       for (Inst* i : S->insts)
         phis |= !i->dead && i->op == Op::Phi;
+      if (only && phis)
+        continue;
       for (u32 k = X->preds.n; k-- > 0;) {
         Block* p = X->preds[k];
         // a predecessor of S already would need two values in S's phis
         bool already = false;
         for (Block* q : S->preds)
           already |= q == p;
-        if (already && phis)
+        // the ends of slots move to a predecessor without other ways; one
+        // with others keeps X on its edge (else the slots live to the end)
+        if ((already && phis) || (ends && p->succs.n > 1))
           continue;
-        // the ends of slots move to a predecessor without other ways, else
-        // they are left out (the slots stay live longer)
         for (Inst* i : X->insts)
-          if (!i->dead && i->op == Op::SlotEnd && p->succs.n == 1)
+          if (!i->dead && i->op == Op::SlotEnd)
             insertAt(p, p->insts.n - 1, Op::SlotEnd, IT_VOID, i->loc)->imm = i->imm;
         Inst* pt = p->term();
         for (u32 q = 0; q < countof(pt->tgt); q++)
@@ -8009,7 +8012,12 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   o.sinkFromLoops();
   o.preheaders();
-  colorSlots(f);
+  // the edge blocks kept for slot ends are bypassed where they are empty now
+  Vec<u8> emptied;
+  if (colorSlots(f, emptied)) {
+    o.forward(&emptied);
+    irCleanup(f);
+  }
   o.layout();
   o.sinkCompares();
 }
@@ -8027,7 +8035,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // whose address only loads and stores use also only up to its last use.
 // Slots live at one point interfere (Chaitin et al., "Register allocation
 // via coloring", 1981), colored greedily, the largest slot first.
-void colorSlots(IRFunc* f) {
+bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   u32 ns = f->slots.n, nb = f->blocks.n;
   Vec<Inst*> addrs, work, occs;
   for (Block* b : f->blocks)
@@ -8082,116 +8090,122 @@ void colorSlots(IRFunc* f) {
     }
     occs.clear();
   }
-  u32 n = slot.n, W = (n + 63) / 64;
-  auto on = [](u64* v, u32 c) { v[c / 64] |= 1ull << (c % 64); };
-  auto off = [](u64* v, u32 c) { v[c / 64] &= ~(1ull << (c % 64)); };
-  auto has = [](const u64* v, u32 c) { return (v[c / 64] >> (c % 64) & 1) != 0; };
-  auto events = [&](Block* b, auto fn) {
-    for (Inst* i : b->insts) {
-      if (i->dead)
-        continue;
-      if (i->op == Op::SlotEnd && cand[(u32)i->imm] >= 0)
-        fn((u32)cand[(u32)i->imm], true);
-      for (u32 l = head[i->id]; l; l = link[l].second)
-        fn(link[l].first, false);
-    }
-  };
-  // per block the candidates it makes live and those it ends; live in and
-  // out forward to the fixpoint, and backward the blocks from which a use
-  // follows, which limit those that do not escape
-  Vec<u64> gen, kill, in, out, use, escs, row, live;
-  gen.resize(nb * W);
-  kill.resize(nb * W);
-  in.resize(nb * W);
-  out.resize(nb * W);
-  use.resize(nb * W);
-  escs.resize(W);
-  for (u32 c = 0; c < n; c++)
-    if (esc[c])
-      on(escs.p, c);
-  for (u32 k = 0; k < nb; k++) {
-    Block* b = f->blocks[k];
-    b->id = k;
-    u64 *g = &gen[k * W], *e = &kill[k * W];
-    events(b, [&](u32 c, bool end) {
-      on(end ? e : g, c);
-      off(end ? g : e, c);
-      if (!end)
-        on(&use[k * W], c);
-    });
-  }
-  for (bool again = true; again;) {
-    again = false;
-    for (Block* b : f->blocks) {
-      u32 at = b->id * W;
-      for (u32 w = 0; w < W; w++) {
-        for (Block* p : b->preds)
-          in[at + w] |= out[p->id * W + w];
-        u64 o = gen[at + w] | (in[at + w] & ~kill[at + w]), u = use[at + w];
-        for (Block* s : b->succs)
-          u |= use[s->id * W + w];
-        again |= o != out[at + w] || u != use[at + w];
-        out[at + w] = o;
-        use[at + w] = u;
-      }
-    }
-  }
-  // interference: what is live where a candidate becomes live
-  row.resize(n * W);
-  live.resize(W);
-  for (Block* b : f->blocks) {
-    u64* m = &use[b->id * W];
-    for (u32 w = 0; w < W; w++) {
-      m[w] |= escs[w];
-      live[w] = in[b->id * W + w] & m[w];
-    }
-    for (u32 w = 0; w < W; w++)
-      for (u64 x = live[w]; x; x &= x - 1)
-        for (u32 v = 0; v < W; v++)
-          row[(w * 64 + (u32)__builtin_ctzll(x)) * W + v] |= live[v];
-    events(b, [&](u32 c, bool end) {
-      if (end) {
-        off(live.p, c);
-      } else if (!has(live.p, c)) {
-        for (u32 w = 0; w < W; w++)
-          row[c * W + w] |= live[w];
-        on(live.p, c);
-      }
-    });
-  }
-  Vec<u32> order, rep, to;
-  for (u32 c = 0; c < n; c++)
-    order.push(c);
-  msort(order, [&](u32 a, u32 b) { return f->slots[slot[a]].size > f->slots[slot[b]].size; });
+  Vec<u32> to;
   to.resize(ns);
   for (u32 s = 0; s < ns; s++)
     to[s] = s;
-  // a color's members and what interferes with them
-  Vec<u64> mem, crow;
-  for (u32 c : order) {
-    u32 k = 0;
-    for (; k < rep.n; k++) {
-      bool clash = has(&crow[k * W], c);
-      for (u32 w = 0; w < W && !clash; w++)
-        clash = (row[c * W + w] & mem[k * W + w]) != 0;
-      if (!clash)
-        break;
+  // without candidates nothing interferes
+  auto color = [&]() {
+    u32 n = slot.n, W = (n + 63) / 64;
+    auto on = [](u64* v, u32 c) { v[c / 64] |= 1ull << (c % 64); };
+    auto off = [](u64* v, u32 c) { v[c / 64] &= ~(1ull << (c % 64)); };
+    auto has = [](const u64* v, u32 c) { return (v[c / 64] >> (c % 64) & 1) != 0; };
+    auto events = [&](Block* b, auto fn) {
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        if (i->op == Op::SlotEnd && cand[(u32)i->imm] >= 0)
+          fn((u32)cand[(u32)i->imm], true);
+        for (u32 l = head[i->id]; l; l = link[l].second)
+          fn(link[l].first, false);
+      }
+    };
+    // per block the candidates it makes live and those it ends; live in and
+    // out forward to the fixpoint, and backward the blocks from which a use
+    // follows, which limit those that do not escape
+    Vec<u64> gen, kill, in, out, use, escs, row, live;
+    gen.resize(nb * W);
+    kill.resize(nb * W);
+    in.resize(nb * W);
+    out.resize(nb * W);
+    use.resize(nb * W);
+    escs.resize(W);
+    for (u32 c = 0; c < n; c++)
+      if (esc[c])
+        on(escs.p, c);
+    for (u32 k = 0; k < nb; k++) {
+      Block* b = f->blocks[k];
+      b->id = k;
+      u64 *g = &gen[k * W], *e = &kill[k * W];
+      events(b, [&](u32 c, bool end) {
+        on(end ? e : g, c);
+        off(end ? g : e, c);
+        if (!end)
+          on(&use[k * W], c);
+      });
     }
-    if (k == rep.n) {
-      rep.push(slot[c]);
-      mem.resize(rep.n * W);
-      crow.resize(rep.n * W);
+    for (bool again = true; again;) {
+      again = false;
+      for (Block* b : f->blocks) {
+        u32 at = b->id * W;
+        for (u32 w = 0; w < W; w++) {
+          for (Block* p : b->preds)
+            in[at + w] |= out[p->id * W + w];
+          u64 o = gen[at + w] | (in[at + w] & ~kill[at + w]), u = use[at + w];
+          for (Block* s : b->succs)
+            u |= use[s->id * W + w];
+          again |= o != out[at + w] || u != use[at + w];
+          out[at + w] = o;
+          use[at + w] = u;
+        }
+      }
     }
-    on(&mem[k * W], c);
-    for (u32 w = 0; w < W; w++)
-      crow[k * W + w] |= row[c * W + w];
-    Slot &r = f->slots[rep[k]], &s = f->slots[slot[c]];
-    if (rep[k] == slot[c])
-      continue;
-    to[slot[c]] = rep[k];
-    r.align = r.align > s.align ? r.align : s.align;
-    s = Slot{0, 1};
-  }
+    // interference: what is live where a candidate becomes live
+    row.resize(n * W);
+    live.resize(W);
+    for (Block* b : f->blocks) {
+      u64* m = &use[b->id * W];
+      for (u32 w = 0; w < W; w++) {
+        m[w] |= escs[w];
+        live[w] = in[b->id * W + w] & m[w];
+      }
+      for (u32 w = 0; w < W; w++)
+        for (u64 x = live[w]; x; x &= x - 1)
+          for (u32 v = 0; v < W; v++)
+            row[(w * 64 + (u32)__builtin_ctzll(x)) * W + v] |= live[v];
+      events(b, [&](u32 c, bool end) {
+        if (end) {
+          off(live.p, c);
+        } else if (!has(live.p, c)) {
+          for (u32 w = 0; w < W; w++)
+            row[c * W + w] |= live[w];
+          on(live.p, c);
+        }
+      });
+    }
+    Vec<u32> order, rep;
+    for (u32 c = 0; c < n; c++)
+      order.push(c);
+    msort(order, [&](u32 a, u32 b) { return f->slots[slot[a]].size > f->slots[slot[b]].size; });
+    // a color's members and what interferes with them
+    Vec<u64> mem, crow;
+    for (u32 c : order) {
+      u32 k = 0;
+      for (; k < rep.n; k++) {
+        bool clash = has(&crow[k * W], c);
+        for (u32 w = 0; w < W && !clash; w++)
+          clash = (row[c * W + w] & mem[k * W + w]) != 0;
+        if (!clash)
+          break;
+      }
+      if (k == rep.n) {
+        rep.push(slot[c]);
+        mem.resize(rep.n * W);
+        crow.resize(rep.n * W);
+      }
+      on(&mem[k * W], c);
+      for (u32 w = 0; w < W; w++)
+        crow[k * W + w] |= row[c * W + w];
+      Slot &r = f->slots[rep[k]], &s = f->slots[slot[c]];
+      if (rep[k] == slot[c])
+        continue;
+      to[slot[c]] = rep[k];
+      r.align = r.align > s.align ? r.align : s.align;
+      s = Slot{0, 1};
+    }
+  };
+  if (slot.n)
+    color();
   // slots nothing uses need no memory
   for (u32 s = 0; s < ns; s++)
     if (cand[s] < 0)
@@ -8199,7 +8213,13 @@ void colorSlots(IRFunc* f) {
   for (DbgVar& v : f->dbgVars)
     if (v.slot >= 0)
       v.slot = cand[v.slot] < 0 ? -1 : (i32)to[v.slot];
-  for (Block* b : f->blocks) {
+  // the blocks that lose ends, by id
+  bool any = false;
+  emptied.resize(nb);
+  emptied.fill(0);
+  for (u32 j = 0; j < nb; j++) {
+    Block* b = f->blocks[j];
+    b->id = j;
     u32 k = 0;
     for (Inst* i : b->insts) {
       if (i->op == Op::Slot)
@@ -8207,6 +8227,9 @@ void colorSlots(IRFunc* f) {
       if (i->op != Op::SlotEnd)
         b->insts[k++] = i;
     }
+    emptied[j] = k < b->insts.n;
+    any |= k < b->insts.n;
     b->insts.resize(k);
   }
+  return any;
 }
