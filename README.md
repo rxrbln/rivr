@@ -1019,7 +1019,10 @@ Working end to end on all targets:
   constant, or the predecessor's own branch condition, also through
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
-  values meet the original's. Loop headers are left to the vectorizer.
+  values meet the original's. A block whose predecessors all took copies
+  is unreachable: it and what only it reached lose their edges out before
+  the repair, so that one and later repairs of the sweep never walk into
+  them (`tests/threaddead.rv`). Loop headers are left to the vectorizer.
   After the loop passes and DFA jump threading the same copies also take
   branches that the value ranges known on the incoming edge decide (as
   LLVM's JumpThreading with LazyValueInfo): the conditions of the branches

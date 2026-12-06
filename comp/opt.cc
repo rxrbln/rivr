@@ -1819,6 +1819,10 @@ struct Opt {
     while (f->blocks[at] != p)
       at++;
     f->blocks.insert(at + 1, Tp);
+    // T without a way in left: so is what only it reached, whose edges go
+    // before the repair walks predecessors
+    if (!T->preds.n)
+      cutUnreachable(f);
     // T's values now also come from Tp
     for (Inst* i : T->insts) {
       if (i->dead || i == T->term() || !map[i->id])
@@ -1829,6 +1833,7 @@ struct Opt {
       if (!outside)
         continue;
       Repair r(*this, i->ty);
+      r.dead = i;  // uses in blocks left unreachable
       r.define(T, i);
       r.define(Tp, map[i->id]);
       r.rewrite(i);
@@ -3302,24 +3307,7 @@ struct Opt {
         if (!inside)
           removeEdge(b, t);
       }
-    Vec<Block*> reach;
-    for (Block* b : f->blocks)
-      b->reachable = false;
-    f->blocks[0]->reachable = true;
-    reach.push(f->blocks[0]);
-    while (reach.n) {
-      Block* b = reach.back();
-      reach.pop();
-      for (Block* t : b->succs)
-        if (!t->reachable) {
-          t->reachable = true;
-          reach.push(t);
-        }
-    }
-    for (Block* b : f->blocks)
-      if (!b->reachable)
-        while (b->succs.n)
-          removeEdge(b, b->succs[0]);
+    cutUnreachable(f);
     for (u32 k = 0; k < outsideUsed.n; k++) {
       Inst* v = outsideUsed[k];
       Repair r(*this, v->ty);

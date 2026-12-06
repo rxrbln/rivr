@@ -6,14 +6,15 @@
 // and a volatile access; a store of a constant to an indexed global
 import lib.testing;
 
+const isize N = 16;
 i64 g;
 i32 g32;
-[16]i64 ga;
-[16]i32 ga32;
-[16]i16 gh;
-[16]u8 gb;
-[16]f64 gf;
-[16]f32 gf32;
+[N]i64 ga;
+[N]i32 ga32;
+[N]i16 gh;
+[N]u8 gb;
+[N]f64 gf;
+[N]f32 gf32;
 volatile i64 vg;
 
 fn bump() {
@@ -122,11 +123,11 @@ fn update(*i64 p, *i32 q, *i16 h, *u8 b, isize k, i64 v) {
 }
 
 fn main() {
-    [16]i64 a;
-    [16]i32 a32;
-    [16]f64 f;
-    [16]f32 f32s;
-    for (isize i = 0; i < 16; i += 1) {
+    [N]i64 a;
+    [N]i32 a32;
+    [N]f64 f;
+    [N]f32 f32s;
+    for (isize i = 0; i < N; i += 1) {
         a[i] = i as i64 * 37 - 100;
         a32[i] = (i * 1234567 - 5000000) as i32;
         ga[i] = i as i64 * 11 + 3;
@@ -136,7 +137,7 @@ fn main() {
     }
     a[5] = 7;
     a[7] = 3;
-    for (isize i = 0; i < 16; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         f[i] = (i as f64) * 1.5 - 2.25;
         f32s[i] = (i as f32) * 0.75 + 0.5;
         gf[i] = (i as f64) * 0.5 + 1.0;
@@ -162,12 +163,12 @@ fn main() {
         update(&a[0], &a32[0], &gh[0], &gb[0], k, k as i64 * 1000 - 999);
         update(&ga[0], &ga32[0], &gh[4], &gb[4], k + 4, 77 - k as i64);
     }
-    printf("%d\n", hash<i64>(&a[0], 16) as i64);
-    printf("%d\n", hash<i32>(&a32[0], 16) as i64);
-    printf("%d\n", hash<i64>(&ga[0], 16) as i64);
-    printf("%d\n", hash<i32>(&ga32[0], 16) as i64);
-    printf("%d\n", hash<i16>(&gh[0], 16) as i64);
-    printf("%d\n", hash<u8>(&gb[0], 16) as i64);
+    printf("%d\n", hash<i64>(&a[0], N) as i64);
+    printf("%d\n", hash<i32>(&a32[0], N) as i64);
+    printf("%d\n", hash<i64>(&ga[0], N) as i64);
+    printf("%d\n", hash<i32>(&ga32[0], N) as i64);
+    printf("%d\n", hash<i16>(&gh[0], N) as i64);
+    printf("%d\n", hash<u8>(&gb[0], N) as i64);
     printf("%d\n", g);
     printf("%d\n", g32 as i64);
 }

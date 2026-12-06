@@ -5,7 +5,7 @@
 // against a byte by byte copy through a buffer of its own
 fn isize check(isize n, isize off) {
     [96]u8 a, b, t;
-    for (isize i = 0; i < 96; i += 1) {
+    for (isize i = 0; i < sizeof(a); i += 1) {
         a[i] = (i * 7 + 3) as u8;
         b[i] = a[i];
     }
@@ -16,7 +16,7 @@ fn isize check(isize n, isize off) {
     for (isize i = 0; i < n; i += 1)
         b[d + i] = t[i];
     isize bad = 0;
-    for (isize i = 0; i < 96; i += 1)
+    for (isize i = 0; i < sizeof(a); i += 1)
         if (a[i] != b[i])
             bad += 1;
     bad
