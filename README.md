@@ -163,7 +163,11 @@ Working end to end on all targets:
   them. After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
-  CoreMark +0.9%, SciMark's sparse multiply +10%. Spill slot coalescing
+  CoreMark +0.9%, SciMark's sparse multiply +10%. A reload of a slot
+  another register holds becomes a register copy where the target offers
+  one (x86: a store and its reload, or two reloads of one slot, as
+  `mov %ebx,8(%esp)` then `mov %ebx,%edx`), and a spill store that the
+  block overwrites before any reload goes. Spill slot coalescing
   (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
   spilled values joined by a copy whose live intervals are disjoint share
   one slot, innermost loops' copies first, and the copy goes; the rotated
@@ -440,7 +444,9 @@ Working end to end on all targets:
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
   for the difference); the entry sets the register to that (`CountSet`)
   and the test becomes `CountBr`. Entered only through a branch on
-  `i0 < n` (the rotated loop's guard), `v <= n` and the count is `n - v`
+  `i0 < n` (the rotated loop's guard, or a dominating branch whose value
+  ranges decide it, as jump threading's: PowerPC's `utf8_ascii` sets `ctr`
+  to `n` instead of a branch-free max), `v <= n` and the count is `n - v`
   without the select. A register tested as a signed word (`CL_SIGNED`,
   i860's `bla`: counts below 2^(w-1)) takes larger counts in two parts
   where they are not known to be smaller (`v >= 0` for a signed test, `n`
@@ -1139,7 +1145,12 @@ Working end to end on all targets:
   tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
   measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
   bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
-  every step before), ASCII text unchanged at 3516.
+  every step before), ASCII text unchanged at 3516. Measured and not
+  taken for fixed units: the same rent on the Atom (i386 SSE2; `kc` 4)
+  left valid-m at 58 MB/s (no attempt at all: 62, the build without vectors
+  71) and cost x86-64 12% (699 to 616), the loss is the scalar loop's own
+  code in the vector build (`lim` and the splats take registers), not the
+  attempts.
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,

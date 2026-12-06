@@ -748,6 +748,13 @@ MInst X86::spillStore(u32 reg, u32 slot) {
   return m;
 }
 
+bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
+    return false;
+  m = mMV(d, s);
+  return true;
+}
+
 // vector units beyond the SSE2 baseline: SSSE3 (pshufb splats), SSE4.1
 // (pmulld, pcmpeqq, ptest), AVX (those in VEX.128 three-operand forms),
 // AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
