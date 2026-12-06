@@ -335,6 +335,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   }
   first[nb] = ni;
 
+  // without vregs W is 0, the sets empty (pointers, no element references)
   Vec<u64> gen, kill, lin, lout;
   gen.resize(nb * W);
   kill.resize(nb * W);
@@ -343,7 +344,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   Vec<u32> uses, defs;
   bool clob;
   for (u32 b = 0; b < nb; b++) {
-    u64 *g = &gen[b * W], *k = &kill[b * W];
+    u64 *g = gen.p + b * W, *k = kill.p + b * W;
     for (MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
@@ -366,7 +367,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (bool changed = true; changed;) {
     changed = false;
     for (u32 b = nb; b-- > 0;) {
-      u64 *out = &lout[b * W], *in = &lin[b * W], *g = &gen[b * W], *k = &kill[b * W];
+      u64 *out = lout.p + b * W, *in = lin.p + b * W, *g = gen.p + b * W, *k = kill.p + b * W;
       for (u32 s : f.blocks[b].succs)
         for (u32 w = 0; w < W; w++)
           out[w] |= lin[s * W + w];
