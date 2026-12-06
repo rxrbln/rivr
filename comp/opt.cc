@@ -5146,7 +5146,7 @@ struct Opt {
           continue;
         bool inner = realUsers(r) == 1;
         for (Inst* u : r->users)
-          inner &= u->op == Op::DbgValue || u->dead || u->op == Op::Add && u->ty == IT_W && u->bb == b;
+          inner &= u->op == Op::DbgValue || u->dead || (u->op == Op::Add && u->ty == IT_W && u->bb == b);
         u32 depth = 0, levels = 0;
         items.clear();
         if (!inner)
@@ -7294,7 +7294,7 @@ struct Opt {
         dominators();
       if (!loopAt(H, lp) || !countable(lp))
         continue;
-      Block *L = lp.latches[0], *P = lp.P;
+      Block* P = lp.P;
       Vec<u8>& in = lp.in;
       // the test: the branch of a block on each iteration's path (one that
       // dominates the latch) staying while i + 1 < n; other exits of the

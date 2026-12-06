@@ -871,6 +871,7 @@ struct Sel : ISel {
   // of its subfc (GCC's rs6000 patterns): addze adds CA, subfe gives CA - 1
   bool carryForm(Inst* c) { return !(M.features & FT_SELECT) && (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
   // a low word's extension: none where the value is one already
+  using ISel::ext32;
   u32 ext32(Inst* x, bool uns) {
     u32 r = reg(x);
     if (x->zeroAbove && x->zeroAbove <= (uns ? 32 : 31))
