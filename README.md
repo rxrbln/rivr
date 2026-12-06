@@ -1311,7 +1311,13 @@ Working end to end on all targets:
   through subtractions: a load at `(&q.c as usize - 8 * x) as *i64` read
   `q` unnoticed before, `tests/opt/deadstore.rv`). In a program
   globals are private unless their address escapes somewhere; in an
-  object every exported global escapes, other code may take its address. A
+  object every exported global escapes, other code may take its address.
+  The optimizer checks a global's addresses in the function again with its
+  slots' before each use of the analysis, since transformations merge
+  them: at `-O3` the inlined loops of `tests/vecpair.rv` reached one store
+  through a phi of two copies of `&y[o + 3]`, a pointer of unknown object
+  to the stale analysis, so a load of `y[5]` after it took the infinity
+  stored before the loop (64-bit targets without a vector unit). A
   load of what an available store wrote is the stored value, extended
   like the load.
 - Dead stores (`-O1`, once after the last redundant load elimination): a
