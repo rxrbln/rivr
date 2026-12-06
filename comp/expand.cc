@@ -768,7 +768,10 @@ struct Expander {
           dead.push(i);
           continue;
         }
-        Inst* r = expand(i, j + 1 < b->insts.n ? b->insts[j + 1] : nullptr);
+        u32 k = j + 1;
+        while (k < b->insts.n && b->insts[k]->op == Op::DbgValue)
+          k++;
+        Inst* r = expand(i, k < b->insts.n ? b->insts[k] : nullptr);
         if (!r) {
           out.push(i);
           continue;
@@ -811,11 +814,14 @@ bool swapLoad(Inst* s) {
     return false;
   if (nonDbgUser(a, n) != s || n != 1)
     return false;
-  // the swap directly follows its load, no store comes between
+  // the swap directly follows its load (debug markers aside), no store comes between
   Block* b = a->bb;
-  for (u32 j = 0; j + 1 < b->insts.n; j++)
-    if (b->insts[j] == a)
-      return b->insts[j + 1] == s;
+  for (u32 j = 0; j < b->insts.n; j++)
+    if (b->insts[j] == a) {
+      while (++j < b->insts.n && b->insts[j]->op == Op::DbgValue)
+        ;
+      return j < b->insts.n && b->insts[j] == s;
+    }
   return false;
 }
 
@@ -963,12 +969,23 @@ void formCarries(IRModule& m, IRFunc* f) {
       for (Inst* o : {a, b})
         up &= !o || o->bb != bb || pos(bb, o) < P;
       for (Inst* w : s->users)
-        down &= w == c || w->bb != bb || pos(bb, w) > Q;
+        down &= w == c || w->op == Op::DbgValue || w->bb != bb || pos(bb, w) > Q;
       if (!up && !down)
         continue;
       if (!up) {
         bb->insts.erase(P);
         bb->insts.insert(--Q, s);
+        // s's debug markers move along behind it
+        for (u32 k = Q; k-- > P;) {
+          Inst* d = bb->insts[k];
+          bool of = false;
+          for (Inst* o : d->args)
+            of |= o == s;
+          if (d->op != Op::DbgValue || !of)
+            continue;
+          bb->insts.erase(k);
+          bb->insts.insert(Q--, d);
+        }
         P = Q;
       }
       auto konst = [&](i64 v) {
