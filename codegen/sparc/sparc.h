@@ -140,11 +140,15 @@ enum Op : u16 {
   // VIS 2: BMASK a sets GSR.mask (bmask a, %g0, %g0); BSHUFFLE d, a, b by it
   BMASK,
   BSHUFFLE,
+  // CBcond (SPARC T4, Oracle SPARC Architecture 2011): a, b|aux (simm5),
+  // imm = condition (CC_X: cxb, 64-bit), sym = block; no delay slot
+  CBCOND,
   OP_COUNT
 };
 
-// condition: the Bicc/FBfcc code | CC_X (64-bit compare, xcc) | CC_F (fcc0)
-const u32 CC_X = 0x10, CC_F = 0x20;
+// condition: the Bicc/FBfcc code | CC_X (64-bit compare, xcc) | CC_F (fcc0);
+// CB_NOP: a CBcond the emitter follows by a nop (a transfer after it)
+const u32 CC_X = 0x10, CC_F = 0x20, CB_NOP = 0x40;
 enum Cond : u8 { C_NEVER = 0,
                  C_E = 1,
                  C_LE = 2,
@@ -215,7 +219,7 @@ struct SPARC : Target {
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  bool v9, vis2 = false, vis3 = false;
+  bool v9, vis2 = false, vis3 = false, cbcond = false;
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};

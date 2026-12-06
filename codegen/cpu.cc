@@ -479,6 +479,33 @@ static const OpCost us3[OC_COUNT] = {
     {3, 1, 1, U3_MS},
 };
 
+// SPARC T4: GCC's niagara4.md (Oracle's SPARC T4 Supplement was not at
+// hand): two per cycle and thread, out of order; integer on two slots,
+// multiply 12, divide 35, FP and most VIS 11 (logicals 3), fdivd 37 in
+// the second; loads 5 and stores in the load-store unit
+enum { N4_S0 = 1,
+       N4_S1 = 2,
+       N4_LS = 4 };
+static const OpCost n4[OC_COUNT] = {
+    {},
+    {1, 1, 1, N4_S0 | N4_S1},
+    {1, 1, 1, N4_S0 | N4_S1},
+    {12, 1, 1, N4_S1},
+    {12, 1, 1, N4_S1},
+    {35, 1, 1, N4_S1},
+    {35, 1, 1, N4_S1},
+    {5, 1, 1, N4_LS},
+    {5, 1, 1, N4_LS},
+    {1, 1, 1, N4_LS},
+    {1, 1, 1, N4_S1},
+    {11, 1, 1, N4_S1},
+    {11, 1, 1, N4_S1},
+    {37, 1, 1, N4_S1},
+    {11, 1, 1, N4_S1},
+    {11, 1, 1, N4_S1},
+    {},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -530,6 +557,7 @@ static const CpuModel models[] = {
     {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
     {"ultrasparc3", "sparc", "", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"ultrasparc3", "sparc64", "vis2", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"niagara4", "sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
 };
