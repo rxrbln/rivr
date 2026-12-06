@@ -325,7 +325,7 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_SHIFT;
     break;
   case MULT:
-  case MULTU: s.cls = w64 ? OC_MUL64 : OC_MUL; break;
+  case MULTU: s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL; break;
   case DIV:
   case DIVU: s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV; break;
   case LB:

@@ -180,19 +180,32 @@ struct Sel : ISel {
       put(mov(dst, reg(a), a->ty == IT_F32));
   }
 
-  // HI and LO of the block's last multiply or divide hold op of a, b (lo:
-  // the low product, mult's and multu's alike) unless something since
-  // changed a or b or called: a quotient and remainder share one div
-  // x's register sign extended from 32 bits
+  // a word product of the low 32 bits: mult, for the low half only
+  bool mul32(Inst* i) const { return w64 && i->op == ::Op::Mul && i->lowBits && i->lowBits <= 32; }
+  // x's register holds a sign extended 32-bit value: narrow loads and
+  // extensions, values below 2^31 and the results of the 32-bit forms
+  bool isSext32(Inst* x) const {
+    if (cI(x))
+      return cv(x) == (i32)cv(x);
+    if ((x->op == ::Op::Load || x->op == ::Op::Arg) && x->size && x->size * 8u <= (x->sign ? 32u : 31u))
+      return true;
+    if ((x->op == ::Op::SExt && x->imm <= 32) || (x->zeroAbove && x->zeroAbove <= 31) || mul32(x))
+      return true;
+    bool uns = x->op == ::Op::DivU || x->op == ::Op::RemU;
+    bool div = x->op == ::Op::DivS || x->op == ::Op::RemS || (uns && x->lowBits && x->lowBits <= 32);
+    return w64 && div && x->imm == 32;
+  }
   u32 sext32(Inst* x) {
     u32 r = reg(x);
-    bool load = (x->op == ::Op::Load || x->op == ::Op::Arg) && x->size && x->size * 8u <= (x->sign ? 32u : 31u);
-    if ((x->op == ::Op::SExt && x->imm <= 32) || load)
+    if (isSext32(x))
       return r;
     u32 t = newV();
     put(mI(SLL32, t, r, 0));
     return t;
   }
+  // HI and LO of the block's last multiply or divide hold op of a, b (lo:
+  // the low product, mult's and multu's alike) unless something since
+  // changed a or b or called: a quotient and remainder share one div
   bool hiloOf(u16 op, u32 a, u32 b, bool lo, bool w) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       const MInst& m = cb->insts[k];
@@ -849,9 +862,10 @@ struct Sel : ISel {
                                        : i->op == ::Op::DivS || i->op == ::Op::RemS ? DIV
                                                                                     : DIVU;
       bool hi = i->op == ::Op::MulHU || i->op == ::Op::RemS || i->op == ::Op::RemU;
-      // n64 divides of the low 32 bits (aux 1): of sign extended operands,
-      // with sign extended results
-      bool w = w64 && i->op != ::Op::Mul && i->op != ::Op::MulHU && i->imm == 32;
+      // n64 divides of the low 32 bits and products read in the low 32
+      // bits only (aux 1): of sign extended operands (MIPS64 leaves mult of
+      // others unpredictable), with sign extended results
+      bool w = mul32(i) || (w64 && i->op != ::Op::Mul && i->op != ::Op::MulHU && i->imm == 32);
       u32 ra = w ? sext32(a) : reg(a), rb = w ? sext32(b) : reg(b);
       if (!hiloOf(op, ra, rb, !hi, w)) {
         MInst m;

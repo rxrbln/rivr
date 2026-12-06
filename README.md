@@ -3036,7 +3036,17 @@ MIPS backend:
   redefinition of an operand in between) only adds the `mfhi` or `mflo`,
   so a quotient and remainder share one `div`, and a 64-bit product on
   o32 takes its low word from the `multu` of its high word (`mult` and
-  `multu` have the same low product). Without `--cpu` the two stay
+  `multu` have the same low product). On n64 a product whose users read
+  only its low 32 bits (`lowBits`) is the 32-bit `mult`, as GCC's for
+  `int` (R12000: a repeat of about 4.6 cycles against `dmult`'s 7.6,
+  measured on the SGI O2; R10000 manual 6 against 10 cycles latency, the
+  CPU model's `OC_MUL`): MIPS64 leaves `mult` of operands that are not
+  sign-extended unpredictable, so those get `sll x, x, 0` unless known
+  sign-extended (narrow loads and arguments, `i32` constants, values below
+  2^31 by `zeroAbove`, results of the 32-bit `mult` and `div` forms).
+  `adler32_sums` on the O2 from 35.6 to 57.1 MB/s (gcc -O2 59.3), `blend`
+  10.1 to 13.1 Mpixel/s (13.2), `rgb_ycbcr` 4.8 to 6.5 (6.0); kernel text
+  +200 bytes of `sll`s (`mips`, o32, unchanged). Without `--cpu` the two stay
   adjacent; against the single op before, all MIPS test programs at
   `-O2` are byte-identical with the delay slot filler off and the
   sharing off. With both, 17 of 114 programs on `mips` (`mipsel` 18, n64
