@@ -865,9 +865,13 @@ struct IaEmitter : Emitter {
     x.mbase = (u16)((m.aux & 8) ? m.r[m.nd + m.nu - 1] : base);
     x.moff = (m.aux & 1) ? 0 : disp;
   }
+  // bytes of the loads LD1-LDFF and the stores ST1-STFSP
   static u32 accessSize(u16 op) {
     static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
-    return op >= ST1 ? sz[op - ST1] : sz[op - LD1];
+    u32 k = op >= ST1 ? op - ST1 : op - LD1;
+    if (op < LD1 || k >= countof(sz))
+      fatal("internal: IA-64 access size of op %u", op);
+    return sz[k];
   }
 
   void movi(u32 d, i64 v) {
@@ -2800,8 +2804,9 @@ struct IaEmitter : Emitter {
     u32 size;
   };
   bool smem(const MInst& m, SMem& x) {
+    // lfetch is a hint: it accesses no memory, so it has no memory dependences
     u32 u = swpUnit(m);
-    if (u > 1)
+    if (u > 1 || m.op == LFETCH)
       return false;
     x.store = u == 1;
     x.size = m.op == LDF8 || m.op == STF8 ? 8 : accessSize(m.op);
