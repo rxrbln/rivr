@@ -228,6 +228,7 @@ struct Block {
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
+  bool rem = false;  // a remainder loop's block (vector, unrolled loops): not unrolled
   Vec<Inst*> defs;
   Vec<std::pair<u32, Inst*>> incomplete;
   Inst* term() {
@@ -580,6 +581,7 @@ struct IRModule {
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   bool regStack = false;            // a register stack engine (IA-64): Op::Bsp
   bool balance = false;             // sums as balanced trees (wide in-order issue)
+  u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
@@ -653,6 +655,8 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
 void vectorize(IRModule& m, IRFunc* f);
+// small counted loops of unknown trip counts unrolled with a remainder loop (comp/unroll.cc)
+bool unrollRuntime(IRModule& m, IRFunc* f);
 // a loop unrolled by hand at header loop (comp/reroll.cc): its rolled copy at
 // head, entered from guard where it runs the same steps; unreroll removes it
 struct Rerolled {

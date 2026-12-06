@@ -602,7 +602,8 @@ Working end to end on all targets:
 - `-Os` (also `-Oz`, a first version): `-O2` without what copies code for
   speed. Callees are inlined up to a cost of 10 (about a call, like
   LLVM's `-Os` threshold at a fifth of `-O2`'s) or when called once; no
-  vectorization, loop rotation, scalar promotion or DFA path copies;
+  vectorization, loop rotation, scalar promotion, runtime unrolling or
+  DFA path copies;
   complete unrolling only where the copies' operations of unknown value
   (what does not evaluate to constants) are no more than the loop's own,
   branches included; no
@@ -998,6 +999,31 @@ Working end to end on all targets:
   the CoreMark score within the host's noise; `add` to memory was one
   instruction there, and the CPU forwards it). `tests/loopversion.rv`,
   `tests/opt/loopversion.rv`.
+- Runtime unrolling (`-O2`, after scalar promotion, `comp/unroll.cc`;
+  Davidson and Jinturkar, "Aggressive loop unrolling in a retargetable
+  optimizing compiler", CC 1996; LLVM's UnrollRuntimeLoopRemainder with
+  its epilog remainder): an innermost loop of unknown trip count without
+  calls or vector operations, of at most 16 operations, one latch and one
+  exit at its test `i + s < n` (`s` a power of two), runs by four copies
+  (two where the copies exceed 64 operations; `--unroll N`, 0 none) while
+  whole steps remain, then in a remainder loop. The trip count
+  `((n - i0 - 1) >> log2 s) + 1` shifted by log2 of the factor counts
+  the unrolled loop with its own counter, so count register targets make
+  it a `bdnz`/`ar.lc` loop; without a guard `i0 < n` dominating the loop
+  the count is masked by it. The remainder is entered through a test of
+  its own and a preheader with that guard, so it is a counted loop as
+  well. Values used after the loop pass through phis of an exit block;
+  constants of the body move before the loop (shared by the copies, a
+  vector length stays a constant). Vector loops' scalar remainders are
+  left alone. Zen 5, scalar builds, `--unroll 0` to 4: UTF-8 count 3547
+  to 4558 MB/s, lead 4898 to 6489, latin1 5650 to 10260, Adler-32 bytes
+  5498 to 5662, sums 3382 to 3712, image adds 3838 to 4451, thresh 4854
+  to 5589, LINPACK 100 8763 to 9792, 500 9222 to 9945, SciMark sparse
+  7102 to 7609, CoreMark unchanged. Cell (`--cpu cell`): UTF-8 count 184
+  to 222, latin1 271 to 326, Adler-32 bytes 235 to 375, SciMark LU 264 to
+  315, composite 214 to 221; CoreMark 3722 to 3498 (-6%), sparse 239 to
+  222 and adds 152 to 146 lose (short inner loops: the trip count, the
+  remainder entry and the second loop on every entry).
 - Redundant loads (`-O1`, in the fixpoint and after vectorizing): a load
   of the same address, size and lanes as one available on every path to
   it is that load. The available loads and stores are a forward dataflow
@@ -5509,7 +5535,7 @@ size (lines of C++, estimates from the code they would extend):
 | F6, F7 | integer `abs`/`min`/`max` as IR ops (`pabs`, `pminsw`, `vpabsw`; scalar `neg`+`cmovns`) and single-flag conditions (`S`/`NS`, `B`/`AE` for non-negative ranges) | 120-190 | sobel native 1.65x, scalar 1.27x |
 | F24 | vector spill slots and the real register budget (14 xmm, 16 ymm), splats and zeros hoisted | 40-80 | SSE2 planar-y +47%, sobel vectorized (AVX2 7.8x), blur |
 | F32 | narrowing by `packuswb`/`vpackuswb` where the range allows | 20-40 | SSE2 blur -8%, AVX2 planar-y -29%, blur -13% (cycles) |
-| F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
+| F4 | runtime unrolling with a remainder loop for scalar loops (Davidson, Jinturkar 1995) (fixed: `comp/unroll.cc`, by 4 from `-O2`; latin1 1.82x, lead 1.32x, count 1.29x, Adler-32 sums 1.10x, thresh 1.15x, adds 1.16x) | 100-150 | latin1 1.76x, lead 1.37x, count 1.29x, Adler-32 sums 1.27x, thresh 1.34x, adds 1.28x |
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
 | F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
 | F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |

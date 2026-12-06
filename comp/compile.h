@@ -22,6 +22,7 @@ struct CompileOptions {
   Vec<const char*> importDirs;    // -I: where imports are looked for after the importer's directory
   const CpuModel* cpu = nullptr;  // --cpu: the list scheduler's model
   bool schedStats = false;        // print the model's cycle estimates of each function
+  i32 unroll = -1;                // --unroll: runtime unrolling factor, -1: 4
 };
 
 // source files to machine code and read-only data in o, which refers to M

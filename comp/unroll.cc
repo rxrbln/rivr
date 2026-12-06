@@ -1,0 +1,485 @@
+// rivr - runtime unrolling of small loops with a remainder loop
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// A rotated loop counted by a constant step s (a power of two) up to an
+// invariant bound n,
+//   do { body(i); i += s } while (i < n)
+// of a trip count unknown at compile time runs K copies of its body per
+// test while K iterations remain, then the original loop for the rest
+// (Davidson and Jinturkar, CC 1996; LLVM's UnrollRuntimeLoopRemainder, the
+// epilog form), counted by m = tc >> log2 K, tc = ((n - i0 - 1) >> log2 s) + 1:
+//   if (m) { u = 0; do { body(i); ...; body(i + (K - 1) s); i += K s } while (++u < m) }
+//   if (i < n) do { body(i); i += s } while (i < n)
+// A loop of several blocks (no inner loops, one exit at its test) is copied
+// whole; values used after it leave through phis of a dedicated exit (LCSSA).
+#include "fold.h"
+
+namespace {
+
+struct Unroller {
+  IRModule& M;
+  IRFunc* f;
+  Vec<Block*> rpo;
+  Vec<i32> order, idom;
+  // header, latch, preheader, exit; the loop's blocks in reverse postorder
+  Block *H = nullptr, *L = nullptr, *P = nullptr, *X = nullptr;
+  Vec<Block*> body;
+  Vec<u8> in;
+  Inst *iv = nullptr, *inc = nullptr, *n = nullptr, *cmp = nullptr;
+  u32 pk = 0, lk = 0, ops = 0;
+  bool cont = true;  // the latch continues on a true condition
+  bool grd = false;  // i0 < n on entry
+  i64 step = 0;
+  Op lt = Op::LtS;
+  Loc loc;
+
+  Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+
+  bool dom(Block* a, Block* b) {
+    for (i32 x = (i32)b->id; x >= 0; x = idom[(u32)x]) {
+      if (x == (i32)a->id)
+        return true;
+      if (!x)
+        break;
+    }
+    return false;
+  }
+  bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
+
+  // the loop of header h and its counter: one preheader, one latch whose
+  // test is the only exit, no inner loops, nothing a copy cannot repeat
+  bool analyze(Block* h) {
+    H = h;
+    L = P = nullptr;
+    if (h->rem || order[h->id] < 0 || h == f->blocks[0])
+      return false;
+    for (u32 k = 0; k < H->preds.n; k++) {
+      Block* p = H->preds[k];
+      if (order[p->id] >= 0 && dom(H, p)) {
+        if (L)
+          return false;
+        L = p;
+        lk = k;
+      } else {
+        if (P)
+          return false;
+        P = p;
+        pk = k;
+      }
+    }
+    Inst* pt = P ? P->term() : nullptr;
+    if (!L || !pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
+      return false;
+    in.resize(f->blocks.n);
+    in.fill(0);
+    in[H->id] = in[L->id] = 1;
+    Vec<Block*> work;
+    if (L != H)
+      work.push(L);
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* p : b->preds)
+        if (!in[p->id]) {
+          in[p->id] = 1;
+          work.push(p);
+        }
+    }
+    body.clear();
+    for (Block* b : rpo)
+      if (in[b->id])
+        body.push(b);
+    ops = 0;
+    for (Block* b : body) {
+      if (b->rem)
+        return false;
+      for (Block* s : b->succs)
+        if (in[s->id] ? (s == H ? b != L : order[s->id] <= order[b->id]) : b != L)
+          return false;
+      for (Block* p : b->preds)
+        if (b != H && !in[p->id])
+          return false;
+      for (Inst* x : b->insts) {
+        if (x->dead)
+          continue;
+        switch (x->op) {
+        case Op::Call:
+        case Op::CallInd:
+        case Op::CallRes:
+        case Op::Syscall:
+        case Op::Switch:
+        case Op::JumpTable:
+        case Op::CountSet:
+        case Op::CountBr:
+        case Op::Ret:
+        case Op::Sp:
+        case Op::Pc:
+        case Op::Bsp:
+        case Op::BuildError: return false;
+        default: break;
+        }
+        if (isVecTy(x->ty) || (x->op >= Op::VLen && x->op <= Op::VRealign) || x->op == Op::VField)
+          return false;
+        ops += x->op != Op::Phi && x->op != Op::DbgValue && x->op != Op::Const;
+      }
+    }
+    // the counter: i += s, continuing while i < n
+    Inst* t = L->term();
+    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+      return false;
+    cont = t->tgt[0] == H;
+    X = t->tgt[cont ? 1 : 0];
+    cmp = t->args[0];
+    if (cmp->imm || cmp->args.n != 2)
+      return false;
+    if (cont && (cmp->op == Op::LtS || cmp->op == Op::LtU)) {
+      inc = cmp->args[0];
+      n = cmp->args[1];
+      lt = cmp->op;
+    } else if (!cont && (cmp->op == Op::LeS || cmp->op == Op::LeU)) {
+      inc = cmp->args[1];
+      n = cmp->args[0];
+      lt = cmp->op == Op::LeS ? Op::LtS : Op::LtU;
+    } else
+      return false;
+    if (inLoop(n) || n->ty != IT_W || inc->op != Op::Add || inc->ty != IT_W || inc->args[1]->op != Op::Const)
+      return false;
+    iv = inc->args[0];
+    step = inc->args[1]->imm;
+    return iv->op == Op::Phi && iv->bb == H && iv->args[lk] == inc && step > 0 && step <= 0xffff && !(step & (step - 1));
+  }
+
+  static bool same(Inst* a, Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && a->imm == b->imm); }
+  // i0 < n holds on entry: a branch on it into H or a dominator of P
+  bool guarded(Inst* i0) {
+    for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)idom[d->id]]) {
+      Inst* t = d->term();
+      if (c != H && c->preds.n != 1)
+        t = nullptr;
+      Inst* q = t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] ? t->args[0] : nullptr;
+      if (!q || q->imm || q->args.n != 2) {
+        if (!d->id)
+          return false;
+        continue;
+      }
+      bool lt0 = q->op == lt && same(q->args[0], i0) && same(q->args[1], n);
+      bool le1 = q->op == (lt == Op::LtS ? Op::LeS : Op::LeU) && same(q->args[0], n) && same(q->args[1], i0);
+      if ((lt0 && t->tgt[0] == c) || (le1 && t->tgt[1] == c))
+        return true;
+      if (!d->id)
+        return false;
+    }
+  }
+
+  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
+    Inst* i = M.A.make<Inst>();
+    i->op = op;
+    i->ty = ty;
+    i->id = f->nextId++;
+    i->bb = b;
+    i->loc = loc;
+    for (Inst* x : {a, c, d})
+      if (x)
+        addArg(i, x);
+    b->insts.push(i);
+    return i;
+  }
+  Inst* k(Block* b, i64 v) {
+    Inst* c = make(b, Op::Const, IT_W);
+    c->imm = canonW(v, M.wordBits);
+    return c;
+  }
+  Inst* clone(Inst* i, Block* b) {
+    Inst* c = make(b, i->op, i->ty);
+    c->size = i->size;
+    c->sign = i->sign;
+    c->vol = i->vol;
+    c->imm = i->imm;
+    c->aux = i->aux;
+    c->loc = i->loc;
+    c->tgt[0] = i->tgt[0];
+    c->tgt[1] = i->tgt[1];
+    return c;
+  }
+  Block* block(u32& at) {
+    Block* b = M.A.make<Block>();
+    b->id = f->blocks.n;
+    b->sealed = b->reachable = true;
+    f->blocks.insert(at++, b);
+    return b;
+  }
+  void edge(Block* a, Block* b) {
+    a->succs.push(b);
+    b->preds.push(a);
+  }
+  void br(Block* a, Block* t) {
+    Inst* x = make(a, Op::Br, IT_VOID);
+    x->tgt[0] = t;
+    edge(a, t);
+  }
+  void condbr(Block* a, Inst* c, Block* t, Block* e) {
+    Inst* x = make(a, Op::CondBr, IT_VOID, c);
+    x->tgt[0] = t;
+    x->tgt[1] = e;
+    edge(a, t);
+    edge(a, e);
+  }
+  static void replace(Vec<Block*>& v, Block* from, Block* to) {
+    for (Block*& b : v)
+      if (b == from) {
+        b = to;
+        return;
+      }
+  }
+
+  // the unrolled loop's steps: the trip count ceil((n - i0) / s) over K
+  // (0 unless i0 < n), without overflow for every n - i0
+  Inst* steps(Block* b, u32 K) {
+    Inst *i0 = iv->args[pk], *d = make(b, Op::Sub, IT_W, n, i0);
+    if (step > 1) {
+      Inst* q = make(b, Op::ShrL, IT_W, make(b, Op::Sub, IT_W, d, k(b, 1)), k(b, log2u((u64)step)));
+      d = make(b, Op::Add, IT_W, q, k(b, 1));
+    }
+    Inst* m = make(b, Op::ShrL, IT_W, d, k(b, log2u(K)));
+    if (!grd)
+      m = make(b, Op::And, IT_W, m, make(b, Op::Neg, IT_W, make(b, lt, IT_W, i0, n)));
+    return m;
+  }
+
+  void transform(u32 K) {
+    loc = L->term()->loc;
+    grd = guarded(iv->args[pk]);
+    // constants move to P: shared by the copies, no exit phis (operands
+    // such as a vector length stay constants)
+    for (Block* b : body)
+      for (u32 k = 0; k < b->insts.n;) {
+        Inst* c = b->insts[k];
+        if (c->dead || c->op != Op::Const) {
+          k++;
+          continue;
+        }
+        b->insts.erase(k);
+        c->bb = P;
+        P->insts.insert(P->insts.n - 1, c);
+      }
+    u32 at = 0;
+    while (f->blocks[at] != L)
+      at++;
+    at++;
+    // the exit X gets a block of its own, with phis of the loop's values used after it
+    Block* XE = block(at);
+    Inst* lt0 = L->term();
+    lt0->tgt[cont ? 1 : 0] = XE;
+    replace(L->succs, X, XE);
+    replace(X->preds, L, XE);
+    XE->preds.push(L);
+    {
+      Inst* j = make(XE, Op::Br, IT_VOID);
+      j->tgt[0] = X;
+      XE->succs.push(X);
+    }
+    Vec<Inst*> outs, xphis, users;
+    for (Block* b : body)
+      for (Inst* v : b->insts) {
+        if (v->dead || v == b->term())
+          continue;
+        users.clear();
+        for (Inst* u : v->users)
+          if (!inLoop(u)) {
+            bool seen = false;
+            for (Inst* w : users)
+              seen |= w == u;
+            if (!seen)
+              users.push(u);
+          }
+        if (!users.n)
+          continue;
+        Inst* p = make(XE, Op::Phi, v->ty);
+        XE->insts.pop();
+        XE->insts.insert(0, p);
+        addArg(p, v);
+        for (Inst* u : users) {
+          for (Inst*& a : u->args)
+            if (a == v) {
+              a = p;
+              p->users.push(u);
+            }
+          for (u32 q = v->users.n; q-- > 0;)
+            if (v->users[q] == u)
+              v->users.erase(q);
+        }
+        outs.push(v);
+        xphis.push(p);
+      }
+
+    // the entry test, K copies of the loop counted by u up to m, the test
+    // for a remainder and its preheader RJ joining both ways into the loop
+    at = 0;
+    while (f->blocks[at] != H)
+      at++;
+    Block* PE = block(at);
+    Inst *m = steps(PE, K), *zero = k(PE, 0);
+    Inst* enter = make(PE, Op::LtU, IT_W, zero, m);
+    Inst* pt = P->term();
+    for (u32 q = 0; q < 2; q++)
+      if (pt->tgt[q] == H)
+        pt->tgt[q] = PE;
+    replace(P->succs, H, PE);
+    PE->preds.push(P);
+
+    Vec<Inst*> map, hv, phis0;
+    Vec<Block*> cb;
+    Vec<u32> idx;
+    idx.resize(f->blocks.n);
+    for (u32 q = 0; q < body.n; q++)
+      idx[body[q]->id] = q;
+    auto mapped = [&](Inst* a) { return inLoop(a) && a->id < map.n && map[a->id] ? map[a->id] : a; };
+    Block *H0 = nullptr, *prevL = nullptr;
+    Inst* u = nullptr;
+    for (u32 j = 0; j < K; j++) {
+      hv.clear();
+      for (Inst* x : H->insts)
+        if (!x->dead && x->op == Op::Phi)
+          hv.push(j ? mapped(x->args[lk]) : nullptr);
+      cb.clear();
+      for (u32 q = 0; q < body.n; q++)
+        cb.push(block(at));
+      H0 = j ? H0 : cb[0];
+      u32 q = 0;
+      for (Inst* x : H->insts) {
+        if (x->dead || x->op != Op::Phi)
+          continue;
+        map.resize(f->nextId + 1);
+        if (!j)
+          phis0.push(make(H0, Op::Phi, x->ty));
+        map[x->id] = j ? hv[q] : phis0[q];
+        q++;
+      }
+      if (!j)
+        u = make(H0, Op::Phi, IT_W);
+      for (u32 b = 0; b < body.n; b++)
+        for (Inst* x : body[b]->insts) {
+          if (x->dead || (body[b] == H && x->op == Op::Phi) || x == lt0)
+            continue;
+          Inst* c = clone(x, cb[b]);
+          map.resize(f->nextId);
+          map[x->id] = c;
+        }
+      for (u32 b = 0; b < body.n; b++) {
+        Block* o = body[b];
+        for (Inst* x : o->insts) {
+          if (x->dead || (o == H && x->op == Op::Phi) || x == lt0)
+            continue;
+          Inst* c = map[x->id];
+          for (Inst* a : x->args)
+            addArg(c, mapped(a));
+          for (u32 t = 0; t < 2; t++)
+            if (c->tgt[t])
+              c->tgt[t] = cb[idx[c->tgt[t]->id]];
+        }
+        if (o != H)
+          for (Block* p : o->preds)
+            cb[b]->preds.push(cb[idx[p->id]]);
+        if (o != L)
+          for (Block* s : o->succs)
+            cb[b]->succs.push(cb[idx[s->id]]);
+      }
+      if (prevL)
+        br(prevL, cb[0]);
+      prevL = cb[idx[L->id]];
+    }
+    // guarded loops enter the remainder after a test of its own (from both
+    // ways), which counted loops take as their guard
+    Block *R = block(at), *RJ = block(at), *RH = grd ? block(at) : nullptr;
+    Inst* u1 = make(prevL, Op::Add, IT_W, u, k(prevL, 1));
+    condbr(prevL, make(prevL, Op::LtU, IT_W, u1, m), H0, R);
+    condbr(PE, enter, H0, RJ);
+    if (grd)
+      br(R, RJ);
+    else if (cont)
+      condbr(R, mapped(cmp), RJ, XE);
+    else
+      condbr(R, mapped(cmp), XE, RJ);
+    for (Block* p : H0->preds)
+      addArg(u, p == PE ? zero : u1);
+    // a loop value after the loop from PE (only where i0 < n fails: never)
+    Vec<Inst*> none;
+    for (Inst* v : outs) {
+      Inst* z = v->bb == H && v->op == Op::Phi ? v->args[pk] : make(PE, Op::Const, v->ty);
+      if (z->bb == PE) {
+        PE->insts.pop();
+        PE->insts.insert(PE->insts.n - 1, z);
+      }
+      none.push(z);
+    }
+    u32 q = 0;
+    Inst* ri = nullptr;
+    for (Inst* x : H->insts) {
+      if (x->dead || x->op != Op::Phi)
+        continue;
+      Inst *init = x->args[pk], *fin = mapped(x->args[lk]), *r = make(RJ, Op::Phi, x->ty);
+      for (Block* p : H0->preds)
+        addArg(phis0[q], p == PE ? init : fin);
+      for (Block* p : RJ->preds)
+        addArg(r, p == PE ? init : fin);
+      removeUser(init, x);
+      x->args[pk] = r;
+      r->users.push(x);
+      ri = x == iv ? r : ri;
+      q++;
+    }
+    for (u32 j = 0; j < outs.n; j++) {
+      Inst* v = mapped(outs[j]);
+      if (grd) {
+        Inst* r = make(RJ, Op::Phi, v->ty);
+        for (Block* p : RJ->preds)
+          addArg(r, p == PE ? none[j] : v);
+        v = r;
+      }
+      outs[j] = v;
+    }
+    Block* RL = RJ;
+    if (grd) {
+      condbr(RJ, make(RJ, lt, IT_W, ri, n), RH, XE);
+      RL = RH;
+    }
+    br(RL, H);
+    H->preds.pop();
+    H->preds[pk] = RL;
+    for (u32 j = 0; j < outs.n; j++)
+      addArg(xphis[j], outs[j]);
+    for (Block* b : body)
+      b->rem = true;
+  }
+};
+
+}  // namespace
+
+// loops of at most UNROLL_BODY operations, by the factor halved while the
+// copies exceed UNROLL_OPS operations
+const u32 UNROLL_BODY = 16, UNROLL_OPS = 64;
+
+bool unrollRuntime(IRModule& m, IRFunc* f) {
+  if (m.unroll < 2 || m.size || m.level < 2)
+    return false;
+  Vec<Block*> heads;
+  for (Block* b : f->blocks)
+    heads.push(b);
+  bool any = false, stale = true;
+  Unroller u(m, f);
+  for (Block* h : heads) {
+    if (stale) {
+      dominatorTree(f, u.rpo, u.order, u.idom);
+      stale = false;
+    }
+    if (!h->reachable || !u.analyze(h) || u.ops > UNROLL_BODY)
+      continue;
+    u32 K = m.unroll;
+    while (K > 2 && K * u.ops > UNROLL_OPS)
+      K /= 2;
+    u.transform(K);
+    any = stale = true;
+  }
+  return any;
+}

@@ -7522,6 +7522,10 @@ struct Opt {
         irCleanup(f);
         fixpoint();
       }
+      if (unrollRuntime(M, f)) {
+        irCleanup(f);
+        fixpoint();
+      }
     }
     strengthReduce();
     irCleanup(f);

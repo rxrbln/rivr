@@ -1,0 +1,87 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// runtime unrolling with a remainder loop: trip counts around the factor,
+// empty and negative ranges, unsigned bounds, steps of 2 and 4, values
+// used after the loop, bodies of several blocks, loops entered without a
+// guard (at least one iteration) and bounds at the top of the range
+// flags: --unroll 4
+// modes: soft cpu obj
+
+// sums of the counters relative to a, the same in every word size
+fn isize sum(isize a, isize n) {
+    isize s = 0;
+    for (isize i = a; i < n; i += 1)
+        s = s * 3 + (i - a);
+    s
+}
+
+fn usize sumu(usize a, usize n) {
+    usize s = 0;
+    for (usize i = a; i < n; i += 1)
+        s = s * 7 + (i - a);
+    s
+}
+
+fn i64 stepped(i64 a, i64 n, *i64 last) {
+    i64 s = 0;
+    i64 i;
+    for (i = a; i < n; i += 4)
+        s += i;
+    *last = i;
+    s
+}
+
+fn i64 odd(*u8 p, isize n) {
+    i64 c = 0;
+    for (isize i = 0; i < n; i += 2) {
+        if ((p[i] & 1) != 0)
+            c += p[i] as i64;
+        else
+            c -= 1;
+    }
+    c
+}
+
+fn copy(*u8 out, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (p[i] & 0xc0) ^ 0x80;
+}
+
+// the test after the step, no guard: one iteration at least
+fn isize once(isize a, isize n) {
+    isize k = 0;
+    isize i = a;
+    while true {
+        k += i - a + 1;
+        i += 1;
+        if (!(i < n))
+            break;
+    }
+    k
+}
+
+fn main() {
+    usize top = 0;
+    top -= 1;
+    isize max = (top >> 1) as isize;
+    for (isize n = 0; n < 10; n += 1)
+        printf("%d ", sum(0, n));
+    printf("\n%d %d %d\n", sum(-7, 6), sum(5, 2), sum(max - 9, max));
+    printf("%d %d %d\n", sumu(0, 9), sumu(3, 2), sumu(top - 6, top));
+    i64 last = 0;
+    for (i64 n = 0; n < 20; n += 3) {
+        i64 s = stepped(1, n, &last);
+        printf("%d/%d ", s, last);
+    }
+    [37]u8 b;
+    [37]u8 o;
+    for (isize i = 0; i < 37; i += 1)
+        b[i] = (i * 37 + 11) as u8;
+    printf("\n%d %d %d\n", odd(&b[0], 37), odd(&b[0], 3), odd(&b[0], 0));
+    copy(&o[0], &b[0], 37);
+    i64 h = 0;
+    for (isize i = 0; i < 37; i += 1)
+        h = h * 31 + o[i] as i64;
+    printf("%d\n", h);
+    printf("%d %d %d %d\n", once(3, 1), once(0, 9), once(max - 1, max), once(-3, 4));
+}

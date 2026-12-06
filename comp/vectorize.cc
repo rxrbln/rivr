@@ -2672,6 +2672,9 @@ struct Vectorizer {
     // the scalar remainder continues from the vector loops' index and
     // reductions; past the loop, a reduction's users take it from both ways
     if (after == H) {
+      H->rem = true;
+      for (Block* b : R)
+        b->rem = true;
       addArg(iv, i);
       for (u32 j = 0; j < reds.n; j++)
         addArg(reds[j].phi, result[j]);
