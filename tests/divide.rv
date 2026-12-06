@@ -1,7 +1,7 @@
 // word division and remainder by variables, signed and unsigned, 64 and 32
 // bits: operands of every length and the edge values, each result checked
 // by q * d + r == n with |r| < |d|, the remainder's sign and an exact product
-// modes: soft
+// modes: soft cpu
 u64 st = 0x9e37_79b9_7f4a_7c15;
 
 fn u64 rnd() {

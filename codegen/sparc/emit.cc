@@ -228,7 +228,13 @@ bool SPARC::enableExt(std::string_view name) {
   bool isa9 = all || v1 || name == "cbcond" || name == "v8plus";
   if (!v9 && isa9 && !v8plus) {
     v8plus = true;
-    features |= FT_SELECT;
+    features |= FT_SELECT | FT_MULDIV64;
+    // 64-bit values only in %g and %o: Linux keeps their upper halves for
+    // 32-bit tasks (signal32.c), window spills store words (ttable.h)
+    for (u32 r = 0; r < 6; r++)
+      ri.sub[1].set(O0 + r);
+    ri.sub[1].set(G2);
+    ri.sub[1].set(G3);
     elfMachine = 18;    // EM_SPARC32PLUS
     elfFlags |= 0x100;  // EF_SPARC_32PLUS
   }
@@ -451,8 +457,8 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
 }
 
 MInst SPARC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : v9 ? LDX
-                                                : LDUW,
+  MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : isa9() ? LDX
+                                                    : LDUW,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -460,8 +466,8 @@ MInst SPARC::spillLoad(u32 reg, u32 slot) {
 }
 
 MInst SPARC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : v9 ? STX
-                                                : STW,
+  MInst m = mS(ri.cls[reg] == RC_FP ? STDF : isa9() ? STX
+                                                    : STW,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

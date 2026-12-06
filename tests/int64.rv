@@ -1,5 +1,5 @@
 // exercises the 64-bit integer legalization of 32-bit targets
-// modes: soft
+// modes: soft cpu
 fn u64 next(*u64 s) {
     *s = *s * 6364136223846793005 + 1442695040888963407;
     return *s;

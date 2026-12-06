@@ -54,6 +54,53 @@ struct Sel : ISel {
     return isVecTy(i->ty) || isFloatTy(i->ty) ? RC_FP : RC_INT;
   }
 
+  // V8+ (FT_MULDIV64): legalization's 64-bit helper calls by mulx, udivx,
+  // sdivx on doublewords in %g and %o (RegInfo::sub[1]); wideHi: by Call
+  // id, the high word of the result for its CallRes
+  Vec<u32> wideHi;
+  bool wideCall(Inst* i) {
+    if (!(M.features & FT_MULDIV64) || i->op != ::Op::Call)
+      return false;
+    std::string_view n = S(M.funcs[(u32)i->imm]->name);
+    bool mul = n == "__muldi3", sg = n == "__divdi3" || n == "__moddi3", rem = n == "__umoddi3" || n == "__moddi3";
+    if (!mul && !sg && !rem && n != "__udivdi3")
+      return false;
+    u32 x = dword(i->args[0], i->args[1]), y = dword(i->args[2], i->args[3]), r = wideV();
+    put(mR(mul ? MULX : sg ? SDIVX
+                           : UDIVX,
+           r, x, y));
+    // the remainder x - (x / y) * y
+    if (rem) {
+      u32 p = wideV(), d = wideV();
+      put(mR(MULX, p, r, y));
+      put(mR(SUB, d, x, p));
+      r = d;
+    }
+    u32 hi = newV();
+    put(mI(P_MV, v(i), r, 0));
+    put(mI(SRLX, hi, r, 32));
+    while (wideHi.n <= i->id)
+      wideHi.push(0u);
+    wideHi[i->id] = hi;
+    return true;
+  }
+  u32 wideV() {
+    u32 r = newV();
+    mf.restrict(r, 1);
+    return r;
+  }
+  // the doubleword hi:lo
+  u32 dword(Inst* lo, Inst* hi) {
+    u32 l = wideV();
+    put(mI(SRL, l, reg(lo), 0));
+    if (isC(hi) && !hi->imm)
+      return l;
+    u32 t = wideV(), d = wideV();
+    put(mI(SLLX, t, reg(hi), 32));
+    put(mR(OR, d, t, l));
+    return d;
+  }
+
   // moves between the register files go through memory
   i32 cvtSlot = -1;
   u32 slot() {
@@ -422,6 +469,8 @@ struct Sel : ISel {
   }
 
   void call(Inst* i) {
+    if (wideCall(i))
+      return;
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     // a value per location: V8 helper calls after the lowering pass floats
@@ -1150,6 +1199,10 @@ struct Sel : ISel {
       put(mov(v(i), G0, IT_W));
       break;
     case ::Op::CallRes: {
+      if (i->args[0]->id < wideHi.n && wideHi[i->args[0]->id]) {
+        put(mI(P_MV, v(i), wideHi[i->args[0]->id], 0));
+        break;
+      }
       const ArgLoc& r = callSig(i->args[0]).rets[(u32)i->imm];
       put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));
       break;

@@ -260,7 +260,8 @@ struct SPARC : Target {
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};
-  u32 spillSize(u8 cls) override { return cls == RC_INT && !v9 ? 4 : 8; }
+  // V8+: whole registers, the 64-bit values of %g and %o (mulx, udivx)
+  u32 spillSize(u8 cls) override { return cls == RC_INT && !isa9() ? 4 : 8; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

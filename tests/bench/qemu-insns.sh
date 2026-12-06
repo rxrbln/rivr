@@ -5,7 +5,8 @@
 # clocks. TARGET as for --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
 # adds options (-mieee, --cpu +EXT ...), NOFLAGS (a sed pattern) drops some
 # of a test's own (-ffp-contract=off, to measure contraction), QEMU_SPARC64
-# another qemu-sparc64 with its plugin header in QEMU_INC.
+# another qemu-sparc64 with its plugin header in QEMU_INC, QEMU any other
+# qemu (qemu-sparc32plus for 32-bit SPARC V8+).
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 T=${1:?usage: qemu-insns.sh TARGET}
@@ -20,6 +21,7 @@ sparc64) Q=${QEMU_SPARC64:-qemu-sparc64} ;; hppa) Q=qemu-hppa ;;
 ia64) Q=${QEMU_IA64:-objs/qemu-ia64/build/qemu-ia64} ;;
 *) echo "qemu-insns.sh: no qemu for $T" >&2; exit 1 ;;
 esac
+[ -n "$QEMU" ] && Q=$QEMU
 D=build/bench/insns-$T
 mkdir -p $D
 ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config --cflags glib-2.0) ${QEMU_INC:+-I"$QEMU_INC"} \

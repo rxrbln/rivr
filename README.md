@@ -3437,9 +3437,33 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   stack slot word by word). The registers keep 32-bit values: Linux
   preserves the upper halves only of `%g` and `%o` (`signal32.c`'s
   `siginfo_extra_v8plus_t`; the 32-bit window spill handlers, `ttable.h`
-  `SPILL_2_GENERIC`, store `%l` and `%i` by `stwa`), so V9's 64-bit
-  forms (`umulxhi`, `ldx` of integers, 64-bit products) are not used on
-  them yet; multiply-high stays `umul` and `rd %y`. qemu runs V8+ as
+  `SPILL_2_GENERIC`, store `%l` and `%i` by `stwa`), so a value of 64
+  bits lives only in `%g2`, `%g3` and `%o0`-`%o5` (`RegInfo::sub[1]`, the
+  vregs `MFunc::restrict`s; GCC's `h` constraint, `I64_REGS`, of
+  `muldi3_v8plus`), and V8+ spills whole registers (`stx`, `ldx`).
+  64-bit products, quotients and remainders of variables (`FT_MULDIV64`:
+  legalization keeps its calls of `__muldi3`, `__udivdi3`, `__divdi3`,
+  `__umoddi3`, `__moddi3`, the backend selects them inline, the helpers
+  are not linked for them) are `mulx`, `udivx`, `sdivx` on the
+  doublewords `sllx hi, 32` or `srl lo, 0` (`x - x / y * y` for the
+  remainders), the result's words `srlx r, 32` and the register; products
+  by constants stay word products. On the UltraSPARC IIIi (`--cpu
+  ultrasparc3` against `+v8`, 5.12M iterations of a `u64` quotient plus
+  a remainder): 0.56 s against 14.79 s (the generic helpers' bit loop)
+  for operands of 64 bits, 0.55 s against 0.52 s where both are below
+  2^32 (the helpers' `udiv`; `udivx` takes 72 cycles to `udiv`'s 40,
+  GCC's `ultrasparc3_costs`), products 0.08 s against 0.16 s; so `udivx`
+  for every 64-bit division, without a test for narrow operands. Like
+  V8's word division, a 64-bit division by zero traps (the generic
+  helpers return all ones). Multiply-high stays `umul` and `rd %y`
+  (`umulxhi` and V9's four-product high doubleword are 64-bit ABI only).
+  Executed instructions under qemu, `--cpu +v8plus` against `+v8`:
+  SHA-256 79.0K/89.7K, CoreMark 7.40M/7.72M, LINPACK 11.4M/14.0M,
+  SciMark 12.5M/15.9M, image 0.97M/1.22M, UTF-8 1.02M/1.05M, Adler-32
+  1.46M/1.49M, vector 0.83M/3.94M and mul32 3.5K/54.9K (their 64-bit
+  products), Dhrystone the same, Richards 50.1M/49.3M (+1.7%); with
+  `ultrasparc3`'s VIS 2 and scheduling image 1.06M, SciMark 12.1M.
+  qemu runs V8+ as
   `qemu-sparc32plus` (the qemu notes below). V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
   32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
@@ -5091,7 +5115,8 @@ Dhrystone and Richards within the run to run variation.
 `REMOTE=user@host make bench` builds rivr's code here for the remote
 machine's target, the C side there (`CC`, default gcc, and tcc where
 installed), and runs both there, on CPU `PIN` when set (`taskset`); `SUITES`
-limits the kernel suites; each host builds in its own `build/bench/remote/HOST`, so
+limits the kernel suites; `TARGET` another target the machine runs (`sparc` on
+an UltraSPARC: C by `$CC -m32`, `EXTS` by default `v8 v8plus vis2`); each host builds in its own `build/bench/remote/HOST`, so
 benches on several machines run at once. `RIVR_ONLY=1` (also for `make bench` here) times
 only rivr's builds of the kernels and Dhrystone, for comparing compiler
 changes when the C rows of an earlier run on the same machine stand. `REMOTE_LOCK=FILE` (a file on that
@@ -5254,7 +5279,9 @@ passed in the next two.
 benchmark tests under qemu user mode for any target (the plugin
 `tests/bench/insns.cc`; `PROFILE=1` adds the counts per function in
 `build/bench/insns-TARGET/`): a measure for comparing builds of one target
-where neither the machine nor a cycle model is at hand.
+where neither the machine nor a cycle model is at hand; `QEMU` names another
+qemu (32-bit SPARC V8+: `qemu-sparc32plus` with `QEMU_CPU` and
+`RIVR_FLAGS="--cpu ultrasparc3"`, its plugin header in `QEMU_INC`).
 
 `tests/bench/i860-time.sh` runs them in one boot of Linux/i860 on MAME,
 each linked at its own address, and prints each one's executed

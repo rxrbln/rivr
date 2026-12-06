@@ -123,6 +123,14 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
       }
 }
 
+// the 64-bit helpers a backend with FT_MULDIV64 selects inline: no call
+static bool inlineHelper(IRModule& M, u32 fn) {
+  if (!(M.features & FT_MULDIV64))
+    return false;
+  std::string_view n = S(M.funcs[fn]->name);
+  return n == "__muldi3" || n == "__udivdi3" || n == "__divdi3" || n == "__umoddi3" || n == "__moddi3";
+}
+
 // a program reaches the functions main calls, an object those its pub
 // functions call, both those whose addresses are in data; helpers: and the
 // builtin ones
@@ -147,7 +155,7 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
     work.pop();
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm]) {
+        if ((i->op == Op::Call || i->op == Op::Func) && !live[i->imm] && !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
           live[i->imm] = 1;
           work.push((u32)i->imm);
         }
@@ -299,7 +307,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   std::string sfx = W == 64 ? "di" : W == 32 ? "si"
                                              : "hi";
   bool softMul = !(features & FT_MUL) && !ownFn("__mul" + sfx + "3");
-  bool softWide = W < 64 && !(features & FT_MUL) && !ownFn("__muldi3");
+  bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !ownFn("__muldi3");
   bool softDiv = !(features & FT_DIV) && !ownFn("__udiv" + sfx + "3");
   if (softMul || softWide || softDiv || W < 32) {
     std::string soft = preludeSoft(W, softMul, softWide, softDiv);

@@ -418,10 +418,14 @@ enum Feature : u32 {
   // products by multiply steps, one per multiplier bit (SPARC V7 mulscc):
   // without FT_MUL, high products and those by constants stay inline
   FT_MULSTEP = 1u << 24,
-  FT_ALL = (1u << 25) - 1,
+  // 64-bit products, quotients and remainders of word pairs: legalization's
+  // calls of __muldi3, __udivdi3, __divdi3, __umoddi3, __moddi3 the backend
+  // selects inline (SPARC V8+ mulx, udivx, sdivx)
+  FT_MULDIV64 = 1u << 25,
+  FT_ALL = (1u << 26) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 25,
+  FT_FDIV = 1u << 26,
 };
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
