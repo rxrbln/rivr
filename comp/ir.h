@@ -648,6 +648,14 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 void legalize(IRModule& m, IRFunc* f);
 // element-wise loops to scalable vector loops (-O1, FT_VEC)
 void vectorize(IRModule& m, IRFunc* f);
+// a loop unrolled by hand at header loop (comp/reroll.cc): its rolled copy at
+// head, entered from guard where it runs the same steps; unreroll removes it
+struct Rerolled {
+  Block *head, *guard, *loop;
+  u32 copies;
+};
+bool reroll(IRModule& m, IRFunc* f, Block* h, Rerolled& out);
+void unreroll(Rerolled& r);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
 // binary16 operations the target lacks: in f32, rounded back (comp/half.cc)

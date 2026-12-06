@@ -1356,6 +1356,30 @@ Working end to end on all targets:
     host: 100-u 2479 to 7533 MFLOPS, scalar 7650). Scalable units also
     count the `VLen` of each step and, for reductions not kept in lanes,
     three per vector (`VRed`, the move to a word, the add).
+  - Loops unrolled by hand (`comp/reroll.cc`, LLVM's LoopReroll; the
+    copies matched operation by operation as the isomorphic packs of
+    Larsen and Amarasinghe, "Exploiting superword level parallelism with
+    multimedia instruction sets", PLDI 2000): `while i < n { body(i);
+    body(i + 1); ... body(i + K - 1); i += K }` of K isomorphic copies
+    gets a rolled copy `while i < n' { body(i); i += 1 }` ahead of it for
+    the vectorizer, and goes again where that copy does not vectorize.
+    A value belongs to the copy of its operands (`i + j`: copy j), the
+    copies' memory accesses stand in copy order, values used by all
+    copies are invariants; a reduction chained through the copies
+    (`s = s + x[i] * y[i] + x[i + 1] * y[i + 1] ...`) keeps its order in
+    the rolled loop, so only its vectorization reassociates (`-O3`,
+    `-fassociative-math`). `n' = i0 + K * ceil((n - i0) / K)` runs the
+    original's whole steps (a last one that runs past `n` included); a
+    guard takes the original where `i0 >= n` or `n'` would wrap. The
+    cost model weighs the vector step against the unrolled one (its loop
+    overhead once per K elements). Re-rolling over SLP packing because
+    the rolled loop gets everything the loop vectorizer has (partial
+    vectors, the alignment peel, overlap checks, interleaving) and SLP of
+    a K-copy body would give vectors of K lanes only. LINPACK's
+    `daxpy_ur`, `dscal_ur` and `ddot_ur` vectorize (x86-64, AArch64,
+    RVV; SciMark's `array2d_copy` by 4 too); bodies whose copies differ,
+    run out of order (the loads of both before the stores) or read each
+    other stay scalar (`tests/opt/reroll.rv`).
   - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
     `w += (m - k) * p[i + k]`): lane j of the vector of elements
     `i..` holds `i + j`, modulo the lane width like every lane value.
@@ -4885,6 +4909,12 @@ rounded every operation as written in these rows:
 | K3, gcc `-O2` scalar | 1324 | 1418 | 1577 | 1725 |
 | K3, rivr V | 1469 | 1070 | 1785 | 1343 |
 | K3, gcc `-O3`, native ISA | 826 | 1760 | 879 | 2244 |
+
+With the unrolled loops re-rolled (above), rivr `-O3` with AVX2 on the
+Ryzen (`kernels.sh linpack`, `PIN=6`): 100-u 8321 to 19760 and 500-u
+9224 to 25772 MFLOPS against gcc `-O3 -march=native`'s 21527 and 27112
+(with `-fassociative-math` 21305 and 26912); AVX-512 8186 to 18331 and
+9261 to 24498, the rolled columns and the scalar build unchanged.
 
 Two fixes came from it (Ryzen scalar 5345 -> 8308 rolled): an `i32`
 counter below an `i32` bound needs no sign extension after `+= 1`

@@ -172,6 +172,7 @@ struct Vectorizer {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
+  u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
   u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
   u32 nov = 0;        // the overlap checks, before the alignment checks
   bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
@@ -1227,7 +1228,7 @@ struct Vectorizer {
     return c;
   }
   bool profitable() {
-    u64 sc = 2, vc = 2, L = (U.bytes ? U.bytes : 16) / S;
+    u64 sc = 2, vc = 2, L = (U.bytes ? U.bytes : 16) / S, K = rolled;
     for (Inst* x : seq) {
       if (dbg(x) || x->op == Op::Const || x->op == Op::Br || (x->op == Op::Phi && x->bb == H) || x == inc || x == cmp ||
           x->op == Op::CondBr)
@@ -1248,7 +1249,8 @@ struct Vectorizer {
       u64 setup = 4 + 6 * (u64)nchecks + nsplats, steps = (u64)t / L;
       return setup + steps * vc + ((u64)t - steps * L) * sc < (u64)t * sc;
     }
-    return vc < L * sc;
+    // a re-rolled loop against the original's step of K copies
+    return vc * K < L * (sc * K - 2 * (K - 1));
   }
 
   // --- transformation ---
@@ -3336,7 +3338,19 @@ void vectorize(IRModule& m, IRFunc* f) {
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
       any = true;
+      continue;
     }
+    // a loop unrolled by hand, rolled up again for the vector loop
+    Rerolled r;
+    if (!reroll(m, f, h, r))
+      continue;
+    any = true;
+    Vectorizer w(m, f);
+    w.rolled = r.copies;
+    if (w.analyze(r.head) && w.feasible() && w.profitable())
+      w.transform();
+    else
+      unreroll(r);
   }
   // search loops on units with lane compares
   bool cmp = false;
