@@ -3660,6 +3660,64 @@ struct Opt {
     }
   }
 
+  // by instruction id the fewest low bits whose sign extension is the value,
+  // from its operands' (LLVM's ComputeNumSignBits) and its known zero bits:
+  // in reverse postorder, operands not yet seen (back edges) unknown, 0
+  void signWidths(Vec<u8>& sw) {
+    u32 W = M.wordBits;
+    sw.resize(f->nextId);
+    sw.fill(0);
+    dominators();
+    auto get = [&](Inst* a) { return a->ty == IT_W && sw[a->id] ? (u32)sw[a->id] : W; };
+    auto max = [](u32 a, u32 b) { return a > b ? a : b; };
+    for (Block* b : rpo)
+      for (Inst* x : b->insts) {
+        if (x->dead || x->ty != IT_W)
+          continue;
+        u32 a = x->args.n ? get(x->args[0]) : W, c = x->args.n > 1 ? get(x->args[1]) : W, n = W;
+        i64 sh = x->args.n > 1 && isC(x->args[1]) && (u64)x->args[1]->imm < W ? x->args[1]->imm : -1;
+        switch (x->op) {
+        case Op::Const: {
+          u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+          n = 1;
+          for (; v; v >>= 1)
+            n++;
+          break;
+        }
+        case Op::SExt: n = a < x->imm ? a : (u32)x->imm; break;
+        case Op::Load:
+        case Op::Arg:
+          if (x->size && x->size * 8u < W)
+            n = x->size * 8u + !x->sign;
+          break;
+        case Op::Add:
+        case Op::Sub: n = max(a, c) + 1; break;
+        case Op::Neg: n = a + 1; break;
+        case Op::Not: n = a; break;
+        case Op::Mul: n = a + c; break;
+        case Op::And:
+        case Op::Or:
+        case Op::Xor: n = max(a, c); break;
+        case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
+        case Op::ShrA:
+          n = sh < 0 ? W : a > sh ? a - (u32)sh
+                                  : 1;
+          break;
+        case Op::Select: n = max(get(x->args[1]), get(x->args[2])); break;
+        case Op::Phi:
+          n = 0;
+          for (Inst* p : x->args)
+            n = max(n, p == x ? 0 : get(p));
+          break;
+        default: break;
+        }
+        u32 u = width(x);
+        if (u < W && u + 1 < n)
+          n = u + 1;
+        sw[x->id] = (u8)(n < W ? n : W);
+      }
+  }
+
   // Narrow values are kept sign or zero extended in registers. An extension
   // whose users only read the bits it keeps is removed, so narrow arithmetic
   // runs at word width and is extended where a full value is needed.
@@ -3729,6 +3787,8 @@ struct Opt {
           }
         }
       }
+    Vec<u8> sw;
+    signWidths(sw);
     for (Block* bb : f->blocks)
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W)
@@ -3737,6 +3797,11 @@ struct Opt {
         u32 wd = width(i);
         i->zeroAbove = wd && wd < M.wordBits ? (u8)wd : 0;
         if ((i->op == Op::SExt || i->op == Op::ZExt) && dem[i->id] <= i->imm)
+          replace(i, i->args[0]);
+        // a value that is the sign extension of its low bits already (of
+        // loads: loadExtends, so narrowLoads keeps their sign)
+        else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && sw[i->args[0]->id] &&
+                 sw[i->args[0]->id] <= i->imm)
           replace(i, i->args[0]);
         // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
         else if (i->op == Op::And && dem[i->id] < M.wordBits)

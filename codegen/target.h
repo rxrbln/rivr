@@ -431,6 +431,7 @@ struct Target : TargetCost {
   u8 mulDigits = 0;                         // IRModule::mulDigits
   u8 mulImm = 0;                            // IRModule::mulImm
   u64 shAdd = 0;                            // IRModule::shAdd
+  u64 shSub = 0;                            // IRModule::shSub
   u8 shAddCls = OC_ALU;                     // the OpClass of shAdd's instructions
   bool balance = false;                     // IRModule::balance
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's

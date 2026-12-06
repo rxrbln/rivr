@@ -554,6 +554,8 @@ struct Sel : ISel {
     case MULQ: m.op = MULL; return true;
     case S4ADDQ: m.op = S4ADDL; return true;
     case S8ADDQ: m.op = S8ADDL; return true;
+    case S4SUBQ: m.op = S4SUBL; return true;
+    case S8SUBQ: m.op = S8SUBL; return true;
     case P_MV: return !last;
     default: return false;
     }
@@ -644,13 +646,23 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
+      // (x << 2 or 3) - y: s4subq, s8subq
+      if (scaled(a)) {
+        rri(a->args[1]->imm == 2 ? S4SUBQ : S8SUBQ, v(i), a->args[0], b, false);
+        break;
+      }
       if (isC(b) && !fitsLit(b->imm) && fits16(-b->imm)) {
         put(mI(LDA, v(i), reg(a), -b->imm));
         break;
       }
       rri(SUBQ, v(i), a, b, false);
       break;
-    case ::Op::Mul: rri(MULQ, v(i), a, b, true); break;
+    // mull (faster than mulq on EV4 and EV5) where its sign extended 32-bit product is exact
+    case ::Op::Mul: {
+      bool l = (i->lowBits && i->lowBits <= 32) || (i->zeroAbove && i->zeroAbove <= 31);
+      rri(l ? MULL : MULQ, v(i), a, b, true);
+      break;
+    }
     case ::Op::MulHU: rri(UMULH, v(i), a, b, true); break;
     case ::Op::And: {
       if (logicNot(BIC, i, a, b) || notLit(BIC, i, a, b))
@@ -676,6 +688,14 @@ struct Sel : ISel {
     case ::Op::ShrA: {
       static const u16 ops[] = {SLL, SRL, SRA};
       u16 op = ops[(int)i->op - (int)::Op::Shl];
+      // x << 1 to 3 as addq, s4addq and s8addq: both integer pipes issue them, shifts only E0
+      i64 sh = isC(b) ? b->imm & 63 : 0;
+      if (i->op == ::Op::Shl && sh >= 1 && sh <= 3) {
+        static const u16 sa[] = {ADDQ, S4ADDQ, S8ADDQ};
+        u32 ra = reg(a);
+        put(mR(sa[sh - 1], v(i), ra, sh == 1 ? ra : ZERO));
+        break;
+      }
       if (isC(b))
         put(mI(op, v(i), reg(a), b->imm & 63));
       else {
@@ -733,6 +753,11 @@ struct Sel : ISel {
       u32 rc;
       if (folded[a->id]) {
         op = cmovOf(zeroTest(a, t));
+        // y tested: d = x and the inverse cmov, so d need not copy y (abs)
+        if (t == y && !(isC(x) && fitsLit(x->imm))) {
+          std::swap(x, y);
+          op = (u16)(CMOVEQ + ((op - CMOVEQ) ^ 1));
+        }
         rc = reg(t);
       } else
         rc = reg(a);

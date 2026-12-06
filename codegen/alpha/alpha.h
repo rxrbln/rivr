@@ -85,7 +85,7 @@ enum Op : u16 {
   FTOIS,
   CTLZ,  // Ra $31 (FTOI: Rb $31, Ra the float)
   // conditional moves: r[0] = Rc, r[1] = Ra (tested), r[2] = Rb or the
-  // literal, Rc again as the last use (two-address)
+  // literal, Rc again as the last use (two-address); inverse pairs adjacent
   CMOVEQ,
   CMOVNE,
   CMOVLT,

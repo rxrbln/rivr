@@ -252,48 +252,48 @@ struct Expander {
       }
     }
   }
-  // a step's instructions: one for an add with a shift that shAdd has
-  static u32 stepOps(u32 sh, i32 s, u64 shAdd) { return s > 0 && (shAdd >> sh & 1) ? 1 : 2; }
+  // a step's instructions: one for an add or subtract with a shift that shAdd or shSub has
+  u32 stepOps(u32 sh, i32 s) { return ((s > 0 ? M.shAdd : M.shSub) >> sh & 1) ? 1 : 2; }
   // the fewest instructions computing x n for an odd n by shifts, adds and
   // subtracts, branch and bound, above bound if none fits (Bernstein,
   // "Multiplication by Integer Constants", Software: Practice and Experience 16(7), 1986)
-  u32 mulCost(u64 n, u32 bound, u64 shAdd) {
+  u32 mulCost(u64 n, u32 bound) {
     if (n == 1)
       return 0;
     u32 best = bound + 1;
     mulSteps(n, [&](u64 m, u32 sh, i32 s, bool) {
-      u32 c = stepOps(sh, s, shAdd);
+      u32 c = stepOps(sh, s);
       if (c < best)
-        c += mulCost(m, best - 1 - c, shAdd);
+        c += mulCost(m, best - 1 - c);
       if (c < best)
         best = c;
     });
     return best;
   }
-  Inst* mulChain(Inst* x, u64 n, u32 cost, u64 shAdd) {
+  Inst* mulChain(Inst* x, u64 n, u32 cost) {
     if (n == 1)
       return x;
     Inst* r = nullptr;
     mulSteps(n, [&](u64 m, u32 sh, i32 s, bool factor) {
-      u32 c = stepOps(sh, s, shAdd);
-      if (r || c > cost || c + mulCost(m, cost - c, shAdd) != cost)
+      u32 c = stepOps(sh, s);
+      if (r || c > cost || c + mulCost(m, cost - c) != cost)
         return;
-      Inst* y = mulChain(x, m, cost - c, shAdd);
+      Inst* y = mulChain(x, m, cost - c);
       r = w(s > 0 ? Op::Add : Op::Sub, w(Op::Shl, y, k(sh)), factor ? y : x);
     });
     return r;
   }
   // a product with a constant by at most budget instructions: the odd
   // part's chain and a shift, or the negated constant's and a negation
-  Inst* mulConst(Inst* x, u64 c, u32 budget, u64 shAdd) {
+  Inst* mulConst(Inst* x, u64 c, u32 budget) {
     u64 neg = (0 - c) & mask(W);
     u32 t = (u32)__builtin_ctzll(c), tn = (u32)__builtin_ctzll(neg);
-    u32 cp = mulCost(c >> t, budget, shAdd) + (t > 0), cn = mulCost(neg >> tn, budget, shAdd) + (tn > 0) + 1;
+    u32 cp = mulCost(c >> t, budget) + (t > 0), cn = mulCost(neg >> tn, budget) + (tn > 0) + 1;
     if (cp > budget && cn > budget)
       return nullptr;
     bool p = cp <= cn;
     u32 sh = p ? t : tn;
-    Inst* r = mulChain(x, (p ? c : neg) >> sh, (p ? cp : cn - 1) - (sh > 0), shAdd);
+    Inst* r = mulChain(x, (p ? c : neg) >> sh, (p ? cp : cn - 1) - (sh > 0));
     r = sh ? w(Op::Shl, r, k(sh)) : r;
     return p ? r : w(Op::Neg, r);
   }
@@ -309,7 +309,7 @@ struct Expander {
                                    : M.mulDigits;
     if (has(FT_MUL) && !d && !M.shAdd)
       return nullptr;
-    return mulConst(x, c, d ? 2 * d - 1 : 2, M.shAdd);
+    return mulConst(x, c, d ? 2 * d - 1 : 2);
   }
 
   // a constant divisor's quotient or remainder by shifts or a

@@ -1005,7 +1005,12 @@ Working end to end on all targets:
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits
-  takes the operand itself, after LLVM's SimplifyDemandedBits),
+  takes the operand itself, after LLVM's SimplifyDemandedBits), a sign
+  extension of a value that already is the sign extension of its low bits
+  (its sign width, after LLVM's ComputeNumSignBits, in reverse postorder:
+  a narrow load's bits, one more for an unsigned one or a value of known
+  zero high bits, sums one more than the wider operand, products the sum,
+  shifts by constants, selects and phis the widest operand),
   a loop header's phi of b-bit extended values, some of them extensions,
   whose users in the loop need only the low b bits is extended at its
   uses after the loop (on the exit edge, split for it), so a narrow loop
@@ -2041,7 +2046,8 @@ Working end to end on all targets:
   `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM `add` with a
   shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and `s8addq`,
   PA-RISC and IA-64 `shladd`), two: an add with a shift in `shAdd`
-  counts one. `x * 5` is one instruction, `x * 10` and `x * 45` two,
+  counts one, as a subtract with one in `shSub` (`(x << k) - y`, Alpha
+  `s4subq` and `s8subq`). `x * 5` is one instruction, `x * 10` and `x * 45` two,
   IA-64's `x * 19595` five `shladd`. Other multiplications
   call `__muldi3`/`__mulsi3`, except with multiply steps (`FT_MULSTEP`,
   SPARC V7): those by constants and by operands of at most 16 known bits
@@ -3113,10 +3119,22 @@ Alpha backend (`codegen/alpha/`):
 - Selection: compares with zero and low-bit tests branch directly (`beq`,
   `blt`, `blbs`, ...), others through `cmpeq`/`cmplt`/`cmpule`; selects are
   `cmovXX` (a compare with zero folded in); `s4addq`/`s8addq` for scaled
-  sums, `bic`/`ornot`/`eqv` for an operand under `~` or a constant whose
+  sums and `s4subq`/`s8subq` for scaled differences, `bic`/`ornot`/`eqv`
+  for an operand under `~` or a constant whose
   complement is a literal, `zapnot` for byte masks and zero extensions; the
   longword forms (`addl`, `subl`, `mull`, `s4addl`) where a 32-bit sign
-  extension follows.
+  extension follows, `mull` also where its sign-extended 32-bit product is
+  exact (users read only the low 32 bits, or the product fits 31). On the
+  21164 the multiplier is not pipelined: `mull` takes 8 cycles and holds it
+  4, `mulq` 12 and 8 (GCC's `ev5.md`), so constant products of up to four
+  signed digits become shift and add chains (`mulDigits` 4, as
+  `CpuModel::mulDigits` gives for those costs; with `s4subq` and `s8subq`,
+  `x * 77` is three instructions, as GCC's `s4subl` chains). Shifts left by
+  1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
+  `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
+  (GCC's `ev5.md`), and E0 also takes the stores and byte operations. A
+  select whose tested value is its false operand (`abs`) moves the other
+  one under the inverse condition, so its result needs no copy.
 - IEEE: as GCC, by default float operations carry no trap qualifiers and
   need no trap shadows (`adds`, `cvttq/c`), and infinities, NaNs and
   subnormal operands trap (SIGFPE). `-mieee` (GCC's option, a target option
@@ -5466,6 +5484,42 @@ counted loops show only their setup):
 | adler32 | 2.038 | 2.038 | 2.038 | 2.039 | 2.039 | 2.038 | 2.024 | 2.024 | -0.7% |
 | vector | 0.629 | 0.629 | 0.629 | 0.627 | 0.627 | 0.627 | 0.618 | 0.618 | -1.8% |
 | mul32 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.171 | 1.131 | 1.131 | -3.4% |
+
+### Alpha
+
+On a Digital AlphaPC 164LX (21164A, EV56 with BWX, 600 MHz, one core,
+Linux 7.2), gcc 16.2 `-O2` (its default `-mcpu=ev56`, rivr's baseline),
+`REMOTE=user@alphapc REMOTE_LOCK=~/.rivr-alpha.lock tests/bench/remote.sh`,
+rivr `-O2` scalar against C `-O2` (master fce4236 and cd10bc4; UTF-8
+ascii 1.32x and Adler-32 bytes 1.19x besides):
+
+| benchmark | rivr `-O2` | gcc `-O2` | vs gcc |
+|---|---:|---:|---:|
+| Dhrystone (DMIPS) | 3167 | 968 | 3.28x |
+| SHA-256 (MB/s) | 9.5 | 10.8 | 0.88x |
+| image rgba-y / planar-y / ycbcr (Mpixel/s) | 11 / 12 / 5 | 17 / 29 / 10 | 0.65x / 0.41x / 0.50x |
+| image blend / blur / sobel (Mpixel/s) | 15 / 19 / 14 | 20 / 26 / 28 | 0.75x / 0.73x / 0.50x |
+| image adds / thresh (Mpixel/s) | 48 / 63 | 40 / 64 | 1.20x / 0.98x |
+| UTF-8 valid-m (MB/s) | 36 | 41 | 0.88x |
+| Adler-32 sums (MB/s) | 34 | 39 | 0.87x |
+| LINPACK 100 / 100-u (MFLOPS) | 72 / 69 | 52 / 88 | 1.38x / 0.78x |
+| LINPACK 500 / 500-u (MFLOPS) | 44 / 42 | 35 / 55 | 1.26x / 0.76x |
+| SciMark composite (MFLOPS) | 63 | 70 | 0.90x |
+| SciMark FFT / SOR / MC / sparse / LU | 41 / 119 / 24 / 60 / 70 | 55 / 138 / 30 / 74 / 51 | |
+| CoreMark workloads (iter/s) | 1287 | 1470 | 0.88x |
+| Richards (ms, C++ `-O2`) | 949 | 758 | 0.80x |
+
+The image kernels lost to the multiplier. GCC's code multiplies
+by the constants of `rgba-y` and `planar-y` through `s4addl`/`s4subl`/`s8subl`
+chains and by variables with `mull`; rivr used `mulq`, which holds the
+21164's multiplier for 8 cycles (`mull` 4): three per pixel were 24 cycles
+of the about 50 `planar-y` took (gcc about 20). Now (not yet timed on the
+machine): constant products of up to four signed digits are chains with
+the scaled subtracts, and 32-bit products are `mull` (the Alpha backend
+above). `sobel` sign-extended `gx`, `gy` and their sum for the compares
+(`addl x, zero`, three per pixel; GCC needs none, signed overflow being
+undefined in C): their sign width (13 bits from the byte loads) removes
+them, on every 64-bit target (RISC-V's `addiw` likewise).
 
 ### i386
 
