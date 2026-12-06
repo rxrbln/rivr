@@ -410,7 +410,9 @@ Working end to end on all targets:
   SPARC, 4 on PA-RISC, 20 bytes on m68k; Richards 3 and 2 instructions,
   12 bytes on m68k, 63 on i386. A carry compare with other users than the high word
   stays a compare: forming the carry beside it (a 64-bit compare of the
-  sum) cost i386 62 bytes and gained SPARC 8. Division and 64-bit int/float
+  sum) cost i386 62 bytes and gained SPARC 8. Debug markers of the sum
+  do not count as its users; they move down with it, so `-g` does not
+  change the code. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the
@@ -2168,7 +2170,8 @@ Working end to end on all targets:
   exact for every operand, n / 0 is ~0 and n % 0 is n, as in the bitwise
   helpers. Byte reversal on PowerPC is only
   fused into `lhbrx`/`lwbrx`/`ldbrx` loads and `sthbrx`/`stwbrx`/`stdbrx`
-  stores: a `Bswap` right after its single-use load, or one that is only
+  stores: a `Bswap` right after its single-use load (debug markers
+  between them aside), or one that is only
   stored; any other `Bswap` is expanded first. 64-bit PowerPC without
   `ldbrx`/`stdbrx` (ISA 2.06, `--cpu +ldbrx`) swaps doublewords as
   two `lwbrx`/`stwbrx` (as GCC's `bswapdi2` before POWER7). RISC-V has no guaranteed
