@@ -5200,6 +5200,24 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   11732 (gcc 14593), Richards 116.0 ms (g++ 97.0), nn16 176, 185, 104,
   22, 17 (gcc 64, 62, 47, 11, 8); SHA-256 1.28x and Dhrystone 2.55x of
   gcc at rivr's baseline.
+  `--cpu rva23` stays unscheduled (out of order); its costs change the
+  code through the optimizer only: loop-carried FP sums stay `fmul` and
+  `fadd` (`fmadd` 6 against `fadd` 4), text -0.4%. On the K3 (baf9b72
+  without costs against them, one run each): SHA-256 492 and 493
+  ns/block, Dhrystone 1922 and 1918 ms, LINPACK scalar 1527, 1449, 1736,
+  1739 to 1534, 1470, 1753, 1761 and vector 1669 to 1693 (500), 2579 to
+  2627 (500-u), SciMark composite 1091 to 1102 (sparse 1095 to 1144),
+  image scalar adds 891 to 869, CoreMark 12561 to 12572, the rest
+  within 1%: kept. The same code scheduled as `generic` (`--cpu
+  generic+` the RVA23 extensions) runs the vector loops up to 1.8x
+  faster (image planar-y 835 to 1378, thresh 6697 to 10040, blur 387 to
+  690, Sobel 301 to 492; UTF-8 count 3668 to 5331, Adler-32 sums 1036 to
+  1446), scalar LINPACK 5-7% and SHA-256 5% faster, Dhrystone 7%,
+  Adler-32 bytes 11%, UTF-8 ascii and valid-a 7% and Richards 3% slower:
+  consistent with a vector unit that issues in order (the X100's is not
+  documented here); whether `rva23` schedules code is the owner's
+  decision. (These runs predate the two-instruction product budget:
+  `x * 10` and the like took `li` and `mul` there.)
 - SPARC leaf functions (no calls) run in their caller's window: the
   least recently used choice of the in-order models takes the outs and
   locals there only once one of them is in use (`MFunc::window`, one
