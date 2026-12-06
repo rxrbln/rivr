@@ -3776,7 +3776,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   LCC, which it sets from the count before the add (`count >= 1`, signed);
   the entry sets the count and primes LCC by a `bla` to its own fall
   address, placed after the phi copies of the block, which may fill its
-  slot. `bla` always runs its slot: from before, the fall-through, or the
+  slot. The count stays in a register (`Target::branchDef`: a spill
+  store after `bla` would run on the exit alone). `bla` always runs its slot: from before, the fall-through, or the
   target's first instruction where harmless on the exit, which lets a
   latch of phi copies and a jump be passed. Beyond 16 bits, `bla` branches
   to a `br` that the way into it jumps over. A fault in the slot resumes

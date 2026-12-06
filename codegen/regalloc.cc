@@ -392,12 +392,14 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   Vec<std::pair<u32, u32>> copies;  // vreg, partner (vreg or physical)
   Vec<u32> ndefs;
   Vec<MInst> rdef;  // a constant load defining the vreg
-  Vec<u8> rok;
+  Vec<u8> rok, pinned;
   ndefs.resize(nv);
   ndefs.fill(0);
   rdef.resize(nv);
   rok.resize(nv);
   rok.fill(0);
+  pinned.resize(nv);
+  pinned.fill(0);
   Ranges fixed[NPHYS];
   auto alloc = [&](u32 r) {
     if (ri.allocatable.has(r))
@@ -447,6 +449,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         if (isVreg(d)) {
           u32 x = d - VREG0;
           weight[x] += freq;
+          pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && T.remat(m) && m.r[0] == d) {
             rdef[x] = m;
             rok[x] = 1;
@@ -527,7 +530,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     // no interval of the class starts inside: spilling it frees a register
     // for nobody (Chaitin 1982: infinite cost), evict others instead
     const Vec<u32>& s = starts[f.vclass[x]];
-    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x])
+    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
       weight[x] = HUGE_VAL;
   }
   for (u32 r = 0; r < NPHYS; r++)
@@ -855,6 +858,9 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         again = true;
       }
   }
+  for (u32 x : order)
+    if (assign[x] < 0 && pinned[x])
+      fatal("internal: no register for the def of a branch in '%s'", S(f.name));
   Vec<u8> split;
   split.resize(nv);
   split.fill(0);

@@ -461,6 +461,9 @@ struct Target : TargetCost {
   // reads a source naming its destination as the value it writes): no def
   // shares a register with a use
   virtual bool earlyDef(const MInst& m) { return false; }
+  // m branches and writes a register (i860's bla): a spill store after it
+  // would run on the fall-through alone, so its defs keep their registers
+  virtual bool branchDef(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   // a register copy d = s cheaper than a reload, for a slot s still holds
