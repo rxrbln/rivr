@@ -3,8 +3,10 @@
 // member functions
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+const i64 CAP = 8;
+
 pub struct Stack {
-    private [8]i64 items;
+    private [CAP]i64 items;
     private i64 n;
     Stack() {
         n = 0;
@@ -26,7 +28,7 @@ pub struct Stack {
         n
     }
     private fn bool full() {
-        n == 8
+        n == CAP
     }
 }
 

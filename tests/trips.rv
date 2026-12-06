@@ -52,11 +52,12 @@ fn mix(u32 n, *u32 x, *u32 y) {
         y[i] = (x[i] << 3) + y[i] ^ 0x9e37;
 }
 
-[24]u32 u;
-[24]u32 v;
+const isize N = 24;
+[N]u32 u;
+[N]u32 v;
 
 fn fill(i32 k) {
-    for (i32 i = 0; i < 24; i += 1) {
+    for (i32 i = 0; i < N as i32; i += 1) {
         u[i] = i as u32 * 2654435761 + k as u32;
         v[i] = (i * 40503 + k * 3) as u32;
     }
@@ -72,7 +73,7 @@ fn main() {
         h = h * 31 + fib(n as u32) as u64;
         fill(n);
         mix(n as u32, &u[0], &v[0]);
-        h = h * 31 + hash(&v[0], 24);
+        h = h * 31 + hash(&v[0], N);
         if (n == 7 || n == 19)
             printf("%d\n", h as i64);
     }
