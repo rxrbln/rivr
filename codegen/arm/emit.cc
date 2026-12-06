@@ -680,7 +680,7 @@ struct A64Emitter : Emitter {
       static const u32 base[] = {0x4E208400, 0x6E208400, 0x4E209C00, 0x4E201C00, 0x4EA01C00, 0x6E201C00,
                                  0x4E20D400, 0x4EA0D400, 0x6E20DC00, 0x6E20FC00};
       // imm 3: the FP16 forms (FEAT_FP16, "three same (FP16)")
-      static const u32 half[4] = {0x4E401400, 0x4EC01400, 0x6E401C00, 0x6E403C00};
+      static const u32 half[] = {0x4E401400, 0x4EC01400, 0x6E401C00, 0x6E403C00};
       u32 k = m.op - VADD, sz = k >= 3 && k <= 5 ? 0 : (u32)m.imm << 22;
       b32((k >= 6 && m.imm == 3 ? half[k - 6] : base[k] | sz) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -711,8 +711,8 @@ struct A64Emitter : Emitter {
     // dtype (ld1b to ld1d, ld1sb to ld1sw), stores by both sizes
     case ZLD1:
     case ZST1: {
-      static const u8 udt[4][4] = {{0, 1, 2, 3}, {0, 5, 6, 7}, {0, 0, 10, 11}, {0, 0, 0, 15}};
-      static const u8 sdt[4][4] = {{0, 14, 13, 12}, {0, 0, 9, 8}, {0, 0, 0, 4}, {0, 0, 0, 0}};
+      static const u8 udt[][4] = {{0, 1, 2, 3}, {0, 5, 6, 7}, {0, 0, 10, 11}, {0, 0, 0, 15}};
+      static const u8 sdt[][4] = {{0, 14, 13, 12}, {0, 0, 9, 8}, {0, 0, 0, 4}, {0, 0, 0, 0}};
       bool st = m.op == ZST1;
       u32 ms = (u32)m.imm & 3, es = (u32)m.imm >> 2 & 3, zt = E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
       u32 f = st ? 0xE4000000u | ms << 23 | es << 21 : 0xA4000000u | (u32)(m.imm >> 4 & 1 ? sdt : udt)[ms][es] << 21;
@@ -724,8 +724,8 @@ struct A64Emitter : Emitter {
     }
     case VLDN:
     case VSTN: {
-      static const u32 ld[4] = {0x3D400000, 0x7D400000, 0xBD400000, 0xFD400000};
-      static const u32 sto[4] = {0x3D000000, 0x7D000000, 0xBD000000, 0xFD000000};
+      static const u32 ld[] = {0x3D400000, 0x7D400000, 0xBD400000, 0xFD400000};
+      static const u32 sto[] = {0x3D000000, 0x7D000000, 0xBD000000, 0xFD000000};
       u32 k = m.aux == 1 ? 0 : m.aux == 2 ? 1
                            : m.aux == 4   ? 2
                                           : 3;
@@ -735,7 +735,7 @@ struct A64Emitter : Emitter {
     // ld2-4/st2-4 into v28..: opcodes 1000, 0100, 0000
     case VLDSEG:
     case VSTSEG: {
-      static const u32 opc[5] = {0, 0, 0x8000, 0x4000, 0};
+      static const u32 opc[] = {0, 0, 0x8000, 0x4000, 0};
       b32((m.op == VLDSEG ? 0x0C400000u : 0x0C000000u) | (m.aux >> 2 & 1) << 30 | opc[m.imm] | (m.aux & 3) << 10 | E(m.r[0]) << 5 | 28);
       break;
     }
@@ -769,7 +769,7 @@ struct A64Emitter : Emitter {
     case ZINDEX: b32(0x04214400 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZFADDV: b32(0x65002000 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZRED: {
-      static const u32 base[4] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
+      static const u32 base[] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
       b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
@@ -850,7 +850,7 @@ struct A64Emitter : Emitter {
     }
     case SETFFR: b32(0x252C9000); break;
     case ZLDFF1: {
-      static const u32 base[4] = {0xA4006000, 0xA4A06000, 0xA5406000, 0xA5E06000};
+      static const u32 base[] = {0xA4006000, 0xA4A06000, 0xA5406000, 0xA5E06000};
       b32(base[m.imm] | (m.index ? E(m.r[m.index]) : 31u) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }

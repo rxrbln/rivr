@@ -293,8 +293,8 @@ inline MInst mP(u16 op) {
 // emits movz/movn/movk for a 64-bit constant through cb(op, imm16, hw)
 template <class F>
 void liGen(u64 v, F cb) {
-  u32 c[4], zeros = 0, ones = 0;
-  for (u32 k = 0; k < 4; k++) {
+  u32 c[sizeof v / sizeof(u16)], zeros = 0, ones = 0;
+  for (u32 k = 0; k < countof(c); k++) {
     c[k] = (v >> (16 * k)) & 0xffff;
     zeros += c[k] == 0;
     ones += c[k] == 0xffff;
@@ -302,7 +302,7 @@ void liGen(u64 v, F cb) {
   bool inv = ones > zeros;
   u32 skip = inv ? 0xffff : 0;
   bool first = true;
-  for (u32 k = 0; k < 4; k++) {
+  for (u32 k = 0; k < countof(c); k++) {
     if (c[k] == skip)
       continue;
     if (first)

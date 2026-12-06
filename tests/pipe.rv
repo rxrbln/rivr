@@ -52,14 +52,15 @@ fn u32 bits32(f32 a) {
     bitcast(a)
 }
 
-[24]f64 x;
-[24]f64 y;
-[24]f64 z;
-[24]f32 w;
-[24]f64 w2;
+const isize N = 24;
+[N]f64 x;
+[N]f64 y;
+[N]f64 z;
+[N]f32 w;
+[N]f64 w2;
 
 fn fill(i32 k) {
-    for (i32 i = 0; i < 24; i += 1) {
+    for (i32 i = 0; i < N as i32; i += 1) {
         x[i] = (i * 7 + k) as f64 * 0.375 - 3.0;
         y[i] = (i * 3 - k) as f64 * 1.125 + 0.5;
         z[i] = 0.0;
@@ -75,7 +76,7 @@ fn main() {
         axpy(n, 1.5, &x[0], &y[0]);
         scale(n as u32, -0.75, &x[1]);
         add3(n, &x[0], &y[2], &z[0]);
-        h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
+        h = h * 31 + hash_f64(&x[0], N) + hash_f64(&y[0], N) + hash_f64(&z[0], N);
         // the arrays overlap at a distance of one element either way
         axpy(n, 0.5, &y[1], &y[0]);
         axpy(n, -2.0, &x[0], &x[2]);
@@ -84,8 +85,8 @@ fn main() {
         scale32(n, 0.75, &w[2]);
         h = h * 31 + bits(dot(n, &x[0], &y[0]));
         h = h * 31 + bits32(sum32(n, &w[0])) as u64;
-        h = h * 31 + hash_f64(&x[0], 24) + hash_f64(&y[0], 24) + hash_f64(&z[0], 24);
-        h = h * 31 + hash_f64(&w2[0], 24);
+        h = h * 31 + hash_f64(&x[0], N) + hash_f64(&y[0], N) + hash_f64(&z[0], N);
+        h = h * 31 + hash_f64(&w2[0], N);
         if (n == 7 || n == 19)
             printf("%d\n", h as i64);
     }

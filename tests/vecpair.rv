@@ -30,20 +30,21 @@ fn u32 bits32(f32 x) {
     bitcast(x)
 }
 
-[48]u32 a;
-[48]u32 b;
-[48]u32 c;
-[48]i32 p;
-[48]i32 q;
-[48]f32 x;
-[48]f32 y;
-[48]f32 z;
+const isize N = 48;
+[N]u32 a;
+[N]u32 b;
+[N]u32 c;
+[N]i32 p;
+[N]i32 q;
+[N]f32 x;
+[N]f32 y;
+[N]f32 z;
 
 fn main() {
     u64 h = 0;
     for (isize n = 0; n < 20; n += 1) {
         for (isize o = 0; o < 2; o += 1) {
-            for (isize i = 0; i < 48; i += 1) {
+            for (isize i = 0; i < N; i += 1) {
                 a[i] = i as u32 * 2654435761 + n as u32;
                 p[i] = (i * -1001 + n) as i32;
                 q[i] = (i * 77777 - o) as i32;
@@ -60,7 +61,7 @@ fn main() {
             negw(&q[o + 2], &p[o], 77, n);
             fmix(&z[o], &x[o], &y[o + 1], 1.5, n);
             fneg(&y[o + 3], &x[o], n);
-            for (isize i = 0; i < 48; i += 1) {
+            for (isize i = 0; i < N; i += 1) {
                 h = h * 31 + c[i] as u64 + q[i] as u64;
                 h = h * 31 + bits32(z[i]) as u64 + bits32(y[i]) as u64;
             }

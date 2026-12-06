@@ -99,6 +99,12 @@ The layout of rivr source, as the standard library (`lib/std.rv`,
 
 - A struct lists its fields first, then constructors, the destructor and
   the member functions.
+- A file defines its helpers before their users: types and small
+  functions such as `fail` first, `main` last.
+- No hardcoded capacity numbers: a fixed array's length is written once,
+  in its declaration or a named constant, and loop bounds, offsets and
+  lengths over it come from `sizeof` or that constant: `[sizeof(i64) * 5 /
+  2]u8 d; isize end = sizeof(d) as isize;`, not `[20]u8 d;` with `d[19 - n]`.
 - Constants are written in their shortest readable form: all ones as
   `~0` (the width from the context), a single bit as `1 << 63`, a mask of
   the low bits as `(1 << n) - 1`, rather than long hexadecimal literals
@@ -136,6 +142,9 @@ The compiler and the C++ test tools (`.cc`, `.h`) are formatted by
 `clang-format` with the repository's `.clang-format` (LLVM based, 2-space
 indent, no column limit, short functions on one line, no braces around a
 single statement, which goes on the line after its `if`, `else`, `for`,
-`while`): run `clang-format -i` on the files a change touches. The C
-benchmark drivers and the third-party benchmark sources keep their own
-layout.
+`while`): run `clang-format -i` on the files a change touches. The same
+rule on sizes holds: a table is sized by its initializer (`static const u16
+ops[] = {...}`), loops over it use `countof(ops)` (`comp/util.h`), and a
+size shared between files is one named constant (`REG_NAME_SIZE`, `MI_OPS`
+in `codegen/target.h`). The C benchmark drivers and the third-party
+benchmark sources keep their own layout.

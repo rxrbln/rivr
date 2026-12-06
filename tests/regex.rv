@@ -294,7 +294,8 @@ isize ntree;
 [3]u8 alpha = ['a', 'b', '\n'];
 *u8 tp;
 isize tn;
-[128]isize caps, found;
+// two per group and the match: a group node has a child, so at most MAXN
+[MAXN]isize caps, found;
 isize ngroups, found_end;
 bool full;
 
@@ -532,7 +533,7 @@ fn random() {
         for (isize j = 0; j < 4; j += 1) {
             tn = rnd.top(3) as isize;
             for (isize i = 0; i < tn; i += 1)
-                text[i] = alpha[rnd.top(8) as isize % 3];
+                text[i] = alpha[rnd.top(8) as isize % sizeof(alpha)];
             tp = &text[0];
             Str t(tp, tn);
 

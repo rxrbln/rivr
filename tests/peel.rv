@@ -56,15 +56,16 @@ fn u64 hash_f32(*f32 p, isize n) {
     h
 }
 
-[64]f64 dx;
-[64]f64 dy;
-[64]f32 sx;
-[64]f32 sy;
-[64]i32 ia;
-[64]i32 ib;
-[96]u8 ua;
-[96]u8 ub;
-[96]u8 uc;
+const isize N = 64, NB = 96;
+[N]f64 dx;
+[N]f64 dy;
+[N]f32 sx;
+[N]f32 sy;
+[N]i32 ia;
+[N]i32 ib;
+[NB]u8 ua;
+[NB]u8 ub;
+[NB]u8 uc;
 
 fn main() {
     u64 h = 0;
@@ -73,7 +74,7 @@ fn main() {
             // p 0 and 4: congruent with o (16 bytes of f32 and i32, 2 of 4 f64 starts);
             // 1 to 3: not
             for (isize p = 0; p < 6; p += 1) {
-                for (isize i = 0; i < 64; i += 1) {
+                for (isize i = 0; i < N; i += 1) {
                     dx[i] = (i * 3 - n) as f64 * 0.375;
                     dy[i] = (i + o - p) as f64 * -1.25;
                     sx[i] = (i * 5 + p) as f32 * 0.125;
@@ -81,7 +82,7 @@ fn main() {
                     ia[i] = (i * 40503 + n) as i32;
                     ib[i] = (i * -1001 + o * 977 + p) as i32;
                 }
-                for (isize i = 0; i < 96; i += 1) {
+                for (isize i = 0; i < NB; i += 1) {
                     ua[i] = (i * 37 + n) as u8;
                     ub[i] = (i * 11 - p) as u8;
                     uc[i] = 0;
@@ -93,9 +94,9 @@ fn main() {
                 sscal(&sx[o + 1], 0.5, n);
                 i32 d = idot(&ia[o], &ib[o + p], n);
                 iota(&ia[o + p], &ib[o], n);
-                h = h * 31 + hash_f64(&dy[0], 64) + d as u64;
-                h = h * 31 + hash_f32(&sy[0], 64) + hash_f32(&sx[0], 64) + hash(&ia[0], 64);
-                h = h * 31 + hash(&uc[0], 96);
+                h = h * 31 + hash_f64(&dy[0], N) + d as u64;
+                h = h * 31 + hash_f32(&sy[0], N) + hash_f32(&sx[0], N) + hash(&ia[0], N);
+                h = h * 31 + hash(&uc[0], NB);
             }
         }
         if (n == 1 || n == 9)

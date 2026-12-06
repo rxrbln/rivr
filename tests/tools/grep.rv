@@ -7,6 +7,14 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+// an error as GNU grep's, exit status 2
+fn fail<>(*u8 fmt, ...args) {
+    fprintf(2, "grep: ");
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(2);
+}
+
 struct Grep {
     *Regex re;
     bool invert, whole, count, list, number, quiet, silent, name;
@@ -161,12 +169,4 @@ fn isize main(isize argc, **u8 argv) {
     if (error)
         return 2;
     if (g.any) 0 else 1
-}
-
-// an error as GNU grep's, exit status 2
-fn fail<>(*u8 fmt, ...args) {
-    fprintf(2, "grep: ");
-    fprintf(2, fmt, ...args);
-    fprintf(2, "\n");
-    exit(2);
 }

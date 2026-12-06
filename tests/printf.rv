@@ -51,9 +51,9 @@ fn main() {
     printf("%p %p [%10p] [%-6p]\n", 0x1234 as usize as *u8, 0xbeef as usize as *i64,
         0x10 as usize as *u8, 0x20 as usize as *u8);
     [300]u8 long;
-    for (isize i = 0; i < 299; i += 1)
+    for (isize i = 0; i < sizeof(long) - 1; i += 1)
         long[i] = 'a' + (i % 26) as u8;
-    printf("%s|%d\n", &long[0], 299);
+    printf("%s|%d\n", &long[0], sizeof(long) - 1);
     // formats known at run time: no checks at compile time, %! marks
     *u8 f = pick("x", "[%5d|%-4s|%.2f]\n");
     printf(f, 42, "ab", 2.345);
@@ -65,7 +65,7 @@ fn main() {
     [16]u8 buf;
     isize n = snprintf(&buf[0], 8, "%d-%s", 12345, "abcdef");
     printf("%d [%s]\n", n, &buf[0]);
-    n = snprintf(&buf[0], 16, "%x", 3054);
+    n = snprintf(&buf[0], sizeof(buf), "%x", 3054);
     printf("%d [%s]\n", n, &buf[0]);
     n = snprintf(&buf[0], 0, "%d", 123);
     printf("%d\n", n);

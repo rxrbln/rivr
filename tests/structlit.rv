@@ -43,7 +43,7 @@ fn i64 thrice(i64 v) {
 
 [16]u8 obuf;
 // globals: data at compile time, addresses as relocations
-Out out = { .buf = &obuf[0], .cap = 16, .fd = 1 };
+Out out = { .buf = &obuf[0], .cap = sizeof(obuf), .fd = 1 };
 const Shape tri = { .kind = 3, .pos = { .y = -7 }, .buf = [1, 2], .name = "tri", .op = thrice,
     .scale = 0.5 };
 [2]Pair<i64> pairs = [{ 1, 2 }, { 3, 4 }];

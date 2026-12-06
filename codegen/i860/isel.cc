@@ -21,7 +21,7 @@ struct Sel : ISel {
   bool pic;  // globals through their address, never orh and the access
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool p) : ISel(m, fn, out), pic(p) {
     vec = vecForms;
-    nvec = sizeof vecForms / sizeof *vecForms;
+    nvec = countof(vecForms);
   }
   u32 cnt = 0, step = 0;  // bla's registers of the counted loops (CountSet, CountBr)
   bool prime = false;     // LCC to prime before the block's terminator
