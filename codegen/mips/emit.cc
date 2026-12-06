@@ -588,12 +588,13 @@ struct MipsEmitter : Emitter {
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   u8 relax(const MInst& m, i64 d) override { return fitsBranch(d) ? 0 : 1; }
 
-  // Delay slots: every transfer's, branches from their target by branch
-  // likely (MIPS II to IV; MIPS32/MIPS64 deprecate it, so not with r2, as GCC)
+  // Delay slots: every transfer's, branches predicted taken from their
+  // target by branch likely (the R10000 predicts it taken, a not taken one
+  // costs ~7 cycles; MIPS32/MIPS64 deprecate it, so not with r2, as GCC)
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
     if (isCondBr(m))
-      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET);
+      return FILL_BEFORE | FILL_FALL | (T.ext & EXT_R2 ? 0 : FILL_TARGET | FILL_TAKEN);
     if (isJump(m))
       return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;

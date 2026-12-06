@@ -314,11 +314,18 @@ Working end to end on all targets:
   whose instruction goes back before the branch), or (3) the first instruction of a
   fall-through only the branch reaches, when it cannot trap or store and
   its results are dead at the target (liveness after allocation). Moves
-  come first in layout order, copies after them in reverse order; backward
-  branches try their target before the fall-through, forward ones the
-  other way round (Ball and Larus's static prediction); a target whose
-  annulling form costs when not taken copies only into backward branches
-  (`FILL_TAKEN`). Targets describe
+  come first in layout order, copies after them in reverse order; branches
+  predicted taken try their target before the fall-through, the others
+  the other way round, and a target whose annulling form costs when not
+  taken copies only into branches predicted taken (`FILL_TAKEN`). The
+  prediction is Ball and Larus's loop heuristic ("Branch prediction for
+  free", PLDI 1993) on the natural loops of the machine CFG: of the
+  innermost loop around the branch, the edge back to its header is taken,
+  one leaving it is not (an exit laid out before the loop included);
+  other branches by the layout, backward taken. Their loop header
+  heuristic (an edge entering a loop taken) changed nothing measurable on
+  the O2 (`utf8_valid`'s entry to its ASCII loop) and is left out.
+  Targets describe
   which transfers have slots and the ways to fill them, an instruction's
   registers, implicit resources, memory accesses and whether it may sit in
   a slot or run speculatively, what a transfer reads or writes before its
@@ -3016,7 +3023,15 @@ MIPS backend:
   above): every transfer's from before it, branches also from the
   fall-through and, as branch likely (`beql`, `bnel`, `blezl`, `bgtzl`,
   `bltzl`, `bgezl`, `bc1tl`, `bc1fl`, the slot annulled when not taken),
-  from their target, jumps from their target too. Branch likely is part
+  from their target when predicted taken (`FILL_TAKEN`, as GCC's reorg
+  annuls only into jumps it predicts taken), jumps from their target too.
+  The R10000/R12000 treats branch likely as predicted taken: on the O2 a
+  never-taken `beql` costs about 7 cycles more per iteration than `beq`
+  with a `nop`, a taken one nothing (in-order cores pay a `nop`'s cycle
+  either way). Loop exits filled from their target were the worst case:
+  on the O2 `utf8_valid` of ASCII 36.9 to 104.7 MB/s (gcc -O2 42.1),
+  of mixed text 28.9 to 36.0 (33.2), Richards 1346 to 1134 ms (gcc 892).
+  Branch likely is part
   of MIPS II to IV and helps loops; MIPS32/MIPS64 deprecate it (MIPS32r6
   removed it), so with `--cpu +r2` it is not used, as GCC does. FCC0
   is a register to the filler, `$t9` and `ra` are written by calls before
@@ -3711,8 +3726,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   from its target (going past it). `bc.t`/`bnc.t` run the slot only when
   taken, the annulling form: a compare and branch that needs `bc`/`bnc`
   becomes `bc.t`/`bnc.t` with a copy of its target's first instruction
-  where it branches backward (predicted taken; not taken, the skipped
-  slot costs); `bte`/`btne` and the two branches of `a <= b` have no
+  where the filler predicts it taken (a loop's back edge, not its exit,
+  else backward; not taken, the skipped slot costs); `bte`/`btne` and the two branches of `a <= b` have no
   delayed form. `calli` sets r1 before its slot (MAME's `call` after it),
   so r1 stays out of calls' slots. The hardware interlocks, there are no
   hazards. A fault in a slot resumes at the branch (the kernel's

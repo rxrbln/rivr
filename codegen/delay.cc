@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/emit.h"
+#include "codegen/frame.h"
 
 // Delayed-branch scheduling after register allocation and branch layout
 // (Gross and Hennessy, "Optimizing delayed branches", MICRO 1982;
@@ -43,6 +44,10 @@ struct Filler {
   u32 nb, W;
   Vec<u32> refs;
   Vec<RegSet> live;  // live into each block
+  // natural loops: each block's innermost one (-1: none), their headers
+  // and the loops around them
+  Vec<i32> loopOf, outer;
+  Vec<u32> hdr;
   DsInfo di, xi;
   Vec<u8> code;
   Vec<Reloc> rel;
@@ -187,6 +192,65 @@ struct Filler {
           return false;
       }
     return true;
+  }
+
+  void loops() {
+    Vec<i32> idom;
+    Vec<Vec<u32>> preds, body;
+    blockDominators(f, idom);
+    blockPreds(f, preds);
+    naturalLoops(idom, preds, body);
+    // outer loops first: an inner loop's blocks then take it, its header
+    // having the loop around it
+    Vec<u32> order;
+    for (u32 l = 0; l < body.n; l++)
+      order.push(l);
+    msort(order, [&](u32 a, u32 b) { return body[a].n > body[b].n; });
+    loopOf.resize(nb);
+    loopOf.fill(-1);
+    outer.resize(body.n);
+    hdr.resize(body.n);
+    for (u32 l : order) {
+      hdr[l] = body[l][0];
+      outer[l] = loopOf[hdr[l]];
+      for (u32 x : body[l])
+        loopOf[x] = (i32)l;
+    }
+  }
+  bool inLoop(u32 x, i32 l) {
+    for (i32 y = loopOf[x]; y >= 0; y = outer[y])
+      if (y == l)
+        return true;
+    return false;
+  }
+  // where the branch at k goes when not taken: the jump after it, else the
+  // next block with code (-1: none)
+  i32 fallTo(u32 b, u32 k) {
+    Vec<MInst>& in = f.blocks[b].insts;
+    for (u32 j = k + 1; j < in.n; j++)
+      if (!(in[j].flags & MF_DBG))
+        return in[j].op != OP_TABLE && e.isJump(in[j]) ? (i32)in[j].sym : -1;
+    u32 fb = b + 1;
+    for (; fb < nb && !real(fb); fb++) {
+    }
+    return fb < nb ? (i32)fb : -1;
+  }
+  // static prediction of the conditional branch at k by Ball and Larus's
+  // loop heuristics ("Branch prediction for free", PLDI 1993): of the
+  // innermost loop around it, the back edge to its head is taken, an edge
+  // leaving it is not; otherwise backward branches are taken (layout)
+  bool taken(u32 b, u32 k) {
+    const MInst& m = f.blocks[b].insts[k];
+    i32 l = loopOf[b], ft = fallTo(b, k);
+    if (l >= 0 && ft >= 0) {
+      bool bs = m.sym == hdr[l], bf = (u32)ft == hdr[l];
+      if (bs != bf)
+        return bs;
+      bool ss = inLoop(m.sym, l), sf = inLoop((u32)ft, l);
+      if (ss != sf)
+        return ss;
+    }
+    return m.sym <= b;
   }
 
   // (1) from before the transfer at k
@@ -451,10 +515,10 @@ struct Filler {
         if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m)))
           refs[m.sym]++;
     liveness();
-    // a conditional branch backward (a loop's) fills from its target first,
-    // forward ones from the fall-through (Ball and Larus's static
-    // prediction); copies go backward in the layout, so jumps later on are
-    // filled when a branch to them is
+    loops();
+    // a conditional branch predicted taken fills from its target first,
+    // others from the fall-through; copies go backward in the layout, so
+    // jumps later on are filled when a branch to them is
     for (u32 pass = 0; pass < 2; pass++)
       for (u32 n = 0; n < nb; n++)
         for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
@@ -463,7 +527,8 @@ struct Filler {
             continue;
           // -O1 copies no code
           u8 w = e.delaySlot(m) & (f.level >= 2 ? 0xff : ~FILL_TARGET);
-          if ((w & FILL_TAKEN) && m.sym > b)
+          bool cond = e.isCondBr(m), tk = cond ? taken(b, k) : m.sym <= b;
+          if ((w & FILL_TAKEN) && !tk)
             w &= ~FILL_TARGET;
           if (m.ds) {
             if (pass && (w & FILL_TARGET) && (w & FILL_ALWAYS))
@@ -472,8 +537,8 @@ struct Filler {
           }
           if (!(w & ~(FILL_TAKEN | FILL_ALWAYS)))
             continue;
-          bool cond = e.isCondBr(m), fall = cond && (w & FILL_FALL);
-          bool fallFirst = fall && (m.sym > b || !(w & FILL_TARGET));
+          bool fall = cond && (w & FILL_FALL);
+          bool fallFirst = fall && (!tk || !(w & FILL_TARGET));
           if (!pass) {
             if (!((w & FILL_BEFORE) && fromBefore(b, k)) && fallFirst)
               fromFall(b, k);
