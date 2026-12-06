@@ -1,0 +1,171 @@
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/bufio.rv lib/std/args.rv lib/std/errno.rv lib/std/regex.rv
+// driver: tests/tools/grep.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// grep: the lines of files that match patterns, as POSIX grep with GNU's
+// messages (C locale: characters are bytes); basic, extended or fixed
+// patterns by std.regex, no GNU extensions
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+struct Grep {
+    *Regex re;
+    bool invert, whole, count, list, number, quiet, silent, name;
+    bool any;  // a line was selected
+}
+
+fn num(*Writer w, i64 v) {
+    [20]u8 d;
+    isize n = 0;
+    while n == 0 || v != 0 {
+        d[19 - n] = '0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    w.bytes(&d[20 - n], n);
+}
+
+fn prefix(*Writer w, *u8 name, bool show) {
+    if (!show)
+        return;
+    Str s(name);
+    w.put(s);
+    w.byte(':');
+}
+
+// the selected lines of fd, or their count or its name; false on a read error
+fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
+    Reader r(fd);
+    Str line;
+    i64 n, selected;
+    while r.line('\n', &line) {
+        n += 1;
+        Str text = line;
+        if (text.n > 0 && text.p[text.n - 1] == '\n')
+            text.n -= 1;
+        bool m = if (g.whole) g.re.matches(text) else g.re.search(text, 0);
+        if (m == g.invert)
+            continue;
+        g.any = true;
+        selected += 1;
+        if (g.quiet)
+            exit(0);
+        if (g.list)
+            break;
+        if (g.count)
+            continue;
+        prefix(w, name, g.name);
+        if g.number {
+            num(w, n);
+            w.byte(':');
+        }
+        w.put(text);
+        w.byte('\n');
+    }
+    if r.err != 0 {
+        if (!g.silent)
+            fprintf(2, "grep: %s: %s\n", name, strerror(r.err));
+        return false;
+    }
+    if g.count && !g.list {
+        prefix(w, name, g.name);
+        num(w, selected);
+        w.byte('\n');
+    }
+    if g.list && selected > 0 {
+        Str s(name);
+        w.put(s);
+        w.byte('\n');
+    }
+    true
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Grep g;
+    bool ext, fixed, basic, icase, noname, withname;
+    Vec<*u8> exprs;
+    usage_status = 2;
+    Args a("grep", "[OPTION]... PATTERNS [FILE]...",
+        "Search for PATTERNS in each FILE.\nPATTERNS can contain multiple patterns separated by newlines.");
+    opt(&a, 'E', "extended-regexp", &ext, "PATTERNS are extended regular expressions");
+    opt(&a, 'F', "fixed-strings", &fixed, "PATTERNS are strings");
+    opt(&a, 'G', "basic-regexp", &basic, "PATTERNS are basic regular expressions");
+    opt(&a, 'e', "regexp=PATTERNS", &exprs, "use PATTERNS for matching");
+    opt(&a, 'i', "ignore-case", &icase, "ignore case distinctions in patterns and data");
+    opt(&a, 'x', "line-regexp", &g.whole, "match only whole lines");
+    opt(&a, 's', "no-messages", &g.silent, "suppress error messages");
+    opt(&a, 'v', "invert-match", &g.invert, "select non-matching lines");
+    opt(&a, 'n', "line-number", &g.number, "print line number with output lines");
+    opt(&a, 'H', "with-filename", &withname, "print file name with output lines");
+    opt(&a, 'h', "no-filename", &noname, "suppress the file name prefix on output");
+    opt(&a, 'q', "quiet", &g.quiet, "suppress all normal output");
+    opt(&a, 0, "silent", &g.quiet, "likewise");
+    opt(&a, 'l', "files-with-matches", &g.list, "print only names of FILEs with selected lines");
+    opt(&a, 'c', "count", &g.count, "print only a count of selected lines per FILE");
+    a.epilog = "When FILE is '-', read standard input.  If no FILE is given, read standard\ninput.  With fewer than two FILEs, assume -h.  Exit status is 0 if any line is\nselected, 1 otherwise; if any error occurs and -q is not given, the exit status\nis 2.";
+    a.parse(argc, argv);
+
+    if ((ext as i32) + (fixed as i32) + (basic as i32) > 1)
+        fail("conflicting matchers specified");
+    isize first = 0;
+    if exprs.len() == 0 {
+        if (a.operands == 0)
+            usage_error("no pattern given");
+        exprs.push(a.operand(0));
+        first = 1;
+    }
+    // the patterns: each line of each -e or of the first operand
+    Vec<Str> pats;
+    for (isize k = 0; k < exprs.len(); k += 1) {
+        Str e(exprs.data()[k]);
+        isize at = 0;
+        for (isize nl = e.find_byte('\n', 0); nl >= 0; nl = e.find_byte('\n', at)) {
+            pats.push(e.slice(at, nl));
+            at = nl + 1;
+        }
+        pats.push(e.from(at));
+    }
+    ReMode m = if (ext) ReMode.Extended else if (fixed) ReMode.Literal else ReMode.Basic;
+    if (icase)
+        m = m | ReMode.Icase;
+    Regex re(pats.data(), pats.len(), m);
+    if (re.error() >= 0)
+        fail("%s", re.message());
+    g.re = &re;
+
+    isize files = a.operands - first;
+    g.name = (files > 1 || withname) && !noname;
+    Writer w(1);
+    bool error = false;
+    for (isize i = first; i < a.operands || (i == first && files == 0); i += 1) {
+        *u8 name = if (files == 0) "-" else a.operand(i);
+        bool stdin = name[0] == '-' && name[1] == 0;
+        *u8 shown = if (stdin) "(standard input)" else name;
+        i64 fd = if (stdin) 0 else open(name, O_RDONLY, 0);
+        if fd < 0 {
+            if (!g.silent)
+                fprintf(2, "grep: %s: %s\n", name, strerror(fd));
+            error = true;
+            continue;
+        }
+        if (!grep_fd(&g, fd, shown, &w))
+            error = true;
+        if (!stdin)
+            close(fd);
+    }
+    w.flush();
+    if w.err != 0 {
+        fprintf(2, "grep: write error: %s\n", strerror(w.err));
+        return 2;
+    }
+    if (error)
+        return 2;
+    if (g.any) 0 else 1
+}
+
+// an error as GNU grep's, exit status 2
+fn fail<>(*u8 fmt, ...args) {
+    fprintf(2, "grep: ");
+    fprintf(2, fmt, ...args);
+    fprintf(2, "\n");
+    exit(2);
+}

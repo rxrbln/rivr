@@ -7539,10 +7539,21 @@ fn isize main() {
   `std.str`; added by the programs that use it, a first engine for
   drafting): `Regex re(pattern)` compiles a `Str`; `re.error()` is the
   position of a syntax error (-1 if none) and `re.message()` its text
-  (`missing )`, `unmatched )`, `missing ]`, `bad range`, `nothing to
-  repeat`, `nested quantifier`, `trailing \`, `unknown escape`), nothing
-  aborts. `re.search(text, from)` finds the leftmost match starting at
-  `from` or later, `re.matches(text)` whether the whole text matches;
+  (regcomp's texts where POSIX has one: `Unmatched ( or \(`, `Unmatched ) or
+  \)`, `Unmatched [, [^, [:, [., or [=`, `Invalid range end`, `Invalid
+  preceding regular expression`, `Trailing backslash`, `Invalid content of
+  \{\}`, `Unmatched \{`, `Invalid character class name`, `Regular expression
+  too big`; besides `nested quantifier`, `unknown escape`), nothing aborts.
+  `Regex re(pattern, mode)` takes a syntax (`ReMode`): `Basic` and
+  `Extended` are POSIX's basic and extended syntax (IEEE 1003.1 9.3, 9.4;
+  `\( \) \{ \}` in basic, `*` first and `^` `$` inside a pattern bytes there;
+  any number of stacked quantifiers; a backslash makes any byte literal,
+  inside brackets it is a byte itself; no GNU extensions such as `\|`, `\+`, `\w`, `\<`,
+  `{,n}` and no back-references), `Literal` every byte itself, `Icase`
+  ASCII letters in both cases. `Regex re(patterns, n, mode)` matches any of n
+  patterns (alternatives of one program, also in the basic syntax).
+  `re.search(text, from)` finds the leftmost match starting at `from` or
+  later, `re.matches(text)` whether the whole text matches;
   after either `re.start(g)` and `re.end(g)` give the bounds of group `g`
   (0 the whole match, `re.groups()` the count; -1 for a group that took
   no part or without a match). Syntax, over bytes (no UTF-8 yet): literal
@@ -7550,7 +7561,10 @@ fn isize main() {
   `[^...]` (a `]` first and a `-` first or last are literal), `\d \w \s`
   and their negations `\D \W \S` (also inside brackets), `\n`, `\t`, `\`
   before any other byte but a letter or digit makes it literal; postfix
-  `*`, `+`, `?` and their lazy forms `*?`, `+?`, `??`; alternation `|`;
+  `*`, `+`, `?` and their lazy forms `*?`, `+?`, `??`; intervals
+  `{m}`, `{m,}`, `{m,n}` (to 32767; a brace that starts none is a byte),
+  the copies in the program, at most 65536 instructions; POSIX classes
+  `[:alpha:]` etc. inside brackets; alternation `|`;
   groups `( )`, numbered by their `(`; `^` and `$` the start and end of
   the text. Matches are leftmost-first as Perl's and PCRE's: of the
   matches at the leftmost start the first by the priority of
@@ -7687,6 +7701,13 @@ fn isize main() {
   translation 1.25x GNU tr's speed, deletion 2.8-3.1x (0.64x when
   nothing is deleted), squeezing 3.5x. Not yet: `[c*n]` repeats,
   equivalence classes.
+- **grep** (`tests/tools/grep.rv`): POSIX `grep` in the C locale on
+  `std.regex`: basic (default), extended (`-E`) and fixed (`-F`) patterns,
+  several by `-e` or lines of one, `-i`, `-v`, `-x`, `-c`, `-l`, `-n`, `-q`,
+  `-s`, `-h`, `-H`, files and stdin, lines of any length; pattern and file
+  messages and the exit status (2 on errors) as GNU's. 86 cases match GNU grep 3.12. No GNU
+  extensions (`\|`, `\w`, `-w`, `-o`, `-r`, context, binary files), no
+  back-references.
 - **sed** (`tests/tools/sed.rv`, 1605 lines): POSIX and GNU `sed` in the C
   locale, after minised's structure: the commands `s` (flags `g`, `p`, `N`,
   `Ng`, `w FILE`), `d D p P n N g G h H x a i c y = l q [STATUS] r w b t :label

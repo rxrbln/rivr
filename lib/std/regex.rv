@@ -54,19 +54,85 @@ struct Set {
         for (isize i = 0; i < 4; i += 1)
             w[i] |= o.w[i];
     }
+
+    // both cases of the ASCII letters in it
+    fn fold() {
+        for (isize c = 'a'; c <= 'z'; c += 1) {
+            if has(c as u8) || has((c - 32) as u8) {
+                add(c);
+                add(c - 32);
+            }
+        }
+    }
 }
+
+fn bool named(Str a, *u8 b) {
+    Str t(b);
+    a.eq(t)
+}
+
+// the bytes of the POSIX class [:name:] (C locale) added to s; false for an
+// unknown name
+fn bool posix_class(Str n, *Set s) {
+    bool alpha = named(n, "alpha"), alnum = named(n, "alnum"), upper = named(n, "upper"),
+        lower = named(n, "lower"), digit = named(n, "digit");
+    if (alpha || alnum || upper)
+        s.add_range('A', 'Z');
+    if (alpha || alnum || lower)
+        s.add_range('a', 'z');
+    if (alnum || digit)
+        s.add_range('0', '9');
+    if (alpha || alnum || upper || lower || digit)
+        return true;
+    if named(n, "xdigit") {
+        s.add_range('0', '9');
+        s.add_range('A', 'F');
+        s.add_range('a', 'f');
+    } else if named(n, "space") {
+        s.add_range('\t', '\r');
+        s.add(' ');
+    } else if named(n, "blank") {
+        s.add('\t');
+        s.add(' ');
+    } else if named(n, "punct") {
+        s.add_range('!', '/');
+        s.add_range(':', '@');
+        s.add_range('[', '`');
+        s.add_range('{', '~');
+    } else if named(n, "print") {
+        s.add_range(' ', '~');
+    } else if named(n, "graph") {
+        s.add_range('!', '~');
+    } else if named(n, "cntrl") {
+        s.add_range(0, 31);
+        s.add(127);
+    } else {
+        return false;
+    }
+    true
+}
+
+// a pattern's syntax: Perl-like by default, POSIX basic or extended
+// (IEEE 1003.1, 9.3 and 9.4, without GNU's extensions), Literal: every byte
+// itself; Icase: ASCII letters match both cases
+pub flags enum u8 ReMode { Basic = 1, Extended = 2, Literal = 4, Icase = 8 }
+
+// POSIX's RE_DUP_MAX as glibc's, and the most instructions of a program
+const isize DUP_MAX = 32767;
+const isize MAX_PROG = 1 << 16;
 
 // the instructions, the leaves of the syntax tree among them, and its inner nodes
 enum u8 Op {
     Byte, Any, Class, Bol, Eol, Match, Split, Jmp, Save,
-    Cat, Alt, Star, Plus, Quest, Group
+    Cat, Alt, Star, Plus, Quest, Rep, Group
 }
 
 // a syntax tree node: a byte, a set or a child in a, the lazy flag or group
-// number in b; the children of Cat and Alt linked through next
+// number in b, Rep's bounds lo and hi (-1: no limit); the children of Cat
+// and Alt linked through next
 struct Node {
     Op op;
-    isize a, b, next;
+    isize a, b, next, lo, hi;
 }
 
 // an instruction: Split's targets x (preferred) and y, Jmp's x, Save's slot x
@@ -80,15 +146,19 @@ struct Compiler {
     Str re;
     isize i, err, groups;
     *u8 msg;
+    bool basic, posix, literal, icase;
     Buf<Node> nodes;
     *Buf<Inst> prog;
     *Buf<Set> sets;
 
-    Compiler(Str pattern, *Buf<Inst> pr, *Buf<Set> cs) {
-        re = pattern;
+    Compiler(*Buf<Inst> pr, *Buf<Set> cs, ReMode m) {
         err = -1;
         prog = pr;
         sets = cs;
+        basic = (m & ReMode.Basic) != 0;
+        posix = (m & (ReMode.Basic | ReMode.Extended)) != 0;
+        literal = (m & ReMode.Literal) != 0;
+        icase = (m & ReMode.Icase) != 0;
     }
 
     fn isize fail(isize at, *u8 m) {
@@ -104,15 +174,40 @@ struct Compiler {
         nodes.push(d)
     }
 
+    // byte b, both cases of a letter with Icase
+    fn isize byte(isize b) {
+        if (!icase || (b | 32) < 'a' || (b | 32) > 'z')
+            return node(Op.Byte, b, 0);
+        Set s;
+        s.add(b);
+        s.fold();
+        node(Op.Class, sets.push(s), 0)
+    }
+
     fn bool peek(u8 c) return i < re.n && re.p[i] == c;
 
+    // the operator c, one of ( ) { }: escaped in the basic syntax
+    fn bool op(u8 c) {
+        if (!basic)
+            return peek(c);
+        i + 1 < re.n && re.p[i] == '\\' && re.p[i + 1] == c
+    }
+
+    fn isize oplen() return if (basic) 2 else 1;
+
     // the byte of the escape after a backslash, or -1 for a class (\d \w
-    // \s and their negations) added to s
+    // \s and their negations) added to s; in the POSIX syntaxes the byte
+    // itself
     fn isize escape(*Set s) {
         if (i >= re.n)
-            return fail(i - 1, "trailing \\");
+            return fail(i - 1, "Trailing backslash");
         u8 c = re.p[i];
         i += 1;
+        if posix {
+            if (basic && c >= '1' && c <= '9')
+                return fail(i - 2, "back-references are not supported");
+            return c as isize;
+        }
         Set t;
         switch c | 32 {
         case 'd':
@@ -140,7 +235,8 @@ struct Compiler {
         -1
     }
 
-    // a bracket class after its [
+    // a bracket expression after its [: bytes, ranges and [:class:] names;
+    // backslash escapes only in the Perl syntax
     fn isize class() {
         isize start = i - 1;
         Set s;
@@ -150,12 +246,22 @@ struct Compiler {
         bool first = true;
         while !peek(']') || first {
             if (i >= re.n)
-                return fail(start, "missing ]");
+                return fail(start, "Unmatched [, [^, [:, [., or [=");
             first = false;
             u8 c = re.p[i];
             i += 1;
+            if c == '[' && peek(':') {
+                Str close(":]");
+                isize e = re.find(close, i + 1);
+                if (e < 0)
+                    return fail(start, "Unmatched [, [^, [:, [., or [=");
+                if (!posix_class(re.slice(i + 1, e), &s))
+                    return fail(i - 1, "Invalid character class name");
+                i = e + 2;
+                continue;
+            }
             isize lo = c as isize;
-            if c == '\\' {
+            if c == '\\' && !posix {
                 lo = escape(&s);
                 if (lo < 0)
                     continue;
@@ -168,90 +274,178 @@ struct Compiler {
             u8 d = re.p[i];
             i += 1;
             isize hi = d as isize;
-            if (d == '\\')
+            if (d == '\\' && !posix)
                 hi = escape(&s);
             if (err >= 0)
                 return -1;
             if (hi < lo)
-                return fail(i - 1, "bad range");
+                return fail(i - 1, "Invalid range end");
             s.add_range(lo, hi);
         }
         i += 1;
+        if (icase)
+            s.fold();
         if (neg)
             s.invert();
         node(Op.Class, sets.push(s), 0)
     }
 
-    fn isize atom() {
+    // an atom; lead: first of its sequence, where the basic syntax takes *
+    // as a byte and ^ as an anchor
+    fn isize atom(bool lead) {
         isize at = i;
         u8 c = re.p[i];
         i += 1;
-        switch c {
-        case '(':
+        if (literal)
+            return byte(c as isize);
+        if c == '(' || (basic && c == '\\' && peek('(')) {
+            if (basic)
+                i += 1;
             groups += 1;
             isize g = groups;
             isize e = alt();
             if (err >= 0)
                 return -1;
-            if (!peek(')'))
-                return fail(at, "missing )");
-            i += 1;
+            if (!op(')'))
+                return fail(at, "Unmatched ( or \\(");
+            i += oplen();
             return node(Op.Group, e, g);
+        }
+        switch c {
         case '[':
             return class();
         case '.':
             return node(Op.Any, 0, 0);
         case '^':
-            return node(Op.Bol, 0, 0);
+            return if (basic && !lead) byte(c as isize) else node(Op.Bol, 0, 0);
         case '$':
+            // basic: an anchor only at the end of the pattern or of a group
+            if (basic && i < re.n && !op(')'))
+                return byte(c as isize);
             return node(Op.Eol, 0, 0);
         case '*', '+', '?':
-            return fail(at, "nothing to repeat");
+            if (basic && (c != '*' || lead))
+                return byte(c as isize);
+            return fail(at, "Invalid preceding regular expression");
         case '\\':
+            if (basic && peek('{'))
+                return fail(at, "Invalid preceding regular expression");
             Set s;
             isize b = escape(&s);
             if (b >= 0)
-                return node(Op.Byte, b, 0);
+                return byte(b);
             if (err >= 0)
                 return -1;
             return node(Op.Class, sets.push(s), 0);
         default:
-            return node(Op.Byte, c as isize, 0);
+            return byte(c as isize);
         }
     }
 
-    // an atom and its quantifier, lazy with a ? after it
-    fn isize repeat() {
-        isize a = atom();
-        if (err >= 0 || i >= re.n)
-            return a;
-        Op op = Op.Star;
-        switch re.p[i] {
-        case '*':
-            op = Op.Star;
-        case '+':
-            op = Op.Plus;
-        case '?':
-            op = Op.Quest;
-        default:
-            return a;
-        }
-        i += 1;
-        bool lazy = peek('?');
-        if (lazy)
+    // a decimal count, -1 for none
+    fn isize count() {
+        if (i >= re.n || re.p[i] < '0' || re.p[i] > '9')
+            return -1;
+        isize v = 0;
+        while i < re.n && re.p[i] >= '0' && re.p[i] <= '9' {
+            v = min(v * 10 + (re.p[i] - '0') as isize, DUP_MAX + 1);
             i += 1;
-        if (peek('*') || peek('+') || peek('?'))
-            return fail(i, "nested quantifier");
-        node(op, a, lazy as isize)
+        }
+        v
     }
+
+    // the bounds of an interval {m}, {m,} or {m,n} after its brace; false
+    // when there is none (a literal brace except in the basic syntax) or
+    // on an error
+    fn bool interval(*isize lo, *isize hi) {
+        isize at = i - oplen();
+        isize m = count(), n = m;
+        if m >= 0 && peek(',') {
+            i += 1;
+            n = count();
+        }
+        if m < 0 || !op('}') {
+            if (basic)
+                fail(at, if (i >= re.n) "Unmatched \\{" else "Invalid content of \\{\\}");
+            return false;
+        }
+        i += oplen();
+        if m > DUP_MAX || n > DUP_MAX {
+            fail(at, "Regular expression too big");
+            return false;
+        }
+        if n >= 0 && n < m {
+            fail(at, "Invalid content of \\{\\}");
+            return false;
+        }
+        *lo = m;
+        *hi = n;
+        true
+    }
+
+    fn isize quantified(isize a, isize lo, isize hi, bool lazy) {
+        if (lo == 0 && hi < 0)
+            return node(Op.Star, a, lazy as isize);
+        if (lo == 1 && hi < 0)
+            return node(Op.Plus, a, lazy as isize);
+        if (lo == 0 && hi == 1)
+            return node(Op.Quest, a, lazy as isize);
+        isize r = node(Op.Rep, a, lazy as isize);
+        nodes.p[r].lo = lo;
+        nodes.p[r].hi = hi;
+        r
+    }
+
+    // an atom and its quantifiers: one, lazy with a ? after it, in the Perl
+    // syntax, any number in the POSIX ones (none after the basic ^)
+    fn isize repeat(bool lead) {
+        isize a = atom(lead);
+        if (err >= 0 || literal || (basic && nodes.p[a].op == Op.Bol))
+            return a;
+        while i < re.n {
+            isize at = i, lo = 0, hi = -1;
+            if peek('*') {
+                i += 1;
+            } else if !basic && (peek('+') || peek('?')) {
+                lo = (re.p[i] == '+') as isize;
+                hi = if (re.p[i] == '?') 1 else -1;
+                i += 1;
+            } else if op('{') {
+                i += oplen();
+                if !interval(&lo, &hi) {
+                    if (err >= 0)
+                        return -1;
+                    i = at;
+                    break;
+                }
+            } else {
+                break;
+            }
+            bool lazy = !posix && peek('?');
+            if (lazy)
+                i += 1;
+            a = quantified(a, lo, hi, lazy);
+            if (posix)
+                continue;
+            if (peek('*') || peek('+') || peek('?'))
+                return fail(i, "nested quantifier");
+            break;
+        }
+        a
+    }
+
+    // the end of a sequence: | or the group's )
+    fn bool ends() return !literal && ((!basic && peek('|')) || op(')'));
 
     fn isize cat() {
         isize head = node(Op.Cat, -1, 0);
         isize tail = -1;
-        while i < re.n && !peek('|') && !peek(')') {
-            isize r = repeat();
+        bool lead = true;
+        while i < re.n && !ends() {
+            isize r = repeat(lead);
             if (err >= 0)
                 return -1;
+            lead = basic && nodes.p[r].op == Op.Bol;
             if (tail < 0)
                 nodes.p[head].a = r;
             else
@@ -263,7 +457,7 @@ struct Compiler {
 
     fn isize alt() {
         isize first = cat();
-        if (!peek('|') || err >= 0)
+        if (basic || literal || !peek('|') || err >= 0)
             return first;
         isize head = node(Op.Alt, first, 0);
         isize tail = first;
@@ -278,7 +472,10 @@ struct Compiler {
         head
     }
 
+    // pushed also past the limit: the patched indices stay valid
     fn isize inst(Op op, isize x, isize y) {
+        if (prog.n >= MAX_PROG)
+            fail(0, "Regular expression too big");
         Inst in = { .op = op, .x = x, .y = y };
         prog.push(in)
     }
@@ -294,6 +491,21 @@ struct Compiler {
         }
         prog.p[s].x = a;
         prog.p[s].y = b;
+    }
+
+    // e* (star) or e+: e* as (e+)?, an iteration matching nothing ends the
+    // loop, as in Perl (Split, e, Jmp back would drop that path instead)
+    fn repeat_code(isize a, bool star, bool lazy) {
+        isize s = if (star) inst(Op.Split, 0, 0) else -1;
+        isize l = prog.n;
+        emit(a);
+        isize after = prog.n + 1;
+        if (lazy)
+            inst(Op.Split, after, l);
+        else
+            inst(Op.Split, l, after);
+        if (s >= 0)
+            split_end(s, lazy);
     }
 
     // the code of node k (Thompson's construction)
@@ -322,18 +534,26 @@ struct Compiler {
                 jumps = j;
             }
         case Op.Star, Op.Plus:
-            // e* as (e+)?: an iteration matching nothing ends the loop, as in Perl
-            // (Split, e, Jmp back would drop that path instead)
-            isize s = if (d.op == Op.Star) inst(Op.Split, 0, 0) else -1;
-            isize l = prog.n;
-            emit(d.a);
-            isize after = prog.n + 1;
-            if (d.b != 0)
-                inst(Op.Split, after, l);
-            else
-                inst(Op.Split, l, after);
-            if (s >= 0)
-                split_end(s, d.b != 0);
+            repeat_code(d.a, d.op == Op.Star, d.b != 0);
+        case Op.Rep:
+            // e{m,n}: m copies, then n - m nested optional ones, their Splits
+            // chained through y until the end is known; e{m,}: m copies, e*
+            for (isize c = 0; c < d.lo && err < 0; c += 1)
+                emit(d.a);
+            if d.hi < 0 {
+                repeat_code(d.a, true, d.b != 0);
+                return;
+            }
+            isize chain = -1;
+            for (isize c = d.lo; c < d.hi && err < 0; c += 1) {
+                chain = inst(Op.Split, 0, chain);
+                emit(d.a);
+            }
+            while chain >= 0 {
+                isize next = prog.p[chain].y;
+                split_end(chain, d.b != 0);
+                chain = next;
+            }
         case Op.Quest:
             isize s = inst(Op.Split, 0, 0);
             emit(d.a);
@@ -347,11 +567,22 @@ struct Compiler {
         }
     }
 
-    // the program: Save 0, the pattern, Save 1, Match
-    fn compile() {
-        isize root = alt();
-        if (err < 0 && i < re.n)
-            fail(i, "unmatched )");
+    // the program of n >= 1 patterns as alternatives: Save 0, the
+    // patterns, Save 1, Match; an error's position is in its pattern
+    fn compile(*Str pats, isize n) {
+        isize root = node(Op.Alt, -1, 0), tail = -1;
+        for (isize k = 0; k < n && err < 0; k += 1) {
+            re = pats[k];
+            i = 0;
+            isize e = alt();
+            if (err < 0 && i < re.n)
+                fail(i, "Unmatched ) or \\)");
+            if (tail < 0)
+                nodes.p[root].a = e;
+            else
+                nodes.p[tail].next = e;
+            tail = e;
+        }
         if (err >= 0)
             return;
         inst(Op.Save, 0, 0);
@@ -368,25 +599,38 @@ struct List {
     isize n;
 }
 
-// the bytes p matches when it has no operators (escaped ones are bytes)
-fn bool plain_bytes(Str p, *Buf<u8> out) {
+// the bytes p matches when it has no operators in syntax m (escaped ones
+// are bytes); never with Icase
+fn bool plain_bytes(Str p, ReMode m, *Buf<u8> out) {
+    bool basic = (m & ReMode.Basic) != 0, posix = (m & (ReMode.Basic | ReMode.Extended)) != 0;
+    if ((m & ReMode.Icase) != 0)
+        return false;
     for (isize i = 0; i < p.n; i += 1) {
         u8 c = p.p[i];
-        switch c {
-        case '.', '[', ']', '*', '+', '?', '|', '(', ')', '^', '$':
+        if (m & ReMode.Literal) != 0 {
+            out.push(c);
+            continue;
+        }
+        if c == '.' || c == '[' || c == '*' || c == '^' || c == '$' {
             return false;
-        case '\\':
+        } else if !basic && (c == ']' || c == '+' || c == '?' || c == '|' || c == '(' || c == ')' ||
+                c == '{') {
+            return false;
+        } else if c == '\\' {
             if (i + 1 == p.n)
                 return false;
             i += 1;
             c = p.p[i];
-            if (c == 'n')
-                c = '\n';
-            else if (c == 't')
-                c = '\t';
-            else if ((c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'))
+            if (basic && (c == '(' || c == ')' || c == '{' || c == '}' || (c >= '1' && c <= '9')))
                 return false;
-        default:
+            if !posix {
+                if (c == 'n')
+                    c = '\n';
+                else if (c == 't')
+                    c = '\t';
+                else if ((c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z'))
+                    return false;
+            }
         }
         out.push(c);
     }
@@ -408,15 +652,33 @@ pub struct Regex {
     private isize lstart, lend;
 
     Regex(Str pattern) {
+        ReMode perl;
+        build(&pattern, 1, perl);
+    }
+
+    Regex(Str pattern, ReMode m) {
+        build(&pattern, 1, m);
+    }
+
+    // any of the n >= 1 patterns (as alternatives)
+    Regex(*Str patterns, isize n, ReMode m) {
+        build(patterns, n, m);
+    }
+
+    ~Regex() {
+        free(mem as *u8);
+    }
+
+    private fn build(*Str pats, isize n, ReMode m) {
         err = -1;
-        if plain_bytes(pattern, &lit) {
+        if n == 1 && plain_bytes(pats[0], m, &lit) {
             plain = true;
             nslots = 2;
             return;
         }
         lit.n = 0;
-        Compiler c(pattern, &prog, &sets);
-        c.compile();
+        Compiler c(&prog, &sets, m);
+        c.compile(pats, n);
         err = c.err;
         msg = c.msg;
         ngroups = c.groups;
@@ -439,10 +701,6 @@ pub struct Regex {
         stack = &mark[n];
         scratch = &stack[3 * (2 * n + 1)];
         best = &scratch[nslots];
-    }
-
-    ~Regex() {
-        free(mem as *u8);
     }
 
     // the position of a syntax error in the pattern, -1 if none; its message

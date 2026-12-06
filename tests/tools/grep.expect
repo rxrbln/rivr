@@ -1,0 +1,312 @@
+== hello <text
+-- exit 0
+hello again
+== -i hello <text
+-- exit 0
+Hello, World!
+hello again
+== -v a <text
+-- exit 0
+Hello, World!
+x*y
+done.
+
+{2}
+== -c a <text
+-- exit 0
+6
+== -n o <text
+-- exit 0
+1:Hello, World!
+2:hello again
+8:done.
+== -x aaab <text
+-- exit 0
+aaab
+== -x aaa <text
+-- exit 1
+== ^a <text
+-- exit 0
+abc 123
+aaab
+a+b?
+== \.$ <text
+-- exit 0
+done.
+== ^$ <text
+-- exit 0
+
+== a*b <text
+-- exit 0
+abc 123
+aaab
+(a|b)
+a+b?
+	Tab
+== *y <text
+-- exit 0
+x*y
+== x\*y <text
+-- exit 0
+x*y
+== \(a\)\(b\) <text
+-- exit 0
+abc 123
+aaab
+	Tab
+== a\{3\} <text
+-- exit 0
+aaab
+== a\{2,\}b <text
+-- exit 0
+aaab
+== (a|b) <text
+-- exit 0
+(a|b)
+== a+b? <text
+-- exit 0
+a+b?
+== {2} <text
+-- exit 0
+{2}
+== [[:digit:]] <text
+-- exit 0
+abc 123
+{2}
+== [[:upper:]][[:lower:]] <text
+-- exit 0
+Hello, World!
+	Tab
+== [^[:alnum:][:space:]]$ <text
+-- exit 0
+Hello, World!
+(a|b)
+a+b?
+done.
+{2}
+== []x] <text
+-- exit 0
+x*y
+== [\] <text
+-- exit 1
+== l\{2\}o <text
+-- exit 0
+Hello, World!
+hello again
+== 	 <text
+-- exit 0
+	Tab
+==  <text
+-- exit 0
+Hello, World!
+hello again
+abc 123
+aaab
+x*y
+(a|b)
+a+b?
+done.
+
+{2}
+	Tab
+== -E a|1 <text
+-- exit 0
+hello again
+abc 123
+aaab
+(a|b)
+a+b?
+	Tab
+== -E (a|b)\) <text
+-- exit 0
+(a|b)
+== -E a+b?$ <text
+-- exit 0
+aaab
+	Tab
+== -E l{2} <text
+-- exit 0
+Hello, World!
+hello again
+== -E ^[a-c]{3} [0-9]+ <text
+-- exit 0
+abc 123
+== -E x{1 <text
+-- exit 1
+== -E \(a\|b\) <text
+-- exit 0
+(a|b)
+== -F a+b? <text
+-- exit 0
+a+b?
+== -F (a|b) <text
+-- exit 0
+(a|b)
+== -F -x x*y <text
+-- exit 0
+x*y
+== -F -i HELLO <text
+-- exit 0
+Hello, World!
+hello again
+== -F  <text
+-- exit 0
+Hello, World!
+hello again
+abc 123
+aaab
+x*y
+(a|b)
+a+b?
+done.
+
+{2}
+	Tab
+== -e one -e Tab <text
+-- exit 0
+done.
+	Tab
+== -e xyz
+done <text
+-- exit 0
+done.
+== hello
+\.$ <text
+-- exit 0
+hello again
+done.
+== -E -e a{4} -e ^h <text
+-- exit 0
+hello again
+== -i -E ^[A-C]+  <text
+-- exit 0
+abc 123
+== -ivc h <text
+-- exit 0
+9
+== -l hello <text
+-- exit 0
+(standard input)
+== -q World <text
+-- exit 0
+== -q nothing <text
+-- exit 1
+== -c nothing <text
+-- exit 1
+0
+== -n -v [a-z] <text
+-- exit 0
+9:
+10:{2}
+== o @text - <nums
+-- exit 0
+text:Hello, World!
+text:hello again
+text:done.
+(standard input):one
+(standard input):two
+== -h o @text - <nums
+-- exit 0
+Hello, World!
+hello again
+done.
+one
+two
+== -H three <nums
+-- exit 0
+(standard input):three
+== -c e - @text <nums
+-- exit 0
+(standard input):2
+text:3
+== -l o @text - @empty <nums
+-- exit 0
+text
+(standard input)
+== -n e @nonl <nums
+-- exit 0
+1:last line without newline
+== line @nonl <nums
+-- exit 0
+last line without newline
+== -v . @empty <nums
+-- exit 1
+== -x -e two -e thre <nums
+-- exit 0
+two
+== x <bin
+-- exit 0
+ 001 377   x  \n
+== -v ^.x <bin
+-- exit 0
+ 001 377   x  \n 200   a   b   c  \n
+== -e end <long
+-- exit 0
+3299265693 78898
+== -c [0-9],15000, <long
+-- exit 0
+1
+== -E ^s.{3}t$ <long
+-- exit 0
+short
+== o @missing @text <nums
+-- exit 2
+text:Hello, World!
+text:hello again
+text:done.
+E: grep: missing: No such file or directory
+== -s o @missing @text <nums
+-- exit 2
+text:Hello, World!
+text:hello again
+text:done.
+== -q o @missing <nums
+-- exit 2
+E: grep: missing: No such file or directory
+== -q one @missing <nums
+-- exit 2
+E: grep: missing: No such file or directory
+== o @dir <nums
+-- exit 2
+E: grep: dir: Is a directory
+== -s o @dir <nums
+-- exit 2
+== -l o @dir @text <nums
+-- exit 2
+text
+E: grep: dir: Is a directory
+== \( <nums
+-- exit 2
+E: grep: Unmatched ( or \(
+== -E ( <nums
+-- exit 2
+E: grep: Unmatched ( or \(
+== \) <nums
+-- exit 2
+E: grep: Unmatched ) or \)
+== [a <nums
+-- exit 2
+E: grep: Unmatched [, [^, [:, [., or [=
+== a\ <nums
+-- exit 2
+E: grep: Trailing backslash
+== [[:foo:]] <nums
+-- exit 2
+E: grep: Invalid character class name
+== a\{1 <nums
+-- exit 2
+E: grep: Unmatched \{
+== a\{2,1\} <nums
+-- exit 2
+E: grep: Invalid content of \{\}
+== -E a{1,x} <nums
+-- exit 1
+== -E a{32768} <nums
+-- exit 2
+E: grep: Regular expression too big
+== -E -F a <nums
+-- exit 2
+E: grep: conflicting matchers specified
+== o <nums
+-- exit 2
+E: grep: write error: No space left on device

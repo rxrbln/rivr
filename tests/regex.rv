@@ -1,4 +1,4 @@
-// flags: lib/std/str.rv lib/std/regex.rv lib/testing.rv
+// flags: lib/std/str.rv lib/std/vec.rv lib/std/regex.rv lib/testing.rv
 // std.regex: each syntax element, anchors, empty matches, alternation and
 // greediness by priority, groups and their captures, syntax errors, linear
 // time on a pattern exponential for a backtracker, and random patterns
@@ -20,9 +20,16 @@ fn esc(*u8 p, isize n) {
 
 // the leftmost match of pat in text and its groups, or the syntax error
 fn show(*u8 pat, *u8 text) {
+    ReMode perl;
+    show_in(perl, "", pat, text);
+}
+
+// the same in syntax m, the line after tag
+fn show_in(ReMode m, *u8 tag, *u8 pat, *u8 text) {
     Str p(pat);
     Str t(text);
-    Regex re(p);
+    Regex re(p, m);
+    put(tag);
     esc(p.p, p.n);
     if re.error() >= 0 {
         printf(": error at %d: %s\n", re.error(), re.message());
@@ -176,6 +183,62 @@ fn errors() {
     show("\\q", "");
     show("[\\1]", "");
     show("[a-\\d]", "");
+}
+
+// intervals and [:class:] names (also in the Perl syntax), the POSIX basic
+// and extended syntaxes, ignored case, literal patterns, pattern lists
+fn posix() {
+    ReMode b = ReMode.Basic, e = ReMode.Extended, i = ReMode.Icase, l = ReMode.Literal;
+    show("a{2,3}", "aaaa");
+    show("(ab){2}", "abababx");
+    show("a{2,}b", "ab aaab");
+    show("x{0}y", "xy");
+    show("a{1", "a{1");
+    show("a{,2}", "a{,2}");
+    show("[[:digit:][:space:]]+", "ab1 2c");
+    show("[[:foo:]]", "");
+    show("a{3,1}", "");
+    show("a{32768}", "");
+    show("(a{100}){1000}", "");
+    show_in(b, "B ", "\\(ab\\)*c", "ababc");
+    show_in(b, "B ", "a\\{2\\}", "aaa");
+    show_in(b, "B ", "*a", "x*a");
+    show_in(b, "B ", "a^b$c", "a^b$c");
+    show_in(b, "B ", "^*", "*x");
+    show_in(b, "B ", "\\(^a$\\)", "a");
+    show_in(b, "B ", "a+?|(){}", "a+?|(){}");
+    show_in(b, "B ", "[\\]", "a\\b");
+    show_in(b, "B ", "a\\{1", "");
+    show_in(b, "B ", "a\\{1,x\\}", "");
+    show_in(b, "B ", "\\(a\\)\\1", "");
+    show_in(b, "B ", "a\\)", "");
+    show_in(e, "E ", "(ab|cd)+e", "xcdabe");
+    show_in(e, "E ", "a+?", "aaa");
+    show_in(e, "E ", "a**", "aa");
+    show_in(e, "E ", "\\.\\d", "a.d");
+    show_in(e, "E ", "*a", "");
+    show_in(e, "E ", "a|?b", "");
+    show_in(i, "I ", "hello", "Say HeLLo");
+    show_in(i, "I ", "[a-c]+", "xAbCd");
+    show_in(i, "I ", "[^a]", "aAb");
+    show_in(e | i, "EI ", "[[:upper:]]", "abc");
+    show_in(l, "L ", "a.b*(", "axb a.b*(");
+    show_in(l | i, "LI ", "A.B", "xa.b");
+
+    // a list: the leftmost match of any; an error's position in its pattern
+    Str p0("\\(b\\)c");
+    Str p1("a");
+    Str p2("b\\(");
+    Vec<Str> ps;
+    ps.push(p0);
+    ps.push(p1);
+    Regex any(ps.data(), 2, b);
+    Str t("xbc a");
+    printf("list: %d %d,%d %d,%d\n", any.search(t, 0) as i32, any.start(0), any.end(0),
+        any.start(1), any.end(1));
+    ps.data()[1] = p2;
+    Regex bad(ps.data(), 2, b);
+    printf("list: error at %d: %s\n", bad.error(), bad.message());
 }
 
 // a?^n a^n against a^n: 2^n ways for a backtracker, n^2 steps here
@@ -556,6 +619,7 @@ fn main() {
     groups();
     errors();
     pathological();
+    posix();
     random();
     plain();
 }
