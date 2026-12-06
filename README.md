@@ -4897,7 +4897,9 @@ machine (`uname -m`) run there instead of under qemu or on the host (an
 x86-64 machine from an x86-64 host), over one shared ssh connection
 (`tests/remote.sh`, each executable in its own temporary directory);
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
-FX-6100). `REMOTE_LOCK=FILE` (a file on that machine) runs each
+FX-6100); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
+GCC's CPU table (EV56: none, the `ext` mode is skipped; PCA56 MVI, EV6
+FIX and MVI, EV67 on all three). `REMOTE_LOCK=FILE` (a file on that machine) runs each
 program under `flock` between other users' timed runs on a shared
 machine. The vector length variants need qemu CPU models and are
 skipped; gdb and the JIT stay on the host.

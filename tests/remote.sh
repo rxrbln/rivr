@@ -9,8 +9,9 @@ ssh_() {
 [ "$1" = -m ] && { ssh_ uname -m; exit; }
 # -e: the byte order (le or be), for machine names that do not tell
 [ "$1" = -e ] && { ssh_ "printf '\\001\\000' | od -An -tu2" | grep -q 256 && echo be || echo le; exit; }
-# -c: the CPU capabilities SPARC Linux lists (cpucaps of /proc/cpuinfo)
-[ "$1" = -c ] && { ssh_ "sed -n 's/^cpucaps[^:]*: *//p' /proc/cpuinfo"; exit; }
+# -c: the CPU capabilities Linux lists in /proc/cpuinfo (SPARC: cpucaps,
+# Alpha: the cpu model)
+[ "$1" = -c ] && { ssh_ "sed -n 's/^cpucaps[^:]*: *//p; s/^cpu model[^:]*: *//p' /proc/cpuinfo"; exit; }
 # the program's arguments are plain words, the remote shell splits them;
 # REMOTE_LOCK (a file there) runs each program under flock, between other
 # users' timed runs on a machine they share

@@ -574,6 +574,7 @@ part_cpu() {
 # with all optional ISA extensions (qemu's default CPUs have them)
 part_ext() {
 	has_ext $TARGET || return
+	[ -n "$REMOTE_NOEXT" ] && [ "$RUN" = tests/remote.sh ] && return
 	pass=0 fail=0
 	MODE=ext
 	cpu=$(qemu_cpu_ext $TARGET)
@@ -858,6 +859,12 @@ fi
 # REMOTE=user@host runs its target's programs on that machine instead of qemu
 # or the host (EXTS: the extensions it has for the ext mode)
 [ -n "$REMOTE" ] && { REMOTE_M=$(tests/remote.sh -m) || exit 1; export REMOTE REMOTE_M; }
+# a remote CPU's extensions for the ext mode unless EXTS names them: Alpha's
+# by its model as in GCC's alpha.cc CPU table (none: no ext mode there)
+if [ -n "$REMOTE" ] && [ -z "${EXTS+x}" ] && [ "$REMOTE_M" = alpha ]; then
+	case $(tests/remote.sh -c) in PCA56 | PCA57) EXTS=mvi ;; EV6) EXTS=fix,mvi ;; EV67 | EV68* | EV69 | EV7*) EXTS=fix,cix,mvi ;; *) REMOTE_NOEXT=1 ;; esac
+	export EXTS REMOTE_NOEXT
+fi
 
 # the freestanding avr programs run through tests/avrrun.cc (the exit code
 # from USART1)
