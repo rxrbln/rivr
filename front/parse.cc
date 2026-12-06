@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
 
-// generics: the names declared generic in any file (1 a function, 2 a
-// variadic one, 3 a struct or union); such a name followed by '<' starts
-// type arguments (a function's in an expression only if typeArgsAhead)
+// generics: the names declared generic in the files parsed together (1 a
+// function, 2 a variadic one, 3 a struct or union); '<' after a struct's
+// starts type arguments, after other names as typeArgsAhead decides
 static Vec<u8> genericSyms;
-static bool isGeneric(Sym s) { return s < genericSyms.n && genericSyms[s]; }
+static u8 genericKind(Sym s) { return s < genericSyms.n ? genericSyms[s] : 0; }
+static bool isGeneric(Sym s) { return genericKind(s); }
 
 // the end of a balanced '(' group at k, past its ')'
 static u32 parenEnd(const Vec<Token>& v, u32 k) {
@@ -105,6 +106,8 @@ void importsOf(const Vec<Token>& v, Vec<Import>& out) {
     }
   }
 }
+
+void clearGenerics() { genericSyms.clear(); }
 
 void markGenerics(const Vec<Token>& v) {
   Vec<Sym> ps;
@@ -244,17 +247,18 @@ struct Parser {
     return s;
   }
 
-  TypeExpr* type() {
+  // cast: the type of an 'as', after which '<' may compare
+  TypeExpr* type(bool cast = false) {
     TypeExpr* te = A.make<TypeExpr>();
     te->loc = cur().loc;
     if (is(T_STAR))
       cur().fmt |= FM_PREFIX;
     if (accept(T_STAR)) {
       te->k = TypeExpr::Ptr;
-      te->elem = type();
+      te->elem = type(cast);
     } else if (accept(T_VOLATILE)) {
       te->k = TypeExpr::Volatile;
-      te->elem = type();
+      te->elem = type(cast);
     } else if (accept(T_FN)) {
       // fn R(A, B): a function's address, R absent for none; fn (R, S)(A)
       // with several results
@@ -289,7 +293,7 @@ struct Parser {
         err(cur().loc, "an array type needs its length, '[N]T'");
       te->lenExpr = expr();
       expect(T_RBRACK);
-      te->elem = type();
+      te->elem = type(cast);
     } else {
       Token& n = expect(T_IDENT);
       te->name = n.sym;
@@ -300,7 +304,7 @@ struct Parser {
             te->bound = selfArgs[p]->bound;
             return te;
           }
-        if (is(T_LT) && (isGeneric(te->name) || declArgsAhead()))
+        if (is(T_LT) && (isGeneric(te->name) || typeArgsAhead(te->name, cast)))
           te->params = typeArgs();
         else if (instName && te->name == genName && !variadic)
           te->params = selfArgs;
@@ -315,7 +319,7 @@ struct Parser {
     if (is(T_GT)) {
       cur().fmt |= FM_ANGLE;
       // a variadic generic's empty pack
-      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericSyms[t[i - 2].sym] == 2))
+      if (!(i >= 2 && t[i - 2].k == T_IDENT && genericKind(t[i - 2].sym) == 2))
         err(cur().loc, "empty type argument list");
       i++;
       return A.slice(as);
@@ -340,37 +344,28 @@ struct Parser {
     }
     return true;
   }
-  // at '<' after a generic's name in an expression: type arguments if they
-  // close and a token follows that continues no comparison, else '<'
-  // compares (C#'s rule, ECMA-334 "Grammar ambiguities")
-  bool typeArgsAhead() {
-    u32 save = i, taken = gtTaken;
+  // at '<' after the name s: type arguments if they close; in an expression
+  // only before a token that continues no comparison (C#'s rule, ECMA-334
+  // "Grammar ambiguities"). Comparisons do not chain, so only several before
+  // an operand, f(a < b, c > (d)), may compare: a declared generic decides
+  bool typeArgsAhead(Sym s, bool expr) {
+    u32 save = i, taken = gtTaken, n = 0;
     i++;
     bool ok = accept(T_GT);
     if (!ok) {
       do
-        ok = skipType();
+        ok = skipType(), n++;
       while (ok && accept(T_COMMA));
       ok = ok && closeArgs();
     }
-    Tok n = cur().k;
-    ok = ok && (n == T_LPAREN || n == T_RPAREN || n == T_RBRACK || n == T_LBRACK || n == T_RBRACE || n == T_COLON ||
-                n == T_SEMI || n == T_COMMA || n == T_DOT || n == T_EQ || n == T_NE || n == T_ANDAND || n == T_OROR ||
-                n == T_AMP || n == T_PIPE || n == T_CARET || n == T_EOF);
-    i = save;
-    gtTaken = taken;
-    return ok;
-  }
-  // at '<' after a name not declared generic: type arguments that a declared
-  // name follows, which no comparison continues with (an unknown generic)
-  bool declArgsAhead() {
-    u32 save = i, taken = gtTaken;
-    i++;
-    bool ok;
-    do
-      ok = skipType();
-    while (ok && accept(T_COMMA));
-    ok = ok && closeArgs() && is(T_IDENT);
+    Tok f = cur().k;
+    if (ok && expr) {
+      ok = f == T_LPAREN || f == T_RPAREN || f == T_RBRACK || f == T_LBRACK || f == T_RBRACE || f == T_COLON ||
+           f == T_SEMI || f == T_COMMA || f == T_DOT || f == T_EQ || f == T_NE || f == T_ANDAND || f == T_OROR ||
+           f == T_AMP || f == T_PIPE || f == T_CARET || f == T_EOF;
+      if (ok && n > 1 && (f == T_LPAREN || f == T_LBRACK || f == T_AMP))
+        ok = isGeneric(s);
+    }
     i = save;
     gtTaken = taken;
     return ok;
@@ -437,7 +432,7 @@ struct Parser {
       Expr* c = mk(EK::Cast, cur().loc);
       i++;
       c->a = e;
-      c->te = type();
+      c->te = type(true);
       e = c;
     }
     return e;
@@ -566,7 +561,7 @@ struct Parser {
       i++;
       Expr* e = mk(EK::Name, l);
       e->sym = tk.sym;
-      if (isGeneric(e->sym) && is(T_LT) && (genericSyms[e->sym] == 3 || typeArgsAhead()))
+      if (is(T_LT) && (genericKind(e->sym) == 3 || typeArgsAhead(e->sym, true)))
         e->targs = typeArgs();
       else if (instName && e->sym == genName && !variadic)
         e->targs = selfArgs;
@@ -650,9 +645,9 @@ struct Parser {
         }
         comma |= k == T_COMMA;
         // the ',' of a generic's type arguments separates no values
-        if (k == T_IDENT && isGeneric(cur().sym) && at(i + 1).k == T_LT) {
-          i++;
-          if (genericSyms[t[i - 1].sym] == 3 || typeArgsAhead()) {
+        if (k == T_IDENT && at(i + 1).k == T_LT) {
+          Sym s = t[i++].sym;
+          if (genericKind(s) == 3 || typeArgsAhead(s, true)) {
             i--;
             skipType();
           }
@@ -929,7 +924,7 @@ struct Parser {
     if (!is(T_IDENT))
       return false;
     Sym s = t[i++].sym;
-    if (!is(T_LT) || !(isGeneric(s) || declArgsAhead()))
+    if (!is(T_LT) || !(isGeneric(s) || typeArgsAhead(s, false)))
       return true;
     i++;
     do

@@ -6328,7 +6328,10 @@ starting with `_` are exempt from the unused warnings.
 files whose layout differs and exits with 1 (`make test` checks the
 tree's `.rv` files this way, but for the `tests/err` files with syntax
 errors, and that `tests/format.in` gives `tests/format.expect`). It accepts what the parser accepts (a file with errors is left
-alone): the parser marks the roles of tokens the layout needs
+alone). Each file is parsed alone, knowing only its own generics, so its
+layout does not depend on the other files given (the generics'
+syntactic disambiguation, see Generics; `make test` also checks files
+that call other files' generics alone): the parser marks the roles of tokens the layout needs
 (`Token::fmt`: unary and pointer operators, the angle brackets of
 generics, literal braces and brackets, blocks and `else` in expressions,
 function bodies), the formatter rebuilds the statement structure from
@@ -7129,16 +7132,21 @@ fn isize main() {
   generic function of a builtin's name (`max`) comes before the builtin.
   A generic function without a result is `fn show<T>(T x)`. A declaration
   of a generic is unused (`-Wunused-variable`) when it is in every
-  instance. A generic struct's name followed by `<` always starts type
-  arguments; a generic function's in an expression only when they close
-  with `>` and a token follows that continues no comparison (`( ) [ ] } :
-  ; , . == != & | ^ && ||`, C#'s rule), so a variable of that name still
-  compares (`if first < 0`). Any other name with type arguments that a
-  declared name follows (`Vec<Range> sel;`, `*Vec<Range> rs` as a parameter)
-  is a type, as no comparison continues that way: an unknown generic (its
-  module not given) or a struct that is not generic is reported as such,
-  not as a chained comparison. For now there are no generic member functions
-  or enums and no constraints (traits).
+  instance. Type arguments are decided by syntax, not by the names the
+  other files declare: in a type, `<` after a name starts them when they
+  close with `>` (`Vec<Range> sel;`, `sizeof(Box<Pair<u16>>)`); in an
+  expression, and in the type of an `as`, only when a token follows that
+  continues no comparison (`( ) [ ] } : ; , . == != & | ^ && ||`, C#'s
+  rule, ECMA-334 "Grammar ambiguities"), so a variable compares (`if
+  first < 0`). As comparisons do not chain, `hash<i64>(p, n)` can only be
+  a generic call, whether or not `hash` is known; only several arguments
+  before an operand (`(`, `[`, `&`) in a list of values,
+  `f(a < b, c > (d))`, also read as two comparisons: there a name declared
+  generic in the files compiled together takes the type arguments, others
+  compare. A generic struct's name followed by `<` always starts them. An
+  unknown generic (its module not given) or a name that is not generic is
+  reported as such, not as a chained comparison. For now there are no
+  generic member functions or enums and no constraints (traits).
 - **Variadic generics** (an overlay on the generics, no C `va_list`):
 
   ```

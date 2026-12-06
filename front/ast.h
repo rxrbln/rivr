@@ -376,6 +376,8 @@ struct Module {
 // (a generic's name followed by '<' starts type arguments); an instance
 // of g for the types args, named name, parsed into m
 void markGenerics(const Vec<Token>& toks);
+// forgets the generics marked so far
+void clearGenerics();
 // the modules toks imports at the top level, 'import a.b;' as "a/b" with
 // the import's location
 struct Import {

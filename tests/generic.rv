@@ -102,6 +102,10 @@ fn T max<T>(T a, T b) {
     if (a > b) a else b + 1000
 }
 
+fn i64 both(bool x, bool y) {
+    if (x && y) 1 else 0
+}
+
 const i64 FOUR = 4;
 Pair<i64> origin;
 
@@ -156,4 +160,6 @@ fn main() {
     i64 a = 1;
     i64 z = 2;
     printf("%d\n", if (a < z && z > a) 1 else 0);
+    // several type arguments before an operand: comparisons unless generic
+    printf("%d\n", both(a < z, z > (a)));
 }
