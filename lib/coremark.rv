@@ -669,8 +669,8 @@ fn iterate(*CoreResults res) {
     }
 }
 
-// TOTAL_DATA_SIZE 2000, 4-byte aligned
-[500]u32 static_memblk;
+// TOTAL_DATA_SIZE 2000, 8-byte aligned: the list at its start holds pointers
+[250]u64 static_memblk;
 
 // main's setup for seeds and iterations, all three algorithms, then
 // iterate; out: crclist, crcmatrix, crcstate, crc

@@ -41,7 +41,9 @@ iterate_run(core_results *res)
     }
 }
 
-static ee_u32 static_memblk[2000 / 4];
+/* pointer aligned: the list at its start holds pointers (SPARC V9 traps on
+   misaligned ones; gcc word-aligns only char arrays, as EEMBC's ee_u8 block) */
+static _Alignas(void *) ee_u32 static_memblk[2000 / 4];
 
 void
 coremark_run(ee_s16 seed1, ee_s16 seed2, ee_s16 seed3, ee_u32 iterations, ee_u16 *out)

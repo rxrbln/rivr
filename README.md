@@ -5409,7 +5409,8 @@ by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
 (Apache-2.0, kept in the file): the linked list find, reverse and merge
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
-memory, C's `for` loops as `for` (the matrix kernels count and index
+memory (pointer aligned in both ports: the list at its start holds
+pointers, SPARC V9 traps on misaligned ones), C's `for` loops as `for` (the matrix kernels count and index
 with `usize` instead of C's `ee_u32`: 6.7% fewer instructions on RISC-V,
 without zero extensions, the same on 32-bit targets). C's integer
 promotions are written out (16-bit values computed at
