@@ -4156,6 +4156,22 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `fmod`, `remquo`, `pow` and the random generator's seeding, none in a
   hot loop, so they stay. A taken `bdnz` loop measured 8 cycles per
   iteration (one or two `addi` free, four 10 cycles).
+  The PPE fetches 16-byte blocks: `lbzu`, `sthu`, `bdnz` measured 8
+  cycles per iteration at offsets 0 and 4 of a block, 10 at 8 and 12
+  (across one). Unchanged latin1 code at `--unroll 0` thereby went from
+  271 to 232 MB/s when code before it shrank (its loop at 8 mod 16).
+  Loop heads aligned to 16 (12 bytes of padding at most) gave nothing at
+  the default unrolling (latin1 unrolled 326 either way, sparse 222 to
+  213), so the model keeps 8. The emitter's line rule
+  (`Emitter::loopLine`) tests the crossing before a loop head's
+  `loopAlign` padding, so that padding can move a small loop across a
+  line (x86-64 `--cpu bulldozer` and `atom` objects change when it tests
+  after it; not measured).
+  Runtime unrolling loses on the Cell where inner loops are short:
+  CoreMark (matrices of a few elements per row) 3728 to 3556, SciMark
+  sparse (a few nonzeros per row) 239 to 222; no static criterion
+  separates them soundly from long ones (their bounds are parameters or
+  loaded), so they stay unrolled.
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a
