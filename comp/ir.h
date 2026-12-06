@@ -554,6 +554,9 @@ struct IRModule {
   // constant products of at most this many signed digits become shifts and
   // adds where multiplication is slow (IA-64: through the float unit)
   u8 mulDigits = 0;
+  // likewise for constants that fit a signed immediate of mulImm bits
+  // (PowerPC mulli, faster than its register form on some CPUs)
+  u8 mulImmDigits = 0, mulImm = 0;
   // the CPU model's word latencies: divisions by constants stay where the
   // divide is faster; 0: no model
   u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0, latFAdd = 0, latFMA = 0;

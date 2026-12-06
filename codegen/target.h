@@ -341,6 +341,7 @@ enum OpClass : u8 {
   OC_VALU,
   OC_VMUL,
   OC_VFP,
+  OC_MULI,  // a product by an immediate (PowerPC mulli); without a cost OC_MUL's
   OC_COUNT
 };
 // implicit resources of Target::schedInfo (condition codes) are RES0 + k
@@ -412,6 +413,7 @@ struct Target : TargetCost {
   const char* startSym = "_start";  // the entry point symbol (objects: weak)
   u8 abiExt = ABI_EXT_TYPE;
   u8 mulDigits = 0;                         // IRModule::mulDigits
+  u8 mulImm = 0;                            // IRModule::mulImm
   u64 shAdd = 0;                            // IRModule::shAdd
   bool balance = false;                     // IRModule::balance
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's

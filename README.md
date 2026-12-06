@@ -1996,6 +1996,12 @@ Working end to end on all targets:
   since, is dropped: the record form's CR0 (of a value from 0 to 0xffff)
   answers every compare of it with 0 (GCC's dot forms by combine;
   `ISel::recorded`, the `andi.` kept for its CR0).
+  Without `isel`, `-(a < b)` of a low-word compare (and `x - c`, `x + c`
+  of it, `-(a <= b)` by `nor`) is the sign mask of the extended operands'
+  difference, `sradi` by 63 (GCC's `subf`, `sradi` for the Cell);
+  operands extended already (known zero high bits) take no `clrldi` or
+  `extsw`: a threshold `-(t < p[i])` of bytes is `lbzu`, `subf`,
+  `sradi`, `stbu` (7 instructions before).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -4087,6 +4093,20 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   130 to 223, valid mixed 57 to 86 (gcc 75), CoreMark 2916 to 3722
   (gcc 2725); SciMark unchanged (scalar builds against gcc 16.2 `-O2`,
   whose default is `-mcpu=power4 -mtune=cell` without AltiVec).
+  Products by 16-bit constants are `mulli` (6 cycles, unpipelined, against
+  `mullw`'s 9; GCC's cell.md `cell-imul23`, its `ppccell_cost` with
+  `mulsi_const` below `mulsi`): the model's `OC_MULI` class gives
+  `IRModule::mulImmDigits` 2 against `mulDigits` 4, so constants of three
+  and more signed digits stay `mulli` where they fit (`Target::mulImm`).
+  Image planar-y 56 to 68 Mpixel/s (gcc 67), rgba-y 56 to 60, ycbcr 31 to
+  33; CoreMark, LINPACK and SciMark unchanged. The threshold's sign mask
+  above: thresh 183 to 221 (gcc 221). Variable shifts (`sld`, `slw`,
+  `sraw`, `rlwnm`, `rldcl`) measured about 14.6 cycles each, unpipelined
+  (four independent ones in a `bdnz` loop 20.8 ns per iteration, the
+  empty loop 2.5 ns, four dependent `sldi` 3.8 ns; GCC's `cell_micro`); in the benchmark kernels they occur only in
+  `fmod`, `remquo`, `pow` and the random generator's seeding, none in a
+  hot loop, so they stay. A taken `bdnz` loop measured 8 cycles per
+  iteration (one or two `addi` free, four 10 cycles).
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a
