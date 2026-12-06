@@ -2,6 +2,8 @@
 // error: an enum's base is an integer type, not 'f64'
 // error: duplicate item 'A'
 // error: item 'Big' = 300 does not fit 'u8'
+// error: item 'Past' after the largest 'i64' does not fit
+// error: item 'Over' after the largest 'u64' does not fit
 // error: mismatched types: expected 'Color', found 'i64'
 // error: arithmetic on non-integer type 'Color'
 // error: enum 'Color' has no item 'Purple'
@@ -11,6 +13,8 @@ enum Color { Red, Green }
 enum Color { Blue }
 enum Shade { A, A }
 enum u8 Small { Big = 300 }
+enum i64 Most { Max = 0x7fffffffffffffff, Past }
+enum u64 All { Max = 0xffffffffffffffff, Over }
 enum f64 Bad { X }
 
 fn main() {

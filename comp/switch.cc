@@ -84,7 +84,7 @@ struct Lower {
 
   // ranges i..j with n cases are a table: enough of them, densely
   static bool table(const Vec<Cluster>& r, u32 i, u32 j, u64 n) {
-    u64 span = (u64)(r[j].hi - r[i].lo);
+    u64 span = (u64)r[j].hi - (u64)r[i].lo;  // exact: hi >= lo
     return n >= MIN_TABLE && span < (u64)1 << 31 && (span + 1) * DENSITY <= n * 100;
   }
   // the fewest clusters for the ranges: minimal partitions of each suffix
@@ -96,9 +96,9 @@ struct Lower {
     for (u32 i = m; i-- > 0;) {
       best[i] = 1 + best[i + 1];
       end[i] = i;
-      u64 n = (u64)(ranges[i].hi - ranges[i].lo) + 1;
+      u64 n = ((u64)ranges[i].hi - (u64)ranges[i].lo) + 1;
       for (u32 j = i + 1; j < m; j++) {
-        n += (u64)(ranges[j].hi - ranges[j].lo) + 1;
+        n += ((u64)ranges[j].hi - (u64)ranges[j].lo) + 1;
         if (table(ranges, i, j, n) && 1 + best[j + 1] < best[i]) {
           best[i] = 1 + best[j + 1];
           end[i] = j;
@@ -131,7 +131,7 @@ struct Lower {
       else if (!above)
         x = make(b, Op::LeS, IT_W, k(b, c.lo), v);
       else
-        x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, c.hi - c.lo));
+        x = make(b, Op::LeU, IT_W, d = offset(b, c.lo), k(b, (i64)((u64)c.hi - (u64)c.lo)));
       condbr(b, x, to, def);
     } else if (c.to) {
       br(b, to);
@@ -177,7 +177,7 @@ struct Lower {
     msort(ranges, [](const Cluster& a, const Cluster& c) { return a.lo < c.lo; });
     u32 n = 0;
     for (Cluster& c : ranges)
-      if (n && ranges[n - 1].to == c.to && ranges[n - 1].hi + 1 == c.lo)
+      if (n && ranges[n - 1].to == c.to && (u64)ranges[n - 1].hi + 1 == (u64)c.lo)
         ranges[n - 1].hi = c.hi;
       else
         ranges[n++] = c;

@@ -336,7 +336,7 @@ struct Expander {
       Inst* bias = w(Op::ShrL, w(Op::ShrA, a, k(W - 1)), k(W - sh));
       Inst* t = w(Op::Add, a, bias);
       if (rem)
-        return w(Op::Sub, a, w(Op::And, t, k(-(i64)ad)));
+        return w(Op::Sub, a, w(Op::And, t, k((i64)(0 - ad))));
       Inst* q = w(Op::ShrA, t, k(sh));
       return negd ? w(Op::Neg, q) : q;
     }
@@ -618,7 +618,7 @@ struct Expander {
   // else floor(m * n / 2^W) as MULUH(m, n) minus m where n is negative
   // (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
   Inst* divSigned(Inst* n, i64 d) {
-    u64 ad = d < 0 ? (u64)-d & mask(W) : (u64)d;
+    u64 ad = d < 0 ? (0 - (u64)d) & mask(W) : (u64)d;
     u32 s = signedBits(n), sh;
     Inst *neg = w(Op::ShrA, n, k(W - 1)), *q;
     Wide m;
