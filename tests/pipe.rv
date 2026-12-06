@@ -4,7 +4,7 @@
 // them: axpy, scaling, dot products and sums, also on overlapping arrays
 // and with a recurrence through memory, with their results compared bit
 // for bit (without contraction: the same bits on targets without FMA)
-// flags: -O3 -ffp-contract=off
+// flags: -O3 -ffp-contract=off -fno-associative-math
 import lib.testing;
 
 fn axpy(i32 n, f64 a, *f64 x, *f64 y) {

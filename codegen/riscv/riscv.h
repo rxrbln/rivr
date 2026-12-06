@@ -233,6 +233,8 @@ enum Op : u16 {
   VWREDSUMU_VS,  // vd[0] (2 * SEW) = vs1[0] + the zero-extended lanes of vs2
   VMV_S_X,
   VMV_X_S,
+  VFREDUSUM_VS,  // unordered float sum
+  VFMV_F_S,
   // strided: d, base, stride / base, value, stride
   VLSE8,
   VLSE16,

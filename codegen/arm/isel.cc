@@ -982,6 +982,10 @@ struct Sel : ISel {
     }
     // SVE: the active lanes reduced into a SIMD register, then moved
     case ::Op::VRed: {
+      if (isVecFloat(t)) {
+        put(mI(ZFADDV, v(i), reg(a), sz));
+        break;
+      }
       u32 t2 = newV(RC_VEC), z = reg(a);
       MInst r = mI(ZRED, t2, z, sz);
       r.aux = i->imm == (i64)::Op::Add ? 0 : i->imm == (i64)::Op::Xor ? 1

@@ -200,6 +200,8 @@ const OpInfo info[] = {
     {"vwredsumu.vs", F_V, 0x57, 0, 0x30},
     {"vmv.s.x", F_VU, 0x57, 6, 0x10},
     {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
+    {"vfredusum.vs", F_V, 0x57, 1, 0x01},
+    {"vfmv.f.s", F_VM, 0x57, 1, 0x10, 0},
     {"vlse8.v", F_VLS, 0x07, 0, 0},
     {"vlse16.v", F_VLS, 0x07, 5, 0},
     {"vlse32.v", F_VLS, 0x07, 6, 0},
@@ -341,7 +343,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
   }
   // vector rotates
   if (all || name == "zvbb") {

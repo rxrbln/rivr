@@ -756,8 +756,23 @@ struct Vectorizer {
   bool isChain(Inst* y, Inst* r, u32 id) { return y == r || (role[y->id] == 5 && chain[y->id] == id); }
   Inst* redX(Inst* o) { return role[o->args[0]->id] == 4 || role[o->args[0]->id] == 5 ? o->args[1] : o->args[0]; }
   static bool isExt(Inst* x) { return x->op == Op::SExt || x->op == Op::ZExt; }
+  static bool isFloat(const Red& r) { return isFloatTy(r.phi->ty); }
+  static Op comb(const Red& r) { return r.op->op == Op::Sub ? Op::Add : r.op->op == Op::FSub ? Op::FAdd
+                                                                                             : r.op->op; }
+  // the accumulator's identity in lanes: all ones for And, else zero
+  // (+0.0 for float sums: reassociation ignores the sign of zero, as GCC's)
+  Inst* ident(const Red& r) {
+    if (!isFloat(r))
+      return make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0));
+    Inst* z = make(G, Op::Const, r.phi->ty);
+    z->imm = 0;
+    return make(G, Op::VSplat, lane, z);
+  }
+  // float sums (FAdd, FSub) only where they may be reassociated (GCC's
+  // -fassociative-math, LLVM's reassoc reductions): partial sums in lanes
   bool reduction(Inst* r) {
-    if (r->ty != IT_W)
+    bool fl = (r->ty == IT_F32 || r->ty == IT_F64) && M.assoc;
+    if (r->ty != IT_W && !fl)
       return false;
     Inst* u = r->args[pb];
     u32 id = reds.n;
@@ -787,13 +802,16 @@ struct Vectorizer {
           continue;
         if (role[y->id] || !inBody(y))
           return false;
+        if (fl && (isExt(y) || y->op == Op::Phi || y->op == Op::Select))
+          return false;
         if (isExt(y)) {
           if (red.ext && (red.ext->op != y->op || red.ext->imm != y->imm))
             return false;
           if (!red.ext)
             red.ext = y;
         } else if (y->op != Op::Phi && y->op != Op::Select) {
-          bool ok = y->op == Op::Add || y->op == Op::Sub || y->op == Op::Xor || y->op == Op::Or || y->op == Op::And;
+          bool ok = fl ? y->op == Op::FAdd || y->op == Op::FSub
+                       : y->op == Op::Add || y->op == Op::Sub || y->op == Op::Xor || y->op == Op::Or || y->op == Op::And;
           if (!ok || (red.op && red.op->op != y->op))
             return false;
           if (!red.op)
@@ -824,7 +842,8 @@ struct Vectorizer {
           if (isChain(x->args[k], r, id) != (!sel || k > 0))
             return false;
       } else if (!isExt(x) && (isChain(x->args[1], r, id) == isChain(x->args[0], r, id) ||
-                               (x->op == Op::Sub && !isChain(x->args[0], r, id)) || (red.ext && !extd[x->id]))) {
+                               ((x->op == Op::Sub || x->op == Op::FSub) && !isChain(x->args[0], r, id)) ||
+                               (red.ext && !extd[x->id]))) {
         return false;
       }
     }
@@ -845,6 +864,11 @@ struct Vectorizer {
       const Red& r = reds[q];
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
+      if (isFloat(r)) {
+        if (!isVecFloat(lane) || laneTy(lane) != r.phi->ty || !(c & VC_FADD) || (!U.bytes && !(c & VC_RED)))
+          return false;
+        continue;
+      }
       if (isVecFloat(lane) || !(c & (add ? VC_ADD : VC_LOGIC)) || (!U.bytes && !(c & VC_RED)))
         return false;
       if (bits >= M.wordBits)
@@ -868,7 +892,7 @@ struct Vectorizer {
         return false;
     for (Inst* x : seq)
       if (role[x->id] == 5 && x->op != Op::Phi && x->op != Op::Select && !isExt(x) && x->op != Op::Add && x->op != Op::Sub &&
-          8 * S < M.wordBits && !fits(range(redX(x)), 8 * S, false))
+          !isVecFloat(lane) && 8 * S < M.wordBits && !fits(range(redX(x)), 8 * S, false))
         return false;
     return true;
   }
@@ -1926,7 +1950,7 @@ struct Vectorizer {
       v = pick(condMask(b, x->args[0]), d(x->args[1]), d(x->args[2]));
     } else {
       Inst *c = d(role[x->args[0]->id] >= 4 ? x->args[0] : x->args[1]), *y = vec(redX(x));
-      v = c ? make(b, op == Op::Sub ? Op::Add : op, lane, c, y) : y;
+      v = c ? make(b, comb(r), lane, c, y) : y;
     }
     vmap[x->id] = v;
     if (x != r.root || !v)
@@ -1938,13 +1962,14 @@ struct Vectorizer {
       r.acc = make(b, neg ? Op::Sub : op, lane, r.acc, neg ? v->args[0] : v);
       return;
     }
-    Inst* s = make(b, Op::VRed, IT_W, v, curVl);
-    s->imm = (i64)(op == Op::Sub ? Op::Add : op);
+    u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
+    Inst* s = make(b, Op::VRed, ty, v, curVl);
+    s->imm = (i64)comb(r);
     s->aux = flushAt ? 1 : 0;
     // VRed is modulo the lanes' width: logic operations clear the bits above
-    if (op != Op::Add && op != Op::Sub && 8 * S < M.wordBits)
+    if (op != Op::Add && op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
       s = make(b, Op::And, IT_W, s, k(b, (i64)((1ull << (8 * S)) - 1)));
-    r.acc = make(b, op, IT_W, r.acc, s);
+    r.acc = make(b, op, ty, r.acc, s);
   }
 
   // VLoad and VStore aux 2: an access aligned by the checks (narrower elements
@@ -2014,7 +2039,7 @@ struct Vectorizer {
   }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
-  Inst* lanes(Block* b, const Red& r) { return lanes(b, r.acc, r.op->op == Op::Sub ? Op::Add : r.op->op); }
+  Inst* lanes(Block* b, const Red& r) { return lanes(b, r.acc, comb(r)); }
   Inst* lanes(Block* b, Inst* acc, Op comb) {
     u32 n = U.bytes / S;
     Inst* s = make(b, Op::Slot, IT_W);
@@ -2024,9 +2049,10 @@ struct Vectorizer {
     st->size = (u8)S;
     Inst* v = nullptr;
     for (u32 j = 0; j < n; j++) {
-      Inst* l = make(b, Op::Load, IT_W, j ? make(b, Op::Add, IT_W, s, k(b, j * S)) : s);
+      u8 ty = isVecFloat(lane) ? laneTy(lane) : (u8)IT_W;
+      Inst* l = make(b, Op::Load, ty, j ? make(b, Op::Add, IT_W, s, k(b, j * S)) : s);
       l->size = (u8)S;
-      v = v ? make(b, comb, IT_W, v, l) : l;
+      v = v ? make(b, comb, ty, v, l) : l;
     }
     return v;
   }
@@ -2286,8 +2312,8 @@ struct Vectorizer {
     Vec<Inst*> in, ph, acc;
     for (Red& r : reds) {
       for (u32 j = 0; j < c; j++) {
-        in.push(j ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : r.acc);
-        ph.push(make(b, Op::Phi, isVecTy(r.acc->ty) ? lane : (u8)IT_W));
+        in.push(j ? ident(r) : r.acc);
+        ph.push(make(b, Op::Phi, isVecTy(r.acc->ty) ? lane : r.acc->ty));
         acc.push(ph.back());
       }
     }
@@ -2410,11 +2436,18 @@ struct Vectorizer {
       reds[q].acc = whole ? w : splatK(zeroSplat, 0);
     }
     for (u32 q = 0; !fl && q < reds.n; q++) {
-      Op comb = reds[q].op->op == Op::Sub ? Op::Add : reds[q].op->op;
+      Red& r = reds[q];
       for (u32 w = 1; w < c; w *= 2)
         for (u32 j = 0; j + w < c; j += 2 * w)
-          xs[q * c + j] = make(exit, comb, lane, xs[q * c + j], xs[q * c + j + w]);
-      reds[q].acc = xs[q * c];
+          xs[q * c + j] = make(exit, comb(r), lane, xs[q * c + j], xs[q * c + j + w]);
+      r.acc = xs[q * c];
+      // scalable float sums: the whole vectors' lanes onto the sum, the
+      // partial vectors after it reduce per vector
+      if (whole && isFloat(r)) {
+        Inst* s = make(exit, Op::VRed, r.phi->ty, r.acc, lv);
+        s->imm = (i64)Op::FAdd;
+        r.acc = r.wide = make(exit, Op::FAdd, r.phi->ty, r.wide, s);
+      }
     }
     cur = exit;
     i = e;
@@ -2428,15 +2461,18 @@ struct Vectorizer {
     // accumulators: lanes from the identity (fixed width, narrow sums), or
     // the initial word (scalable units, which reduce each vector)
     for (Red& r : reds) {
-      r.acc = U.bytes || flushAt ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
+      r.acc = U.bytes || flushAt || isFloat(r) ? ident(r) : use(r.phi->args[1 - pb], G);
       r.wide = pl ? r.phi : use(r.phi->args[1 - pb], cur);
     }
     if (inds.n)
       inductions(i);
     // scalable: partial vectors per step; fixed width: four vectors per step,
     // then one, then a partial vector (AVX-512 masks) or the scalar loop
+    bool fsum = false;
+    for (Red& r : reds)
+      fsum |= isFloat(r);
     if (!U.bytes) {
-      if (flushAt)
+      if (flushAt || fsum)
         loop(cur, i, 1);
       loop(cur, i, 0);
     } else {
@@ -2466,7 +2502,7 @@ struct Vectorizer {
     for (Red& r : reds) {
       Inst* v = r.acc;
       if (U.bytes)
-        v = flushAt ? r.wide : make(cur, r.op->op == Op::Sub ? Op::Add : r.op->op, IT_W, r.wide, lanes(cur, r));
+        v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, lanes(cur, r));
       if (r.ext) {
         v = make(cur, r.ext->op, IT_W, v);
         v->imm = r.ext->imm;
