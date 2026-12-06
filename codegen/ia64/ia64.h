@@ -41,6 +41,10 @@ enum Reg : u32 {
   F32 = 160,
 };
 const u32 NIN = 8, NLOC = 80, NOUT = 8;
+const u32 SLOTS = 3;  // instruction slots of a bundle
+// Itanium 2's dispersal of a cycle's two bundles: M, I (movl too), F, B units
+const u32 DISP_M = 4, DISP_I = 2, DISP_F = 2, DISP_B = 3, ISSUE = 2 * SLOTS;
+const u32 INS_RES = 8;  // resources one instruction reads or writes at most
 
 // r[0] is the destination, r[1], r[2] the sources; memory operands are
 // one register (the address), imm a displacement only for frame accesses

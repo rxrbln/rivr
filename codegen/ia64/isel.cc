@@ -37,7 +37,7 @@ static const VecForm vecForms[] = {
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
     vec = vecForms;
-    nvec = sizeof vecForms / sizeof *vecForms;
+    nvec = countof(vecForms);
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
@@ -207,7 +207,7 @@ struct Sel : ISel {
     m.aux = 1;
   }
   void load(Inst* i) {
-    static const u16 ops[4] = {LD1, LD2, LD4, LD8};
+    static const u16 ops[] = {LD1, LD2, LD4, LD8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -224,7 +224,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {ST1, ST2, ST4, ST8};
+    static const u16 ops[] = {ST1, ST2, ST4, ST8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
