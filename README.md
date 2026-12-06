@@ -220,7 +220,18 @@ Working end to end on all targets:
   the loop's register pressure (most vregs live at once per class, from
   the same block liveness) stays within the allocatable registers,
   readers decided first so a chain read only by its moved float move
-  takes none. Beside calls a single instruction stays (a callee-saved
+  takes none. The pressure counts only vregs the loop reads or writes
+  (LLVM MachineLICM's `InitRegPressure` leaves out the live-through
+  registers): a value live across the loop without a use in it is spilled
+  around the loop at its definition and uses outside, the cheapest choice
+  of the allocator's spill weights (uses by loop depth over the length).
+  SHA-256's 8 entry values, live across the round loop for the final
+  `h[i] += a`, filled the count, so on sparc64 the K table address
+  (`rd %pc` and 4 instructions), the 0xffffffff mask and `w`'s frame
+  address stayed in the round loop: 2856 to 2264 ns per block on the
+  UltraSPARC IIIi (gcc 15.2 -O2: 1755); qemu instructions sparc64
+  SHA-256 -4.2%, image -3.4%, utf8 -1.7%, sparc image -1.8%, kernel text
+  over all targets -148 bytes (i386 +128, sparc64 -128, hppa -120). Beside calls a single instruction stays (a callee-saved
   register costs more than it saves); chains move there too, counted in
   emitted instructions (`Target::rematCost`: 32-bit ARM's address pseudo
   is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`), and such chains
