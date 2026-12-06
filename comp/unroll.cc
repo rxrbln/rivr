@@ -26,7 +26,7 @@ struct Unroller {
   Block *H = nullptr, *L = nullptr, *P = nullptr, *X = nullptr;
   Vec<Block*> body;
   Vec<u8> in;
-  Inst *iv = nullptr, *inc = nullptr, *n = nullptr, *cmp = nullptr;
+  Inst *iv = nullptr, *inc = nullptr, *n = nullptr, *cmp = nullptr, *tc = nullptr;
   u32 pk = 0, lk = 0, ops = 0;
   bool cont = true;  // the latch continues on a true condition
   bool grd = false;  // i0 < n on entry
@@ -185,6 +185,12 @@ struct Unroller {
     b->insts.push(i);
     return i;
   }
+  // x, made last in b, moved before b's terminator
+  static Inst* before(Block* b, Inst* x) {
+    b->insts.pop();
+    b->insts.insert(b->insts.n - 1, x);
+    return x;
+  }
   Inst* k(Block* b, i64 v) {
     Inst* c = make(b, Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
@@ -241,6 +247,7 @@ struct Unroller {
       Inst* q = make(b, Op::ShrL, IT_W, make(b, Op::Sub, IT_W, d, k(b, 1)), k(b, log2u((u64)step)));
       d = make(b, Op::Add, IT_W, q, k(b, 1));
     }
+    tc = d;
     Inst* m = make(b, Op::ShrL, IT_W, d, k(b, log2u(K)));
     if (!grd)
       m = make(b, Op::And, IT_W, m, make(b, Op::Neg, IT_W, make(b, lt, IT_W, i0, n)));
@@ -389,8 +396,8 @@ struct Unroller {
         br(prevL, cb[0]);
       prevL = cb[idx[L->id]];
     }
-    // guarded loops enter the remainder after a test of its own (from both
-    // ways), which counted loops take as their guard
+    // guarded loops run the remainder tc mod K times, counted by a counter
+    // of its own after a test of that count (the guard of counted loops)
     Block *R = block(at), *RJ = block(at), *RH = grd ? block(at) : nullptr;
     Inst* u1 = make(prevL, Op::Add, IT_W, u, k(prevL, 1));
     condbr(prevL, make(prevL, Op::LtU, IT_W, u1, m), H0, R);
@@ -440,13 +447,31 @@ struct Unroller {
       outs[j] = v;
     }
     Block* RL = RJ;
+    Inst* r = nullptr;
     if (grd) {
-      condbr(RJ, make(RJ, lt, IT_W, ri, n), RH, XE);
+      Inst* km = before(PE, k(PE, K - 1));
+      r = before(PE, make(PE, Op::And, IT_W, tc, km));
+      condbr(RJ, make(RJ, Op::LtU, IT_W, zero, r), RH, XE);
       RL = RH;
     }
+    (void)ri;
     br(RL, H);
     H->preds.pop();
     H->preds[pk] = RL;
+    if (r) {
+      Inst* v = make(H, Op::Phi, IT_W);
+      H->insts.pop();
+      H->insts.insert(0, v);
+      Inst* lt0 = L->term();
+      Inst* one = before(L, k(L, 1));
+      Inst* v1 = before(L, make(L, Op::Add, IT_W, v, one));
+      Inst* c = before(L, make(L, cont ? Op::LtU : Op::LeU, IT_W, cont ? v1 : r, cont ? r : v1));
+      for (Block* p : H->preds)
+        addArg(v, p == L ? v1 : zero);
+      removeUser(lt0->args[0], lt0);
+      lt0->args[0] = c;
+      c->users.push(lt0);
+    }
     for (u32 j = 0; j < outs.n; j++)
       addArg(xphis[j], outs[j]);
     for (Block* b : body)
