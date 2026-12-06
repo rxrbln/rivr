@@ -1321,8 +1321,15 @@ Working end to end on all targets:
   (the strictest alignment of them), and a slot nothing uses gets no
   memory. The ends are no uses (cleanup drops those of a slot without
   address uses, inlining costs skip them); a block of only ends and a jump
-  is bypassed, its ends go to a predecessor without other successors, else
-  they are left out (the slot just stays live longer). Three inlined calls
+  is bypassed by the predecessors without other successors, which take its
+  ends; one with others keeps the block on its edge until the coloring,
+  which bypasses it then (but into phis: it is the edge's split), as an end left out kept its
+  slots live to the function's end on that path: the frame depended on the
+  CFG's shape (SciMark's `main` took 1336 or 1624 bytes on x86-64 with
+  `FFT_N` or `2 * FFT_SIZE` at the calls, now 456 either way; over the
+  tests and kernel suites at `-O2` the frames of 151 functions on x86-64
+  and 152 on `ppc` shrink, none grows, in sum by 12%, and `.text` by 21080
+  and 940 bytes, no object grows; `tests/opt/slotedge.rv`). Three inlined calls
   of a function with a `[32]u64` buffer whose address escapes to `write`
   took 776 bytes of frame on x86-64, now 264 (`tests/opt/slots.rv`;
   `tests/slots.rv` checks values across nested scopes, loops with `break`
