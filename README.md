@@ -2160,7 +2160,9 @@ Working end to end on all targets:
   `TargetLowering::ShrinkDemandedConstant` and the RISC-V and AArch64
   `targetShrinkDemandedConstant`): the constant of an `&`, `|`, `^` or `+`
   of whose bits only the low b matter (the users' demanded bits; for a
-  mask also the other operand's known zero high bits) becomes the one of
+  mask also the other operand's known zero high bits, where that operand's
+  own users read at least b bits: above its demanded bits a backend leaves
+  the register undefined, as Alpha's `ldl` of a `u32`) becomes the one of
   lowest immediate cost (`TargetCost::immCost`: 0 where the instruction
   takes it as an immediate, else the target's constant materialization)
   among those with the same low b bits, zero, one or sign filled above:
@@ -3565,8 +3567,8 @@ without a test toolchain here, no JIT):
   product or quotient rounds twice (one unit in the last place off where
   the 53-bit result is a tie of the subnormal grid, sums and singles are
   exact as they are). `-mieee` rounds them once: the result's double is
-  stored and its exponent field tested (`bftst`); where it is subnormal, a
-  slow path takes t = |q| 2^1074 and, only where t is k + 1/2, decides the
+  stored and its exponent field tested (`bftst`); where it is 0 or 1 (the
+  tie (2^53 - 1) 2^-1075 stores as 2^-1022), a slow path takes t = |q| 2^1074 and, only where t is k + 1/2, decides the
   side of the exact result: with b = B 2^e (B its integer significand), for
   a quotient P = |a| 2^-e and R = |q|, for a product P = |q| 2^-e and
   R = |a|, P / R - B lies in (-1, 1) with the sign of |exact| - |q| (the
@@ -3576,8 +3578,8 @@ without a test toolchain here, no JIT):
   byte is not used: qemu's saturates for quotients beyond 2^31. A normal
   result costs three instructions more (the first operand's store, `bftst`,
   `bne`): LINPACK executes 18% more instructions under qemu, SciMark 13%.
-  The test runner passes `-mieee`; `tests/fdiv.rv` has 8000 such ties,
-  which the default gets wrong in about 2500. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
+  The test runner passes `-mieee`; `tests/fdiv.rv` has 8000 such ties and
+  400 at the largest, which the default gets wrong in about 2500. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
   ...; the inverse predicate for the fall-through), `fintrz` and
   `fmove.l` for conversions, `u32` to float by adding 2^32 where negative.
 - Linux m68k ABI (gcc's `m68k/linux.h`): every argument on the stack in
