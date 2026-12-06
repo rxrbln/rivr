@@ -5,17 +5,18 @@
 // modes: base cpu ext
 import lib.testing;
 
-[4200]u8 a;
-[4200]u8 b;
-[4200]u8 c;
-[4200]u8 d;
-[4200]u8 o1;
-[4200]u8 o2;
-[4200]u8 o3;
+const isize SIZE = 4200;
+[SIZE]u8 a;
+[SIZE]u8 b;
+[SIZE]u8 c;
+[SIZE]u8 d;
+[SIZE]u8 o1;
+[SIZE]u8 o2;
+[SIZE]u8 o3;
 
 fn main() {
     Rand r(3);
-    for (isize i = 0; i < 4200; i += 1) {
+    for (isize i = 0; i < SIZE; i += 1) {
         a[i] = r.top(8) as u8;
         b[i] = r.top(8) as u8;
         c[i] = r.top(8) as u8;
@@ -40,7 +41,7 @@ fn main() {
     len[6] = 100;
     len[7] = 1000;
     u64 h = 0;
-    for (isize k = 0; k < 8; k += 1) {
+    for (isize k = 0; k < sizeof(len) / sizeof(isize); k += 1) {
         isize n = len[k];
         isize o = k % 3;
         rgba_gray(&o1[o], &a[o], n);
@@ -64,8 +65,8 @@ fn main() {
     printf("%d\n", hash(&o2[0], 37 * 23) as i64);
     blur3x3(&o1[0], &b[0], 64, 64);
     sobel(&o2[0], &b[0], 64, 64);
-    printf("%d\n", (hash(&o1[0], 4096) * 3 + hash(&o2[0], 4096)) as i64);
+    printf("%d\n", (hash(&o1[0], 64 * 64) * 3 + hash(&o2[0], 64 * 64)) as i64);
     blur3x3(&o1[0], &c[0], 3, 3);
     sobel(&o2[0], &c[0], 3, 3);
-    printf("%d\n", (hash(&o1[0], 9) * 3 + hash(&o2[0], 9)) as i64);
+    printf("%d\n", (hash(&o1[0], 3 * 3) * 3 + hash(&o2[0], 3 * 3)) as i64);
 }

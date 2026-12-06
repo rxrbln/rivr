@@ -1,3 +1,5 @@
+const isize SIZE = 70000;
+
 fn i64 touch(*u8 p, isize n) {
     i64 s = 0;
     isize i = 0;
@@ -9,12 +11,12 @@ fn i64 touch(*u8 p, isize n) {
 }
 
 fn main() {
-    [70000]u8 buf;
+    [SIZE]u8 buf;
     i64 x = 7;
     const auto px = &x;
     buf[0] = 1;
-    buf[69999] = 2;
-    buf[35000] = 3;
-    printf("%d\n", touch(&buf[0], 70000));
-    printf("%d\n", *px + buf[69999] as i64);
+    buf[SIZE - 1] = 2;
+    buf[SIZE / 2] = 3;
+    printf("%d\n", touch(&buf[0], SIZE));
+    printf("%d\n", *px + buf[SIZE - 1] as i64);
 }

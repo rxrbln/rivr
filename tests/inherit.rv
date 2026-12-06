@@ -141,7 +141,7 @@ fn isize main() {
         bad += 64;
     [3]*Shape all = [&c, &d, &c];
     i64 sum = 0;
-    for (isize i = 0; i < 3; i += 1)
+    for (isize i = 0; i < sizeof(all) / sizeof(*Shape); i += 1)
         sum += all[i].sides();
     if (sum != 9)
         bad += 128;

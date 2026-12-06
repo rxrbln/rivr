@@ -30,10 +30,11 @@ fn T power<T>(T x, i64 n) {
     if (n == 0) 1 else x * power(x, n - 1)
 }
 
+const i64 CAP = 8;
 i64 dropped;
 
 struct Stack<T> {
-    private [8]T items;
+    private [CAP]T items;
     private i64 n;
     Stack() {
         n = 0;
@@ -42,7 +43,7 @@ struct Stack<T> {
         dropped += n;
     }
     fn push(T x) {
-        if n < 8 {
+        if n < CAP {
             items[n] = x;
             n += 1;
         }
