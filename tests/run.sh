@@ -416,7 +416,7 @@ run_all() {
 run_batch() {
 	names=
 	for p in $pending; do names="$names ${p#*:}"; done
-	tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
+	I860_LOG=$OUT/i860$MODE tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
 	rc=$?
 	if [ $rc = 77 ]; then echo "$TARGET $OPT${MODE:+ $MODE}: skipped, $(tail -1 $OUT/batch$MODE.log)"; skipped=1; return; fi
 	[ $rc = 0 ] || { echo "FAIL $TARGET $OPT${MODE:+ $MODE} batch"; tail -5 $OUT/batch$MODE.log | sed 's/^/  /'; }
