@@ -397,11 +397,11 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k) get the chain back as `AddC`/`SubC`
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1) get the chain back as `AddC`/`SubC`
   ops (`formCarries` after expansion, as LLVM's DAG combiner forms
   `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde`, `addcc`/`addx`,
-  `add.l`/`addx.l` (`subs`/`sbc`, `sub`/`sbb`, `subfc`/`subfe`,
-  `subcc`/`subx`, `sub.l`/`subx.l` for subtractions) instead of a compare,
+  `add.l`/`addx.l`, `add`/`add,c` (`subs`/`sbc`, `sub`/`sbb`, `subfc`/`subfe`,
+  `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b` for subtractions) instead of a compare,
   a set and an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
@@ -3822,6 +3822,14 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   22.2M to 17.0M, image 2.95M to 2.49M, utf8 7.44M to 4.28M, Adler-32
   6.59M to 5.80M, vector 6.23M to 5.70M, mul32 2.36M to 1.88M. Unfilled
   delay slots (`nop`) are below 0.4% of the executed instructions.
+- 64-bit sums carry in the PSW's C/B bits (`FT_CARRY`, 32-bit only): the
+  low word `add`, `addi` (11 bits; `a - k` as `addi -k`, whose carry is
+  `sub`'s no-borrow for k != 0) or `sub`, `subi`, the high word `add,c`
+  or `sub,b`. Every `add` and `sub` form, `sh1add` and `ds` change the
+  bits, `ldo`, `ldil`, `addil`, `or` (`copy`) and loads do not: the
+  pair stays adjacent but for constants, copies and reloads. Objects at
+  `-O2`: `tests/int64.rv` 140 instructions smaller (2.0%),
+  `tests/wide.rv` 120, the runtime's `printf` 72, Richards 8.
 - System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
   arguments in r26-r21; the kernel returns `-errno` in r28 itself.
 - ELF: `EM_PARISC` with `EFA_PARISC_1_1`, `ELFOSABI_GNU` as GCC's

@@ -151,6 +151,24 @@ struct Sel : ISel {
     put(mR(op, v(d), ra, rb));
   }
 
+  // add, addi, sub and subi setting the carry of the AddC or SubC after them
+  // (kept though nothing else reads them); a - k is addi -k, whose carry is
+  // sub's (no borrow) for k != 0
+  void carry(Inst* d, Inst* a, Inst* b) {
+    bool sub = d->op == ::Op::Sub;
+    MInst m;
+    if (sub && isC(a) && fits11(cval(a)))
+      m = mI(SUBI, v(d), reg(b), cval(a));
+    else if (isC(b) && cval(b) && fits11(sub ? -cval(b) : cval(b)))
+      m = mI(ADDI, v(d), reg(a), sub ? -cval(b) : cval(b));
+    else {
+      u32 ra = reg(a), rb = reg(b);
+      m = mR(sub ? SUB : ADD, v(d), ra, rb);
+    }
+    m.flags |= MF_VOL;
+    put(m);
+  }
+
   static Cond cond(::Op op) {
     switch (op) {
     case ::Op::Eq: return C_EQ;
@@ -674,6 +692,10 @@ struct Sel : ISel {
     case ::Op::Add: {
       if (isC(a))
         std::swap(a, b);
+      if (carryUser(i)) {
+        carry(i, a, b);
+        break;
+      }
       if (isC(b) && fits14(cval(b))) {
         put(mI(LDO, v(i), reg(a), cval(b)));
         break;
@@ -693,13 +715,17 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
-      if (isC(b) && fits14(-cval(b)))
+      if (carryUser(i))
+        carry(i, a, b);
+      else if (isC(b) && fits14(-cval(b)))
         put(mI(LDO, v(i), reg(a), -cval(b)));
       else if (isC(a) && fits11(cval(a)))
         put(mI(SUBI, v(i), reg(b), cval(a)));
       else
         rr(SUB, i, a, b);
       break;
+    case ::Op::AddC: rr(ADDC, i, a, b); break;
+    case ::Op::SubC: rr(SUBB, i, a, b); break;
     // only in the 32-bit target's helpers: the divide step sequences on r26, r25
     case ::Op::DivS:
     case ::Op::DivU:

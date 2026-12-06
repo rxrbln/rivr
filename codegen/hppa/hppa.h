@@ -46,6 +46,9 @@ enum Op : u16 {
   LDO,     // d, a, imm: d = a + imm (any 32-bit imm)
   LI,      // d, imm
   SUBI,    // d, a, imm: d = imm - a (11 bits)
+  ADDI,    // d, a, imm: d = a + imm (11 bits), setting the carry
+  ADDC,
+  SUBB,  // d, a, b: add,c a + b + C and sub,b a + ~b + C (32-bit)
   SHLI,
   SHRLI,
   SHRAI,  // d, a, imm: zdep, extru, extrs (hppa64: of doublewords)
