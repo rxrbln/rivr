@@ -1106,6 +1106,13 @@ struct X64Emitter : Emitter {
       b32(0);
       return;
     }
+    if (data && m32 && xreg != NONE) {
+      b8((reg & 7) << 3 | 4);
+      b8(xshift << 6 | (xreg & 7) << 3 | 5);
+      reloc(REL_ABS32, RS_DATA, dataSym, disp);
+      b32(0);
+      return;
+    }
     if (data && m32) {
       b8((reg & 7) << 3 | 5);
       reloc(REL_ABS32, RS_DATA, dataSym, disp);

@@ -163,7 +163,13 @@ Working end to end on all targets:
   them. After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
-  CoreMark +0.9%, SciMark's sparse multiply +10%. Caller saved ones come before the first callee saved register, so leaf functions take them instead
+  CoreMark +0.9%, SciMark's sparse multiply +10%. Spill slot coalescing
+  (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
+  spilled values joined by a copy whose live intervals are disjoint share
+  one slot, innermost loops' copies first, and the copy goes; the rotated
+  SHA-256 state on i386 lost four loads and stores per round (with the
+  indexed absolute addresses below, the Atom's SHA-256 0.79x to 0.87x of
+  gcc `-O2 -march=atom`). Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
   `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
@@ -571,12 +577,18 @@ Working end to end on all targets:
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
   callee's IR when the callee is small (cost up to 40, roughly its
-  instructions), when a program calls it only once and the call is not in
+  instructions; up to 80, the `-O3` budget, for a leaf called on a cycle
+  of the caller's CFG, where the call is all its overhead, as GCC weighs
+  calls by their frequency), when a program calls it only once and the call is not in
   an `inline fn` (whose copies would each take one; objects export every
   function, so there only the size counts), or when it is declared
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
-  its variables, for debug information. `-O0` never inlines.
+  its variables, for debug information. `-O0` never inlines. The leaf
+  budget inlines SciMark's `random_next` into Monte Carlo's loop: Atom
+  31 to 67 MFLOPS (gcc `-O2`, which cannot inline across its files, 46),
+  Cell 25 to 31 (gcc 36), x86-64 host +17%; the rest of the suites within
+  noise but the Cell's LU, 261 to 241 with unchanged code (its layout).
 - In-out argument promotion (`-O1`, after inlining, `comp/argpromote.cc`):
   copy-in/copy-out (value-result, Ada's `in out`) for a pointer
   parameter of a private function whose address is never taken, when the
@@ -2096,7 +2108,14 @@ Working end to end on all targets:
   `fabs`, `copysign`, `signbit`, `isnan`, `isinf` and `isfinite` work on
   the bits, `sqrt` is the builtin. The f32 forms (`sinf` .. `tanhf`, 30)
   round the double function's result once: exact where it is, else
-  faithful. Results are those of rounding to nearest; there is no fenv, so
+  faithful; `expf` and `tanhf` (GELU and softmax of `lib/nn16.rv`) have
+  their own single precision code in double arithmetic: `expf` glibc's
+  (ARM optimized-routines, Szabolcs Nagy) x = (k + r) ln2 / 32, a table
+  of 2^(i/32) and a cubic for 2^(r/32), at most 0.502 ulp and glibc's
+  bits; `tanhf` CORE-MATH's (Sibidanov, glibc 2.41+) odd rational of
+  degree 15/14 with one division, correctly rounded, saturating beyond
+  |x| > 9.01. Against the double functions on x86-64 (`kernels.sh nn16`,
+  scalar) gelu went from 88 to 148 and softmax from 54 to 117 Melem/s. Results are those of rounding to nearest; there is no fenv, so
   no exception flags. Out arguments are pointers as in C (`frexp(x, &e)`).
   One change to the sources: fdlibm's `pow` for |y| > 2^31 with |1 - x| <=
   2^-20 multiplies x - 1 (up to 33 bits) by a 24-bit head of 1/ln2, which
@@ -2116,7 +2135,7 @@ Working end to end on all targets:
   0.888, `atan` 0.762, `atan2` 1.330, `exp` 0.862, `expm1` 0.806, `log`
   0.890, `log2` 0.733, `log10` 0.680, `log1p` 0.786, `pow` 0.823, `cbrt`
   0.666, `hypot` 1.014, `sinh` 1.637, `cosh` 1.252, `tanh` 2.045, `asinh`
-  1.538, `acosh` 1.947, `atanh` 1.583; the f32 forms 0.5; the others
+  1.538, `acosh` 1.947, `atanh` 1.583; the f32 forms 0.5 (`expf` 0.502); the others
   exact. Those above 1 ulp round an intermediate by design (the quotient
   y / x, the sum under `sqrt`, `expm1` or `log1p` in musl's hyperbolics,
   which it documents with up to 2 ulp); the musl ports give musl's C bits
@@ -2211,7 +2230,11 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
-  RIP relative, and loads a jump table's address the same way. With
+  RIP relative, and loads a jump table's address the same way. A global
+  indexed by a register is `[disp32 + index * scale]` (`K(,%esi,4)`)
+  instead of the address in a register, which i386 has few of (not on
+  x87 operations or accesses without another operand, whose index would
+  have to be operand 0). With
   `--pic` (implied by `-shared`) they are relative to a PC base register
   that a call of `__x86.get_pc_thunk.REG` sets (see Shared objects). Alignment
   padding is single-byte `nop`s (the long `nopl` came with the P6).

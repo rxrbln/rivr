@@ -568,17 +568,32 @@ struct Sel : ISel {
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
   // a scalar access: a global plus a displacement is RIP relative, without
-  // a base register (MF_DATA); false for other addresses
-  bool dataAddr(Inst* a, MInst& m, u32 size) {
+  // a base register (MF_DATA); i386 absolute, with idx also indexed: the
+  // index follows m's operands, of which one must stay (index 0 is none)
+  bool dataAddr(Inst* a, MInst& m, u32 size, bool idx = false) {
     if (pcb)
       return false;
     Addr r = address(a, size);
-    if (r.index || !r.base || r.base->op != ::Op::Global)
+    if ((r.index && (!m32 || !idx)) || !r.base || r.base->op != ::Op::Global)
       return false;
     m.flags = MF_DATA;
     m.sym = (u32)r.base->imm;
     m.imm = r.disp;
+    dataIndex = r.index;
+    dataShift = r.shift;
     return true;
+  }
+  Inst* dataIndex = nullptr;
+  u32 dataShift = 0;
+  // the index of the last dataAddr as m's last use
+  void addIndex(MInst& m) {
+    if (!dataIndex)
+      return;
+    u32 x = m.nd + m.nu++;
+    m.r[x] = reg(dataIndex);
+    m.index = (u8)x;
+    m.shift = (u8)dataShift;
+    dataIndex = nullptr;
   }
   void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
     if (r.slot >= 0) {
@@ -660,10 +675,11 @@ struct Sel : ISel {
   // m's memory operand at load l's address: the base at r[k], which nu
   // counts; RIP relative globals have none, the operands after it move up
   void memAt(MInst& m, Inst* l, u32 k) {
-    if (dataAddr(l->args[0], m, l->size)) {
+    if (dataAddr(l->args[0], m, l->size, m.nd + m.nu >= 2 && m.op != XOPM)) {
       for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++)
         m.r[j] = m.r[j + 1];
       m.nu--;
+      addIndex(m);
       return;
     }
     addrMode(l->args[0], m, k, l->size);
@@ -721,9 +737,10 @@ struct Sel : ISel {
       m.op = XLD;
       m.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
     }
-    if (dataAddr(i->args[0], m, i->size))
+    if (dataAddr(i->args[0], m, i->size, m.op != XLD)) {
       m.nu = 0;
-    else
+      addIndex(m);
+    } else
       addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
@@ -763,9 +780,10 @@ struct Sel : ISel {
       m.op = STI32;
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size))
+      if (dataAddr(i->args[0], m, i->size)) {
         m.nu = 0;
-      else
+        addIndex(m);
+      } else
         addrMode(i->args[0], m, 0, i->size);
       put(m);
       if (val->ty == IT_F64) {
@@ -781,9 +799,10 @@ struct Sel : ISel {
       m.op = imms[k];
       m.aux = (u32)val->imm;
       m.nu = 1;
-      if (dataAddr(i->args[0], m, i->size))
+      if (dataAddr(i->args[0], m, i->size)) {
         m.nu = 0;
-      else
+        addIndex(m);
+      } else
         addrMode(i->args[0], m, 0, i->size);
       put(m);
       return;
@@ -791,9 +810,10 @@ struct Sel : ISel {
     u32 rv = reg(val);
     if (i->size == 1 && !f)
       rv = byteReg(rv);
-    if (dataAddr(i->args[0], m, i->size)) {
+    if (dataAddr(i->args[0], m, i->size, m.op != XST)) {
       m.r[0] = rv;
       m.nu = 1;
+      addIndex(m);
       put(m);
       return;
     }

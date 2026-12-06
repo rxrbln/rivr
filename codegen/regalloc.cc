@@ -222,15 +222,13 @@ MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at) {
 
 // each use of a vreg in out reads a new temporary loaded (or rematerialized)
 // before it, each def writes one stored to the vreg's home slot after it
-void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat, const Vec<MInst>& rdef) {
+void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat, const Vec<MInst>& rdef,
+                     const Vec<i32>& slot) {
   const RegInfo& ri = T.ri;
   u32 nv = f.nvregs - VREG0;
   for (u32 x = 0; x < nv; x++)
-    if (out[x] && !remat[x]) {
-      u32 sz = T.spillSize(f.vclass[x]);
-      f.slots.push(MSlot{sz, sz, 0});
-      sp.home[x] = (i32)f.slots.n - 1;
-    }
+    if (out[x] && !remat[x])
+      sp.home[x] = slot[x];
   while (sp.isHome.n < f.slots.n)
     sp.isHome.push((u8)0);
   for (u32 x = 0; x < nv; x++)
@@ -258,6 +256,8 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       if (m.flags & MF_DBG)
         o.push(m);
       else if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
+        continue;
+      else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs))
         o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m));
@@ -583,6 +583,68 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (u32 x = 0; x < f.vsub.n; x++)
     if (f.vsub[x] && live[x].r.n)
       restricted.push(x);
+  // spill slot coalescing (Chaitin's coalescing on slots, as LLVM's
+  // StackSlotColoring): copy related spilled vregs of disjoint intervals
+  // share a slot, innermost copies first; the copies between them go
+  auto shareSlots = [&](const Vec<u8>& sel, Vec<i32>& slot) {
+    Vec<u32> rep;
+    Vec<Ranges> grp;
+    rep.resize(nv);
+    grp.resize(nv);
+    for (u32 x = 0; x < nv; x++)
+      rep[x] = x;
+    auto find = [&](u32 x) {
+      while (rep[x] != x)
+        x = rep[x] = rep[rep[x]];
+      return x;
+    };
+    auto ok = [&](u32 r) { return isVreg(r) && sel[r - VREG0] && !remat[r - VREG0]; };
+    Vec<std::pair<u32, u32>> cp;
+    Vec<u32> cpDepth;
+    for (u32 b = 0; b < nb; b++)
+      for (const MInst& m : f.blocks[b].insts) {
+        u32 cd, cs;
+        if ((m.flags & MF_DBG) || !T.isCopy(m, cd, cs) || cd == cs || !ok(cd) || !ok(cs) ||
+            T.spillSize(f.vclass[cd - VREG0]) != T.spillSize(f.vclass[cs - VREG0]))
+          continue;
+        cp.push(std::make_pair(cd - VREG0, cs - VREG0));
+        cpDepth.push(depth[b]);
+      }
+    Vec<u32> byDepth;
+    for (u32 k = 0; k < cp.n; k++)
+      byDepth.push(k);
+    msort(byDepth, [&](u32 a, u32 b) { return cpDepth[a] > cpDepth[b]; });
+    for (u32 k : byDepth) {
+      u32 a = find(cp[k].first), b = find(cp[k].second);
+      if (a == b)
+        continue;
+      if (!grp[a].r.n)
+        for (const Range& r : live[a].r)
+          grp[a].r.push(r);
+      if (!grp[b].r.n)
+        for (const Range& r : live[b].r)
+          grp[b].r.push(r);
+      if (grp[a].intersect(grp[b]) != NONE)
+        continue;
+      for (const Range& r : grp[b].r)
+        grp[a].r.push(r);
+      grp[a].finish();
+      rep[b] = a;
+    }
+    slot.resize(nv);
+    slot.fill(-1);
+    for (u32 x = 0; x < nv; x++) {
+      if (!sel[x] || remat[x])
+        continue;
+      u32 r = find(x);
+      if (slot[r] < 0) {
+        u32 sz = T.spillSize(f.vclass[x]);
+        f.slots.push(MSlot{sz, sz, 0});
+        slot[r] = (i32)f.slots.n - 1;
+      }
+      slot[x] = slot[r];
+    }
+  };
   auto spillTo = [&](u32 x) {
     if (remat[x])
       return;
@@ -733,8 +795,18 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       rewrite = (split[x] = 1);
   if (rewrite) {
     f.slots.resize(slots0);
-    spillEverywhere(f, T, sp, split, remat, rdef);
+    Vec<i32> slot;
+    shareSlots(split, slot);
+    spillEverywhere(f, T, sp, split, remat, rdef, slot);
     return false;
+  }
+  {
+    Vec<u8> sel;
+    sel.resize(nv);
+    for (u32 x = 0; x < nv; x++)
+      sel[x] = spill[x] >= 0;
+    f.slots.resize(slots0);
+    shareSlots(sel, spill);
   }
 
   // rewrite operands, insert spill code; spilled operands use the scratch
@@ -802,6 +874,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       u32 cd, cs;
       // a rematerialized constant's definition is dropped
       if (m.nd == 1 && spilled(m.r[0]) && remat[m.r[0] - VREG0])
+        continue;
+      if (T.isCopy(m, cd, cs) && spilled(cd) && spilled(cs) && !remat[cs - VREG0] && spill[cd - VREG0] == spill[cs - VREG0])
         continue;
       if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
         MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0]);

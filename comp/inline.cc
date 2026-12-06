@@ -222,6 +222,65 @@ struct Inliner {
       f->blocks[k]->id = k;
   }
 
+  // by block of f (ids renumbered): on a cycle of the CFG, a strongly
+  // connected component (Tarjan) of several blocks or a self loop
+  void cyclic(IRFunc* f, Vec<u8>& in) {
+    u32 n = f->blocks.n, next = 0;
+    for (u32 k = 0; k < n; k++)
+      f->blocks[k]->id = k;
+    Vec<u32> index, low, stack;
+    Vec<u8> on;
+    index.resize(n);
+    low.resize(n);
+    on.resize(n);
+    in.resize(n);
+    index.fill(UINT32_MAX);
+    on.fill(0);
+    in.fill(0);
+    Vec<std::pair<u32, u32>> work;
+    for (u32 r = 0; r < n; r++) {
+      if (index[r] != UINT32_MAX)
+        continue;
+      work.push(std::make_pair(r, 0u));
+      while (work.n) {
+        u32 v = work.back().first;
+        u32& e = work.back().second;
+        Block* b = f->blocks[v];
+        if (e == 0 && index[v] == UINT32_MAX) {
+          index[v] = low[v] = next++;
+          stack.push(v);
+          on[v] = 1;
+        }
+        if (e < b->succs.n) {
+          u32 w = b->succs[e++]->id;
+          if (w == v)
+            in[v] = 1;
+          if (index[w] == UINT32_MAX)
+            work.push(std::make_pair(w, 0u));
+          else if (on[w] && index[w] < low[v])
+            low[v] = index[w];
+          continue;
+        }
+        work.pop();
+        if (work.n) {
+          u32 p = work.back().first;
+          if (low[v] < low[p])
+            low[p] = low[v];
+        }
+        if (low[v] != index[v])
+          continue;
+        bool many = stack.back() != v;
+        u32 w;
+        do {
+          w = stack.back();
+          stack.pop();
+          on[w] = 0;
+          in[w] |= many;
+        } while (w != v);
+      }
+    }
+  }
+
   // strongly connected components of the call graph, callees first (Tarjan)
   void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
     u32 n = M.funcs.n;
@@ -282,6 +341,14 @@ struct Inliner {
     }
   }
 
+  static bool leaf(IRFunc* g) {
+    for (Block* b : g->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && (i->op == Op::Call || i->op == Op::CallInd))
+          return false;
+    return true;
+  }
+
   void run(bool program) {
     Vec<u32> comp, sites;
     Vec<Vec<u32>> sccs;
@@ -305,6 +372,7 @@ struct Inliner {
       own.push(b);
     }
     Vec<Inst*> calls;
+    Vec<u8> inLoop;
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
@@ -317,13 +385,16 @@ struct Inliner {
               calls.push(i);
         for (Inst* call : calls) {
           IRFunc* g = M.funcs[(u32)call->imm];
+          cyclic(f, inLoop);
           if (own[g->index])
             continue;
           u32 gc = costs[g->index];
           // once: its body moves, unless into an inline function, whose copies would each take one
           bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
-          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 ? 2 * SMALL
-                                                                                                                 : SMALL) ||
+          // a leaf called in a loop: the -O3 budget (its call is all the overhead)
+          bool hot = inLoop[call->bb->id] && leaf(g);
+          bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= (M.size ? SIZE_SMALL : M.level >= 3 || hot ? 2 * SMALL
+                                                                                                                        : SMALL) ||
                                                                        once) &&
                                                                           costs[fi] + gc <= GROWTH;
           if (!want)

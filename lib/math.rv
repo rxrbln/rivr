@@ -1,7 +1,9 @@
 // rivr - the math library of doubles, ported as they are from freely
 // licensed C libraries: fdlibm 5.3 (Sun Microsystems 1993, freely
 // distributable), FreeBSD's msun (fdlibm's successor: Sun's notice and the
-// BSD license, as in Firefox's modules/fdlibm) and musl 1.2.6 (MIT); each
+// BSD license, as in Firefox's modules/fdlibm) and musl 1.2.6 (MIT); expf
+// from Arm's optimized-routines (MIT, as glibc's e_expf.c) and tanhf from
+// CORE-MATH (MIT, Inria); each
 // function names its source, the rounding functions are integer arithmetic
 // on the significand. sqrt is the builtin (correctly rounded, also without
 // hardware). Results are those of rounding to nearest, exception
@@ -1542,7 +1544,6 @@ pub fn f32 ldexpf(f32 x, i32 n) return scalbn(x as f64, n) as f32;
 pub fn f32 frexpf(f32 x, *i32 e) return frexp(x as f64, e) as f32;
 pub fn f32 cbrtf(f32 x) return cbrt(x as f64) as f32;
 pub fn f32 hypotf(f32 x, f32 y) return hypot(x as f64, y as f64) as f32;
-pub fn f32 expf(f32 x) return exp(x as f64) as f32;
 pub fn f32 expm1f(f32 x) return expm1(x as f64) as f32;
 pub fn f32 logf(f32 x) return log(x as f64) as f32;
 pub fn f32 log2f(f32 x) return log2(x as f64) as f32;
@@ -1558,4 +1559,76 @@ pub fn f32 atanf(f32 x) return atan(x as f64) as f32;
 pub fn f32 atan2f(f32 y, f32 x) return atan2(y as f64, x as f64) as f32;
 pub fn f32 sinhf(f32 x) return sinh(x as f64) as f32;
 pub fn f32 coshf(f32 x) return cosh(x as f64) as f32;
-pub fn f32 tanhf(f32 x) return tanh(x as f64) as f32;
+
+// glibc/ARM optimized-routines e_expf.c (Szabolcs Nagy): x = (k + r) ln2 / 32,
+// e^x = 2^(k/32) 2^(r/32), a table of 2^(i/32) - (i << 47), a cubic in double
+const [32]u64 RV_EXP2F_T = [
+    0x3ff0000000000000, 0x3fefd9b0d3158574, 0x3fefb5586cf9890f, 0x3fef9301d0125b51,
+    0x3fef72b83c7d517b, 0x3fef54873168b9aa, 0x3fef387a6e756238, 0x3fef1e9df51fdee1,
+    0x3fef06fe0a31b715, 0x3feef1a7373aa9cb, 0x3feedea64c123422, 0x3feece086061892d,
+    0x3feebfdad5362a27, 0x3feeb42b569d4f82, 0x3feeab07dd485429, 0x3feea47eb03a5585,
+    0x3feea09e667f3bcd, 0x3fee9f75e8ec5f74, 0x3feea11473eb0187, 0x3feea589994cce13,
+    0x3feeace5422aa0db, 0x3feeb737b0cdc5e5, 0x3feec49182a3f090, 0x3feed503b23e255d,
+    0x3feee89f995ad3ad, 0x3feeff76f2fb5e47, 0x3fef199bdd85529c, 0x3fef3720dcef9069,
+    0x3fef5818dcfba487, 0x3fef7c97337b9b5f, 0x3fefa4afa2a490da, 0x3fefd0765b6e4540
+];
+
+const [3]f64 RV_EXPF_C = [bitcast(0x3ebc6af84b912394), bitcast(0x3f2ebfce50fac4f3),
+    bitcast(0x3f962e42ff0c52d6)];
+
+pub fn f32 expf(f32 x) {
+    u32 ux = bitcast(x);
+    if ux & 0x7fffffff >= 0x42b00000 {
+        if (ux == 0xff800000)
+            return 0.0;
+        if (ux & 0x7fffffff >= 0x7f800000)
+            return x + x;
+        if (ux < 0x80000000 && ux > 0x42b17217)
+            return INF as f32;
+        if (ux > 0xc2cff1b4)
+            return 0.0;
+    }
+    f64 z = rv_from(0x40471547652b82fe) * x as f64;
+    f64 kd = z + 6755399441055744.0;
+    u64 ki = bitcast(kd);
+    kd -= 6755399441055744.0;
+    f64 r = z - kd;
+    f64 s = rv_from(RV_EXP2F_T[(ki & 31) as isize] + (ki << 47));
+    f64 y = RV_EXPF_C[0] * r + RV_EXPF_C[1];
+    y = y * (r * r) + (RV_EXPF_C[2] * r + 1.0);
+    (y * s) as f32
+}
+
+// CORE-MATH tanhf.c (Sibidanov, as in glibc 2.41+): a correctly rounded
+// odd rational of degree 15/14 in double, +-1 rounded down beyond 9.01
+const [8]f64 RV_TANHF_N = [1.0, bitcast(0x3fc30877b8b72d33), bitcast(0x3f7694aa09ae9e5e),
+    bitcast(0x3f14101377abb729), bitcast(0x3e9e0392b1db0018), bitcast(0x3e12533756e546f7),
+    bitcast(0x3d6d62e5abe6ae8a), bitcast(0x3c9b06be534182de)];
+const [8]f64 RV_TANHF_D = [1.0, bitcast(0x3fded99131b0ebea), bitcast(0x3fa0d27ed6c95a69),
+    bitcast(0x3f47cbdaca0e9fcc), bitcast(0x3edb4e60b892578e), bitcast(0x3e5a6f707c5c71ab),
+    bitcast(0x3dc35a8b6e2cd94c), bitcast(0x3d0ca8230677aa01)];
+
+pub fn f32 tanhf(f32 x) {
+    u32 ux = bitcast(x);
+    if ux & 0x7fffffff > 0x41102cb3 {
+        if (ux & 0x7fffffff > 0x7f800000)
+            return x + x;
+        f32 one = if (ux >> 31 != 0) -1.0 else 1.0;
+        return if (ux & 0x7fffffff == 0x7f800000) one else one - one * 2.98023223876953125e-08;
+    }
+    f64 z = x as f64;
+    f64 z2 = z * z;
+    f64 z4 = z2 * z2;
+    f64 z8 = z4 * z4;
+    f64 n0 = RV_TANHF_N[0] + z2 * RV_TANHF_N[1], n2 = RV_TANHF_N[2] + z2 * RV_TANHF_N[3];
+    f64 n4 = RV_TANHF_N[4] + z2 * RV_TANHF_N[5], n6 = RV_TANHF_N[6] + z2 * RV_TANHF_N[7];
+    f64 d0 = RV_TANHF_D[0] + z2 * RV_TANHF_D[1], d2 = RV_TANHF_D[2] + z2 * RV_TANHF_D[3];
+    f64 d4 = RV_TANHF_D[4] + z2 * RV_TANHF_D[5], d6 = RV_TANHF_D[6] + z2 * RV_TANHF_D[7];
+    n0 += z4 * n2;
+    n4 += z4 * n6;
+    n0 += z8 * n4;
+    d0 += z4 * d2;
+    d4 += z4 * d6;
+    d0 += z8 * d4;
+    (z * n0 / d0) as f32
+}
