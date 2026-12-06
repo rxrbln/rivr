@@ -419,7 +419,11 @@ Working end to end on all targets:
   variable of its own where only shifts use i (PowerPC's unscaled `lfdx`),
   counts the instructions, i's step where it stays (it leaves when its
   only other use is the exit test the counted loop pass or the test
-  replacement below takes over), then fewer multiplications in the loop
+  replacement below takes over: for the replacement a chosen pointer or
+  scaled index stepped by a power of two before the test; UTF-8's
+  continuation loop steps its pointer behind `k < len`, which kept k and
+  cost the i386 a register: valid-m on the Atom 70.7 to 63.2 MB/s until
+  the choice knew it), then fewer multiplications in the loop
   (LLVM's NumIVMuls; where a pointer is no spill candidate, more than 8
   registers); a choice may not add live registers beyond those it frees
   (the bases, i: a base whose groups all become pointers; an invariant

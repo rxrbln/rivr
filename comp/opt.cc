@@ -5692,6 +5692,31 @@ struct Opt {
     return true;
   }
 
+  // lftr() can move the exit test in T to a new pointer (groups in mask) or
+  // scaled induction variable: stepped by a power of two in a block
+  // dominating T, beyond byte steps with an access on every iteration
+  bool testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, const Vec<Group>& gs) {
+    for (u32 k = 0; k < gs.n; k++) {
+      const Group& g = gs[k];
+      bool p = mask >> k & 1;
+      if (!p && !(sc && g.shift && !g.sym.n))
+        continue;
+      u64 a = (u64)(c < 0 ? -c : c) * (u64)(g.m < 0 ? -g.m : g.m);
+      if (!a || (a & (a - 1)) || !dominates(p ? g.at : x->bb, T))
+        continue;
+      if (a == 1)
+        return true;
+      for (Inst* u : g.uses) {
+        bool all = true;
+        for (Block* l : L.latches)
+          all &= dominates(u->bb, l);
+        if (all)
+          return true;
+      }
+    }
+    return false;
+  }
+
   // an address constant, materialized anywhere
   static bool symbolic(Inst* x) { return x->op == Op::Global || x->op == Op::Func; }
   bool reduceIVs() {
@@ -5838,7 +5863,7 @@ struct Opt {
               continue;
             cost += ms.n;
             regs += sc ? (i32)ms.n : 0;
-            bool dead = (cmp ? exitOk : true) && (mask || sc) && dies(iv, iv, cmp, gone);
+            bool dead = (cmp ? exitOk : true) && (mask || sc) && dies(iv, iv, cmp, gone) && (!cmp || counted || testMoves(L, T, x, c, mask, sc, gs));
             if (cmp && dead && !counted && !mask && !sc)
               dead = false;
             if (dead)

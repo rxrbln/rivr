@@ -1,0 +1,22 @@
+// exit: 3
+// ir-target: i386
+// a pointer for p[i + k] whose step lies behind the exit test k < len
+// cannot take over that test (lftr): k stays, the pointer would only add
+// a register (the i386 has five)
+// ir-count: 4 = phi
+fn isize tail(*u8 p, isize n, isize i, isize len) {
+    u32 cp = p[i] as u32 & 0x1f;
+    if (i + len > n)
+        return -1 - i;
+    for (isize k = 1; k < len; k += 1) {
+        u32 x = p[i + k] as u32;
+        if ((x & 0xc0) != 0x80)
+            return -1 - i;
+        cp = cp << 6 | (x & 0x3f);
+    }
+    if (cp < 0x80)
+        return -1 - i;
+    len
+}
+
+fn isize main() return tail("a\xc3\xa4", 3, 1, 2) + tail("\xe2\x82\xac", 3, 0, 3) - tail("\xc3\x28", 2, 0, 2) - 3;
