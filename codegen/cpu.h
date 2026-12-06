@@ -30,6 +30,8 @@ struct CpuModel {
   bool slowSextLoad;
   // record forms (andi.) are microcoded: masks by rotates, compares apart
   bool slowRecord;
+  // instructions' worth of a word from vector lanes (VecUnit::xfer), 0: the unit's
+  u8 vecXfer;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI ? of(OC_MUL)

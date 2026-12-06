@@ -430,6 +430,8 @@ static const OpCost bd[OC_COUNT] = {
 // Fog's instruction tables, Atom: movdqu/movups; Intel's optimization manual
 // 248966, its Atom chapter), measured on the Z550: a daxpy vector loop 18.2
 // cycles per element with movdqu, 10.6 with movapd, 13.6 scalar: vecAlign 16.
+// A word from vector lanes ends in bsf, 16 cycles on the Atom (Agner Fog's
+// tables): vecXfer 16.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
@@ -445,8 +447,8 @@ static const OpCost bd[OC_COUNT] = {
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0},
-    {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15, 16},
-    {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15, 16},
+    {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
+    {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
     {"bulldozer", "i386", "cmov,sse2", true, 4, 0, true, bd, 32, 31, 0},
     {"bulldozer", "x86-64", "avx,f16c", true, 4, 0, true, bd, 32, 31, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0},
