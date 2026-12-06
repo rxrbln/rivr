@@ -192,6 +192,7 @@ const OpInfo info[] = {
     {"vredand.vs", F_V, 0x57, 2, 0x01},
     {"vredor.vs", F_V, 0x57, 2, 0x02},
     {"vredxor.vs", F_V, 0x57, 2, 0x03},
+    {"vwredsumu.vs", F_V, 0x57, 0, 0x30},
     {"vmv.s.x", F_VU, 0x57, 6, 0x10},
     {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
     {"vlse8.v", F_VLS, 0x07, 0, 0},
@@ -324,6 +325,9 @@ bool RISCV::enableExt(std::string_view name) {
     vec.regs = 31;
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
+    // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT
+    // X100, UTF-8 validation of mixed text best from 18 scalar steps on
+    vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;

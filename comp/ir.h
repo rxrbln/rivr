@@ -108,7 +108,9 @@ enum class Op : u8 {
   // the active ones, and without a zero lane VFirst is their number);
   // VLanes is the lanes of imm bytes of a whole vector (units with exact);
   // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
-  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED);
+  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED;
+  // aux 1: an Add of the lanes zero-extended, exact); VLen of a constant of
+  // at least 2^17 is all the lanes;
   // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA);
   // VLoad aux 3 reads the aligned vector containing addr (units with
   // realign); VRealign(lo, hi, c) is the vector at address a from hi, the
@@ -495,6 +497,7 @@ struct VecUnit {
   bool segUsed = false;     // they read only the fields VField takes
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
   bool realign = false;     // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
+  u8 xfer = 0;              // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's
