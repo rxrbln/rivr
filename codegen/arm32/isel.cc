@@ -778,6 +778,23 @@ struct Sel : ISel {
     }
   }
 
+  // bfi of y's low bits, a field of y elsewhere extracted first (ubfx); a
+  // constant one only where orr takes no immediate of it
+  bool insertOk(const Insert& r) override { return r.y || armImm((u32)r.k << r.lsb) < 0; }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = r.y ? reg(r.y) : newV();
+    if (!r.y)
+      li(s, r.k);
+    if (r.off) {
+      u32 t = newV();
+      put(mI(UBFX, t, s, r.width | r.off << 8));
+      s = t;
+    }
+    put(mov(v(i), reg(r.x), false));
+    put(mR(BFI, v(i), v(i), s));
+    cb->insts.back().imm = r.width | r.lsb << 8;
+  }
+
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst) {
       vinst(i);
@@ -789,6 +806,10 @@ struct Sel : ISel {
     bool sgn;
     if (bitField(i, 32, x, lsb, w, sgn)) {
       put(mI(sgn ? SBFX : UBFX, v(i), reg(x), w | lsb << 8));
+      return;
+    }
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
       return;
     }
     switch (i->op) {
@@ -947,6 +968,12 @@ struct Sel : ISel {
         while (w < 32 && (c >> w & 1))
           w++;
         put(mI(UBFX, v(i), reg(a), w));
+        break;
+      }
+      // a field of zeros no immediate takes: bfc
+      if (u32 f = ~c, l = f ? __builtin_ctz(f) : 0; isC(b) && armImm(c) < 0 && f && !((f >> l) & ((f >> l) + 1))) {
+        put(mov(v(i), reg(a), false));
+        put(mI(BFC, v(i), v(i), (32 - __builtin_clz(f) - l) | l << 8));
         break;
       }
       // a & ~b: bic

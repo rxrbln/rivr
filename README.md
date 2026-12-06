@@ -2263,6 +2263,14 @@ Working end to end on all targets:
     2154 bytes less (36 programs; the library 106 bytes). Cycle counts of
     the bit field instructions against the shifts and masks are not
     measured on a 68020/68030 yet.
+  - ARMv7 `bfi` of y's low bits, a field elsewhere `ubfx` first; a
+    constant field where `orr` takes no modified immediate of it; `bfc`
+    for masks of one field of zeros no immediate takes: 432 bytes less
+    (30 programs; 64 of the `bfi` are the library's 32-bit division
+    steps, `bfi` there as short as `ubfx` and `orr` with a shifted
+    operand).
+  x86 (BMI2 `pdep` scatters bits, no field insert) and RISC-V (no insert
+  in the base ISA or the Zb* extensions used) have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3091,7 +3099,9 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   `ISel::bitField`: `(x >> s) & (2^w - 1)`, an extension of `x >> s`,
   `(x << l) >> r`; also AArch64's `ubfm`/`sbfm`; CoreMark's
   `matrix_mul_matrix_bitextract` loop 17 to 15 instructions on `arm`,
-  16 to 14 on `arm64`), shift counts masked to 5
+  16 to 14 on `arm64`), `bfi` for bit field insertions (`ISel::bitInsert`),
+  `bfc` for a mask of one field of zeros that neither `and` nor `bic` takes
+  as an immediate, shift counts masked to 5
   bits unless known to be below 32. Addresses: `[rn, #+-imm12]` and
   `[rn, rm, lsl #s]` for words and bytes, `[rn, #+-imm8]` and `[rn, rm]`
   for halfwords and signed bytes, `vldr`/`vstr` with word offsets up to

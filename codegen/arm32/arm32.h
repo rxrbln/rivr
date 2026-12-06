@@ -98,6 +98,8 @@ enum Op : u16 {
   REV,  // d, a
   UBFX,
   SBFX,  // d, a, imm = width | lsb << 8
+  BFI,   // d, d, a, imm = width | lsb << 8: a's low bits into d's field
+  BFC,   // d, d, imm: d's field cleared
   // loads: d, base [, index << shift]; stores: base, value [, index]; imm displacement
   LDR,
   LDRB,

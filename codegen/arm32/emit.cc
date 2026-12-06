@@ -47,6 +47,8 @@ static const char* names[OP_COUNT] = {
     "rev",
     "ubfx",
     "sbfx",
+    "bfi",
+    "bfc",
     "ldr",
     "ldrb",
     "ldrh",
@@ -387,6 +389,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case REV:
   case UBFX:
   case SBFX:
+  case BFI:
+  case BFC:
   case CLZ:
   case RBIT:
   case P_LI:
@@ -910,6 +914,13 @@ struct A32Emitter : Emitter {
     case REV: w(AL, 0x06BF0F30 | d << 12 | a); break;
     case UBFX: w(AL, 0x07E00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
     case SBFX: w(AL, 0x07A00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
+    // msb = lsb + width - 1; bfc is bfi from r15
+    case BFI:
+    case BFC: {
+      u32 lsb = (u32)m.imm >> 8 & 31, msb = lsb + ((u32)m.imm & 63) - 1;
+      w(AL, 0x07C00010 | msb << 16 | d << 12 | lsb << 7 | (m.op == BFC ? 15 : b));
+      break;
+    }
     case LDR: memW(1u << 20, d, a, m); break;
     case LDRB: memW(1u << 22 | 1u << 20, d, a, m); break;
     case STR: memW(0, a, d, m); break;
