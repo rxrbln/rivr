@@ -1190,21 +1190,21 @@ const char* ARM32::opName(u16 op) { return names[op]; }
 
 const char* ARM32::regName(u32 r, char* buf) {
   if (isQ(r))
-    snprintf(buf, 16, "q%u", r - Q0);
+    snprintf(buf, REG_NAME_SIZE, "q%u", r - Q0);
   else if (isSOdd(r))
-    snprintf(buf, 16, "s%u", r - S0);
+    snprintf(buf, REG_NAME_SIZE, "s%u", r - S0);
   else if (r >= D0 && r < D0 + 16)
-    snprintf(buf, 16, "d%u", r - D0);
+    snprintf(buf, REG_NAME_SIZE, "d%u", r - D0);
   else if (r == SP)
-    snprintf(buf, 16, "sp");
+    snprintf(buf, REG_NAME_SIZE, "sp");
   else if (r == LR)
-    snprintf(buf, 16, "lr");
+    snprintf(buf, REG_NAME_SIZE, "lr");
   else if (r == PC)
-    snprintf(buf, 16, "pc");
+    snprintf(buf, REG_NAME_SIZE, "pc");
   else if (r < 16)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

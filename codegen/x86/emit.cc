@@ -2011,22 +2011,22 @@ const char* X86::regName(u32 r, char* buf) {
   if (r < 16)
     return regNames[r];
   if (isX87(r)) {
-    snprintf(buf, 16, "fp%u", r - FP0);
+    snprintf(buf, REG_NAME_SIZE, "fp%u", r - FP0);
     return buf;
   }
   if (r >= XMM0 && r < XMM0 + 16) {
-    snprintf(buf, 16, "xmm%u", r - XMM0);
+    snprintf(buf, REG_NAME_SIZE, "xmm%u", r - XMM0);
     return buf;
   }
   if (r >= MM0 && r < MM0 + 8) {
-    snprintf(buf, 16, "mm%u", r - MM0);
+    snprintf(buf, REG_NAME_SIZE, "mm%u", r - MM0);
     return buf;
   }
   if (r >= ZMM16 && r < ZMM16 + 16) {
-    snprintf(buf, 16, "zmm%u", 16 + r - ZMM16);
+    snprintf(buf, REG_NAME_SIZE, "zmm%u", 16 + r - ZMM16);
     return buf;
   }
-  snprintf(buf, 16, "v%u", r - VREG0);
+  snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

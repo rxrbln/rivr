@@ -1193,13 +1193,13 @@ const char* I860::opName(u16 op) { return names[op]; }
 
 const char* I860::regName(u32 r, char* buf) {
   if (isFP(r))
-    snprintf(buf, 16, "f%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "f%u", r - F0);
   else if (r == SP)
-    snprintf(buf, 16, "sp");
+    snprintf(buf, REG_NAME_SIZE, "sp");
   else if (r < 32)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

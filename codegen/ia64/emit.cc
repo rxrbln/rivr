@@ -4379,17 +4379,17 @@ const char* IA64::opName(u16 op) { return names[op]; }
 
 const char* IA64::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 128)
-    snprintf(buf, 16, "f%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "f%u", r - F0);
   else if (r >= OUT0 && r < F0)
-    snprintf(buf, 16, "out%u", r - OUT0);
+    snprintf(buf, REG_NAME_SIZE, "out%u", r - OUT0);
   else if (r >= LOC0 && r < OUT0)
-    snprintf(buf, 16, "loc%u", r - LOC0);
+    snprintf(buf, REG_NAME_SIZE, "loc%u", r - LOC0);
   else if (r >= IN0 && r < LOC0)
-    snprintf(buf, 16, "in%u", r - IN0);
+    snprintf(buf, REG_NAME_SIZE, "in%u", r - IN0);
   else if (r < 32)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

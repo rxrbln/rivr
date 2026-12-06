@@ -1037,10 +1037,10 @@ const char* RISCV::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)
     return fpNames[r - F0];
   if (r >= V0 && r < V0 + 32) {
-    snprintf(buf, 16, "v%u", r - V0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - V0);
     return buf;
   }
-  snprintf(buf, 16, "v%u", r - VREG0);
+  snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 
