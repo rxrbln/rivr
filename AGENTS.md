@@ -190,6 +190,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - No hardcoded capacity numbers: a fixed array's length appears once (its
   declaration or a named constant); loop bounds, offsets and lengths over it
   come from `countof(a)` (comp/util.h), `sizeof` or that constant.
+- Sources are the primary public documents: vendor manuals, ISA and ABI
+  specifications, published measurements (Agner Fog's tables). Never quote
+  GCC's or LLVM's sources for public knowledge and copy nothing from
+  them (rivr is GPL-2-only); their behaviour is named only where
+  compatibility with it is the point (an ABI only defined by an
+  implementation, a benchmark comparison).
 - Algorithms are implemented scientifically correct: the generic,
   scalable algorithm from the literature (and cited where it comes from),
   sound for every input, not a shortcut that only covers the cases at
