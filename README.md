@@ -2250,6 +2250,12 @@ Working end to end on all targets:
     or `rlwinm` and `ori` would not do: `ppc` 104 insertions, 592 bytes
     less (11 programs; the library's 64-bit division steps 3 more),
     `ppc64` 85 and 860 bytes, `ppc64be` 80 and 856 bytes.
+  - PA-RISC `dep` (PA 2.0 `depd`) of y's low bits, a field elsewhere
+    `extru` first; `depi`/`depdi` of a constant field the sign-extended
+    5-bit immediate gives, else `dep` of a loaded one where the `or`
+    would load it too: `hppa` 97 insertions, 508 bytes less (11
+    programs; the library 16 bytes), `hppa64` 71 and 520 bytes.
+    Not run on PA-RISC hardware yet (qemu only).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3821,6 +3827,7 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
 - Selection: `ldo` for additions of 14-bit constants, `sh1add`-`sh3add`
   for shifted sums, `zdep`/`extru`/`extrs` for shifts by constants and
   extensions, `extru` and `depi` for masks of one field of ones or zeros,
+  `dep`/`depi` (`depd`/`depdi`) for bit field insertions (`ISel::bitInsert`),
   `shd` for rotates, the shift amount register (`mtsar`, `vshd`, `zvdep`,
   `vextrs`) for shifts by registers, byte swaps by `shd` and `dep`
   (`FT_BSWAP`), compare and branch with registers, r0 and 5-bit

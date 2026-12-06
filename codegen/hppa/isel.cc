@@ -706,6 +706,34 @@ struct Sel : ISel {
     }
   }
 
+  // dep (depd) of y's low bits, a field of y elsewhere extracted first;
+  // depi (depdi) of a constant the sign extended 5-bit immediate gives, else
+  // loaded where the or would need it loaded too
+  static bool depImm(const Insert& r) { return r.width < 5 || (u64)r.k < 16 || (u64)r.k >= lowOnes(r.width) - 15; }
+  bool insertOk(const Insert& r) override {
+    u32 lsb, len;
+    return r.bits == W && (r.y || depImm(r) || !field((u64)r.k << r.lsb, lsb, len));
+  }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = r.y ? reg(r.y) : 0;
+    if (r.y && r.off) {
+      u32 t = newV();
+      put(mI(EXTRU, t, s, fieldImm(r.off, r.width)));
+      s = t;
+    }
+    put(mMV(v(i), reg(r.x)));
+    if (!r.y && depImm(r)) {
+      put(mI(DEPI, v(i), v(i), fieldImm(r.lsb, r.width) | (r.k & 31) << 16));
+      return;
+    }
+    if (!r.y) {
+      s = newV();
+      li(s, r.k);
+    }
+    put(mR(DEP, v(i), v(i), s));
+    cb->insts.back().imm = fieldImm(r.lsb, r.width);
+  }
+
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VStore) {
       vinst(i);
@@ -713,6 +741,10 @@ struct Sel : ISel {
     }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:
