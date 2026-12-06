@@ -259,6 +259,7 @@ struct Alpha : Target {
   u32 immCost(::Op op, i64 v) const override { return fitsLit(v) || fitsLit(op == ::Op::Add ? -v : ~v) ? 0 : constCost(v); }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
+  void schedInfo(const MInst& m, SchedInfo& s) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;

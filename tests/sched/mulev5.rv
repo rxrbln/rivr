@@ -1,0 +1,11 @@
+// sched: alpha ev5
+// the 21164's mulq takes 12 cycles, its load 2: the critical path's mulq
+// goes first, the load and the shift (E0) after it; without --cpu alpha is
+// scheduled for the ev5 too
+// plain: mulq ldq sra addq xor
+// order: mulq ldq sra addq xor
+// cycles: 17 -> 14
+pub fn i64 k(*i64 p, i64 a, i64 b, i64 c) {
+    i64 x = p[0] + 1;
+    (x ^ (a * b)) + (c >> 9)
+}

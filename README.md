@@ -3132,8 +3132,8 @@ Alpha backend (`codegen/alpha/`):
   exact (users read only the low 32 bits, or the product fits 31). On the
   21164 the multiplier is not pipelined: `mull` takes 8 cycles and holds it
   4, `mulq` 12 and 8 (GCC's `ev5.md`), so constant products of up to four
-  signed digits become shift and add chains (`mulDigits` 4, as
-  `CpuModel::mulDigits` gives for those costs; with `s4subq` and `s8subq`,
+  signed digits become shift and add chains (`mulDigits` 4 from the `ev5`
+  model, the default schedule; with `s4subq` and `s8subq`,
   `x * 77` is three instructions, as GCC's `s4subl` chains). Shifts left by
   1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
   `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
@@ -3178,6 +3178,9 @@ Alpha backend (`codegen/alpha/`):
   C code the same), and `stdsys` prints 11 instead of 4. The kernel fix
   masks by `$2`, the tail's byte count; EV6 kernels (`ev6-clear_user.S`)
   are not affected.
+- Scheduled for the `ev5` model (21164, 21164A) without `--cpu`: its
+  classes by `Alpha::schedInfo`, branches, calls, `trapb` and the pseudo
+  operations with branches barriers.
 - Executables: 8 KB pages, image base 0x120000000 (the Linux Alpha default);
   branches reach 4 MB, beyond that the inverted branch skips a jump through
   at (`br`, `ldah`, `lda`, `jmp`).
@@ -4271,7 +4274,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   end. Without `--cpu` every target compiles as before (all test programs
   of all targets byte-identical at `-O2`), except where a target names a
   model for its default schedule (`Target::schedModel`): `sparc` and
-  `sparc64` are scheduled for `ultrasparc3` (below).
+  `sparc64` are scheduled for `ultrasparc3`, `alpha` for `ev5` (below).
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
@@ -4294,6 +4297,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
   | `ultrasparc3` | sparc, sparc64 | vis2; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
+  | `ev5` | alpha | (baseline: the 21164A is the EV56) | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
@@ -4346,8 +4350,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   per cycle, integer 1 on two slots, `mulx` 12 and divides 35 in the
   second slot (with FP and most VIS operations 11, `fdivd` 37), loads 5
   and stores in the load-store unit; out of order, so not scheduled
-  (its costs serve `mulDigits` and the latencies the optimizer weighs).
-  `--cpu +EXT` adds to the implied
+  (its costs serve `mulDigits` and the latencies the optimizer weighs);
+  `ev5` four per cycle to the integer pipes E0 and E1 and the FP pipes FA
+  and FM, ALU 1 on either integer pipe, shifts, byte operations (`zapnot`,
+  `sextb`) and stores on E0, loads 2, `mull` 8 holding the multiplier 4
+  cycles, `mulq` and `umulh` 12 holding it 8 (the multiplier a unit of its
+  own, so a product does not block E0), FP add and multiply 4, `divt` 22
+  on the divider; loads and stores not issuing together, the multiplier
+  taking E0 again when it completes, `cmov`'s 2 cycles and the 21164's issue
+  from aligned groups of four (GCC's `alpha_align_insns` pads them with
+  `unop`) are not modeled. `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -4705,7 +4717,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   without `--cpu` they take the `ultrasparc3` model's costs, its in-order
   issue and register choice, but not the extensions it implies (sparc64
   stays V9 with VIS 1, `sparc` V7), until UltraSPARC I and/or II are
-  measured to differ; `--cpu generic` gives the unscheduled code.
+  measured to differ; `--cpu generic` gives the unscheduled code. `alpha`
+  takes the `ev5` model the same way (the owner's decision): its baseline
+  EV56 is the 21164A, and unscheduled code left the in-order 21164's two
+  integer and two FP pipes mostly unpaired (SHA-256 0.88x of gcc with
+  fewer instructions per round, 45 against 54).
   Measured on the UltraSPARC IIIi (1 core, `make bench` remote, `-O2`
   unscheduled against scheduled, rivr at fd61256; gcc 15.2 `-O2`, whose
   default is `-mcpu=v9` without VIS and `-mtune=niagara4`, rivr's
@@ -5518,10 +5534,17 @@ The image kernels lost to the multiplier. GCC's code multiplies
 by the constants of `rgba-y` and `planar-y` through `s4addl`/`s4subl`/`s8subl`
 chains and by variables with `mull`; rivr used `mulq`, which holds the
 21164's multiplier for 8 cycles (`mull` 4): three per pixel were 24 cycles
-of the about 50 `planar-y` took (gcc about 20). Now (not yet timed on the
-machine): constant products of up to four signed digits are chains with
-the scaled subtracts, and 32-bit products are `mull` (the Alpha backend
-above). `sobel` sign-extended `gx`, `gy` and their sum for the compares
+of the about 50 `planar-y` took (gcc about 20). Constant products of up to
+four signed digits are now chains with the scaled subtracts, and 32-bit
+products are `mull` (the Alpha backend above). With them, shifts by 1 to 3
+as adds and the sign widths below (fcd13c5, one run of rivr's rows against
+the gcc rows above): rgba-y 18 (1.06x), planar-y 21 (0.72x), ycbcr 8
+(0.80x), blend 19 (0.95x), adds 49, thresh 63, blur 19 (0.73x), sobel 15
+(0.54x), Adler-32 sums 43 (1.10x). blur and sobel take about gcc's
+instructions per pixel (sobel 38 against 36); what they lost was issue
+order, as SHA-256's, LINPACK's unrolled loops and the other suites':
+without a model nothing was scheduled. The `ev5` model (CPU models above)
+schedules Alpha code by default since; not yet timed on the machine. `sobel` sign-extended `gx`, `gy` and their sum for the compares
 (`addl x, zero`, three per pixel; GCC needs none, signed overflow being
 undefined in C): their sign width (13 bits from the byte loads) removes
 them, on every 64-bit target (RISC-V's `addiw` likewise).
