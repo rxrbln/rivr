@@ -138,7 +138,7 @@ struct Stackifier {
     op(XSTK, bytes, i);
   }
   void push(u32 r) {
-    if (stk.n >= 8 || (r != ~0u && pos(r) >= 0))
+    if (stk.n >= X87_DEPTH || (r != ~0u && pos(r) >= 0))
       fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
     stk.push(r);
   }
@@ -251,23 +251,23 @@ struct Stackifier {
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
   // reversed forms for sub and div (Intel SDM vol. 2, FADD, FSUB, FDIV)
   static void loadForm(u32 k, u32& opc, u32& dg) {
-    static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {0, 0, 0, 0, 5, 5};
+    static const u8 o[] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[] = {0, 0, 0, 0, 5, 5};
     opc = o[k];
     dg = d[k];
   }
   static void storeForm(u32 k, bool pop, u32& opc, u32& dg) {
-    static const u8 o[6] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[6] = {2, 2, 2, 2, 6, 6};
+    static const u8 o[] = {0xD9, 0xDD, 0xDF, 0xDB, 0xDF, 0xDB}, d[] = {2, 2, 2, 2, 6, 6};
     opc = o[k];
     dg = d[k] + (pop ? 1 : 0);
   }
   // st(0) = st(0) op st(i) (rev: st(i) op st(0)), D8 /r
   static u32 opTop(u32 a, bool rev) {
-    static const u16 f[4] = {0xD8C0, 0xD8C8, 0xD8E0, 0xD8F0}, r[4] = {0xD8C0, 0xD8C8, 0xD8E8, 0xD8F8};
+    static const u16 f[] = {0xD8C0, 0xD8C8, 0xD8E0, 0xD8F0}, r[] = {0xD8C0, 0xD8C8, 0xD8E8, 0xD8F8};
     return rev ? r[a] : f[a];
   }
   // st(i) = st(i) op st(0) and pop (rev: st(0) op st(i)), DE /r
   static u32 opPop(u32 a, bool rev) {
-    static const u16 f[4] = {0xDEC0, 0xDEC8, 0xDEE8, 0xDEF8}, r[4] = {0xDEC0, 0xDEC8, 0xDEE0, 0xDEF0};
+    static const u16 f[] = {0xDEC0, 0xDEC8, 0xDEE8, 0xDEF8}, r[] = {0xDEC0, 0xDEC8, 0xDEE0, 0xDEF0};
     return rev ? r[a] : f[a];
   }
 
@@ -325,7 +325,7 @@ struct Stackifier {
     // /5 subr, /6 div, /7 divr
     case XOPM: {
       u32 dd = m.r[0], a = m.r[1], o = m.aux & 7, rev = m.aux & XA_REV ? 1 : 0;
-      static const u8 dg[4] = {0, 1, 4, 6};
+      static const u8 dg[] = {0, 1, 4, 6};
       if (kill(a)) {
         toTop(a);
         rename(a, dd);
@@ -336,7 +336,7 @@ struct Stackifier {
     }
     case XUN: {
       u32 dd = m.r[0], a = m.r[1];
-      static const u16 ops[3] = {0xD9E0, 0xD9E1, 0xD9FA};
+      static const u16 ops[] = {0xD9E0, 0xD9E1, 0xD9FA};
       if (kill(a)) {
         toTop(a);
         rename(a, dd);

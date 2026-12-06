@@ -6,9 +6,6 @@
 
 namespace x86 {
 
-const u32 argRegs[6] = {RDI, RSI, RDX, RCX, R8, R9};
-const u32 retRegs[7] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
-
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 // 3DNow!'s f32 pairs, the integer rows, SSE's floats: MMX units take the
@@ -54,12 +51,12 @@ static const VecForm vecForms[] = {
     {::Op::FDiv, VL_F32, VS_BIN, DIVPS},
     {::Op::FDiv, VL_F64, VS_BIN, DIVPD},
 };
-const u32 N3DNOW = 3, NSSEF = 8, NVEC = sizeof vecForms / sizeof *vecForms;
+const u32 N3DNOW = 3, NSSEF = 8, NVEC = countof(vecForms);
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
     rmw = rmwForms;
-    nrmw = sizeof rmwForms / sizeof *rmwForms;
+    nrmw = countof(rmwForms);
   }
 
   bool m32 = false;  // i386
@@ -119,7 +116,7 @@ struct Sel : ISel {
   static u32 argBit(u32 r) {
     if (r >= XMM0)
       return 1u << (8 + r - XMM0);
-    for (u32 k = 0; k < 6; k++)
+    for (u32 k = 0; k < countof(argRegs); k++)
       if (argRegs[k] == r)
         return 1u << k;
     return 0;
@@ -220,7 +217,7 @@ struct Sel : ISel {
     // 1, up 2, toward zero 3; halves away from zero truncate x plus
     // copysign(pred(0.5), x), exact (LLVM's X86 LowerFROUND)
     case ::Op::FRound: {
-      static const u8 rc[5] = {3, 1, 2, 3, 0};
+      static const u8 rc[] = {3, 1, 2, 3, 0};
       u32 ra = reg(a);
       if (i->imm == FR_ROUND) {
         u32 t = newV(RC_FP), h = fbits(p ? 0x3fdfffffffffffffull : 0x3effffffull);
@@ -725,7 +722,7 @@ struct Sel : ISel {
   }
 
   void load(Inst* i) {
-    static const u16 ops[2][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
+    static const u16 ops[][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -756,7 +753,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {ST8, ST16, ST32, ST64};
+    static const u16 ops[] = {ST8, ST16, ST32, ST64};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -805,7 +802,7 @@ struct Sel : ISel {
     }
     // a constant that fits the store's immediate needs no register
     if (!f && isC(val) && (i->size < 8 || fits32(val->imm))) {
-      static const u16 imms[4] = {STI8, STI16, STI32, STI64};
+      static const u16 imms[] = {STI8, STI16, STI32, STI64};
       m.op = imms[k];
       m.aux = (u32)val->imm;
       m.nu = 1;
@@ -948,7 +945,6 @@ struct Sel : ISel {
   // r10 is a spill scratch register too, so it is written last; i386: int
   // 0x80 with the arguments in ebx, ecx, edx, esi, edi, ebp
   void syscall(Inst* i) {
-    static const u32 sysRegs[6] = {RDI, RSI, RDX, R10, R8, R9}, sysRegs32[6] = {RBX, RCX, RDX, RSI, RDI, RBP};
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -1460,7 +1456,7 @@ struct Sel : ISel {
       addrMode(a, l, 1, bytes);
       put(l);
     }
-    static const u16 unp[3] = {PUNPCKLBW, PUNPCKLWD, PUNPCKLDQ};
+    static const u16 unp[] = {PUNPCKLBW, PUNPCKLWD, PUNPCKLDQ};
     if (!i->sign) {
       u32 z = vconst(VZERO);
       for (u32 w = s; w < L; w++)
@@ -1750,7 +1746,7 @@ struct Sel : ISel {
         put(m);
         break;
       }
-      static const u16 gt[4] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
+      static const u16 gt[] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
       u32 rb = reg(b), ra = reg(a);
       vbin(gt[k], v(i), rb, ra);
       break;
@@ -1773,7 +1769,7 @@ struct Sel : ISel {
         put(m);
         break;
       }
-      static const u16 ops[4] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
+      static const u16 ops[] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
       if (fl || (k == 3 && mmx()))
         fatal("internal: x86 vector compare of this lane type");
       u32 ra = reg(a), rb = reg(b);
@@ -2323,7 +2319,7 @@ struct Sel : ISel {
     put(m);
   }
   void entry32() {
-    for (u32 k = 0; k < 2 && scales; k++) {
+    for (u32 k = 0; k < countof(scaleV) && scales; k++) {
       scaleV[k] = newV(RC_X87);
       MInst m = poolLoad(XLD, scaleV[k], 1ull << 63, 10, (u16)(16383 + (k ? 15360 : -15360)));
       m.aux &= ~(u32)XK_POOL;
