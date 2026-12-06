@@ -2007,7 +2007,8 @@ Working end to end on all targets:
   masks of the rotations go. SHA-256's Σ0/Σ1 take 8 instructions instead
   of 11 on sparc64 (no 32-bit rotate), its σ0/σ1 7 instead of 9; qemu
   instructions of SHA-256: sparc64 -5.2%, MIPS64 -5.7%, Alpha -4.2%,
-  RV64 without Zbb -4.0%, nothing else changes. Byte swaps become shifts and masks. A
+  RV64 without Zbb -4.0%, nothing else changes; on the UltraSPARC IIIi
+  SHA-256 2220 to 1860 ns per block (gcc 15.2 -O2: 1762). Byte swaps become shifts and masks. A
   misaligned access becomes byte accesses, with a byte swap folded into
   their order (a signed load's top byte signed). Misaligned are the
   combined accesses and, on targets without misaligned access, every
@@ -3432,7 +3433,7 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   and for one shifted right by 1 to 31 (`srl x, c`, as RISC-V's `srliw`):
   SHA-256's rotates without the 0xffffffff mask and its register, qemu
   instructions sparc64 SHA-256 -1.8%, vector -0.9%, sparc vector -1.9%,
-  image -0.5%. Compares: V8 values from the carry (`addx`/`subx`):
+  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block. Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
