@@ -182,8 +182,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   trees in `objs/`. Clean up stale logs and artifacts.
 - Never let a compile, build or test step run unbounded: a compiler
   change can loop. `tests/run.sh` and `tests/tools/run.sh` end each
-  compile after `RIVR_TIMEOUT` seconds (default 300); single compiles and
-  builds run outside them go under `timeout` (a few minutes), and a run
+  compile after `RIVR_TIMEOUT` seconds (default 300) and limit every
+  process to `RIVR_MEMLIMIT` KiB of data (`ulimit -d`, default 2 GiB; the
+  bench scripts too), so a runaway allocation fails instead of driving the
+  machine out of memory; single compiles and builds run outside them go
+  under `timeout` (a few minutes) and `ulimit -d`, and a run
   without progress for several minutes is checked (which process, which
   file) and stopped, not waited on.
 - Verify for real: make sure changes are rebuilt and tests actually run;

@@ -21,6 +21,9 @@ fi
 OPTS=${OPTS:-"-O2"}
 # programs that throw end with SIGABRT: no core files (qemu writes them here)
 ulimit -c 0
+# a compiler or program that allocates without bound fails at RIVR_MEMLIMIT
+# KiB of data (RLIMIT_DATA: qemu's reserved guest space is not counted)
+ulimit -d ${RIVR_MEMLIMIT:-2097152}
 
 # every "// KIND: text" line of a test must match one reported diagnostic
 # of that kind, in order, and no other diagnostics of that kind may appear
