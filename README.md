@@ -397,10 +397,11 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC) get the chain back as `AddC`/`SubC`
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k) get the chain back as `AddC`/`SubC`
   ops (`formCarries` after expansion, as LLVM's DAG combiner forms
-  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde`, `addcc`/`addx` (`subs`/`sbc`,
-  `sub`/`sbb`, `subfc`/`subfe`, `subcc`/`subx` for subtractions) instead of a compare,
+  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde`, `addcc`/`addx`,
+  `add.l`/`addx.l` (`subs`/`sbc`, `sub`/`sbb`, `subfc`/`subfe`,
+  `subcc`/`subx`, `sub.l`/`subx.l` for subtractions) instead of a compare,
   a set and an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
@@ -3671,6 +3672,15 @@ without a test toolchain here, no JIT):
   shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
   `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
   `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+- 64-bit sums carry in X (`FT_CARRY`): the low word `add.l`/`sub.l`
+  (`<ea>`, register, `addq`/`addi.l` exactly, never `subq` for a negative
+  constant, whose X is the borrow) into a data register (such a sum is
+  never an address register value: `adda` sets no flags), the high word
+  `addx.l`/`subx.l` of data registers, `a + X` as `negx.l`, `neg.l`
+  without a register of zero; moves, `lea`, `cmp` and `tst` leave X, so
+  copies and reloads may come between. Objects at `-O2`:
+  `tests/int64.rv` 696 bytes smaller (2.6%), `tests/wide.rv` 434, the
+  runtime's `printf` 282, Richards 6.
 - 68881: values are rounded to their format after every operation: with
   the FPCR at double precision (set by `_start`) the result is rounded once
   to 53 bits, then stored and loaded in its format through a frame slot,

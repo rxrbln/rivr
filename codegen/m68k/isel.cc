@@ -43,7 +43,7 @@ struct Sel : ISel {
       return false;
     switch (x->op) {
     case ::Op::Add:
-    case ::Op::Sub:
+    case ::Op::Sub: return !carryUser(x);
     case ::Op::Arg:
     case ::Op::CallRes:
     case ::Op::Phi:
@@ -439,9 +439,20 @@ struct Sel : ISel {
     copyTo(rd, a);
     put(m2(rr, rd, rb));
   }
+  // add.l and sub.l into a data register setting X for the AddC or SubC
+  // after them (kept though nothing else reads them)
+  void carry(u16 rm, u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
+    if (!aluMem(rm, d, a, b, rr == ADD))
+      alu(rr, ri, d, a, b, rr == ADD, false);
+    cb->insts.back().flags |= MF_VOL;
+  }
   // sums in address registers are lea where they scale, add a constant
   // or a slot address (three-address)
   void add(Inst* i) {
+    if (carryUser(i)) {
+      carry(ADDM, ADD, ADDIX, i, i->args[0], i->args[1]);
+      return;
+    }
     if (aluMem(ADDM, i, i->args[0], i->args[1], true))
       return;
     if (cls(i) != RC_ADDR) {
@@ -816,6 +827,10 @@ struct Sel : ISel {
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: add(i); break;
     case ::Op::Sub:
+      if (carryUser(i)) {
+        carry(SUBM, SUB, SUBIX, i, a, b);
+        break;
+      }
       if (aluMem(SUBM, i, a, b, false))
         break;
       if (isC(b) && cls(i) == RC_ADDR && fits32(-b->imm)) {
@@ -825,6 +840,19 @@ struct Sel : ISel {
         alu(SUB, SUBI, i, a, b, false, false);
       }
       break;
+    case ::Op::AddC:
+      if (isK0(a))
+        std::swap(a, b);
+      // a + X as -(-a - X), without a register of zero
+      if (isK0(b)) {
+        copyTo(v(i), a);
+        put(m1(NEGX, v(i), v(i)));
+        put(m1(NEG, v(i), v(i)));
+      } else {
+        alu(ADDX, OP_COUNT, i, a, b, true, true);
+      }
+      break;
+    case ::Op::SubC: alu(SUBX, OP_COUNT, i, a, b, false, true); break;
     case ::Op::Mul:
       if (!aluMem(MULSM, i, a, b, true))
         alu(MULS, MULSI, i, a, b, true, true);
