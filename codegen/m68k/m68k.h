@@ -21,6 +21,9 @@ enum Reg : u32 { D0 = 0,
                  FP1 = 17,
                  FP6 = 22,
                  FP7 = 23 };
+constexpr u32 NFILE = 8;  // the registers of each file
+// trap #0: the number in d0, arguments in d1-d5 and a0, the result in d0
+inline constexpr u32 sysRegs[] = {D0 + 1, D0 + 2, D0 + 3, D0 + 4, D0 + 5, A0};
 inline bool isD(u32 r) { return r < 8; }
 inline bool isA(u32 r) { return r >= 8 && r < 16; }
 

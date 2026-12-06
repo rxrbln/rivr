@@ -12,7 +12,7 @@
 
 namespace hppa {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -87,6 +87,7 @@ static const char* names[OP_COUNT] = {
     "entry",
     "syscall",
 };
+static_assert(countof(names) == OP_COUNT, "PA-RISC op names");
 
 static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
@@ -355,7 +356,7 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
-  u32 n = maskInts(w64) + 8;
+  u32 n = maskInts(w64) + MASK_FPRS;
   switch (m.op) {
   case P_ENTRY:
     for (u32 k = 0; k < n; k++)
@@ -1296,11 +1297,11 @@ const char* HPPA::opName(u16 op) { return names[op]; }
 
 const char* HPPA::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)
-    snprintf(buf, 16, "fr%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "fr%u", r - F0);
   else if (r < 32)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

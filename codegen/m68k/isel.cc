@@ -11,7 +11,7 @@ static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p) : ISel(m, fn, out), ieee(i), pic(p) {
     rmw = rmwForms;
-    nrmw = sizeof rmwForms / sizeof *rmwForms;
+    nrmw = countof(rmwForms);
   }
   bool ieee;         // -mieee
   bool pic;          // globals PC-relative, never written through such operands
@@ -761,9 +761,7 @@ struct Sel : ISel {
       put(mov(v(i), retReg(g.rets[0])));
   }
 
-  // trap #0: the number in d0, arguments in d1-d5 and a0, the result in d0
   void syscall(Inst* i) {
-    static const u32 sysRegs[6] = {D0 + 1, D0 + 2, D0 + 3, D0 + 4, D0 + 5, A0};
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));

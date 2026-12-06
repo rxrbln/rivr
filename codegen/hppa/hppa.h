@@ -132,7 +132,8 @@ enum FCond : u8 { FC_EQ = 4,
                   FC_LE = 12,
                   FC_NE = 26 };
 
-const u32 NARG = 4;  // argument words in r26..r23 and fr4..fr7
+// argument words in r26..r23 and fr4..fr7 (hppa64: r26..r19, fr4..fr11)
+const u32 NARG = 4, NARG64 = 8;
 // sp offset of the frame marker's scratch area: a doubleword at -16 (32-bit,
 // as GCC), the 32 bytes from -48 (64-bit, below rp at -16)
 inline i64 scratchAt(bool w64) { return w64 ? -48 : -16; }
@@ -218,12 +219,13 @@ struct HPPA : Target {
 
 // the argument and result registers of aux masks: the integer ones, then
 // fr4-fr11 (32-bit: r26-r23, r28, r29, r22, r21; 64-bit: r26-r19, r28, r29)
-inline u32 maskInts(bool w64) { return w64 ? 10 : 8; }
+inline constexpr u32 maskRegs32[] = {26, 25, 24, 23, RET0, RET1, R22, R21};
+inline constexpr u32 maskRegs64[] = {26, 25, 24, 23, 22, 21, 20, 19, RET0, RET1};
+constexpr u32 MASK_FPRS = 8;
+inline u32 maskInts(bool w64) { return w64 ? countof(maskRegs64) : countof(maskRegs32); }
 inline u32 maskReg(bool w64, u32 k) {
-  static const u32 r32[8] = {26, 25, 24, 23, RET0, RET1, R22, R21};
-  static const u32 r64[10] = {26, 25, 24, 23, 22, 21, 20, 19, RET0, RET1};
   u32 n = maskInts(w64);
-  return k < n ? (w64 ? r64[k] : r32[k]) : FR4 + k - n;
+  return k < n ? (w64 ? maskRegs64[k] : maskRegs32[k]) : FR4 + k - n;
 }
 inline u32 maskBit(bool w64, u32 r) {
   if (r >= F0)
