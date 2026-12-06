@@ -1,4 +1,4 @@
-// exit: 27
+// exit: 33
 // the constants of a chain of sums, products and bit operations combine,
 // also after inlining: a nested field address is one sum, and the store
 // through it forwards to the load
@@ -28,7 +28,7 @@ fn u8 next(*R q) {
 }
 
 fn i64 scale(i64 x) {
-    x * 3 * 5
+    x * 3 * 7
 }
 
 fn i64 flip(i64 x) {

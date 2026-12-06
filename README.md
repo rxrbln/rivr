@@ -2171,8 +2171,8 @@ Working end to end on all targets:
   `n = (m << k) +- 1` and `n = m (2^k +- 1)`, then the shift of the even
   part, or the negated constant's chain and a negation) where it takes
   at most the instructions of the target's `mulDigits` signed digits (d
-  shifts and d - 1 adds, or the CPU model's; 7 without multiplication)
-  or, with only a fused shift and add (`shAdd`: the counts k of one
+  shifts and d - 1 adds, at least two; or the CPU model's; 7 without
+  multiplication) or, with only a fused shift and add (`shAdd`: the counts k of one
   `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM `add` with a
   shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and `s8addq`,
   PA-RISC and IA-64 `shladd`), two: an add with a shift in `shAdd`
@@ -4901,7 +4901,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   its units: independent products (the three of `rgb_ycbcr`) overlap,
   so throughput decides. i486, 7400, POWER6, Cell, R4000 and R10000
   four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500 and e6500
-  one, POWER8 none (pipelined multipliers). On the Atom `rgb_ycbcr`
+  one, POWER8 none (pipelined multipliers). One digit is one instruction,
+  fewer than the two a model with none (or no model) takes, so the budget
+  is at least two instructions: `i686`, `e5500`, `e6500`, `armv7`,
+  `niagara4` and RISC-V's `generic` and `rva23` grew 0.2-0.7% in text
+  (`x * 10` as `sh2add` and `slli`, not `li` and `mul`), the `armv7` and
+  `generic` estimates fell 0.7% and 0.3%; the other models and targets
+  byte-identical. On the Atom `rgb_ycbcr`
   multiplies with `imul` again (7 per pixel, gcc 6) instead of about five
   `lea`, `shl` and `add` per product (ycbcr had dropped from 23 to 15
   Mpixel/s, gcc 28); IA-64 (no model) keeps its `shladd` chains. MIPS without `--cpu` takes four, what both MIPS models give.
