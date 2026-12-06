@@ -97,6 +97,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs),
   `ultrasparc3`, `niagara4` (the T4, with VIS 3 and CBcond; untested on
   hardware so far); Alpha `ev5` (the 21164 and 21164A), `ev6` (the 21264).
+  Generic levels (x86-64-v2..v4, armv8.2 and armv9) share one generic cost
+  table per architecture and differ only in the extensions they imply.
 - Without `--cpu`, `sparc` and `sparc64` are scheduled for the
   `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
   V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
