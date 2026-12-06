@@ -4,7 +4,7 @@
 // subtracted terms, multiply-adds (contracted), tails of every length;
 // values exact in any order, against scalar references (calls)
 // ir-target: rv64
-// ir-flags: --cpu rva23 --target-ext zfh,zvfh
+// ir-flags: --cpu rva23+zfh+zvfh
 // ir: :f32 = vred
 // ir: :f64 = vred
 // ir: :vf64 = fma
