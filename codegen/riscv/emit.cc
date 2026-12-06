@@ -398,6 +398,7 @@ RISCV::RISCV() {
   prefetchAhead = 256;  // Zicbop: four 64-byte blocks ahead
   prefetchLine = 64;
   baseAddr = 0x10000;
+  schedModel = "generic";
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                               9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   for (u32 r : order) {
