@@ -1342,6 +1342,14 @@ struct Sel : ISel {
     case ::Op::ZExt: put(mI(UBFM, v(i), reg(a), (i->imm - 1) << 8)); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::Prefetch: {
+      MInst m = mS(PRFM, 0, 0, 0);
+      m.nu = 1;
+      addrMode(a, m, 0, 8);
+      m.aux = i->imm ? 16 : 0;
+      put(m);
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

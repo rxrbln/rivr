@@ -640,6 +640,16 @@ Working end to end on all targets:
   so its stream still becomes a pointer (RISC-V's prefetching loops
   stepped an index and computed each address by a shift and an add;
   IA-64's `lfetch` takes no displacement, which the cost model now sees).
+  The other targets' prefetches are `--cpu +prefetch` (opt-in until
+  measured on the machines; CPU models imply it where documented to
+  pay); each instruction never faults on any address, the pass's
+  contract (streams run past the arrays' ends):
+  - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
+    store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
+    register offset); a prefetch cannot cause a synchronous exception
+    (Arm ARM DDI 0487 M.d, B2.7.5, C3.2.16). No model implies it yet:
+    GCC enables its loop prefetching only for the qdf24xx and ThunderX
+    T88 tunings.
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
