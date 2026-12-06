@@ -63,8 +63,10 @@ enum Op : u16 {
   MOVI,    // d, imm (simm13)
   SETHI,   // d, imm: bits 31:10 of d
   CMP,     // a, b|imm: subcc into icc and xcc
+  ADDCC,
+  SUBCC,  // d, a, b|imm: setting icc's carry for ADDX, SUBX
   ADDX,
-  SUBX,    // d, a, imm: with the carry of icc
+  SUBX,    // d, a, b|imm: with the carry of icc
   SETCC,   // d, imm = condition (see cc below)
   MOVCC,   // d, x, y, imm = condition: d = cond ? x : y (V9)
   FMOVCC,  // d, x, y, imm = condition | single << 8 (V9)

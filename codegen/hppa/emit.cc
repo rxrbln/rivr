@@ -25,6 +25,9 @@ static const char* names[] = {
     "ldo",
     "ldi",
     "subi",
+    "addi",
+    "addc",
+    "subb",
     "shli",
     "shrli",
     "shrai",
@@ -135,6 +138,7 @@ enum Ext6 : u32 { X_ANDCM = 0x00,
                   X_XOR = 0x0a,
                   X_SUB = 0x10,
                   X_DS = 0x11,
+                  X_SUBB = 0x14,
                   X_ADD = 0x18,
                   X_SH1ADD = 0x19,
                   X_ADDC = 0x1c,
@@ -303,11 +307,12 @@ HPPA::HPPA(bool wide) : w64(wide) {
   addr.post = 0xff;
   addr.updLo = -16;
   addr.updHi = 15;
+  // 32-bit word pairs carry in the PSW's C/B bits (add,c and sub,b)
   if (w64) {
     features |= FT_ROT64 | FT_CMP32;
     enableExt("all");
   } else {
-    features |= FT_CLOOP;
+    features |= FT_CLOOP | FT_CARRY;
   }
   elfAbs32 = 1;               // R_PARISC_DIR32
   elfAbsWord = w64 ? 80 : 1;  // R_PARISC_DIR64
@@ -588,6 +593,9 @@ static bool oneWord(const MInst& m, bool w64) {
   case SH2ADD:
   case SH3ADD:
   case SUBI:
+  case ADDI:
+  case ADDC:
+  case SUBB:
   case SHLI:
   case SHRLI:
   case SHRAI:
@@ -922,6 +930,9 @@ struct HppaEmitter : Emitter {
       break;
     case LI: li(d, m.imm); break;
     case SUBI: b32(subi(m.imm, a, d)); break;
+    case ADDI: b32(0xb4000000u | a << 21 | d << 16 | im11(m.imm)); break;
+    case ADDC: b32(arith(X_ADDC, a, b, d)); break;
+    case SUBB: b32(arith(X_SUBB, a, b, d)); break;
     case SHLI:
       if (w64)
         b32(depd(false, a, d, 63 - (u32)m.imm, 64 - (u32)m.imm));

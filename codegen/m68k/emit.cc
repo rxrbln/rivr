@@ -24,6 +24,11 @@ static const char* names[] = {
     "ori",
     "eori",
     "mulsi",
+    "addix",
+    "subix",
+    "addx",
+    "subx",
+    "negx",
     "neg",
     "not",
     "extb",
@@ -142,8 +147,9 @@ M68K::M68K() {
   is64 = false;
   elfMachine = 4;  // EM_68K
   // 68020: 32-bit products and quotients, 64-bit products, misaligned
-  // accesses; the 68881 has fsqrt, no fused multiply-add
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  // accesses; the 68881 has fsqrt, no fused multiply-add; add and subtract
+  // with the X bit
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;
@@ -731,6 +737,22 @@ struct M68kEmitter : Emitter {
       break;
     case ADDI: addImm(d, m.imm); break;
     case SUBI: addImm(d, -m.imm); break;
+    // addq, subq and addi, subi set X as the carry of the operation itself
+    case ADDIX:
+    case SUBIX: {
+      u32 k = (u32)m.imm;
+      bool sub = m.op == SUBIX;
+      if (k >= 1 && k <= 8) {
+        b16((sub ? 0x5180u : 0x5080u) | (k & 7) << 9 | d);
+        break;
+      }
+      b16((sub ? 0x0480u : 0x0680u) | d);
+      b32(k);
+      break;
+    }
+    case ADDX: b16(0xD180 | d << 9 | s); break;
+    case SUBX: b16(0x9180 | d << 9 | s); break;
+    case NEGX: b16(0x4080 | d); break;
     case ANDI:
       b16(0x0280 | d);
       b32((u32)m.imm);

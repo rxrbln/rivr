@@ -397,11 +397,20 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC) get the chain back as `AddC`/`SubC`
-  ops (`formCarries` after expansion, as LLVM's DAG combiner forms
-  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde` (`subs`/`sbc`,
-  `sub`/`sbb`, `subfc`/`subfe` for subtractions) instead of a compare,
-  a set and an add. Division and 64-bit int/float
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1,
+  SH-4) get the chain back as `AddC`/`SubC` ops (`formCarries` after
+  expansion, as LLVM's DAG combiner forms `ADDCARRY`): `adds`/`adc`,
+  `add`/`adc`, `addc`/`adde`, `addcc`/`addx`, `add.l`/`addx.l`,
+  `add`/`add,c`, `clrt; addc`/`addc` (`subs`/`sbc`, `sub`/`sbb`,
+  `subfc`/`subfe`, `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b`,
+  `clrt; subc`/`subc` for subtractions) instead of a compare, a set and
+  an add. A difference with a constant, `x - k` that simplification turned
+  into `x + -k`, is a subtraction again there (the add's carry is no
+  borrow): `tests/int64.rv` 6 instructions smaller on ARM, PowerPC and
+  SPARC, 4 on PA-RISC, 20 bytes on m68k; Richards 3 and 2 instructions,
+  12 bytes on m68k, 63 on i386. A carry compare with other users than the high word
+  stays a compare: forming the carry beside it (a 64-bit compare of the
+  sum) cost i386 62 bytes and gained SPARC 8. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the
@@ -3538,7 +3547,14 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   and for one shifted right by 1 to 31 (`srl x, c`, as RISC-V's `srliw`):
   SHA-256's rotates without the 0xffffffff mask and its register, qemu
   instructions sparc64 SHA-256 -1.8%, vector -0.9%, sparc vector -1.9%,
-  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block. Compares: V8 values from the carry (`addx`/`subx`):
+  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block.
+  64-bit sums of word pairs carry in icc: `addcc`/`addx` and
+  `subcc`/`subx` (`FT_CARRY`; icc an implicit resource of the scheduler
+  and the delay slot filler), not a compare, `addx` and an add: the
+  objects of `tests/int64.rv` 180 instructions smaller (2.1%),
+  `tests/wide.rv` 109, the runtime's `printf` 62; the `ultrasparc3`
+  estimate of `tests/int64.rv` 5774 to 5702 cycles.
+  Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
@@ -3664,6 +3680,15 @@ without a test toolchain here, no JIT):
   shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
   `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
   `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+- 64-bit sums carry in X (`FT_CARRY`): the low word `add.l`/`sub.l`
+  (`<ea>`, register, `addq`/`addi.l` exactly, never `subq` for a negative
+  constant, whose X is the borrow) into a data register (such a sum is
+  never an address register value: `adda` sets no flags), the high word
+  `addx.l`/`subx.l` of data registers, `a + X` as `negx.l`, `neg.l`
+  without a register of zero; moves, `lea`, `cmp` and `tst` leave X, so
+  copies and reloads may come between. Objects at `-O2`:
+  `tests/int64.rv` 696 bytes smaller (2.6%), `tests/wide.rv` 434, the
+  runtime's `printf` 282, Richards 6.
 - 68881: values are rounded to their format after every operation: with
   the FPCR at double precision (set by `_start`) the result is rounded once
   to 53 bits, then stored and loaded in its format through a frame slot,
@@ -3805,6 +3830,14 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   22.2M to 17.0M, image 2.95M to 2.49M, utf8 7.44M to 4.28M, Adler-32
   6.59M to 5.80M, vector 6.23M to 5.70M, mul32 2.36M to 1.88M. Unfilled
   delay slots (`nop`) are below 0.4% of the executed instructions.
+- 64-bit sums carry in the PSW's C/B bits (`FT_CARRY`, 32-bit only): the
+  low word `add`, `addi` (11 bits; `a - k` as `addi -k`, whose carry is
+  `sub`'s no-borrow for k != 0) or `sub`, `subi`, the high word `add,c`
+  or `sub,b`. Every `add` and `sub` form, `sh1add` and `ds` change the
+  bits, `ldo`, `ldil`, `addil`, `or` (`copy`) and loads do not: the
+  pair stays adjacent but for constants, copies and reloads. Objects at
+  `-O2`: `tests/int64.rv` 140 instructions smaller (2.0%),
+  `tests/wide.rv` 120, the runtime's `printf` 72, Richards 8.
 - System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
   arguments in r26-r21; the kernel returns `-errno` in r28 itself.
 - ELF: `EM_PARISC` with `EFA_PARISC_1_1`, `ELFOSABI_GNU` as GCC's
@@ -4024,6 +4057,13 @@ without a test toolchain here, the JIT on an SH-4 host):
   block by block. Conversions are double precision ones: `float` and `ftrc`
   of doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding
   2^32 where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
+- 64-bit sums carry in T (`FT_CARRY`): `clrt` and `addc`/`subc` for the
+  low word, `addc`/`subc` for the high one (as GCC's `adddi3`); between
+  them come only constants (`mov`), copies and reloads, which leave T
+  (compares, `tst`, `dt`, the one-bit shifts and `negc` set it). Objects
+  at `-O2`: `tests/int64.rv` 132 instructions smaller (1.2%),
+  `tests/wide.rv` 90, the runtime's `printf` 48; Richards 2 more (a sum
+  with a constant takes it in a register for `addc`).
 - No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count

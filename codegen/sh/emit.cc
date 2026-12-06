@@ -44,6 +44,9 @@ static const char* names[] = {
     "cmp/pl",
     "cmp/eq",
     "movt",
+    "clrt",
+    "addc",
+    "subc",
     "sel",
     "fsel",
     "bt",
@@ -118,8 +121,9 @@ SH4::SH4() {
   cc = CC_SH4;
   maxAlign = 4;  // gcc's sh4: doubles and long longs are 4-byte aligned
   // no division (div1 steps are the helpers' job), rotates by one bit only,
-  // no misaligned accesses, single precision fmac only
-  features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_INDEXED | FT_FDIV;
+  // no misaligned accesses, single precision fmac only; word pairs carry in
+  // T (addc, subc)
+  features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_INDEXED | FT_FDIV | FT_CARRY;
   // @(r0, rn), @(disp4 * size, rn) (bytes: 0-15)
   addr.index(1);
   addr.dispLo = 0;
@@ -1015,6 +1019,21 @@ struct ShEmitter : Emitter {
     case CMPEQI:
       mov(R0, d);
       h(0x8800 | ((u32)m.imm & 0xff));
+      break;
+    case CLRT: h(0x0008); break;
+    // the subtrahend in the destination goes through r0
+    case ADDC:
+    case SUBC:
+      if (d == b && d != a) {
+        if (m.op == ADDC)
+          std::swap(a, b);
+        else {
+          mov(R0, b);
+          b = R0;
+        }
+      }
+      mov(d, a);
+      h((m.op == ADDC ? 0x300Eu : 0x300Au) | d << 8 | b << 4);
       break;
     case MOVT:
       if (!m.imm)
