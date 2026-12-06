@@ -978,6 +978,22 @@ struct Sel : ISel {
       put(mR(MULHU, v(i), ra, rb));
       break;
     }
+    // Zicond: a ? b : y as czero.eqz b, a | czero.nez y, a (one of them for a 0 side)
+    case ::Op::Select: {
+      Inst* y = i->args[2];
+      u32 c = reg(a), d = v(i);
+      if (isK0(y)) {
+        put(mR(CZERO_EQZ, d, reg(b), c));
+      } else if (isK0(b)) {
+        put(mR(CZERO_NEZ, d, reg(y), c));
+      } else {
+        u32 t = newV(), u = newV();
+        put(mR(CZERO_EQZ, t, reg(b), c));
+        put(mR(CZERO_NEZ, u, reg(y), c));
+        put(mR(OR, d, t, u));
+      }
+      break;
+    }
     case ::Op::And: {
       if (bitExt(i, a, b) || bitOp(i, a, b, BCLR, BCLRI, true) || logicNot(ANDN, i, a, b))
         break;

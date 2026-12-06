@@ -94,6 +94,8 @@ const OpInfo info[] = {
     {"rorw", F_R, 0x3b, 5, 0x30},
     {"roriw", F_SH, 0x1b, 5, 0x18},
     {"andn", F_R, 0x33, 7, 0x20},
+    {"czero.eqz", F_R, 0x33, 5, 0x07},
+    {"czero.nez", F_R, 0x33, 7, 0x07},
     {"orn", F_R, 0x33, 6, 0x20},
     {"xnor", F_R, 0x33, 4, 0x20},
     {"rev8", F_R1, 0x13, 5, 0x35, 0x18},
@@ -294,6 +296,11 @@ bool RISCV::enableExt(std::string_view name) {
   }
   if (all || name == "zbs")
     ext |= EXT_ZBS;
+  // integer conditional zero (RVA23U64): selects without branches or masks
+  if (all || name == "zicond") {
+    ext |= EXT_ZICOND;
+    features |= FT_SELECT;
+  }
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm")
     features |= FT_MISALIGNED;
@@ -328,7 +335,8 @@ bool RISCV::enableExt(std::string_view name) {
     for (u32 r : corder)
       ri.order[RC_INT].push(r);
   }
-  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicclsm" || name == "v" || name == "zvbb" || name == "c";
+  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicclsm" || name == "v" || name == "zvbb" ||
+         name == "c";
 }
 
 RISCV::RISCV() {

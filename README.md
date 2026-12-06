@@ -3517,7 +3517,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,

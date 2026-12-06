@@ -119,6 +119,8 @@ enum Op : u16 {
   RORW,
   RORIW,
   ANDN,
+  CZERO_EQZ,
+  CZERO_NEZ,  // Zicond: d = a unless b is zero / nonzero, else 0
   ORN,
   XNOR,
   REV8,
@@ -286,7 +288,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_V = 1u << 2,
                  EXT_ZVBB = 1u << 3,
                  EXT_C = 1u << 4,
-                 EXT_ZBS = 1u << 5 };
+                 EXT_ZBS = 1u << 5,
+                 EXT_ZICOND = 1u << 6 };
 
 struct OpInfo {
   const char* name;
