@@ -764,8 +764,23 @@ Working end to end on all targets:
   operand.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
-  product of an induction variable stepped by one and a loop invariant
-  becomes an induction variable of its own, stepped by the invariant.
+  product of a loop invariant v and an induction variable p (stepped by a
+  constant or an invariant s) or p + c (c a constant) becomes q + c * v of
+  one induction variable q per (p, v), q stepped by s * v (as SCEV's
+  `{c, +, s} * v`), c * v and s * v computed before the loop. The copies
+  of a runtime-unrolled loop (p stepped by 4, the copies at p + 1 to p +
+  3) share one q: CoreMark's `matrix_mul_matrix` (`B[k * N + j]`) kept
+  a 64-bit multiply per element in the unrolled loop (19.7 cycles per
+  element on the R12000 against gcc's 10.5), which the address induction
+  variables now turn into pointers. CoreMark's executed instructions
+  (qemu): MIPS64 -2.5%, RISC-V -1.8%, i386 -1.5%, 64-bit PowerPC -1.3%,
+  PowerPC -1.2%, x86-64 +0.1% and AArch64 +0.1% (four pointers and their
+  starts where `imul` or `madd` took one instruction; no multiply in the
+  address chains); image -0.1 to -0.5%. On the SGI O2 (R12000, `-O2
+  --no-feature vec`) CoreMark 1525-1538 to 1637-1646 iterations/s
+  (+7%), gcc 16 `-O2` (`-march=vr5000`) 1548. `.text` of the kernel suites
+  -0.01% (SPARC64) to -0.5% (i386, hppa; hppa64 -1.3%), IA-64 +0.04%,
+  SPARC +0.02%.
 - Reassociation by rank (`-O1`, after strength reduction; Briggs and
   Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's
   Reassociate): a tree of one associative and commutative integer
