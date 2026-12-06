@@ -394,6 +394,20 @@ struct Sel : ISel {
       put(m);
       break;
     }
+    // fmac fr0, frm, frn: the multiplicand that dies here goes to fr0
+    case ::Op::FMA: {
+      Inst *y = i->args[1], *c = i->args[2];
+      if (realUsers(a) > 1 && realUsers(y) == 1)
+        std::swap(a, y);
+      u32 ra = reg(a), ry = reg(y);
+      copyTo(v(i), c);
+      put(mov(D0, ra, true));
+      MInst m = mR(FMAC, v(i), v(i), D0);
+      m.nu = 3;
+      m.r[3] = ry;
+      put(m);
+      break;
+    }
     case ::Op::FNeg:
     case ::Op::FAbs:
     case ::Op::FSqrt:
@@ -495,6 +509,7 @@ struct Sel : ISel {
     case ::Op::FNeg:
     case ::Op::FSqrt:
     case ::Op::FAbs:
+    case ::Op::FMA:
     case ::Op::FEq:
     case ::Op::FNe:
     case ::Op::FLt:
@@ -685,6 +700,17 @@ struct Sel : ISel {
 };
 
 void SH4::isel(IRModule& m, IRFunc& f, MFunc& mf) {
+  // fr0 is fmac's fixed operand: functions with them allocate dr0 last
+  bool fma = false;
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts)
+      fma |= !i->dead && i->op == ::Op::FMA;
+  if (fma) {
+    for (u32 r : ri.order[RC_FP])
+      if (r != D0)
+        mf.order[RC_FP].push(r);
+    mf.order[RC_FP].push(D0);
+  }
   Sel s(m, f, mf);
   s.run();
 }

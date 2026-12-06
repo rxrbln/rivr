@@ -425,11 +425,14 @@ enum Feature : u32 {
   // calls of __muldi3, __udivdi3, __divdi3, __umoddi3, __moddi3 the backend
   // selects inline (SPARC V8+ mulx, udivx, sdivx)
   FT_MULDIV64 = 1u << 25,
-  FT_ALL = (1u << 26) - 1,
+  FT_FMAF = 1u << 26,  // fused multiply-add of f32 only (SH-4 fmac)
+  FT_ALL = (1u << 27) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 26,
+  FT_FDIV = 1u << 27,
 };
+// a fused multiply-add instruction for float type ty
+inline bool hasFMA(u32 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
 enum FRoundMode : u8 { FR_TRUNC,

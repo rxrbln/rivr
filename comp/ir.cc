@@ -127,6 +127,7 @@ const char* featureName(u32 bit) {
   case FT_CARRY: return "carry";
   case FT_MULSTEP: return "mulstep";
   case FT_MULDIV64: return "muldiv64";
+  case FT_FMAF: return "fmaf";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }

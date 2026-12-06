@@ -1,0 +1,52 @@
+// exit: 0
+// SH-4 fused multiply-adds of singles only: fmac fr0, frm, frn, the
+// multiplicand that dies copied to fr0; products of doubles stay unfused,
+// fma() of doubles calls __rv_fma; values exact either way
+// ir-target: sh4
+// ir: :f32 = fma
+// ir: :f64 = fmul
+// ir: :f64 = fma
+// asm: fmac
+// asm: call	__rv_fma
+// asm-count: 0 __rv_fmaf
+
+pub fn f32 dot(*f32 a, *f32 b, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] * b[i];
+    s
+}
+
+pub fn f32 madd(f32 a, f32 b, f32 c) {
+    a * b + c
+}
+
+pub fn f32 nmsub(f32 a, f32 b, f32 c) {
+    c - a * b
+}
+
+pub fn f64 dmadd(f64 a, f64 b, f64 c) {
+    a * b + c
+}
+
+pub fn f64 dfma(f64 a, f64 b, f64 c) {
+    fma(a, b, c)
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]f32 a;
+    [N]f32 b;
+    f32 r = 0;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i % 7) as f32 - 3.0;
+        b[i] = (i % 5) as f32 * 0.5;
+        r += ((i % 7 - 3) * (i % 5)) as f32 * 0.5;
+    }
+    isize bad = (dot(&a[0], &b[0], N) != r) as isize;
+    bad += (madd(1.5, -4.0, 0.25) != -5.75) as isize;
+    bad += (nmsub(1.5, -4.0, 0.25) != 6.25) as isize;
+    bad += (dmadd(3.0, 0.5, -2.0) != -0.5) as isize;
+    bad += (dfma(3.0, 0.5, -2.0) != -0.5) as isize;
+    bad
+}

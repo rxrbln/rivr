@@ -97,6 +97,7 @@ enum Op : u16 {
   FSUB,
   FMUL,
   FDIV,  // d, d, s; imm 1 for double
+  FMAC,  // d, d, fr0, s: d += fr0 * s, singles
   FNEG,
   FABS,
   FSQRT,  // d, d; imm 1 for double (neg and abs of a single either way)

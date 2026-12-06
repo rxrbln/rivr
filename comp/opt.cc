@@ -7823,7 +7823,7 @@ struct Opt {
   // (aux 1) also permits the product rounded, as on the R5000 and R10000
   bool fusable(u8 ty) {
     if (ty == IT_F32 || ty == IT_F64)
-      return M.features & (FT_FMA | FT_MADD);
+      return hasFMA(M.features, ty) || (M.features & FT_MADD);
     return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
   }
   static bool single(Inst* x, Block* b) {
@@ -7886,7 +7886,7 @@ struct Opt {
             removeUser(a, i);
           i->args.clear();
           i->op = Op::FMA;
-          i->aux = !isVecTy(i->ty) && !(M.features & FT_FMA);
+          i->aux = !isVecTy(i->ty) && !hasFMA(M.features, i->ty);
           addArg(i, x);
           addArg(i, y);
           addArg(i, c);

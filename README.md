@@ -3968,6 +3968,16 @@ without a test toolchain here, the JIT on an SH-4 host):
   block by block. Conversions are double precision ones: `float` and `ftrc`
   of doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding
   2^32 where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
+- Fused multiply-adds of singles (`FT_FMAF`, f32 only: contraction and
+  `fma`; doubles call `__rv_fma`) are `fmac fr0, frm, frn` (single
+  precision, rounded once: SH-4 CPU Core Architecture, ADCS 7182230F, 6.3
+  and the FMAC page; gcc's `fmasf4`): the multiplicand that dies there is
+  copied to fr0, and functions with them allocate dr0 last, so loop
+  accumulators stay out of it. With FPSCR.DN 0 (Linux's FPSCR_INIT) a
+  subnormal operand raises the FPU error, which the kernel's
+  `ieee_fpe_handler` emulates for `fadd`, `fsub`, `fmul`, `fdiv` and
+  conversions but not for `fmac` (SIGFPE on hardware, as gcc's code);
+  qemu computes them without the trap.
 - No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count

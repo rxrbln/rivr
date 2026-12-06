@@ -63,6 +63,7 @@ static const char* names[] = {
     "fsub",
     "fmul",
     "fdiv",
+    "fmac",
     "fneg",
     "fabs",
     "fsqrt",
@@ -119,7 +120,7 @@ SH4::SH4() {
   maxAlign = 4;  // gcc's sh4: doubles and long longs are 4-byte aligned
   // no division (div1 steps are the helpers' job), rotates by one bit only,
   // no misaligned accesses, single precision fmac only
-  features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMOVE | FT_INDEXED | FT_FDIV;
+  features = FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMAF | FT_FMOVE | FT_INDEXED | FT_FDIV;
   // @(r0, rn), @(disp4 * size, rn) (bytes: 0-15)
   addr.index(1);
   addr.dispLo = 0;
@@ -404,6 +405,7 @@ static int fpMode(const MInst& m) {
   case FCMPGT:
   case FCMPLE:
     return m.imm & 1 ? 2 : 1;
+  case FMAC: return 1;
   case FNEG:
   case FABS: return m.imm & 1 ? 2 : 0;
   case FLOAT:
@@ -1097,6 +1099,11 @@ struct ShEmitter : Emitter {
       h(0xF000 | frOf(d) << 8 | frOf(b) << 4 | (u32)(m.op - FADD));
       break;
     }
+    case FMAC:
+      if (d != a || m.r[2] != D0)
+        fatal("internal: fmac operands in '%s'", S(f.name));
+      h(0xF00E | frOf(d) << 8 | frOf(m.r[3]) << 4);
+      break;
     case FNEG:
     case FABS:
     case FSQRT: {

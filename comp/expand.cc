@@ -678,8 +678,7 @@ struct Expander {
     case Op::FSqrt:
     case Op::FMA:
     case Op::FDiv: {
-      if (has(i->op == Op::FSqrt ? FT_FSQRT : i->op == Op::FMA ? FT_FMA
-                                                               : FT_FDIV) ||
+      if ((i->op == Op::FMA ? hasFMA(M.features, i->ty) : has(i->op == Op::FSqrt ? FT_FSQRT : FT_FDIV)) ||
           (i->op == Op::FMA && i->aux && has(FT_MADD)))
         return nullptr;
       bool sg = i->ty == IT_F32;
@@ -840,7 +839,7 @@ bool expandCalls(const IRModule& m, const Inst* i) {
   switch (i->op) {
   case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL) && !((m.features & FT_MULSTEP) && fewSteps(i->args[0], i->args[1], m.wordBits));
   case Op::FSqrt: return !(m.features & FT_FSQRT);
-  case Op::FMA: return !(m.features & FT_FMA) && !(i->aux && (m.features & FT_MADD));
+  case Op::FMA: return !hasFMA(m.features, i->ty) && !(i->aux && (m.features & FT_MADD));
   case Op::FDiv: return !(m.features & FT_FDIV);
   case Op::FRound: return !(m.features & FT_FROUND) || !(m.froundModes >> i->imm & 1);
   case Op::DivS:
