@@ -468,6 +468,20 @@ void SH4::fpscrModes(MFunc& f) {
   }
   if (!anySingle)
     return;
+  // a jump only of a conditional branch's edge, its one predecessor, is a
+  // block of its own: a switch there leaves the other edges in the mode
+  Vec<u32> preds, from;
+  preds.resize(nb);
+  preds.fill(0);
+  from.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs) {
+      preds[s]++;
+      from[s] = b;
+    }
+  for (u32 b = 0; b < nb; b++)
+    if (jo[b] && preds[b] == 1 && f.blocks[from[b]].succs.n > 1)
+      jo[b] = 0;
   // jumps only (fallthrough() threads them) are edges to their final target
   for (u32 b = 0; b < nb; b++) {
     u32 x = b;

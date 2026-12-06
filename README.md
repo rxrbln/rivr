@@ -4058,7 +4058,9 @@ without a test toolchain here, the JIT on an SH-4 host):
   absolute value of singles, which work in both modes. Across blocks a
   greatest fixpoint keeps the mode: a block is entered in single precision
   when all its predecessors end in it, which they do when they end in
-  branches to such blocks only (blocks of only a jump count as edges) and
+  branches to such blocks only (blocks of only a jump count as edges,
+  but for the one predecessor's conditional branch: a switch there leaves
+  a loop in single precision on its exit edge, not twice per iteration) and
   their last mode bound operation is a single precision one, or they have
   none and are entered so, or all those successors start with one (a
   switch before the branches takes the place of theirs). Single precision
