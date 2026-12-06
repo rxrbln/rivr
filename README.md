@@ -2269,6 +2269,10 @@ Working end to end on all targets:
     (30 programs; 64 of the `bfi` are the library's 32-bit division
     steps, `bfi` there as short as `ubfx` and `orr` with a shifted
     operand).
+  - IA-64 `dep` (fields up to 16 bits, three-operand), a field elsewhere
+    `extr.u` first: 29 insertions, 656 bytes less (6 programs). The
+    `dep` of a 1-bit immediate (`I14`, fields of all zeros or ones up to
+    64 bits) is not used yet.
   x86 (BMI2 `pdep` scatters bits, no field insert) and RISC-V (no insert
   in the base ISA or the Zb* extensions used) have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
