@@ -355,7 +355,9 @@ Working end to end on all targets:
   Strength", 1981, with the formulae and costs of LLVM's
   LoopStrengthReduce reduced to the choices below): for each basic
   induction variable i of a loop (a header phi every latch steps by the
-  same constant c, or by the same loop invariant register r), the
+  same constant c, or by the same loop invariant register r, also one
+  the loop computes from invariants, copied before it: SciMark FFT's
+  `b += 2 * dual`), the
   addresses `b + (m * i + k + s)` of loop invariant bases b (m a factor
   or shift, i or its step, sums, differences and products by constants of
   them, s a sum of loop invariant registers by constant factors, as
@@ -382,10 +384,13 @@ Working end to end on all targets:
   replacement below takes over), then fewer multiplications in the loop
   (LLVM's NumIVMuls; where a pointer is no spill candidate, more than 8
   registers); a choice may not add live registers beyond those it frees
-  (the bases, i: a base whose groups all become pointers), one more with
-  24 registers or more, or what a bound of the loop's pressure leaves
-  (the registers less the values it reads from before and all it
-  defines: IA-64's blur takes nine pointers). A group left in the
+  (the bases, i: a base whose groups all become pointers; an invariant
+  term s whose uses in the loop all go; one scaled register step per
+  factor), one more with 24 registers or more, or what the loop's
+  register pressure leaves (the integer registers less the invariants it
+  reads and the most of its integer values live at once in one block,
+  MaxLive as GCC's ivopts weighs it: IA-64's blur takes nine pointers,
+  x86-64 FFT's butterflies two pointers stepped by `16 * dual`). A group left in the
   index form with several addresses shares one `b + m * i`, the accesses
   at displacements. AArch64 `rgba_gray` 17 to 11 instructions per pixel
   (clang's), RISC-V `rgb_ycbcr` 38 to 32, e6500 `daxpy` unrolled 26 to 19
@@ -404,7 +409,10 @@ Working end to end on all targets:
   reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
   `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
   against an invariant n (`x < n`, `n < x` down), entered only where `i0 <
-  n` holds (a guarding branch, or constants), leaves at `x == n`; another
+  n` holds (a branch on it, or on `n <= i0`, unsigned `0 < n` also as
+  `n != 0`, whose edge dominates the loop's entry; or constants), leaves
+  at `x == n` (CoreMark's matrix loops behind the unswitched `N == 0`
+  test: two pointers and an end compare, as gcc); another
   induction variable q stepped by +-2^k in a block before the test then
   leaves at `q0 +- ((n - i0) << k)`, and the test becomes `y != end` for
   q's step y, the counter dead: RISC-V `p_copy32` `bne a1, t3` without the
