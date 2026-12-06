@@ -31,10 +31,8 @@ struct Buf<T> {
 }
 
 // a set of bytes: a bit per byte value in words
-const isize WORDS = 256 / (sizeof(u64) as isize * 8);
-
 struct Set {
-    [WORDS]u64 w;
+    [256 / (sizeof(u64) * 8)]u64 w;
 
     fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
 
@@ -48,12 +46,12 @@ struct Set {
     }
 
     fn invert() {
-        for (isize i = 0; i < WORDS; i += 1)
+        for (isize i = 0; i < countof(w); i += 1)
             w[i] = ~w[i];
     }
 
     fn join(*Set o) {
-        for (isize i = 0; i < WORDS; i += 1)
+        for (isize i = 0; i < countof(w); i += 1)
             w[i] |= o.w[i];
     }
 

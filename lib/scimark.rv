@@ -10,11 +10,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // needs: lib/math.rv
 
-// the long lag of the lagged Fibonacci generator: m holds as many values
-const i32 SM_LAG = 17;
-
 pub struct Random {
-    [SM_LAG]i32 m;
+    [17]i32 m;  // the long lag of the lagged Fibonacci generator
     i32 seed;
     i32 i;
     i32 j;
@@ -41,14 +38,14 @@ fn sm_initialize(*Random R, i32 seed) {
     i32 k1 = 9069 / SM_M2;
     i32 j0 = jseed % SM_M2;
     i32 j1 = jseed / SM_M2;
-    for (i32 iloop = 0; iloop < SM_LAG; iloop += 1) {
+    for (i32 iloop = 0; iloop < countof(R.m); iloop += 1) {
         jseed = j0 * k0;
         j1 = (jseed / SM_M2 + j0 * k1 + j1 * k0) % (SM_M2 / 2);
         j0 = jseed % SM_M2;
         R.m[iloop] = j0 + SM_M2 * j1;
     }
     R.i = 4;
-    R.j = SM_LAG - 1;
+    R.j = countof(R.m) - 1;
 }
 
 // new_Random_seed in place
@@ -68,12 +65,12 @@ fn f64 random_next(*Random R) {
         k += SM_M1;
     R.m[J] = k;
     if (I == 0)
-        I = SM_LAG - 1;
+        I = countof(R.m) - 1;
     else
         I -= 1;
     R.i = I;
     if (J == 0)
-        J = SM_LAG - 1;
+        J = countof(R.m) - 1;
     else
         J -= 1;
     R.j = J;

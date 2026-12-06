@@ -103,7 +103,7 @@ pub fn sha256(*u8 p, isize n, *u8 out) {
     for (i = 0; i < sizeof(bits); i += 1)
         tail[len - 1 - i] = (bits >> (i * 8) as u64) as u8;
     sha256_blocks(&h[0], &tail[0], len / BLOCK);
-    for (i = 0; i < sizeof(h) / sizeof(u32); i += 1) {
+    for (i = 0; i < countof(h); i += 1) {
         out[i * sizeof(u32)] = (h[i] >> 24) as u8;
         out[i * sizeof(u32) + 1] = (h[i] >> 16) as u8;
         out[i * sizeof(u32) + 2] = (h[i] >> 8) as u8;
