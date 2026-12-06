@@ -52,6 +52,10 @@ static const char* names[] = {
     "ldc1",
     "swc1",
     "sdc1",
+    "lwxc1",
+    "ldxc1",
+    "swxc1",
+    "sdxc1",
     "beq",
     "bne",
     "blez",
@@ -135,7 +139,12 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs.
   // madd.fmt rounds the product except on the R8000 (MIPS IV manual rev.
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD) : 0u);
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
+  // MIPS IV: float loads and stores at base + index (lwxc1, sdxc1, ...)
+  if (n64) {
+    addr.index(1);
+    addr.fpIndex = true;
+  }
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
   pageSize = 0x10000;
@@ -255,7 +264,7 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
     s.store = st;
     s.base = st ? 0 : 1;
     s.bytes = bytes;
-    s.addr = (u8)(1 << s.base);
+    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
   };
   switch (m.op) {
   case ADDU:
@@ -319,11 +328,15 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   case SB: mem(OC_STORE, true, 1); break;
   case SH: mem(OC_STORE, true, 2); break;
   case SW:
-  case SWC1: mem(OC_STORE, true, 4); break;
+  case SWC1:
+  case SWXC1: mem(OC_STORE, true, 4); break;
   case SD:
-  case SDC1: mem(OC_STORE, true, 8); break;
-  case LWC1: mem(OC_FLOAD, false, 4); break;
-  case LDC1: mem(OC_FLOAD, false, 8); break;
+  case SDC1:
+  case SDXC1: mem(OC_STORE, true, 8); break;
+  case LWC1:
+  case LWXC1: mem(OC_FLOAD, false, 4); break;
+  case LDC1:
+  case LDXC1: mem(OC_FLOAD, false, 8); break;
   case FADD:
   case FSUB:
   case FNEG:
@@ -548,7 +561,8 @@ static u32 fpr(u32 r) { return (r - F0) & 31; }
 static u32 rtype(u32 rs, u32 rt, u32 rd, u32 sa, u32 fn) { return rs << 21 | rt << 16 | rd << 11 | (sa & 31) << 6 | fn; }
 static u32 itype(u32 op, u32 rs, u32 rt, i64 imm) { return op << 26 | rs << 21 | rt << 16 | ((u32)imm & 0xffff); }
 static u32 cop1(u32 fmt, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x11u << 26 | fmt << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
-// COP1X (MIPS IV): fr, ft, fs, fd fields; madd.fmt fd, fr, fs, ft is fs * ft + fr
+// COP1X (MIPS IV): fr, ft, fs, fd fields; madd.fmt fd, fr, fs, ft is fs * ft
+// + fr; the indexed accesses have the base in fr, the index in ft
 static u32 cop1x(u32 fr, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x13u << 26 | fr << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
 static bool fitsBranch(i64 d) { return d - 4 >= -131072 && d - 4 <= 131068; }
 
@@ -583,8 +597,8 @@ struct MipsEmitter : Emitter {
     if (m.op == MOVT)
       d.uses.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL;
-    d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1;
-    d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1;
+    d.load = (m.op >= LB && m.op <= LD) || m.op == LWC1 || m.op == LDC1 || m.op == LWXC1 || m.op == LDXC1;
+    d.store = (m.op >= SB && m.op <= SD) || m.op == SWC1 || m.op == SDC1 || m.op == SWXC1 || m.op == SDXC1;
     d.slot = !d.barrier && m.op != P_NOP;
     // FPU arithmetic may trap; loads from the frame cannot
     d.spec = d.slot && !d.store && !(m.op >= FADD && m.op <= TRUNC) && (!d.load || m.r[1] == SP);
@@ -760,6 +774,11 @@ struct MipsEmitter : Emitter {
     case LDC1: mem(53, fpr(m.r[0]), a, im); break;
     case SWC1: mem(57, fpr(m.r[1]), d, im); break;
     case SDC1: mem(61, fpr(m.r[1]), d, im); break;
+    // lwxc1 fd, index(base) 0, ldxc1 1, swxc1 fs 8, sdxc1 9
+    case LWXC1:
+    case LDXC1: b32(cop1x(a, b, 0, fpr(m.r[0]), m.op - LWXC1)); break;
+    case SWXC1:
+    case SDXC1: b32(cop1x(d, b, fpr(m.r[1]), 0, 8 + m.op - SWXC1)); break;
     case BEQ:
     case BNE:
     case BLEZ:

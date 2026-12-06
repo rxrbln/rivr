@@ -2924,6 +2924,18 @@ MIPS backend:
   instructions (qemu, `mips64`, `tests/bench/qemu-insns.sh` with
   `NOFLAGS=-ffp-contract=off`): LINPACK -10.0%, SciMark -1.6%, the
   integer programs unchanged.
+- Indexed float accesses (n64, MIPS IV): `lwxc1`, `ldxc1`, `swxc1` and
+  `sdxc1` load and store FPRs at base + index (no displacement, no
+  scale), through the generic address modes: `FT_INDEXED` with
+  `AddrModes::fpIndex`, so the address induction variables
+  (`Opt::costs`, `foldOp`) count an index only for float accesses, and
+  selection asks for one only there (`indexShifts`); integer accesses
+  keep base + displacement. A loop over several float arrays steps one
+  byte offset instead of a pointer each: `daxpy` from 8 to 6
+  instructions per element (with `madd.d`). Executed instructions
+  (qemu, `mips64`, with the multiply-adds): LINPACK -2.0%, SciMark -3.8%
+  more (-11.8% and -5.3% in all), the vector test -4.8% in all, the
+  integer programs unchanged.
 - Calls: o32 passes the argument words as a memory image with `a0-a3` for
   the first four (callers always reserve their 16-byte home area), at
   most two leading float arguments in `f12` and `f14` (after any other

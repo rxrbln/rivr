@@ -4870,14 +4870,15 @@ struct Opt {
         return j;
     return b->insts.n;
   }
-  // only addresses of accesses, or of constant offsets from it
-  static bool addressOnly(Inst* a) {
+  // only addresses of accesses (fp: of floats), or of constant offsets from it
+  static bool addressOnly(Inst* a, bool fp = false) {
     for (Inst* u : a->users) {
       if (u->op == Op::DbgValue)
         continue;
-      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a))
+      bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
         continue;
-      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u))
+      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp))
         continue;
       return false;
     }
@@ -5293,7 +5294,7 @@ struct Opt {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
-      u32 sh = indexed ? am.shiftsOf(a.m->size) : 0;
+      u32 sh = indexed ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
       if (!(sh & 1))
         none = true;
       else if (g.s >= 8 || !(sh >> g.s & 1))
@@ -6434,7 +6435,7 @@ struct Opt {
         any |= s >> u->args[1]->imm & 1;
       return any;
     }
-    return u->op == Op::Add && addressOnly(u);
+    return u->op == Op::Add && addressOnly(u, M.addr.fpIndex);
   }
   void endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
     for (Inst* u : v->users) {

@@ -458,10 +458,23 @@ struct Sel : ISel {
     put(j);
   }
 
-  // base + signed 16-bit displacement, no indexed mode
+  // base + signed 16-bit displacement; n64 float accesses also base + index
   bool dispOk(i64 d) override { return fits16(d); }
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  bool fpMem = false;
+  u32 indexShifts(u32 size) override { return fpMem && (M.features & FT_INDEXED) ? ISel::indexShifts(size) : 0; }
+  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size, bool fl) {
+    fpMem = fl;
     Addr r = address(a, size);
+    fpMem = false;
+    if (r.index) {
+      m.r[baseIdx] = reg(r.base);
+      u32 x = m.nd + m.nu++;
+      m.r[x] = reg(r.index);
+      m.base = (u8)baseIdx;
+      m.index = (u8)x;
+      m.op = (u16)(m.op - LWC1 + LWXC1);
+      return;
+    }
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
       m.flags = MF_FRAME;
@@ -480,7 +493,7 @@ struct Sel : ISel {
     if (!w64 && op == LWU)
       op = LW;
     MInst m = mI(op, v(i), 0, 0);
-    addrMode(i->args[0], m, 1, i->size);
+    addrMode(i->args[0], m, 1, i->size, isFloatTy(i->ty));
     put(m);
   }
   void store(Inst* i) {
@@ -491,7 +504,7 @@ struct Sel : ISel {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? SWC1 : SDC1) : ops[k], 0, 0, 0);
     m.r[1] = reg(i->args[1]);
-    addrMode(i->args[0], m, 0, i->size);
+    addrMode(i->args[0], m, 0, i->size, f);
     put(m);
   }
 
