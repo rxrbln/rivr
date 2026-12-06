@@ -173,7 +173,14 @@ Working end to end on all targets:
   one slot, innermost loops' copies first, and the copy goes; the rotated
   SHA-256 state on i386 lost four loads and stores per round (with the
   indexed absolute addresses below, the Atom's SHA-256 0.79x to 0.87x of
-  gcc `-O2 -march=atom`). Caller saved ones come before the first callee saved register, so leaf functions take them instead
+  gcc `-O2 -march=atom`). The rest of that rotation is not a slot
+  problem: b, c, d (f, g, h) live at once in the round, so each chain of
+  copies needs three slot changes per round however slots are shared (8
+  stores and 15 reloads in the round, gcc 6 and 11); gcc keeps the counter
+  and one more value in registers by splitting live ranges, which this
+  allocator does not (Wimmer and Franz's interval splitting would). Extended
+  basic blocks for the reload forwarding (a latch inheriting its single
+  predecessor's registers) measured no gain there or in the suites. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
   `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
@@ -394,7 +401,12 @@ Working end to end on all targets:
   register pressure leaves (the integer registers less the invariants it
   reads and the most of its integer values live at once in one block,
   MaxLive as GCC's ivopts weighs it: IA-64's blur takes nine pointers,
-  x86-64 FFT's butterflies two pointers stepped by `16 * dual`). A group left in the
+  x86-64 FFT's butterflies two pointers stepped by `16 * dual`, Cell's
+  23 and 27 instructions for 28 and 33). CoreMark's matrix loops with the
+  guards below: Atom (`--cpu atom`) 2547 to 2724 iterations/s, gcc
+  `-O2` (pentium-m) 3471; x86-64 (Zen 5) image +4-12%, Adler-32 +2-4%,
+  SciMark sparse +2.5%, CoreMark +0.7%, FFT -2% (fewer instructions,
+  9% fewer cycles in the butterflies, more in the loop around them). A group left in the
   index form with several addresses shares one `b + m * i`, the accesses
   at displacements. AArch64 `rgba_gray` 17 to 11 instructions per pixel
   (clang's), RISC-V `rgb_ycbcr` 38 to 32, e6500 `daxpy` unrolled 26 to 19
@@ -5464,7 +5476,7 @@ size (lines of C++, estimates from the code they would extend):
 | F15 | CRC recognition into a table (Sarwate, CACM 1988; GCC 15's and LLVM's CRC passes) | 150-250 | CoreMark 1.17x |
 | F9 | phi copies on the exit edge instead of in the loop, coalesced (Boissinot et al., "Revisiting out-of-SSA translation", CGO 2009) (fixed: the edges were split already; the copies were `zext32` values computed in the loop, now sunk to the exit edge, Click 1995) | 30-60 (70) | FX-6100: Adler-32 bytes 1289 to 1928 MB/s (1.50x, gcc's 1927), sums scalar 785 to 917, vector 2017 to 2161; Zen 5 within noise. Before: | Adler-32 bytes 1.35x on the FX-6100 (none on the Zen 5), the live-out copy of Adler-32 sums |
 | F16 | division by constants also where the target divides (Granlund, Montgomery, PLDI 1994: `comp/expand.cc` has it, only without `FT_DIV`); signed remainders by powers of two (fixed, by the CPU model's latencies) | 20-40 (90) | LINPACK 100 unrolled +6.2% scalar (8033 to 8530), +2.5% vector |
-| F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) (fixed: address induction variables by the target's `AddrModes`, test replacement, step placement, shared update forms; FFT's `2 * (b + a)` steps by a variable and stays) | 50-100 (910) | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
+| F13 | strength reduction to pointer induction variables (Cocke, Kennedy 1977; LLVM's LSR) (fixed: address induction variables by the target's `AddrModes`, test replacement, step placement, shared update forms; guards by dominating branches, steps the loop computes from invariants, MaxLive pressure: Atom CoreMark +6.9%, x86-64 image +4-12%, Adler-32 +2-4%, sparse +2.5%, FFT -2% with two pointers; on i386 FFT's register step keeps its counter, test replacement with a register step needs a proof of its sign) | 50-100 (910) | LINPACK +3%, ycbcr +7%, FFT instructions, Adler-32 `m - k` |
 | F22, F23 | stored globals forwarded over loop merges (load PRE: Bodík, Gupta, Soffa, PLDI 1998) with jump threading over materialized booleans (the boolean: fixed, compares sunk to their branches); a larger inlining limit | 100 + a few | Richards -10%, -6% more |
 | F19, F20, F21 | `i << s` sunk into each address (LLVM's CodeGenPrepare); high-byte stores (`%dh`); `ucomisd`+`jp`/`je` branches (F21 fixed: float compares branch, `ISel::foldsBranch`) | 45-90 | rgba-y +11%, +8%; LINPACK +1% |
 | F17, F18 | function specialization on constant arguments (Callahan, Cooper, Kennedy, Torczon 1986); shrink-wrapping (Chow, PLDI 1988) | 300-400 | CoreMark 2.4%, LINPACK 1.5% |
