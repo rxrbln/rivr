@@ -4510,7 +4510,9 @@ machine (`uname -m`) run there instead of under qemu or on the host (an
 x86-64 machine from an x86-64 host), over one shared ssh connection
 (`tests/remote.sh`, each executable in its own temporary directory);
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
-FX-6100). The vector length variants need qemu CPU models and are
+FX-6100). `REMOTE_LOCK=FILE` (a file on that machine) runs each
+program under `flock` between other users' timed runs on a shared
+machine. The vector length variants need qemu CPU models and are
 skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
