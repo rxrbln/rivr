@@ -1,8 +1,9 @@
 // sched: sparc64 ultrasparc3
 // the UltraSPARC III's sign-extending loads deliver after 3 cycles, lduw
 // and ldx after 2: the independent shift goes between the loads and their
-// uses; the leaf function keeps to the registers that need no window
-// plain: ldsw add lduw xor sllx
+// uses; the leaf function keeps to the registers that need no window;
+// without --cpu sparc64 is scheduled for it too
+// plain: ldsw sllx lduw add xor
 // order: ldsw sllx lduw add xor
 // cycles: 10 -> 8
 pub fn i64 k(*i32 p, *u32 q, i64 a) {

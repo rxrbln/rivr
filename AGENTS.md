@@ -89,6 +89,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
   `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs), `ultrasparc3`,
   `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far).
+- Without `--cpu`, `sparc` and `sparc64` are scheduled for the
+  `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
+  V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
+  (`Target::schedModel`; `--cpu generic` schedules nothing).
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
