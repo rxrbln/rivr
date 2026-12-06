@@ -163,7 +163,13 @@ Working end to end on all targets:
   them. After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
-  CoreMark +0.9%, SciMark's sparse multiply +10%. Caller saved ones come before the first callee saved register, so leaf functions take them instead
+  CoreMark +0.9%, SciMark's sparse multiply +10%. Spill slot coalescing
+  (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
+  spilled values joined by a copy whose live intervals are disjoint share
+  one slot, innermost loops' copies first, and the copy goes; the rotated
+  SHA-256 state on i386 lost four loads and stores per round (with the
+  indexed absolute addresses below, the Atom's SHA-256 0.79x to 0.87x of
+  gcc `-O2 -march=atom`). Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
   them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
   `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
@@ -2154,7 +2160,11 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
-  RIP relative, and loads a jump table's address the same way. With
+  RIP relative, and loads a jump table's address the same way. A global
+  indexed by a register is `[disp32 + index * scale]` (`K(,%esi,4)`)
+  instead of the address in a register, which i386 has few of (not on
+  x87 operations or accesses without another operand, whose index would
+  have to be operand 0). With
   `--pic` (implied by `-shared`) they are relative to a PC base register
   that a call of `__x86.get_pc_thunk.REG` sets (see Shared objects). Alignment
   padding is single-byte `nop`s (the long `nopl` came with the P6).
