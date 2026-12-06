@@ -123,7 +123,7 @@ const OpInfo info[OP_COUNT] = {
     {"keep", F_P, 0, 0},
 };
 
-static const char* intNames[32] = {
+static const char* intNames[] = {
     "v0",
     "t0",
     "t1",
@@ -673,7 +673,7 @@ void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* Alpha::opName(u16 op) { return info[op].name; }
 
 const char* Alpha::regName(u32 r, char* buf) {
-  if (r < 32)
+  if (r < countof(intNames))
     return intNames[r];
   if (r < 64) {
     snprintf(buf, REG_NAME_SIZE, "$f%u", r - F0);
