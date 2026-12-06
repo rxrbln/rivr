@@ -428,7 +428,7 @@ static const OpCost bd[OC_COUNT] = {
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
-// (Zba, Zbb, Zbs), Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0).
+// (Zba, Zbb, Zbs), Zicbop, Zicclsm, V and Zvbb mandatory (RVA23 Profiles 1.0).
 // POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
@@ -454,7 +454,7 @@ static const CpuModel models[] = {
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0},
-    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicclsm,v,zvbb", false, 1, 0, false, nullptr, 0, 0, 0},
+    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,v,zvbb", false, 1, 0, false, nullptr, 0, 0, 0},
 };
 
 static bool inList(std::string_view list, std::string_view w) {

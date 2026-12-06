@@ -1,0 +1,39 @@
+// ir-target: rv64
+// ir-flags: -O3 --target-ext zicbop
+// flags: -O3
+// exit: 42
+// -O3 prefetches strided streams (Zicbop on rv64): a read stream, a
+// written one, and a pointer stream whose lead offset is no multiple of 32
+// ir: prefetch0
+// ir: prefetch1
+[4000]i64 a;
+[4000]i64 b;
+
+fn i64 sum(*i64 p, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 8)
+        s += p[i];
+    s
+}
+
+fn scale(*i64 d, *i64 s, isize n) {
+    for (isize i = 0; i < n; i += 5)
+        d[i] = s[i] * 3;
+}
+
+fn i64 walk(*i64 p, *i64 e) {
+    i64 t = 0;
+    while p < e {
+        t += p[1];
+        p = &p[5];
+    }
+    t
+}
+
+fn isize main() {
+    for (isize i = 0; i < 4000; i += 1)
+        a[i] = i as i64;
+    scale(&b[0], &a[0], 4000);
+    i64 r = sum(&b[0], 4000) - 594000 + walk(&a[0], &a[3995]) - 1594804 + 42;
+    r as isize
+}

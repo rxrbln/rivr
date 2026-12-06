@@ -1091,6 +1091,17 @@ struct Sel : ISel {
     case ::Op::ZExt: ext(i, a, false); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::Prefetch: {
+      // the offset field holds multiples of 32 only
+      Addr r = address(a, 1);
+      MInst m = mP(PREFETCH);
+      m.nu = 1;
+      bool fold = r.slot < 0 && !r.index && !(r.disp & 31);
+      m.r[0] = fold ? reg(r.base) : reg(a);
+      m.imm = (fold ? r.disp : 0) | (i->imm ? 3 : 1);
+      put(m);
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

@@ -80,6 +80,7 @@ enum Op : u16 {
   JAL,
   JALR,
   ECALL,
+  PREFETCH,  // Zicbop prefetch.r/.w: base; imm = the ORI immediate (offset | 1 or 3)
   // F/D (and later Zfh/Q): imm holds the fmt field, conversions add flags
   FLW,
   FLD,
@@ -289,7 +290,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZVBB = 1u << 3,
                  EXT_C = 1u << 4,
                  EXT_ZBS = 1u << 5,
-                 EXT_ZICOND = 1u << 6 };
+                 EXT_ZICOND = 1u << 6,
+                 EXT_ZICBOP = 1u << 7 };
 
 struct OpInfo {
   const char* name;

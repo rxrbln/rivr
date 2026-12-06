@@ -57,6 +57,7 @@ const OpInfo info[] = {
     {"jal", F_JAL, 0x6f, 0, 0},
     {"jalr", F_JALR, 0x67, 0, 0},
     {"ecall", F_SYS, 0x73, 0, 0},
+    {"prefetch", F_P, 0x13, 6, 0},
     {"flw", F_LD, 0x07, 2, 0},
     {"fld", F_LD, 0x07, 3, 0},
     {"fsw", F_S, 0x27, 2, 0},
@@ -301,6 +302,11 @@ bool RISCV::enableExt(std::string_view name) {
     ext |= EXT_ZICOND;
     features |= FT_SELECT;
   }
+  // cache block prefetch hints (RVA23U64); Za64rs/Zic64b blocks of 64 bytes
+  if (all || name == "zicbop") {
+    ext |= EXT_ZICBOP;
+    features |= FT_PREFETCH;
+  }
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm")
     features |= FT_MISALIGNED;
@@ -335,7 +341,7 @@ bool RISCV::enableExt(std::string_view name) {
     for (u32 r : corder)
       ri.order[RC_INT].push(r);
   }
-  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicclsm" || name == "v" || name == "zvbb" ||
+  return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zicclsm" || name == "v" || name == "zvbb" ||
          name == "c";
 }
 
@@ -355,6 +361,8 @@ RISCV::RISCV() {
   elfRelative = 3;  // R_RISCV_RELATIVE
   elfFlags = 4;     // EF_RISCV_FLOAT_ABI_DOUBLE: LP64D
   pageSize = 4096;
+  prefetchAhead = 256;  // Zicbop: four 64-byte blocks ahead
+  prefetchLine = 64;
   baseAddr = 0x10000;
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                               9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
@@ -885,6 +893,8 @@ struct RvEmitter : Emitter {
       switch (m.op) {
       case P_MV: b32(encI(0x13, 0, m.r[0], m.r[1], 0)); break;
       case P_ENTRY: break;
+      // ORI with rd x0 (RISC-V CMO 1.0, Zicbop): offset imm[11:5], imm[4:0] 1 (.r) or 3 (.w)
+      case PREFETCH: b32(encI(0x13, 6, ZERO, m.r[0], m.imm)); break;
       case P_FMV:  // fsgnj.d copies all 64 bits, NaN boxed singles included
         b32(0x53 | (m.r[0] & 31) << 7 | (m.r[1] & 31) << 15 | (m.r[1] & 31) << 20 | (0x04u << 2 | FMT_D) << 25);
         break;
