@@ -577,6 +577,8 @@ struct IRModule {
   u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0, latFAdd = 0, latFMA = 0;
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
+  // counts k where (x << k) - y is one instruction
+  u64 shSub = 0;
   // the target's costs, null: TargetCost's defaults
   const TargetCost* cost = nullptr;
   bool ownHelpers = false;  // the target's runtime helpers (Target::helpers) replace the generic ones

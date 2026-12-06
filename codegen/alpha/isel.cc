@@ -554,6 +554,8 @@ struct Sel : ISel {
     case MULQ: m.op = MULL; return true;
     case S4ADDQ: m.op = S4ADDL; return true;
     case S8ADDQ: m.op = S8ADDL; return true;
+    case S4SUBQ: m.op = S4SUBL; return true;
+    case S8SUBQ: m.op = S8SUBL; return true;
     case P_MV: return !last;
     default: return false;
     }
@@ -644,13 +646,23 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
+      // (x << 2 or 3) - y: s4subq, s8subq
+      if (scaled(a)) {
+        rri(a->args[1]->imm == 2 ? S4SUBQ : S8SUBQ, v(i), a->args[0], b, false);
+        break;
+      }
       if (isC(b) && !fitsLit(b->imm) && fits16(-b->imm)) {
         put(mI(LDA, v(i), reg(a), -b->imm));
         break;
       }
       rri(SUBQ, v(i), a, b, false);
       break;
-    case ::Op::Mul: rri(MULQ, v(i), a, b, true); break;
+    // mull (faster than mulq on EV4 and EV5) where its sign extended 32-bit product is exact
+    case ::Op::Mul: {
+      bool l = (i->lowBits && i->lowBits <= 32) || (i->zeroAbove && i->zeroAbove <= 31);
+      rri(l ? MULL : MULQ, v(i), a, b, true);
+      break;
+    }
     case ::Op::MulHU: rri(UMULH, v(i), a, b, true); break;
     case ::Op::And: {
       if (logicNot(BIC, i, a, b) || notLit(BIC, i, a, b))

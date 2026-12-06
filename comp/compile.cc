@@ -370,6 +370,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.mulImmDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MULI, T.shAddCls) : M.mulDigits;
   M.mulImm = T.mulImm;
   M.shAdd = T.shAdd;
+  M.shSub = T.shSub;
   M.balance = T.balance;
   M.cost = &T;
   if (opt.cpu && opt.cpu->cost) {

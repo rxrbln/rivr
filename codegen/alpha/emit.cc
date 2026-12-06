@@ -193,7 +193,7 @@ Alpha::Alpha() {
   dwarfRA = RA;
   abiExt = ABI_EXT_SEXT32;
   cc = CC_ALPHA;
-  shAdd = 0xc;                              // s4addq, s8addq
+  shAdd = shSub = 0xc;                      // s4addq, s8addq, s4subq, s8subq
   features = FT_MUL | FT_SELECT | FT_FDIV;  // EV56: no division, FIX adds sqrt and register moves
   elfAbs32 = 1;                             // R_ALPHA_REFLONG
   elfAbsWord = 2;                           // R_ALPHA_REFQUAD
@@ -201,6 +201,9 @@ Alpha::Alpha() {
   hashEnt = 8;                              // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
   baseAddr = 0x120000000;
+  // constant products: what CpuModel::mulDigits gives for the 21164 (mull 8
+  // cycles, mulq 12, the multiplier taken 4 and 8 of them: GCC's ev5.md)
+  mulDigits = 4;
   // temporaries, v0, the arguments last first, then the callee saved
   static const u32 order[] = {1, 2, 3, 4, 5, 6, 7, 8, 24, 25, 27, 0, 21, 20, 19, 18, 17, 16,
                               9, 10, 11, 12, 13, 14, 15};
