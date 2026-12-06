@@ -271,6 +271,9 @@ enum Op : u16 {
   TESTI,  // a, imm: the flags of a & imm
   SBB,    // d, d, b: d - b - CF
   ADC,    // d, d, b: d + b + CF
+  // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
+  // (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
+  PREFETCH,
   P_MV,
   P_LA,
   P_J,
@@ -466,6 +469,8 @@ struct X86 : Target {
   }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(std::string_view name) override;
+  bool enableExt64(std::string_view name);
+  bool prefetch = false;  // --cpu +prefetch
   void finalize(MFunc& f) override;
   bool flagsDead(const MBlock& b, u32 k);
   bool fromAlu(const MBlock& b, u32 k, u32 r);

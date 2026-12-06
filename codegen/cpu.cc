@@ -566,8 +566,11 @@ static const OpCost ev5[OC_COUNT] = {
 // Architecture Handbook v4, table A-1): prefetch for ev5.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
-// (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
-// (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and Zvbb mandatory (RVA23 Profiles 1.0).
+// (Agner Fog, microarchitecture, 21.9), and software prefetching at -O3
+// (GCC's x86-tune.def: X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL for K6,
+// K8, family 10h, Bulldozer and Bobcat, no Intel CPU or Zen); the 7400
+// AltiVec; RVA23U64 makes C, B (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and
+// Zvbb mandatory (RVA23 Profiles 1.0).
 // POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
@@ -581,8 +584,8 @@ static const CpuModel models[] = {
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0},
     {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
     {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
-    {"bulldozer", "i386", "cmov,sse2", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"bulldozer", "x86-64", "avx,f16c", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "i386", "cmov,sse2,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "x86-64", "avx,f16c,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0},

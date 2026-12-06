@@ -2142,6 +2142,18 @@ struct Sel : ISel {
     case ::Op::ZExt: ext(i, false); break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::Prefetch: {
+      MInst m = mSt(PREFETCH, 0, 0, 0);
+      m.nu = 1;
+      m.aux = unit & EXT_3DNOW ? 8 | (i->imm ? 1 : 0) : 1;
+      if (dataAddr(a, m, 1)) {
+        m.nu = 0;
+        addIndex(m);
+      } else
+        addrMode(a, m, 0, 1);
+      put(m);
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

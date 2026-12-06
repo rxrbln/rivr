@@ -646,6 +646,35 @@ Working end to end on all targets:
   measured on the machines; CPU models imply it where documented to
   pay); each instruction never faults on any address, the pass's
   contract (streams run past the arrays' ends):
+  - x86 (`--cpu +prefetch`, implied by `bulldozer`): `prefetcht0` (SSE, 0F
+    18 /1; x86-64's baseline, on i386 with `sse` or `sse2`), with 3DNow!
+    (`3dnow`) its `prefetch` and for stores `prefetchw` (0F 0D /0, /1);
+    never `prefetchw` without 3DNow! (Intel's CPUs before Broadwell lack
+    PRFCHW). None faults: PREFETCHh lists only #UD for a LOCK prefix
+    (Intel SDM vol. 2B, 325383-093US), and AMD's APM vol. 3 (24594 rev.
+    3.26) treats both as a NOP on a memory fault. Off by default: on the
+    Ryzen 9 9950X3D (Zen 5) host the hardware prefetchers cover these
+    streams and the instructions cost (`-O3` against `-O3 --no-feature
+    prefetch`, best of three interleaved runs, pinned; rivr's SSE2
+    baseline, gcc's default there is `-march=nocona`): LINPACK
+    100/100-u/500/500-u scalar -14.9/-4.3/-10.6/+0.2%, SSE2
+    -8.8/-7.8/-1.8/-2.8%, AVX2 -7.2/-9.3/-2.3/-5.0%; SciMark sparse -13 to
+    -16%, LU -6 to -8%, composite -6 to -8%; UTF-8 ascii and valid-a -12%
+    (vector builds); CoreMark -2%; the image thresholds +6 to +13%, nn16 0
+    to +3%. 1024 bytes ahead instead of 256 lost alike (LINPACK -3 to
+    -12%, sparse -13 to -16%). GCC agrees: its
+    `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL` (x86-tune.def) enables
+    `-fprefetch-loop-arrays` at `-O3` for K6, K8, family 10h, Bulldozer
+    and Bobcat only, so the `bulldozer` model implies it. On the Atom Z550
+    (one run at a pinned 1.33 GHz, no PROCHOT; `-O3 --cpu atom+prefetch`
+    against `--cpu atom`, both with SSE2 vectors; gcc's default is
+    `-march=pentium-m`) it is mixed: LINPACK 100/100-u/500/500-u
+    +3.0/+1.7/+10.3/+9.3%, SciMark sparse +4.2%, composite +1.3%; UTF-8
+    ascii and valid-a +10%, but count -28% and lead -9%; the image
+    planar-y +6%, adds -16%, thresh -8%; CoreMark, Richards, adler32 and
+    nn unchanged. The losses are byte loops of 16-byte steps, a prefetch
+    per iteration for four per line; the `atom` model leaves it out until
+    the pass issues one per line.
   - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
     store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
     register offset); a prefetch cannot cause a synchronous exception
@@ -4511,7 +4540,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
-  | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
+  | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |

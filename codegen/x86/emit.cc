@@ -202,6 +202,7 @@ static const char* names[] = {
     "testi",
     "sbb",
     "adc",
+    "prefetch",
     "mov",
     "la",
     "jmp",
@@ -257,6 +258,8 @@ static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
 X86::X86(bool i386) {
+  prefetchAhead = 256;
+  prefetchLine = 64;
   if (i386) {
     init32();
     return;
@@ -537,6 +540,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case STI32:
   case STI64: mem(OC_STORE, false, true, 0, m.op == STI64 && m32 ? 4 : 1 << (m.op - STI8)); break;
   case LDF: mem(OC_FLOAD, true, false, 1, m.aux & 1 ? 8 : 4); break;
+  case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
   case STF: mem(OC_STORE, false, true, 0, m.aux & 1 ? 8 : 4); break;
   case FADD:
   case FSUB:
@@ -765,8 +769,18 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
 // AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
 // (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
-  if (m32)
-    return enableExt32(name);
+  prefetch |= name == "all" || name == "prefetch";
+  bool ok = name == "prefetch" || (m32 ? enableExt32(name) : enableExt64(name));
+  // the -O3 prefetching: SSE's prefetcht0 (x86-64's baseline), 3DNow!'s
+  // prefetch and prefetchw
+  if (prefetch && (!m32 || (ext & (EXT_SSE | EXT_3DNOW))))
+    features |= FT_PREFETCH;
+  else
+    features &= ~(u32)FT_PREFETCH;
+  return ok;
+}
+
+bool X86::enableExt64(std::string_view name) {
   // F16C (Ivy Bridge, Bulldozer; every AVX2 CPU): f16 scalars in xmm
   // registers, converted by vcvtph2ps and vcvtps2ph; VEX encoded, it implies
   // AVX (SDM vol. 1, 14.4.1), whose VEX forms of the scalar code avoid
@@ -1586,6 +1600,7 @@ struct X64Emitter : Emitter {
       b32(m.aux);
       break;
     case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
+    case PREFETCH: rm(0, false, {0x0F, (u8)(m.aux & 8 ? 0x0D : 0x18)}, m.aux & 7, r0, m.imm); break;
     case LEAB:
       rex(true, r0, 0);
       b8(0x8D);
