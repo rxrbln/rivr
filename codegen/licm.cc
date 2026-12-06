@@ -36,7 +36,7 @@ struct Licm {
   RegSet defd;
   Vec<VReg> v;
   Vec<u8> in;
-  Vec<u64> liveIn, live;
+  Vec<u64> liveIn, live, inLoop;
   Vec<std::pair<u32, u32>> cand;
 
   Licm(MFunc& fn, Target& t) : f(fn), T(t), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64) {}
@@ -62,14 +62,15 @@ struct Licm {
   }
 
   // walks block b back from the vregs live at its end to its start (live);
-  // most: the most live at once, per class
-  void walk(u32 b, u32* most) {
+  // most: the most live at once, per class, of the vregs in count if given
+  void walk(u32 b, u32* most, const Vec<u64>* count = nullptr) {
     live.fill(0);
     u32 cnt[RC_COUNT] = {};
     auto set = [&](u32 x, bool on) {
       if ((live[x >> 6] >> (x & 63) & 1) != on) {
         live[x >> 6] ^= 1ull << (x & 63);
-        cnt[f.vclass[x]] += on ? 1 : -1;
+        if (!count || (*count)[x >> 6] >> (x & 63) & 1)
+          cnt[f.vclass[x]] += on ? 1 : -1;
       }
     };
     for (u32 s : f.blocks[b].succs)
@@ -191,10 +192,16 @@ struct Licm {
     prune();
     // readers first, so an operand only moved code reads holds no register
     // in the loop; one instruction beside calls saves less than the
-    // callee-saved register it would take
+    // callee-saved register it would take. The pressure counts the vregs the
+    // loop reads or writes: those live through it unused spill around it
+    // cheaply (LLVM MachineLICM's InitRegPressure)
     u32 most[RC_COUNT] = {}, room[RC_COUNT] = {};
+    inLoop.resize(W);
+    inLoop.fill(0);
+    for (u32 r : touched)
+      inLoop[r >> 6] |= 1ull << (r & 63);
     for (u32 b : body)
-      walk(b, most);
+      walk(b, most, &inLoop);
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
         room[c] += !calls || !T.ri.callerSaved.has(r);
