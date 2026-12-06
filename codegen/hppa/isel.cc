@@ -11,7 +11,7 @@ static bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 
 // result k of a class: r28, r29, then the argument registers downwards
-static const u32 retInt[8] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
+static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide) : ISel(m, fn, out), w64(wide), W(wide ? 64 : 32) {}
@@ -241,8 +241,8 @@ struct Sel : ISel {
 
   // argument slots 0-3 (hppa64 0-7) in r26 down (then the result address in
   // r28), floats in fr4 up; results r28, r29, then r26 down, fr4 and up
-  u32 argReg(const ArgLoc& l) { return l.fp ? FR4 + l.reg : l.reg < (w64 ? 8u : NARG) ? 26 - l.reg
-                                                                                      : (u32)RET0; }
+  u32 argReg(const ArgLoc& l) { return l.fp ? FR4 + l.reg : l.reg < (w64 ? NARG64 : NARG) ? 26 - l.reg
+                                                                                          : (u32)RET0; }
   static u32 retReg(const ArgLoc& l) { return l.fp ? FR4 + l.reg : retInt[l.reg]; }
   u16 stOp(u8 ty) { return ty == IT_F32 ? FSTW : ty == IT_F64 ? FSTD
                                              : w64            ? STD
@@ -353,17 +353,17 @@ struct Sel : ISel {
       put(atSlot(mI(LDD, v(i), SP, 0), 0));
       return;
     }
-    u32 fa = newV(RC_FP), fb = newV(RC_FP), p[4];
+    u32 fa = newV(RC_FP), fb = newV(RC_FP);
     put(atSlot(mS(STD, SP, ra, 0), 0));
     put(atSlot(mS(STD, SP, rb, 0), 8));
     put(atSlot(mI(FLDD, fa, SP, 0), 0));
     put(atSlot(mI(FLDD, fb, SP, 0), 8));
     // al*bl, ah*bl, al*bh, ah*bh at 0, 8, 16, 24 of the scratch area
-    static const u32 halves[4] = {3, 2, 1, 0};
-    for (u32 k = 0; k < (hi ? 4u : 3u); k++) {
-      p[k] = newV(RC_FP);
-      put(xmpyu(p[k], fa, fb, halves[k]));
-      put(atSlot(mS(FSTD, SP, p[k], 0), 8 * k));
+    static const u32 halves[] = {3, 2, 1, 0};
+    for (u32 k = 0; k < countof(halves) - !hi; k++) {
+      u32 p = newV(RC_FP);
+      put(xmpyu(p, fa, fb, halves[k]));
+      put(atSlot(mS(FSTD, SP, p, 0), 8 * k));
     }
     u32 s = newV(), t = newV();
     put(atSlot(mI(LDW, s, SP, 0), 12));
