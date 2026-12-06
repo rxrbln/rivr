@@ -1091,6 +1091,18 @@ Working end to end on all targets:
   loads read (`VLoaded`): only the first lane must be safe, so only loads
   behind an earlier condition check its page (the first block's loads are
   what the scalar loop reads next), and the vector length is the unit's.
+  Their vector attempts cost more than the instructions say (the words
+  from lanes, `VLoaded`, `VAll` and `VFirst`, wait for the vector unit:
+  `VecUnit::xfer`), so the scalar loop runs first, as in the ski rental
+  problem (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
+  caching", 1988): `kc` scalar steps from the preheader, as many as cost
+  what one attempt does (the vector blocks' instructions, each word from
+  lanes at `xfer`, over the chain's), a `lim` phi in the header compared
+  at the latch; after a vector's exit or a failed check the vector is
+  tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
+  measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
+  bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
+  every step before), ASCII text unchanged at 3516.
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
@@ -1272,8 +1284,18 @@ Working end to end on all targets:
     per vector, each widened). Wider operations of the other values still
     split through the four copies of a step and widening loads and
     truncating stores (no register widen or narrow ops yet). Scalable
-    units keep word lanes: their per-vector `VRed` is modulo the lane
-    width (`tests/opt/vnarrow.rv`).
+    units (sums only) run such a loop of whole vectors first, `VLen` of
+    2^17 lanes (RVV 1.0 6.3: an AVL of at least twice VLMAX gives VLMAX;
+    SVE `ptrue`), so every lane of the accumulators stays defined, then the
+    partial vectors; the flushes and the partial vectors reduce exactly
+    (`VRed` aux 1: the lanes zero-extended into the word): SVE `uaddv`
+    as before, RVV `vwredsumu.vs` (14.2: a 2 * SEW sum, exact for the at
+    most 2^15 16-bit lanes of VLEN 65536), bytes first as 16-bit lanes of
+    their pairs' sums after a tail-undisturbed copy zeroed the lanes past
+    `vl`, `vl` and `vtype` restored after (`csrr vl`, `vsetvli x0`).
+    Before, RVV took 64-bit lanes and a `vredsum`, `vmv.x.s` and add per
+    vector: the UTF-8 character count on the SpacemiT X100 ran at 400
+    MB/s against 1030 scalar, now 3668 (`tests/opt/vnarrow.rv`).
   - Cost model (as LLVM LoopVectorize's: `VectorCost(VF) / VF` against
     the scalar cost, runtime checks against small trip counts): every
     operation costs one, an access narrower than the lanes one more per
@@ -1287,7 +1309,9 @@ Working end to end on all targets:
     (`n % 4`, at most three iterations) stay scalar; on i386 a vector loop
     anywhere in a function also moves its scalar floats to the x87, which
     made `daxpy_ur`'s unrolled main loop x87 code (Atom model on this
-    host: 100-u 2479 to 7533 MFLOPS, scalar 7650).
+    host: 100-u 2479 to 7533 MFLOPS, scalar 7650). Scalable units also
+    count the `VLen` of each step and, for reductions not kept in lanes,
+    three per vector (`VRed`, the move to a word, the add).
   - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
     `w += (m - k) * p[i + k]`): lane j of the vector of elements
     `i..` holds `i + j`, modulo the lane width like every lane value.
@@ -1440,7 +1464,12 @@ Working end to end on all targets:
   - x86-64 SSSE3, SSE4.1 and AVX (`--target-ext ssse3`, `sse4.1`, `avx`;
     each includes the ones before, AVX2 all of them): SSSE3 splats bytes
     by `pshufb` with zeros; SSE4.1 multiplies 32-bit lanes by `pmulld`,
-    compares 64-bit ones by `pcmpeqq` and tests a negated mask by `ptest`;
+    compares 64-bit ones by `pcmpeqq` and tests a negated mask by `ptest`,
+    and rounds (`FRound`, feature `fround`) by `roundsd`/`roundss`
+    (`vroundsd` with AVX): toward zero, down, up and to even by the
+    immediate (precision exception suppressed), halves away from zero as
+    LLVM's X86 `LowerFROUND` does, toward zero of x + copysign(pred(0.5),
+    x) (exact for every x); i386 has no `sse4.1` extension (expansion);
     AVX takes the same operations in three-operand VEX.128 forms (no
     copies, no `vzeroupper`). The tests run them on qemu's Conroe, Penryn
     and SandyBridge, which have nothing newer.
@@ -1452,7 +1481,10 @@ Working end to end on all targets:
     Search loops: lane masks are `vmseq` into `v0`, then `vmv.v.i` and
     `vmerge.vim`; `VAll` counts the zero lanes (`vmseq.vi`, or `vmsne.vi`
     for a negated mask, and `vcpop.m`) into `beqz`, `VFirst` is `vmsbf.m`
-    and `vcpop.m`; `vle*ff.v` trims `vl`, `csrr vl` reads it.
+    and `vcpop.m`; `vle*ff.v` trims `vl`, `csrr vl` reads it. A `VLen`
+    of a constant of at least 2^17 is `vsetvli rd, zero` (VLMAX). Exact
+    sums (`VRed` aux 1) of narrower lanes: `vwredsumu.vs` onto a zeroed
+    register (`vmv.v.i` under VLMAX), `vmv.x.s` under SEW 2 * the lanes'.
     The tests run at VLEN 128, 256 and 1024.
   - AArch64 NEON, the baseline: 128-bit `ldr`/`str q`, no 64-bit
     multiplication, rotates as `shl` and `sri`; lane masks by `cmeq`,
@@ -1690,7 +1722,12 @@ Working end to end on all targets:
   square root) and `__rv_fma`/`__rv_fmaf` (musl's), both correctly
   rounded; float `min` and `max` without `fminmax` (instructions with
   exactly `a < b ? a : b` semantics: x86 `minsd`/`maxsd`, AArch64
-  `fcmp` and `fcsel`) branch in the front end. `--no-feature LIST` (or `all`) drops
+  `fcmp` and `fcsel`) branch in the front end. `FRound` without an
+  instruction for its mode (feature `fround`, with the target's
+  `froundModes`) calls `__rv_trunc`, `__rv_floor`, `__rv_ceil`,
+  `__rv_round`, `__rv_rint` (and `f` forms through `f64`) of the prelude:
+  the significand rounded as an integer, the former `rv_round` of
+  `lib/math.rv`. `--no-feature LIST` (or `all`) drops
   features to run the fallbacks on any target. 64-bit integers on 32-bit
   targets remain the job of legalization, which calls `__muldi3` for
   products when the target cannot multiply.
@@ -1963,7 +2000,9 @@ Working end to end on all targets:
   - Zfa (RVA23U64; RISC-V Zfa 1.0): float constants of its 32-entry
     table (-1, the smallest normal, 2^-16 .. 2^16 steps, infinity, the
     canonical NaN) as one `fli.s`/`fli.d` instead of `li` and `fmv`,
-    rematerialized and hoisted like those. `tests/opt/fli.rv`.
+    rematerialized and hoisted like those. `tests/opt/fli.rv`. `FRound`
+    as `fround.s`/`fround.d` with the static rounding mode (RTZ, RDN,
+    RUP, RMM, RNE; `froundnx` is not needed, rivr has no exception flags).
   - Zfhmin (RVA23U64) and Zfh (an RVA23 option; RISC-V Zfh 1.0): `flh`,
     `fsh`, `fmv.h.x`, `fmv.x.h` (zero extended by `zext.h` or two shifts)
     and `fcvt` between `h` and `s`/`d`; Zfh adds the `f16` arithmetic in
@@ -2020,8 +2059,11 @@ Working end to end on all targets:
   `acos`, `atan`, `atan2`, `expm1`, `log1p`, `log10`, `cbrt`, `hypot`,
   `fmod`, `remquo`, `remainder`, `scalbn`, `ldexp`, `frexp`, `modf`,
   `nextafter`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`).
-  `floor`, `ceil`, `trunc`, `round`, `rint` and `nearbyint` round the
-  significand as an integer (one routine of four modes),
+  `floor`, `ceil`, `trunc`, `round`, `rint` and `nearbyint` (and their
+  `f` forms) are the `fround` builtin: one instruction where the target
+  has it (RISC-V Zfa `fround`, AArch64 `frintz`/`frintm`/`frintp`/`frinta`/`frintn`, x86-64 SSE4.1
+  `roundsd`/`roundss`, POWER6/POWER8 `frin`, `friz`, `frip`, `frim`
+  except to even), else the expansion's integer code;
   `fabs`, `copysign`, `signbit`, `isnan`, `isinf` and `isfinite` work on
   the bits, `sqrt` is the builtin. The f32 forms (`sinf` .. `tanhf`, 30)
   round the double function's result once: exact where it is, else
@@ -3549,11 +3591,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
   | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
-  | `power6` | ppc64, ppc64be | fsqrt, altivec (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
+  | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
-  | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
+  | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
@@ -3593,7 +3635,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `PPC::enableExt`): `altivec` (VMX, the 970), `vsx` (POWER8's VSX and
   VMX of ISA 2.07 with direct moves, the `fmove` feature; implies
   altivec), `isel` (`select`), `fpcvt` (ISA 2.06 `fcfids`, `fcfidu`,
-  `fcfidus`, `fctiduz`), `ldbrx` (`ldbrx`/`stdbrx`) and `fsqrt`; `all`
+  `fcfidus`, `fctiduz`), `ldbrx` (`ldbrx`/`stdbrx`), `fsqrt` and `fprnd`
+  (ISA 2.02, POWER5+: `friz`, `frim`, `frip`, `frin` for `FRound`;
+  `frin` rounds halves away from zero, so the mode to even stays the
+  expansion, `froundModes` 0x0f; FPRND in `rs6000-cpus.def` from power5+
+  on, not power4, 970, cell, e5500 or e6500); `all`
   gives the POWER8 set, `--cpu power8` today's POWER8 code (byte-identical
   to the former default). Sources for what the models have: GCC's
   `rs6000-cpus.def` (power4: GPOPT, GFXOPT, MFCRF; e5500: POWERPC64,
@@ -5745,8 +5791,13 @@ fn isize main() {
   they compare unordered or equal), integer `abs` of the minimum wraps,
   `abs` of a float clears its sign. `clz(x)` of an integer counts its
   leading zero bits in the type's width (the width for 0), in the type of
-  `x`. A function of the same name the program defines comes first. In the
-  IR: `FSqrt`, `FAbs`, `FMin`, `FMax`, `FMA`, `Clz` (imm the width, the bits
+  `x`. `fround(x, mode)` rounds an `f32`/`f64` to an integral value of its
+  type (IEEE 754 roundToIntegral: NaN, infinities and the sign of zero
+  kept, no inexact flag), the mode a constant: 0 toward zero, 1 down, 2
+  up, 3 to nearest with halves away from zero, 4 to nearest even. A
+  function of the same name the program defines comes first. In the
+  IR: `FSqrt`, `FAbs`, `FMin`, `FMax`, `FMA`, `FRound` (imm the mode,
+  `FRoundMode`), `Clz` (imm the width, the bits
   above it ignored; a pair on 32-bit targets, the high word's count plus
   the low word's where the high word is 0); integers by `Select`. Targets
   without `Clz` (feature `clz`; Alpha's CIX `ctlz` so far) get a branch-free

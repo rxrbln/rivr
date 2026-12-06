@@ -66,6 +66,7 @@ static const char* opNames[] = {
     "fmin",
     "fmax",
     "fma",
+    "fround",
     "bitcast",
     "ext64",
     "trunc64",
@@ -117,6 +118,7 @@ const char* featureName(u32 bit) {
   case FT_PREFETCH: return "prefetch";
   case FT_CLZ: return "clz";
   case FT_DIV32: return "div32";
+  case FT_FROUND: return "fround";
   case FT_F16: return "f16";
   case FT_F16CVT: return "f16cvt";
   case FT_FDIV: return "fdiv";
@@ -610,6 +612,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
         case Op::VLoaded:
         case Op::VLanes:
         case Op::VRed:
+        case Op::FRound:
         case Op::Prefetch: fprintf(out, "%lld", (long long)i->imm); break;
         case Op::Eq:
         case Op::Ne:

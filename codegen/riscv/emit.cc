@@ -82,6 +82,7 @@ const OpInfo info[] = {
     {"fmv.f.x", F_FP, 0x53, 0, 0x1E},
     {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
     {"fli", F_FP, 0x53, 0, 0x1E},
+    {"fround", F_FP, 0x53, 0, 0x08},
     {"addw", F_R, 0x3b, 0, 0},
     {"subw", F_R, 0x3b, 0, 0x20},
     {"mulw", F_R, 0x3b, 0, 1},
@@ -194,6 +195,7 @@ const OpInfo info[] = {
     {"vredand.vs", F_V, 0x57, 2, 0x01},
     {"vredor.vs", F_V, 0x57, 2, 0x02},
     {"vredxor.vs", F_V, 0x57, 2, 0x03},
+    {"vwredsumu.vs", F_V, 0x57, 0, 0x30},
     {"vmv.s.x", F_VU, 0x57, 6, 0x10},
     {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
     {"vlse8.v", F_VLS, 0x07, 0, 0},
@@ -311,8 +313,10 @@ bool RISCV::enableExt(std::string_view name) {
     features |= FT_PREFETCH;
   }
   // FP constants from a table, rounding to integers (RVA23U64)
-  if (all || name == "zfa")
+  if (all || name == "zfa") {
     ext |= EXT_ZFA;
+    features |= FT_FROUND;
+  }
   // binary16 (RISC-V Zfh 1.0): loads, stores, moves and conversions (Zfhmin,
   // RVA23U64), arithmetic (Zfh, an RVA23 option)
   if (all || name == "zfh" || name == "zfhmin")
@@ -330,6 +334,9 @@ bool RISCV::enableExt(std::string_view name) {
     vec.regs = 31;
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
+    // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT
+    // X100, UTF-8 validation of mixed text best from 18 scalar steps on
+    vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
@@ -894,11 +901,12 @@ struct RvEmitter : Emitter {
       case FMV_FX:
       case FMV_XF: break;
       case FLI: rs2 = 1; break;
+      case FROUND: rs2 = 4; break;
       default: rs2 = m.r[2];
       }
       // fli: the table index in the rs1 field
-      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1];
-      b32(0x53 | (m.r[0] & 31) << 7 | (u32)in.f3 << 12 | (rs1 & 31) << 15 | (rs2 & 31) << 20 |
+      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1], rm = m.op == FROUND ? (u32)(m.imm >> 4) & 7 : in.f3;
+      b32(0x53 | (m.r[0] & 31) << 7 | rm << 12 | (rs1 & 31) << 15 | (rs2 & 31) << 20 |
           ((u32)in.f7 << 2 | fmt) << 25);
       break;
     }

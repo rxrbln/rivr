@@ -338,6 +338,13 @@ struct Lower {
     Type* t = e->ty->plain();
     u8 ty = ity(t);
     Inst* a = rval(e->args[0]);
+    if (e->builtin == BI_FROUND) {
+      Inst* m = rval(e->args[1]);
+      Inst* i = emit(Op::FRound, a);
+      i->ty = ty;
+      i->imm = isC(m) ? m->imm : FR_TRUNC;
+      return i;
+    }
     Inst* b = e->args.n > 1 ? rval(e->args[1]) : nullptr;
     Inst* c = e->args.n > 2 ? rval(e->args[2]) : nullptr;
     if (t->isFloat()) {

@@ -252,6 +252,12 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), fmt)); break;
+    // Zfa fround (no inexact) with the static mode: RTZ, RDN, RUP, RMM, RNE
+    case ::Op::FRound: {
+      static const u8 rm[5] = {1, 2, 3, 4, 0};
+      put(mI(FROUND, v(i), reg(a), fmt | rm[i->imm] << 4));
+      break;
+    }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
@@ -761,6 +767,44 @@ struct Sel : ISel {
     }
   }
 
+  // VRed aux 1: the exact sum of lanes of SEW 8 << s by vwredsumu.vs (2 *
+  // SEW: at most 2^15 lanes of 16 bits for VLEN 65536); bytes as 16-bit
+  // lanes of their pairs' sums, the lanes past vl zero (tail undisturbed);
+  // vl and vtype restored after (RVV 1.0 14.2, 3.4.3)
+  void exactSum(Inst* i, u32 s) {
+    u32 x = reg(i->args[0]), vl = newV(), zz = newV(RC_VEC);
+    put(mI(CSRR_VL, vl, ZERO, (i64)0xC20 - 4096));
+    auto zero = [&](u32 d) {
+      MInst z = mP(VMV_V_I);
+      z.nd = 1;
+      z.r[0] = d;
+      put(z);
+    };
+    if (!s) {
+      u32 p = newV(RC_VEC), h = newV(RC_VEC), m = newV();
+      put(mI(VSETVLI, T1, ZERO, vtype(0, (i32)lmul)));
+      zero(p);
+      put(mI(VSETVLI, ZERO, vl, vtype(0, (i32)lmul) & ~0x40));
+      put(mR(VADD_VV, p, p, x));
+      put(mI(VSETVLI, T1, ZERO, vtype(1, (i32)lmul)));
+      put(mI(VSRL_VI, h, p, 8));
+      put(mI(ADDI, m, ZERO, 255));
+      put(mR(VAND_VX, p, p, m));
+      put(mR(VADD_VV, p, p, h));
+      zero(zz);
+      put(mR(VWREDSUMU_VS, zz, p, zz));
+      s = 1;
+    } else {
+      put(mI(VSETVLI, T1, ZERO, vtype(s, (i32)lmul)));
+      zero(zz);
+      put(mI(VSETVLI, ZERO, vl, vtype(s, (i32)lmul)));
+      put(mR(VWREDSUMU_VS, zz, x, zz));
+    }
+    put(mI(VSETVLI, T1, ZERO, vtype(s + 1, 0)));
+    put(mI(VMV_X_S, v(i), zz, 0));
+    put(mI(VSETVLI, ZERO, vl, vtype(lg(laneBytes(i->args[0]->ty)), (i32)lmul)));
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -780,7 +824,9 @@ struct Sel : ISel {
         bool read = false;
         for (Inst* u : i->users)
           read |= u->op != ::Op::VLoad && u->op != ::Op::VStore && u->op != ::Op::VLoaded;
-        put(mI(VSETVLI, read ? v(i) : T1, reg(a), 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
+        // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
+        u32 avl = a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : reg(a);
+        put(mI(VSETVLI, read ? v(i) : T1, avl, 0xc0 | lg((u32)i->imm) << 3 | lmul));  // ta, ma
         break;
       }
     case ::Op::VField: break;  // by its VLoad
@@ -807,6 +853,10 @@ struct Sel : ISel {
     // the mask into v0, then all ones lanes where it is set
     // the identity into element 0, the active lanes reduced onto it
     case ::Op::VRed: {
+      if (i->aux == 1 && laneBytes(t) < 8) {
+        exactSum(i, lg(laneBytes(t)));
+        break;
+      }
       bool and_ = i->imm == (i64)::Op::And;
       u16 op = and_ ? VREDAND_VS : i->imm == (i64)::Op::Or ? VREDOR_VS
                                : i->imm == (i64)::Op::Xor  ? VREDXOR_VS
@@ -954,6 +1004,7 @@ struct Sel : ISel {
     case ::Op::FDiv:
     case ::Op::FNeg:
     case ::Op::FSqrt:
+    case ::Op::FRound:
     case ::Op::FAbs:
     case ::Op::FMA:
     case ::Op::FEq:
@@ -1213,10 +1264,13 @@ struct Sel : ISel {
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);
   // the largest register groups the function's vector values fit in
-  u32 need = 2;
+  u32 need = 2, sum = 0;
   for (Block* b : f.blocks)
-    for (Inst* i : b->insts)
+    for (Inst* i : b->insts) {
       need += isVecTy(i->ty);
+      sum = i->op == ::Op::VRed && i->aux == 1 ? 3 : sum;  // exactSum's temporaries
+    }
+  need += sum;
   if (need > 2) {
     static const u32 groups[4] = {31, 15, 7, 3};
     u32 l = 3;

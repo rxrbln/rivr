@@ -211,6 +211,25 @@ struct Sel : ISel {
       put(sse1(FSQRT, v(i), ra, p));
       break;
     }
+    // SSE4.1 rounding control (precision exception suppressed): even 0, down
+    // 1, up 2, toward zero 3; halves away from zero truncate x plus
+    // copysign(pred(0.5), x), exact (LLVM's X86 LowerFROUND)
+    case ::Op::FRound: {
+      static const u8 rc[5] = {3, 1, 2, 3, 0};
+      u32 ra = reg(a);
+      if (i->imm == FR_ROUND) {
+        u32 t = newV(RC_FP), h = fbits(p ? 0x3fdfffffffffffffull : 0x3effffffull);
+        put(mov(t, ra));
+        put(sse(FAND, t, fbits(p ? 0x8000000000000000ull : 0x80000000ull), p));
+        put(sse(FOR, t, h, p));
+        put(sse(FADD, t, ra, p));
+        ra = t;
+      }
+      MInst m = sse1(ROUNDS, v(i), ra, p);
+      m.imm = 8 | rc[i->imm];
+      put(m);
+      break;
+    }
     case ::Op::FAbs: {
       u32 ra = reg(a), mask = fbits(p ? 0x7fffffffffffffffull : 0x7fffffffull);
       put(mov(v(i), ra));
@@ -1775,6 +1794,7 @@ struct Sel : ISel {
     case ::Op::FDiv:
     case ::Op::FNeg:
     case ::Op::FSqrt:
+    case ::Op::FRound:
     case ::Op::FAbs:
     case ::Op::FMin:
     case ::Op::FMax:

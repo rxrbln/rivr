@@ -87,8 +87,15 @@ struct Half {
       if (!to)
         return nullptr;
       return narrow(mk(i->op, IT_F32, wide(a), wide(i->args[1])));
+    // integral values of f16 are exact in f32
     case Op::FSqrt:
-      return to ? narrow(mk(i->op, IT_F32, wide(a))) : nullptr;
+    case Op::FRound: {
+      if (!to)
+        return nullptr;
+      Inst* x = mk(i->op, IT_F32, wide(a));
+      x->imm = i->imm;
+      return narrow(x);
+    }
     // sign bit operations on the bits
     case Op::FNeg:
     case Op::FAbs: {

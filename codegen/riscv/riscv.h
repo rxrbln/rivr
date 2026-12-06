@@ -105,6 +105,7 @@ enum Op : u16 {
   FMV_FX,
   FMV_XF,  // bit moves between register files
   FLI,     // Zfa: d = table entry; imm = fmt | index << 8
+  FROUND,  // Zfa: d, a rounded to an integral value; imm = fmt | static rounding mode << 4
   ADDW,
   SUBW,
   MULW,
@@ -227,6 +228,7 @@ enum Op : u16 {
   VREDAND_VS,
   VREDOR_VS,
   VREDXOR_VS,
+  VWREDSUMU_VS,  // vd[0] (2 * SEW) = vs1[0] + the zero-extended lanes of vs2
   VMV_S_X,
   VMV_X_S,
   // strided: d, base, stride / base, value, stride

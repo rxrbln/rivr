@@ -76,6 +76,7 @@ static const char* names[] = {
     "fmin",
     "fmax",
     "fsqrt",
+    "rounds",
     "vfmadd",
     "ucomi",
     "cvtsi2f",
@@ -523,7 +524,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FMAX:
   case CVTSI2F:
   case CVTTF2SI:
-  case CVTF2F: s.cls = OC_FADD; break;
+  case CVTF2F:
+  case ROUNDS: s.cls = OC_FADD; break;
   case FMUL:
   case VFMADD: s.cls = OC_FMUL; break;
   case FDIV:
@@ -732,13 +734,15 @@ bool X86::enableExt(std::string_view name) {
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
     ext = (ext & (EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    if (ext & EXT_SSE41)
+      features |= FT_FROUND;  // roundsd, roundss
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
   // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
-    features |= FT_FMA;
+    features |= FT_FMA | FT_FROUND;
     ext = EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
@@ -752,7 +756,7 @@ bool X86::enableExt(std::string_view name) {
   }
   if (name == "avx2") {
     // FMA3 came with AVX2 (Haswell, Excavator)
-    features |= FT_FMA;
+    features |= FT_FMA | FT_FROUND;
     ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.caps[3] |= VC_LT;
@@ -762,6 +766,7 @@ bool X86::enableExt(std::string_view name) {
   }
   if (name == "mmx" || name == "3dnow") {
     ext = name == "mmx" ? EXT_MMX : EXT_3DNOW;
+    features &= ~FT_FROUND;
     vec.bytes = 8;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC;
@@ -1037,6 +1042,8 @@ struct X64Emitter : Emitter {
       b8(0x0F);
       if (map == 2)
         b8(0x38);
+      else if (map == 3)
+        b8(0x3A);
     }
     b8(opc);
     if (mem)
@@ -1569,6 +1576,14 @@ struct X64Emitter : Emitter {
     case FMIN:
     case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r0, r2, false); break;
     case FSQRT: sx(m, sse(m), 0x51, r0, r1, r1, false); break;
+    // 66 0F 3A 0B (sd) / 0A (ss) ib, VEX.LIG with the source in vvvv
+    case ROUNDS: {
+      MInst e = m;
+      e.aux = vexAll ? (u32)(X_VEX | X_V128) : 0u;
+      vx(e, 0x66, 3, m.aux & 1 ? 0x0B : 0x0A, r0, r1, r1, false);
+      b8((u32)m.imm);
+      break;
+    }
     // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF), W1 for
     // doubles; packed B8 to BE in a vector unit's VEX.256 or EVEX.512
     case VFMADD: {

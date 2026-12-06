@@ -79,6 +79,9 @@ enum class Op : u8 {
   FMin,
   FMax,
   FMA,
+  // args[0] rounded to an integral value of its float type by the FRoundMode
+  // imm (IEEE 754 roundToIntegral: NaN, infinities and signed zeros kept)
+  FRound,
   // the bits of args[0] as ty: a float as the integer of its width (zero
   // extended in a word), or an integer's low bits as the float ty
   Bitcast,
@@ -108,7 +111,9 @@ enum class Op : u8 {
   // the active ones, and without a zero lane VFirst is their number);
   // VLanes is the lanes of imm bytes of a whole vector (units with exact);
   // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
-  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED);
+  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED;
+  // aux 1: an Add of the lanes zero-extended, exact); VLen of a constant of
+  // at least 2^17 is all the lanes;
   // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA);
   // VLoad aux 3 reads the aligned vector containing addr (units with
   // realign); VRealign(lo, hi, c) is the vector at address a from hi, the
@@ -394,13 +399,21 @@ enum Feature : u32 {
   FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
   FT_CLZ = 1u << 17,        // leading zero counts (Clz)
   FT_DIV32 = 1u << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
-  FT_F16 = 1u << 19,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
-  FT_F16CVT = 1u << 20,     // binary16 in float registers: loads, stores, moves, conversions
-  FT_ALL = (1u << 21) - 1,
+  FT_FROUND = 1u << 19,     // FRound in all modes, f32 and f64
+  FT_F16 = 1u << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
+  FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
+  FT_ALL = (1u << 22) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 21,
+  FT_FDIV = 1u << 22,
 };
+// FRound modes: toward zero, down, up, to nearest with halves away from
+// zero (C round), to nearest even (rint, nearbyint)
+enum FRoundMode : u8 { FR_TRUNC,
+                       FR_FLOOR,
+                       FR_CEIL,
+                       FR_ROUND,
+                       FR_EVEN };
 const char* featureName(u32 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
@@ -497,6 +510,7 @@ struct VecUnit {
   bool segUsed = false;     // they read only the fields VField takes
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
   bool realign = false;     // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
+  u8 xfer = 0;              // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's
@@ -539,11 +553,12 @@ struct IRModule {
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;      // CloopLimit bits of the target's count register
-  AddrModes addr;    // the target's address modes
-  u8 cc = 0;         // CallConv of the target
-  u32 features = 0;  // Feature bits of the target
-  VecUnit vec;       // the target's vector unit (FT_VEC)
+  u8 cloop = 0;           // CloopLimit bits of the target's count register
+  u8 froundModes = 0x1f;  // FT_FROUND: the FRoundMode bits the target has
+  AddrModes addr;         // the target's address modes
+  u8 cc = 0;              // CallConv of the target
+  u32 features = 0;       // Feature bits of the target
+  VecUnit vec;            // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;

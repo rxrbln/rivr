@@ -413,6 +413,7 @@ struct Target : TargetCost {
   bool balance = false;                     // IRModule::balance
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
   u8 cloop = 0;                             // IRModule::cloop
+  u8 froundModes = 0x1f;                    // IRModule::froundModes
   AddrModes addr;                           // IRModule's
   u8 cc = CC_SYSV_X64;                      // CallConv
   u32 features = 0;                         // Feature bits

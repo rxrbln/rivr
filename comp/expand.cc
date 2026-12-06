@@ -652,6 +652,19 @@ struct Expander {
       c->ty = i->ty;
       return c;
     }
+    // rounding to integral values: the prelude's integer code per mode
+    case Op::FRound: {
+      if (has(FT_FROUND) && M.froundModes >> i->imm & 1)
+        return nullptr;
+      static const char* const hs[2][5] = {{"__rv_trunc", "__rv_floor", "__rv_ceil", "__rv_round", "__rv_rint"},
+                                           {"__rv_truncf", "__rv_floorf", "__rv_ceilf", "__rv_roundf", "__rv_rintf"}};
+      const char* h = hs[i->ty == IT_F32][i->imm];
+      if (S(f->name) == std::string_view(h))
+        return nullptr;
+      Inst* c = call(h, a, nullptr);
+      c->ty = i->ty;
+      return c;
+    }
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
       if (has(FT_FMOVE))
@@ -779,13 +792,14 @@ bool swapStores(Inst* s) {
 bool expandCalls(const IRModule& m, const Inst* i) {
   // f16 without conversion instructions: the soft prelude's (comp/half.cc)
   bool half = i->ty == IT_F16 || (i->args.n && i->args[0]->ty == IT_F16);
-  if (half && !(m.features & (FT_F16 | FT_F16CVT)) && i->op >= Op::FAdd && i->op <= Op::FMA)
+  if (half && !(m.features & (FT_F16 | FT_F16CVT)) && i->op >= Op::FAdd && i->op <= Op::FRound)
     return true;
   switch (i->op) {
   case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL);
   case Op::FSqrt: return !(m.features & FT_FSQRT);
   case Op::FMA: return !(m.features & FT_FMA);
   case Op::FDiv: return !(m.features & FT_FDIV);
+  case Op::FRound: return !(m.features & FT_FROUND) || !(m.froundModes >> i->imm & 1);
   case Op::DivS:
   case Op::DivU:
   case Op::RemS:
