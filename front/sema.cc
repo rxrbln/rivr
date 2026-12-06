@@ -813,6 +813,17 @@ struct Sema {
     return types.terr;
   }
 
+  // a name in e of a variable without a constant value
+  static Expr* varIn(Expr* e) {
+    if (!e)
+      return nullptr;
+    if (e->k == EK::Name)
+      return e->var && !e->var->value ? e : nullptr;
+    if (e->k != EK::Unary && e->k != EK::Binary && e->k != EK::Cast)
+      return nullptr;
+    Expr* v = varIn(e->a);
+    return v ? v : varIn(e->b);
+  }
   // the length of an array type: a positive integer constant, evaluated once
   bool arrayLen(TypeExpr* te) {
     if (te->sized)
@@ -826,8 +837,14 @@ struct Sema {
     CVal c;
     cfail = false;
     if (!t->isArith() || !eval(x, c) || c.addr) {
-      if (!cfail && errorCount() == mark)
-        errorAt(x->loc, "an array length must be an integer constant");
+      if (!cfail && errorCount() == mark) {
+        Expr* v = varIn(x);
+        if (!v)
+          errorAt(x->loc, "an array length must be an integer constant");
+        else
+          errorAt(v->loc, "an array length must be an integer constant, '%s' %s", S(v->sym),
+                  v->var->mut ? "is a variable" : "has no constant initializer");
+      }
       return false;
     }
     fold(x, c);
@@ -964,6 +981,12 @@ struct Sema {
     return t;
   }
 
+  // a variable, its fields and elements: sizeof's and countof's operands
+  static bool varPath(Expr* e) {
+    while (e->k == EK::Field || e->k == EK::Index)
+      e = e->a;
+    return e->k == EK::Name;
+  }
   Type* litType(Expr* e, Type* ex) {
     if (ex && ex->isFloat())
       return intToFloatLit(e, ex);
@@ -2678,22 +2701,33 @@ struct Sema {
       }
       t = field(e, expr(e->a, nullptr));
       break;
-    // a size or alignment in bytes, of a type or a variable's type, is an
-    // untyped integer literal
+    // a size, alignment or array length, of a type or of a variable
+    // expression's type (never evaluated), is an untyped integer literal
     case EK::SizeOf: {
-      Type* st = nullptr;
-      Var* v = e->te->k == TypeExpr::Name && !named(e->te->name) ? lookup(e->te->name) : nullptr;
-      if (v) {
-        v->read = true;
-        st = v->ty;
-      } else
-        st = resolve(e->te);
+      // a lone name is a type if it names one, else a variable or field
+      Sym n = e->te ? e->te->name : 0;
+      if (!e->a && e->te->k == TypeExpr::Name && !e->te->params.n && !named(n) &&
+          (lookup(n) || (fn && fn->owner && fieldIn(fn->owner, n)))) {
+        e->a = mkExpr(EK::Name, e->te->loc);
+        e->a->sym = n;
+      }
+      if (e->a && !varPath(e->a)) {
+        errorAt(e->a->loc, "the operand of '%s' is a type or a variable, its fields and elements", tokName(e->op));
+        break;
+      }
+      Type* st = e->a ? expr(e->a, nullptr) : resolve(e->te);
       if (bad(st))
         break;
       complete(st);
+      if (e->op == T_COUNTOF && st->plain()->kind != Type::Array) {
+        errorAt(e->loc, "countof needs an array, not '%s'", typeName(st));
+        break;
+      }
       e->k = EK::Int;
       e->neg = false;
-      e->ival = e->op == T_SIZEOF ? st->size() : st->align();
+      e->ival = e->op == T_SIZEOF ? st->size() : e->op == T_ALIGNOF ? st->align()
+                                                                    : st->plain()->len;
+      e->a = nullptr;
       t = litType(e, ex);
       break;
     }
@@ -2934,6 +2968,7 @@ struct Sema {
   // a declaration of one name; typed: its initializer's type, checked already
   void let(Stmt* s, Type* typed) {
     Type* t = s->te ? resolve(s->te) : nullptr;
+    u32 mark = errorCount();
     if (s->e) {
       Type* it = typed ? typed : init(s->e, t);
       if (t)
@@ -2951,6 +2986,14 @@ struct Sema {
       }
     }
     s->var = newVar(s->name, s->loc, t, s->mut, false);
+    // a const scalar of a constant initializer is a named constant, folded
+    CVal c;
+    cfail = false;
+    if (!s->mut && s->e && !typed && errorCount() == mark && (t->isNum() || t->kind == Type::Bool) && !t->vol &&
+        eval(s->e, c) && !c.addr) {
+      fold(s->e, c);
+      s->var->value = s->e;
+    }
     lifetime(s, t);
   }
 

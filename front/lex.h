@@ -73,6 +73,7 @@ enum Tok : u16 {
   T_VOLATILE,
   T_SIZEOF,
   T_ALIGNOF,
+  T_COUNTOF,
   T_SWITCH,
   T_CASE,
   T_DEFAULT,

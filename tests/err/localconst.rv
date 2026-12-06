@@ -1,0 +1,23 @@
+// array lengths from locals that are no constants: a const of a
+// non-constant initializer, a variable, a parameter
+// error: an array length must be an integer constant, 'n' is a variable
+// error: an array length must be an integer constant, 'k' has no constant initializer
+// error: an array length must be an integer constant, 'j' has no constant initializer
+// error: an array length must be an integer constant, 'w' has no constant initializer
+fn i64 f() {
+    3
+}
+
+fn g(isize n) {
+    [n]u8 a;
+}
+
+fn main() {
+    const i64 k = f();
+    [k]u8 x;
+    const i64 j = k * 2;
+    [j + 1]u8 y;
+    i64 v = 4;
+    const i64 w = v;
+    [w]u8 z;
+}

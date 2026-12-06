@@ -1,5 +1,7 @@
-// sizeof and alignof of types and variables are integer constants of
-// the context's type, also in global initializers and enum values
+// sizeof and alignof of types and variable expressions (names, fields,
+// elements, through pointers; never evaluated) are integer constants of
+// the context's type, also in global initializers and enum values; a name
+// that is a type and a variable means the type
 struct S {
     u8 a;
     i32 b;
@@ -14,6 +16,14 @@ struct T {
 
 enum u16 E { A = sizeof(S), B }
 const i64 SZ = sizeof(T);
+[2]T ts;
+const i64 TX = sizeof(ts[1].x) + sizeof(ts[0].s.b) * 10;
+isize calls = 0;
+
+fn isize next() {
+    calls += 1;
+    calls
+}
 
 fn main() {
     [7]u32 arr;
@@ -27,4 +37,11 @@ fn main() {
     u8 small = sizeof(S) as u8 + 1;
     f64 fl = sizeof(i32);
     printf("%d\n", small as i64 + (fl * 2.0) as i64);
+
+    *T p = &ts[0];
+    [3][5]u16 m;
+    printf("%d %d %d\n", sizeof(p.x), sizeof(p.x[next()]), sizeof(p.d));
+    printf("%d %d %d %d\n", sizeof(m[0]), sizeof(m[1][2]), TX, calls);
+    i64 E = 1;
+    printf("%d\n", sizeof(E) as i64 + E);
 }

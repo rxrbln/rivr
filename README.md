@@ -6773,8 +6773,8 @@ fn isize main() {
   (`rivr --jit prog.rv -- a b`).
 - **Types:** `i8` to `i64`, `u8` to `u64`, `isize` and `usize`, `f16`, `f32`, `f64`, `bool`, pointers `*T`,
   fixed arrays `[N]T` (`N` a positive integer constant expression,
-  `[SIZE * 2]u8`; nested ones in indexing order like Go and Zig: `[3][4]f64 m`
-  is indexed `m[i][j]` with `i < 3`, `j < 4`; `*[4]i32` points to an array,
+  `[SIZE * 2]u8`, `[countof(tab)]u8`, also a local `const`; nested ones in indexing order like Go and Zig: `[3][4]f64 m`
+  is indexed `m[i][j]` with `i < 3`, `j < 4`, `countof(m)` is 3, `countof(m[0])` 4; `*[4]i32` points to an array,
   `[4]*i32` holds pointers), structs and unions. `f128` is reserved and reported as not
   supported yet.
 - **f16:** IEEE 754-2019 binary16 as C's `_Float16`: every operation is
@@ -6850,7 +6850,13 @@ fn isize main() {
   p } else { null }`, arguments, constant initializers); without such a
   context it is an error.
 - **Variables:** `type name = expr;`. Variables and parameters are mutable by
-  default; `const` makes them immutable and requires an initializer.
+  default; `const` makes them immutable and requires an initializer. A
+  local `const` scalar with a constant initializer is a named constant
+  like a global one, scoped as other locals: `const isize N = sizeof(key)
+  / 2; [N]u8 half;` (from `sizeof`/`countof` of locals, parameters'
+  array types and globals too); its uses fold to the value, so the code is
+  that of the literal. An array length naming a variable or a `const`
+  whose initializer is not constant is an error that says which.
 - **Declarator lists:** `isize n, total;` without an initializer declares
   every name with the type, zeroed, for locals, globals (`pub` exports all
   of them) and struct fields (`struct Sink { isize cap, n, total; }`,
@@ -7371,12 +7377,12 @@ fn isize main() {
   enum gives the code of the integer constants it replaces (printf's
   `Flag` and `Star` in `lib/std.rv`: the same `.text` for every test
   program, x86-64 and arm64, `-O2 -c`).
-- **Named constants:** a `const` scalar global is used as its value, not
+- **Named constants:** a `const` scalar global or local is used as its value, not
   loaded: numbers, and addresses (`const *u32 R = &regs[2];`, a constant
   function value is called directly).
 - **Constant expressions:** global initializers, enum values, case
   labels and array lengths are evaluated at compile time: literals, named constants, enum
-  items, `sizeof`/`alignof`, the arithmetic, bit, shift, rotate, compare
+  items, `sizeof`/`alignof`/`countof`, the arithmetic, bit, shift, rotate, compare
   and logical operators, and `as` between numbers, in the semantics of
   the running code (integers wrap at their type's width, `f32` arithmetic
   in single precision). What differs between targets at run time is an
@@ -7396,9 +7402,23 @@ fn isize main() {
   `R_PPC_ADDR32`, `R_ARM_ABS32`, `R_MIPS_64` and `R_MIPS_32`. A global whose address is in data escapes, so the
   optimizer keeps its accesses.
 - **Sizes:** `sizeof(T)` and `alignof(T)` give the size and alignment in
-  bytes of a type, or of a variable's type (`sizeof(buf)`), as an untyped
-  integer literal: constants anywhere, global initializers and enum values
-  included.
+  bytes of a type, or of a variable expression's type: a name, its fields
+  and elements, also through pointers as field access goes (`sizeof(buf)`,
+  `sizeof(a[0])`, `sizeof(s.field)`, `sizeof(p.rows[i])`), as an untyped
+  integer literal (the context's integer type, `i64` without one):
+  constants anywhere, global initializers and enum values included. The
+  operand is never evaluated (no code, no side effects; `sizeof(a[f()])`
+  calls nothing), only its type is used. `countof(x)` is the element count
+  of an array, of an array type or such a variable expression
+  (`countof(m[0])` of `[3][4]f64 m` is 4, `countof(p.rows[i])`), the same
+  kind of constant (as C2y's `countof`); any other operand is an error.
+  The operand is an expression when it starts with a name followed by `.`,
+  `[` or `(` (no type continues a name so), else a type; a lone name is a
+  type when one has that name (a builtin, struct, union or enum), else a
+  variable or, in a member function, a field. So `*T`, `[N]T`, `volatile
+  T`, `fn ...` and generic instances `Pair<i64>` are types, and an
+  expression other than a name, field or element (`sizeof(n + 1)`,
+  `sizeof(f())`) is an error. `tests/countof.rv`, `tests/sizeof.rv`.
 - **Volatile:** `volatile T` qualifies a type: every read and write of an
   object of it happens as written, for device registers and memory others
   change. `*volatile u32 reg = 0x10000000 as *volatile u32;` points to a
