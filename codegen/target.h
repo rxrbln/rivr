@@ -459,6 +459,8 @@ struct Target : TargetCost {
   virtual bool earlyDef(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
+  // a register copy d = s cheaper than a reload, for a slot s still holds
+  virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
   virtual u32 spillSize(u8 cls) { return 8; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   // m loads a constant into r[0] alone, so it may run again at each use

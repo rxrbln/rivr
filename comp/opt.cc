@@ -5419,7 +5419,7 @@ struct Opt {
     bool sign = c->op == Op::LtS;
     return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
   }
-  bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr) {
+  bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false) {
     // or constants that hold it
     if (isC(a) && isC(b) && !c->imm) {
       u32 sh = 64 - M.wordBits;
@@ -5430,9 +5430,17 @@ struct Opt {
     to = to ? to : P;
     Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
     Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-    return g && g->imm == c->imm &&
-           ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
-            (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to));
+    if (g && g->imm == c->imm &&
+        ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
+         (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
+      return true;
+    // or, with current dominators, the ranges their branches give at P
+    Vec<Fact> fs;
+    i64 v;
+    if (!ranges || to != P)
+      return false;
+    factsAt(P, fs);
+    return decides(fs, c->op, a, b, (u32)c->imm, v) && v;
   }
   // a memory access at p (plus constants or an invariant) in a block that
   // runs on every iteration (dominating the latches): p stays in one object
@@ -6977,6 +6985,8 @@ struct Opt {
     for (Block* b : f->blocks)
       heads.push(b);
     for (Block* H : heads) {
+      if (any)
+        dominators();
       if (!loopAt(H, lp) || !countable(lp))
         continue;
       Block *L = lp.latches[0], *P = lp.P;
@@ -7036,7 +7046,7 @@ struct Opt {
       Inst* cnt = make(Op::Sub, b, a, P, loc);
       seq.push(cnt);
       // the guard: P only after a branch on i0 < n (or not n <= i0)
-      bool guard = guarded(P, c, i0, n);
+      bool guard = guarded(P, c, i0, n, nullptr, true);
       if (!guard) {
         Inst* lt = make(c->op, v, n, P, loc);
         lt->imm = c->imm;
