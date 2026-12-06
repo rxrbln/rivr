@@ -5582,10 +5582,10 @@ struct Opt {
       if (m->bb != X || m->op == Op::Prefetch)
         continue;
       u32 j = indexOf(X, m);
-      bool st = m->op == Op::Store;
-      if ((reg ? am.updateReg(m->size, st, false) : am.update(m->size, st, cs, false)) && (post < 0 || j > at))
+      bool st = m->op == Op::Store, fp = isFloatTy((st ? m->args[1] : m)->ty);
+      if ((reg ? am.updateReg(m->size, st, false, fp) : am.update(m->size, st, cs, false, fp)) && (post < 0 || j > at))
         post = (i32)k, at = j;
-      if ((reg ? am.updateReg(m->size, st, true) : am.update(m->size, st, cs, true)) && (pre < 0 || j < best))
+      if ((reg ? am.updateReg(m->size, st, true, fp) : am.update(m->size, st, cs, true, fp)) && (pre < 0 || j < best))
         pre = (i32)k, best = j;
     }
     if (reg && !inX)

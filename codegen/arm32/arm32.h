@@ -117,6 +117,9 @@ enum Op : u16 {
   VMUL,
   VDIV,
   VFMA,  // d, a, b (vfma: d, a, b, c, d = c + a * b)
+  VMLA,
+  VMLS,
+  VNMLS,  // d, a, b, d: d + a * b, d - a * b, a * b - d, the product rounded (VFPv3)
   VNEG,
   VABS,
   VSQRT,  // d, a
@@ -141,6 +144,10 @@ enum Op : u16 {
   NFADD,
   NFSUB,
   NFMUL,  // d, a, b: f32 lanes
+  NMLA,
+  NMLS,
+  NFMLA,
+  NFMLS,  // d, a, b, d: d + a * b, d - a * b (f32: the product rounded)
   NMVN,
   NNEG,
   NFNEG,  // d, a

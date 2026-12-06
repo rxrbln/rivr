@@ -152,7 +152,71 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x); }
+  // the product of a float sum or difference that vmla, vmls or vnmls takes
+  // (VFPv3 rounds their product: the bits of vmul and vadd, ARM DDI 0406C
+  // A8.8.337): a multiplication of its type only it uses, in its block
+  static Inst* floatProduct(Inst* s) {
+    if ((s->ty != IT_F32 && s->ty != IT_F64) || (s->op != ::Op::FAdd && s->op != ::Op::FSub))
+      return nullptr;
+    for (u32 k = 2; k-- > 0;) {
+      Inst* m = s->args[k];
+      if (m->op == ::Op::FMul && m->ty == s->ty && m->bb == s->bb && realUsers(m) == 1)
+        return m;
+    }
+    return nullptr;
+  }
+  bool floatMul(Inst* m) {
+    Inst* u = realUser(m);
+    return m->op == ::Op::FMul && u && floatProduct(u) == m;
+  }
+  // NEON's vmla and vmls (integer lanes, f32 with the product rounded): a
+  // vector product only the sum or difference (its subtrahend) uses
+  static bool vecFused(Inst* s, Inst* m) {
+    bool f = s->ty == IT_VF32;
+    return (f || s->ty == IT_V8 || s->ty == IT_V16 || s->ty == IT_V32) && (f ? s->op == ::Op::FAdd || s->op == ::Op::FSub : s->op == ::Op::Add || s->op == ::Op::Sub) &&
+           m->op == (f ? ::Op::FMul : ::Op::Mul) && m->ty == s->ty && m->bb == s->bb && realUsers(m) == 1 &&
+           (m == s->args[1] || (m == s->args[0] && (s->op == ::Op::Add || s->op == ::Op::FAdd)));
+  }
+  bool vecMulAcc(Inst* i) {
+    Inst* u = realUser(i);
+    if ((i->op == ::Op::Mul || i->op == ::Op::FMul) && u && (vecFused(u, u->args[1]) ? u->args[1] : vecFused(u, u->args[0]) ? u->args[0]
+                                                                                                                            : nullptr) == i)
+      return true;
+    Inst* m = vecFused(i, i->args[1]) ? i->args[1] : vecFused(i, i->args[0]) ? i->args[0]
+                                                                             : nullptr;
+    if (!m)
+      return false;
+    bool f = i->ty == IT_VF32, add = i->op == ::Op::Add || i->op == ::Op::FAdd;
+    u32 ra = v(m->args[0]), rb = v(m->args[1]), rx = v(i->args[m == i->args[0] ? 1 : 0]);
+    put(mov(v(i), rx, false));
+    MInst x = mR(f ? (add ? NFMLA : NFMLS) : add ? NMLA
+                                                 : NMLS,
+                 v(i), ra, rb);
+    x.nu = 3;
+    x.r[3] = v(i);
+    x.imm = lanes(i->ty);
+    put(x);
+    return true;
+  }
+  bool absorbed(Inst* x) override { return fusedMul(x) || floatMul(x); }
+  // d = x + a * b, x - a * b, a * b - x accumulating into d
+  bool mulAcc(Inst* d) {
+    Inst* m = floatProduct(d);
+    if (!m)
+      return false;
+    bool dbl = d->ty == IT_F64, first = m == d->args[0];
+    Inst* x = d->args[first ? 1 : 0];
+    u32 ra = reg(m->args[0]), rb = reg(m->args[1]);
+    put(mov(v(d), reg(x), !dbl));
+    MInst a = mR(d->op == ::Op::FAdd ? VMLA : first ? VNMLS
+                                                    : VMLS,
+                 v(d), ra, rb);
+    a.nu = 3;
+    a.r[3] = v(d);
+    a.imm = dbl;
+    put(a);
+    return true;
+  }
   bool mulAdd(Inst* d) {
     Inst* m = fusedProduct(d);
     if (!m)
@@ -344,10 +408,6 @@ struct Sel : ISel {
     m.shift = (u8)sh;
   }
 
-  // update forms of the integer accesses (vldr and vstr have none)
-  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
-    return !isFloatTy(m->op == ::Op::Store ? m->args[1]->ty : m->ty) && ISel::updateOk(m, u, c, pre);
-  }
   bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u)
@@ -483,6 +543,8 @@ struct Sel : ISel {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;
+    if (floatMul(i) || mulAcc(i))
+      return;
     switch (i->op) {
     case ::Op::FAdd:
     case ::Op::FSub:
@@ -616,7 +678,7 @@ struct Sel : ISel {
     return EQ;
   }
   void vinst(Inst* i) {
-    if (notMask(i) || vecForm(i))
+    if (vecMulAcc(i) || notMask(i) || vecForm(i))
       return;
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
