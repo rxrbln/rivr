@@ -397,12 +397,14 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1) get the chain back as `AddC`/`SubC`
-  ops (`formCarries` after expansion, as LLVM's DAG combiner forms
-  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde`, `addcc`/`addx`,
-  `add.l`/`addx.l`, `add`/`add,c` (`subs`/`sbc`, `sub`/`sbb`, `subfc`/`subfe`,
-  `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b` for subtractions) instead of a compare,
-  a set and an add. Division and 64-bit int/float
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1,
+  SH-4) get the chain back as `AddC`/`SubC` ops (`formCarries` after
+  expansion, as LLVM's DAG combiner forms `ADDCARRY`): `adds`/`adc`,
+  `add`/`adc`, `addc`/`adde`, `addcc`/`addx`, `add.l`/`addx.l`,
+  `add`/`add,c`, `clrt; addc`/`addc` (`subs`/`sbc`, `sub`/`sbb`,
+  `subfc`/`subfe`, `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b`,
+  `clrt; subc`/`subc` for subtractions) instead of a compare, a set and
+  an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the
@@ -3993,6 +3995,13 @@ without a test toolchain here, the JIT on an SH-4 host):
   block by block. Conversions are double precision ones: `float` and `ftrc`
   of doubles, `fcnvsd`/`fcnvds` for singles (one rounding), `u32` adding
   2^32 where negative; `a <= b` is `fcmp/gt` or `fcmp/eq` (ordered).
+- 64-bit sums carry in T (`FT_CARRY`): `clrt` and `addc`/`subc` for the
+  low word, `addc`/`subc` for the high one (as GCC's `adddi3`); between
+  them come only constants (`mov`), copies and reloads, which leave T
+  (compares, `tst`, `dt`, the one-bit shifts and `negc` set it). Objects
+  at `-O2`: `tests/int64.rv` 132 instructions smaller (1.2%),
+  `tests/wide.rv` 90, the runtime's `printf` 48; Richards 2 more (a sum
+  with a constant takes it in a register for `addc`).
 - No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count

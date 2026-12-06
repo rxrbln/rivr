@@ -93,6 +93,15 @@ struct Sel : ISel {
     m.imm = imm;
     put(m);
   }
+  // clrt and addc or subc setting T for the AddC or SubC after them (kept
+  // though nothing else reads them)
+  void carry(u16 op, Inst* i, Inst* a, Inst* b) {
+    MInst c = mP(CLRT);
+    c.flags |= MF_VOL;
+    put(c);
+    two(op, i, a, b, op == ADDC);
+    cb->insts.back().flags |= MF_VOL;
+  }
   void twoImm(u16 op, Inst* i, Inst* a, i64 imm) {
     copyTo(v(i), a);
     put(m2i(op, v(i), imm));
@@ -509,17 +518,23 @@ struct Sel : ISel {
     case ::Op::Add:
       if (isC(a))
         std::swap(a, b);
-      if (isC(b))
+      if (carryUser(i))
+        carry(ADDC, i, a, b);
+      else if (isC(b))
         twoImm(ADDI, i, a, (i32)(u32)b->imm);
       else
         two(ADD, i, a, b, true);
       break;
     case ::Op::Sub:
-      if (isC(b))
+      if (carryUser(i))
+        carry(SUBC, i, a, b);
+      else if (isC(b))
         twoImm(ADDI, i, a, (i32)(u32)-b->imm);
       else
         two(SUB, i, a, b, false);
       break;
+    case ::Op::AddC: two(ADDC, i, a, b, true); break;
+    case ::Op::SubC: two(SUBC, i, a, b, false); break;
     case ::Op::Mul: {
       if (isC(a))
         std::swap(a, b);
