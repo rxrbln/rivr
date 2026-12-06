@@ -7139,6 +7139,17 @@ struct Opt {
     k++;
     return n;
   }
+  // a scalar accumulator s = s + x * y, i the phi's value from the latch,
+  // stays unfused where the CPU model's multiply-add is slower than its add:
+  // the loop waits on the add, the product runs ahead (GCC's avoid-fma-max-bits)
+  bool carried(Inst* i, Inst* c) {
+    if (M.latFMA <= M.latFAdd || isVecTy(i->ty) || c->op != Op::Phi)
+      return false;
+    for (Inst* a : c->args)
+      if (a == i)
+        return true;
+    return false;
+  }
   void contract() {
     for (Block* b : f->blocks)
       for (u32 k = 0; k < b->insts.n; k++) {
@@ -7151,6 +7162,8 @@ struct Opt {
           if (!m)
             continue;
           Inst *x = m->args[0], *y = m->args[1], *c = i->args[1 - j];
+          if (carried(i, c))
+            break;
           if (neg != (sub && j == 1)) {
             if (isC(y) || y->op == Op::FNeg)
               std::swap(x, y);

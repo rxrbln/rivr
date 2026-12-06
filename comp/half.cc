@@ -67,10 +67,12 @@ struct Half {
     return r;
   }
   // v (f32 or f64) rounded to f16
+  // (without a direct f64 conversion, F16C, by the soft rounding to odd)
   Inst* narrow(Inst* v) {
-    if (conv)
+    if (conv && (v->ty == IT_F32 || M.halfFromDouble))
       return mk(Op::FConv, IT_F16, v);
-    return call(v->ty == IT_F32 ? "__truncsfhf2" : "__truncdfhf2", IT_W, v);
+    Inst* c = call(v->ty == IT_F32 ? "__truncsfhf2" : "__truncdfhf2", IT_W, v);
+    return conv ? mk(Op::Bitcast, IT_F16, c) : c;
   }
 
   // the replacement of i, null if it stays
@@ -125,7 +127,7 @@ struct Half {
       return to ? narrow(x) : x;
     }
     case Op::FConv:
-      if (conv || (!from && !to))
+      if ((conv && !(to && a->ty == IT_F64 && !M.halfFromDouble)) || (!from && !to))
         return nullptr;
       if (to)
         return narrow(a);

@@ -88,6 +88,11 @@ struct Sel : ISel {
     m.aux = prec;
     return m;
   }
+  static MInst vcvt(u16 op, u32 d, u32 s) {
+    MInst m = mRR(op, d, s);
+    m.aux = X_VEX | X_V128;
+    return m;
+  }
 
   // float constants go through an integer register (i386: from memory)
   void fconst(u32 d, Inst* c) {
@@ -316,7 +321,20 @@ struct Sel : ISel {
       put(mMV(v(i), r0));
       break;
     }
-    case ::Op::FConv: put(sse1(CVTF2F, v(i), reg(a), p)); break;
+    // f16 through f32 (F16C); f64 to f16 is the soft __truncdfhf2's (no double rounding)
+    case ::Op::FConv: {
+      u32 s = reg(a);
+      if (a->ty == IT_F16) {
+        u32 t = i->ty == IT_F32 ? v(i) : newV(RC_FP);
+        put(vcvt(VCVTPH2PS, t, s));
+        if (i->ty != IT_F32)
+          put(sse1(CVTF2F, v(i), t, 0));
+      } else if (i->ty == IT_F16)
+        put(vcvt(VCVTPS2PH, v(i), s));
+      else
+        put(sse1(CVTF2F, v(i), s, p));
+      break;
+    }
     default: fatal("internal: bad float operation");
     }
   }
@@ -701,6 +719,15 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
+    // f16 (F16C): its bits through a general register
+    if (i->ty == IT_F16) {
+      u32 g = newV();
+      MInst l = mLd(LD16U, g, 0, 0);
+      addrMode(i->args[0], l, 1, 2);
+      put(l);
+      put(mRR(MOVQ_FX, v(i), g));
+      return;
+    }
     MInst m = mLd(ops[i->sign][k], v(i), 0, 0);
     if (isFloatTy(i->ty)) {
       m.op = LDF;
@@ -729,7 +756,17 @@ struct Sel : ISel {
       update(i, val);
       return;
     }
-    bool f = isFloatTy(val->ty);
+    if (val->ty == IT_F16 && !isC(val)) {
+      u32 g = newV();
+      MInst mv = mRR(MOVQ_XF, g, reg(val));
+      mv.imm = 1;
+      put(mv);
+      m.r[1] = g;
+      addrMode(i->args[0], m, 0, 2);
+      put(m);
+      return;
+    }
+    bool f = isFloatTy(val->ty) && val->ty != IT_F16;
     if (f) {
       m.op = STF;
       m.aux = fprec(val->ty);
@@ -1844,9 +1881,14 @@ struct Sel : ISel {
         put(mRR(MOVQ_FX, v(i), s));
       } else {
         u32 s = reg(a);
-        MInst m = mRR(MOVQ_XF, v(i), s);
-        m.imm = a->ty == IT_F32;
+        // f16: the lanes above it hold bits of its conversion
+        bool h = a->ty == IT_F16 && (!i->lowBits || i->lowBits > 16);
+        u32 d = h ? newV() : v(i);
+        MInst m = mRR(MOVQ_XF, d, s);
+        m.imm = a->ty == IT_F32 || a->ty == IT_F16;
         put(m);
+        if (h)
+          put(mRR(MOVZX16R, v(i), d));
       }
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;

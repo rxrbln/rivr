@@ -308,7 +308,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
-  if (T.fpu && !(features & (FT_F16 | FT_F16CVT))) {
+  if (T.fpu && (!(features & (FT_F16 | FT_F16CVT)) || !T.halfFromDouble)) {
     extern const char* preludeHalf;
     parseSource(m, "<builtin>", preludeHalf, (u32)std::string_view(preludeHalf).size());
   }
@@ -352,12 +352,15 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     M.latShift = c.of(OC_SHIFT).lat;
     M.latMul = c.of(W == 64 ? OC_MUL64 : OC_MUL).lat;
     M.latDiv = c.of(W == 64 ? OC_DIV64 : OC_DIV).lat;
+    M.latFAdd = c.of(OC_FADD).lat;
+    M.latFMA = c.of(OC_FMUL).lat;  // backends class fused multiply-adds as products
   }
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
   M.cloop = T.cloop;
   M.froundModes = T.froundModes;
+  M.halfFromDouble = T.halfFromDouble;
   M.addr = T.addr;
   M.addr.intRegs = M.addr.fpRegs = 0;
   u8 x87 = 0;
