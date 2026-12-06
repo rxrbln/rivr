@@ -71,6 +71,10 @@ enum Op : u16 {
   LDC1,
   SWC1,
   SDC1,  // FPR loads and stores, like the integer ones
+  LWXC1,
+  LDXC1,  // d, base, index (MIPS IV)
+  SWXC1,
+  SDXC1,  // base, val, index
   BEQ,
   BNE,  // a, b, sym = block
   BLEZ,
@@ -83,6 +87,10 @@ enum Op : u16 {
   FSUB,
   FMUL,
   FDIV,  // d, a, b; imm = 1 for single
+  FMADD,
+  FMSUB,
+  FNMADD,
+  FNMSUB,  // d, a, b, c: a * b + c, a * b - c and their negations (MIPS IV); imm = single
   FNEG,
   FABS,
   FSQRT,  // d, a; imm = single

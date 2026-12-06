@@ -5075,14 +5075,15 @@ struct Opt {
         return j;
     return b->insts.n;
   }
-  // only addresses of accesses, or of constant offsets from it
-  static bool addressOnly(Inst* a) {
+  // only addresses of accesses (fp: of floats), or of constant offsets from it
+  static bool addressOnly(Inst* a, bool fp = false) {
     for (Inst* u : a->users) {
       if (u->op == Op::DbgValue)
         continue;
-      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a))
+      bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
         continue;
-      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u))
+      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp))
         continue;
       return false;
     }
@@ -5498,7 +5499,7 @@ struct Opt {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
-      u32 sh = indexed ? am.shiftsOf(a.m->size) : 0;
+      u32 sh = indexed ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
       if (!(sh & 1))
         none = true;
       else if (g.s >= 8 || !(sh >> g.s & 1))
@@ -6639,7 +6640,7 @@ struct Opt {
         any |= s >> u->args[1]->imm & 1;
       return any;
     }
-    return u->op == Op::Add && addressOnly(u);
+    return u->op == Op::Add && addressOnly(u, M.addr.fpIndex);
   }
   void endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
     for (Inst* u : v->users) {
@@ -7314,10 +7315,11 @@ struct Opt {
   // Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
   // a product whose only use is an add or subtract of its block (also through
   // a negation) becomes one fused multiply-add, negated operands FNegs the
-  // backends fold into fmsub, fnmadd and fnmsub
+  // backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
+  // (aux 1) also permits the product rounded, as on the R5000 and R10000
   bool fusable(u8 ty) {
     if (ty == IT_F32 || ty == IT_F64)
-      return M.features & FT_FMA;
+      return M.features & (FT_FMA | FT_MADD);
     return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
   }
   static bool single(Inst* x, Block* b) {
@@ -7380,6 +7382,7 @@ struct Opt {
             removeUser(a, i);
           i->args.clear();
           i->op = Op::FMA;
+          i->aux = !isVecTy(i->ty) && !(M.features & FT_FMA);
           addArg(i, x);
           addArg(i, y);
           addArg(i, c);

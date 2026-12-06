@@ -73,7 +73,8 @@ enum class Op : u8 {
   FToI,   // sign: signed integer side, FToI truncates
   FConv,  // float to float of another width
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
-  // a > b ? a : b, fused multiply-add a * b + c rounded once
+  // a > b ? a : b, fused multiply-add a * b + c rounded once (aux 1: one
+  // the contraction made, which may also round the product, FT_MADD)
   FSqrt,
   FAbs,
   FMin,
@@ -405,10 +406,11 @@ enum Feature : u32 {
   FT_FROUND = 1u << 19,     // FRound in all modes, f32 and f64
   FT_F16 = 1u << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
   FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
-  FT_ALL = (1u << 22) - 1,
+  FT_MADD = 1u << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
+  FT_ALL = (1u << 23) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 22,
+  FT_FDIV = 1u << 23,
 };
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
@@ -464,10 +466,11 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 // stores): post (the access at p, then p += c), pre (p += c, the access at
 // p) for c in [updLo, updHi], where both are 0 post-increments and
 // pre-decrements by the access size only (m68k, SH-4); postReg and preReg
-// the same forms stepping by a register
+// the same forms stepping by a register; fpIndex: only accesses of floats
+// take an index (MIPS IV lwxc1, ldxc1, swxc1, sdxc1)
 struct AddrModes {
   u8 shifts[7] = {};
-  bool indexDisp = false;
+  bool indexDisp = false, fpIndex = false;
   i32 dispLo = -32768, dispHi = 32767;
   u8 post = 0, pre = 0, postReg = 0, preReg = 0;
   i16 updLo = 0, updHi = 0;
@@ -485,6 +488,8 @@ struct AddrModes {
       shifts[k] = (u8)(s | (bySize ? 1u << k : 0));
   }
   u32 shiftsOf(u32 size) const { return shifts[log2(size)]; }
+  // of a load or store of a value of type ty
+  u32 shiftsOf(u32 size, u8 ty) const { return fpIndex && !isFloatTy(ty) ? 0 : shifts[log2(size)]; }
   bool dispFits(i64 d) const { return d >= dispLo && d <= dispHi; }
   // an update form of an access of size bytes stepping by c
   bool update(u32 size, bool store, i64 c, bool pre_) const {
