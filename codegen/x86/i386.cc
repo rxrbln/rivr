@@ -5,8 +5,6 @@
 
 namespace x86 {
 
-const u32 retRegs32[3] = {RAX, RDX, RCX};
-
 // The i486 baseline: bswap, xadd, cmpxchg, no cmov. Seven registers: two of
 // them (esi, edi) are the allocator's spill scratch registers, five are
 // allocated, eax-ebx first (they have byte forms). x87 floats in FP0-FP6,
@@ -90,17 +88,16 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     clobber = true;
     break;
   case P_RET:
-    for (u32 k = 0; k < 3; k++)
+    for (u32 k = 0; k < countof(retRegs32); k++)
       if (m.aux >> k & 1)
         uses.push(retRegs32[k]);
     if (m.aux & RET_X87)
       uses.push(FP0);
     break;
   case INT80: {
-    static const u32 sysRegs[6] = {RBX, RCX, RDX, RSI, RDI, RBP};
     uses.push(RAX);
     for (u32 k = 0; k < m.aux; k++)
-      uses.push(sysRegs[k]);
+      uses.push(sysRegs32[k]);
     defs.push(RAX);
     break;
   }
@@ -154,8 +151,8 @@ bool X86::enableExt32(std::string_view name) {
     if (!all)
       return true;
   }
-  for (u32 k = 0; k < 6; k++)
-    vec.caps[k] = 0;
+  for (u32& c : vec.caps)
+    c = 0;
   vec.partial = false;
   if (name == "mmx" || name == "3dnow") {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW)) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
@@ -189,11 +186,11 @@ bool X86::enableExt32(std::string_view name) {
 }
 
 u32 X86::poolEntry(IRModule& M, u64 bits, u32 size, u16 top) {
-  u8 d[10];
-  for (u32 k = 0; k < 8; k++)
+  u8 d[sizeof bits + sizeof top];
+  for (u32 k = 0; k < sizeof bits; k++)
     d[k] = (u8)(bits >> (8 * k));
-  d[8] = (u8)top;
-  d[9] = (u8)(top >> 8);
+  d[sizeof bits] = (u8)top;
+  d[sizeof bits + 1] = (u8)(top >> 8);
   for (u32 g : pool) {
     const Vec<u8>& x = M.globals[g].data;
     bool same = x.n == size;
@@ -250,7 +247,7 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 // The PC thunk of register r, a function after the module's (i386 psABI;
 // GCC's names), local to the output: rivr's objects have no COMDAT groups
 static Sym thunkName(u32 r) {
-  static const char* const regs[8] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
+  static const char* const regs[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
   char nm[32];
   snprintf(nm, sizeof nm, "__x86.get_pc_thunk.%s", regs[r]);
   return strtab.intern(nm);

@@ -213,7 +213,7 @@ static const char* names[] = {
     "laf",
     "tail",
 };
-static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
+static_assert(countof(names) == OP_COUNT, "a name per operation");
 static const char* names32[OP32_END - OP_COUNT] = {
     "xld",
     "xst",
@@ -233,7 +233,7 @@ static const char* names32[OP32_END - OP_COUNT] = {
     "pcbase",
 };
 
-static const char* regNames[16] = {
+static const char* regNames[] = {
     "rax",
     "rcx",
     "rdx",
@@ -251,7 +251,7 @@ static const char* regNames[16] = {
     "r14",
     "r15",
 };
-static const char* regNames32[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+static const char* regNames32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
 
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
@@ -364,7 +364,6 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     clobber = true;
     break;
   case SYSCALL: {
-    static const u32 sysRegs[6] = {RDI, RSI, RDX, R10, R8, R9};
     uses.push(RAX);
     for (u32 k = 0; k < m.aux; k++)
       uses.push(sysRegs[k]);
@@ -433,7 +432,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     if (m.index)
       s.addr |= 1 << m.index;
   };
-  static const u8 xkBytes[8] = {4, 8, 2, 4, 8, 10, 0, 0};
+  static const u8 xkBytes[] = {4, 8, 2, 4, 8, 10, 0, 0};
   switch (m.op) {
   case ADD:
   case SUB:
@@ -974,7 +973,7 @@ void X86::finalize(MFunc& f) {
 
 // DWARF numbers rax rdx rcx rbx rsi rdi rbp rsp r8..r15, then rip 16, xmm0.. 17..
 u32 X86::dwarfReg(u32 r) {
-  static const u8 gp[16] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
+  static const u8 gp[] = {0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15};
   // i386: eax ecx edx ebx esp ebp esi edi, st0.. 11.., xmm0.. 21.., mm0.. 29..
   if (m32)
     return r >= FP0 ? 11 + r - FP0 : r >= MM0 ? 29 + r - MM0
@@ -1004,7 +1003,7 @@ struct X64Emitter : Emitter {
   // a short loop in one 64-byte line: LINPACK's daxpy loop took twice
   // the time where its 36 bytes crossed one (Zen 5)
   u32 loopLine() override { return 64; }
-  // the SDM's recommended multi-byte nops, at most 9 bytes each
+  // the SDM's recommended multi-byte nops
   void nops(u32 bytes) override {
     // the i486 has no long nops
     if (m32) {
@@ -1012,10 +1011,10 @@ struct X64Emitter : Emitter {
         b8(0x90);
       return;
     }
-    static const u8 seq[9][9] = {
+    static const u8 seq[NOP_MAX][NOP_MAX] = {
         {0x90}, {0x66, 0x90}, {0x0F, 0x1F, 0x00}, {0x0F, 0x1F, 0x40, 0x00}, {0x0F, 0x1F, 0x44, 0x00, 0x00}, {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00}, {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00}, {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
     while (bytes) {
-      u32 n = bytes < 9 ? bytes : 9;
+      u32 n = bytes < NOP_MAX ? bytes : NOP_MAX;
       for (u32 k = 0; k < n; k++)
         b8(seq[n - 1][k]);
       bytes -= n;
@@ -1439,7 +1438,7 @@ struct X64Emitter : Emitter {
     case ANDMR:
     case ORMR:
     case XORMR: {
-      u8 o = m.op == CMPMR ? 0x39 : (u8)rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).enc;
+      u8 o = m.op == CMPMR ? 0x39 : (u8)rmwRow(rmwForms, countof(rmwForms), m.op).enc;
       rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {(u8)(m.msize == 1 ? o - 1 : o)}, mv, mb, m.imm, m.msize == 1);
       break;
     }
@@ -1450,7 +1449,7 @@ struct X64Emitter : Emitter {
     case ANDMI:
     case ORMI:
     case XORMI: {
-      u32 e = m.op == CMPMI ? 7 : rmwRow(rmwForms, sizeof rmwForms / sizeof *rmwForms, m.op).encImm, sz = m.msize;
+      u32 e = m.op == CMPMI ? 7 : rmwRow(rmwForms, countof(rmwForms), m.op).encImm, sz = m.msize;
       i64 v = sz == 1 ? (i8)m.aux : sz == 2 ? (i16)m.aux
                                             : (i32)m.aux;
       tail = sz == 1 || fits8(v) ? 1 : sz == 2 ? 2
@@ -1643,7 +1642,7 @@ struct X64Emitter : Emitter {
     // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF), W1 for
     // doubles; packed B8 to BE in a vector unit's VEX.256 or EVEX.512
     case VFMADD: {
-      static const u8 form[4] = {0, 4, 2, 6};
+      static const u8 form[] = {0, 4, 2, 6};
       MInst e = m;
       bool packed = m.aux & (X_VEX | X_EVEX);
       if (!packed)
@@ -1783,7 +1782,7 @@ struct X64Emitter : Emitter {
     // or eighth of the 64 bytes (pmovzx/pmovsx 3x/2x, vpmov F3 3x)
     case PMOVX:
     case VPMOVT: {
-      static const u8 n[6] = {32, 16, 8, 32, 16, 32};
+      static const u8 n[] = {32, 16, 8, 32, 16, 32};
       MInst e = m;
       e.aux &= ~(u32)X_W;
       evexN = n[m.msize & 7];
@@ -2006,27 +2005,27 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* X86::opName(u16 op) { return op >= OP_COUNT ? names32[op - OP_COUNT] : names[op]; }
 
 const char* X86::regName(u32 r, char* buf) {
-  if (m32 && r < 8)
+  if (m32 && r < countof(regNames32))
     return regNames32[r];
-  if (r < 16)
+  if (r < countof(regNames))
     return regNames[r];
   if (isX87(r)) {
-    snprintf(buf, 16, "fp%u", r - FP0);
+    snprintf(buf, REG_NAME_SIZE, "fp%u", r - FP0);
     return buf;
   }
   if (r >= XMM0 && r < XMM0 + 16) {
-    snprintf(buf, 16, "xmm%u", r - XMM0);
+    snprintf(buf, REG_NAME_SIZE, "xmm%u", r - XMM0);
     return buf;
   }
   if (r >= MM0 && r < MM0 + 8) {
-    snprintf(buf, 16, "mm%u", r - MM0);
+    snprintf(buf, REG_NAME_SIZE, "mm%u", r - MM0);
     return buf;
   }
   if (r >= ZMM16 && r < ZMM16 + 16) {
-    snprintf(buf, 16, "zmm%u", 16 + r - ZMM16);
+    snprintf(buf, REG_NAME_SIZE, "zmm%u", 16 + r - ZMM16);
     return buf;
   }
-  snprintf(buf, 16, "v%u", r - VREG0);
+  snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

@@ -1021,11 +1021,11 @@ const char* ARM::regName(u32 r, char* buf) {
   if (r == XZR)
     return "xzr";
   if (r >= V0 && r < V0 + 32)
-    snprintf(buf, 16, "d%u", r - V0);
+    snprintf(buf, REG_NAME_SIZE, "d%u", r - V0);
   else if (r < 32)
-    snprintf(buf, 16, "x%u", r);
+    snprintf(buf, REG_NAME_SIZE, "x%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

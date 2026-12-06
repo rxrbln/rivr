@@ -676,10 +676,10 @@ const char* Alpha::regName(u32 r, char* buf) {
   if (r < 32)
     return intNames[r];
   if (r < 64) {
-    snprintf(buf, 16, "$f%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "$f%u", r - F0);
     return buf;
   }
-  snprintf(buf, 16, "v%u", r - VREG0);
+  snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

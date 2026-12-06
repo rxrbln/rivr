@@ -30,7 +30,8 @@ enum Reg : u32 {
   FP0 = 88,     // i386: x87 FP0..FP6, virtual until the stackifier (x87.cc)
   ZMM16 = 112,  // AVX-512 zmm16..zmm31, vectors with that unit
 };
-const u32 NFP = 7;
+const u32 NFP = 7, X87_DEPTH = 8;  // virtual x87 registers, slots of the x87 stack
+const u32 NOP_MAX = 9;             // bytes of the longest nop the SDM recommends
 inline bool isX87(u32 r) { return r >= FP0 && r < FP0 + NFP; }
 
 // vector operations: aux bits X_W (REX.W, EVEX.W), X_VEX (VEX.256, three
@@ -356,9 +357,11 @@ enum RelKind : u16 { REL_PC32,
                      REL_CALL32,
                      REL_ABS32 };
 
-extern const u32 argRegs[6];
+inline constexpr u32 argRegs[] = {RDI, RSI, RDX, RCX, R8, R9};
 // the registers of integer results 0-6 (several results)
-extern const u32 retRegs[7];
+inline constexpr u32 retRegs[] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
+// system call arguments: syscall's, i386's int 0x80
+inline constexpr u32 sysRegs[] = {RDI, RSI, RDX, R10, R8, R9}, sysRegs32[] = {RBX, RCX, RDX, RSI, RDI, RBP};
 
 inline MInst m2(u16 op, u32 d, u32 b) {
   MInst m;
@@ -490,7 +493,7 @@ struct X86 : Target {
 
 // i386 results: eax, edx (a pair's high word), ecx; P_RET and P_CALL aux
 // bits 0-2 for them, bit 3 for st(0); P_RET imm: argument bytes it pops
-extern const u32 retRegs32[3];
+inline constexpr u32 retRegs32[] = {RAX, RDX, RCX};
 const u32 RET_X87 = 8;
 
 }  // namespace x86
