@@ -172,6 +172,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
 
 - Real, scalable solutions: no quick hacks, no faked results, no static
   sized containers; size data dynamically from the start.
+- No hardcoded capacity numbers: a fixed array's length appears once (its
+  declaration or a named constant); loop bounds, offsets and lengths over it
+  come from `countof(a)` (comp/util.h), `sizeof` or that constant.
 - Algorithms are implemented scientifically correct: the generic,
   scalable algorithm from the literature (and cited where it comes from),
   sound for every input, not a shortcut that only covers the cases at
