@@ -75,8 +75,9 @@ const u32 NVSXF = 11, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
 struct Sel : ISel {
   bool w32, be, pic;
   u32 ext;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p, u32 e)
-      : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p), ext(e) {
+  bool sx;  // Target::slowSextLoad
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p, u32 e, bool s)
+      : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p), ext(e), sx(s) {
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = !w32;
@@ -260,12 +261,14 @@ struct Sel : ISel {
     put(l);
     mf.hasCalls |= w32;
     put(mI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2));
-    MInst ld = mI(w32 ? LWZ : LWA, e, t, 0);
+    MInst ld = mI(w32 || sx ? LWZ : LWA, e, t, 0);
     ld.nu = 2;
     ld.r[2] = s;
     ld.base = 1;
     ld.index = 2;
     put(ld);
+    if (sx && !w32)
+      put(mI(EXTSW, e, e, 0));
     put(mR(ADD, q, t, e));
     MInst j = mP(P_JR);
     j.nu = 1;
@@ -479,12 +482,19 @@ struct Sel : ISel {
     u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LFS : LFD) : ops[i->sign][k];
     if (w32 && op == LWA)
       op = LWZ;
+    // microcoded lwa and lha (Cell): the zero-extending load, then extsw or extsh
+    u16 ext = !isFloatTy(i->ty) && i->sign ? (k == 0 ? EXTSB : sx && op == LWA ? EXTSW
+                                                           : sx && op == LHA   ? EXTSH
+                                                                               : 0)
+                                           : 0;
+    if (ext == EXTSW || ext == EXTSH)
+      op = op == LWA ? LWZ : LHZ;
     MInst m = mI(op, v(i), 0, 0);
     if (!updateForm(m, i, false))
       addrMode(i->args[0], m, 1, i->size);
     put(m);
-    if (!isFloatTy(i->ty) && i->sign && k == 0)
-      put(mI(EXTSB, v(i), v(i), 0));
+    if (ext)
+      put(mI(ext, v(i), v(i), 0));
   }
 
   void store(Inst* i) {
@@ -1691,7 +1701,7 @@ struct Sel : ISel {
 };
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic, ext);
+  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic, ext, slowSextLoad);
   s.run();
 }
 

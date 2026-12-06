@@ -353,6 +353,37 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 // CR0 as the scheduler's implicit resource (compares, andi., setcr's cror;
 // isel and setcr read it); transfers and frame operations are barriers
+bool PPC::addImm(const MInst& m, u32& r, i64& k) {
+  if (m.op != ADDI || m.r[0] != m.r[1] || !m.r[0] || m.flags)
+    return false;
+  r = m.r[0];
+  k = m.imm;
+  return true;
+}
+
+// D and DS forms (ld, std, lwa: multiples of 4), not the update or indexed ones
+bool PPC::dispFits(const MInst& m, i64 d) {
+  if (m.flags || m.index || (m.aux & (AUX_UPD | AUX_UREG)) || !fits16(d))
+    return false;
+  switch (m.op) {
+  case LD:
+  case STD:
+  case LWA: return !(d & 3);
+  case LBZ:
+  case LHZ:
+  case LHA:
+  case LWZ:
+  case STB:
+  case STH:
+  case STW:
+  case LFS:
+  case LFD:
+  case STFS:
+  case STFD: return true;
+  default: return false;
+  }
+}
+
 void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 CR0 = RES0, CTR = RES0 + 1, CA = RES0 + 2;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
@@ -819,6 +850,10 @@ struct PpcEmitter : Emitter {
   bool obj;       // a relocatable object
   PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object)
       : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object) {}
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 4)
+      b32(0x60000000);
+  }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BC; }

@@ -38,6 +38,11 @@ struct Node {
   i64 off;
   u32 lat, occ, iss;
   u16 units;
+  bool inc;  // an in-place add of incK to register incR
+  u32 incR;
+  i64 incK;
+  u32 before;  // inc: the def its use reads (NONE: before the region)
+  u32 brk;     // an access whose base is an inc's result: that inc (NONE: none)
 };
 
 struct Sched {
@@ -62,6 +67,7 @@ struct Sched {
     u32 from, to, lat;
   };
   Vec<Edge> edges;
+  Vec<Edge> brks;                   // add, access after it: the latency where the access stays after
   Vec<u32> mem;                     // the region's memory accesses
   const Vec<MInst>* blk = nullptr;  // the block being scheduled
 
@@ -106,7 +112,10 @@ struct Sched {
         n.bytes = si.bytes;
         n.off = m.imm;
         n.shift = m.shift;
-        n.idx = n.bver = n.iver = NONE;
+        n.idx = n.bver = n.iver = n.brk = n.before = NONE;
+        u32 ir = 0;
+        n.inc = !n.barrier && m.op != OP_TABLE && T.addImm(m, ir, n.incK);
+        n.incR = n.inc ? res(ir) : NONE;
         if ((m.flags & MF_FRAME) && !si.load && !si.store && m.sym < taken.n)
           taken[m.sym] = 1;
         n.mem = m.flags & MF_FRAME ? MK_FRAME : m.flags & MF_INARG           ? MK_INARG
@@ -254,9 +263,26 @@ struct Sched {
     }
   }
 
+  // access j reads its base (regs[k]) from an in-place add of a constant:
+  // it may go before the add with the constant in its displacement
+  // (dependence breaking, GCC's sched-deps find_inc: Schmidt, 2011)
+  bool breakable(u32 j, u32 k) {
+    Node& n = nodes[j];
+    u32 r = regs[k];
+    Node& a = nodes[lastLive[r]];
+    if (!a.inc || a.incR != r || !flag[k] || !(n.load || n.store) || n.mem != MK_BASE || n.sym != r ||
+        n.idx != NONE || n.inc)
+      return false;
+    for (u32 q = n.r0; q < n.r0 + n.nu + n.nd; q++)
+      if (q != k && regs[q] == r)
+        return false;
+    return T.dispFits((*blk)[n.pos], n.off + a.incK);
+  }
+
   // the dependence DAG of nodes [s, e)
   void build(u32 s, u32 e, u32 region) {
     edges.clear();
+    brks.clear();
     evs.clear();
     for (u32 j = s; j < e; j++) {
       Node& n = nodes[j];
@@ -271,7 +297,15 @@ struct Sched {
       for (u32 k = n.r0; k < n.r0 + n.nu; k++) {
         u32 r = regs[k];
         touch(r, region);
-        if (lastLive[r] != NONE)
+        if (n.inc && r == n.incR)
+          n.before = lastLive[r];
+        if (lastLive[r] != NONE && breakable(j, k)) {
+          Node& a = nodes[lastLive[r]];
+          n.brk = lastLive[r];
+          brks.push(Edge{lastLive[r], j, a.lat + C.agi});
+          if (a.before != NONE)
+            edge(a.before, j, nodes[a.before].lat + C.agi);
+        } else if (lastLive[r] != NONE)
           edge(lastLive[r], j, nodes[lastLive[r]].lat + (flag[k] ? C.agi : 0));
         evs.push(Ev{j, useHead[r]});
         useHead[r] = evs.n - 1;
@@ -313,10 +347,13 @@ struct Sched {
   }
 
   // the model's cycles to run nodes in order (in-order issue)
-  u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es) {
+  u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es, const Vec<Edge>& bk) {
     Vec<u32> ready;
+    Vec<u8> done;
     ready.resize(order.n);
     ready.fill(0);
+    done.resize(order.n);
+    done.fill(0);
     u32 unitFree[16] = {}, t = 0, slots = 0, issueFree = 0, end = 0;
     for (u32 k : order) {
       Node& n = nodes[s + k];
@@ -347,6 +384,10 @@ struct Sched {
       for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
         if (t + es[x].lat > ready[es[x].to])
           ready[es[x].to] = t + es[x].lat;
+      done[k] = 1;
+      for (const Edge& b : bk)
+        if (b.from == k && !done[b.to] && t + b.lat > ready[b.to])
+          ready[b.to] = t + b.lat;
     }
     return end;
   }
@@ -366,6 +407,12 @@ struct Sched {
       npred[x.to - s]++;
       es.push(Edge{x.from - s, x.to - s, x.lat});
     }
+    Vec<Edge> bk;
+    Vec<u8> done;
+    for (Edge& x : brks)
+      bk.push(Edge{x.from - s, x.to - s, x.lat});
+    done.resize(n);
+    done.fill(0);
     for (u32 k = 0; k < n; k++)
       succ0[k + 1] += succ0[k];
     // the critical path from each node to the end
@@ -381,7 +428,7 @@ struct Sched {
     order.clear();
     for (u32 k = 0; k < n; k++)
       order.push(k);
-    before = simulate(order, s, succ0, es);
+    before = simulate(order, s, succ0, es, bk);
     order.clear();
     ready.resize(n);
     ready.fill(0);
@@ -425,6 +472,10 @@ struct Sched {
       slots++;
       if (x.iss > 1)
         issueFree = t + x.iss;
+      done[k] = 1;
+      for (const Edge& b : bk)
+        if (b.from == k && !done[b.to] && t + b.lat > ready[b.to])
+          ready[b.to] = t + b.lat;
       for (u32 q = succ0[k]; q < succ0[k + 1]; q++) {
         u32 to = es[q].to;
         if (t + es[q].lat > ready[to])
@@ -433,7 +484,7 @@ struct Sched {
           cand.push(to);
       }
     }
-    after = simulate(order, s, succ0, es);
+    after = simulate(order, s, succ0, es, bk);
     if (after >= before) {
       after = before;
       for (u32 k = 0; k < n; k++)
@@ -467,7 +518,7 @@ struct Sched {
     useHead.resize(nres);
     deadHead.resize(nres);
     lastDef.resize(nres);
-    Vec<u32> order, seq;
+    Vec<u32> order, seq, at;
     Vec<MInst> out;
     u32 region = 0;
     for (u32 b = 0; b < f.blocks.n; b++) {
@@ -489,6 +540,15 @@ struct Sched {
           listSchedule(s, e, order, before, after);
           for (u32 k : order)
             seq.push(s + k);
+          // an access now before its base's add takes the constant
+          at.resize(order.n);
+          for (u32 k = 0; k < order.n; k++)
+            at[order[k]] = k;
+          for (u32 k = 0; k < order.n; k++) {
+            Node& x = nodes[s + k];
+            if (x.brk != NONE && at[k] < at[x.brk - s])
+              in[x.pos].imm += nodes[x.brk].incK;
+          }
         } else {
           seq.push(s);
           before = after = nodes[s].lat;

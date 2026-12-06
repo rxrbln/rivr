@@ -364,8 +364,9 @@ struct Target : TargetCost {
   u32 elfFlags = 0;
   u64 pageSize = 4096;
   bool bigEndian = false;
-  bool is64 = true;     // ELF class and pointer size
-  bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
+  bool slowSextLoad = false;  // CpuModel::slowSextLoad
+  bool is64 = true;           // ELF class and pointer size
+  bool word16 = false;        // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
                                                    : 32; }
   // DWARF call frame description: stack pointer and return address columns,
@@ -445,6 +446,10 @@ struct Target : TargetCost {
   // the instructions needed between a and b that the hardware does not
   // interlock (MIPS), a or b null for any instruction
   virtual u32 hazard(const MInst* a, const MInst* b) { return 0; }
+  // m adds the constant k to register r in place (r = r + k)
+  virtual bool addImm(const MInst& m, u32& r, i64& k) { return false; }
+  // memory access m (its displacement m.imm) also encodes displacement d
+  virtual bool dispFits(const MInst& m, i64 d) { return false; }
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
   // m writes its defs as it reads its uses (an i860 pipelined operation

@@ -26,6 +26,8 @@ struct CpuModel {
   u8 loopAlign, loopPad;
   // vector accesses peeled to this alignment where unaligned forms are slow
   u8 vecAlign;
+  // sign-extending loads are microcoded: a load and an extension instead
+  bool slowSextLoad;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds

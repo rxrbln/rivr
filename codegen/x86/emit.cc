@@ -401,6 +401,19 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 // EFLAGS as the scheduler's implicit resource; AVX-512 masks, transfers,
 // state changes (vzeroupper, emms, the x87 control word) are barriers
+// lea, add or sub of a constant at the full width (x86-64's 32-bit forms
+// zero-extend)
+bool X86::addImm(const MInst& m, u32& r, i64& k) {
+  bool lea = m.op == LEA && !m.index && !(m.flags & (MF_FRAME | MF_INARG | MF_DATA | MF_PCREL)) && !m.sym;
+  if ((!lea && m.op != ADDI && m.op != SUBI) || m.r[0] != m.r[1] || (m.aux && !m32))
+    return false;
+  r = m.r[0];
+  k = m.op == SUBI ? -m.imm : m.imm;
+  return true;
+}
+
+bool X86::dispFits(const MInst& m, i64 d) { return !(m.flags & (MF_FRAME | MF_INARG | MF_DATA | MF_PCREL)) && !m.sym && fits32(d); }
+
 void X86::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FLAGS = RES0;
   bool w32 = m32 || m.aux;
