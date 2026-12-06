@@ -3,6 +3,7 @@
 # that machine's target, the C side and the runs happen there (on CPU
 # $PIN when set, taskset), C by $CC (default gcc) and tcc where installed;
 # RIVR_ONLY=1 times rivr's builds only (the C rows of an earlier run stand)
+# REMOTE_LOCK=FILE (on that machine) runs the benchmarks under flock
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 RIVR=${RIVR:-build/rivr}
@@ -41,7 +42,7 @@ done
 cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
-tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
+tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOTE_LOCK && flock 9 &&} d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
 	CC=$CC RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
 	CC=$CC RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
 	CC=$CC CXX=$CXX RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

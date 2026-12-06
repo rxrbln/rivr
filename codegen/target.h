@@ -189,6 +189,7 @@ struct MFunc {
   Vec<MSlot> slots;
   u32 outArgs = 0;
   bool hasCalls = false;
+  RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   bool size = false;              // -Os: no alignment padding
   u8 level = 0;                   // -O level
   u8 loopAlign = 0, loopPad = 0;  // the CPU model's loop head alignment, 0: the target's
@@ -341,7 +342,8 @@ enum OpClass : u8 {
   OC_VALU,
   OC_VMUL,
   OC_VFP,
-  OC_MULI,  // a product by an immediate (PowerPC mulli); without a cost OC_MUL's
+  OC_MULI,     // a product by an immediate (PowerPC mulli); without a cost OC_MUL's
+  OC_LOADEXT,  // a load that extends its narrow value (UltraSPARC III); without a cost OC_LOAD's
   OC_COUNT
 };
 // implicit resources of Target::schedInfo (condition codes) are RES0 + k
@@ -368,8 +370,8 @@ struct Target : TargetCost {
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
   bool spreadRegs = false;    // a scheduled in-order model: the allocator picks the least recently used register
-  bool is64 = true;           // ELF class and pointer size
-  bool word16 = false;        // words and pointers of 16 bits (AVR), in an ELF32
+  bool is64 = true;     // ELF class and pointer size
+  bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
                                                    : 32; }
   // DWARF call frame description: stack pointer and return address columns,
@@ -461,6 +463,9 @@ struct Target : TargetCost {
   // reads a source naming its destination as the value it writes): no def
   // shares a register with a use
   virtual bool earlyDef(const MInst& m) { return false; }
+  // m branches and writes a register (i860's bla): a spill store after it
+  // would run on the fall-through alone, so its defs keep their registers
+  virtual bool branchDef(const MInst& m) { return false; }
   virtual MInst spillLoad(u32 reg, u32 slot) = 0;
   virtual MInst spillStore(u32 reg, u32 slot) = 0;
   // a register copy d = s cheaper than a reload, for a slot s still holds

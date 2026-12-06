@@ -33,9 +33,10 @@ struct CpuModel {
   // instructions' worth of a word from vector lanes (VecUnit::xfer), 0: the unit's
   u8 vecXfer;
   // the cost of class c; classes the model's CPU lacks take the ALU's
-  // (immediate products the multiply's)
-  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI ? of(OC_MUL)
-                                                                             : cost[OC_ALU]; }
+  // (immediate products the multiply's, extending loads the load's)
+  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)
+                                                            : c == OC_LOADEXT ? of(OC_LOAD)
+                                                                              : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds (of
   // class step) against the multiply of class c
   u8 mulDigits(u8 c = OC_MUL, u8 step = OC_ALU) const;

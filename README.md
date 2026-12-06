@@ -779,8 +779,23 @@ Working end to end on all targets:
   operand.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
-  product of an induction variable stepped by one and a loop invariant
-  becomes an induction variable of its own, stepped by the invariant.
+  product of a loop invariant v and an induction variable p (stepped by a
+  constant or an invariant s) or p + c (c a constant) becomes q + c * v of
+  one induction variable q per (p, v), q stepped by s * v (as SCEV's
+  `{c, +, s} * v`), c * v and s * v computed before the loop. The copies
+  of a runtime-unrolled loop (p stepped by 4, the copies at p + 1 to p +
+  3) share one q: CoreMark's `matrix_mul_matrix` (`B[k * N + j]`) kept
+  a 64-bit multiply per element in the unrolled loop (19.7 cycles per
+  element on the R12000 against gcc's 10.5), which the address induction
+  variables now turn into pointers. CoreMark's executed instructions
+  (qemu): MIPS64 -2.5%, RISC-V -1.8%, i386 -1.5%, 64-bit PowerPC -1.3%,
+  PowerPC -1.2%, x86-64 +0.1% and AArch64 +0.1% (four pointers and their
+  starts where `imul` or `madd` took one instruction; no multiply in the
+  address chains); image -0.1 to -0.5%. On the SGI O2 (R12000, `-O2
+  --no-feature vec`) CoreMark 1525-1538 to 1637-1646 iterations/s
+  (+7%), gcc 16 `-O2` (`-march=vr5000`) 1548. `.text` of the kernel suites
+  -0.01% (SPARC64) to -0.5% (i386, hppa; hppa64 -1.3%), IA-64 +0.04%,
+  SPARC +0.02%.
 - Reassociation by rank (`-O1`, after strength reduction; Briggs and
   Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's
   Reassociate): a tree of one associative and commutative integer
@@ -3744,7 +3759,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   (`-shared`) addresses come from the PC, which the i860 reads only through
   `call`: `call .+8`, `orh` of the adjusted high half of S - r1 in its
   delay slot, `adds` of the low half, `addu r1` (the port's `@pc@ha`/`@pc@l`,
-  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls), globals are
+  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls, the
+  shrink-wrapped frame covers their blocks: `Target::writesRA`), globals are
   accessed through such an address. `ld.x`, `fld` and `fst`
   take base + index registers (`FT_INDEXED` through the shared address
   modes; `st.x` has no register form); the index is unscaled, so scaled
@@ -3791,7 +3807,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   LCC, which it sets from the count before the add (`count >= 1`, signed);
   the entry sets the count and primes LCC by a `bla` to its own fall
   address, placed after the phi copies of the block, which may fill its
-  slot. `bla` always runs its slot: from before, the fall-through, or the
+  slot. The count stays in a register (`Target::branchDef`: a spill
+  store after `bla` would run on the exit alone). `bla` always runs its slot: from before, the fall-through, or the
   target's first instruction where harmless on the exit, which lets a
   latch of phi copies and a jump be passed. Beyond 16 bits, `bla` branches
   to a `br` that the way into it jumps over. A fault in the slot resumes
@@ -4001,7 +4018,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   costs right after its definition (AGI), whether a branch's condition
   code writer stays before it, and per operation class (ALU, shift,
   multiply and divide of words and of 64 bits, load, FP/vector load,
-  store, branch, FP add, multiply, divide, vector ALU, multiply, float) the
+  store, branch, FP add, multiply, divide, vector ALU, multiply, float,
+  multiply by an immediate, a load that extends its narrow value) the
   latency, the cycles its unit stays busy, the cycles it holds the issue
   stage and the units it can issue to. A documented range takes its upper
   end. Without `--cpu` every target compiles as before (all test programs
@@ -4025,6 +4043,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
+  | `ultrasparc3` | sparc, sparc64 | sparc64: vis2 (sparc: V8, no VIS) | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
@@ -4061,7 +4080,19 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   loads, stores, VFP and NEON on one issue unit (GCC's exclusion set),
   `vadd` 4, `vmul.f64` 6 every 2 cycles (`.f32` 5), `vdiv.f64` 25 issuing
   20 cycles (`.f32` 15 and 10), NEON integer 3-4 (model 4), multiply 7,
-  float 5-6 (model 6), Q forms 2 issue cycles. `--cpu +EXT` adds to the implied
+  float 5-6 (model 6), Q forms 2 issue cycles; `ultrasparc3` groups of
+  four from two symmetric ALUs (ALU and shifts 1), the MS pipe (loads,
+  stores, the multiplier and divider), a branch pipe and the FP add and
+  multiply pipes; `lduw`, `ldx` and FP loads 2, the other integer loads
+  (signed, bytes, halves) 3 (`OC_LOADEXT`), `mulx`/`umul`/`smul` 7 with
+  single-issue groups over the 4 cycles after it (issue held 5 cycles),
+  `udiv`/`sdiv` 40 and `udivx`/`sdivx` 72 the same way, FP add and
+  multiply 4, `fdivd` 20 over 18 cycles (`fsqrtd` 29, not a class of its
+  own), VIS FGA 3 and FGM 4; its `movcc` (2 cycles in MS and the branch
+  pipe), the store data bypass (a store issues with the producer of its
+  data) and the compare issuing with its branch are not modeled. A
+  multiply that holds the issue stage costs `mulDigits` those cycles (four
+  digits on the UltraSPARC III). `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -4172,13 +4203,19 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `div` and `idiv` for divisors that are not powers of two (`mul` 42
   against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
-  access, address operands, implicit resources); x86, PowerPC, MIPS and
+  access, address operands, implicit resources); x86, PowerPC, MIPS, SPARC and
   32-bit ARM have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
   i386's `movzx`/`movsx` of a register without a byte form, which encode
   as `and` or shifts), PowerPC CR0 (compares, `andi.`, `setcr`, `isel`,
   `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`), ARM's flags
   (compares, `vcmp` with its `vmrs`; conditional moves, `setcc` and
-  branches read them) and `umull`'s scratch low word (`r12`, or `lr`).
+  branches read them) and `umull`'s scratch low word (`r12`, or `lr`),
+  SPARC's icc/xcc/fcc0 (`cmp`, `fcmp`; `movcc`, `fmovcc`, V8 `setcc`),
+  GSR (`alignaddr`, `bmask`; `faligndata`, `bshuffle`) and `%y`
+  (`umul`/`smul`). SPARC instructions that read or write `%pc` or `%y`
+  issue alone in their group and are barriers: V9 addresses by `rd %pc`
+  and V8 pic ones by `call .+8`, `mulhu` (`rd %y`), V8 `udiv`/`sdiv`
+  (`wr %y`), as are `save`/`restore`, `flushw` and `ta`.
   VFP moves, negations and conversions are FP adds, between the register
   files too (the TRM: 1-4 cycles). Anything a backend
   does not classify, calls, transfers, system calls, AVX-512 mask
@@ -4365,7 +4402,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   404), with NEON UTF-8 valid-m 83 → 98 MB/s (`vecXfer` 11).
 - Tests: `make test` runs the programs once more for one mainstream model
   per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`, arm `armv7`
-  under qemu's `cortex-a9`), `make
+  under qemu's `cortex-a9`, sparc and sparc64 `ultrasparc3`, sparc64
+  under qemu's `Sun-UltraSparc-IIIi`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
   bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
@@ -4374,7 +4412,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (a load's delay filled on the R4000, a multiplication started first on
   the 603 and Atom, independent work between the R4000's `mult` and
   `mflo` and in a hazard's place, a multiply between the Cortex-A9's load
-  and its use in a register the multiply does not write).
+  and its use in a register the multiply does not write, a shift between
+  the UltraSPARC III's sign-extending load and its use, in a leaf
+  function's registers).
+- SPARC leaf functions (no calls) run in their caller's window: the
+  least recently used choice of the in-order models takes the outs and
+  locals there only once one of them is in use (`MFunc::window`, one
+  `save` pays for all), so a model keeps a leaf a leaf.
 - Limitations: one cost per class (square roots as divisions, x87 stores
   as stores, the 603's SRU adds not modeled); an operation with a memory
   operand costs a load plus its class; whether Atom's divisions let other
@@ -4866,7 +4910,9 @@ installed), and runs both there, on CPU `PIN` when set (`taskset`); `SUITES`
 limits the kernel suites; each host builds in its own `build/bench/remote/HOST`, so
 benches on several machines run at once. `RIVR_ONLY=1` (also for `make bench` here) times
 only rivr's builds of the kernels and Dhrystone, for comparing compiler
-changes when the C rows of an earlier run on the same machine stand. On a Cortex-A720 (2.6 GHz,
+changes when the C rows of an earlier run on the same machine stand. `REMOTE_LOCK=FILE` (a file on that
+machine) runs the benchmarks there under `flock`, between other users of
+a single-core machine. On a Cortex-A720 (2.6 GHz,
 pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |

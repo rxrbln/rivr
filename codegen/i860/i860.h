@@ -200,6 +200,9 @@ struct I860 : Target {
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= PFADD && m.op <= PFMUL; }
+  bool branchDef(const MInst& m) override { return m.op == BLA; }
+  // pic addresses come from call .+8 (r1)
+  bool writesRA(const MInst& m) override { return pic && (m.op == P_LA || m.op == P_LAF || m.op == P_LAB); }
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override { return mR(ADDU, d, base, index); }
   bool remat(const MInst& m) override { return (m.op == LI || m.op == P_LA || m.op == P_LAF || m.op == P_HA) && m.nd == 1 && !m.nu; }
   void finalize(MFunc& f) override;

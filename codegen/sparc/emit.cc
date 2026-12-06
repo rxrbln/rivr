@@ -272,6 +272,112 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   }
 }
 
+// icc/xcc/fcc0, GSR and %y as the scheduler's implicit resources; what
+// reads or writes %pc or %y issues alone, a barrier (V8 pic addresses: a call)
+void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 CCR = RES0, GSRR = RES0 + 1, Y = RES0 + 2;
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = st ? 0 : 1;
+    s.bytes = bytes;
+    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+  };
+  switch (m.op) {
+  case ADD:
+  case SUB:
+  case AND:
+  case OR:
+  case XOR:
+  case ANDN:
+  case ORN:
+  case XNOR:
+  case MOVI:
+  case SETHI:
+  case P_MV:
+  case LZCNT: s.cls = OC_ALU; break;
+  case P_LA:
+  case P_LAF:
+  case P_LAB:
+    if (!v9 && !pic)
+      s.cls = OC_ALU;
+    break;
+  case SLL:
+  case SRL:
+  case SRA:
+  case SLLX:
+  case SRLX:
+  case SRAX: s.cls = OC_SHIFT; break;
+  case UMUL:
+  case SMUL:
+    s.cls = OC_MUL;
+    s.defs.push(Y);
+    break;
+  case MULX:
+  case UMULXHI: s.cls = OC_MUL64; break;
+  case UDIVX:
+  case SDIVX: s.cls = OC_DIV64; break;
+  case CMP:
+  case FCMP:
+    s.cls = m.op == CMP ? OC_ALU : OC_FADD;
+    s.defs.push(CCR);
+    break;
+  case ADDX:
+  case SUBX:
+  case SETCC:
+  case MOVCC:
+  case FMOVCC:
+    s.cls = m.op == FMOVCC ? OC_FADD : OC_ALU;
+    s.uses.push(CCR);
+    break;
+  case LDUB:
+  case LDSB: mem(OC_LOADEXT, false, 1); break;
+  case LDUH:
+  case LDSH: mem(OC_LOADEXT, false, 2); break;
+  case LDSW: mem(OC_LOADEXT, false, 4); break;
+  case LDUW: mem(OC_LOAD, false, 4); break;
+  case LDX: mem(OC_LOAD, false, 8); break;
+  case LDF: mem(OC_FLOAD, false, 4); break;
+  case LDDF: mem(OC_FLOAD, false, 8); break;
+  case STB: mem(OC_STORE, true, 1); break;
+  case STH: mem(OC_STORE, true, 2); break;
+  case STW:
+  case STF: mem(OC_STORE, true, 4); break;
+  case STX:
+  case STDF: mem(OC_STORE, true, 8); break;
+  case FADD:
+  case FSUB:
+  case FNEG:
+  case FABS:
+  case FITO:
+  case FXTO:
+  case FTOI:
+  case FTOX:
+  case FSTOD:
+  case FDTOS:
+  case P_FMV:
+  case FMOVRZ: s.cls = OC_FADD; break;
+  case FMUL: s.cls = OC_FMUL; break;
+  case FDIV:
+  case FSQRT: s.cls = OC_FDIV; break;
+  case ALIGNADDR:
+  case BMASK:
+    s.cls = OC_ALU;
+    s.defs.push(GSRR);
+    break;
+  case FALIGNDATA:
+  case BSHUFFLE:
+    s.cls = OC_VALU;
+    s.uses.push(GSRR);
+    break;
+  default:
+    if (m.op >= FPADD16 && m.op <= MOVSTOUW)
+      s.cls = OC_VALU;
+    break;
+  }
+}
+
 MInst SPARC::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LDDF : v9 ? LDX
                                                 : LDUW,

@@ -1946,23 +1946,41 @@ struct Opt {
 
   // --- operator strength reduction ---
 
-  // A product p * v of an induction variable p (a phi of a loop header
-  // whose operands from the loop are p or p + 1) and a loop invariant v
-  // becomes an induction variable of its own: init * v on entry, plus v per
-  // step (Allen, Cocke and Kennedy 1981; on SSA, Cooper, Simpson and Vick
-  // 2001). Word arithmetic wraps alike, so the values are the same. Runs
-  // after the loop passes, which analyze the products.
+  // A product t * v of a loop invariant v and t = p or p + c, p an
+  // induction variable (a phi of a loop header whose operands from the loop
+  // are p or p + s, s a constant or an invariant) and c a constant, becomes
+  // q + c * v of one new induction variable q per (p, v): init * v on entry,
+  // plus s * v per step (Allen, Cocke and Kennedy 1981; on SSA, Cooper,
+  // Simpson and Vick 2001; t as p + c as SCEV's {c, +, s} * v). Unrolled
+  // copies' (p + c) * v share q. Word arithmetic wraps alike, so the values
+  // are the same. Runs after the loop passes, which analyze the products.
+  struct SrUse {
+    Inst* u;
+    Inst* v;
+    i64 c;
+  };
+  // v * s (an invariant, or the constant c) in D before its terminator
+  Inst* mulAt(Block* D, Inst* v, Inst* s, i64 c) {
+    if (!s && c == 1)
+      return v;
+    Inst* t = D->insts.back();
+    Inst* m = insertAt(D, D->insts.n - 1, Op::Mul, IT_W, t->loc);
+    addArg(m, v);
+    addArg(m, s ? s : constBefore(m, canonW(c, M.wordBits), IT_W));
+    return m;
+  }
   void strengthReduce() {
     dominators();
     Vec<u8> body;
     Vec<Block*> work, latches;
+    Vec<SrUse> cand;
     for (u32 hi = 0; hi < rpo.n; hi++) {
       Block* H = rpo[hi];
       latches.clear();
       for (Block* p : H->preds)
         if (order[p->id] >= 0 && dominates(H, p))
           latches.push(p);
-      if (!latches.n)
+      if (!latches.n || idom[H->id] < 0)
         continue;
       body.resize(f->blocks.n);
       body.fill(0);
@@ -1982,40 +2000,58 @@ struct Opt {
             work.push(p);
           }
       }
+      // invariants available on entry: dominating every edge into H (then
+      // also H's immediate dominator D, where the new invariants go)
+      Block* D = f->blocks[(u32)idom[H->id]];
+      auto entry = [&](Inst* v) {
+        if (body[v->bb->id])
+          return false;
+        for (Block* q : H->preds)
+          if (!body[q->id] && !dominates(v->bb, q))
+            return false;
+        return true;
+      };
       for (u32 pi = 0; pi < H->insts.n; pi++) {
         Inst* p = H->insts[pi];
         if (p->op != Op::Phi)
           break;
         if (p->dead || p->ty != IT_W || p->args.n != H->preds.n)
           continue;
-        // operands from the loop: p, or p + 1
-        bool iv = false, ok = true;
+        // operands from the loop: p, or p + s of one step s
+        Inst* s = nullptr;
+        bool ok = true;
         for (u32 k = 0; k < p->args.n && ok; k++) {
-          if (!body[H->preds[k]->id])
-            continue;
           Inst* a = p->args[k];
-          if (a == p)
+          if (!body[H->preds[k]->id] || a == p)
             continue;
-          if (a->op == Op::Add && a->args[0] == p && isK(a->args[1], 1))
-            iv = true;
-          else
-            ok = false;
+          Inst* t = nullptr;
+          if (a->op == Op::Add && (a->args[0] == p || a->args[1] == p))
+            t = a->args[a->args[0] == p];
+          ok = t && (isC(t) ? !isFloatTy(t->ty) && (!s || (isC(s) && s->imm == t->imm)) : (!s || s == t) && entry(t));
+          s = ok ? t : s;
         }
-        if (!iv || !ok)
+        if (!s || !ok)
           continue;
-        for (u32 ui = 0; ui < p->users.n; ui++) {
-          Inst* u = p->users[ui];
-          if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id])
-            continue;
-          Inst* v = u->args[0] == p ? u->args[1] : u->args[0];
-          if (v == p || isC(v) || body[v->bb->id])
-            continue;
-          bool avail = true;
-          for (Block* q : H->preds)
-            if (!body[q->id])
-              avail &= dominates(v->bb, q);
-          if (!avail)
-            continue;
+        // the products of p and of p + c by invariants, by v
+        cand.clear();
+        auto collect = [&](Inst* t, i64 c) {
+          for (Inst* u : t->users) {
+            if (u->dead || u->op != Op::Mul || u->ty != IT_W || !body[u->bb->id])
+              continue;
+            Inst* v = u->args[0] == t ? u->args[1] : u->args[0];
+            if (v != t && !isC(v) && entry(v))
+              cand.push(SrUse{u, v, c});
+          }
+        };
+        collect(p, 0);
+        for (Inst* t : p->users)
+          if (!t->dead && t->op == Op::Add && t->args[0] == p && isC(t->args[1]) && !isFloatTy(t->args[1]->ty) &&
+              body[t->bb->id])
+            collect(t, t->args[1]->imm);
+        msort(cand, [](const SrUse& a, const SrUse& b) { return a.v->id < b.v->id; });
+        for (u32 j = 0; j < cand.n;) {
+          Inst* v = cand[j].v;
+          Inst* sv = isC(s) ? mulAt(D, v, nullptr, s->imm) : mulAt(D, v, s, 0);
           Inst* q = insertAt(H, 0, Op::Phi, IT_W, p->loc);
           pi++;
           for (u32 k = 0; k < H->preds.n; k++) {
@@ -2023,20 +2059,30 @@ struct Opt {
             Inst* a = p->args[k];
             Inst* val;
             if (!body[e->id]) {
-              val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, u->loc);
+              val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, cand[j].u->loc);
               addArg(val, a);
               addArg(val, v);
             } else if (a == p) {
               val = q;
             } else {
-              val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, u->loc);
+              val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc);
               addArg(val, q);
-              addArg(val, v);
+              addArg(val, sv);
             }
             addArg(q, val);
           }
-          replace(u, q);
-          ui = (u32)-1;  // p's users changed
+          for (; j < cand.n && cand[j].v == v; j++) {
+            Inst* u = cand[j].u;
+            if (!cand[j].c) {
+              replace(u, q);
+              continue;
+            }
+            Inst* cv = mulAt(D, v, nullptr, cand[j].c);
+            Inst* x = insertAt(u->bb, indexOf(u->bb, u), Op::Add, IT_W, u->loc);
+            addArg(x, q);
+            addArg(x, cv);
+            replace(u, x);
+          }
         }
       }
     }
