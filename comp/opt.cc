@@ -5442,37 +5442,26 @@ struct Opt {
     bool sign = c->op == Op::LtS;
     return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
   }
-  // P is entered only where a < b holds (compare c's kind): a branch on
-  // a < b, not b <= a (unsigned 0 < b: b != 0), whose edge dominates P,
-  // the edge into the only predecessor's successor on P's dominator path
-  // (with to: P's own branch into to first)
+  // P is entered only where a < b holds (compare c's kind): the facts at
+  // its entry (factsAt; with to, first P's own branch into to) hold a < b,
+  // not b <= a, or decide it by ranges (unsigned 0 < b: b != 0)
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr) {
     // or constants that hold it
     if (isC(a) && isC(b) && !c->imm) {
       u32 sh = 64 - M.wordBits;
       return c->op == Op::LtS ? a->imm < b->imm : (u64)a->imm << sh < (u64)b->imm << sh;
     }
+    Vec<Fact> fs;
+    Inst* t = to ? P->term() : nullptr;
+    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1])
+      fs.push(Fact{t->args[0], t->tgt[0] == to});
+    factsAt(P, fs);
     Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-    bool zero = c->op == Op::LtU && isC(a) && !a->imm;
-    auto holds = [&](Inst* gt, Block* s) {
-      Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
-      if (!g || g->imm != c->imm)
-        return false;
-      bool t = gt->tgt[0] == s;
-      return (t && g->op == c->op && g->args[0] == a && g->args[1] == b) || (!t && g->op == le && g->args[0] == b && g->args[1] == a) ||
-             (zero && g->op == (t ? Op::Ne : Op::Eq) && ((g->args[0] == b && isC(g->args[1]) && !g->args[1]->imm) || (g->args[1] == b && isC(g->args[0]) && !g->args[0]->imm)));
-    };
-    if (to && holds(P->term(), to))
-      return true;
-    u32 steps = 0;
-    for (i32 x = (i32)P->id; x > 0 && x < (i32)idom.n && x < (i32)f->blocks.n && steps++ < f->blocks.n; x = idom[x]) {
-      Block* B = f->blocks[(u32)x];
-      if (B->preds.n == 1 && holds(B->preds[0]->term(), B))
+    for (const Fact& F : fs)
+      if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
         return true;
-      if (idom[x] < 0 || idom[x] == x)
-        break;
-    }
-    return false;
+    i64 out;
+    return decides(fs, c->op, a, b, (u32)c->imm, out) && out;
   }
   // a memory access at p (plus constants or an invariant) in a block that
   // runs on every iteration (dominating the latches): p stays in one object
