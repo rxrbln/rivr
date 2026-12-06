@@ -389,7 +389,7 @@ void Emitter::run() {
 }
 
 void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
-  char b[16];
+  char b[REG_NAME_SIZE];
   fprintf(out, "%s:\t# frame %lld\n", S(f.name), (long long)f.frameSize);
   for (u32 bi = 0; bi < f.blocks.n; bi++) {
     fprintf(out, ".Lb%u:\n", bi);

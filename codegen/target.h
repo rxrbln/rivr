@@ -362,6 +362,9 @@ struct SchedInfo {
   Vec<u32> uses, defs;
 };
 
+// the size of the buffer Target::regName may write a name into
+constexpr u32 REG_NAME_SIZE = 16;
+
 struct Target : TargetCost {
   const char* name = "";
   u16 elfMachine = 0;
@@ -506,6 +509,7 @@ struct Target : TargetCost {
   // an address word in data of address S (AVR: functions as word addresses)
   virtual u64 addrWord(u64 S, u8 skind) { return S; }
   virtual const char* opName(u16 op) = 0;
+  // r's name, written into buf of REG_NAME_SIZE bytes where it is not constant
   virtual const char* regName(u32 r, char* buf) = 0;
   virtual u8 symKind(u16 op) = 0;
   virtual u32 dwarfReg(u32 r) = 0;
