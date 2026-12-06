@@ -1,7 +1,8 @@
 // exit: 0
 // VIS (sparc64): 16 and 32-bit adds, subtractions, negations, logic on
 // any lanes, compares as lane masks (selects of ==, !=, <, >=, unsigned <),
-// splats of a variable, a sum of 32-bit lanes; arrays at every offset
+// splats of a variable, a sum of 32-bit lanes, VIS 3 lane shifts (ext
+// mode; rotates as shifts and or); arrays at every offset
 // modulo 8 bytes (realigned loads, peeled stores) and tails; results
 // against scalar code (calls)
 // ir-target: sparc64
@@ -59,6 +60,21 @@ fn minu16(*u16 c, *u16 a, *u16 b, isize n) {
 fn addk32(*u32 c, *u32 a, u32 k, isize n) {
     for (isize i = 0; i < n; i += 1)
         c[i] = a[i] + k;
+}
+
+fn sh16(*u16 c, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] >> 5) ^ (a[i] << 3);
+}
+
+fn sra16(*i16 c, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] >> 2) - a[i];
+}
+
+fn rot32(*u32 c, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] >>> 7) ^ (a[i] as i32 >> 9) as u32;
 }
 
 fn u32 sum32(*u32 a, isize n) {
@@ -160,6 +176,24 @@ fn isize main() {
             for (isize i = 0; i < n; i += 1)
                 if (wc[o + i] != g32(wa[q + i]) + wb[n] + 1)
                     bad += 1;
+            sh16(&hc[o], &ha[p], n);
+            for (isize i = 0; i < n; i += 1) {
+                u16 x = g16(ha[p + i]);
+                if (hc[o + i] != (x >> 5) ^ (x << 3))
+                    bad += 1;
+            }
+            sra16(&hc[o] as *i16, &ha[q] as *i16, n);
+            for (isize i = 0; i < n; i += 1) {
+                i16 x = g16(ha[q + i]) as i16;
+                if (hc[o + i] as i16 != (x >> 2) - x)
+                    bad += 1;
+            }
+            rot32(&wc[o], &wa[p], n);
+            for (isize i = 0; i < n; i += 1) {
+                u32 x = g32(wa[p + i]);
+                if (wc[o + i] != (x >>> 7) ^ (x as i32 >> 9) as u32)
+                    bad += 1;
+            }
             u32 s = 9;
             for (isize i = 0; i < n; i += 1)
                 s += g32(wa[p + i]);

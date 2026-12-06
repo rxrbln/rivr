@@ -499,8 +499,7 @@ struct Sel : ISel {
   // the 64-bit integer x as a float in a new FPR
   u32 xToF(u32 x, bool single) {
     u32 t = newV(RC_FP), d = newV(RC_FP);
-    toSlot(STX, x);
-    fromSlot(LDDF, t);
+    toFpr(t, x);
     put(mI(FXTO, d, t, single));
     return d;
   }
@@ -508,9 +507,22 @@ struct Sel : ISel {
   u32 fToX(u32 a, bool single) {
     u32 t = newV(RC_FP), d = newV();
     put(mI(FTOX, t, a, single));
-    toSlot(STDF, t);
-    fromSlot(LDX, d);
+    if (T.vis3)
+      put(mI(MOVDTOX, d, t, 0));
+    else {
+      toSlot(STDF, t);
+      fromSlot(LDX, d);
+    }
     return d;
+  }
+  // the doubleword x into the double t (VIS 3 movxtod, else through memory)
+  void toFpr(u32 t, u32 x) {
+    if (T.vis3) {
+      put(mI(MOVXTOD, t, x, 0));
+      return;
+    }
+    toSlot(STX, x);
+    fromSlot(LDDF, t);
   }
 
   void fop(Inst* i) {
@@ -821,8 +833,7 @@ struct Sel : ISel {
       put(mR(OR, o, z, t));
       z = o;
     }
-    toSlot(STX, z);
-    fromSlot(LDDF, v(i));
+    toFpr(v(i), z);
   }
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -840,6 +851,21 @@ struct Sel : ISel {
       else if (!andNot(i))
         put(mI(FNOT1, v(i), reg(a), 0));
       return;
+    // VIS 3: the counts (constants) in every lane
+    case ::Op::Shl:
+    case ::Op::ShrL:
+    case ::Op::ShrA: {
+      u32 w = 8 * laneBytes(i->ty), k = newV(RC_FP);
+      if (!isC(b) || w == 8)
+        fatal("internal: no VIS shift of this vector");
+      u64 c = (u64)b->imm & (w - 1);
+      for (u32 s = w; s < 64; s *= 2)
+        c |= c << s;
+      poolLoad(k, c, false);
+      u32 ra = reg(a);
+      put(mR(FSLL16 + (w == 32 ? 3 : 0) + ((u32)i->op - (u32)::Op::Shl), v(i), ra, k));
+      return;
+    }
     case ::Op::And:
       if (andNot(a) || andNot(b)) {
         Inst *nx = andNot(a) ? a : b, *y = nx == a ? b : a;
@@ -950,7 +976,10 @@ struct Sel : ISel {
       break;
     case ::Op::Mul: alu(v9 ? MULX : SMUL, v(i), a, b, true); break;
     case ::Op::MulHU:
-      if (v9) {
+      if (T.vis3) {
+        u32 ra = reg(a), rb = reg(b);
+        put(mR(UMULXHI, v(i), ra, rb));
+      } else if (v9) {
         u32 ra = reg(a), rb = reg(b);
         mulhu64(v(i), ra, rb);
       } else {
@@ -975,6 +1004,34 @@ struct Sel : ISel {
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i, a, b); break;
     case ::Op::Neg: put(mR(SUB, v(i), G0, reg(a))); break;
+    // VIS 3 (FT_CLZ): lzcnt of the zero-extended value, less the bits above it
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (n == 64) {
+        put(mI(LZCNT, v(i), x, 0));
+        break;
+      }
+      u32 z = newV(), c = newV();
+      if (n == 8)
+        put(mI(AND, z, x, 255));
+      else if (n == 32)
+        put(mI(SRL, z, x, 0));
+      else {
+        u32 t = newV();
+        put(mI(SLLX, t, x, 64 - n));
+        put(mI(SRLX, z, t, 64 - n));
+      }
+      put(mI(LZCNT, c, z, 0));
+      put(mI(ADD, v(i), c, (i64)n - 64));
+      break;
+    }
+    // VIS 3 (FT_FMOVE): moves between the register files
+    case ::Op::Bitcast: {
+      bool single = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32;
+      u16 op = isFloatTy(i->ty) ? (single ? MOVWTOS : MOVXTOD) : (single ? MOVSTOUW : MOVDTOX);
+      put(mI(op, v(i), reg(a), 0));
+      break;
+    }
     case ::Op::Not: put(mR(XNOR, v(i), reg(a), G0)); break;
     case ::Op::Eq:
     case ::Op::Ne:

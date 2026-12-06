@@ -1695,12 +1695,12 @@ Working end to end on all targets:
     stay scalar. Compares (`fcmpeq`, `fcmpne`, `fcmpgt` for signed
     less-than with swapped operands, `fcmple` for its not; 16 and 32-bit)
     give their lanes' bits in an integer register (bit L - 1 the first
-    lane); a mask is the double of those bits in a 16 (or 4) entry table
-    of read-only data, once per module. `ldd`/`std` need 8-byte
-    alignment: stores are peeled to it, loads of other arrays realigned
-    (the vectorizer's realignment, as AltiVec's) by `alignaddr` of the address (GSR.align,
-    set again before each `faligndata`, as streams differ) and
-    `faligndata` of the two aligned doubles; an aligned address takes the
+    lane); a mask is the double of those bits in a 16 (or 4) entry table,
+    one per module. `ldd`/`std` need 8-byte alignment: stores are peeled
+    to it, loads of other arrays realigned (the vectorizer's realignment,
+    as AltiVec's) by `alignaddr` of the address (GSR.align, set again
+    before each `faligndata`, as streams differ) and `faligndata` of the
+    two aligned doubles; an aligned address takes the
     second whole (`fmovrdz` on the address modulo 8, a V9 move on an
     integer register's value). Splats of constants load from the pool,
     others go through a stack slot (`stx`, `ldd`). Search loops stay
@@ -1709,6 +1709,16 @@ Working end to end on all targets:
     (`tests/bench/qemu-insns.sh`): UTF-8 1171820 to 1105884 (-5.6%),
     Adler-32 1726481 to 1652150 (-4.3%), SHA-256 82033 to 81374, vector
     701266 to 697933 (its loops shift and multiply), the others the same.
+    VIS 3 (`--cpu +vis3`) adds shifts of 16 and 32-bit lanes (and so
+    rotates) and splats by `movxtod`; VIS 1 to VIS 3 (on the T2 with
+    `+vis3`, also its scalar instructions): UTF-8 1105884 to 937069
+    (-15.3%), vector 697933 to 670384 (-3.9%), SciMark 15620639 to
+    15340281 (-1.8%, conversions by register moves), Adler-32 -0.9%,
+    LINPACK -0.3%, image -0.02%, SHA-256 81374 to 81658 (+0.3%: the
+    output loop of `sha256`, 8 words stored as bytes, vectorizes as words
+    of shifted and masked bytes, which the scalar loop unrolls into byte
+    stores instead; the shifts and masks that rebuild the word are not
+    simplified away).
 
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
   may flush denormals, 3DNow! has no denormals, infinities or NaNs.
@@ -3011,7 +3021,7 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
 - Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
-  32-bit products. No rotates, byte swaps or misaligned accesses (the
+  32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
   generic expansion). Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
@@ -3023,7 +3033,8 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   `%d32-%d62` are not used yet), `%d28` and `%d30` spill scratch, all
   caller saved; V8 negates and moves doubles by their halves and needs a
   `nop` between `fcmp` and `fb`. Integers move to and from floats through
-  a stack slot; V8 converts unsigned words as 2^52 + x, V9 `u64` halved
+  a stack slot (VIS 3: `movxtod`, `movwtos`, `movdtox`, `movstouw`, also
+  for bit casts, `FT_FMOVE`); V8 converts unsigned words as 2^52 + x, V9 `u64` halved
   with its low bit and `fmovd` on xcc, floats to `u64` as x - 2^63 with
   `movcc` on fcc0.
 - Calling conventions: V8 passes words, floats as their bits too, in
@@ -3051,6 +3062,17 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   UltraSPARC Architecture 2005 and Sun's VIS Instruction Set User's
   Manual (805-1394), each checked against binutils' `sparc-opc.c` and
   disassembled by `llvm-objdump --mattr=+vis`.
+- `--cpu +vis3` (UltraSPARC T4; `all`) follows the UltraSPARC
+  Architecture 2011, its encodings checked the same way
+  (`--mattr=+vis3`): lane shifts `fsll16/32`, `fsrl16/32`, `fsra16/32`
+  by a constant vector of counts (VC_SHL, VC_SHRL, VC_SHRA, rotates as
+  shifts and `or`), `movxtod` for splats of variables, the moves between
+  the register files above, `lzcnt` for `Clz` (`FT_CLZ`; narrower widths
+  zero-extended, less the bits above them) and `umulxhi` for `MulHU`.
+  VIS 3 implies VIS 2 (`--cpu +vis2`), whose `bmask` and `bshuffle` no
+  IR operation needs yet (vector permutes and byte swaps would; qemu
+  11's `bshuffle` also fills the bytes of its result in reverse order,
+  `helper_bshuffle` numbering them from the least significant).
 - ELF: `EM_SPARC` with flags 0 (no extensions) and `EM_SPARCV9` with
   `EF_SPARC_SUN_US1` (VIS 1), total store order, 4 and 8 KB pages,
   `R_SPARC_UA32`/`UA64` for data and debug words.
@@ -4087,7 +4109,10 @@ FPU, so o32 runs on the 24Kf (MIPS32r2), which would not trap MIPS32
 instructions in the baseline code. The o32 high image base is
 0x60000000, as user space ends at 2 GB there.
 SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
-and `qemu-sparc64`.
+and `qemu-sparc64`, the baseline on the UltraSPARC II without VIS 2
+(`TI-UltraSparc-II,-vis2`: qemu gives every model VIS 2), the ext mode
+(VIS 3) on the T2 with `+vis3` (qemu has no T4); VIS 3 code faults on
+the former.
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
@@ -7096,7 +7121,11 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   not shrink-wrapped; V9's
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
-  four `mulx`. No hardware measurements yet; VIS runs under qemu only.
+  four `mulx` without VIS 3. No hardware measurements yet; VIS runs under
+  qemu only. VIS 2's `bshuffle`, the partial stores (`stda` with
+  `ASI_PST*`, for tails and misaligned stores), `fexpand`/`fpack` and
+  `fmul8x16` (widening, narrowing, 16-bit products) and `pdist` are not
+  used yet.
 - PA-RISC 1.1 (`hppa`), current scope: verified under qemu-hppa, its
   objects linked by GNU ld 2.47 run too. Not checked against real
   hardware or gcc (no 32-bit PA-RISC compiler here): the C ABI test

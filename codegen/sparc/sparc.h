@@ -121,6 +121,21 @@ enum Op : u16 {
   ALIGNADDR,
   FALIGNDATA,
   FMOVRZ,
+  // VIS 3 (UltraSPARC T4): lane shifts d, a by the counts in b's lanes;
+  // MOVXTOD, MOVWTOS d (an FPR), x; MOVDTOX, MOVSTOUW d, f; LZCNT d, a;
+  // UMULXHI d, a, b
+  FSLL16,
+  FSRL16,
+  FSRA16,
+  FSLL32,
+  FSRL32,
+  FSRA32,
+  MOVXTOD,
+  MOVWTOS,
+  MOVDTOX,
+  MOVSTOUW,
+  LZCNT,
+  UMULXHI,
   OP_COUNT
 };
 
@@ -195,8 +210,8 @@ struct SPARC : Target {
   bool enableExt(std::string_view name) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
-  u32 mulHighCost() const override { return v9 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  bool v9;
+  u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
+  bool v9, vis3 = false;
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};

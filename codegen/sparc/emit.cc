@@ -96,10 +96,24 @@ static const char* names[OP_COUNT] = {
     "alignaddr",
     "faligndata",
     "fmovrz",
+    "fsll16",
+    "fsrl16",
+    "fsra16",
+    "fsll32",
+    "fsrl32",
+    "fsra32",
+    "movxtod",
+    "movwtos",
+    "movdtox",
+    "movstouw",
+    "lzcnt",
+    "umulxhi",
 };
 // the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
 // Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
 static const u16 visOpf[] = {0x050, 0x052, 0x054, 0x056, 0x070, 0x07c, 0x06c, 0x064, 0x076, 0x072, 0x06a, 0x060};
+// those of VIS 3's FSLL16 .. UMULXHI (UltraSPARC Architecture 2011)
+static const u16 vis3Opf[] = {0x021, 0x023, 0x02b, 0x025, 0x027, 0x02f, 0x118, 0x119, 0x110, 0x111, 0x017, 0x016};
 
 const u32 NOP = 0x01000000;
 // a V8 call with an aggregate result (unimp after its slot)
@@ -186,8 +200,21 @@ SPARC::SPARC(bool w64) : v9(w64) {
   ri.scratchFree[RC_FP] = 3;
 }
 
-// VIS 1 is the V9 baseline
-bool SPARC::enableExt(std::string_view name) { return v9 && name == "vis"; }
+// VIS 1 is the V9 baseline. VIS 3 (UltraSPARC T4) implies VIS 2, whose
+// bmask and bshuffle no IR operation needs yet: lane shifts, moves between
+// the register files, lzcnt and umulxhi
+bool SPARC::enableExt(std::string_view name) {
+  if (!v9)
+    return false;
+  if (name == "all" || name == "vis3") {
+    vis3 = true;
+    features |= FT_FMOVE | FT_CLZ;
+    vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
+    vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
+    return true;
+  }
+  return name == "vis" || name == "vis2";
+}
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
@@ -757,6 +784,18 @@ struct SparcEmitter : Emitter {
       b32(fpop(0x35, 1u << 5 | 6, fd, k, fy));
       break;
     }
+    case FSLL16:
+    case FSRL16:
+    case FSRA16:
+    case FSLL32:
+    case FSRL32:
+    case FSRA32: b32(fpop(0x36, vis3Opf[m.op - FSLL16], fr(d), fr(a), fr(b))); break;
+    case MOVXTOD:
+    case MOVWTOS: b32(fpop(0x36, vis3Opf[m.op - FSLL16], fr(d), 0, a)); break;
+    case MOVDTOX:
+    case MOVSTOUW: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, fr(a))); break;
+    case LZCNT: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, a)); break;
+    case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
     default:
       b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), m.op == FZERO ? 0 : fr(a), m.op >= FNOT1 ? 0 : fr(b)));
       break;

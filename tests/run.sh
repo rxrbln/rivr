@@ -114,18 +114,19 @@ high_base() {
 # Core Duo (32-bit, SSE3) for its extensions; the e5500 for 64-bit PowerPC
 # big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
 # POWER7 for little endian (the first qemu runs little endian), POWER8 for
-# their extensions
+# their extensions; the UltraSPARC II without VIS 2 (qemu gives its models
+# VIS 2) for sparc64, the T2 with VIS 3 (qemu has no T4) for its extensions
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; esac
+	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: T2's R5000 code
 # uses ldxc1, which qemu's VR5432 refuses in user mode; the host's 32-bit libraries
 # (glibc, libstdc++) need more than the 486
 qemu_cpu_host() {
-	case $1 in mips64|mips64el) echo 5Kf ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
+	case $1 in mips64|mips64el) echo 5Kf ;; i386) echo coreduo ;; sparc64) ;; *) qemu_cpu $1 ;; esac
 }
 
 # the CPU models of a target (--cpu, scheduled code with the extensions
@@ -167,7 +168,7 @@ has_pic() {
 	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
-	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc64) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
