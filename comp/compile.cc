@@ -384,7 +384,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   }
   M.ownHelpers = own;
   M.prefetchAhead = T.prefetchAhead;
-  M.prefetchLine = T.prefetchLine;
+  M.prefetchLine = opt.cpu && opt.cpu->line ? opt.cpu->line : T.prefetchLine;
   M.cloop = T.cloop;
   M.froundModes = T.froundModes;
   M.halfFromDouble = T.halfFromDouble;

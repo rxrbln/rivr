@@ -1777,6 +1777,30 @@ struct Sel : ISel {
         store(i);
       }
       break;
+    // X-form only: base + index, base + its displacement in a register
+    // (invariant), or the address
+    case ::Op::Prefetch: {
+      Addr r = address(a, 1);
+      MInst m = mS(DCBT, 0, 0, 0);
+      m.nu = 1;
+      m.aux = i->imm != 0;
+      if (r.slot < 0 && r.base && !(r.index && r.disp)) {
+        m.r[0] = reg(r.base);
+        u32 x = r.index ? reg(r.index) : 0;
+        if (r.disp) {
+          x = newV();
+          li(cb->insts, x, r.disp);
+        }
+        if (x) {
+          m.r[1] = x;
+          m.index = 1;
+          m.nu = 2;
+        }
+      } else
+        m.r[0] = reg(a);
+      put(m);
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;

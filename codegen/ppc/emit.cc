@@ -216,6 +216,7 @@ static const char* names[] = {
     "addc",
     "addme",
     "xori",
+    "dcbt",
     "mr",
     "la",
     "b",
@@ -264,6 +265,10 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   elfFlags = w32 ? 0 : 2;     // ELFv2 ABI for 64-bit
   gpSym = w32 ? nullptr : ".TOC.";
   pageSize = 0x10000;
+  // cache lines of the 603 and 7400, of POWER4 and its successors (GCC's
+  // rs6000.cc processor_costs); the e5500 and e6500 models' 64 bytes
+  prefetchLine = w32 ? 32 : 128;
+  prefetchAhead = 256;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
   baseAddr = 0x10000000;
   for (u32 r = 10; r >= 3; r--) {
@@ -467,6 +472,10 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case CNTLZW:
   case CNTLZD:
   case XORI: s.cls = OC_ALU; break;
+  case DCBT:
+    s.cls = OC_LOAD;
+    s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
+    break;
   case SUBFC:
   case ADDIC:
   case SUBFE:
@@ -642,6 +651,11 @@ bool PPC::enableExt(std::string_view name) {
     const char* name;
     u32 ext;
   } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}, {"fprnd", EXT_FPRND}};
+  // dcbt, dcbtst (all PowerPC) for the -O3 prefetching
+  if (name == "all" || name == "prefetch")
+    features |= FT_PREFETCH;
+  if (name == "prefetch")
+    return true;
   u32 e = 0;
   for (auto& x : exts)
     if ((name == "all" || name == x.name) && (!w32 || x.ext == EXT_ALTIVEC))
@@ -965,6 +979,8 @@ struct PpcEmitter : Emitter {
     case ADDME: b32(xform(d, a, 0, 234)); break;
     case ADDIC: b32(dform(12, d, a, m.imm)); break;
     case XORI: b32(dform(26, a, d, m.imm)); break;
+    // TH (CT on Book E) 0: into the L1 cache; RA 0 reads as zero
+    case DCBT: b32(31u << 26 | (m.index ? d : 0) << 16 | (m.index ? m.r[m.index] : d) << 11 | (m.aux ? 246u : 278u) << 1); break;
     case EXTSB: b32(xform(a, d, 0, 954)); break;
     case EXTSH: b32(xform(a, d, 0, 922)); break;
     case EXTSW: b32(xform(a, d, 0, 986)); break;

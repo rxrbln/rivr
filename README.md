@@ -650,6 +650,17 @@ Working end to end on all targets:
     (Arm ARM DDI 0487 M.d, B2.7.5, C3.2.16). No model implies it yet:
     GCC enables its loop prefetching only for the qdf24xx and ThunderX
     T88 tunings.
+  - PowerPC (`--cpu +prefetch`, all PowerPC): `dcbt`, `dcbtst` for a
+    store stream (TH/CT 0: the L1 cache), X-form only: base + index, or
+    base + the displacement in a register set before the loop. Never an
+    interrupt: Power ISA 2.07B Book II 4.3.2 (no data storage error
+    handler), Book III-E 7.6.4 (no Data Storage interrupt for any
+    address), the 603e and 7400 manuals (a missing translation makes it
+    a no-op), the e500mc and e6500 reference manuals (NOP where a DSI or
+    DTLB miss would occur, no alignment interrupt). Lines of 32 bytes on
+    `ppc` (603, 7400), 128 on `ppc64*` (POWER4 to POWER8, the 970FX
+    manual 2.2.8.4), 64 with the `e5500` and `e6500` models
+    (`CpuModel::line`; GCC's rs6000.cc processor costs).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
@@ -4406,8 +4417,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
   | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
   | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
-  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions) | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
-  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt) | out-of-order, 2 | GCC's `e6500.md` |
+  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions); 64-byte lines for the prefetching | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
+  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt); 64-byte lines for the prefetching | out-of-order, 2 | GCC's `e6500.md` |
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |

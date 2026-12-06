@@ -239,6 +239,7 @@ enum Op : u16 {
   ADDC,
   ADDME,
   XORI,
+  DCBT,  // base [, index]: dcbt (aux 1: dcbtst) at base + index, or base alone
   P_MV,
   P_LA,
   P_J,
