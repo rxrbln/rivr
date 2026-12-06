@@ -511,7 +511,9 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? FLW : FLD) : ops[i->sign][k];
+    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? FLH : i->size == 4 ? FLW
+                                                                        : FLD)
+                              : ops[i->sign][k];
     MInst m = mI(op, v(i), 0, 0);
     addrMode(i->args[0], m, 1, i->size);
     put(m);
@@ -523,7 +525,10 @@ struct Sel : ISel {
                            : i->size == 4   ? 2
                                             : 3;
     bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? FSW : FSD) : ops[k], 0, 0, 0);
+    MInst m = mS(f ? (u16)(i->size == 2 ? FSH : i->size == 4 ? FSW
+                                                             : FSD)
+                   : ops[k],
+                 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     addrMode(i->args[0], m, 0, i->size);
     put(m);
@@ -1021,6 +1026,15 @@ struct Sel : ISel {
         u32 t = newV();
         put(mI(FMV_XF, t, reg(a), fpFmt(a->ty)));
         zext32(v(i), t);
+      } else if (a->ty == IT_F16 && (!i->lowBits || i->lowBits > 16)) {
+        u32 t = newV(), u = zbb() ? t : newV();
+        put(mI(FMV_XF, t, reg(a), FMT_H));
+        if (zbb())
+          put(mI(ZEXTH, v(i), t, 0));
+        else {
+          put(mI(SLLI, u, t, 48));
+          put(mI(SRLI, v(i), u, 48));
+        }
       } else {
         put(mI(FMV_XF, v(i), reg(a), fpFmt(a->ty)));
       }

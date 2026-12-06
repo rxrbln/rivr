@@ -55,7 +55,7 @@ struct Promoter {
       size = u->size;
     } else
       return false;
-    if (isVecTy(ty))
+    if (isVecTy(ty) || ty == IT_F16)
       return false;
     if (a.ty == IT_VOID) {
       a.ty = ty;

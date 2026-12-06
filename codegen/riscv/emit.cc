@@ -62,6 +62,8 @@ const OpInfo info[] = {
     {"fld", F_LD, 0x07, 3, 0},
     {"fsw", F_S, 0x27, 2, 0},
     {"fsd", F_S, 0x27, 3, 0},
+    {"flh", F_LD, 0x07, 1, 0},
+    {"fsh", F_S, 0x27, 1, 0},
     // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
     {"fadd", F_FP, 0x53, 7, 0x00},
     {"fsub", F_FP, 0x53, 7, 0x01},
@@ -315,6 +317,10 @@ bool RISCV::enableExt(std::string_view name) {
     ext |= EXT_ZFA;
     features |= FT_FROUND;
   }
+  // binary16 (RISC-V Zfh 1.0): loads, stores, moves and conversions (Zfhmin,
+  // RVA23U64), arithmetic (Zfh, an RVA23 option)
+  if (all || name == "zfh" || name == "zfhmin")
+    features |= FT_F16CVT | (name != "zfhmin" ? (u32)FT_F16 : 0u);
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm")
     features |= FT_MISALIGNED;
@@ -353,7 +359,7 @@ bool RISCV::enableExt(std::string_view name) {
       ri.order[RC_INT].push(r);
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
-         name == "c";
+         name == "c" || name == "zfh" || name == "zfhmin";
 }
 
 RISCV::RISCV() {

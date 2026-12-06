@@ -518,7 +518,9 @@ struct Sel : ISel {
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
-    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 4 ? LDRS : LDRD) : ops[i->sign][k];
+    u16 op = isFloatTy(i->ty) ? (u16)(i->size == 2 ? LDRHF : i->size == 4 ? LDRS
+                                                                          : LDRD)
+                              : ops[i->sign][k];
     MInst m = mI(op, v(i), 0, 0);
     if (!updateForm(m, i, false))
       addrMode(i->args[0], m, 1, i->size);
@@ -531,7 +533,10 @@ struct Sel : ISel {
                            : i->size == 4   ? 2
                                             : 3;
     bool f = isFloatTy(i->args[1]->ty);
-    MInst m = mS(f ? (u16)(i->size == 4 ? STRS : STRD) : ops[k], 0, 0, 0);
+    MInst m = mS(f ? (u16)(i->size == 2 ? STRHF : i->size == 4 ? STRS
+                                                               : STRD)
+                   : ops[k],
+                 0, 0, 0);
     m.r[1] = reg(i->args[1]);
     if (!updateForm(m, i, true))
       addrMode(i->args[0], m, 0, i->size);
@@ -1148,7 +1153,12 @@ struct Sel : ISel {
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         put(mI(FMOV_FX, v(i), reg(a), ftype(i->ty)));
-      else
+      else if (a->ty == IT_F16 && (!i->lowBits || i->lowBits > 16)) {
+        // the register's bits above an f16 are those a bit move put there
+        u32 t = newV();
+        put(mI(FMOV_XF, t, reg(a), ftype(a->ty)));
+        put(mI(UBFM, v(i), t, 15 << 8));
+      } else
         put(mI(FMOV_XF, v(i), reg(a), ftype(a->ty)));
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;

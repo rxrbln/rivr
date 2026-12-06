@@ -308,6 +308,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
+  if (T.fpu && !(features & (FT_F16 | FT_F16CVT))) {
+    extern const char* preludeHalf;
+    parseSource(m, "<builtin>", preludeHalf, (u32)std::string_view(preludeHalf).size());
+  }
   for (const char* path : inputs)
     if (!loadOnce(m, path))
       fatal("cannot open '%s'", path);

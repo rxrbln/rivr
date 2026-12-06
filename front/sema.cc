@@ -2,8 +2,11 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ast.h"
+#include "fold.h"
+#include <cfenv>
 #include <charconv>
 #include <cmath>
+#include <string>
 
 Types types;
 
@@ -427,6 +430,8 @@ struct Sema {
     return t->sign && t->isInt() ? (u64)((i64)(v << sh) >> sh) : (v << sh) >> sh;
   }
   static double fval(u64 v, Type* t) {
+    if (t->bits == 16)
+      return decodeFloat(IT_F16, (i64)v);
     if (t->bits == 32) {
       float f;
       u32 u = (u32)v;
@@ -439,6 +444,8 @@ struct Sema {
   }
   // a double rounded to t, exact for f64
   static u64 fbits(double d, Type* t) {
+    if (t->bits == 16)
+      return (u64)encodeFloat(IT_F16, d);
     if (t->bits == 32) {
       float f = (float)d;
       u32 u;
@@ -484,7 +491,7 @@ struct Sema {
       if (e->op == T_BANG)
         c.v = !c.v;
       else if (t->isFloat())
-        c.v ^= t->bits == 32 ? 0x80000000ull : 1ull << 63;
+        c.v ^= 1ull << (t->bits - 1);
       else
         c.v = wrap(e->op == T_MINUS ? 0 - c.v : ~c.v, t);
       return true;
@@ -493,8 +500,8 @@ struct Sema {
     case EK::Call:
       if (e->builtin != BI_BITCAST || !eval(e->args[0], c) || c.addr)
         return false;
-      c.v = t->isInt() ? wrap(c.v, t) : t->bits == 32 ? (u64)(u32)c.v
-                                                      : c.v;
+      c.v = t->isInt() ? wrap(c.v, t) : t->bits < 64 ? c.v & ((1ull << t->bits) - 1)
+                                                     : c.v;
       return true;
     default: return false;
     }
@@ -563,9 +570,9 @@ struct Sema {
                                              : r == 1 || r == 0;
       return true;
     }
-    // f32 operations in float precision
+    // f32 operations in float precision, f16 rounded once more (exact)
     if (t->isFloat()) {
-      if (t->bits == 32) {
+      if (t->bits <= 32) {
         float x = (float)fval(a.v, t), y = (float)fval(b.v, t);
         c.v = fbits(op == T_PLUS ? x + y : op == T_MINUS ? x - y
                                        : op == T_STAR    ? x * y
@@ -637,11 +644,12 @@ struct Sema {
       return true;
     }
     if (to->isFloat()) {
-      if (to->bits == 32) {
+      // f16 through float: exact below 65520, rounded to infinity above
+      if (to->bits <= 32) {
         float f = from->sign ? (float)(i64)c.v : (float)c.v;
         u32 u;
         memcpy(&u, &f, 4);
-        c.v = u;
+        c.v = to->bits == 16 ? fbits(f, to) : u;
       } else {
         c.v = fbits(from->sign ? (double)(i64)c.v : (double)c.v, to);
       }
@@ -732,6 +740,7 @@ struct Sema {
         {"u64", &Types::tu64},
         {"isize", &Types::tisize},
         {"usize", &Types::tusize},
+        {"f16", &Types::tf16},
         {"f32", &Types::tf32},
         {"f64", &Types::tf64},
     };
@@ -758,7 +767,7 @@ struct Sema {
         errorAt(te->loc, "generic '%s' needs type arguments, '%s<...>'", S(te->name), S(te->name));
         return types.terr;
       }
-      if (S(te->name) == std::string("f16") || S(te->name) == std::string("f128")) {
+      if (S(te->name) == std::string("f128")) {
         errorAt(te->loc, "type '%s' is not supported yet", S(te->name));
         return types.terr;
       }
@@ -905,13 +914,35 @@ struct Sema {
     } else {
       double d = 0;
       auto r = std::from_chars(b, end, d);
-      if (r.ec == std::errc::result_out_of_range)
+      if (r.ec == std::errc::result_out_of_range && t->bits != 16)
         return false;
+      if (t->bits == 16)
+        d = halfMidpoint(text, d);
       if (neg)
         d = -d;
-      memcpy(&out, &d, 8);
+      if (t->bits == 16)
+        out = (u64)encodeFloat(IT_F16, d);
+      else
+        memcpy(&out, &d, 8);
     }
     return true;
+  }
+  // f16 through double rounds twice: a d on a midpoint of f16 values
+  // becomes the decimal's rounding down or up, the side it lies on
+  static double halfMidpoint(std::string_view text, double d) {
+    int e;
+    frexp(d, &e);
+    double ulp = ldexp(1.0, e - 11 < -24 ? -24 : e - 11);
+    if (!(d < 65536.0) || fmod(d, ulp) != ulp / 2)
+      return d;
+    std::string z(text);
+    std::fesetround(FE_DOWNWARD);
+    double lo = strtod(z.c_str(), nullptr);
+    std::fesetround(FE_UPWARD);
+    double hi = strtod(z.c_str(), nullptr);
+    std::fesetround(FE_TONEAREST);
+    return lo < d ? lo : hi > d ? hi
+                                : d;
   }
 
   Type* floatLitType(Expr* e, Type* ex) {
@@ -925,7 +956,11 @@ struct Sema {
   Type* intToFloatLit(Expr* e, Type* t) {
     u64 v = e->ival;
     bool exact;
-    if (t->bits == 32) {
+    if (t->bits == 16) {
+      e->ival = (u64)encodeFloat(IT_F16, (double)v);
+      exact = v <= 65504 && decodeFloat(IT_F16, (i64)e->ival) == (double)v;
+      e->ival |= e->neg ? 0x8000 : 0;
+    } else if (t->bits == 32) {
       float f = (float)v;
       exact = f < 18446744073709551616.0f && (u64)f == v;
       if (e->neg)
@@ -2388,9 +2423,11 @@ struct Sema {
     if (bad(t))
       return t;
     t = t->plain();
-    bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64);
-    if (k == BI_CLZ ? !t->isInt() : (k == BI_SQRT || k == BI_FMA) ? !fl
-                                                                  : !(fl || t->isArith())) {
+    // f16: sqrt through f32 is exact, fma is not (yet)
+    bool fl = t->isFloat() && (t->bits == 32 || t->bits == 64), half = t->isFloat() && t->bits == 16;
+    if (k == BI_CLZ ? !t->isInt() : k == BI_FMA ? !fl
+                                : k == BI_SQRT  ? !(fl || half)
+                                                : !(fl || half || t->isArith())) {
       errorAt(e->loc, "'%s' of '%s'", names[k], typeName(t));
       return types.terr;
     }
@@ -2439,10 +2476,12 @@ struct Sema {
     u64 n = to->size();
     Type* lit = nullptr;
     if (isLit(a))
-      lit = hasFloatLit(a) ? (n == 4 ? types.tf32 : types.tf64) : n == 4 ? types.tu32
-                                                              : n == 8   ? types.tu64
-                                                              : n == 2   ? types.tu16
-                                                                         : types.tu8;
+      lit = hasFloatLit(a) ? (n == 2 ? types.tf16 : n == 4 ? types.tf32
+                                                           : types.tf64)
+            : n == 4       ? types.tu32
+            : n == 8       ? types.tu64
+            : n == 2       ? types.tu16
+                           : types.tu8;
     Type* from = value(a, lit);
     if (bad(from))
       return from;

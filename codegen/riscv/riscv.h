@@ -86,6 +86,8 @@ enum Op : u16 {
   FLD,
   FSW,
   FSD,
+  FLH,
+  FSH,  // Zfhmin
   FADD,
   FSUB,
   FMUL,
