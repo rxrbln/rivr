@@ -67,6 +67,13 @@ struct ISel {
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
   static bool isK0(Inst* i) { return isC(i) && !isFloatTy(i->ty) && !i->imm; }
+  // the AddC or SubC reading the carry of s, right after it (comp/expand.cc)
+  static Inst* carryUser(Inst* s) {
+    for (Inst* u : s->users)
+      if ((u->op == ::Op::AddC || u->op == ::Op::SubC) && u->args[2] == s)
+        return u;
+    return nullptr;
+  }
 
   // --- addresses: base (a value or a stack slot) + (index << shift) + disp ---
   struct Addr {

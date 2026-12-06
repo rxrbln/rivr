@@ -374,6 +374,36 @@ struct Sel : ISel {
     put(mR(op, v(d), ra, rb));
   }
 
+  // addc, addic and subfc setting CA for the AddC or SubC after them (kept
+  // though nothing else reads them); adde, and a - k - !CA as a + ~k + CA
+  void carry(Inst* d, Inst* a, Inst* b) {
+    if ((d->op == ::Op::Add || d->op == ::Op::AddC) && isC(a))
+      std::swap(a, b);
+    bool c = isC(b);
+    i64 k = !c ? 0 : d->op == ::Op::SubC ? ~b->imm
+                                         : b->imm;
+    u32 ra = reg(a);
+    MInst m;
+    if (d->op == ::Op::Add)
+      m = c && fits16(k) ? mI(ADDIC, v(d), ra, k) : mR(ADDC, v(d), ra, reg(b));
+    else if (d->op == ::Op::Sub)
+      m = c && k && fits16(-k) ? mI(ADDIC, v(d), ra, -k) : mR(SUBFC, v(d), reg(b), ra);
+    else if (d->op == ::Op::SubC && !c)
+      m = mR(SUBFE, v(d), reg(b), ra);
+    else if (c && (k == 0 || k == -1))
+      m = mI(k ? ADDME : ADDZE, v(d), ra, 0);
+    else
+      m = mR(ADDE, v(d), ra, c ? kreg(k) : reg(b));
+    if (d->op == ::Op::Add || d->op == ::Op::Sub)
+      m.flags |= MF_VOL;
+    put(m);
+  }
+  u32 kreg(i64 k) {
+    u32 t = newV();
+    li(cb->insts, t, k);
+    return t;
+  }
+
   // compare into cr0, signed or unsigned
   // compare c's operands as words, or as words of 32 bits for imm 32
   // a constant first swaps the operands: lt and gt trade places in bit
@@ -861,7 +891,7 @@ struct Sel : ISel {
   // (sradi), taken by -c, x - c and x + c; -(a <= b) is its complement's
   bool signForm(Inst* c) { return !(M.features & FT_SELECT) && !w32 && c->imm == 32 && c->op >= ::Op::LtS && c->op <= ::Op::LeU; }
   bool foldsUse(Inst* c, Inst* u) override {
-    if (u->ty != IT_W)
+    if (u->ty != IT_W || carryUser(u))
       return false;
     if (signForm(c)) {
       bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
@@ -1493,6 +1523,10 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add:
+      if (carryUser(i)) {
+        carry(i, a, b);
+        break;
+      }
       if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
         bool ca = folded[a->id] == F_COND;
         carryOp(i, ca ? b : a, ca ? a : b, false);
@@ -1505,7 +1539,13 @@ struct Sel : ISel {
       else
         rr(ADD, i, a, b);
       break;
+    case ::Op::AddC:
+    case ::Op::SubC: carry(i, a, b); break;
     case ::Op::Sub:
+      if (carryUser(i)) {
+        carry(i, a, b);
+        break;
+      }
       if (folded[b->id] == F_COND) {
         carryOp(i, a, b, true);
         break;

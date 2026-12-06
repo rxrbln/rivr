@@ -170,6 +170,14 @@ enum Op : u16 {
   POP,  // imm = register mask
   VPUSH,
   VPOP,  // imm = first d register | count << 8
+  ADDSR,
+  SUBSR,
+  ADCR,
+  SBCR,  // d, a, b (shifted by imm): adds and subs set the carry, adc and sbc read it
+  ADDSI,
+  SUBSI,
+  ADCI,
+  SBCI,  // d, a, imm (encodable)
   P_MV,
   P_FMV,  // d, a; P_FMV imm 1 for a single
   P_LI,   // d, imm: any 32-bit constant

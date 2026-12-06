@@ -154,6 +154,11 @@ enum class Op : u8 {
   // the scope of slot imm's variable ends (-O1): its bytes are dead until
   // its address is used again; stack slot coloring removes the markers
   SlotEnd,
+  // a + b plus the carry out of the Add s, a - b minus the borrow of the Sub
+  // s (args a, b, s; FT_CARRY): formed after the optimizations, directly
+  // after s, which sets the flags they read (comp/expand.cc)
+  AddC,
+  SubC,
 };
 
 // Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
@@ -408,10 +413,11 @@ enum Feature : u32 {
   FT_F16 = 1u << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
   FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
   FT_MADD = 1u << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
-  FT_ALL = (1u << 23) - 1,
+  FT_CARRY = 1u << 23,      // add with carry, subtract with borrow (AddC, SubC)
+  FT_ALL = (1u << 24) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 23,
+  FT_FDIV = 1u << 24,
 };
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
@@ -678,6 +684,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level);
 // constants of masks and sums replaced by cheaper ones with the bits that
 // matter (-O1: the users' demanded bits, a mask's operand's known zeros)
 void shrinkConstants(IRModule& m, IRFunc* f);
+// add with carry and subtract with borrow from the carries of wide sums (FT_CARRY)
+void formCarries(IRModule& m, IRFunc* f);
 // slots of disjoint lifetimes share memory, SlotEnd markers go (end of -O1)
 void colorSlots(IRFunc* f);
 // a Bswap the target performs within a load or within its stores

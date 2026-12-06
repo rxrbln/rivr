@@ -269,6 +269,7 @@ enum Op : u16 {
   SBBR,   // d = -CF (sbb d, d), aux = 1 for 32 bits
   TESTI,  // a, imm: the flags of a & imm
   SBB,    // d, d, b: d - b - CF
+  ADC,    // d, d, b: d + b + CF
   P_MV,
   P_LA,
   P_J,

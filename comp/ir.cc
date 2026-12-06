@@ -93,6 +93,8 @@ static const char* opNames[] = {
     "pc",
     "bsp",
     "slotend",
+    "addc",
+    "subc",
 };
 
 const char* opName(Op o) { return opNames[(int)o]; }
@@ -122,6 +124,7 @@ const char* featureName(u32 bit) {
   case FT_F16: return "f16";
   case FT_F16CVT: return "f16cvt";
   case FT_MADD: return "madd";
+  case FT_CARRY: return "carry";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }

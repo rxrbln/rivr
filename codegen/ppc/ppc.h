@@ -227,7 +227,8 @@ enum Op : u16 {
   LVSR,  // d, b: the permute controls of address b
   // 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
   // subfc d = b - a, subfe d = ~a + b + CA and adde d = a + b + CA (d, a, b),
-  // addic d = a + imm, addze d = a + CA; xori d, a, uimm
+  // addic d = a + imm, addze d = a + CA, addc d = a + b setting CA,
+  // addme d = a - 1 + CA; xori d, a, uimm
   CNTLZW,
   CNTLZD,
   SUBFC,
@@ -235,6 +236,8 @@ enum Op : u16 {
   ADDE,
   ADDIC,
   ADDZE,
+  ADDC,
+  ADDME,
   XORI,
   P_MV,
   P_LA,

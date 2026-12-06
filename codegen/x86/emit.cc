@@ -201,6 +201,7 @@ static const char* names[] = {
     "sbbr",
     "testi",
     "sbb",
+    "adc",
     "mov",
     "la",
     "jmp",
@@ -480,6 +481,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     s.uses.push(FLAGS);
     break;
   case SBB:
+  case ADC:
   case ADCI:
   case SBBI:
   case SBBR:
@@ -1481,6 +1483,7 @@ struct X64Emitter : Emitter {
     case SBBI: aluImm(m.op == ADCI ? 2 : 3, r0, m.imm, !m.aux); break;
     case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
     case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
+    case ADC: rr(0, !m.aux, {0x13}, r0, r2); break;
     case IMUL3:
       rex(!m.aux, r0, r1);
       if (fits8(m.imm)) {

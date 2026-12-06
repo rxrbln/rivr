@@ -413,6 +413,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       tidyExpanded(M, f, opt.optLevel);
       if (opt.optLevel)
         shrinkConstants(M, f);
+      formCarries(M, f);
     }
   if (opt.dumpIr)
     irPrint(M, stdout, &done);
