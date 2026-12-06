@@ -2147,7 +2147,9 @@ Working end to end on all targets:
   `TargetLowering::ShrinkDemandedConstant` and the RISC-V and AArch64
   `targetShrinkDemandedConstant`): the constant of an `&`, `|`, `^` or `+`
   of whose bits only the low b matter (the users' demanded bits; for a
-  mask also the other operand's known zero high bits) becomes the one of
+  mask also the other operand's known zero high bits, where that operand's
+  own users read at least b bits: above its demanded bits a backend leaves
+  the register undefined, as Alpha's `ldl` of a `u32`) becomes the one of
   lowest immediate cost (`TargetCost::immCost`: 0 where the instruction
   takes it as an immediate, else the target's constant materialization)
   among those with the same low b bits, zero, one or sign filled above:

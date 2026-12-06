@@ -851,8 +851,10 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
       if (c->op != Op::Const || x->op == Op::Const)
         continue;
       // the bits that matter: those users read, of a mask those x may have set
+      // x's known zeros only below the bits its users read: above them the
+      // backend leaves x's register undefined (Alpha's ldl for an unsigned load)
       u32 b = i->lowBits ? i->lowBits : W;
-      if (andOp && unsignedBits(x, W) < b)
+      if (andOp && unsignedBits(x, W) < b && (!x->lowBits || x->lowBits >= b))
         b = unsignedBits(x, W);
       if (b >= W)
         continue;
