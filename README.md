@@ -1037,9 +1037,13 @@ Working end to end on all targets:
   `((n - i0 - 1) >> log2 s) + 1` shifted by log2 of the factor counts
   the unrolled loop with its own counter, so count register targets make
   it a `bdnz`/`ar.lc` loop; without a guard `i0 < n` dominating the loop
-  the count is masked by it. The remainder is entered through a test of
-  its own and a preheader with that guard, so it is a counted loop as
-  well. Values used after the loop pass through phis of an exit block;
+  the count is masked by it. Under such a guard the remainder runs the
+  trip count mod the factor times, counted by a counter of its own after
+  a test of that count (the guard counted loops take), so it is a count
+  register loop with pointer induction variables as well (a remainder
+  test of `i < n` was folded on the path around the unrolled loop, which
+  left the remainder uncounted, indexed addresses each iteration; Cell
+  CoreMark 3498 to 3546 with it). Values used after the loop pass through phis of an exit block;
   constants of the body move before the loop (shared by the copies, a
   vector length stays a constant). Vector loops' scalar remainders are
   left alone. Zen 5, scalar builds, `--unroll 0` to 4: UTF-8 count 3547
