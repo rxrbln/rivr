@@ -5181,6 +5181,11 @@ struct Opt {
     if (m == 1)
       return x;
     u32 s = log2of(m);
+    // a shift of a shift by constants: one shift
+    if (s < 64 && x->op == Op::Shl && x->ty == IT_W && !x->imm && isC(x->args[1]) && (u64)x->args[1]->imm + s < M.wordBits) {
+      s += (u32)x->args[1]->imm;
+      x = x->args[0];
+    }
     Inst* c = make(Op::Const, nullptr, nullptr, b, loc);
     c->imm = s < 64 ? (i64)s : m;
     insertAt(b, j++, c);
@@ -5293,7 +5298,28 @@ struct Opt {
       x = k != L.pk ? a : x;
     }
     Inst* s = x ? x->args[1] : nullptr;
-    return s && !isC(s) && s->ty == IT_W && !L.in[s->bb->id] ? x : ivStep(L, iv);
+    return s && !isC(s) && s->ty == IT_W && (!L.in[s->bb->id] || invOp(L, s)) ? x : ivStep(L, iv);
+  }
+  // an operation of the loop on invariants or constants only (an invariant
+  // step the loop computes), copied before instruction j of P by invCopy
+  static bool invOp(const Loop& L, Inst* s) {
+    bool arith = s->op == Op::Add || s->op == Op::Sub || s->op == Op::Shl || s->op == Op::Mul;
+    if (!arith || s->args.n != 2)
+      return false;
+    for (Inst* a : s->args)
+      if (!isC(a) && L.in[a->bb->id])
+        return false;
+    return true;
+  }
+  Inst* invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
+    if (!L.in[s->bb->id])
+      return s;
+    Inst* c = clone(s, P);
+    P->insts.pop();
+    for (u32 k = 0; k < s->args.n; k++)
+      addArg(c, invCopy(L, s->args[k], P, j));
+    insertAt(P, j++, c);
+    return c;
   }
   // e as m * iv + k + the invariant terms sym (f * v; with L), linear
   // through additions, subtractions, shifts and products by constants (the
@@ -5411,15 +5437,16 @@ struct Opt {
     Inst* c = t->args[0];
     return c->op == Op::LtS || c->op == Op::LtU ? c : nullptr;
   }
-  // P is entered only where a < b holds (compare c's kind): the branch of
-  // its only predecessor on a < b, or the other way on b <= a (with to: P's
-  // own branch into to)
   // the exit test compares words: a 32-bit compare of i0 and n extended
   // from 32 bits as it compares (the counter runs between them)
   bool wordTest(Inst* c, Inst* i0, Inst* n) {
     bool sign = c->op == Op::LtS;
     return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
   }
+  // P is entered only where a < b holds (compare c's kind): the branch of
+  // its only predecessor on a < b, or the other way on b <= a (with to: P's
+  // own branch into to); with ranges (current dominators) also the facts at
+  // P's entry (factsAt) that hold either or decide it (unsigned 0 < b: b != 0)
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false) {
     // or constants that hold it
     if (isC(a) && isC(b) && !c->imm) {
@@ -5435,12 +5462,14 @@ struct Opt {
         ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
          (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
       return true;
-    // or, with current dominators, the ranges their branches give at P
     Vec<Fact> fs;
     i64 v;
     if (!ranges || to != P)
       return false;
     factsAt(P, fs);
+    for (const Fact& F : fs)
+      if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
+        return true;
     return decides(fs, c->op, a, b, (u32)c->imm, v) && v;
   }
   // a memory access at p (plus constants or an invariant) in a block that
@@ -5584,33 +5613,79 @@ struct Opt {
         g.reg |= !own;
       }
   }
-  // a bound of the registers a loop takes: the values it reads from before and all it defines
+  // the integer registers a loop takes (MaxLive, as GCC's ivopts weighs
+  // register pressure): the invariants it reads, and the most values of the
+  // loop live at once in one block (a value of another block from the
+  // block's start, one used in another block to its end)
+  static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && !isC(i); }
   i32 loopValues(const Loop& L) {
     Vec<u8> seen;
+    Vec<i32> from, to, delta;
+    Vec<Inst*> vals;
     seen.resize(f->nextId);
     seen.fill(0);
-    i32 n = 0;
-    for (Block* b : f->blocks)
-      if (L.in[b->id])
-        for (Inst* i : b->insts) {
-          if (i->dead || i->op == Op::DbgValue)
-            continue;
-          if (i->ty != IT_VOID && !seen[i->id]++)
-            n++;
-          for (Inst* a : i->args)
-            if (!isC(a) && !L.in[a->bb->id] && !seen[a->id]++)
-              n++;
+    from.resize(f->nextId);
+    to.resize(f->nextId);
+    i32 inv = 0, most = 0;
+    for (Block* b : f->blocks) {
+      if (!L.in[b->id])
+        continue;
+      vals.clear();
+      i32 n = (i32)b->insts.n;
+      auto touch = [&](Inst* v, i32 s, i32 e) {
+        if (seen[v->id] != 2) {
+          seen[v->id] = 2;
+          from[v->id] = s;
+          to[v->id] = e;
+          vals.push(v);
         }
-    return n;
+        from[v->id] = s < from[v->id] ? s : from[v->id];
+        to[v->id] = e > to[v->id] ? e : to[v->id];
+      };
+      for (i32 k = 0; k < n; k++) {
+        Inst* i = b->insts[(u32)k];
+        if (i->dead || i->op == Op::DbgValue)
+          continue;
+        if (i->op != Op::Phi)
+          for (Inst* a : i->args) {
+            if (!intVal(a))
+              continue;
+            if (!L.in[a->bb->id])
+              inv += !seen[a->id] ? (seen[a->id] = 1) : 0;
+            else
+              touch(a, a->bb == b ? k : 0, k);
+          }
+        if (!intVal(i))
+          continue;
+        bool out = false;
+        for (Inst* u : i->users)
+          out |= !u->dead && (u->bb != b || u->op == Op::Phi);
+        touch(i, k, out ? n : k);
+      }
+      delta.resize((u32)n + 2);
+      delta.fill(0);
+      for (Inst* v : vals) {
+        seen[v->id] = 0;
+        delta[(u32)from[v->id]]++;
+        delta[(u32)to[v->id] + 1]--;
+      }
+      i32 live = 0;
+      for (i32 k = 0; k <= n; k++) {
+        live += delta[(u32)k];
+        most = live > most ? live : most;
+      }
+    }
+    return inv + most;
   }
   // iv dies when the uses in `gone` (marked by id) leave: only its step,
   // the exit compare and those reach it (through the arithmetic of terms)
-  bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0) {
+  // (with L: only its uses in L count)
+  bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr) {
     for (Inst* u : v->users) {
-      if (u->dead || u->op == Op::DbgValue || u == iv || u == cmp || gone[u->id])
+      if (u->dead || u->op == Op::DbgValue || u == iv || u == cmp || gone[u->id] || (L && !L->in[u->bb->id]))
         continue;
       bool lin = u->op == Op::Add || u->op == Op::Sub || u->op == Op::Shl || u->op == Op::Mul;
-      if (lin && depth < 8 && dies(u, iv, cmp, gone, depth + 1))
+      if (lin && depth < 8 && dies(u, iv, cmp, gone, depth + 1, L))
         continue;
       return false;
     }
@@ -5630,7 +5705,7 @@ struct Opt {
     Vec<Group> gs;
     Vec<u8> gone;
     Vec<i64> ms;
-    Vec<Inst*> scaled;
+    Vec<Inst*> scaled, syms;
     Vec<Sym> sym;
     for (Block* H : heads) {
       if (!loopAt(H, L))
@@ -5694,7 +5769,7 @@ struct Opt {
         Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
         bool counted = cmp && !down && countable(L);
         bool exitOk = cmp && (counted ||
-                              (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n)));
+                              (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n, nullptr, true)));
         gone.resize(f->nextId);
         // every choice: groups as pointers (mask), the scaled index of the
         // other ones as induction variables of their own (sc); per
@@ -5703,7 +5778,7 @@ struct Opt {
         u32 bestMask = 0;
         bool bestScaled = false;
         i64 bestCost = -1;
-        // beyond the old margin what a bound of the loop's pressure leaves
+        // beyond the old margin what the loop's register pressure leaves
         i32 slack = M.addr.intRegs >= 24 ? 1 : 0, room = (i32)M.addr.intRegs - loopValues(L);
         slack = room > slack ? room : slack;
         for (u32 mask = 0; mask < 1u << gs.n; mask++)
@@ -5718,8 +5793,11 @@ struct Opt {
               bool p = mask >> k & 1;
               if (p) {
                 cost += g.ptr;
-                // and a scaled register step
-                regs += 1 + (sr && g.m != 1);
+                // and a scaled register step, one per factor
+                bool seen = false;
+                for (u32 e = 0; e < k; e++)
+                  seen |= (mask >> e & 1) && gs[e].m == g.m;
+                regs += 1 + (sr && g.m != 1 && !seen);
               } else {
                 cost += g.idx;
                 bool seen = false;
@@ -5743,6 +5821,19 @@ struct Opt {
                 }
               regs -= first && all;
             }
+            // an invariant term whose uses in the loop all leave frees its register
+            syms.clear();
+            for (u32 k = 0; k < gs.n; k++)
+              if (mask >> k & 1)
+                for (Sym& t : gs[k].sym) {
+                  bool seen = false;
+                  for (Inst* v : syms)
+                    seen |= v == t.v;
+                  if (!seen) {
+                    syms.push(t.v);
+                    regs -= !isC(t.v) && t.v != sr && dies(t.v, iv, nullptr, gone, 0, &L);
+                  }
+                }
             if (sc && (sr || !scaledOk || !ms.n))
               continue;
             cost += ms.n;
@@ -5787,6 +5878,10 @@ struct Opt {
         };
         ms.clear();
         scaled.clear();
+        if (sr) {
+          u32 j = P->insts.n - 1;
+          sr = invCopy(L, sr, P, j);
+        }
         for (u32 k = 0; k < gs.n; k++) {
           Group& g = gs[k];
           i64 cm = (i64)((u64)c * (u64)g.m);
@@ -5907,7 +6002,7 @@ struct Opt {
         for (Inst* u : x->users)
           only &= u == iv || u == cmp || u->op == Op::DbgValue;
         Inst* i0 = iv->args[L.pk];
-        if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n))
+        if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true))
           continue;
         Inst *q = nullptr, *y = nullptr;
         u32 k = 64;
