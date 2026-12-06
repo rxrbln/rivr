@@ -64,8 +64,8 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
-| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
-| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow!, BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
+| `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
 | `ppc` | 32-bit PowerPC big endian, classic G3/G4 FPU, optionally AltiVec | SysV, static ELF32, JIT |
@@ -2658,6 +2658,52 @@ Working end to end on all targets:
   language builtins that use them; its `clz` could select `Clz`, which
   the backend does not do yet.
 
+  x86-64 and i386 (`codegen/x86/`; VEX encodings of the Intel SDM vol. 2
+  and the AMD APM vol. 3, W1 for 64 bits; `all` on x86-64 has all three,
+  i386's `all` none, as the Core Duo its ext mode runs on):
+  - `bmi` (BMI1): `blsr`, `blsi`, `blsmsk` for `x & (x - 1)`, `x & -x`,
+    `x ^ (x - 1)` (the shared single-bit matcher's lowest-set-bit forms:
+    of `u32` the 32-bit forms, of `i32` with `movsxd` after them; a
+    compare of `blsr`'s or `blsi`'s result with 0 takes its ZF, so
+    `x & (x - 1) == 0` is one instruction and the branch); `andn` for
+    `x & ~y` and `x & zext32(~y)` (no copy, no `not`; the `and` then takes
+    no load). `bextr` is not selected: a constant field needs its control
+    in a register (a `mov` of an immediate), no shorter than `shr`, `and`,
+    and GCC does not use it either (only TBM's immediate form).
+  - `bmi2` (BMI2): `shlx`, `shrx`, `sarx` for shifts by a register count
+    (three operands, no copy and no `rcx`), `rorx` for rotates by a
+    constant (a left rotate by `w - k`; no flags), `bzhi` for `x & ((1 <<
+    n) - 1)` where `n` is known to be below the word (`bzhi` keeps every
+    bit from 64 on, the IR's shift by `n % 64` none), also of 32 bits for
+    a mask zero-extended from them. Shift counts drop the extensions and
+    masks that keep their bits modulo the word (`bitNum`), also for the
+    `cl` forms without BMI2 (x86-64: 132 bytes less in 26 programs; i386,
+    whose 64-bit shifts mask their counts: 9727 bytes and 3525
+    instructions less in 123 programs).
+  - `lzcnt` (ABM): `FT_CLZ`, `Clz` as `lzcnt` of 64 or 32 bits, of 8 and 16
+    bits `movzx`, `lzcnt`, `sub` (24 or 16); without it the generic binary
+    search. The `bulldozer` model implies it (GCC's `PTA_BDVER1` has ABM
+    and LZCNT; BMI1 came with Piledriver, BMI2 with Excavator); the Atom
+    has none. Without ABM `lzcnt`'s encoding runs as `bsr`, so it must not
+    be enabled for CPUs without it. qemu 11.1 decodes it only with BMI1
+    (`decode_0FBD`), so the runner's i386 `bulldozer` mode runs qemu's
+    `Opteron_G4` with `bmi1=on`.
+  Over tests, tests/opt, tests/tools (executables) and the kernel suites
+  (objects) at `-O2`, `--cpu +bmi+bmi2+lzcnt` against the baseline:
+  x86-64 54 programs, 10273 bytes and 2874 instructions less (BMI1 alone
+  67 bytes in 9 programs, BMI2 4646 bytes in 54, LZCNT 5503 bytes in the
+  6 programs with `clz`, the math library's mostly); i386 128 programs,
+  31309 bytes and 15106 instructions less (`shlx`, `shrx` and `andn` of
+  the legalized 64-bit shifts). On the Ryzen 9 9950X3D (`PIN=14`, gcc 16.1,
+  whose default is `-march=nocona` without BMI1, BMI2 or LZCNT): SHA-256
+  474 MB/s for rivr `-O2` against 460 for gcc `-O2`, 513 for rivr
+  `--cpu +bmi+bmi2+lzcnt` against 472 for gcc `-O2 -mbmi -mbmi2 -mlzcnt`
+  (the `andn` of the rounds' choice function alone gives 510, `rorx`
+  nothing measurable); the kernel suites stay within their run-to-run
+  noise (UTF-8 `lead` and `latin1` vary by 10% either way).
+  `tests/bmi.rv` runs the forms against references by loops (ext mode,
+  natively), `tests/opt/bmi_x86.rv` checks them in the listing.
+
   The index is a regular operand (`MInst::base`, `index`, `shift`). When a
   store's base, index and value are all spilled, more than the two scratch
   registers, register allocation adds the index to the base first through
@@ -2951,6 +2997,8 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     narrowing accesses); no 64-bit integer lanes as rivr's words are 32
     bits. Results to and from the ABI's `st(0)` go through memory.
   - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
+  - `bmi`, `bmi2`, `lzcnt`: the scalar forms of x86-64 (see the optional
+    ISA extensions), in 32-bit operand size; not in `all`.
   With 8 `xmm` registers, a function with SSE vectors gives all eight to
   them and keeps its scalar floats on the x87 (they reach a lane through
   memory); otherwise scalar floats use `xmm0`-`xmm5` (`xmm6`, `xmm7` the
@@ -4635,8 +4683,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   |-------|---------|---------|-------|--------|
   | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (GCC's `X86_TUNE_USE_BT`) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
-  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
-  | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: GCC's `PTA_BDVER1`); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |

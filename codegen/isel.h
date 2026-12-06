@@ -414,13 +414,18 @@ struct ISel {
   // is that extension of the word operation's (ext 0 where it is not needed);
   // cond: i's only user compares it with 0. bitOk takes the forms the target
   // encodes; the shifts, nots and extensions only they read are not computed
-  // (F_BIT) ---
+  // (F_BIT). LCLR, LISO, LMSK: x & (x - 1), x & -x, x ^ (x - 1) (the lowest
+  // set bit cleared, isolated, the mask up to it), of ext bits with x and
+  // x - 1 or -x extended alike (sext or zext of the narrow operation) ---
   struct Bit {
     enum Kind : u8 { SET,
                      CLR,
                      INV,
                      EXT,
-                     TEST };
+                     TEST,
+                     LCLR,
+                     LISO,
+                     LMSK };
     Inst *x = nullptr, *n = nullptr;
     u32 k = 0;
     u8 kind = SET, ext = 0;
@@ -452,6 +457,31 @@ struct ISel {
       b = b->args[0];
     return b->op == Op::Shl && isC(b->args[0]) && b->args[0]->imm == 1 ? b->args[1] : nullptr;
   }
+  // the lowest set bit operations
+  bool lowBit(Inst* i, Inst* x, Inst* b, bool c32, Bit& r) {
+    u64 all = lowOnes(M.wordBits);
+    if ((x->op == Op::ZExt || x->op == Op::SExt) && b->op == x->op && b->imm == x->imm) {
+      r.ext = (u8)x->imm;
+      r.sgn = x->op == Op::SExt;
+      x = x->args[0];
+      b = b->args[0];
+    }
+    bool dec = b->op == Op::Add && b->args[0] == x && isC(b->args[1]) && ((u64)b->args[1]->imm & all) == all;
+    bool neg = (b->op == Op::Sub && isK0(b->args[0]) && b->args[1] == x) || (b->op == Op::Neg && b->args[0] == x);
+    if (i->op == Op::And && (dec || neg))
+      r.kind = dec ? Bit::LCLR : Bit::LISO;
+    else if (i->op == Op::Xor && dec)
+      r.kind = Bit::LMSK;
+    else
+      return false;
+    r.x = x;
+    // a 32-bit compare with 0 tests the low half
+    if (r.cond && c32 && !r.ext) {
+      r.ext = 32;
+      r.sgn = false;
+    }
+    return true;
+  }
   bool singleBit(Inst* i, Bit& r) {
     if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::And))
       return false;
@@ -462,6 +492,11 @@ struct ISel {
     bool c32 = cond && c->imm == 32;
     for (u32 j = 0; j < 2; j++) {
       Inst *x = i->args[j], *b = i->args[1 - j];
+      r = Bit();
+      r.x = x;
+      r.cond = cond;
+      if (lowBit(i, x, b, c32, r))
+        return true;
       r = Bit();
       r.x = x;
       r.cond = cond;
@@ -535,7 +570,7 @@ struct ISel {
       if (i->dead || (folded[i->id] && folded[i->id] != F_AND) || !singleBit(i, r) || !inReg(r.x) || (r.n && !inReg(r.n)))
         continue;
       // an and its compare tests (F_AND) is a test of the bit there
-      if ((folded[i->id] == F_AND && r.kind != Bit::EXT && r.kind != Bit::TEST) || !bitOk(i, r))
+      if ((folded[i->id] == F_AND && r.kind != Bit::EXT && r.kind != Bit::TEST && (r.kind < Bit::LCLR || !r.cond)) || !bitOk(i, r))
         continue;
       bits.push(r);
       bitIdx[i->id] = bits.n;

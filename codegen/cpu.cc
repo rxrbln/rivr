@@ -570,8 +570,11 @@ static const OpCost ev5[OC_COUNT] = {
 // The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
 // X86_TUNE_USE_BT leaves them out): slowBitOps.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
-// Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
-// (Agner Fog, microarchitecture, 21.9), and software prefetching at -O3
+// Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID,
+// GCC's PTA_BONNELL); Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog,
+// microarchitecture, 21.9), LZCNT (ABM) without BMI1 and BMI2 (GCC's
+// PTA_BDVER1; BMI1 came with Piledriver, BMI2 with Excavator: PTA_BDVER2,
+// PTA_BDVER4), and software prefetching at -O3
 // (GCC's x86-tune.def: X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL for K6,
 // K8, family 10h, Bulldozer and Bobcat, no Intel CPU or Zen); the 7400
 // AltiVec; RVA23U64 makes C, B (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and
@@ -589,8 +592,8 @@ static const CpuModel models[] = {
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
-    {"bulldozer", "i386", "cmov,sse2,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"bulldozer", "x86-64", "avx,f16c,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "i386", "cmov,sse2,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "x86-64", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0},

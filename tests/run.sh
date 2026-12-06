@@ -168,7 +168,9 @@ runner_named() {
 # the CPU models of a target (--cpu, scheduled code with the extensions
 # they imply), the qemu CPU that has those (none: the target's) and
 # optionally the runner if not the target's; qemu
-# has no Pentium Pro, the Pentium II has its cmov; Opteron_G4 is Bulldozer;
+# has no Pentium Pro, the Pentium II has its cmov; Opteron_G4 is Bulldozer
+# (with bmi1=on: qemu 11.1 decodes lzcnt only with BMI1, decode_0FBD, though
+# the APM ties it to ABM, which the model has; rivr emits no BMI1 for it);
 # no Cell either, the 970 has its AltiVec and fsqrt without isel; without
 # ALL one mainstream model per instruction set (x86-64: the Atom, which
 # peels vector loops for alignment)
@@ -187,7 +189,7 @@ cpu_models() {
 	fi
 	case $1 in
 	x86-64) echo "atom/ bulldozer/" ;;
-	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4" ;;
+	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
 	ppc) echo "603/603 7400/7400" ;;
 	ppc64) echo "power4/ e5500/ e6500/ cell/ power8/power8" ;;
 	ppc64be) echo "power4/power5+ 970/970 power6/power7 e5500/ e6500/e6500 cell/970 power8/power8" ;;
