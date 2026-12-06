@@ -99,10 +99,11 @@ enum Op : u16 {
   FTOI,
   FTOX,  // d, a: truncated into an FPR; imm 1 single operand
   FSTOD,
-  FDTOS,   // d, a
-  TA,      // Linux system call, aux arguments
-  FLUSHW,  // the register windows to the stack (V8: Linux trap 3)
-  SAVE,    // imm = -frame size
+  FDTOS,     // d, a
+  TA,        // Linux system call, aux arguments
+  FLUSHW,    // the register windows to the stack (V8: Linux trap 3)
+  SAVE,      // imm = -frame size
+  PREFETCH,  // base [, index], imm; aux = fcn (V9: 0 several reads, 2 several writes)
   P_MV,
   P_FMV,  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
   P_LA,
@@ -245,7 +246,7 @@ struct SPARC : Target {
   // v9: the 64-bit ABI; v8: the V8 multiply and divide instructions (V9
   // has them; V7 multiplies by steps in its own helpers); v8plus: V9
   // instructions in the 32-bit ABI, its registers' values 32-bit words
-  bool v9, v8, v8plus = false, vis2 = false, vis3 = false, cbcond = false;
+  bool v9, v8, v8plus = false, vis2 = false, vis3 = false, cbcond = false, prefetch = false;
   bool isa9() const { return v9 || v8plus; }
   void visUnit();
   const char* helpers() override;

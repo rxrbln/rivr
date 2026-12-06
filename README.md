@@ -661,6 +661,14 @@ Working end to end on all targets:
     `ppc` (603, 7400), 128 on `ppc64*` (POWER4 to POWER8, the 970FX
     manual 2.2.8.4), 64 with the `e5500` and `e6500` models
     (`CpuModel::line`; GCC's rs6000.cc processor costs).
+  - SPARC V9 (`--cpu +prefetch` on sparc64 and on V8+ sparc, implied by
+    `ultrasparc3`): `prefetch` fcn 0 (several reads) or 2 (several
+    writes). It "shall not trap if it is applied to an illegal or
+    nonexistent memory address" (SPARC V9 manual A.42); the UltraSPARC
+    I and II execute it as a NOP (UltraSPARC User's Manual 802-7220-02,
+    14.4.5), so the `ultrasparc` model leaves it out; the UltraSPARC
+    III takes no MMU miss trap for fcn 0-4 (JPS1 Commonality 1.0.4,
+    A.49). 64-byte blocks (A.42: at least 64 bytes prefetched).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
@@ -4425,7 +4433,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2; fetch blocks §1.6 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
   | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
-  | `ultrasparc3` | sparc, sparc64 | vis2; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
+  | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56) | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |

@@ -75,6 +75,7 @@ static const char* names[] = {
     "ta",
     "flushw",
     "save",
+    "prefetch",
     "mov",
     "fmov",
     "la",
@@ -145,6 +146,8 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
   pageSize = 0x2000;          // the UltraSPARC's 8 KB pages, also for 32-bit programs on 64-bit kernels
   baseAddr = 0x100000;
+  prefetchAhead = 256;
+  prefetchLine = 64;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
   // the CFA is the caller's stack pointer (biased on V9), the return
   // address in %o7, after a save in %i7
@@ -232,6 +235,12 @@ void SPARC::visUnit() {
 // umulxhi. cbcond (T4): compare-and-branch
 bool SPARC::enableExt(std::string_view name) {
   bool all = name == "all", v3 = name == "vis3", v2 = v3 || name == "vis2", v1 = v2 || name == "vis";
+  // V9's prefetch for the -O3 prefetching, on 32-bit SPARC once V8+
+  prefetch |= all || name == "prefetch";
+  if (prefetch && isa9())
+    features |= FT_PREFETCH;
+  if (name == "prefetch")
+    return true;
   bool isa9 = all || v1 || name == "cbcond" || name == "v8plus";
   if (!v9 && isa9 && !v8plus) {
     v8plus = true;
@@ -244,6 +253,8 @@ bool SPARC::enableExt(std::string_view name) {
     ri.sub[1].set(G3);
     elfMachine = 18;    // EM_SPARC32PLUS
     elfFlags |= 0x100;  // EF_SPARC_32PLUS
+    if (prefetch)
+      features |= FT_PREFETCH;
   }
   if (isa9 || name == "v8") {
     v8 = true;
@@ -425,6 +436,10 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case LDSW: mem(OC_LOADEXT, false, 4); break;
   case LDUW: mem(OC_LOAD, false, 4); break;
   case LDX: mem(OC_LOAD, false, 8); break;
+  case PREFETCH:
+    s.cls = OC_LOAD;
+    s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
+    break;
   case LDF: mem(OC_FLOAD, false, 4); break;
   case LDDF: mem(OC_FLOAD, false, 8); break;
   case STB: mem(OC_STORE, true, 1); break;
@@ -929,6 +944,7 @@ struct SparcEmitter : Emitter {
     case LDUW: ld(0x00, m, false); break;
     case LDSW: ld(0x08, m, false); break;
     case LDX: ld(0x0b, m, false); break;
+    case PREFETCH: mem(0x2d, m.aux, m.r[0], m); break;
     case STB: sto(0x05, m, false); break;
     case STH: sto(0x06, m, false); break;
     case STW: sto(0x04, m, false); break;

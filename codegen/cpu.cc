@@ -560,6 +560,8 @@ static const OpCost ev5[OC_COUNT] = {
 // 11 cycles late (NEON MPE TRM, DDI 0409G, table 3-10): vecXfer 11.
 // The e5500's and e6500's L1 lines are 64 bytes (E6500RM; GCC's rs6000.cc
 // ppce5500_cost, ppce6500_cost): line 64.
+// The UltraSPARC III prefetches without MMU miss traps (JPS1 Commonality
+// 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
@@ -595,7 +597,7 @@ static const CpuModel models[] = {
     // 32-bit sparc runs these as V8+ (their VIS implies it); the UltraSPARC
     // I takes the III's costs (no table of its own)
     {"ultrasparc", "sparc sparc64", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
-    {"ultrasparc3", "sparc sparc64", "vis2", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"ultrasparc3", "sparc sparc64", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
     {"ev5", "alpha", "", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
