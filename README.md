@@ -2085,7 +2085,14 @@ Working end to end on all targets:
   `fabs`, `copysign`, `signbit`, `isnan`, `isinf` and `isfinite` work on
   the bits, `sqrt` is the builtin. The f32 forms (`sinf` .. `tanhf`, 30)
   round the double function's result once: exact where it is, else
-  faithful. Results are those of rounding to nearest; there is no fenv, so
+  faithful; `expf` and `tanhf` (GELU and softmax of `lib/nn16.rv`) have
+  their own single precision code in double arithmetic: `expf` glibc's
+  (ARM optimized-routines, Szabolcs Nagy) x = (k + r) ln2 / 32, a table
+  of 2^(i/32) and a cubic for 2^(r/32), at most 0.502 ulp and glibc's
+  bits; `tanhf` CORE-MATH's (Sibidanov, glibc 2.41+) odd rational of
+  degree 15/14 with one division, correctly rounded, saturating beyond
+  |x| > 9.01. Against the double functions on x86-64 (`kernels.sh nn16`,
+  scalar) gelu went from 88 to 148 and softmax from 54 to 117 Melem/s. Results are those of rounding to nearest; there is no fenv, so
   no exception flags. Out arguments are pointers as in C (`frexp(x, &e)`).
   One change to the sources: fdlibm's `pow` for |y| > 2^31 with |1 - x| <=
   2^-20 multiplies x - 1 (up to 33 bits) by a 24-bit head of 1/ln2, which
@@ -2105,7 +2112,7 @@ Working end to end on all targets:
   0.888, `atan` 0.762, `atan2` 1.330, `exp` 0.862, `expm1` 0.806, `log`
   0.890, `log2` 0.733, `log10` 0.680, `log1p` 0.786, `pow` 0.823, `cbrt`
   0.666, `hypot` 1.014, `sinh` 1.637, `cosh` 1.252, `tanh` 2.045, `asinh`
-  1.538, `acosh` 1.947, `atanh` 1.583; the f32 forms 0.5; the others
+  1.538, `acosh` 1.947, `atanh` 1.583; the f32 forms 0.5 (`expf` 0.502); the others
   exact. Those above 1 ulp round an intermediate by design (the quotient
   y / x, the sum under `sqrt`, `expm1` or `log1p` in musl's hyperbolics,
   which it documents with up to 2 ulp); the musl ports give musl's C bits
