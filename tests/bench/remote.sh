@@ -22,7 +22,7 @@ $RIVR --target $T -c $OPT lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; *) EXTS=${EXTS-} ;; esac
-SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards}
+SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S
 	src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"

@@ -1,7 +1,7 @@
 // rivr - shared parts of the kernel benchmark drivers: the clock, the data
 // generator, the best of 5 runs, and the C builds of the kernels (s_ -O2
 // without vectorization, o2_ -O2, o3_ -O3 -march=native, with BENCH_TCC t_
-// by tcc); a driver declares them with C_BUILDS(C_DECL), its DECL(prefix),
+// by tcc, none with BENCH_NOC); a driver declares them with C_BUILDS(C_DECL), its DECL(prefix),
 // and lists them after rivr's with C_BUILDS(C_IMPL), its IMPL(name, prefix)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -17,7 +17,11 @@
 #else
 #define C_TCC(X)
 #endif
+#ifdef BENCH_NOC
+#define C_BUILDS(X)
+#else
 #define C_BUILDS(X) X(s_, "C -O2 scalar") X(o2_, "C -O2") X(o3_, "C -O3 -march=native") C_TCC(X)
+#endif
 #define C_DECL(p, name) DECL(p)
 #define C_IMPL(p, name) IMPL(name, p),
 #define C_ONE(p, name) +1

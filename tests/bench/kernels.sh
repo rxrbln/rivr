@@ -1,5 +1,5 @@
 #!/bin/bash
-# rivr - kernel suites (lib/SUITE.rv: utf8 adler32 image linpack scimark coremark richards, or those
+# rivr - kernel suites (lib/SUITE.rv: utf8 adler32 image linpack scimark coremark richards nn16, or those
 # named) against the same loops in C (tests/bench/SUITEk.c, or C++ in SUITEk.cpp, at -O2 without
 # vectorization, -O2 and -O3 -march=native, or the ISA the compiler and
 # /proc/cpuinfo agree on): rivr scalar, with its
@@ -13,7 +13,7 @@ RIVR=${RIVR:-build/rivr}
 OPT=${BENCH_OPT:--O2}
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
-SUITES=${*:-utf8 adler32 image linpack scimark coremark richards}
+SUITES=${*:-utf8 adler32 image linpack scimark coremark richards nn16}
 D=build/bench/kernels
 # -march=native, or where the compiler lacks it (gcc for RISC-V) the ISA of
 # /proc/cpuinfo with each extension the compiler accepts
@@ -63,26 +63,33 @@ for S in $SUITES; do
 			$CC $1 -DPFX=$2_ -c tests/bench/${S}k.c -o $D/$S/c-$2.o
 		fi
 	}
-	cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
-	cbuild -O2 o2 || exit 1
-	cbuild "-O3 $NATIVE" o3 || exit 1
+	# nn16's C side needs _Float16 (gcc 12 on x86-64, AArch64, RISC-V): without it rivr's rows only
+	cobjs="$D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o" noc=
+	if [ $S = nn16 ] && ! echo '_Float16 x;' | $CC -c -x c - -o /dev/null > /dev/null 2>&1; then
+		cobjs= noc=-DBENCH_NOC
+	else
+		cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
+		cbuild -O2 o2 || exit 1
+		cbuild "-O3 $NATIVE" o3 || exit 1
+	fi
 	# tcc, where installed, for the C suites; without unwind tables (0.9.27-32b5977
 	# put the FDE offsets into .eh_frame, not the RELA addends, until T2's
 	# eh-frame-rela.patch) and GNU-stack notes
 	tcc= tobj=
-	if [ -n "$TCC" ] && [ ! -f tests/bench/${S}k.cpp ]; then
+	if [ -n "$TCC" ] && [ ! -f tests/bench/${S}k.cpp ] && [ -n "$cobjs" ] &&
+		{ [ $S != nn16 ] || echo '_Float16 x;' | $TCC -c - -o /dev/null > /dev/null 2>&1; }; then
 		cbuild -fno-asynchronous-unwind-tables t $TCC || exit 1
 		tcc="-DBENCH_TCC -z noexecstack" tobj=$D/$S/c-t.o
 	fi
 	libs=
 	[ $S = adler32 ] && libs=-lz
-	[ $S = linpack ] || [ $S = scimark ] && libs=-lm
+	[ $S = linpack ] || [ $S = scimark ] || [ $S = nn16 ] && libs=-lm
 	# RIVR_ONLY: rivr's builds only, the C rows of an earlier run stand
 	first=c
 	[ -n "$RIVR_ONLY" ] && first=
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)
-		$CC -O2 -Itests/bench $tcc -o $D/$S/$n tests/bench/$S.c $o $D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $tobj $libs || exit 1
+		$CC -O2 -Itests/bench $tcc $noc -o $D/$S/$n tests/bench/$S.c $o $cobjs $tobj $libs || exit 1
 		$PIN_CMD $D/$S/$n "${n/-/ $OPT }" $first || exit 1
 		first=
 	done

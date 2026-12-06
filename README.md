@@ -4963,6 +4963,30 @@ three runs; g++ 16.1, clang++ 23):
 rivr's virtual calls (a load of the vtable pointer and the entry, an
 indirect call) run as fast as g++'s and clang++'s at `-O2`.
 
+### Half precision layer
+
+`lib/nn16.rv` is a small neural network layer in `f16`, the main use of
+half precision: `f16` weights and activations, `f32` sums. `kernels.sh
+nn16` (in the default suites) times a 256 x 256 matrix-vector product
+(`matvec`) and a 64 x 64 x 64 matrix product with the second matrix
+transposed (`matmul`) in MFLOPS, and ReLU, GELU (tanh approximation,
+`tanhf`) and softmax (`expf`) over 4096 elements in Melem/s, against the
+same loops in C with `_Float16` (`tests/bench/nn16k.c`). The results agree
+within 2 `f16` ulps (relative 2^-9; the products near 0 within 2^-14), not
+bit for bit: contracted and plain `f32` sums and libm's `expf` and `tanhf`
+differ in the last `f32` bits, which can round to a neighbouring `f16`.
+Where the C compiler lacks `_Float16` (32-bit and 64-bit PowerPC, gcc
+before 12, tcc) a compile probe leaves the C rows out (`n/a`) and rivr's
+rows run. rivr has no `f16` vector lanes yet. Ryzen 9 9950X3D, gcc 16.1,
+rivr's software `f16` (`PIN=6`):
+
+| | matvec | matmul | relu | gelu | softmax |
+|---|---:|---:|---:|---:|---:|
+| rivr `-O2` scalar | 954 | 1004 | 1102 | 91 | 56 |
+| rivr `-O2` AVX2 | 877 | 910 | 927 | 113 | 65 |
+| C `-O2` (libgcc conversions) | 317 | 313 | 301 | 49 | 15 |
+| C `-O3 -march=native` (F16C conversions, vectorized) | 4905 | 5991 | 2790 | 226 | 170 |
+
 ### rivr, gcc, clang and tcc
 
 Where tcc (Fabrice Bellard's Tiny C Compiler, a single-pass compiler

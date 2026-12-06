@@ -1,0 +1,59 @@
+// rivr - a neural network layer in half precision: f16 weights and
+// activations, f32 accumulation; matrix-vector and matrix-matrix products,
+// ReLU, GELU (tanh approximation) and softmax (expf and tanhf of math.rv)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// needs: lib/math.rv
+
+// y = W x of the m x n row-major W
+pub fn matvec(*f16 y, *f16 w, *f16 x, isize m, isize n) {
+    for (isize i = 0; i < m; i += 1) {
+        *f16 r = &w[i * n];
+        f32 s = 0;
+        for (isize j = 0; j < n; j += 1)
+            s += r[j] as f32 * x[j] as f32;
+        y[i] = s as f16;
+    }
+}
+
+// c = a b of the n x n matrices, b given transposed (bt, rows are columns)
+pub fn matmul(*f16 c, *f16 a, *f16 bt, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        for (isize j = 0; j < n; j += 1) {
+            *f16 r = &a[i * n];
+            *f16 q = &bt[j * n];
+            f32 s = 0;
+            for (isize k = 0; k < n; k += 1)
+                s += r[k] as f32 * q[k] as f32;
+            c[i * n + j] = s as f16;
+        }
+    }
+}
+
+pub fn relu(*f16 y, *f16 x, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = if (x[i] > 0 as f16) x[i] else 0 as f16;
+}
+
+// 0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))
+pub fn gelu(*f16 y, *f16 x, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 v = x[i] as f32;
+        f32 t = tanhf(0.7978845608 * (v + 0.044715 * v * v * v));
+        y[i] = (0.5 * v * (1.0 + t)) as f16;
+    }
+}
+
+// e^(x - max) / sum, the sum in f32
+pub fn softmax(*f16 y, *f16 x, isize n) {
+    f32 mx = x[0] as f32;
+    for (isize i = 1; i < n; i += 1)
+        if (x[i] as f32 > mx)
+            mx = x[i] as f32;
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += expf(x[i] as f32 - mx);
+    f32 r = 1.0 / s;
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (expf(x[i] as f32 - mx) * r) as f16;
+}
