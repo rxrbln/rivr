@@ -576,7 +576,7 @@ static u64 addl(u32 d, i64 imm) {
 }
 // cmp p1, p2 = a, b (or imm, b): relation eq, lt, ltu
 static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
-  static const u32 major[3] = {0xe, 0xc, 0xd};
+  static const u32 major[] = {0xe, 0xc, 0xd};
   u64 x = opc(major[rel]) | fld((imm ? 2 : 0) + (w32 ? 1 : 0), 34, 2) | fld(p1, 6, 6) | fld(p2, 27, 6) | fld(b, 20, 7);
   if (imm)
     return x | fld((u64)a, 13, 7) | fld((u64)a >> 7, 36, 1);
@@ -641,14 +641,15 @@ enum Unit : u8 { U_M,
                  U_F,
                  U_B,
                  U_L,
-                 U_A };
-static const u64 NOP[5] = {opc(0) | fld(1, 27, 4), opc(0) | fld(1, 27, 6), opc(0) | fld(1, 27, 6), opc(2), 0};
+                 U_A,
+                 U_COUNT };
+static const u64 NOP[] = {opc(0) | fld(1, 27, 4), opc(0) | fld(1, 27, 6), opc(0) | fld(1, 27, 6), opc(2), 0};
 static const u64 NOPX = opc(0) | fld(1, 27, 6);
 
 // templates: units, internal stops (bit k: after slot k)
 struct Tmpl {
   u8 code;
-  u8 u[3];
+  u8 u[SLOTS];
   u8 stops;
 };
 static const Tmpl tmpls[] = {
@@ -665,16 +666,16 @@ static const Tmpl tmpls[] = {
     {0x18, {U_M, U_M, U_B}, 0},
     {0x1c, {U_M, U_F, U_B}, 0},
 };
-const u32 NT = sizeof tmpls / sizeof tmpls[0];
+const u32 NT = countof(tmpls);
 
 // whether one cycle's instructions (m M, i I, f F, b B, l movl, a A on M
 // or I units) fit one or two bundles without inner stops within Itanium
 // 2's dispersal (4 M, 2 I with movl, 2 F, 3 B units): the scheduler's
 // cycles then need no third bundle
 static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
-  if (m > 4 || i > 2 || f > 2 || b > 3 || l > 2 || a > 6)
+  if (m > DISP_M || i > DISP_I || f > DISP_F || b > DISP_B || l > DISP_I || a > DISP_M + DISP_I)
     return false;
-  static u8 table[5 * 3 * 3 * 4 * 3 * 7];
+  static u8 table[DISP_M + 1][DISP_I + 1][DISP_F + 1][DISP_B + 1][DISP_I + 1][DISP_M + DISP_I + 1];
   static bool done = false;
   if (!done) {
     for (u32 x = 0; x <= NT; x++)
@@ -683,7 +684,7 @@ static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
         for (u32 t : {x, y}) {
           if (t == NT || tmpls[t].stops)
             continue;
-          for (u32 k = 0; k < 3; k++) {
+          for (u32 k = 0; k < SLOTS; k++) {
             u8 u = tmpls[t].u[k];
             M += u == U_M;
             I += u == U_I;
@@ -692,25 +693,25 @@ static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
             L += u == U_L && k == 1;
           }
         }
-        for (u32 mm = 0; mm <= 4 && mm <= M; mm++)
-          for (u32 ii = 0; ii <= 2 && ii <= I; ii++)
-            for (u32 ff = 0; ff <= 2 && ff <= F; ff++)
-              for (u32 bb = 0; bb <= 3 && bb <= B; bb++)
-                for (u32 ll = 0; ll <= 2 && ll <= L && ii + ll <= 2; ll++)
-                  for (u32 aa = 0; aa <= 6; aa++) {
+        for (u32 mm = 0; mm <= DISP_M && mm <= M; mm++)
+          for (u32 ii = 0; ii <= DISP_I && ii <= I; ii++)
+            for (u32 ff = 0; ff <= DISP_F && ff <= F; ff++)
+              for (u32 bb = 0; bb <= DISP_B && bb <= B; bb++)
+                for (u32 ll = 0; ll <= DISP_I && ll <= L && ii + ll <= DISP_I; ll++)
+                  for (u32 aa = 0; aa <= DISP_M + DISP_I; aa++) {
                     // the A instructions on free M slots first, then I slots
                     u32 am = aa < M - mm ? aa : M - mm;
-                    if (mm + am > 4)
-                      am = 4 - mm;
+                    if (mm + am > DISP_M)
+                      am = DISP_M - mm;
                     u32 ai = aa - am;
-                    if (ai > I - ii || ii + ai + ll > 2)
+                    if (ai > I - ii || ii + ai + ll > DISP_I)
                       continue;
-                    table[((((mm * 3 + ii) * 3 + ff) * 4 + bb) * 3 + ll) * 7 + aa] = 1;
+                    table[mm][ii][ff][bb][ll][aa] = 1;
                   }
       }
     done = true;
   }
-  return table[((((m * 3 + i) * 3 + f) * 4 + b) * 3 + l) * 7 + a];
+  return table[m][i][f][b][l][a];
 }
 
 // resources for dependencies: GRs, FRs, predicates, branch registers,
@@ -744,7 +745,7 @@ struct Ins {
   u16 mbase = 0;
   u32 mobj = 0;
   i64 moff = 0;
-  u16 rd[8], wr[8];
+  u16 rd[INS_RES], wr[INS_RES];
   i32 target = -1;     // block of an IP-relative branch
   bool cspec = false;  // ld.sa: may cross side exits (its check stays)
   bool ret = false;    // br.ret
@@ -782,7 +783,7 @@ struct PendingRel {
 
 struct Bundle {
   u8 tmpl;
-  i32 slot[3];
+  i32 slot[SLOTS];
 };
 
 struct IaEmitter : Emitter {
@@ -1955,7 +1956,7 @@ struct IaEmitter : Emitter {
         ready.push(i);
     u32 done = 0, c = 0;
     for (; done < n; c++) {
-      u32 cnt[6] = {}, total = 0, lds = 0, sts = 0;
+      u32 cnt[U_COUNT] = {}, total = 0, lds = 0, sts = 0;
       cycle.clear();
       for (;;) {
         i32 best = -1;
@@ -1964,7 +1965,7 @@ struct IaEmitter : Emitter {
           if (earliest[i] > c)
             continue;
           u8 u = ins[R[i]].unit;
-          if (total + (u == U_L ? 2 : 1) > 6 || !packs(cnt[U_M] + (u == U_M), cnt[U_I] + (u == U_I), cnt[U_F] + (u == U_F), cnt[U_B] + (u == U_B), cnt[U_L] + (u == U_L), cnt[U_A] + (u == U_A)))
+          if (total + (u == U_L ? 2 : 1) > ISSUE || !packs(cnt[U_M] + (u == U_M), cnt[U_I] + (u == U_I), cnt[U_F] + (u == U_F), cnt[U_B] + (u == U_B), cnt[U_L] + (u == U_L), cnt[U_A] + (u == U_A)))
             continue;
           // two load and two store ports
           if (((ins[R[i]].flags & SF_LOAD) && lds >= 2) || ((ins[R[i]].flags & SF_STORE) && sts >= 2))
@@ -2079,7 +2080,7 @@ struct IaEmitter : Emitter {
     while (!(mask >> t & 1))
       t++;
     cb.tmpl = (u8)(tmpls[t].code | (stop ? 1 : 0));
-    for (u32 k = n; k < 3; k++)
+    for (u32 k = n; k < SLOTS; k++)
       cb.slot[k] = -1;
     // the unit of each nop comes from the template
     out.push(cb);
@@ -2090,12 +2091,12 @@ struct IaEmitter : Emitter {
   void start() {
     n = 0;
     mask = (1u << NT) - 1;
-    for (u32 k = 0; k < 3; k++)
-      cb.slot[k] = -1;
+    for (i32& s : cb.slot)
+      s = -1;
   }
   // the slot of x in the open bundle with stop before it or not, -1 if none
   i32 fit(const Ins& x, bool stop, u32& nm) {
-    for (u32 j = (x.flags & SF_SLOT2) ? 2 : n; j < 3; j++) {
+    for (u32 j = (x.flags & SF_SLOT2) ? SLOTS - 1 : n; j < SLOTS; j++) {
       nm = 0;
       for (u32 t = 0; t < NT; t++) {
         if (!(mask >> t & 1))
@@ -2151,11 +2152,11 @@ struct IaEmitter : Emitter {
     }
     groupStore |= (x.flags & SF_STORE) != 0;
     forceStop = (x.flags & SF_LASTG) == SF_LASTG;
-    if (forceStop && n == 3)
+    if (forceStop && n == SLOTS)
       close(true), start();
     for (u32 k = 0; k < x.nw; k++)
       group.push(Write{x.wr[k], x.qp, x.unit});
-    if (n == 3)
+    if (n == SLOTS)
       close(false), start();
     if (x.flags & SF_CALL) {
       close(false);
@@ -2249,7 +2250,7 @@ struct IaEmitter : Emitter {
     for (u32 i = from; i < out.n; i++) {
       const Bundle& bd = out[i];
       u8 stops = tmpls[tmplIdx[i]].stops;
-      for (u32 k = 0; k < 3; k++) {
+      for (u32 k = 0; k < SLOTS; k++) {
         if (!open) {
           open = true;
           start = t;
@@ -2260,15 +2261,17 @@ struct IaEmitter : Emitter {
         }
         if (bd.slot[k] >= 0)
           grp.push((u32)bd.slot[k]);
-        if ((stops >> k & 1) || (k == 2 && (bd.tmpl & 1)))
+        if ((stops >> k & 1) || (k == SLOTS - 1 && (bd.tmpl & 1)))
           endGroup();
       }
     }
     endGroup();
     return t;
   }
+  // orders searched for cycles of up to PLACE_MAX instructions
+  static const u32 PLACE_MAX = 8;
   void placeCycle(const u32* xs, const u32* pre, u32 k) {
-    if (k == 1 || k > 8) {
+    if (k == 1 || k > PLACE_MAX) {
       for (u32 j = 0; j < k; j++)
         place(xs[j]);
       return;
@@ -2276,13 +2279,13 @@ struct IaEmitter : Emitter {
     Snap snap;
     save(snap);
     auto restore = [&]() { this->restore(snap); };
-    u32 ord[8], best[8], used = 0, bestCost = ~0u;
+    u32 ord[PLACE_MAX], best[PLACE_MAX], used = 0, bestCost = ~0u;
     // depth-first over the orders the dependences allow, the given one first
     auto dfs = [&](auto& self, u32 d) -> void {
       if (d == k) {
         for (u32 j = 0; j < k; j++)
           place(xs[ord[j]]);
-        u32 cost = out.n * 3 + n;
+        u32 cost = out.n * SLOTS + n;
         restore();
         if (cost < bestCost) {
           bestCost = cost;
@@ -2520,6 +2523,7 @@ struct IaEmitter : Emitter {
     }
   }
   // the unit of m: 0 load, 1 store, 2 other M, 3 I, 4 F, 5 A
+  static const u32 SWP_CLASSES = 6;
   static u32 swpUnit(const MInst& m) {
     switch (m.op) {
     case LD1:
@@ -3005,7 +3009,7 @@ struct IaEmitter : Emitter {
     // definition of the previous iteration, or NOREACH (from before the loop)
     const i32 NOREACH = INT32_MIN;
     Vec<i32> reach;
-    reach.resize(n * 4);
+    reach.resize(n * MI_OPS);
     reach.fill(NOREACH);
     Vec<u32> lat;
     lat.resize(n);
@@ -3013,9 +3017,9 @@ struct IaEmitter : Emitter {
       lat[j] = swpLat(body[j]);
     // a post-increment's address is ready after one cycle
     auto defLat = [&](i32 id, u32 use) {
-      u32 d = (u32)id / 4;
-      return (i32)((u32)id % 4 ? 1 : swpMM(body[d]) && swpMM(body[use]) ? 2
-                                                                        : lat[d]);
+      u32 d = (u32)id / MI_OPS;
+      return (i32)((u32)id % MI_OPS ? 1 : swpMM(body[d]) && swpMM(body[use]) ? 2
+                                                                             : lat[d]);
     };
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
@@ -3025,9 +3029,9 @@ struct IaEmitter : Emitter {
           continue;
         if (lastW[r] >= 0) {
           deps.push(SDep{(u32)lastW[r], j, defLat(lastWk[r], j), 0});
-          reach[j * 4 + k] = lastWk[r];
+          reach[j * MI_OPS + k] = lastWk[r];
         } else
-          exposed[r].push(j * 4 + k);
+          exposed[r].push(j * MI_OPS + k);
         since[r].push(j);
       }
       for (u32 k = 0; k < m.nd; k++) {
@@ -3044,7 +3048,7 @@ struct IaEmitter : Emitter {
         if (firstW[r] < 0)
           firstW[r] = (i32)j;
         lastW[r] = (i32)j;
-        lastWk[r] = (i32)(j * 4 + k);
+        lastWk[r] = (i32)(j * MI_OPS + k);
       }
     }
     for (u32 r = 0; r < NPHYS; r++) {
@@ -3052,7 +3056,7 @@ struct IaEmitter : Emitter {
         continue;
       u32 lw = (u32)lastW[r], fw = (u32)firstW[r];
       for (u32 e : exposed[r]) {
-        deps.push(SDep{lw, e / 4, defLat(lastWk[r], e / 4), 1});
+        deps.push(SDep{lw, e / MI_OPS, defLat(lastWk[r], e / MI_OPS), 1});
         reach[e] = -1 - lastWk[r];
       }
       if (!fixedReg[r])
@@ -3202,13 +3206,13 @@ struct IaEmitter : Emitter {
       }
     }
     // resources: loads, stores, M, I, F per cycle, 6 slots (one for br.ctop)
-    u32 cnt[6] = {};
+    u32 cnt[SWP_CLASSES] = {};
     for (u32 j = 0; j < n; j++)
       cnt[swpUnit(body[j])]++;
     auto ceilDiv = [](u32 a, u32 b) { return (a + b - 1) / b; };
     u32 resMII = 1;
     u32 mAll = cnt[0] + cnt[1] + cnt[2];
-    u32 cands[] = {ceilDiv(cnt[0], 2), ceilDiv(cnt[1], 2), ceilDiv(mAll, 4), ceilDiv(cnt[3], 2), ceilDiv(cnt[4], 2), ceilDiv(n + 1, 6)};
+    u32 cands[] = {ceilDiv(cnt[0], 2), ceilDiv(cnt[1], 2), ceilDiv(mAll, DISP_M), ceilDiv(cnt[3], DISP_I), ceilDiv(cnt[4], DISP_F), ceilDiv(n + 1, ISSUE)};
     for (u32 c : cands)
       if (c > resMII)
         resMII = c;
@@ -3245,9 +3249,8 @@ struct IaEmitter : Emitter {
         continue;
       }
       // one range per group of related bases, over its members' offsets
-      u32 ri[2];
-      u32 bs[2] = {mi[d.from].base, mi[d.to].base};
-      for (u32 k = 0; k < 2; k++) {
+      u32 bs[] = {mi[d.from].base, mi[d.to].base}, ri[sizeof bs / sizeof *bs];
+      for (u32 k = 0; k < countof(bs); k++) {
         i32 found = -1;
         for (u32 x = 0; x < rs.n; x++)
           if (related(rs[x].base, bs[k]))
@@ -3323,21 +3326,21 @@ struct IaEmitter : Emitter {
     u32 n = body.n;
     // a modulo reservation table
     Vec<u32> mrt;
-    mrt.resize(II * 6);
+    mrt.resize(II * SWP_CLASSES);
     mrt.fill(0);
     auto fits = [&](u32 row, u32 u) {
-      u32* c = &mrt[row * 6];
+      u32* c = &mrt[row * SWP_CLASSES];
       u32 m = c[0] + c[1] + c[2] + (u <= 2), slots = c[0] + c[1] + c[2] + c[3] + c[4] + c[5] + 1 + (row == II - 1);
       if (u == 0 && c[0] >= 2)
         return false;
       if (u == 1 && c[1] >= 2)
         return false;
-      if (m > 4 || (u == 3 && c[3] >= 2) || (u == 4 && c[4] >= 2) || slots > 6)
+      if (m > DISP_M || (u == 3 && c[3] >= DISP_I) || (u == 4 && c[4] >= DISP_F) || slots > ISSUE)
         return false;
-      return m + c[3] + (u == 3) + c[5] + (u == 5) <= 6;
+      return m + c[3] + (u == 3) + c[5] + (u == 5) <= DISP_M + DISP_I;
     };
     Vec<i64> t;
-    if (!moduloSchedule(n, deps, II, [&](u32 row, u32 u) { return fits(row, swpUnit(body[u])); }, [&](u32 row, u32 u) { mrt[row * 6 + swpUnit(body[u])]++; }, t))
+    if (!moduloSchedule(n, deps, II, [&](u32 row, u32 u) { return fits(row, swpUnit(body[u])); }, [&](u32 row, u32 u) { mrt[row * SWP_CLASSES + swpUnit(body[u])]++; }, t))
       return false;
     i64 tmin = INT64_MAX, tmax = 0;
     for (u32 j = 0; j < n; j++)
@@ -3354,30 +3357,30 @@ struct IaEmitter : Emitter {
     if (S < 2)
       return false;
     auto stage = [&](u32 j) { return (u32)(t[j] / II); };
-    // lifetimes: each definition's (node * 4 + operand) last use; long
+    // lifetimes: each definition's (node * MI_OPS + operand) last use; long
     // float values rotate (not live out, not carried into the next
     // iteration), other long ones fail
     const RegSet& out = liveIn[X];
     Vec<i64> last;
     Vec<u8> carried, rot;
-    last.resize(n * 4);
-    carried.resize(n * 4);
-    rot.resize(n * 4);
+    last.resize(n * MI_OPS);
+    carried.resize(n * MI_OPS);
+    rot.resize(n * MI_OPS);
     carried.fill(0);
     rot.fill(0);
     for (u32 j = 0; j < n; j++)
-      for (u32 k = 0; k < 4; k++)
-        last[j * 4 + k] = t[j];
+      for (u32 k = 0; k < MI_OPS; k++)
+        last[j * MI_OPS + k] = t[j];
     Vec<i32> lastDef;
     lastDef.resize(NPHYS);
     lastDef.fill(-1);
     for (u32 j = 0; j < n; j++)
       for (u32 k = 0; k < body[j].nd; k++)
-        lastDef[body[j].r[k]] = (i32)(j * 4 + k);
+        lastDef[body[j].r[k]] = (i32)(j * MI_OPS + k);
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
-        i32 rd = reach[j * 4 + k];
+        i32 rd = reach[j * MI_OPS + k];
         if (rd == INT32_MIN)
           continue;
         u32 d = rd >= 0 ? (u32)rd : (u32)(-1 - rd);
@@ -3393,11 +3396,11 @@ struct IaEmitter : Emitter {
     rowDef.fill(-1);
     u32 rotBase = 0;
     Vec<u32> base;
-    base.resize(n * 4);
+    base.resize(n * MI_OPS);
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       for (u32 k = 0; k < m.nd; k++) {
-        u32 id = j * 4 + k, r = m.r[k];
+        u32 id = j * MI_OPS + k, r = m.r[k];
         bool liveOut = lastDef[r] == (i32)id && out.has(r);
         if (!fixedReg[r] || last[id] - t[j] > (i64)II) {
           // a post-increment's address stays in its register
@@ -3435,16 +3438,16 @@ struct IaEmitter : Emitter {
       MInst m = body[j];
       m.pred = (u8)(16 + stage(j));
       for (u32 k = 0; k < m.nd; k++)
-        if (rot[j * 4 + k])
-          m.r[k] = F0 + 32 + base[j * 4 + k];
+        if (rot[j * MI_OPS + k])
+          m.r[k] = F0 + 32 + base[j * MI_OPS + k];
       for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
-        i32 rd = reach[j * 4 + k];
+        i32 rd = reach[j * MI_OPS + k];
         if (rd == INT32_MIN)
           continue;
         u32 d = rd >= 0 ? (u32)rd : (u32)(-1 - rd);
         if (!rot[d])
           continue;
-        u32 dist = stage(j) + (rd < 0) - stage(d / 4);
+        u32 dist = stage(j) + (rd < 0) - stage(d / MI_OPS);
         m.r[k] = F0 + 32 + base[d] + dist;
       }
       kern.push(m);
@@ -4220,8 +4223,8 @@ struct IaEmitter : Emitter {
     for (u32 bi = 0; bi < out.n; bi++) {
       Bundle& bu = out[bi];
       u32 t = tmplIdx[bi];
-      u64 s[3];
-      for (u32 k = 0; k < 3; k++)
+      u64 s[SLOTS];
+      for (u32 k = 0; k < SLOTS; k++)
         s[k] = slotBits(bu, t, k);
       if (tmpls[t].u[1] == U_L) {
         if (bu.slot[1] >= 0)
@@ -4229,7 +4232,7 @@ struct IaEmitter : Emitter {
         else
           s[1] = 0, s[2] = NOPX;
       }
-      for (u32 k = 0; k < 3; k++) {
+      for (u32 k = 0; k < SLOTS; k++) {
         if (bu.slot[k] < 0)
           continue;
         Ins& x = ins[(u32)bu.slot[k]];

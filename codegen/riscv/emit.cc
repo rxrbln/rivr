@@ -223,9 +223,9 @@ const OpInfo info[] = {
     {"laf", F_P, 0, 0, 0},
     {"tail", F_P, 0, 0, 0},
 };
-static_assert(sizeof info / sizeof *info == OP_COUNT, "a row per operation");
+static_assert(countof(info) == OP_COUNT, "a row per operation");
 
-static const char* fpNames[32] = {
+static const char* fpNames[] = {
     "ft0",
     "ft1",
     "ft2",
@@ -260,7 +260,7 @@ static const char* fpNames[32] = {
     "ft11",
 };
 
-static const char* abiNames[32] = {
+static const char* abiNames[] = {
     "zero",
     "ra",
     "sp",
@@ -838,7 +838,7 @@ struct RvEmitter : Emitter {
       u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
       // vfmacc, vfnmsac, vfmsac, vfnmacc
       if (m.op == VFMACC_VV) {
-        static const u32 form[4] = {0, 3, 2, 1};
+        static const u32 form[] = {0, 3, 2, 1};
         vs2 = m.r[3] & 31;
         f6 += form[m.imm & 3];
       }
@@ -907,7 +907,7 @@ struct RvEmitter : Emitter {
     case F_SYS: b32(0x00000073); break;
     // rd, rs1, rs2, rs3 with the dynamic rounding mode; fmsub, fnmsub, fnmadd
     case F_R4: {
-      static const u32 form[4] = {0, 2, 1, 3};
+      static const u32 form[] = {0, 2, 1, 3};
       b32((in.opc | form[m.imm >> 4 & 3] << 2) | (m.r[0] & 31) << 7 | 7u << 12 | (m.r[1] & 31) << 15 | (m.r[2] & 31) << 20 |
           ((u32)m.imm & 3) << 25 | (m.r[3] & 31) << 27);
       break;
@@ -1032,9 +1032,9 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* RISCV::opName(u16 op) { return info[op].name; }
 
 const char* RISCV::regName(u32 r, char* buf) {
-  if (r < 32)
+  if (r < countof(abiNames))
     return abiNames[r];
-  if (r >= F0 && r < F0 + 32)
+  if (r >= F0 && r < F0 + countof(fpNames))
     return fpNames[r - F0];
   if (r >= V0 && r < V0 + 32) {
     snprintf(buf, REG_NAME_SIZE, "v%u", r - V0);

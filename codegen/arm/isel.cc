@@ -75,7 +75,7 @@ static const VecForm sveForms[] = {
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext) : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2) {
     vec = sve ? sveForms : neonForms;
-    nvec = sve ? sizeof sveForms / sizeof *sveForms : sizeof neonForms / sizeof *neonForms;
+    nvec = sve ? countof(sveForms) : countof(neonForms);
     foldsData = true;
   }
 
@@ -137,7 +137,7 @@ struct Sel : ISel {
     case ::Op::FAbs: put(mI(FABS, v(i), reg(a), t)); break;
     // frintz, frintm, frintp, frinta, frintn (Arm ARM C7.2)
     case ::Op::FRound: {
-      static const u8 op[5] = {11, 10, 9, 12, 8};
+      static const u8 op[] = {11, 10, 9, 12, 8};
       put(mI(FRINT, v(i), reg(a), t | op[i->imm] << 4));
       break;
     }
@@ -514,7 +514,7 @@ struct Sel : ISel {
   }
 
   void load(Inst* i) {
-    static const u16 ops[2][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
+    static const u16 ops[][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -528,7 +528,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {STRB, STRH, STRW, STRX};
+    static const u16 ops[] = {STRB, STRH, STRW, STRX};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
