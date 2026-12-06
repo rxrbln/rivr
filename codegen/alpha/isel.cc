@@ -285,7 +285,7 @@ struct Sel : ISel {
     case ::Op::FSub:
     case ::Op::FMul:
     case ::Op::FDiv: {
-      static const u16 ops[2][4] = {{ADDT, SUBT, MULT, DIVT}, {ADDS, SUBS, MULS, DIVS}};
+      static const u16 ops[][4] = {{ADDT, SUBT, MULT, DIVT}, {ADDS, SUBS, MULS, DIVS}};
       u32 ra = reg(a), rb = reg(b);
       trapping(ops[s][(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
       break;
@@ -356,7 +356,7 @@ struct Sel : ISel {
       return -1;
     u64 v = (u64)c->imm;
     u32 m = 0;
-    for (u32 k = 0; k < 8; k++) {
+    for (u32 k = 0; k < sizeof v; k++) {
       u64 by = v >> (8 * k) & 0xff;
       if (by == 0xff)
         m |= 1u << k;
@@ -454,7 +454,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {STB, STW, STL, STQ};
+    static const u16 ops[] = {STB, STW, STL, STQ};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
