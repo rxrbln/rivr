@@ -3137,12 +3137,24 @@ Alpha backend (`codegen/alpha/`):
   error by a3 = 1 and the positive errno in v0, which becomes `-errno`
   (`negq`, `cmovne`), so the runtime's convention holds. `open` and `mmap`
   flags differ from asm-generic (`O_CREAT` 0x200, `MAP_ANONYMOUS` 0x10).
+  The kernel restores every register but v0 and a3 (and r1/r2, the
+  syscall number in 7.x; `entry.S`, `RESTORE_ALL`), within the clobbers
+  rivr declares (GNU libc's: `$1`-`$8`, `$16`-`$25`, `$27`, `$28`).
+- Known issue, Linux/Alpha kernels built for EV4/EV5 (seen on 7.2.10 on
+  the AlphaPC 164LX, still in 7.3): `__clear_user` (`arch/alpha/lib/
+  clear_user.S`) masks a partial last quadword with `mskqh` by `$0` after
+  clearing `$0`, so the bytes of that tail stay unchanged: a 4-byte `read`
+  from `/dev/zero` into an aligned buffer returns 4 but zeroes nothing (gcc's
+  C code the same), and `stdsys` prints 11 instead of 4. The kernel fix
+  masks by `$2`, the tail's byte count; EV6 kernels (`ev6-clear_user.S`)
+  are not affected.
 - Executables: 8 KB pages, image base 0x120000000 (the Linux Alpha default);
   branches reach 4 MB, beyond that the inverted branch skips a jump through
   at (`br`, `ldah`, `lda`, `jmp`).
 - All tests pass at `-O0` to `-O3` under qemu-alpha with `-mieee`, as the
-  EV56 (plain, base, soft) and the EV67 (ext). qemu does not model trap shadows; the
-  real hardware has not run the code yet.
+  EV56 (plain, base, soft) and the EV67 (ext). qemu does not model trap
+  shadows; on an AlphaPC 164LX (EV56) the `-O2` programs pass in the
+  plain, base, soft and shared modes but `stdsys` (the kernel issue above).
 
 MIPS backend:
 
