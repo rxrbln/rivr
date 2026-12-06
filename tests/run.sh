@@ -181,6 +181,9 @@ target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 has_pic() {
 	case $1 in i386|ppc|sparc|sparc64|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
+# the ext mode's extensions: all that qemu runs (sparc64: no CBcond, which
+# qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv)
+ext_all() { case $1 in sparc64) echo vis3 ;; *) echo all ;; esac; }
 has_ext() {
 	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc64) return 0 ;; *) return 1 ;; esac
 }
@@ -328,7 +331,7 @@ run_test() {
 		[ "$MODE" = soft ] && flags="$flags --no-feature all"
 		[ "$MODE" = pic ] && flags="$flags --pic"
 		case $MODE in cpu-*) flags="$flags --cpu ${MODE#cpu-}" ;; esac
-		[ "$MODE" = ext ] && flags="$flags --cpu +$(echo ${EXTS:-all} | tr , +)"
+		[ "$MODE" = ext ] && flags="$flags --cpu +$(echo ${EXTS:-$(ext_all $TARGET)} | tr , +)"
 		[ "$MODE" = obj ] && flags="$flags -c"
 		if ! $RIVR --target $TARGET $OPT $flags $srcs -o $out 2> $OUT/$n.cerr; then
 			echo "FAIL $what $n (compile)"; sed 's/^/  /' $OUT/$n.cerr; return 1

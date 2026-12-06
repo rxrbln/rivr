@@ -111,6 +111,7 @@ static const char* names[OP_COUNT] = {
     "umulxhi",
     "bmask",
     "bshuffle",
+    "cbcond",
 };
 // the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
 // Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
@@ -207,11 +208,13 @@ SPARC::SPARC(bool w64) : v9(w64) {
 // VIS 1 is the V9 baseline. VIS 2 (UltraSPARC III): bytes of 16-bit lanes
 // extended and truncated by bshuffle. VIS 3
 // (UltraSPARC T4) implies it: lane shifts, moves between the register
-// files, lzcnt and umulxhi
+// files, lzcnt and umulxhi. cbcond (T4): compare-and-branch
 bool SPARC::enableExt(std::string_view name) {
   if (!v9)
     return false;
   bool all = name == "all", v3 = all || name == "vis3";
+  if (all || name == "cbcond")
+    cbcond = true;
   if (v3 || name == "vis2") {
     vis2 = true;
     elfFlags |= 0x800;  // EF_SPARC_SUN_US3
@@ -223,7 +226,7 @@ bool SPARC::enableExt(std::string_view name) {
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
   }
-  return v3 || name == "vis2" || name == "vis";
+  return v3 || name == "vis2" || name == "vis" || name == "cbcond";
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -300,7 +303,7 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case P_LA:
   case P_LAF:
   case P_LAB:
-    if (!v9 && !pic)
+    if (!pic)
       s.cls = OC_ALU;
     break;
   case SLL:
@@ -498,12 +501,14 @@ struct SparcEmitter : Emitter {
   SparcEmitter(SPARC& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, true), T(t), v9(t.v9), leaf(!fn.frameSize) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op == BICC; }
+  bool isCondBr(const MInst& m) override { return m.op == BICC || m.op == CBCOND; }
   // Delay slots: branches also from their target (b<cc>,a) and the
   // fall-through; jumps are ba,a otherwise. Not for a V8 call with unimp
-  // after its slot, nor a return with its restore there.
-  bool xfer(const MInst& m) { return m.op == BICC || (m.op >= P_J && m.op <= P_RET); }
+  // after its slot, nor a return with its restore there; CBcond has none.
+  bool xfer(const MInst& m) { return m.op == BICC || m.op == CBCOND || (m.op >= P_J && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
+    if (m.op == CBCOND)
+      return 0;
     if (m.op == BICC)
       return FILL_BEFORE | FILL_TARGET | FILL_FALL;
     if ((m.op == P_CALL || m.op == P_CALLR) && (m.imm & CALL_AGG))
@@ -516,7 +521,7 @@ struct SparcEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == FCMP || m.op == TA)
+    if (m.op == CMP || m.op == FCMP || m.op == TA || m.op == CBCOND)
       d.defs.push(CC);
     if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
@@ -554,7 +559,54 @@ struct SparcEmitter : Emitter {
         fatal("branch out of range in '%s'", S(f.name));
       return 0;
     }
+    // CBcond reaches +-2 KB, beyond that cmp and b<cc> (1), an inverted
+    // one over ba (2)
+    if (m.op == CBCOND)
+      return fitsDisp(d, 10) ? 0 : fitsDisp(d - 4, m.imm & CC_X ? 19 : 22) ? 1
+                                                                           : 2;
     return fitsDisp(d, m.imm & CC_X ? 19 : 22) ? 0 : 1;
+  }
+  // The T4 takes a severe penalty for a transfer right after a CBcond
+  // (GCC's emit_cbcond_nop, the SPARC T4 Supplement): a nop between, also
+  // at the end of the function
+  bool cti(const MInst& m) {
+    switch (m.op) {
+    case BICC:
+    case CBCOND:
+    case TA: return true;
+    case P_LA:
+    case P_LAF:
+    case P_LAB: return !v9 && T.pic;
+    case SETCC: return !v9;
+    default: return m.op >= P_J && m.op <= P_RET;
+    }
+  }
+  // instructions that encode to nothing (copies to themselves); block
+  // addresses are not known yet, those referring to one take code
+  bool empty(const MInst& m) {
+    if (T.symKind(m.op) == SYM_BLOCK)
+      return false;
+    Vec<u8> code, *ob = buf;
+    Vec<Reloc> rl, *orl = rel;
+    buf = &code;
+    rel = &rl;
+    encode(m, 0, 0);
+    buf = ob;
+    rel = orl;
+    return !code.n;
+  }
+  void prepare() override {
+    MInst* cb = nullptr;
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts) {
+        if ((m.flags & MF_DBG) || (m.op != OP_TABLE && empty(m)))
+          continue;
+        if (cb && (m.op == OP_TABLE || cti(m)))
+          cb->imm |= CB_NOP;
+        cb = m.op == CBCOND ? &m : nullptr;
+      }
+    if (cb)
+      cb->imm |= CB_NOP;
   }
 
   // Bicc (V8 and icc), BPcc on xcc (V9), FBfcc; d in bytes
@@ -773,6 +825,30 @@ struct SparcEmitter : Emitter {
     case LDDF: ld(0x23, m, true); break;
     case STF: sto(0x24, m, true); break;
     case STDF: sto(0x27, m, true); break;
+    // Oracle SPARC Architecture 2011, CBcond: c_hi (29), 1 (28), c_lo
+    // (27:25), op2 3, cc2 (21: xcc), d10 (20:19, 12:5), rs1, i, rs2 or simm5
+    case CBCOND: {
+      i64 dd = dest(m) - here;
+      u32 c = (u32)m.imm & 15, x = m.imm & CC_X ? 1u << 21 : 0;
+      if (st == 0) {
+        u32 w = (u32)(dd >> 2) & 0x3ff;
+        b32((c >> 3) << 29 | 1u << 28 | (c & 7) << 25 | 3u << 22 | x | (w >> 8) << 19 | m.r[0] << 14 | (w & 0xff) << 5 |
+            (m.nu == 2 ? m.r[1] : 1u << 13 | (m.aux & 31)));
+        if (m.imm & CB_NOP)
+          b32(NOP);
+        break;
+      }
+      b32(m.nu == 2 ? f3(2, G0, 0x14, m.r[0], m.r[1]) : f3i(2, G0, 0x14, m.r[0], (i32)m.aux));
+      if (st == 1) {
+        br((u32)m.imm & (15 | CC_X), dd - 4);
+        b32(NOP);
+        break;
+      }
+      br(((u32)m.imm & (15 | CC_X)) ^ 8, 12);
+      b32(NOP);
+      ba(dd - 12, true);
+      break;
+    }
     case BICC: {
       i64 dd = dest(m) - here;
       if (st == 0) {
@@ -1053,7 +1129,7 @@ const char* SPARC::regName(u32 r, char* buf) {
 }
 
 u8 SPARC::symKind(u16 op) {
-  if (op == P_J || op == BICC || op == P_LAB)
+  if (op == P_J || op == BICC || op == CBCOND || op == P_LAB)
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF)
     return SYM_FUNC;

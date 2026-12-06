@@ -3390,6 +3390,31 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   UltraSPARC Architecture 2005 and Sun's VIS Instruction Set User's
   Manual (805-1394), each checked against binutils' `sparc-opc.c` and
   disassembled by `llvm-objdump --mattr=+vis`.
+- `--cpu +cbcond` (SPARC T4, Oracle SPARC Architecture 2011; `all`,
+  implied by `niagara4`): a compare that feeds a conditional branch, of
+  two registers or a register and a constant in -16..15 (simm5), becomes
+  one `cwb<cc>` (32-bit, icc's conditions) or `cxb<cc>` (64-bit) without
+  a delay slot and with a 10-bit word displacement (+-2 KB), as GCC's
+  `emit_conditional_branch_insn` selects them; float compares and larger
+  constants keep `cmp` and `b<cc>`. Encoding: c_hi in bit 29, 1 in bit
+  28, c_lo in 27:25, op2 3, cc2 (xcc) in 21, d10 in 20:19 and 12:5, rs1,
+  i, rs2 or simm5 (binutils' `sparc-opc.c` `cbcond` and
+  `sparc-dis.c` `X_DISP10`; disassembled by `llvm-objdump
+  --mattr=+osa2011`). Branch relaxation: beyond +-2 KB `cmp` and
+  `b<cc>`/`bp<cc>` with a `nop` in its slot, beyond that range an
+  inverted branch over `ba,a` (the relaxed forms write icc and xcc, which
+  the delay slot filler knows). The filler puts nothing after a CBcond
+  (no slot) and never moves one. A transfer right after a CBcond costs
+  the T4 a severe penalty (GCC's `emit_cbcond_nop`; OpenJDK's
+  JDK-8038297 for the T4), so the emitter follows a CBcond by a `nop`
+  where the next instruction in the layout is a transfer, a trap or the
+  end of the function, after the delay slots are filled (a filled slot
+  can bring a jump next to it). qemu (11.1) does not decode CBcond and
+  there is no T4 at hand: `niagara4` and `+cbcond` are compiled and their
+  encodings, relaxation and nops checked statically, but untested on
+  hardware so far; the test modes run under qemu leave them out (the
+  sparc64 ext mode takes `vis3`, `tests/opt/cbcond.rv` checks the
+  selection).
 - `--cpu +vis3` (UltraSPARC T4; `all`) follows the UltraSPARC
   Architecture 2011, its encodings checked the same way
   (`--mattr=+vis3`): lane shifts `fsll16/32`, `fsrl16/32`, `fsra16/32`
@@ -4086,6 +4111,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
+  | `niagara4` | sparc64 | vis3 (with vis2), cbcond | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
   | `ultrasparc3` | sparc, sparc64 | sparc64: vis2 (sparc: V8, no VIS) | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
@@ -4135,7 +4161,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   pipe), the store data bypass (a store issues with the producer of its
   data) and the compare issuing with its branch are not modeled. A
   multiply that holds the issue stage costs `mulDigits` those cycles (four
-  digits on the UltraSPARC III). `--cpu +EXT` adds to the implied
+  digits on the UltraSPARC III); `niagara4` (the T4, one thread) two
+  per cycle, integer 1 on two slots, `mulx` 12 and divides 35 in the
+  second slot (with FP and most VIS operations 11, `fdivd` 37), loads 5
+  and stores in the load-store unit; out of order, so not scheduled
+  (its costs serve `mulDigits` and the latencies the optimizer weighs).
+  `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -4256,8 +4287,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   SPARC's icc/xcc/fcc0 (`cmp`, `fcmp`; `movcc`, `fmovcc`, V8 `setcc`),
   GSR (`alignaddr`, `bmask`; `faligndata`, `bshuffle`) and `%y`
   (`umul`/`smul`). SPARC instructions that read or write `%pc` or `%y`
-  issue alone in their group and are barriers: V9 addresses by `rd %pc`
-  and V8 pic ones by `call .+8`, `mulhu` (`rd %y`), V8 `udiv`/`sdiv`
+  issue alone in their group and are barriers: pic addresses (V9 by `rd
+  %pc`, V8 by `call .+8`), `mulhu` (`rd %y`), V8 `udiv`/`sdiv`
   (`wr %y`), as are `save`/`restore`, `flushw` and `ta`.
   VFP moves, negations and conversions are FP adds, between the register
   files too (the TRM: 1-4 cycles). Anything a backend
