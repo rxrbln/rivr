@@ -26,6 +26,12 @@ enum Reg : u32 {
   F15 = 47,
 };
 
+// argument and result registers %o0-%o5, argument doubles %d0-%d30 (a bit
+// each in the aux of P_ENTRY, P_CALL and P_RET), result doubles %d0-%d14
+constexpr u32 ARG_GPRS = 6, ARG_FPRS = 16, RET_FPRS = 8;
+// V8: instructions after wr %y before its value may be read
+constexpr u32 WRY_DELAY = 3;
+
 // r[0] is the destination, r[1], r[2] the sources; ALU forms with nu 1
 // take imm (simm13) as their second operand
 enum Op : u16 {

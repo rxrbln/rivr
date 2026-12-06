@@ -45,7 +45,7 @@ struct Sel : ISel {
   i64 bias;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
     vec = vecForms;
-    nvec = sizeof vecForms / sizeof *vecForms;
+    nvec = countof(vecForms);
   }
   // vectors in the doubles, VIS realignment controls (addresses) in integer registers
   u8 cls(Inst* i) override {
@@ -446,7 +446,7 @@ struct Sel : ISel {
   // (the callee's ins after its save), floats by single register number
   static u32 fpReg(const ArgLoc& l) { return F0 + l.reg / 2; }
   // aux bits 0-5 %o0-%o5 (%i0-%i5), 6-21 the doubles %d0-%d30
-  static u32 locBit(const ArgLoc& l) { return l.fp ? 1u << (6 + l.reg / 2) : 1u << l.reg; }
+  static u32 locBit(const ArgLoc& l) { return l.fp ? 1u << (ARG_GPRS + l.reg / 2) : 1u << l.reg; }
   // a stack argument word: V8 words; V9 doublewords, singles and doubles
   u16 stackOp(const ArgLoc& l, u8 ty, bool load) {
     if (isFloatTy(ty))
