@@ -1,15 +1,17 @@
 // a pub generic struct and function for tests/genericmod.rv, a private
 // generic of a name that file declares too, and a private helper the
 // instances call
+const i64 RING = 4;
+
 pub struct Ring<T> {
-    private [4]T items;
+    private [RING]T items;
     private i64 head;
     fn put(T x) {
-        items[head & 3] = x;
+        items[head & (RING - 1)] = x;
         head = step(head);
     }
     fn T at(i64 k) {
-        items[k & 3]
+        items[k & (RING - 1)]
     }
 }
 

@@ -6,10 +6,12 @@
 // modes: soft ext
 import lib.testing;
 
-[2100]u8 text;
-[2100]u8 work;
-[2100]u8 marks;
-[2100]u16 wide;
+// the text's length, its buffers with room for the misaligned starts
+const isize MAX = 2000, SIZE = MAX + 100;
+[SIZE]u8 text;
+[SIZE]u8 work;
+[SIZE]u8 marks;
+[SIZE]u16 wide;
 
 // a code point as UTF-8 at text[at..], its length
 fn isize put(isize at, u32 cp) {
@@ -58,7 +60,7 @@ fn isize fill(isize max) {
 }
 
 fn main() {
-    isize n = fill(2000);
+    isize n = fill(MAX);
     printf("%d\n", n as i64);
     printf("%d\n", utf8_valid(&text[0], n) as i64);
     [16]isize len;
@@ -77,9 +79,9 @@ fn main() {
     len[12] = 127;
     len[13] = 255;
     len[14] = 1000;
-    len[15] = 1999;
+    len[15] = MAX - 1;
     u64 h = 0;
-    for (isize k = 0; k < 16; k += 1) {
+    for (isize k = 0; k < sizeof(len) / sizeof(isize); k += 1) {
         for (isize o = 0; o < 3; o += 1) {
             isize m = len[k];
             // ASCII up to m, then a non-ASCII byte

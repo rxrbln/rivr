@@ -294,7 +294,8 @@ isize ntree;
 [3]u8 alpha = ['a', 'b', '\n'];
 *u8 tp;
 isize tn;
-[128]isize caps, found;
+// two per group and the match: a group node has a child, so at most MAXN
+[MAXN]isize caps, found;
 isize ngroups, found_end;
 bool full;
 

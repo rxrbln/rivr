@@ -61,8 +61,9 @@ fn putLe64(*u8 q, u64 v) {
 }
 
 // called through function values, not inlined into main's known bytes
-[2]fn u64(*u8) rd = [be64, le64];
-[2]fn (*u8, u64) wr = [putBe64, putLe64];
+const usize NFORMS = 2;
+[NFORMS]fn u64(*u8) rd = [be64, le64];
+[NFORMS]fn (*u8, u64) wr = [putBe64, putLe64];
 
 fn main() {
     for (usize k = 0; k < sizeof(ints) / sizeof(u64); k += 1) {
@@ -81,7 +82,7 @@ fn main() {
     for (usize k = 0; k < sizeof(buf); k += 1)
         buf[k] = (ints[k % (sizeof(ints) / sizeof(u64))] >> (k % 8 * 5) ^ (k * 37) as u64) as u8;
     for (usize k = 0; k < 4; k += 1)
-        printf("%x ", rd[k % 2](&buf[k * 5]));
+        printf("%x ", rd[k % NFORMS](&buf[k * 5]));
     printf("\n");
     wr[0](&buf[0], 0x0123456789abcdef);
     wr[1](&buf[8], 0x0123456789abcdef);

@@ -75,12 +75,12 @@ fn main() {
     }
     [37]u8 b;
     [37]u8 o;
-    for (isize i = 0; i < 37; i += 1)
+    for (isize i = 0; i < sizeof(b); i += 1)
         b[i] = (i * 37 + 11) as u8;
-    printf("\n%d %d %d\n", odd(&b[0], 37), odd(&b[0], 3), odd(&b[0], 0));
-    copy(&o[0], &b[0], 37);
+    printf("\n%d %d %d\n", odd(&b[0], sizeof(b)), odd(&b[0], 3), odd(&b[0], 0));
+    copy(&o[0], &b[0], sizeof(o));
     i64 h = 0;
-    for (isize i = 0; i < 37; i += 1)
+    for (isize i = 0; i < sizeof(b); i += 1)
         h = h * 31 + o[i] as i64;
     printf("%d\n", h);
     printf("%d %d %d %d\n", once(3, 1), once(0, 9), once(max - 1, max), once(-3, 4));
