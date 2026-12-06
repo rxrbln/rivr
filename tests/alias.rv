@@ -46,7 +46,7 @@ fn main() {
     i64 s = a[2] + a[1];
     g[1] = 3;
     i64 t = viaPtr(&g[1], 40);
-    [8]u8 b;
+    [sizeof(i64)]u8 b;
     i64 o = overlap(&b[0]);
     i64 r1 = rebase(&a[0], &a[0]);
     i64 r2 = rebase(&a[0], &a[1]);

@@ -86,11 +86,11 @@ fn main() {
 
     [8]f64 arr;
     isize i = 0;
-    while i < 8 {
+    while i < sizeof(arr) / sizeof(f64) {
         arr[i] = i as f64 * 1.25;
         i += 1;
     }
-    printf("%f\n", sum(&arr[0], 8));
+    printf("%f\n", sum(&arr[0], sizeof(arr) / sizeof(f64)));
     [4]f32 a32;
     a32[0] = 1.5;
     a32[1] = 2.5;

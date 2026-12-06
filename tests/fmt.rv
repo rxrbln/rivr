@@ -26,25 +26,25 @@ fn conversions() {
     *u8 np = null;
     String s("start:");
     isize at = s.len();
-    isize k = snprintf(&b[0], 512, "%d %i %u %x %X %o %c|", -42, 17, 3000000000 as u32, 0xbeef,
-        0xbeef, 8, 'q');
+    isize k = snprintf(&b[0], sizeof(b), "%d %i %u %x %X %o %c|", -42, 17, 3000000000 as u32,
+        0xbeef, 0xbeef, 8, 'q');
     fmt(&s, "%d %i %u %x %X %o %c|", -42, 17, 3000000000 as u32, 0xbeef, 0xbeef, 8, 'q');
     same(&s, at, &b[0], k);
 
     at = s.len();
-    k = snprintf(&b[0], 512, "[%-6s][%6s][%.2s][%p]", "ab", "cd", "efgh", np);
+    k = snprintf(&b[0], sizeof(b), "[%-6s][%6s][%.2s][%p]", "ab", "cd", "efgh", np);
     fmt(&s, "[%-6s][%6s][%.2s][%p]", "ab", "cd", "efgh", np);
     same(&s, at, &b[0], k);
 
     at = s.len();
-    k = snprintf(&b[0], 512, "%f %.3e %g %F %E %G %10.4f %-12.2e %+.5g", 3.25, 123456.789, 0.0001,
-        1.5, 2.5e-10, 1e300, -2.71828, 6.02e23, 1.0 / 3.0);
+    k = snprintf(&b[0], sizeof(b), "%f %.3e %g %F %E %G %10.4f %-12.2e %+.5g", 3.25, 123456.789,
+        0.0001, 1.5, 2.5e-10, 1e300, -2.71828, 6.02e23, 1.0 / 3.0);
     fmt(&s, "%f %.3e %g %F %E %G %10.4f %-12.2e %+.5g", 3.25, 123456.789, 0.0001, 1.5, 2.5e-10,
         1e300, -2.71828, 6.02e23, 1.0 / 3.0);
     same(&s, at, &b[0], k);
 
     at = s.len();
-    k = snprintf(&b[0], 512, "%05d|%+d|% d|%-5d|%*d|%.*f|%%|%x", 42, 7, 9, 3, 6, 11, 2, 1.005,
+    k = snprintf(&b[0], sizeof(b), "%05d|%+d|% d|%-5d|%*d|%.*f|%%|%x", 42, 7, 9, 3, 6, 11, 2, 1.005,
         -1 as i8);
     fmt(&s, "%05d|%+d|% d|%-5d|%*d|%.*f|%%|%x", 42, 7, 9, 3, 6, 11, 2, 1.005, -1 as i8);
     same(&s, at, &b[0], k);
@@ -80,7 +80,7 @@ fn growth() {
     [64]u8 b;
     for (i64 i = 0; i < 2000; i += 1) {
         fmt(&s, "%05d,", i);
-        isize k = snprintf(&b[0], 64, "%05d,", i);
+        isize k = snprintf(&b[0], sizeof(b), "%05d,", i);
         r.append_bytes(&b[0], k);
         ok(&s);
     }

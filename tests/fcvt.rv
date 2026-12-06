@@ -65,28 +65,28 @@ fn putLe64(*u8 q, u64 v) {
 [2]fn (*u8, u64) wr = [putBe64, putLe64];
 
 fn main() {
-    for (usize k = 0; k < 12; k += 1) {
+    for (usize k = 0; k < sizeof(ints) / sizeof(u64); k += 1) {
         u64 x = ints[k];
         printf("%x %x %x %x %x\n", x, b64(uf64(x)), b32(uf32(x)) as u64, b32(sf32(x as i64)) as u64,
             b64(sf64(x as i64)));
         printf("%x\n", b32(sf32(-(x as i64))) as u64);
     }
-    for (usize k = 0; k < 8; k += 1) {
+    for (usize k = 0; k < sizeof(dbls) / sizeof(f64); k += 1) {
         f64 d = dbls[k];
         printf("%x %x %x\n", f64u(d), f32u((if (d < 1.8e19) d else 1.8e19) as f32),
             if (d < 9.2e18) f64s(d) as u64 else 0);
     }
 
     [24]u8 buf;
-    for (usize k = 0; k < 24; k += 1)
-        buf[k] = (ints[k % 12] >> (k % 8 * 5) ^ (k * 37) as u64) as u8;
+    for (usize k = 0; k < sizeof(buf); k += 1)
+        buf[k] = (ints[k % (sizeof(ints) / sizeof(u64))] >> (k % 8 * 5) ^ (k * 37) as u64) as u8;
     for (usize k = 0; k < 4; k += 1)
         printf("%x ", rd[k % 2](&buf[k * 5]));
     printf("\n");
     wr[0](&buf[0], 0x0123456789abcdef);
     wr[1](&buf[8], 0x0123456789abcdef);
     wr[0](&buf[17], 0xfedcba9876543210);
-    for (usize k = 0; k < 24; k += 1)
+    for (usize k = 0; k < sizeof(buf); k += 1)
         printf("%x ", buf[k] as u64);
     printf("\n");
 }

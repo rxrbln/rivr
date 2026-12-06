@@ -73,9 +73,11 @@ fn scheck32(i32 n, i32 d) {
     mix(r as u64);
 }
 
+const isize N = 20;
+
 fn main() {
     const i64 MIN = -9223372036854775807 - 1;
-    [20]u64 e;
+    [N]u64 e;
     e[0] = 0;
     e[1] = 1;
     e[2] = 2;
@@ -96,8 +98,8 @@ fn main() {
     e[17] = 0x8000_0000;
     e[18] = 0x7fff_ffff_ffff_fffe;
     e[19] = 0x4000_0000_0000_0001;
-    for (isize i = 0; i < 20; i += 1) {
-        for (isize j = 0; j < 20; j += 1) {
+    for (isize i = 0; i < N; i += 1) {
+        for (isize j = 0; j < N; j += 1) {
             u64 n = e[i];
             u64 d = e[j];
             if d != 0 {

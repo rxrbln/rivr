@@ -4,18 +4,20 @@
 // original does, without its timing.
 // modes: base obj cpu ext
 const isize RUNS = 2000;
+// the original's Str_30 and Arr_1_Dim
+const isize STR_30 = 31, DIM = 50;
 
 enum Enumeration { Ident_1, Ident_2, Ident_3, Ident_4, Ident_5 }
 
 struct Var1 {
     Enumeration enum_comp;
     i32 int_comp;
-    [31]u8 str_comp;
+    [STR_30]u8 str_comp;
 }
 
 struct Var2 {
     Enumeration e_comp_2;
-    [31]u8 str_2_comp;
+    [STR_30]u8 str_2_comp;
 }
 
 struct Var3 {
@@ -41,8 +43,8 @@ i32 int_glob;
 i32 bool_glob;
 u8 ch_1_glob;
 u8 ch_2_glob;
-[50]i32 arr_1_glob;
-[50][50]i32 arr_2_glob;
+[DIM]i32 arr_1_glob;
+[DIM][DIM]i32 arr_2_glob;
 Rec rec_1;
 Rec rec_2;
 
@@ -140,7 +142,7 @@ fn proc_5() {
     bool_glob = 0;
 }
 
-fn proc_8(*i32 arr_1_par_ref, *[50]i32 arr_2_par_ref, i32 int_1_par_val, i32 int_2_par_val) {
+fn proc_8(*i32 arr_1_par_ref, *[DIM]i32 arr_2_par_ref, i32 int_1_par_val, i32 int_2_par_val) {
     const i32 int_loc = int_1_par_val + 5;
     arr_1_par_ref[int_loc] = int_2_par_val;
     arr_1_par_ref[int_loc + 1] = arr_1_par_ref[int_loc];
@@ -188,8 +190,8 @@ fn line(*u8 name, i64 v) {
 }
 
 fn main() {
-    [31]u8 str_1_loc;
-    [31]u8 str_2_loc;
+    [STR_30]u8 str_1_loc;
+    [STR_30]u8 str_2_loc;
     next_ptr_glob = &rec_2;
     ptr_glob = &rec_1;
     ptr_glob.ptr_comp = next_ptr_glob;

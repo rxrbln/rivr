@@ -45,5 +45,5 @@ fn main() {
     printf("%04x %04x %04x %04x\n", bits(c), bits(c + 0.2), bits(65519.0),
         bits(1.00048828125000001));
     [6]f16 a = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5];
-    printf("%g\n", sum(&a[0], 6));
+    printf("%g\n", sum(&a[0], sizeof(a) / sizeof(f16)));
 }

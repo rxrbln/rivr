@@ -23,8 +23,10 @@ fn mix(u64 v) {
     h = h * 31 + v;
 }
 
+const isize N = 12;
+
 fn main() {
-    [12]i64 v;
+    [N]i64 v;
     v[0] = 0;
     v[1] = 1;
     v[2] = -1;
@@ -37,8 +39,8 @@ fn main() {
     v[9] = -10;
     v[10] = 0x123456789abcdef;
     v[11] = -0x7edcba987654321;
-    for (isize i = 0; i < 12; i += 1) {
-        for (isize j = 0; j < 12; j += 1) {
+    for (isize i = 0; i < N; i += 1) {
+        for (isize j = 0; j < N; j += 1) {
             if (v[j] == 0)
                 continue;
             if (v[i] == -9223372036854775807 - 1 && v[j] == -1)
