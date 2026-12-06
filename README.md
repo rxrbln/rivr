@@ -669,6 +669,15 @@ Working end to end on all targets:
     14.4.5), so the `ultrasparc` model leaves it out; the UltraSPARC
     III takes no MMU miss trap for fcn 0-4 (JPS1 Commonality 1.0.4,
     A.49). 64-byte blocks (A.42: at least 64 bytes prefetched).
+  - Alpha (`--cpu +prefetch`, implied by `ev5`): `ldl $31` (normal
+    prefetch) and for a store stream `lds $f31` (with modify intent),
+    the Alpha Architecture Handbook v4's table A-1 from the 21164 on; "an
+    exception is never signaled for a load that specifies R31 as a
+    destination" (3.1.2, F31 3.1.3), whatever the address and its
+    alignment (the 21264 dismisses them in PALcode, 21264 HRM 2.6).
+    GCC's alpha.md says the EV5 executes them as normal loads that can
+    trap; Linux's `do_page_fault` skips such a load to `$31`/`$f31`
+    either way. 32-byte lines (the EV56, GCC's alpha.cc CPU table).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
@@ -4435,7 +4444,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
   | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
-  | `ev5` | alpha | (baseline: the 21164A is the EV56) | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
+  | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU

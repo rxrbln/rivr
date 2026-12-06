@@ -121,6 +121,7 @@ const OpInfo info[OP_COUNT] = {
     {"fset", F_P, 0, 0},
     {"ufloat", F_P, 0, 0},
     {"keep", F_P, 0, 0},
+    {"prefetch", F_P, 0, 0},
 };
 
 static const char* intNames[] = {
@@ -173,7 +174,10 @@ bool Alpha::enableExt(std::string_view name) {
   }
   if (all || name == "mvi")
     ext |= EXT_MVI;
-  return all || name == "fix" || name == "cix" || name == "mvi";
+  // loads to $31 and $f31 as prefetches (the 21164 on) for the -O3 prefetching
+  if (all || name == "prefetch")
+    features |= FT_PREFETCH;
+  return all || name == "fix" || name == "cix" || name == "mvi" || name == "prefetch";
 }
 
 bool Alpha::machineOption(std::string_view name) {
@@ -200,6 +204,9 @@ Alpha::Alpha() {
   elfRelative = 27;                         // R_ALPHA_RELATIVE (glibc adds the base to the word, the addend unused)
   hashEnt = 8;                              // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
+  // the EV56's 32-byte L1 lines (GCC's alpha.cc cpu_table)
+  prefetchAhead = 256;
+  prefetchLine = 32;
   baseAddr = 0x120000000;
   schedModel = "ev5";
   // temporaries, v0, the arguments last first, then the callee saved
@@ -321,6 +328,10 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   case P_LA:
   case P_LAF: s.cls = OC_ALU; break;
   case P_FMV: s.cls = OC_FADD; break;
+  case PREFETCH:
+    s.cls = OC_LOAD;
+    s.addr = 1;
+    break;
   default:
     if ((m.op >= ADDL && m.op <= CMOVLBC) || m.op == LDA || m.op == LDAH)
       s.cls = OC_ALU;
@@ -630,6 +641,25 @@ struct AlphaEmitter : Emitter {
       case P_FMV: b32(opr(0x17, 0x020, m.r[1], m.r[1], m.r[0])); break;
       case P_ENTRY: break;
       case P_RET: b32(jmp(2, ZERO, RA, 1)); break;
+      // loads to $31 and $f31 signal no exceptions (Alpha Architecture
+      // Handbook v4, 3.1.2, 3.1.3); the high part of an address in $at
+      case PREFETCH: {
+        u32 opc = m.aux ? 0x22 : 0x28, ra = m.aux ? FZERO : ZERO;
+        i64 hi, lo;
+        if (m.flags & MF_DATA) {
+          reloc(REL_GPREL_PAIR, RS_DATA, m.sym, m.imm);
+          b32(mem(OP_LDAH, AT, m.r[0], 0));
+          b32(mem(opc, ra, AT, 0));
+        } else if (fits16(m.imm)) {
+          b32(mem(opc, ra, m.r[0], m.imm));
+        } else {
+          if (!hiLo(m.imm, hi, lo))
+            fatal("internal: displacement %lld out of range", (long long)m.imm);
+          b32(mem(OP_LDAH, AT, m.r[0], hi));
+          b32(mem(opc, ra, AT, lo));
+        }
+        break;
+      }
       case P_J: {
         i64 d = dest(m) - here;
         if (st == 0)

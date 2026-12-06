@@ -562,6 +562,8 @@ static const OpCost ev5[OC_COUNT] = {
 // ppce5500_cost, ppce6500_cost): line 64.
 // The UltraSPARC III prefetches without MMU miss traps (JPS1 Commonality
 // 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
+// From the 21164 on, loads to $31 and $f31 are prefetches (Alpha
+// Architecture Handbook v4, table A-1): prefetch for ev5.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
@@ -599,7 +601,7 @@ static const CpuModel models[] = {
     {"ultrasparc", "sparc sparc64", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"ultrasparc3", "sparc sparc64", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
-    {"ev5", "alpha", "", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
+    {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
 };
