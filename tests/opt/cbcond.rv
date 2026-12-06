@@ -1,0 +1,50 @@
+// exit: 17
+// SPARC T4 CBcond (--cpu niagara4): compares of registers or a constant
+// in -16..15 that feed a branch become one cwb<cc> (32-bit) or cxb<cc>
+// (64-bit); a larger constant and float compares keep cmp or fcmp and
+// b<cc>. qemu has no CBcond: compiled only
+// ir-target: sparc64
+// ir-flags: --cpu niagara4
+// asm: cbcond	%o0, %o1, 19, .Lb1
+// asm: cbcond	%o0, 1, .Lb1
+// asm: cmp	%o0, 100
+// asm: cbcond	%i4, 17,
+// asm: fcmp	%f0, %f2
+// asm-not: bcc	19
+// asm-not: bcc	17
+
+pub fn i64 regs(i64 a, i64 b) {
+    if (a < b)
+        return 1;
+    0
+}
+
+pub fn i32 small(i32 a) {
+    if (a == -16)
+        return 2;
+    3
+}
+
+pub fn i32 large(i32 a) {
+    if (a > 100)
+        return 4;
+    5
+}
+
+pub fn i64 count(*u8 p, isize n) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] != 0)
+            s += 1;
+    s
+}
+
+pub fn i64 fl(f64 x, f64 y) {
+    if (x < y)
+        return 6;
+    7
+}
+
+fn isize main() {
+    (regs(1, 2) + small(-16) as i64 + large(5) as i64 + count("ab\x00c", 4) + fl(1.0, 2.0)) as isize
+}

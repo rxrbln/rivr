@@ -4,8 +4,9 @@
 # runs DIR/NAME (argv[0] NAME, no environment, stdin /dev/null) and writes
 # DIR/NAME.out, .err (stdout, stderr) and .code (exit code, or 128 + signal; a
 # program over the time limit gets SIGKILL with its process group: 137).
-# DIR/i860-console.log is the guest console, DIR/i860-mame.log MAME's output,
-# DIR/i860-results.txt the code and run time of every program (and "timeout").
+# LOG-console.log is the guest console, LOG-mame.log MAME's output,
+# LOG-results.txt the code and run time of every program (and "timeout"), for
+# LOG I860_LOG or DIR/i860 (batches running at once in DIR need their own).
 # Exit 0: the batch completed; 77: MAME, the kernel tree or the toolchain is
 # missing (skip the target); other: the batch failed.
 # Environment: I860 (~/src/i860), I860_MAME (MAME binary), I860_TIME_LIMIT
@@ -37,7 +38,10 @@ for n in "$@"; do
 	[ -f "$dir/$n" ] || die "no program $dir/$n"
 	rm -f "$dir/$n.out" "$dir/$n.err" "$dir/$n.code"
 done
-rm -f "$dir/i860-console.log" "$dir/i860-mame.log" "$dir/i860-results.txt"
+log=${I860_LOG:-$dir/i860}
+# MAME runs in the run directory
+case $log in /*) ;; *) log=$PWD/$log ;; esac
+rm -f "$log-console.log" "$log-mame.log" "$log-results.txt"
 
 mkdir -p $objs
 tool=$objs/disktool
@@ -73,25 +77,25 @@ start=$(date +%s.%N)
 		-nvram_directory $run/nvram -input_directory $run -state_directory $run \
 		-snapshot_directory $run -diff_directory $run -comment_directory $run \
 		-share_directory $run -video none -sound none -frameskip 10 -nothrottle \
-		-skip_gameinfo -ramsize ${I860_RAMSIZE:-64M} -hard $run/disk.img -serial0 printer -prin "$dir/i860-console.log" \
+		-skip_gameinfo -ramsize ${I860_RAMSIZE:-64M} -hard $run/disk.img -serial0 printer -prin "$log-console.log" \
 		-autoboot_script $here/batch.lua
-) > "$dir/i860-mame.log" 2>&1
+) > "$log-mame.log" 2>&1
 mrc=$?
 wall=$(awk "BEGIN { print $(date +%s.%N) - $start }")
-status=$(sed -n 's/^rivr-i860-batch: result: //p' "$dir/i860-mame.log")
-boot=$(sed -n 's/^rivr-i860-batch: \(booted.*\) emulated seconds/\1/p' "$dir/i860-mame.log")
+status=$(sed -n 's/^rivr-i860-batch: result: //p' "$log-mame.log")
+boot=$(sed -n 's/^rivr-i860-batch: \(booted.*\) emulated seconds/\1/p' "$log-mame.log")
 printf "i860 batch: %d programs, MAME ran %.1f s: %s%s\n" $# $wall "${boot:+$boot, }" \
 	"${status:-MAME exit $mrc}" >&2
 
-$tool unpack $run/disk.img "$dir" "$@"
+$tool unpack $run/disk.img "$dir" "$@" > "$log-results.txt"
 urc=$?
 [ $mrc = 124 ] || [ $mrc = 137 ] && die "MAME exceeded the wall time limit of ${I860_WALL_TIMEOUT:-3600} s"
 case "$status" in
 done*) [ $mrc = 0 ] || die "MAME exit status $mrc" ;;
 *)
-	last=$(sed -n 's/^rivr-i860: run \([0-9]*\).*/\1/p' "$dir/i860-console.log" 2> /dev/null | tail -1)
+	last=$(sed -n 's/^rivr-i860: run \([0-9]*\).*/\1/p' "$log-console.log" 2> /dev/null | tail -1)
 	[ -n "$last" ] && shift $last && echo "i860 batch: the last program started was $1" >&2
-	die "the batch did not complete, see $dir/i860-console.log and $dir/i860-mame.log" ;;
+	die "the batch did not complete, see $log-console.log and $log-mame.log" ;;
 esac
 [ $urc = 0 ] || die "incomplete results"
 exit 0

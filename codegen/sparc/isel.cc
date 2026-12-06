@@ -651,7 +651,16 @@ struct Sel : ISel {
     MInst b = mP(BICC);
     b.sym = t->tgt[0]->id;
     b.imm = folded[c->id] ? compare(c) : testZero(c);
-    put(b);
+    // CBcond: the compare (registers or a simm5) branches itself
+    MInst& k = cb->insts.back();
+    if (T.cbcond && k.op == CMP && (k.nu == 2 || (k.imm >= -16 && k.imm < 16))) {
+      k.op = CBCOND;
+      k.aux = k.nu == 1 ? (u32)k.imm : 0;
+      k.imm = b.imm;
+      k.sym = b.sym;
+    } else {
+      put(b);
+    }
     MInst j = mP(P_J);
     j.sym = t->tgt[1]->id;
     put(j);

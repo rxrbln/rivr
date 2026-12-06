@@ -5593,8 +5593,8 @@ struct Opt {
         accessesAt(u, d + u->args[1]->imm, false, out);
   }
   // the cost model of one group, for iv stepped by c (or by a register:
-  // reg) in block X
-  void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs) {
+  // reg) in block X, the exit test in T (null: none)
+  void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T) {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
@@ -5618,6 +5618,7 @@ struct Opt {
     for (Acc& a : g.acc)
       if (a.m->bb != g.at || L.latches.n != 1 || !dominates(g.at, L.latches[0]))
         g.at = X;
+    Block* X0 = X;
     X = g.at;
     i64 cs = (i64)((u64)c * (u64)g.m);
     i32 post = -1, pre = -1;
@@ -5647,6 +5648,10 @@ struct Opt {
       g.back = reg && post < 0;
       g.d0 = post >= 0 ? g.acc[(u32)post].d : g.acc[(u32)pre].d - (reg ? 0 : cs);
     } else {
+      // without update forms stepped after the step of iv where only that
+      // reaches the exit test, which can then move to the pointer
+      if (T && !dominates(g.at, T) && dominates(X0, T))
+        g.at = X0;
       best = ~0u;
       for (i32 k = -1; k < (i32)g.acc.n; k++) {
         i64 d0 = k < 0 ? 0 : g.acc[(u32)k].d;
@@ -5740,13 +5745,17 @@ struct Opt {
   }
   // iv dies when the uses in `gone` (marked by id) leave: only its step,
   // the exit compare and those reach it (through the arithmetic of terms)
-  // (with L: only its uses in L count)
-  bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr) {
+  // (with L: only its uses in L count; with X: the uses of iv and its step
+  // xs outside X, whose exit values are rewritten)
+  bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr, const Loop* X = nullptr,
+            Inst* xs = nullptr) {
     for (Inst* u : v->users) {
       if (u->dead || u->op == Op::DbgValue || u == iv || u == cmp || gone[u->id] || (L && !L->in[u->bb->id]))
         continue;
+      if (X && (v == iv || v == xs) && !X->in[u->bb->id])
+        continue;
       bool lin = u->op == Op::Add || u->op == Op::Sub || u->op == Op::Shl || u->op == Op::Mul;
-      if (lin && depth < 8 && dies(u, iv, cmp, gone, depth + 1, L))
+      if (lin && depth < 8 && dies(u, iv, cmp, gone, depth + 1, L, X, xs))
         continue;
       return false;
     }
@@ -5845,14 +5854,27 @@ struct Opt {
         }
         if (!gs.n || gs.n > 12)
           continue;
-        for (Group& g : gs)
-          costs(g, L, c, sr, x->bb, gs);
         // the exit: a counted loop's register (FT_CLOOP), or a test of
         // another induction variable (linear function test replacement)
         Inst* n = nullptr;
         bool down = false;
         Block* T = nullptr;
         Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
+        for (Group& g : gs)
+          costs(g, L, c, sr, x->bb, gs, T);
+        // exit values (LLVM IndVarSimplify's rewriteLoopExitValues): the
+        // uses of iv and x after the loop, phis of exit edges leaving the
+        // loop or others, become (q - b) >> s of a pointer q = b + iv << s
+        // of the loop, so iv may die
+        bool exitRw = !sr;
+        for (u32 e = 0; e < 2 && exitRw; e++)
+          for (Inst* u : (e ? x : iv)->users) {
+            if (u->dead || L.in[u->bb->id])
+              continue;
+            if (u->op == Op::Phi)
+              for (u32 k = 0; k < u->args.n; k++)
+                exitRw &= u->args[k] != (e ? x : iv) || !L.in[u->bb->preds[k]->id];
+          }
         bool counted = cmp && !down && countable(L);
         bool exitOk = cmp && (counted ||
                               (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n, nullptr, true)));
@@ -5862,7 +5884,7 @@ struct Opt {
         // iteration the instructions, and the registers beside the ones
         // they free (a margin of one where there are 24 or more)
         u32 bestMask = 0;
-        bool bestScaled = false;
+        bool bestScaled = false, bestRw = false;
         i64 bestCost = -1;
         // beyond the old margin what the loop's register pressure leaves
         i32 slack = M.addr.intRegs >= 24 ? 1 : 0, room = (i32)M.addr.intRegs - loopValues(L);
@@ -5924,11 +5946,17 @@ struct Opt {
               continue;
             cost += ms.n;
             regs += sc ? (i32)ms.n : 0;
-            bool dead = (cmp ? exitOk : true) && (mask || sc) && dies(iv, iv, cmp, gone) && (!cmp || counted || testMoves(L, T, x, c, mask, sc, gs));
+            bool rwOk = false;
+            for (u32 k = 0; k < gs.n; k++)
+              rwOk |= exitRw && (mask >> k & 1) && gs[k].s < 64 && !gs[k].back;
+            bool plain = dies(iv, iv, cmp, gone), rw = !plain && rwOk && dies(iv, iv, cmp, gone, 0, nullptr, &L, x);
+            bool dead = (cmp ? exitOk : true) && (mask || sc) && (plain || rw) && (!cmp || counted || testMoves(L, T, x, c, mask, sc, gs));
             if (cmp && dead && !counted && !mask && !sc)
               dead = false;
+            rw &= dead;
+            // the rewritten exit values keep the pointer's base
             if (dead)
-              regs--;
+              regs -= !rw;
             else
               cost++;
             // then fewer multiplications in the loop (LLVM's NumIVMuls), where
@@ -5942,6 +5970,7 @@ struct Opt {
             bestCost = cost;
             bestMask = mask;
             bestScaled = sc;
+            bestRw = rw;
           }
         if (bestCost < 0)
           continue;
@@ -5964,6 +5993,8 @@ struct Opt {
         };
         ms.clear();
         scaled.clear();
+        Inst *rwQ = nullptr, *rwBase = nullptr;
+        u32 rwS = 0;
         if (sr) {
           u32 j = P->insts.n - 1;
           sr = invCopy(L, sr, P, j);
@@ -5982,6 +6013,8 @@ struct Opt {
             Inst* st = b;
             for (Sym& t : g.sym)
               st = t.f < 0 ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc) : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
+            bool rwg = bestRw && !rwQ && g.s < 64 && !g.back;
+            Inst* base = rwg ? addK(st, g.d0, P, j, loc) : nullptr;
             st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
             Inst* rs = sr ? scaleK(sr, g.m, P, j, loc) : nullptr;
             // a pre form of a register step: the step before the first address, which the addresses take
@@ -5993,11 +6026,21 @@ struct Opt {
                   first = a;
             }
             Inst* q = newIV(st, cm, g.at, rs, first);
-            Inst* from = g.back ? q->args[L.pk == 0 ? 1 : 0] : q;
+            if (rwg) {
+              rwQ = q;
+              rwBase = base;
+              rwS = g.s;
+            }
+            Inst* next = q->args[L.pk == 0 ? 1 : 0];
+            // stepped after x: addresses after the step take it, q dies there
+            bool after = !g.back && !rs && g.at == x->bb;
+            for (Inst* a : g.uses)
+              after &= a->bb == g.at ? indexOf(g.at, a) > indexOf(g.at, next) : dominates(g.at, a->bb);
+            Inst* from = g.back || after ? next : q;
             for (u32 u = 0; u < g.uses.n; u++) {
               Inst* a = g.uses[u];
               u32 ja = indexOf(a->bb, a);
-              replace(a, addK(from, g.ks[u] - g.d0, a->bb, ja, a->loc));
+              replace(a, addK(from, g.ks[u] - g.d0 - (after ? cm : 0), a->bb, ja, a->loc));
             }
             did = true;
             continue;
@@ -6040,6 +6083,37 @@ struct Opt {
             replace(a, addK(ta, g.ks[u], a->bb, ja, a->loc));
           }
           did = true;
+        }
+        // the exit values from q, or from its step where that is defined
+        if (rwQ) {
+          Inst* qn = rwQ->args[L.pk == 0 ? 1 : 0];
+          for (u32 e = 0; e < 2; e++) {
+            Inst* v = e ? x : iv;
+            Vec<Inst*> outs;
+            for (Inst* u : v->users) {
+              bool seen = false;
+              for (Inst* o : outs)
+                seen |= o == u;
+              if (!u->dead && !L.in[u->bb->id] && !seen)
+                outs.push(u);
+            }
+            for (Inst* u : outs)
+              for (u32 k = 0; k < u->args.n; k++) {
+                if (u->args[k] != v)
+                  continue;
+                Block* E = u->op == Op::Phi ? u->bb->preds[k] : u->bb;
+                u32 j = u->op == Op::Phi ? E->insts.n - 1 : indexOf(E, u);
+                bool nx = dominates(qn->bb, E);
+                Inst* d = op2(Op::Sub, nx ? qn : rwQ, rwBase, E, j, loc);
+                if (rwS) {
+                  Inst* sh = make(Op::Const, nullptr, nullptr, E, loc);
+                  sh->imm = rwS;
+                  insertAt(E, j++, sh);
+                  d = op2(Op::ShrA, d, sh, E, j, loc);
+                }
+                setArg(u, k, addK(d, (e ? c : 0) - (nx ? c : 0), E, j, loc));
+              }
+          }
         }
         if (!did)
           continue;
