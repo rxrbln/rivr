@@ -585,6 +585,10 @@ struct MipsEmitter : Emitter {
   MIPS& T;
   bool w64;
   MipsEmitter(MIPS& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, t.bigEndian), T(t), w64(t.w64) {}
+  void nops(u32 bytes) override {
+    for (u32 k = 0; k < bytes; k += 4)
+      b32(0);
+  }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op >= BEQ && m.op <= BC1F; }

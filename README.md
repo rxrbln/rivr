@@ -538,9 +538,9 @@ Working end to end on all targets:
   +128, SPARC64 +148 (exit values and pointer starts around the loops).
   On the R12000 (O2, 400 MHz) `utf8_ascii` runs at 139 MB/s (gcc 16.2
   -O2: 142, before 119) where its branch target lies at word 0, 1 or 2 of
-  an aligned 16-byte fetch group, 97 at word 3 (the 6-instruction body
-  spans three fetch groups; measured by moving the loop), its place in
-  the benchmark.
+  an aligned 16-byte group, 97 at word 3, its place in the benchmark: a
+  body across the 64-byte fetch block in three fetches (fetch placement,
+  `--cpu r10000`, below).
 - Linear function test replacement (Cocke and Kennedy, "An algorithm for
   reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
   `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
@@ -4237,7 +4237,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
-  | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
+  | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2; fetch blocks §1.6 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
   | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
   | `ultrasparc3` | sparc, sparc64 | vis2; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
@@ -4378,6 +4378,30 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   ALUs; the budget now comes from the 32-bit multiply latency, so
   Bulldozer takes three digits and keeps those two `imul` (not measured
   again).
+- Fetch placement (`CpuModel::fetch`, `fetchBlock`): a model whose CPU
+  fetches `fetch` bytes per cycle at any alignment, but not across an
+  aligned `fetchBlock`, places each innermost loop for the fewest fetch
+  cycles per iteration: the bytes fetched run from the back edge's
+  destination (past the head's first instruction where a branch likely
+  skips it) through the back edge's delay slot, counted per block in
+  `fetch`-byte steps; the head takes the fewest nops (before it, often
+  unreachable behind a jump) that reach the minimum. Generic for any
+  model with a fetch block; set for `r10000`: four instructions per cycle
+  "independent of their alignment in the instruction cache, except that
+  the processor cannot fetch across a 16-word cache block boundary" (R10000
+  Microprocessor User's Manual 1.1, section 1.6, stage 1), so fetch 16,
+  fetchBlock 64. Measured on the O2 (R12000, 400 MHz, n64): the
+  6-instruction `utf8_ascii` loop and `utf8_valid`'s ASCII loop placed at
+  each of the 16 words of a 64-byte block in one binary ran 109 MB/s at
+  14 of them (gcc 16.2 -O2 110) and 84 at the two where the body needs a
+  third fetch (body at words 11-16 and 15-20); a body across a 16-byte
+  group, or across the block in two four-instruction fetches (words
+  12-17), runs at full speed: the earlier reading of 16-byte fetch groups
+  (139 MB/s at word 0-2 of 16 bytes, 97 at word 3) was this block
+  boundary. The default layout had put `utf8_ascii` at word 15. Text
+  with `--cpu r10000`: kernels n64 +0.34% (96584 to 96916 bytes), o32
+  +0.41%; other targets and models unchanged. MIPS gained `nops()` for
+  it (it had none: no MIPS padding before).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit

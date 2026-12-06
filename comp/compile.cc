@@ -486,6 +486,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.cpu) {
       mf.loopAlign = opt.cpu->loopAlign;
       mf.loopPad = opt.cpu->loopPad;
+      mf.fetch = opt.cpu->fetch;
+      mf.fetchBlock = opt.cpu->fetchBlock;
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;

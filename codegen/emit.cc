@@ -80,6 +80,19 @@ void Emitter::fallthrough() {
   }
 }
 
+// fetch cycles of n bytes from address a, w bytes a cycle within aligned
+// blocks of b bytes
+static u32 fetchCycles(u32 a, u32 n, u32 w, u32 b) {
+  u32 c = 0;
+  while (n) {
+    u32 s = b - a % b < n ? b - a % b : n;
+    c += (s + w - 1) / w;
+    a += s;
+    n -= s;
+  }
+  return c;
+}
+
 void Emitter::run() {
   fallthrough();
   delaySlots();
@@ -94,15 +107,16 @@ void Emitter::run() {
   // -Os: no padding, functions at the instruction alignment
   u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign
                                     : loopAlign(),
-      ll = f.size ? 0 : loopLine();
+      ll = f.size ? 0 : loopLine(), fw = f.size ? 0 : f.fetch, fb = f.fetchBlock;
   u32 lp = f.loopAlign ? f.loopPad : loopPad();
   // loop heads: the first block with code of a natural loop, where its
   // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head
-  Vec<u32> last;
+  Vec<u32> last, back;
   last.resize(nb);
   last.fill(0);
-  if (la || ll) {
+  back.resize(nb);
+  if (la || ll || fw) {
     Vec<i32> idom;
     Vec<Vec<u32>> preds, loops;
     blockDominators(f, idom);
@@ -115,12 +129,15 @@ void Emitter::run() {
           if (!(m.flags & MF_DBG) && b < top)
             top = b;
       for (u32 b : body)
-        for (MInst& m : f.blocks[b].insts)
-          if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == top) {
+        for (u32 j = 0; j < f.blocks[b].insts.n; j++) {
+          MInst& m = f.blocks[b].insts[j];
+          if (!(m.flags & MF_DBG) && m.op != OP_TABLE && (isJump(m) || isCondBr(m)) && m.sym == top &&
+              (!head[top] || b > last[top] || (b == last[top] && j > back[top]))) {
             head[top] = 1;
-            if (b > last[top])
-              last[top] = b;
+            last[top] = b;
+            back[top] = j;
           }
+        }
     }
   }
   // innermost loops (no other head within) of at most a line that would
@@ -128,7 +145,7 @@ void Emitter::run() {
   Vec<u8> inner;
   inner.resize(nb);
   inner.fill(0);
-  if (ll)
+  if (ll || fw)
     for (u32 h = 1; h < nb; h++) {
       if (!head[h])
         continue;
@@ -140,12 +157,23 @@ void Emitter::run() {
   u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()
                                                    : la;
   u32 base = (o.text.n + fa - 1) / fa * fa;
-  Vec<u32> span;
+  // span: an innermost loop's bytes; with a fetch model those fetched per
+  // iteration, from the back edge's destination (from bytes past the head)
+  // through its delay slot
+  Vec<u32> span, from;
   span.resize(nb);
   span.fill(0);
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts)
+  from.resize(nb);
+  from.fill(0);
+  for (u32 b = 0; b < nb; b++) {
+    from[b] = list.n;
+    for (MInst& m : f.blocks[b].insts)
       list.push(&m);
+  }
+  for (u32 h = 0; h < nb; h++)
+    if (inner[h])
+      back[h] += from[last[h]];
+  from.fill(0);
   off.resize(list.n);
   size.resize(list.n);
   state.resize(list.n);
@@ -167,7 +195,15 @@ void Emitter::run() {
       // the line placement settles in a few rounds, then stays
       if (inner[b] && round >= 8)
         pad[b] = old;
-      else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
+      else if (inner[b] && span[b] && fw) {
+        // the least padding to the fewest fetch cycles per iteration
+        u32 best = ~0u;
+        for (u32 p = 0; p < fb; p += codeAlign())
+          if (u32 c = fetchCycles(base + pos + p + from[b], span[b], fw, fb); c < best) {
+            best = c;
+            pad[b] = p;
+          }
+      } else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
         pad[b] = ll - (base + pos) % ll;
       if (inner[b] && pad[b] != old)
         changed = 1;
@@ -190,9 +226,15 @@ void Emitter::run() {
     boff[nb] = pos;
     for (u32 h = 0; h < nb; h++)
       if (inner[h]) {
-        u32 s = boff[last[h] + 1] - boff[h];
-        if (s != span[h]) {
+        u32 s = boff[last[h] + 1] - boff[h], a = 0;
+        if (fw) {
+          const MInst& m = *list[back[h]];
+          a = (u32)(dest(m) - boff[h]);
+          s = off[back[h]] + size[back[h]] + (m.ds & DS_SLOT ? slotBytes() : 0) - boff[h] - a;
+        }
+        if (s != span[h] || a != from[h]) {
           span[h] = s;
+          from[h] = a;
           changed = 1;
         }
       }

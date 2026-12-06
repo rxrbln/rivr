@@ -515,7 +515,10 @@ static const OpCost n4[OC_COUNT] = {
 // x86-tune-costs.h, i486_cost and atom_cost), not measured. The Cell PPE
 // dispatches pairs from 8-byte aligned addresses (GCC's cell.md; its
 // rs6000.cc aligns Cell's loops to 8 "for dual issue"); its andi. measured
-// about 13 cycles, not pipelined (slowRecord).
+// about 13 cycles, not pipelined (slowRecord). The R10000 fetches four
+// instructions a cycle at any alignment but not across a 16-word cache
+// block (R10000 Microprocessor User's Manual 1.1, 1.6, stage 1): fetch 16,
+// fetchBlock 64; measured on the R12000 (loops across a block 0.77x).
 // The Atom's unaligned 16-byte moves are slow even on aligned data (Agner
 // Fog's instruction tables, Atom: movdqu/movups; Intel's optimization manual
 // 248966, its Atom chapter), measured on the Z550: a daxpy vector loop 18.2
@@ -552,8 +555,8 @@ static const CpuModel models[] = {
     {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 8, 4, 0, true, true, 0},
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0, false, false, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0, false, false, 0},
-    {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
-    {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
+    {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
+    {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
     // 32-bit sparc runs these as V8+ (their VIS implies it); the UltraSPARC
     // I takes the III's costs (no table of its own)

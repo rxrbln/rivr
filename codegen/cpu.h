@@ -32,6 +32,9 @@ struct CpuModel {
   bool slowRecord;
   // instructions' worth of a word from vector lanes (VecUnit::xfer), 0: the unit's
   u8 vecXfer;
+  // fetch bytes per cycle from any alignment, not across an aligned
+  // fetchBlock; innermost loops take the fewest fetch cycles (0: none)
+  u8 fetch = 0, fetchBlock = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)
