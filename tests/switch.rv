@@ -117,7 +117,7 @@ fn main() {
     i64 t = 0;
     [12]u32 xs = [0, 1, 2, 4, 5, 999, 1000, 1001, 0x7fffffff, 0x80000000, 0xffffffff, 70000];
     i = 0;
-    while i < 12 {
+    while i < sizeof(xs) / sizeof(u32) {
         t = t * 10 + sparse(xs[i], 1) as i64;
         i += 1;
     }
@@ -126,7 +126,7 @@ fn main() {
         5, 0, 1];
     t = 0;
     i = 0;
-    while i < 9 {
+    while i < sizeof(ws) / sizeof(i64) {
         t = t * 10 + wide(ws[i], 1);
         i += 1;
     }

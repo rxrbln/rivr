@@ -20,10 +20,10 @@ inline fn put3(i64 v) {
 
 inline fn i64 block(u8 c) {
     [64]u8 b;
-    for (isize i = 0; i < 64; i += 1)
+    for (isize i = 0; i < sizeof(b); i += 1)
         b[i] = c;
     kept = &b[0];
-    sum(&b[0], 64)
+    sum(&b[0], sizeof(b))
 }
 
 struct Big {
@@ -46,14 +46,14 @@ fn i64 scopes() {
             // a is live across this scope: x gets its own memory
             [64]u64 x;
             x[0] = 2;
-            t += sum(&x[0] as *u8, 512);
+            t += sum(&x[0] as *u8, sizeof(x));
         }
-        t += sum(kept, 512) * 10;
+        t += sum(kept, sizeof(a)) * 10;
     }
     {
         // a's memory again, zeroed by the declaration
         [64]u64 y;
-        t += sum(&y[0] as *u8, 512) * 100;
+        t += sum(&y[0] as *u8, sizeof(y)) * 100;
     }
     t
 }
@@ -69,19 +69,19 @@ fn i64 loops() {
         v[k] = (k + 1) as u64;
         if (k == 2)
             continue;
-        t += sum(&v[0] as *u8, 128);
+        t += sum(&v[0] as *u8, sizeof(v));
         if (k == 4)
             break;
         isize j = 0;
         while j < 2 {
             [4]u64 u;
             u[j] = 5;
-            t += sum(&u[0] as *u8, 32);
+            t += sum(&u[0] as *u8, sizeof(u));
             j += 1;
         }
     }
     // w's address escaped before the loop, it keeps its value
-    t + sum(kept, 64)
+    t + sum(kept, sizeof(w))
 }
 
 fn i64 temps() {

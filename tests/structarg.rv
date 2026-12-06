@@ -10,8 +10,10 @@ struct P {
     f32 b;
 }
 
+const isize NV = 5;
+
 struct Big {
-    [5]i64 v;
+    [NV]i64 v;
     u8 tag;
 }
 
@@ -43,7 +45,7 @@ fn P pick(bool b, P x, P y) {
 fn Big fill(i64 n) {
     Big b;
     isize i = 0;
-    while i < 5 {
+    while i < NV {
         b.v[i] = n * (i as i64 + 1);
         i += 1;
     }
@@ -54,7 +56,7 @@ fn Big fill(i64 n) {
 fn i64 total(Big b) {
     i64 s = b.tag as i64;
     isize i = 0;
-    while i < 5 {
+    while i < NV {
         s += b.v[i];
         i += 1;
     }

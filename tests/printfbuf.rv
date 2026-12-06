@@ -19,6 +19,6 @@ fn main() {
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!%d\n",
         4);
     [8]u8 buf;
-    isize n = snprintf(&buf[0], 8, "abcdefghijkl%d", 5);
+    isize n = snprintf(&buf[0], sizeof(buf), "abcdefghijkl%d", 5);
     printf("%d [%s]\n", n, &buf[0]);
 }

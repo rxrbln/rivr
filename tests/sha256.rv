@@ -7,13 +7,13 @@ import lib.testing;
 fn main() {
     [32]u8 d;
     sha256("", 0, &d[0]);
-    print_hex(&d[0], 32);
+    print_hex(&d[0], sizeof(d));
     sha256("abc", 3, &d[0]);
-    print_hex(&d[0], 32);
+    print_hex(&d[0], sizeof(d));
     *u8 m = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     sha256(m, strlen(m) as isize, &d[0]);
-    print_hex(&d[0], 32);
+    print_hex(&d[0], sizeof(d));
     m = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
     sha256(m, strlen(m) as isize, &d[0]);
-    print_hex(&d[0], 32);
+    print_hex(&d[0], sizeof(d));
 }

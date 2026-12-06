@@ -49,8 +49,10 @@ fn i64 muls64(i64 a, i64 b) {
     a * b
 }
 
+const isize N = 6;
+
 fn main() {
-    [6]u32 v;
+    [N]u32 v;
     v[0] = 0;
     v[1] = 1;
     v[2] = 0x7fffffff;
@@ -61,8 +63,8 @@ fn main() {
     b[0] = 0;
     b[1] = 255;
     u64 h = 0;
-    for (isize i = 0; i < 6; i += 1) {
-        for (isize j = 0; j < 6; j += 1) {
+    for (isize i = 0; i < N; i += 1) {
+        for (isize j = 0; j < N; j += 1) {
             h = h * 31 + masked(v[i], v[j]) as u64;
             h = h * 31 + bothsmall(v[i], v[j]) as u64;
             h = h * 31 + wide(v[i], v[j]);
