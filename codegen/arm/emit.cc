@@ -363,6 +363,263 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
 }
 
+// NZCV, the governing predicate p0, the scratch predicate p1 and the FFR
+// as the scheduler's implicit resources; W forms (aux 1) of multiplies and
+// divides are the word classes; branches, calls and svc are barriers
+void ARM::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 FLAGS = RES0, P0 = RES0 + 1, P1 = RES0 + 2, FFR = RES0 + 3;
+  // update forms (aux 1, 2) read the base after the value (loads) or define it first (stores)
+  auto mem = [&](u8 cls, bool st, u8 bytes, u32 upd = 0) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    i8 b = (i8)((st ? 0 : 1) + (upd ? 1 : 0));
+    s.bytes = upd ? 0 : bytes;
+    if (b < m.nd + m.nu) {
+      s.base = b;
+      s.addr = (u8)(1 << b | (m.index ? 1 << m.index : 0));
+    }
+  };
+  // SVE: governed by p0, lane compares into p1 setting NZCV
+  auto pred = [&](u8 cls) {
+    s.cls = cls;
+    s.uses.push(P0);
+  };
+  auto cmp = [&]() {
+    pred(OC_VALU);
+    s.defs.push(P1);
+    s.defs.push(FLAGS);
+  };
+  switch (m.op) {
+  case ADD:
+  case SUB:
+  case AND:
+  case ORR:
+  case EOR:
+  case ORN:
+  case LSLV:
+  case LSRV:
+  case ASRV:
+  case RORV:
+  case RORVW:
+  case ADDI:
+  case SUBI:
+  case ANDI:
+  case ORRI:
+  case EORI:
+  case UBFM:
+  case SBFM:
+  case EXTR:
+  case REV:
+  case REVW:
+  case REV16W:
+  case RBIT:
+  case CLZ:
+  case MOVZ:
+  case MOVN:
+  case MOVK:
+  case CNTV:
+  case ADRB:
+  case P_MV:
+  case P_LA:
+  case P_LAF: s.cls = OC_ALU; break;
+  // an LSL of up to 4 is a simple ALU operation (the Cortex-A76 and later)
+  case ADDLSL: s.cls = m.imm > 4 ? OC_SHIFT : OC_ALU; break;
+  case BFM: s.cls = OC_SHIFT; break;
+  case MUL:
+  case MADD:
+  case MSUB: s.cls = m.aux ? OC_MUL : OC_MUL64; break;
+  case UMULH: s.cls = OC_MUL64; break;
+  case SDIV:
+  case UDIV: s.cls = m.aux ? OC_DIV : OC_DIV64; break;
+  case CMP:
+  case CMPI:
+  case TST:
+  case TSTI:
+    s.cls = OC_ALU;
+    s.defs.push(FLAGS);
+    break;
+  case CSET:
+  case CSEL:
+  case CSINC:
+  case CSINV:
+    s.cls = OC_ALU;
+    s.uses.push(FLAGS);
+    break;
+  case BCC: s.uses.push(FLAGS); break;
+  case LDRB:
+  case LDRSB: mem(OC_LOAD, false, 1, m.aux & 3); break;
+  case LDRH:
+  case LDRSH: mem(OC_LOAD, false, 2, m.aux & 3); break;
+  case LDRW:
+  case LDRSW: mem(OC_LOAD, false, 4, m.aux & 3); break;
+  case LDRX: mem(OC_LOAD, false, 8, m.aux & 3); break;
+  case LDRHF: mem(OC_FLOAD, false, 2, m.aux & 3); break;
+  case LDRS: mem(OC_FLOAD, false, 4, m.aux & 3); break;
+  case LDRD: mem(OC_FLOAD, false, 8, m.aux & 3); break;
+  case LDRQ: mem(OC_FLOAD, false, 16, m.aux & 3); break;
+  case STRB: mem(OC_STORE, true, 1, m.aux & 3); break;
+  case STRH:
+  case STRHF: mem(OC_STORE, true, 2, m.aux & 3); break;
+  case STRW:
+  case STRS: mem(OC_STORE, true, 4, m.aux & 3); break;
+  case STRX:
+  case STRD: mem(OC_STORE, true, 8, m.aux & 3); break;
+  case STRQ: mem(OC_STORE, true, 16, m.aux & 3); break;
+  case VLDN: mem(OC_FLOAD, false, (u8)m.aux); break;
+  case VSTN: mem(OC_STORE, true, (u8)m.aux); break;
+  // structures: [n] in r[0], the lane forms' post-incremented n after d
+  case VLDSEG:
+  case VSTSEG:
+  case VLDSEGL:
+  case VSTSEGL: {
+    bool st = m.op == VSTSEG || m.op == VSTSEGL;
+    s.cls = st ? OC_STORE : OC_FLOAD;
+    s.load = !st;
+    s.store = st;
+    s.base = (i8)m.nd;
+    s.addr = (u8)(1 << m.nd);
+    break;
+  }
+  case ZLD1:
+  case ZST1:
+  case ZLDSEG:
+  case ZSTSEG: {
+    bool st = m.op == ZST1 || m.op == ZSTSEG, seg = m.op == ZLDSEG || m.op == ZSTSEG;
+    mem(st ? OC_STORE : OC_FLOAD, st, 0);
+    // structures: [n] in r[0], governed by p1 where aux says so
+    if (seg) {
+      s.base = 0;
+      s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
+    }
+    s.uses.push(seg && m.aux >> 2 ? P1 : P0);
+    break;
+  }
+  case ZLDFF1:
+    mem(OC_FLOAD, false, 0);
+    s.uses.push(P0);
+    s.uses.push(FFR);
+    s.defs.push(FFR);
+    break;
+  case PRFM:
+    s.cls = OC_LOAD;
+    s.addr = 1;
+    break;
+  case FADD:
+  case FSUB:
+  case FNEG:
+  case FABS:
+  case FRINT:
+  case FCVT:
+  case SCVTF:
+  case UCVTF:
+  case FCVTZS:
+  case FCVTZU:
+  case FMOV_FX:
+  case FMOV_XF:
+  case FMOVI:
+  case P_FMV: s.cls = OC_FADD; break;
+  case FCMP:
+    s.cls = OC_FADD;
+    s.defs.push(FLAGS);
+    break;
+  case FCSEL:
+    s.cls = OC_FADD;
+    s.uses.push(FLAGS);
+    break;
+  case FMUL:
+  case FMADD: s.cls = OC_FMUL; break;
+  case FDIV:
+  case FSQRT:
+  case VFDIV: s.cls = OC_FDIV; break;
+  case VADD:
+  case VSUB:
+  case VAND:
+  case VORR:
+  case VEOR:
+  case VNOT:
+  case VNEG:
+  case VSHL:
+  case VUSHR:
+  case VSSHR:
+  case VSRI:
+  case VDUPR:
+  case VDUPE:
+  case VCMEQ:
+  case VCMGT:
+  case VUMINV:
+  case VSHRN:
+  case VXTL:
+  case VXTN:
+  case ZADD:
+  case ZSUB:
+  case ZAND:
+  case ZORR:
+  case ZEOR:
+  case MOVPRFX:
+  case ZLSL:
+  case ZLSR:
+  case ZASR:
+  case ZDUPR:
+  case ZDUPE:
+  case ZINDEX:
+  case ZUNPK:
+  case ZUZP1:
+  case ZSRI:
+  case ZXAR: s.cls = OC_VALU; break;
+  case VMUL: s.cls = OC_VMUL; break;
+  case VFADD:
+  case VFSUB:
+  case VFMUL:
+  case VFNEG:
+  case VFMLA:
+  case VFCVTL:
+  case VFCVTN:
+  case ZFADD:
+  case ZFSUB:
+  case ZFMUL: s.cls = OC_VFP; break;
+  case ZNOT:
+  case ZNEG:
+  case ZRED: pred(OC_VALU); break;
+  case ZMUL: pred(OC_VMUL); break;
+  case ZFNEG:
+  case ZFMLA:
+  case ZFADDV: pred(OC_VFP); break;
+  case ZFDIV: pred(OC_FDIV); break;
+  case CNTP: pred(OC_ALU); break;
+  case WHILELT:
+    s.cls = OC_ALU;
+    s.defs.push(m.aux ? P1 : P0);
+    s.defs.push(FLAGS);
+    break;
+  case PTRUE:
+    s.cls = OC_VALU;
+    s.defs.push(P0);
+    break;
+  case SETFFR:
+    s.cls = OC_VALU;
+    s.defs.push(FFR);
+    break;
+  case ZRDFFR:
+    pred(OC_VALU);
+    s.uses.push(FFR);
+    s.defs.push(P0);
+    break;
+  case ZLOADED:
+    pred(OC_VALU);
+    s.uses.push(FFR);
+    s.defs.push(P1);
+    break;
+  case ZCMPEQ:
+  case ZCMPGT:
+  case ZALL:
+  case ZFIRST:
+  case ZTEST:
+  case ZFIRSTC: cmp(); break;
+  default: break;
+  }
+}
+
 MInst ARM::spillLoad(u32 reg, u32 slot) {
   MInst m = mI(ri.cls[reg] == RC_FP ? LDRD : LDRX, reg, SP, 0);
   m.flags = MF_FRAME;
@@ -707,11 +964,12 @@ struct A64Emitter : Emitter {
     case VSSHR: b32(0x4F000400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VSRI: b32(0x6F004400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case VDUPR: b32(0x4E000C00 | (1u << m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VDUPE: b32(0x4E000400 | (m.imm == 3 ? 2u : m.imm ? 8u
-                                                          : 4u)
-                                     << 16 |
-                    E(m.r[1]) << 5 | E(m.r[0]));
-        break;
+    case VDUPE:
+      b32(0x4E000400 | (m.imm == 3 ? 2u : m.imm ? 8u
+                                                : 4u)
+                           << 16 |
+          E(m.r[1]) << 5 | E(m.r[0]));
+      break;
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VSHRN: b32(0x0F0C8400 | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -823,10 +1081,11 @@ struct A64Emitter : Emitter {
       break;
     }
     case ZDUPR: b32(0x05203800 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case ZDUPE: b32((m.imm == 3 ? 0x05282000 : m.imm == 1 ? 0x05222000
-                                                          : 0x05242000) |
-                    E(m.r[1]) << 5 | E(m.r[0]));
-        break;
+    case ZDUPE:
+      b32((m.imm == 3 ? 0x05282000 : m.imm == 1 ? 0x05222000
+                                                : 0x05242000) |
+          E(m.r[1]) << 5 | E(m.r[0]));
+      break;
     // cmpeq p1.T, p0/z, zn, zm; mov zd.T, p1/z, #-1
     case ZCMPEQ:
       b32(0x2400A001 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);

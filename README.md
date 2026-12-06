@@ -4927,8 +4927,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `div` and `idiv` for divisors that are not powers of two (`mul` 42
   against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
-  access, address operands, implicit resources); x86, PowerPC, MIPS, SPARC and
-  32-bit ARM have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
+  access, address operands, implicit resources); x86, PowerPC, MIPS, SPARC,
+  32-bit ARM, Alpha, RISC-V and AArch64 have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
   i386's `movzx`/`movsx` of a register without a byte form, which encode
   as `and` or shifts), PowerPC CR0 (compares, `andi.`, `setcr`, `isel`,
   `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`), ARM's flags
@@ -4940,6 +4940,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   issue alone in their group and are barriers: pic addresses (V9 by `rd
   %pc`, V8 by `call .+8`), `mulhu` (`rd %y`), V8 `udiv`/`sdiv`
   (`wr %y`), as are `save`/`restore`, `flushw` and `ta`.
+  AArch64: NZCV (compares, `tst`, `fcmp`, `whilelo` and the SVE lane
+  compares into p1; `b.cond`, `csel` and its forms, `fcsel` read it), the
+  governing predicate p0 (`whilelo`, `ptrue`, `rdffr`; predicated SVE
+  operations read it), the scratch predicate p1 and the first-fault
+  register (`setffr`, `ldff1`; `rdffr` reads it); `add` with an `lsl` of
+  up to 4 is an ALU operation, larger shifts and `bfi`/`bfxil` the shift
+  class (1 and 2 cycles on the Cortex-A76 and Neoverse N2).
   VFP moves, negations and conversions are FP adds, between the register
   files too (the TRM: 1-4 cycles). Anything a backend
   does not classify, calls, transfers, system calls, AVX-512 mask
