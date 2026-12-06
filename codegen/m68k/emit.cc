@@ -47,6 +47,9 @@ static const char* names[] = {
     "asri",
     "roli",
     "rori",
+    "bfins",
+    "bfextu",
+    "bfexts",
     "divsl",
     "divul",
     "mulul",
@@ -797,6 +800,16 @@ struct M68kEmitter : Emitter {
     case ASRI:
     case ROLI:
     case RORI: shiftImm(m.op, d, (u32)m.imm & 31); break;
+    // bfins s, d{o:w}; bfextu / bfexts a{o:w}, d (width 32 as 0)
+    case BFINS:
+      b16(0xEFC0 | d);
+      b16(s << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
+      break;
+    case BFEXTU:
+    case BFEXTS:
+      b16((m.op == BFEXTU ? 0xE9C0 : 0xEBC0) | a);
+      b16(d << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
+      break;
     case CMP: b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | eaR(a)); break;
     case CMPI: {
       i64 v = (i32)(u32)m.imm;

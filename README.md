@@ -2256,6 +2256,13 @@ Working end to end on all targets:
     would load it too: `hppa` 97 insertions, 508 bytes less (11
     programs; the library 16 bytes), `hppa64` 71 and 520 bytes.
     Not run on PA-RISC hardware yet (qemu only).
+  - m68k `bfins` (68020) of y's low bits, a field elsewhere `bfextu`
+    first; constants stay `andi.l`/`ori.l` (as many instructions). With
+    `bfextu`/`bfexts` for the extractions of `ISel::bitField` that took a
+    shift and a mask or two shifts: 77 insertions and 252 extractions,
+    2154 bytes less (36 programs; the library 106 bytes). Cycle counts of
+    the bit field instructions against the shifts and masks are not
+    measured on a 68020/68030 yet.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3713,7 +3720,10 @@ without a test toolchain here, no JIT):
   `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
   shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
   `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
-  `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+  `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`,
+  the 68020 bit field instructions `bfins` for insertions
+  (`ISel::bitInsert`) and `bfextu`/`bfexts` for extractions
+  (`ISel::bitField`) where a shift and a mask or two shifts would do.
 - 64-bit sums carry in X (`FT_CARRY`): the low word `add.l`/`sub.l`
   (`<ea>`, register, `addq`/`addi.l` exactly, never `subq` for a negative
   constant, whose X is the borrow) into a data register (such a sum is
