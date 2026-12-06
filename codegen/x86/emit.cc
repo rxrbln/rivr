@@ -807,12 +807,11 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
 // (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
   // BMI1 (andn, blsr, blsi, blsmsk), BMI2 (bzhi, shlx, shrx, sarx, rorx)
-  // and LZCNT (ABM) beside the vector units; i386's "all" (the Core Duo's
-  // units) has none
-  u32 sc = name == "bmi" ? EXT_BMI : name == "bmi2"      ? EXT_BMI2
-                                 : name == "lzcnt"       ? EXT_LZCNT
-                                 : name == "all" && !m32 ? EXT_SCALAR
-                                                         : 0;
+  // and LZCNT (ABM) beside the vector units, all three in "all"
+  u32 sc = name == "bmi" ? EXT_BMI : name == "bmi2" ? EXT_BMI2
+                                 : name == "lzcnt"  ? EXT_LZCNT
+                                 : name == "all"    ? EXT_SCALAR
+                                                    : 0;
   ext |= sc;
   if (sc && name != "all")
     return true;

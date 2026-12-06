@@ -142,7 +142,7 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // bytes; its integer operations work on mm registers only) and SSE2
 // (Pentium 4: f64 scalars too, all lane types of 16 bytes as x86-64's
 // baseline). No 64-bit integer lanes: rivr's words are 32 bits here. "all"
-// is SSE2 with cmov.
+// is SSE2 with cmov (and BMI1, BMI2, LZCNT: X86::enableExt).
 bool X86::enableExt32(std::string_view name) {
   bool all = name == "all";
   if (name == "cmov" || all) {

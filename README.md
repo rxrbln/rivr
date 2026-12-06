@@ -2659,8 +2659,8 @@ Working end to end on all targets:
   the backend does not do yet.
 
   x86-64 and i386 (`codegen/x86/`; VEX encodings of the Intel SDM vol. 2
-  and the AMD APM vol. 3, W1 for 64 bits; `all` on x86-64 has all three,
-  i386's `all` none, as the Core Duo its ext mode runs on):
+  and the AMD APM vol. 3, W1 for 64 bits; `all` has all three on both
+  targets; i386's ext mode runs on qemu's Haswell without TSX):
   - `bmi` (BMI1): `blsr`, `blsi`, `blsmsk` for `x & (x - 1)`, `x & -x`,
     `x ^ (x - 1)` (the shared single-bit matcher's lowest-set-bit forms:
     of `u32` the 32-bit forms, of `i32` with `movsxd` after them; a
@@ -3032,15 +3032,17 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     bits. Results to and from the ABI's `st(0)` go through memory.
   - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
   - `bmi`, `bmi2`, `lzcnt`: the scalar forms of x86-64 (see the optional
-    ISA extensions), in 32-bit operand size; not in `all`.
+    ISA extensions), in 32-bit operand size; in `all` (over the tests and
+    kernels 29721 bytes less in 122 of 208 programs than `all` with SSE2
+    and cmov alone and `clz` by binary search).
   With 8 `xmm` registers, a function with SSE vectors gives all eight to
   them and keeps its scalar floats on the x87 (they reach a lane through
   memory); otherwise scalar floats use `xmm0`-`xmm5` (`xmm6`, `xmm7` the
   spill scratch). x86-64's selection serves all units: one operation
   table, unit flags, and the encoder's 32-bit mode (no REX, `ps` forms for
   SSE without SSE2).
-- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on the Core
-  Duo, the vector tests also with `mmx` on the Pentium II, `3dnow` on the
+- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on Haswell
+  (without TSX), the vector tests also with `mmx` on the Pentium II, `3dnow` on the
   Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
   Pentium 4 model); objects link with `ld.lld` (and
   C code by `clang -march=i486`), the JIT runs in rivr built for i386
@@ -5422,8 +5424,8 @@ plugin API 6 and 7).
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
-i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
-the Core Duo, its high image base is 0xa0000000.
+i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov,
+BMI1, BMI2, LZCNT) on `Haswell-noTSX`, its high image base is 0xa0000000.
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, the ext mode (`all`) on
 the PA-8700 (narrow mode), its high image base is 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
@@ -5476,7 +5478,8 @@ machine (`uname -m`) run there instead of under qemu or on the host (an
 x86-64 machine from an x86-64 host), over one shared ssh connection
 (`tests/remote.sh`, each executable in its own temporary directory);
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
-FX-6100); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
+FX-6100, `EXTS=sse2,cmov` on the Atom Z550, which lacks `all`'s BMI1,
+BMI2 and LZCNT); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
 GCC's CPU table (EV56: none, the `ext` mode is skipped; PCA56 MVI, EV6
 FIX and MVI, EV67 on all three). `REMOTE_LOCK=FILE` (a file on that machine) runs each
 program under `flock` between other users' timed runs on a shared
