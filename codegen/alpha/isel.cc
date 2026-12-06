@@ -753,6 +753,11 @@ struct Sel : ISel {
       u32 rc;
       if (folded[a->id]) {
         op = cmovOf(zeroTest(a, t));
+        // y tested: d = x and the inverse cmov, so d need not copy y (abs)
+        if (t == y && !(isC(x) && fitsLit(x->imm))) {
+          std::swap(x, y);
+          op = (u16)(CMOVEQ + ((op - CMOVEQ) ^ 1));
+        }
         rc = reg(t);
       } else
         rc = reg(a);

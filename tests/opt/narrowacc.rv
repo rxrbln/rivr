@@ -2,8 +2,9 @@
 // an i16 accumulator of a loop (CoreMark's matrix_sum, an add on each
 // side of a select, 2 sign extensions per iteration before): its adds need
 // only 16 bits in the loop, so the sign extension happens once, where the
-// result leaves the loop: in count and its inlined copy in main (4 without)
-// ir-count: 2 sext16
+// result leaves the loop: in count (2 without); its inlined copy in main,
+// unrolled completely, fits 16 bits by its sign width and needs none
+// ir-count: 1 sext16
 fn i16 count(*i32 c, isize n) {
     i16 ret = 0;
     for (isize i = 0; i < n; i += 1) {

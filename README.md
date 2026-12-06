@@ -1001,7 +1001,12 @@ Working end to end on all targets:
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits
-  takes the operand itself, after LLVM's SimplifyDemandedBits),
+  takes the operand itself, after LLVM's SimplifyDemandedBits), a sign
+  extension of a value that already is the sign extension of its low bits
+  (its sign width, after LLVM's ComputeNumSignBits, in reverse postorder:
+  a narrow load's bits, one more for an unsigned one or a value of known
+  zero high bits, sums one more than the wider operand, products the sum,
+  shifts by constants, selects and phis the widest operand),
   a loop header's phi of b-bit extended values, some of them extensions,
   whose users in the loop need only the low b bits is extended at its
   uses after the loop (on the exit edge, split for it), so a narrow loop
@@ -3123,7 +3128,9 @@ Alpha backend (`codegen/alpha/`):
   `x * 77` is three instructions, as GCC's `s4subl` chains). Shifts left by
   1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
   `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
-  (GCC's `ev5.md`), and E0 also takes the stores and byte operations.
+  (GCC's `ev5.md`), and E0 also takes the stores and byte operations. A
+  select whose tested value is its false operand (`abs`) moves the other
+  one under the inverse condition, so its result needs no copy.
 - IEEE: as GCC, by default float operations carry no trap qualifiers and
   need no trap shadows (`adds`, `cvttq/c`), and infinities, NaNs and
   subnormal operands trap (SIGFPE). `-mieee` (GCC's option, a target option
@@ -5505,7 +5512,10 @@ chains and by variables with `mull`; rivr used `mulq`, which holds the
 of the about 50 `planar-y` took (gcc about 20). Now (not yet timed on the
 machine): constant products of up to four signed digits are chains with
 the scaled subtracts, and 32-bit products are `mull` (the Alpha backend
-above).
+above). `sobel` sign-extended `gx`, `gy` and their sum for the compares
+(`addl x, zero`, three per pixel; GCC needs none, signed overflow being
+undefined in C): their sign width (13 bits from the byte loads) removes
+them, on every 64-bit target (RISC-V's `addiw` likewise).
 
 ### i386
 
