@@ -3223,7 +3223,9 @@ struct EarlyExit {
       }
       for (Block* b : chain)
         for (Inst* x : b->insts) {
-          if (x->dead)
+          // the transformation's own instructions (the scalar steps' counter)
+          // have no role: the analysis never saw them
+          if (x->dead || x->id >= role.n)
             continue;
           if (x->op == Op::Load) {
             if (part && pass)
