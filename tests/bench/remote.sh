@@ -15,6 +15,7 @@ case $(tests/remote.sh -m) in
 aarch64) T=arm64 ;; x86_64) T=x86-64 ;; i?86) T=i386 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;; armv7*|armv8l) T=arm ;;
 mips64) T=mips64; [ "$(tests/remote.sh -e)" = le ] && T=mips64el ;;
 mips) T=mips; [ "$(tests/remote.sh -e)" = le ] && T=mipsel ;;
+sparc64) T=sparc64 ;; sparc) T=sparc ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
 esac
 # one build directory per machine: benches on several hosts at once
@@ -24,7 +25,7 @@ mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT lib/sha256.rv -o $D/sha256-rv.o || exit 1
 sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
-case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; *) EXTS=${EXTS-} ;; esac
+case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;; esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S

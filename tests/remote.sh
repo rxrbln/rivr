@@ -9,6 +9,8 @@ ssh_() {
 [ "$1" = -m ] && { ssh_ uname -m; exit; }
 # -e: the byte order (le or be), for machine names that do not tell
 [ "$1" = -e ] && { ssh_ "printf '\\001\\000' | od -An -tu2" | grep -q 256 && echo be || echo le; exit; }
+# -c: the CPU capabilities SPARC Linux lists (cpucaps of /proc/cpuinfo)
+[ "$1" = -c ] && { ssh_ "sed -n 's/^cpucaps[^:]*: *//p' /proc/cpuinfo"; exit; }
 # the program's arguments are plain words, the remote shell splits them
 exe=$1
 shift

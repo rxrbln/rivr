@@ -16,12 +16,14 @@ CC=${CC:-gcc}
 CXX=${CXX:-g++}
 SUITES=${*:-utf8 adler32 image linpack scimark coremark richards nn16}
 D=build/bench/kernels
-# -march=native, or where the compiler lacks it (gcc for RISC-V) the ISA of
+# -march=native (-mcpu=native for gcc on PowerPC and SPARC), or where the
+# compiler lacks it (gcc for RISC-V) the ISA of
 # /proc/cpuinfo with each extension the compiler accepts
 ccok() { echo 'int x;' | $CC "$1" -c -x c - -o /dev/null > /dev/null 2>&1; }
 native() {
 	ccok -march=native && { echo -march=native; return; }
 	isa=$(sed -n 's/^isa[[:space:]]*: *//p' /proc/cpuinfo 2>/dev/null | head -1)
+	[ -z "$isa" ] && { ccok -mcpu=native && echo -mcpu=native; return; }
 	m=${isa%%_*}
 	[ -n "$m" ] && ! ccok -march=$m && m=${m%h}
 	[ -n "$m" ] && ccok -march=$m || return
