@@ -7109,10 +7109,11 @@ struct Opt {
   // Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
   // a product whose only use is an add or subtract of its block (also through
   // a negation) becomes one fused multiply-add, negated operands FNegs the
-  // backends fold into fmsub, fnmadd and fnmsub
+  // backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
+  // (aux 1) also permits the product rounded, as on the R5000 and R10000
   bool fusable(u8 ty) {
     if (ty == IT_F32 || ty == IT_F64)
-      return M.features & FT_FMA;
+      return M.features & (FT_FMA | FT_MADD);
     return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
   }
   static bool single(Inst* x, Block* b) {
@@ -7175,6 +7176,7 @@ struct Opt {
             removeUser(a, i);
           i->args.clear();
           i->op = Op::FMA;
+          i->aux = !isVecTy(i->ty) && !(M.features & FT_FMA);
           addArg(i, x);
           addArg(i, y);
           addArg(i, c);

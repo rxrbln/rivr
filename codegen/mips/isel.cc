@@ -375,6 +375,19 @@ struct Sel : ISel {
     put(m);
   }
 
+  // n64 (FT_MADD): msub takes a negated addend, nmadd and nmsub negate the
+  // rounded sum, which signed zeros (c - a * b) do not permit for a negated product
+  u32 fmaNegs(u8 ty) override { return w64 ? 2 : 0; }
+  bool fmaNegSum(u8 ty) override { return w64; }
+  void madd(Inst* d, Inst* f, bool negSum) {
+    u32 neg = 0, ra = reg(fmaArg(f, 0, neg)), rb = reg(fmaArg(f, 1, neg)), rc = reg(fmaArg(f, 2, neg));
+    MInst m = mR((u16)(FMADD + (negSum ? 2 : 0) + (neg >> 1)), v(d), ra, rb);
+    m.nu = 3;
+    m.r[3] = rc;
+    m.imm = f->ty == IT_F32;
+    put(m);
+  }
+
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return w64 && isCmp(c->op); }
   MInst br2(u16 op, u32 a, u32 b, u32 blk) {
@@ -576,7 +589,13 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), single)); break;
+    case ::Op::FNeg:
+      if (folded[a->id] == F_NEG)
+        madd(i, a, true);
+      else
+        put(mI(FNEG, v(i), reg(a), single));
+      break;
+    case ::Op::FMA: madd(i, i, false); break;
     case ::Op::FAbs: put(mI(FABS, v(i), reg(a), single)); break;
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
     case ::Op::FEq:
@@ -765,6 +784,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv:
     case ::Op::FNeg:
+    case ::Op::FMA:
     case ::Op::FSqrt:
     case ::Op::FAbs:
     case ::Op::FEq:

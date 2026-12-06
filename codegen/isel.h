@@ -23,9 +23,10 @@ struct ISel {
   // extension its operand's 32-bit form computes (or a step its access's
   // update form), 3 a load its user reads from memory, 4 a load or
   // operation its store updates memory with, 5 a negation its fused
-  // multiply-add takes, 6 a bit mask its compare with 0 tests, 7 a part of
-  // a condition its user computes (prepare), 8 a not its logical user takes
-  // or a logical operation its not inverts
+  // multiply-add takes (or a multiply-add its negation computes), 6 a bit
+  // mask its compare with 0 tests, 7 a part of a condition its user
+  // computes (prepare), 8 a not its logical user takes or a logical
+  // operation its not inverts
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
@@ -734,6 +735,8 @@ struct ISel {
   // the negations FMA of type ty takes in one instruction (fmsub, fnmadd,
   // fnmsub): bit 0 of the product, bit 1 of the addend
   virtual u32 fmaNegs(u8 ty) { return 0; }
+  // whether a negation of FMA's result is one instruction with it (MIPS nmadd)
+  virtual bool fmaNegSum(u8 ty) { return false; }
   void fmaOperands(Block* b) {
     if (!M.level)
       return;
@@ -744,6 +747,12 @@ struct ISel {
         if (a->op == Op::FNeg && a->bb == b && realUsers(a) == 1 && (n >> (k / 2) & 1))
           folded[a->id] = F_NEG;
       }
+    }
+    // an FMA only its negation uses: F_NEG, computed by the negation
+    for (Inst* i : b->insts) {
+      Inst* a = i->dead || i->op != Op::FNeg || folded[i->id] ? nullptr : i->args[0];
+      if (a && a->op == Op::FMA && a->bb == b && realUsers(a) == 1 && fmaNegSum(a->ty))
+        folded[a->id] = F_NEG;
     }
   }
   // whether the logical operations take an inverted operand (and with

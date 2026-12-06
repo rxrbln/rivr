@@ -73,7 +73,8 @@ enum class Op : u8 {
   FToI,   // sign: signed integer side, FToI truncates
   FConv,  // float to float of another width
   // sqrt (correctly rounded), abs, min and max as a < b ? a : b and
-  // a > b ? a : b, fused multiply-add a * b + c rounded once
+  // a > b ? a : b, fused multiply-add a * b + c rounded once (aux 1: one
+  // the contraction made, which may also round the product, FT_MADD)
   FSqrt,
   FAbs,
   FMin,
@@ -405,10 +406,11 @@ enum Feature : u32 {
   FT_FROUND = 1u << 19,     // FRound in all modes, f32 and f64
   FT_F16 = 1u << 20,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
   FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
-  FT_ALL = (1u << 22) - 1,
+  FT_MADD = 1u << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
+  FT_ALL = (1u << 23) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 22,
+  FT_FDIV = 1u << 23,
 };
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)

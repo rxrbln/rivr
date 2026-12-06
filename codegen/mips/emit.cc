@@ -64,6 +64,10 @@ static const char* names[] = {
     "sub.fmt",
     "mul.fmt",
     "div.fmt",
+    "madd.fmt",
+    "msub.fmt",
+    "nmadd.fmt",
+    "nmsub.fmt",
     "neg.fmt",
     "abs.fmt",
     "sqrt.fmt",
@@ -128,9 +132,10 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   cc = n64 ? CC_N64 : CC_O32;
   // n64 keeps 32-bit values sign extended, also unsigned ones
   abiExt = n64 ? ABI_EXT_SEXT32 : ABI_EXT_TYPE;
-  // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs,
-  // madd.d does not round once on the R5000
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32) : 0u);
+  // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs.
+  // madd.fmt rounds the product except on the R8000 (MIPS IV manual rev.
+  // 3.2, B 6.2): contraction only (FT_MADD), not fma()
+  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD) : 0u);
   // constant products: what CpuModel::mulDigits gives for the R4000 and R10000
   mulDigits = 4;
   pageSize = 0x10000;
@@ -327,7 +332,11 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   case TRUNC:
   case FMOVN:
   case P_FMV: s.cls = OC_FADD; break;
-  case FMUL: s.cls = OC_FMUL; break;
+  case FMUL:
+  case FMADD:
+  case FMSUB:
+  case FNMADD:
+  case FNMSUB: s.cls = OC_FMUL; break;
   case FDIV:
   case FSQRT: s.cls = OC_FDIV; break;
   case FCMP:
@@ -539,6 +548,8 @@ static u32 fpr(u32 r) { return (r - F0) & 31; }
 static u32 rtype(u32 rs, u32 rt, u32 rd, u32 sa, u32 fn) { return rs << 21 | rt << 16 | rd << 11 | (sa & 31) << 6 | fn; }
 static u32 itype(u32 op, u32 rs, u32 rt, i64 imm) { return op << 26 | rs << 21 | rt << 16 | ((u32)imm & 0xffff); }
 static u32 cop1(u32 fmt, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x11u << 26 | fmt << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
+// COP1X (MIPS IV): fr, ft, fs, fd fields; madd.fmt fd, fr, fs, ft is fs * ft + fr
+static u32 cop1x(u32 fr, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x13u << 26 | fr << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
 static bool fitsBranch(i64 d) { return d - 4 >= -131072 && d - 4 <= 131068; }
 
 namespace {
@@ -775,6 +786,13 @@ struct MipsEmitter : Emitter {
     case FMUL:
     case FDIV:
       b32(cop1(fmt, fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), m.op - FADD));
+      break;
+    // madd.s 0x20, madd.d 0x21; msub, nmadd, nmsub 8 apart
+    case FMADD:
+    case FMSUB:
+    case FNMADD:
+    case FNMSUB:
+      b32(cop1x(fpr(m.r[3]), fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), 0x20 + 8 * (m.op - FMADD) + (fmt == FMT_D)));
       break;
     case FNEG: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 7)); break;
     case FABS: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 5)); break;

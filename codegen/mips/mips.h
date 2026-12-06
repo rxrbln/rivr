@@ -83,6 +83,10 @@ enum Op : u16 {
   FSUB,
   FMUL,
   FDIV,  // d, a, b; imm = 1 for single
+  FMADD,
+  FMSUB,
+  FNMADD,
+  FNMSUB,  // d, a, b, c: a * b + c, a * b - c and their negations (MIPS IV); imm = single
   FNEG,
   FABS,
   FSQRT,  // d, a; imm = single

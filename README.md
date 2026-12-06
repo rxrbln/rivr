@@ -504,7 +504,13 @@ Working end to end on all targets:
   VEX.256, EVEX.512); PowerPC `fmsub` and VSX `xvmadda`/`xvmsuba` (its
   `fnmadd` and `fnmsub` negate the rounded sum, which gives other signed
   zeros: `fneg` and `fmadd` there). 32-bit ARM, IA-64 and AltiVec fuse
-  scalars without the negated forms and no vector lanes yet. With the vector
+  scalars without the negated forms and no vector lanes yet. MIPS n64
+  (MIPS IV) contracts too, through the feature `madd`: MIPS IV's
+  `madd.fmt` rounds the product on the R5000 and R10000 (the rounded
+  model of the MIPS IV manual; the R8000 and Loongson's GS464 fuse), which
+  contraction permits but `fma()` does not, so such an `FMA` carries aux 1
+  (`fma.madd` in `--dump-ir`), and `fma()` calls `__rv_fma` there; see the
+  MIPS backend. With the vector
   lanes fused too, LINPACK and SciMark give the same bits on every target
   with FMA (vector loops and their scalar remainders alike).
   Executed instructions (qemu, `tests/linpack.rv` and `tests/scimark.rv`
@@ -2901,6 +2907,23 @@ MIPS backend:
   floats by the half with a sticky bit, doubled, and `movn.d`, floats to
   u64 by converting x - 2^63 and `movt`; o32 converts u32 to double
   through the double 2^52 + x built in memory, minus 2^52.
+- Multiply-add (n64, MIPS IV): contracted products (`-ffp-contract=fast`,
+  the default from `-O2`; never with `off`) become `madd.fmt` (fs * ft +
+  fr), a negated addend `msub.fmt`, and a negation of the sum `nmadd.fmt`
+  or `nmsub.fmt` (`ISel::fmaNegSum`: -(a * b + c) and -(a * b - c)). The
+  MIPS IV manual (Price, rev. 3.2, 1995, B 6.2) allows two models: the
+  R8000's unrounded (fused) one, and the rounded one of all other
+  implementations, "numerically identical to the equivalent computation
+  using multiply, add, subtract, and negate instructions"; GCC models
+  them so (its `*madd4`, `*nmadd4`), qemu computes them so, and the
+  results equal those without contraction there. As
+  PowerPC's `fnmadd`, `nmadd` and `nmsub` negate the rounded sum: c - a * b
+  and -(a * b) - c would give -0 where the operations give +0, so a
+  negated product stays a `neg.fmt` (GCC uses them for those only without
+  signed zeros). `fma()` is the correctly rounded `__rv_fma`. Executed
+  instructions (qemu, `mips64`, `tests/bench/qemu-insns.sh` with
+  `NOFLAGS=-ffp-contract=off`): LINPACK -10.0%, SciMark -1.6%, the
+  integer programs unchanged.
 - Calls: o32 passes the argument words as a memory image with `a0-a3` for
   the first four (callers always reserve their 16-byte home area), at
   most two leading float arguments in `f12` and `f14` (after any other
@@ -4050,10 +4073,11 @@ the EV67); its obj mode needs GNU ld and gcc for Alpha (`$ALPHA_LD`,
 `$ALPHA_CC`, default `alpha-linux-gnu-ld` and `-gcc`) and is skipped
 without them, as ld.lld and clang have no Alpha.
 
-MIPS n64 runs on qemu's VR5432 (MIPS IV), its `ext` mode on
-MIPS64R2-generic, and the JIT of rivr built for mips64 (`make cross`,
-T2's R5000 toolchain) on the 5Kf (MIPS64r1: qemu's VR5432 refuses the
-host code's `ldxc1` in user mode). qemu-mips has no MIPS II CPU with an
+MIPS n64 runs on qemu's 5Kf (MIPS64r1), its `ext` mode on
+MIPS64R2-generic: qemu's only MIPS IV CPU, the VR5432, refuses the COP1X
+instructions (`madd.d`, `ldxc1`) in user mode, as the Status XX bit that
+enables them stays clear there; the 5Kf would not trap the MIPS64r1
+additions (`clz`, three-operand `mul`). qemu-mips has no MIPS II CPU with an
 FPU, so o32 runs on the 24Kf (MIPS32r2), which would not trap MIPS32
 instructions in the baseline code. The o32 high image base is
 0x60000000, as user space ends at 2 GB there.
@@ -4175,7 +4199,10 @@ functions are checked in the `-O2` IR dump: every `// ir: text` must
 appear, no `// ir-not: text` may appear, and each `// ir-count: N text`
 must match exactly N times. The dump is that of `rv64`, or of the target
 of `// ir-target: T` with the options of `// ir-flags:` (a target
-extension, as `tests/opt/neon.rv` takes NEON).
+extension, as `tests/opt/neon.rv` takes NEON). `// asm:`, `// asm-not:`
+and `// asm-count:` check that target's `-S` listing of the same functions
+(`pub` ones stay there when inlined), as `tests/opt/mips4.rv` the MIPS IV
+instructions.
 
 Tests in `tests/sched/` check the list scheduler on the function `k` of
 an object for the target and CPU of `// sched: TARGET CPU`: its `-S`
