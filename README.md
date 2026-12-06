@@ -397,10 +397,10 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC) get the chain back as `AddC`/`SubC`
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC) get the chain back as `AddC`/`SubC`
   ops (`formCarries` after expansion, as LLVM's DAG combiner forms
-  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde` (`subs`/`sbc`,
-  `sub`/`sbb`, `subfc`/`subfe` for subtractions) instead of a compare,
+  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde`, `addcc`/`addx` (`subs`/`sbc`,
+  `sub`/`sbb`, `subfc`/`subfe`, `subcc`/`subx` for subtractions) instead of a compare,
   a set and an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
@@ -3538,7 +3538,14 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   and for one shifted right by 1 to 31 (`srl x, c`, as RISC-V's `srliw`):
   SHA-256's rotates without the 0xffffffff mask and its register, qemu
   instructions sparc64 SHA-256 -1.8%, vector -0.9%, sparc vector -1.9%,
-  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block. Compares: V8 values from the carry (`addx`/`subx`):
+  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block.
+  64-bit sums of word pairs carry in icc: `addcc`/`addx` and
+  `subcc`/`subx` (`FT_CARRY`; icc an implicit resource of the scheduler
+  and the delay slot filler), not a compare, `addx` and an add: the
+  objects of `tests/int64.rv` 180 instructions smaller (2.1%),
+  `tests/wide.rv` 109, the runtime's `printf` 62; the `ultrasparc3`
+  estimate of `tests/int64.rv` 5774 to 5702 cycles.
+  Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc

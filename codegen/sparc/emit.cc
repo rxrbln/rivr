@@ -35,6 +35,8 @@ static const char* names[] = {
     "mov",
     "sethi",
     "cmp",
+    "addcc",
+    "subcc",
     "addx",
     "subx",
     "setcc",
@@ -156,8 +158,9 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   // V7 has neither multiply nor divide: multiply steps (mulscc) inline for
   // constants and high products, in its own helpers for the rest; the
   // generic helpers divide. V8 umul/smul/udiv/sdiv with %y (+v8), V9
-  // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
-  features = FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u32)(FT_MUL | FT_DIV) : (u32)FT_MULSTEP);
+  // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0; 32-bit
+  // words carry in icc (addcc, addx)
+  features = FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u32)(FT_MUL | FT_DIV) : (u32)FT_MULSTEP) | (v9 ? 0u : FT_CARRY);
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);
   addr.dispLo = -4096;
@@ -401,8 +404,10 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case UDIVX:
   case SDIVX: s.cls = OC_DIV64; break;
   case CMP:
+  case ADDCC:
+  case SUBCC:
   case FCMP:
-    s.cls = m.op == CMP ? OC_ALU : OC_FADD;
+    s.cls = m.op == FCMP ? OC_FADD : OC_ALU;
     s.defs.push(CCR);
     break;
   case ADDX:
@@ -609,7 +614,7 @@ struct SparcEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == FCMP || m.op == TA || m.op == CBCOND || m.op == MULSCC)
+    if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == FCMP || m.op == TA || m.op == CBCOND || m.op == MULSCC)
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
@@ -864,8 +869,10 @@ struct SparcEmitter : Emitter {
       else
         b32(f3i(2, G0, 0x14, d, m.imm));
       break;
-    case ADDX: b32(f3i(2, d, 0x08, a, m.imm)); break;
-    case SUBX: b32(f3i(2, d, 0x0c, a, m.imm)); break;
+    case ADDCC: alu(0x10, m); break;
+    case SUBCC: alu(0x14, m); break;
+    case ADDX: alu(0x08, m); break;
+    case SUBX: alu(0x0c, m); break;
     // V9 conditional moves; V8 equality and unsigned order from the carry,
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
