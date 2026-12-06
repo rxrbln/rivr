@@ -1526,6 +1526,15 @@ struct Sel : ISel {
     u32 al = i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u;
     switch (i->op) {
     case ::Op::VLoad: {
+      // f16 elements (F16C): vcvtph2ps from memory
+      if (fl && i->size == 2) {
+        MInst m = mLd(VCVTPH2PS, v(i), 0, 0);
+        m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
+        m.msize = 2;
+        addrMode(a, m, 1, 16);
+        put(m);
+        break;
+      }
       if (i->size < laneBytes(i->ty)) {
         extLoad(i, a, part);
         break;
@@ -1539,6 +1548,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VStore: {
+      if (fl && i->size == 2) {
+        MInst m = mSt(VCVTPS2PH, 0, reg(b), 0);
+        m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
+        m.msize = 2;
+        addrMode(a, m, 0, 16);
+        put(m);
+        break;
+      }
       if (i->size < laneBytes(b->ty)) {
         truncStore(i, a, b, part);
         break;

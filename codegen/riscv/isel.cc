@@ -72,11 +72,11 @@ static const VecForm vecForms[] = {
     {::Op::ShrA, VL_INT, VS_SHIFT, VSRA_VI},
     {::Op::RotL, VL_INT, VS_ROTR, VROR_VI},
     {::Op::RotR, VL_INT, VS_ROTR, VROR_VI},
-    {::Op::FAdd, VL_FLOAT, VS_BIN, VFADD_VV},
-    {::Op::FSub, VL_FLOAT, VS_BIN, VFSUB_VV},
-    {::Op::FMul, VL_FLOAT, VS_BIN, VFMUL_VV},
-    {::Op::FDiv, VL_FLOAT, VS_BIN, VFDIV_VV},
-    {::Op::FNeg, VL_FLOAT, VS_SELF, VFSGNJN_VV},
+    {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, VFADD_VV},
+    {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB_VV},
+    {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL_VV},
+    {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, VFDIV_VV},
+    {::Op::FNeg, VL_FLOAT | VL_F16, VS_SELF, VFSGNJN_VV},
 };
 // with the scalar of a splat right operand, and of a left one (commutative or reversed)
 struct VxForm {
@@ -843,6 +843,13 @@ struct Sel : ISel {
       }
       u32 t = newV(RC_VEC);
       put(mI((u16)(VLE8 + s), t, reg(a), 0));
+      // f16 elements: widened under SEW 16 (Zvfhmin)
+      if (isVecFloat(i->ty)) {
+        put(mI(VSETVLI, ZERO, ZERO, vtype(1, (i32)lmul - 1)));
+        put(mI(VFWCVT_F_F, v(i), t, 0));
+        put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+        break;
+      }
       put(mI((u16)((i->sign ? VSEXT_VF2 : VZEXT_VF2) + L - s - 1), v(i), t, 0));
       break;
     }
@@ -938,7 +945,7 @@ struct Sel : ISel {
       for (u32 w = L; w > s; w--) {
         put(mI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1))));
         u32 t = newV(RC_VEC);
-        put(mI(VNSRL_WI, t, rv, 0));
+        put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(VNSRL_WI, t, rv, 0));
         rv = t;
       }
       put(mS((u16)(VSE8 + s), ra, rv, 0));

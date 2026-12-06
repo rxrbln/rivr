@@ -220,6 +220,8 @@ enum Op : u16 {
   VSEXT_VF2,
   VSEXT_VF4,
   VSEXT_VF8,
+  VFWCVT_F_F,
+  VFNCVT_F_F,  // Zvfhmin: d, s under the narrower SEW
   VNSRL_WI,
   VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
   // reductions: vd[0] = vs1[0] op the active lanes of vs2; element 0 to and
@@ -297,7 +299,9 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZBS = 1u << 5,
                  EXT_ZICOND = 1u << 6,
                  EXT_ZICBOP = 1u << 7,
-                 EXT_ZFA = 1u << 8 };
+                 EXT_ZFA = 1u << 8,
+                 EXT_ZVFHMIN = 1u << 9,
+                 EXT_ZVFH = 1u << 10 };
 
 struct OpInfo {
   const char* name;

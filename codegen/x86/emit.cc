@@ -749,6 +749,7 @@ bool X86::enableExt(std::string_view name) {
   if (name == "all" || name == "avx512" || name == "avx2" || name == "f16c") {
     features |= FT_F16CVT;
     halfFromDouble = false;
+    vec.caps[4] |= VC_HALF;
     if (name == "f16c")
       return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
   }
@@ -1024,7 +1025,7 @@ struct X64Emitter : Emitter {
                              : pp == 0xF2   ? 3
                                             : 0;
       u32 r = zi(reg), v = zi(vvvv), b = mem ? rmr : zi(rmr), xx = mem ? x : b >> 1;
-      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST && m.op != VPMOVT;
+      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST && m.op != VPMOVT && m.op != VCVTPS2PH;
       b8(0x62);
       b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);

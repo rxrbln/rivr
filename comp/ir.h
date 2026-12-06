@@ -98,7 +98,8 @@ enum class Op : u8 {
   // operations up to the next VLen (RVV vl, SVE predicate), on units with
   // partial vectors; VLoad(addr, vl) and VStore(addr, v, vl) of vl lanes
   // (all of them on fixed width units), elements of size bytes (narrower
-  // than the lanes: extended by sign, truncated; VC_WIDEN); a VLoad with
+  // than the lanes: extended by sign, truncated; VC_WIDEN; f16 elements of
+  // f32 lanes converted, VC_HALF); a VLoad with
   // aux 1 is first-faulting (units with ff): only its first lane faults, aux
   // 2 (VLoad, VStore) an address aligned to the vector size (narrower
   // elements on units without alignOpt: to their bytes);
@@ -171,23 +172,25 @@ enum IType : u8 {
   IT_F64,
   IT_F128,
   // vectors of a target's vector unit, fixed width or scalable (RVV, SVE):
-  // lanes of 8 to 64-bit integers, f32, f64
+  // lanes of 8 to 64-bit integers, f32, f64, f16
   IT_V8,
   IT_V16,
   IT_V32,
   IT_V64,
   IT_VF32,
   IT_VF64,
+  IT_VF16,
 };
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
 inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
 inline bool isVecTy(u8 t) { return t >= IT_V8; }
 inline bool isVecFloat(u8 t) { return t >= IT_VF32; }
-inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16               ? 2
-                                                 : t == IT_V32 || t == IT_VF32 ? 4
-                                                                               : 8; }
+inline u32 laneBytes(u8 t) { return t == IT_V8 ? 1 : t == IT_V16 || t == IT_VF16 ? 2
+                                                 : t == IT_V32 || t == IT_VF32   ? 4
+                                                                                 : 8; }
 // the scalar type of one lane
-inline u8 laneTy(u8 t) { return t == IT_VF32 ? (u8)IT_F32 : t == IT_VF64 ? (u8)IT_F64
+inline u8 laneTy(u8 t) { return t == IT_VF16 ? (u8)IT_F16 : t == IT_VF32 ? (u8)IT_F32
+                                                        : t == IT_VF64   ? (u8)IT_F64
                                                                          : (u8)IT_W; }
 inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
                                                    : t == IT_F64   ? 64
@@ -447,6 +450,8 @@ enum VecCap : u32 {
   VC_RED = 1u << 13,   // VRed: reductions of the active lanes
   VC_IOTA = 1u << 14,  // VIota (scalable units)
   VC_FMA = 1u << 15,   // FMA, fused multiply-add of float lanes
+  // f32 lanes: f16 elements converted by VLoad and VStore of size 2
+  VC_HALF = 1u << 16,
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -505,7 +510,7 @@ struct VecUnit {
   u32 regs = 0;             // vector registers for one loop's values
   u32 align = 0;            // vector accesses need this alignment, 0 for any
   bool alignOpt = false;    // align only for speed (CPU model): unaligned accesses work
-  u32 caps[6] = {};         // VecCap bits for IT_V8 .. IT_VF64
+  u32 caps[7] = {};         // VecCap bits for IT_V8 .. IT_VF16
   u8 seg = 0;               // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
   bool segUsed = false;     // they read only the fields VField takes
   bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)

@@ -456,7 +456,7 @@ static const CpuModel models[] = {
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0},
-    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb", false, 1, 0, false, nullptr, 0, 0, 0},
+    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0},
 };
 
 static bool inList(std::string_view list, std::string_view w) {

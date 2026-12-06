@@ -558,6 +558,10 @@ struct Vectorizer {
     case Op::FNeg: return fl && x->ty == laneTy(lane) && (c & VC_FADD);
     case Op::FMul: return fl && x->ty == laneTy(lane) && (c & VC_FMUL);
     case Op::FDiv: return fl && x->ty == laneTy(lane) && (c & VC_FDIV);
+    // f16 to and from f32 lanes: the accesses convert
+    case Op::FConv:
+      return lane == IT_VF32 && (c & VC_HALF) &&
+             ((x->ty == IT_F32 && x->args[0]->ty == IT_F16) || (x->ty == IT_F16 && x->args[0]->ty == IT_F32));
     default: return false;
     }
   }
@@ -601,13 +605,13 @@ struct Vectorizer {
     bool st = m->op == Op::Store;
     Inst* v = st ? m->args[1] : m;
     u8 ty = v->ty;
-    if (ty != IT_W && ty != IT_F32 && ty != IT_F64)
+    if (ty != IT_W && ty != IT_F16 && ty != IT_F32 && ty != IT_F64)
       return false;
-    if (isFloatTy(ty) && m->size != (ty == IT_F32 ? 4 : 8))
+    if (isFloatTy(ty) && m->size != floatBits(ty) / 8)
       return false;
-    // float loops access their lane type only; integer loops choose theirs
-    // from their accesses and values (chooseLane)
-    u8 fl = isFloatTy(ty) ? (ty == IT_F32 ? (u8)IT_VF32 : (u8)IT_VF64) : (u8)IT_V8;
+    // float loops access their lane type only (f16 elements converted in f32
+    // lanes); integer loops choose theirs from their accesses and values (chooseLane)
+    u8 fl = isFloatTy(ty) ? (ty == IT_F64 ? (u8)IT_VF64 : (u8)IT_VF32) : (u8)IT_V8;
     if (mem.n && fl != flane)
       return false;
     flane = fl;
@@ -616,7 +620,7 @@ struct Vectorizer {
     Mem a{m, nullptr, 0, m->size, nullptr};
     if (!address(m->args[0], m->size, a.base, a.ix, a.disp)) {
       a.ix = nullptr;
-      if (!strided(m->args[0], m->size, a.base, a.disp, a.st))
+      if (ty == IT_F16 || !strided(m->args[0], m->size, a.base, a.disp, a.st))
         return false;
     }
     mem.push(a);
@@ -635,9 +639,12 @@ struct Vectorizer {
     // counter lanes: a vector of i0 + j stepped by adds (fixed width), or VIota
     if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
       return false;
-    for (u32 j = 0; j < mem.n; j++)
-      if (mem[j].sz != S && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
+    for (u32 j = 0; j < mem.n; j++) {
+      if (mem[j].sz != S && !isVecFloat(lane) && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
         return false;
+      if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
+        return false;
+    }
     // lane masks: integer lanes and their logic
     if (masked && (isVecFloat(lane) || !(caps() & VC_LOGIC)))
       return false;
@@ -660,6 +667,15 @@ struct Vectorizer {
   // the widest access, that compute every value as the scalar code
   bool chooseLane() {
     if (flane != IT_V8) {
+      // f16 arithmetic in f16 lanes where the unit has them, else f32 lanes
+      // of converted f16 elements
+      bool half = flane == IT_VF32 && U.caps[IT_VF16 - IT_V8];
+      for (const Mem& m : mem)
+        half &= m.sz == 2;
+      lane = IT_VF16;
+      S = 2;
+      if (half && lanesFit(S) && opsFit())
+        return true;
       lane = flane;
       S = flane == IT_VF32 ? 4 : 8;
       return lanesFit(S) && opsFit();
@@ -1753,6 +1769,8 @@ struct Vectorizer {
 
   // the vector form of lane operation x in block b
   Inst* laneInst(Block* b, Inst* x) {
+    if (x->op == Op::FConv)
+      return vec(x->args[0]);
     bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
     i32 sh = mulShift(x);
     if (sh >= 0) {

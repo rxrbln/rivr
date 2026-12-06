@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb | LP64D, static ELF, shared objects, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb, Zvfhmin, Zvfh | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
@@ -1218,6 +1218,19 @@ Working end to end on all targets:
     the SEW and LMUL (`vsetvli x0, x0` keeps vl), the lanes' vtype after. Extensions narrower
     than the lanes become a mask or two shifts, products by powers of two
     (the constant on either side) shifts.
+  - `f16` (`IT_VF16` lanes, `VC_HALF`): a loop whose float accesses are
+    all `f16` takes `f16` lanes where the unit has their arithmetic
+    (RVV Zvfh, `--target-ext zvfh`: the `f32` instructions under SEW 16;
+    NEON with `fp16`: the FP16 forms `fadd`, `fsub`, `fmul`, `fdiv`,
+    `fmla`, `fneg` `.8h`, `dup .h`; SVE: its `.h` forms), else `f32` lanes
+    with the `f16` elements converted by the accesses (`VC_HALF`) where
+    the values only convert (`x as f32`, `s as f16`, copies): x86-64 F16C
+    `vcvtph2ps` from and `vcvtps2ph` to memory (VEX.128/256, EVEX.512
+    under k1 in the partial vector; SDM vol. 2), NEON `ldr d` and `fcvtl
+    .4s` / `fcvtn .4h` and `str d` (ARMv8.0), RVV Zvfhmin (RVA23U64)
+    `vle16` and `vfwcvt.f.f.v` / `vfncvt.f.f.w` and `vse16` under SEW 16
+    and half the LMUL. `f16` arithmetic without `f16` lanes stays scalar
+    (each operation rounds to `f16`).
   - Compares are lane masks (all ones or zero): equality (`VC_CMP`) and
     signed less-than (`VC_LT`) from the unit, `!=` and `<=` through not
     and swapped operands, unsigned ones as signed with the sign bits
@@ -1276,7 +1289,11 @@ Working end to end on all targets:
     the word (`VRed`: SVE `uaddv`, `eorv`, `orv`, `andv`; RVV `vredsum`
     and friends onto the identity in element 0), and a phi past the loop
     takes the result. Float sums stay scalar: reassociating them changes
-    the rounding.
+    the rounding. Ordered sums of each vector onto the sum (RVV
+    `vfredosum.vs`, SVE `fadda`) were measured and dropped: the `f16`
+    matrix-vector product of `lib/nn16.rv` on the SpacemiT X100 1428
+    MFLOPS scalar, 1112 with `vfredosum` (its latency grows with the
+    lanes), LINPACK's `ddot` unchanged.
   - Narrow sums (LLVM LoopVectorize's VF from the narrowest type, with
     the wider accumulator split off): a sum whose terms are nonnegative
     and bounded (their intervals) may take lanes narrower than its result
@@ -3610,7 +3627,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,

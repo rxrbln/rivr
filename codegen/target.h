@@ -114,6 +114,7 @@ enum VecLanes : u8 { VL_8 = 1,
                      VL_64 = 8,
                      VL_F32 = 16,
                      VL_F64 = 32,
+                     VL_F16 = 64,
                      VL_INT = 15,
                      VL_FLOAT = 48 };
 struct VecForm {

@@ -44,13 +44,13 @@ static const VecForm neonForms[] = {
     {::Op::And, VL_INT, VS_BIN, VAND},
     {::Op::Or, VL_INT, VS_BIN, VORR},
     {::Op::Xor, VL_INT, VS_BIN, VEOR},
-    {::Op::FAdd, VL_FLOAT, VS_BIN, VFADD},
-    {::Op::FSub, VL_FLOAT, VS_BIN, VFSUB},
-    {::Op::FMul, VL_FLOAT, VS_BIN, VFMUL},
-    {::Op::FDiv, VL_FLOAT, VS_BIN, VFDIV},
+    {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, VFADD},
+    {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB},
+    {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL},
+    {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, VFDIV},
     {::Op::Not, VL_INT, VS_UN, VNOT},
     {::Op::Neg, VL_INT, VS_UN, VNEG},
-    {::Op::FNeg, VL_FLOAT, VS_UN, VFNEG},
+    {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, VFNEG},
     {::Op::Shl, VL_INT, VS_SHIFT, VSHL},
     {::Op::ShrL, VL_INT, VS_SHIFT, VUSHR},
     {::Op::ShrA, VL_INT, VS_SHIFT, VSSHR},
@@ -61,12 +61,12 @@ static const VecForm sveForms[] = {
     {::Op::And, VL_INT, VS_BIN, ZAND},
     {::Op::Or, VL_INT, VS_BIN, ZORR},
     {::Op::Xor, VL_INT, VS_BIN, ZEOR},
-    {::Op::FAdd, VL_FLOAT, VS_BIN, ZFADD},
-    {::Op::FSub, VL_FLOAT, VS_BIN, ZFSUB},
-    {::Op::FMul, VL_FLOAT, VS_BIN, ZFMUL},
+    {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, ZFADD},
+    {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, ZFSUB},
+    {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, ZFMUL},
     {::Op::Not, VL_INT, VS_UN, ZNOT},
     {::Op::Neg, VL_INT, VS_UN, ZNEG},
-    {::Op::FNeg, VL_FLOAT, VS_UN, ZFNEG},
+    {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, ZFNEG},
     {::Op::Shl, VL_INT, VS_SHIFT, ZLSL},
     {::Op::ShrL, VL_INT, VS_SHIFT, ZLSR},
     {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
@@ -731,6 +731,10 @@ struct Sel : ISel {
     m.aux = bytes;
     addrMode(a, m, 1, bytes);
     put(m);
+    if (isVecFloat(i->ty)) {
+      put(mI(VFCVTL, v(i), cur, 0));
+      return;
+    }
     for (u32 w = s; w < L; w++) {
       u32 d = w + 1 == L ? v(i) : newV(RC_VEC);
       MInst x = mI(VXTL, d, cur, w);
@@ -741,9 +745,10 @@ struct Sel : ISel {
   }
   void neonTruncStore(Inst* i, Inst* a, u32 rv, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s);
+    bool f = isVecFloat(i->args[1]->ty);
     for (u32 w = L; w > s; w--) {
       u32 d = newV(RC_VEC);
-      put(mI(VXTN, d, rv, w - 1));
+      put(f ? mI(VFCVTN, d, rv, 0) : mI(VXTN, d, rv, w - 1));
       rv = d;
     }
     MInst m = mS(VSTN, 0, rv, 0);
@@ -853,7 +858,7 @@ struct Sel : ISel {
     if (f.shape == VS_SHIFT)
       m.aux = 8 * laneBytes(i->ty);
     else
-      m.imm = isVecFloat(i->ty) && !sve ? sz - 2 : sz;
+      m.imm = isVecFloat(i->ty) && !sve ? (sz == 1 ? 3 : sz - 2) : sz;
     put(m);
   }
   void vinst(Inst* i) {
@@ -867,7 +872,8 @@ struct Sel : ISel {
     u32 sz = lg(laneBytes(t)), bits = 8 * laneBytes(t);
     bool fl = isVecFloat(t);
     // NEON float size: 0 S, 1 D; SVE: the lane size
-    u32 fsz = sve ? sz : sz - 2;
+    u32 fsz = sve ? sz : sz == 1 ? 3
+                                 : sz - 2;  // NEON 3: H (FP16)
     switch (i->op) {
     case ::Op::VLen: {
       // lanes of imm bytes; of the lanes first-faulting loads read: those of FFR

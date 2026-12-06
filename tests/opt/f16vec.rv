@@ -1,0 +1,126 @@
+// exit: 0
+// f16 loops: f16 elements in f32 lanes (converting loads and stores), f16
+// arithmetic in f16 lanes; sums that stay scalar; tails of fewer elements
+// than the lanes; results against scalar code (calls)
+// flags: -ffp-contract=off
+// ir-target: rv64
+// ir-flags: --cpu rva23 --target-ext zfh,zvfh -ffp-contract=off
+// ir: vload
+// ir: vf16
+// modes: ext
+
+fn f32 dot(*f16 a, *f16 b, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as f32 * b[i] as f32;
+    s
+}
+
+fn f32 sum(*f32 x, isize n) {
+    f32 s = 0.1;
+    for (isize i = 0; i < n; i += 1)
+        s += x[i] * 1.5;
+    s
+}
+
+fn f16 hsum(*f16 x, isize n) {
+    f16 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += x[i];
+    s
+}
+
+fn widen(*f32 y, *f16 x, f32 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = x[i] as f32 * k + 1.0;
+}
+
+fn narrow(*f16 y, *f32 x, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = (x[i] * 0.5) as f16;
+}
+
+fn copy(*f16 y, *f16 x, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = x[i];
+}
+
+fn add(*f16 c, *f16 a, *f16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] + b[i];
+}
+
+fn mul(*f16 c, *f16 a, *f16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] * b[i] - a[i];
+}
+
+fn scale(*f16 c, *f16 a, f16 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] / k) as f32 as f16;
+}
+
+// the references, one element per call (not vectorized)
+fn f32 wide(f16 x) {
+    return x as f32;
+}
+
+fn f16 half(f32 x) {
+    return x as f16;
+}
+
+fn isize main() {
+    fn f32(f16) cw = wide;
+    fn f16(f32) ch = half;
+    [131]f16 a;
+    [131]f16 b;
+    [131]f16 c;
+    [131]f32 x;
+    [131]f32 y;
+    for (isize i = 0; i < 131; i += 1) {
+        a[i] = ch((i * 37 % 101) as f32 * 0.0625 - 3.0);
+        b[i] = ch((i * 11 % 53) as f32 * 0.375 + 0.001);
+        x[i] = (i * 7) as f32 * 0.3;
+    }
+    isize bad = 0;
+    for (isize n = 0; n < 131; n += 13) {
+        f32 s = 0;
+        for (isize i = 0; i < n; i += 1)
+            s += cw(a[i]) * cw(b[i]);
+        if (dot(&a[0], &b[0], n) != s)
+            bad += 1;
+        f32 t = 0.1;
+        f16 h = 0;
+        for (isize i = 0; i < n; i += 1) {
+            t += cw(ch(x[i])) * 0.0 + x[i] * 1.5;
+            h = ch(cw(h) + cw(a[i]));
+        }
+        if (sum(&x[0], n) != t || cw(hsum(&a[0], n)) != cw(h))
+            bad += 1;
+        widen(&y[0], &a[0], 3.0, n);
+        for (isize i = 0; i < n; i += 1)
+            if (y[i] != cw(a[i]) * 3.0 + 1.0)
+                bad += 1;
+        narrow(&c[0], &x[0], n);
+        for (isize i = 0; i < n; i += 1)
+            if (cw(c[i]) != cw(ch(x[i] * 0.5)))
+                bad += 1;
+        copy(&c[0], &b[0], n);
+        for (isize i = 0; i < n; i += 1)
+            if (cw(c[i]) != cw(b[i]))
+                bad += 1;
+        add(&c[0], &a[0], &b[0], n);
+        for (isize i = 0; i < n; i += 1)
+            if (cw(c[i]) != cw(ch(cw(a[i]) + cw(b[i]))))
+                bad += 1;
+        mul(&c[0], &a[0], &b[0], n);
+        for (isize i = 0; i < n; i += 1)
+            if (cw(c[i]) != cw(ch(cw(ch(cw(a[i]) * cw(b[i]))) - cw(a[i]))))
+                bad += 1;
+        scale(&c[0], &a[0], ch(3.0), n);
+        for (isize i = 0; i < n; i += 1)
+            if (cw(c[i]) != cw(ch(cw(a[i]) / 3.0)))
+                bad += 1;
+    }
+    bad
+}

@@ -189,6 +189,8 @@ const OpInfo info[] = {
     {"vsext.vf2", F_VM, 0x57, 2, 0x12, 7},
     {"vsext.vf4", F_VM, 0x57, 2, 0x12, 5},
     {"vsext.vf8", F_VM, 0x57, 2, 0x12, 3},
+    {"vfwcvt.f.f.v", F_VM, 0x57, 1, 0x12, 12},
+    {"vfncvt.f.f.w", F_VM, 0x57, 1, 0x12, 20},
     {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
     {"vmslt.vv", F_V, 0x57, 0, 0x1B},
     {"vredsum.vs", F_V, 0x57, 2, 0x00},
@@ -347,6 +349,18 @@ bool RISCV::enableExt(std::string_view name) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
   }
+  // vector f16 conversions (Zvfhmin, RVA23U64): vfwcvt.f.f.v, vfncvt.f.f.w;
+  // f16 lanes (Zvfh, an RVA23 option; it implies Zfhmin)
+  if (all || name == "zvfhmin" || name == "zvfh")
+    ext |= EXT_ZVFHMIN;
+  if (all || name == "zvfh") {
+    ext |= EXT_ZVFH;
+    features |= FT_F16CVT;
+  }
+  if ((ext & EXT_V) && (ext & EXT_ZVFHMIN))
+    vec.caps[4] |= VC_HALF;
+  if ((ext & EXT_V) && (ext & EXT_ZVFH))
+    vec.caps[6] = VC_FLOAT | VC_FMA;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
     ext |= EXT_C;
@@ -359,7 +373,7 @@ bool RISCV::enableExt(std::string_view name) {
       ri.order[RC_INT].push(r);
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
-         name == "c" || name == "zfh" || name == "zfhmin";
+         name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
 }
 
 RISCV::RISCV() {

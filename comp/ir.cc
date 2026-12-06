@@ -554,7 +554,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
       fputc('\n', out);
       for (Inst* i : b->insts) {
         fprintf(out, "  ");
-        static const char* vecNames[] = {"v8", "v16", "v32", "v64", "vf32", "vf64"};
+        static const char* vecNames[] = {"v8", "v16", "v32", "v64", "vf32", "vf64", "vf16"};
         if (isVecTy(i->ty))
           fprintf(out, "%%%u:%s = ", i->id, vecNames[i->ty - IT_V8]);
         else if (isFloatTy(i->ty))
