@@ -2659,8 +2659,8 @@ Working end to end on all targets:
   the backend does not do yet.
 
   x86-64 and i386 (`codegen/x86/`; VEX encodings of the Intel SDM vol. 2
-  and the AMD APM vol. 3, W1 for 64 bits; `all` on x86-64 has all three,
-  i386's `all` none, as the Core Duo its ext mode runs on):
+  and the AMD APM vol. 3, W1 for 64 bits; `all` has all three on both
+  targets; i386's ext mode runs on qemu's Haswell without TSX):
   - `bmi` (BMI1): `blsr`, `blsi`, `blsmsk` for `x & (x - 1)`, `x & -x`,
     `x ^ (x - 1)` (the shared single-bit matcher's lowest-set-bit forms:
     of `u32` the 32-bit forms, of `i32` with `movsxd` after them; a
@@ -2680,9 +2680,9 @@ Working end to end on all targets:
     `cl` forms without BMI2 (x86-64: 132 bytes less in 26 programs; i386,
     whose 64-bit shifts mask their counts: 9727 bytes and 3525
     instructions less in 123 programs).
-  - `lzcnt` (ABM): `FT_CLZ`, `Clz` as `lzcnt` of 64 or 32 bits, of 8 and 16
-    bits `movzx`, `lzcnt`, `sub` (24 or 16); without it the generic binary
-    search. The `bulldozer` model implies it (GCC's `PTA_BDVER1` has ABM
+  - `lzcnt` (ABM): `Clz` as `lzcnt` of 64 or 32 bits, of 8 and 16
+    bits `movzx`, `lzcnt`, `sub` (24 or 16); without it `bsr` (below).
+    The `bulldozer` model implies it (GCC's `PTA_BDVER1` has ABM
     and LZCNT; BMI1 came with Piledriver, BMI2 with Excavator); the Atom
     has none. Without ABM `lzcnt`'s encoding runs as `bsr`, so it must not
     be enabled for CPUs without it. qemu 11.1 decodes it only with BMI1
@@ -2703,6 +2703,40 @@ Working end to end on all targets:
   noise (UTF-8 `lead` and `latin1` vary by 10% either way).
   `tests/bmi.rv` runs the forms against references by loops (ext mode,
   natively), `tests/opt/bmi_x86.rv` checks them in the listing.
+
+  Without LZCNT both targets declare `Clz` (`FT_CLZ`) for the 386's `bsr`,
+  `clz(x) = (n - 1) - bsr(x)` as an `xor` with `n - 1` (GCC's form). `bsr`
+  of 0 sets ZF and leaves its destination undefined (Intel SDM) or
+  unchanged (AMD APM); rivr relies on neither: of 32 and 64 bits a `cmov`
+  on ZF replaces it with `2n - 1` (LLVM's `ctlz` lowering: `xor` makes it
+  `n`); without `cmov` (the i486 baseline) `cmp x, 1`, `sbb k, k` give
+  `k = -(x == 0)`, `bsr d, x`, `or d, k` (-1 for 0), `neg`, `add 31`. Of
+  8 and 16 bits `x` shifted to the top of 32 over a sentinel bit
+  (`shl 32 - n`, `or 1 << (31 - n)`: bsr's index is `31 - n` for 0, the
+  higher bits of `x` drop out), `bsr`, `xor 31`: no zero extension, no
+  `cmov`. i386's 64-bit counts are the legalized pair. Against the generic
+  binary search (5 or 6 steps of shift, compare, `setcc`, shifts, about
+  50 instructions): x86-64 4927 bytes less (`clz.rv`, `mathlib.rv`, the
+  math library in `nn16` and `scimark`), i386 5888; every other target's
+  output unchanged. On the Ryzen 9 9950X3D (a loop of 82 M counts of
+  log-uniform values with 0, `taskset`): x86-64 32-bit counts 4.17 to
+  0.36 s, 64-bit 4.69 to 0.35 s, a dependent chain of them 13.49 to 3.23 s;
+  i386 (no `cmov`) 3.94 to 0.68, 7.56 to 1.44, 12.68 to 3.90 s; `fmod`
+  plus `remquo` of the math library over normal and subnormal arguments
+  1.40 to 1.12 s (x86-64), 2.54 to 2.17 s (i386). The kernel suites
+  stay within their noise (their loops count no zeros). On the Atom Z550
+  (1.333 GHz pinned, no PROCHOT; Agner Fog: `bsr` 10 uops, latency 16)
+  with `--cpu atom` (i386, `cmov`): 3.69 to 1.57 s, 7.29 to 3.04 s, the
+  chain 3.90 to 1.64 s; the i486 baseline code there 3.81 to 1.74, 7.90 to
+  3.48, 3.75 to 1.75 s, so `bsr` takes every model. The i486's `bsr`
+  costs `7 + 3 (32 - n)` clocks for the highest set bit `n` (6 for 0;
+  Intel486 data sheet, clock count summary note 14), 10 to 103, against
+  about 95 for the search's five dependent steps (`setcc` 4, `movzx` 3,
+  `shl cl` 3 clocks each): faster for every value from 16 up.
+  `tests/clz.rv` runs every width against a reference loop (plain: x86-64
+  `cmov`, i386 without; cpu: i686's `cmov`; ext: `lzcnt`; soft: the
+  search), `tests/opt/clz_x86.rv` and `tests/opt/clz_i386.rv` check the
+  forms in the listing.
 
   The index is a regular operand (`MInst::base`, `index`, `shift`). When a
   store's base, index and value are all spilled, more than the two scratch
@@ -2998,15 +3032,17 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     bits. Results to and from the ABI's `st(0)` go through memory.
   - `cmov` (P6): word selects by `cmov`, float compares by `fucomi`.
   - `bmi`, `bmi2`, `lzcnt`: the scalar forms of x86-64 (see the optional
-    ISA extensions), in 32-bit operand size; not in `all`.
+    ISA extensions), in 32-bit operand size; in `all` (over the tests and
+    kernels 29721 bytes less in 122 of 208 programs than `all` with SSE2
+    and cmov alone and `clz` by binary search).
   With 8 `xmm` registers, a function with SSE vectors gives all eight to
   them and keeps its scalar floats on the x87 (they reach a lane through
   memory); otherwise scalar floats use `xmm0`-`xmm5` (`xmm6`, `xmm7` the
   spill scratch). x86-64's selection serves all units: one operation
   table, unit flags, and the encoder's 32-bit mode (no REX, `ps` forms for
   SSE without SSE2).
-- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on the Core
-  Duo, the vector tests also with `mmx` on the Pentium II, `3dnow` on the
+- Tests run under `qemu-i386 -cpu 486`; the ext mode (`all`) on Haswell
+  (without TSX), the vector tests also with `mmx` on the Pentium II, `3dnow` on the
   Athlon, `sse` on the Pentium III and `sse2` on the Core Duo (qemu has no
   Pentium 4 model); objects link with `ld.lld` (and
   C code by `clang -march=i486`), the JIT runs in rivr built for i386
@@ -5388,8 +5424,8 @@ plugin API 6 and 7).
 
 m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
-i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
-the Core Duo, its high image base is 0xa0000000.
+i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov,
+BMI1, BMI2, LZCNT) on `Haswell-noTSX`, its high image base is 0xa0000000.
 PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, the ext mode (`all`) on
 the PA-8700 (narrow mode), its high image base is 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
@@ -5442,7 +5478,8 @@ machine (`uname -m`) run there instead of under qemu or on the host (an
 x86-64 machine from an x86-64 host), over one shared ssh connection
 (`tests/remote.sh`, each executable in its own temporary directory);
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
-FX-6100); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
+FX-6100, `EXTS=sse2,cmov` on the Atom Z550, which lacks `all`'s BMI1,
+BMI2 and LZCNT); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
 GCC's CPU table (EV56: none, the `ext` mode is skipped; PCA56 MVI, EV6
 FIX and MVI, EV67 on all three). `REMOTE_LOCK=FILE` (a file on that machine) runs each
 program under `flock` between other users' timed runs on a shared
@@ -7382,8 +7419,8 @@ fn isize main() {
   `FRoundMode`), `Clz` (imm the width, the bits
   above it ignored; a pair on 32-bit targets, the high word's count plus
   the low word's where the high word is 0); integers by `Select`. Targets
-  without `Clz` (feature `clz`; Alpha's CIX `ctlz` so far) get a branch-free
-  binary search of shifts and compares.
+  without `Clz` (feature `clz`: Alpha's CIX `ctlz`, SPARC's VIS 3, x86's
+  `lzcnt` or `bsr`) get a branch-free binary search of shifts and compares.
 - **build_error:** `build_error(x, "message")` reports the message as an
   error where the integer `x` is a constant after the optimizations and
   the call is in code that runs (Linux's `BUILD_BUG_ON`, Rust's
@@ -8407,9 +8444,9 @@ fn isize main() {
   | mixed (30 MB of each, 20 MB random) | 80.0 MB | 41785779 / 41754928 | 9.79 / 9.32 G (1.04x) | 0.84 / 0.59 G (1.42x) |
 
   Compression spends its time in the hash chains' loads (cache misses);
-  `clz` is still a branch-free binary search of shifts on x86-64 (no
-  backend but Alpha's and SPARC's VIS 3 declares `Clz`), about 1.3% of the
-  compression's cycles (measured against a de Bruijn table instead).
+  `clz`, then a branch-free binary search of shifts on x86-64, took about
+  1.3% of the compression's cycles (measured against a de Bruijn table
+  instead); x86 now counts with `bsr`.
   Not yet: `-k`, `-l`, `-t`, `-r`, levels, in-place compression, the file's
   time in `MTIME` (no `stat` in `std`).
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for

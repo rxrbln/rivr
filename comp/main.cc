@@ -51,7 +51,7 @@ static void usage() {
           "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd;\n"
           "                x86-64 avx512, avx2, f16c, mmx, 3dnow, bmi, bmi2, lzcnt; arm idiv, vfpv4,\n"
           "                neon; alpha fix, cix, mvi; mips* r2; mips64* pref; i386 mmx, 3dnow,\n"
-          "                sse, sse2, cmov, bmi, bmi2, lzcnt (not in all);\n"
+          "                sse, sse2, cmov, bmi, bmi2, lzcnt;\n"
           "                sparc64 vis, vis2, vis3, cbcond; prefetch (-O3 prefetching) on\n"
           "                x86-64, i386 (with sse or 3dnow), arm64, ppc*, sparc (V8+), sparc64,\n"
           "                alpha, hppa* (PA 2.0)\n"

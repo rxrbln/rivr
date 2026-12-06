@@ -1,0 +1,41 @@
+// exit: 42
+// clz on the i486 baseline by bsr: 0 of 32 bits by an or of -(x == 0)
+// from sbb (no cmov), 8 and 16 bits shifted to the top over a sentinel bit,
+// 64 bits as the legalized halves; no binary search
+// ir-target: i386
+// asm-count: 5 bsr	e
+// asm: addi	eax <- eax, 31
+// asm: ori	eax <- eax, 32768
+// asm: ori	eax <- eax, 8388608
+// asm-not: cmov
+// asm-not: setcc
+// asm-not: shri
+pub fn u32 clz32(u32 x) {
+    clz(x)
+}
+
+pub fn u64 clz64(u64 x) {
+    clz(x)
+}
+
+pub fn u16 clz16(u16 x) {
+    clz(x)
+}
+
+pub fn u8 clz8(u8 x) {
+    clz(x)
+}
+
+fn u64 id(u64 x) return x;
+
+fn isize main() {
+    u64 x = id(0x0000_0400_0000_0000);
+    isize r = 0;
+    if (clz32(x as u32) == 32 && clz32(1) == 31 && clz32(0x8000_0000) == 0)
+        r += 1;
+    if (clz64(x) == 21 && clz64(0) == 64 && clz64(x >> 40) == 61)
+        r += 2;
+    if (clz16(0) == 16 && clz16(0x00f0) == 8 && clz8(0) == 8 && clz8(1) == 7)
+        r += 39;
+    r
+}
