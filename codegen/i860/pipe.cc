@@ -33,7 +33,8 @@ const i64 INIT = -1, GARBAGE = -2;
 
 enum Unit : u8 { U_NONE,
                  U_ADD,
-                 U_MUL };
+                 U_MUL,
+                 U_COUNT };
 Unit unitOf(const MInst& m) { return m.op == FADD || m.op == FSUB ? U_ADD : m.op == FMUL ? U_MUL
                                                                                          : U_NONE; }
 
@@ -227,8 +228,8 @@ struct Pipeliner {
   Vec<std::pair<u32, u32>> checks;  // roots whose ranges are checked at run time
   Vec<u32> pos, stage;
   Vec<u8> piped;
-  Vec<u32> unitOps[3];  // pipelined nodes per unit in kernel order
-  u32 depth[3] = {0, 3, 0};
+  Vec<u32> unitOps[U_COUNT];  // pipelined nodes per unit in kernel order
+  u32 depth[U_COUNT] = {0, 3, 0};
 
   Vec<u32>& defs(u32 r) { return defsOf[r - VREG0]; }
 
@@ -434,7 +435,7 @@ struct Pipeliner {
   // stages for kernel positions pos: equalities of the lifetimes, the
   // memory order; Bellman-Ford longest paths, false for a positive cycle
   bool stages() {
-    for (u32 u = 1; u < 3; u++) {
+    for (u32 u = U_ADD; u < U_COUNT; u++) {
       unitOps[u].clear();
       for (u32 j = 0; j < n; j++)
         if (piped[j] && unitOf(body[j]) == u)
@@ -543,12 +544,12 @@ struct Pipeliner {
     Vec<i64> writer;
     writer.resize(nv);
     writer.fill(INIT);
-    Vec<i64> pipe[3];
-    for (u32 u = 1; u < 3; u++) {
+    Vec<i64> pipe[U_COUNT];
+    for (u32 u = U_ADD; u < U_COUNT; u++) {
       pipe[u].resize(depth[u] ? depth[u] : 1);
       pipe[u].fill(GARBAGE);
     }
-    u32 head[3] = {};
+    u32 head[U_COUNT] = {};
     auto expect = [&](const Use& u, i64 i) -> i64 {
       if (u.def < 0)
         return INIT;
@@ -812,9 +813,9 @@ struct Pipeliner {
   // iterations do not overlap, else to the original loop o: the first
   u32 check(u32 a, u32 b, u32 o, u32 pass) {
     u32 g1 = newBlock(), g2 = newBlock();
-    u32 lo[2], hi[2], rs[2] = {a, b};
+    u32 rs[] = {a, b}, lo[sizeof rs / sizeof *rs], hi[sizeof rs / sizeof *rs];
     Vec<MInst> out;
-    for (u32 k = 0; k < 2; k++) {
+    for (u32 k = 0; k < countof(rs); k++) {
       i64 l, hgh, st = defs(rs[k]).n ? rootStep[rs[k] - VREG0] : 0;
       range(rs[k], l, hgh);
       lo[k] = rs[k];

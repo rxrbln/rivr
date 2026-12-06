@@ -86,7 +86,7 @@ static const char* names[] = {
     "fnop",
     "dual.in",
 };
-static_assert(sizeof names / sizeof *names == OP_COUNT, "i860 op names");
+static_assert(countof(names) == OP_COUNT, "i860 op names");
 
 I860::I860() {
   name = "i860";

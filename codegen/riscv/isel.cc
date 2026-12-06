@@ -100,7 +100,7 @@ static const VxForm vxForms[] = {
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {
     vec = vecForms;
-    nvec = sizeof vecForms / sizeof *vecForms;
+    nvec = countof(vecForms);
     foldsData = true;
   }
 
@@ -127,7 +127,7 @@ struct Sel : ISel {
     bool d = ty == IT_F64;
     if (!d && ty != IT_F32)
       return -1;
-    for (u32 k = 0; k < 32; k++) {
+    for (u32 k = 0; k < countof(tab); k++) {
       u64 b;
       if (k == 1)
         b = d ? 0x0010000000000000ull : 0x00800000u;  // the smallest normal
@@ -136,11 +136,11 @@ struct Sel : ISel {
       else if (k == 31)
         b = d ? 0x7ff8000000000000ull : 0x7fc00000u;  // canonical NaN
       else if (d)
-        memcpy(&b, &tab[k], 8);
+        memcpy(&b, &tab[k], sizeof b);
       else {
         float f = (float)tab[k];
         u32 w;
-        memcpy(&w, &f, 4);
+        memcpy(&w, &f, sizeof w);
         b = w;
       }
       if (b == (d ? (u64)v : (u64)v & 0xffffffffu))
@@ -254,7 +254,7 @@ struct Sel : ISel {
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), fmt)); break;
     // Zfa fround (no inexact) with the static mode: RTZ, RDN, RUP, RMM, RNE
     case ::Op::FRound: {
-      static const u8 rm[5] = {1, 2, 3, 4, 0};
+      static const u8 rm[] = {1, 2, 3, 4, 0};
       put(mI(FROUND, v(i), reg(a), fmt | rm[i->imm] << 4));
       break;
     }
@@ -507,7 +507,7 @@ struct Sel : ISel {
   }
 
   void load(Inst* i) {
-    static const u16 ops[2][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
+    static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -520,7 +520,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {SB, SH, SW, SD};
+    static const u16 ops[] = {SB, SH, SW, SD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -1302,8 +1302,8 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     }
   need += sum;
   if (need > 2) {
-    static const u32 groups[4] = {31, 15, 7, 3};
-    u32 l = 3;
+    static const u32 groups[] = {31, 15, 7, 3};
+    u32 l = countof(groups) - 1;
     while (l && groups[l] < need)
       l--;
     s.lmul = l;
