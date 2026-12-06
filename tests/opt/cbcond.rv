@@ -8,7 +8,7 @@
 // asm: cbcond	%o0, %o1, 19, .Lb1
 // asm: cbcond	%o0, 1, .Lb1
 // asm: cmp	%o0, 100
-// asm: cbcond	%i4, 17,
+// asm: , 17, .Lb
 // asm: fcmp	%f0, %f2
 // asm-not: bcc	19
 // asm-not: bcc	17
