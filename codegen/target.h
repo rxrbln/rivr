@@ -125,6 +125,9 @@ struct VecForm {
   i32 imm = 0;
 };
 
+// the register operands of a machine instruction (defs, then uses)
+constexpr u32 MI_OPS = 4;
+
 struct MInst {
   u16 op = 0;
   u8 nd = 0, nu = 0;
@@ -132,7 +135,7 @@ struct MInst {
   // indexed memory operand: r[index] << shift adds to the base r[base];
   // index 0 means none, the index is the last use
   u8 base = 0, index = 0, shift = 0;
-  u32 r[4] = {0, 0, 0, 0};
+  u32 r[MI_OPS] = {};
   i64 imm = 0;
   u32 sym = 0;   // block, function, global or slot index
   u32 aux = 0;   // target specific, e.g. implicit argument register mask
