@@ -62,6 +62,15 @@ enum Op : u16 {
   BSWAP16,
   BSWAP32,
   BSWAP64,  // d, a
+  // halfword lanes (MAX-1, MAX-2): d, a, b: hadd and hsub, modular; d, a,
+  // imm: hshl, hshr (imm the count | 16 signed), permh (imm the digits
+  // c0 << 6 | c1 << 4 | c2 << 2 | c3); d, a: a's right halfword in every lane
+  HADD,
+  HSUB,
+  HSHL,
+  HSHR,
+  PERMH,
+  HSPLAT,
   // compares: aux = Cond | C_DW for doublewords (hppa64), else of words
   SETC,   // d, a, b: d = a cond b
   SETCI,  // d, a, imm: d = a cond imm (11 bits)

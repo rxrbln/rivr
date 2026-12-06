@@ -10,11 +10,28 @@ static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 
+// halfword lanes (MAX-1, MAX-2) and the logic of the integer registers
+static const VecForm vecForms[] = {
+    {::Op::Add, VL_16, VS_BIN, HADD},
+    {::Op::Sub, VL_16, VS_BIN, HSUB},
+    {::Op::Neg, VL_16, VS_NEG, HSUB},
+    {::Op::And, VL_INT, VS_BIN, AND},
+    {::Op::Or, VL_INT, VS_BIN, OR},
+    {::Op::Xor, VL_INT, VS_BIN, XOR},
+    {::Op::Not, VL_INT, VS_IMM, SUBI, -1},
+    {::Op::Shl, VL_16, VS_SHIFT, HSHL},
+    {::Op::ShrL, VL_16, VS_SHIFT, HSHR},
+    {::Op::ShrA, VL_16, VS_SHIFT, HSHR, 16},
+};
+
 // result k of a class: r28, r29, then the argument registers downwards
 static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide, u32 e) : ISel(m, fn, out), w64(wide), ext(e), W(wide ? 64 : 32) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide, u32 e) : ISel(m, fn, out), w64(wide), ext(e), W(wide ? 64 : 32) {
+    vec = vecForms;
+    nvec = countof(vecForms);
+  }
   bool w64;
   u32 ext;  // Ext
   u32 W;    // word bits
@@ -637,7 +654,45 @@ struct Sel : ISel {
   }
   i64 fieldImm(u32 lsb, u32 len) { return (i64)(W - 1 - lsb) | (i64)len << 8; }
 
+  // vectors of halfword lanes: words (hppa64 doublewords) in integer registers
+  u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  u32 vecZero() override { return R0; }
+  void vinst(Inst* i) {
+    if (vecForm(i))
+      return;
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    u32 bytes = w64 ? 8 : 4;
+    switch (i->op) {
+    case ::Op::VLoad: {
+      MInst m = mI(w64 ? LDD : LDW, v(i), 0, 0);
+      addrMode(a, m, 1, bytes);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      MInst m = mS(w64 ? STD : STW, 0, reg(i->args[1]), 0);
+      intStore = true;
+      addrMode(a, m, 0, bytes);
+      intStore = false;
+      put(m);
+      break;
+    }
+    case ::Op::VSplat:
+      if (isC(a))
+        li(v(i), (i64)((u64)(u16)a->imm * (w64 ? 0x0001000100010001ull : 0x00010001ull)));
+      else
+        put(mI(HSPLAT, v(i), reg(a), 0));
+      break;
+    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
+    default: fatal("internal: no PA-RISC form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

@@ -79,7 +79,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
-| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
+| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
@@ -3823,6 +3823,37 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   13.50M to 13.01M (-3.6%); the results equal those of AArch64's fused
   `fmadd` bit for bit. Hardware timing is pending (no PA-RISC machine
   here yet). The ext mode of the tests runs on qemu's PA-8700.
+- Multimedia (`max1`: PA-7100LC, PA-7300LC; `max2`: PA-8000 and later,
+  implies `max1`; R. B. Lee, "Accelerating Multimedia with Enhanced
+  Microprocessors", IEEE Micro 15(2), 1995, and "Subword Parallelism with
+  MAX-2", IEEE Micro 16(4), 1996; encodings and semantics after the
+  PA-RISC 2.0 Architecture, 7-57 to 7-64, 7-93, 7-107): halfword lanes of
+  the integer registers as the loop vectorizer's unit (`FT_VEC`, as
+  IA-64's parallel integer ops): two in a word, also on PA 2.0 CPUs (a
+  32-bit kernel saves only the right halves of the registers), aligned
+  `ldw`/`stw`. MAX-1: modular `hadd`, `hsub` (also negation from r0) and
+  the logic of the integer unit (`VC_ADD`, `VC_LOGIC`); MAX-2 adds `hshl`
+  and `hshr` (,u and ,s) by constants (`VC_SHL`, `VC_SHRL`, `VC_SHRA`).
+  Splats deposit the right halfword into the left one (`dep`), constant
+  ones are the replicated constant. Not used: the saturating forms (`hadd,ss`,
+  `hadd,us`, `hsub,ss`, `hsub,us`), `havg` (its rounding ORs the bit
+  shifted out into the result) and `hshladd`/`hshradd` (they saturate,
+  PA 2.0 7-61, 7-63): the IR has no saturating or averaging operation; no
+  halfword products (`VC_MUL`), compares or selects (MAX has none), and no
+  bytes widened into the lanes (`VC_WIDEN`), which would vectorize none
+  of `lib/image.rv`'s kernels: they need products by constants that are
+  no powers of two, compares (saturation by selects) or misaligned
+  neighbours (`blur3x3`). Executed instructions per element of
+  `tests/vec16.rv`'s kernels over 1000 elements (qemu `pa-8700`, before,
+  `+max1`, `+max2`): sum and constant 5.26, 3.41, 3.41; difference and
+  negation 6.51, 3.78, 3.78; logic 7.26, 4.41, 4.41; shifts and a product
+  by 4 7.26, 7.26, 4.91; arithmetic shifts 8.51, 8.51, 4.28; fill 1.26,
+  1.02, 1.02; sum 2.51, 1.66, 1.66. Whole programs: the benchmarks'
+  `vector` +0.01% (`max1`), -0.04% (`max2`), `image` unchanged; the
+  0-19 element loops of `tests/vec16.rv` +3.7% (overlap checks and
+  alignment peeling outweigh the few vector steps). qemu runs MAX-1 on its
+  PA 2.0 CPUs only (its `pa-7300lc` faults on `hadd`), so `max1` is tested
+  on the PA-8700 (a vector variant of the ext mode); hardware tests pending.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from
@@ -3895,6 +3926,14 @@ describes it. Nothing here runs wide mode code (see the limitations).
   instructions (`FT_FMA` as with the 32-bit target's `fma`): LINPACK
   10.93M to 9.57M executed instructions (-12.4%), SciMark 14.34M to
   13.86M (-3.3%), under `tests/narrow.sh`'s PA-8700.
+- MAX-2 is base architecture too: four halfword lanes in a doubleword
+  (`ldd`/`std`), the 32-bit target's `max2` forms, splats by `permh,3333`.
+  Executed instructions per element of `tests/vec16.rv`'s kernels over
+  1000 elements, before and after: sum 5.26 to 1.80, difference 6.51 to
+  1.98, logic 7.26 to 2.30, shifts 7.26 to 2.55, arithmetic shifts 8.51
+  to 2.23, fill 1.26 to 0.52, sum 2.51 to 0.92; the benchmarks' `vector`
+  1.243M to 1.215M (-2.2%), `image` unchanged; `tests/vec16.rv` itself
+  (0-19 elements) +8.2%.
 - Floats: `fneg` (PA 2.0), long displacement `fldd`/`fstd` and `fldw`/
   `fstw` (right halves); conversions between integers and singles go
   through a left half and the `0x0c` form (GNU binutils knows the `0x0e`
@@ -4846,20 +4885,20 @@ selection:
   throw (`.eh_frame` table), alias (address escapes, b2c7f8a), image,
   dhrystone, richards, hello; obj also import and vis (modules, symbol
   visibility).
-- soft (28; the generic expansion without features): rotate, bits, bitops,
+- soft (29; the generic expansion without features): rotate, bits, bitops,
   clz, bytes, wide, opt/misalign (rotates, bit counts, byte swaps,
   misaligned accesses), mul32, mulconst, div32, divide, divconst, divmagic,
   shiftdiv, int64 (multiplication, division, 64-bit legalization), fcvt,
   fdiv, float, float32, math (float), sha256, opt/crc, utf8, linpack
-  (kernels), vector, opt/vlanes (vectors), trips, swp (loop code with soft
+  (kernels), vector, vec16, opt/vlanes (vectors), trips, swp (loop code with soft
   ops, fixes of the soft modes).
 - cpu (19; scheduling and model-dependent selection): divconst, mulconst,
   divmagic (constant costs from the model's latencies, af19989, e1de08a),
   bits (rva23's implied zbs, 0832fda), swp, superblock, opt/swpsplit,
   opt/unroll, loops, spill, alias (scheduled loop kernels), sha256, linpack,
   coremark, dhrystone, richards, scimark, image, vector (benchmarks).
-- ext (28; extensions and vector code): vector, vsearch, utf8, realign,
-  opt/neon (also its vector variants), opt/vconvert, opt/vreduce,
+- ext (29; extensions and vector code): vector, vec16, vsearch, utf8, realign,
+  opt/neon (these six also in its vector variants), opt/vconvert, opt/vreduce,
   opt/vselect, opt/vstride, opt/vmulti, opt/indvar (vector loops), bits,
   bitops, clz, rotate, bytes, opt/misalign, opt/loadext (bit and byte ops),
   float, float32, fcvt, fdiv, mathlib, opt/contract (float units, fused

@@ -224,6 +224,8 @@ vector_variants() {
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)
 	sparc) echo "vis/TI-UltraSparc-II,-vis2/qemu-sparc32plus vis3/Sun-UltraSparc-T2,+vis3/qemu-sparc32plus" ;;
+	# MAX-1 alone (qemu runs it on PA 2.0 CPUs only)
+	hppa) echo "max1/pa-8700" ;;
 	esac
 }
 
@@ -594,8 +596,8 @@ part_ext() {
 		# a CPU model needs qemu, also for the host
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
-		# realign: AltiVec without VSX in both byte orders
-		for vt in vector vsearch utf8 realign opt/neon; do
+		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes
+		for vt in vector vec16 vsearch utf8 realign opt/neon; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

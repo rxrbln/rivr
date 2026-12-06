@@ -1,0 +1,80 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// vector loops of 16-bit lanes (modular sums and differences, negations,
+// logic, shifts by constants, products by powers of two, splats of
+// invariants and constants, sums) for lengths 0 to 19 at starts of every
+// halfword alignment, with their scalar remainders, bit for bit
+// modes: soft ext
+
+fn addh(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] + b[i] - 0x1234;
+}
+
+fn negh(*i16 c, *i16 a, i16 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = k - a[i] + -c[i];
+}
+
+fn logich(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] & b[i]) ^ ~a[i] | 0x0f0f;
+}
+
+fn shifth(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] << 3) + (b[i] >> 5) - a[i] * 4;
+}
+
+fn sarh(*i16 c, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] >> 2) - (a[i] >> 15) + c[i];
+}
+
+fn fillh(*u16 c, u16 v, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = v;
+}
+
+fn u16 sumh(*u16 a, isize n) {
+    u16 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+const isize N = 48;
+[N]u16 a;
+[N]u16 b;
+[N]u16 c;
+[N]i16 p;
+[N]i16 q;
+
+fn main() {
+    u64 h = 0;
+    for (isize n = 0; n < 20; n += 1) {
+        for (isize o = 0; o < 4; o += 1) {
+            for (isize i = 0; i < N; i += 1) {
+                a[i] = (i * 40503 + n) as u16;
+                b[i] = (i * 997 + o * 31 + 1) as u16;
+                c[i] = (i * 7 - n) as u16;
+                p[i] = (i * -1001 + n * 3) as i16;
+                q[i] = (i * 7777 - o) as i16;
+            }
+            addh(&c[o], &a[(o + 1) & 3], &b[o], n);
+            negh(&q[o], &p[3 - o], 777, n);
+            h = h * 31 + sumh(&c[o], n) as u64;
+            logich(&c[(o + 2) & 3], &a[o], &b[1], n);
+            shifth(&b[o], &a[o], &c[o], n);
+            sarh(&p[o], &q[o], n);
+            fillh(&a[3 - o], (n * 4099) as u16, n);
+            fillh(&c[o + 20], 0xbeef, n);
+            for (isize i = 0; i < N; i += 1)
+                h = h * 31 + a[i] as u64 + (b[i] as u64 << 16) + (c[i] as u64 << 32) + p[i] as u64 +
+                    (q[i] as u64 << 20);
+        }
+        if (n == 1 || n == 9)
+            printf("%d\n", h as i64);
+    }
+    printf("%d\n", h as i64);
+}
