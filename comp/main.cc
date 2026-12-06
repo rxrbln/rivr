@@ -57,7 +57,9 @@ static void usage() {
           "                x86-64 atom, bulldozer; ppc 603, 7400; ppc64* power4, 970,\n"
           "                power6, e5500, e6500, cell, power8; mips, mipsel r4000; mips*\n"
           "                r10000; rv64 generic, rva23 (profiles, no scheduling); arm armv7;\n"
-          "                sparc ultrasparc3; sparc64 ultrasparc3, niagara4\n"
+          "                sparc ultrasparc3; sparc64 ultrasparc3, niagara4. Without --cpu\n"
+          "                sparc and sparc64 are scheduled for ultrasparc3 (its extensions\n"
+          "                not implied); --cpu generic: no model, no scheduling\n"
           "  --unroll N    small loops of unknown trip counts unrolled N times (a power\n"
           "                of two, 0 none; from -O2 on, default 4)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
@@ -216,7 +218,11 @@ int main(int argc, char** argv) {
     if (!opt.cpu && cpuName != "generic")
       fatal("%s", why.c_str());
   }
-  for (std::string_view e : {std::string_view(opt.cpu ? opt.cpu->exts : ""), std::string_view(extList)})
+  const CpuModel* named = opt.cpu;
+  // without a model the target's default schedules, its extensions not implied
+  if (cpuName.empty() && T->schedModel)
+    opt.cpu = cpuModel(T->schedModel, T->name, why);
+  for (std::string_view e : {std::string_view(named ? named->exts : ""), std::string_view(extList)})
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');
       std::string_view n = list.substr(0, c);

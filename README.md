@@ -4217,7 +4217,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   latency, the cycles its unit stays busy, the cycles it holds the issue
   stage and the units it can issue to. A documented range takes its upper
   end. Without `--cpu` every target compiles as before (all test programs
-  of all targets byte-identical at `-O2`).
+  of all targets byte-identical at `-O2`), except where a target names a
+  model for its default schedule (`Target::schedModel`): `sparc` and
+  `sparc64` are scheduled for `ultrasparc3` (below).
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
@@ -4616,6 +4618,29 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and its use in a register the multiply does not write, a shift between
   the UltraSPARC III's sign-extending load and its use, in a leaf
   function's registers).
+- The default schedule of `sparc` and `sparc64` (the owner's decision):
+  without `--cpu` they take the `ultrasparc3` model's costs, its in-order
+  issue and register choice, but not the extensions it implies (sparc64
+  stays V9 with VIS 1, `sparc` V7), until UltraSPARC I and/or II are
+  measured to differ; `--cpu generic` gives the unscheduled code.
+  Measured on the UltraSPARC IIIi (1 core, `make bench` remote, `-O2`
+  unscheduled against scheduled, rivr at fd61256; gcc 15.2 `-O2`, whose
+  default is `-mcpu=v9` without VIS and `-mtune=niagara4`, rivr's
+  baseline V9 with VIS 1, the `vis2` rows `--cpu +vis2`): SHA-256 2364 to
+  1683 ns/block (gcc 1818, OpenSSL 1299), Dhrystone 5642 to 5517 ms,
+  CoreMark 4254 to 4667 iter/s (gcc 4525), LINPACK 100 304 to 341,
+  100-u 287 to 340, 500 131 to 144, 500-u 130 to 157 MFLOPS (gcc 343,
+  346, 138, 156), SciMark composite 229 to 256 (FFT 185 to 198, SOR 403
+  to 396, MC 78 to 95, sparse 187 to 264, LU 292 to 325; gcc 250), image
+  rgba-y 44 to 49, planar-y 42 to 53, ycbcr 23 to 27, blend 47 to 53,
+  adds 104 to 102, thresh 140 to 143, blur 41 to 79, Sobel 40 to 66
+  Mpixel/s (gcc 57, 64, 28, 54, 100, 118, 84, 66), Adler-32 bytes 304
+  to 443 and sums 143 to 186 MB/s (gcc 307, 156), UTF-8 ascii 226 to
+  218, count 197 to 226, lead 164 to 172, latin1 154, valid-a 226 to
+  218, valid-m 103 to 101 MB/s (the `vis2` count 273 to 511), Richards
+  346 ms both, nn16 within 2 per kernel. The `vis2` SciMark sparse row
+  fell 187 to 155 with the same code for its loop as the vec row's 264
+  (single runs: layout or noise).
 - SPARC leaf functions (no calls) run in their caller's window: the
   least recently used choice of the in-order models takes the outs and
   locals there only once one of them is in use (`MFunc::window`, one

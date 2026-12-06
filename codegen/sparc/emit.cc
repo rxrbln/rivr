@@ -149,6 +149,9 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   dwarfRA = O7;
   cfaEntry = v9 ? (i32)BIAS64 : 0;
   regStack = true;
+  // scheduled for the UltraSPARC III until UltraSPARC I and II are measured
+  // to differ (README.md, CPU models)
+  schedModel = "ultrasparc3";
   // V7 has neither multiply nor divide: multiply steps (mulscc) inline for
   // constants and high products, in its own helpers for the rest; the
   // generic helpers divide. V8 umul/smul/udiv/sdiv with %y (+v8), V9

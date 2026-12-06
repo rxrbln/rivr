@@ -370,6 +370,9 @@ struct Target : TargetCost {
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
   bool spreadRegs = false;    // a scheduled in-order model: the allocator picks the least recently used register
+  // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
+  // its extensions not implied), null: none
+  const char* schedModel = nullptr;
   bool is64 = true;     // ELF class and pointer size
   bool word16 = false;  // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
