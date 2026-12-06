@@ -819,10 +819,7 @@ struct Sel : ISel {
     // cannot overflow; a <= b is !(b < a)
     bool lt = i->op == ::Op::LtS || i->op == ::Op::LtU;
     if (!full) {
-      u32 x = newV(), y = newV(), t = newV(), s = lt ? d : newV();
-      put(uns ? mI(CLRLDI, x, reg(lt ? a : b), 32) : mI(EXTSW, x, reg(lt ? a : b), 0));
-      put(uns ? mI(CLRLDI, y, reg(lt ? b : a), 32) : mI(EXTSW, y, reg(lt ? b : a), 0));
-      put(mR(SUBF, t, y, x));
+      u32 t = wideDiff(i), s = lt ? d : newV();
       put(mI(SRDI, s, t, 63));
       if (!lt)
         put(mI(XORI, d, s, 1));
@@ -843,8 +840,35 @@ struct Sel : ISel {
   // without isel, x + c, x - c and -c of an unsigned compare take the carry
   // of its subfc (GCC's rs6000 patterns): addze adds CA, subfe gives CA - 1
   bool carryForm(Inst* c) { return !(M.features & FT_SELECT) && (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
+  // a low word's extension: none where the value is one already
+  u32 ext32(Inst* x, bool uns) {
+    u32 r = reg(x);
+    if (x->zeroAbove && x->zeroAbove <= (uns ? 32 : 31))
+      return r;
+    u32 e = newV();
+    put(uns ? mI(CLRLDI, e, r, 32) : mI(EXTSW, e, r, 0));
+    return e;
+  }
+  // a - b of a low-word compare's extended operands (b - a for <=)
+  u32 wideDiff(Inst* c) {
+    bool uns = c->op == ::Op::LtU || c->op == ::Op::LeU, lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
+    Inst *a = c->args[lt ? 0 : 1], *b = c->args[lt ? 1 : 0];
+    u32 x = ext32(a, uns), y = ext32(b, uns), t = newV();
+    put(mR(SUBF, t, y, x));
+    return t;
+  }
+  // -(a < b) of low words without isel: the wide difference's sign mask
+  // (sradi), taken by -c, x - c and x + c; -(a <= b) is its complement's
+  bool signForm(Inst* c) { return !(M.features & FT_SELECT) && !w32 && c->imm == 32 && c->op >= ::Op::LtS && c->op <= ::Op::LeU; }
   bool foldsUse(Inst* c, Inst* u) override {
-    if (!carryForm(c) || u->ty != IT_W)
+    if (u->ty != IT_W)
+      return false;
+    if (signForm(c)) {
+      bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
+      bool neg = u->op == ::Op::Neg || (u->op == ::Op::Sub && u->args[1] == c && isK0(u->args[0]));
+      return neg || (lt && ((u->op == ::Op::Add && u->args[0] != u->args[1]) || (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c)));
+    }
+    if (!carryForm(c))
       return false;
     return (u->op == ::Op::Add && u->args[0] != u->args[1]) || u->op == ::Op::Neg ||
            (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU);
@@ -853,6 +877,16 @@ struct Sel : ISel {
   void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
     if (x && sub && isK0(x))
       x = nullptr;
+    if (signForm(c)) {
+      bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
+      u32 m = x || !lt ? newV() : v(d);
+      put(mI(SRADI, m, wideDiff(c), 63));
+      if (x)
+        put(sub ? mR(ADD, v(d), reg(x), m) : mR(SUBF, v(d), m, reg(x)));
+      else if (!lt)
+        put(mR(NOR, v(d), m, m));
+      return;
+    }
     u32 rx = x ? reg(x) : 0, ra = reg(c->args[0]), rb = reg(c->args[1]), t = newV();
     bool lt = c->op == ::Op::LtU;
     // its difference unused: kept for CA (MF_VOL) from dead code removal

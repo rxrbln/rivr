@@ -301,7 +301,8 @@ static const OpCost e65[OC_COUNT] = {
 // Cell BE PPE: GCC's cell.md (from IBM's PPU Book IV, DD3.0), one thread;
 // in-order, two per cycle; FXU multiply and divide unpipelined, stall issue
 // (all units reserved); fdiv holds only the FPU; FP 10, 1 per cycle (its
-// comment); a result as an address 5 cycles; VMX simple 4, complex 10, float 12
+// comment); a result as an address 5 cycles; VMX simple 4, complex 10, float 12;
+// mulli 6 cycles, unpipelined (cell-imul23), against mullw's 9
 enum { CE_FXU = 1,
        CE_LSU = 2,
        CE_BRU = 4,
@@ -325,6 +326,7 @@ static const OpCost cell[OC_COUNT] = {
     {4, 1, 1, CE_VSU1 | CE_VSU2},
     {10, 1, 1, CE_VSU1},
     {12, 1, 1, CE_VSU1},
+    {6, 6, 6, CE_FXU},
 };
 
 // MIPS R4000 Microprocessor User's Manual, 2nd ed. (Heinrich, 1994):
@@ -491,11 +493,11 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose chain is shorter than the multiplier's latency and, as
 // independent products overlap, takes fewer ALU cycles than its occupancy
-u8 CpuModel::mulDigits() const {
+u8 CpuModel::mulDigits(u8 c) const {
   if (!cost)
     return 0;
   // the word multiply: 64-bit targets multiply 32-bit values with it too
-  const OpCost &a = of(OC_ALU), &m = of(OC_MUL);
+  const OpCost &a = of(OC_ALU), &m = of(c);
   u32 units = (u32)__builtin_popcount(a.units), mu = (u32)__builtin_popcount(m.units);
   if (units > width)
     units = width;

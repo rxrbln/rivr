@@ -260,14 +260,17 @@ struct Expander {
     return p ? r : w(Op::Neg, r);
   }
   // a product with a constant as shifts and adds where they are cheaper, or
-  // null: what mulDigits signed digits take (d shifts, d - 1 adds), two
-  // instructions with a fast multiplier
+  // null: what mulDigits signed digits take (d shifts, d - 1 adds; of a
+  // constant that fits mulImm bits mulImmDigits), two with a fast multiplier
   Inst* mulK(Inst* x, u64 c) {
     if (!c)
       return k(0);
-    if (has(FT_MUL) && !M.mulDigits && !M.shAdd)
+    i64 sc = (i64)(c << (64 - W)) >> (64 - W);
+    bool imm = M.mulImm && sc >= -(1ll << (M.mulImm - 1)) && sc < 1ll << (M.mulImm - 1);
+    u32 d = !has(FT_MUL) ? 4 : imm ? M.mulImmDigits
+                                   : M.mulDigits;
+    if (has(FT_MUL) && !d && !M.shAdd)
       return nullptr;
-    u32 d = has(FT_MUL) ? M.mulDigits : 4;
     return mulConst(x, c, d ? 2 * d - 1 : 2, M.shAdd);
   }
 
@@ -618,7 +621,7 @@ struct Expander {
         return nullptr;
       return loadBytes(a, i->size, false, i->sign);
     case Op::Mul: {
-      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.shAdd))
+      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.mulImmDigits && !M.shAdd))
         return nullptr;
       Inst *x = i->args[0], *y = i->args[1];
       if (x->op == Op::Const)

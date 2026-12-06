@@ -254,6 +254,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // counted loops in ctr, bdnz decrements before its test (ctr 0 counts
   // 2^64, 32-bit: 2^32); calls, system calls and bctr of jump tables change it
   cloop = CL_DEC | CL_NOCALL | CL_NOJUMP;
+  mulImm = 16;
   elfAbs32 = 1;               // R_PPC_ADDR32, R_PPC64_ADDR32
   elfAbsWord = w32 ? 1 : 38;  // R_PPC64_ADDR64
   elfRelative = 22;           // R_PPC_RELATIVE, R_PPC64_RELATIVE (32-bit: with pic)
@@ -492,8 +493,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case ROTLDI:
     s.cls = OC_SHIFT;
     break;
+  case MULLI: s.cls = OC_MULI; break;
   case MULLW:
-  case MULLI:
   case MULHWU: s.cls = OC_MUL; break;
   case MULLD:
   case MULHDU: s.cls = OC_MUL64; break;

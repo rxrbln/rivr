@@ -31,9 +31,12 @@ struct CpuModel {
   // record forms (andi.) are microcoded: masks by rotates, compares apart
   bool slowRecord;
   // the cost of class c; classes the model's CPU lacks take the ALU's
-  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : cost[OC_ALU]; }
+  // (immediate products the multiply's)
+  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI ? of(OC_MUL)
+                                                                             : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds
-  u8 mulDigits() const;
+  // against the multiply of class c
+  u8 mulDigits(u8 c = OC_MUL) const;
 };
 
 // the model of that name for target T, null (with why) if there is none
