@@ -1,7 +1,7 @@
 #!/bin/bash
 # rivr - SHA-256 of lib/sha256.rv against its portable C reference
 # (tests/bench/sha256k.c) by $CC -O2 and by $TCC (default tcc where
-# installed), and OpenSSL; RIVR_OBJ is rivr's object built already (for
+# installed), and OpenSSL where it links; RIVR_OBJ is rivr's object built already (for
 # another machine), PIN a CPU to run on
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -24,5 +24,8 @@ if [ -n "$TCC" ]; then
 	$TCC -fno-asynchronous-unwind-tables -DPFX=t_ -c tests/bench/sha256k.c -o $D/sha256-tcc.o || exit 1
 	t="-DBENCH_TCC -z noexecstack $D/sha256-tcc.o"
 fi
-$CC -O2 -Wall $t -o $D/sha256 tests/bench/sha256.c $D/sha256-rv.o $D/sha256-c.o -lcrypto || exit 1
+ssl=-lcrypto
+echo 'int main(void) { return 0; }' | $CC -x c - -lcrypto -o $D/ssl-test > /dev/null 2>&1 || ssl=-DBENCH_NO_SSL
+rm -f $D/ssl-test
+$CC -O2 -Wall $t -o $D/sha256 tests/bench/sha256.c $D/sha256-rv.o $D/sha256-c.o $ssl || exit 1
 ${PIN:+taskset -c $PIN} $D/sha256

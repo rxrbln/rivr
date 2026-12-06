@@ -866,17 +866,17 @@ struct SparcEmitter : Emitter {
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
       u32 c = (u32)m.imm;
-      if (isa9) {
-        b32(f3i(2, d, 0x02, G0, 0));
-        movcc(d, c, 1, true);
-        break;
-      }
-      if (!(c & CC_F) && (c & 15) == C_CS) {
+      if (!(c & (CC_F | CC_X)) && (c & 15) == C_CS) {
         b32(f3i(2, d, 0x08, G0, 0));
         break;
       }
-      if (!(c & CC_F) && (c & 15) == C_CC) {
+      if (!(c & (CC_F | CC_X)) && (c & 15) == C_CC) {
         b32(f3i(2, d, 0x0c, G0, -1));
+        break;
+      }
+      if (isa9) {
+        b32(f3i(2, d, 0x02, G0, 0));
+        movcc(d, c, 1, true);
         break;
       }
       br(c, 12);

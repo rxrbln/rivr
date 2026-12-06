@@ -1,6 +1,7 @@
 // rivr - SHA-256 benchmark: lib/sha256.rv as an object against the
 // same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc) and
-// OpenSSL; checks that all digests agree first
+// OpenSSL (BENCH_NO_SSL: without it, the C reference checks); checks that
+// all digests agree first
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -9,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef BENCH_NO_SSL
 #include <openssl/evp.h>
+#endif
 
 // rivr
 void sha256_init(uint32_t* h);
@@ -41,14 +44,21 @@ static void cHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(o2_c_bloc
 #ifdef BENCH_TCC
 static void tccHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(t_c_blocks, p, n, out); }
 #endif
+#ifndef BENCH_NO_SSL
 static void sslHash(const uint8_t* p, size_t n, uint8_t* out) {
   unsigned len;
   if (!EVP_Digest(p, n, out, &len, EVP_sha256(), NULL)) { fprintf(stderr, "EVP_Digest failed\n"); exit(2); }
 }
+#else
+#define sslHash cHash
+#endif
 
 typedef void (*HashFn)(const uint8_t*, size_t, uint8_t*);
 static const struct { const char* name; HashFn fn; } impls[] = {
-  {"rivr", rivrHash}, {"rivr blocks", rivrBlocksHash}, {"C cc", cHash}, {"OpenSSL", sslHash},
+  {"rivr", rivrHash}, {"rivr blocks", rivrBlocksHash}, {"C cc", cHash},
+#ifndef BENCH_NO_SSL
+  {"OpenSSL", sslHash},
+#endif
 #ifdef BENCH_TCC
   {"C tcc", tccHash},
 #endif
