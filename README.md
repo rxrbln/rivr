@@ -260,6 +260,33 @@ Working end to end on all targets:
   the 98 test programs: AArch64 -1.0%, x86-64 -0.5%, IA-64 -0.3%,
   PowerPC, SPARC64 -0.2%, RISC-V 64, MIPS64 -0.1%, the others within
   0.1% (hppa +0.07%).
+- Machine common subexpression elimination of the same chains after
+  LICM (`Licm::cse`, from `-O1` on; dominator-based value numbering,
+  Briggs, Cooper and Simpson, "Value Numbering", SPE 1997): selection
+  builds a constant or a global's address at each use, so a function
+  that touches one global several times built its address each time
+  (Richards' `qpkt` on `arm` `qpktcount` 4 times, `movw`/`movt`/`add pc`
+  each; CoreMark's `crcu16` `movw 0x4002` 16 times in one block). A
+  chain (a vreg whose definitions are all invariant instructions in one
+  block, nothing reading it between them, not live into its block or the
+  entry) whose operands hold one value in the whole function (such
+  chains, vregs defined once, registers nobody writes) is keyed like the
+  moved chains above; walking the dominator tree with a scoped table, an
+  equal chain of a dominating block (or earlier in the same) replaces it.
+  Chains of more than one emitted instruction (`Target::rematCost`) merge
+  across blocks, never into a deeper loop than the kept one (LICM left
+  them there under pressure), single rematerializable instructions only
+  within a block (as LLVM's MachineCSE keeps cheap ones local), and any
+  chain where the kept vreg is live into the block anyway (the loop body
+  reusing the constant LICM hoisted for another copy of it). Spilled,
+  a single-instruction chain is rematerialized at its uses as before.
+  `.text` of the kernel suites (`-O2`, all eight): `arm` -3.1%, RISC-V 64
+  -3.0%, SPARC -2.3%, SPARC64 -2.3%, Alpha -2.0%, PowerPC -2.0%, PA-RISC
+  -1.9%, MIPS64 -1.9%, SH-4 -1.7%, 64-bit PowerPC -1.7%, AArch64 -1.3%,
+  x86-64 -1.2%, IA-64 -0.9%, m68k -0.8%, MIPS -0.8%, i386 -0.3%. On the
+  Cortex-A9 (`arm`, `-O2`): Dhrystone 6791 to 5202 ms (+31%), CoreMark
+  workloads 5141 to 5227 iterations/s (+1.7%), Richards 272.8 to 268.2 ms
+  (+1.7%), SHA-256 and the scalar image kernels unchanged.
 - Shrink-wrapping on every target (Chow, PLDI 1988; LLVM's ShrinkWrap):
   the frame (stack pointer adjustment, saved callee-saved registers, the
   return address) goes into the nearest common dominator of the blocks

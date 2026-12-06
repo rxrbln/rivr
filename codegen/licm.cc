@@ -10,6 +10,7 @@
 // it enters the loop, within the loop's register pressure. Equal moved
 // chains merge. Chains of several instructions (Target::rematCost) also
 // move out of blocks not run each iteration and keep a callee-saved register.
+// Then equal chains merge across the function (Licm::cse).
 #include "codegen/frame.h"
 
 namespace {
@@ -312,6 +313,148 @@ struct Licm {
     return any;
   }
 
+  // dominator-based value numbering of chains (Briggs, Cooper and Simpson,
+  // "Value Numbering", SPE 1997): a chain equal to one of a dominating block
+  // (or earlier in its own) goes, its readers take that one's vreg
+  void cse() {
+    blockDominators(f, idom, &place);
+    v.resize(nv);
+    for (u32 x = 0; x < nv; x++)
+      v[x].canon = x + VREG0;
+    // per vreg: its definitions, in one block without a read between them
+    // and all invariant (else bad), their cost
+    Vec<u32> nd, blk, first, last, cost;
+    Vec<u8> bad, rd, drop;
+    for (Vec<u32>* a : {&nd, &blk, &first, &last, &cost}) {
+      a->resize(nv);
+      a->fill(0);
+    }
+    for (Vec<u8>* a : {&bad, &rd, &drop}) {
+      a->resize(nv);
+      a->fill(0);
+    }
+    for (u32 b = 0; b < nb; b++) {
+      Vec<MInst>& is = f.blocks[b].insts;
+      for (u32 k = 0; k < is.n; k++) {
+        if (is[k].flags & MF_DBG)
+          continue;
+        ops(is[k]);
+        calls |= clob;
+        bool inv = !(is[k].flags & MF_VOL) && !is[k].pred && !clob && ds.n == 1 && T.invariant(is[k]);
+        for (u32 u : us)
+          if (isVreg(u) && !self(u) && nd[u - VREG0] && blk[u - VREG0] == b)
+            rd[u - VREG0] = 1;
+        for (u32 d : ds) {
+          if (!isVreg(d)) {
+            defd.set(d);
+            continue;
+          }
+          u32 x = d - VREG0;
+          if (!nd[x]++) {
+            blk[x] = b;
+            first[x] = k;
+          }
+          bad[x] |= blk[x] != b || rd[x] || !inv;
+          last[x] = k;
+          cost[x] += T.rematCost(is[k]);
+        }
+      }
+    }
+    liveness();
+    auto liveAt = [&](u32 b, u32 x) { return liveIn[b * W + (x >> 6)] >> (x & 63) & 1; };
+    // one value wherever read: defined once, or a chain, before its reads
+    auto once = [&](u32 x) { return nd[x] && (nd[x] == 1 || !bad[x]) && !liveAt(blk[x], x) && !liveAt(0, x); };
+    Vec<u32> depth;
+    loopDepth(f, depth);
+    Vec<Vec<u32>> kids;
+    kids.resize(nb);
+    for (u32 b = 1; b < nb; b++)
+      if (idom[b] >= 0)
+        kids[(u32)idom[b]].push(b);
+    // the scoped table: the chains (their vreg and keys) of the dominators
+    struct Scope {
+      u32 b, tab, keys;
+      bool exit;
+    };
+    Vec<u32> tab;
+    Vec<u64> keys, kx;
+    Vec<Scope> stack;
+    stack.push(Scope{0, 0, 0, false});
+    bool any = false;
+    while (stack.n) {
+      Scope s = stack.back();
+      stack.pop();
+      if (s.exit) {
+        tab.resize(s.tab);
+        keys.resize(s.keys);
+        continue;
+      }
+      stack.push(Scope{s.b, tab.n, keys.n, true});
+      for (u32 c : kids[s.b])
+        stack.push(Scope{c, 0, 0, false});
+      Vec<MInst>& is = f.blocks[s.b].insts;
+      for (u32 k = 0; k < is.n; k++) {
+        if (is[k].flags & MF_DBG || is[k].nd != 1 || !isVreg(is[k].r[0]))
+          continue;
+        u32 x = is[k].r[0] - VREG0;
+        if (bad[x] || last[x] != k || !once(x))
+          continue;
+        // its operands hold one value: such vregs, registers nobody writes
+        bool good = true;
+        kx.clear();
+        for (u32 j = first[x]; j <= k && good; j++) {
+          if (is[j].flags & MF_DBG || is[j].r[0] != x + VREG0)
+            continue;
+          ops(is[j]);
+          for (u32 u : us)
+            if (!isVreg(u))
+              good &= !T.ri.allocatable.has(u) && !defd.has(u) && !(calls && T.ri.callerSaved.has(u));
+            else if (!self(u))
+              good &= once(u - VREG0);
+          kx.resize(kx.n + 7);
+          key(is[j], &kx[kx.n - 7]);
+        }
+        if (!good)
+          continue;
+        // one live into the block already; else never into a deeper loop,
+        // single instructions (the allocator rematerializes) within a block
+        u32 y = NO;
+        for (u32 e = tab.n, o = keys.n; e-- > 0 && y == NO;) {
+          u32 t = tab[e] - VREG0;
+          o -= 7 * nd[t];
+          bool eq = nd[t] == nd[x];
+          for (u32 i = 0; eq && i < kx.n; i++)
+            eq = keys[o + i] == kx[i];
+          y = eq ? t : NO;
+        }
+        bool near = y != NO && depth[s.b] <= depth[blk[y]] && (cost[x] > 1 || (blk[y] == s.b && nd[x] == 1 && T.remat(is[k])));
+        if (y != NO && (near || liveAt(s.b, y))) {
+          v[x].canon = y + VREG0;
+          drop[x] = any = true;
+          continue;
+        }
+        tab.push(x + VREG0);
+        for (u64 w : kx)
+          keys.push(w);
+      }
+    }
+    if (!any)
+      return;
+    for (MBlock& mb : f.blocks) {
+      u32 w = 0;
+      for (u32 k = 0; k < mb.insts.n; k++) {
+        MInst m = mb.insts[k];
+        if (!(m.flags & MF_DBG) && m.nd == 1 && isVreg(m.r[0]) && drop[m.r[0] - VREG0])
+          continue;
+        for (u32 j = 0; j < 4; j++)
+          if (m.flags & MF_DBG ? j < dbgPieces(m) && dbgKind(m, j) == DK_REG : j >= m.nd && j < (u32)m.nd + m.nu)
+            m.r[j] = rep(m.r[j]);
+        mb.insts[w++] = m;
+      }
+      mb.insts.resize(w);
+    }
+  }
+
   void run() {
     blockDominators(f, idom, &place);
     blockPreds(f, preds);
@@ -356,4 +499,5 @@ struct Licm {
 void hoistInvariants(MFunc& f, Target& T) {
   if (f.blocks.n > 1)
     Licm(f, T).run();
+  Licm(f, T).cse();
 }
