@@ -11,7 +11,8 @@ namespace sh4 {
 // allocated; r1 and r3 are the spill scratch registers, r15 the stack
 // pointer. The FPU registers are allocated as pairs dr0-dr14 (D0 + k is
 // fr2k:fr2k+1, a double, or a single in fr2k); the odd singles fr2k+1
-// exist only as calling convention locations.
+// exist only as calling convention locations. Vectors of four singles are
+// the quads FV0-FV12 (FV0 + k is fr4k-fr4k+3), aliases of their pairs.
 enum Reg : u32 {
   R0 = 0,
   R1 = 1,
@@ -28,13 +29,17 @@ enum Reg : u32 {
   D6 = 22,
   D7 = 23,
   FO0 = 24,  // FO0 + k: fr2k+1
+  FV0 = 32,  // FV0 + k: fr4k-fr4k+3
 };
 constexpr u32 NDR = 8;  // the double registers dr0-dr14, pairs of fr0-fr15
+constexpr u32 NFV = 4;  // the quads FV0-FV12
 inline bool isFO(u32 r) { return r >= FO0 && r < FO0 + NDR; }
+inline bool isFV(u32 r) { return r >= FV0 && r < FV0 + NFV; }
 inline bool isFP(u32 r) { return r >= D0 && r < FO0 + NDR; }
 inline u32 pairOf(u32 r) { return isFO(r) ? D0 + (r - FO0) : r; }
 // the FR number of a single register (its even half for a pair)
-inline u32 frOf(u32 r) { return isFO(r) ? 2 * (r - FO0) + 1 : 2 * (r - D0); }
+inline u32 frOf(u32 r) { return isFO(r) ? 2 * (r - FO0) + 1 : isFV(r) ? 4 * (r - FV0)
+                                                                      : 2 * (r - D0); }
 // the register of FR n for a single (odd ones are their own) or a pair
 inline u32 regOfFR(u32 n) { return n & 1 ? FO0 + n / 2 : D0 + n / 2; }
 
@@ -99,8 +104,9 @@ enum Op : u16 {
   FADD,
   FSUB,
   FMUL,
-  FDIV,  // d, d, s; imm 1 for double
-  FMAC,  // d, d, fr0, s: d += fr0 * s, singles
+  FDIV,   // d, d, s; imm 1 for double
+  FMAC,   // d, d, fr0, s: d += fr0 * s, singles
+  FADDV,  // d, d, q: d += lane 3 of quad q (fipr's result), singles
   FNEG,
   FABS,
   FSQRT,  // d, d; imm 1 for double (neg and abs of a single either way)
@@ -114,6 +120,12 @@ enum Op : u16 {
   FCNVDS,  // d, a: single to double, double to single
   FMOVSR,
   FMOVRS,  // d, a: single from word bits, word from single bits
+  VLD,     // quad d, base [, index]: four fmov.s, imm displacement, AUX_UPD @base+
+  VST,     // base, quad [, index]
+  VSPLAT,  // quad d, single a
+  VMV,     // quad d, a
+  VEXT,    // single d, quad a: its lane 3
+  FIPR,    // quad d, d, a: lane 3 of d = the inner product of a and d
   TRAPA,   // aux = argument count
   PUSH,
   POP,  // mov.l r, @-r15 / @r15+, r: r[0]
@@ -206,7 +218,9 @@ struct SH4 : Target {
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
-  u32 spillSize(u8 cls) override { return cls == RC_FP ? 8 : 4; }
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_FP ? 8
+                                                                            : 4; }
+  bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     return (m.op == P_LI || m.op == P_FLI || m.op == P_LA || m.op == P_LAF) && m.nd == 1 && m.nu == 0;

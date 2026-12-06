@@ -10,6 +10,7 @@ struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
   Vec<u8> argDone;  // by instruction: a register parameter copied at the entry
+  Vec<u32> dotQ;    // by VDot: the quad of its fipr, which its one FAdd reads
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
   MInst mov(u32 d, u32 s, bool single) {
@@ -383,6 +384,7 @@ struct Sel : ISel {
     put(j);
   }
 
+  bool dot(Inst* x) { return x->op == ::Op::VDot && x->id < dotQ.n && dotQ[x->id]; }
   void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -394,6 +396,17 @@ struct Sel : ISel {
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMUL, FDIV};
       bool commut = i->op == ::Op::FAdd || i->op == ::Op::FMul;
+      if (i->op == ::Op::FAdd && (dot(a) || dot(b))) {
+        if (dot(a))
+          std::swap(a, b);
+        if (dot(a)) {
+          put(mI(VEXT, v(a), dotQ[a->id], 0));
+          dotQ[a->id] = 0;
+        }
+        copyTo(v(i), a);
+        put(m2(FADDV, v(i), dotQ[b->id]));
+        break;
+      }
       if (commut && realUsers(b) == 1 && b->bb == i->bb && (realUsers(a) > 1 || a->bb != i->bb))
         std::swap(a, b);
       u32 rb = reg(b);
@@ -491,8 +504,9 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore)
-      fatal("internal: no vector unit on this target");
+    // the quads load, store, splat and take inner products only
+    if (isVecTy(i->ty) && i->op != ::Op::VLoad && i->op != ::Op::VSplat)
+      fatal("internal: '%s' of a vector on this target", opName(i->op));
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -661,6 +675,41 @@ struct Sel : ISel {
     }
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::VLoad: {
+      MInst m = mI(VLD, v(i), 0, 0);
+      if (!updateForm(m, i, false))
+        addrMode(i->args[0], m, 1, i->size);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      MInst m = mS(VST, 0, reg(i->args[1]), 0);
+      if (!updateForm(m, i, true))
+        addrMode(i->args[0], m, 0, i->size);
+      put(m);
+      break;
+    }
+    case ::Op::VSplat: put(mI(VSPLAT, v(i), reg(a), 0)); break;
+    // fipr FVm, FVn puts the inner product into lane 3 of FVn: a copy of the
+    // operand that dies here, read by its one FAdd onto a scalar or moved out
+    case ::Op::VDot: {
+      Inst* b = i->args[1];
+      if (realUsers(a) > 1 && realUsers(b) == 1)
+        std::swap(a, b);
+      u32 q = newV(RC_VEC), rb = reg(b);
+      put(mI(VMV, q, reg(a), 0));
+      put(mR(FIPR, q, q, rb));
+      Inst* u = nullptr;
+      for (Inst* x : i->users)
+        if (x->op != ::Op::DbgValue)
+          u = x;
+      if (realUsers(i) == 1 && u->op == ::Op::FAdd && u->bb == i->bb) {
+        dotQ[i->id] = q;
+        break;
+      }
+      put(mI(VEXT, v(i), q, 0));
+      break;
+    }
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
@@ -700,6 +749,8 @@ struct Sel : ISel {
         e.aux |= argBit(l);
     put(e);
     argDone.resize(f.nextId);
+    dotQ.resize(f.nextId);
+    dotQ.fill(0);
     argDone.fill(0);
     for (Inst* i : f.blocks[0]->insts) {
       if (i->op != ::Op::Arg || i->dead)

@@ -92,6 +92,11 @@ runner() {
 		q=${QEMU_SPARC64:-objs/qemu-sparc64/build/qemu-sparc64}
 		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sparc64
 		echo "$q"
+	# fipr needs a qemu that takes it with FPSCR.PR 0 (from 11.1), else the system's
+	elif [ $m = sh4 ]; then
+		q=${QEMU_SH4:-objs/qemu-sh4/build/qemu-sh4}
+		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sh4
+		echo "$q"
 	elif [ $m = parisc ]; then echo qemu-hppa
 	# no host runs PA 2.0 wide mode code: hppa64 as ELF32 in narrow mode
 	# (tests/narrow.sh), else compile only

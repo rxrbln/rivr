@@ -4082,6 +4082,27 @@ without a test toolchain here, the JIT on an SH-4 host):
   SIGFPE. Only subnormal operands of contracted products or `fma` trigger
   it (`-ffp-contract=off` avoids the contracted ones); qemu computes them
   without the trap.
+- Inner products of single quads (`fipr fvm, fvn`, FPSCR.PR 0; SH-4 CPU
+  Core Architecture 6.5.1 and the FIPR page) are the vector unit: 16-byte
+  `f32` lanes with `VC_DOT` only, so the loop vectorizer takes sums of
+  products and of lanes (with a quad of ones) where floats may be
+  reassociated (`-fassociative-math`, from `-O3` on): four `fmov.s @r0+`
+  load a quad, `fipr` leaves the sum in its last single, `fadd` adds it to
+  the scalar accumulator. fipr is approximate (the manual's error bound:
+  the largest product times 2^-MIN(digits) plus the result's 2^-23, at
+  least 2^-149; FPSCR's inexact always set), so it differs from the
+  sequential sum in the last bits like any reassociation; qemu computes it
+  as the sequential IEEE sum, so tests compare exact values (small
+  integers), not bits. Allocatable quads are fv0, fv4 and fv12 (sharing
+  storage with dr0-dr6, dr12 and dr14: `RegInfo::alias`); fv8 holds the
+  FPU's scratch pairs and is the quads' scratch, they spill to 16-byte
+  slots. Not used yet: `fmov.d` pair moves with FPSCR.SZ 1 (a mode of its
+  own), `ftrv`; `fsrra`/`fsca` are SH-4A instructions. qemu 11.0.2 takes
+  `fipr` only with PR 1 (an illegal instruction with PR 0, the manual's
+  mode; 11.1.3 and 11.1.4 check PR 0), so `tests/run.sh` runs SH-4 under
+  `$QEMU_SH4`, default `objs/qemu-sh4/build/qemu-sh4` (qemu 11.1.4's
+  `sh4-linux-user`), else the system's; its fipr and ftrv helpers read the
+  bank from SR instead of FPSCR.FR, harmless while FR stays 0.
 - 64-bit sums carry in T (`FT_CARRY`): `clrt` and `addc`/`subc` for the
   low word, `addc`/`subc` for the high one (as GCC's `adddi3`); between
   them come only constants (`mov`), copies and reloads, which leave T
@@ -5063,7 +5084,8 @@ mode must compile without diagnostics (and link, in the `obj` mode), the
 error and warning tests and the DWARF checks run as usual.
 
 SH-4 runs on qemu's SH7750R (`QEMU_CPU=sh7750r`, not the SH-4A of the
-SH7785); its high image base is 0x60000000 (user space ends at
+SH7785) under `$QEMU_SH4` (default `objs/qemu-sh4/build/qemu-sh4`, a qemu
+from 11.1 on for `fipr`, else the system's qemu-sh4); its high image base is 0x60000000 (user space ends at
 0x7c000000), the obj mode needs a GNU ld and gcc for SuperH in `$SH4_LD`
 and `$SH4_CC` (ld.lld and clang have none).
 
