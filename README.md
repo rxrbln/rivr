@@ -3009,7 +3009,7 @@ MIPS backend:
   lines a stream of doubles gets one per element, which costs issue slots
   (on the R10000 the one load/store unit) that only the machine can show
   to pay; qemu executes it as a `nop`. Executed instructions at `-O3` with
-  `--cpu +pref` against without (qemu, `mips64`): LINPACK +18.3%,
+  `--cpu +pref` against without (qemu, `mips64`): LINPACK +16.6%,
   SciMark +10.5%, SHA-256 +5.0%, the vector test +6.4%.
 - Calls: o32 passes the argument words as a memory image with `a0-a3` for
   the first four (callers always reserve their 16-byte home area), at
