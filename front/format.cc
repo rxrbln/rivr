@@ -856,7 +856,6 @@ int formatMain(int argc, char** argv) {
     return 1;
   }
   setErrorLimit(0);
-  // every file's generics are known to all (as when compiled together)
   Vec<Vec<Token>> toks;
   Vec<u32> errs;
   for (const char* f : files) {
@@ -868,10 +867,12 @@ int formatMain(int argc, char** argv) {
     errs.push(errorCount());
     lexFile(srcFiles.n - 1, toks.add());
     errs.back() = errorCount() - errs.back();
-    markGenerics(toks.back());
   }
   int rc = 0;
   for (u32 i = 0; i < files.n; i++) {
+    // each file alone: its result does not depend on the others given
+    clearGenerics();
+    markGenerics(toks[i]);
     u32 e = errorCount();
     {
       Module m;

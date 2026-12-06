@@ -820,6 +820,10 @@ part_sched() {
 part_format() {
 	OUT=tmp/tests/format
 	$RIVR --format --check $(find lib tests -name "*.rv" | sort) > $OUT/differ 2> $OUT/err
+	# alone as in the set: generics of other files decide no file's layout
+	for f in tests/int64.rv tests/memop.rv tests/genericmod.rv; do
+		$RIVR --format --check $f >> $OUT/differ 2>> $OUT/err
+	done
 	$RIVR --format tests/format.in > $OUT/format.out 2>> $OUT/err && cmp -s $OUT/format.out tests/format.expect ||
 		echo tests/format.in >> $OUT/differ
 	$RIVR --format --check tests/format.expect >> $OUT/differ 2>> $OUT/err
