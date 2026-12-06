@@ -626,6 +626,23 @@ struct Sel : ISel {
       put(mov(v(i), argReg(g.rets[0])));
   }
 
+  // ELFv2: not to a function another module may provide (a call stub
+  // saves r2 for the TOC restore after the call)
+  bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      put(mov(argReg(g.locs[k]), av[k]));
+      c.aux |= argBit(argReg(g.locs[k]));
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;

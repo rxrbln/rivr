@@ -228,11 +228,12 @@ inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
 // The prologue goes into the save point of the blocks in need (after
 // P_ENTRY at the function's line in the entry), an epilogue from
 // epilogue(Vec<MInst>&) before every return it dominates, at the return's
-// line. Each epilogue remembers the body state and the return restores
-// it, so code after an early return unwinds like the body; blocks laid out
-// across the frame's region switch the CFI state (MFunc::frameAt).
+// line, and before every sibling call's jump (tailOp). Each epilogue
+// remembers the body state and the return restores it, so code after an
+// early return unwinds like the body; blocks laid out across the frame's
+// region switch the CFI state (MFunc::frameAt).
 template <class F>
-void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F epilogue) {
+void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>& need, F epilogue) {
   Vec<i32> idom;
   blockDominators(f, idom);
   u32 s = savePoint(f, idom, need), nb = f.blocks.n;
@@ -257,7 +258,7 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F ep
     if (!blockDominates(idom, s, b))
       continue;
     for (u32 k = 0; k < mb.insts.n; k++) {
-      if (mb.insts[k].op != retOp)
+      if ((mb.insts[k].op != retOp && mb.insts[k].op != tailOp) || (mb.insts[k].flags & MF_DBG))
         continue;
       epi.clear();
       epilogue(epi);
@@ -298,4 +299,8 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F ep
   epi.clear();
   epilogue(epi);
   events(epi, f.cfiEntry);
+}
+template <class F>
+void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, const Vec<u8>& need, F epilogue) {
+  insertFrame(f, pro, retOp, retOp, need, epilogue);
 }

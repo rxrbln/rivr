@@ -108,6 +108,7 @@ static const char* names[] = {
     "jr",
     "jal",
     "jalr",
+    "tail",
     "ret",
     "entry",
     "nop",
@@ -237,11 +238,14 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
     if (pic)
       defs.push(T9);
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
         uses.push(k < 8 ? A0 + k : F12 + k - 8);
+    if (m.op == P_TAIL)
+      break;
     for (u32 k = 0; k < 8; k++) {
       defs.push(resInt(k));
       defs.push(F0 + 2 * k);
@@ -479,7 +483,7 @@ void MIPS::finalize(MFunc& f) {
       if (pair)
         cfiPair(pro, s.first, s.second, true);
     }
-    insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
       for (auto& s : saved) {
         epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
         if (!w64 && ri.cls[s.first] == RC_FP)
@@ -934,6 +938,11 @@ struct MipsEmitter : Emitter {
       b32(rtype(T9, 0, RA, 0, 9));
       slotNop(m);
       break;
+    case P_TAIL:
+      reloc(REL_26, RS_FUNC, m.sym);
+      b32(2u << 26);
+      slotNop(m);
+      break;
     case P_RET:
       b32(rtype(RA, 0, 0, 0, 8));
       slotNop(m);
@@ -1064,7 +1073,7 @@ const char* MIPS::regName(u32 r, char* buf) {
 u8 MIPS::symKind(u16 op) {
   if (op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F))
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

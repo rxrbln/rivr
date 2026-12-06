@@ -228,6 +228,7 @@ static const char* names[] = {
     "callr",
     "laf",
     "mtctr",
+    "tail",
 };
 
 static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
@@ -326,11 +327,14 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       if (m.aux >> k & 1)
         defs.push(k < 8 ? R3 + k : F1 + k - 8);
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 21; k++)
       if (m.aux >> k & 1)
         uses.push(k < 8 ? R3 + k : F1 + k - 8);
+    if (m.op == P_TAIL)
+      break;
     // results: r3-r10, f1-f8
     for (u32 k = 0; k < 8; k++)
       defs.push(R3 + k);
@@ -725,7 +729,7 @@ void PPC::finalize(MFunc& f) {
         m.imm += f.slots[m.sym].offset;
       else if (m.flags & MF_INARG)
         m.imm += F;
-      toc |= !(m.flags & MF_DBG) && ((m.flags & MF_DATA) || m.op == P_LA || m.op == P_LAF || m.op == P_LAB || m.op == P_CALL);
+      toc |= !(m.flags & MF_DBG) && ((m.flags & MF_DATA) || m.op == P_LA || m.op == P_LAF || m.op == P_LAB || m.op == P_CALL || m.op == P_TAIL);
       m.flags &= MF_HERE | MF_DBG | MF_DATA;
     }
   if (f.blocks[0].insts[0].op != P_ENTRY)
@@ -745,7 +749,7 @@ void PPC::finalize(MFunc& f) {
   pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
@@ -822,7 +826,7 @@ void PPC::finalize32(MFunc& f) {
   pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
@@ -1327,6 +1331,10 @@ struct PpcEmitter : Emitter {
       if (!w32 && obj && o.ir->funcs[m.sym]->exported)
         b32(0x60000000);
       break;
+    case P_TAIL:
+      reloc(REL_REL24, RS_FUNC, m.sym);
+      b32(18u << 26);
+      break;
     case P_RET: b32(0x4E800020); break;
     // ELFv2 global entry point: r2 = r12 + .TOC. - the function
     case P_ENTRY:
@@ -1431,7 +1439,7 @@ const char* PPC::regName(u32 r, char* buf) {
 u8 PPC::symKind(u16 op) {
   if (op == P_J || op == BC || op == P_LAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

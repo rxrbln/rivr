@@ -326,6 +326,28 @@ Working end to end on all targets:
   The call frame information follows the layout: a block outside the
   frame's region placed after one inside starts in the entry state again.
   One save point for the whole frame; IA-64 places its parts separately.
+- Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
+  calls): a direct call whose result the function returns right after it
+  becomes the epilogue and a jump to the callee (`insertFrame`'s tail
+  operation), where the callee takes its arguments in registers and a
+  stack argument area no larger than the caller's own (o32's home of
+  a0-a3), returns in the same registers, and no stack slot's address
+  escapes (only loads and stores at it). A call that never returns
+  (`throw`) stays a call, its caller in the backtrace; a sibling call
+  leaves its caller out of backtraces, as in C. Backends describe the
+  jump (`tailOk`, `tailCall`): x86-64 `jmp`, AArch64 `b`
+  (`R_AARCH64_JUMP26`), RISC-V `auipc t1` and `jr t1`, PowerPC `b` (64-bit
+  not to an exported function in objects and shared code, whose call
+  stub saves r2), MIPS `j` (not with `--pic`, whose calls go through
+  t9); the other targets opt out for now (i386 passes its arguments on
+  the stack; IA-64's register stack and SPARC's windows need their own
+  forms). Richards' tasks run without a frame
+  (`HandlerTask.run` set one up on the path that does not call, the save
+  point raised above it). Richards' executed instructions (qemu): x86-64
+  -2.6%, MIPS64 -3.1%, RISC-V and AArch64 -4.1%, PowerPC -4.3%, 64-bit
+  PowerPC -4.8%; on the SGI O2 (R12000) 1081-1089 to 998-1001 ms (-8%,
+  g++ 16 `-O2` 905 ms); `.text` of the kernel suites -0.1% (x86-64) to -0.9%
+  (PowerPC), the other targets unchanged.
 - Delay slots (`codegen/delay.cc`, MIPS, SPARC and i860): delayed-branch
   scheduling after register allocation and branch layout (Gross and
   Hennessy, MICRO 1982; McFarling and Hennessy, ISCA 1986; GCC's
