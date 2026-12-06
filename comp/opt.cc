@@ -5204,29 +5204,43 @@ struct Opt {
     Inst* c = t->args[0];
     return c->op == Op::LtS || c->op == Op::LtU ? c : nullptr;
   }
-  // P is entered only where a < b holds (compare c's kind): the branch of
-  // its only predecessor on a < b, or the other way on b <= a (with to: P's
-  // own branch into to)
   // the exit test compares words: a 32-bit compare of i0 and n extended
   // from 32 bits as it compares (the counter runs between them)
   bool wordTest(Inst* c, Inst* i0, Inst* n) {
     bool sign = c->op == Op::LtS;
     return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
   }
+  // P is entered only where a < b holds (compare c's kind): a branch on
+  // a < b, not b <= a (unsigned 0 < b: b != 0), whose edge dominates P,
+  // the edge into the only predecessor's successor on P's dominator path
+  // (with to: P's own branch into to first)
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr) {
     // or constants that hold it
     if (isC(a) && isC(b) && !c->imm) {
       u32 sh = 64 - M.wordBits;
       return c->op == Op::LtS ? a->imm < b->imm : (u64)a->imm << sh < (u64)b->imm << sh;
     }
-    Inst* gt = to ? P->term() : P->preds.n == 1 ? P->preds[0]->term()
-                                                : nullptr;
-    to = to ? to : P;
-    Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
     Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
-    return g && g->imm == c->imm &&
-           ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
-            (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to));
+    bool zero = c->op == Op::LtU && isC(a) && !a->imm;
+    auto holds = [&](Inst* gt, Block* s) {
+      Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
+      if (!g || g->imm != c->imm)
+        return false;
+      bool t = gt->tgt[0] == s;
+      return (t && g->op == c->op && g->args[0] == a && g->args[1] == b) || (!t && g->op == le && g->args[0] == b && g->args[1] == a) ||
+             (zero && g->op == (t ? Op::Ne : Op::Eq) && ((g->args[0] == b && isC(g->args[1]) && !g->args[1]->imm) ||
+                                                         (g->args[1] == b && isC(g->args[0]) && !g->args[0]->imm)));
+    };
+    if (to && holds(P->term(), to))
+      return true;
+    for (i32 x = (i32)P->id; x > 0 && x < (i32)idom.n; x = idom[x]) {
+      Block* B = f->blocks[(u32)x];
+      if (B->preds.n == 1 && holds(B->preds[0]->term(), B))
+        return true;
+      if (idom[x] < 0 || idom[x] == x)
+        break;
+    }
+    return false;
   }
   // a memory access at p (plus constants or an invariant) in a block that
   // runs on every iteration (dominating the latches): p stays in one object
@@ -5550,6 +5564,11 @@ struct Opt {
             bestMask = mask;
             bestScaled = sc;
           }
+        if (getenv("RIVR_DBGIV")) {
+          fprintf(stderr, "F%u H%u iv%u gs=%u cmp=%d exitOk=%d slack=%d best=%lld mask=%x sc=%d\n", f->name, H->id, iv->id, gs.n, !!cmp, exitOk, slack, (long long)bestCost, bestMask, bestScaled);
+          for (Group& g : gs)
+            fprintf(stderr, "  b%u m=%lld sym=%u idx=%u ptr=%u reg=%u shift=%d\n", g.b->id, (long long)g.m, g.sym.n, g.idx, g.ptr, g.reg, g.shift);
+        }
         if (bestCost < 0)
           continue;
         Loc loc = x->loc;
