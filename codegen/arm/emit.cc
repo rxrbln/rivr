@@ -7,7 +7,7 @@
 
 namespace arm {
 
-static const char* names[OP_COUNT] = {
+static const char* names[] = {
     "add",
     "sub",
     "and",
@@ -154,6 +154,7 @@ static const char* names[OP_COUNT] = {
     "cmgt.v",
     "cmpgt.z",
     "red.z",
+    "faddv.z",
     "index.z",
     "ldseg.v",
     "stseg.v",
@@ -185,6 +186,7 @@ static const char* names[OP_COUNT] = {
     "fmov",
     "tail",
 };
+static_assert(countof(names) == OP_COUNT, "a name per operation");
 
 // R-form base opcodes, rd || rm << 16
 static const u32 rOps[] = {
