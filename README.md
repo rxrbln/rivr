@@ -4673,8 +4673,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   store, branch, FP add, multiply, divide, vector ALU, multiply, float,
   multiply by an immediate, a load that extends its narrow value) the
   latency, the cycles its unit stays busy, the cycles it holds the issue
-  stage and the units it can issue to. A documented range takes its upper
-  end. Without `--cpu` every target compiles as before (all test programs
+  stage, the units it can issue to and whether it issues alone in its
+  cycle (`OpCost::alone`: the Pentium's unpairable instructions take both
+  pipes). A documented range takes its upper end. Without `--cpu` every target compiles as before (all test programs
   of all targets byte-identical at `-O2`), except where a target names a
   model for its default schedule (`Target::schedModel`): `sparc` and
   `sparc64` are scheduled for `ultrasparc3`, `alpha` for `ev5`, `rv64` for
@@ -4683,6 +4684,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
   | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (GCC's `X86_TUNE_USE_BT`) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
+  | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (GCC's `X86_TUNE_USE_BT`; 4-14 clocks, not pairable) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: GCC's `PTA_BDVER1`); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
@@ -4719,7 +4721,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `idiv` 48 (64 bits 79) on EX0, loads 4 (SSE 6) on two AGLUs, one store
   per cycle, `addsd`/`mulsd` 6 on P0/P1, `divsd` 27 every 11, vector
   integer 2 on P2/P3, `pmulld` 5 every 2; `cmp`/`test` fuse with a
-  following `jcc` (Agner ch. 21.5); POWER4 dependent integer operations a
+  following `jcc` (Agner ch. 21.5); the Pentium's U and V pipes: ALU
+  operations, loads and stores pair in either, shifts by an immediate
+  only in U, jumps only in V, `imul` 9 and `idiv` 46 issue alone and hold
+  the issue (not pairable), x87 operations issue alone on the FPU (they
+  pair only with `fxch`, which the stackifier adds after scheduling),
+  `fadd` and `fmul` 3 (`fmul` every 2 cycles), `fdiv` 39 with integer work
+  beside it, loads 1 and a result used as an address 1 more (AGI), MMX 1
+  (multiplies 3) in either pipe; not modeled: imperfect pairing (two
+  accesses to one dword or cache bank, read-modify-write pairs), prefixed
+  and `0F` instructions (`movzx`, `setcc`) as not pairable on the P5,
+  shifts by `cl` and rotates by other counts than 1 as not pairable (in
+  the shift class), `fst` 2 cycles; POWER4 dependent integer operations a
   cycle apart (ALU 2), loads 4 (FP 6), `mullw` 5 (`mulld` 7), `divw` 36
   and `divd` 68 in FX2, FP 6 cycles pipelined in two units, `fdiv` 33;
   e5500 ALU 1 in two simple units, multiply 4 (64 bits 4-7, every 2-4)
@@ -4844,7 +4857,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and `-mtune=bonnell` (`-falign-loops=16`, up to 15 bytes: GCC 16.2,
   `gcc/config/i386/x86-tune-costs.h`, `i486_cost` and `atom_cost`;
   `gcc -Q --help=optimizers` agrees; Agner Fog's manual gives no loop
-  alignment for either), not measured (no such hardware here; i386 pads
+  alignment for either), the Pentium (`i586`) 16 and 7 (`pentium_cost`
+  16:8:8, at most 7 bytes), not measured (no such hardware here; i386 pads
   with one-byte `nop`s). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
   5 loses up to 32% (below), so the default stays unaligned.
   Measured on the FX-6100 (`make bench`, `-O2` against `-O2 --cpu
@@ -4899,9 +4913,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   targets multiply 32-bit values with it too) and whose 2d - 1 ALU
   operations take fewer cycles on the ALUs than the multiply occupies
   its units: independent products (the three of `rgb_ycbcr`) overlap,
-  so throughput decides. i486, 7400, POWER6, Cell, R4000 and R10000
-  four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500 and e6500
-  one, POWER8 none (pipelined multipliers). One digit is one instruction,
+  so throughput decides. i486, i586, 7400, POWER6, Cell, R4000 and
+  R10000 four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500
+  and e6500 one, POWER8 none (pipelined multipliers). One digit is one instruction,
   fewer than the two a model with none (or no model) takes, so the budget
   is at least two instructions: `i686`, `e5500`, `e6500`, `armv7`,
   `niagara4` and RISC-V's `generic` and `rva23` grew 0.2-0.7% in text
@@ -5071,6 +5085,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   the overlap saves 1.0%, 0.8%, 2.3%, 0.8% and 5.2% (image's `blur3x3`
   169 → 147, `sobel` 177 → 141 cycles). With the hazard edges scimark
   has 159 `nop`s instead of 233 (152 with the one op).
+  The Pentium (`i586`) against the i486 in one build (later than the
+  table): sha256 1022 → 912 (i486 1467 → 1405), coremark 3752 → 3216
+  (6526 → 6240), linpack 3224 → 2916 (8296 → 7940), scimark 6068 → 5311
+  (14929 → 13941), image 3822 → 3422 (8769 → 8530), richards 350 → 325
+  (467 → 454); SHA-256's block function 218 → 171 (305 → 267) cycles.
+  The `i686` is out-of-order and not scheduled. No Pentium is at hand:
+  the programs run under qemu's `pentium` in the cpu mode.
 - Register choice for in-order models (`Target::spreadRegs`, set by a
   scheduled in-order `--cpu` model): the post-pass scheduler cannot move a
   definition above earlier readers of its register, and the allocator's
@@ -5129,7 +5150,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   under qemu's `cortex-a9`, sparc `ultrasparc3` (V8+) under `qemu-sparc32plus`'s `Sun-UltraSparc-IIIi`, sparc64 `ultrasparc3`
   under qemu's `Sun-UltraSparc-IIIi`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
-  `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
+  `pentium` for i586, `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
   bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
   x86-64 atom and bulldozer natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
@@ -5139,7 +5160,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and its use in a register the multiply does not write, a shift between
   the UltraSPARC III's sign-extending load and its use, in a leaf
   function's registers, a load and a multiply issued together on RISC-V's
-  `generic`).
+  `generic`, two sums paired in the Pentium's U and V pipes).
 - The default schedule of `sparc` and `sparc64` (the owner's decision):
   without `--cpu` they take the `ultrasparc3` model's costs, its in-order
   issue and register choice, but not the extensions it implies (sparc64

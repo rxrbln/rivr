@@ -33,6 +33,36 @@ static const OpCost i486[OC_COUNT] = {
     {},
 };
 
+// Pentium (P5, P54C): Agner Fog's instruction tables (Pentium and Pentium
+// MMX) and microarchitecture manual, chapter 4: U and V pipes, pairable in
+// either (ALU, loads, stores), in U only (shifts by an immediate), in V only
+// (jumps); multiply 9 and divide 46 not pairable, holding the issue; x87
+// operations not paired (but with fxch) on the FPU, fadd and fmul 3, fmul
+// every 2 cycles, fdiv 39 of which integer work overlaps 38, FP work 2;
+// MMX 1, multiplies 3, in either pipe
+enum { P5_U = 1,
+       P5_V = 2,
+       P5_FPU = 4 };
+static const OpCost p5[OC_COUNT] = {
+    {},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_U},
+    {9, 9, 9, P5_U, true},
+    {9, 9, 9, P5_U, true},
+    {46, 46, 46, P5_U, true},
+    {46, 46, 46, P5_U, true},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_FPU, true},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_V},
+    {3, 1, 1, P5_FPU, true},
+    {3, 2, 1, P5_FPU, true},
+    {39, 37, 1, P5_FPU, true},
+    {1, 1, 1, P5_U | P5_V},
+    {3, 1, 1, P5_U | P5_V},
+    {},
+};
+
 // Pentium Pro: Intel Architecture MMX Technology Developer's Guide, table
 // 2-2 (P6-family execution units by port); division and branches from Agner
 // Fog's instruction tables (Pentium Pro, II and III)
@@ -606,7 +636,8 @@ static const OpCost rvooo[OC_COUNT] = {
 // Bulldozer's hot loops at 32 bytes, its fetch block (AMD Software
 // Optimization Guide for Family 15h, 47414 rev. 3.08, sections 1.6.4, 7.1.1);
 // i486 and Atom (Bonnell) by GCC's -falign-loops=16 for them (16.2,
-// x86-tune-costs.h, i486_cost and atom_cost), not measured. The Cell PPE
+// x86-tune-costs.h, i486_cost and atom_cost), the Pentium by its 16:8
+// (pentium_cost: at most 7 bytes), not measured. The Cell PPE
 // dispatches pairs from 8-byte aligned addresses (GCC's cell.md; its
 // rs6000.cc aligns Cell's loops to 8 "for dual issue"); its andi. measured
 // about 13 cycles, not pipelined (slowRecord). The R10000 fetches four
@@ -629,9 +660,10 @@ static const OpCost rvooo[OC_COUNT] = {
 // 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
 // From the 21164 on, loads to $31 and $f31 are prefetches (Alpha
 // Architecture Handbook v4, table A-1): prefetch for ev5.
-// The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
+// The i486, Pentium and Pentium Pro take no bt, bts, btr or btc (GCC's
 // X86_TUNE_USE_BT leaves them out): slowBitOps.
-// i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
+// i586 is the Pentium: no cmov, MMX only by +mmx; i686 is the Pentium Pro:
+// cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID,
 // GCC's PTA_BONNELL); Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog,
 // microarchitecture, 21.9), LZCNT (ABM) without BMI1 and BMI2 (GCC's
@@ -651,6 +683,7 @@ static const OpCost rvooo[OC_COUNT] = {
 // (rs6000-cpus.def: not power4, 970, cell, e5500, e6500)
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"i586", "i386", "", false, 2, 1, false, p5, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
