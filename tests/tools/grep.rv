@@ -14,14 +14,15 @@ struct Grep {
 }
 
 fn num(*Writer w, i64 v) {
-    [20]u8 d;
-    isize n = 0;
-    while n == 0 || v != 0 {
-        d[19 - n] = '0' + (v % 10) as u8;
+    // fewer than 2.5 decimal digits per byte
+    [sizeof(i64) * 5 / 2]u8 d;
+    isize end = sizeof(d) as isize, at = end;
+    while at == end || v != 0 {
+        at -= 1;
+        d[at] = '0' + (v % 10) as u8;
         v /= 10;
-        n += 1;
     }
-    w.bytes(&d[20 - n], n);
+    w.bytes(&d[at], end - at);
 }
 
 fn prefix(*Writer w, *u8 name, bool show) {
