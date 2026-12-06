@@ -22,6 +22,12 @@ typedef int16_t i16;
 typedef int32_t i32;
 typedef int64_t i64;
 
+// the element count of an array, so loops over it name no literal size
+template <class T, size_t N>
+constexpr u32 countof(const T (&)[N]) {
+  return N;
+}
+
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
