@@ -446,6 +446,91 @@ static const OpCost bd[OC_COUNT] = {
     {6, 1, 1, BD_P0 | BD_P1},
 };
 
+// x86-64-v2, the Nehalem class: Agner Fog's instruction tables (Nehalem) and
+// microarchitecture manual, tables 8.1 and 8.3: ALUs on ports 0, 1 and 5
+// (shifts and vector adds on two), multiplier on 1, divider on 0, loads 4
+// on 2, stores on 3 and 4, jumps on 5; fadd 3 on 1, fmul 5 and divsd 22 on
+// 0; pmulld 6 every 2
+enum { NH_P0 = 1,
+       NH_P1 = 2,
+       NH_P5 = 4,
+       NH_P2 = 8,
+       NH_P34 = 16 };
+static const OpCost nhm[OC_COUNT] = {
+    {},
+    {1, 1, 1, NH_P0 | NH_P1 | NH_P5},
+    {1, 1, 1, NH_P0 | NH_P5},
+    {3, 1, 1, NH_P1},
+    {3, 1, 1, NH_P1},
+    {28, 17, 1, NH_P0},
+    {100, 86, 1, NH_P0},
+    {4, 1, 1, NH_P2},
+    {4, 1, 1, NH_P2},
+    {1, 1, 1, NH_P34},
+    {1, 1, 1, NH_P5},
+    {3, 1, 1, NH_P1},
+    {5, 1, 1, NH_P0},
+    {22, 22, 1, NH_P0},
+    {1, 1, 1, NH_P0 | NH_P5},
+    {6, 2, 1, NH_P1},
+    {5, 1, 1, NH_P0 | NH_P1},
+};
+
+// x86-64-v3, the Haswell class: Agner Fog's instruction tables (Haswell)
+// and microarchitecture manual, tables 10.1 and 10.2: ALUs on ports 0, 1,
+// 5 and 6 (shifts on 0 and 6, branches on 6), multiplier on 1, divider on
+// 0, loads 4 on 2 and 3, store data on 4; fadd 3 on 1, fmul and fma 5 on 0
+// and 1, divsd 20 every 14; vector ALU on 0, 1 and 5, pmulld 10 every 2
+enum { HW_P0 = 1,
+       HW_P1 = 2,
+       HW_P5 = 4,
+       HW_P6 = 8,
+       HW_P23 = 48,
+       HW_P4 = 64 };
+static const OpCost hsw[OC_COUNT] = {
+    {},
+    {1, 1, 1, HW_P0 | HW_P1 | HW_P5 | HW_P6},
+    {1, 1, 1, HW_P0 | HW_P6},
+    {3, 1, 1, HW_P1},
+    {3, 1, 1, HW_P1},
+    {29, 11, 1, HW_P0},
+    {103, 81, 1, HW_P0},
+    {4, 1, 1, HW_P23},
+    {4, 1, 1, HW_P23},
+    {1, 1, 1, HW_P4},
+    {1, 1, 1, HW_P6},
+    {3, 1, 1, HW_P1},
+    {5, 1, 1, HW_P0 | HW_P1},
+    {20, 14, 1, HW_P0},
+    {1, 1, 1, HW_P0 | HW_P1 | HW_P5},
+    {10, 2, 1, HW_P0},
+    {5, 1, 1, HW_P0 | HW_P1},
+};
+
+// x86-64-v4, the Skylake-X class: Agner Fog's instruction tables (Skylake-X)
+// and microarchitecture manual, tables 11.1 and 11.2: Haswell's ports;
+// idiv 26 every 6 (64 bits 95 every 90), FP add, multiply and fma 4 on 0
+// and 1, divsd 14 every 4; 512-bit vectors on 0 and 5, pmulld 10 every 2
+static const OpCost skx[OC_COUNT] = {
+    {},
+    {1, 1, 1, HW_P0 | HW_P1 | HW_P5 | HW_P6},
+    {1, 1, 1, HW_P0 | HW_P6},
+    {3, 1, 1, HW_P1},
+    {3, 1, 1, HW_P1},
+    {26, 6, 1, HW_P0},
+    {95, 90, 1, HW_P0},
+    {4, 1, 1, HW_P23},
+    {4, 1, 1, HW_P23},
+    {1, 1, 1, HW_P4},
+    {1, 1, 1, HW_P6},
+    {4, 1, 1, HW_P0 | HW_P1},
+    {4, 1, 1, HW_P0 | HW_P1},
+    {14, 4, 1, HW_P0},
+    {1, 1, 1, HW_P0 | HW_P5},
+    {10, 2, 1, HW_P0},
+    {4, 1, 1, HW_P0 | HW_P5},
+};
+
 // ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
 // NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
 // the integer core by GCC's cortex-a9.md (ARM's): two ALU pipes, the
@@ -673,6 +758,10 @@ static const OpCost rvooo[OC_COUNT] = {
 // K8, family 10h, Bulldozer and Bobcat, no Intel CPU or Zen); the 7400
 // AltiVec; RVA23U64 makes C, B (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and
 // Zvbb mandatory (RVA23 Profiles 1.0).
+// x86-64-v2, v3 and v4 are the System V x86-64 psABI's microarchitecture
+// levels as far as rivr has their extensions: v2 SSE4.1 and SSSE3, v3 AVX2
+// (with FMA), F16C, BMI1, BMI2, LZCNT, v4 AVX-512 (F, BW, DQ) and those;
+// none prefetches (X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL above).
 // POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
@@ -689,6 +778,9 @@ static const CpuModel models[] = {
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"bulldozer", "i386", "cmov,sse2,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"x86-64-v2", "x86-64", "sse4.1", true, 4, 0, true, nhm, 0, 0, 0, false, false, 0},
+    {"x86-64-v3", "x86-64", "avx2,f16c,bmi,bmi2,lzcnt", true, 4, 0, true, hsw, 0, 0, 0, false, false, 0},
+    {"x86-64-v4", "x86-64", "avx512,bmi,bmi2,lzcnt", true, 4, 0, true, skx, 0, 0, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0},

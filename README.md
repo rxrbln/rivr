@@ -4688,6 +4688,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: GCC's `PTA_BDVER1`); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
+  | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the Nehalem class: Agner Fog's instruction tables (Nehalem) and microarchitecture manual tables 8.1, 8.3 |
+  | `x86-64-v3` | x86-64 | avx2 (with avx, FMA), f16c, bmi, bmi2, lzcnt; MOVBE has no rivr extension (OSXSAVE is the operating system's) | out-of-order, 4 | the Haswell class (also Zen 1-3): Agner Fog's instruction tables (Haswell) and microarchitecture manual tables 10.1, 10.2 |
+  | `x86-64-v4` | x86-64 | avx512 (rivr's: F, BW, DQ on 64-byte vectors; CD and VL unused), f16c, bmi, bmi2, lzcnt | out-of-order, 4 | the Skylake-X class (also Zen 4): Agner Fog's instruction tables (Skylake-X) and microarchitecture manual tables 11.1, 11.2 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
@@ -4732,7 +4735,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   accesses to one dword or cache bank, read-modify-write pairs), prefixed
   and `0F` instructions (`movzx`, `setcc`) as not pairable on the P5,
   shifts by `cl` and rotates by other counts than 1 as not pairable (in
-  the shift class), `fst` 2 cycles; POWER4 dependent integer operations a
+  the shift class), `fst` 2 cycles; Nehalem (`x86-64-v2`) ALU 1 on three
+  ports, `imul` 3, `idiv` 28 (64 bits 100), loads 4, `addsd` 3, `mulsd`
+  5, `divsd` 22, `pmulld` 6; Haswell (`x86-64-v3`) ALU 1 on four ports,
+  `imul` 3, `idiv` 29 (64 bits 103), loads 4, `addsd` 3, `mulsd` and FMA
+  5, `divsd` 20, `pmulld` 10; Skylake-X (`x86-64-v4`) `idiv` 26 (64 bits
+  95), FP add, multiply and FMA 4, `divsd` 14; POWER4 dependent integer operations a
   cycle apart (ALU 2), loads 4 (FP 6), `mullw` 5 (`mulld` 7), `divw` 36
   and `divd` 68 in FX2, FP 6 cycles pipelined in two units, `fdiv` 33;
   e5500 ALU 1 in two simple units, multiply 4 (64 bits 4-7, every 2-4)
@@ -4914,8 +4922,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   operations take fewer cycles on the ALUs than the multiply occupies
   its units: independent products (the three of `rgb_ycbcr`) overlap,
   so throughput decides. i486, i586, 7400, POWER6, Cell, R4000 and
-  R10000 four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500
-  and e6500 one, POWER8 none (pipelined multipliers). One digit is one instruction,
+  R10000 four, Atom, Bulldozer, `x86-64-v3`, `x86-64-v4`, 603, POWER4
+  and 970 two, i686, `x86-64-v2`, e5500 and e6500 one, POWER8 none (pipelined multipliers). One digit is one instruction,
   fewer than the two a model with none (or no model) takes, so the budget
   is at least two instructions: `i686`, `e5500`, `e6500`, `armv7`,
   `niagara4` and RISC-V's `generic` and `rva23` grew 0.2-0.7% in text
@@ -5062,6 +5070,30 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   its dispatch group) recovered the byte loop; the sums loop (same
   instructions, 6% more cycles by `perf`) and CoreMark stay about 9%
   slower on Zen 5, which is out-of-order: the schedule is Atom's.
+- The psABI levels on the host (Ryzen 9 9950X3D, Zen 5, which has all
+  three; `make bench`'s suites with gcc 16.1 at `-march=x86-64-vN` for
+  every C row, `-O3` at the same level; one run pinned to one core): each
+  model against the same extensions without a model (`--cpu +sse4.1`,
+  `+avx2+f16c+bmi+bmi2+lzcnt`, `+avx512+bmi+bmi2+lzcnt`). `x86-64-v2`
+  compiles byte-identical to `+sse4.1` (one digit for constant products,
+  the budget of no model); `x86-64-v3` and `-v4` differ in constant
+  products (two digits: `77 * r` as three `lea`) and v3 in scalar
+  accumulators left unfused (FMA 5 against add 3), all within the run's
+  noise (up to 5% on identical code: UTF-8, Adler-32, CoreMark,
+  Richards). Against baseline x86-64 (SSE2) and gcc `-O3` at the level:
+  v2 Adler-32 sums 6204 → 9544 MB/s (gcc 8597), rgba-y 1893 → 3099
+  Mpixel/s (gcc 5869), planar-y 7600 (gcc 11220), blend 2221 → 4665
+  (gcc 4703), LINPACK 100 14509 MFLOPS (gcc 13929), SciMark 6552 (gcc
+  6639), CoreMark 53523 iter/s (gcc 56881), SHA-256 452 → 458 MB/s (gcc
+  `-O2` 437); v3 UTF-8 ascii 71252 → 130744 MB/s (gcc 82147), sums 5884
+  → 17730 (gcc 11005), rgba-y 1799 → 6117 (gcc 8466), planar-y 6971 →
+  14099 (gcc 19555), sobel 687 (gcc 8555), LINPACK 100 13983 → 18288
+  (gcc 17683), SciMark 6406 → 7969 (gcc 7694), nn16 matvec 908 → 3308
+  (gcc 4682), SHA-256 452 → 489 (gcc `-O2` 443); v4 ascii 167778 (gcc
+  171434), sums 52010 (gcc 31347), rgba-y 21823 (gcc 15693), planar-y
+  31039 (gcc 25110), ycbcr 852 (gcc 6024), sobel 12201 (gcc 13558),
+  LINPACK 500-u 24799 (gcc 25638), SciMark 8141 (gcc 7902), CoreMark
+  52974 (gcc 56401), SHA-256 492 (gcc `-O2` 446).
 - The models' own estimates (`--sched-stats`: each function's blocks
   summed, once each, before and after) of the test programs at `-O2`:
 
@@ -5152,7 +5184,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium` for i586, `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
   bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
-  x86-64 atom and bulldozer natively), and
+  x86-64 atom, bulldozer, x86-64-v2, v3 and v4 natively), and
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on
   the 603 and Atom, independent work between the R4000's `mult` and
