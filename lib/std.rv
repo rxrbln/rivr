@@ -22,7 +22,7 @@ pub fn print(*u8 s) {
 pub fn putc(u8 c) {
     [1]u8 b;
     b[0] = c;
-    write(1, &b[0], 1);
+    write(1, &b[0], sizeof(b));
 }
 
 // --- formatted output ---
@@ -167,7 +167,8 @@ pub struct Sink {
 
     // v by conversion c: d i (Flag.Signed: v two's complement) u x X o c p
     fn int_(u64 v, u8 c, Flag fl, isize w, isize p) {
-        [24]u8 t;
+        // an octal digit per 3 bits: fewer than 3 per byte
+        [sizeof(u64) * 3]u8 t;
         [2]u8 pre;
         if c == 'c' {
             isize r = lead(&pre[0], 0, 1, fl, w, false);
@@ -193,13 +194,13 @@ pub struct Sink {
         }
 
         *u8 dig = if (c == 'X') "0123456789ABCDEF" else "0123456789abcdef";
-        isize i = 24;
+        isize i = sizeof(t);
         while v != 0 {
             i -= 1;
             t[i] = dig[(v % base) as isize];
             v /= base;
         }
-        isize nd = 24 - i;
+        isize nd = sizeof(t) - i;
         isize z = 0;
         if p < 0 {
             if (nd == 0)
@@ -662,7 +663,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
 // full, in order with put, putc and print; the sink first: nearer sp on x86-64
 pub inline fn fprintf<>(i64 fd, *u8 f, ...args) {
     Sink s = { .cap = OUTCAP, .fd = fd };
-    [OUTCAP / 8]u64 out;
+    [OUTCAP / sizeof(u64)]u64 out;
     s.buf = &out[0] as *u8;
     format(&s, true, f, ...args);
     if (s.n > 0)

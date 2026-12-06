@@ -641,6 +641,10 @@ fn bool plain_bytes(Str p, ReMode m, *Buf<u8> out) {
 
 // a compiled pattern, run by the Pike VM (R. Cox, "Regular Expression Matching: the Virtual
 // Machine Approach", 2009) on Thompson's NFA (K. Thompson, CACM 11(6), 1968): O(text * program)
+// an entry of add's stack: an instruction, or a slot (>= 0) and the value
+// it gets back, in isizes
+const isize FRAME = 3;
+
 pub struct Regex {
     private Buf<Inst> prog;
     private Buf<Set> sets;
@@ -691,7 +695,7 @@ pub struct Regex {
         // instruction) and two sets of slots in one block
         isize n = prog.n;
         nslots = 2 * (ngroups + 1);
-        isize size = 2 * n + 2 * n * nslots + n + 3 * (2 * n + 1) + 2 * nslots;
+        isize size = 2 * n + 2 * n * nslots + n + FRAME * (2 * n + 1) + 2 * nslots;
         mem = alloc((size * sizeof(isize)) as i64) as *isize;
         if (mem == null)
             throw "std.regex: out of memory";
@@ -701,7 +705,7 @@ pub struct Regex {
         next.caps = &cur.caps[n * nslots];
         mark = &next.caps[n * nslots];
         stack = &mark[n];
-        scratch = &stack[3 * (2 * n + 1)];
+        scratch = &stack[FRAME * (2 * n + 1)];
         best = &scratch[nslots];
     }
 
@@ -727,9 +731,9 @@ pub struct Regex {
     private fn add(*List l, isize pc0, isize pos, *isize caps) {
         stack[0] = pc0;
         stack[1] = -1;
-        isize sp = 3;
+        isize sp = FRAME;
         while sp > 0 {
-            sp -= 3;
+            sp -= FRAME;
             isize pc = stack[sp];
             isize slot = stack[sp + 1];
             if slot >= 0 {
@@ -744,27 +748,27 @@ pub struct Regex {
             case Op.Jmp:
                 stack[sp] = in.x;
                 stack[sp + 1] = -1;
-                sp += 3;
+                sp += FRAME;
             case Op.Split:
                 stack[sp] = in.y;
                 stack[sp + 1] = -1;
-                stack[sp + 3] = in.x;
-                stack[sp + 4] = -1;
-                sp += 6;
+                stack[sp + FRAME] = in.x;
+                stack[sp + FRAME + 1] = -1;
+                sp += 2 * FRAME;
             case Op.Save:
                 // restore the slot once the rest has been added
                 stack[sp + 1] = in.x;
                 stack[sp + 2] = caps[in.x];
                 caps[in.x] = pos;
-                stack[sp + 3] = pc + 1;
-                stack[sp + 4] = -1;
-                sp += 6;
+                stack[sp + FRAME] = pc + 1;
+                stack[sp + FRAME + 1] = -1;
+                sp += 2 * FRAME;
             case Op.Bol, Op.Eol:
                 if ((in.op == Op.Bol && pos != 0) || (in.op == Op.Eol && pos != text.n))
                     continue;
                 stack[sp] = pc + 1;
                 stack[sp + 1] = -1;
-                sp += 3;
+                sp += FRAME;
             default:
                 l.pc[l.n] = pc;
                 mem_move((&l.caps[l.n * nslots]) as *u8, caps as *u8, nslots * sizeof(isize));
