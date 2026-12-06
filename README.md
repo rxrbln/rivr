@@ -404,7 +404,13 @@ Working end to end on all targets:
   `add`/`add,c`, `clrt; addc`/`addc` (`subs`/`sbc`, `sub`/`sbb`,
   `subfc`/`subfe`, `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b`,
   `clrt; subc`/`subc` for subtractions) instead of a compare, a set and
-  an add. Division and 64-bit int/float
+  an add. A difference with a constant, `x - k` that simplification turned
+  into `x + -k`, is a subtraction again there (the add's carry is no
+  borrow): `tests/int64.rv` 6 instructions smaller on ARM, PowerPC and
+  SPARC, 4 on PA-RISC, 20 bytes on m68k; Richards 3 and 2 instructions,
+  12 bytes on m68k, 63 on i386. A carry compare with other users than the high word
+  stays a compare: forming the carry beside it (a 64-bit compare of the
+  sum) cost i386 62 bytes and gained SPARC 8. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the
