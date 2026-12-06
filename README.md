@@ -234,13 +234,28 @@ Working end to end on all targets:
   over all targets -148 bytes (i386 +128, sparc64 -128, hppa -120). Beside calls a single instruction stays (a callee-saved
   register costs more than it saves); chains move there too, counted in
   emitted instructions (`Target::rematCost`: 32-bit ARM's address pseudo
-  is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`), and such chains
+  is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`, MIPS's `lui`,
+  `daddiu` and two `dsll`/`daddiu` pairs on n64, `lui`/`addiu` on o32,
+  `lui`/`addiu`/`addu` pic), and such chains
   also move out of blocks not run each iteration (speculated as LLVM's
   MachineLICM does for rematerializable code): Richards' scheduler loop
   on `arm` keeps `tcb` and `taskid` in r5 and r6 instead of building
   their addresses 3 times in its body (69 to 60 static instructions). Equal moved
   chains merge (value numbering: same operations of the same operands'
-  representatives), and a moved single-instruction constant stays
+  representatives), so a one-instruction chain equal to one already held
+  adds no register to the pressure count (Dhrystone's inlined main loop
+  builds the same global addresses up to twelve times: they filled the
+  count, and other addresses stayed in the loop). MIPS n64 with its
+  6-instruction addresses counted as one moved none of them out of
+  conditional blocks nor merged them across blocks: Richards' `qpkt`
+  loaded and stored `qpktcount` through two chains, its scheduler loop
+  rebuilt `tcb` and `taskid` (36% of its executed instructions were
+  address chains). Executed instructions (qemu) MIPS64 Richards -19.2%,
+  SciMark -10.9%, Dhrystone -44.5%, LINPACK -1.5%, o32 Richards -10.1%,
+  Dhrystone -29.2%; the held-duplicate count alone: PowerPC Dhrystone
+  -24.7%, 32-bit ARM Dhrystone -6.8%, SciMark -5.1%, x86-64 Dhrystone
+  -4.6%, RISC-V -2.5%. Kernel text MIPS64 -1024 bytes, o32 -1284, hppa
+  +16, arm -20. A moved single-instruction constant stays
   rematerializable: spilled, it is built again at its uses, as before.
   The pass is about 360 lines; the natural loops (`naturalLoops`) and
   predecessors (`blockPreds`) are shared with the emitter's loop
@@ -764,8 +779,23 @@ Working end to end on all targets:
   operand.
 - Operator strength reduction (`-O1`, after the loop passes; Allen,
   Cocke and Kennedy 1981, on SSA after Cooper, Simpson and Vick 2001): a
-  product of an induction variable stepped by one and a loop invariant
-  becomes an induction variable of its own, stepped by the invariant.
+  product of a loop invariant v and an induction variable p (stepped by a
+  constant or an invariant s) or p + c (c a constant) becomes q + c * v of
+  one induction variable q per (p, v), q stepped by s * v (as SCEV's
+  `{c, +, s} * v`), c * v and s * v computed before the loop. The copies
+  of a runtime-unrolled loop (p stepped by 4, the copies at p + 1 to p +
+  3) share one q: CoreMark's `matrix_mul_matrix` (`B[k * N + j]`) kept
+  a 64-bit multiply per element in the unrolled loop (19.7 cycles per
+  element on the R12000 against gcc's 10.5), which the address induction
+  variables now turn into pointers. CoreMark's executed instructions
+  (qemu): MIPS64 -2.5%, RISC-V -1.8%, i386 -1.5%, 64-bit PowerPC -1.3%,
+  PowerPC -1.2%, x86-64 +0.1% and AArch64 +0.1% (four pointers and their
+  starts where `imul` or `madd` took one instruction; no multiply in the
+  address chains); image -0.1 to -0.5%. On the SGI O2 (R12000, `-O2
+  --no-feature vec`) CoreMark 1525-1538 to 1637-1646 iterations/s
+  (+7%), gcc 16 `-O2` (`-march=vr5000`) 1548. `.text` of the kernel suites
+  -0.01% (SPARC64) to -0.5% (i386, hppa; hppa64 -1.3%), IA-64 +0.04%,
+  SPARC +0.02%.
 - Reassociation by rank (`-O1`, after strength reduction; Briggs and
   Cooper, "Effective partial redundancy elimination", PLDI 1994; LLVM's
   Reassociate): a tree of one associative and commutative integer
@@ -2471,8 +2501,10 @@ Working end to end on all targets:
   extend by type, which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 data
   relative to its TOC pointer r2, which it sets from the function address
-  in r12 as ELFv2 has it, sparc64 `rd %pc`; ppc32 and sparc
-  use absolute addresses, which wrap in 32 bits, unless `--pic`; Alpha
+  in r12 as ELFv2 has it; ppc32 and sparc
+  use absolute addresses, which wrap in 32 bits, unless `--pic`, sparc64
+  absolute ones in the form of the load address (GCC's code models,
+  see SPARC), PC-relative with `--pic`; Alpha
   addresses data from a gp it computes from the PC; i386, m68k, SH-4,
   PA-RISC 1.1, i860, IA-64 and MIPS (see below) absolute ones unless
   `--pic`). The code runs at any address, which `--image-base` tests for
@@ -3267,11 +3299,26 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   -5.3%/-14.0%, Adler-32 -3.9%/-8.5%, vector -3.4%/-6.1%, SciMark
   -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
-  32 bits; V9 PC-relative within 2 GB: `rd %pc`, `sethi`/`or` of the
-  offset (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are
-  `call` (`R_SPARC_WDISP30`), jump tables V8 absolute (function plus
-  offset), V9 `rd %pc` plus their offset; V8 with `--pic` (`-shared`)
-  from the PC by `call .+8` (see Shared objects). Loads and stores take
+  32 bits; V9 absolute in the form of GCC's `-mcmodel` for the load
+  address (`gcc/config/sparc/sparc.cc`, `sparc_emit_set_symbolic_const64`;
+  `Target::loadAddr`: the image base, objects at the system linker's
+  default, the JIT anywhere): medlow below 4 GB `sethi %hi`/`or %lo`,
+  medmid below 2^44 `sethi %h44`/`or %m44`/`sllx 12`/`or %l44`
+  (`R_SPARC_H44`/`M44`/`L44`, the high base test mode), medany anywhere
+  `sethi %hh`/`sethi %lm`/`or %hm`/`sllx 32`/`or`/`or %lo` with a
+  temporary (`R_SPARC_HH22`/`LM22`/`HM10`/`LO10`, the JIT). `rd %pc`
+  flushes the UltraSPARC's pipeline (GCC's `sparc.md`: "extremely
+  expensive and incurs a complete instruction pipeline flush"; about 10
+  cycles measured on the IIIi), so only V9 `--pic` takes it: PC-relative
+  within 2 GB, `rd %pc`, `sethi`/`or` of the offset
+  (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are `call`
+  (`R_SPARC_WDISP30`), jump tables absolute (function plus offset), with
+  `--pic` V9 `rd %pc` plus their offset, V8 from the PC by `call .+8`
+  (`-shared`, see Shared objects). Executed instructions under qemu on
+  sparc64 without `rd %pc` (each one 5 instructions with a temporary
+  before): Dhrystone -33.6%, Richards -19.7%, SciMark -5.3%, UTF-8 -3.8%,
+  LINPACK -1.9%, SHA-256 -1.2% (its K address leaves the loop); kernel
+  text -13.7%. Loads and stores take
   `[reg + simm13]` or `[reg + reg]`.
 - Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
@@ -4629,7 +4676,7 @@ The run tests repeat in more modes:
   Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
-- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
+- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, sparc64, m68k,
   sh4, hppa, i860, ia64, MIPS), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
@@ -6229,7 +6276,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | arm | `movw`/`movt` of S - PC, `add r, pc, r` | `R_ARM_RELATIVE`, `R_ARM_ABS32` (REL) |
   | alpha | gp from the PC (`br`, `ldah`/`lda` of `gp - .`), `ldah`/`lda` of S - gp | `R_ALPHA_RELATIVE`, `R_ALPHA_REFQUAD`; 8-byte `.hash` entries |
   | sparc (pic) | `call .+8` (PC into `%o7`), `sethi`/`or` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_32` |
-  | sparc64 | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
+  | sparc64 (pic) | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
   | m68k (pic) | `(bd,PC)`, `(bd,PC,Xn)` operands, `lea (bd,PC),An` | `R_68K_RELATIVE`, `R_68K_32` |
   | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
   | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
@@ -6355,7 +6402,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`, the i860 port's in
   `$I860_CROSS`), which reads its dynamic symbols, hash table and dynamic
   section. `--pic` executables of the targets where it differs (i386,
-  ppc, sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
+  ppc, sparc, sparc64, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
   like the plain programs, which checks the PIC sequences themselves.
 - Untested: the libraries of ppc, ppc64, ppc64be, Alpha, sparc, sparc64,
   m68k, SH-4, PA-RISC, hppa64, i860, IA-64 and MIPS were never loaded by

@@ -143,12 +143,12 @@ struct Sel : ISel {
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
-  // address of data or a function: V9 PC-relative with a temporary
+  // address of data or a function, some forms with a temporary
   void la(u32 d, u32 sym, bool func = false) {
     MInst m = mP(func ? P_LAF : P_LA);
-    m.nd = v9 ? 2 : 1;
+    m.nd = T.laTemp() ? 2 : 1;
     m.r[0] = d;
-    if (v9)
+    if (T.laTemp())
       m.r[1] = newV();
     m.sym = sym;
     put(m);
@@ -661,9 +661,9 @@ struct Sel : ISel {
   void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     MInst l = mP(P_LAB);
-    l.nd = v9 ? 2 : 1;
+    l.nd = T.laTemp() ? 2 : 1;
     l.r[0] = t;
-    if (v9)
+    if (T.laTemp())
       l.r[1] = newV();
     l.sym = table(i->bb);
     put(l);

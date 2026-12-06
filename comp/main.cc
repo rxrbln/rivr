@@ -249,6 +249,7 @@ int main(int argc, char** argv) {
     base = T->baseAddr;
   if (base % T->pageSize)
     fatal("image base must be aligned to the page size %llu", (unsigned long long)T->pageSize);
+  T->loadAddr = jit ? ~0ull : base;
 
   // destroyed only with --free-at-exit: the exit frees them faster than
   // their destructors (as clang's -disable-free)
