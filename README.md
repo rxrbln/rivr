@@ -5276,7 +5276,13 @@ The run tests repeat in more modes:
   `-O0`), list scheduled for the in-order ones, under a qemu CPU with the
   extensions the model implies; `-g` must not change the code here either.
 - `jit`: in-process with `--jit`, on the host target. This mode also
-  includes the gdb check of JIT code. For the other targets it runs under
+  includes the gdb check of JIT code, with gdb's JIT events logged (`set
+  debug jit on`). It failed now and then, rarely, while several runners
+  shared the machine, with the program ending before the breakpoint; it
+  could not be reproduced (a parallel run of four full runners, gdb under
+  load and in varied environments, valgrind on the JIT compile): the gdb
+  checks report their output's last lines on failure, and run under
+  `RIVR_TIMEOUT`. For the other targets it runs under
   qemu with `objs/cross/T/rivr --jit` when `make cross` has built rivr
   for them (T2's cross toolchains by default, `CROSS_T` and
   `CROSS_TARGETS` choose others).
