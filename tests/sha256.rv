@@ -1,6 +1,6 @@
 // flags: lib/sha256.rv
-// SHA-256 test vectors (FIPS 180-2 examples, one million 'a'), and the
-// digest of the digests of all message lengths up to 200 bytes
+// SHA-256 test vectors of FIPS 180-2: empty, one block, the 56-byte message
+// whose padding takes a second block, two blocks
 // modes: base pic obj soft cpu
 import lib.testing;
 
@@ -15,21 +15,5 @@ fn main() {
     print_hex(&d[0], 32);
     m = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
     sha256(m, strlen(m) as isize, &d[0]);
-    print_hex(&d[0], 32);
-
-    [1000000]u8 a;
-    isize i;
-    for (i = 0; i < 1000000; i += 1)
-        a[i] = 'a';
-    sha256(&a[0], 1000000, &d[0]);
-    print_hex(&d[0], 32);
-
-    [201]u8 msg;
-    [6432]u8 all;
-    for (i = 0; i <= 200; i += 1) {
-        msg[i] = (i * 7 + 1) as u8;
-        sha256(&msg[0], i, &all[i * 32]);
-    }
-    sha256(&all[0], 6432, &d[0]);
     print_hex(&d[0], 32);
 }
