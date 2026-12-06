@@ -25,6 +25,9 @@ static const char* names[] = {
     "ldo",
     "ldi",
     "subi",
+    "addi",
+    "addc",
+    "subb",
     "shli",
     "shrli",
     "shrai",
@@ -41,6 +44,12 @@ static const char* names[] = {
     "bswap16",
     "bswap32",
     "bswap64",
+    "hadd",
+    "hsub",
+    "hshl",
+    "hshr",
+    "permh",
+    "hsplat",
     "setc",
     "setci",
     "sel",
@@ -66,6 +75,8 @@ static const char* names[] = {
     "fabs",
     "fsqrt",
     "fneg",
+    "fmpyfadd",
+    "fmpynfadd",
     "fcnv",
     "xmpyu",
     "divs",
@@ -127,6 +138,7 @@ enum Ext6 : u32 { X_ANDCM = 0x00,
                   X_XOR = 0x0a,
                   X_SUB = 0x10,
                   X_DS = 0x11,
+                  X_SUBB = 0x14,
                   X_ADD = 0x18,
                   X_SH1ADD = 0x19,
                   X_ADDC = 0x1c,
@@ -214,10 +226,16 @@ static u32 mfia(u32 t) { return 0x000014a0u | t; }
 static u32 bl22(i64 disp, bool n) { return 0xe800a000u | w22(disp) | (u32)n << 1; }  // b,l to rp
 static u32 bve(u32 b, bool n) { return 0xe800d000u | b << 21 | (u32)n << 1; }
 static u32 bvel(u32 b) { return 0xe800f000u | b << 21; }  // bve,l (b),rp
-// halfword permute 3210 and shifts: the byte reversal of doublewords
-static u32 permh3210(u32 r, u32 t) { return 0xf8000000u | r << 21 | r << 16 | 3u << 13 | 2u << 10 | 1u << 8 | t; }
+// halfword lanes (PA-RISC 2.0 Architecture 7-57 to 7-64, 7-107): modular
+// hadd and hsub (sat 3), permh of the digits c0 << 6 | c1 << 4 | c2 << 2 |
+// c3, shifts (hshr: se 3 signed, 2 unsigned)
+static u32 hadd(u32 r1, u32 r2, u32 t) { return 0x080003c0u | r2 << 21 | r1 << 16 | t; }
+static u32 hsub(u32 r1, u32 r2, u32 t) { return 0x080001c0u | r2 << 21 | r1 << 16 | t; }
+static u32 permh(u32 r, u32 c, u32 t) {
+  return 0xf8000000u | r << 21 | r << 16 | (c >> 6 & 3) << 13 | (c >> 4 & 3) << 10 | (c >> 2 & 3) << 8 | (c & 3) << 6 | t;
+}
 static u32 hshl(u32 r, u32 sa, u32 t) { return 0xf8000000u | r << 16 | 0x22u << 10 | sa << 6 | t; }
-static u32 hshru(u32 r, u32 sa, u32 t) { return 0xf8000000u | r << 21 | 0x32u << 10 | sa << 6 | t; }
+static u32 hshr(bool se, u32 r, u32 sa, u32 t) { return 0xf8000000u | r << 21 | (0x32u | (u32)se) << 10 | sa << 6 | t; }
 static u32 fr(u32 r) { return (r - F0) & 31; }
 // long displacement doubleword loads and stores (multiples of 8), float
 // ones (bit 1), and float words (multiples of 4, the right half in bit 1)
@@ -235,6 +253,12 @@ static u32 fop3r(u32 sub, u32 a, u32 b, u32 t) { return 0x38000600u | fr(a) << 2
 static u32 fop0r(u32 sub, u32 a, u32 t) { return 0x38000000u | fr(a) << 21 | sub << 13 | 3u << 6 | fr(t); }
 static u32 fcnvr(u32 sub, u32 sf, u32 df, u32 a, u32 t) {
   return 0x38000200u | fr(a) << 21 | sub << 15 | df << 13 | sf << 11 | (sf ? 0 : 1u) << 7 | (df ? 0 : 1u) << 6 | fr(t);
+}
+// PA 2.0 fused multiply-add (op 0x2e): the addend's register number in
+// bits 15-13 and 10-9, the halves of singles (r: the right ones) in 7, 12, 8, 6
+static u32 fmpyfadd(u32 dbl, bool neg, bool r, u32 a, u32 b, u32 c, u32 t) {
+  u32 h = r ? 1u << 12 | 1u << 8 | 1u << 7 | 1u << 6 : 0;
+  return 0xb8000000u | fr(a) << 21 | fr(b) << 16 | (fr(c) >> 2) << 13 | dbl << 11 | (fr(c) & 3) << 9 | h | (u32)neg << 5 | fr(t);
 }
 // fcpy,sgl between halves (r: the right one)
 static u32 fcpyh(u32 a, bool ra, u32 t, bool rt) { return 0x38004000u | fr(a) << 21 | (u32)ra << 7 | (u32)rt << 6 | fr(t); }
@@ -283,10 +307,13 @@ HPPA::HPPA(bool wide) : w64(wide) {
   addr.post = 0xff;
   addr.updLo = -16;
   addr.updHi = 15;
-  if (w64)
+  // 32-bit word pairs carry in the PSW's C/B bits (add,c and sub,b)
+  if (w64) {
     features |= FT_ROT64 | FT_CMP32;
-  else
-    features |= FT_CLOOP;
+    enableExt("all");
+  } else {
+    features |= FT_CLOOP | FT_CARRY;
+  }
   elfAbs32 = 1;               // R_PARISC_DIR32
   elfAbsWord = w64 ? 80 : 1;  // R_PARISC_DIR64
   // hppa64 function values are descriptors (two reserved doublewords,
@@ -348,6 +375,34 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // hppa64: dp is the gp that calls through the linker's stubs read
   ri.scratchFree[RC_INT] = w64 ? 1 : 3;
   ri.scratchFree[RC_FP] = 3;
+}
+
+// PA-RISC 2.0 Architecture (Kane, 1996): fmpyfadd and MAX-2 are in the base
+// architecture (all of hppa64), on 32-bit for a PA 2.0 CPU (PA-8000 and
+// later) running narrow mode code, whose programs are EFA_PARISC_2_0 then;
+// MAX-1 also on the PA-7100LC and PA-7300LC
+bool HPPA::enableExt(std::string_view name) {
+  bool all = name == "all";
+  u32 e = (all || name == "fma" ? EXT_PA20 | EXT_FMA : 0u) | (all || name == "max2" ? EXT_PA20 | EXT_MAX2 | EXT_MAX1 : 0u) |
+          (all || name == "max1" ? (u32)EXT_MAX1 : 0u);
+  if (!e)
+    return false;
+  ext |= e;
+  if (ext & EXT_FMA)
+    features |= FT_FMA;
+  // halfword lanes of the integer registers: two in words (also on PA 2.0
+  // CPUs, whose 32-bit kernels keep only the right halves), four in
+  // hppa64's doublewords; aligned accesses; MAX-2 adds the shifts
+  if (ext & EXT_MAX1) {
+    features |= FT_VEC;
+    vec = VecUnit();
+    vec.bytes = vec.align = w64 ? 8 : 4;
+    vec.regs = 12;
+    vec.caps[1] = VC_ADD | VC_LOGIC | (ext & EXT_MAX2 ? VC_SHL | VC_SHRL | VC_SHRA : 0u);
+  }
+  if (!w64 && (ext & EXT_PA20))
+    elfFlags = 0x0214;
+  return true;
 }
 
 void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -538,6 +593,9 @@ static bool oneWord(const MInst& m, bool w64) {
   case SH2ADD:
   case SH3ADD:
   case SUBI:
+  case ADDI:
+  case ADDC:
+  case SUBB:
   case SHLI:
   case SHRLI:
   case SHRAI:
@@ -552,7 +610,14 @@ static bool oneWord(const MInst& m, bool w64) {
   case FABS:
   case FSQRT:
   case FNEG:
+  case FMPYFADD:
+  case FMPYNFADD:
   case XMPYU:
+  case HADD:
+  case HSUB:
+  case HSHL:
+  case HSHR:
+  case PERMH:
   case P_MV:
   case P_FMV:
     return true;
@@ -574,6 +639,7 @@ static bool oneWord(const MInst& m, bool w64) {
   case FSTW: return m.index || m.aux || fits5(m.imm) || (w64 && fits14(m.imm) && !(m.imm & 3));
   case DEPI0:
   case DEPI1: return m.r[0] == m.r[1];
+  case HSPLAT: return w64 || m.r[0] == m.r[1];
   default: return false;
   }
 }
@@ -864,6 +930,9 @@ struct HppaEmitter : Emitter {
       break;
     case LI: li(d, m.imm); break;
     case SUBI: b32(subi(m.imm, a, d)); break;
+    case ADDI: b32(0xb4000000u | a << 21 | d << 16 | im11(m.imm)); break;
+    case ADDC: b32(arith(X_ADDC, a, b, d)); break;
+    case SUBB: b32(arith(X_SUBB, a, b, d)); break;
     case SHLI:
       if (w64)
         b32(depd(false, a, d, 63 - (u32)m.imm, 64 - (u32)m.imm));
@@ -947,10 +1016,26 @@ struct HppaEmitter : Emitter {
       break;
     // halfwords reversed, then the bytes of each (GCC's bswapdi2)
     case BSWAP64:
-      b32(permh3210(a, R1));
+      b32(permh(a, 0xe4, R1));
       b32(hshl(R1, 8, d));
-      b32(hshru(R1, 8, R1));
+      b32(hshr(false, R1, 8, R1));
       b32(arith(X_OR, d, R1, d));
+      break;
+    case HADD: b32(hadd(a, b, d)); break;
+    case HSUB: b32(hsub(a, b, d)); break;
+    case HSHL: b32(hshl(a, (u32)m.imm & 15, d)); break;
+    case HSHR: b32(hshr(m.imm & 16, a, (u32)m.imm & 15, d)); break;
+    case PERMH: b32(permh(a, (u32)m.imm, d)); break;
+    // hppa64: permh,3333; 32-bit (MAX-1 has no permh): the right halfword
+    // deposited into the left one
+    case HSPLAT:
+      if (w64) {
+        b32(permh(a, 0xff, d));
+        break;
+      }
+      if (d != a)
+        b32(copy(a, d));
+      b32(dep(true, a, d, 15, 16));
       break;
     // d = 0, the next instruction (d = 1) nullified unless the condition holds
     case SETC:
@@ -1074,6 +1159,8 @@ struct HppaEmitter : Emitter {
     case FDIV:
       b32(sgl ? fop3r(m.op - FADD, a, b, d) : fop3(m.op - FADD, (u32)m.imm, a, b, d));
       break;
+    case FMPYFADD:
+    case FMPYNFADD: b32(fmpyfadd((u32)m.imm, m.op == FMPYNFADD, sgl, a, b, m.r[3], d)); break;
     case FABS: b32(sgl ? fop0r(3, a, d) : fop0(3, (u32)m.imm, a, d)); break;
     case FSQRT: b32(sgl ? fop0r(4, a, d) : fop0(4, (u32)m.imm, a, d)); break;
     case FNEG: b32(sgl ? fop0r(6, a, d) : fop0(6, (u32)m.imm, a, d)); break;

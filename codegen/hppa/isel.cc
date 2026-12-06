@@ -10,13 +10,31 @@ static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits11(i64 v) { return v >= -1024 && v <= 1023; }
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 
+// halfword lanes (MAX-1, MAX-2) and the logic of the integer registers
+static const VecForm vecForms[] = {
+    {::Op::Add, VL_16, VS_BIN, HADD},
+    {::Op::Sub, VL_16, VS_BIN, HSUB},
+    {::Op::Neg, VL_16, VS_NEG, HSUB},
+    {::Op::And, VL_INT, VS_BIN, AND},
+    {::Op::Or, VL_INT, VS_BIN, OR},
+    {::Op::Xor, VL_INT, VS_BIN, XOR},
+    {::Op::Not, VL_INT, VS_IMM, SUBI, -1},
+    {::Op::Shl, VL_16, VS_SHIFT, HSHL},
+    {::Op::ShrL, VL_16, VS_SHIFT, HSHR},
+    {::Op::ShrA, VL_16, VS_SHIFT, HSHR, 16},
+};
+
 // result k of a class: r28, r29, then the argument registers downwards
 static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide) : ISel(m, fn, out), w64(wide), W(wide ? 64 : 32) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide, u32 e) : ISel(m, fn, out), w64(wide), ext(e), W(wide ? 64 : 32) {
+    vec = vecForms;
+    nvec = countof(vecForms);
+  }
   bool w64;
-  u32 W;  // word bits
+  u32 ext;  // Ext
+  u32 W;    // word bits
 
   u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
   u32 counter() {
@@ -149,6 +167,24 @@ struct Sel : ISel {
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
     u32 ra = reg(a), rb = reg(b);
     put(mR(op, v(d), ra, rb));
+  }
+
+  // add, addi, sub and subi setting the carry of the AddC or SubC after them
+  // (kept though nothing else reads them); a - k is addi -k, whose carry is
+  // sub's (no borrow) for k != 0
+  void carry(Inst* d, Inst* a, Inst* b) {
+    bool sub = d->op == ::Op::Sub;
+    MInst m;
+    if (sub && isC(a) && fits11(cval(a)))
+      m = mI(SUBI, v(d), reg(b), cval(a));
+    else if (isC(b) && cval(b) && fits11(sub ? -cval(b) : cval(b)))
+      m = mI(ADDI, v(d), reg(a), sub ? -cval(b) : cval(b));
+    else {
+      u32 ra = reg(a), rb = reg(b);
+      m = mR(sub ? SUB : ADD, v(d), ra, rb);
+    }
+    m.flags |= MF_VOL;
+    put(m);
   }
 
   static Cond cond(::Op op) {
@@ -409,13 +445,22 @@ struct Sel : ISel {
     }
     // PA 1.1 has no fneg: a product with -1 flips the sign of zeros too
     case ::Op::FNeg: {
-      if (w64) {
+      if (ext & EXT_PA20) {
         put(mI(FNEG, v(i), reg(a), dbl));
         break;
       }
       u32 ra = reg(a), m1 = newV(RC_FP);
       fconst(m1, dbl ? 0xbff0000000000000ull : 0xbf800000ull, !dbl);
       MInst m = mR(FMPY, v(i), ra, m1);
+      m.imm = dbl;
+      put(m);
+      break;
+    }
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      MInst m = mR(neg ? FMPYNFADD : FMPYFADD, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = rc;
       m.imm = dbl;
       put(m);
       break;
@@ -487,6 +532,8 @@ struct Sel : ISel {
       put(mMV(v(i), RET0));
   }
 
+  // fmpynfadd: a negated product
+  u32 fmaNegs(u8 ty) override { return 1; }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   // selects nullify by cmpiclr: compares with an 11-bit constant
   bool foldsSelect(Inst* c) override {
@@ -625,7 +672,45 @@ struct Sel : ISel {
   }
   i64 fieldImm(u32 lsb, u32 len) { return (i64)(W - 1 - lsb) | (i64)len << 8; }
 
+  // vectors of halfword lanes: words (hppa64 doublewords) in integer registers
+  u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
+  u32 vecZero() override { return R0; }
+  void vinst(Inst* i) {
+    if (vecForm(i))
+      return;
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    u32 bytes = w64 ? 8 : 4;
+    switch (i->op) {
+    case ::Op::VLoad: {
+      MInst m = mI(w64 ? LDD : LDW, v(i), 0, 0);
+      addrMode(a, m, 1, bytes);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      MInst m = mS(w64 ? STD : STW, 0, reg(i->args[1]), 0);
+      intStore = true;
+      addrMode(a, m, 0, bytes);
+      intStore = false;
+      put(m);
+      break;
+    }
+    case ::Op::VSplat:
+      if (isC(a))
+        li(v(i), (i64)((u64)(u16)a->imm * (w64 ? 0x0001000100010001ull : 0x00010001ull)));
+      else
+        put(mI(HSPLAT, v(i), reg(a), 0));
+      break;
+    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
+    default: fatal("internal: no PA-RISC form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -657,6 +742,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv:
     case ::Op::FNeg:
+    case ::Op::FMA:
     case ::Op::FSqrt:
     case ::Op::FAbs:
     case ::Op::FEq:
@@ -674,6 +760,10 @@ struct Sel : ISel {
     case ::Op::Add: {
       if (isC(a))
         std::swap(a, b);
+      if (carryUser(i)) {
+        carry(i, a, b);
+        break;
+      }
       if (isC(b) && fits14(cval(b))) {
         put(mI(LDO, v(i), reg(a), cval(b)));
         break;
@@ -693,13 +783,17 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
-      if (isC(b) && fits14(-cval(b)))
+      if (carryUser(i))
+        carry(i, a, b);
+      else if (isC(b) && fits14(-cval(b)))
         put(mI(LDO, v(i), reg(a), -cval(b)));
       else if (isC(a) && fits11(cval(a)))
         put(mI(SUBI, v(i), reg(b), cval(a)));
       else
         rr(SUB, i, a, b);
       break;
+    case ::Op::AddC: rr(ADDC, i, a, b); break;
+    case ::Op::SubC: rr(SUBB, i, a, b); break;
     // only in the 32-bit target's helpers: the divide step sequences on r26, r25
     case ::Op::DivS:
     case ::Op::DivU:
@@ -888,7 +982,7 @@ struct Sel : ISel {
 };
 
 void HPPA::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w64);
+  Sel s(m, f, mf, w64, ext);
   s.run();
 }
 

@@ -913,10 +913,12 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
 // legalized wide sums (LLVM's DAGCombiner folds the same compare into
 // ADDCARRY): (a + b) + (s <u y) for s = x + y is AddC(a, b, s), (a - b) -
 // (x <u y) for s = x - y is SubC(a, b, s); right after s, which moves down
-// to its user when a or b come later
+// to its user when a or b come later. x - k that became x + -k is a
+// subtraction again (the add's carry is no borrow)
 void formCarries(IRModule& m, IRFunc* f) {
   if (!(m.features & FT_CARRY))
     return;
+  u32 W = m.wordBits;
   bool any = false;
   auto pos = [](Block* bb, Inst* i) {
     for (u32 j = 0; j < bb->insts.n; j++)
@@ -930,12 +932,18 @@ void formCarries(IRModule& m, IRFunc* f) {
       if (c->dead || c->op != Op::LtU || c->imm || c->ty != IT_W)
         continue;
       Inst *x = c->args[0], *y = c->args[1];
-      bool sub = false;
+      bool sub = false, negK = false;
       if (x->op == Op::Add && x->bb == bb && (x->args[0] == y || x->args[1] == y))
         s = x;
       for (Inst* w : x->users)
         if (!s && !w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && w->args[1] == y)
           s = w, sub = true;
+      for (Inst* w : x->users) {
+        Inst* k = w->op == Op::Add && w->args[0] == x ? w->args[1] : nullptr;
+        if (!s && !w->dead && k && w->bb == bb && k->op == Op::Const && y->op == Op::Const && canonW(y->imm, W) &&
+            canonW(-y->imm, W) == canonW(k->imm, W))
+          s = w, sub = negK = true;
+      }
       u32 n;
       Inst* u = s ? nonDbgUser(c, n) : nullptr;
       if (!u || n != 1 || u->bb != bb || u->ty != IT_W || u->op != (sub ? Op::Sub : Op::Add) || u->args[0] == u->args[1] ||
@@ -963,14 +971,25 @@ void formCarries(IRModule& m, IRFunc* f) {
         bb->insts.insert(--Q, s);
         P = Q;
       }
-      if (!b) {
-        b = m.A.make<Inst>();
-        b->op = Op::Const;
-        b->ty = IT_W;
-        b->id = f->nextId++;
-        b->bb = bb;
-        b->loc = u->loc;
-        bb->insts.insert(P++, b);
+      auto konst = [&](i64 v) {
+        Inst* k = m.A.make<Inst>();
+        k->op = Op::Const;
+        k->ty = IT_W;
+        k->imm = v;
+        k->id = f->nextId++;
+        k->bb = bb;
+        k->loc = u->loc;
+        bb->insts.insert(P++, k);
+        return k;
+      };
+      if (!b)
+        b = konst(0);
+      if (negK) {
+        Inst* k = konst(canonW(y->imm, W));
+        removeUser(s->args[1], s);
+        s->op = Op::Sub;
+        s->args[1] = k;
+        k->users.push(s);
       }
       Inst* r = m.A.make<Inst>();
       r->op = sub ? Op::SubC : Op::AddC;

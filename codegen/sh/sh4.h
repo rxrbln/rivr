@@ -78,6 +78,9 @@ enum Op : u16 {
   CMPPL,   // a: T = a >= 0, a > 0
   CMPEQI,  // a, imm (-128..127) through r0
   MOVT,    // d: T, imm 1 for !T
+  CLRT,    // T = 0
+  ADDC,
+  SUBC,  // d, d, s: d + s + T, d - s - T; T the carry, the borrow
   SEL,
   FSEL,  // d, x, y: d = T == (imm & 1) ? x : y; FSEL imm & 2 double
   BCC,   // imm = 1 bt, 0 bf; sym = block

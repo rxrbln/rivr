@@ -46,6 +46,9 @@ enum Op : u16 {
   LDO,     // d, a, imm: d = a + imm (any 32-bit imm)
   LI,      // d, imm
   SUBI,    // d, a, imm: d = imm - a (11 bits)
+  ADDI,    // d, a, imm: d = a + imm (11 bits), setting the carry
+  ADDC,
+  SUBB,  // d, a, b: add,c a + b + C and sub,b a + ~b + C (32-bit)
   SHLI,
   SHRLI,
   SHRAI,  // d, a, imm: zdep, extru, extrs (hppa64: of doublewords)
@@ -62,6 +65,15 @@ enum Op : u16 {
   BSWAP16,
   BSWAP32,
   BSWAP64,  // d, a
+  // halfword lanes (MAX-1, MAX-2): d, a, b: hadd and hsub, modular; d, a,
+  // imm: hshl, hshr (imm the count | 16 signed), permh (imm the digits
+  // c0 << 6 | c1 << 4 | c2 << 2 | c3); d, a: a's right halfword in every lane
+  HADD,
+  HSUB,
+  HSHL,
+  HSHR,
+  PERMH,
+  HSPLAT,
   // compares: aux = Cond | C_DW for doublewords (hppa64), else of words
   SETC,   // d, a, b: d = a cond b
   SETCI,  // d, a, imm: d = a cond imm (11 bits)
@@ -89,7 +101,10 @@ enum Op : u16 {
   FDIV,  // d, a, b; imm = 1 for double precision
   FABS,
   FSQRT,
-  FNEG,   // d, a; imm = 1 for double precision (fneg: PA 2.0)
+  FNEG,  // d, a; imm = 1 for double precision (fneg: PA 2.0)
+  // d, a, b, c: d = a * b + c and -(a * b) + c rounded once; imm as FADD (PA 2.0)
+  FMPYFADD,
+  FMPYNFADD,
   FCNV,   // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
   XMPYU,  // d, a, b; imm: bit 0 a's right half, bit 1 b's: the 64-bit product
   DIVS,
@@ -189,9 +204,17 @@ inline MInst mP(u16 op) {
   return m;
 }
 
+// optional extensions of the 32-bit target (hppa64: all in PA 2.0): PA 2.0
+// instructions in narrow mode (a PA-8000 or later), fmpyfadd, MAX-1 and MAX-2
+enum Ext : u32 { EXT_PA20 = 1u << 0,
+                 EXT_FMA = 1u << 1,
+                 EXT_MAX1 = 1u << 2,
+                 EXT_MAX2 = 1u << 3 };
+
 struct HPPA : Target {
   explicit HPPA(bool wide);
   bool w64;  // PA 2.0 wide mode, the 64-bit runtime
+  bool enableExt(std::string_view name) override;
   // wide mode: four xmpyu through memory and the carries (Sel::mul64)
   u32 mulHighCost() const override { return w64 ? 20 : 1; }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }

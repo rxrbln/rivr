@@ -79,7 +79,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
-| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
+| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
@@ -397,11 +397,20 @@ Working end to end on all targets:
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
   the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
-  32-bit ARM, i386, 32-bit PowerPC) get the chain back as `AddC`/`SubC`
-  ops (`formCarries` after expansion, as LLVM's DAG combiner forms
-  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde` (`subs`/`sbc`,
-  `sub`/`sbb`, `subfc`/`subfe` for subtractions) instead of a compare,
-  a set and an add. Division and 64-bit int/float
+  32-bit ARM, i386, 32-bit PowerPC, 32-bit SPARC, m68k, PA-RISC 1.1,
+  SH-4) get the chain back as `AddC`/`SubC` ops (`formCarries` after
+  expansion, as LLVM's DAG combiner forms `ADDCARRY`): `adds`/`adc`,
+  `add`/`adc`, `addc`/`adde`, `addcc`/`addx`, `add.l`/`addx.l`,
+  `add`/`add,c`, `clrt; addc`/`addc` (`subs`/`sbc`, `sub`/`sbb`,
+  `subfc`/`subfe`, `subcc`/`subx`, `sub.l`/`subx.l`, `sub`/`sub,b`,
+  `clrt; subc`/`subc` for subtractions) instead of a compare, a set and
+  an add. A difference with a constant, `x - k` that simplification turned
+  into `x + -k`, is a subtraction again there (the add's carry is no
+  borrow): `tests/int64.rv` 6 instructions smaller on ARM, PowerPC and
+  SPARC, 4 on PA-RISC, 20 bytes on m68k; Richards 3 and 2 instructions,
+  12 bytes on m68k, 63 on i386. A carry compare with other users than the high word
+  stays a compare: forming the carry beside it (a 64-bit compare of the
+  sum) cost i386 62 bytes and gained SPARC 8. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names), but by a constant power of two
   or its negation: masks and shifts of the halves, signed ones with the
@@ -3538,7 +3547,14 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   and for one shifted right by 1 to 31 (`srl x, c`, as RISC-V's `srliw`):
   SHA-256's rotates without the 0xffffffff mask and its register, qemu
   instructions sparc64 SHA-256 -1.8%, vector -0.9%, sparc vector -1.9%,
-  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block. Compares: V8 values from the carry (`addx`/`subx`):
+  image -0.5%, UltraSPARC IIIi SHA-256 2304 to 2220 ns per block.
+  64-bit sums of word pairs carry in icc: `addcc`/`addx` and
+  `subcc`/`subx` (`FT_CARRY`; icc an implicit resource of the scheduler
+  and the delay slot filler), not a compare, `addx` and an add: the
+  objects of `tests/int64.rv` 180 instructions smaller (2.1%),
+  `tests/wide.rv` 109, the runtime's `printf` 62; the `ultrasparc3`
+  estimate of `tests/int64.rv` 5774 to 5702 cycles.
+  Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
@@ -3664,6 +3680,15 @@ without a test toolchain here, no JIT):
   shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
   `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
   `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+- 64-bit sums carry in X (`FT_CARRY`): the low word `add.l`/`sub.l`
+  (`<ea>`, register, `addq`/`addi.l` exactly, never `subq` for a negative
+  constant, whose X is the borrow) into a data register (such a sum is
+  never an address register value: `adda` sets no flags), the high word
+  `addx.l`/`subx.l` of data registers, `a + X` as `negx.l`, `neg.l`
+  without a register of zero; moves, `lea`, `cmp` and `tst` leave X, so
+  copies and reloads may come between. Objects at `-O2`:
+  `tests/int64.rv` 696 bytes smaller (2.6%), `tests/wide.rv` 434, the
+  runtime's `printf` 282, Richards 6.
 - 68881: values are rounded to their format after every operation: with
   the FPCR at double precision (set by `_start`) the result is rounded once
   to 53 bits, then stored and loaded in its format through a frame slot,
@@ -3805,11 +3830,63 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   22.2M to 17.0M, image 2.95M to 2.49M, utf8 7.44M to 4.28M, Adler-32
   6.59M to 5.80M, vector 6.23M to 5.70M, mul32 2.36M to 1.88M. Unfilled
   delay slots (`nop`) are below 0.4% of the executed instructions.
+- 64-bit sums carry in the PSW's C/B bits (`FT_CARRY`, 32-bit only): the
+  low word `add`, `addi` (11 bits; `a - k` as `addi -k`, whose carry is
+  `sub`'s no-borrow for k != 0) or `sub`, `subi`, the high word `add,c`
+  or `sub,b`. Every `add` and `sub` form, `sh1add` and `ds` change the
+  bits, `ldo`, `ldil`, `addil`, `or` (`copy`) and loads do not: the
+  pair stays adjacent but for constants, copies and reloads. Objects at
+  `-O2`: `tests/int64.rv` 140 instructions smaller (2.0%),
+  `tests/wide.rv` 120, the runtime's `printf` 72, Richards 8.
 - System calls: `ble 0x100(%sr2, %r0)` with the number in r20 and
   arguments in r26-r21; the kernel returns `-errno` in r28 itself.
 - ELF: `EM_PARISC` with `EFA_PARISC_1_1`, `ELFOSABI_GNU` as GCC's
   hppa-linux output; objects carry `R_PARISC_PCREL17F`,
   `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
+- Extensions (`--cpu +EXT`, `Target::enableExt`) for PA 2.0 CPUs (PA-8000
+  and later) running narrow mode code, whose programs are then
+  `EFA_PARISC_2_0`: `fma`, the fused multiply-adds `fmpyfadd` and
+  `fmpynfadd` (PA-RISC 2.0 Architecture, Kane 1996, 9-15, 9-16; `FT_FMA`,
+  so contraction makes them by default), which also brings PA 2.0's
+  `fneg` (`fmpyfadd` computes a * b + c, `fmpynfadd` -(a * b) + c, both
+  rounded once: `ISel::fmaNegs` folds a negated product, a negated addend
+  stays an `fneg`, GCC's `fmadf4` and `fnmadf4`). Executed instructions
+  (qemu `pa-8700`, `-ffp-contract=off` dropped as `NOFLAGS` does, before
+  and after `--cpu +fma`): LINPACK 13.72M to 12.35M (-10.0%), SciMark
+  13.50M to 13.01M (-3.6%); the results equal those of AArch64's fused
+  `fmadd` bit for bit. Hardware timing is pending (no PA-RISC machine
+  here yet). The ext mode of the tests runs on qemu's PA-8700.
+- Multimedia (`max1`: PA-7100LC, PA-7300LC; `max2`: PA-8000 and later,
+  implies `max1`; R. B. Lee, "Accelerating Multimedia with Enhanced
+  Microprocessors", IEEE Micro 15(2), 1995, and "Subword Parallelism with
+  MAX-2", IEEE Micro 16(4), 1996; encodings and semantics after the
+  PA-RISC 2.0 Architecture, 7-57 to 7-64, 7-93, 7-107): halfword lanes of
+  the integer registers as the loop vectorizer's unit (`FT_VEC`, as
+  IA-64's parallel integer ops): two in a word, also on PA 2.0 CPUs (a
+  32-bit kernel saves only the right halves of the registers), aligned
+  `ldw`/`stw`. MAX-1: modular `hadd`, `hsub` (also negation from r0) and
+  the logic of the integer unit (`VC_ADD`, `VC_LOGIC`); MAX-2 adds `hshl`
+  and `hshr` (,u and ,s) by constants (`VC_SHL`, `VC_SHRL`, `VC_SHRA`).
+  Splats deposit the right halfword into the left one (`dep`), constant
+  ones are the replicated constant. Not used: the saturating forms (`hadd,ss`,
+  `hadd,us`, `hsub,ss`, `hsub,us`), `havg` (its rounding ORs the bit
+  shifted out into the result) and `hshladd`/`hshradd` (they saturate,
+  PA 2.0 7-61, 7-63): the IR has no saturating or averaging operation; no
+  halfword products (`VC_MUL`), compares or selects (MAX has none), and no
+  bytes widened into the lanes (`VC_WIDEN`), which would vectorize none
+  of `lib/image.rv`'s kernels: they need products by constants that are
+  no powers of two, compares (saturation by selects) or misaligned
+  neighbours (`blur3x3`). Executed instructions per element of
+  `tests/vec16.rv`'s kernels over 1000 elements (qemu `pa-8700`, before,
+  `+max1`, `+max2`): sum and constant 5.26, 3.41, 3.41; difference and
+  negation 6.51, 3.78, 3.78; logic 7.26, 4.41, 4.41; shifts and a product
+  by 4 7.26, 7.26, 4.91; arithmetic shifts 8.51, 8.51, 4.28; fill 1.26,
+  1.02, 1.02; sum 2.51, 1.66, 1.66. Whole programs: the benchmarks'
+  `vector` +0.01% (`max1`), -0.04% (`max2`), `image` unchanged; the
+  0-19 element loops of `tests/vec16.rv` +3.7% (overlap checks and
+  alignment peeling outweigh the few vector steps). qemu runs MAX-1 on its
+  PA 2.0 CPUs only (its `pa-7300lc` faults on `hadd`), so `max1` is tested
+  on the PA-8700 (a vector variant of the ext mode); hardware tests pending.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from
@@ -3878,6 +3955,18 @@ describes it. Nothing here runs wide mode code (see the limitations).
   from a doubleword with `R_PARISC_FPTR64` (GNU ld creates the `.opd`
   entry); calls through them as GCC's `pa_output_indirect_call`: `ldd
   16(r31),rp; bve,l (rp),rp; ldd 24(r31),dp`. Returns `bve (rp)`.
+- Fused multiply-adds: `fmpyfadd` and `fmpynfadd` are PA 2.0 base
+  instructions (`FT_FMA` as with the 32-bit target's `fma`): LINPACK
+  10.93M to 9.57M executed instructions (-12.4%), SciMark 14.34M to
+  13.86M (-3.3%), under `tests/narrow.sh`'s PA-8700.
+- MAX-2 is base architecture too: four halfword lanes in a doubleword
+  (`ldd`/`std`), the 32-bit target's `max2` forms, splats by `permh,3333`.
+  Executed instructions per element of `tests/vec16.rv`'s kernels over
+  1000 elements, before and after: sum 5.26 to 1.80, difference 6.51 to
+  1.98, logic 7.26 to 2.30, shifts 7.26 to 2.55, arithmetic shifts 8.51
+  to 2.23, fill 1.26 to 0.52, sum 2.51 to 0.92; the benchmarks' `vector`
+  1.243M to 1.215M (-2.2%), `image` unchanged; `tests/vec16.rv` itself
+  (0-19 elements) +8.2%.
 - Floats: `fneg` (PA 2.0), long displacement `fldd`/`fstd` and `fldw`/
   `fstw` (right halves); conversions between integers and singles go
   through a left half and the `0x0c` form (GNU binutils knows the `0x0e`
@@ -3971,13 +4060,24 @@ without a test toolchain here, the JIT on an SH-4 host):
 - Fused multiply-adds of singles (`FT_FMAF`, f32 only: contraction and
   `fma`; doubles call `__rv_fma`) are `fmac fr0, frm, frn` (single
   precision, rounded once: SH-4 CPU Core Architecture, ADCS 7182230F, 6.3
-  and the FMAC page; gcc's `fmasf4`): the multiplicand that dies there is
+  and the FMAC page), as gcc 16 emits them (`fmasf4`, `*fmasf4` under its
+  default `-ffp-contract=fast`): the multiplicand that dies there is
   copied to fr0, and functions with them allocate dr0 last, so loop
-  accumulators stay out of it. With FPSCR.DN 0 (Linux's FPSCR_INIT) a
-  subnormal operand raises the FPU error, which the kernel's
-  `ieee_fpe_handler` emulates for `fadd`, `fsub`, `fmul`, `fdiv` and
-  conversions but not for `fmac` (SIGFPE on hardware, as gcc's code);
-  qemu computes them without the trap.
+  accumulators stay out of it. A correctness limit on hardware, the same
+  as gcc's code: Linux runs with FPSCR.DN 0 (FPSCR_INIT), where an `fmac`
+  with a subnormal operand (no NaN among them) raises the FPU error; the
+  kernel's `ieee_fpe_handler` emulates it for `fadd`, `fsub`, `fmul`,
+  `fdiv` and the conversions but not for `fmac`, so the program gets
+  SIGFPE. Only subnormal operands of contracted products or `fma` trigger
+  it (`-ffp-contract=off` avoids the contracted ones); qemu computes them
+  without the trap.
+- 64-bit sums carry in T (`FT_CARRY`): `clrt` and `addc`/`subc` for the
+  low word, `addc`/`subc` for the high one (as GCC's `adddi3`); between
+  them come only constants (`mov`), copies and reloads, which leave T
+  (compares, `tst`, `dt`, the one-bit shifts and `negc` set it). Objects
+  at `-O2`: `tests/int64.rv` 132 instructions smaller (1.2%),
+  `tests/wide.rv` 90, the runtime's `printf` 48; Richards 2 more (a sum
+  with a constant takes it in a register for `addc`).
 - No division (the helpers), `mul.l` and `dmulu.l` for `MulHU`, shifts by
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count
@@ -4839,20 +4939,20 @@ selection:
   throw (`.eh_frame` table), alias (address escapes, b2c7f8a), image,
   dhrystone, richards, hello; obj also import and vis (modules, symbol
   visibility).
-- soft (28; the generic expansion without features): rotate, bits, bitops,
+- soft (29; the generic expansion without features): rotate, bits, bitops,
   clz, bytes, wide, opt/misalign (rotates, bit counts, byte swaps,
   misaligned accesses), mul32, mulconst, div32, divide, divconst, divmagic,
   shiftdiv, int64 (multiplication, division, 64-bit legalization), fcvt,
   fdiv, float, float32, math (float), sha256, opt/crc, utf8, linpack
-  (kernels), vector, opt/vlanes (vectors), trips, swp (loop code with soft
+  (kernels), vector, vec16, opt/vlanes (vectors), trips, swp (loop code with soft
   ops, fixes of the soft modes).
 - cpu (19; scheduling and model-dependent selection): divconst, mulconst,
   divmagic (constant costs from the model's latencies, af19989, e1de08a),
   bits (rva23's implied zbs, 0832fda), swp, superblock, opt/swpsplit,
   opt/unroll, loops, spill, alias (scheduled loop kernels), sha256, linpack,
   coremark, dhrystone, richards, scimark, image, vector (benchmarks).
-- ext (28; extensions and vector code): vector, vsearch, utf8, realign,
-  opt/neon (also its vector variants), opt/vconvert, opt/vreduce,
+- ext (29; extensions and vector code): vector, vec16, vsearch, utf8, realign,
+  opt/neon (these six also in its vector variants), opt/vconvert, opt/vreduce,
   opt/vselect, opt/vstride, opt/vmulti, opt/indvar (vector loops), bits,
   bitops, clz, rotate, bytes, opt/misalign, opt/loadext (bit and byte ops),
   float, float32, fcvt, fdiv, mathlib, opt/contract (float units, fused
@@ -4934,8 +5034,8 @@ m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
 i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
 the Core Duo, its high image base is 0xa0000000.
-PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
-0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
+PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, the ext mode (`all`) on
+the PA-8700 (narrow mode), its high image base is 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
 needs GNU ld and gcc for hppa64-linux in `HPPA64_CROSS` (default
 `hppa64-linux-gnu-`). Both build from T2's sources into `objs/`:

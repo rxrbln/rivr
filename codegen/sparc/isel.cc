@@ -250,16 +250,16 @@ struct Sel : ISel {
       put(mov(dst, reg(a), a->ty));
   }
 
-  // d = a op b, a constant b as simm13
-  void alu(u16 op, u32 d, Inst* a, Inst* b, bool commutes) {
+  // d = a op b, a constant b as simm13; vol keeps an addcc or subcc whose
+  // carry only the addx or subx after it reads
+  void alu(u16 op, u32 d, Inst* a, Inst* b, bool commutes, bool vol = false) {
     if (commutes && isC(a) && !isC(b))
       std::swap(a, b);
-    if (isC(b) && fits13(b->imm)) {
-      put(mI(op, d, reg(a), b->imm));
-      return;
-    }
-    u32 ra = reg(a), rb = reg(b);
-    put(mR(op, d, ra, rb));
+    u32 ra = reg(a);
+    MInst m = isC(b) && fits13(b->imm) ? mI(op, d, ra, b->imm) : mR(op, d, ra, reg(b));
+    if (vol)
+      m.flags |= MF_VOL;
+    put(m);
   }
 
   // the condition of a compare after its CMP or FCMP: Bicc/FBfcc code,
@@ -1225,13 +1225,17 @@ struct Sel : ISel {
       fop(i);
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i), i->ty)); break;
-    case ::Op::Add: alu(ADD, v(i), a, b, true); break;
+    case ::Op::Add: alu(carryUser(i) ? ADDCC : ADD, v(i), a, b, true, carryUser(i)); break;
     case ::Op::Sub:
-      if (isC(b) && fits13(-b->imm))
+      if (carryUser(i))
+        alu(SUBCC, v(i), a, b, false, true);
+      else if (isC(b) && fits13(-b->imm))
         put(mI(ADD, v(i), reg(a), -b->imm));
       else
         alu(SUB, v(i), a, b, false);
       break;
+    case ::Op::AddC: alu(ADDX, v(i), a, b, true); break;
+    case ::Op::SubC: alu(SUBX, v(i), a, b, false); break;
     case ::Op::Mul:
       if (T.v8)
         alu(v9 ? MULX : SMUL, v(i), a, b, true);

@@ -1,0 +1,51 @@
+// exit: 0
+// PA 2.0's fused multiply-adds (32-bit with --cpu +fma): fmpyfadd for
+// a * b + c, fmpynfadd for c - a * b and -(a * b) - c (with an fneg of the
+// addend), a * b - c an fneg of the addend; singles and doubles, and the
+// one rounding of fma() (its product exact, the sum rounded once)
+// ir-target: hppa
+// ir-flags: --cpu +fma
+// asm: fmpyfadd
+// asm: fmpynfadd
+// asm: fneg
+// asm-not: __rv_fma
+
+pub fn f64 madd(f64 a, f64 b, f64 c) {
+    a * b + c
+}
+
+pub fn f64 msub(f64 a, f64 b, f64 c) {
+    a * b - c
+}
+
+pub fn f64 nmsub(f64 a, f64 b, f64 c) {
+    c - a * b
+}
+
+pub fn f32 nmaddf(f32 a, f32 b, f32 c) {
+    -(a * b) - c
+}
+
+pub fn f32 maddf(f32 a, f32 b, f32 c) {
+    a * b + c
+}
+
+pub fn f64 fused(f64 a, f64 b, f64 c) {
+    fma(a, b, c)
+}
+
+// the operands from argc (1.0 at run time) so that they are not constants
+fn isize main(isize argc, **u8 argv) {
+    f64 one = (argc >= 0) as isize as f64;
+    f32 onef = one as f32;
+    isize bad = 0;
+    bad += (madd(3.0 * one, 5.0, 7.0) != 22.0) as isize;
+    bad += (msub(5.0 * one, 7.0, 3.0) != 32.0) as isize;
+    bad += (nmsub(7.0 * one, 3.0, 5.0) != -16.0) as isize;
+    bad += (nmaddf(2.0 * onef, 7.0, 5.0) != -19.0) as isize;
+    bad += (maddf(0.5 * onef, 6.0, -3.0) != 0.0) as isize;
+    // (1 + 2^-30)^2 - 1: 2^-29 + 2^-60 only without rounding the product
+    f64 e = one + 1.0 / 1073741824.0;
+    bad += (fused(e, e, -1.0) != 2.0 / 1073741824.0 + 1.0 / 1152921504606846976.0) as isize;
+    bad
+}

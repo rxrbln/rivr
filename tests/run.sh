@@ -128,12 +128,13 @@ high_base() {
 # their extensions; the MB86904 without V8's multiply and divide for 32-bit
 # SPARC (V7; qemu has no V7 CPU), with them for +v8; the UltraSPARC II
 # without VIS 2 (qemu gives its models VIS 2) for sparc64, the T2 with VIS 3
-# (qemu has no T4) for its extensions
+# (qemu has no T4) for its extensions; the PA-8700 for PA-RISC's (fmpyfadd,
+# MAX-1 and MAX-2 in narrow mode: qemu runs MAX-1 on PA 2.0 CPUs only)
 qemu_cpu() {
 	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: the host's 32-bit
 # libraries (glibc, libstdc++) need more than the 486
@@ -203,7 +204,7 @@ has_pic() {
 # sparc: V8 on the MB86904, V8+ in the cpu mode and the vector variants)
 ext_all() { case $1 in sparc) echo v8 ;; sparc64) echo vis3 ;; *) echo all ;; esac; }
 has_ext() {
-	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64|hppa) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -223,6 +224,8 @@ vector_variants() {
 	arm) echo "neon/cortex-a8" ;;
 	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)
 	sparc) echo "vis/TI-UltraSparc-II,-vis2/qemu-sparc32plus vis3/Sun-UltraSparc-T2,+vis3/qemu-sparc32plus" ;;
+	# MAX-1 alone (qemu runs it on PA 2.0 CPUs only)
+	hppa) echo "max1/pa-8700" ;;
 	esac
 }
 
@@ -593,8 +596,8 @@ part_ext() {
 		# a CPU model needs qemu, also for the host
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
-		# realign: AltiVec without VSX in both byte orders
-		for vt in vector vsearch utf8 realign opt/neon; do
+		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes
+		for vt in vector vec16 vsearch utf8 realign opt/neon; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

@@ -46,6 +46,11 @@ enum Op : u16 {
   ORI,
   EORI,
   MULSI,  // d, d, imm
+  ADDIX,
+  SUBIX,  // d, d, imm: addi.l, subi.l (addq, subq) into a data register, X the carry
+  ADDX,
+  SUBX,  // d, d, s: addx.l, subx.l of data registers
+  NEGX,  // d, d: negx.l, 0 - d - X
   NEG,
   NOT,
   EXTB,
