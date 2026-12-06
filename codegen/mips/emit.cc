@@ -113,7 +113,7 @@ static const char* names[] = {
     "entry",
     "nop",
 };
-static_assert(sizeof names / sizeof *names == OP_COUNT, "MIPS op names");
+static_assert(countof(names) == OP_COUNT, "MIPS op names");
 
 MIPS::MIPS(bool be, bool n64) : w64(n64) {
   name = n64 ? (be ? "mips64" : "mips64el") : (be ? "mips" : "mipsel");
@@ -232,30 +232,30 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   switch (m.op) {
   // pic: t9 holds the function's address at its entry
   case P_ENTRY:
-    for (u32 k = 0; k < 16; k++)
+    for (u32 k = 0; k < 2 * AUX_REGS; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 8 ? A0 + k : F12 + k - 8);
+        defs.push(k < AUX_REGS ? A0 + k : F12 + k - AUX_REGS);
     if (pic)
       defs.push(T9);
     break;
   case P_TAIL:
   case P_CALL:
   case P_CALLR:
-    for (u32 k = 0; k < 16; k++)
+    for (u32 k = 0; k < 2 * AUX_REGS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? A0 + k : F12 + k - 8);
+        uses.push(k < AUX_REGS ? A0 + k : F12 + k - AUX_REGS);
     if (m.op == P_TAIL)
       break;
-    for (u32 k = 0; k < 8; k++) {
+    for (u32 k = 0; k < AUX_REGS; k++) {
       defs.push(resInt(k));
       defs.push(F0 + 2 * k);
     }
     clobber = true;
     break;
   case P_RET:
-    for (u32 k = 0; k < 16; k++)
+    for (u32 k = 0; k < 2 * AUX_REGS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? resInt(k) : F0 + 2 * (k - 8));
+        uses.push(k < AUX_REGS ? resInt(k) : F0 + 2 * (k - AUX_REGS));
     break;
   case SYSCALL:
     uses.push(V0);
@@ -1064,13 +1064,13 @@ const char* MIPS::opName(u16 op) { return names[op]; }
 
 const char* MIPS::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)
-    snprintf(buf, 16, "$f%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "$f%u", r - F0);
   else if (r == HI || r == LO)
-    snprintf(buf, 16, r == HI ? "$hi" : "$lo");
+    snprintf(buf, REG_NAME_SIZE, r == HI ? "$hi" : "$lo");
   else if (r < 32)
-    snprintf(buf, 16, "$%u", r);
+    snprintf(buf, REG_NAME_SIZE, "$%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

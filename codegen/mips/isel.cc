@@ -501,7 +501,7 @@ struct Sel : ISel {
     m.imm = r.disp;
   }
   void load(Inst* i) {
-    static const u16 ops[2][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
+    static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -513,7 +513,7 @@ struct Sel : ISel {
     put(m);
   }
   void store(Inst* i) {
-    static const u16 ops[4] = {SB, SH, SW, SD};
+    static const u16 ops[] = {SB, SH, SW, SD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -528,10 +528,10 @@ struct Sel : ISel {
   // (more of rivr's own in a0..) and f0, f2, ...; P_ENTRY and P_CALL aux
   // bits 0-7 are $4-$11, 8-15 f12-f19, P_RET's the result registers
   static u32 argReg(const ArgLoc& l) { return l.fp ? F12 + l.reg : A0 + l.reg; }
-  static u32 argBit(u32 r) { return r >= F0 ? 1u << (8 + r - F12) : 1u << (r - A0); }
+  static u32 argBit(u32 r) { return r >= F0 ? 1u << (AUX_REGS + r - F12) : 1u << (r - A0); }
   static u32 resReg(const ArgLoc& l) { return l.fp ? F0 + 2 * l.reg : l.reg < 2 ? V0 + l.reg
                                                                                 : A0 + l.reg - 2; }
-  static u32 resBit(const ArgLoc& l) { return 1u << (l.fp ? 8 + l.reg : l.reg); }
+  static u32 resBit(const ArgLoc& l) { return 1u << (l.fp ? AUX_REGS + l.reg : l.reg); }
   // stack words by type
   u16 stackOp(u8 ty, bool load) {
     if (ty == IT_F32)
