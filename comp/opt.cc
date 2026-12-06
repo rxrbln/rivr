@@ -2984,7 +2984,7 @@ struct Opt {
   }
   bool memoryAt(KnownMem& km) {
     bool priv = km.slot ? km.obj < slotEscapes.n && (!slotEscapes[km.obj] || privateAtLoop(km.obj))
-                        : km.obj < M.escapes.n && !M.escapes[km.obj];
+                        : globalPrivate(km.obj);
     u64 size = km.slot ? f->slots[km.obj].size : M.globals[km.obj].size;
     if (!priv || size > 4096 || !size)
       return false;
@@ -3999,8 +3999,9 @@ struct Opt {
 
   // by slot: its address escapes; and for escaping slots, the blocks
   // reached after an escaping use (flow sensitive: before it, no other code
-  // holds the address); computed by loads() and the unrolling
-  Vec<u8> slotEscapes;
+  // holds the address); computed by loads() and the unrolling. By global:
+  // its address escapes here now (transformations merge addresses in phis)
+  Vec<u8> slotEscapes, globalEscapes;
   Vec<Vec<u8>> slotReach;
   void slotEscapeAnalysis() {
     u32 ns = f->slots.n, nb = f->blocks.n;
@@ -4008,14 +4009,19 @@ struct Opt {
       f->blocks[k]->id = k;
     slotEscapes.resize(ns);
     slotEscapes.fill(0);
+    globalEscapes.resize(M.globals.n);
+    globalEscapes.fill(0);
     slotReach.clear();
     slotReach.resize(ns);
     Vec<Vec<Inst*>> esc;
     esc.resize(ns);
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
+      for (Inst* i : b->insts) {
         if (!i->dead && i->op == Op::Slot && addressEscapes(i, &esc[(u32)i->imm]))
           slotEscapes[(u32)i->imm] = 1;
+        if (!i->dead && i->op == Op::Global && globalPrivate((u32)i->imm) && addressEscapes(i))
+          globalEscapes[(u32)i->imm] = 1;
+      }
     Vec<Block*> work;
     for (u32 s = 0; s < ns; s++) {
       if (!slotEscapes[s])
@@ -4048,8 +4054,9 @@ struct Opt {
       return false;
     if (obj->op == Op::Slot)
       return obj->imm < slotEscapes.n && !slotEscapes[(u32)obj->imm];
-    return obj->imm < M.escapes.n && !M.escapes[(u32)obj->imm];
+    return globalPrivate((u32)obj->imm);
   }
+  bool globalPrivate(u32 g) { return g < M.escapes.n && !M.escapes[g] && g < globalEscapes.n && !globalEscapes[g]; }
   bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
 
   // whether a store of n bytes at address s (n 0: unknown) may write the
@@ -4414,7 +4421,7 @@ struct Opt {
   // backward through block b from its exit set v; with apply, stores whose
   // bytes v holds go
   void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
-    auto reach = [&](u32 k) { return k & 1 ? k / 2 >= M.escapes.n || M.escapes[k / 2] : !slotPrivateAt(k / 2, b); };
+    auto reach = [&](u32 k) { return k & 1 ? !globalPrivate(k / 2) : !slotPrivateAt(k / 2, b); };
     auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
