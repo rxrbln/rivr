@@ -46,7 +46,7 @@ static void usage() {
           "  --target-ext LIST  enable optional ISA extensions of the target (comma\n"
           "                separated, or all): rv64 zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfh, zfhmin, v, zvbb; arm64 sve, fp16;\n"
           "                ppc altivec; ppc64* altivec, vsx, isel, fpcvt, ldbrx, fsqrt, fprnd;\n"
-          "                x86-64 avx512, avx2, mmx, 3dnow; arm idiv, vfpv4, neon; alpha\n"
+          "                x86-64 avx512, avx2, f16c, mmx, 3dnow; arm idiv, vfpv4, neon; alpha\n"
           "                fix, cix, mvi; mips* r2; i386 mmx, 3dnow, sse, sse2, cmov\n"
           "  --cpu NAME    a CPU model: the extensions it implies (--target-ext adds to\n"
           "                them) and, from -O1 on, list scheduling for it: i386 i486,\n"

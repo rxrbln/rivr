@@ -64,7 +64,7 @@ Basically an ultra-minimal LLVM, built in layers:
 |------------|--------------|----------------|
 | `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, Zfh, Zfhmin, V, Zvbb | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally FP16, SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
-| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
+| `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8` | ELFv2, static ELF, shared objects, JIT |
@@ -474,7 +474,13 @@ Working end to end on all targets:
   through a negation) becomes one `FMA`; `a * b - c`, `c - a * b` and
   `-(a * b) - c` get negated operands (an `FNeg`, or a negated constant).
   A product with other uses stays rounded, so all its uses see one value;
-  where both operands qualify, the first one fuses, as in GCC. Selection
+  where both operands qualify, the first one fuses, as in GCC. A scalar
+  accumulator's add (`s = s + x * y` whose sum is the loop phi's value
+  from the latch) stays unfused, as GCC's `avoid-fma-max-bits` for Zen:
+  the loop then waits on the add's latency, not the multiply-add's, and
+  the product runs ahead (Zen 5: 2 against 4 cycles; no CPU has the fused
+  form faster). The `f16` products of `lib/nn16.rv` with AVX2 +15%
+  (matvec 3297 to 3806 MFLOPS), SciMark's sparse +3.6%. Selection
   folds an `FNeg` that only an `FMA` of its block uses into the target's
   form (`ISel::fmaNegs`): AArch64 `fmsub`, `fnmadd`, `fnmsub`, NEON
   `fmla`/`fmls`, SVE `fmla`, `fmls`, `fnmla`, `fnmls`; RISC-V `fmsub`,
@@ -1746,9 +1752,15 @@ Working end to end on all targets:
   manipulation, rounding to nearest even) and `__truncdfhf2` (`f64`
   rounded to odd into `f32`, then once to `f16`: Boldo and Melquiond,
   "Emulation of FMA and correctly rounded sums: proved algorithms using
-  rounding to odd", IEEE TC 57(4), 2008). x86-64 (F16C is not modeled
-  yet), i386, PowerPC, 32-bit ARM (VFPv3 has no `vcvtb`) and the other
-  targets take this soft path; `--no-feature f16,f16cvt` (and `all`)
+  rounding to odd", IEEE TC 57(4), 2008). x86-64 with F16C (`--target-ext
+  f16c`, implied by `avx2`, `avx512` and the `bulldozer` model; it implies
+  `avx`, all F16C CPUs have it, and the scalar code in VEX form avoids
+  mixing with legacy SSE, which took GELU to 0.4x on Zen 5) converts with
+  `vcvtph2ps` and `vcvtps2ph` (imm8 4: MXCSR rounding); its `f16` bits
+  move through a general register (`movzx`, `vmovd`), `f64` to `f16` is
+  the soft `__truncdfhf2` (F16C has no direct conversion, two roundings
+  would differ). i386, PowerPC, 32-bit ARM (VFPv3 has no `vcvtb`) and the
+  other targets take the soft path; `--no-feature f16,f16cvt` (and `all`)
   selects it anywhere.
   AArch64 FP16 (`--target-ext fp16`, in `all`; ARMv8.2-A FEAT_FP16):
   the `h` forms of `fadd` .. `fsqrt`, `fcmp`, `fcsel`, `scvtf` and

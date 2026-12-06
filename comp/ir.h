@@ -553,12 +553,13 @@ struct IRModule {
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;           // CloopLimit bits of the target's count register
-  u8 froundModes = 0x1f;  // FT_FROUND: the FRoundMode bits the target has
-  AddrModes addr;         // the target's address modes
-  u8 cc = 0;              // CallConv of the target
-  u32 features = 0;       // Feature bits of the target
-  VecUnit vec;            // the target's vector unit (FT_VEC)
+  u8 cloop = 0;                // CloopLimit bits of the target's count register
+  u8 froundModes = 0x1f;       // FT_FROUND: the FRoundMode bits the target has
+  bool halfFromDouble = true;  // FT_F16CVT: f64 to f16 in one rounding (else __truncdfhf2)
+  AddrModes addr;              // the target's address modes
+  u8 cc = 0;                   // CallConv of the target
+  u32 features = 0;            // Feature bits of the target
+  VecUnit vec;                 // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;

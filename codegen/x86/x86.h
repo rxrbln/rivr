@@ -57,6 +57,8 @@ enum Ext : u32 { EXT_AVX2 = 1u << 0,
 enum Ext32 : u32 { EXT_SSE = 1u << 7,
                    EXT_SSE2 = 1u << 8,
                    EXT_CMOV = 1u << 9 };
+// F16C half precision conversions (with AVX: Ivy Bridge, Bulldozer)
+const u32 EXT_F16C = 1u << 10;
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -207,6 +209,8 @@ enum Op : u16 {
   // (SSE4.1 pmovzx and pmovsx), VPMOVT base, val, disp (AVX-512 truncating
   // vpmov); PACKSSDW, PACKSSWB, PCMPGTD d, d, s; SHUFPS d, d, s, imm;
   // VEXTRACTI128 d, s (the upper 128 bits, AVX2)
+  // F16C: VCVTPH2PS d, s / d, base, disp (halves to singles, msize 1),
+  // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC)
   PMOVX,
   VPMOVT,
   PACKSSDW,
@@ -214,6 +218,8 @@ enum Op : u16 {
   PCMPGTD,
   SHUFPS,
   VEXTRACTI128,
+  VCVTPH2PS,
+  VCVTPS2PH,
   PCMPGTB,
   PCMPGTW,
   PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)

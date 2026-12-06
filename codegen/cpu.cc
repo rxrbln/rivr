@@ -443,7 +443,7 @@ static const CpuModel models[] = {
     {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15, 16},
     {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15, 16},
     {"bulldozer", "i386", "cmov,sse2", true, 4, 0, true, bd, 32, 31, 0},
-    {"bulldozer", "x86-64", "avx", true, 4, 0, true, bd, 32, 31, 0},
+    {"bulldozer", "x86-64", "avx,f16c", true, 4, 0, true, bd, 32, 31, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0},

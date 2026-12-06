@@ -155,6 +155,8 @@ static const char* names[] = {
     "pcmpgtd",
     "shufps",
     "vextracti128",
+    "vcvtph2ps",
+    "vcvtps2ph",
     "pcmpgtb",
     "pcmpgtw",
     "pcmpgtq",
@@ -610,6 +612,15 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_VALU;
     s.defs.push(FLAGS);
     break;
+  case VCVTPH2PS:
+  case VCVTPS2PH:
+    if (!m.msize)
+      s.cls = OC_FADD;
+    else if (m.op == VCVTPH2PS)
+      mem(OC_FLOAD, true, false, 1, 0);
+    else
+      mem(OC_STORE, false, true, 0, 0);
+    break;
   case MOVDQU_LD:
   case PMOVX:
     if (!(m.aux & X_MASK))
@@ -731,6 +742,16 @@ MInst X86::spillStore(u32 reg, u32 slot) {
 bool X86::enableExt(std::string_view name) {
   if (m32)
     return enableExt32(name);
+  // F16C (Ivy Bridge, Bulldozer; every AVX2 CPU): f16 scalars in xmm
+  // registers, converted by vcvtph2ps and vcvtps2ph; VEX encoded, it implies
+  // AVX (SDM vol. 1, 14.4.1), whose VEX forms of the scalar code avoid
+  // mixing them with legacy SSE (Zen 5: GELU at 0.4x)
+  if (name == "all" || name == "avx512" || name == "avx2" || name == "f16c") {
+    features |= FT_F16CVT;
+    halfFromDouble = false;
+    if (name == "f16c")
+      return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
+  }
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
     ext = (ext & (EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
@@ -1759,6 +1780,23 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x39, r1, 0, r0, false);
       b8(1);
       break;
+    // F16C (SDM vol. 2: VEX.66.0F38.W0 13 /r, VEX.66.0F3A.W0 1D /r ib), the
+    // halves in a memory operand of half the vector; imm8 4: MXCSR.RC
+    case VCVTPH2PS:
+    case VCVTPS2PH: {
+      bool ld = m.op == VCVTPH2PS;
+      evexN = 32;
+      if (ld)
+        vx(m, 0x66, 2, 0x13, r0, 0, r1, m.msize, m.imm);
+      else if (m.msize)
+        vx(m, 0x66, 3, 0x1D, r1, 0, r0, true, m.imm);
+      else
+        vx(m, 0x66, 3, 0x1D, r1, 0, r0, false);
+      evexN = 64;
+      if (!ld)
+        b8(4);
+      break;
+    }
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:
