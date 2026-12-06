@@ -868,3 +868,84 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
     }
   irCleanup(f);
 }
+
+// Add with carry and subtract with borrow (FT_CARRY) from the carry of the
+// legalized wide sums (LLVM's DAGCombiner folds the same compare into
+// ADDCARRY): (a + b) + (s <u y) for s = x + y is AddC(a, b, s), (a - b) -
+// (x <u y) for s = x - y is SubC(a, b, s); right after s, which moves down
+// to its user when a or b come later
+void formCarries(IRModule& m, IRFunc* f) {
+  if (!(m.features & FT_CARRY))
+    return;
+  bool any = false;
+  auto pos = [](Block* bb, Inst* i) {
+    for (u32 j = 0; j < bb->insts.n; j++)
+      if (bb->insts[j] == i)
+        return j;
+    return bb->insts.n;
+  };
+  for (Block* bb : f->blocks)
+    for (u32 j = 0; j < bb->insts.n; j++) {
+      Inst *c = bb->insts[j], *s = nullptr;
+      if (c->dead || c->op != Op::LtU || c->imm || c->ty != IT_W)
+        continue;
+      Inst *x = c->args[0], *y = c->args[1];
+      bool sub = false;
+      if (x->op == Op::Add && x->bb == bb && (x->args[0] == y || x->args[1] == y))
+        s = x;
+      for (Inst* w : x->users)
+        if (!s && !w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && w->args[1] == y)
+          s = w, sub = true;
+      u32 n;
+      Inst* u = s ? nonDbgUser(c, n) : nullptr;
+      if (!u || n != 1 || u->bb != bb || u->ty != IT_W || u->op != (sub ? Op::Sub : Op::Add) || u->args[0] == u->args[1] ||
+          (sub && u->args[1] != c) || s->ty != IT_W)
+        continue;
+      for (Inst* w : s->users)
+        u = w->op == Op::AddC || w->op == Op::SubC ? nullptr : u;
+      if (!u)
+        continue;
+      Inst *p = u->args[u->args[0] == c ? 1 : 0], *a = p, *b = nullptr;
+      if (p->op == u->op && p->bb == bb && p->ty == IT_W && nonDbgUser(p, n) == u && n == 1) {
+        a = p->args[0];
+        b = p->args[1];
+      }
+      u32 P = pos(bb, s), Q = pos(bb, u);
+      bool up = P < Q, down = P < Q;
+      for (Inst* o : {a, b})
+        up &= !o || o->bb != bb || pos(bb, o) < P;
+      for (Inst* w : s->users)
+        down &= w == c || w->bb != bb || pos(bb, w) > Q;
+      if (!up && !down)
+        continue;
+      if (!up) {
+        bb->insts.erase(P);
+        bb->insts.insert(--Q, s);
+        P = Q;
+      }
+      if (!b) {
+        b = m.A.make<Inst>();
+        b->op = Op::Const;
+        b->ty = IT_W;
+        b->id = f->nextId++;
+        b->bb = bb;
+        b->loc = u->loc;
+        bb->insts.insert(P++, b);
+      }
+      Inst* r = m.A.make<Inst>();
+      r->op = sub ? Op::SubC : Op::AddC;
+      r->ty = IT_W;
+      r->id = f->nextId++;
+      r->bb = bb;
+      r->loc = u->loc;
+      r->lowBits = u->lowBits;
+      for (Inst* o : {a, b, s})
+        addArg(r, o);
+      bb->insts.insert(P + 1, r);
+      replaceAllUses(u, r);
+      any = true;
+      j = P;
+    }
+  if (any)
+    irCleanup(f);
+}

@@ -115,6 +115,14 @@ static const char* names[OP_COUNT] = {
     "pop",
     "vpush",
     "vpop",
+    "adds",
+    "subs",
+    "adc",
+    "sbc",
+    "adds",
+    "subs",
+    "adc",
+    "sbc",
     "mov",
     "vmov",
     "li",
@@ -132,6 +140,8 @@ static const char* names[OP_COUNT] = {
 
 // data processing opcodes of the register and immediate forms
 static const u8 dpOp[] = {0, 1, 2, 3, 4, 12, 14};
+// adds, subs, adc, sbc
+static const u8 carryOp[] = {4, 2, 5, 6};
 enum : u32 { DP_AND = 0,
              DP_SUB = 2,
              DP_RSB = 3,
@@ -162,7 +172,7 @@ ARM32::ARM32() {
   // multiply-add in VFPv3 (vfpv4)
   shAdd = 0xfffffffe;  // add with a shifted register
   features = FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
-             FT_INDEXED | FT_FDIV;
+             FT_INDEXED | FT_FDIV | FT_CARRY;
   // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
   addr.index(0);
   addr.shifts[0] = addr.shifts[2] = 0xff;
@@ -834,6 +844,14 @@ struct A32Emitter : Emitter {
     case POP: w(AL, 0x08BD0000 | (u32)m.imm); break;
     case VPUSH: w(AL, 0x0D2D0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
     case VPOP: w(AL, 0x0CBD0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
+    case ADDSR:
+    case SUBSR:
+    case ADCR:
+    case SBCR: dpr(carryOp[m.op - ADDSR], d, a, b, (u32)m.imm, AL, m.op <= SUBSR); break;
+    case ADDSI:
+    case SUBSI:
+    case ADCI:
+    case SBCI: dpi(carryOp[m.op - ADDSI], d, a, (u32)armImm((u32)m.imm), AL, m.op <= SUBSI); break;
     case P_MV:
       // a copy of q registers (the generic copies of vector values): vorr d, a, a
       if (isQ(d))

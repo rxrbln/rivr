@@ -409,6 +409,16 @@ struct Sel : ISel {
     put(m2(rr, v(d), rb));
   }
 
+  // add and sub setting the carry of the AddC or SubC after them (kept
+  // though nothing else reads them), adc and sbb
+  void carry(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
+    bool lo = rr == ADD || rr == SUB;
+    if (!(lo && aluMem(rr == ADD ? ADDM : SUBM, d, a, b, rr == ADD)))
+      alu(rr, ri, d, a, b, rr == ADD || rr == ADC);
+    if (lo)
+      cb->insts.back().flags |= MF_VOL;
+  }
+
   // a compare with 0 is a test: the same flags for every condition
   // compare c's operands, their low 32 bits for imm 32 (aux 1); the
   // condition of c, of the operands swapped when a constant comes first
@@ -1020,7 +1030,7 @@ struct Sel : ISel {
   bool testsAnd(Inst*) override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     bool inv;
-    if (u->ty != IT_W || !carry(c, inv))
+    if (u->ty != IT_W || carryUser(u) || !carry(c, inv))
       return false;
     switch (u->op) {
     case ::Op::Add: return u->args[0] != u->args[1];
@@ -1910,6 +1920,10 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i))); break;
     case ::Op::Add: {
+      if (carryUser(i)) {
+        carry(ADD, ADDI, i, a, b);
+        break;
+      }
       if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
         bool ca = folded[a->id] == F_COND;
         carryOp(i, ca ? b : a, ca ? a : b, false);
@@ -1933,6 +1947,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sub:
+      if (carryUser(i)) {
+        carry(SUB, SUBI, i, a, b);
+        break;
+      }
       if (folded[b->id] == F_COND) {
         carryOp(i, a, b, true);
         break;
@@ -1944,6 +1962,8 @@ struct Sel : ISel {
       else
         alu(SUB, OP_COUNT, i, a, b, false);
       break;
+    case ::Op::AddC: carry(ADC, ADCI, i, a, b); break;
+    case ::Op::SubC: carry(SBB, SBBI, i, a, b); break;
     case ::Op::Mul:
       if (aluMem(IMULM, i, a, b, true))
         break;

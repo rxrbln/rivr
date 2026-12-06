@@ -213,6 +213,8 @@ static const char* names[] = {
     "adde",
     "addic",
     "addze",
+    "addc",
+    "addme",
     "xori",
     "mr",
     "la",
@@ -244,7 +246,7 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
-             FT_FDIV | FT_INDEXED | FT_CLOOP;
+             FT_FDIV | FT_INDEXED | FT_CLOOP | (w32 ? FT_CARRY : 0u);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
   // update forms (lwzu, stfdu): pre-increments by 16 bits or a register
@@ -466,8 +468,10 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case SUBFE:
   case ADDE:
   case ADDZE:
+  case ADDC:
+  case ADDME:
     s.cls = OC_ALU;
-    if (m.op == SUBFE || m.op == ADDE || m.op == ADDZE)
+    if (m.op == SUBFE || m.op == ADDE || m.op == ADDZE || m.op == ADDME)
       s.uses.push(CA);
     s.defs.push(CA);
     break;
@@ -953,6 +957,8 @@ struct PpcEmitter : Emitter {
     case SUBFE: b32(xform(d, a, b, 136)); break;
     case ADDE: b32(xform(d, a, b, 138)); break;
     case ADDZE: b32(xform(d, a, 0, 202)); break;
+    case ADDC: b32(xform(d, a, b, 10)); break;
+    case ADDME: b32(xform(d, a, 0, 234)); break;
     case ADDIC: b32(dform(12, d, a, m.imm)); break;
     case XORI: b32(dform(26, a, d, m.imm)); break;
     case EXTSB: b32(xform(a, d, 0, 954)); break;

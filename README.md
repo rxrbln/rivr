@@ -338,7 +338,12 @@ Working end to end on all targets:
   loads and stores in target byte order). An addition's carry compares
   the low sum with the second operand's low half (`lo < y.lo`, unless
   that is a constant), so the first, often a loop-carried sum, dies at
-  the add and needs no copy. Division and 64-bit int/float
+  the add and needs no copy. Targets with a carry flag (`FT_CARRY`:
+  32-bit ARM, i386, 32-bit PowerPC) get the chain back as `AddC`/`SubC`
+  ops (`formCarries` after expansion, as LLVM's DAG combiner forms
+  `ADDCARRY`): `adds`/`adc`, `add`/`adc`, `addc`/`adde` (`subs`/`sbc`,
+  `sub`/`sbb`, `subfc`/`subfe` for subtractions) instead of a compare,
+  a set and an add. Division and 64-bit int/float
   conversions call runtime helpers that are written in rivr
   (`comp/prelude.cc`, with libgcc names).
 - 16-bit targets (AVR): the word (`IT_W`, `isize`, pointers) has 16 bits

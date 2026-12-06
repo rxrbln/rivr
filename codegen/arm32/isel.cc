@@ -136,7 +136,7 @@ struct Sel : ISel {
   // the product of a sum or difference that mla or mls takes: a
   // multiplication only it uses, in its block, not beside an immediate
   static Inst* fusedProduct(Inst* s) {
-    if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub))
+    if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub) || carryUser(s))
       return nullptr;
     for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
       Inst *m = s->args[k], *o = s->args[1 - k];
@@ -193,6 +193,22 @@ struct Sel : ISel {
     u32 ra = reg(a);
     MInst m = mR(rop, v(i), ra, 0);
     m.r[2] = operand(b, i, m.imm);
+    put(m);
+  }
+  // adds and subs setting the carry of the AddC or SubC after them (kept
+  // though nothing else reads them), adc and sbc: a + k + c is a - ~k - !c
+  void carry(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+    if (isC(a) && (rop == ADDSR || rop == ADCR))
+      std::swap(a, b);
+    i64 k = isC(b) ? (i64)(u32)b->imm : 0;
+    if (isC(b) && armImm((u32)k) < 0 && (rop == ADCR || rop == SBCR) && armImm(~(u32)k) >= 0) {
+      iop = rop == ADCR ? SBCI : ADCI;
+      k = ~(u32)k;
+    }
+    u32 ra = reg(a);
+    MInst m = isC(b) && armImm((u32)k) >= 0 ? mI(iop, v(i), ra, k) : mR(rop, v(i), ra, reg(b));
+    if (rop == ADDSR || rop == SUBSR)
+      m.flags |= MF_VOL;
     put(m);
   }
   // commutative: a constant or a shifted operand second
@@ -758,6 +774,10 @@ struct Sel : ISel {
       break;
     case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add:
+      if (carryUser(i)) {
+        carry(ADDSR, ADDSI, i, a, b);
+        break;
+      }
       if (mulAdd(i))
         break;
       if (isC(a))
@@ -768,6 +788,10 @@ struct Sel : ISel {
         comm(ADDR, ADDI, i, a, b);
       break;
     case ::Op::Sub:
+      if (carryUser(i)) {
+        carry(SUBSR, SUBSI, i, a, b);
+        break;
+      }
       if (mulAdd(i))
         break;
       if (isC(b) && armImm((u32)b->imm) < 0 && armImm((u32)-b->imm) >= 0)
@@ -777,6 +801,8 @@ struct Sel : ISel {
       else
         alu(SUBR, SUBI, i, a, b);
       break;
+    case ::Op::AddC: carry(ADCR, ADCI, i, a, b); break;
+    case ::Op::SubC: carry(SBCR, SBCI, i, a, b); break;
     case ::Op::Mul: {
       if (fusedMul(i))
         break;  // in the sum's mla or mls
