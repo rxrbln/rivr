@@ -1,6 +1,6 @@
 // rivr - test harness: a static ELF64 PA-RISC executable (hppa64, wide mode
-// code) as an ELF32 one with the same segments, for qemu-hppa's PA 2.0 CPUs,
-// which run ELF32 in narrow mode only. The code then runs with 32-bit
+// code) as an ELF32 one with the same segments and symbols, for qemu-hppa's
+// PA 2.0 CPUs, which run ELF32 in narrow mode only. The code then runs with 32-bit
 // effective addresses: it checks the PA 2.0 instructions, the calling
 // convention and frames, not wide addressing or the 64-bit kernel ABI.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
@@ -55,7 +55,53 @@ int main(int argc, char** argv) {
     }
     ph.push_back(h);
   }
-  // the ELF32 header and program headers over the ELF64 ones, no sections
+  uint64_t shoff = get(b, 40, 8);
+  unsigned shnum = (unsigned)get(b, 60, 2), shent = (unsigned)get(b, 58, 2), shstrndx = (unsigned)get(b, 62, 2);
+  struct Sh {
+    uint32_t name, type, link, info;
+    uint64_t flags, addr, off, size, align, entsize;
+  };
+  std::vector<Sh> sh;
+  for (unsigned k = 0; k < shnum; k++) {
+    size_t p = shoff + (size_t)k * shent;
+    sh.push_back({(uint32_t)get(b, p, 4), (uint32_t)get(b, p + 4, 4), (uint32_t)get(b, p + 40, 4), (uint32_t)get(b, p + 44, 4),
+                  get(b, p + 8, 8), get(b, p + 16, 8), get(b, p + 24, 8), get(b, p + 32, 8), get(b, p + 48, 8),
+                  get(b, p + 56, 8)});
+  }
+  // the symbol tables as ELF32 ones (smaller entries) in place, for the unwinder's names
+  for (Sh& s : sh) {
+    if (s.type != 2 || s.entsize != 24)
+      continue;
+    size_t n = s.size / 24;
+    for (size_t k = 0; k < n; k++) {
+      size_t i = s.off + 24 * k, o = s.off + 16 * k;
+      uint64_t name = get(b, i, 4), info = get(b, i + 4, 2), shndx = get(b, i + 6, 2), value = get(b, i + 8, 8),
+               size = get(b, i + 16, 8);
+      put(b, o, name, 4);
+      put(b, o + 4, value, 4);
+      put(b, o + 8, size, 4);
+      put(b, o + 12, info, 2);
+      put(b, o + 14, shndx, 2);
+    }
+    s.size = 16 * n;
+    s.entsize = 16;
+    s.align = 4;
+  }
+  for (size_t k = 0; k < sh.size(); k++) {
+    size_t p = shoff + 40 * k;
+    const Sh& s = sh[k];
+    put(b, p, s.name, 4);
+    put(b, p + 4, s.type, 4);
+    put(b, p + 8, s.flags, 4);
+    put(b, p + 12, s.addr, 4);
+    put(b, p + 16, s.off, 4);
+    put(b, p + 20, s.size, 4);
+    put(b, p + 24, s.link, 4);
+    put(b, p + 28, s.info, 4);
+    put(b, p + 32, s.align, 4);
+    put(b, p + 36, s.entsize, 4);
+  }
+  // the ELF32 header and program headers over the ELF64 ones
   for (size_t k = 0; k < 64 + 56 * ph.size(); k++)
     b[k] = 0;
   const uint8_t ident[8] = {0x7f, 'E', 'L', 'F', 1, 2, 1, 3};
@@ -65,12 +111,15 @@ int main(int argc, char** argv) {
   put(b, 18, 15, 2);  // EM_PARISC
   put(b, 20, 1, 4);
   put(b, 24, entry, 4);
-  put(b, 28, 52, 4);      // phoff
+  put(b, 28, 52, 4);  // phoff
+  put(b, 32, shoff, 4);
   put(b, 36, 0x0214, 4);  // EFA_PARISC_2_0, narrow
   put(b, 40, 52, 2);
   put(b, 42, 32, 2);
   put(b, 44, ph.size(), 2);
   put(b, 46, 40, 2);
+  put(b, 48, sh.size(), 2);
+  put(b, 50, shstrndx, 2);
   for (size_t k = 0; k < ph.size(); k++) {
     size_t p = 52 + 32 * k;
     put(b, p, ph[k].type, 4);

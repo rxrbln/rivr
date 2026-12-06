@@ -3898,8 +3898,8 @@ describes it. Nothing here runs wide mode code (see the limitations).
   `hppa64_dwarf_reg_to_regnum` (fr4 at 72 in steps of 2), CFI with rp at
   CFA - 16.
 - Checked without wide mode: `tests/narrow.sh` turns the ELF64
-  executable into an ELF32 one with the same segments (`tests/narrow.cc`)
-  and runs it in narrow mode under `qemu-hppa -cpu pa-8700` (PA 2.0
+  executable into an ELF32 one with the same segments and symbol table
+  (`tests/narrow.cc`) and runs it in narrow mode under `qemu-hppa -cpu pa-8700` (PA 2.0
   instructions, 32-bit effective addresses, 2 GB of address space): all
   tests pass at every level in every mode (plain, base at 1 GB, soft,
   and `obj` with GNU ld 2.47 for hppa64-linux, `-e _start
@@ -6568,9 +6568,9 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   unwinding yet). Its own unwind format (`.IA_64.unwind`, Intel 245358)
   would have needed a second table layout and a descriptor decoder for
   the same two facts.
-  PA-RISC 2.0 ran once in narrow mode (`tests/narrow.sh`): all frames,
-  without names, the converted ELF32 has no symbol table; its function
-  values are descriptors, so `Op::Pc` takes the code address directly.
+  PA-RISC 2.0 runs in narrow mode (`tests/narrow.sh`, the symbol table
+  converted to ELF32 entries for the names); its function values are
+  descriptors, so `Op::Pc` takes the code address directly.
   i860 follows the generic rules but was not run.
 - **Tests:** `tests/throw.rv` throws from a leaf (a frame only on the
   throwing path), through a shrink-wrapped region, past an early return's
