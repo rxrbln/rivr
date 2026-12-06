@@ -37,15 +37,17 @@ expect_diags() {
 }
 
 # "// ir: text" must appear in the optimized IR, "// ir-not: text" must not,
-# "// ir-count: N text" exactly N times
+# "// ir-count: N text" exactly N times; the same for KIND asm (the -S
+# listing) as the third argument
 expect_ir() {
-	sed -n 's,^// ir: *,,p' $1 | while IFS= read -r w; do
+	k=${3:-ir}
+	sed -n "s,^// $k: *,,p" $1 | while IFS= read -r w; do
 		grep -qF -- "$w" $2 || { echo "  missing: $w"; return 1; }
 	done || return 1
-	sed -n 's,^// ir-not: *,,p' $1 | while IFS= read -r w; do
+	sed -n "s,^// $k-not: *,,p" $1 | while IFS= read -r w; do
 		! grep -qF -- "$w" $2 || { echo "  present: $w"; return 1; }
 	done || return 1
-	sed -n 's,^// ir-count: *,,p' $1 | while read -r c w; do
+	sed -n "s,^// $k-count: *,,p" $1 | while read -r c w; do
 		g=$(grep -cF -- "$w" $2)
 		[ "$g" = "$c" ] || { echo "  $g times, expected $c: $w"; return 1; }
 	done
@@ -106,7 +108,9 @@ high_base() {
 # PowerPC (classic FPU without fcfid or VSX), the G4 for AltiVec; the
 # Cortex-A8 for ARM (ARMv7-A, VFPv3 without idiv and VFPv4), the Cortex-A15
 # for idiv, VFPv4 and NEON; the EV56 for Alpha (BWX without FIX, CIX and MVI), the
-# EV67 for them; the VR5432 (MIPS IV) for n64, MIPS64r2 for its extension.
+# EV67 for them; for n64 the 5Kf (MIPS64r1: qemu's MIPS IV CPU, the
+# VR5432, refuses the COP1X madd.fmt and ldxc1 in user mode, as its XX bit
+# stays clear), MIPS64r2 for its extension.
 # qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
 # PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
@@ -114,18 +118,18 @@ high_base() {
 # Core Duo (32-bit, SSE3) for its extensions; the e5500 for 64-bit PowerPC
 # big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
 # POWER7 for little endian (the first qemu runs little endian), POWER8 for
-# their extensions
+# their extensions; the UltraSPARC II without VIS 2 (qemu gives its models
+# VIS 2) for sparc64, the T2 with VIS 3 (qemu has no T4) for its extensions
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo VR5432 ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; esac
+	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; *) qemu_cpu $1 ;; esac
 }
-# rivr built for the target (make cross) may need more: T2's R5000 code
-# uses ldxc1, which qemu's VR5432 refuses in user mode; the host's 32-bit libraries
-# (glibc, libstdc++) need more than the 486
+# rivr built for the target (make cross) may need more: the host's 32-bit
+# libraries (glibc, libstdc++) need more than the 486
 qemu_cpu_host() {
-	case $1 in mips64|mips64el) echo 5Kf ;; i386) echo coreduo ;; *) qemu_cpu $1 ;; esac
+	case $1 in i386) echo coreduo ;; sparc64) ;; *) qemu_cpu $1 ;; esac
 }
 
 # the CPU models of a target (--cpu, scheduled code with the extensions
@@ -167,7 +171,7 @@ has_pic() {
 	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 has_ext() {
-	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc64) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for
@@ -720,7 +724,7 @@ part_level() {
 
 # the optimized IR of tests/opt is target independent for 64-bit words (rv64,
 # or the target of "// ir-target: T" for a target feature, with the options
-# of "// ir-flags:")
+# of "// ir-flags:"); "// asm:" lines check that target's -S listing
 part_ir() {
 	OUT=tmp/tests/ir
 	pass=0 fail=0
@@ -731,9 +735,16 @@ part_ir() {
 		it=${it:-rv64}
 		$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) --dump-ir lib/sys/$it.rv lib/std.rv $t > $OUT/$n.ir 2> $OUT/$n.cerr
 		# only the test's own functions, the runtime is not checked
-		awk -v src="$t" 'BEGIN { while ((getline l < src) > 0) if (l ~ /^fn /) { sub(/^fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }
+		own='BEGIN { while ((getline l < src) > 0) if (l ~ /^(pub )?fn /) { sub(/^(pub )?fn ([a-z0-9_*\[\]; ]+ )?/, "", l); sub(/\(.*/, "", l); keep[l] = 1 } }'
+		awk -v src="$t" "$own"'
 			/^fn / { name = $2; sub(/\(.*/, "", name); on = (name in keep) } on' $OUT/$n.ir > $OUT/$n.own
-		if expect_ir $t $OUT/$n.own > $OUT/$n.why; then pass=$((pass+1)); else
+		: > $OUT/$n.asm
+		if grep -q "^// asm" $t; then
+			$RIVR --target $it -O2 $(sed -n 's,^// ir-flags: *,,p' $t) -c -S lib/sys/$it.rv lib/std.rv $t -o $OUT/$n.o 2>> $OUT/$n.cerr |
+				awk -v src="$t" "$own"'
+				/^[^\t.#]/ { name = $1; sub(/:.*/, "", name); on = (name in keep) } on' > $OUT/$n.asm
+		fi
+		if expect_ir $t $OUT/$n.own > $OUT/$n.why && expect_ir $t $OUT/$n.asm asm >> $OUT/$n.why; then pass=$((pass+1)); else
 			echo "FAIL ir $n"; sed 's/^/  /' $OUT/$n.why; fail=$((fail+1))
 		fi
 	done

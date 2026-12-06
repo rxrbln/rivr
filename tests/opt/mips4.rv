@@ -1,0 +1,98 @@
+// exit: 0
+// MIPS IV on n64: contracted products as madd.fmt, msub.fmt and, for a
+// negated sum, nmadd.fmt and nmsub.fmt (which round the product on the
+// R5000, so fma() stays the correctly rounded helper); c - a * b and
+// -(a * b) - c keep their signed zeros (neg.fmt, not nmsub or nmadd);
+// float loads and stores at base + index (lwxc1, ldxc1, swxc1, sdxc1)
+// ir-target: mips64
+// ir: :f64 = fma.madd %0, %1, %2
+// ir: :f32 = fma.madd
+// asm: madd.fmt
+// asm: msub.fmt
+// asm: nmadd.fmt
+// asm: nmsub.fmt
+// asm: jal	__rv_fma
+// asm: lwxc1
+// asm: ldxc1
+// asm: swxc1
+// asm: sdxc1
+
+pub fn f64 madd(f64 a, f64 b, f64 c) {
+    a * b + c
+}
+
+pub fn f64 msub(f64 a, f64 b, f64 c) {
+    a * b - c
+}
+
+pub fn f64 rsub(f64 a, f64 b, f64 c) {
+    c - a * b
+}
+
+pub fn f64 nsub(f64 a, f64 b, f64 c) {
+    -(a * b) - c
+}
+
+pub fn f64 negsum(f64 a, f64 b, f64 c) {
+    -(a * b + c)
+}
+
+pub fn f32 negdiff(f32 a, f32 b, f32 c) {
+    -(a * b - c)
+}
+
+pub fn f32 maddf(f32 a, f32 b, f32 c) {
+    c + a * b
+}
+
+pub fn axpy(isize n, f64 a, *f64 x, *f64 y) {
+    for (isize i = 0; i < n; i += 1)
+        y[i] = y[i] + a * x[i];
+}
+
+pub fn swap(*f32 p, isize i, isize j) {
+    f32 t = p[i];
+    p[i] = p[j];
+    p[j] = t;
+}
+
+pub fn u64 sign(f64 x) {
+    bitcast(x) >> 63
+}
+
+// the operands from argc (1), so no constants fold the forms away
+fn isize main(isize argc, **u8 argv) {
+    f64 one = argc as f64;
+    f64 two = 2.0 * one, three = 3.0 * one, five = 5.0 * one, six = 6.0 * one;
+    f64 zero = 0.0 * one, nz = -0.0 * one;
+    f32 sone = argc as f32;
+    isize bad = 0;
+    bad += (madd(two, three, five) != 11.0) as isize;
+    bad += (msub(two, three, five) != 1.0) as isize;
+    bad += (rsub(two, five, three) != -7.0) as isize;
+    bad += (nsub(two, five, three) != -13.0) as isize;
+    bad += (negsum(two, five, three) != -13.0) as isize;
+    bad += (negdiff(2.0 * sone, 3.0 * sone, sone) != -5.0) as isize;
+    bad += (maddf(2.0 * sone, 3.0 * sone, 4.0 * sone) != 10.0) as isize;
+    // +0 where the instructions that negate their sum would give -0
+    bad += (sign(rsub(two, three, six)) != 0) as isize;
+    bad += (sign(nsub(zero, five, nz)) != 0) as isize;
+    bad += (sign(negsum(zero, five, nz)) != 1) as isize;
+    // fma() rounds once: (1 + 2^-30)(1 - 2^-30) - 1 is -2^-60, not 0
+    f64 e = 1.0 / 1073741824.0;
+    bad += (fma(1.0 + e * one, 1.0 - e * one, -one) != -e * e) as isize;
+    [5]f64 x, y;
+    [4]f32 q;
+    for (isize i = 0; i < 5; i += 1) {
+        x[i] = i as f64 * one;
+        y[i] = 1.0;
+    }
+    axpy(5 * argc, two, &x[0], &y[0]);
+    for (isize i = 0; i < 5; i += 1)
+        bad += (y[i] != 2.0 * i as f64 + 1.0) as isize;
+    for (isize i = 0; i < 4; i += 1)
+        q[i] = i as f32;
+    swap(&q[0], argc, 3 * argc);
+    bad += (q[1] != 3.0 || q[3] != 1.0 || q[0] != 0.0) as isize;
+    bad
+}

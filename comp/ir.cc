@@ -121,6 +121,7 @@ const char* featureName(u32 bit) {
   case FT_FROUND: return "fround";
   case FT_F16: return "f16";
   case FT_F16CVT: return "f16cvt";
+  case FT_MADD: return "madd";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }
@@ -594,6 +595,10 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             fprintf(out, ".seg%lld", (long long)i->imm);
           break;
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
+        case Op::FMA:
+          if (i->aux)
+            fprintf(out, ".madd");
+          break;
         case Op::Arg:
           fprintf(out, " %lld", (long long)i->imm);
           if (i->aux)

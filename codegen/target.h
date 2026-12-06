@@ -365,6 +365,7 @@ struct Target : TargetCost {
   u64 pageSize = 4096;
   bool bigEndian = false;
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
+  bool slowRecord = false;    // CpuModel::slowRecord
   bool is64 = true;           // ELF class and pointer size
   bool word16 = false;        // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64

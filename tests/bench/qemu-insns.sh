@@ -3,7 +3,8 @@
 # (tests/bench/insns.cc), per test and, with PROFILE=1, per function in
 # build/bench/insns-TARGET/TEST.prof: compares builds of one target, not
 # clocks. TARGET as for --target; QEMU_CPU picks the CPU model, RIVR_FLAGS
-# adds options (-mieee, --cpu +EXT ...).
+# adds options (-mieee, --cpu +EXT ...), NOFLAGS (a sed pattern) drops some
+# of a test's own (-ffp-contract=off, to measure contraction).
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 T=${1:?usage: qemu-insns.sh TARGET}
@@ -23,7 +24,9 @@ ${CXX:-g++} -O2 -std=c++17 -shared -fPIC -fno-exceptions -fno-rtti $(pkg-config 
 	-o $D/insns.so tests/bench/insns.cc || exit 1
 printf "%-10s %14s\n" test insns
 for t in $TESTS; do
-	src="lib/sys/$T.rv lib/std.rv $(sed -n 's,^// flags: *,,p' tests/$t.rv) tests/$t.rv"
+	f=$(sed -n 's,^// flags: *,,p' tests/$t.rv)
+	[ -z "$NOFLAGS" ] || f=$(printf "%s\n" "$f" | sed "s,$NOFLAGS,,g")
+	src="-I . lib/sys/$T.rv lib/std.rv $f tests/$t.rv"
 	$RIVR --target $T $OPT $RIVR_FLAGS $src -o $D/$t || exit 1
 	$Q -plugin $D/insns.so${PROFILE:+,profile=$D/$t.raw} -d plugin -D $D/$t.log $D/$t > $D/$t.out
 	rc=$?

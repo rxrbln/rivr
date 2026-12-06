@@ -21,10 +21,38 @@ static u32 liCost(i64 v, bool v9) {
 }
 u32 SPARC::constCost(i64 v) const { return liCost(v, v9); }
 
+// VIS lane operations (doubles, d = a op b)
+static const VecForm vecForms[] = {
+    {::Op::Add, VL_16, VS_BIN, FPADD16},
+    {::Op::Add, VL_32, VS_BIN, FPADD32},
+    {::Op::Sub, VL_16, VS_BIN, FPSUB16},
+    {::Op::Sub, VL_32, VS_BIN, FPSUB32},
+    {::Op::Neg, VL_16, VS_NEG, FPSUB16},
+    {::Op::Neg, VL_32, VS_NEG, FPSUB32},
+    {::Op::And, VL_INT, VS_BIN, FAND},
+    {::Op::Or, VL_INT, VS_BIN, FOR},
+    {::Op::Xor, VL_INT, VS_BIN, FXOR},
+};
+// fpcmp opf of 16-bit lanes, those of 32-bit ones 4 above
+enum : u32 { PC_LE = 0x020,
+             PC_NE = 0x022,
+             PC_GT = 0x028,
+             PC_EQ = 0x02a };
+
 struct Sel : ISel {
+  SPARC& T;
   bool v9;
   i64 bias;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool w64) : ISel(m, fn, out), v9(w64), bias(w64 ? BIAS64 : 0) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), bias(t.v9 ? BIAS64 : 0) {
+    vec = vecForms;
+    nvec = sizeof vecForms / sizeof *vecForms;
+  }
+  // vectors in the doubles, VIS realignment controls (addresses) in integer registers
+  u8 cls(Inst* i) override {
+    if (i->op == ::Op::VAlignCtl)
+      return RC_INT;
+    return isVecTy(i->ty) || isFloatTy(i->ty) ? RC_FP : RC_INT;
+  }
 
   // moves between the register files go through memory
   i32 cvtSlot = -1;
@@ -471,8 +499,7 @@ struct Sel : ISel {
   // the 64-bit integer x as a float in a new FPR
   u32 xToF(u32 x, bool single) {
     u32 t = newV(RC_FP), d = newV(RC_FP);
-    toSlot(STX, x);
-    fromSlot(LDDF, t);
+    toFpr(t, x);
     put(mI(FXTO, d, t, single));
     return d;
   }
@@ -480,9 +507,22 @@ struct Sel : ISel {
   u32 fToX(u32 a, bool single) {
     u32 t = newV(RC_FP), d = newV();
     put(mI(FTOX, t, a, single));
-    toSlot(STDF, t);
-    fromSlot(LDX, d);
+    if (T.vis3)
+      put(mI(MOVDTOX, d, t, 0));
+    else {
+      toSlot(STDF, t);
+      fromSlot(LDX, d);
+    }
     return d;
+  }
+  // the doubleword x into the double t (VIS 3 movxtod, else through memory)
+  void toFpr(u32 t, u32 x) {
+    if (T.vis3) {
+      put(mI(MOVXTOD, t, x, 0));
+      return;
+    }
+    toSlot(STX, x);
+    fromSlot(LDDF, t);
   }
 
   void fop(Inst* i) {
@@ -700,7 +740,192 @@ struct Sel : ISel {
     put(m);
   }
 
+  // --- VIS vectors: lanes in the doubles (big endian, lane 0 the most
+  // significant); compares give integer bits (bit L - 1 lane 0), their
+  // lane masks come from a table (search loops need no VAll: ldd aligns) ---
+  u32 vecZero() override {
+    MInst m = mP(FZERO);
+    m.nd = 1;
+    m.r[0] = newV(RC_FP);
+    put(m);
+    return m.r[0];
+  }
+  static bool vcmp(Inst* x) { return (x->op == ::Op::Eq || x->op == ::Op::LtS) && isVecTy(x->ty); }
+  // a compare whose users are all nots (each computes the inverse itself)
+  static bool notsOnly(Inst* x) {
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && u->op != ::Op::Not)
+        return false;
+    return true;
+  }
+  // a not that each of its users (vector ands) takes as fandnot2
+  static bool andNot(Inst* x) {
+    if (x->op != ::Op::Not || !isVecTy(x->ty) || vcmp(x->args[0]) || !realUsers(x))
+      return false;
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && (u->op != ::Op::And || u->args[0] == u->args[1]))
+        return false;
+    return true;
+  }
+  // the lane mask of compare m (Eq, LtS as b > a, or a not of one): its
+  // fpcmp bits, the mask from the module's table of 16 (or 4) doubles
+  void mask(Inst* m) {
+    bool inv = m->op == ::Op::Not;
+    Inst* c = inv ? m->args[0] : m;
+    bool eq = c->op == ::Op::Eq, w32 = laneBytes(c->ty) == 4;
+    u32 ra = reg(c->args[eq ? 0 : 1]), rb = reg(c->args[eq ? 1 : 0]), g = newV(), x = newV(), t = newV();
+    MInst f = mR(FPCMP, g, ra, rb);
+    f.imm = (eq ? (inv ? PC_NE : PC_EQ) : (inv ? PC_LE : PC_GT)) + (w32 ? 4 : 0);
+    put(f);
+    la(t, maskTable(w32));
+    put(mI(SLLX, x, g, 3));
+    MInst l = mI(LDDF, v(m), t, 0);
+    l.nu = 2;
+    l.r[2] = x;
+    l.base = 1;
+    l.index = 2;
+    put(l);
+  }
+  // the lane masks of the fpcmp bits b of 16-bit (or 32-bit) lanes, once per module
+  u32 maskTable(bool w32) {
+    Sym name = strtab.intern(w32 ? ".Lvismask32" : ".Lvismask16");
+    if (T.tabMod != &M) {
+      T.tabMod = &M;
+      T.tabGlobal[0] = T.tabGlobal[1] = ~0u;
+    }
+    u32& g = T.tabGlobal[w32];
+    if (g < M.globals.n && M.globals[g].name == name)
+      return g;
+    u32 L = w32 ? 2 : 4;
+    Global& gl = M.globals.add();
+    gl.name = name;
+    gl.align = 8;
+    for (u32 b = 0; b < (1u << L); b++)
+      for (u32 k = 0; k < 8; k++)
+        gl.data.push((u8)(b >> (L - 1 - k * L / 8) & 1 ? 0xff : 0));
+    g = M.globals.n - 1;
+    return g;
+  }
+  // a word in every lane of a double
+  void splat(Inst* i) {
+    u32 S = laneBytes(i->ty), w = 8 * S;
+    Inst* a = i->args[0];
+    if (isC(a)) {
+      u64 x = (u64)a->imm & (w == 64 ? ~0ull : (1ull << w) - 1);
+      for (u32 s = w; s < 64; s *= 2)
+        x |= x << s;
+      poolLoad(v(i), x, false);
+      return;
+    }
+    u32 x = reg(a), z = newV();
+    if (S == 1)
+      put(mI(AND, z, x, 0xff));
+    else if (S == 4)
+      put(mI(SRL, z, x, 0));
+    else {
+      u32 t = newV();
+      put(mI(SLLX, t, x, 64 - w));
+      put(mI(SRLX, z, t, 64 - w));
+    }
+    for (u32 s = w; s < 64; s *= 2) {
+      u32 t = newV(), o = newV();
+      put(mI(SLLX, t, z, s));
+      put(mR(OR, o, z, t));
+      z = o;
+    }
+    toFpr(v(i), z);
+  }
+  void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    switch (i->op) {
+    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty)); return;
+    case ::Op::Eq:
+    case ::Op::LtS:
+      if (!notsOnly(i))
+        mask(i);
+      return;
+    case ::Op::Not:
+      if (vcmp(a))
+        mask(i);
+      else if (!andNot(i))
+        put(mI(FNOT1, v(i), reg(a), 0));
+      return;
+    // VIS 3: the counts (constants) in every lane
+    case ::Op::Shl:
+    case ::Op::ShrL:
+    case ::Op::ShrA: {
+      u32 w = 8 * laneBytes(i->ty), k = newV(RC_FP);
+      if (!isC(b) || w == 8)
+        fatal("internal: no VIS shift of this vector");
+      u64 c = (u64)b->imm & (w - 1);
+      for (u32 s = w; s < 64; s *= 2)
+        c |= c << s;
+      poolLoad(k, c, false);
+      u32 ra = reg(a);
+      put(mR(FSLL16 + (w == 32 ? 3 : 0) + ((u32)i->op - (u32)::Op::Shl), v(i), ra, k));
+      return;
+    }
+    case ::Op::And:
+      if (andNot(a) || andNot(b)) {
+        Inst *nx = andNot(a) ? a : b, *y = nx == a ? b : a;
+        u32 ry = reg(y), rx = reg(nx->args[0]);
+        put(mR(FANDNOT2, v(i), ry, rx));
+        return;
+      }
+      break;
+    default: break;
+    }
+    if (vecForm(i))
+      return;
+    switch (i->op) {
+    case ::Op::VLoad: {
+      if (i->size != laneBytes(i->ty) || i->imm)
+        fatal("internal: no VIS form of this vector load");
+      MInst m = mI(LDDF, v(i), 0, 0);
+      if (i->aux == 3) {
+        u32 t = newV();
+        put(mI(AND, t, reg(a), -8));
+        m.r[1] = t;
+      } else
+        addrMode(a, m, 1, 8);
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      if (i->size != laneBytes(b->ty) || i->imm)
+        fatal("internal: no VIS form of this vector store");
+      MInst m = mS(STDF, 0, reg(b), 0);
+      addrMode(a, m, 0, 8);
+      put(m);
+      break;
+    }
+    case ::Op::VSplat: splat(i); break;
+    // the realignment control is the address modulo 8: alignaddr sets
+    // GSR.align before each faligndata (streams differ), an aligned one takes hi
+    case ::Op::VAlignCtl: put(mI(AND, v(i), reg(a), 7)); break;
+    case ::Op::VRealign: {
+      u32 lo = reg(a), hi = reg(b), c = reg(i->args[2]), t = newV(RC_FP);
+      MInst al = mP(ALIGNADDR);
+      al.nu = 1;
+      al.r[0] = c;
+      put(al);
+      put(mR(FALIGNDATA, t, lo, hi));
+      MInst m = mR(FMOVRZ, v(i), t, hi);
+      m.nu = 3;
+      m.r[3] = c;
+      put(m);
+      break;
+    }
+    default: fatal("internal: no VIS form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore) {
+      vinst(i);
+      return;
+    }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -751,7 +976,10 @@ struct Sel : ISel {
       break;
     case ::Op::Mul: alu(v9 ? MULX : SMUL, v(i), a, b, true); break;
     case ::Op::MulHU:
-      if (v9) {
+      if (T.vis3) {
+        u32 ra = reg(a), rb = reg(b);
+        put(mR(UMULXHI, v(i), ra, rb));
+      } else if (v9) {
         u32 ra = reg(a), rb = reg(b);
         mulhu64(v(i), ra, rb);
       } else {
@@ -776,6 +1004,34 @@ struct Sel : ISel {
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i, a, b); break;
     case ::Op::Neg: put(mR(SUB, v(i), G0, reg(a))); break;
+    // VIS 3 (FT_CLZ): lzcnt of the zero-extended value, less the bits above it
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (n == 64) {
+        put(mI(LZCNT, v(i), x, 0));
+        break;
+      }
+      u32 z = newV(), c = newV();
+      if (n == 8)
+        put(mI(AND, z, x, 255));
+      else if (n == 32)
+        put(mI(SRL, z, x, 0));
+      else {
+        u32 t = newV();
+        put(mI(SLLX, t, x, 64 - n));
+        put(mI(SRLX, z, t, 64 - n));
+      }
+      put(mI(LZCNT, c, z, 0));
+      put(mI(ADD, v(i), c, (i64)n - 64));
+      break;
+    }
+    // VIS 3 (FT_FMOVE): moves between the register files
+    case ::Op::Bitcast: {
+      bool single = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32;
+      u16 op = isFloatTy(i->ty) ? (single ? MOVWTOS : MOVXTOD) : (single ? MOVSTOUW : MOVDTOX);
+      put(mI(op, v(i), reg(a), 0));
+      break;
+    }
     case ::Op::Not: put(mR(XNOR, v(i), reg(a), G0)); break;
     case ::Op::Eq:
     case ::Op::Ne:
@@ -864,7 +1120,7 @@ struct Sel : ISel {
 };
 
 void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, v9);
+  Sel s(m, f, mf, *this);
   s.run();
   // without calls the leaf registers first: the ins (the caller's outs
   // when no window is saved) and globals, then those that need a window

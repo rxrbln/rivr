@@ -1516,11 +1516,209 @@ struct Opt {
     return foldBinary(x->op, x->args[0]->ty, a, b, M.wordBits, v, (u32)x->imm);
   }
 
+  // Value ranges known on an edge (LLVM's JumpThreading with
+  // LazyValueInfo): the conditions of the branches that lead to it.
+  struct Known {
+    i64 slo, shi;  // signed, of the compare's width
+    u64 ulo, uhi;
+    Vec<i64> ne;
+  };
+  struct Fact {
+    Inst* c;
+    bool v;
+  };
+  // facts on the edge from T's k-th predecessor: its branch, then those at
+  // the entry of each dominator reached through a single conditional edge
+  void edgeFacts(Block* T, u32 k, Vec<Fact>& fs) {
+    Block* p = T->preds[k];
+    Inst* t = p->term();
+    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1])
+      fs.push(Fact{t->args[0], t->tgt[0] == T});
+    factsAt(p, fs);
+  }
+  // facts at b's entry: the branches into each dominator entered over a
+  // single conditional edge (current dominators)
+  void factsAt(Block* b, Vec<Fact>& fs) {
+    for (u32 d = 0; d < 16 && b != f->blocks[0] && b->id < idom.n && f->blocks[b->id] == b; d++) {
+      if (b->preds.n == 1) {
+        Inst* q = b->preds[0]->term();
+        if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1])
+          fs.push(Fact{q->args[0], q->tgt[0] == b});
+      }
+      i32 id = idom[b->id];
+      if (id < 0 || id == (i32)b->id)
+        break;
+      b = f->blocks[(u32)id];
+    }
+  }
+  // x op c with x not constant: x, c and whether the operands were swapped
+  static bool cmpConst(Op op, Inst* a0, Inst* a1, Inst*& x, i64& c, bool& swapped) {
+    if (!isCmp(op))
+      return false;
+    swapped = isC(a0);
+    x = swapped ? a1 : a0;
+    Inst* k = swapped ? a0 : a1;
+    if (!isC(k) || isC(x) || isFloatTy(k->ty))
+      return false;
+    c = k->imm;
+    return true;
+  }
+  // whether x (op) c holds for x = v, all values in the compare's width
+  static bool holds(Op op, bool swapped, i64 v, i64 c) {
+    i64 a = swapped ? c : v, b = swapped ? v : c;
+    switch (op) {
+    case Op::Eq: return a == b;
+    case Op::Ne: return a != b;
+    case Op::LtS: return a < b;
+    case Op::LeS: return a <= b;
+    case Op::LtU: return (u64)a < (u64)b;
+    default: return (u64)a <= (u64)b;
+    }
+  }
+  // the outcome of compare q on the edge into T from its k-th predecessor
+  bool edgeDecides(Block* T, u32 k, Inst* q, i64& out) {
+    if (q->args.n != 2)
+      return false;
+    Vec<Fact> fs;
+    edgeFacts(T, k, fs);
+    Inst *a0 = q->args[0], *a1 = q->args[1];
+    if (a0->op == Op::Phi && a0->bb == T)
+      a0 = a0->args[k];
+    if (a1->op == Op::Phi && a1->bb == T)
+      a1 = a1->args[k];
+    return decides(fs, q->op, a0, a1, (u32)q->imm, out);
+  }
+  // the outcome of compare op a0, a1 (imm 32: of the low 32 bits) under fs
+  bool decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& out) {
+    for (const Fact& F : fs)
+      if (F.c->op == op && F.c->imm == imm && F.c->args.n == 2 && F.c->args[0] == a0 && F.c->args[1] == a1) {
+        out = F.v;
+        return true;
+      }
+    Inst* x;
+    i64 c;
+    bool sw;
+    if (!cmpConst(op, a0, a1, x, c, sw))
+      return false;
+    u32 w = imm == 32 ? 32 : M.wordBits;
+    u64 mask = w >= 64 ? ~0ull : (1ull << w) - 1;
+    auto sx = [&](i64 v) { return w >= 64 ? v : (i64)((u64)v << (64 - w)) >> (64 - w); };
+    Known K{w >= 64 ? INT64_MIN : -(1ll << (w - 1)), w >= 64 ? INT64_MAX : (1ll << (w - 1)) - 1, 0, mask, {}};
+    for (const Fact& F : fs) {
+      Inst* y;
+      i64 d;
+      bool fsw;
+      if (F.c->args.n != 2 || !cmpConst(F.c->op, F.c->args[0], F.c->args[1], y, d, fsw) || y != x ||
+          (F.c->imm == 32 ? 32u : M.wordBits) != w)
+        continue;
+      Op o = F.c->op;
+      bool v = F.v;
+      // normalized to x o d, true when v
+      if (fsw && o != Op::Eq && o != Op::Ne) {
+        // d < x is !(x <= d), d <= x is !(x < d)
+        o = o == Op::LtS ? Op::LeS : o == Op::LeS ? Op::LtS
+                                 : o == Op::LtU   ? Op::LeU
+                                                  : Op::LtU;
+        v = !v;
+      }
+      if (o == Op::Ne) {
+        o = Op::Eq;
+        v = !v;
+      }
+      i64 s = sx(d);
+      u64 u = (u64)d & mask;
+      // an edge no execution takes: nothing to decide
+      if ((o == Op::LtS && v && s == sx((i64)(mask ^ (mask >> 1)))) || (o == Op::LeS && !v && s == (i64)(mask >> 1)) ||
+          (o == Op::LtU && v && !u) || (o == Op::LeU && !v && u == mask))
+        return false;
+      switch (o) {
+      case Op::Eq:
+        if (v) {
+          K.slo = std::max(K.slo, s);
+          K.shi = std::min(K.shi, s);
+          K.ulo = std::max(K.ulo, u);
+          K.uhi = std::min(K.uhi, u);
+        } else
+          K.ne.push(s);
+        break;
+      case Op::LtS:  // x < s, or x >= s
+        if (v)
+          K.shi = std::min(K.shi, s - 1);
+        else
+          K.slo = std::max(K.slo, s);
+        break;
+      case Op::LeS:
+        if (v)
+          K.shi = std::min(K.shi, s);
+        else
+          K.slo = std::max(K.slo, s + 1);
+        break;
+      case Op::LtU:
+        if (v)
+          K.uhi = std::min(K.uhi, u - 1);
+        else
+          K.ulo = std::max(K.ulo, u);
+        break;
+      default:
+        if (v)
+          K.uhi = std::min(K.uhi, u);
+        else
+          K.ulo = std::max(K.ulo, u + 1);
+        break;
+      }
+    }
+    // the non-negative parts of both views agree
+    if (K.slo >= 0) {
+      K.ulo = std::max(K.ulo, (u64)K.slo);
+      K.uhi = std::min(K.uhi, (u64)K.shi);
+    }
+    if (K.uhi <= (mask >> 1)) {
+      K.slo = std::max(K.slo, (i64)K.ulo);
+      K.shi = std::min(K.shi, (i64)K.uhi);
+    }
+    if (K.slo > K.shi || K.ulo > K.uhi)
+      return false;
+    Op o = op;
+    bool sgn = o == Op::LtS || o == Op::LeS;
+    i64 cs = sgn ? sx(c) : (i64)((u64)c & mask);
+    if (o == Op::Eq || o == Op::Ne) {
+      i64 s = sx(c);
+      u64 u = (u64)c & mask;
+      bool never = s < K.slo || s > K.shi || u < K.ulo || u > K.uhi;
+      for (i64 e : K.ne)
+        never |= e == s;
+      if (never) {
+        out = o == Op::Ne;
+        return true;
+      }
+      if (K.slo == K.shi) {
+        out = (o == Op::Eq) == (K.slo == s);
+        return true;
+      }
+      return false;
+    }
+    // monotone in x: decided where both ends of the range agree
+    bool lo = sgn ? holds(o, sw, K.slo, cs) : holds(o, sw, (i64)K.ulo, cs);
+    bool hi = sgn ? holds(o, sw, K.shi, cs) : holds(o, sw, (i64)K.uhi, cs);
+    if (lo != hi)
+      return false;
+    out = lo;
+    return true;
+  }
+
   // A block of phis and a few pure operations that ends in a branch its
   // predecessor p already decides: p goes to the known target through a
   // copy of the block, which folds to a jump. Loop headers stay, their
   // shape is the vectorizer's and loop rotation's.
+  i32 threadBudget = 0;  // copied operations for decisions by known ranges, -1: not yet counted
   void thread() {
+    if (threadBudget < 0) {
+      threadBudget = 0;
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          threadBudget += !i->dead && i->op != Op::DbgValue;
+      threadBudget = 16 + threadBudget / 8;
+    }
     dominators();
     for (u32 bi = 0; bi < f->blocks.n; bi++) {
       Block* T = f->blocks[bi];
@@ -1548,8 +1746,11 @@ struct Opt {
           continue;
         i64 v;
         bool exact;
-        if (!edgeValue(T, k, t->args[0], v, exact, 0))
-          continue;
+        if (!edgeValue(T, k, t->args[0], v, exact, 0)) {
+          if (threadBudget < (i32)ops || !edgeDecides(T, k, t->args[0], v))
+            continue;
+          threadBudget -= (i32)ops + 1;
+        }
         threadEdge(T, k, t->tgt[v ? 0 : 1]);
         dominators();
         changed = true;
@@ -3035,31 +3236,35 @@ struct Opt {
     prev->succs.push(exitTo);
     exitTo->preds.push(prev);
     // the original loop has no way in left; its edges out go, and so do
-    // those of outside blocks left without a way in (an exit the copies
-    // do not take), before the repair walks predecessors
-    Vec<Block*> lost;
+    // those of outside blocks left unreachable (an exit the copies do not
+    // take, also cycles behind it), before the repair walks predecessors
     for (Block* b : loop)
       for (u32 s = b->succs.n; s-- > 0;) {
         Block* t = b->succs[s];
         bool inside = false;
         for (Block* x : loop)
           inside |= x == t;
-        if (!inside) {
+        if (!inside)
           removeEdge(b, t);
-          lost.push(t);
+      }
+    Vec<Block*> reach;
+    for (Block* b : f->blocks)
+      b->reachable = false;
+    f->blocks[0]->reachable = true;
+    reach.push(f->blocks[0]);
+    while (reach.n) {
+      Block* b = reach.back();
+      reach.pop();
+      for (Block* t : b->succs)
+        if (!t->reachable) {
+          t->reachable = true;
+          reach.push(t);
         }
-      }
-    while (lost.n) {
-      Block* b = lost.back();
-      lost.pop();
-      if (b->preds.n || b == f->blocks[0])
-        continue;
-      while (b->succs.n) {
-        Block* t = b->succs[0];
-        removeEdge(b, t);
-        lost.push(t);
-      }
     }
+    for (Block* b : f->blocks)
+      if (!b->reachable)
+        while (b->succs.n)
+          removeEdge(b, b->succs[0]);
     for (u32 k = 0; k < outsideUsed.n; k++) {
       Inst* v = outsideUsed[k];
       Repair r(*this, v->ty);
@@ -4870,14 +5075,15 @@ struct Opt {
         return j;
     return b->insts.n;
   }
-  // only addresses of accesses, or of constant offsets from it
-  static bool addressOnly(Inst* a) {
+  // only addresses of accesses (fp: of floats), or of constant offsets from it
+  static bool addressOnly(Inst* a, bool fp = false) {
     for (Inst* u : a->users) {
       if (u->op == Op::DbgValue)
         continue;
-      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a))
+      bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
         continue;
-      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u))
+      if (u->op == Op::Add && isC(u->args[1]) && addressOnly(u, fp))
         continue;
       return false;
     }
@@ -5333,7 +5539,7 @@ struct Opt {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
-      u32 sh = indexed ? am.shiftsOf(a.m->size) : 0;
+      u32 sh = indexed ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
       if (!(sh & 1))
         none = true;
       else if (g.s >= 8 || !(sh >> g.s & 1))
@@ -6540,7 +6746,7 @@ struct Opt {
         any |= s >> u->args[1]->imm & 1;
       return any;
     }
-    return u->op == Op::Add && addressOnly(u);
+    return u->op == Op::Add && addressOnly(u, M.addr.fpIndex);
   }
   void endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
     for (Inst* u : v->users) {
@@ -7215,10 +7421,11 @@ struct Opt {
   // Floating-point contraction as GCC's -ffp-contract=fast (convert_mult_to_fma):
   // a product whose only use is an add or subtract of its block (also through
   // a negation) becomes one fused multiply-add, negated operands FNegs the
-  // backends fold into fmsub, fnmadd and fnmsub
+  // backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
+  // (aux 1) also permits the product rounded, as on the R5000 and R10000
   bool fusable(u8 ty) {
     if (ty == IT_F32 || ty == IT_F64)
-      return M.features & FT_FMA;
+      return M.features & (FT_FMA | FT_MADD);
     return isVecFloat(ty) && (M.vec.caps[ty - IT_V8] & VC_FMA);
   }
   static bool single(Inst* x, Block* b) {
@@ -7281,6 +7488,7 @@ struct Opt {
             removeUser(a, i);
           i->args.clear();
           i->op = Op::FMA;
+          i->aux = !isVecTy(i->ty) && !(M.features & FT_FMA);
           addArg(i, x);
           addArg(i, y);
           addArg(i, c);
@@ -7324,6 +7532,17 @@ struct Opt {
     if (!lean() && dfaThread()) {
       irCleanup(f);
       fixpoint();
+    }
+    // branches decided by ranges known on edges, once range compares and
+    // the DFA paths have their shape
+    if (!lean()) {
+      threadBudget = -1;
+      changed = false;
+      thread();
+      if (changed) {
+        irCleanup(f);
+        fixpoint();
+      }
     }
     loads();
     irCleanup(f);
