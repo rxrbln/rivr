@@ -134,45 +134,20 @@ pub fn f64 nextafter(f64 x, f64 y) {
     rv_from(ux)
 }
 
-// x rounded to an integer on its significand m (with the implicit bit)
-// as integers: q = m >> s, the fraction r below; mode 0 toward zero, 1 away
-// from zero if inexact, 2 half away from zero, 3 half to even (IEEE 754
-// roundToIntegral); s up to 54 covers |x| < 0.5, zero and subnormals
+// rounding to integral values (IEEE 754 roundToIntegral): one instruction
+// where the target has it, else the compiler's integer code
 const i32 RV_TRUNC = 0;
-const i32 RV_AWAY = 1;
-const i32 RV_ROUND = 2;
-const i32 RV_EVEN = 3;
+const i32 RV_FLOOR = 1;
+const i32 RV_CEIL = 2;
+const i32 RV_ROUND = 3;
+const i32 RV_EVEN = 4;
 
-inline fn f64 rv_round(f64 x, i32 mode) {
-    u64 u = bitcast(x);
-    i32 ex = (u >> 52 & 0x7ff) as i32;
-    if (ex >= 0x3ff + 52)
-        return x;
-    u64 m = u & 0xfffffffffffff;
-    if (ex != 0)
-        m |= 0x10000000000000;
-    i32 s = min(0x3ff + 52 - ex, 54);
-    u64 q = m >> s;
-    u64 r = m & ((1 as u64 << s) - 1);
-    u64 half = 1 as u64 << (s - 1);
-    bool up = false;
-    if (mode == RV_AWAY)
-        up = r != 0;
-    if (mode == RV_ROUND)
-        up = r >= half;
-    if (mode == RV_EVEN)
-        up = r > half || (r == half && q & 1 != 0);
-    if (up)
-        q += 1;
-    copysign(q as i64 as f64, x)
-}
-
-pub fn f64 trunc(f64 x) return rv_round(x, RV_TRUNC);
-pub fn f64 floor(f64 x) return rv_round(x, if (signbit(x)) RV_AWAY else RV_TRUNC);
-pub fn f64 ceil(f64 x) return rv_round(x, if (signbit(x)) RV_TRUNC else RV_AWAY);
-pub fn f64 round(f64 x) return rv_round(x, RV_ROUND);
-pub fn f64 rint(f64 x) return rv_round(x, RV_EVEN);
-pub fn f64 nearbyint(f64 x) return rv_round(x, RV_EVEN);
+pub fn f64 trunc(f64 x) return fround(x, RV_TRUNC);
+pub fn f64 floor(f64 x) return fround(x, RV_FLOOR);
+pub fn f64 ceil(f64 x) return fround(x, RV_CEIL);
+pub fn f64 round(f64 x) return fround(x, RV_ROUND);
+pub fn f64 rint(f64 x) return fround(x, RV_EVEN);
+pub fn f64 nearbyint(f64 x) return fround(x, RV_EVEN);
 
 // musl fmod.c: exact, the significands' remainder by shift and subtract
 pub fn f64 fmod(f64 x, f64 y) {
@@ -1556,11 +1531,11 @@ pub fn f64 atanh(f64 x) {
 // f32 forms: the f64 function rounded once
 pub fn f32 fabsf(f32 x) return abs(x);
 pub fn f32 copysignf(f32 x, f32 y) return copysign(x as f64, y as f64) as f32;
-pub fn f32 truncf(f32 x) return trunc(x as f64) as f32;
-pub fn f32 floorf(f32 x) return floor(x as f64) as f32;
-pub fn f32 ceilf(f32 x) return ceil(x as f64) as f32;
-pub fn f32 roundf(f32 x) return round(x as f64) as f32;
-pub fn f32 rintf(f32 x) return rint(x as f64) as f32;
+pub fn f32 truncf(f32 x) return fround(x, RV_TRUNC);
+pub fn f32 floorf(f32 x) return fround(x, RV_FLOOR);
+pub fn f32 ceilf(f32 x) return fround(x, RV_CEIL);
+pub fn f32 roundf(f32 x) return fround(x, RV_ROUND);
+pub fn f32 rintf(f32 x) return fround(x, RV_EVEN);
 pub fn f32 fmodf(f32 x, f32 y) return fmod(x as f64, y as f64) as f32;
 pub fn f32 remainderf(f32 x, f32 y) return remainder(x as f64, y as f64) as f32;
 pub fn f32 ldexpf(f32 x, i32 n) return scalbn(x as f64, n) as f32;

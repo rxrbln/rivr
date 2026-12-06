@@ -509,10 +509,56 @@ fn f32 __rv_fmaf(f32 x, f32 y, f32 z) {
 }
 )RIVR";
 
-// the float helpers a target without square root or fused multiply-add
-// instructions calls, sharing their bit cast helpers
-std::string preludeFloat(bool sqrt, bool fma) {
+// targets without FRound: IEEE 754 roundToIntegral on the significand m
+// (with the implicit bit) as integers, q = m >> s and the fraction r below;
+// s up to 54 covers |x| < 0.5, zero and subnormals; NaN and infinities stay
+static const char* softRound = R"RIVR(
+inline fn f64 __rv_fround(f64 x, i32 mode) {
+    u64 u = bitcast(x);
+    i32 ex = (u >> 52 & 0x7ff) as i32;
+    if (ex >= 0x3ff + 52)
+        return x;
+    u64 m = u & 0xfffffffffffff;
+    if (ex != 0)
+        m |= 0x10000000000000;
+    i32 s = min(0x3ff + 52 - ex, 54);
+    u64 q = m >> s;
+    u64 r = m & ((1 as u64 << s) - 1);
+    u64 half = 1 as u64 << (s - 1);
+    bool neg = u >> 63 != 0;
+    bool up = false;
+    if ((mode == 1 && neg) || (mode == 2 && !neg))
+        up = r != 0;
+    if (mode == 3)
+        up = r >= half;
+    if (mode == 4)
+        up = r > half || (r == half && q & 1 != 0);
+    if (up)
+        q += 1;
+    f64 v = q as i64 as f64;
+    u64 b = bitcast(v);
+    f64 y = bitcast(b | u & 0x8000000000000000);
+    y
+}
+
+fn f64 __rv_trunc(f64 x) { __rv_fround(x, 0) }
+fn f64 __rv_floor(f64 x) { __rv_fround(x, 1) }
+fn f64 __rv_ceil(f64 x) { __rv_fround(x, 2) }
+fn f64 __rv_round(f64 x) { __rv_fround(x, 3) }
+fn f64 __rv_rint(f64 x) { __rv_fround(x, 4) }
+fn f32 __rv_truncf(f32 x) { __rv_fround(x as f64, 0) as f32 }
+fn f32 __rv_floorf(f32 x) { __rv_fround(x as f64, 1) as f32 }
+fn f32 __rv_ceilf(f32 x) { __rv_fround(x as f64, 2) as f32 }
+fn f32 __rv_roundf(f32 x) { __rv_fround(x as f64, 3) as f32 }
+fn f32 __rv_rintf(f32 x) { __rv_fround(x as f64, 4) as f32 }
+)RIVR";
+
+// the float helpers a target without square root, fused multiply-add or
+// rounding instructions calls, sharing their bit cast helpers
+std::string preludeFloat(bool sqrt, bool fma, bool round) {
   std::string s;
+  if (round)
+    s += softRound;
   if (fma)
     s += softFma;
   if (sqrt) {

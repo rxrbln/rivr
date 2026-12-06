@@ -93,7 +93,7 @@ static void loadImports(Module& m, const CompileOptions& opt) {
 }
 
 std::string preludeSoft(u32 wordBits, bool mul, bool div);
-std::string preludeFloat(bool sqrt, bool fma);
+std::string preludeFloat(bool sqrt, bool fma, bool round);
 
 // every virtual register an instruction reads is defined somewhere in the
 // function: a read without one would take a physical register's old value
@@ -302,8 +302,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   // and those without square root or fused multiply-add the float helpers
   if (own)
     parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
-  if (T.fpu && ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA))) {
-    std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA));
+  if (T.fpu && ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
+    std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
@@ -353,6 +353,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.prefetchAhead = T.prefetchAhead;
   M.prefetchLine = T.prefetchLine;
   M.cloop = T.cloop;
+  M.froundModes = T.froundModes;
   M.addr = T.addr;
   M.addr.intRegs = M.addr.fpRegs = 0;
   u8 x87 = 0;

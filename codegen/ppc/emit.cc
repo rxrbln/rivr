@@ -71,6 +71,7 @@ static const char* names[] = {
     "frsp",
     "fsqrt",
     "fabs",
+    "fri",
     "fmadd",
     "fcmpu",
     "fcfid",
@@ -232,6 +233,7 @@ static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
 PPC::PPC(bool be, bool word32) : w32(word32) {
+  froundModes = 0x0f;  // frin rounds halves away from zero, none to even
   name = w32 ? "ppc" : be ? "ppc64be"
                           : "ppc64";
   dwarfSP = R1;
@@ -513,6 +515,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case FMUL:
   case FMADD: s.cls = OC_FMUL; break;
+  case FRI: s.cls = OC_FADD; break;
   case FDIV:
   case FSQRT:
   case XVDIVSP:
@@ -598,7 +601,7 @@ bool PPC::enableExt(std::string_view name) {
   static const struct {
     const char* name;
     u32 ext;
-  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}};
+  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}, {"fprnd", EXT_FPRND}};
   u32 e = 0;
   for (auto& x : exts)
     if ((name == "all" || name == x.name) && (!w32 || x.ext == EXT_ALTIVEC))
@@ -607,7 +610,7 @@ bool PPC::enableExt(std::string_view name) {
     return false;
   ext |= e;
   features |= (ext & EXT_ISEL ? (u32)FT_SELECT : 0u) | (ext & EXT_FSQRT ? (u32)FT_FSQRT : 0u) |
-              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u);
+              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u) | (ext & EXT_FPRND ? (u32)FT_FROUND : 0u);
   if (!(ext & EXT_ALTIVEC))
     return true;
   features |= FT_VEC;
@@ -980,6 +983,7 @@ struct PpcEmitter : Emitter {
     case FNEG: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 40u << 1); break;
     case FSQRT: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | 22u << 1); break;
     case FABS: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 264u << 1); break;
+    case FRI: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | (392u + 32u * (u32)m.imm) << 1); break;
     // frD = frA * frC + frB
     case FMADD:
       b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | (29u - m.aux) << 1);

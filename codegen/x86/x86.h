@@ -130,6 +130,7 @@ enum Op : u16 {
   FMIN,
   FMAX,    // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
   FSQRT,   // d, s
+  ROUNDS,  // SSE4.1 roundsd/roundss d, s; imm = the rounding control byte
   VFMADD,  // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
   UCOMI,   // a, b
   CVTSI2F,

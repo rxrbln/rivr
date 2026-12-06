@@ -94,6 +94,7 @@ enum Op : u16 {
   FNEG,  // rd, rn
   FSQRT,
   FABS,   // rd, rn
+  FRINT,  // rd, rn; imm = type | opcode << 4 (frintn 8, frintp 9, frintm 10, frintz 11, frinta 12)
   FCSEL,  // rd, rn, rm, imm = type | condition << 4: rd = cond ? rn : rm
   FMADD,  // rd, rn, rm, ra: rd = ra + rn * rm rounded once; imm >> 4: negated product (1), addend (2)
   FCMP,   // rn, rm

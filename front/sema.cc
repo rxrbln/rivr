@@ -274,7 +274,7 @@ struct Sema {
     symDiscard = strtab.intern("_");
     symBase = strtab.intern(".base");
     symVptr = strtab.intern(".vptr");
-    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
+    static const char* const names[] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
     for (u32 k = 0; k <= BI_REGISTER_STACK; k++)
       symBuiltin[k] = strtab.intern(names[k]);
   }
@@ -2324,7 +2324,7 @@ struct Sema {
         e->builtin = (u8)k;
         return k == BI_EH_FRAME ? types.ptr(types.tu8) : types.tusize;
       }
-    for (u32 k = BI_SQRT; k <= BI_CLZ; k++)
+    for (u32 k = BI_SQRT; k <= BI_FROUND; k++)
       if (e->sym == symBuiltin[k] && !defined(e->sym))
         return builtin(e, (Builtin)k);
     Func* f = findFn(e->sym);
@@ -2361,14 +2361,16 @@ struct Sema {
   // bits) of integers: the operands of one type (literals take the
   // others'), which is the result's
   Type* builtin(Expr* e, Builtin k) {
-    static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1};
-    static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz"};
+    static const u32 arity[] = {0, 0, 1, 1, 2, 2, 3, 1, 2};
+    static const char* const names[] = {"", "", "sqrt", "abs", "min", "max", "fma", "clz", "fround"};
     if (e->args.n != arity[k]) {
       errorAt(e->loc, "'%s' takes %u argument%s, %u given", names[k], arity[k], arity[k] == 1 ? "" : "s", e->args.n);
       for (Expr* a : e->args)
         expr(a, nullptr);
       return types.terr;
     }
+    if (k == BI_FROUND)
+      return fround(e);
     // the first operand that is no literal gives the type
     Type* t = nullptr;
     for (Expr* a : e->args)
@@ -2393,6 +2395,27 @@ struct Sema {
       return types.terr;
     }
     e->builtin = (u8)k;
+    return t;
+  }
+
+  // fround(x, mode): x rounded to an integral value of its float type, the
+  // mode a constant FRoundMode (0 trunc, 1 floor, 2 ceil, 3 round, 4 rint)
+  Type* fround(Expr* e) {
+    Type* t = value(e->args[0], isLit(e->args[0]) ? types.tf64 : nullptr);
+    Type* m = value(e->args[1], types.ti32);
+    if (bad(t) || bad(m))
+      return types.terr;
+    t = t->plain();
+    CVal c;
+    if (!t->isFloat() || (t->bits != 32 && t->bits != 64)) {
+      errorAt(e->loc, "'fround' of '%s'", typeName(t));
+      return types.terr;
+    }
+    if (!m->plain()->isInt() || !eval(e->args[1], c) || c.addr || c.v > 4) {
+      errorAt(e->args[1]->loc, "'fround' needs a constant mode from 0 to 4");
+      return types.terr;
+    }
+    e->builtin = BI_FROUND;
     return t;
   }
 

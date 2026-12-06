@@ -70,6 +70,7 @@ static const char* names[OP_COUNT] = {
     "fneg",
     "fsqrt",
     "fabs",
+    "frint",
     "fcsel",
     "fmadd",
     "fcmp",
@@ -233,7 +234,7 @@ ARM::ARM() {
   abiExt = ABI_EXT_NONE;
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
              FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
@@ -836,6 +837,7 @@ struct A64Emitter : Emitter {
     case FNEG: b32(0x1E214000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FSQRT:
     case FABS: b32((m.op == FSQRT ? 0x1E21C000u : 0x1E20C000u) | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FRINT: b32(0x1E204000u | (u32)(m.imm >> 4) << 15 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FCSEL:
       b32(0x1E200C00 | (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | (u32)(m.imm >> 4) << 12 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
