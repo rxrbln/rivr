@@ -123,13 +123,15 @@ high_base() {
 # Core Duo (32-bit, SSE3) for its extensions; the e5500 for 64-bit PowerPC
 # big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
 # POWER7 for little endian (the first qemu runs little endian), POWER8 for
-# their extensions; the UltraSPARC II without VIS 2 (qemu gives its models
-# VIS 2) for sparc64, the T2 with VIS 3 (qemu has no T4) for its extensions
+# their extensions; the MB86904 without V8's multiply and divide for 32-bit
+# SPARC (V7; qemu has no V7 CPU), with them for +v8; the UltraSPARC II
+# without VIS 2 (qemu gives its models VIS 2) for sparc64, the T2 with VIS 3
+# (qemu has no T4) for its extensions
 qemu_cpu() {
-	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
+	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: the host's 32-bit
 # libraries (glibc, libstdc++) need more than the 486
@@ -151,7 +153,7 @@ cpu_models() {
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
 		arm) echo "armv7/cortex-a9" ;;
-		sparc) echo "ultrasparc3/" ;;
+		sparc) echo "ultrasparc3/Fujitsu-MB86904" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 		esac
 		return
@@ -166,7 +168,7 @@ cpu_models() {
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
 	arm) echo "armv7/cortex-a9" ;;
-	sparc) echo "ultrasparc3/" ;;
+	sparc) echo "ultrasparc3/Fujitsu-MB86904" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 	esac
 }
@@ -185,7 +187,7 @@ has_pic() {
 # qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv)
 ext_all() { case $1 in sparc64) echo vis3 ;; *) echo all ;; esac; }
 has_ext() {
-	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc64) return 0 ;; *) return 1 ;; esac
+	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64) return 0 ;; *) return 1 ;; esac
 }
 
 # more runs of the vector tests in the ext mode: extensions/qemu CPU, for

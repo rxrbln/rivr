@@ -415,10 +415,13 @@ enum Feature : u32 {
   FT_F16CVT = 1u << 21,     // binary16 in float registers: loads, stores, moves, conversions
   FT_MADD = 1u << 22,       // multiply-adds that may round the product, for contraction (MIPS IV)
   FT_CARRY = 1u << 23,      // add with carry, subtract with borrow (AddC, SubC)
-  FT_ALL = (1u << 24) - 1,
+  // products by multiply steps, one per multiplier bit (SPARC V7 mulscc):
+  // without FT_MUL, high products and those by constants stay inline
+  FT_MULSTEP = 1u << 24,
+  FT_ALL = (1u << 25) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 24,
+  FT_FDIV = 1u << 25,
 };
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)

@@ -555,7 +555,7 @@ static const CpuModel models[] = {
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
     {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
-    {"ultrasparc3", "sparc", "", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"ultrasparc3", "sparc", "v8", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"ultrasparc3", "sparc64", "vis2", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},

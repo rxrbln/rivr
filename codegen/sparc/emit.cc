@@ -29,6 +29,9 @@ static const char* names[OP_COUNT] = {
     "udiv",
     "sdiv",
     "mulhu",
+    "mulscc",
+    "wr",
+    "rd",
     "mov",
     "sethi",
     "cmp",
@@ -125,7 +128,9 @@ const i64 CALL_AGG = 0x1000;
 const u32 CC = NPHYS - 1;   // icc, xcc and fcc0 as a register of the delay slot filler
 const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
-SPARC::SPARC(bool w64) : v9(w64) {
+const u32 YREG = NPHYS - 3;  // %y, the same way
+
+SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   name = v9 ? "sparc64" : "sparc";
   bigEndian = true;
   is64 = v9;
@@ -144,9 +149,11 @@ SPARC::SPARC(bool w64) : v9(w64) {
   dwarfRA = O7;
   cfaEntry = v9 ? (i32)BIAS64 : 0;
   regStack = true;
-  // V8 hardware multiply and divide (umul/smul/udiv/sdiv with %y), V9
+  // V7 has neither multiply nor divide: multiply steps (mulscc) inline for
+  // constants and high products, in its own helpers for the rest; the
+  // generic helpers divide. V8 umul/smul/udiv/sdiv with %y (+v8), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_INDEXED;
+  features = FT_FSQRT | FT_FDIV | FT_INDEXED | (v8 ? (u32)(FT_MUL | FT_DIV) : (u32)FT_MULSTEP);
   // [rs1 + rs2] or [rs1 + simm13]
   addr.index(1);
   addr.dispLo = -4096;
@@ -210,9 +217,14 @@ SPARC::SPARC(bool w64) : v9(w64) {
 // (UltraSPARC T4) implies it: lane shifts, moves between the register
 // files, lzcnt and umulxhi. cbcond (T4): compare-and-branch
 bool SPARC::enableExt(std::string_view name) {
+  bool all = name == "all";
+  if (all || name == "v8") {
+    v8 = true;
+    features |= FT_MUL | FT_DIV;
+  }
   if (!v9)
-    return false;
-  bool all = name == "all", v3 = all || name == "vis3";
+    return all || name == "v8";
+  bool v3 = all || name == "vis3";
   if (all || name == "cbcond")
     cbcond = true;
   if (v3 || name == "vis2") {
@@ -226,7 +238,32 @@ bool SPARC::enableExt(std::string_view name) {
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
   }
-  return v3 || name == "vis2" || name == "vis" || name == "cbcond";
+  return v3 || name == "vis2" || name == "vis" || name == "cbcond" || name == "v8";
+}
+
+// V7: products by multiply steps in the helpers the generic expansion
+// calls, by a small operand the short way, 12 steps (the V8 manual's
+// Appendix E .umul, libgcc's lb1spc.S, takes it where both are small);
+// the double word's from the word products
+const char* SPARC::helpers() {
+  if (v8)
+    return nullptr;
+  return "fn u32 __mulsi3(u32 a, u32 b) {\n"
+         "    if (a < 4096)\n"
+         "        return (a & 4095) * b;\n"
+         "    if (b < 4096)\n"
+         "        return a * (b & 4095);\n"
+         "    a * b\n"
+         "}\n"
+         "fn u64 __muldi3(u64 a, u64 b) { a * b }\n";
+}
+
+// V7 and V8 write %y three instructions late (the V8 manual, B.29 "Write
+// State Register Instructions"); V9 does not delay it (GCC's divsi3_sp32)
+u32 SPARC::hazard(const MInst* a, const MInst* b) {
+  if (v9 || !a || a->op != WRY)
+    return 0;
+  return !b || b->op == MULSCC || b->op == RDY ? 3 : 0;
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -316,6 +353,21 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case SMUL:
     s.cls = OC_MUL;
     s.defs.push(Y);
+    break;
+  case MULSCC:
+    s.cls = OC_ALU;
+    s.uses.push(Y);
+    s.uses.push(CCR);
+    s.defs.push(Y);
+    s.defs.push(CCR);
+    break;
+  case WRY:
+    s.cls = OC_ALU;
+    s.defs.push(Y);
+    break;
+  case RDY:
+    s.cls = OC_ALU;
+    s.uses.push(Y);
     break;
   case MULX:
   case UMULXHI: s.cls = OC_MUL64; break;
@@ -500,6 +552,15 @@ struct SparcEmitter : Emitter {
   bool v9, leaf;
   SparcEmitter(SPARC& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, true), T(t), v9(t.v9), leaf(!fn.frameSize) {}
 
+  // where %y is read: nops after a delayed write (SPARC::hazard)
+  i64 wrAt = INT32_MIN;
+  void wrDelay(i64 here) {
+    for (i64 p = here; !v9 && p - wrAt < 16; p += 4)
+      b32(NOP);
+  }
+  u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
+  u32 hazardWindow() override { return 3; }
+
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BICC || m.op == CBCOND; }
   // Delay slots: branches also from their target (b<cc>,a) and the
@@ -521,8 +582,14 @@ struct SparcEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == FCMP || m.op == TA || m.op == CBCOND)
+    if (m.op == CMP || m.op == FCMP || m.op == TA || m.op == CBCOND || m.op == MULSCC)
       d.defs.push(CC);
+    if (m.op == MULSCC)
+      d.uses.push(CC);
+    if (m.op == MULSCC || m.op == RDY)
+      d.uses.push(YREG);
+    if (m.op == MULSCC || m.op == WRY || m.op == UMUL || m.op == SMUL || m.op == MULHU || m.op == UDIV || m.op == SDIV)
+      d.defs.push(YREG);
     if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
     if (m.op == ALIGNADDR || m.op == BMASK)
@@ -750,6 +817,18 @@ struct SparcEmitter : Emitter {
     case MULHU:
       b32(f3(2, G0, 0x0a, a, b));
       b32(f3(2, d, 0x28, 0, 0));  // rd %y
+      break;
+    case MULSCC:
+      wrDelay(here);
+      b32(f3(2, d, 0x24, a, b));
+      break;
+    case WRY:
+      b32(f3(2, 0, 0x30, d, G0));
+      wrAt = here;
+      break;
+    case RDY:
+      wrDelay(here);
+      b32(f3(2, d, 0x28, 0, 0));
       break;
     case MOVI: b32(f3i(2, d, 0x02, G0, m.imm)); break;
     case SETHI: b32(d << 25 | 4u << 22 | ((u32)m.imm & 0x3fffff)); break;

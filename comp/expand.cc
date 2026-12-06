@@ -23,6 +23,12 @@ static u32 unsignedBits(Inst* x, u32 W) {
   return b;
 }
 
+// FT_MULSTEP: a product inline by multiply steps, by a constant or a
+// multiplier of at most 16 bits, shorter than the helper's call
+static bool fewSteps(Inst* x, Inst* y, u32 W) {
+  return x->op == Op::Const || y->op == Op::Const || unsignedBits(x, W) <= 16 || unsignedBits(y, W) <= 16;
+}
+
 namespace {
 
 struct Expander {
@@ -36,6 +42,14 @@ struct Expander {
   Expander(IRModule& m, IRFunc* fn) : M(m), f(fn), W(m.wordBits) {}
 
   bool has(u32 ft) const { return M.features & ft; }
+  // the target's own helper of the word or the double word product: its
+  // word products are the target's sequences
+  bool ownProduct() const {
+    std::string_view n = S(f->name);
+    return M.ownHelpers && (n == (W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
+                                                                 : "__mulhi3") ||
+                            (W < 64 && n == "__muldi3"));
+  }
 
   Inst* raw(Op op, Inst* a, Inst* b) {
     Inst* i = M.A.make<Inst>();
@@ -304,7 +318,7 @@ struct Expander {
     }
     // other constants by a multiplication (Granlund and Montgomery,
     // "Division by Invariant Integers using Multiplication", PLDI 1994)
-    if (!has(FT_MUL))
+    if (!has(FT_MUL) && !has(FT_MULSTEP))
       return nullptr;
     Inst* q = sign ? divSigned(a, ad) : divUnsigned(a, c);
     if (!rem)
@@ -629,7 +643,7 @@ struct Expander {
       if (y->op == Op::Const)
         if (Inst* r = mulK(x, (u64)y->imm & mask(W)))
           return r;
-      if (has(FT_MUL))
+      if (has(FT_MUL) || ownProduct() || (has(FT_MULSTEP) && fewSteps(x, y, W)))
         return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
                                                  : "__mulhi3",
@@ -693,7 +707,7 @@ struct Expander {
       return w(Op::Xor, i->args[2], w(Op::And, w(Op::Xor, i->args[1], i->args[2]), w(Op::Sub, k(0), c)));
     }
     case Op::MulHU:
-      if (!has(FT_MUL))
+      if (!has(FT_MUL | FT_MULSTEP) && !ownProduct())
         fatal("internal: MulHU without multiplication");
       return nullptr;
     case Op::DivS:
@@ -799,7 +813,7 @@ bool expandCalls(const IRModule& m, const Inst* i) {
   if (half && !(m.features & (FT_F16 | FT_F16CVT)) && i->op >= Op::FAdd && i->op <= Op::FRound)
     return true;
   switch (i->op) {
-  case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL);
+  case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL) && !((m.features & FT_MULSTEP) && fewSteps(i->args[0], i->args[1], m.wordBits));
   case Op::FSqrt: return !(m.features & FT_FSQRT);
   case Op::FMA: return !(m.features & FT_FMA) && !(i->aux && (m.features & FT_MADD));
   case Op::FDiv: return !(m.features & FT_FDIV);

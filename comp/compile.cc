@@ -92,7 +92,7 @@ static void loadImports(Module& m, const CompileOptions& opt) {
   }
 }
 
-std::string preludeSoft(u32 wordBits, bool mul, bool div);
+std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div);
 std::string preludeFloat(bool sqrt, bool fma, bool round);
 
 // every virtual register an instruction reads is defined somewhere in the
@@ -291,19 +291,28 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     parseSource(m, "<builtin>", text, (u32)p.size(), true);
   }
   // and targets without multiplication or division those for words, 16-bit
-  // targets those for 32-bit division
-  bool own = T.helpers();
-  if (!(features & FT_MUL) || (!(features & FT_DIV) && !own) || W < 32) {
-    std::string soft = preludeSoft(W, !(features & FT_MUL), !(features & FT_DIV) && !own);
+  // targets those for 32-bit division; the target's own helpers replace the
+  // generic ones of their names
+  const char* ownSrc = T.helpers();
+  bool own = ownSrc;
+  auto ownFn = [&](const std::string& n) { return own && std::string_view(ownSrc).find(" " + n + "(") != std::string_view::npos; };
+  std::string sfx = W == 64 ? "di" : W == 32 ? "si"
+                                             : "hi";
+  bool softMul = !(features & FT_MUL) && !ownFn("__mul" + sfx + "3");
+  bool softWide = W < 64 && !(features & FT_MUL) && !ownFn("__muldi3");
+  bool softDiv = !(features & FT_DIV) && !ownFn("__udiv" + sfx + "3");
+  if (softMul || softWide || softDiv || W < 32) {
+    std::string soft = preludeSoft(W, softMul, softWide, softDiv);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);
   }
   // and those without square root or fused multiply-add the float helpers
   if (own)
-    parseSource(m, "<builtin>", T.helpers(), (u32)std::string_view(T.helpers()).size());
-  if (T.fpu && ((!(features & FT_FSQRT) && !own) || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
-    std::string soft = preludeFloat(!(features & FT_FSQRT) && !own, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
+    parseSource(m, "<builtin>", ownSrc, (u32)std::string_view(ownSrc).size());
+  bool softSqrt = !(features & FT_FSQRT) && !ownFn("__rv_sqrt");
+  if (T.fpu && (softSqrt || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
+    std::string soft = preludeFloat(softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
     char* text = (char*)malloc(soft.size() + 1);
     memcpy(text, soft.c_str(), soft.size() + 1);
     parseSource(m, "<builtin>", text, (u32)soft.size(), true);

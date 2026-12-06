@@ -730,6 +730,92 @@ struct Sel : ISel {
     put(mR(ADD, d, h2, w));
   }
 
+  // the bits of x that may be set
+  static u32 valueBits(Inst* x) {
+    if (isC(x))
+      return 64 - (u32)__builtin_clzll((u64)(u32)x->imm | 1);
+    u32 n = x->zeroAbove ? x->zeroAbove : 32;
+    if (x->op == ::Op::And)
+      for (Inst* k : x->args)
+        if (isC(k) && valueBits(k) < n)
+          n = valueBits(k);
+    if (x->op == ::Op::ZExt && x->imm < n)
+      n = (u32)x->imm;
+    if (x->op == ::Op::Load && !x->sign && x->size * 8u < n)
+      n = x->size * 8u;
+    return n;
+  }
+  // V7 (FT_MULSTEP): the product by multiply steps over the n bits of the
+  // multiplier in %y: the word (p << n) | (%y >> (32 - n)) (the V8 manual's
+  // Appendix E .umul), the high word p >> (32 - n); the multiplicand adds
+  // as signed, its sign adds the multiplier to the high word. The word and
+  // high products of the same operands share the steps.
+  Vec<u8> stepped;
+  void mulSteps(Inst* i, Inst* a, Inst* b) {
+    stepped.resize(f.nextId);
+    if (stepped[i->id])
+      return;
+    Inst *lo = i->op == ::Op::Mul ? i : nullptr, *hi = lo ? nullptr : i;
+    for (Inst* u : a->users)
+      if (u != i && !u->dead && u->bb == i->bb && (u->op == ::Op::Mul || u->op == ::Op::MulHU) && u->op != i->op &&
+          ((u->args[0] == a && u->args[1] == b) || (u->args[0] == b && u->args[1] == a))) {
+        (lo ? hi : lo) = u;
+        stepped[u->id] = 1;
+        break;
+      }
+    u32 na = valueBits(a), nb = valueBits(b);
+    if (nb < na) {
+      std::swap(a, b);
+      std::swap(na, nb);
+    }
+    u32 ra = reg(a), rb = reg(b), p = G0;
+    MInst w = mP(WRY);
+    w.nu = 1;
+    w.r[0] = ra;
+    put(w);
+    MInst c = mP(CMP);
+    c.nu = 2;
+    c.r[0] = c.r[1] = G0;
+    put(c);
+    for (u32 k = 0; k <= na; k++) {
+      // kept for %y where the partial products go unused
+      u32 q = newV();
+      MInst m = mR(MULSCC, q, p, k < na ? rb : G0);
+      m.flags |= MF_VOL;
+      put(m);
+      p = q;
+    }
+    if (lo && na == 32) {
+      MInst r = mP(RDY);
+      r.nd = 1;
+      r.r[0] = v(lo);
+      put(r);
+    } else if (lo) {
+      u32 y = newV(), s = newV(), t = newV();
+      MInst r = mP(RDY);
+      r.nd = 1;
+      r.r[0] = y;
+      put(r);
+      put(mI(SLL, s, p, na));
+      put(mI(SRL, t, y, 32 - na));
+      put(mR(OR, v(lo), s, t));
+    }
+    // the high word p >> (32 - n), a nonnegative multiplicand's uncorrected
+    if (hi) {
+      u32 h = nb < 32 ? v(hi) : newV();
+      if (na < 32)
+        put(mI(SRA, h, p, 32 - na));
+      else
+        put(mI(P_MV, h, p, 0));
+      if (nb == 32) {
+        u32 s = newV(), t = newV();
+        put(mI(SRA, s, rb, 31));
+        put(mR(AND, t, s, ra));
+        put(mR(ADD, v(hi), h, t));
+      }
+    }
+  }
+
   void divide(Inst* i, Inst* a, Inst* b, u32 d) {
     bool s = i->op == ::Op::DivS || i->op == ::Op::RemS;
     if (v9) {
@@ -1046,9 +1132,16 @@ struct Sel : ISel {
       else
         alu(SUB, v(i), a, b, false);
       break;
-    case ::Op::Mul: alu(v9 ? MULX : SMUL, v(i), a, b, true); break;
+    case ::Op::Mul:
+      if (T.v8)
+        alu(v9 ? MULX : SMUL, v(i), a, b, true);
+      else
+        mulSteps(i, a, b);
+      break;
     case ::Op::MulHU:
-      if (T.vis3) {
+      if (!T.v8) {
+        mulSteps(i, a, b);
+      } else if (T.vis3) {
         u32 ra = reg(a), rb = reg(b);
         put(mR(UMULXHI, v(i), ra, rb));
       } else if (v9) {

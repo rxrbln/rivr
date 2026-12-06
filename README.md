@@ -76,7 +76,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
-| `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
+| `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) | SysV SPARC ABI, static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
@@ -99,7 +99,7 @@ layout (48900 before that reformat, which put every statement of an `if`,
 The newest target is i386 (`codegen/x86/` in a 32-bit mode, the x87
 through a stackifier): executables, objects and the JIT under qemu, all
 test modes. Before it, Alpha (`codegen/alpha/`), MIPS (`codegen/mips/`; o32 and n64 in both
-byte orders), SPARC (`codegen/sparc/`; V8 and V9), m68k
+byte orders), SPARC (`codegen/sparc/`; V7, V8 and V9), m68k
 (`codegen/m68k/`), PA-RISC (`codegen/hppa/`; 1.1 and 2.0 wide mode),
 SuperH SH-4 (`codegen/sh/`) and i860 (`codegen/i860/`) are the newest
 backends: executables under qemu (i860 in Linux/i860 on MAME, also
@@ -1997,10 +1997,16 @@ Working end to end on all targets:
   PA-RISC and IA-64 `shladd`), two: an add with a shift in `shAdd`
   counts one. `x * 5` is one instruction, `x * 10` and `x * 45` two,
   IA-64's `x * 19595` five `shladd`. Other multiplications
-  call `__muldi3`/`__mulsi3`. Constants of commutative operations go to
+  call `__muldi3`/`__mulsi3`, except with multiply steps (`FT_MULSTEP`,
+  SPARC V7): those by constants and by operands of at most 16 known bits
+  stay inline, as do `MulHU` and `u64` products by constants (word products
+  and `MulHU` after legalization), and in the target's own `__mulsi3` and
+  `__muldi3` (`Target::helpers`) the products stay for the backend. The
+  target's helpers replace the generic ones of their names, the others stay.
+  Constants of commutative operations go to
   the right before (`2 * x` is `x << 1` on every target).
   Division by a power of two becomes shifts, by other constants (with
-  multiplication) a multiply-high `MulHU` with shifts and corrections
+  multiplication or multiply steps) a multiply-high `MulHU` with shifts and corrections
   (Granlund and Montgomery 1994: the multiplier of figure 6.2, figure 4.2
   unsigned with a pre-shift for even divisors whose multiplier exceeds a
   word, the precision of a dividend with known zero high bits, `n >= d`
@@ -3346,8 +3352,42 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   LINPACK -1.9%, SHA-256 -1.2% (its K address leaves the loop); kernel
   text -13.7%. Loads and stores take
   `[reg + simm13]` or `[reg + reg]`.
-- Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
-  instructions ahead, multiply-high by `umul` and `rd %y`; V9
+- Operations: 32-bit `sparc` is SPARC V7 (The SPARC Architecture Manual,
+  Version 7; Version 8's appendix "SPARC ISA Changes" lists what V8
+  added: `umul`/`smul`,
+  `udiv`/`sdiv` and their cc forms, `fsmuld`, quad floats, `stbar`,
+  `swap`), without multiply or divide instructions. It multiplies by the
+  multiply step `mulscc` (`FT_MULSTEP`): the multiplier in `%y` (`wr`,
+  three instructions before its first reader: V7 and V8 write `%y` late,
+  the V8 manual's B.29; `SPARC::hazard` for the scheduler and the slot
+  filler, `nop`s at emission where nothing fills them), icc cleared, one
+  step per multiplier bit and one that only shifts, then the word
+  `(p << n) | (%y >> (32 - n))` for an n-bit multiplier (the V8 manual's
+  Appendix E `.umul`, libgcc's `lb1spc.S`), the high word `p >> (32 -
+  n)`; `mulscc` adds the multiplicand as signed, so its sign adds the
+  multiplier to the unsigned high word (checked against a model of the
+  manual's B.17 over 2 million operand pairs). n is the operand's known
+  bits (constants, zero extensions, masks, narrow loads); a word and a
+  high product of the same operands share their steps. Products by
+  constants, by an operand of at most 16 bits and high products
+  (division by constants, `u64` products by constants) stay inline, the
+  others call `__mulsi3`, the target's own helper (`SPARC::helpers`), 12
+  steps where an operand is below 4096 (`.umul` takes that way only where
+  both are), and `__muldi3` from the word products; division is the
+  generic shift-subtract helpers (V7 has no divide step). The steps are
+  marked volatile: unused partial products still feed `%y`. Executed
+  instructions under qemu, V7 against `--cpu +v8` (V8's `umul`, `udiv`):
+  CoreMark 12.2M/7.7M, LINPACK 30.5M/14.4M, SciMark 16.8M/16.5M, image
+  3.72M/1.21M, UTF-8 2.08M/1.06M, Adler-32 5.57M/1.51M, vector
+  4.99M/4.02M, SHA-256 192K/90K (its output's division by a variable
+  base), Richards and Dhrystone the same; the helpers' calls and inline
+  constant products took V7 from 13.7M (CoreMark), 6.07M (image), 8.54M
+  (UTF-8) and 7.28M (Adler-32) where every product called a helper.
+  `--cpu +v8` (also `all`): V8 `umul`/`smul`, `udiv`/`sdiv` with `%y`
+  written three instructions ahead, multiply-high by `umul` and `rd %y`;
+  qemu's MB86904 without its `mul` and `div` features runs the V7 code
+  (they trap there), and the tests' V7 programs contain no V8 instruction
+  (`llvm-objdump`). V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
   32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
   generic expansion). Compares: V8 values from the carry (`addx`/`subx`):
@@ -4286,7 +4326,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   branches read them) and `umull`'s scratch low word (`r12`, or `lr`),
   SPARC's icc/xcc/fcc0 (`cmp`, `fcmp`; `movcc`, `fmovcc`, V8 `setcc`),
   GSR (`alignaddr`, `bmask`; `faligndata`, `bshuffle`) and `%y`
-  (`umul`/`smul`). SPARC instructions that read or write `%pc` or `%y`
+  (`umul`/`smul`; V7 `wr %y`, `mulscc`, also on icc, and `rd %y`). SPARC instructions that read or write `%pc` or `%y`
   issue alone in their group and are barriers: pic addresses (V9 by `rd
   %pc`, V8 by `call .+8`), `mulhu` (`rd %y`), V8 `udiv`/`sdiv`
   (`wr %y`), as are `save`/`restore`, `flushw` and `ta`.

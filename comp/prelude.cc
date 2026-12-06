@@ -198,7 +198,7 @@ fn i64 __moddi3(i64 a, i64 b) {
 }
 )RIVR";
 
-std::string preludeSoft(u32 wordBits, bool mul, bool div) {
+std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div) {
   std::string s;
   if (mul)
     instantiate(s, softMul, wordBits);
@@ -208,7 +208,7 @@ std::string preludeSoft(u32 wordBits, bool mul, bool div) {
     instantiate(s, softDiv, wordBits);
   // wider products and 32-bit division of narrower words, called by legalization
   for (u32 b = 2 * wordBits; b <= 64; b *= 2)
-    if (mul)
+    if (wideMul)
       instantiate(s, softMul, b);
   if (wordBits < 32)
     instantiate(s, softDiv, 32);

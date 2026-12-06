@@ -339,8 +339,11 @@ struct Legalizer {
       return nullptr;
     }
     case Op::Mul: {
-      // without multiplication there is no MulHU either
-      if (!(M.features & FT_MUL)) {
+      // without multiplication there is no MulHU either, but in the target's
+      // own helper of the product, whose word products it selects itself,
+      // and by a constant with multiply steps (FT_MULSTEP)
+      bool steps = (M.features & FT_MULSTEP) && (a->op == Op::Const || b->op == Op::Const);
+      if (!(M.features & FT_MUL) && !steps && !(M.ownHelpers && S(f->name) == "__mul" + sfx + "3")) {
         callHelper("__mul" + sfx + "3", i, WT);
         return nullptr;
       }
