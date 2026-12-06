@@ -66,6 +66,8 @@ static const char* names[] = {
     "fabs",
     "fsqrt",
     "fneg",
+    "fmpyfadd",
+    "fmpynfadd",
     "fcnv",
     "xmpyu",
     "divs",
@@ -236,6 +238,12 @@ static u32 fop0r(u32 sub, u32 a, u32 t) { return 0x38000000u | fr(a) << 21 | sub
 static u32 fcnvr(u32 sub, u32 sf, u32 df, u32 a, u32 t) {
   return 0x38000200u | fr(a) << 21 | sub << 15 | df << 13 | sf << 11 | (sf ? 0 : 1u) << 7 | (df ? 0 : 1u) << 6 | fr(t);
 }
+// PA 2.0 fused multiply-add (op 0x2e): the addend's register number in
+// bits 15-13 and 10-9, the halves of singles (r: the right ones) in 7, 12, 8, 6
+static u32 fmpyfadd(u32 dbl, bool neg, bool r, u32 a, u32 b, u32 c, u32 t) {
+  u32 h = r ? 1u << 12 | 1u << 8 | 1u << 7 | 1u << 6 : 0;
+  return 0xb8000000u | fr(a) << 21 | fr(b) << 16 | (fr(c) >> 2) << 13 | dbl << 11 | (fr(c) & 3) << 9 | h | (u32)neg << 5 | fr(t);
+}
 // fcpy,sgl between halves (r: the right one)
 static u32 fcpyh(u32 a, bool ra, u32 t, bool rt) { return 0x38004000u | fr(a) << 21 | (u32)ra << 7 | (u32)rt << 6 | fr(t); }
 static u32 fcmpr(u32 a, u32 b, u32 c) { return 0x38000400u | fr(a) << 21 | fr(b) << 16 | 1u << 12 | 1u << 7 | c; }
@@ -283,10 +291,12 @@ HPPA::HPPA(bool wide) : w64(wide) {
   addr.post = 0xff;
   addr.updLo = -16;
   addr.updHi = 15;
-  if (w64)
+  if (w64) {
     features |= FT_ROT64 | FT_CMP32;
-  else
+    enableExt("all");
+  } else {
     features |= FT_CLOOP;
+  }
   elfAbs32 = 1;               // R_PARISC_DIR32
   elfAbsWord = w64 ? 80 : 1;  // R_PARISC_DIR64
   // hppa64 function values are descriptors (two reserved doublewords,
@@ -348,6 +358,24 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // hppa64: dp is the gp that calls through the linker's stubs read
   ri.scratchFree[RC_INT] = w64 ? 1 : 3;
   ri.scratchFree[RC_FP] = 3;
+}
+
+// PA-RISC 2.0 Architecture (Kane, 1996): fmpyfadd and MAX-2 are in the base
+// architecture (all of hppa64), on 32-bit for a PA 2.0 CPU (PA-8000 and
+// later) running narrow mode code, whose programs are EFA_PARISC_2_0 then;
+// MAX-1 also on the PA-7100LC and PA-7300LC
+bool HPPA::enableExt(std::string_view name) {
+  bool all = name == "all";
+  u32 e = (all || name == "fma" ? EXT_PA20 | EXT_FMA : 0u) | (all || name == "max2" ? EXT_PA20 | EXT_MAX2 | EXT_MAX1 : 0u) |
+          (all || name == "max1" ? (u32)EXT_MAX1 : 0u);
+  if (!e)
+    return false;
+  ext |= e;
+  if (ext & EXT_FMA)
+    features |= FT_FMA;
+  if (!w64 && (ext & EXT_PA20))
+    elfFlags = 0x0214;
+  return true;
 }
 
 void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -552,6 +580,8 @@ static bool oneWord(const MInst& m, bool w64) {
   case FABS:
   case FSQRT:
   case FNEG:
+  case FMPYFADD:
+  case FMPYNFADD:
   case XMPYU:
   case P_MV:
   case P_FMV:
@@ -1074,6 +1104,8 @@ struct HppaEmitter : Emitter {
     case FDIV:
       b32(sgl ? fop3r(m.op - FADD, a, b, d) : fop3(m.op - FADD, (u32)m.imm, a, b, d));
       break;
+    case FMPYFADD:
+    case FMPYNFADD: b32(fmpyfadd((u32)m.imm, m.op == FMPYNFADD, sgl, a, b, m.r[3], d)); break;
     case FABS: b32(sgl ? fop0r(3, a, d) : fop0(3, (u32)m.imm, a, d)); break;
     case FSQRT: b32(sgl ? fop0r(4, a, d) : fop0(4, (u32)m.imm, a, d)); break;
     case FNEG: b32(sgl ? fop0r(6, a, d) : fop0(6, (u32)m.imm, a, d)); break;
