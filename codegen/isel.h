@@ -796,6 +796,54 @@ struct ISel {
     return a->args[0];
   }
 
+  // Sibling calls (-O1; GCC's sibcall, LLVM's tail calls): a direct call
+  // whose result the function returns right after it jumps to its callee
+  // after the epilogue, where the callee takes its arguments in registers
+  // and a stack argument area (o32's home of a0-a3) no larger than the
+  // function's own, returns in the same registers, and no address of the frame escapes
+  // (nothing the callee may reach dies with it); not a call that never
+  // returns (throw), whose caller stays in backtraces. Targets take one by
+  // tailOk and tailCall: the argument copies and the jump, which ends the block.
+  virtual bool tailOk(Inst* call) { return false; }
+  virtual void tailCall(Inst* call) {}
+  bool frameEscapes = false;
+  static bool sameLoc(const ArgLoc& a, const ArgLoc& b) {
+    return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.reg == b.reg &&
+           a.off == b.off;
+  }
+  // x reaches memory only as the address of its own accesses
+  static bool escapes(Inst* x) {
+    for (Inst* u : x->users) {
+      if (u->dead || u->op == Op::DbgValue)
+        continue;
+      bool mem = u->op == Op::Load || u->op == Op::VLoad || u->op == Op::Prefetch || u->op == Op::Store || u->op == Op::VStore;
+      if (mem && u->args[0] == x && !(u->args.n > 1 && u->args[1] == x))
+        continue;
+      if ((u->op == Op::Add || u->op == Op::Sub) && u->args[0] == x && isC(u->args[1]) && !escapes(u))
+        continue;
+      return true;
+    }
+    return false;
+  }
+  // the call in tail position b ends with, if a sibling call
+  Inst* sibling(Block* b) {
+    Inst* t = b->term();
+    if (!M.level || frameEscapes || !t || t->op != Op::Ret || t->imm == RET_NEVER)
+      return nullptr;
+    Inst* c = nullptr;
+    for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
+      if (!b->insts[k]->dead && b->insts[k]->op != Op::DbgValue)
+        c = b->insts[k];
+    if (!c || c->op != Op::Call)
+      return nullptr;
+    const CallSig& g = callSig(c);
+    bool res = (!t->args.n && c->ty == IT_VOID) ||
+               (t->args.n == 1 && t->args[0] == c && g.rets.n == 1 && f.abi.rets.n == 1 && sameLoc(g.rets[0], f.abi.rets[0]));
+    for (const ArgLoc& l : g.locs)
+      res &= !l.stack;
+    return res && g.argStack <= f.abi.argStack && !g.pop && !f.abi.pop && tailOk(c) ? c : nullptr;
+  }
+
   virtual void entry() = 0;                   // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;  // dst = value of a
   virtual void inst(Inst* i) = 0;             // includes terminators
@@ -967,8 +1015,12 @@ struct ISel {
       gCost.resize(M.globals.n);
       gReg.resize(M.globals.n);
     }
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        frameEscapes |= !i->dead && i->op == Op::Slot && escapes(i);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
+      Inst* tail = sibling(b);
       if (b->id == 0) {
         line = mf.line;
         file = mf.file;
@@ -1006,6 +1058,10 @@ struct ISel {
         if (i->op == Op::DbgValue) {
           dbg(i);
           continue;
+        }
+        if (i == tail) {
+          tailCall(i);
+          break;
         }
         if (folded[i->id] >= F_EXT32)
           continue;  // computed by its operand's 32-bit form, or its user

@@ -128,6 +128,7 @@ enum Op : u16 {
   P_JR,
   P_CALL,
   P_CALLR,
+  P_TAIL,  // j to function sym: a sibling call (aux as P_CALL's)
   P_RET,
   P_ENTRY,
   P_NOP,  // a hazard's nop (or only CFI, imm 1: no code)

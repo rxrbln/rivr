@@ -1,0 +1,72 @@
+// exit: 42
+// ir-target: x86-64
+// sibling calls: walk's and hop's calls whose result they return jump to
+// their callee after the epilogue; not total's, which passes the address
+// of its frame (inlined into pick, which the table keeps), nor fail's
+// call that never returns (throw)
+// asm-count: 3 tail
+fn isize walk(isize n, isize acc) {
+    if (n <= 0)
+        return acc;
+    if ((n & 1) == 0)
+        return walk(n - 1, acc + n);
+    hop(n - 1, acc ^ n)
+}
+
+fn isize hop(isize n, isize acc) {
+    if (n <= 0)
+        return acc;
+    walk(n - 2, acc - n)
+}
+
+// the same steps as a loop
+fn isize steps(isize n) {
+    isize acc = 0;
+    bool w = true;
+    while n > 0 {
+        if !w {
+            acc -= n;
+            n -= 2;
+            w = true;
+        } else if (n & 1) == 0 {
+            acc += n;
+            n -= 1;
+        } else {
+            acc ^= n;
+            n -= 1;
+            w = false;
+        }
+    }
+    acc
+}
+
+fn isize sum(*isize p, isize n) {
+    if (n == 0)
+        return 0;
+    p[0] + sum(&p[1], n - 1)
+}
+
+fn isize total(isize a) {
+    [3]isize t;
+    t[0] = a;
+    t[1] = a * 2;
+    t[2] = a * 3;
+    sum(&t[0], 3)
+}
+
+fn fail(isize n) {
+    if (n < 0)
+        throw "negative";
+}
+
+fn isize pick(isize n) {
+    fail(n);
+    total(n)
+}
+
+[1]fn isize(isize) picks = [pick];
+
+fn isize main() {
+    isize w = walk(50000, 0) - steps(50000);
+    (w + picks[0](7)) as isize
+}

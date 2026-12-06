@@ -221,6 +221,7 @@ const OpInfo info[] = {
     {"jr", F_P, 0, 0, 0},
     {"callr", F_P, 0, 0, 0},
     {"laf", F_P, 0, 0, 0},
+    {"tail", F_P, 0, 0, 0},
 };
 static_assert(sizeof info / sizeof *info == OP_COUNT, "a row per operation");
 
@@ -450,11 +451,14 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       if (m.aux >> k & 1)
         defs.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
         uses.push(k < 8 ? A0 + k : FA0 + k - 8);
+    if (m.op == P_TAIL)
+      break;
     // results: a0-a7, fa0-fa7
     for (u32 k = 0; k < 8; k++)
       defs.push(A0 + k);
@@ -548,7 +552,7 @@ void RISCV::finalize(MFunc& f) {
     pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
     if (raOff >= 0)
@@ -966,6 +970,12 @@ struct RvEmitter : Emitter {
         b32(encU(0x17, RA, 0));
         b32(encI(0x67, 0, RA, RA, 0));
         break;
+      // the tail pseudo instruction's t1 (RISC-V assembly manual)
+      case P_TAIL:
+        reloc(REL_CALL_PAIR, RS_FUNC, m.sym);
+        b32(encU(0x17, T1, 0));
+        b32(encI(0x67, 0, ZERO, T1, 0));
+        break;
       case P_LA:
       case P_LAF:
         reloc(REL_PCREL_PAIR, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
@@ -1037,7 +1047,7 @@ const char* RISCV::regName(u32 r, char* buf) {
 u8 RISCV::symKind(u16 op) {
   if (op == P_J || op == P_LAB || info[op].fmt == F_B)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

@@ -183,6 +183,7 @@ static const char* names[OP_COUNT] = {
     "ret",
     "entry",
     "fmov",
+    "tail",
 };
 
 // R-form base opcodes, rd || rm << 16
@@ -311,12 +312,15 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         defs.push(k == 16 ? X8 : k < 8 ? X0 + k
                                        : V0 + k - 8);
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 17; k++)
       if (m.aux >> k & 1)
         uses.push(k == 16 ? X8 : k < 8 ? X0 + k
                                        : V0 + k - 8);
+    if (m.op == P_TAIL)
+      break;
     // results: x0-x7, v0-v7
     for (u32 k = 0; k < 8; k++)
       defs.push(X0 + k);
@@ -456,7 +460,7 @@ void ARM::finalize(MFunc& f) {
     pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
     if (lrOff >= 0)
@@ -954,6 +958,10 @@ struct A64Emitter : Emitter {
       reloc(REL_CALL26, RS_FUNC, m.sym);
       b32(0x94000000);
       break;
+    case P_TAIL:
+      reloc(REL_JUMP26, RS_FUNC, m.sym);
+      b32(0x14000000);
+      break;
     case P_RET: b32(0xD65F03C0); break;
     case P_ENTRY: break;
     }
@@ -985,7 +993,7 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a;
   a = (u32)getN(&o.text[r.off], 4, bigEndian);
-  if (r.kind == REL_CALL26) {
+  if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
     i64 d = (i64)(S - P);
     if (!fits26(d))
       fatal("call relocation out of range");
@@ -1024,7 +1032,7 @@ const char* ARM::regName(u32 r, char* buf) {
 u8 ARM::symKind(u16 op) {
   if (op == P_J || op == BCC || op == CBNZ || op == CBZ || op == TBZ || op == TBNZ || op == ADRB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;
@@ -1036,8 +1044,9 @@ u8 ARM::symKind(u16 op) {
 Target* targetARM64() { return new arm::ARM(); }
 
 void arm::ARM::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
-  if (r.kind == REL_CALL26) {
-    out.push(ElfReloc{r.off, 283, 0, false});
+  // R_AARCH64_CALL26, JUMP26
+  if (r.kind == REL_CALL26 || r.kind == REL_JUMP26) {
+    out.push(ElfReloc{r.off, r.kind == REL_CALL26 ? 283u : 282u, 0, false});
     return;
   }
   out.push(ElfReloc{r.off, 275, 0, false});  // R_AARCH64_ADR_PREL_PG_HI21
