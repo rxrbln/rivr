@@ -56,7 +56,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | Memory model     | C++-like with RAII: move semantics and destructors (Drop)      |
 | Language core    | Structs, monomorphized generics, traits, Option/Result, bounds-checked slices |
 | Borrow checking  | No full borrow checker (a simple local one may come later)     |
-| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, bodies with branches predicated, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
+| SIMD             | Loop vectorizer (element-wise and search loops; mixed element widths in lanes of the width the values need, selects by lane masks, bodies with branches predicated, reductions, interleaved structures) for x86-64 SSE2 to AVX-512, MMX and 3DNow!, i386 MMX, 3DNow!, SSE and SSE2, AArch64 NEON, SVE and SVE2, RISC-V V, POWER8 VMX/VSX, AltiVec, ARMv7 NEON, SPARC VIS, IA-64's multimedia instructions and the i860's FP pairs; no vector types in the language yet |
 
 ## Targets
 
@@ -77,7 +77,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `sparc` | SPARC V8, 32-bit big endian, register windows | SysV SPARC ABI, static ELF32 |
-| `sparc64` | SPARC V9, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
+| `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
@@ -1685,6 +1685,30 @@ Working end to end on all targets:
   - x86-64 MMX (`--cpu +mmx`) and 3DNow! (`--cpu +3dnow`):
     64-bit `mm0` to `mm7`, 3DNow!
     `pfadd`/`pfsub`/`pfmul` for `f32` pairs.
+  - SPARC VIS 1, the sparc64 baseline (UltraSPARC Architecture 2005; Sun's
+    VIS Instruction Set User's Manual): 8 bytes in the doubles `%d0` to
+    `%d26` with the scalar floats (all caller saved, as the V9 ABI's),
+    12 for one loop. Integer lanes of 16 and 32 bits add and subtract
+    (`fpadd16/32`, `fpsub16/32`, negation from `fzero`), logic on any
+    lanes (`fand`, `for`, `fxor`, `fnot1`, an and of a not `fandnot2`); no
+    8-bit adds, shifts, multiplications or float lanes, so those loops
+    stay scalar. Compares (`fcmpeq`, `fcmpne`, `fcmpgt` for signed
+    less-than with swapped operands, `fcmple` for its not; 16 and 32-bit)
+    give their lanes' bits in an integer register (bit L - 1 the first
+    lane); a mask is the double of those bits in a 16 (or 4) entry table
+    of read-only data, once per module. `ldd`/`std` need 8-byte
+    alignment: stores are peeled to it, loads of other arrays realigned
+    (the vectorizer's realignment, as AltiVec's) by `alignaddr` of the address (GSR.align,
+    set again before each `faligndata`, as streams differ) and
+    `faligndata` of the two aligned doubles; an aligned address takes the
+    second whole (`fmovrdz` on the address modulo 8, a V9 move on an
+    integer register's value). Splats of constants load from the pool,
+    others go through a stack slot (`stx`, `ldd`). Search loops stay
+    scalar (aligned loads only). GSR is a resource of the delay slot
+    filler. Executed instructions under qemu-sparc64, before to after
+    (`tests/bench/qemu-insns.sh`): UTF-8 1171820 to 1105884 (-5.6%),
+    Adler-32 1726481 to 1652150 (-4.3%), SHA-256 82033 to 81374, vector
+    701266 to 697933 (its loops shift and multiply), the others the same.
 
   Vector float lanes follow the unit, not IEEE in every corner: AltiVec
   may flush denormals, 3DNow! has no denormals, infinities or NaNs.
@@ -3022,9 +3046,14 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   the kernel sets the carry (of xcc for 64-bit processes) with a positive
   errno, negated in the annulled delay slot of `bcs,a`, so they return
   `-errno` too.
-- ELF: `EM_SPARC` and `EM_SPARCV9` with flags 0 (no extensions, total
-  store order), 4 and 8 KB pages, `R_SPARC_UA32`/`UA64` for data and
-  debug words.
+- VIS 1 (UltraSPARC I) is the V9 baseline: the loop vectorizer's 8-byte
+  unit in the doubles (see the vector units). Its encodings follow the
+  UltraSPARC Architecture 2005 and Sun's VIS Instruction Set User's
+  Manual (805-1394), each checked against binutils' `sparc-opc.c` and
+  disassembled by `llvm-objdump --mattr=+vis`.
+- ELF: `EM_SPARC` with flags 0 (no extensions) and `EM_SPARCV9` with
+  `EF_SPARC_SUN_US1` (VIS 1), total store order, 4 and 8 KB pages,
+  `R_SPARC_UA32`/`UA64` for data and debug words.
 
 m68k backend (`codegen/m68k/`, a first version: executables; objects
 without a test toolchain here, no JIT):
@@ -7067,7 +7096,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
   not shrink-wrapped; V9's
   upper 16 double registers and its little-endian loads (`ASI_PRIMARY_LITTLE`,
   for byte-reversed accesses) are not used yet; V9 multiply-high takes
-  four `mulx`. No hardware measurements yet.
+  four `mulx`. No hardware measurements yet; VIS runs under qemu only.
 - PA-RISC 1.1 (`hppa`), current scope: verified under qemu-hppa, its
   objects linked by GNU ld 2.47 run too. Not checked against real
   hardware or gcc (no 32-bit PA-RISC compiler here): the C ABI test

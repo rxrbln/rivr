@@ -1,0 +1,171 @@
+// exit: 0
+// VIS (sparc64): 16 and 32-bit adds, subtractions, negations, logic on
+// any lanes, compares as lane masks (selects of ==, !=, <, >=, unsigned <),
+// splats of a variable, a sum of 32-bit lanes; arrays at every offset
+// modulo 8 bytes (realigned loads, peeled stores) and tails; results
+// against scalar code (calls)
+// ir-target: sparc64
+// ir: vload
+// ir: vstore
+// ir: vsplat
+// ir: vrealign
+// modes: ext
+
+fn add16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] + b[i];
+}
+
+fn sub32(*i32 c, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] - b[i] - 3;
+}
+
+fn neg16(*i16 c, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = -a[i];
+}
+
+fn logic8(*u8 c, *u8 a, *u8 b, u8 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = (a[i] & ~b[i]) | ~(a[i] ^ k);
+}
+
+fn max16(*i16 c, *i16 a, *i16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] < b[i]) b[i] else a[i];
+}
+
+fn eq32(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] == b[i]) 0 else a[i];
+}
+
+fn ne16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] != b[i]) a[i] else 7;
+}
+
+fn absd32(*i32 c, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] >= b[i]) a[i] - b[i] else b[i] - a[i];
+}
+
+fn minu16(*u16 c, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = if (a[i] < b[i]) a[i] else b[i];
+}
+
+fn addk32(*u32 c, *u32 a, u32 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] + k;
+}
+
+fn u32 sum32(*u32 a, isize n) {
+    u32 s = 9;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+// the reference's operands pass a call (no vectorization)
+fn u8 id8(u8 x) {
+    return x;
+}
+
+fn u16 id16(u16 x) {
+    return x;
+}
+
+fn u32 id32(u32 x) {
+    return x;
+}
+
+[72]u8 ba;
+[72]u8 bb;
+[72]u8 bc;
+[72]u16 ha;
+[72]u16 hb;
+[72]u16 hc;
+[72]u32 wa;
+[72]u32 wb;
+[72]u32 wc;
+
+fn isize main() {
+    fn u8(u8) g8 = id8;
+    fn u16(u16) g16 = id16;
+    fn u32(u32) g32 = id32;
+    for (isize i = 0; i < 72; i += 1) {
+        u64 x = i as u64 * 2654435761;
+        ba[i] = (x >> 7) as u8;
+        bb[i] = (x >> 13) as u8;
+        ha[i] = (x >> 5) as u16;
+        hb[i] = if (i % 5 == 0) ha[i] else (x >> 17) as u16;
+        wa[i] = (x * 40503) as u32;
+        wb[i] = if (i % 3 == 0) wa[i] else (x * 7919) as u32;
+    }
+    isize bad = 0;
+    for (isize n = 0; n <= 64; n += 7) {
+        for (isize o = 0; o < 4; o += 1) {
+            isize p = (o * 3) % 4, q = 3 - o;
+            add16(&hc[o], &ha[p], &hb[q], n);
+            for (isize i = 0; i < n; i += 1)
+                if (hc[o + i] != g16(ha[p + i]) + hb[q + i])
+                    bad += 1;
+            sub32(&wc[o] as *i32, &wa[p] as *i32, &wb[q] as *i32, n);
+            for (isize i = 0; i < n; i += 1)
+                if (wc[o + i] != g32(wa[p + i]) - wb[q + i] - 3)
+                    bad += 1;
+            neg16(&hc[o] as *i16, &ha[q] as *i16, n);
+            for (isize i = 0; i < n; i += 1)
+                if (hc[o + i] != 0 - g16(ha[q + i]))
+                    bad += 1;
+            logic8(&bc[o], &ba[p * 2 + 1], &bb[q], 0x5a, n);
+            for (isize i = 0; i < n; i += 1) {
+                u8 x = g8(ba[p * 2 + 1 + i]), y = bb[q + i];
+                if (bc[o + i] != (x & ~y) | ~(x ^ 0x5a))
+                    bad += 1;
+            }
+            max16(&hc[o] as *i16, &ha[p] as *i16, &hb[q] as *i16, n);
+            for (isize i = 0; i < n; i += 1) {
+                i16 x = g16(ha[p + i]) as i16, y = hb[q + i] as i16;
+                if (hc[o + i] as i16 != if (x < y) y else x)
+                    bad += 1;
+            }
+            eq32(&wc[o], &wa[p], &wb[p], n);
+            for (isize i = 0; i < n; i += 1) {
+                u32 x = g32(wa[p + i]);
+                if (wc[o + i] != if (x == wb[p + i]) 0 else x)
+                    bad += 1;
+            }
+            ne16(&hc[o], &ha[q], &hb[q], n);
+            for (isize i = 0; i < n; i += 1) {
+                u16 x = g16(ha[q + i]);
+                if (hc[o + i] != if (x != hb[q + i]) x else 7)
+                    bad += 1;
+            }
+            absd32(&wc[o] as *i32, &wa[p] as *i32, &wb[q] as *i32, n);
+            for (isize i = 0; i < n; i += 1) {
+                i32 x = g32(wa[p + i]) as i32, y = wb[q + i] as i32;
+                if (wc[o + i] as i32 != if (x >= y) x - y else y - x)
+                    bad += 1;
+            }
+            minu16(&hc[o], &ha[p], &hb[q], n);
+            for (isize i = 0; i < n; i += 1) {
+                u16 x = g16(ha[p + i]), y = hb[q + i];
+                if (hc[o + i] != if (x < y) x else y)
+                    bad += 1;
+            }
+            addk32(&wc[o], &wa[q], wb[n] + 1, n);
+            for (isize i = 0; i < n; i += 1)
+                if (wc[o + i] != g32(wa[q + i]) + wb[n] + 1)
+                    bad += 1;
+            u32 s = 9;
+            for (isize i = 0; i < n; i += 1)
+                s += g32(wa[p + i]);
+            if (sum32(&wa[p], n) != s)
+                bad += 1;
+        }
+    }
+    bad
+}

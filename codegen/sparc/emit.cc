@@ -80,19 +80,39 @@ static const char* names[OP_COUNT] = {
     "callr",
     "ret",
     "entry",
+    "fpadd16",
+    "fpadd32",
+    "fpsub16",
+    "fpsub32",
+    "fand",
+    "for",
+    "fxor",
+    "fandnot2",
+    "fornot2",
+    "fxnor",
+    "fnot1",
+    "fzero",
+    "fpcmp",
+    "alignaddr",
+    "faligndata",
+    "fmovrz",
 };
+// the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
+// Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
+static const u16 visOpf[] = {0x050, 0x052, 0x054, 0x056, 0x070, 0x07c, 0x06c, 0x064, 0x076, 0x072, 0x06a, 0x060};
 
 const u32 NOP = 0x01000000;
 // a V8 call with an aggregate result (unimp after its slot)
 const i64 CALL_AGG = 0x1000;
-const u32 CC = NPHYS - 1;  // icc, xcc and fcc0 as a register of the delay slot filler
+const u32 CC = NPHYS - 1;   // icc, xcc and fcc0 as a register of the delay slot filler
+const u32 GSR = NPHYS - 2;  // VIS's graphics status register, the same way
 
 SPARC::SPARC(bool w64) : v9(w64) {
   name = v9 ? "sparc64" : "sparc";
   bigEndian = true;
   is64 = v9;
   elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
-  elfFlags = 0;               // V9: total store order, no UltraSPARC extensions
+  elfFlags = v9 ? 0x200 : 0;  // V9: total store order, EF_SPARC_SUN_US1 (VIS 1)
   elfAbs32 = 23;              // R_SPARC_UA32
   elfAbsWord = v9 ? 54 : 23;  // R_SPARC_UA64
   elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
@@ -114,6 +134,18 @@ SPARC::SPARC(bool w64) : v9(w64) {
   addr.dispHi = 4095;
   if (v9)
     features |= FT_SELECT | FT_CMP32;
+  // V9 with VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and
+  // 32-bit adds and compares (into integer bits), logic on any lanes;
+  // ldd and std need 8-byte alignment, faligndata realigns
+  if (v9) {
+    features |= FT_VEC;
+    vec.bytes = 8;
+    vec.regs = 12;
+    vec.align = 8;
+    vec.realign = true;
+    vec.caps[0] = VC_LOGIC;
+    vec.caps[1] = vec.caps[2] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+  }
   // outs and globals are caller saved; the locals and ins belong to the
   // function's own window, saved by save and restore
   for (u32 r = 0; r < 6; r++) {
@@ -153,6 +185,9 @@ SPARC::SPARC(bool w64) : v9(w64) {
   ri.scratchFree[RC_INT] = 2;
   ri.scratchFree[RC_FP] = 3;
 }
+
+// VIS 1 is the V9 baseline
+bool SPARC::enableExt(std::string_view name) { return v9 && name == "vis"; }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
@@ -341,6 +376,10 @@ struct SparcEmitter : Emitter {
       d.defs.push(CC);
     if (m.op == ADDX || m.op == SUBX || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
+    if (m.op == ALIGNADDR)
+      d.defs.push(GSR);
+    if (m.op == FALIGNDATA)
+      d.uses.push(GSR);
     d.barrier = clob || xfer(m) || m.op == SAVE || m.op == P_ENTRY;
     d.load = (m.op >= LDUB && m.op <= LDX) || m.op == LDF || m.op == LDDF;
     d.store = (m.op >= STB && m.op <= STX) || m.op == STF || m.op == STDF;
@@ -703,6 +742,24 @@ struct SparcEmitter : Emitter {
       break;
     }
     case P_ENTRY: break;
+    case FPCMP: b32(fpop(0x36, (u32)m.imm, d, fr(a), fr(b))); break;
+    case ALIGNADDR: b32(fpop(0x36, 0x018, G0, d, G0)); break;
+    case FALIGNDATA: b32(fpop(0x36, 0x048, fr(d), fr(a), fr(b))); break;
+    // fmovrdz / fmovrdnz (rcond 1 / 5, opf_low 6)
+    case FMOVRZ: {
+      u32 fd = fr(d), fx = fr(a), fy = fr(b), k = m.r[3];
+      if (fd == fy) {
+        if (fd != fx)
+          b32(fpop(0x35, 5u << 5 | 6, fd, k, fx));
+        break;
+      }
+      fmov(fd, fx, false);
+      b32(fpop(0x35, 1u << 5 | 6, fd, k, fy));
+      break;
+    }
+    default:
+      b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), m.op == FZERO ? 0 : fr(a), m.op >= FNOT1 ? 0 : fr(b)));
+      break;
     }
   }
 };
