@@ -1,0 +1,20 @@
+// exit: 42
+// column sums: k * n in the copies of the unrolled loop (k stepped by 4,
+// the copies' k + 1 to k + 3) and of its remainder become one induction
+// variable each, stepped by 4 * n and n, without a multiply in the loops
+// ir-count: 2 mul
+fn i64 colsum(*i64 a, usize n, usize j) {
+    i64 s = 0;
+    for (usize k = 0; k < n; k += 1)
+        s += a[k * n + j];
+    s
+}
+
+fn isize main() {
+    [49]i64 m;
+    for (usize k = 0; k < 49; k += 1)
+        m[k] = k as i64;
+    // column 3 of the 7x7 matrix: 3 + 10 + ... + 45 = 168
+    i64 r = colsum(&m[0], 7, 3) + colsum(&m[0], 1, 0) + colsum(&m[0], 0, 0);
+    (r - 168 + 42) as isize
+}
