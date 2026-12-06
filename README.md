@@ -62,7 +62,7 @@ Basically an ultra-minimal LLVM, built in layers:
 
 | `--target` | Architecture | ABI and output |
 |------------|--------------|----------------|
-| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, V, Zvbb | LP64D, static ELF, shared objects, JIT |
+| `rv64` | RISC-V 64, RV64IMFD, optionally C, Zba, Zbb, Zbs, Zicond, Zicbop, Zicclsm, Zfa, V, Zvbb | LP64D, static ELF, shared objects, JIT |
 | `arm64` | AArch64 with NEON, optionally SVE and SVE2 | AAPCS64, static ELF, shared objects, JIT |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, MMX, 3DNow! | System V AMD64, static ELF, shared objects, JIT |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow!, SSE, SSE2 | System V i386, static ELF32, objects, shared objects, JIT |
@@ -1936,6 +1936,10 @@ Working end to end on all targets:
     displacement that is a multiple of 32 folds into the offset, others
     compute the address. 256 bytes (four 64-byte blocks, the Za64rs size)
     ahead.
+  - Zfa (RVA23U64; RISC-V Zfa 1.0): float constants of its 32-entry
+    table (-1, the smallest normal, 2^-16 .. 2^16 steps, infinity, the
+    canonical NaN) as one `fli.s`/`fli.d` instead of `li` and `fmv`,
+    rematerialized and hoisted like those. `tests/opt/fli.rv`.
   - V and Zvbb: scalable vectors for the loop vectorizer (above).
   - C: the emitter replaces each 32-bit instruction that has a 16-bit form
     (as GNU `as` does; relocated ones stay), branches on x8..x15 against
@@ -3524,7 +3528,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec) | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, v, zvbb (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, v, zvbb (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,

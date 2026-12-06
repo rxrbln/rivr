@@ -1,0 +1,36 @@
+// exit: 42
+// modes: ext cpu
+// float constants of Zfa's fli table (rv64 ext and rva23) and next to it:
+// each product with a runtime 1 keeps its bits
+[2]f64 one = [1.0, 1.0];
+
+fn u64 d(isize k) {
+    f64 x = one[k & 1];
+    f64 r = if (k == 0) -1.0 else if (k == 1) 2.2250738585072014e-308 else if (k ==
+        2) 0.0000152587890625 else if (k == 3) 0.4375 else if (k == 4) 1.75 else if (k ==
+        5) 65536.0 else if (k == 6) 1e308 * 10.0 else if (k == 7) 0.1 else -0.0;
+    bitcast(x * r)
+}
+
+fn u32 s(isize k) {
+    f32 x = one[k & 1] as f32;
+    f32 r = if (k == 0) 1.1754943508222875e-38 else if (k == 1) 0.000030517578125 else if (k ==
+        2) 0.3125 else if (k == 3) 256.0 else if (k == 4) 1e38 *
+        10.0 else if (k == 5) 1.1 else -2.0;
+    bitcast(x * r)
+}
+
+[9]u64 dw = [0xbff0000000000000, 0x0010000000000000, 0x3ef0000000000000, 0x3fdc000000000000,
+    0x3ffc000000000000, 0x40f0000000000000, 0x7ff0000000000000, 0x3fb999999999999a,
+    0x8000000000000000];
+[7]u32 sw = [0x00800000, 0x38000000, 0x3ea00000, 0x43800000, 0x7f800000, 0x3f8ccccd, 0xc0000000];
+
+fn isize main() {
+    for (isize k = 0; k < 9; k += 1)
+        if (d(k) != dw[k])
+            return k + 1;
+    for (isize k = 0; k < 7; k += 1)
+        if (s(k) != sw[k])
+            return k + 11;
+    42
+}

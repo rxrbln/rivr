@@ -102,6 +102,7 @@ enum Op : u16 {
   FCVT_IF,  // float from int, int from float; imm = fmt | unsigned << 4
   FMV_FX,
   FMV_XF,  // bit moves between register files
+  FLI,     // Zfa: d = table entry; imm = fmt | index << 8
   ADDW,
   SUBW,
   MULW,
@@ -291,7 +292,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_C = 1u << 4,
                  EXT_ZBS = 1u << 5,
                  EXT_ZICOND = 1u << 6,
-                 EXT_ZICBOP = 1u << 7 };
+                 EXT_ZICBOP = 1u << 7,
+                 EXT_ZFA = 1u << 8 };
 
 struct OpInfo {
   const char* name;
@@ -385,7 +387,7 @@ struct RISCV : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
   bool remat(const MInst& m) override {
-    return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO));
+    return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO) || m.op == FLI);
   }
   // li sequences, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
@@ -398,7 +400,8 @@ struct RISCV : Target {
     case BCLRI:
     case P_LA:
     case P_LAF:
-    case FMV_FX: return true;
+    case FMV_FX:
+    case FLI: return true;
     default: return false;
     }
   }

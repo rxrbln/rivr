@@ -119,8 +119,47 @@ struct Sel : ISel {
     return m;
   }
 
-  // float constants go through an integer register
+  // Zfa's fli constants (RISC-V Zfa 1.0, table 25): the entry of bits v, or -1
+  static i32 fliIndex(u8 ty, i64 v) {
+    static const double tab[32] = {-1.0, 0, 0x1p-16, 0x1p-15, 0x1p-8, 0x1p-7, 0.0625, 0.125, 0.25, 0.3125, 0.375,
+                                   0.4375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 8.0,
+                                   16.0, 128.0, 256.0, 0x1p15, 0x1p16};
+    bool d = ty == IT_F64;
+    if (!d && ty != IT_F32)
+      return -1;
+    for (u32 k = 0; k < 32; k++) {
+      u64 b;
+      if (k == 1)
+        b = d ? 0x0010000000000000ull : 0x00800000u;  // the smallest normal
+      else if (k == 30)
+        b = d ? 0x7ff0000000000000ull : 0x7f800000u;
+      else if (k == 31)
+        b = d ? 0x7ff8000000000000ull : 0x7fc00000u;  // canonical NaN
+      else if (d)
+        memcpy(&b, &tab[k], 8);
+      else {
+        float f = (float)tab[k];
+        u32 w;
+        memcpy(&w, &f, 4);
+        b = w;
+      }
+      if (b == (d ? (u64)v : (u64)v & 0xffffffffu))
+        return (i32)k;
+    }
+    return -1;
+  }
+
+  // float constants: fli, else through an integer register
   void fconst(u32 d, Inst* c) {
+    i32 k = exts & EXT_ZFA ? fliIndex(c->ty, c->imm) : -1;
+    if (k >= 0) {
+      MInst m = mP(FLI);
+      m.nd = 1;
+      m.r[0] = d;
+      m.imm = fpFmt(c->ty) | k << 8;
+      put(m);
+      return;
+    }
     u32 t = ZERO;
     if (c->imm) {
       t = newV();
