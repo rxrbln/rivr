@@ -374,6 +374,8 @@ bool RISCV::enableExt(std::string_view name) {
     ri.order[RC_INT].clear();
     for (u32 r : corder)
       ri.order[RC_INT].push(r);
+    for (u32 r = 8; r < 16; r++)
+      ri.spread.set(r);
   }
   return all || name == "zba" || name == "zbb" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
          name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
@@ -398,6 +400,7 @@ RISCV::RISCV() {
   prefetchAhead = 256;  // Zicbop: four 64-byte blocks ahead
   prefetchLine = 64;
   baseAddr = 0x10000;
+  schedModel = "generic";
   static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                               9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   for (u32 r : order) {
@@ -478,6 +481,159 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
         uses.push(k < 8 ? A0 + k : FA0 + k - 8);
     break;
   default: break;
+  }
+}
+
+// vl and vtype as the scheduler's implicit resource: vsetvli (x0, x0 keeps
+// vl) and fault-only-first loads set it, vector operations read it; vmerge
+// reads v0; branches, jumps, calls and ecall are barriers
+void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
+  const u32 VL = RES0;
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = st ? 0 : 1;
+    s.bytes = bytes;
+    s.addr = (u8)(1 << s.base);
+  };
+  if (m.op >= VSETVLI && m.op <= VSSE64)
+    s.uses.push(VL);
+  switch (m.op) {
+  case LB:
+  case LBU: mem(OC_LOAD, false, 1); break;
+  case LH:
+  case LHU: mem(OC_LOAD, false, 2); break;
+  case LW:
+  case LWU: mem(OC_LOAD, false, 4); break;
+  case LD: mem(OC_LOAD, false, 8); break;
+  case FLH: mem(OC_FLOAD, false, 2); break;
+  case FLW: mem(OC_FLOAD, false, 4); break;
+  case FLD: mem(OC_FLOAD, false, 8); break;
+  case SB: mem(OC_STORE, true, 1); break;
+  case SH:
+  case FSH: mem(OC_STORE, true, 2); break;
+  case SW:
+  case FSW: mem(OC_STORE, true, 4); break;
+  case SD:
+  case FSD: mem(OC_STORE, true, 8); break;
+  case PREFETCH:
+    s.cls = OC_LOAD;
+    s.addr = 1;
+    break;
+  case SLL:
+  case SRL:
+  case SRA:
+  case SLLI:
+  case SRLI:
+  case SRAI:
+  case SLLIW:
+  case SRLIW: s.cls = OC_SHIFT; break;
+  case ADD:
+  case SUB:
+  case SLT:
+  case SLTU:
+  case XOR:
+  case OR:
+  case AND:
+  case ADDI:
+  case SLTI:
+  case SLTIU:
+  case XORI:
+  case ORI:
+  case ANDI:
+  case ADDIW:
+  case ADDW:
+  case SUBW:
+  case LUI:
+  case AUIPC:
+  case P_MV:
+  case P_LA:
+  case P_LAF:
+  case P_LAB: s.cls = OC_ALU; break;
+  case MULW: s.cls = OC_MUL; break;
+  case MUL:
+  case MULH:
+  case MULHU: s.cls = OC_MUL64; break;
+  case DIVW:
+  case DIVUW:
+  case REMW:
+  case REMUW: s.cls = OC_DIV; break;
+  case DIV:
+  case DIVU:
+  case REM:
+  case REMU: s.cls = OC_DIV64; break;
+  case FMUL:
+  case FMADD: s.cls = OC_FMUL; break;
+  case FDIV:
+  case FSQRT:
+  case VFDIV_VV:
+  case VFDIV_VF:
+  case VFRDIV_VF: s.cls = OC_FDIV; break;
+  case P_FMV: s.cls = OC_FADD; break;
+  case VSETVLI:
+    s.cls = OC_ALU;
+    s.defs.push(VL);
+    break;
+  case VLE8FF:
+  case VLE16FF:
+  case VLE32FF:
+  case VLE64FF:
+    mem(OC_FLOAD, false, 0);
+    s.defs.push(VL);
+    break;
+  case VLE8:
+  case VLE16:
+  case VLE32:
+  case VLE64:
+  case VLSE8:
+  case VLSE16:
+  case VLSE32:
+  case VLSE64: mem(OC_FLOAD, false, 0); break;
+  case VSE8:
+  case VSE16:
+  case VSE32:
+  case VSE64:
+  case VSSE8:
+  case VSSE16:
+  case VSSE32:
+  case VSSE64: mem(OC_STORE, true, 0); break;
+  // multiplies and reductions (the multi-cycle vector unit)
+  case VMUL_VV:
+  case VMUL_VX:
+  case VREDSUM_VS:
+  case VREDAND_VS:
+  case VREDOR_VS:
+  case VREDXOR_VS:
+  case VWREDSUMU_VS:
+  case VFREDUSUM_VS: s.cls = OC_VMUL; break;
+  case VFADD_VV:
+  case VFSUB_VV:
+  case VFMUL_VV:
+  case VFSGNJN_VV:
+  case VFADD_VF:
+  case VFSUB_VF:
+  case VFRSUB_VF:
+  case VFMUL_VF:
+  case VFMACC_VV:
+  case VFMV_V_F:
+  case VFWCVT_F_F:
+  case VFNCVT_F_F:
+  case VFMV_F_S: s.cls = OC_VFP; break;
+  case VMERGE_VIM:
+    s.cls = OC_VALU;
+    s.uses.push(V0);
+    break;
+  default:
+    if (m.op >= ROL && m.op <= RORIW)
+      s.cls = OC_SHIFT;
+    else if (m.op >= ANDN && m.op <= BEXTI)
+      s.cls = OC_ALU;
+    else if (m.op >= FADD && m.op <= FROUND)
+      s.cls = OC_FADD;
+    else if (m.op >= VADD_VV && m.op <= VSSE64)
+      s.cls = OC_VALU;
+    break;
   }
 }
 

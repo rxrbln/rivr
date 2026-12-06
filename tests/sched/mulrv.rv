@@ -1,0 +1,11 @@
+// sched: rv64 generic
+// the in-order dual-issue core's load (pipe A, 3 cycles) and multiply (B,
+// 3) issue together, the shift in their shadow; without --cpu rv64 is
+// scheduled for generic too
+// plain: ld mul srai addi xor add
+// order: ld mul srai addi xor add
+// cycles: 8 -> 6
+pub fn i64 k(*i64 p, i64 a, i64 b, i64 c) {
+    i64 x = p[0] + 1;
+    (x ^ (a * b)) + (c >> 9)
+}

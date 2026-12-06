@@ -2171,8 +2171,8 @@ Working end to end on all targets:
   `n = (m << k) +- 1` and `n = m (2^k +- 1)`, then the shift of the even
   part, or the negated constant's chain and a negation) where it takes
   at most the instructions of the target's `mulDigits` signed digits (d
-  shifts and d - 1 adds, or the CPU model's; 7 without multiplication)
-  or, with only a fused shift and add (`shAdd`: the counts k of one
+  shifts and d - 1 adds, at least two; or the CPU model's; 7 without
+  multiplication) or, with only a fused shift and add (`shAdd`: the counts k of one
   `y + (x << k)` instruction; x86 `lea`, AArch64 and ARM `add` with a
   shifted register, RISC-V Zba `shNadd`, Alpha `s4addq` and `s8addq`,
   PA-RISC and IA-64 `shladd`), two: an add with a shift in `shAdd`
@@ -4711,7 +4711,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   end. Without `--cpu` every target compiles as before (all test programs
   of all targets byte-identical at `-O2`), except where a target names a
   model for its default schedule (`Target::schedModel`): `sparc` and
-  `sparc64` are scheduled for `ultrasparc3`, `alpha` for `ev5` (below).
+  `sparc64` are scheduled for `ultrasparc3`, `alpha` for `ev5`, `rv64` for
+  `generic` (below).
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
@@ -4735,7 +4736,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 (pipes A, B) | an in-order dual-issue core: GCC 16.2's `sifive-7.md` (the SiFive U74, GCC's dual-issue in-order RISC-V description) |
+  | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4 | an out-of-order core: GCC 16.2's `generic-ooo.md` and `generic-vector-ooo.md` (which issue six); RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,
@@ -4796,7 +4798,22 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   on the divider; loads and stores not issuing together, the multiplier
   taking E0 again when it completes, `cmov`'s 2 cycles and the 21164's issue
   from aligned groups of four (GCC's `alpha_align_insns` pads them with
-  `unop`) are not modeled. `--cpu +EXT` adds to the implied
+  `unop`) are not modeled; RISC-V `generic` (an in-order dual-issue
+  core, GCC's `sifive-7.md`) pipe A for loads, stores and FP-integer
+  moves, B for branches, multiplies, divides and FP, the ALU either: ALU
+  2 with a bypass of 1 to ALU, branch and store data users, folded as ALU
+  1 and an address one cycle later (AGI 1), loads 3 (their bypass of 1
+  to the ALU not folded, FP 2), `mul` 3, `div` 16 holding the divider 6
+  cycles, FP add, multiply and `fmadd` 7 (single 5), `fdiv`/`fsqrt` 56
+  (single 27) holding the FP divider 6, no vector unit; `rva23` (an
+  out-of-order core, GCC's `generic-ooo.md` and `generic-vector-ooo.md`,
+  four wide where GCC's issues six) four ALUs, `mul` 4 holding one for
+  two cycles, `div` 16, loads 4 (FP and vector 6), FP add and multiply
+  4, `fmadd` 6 (the FP multiply class, as backends class fused
+  multiply-adds), FP divides 16 (single 12), vector ALU 3, multiplies
+  and reductions 8 (the multi-cycle unit), float 6; out of order, so not
+  scheduled (its costs serve `mulDigits` and the latencies the optimizer
+  weighs). `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -4918,7 +4935,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   its units: independent products (the three of `rgb_ycbcr`) overlap,
   so throughput decides. i486, 7400, POWER6, Cell, R4000 and R10000
   four, Atom, Bulldozer, 603, POWER4 and 970 two, i686, e5500 and e6500
-  one, POWER8 none (pipelined multipliers). On the Atom `rgb_ycbcr`
+  one, POWER8 none (pipelined multipliers). One digit is one instruction,
+  fewer than the two a model with none (or no model) takes, so the budget
+  is at least two instructions: `i686`, `e5500`, `e6500`, `armv7`,
+  `niagara4` and RISC-V's `generic` and `rva23` grew 0.2-0.7% in text
+  (`x * 10` as `sh2add` and `slli`, not `li` and `mul`), the `armv7` and
+  `generic` estimates fell 0.7% and 0.3%; the other models and targets
+  byte-identical. On the Atom `rgb_ycbcr`
   multiplies with `imul` again (7 per pixel, gcc 6) instead of about five
   `lea`, `shl` and `add` per product (ycbcr had dropped from 23 to 15
   Mpixel/s, gcc 28); IA-64 (no model) keeps its `shladd` chains. MIPS without `--cpu` takes four, what both MIPS models give.
@@ -5149,7 +5172,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `mflo` and in a hazard's place, a multiply between the Cortex-A9's load
   and its use in a register the multiply does not write, a shift between
   the UltraSPARC III's sign-extending load and its use, in a leaf
-  function's registers).
+  function's registers, a load and a multiply issued together on RISC-V's
+  `generic`).
 - The default schedule of `sparc` and `sparc64` (the owner's decision):
   without `--cpu` they take the `ultrasparc3` model's costs, its in-order
   issue and register choice, but not the extensions it implies (sparc64
@@ -5177,6 +5201,57 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   346 ms both, nn16 within 2 per kernel. The `vis2` SciMark sparse row
   fell 187 to 155 with the same code for its loop as the vec row's 264
   (single runs: layout or noise).
+- The default schedule of `rv64` (the owner's decision): without `--cpu`
+  it takes the `generic` model's costs (an in-order dual-issue core), its
+  in-order issue and register choice, no extensions (`--cpu rva23` keeps
+  its own row). No in-order dual-issue RISC-V board is at hand, so the
+  model is checked by its estimates and qemu: over the test programs and
+  `lib` suites the scheduler's estimate falls 14.5% at `-O2` (15.7% at
+  `-O3`; SHA-256 29%, CoreMark 17%, LINPACK 13%), the code size stays
+  (-0.05%). With `--cpu +c` the least recently used choice takes x8-x15
+  first (`RegInfo::spread`: most 16-bit forms reach only those): the text
+  2.7% below spreading over all registers (0.7% above the unscheduled
+  code of baf9b72), the estimate 1.3% above it.
+  Measured on the out-of-order SpacemiT K3 (X100 core, CPU 5, `make bench`
+  remote, `-O2`, rivr at 830c70e unscheduled against scheduled; T2's
+  gcc 16.1 `-O2` defaults to RV64GV with Zba, Zbb, Zbs (`--with-arch`,
+  no C), rivr's matching level `--cpu +zba+zbb+zbs+v`, the `v` rows
+  `--cpu +v`): the scalar code within a few percent (Dhrystone 1931 to
+  1827 ms, LINPACK 100 1528 to 1593 and 500 1735 to 1842 MFLOPS, nn16
+  matvec 212 to 229, CoreMark 11654 to 11546 iter/s, image blur 268 to
+  245 and rgba-y 494 to 474 Mpixel/s, nn16 matmul 221 to 206, UTF-8 count
+  1334 to 1286 MB/s, SHA-256 610 to 612 ns/block); the vector code gains
+  where its unit waits on in-order results (`v` rows: image planar-y 835
+  to 1378, thresh 6697 to 10033, blur 387 to 690, Sobel 301 to 492,
+  adds 2006 to 2340, blend 650 to 746 Mpixel/s, UTF-8 count 3668 to 5331
+  MB/s, Adler-32 sums 1036 to 1445 MB/s; UTF-8 ascii and valid-a 3516 to
+  3271, LINPACK 500-u 2618 to 2495). At gcc's level (gcc `-O2`
+  vectorizes too): UTF-8 3271, 5331, 16037, 8932, 3271, 207 MB/s (gcc
+  733, 733, 733, 1099, 1099, 256), Adler-32 1715 and 1446 (gcc 1097,
+  732), image 950, 1375, 217, 746, 2339, 10027, 690, 492 (gcc 438, 319,
+  181, 393, 548, 1099, 275, 220), LINPACK 1465, 1984, 1651, 2496 (gcc
+  1263, 1558, 1345, 1852), SciMark composite 1106 (gcc 920), CoreMark
+  11732 (gcc 14593), Richards 116.0 ms (g++ 97.0), nn16 176, 185, 104,
+  22, 17 (gcc 64, 62, 47, 11, 8); SHA-256 1.28x and Dhrystone 2.55x of
+  gcc at rivr's baseline.
+  `--cpu rva23` stays unscheduled (out of order); its costs change the
+  code through the optimizer only: loop-carried FP sums stay `fmul` and
+  `fadd` (`fmadd` 6 against `fadd` 4), text -0.4%. On the K3 (baf9b72
+  without costs against them, one run each): SHA-256 492 and 493
+  ns/block, Dhrystone 1922 and 1918 ms, LINPACK scalar 1527, 1449, 1736,
+  1739 to 1534, 1470, 1753, 1761 and vector 1669 to 1693 (500), 2579 to
+  2627 (500-u), SciMark composite 1091 to 1102 (sparse 1095 to 1144),
+  image scalar adds 891 to 869, CoreMark 12561 to 12572, the rest
+  within 1%: kept. The same code scheduled as `generic` (`--cpu
+  generic+` the RVA23 extensions) runs the vector loops up to 1.8x
+  faster (image planar-y 835 to 1378, thresh 6697 to 10040, blur 387 to
+  690, Sobel 301 to 492; UTF-8 count 3668 to 5331, Adler-32 sums 1036 to
+  1446), scalar LINPACK 5-7% and SHA-256 5% faster, Dhrystone 7%,
+  Adler-32 bytes 11%, UTF-8 ascii and valid-a 7% and Richards 3% slower:
+  consistent with a vector unit that issues in order (the X100's is not
+  documented here); whether `rva23` schedules code is the owner's
+  decision. (These runs predate the two-instruction product budget:
+  `x * 10` and the like took `li` and `mul` there.)
 - SPARC leaf functions (no calls) run in their caller's window: the
   least recently used choice of the in-order models takes the outs and
   locals there only once one of them is in use (`MFunc::window`, one
@@ -5185,8 +5260,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   as stores, the 603's SRU adds not modeled); an operation with a memory
   operand costs a load plus its class; whether Atom's divisions let other
   instructions issue is not documented (modeled as their port busy); no
-  register pressure aware pre-pass; RISC-V profiles name no
-  microarchitecture, so `generic` and `rva23` schedule nothing.
+  register pressure aware pre-pass; RISC-V's `generic` folds the U74's
+  bypasses into one latency per class (loads 3 also to ALU users, FP
+  moves, compares and conversions 7 as FP adds).
 
 ## Building and testing
 

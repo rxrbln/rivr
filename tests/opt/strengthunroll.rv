@@ -2,7 +2,8 @@
 // column sums: k * n in the copies of the unrolled loop (k stepped by 4,
 // the copies' k + 1 to k + 3) and of its remainder become one induction
 // variable each, stepped by 4 * n and n, without a multiply in the loops
-// ir-count: 2 mul
+// (3 * n a shift and a subtract by rv64's default costs)
+// ir-count: 1 mul
 fn i64 colsum(*i64 a, usize n, usize j) {
     i64 s = 0;
     for (usize k = 0; k < n; k += 1)

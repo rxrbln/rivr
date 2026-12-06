@@ -299,7 +299,7 @@ struct Expander {
   }
   // a product with a constant as shifts and adds where they are cheaper, or
   // null: what mulDigits signed digits take (d shifts, d - 1 adds; of a
-  // constant that fits mulImm bits mulImmDigits), two with a fast multiplier
+  // constant that fits mulImm bits mulImmDigits), at least two instructions
   Inst* mulK(Inst* x, u64 c) {
     if (!c)
       return k(0);
@@ -309,7 +309,7 @@ struct Expander {
                                    : M.mulDigits;
     if (has(FT_MUL) && !d && !M.shAdd)
       return nullptr;
-    return mulConst(x, c, d ? 2 * d - 1 : 2);
+    return mulConst(x, c, d > 1 ? 2 * d - 1 : 2);
   }
 
   // a constant divisor's quotient or remainder by shifts or a
