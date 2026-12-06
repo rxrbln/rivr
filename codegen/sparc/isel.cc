@@ -1003,6 +1003,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sp: put(mov(v(i), SP, IT_W)); break;
+    // the windows spill at their stack pointers: no separate backing store
+    case ::Op::Bsp:
+      put(mP(FLUSHW));
+      put(mov(v(i), G0, IT_W));
+      break;
     case ::Op::CallRes: {
       const ArgLoc& r = callSig(i->args[0]).rets[(u32)i->imm];
       put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));

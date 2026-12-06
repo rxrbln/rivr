@@ -56,12 +56,13 @@ struct Cur {
 
 // the rules of a frame this unwinder follows (DWARF 4, 6.4.1): the CFA is
 // register reg plus cfa, the return address is saved at the CFA plus ra
-// (saved), in register ra (inreg: a stacked register of IA-64) or still in
-// its register; ok false for other rules
+// (saved), in register ra (inreg: a stacked register of IA-64, a window
+// register of SPARC after its save: window) or still in its register; ok
+// false for other rules
 struct Row {
     usize reg;
     isize cfa, ra;
-    bool saved, inreg, ok;
+    bool saved, inreg, window, ok;
 }
 
 // a CIE (DWARF 4, 6.4.1; .eh_frame's, LSB 5.0 "Exception Frames"): its
@@ -127,6 +128,9 @@ fn bool rules(*Cur c, *u8 end, *Cie e, usize pc, *usize loc, *Row r) {
                 *r = keep;
             case 0x0b:
                 return true;
+            // DW_CFA_GNU_window_save, SPARC's (rivr writes no AArch64 pointer authentication)
+            case 0x2d:
+                r.window = true;
             default:
                 r.ok = false;
                 return false;
@@ -295,7 +299,8 @@ fn usize rse(usize a, isize n) {
 
 // the frames from the caller of the function at (sp, pc) on, until one
 // that no FDE covers or whose rules this unwinder does not follow; on
-// IA-64 the CFA is on the register stack: this function's frame (kept)
+// IA-64 the CFA is on the register stack, SPARC's windows are flushed onto
+// the stack: this function's frame (kept)
 fn backtrace(*u8 t, usize sp, usize pc) {
     usize bs = register_stack();
     if (bs != 0)
@@ -318,12 +323,22 @@ fn backtrace(*u8 t, usize sp, usize pc) {
             else
                 fprintf(2, "  #%d 0x%x\n", k, pc);
         }
-        if (!known || !r.saved || r.reg != e.init.reg)
+        if (!known || !r.saved || (r.reg != e.init.reg && !r.window))
             return;
         // the caller's: the return address, the stack pointer of its call; on
         // IA-64 the frame's stacked registers below the CFA, its caller's CFA
         usize ra, up;
-        if r.inreg {
+        if r.window {
+            // SPARC: the window's ins and locals (16 to 31) spilled at its stack
+            // pointer plus the entry's CFA offset (the bias), flushed above
+            *usize spill = (sp as isize + e.init.cfa) as usize as *usize;
+            if (!r.inreg || r.reg < 16 || r.reg > 31 || r.ra < 16 || r.ra > 31)
+                return;
+            usize cfa = (spill[r.reg as isize - 16] as isize + r.cfa) as usize;
+            // %i7 holds the call's address; ret is jmpl %i7+8 (SPARC V9 manual, G.3)
+            ra = spill[r.ra - 16] + 8;
+            up = (cfa as isize - e.init.cfa) as usize;
+        } else if r.inreg {
             up = rse(sp, -r.cfa);
             ra = *(rse(up, r.ra - 32) as *usize);
         } else {

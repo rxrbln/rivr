@@ -5957,8 +5957,8 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   an address, runs the CIE's initial instructions and the FDE's up to it
   (`DW_CFA_advance_loc` in all forms, `def_cfa`, `def_cfa_register`,
   `def_cfa_offset(_sf)`, `offset(_extended(_sf))`, `restore(_extended)`,
-  `undefined`, `same_value`, `register`, `remember_state` by a nested
-  call and `restore_state`; others end the backtrace) and follows two
+  `undefined`, `same_value`, `register`, `GNU_window_save`, `remember_state`
+  by a nested call and `restore_state`; others end the backtrace) and follows two
   rules: the CFA from the stack pointer, the return address saved at an
   offset from it. The caller's stack pointer is the CFA less the CIE's
   entry offset plus a pushed return address (x86, m68k), its address the
@@ -5976,7 +5976,14 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   `rp - 32`, both counted past the NaT collection words at addresses
   with bits 3 to 8 set (Intel SDM 2, 6.4; Linux's `ia64_rse_skip_regs`);
   that start is the caller's CFA. The memory stack is not needed: rivr
-  saves `b0` and `ar.pfs` only in registers. The
+  saves `b0` and `ar.pfs` only in registers. SPARC's frames after their
+  `save` have the CFA in `%fp` (30) and the return address in `%i7` (31,
+  `DW_CFA_register`) under `DW_CFA_GNU_window_save`: `register_stack()`
+  flushes the windows there (V9 `flushw`, V8 Linux's trap 3) and is 0,
+  each frame's ins and locals are then in its save area at its stack
+  pointer plus the CIE's offset (the bias, 2047 on V9), `%fp` is the
+  caller's stack pointer and `%i7 + 8` the return (`ret` is `jmpl
+  %i7+8`, past the call's delay slot). The
   backtrace ends at a frame no FDE covers (`_start`, C code). Names come
   from `.symtab` of `/proc/self/exe` (mapped, ELF32 and ELF64, the byte
   order of the machine; qemu-user opens the guest program). In the JIT
@@ -5990,15 +5997,14 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   `getxpid`), `exit(134)` where that returns (AVR).
 - **Per target:** the full backtrace on x86-64, i386, AArch64, RISC-V 64,
   the PowerPCs (32-bit, 64-bit both byte orders), 32-bit ARM, Alpha, MIPS
-  (o32 and n64, both byte orders), m68k, SH-4, PA-RISC 1.1 and IA-64
-  (tested by `make test` on x86-64, AArch64, RISC-V 64 and 32-bit
-  PowerPC, IA-64 on an rx2660, the others run once under qemu; qemu
+  (o32 and n64, both byte orders), m68k, SH-4, PA-RISC 1.1, IA-64 and
+  SPARC (V8 and V9) (tested by `make test` on x86-64, AArch64, RISC-V 64
+  and 32-bit PowerPC, IA-64 on an rx2660, SPARC V9 and V8 on an
+  UltraSPARC IIIi, the others run once under qemu; qemu
   keeps IA-64's backing store current, so a missing `flushrs` shows only
   on the hardware); PA-RISC prints its return pointers with the
   privilege level in the low two bits (`+0x...3`). The message only on
-  SPARC (register windows: the CFA from `%fp`, the return address in
-  `%i7`, which the generic rules do not describe; the windows would need
-  a flush and the save area) and AVR. IA-64's table holds the rules at
+  AVR. IA-64's table holds the rules at
   every call and after it, what a backtrace reads; a shrink-wrapped save
   of `b0` leaves blocks laid out after it but outside its region with the
   rule too, where `b0` itself still holds the address (no asynchronous
@@ -7350,7 +7356,7 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - `throw` cannot be caught yet and runs no deferred statements or
   destructors: landing pads and unwinding through them are next (see
   "throw and the frame tables"); its backtrace shows only the message on
-  SPARC, IA-64 and AVR.
+  AVR.
 - Float to integer conversion of out-of-range values or NaN is
   target-specific for now.
 - `f16` and `f128` need Zfh/FP16/AVX512-FP16 (or a soft-float library) and

@@ -68,6 +68,7 @@ static const char* names[OP_COUNT] = {
     "fstod",
     "fdtos",
     "ta",
+    "flushw",
     "save",
     "mov",
     "fmov",
@@ -141,6 +142,7 @@ SPARC::SPARC(bool w64) : v9(w64) {
   dwarfSP = SP;
   dwarfRA = O7;
   cfaEntry = v9 ? (i32)BIAS64 : 0;
+  regStack = true;
   // V8 hardware multiply and divide (umul/smul/udiv/sdiv with %y), V9
   // mulx/udivx/sdivx and conditional moves on icc, xcc and fcc0
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_INDEXED;
@@ -260,6 +262,7 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(O0);
     clobber = true;
     break;
+  case FLUSHW: clobber = true; break;
   case P_RET:
     for (u32 k = 0; k < 22; k++)
       if (m.aux >> k & 1)
@@ -684,6 +687,8 @@ struct SparcEmitter : Emitter {
       br(C_CS | (v9 ? CC_X : 0), 8, true);
       b32(f3(2, O0, 0x04, G0, O0));
       break;
+    // V9 flushw; V8 Linux's ST_FLUSH_WINDOWS trap (ta 3)
+    case FLUSHW: b32(v9 ? 0x81580000 : 0x91d02003); break;
     case SAVE:
       if (fits13(m.imm)) {
         b32(f3i(2, SP, 0x3c, SP, m.imm));

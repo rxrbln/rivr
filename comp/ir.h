@@ -149,7 +149,8 @@ enum class Op : u8 {
   Sp,
   Pc,
   // IA-64: ar.bsp of the function's register stack frame after flushrs, its
-  // callers' frames in memory; a function with it keeps its frame (not inlined)
+  // callers' frames in memory (SPARC: flushw, 0); a function with it keeps
+  // its frame (not inlined)
   Bsp,
   // the scope of slot imm's variable ends (-O1): its bytes are dead until
   // its address is used again; stack slot coloring removes the markers
@@ -588,7 +589,7 @@ struct IRModule {
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
-  bool regStack = false;            // a register stack engine (IA-64): Op::Bsp
+  bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
 };

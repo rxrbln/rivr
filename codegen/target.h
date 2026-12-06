@@ -387,7 +387,7 @@ struct Target : TargetCost {
   virtual void relAddend(u32 type, u8* p, i64 addend, u32 size) { setN(p, (u64)addend, size, bigEndian); }
   // function values are descriptors (entry, gp), in data by elfFptrWord
   bool funcDesc = false;
-  bool regStack = false;  // stacked registers in a backing store (IA-64): register_stack()
+  bool regStack = false;  // registers to flush for an unwinder (IA-64 stack, SPARC windows): register_stack()
   u32 elfFptrWord = 0;
   u32 fdescEntry = 0;  // offset of (entry, gp) in a descriptor (PA-RISC 64-bit: 16)
   u8 elfOsabi = 0;     // EI_OSABI (PA-RISC: ELFOSABI_GNU, which BFD needs to tell Linux from HP-UX)

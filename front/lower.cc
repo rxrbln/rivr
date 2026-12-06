@@ -332,7 +332,7 @@ struct Lower {
     }
     if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
       return emit(e->builtin == BI_STACK_POINTER ? Op::Sp : Op::Pc);
-    // the flushed register stack where the target has one, else 0
+    // flushes the register stack or windows; the backing store (IA-64) or 0
     if (e->builtin == BI_REGISTER_STACK)
       return M.regStack ? emit(Op::Bsp) : cnst(0);
     Type* t = e->ty->plain();

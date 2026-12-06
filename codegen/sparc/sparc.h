@@ -88,9 +88,10 @@ enum Op : u16 {
   FTOI,
   FTOX,  // d, a: truncated into an FPR; imm 1 single operand
   FSTOD,
-  FDTOS,  // d, a
-  TA,     // Linux system call, aux arguments
-  SAVE,   // imm = -frame size
+  FDTOS,   // d, a
+  TA,      // Linux system call, aux arguments
+  FLUSHW,  // the register windows to the stack (V8: Linux trap 3)
+  SAVE,    // imm = -frame size
   P_MV,
   P_FMV,  // copies; P_FMV imm: 1 single, 2 odd source, 4 odd destination
   P_LA,
