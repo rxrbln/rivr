@@ -1,4 +1,5 @@
 // ir-target: x86-64
+// ir-flags: --unroll 0
 // a printf with a literal format, inlined, folds its parsing away
 // (constant-driven complete unrolling): no load of the format, no loop
 // left but the zeroing of the call's buffer (a phi in show, more and

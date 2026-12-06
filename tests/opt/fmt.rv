@@ -1,5 +1,5 @@
 // ir-target: x86-64
-// ir-flags: lib/std/str.rv lib/std/fmt.rv
+// ir-flags: --unroll 0 lib/std/str.rv lib/std/fmt.rv
 // flags: lib/std/str.rv lib/std/fmt.rv
 // std.fmt with a literal format folds its parsing away as printf does:
 // no load of the format, no loop left (one phi zeroes the buffer of

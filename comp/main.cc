@@ -56,6 +56,8 @@ static void usage() {
           "                x86-64 atom, bulldozer; ppc 603, 7400; ppc64* power4, 970,\n"
           "                power6, e5500, e6500, cell, power8; mips, mipsel r4000; mips*\n"
           "                r10000; rv64 generic, rva23 (profiles, no scheduling)\n"
+          "  --unroll N    small loops of unknown trip counts unrolled N times (a power\n"
+          "                of two, 0 none; from -O2 on, default 4)\n"
           "  --sched-stats print the CPU model's cycle estimate of each function's blocks\n"
           "                before and after scheduling\n"
           "  -mNAME        a target's option: alpha ieee (IEEE results for infinities,\n"
@@ -159,6 +161,11 @@ int main(int argc, char** argv) {
         extList += (extList.empty() ? "" : ",") + std::string(s.substr(p + 1, q == std::string_view::npos ? q : q - p - 1));
         p = q;
       }
+    } else if (a == "--unroll" && i + 1 < argc) {
+      u32 k = (u32)strtoul(argv[++i], nullptr, 10);
+      if (k > 16 || (k & (k - 1)))
+        fatal("--unroll takes a power of two up to 16, or 0");
+      opt.unroll = (i32)k;
     } else if (a == "--sched-stats")
       opt.schedStats = true;
     else if (a == "--error-limit" && i + 1 < argc)
