@@ -3487,7 +3487,18 @@ struct Opt {
   // A header of two nested loops (the inner one's preheader empty) has
   // back edges that pass a phi its own value: those are the inner loop's,
   // the other edges get a header of their own, the outer loop's (LLVM's
-  // LoopSimplify, separateNestedLoop).
+  // LoopSimplify, separateNestedLoop). The inner loop's own headers may
+  // pass it on through phis not yet simplified.
+  static bool passes(Inst* v, Inst* x, u32 depth = 0) {
+    if (v == x)
+      return true;
+    if (v->op != Op::Phi || depth > 8)
+      return false;
+    for (Inst* a : v->args)
+      if (a != v && !passes(a, x, depth + 1))
+        return false;
+    return true;
+  }
   bool separateNested(Block* H) {
     Vec<u8> latch;
     latch.resize(H->preds.n);
@@ -3508,7 +3519,7 @@ struct Opt {
       Vec<Block*> outer;
       bool self = false, outerLatch = false;
       for (u32 k = 0; k < H->preds.n; k++) {
-        if (latch[k] && x->args[k] == x) {
+        if (latch[k] && passes(x->args[k], x)) {
           self = true;
           continue;
         }
@@ -6301,11 +6312,208 @@ struct Opt {
     u8 ty;
     u32 c0, cn;  // chk[c0 ..] the cn accesses that may alias X
   };
+  // a loop's counted exit test as its only exit (see exitTest), entered
+  // where i0 < n (n < i0 down): n - i0 iterations
+  bool countedTest(const Loop& L, Inst*& i0, Inst*& n, bool& down) {
+    u32 exits = 0;
+    for (Block* b : f->blocks)
+      if (L.in[b->id])
+        for (Block* s : b->succs)
+          exits += !L.in[s->id];
+    Inst *iv = nullptr, *tst = nullptr;
+    Block* T = nullptr;
+    for (Inst* p : L.H->insts) {
+      if (p->op != Op::Phi || tst)
+        break;
+      Inst* x = ivStep(L, p);
+      tst = x ? exitTest(L, x, n, down, T) : nullptr;
+      iv = p;
+    }
+    i0 = tst ? iv->args[L.pk] : nullptr;
+    Block* to = L.P->succs.n > 1 ? L.H : nullptr;
+    return tst && exits == 1 && wordTest(tst, i0, n) && guarded(L.P, tst, down ? n : i0, down ? i0 : n, to);
+  }
+
+  // The checks hold over the iterations of loops around L as well, by the
+  // ranges of the whole nest (each access's lowest and highest address, as
+  // Polly's run-time alias checks: Doerfert, Grosser and Hack, "Optimistic
+  // loop optimization", CGO 2017): checked once before the outermost such
+  // loop whose iterations each run L (counted loops, L entered on every
+  // path or under a condition invariant in them), as LoopVersioningLICM's
+  // one check: where it fails the original loop runs.
+  struct Level {
+    Loop L;
+    Inst *i0, *n, *g;  // counted bounds; g: the condition entering the inner loop
+    bool down;
+  };
+  void nest(Loop& L, Inst* i0, Inst* n, bool down, Vec<Level>& ls) {
+    Level& z = ls.add();
+    loopAt(L.H, z.L);
+    z.i0 = i0;
+    z.n = n;
+    z.g = nullptr;
+    z.down = down;
+    for (i32 d = idom[L.H->id]; d >= 0; d = d && idom[d] != d ? idom[d] : -1) {
+      Level& o = ls.add();
+      Block* p = ls[ls.n - 2].L.P;
+      if (!loopAt(f->blocks[(u32)d], o.L) || !o.L.in[L.H->id]) {
+        ls.pop();
+        continue;
+      }
+      Block* l = o.L.latches.n == 1 ? o.L.latches[0] : nullptr;
+      Inst* t = p->preds.n == 1 ? p->preds[0]->term() : nullptr;
+      bool each = l && dominates(p, l);
+      o.g = l && !each && t && t->op == Op::CondBr && dominates(p->preds[0], l) ? t->args[0] : nullptr;
+      o.down = false;
+      if (!(each || o.g) || !countedTest(o.L, o.i0, o.n, o.down)) {
+        ls.pop();
+        return;
+      }
+    }
+  }
+  // x as a + the sum of s[l] times the iteration of ls[l] for l < m, a and
+  // s[l] invariant in ls[m - 1]; with emit computed before instruction j of G
+  bool nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth = 0) {
+    const Loop& top = ls[m - 1].L;
+    auto op = [&](Op o, Inst* p, Inst* q) {
+      if (!emit)
+        return x;
+      i64 r;
+      bool k = p && isC(p) && (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r) : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
+      Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
+      y->imm = k ? r : 0;
+      return y;
+    };
+    auto inv = [&](Inst* v) { return emit && fixedAddr(v) ? fixedCopy(v, G, j) : v; };
+    s.resize(m);
+    s.fill(nullptr);
+    if (x->ty != IT_W)
+      return false;
+    if (invariant(top, x)) {
+      a = inv(x);
+      return true;
+    }
+    if (depth > 8)
+      return false;
+    if (x->op == Op::Phi) {
+      for (u32 l = 0; l < m; l++) {
+        const Loop& L = ls[l].L;
+        if (x->bb != L.H)
+          continue;
+        Inst* nx = L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
+        if (!nx || nx->op != Op::Add || nx->args[0] != x || !invariant(top, nx->args[1]) ||
+            !nestAffine(ls, m, x->args[L.pk], a, s, emit, G, j, depth + 1) || s[l])
+          return false;
+        s[l] = inv(nx->args[1]);
+        return true;
+      }
+      return false;
+    }
+    if (x->args.n != 2)
+      return false;
+    Inst *e = x->args[0], *b = x->args[1], *a2;
+    if (x->op == Op::Mul && invariant(top, e)) {
+      e = b;
+      b = x->args[0];
+    }
+    if ((x->op == Op::Mul && !invariant(top, b)) || (x->op == Op::Shl && (!isC(b) || (u64)b->imm >= M.wordBits)) ||
+        !nestAffine(ls, m, e, a, s, emit, G, j, depth + 1))
+      return false;
+    switch (x->op) {
+    case Op::Add:
+    case Op::Sub: {
+      Vec<Inst*> s2;
+      if (!nestAffine(ls, m, b, a2, s2, emit, G, j, depth + 1))
+        return false;
+      a = op(x->op, a, a2);
+      for (u32 l = 0; l < m; l++)
+        if (s2[l])
+          s[l] = s[l] ? op(x->op, s[l], s2[l]) : x->op == Op::Add ? s2[l]
+                                                                  : op(Op::Neg, s2[l], nullptr);
+      return true;
+    }
+    case Op::Shl:
+    case Op::Mul:
+      b = inv(b);
+      a = op(x->op, a, b);
+      for (u32 l = 0; l < m; l++)
+        s[l] = s[l] ? op(x->op, s[l], b) : nullptr;
+      return true;
+    default: return false;
+    }
+  }
+  // over the iterations of ls[0 .. m) the bytes of no promoted X overlap
+  // those of an access that may alias it: the check (bad where some may),
+  // with emit computed before instruction j of G; false if not affine
+  bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad) {
+    const Loop& top = ls[m - 1].L;
+    Loc loc = emit ? G->term()->loc : Loc();
+    auto K = [&](i64 v) {
+      Inst* c = op2(Op::Const, nullptr, nullptr, G, j, loc);
+      c->imm = canonW(v, M.wordBits);
+      return c;
+    };
+    auto sub = [&](Inst* x, Inst* y) { return op2(Op::Sub, x, y, G, j, loc); };
+    auto add = [&](Inst* x, Inst* y) { return op2(Op::Add, x, y, G, j, loc); };
+    auto fixed = [](const Vec<Inst*>& s) {
+      for (Inst* x : s)
+        if (x)
+          return false;
+      return true;
+    };
+    Vec<Inst*> tm1, s;
+    for (u32 l = 0; l < m; l++) {
+      Inst *i0, *n;
+      if ((ls[l].g && !invariant(top, ls[l].g)) || !nestAffine(ls, m, ls[l].i0, i0, s, emit, G, j) || !fixed(s) ||
+          !nestAffine(ls, m, ls[l].n, n, s, emit, G, j) || !fixed(s))
+        return false;
+      if (emit)
+        tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), K(1)));
+    }
+    // the bytes [lo, lo + len) at x (size sz) over the iterations: each
+    // step's distance d to the last iteration's, k its sign as a mask:
+    // lo = a + the sum of d & k, len = the sum of |d| + sz
+    auto range = [&](Inst* x, u32 sz, Inst*& lo, Inst*& len) {
+      if (!nestAffine(ls, m, x, lo, s, emit, G, j))
+        return false;
+      if (!emit)
+        return true;
+      len = K(sz);
+      for (u32 l = 0; l < m; l++)
+        if (s[l]) {
+          Inst* d = op2(Op::Mul, tm1[l], s[l], G, j, loc);
+          Inst* k = isC(s[l]) ? K(s[l]->imm < 0 ? -1 : 0) : op2(Op::ShrA, d, K(M.wordBits - 1), G, j, loc);
+          lo = add(lo, op2(Op::And, d, k, G, j, loc));
+          len = add(len, sub(op2(Op::Xor, d, k, G, j, loc), k));
+        }
+      return true;
+    };
+    bad = nullptr;
+    for (const Promo& p : ps) {
+      Inst *lx, *nx, *la, *na, *nx1 = nullptr;
+      if (!p.cn)
+        continue;
+      if (!range(p.X, p.sz, lx, nx))
+        return false;
+      if (emit)
+        nx1 = isC(nx) ? K(nx->imm - 1) : sub(nx, K(1));
+      // X's bytes and the access's overlap: lx - la + nx - 1 <u na + nx - 1
+      for (u32 k = p.c0; k < p.c0 + p.cn; k++) {
+        if (!range(chk[k]->args[0], chk[k]->size, la, na))
+          return false;
+        if (!emit)
+          continue;
+        Inst* c = op2(Op::LtU, add(sub(lx, la), nx1), add(na, nx1), G, j, loc);
+        bad = bad ? op2(Op::Or, bad, c, G, j, loc) : c;
+      }
+    }
+    return true;
+  }
   bool promoteLoop(Loop& L) {
     Block* H = L.H;
     Vec<Block*> body;
     Vec<Inst*> acc;
-    u32 ops = 0, exits = 0;
+    u32 ops = 0;
     for (Block* b : f->blocks)
       if (L.in[b->id])
         body.push(b);
@@ -6313,8 +6521,6 @@ struct Opt {
       for (Block* p : b->preds)
         if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
           return false;
-      for (Block* s : b->succs)
-        exits += !L.in[s->id];
       for (Inst* i : b->insts) {
         if (i->dead || i->op == Op::DbgValue)
           continue;
@@ -6329,19 +6535,8 @@ struct Opt {
     if (ops > (M.level >= 3 ? 128u : 64u))
       return false;
     // the counted exit test as the only exit: checks over T iterations
-    Inst *iv = nullptr, *n = nullptr, *tst = nullptr;
-    bool down = false;
-    Block* T = nullptr;
-    for (Inst* p : H->insts) {
-      if (p->op != Op::Phi || tst)
-        break;
-      Inst* x = ivStep(L, p);
-      tst = x ? exitTest(L, x, n, down, T) : nullptr;
-      iv = p;
-    }
-    Inst* i0 = tst ? iv->args[L.pk] : nullptr;
-    Block* to = L.P->succs.n > 1 ? H : nullptr;
-    bool counted = tst && exits == 1 && wordTest(tst, i0, n) && guarded(L.P, tst, down ? n : i0, down ? i0 : n, to);
+    Inst *i0 = nullptr, *n = nullptr;
+    bool down = false, counted = countedTest(L, i0, n, down);
     Vec<Promo> ps;
     Vec<Inst*> chk;
     for (Inst* s : acc) {
@@ -6384,6 +6579,18 @@ struct Opt {
     }
     if (!ps.n)
       return false;
+    // the outermost loop around L (ls[m - 1]) over whose iterations the checks hold
+    Vec<Level> ls;
+    u32 m = 1, j = 0;
+    Inst* bad = nullptr;
+    if (chk.n) {
+      nest(L, i0, n, down, ls);
+      if (!nestCheck(ls, 1, ps, chk, false, nullptr, j, bad))
+        return false;
+      for (u32 k = 2; k <= ls.n; k++)
+        if (nestCheck(ls, k, ps, chk, false, nullptr, j, bad))
+          m = k;
+    }
     if (L.P->succs.n != 1)
       L.P = splitEdge(H, L.pk);
     if (!chk.n) {
@@ -6391,39 +6598,15 @@ struct Opt {
         promoteIn(body, L.P, p.X, p.sz, p.ty);
       return true;
     }
-    // P checks, then enters the loop (P1) or the copy that promotes (P2)
+    // the checks before that loop (or P), then P enters the loop (P1) or
+    // the copy that promotes (P2)
     Block* P = L.P;
     Inst* t = P->term();
-    Loc loc = t->loc;
-    u32 j = P->insts.n - 1;
-    auto K = [&](i64 v) {
-      Inst* c = op2(Op::Const, nullptr, nullptr, P, j, loc);
-      c->imm = canonW(v, M.wordBits);
-      return c;
-    };
-    auto sub = [&](Inst* x, Inst* y) { return op2(Op::Sub, x, y, P, j, loc); };
-    auto add = [&](Inst* x, Inst* y) { return op2(Op::Add, x, y, P, j, loc); };
-    Inst *tm1 = sub(down ? sub(i0, n) : sub(n, i0), K(1)), *bad = nullptr;
-    for (Promo& p : ps)
-      for (u32 k = p.c0; k < p.c0 + p.cn; k++) {
-        Inst* i = chk[k];
-        // i's bytes [lo, lo + len) and X's overlap: X - lo + sz - 1 <u len + sz - 1
-        Inst *a, *s, *lo, *len;
-        affine(L, i->args[0], a, s, true, P, j);
-        if (!s) {
-          lo = a;
-          len = K(i->size);
-        } else {
-          // d the distance to the last iteration's, m its sign as a mask:
-          // lo = a + (d & m), len = |d| + size
-          Inst* d = op2(Op::Mul, tm1, s, P, j, loc);
-          Inst* m = isC(s) ? K(s->imm < 0 ? -1 : 0) : op2(Op::ShrA, d, K(M.wordBits - 1), P, j, loc);
-          lo = add(a, op2(Op::And, d, m, P, j, loc));
-          len = add(sub(op2(Op::Xor, d, m, P, j, loc), m), K(i->size));
-        }
-        Inst* c = op2(Op::LtU, add(sub(fixedAddr(p.X) ? fixedCopy(p.X, P, j) : p.X, lo), K(p.sz - 1)), add(len, K(p.sz - 1)), P, j, loc);
-        bad = bad ? op2(Op::Or, bad, c, P, j, loc) : c;
-      }
+    Block* G = m > 1 ? ls[m - 1].L.P : P;
+    if (G->succs.n != 1)
+      G = splitEdge(ls[m - 1].L.H, ls[m - 1].L.pk);
+    j = G->insts.n - 1;
+    nestCheck(ls, m, ps, chk, true, G, j, bad);
     Block* P1 = blockAfter(P);
     Block* P2 = blockAfter(P1);
     for (Block* b : {P1, P2}) {

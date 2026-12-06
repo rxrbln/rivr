@@ -34,6 +34,23 @@ fn col(*i32 x, *i32 a, usize n, usize s) {
 i64 total;
 [16]i64 data;
 
+// x[i] over the rows: checked once before the rows; x in a's last row
+// overlaps that row's loop: the original loops then
+fn rows(*i64 x, *i64 a, usize n) {
+    for (usize i = 0; i < n; i += 1) {
+        x[i] = 0;
+        for (usize k = 0; k < n; k += 1)
+            x[i] += a[i * n + k];
+    }
+}
+
+// a trip count that changes with the outer loop: checked for each row
+fn tri(*i64 x, *i64 a, usize n) {
+    for (usize i = 0; i < n; i += 1)
+        for (usize k = 0; k < i; k += 1)
+            x[i] += a[k];
+}
+
 // several exits; total is not reachable through data
 fn i64 search(i64 v) {
     for (usize k = 0; k < 16; k += 1) {
@@ -90,4 +107,14 @@ fn main() {
     i64 f = search(10);
     i64 g = search(7);
     printf("%d %d %d\n", f, g, total);
+    [20]i64 r;
+    [4]i64 rx;
+    for (usize k = 0; k < 20; k += 1)
+        r[k] = k as i64 + 1;
+    rows(&rx[0], &r[0], 4);
+    rows(&r[12], &r[0], 4);
+    printf("%d %d %d %d %d %d\n", rx[0], rx[3], r[12], r[13], r[14], r[15]);
+    tri(&r[0], &r[0], 5);
+    tri(&rx[0], &r[0], 0);
+    printf("%d %d %d %d\n", r[1], r[2], r[4], rx[0]);
 }

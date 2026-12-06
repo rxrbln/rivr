@@ -1006,7 +1006,9 @@ Working end to end on all targets:
   conditional branch instead of a branch and a jump. A header that two
   nested loops share (the inner loop's preheader empty) is separated
   first, after LLVM's LoopSimplify: the latches that pass a phi its own
-  value are the inner loop's, the other edges get a header of their own.
+  value are the inner loop's (also through the phis of the inner loop's
+  own header that are not simplified yet), the other edges get a header
+  of their own.
   Several entries or latches are funneled into one block each first; the SSA repair merges
   the header's values and the copy's where they meet. The fixpoint runs
   again afterwards. Last, edges from a branch into a block with phis get
@@ -1029,6 +1031,20 @@ Working end to end on all targets:
   trip count stay apart from the location's (at most 8, LLVM's runtime
   check threshold), and a copy of the loop that promotes runs then, the
   original loop otherwise. Loops of at most 64 operations (`-O3` 128).
+  The checks move before the outermost loop around it over which they
+  still hold, with the ranges of the whole nest (each access's lowest
+  and highest address over all iterations, as Polly's run-time alias
+  checks; Doerfert, Grosser and Hack, "Optimistic loop optimization",
+  CGO 2017): the addresses affine in each loop's iteration with steps
+  and trip counts invariant in the outermost, counted loops whose
+  iterations each enter the inner loop (on every path or under a
+  condition invariant in them). The inner loop's preheader then only
+  branches on that result, the original loop runs where it fails (one
+  check, as LoopVersioningLICM's). CoreMark's matrix products check
+  once per call instead of before each inner loop: on the Cortex-A9
+  4834 to 5194 iterations/s (scalar, `-O2`), 4828 to 5187 with `vec`
+  (x86-64 host: about 2% closer to gcc); the products alone 17% and 12%
+  (`matrix_mul_matrix`, its bit extraction) faster.
   CoreMark's matrix products keep their sums in registers: the inner
   loops on ppc64be from 10 to 8 and from 18 to 16 instructions, without
   a load and a store of `C[i * N + j]` per iteration (x86-64: no change in
