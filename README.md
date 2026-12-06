@@ -1309,12 +1309,18 @@ Working end to end on all targets:
     a masked vector); scalable units add a reduction of each vector to
     the word (`VRed`: SVE `uaddv`, `eorv`, `orv`, `andv`; RVV `vredsum`
     and friends onto the identity in element 0), and a phi past the loop
-    takes the result. Float sums stay scalar: reassociating them changes
-    the rounding. Ordered sums of each vector onto the sum (RVV
-    `vfredosum.vs`, SVE `fadda`) were measured and dropped: the `f16`
-    matrix-vector product of `lib/nn16.rv` on the SpacemiT X100 1428
-    MFLOPS scalar, 1112 with `vfredosum` (its latency grows with the
-    lanes), LINPACK's `ddot` unchanged.
+    takes the result. Float sums (`f32`, `f64`: `+`, `-` of terms, also
+    multiply-adds contracted afterwards) vectorize only where they may be
+    reassociated (`-fassociative-math`, from `-O3` on; LLVM's reassoc
+    reductions): fixed width units accumulate partial sums in lanes from
+    `+0.0` (the four interleaved copies in four accumulators), scalable
+    units over whole vectors, then add the lanes to the sum once
+    (`VRed` of floats: RVV `vfredusum.vs`, SVE `faddv`) and each partial
+    vector after it. Otherwise they stay scalar. Ordered sums of each
+    vector onto the sum (RVV `vfredosum.vs`, SVE `fadda`) were measured
+    and dropped: the `f16` matrix-vector product of `lib/nn16.rv` on the
+    SpacemiT X100 1428 MFLOPS scalar, 1112 with `vfredosum` (its latency
+    grows with the lanes); reassociated 5621.
   - Narrow sums (LLVM LoopVectorize's VF from the narrowest type, with
     the wider accumulator split off): a sum whose terms are nonnegative
     and bounded (their intervals) may take lanes narrower than its result
@@ -5060,11 +5066,16 @@ bit for bit: contracted and plain `f32` sums and libm's `expf` and `tanhf`
 differ in the last `f32` bits, which can round to a neighbouring `f16`.
 Where the C compiler lacks `_Float16` (32-bit and 64-bit PowerPC, gcc
 before 12, tcc) a compile probe leaves the C rows out (`n/a`) and rivr's
-rows run. None of the five loops vectorizes: the products are ordered
-`f32` sums (fixed width units would reassociate them; RVV's ordered
-`vfredosum` lost on the X100, see the vectorizer), ReLU needs float lane
-compares, GELU and softmax call `tanhf` and `expf`; gcc keeps the
-products scalar too. Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
+rows run. At `-O2` none of the five loops vectorizes: the products are
+ordered `f32` sums (RVV's ordered `vfredosum` lost on the X100, see the
+vectorizer), ReLU needs float lane compares, GELU and softmax call
+`tanhf` and `expf`; gcc keeps the products scalar too. From `-O3` on
+(`-fassociative-math`) the products are partial sums in lanes: rivr
+`-O3 --cpu +avx2` matvec 65329, matmul 35994 against gcc's "C -O3 native
+assoc" 4878, 5975 (gcc does not vectorize sums of converted `f16`); on
+the X100 matvec 5621, matmul 3504 against gcc 5180, 3842 (matmul 0.91x:
+one accumulator vector per whole-vector step, scalable loops do not
+interleave yet). Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
 `avx`, `avx2` implies `f16c`; without F16C the soft conversions):
 
 | | matvec | matmul | relu | gelu | softmax |
