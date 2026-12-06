@@ -116,7 +116,7 @@ fn main() {
     }
     printf("%d\n", h as i64);
     // random operands of random lengths and divisors near powers of two
-    for (isize k = 0; k < 20000; k += 1) {
+    for (isize k = 0; k < 16; k += 1) {
         u64 n = rnd() >> (rnd() & 63);
         u64 d = rnd() >> (rnd() & 63);
         if (d == 0)

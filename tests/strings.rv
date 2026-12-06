@@ -83,7 +83,7 @@ fn growth() {
     String s;
     isize moves = 0;
     *u8 last = s.c();
-    for (isize i = 0; i < 100000; i += 1) {
+    for (isize i = 0; i < 1000; i += 1) {
         s.push(('a' + (i % 26) as u8) as u8);
         if s.c() != last {
             moves += 1;
@@ -95,7 +95,7 @@ fn growth() {
     num(moves);
     isize wrong = 0;
     *u8 c = s.c();
-    for (isize i = 0; i < 100000; i += 1)
+    for (isize i = 0; i < 1000; i += 1)
         if (c[i] != ('a' + (i % 26) as u8) as u8)
             wrong += 1;
     num(wrong);

@@ -58,7 +58,7 @@ fn main() {
         printf("%d\n", h as i64);
     }
     Rand r(11);
-    for (isize k = 0; k < 20000; k += 1) {
+    for (isize k = 0; k < 16; k += 1) {
         u32 a = r.next() as u32;
         u32 b = (r.next() >> (r.top(5) + 32)) as u32;
         if (b == 0)

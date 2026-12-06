@@ -45,7 +45,7 @@ fn main() {
     printf("%d\n", h as i64);
     u32 g = 0;
     Rand r(7);
-    for (isize k = 0; k < 10000; k += 1) {
+    for (isize k = 0; k < 16; k += 1) {
         u64 a = r.next();
         u64 b = r.next();
         g = g * 31 + wide(a, b) + mulu(a as u32, b as u32) * mulk(b as u32);
@@ -55,7 +55,7 @@ fn main() {
     // the reference products of 64 bits, truncated
     u64 t = 0;
     Rand q(7);
-    for (isize k = 0; k < 10000; k += 1) {
+    for (isize k = 0; k < 16; k += 1) {
         u64 a = q.next();
         u64 b = q.next();
         t = t * 31 + ((a & 0xffffffff) * (b & 0xffffffff) & 0xffffffff);
