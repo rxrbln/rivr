@@ -380,6 +380,9 @@ struct Target : TargetCost {
   // the stack grows upward (PA-RISC): the prologue adds the frame to SP
   bool stackUp = false;
   u64 baseAddr = 0x10000;
+  // where the image loads, for absolute address forms: the executable's
+  // base, objects at the system linker's (baseAddr), the JIT anywhere (~0)
+  u64 loadAddr = ~0ull;
   u32 elfAbs32 = 0, elfAbsWord = 0;  // data relocations of debug sections
   const char* codeMap = nullptr;     // a mapping symbol at the text start (ARM: $a, AAELF 5.5.5)
   bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386, ARM)

@@ -2471,8 +2471,10 @@ Working end to end on all targets:
   extend by type, which is how rivr keeps narrow values anyway.
 - Every target uses a PC-relative code model for calls and data (ppc64 data
   relative to its TOC pointer r2, which it sets from the function address
-  in r12 as ELFv2 has it, sparc64 `rd %pc`; ppc32 and sparc
-  use absolute addresses, which wrap in 32 bits, unless `--pic`; Alpha
+  in r12 as ELFv2 has it; ppc32 and sparc
+  use absolute addresses, which wrap in 32 bits, unless `--pic`, sparc64
+  absolute ones in the form of the load address (GCC's code models,
+  see SPARC), PC-relative with `--pic`; Alpha
   addresses data from a gp it computes from the PC; i386, m68k, SH-4,
   PA-RISC 1.1, i860, IA-64 and MIPS (see below) absolute ones unless
   `--pic`). The code runs at any address, which `--image-base` tests for
@@ -3267,11 +3269,26 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   -5.3%/-14.0%, Adler-32 -3.9%/-8.5%, vector -3.4%/-6.1%, SciMark
   -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
-  32 bits; V9 PC-relative within 2 GB: `rd %pc`, `sethi`/`or` of the
-  offset (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are
-  `call` (`R_SPARC_WDISP30`), jump tables V8 absolute (function plus
-  offset), V9 `rd %pc` plus their offset; V8 with `--pic` (`-shared`)
-  from the PC by `call .+8` (see Shared objects). Loads and stores take
+  32 bits; V9 absolute in the form of GCC's `-mcmodel` for the load
+  address (`gcc/config/sparc/sparc.cc`, `sparc_emit_set_symbolic_const64`;
+  `Target::loadAddr`: the image base, objects at the system linker's
+  default, the JIT anywhere): medlow below 4 GB `sethi %hi`/`or %lo`,
+  medmid below 2^44 `sethi %h44`/`or %m44`/`sllx 12`/`or %l44`
+  (`R_SPARC_H44`/`M44`/`L44`, the high base test mode), medany anywhere
+  `sethi %hh`/`sethi %lm`/`or %hm`/`sllx 32`/`or`/`or %lo` with a
+  temporary (`R_SPARC_HH22`/`LM22`/`HM10`/`LO10`, the JIT). `rd %pc`
+  flushes the UltraSPARC's pipeline (GCC's `sparc.md`: "extremely
+  expensive and incurs a complete instruction pipeline flush"; about 10
+  cycles measured on the IIIi), so only V9 `--pic` takes it: PC-relative
+  within 2 GB, `rd %pc`, `sethi`/`or` of the offset
+  (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are `call`
+  (`R_SPARC_WDISP30`), jump tables absolute (function plus offset), with
+  `--pic` V9 `rd %pc` plus their offset, V8 from the PC by `call .+8`
+  (`-shared`, see Shared objects). Executed instructions under qemu on
+  sparc64 without `rd %pc` (each one 5 instructions with a temporary
+  before): Dhrystone -33.6%, Richards -19.7%, SciMark -5.3%, UTF-8 -3.8%,
+  LINPACK -1.9%, SHA-256 -1.2% (its K address leaves the loop); kernel
+  text -13.7%. Loads and stores take
   `[reg + simm13]` or `[reg + reg]`.
 - Operations: V8 `umul`/`smul`, `udiv`/`sdiv` with `%y` written three
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
@@ -4600,7 +4617,7 @@ The run tests repeat in more modes:
   Athlon, Pentium III and Core Duo. `tests/vector.rv` also runs at other vector lengths.
   `tests/bitops.rv` covers the and-not, or-not, xnor and narrow extension
   forms.
-- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, m68k,
+- `pic`: with `--pic` where it changes the code (i386, ppc, sparc, sparc64, m68k,
   sh4, hppa, i860, ia64, MIPS), the position-independent code of their shared objects in every
   program.
 - `shared`: on the targets with `-shared`, `tests/shared/lib.rv` as a
@@ -6198,7 +6215,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   | arm | `movw`/`movt` of S - PC, `add r, pc, r` | `R_ARM_RELATIVE`, `R_ARM_ABS32` (REL) |
   | alpha | gp from the PC (`br`, `ldah`/`lda` of `gp - .`), `ldah`/`lda` of S - gp | `R_ALPHA_RELATIVE`, `R_ALPHA_REFQUAD`; 8-byte `.hash` entries |
   | sparc (pic) | `call .+8` (PC into `%o7`), `sethi`/`or` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_32` |
-  | sparc64 | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
+  | sparc64 (pic) | `rd %pc`, `sethi`/`or`/`sra` of S - PC, `add` | `R_SPARC_RELATIVE`, `R_SPARC_64` |
   | m68k (pic) | `(bd,PC)`, `(bd,PC,Xn)` operands, `lea (bd,PC),An` | `R_68K_RELATIVE`, `R_68K_32` |
   | sh4 (pic) | literal of S - itself: `mov.l`, `mova` (r0), `add`; calls `jsr @r1` | `R_SH_RELATIVE`, `R_SH_DIR32` |
   | hppa (pic) | `bl .+8` (PC into r), `depi` of the privilege bits, `addil`/`ldo` of S - PC | `R_PARISC_DIR32` without a symbol, `R_PARISC_DIR32` |
@@ -6324,7 +6341,7 @@ the `pub` functions and globals (and `main` if there is one) and needs no
   PA-RISC's in `$HPPA_CROSS` and `$HPPA64_CROSS`, the i860 port's in
   `$I860_CROSS`), which reads its dynamic symbols, hash table and dynamic
   section. `--pic` executables of the targets where it differs (i386,
-  ppc, sparc, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
+  ppc, sparc, sparc64, m68k, sh4, hppa, i860, ia64, MIPS) run in the `pic` mode
   like the plain programs, which checks the PIC sequences themselves.
 - Untested: the libraries of ppc, ppc64, ppc64be, Alpha, sparc, sparc64,
   m68k, SH-4, PA-RISC, hppa64, i860, IA-64 and MIPS were never loaded by
