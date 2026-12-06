@@ -7139,11 +7139,11 @@ struct Opt {
     k++;
     return n;
   }
-  // a scalar accumulator s = s + x * y, i the phi's value from the latch: the
-  // multiply-add's latency is the loop's (Zen 5 4 cycles, the add 2), the
-  // product apart runs ahead of it (GCC's avoid-fma-max-bits for Zen)
-  static bool carried(Inst* i, Inst* c) {
-    if (isVecTy(i->ty) || c->op != Op::Phi)
+  // a scalar accumulator s = s + x * y, i the phi's value from the latch,
+  // stays unfused where the CPU model's multiply-add is slower than its add:
+  // the loop waits on the add, the product runs ahead (GCC's avoid-fma-max-bits)
+  bool carried(Inst* i, Inst* c) {
+    if (M.latFMA <= M.latFAdd || isVecTy(i->ty) || c->op != Op::Phi)
       return false;
     for (Inst* a : c->args)
       if (a == i)

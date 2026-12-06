@@ -476,11 +476,11 @@ Working end to end on all targets:
   A product with other uses stays rounded, so all its uses see one value;
   where both operands qualify, the first one fuses, as in GCC. A scalar
   accumulator's add (`s = s + x * y` whose sum is the loop phi's value
-  from the latch) stays unfused, as GCC's `avoid-fma-max-bits` for Zen:
-  the loop then waits on the add's latency, not the multiply-add's, and
-  the product runs ahead (Zen 5: 2 against 4 cycles; no CPU has the fused
-  form faster). The `f16` products of `lib/nn16.rv` with AVX2 +15%
-  (matvec 3297 to 3806 MFLOPS), SciMark's sparse +3.6%. Selection
+  from the latch) stays unfused where the CPU model's multiply-add
+  latency (its `OC_FMUL` class) exceeds its add's, as GCC's
+  `avoid-fma-max-bits` for Zen: the loop then waits on the add, the
+  product runs ahead. Without a model, and on models of equal latencies
+  (Cell, Bulldozer), it fuses. Selection
   folds an `FNeg` that only an `FMA` of its block uses into the target's
   form (`ISel::fmaNegs`): AArch64 `fmsub`, `fnmadd`, `fnmsub`, NEON
   `fmla`/`fmls`, SVE `fmla`, `fmls`, `fnmla`, `fnmls`; RISC-V `fmsub`,

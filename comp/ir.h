@@ -544,7 +544,7 @@ struct IRModule {
   u8 mulDigits = 0;
   // the CPU model's word latencies: divisions by constants stay where the
   // divide is faster; 0: no model
-  u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0;
+  u16 latAlu = 0, latShift = 0, latMul = 0, latDiv = 0, latFAdd = 0, latFMA = 0;
   // counts k where y + (x << k) is one instruction: products by 2^a + 2^b
   u64 shAdd = 0;
   // the target's costs, null: TargetCost's defaults
