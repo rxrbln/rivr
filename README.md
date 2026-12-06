@@ -1169,7 +1169,10 @@ Working end to end on all targets:
   left the remainder uncounted, indexed addresses each iteration; Cell
   CoreMark 3498 to 3546 with it). Values used after the loop pass through phis of an exit block;
   constants of the body move before the loop (shared by the copies, a
-  vector length stays a constant). Vector loops' scalar remainders are
+  vector length stays a constant); a phi of equal constants from several
+  blocks (a loop entered from two such preheaders) becomes one constant
+  in its block, so a shift by it folds again (`shladd`, not a shift by a
+  register). Vector loops' scalar remainders are
   left alone. Zen 5, scalar builds, `--unroll 0` to 4: UTF-8 count 3547
   to 4558 MB/s, lead 4898 to 6489, latin1 5650 to 10260, Adler-32 bytes
   5498 to 5662, sums 3382 to 3712, image adds 3838 to 4451, thresh 4854

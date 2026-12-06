@@ -376,12 +376,21 @@ struct Opt {
     }
     if (i->op == Op::Phi) {
       Inst* same = nullptr;
+      bool copies = false;
       for (Inst* a : i->args) {
         if (a == i || a == same)
           continue;
-        if (same)
+        if (same && !(isC(a) && isC(same) && a->ty == same->ty && a->imm == same->imm))
           return false;
+        copies |= same != nullptr;
         same = a;
+      }
+      // equal constants of several blocks: one in the phi's block
+      if (same && copies) {
+        u32 k = 0;
+        while (i->bb->insts[k]->op == Op::Phi)
+          k++;
+        same = constBefore(i->bb->insts[k], same->imm, same->ty);
       }
       if (same) {
         replace(i, same);
