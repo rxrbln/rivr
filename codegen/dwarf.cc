@@ -73,6 +73,7 @@ enum {
   DW_FORM_sec_offset = 0x17,
   DW_FORM_flag_present = 0x19,
   DW_FORM_sdata = 0x0d,
+  DW_FORM_block1 = 0x0a,
   DW_LANG_C99 = 0x0c,
   DW_LNS_copy = 1,
   DW_LNS_advance_pc = 2,
@@ -173,6 +174,7 @@ enum Abbrev : u32 {
   AB_SUBR_T,
   AB_FPARAM,
   AB_UNION,
+  AB_GCONST,
 };
 
 void abbrev(Vec<u8>& out, bool be) {
@@ -243,6 +245,13 @@ void abbrev(Vec<u8>& out, bool be) {
   attr(DW_AT_type, DW_FORM_ref4);
   attr(DW_AT_external, DW_FORM_flag_present);
   attr(DW_AT_location, DW_FORM_exprloc);
+  end();
+  start(AB_GCONST, DW_TAG_variable, false);
+  attr(DW_AT_name, DW_FORM_string);
+  attr(DW_AT_decl_file, DW_FORM_udata);
+  attr(DW_AT_decl_line, DW_FORM_udata);
+  attr(DW_AT_type, DW_FORM_ref4);
+  attr(DW_AT_const_value, DW_FORM_block1);
   end();
   start(AB_ABSTRACT, DW_TAG_subprogram, false);
   attr(DW_AT_name, DW_FORM_string);
@@ -544,10 +553,20 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   for (auto& r : refs)
     setN(&w.b[r.first], tref[r.second], 4, w.be);
 
-  // globals at their addresses
+  // globals at their addresses, constants left out as their values
   for (const DbgGlobal& g : M.dbgGlobals) {
-    if (o.dataSec[g.global] == Global::NONE)
+    if (o.dataSec[g.global] == Global::NONE) {
+      if (!g.constSize)
+        continue;
+      w.uleb(AB_GCONST);
+      w.str(S(g.name));
+      w.uleb(g.loc.file + 1);
+      w.uleb(g.loc.line);
+      w.u32_(tref[g.type]);
+      w.u8_(g.constSize);
+      putN(w.b, g.value, g.constSize, w.be);
       continue;
+    }
     w.uleb(AB_GVAR);
     w.str(S(g.name));
     w.uleb(g.loc.file + 1);

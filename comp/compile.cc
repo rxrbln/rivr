@@ -494,13 +494,11 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     o.funcs[f->index].local = !f->exported;
   }
   T.finishText(o);
-  // a program leaves out the data neither its code nor the data it keeps
-  // refers to; libraries keep all, other code may refer to it
+  // the data neither the code nor the data kept refers to is left out
+  // (constants used by value); libraries keep what they export
   Vec<u8> keep;
   keep.resize(M.globals.n);
-  keep.fill(lib);
-  if (M.ehFrame >= 0)
-    keep[(u32)M.ehFrame] = 0;
+  keep.fill(0);
   Vec<u32> work;
   auto use = [&](u32 g) {
     if (!keep[g]) {
@@ -508,6 +506,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       work.push(g);
     }
   };
+  if (lib)
+    for (u32 gi = 0; gi < M.globals.n; gi++)
+      if (M.globals[gi].exported)
+        use(gi);
   for (const Reloc& r : o.relocs)
     if (r.skind == RS_DATA)
       use(r.sym);
