@@ -1,10 +1,10 @@
 // exit: 0
 // f16 loops: f16 elements in f32 lanes (converting loads and stores), f16
-// arithmetic in f16 lanes; sums that stay scalar; tails of fewer elements
-// than the lanes; results against scalar code (calls)
-// flags: -ffp-contract=off
+// arithmetic in f16 lanes; sums that stay scalar (-fno-associative-math);
+// tails of fewer elements than the lanes; results against scalar code (calls)
+// flags: -ffp-contract=off -fno-associative-math
 // ir-target: rv64
-// ir-flags: --cpu rva23+zfh+zvfh -ffp-contract=off
+// ir-flags: --cpu rva23+zfh+zvfh -ffp-contract=off -fno-associative-math
 // ir: vload
 // ir: vf16
 // modes: ext

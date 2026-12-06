@@ -1,0 +1,34 @@
+// exit: 0
+// -fno-associative-math: float sums in their sequential order (2^24 + 1.0
+// rounds back to 2^24 each step), as the scalar references (calls) round them
+// flags: -fno-associative-math
+// ir-flags: -fno-associative-math --target-ext avx2
+// ir-not: vred
+// ir-not: :vf32 = fadd
+// modes: ext
+
+fn f32 sumf(*f32 x, isize n) {
+    f32 s = 16777216.0;
+    for (isize i = 0; i < n; i += 1)
+        s += x[i];
+    s
+}
+
+fn f32 id(f32 x) {
+    return x;
+}
+
+fn isize main() {
+    fn f32(f32) h = id;
+    [67]f32 x;
+    for (isize i = 0; i < 67; i += 1)
+        x[i] = 1.0;
+    isize bad = 0;
+    for (isize n = 0; n < 67; n += 1) {
+        f32 s = 16777216.0;
+        for (isize i = 0; i < n; i += 1)
+            s += h(x[i]);
+        bad += (sumf(&x[0], n) != s) as isize;
+    }
+    bad
+}

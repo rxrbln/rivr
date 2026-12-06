@@ -184,6 +184,7 @@ enum Op : u16 {
   VCMGT,
   ZCMPGT,  // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
   ZRED,    // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
+  ZFADDV,  // d, n: the float sum of n's lanes under p0 (any order)
   ZINDEX,  // d, n: lane j is n + j (index zd.T, n, #1)
   // interleaved structures of imm fields in v28.. (z28..), implicit: NEON
   // ld2-4/st2-4 [n] (aux size | Q << 2), structure by structure into lane

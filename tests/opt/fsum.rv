@@ -1,0 +1,92 @@
+// exit: 0
+// float sums reassociated (-fassociative-math, from -O2 on): vector partial
+// sums combined after the loop, f32, f64, f16 elements in f32 lanes,
+// subtracted terms, multiply-adds (contracted), tails of every length;
+// values exact in any order, against scalar references (calls)
+// ir-target: rv64
+// ir-flags: --cpu rva23 --target-ext zfh,zvfh
+// ir: :f32 = vred
+// ir: :f64 = vred
+// ir: :vf64 = fma
+// modes: ext
+
+fn f32 sumf(*f32 x, isize n) {
+    f32 s = 0.5;
+    for (isize i = 0; i < n; i += 1)
+        s += x[i];
+    s
+}
+
+fn f64 subd(*f64 x, isize n) {
+    f64 s = 1000.0;
+    for (isize i = 0; i < n; i += 1)
+        s -= x[i];
+    s
+}
+
+fn f64 ddot(*f64 x, *f64 y, isize n) {
+    f64 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += x[i] * y[i];
+    s
+}
+
+fn f32 hdot(*f16 a, *f16 b, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as f32 * b[i] as f32;
+    s
+}
+
+fn f32 two(*f32 x, *f32 y, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s = s + x[i] - y[i] * 2.0;
+    s
+}
+
+// the references, one term per call (not vectorized)
+fn f64 term(f64 a, f64 b) {
+    return a * b;
+}
+
+fn f32 half(f16 x) {
+    return x as f32;
+}
+
+fn isize main() {
+    fn f64(f64, f64) t = term;
+    fn f32(f16) h = half;
+    [131]f32 x;
+    [131]f32 y;
+    [131]f64 dx;
+    [131]f64 dy;
+    [131]f16 a;
+    [131]f16 b;
+    for (isize i = 0; i < 131; i += 1) {
+        x[i] = (i * 37 % 101) as f32 * 0.25 - 7.0;
+        y[i] = (i * 11 % 53) as f32 * 0.5;
+        dx[i] = (i * 13 % 97) as f64 - 40.0;
+        dy[i] = (i * 7 % 31) as f64 * 0.125;
+        a[i] = ((i * 5 % 41) as f32 * 0.5 - 9.0) as f16;
+        b[i] = ((i * 3 % 17) as f32 * 0.25) as f16;
+    }
+    isize bad = 0;
+    for (isize n = 0; n < 131; n += 1) {
+        f32 s = 0.5, w = 0, q = 0;
+        f64 d = 1000.0, p = 0;
+        for (isize i = 0; i < n; i += 1) {
+            s += x[i];
+            d -= t(dx[i], 1.0);
+            p += t(dx[i], dy[i]);
+            w += h(a[i]) * h(b[i]);
+            q = q + x[i] - y[i] * 2.0;
+        }
+        bad += (sumf(&x[0], n) != s) as isize;
+        bad += (subd(&dx[0], n) != d) as isize;
+        bad += (ddot(&dx[0], &dy[0], n) != p) as isize;
+        bad += (hdot(&a[0], &b[0], n) != w) as isize;
+        bad += (two(&x[0], &y[0], n) != q) as isize;
+    }
+    bad
+}

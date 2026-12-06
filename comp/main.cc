@@ -32,6 +32,8 @@ static void usage() {
           "                unrolling, rotation, path duplication or alignment padding\n"
           "  -ffp-contract=off|fast  fused multiply-adds from a * b + c and its\n"
           "                negated forms on targets with them, from -O2 on (default fast)\n"
+          "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
+          "                partial sums), from -O2 on (default on)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -181,6 +183,8 @@ int main(int argc, char** argv) {
       opt.optSize = true;
     } else if (a == "-ffp-contract=fast" || a == "-ffp-contract=off")
       opt.contract = a == "-ffp-contract=fast";
+    else if (a == "-fassociative-math" || a == "-fno-associative-math")
+      opt.assoc = a == "-fassociative-math";
     else if (diagOption(a))
       continue;
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')

@@ -394,7 +394,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.exact = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
   vec.caps[6] = VC_FLOAT | VC_FMA;
   return true;
 }
@@ -763,6 +763,7 @@ struct A64Emitter : Emitter {
     case VFCVTL: b32(0x0E217800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFCVTN: b32(0x0E216800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZINDEX: b32(0x04214400 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case ZFADDV: b32(0x65002000 | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case ZRED: {
       static const u32 base[4] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
       b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));

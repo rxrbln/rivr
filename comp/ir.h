@@ -541,6 +541,7 @@ struct IRModule {
   bool size = false;     // -Os
   u8 level = 0;          // -O level
   bool contract = true;  // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
+  bool assoc = true;     // -fassociative-math: float sums reassociated (-O2)
   u32 wordBits = 64;     // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
   u8 abiExt = 0;  // AbiExt of the target

@@ -864,6 +864,14 @@ struct Sel : ISel {
         exactSum(i, lg(laneBytes(t)));
         break;
       }
+      // float sums: vfredusum.vs onto +0.0 (RVV 1.0 14.3, any order)
+      if (isVecFloat(t)) {
+        u32 x = reg(a), z = newV(RC_VEC), r = newV(RC_VEC);
+        put(mI(VMV_S_X, z, ZERO, 0));
+        put(mR(VFREDUSUM_VS, r, x, z));
+        put(mI(VFMV_F_S, v(i), r, 0));
+        break;
+      }
       bool and_ = i->imm == (i64)::Op::And;
       u16 op = and_ ? VREDAND_VS : i->imm == (i64)::Op::Or ? VREDOR_VS
                                : i->imm == (i64)::Op::Xor  ? VREDXOR_VS
