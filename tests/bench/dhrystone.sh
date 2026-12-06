@@ -6,6 +6,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 RUNS=${RUNS:-100000000}
 RIVR=${RIVR:-build/rivr}
+ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${BENCH_OPT:--O2}
 CC=${CC:-gcc}
 D=build/bench

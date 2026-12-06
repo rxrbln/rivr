@@ -6,6 +6,7 @@
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 RIVR=${RIVR:-build/rivr}
+ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${BENCH_OPT:--O2}
 CC=${CC:-gcc}
 TCC=${TCC-$(command -v tcc)}

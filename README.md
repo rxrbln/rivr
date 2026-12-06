@@ -3981,7 +3981,11 @@ callers, debug and `obj-reloc` checks, the ext mode's vector variants and
 the jit mode's gdb check run as before. `TARGETS="x86-64 ppc"` takes 843
 checks in about 1.4 minutes instead of 2400 in about 3. Each compile,
 the JIT's included, ends after `RIVR_TIMEOUT` seconds (default 300): a
-compiler that loops fails that test instead of holding the run. The
+compiler that loops fails that test instead of holding the run, and every
+process of a run is limited to `RIVR_MEMLIMIT` KiB of data (`ulimit -d`,
+default 2 GiB; RLIMIT_DATA leaves qemu's reserved guest space alone): a
+compiler or program that allocates without bound fails with "out of
+memory" instead of driving the machine into the OOM killer. The
 selection:
 
 - base, pic, obj (24, 21, 25; relocations, addressing, object writer,
