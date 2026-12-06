@@ -344,6 +344,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   M.contract = opt.contract;
   M.assoc = opt.assoc < 0 ? opt.optLevel >= 3 && !opt.optSize : opt.assoc != 0;
   T.slowSextLoad = opt.cpu && opt.cpu->slowSextLoad;
+  T.slowRecord = opt.cpu && opt.cpu->slowRecord;
   M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits() : T.mulDigits;
   M.shAdd = T.shAdd;
   M.balance = T.balance;

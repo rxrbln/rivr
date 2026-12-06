@@ -75,9 +75,10 @@ const u32 NVSXF = 11, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
 struct Sel : ISel {
   bool w32, be, pic;
   u32 ext;
-  bool sx;  // Target::slowSextLoad
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool word32, bool bigEndian, bool p, u32 e, bool s)
-      : ISel(m, fn, out), w32(word32), be(bigEndian), pic(p), ext(e), sx(s) {
+  PPC& T;
+  bool sx, sr;  // Target::slowSextLoad, slowRecord
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, PPC& t, bool p)
+      : ISel(m, fn, out), w32(t.w32), be(t.bigEndian), pic(p), ext(t.ext), T(t), sx(t.slowSextLoad), sr(t.slowRecord) {
     vec = vsx() ? vecForms : vecForms + NVSXF;
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = !w32;
@@ -385,6 +386,8 @@ struct Sel : ISel {
                                                         : *bit;
     }
     u32 ra = reg(a);
+    if (isK0(b) && recorded(ra))
+      return;
     MInst m;
     m.r[0] = ra;
     if (isC(b) && (uns ? fitsU16(b->imm) : fits16(b->imm))) {
@@ -397,6 +400,37 @@ struct Sel : ISel {
       m.r[1] = reg(b);
     }
     put(m);
+  }
+
+  // r from an andi. of this block with cr0 unchanged since: its cr0 (of a
+  // value 0 to 0xffff) stands for any compare of r with 0, kept (GCC's dot forms)
+  bool recorded(u32 r) {
+    for (u32 k = cb->insts.n; k-- > 0;) {
+      MInst& m = cb->insts[k];
+      if (m.flags & MF_DBG)
+        continue;
+      if (m.op == ANDI && m.r[0] == r) {
+        m.flags |= MF_VOL;
+        return true;
+      }
+      SchedInfo si;
+      T.schedInfo(m, si);
+      if (si.cls == OC_NONE)
+        return false;
+      for (u32 d : si.defs)
+        if (d == RES0)
+          return false;
+      for (u32 j = 0; j < m.nd; j++)
+        if (m.r[j] == r)
+          return false;
+    }
+    return false;
+  }
+  // d = a & the run of len ones from bit n: rlwinm in the low word, rldicl or rldicr
+  static MInst maskRot(u32 d, u32 a, u32 n, u32 len) {
+    if (n + len <= 32)
+      return mI(RLWINM, d, a, (32 - n - len) | (31 - n) << 8);
+    return n ? mI(CLRRDI, d, a, n) : mI(CLRLDI, d, a, 64 - len);
   }
 
   // cr0 bit and whether it must be set for the condition to hold
@@ -1480,15 +1514,12 @@ struct Sel : ISel {
         break;
       if (isC(a))
         std::swap(a, b);
-      if (isC(b) && fitsU16(b->imm)) {
+      if (isC(b) && fitsU16(b->imm) && !sr) {
         put(mI(ANDI, v(i), reg(a), b->imm));
         break;
       }
       if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32, n, len)) {
-        if (n + len <= 32)
-          put(mI(RLWINM, v(i), reg(a), (32 - n - len) | (31 - n) << 8));
-        else
-          put(n ? mI(CLRRDI, v(i), reg(a), n) : mI(CLRLDI, v(i), reg(a), 64 - len));
+        put(maskRot(v(i), reg(a), n, len));
         break;
       }
       rr(AND, i, a, b);
@@ -1521,7 +1552,7 @@ struct Sel : ISel {
       } else {
         // shift amounts are taken modulo the word size like on the other targets
         u32 ra = reg(a), rb = reg(b), t = newV();
-        put(mI(ANDI, t, rb, bits - 1));
+        put(sr ? maskRot(t, rb, 0, w32 ? 5 : 6) : mI(ANDI, t, rb, bits - 1));
         put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, t));
       }
       break;
@@ -1701,7 +1732,7 @@ struct Sel : ISel {
 };
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w32, bigEndian, w32 && this->pic, ext, slowSextLoad);
+  Sel s(m, f, mf, *this, w32 && this->pic);
   s.run();
 }
 
