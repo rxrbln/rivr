@@ -3,6 +3,7 @@
 // sums combined after the loop, f32, f64, f16 elements in f32 lanes,
 // subtracted terms, multiply-adds (contracted), tails of every length;
 // values exact in any order, against scalar references (calls)
+// flags: -fassociative-math
 // ir-target: rv64
 // ir-flags: --cpu rva23+zfh+zvfh -fassociative-math
 // ir: :f32 = vred
