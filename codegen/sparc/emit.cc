@@ -303,7 +303,7 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
   case P_LA:
   case P_LAF:
   case P_LAB:
-    if (!v9 && !pic)
+    if (!pic)
       s.cls = OC_ALU;
     break;
   case SLL:
@@ -627,6 +627,31 @@ struct SparcEmitter : Emitter {
     if (v & 0x3ff)
       b32(f3i(2, r, 0x02, r, (i64)(v & 0x3ff)));
   }
+  // the absolute address of sym + addend into d (t: medany's temporary)
+  void absAddr(u32 d, u32 t, u8 sk, u32 sym, i64 addend) {
+    AddrModel am = T.addrModel();
+    if (am == AM_MID) {
+      reloc(REL_H44, sk, sym, addend);
+      b32(d << 25 | 4u << 22);
+      b32(f3i(2, d, 0x02, d, 0));
+      b32(f3(2, d, 0x25, d, 12) | 1u << 13 | 1u << 12);
+      b32(f3i(2, d, 0x02, d, 0));
+      return;
+    }
+    if (am == AM_ANY) {
+      reloc(REL_HH, sk, sym, addend);
+      b32(t << 25 | 4u << 22);
+      b32(d << 25 | 4u << 22);
+      b32(f3i(2, t, 0x02, t, 0));
+      b32(f3(2, t, 0x25, t, 32) | 1u << 13 | 1u << 12);
+      b32(f3(2, d, 0x02, d, t));
+      b32(f3i(2, d, 0x02, d, 0));
+      return;
+    }
+    reloc(REL_HI22_LO10, sk, sym, addend);
+    b32(d << 25 | 4u << 22);
+    b32(f3i(2, d, 0x02, d, 0));
+  }
   void alu(u32 op3, const MInst& m, u32 x = 0) {
     u32 d = m.r[0], a = m.r[1];
     if (m.nu == 2) {
@@ -886,8 +911,8 @@ struct SparcEmitter : Emitter {
       fmov(fd, fa, m.imm & FMV_SINGLE);
       break;
     }
-    // V8 absolute (pic: call .+8 puts the PC into %o7, the offset added
-    // to it), V9 PC-relative: rd %pc and a sign extended 32-bit offset
+    // absolute; pic PC-relative: V8 call .+8 puts the PC into %o7, the
+    // offset added to it, V9 rd %pc and a sign extended 32-bit offset
     case P_LA:
     case P_LAF: {
       u8 sk = m.op == P_LAF ? (u8)RS_FUNC : (u8)RS_DATA;
@@ -899,10 +924,8 @@ struct SparcEmitter : Emitter {
         b32(f3(2, d, 0x00, d, O7));
         break;
       }
-      if (!v9) {
-        reloc(REL_HI22_LO10, sk, m.sym);
-        b32(d << 25 | 4u << 22);
-        b32(f3i(2, d, 0x02, d, 0));
+      if (!T.pic) {
+        absAddr(d, a, sk, m.sym, 0);
         break;
       }
       b32(f3(2, d, 0x28, 5, 0));
@@ -922,10 +945,8 @@ struct SparcEmitter : Emitter {
         b32(f3(2, d, 0x00, d, O7));
         break;
       }
-      if (!v9) {
-        reloc(REL_HI22_LO10, RS_FUNC, f.index, dest(m));
-        b32(d << 25 | 4u << 22);
-        b32(f3i(2, d, 0x02, d, 0));
+      if (!T.pic) {
+        absAddr(d, a, RS_FUNC, f.index, dest(m));
         break;
       }
       u64 off = (u64)(dest(m) - here);
@@ -1038,7 +1059,22 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], a | ((u32)(d >> 2) & 0x3fffffff), 4, true);
     return;
   }
+  if (r.kind == REL_H44 || r.kind == REL_HH) {
+    // the fields: imm22 at 0, simm13 at 4 and 12 (medmid); imm22 at 0 and 4,
+    // simm13 at 8 and 20 (medany)
+    bool hh = r.kind == REL_HH;
+    if (!hh && S >> 44)
+      fatal("data relocation out of range");
+    u32 at[4] = {0, 4, hh ? 8u : 12u, hh ? 20u : 0u};
+    u32 v[4] = {(u32)(hh ? S >> 42 : S >> 22) & 0x3fffff, (u32)(hh ? S >> 10 & 0x3fffff : S >> 12 & 0x3ff),
+                (u32)(hh ? S >> 32 & 0x3ff : S & 0xfff), (u32)S & 0x3ff};
+    for (u32 k = 0; k < (hh ? 4u : 3u); k++)
+      setN(&o.text[r.off + at[k]], (u32)getN(&o.text[r.off + at[k]], 4, true) | v[k], 4, true);
+    return;
+  }
   u64 v = S;
+  if (r.kind == REL_HI22_LO10 && v9 && S >> 32)
+    fatal("data relocation out of range");
   if (r.kind == REL_PC22_PC10) {
     // from the rd %pc before the sethi
     i64 d = (i64)(S - (P - 4));
@@ -1051,7 +1087,8 @@ void SPARC::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off + 4], b | (u32)(v & 0x3ff), 4, true);
 }
 
-// R_SPARC_WDISP30, HI22 and LO10, PC22 and PC10 relative to the rd %pc
+// R_SPARC_WDISP30, HI22 and LO10, PC22 and PC10 relative to the rd %pc;
+// H44, M44, L44 and HH22, LM22, HM10, LO10 of the absolute forms
 void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_WDISP30) {
     out.push(ElfReloc{r.off, 7, 0, false});
@@ -1060,6 +1097,19 @@ void SPARC::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_PC22_PC10) {
     out.push(ElfReloc{r.off, 17, 4, false});
     out.push(ElfReloc{r.off + 4, 16, 8, false});
+    return;
+  }
+  if (r.kind == REL_H44) {
+    out.push(ElfReloc{r.off, 50, 0, false});
+    out.push(ElfReloc{r.off + 4, 51, 0, false});
+    out.push(ElfReloc{r.off + 12, 52, 0, false});
+    return;
+  }
+  if (r.kind == REL_HH) {
+    out.push(ElfReloc{r.off, 34, 0, false});
+    out.push(ElfReloc{r.off + 4, 36, 0, false});
+    out.push(ElfReloc{r.off + 8, 35, 0, false});
+    out.push(ElfReloc{r.off + 20, 12, 0, false});
     return;
   }
   out.push(ElfReloc{r.off, 9, 0, false});

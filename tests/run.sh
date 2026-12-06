@@ -179,7 +179,7 @@ cpu_models() {
 target_flags() { case $1 in alpha|m68k) echo -mieee ;; esac; }
 # targets whose position-independent code (--pic, implied by -shared) differs
 has_pic() {
-	case $1 in i386|ppc|sparc|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
+	case $1 in i386|ppc|sparc|sparc64|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 # the ext mode's extensions: all that qemu runs (sparc64: no CBcond, which
 # qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv)
@@ -419,7 +419,7 @@ run_all() {
 run_batch() {
 	names=
 	for p in $pending; do names="$names ${p#*:}"; done
-	tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
+	I860_LOG=$OUT/i860$MODE tests/$TARGET/batch.sh $OUT $names > $OUT/batch$MODE.log 2>&1
 	rc=$?
 	if [ $rc = 77 ]; then echo "$TARGET $OPT${MODE:+ $MODE}: skipped, $(tail -1 $OUT/batch$MODE.log)"; skipped=1; return; fi
 	[ $rc = 0 ] || { echo "FAIL $TARGET $OPT${MODE:+ $MODE} batch"; tail -5 $OUT/batch$MODE.log | sed 's/^/  /'; }

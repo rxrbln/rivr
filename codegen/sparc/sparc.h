@@ -175,7 +175,19 @@ const i64 BIAS64 = 2047;
 
 enum RelKind : u16 { REL_WDISP30,
                      REL_HI22_LO10,
-                     REL_PC22_PC10 };
+                     REL_PC22_PC10,
+                     REL_H44,
+                     REL_HH };
+
+// address forms of GCC's -mcmodel (gcc/config/sparc/sparc.cc,
+// sparc_emit_set_symbolic_const64): medlow below 4 GB (sethi %hi, or %lo),
+// medmid below 2^44 (sethi %h44, or %m44, sllx 12, or %l44), medany
+// anywhere (sethi %hh, sethi %lm, or %hm, sllx 32, or, or %lo, a
+// temporary); position-independent code PC-relative
+enum AddrModel : u8 { AM_LOW,
+                      AM_MID,
+                      AM_ANY,
+                      AM_PC };
 
 inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;
@@ -220,6 +232,16 @@ struct SPARC : Target {
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
   bool v9, vis2 = false, vis3 = false, cbcond = false;
+  // V9 has no rd %pc outside --pic: it flushes the UltraSPARC pipeline
+  AddrModel addrModel() const {
+    if (pic)
+      return AM_PC;
+    if (!v9 || loadAddr < 1ull << 32)
+      return AM_LOW;
+    return loadAddr < 1ull << 44 ? AM_MID : AM_ANY;
+  }
+  // a temporary of the address forms
+  bool laTemp() const { return v9 && (addrModel() == AM_PC || addrModel() == AM_ANY); }
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};

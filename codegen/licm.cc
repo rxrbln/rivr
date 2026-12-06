@@ -47,6 +47,15 @@ struct Licm {
     T.operands(m, us, ds, clob);
   }
   MInst& at(u32 c) { return f.blocks[cand[c].first].insts[cand[c].second]; }
+  // one-instruction chains of the same operation, operands and class
+  bool sameOne(const MInst& a, const MInst& b) {
+    bool eq = a.op == b.op && a.nd == 1 && b.nd == 1 && a.nu == b.nu && a.imm == b.imm && a.sym == b.sym && a.aux == b.aux &&
+              a.flags == b.flags && a.base == b.base && a.index == b.index && a.shift == b.shift && a.msize == b.msize &&
+              f.vclass[a.r[0] - VREG0] == f.vclass[b.r[0] - VREG0];
+    for (u32 j = 0; eq && j < a.nu; j++)
+      eq = a.r[1 + j] == b.r[1 + j] && a.r[1 + j] != a.r[0] && b.r[1 + j] != b.r[0];
+    return eq;
+  }
   bool self(u32 r) {
     for (u32 d : ds)
       if (d == r)
@@ -205,16 +214,22 @@ struct Licm {
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
         room[c] += !calls || !T.ri.callerSaved.has(r);
+    // a one-instruction chain equal to a held one merges into it: no register
+    Vec<u32> kept;
     for (u32 c = cand.n; c-- > 0;) {
       ops(at(c));
       bool all = true;
       for (u32 d : ds) {
         VReg& x = v[d - VREG0];
         if (x.ok && x.last == cand[c].second) {
-          bool held = x.reads > x.mreads;
+          bool held = x.reads > x.mreads, dup = false;
           u8 cl = f.vclass[d - VREG0];
-          x.ok = !(x.cost < 2 && calls && held) && (!held || most[cl] < room[cl]);
-          most[cl] += x.ok && held;
+          for (u32 k : kept)
+            dup |= x.nIn == 1 && sameOne(at(c), at(k));
+          x.ok = dup || (!(x.cost < 2 && calls && held) && (!held || most[cl] < room[cl]));
+          most[cl] += x.ok && held && !dup;
+          if (x.ok && held && !dup && x.nIn == 1)
+            kept.push(c);
         }
         all &= x.ok;
       }

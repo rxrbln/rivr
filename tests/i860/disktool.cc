@@ -1,5 +1,6 @@
 // Disk image of a Linux/i860 test batch (tests/i860/batch.sh): packs the
-// programs behind the boot disk, unpacks the results the guest init wrote.
+// programs behind the boot disk, unpacks the results the guest init wrote
+// (DIR/NAME.out, .err, .code; the code and run time of each on stdout).
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 //
@@ -209,7 +210,7 @@ int unpack(int argc, char** argv) {
     summary += "\n";
     pos += REC + out + err;
   }
-  write_file(dir + "/i860-results.txt", summary.data(), summary.size());
+  fwrite(summary.data(), 1, summary.size(), stdout);
   if (timeouts)
     fprintf(stderr, "disktool: %u of %u programs exceeded the time limit\n", timeouts, count);
   if (truncated)
