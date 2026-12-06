@@ -86,7 +86,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   extensions it implies, in-order or out-of-order, issue width, latency
   and occupancy per operation class, tuning values. Backends classify
   their machine ops into the shared classes; one generic list scheduler
-  orders code for the models. Only a few models, no more for now: x86
+  orders code for the models. Never a model for each individual CPU (there
+  are thousands): a few models of major generations or classes of cores,
+  no more for now: x86
   `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
   `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs), `ultrasparc3`,
   `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far);
@@ -100,6 +102,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - MIPS keeps no default model: the speculative out-of-order `r10000` (its
   scheduling and loop placement) applies only with `--cpu r10000`; the first
   MIPS IV CPUs were in-order.
+- RISC-V's two models are such classes: `generic` an in-order dual-issue
+  core and rv64's default schedule without `--cpu` (costs only, no
+  extensions), `rva23` an out-of-order four-wide core with the RVA23U64
+  extensions.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
