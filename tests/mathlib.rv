@@ -89,6 +89,8 @@ fn main() {
         show(N1F[k], h);
     }
     // the functions of several results or integer arguments, classification
+    // (without the sign of NaNs: an operation's default NaN differs, x86 fff8...,
+    // legacy MIPS 7ff7ffff...)
     Rand r(99);
     u64 h = 0;
     for (isize i = 0; i < 64 + NRAND; i += 1) {
@@ -104,7 +106,7 @@ fn main() {
         h = h * 31 + key(m) + key(ip) * 3;
         h = h * 31 + key(ldexp(x, (i % 4400 - 2200) as i32));
         h = h * 31 + isnan(x) as u64 + isinf(x) as u64 * 2 + isfinite(x) as u64 * 4 +
-            signbit(x) as u64 * 8;
+            (signbit(x) && !isnan(x)) as u64 * 8;
     }
     show("remquo, frexp, modf, ldexp, classify", h);
 }
