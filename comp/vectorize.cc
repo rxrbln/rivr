@@ -26,6 +26,8 @@
 
 namespace {
 
+constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
+
 // whether p is in a loop without h (one before h's loop, not one around it):
 // code placed in p for h's loop would run in that loop. Natural loops of
 // the back edges t -> d (d dominates t): d and what reaches t avoiding d
@@ -138,7 +140,7 @@ struct Vectorizer {
   // the scaled index and the addresses of the body being emitted, one per
   // array and displacement
   Block* bodyB = nullptr;
-  Inst *bodyIdx = nullptr, *bodyScaled[4] = {};  // by log2 element bytes
+  Inst *bodyIdx = nullptr, *bodyScaled[ELEM_SIZES] = {};  // by log2 element bytes
   Vec<Mem> bodyAddr;
   Vec<Mem> derived;  // the arrays with index terms (arr)
   // fixed width: lane values affine in the counter (aff 1, coefficient
@@ -165,10 +167,10 @@ struct Vectorizer {
     Inst *first, *last, *v;
   };
   Vec<Group> groups;
-  Vec<u32> grp;             // by mem index: its group, ~0u none
-  u32 tail = 0;             // elements past each vector a group's loads read
-  Inst* fieldMask[4] = {};  // by log2 field bytes
-  Vec<u8> remat;            // by id: an invariant splat at each use, not before the loop
+  Vec<u32> grp;                      // by mem index: its group, ~0u none
+  u32 tail = 0;                      // elements past each vector a group's loads read
+  Inst* fieldMask[ELEM_SIZES] = {};  // by log2 field bytes
+  Vec<u8> remat;                     // by id: an invariant splat at each use, not before the loop
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
@@ -1420,7 +1422,7 @@ struct Vectorizer {
   // store and access pairs: false if a dependence makes vectorizing wrong;
   // with emit, the runtime checks of overlaps and alignment
   bool checks(bool emit, Vec<Inst*>& unsafe) {
-    Inst* spans[4] = {};
+    Inst* spans[ELEM_SIZES] = {};
     for (u32 s = 0; s < mem.n; s++) {
       if (mem[s].op->op != Op::Store)
         continue;
@@ -2599,7 +2601,7 @@ struct Vectorizer {
 
     // the guard enters the vector loops, or the scalar one if a check fails
     Inst* pt = P->term();
-    for (u32 j = 0; j < 2; j++)
+    for (u32 j = 0; j < countof(pt->tgt); j++)
       if (pt->tgt[j] == H)
         pt->tgt[j] = GC;
     for (Block*& s : P->succs)

@@ -1282,7 +1282,7 @@ struct Opt {
           if (!i->dead && i->op == Op::SlotEnd && p->succs.n == 1)
             insertAt(p, p->insts.n - 1, Op::SlotEnd, IT_VOID, i->loc)->imm = i->imm;
         Inst* pt = p->term();
-        for (u32 q = 0; q < 2; q++)
+        for (u32 q = 0; q < countof(pt->tgt); q++)
           if (pt->tgt[q] == X) {
             pt->tgt[q] = S;
             break;
@@ -2289,7 +2289,7 @@ struct Opt {
         // an undecided branch: the path's side continues in the copy
         j->op = Op::CondBr;
         addArg(j, mapped(t->args[0]));
-        for (u32 q = 0; q < 2; q++)
+        for (u32 q = 0; q < countof(j->tgt); q++)
           j->tgt[q] = t->tgt[q] == next ? cl[i + 1] : t->tgt[q];
       } else {
         j->op = Op::Br;
@@ -2768,7 +2768,7 @@ struct Opt {
     c->loc = i->loc;
     c->id = f->nextId++;
     c->bb = b;
-    for (u32 t = 0; t < 2; t++)
+    for (u32 t = 0; t < countof(c->tgt); t++)
       c->tgt[t] = i->tgt[t];
     b->insts.push(c);
     return c;
@@ -3490,7 +3490,7 @@ struct Opt {
     j->loc = pt->loc;
     j->tgt[0] = S;
     E->insts.push(j);
-    for (u32 q = 0; q < 2; q++)
+    for (u32 q = 0; q < countof(pt->tgt); q++)
       if (pt->tgt[q] == S) {
         pt->tgt[q] = E;
         break;
@@ -4486,6 +4486,7 @@ struct Opt {
     return i;
   }
   static bool clobbers(Inst* i) { return i->op == Op::Store || isCall(i->op) || i->op == Op::Syscall || i->vol; }
+  static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
   // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big
   // endian (8 (n - 1 - d)); order 1 for little, 2 for big endian
   static u32 byteOrder(const i64* d, const u32* sh, u32 n) {
@@ -4517,7 +4518,7 @@ struct Opt {
       leaves.clear();
       stack.clear();
       stack.push(r);
-      while (stack.n && leaves.n <= 8) {
+      while (stack.n && leaves.n <= WIDE_BYTES) {
         Inst* x = stack.back();
         stack.pop();
         if (x->op == Op::Or && (x == r || (soleUser(x) && x->bb == b))) {
@@ -4529,9 +4530,9 @@ struct Opt {
       u32 n = leaves.n;
       if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M.wordBits)
         continue;
-      Inst *ld[8], *base = nullptr;
-      i64 off[8], o0 = INT64_MAX;
-      u32 sh[8];
+      Inst *ld[WIDE_BYTES], *base = nullptr;
+      i64 off[WIDE_BYTES], o0 = INT64_MAX;
+      u32 sh[WIDE_BYTES];
       bool ok = true;
       for (u32 k = 0; k < n && ok; k++) {
         // zero extensions keep a shifted byte that fits their width
@@ -4614,8 +4615,8 @@ struct Opt {
       Inst* base = addrBase(s->args[0], o);
       g.clear();
       g.push(s);
-      u32 last[8] = {j};
-      for (u32 q = j + 1; q < b->insts.n && g.n < 8; q++) {
+      u32 last[WIDE_BYTES] = {j};
+      for (u32 q = j + 1; q < b->insts.n && g.n < WIDE_BYTES; q++) {
         Inst* y = b->insts[q];
         if (y->dead)
           continue;
@@ -4628,11 +4629,11 @@ struct Opt {
           g.push(y);
         }
       }
-      for (u32 n = 8; n >= 2; n /= 2) {
+      for (u32 n = WIDE_BYTES; n >= 2; n /= 2) {
         if (n > g.n || n * 8 > M.wordBits)
           continue;
-        i64 off[8], o0 = INT64_MAX;
-        u32 sh[8];
+        i64 off[WIDE_BYTES], o0 = INT64_MAX;
+        u32 sh[WIDE_BYTES];
         for (u32 k = 0; k < n; k++) {
           source(g[k], sh[k]);
           addrBase(g[k]->args[0], off[k]);
@@ -6387,7 +6388,7 @@ struct Opt {
           Inst* y = map[x->id];
           for (Inst* a : x->args)
             addArg(y, mapped(a));
-          for (u32 t = 0; t < 2; t++)
+          for (u32 t = 0; t < countof(y->tgt); t++)
             if (y->tgt[t] && copyOf(y->tgt[t]))
               y->tgt[t] = copyOf(y->tgt[t]);
         }

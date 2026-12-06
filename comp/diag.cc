@@ -99,16 +99,14 @@ bool warnEnabled(Warn w) {
 void warnAt(Warn w, Loc l, const char* fmt, ...) {
   if (!warnEnabled(w))
     return;
-  char flag[64];
+  std::string flag = std::string(st.werror ? "-Werror,-W" : "-W") + warnInfo[w].name;
   va_list ap;
   va_start(ap, fmt);
   if (st.werror) {
-    snprintf(flag, sizeof flag, "-Werror,-W%s", warnInfo[w].name);
-    report("error", "\033[1;31m", l, flag, fmt, ap);
+    report("error", "\033[1;31m", l, flag.c_str(), fmt, ap);
     countError();
   } else {
-    snprintf(flag, sizeof flag, "-W%s", warnInfo[w].name);
-    report("warning", "\033[1;35m", l, flag, fmt, ap);
+    report("warning", "\033[1;35m", l, flag.c_str(), fmt, ap);
     st.warnings++;
   }
   va_end(ap);

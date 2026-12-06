@@ -363,7 +363,7 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
   for (u32 k : ks) {
     Block* p = b->preds[k];
     Inst* t = p->term();
-    for (u32 q = 0; q < 2; q++)
+    for (u32 q = 0; q < countof(t->tgt); q++)
       if (t->tgt[q] == b) {
         t->tgt[q] = d;
         break;
@@ -758,7 +758,7 @@ void moveEdge(Block* p, Block* from, Block* to) {
       break;
     }
   if (Inst* t = p->term())
-    for (u32 q = 0; q < 2; q++)
+    for (u32 q = 0; q < countof(t->tgt); q++)
       if (t->tgt[q] == from) {
         t->tgt[q] = to;
         break;

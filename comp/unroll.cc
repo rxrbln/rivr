@@ -329,7 +329,7 @@ struct Unroller {
     Inst *m = steps(PE, K), *zero = k(PE, 0);
     Inst* enter = make(PE, Op::LtU, IT_W, zero, m);
     Inst* pt = P->term();
-    for (u32 q = 0; q < 2; q++)
+    for (u32 q = 0; q < countof(pt->tgt); q++)
       if (pt->tgt[q] == H)
         pt->tgt[q] = PE;
     replace(P->succs, H, PE);
@@ -381,7 +381,7 @@ struct Unroller {
           Inst* c = map[x->id];
           for (Inst* a : x->args)
             addArg(c, mapped(a));
-          for (u32 t = 0; t < 2; t++)
+          for (u32 t = 0; t < countof(c->tgt); t++)
             if (c->tgt[t])
               c->tgt[t] = cb[idx[c->tgt[t]->id]];
         }

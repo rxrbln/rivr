@@ -31,6 +31,8 @@ static bool fewSteps(Inst* x, Inst* y, u32 W) {
 
 namespace {
 
+using DivHelpers = const char* const[4];  // div, udiv, mod, umod
+
 struct Expander {
   IRModule& M;
   IRFunc* f;
@@ -386,7 +388,7 @@ struct Expander {
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     if (Inst* r = divConst(i))
       return r;
-    static const char* names[3][4] = {
+    static const DivHelpers names[] = {
         {"__divhi3", "__udivhi3", "__modhi3", "__umodhi3"},
         {"__divsi3", "__udivsi3", "__modsi3", "__umodsi3"},
         {"__divdi3", "__udivdi3", "__moddi3", "__umoddi3"},
@@ -404,15 +406,15 @@ struct Expander {
     }
     return call(h, a, b);
   }
-  static bool divHelper(IRFunc* g, const char* const* names) {
-    for (u32 j = 0; j < 4; j++)
-      if (S(g->name) == std::string_view(names[j]))
+  static bool divHelper(IRFunc* g, const DivHelpers& names) {
+    for (const char* n : names)
+      if (S(g->name) == std::string_view(n))
         return true;
     return false;
   }
   // whether a reachable function other than the helpers divides by a
   // variable or calls one
-  bool divCalled(const char* const* names) {
+  bool divCalled(const DivHelpers& names) {
     auto helper = [&](IRFunc* g) { return divHelper(g, names); };
     for (IRFunc* g : M.funcs) {
       if (helper(g) || (g->index < M.reach.n && !M.reach[g->index]))
@@ -696,8 +698,8 @@ struct Expander {
     case Op::FRound: {
       if (has(FT_FROUND) && M.froundModes >> i->imm & 1)
         return nullptr;
-      static const char* const hs[2][5] = {{"__rv_trunc", "__rv_floor", "__rv_ceil", "__rv_round", "__rv_rint"},
-                                           {"__rv_truncf", "__rv_floorf", "__rv_ceilf", "__rv_roundf", "__rv_rintf"}};
+      static const char* const hs[][FR_COUNT] = {{"__rv_trunc", "__rv_floor", "__rv_ceil", "__rv_round", "__rv_rint"},
+                                                 {"__rv_truncf", "__rv_floorf", "__rv_ceilf", "__rv_roundf", "__rv_rintf"}};
       const char* h = hs[i->ty == IT_F32][i->imm];
       if (S(f->name) == std::string_view(h))
         return nullptr;
@@ -882,7 +884,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
       if (b >= W)
         continue;
       u64 care = lowMask(b), v = (u64)c->imm & lowMask(W), best = v;
-      u64 cand[3] = {v & care, (v | ~care) & lowMask(W), (u64)extConst((i64)v, b, true) & lowMask(W)};
+      u64 cand[] = {v & care, (v | ~care) & lowMask(W), (u64)extConst((i64)v, b, true) & lowMask(W)};
       for (u64 k : cand)
         if (cost(i->op, k) < cost(i->op, best))
           best = k;

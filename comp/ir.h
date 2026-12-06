@@ -188,6 +188,7 @@ enum IType : u8 {
   IT_VF64,
   IT_VF16,
 };
+constexpr u32 VEC_TYPES = IT_VF16 - IT_V8 + 1;  // IT_V8 .. IT_VF16
 inline bool isFloatTy(u8 t) { return t >= IT_F16 && t <= IT_F128; }
 inline bool isWideTy(u8 t) { return t == IT_I64 || t == IT_I32; }
 inline bool isVecTy(u8 t) { return t >= IT_V8; }
@@ -433,7 +434,8 @@ enum FRoundMode : u8 { FR_TRUNC,
                        FR_FLOOR,
                        FR_CEIL,
                        FR_ROUND,
-                       FR_EVEN };
+                       FR_EVEN,
+                       FR_COUNT };
 const char* featureName(u32 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
@@ -494,13 +496,13 @@ struct AddrModes {
   u8 fpRegs = 16;   // allocatable float registers (the x87 stack without others)
   u32 log2(u32 size) const {
     u32 k = 0;
-    while (k < 6 && (1u << k) < size)
+    while (k + 1 < countof(shifts) && (1u << k) < size)
       k++;
     return k;
   }
   // every size takes the shifts s, with bySize also its own log2
   void index(u8 s, bool bySize = false) {
-    for (u32 k = 0; k < 7; k++)
+    for (u32 k = 0; k < countof(shifts); k++)
       shifts[k] = (u8)(s | (bySize ? 1u << k : 0));
   }
   u32 shiftsOf(u32 size) const { return shifts[log2(size)]; }
@@ -524,19 +526,19 @@ struct AddrModes {
 
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
-  u32 bytes = 0;            // vector size, 0 for scalable (lanes known at run time)
-  bool partial = false;     // VLen: a last vector of fewer lanes, no scalar remainder
-  bool ff = false;          // first-faulting loads (VLoad aux 1, VLoaded)
-  bool exact = false;       // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
-  u32 regs = 0;             // vector registers for one loop's values
-  u32 align = 0;            // vector accesses need this alignment, 0 for any
-  bool alignOpt = false;    // align only for speed (CPU model): unaligned accesses work
-  u32 caps[7] = {};         // VecCap bits for IT_V8 .. IT_VF16
-  u8 seg = 0;               // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
-  bool segUsed = false;     // they read only the fields VField takes
-  bool splatLocal = false;  // VSplat may stand in a vector loop (vl and predicates unchanged)
-  bool realign = false;     // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
-  u8 xfer = 0;              // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
+  u32 bytes = 0;             // vector size, 0 for scalable (lanes known at run time)
+  bool partial = false;      // VLen: a last vector of fewer lanes, no scalar remainder
+  bool ff = false;           // first-faulting loads (VLoad aux 1, VLoaded)
+  bool exact = false;        // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
+  u32 regs = 0;              // vector registers for one loop's values
+  u32 align = 0;             // vector accesses need this alignment, 0 for any
+  bool alignOpt = false;     // align only for speed (CPU model): unaligned accesses work
+  u32 caps[VEC_TYPES] = {};  // VecCap bits by type - IT_V8
+  u8 seg = 0;                // structure loads and stores of 2 .. seg fields (VLoad imm, VField)
+  bool segUsed = false;      // they read only the fields VField takes
+  bool splatLocal = false;   // VSplat may stand in a vector loop (vl and predicates unchanged)
+  bool realign = false;      // misaligned loads from aligned ones (VLoad aux 3, VAlignCtl, VRealign)
+  u8 xfer = 0;               // instructions' worth of a word from vector lanes (VAll, VFirst, VLoaded)
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's

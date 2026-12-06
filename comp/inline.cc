@@ -143,7 +143,7 @@ struct Inliner {
           c->imm += slotBase;
         if (i->op == Op::DbgValue)
           c->imm += varBase;
-        for (u32 t = 0; t < 2; t++)
+        for (u32 t = 0; t < countof(c->tgt); t++)
           c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
         im[i->id] = c;
         nb->insts.push(c);
