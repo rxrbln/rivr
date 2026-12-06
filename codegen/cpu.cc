@@ -538,6 +538,68 @@ static const OpCost ev5[OC_COUNT] = {
     {},
 };
 
+// RISC-V generic: an in-order dual-issue core, GCC's sifive-7.md (the U74):
+// pipe A loads, stores, B branches, multiplies, divides and FP, the ALU
+// either; ALU 2 with a bypass of 1 to ALU, branch and store data, so ALU 1
+// and 1 more as an address (agi); loads 3 to all (their bypass of 1 to the
+// ALU not folded); divider busy 6 cycles; FP 5/7 SF/DF, divide 27/56 with
+// its unit busy 6, conversions, compares and moves 3; no vector unit
+enum { U7_A = 1,
+       U7_B = 2,
+       U7_IDIV = 4,
+       U7_FDIV = 8 };
+static const OpCost rvio[OC_COUNT] = {
+    {},
+    {1, 1, 1, U7_A | U7_B},
+    {1, 1, 1, U7_A | U7_B},
+    {3, 1, 1, U7_B},
+    {3, 1, 1, U7_B},
+    {16, 6, 1, U7_IDIV},
+    {16, 6, 1, U7_IDIV},
+    {3, 1, 1, U7_A},
+    {2, 1, 1, U7_A},
+    {1, 1, 1, U7_A},
+    {1, 1, 1, U7_B},
+    {7, 1, 1, U7_B},
+    {7, 1, 1, U7_B},
+    {56, 6, 1, U7_FDIV},
+    {},
+    {},
+    {},
+};
+
+// RISC-V rva23: an out-of-order core, GCC's generic-ooo.md and
+// generic-vector-ooo.md (which issue six: five integer and FP, one vector;
+// rivr's is four wide): four ALUs, multiply 4 over two cycles of one,
+// divide 16 holding the divider 4; loads 4, FP loads 6; FP add and
+// multiply 4, fma 6, divide 12/16 SF/DF, conversions and moves 3, transfers
+// 4; vector ALU 3, multiply 4, reductions 8 (the multi-cycle unit), float
+// add 4, multiply and fma 6, loads and stores 6, divide 16
+enum { OOO_IXU = 15,
+       OOO_FXU = 48,
+       OOO_DIV = 64,
+       OOO_VXU = 128,
+       OOO_VMC = 256 };
+static const OpCost rvooo[OC_COUNT] = {
+    {},
+    {1, 1, 1, OOO_IXU},
+    {1, 1, 1, OOO_IXU},
+    {4, 2, 1, OOO_IXU},
+    {4, 2, 1, OOO_IXU},
+    {16, 4, 1, OOO_DIV},
+    {16, 4, 1, OOO_DIV},
+    {4, 1, 1, OOO_IXU},
+    {6, 1, 1, OOO_IXU | OOO_VXU},
+    {6, 1, 1, OOO_IXU | OOO_FXU | OOO_VXU},
+    {1, 1, 1, OOO_IXU},
+    {4, 1, 1, OOO_FXU},
+    {6, 1, 1, OOO_FXU},
+    {16, 4, 1, OOO_DIV | OOO_VMC},
+    {3, 1, 1, OOO_VXU},
+    {8, 1, 1, OOO_VXU | OOO_VMC},
+    {6, 1, 1, OOO_VXU},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -613,8 +675,8 @@ static const CpuModel models[] = {
     {"ultrasparc3", "sparc sparc64", "vis2,prefetch", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
     {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
-    {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
-    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
+    {"generic", "rv64", "", false, 2, 1, false, rvio, 0, 0, 0, false, false, 0},
+    {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0},
 };
 
 static bool inList(std::string_view list, std::string_view w) {

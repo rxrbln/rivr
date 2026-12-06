@@ -4701,7 +4701,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
-  | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
+  | `generic` | rv64 | (baseline) | in-order, 2 (pipes A, B) | an in-order dual-issue core: GCC 16.2's `sifive-7.md` (the SiFive U74, GCC's dual-issue in-order RISC-V description) |
+  | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4 | an out-of-order core: GCC 16.2's `generic-ooo.md` and `generic-vector-ooo.md` (which issue six); RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
   concurrent to the integer unit after 3 clocks (`fadd` 10, `fmul` 16,
@@ -4762,7 +4763,22 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   on the divider; loads and stores not issuing together, the multiplier
   taking E0 again when it completes, `cmov`'s 2 cycles and the 21164's issue
   from aligned groups of four (GCC's `alpha_align_insns` pads them with
-  `unop`) are not modeled. `--cpu +EXT` adds to the implied
+  `unop`) are not modeled; RISC-V `generic` (an in-order dual-issue
+  core, GCC's `sifive-7.md`) pipe A for loads, stores and FP-integer
+  moves, B for branches, multiplies, divides and FP, the ALU either: ALU
+  2 with a bypass of 1 to ALU, branch and store data users, folded as ALU
+  1 and an address one cycle later (AGI 1), loads 3 (their bypass of 1
+  to the ALU not folded, FP 2), `mul` 3, `div` 16 holding the divider 6
+  cycles, FP add, multiply and `fmadd` 7 (single 5), `fdiv`/`fsqrt` 56
+  (single 27) holding the FP divider 6, no vector unit; `rva23` (an
+  out-of-order core, GCC's `generic-ooo.md` and `generic-vector-ooo.md`,
+  four wide where GCC's issues six) four ALUs, `mul` 4 holding one for
+  two cycles, `div` 16, loads 4 (FP and vector 6), FP add and multiply
+  4, `fmadd` 6 (the FP multiply class, as backends class fused
+  multiply-adds), FP divides 16 (single 12), vector ALU 3, multiplies
+  and reductions 8 (the multi-cycle unit), float 6; out of order, so not
+  scheduled (its costs serve `mulDigits` and the latencies the optimizer
+  weighs). `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -5151,8 +5167,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   as stores, the 603's SRU adds not modeled); an operation with a memory
   operand costs a load plus its class; whether Atom's divisions let other
   instructions issue is not documented (modeled as their port busy); no
-  register pressure aware pre-pass; RISC-V profiles name no
-  microarchitecture, so `generic` and `rva23` schedule nothing.
+  register pressure aware pre-pass; RISC-V's `generic` folds the U74's
+  bypasses into one latency per class (loads 3 also to ALU users, FP
+  moves, compares and conversions 7 as FP adds).
 
 ## Building and testing
 
