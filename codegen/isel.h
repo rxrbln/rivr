@@ -26,7 +26,8 @@ struct ISel {
   // multiply-add takes (or a multiply-add its negation computes), 6 a bit
   // mask its compare with 0 tests, 7 a part of a condition its user
   // computes (prepare), 8 a not its logical user takes or a logical
-  // operation its not inverts
+  // operation its not inverts, 9 a mask, shift or extension its bit field
+  // insertion takes
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
@@ -34,7 +35,8 @@ struct ISel {
               F_NEG = 5,
               F_AND = 6,
               F_PART = 7,
-              F_NOT = 8 };
+              F_NOT = 8,
+              F_INS = 9 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -245,6 +247,161 @@ struct ISel {
     width = w;
     return lsb + w <= bits;
   }
+
+  // --- bit field insertion: i = (x & ~F) | ((y >> off << lsb) & F), F the
+  // width ones from lsb, of the low bits (the form's width; y null: the
+  // constant field k). Recognized from known bits (zeroAbove, lowBits): an
+  // Or, Xor or Add of disjoint operands, a mask of x and the bits of y
+  // that shifts, masks and extensions place (or a constant), or the masked
+  // merge x ^ ((x ^ y) & F) (S. E. Anderson, Bit Twiddling Hacks). Below
+  // the word (32-bit forms of 64-bit targets) up0 and upx tell whether the
+  // result's upper bits may be zero or x's; insertOk takes the forms the
+  // target encodes ---
+  struct Insert {
+    Inst *x = nullptr, *y = nullptr;
+    u32 bits = 0, lsb = 0, width = 0, off = 0;
+    i64 k = 0;
+    bool up0 = false, upx = false;
+  };
+  virtual bool insertOk(const Insert&) { return false; }
+  // not a condition its user computes or an operand it reads from memory
+  bool inReg(Inst* x) { return !folded[x->id] || folded[x->id] == F_EXT32; }
+  static u64 lowOnes(u32 n) { return n >= 64 ? ~0ull : (1ull << n) - 1; }
+  // a source candidate: b's bits at V are those of y shifted left by sh
+  struct InsSrc {
+    Inst* y;
+    u64 V;
+    i32 sh;
+  };
+  // the sources of b from the outermost to the deepest, V starting as its
+  // bits that may be set
+  void insSources(Inst* b, u64 V, Vec<InsSrc>& out) {
+    u32 W = M.wordBits;
+    u64 all = lowOnes(W);
+    i32 sh = 0;
+    auto at = [&](u64 m) { return (sh >= 0 ? m << sh : m >> -sh) & all; };
+    for (Inst* c = b; V && c->ty == IT_W && (u32)(sh < 0 ? -sh : sh) < W;) {
+      out.push(InsSrc{c, V & at(c->zeroAbove ? lowOnes(c->zeroAbove) : all), sh});
+      Inst* s = c->args.n ? c->args[0] : nullptr;
+      u64 n = s ? (u64)c->args[c->args.n - 1]->imm : 0;
+      if (c->op == Op::And && isC(c->args[1]) && !isC(s))
+        V &= at(n);
+      else if (c->op == Op::Shl && isC(c->args[1]) && n < W) {
+        V &= at(all & ~lowOnes((u32)n));
+        sh += (i32)n;
+      } else if (c->op == Op::ShrL && isC(c->args[1]) && n < W) {
+        V &= at(lowOnes(W - (u32)n));
+        sh -= (i32)n;
+      } else if (c->op == Op::ZExt)
+        V &= at(lowOnes((u32)c->imm));
+      else if (c->op != Op::SExt || (V & ~at(lowOnes((u32)c->imm))))
+        break;
+      c = s;
+    }
+  }
+  // a and u have the same bits at m
+  static bool sameAt(Inst* a, Inst* u, u64 m) {
+    auto ext = [&](Inst* e, Inst* o) {
+      return (e->op == Op::ZExt || e->op == Op::SExt) && e->args[0] == o && !(m & ~lowOnes((u32)e->imm));
+    };
+    return a == u || ext(a, u) || ext(u, a);
+  }
+  bool bitInsert(Inst* i, Insert& r) {
+    if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::Add))
+      return false;
+    u32 W = M.wordBits;
+    u64 all = lowOnes(W), dem = i->lowBits ? lowOnes(i->lowBits) : all;
+    Vec<InsSrc> src;
+    for (u32 k = 0; k < 2; k++) {
+      Inst *a = i->args[k], *b = i->args[1 - k], *x = nullptr;
+      u64 C = 0, K = 0;
+      bool konst = isC(b);
+      src.clear();
+      if (a->op == Op::And && isC(a->args[1]) && !isC(a->args[0]) && realUsers(a) == 1) {
+        x = a->args[0];
+        C = (u64)a->args[1]->imm & all;
+        if (konst)
+          K = (u64)b->imm & all;
+        else
+          insSources(b, all, src);
+      } else if (i->op == Op::Xor && b->op == Op::And && isC(b->args[1]) && b->args[0]->op == Op::Xor && realUsers(b) == 1 &&
+                 realUsers(b->args[0]) == 1) {
+        Inst* d = b->args[0];
+        C = ~(u64)b->args[1]->imm & all;
+        for (u32 j = 0; j < 2 && !x; j++)
+          if (sameAt(a, d->args[j], ~C & all)) {
+            x = a;
+            insSources(d->args[1 - j], ~C & all, src);
+            // a zero extension of x is a mask of it
+            if (a->op == Op::ZExt && a->args[0] == d->args[j] && realUsers(a) == 1) {
+              x = d->args[j];
+              C &= lowOnes((u32)a->imm);
+            }
+          }
+        konst = false;
+      }
+      if (!x || !inReg(x) || !inReg(b) || (!konst && !src.n))
+        continue;
+      u64 xz = x->zeroAbove ? ~lowOnes(x->zeroAbove) & all : 0;
+      for (u32 bits = W; bits >= 32; bits = bits == 64 ? 32 : 0) {
+        u64 low = lowOnes(bits), up = all & ~low;
+        for (u32 c = konst ? 1 : src.n; c-- > 0;) {
+          u64 F = (konst ? K : src[c].V) & dem;
+          if (konst) {
+            F |= ~C & ~xz & dem & low;
+            if (F)
+              F = lowOnes(64 - __builtin_clzll(F)) & ~lowOnes(__builtin_ctzll(F));
+          }
+          u32 lsb = F ? __builtin_ctzll(F) : 0, w = F ? 64 - __builtin_clzll(F) - lsb : 0;
+          if (!F || F != (lowOnes(lsb + w) & ~lowOnes(lsb)) || (F & up) || (F & C & ~xz & dem) ||
+              (~F & low & ~C & ~xz & dem))
+            continue;
+          i32 off = konst ? 0 : (i32)lsb - src[c].sh;
+          if (off < 0 || (u32)off + w > bits || (!konst && !inReg(src[c].y)))
+            continue;
+          r = Insert();
+          r.x = x;
+          r.y = konst ? nullptr : src[c].y;
+          r.bits = bits;
+          r.lsb = lsb;
+          r.width = w;
+          r.off = (u32)off;
+          r.k = konst ? (i64)((K >> lsb) & lowOnes(w)) : 0;
+          r.up0 = !(C & ~xz & dem & up);
+          r.upx = !(~C & ~xz & dem & up);
+          if (insertOk(r))
+            return true;
+        }
+      }
+    }
+    return false;
+  }
+  // the insertions of block b, decided before its selection: the operations
+  // between them and x or y that only they read are not computed (F_INS)
+  Vec<Insert> ins;
+  Vec<u32> insAt;  // by instruction: 1 + its insertion in ins
+  void absorb(Inst* n, Inst* i, const Insert& r) {
+    bool part = n->op == Op::And || n->op == Op::Shl || n->op == Op::ShrL || n->op == Op::ZExt || n->op == Op::SExt || n->op == Op::Xor;
+    if (n == r.x || n == r.y || !part || n->bb != i->bb || realUsers(n) != 1 || folded[n->id])
+      return;
+    folded[n->id] = F_INS;
+    for (Inst* a : n->args)
+      absorb(a, i, r);
+  }
+  void insertions(Block* b) {
+    if (!M.level)
+      return;
+    for (Inst* i : b->insts) {
+      Insert r;
+      if (i->dead || folded[i->id] || !bitInsert(i, r))
+        continue;
+      ins.push(r);
+      insAt[i->id] = ins.n;
+      for (Inst* a : i->args)
+        absorb(a, i, r);
+    }
+  }
+  const Insert* insertAt(Inst* i) { return insAt[i->id] ? &ins[insAt[i->id] - 1] : nullptr; }
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
   static bool uses(Inst* x, Inst* v) {
     for (Inst* a : x->args)
@@ -1009,6 +1166,7 @@ struct ISel {
     folded.resize(f.nextId);
     at.resize(f.nextId);
     updStep.resize(f.nextId);
+    insAt.resize(f.nextId);
     if (foldsData) {
       gMark.resize(M.globals.n);
       gMark.fill(0);
@@ -1046,6 +1204,7 @@ struct ISel {
       notOperands(b);
       memOperands(b);
       updates(b);
+      insertions(b);
       for (u32 k = 0; k < b->insts.n; k++) {
         Inst* i = b->insts[k];
         if (foldsData && (!k || isCall(b->insts[k - 1])))
