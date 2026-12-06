@@ -83,6 +83,7 @@ static const char* opNames[] = {
     "vloaded",
     "vlanes",
     "vred",
+    "vdot",
     "viota",
     "valignctl",
     "vrealign",

@@ -322,6 +322,13 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
 // one linear scan; false after rewriting spilled vregs, to run again
 bool allocate(MFunc& f, Target& T, Split& sp) {
   const RegInfo& ri = T.ri;
+  auto shares = [&](u32 a, u32 b) {
+    for (u32 r : ri.alias[a])
+      if (r == b)
+        return true;
+    return false;
+  };
+  auto overlaps = [&](u32 a, u32 b) { return a == b || shares(a, b); };
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32> first;
   first.resize(nb + 1);
@@ -679,7 +686,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
     if (remat[x])
       return;
     // scalable vectors have no fixed size spill slot yet
-    if (f.vclass[x] == RC_VEC)
+    if (f.vclass[x] == RC_VEC && !T.vecSpills())
       fatal("internal: vector register spill not supported yet in '%s'", S(f.name));
     u32 sz = T.spillSize(f.vclass[x]);
     f.slots.push(MSlot{sz, sz, 0});
@@ -740,20 +747,32 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       u8 c = f.vclass[x];
       for (u32 r : ord(c)) {
         u32 fx = fixed[r].r.n ? ix.intersect(fixed[r]) : NONE;
+        for (u32 a : ri.alias[r])
+          if (fixed[a].r.n) {
+            u32 p = ix.intersect(fixed[a]);
+            fx = p < fx ? p : fx;
+          }
         freeUntil[r] = fx;
       }
+      // registers of other classes block those sharing their storage
+      auto blocks = [&](u32 y, u32 at) {
+        if (f.vclass[y] == c) {
+          if (at < freeUntil[assign[y]])
+            freeUntil[assign[y]] = at;
+          return;
+        }
+        for (u32 a : ri.alias[assign[y]])
+          if (at < freeUntil[a])
+            freeUntil[a] = at;
+      };
       for (u32 y : active)
-        if (f.vclass[y] == c)
-          freeUntil[assign[y]] = 0;
+        blocks(y, 0);
       for (u32 y : inactive) {
-        if (f.vclass[y] != c)
-          continue;
-        u32 r = (u32)assign[y];
-        if (!freeUntil[r])
+        if (f.vclass[y] != c && !ri.alias[assign[y]].n)
           continue;
         u32 p = ix.intersect(live[y]);
-        if (p < freeUntil[r])
-          freeUntil[r] = p;
+        if (p != NONE)
+          blocks(y, p);
       }
       // a register free for the whole interval, a copy partner's first; a
       // physical partner only from the order of this pass (freeUntil is set)
@@ -811,6 +830,19 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         // evict the cheapest register's intervals, or spill x
         for (u32 r : ord(c))
           cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersect(fixed[r]) != NONE) ? -1 : 0;
+        // not evicted across classes: storage another class holds stays
+        for (u32 r : ord(c))
+          for (u32 a : ri.alias[r])
+            if (fixed[a].r.n && ix.intersect(fixed[a]) != NONE)
+              cost[r] = -1;
+        for (u32 y : active)
+          if (f.vclass[y] != c)
+            for (u32 a : ri.alias[assign[y]])
+              cost[a] = -1;
+        for (u32 y : inactive)
+          if (f.vclass[y] != c && ri.alias[assign[y]].n && ix.intersect(live[y]) != NONE)
+            for (u32 a : ri.alias[assign[y]])
+              cost[a] = -1;
         for (u32 y : active)
           if (f.vclass[y] == c && cost[assign[y]] >= 0)
             cost[assign[y]] += weight[y];
@@ -861,6 +893,16 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
         sp.noTemps[f.vclass[x]] = 1;
         again = true;
       }
+    // spill code of a class takes its scratch registers: classes sharing
+    // their storage (RegInfo::alias) leave theirs unallocated
+    for (u32 x : order)
+      for (u32 c = 0; c < RC_COUNT && assign[x] < 0; c++)
+        for (u32 k = 0; k < countof(ri.scratch[c]) && withScratch[c]; k++)
+          if (shares(ri.scratch[f.vclass[x]][0], ri.scratch[c][k]) || shares(ri.scratch[f.vclass[x]][1], ri.scratch[c][k])) {
+            withScratch[c] = 0;
+            sp.noTemps[c] = 1;
+            again = true;
+          }
   }
   for (u32 x : order)
     if (assign[x] < 0 && pinned[x])
@@ -998,14 +1040,25 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // adds): another register of the class, saved around the instruction
       // in an emergency slot (LLVM's RegScavenger)
       u32 nb = 0, borrowed[MI_OPS];
+      u32 picked[MI_OPS], npk = 0;
       auto busy = [&](u32 p) {
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-          if (loc(orig.r[j]) == p)
+          if (overlaps(p, loc(orig.r[j])))
             return true;
         for (u32 q = 0; q < nb; q++)
-          if (borrowed[q] == p)
+          if (overlaps(p, borrowed[q]))
+            return true;
+        for (u32 q = 0; q < npk; q++)
+          if (overlaps(p, picked[q]))
             return true;
         return p == ri.scratch[ri.cls[p]][0] || p == ri.scratch[ri.cls[p]][1];
+      };
+      // a scratch register sharing storage with another operand's is borrowed instead
+      auto clash = [&](u32 p) {
+        for (u32 q = 0; q < npk; q++)
+          if (overlaps(p, picked[q]))
+            return true;
+        return false;
       };
       auto borrow = [&](u8 c) {
         for (u32 p : f.order[c].n ? f.order[c] : ri.order[c])
@@ -1032,9 +1085,10 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
           continue;
         }
         u8 c = f.vclass[x];
-        u32 s = k[c] < countof(ri.scratch[c]) ? ri.scratch[c][k[c]++] : borrow(c);
+        u32 s = k[c] < countof(ri.scratch[c]) && !clash(ri.scratch[c][k[c]]) ? ri.scratch[c][k[c]++] : borrow(c);
         out.push(reload(s, r, m));
         m.r[j] = s;
+        picked[npk++] = s;
       }
       // spilled defs: one that is also read keeps the scratch register of
       // its use (an updated address), the others take the free ones

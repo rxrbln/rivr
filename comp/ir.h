@@ -116,6 +116,8 @@ enum class Op : u8 {
   // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED;
   // aux 1: an Add of the lanes zero-extended, exact); VLen of a constant of
   // at least 2^17 is all the lanes;
+  // VDot(a, b) the sum of the products of a's and b's lanes in the float
+  // lane type, in any order and, on units that say so, approximate (VC_DOT);
   // VIota(x, vl) has x + j in lane j, modulo the lanes' width (VC_IOTA);
   // VLoad aux 3 reads the aligned vector containing addr (units with
   // realign); VRealign(lo, hi, c) is the vector at address a from hi, the
@@ -130,6 +132,7 @@ enum class Op : u8 {
   VLoaded,
   VLanes,
   VRed,
+  VDot,
   VIota,
   VAlignCtl,
   VRealign,
@@ -476,6 +479,7 @@ enum VecCap : u32 {
   VC_FMA = 1u << 15,   // FMA, fused multiply-add of float lanes
   // f32 lanes: f16 elements converted by VLoad and VStore of size 2
   VC_HALF = 1u << 16,
+  VC_DOT = 1u << 17,  // VDot of float lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

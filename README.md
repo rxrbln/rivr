@@ -143,8 +143,12 @@ Working end to end on all targets:
   values go through reserved per-class scratch registers (an instruction
   with more spilled uses of a class, a fused multiply-add, borrows another
   register of the class, saved around it in an emergency slot as LLVM's
-  RegScavenger does), and a copy to or from a spilled value becomes one
-  load or store. A value whose only
+  RegScavenger does; also where a scratch register shares storage with
+  another operand's), and a copy to or from a spilled value becomes one
+  load or store. Registers of classes that share storage
+  (`RegInfo::alias`: SH-4's quads and their pairs) block each other in
+  the scan, are not evicted across classes, and spill code of one class
+  keeps the other from allocating scratch registers sharing its own. A value whose only
   definition is a single-instruction constant load (on AArch64, RISC-V
   64 and 64-bit PowerPC also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
@@ -1676,7 +1680,12 @@ Working end to end on all targets:
     `+0.0` (the four interleaved copies in four accumulators), scalable
     units over whole vectors, then add the lanes to the sum once
     (`VRed` of floats: RVV `vfredusum.vs`, SVE `faddv`) and each partial
-    vector after it. Otherwise they stay scalar. Ordered sums of each
+    vector after it. Units whose float lanes only take inner products
+    (`VC_DOT`, `VDot(a, b)` the sum of the lanes' products in any order,
+    possibly approximate) vectorize sums of adds in loops without stores:
+    each vector's `VDot` (of a product term's operands, of other terms with
+    a splat of 1) goes onto a scalar accumulator, the products are no
+    vectors. Otherwise they stay scalar. Ordered sums of each
     vector onto the sum (RVV `vfredosum.vs`, SVE `fadda`) were measured
     and dropped: the `f16` matrix-vector product of `lib/nn16.rv` on the
     SpacemiT X100 1428 MFLOPS scalar, 1112 with `vfredosum` (its latency
@@ -4191,7 +4200,9 @@ without a test toolchain here, the JIT on an SH-4 host):
   absolute value of singles, which work in both modes. Across blocks a
   greatest fixpoint keeps the mode: a block is entered in single precision
   when all its predecessors end in it, which they do when they end in
-  branches to such blocks only (blocks of only a jump count as edges) and
+  branches to such blocks only (blocks of only a jump count as edges,
+  but for the one predecessor's conditional branch: a switch there leaves
+  a loop in single precision on its exit edge, not twice per iteration) and
   their last mode bound operation is a single precision one, or they have
   none and are entered so, or all those successors start with one (a
   switch before the branches takes the place of theirs). Single precision
@@ -4213,6 +4224,27 @@ without a test toolchain here, the JIT on an SH-4 host):
   SIGFPE. Only subnormal operands of contracted products or `fma` trigger
   it (`-ffp-contract=off` avoids the contracted ones); qemu computes them
   without the trap.
+- Inner products of single quads (`fipr fvm, fvn`, FPSCR.PR 0; SH-4 CPU
+  Core Architecture 6.5.1 and the FIPR page) are the vector unit: 16-byte
+  `f32` lanes with `VC_DOT` only, so the loop vectorizer takes sums of
+  products and of lanes (with a quad of ones) where floats may be
+  reassociated (`-fassociative-math`, from `-O3` on): four `fmov.s @r0+`
+  load a quad, `fipr` leaves the sum in its last single, `fadd` adds it to
+  the scalar accumulator. fipr is approximate (the manual's error bound:
+  the largest product times 2^-MIN(digits) plus the result's 2^-23, at
+  least 2^-149; FPSCR's inexact always set), so it differs from the
+  sequential sum in the last bits like any reassociation; qemu computes it
+  as the sequential IEEE sum, so tests compare exact values (small
+  integers), not bits. Allocatable quads are fv0, fv4 and fv12 (sharing
+  storage with dr0-dr6, dr12 and dr14: `RegInfo::alias`); fv8 holds the
+  FPU's scratch pairs and is the quads' scratch, they spill to 16-byte
+  slots. Not used yet: `fmov.d` pair moves with FPSCR.SZ 1 (a mode of its
+  own), `ftrv`; `fsrra`/`fsca` are SH-4A instructions. qemu 11.0.2 takes
+  `fipr` only with PR 1 (an illegal instruction with PR 0, the manual's
+  mode; 11.1.3 and 11.1.4 check PR 0), so `tests/run.sh` runs SH-4 under
+  `$QEMU_SH4`, default `objs/qemu-sh4/build/qemu-sh4` (qemu 11.1.4's
+  `sh4-linux-user`), else the system's; its fipr and ftrv helpers read the
+  bank from SR instead of FPSCR.FR, harmless while FR stays 0.
 - 64-bit sums carry in T (`FT_CARRY`): `clrt` and `addc`/`subc` for the
   low word, `addc`/`subc` for the high one (as GCC's `adddi3`); between
   them come only constants (`mov`), copies and reloads, which leave T
@@ -5194,7 +5226,8 @@ mode must compile without diagnostics (and link, in the `obj` mode), the
 error and warning tests and the DWARF checks run as usual.
 
 SH-4 runs on qemu's SH7750R (`QEMU_CPU=sh7750r`, not the SH-4A of the
-SH7785); its high image base is 0x60000000 (user space ends at
+SH7785) under `$QEMU_SH4` (default `objs/qemu-sh4/build/qemu-sh4`, a qemu
+from 11.1 on for `fipr`, else the system's qemu-sh4); its high image base is 0x60000000 (user space ends at
 0x7c000000), the obj mode needs a GNU ld and gcc for SuperH in `$SH4_LD`
 and `$SH4_CC` (ld.lld and clang have none).
 

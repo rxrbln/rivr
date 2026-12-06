@@ -67,6 +67,7 @@ static const char* names[] = {
     "fmul",
     "fdiv",
     "fmac",
+    "faddv",
     "fneg",
     "fabs",
     "fsqrt",
@@ -80,6 +81,12 @@ static const char* names[] = {
     "fcnvds",
     "fmov.sr",
     "fmov.rs",
+    "vld",
+    "vst",
+    "vsplat",
+    "vmv",
+    "vext",
+    "fipr",
     "trapa",
     "push",
     "pop",
@@ -163,6 +170,30 @@ SH4::SH4() {
   // r3 is the temporary of the prologue's sp adjustment, shrink-wrapped after defs
   ri.scratchFree[RC_INT] = 2;
   ri.scratchFree[RC_FP] = 3;
+  // the vector unit: quads of singles, whose only operation is the inner
+  // product fipr (SH-4 CPU Core Architecture, 6.5.1); FV4 and FV0 caller
+  // saved, FV12 callee saved, FV8 holds the FPU's spill scratch registers
+  features |= FT_VEC;
+  vec.bytes = 16;
+  vec.regs = 2;
+  vec.caps[IT_VF32 - IT_V8] = VC_DOT;
+  static const u32 quads[] = {FV0 + 1, FV0, FV0 + 3};
+  ri.scratch[RC_VEC][0] = ri.scratch[RC_VEC][1] = FV0 + 2;
+  for (u32 q : quads) {
+    ri.cls[q] = RC_VEC;
+    ri.allocatable.set(q);
+    ri.order[RC_VEC].push(q);
+    if (q == FV0 + 3)
+      ri.calleeSaved.set(q);
+    else
+      ri.callerSaved.set(q);
+  }
+  for (u32 k = 0; k < NFV; k++)
+    for (u32 j = 0; j < 2; j++)
+      for (u32 r : {D0 + 2 * k + j, FO0 + 2 * k + j}) {
+        ri.alias[FV0 + k].push(r);
+        ri.alias[r].push(FV0 + k);
+      }
 }
 
 // an odd single is half of its pair: written, the other half stays
@@ -172,12 +203,16 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
-  for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+  for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
     if (isFO(m.r[j])) {
       uses.push(pairOf(m.r[j]));
       if (j < m.nd)
         defs.push(pairOf(m.r[j]));
     }
+    // a quad is its two pairs
+    for (u32 k = 0; isFV(m.r[j]) && k < 2; k++)
+      (j < m.nd ? defs : uses).push(D0 + 2 * (m.r[j] - FV0) + k);
+  }
   auto regs = [](u32 mask, Vec<u32>& out) {
     for (u32 k = 0; k < AUX_GPRS; k++)
       if (mask >> k & 1)
@@ -222,10 +257,11 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 }
 
 // FP spill slots hold a pair in memory order: a single (in fr2k, the
-// high word) at offset 4
+// high word) at offset 4; quads their lanes in order
 MInst SH4::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(isFO(reg) ? FLDS : ri.cls[reg] == RC_FP ? FLDD
-                                                       : LDL,
+  MInst m = mI(isFV(reg) ? VLD : isFO(reg)          ? FLDS
+                             : ri.cls[reg] == RC_FP ? FLDD
+                                                    : LDL,
                reg, SP, isFO(reg) ? 4 : 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -233,8 +269,9 @@ MInst SH4::spillLoad(u32 reg, u32 slot) {
 }
 
 MInst SH4::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(isFO(reg) ? FSTS : ri.cls[reg] == RC_FP ? FSTD
-                                                       : STL,
+  MInst m = mS(isFV(reg) ? VST : isFO(reg)          ? FSTS
+                             : ri.cls[reg] == RC_FP ? FSTD
+                                                    : STL,
                SP, reg, isFO(reg) ? 4 : 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -244,7 +281,7 @@ MInst SH4::spillStore(u32 reg, u32 slot) {
 // a copy from r0 is no copy for the allocator: a spilled destination takes
 // a scratch register, a store of r0 itself could not take r0 for its offset
 bool SH4::isCopy(const MInst& m, u32& d, u32& s) {
-  if ((m.op != P_MV && m.op != P_FMV) || m.r[1] == R0)
+  if ((m.op != P_MV && m.op != P_FMV && m.op != VMV) || m.r[1] == R0)
     return false;
   d = m.r[0];
   s = m.r[1];
@@ -409,7 +446,9 @@ static int fpMode(const MInst& m) {
   case FCMPGT:
   case FCMPLE:
     return m.imm & 1 ? 2 : 1;
-  case FMAC: return 1;
+  case FMAC:
+  case FADDV:
+  case FIPR: return 1;
   case FNEG:
   case FABS: return m.imm & 1 ? 2 : 0;
   case FLOAT:
@@ -468,6 +507,20 @@ void SH4::fpscrModes(MFunc& f) {
   }
   if (!anySingle)
     return;
+  // a jump only of a conditional branch's edge, its one predecessor, is a
+  // block of its own: a switch there leaves the other edges in the mode
+  Vec<u32> preds, from;
+  preds.resize(nb);
+  preds.fill(0);
+  from.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs) {
+      preds[s]++;
+      from[s] = b;
+    }
+  for (u32 b = 0; b < nb; b++)
+    if (jo[b] && preds[b] == 1 && f.blocks[from[b]].succs.n > 1)
+      jo[b] = 0;
   // jumps only (fallthrough() threads them) are edges to their final target
   for (u32 b = 0; b < nb; b++) {
     u32 x = b;
@@ -678,6 +731,8 @@ struct ShEmitter : Emitter {
       l.kind = L_BLOCK;
       l.sym = m.sym;
       return true;
+    case VLD:
+    case VST: l.val = (i32)m.imm; return !(m.aux & AUX_UPD) && !m.index && !fits8(m.imm);
     case P_FLI:
       l.kind = m.aux ? L_WORD : L_DWORD;
       l.val = m.aux ? (i64)(u32)m.imm : m.imm;
@@ -766,6 +821,30 @@ struct ShEmitter : Emitter {
         h((kind ? right[k] : left[k]) | d << 8);
         s -= by[k];
       }
+  }
+
+  // quads: four fmov.s @rn+ (stores @-rn from the last lane), else through
+  // r0 holding the address
+  void vmem(const MInst& m) {
+    bool ld = m.op == VLD;
+    u32 base = ld ? m.r[1] : m.r[0], fr = frOf(ld ? m.r[0] : m.r[1]);
+    if (m.aux & AUX_UPD) {
+      fr = frOf(ld ? m.r[0] : m.r[2]);
+    } else {
+      if (m.index)
+        mov(R0, m.r[m.index]);
+      else if (m.imm)
+        konst(R0, m.imm);
+      if (m.index || m.imm)
+        h(0x300C | base << 4);
+      else
+        mov(R0, base);
+      if (!ld)
+        h(0x7010);  // add #16, r0
+      base = R0;
+    }
+    for (u32 j = 0; j < 4; j++)
+      h(ld ? 0xF009 | (fr + j) << 8 | base << 4 : 0xF00B | base << 8 | (fr + 3 - j) << 4);
   }
 
   // loads and stores: @Rn, mov.l @(disp,Rn), else @(r0,Rn) with the index
@@ -1123,6 +1202,27 @@ struct ShEmitter : Emitter {
         fatal("internal: fmac operands in '%s'", S(f.name));
       h(0xF00E | frOf(d) << 8 | frOf(m.r[3]) << 4);
       break;
+    case FADDV:
+      if (d != a)
+        fatal("internal: two-address float operation in '%s'", S(f.name));
+      h(0xF000 | frOf(d) << 8 | (frOf(b) + 3) << 4);
+      break;
+    case FIPR:
+      if (d != a)
+        fatal("internal: fipr operands in '%s'", S(f.name));
+      h(0xF0ED | (d - FV0) << 10 | (b - FV0) << 8);
+      break;
+    case VEXT: fmov(frOf(d), frOf(a) + 3); break;
+    case VSPLAT:
+      for (u32 j = 0; j < 4; j++)
+        fmov(frOf(d) + j, frOf(a));
+      break;
+    case VMV:
+      for (u32 j = 0; j < 4; j++)
+        fmov(frOf(d) + j, frOf(a) + j);
+      break;
+    case VLD:
+    case VST: vmem(m); break;
     case FNEG:
     case FABS:
     case FSQRT: {
@@ -1582,6 +1682,8 @@ const char* SH4::regName(u32 r, char* buf) {
     snprintf(buf, REG_NAME_SIZE, "dr%u", 2 * (r - D0));
   else if (isFO(r))
     snprintf(buf, REG_NAME_SIZE, "fr%u", frOf(r));
+  else if (isFV(r))
+    snprintf(buf, REG_NAME_SIZE, "fv%u", frOf(r));
   else if (r == SP)
     snprintf(buf, REG_NAME_SIZE, "r15");
   else if (r < 16)

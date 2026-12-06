@@ -1,0 +1,56 @@
+// exit: 0
+// SH-4 inner products (fipr) of single quads for reassociated float sums
+// (-fassociative-math): sums of products and of lanes (by a quad of ones),
+// two products in one sum, tails of every length; fipr is approximate (SH-4 CPU Core
+// Architecture, 6.5.1), so the values are small integers, exact in any case
+// flags: -fassociative-math
+// ir-target: sh4
+// ir-flags: -fassociative-math
+// ir: :f32 = vdot
+// asm: fipr
+
+pub fn f32 sum(*f32 a, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+pub fn f32 dot(*f32 a, *f32 b, isize n) {
+    f32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] * b[i];
+    s
+}
+
+pub fn f32 both(*f32 a, *f32 b, isize n) {
+    f32 s = 1;
+    for (isize i = 0; i < n; i += 1) {
+        s += a[i] * b[i];
+        s += b[i] * b[i];
+    }
+    s
+}
+
+fn isize main() {
+    const isize N = 41;
+    [N]f32 a;
+    [N]f32 b;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i % 9) as f32 - 4.0;
+        b[i] = (i % 5) as f32 * 0.5;
+    }
+    isize bad = 0;
+    for (isize n = 0; n <= N; n += 1) {
+        isize s = 0, d = 0, e = 0;
+        for (isize i = 0; i < n; i += 1) {
+            s += i % 9 - 4;
+            d += (i % 9 - 4) * (i % 5);
+            e += 2 * (i % 9 - 4) * (i % 5) + (i % 5) * (i % 5);
+        }
+        bad += (sum(&a[0], n) != s as f32) as isize;
+        bad += (dot(&a[0], &b[0], n) != d as f32 * 0.5) as isize;
+        bad += (both(&a[0], &b[0], n) != e as f32 * 0.25 + 1.0) as isize;
+    }
+    bad
+}

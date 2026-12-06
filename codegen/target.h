@@ -224,6 +224,7 @@ struct RegInfo {
   u8 scratchFree[RC_COUNT] = {};  // bit k: scratch[c][k] allocated in a class that needs no spill code
   RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
   u8 cls[NPHYS] = {};             // class of each physical register
+  Vec<u32> alias[NPHYS];          // registers of other classes sharing storage (SH-4 quads and their pairs)
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
 };
 
@@ -485,6 +486,8 @@ struct Target : TargetCost {
   // a register copy d = s cheaper than a reload, for a slot s still holds
   virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
   virtual u32 spillSize(u8 cls) { return 8; }
+  // vector registers of a fixed size spill (SH-4 quads), scalable ones not yet
+  virtual bool vecSpills() { return false; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   // m loads a constant into r[0] alone, so it may run again at each use
   virtual bool remat(const MInst& m) { return false; }
