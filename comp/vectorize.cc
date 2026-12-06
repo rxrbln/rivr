@@ -128,6 +128,9 @@ struct Vectorizer {
   // sums in lanes narrower than their result: the vector steps each
   // accumulator takes before its lanes are added to the word (0: no flushes)
   u32 flushAt = 0;
+  // a VLen of all the lanes: AVL >= 2 * VLMAX gives VLMAX (RVV 1.0 6.3,
+  // VLMAX <= 65536), SVE's at most 256 lanes
+  static const i64 WHOLE = 1 << 17;
   u32 nchecks = 0, nsplats = 0;  // runtime overlap checks, invariants' splats
   u32 pb = 0;                    // the header's predecessor index of the latch
   Block* G = nullptr;            // the guard: checks and splats
@@ -818,7 +821,8 @@ struct Vectorizer {
   // extension's bits or the low bits their users read (the scalar result is
   // modulo those), logic operations values that fit, and an and its initial
   // value too (lanes without updates keep the identity, ones of the lane's
-  // width only); units with partial vectors reduce per vector (VC_RED)
+  // width only); units with partial vectors reduce per vector (VC_RED), or
+  // narrow sums of whole vectors in lanes (sums only)
   bool redsFit() {
     flushAt = 0;
     for (u32 q = 0; q < reds.n; q++) {
@@ -843,6 +847,9 @@ struct Vectorizer {
       if (r.op->op == Op::And && (!low || low > bits) && !fits(range(r.phi->args[1 - pb]), bits, false))
         return false;
     }
+    for (u32 q = 0; flushAt && !U.bytes && q < reds.n; q++)
+      if (reds[q].op->op != Op::Add)
+        return false;
     for (Inst* x : seq)
       if (role[x->id] == 5 && x->op != Op::Phi && x->op != Op::Select && !isExt(x) && x->op != Op::Add && x->op != Op::Sub &&
           8 * S < M.wordBits && !fits(range(redX(x)), 8 * S, false))
@@ -850,11 +857,11 @@ struct Vectorizer {
     return true;
   }
 
-  // a sum of nonnegative bounded terms in lanes of bits (fixed width units,
-  // LLVM's narrowest-type VF with the accumulator split off): exact for the
-  // vector steps until a lane could wrap, at least the four copies' step
+  // a sum of nonnegative bounded terms in lanes of bits (LLVM's
+  // narrowest-type VF with the accumulator split off): exact for the vector
+  // steps until a lane could wrap, at least the four copies' step
   u32 narrowSteps(u32 id, u32 bits) {
-    if (!U.bytes || reds[id].op->op != Op::Add)
+    if (reds[id].op->op != Op::Add)
       return 0;
     u64 per = 0;
     for (Inst* x : seq) {
@@ -1188,6 +1195,10 @@ struct Vectorizer {
       sc++;
       vc += role[x->id] == 2 || role[x->id] == 3 ? 1 : vcost(x);
     }
+    // scalable: the VLen of each step, a reduction per vector of reductions
+    // not in lanes (VRed, the move to a word, the add)
+    if (!U.bytes)
+      vc += 1 + (flushAt ? 0 : 3 * (u64)reds.n);
     // the largest trip count a range bounds: the checks before the loop count
     Range a = range(i0), b = range(n);
     i64 t;
@@ -1904,13 +1915,14 @@ struct Vectorizer {
       return;
     // the accumulator: lanes, or a word and the vector's reduction
     // a compare's 0 or 1 is its negated mask: subtracted instead
-    if (U.bytes) {
+    if (isVecTy(r.acc->ty)) {
       bool neg = op == Op::Add && v->op == Op::Neg && v->bb == b;
       r.acc = make(b, neg ? Op::Sub : op, lane, r.acc, neg ? v->args[0] : v);
       return;
     }
     Inst* s = make(b, Op::VRed, IT_W, v, curVl);
     s->imm = (i64)(op == Op::Sub ? Op::Add : op);
+    s->aux = flushAt ? 1 : 0;
     // VRed is modulo the lanes' width: logic operations clear the bits above
     if (op != Op::Add && op != Op::Sub && 8 * S < M.wordBits)
       s = make(b, Op::And, IT_W, s, k(b, (i64)((1ull << (8 * S)) - 1)));
@@ -1968,6 +1980,19 @@ struct Vectorizer {
     s->v = make(b, Op::VRealign, lane, s->prev, hi, s->ctl);
     s->prev = hi;
     return s->v;
+  }
+  // a scalable accumulator's vl lanes summed exactly into a word
+  Inst* sum(Block* b, Inst* acc, Inst* vl) {
+    Inst* s = make(b, Op::VRed, IT_W, acc, vl);
+    s->imm = (i64)Op::Add;
+    s->aux = 1;
+    return s;
+  }
+  // whole vectors of a scalable unit: a VLen of more than twice its lanes
+  Inst* vlen(Block* b) {
+    Inst* v = make(b, Op::VLen, IT_W, k(b, WHOLE));
+    v->imm = S;
+    return v;
   }
   // a fixed width accumulator's lanes combined: stored to a stack slot and
   // loaded back one by one (once, after the loop)
@@ -2198,12 +2223,22 @@ struct Vectorizer {
       return make(b, cmp->op, IT_W, i, use(n, b));
     return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, make(b, Op::Add, IT_W, i, k(b, count)), use(n, b));
   }
+  // the same for a count in a word
+  Inst* fitsV(Block* b, Inst* i, Inst* count) {
+    Inst* e = make(b, Op::Add, IT_W, i, count);
+    if (tail)
+      e = make(b, Op::Add, IT_W, e, k(b, tail));
+    return make(b, cmp->op == Op::LtS ? Op::LeS : Op::LeU, IT_W, e, use(n, b));
+  }
 
   // a rotated loop of copies full vectors per step, or of one partial vector
   // per step (copies 0): cur tests the first step; afterwards cur is the
-  // exit and i the index there
+  // exit and i the index there. Scalable units: one whole vector (copies 1)
+  // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
   void loop(Block*& cur, Inst*& i, u32 copies) {
     u32 lanes = U.bytes / S;
+    bool whole = copies && !U.bytes;
+    Inst* lv = whole ? vlen(cur) : nullptr;
     // with exact lengths the step is a whole vector: the index does not
     // wait for the length of the previous step (with a tail the scalar loop
     // continues from the last index)
@@ -2214,7 +2249,7 @@ struct Vectorizer {
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
     Block *b = block(), *exit = block(), *pre = streams.n ? block() : b;
-    condbr(cur, fits(cur, i, copies * lanes), pre, exit);
+    condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, copies * lanes), pre, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
     for (Stream& s : streams) {
       s.prev = s.phi = make(b, Op::Phi, lane);
@@ -2234,7 +2269,7 @@ struct Vectorizer {
     for (Red& r : reds) {
       for (u32 j = 0; j < c; j++) {
         in.push(j ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : r.acc);
-        ph.push(make(b, Op::Phi, U.bytes ? lane : (u8)IT_W));
+        ph.push(make(b, Op::Phi, isVecTy(r.acc->ty) ? lane : (u8)IT_W));
         acc.push(ph.back());
       }
     }
@@ -2260,7 +2295,7 @@ struct Vectorizer {
         wph.push(make(b, Op::Phi, IT_W));
     }
     if (copies) {
-      vl = k(b, lanes);
+      vl = whole ? vlen(b) : k(b, lanes);
       for (u32 j = 0; j < copies; j++) {
         for (u32 q = 0; q < inds.n; q++) {
           Inst* v = !j ? dph[q] : j < c ? make(b, Op::Add, lane, dph[q], mul[q * (c + 1) + j])
@@ -2288,8 +2323,9 @@ struct Vectorizer {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, vi, copies ? k(b, copies * lanes) : adv ? adv
-                                                                               : vl);
+    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? vl : copies ? k(b, copies * lanes)
+                                                    : adv      ? adv
+                                                               : vl);
     // flushes: each accumulator's lanes added to its word, then the identity
     Block* latch = b;
     Vec<Inst*> wend;
@@ -2302,7 +2338,7 @@ struct Vectorizer {
       for (u32 q = 0; q < reds.n; q++) {
         Inst* w = wph[q];
         for (u32 j = 0; j < c; j++)
-          w = make(F, Op::Add, IT_W, w, this->lanes(F, acc[q * c + j], Op::Add));
+          w = make(F, Op::Add, IT_W, w, whole ? sum(F, acc[q * c + j], vl) : this->lanes(F, acc[q * c + j], Op::Add));
         wf.push(w);
       }
       br(F, J);
@@ -2317,7 +2353,7 @@ struct Vectorizer {
       addArg(cnt, make(J, Op::Phi, IT_W, c1, k(G, steps)));
       latch = J;
     }
-    condbr(latch, fits(latch, vi1, copies * lanes), b, exit);
+    condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, copies * lanes), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams) {
@@ -2350,9 +2386,10 @@ struct Vectorizer {
     for (u32 q = 0; fl && q < reds.n; q++) {
       Inst* w = wx[q];
       for (u32 j = 0; j < c; j++)
-        w = make(exit, Op::Add, IT_W, w, this->lanes(exit, xs[q * c + j], Op::Add));
+        w = make(exit, Op::Add, IT_W, w, whole ? sum(exit, xs[q * c + j], lv) : this->lanes(exit, xs[q * c + j], Op::Add));
       reds[q].wide = w;
-      reds[q].acc = splatK(zeroSplat, 0);
+      // the partial vectors after it reduce per vector onto the word
+      reds[q].acc = whole ? w : splatK(zeroSplat, 0);
     }
     for (u32 q = 0; !fl && q < reds.n; q++) {
       Op comb = reds[q].op->op == Op::Sub ? Op::Add : reds[q].op->op;
@@ -2370,10 +2407,10 @@ struct Vectorizer {
   Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
     Inst* i = pl ? iv : use(i0, G);
     openStreams(i);
-    // accumulators: lanes from the identity (fixed width), or the initial
-    // word (scalable units, which reduce each vector)
+    // accumulators: lanes from the identity (fixed width, narrow sums), or
+    // the initial word (scalable units, which reduce each vector)
     for (Red& r : reds) {
-      r.acc = U.bytes ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
+      r.acc = U.bytes || flushAt ? make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0)) : use(r.phi->args[1 - pb], G);
       r.wide = pl ? r.phi : use(r.phi->args[1 - pb], cur);
     }
     if (inds.n)
@@ -2381,6 +2418,8 @@ struct Vectorizer {
     // scalable: partial vectors per step; fixed width: four vectors per step,
     // then one, then a partial vector (AVX-512 masks) or the scalar loop
     if (!U.bytes) {
+      if (flushAt)
+        loop(cur, i, 1);
       loop(cur, i, 0);
     } else {
       loop(cur, i, 4);
@@ -2623,7 +2662,8 @@ struct Vectorizer {
 // the page of that element cannot fault where the scalar loop does not.
 // Lanes past the exit only read memory of a page already read. Partial
 // units with first-faulting loads (SVE ldff1, RVV vle*ff) need that only
-// for the first lane; the vector covers the lanes all loads read.
+// for the first lane; the vector covers the lanes all loads read. Their
+// vector attempts cost more (words from lanes): scalar steps first (rent).
 struct EarlyExit {
   IRModule& M;
   IRFunc* f;
@@ -2957,8 +2997,30 @@ struct EarlyExit {
     c->imm = canonW(v, M.wordBits);
     return c;
   }
+  // ski rental (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
+  // caching", 1988): scalar steps until they cost what a vector attempt
+  // does, its words from lanes at the unit's xfer
+  u32 rent() {
+    u32 a = 0, s = 0;
+    auto count = [&](Block* b) {
+      u32 c = 0;
+      for (Inst* x : b->insts) {
+        bool w = x->op == Op::VAll || x->op == Op::VFirst || x->op == Op::VLoaded;
+        c += x->dead || constLike(x) || x->op == Op::Phi || x->op == Op::DbgValue ? 0 : w ? 1 + U.xfer
+                                                                                          : 1;
+      }
+      return c;
+    };
+    for (Block* b : made)
+      a += count(b);
+    for (Block* b : chain)
+      s += count(b);
+    return s ? (a + s - 1) / s : 1;
+  }
+  Vec<Block*> made;  // the vector loops' blocks
   Block* blockAfter(Block* after) {
     Block* b = M.A.make<Block>();
+    made.push(b);
     b->sealed = b->reachable = true;
     u32 at = 0;
     while (f->blocks[at] != after)
@@ -3030,10 +3092,33 @@ struct EarlyExit {
           break;
       }
     Block* E = blockAfter(L);
-    // the latch goes to the vector loop
+    made.clear();
+    // the latch goes to the vector loop; on first-faulting units once the
+    // next index reaches lim: kc scalar steps after the preheader (rent),
+    // none after a vector's exit or failed check (lim its index)
     removeEdge(L, H);
-    L->term()->tgt[0] = E;
-    edge(L, E);
+    Inst *lim = nullptr, *kc = nullptr;
+    Block* to = E;
+    if (ff) {
+      to = blockAfter(L);
+      made.pop();
+      kc = k(P, 1);
+      lim = M.A.make<Inst>();
+      lim->op = Op::Phi;
+      lim->ty = IT_W;
+      lim->id = f->nextId++;
+      lim->bb = H;
+      lim->loc = H->term()->loc;
+      H->insts.insert(0, lim);
+      addArg(lim, make(P, Op::Add, IT_W, iv->args[0], kc));
+    }
+    L->term()->tgt[0] = to;
+    edge(L, to);
+    if (ff) {
+      condbr(to, make(to, Op::LtS, IT_W, inc, lim), H, E);
+      addArg(iv, inc);
+      addArg(lim, lim);
+    }
     Inst* ei = make(E, Op::Phi, IT_W);
     addArg(ei, inc);
     auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
@@ -3046,6 +3131,8 @@ struct EarlyExit {
         Block* next = blockAfter(cur);
         condbr(cur, ok, next, H);
         addArg(iv, vi);
+        if (lim)
+          addArg(lim, vi);
         cur = next;
       };
       for (Block* b : chain) {
@@ -3095,9 +3182,13 @@ struct EarlyExit {
       j->tgt[0] = H;
       edge(VX, H);
       addArg(iv, at);
+      if (lim)
+        addArg(lim, at);
     };
     if (al < 0) {
       loop(E, ei, false, E, ei);
+      if (kc)
+        kc->imm = rent();
       return;
     }
     Block *VA = blockAfter(E), *VU = blockAfter(VA);

@@ -1090,6 +1090,18 @@ Working end to end on all targets:
   loads read (`VLoaded`): only the first lane must be safe, so only loads
   behind an earlier condition check its page (the first block's loads are
   what the scalar loop reads next), and the vector length is the unit's.
+  Their vector attempts cost more than the instructions say (the words
+  from lanes, `VLoaded`, `VAll` and `VFirst`, wait for the vector unit:
+  `VecUnit::xfer`), so the scalar loop runs first, as in the ski rental
+  problem (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
+  caching", 1988): `kc` scalar steps from the preheader, as many as cost
+  what one attempt does (the vector blocks' instructions, each word from
+  lanes at `xfer`, over the chain's), a `lim` phi in the header compared
+  at the latch; after a vector's exit or a failed check the vector is
+  tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
+  measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
+  bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
+  every step before), ASCII text unchanged at 3516.
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
@@ -1271,8 +1283,18 @@ Working end to end on all targets:
     per vector, each widened). Wider operations of the other values still
     split through the four copies of a step and widening loads and
     truncating stores (no register widen or narrow ops yet). Scalable
-    units keep word lanes: their per-vector `VRed` is modulo the lane
-    width (`tests/opt/vnarrow.rv`).
+    units (sums only) run such a loop of whole vectors first, `VLen` of
+    2^17 lanes (RVV 1.0 6.3: an AVL of at least twice VLMAX gives VLMAX;
+    SVE `ptrue`), so every lane of the accumulators stays defined, then the
+    partial vectors; the flushes and the partial vectors reduce exactly
+    (`VRed` aux 1: the lanes zero-extended into the word): SVE `uaddv`
+    as before, RVV `vwredsumu.vs` (14.2: a 2 * SEW sum, exact for the at
+    most 2^15 16-bit lanes of VLEN 65536), bytes first as 16-bit lanes of
+    their pairs' sums after a tail-undisturbed copy zeroed the lanes past
+    `vl`, `vl` and `vtype` restored after (`csrr vl`, `vsetvli x0`).
+    Before, RVV took 64-bit lanes and a `vredsum`, `vmv.x.s` and add per
+    vector: the UTF-8 character count on the SpacemiT X100 ran at 400
+    MB/s against 1030 scalar, now 3668 (`tests/opt/vnarrow.rv`).
   - Cost model (as LLVM LoopVectorize's: `VectorCost(VF) / VF` against
     the scalar cost, runtime checks against small trip counts): every
     operation costs one, an access narrower than the lanes one more per
@@ -1286,7 +1308,9 @@ Working end to end on all targets:
     (`n % 4`, at most three iterations) stay scalar; on i386 a vector loop
     anywhere in a function also moves its scalar floats to the x87, which
     made `daxpy_ur`'s unrolled main loop x87 code (Atom model on this
-    host: 100-u 2479 to 7533 MFLOPS, scalar 7650).
+    host: 100-u 2479 to 7533 MFLOPS, scalar 7650). Scalable units also
+    count the `VLen` of each step and, for reductions not kept in lanes,
+    three per vector (`VRed`, the move to a word, the add).
   - The counter as a lane value (`c[i] = i * 3 + a[i]`, Adler-32's
     `w += (m - k) * p[i + k]`): lane j of the vector of elements
     `i..` holds `i + j`, modulo the lane width like every lane value.
@@ -1451,7 +1475,10 @@ Working end to end on all targets:
     Search loops: lane masks are `vmseq` into `v0`, then `vmv.v.i` and
     `vmerge.vim`; `VAll` counts the zero lanes (`vmseq.vi`, or `vmsne.vi`
     for a negated mask, and `vcpop.m`) into `beqz`, `VFirst` is `vmsbf.m`
-    and `vcpop.m`; `vle*ff.v` trims `vl`, `csrr vl` reads it.
+    and `vcpop.m`; `vle*ff.v` trims `vl`, `csrr vl` reads it. A `VLen`
+    of a constant of at least 2^17 is `vsetvli rd, zero` (VLMAX). Exact
+    sums (`VRed` aux 1) of narrower lanes: `vwredsumu.vs` onto a zeroed
+    register (`vmv.v.i` under VLMAX), `vmv.x.s` under SEW 2 * the lanes'.
     The tests run at VLEN 128, 256 and 1024.
   - AArch64 NEON, the baseline: 128-bit `ldr`/`str q`, no 64-bit
     multiplication, rotates as `shl` and `sri`; lane masks by `cmeq`,
