@@ -758,11 +758,17 @@ struct Ins {
   static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
   void r(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      rd[nr++] = (u16)res1(x);
+      rd[slot(nr, countof(rd))] = (u16)res1(x);
   }
   void w(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
-      wr[nw++] = (u16)res1(x);
+      wr[slot(nw, countof(wr))] = (u16)res1(x);
+  }
+  // the next entry of a resource list, fatal past INS_RES
+  static u32 slot(u8& n, u32 cap) {
+    if (n == cap)
+      fatal("ia64: more than %u resources in one instruction", cap);
+    return n++;
   }
 };
 // a physical register as a resource
