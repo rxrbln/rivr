@@ -4190,6 +4190,12 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   result the kernel emulated there (special operands, underflow) is lost.
   GCC's code is affected the same way; rivr leaves f2 unallocated until
   the model loads f2/f3.
+- Subnormal products are rounded twice under emulation, so `tests/fdiv.rv`
+  fails its two product hashes on i860 (its quotients, from `__rv_fdiv`,
+  are right): MAME's `fp_calc` never sets the MA/AA bits ("rounded by
+  adding one", Programmer's Reference 240329-002, 3.8 and 7.4.2), and the
+  kernel's `denormalize()` (fpemu.c) rounds the trap's 53-bit result again
+  without them. A handler using MA/AA and MI/AI rounds once.
 
 AVR backend (`codegen/avr/`, the ATmega2560, a freestanding proof of
 concept: executables under qemu-system-avr; no floats, objects, JIT or
