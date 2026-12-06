@@ -1,0 +1,33 @@
+// exit: 41
+// a branch decided by the values known on an edge: after st == 3 the
+// chain st <= 1 || st == 3 is threaded to its target, and where st != 3
+// the second test of st == 3 goes (as gcc's jump threading, Richards)
+// ir-count: 1 eq
+struct Task {
+    i32 state;
+    i32 runs;
+    i32 skips;
+}
+
+fn step(*Task t) {
+    i32 st = t.state;
+    if (st == 3)
+        t.state = 1;
+    if (st == 3 || st == 0 || st == 1)
+        t.runs += 1;
+    else if (st >= 2 && st <= 7)
+        t.skips += 1;
+    else
+        t.state = 0;
+}
+
+fn isize main() {
+    Task t = { .state = 3 };
+    step(&t);
+    step(&t);
+    t.state = 5;
+    step(&t);
+    t.state = 9;
+    step(&t);
+    (t.runs * 10 + t.skips * 20 + t.state + 1) as isize
+}

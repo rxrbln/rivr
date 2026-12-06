@@ -847,6 +847,16 @@ Working end to end on all targets:
   compares with constants) gets a copy for that predecessor, which folds to
   a jump; an SSA repair (Braun et al.) adds the phis where the copy's
   values meet the original's. Loop headers are left to the vectorizer.
+  After the loop passes and DFA jump threading the same copies also take
+  branches that the value ranges known on the incoming edge decide (as
+  LLVM's JumpThreading with LazyValueInfo): the conditions of the branches
+  that lead to the edge (the predecessor's, then those of each dominator
+  entered over a single conditional edge) give equalities, exclusions and
+  signed and unsigned ranges of a value, which decide its compares with
+  constants; one edge after the other this threads whole chains of
+  conditions (Richards' `st == 3` goes straight to the dispatch instead of
+  testing `st <= 1 || st == 3` again), within a budget of copied
+  operations of an eighth of the function's.
 - Switches: a `Switch` terminator in the IR, its targets the block's
   successors, so a switch on a constant folds to a jump (also inside
   unrolling by evaluation). The generic expansion turns each into a
