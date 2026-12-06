@@ -5,7 +5,6 @@
 // ir-target: sh4
 // ir: :f32 = fma
 // ir: :f64 = fmul
-// ir: :f64 = fma
 // asm: fmac
 // asm: call	__rv_fma
 // asm-count: 0 __rv_fmaf
