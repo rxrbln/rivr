@@ -141,6 +141,7 @@ static const char* names[] = {
     "pmovmskb",
     "pandn",
     "bsf",
+    "bsr",
     "vpbroadcast.g",
     "cmov",
     "bzhi",
@@ -288,7 +289,7 @@ X86::X86(bool i386) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -470,6 +471,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case TEST:
   case TESTI:
   case BSF:
+  case BSR:
   case BZHI:
   case BT:
   case BTI:
@@ -812,8 +814,6 @@ bool X86::enableExt(std::string_view name) {
                                  : name == "all" && !m32 ? EXT_SCALAR
                                                          : 0;
   ext |= sc;
-  if (ext & EXT_LZCNT)
-    features |= FT_CLZ;
   if (sc && name != "all")
     return true;
   prefetch |= name == "all" || name == "prefetch";
@@ -1958,6 +1958,7 @@ struct X64Emitter : Emitter {
     }
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
     case BSF: rr(0, true, {0x0F, 0xBC}, r0, r1); break;
+    case BSR: rr(0, !m.aux, {0x0F, 0xBD}, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;
       vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B

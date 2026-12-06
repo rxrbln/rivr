@@ -19,7 +19,7 @@ void X86::init32() {
   raOnStack = true;
   elfMachine = 3;  // EM_386
   shAdd = 0xe;     // lea
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
+  features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY | FT_CLZ;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;

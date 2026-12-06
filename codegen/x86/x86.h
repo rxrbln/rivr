@@ -201,6 +201,7 @@ enum Op : u16 {
   PMOVMSKB,      // general d from the byte sign bits of s
   PANDN,         // d, d, s: ~d & s
   BSF,           // d, s: index of the lowest set bit of 64 (s nonzero)
+  BSR,           // d, s: index of the highest set bit (s nonzero), aux = 1 for 32 bits
   VPBROADCASTG,  // AVX-512: d from general s
   CMOVCC,        // d, d, s; imm = condition
   BZHI,          // d, s, n: s with the bits from n up cleared
