@@ -1188,6 +1188,8 @@ void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // without calls the leaf registers first: the ins (the caller's outs
   // when no window is saved) and globals, then those that need a window
   if (!mf.hasCalls) {
+    for (u32 r = O0; r < I0; r++)
+      mf.window.set(r);
     for (u32 r = 0; r < 6; r++)
       mf.order[RC_INT].push(I0 + r);
     mf.order[RC_INT].push(G2);

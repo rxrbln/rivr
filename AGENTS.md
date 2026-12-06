@@ -87,7 +87,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   their machine ops into the shared classes; one generic list scheduler
   orders code for the models. Only a few models, no more for now: x86
   `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
-  `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9).
+  `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc3`.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
