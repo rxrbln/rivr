@@ -135,6 +135,12 @@ struct Sel : ISel {
     case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), t)); break;
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), t)); break;
     case ::Op::FAbs: put(mI(FABS, v(i), reg(a), t)); break;
+    // frintz, frintm, frintp, frinta, frintn (Arm ARM C7.2)
+    case ::Op::FRound: {
+      static const u8 op[5] = {11, 10, 9, 12, 8};
+      put(mI(FRINT, v(i), reg(a), t | op[i->imm] << 4));
+      break;
+    }
     // fcmp and fcsel: MI and GT are false for unordered operands, as a < b and a > b
     case ::Op::FMin:
     case ::Op::FMax: {
@@ -1124,6 +1130,7 @@ struct Sel : ISel {
     case ::Op::FDiv:
     case ::Op::FNeg:
     case ::Op::FSqrt:
+    case ::Op::FRound:
     case ::Op::FAbs:
     case ::Op::FMin:
     case ::Op::FMax:

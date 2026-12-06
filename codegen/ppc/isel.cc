@@ -571,6 +571,12 @@ struct Sel : ISel {
     case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), 0)); break;
     case ::Op::FAbs: put(mI(FABS, v(i), reg(a), 0)); break;
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
+    // friz, frim, frip, frin (halves away from zero); no mode to even
+    case ::Op::FRound: {
+      static const u8 k[4] = {1, 3, 2, 0};
+      put(mI(FRI, v(i), reg(a), k[i->imm]));
+      break;
+    }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
@@ -1372,6 +1378,7 @@ struct Sel : ISel {
     case ::Op::FDiv:
     case ::Op::FNeg:
     case ::Op::FSqrt:
+    case ::Op::FRound:
     case ::Op::FAbs:
     case ::Op::FMA:
     case ::Op::FEq:

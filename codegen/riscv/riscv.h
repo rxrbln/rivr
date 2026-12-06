@@ -103,6 +103,7 @@ enum Op : u16 {
   FMV_FX,
   FMV_XF,  // bit moves between register files
   FLI,     // Zfa: d = table entry; imm = fmt | index << 8
+  FROUND,  // Zfa: d, a rounded to an integral value; imm = fmt | static rounding mode << 4
   ADDW,
   SUBW,
   MULW,

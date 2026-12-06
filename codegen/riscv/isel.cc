@@ -252,6 +252,12 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), fmt)); break;
+    // Zfa fround (no inexact) with the static mode: RTZ, RDN, RUP, RMM, RNE
+    case ::Op::FRound: {
+      static const u8 rm[5] = {1, 2, 3, 4, 0};
+      put(mI(FROUND, v(i), reg(a), fmt | rm[i->imm] << 4));
+      break;
+    }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       MInst m = mR(FMADD, v(i), ra, rb);
@@ -949,6 +955,7 @@ struct Sel : ISel {
     case ::Op::FDiv:
     case ::Op::FNeg:
     case ::Op::FSqrt:
+    case ::Op::FRound:
     case ::Op::FAbs:
     case ::Op::FMA:
     case ::Op::FEq:

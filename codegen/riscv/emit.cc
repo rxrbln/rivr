@@ -80,6 +80,7 @@ const OpInfo info[] = {
     {"fmv.f.x", F_FP, 0x53, 0, 0x1E},
     {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
     {"fli", F_FP, 0x53, 0, 0x1E},
+    {"fround", F_FP, 0x53, 0, 0x08},
     {"addw", F_R, 0x3b, 0, 0},
     {"subw", F_R, 0x3b, 0, 0x20},
     {"mulw", F_R, 0x3b, 0, 1},
@@ -309,8 +310,10 @@ bool RISCV::enableExt(std::string_view name) {
     features |= FT_PREFETCH;
   }
   // FP constants from a table, rounding to integers (RVA23U64)
-  if (all || name == "zfa")
+  if (all || name == "zfa") {
     ext |= EXT_ZFA;
+    features |= FT_FROUND;
+  }
   // misaligned loads and stores to main memory (RVA22U64), maybe slow
   if (all || name == "zicclsm")
     features |= FT_MISALIGNED;
@@ -888,11 +891,12 @@ struct RvEmitter : Emitter {
       case FMV_FX:
       case FMV_XF: break;
       case FLI: rs2 = 1; break;
+      case FROUND: rs2 = 4; break;
       default: rs2 = m.r[2];
       }
       // fli: the table index in the rs1 field
-      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1];
-      b32(0x53 | (m.r[0] & 31) << 7 | (u32)in.f3 << 12 | (rs1 & 31) << 15 | (rs2 & 31) << 20 |
+      u32 rs1 = m.op == FLI ? (u32)(m.imm >> 8) : m.r[1], rm = m.op == FROUND ? (u32)(m.imm >> 4) & 7 : in.f3;
+      b32(0x53 | (m.r[0] & 31) << 7 | rm << 12 | (rs1 & 31) << 15 | (rs2 & 31) << 20 |
           ((u32)in.f7 << 2 | fmt) << 25);
       break;
     }

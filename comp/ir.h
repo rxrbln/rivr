@@ -79,6 +79,9 @@ enum class Op : u8 {
   FMin,
   FMax,
   FMA,
+  // args[0] rounded to an integral value of its float type by the FRoundMode
+  // imm (IEEE 754 roundToIntegral: NaN, infinities and signed zeros kept)
+  FRound,
   // the bits of args[0] as ty: a float as the integer of its width (zero
   // extended in a word), or an integer's low bits as the float ty
   Bitcast,
@@ -394,11 +397,19 @@ enum Feature : u32 {
   FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
   FT_CLZ = 1u << 17,        // leading zero counts (Clz)
   FT_DIV32 = 1u << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
-  FT_ALL = (1u << 19) - 1,
+  FT_FROUND = 1u << 19,     // FRound in all modes, f32 and f64
+  FT_ALL = (1u << 20) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 19,
+  FT_FDIV = 1u << 20,
 };
+// FRound modes: toward zero, down, up, to nearest with halves away from
+// zero (C round), to nearest even (rint, nearbyint)
+enum FRoundMode : u8 { FR_TRUNC,
+                       FR_FLOOR,
+                       FR_CEIL,
+                       FR_ROUND,
+                       FR_EVEN };
 const char* featureName(u32 bit);
 
 // limits of a count register (FT_CLOOP): counts tested as signed words
@@ -537,11 +548,12 @@ struct IRModule {
   Vec<u8> reach;            // by function: reachable from the roots before the generic expansion
   // FT_PREFETCH: bytes ahead of an address stream, and the cache line
   u32 prefetchAhead = 0, prefetchLine = 0;
-  u8 cloop = 0;      // CloopLimit bits of the target's count register
-  AddrModes addr;    // the target's address modes
-  u8 cc = 0;         // CallConv of the target
-  u32 features = 0;  // Feature bits of the target
-  VecUnit vec;       // the target's vector unit (FT_VEC)
+  u8 cloop = 0;           // CloopLimit bits of the target's count register
+  u8 froundModes = 0x1f;  // FT_FROUND: the FRoundMode bits the target has
+  AddrModes addr;         // the target's address modes
+  u8 cc = 0;              // CallConv of the target
+  u32 features = 0;       // Feature bits of the target
+  VecUnit vec;            // the target's vector unit (FT_VEC)
   bool debug = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;

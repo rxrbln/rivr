@@ -435,6 +435,8 @@ static const OpCost bd[OC_COUNT] = {
 // those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); the Cell PPE
 // fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER6 fsqrt and
 // its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
+// frin, friz, frip, frim (FPRND, ISA 2.02) only POWER6 and POWER8 of these
+// (rs6000-cpus.def: not power4, 970, cell, e5500, e6500)
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0},
@@ -446,11 +448,11 @@ static const CpuModel models[] = {
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0},
     {"970", "ppc64 ppc64be", "fsqrt,altivec", true, 5, 0, false, g5, 0, 0, 0},
-    {"power6", "ppc64 ppc64be", "fsqrt,altivec", false, 5, 0, false, p6s, 0, 0, 0},
+    {"power6", "ppc64 ppc64be", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0, 0},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0},
     {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 0, 0, 0},
-    {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx", true, 8, 0, true, p8, 0, 0, 0},
+    {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0},

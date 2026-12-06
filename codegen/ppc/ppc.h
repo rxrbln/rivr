@@ -86,6 +86,7 @@ enum Op : u16 {
   FRSP,  // d, a
   FSQRT,
   FABS,   // d, a; FSQRT imm = 1 for single (POWER)
+  FRI,    // d, a: frin, friz, frip, frim by imm 0 to 3
   FMADD,  // d, a, b, c: d = a * b + c rounded once; imm = single, aux 1: a * b - c (fmsub)
   FCMPU,  // a, b into cr0
   FCFID,
@@ -333,6 +334,7 @@ enum Ext : u32 {
   EXT_FPCVT = 1u << 3,    // fcfids, fcfidu, fcfidus, fctiduz (ISA 2.06, POWER7)
   EXT_LDBRX = 1u << 4,    // ldbrx, stdbrx (ISA 2.06, POWER7)
   EXT_FSQRT = 1u << 5,    // fsqrt, fsqrts (POWER4 and later servers, not the e500 family)
+  EXT_FPRND = 1u << 6,    // frin, friz, frip, frim (ISA 2.02, POWER5+)
 };
 
 struct PPC : Target {
