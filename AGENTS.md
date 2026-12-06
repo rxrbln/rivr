@@ -53,6 +53,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - The generated code must be efficient. Measure against a system C
   implementation (`make bench`, SHA-256 against `cc -O2` and OpenSSL) and
   fix the code generator where rivr loses.
+- Compare at equal levels, checked before the first benchmark on a machine
+  or toolchain: the C compiler's real default (`gcc -Q --help=target`,
+  `echo | gcc -dM -E -` for extension macros), then rivr's matching
+  `--cpu`/`--target-ext`; report both levels with the numbers. A distro
+  gcc often defaults higher than rivr's baseline (T2's RISC-V gcc:
+  RV64GC + V + Zba/Zbb/Zbs; i386: pentium-m), which makes comparisons false.
 - Operations are first class in the IR and the language, even where a
   target lacks them: rotates are `<<<` and `>>>`, byte reversal is one
   `Bswap` op. Targets declare features; one generic expansion pass
