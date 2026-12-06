@@ -89,11 +89,14 @@ settled: follow them, do not re-ask. README.md describes the current state.
   orders code for the models. Only a few models, no more for now: x86
   `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
   `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs), `ultrasparc3`,
-  `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far).
+  `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far);
+  Alpha `ev5` (the 21164 and 21164A).
 - Without `--cpu`, `sparc` and `sparc64` are scheduled for the
   `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
   V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
   (`Target::schedModel`; `--cpu generic` schedules nothing).
+- Without `--cpu`, `alpha` is scheduled for the `ev5` model (its baseline,
+  EV56, is a 21164A).
 - MIPS keeps no default model: the speculative out-of-order `r10000` (its
   scheduling and loop placement) applies only with `--cpu r10000`; the first
   MIPS IV CPUs were in-order.

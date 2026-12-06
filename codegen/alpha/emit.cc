@@ -201,9 +201,7 @@ Alpha::Alpha() {
   hashEnt = 8;                              // BFD's alpha_elf_size_info, glibc's Elf_Symndx of Linux/Alpha
   pageSize = 8192;
   baseAddr = 0x120000000;
-  // constant products: what CpuModel::mulDigits gives for the 21164 (mull 8
-  // cycles, mulq 12, the multiplier taken 4 and 8 of them: GCC's ev5.md)
-  mulDigits = 4;
+  schedModel = "ev5";
   // temporaries, v0, the arguments last first, then the callee saved
   static const u32 order[] = {1, 2, 3, 4, 5, 6, 7, 8, 24, 25, 27, 0, 21, 20, 19, 18, 17, 16,
                               9, 10, 11, 12, 13, 14, 15};
@@ -276,6 +274,59 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(PV);
     break;
   default: break;
+  }
+}
+
+// the classes of the 21164's pipes (GCC's ev5.md): shifts, byte operations,
+// stores and the multiplier E0, adds, logic, compares, cmov and loads either
+// integer pipe; pseudo operations with branches and calls are barriers
+void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
+  auto mem = [&](u8 cls, bool st, u8 bytes) {
+    s.cls = cls;
+    s.load = !st;
+    s.store = st;
+    s.base = st ? 0 : 1;
+    s.bytes = bytes;
+    s.addr = (u8)(1 << s.base);
+  };
+  switch (m.op) {
+  case LDBU: mem(OC_LOAD, false, 1); break;
+  case LDWU: mem(OC_LOAD, false, 2); break;
+  case LDL: mem(OC_LOAD, false, 4); break;
+  case LDQ: mem(OC_LOAD, false, 8); break;
+  case LDS: mem(OC_FLOAD, false, 4); break;
+  case LDT: mem(OC_FLOAD, false, 8); break;
+  case STB: mem(OC_STORE, true, 1); break;
+  case STW: mem(OC_STORE, true, 2); break;
+  case STL:
+  case STS: mem(OC_STORE, true, 4); break;
+  case STQ:
+  case STT: mem(OC_STORE, true, 8); break;
+  case SLL:
+  case SRL:
+  case SRA:
+  case ZAPNOT:
+  case SEXTB:
+  case SEXTW: s.cls = OC_SHIFT; break;
+  case MULL: s.cls = OC_MUL; break;
+  case MULQ:
+  case UMULH: s.cls = OC_MUL64; break;
+  case MULS:
+  case MULT: s.cls = OC_FMUL; break;
+  case DIVS:
+  case DIVT:
+  case SQRTS:
+  case SQRTT: s.cls = OC_FDIV; break;
+  case P_MV:
+  case P_LA:
+  case P_LAF: s.cls = OC_ALU; break;
+  case P_FMV: s.cls = OC_FADD; break;
+  default:
+    if ((m.op >= ADDL && m.op <= CMOVLBC) || m.op == LDA || m.op == LDAH)
+      s.cls = OC_ALU;
+    else if (m.op >= ADDS && m.op <= ITOFT)
+      s.cls = OC_FADD;
+    break;
   }
 }
 

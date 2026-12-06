@@ -506,6 +506,38 @@ static const OpCost n4[OC_COUNT] = {
     {},
 };
 
+// Alpha 21164 (EV5, EV56): four-issue in order to two integer pipes and
+// two FP pipes (E0, E1, FA, FM), integer pipeline of seven stages, FP of
+// ten; GCC's ev5.md: shifts, byte operations, stores and multiplies on E0,
+// branches on E1, loads 2 cycles; the multiplier not pipelined (mull 8
+// cycles holding it 4, mulq and umulh 12 and 8), the divider neither (divt
+// 22); FP add and multiply 4
+enum { EV5_E0 = 1,
+       EV5_E1 = 2,
+       EV5_FA = 4,
+       EV5_FM = 8,
+       EV5_IMUL = 16,
+       EV5_FDIV = 32 };
+static const OpCost ev5[OC_COUNT] = {
+    {},
+    {1, 1, 1, EV5_E0 | EV5_E1},
+    {1, 1, 1, EV5_E0},
+    {8, 4, 1, EV5_IMUL},
+    {12, 8, 1, EV5_IMUL},
+    {},
+    {},
+    {2, 1, 1, EV5_E0 | EV5_E1},
+    {2, 1, 1, EV5_E0 | EV5_E1},
+    {1, 1, 1, EV5_E0},
+    {1, 1, 1, EV5_E1},
+    {4, 1, 1, EV5_FA},
+    {4, 1, 1, EV5_FM},
+    {22, 22, 1, EV5_FDIV},
+    {},
+    {},
+    {},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -563,6 +595,7 @@ static const CpuModel models[] = {
     {"ultrasparc", "sparc sparc64", "vis", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"ultrasparc3", "sparc sparc64", "vis2", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"niagara4", "sparc sparc64", "vis3,cbcond", true, 2, 0, false, n4, 0, 0, 0, false, false, 0},
+    {"ev5", "alpha", "", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
 };
