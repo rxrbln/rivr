@@ -57,21 +57,23 @@ fn isize unity() {
     1
 }
 
+const isize N = 64, NP = 300;
+
 fn isize main() {
-    [64]i64 x;
-    [64]i64 y;
-    [64]u64 z;
-    [64]u32 a;
-    [64]u32 b;
-    [64]u32 c;
-    [64]u16 h;
-    [64]u16 g;
-    [64]u16 r;
-    [300]u8 p;
+    [N]i64 x;
+    [N]i64 y;
+    [N]u64 z;
+    [N]u32 a;
+    [N]u32 b;
+    [N]u32 c;
+    [N]u16 h;
+    [N]u16 g;
+    [N]u16 r;
+    [NP]u8 p;
     fn isize() unit = unity;
     isize one = unit();
     // equal in both, only the low or the high half, negatives against their low words
-    for (isize i = 0; i < 64; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         i64 v = (i as i64 - 32) * 0x123456789;
         isize s = i % 6;
         x[i] = v;
@@ -84,7 +86,7 @@ fn isize main() {
         h[i] = (i * 1031 + 17) as u16;
         g[i] = (0xffff - i * 77) as u16;
     }
-    for (isize i = 0; i < 300; i += 1)
+    for (isize i = 0; i < NP; i += 1)
         p[i] = (i * 151 + 3) as u8;
     fn isize(*i64, *i64, isize) ke = eq64;
     fn isize(*u64, u64, isize) kn = ne64;
@@ -94,7 +96,7 @@ fn isize main() {
     fn u32(*u8, isize) kw = wsum;
     fn (*u16, *u16, *u16, isize) kh = mul16;
     isize bad = 0;
-    for (isize n = 0; n < 64; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         isize e = 0;
         isize d = 0;
         for (isize j = 0; j < n; j += 1) {
@@ -131,7 +133,7 @@ fn isize main() {
                 bad += 1;
         }
     }
-    for (isize m = 0; m <= 300; m += 1) {
+    for (isize m = 0; m <= NP; m += 1) {
         u32 w = 0;
         for (isize j = 0; j < m; j += 1) {
             isize k = (j * one) / one;

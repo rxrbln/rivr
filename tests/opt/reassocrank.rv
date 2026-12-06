@@ -13,7 +13,7 @@ fn u32 maj(u32 x, u32 y, u32 z) {
 fn isize main() {
     u32 s = 0;
     isize i;
-    for (i = 0; i < 4; i += 1) {
+    for (i = 0; i < sizeof(k) / sizeof(u32); i += 1) {
         k[i] = i as u32;
         s = s * 3 + k[i] + 5;
     }

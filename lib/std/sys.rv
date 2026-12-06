@@ -23,22 +23,26 @@ pub fn i64 protect(*u8 p, i64 n, i64 prot) return syscall(NR_MPROTECT, p, n, pro
 
 pub fn i64 unmap(*u8 p, i64 n) return syscall(NR_MUNMAP, p, n);
 
-// n bytes of memory, 16-byte aligned, null when there is none: pages of
+// the header before alloc's bytes: the length of their pages, padded to
+// the bytes' alignment
+const i64 HEAD = 16;
+
+// n bytes of memory, HEAD-byte aligned, null when there is none: pages of
 // their own whose length precedes the bytes, so free returns them
 pub fn *u8 alloc(i64 n) {
     if (n < 0)
         return null;
-    *u8 p = map(n + 16, PROT_READ | PROT_WRITE);
+    *u8 p = map(n + HEAD, PROT_READ | PROT_WRITE);
     if (p == null)
         return null;
-    *(p as *i64) = n + 16;
-    &p[16]
+    *(p as *i64) = n + HEAD;
+    &p[HEAD]
 }
 
 pub fn free(*u8 p) {
     if (p == null)
         return;
-    *u8 b = &p[-16];
+    *u8 b = &p[-HEAD];
     unmap(b, *(b as *i64));
 }
 

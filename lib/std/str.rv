@@ -447,8 +447,9 @@ pub struct String {
 
     // the decimal digits of v
     fn append_i64(i64 v) {
-        [20]u8 b;
-        isize i = 20;
+        // fewer than 2.5 decimal digits per byte
+        [sizeof(i64) * 5 / 2]u8 b;
+        isize end = sizeof(b), i = end;
         u64 x = if (v < 0) 0 - v as u64 else v as u64;
         while true {
             i -= 1;
@@ -459,7 +460,7 @@ pub struct String {
         }
         if (v < 0)
             push('-');
-        append_bytes(&b[i], 20 - i);
+        append_bytes(&b[i], end - i);
     }
 
     // v in place of the bytes (v may be a view of them)

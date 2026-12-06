@@ -1,8 +1,10 @@
 // exit: 42
 // products in sums and differences: mla and mls on arm, madd and msub on
 // arm64, wrapping at the word width
-[4]u32 a = [3, 0xffffffff, 0x10001, 0x80000000];
-[4]u32 b = [7, 0xfffffffe, 0xffff, 3];
+const usize N = 4;
+
+[N]u32 a = [3, 0xffffffff, 0x10001, 0x80000000];
+[N]u32 b = [7, 0xfffffffe, 0xffff, 3];
 
 fn u32 dot(*u32 x, *u32 y, usize n) {
     u32 s = 5;
@@ -19,7 +21,7 @@ fn u32 diff(*u32 x, *u32 y, usize n) {
 }
 
 fn isize main() {
-    if (dot(&a[0], &b[0], 4) != 0x8000001b || diff(&a[0], &b[0], 4) != 0x8002fffd)
+    if (dot(&a[0], &b[0], N) != 0x8000001b || diff(&a[0], &b[0], N) != 0x8002fffd)
         return 1;
     42
 }

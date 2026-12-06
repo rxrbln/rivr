@@ -122,21 +122,23 @@ fn u32 id32(u32 x) {
     return x;
 }
 
-[72]u8 ba;
-[72]u8 bb;
-[72]u8 bc;
-[72]u16 ha;
-[72]u16 hb;
-[72]u16 hc;
-[72]u32 wa;
-[72]u32 wb;
-[72]u32 wc;
+const isize N = 72;
+
+[N]u8 ba;
+[N]u8 bb;
+[N]u8 bc;
+[N]u16 ha;
+[N]u16 hb;
+[N]u16 hc;
+[N]u32 wa;
+[N]u32 wb;
+[N]u32 wc;
 
 fn isize main() {
     fn u8(u8) g8 = id8;
     fn u16(u16) g16 = id16;
     fn u32(u32) g32 = id32;
-    for (isize i = 0; i < 72; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         u64 x = i as u64 * 2654435761;
         ba[i] = (x >> 7) as u8;
         bb[i] = (x >> 13) as u8;

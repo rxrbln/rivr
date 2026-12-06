@@ -317,6 +317,10 @@ inline MInst mP(u16 op) {
   return m;
 }
 
+// argument registers r3-r10 and f1-f13 (a bit each in the aux of P_ENTRY,
+// P_CALL, P_TAIL and P_RET), result registers r3-r10 and f1-f8
+constexpr u32 ARG_GPRS = 8, ARG_FPRS = 13, RET_GPRS = 8, RET_FPRS = 8;
+
 void li(Vec<MInst>& out, u32 rd, i64 v);
 // c a run of ones (c >> n has len trailing ones and nothing above) that one
 // rotate and mask selects: rlwinm within the low word, rldicl or rldicr

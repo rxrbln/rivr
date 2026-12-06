@@ -10,16 +10,18 @@ fn narrow64(*u16 c, *u8 d, *u64 a, isize n) {
     }
 }
 
+const isize N = 100;
+
 fn isize main() {
-    [100]u64 a64;
-    [100]u16 c16;
-    [100]u8 c8;
+    [N]u64 a64;
+    [N]u16 c16;
+    [N]u8 c8;
     fn (*u16, *u8, *u64, isize) kn = narrow64;
     isize bad = 0;
 
-    for (isize i = 0; i < 100; i += 1)
+    for (isize i = 0; i < N; i += 1)
         a64[i] = i as u64 * 0x9e3779b97f4a7c15;
-    for (isize n = 0; n < 100; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         kn(&c16[0], &c8[0], &a64[0], n);
         for (isize i = 0; i < n; i += 1)
             if (c16[i] != (a64[i] >> 5) as u16 || c8[i] != a64[i] as u8)

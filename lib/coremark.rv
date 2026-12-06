@@ -38,7 +38,7 @@ struct CoreResults {
     i16 seed1;
     i16 seed2;
     i16 seed3;
-    [4]*u8 memblock;
+    [NUM_ALGORITHMS + 1]*u8 memblock;
     u32 size;
     u32 iterations;
     u32 execs;
@@ -191,8 +191,8 @@ fn i32, *u8 core_state_transition(*u8 instr, *u32 transition_count) {
 }
 
 fn u16 core_bench_state(u32 blksize, *u8 memblock, i16 seed1, i16 seed2, i16 step, u16 crc) {
-    [8]u32 final_counts;
-    [8]u32 track_counts;
+    [NUM_CORE_STATES]u32 final_counts;
+    [NUM_CORE_STATES]u32 track_counts;
     *u8 p = memblock;
     while p[0] != 0 {
         i32 fstate;
@@ -669,8 +669,10 @@ fn iterate(*CoreResults res) {
     }
 }
 
-// TOTAL_DATA_SIZE 2000, 8-byte aligned: the list at its start holds pointers
-[250]u64 static_memblk;
+// 8-byte aligned: the list at its start holds pointers
+const u32 TOTAL_DATA_SIZE = 2000;
+const u32 NUM_ALGORITHMS = 3;
+[TOTAL_DATA_SIZE / sizeof(u64)]u64 static_memblk;
 
 // main's setup for seeds and iterations, all three algorithms, then
 // iterate; out: crclist, crcmatrix, crcstate, crc
@@ -682,9 +684,9 @@ pub fn coremark_run(i16 seed1, i16 seed2, i16 seed3, u32 iterations, *u16 out) {
     res.seed3 = seed3;
     res.iterations = iterations;
     res.execs = 7;
-    res.size = 2000 / 3;
+    res.size = TOTAL_DATA_SIZE / NUM_ALGORITHMS;
     res.memblock[0] = base;
-    for (u32 j = 0; j < 3; j += 1)
+    for (u32 j = 0; j < NUM_ALGORITHMS; j += 1)
         res.memblock[j + 1] = &base[res.size * j];
     res.list = core_list_init(res.size, res.memblock[1] as *ListHead, res.seed1);
     core_init_matrix(res.size, base, res.size, seed1 as i32 | (seed2 as i32 << 16), &res.mat);

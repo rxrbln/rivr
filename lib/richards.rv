@@ -33,7 +33,7 @@ struct Packet {
     i32 id;
     i32 kind;
     i32 a1;
-    [4]u8 a2;
+    [BUFSIZE + 1]u8 a2;
 }
 
 const *u8 alphabet = "0ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -247,7 +247,7 @@ fn *Packet mkpkt(*Packet p, *Packet link, i32 id, i32 kind) {
 
 // one simulation of n idle task runs: out gets qpktcount and holdcount
 pub fn richards(i64 n, *i64 out) {
-    for (i32 i = 0; i < 11; i += 1)
+    for (i32 i = 0; i < sizeof(tasktab) / sizeof(*Task); i += 1)
         tasktab[i] = null;
     tasklist = null;
     qpktcount = 0;

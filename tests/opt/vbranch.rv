@@ -196,23 +196,25 @@ fn isize unity() {
     1
 }
 
+const isize N = 100;
+
 fn isize main() {
-    [100]i32 a32;
-    [100]i32 b32;
-    [100]i32 c32;
-    [100]i32 d32;
-    [100]i16 a16;
-    [100]i16 c16;
-    [100]u16 u16a;
-    [100]u16 u16c;
-    [100]u8 a8;
-    [100]u8 b8;
-    [100]u8 c8;
-    [100]i64 a64;
-    [100]i64 c64;
+    [N]i32 a32;
+    [N]i32 b32;
+    [N]i32 c32;
+    [N]i32 d32;
+    [N]i16 a16;
+    [N]i16 c16;
+    [N]u16 u16a;
+    [N]u16 u16c;
+    [N]u8 a8;
+    [N]u8 b8;
+    [N]u8 c8;
+    [N]i64 a64;
+    [N]i64 c64;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a32[i] = (i as i64 * 2654435761 >> 7) as i32;
         b32[i] = (i * 40503 - 1000000) as i32;
         a16[i] = (i * 2131 - 90000) as i16;
@@ -238,7 +240,7 @@ fn isize main() {
     fn (*i32, *i32, *i32, isize) kg = guard;
     fn (*i32, *i32, isize) ke = some;
     isize bad = 0;
-    for (isize n = 0; n < 100; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         i32 t = (n * 1234567 - 50000000) as i32;
         kp(&c32[0], &a32[0], &a8[0], n);
         for (isize j = 0; j < n; j += 1) {
@@ -313,10 +315,10 @@ fn isize main() {
             if (c16[i] != r)
                 bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1)
+        for (isize j = 0; j < N; j += 1)
             c64[j] = 77;
         ks(&c64[0], &a64[0], n);
-        for (isize j = 0; j < 100; j += 1) {
+        for (isize j = 0; j < N; j += 1) {
             isize i = (j * one) / one;
             i64 v = a64[i];
             i64 w = if (i < 3 || i >= n) 77 else if (v & 1 != 0) v * 5 + 1 -
@@ -366,7 +368,7 @@ fn isize main() {
                     (v << 3))
                 bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1)
+        for (isize j = 0; j < N; j += 1)
             d32[j] = b32[j];
         kd(&d32[0], &d32[0], &a32[0], &c32[0], n);
         for (isize j = 0; j < n; j += 1) {
@@ -376,7 +378,7 @@ fn isize main() {
             if (d32[i] != w || c32[i] != w + (if (v > 0) 0 else 2) + w)
                 bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1)
+        for (isize j = 0; j < N; j += 1)
             d32[j] = b32[j];
         kf(&d32[0], &d32[1], &c32[0], n);
         for (isize j = 0; j < n; j += 1) {
@@ -391,10 +393,10 @@ fn isize main() {
             if (c32[i] != if (v > 0) b32[i] * 2 + v - (v >> 1) else v ^ 0x42 ^ (v << 2))
                 bad += 1;
         }
-        for (isize j = 0; j < 100; j += 1)
+        for (isize j = 0; j < N; j += 1)
             c32[j] = -5;
         ke(&c32[0], &a32[0], n);
-        for (isize j = 0; j < 100; j += 1) {
+        for (isize j = 0; j < N; j += 1) {
             isize i = (j * one) / one;
             i32 v = a32[i];
             if (c32[i] != if (i < n && v > 0) v * 7 - (v >> 3) + 1 else -5)

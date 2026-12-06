@@ -231,7 +231,7 @@ static const char* names[] = {
     "tail",
 };
 
-static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
+static_assert(countof(names) == OP_COUNT, "a name per operation");
 
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
@@ -323,22 +323,22 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   switch (m.op) {
   // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13
   case P_ENTRY:
-    for (u32 k = 0; k < 21; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 8 ? R3 + k : F1 + k - 8);
+        defs.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
     break;
   case P_TAIL:
   case P_CALL:
   case P_CALLR:
-    for (u32 k = 0; k < 21; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? R3 + k : F1 + k - 8);
+        uses.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
     if (m.op == P_TAIL)
       break;
     // results: r3-r10, f1-f8
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < RET_GPRS; k++)
       defs.push(R3 + k);
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < RET_FPRS; k++)
       defs.push(F1 + k);
     clobber = true;
     break;
@@ -350,9 +350,9 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     clobber = true;
     break;
   case P_RET:
-    for (u32 k = 0; k < 21; k++)
+    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? R3 + k : F1 + k - 8);
+        uses.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
     break;
   default: break;
   }
@@ -1426,13 +1426,13 @@ const char* PPC::opName(u16 op) { return names[op]; }
 
 const char* PPC::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)
-    snprintf(buf, 16, "f%u", r - F0);
+    snprintf(buf, REG_NAME_SIZE, "f%u", r - F0);
   else if (r >= V0 && r < V0 + 32)
-    snprintf(buf, 16, "vr%u", r - V0);
+    snprintf(buf, REG_NAME_SIZE, "vr%u", r - V0);
   else if (r < 32)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

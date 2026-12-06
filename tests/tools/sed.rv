@@ -24,8 +24,12 @@ struct Node {
     i64 lo, hi;
 }
 
+// the byte values; a set has a bit for each in words
+const isize BYTES = 256;
+const isize WORDS = BYTES / (sizeof(u64) * 8);
+
 struct Set {
-    [4]u64 w;
+    [WORDS]u64 w;
 
     fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
 
@@ -104,7 +108,7 @@ struct Bre {
     }
 
     static fn bool class(Str name, *Set st) {
-        for (isize c = 0; c < 256; c += 1) {
+        for (isize c = 0; c < BYTES; c += 1) {
             bool up = c >= 'A' && c <= 'Z', low = c >= 'a' && c <= 'z', dig = c >= '0' && c <= '9';
             bool graph = c > 32 && c < 127;
             bool in = false;
@@ -901,14 +905,14 @@ fn subst(*Cmd c) {
             bad("invalid reference \\%d on 's' command's RHS", parts.at(j).group);
 }
 
-// y's strings, \\ a backslash and \n a newline, into a map of 256 bytes
+// y's strings, \\ a backslash and \n a newline, into a map of the bytes
 fn translit(*Cmd c) {
     String a, b;
     i32 d = inch();
     if (d == -1 || d == '\n' || d == '\\' || !delimited(d, false, &a) || !delimited(d, false, &b))
         bad("unterminated 'y' command");
-    [256]u8 map;
-    for (isize j = 0; j < 256; j += 1)
+    [BYTES]u8 map;
+    for (isize j = 0; j < sizeof(map); j += 1)
         map[j] = j as u8;
     Str x = a.view(), y = b.view();
     isize i = 0, j = 0;
@@ -921,7 +925,7 @@ fn translit(*Cmd c) {
     if (i < x.n || j < y.n)
         bad("'y' command strings have different lengths");
     end_cmd();
-    Str m(&map[0], 256);
+    Str m(&map[0], sizeof(map));
     c.txt = span(m);
 }
 
@@ -1229,10 +1233,10 @@ fn flush_apps() {
             o.missing = false;
         }
         [4096]u8 buf;
-        i64 k = read(fd, &buf[0], 4096);
+        i64 k = read(fd, &buf[0], sizeof(buf));
         while k > 0 {
             o.w.bytes(&buf[0], k as isize);
-            k = read(fd, &buf[0], 4096);
+            k = read(fd, &buf[0], sizeof(buf));
         }
         close(fd);
     }

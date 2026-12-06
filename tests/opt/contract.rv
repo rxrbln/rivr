@@ -11,10 +11,13 @@
 // ir: :f64 = fmul %0, %1
 // modes: ext
 
-[64]f64 dx;
-[64]f64 dy;
-[64]f32 sx;
-[64]f32 sy;
+// the arrays' length, the kernels' trip count
+const isize N = 64, M = 61;
+
+[N]f64 dx;
+[N]f64 dy;
+[N]f32 sx;
+[N]f32 sy;
 
 fn f64 madd(f64 a, f64 b, f64 c) {
     a * b + c
@@ -66,7 +69,7 @@ fn axpyf(isize n, f32 a, *f32 x, *f32 y) {
 }
 
 fn isize main() {
-    for (isize i = 0; i < 64; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         dx[i] = i as f64;
         dy[i] = 2.0 * i as f64;
         sx[i] = i as f32;
@@ -82,14 +85,14 @@ fn isize main() {
     bad += (maddf(af, bf, cf) != 22.0) as isize;
     bad += (nmaddf(bf, cf, af) != -38.0) as isize;
     bad += (twice(a, d, d) != 2.0) as isize;
-    axpy(61, a, &dx[0], &dy[0]);
-    forms(61, &dx[0], &dy[0]);
-    sqsub(61, &dx[0], &dy[0]);
-    axpyf(61, bf, &sx[0], &sy[0]);
-    for (isize i = 0; i < 64; i += 1) {
+    axpy(M, a, &dx[0], &dy[0]);
+    forms(M, &dx[0], &dy[0]);
+    sqsub(M, &dx[0], &dy[0]);
+    axpyf(M, bf, &sx[0], &sy[0]);
+    for (isize i = 0; i < N; i += 1) {
         f64 x = i as f64;
-        f64 y = if (i < 61) -3.0 * x else 2.0 * x;
-        f32 s = if (i < 61) 1.0 - 5.0 * i as f32 else 1.0;
+        f64 y = if (i < M) -3.0 * x else 2.0 * x;
+        f32 s = if (i < M) 1.0 - 5.0 * i as f32 else 1.0;
         bad += (dy[i] != y || sy[i] != s) as isize;
     }
     bad

@@ -60,26 +60,28 @@ fn isize unity() {
     1
 }
 
+const isize N = 100;
+
 fn isize main() {
-    [100]u8 a8;
-    [100]u8 b8;
-    [100]u8 c8;
-    [100]i16 g16;
-    [100]i16 h16;
-    [100]u16 a16;
-    [100]u16 b16;
-    [100]u16 c16;
-    [100]u32 a32;
-    [100]u32 b32;
-    [100]u32 c32;
-    [100]i32 s32;
-    [100]i32 d32;
-    [100]i64 a64;
-    [100]i64 b64;
-    [100]i64 c64;
+    [N]u8 a8;
+    [N]u8 b8;
+    [N]u8 c8;
+    [N]i16 g16;
+    [N]i16 h16;
+    [N]u16 a16;
+    [N]u16 b16;
+    [N]u16 c16;
+    [N]u32 a32;
+    [N]u32 b32;
+    [N]u32 c32;
+    [N]i32 s32;
+    [N]i32 d32;
+    [N]i64 a64;
+    [N]i64 b64;
+    [N]i64 c64;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         b8[i] = if (i % 7 == 0) a8[i] else (i * 101 + 200) as u8;
         g16[i] = (i * 2131 - 90000) as i16;
@@ -101,7 +103,7 @@ fn isize main() {
     fn (*u8, *u8, *u8, isize) kf = flags;
     fn (*i32, *i32, *u8, isize) kp = pick;
     isize bad = 0;
-    for (isize n = 0; n < 100; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         ka(&c8[0], &a8[0], &b8[0], n);
         for (isize j = 0; j < n; j += 1) {
             isize i = (j * one) / one;

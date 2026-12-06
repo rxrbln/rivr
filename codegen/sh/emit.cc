@@ -102,7 +102,7 @@ static const char* names[] = {
     "entry",
     "cfi",
 };
-static_assert(sizeof names / sizeof *names == OP_COUNT, "SH-4 op names");
+static_assert(countof(names) == OP_COUNT, "SH-4 op names");
 
 SH4::SH4() {
   name = "sh4";
@@ -141,7 +141,7 @@ SH4::SH4() {
   ri.scratch[RC_INT][1] = R1;
   // dr0-dr10 (fr0-fr11) caller saved, dr12 and dr14 callee saved; dr8 and
   // dr10 spill scratch
-  for (u32 k = 0; k < 8; k++) {
+  for (u32 k = 0; k < NDR; k++) {
     ri.cls[D0 + k] = ri.cls[FO0 + k] = RC_FP;
     if (k < 6) {
       ri.callerSaved.set(D0 + k);
@@ -174,10 +174,10 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
         defs.push(pairOf(m.r[j]));
     }
   auto regs = [](u32 mask, Vec<u32>& out) {
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < AUX_GPRS; k++)
       if (mask >> k & 1)
         out.push(k);
-    for (u32 n = 0; n < 16; n++) {
+    for (u32 n = 0; n < 2 * NDR; n++) {
       if (!(mask & frBit(n)))
         continue;
       u32 r = regOfFR(n);
@@ -200,12 +200,8 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   // the kernel keeps every register but r0
   case TRAPA:
     uses.push(R3);
-    for (u32 k = 0; k < m.aux && k < 4; k++)
-      uses.push(R4 + k);
-    if (m.aux > 4)
-      uses.push(R0);
-    if (m.aux > 5)
-      uses.push(R1);
+    for (u32 k = 0; k < m.aux; k++)
+      uses.push(sysRegs[k]);
     defs.push(R0);
     break;
   case P_RET: regs(m.aux, uses); break;
@@ -759,7 +755,7 @@ struct ShEmitter : Emitter {
     }
     static const u32 left[] = {0x4028, 0x4018, 0x4008, 0x4000}, right[] = {0x4029, 0x4019, 0x4009, 0x4001};
     static const u32 by[] = {16, 8, 2, 1};
-    for (u32 k = 0; k < 4; k++)
+    for (u32 k = 0; k < countof(by); k++)
       while (s >= by[k]) {
         h((kind ? right[k] : left[k]) | d << 8);
         s -= by[k];
@@ -1557,15 +1553,15 @@ const char* SH4::opName(u16 op) { return names[op]; }
 
 const char* SH4::regName(u32 r, char* buf) {
   if (r >= D0 && r < D0 + 8)
-    snprintf(buf, 16, "dr%u", 2 * (r - D0));
+    snprintf(buf, REG_NAME_SIZE, "dr%u", 2 * (r - D0));
   else if (isFO(r))
-    snprintf(buf, 16, "fr%u", frOf(r));
+    snprintf(buf, REG_NAME_SIZE, "fr%u", frOf(r));
   else if (r == SP)
-    snprintf(buf, 16, "r15");
+    snprintf(buf, REG_NAME_SIZE, "r15");
   else if (r < 16)
-    snprintf(buf, 16, "r%u", r);
+    snprintf(buf, REG_NAME_SIZE, "r%u", r);
   else
-    snprintf(buf, 16, "v%u", r - VREG0);
+    snprintf(buf, REG_NAME_SIZE, "v%u", r - VREG0);
   return buf;
 }
 

@@ -39,7 +39,7 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
 
 // VSX's floats and 32-bit products, the integer rows, AltiVec's floats:
 // POWER8 takes the first two parts, AltiVec (32-bit) the last two
-static const VecForm vecForms[] = {
+static constexpr VecForm vecForms[] = {
     {::Op::Mul, VL_32, VS_BIN, VMULUWM},
     {::Op::FAdd, VL_F32, VS_BIN, XVADDSP},
     {::Op::FAdd, VL_F64, VS_BIN, XVADDDP},
@@ -70,7 +70,14 @@ static const VecForm vecForms[] = {
     {::Op::FAdd, VL_F32, VS_BIN, VADDFP},
     {::Op::FSub, VL_F32, VS_BIN, VSUBFP},
 };
-const u32 NVSXF = 11, NVMXF = 2, NVEC = sizeof vecForms / sizeof *vecForms;
+static constexpr u32 rowOf(u16 mop) {
+  u32 k = 0;
+  while (vecForms[k].mop != mop)
+    k++;
+  return k;
+}
+// the VSX part ends at the first integer row, AltiVec's floats follow the last
+constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - rowOf(VADDFP);
 
 struct Sel : ISel {
   bool w32, be, pic;
@@ -539,7 +546,7 @@ struct Sel : ISel {
   }
 
   void load(Inst* i) {
-    static const u16 ops[2][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
+    static const u16 ops[][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -562,7 +569,7 @@ struct Sel : ISel {
   }
 
   void store(Inst* i) {
-    static const u16 ops[4] = {STB, STH, STW, STD};
+    static const u16 ops[] = {STB, STH, STW, STD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
                                             : 3;
@@ -576,7 +583,7 @@ struct Sel : ISel {
 
   // P_ENTRY and P_CALL aux bits 0-7 r3-r10, 8-20 f1-f13; arguments and
   // results in r3 and up, f1 and up
-  static u32 argBit(u32 r) { return r >= F1 ? 1u << (8 + r - F1) : 1u << (r - R3); }
+  static u32 argBit(u32 r) { return r >= F1 ? 1u << (ARG_GPRS + r - F1) : 1u << (r - R3); }
   static u32 argReg(const ArgLoc& l) { return l.fp ? F1 + l.reg : R3 + l.reg; }
 
   // stack argument store and load by type: words, singles, doubles
@@ -664,7 +671,7 @@ struct Sel : ISel {
     case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
     // friz, frim, frip, frin (halves away from zero); no mode to even
     case ::Op::FRound: {
-      static const u8 k[4] = {1, 3, 2, 0};
+      static const u8 k[] = {1, 3, 2, 0};
       put(mI(FRI, v(i), reg(a), k[i->imm]));
       break;
     }
