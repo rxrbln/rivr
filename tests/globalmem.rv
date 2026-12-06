@@ -15,11 +15,11 @@ u32 uw;
 i64 dw;
 f32 fs;
 f64 fd;
-const isize NWORDS = 20000, NBYTES = 40000, NDBL = 8000, NSMALL = 32;
+const isize NWORDS = 20000, NSMALL = 32;
 [NWORDS]u32 big;
 [NWORDS]u16 half;
-[NBYTES]u8 bytes;
-[NDBL]f64 dbl;
+[40000]u8 bytes;
+[8000]f64 dbl;
 
 fn u32 bits32(f32 a) {
     bitcast(a)
@@ -52,9 +52,9 @@ fn main() {
         big[i] = (i as i64 * 2654435761) as u32;
         half[i] = (i * 40503) as u16;
     }
-    for (isize i = 0; i < NBYTES; i += 1)
+    for (isize i = 0; i < countof(bytes); i += 1)
         bytes[i] = (i * 7) as u8;
-    for (isize i = 0; i < NDBL; i += 1)
+    for (isize i = 0; i < countof(dbl); i += 1)
         dbl[i] = i as f64 * 0.5;
     // constant offsets around 0x8000 bytes into each
     big[8191] = big[8191] + 1;

@@ -27,7 +27,7 @@ fn i64 sum2(*i64 p, i32 n) {
 
 fn isize main() {
     i64 k = 0;
-    while k < sizeof(v) / sizeof(i64) {
+    while k < countof(v) {
         v[k] = k;
         k += 1;
     }

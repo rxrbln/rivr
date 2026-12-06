@@ -45,7 +45,7 @@ fn main() {
     [2]u64 p = [0xfffffffffff0, 0x100000001];
     printf("%d\n", mix(0x10000000f, &p[0]) as i64);
     [5]i64 v = [4294967295, 4294967295, 4294967295, -1, 3];
-    printf("%d\n", sum(&v[0], sizeof(v) / sizeof(i64)));
+    printf("%d\n", sum(&v[0], countof(v)));
     for (i32 i = 0; i < 3; i += 1)
         counter += 1;
     counter -= 4;

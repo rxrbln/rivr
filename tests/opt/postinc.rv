@@ -95,14 +95,14 @@ fn matmul(usize N, *i32 C, *i16 A, *i16 B) {
 }
 
 // the arrays' lengths, the order of the matrices in h
-const usize N = 96, NQ = 48, ND = 32, MN = 5;
+const usize N = 96, MN = 5;
 
 [N]i16 h;
 [N]u8 b;
 [N]u32 w;
-[NQ]u64 q;
+[48]u64 q;
 [MN * MN]i32 c;
-[ND]i16 d;
+[32]i16 d;
 volatile usize vn;
 
 // n through a volatile: strides and offsets stay registers after inlining
@@ -117,7 +117,7 @@ fn main() {
         b[k] = (k * 37 + 5) as u8;
         w[k] = (k * 2654435761) as u32;
     }
-    for (usize k = 0; k < NQ; k += 1)
+    for (usize k = 0; k < countof(q); k += 1)
         q[k] = k as u64 * 0x100000001;
     printf("%d %d\n", sum16(&h[0], r(30), r(3)), sumu16(&h[0] as *u16, r(19), r(5)) as i64);
     printf("%d %d\n", sum8(&b[0] as *i8, r(7), r(22), r(4)), sumu8(&b[0], r(11), r(60)) as i64);
@@ -129,9 +129,9 @@ fn main() {
     fill64(&q[0], r(9), r(5));
     printf("%d %d %d\n", sumu16(&h[0] as *u16, r(N), r(1)) as i64, sumu8(&b[0], r(0), r(N)) as i64,
         sumu32(&w[0], r(N), r(1)) as i64);
-    printf("%d\n", sum64(&q[0], r(0), r(NQ), r(1)) as i64);
+    printf("%d\n", sum64(&q[0], r(0), r(countof(q)), r(1)) as i64);
     copy16(&d[0], &h[1], r(2), r(25), r(3));
-    printf("%d\n", sum16(&d[0], r(ND), r(1)));
+    printf("%d\n", sum16(&d[0], r(countof(d)), r(1)));
     for (usize k = 0; k < MN * MN; k += 1)
         h[k] = (k as i16 * 13) - 100;
     matmul(r(MN), &c[0], &h[0], &h[MN * MN]);

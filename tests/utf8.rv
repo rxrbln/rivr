@@ -81,7 +81,7 @@ fn main() {
     len[14] = 1000;
     len[15] = MAX - 1;
     u64 h = 0;
-    for (isize k = 0; k < sizeof(len) / sizeof(isize); k += 1) {
+    for (isize k = 0; k < countof(len); k += 1) {
         for (isize o = 0; o < 3; o += 1) {
             isize m = len[k];
             // ASCII up to m, then a non-ASCII byte

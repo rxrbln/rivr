@@ -26,9 +26,8 @@ fn i64 isum(isize n, *i64 x) {
     s
 }
 
-const isize N = 40;
-
 fn main() {
+    const isize N = 40;
     [N]f64 x;
     [N + 1]f64 y;
     [N]i64 k;

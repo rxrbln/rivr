@@ -23,15 +23,13 @@ S s = { .a = 200, .b = -3, .c = 60000, .d = -2000, .e = 4000000000, .f = -70000,
     .h = 1 << 40, .i = -5, .j = 2.25 };
 S z;
 
-const isize NB = 24, NBIG = 5000;
-
 struct M {
     u64 w;
-    [NB]u8 b;
+    [24]u8 b;
 }
 
 M m;
-[NBIG]u64 big;
+[5000]u64 big;
 u8 one;
 
 fn i64 sum(*S p) {
@@ -99,7 +97,7 @@ fn main() {
         s.h as i64 + s.i;
     printf("%d\n", t);
     // offsets not aligned to the access, aligned ones in the same global
-    for (isize k = 0; k < NB; k += 1)
+    for (isize k = 0; k < countof(m.b); k += 1)
         m.b[k] = (k * 17 + 3) as u8;
     m.w = 0x0102030405060708;
     printf("%x\n", le(*(&m.b[4] as *u64), 8));
@@ -111,16 +109,16 @@ fn main() {
     *(&m.b[2] as *u32) = le(0xa1b2c3d4, 4) as u32;
     printf("%x %x\n", m.w, le(*(&m.b[0] as *u64), 8));
     // large offsets, alone and next to small ones, and indexed accesses
-    big[NBIG - 1] = 77;
-    printf("%d\n", big[NBIG - 1] as i64);
+    big[countof(big) - 1] = 77;
+    printf("%d\n", big[countof(big) - 1] as i64);
     big[1] = 5;
     big[4000] = 6;
-    big[NBIG - 2] = 7;
-    printf("%d\n", (big[1] + big[4000] + big[NBIG - 2] + big[NBIG - 1]) as i64);
-    for (isize k = 0; k < NBIG; k += 1)
+    big[countof(big) - 2] = 7;
+    printf("%d\n", (big[1] + big[4000] + big[countof(big) - 2] + big[countof(big) - 1]) as i64);
+    for (isize k = 0; k < countof(big); k += 1)
         big[k] = k as u64 * 3;
     u64 b = 0;
-    for (isize k = 0; k < NBIG; k += 7)
+    for (isize k = 0; k < countof(big); k += 7)
         b += big[k];
     printf("%d\n", b as i64);
     one = 9;

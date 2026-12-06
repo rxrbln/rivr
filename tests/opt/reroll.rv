@@ -104,9 +104,8 @@ fn f64 term(f64 a, f64 b) {
     return a * b;
 }
 
-const isize N = 70;
-
 fn isize main() {
+    const isize N = 70;
     fn f64(f64, f64) t = term;
     [N]f64 x;
     [N]f64 y;

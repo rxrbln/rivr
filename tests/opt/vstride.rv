@@ -156,9 +156,8 @@ fn i64 diff(*u8 a, *u8 b, isize n) {
     d
 }
 
-const isize N = 400, NX = 800;
-
 fn isize main() {
+    const isize N = 400, NX = 800;
     [N]u8 a8;
     [N]i8 s8;
     [N]i16 a16;

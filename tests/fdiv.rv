@@ -39,10 +39,8 @@ fn check(f64 a, f64 b) {
     mix(b32(sqrt(x)) as u64);
 }
 
-const isize N = 12;
-
 fn main() {
-    [N]f64 s;
+    [12]f64 s;
     s[0] = 0.0;
     s[1] = -0.0;
     s[2] = f64of(0x7ff0000000000000);
@@ -55,8 +53,8 @@ fn main() {
     s[9] = 1.0;
     s[10] = -3.0;
     s[11] = 0.1;
-    for (isize i = 0; i < N; i += 1)
-        for (isize j = 0; j < N; j += 1)
+    for (isize i = 0; i < countof(s); i += 1)
+        for (isize j = 0; j < countof(s); j += 1)
             check(s[i], s[j]);
     printf("%d\n", h as i64);
     Rand r(0x9e3779b97f4a7c15);

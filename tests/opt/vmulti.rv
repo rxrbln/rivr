@@ -149,9 +149,8 @@ fn rows_ref(*u16 m, isize w, isize h, isize one) {
     }
 }
 
-const isize N = 160, NR = 400;
-
 fn isize main() {
+    const isize N = 160, NR = 400;
     [N]u8 x8;
     [N]u8 y8;
     [N]u32 x32;

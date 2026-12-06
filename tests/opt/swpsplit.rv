@@ -10,9 +10,8 @@ fn narrow64(*u16 c, *u8 d, *u64 a, isize n) {
     }
 }
 
-const isize N = 100;
-
 fn isize main() {
+    const isize N = 100;
     [N]u64 a64;
     [N]u16 c16;
     [N]u8 c8;

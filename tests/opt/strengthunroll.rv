@@ -10,9 +10,8 @@ fn i64 colsum(*i64 a, usize n, usize j) {
     s
 }
 
-const usize N = 7;
-
 fn isize main() {
+    const usize N = 7;
     [N * N]i64 m;
     for (usize k = 0; k < N * N; k += 1)
         m[k] = k as i64;

@@ -54,8 +54,6 @@ fn i64 sum(*Node n) {
     s
 }
 
-const isize NNODES = 5;
-
 fn main() {
     // layout like C: offsets 0, 8, 16, size 24
     [2]Pad p;
@@ -81,11 +79,11 @@ fn main() {
     c = b;
     printf("%d\n", c.id as i64);
     // a list on the stack
-    [NNODES]Node ns;
+    [5]Node ns;
     isize i = 0;
-    while i < NNODES {
+    while i < countof(ns) {
         ns[i].key = (i * i + 1) as i64;
-        ns[i].next = if (i < NNODES - 1) &ns[i + 1] else &ns[i];
+        ns[i].next = if (i < countof(ns) - 1) &ns[i + 1] else &ns[i];
         i += 1;
     }
     printf("%d\n", sum(&ns[0]));

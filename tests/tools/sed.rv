@@ -24,12 +24,12 @@ struct Node {
     i64 lo, hi;
 }
 
-// the byte values; a set has a bit for each in words
+// the byte values
 const isize BYTES = 256;
-const isize WORDS = BYTES / (sizeof(u64) * 8);
 
+// a set of bytes: a bit for each byte value in words
 struct Set {
-    [WORDS]u64 w;
+    [BYTES / (sizeof(u64) * 8)]u64 w;
 
     fn bool has(u8 c) return (w[c >> 6] >> (c & 63) as u64) & 1 != 0;
 

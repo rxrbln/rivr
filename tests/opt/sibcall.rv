@@ -51,7 +51,7 @@ fn isize total(isize a) {
     t[0] = a;
     t[1] = a * 2;
     t[2] = a * 3;
-    sum(&t[0], sizeof(t) / sizeof(isize))
+    sum(&t[0], countof(t))
 }
 
 fn fail(isize n) {

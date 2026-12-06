@@ -243,7 +243,7 @@ fn views() {
     // integers
     [11]*u8 nums = ["123", "-123", "+5", "", "-", "12a", " 1", "9223372036854775807",
         "-9223372036854775808", "9223372036854775808", "99999999999999999999"];
-    for (isize k = 0; k < sizeof(nums) / sizeof(*u8); k += 1) {
+    for (isize k = 0; k < countof(nums); k += 1) {
         Str v(nums[k]);
         i64 x, bool good = v.to_i64();
         if (good)

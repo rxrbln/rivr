@@ -69,9 +69,8 @@ fn f16 half(f32 x) {
     return x as f16;
 }
 
-const isize N = 131;
-
 fn isize main() {
+    const isize N = 131;
     fn f32(f16) cw = wide;
     fn f16(f32) ch = half;
     [N]f16 a;

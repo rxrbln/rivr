@@ -30,7 +30,7 @@ fn main() {
     [M]u8 local;
     printf("%d\n", sizeof(Buf) as i64 + sizeof([N]u8) as i64 * 100);
     words[5] = 7;
-    printf("%d\n", sizeof(words) as i64 / 8 + first(&words) * 10);
+    printf("%d\n", countof(words) + first(&words) * 10);
     printf("%d\n", sizeof(early) as i64 + sizeof(local) as i64 * 100);
     arr[0] = 3;
     printf("%d\n", cap(1, &arr));

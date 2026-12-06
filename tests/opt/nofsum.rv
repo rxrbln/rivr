@@ -18,15 +18,13 @@ fn f32 id(f32 x) {
     return x;
 }
 
-const isize N = 67;
-
 fn isize main() {
     fn f32(f32) h = id;
-    [N]f32 x;
-    for (isize i = 0; i < N; i += 1)
+    [67]f32 x;
+    for (isize i = 0; i < countof(x); i += 1)
         x[i] = 1.0;
     isize bad = 0;
-    for (isize n = 0; n < N; n += 1) {
+    for (isize n = 0; n < countof(x); n += 1) {
         f32 s = 16777216.0;
         for (isize i = 0; i < n; i += 1)
             s += h(x[i]);

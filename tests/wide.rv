@@ -6,8 +6,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // modes: soft
 
-const isize NVALS = 8;
-[NVALS]u64 vals = [0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x123456789abcdef0, 0x8000000000000000,
+[8]u64 vals = [0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x123456789abcdef0, 0x8000000000000000,
     0xffffffffffffffff];
 
 // a 64-bit hash of the results, printed per group; mix collects them,
@@ -92,8 +91,8 @@ fn Two two(i32 a, i64 b) {
 }
 
 fn main() {
-    for (isize i = 0; i < NVALS; i += 1) {
-        for (isize j = 0; j < NVALS; j += 1) {
+    for (isize i = 0; i < countof(vals); i += 1) {
+        for (isize j = 0; j < countof(vals); j += 1) {
             u64 a = vals[i];
             u64 b = vals[j];
             mix(a + b);
@@ -132,7 +131,7 @@ fn main() {
         }
     }
     done();
-    for (isize i = 0; i < NVALS; i += 1) {
+    for (isize i = 0; i < countof(vals); i += 1) {
         for (u64 s = 0; s < 64; s += 1) {
             u64 a = vals[i];
             mix(a << s);
@@ -156,7 +155,7 @@ fn main() {
     mix(vals[5] <<< 12);
     mix(vals[5] >>> 44);
     done();
-    for (isize i = 0; i < NVALS; i += 1) {
+    for (isize i = 0; i < countof(vals); i += 1) {
         u64 a = vals[i];
         mix(a as u8 as u64);
         mix(a as i8 as i64 as u64);

@@ -5,8 +5,7 @@
 // both forms must agree (the expected values are zlib's)
 import lib.testing;
 
-const isize LEN = 20000;
-[LEN]u8 data;
+[20000]u8 data;
 
 fn both(*u8 p, isize n) {
     u32 x = adler32_bytes(1, p, n);
@@ -22,13 +21,13 @@ fn main() {
     both("abc", 3);
     both("", 0);
     isize i;
-    for (i = 0; i < LEN; i += 1)
+    for (i = 0; i < countof(data); i += 1)
         data[i] = 0xff;
-    both(&data[0], LEN);
+    both(&data[0], countof(data));
     both(&data[0], 5552);
     both(&data[0], 5553);
     Rand r(7);
-    for (i = 0; i < LEN; i += 1)
+    for (i = 0; i < countof(data); i += 1)
         data[i] = r.top(8) as u8;
     u64 h = 0;
     isize n;
@@ -46,8 +45,8 @@ fn main() {
     u32 y = 1;
     isize at = 0;
     isize k = 1;
-    while at < LEN {
-        isize m = if (LEN - at < k) LEN - at else k;
+    while at < countof(data) {
+        isize m = if (countof(data) - at < k) countof(data) - at else k;
         x = adler32_bytes(x, &data[at], m);
         y = adler32_sums(y, &data[at], m);
         at += m;

@@ -7,8 +7,8 @@
 // modes: base pic obj ext jit
 import lib.testing;
 
-const isize NSP = 32, NSPECIAL = 2 * NSP;
-const [NSP]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff),
+const isize NSPECIAL = 2 * countof(SP);
+const [32]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000fffffffffffff),
     bitcast(0x0010000000000000), bitcast(0x3c30000000000000), 1e-10, 0.25, 0.5, 0.7,
     bitcast(0x3fefffffffffffff), 1.0, bitcast(0x3ff0000000000001), 1.5, 1.5707963267948966, 2.0,
     3.0, 3.141592653589793, 10.0, 22.0, 100.0, 709.782712893384, 710.0, 745.1332191019411, 1e22,
@@ -17,10 +17,10 @@ const [NSP]f64 SP = [0.0, bitcast(0x0000000000000001), bitcast(0x000ffffffffffff
 const isize NRAND = 500;
 
 fn f64 input(isize i, *Rand r) {
-    if (i < NSP)
+    if (i < countof(SP))
         return SP[i];
     if (i < NSPECIAL)
-        return -SP[i - NSP];
+        return -SP[i - countof(SP)];
     if (i & 1 != 0)
         return bitcast(r.next());
     (r.top(32) as i64 - 2147483648) as f64 * 3.7252902984619140625e-09
@@ -56,12 +56,11 @@ const [NF1F]*u8 N1F = ["sinf", "cosf", "tanf", "expf", "logf", "log2f", "cbrtf",
 
 // expf and tanhf edges: zeros, infinities, NaN, expf's overflow and
 // underflow thresholds, a subnormal result, tiny, tanhf's saturation
-const isize NEDGE = 14;
-const [NEDGE]u32 EDGE32 = [0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x42b17217,
+const [14]u32 EDGE32 = [0x00000000, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x42b17217,
     0x42b17218, 0xc2cff1b4, 0xc2cff1b5, 0xc2b00000, 0x0da24260, 0x41102cb3, 0x41102cb4, 0xc1a00000];
 
 fn main() {
-    for (isize i = 0; i < NEDGE; i += 1) {
+    for (isize i = 0; i < countof(EDGE32); i += 1) {
         f32 x = bitcast(EDGE32[i]);
         printf("%x expf %x tanhf %x\n", EDGE32[i], key32(expf(x)), key32(tanhf(x)));
     }

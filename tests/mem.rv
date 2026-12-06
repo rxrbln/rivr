@@ -22,27 +22,26 @@ fn fill(*u16 p, isize n, u16 v) {
     }
 }
 
-const isize NA = 10, NBIG = 100, N = 4;
-
 fn main() {
+    const isize N = 4;
     i64 x = 3;
     i64 y = 4;
     swap(&x, &y);
     printf("%d\n", x * 10 + y);
-    [NA]i32 a;
+    [10]i32 a;
     isize i = 0;
-    while i < NA {
+    while i < countof(a) {
         a[i] = (i * i) as i32 - 20;
         i += 1;
     }
-    printf("%d\n", sum(&a[0], NA));
+    printf("%d\n", sum(&a[0], countof(a)));
     a[3] += 100;
     printf("%d\n", a[3] as i64);
-    [NBIG]u16 big;
-    printf("%d\n", big[NBIG - 1] as i64);
-    fill(&big[0], NBIG, 65530);
+    [100]u16 big;
+    printf("%d\n", big[countof(big) - 1] as i64);
+    fill(&big[0], countof(big), 65530);
     printf("%d\n", big[0] as i64);
-    printf("%d\n", big[NBIG - 1] as i64);
+    printf("%d\n", big[countof(big) - 1] as i64);
     [N][N]u8 m;
     isize r = 0;
     while r < N {

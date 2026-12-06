@@ -77,9 +77,8 @@ fn isize unity() {
     1
 }
 
-const isize N = 300;
-
 fn isize main() {
+    const isize N = 300;
     [N]u8 a8;
     [N]u16 a16;
     [N]i64 a64;

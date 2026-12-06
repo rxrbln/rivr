@@ -62,9 +62,8 @@ fn isize find32(*u32 p, isize n, u32 x) {
     i
 }
 
-const isize N = 100;
-
 fn isize main() {
+    const isize N = 100;
     [N]i8 a8;
     [N]i8 b8;
     [N]i8 c8;

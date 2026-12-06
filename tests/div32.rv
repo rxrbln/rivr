@@ -25,10 +25,8 @@ fn mix(u32 v) {
     h = h * 31 + v;
 }
 
-const isize N = 14;
-
 fn main() {
-    [N]u32 v;
+    [14]u32 v;
     v[0] = 0;
     v[1] = 1;
     v[2] = 0xffffffff;
@@ -43,8 +41,8 @@ fn main() {
     v[11] = 0xedcba987;
     v[12] = 0xffff;
     v[13] = 0x10000;
-    for (isize i = 0; i < N; i += 1) {
-        for (isize j = 0; j < N; j += 1) {
+    for (isize i = 0; i < countof(v); i += 1) {
+        for (isize j = 0; j < countof(v); j += 1) {
             if (v[j] == 0)
                 continue;
             if v[i] == 0x80000000 && v[j] == 0xffffffff {

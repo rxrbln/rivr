@@ -18,9 +18,8 @@ fn isize firstNeg(*i64 m, isize rows, isize cols) {
     found
 }
 
-const isize ROWS = 3, COLS = 4, N = 3;
-
 fn isize main() {
+    const isize ROWS = 3, COLS = 4, N = 3;
     [ROWS * COLS]i64 m = [1, 2, 3, 4, 5, 6, 7, -8, 9, -10, 11, 12];
     if (firstNeg(&m[0], ROWS, COLS) != 7)
         return 1;

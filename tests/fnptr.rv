@@ -66,16 +66,14 @@ fn i64 fact(i64 n) {
     n * next(n - 1)
 }
 
-const isize NOPS = 4;
-
 fn main() {
     fn i64(i64, i64) f = add;
     printf("%d\n", f(2, 3) + apply(sub, 10, 4) * 100);
-    [NOPS]fn i64(i64, i64) ops = [add, sub, mul, low];
+    [4]fn i64(i64, i64) ops = [add, sub, mul, low];
     i64 s = 0;
     isize i = 0;
     while i < 8 {
-        s = s * 10 + ops[i % NOPS](i as i64 + 3, 2) % 10;
+        s = s * 10 + ops[i % countof(ops)](i as i64 + 3, 2) % 10;
         i += 1;
     }
     printf("%d\n", s);

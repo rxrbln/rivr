@@ -19,5 +19,5 @@ fn i16 count(*i32 c, isize n) {
 [6]i32 v = [1, 5, 2, 9, 4, 0];
 
 fn isize main() {
-    (count(&v[0], sizeof(v) / sizeof(i32)) as i64 - 33 + 42) as isize
+    (count(&v[0], countof(v)) as i64 - 33 + 42) as isize
 }

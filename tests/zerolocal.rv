@@ -3,13 +3,12 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-const isize N = 16;
 *i64 seen;
 *u64 other;
 
 fn i64 dirty() {
-    [N]i64 junk;
-    for (isize i = 0; i < N; i += 1)
+    [16]i64 junk;
+    for (isize i = 0; i < countof(junk); i += 1)
         junk[i] = -1;
     seen = &junk[3];
     junk[7]

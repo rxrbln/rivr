@@ -41,7 +41,7 @@ fn main() {
     len[6] = 100;
     len[7] = 1000;
     u64 h = 0;
-    for (isize k = 0; k < sizeof(len) / sizeof(isize); k += 1) {
+    for (isize k = 0; k < countof(len); k += 1) {
         isize n = len[k];
         isize o = k % 3;
         rgba_gray(&o1[o], &a[o], n);

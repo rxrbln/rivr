@@ -54,7 +54,7 @@ fn isize main() {
     [8]u64 pats = [0, 0x8000000000000000, 0x3ff0000000000000, 0x7ff0000000000000,
         0x7ff4000000000123, 0xfff8000000000001, 1, 0x000fffffffffffff];
     isize k = 0;
-    while k < sizeof(pats) / sizeof(u64) {
+    while k < countof(pats) {
         B64 b;
         b.u = pats[k];
         if (bits(b.d) != pats[k])

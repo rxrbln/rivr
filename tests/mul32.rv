@@ -24,11 +24,9 @@ fn u32 wide(u64 a, u64 b) {
     (a as u32) * (b as u32)
 }
 
-const isize N = 8;
-
 fn main() {
     u32 h = 0;
-    [N]u32 v;
+    [8]u32 v;
     v[0] = 0;
     v[1] = 1;
     v[2] = 0xffff;
@@ -37,8 +35,8 @@ fn main() {
     v[5] = 0x8000;
     v[6] = 0x7fffffff;
     v[7] = 0x80000000;
-    for (isize i = 0; i < N; i += 1) {
-        for (isize j = 0; j < N; j += 1) {
+    for (isize i = 0; i < countof(v); i += 1) {
+        for (isize j = 0; j < countof(v); j += 1) {
             h = h * 31 + mulu(v[i], v[j]);
             h = h * 31 + muls(v[i] as i32, v[j] as i32) as u32;
         }

@@ -8,8 +8,7 @@ struct Node {
 
 *Node head = null;
 fn i64(i64) hook = null;
-const isize NPOOL = 4;
-[NPOOL]Node pool;
+[4]Node pool;
 
 fn i64 sum(*Node n) {
     i64 s = 0;
@@ -34,9 +33,9 @@ fn isize main() {
     if (head != null || hook != null)
         return 1;
     isize i = 0;
-    while i < NPOOL {
+    while i < countof(pool) {
         pool[i].v = i as i64 + 9;
-        pool[i].next = if (i == NPOOL - 1) null else &pool[i + 1];
+        pool[i].next = if (i == countof(pool) - 1) null else &pool[i + 1];
         i += 1;
     }
     head = &pool[0];

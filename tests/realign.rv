@@ -41,7 +41,7 @@ fn pack(*u32 o, *u8 p, isize n) {
         o[i] = (p[4 * i] as u32 + (p[4 * i + 2] as u32 << 9)) ^ 0x1234;
 }
 
-const isize NB = 128, NW = 64, NP = 256;
+const isize NB = 128, NW = 64;
 [NB]u8 ba;
 [NB]u8 bb;
 [NB]u8 bo;
@@ -53,7 +53,7 @@ const isize NB = 128, NW = 64, NP = 256;
 [NW]u32 wo;
 [NW]f32 fx;
 [NW]f32 fy;
-[NP]u8 pp;
+[256]u8 pp;
 
 fn fill(isize n, isize d) {
     for (isize i = 0; i < NB; i += 1) {
@@ -71,7 +71,7 @@ fn fill(isize n, isize d) {
         fx[i] = (i * 5 + d) as f32 * 0.125;
         fy[i] = (i - n) as f32 * 0.75;
     }
-    for (isize i = 0; i < NP; i += 1)
+    for (isize i = 0; i < countof(pp); i += 1)
         pp[i] = (i * 13 + d) as u8;
 }
 

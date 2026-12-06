@@ -31,9 +31,8 @@ fn col(*i32 x, *i32 a, usize n, usize s) {
         *x = *x * 2 + a[k * s];
 }
 
-const usize MN = 4, NA = 8, NDATA = 16;
 i64 total;
-[NDATA]i64 data;
+[16]i64 data;
 
 // x[i] over the rows: checked once before the rows; x in a's last row
 // overlaps that row's loop: the original loops then
@@ -54,7 +53,7 @@ fn tri(*i64 x, *i64 a, usize n) {
 
 // several exits; total is not reachable through data
 fn i64 search(i64 v) {
-    for (usize k = 0; k < NDATA; k += 1) {
+    for (usize k = 0; k < countof(data); k += 1) {
         total += data[k];
         if (data[k] == v)
             return k as i64;
@@ -63,6 +62,7 @@ fn i64 search(i64 v) {
 }
 
 fn main() {
+    const usize MN = 4;
     [MN * MN]i32 c;
     [2 * MN * MN]i16 ab;
     for (usize k = 0; k < 2 * MN * MN; k += 1)
@@ -74,28 +74,28 @@ fn main() {
     printf("%d\n", s);
     // C overlapping A: the original loop
     [24]i16 m;
-    for (usize k = 0; k < sizeof(m) / sizeof(i16); k += 1)
+    for (usize k = 0; k < countof(m); k += 1)
         m[k] = (k % 5) as i16;
     mm(2, (&m[0]) as *i32, &m[0], &m[8]);
     s = 0;
-    for (usize k = 0; k < sizeof(m) / sizeof(i16); k += 1)
+    for (usize k = 0; k < countof(m); k += 1)
         s = s * 3 + m[k] as i64;
     printf("%d\n", s);
-    [NA]i64 a;
-    for (usize k = 0; k < NA; k += 1)
+    [8]i64 a;
+    for (usize k = 0; k < countof(a); k += 1)
         a[k] = k as i64 + 1;
     i64 x = 100;
-    acc(&x, &a[0], NA);
-    acc(&a[3], &a[0], NA);
+    acc(&x, &a[0], countof(a));
+    acc(&a[3], &a[0], countof(a));
     printf("%d %d\n", x, a[3]);
     acc(&x, &a[0], 0);
     printf("%d\n", x);
-    down(&x, &a[0], NA);
-    down(&a[0], &a[0], NA);
-    down(&a[NA - 1], &a[0], NA);
-    printf("%d %d %d\n", x, a[0], a[NA - 1]);
+    down(&x, &a[0], countof(a));
+    down(&a[0], &a[0], countof(a));
+    down(&a[countof(a) - 1], &a[0], countof(a));
+    printf("%d %d %d\n", x, a[0], a[countof(a) - 1]);
     [12]i32 b;
-    for (usize k = 0; k < sizeof(b) / sizeof(i32); k += 1)
+    for (usize k = 0; k < countof(b); k += 1)
         b[k] = k as i32;
     i32 y = 1;
     col(&y, &b[0], 4, 3);
@@ -103,14 +103,14 @@ fn main() {
     col(&b[7], &b[0], 4, 3);
     col(&b[1], &b[0], 0, 3);
     printf("%d %d %d %d\n", y, b[6], b[7], b[1]);
-    for (usize k = 0; k < NDATA; k += 1)
+    for (usize k = 0; k < countof(data); k += 1)
         data[k] = k as i64 * 2;
     i64 f = search(10);
     i64 g = search(7);
     printf("%d %d %d\n", f, g, total);
     [20]i64 r;
     [4]i64 rx;
-    for (usize k = 0; k < sizeof(r) / sizeof(i64); k += 1)
+    for (usize k = 0; k < countof(r); k += 1)
         r[k] = k as i64 + 1;
     rows(&rx[0], &r[0], 4);
     rows(&r[12], &r[0], 4);

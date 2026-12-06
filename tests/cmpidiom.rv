@@ -159,9 +159,9 @@ fn u64 fimm(f64 p) {
 
 fn main() {
     u64 h = 0, hb = 0, hm = 0, hf = 0, n = 0;
-    for (u32 i = 0; i < sizeof(W) / sizeof(u64); i += 1) {
+    for (u32 i = 0; i < countof(W); i += 1) {
         hm = mix(hm, masks(W[i]));
-        for (u32 j = 0; j < sizeof(W) / sizeof(u64); j += 1) {
+        for (u32 j = 0; j < countof(W); j += 1) {
             h = mix(h, values(W[i], W[j]));
             h = mix(h, values32(W[i] as u32, W[j] as u32));
             hb = mix(hb, branches(W[i], W[j]));

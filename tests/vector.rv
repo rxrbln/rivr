@@ -178,9 +178,8 @@ fn f64 sumd(*f64 p, isize n) {
     s
 }
 
-const isize N = 160;
-
 fn main() {
+    const isize N = 160;
     [N]u32 a;
     [N]u32 b;
     [N]u32 c;
@@ -237,7 +236,7 @@ fn main() {
     len[19] = 150;
     u64 h = 0;
     isize k = 0;
-    while k < sizeof(len) / sizeof(isize) {
+    while k < countof(len) {
         const isize n = len[k];
         isize o = 0;
         while o < 3 {
@@ -290,7 +289,7 @@ fn main() {
     // 32-bit lane multiplication
     h = 0;
     k = 0;
-    while k < sizeof(len) / sizeof(isize) {
+    while k < countof(len) {
         mul32(&c[0], &a[k % 3], &b[0], len[k]);
         h = h * 7 + hash32(&c[0], len[k]);
         k += 1;

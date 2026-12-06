@@ -47,9 +47,10 @@ fn isize len32(*u32 p) {
 }
 
 // the strings' length, the arrays searched, a 64 KiB region and the mapping of two
-const isize SLEN = 72, N = 100, REGION = 65536, MAP = 2 * REGION;
+const isize SLEN = 72, REGION = 65536, MAP = 2 * REGION;
 
 fn main() {
+    const isize N = 100;
     printf("%d\n", strcmp("DHRYSTONE PROGRAM, 1'ST STRING",
         "DHRYSTONE PROGRAM, 2'ND STRING") as i64);
     printf("%d\n", strcmp("abc", "abc") as i64);
