@@ -92,7 +92,10 @@ enum Op : u16 {
   FDIV,  // d, a, b; imm = 1 for double precision
   FABS,
   FSQRT,
-  FNEG,   // d, a; imm = 1 for double precision (fneg: PA 2.0)
+  FNEG,  // d, a; imm = 1 for double precision (fneg: PA 2.0)
+  // d, a, b, c: d = a * b + c and -(a * b) + c rounded once; imm as FADD (PA 2.0)
+  FMPYFADD,
+  FMPYNFADD,
   FCNV,   // d, a; imm = sub | sf << 4 | df << 6 (formats 0 word/sgl, 1 dword/dbl)
   XMPYU,  // d, a, b; imm: bit 0 a's right half, bit 1 b's: the 64-bit product
   DIVS,
@@ -192,9 +195,17 @@ inline MInst mP(u16 op) {
   return m;
 }
 
+// optional extensions of the 32-bit target (hppa64: all in PA 2.0): PA 2.0
+// instructions in narrow mode (a PA-8000 or later), fmpyfadd, MAX-1 and MAX-2
+enum Ext : u32 { EXT_PA20 = 1u << 0,
+                 EXT_FMA = 1u << 1,
+                 EXT_MAX1 = 1u << 2,
+                 EXT_MAX2 = 1u << 3 };
+
 struct HPPA : Target {
   explicit HPPA(bool wide);
   bool w64;  // PA 2.0 wide mode, the 64-bit runtime
+  bool enableExt(std::string_view name) override;
   // wide mode: four xmpyu through memory and the carries (Sel::mul64)
   u32 mulHighCost() const override { return w64 ? 20 : 1; }
   u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }

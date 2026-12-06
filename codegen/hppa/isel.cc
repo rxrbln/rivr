@@ -14,9 +14,10 @@ static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
 struct Sel : ISel {
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide) : ISel(m, fn, out), w64(wide), W(wide ? 64 : 32) {}
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool wide, u32 e) : ISel(m, fn, out), w64(wide), ext(e), W(wide ? 64 : 32) {}
   bool w64;
-  u32 W;  // word bits
+  u32 ext;  // Ext
+  u32 W;    // word bits
 
   u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
   u32 counter() {
@@ -427,13 +428,22 @@ struct Sel : ISel {
     }
     // PA 1.1 has no fneg: a product with -1 flips the sign of zeros too
     case ::Op::FNeg: {
-      if (w64) {
+      if (ext & EXT_PA20) {
         put(mI(FNEG, v(i), reg(a), dbl));
         break;
       }
       u32 ra = reg(a), m1 = newV(RC_FP);
       fconst(m1, dbl ? 0xbff0000000000000ull : 0xbf800000ull, !dbl);
       MInst m = mR(FMPY, v(i), ra, m1);
+      m.imm = dbl;
+      put(m);
+      break;
+    }
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      MInst m = mR(neg ? FMPYNFADD : FMPYFADD, v(i), ra, rb);
+      m.nu = 3;
+      m.r[3] = rc;
       m.imm = dbl;
       put(m);
       break;
@@ -505,6 +515,8 @@ struct Sel : ISel {
       put(mMV(v(i), RET0));
   }
 
+  // fmpynfadd: a negated product
+  u32 fmaNegs(u8 ty) override { return 1; }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   // selects nullify by cmpiclr: compares with an 11-bit constant
   bool foldsSelect(Inst* c) override {
@@ -675,6 +687,7 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv:
     case ::Op::FNeg:
+    case ::Op::FMA:
     case ::Op::FSqrt:
     case ::Op::FAbs:
     case ::Op::FEq:
@@ -914,7 +927,7 @@ struct Sel : ISel {
 };
 
 void HPPA::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  Sel s(m, f, mf, w64);
+  Sel s(m, f, mf, w64, ext);
   s.run();
 }
 
