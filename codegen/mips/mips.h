@@ -107,6 +107,7 @@ enum Op : u16 {
   FMOVN,    // d, a, c, d: FPRs moved if GPR c != 0; imm = single
   MOVT,     // d, a, d: d = a if FCC0 is set
   SYSCALL,  // aux = arguments; -errno on errors
+  PREF,     // base, imm; aux = hint (MIPS IV: 0 load, 1 store)
   // MIPS32r2 / MIPS64r2 (--cpu +r2)
   ROTR,
   ROTRV,

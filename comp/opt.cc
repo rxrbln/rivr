@@ -5075,10 +5075,11 @@ struct Opt {
         return j;
     return b->insts.n;
   }
-  // only addresses of accesses (fp: of floats), or of constant offsets from it
+  // only addresses of accesses (fp: of floats) and prefetches, or of
+  // constant offsets from it
   static bool addressOnly(Inst* a, bool fp = false) {
     for (Inst* u : a->users) {
-      if (u->op == Op::DbgValue)
+      if (u->op == Op::DbgValue || u->op == Op::Prefetch)
         continue;
       bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
       if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
@@ -5442,26 +5443,34 @@ struct Opt {
     bool sign = c->op == Op::LtS;
     return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
   }
-  // P is entered only where a < b holds (compare c's kind): the facts at
-  // its entry (factsAt; with to, first P's own branch into to) hold a < b,
-  // not b <= a, or decide it by ranges (unsigned 0 < b: b != 0)
-  bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr) {
+  // P is entered only where a < b holds (compare c's kind): the branch of
+  // its only predecessor on a < b, or the other way on b <= a (with to: P's
+  // own branch into to); with ranges (current dominators) also the facts at
+  // P's entry (factsAt) that hold either or decide it (unsigned 0 < b: b != 0)
+  bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false) {
     // or constants that hold it
     if (isC(a) && isC(b) && !c->imm) {
       u32 sh = 64 - M.wordBits;
       return c->op == Op::LtS ? a->imm < b->imm : (u64)a->imm << sh < (u64)b->imm << sh;
     }
-    Vec<Fact> fs;
-    Inst* t = to ? P->term() : nullptr;
-    if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1])
-      fs.push(Fact{t->args[0], t->tgt[0] == to});
-    factsAt(P, fs);
+    Inst* gt = to ? P->term() : P->preds.n == 1 ? P->preds[0]->term()
+                                                : nullptr;
+    to = to ? to : P;
+    Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
     Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
+    if (g && g->imm == c->imm &&
+        ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
+         (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to)))
+      return true;
+    Vec<Fact> fs;
+    i64 v;
+    if (!ranges || to != P)
+      return false;
+    factsAt(P, fs);
     for (const Fact& F : fs)
       if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
         return true;
-    i64 out;
-    return decides(fs, c->op, a, b, (u32)c->imm, out) && out;
+    return decides(fs, c->op, a, b, (u32)c->imm, v) && v;
   }
   // a memory access at p (plus constants or an invariant) in a block that
   // runs on every iteration (dominating the latches): p stays in one object
@@ -5517,7 +5526,7 @@ struct Opt {
   }
   void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
     for (Inst* u : a->users)
-      if (u->op == Op::Load || u->op == Op::Store)
+      if (u->op == Op::Load || u->op == Op::Store || u->op == Op::Prefetch)
         out.push(Acc{u, d, plain});
       else if (u->op == Op::Add)
         accessesAt(u, d + u->args[1]->imm, false, out);
@@ -5528,7 +5537,8 @@ struct Opt {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
-      u32 sh = indexed ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
+      // prefetches without an index form
+      u32 sh = indexed && a.m->op != Op::Prefetch ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
       if (!(sh & 1))
         none = true;
       else if (g.s >= 8 || !(sh >> g.s & 1))
@@ -5558,7 +5568,7 @@ struct Opt {
     for (u32 k = 0; k < g.acc.n; k++) {
       Inst* m = g.acc[k].m;
       inX &= m->bb == X;
-      if (m->bb != X)
+      if (m->bb != X || m->op == Op::Prefetch)
         continue;
       u32 j = indexOf(X, m);
       bool st = m->op == Op::Store;
@@ -5759,7 +5769,7 @@ struct Opt {
         Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
         bool counted = cmp && !down && countable(L);
         bool exitOk = cmp && (counted ||
-                              (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n)));
+                              (wordTest(cmp, iv->args[L.pk], n) && guarded(L.P, cmp, down ? n : iv->args[L.pk], down ? iv->args[L.pk] : n, nullptr, true)));
         gone.resize(f->nextId);
         // every choice: groups as pointers (mask), the scaled index of the
         // other ones as induction variables of their own (sc); per
@@ -5992,7 +6002,7 @@ struct Opt {
         for (Inst* u : x->users)
           only &= u == iv || u == cmp || u->op == Op::DbgValue;
         Inst* i0 = iv->args[L.pk];
-        if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n))
+        if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true))
           continue;
         Inst *q = nullptr, *y = nullptr;
         u32 k = 64;
@@ -7072,6 +7082,8 @@ struct Opt {
     for (Block* b : f->blocks)
       heads.push(b);
     for (Block* H : heads) {
+      if (any)
+        dominators();
       if (!loopAt(H, lp) || !countable(lp))
         continue;
       Block *L = lp.latches[0], *P = lp.P;
@@ -7131,7 +7143,7 @@ struct Opt {
       Inst* cnt = make(Op::Sub, b, a, P, loc);
       seq.push(cnt);
       // the guard: P only after a branch on i0 < n (or not n <= i0)
-      bool guard = guarded(P, c, i0, n);
+      bool guard = guarded(P, c, i0, n, nullptr, true);
       if (!guard) {
         Inst* lt = make(c->op, v, n, P, loc);
         lt->imm = c->imm;

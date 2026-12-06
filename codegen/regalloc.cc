@@ -1024,7 +1024,8 @@ static bool sameInst(const MInst& a, const MInst& b) {
   return true;
 }
 
-// a reload of a spill slot into a register that still holds it goes: per
+// a reload of a spill slot into a register that still holds it goes, one
+// that another register holds becomes a copy where the target has one: per
 // block, from spill loads and stores until the register or the slot is
 // written again or a call clobbers (spill slots are not addressed otherwise)
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
@@ -1041,8 +1042,13 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       if (spill && m.nd == 1 && m.r[0] < NPHYS && sameInst(m, T.spillLoad(m.r[0], m.sym))) {
         if (holds[m.r[0]] == s)
           continue;
+        // forwarded from another register that holds the slot
+        MInst c = m;
+        for (u32 r = 0; r < NPHYS; r++)
+          if (holds[r] == s && T.reloadCopy(m.r[0], r, c))
+            break;
         holds[m.r[0]] = s;
-        out.push(m);
+        out.push(c);
         continue;
       }
       if (spill && m.nd == 0) {
@@ -1068,7 +1074,27 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       out.push(m);
     }
-    mb.insts = std::move(out);
+    // a spill store the block overwrites before any reload goes
+    Vec<u8> over;
+    over.resize(f.slots.n);
+    u32 keep = out.n;
+    for (u32 k = out.n; k-- > 0;) {
+      const MInst& m = out[k];
+      bool spill = !(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym >= first && m.sym < f.slots.n;
+      bool drop = false, store = false;
+      for (u32 j = 0; spill && m.nd == 0 && j < m.nu; j++)
+        store |= m.r[j] < NPHYS && sameInst(m, T.spillStore(m.r[j], m.sym));
+      if (store) {
+        drop = over[m.sym];
+        over[m.sym] = 1;
+      } else if (spill)
+        over[m.sym] = 0;
+      if (!drop)
+        out[--keep] = m;
+    }
+    mb.insts.clear();
+    for (u32 k = keep; k < out.n; k++)
+      mb.insts.push(out[k]);
   }
 }
 

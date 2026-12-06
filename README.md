@@ -163,7 +163,11 @@ Working end to end on all targets:
   them. After allocation a reload of a spill slot into a register that
   still holds it goes (per block, until the register or the slot is
   written or a call clobbers; spill slots have no address): on the Atom
-  CoreMark +0.9%, SciMark's sparse multiply +10%. Spill slot coalescing
+  CoreMark +0.9%, SciMark's sparse multiply +10%. A reload of a slot
+  another register holds becomes a register copy where the target offers
+  one (x86: a store and its reload, or two reloads of one slot, as
+  `mov %ebx,8(%esp)` then `mov %ebx,%edx`), and a spill store that the
+  block overwrites before any reload goes. Spill slot coalescing
   (Chaitin's coalescing applied to slots, as LLVM's StackSlotColoring):
   spilled values joined by a copy whose live intervals are disjoint share
   one slot, innermost loops' copies first, and the copy goes; the rotated
@@ -448,7 +452,9 @@ Working end to end on all targets:
   `v = i0 + 1` as the test computes it (wrapping; 32-bit operands extended
   for the difference); the entry sets the register to that (`CountSet`)
   and the test becomes `CountBr`. Entered only through a branch on
-  `i0 < n` (the rotated loop's guard), `v <= n` and the count is `n - v`
+  `i0 < n` (the rotated loop's guard, or a dominating branch whose value
+  ranges decide it, as jump threading's: PowerPC's `utf8_ascii` sets `ctr`
+  to `n` instead of a branch-free max), `v <= n` and the count is `n - v`
   without the select. A register tested as a signed word (`CL_SIGNED`,
   i860's `bla`: counts below 2^(w-1)) takes larger counts in two parts
   where they are not known to be smaller (`v >= 0` for a signed test, `n`
@@ -469,7 +475,7 @@ Working end to end on all targets:
   GCC. Constant folding takes the width of 32-bit compares (`imm` 32)
   into account.
 - Prefetching on targets with `FT_PREFETCH` (`-O3`; IA-64 `lfetch`, RISC-V
-  Zicbop `prefetch.r`/`.w`; Mowry,
+  Zicbop `prefetch.r`/`.w`, MIPS n64 `pref` with `--cpu +pref`; Mowry,
   Lam and Gupta, ASPLOS 1992), last in the optimizer: in an innermost loop,
   the accesses at one base expression stepped by a constant stride per
   iteration (a pointer phi, or `invariant + iv * scale`) form a stream,
@@ -479,6 +485,11 @@ Working end to end on all targets:
   IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
   sequential streams; Mowry's distance from the memory latency and the
   iteration time needs the latency measured on the machine first.
+  The address induction variables count a prefetch as an access at its
+  address (`addressOnly`, `accessesAt`) without an index or update form,
+  so its stream still becomes a pointer (RISC-V's prefetching loops
+  stepped an index and computed each address by a shift and an add;
+  IA-64's `lfetch` takes no displacement, which the cost model now sees).
 - Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
   GCC's `-fassociative-math`): float sum reductions vectorize into partial
   sums combined after the loop, results may differ in the last bits from
@@ -1153,7 +1164,12 @@ Working end to end on all targets:
   tried again after one step. On the SpacemiT X100 (RVV `xfer` 32,
   measured: 18 steps) UTF-8 validation of mixed text (ASCII runs of a few
   bytes) went from 144 to 211 MB/s (scalar code 220, the attempt after
-  every step before), ASCII text unchanged at 3516.
+  every step before), ASCII text unchanged at 3516. Measured and not
+  taken for fixed units: the same rent on the Atom (i386 SSE2; `kc` 4)
+  left valid-m at 58 MB/s (no attempt at all: 62, the build without vectors
+  71) and cost x86-64 12% (699 to 616), the loss is the scalar loop's own
+  code in the vector build (`lim` and the splats take registers), not the
+  attempts.
   A compare that only `VAll` and `VFirst` take (also through a `not`)
   is not turned into a vector mask on units with predicates or mask
   registers: each compares again into them (AVX-512 `k2` and `kortest`,
@@ -2992,6 +3008,17 @@ MIPS backend:
   (qemu, `mips64`, with the multiply-adds): LINPACK -2.0%, SciMark -3.8%
   more (-11.8% and -5.3% in all), the vector test -4.8% in all, the
   integer programs unchanged.
+- Prefetching (n64, `--cpu +pref`, implied by `--cpu r10000`): the
+  generic `-O3` streams as `pref` with hint 0 (load) or 1 (store) at base
+  + offset, 256 bytes ahead (Linux's page copy on the R10000, tuned on an
+  Origin 200, `arch/mips/mm/page.c`) with 32-byte lines (the R10000's
+  primary data cache, `c-r4k.c`). Not in the R5000 baseline: the MIPS IV
+  manual lets an implementation do nothing for `pref`, and with 32-byte
+  lines a stream of doubles gets one per element, which costs issue slots
+  (on the R10000 the one load/store unit) that only the machine can show
+  to pay; qemu executes it as a `nop`. Executed instructions at `-O3` with
+  `--cpu +pref` against without (qemu, `mips64`): LINPACK +16.6%,
+  SciMark +10.5%, SHA-256 +5.0%, the vector test +6.4%.
 - Calls: o32 passes the argument words as a memory image with `a0-a3` for
   the first four (callers always reserve their 16-byte home area), at
   most two leading float arguments in `f12` and `f14` (after any other
@@ -3796,7 +3823,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
-  | `r10000` | mips* | (MIPS IV; no `r2`) | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
+  | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU

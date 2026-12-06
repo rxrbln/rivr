@@ -88,6 +88,7 @@ static const char* names[] = {
     "movn.fmt",
     "movt",
     "syscall",
+    "pref",
     "rotr",
     "rotrv",
     "rotr32",
@@ -140,6 +141,10 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   // madd.fmt rounds the product except on the R8000 (MIPS IV manual rev.
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
   features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
+  // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
+  // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
+  prefetchAhead = 256;
+  prefetchLine = 32;
   // MIPS IV: float loads and stores at base + index (lwxc1, sdxc1, ...)
   if (n64) {
     addr.index(1);
@@ -199,8 +204,13 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
 }
 
 // MIPS32r2 and MIPS64r2: rotates, byte swaps within halfwords, sign
-// extension of bytes and halfwords, bit field extraction
+// extension of bytes and halfwords, bit field extraction; on n64 MIPS IV's
+// pref for the -O3 prefetching (the R10000 model's)
 bool MIPS::enableExt(std::string_view n) {
+  if (w64 && (n == "all" || n == "pref"))
+    features |= FT_PREFETCH;
+  if (n == "pref")
+    return w64;
   if (n != "all" && n != "r2")
     return false;
   ext |= EXT_R2;
@@ -848,6 +858,7 @@ struct MipsEmitter : Emitter {
     case MOVZ: b32(rtype(a, b, d, 0, 0x0a)); break;
     case FMOVN: b32(cop1(fmt, b, fpr(m.r[1]), fpr(m.r[0]), 0x13)); break;
     case MOVT: b32(rtype(a, 1, d, 0, 0x01)); break;
+    case PREF: mem(51, m.aux, d, im); break;
     // errors come back as a positive errno with a3 set: -errno like elsewhere
     case SYSCALL:
       b32(0x0000000c);
