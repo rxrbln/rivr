@@ -2222,6 +2222,20 @@ Working end to end on all targets:
   operands extended already (known zero high bits) take no `clrldi` or
   `extsw`: a threshold `-(t < p[i])` of bytes is `lbzu`, `subf`,
   `sradi`, `stbu` (7 instructions before).
+- Bit field insertion (`-O1`, `ISel::bitInsert` in `codegen/isel.h`, as
+  `ISel::bitField` for extraction): `(x & ~F) | ((y >> off << lsb) & F)`,
+  F a field of ones, recognized once from known bits (`zeroAbove`,
+  `lowBits`) rather than from fixed trees: an `|`, `^` or `+` of disjoint
+  operands, one a mask of x, the other the bits of y that shifts, masks
+  and extensions place (`(y & m) << s`, `(y << s) & M`, `y & F` in
+  place, `y >> s`, a zero-extended `u8 << 8`, or a constant), and the
+  masked merge `x ^ ((x ^ y) & F)` (S. E. Anderson, Bit Twiddling Hacks).
+  Each block's insertions are decided before its selection: the masks,
+  shifts and extensions only they read are not computed (`F_INS`). On
+  64-bit targets a 32-bit form is offered too, telling whether the
+  result's upper half may be zero or x's. Backends say which forms they
+  encode (`insertOk`: source bits at y's bit 0 or elsewhere, constants);
+  without it a target's code is unchanged.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
