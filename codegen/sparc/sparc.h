@@ -238,6 +238,11 @@ struct SPARC : Target {
   }
   // a temporary of the address forms
   bool laTemp() const { return v9 && (addrModel() == AM_PC || addrModel() == AM_ANY); }
+  // the instructions of the address forms (V8 pic: call .+8, sethi, or, add)
+  u32 rematCost(const MInst& m) override {
+    static const u8 n[] = {2, 4, 6, 5};
+    return m.op == P_LA || m.op == P_LAF ? (!v9 && pic ? 4 : n[addrModel()]) : 1;
+  }
   // Sel::maskTable's tables of the module being compiled
   const IRModule* tabMod = nullptr;
   u32 tabGlobal[2] = {};

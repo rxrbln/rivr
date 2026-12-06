@@ -236,7 +236,10 @@ Working end to end on all targets:
   emitted instructions (`Target::rematCost`: 32-bit ARM's address pseudo
   is `movw`/`movt`/`add pc`, PA-RISC's `ldil`/`ldo`, MIPS's `lui`,
   `daddiu` and two `dsll`/`daddiu` pairs on n64, `lui`/`addiu` on o32,
-  `lui`/`addiu`/`addu` pic), and such chains
+  `lui`/`addiu`/`addu` pic, SPARC's address forms 2 to 6: qemu
+  instructions sparc64/sparc Richards -9.9%/-11.5%, SciMark -3.7%/-3.1%,
+  LINPACK -0.5%/-1.5%, image +1.6%/+1.3% where a merged address spills
+  in `main`; kernel text -1.9%/-1.7%), and such chains
   also move out of blocks not run each iteration (speculated as LLVM's
   MachineLICM does for rematerializable code): Richards' scheduler loop
   on `arm` keeps `tcb` and `taskid` in r5 and r6 instead of building
