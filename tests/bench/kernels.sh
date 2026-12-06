@@ -64,13 +64,15 @@ for S in $SUITES; do
 		fi
 	}
 	# nn16's C side needs _Float16 (gcc 12 on x86-64, AArch64, RISC-V): without it rivr's rows only
-	cobjs="$D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o" noc=
+	cobjs="$D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $D/$S/c-o3f.o" noc=
 	if [ $S = nn16 ] && ! echo '_Float16 x;' | $CC -c -x c - -o /dev/null > /dev/null 2>&1; then
 		cobjs= noc=-DBENCH_NOC
 	else
 		cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
 		cbuild -O2 o2 || exit 1
 		cbuild "-O3 $NATIVE" o3 || exit 1
+		# reassociated float sums, as rivr -O3 (GCC needs signed zeros and traps off for them)
+		cbuild "-O3 $NATIVE -fassociative-math -fno-signed-zeros -fno-trapping-math" o3f || exit 1
 	fi
 	# tcc, where installed, for the C suites; without unwind tables (0.9.27-32b5977
 	# put the FDE offsets into .eh_frame, not the RELA addends, until T2's

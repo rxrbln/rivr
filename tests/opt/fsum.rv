@@ -1,10 +1,10 @@
 // exit: 0
-// float sums reassociated (-fassociative-math, from -O2 on): vector partial
+// float sums reassociated (-fassociative-math, from -O3 on): vector partial
 // sums combined after the loop, f32, f64, f16 elements in f32 lanes,
 // subtracted terms, multiply-adds (contracted), tails of every length;
 // values exact in any order, against scalar references (calls)
 // ir-target: rv64
-// ir-flags: --cpu rva23+zfh+zvfh
+// ir-flags: --cpu rva23+zfh+zvfh -fassociative-math
 // ir: :f32 = vred
 // ir: :f64 = vred
 // ir: :vf64 = fma

@@ -471,6 +471,15 @@ Working end to end on all targets:
   IA-64 prefetches 352 bytes ahead, the distance IA-32 EL uses for
   sequential streams; Mowry's distance from the memory latency and the
   iteration time needs the latency measured on the machine first.
+- Floating-point reassociation (`-O3` on, `-f[no-]associative-math`, as
+  GCC's `-fassociative-math`): float sum reductions vectorize into partial
+  sums combined after the loop, results may differ in the last bits from
+  the sequential order. The benchmarks add a gcc row with
+  `-fassociative-math -fno-signed-zeros -fno-trapping-math` ("C -O3 native
+  assoc") for an equal comparison: on this host it matches gcc's plain
+  `-O3` (gcc does not vectorize nn16's sums of converted f16 values), while
+  rivr -O3 with AVX2 takes nn16's matvec from 3284 to 65669 MFLOPS (gcc
+  4887) and matmul from 4424 to 36416 (gcc 5980).
 - Floating-point contraction (`-O2` on; GCC's default `-ffp-contract=fast`
   for GNU C, its `convert_mult_to_fma` in the `widening_mul` pass, which
   GCC runs from `-O2` on; `-ffp-contract=off` disables it, `on` is not

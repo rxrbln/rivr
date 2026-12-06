@@ -11,7 +11,7 @@ struct CompileOptions {
   u32 optLevel = 0;
   bool optSize = false;  // -Os: -O2 without transformations that grow code
   bool contract = true;  // -ffp-contract=fast (off: false)
-  bool assoc = true;     // -fassociative-math (off: false)
+  i8 assoc = -1;         // -f[no-]associative-math; -1: from -O3 on
   bool debug = false;
   bool startStub = true;  // _start for executables, the JIT calls main itself
   bool object = false;    // relocatable object: all functions, main optional
