@@ -1870,6 +1870,10 @@ Working end to end on all targets:
   low word, `rldicl`/`rldicr` from either end), `ori` for 16-bit
   constants, and builds a 32-bit constant with bit 31 set without the
   shift of a zero upper half (`li 0`, `oris`, `ori`).
+  A compare of an `andi.` result with 0 in the same block, CR0 unchanged
+  since, is dropped: the record form's CR0 (of a value from 0 to 0xffff)
+  answers every compare of it with 0 (GCC's dot forms by combine;
+  `ISel::recorded`, the `andi.` kept for its CR0).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3877,6 +3881,19 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   150), Monte Carlo 31 to 40 (gcc 36), LU 240 to 266, SciMark composite
   183 to 209, CoreMark 2475 to 2890 (gcc 2704), Dhrystone +18%; SHA-256
   45.4 to 44.7 MB/s (the alignment padding).
+  Record forms are slow on the PPE as well (`CpuModel::slowRecord`):
+  `andi.` measured about 13 cycles and not pipelined (two independent
+  ones 8.89 ns per iteration against 1.26 ns for two `rlwinm`), `andi.`
+  and `cmpdi` 4.8 ns against `rlwinm`, `cmpwi`, `beq` 2.42 ns. The model
+  selects masks of contiguous ones as rotates (`rlwinm`, `rldicl`,
+  `rldicr`; GCC's `and<mode>3` takes the mask form first on every CPU),
+  other 16-bit ones as `li` and `and`, the shift count masks as
+  `rldicl`, and compares apart; no `andi.` is left in the Cell objects
+  (UTF-8 15, CoreMark 124, SciMark 136 before). UTF-8 ascii 130 to 223
+  MB/s, count 126 to 184 (gcc 195), lead 55 to 69 (gcc 68), valid ASCII
+  130 to 223, valid mixed 57 to 86 (gcc 75), CoreMark 2916 to 3722
+  (gcc 2725); SciMark unchanged (scalar builds against gcc 16.2 `-O2`,
+  whose default is `-mcpu=power4 -mtune=cell` without AltiVec).
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a
