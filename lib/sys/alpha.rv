@@ -23,3 +23,6 @@ pub const i64 O_APPEND = 0x8;
 
 pub const i64 MAP_PRIVATE = 0x02;
 pub const i64 MAP_ANONYMOUS = 0x10;
+
+// the bits of a return address that are not part of it
+pub const usize RA_FLAGS = 0;

@@ -346,6 +346,7 @@ fn backtrace(*u8 t, usize sp, usize pc) {
             ra = *((cfa as isize + r.ra) as usize as *usize);
             up = (cfa as isize - e.init.cfa - (if (e.init.saved) e.init.ra else 0)) as usize;
         }
+        ra &= ~RA_FLAGS;
         if (ra == pc && up == sp)
             return;
         pc = ra;

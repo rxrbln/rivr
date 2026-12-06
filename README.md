@@ -6874,8 +6874,8 @@ frame of their own; `tests/throw.rv` calls through a table so none is).
   and 32-bit PowerPC, IA-64 on an rx2660, SPARC V9 and V8 on an
   UltraSPARC IIIi, the others run once under qemu; qemu
   keeps IA-64's backing store current, so a missing `flushrs` shows only
-  on the hardware); PA-RISC prints its return pointers with the
-  privilege level in the low two bits (`+0x...3`). The message only on
+  on the hardware); PA-RISC's return pointers have the privilege level in
+  their low two bits, cleared (`RA_FLAGS` in lib/sys). The message only on
   AVR. IA-64's table holds the rules at
   every call and after it, what a backtrace reads; a shrink-wrapped save
   of `b0` leaves blocks laid out after it but outside its region with the
