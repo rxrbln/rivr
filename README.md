@@ -3752,6 +3752,28 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   "Postpass Code Optimization of Pipeline Constraints", ACM TOPLAS 1983),
   so the estimate counts the `nop`s the hazard pass adds and independent
   work takes their place. It runs from `-O1`.
+- Dependence breaking (GCC's `find_inc` in sched-deps, Schmidt 2011): an
+  access whose base comes from an in-place add of a constant
+  (`Target::addImm`: PowerPC `addi r,r,k`, x86 `lea`/`add`/`sub`) may go
+  before the add with the constant in its displacement, where the target
+  encodes it (`Target::dispFits`: PowerPC D forms, DS forms at multiples
+  of 4, not update or indexed forms). The edge is conditional: the access
+  waits for the add's latency and address penalty only where it stays
+  after it. SciMark's sparse loop on the Cell becomes gcc's order (`lwz
+  r,4(p)` before `addi p,p,4`): 214 to 239 MFLOPS, CoreMark 2890 to 2921;
+  with the microcoded `lwa` still in place it did not pay (117 to 112).
+  The Atom within noise.
+- The Cell PPE (`--cpu cell`): sign-extending loads (`lwa`, `lha`, their
+  indexed forms) are microcoded (GCC's cell.md, `cell_micro`), measured
+  in a dependent chain 8.3 ns against 1.5 ns for `lwz` and `extsw` (`lha`
+  7.3 ns; variable shifts `sld` 5.8 ns against `sldi` 1.3 ns), so the
+  model (`CpuModel::slowSextLoad`) selects the zero-extending load and an
+  extension; loop heads align to 8 bytes, where the PPE dispatches its
+  pairs (GCC aligns Cell loops to 8 "for dual issue"). Against the
+  previous Cell code: sparse 117 to 214 MFLOPS (gcc `-O2 -mcpu=cell`
+  150), Monte Carlo 31 to 40 (gcc 36), LU 240 to 266, SciMark composite
+  183 to 209, CoreMark 2475 to 2890 (gcc 2704), Dhrystone +18%; SHA-256
+  45.4 to 44.7 MB/s (the alignment padding).
 - Measured: pre-pass scheduling (before register allocation, without
   register pressure) as well gave 0.8% fewer estimated cycles on x86-64
   `atom` but 3-10% more code from spills, made image fail to compile (a

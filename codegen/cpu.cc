@@ -420,7 +420,9 @@ static const OpCost bd[OC_COUNT] = {
 // Bulldozer's hot loops at 32 bytes, its fetch block (AMD Software
 // Optimization Guide for Family 15h, 47414 rev. 3.08, sections 1.6.4, 7.1.1);
 // i486 and Atom (Bonnell) by GCC's -falign-loops=16 for them (16.2,
-// x86-tune-costs.h, i486_cost and atom_cost), not measured.
+// x86-tune-costs.h, i486_cost and atom_cost), not measured. The Cell PPE
+// dispatches pairs from 8-byte aligned addresses (GCC's cell.md; its
+// rs6000.cc aligns Cell's loops to 8 "for dual issue").
 // The Atom's unaligned 16-byte moves are slow even on aligned data (Agner
 // Fog's instruction tables, Atom: movdqu/movups; Intel's optimization manual
 // 248966, its Atom chapter), measured on the Z550: a daxpy vector loop 18.2
@@ -451,7 +453,7 @@ static const CpuModel models[] = {
     {"power6", "ppc64 ppc64be", "fsqrt,altivec,fprnd", false, 5, 0, false, p6s, 0, 0, 0},
     {"e5500", "ppc64 ppc64be", "isel", true, 2, 0, false, e55, 0, 0, 0},
     {"e6500", "ppc64 ppc64be", "isel,altivec", true, 2, 0, false, e65, 0, 0, 0},
-    {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 0, 0, 0},
+    {"cell", "ppc64 ppc64be", "fsqrt,altivec", false, 2, 3, false, cell, 8, 4, 0, true},
     {"power8", "ppc64 ppc64be", "fsqrt,isel,fpcvt,ldbrx,vsx,fprnd", true, 8, 0, true, p8, 0, 0, 0},
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0},
     {"r10000", "mips mipsel mips64 mips64el", "", true, 4, 0, false, r10k, 0, 0, 0},

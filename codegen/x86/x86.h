@@ -427,6 +427,8 @@ struct X86 : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
+  bool addImm(const MInst& m, u32& r, i64& k) override;
+  bool dispFits(const MInst& m, i64 d) override;
   MInst spillLoad(u32 reg, u32 slot) override;
   MInst spillStore(u32 reg, u32 slot) override;
   // x87 values spill as 80 bits: intermediates may lie outside the double range
