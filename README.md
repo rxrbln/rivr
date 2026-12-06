@@ -687,9 +687,16 @@ Working end to end on all targets:
     `--cpu atom` at 256/512/1024 bytes, kernels geomean -0.3/+1.9/+1.6%;
     at 512 UTF-8 count +27%, ascii +14%, valid-a +37%, LINPACK
     +1.5/0/+9.7/+9.2%, sparse +4.2%, image planar-y +6%, but adds -22%,
-    thresh -16% and lead -8% at every distance (byte store streams). So
-    the `atom` model implies prefetching 512 bytes ahead, for x86-64 too
-    (the same core; unmeasured, the Z550 runs i386 only).
+    thresh -16% and lead -8% at every distance. Not from the store
+    streams: alone (rivr's objects in a C driver of the suites' buffers)
+    the prefetched store lines arrive exclusive on the single-core Atom,
+    bus RFOs and invalidations fall rather than rise; adds loses 12.7%
+    cycles as its three prefetched streams cut the outstanding bus
+    requests (6.50 to 3.58 per cycle; load streams only: 2.1%), lead
+    loses 7-8% with load streams only as well, and thresh shows no loss
+    in isolation (an interaction in the image suite or run variance).
+    So the `atom` model implies prefetching 512 bytes ahead, for x86-64
+    too (the same core; unmeasured, the Z550 runs i386 only).
   - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
     store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
     register offset); a prefetch cannot cause a synchronous exception
