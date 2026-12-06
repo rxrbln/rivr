@@ -1,4 +1,4 @@
-// rivr - SPARC targets: V8 (32-bit SysV ABI) and V9 (64-bit, stack bias 2047)
+// rivr - SPARC targets: V7 and V8 (32-bit SysV ABI) and V9 (64-bit, stack bias 2047)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
@@ -47,13 +47,16 @@ enum Op : u16 {
   SMUL,
   MULX,
   UDIVX,
-  SDIVX,  // d, a, b|imm
-  UDIV,   // d, a, b: V8, %y = 0
-  SDIV,   // d, a, b, s: V8, %y = s (the dividend's sign)
-  MULHU,  // d, a, b: V8 umul, rd %y
-  MOVI,   // d, imm (simm13)
-  SETHI,  // d, imm: bits 31:10 of d
-  CMP,    // a, b|imm: subcc into icc and xcc
+  SDIVX,   // d, a, b|imm
+  UDIV,    // d, a, b: V8, %y = 0
+  SDIV,    // d, a, b, s: V8, %y = s (the dividend's sign)
+  MULHU,   // d, a, b: V8 umul, rd %y
+  MULSCC,  // d, a, b: V7 multiply step by %y and icc (N ^ V)
+  WRY,     // a: wr a, %g0, %y
+  RDY,     // d: rd %y
+  MOVI,    // d, imm (simm13)
+  SETHI,   // d, imm: bits 31:10 of d
+  CMP,     // a, b|imm: subcc into icc and xcc
   ADDX,
   SUBX,    // d, a, imm: with the carry of icc
   SETCC,   // d, imm = condition (see cc below)
@@ -231,7 +234,11 @@ struct SPARC : Target {
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  bool v9, vis2 = false, vis3 = false, cbcond = false;
+  // v8: the V8 multiply and divide instructions (V9 has them; V7 multiplies
+  // by steps in its own helpers)
+  bool v9, v8, vis2 = false, vis3 = false, cbcond = false;
+  const char* helpers() override;
+  u32 hazard(const MInst* a, const MInst* b) override;
   // V9 has no rd %pc outside --pic: it flushes the UltraSPARC pipeline
   AddrModel addrModel() const {
     if (pic)

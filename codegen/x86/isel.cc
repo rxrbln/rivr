@@ -898,6 +898,22 @@ struct Sel : ISel {
     if (i->ty != IT_VOID && i->users.n)
       retCopy(v(i), g.rets[0], i->ty);
   }
+  // i386 opts out: its arguments are on the stack, results on the x87 stack
+  bool tailOk(Inst* i) override { return !m32; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    endVec();
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      put(mov(argReg(g.locs[k]), av[k]));
+      c.aux |= argBit(argReg(g.locs[k]));
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
   // d = result l of type ty
   void retCopy(u32 d, const ArgLoc& l, u8 ty) {
     if (m32 && l.fp && sseF(ty)) {

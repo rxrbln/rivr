@@ -249,8 +249,9 @@ enum Op : u16 {
   P_LAB,
   P_JR,  // d = address of block sym (32-bit: bcl, uses LR) / mtctr s, bctr
   P_CALLR,
-  P_LAF,  // call s (ELFv2: in r12, r2 kept) / d = address of function sym
-  MTCTR,  // ctr = a, the count of a counted loop
+  P_LAF,   // call s (ELFv2: in r12, r2 kept) / d = address of function sym
+  MTCTR,   // ctr = a, the count of a counted loop
+  P_TAIL,  // b to function sym: a sibling call (aux as P_CALL's)
   OP_COUNT
 };
 

@@ -211,6 +211,7 @@ static const char* names[] = {
     "fmov",
     "callr",
     "laf",
+    "tail",
 };
 static_assert(sizeof names / sizeof *names == OP_COUNT, "a name per operation");
 static const char* names32[OP32_END - OP_COUNT] = {
@@ -347,11 +348,14 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       if (m.aux >> k & 1)
         defs.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
     break;
+  case P_TAIL:
   case P_CALL:
   case P_CALLR:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
         uses.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
+    if (m.op == P_TAIL)
+      break;
     // the result registers
     for (u32 r : retRegs)
       defs.push(r);
@@ -961,7 +965,7 @@ void X86::finalize(MFunc& f) {
   pro.push(cfiDef(m2i(SUBI, RSP, F), F + W));
   for (auto& s : saved)
     pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W));
-  insertFrame(f, pro, P_RET, need, [&](Vec<MInst>& epi) {
+  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
       epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(m2i(ADDI, RSP, F), W));
@@ -1920,7 +1924,8 @@ struct X64Emitter : Emitter {
       modrr(2, r0);
       break;
     case P_CALL:
-      b8(0xE8);
+    case P_TAIL:
+      b8(m.op == P_CALL ? 0xE8 : 0xE9);
       reloc(REL_CALL32, RS_FUNC, m.sym, -4);
       b32(0);
       break;
@@ -2028,7 +2033,7 @@ const char* X86::regName(u32 r, char* buf) {
 u8 X86::symKind(u16 op) {
   if (op == P_J || op == JCC || op == LEAB)
     return SYM_BLOCK;
-  if (op == P_CALL || op == P_LAF)
+  if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;
   if (op == P_LA)
     return SYM_DATA;

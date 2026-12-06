@@ -1,0 +1,77 @@
+// products by multiply steps (SPARC V7): of operands with few known bits
+// (narrow loads, masks, constants), high products of division by
+// constants, word and high products of the same operands, u64 products
+// by constants and variables; signs and the edges of the word
+// modes: soft ext cpu
+import lib.testing;
+
+fn u32 small(*u8 p, u32 x) {
+    p[0] as u32 * x
+}
+
+fn u32 masked(u32 a, u32 b) {
+    (a & 0xfff) * b
+}
+
+fn u32 bothsmall(u32 a, u32 b) {
+    (a & 0x7f) * (b & 0x3ff)
+}
+
+fn u32 div10(u32 a) {
+    a / 10
+}
+
+fn i32 divs7(i32 a) {
+    a / 7
+}
+
+fn u32 rem1000(u32 a) {
+    a % 1000
+}
+
+fn u32 divsmall(*u8 p) {
+    p[0] as u32 / 3
+}
+
+fn u64 wide(u32 a, u32 b) {
+    a as u64 * b as u64
+}
+
+fn u64 lcg(u64 x) {
+    x * 6364136223846793005 + 1442695040888963407
+}
+
+fn u64 mul64(u64 a, u64 b) {
+    a * b
+}
+
+fn i64 muls64(i64 a, i64 b) {
+    a * b
+}
+
+fn main() {
+    [6]u32 v;
+    v[0] = 0;
+    v[1] = 1;
+    v[2] = 0x7fffffff;
+    v[3] = 0x80000000;
+    v[4] = 0xffffffff;
+    v[5] = 0x9e3779b9;
+    [2]u8 b;
+    b[0] = 0;
+    b[1] = 255;
+    u64 h = 0;
+    for (isize i = 0; i < 6; i += 1) {
+        for (isize j = 0; j < 6; j += 1) {
+            h = h * 31 + masked(v[i], v[j]) as u64;
+            h = h * 31 + bothsmall(v[i], v[j]) as u64;
+            h = h * 31 + wide(v[i], v[j]);
+            h = h * 31 + mul64((v[i] as u64) << 32 | v[j] as u64, v[j] as u64 * 3 + 1);
+            h = h * 31 + muls64(v[i] as i32 as i64, v[j] as i32 as i64) as u64;
+        }
+        h = h * 31 + small(&b[1], v[i]) as u64 + small(&b[0], v[i]) as u64;
+        h = h * 31 + div10(v[i]) as u64 + divs7(v[i] as i32) as u64 + rem1000(v[i]) as u64;
+        h = h * 31 + lcg(h ^ v[i] as u64);
+    }
+    printf("%d %d %d\n", divsmall(&b[1]), wide(0xffffffff, 0xffffffff), h);
+}

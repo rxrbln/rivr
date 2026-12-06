@@ -219,6 +219,7 @@ enum Op : u16 {
   P_RET,
   P_ENTRY,
   P_FMV,
+  P_TAIL,  // b to function sym: a sibling call (aux as P_CALL's)
   OP_COUNT
 };
 
@@ -239,8 +240,9 @@ enum Cond : u8 { EQ = 0,
 inline u32 ftype(u8 ty) { return ty == IT_F32 ? 0 : ty == IT_F64 ? 1
                                                                  : 3; }
 // REL_ADRP_LDST + log2 of the access size: adrp, then a load or store with
-// the low 12 bits scaled
+// the low 12 bits scaled (the last kind); REL_JUMP26 a b's
 enum RelKind : u16 { REL_CALL26,
+                     REL_JUMP26,
                      REL_ADRP_ADD,
                      REL_ADRP_LDST };
 

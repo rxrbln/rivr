@@ -581,6 +581,28 @@ struct Sel : ISel {
       put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
   }
 
+  // pic opts out: its calls go through t9 from the function's base
+  bool tailOk(Inst* i) override { return !pic; }
+  void tailCall(Inst* i) override {
+    const CallSig& g = callSig(i);
+    Vec<u32> av;
+    for (Inst* a : i->args)
+      av.push(reg(a));
+    MInst c = mP(P_TAIL);
+    for (u32 k = 0; k < av.n; k++) {
+      u32 r = argReg(g.locs[k]);
+      if (fp(av[k]) != fp(r) && i->args[k]->ty == IT_F64)
+        fatal("internal: a double for an integer register pair");
+      if (fp(av[k]) != fp(r))
+        put(mI(fp(r) ? MTC1 : MFC1, r, av[k], 0));
+      else
+        put(mov(r, av[k], i->args[k]->ty == IT_F32));
+      c.aux |= argBit(r);
+    }
+    c.sym = (u32)i->imm;
+    put(c);
+  }
+
   // o32 passes the fifth and sixth argument at 16(sp) and 20(sp); the
   // number goes into v0 last
   void syscall(Inst* i) {

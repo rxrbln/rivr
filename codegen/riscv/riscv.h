@@ -255,7 +255,8 @@ enum Op : u16 {
   P_LAB,
   P_JR,  // d = address of block sym (auipc, addi) / jr s
   P_CALLR,
-  P_LAF,  // jalr s / d = address of function sym
+  P_LAF,   // jalr s / d = address of function sym
+  P_TAIL,  // tail call to function sym (auipc t1, jr t1): a sibling call (aux as P_CALL's)
   OP_COUNT
 };
 

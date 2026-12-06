@@ -278,7 +278,8 @@ enum Op : u16 {
   P_ENTRY,
   P_FMV,
   P_CALLR,
-  P_LAF,  // call *s / d = address of function sym
+  P_LAF,   // call *s / d = address of function sym
+  P_TAIL,  // jmp to function sym: a sibling call (aux as P_CALL's)
   OP_COUNT
 };
 
