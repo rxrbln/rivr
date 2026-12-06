@@ -1,7 +1,9 @@
 // rivr - the math library of doubles, ported as they are from freely
 // licensed C libraries: fdlibm 5.3 (Sun Microsystems 1993, freely
 // distributable), FreeBSD's msun (fdlibm's successor: Sun's notice and the
-// BSD license, as in Firefox's modules/fdlibm) and musl 1.2.6 (MIT); each
+// BSD license, as in Firefox's modules/fdlibm) and musl 1.2.6 (MIT); expf
+// from Arm's optimized-routines (MIT, as glibc's e_expf.c) and tanhf from
+// CORE-MATH (MIT, Inria); each
 // function names its source, the rounding functions are integer arithmetic
 // on the significand. sqrt is the builtin (correctly rounded, also without
 // hardware). Results are those of rounding to nearest, exception
