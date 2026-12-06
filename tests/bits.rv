@@ -1,6 +1,7 @@
 // single bits set, cleared, inverted, extracted and tested (RISC-V Zbs
 // bset, bclr, binv, bext and their immediate forms): variable and constant
-// bit numbers, the edge bits 0, 31, 32 and 63, 32-bit values, against a
+// bit numbers, the edge bits 0, 31, 32 and 63, 32 and 16-bit values (bit
+// numbers to 63 too: x86 bts, btr, btc and bt), against a
 // reference by division; constants of single bits and wide ones built from them
 // modes: soft cpu ext
 fn u64 mix(u64 h, u64 v) {
@@ -82,6 +83,55 @@ fn i32 invi(i32 x, i32 n) {
 
 fn i32 exti(i32 x, i32 n) {
     (x >> n) & 1
+}
+
+fn u16 set16(u16 x, u16 n) {
+    x | (1 << n)
+}
+
+fn u16 clr16(u16 x, u16 n) {
+    x & ~(1 << n)
+}
+
+fn u16 inv16(u16 x, u16 n) {
+    x ^ (1 << n)
+}
+
+fn bool tst16(u16 x, u16 n) {
+    x & (1 << n) != 0
+}
+
+// narrow values with bit numbers to 63 against their bit through a volatile
+// global: the narrow shifts' semantics of the target either way
+volatile u32 vu;
+volatile i32 vi;
+volatile u16 vh;
+
+fn i64 narrow(u64 x, u64 n) {
+    i64 bad = 0;
+    u32 xu = x as u32, nu = n as u32;
+    vu = 1 << nu;
+    u32 bu = vu;
+    if (set32(xu, nu) != xu | bu || clr32(xu, nu) != xu & ~bu || inv32(xu, nu) != xu ^ bu)
+        bad += 1;
+    vu = xu >> nu;
+    if (tst32(xu, nu) != (xu & bu != 0) || ext32(xu, nu) != vu & 1)
+        bad += 1;
+    i32 xi = x as i32, ni = n as i32;
+    vi = 1 << ni;
+    i32 bi = vi;
+    if (seti(xi, ni) != xi | bi || clri(xi, ni) != xi & ~bi || invi(xi, ni) != xi ^ bi)
+        bad += 1;
+    vi = xi >> ni;
+    if (exti(xi, ni) != vi & 1)
+        bad += 1;
+    u16 xh = x as u16, nh = n as u16;
+    vh = 1 << nh;
+    u16 bh = vh;
+    if (set16(xh, nh) != xh | bh || clr16(xh, nh) != xh & ~bh || inv16(xh, nh) != xh ^ bh ||
+            tst16(xh, nh) != (xh & bh != 0))
+        bad += 1;
+    bad
 }
 
 fn i64 branch(u64 x, u64 n) {
@@ -268,6 +318,7 @@ fn main() {
         if (k31i(x as i32) != mix(mix(mix(mix(mix(0, s31), rclr(y, p31)), i31), rbit(y, p31)),
                 rbit(y, p31)))
             bad += 1;
+        bad += narrow(x, n);
         h = mix(h, consts(x));
     }
     printf("%d\n", bad);

@@ -567,6 +567,8 @@ static const OpCost ev5[OC_COUNT] = {
 // 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
 // From the 21164 on, loads to $31 and $f31 are prefetches (Alpha
 // Architecture Handbook v4, table A-1): prefetch for ev5.
+// The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
+// X86_TUNE_USE_BT leaves them out): slowBitOps.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9), and software prefetching at -O3
@@ -583,8 +585,8 @@ static const OpCost ev5[OC_COUNT] = {
 // frin, friz, frip, frim (FPRND, ISA 2.02) only POWER6 and POWER8 of these
 // (rs6000-cpus.def: not power4, 970, cell, e5500, e6500)
 static const CpuModel models[] = {
-    {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0},
-    {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0},
+    {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"bulldozer", "i386", "cmov,sse2,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},

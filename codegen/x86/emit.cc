@@ -202,6 +202,14 @@ static const char* names[] = {
     "testi",
     "sbb",
     "adc",
+    "bt",
+    "bti",
+    "bts",
+    "btr",
+    "btc",
+    "btsi",
+    "btri",
+    "btci",
     "prefetch",
     "mov",
     "la",
@@ -454,6 +462,14 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case TESTI:
   case BSF:
   case BZHI:
+  case BT:
+  case BTI:
+  case BTS:
+  case BTR:
+  case BTC:
+  case BTSI:
+  case BTRI:
+  case BTCI:
     s.cls = OC_ALU;
     s.defs.push(FLAGS);
     break;
@@ -1412,7 +1428,7 @@ struct X64Emitter : Emitter {
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM)) &&
+         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM) || (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
     // memory operands: the base after the registers, none for RIP relative
@@ -1501,6 +1517,21 @@ struct X64Emitter : Emitter {
     case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
     case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
     case ADC: rr(0, !m.aux, {0x13}, r0, r2); break;
+    // 0F A3 /r, 0F BA /4 ib; bts, btr, btc AB, B3, BB and /5, /6, /7
+    case BT: rr(0, !m.aux, {0x0F, 0xA3}, r1, r0); break;
+    case BTI:
+      rr(0, !m.aux, {0x0F, 0xBA}, 4, r0);
+      b8((u32)m.imm);
+      break;
+    case BTS:
+    case BTR:
+    case BTC: rr(0, !m.aux, {0x0F, (u8)(0xAB + 8 * (m.op - BTS))}, r2, r0); break;
+    case BTSI:
+    case BTRI:
+    case BTCI:
+      rr(0, !m.aux, {0x0F, 0xBA}, 5 + m.op - BTSI, r0);
+      b8((u32)m.imm);
+      break;
     case IMUL3:
       rex(!m.aux, r0, r1);
       if (fits8(m.imm)) {

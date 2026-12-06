@@ -38,6 +38,9 @@ struct CpuModel {
   // the prefetching's L1 data cache line and distance in bytes (0: the
   // target's)
   u16 line = 0, ahead = 0;
+  // x86 bit test and modify instructions (bt, bts, btr, btc) no faster than
+  // the shifts and logic they replace
+  bool slowBitOps = false;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)

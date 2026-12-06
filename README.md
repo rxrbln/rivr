@@ -2385,6 +2385,46 @@ Working end to end on all targets:
     64 bits) is not used yet.
   x86 (BMI2 `pdep` scatters bits, no field insert) and RISC-V (no insert
   in the base ISA or the Zb* extensions used) have none.
+- Single bits (`-O1`, `ISel::singleBit` in `codegen/isel.h`): `x | (1 <<
+  n)`, `x & ~(1 << n)`, `x ^ (1 << n)` (set, clear, invert), `(x >> n) &
+  1` (logical or arithmetic) and `x & (1 << n)` whose only user compares
+  it with 0 (where bit n is the same to it), each also of a constant bit
+  k. The bit number is taken modulo the word as the IR's shifts take it,
+  so extensions of at least log2(word) bits and masks keeping those bits
+  are left out of it. Of narrower values (`u32` on 64-bit words), `op(ext
+  x, ext(1 << n))` is `ext(op(x, 1 << n))` for the same extension of x
+  (zero-extended: known zero bits above), so the word operation and the
+  extension after it are exact for bit numbers beyond the narrow width
+  too; a cleared or tested bit of a zero-extended value needs no
+  extension, nor do results whose users read only the narrow bits. Each
+  block's operations are decided before its selection (backends opt in
+  by `bitOk`); the shifts, nots and extensions only they read are not
+  computed (`F_BIT`). Without it a target's code is unchanged (RISC-V's
+  Zbs selection, below, matches its forms itself still).
+  - x86-64 and i386: `bts`/`btr`/`btc r, r` and `bt r, r` (the 386's
+    register forms, which take the bit number modulo the operand width;
+    not the memory forms, whose register bit number addresses beyond the
+    operand), the test as `jc`/`jnc`, `setc`/`setnc` or `cmovc` on CF;
+    `(x >> k) & 1` compared with 0 as `test x, 2^k` (`bt x, k` beyond bit
+    31). Constant bits only where the mask takes no imm32, bits 31 to 63
+    of 64-bit values (`btsq $52`, `btrq $63`; GCC's `*btsq_imm`: "never
+    faster than the corresponding and/ior/xor operations when using
+    immediate operand"). `(x >> n) & 1` as a value stays `shr`, `and`, as
+    GCC's: `bt`, `setc`, `movzx` was 80 bytes and 68 instructions more
+    over the programs below. Not with `--cpu i486` or `i686`, whose
+    tuning GCC leaves without them (`X86_TUNE_USE_BT`: neither the i486,
+    the Pentium nor the Pentium Pro). Over tests, tests/opt, tests/tools
+    (executables) and the kernel suites (objects) at `-O2`, x86-64: 34
+    programs change, 2023 bytes and 508 instructions less (189 `bts`, 53
+    `btr`, 8 `btc`, 15 `bt`; most are the math library's bit 52 and sign
+    bit, a `movabs` less each); i386: `tests/bits.rv` only. SHA-256, the
+    SciMark, NN16 and CoreMark kernels are unchanged within the noise.
+    `tests/bits.rv` runs 16 and 32-bit values with bit numbers to 63
+    against a reference through memory, `tests/opt/bt_x86.rv` checks the
+    forms.
+  Follow-ups: m68k (`btst`/`bset`/`bclr`/`bchg Dn,Dm`, modulo 32 on data
+  registers) and IA-64 (`tbit`) could opt in; RISC-V Zbs could use the
+  shared matcher.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -4593,8 +4633,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
-  | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
-  | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
+  | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (GCC's `X86_TUNE_USE_BT`) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
+  | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |

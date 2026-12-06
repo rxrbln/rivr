@@ -377,6 +377,7 @@ struct Target : TargetCost {
   bool bigEndian = false;
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
+  bool slowBitOps = false;    // CpuModel::slowBitOps
   bool spreadRegs = false;    // a scheduled in-order model: the allocator picks the least recently used register
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none

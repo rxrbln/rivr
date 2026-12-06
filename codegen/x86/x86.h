@@ -271,6 +271,17 @@ enum Op : u16 {
   TESTI,  // a, imm: the flags of a & imm
   SBB,    // d, d, b: d - b - CF
   ADC,    // d, d, b: d + b + CF
+  // the 386 bit instructions on registers, the bit number modulo the operand
+  // width: BT a, n / BTI a, imm (CF = the bit), BTS, BTR, BTC d, d, n and
+  // BTSI, BTRI, BTCI d, d, imm (set, clear, invert it); aux = 1 for 32 bits
+  BT,
+  BTI,
+  BTS,
+  BTR,
+  BTC,
+  BTSI,
+  BTRI,
+  BTCI,
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
   // (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
   PREFETCH,

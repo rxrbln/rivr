@@ -425,8 +425,12 @@ struct Sel : ISel {
       return pairCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     u8 cc = cond(c->op);
-    // (x & y) == 0 as test x, y
+    // (x & y) == 0 as test x, y; a single bit as bt or test
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
+      if (const Bit* r = bitAt(t)) {
+        u8 s = bitTest(*r);
+        return c->op == ::Op::Ne ? s : s ^ 1;
+      }
       Inst *x = t->args[0], *y = t->args[1];
       if (cImm(x))
         std::swap(x, y);
@@ -1087,6 +1091,51 @@ struct Sel : ISel {
     if (((u64)k & low) != low)
       put(m2i(ANDI, v(i), k));
     return true;
+  }
+  // --- single bits by the 386's bt, bts, btr and btc on registers, whose bit
+  // number is taken modulo the operand width as the IR's shifts take it; a
+  // constant bit only where its mask takes no imm32 (GCC's *btsq_imm: never
+  // faster than and, or, xor with an immediate), (x >> k) & 1 tested by test
+  // x, 2^k; not on the i486 and Pentium Pro (GCC's X86_TUNE_USE_BT) ---
+  bool bitOk(Inst* i, const Bit& r) override {
+    if (r.kind == Bit::EXT && !r.n)
+      return r.cond;
+    if (r.n)
+      return !T->slowBitOps && (r.kind != Bit::EXT || r.cond);
+    return !m32 && r.k >= 31 && (r.kind == Bit::TEST || !low32(i));
+  }
+  // the flags of bit r of x: CF by bt, ZF by test for a bit an imm32 takes;
+  // the condition of a set bit
+  u8 bitTest(const Bit& r) {
+    u32 rx = reg(r.x);
+    MInst m = mP(r.n ? BT : r.k < 32 ? TESTI
+                                     : BTI);
+    m.nu = 1;
+    m.r[0] = rx;
+    if (r.n)
+      m.r[m.nu++] = reg(r.n);
+    else
+      m.imm = m.op == TESTI ? (i64)1 << r.k : r.k;
+    put(m);
+    return m.op == TESTI ? CNE : CB;
+  }
+  // i = x with the bit set, cleared or inverted (extended from r.ext bits),
+  // or the bit itself
+  void bitOp(Inst* i, const Bit& r) {
+    if (r.kind == Bit::EXT || r.kind == Bit::TEST) {
+      setFlag(i, bitTest(r));
+      return;
+    }
+    u32 rx = reg(r.x), rn = r.n ? reg(r.n) : 0;
+    put(mMV(v(i), rx));
+    put(r.n ? m2((u16)(BTS + r.kind), v(i), rn) : m2i((u16)(BTSI + r.kind), v(i), r.k));
+    if (!r.ext)
+      return;
+    u16 op = r.sgn ? (r.ext == 8 ? MOVSX8R : r.ext == 16 ? MOVSX16R
+                                                         : MOVSXDR)
+                   : (r.ext == 8 ? MOVZX8R : r.ext == 16 ? MOVZX16R
+                                                         : MOV32R);
+    put(mRR(op, v(i), v(i)));
   }
   bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
   // the flags of float compare c (ucomis) and the condition of its result
@@ -2001,18 +2050,24 @@ struct Sel : ISel {
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
     case ::Op::And:
-      if (!aluMem(ANDM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!aluMem(ANDM, i, a, b, true))
         alu(AND, ANDI, i, a, b, true);
       break;
     case ::Op::Or:
-      if (pairOf(i, pr)) {
+      if (const Bit* r = bitAt(i)) {
+        bitOp(i, *r);
+      } else if (pairOf(i, pr)) {
         if (!folded[i->id])
           setFlag(i, pairCmp(i));
       } else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true);
       break;
     case ::Op::Xor:
-      if (!aluMem(XORM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!aluMem(XORM, i, a, b, true))
         alu(XOR, XORI, i, a, b, true);
       break;
     case ::Op::Shl:
