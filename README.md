@@ -4790,7 +4790,8 @@ On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
 Zbs, Zvbb and the vector crypto extensions, no Zicclsm; Sv39 paging), gcc
 16.1, OpenSSL 3.6.2, the first run on RISC-V hardware. gcc for RISC-V has
 no `-march=native`; its native builds take every extension of the ISA in
-`/proc/cpuinfo` gcc accepts. rivr's extension rows are Zba, Zbb, Zvbb and V:
+`/proc/cpuinfo` gcc accepts (gcc for PowerPC and SPARC: `-mcpu=native`).
+rivr's extension rows are Zba, Zbb, Zvbb and V:
 
 | SHA-256 | MB/s | ns/block | vs gcc |
 |---------|-----:|---------:|-------:|
