@@ -571,12 +571,18 @@ Working end to end on all targets:
   strongly connected components, so callees are complete before their
   callers and recursion is never inlined. A call becomes a copy of the
   callee's IR when the callee is small (cost up to 40, roughly its
-  instructions), when a program calls it only once and the call is not in
+  instructions; up to 80, the `-O3` budget, for a leaf called on a cycle
+  of the caller's CFG, where the call is all its overhead, as GCC weighs
+  calls by their frequency), when a program calls it only once and the call is not in
   an `inline fn` (whose copies would each take one; objects export every
   function, so there only the size counts), or when it is declared
   `inline fn`. A caller grows to a cost of at most 4000 (20000 for
   `inline`). Inlined code keeps its source lines under an inline site and
-  its variables, for debug information. `-O0` never inlines.
+  its variables, for debug information. `-O0` never inlines. The leaf
+  budget inlines SciMark's `random_next` into Monte Carlo's loop: Atom
+  31 to 67 MFLOPS (gcc `-O2`, which cannot inline across its files, 46),
+  Cell 25 to 31 (gcc 36), x86-64 host +17%; the rest of the suites within
+  noise but the Cell's LU, 261 to 241 with unchanged code (its layout).
 - In-out argument promotion (`-O1`, after inlining, `comp/argpromote.cc`):
   copy-in/copy-out (value-result, Ada's `in out`) for a pointer
   parameter of a private function whose address is never taken, when the

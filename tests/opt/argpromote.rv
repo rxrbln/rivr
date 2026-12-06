@@ -2,7 +2,7 @@
 // pointer and counts through pointers to the callers' locals, which then
 // stay in registers: scan returns four values, its callers take the
 // pointer, the count and the weight as result pieces (a float one only
-// exists so)
+// exists so); the loops inline scan (a leaf), first keeps its call
 // ir: :f64 = callres
 fn i64 scan(**u8 p, *i64 count, *f64 weight, u8 stop) {
     *u8 s = *p;
@@ -54,9 +54,18 @@ fn i64 fields(*u8 text) {
     sum * 1000 + count + (w as i64)
 }
 
+fn i64 first(*u8 text) {
+    *u8 p = text;
+    i64 count = 0;
+    f64 w = 4.0;
+    i64 n = scan(&p, &count, &w, ' ');
+    n + count + (w as i64) + (p[0] as i64)
+}
+
 fn isize main() {
     printf("%d\n", words("the Quick brown FOX 42 jumps, over the lazy dog 7 times"));
     printf("%d\n", fields("ab,CD,12,x y,Z9,,end"));
     printf("%d\n", total);
+    printf("%d\n", first("Hi there"));
     0
 }
