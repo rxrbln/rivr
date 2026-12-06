@@ -79,7 +79,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
-| `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
+| `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
 | `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
@@ -3810,6 +3810,19 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
 - ELF: `EM_PARISC` with `EFA_PARISC_1_1`, `ELFOSABI_GNU` as GCC's
   hppa-linux output; objects carry `R_PARISC_PCREL17F`,
   `R_PARISC_DIR21L`/`DIR14R` and `R_PARISC_DIR32`.
+- Extensions (`--cpu +EXT`, `Target::enableExt`) for PA 2.0 CPUs (PA-8000
+  and later) running narrow mode code, whose programs are then
+  `EFA_PARISC_2_0`: `fma`, the fused multiply-adds `fmpyfadd` and
+  `fmpynfadd` (PA-RISC 2.0 Architecture, Kane 1996, 9-15, 9-16; `FT_FMA`,
+  so contraction makes them by default), which also brings PA 2.0's
+  `fneg` (`fmpyfadd` computes a * b + c, `fmpynfadd` -(a * b) + c, both
+  rounded once: `ISel::fmaNegs` folds a negated product, a negated addend
+  stays an `fneg`, GCC's `fmadf4` and `fnmadf4`). Executed instructions
+  (qemu `pa-8700`, `-ffp-contract=off` dropped as `NOFLAGS` does, before
+  and after `--cpu +fma`): LINPACK 13.72M to 12.35M (-10.0%), SciMark
+  13.50M to 13.01M (-3.6%); the results equal those of AArch64's fused
+  `fmadd` bit for bit. Hardware timing is pending (no PA-RISC machine
+  here yet). The ext mode of the tests runs on qemu's PA-8700.
 - Tests run under `qemu-hppa -cpu pa-7300lc` (a PA-RISC 1.1 CPU, so PA 2.0
   instructions would fault). The `obj` mode needs GNU ld for hppa-linux in
   `HPPA_CROSS` (default `hppa-linux-gnu-`); with binutils 2.47 built from
@@ -3878,6 +3891,10 @@ describes it. Nothing here runs wide mode code (see the limitations).
   from a doubleword with `R_PARISC_FPTR64` (GNU ld creates the `.opd`
   entry); calls through them as GCC's `pa_output_indirect_call`: `ldd
   16(r31),rp; bve,l (rp),rp; ldd 24(r31),dp`. Returns `bve (rp)`.
+- Fused multiply-adds: `fmpyfadd` and `fmpynfadd` are PA 2.0 base
+  instructions (`FT_FMA` as with the 32-bit target's `fma`): LINPACK
+  10.93M to 9.57M executed instructions (-12.4%), SciMark 14.34M to
+  13.86M (-3.3%), under `tests/narrow.sh`'s PA-8700.
 - Floats: `fneg` (PA 2.0), long displacement `fldd`/`fstd` and `fldw`/
   `fstw` (right halves); conversions between integers and singles go
   through a left half and the `0x0c` form (GNU binutils knows the `0x0e`
@@ -4924,8 +4941,8 @@ m68k runs on qemu's 68020 with its FPU; its objects need the cross binutils
 and gcc in `$M68K_CROSS` (the obj mode is left out without them).
 i386 runs under `qemu-i386 -cpu 486`, the ext mode (`all`: SSE2, cmov) on
 the Core Duo, its high image base is 0xa0000000.
-PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, its high image base is
-0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
+PA-RISC runs under `qemu-hppa -cpu pa-7300lc`, the ext mode (`all`) on
+the PA-8700 (narrow mode), its high image base is 0xa0000000. hppa64 runs in narrow mode through `tests/narrow.sh`
 (`qemu-hppa -cpu pa-8700`), its high image base is 1 GB; its `obj` mode
 needs GNU ld and gcc for hppa64-linux in `HPPA64_CROSS` (default
 `hppa64-linux-gnu-`). Both build from T2's sources into `objs/`:
