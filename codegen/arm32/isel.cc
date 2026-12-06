@@ -47,7 +47,7 @@ struct Sel : ISel {
   ARM32& T;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, ARM32& t) : ISel(m, fn, out), T(t) {
     vec = neonForms;
-    nvec = sizeof neonForms / sizeof *neonForms;
+    nvec = countof(neonForms);
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
