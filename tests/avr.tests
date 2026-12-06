@@ -57,6 +57,7 @@ opt-constaddr
 opt-crc
 opt-cse
 opt-dfa
+opt-divpow2
 opt-fnptr
 opt-indvar
 opt-jumptable

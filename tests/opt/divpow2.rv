@@ -1,0 +1,120 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: ppc
+// 64-bit quotients and remainders by constant powers of two (and their
+// negations) on a 32-bit target: masks and shifts of the halves from the
+// legalization, no runtime helper calls; checked by q * d + r == x with r
+// of the dividend's sign and below |d|
+// ir-not: __udivdi3
+// ir-not: __umoddi3
+// ir-not: __divdi3
+// ir-not: __moddi3
+fn u64 udiv32(u64 x) {
+    x / 32
+}
+
+fn u64 urem32(u64 x) {
+    x % 32
+}
+
+fn u64 udiv40(u64 x) {
+    x / 0x10000000000
+}
+
+fn u64 urem40(u64 x) {
+    x % 0x10000000000
+}
+
+fn u64 udiv63(u64 x) {
+    x / 0x8000000000000000
+}
+
+fn u64 urem63(u64 x) {
+    x % 0x8000000000000000
+}
+
+fn i64 sdiv32(i64 x) {
+    x / 32
+}
+
+fn i64 srem32(i64 x) {
+    x % 32
+}
+
+fn i64 sdivm32(i64 x) {
+    x / -32
+}
+
+fn i64 sremm32(i64 x) {
+    x % -32
+}
+
+fn i64 sdiv40(i64 x) {
+    x / 0x10000000000
+}
+
+fn i64 sremm40(i64 x) {
+    x % -0x10000000000
+}
+
+fn i64 sdivmin(i64 x) {
+    x / (-9223372036854775807 - 1)
+}
+
+fn i64 sremmin(i64 x) {
+    x % (-9223372036854775807 - 1)
+}
+
+fn i64 sdivm1(i64 x) {
+    x / -1
+}
+
+fn i64 srem1(i64 x) {
+    x % 1
+}
+
+fn bool uok(u64 x, u64 d, u64 q, u64 r) {
+    q * d + r == x && r < d
+}
+
+fn i64 mag(i64 v) {
+    if (v < 0) -v else v
+}
+
+fn bool sok(i64 x, i64 d, i64 q, i64 r) {
+    bool small = if (d == -9223372036854775807 - 1) r != d else mag(r) < mag(d);
+    q * d + r == x && small && (r == 0 || (r < 0) == (x < 0))
+}
+
+const isize N = 8;
+
+[N]i64 vals;
+
+fn isize main() {
+    vals[0] = 0;
+    vals[1] = 77;
+    vals[2] = -77;
+    vals[3] = 0x123456789abcdef;
+    vals[4] = -0x123456789abcdef;
+    vals[5] = 9223372036854775807;
+    vals[6] = -9223372036854775807 - 1;
+    vals[7] = -1;
+    isize bad = 0;
+    for (isize i = 0; i < N; i += 1) {
+        i64 x = vals[i];
+        u64 u = x as u64;
+        bad += !uok(u, 32, udiv32(u), urem32(u)) as isize;
+        bad += !uok(u, 0x10000000000, udiv40(u), urem40(u)) as isize;
+        bad += !uok(u, 0x8000000000000000, udiv63(u), urem63(u)) as isize;
+        bad += !sok(x, 32, sdiv32(x), srem32(x)) as isize;
+        bad += !sok(x, -0x10000000000, -sdiv40(x), sremm40(x)) as isize;
+        bad += !sok(x, -9223372036854775807 - 1, sdivmin(x), sremmin(x)) as isize;
+        bad += !sok(x, 1, x, srem1(x)) as isize;
+        if i != 6 {
+            bad += !sok(x, -32, sdivm32(x), sremm32(x)) as isize;
+            bad += (sdivm1(x) != -x) as isize;
+        }
+    }
+    42 + bad
+}
