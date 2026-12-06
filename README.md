@@ -7883,8 +7883,65 @@ fn isize main() {
   Not yet: GNU's `\|`, `addr,+N`, `first~step`, `0,/RE/`, `l N`, `s`
   flags `I` `M` `e`, `\U` `\L` in replacements, `-E`, `-i`, `-z`, `T`,
   `Q`, `R`, `W`, `z`, `F`, `e`.
+- **gzip** (`tests/tools/gzip.rv`, 1480 lines): `gzip -c [FILE]...`
+  compresses each file (stdin when none or `-`) into a gzip member (RFC
+  1952) on stdout, with the file's base name (`FNAME`) as GNU gzip, and
+  `gzip -dc` decompresses concatenated members (`FEXTRA`, `FNAME`,
+  `FCOMMENT` skipped, `FHCRC` checked, the CRC-32 and length checked);
+  only `-c` and `-d` (`std.args`). Inflate (RFC 1951): stored, fixed and
+  dynamic blocks; canonical Huffman codes decoded by a table of 10 bits
+  (lengths and literals) or 8 (distances) and subtables for longer codes,
+  as zlib's `inflate_table`; a fast loop as zlib's `inflate_fast` while 8
+  input bytes and a longest match of room remain, which refills a 64-bit bit
+  buffer from one little-endian word per symbol pair (F. Giesen's
+  branch-free refill, assembled from bytes, so byte order independent), and
+  copies matches by words; near the input's end a bit by bit decoder. Every
+  corrupt input is rejected without reads or writes outside the buffers:
+  bad block types, over-subscribed and incomplete codes (but a single
+  one-bit code), repeats past the lengths or before the first, a missing
+  end of block code, distances before the member's start, truncation
+  anywhere, CRC and length mismatches; messages as GNU's (`gzip: NAME:
+  unexpected end of file`, `not in gzip format`, `invalid compressed
+  data--format violated`, `--crc error`, `--length error`), exit status 1,
+  trailing garbage 2 (zeros are ignored). Deflate: zlib's `deflate_slow`
+  at level 6 (good 8, lazy 16, nice 128, chain 128; LZ77 over hash chains
+  of 3-byte strings, 15 hash bits, lazy matching, a 32 KiB window slid in a
+  64 KiB buffer), matches compared a word at a time (the first difference
+  by `clz` of the lowest set bit); blocks of 16383 symbols as the smallest
+  of stored, fixed and dynamic (zlib's `_tr_flush_block`); Huffman codes
+  by two queues of the sorted leaves and the merged nodes (van Leeuwen
+  1976), limited to 15 bits (7 for the code length code) by the adjustment
+  of ITU-T T.81 Annex K.3, the code lengths run-length coded as zlib's
+  `scan_tree`/`send_tree`. CRC-32 by slicing-by-8 (Kounavis and Berry
+  2005). The output decompresses with GNU gzip and is byte-identical on
+  x86-64 and 32-bit PowerPC (big endian). `tests/tools/gzip.sh` runs 49
+  cases (empty input, one byte, text, binary, incompressible data, runs of
+  zeros and of `ab`, 2 MB over many blocks and windows, several files,
+  concatenated members, GNU gzip `-1`, `-6`, `-9` output both ways, header
+  flags, every corrupt input above, missing files, a directory, a full
+  disk); the `.expect` holds checksums of decompressed data, exit statuses
+  and messages, GNU gzip 1.15's except in the cases the driver marks
+  (`missing.gz` tried, the end after a truncated file, the `has flags`
+  message, directories, in-place compression). On x86-64 (Ryzen 9 9950X3D,
+  user cycles, best of 3; GNU gzip 1.15 at its default level 6, built by
+  T2's gcc for `nocona`, its CRC by PCLMULQDQ; rivr `-O2` at the x86-64
+  baseline):
+
+  | input | size | GNU / rivr compressed | GNU / rivr cycles, compression | decompression |
+  |---|---|---|---|---|
+  | text (README.md and the compiler's sources repeated) | 81.1 MB | 25418686 / 25418518 | 10.34 / 10.27 G (1.00x) | 0.93 / 0.67 G (1.38x) |
+  | binary (`build/rivr` and objects repeated) | 106.4 MB | 43251099 / 43145532 | 15.14 / 14.53 G (1.04x) | 1.41 / 1.01 G (1.39x) |
+  | mixed (30 MB of each, 20 MB random) | 80.0 MB | 41785779 / 41754928 | 9.79 / 9.32 G (1.04x) | 0.84 / 0.59 G (1.42x) |
+
+  Compression spends its time in the hash chains' loads (cache misses);
+  `clz` is still a branch-free binary search of shifts on x86-64 (no
+  backend but Alpha's and SPARC's VIS 3 declares `Clz`), about 1.3% of the
+  compression's cycles (measured against a de Bruijn table instead).
+  Not yet: `-k`, `-l`, `-t`, `-r`, levels, in-place compression, the file's
+  time in `MTIME` (no `stat` in `std`).
 - The tool ports run by `make test-tools` (`tests/tools/run.sh`: built for
-  the host, each driver's output against GNU's), not in `make test`.
+  the host, each driver's output against GNU's, gzip's against its own
+  with the differences marked), not in `make test`.
 - **Builtin:** `syscall(nr, args...)`, with up to 6 arguments.
 
 ## Source layout

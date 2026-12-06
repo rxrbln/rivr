@@ -1,0 +1,193 @@
+# empty: 4294967295 0
+# one: 12738659 1
+# text: 1842152319 1536151
+# bin: 2386845886 140000
+# rnd: 1369623554 100000
+# zeros: 2913298395 300000
+# ab: 1246302006 100000
+# big: 3063519723 2076151
+== -c <empty
+-- exit 0
+4294967295 0
+4294967295 0
+== -c <one
+-- exit 0
+12738659 1
+12738659 1
+== -c <text
+-- exit 0
+1842152319 1536151
+1842152319 1536151
+== -c <bin
+-- exit 0
+2386845886 140000
+2386845886 140000
+== -c <rnd
+-- exit 0
+1369623554 100000
+1369623554 100000
+== -c <zeros
+-- exit 0
+2913298395 300000
+2913298395 300000
+== -c <ab
+-- exit 0
+1246302006 100000
+1246302006 100000
+== -c <big
+-- exit 0
+3063519723 2076151
+3063519723 2076151
+== -c @text <text
+-- exit 0
+1842152319 1536151
+1842152319 1536151
+== -c @one - @bin <empty
+-- exit 0
+3052720001 140001
+3052720001 140001
+== --stdout @empty @text @one <one
+-- exit 0
+842648362 1536152
+842648362 1536152
+== -c @text <empty
+-- exit 0
+text
+== -c <text
+-- exit 0
+stdout
+== -c @dir/../text <empty
+-- exit 0
+text
+== -dc <t1.gz
+-- exit 0
+1842152319 1536151
+== -dc <t6.gz
+-- exit 0
+1842152319 1536151
+== -dc <t9.gz
+-- exit 0
+1842152319 1536151
+== -dc <bin.gz
+-- exit 0
+2386845886 140000
+== -dc <rnd.gz
+-- exit 0
+1369623554 100000
+== -dc <aaaa.gz
+-- exit 0
+3100911197 4
+== -dc <flags.gz
+-- exit 0
+3100911197 4
+== -dc <cat.gz
+-- exit 0
+3002247240 3072306
+== -dc <zeros.gz
+-- exit 0
+1842152319 1536151
+== -d -c @t1.gz - @aaaa.gz <t9.gz
+-- exit 0
+3380326071 3072306
+== --decompress --stdout @cat.gz <empty
+-- exit 0
+3002247240 3072306
+== -dc <empty
+-- exit 1
+4294967295 0
+E: gzip: stdin: unexpected end of file
+== -dc <text
+-- exit 1
+4294967295 0
+E: gzip: stdin: not in gzip format
+== -dc <trunc.gz
+-- exit 1
+831086277 3894
+E: gzip: stdin: unexpected end of file
+== -dc <trunc2.gz
+-- exit 1
+3100911197 4
+E: gzip: stdin: unexpected end of file
+== -dc @trunc.gz @t1.gz <empty
+-- exit 1
+4020747537 1540045
+E: gzip: trunc.gz: unexpected end of file
+== -dc <crc.gz
+-- exit 1
+3100911197 4
+E: gzip: stdin: invalid compressed data--crc error
+== -dc <len.gz
+-- exit 1
+3100911197 4
+E: gzip: stdin: invalid compressed data--length error
+== -dc <btype.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: invalid compressed data--format violated
+== -dc <far.gz
+-- exit 1
+1220704766 1
+E: gzip: stdin: invalid compressed data--format violated
+== -dc <lens.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: invalid compressed data--format violated
+== -dc <nlen.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: invalid compressed data--format violated
+== -dc <method.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: unknown method 9 -- not supported
+== -dc <rsv.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: has flags 0x40 -- not supported
+== -dc <hcrc.gz
+-- exit 1
+4294967295 0
+E: gzip: stdin: header checksum 0x0000 != computed checksum 0xbba4
+== -dc <junk.gz
+-- exit 2
+3100911197 4
+E: gzip: stdin: decompression OK, trailing garbage ignored
+== -dc <part.gz
+-- exit 1
+3100911197 4
+E: gzip: stdin: unexpected end of file
+== -dc @junk.gz @t1.gz <empty
+-- exit 2
+2301345734 1536155
+E: gzip: junk.gz: decompression OK, trailing garbage ignored
+== -dc @t1.gz @missing <empty
+-- exit 1
+1842152319 1536151
+E: gzip: missing: No such file or directory
+== -c @missing @one <empty
+-- exit 1
+E: gzip: missing: No such file or directory
+12738659 1
+12738659 1
+== -c @dir <empty
+-- exit 1
+4294967295 0
+E: gzip: dir: Is a directory
+== @one <empty
+-- exit 1
+4294967295 0
+E: gzip: FILEs are written to standard output only (-c)
+E: Try 'gzip --help' for more information.
+== -x <empty
+-- exit 1
+4294967295 0
+E: gzip: invalid option -- 'x'
+E: Try 'gzip --help' for more information.
+== -c <text
+-- exit 1
+4294967295 0
+E: gzip: stdout: No space left on device
+== -dc <t6.gz
+-- exit 1
+4294967295 0
+E: gzip: stdout: No space left on device
