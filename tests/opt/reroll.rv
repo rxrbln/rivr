@@ -1,0 +1,157 @@
+// exit: 0
+// loops unrolled by hand (LINPACK's daxpy, dscal, ddot) re-rolled for the
+// loop vectorizer: remainders before them as the sources have them, steps
+// that overrun n, an unsigned counter, an integer sum; bodies whose copies
+// differ, run out of order or depend on each other stay scalar; against
+// scalar references (calls), values exact in any order; on RVV with 128
+// bits the 2 and 3 copies of sum3 and isum2 stay as they are (cost model)
+// ir-target: rv64
+// ir-flags: --cpu rva23 -fassociative-math
+// ir-count: 7 vstore
+// ir-count: 8 :f64 = vred
+// ir-count: 9 = vred
+// modes: ext
+
+fn daxpy(isize n, f64 da, *f64 dx, *f64 dy) {
+    isize m = n % 4;
+    if m != 0 {
+        for (isize i = 0; i < m; i += 1)
+            dy[i] = dy[i] + da * dx[i];
+        if (n < 4)
+            return;
+    }
+    for (isize i = m; i < n; i = i + 4) {
+        dy[i] = dy[i] + da * dx[i];
+        dy[i + 1] = dy[i + 1] + da * dx[i + 1];
+        dy[i + 2] = dy[i + 2] + da * dx[i + 2];
+        dy[i + 3] = dy[i + 3] + da * dx[i + 3];
+    }
+}
+
+fn dscal(isize n, f64 da, *f64 dx) {
+    isize m = n % 5;
+    if m != 0 {
+        for (isize i = 0; i < m; i += 1)
+            dx[i] = da * dx[i];
+        if (n < 5)
+            return;
+    }
+    for (isize i = m; i < n; i = i + 5) {
+        dx[i] = da * dx[i];
+        dx[i + 1] = da * dx[i + 1];
+        dx[i + 2] = da * dx[i + 2];
+        dx[i + 3] = da * dx[i + 3];
+        dx[i + 4] = da * dx[i + 4];
+    }
+}
+
+fn f64 ddot(isize n, *f64 dx, *f64 dy) {
+    f64 dtemp = 0.0;
+    isize m = n % 5;
+    if m != 0 {
+        for (isize i = 0; i < m; i += 1)
+            dtemp = dtemp + dx[i] * dy[i];
+        if (n < 5)
+            return dtemp;
+    }
+    for (isize i = m; i < n; i = i + 5)
+        dtemp = dtemp + dx[i] * dy[i] + dx[i + 1] * dy[i + 1] + dx[i + 2] * dy[i + 2] +
+            dx[i + 3] * dy[i + 3] + dx[i + 4] * dy[i + 4];
+    dtemp
+}
+
+// no remainder loop: the last step runs past n
+fn f64 sum3(usize n, *f64 x) {
+    f64 s = 1.0;
+    for (usize i = 0; i < n; i += 3)
+        s = s + x[i] + x[i + 1] + x[i + 2];
+    s
+}
+
+fn i64 isum2(isize n, *i64 x) {
+    i64 s = 0;
+    for (isize i = 0; i < n; i += 2)
+        s = s + x[i] + x[i + 1];
+    s
+}
+
+// copies that differ: scalar
+fn mixed(isize n, f64 c, *f64 a, *f64 b) {
+    for (isize i = 0; i < n; i += 2) {
+        a[i] = b[i] + c;
+        a[i + 1] = b[i + 1] * c;
+    }
+}
+
+// loads of both copies before their stores: scalar
+fn swapped(isize n, *f64 a, *f64 b) {
+    for (isize i = 0; i < n; i += 2) {
+        f64 x = b[i] + 1.0, y = b[i + 1] + 1.0;
+        a[i] = x;
+        a[i + 1] = y;
+    }
+}
+
+// the second copy reads what the first stored: scalar
+fn chained(isize n, *f64 a) {
+    for (isize i = 0; i < n; i += 2) {
+        a[i + 1] = a[i] + 1.0;
+        a[i + 2] = a[i + 1] * 0.5;
+    }
+}
+
+fn f64 term(f64 a, f64 b) {
+    return a * b;
+}
+
+fn isize main() {
+    fn f64(f64, f64) t = term;
+    [70]f64 x;
+    [70]f64 y;
+    [70]f64 r;
+    [70]f64 z;
+    [70]i64 w;
+    isize bad = 0;
+    for (isize n = 0; n < 60; n += 1) {
+        for (isize i = 0; i < 70; i += 1) {
+            x[i] = (i * 13 % 97) as f64 - 40.0;
+            y[i] = (i * 7 % 31) as f64 * 0.125;
+            r[i] = y[i];
+            z[i] = x[i];
+            w[i] = (i * i - 50) as i64;
+        }
+        daxpy(n, 0.5, &x[0], &y[0]);
+        dscal(n, 0.25, &z[0]);
+        f64 p = 0, q = 1.0;
+        i64 v = 0;
+        for (isize i = 0; i < n; i += 1) {
+            bad += (y[i] != r[i] + t(0.5, x[i])) as isize;
+            bad += (z[i] != t(0.25, x[i])) as isize;
+            p += t(x[i], r[i]);
+        }
+        for (isize i = n; i < 70; i += 1)
+            bad += (y[i] != r[i] || z[i] != x[i]) as isize;
+        bad += (ddot(n, &x[0], &r[0]) != p) as isize;
+        isize e3 = (n + 2) / 3 * 3, e2 = (n + 1) / 2 * 2;
+        for (isize i = 0; i < e3; i += 1)
+            q += t(x[i], 1.0);
+        bad += (sum3(n as usize, &x[0]) != q) as isize;
+        for (isize i = 0; i < e2; i += 1)
+            v += w[i];
+        bad += (isum2(n, &w[0]) != v) as isize;
+        mixed(n, 2.0, &z[0], &x[0]);
+        for (isize i = 0; i < e2; i += 1)
+            bad += (z[i] != if (i % 2 == 0) x[i] + 2.0 else t(x[i], 2.0)) as isize;
+        swapped(n, &z[0], &x[0]);
+        for (isize i = 0; i < e2; i += 1)
+            bad += (z[i] != x[i] + 1.0) as isize;
+        z[0] = 3.0;
+        chained(n, &z[0]);
+        f64 c = 3.0;
+        for (isize i = 0; i < e2; i += 1) {
+            c = if (i % 2 == 0) c + 1.0 else t(c, 0.5);
+            bad += (z[i + 1] != c) as isize;
+        }
+    }
+    bad
+}
