@@ -383,7 +383,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     M.latFMA = c.of(OC_FMUL).lat;  // backends class fused multiply-adds as products
   }
   M.ownHelpers = own;
-  M.prefetchAhead = T.prefetchAhead;
+  M.prefetchAhead = opt.cpu && opt.cpu->ahead ? opt.cpu->ahead : T.prefetchAhead;
   M.prefetchLine = opt.cpu && opt.cpu->line ? opt.cpu->line : T.prefetchLine;
   M.cloop = T.cloop;
   M.froundModes = T.froundModes;

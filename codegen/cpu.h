@@ -35,8 +35,9 @@ struct CpuModel {
   // fetch bytes per cycle from any alignment, not across an aligned
   // fetchBlock; innermost loops take the fewest fetch cycles (0: none)
   u8 fetch = 0, fetchBlock = 0;
-  // L1 data cache line bytes for the prefetching (0: the target's)
-  u16 line = 0;
+  // the prefetching's L1 data cache line and distance in bytes (0: the
+  // target's)
+  u16 line = 0, ahead = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)

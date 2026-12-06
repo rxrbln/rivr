@@ -556,7 +556,10 @@ static const OpCost ev5[OC_COUNT] = {
 // 248966, its Atom chapter), measured on the Z550: a daxpy vector loop 18.2
 // cycles per element with movdqu, 10.6 with movapd, 13.6 scalar: vecAlign 16.
 // A word from vector lanes ends in bsf, 16 cycles on the Atom (Agner Fog's
-// tables): vecXfer 16. The Cortex-A9's NEON results reach the integer core
+// tables): vecXfer 16. On the Z550 prefetcht0 silences the hardware
+// prefetchers; 256 bytes ahead leaves fewer bus requests outstanding (utf8
+// count -27%), 512 recovers them (+27%; kernels +1.9% overall): ahead 512,
+// prefetch. The Cortex-A9's NEON results reach the integer core
 // 11 cycles late (NEON MPE TRM, DDI 0409G, table 3-10): vecXfer 11.
 // The e5500's and e6500's L1 lines are 64 bytes (E6500RM; GCC's rs6000.cc
 // ppce5500_cost, ppce6500_cost): line 64.
@@ -582,8 +585,8 @@ static const OpCost ev5[OC_COUNT] = {
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0},
-    {"atom", "i386", "cmov,sse2", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
-    {"atom", "x86-64", "ssse3", false, 2, 2, true, atom, 16, 15, 16, false, false, 16},
+    {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
+    {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"bulldozer", "i386", "cmov,sse2,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64", "avx,f16c,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
