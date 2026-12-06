@@ -4651,7 +4651,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   unscheduled against scheduled, rivr at fd61256; gcc 15.2 `-O2`, whose
   default is `-mcpu=v9` without VIS and `-mtune=niagara4`, rivr's
   baseline V9 with VIS 1, the `vis2` rows `--cpu +vis2`): SHA-256 2364 to
-  1683 ns/block (gcc 1818, OpenSSL 1299), Dhrystone 5642 to 5517 ms,
+  1683 ns/block (gcc 1818), Dhrystone 5642 to 5517 ms,
   CoreMark 4254 to 4667 iter/s (gcc 4525), LINPACK 100 304 to 341,
   100-u 287 to 340, 500 131 to 144, 500-u 130 to 157 MFLOPS (gcc 343,
   346, 138, 156), SciMark composite 229 to 256 (FFT 185 to 198, SOR 403
@@ -4697,7 +4697,7 @@ build/rivr --format -i prog.rv        # rewrite in the layout of STYLE.md (--che
 build/rivr --target ppc --cpu 7400 -O2 --sched-stats prog.rv  # AltiVec, scheduled for the G4
 valgrind build/rivr --free-at-exit -O2 -c lib.rv   # frees everything before exiting
 make ulp              # the math library's errors in ulps against the host's libm (TARGET=i386: x87)
-make bench            # SHA-256 against C and OpenSSL, Dhrystone and the kernels against gcc and tcc
+make bench            # SHA-256 against C, Dhrystone and the kernels against gcc and tcc
 REMOTE=user@host PIN=11 CC=clang make bench   # on that machine, CPU 11, C by clang
 ```
 
@@ -5019,13 +5019,14 @@ million `a` included) and a digest over all message lengths up to 200
 bytes. `make bench` compiles it with `-c` (`BENCH_OPT`, default `-O2`) and
 links it into `tests/bench/sha256.c` (`tests/bench/sha256.sh`). That driver
 runs the same algorithm in portable C (`tests/bench/sha256k.c`), built with
-`cc -O2` and with tcc where installed, and also calls OpenSSL's
-`EVP_Digest` where `-lcrypto` links (else `BENCH_NO_SSL`: the C reference
-checks the others; the 32-bit SPARC side of a 64-bit machine). It first checks that all digests agree for every length up to
+`cc -O2` and with tcc where installed; no hand-written assembly or
+crypto instructions (such as OpenSSL's), which compare no code generators.
+It first checks the C reference against FIPS 180-2's known answers,
+then that all digests agree with it for every length up to
 1 KiB and for the whole buffer, then reports the best of 5 runs over
 64 MiB.
 
-On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
+On an AMD Ryzen 9 9950X3D (gcc 16.1):
 
 | Implementation | MB/s | ns/block | vs C |
 |----------------|------|----------|------|
@@ -5034,7 +5035,6 @@ On an AMD Ryzen 9 9950X3D (gcc 16.1, OpenSSL 3.6.5):
 | rivr `-O0` | 426 | 150 | 0.93x |
 | C, `cc -O2` | 455-466 | 137-141 | 1.00x |
 | C, `clang -O2` (23.1.2, one run; gcc 435 in it) | 447 | 143 | 1.03x |
-| OpenSSL (SHA-NI) | 2752 | 23 | 6.0x |
 
 How rivr `-O1` got there, as ratios to C from runs of the same session
 (the clock differed between sessions):
@@ -5176,14 +5176,13 @@ only rivr's builds of the kernels and Dhrystone, for comparing compiler
 changes when the C rows of an earlier run on the same machine stand. `REMOTE_LOCK=FILE` (a file on that
 machine) runs the benchmarks there under `flock`, between other users of
 a single-core machine. On a Cortex-A720 (2.6 GHz,
-pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
+pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |
 |---------|-----:|---------:|-------:|---------:|
 | rivr `-O1` | 166 | 385 | 1.49x | 0.80x |
 | C, gcc `-O2` | 111 | 575 | 1.00x | |
 | C, clang `-O2` | 207 | 309 | | 1.00x |
-| OpenSSL (SHA2 instructions) | 254 | 252 | 2.28x | 1.23x |
 
 | Dhrystone | Dhrystones/s | DMIPS | vs gcc `-O2` | vs clang `-O2` |
 |-----------|-------------:|------:|-------------:|---------------:|
@@ -5197,7 +5196,7 @@ pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1, OpenSSL 3.6.2:
 
 On a SpacemiT K3 (an X100 core at 2.0 GHz, pinned; RV64GCV with Zba, Zbb,
 Zbs, Zvbb and the vector crypto extensions, no Zicclsm; Sv39 paging), gcc
-16.1, OpenSSL 3.6.2, the first run on RISC-V hardware. gcc for RISC-V has
+16.1, the first run on RISC-V hardware. gcc for RISC-V has
 no `-march=native`; its native builds take every extension of the ISA in
 `/proc/cpuinfo` gcc accepts (gcc for PowerPC and SPARC: `-mcpu=native`).
 rivr's extension rows are Zba, Zbb, Zvbb and V:
@@ -5208,7 +5207,6 @@ rivr's extension rows are Zba, Zbb, Zvbb and V:
 | C, gcc `-O2 -march=rv64gc` | 76.0 | 842 | 1.00x |
 | rivr `-O1`, Zba, Zbb | 89.4 | 716 | 0.85x |
 | C, gcc `-O2 -march=rv64gc_zba_zbb` | 105.4 | 607 | 1.00x |
-| OpenSSL (vector crypto) | 798.6 | 80 | 10.7x |
 
 gcc's default ISA here includes Zba, Zbb, Zbs and V (74.3 MB/s, slower
 than with Zba and Zbb alone). rivr's RV64GC code went from 36.1 MB/s to

@@ -1,7 +1,6 @@
 // rivr - SHA-256 benchmark: lib/sha256.rv as an object against the
-// same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc) and
-// OpenSSL (BENCH_NO_SSL: without it, the C reference checks); checks that
-// all digests agree first
+// same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc);
+// checks first that all digests agree with the C reference
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -10,9 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#ifndef BENCH_NO_SSL
-#include <openssl/evp.h>
-#endif
 
 // rivr
 void sha256_init(uint32_t* h);
@@ -44,21 +40,10 @@ static void cHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(o2_c_bloc
 #ifdef BENCH_TCC
 static void tccHash(const uint8_t* p, size_t n, uint8_t* out) { hashWith(t_c_blocks, p, n, out); }
 #endif
-#ifndef BENCH_NO_SSL
-static void sslHash(const uint8_t* p, size_t n, uint8_t* out) {
-  unsigned len;
-  if (!EVP_Digest(p, n, out, &len, EVP_sha256(), NULL)) { fprintf(stderr, "EVP_Digest failed\n"); exit(2); }
-}
-#else
-#define sslHash cHash
-#endif
 
 typedef void (*HashFn)(const uint8_t*, size_t, uint8_t*);
 static const struct { const char* name; HashFn fn; } impls[] = {
   {"rivr", rivrHash}, {"rivr blocks", rivrBlocksHash}, {"C cc", cHash},
-#ifndef BENCH_NO_SSL
-  {"OpenSSL", sslHash},
-#endif
 #ifdef BENCH_TCC
   {"C tcc", tccHash},
 #endif
@@ -79,13 +64,27 @@ int main(int argc, char** argv) {
   uint64_t x = 0x9e3779b97f4a7c15ull;
   for (size_t i = 0; i < size; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; buf[i] = (uint8_t)x; }
 
+  // the C reference against FIPS 180-2 appendix B.1 and B.2
+  static const struct { const char* msg; uint8_t d[32]; } kat[] = {
+    {"abc", {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+             0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad}},
+    {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+     {0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e, 0x60, 0x39,
+      0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4, 0x19, 0xdb, 0x06, 0xc1}},
+  };
+  for (size_t i = 0; i < sizeof kat / sizeof kat[0]; i++) {
+    uint8_t d[32];
+    cHash((const uint8_t*)kat[i].msg, strlen(kat[i].msg), d);
+    if (memcmp(d, kat[i].d, 32)) { fprintf(stderr, "C reference: wrong digest of \"%s\"\n", kat[i].msg); return 1; }
+  }
+
   // every length up to 1 KiB at varying offsets, then the whole buffer
   int bad = 0;
   for (size_t n = 0; n <= 1024 + 1 && !bad; n++) {
     size_t len = n <= 1024 ? n : size;
     const uint8_t* p = n <= 1024 ? buf + n * 37 % 4096 : buf;
     uint8_t want[32], got[32];
-    sslHash(p, len, want);
+    cHash(p, len, want);
     for (int k = 0; k < NIMPL; k++) {
       impls[k].fn(p, len, got);
       if (memcmp(want, got, 32)) { fprintf(stderr, "%s: wrong digest for %zu bytes\n", impls[k].name, len); bad = 1; }

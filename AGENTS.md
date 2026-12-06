@@ -52,8 +52,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - The goal: 90% of the performance of gcc and LLVM/clang with less than
   5% of their code size.
 - The generated code must be efficient. Measure against a system C
-  implementation (`make bench`, SHA-256 against `cc -O2` and OpenSSL) and
-  fix the code generator where rivr loses.
+  implementation (`make bench`, SHA-256 against `cc -O2`) and fix the
+  code generator where rivr loses. Never against hand-written assembly or
+  crypto instructions (OpenSSL): they compare no code generators.
 - Compare at equal levels, checked before the first benchmark on a machine
   or toolchain: the C compiler's real default (`gcc -Q --help=target`,
   `echo | gcc -dM -E -` for extension macros), then rivr's matching
