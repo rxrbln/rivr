@@ -18,7 +18,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   EV6's FIX/CIX/MVI as an extension), 32-bit ARM (ARMv7-A, A32 encoding,
   VFPv3, hard-float EABI `gnueabihf`, little endian), MIPS o32 (MIPS II)
   and n64 (MIPS IV, as the R5000) in both byte orders (r2 instructions as
-  an extension), SPARC V7 32-bit (V8 by `--cpu +v8`) and V9 64-bit with VIS 1 (UltraSPARC I;
+  an extension), SPARC V7 32-bit (V8 by `--cpu +v8`, V8+ with V9 instructions by `+v8plus` and the UltraSPARC models) and V9 64-bit with VIS 1 (UltraSPARC I;
   stack bias 2047), m68k (68020 with a 68881/2 FPU, Linux ABI), PA-RISC
   1.1 32-bit (Linux hppa ABI)
   and PA 2.0 64-bit (wide mode), SuperH SH-4 (little endian, its FPU,
@@ -87,7 +87,7 @@ settled: follow them, do not re-ask. README.md describes the current state.
   their machine ops into the shared classes; one generic list scheduler
   orders code for the models. Only a few models, no more for now: x86
   `i486`, `i686`, `atom`, `bulldozer` (the FX-6100); PowerPC `603`, `7400`, `power4`, `970`, `power6`, `e5500`, `e6500`, `cell`, `power8`; MIPS `r4000`,
-  `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc3`,
+  `r10000`; RISC-V `generic`, `rva23`; 32-bit ARM `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs), `ultrasparc3`,
   `niagara4` (the T4, with VIS 3 and CBcond; untested on hardware so far).
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and

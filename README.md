@@ -76,7 +76,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `mipsel` | MIPS little endian, MIPS II with FPU, optionally MIPS32r2 | o32, static ELF32, JIT |
 | `mips64` | MIPS 64 big endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
 | `mips64el` | MIPS 64 little endian, MIPS IV (R5000), optionally MIPS64r2 | n64, static ELF, JIT |
-| `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) | SysV SPARC ABI, static ELF32 |
+| `sparc` | SPARC V7, 32-bit big endian, register windows, optionally V8's multiply and divide (`--cpu +v8`) or V8+ (V9 instructions, `--cpu +v8plus`, the UltraSPARC models) | SysV SPARC ABI (V8+: SCD 2.4), static ELF32 |
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
@@ -3420,11 +3420,27 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   base), Richards and Dhrystone the same; the helpers' calls and inline
   constant products took V7 from 13.7M (CoreMark), 6.07M (image), 8.54M
   (UTF-8) and 7.28M (Adler-32) where every product called a helper.
-  `--cpu +v8` (also `all`): V8 `umul`/`smul`, `udiv`/`sdiv` with `%y`
+  `--cpu +v8` (`all` is V8+ with every extension): V8 `umul`/`smul`, `udiv`/`sdiv` with `%y`
   written three instructions ahead, multiply-high by `umul` and `rd %y`;
   qemu's MB86904 without its `mul` and `div` features runs the V7 code
   (they trap there), and the tests' V7 programs contain no V8 instruction
-  (`llvm-objdump`). V9
+  (`llvm-objdump`).
+  V8+ (`--cpu +v8plus`, implied by `+vis`, `+vis2`, `+vis3`, `+cbcond` and
+  the CPUs `ultrasparc`, `ultrasparc3`, `niagara4`; the SPARC Compliance
+  Definition 2.4's V8+ ABI): V9 instructions in the 32-bit ABI on a 64-bit
+  CPU, ELF `EM_SPARC32PLUS` (18) with `EF_SPARC_32PLUS` (0x100) and the
+  VIS flags. Word selects by `movcc` on icc, comparisons into a register
+  by `movcc` (not V8's carry and branch forms), `fcmp` without V8's
+  `nop` before a float branch, `fmovd`/`fnegd`/`fabsd`, no `nop`s after
+  `wr %y` (V9 has no write delay, GCC's `divsi3_sp32`), `flushw`, and the
+  VIS unit at the CPU's level as on sparc64 (a variable splat through a
+  stack slot word by word). The registers keep 32-bit values: Linux
+  preserves the upper halves only of `%g` and `%o` (`signal32.c`'s
+  `siginfo_extra_v8plus_t`; the 32-bit window spill handlers, `ttable.h`
+  `SPILL_2_GENERIC`, store `%l` and `%i` by `stwa`), so V9's 64-bit
+  forms (`umulxhi`, `ldx` of integers, 64-bit products) are not used on
+  them yet; multiply-high stays `umul` and `rd %y`. qemu runs V8+ as
+  `qemu-sparc32plus` (the qemu notes below). V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
   32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
   generic expansion). `andn`/`orn`/`xnor` for an operand under a Not; V9
@@ -3522,8 +3538,8 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   `fmuld8ulx16` (8 instructions per 4 lanes) were measured slower than
   the scalar code of the image kernels' constant products (`planar_gray`
   14.0 to 15.7 instructions per pixel), so 16-bit lanes do not multiply.
-- ELF: `EM_SPARC` with flags 0 (no extensions) and `EM_SPARCV9` with
-  `EF_SPARC_SUN_US1` (VIS 1; with VIS 2 also `EF_SPARC_SUN_US3`), total store order, 4 and 8 KB pages,
+- ELF: `EM_SPARC` with flags 0 (V7, V8), `EM_SPARC32PLUS` with `EF_SPARC_32PLUS` (V8+) and `EM_SPARCV9`; with
+  `EF_SPARC_SUN_US1` (VIS 1; with VIS 2 also `EF_SPARC_SUN_US3`), total store order, 8 KB pages (also 32-bit: the UltraSPARC's pages, qemu-sparc32plus faults on 4 KB segment alignment),
   `R_SPARC_UA32`/`UA64` for data and debug words.
 
 m68k backend (`codegen/m68k/`, a first version: executables; objects
@@ -4193,8 +4209,9 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
   | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
-  | `niagara4` | sparc64 | vis3 (with vis2), cbcond | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
-  | `ultrasparc3` | sparc, sparc64 | sparc64: vis2 (sparc: V8, no VIS) | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
+  | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
+  | `ultrasparc3` | sparc, sparc64 | vis2; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
+  | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
@@ -4558,7 +4575,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   404), with NEON UTF-8 valid-m 83 → 98 MB/s (`vecXfer` 11).
 - Tests: `make test` runs the programs once more for one mainstream model
   per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`, arm `armv7`
-  under qemu's `cortex-a9`, sparc and sparc64 `ultrasparc3`, sparc64
+  under qemu's `cortex-a9`, sparc `ultrasparc3` (V8+) under `qemu-sparc32plus`'s `Sun-UltraSparc-IIIi`, sparc64 `ultrasparc3`
   under qemu's `Sun-UltraSparc-IIIi`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
@@ -4708,8 +4725,19 @@ additions (`clz`, three-operand `mul`). qemu-mips has no MIPS II CPU with an
 FPU, so o32 runs on the 24Kf (MIPS32r2), which would not trap MIPS32
 instructions in the baseline code. The o32 high image base is
 0x60000000, as user space ends at 2 GB there.
-SPARC runs under `qemu-sparc` (a V8 CPU, V9 instructions would fault)
-and `qemu-sparc64`, the baseline on the UltraSPARC II without VIS 2
+SPARC runs under `qemu-sparc`: V7 on the MB86904 without its `mul`
+and `div` features (`Fujitsu-MB86904,-mul,-div,-fsmuld`, V8's
+instructions trap), the ext mode (`+v8`) with them; V8+ (the cpu mode's
+models, the vector variants `+vis` on `TI-UltraSparc-II,-vis2` and
+`+vis3` on `Sun-UltraSparc-T2,+vis3`) under `qemu-sparc32plus`, as
+`$QEMU_SPARC32PLUS` (default `objs/qemu-sparc32plus/qemu-sparc32plus`
+where it exists, else the system's): qemu 11.1.4 with the bshuffle fix
+below and `configs/targets/sparc32plus-linux-user.mak`'s
+`TARGET_XML_FILES` set to `sparc32-cpu.xml sparc32-fpu.xml
+sparc32-cp0.xml` (11.1.4 lists the 64-bit ones, but its sparc32plus CPU
+registers the 32-bit gdb descriptions and aborts at start in
+`gdb_find_static_feature`), `--target-list=sparc32plus-linux-user`. And
+`qemu-sparc64`, the baseline on the UltraSPARC II without VIS 2
 (`TI-UltraSparc-II,-vis2`: qemu gives every model VIS 2), the ext mode
 (VIS 3) on the T2 with `+vis3` (qemu has no T4); VIS 3 code faults on
 the former. qemu 11's `bshuffle` fills the bytes of its result in reverse

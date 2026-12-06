@@ -234,9 +234,12 @@ struct SPARC : Target {
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override { return fits13(v) ? 0 : constCost(v); }
   u32 mulHighCost() const override { return v9 && !vis3 ? 16 : 1; }  // V9: four mulx (Sel::mulhu64)
-  // v8: the V8 multiply and divide instructions (V9 has them; V7 multiplies
-  // by steps in its own helpers)
-  bool v9, v8, vis2 = false, vis3 = false, cbcond = false;
+  // v9: the 64-bit ABI; v8: the V8 multiply and divide instructions (V9
+  // has them; V7 multiplies by steps in its own helpers); v8plus: V9
+  // instructions in the 32-bit ABI, its registers' values 32-bit words
+  bool v9, v8, v8plus = false, vis2 = false, vis3 = false, cbcond = false;
+  bool isa9() const { return v9 || v8plus; }
+  void visUnit();
   const char* helpers() override;
   u32 hazard(const MInst* a, const MInst* b) override;
   // V9 has no rd %pc outside --pic: it flushes the UltraSPARC pipeline

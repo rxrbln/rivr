@@ -41,9 +41,9 @@ enum : u32 { PC_LE = 0x020,
 
 struct Sel : ISel {
   SPARC& T;
-  bool v9;
+  bool v9, isa9;
   i64 bias;
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), bias(t.v9 ? BIAS64 : 0) {
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, SPARC& t) : ISel(m, fn, out), T(t), v9(t.v9), isa9(t.isa9()), bias(t.v9 ? BIAS64 : 0) {
     vec = vecForms;
     nvec = sizeof vecForms / sizeof *vecForms;
   }
@@ -282,7 +282,7 @@ struct Sel : ISel {
   // V8 has no conditional moves: equality and unsigned order from the carry
   void setcc(Inst* i) {
     u32 cond;
-    if (!v9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
+    if (!isa9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
       Inst *a = i->args[0], *b = i->args[1];
       u32 x;
       if (isC(b) && !b->imm)
@@ -299,10 +299,10 @@ struct Sel : ISel {
       m.r[1] = x;
       put(m);
       cond = i->op == ::Op::Ne ? C_CS : C_CC;
-    } else if (!v9 && i->op == ::Op::LeU) {
+    } else if (!isa9 && i->op == ::Op::LeU) {
       cmpOp(reg(i->args[1]), i->args[0]);
       cond = C_CC;
-    } else if (!v9 && (i->op == ::Op::LtU || i->op == ::Op::LtS || i->op == ::Op::LeS)) {
+    } else if (!isa9 && (i->op == ::Op::LtU || i->op == ::Op::LtS || i->op == ::Op::LeS)) {
       // the carry of a - b (b - a for <=); signed as unsigned with the sign
       // bits flipped (Hacker's Delight 2-12), a sign test of 0 its sign bit
       Inst *a = i->args[0], *b = i->args[1];
@@ -345,7 +345,7 @@ struct Sel : ISel {
   // X-form: base + index, without shift or displacement
   bool dispOk(i64 d) override { return fits13(d); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  bool foldsSelect(Inst* c) override { return v9 && (isCmp(c->op) || isFCmp(c->op)); }
+  bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op)); }
 
   void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
@@ -1011,11 +1011,18 @@ struct Sel : ISel {
       put(mI(SLLX, t, x, 64 - w));
       put(mI(SRLX, z, t, 64 - w));
     }
-    for (u32 s = w; s < 64; s *= 2) {
+    // V8+: the word twice through memory, only %g and %o keep 64 bits
+    for (u32 s = w; s < (v9 ? 64u : 32u); s *= 2) {
       u32 t = newV(), o = newV();
       put(mI(SLLX, t, z, s));
       put(mR(OR, o, z, t));
       z = o;
+    }
+    if (!v9) {
+      toSlot(STW, z, 0);
+      toSlot(STW, z, 4);
+      fromSlot(LDDF, v(i));
+      return;
     }
     toFpr(v(i), z);
   }
@@ -1180,7 +1187,7 @@ struct Sel : ISel {
     case ::Op::MulHU:
       if (!T.v8) {
         mulSteps(i, a, b);
-      } else if (T.vis3) {
+      } else if (T.vis3 && v9) {
         u32 ra = reg(a), rb = reg(b);
         put(mR(UMULXHI, v(i), ra, rb));
       } else if (v9) {

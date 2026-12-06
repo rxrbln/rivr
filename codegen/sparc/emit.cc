@@ -135,12 +135,12 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   bigEndian = true;
   is64 = v9;
   elfMachine = v9 ? 43 : 2;   // EM_SPARCV9, EM_SPARC
-  elfFlags = v9 ? 0x200 : 0;  // V9: total store order, EF_SPARC_SUN_US1 (VIS 1)
+  elfFlags = 0;               // total store order; visUnit adds EF_SPARC_SUN_US1
   elfAbs32 = 23;              // R_SPARC_UA32
   elfAbsWord = v9 ? 54 : 23;  // R_SPARC_UA64
   elfRelative = 22;           // R_SPARC_RELATIVE (V8: with pic)
   elfDynWord = v9 ? 32 : 3;   // R_SPARC_64, R_SPARC_32
-  pageSize = v9 ? 0x2000 : 0x1000;
+  pageSize = 0x2000;          // the UltraSPARC's 8 KB pages, also for 32-bit programs on 64-bit kernels
   baseAddr = 0x100000;
   cc = v9 ? CC_SPARC64 : CC_SPARC32;
   // the CFA is the caller's stack pointer (biased on V9), the return
@@ -158,19 +158,9 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   addr.index(1);
   addr.dispLo = -4096;
   addr.dispHi = 4095;
-  if (v9)
-    features |= FT_SELECT | FT_CMP32;
-  // V9 with VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and
-  // 32-bit adds and compares (into integer bits), logic on any lanes;
-  // ldd and std need 8-byte alignment, faligndata realigns
   if (v9) {
-    features |= FT_VEC;
-    vec.bytes = 8;
-    vec.regs = 12;
-    vec.align = 8;
-    vec.realign = true;
-    vec.caps[0] = VC_LOGIC;
-    vec.caps[1] = vec.caps[2] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+    features |= FT_SELECT | FT_CMP32;
+    visUnit();
   }
   // outs and globals are caller saved; the locals and ins belong to the
   // function's own window, saved by save and restore
@@ -212,22 +202,49 @@ SPARC::SPARC(bool w64) : v9(w64), v8(w64) {
   ri.scratchFree[RC_FP] = 3;
 }
 
-// VIS 1 is the V9 baseline. VIS 2 (UltraSPARC III): bytes of 16-bit lanes
-// extended and truncated by bshuffle. VIS 3
-// (UltraSPARC T4) implies it: lane shifts, moves between the register
-// files, lzcnt and umulxhi. cbcond (T4): compare-and-branch
+// VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and 32-bit adds
+// and compares (into integer bits), logic on any lanes; ldd and std need
+// 8-byte alignment, faligndata realigns
+void SPARC::visUnit() {
+  features |= FT_VEC;
+  elfFlags |= 0x200;  // EF_SPARC_SUN_US1
+  vec.bytes = 8;
+  vec.regs = 12;
+  vec.align = 8;
+  vec.realign = true;
+  vec.caps[0] = VC_LOGIC;
+  vec.caps[1] = vec.caps[2] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT;
+}
+
+// 32-bit sparc: V8's multiply and divide (+v8); V8+ (+v8plus, implied
+// by the V9 extensions, all and the CPUs): V9 instructions in the 32-bit ABI, ELF
+// EM_SPARC32PLUS with EF_SPARC_32PLUS (SPARC Compliance Definition 2.4).
+// VIS 1 is the V9 baseline (32-bit: +vis). VIS 2 (UltraSPARC III): bytes
+// of 16-bit lanes extended and truncated by bshuffle. VIS 3 (UltraSPARC
+// T4) implies it: lane shifts, moves between the register files, lzcnt and
+// umulxhi. cbcond (T4): compare-and-branch
 bool SPARC::enableExt(std::string_view name) {
-  bool all = name == "all";
-  if (all || name == "v8") {
+  bool all = name == "all", v3 = name == "vis3", v2 = v3 || name == "vis2", v1 = v2 || name == "vis";
+  bool isa9 = all || v1 || name == "cbcond" || name == "v8plus";
+  if (!v9 && isa9 && !v8plus) {
+    v8plus = true;
+    features |= FT_SELECT;
+    elfMachine = 18;    // EM_SPARC32PLUS
+    elfFlags |= 0x100;  // EF_SPARC_32PLUS
+  }
+  if (isa9 || name == "v8") {
     v8 = true;
     features |= FT_MUL | FT_DIV;
   }
-  if (!v9)
-    return all || name == "v8";
-  bool v3 = all || name == "vis3";
+  if (!v9 && !v8plus)
+    return name == "v8";
+  if (all)
+    v1 = v2 = v3 = true;
+  if (v1 && !(features & FT_VEC))
+    visUnit();
   if (all || name == "cbcond")
     cbcond = true;
-  if (v3 || name == "vis2") {
+  if (v2) {
     vis2 = true;
     elfFlags |= 0x800;  // EF_SPARC_SUN_US3
     vec.caps[1] |= VC_WIDEN;
@@ -238,7 +255,7 @@ bool SPARC::enableExt(std::string_view name) {
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
   }
-  return v3 || name == "vis2" || name == "vis" || name == "cbcond" || name == "v8";
+  return isa9 || name == "v8";
 }
 
 // V7: products by multiply steps in the helpers the generic expansion
@@ -261,7 +278,7 @@ const char* SPARC::helpers() {
 // V7 and V8 write %y three instructions late (the V8 manual, B.29 "Write
 // State Register Instructions"); V9 does not delay it (GCC's divsi3_sp32)
 u32 SPARC::hazard(const MInst* a, const MInst* b) {
-  if (v9 || !a || a->op != WRY)
+  if (v9 || v8plus || !a || a->op != WRY)
     return 0;
   return !b || b->op == MULSCC || b->op == RDY ? 3 : 0;
 }
@@ -549,13 +566,13 @@ static u32 fr(u32 r, bool odd = false) { return 2 * (r - F0) + odd; }
 namespace {
 struct SparcEmitter : Emitter {
   SPARC& T;
-  bool v9, leaf;
-  SparcEmitter(SPARC& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, true), T(t), v9(t.v9), leaf(!fn.frameSize) {}
+  bool v9, isa9, leaf;
+  SparcEmitter(SPARC& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, true), T(t), v9(t.v9), isa9(t.isa9()), leaf(!fn.frameSize) {}
 
   // where %y is read: nops after a delayed write (SPARC::hazard)
   i64 wrAt = INT32_MIN;
   void wrDelay(i64 here) {
-    for (i64 p = here; !v9 && p - wrAt < 16; p += 4)
+    for (i64 p = here; !isa9 && p - wrAt < 16; p += 4)
       b32(NOP);
   }
   u32 hazard(const MInst* a, const MInst* b) override { return T.hazard(a, b); }
@@ -644,7 +661,7 @@ struct SparcEmitter : Emitter {
     case P_LA:
     case P_LAF:
     case P_LAB: return !v9 && T.pic;
-    case SETCC: return !v9;
+    case SETCC: return !isa9;
     default: return m.op >= P_J && m.op <= P_RET;
     }
   }
@@ -764,7 +781,7 @@ struct SparcEmitter : Emitter {
   void fmov(u32 d, u32 s, bool single) {
     if (d == s)
       return;
-    if (single || v9) {
+    if (single || isa9) {
       b32(fpop(0x34, single ? 0x01 : 0x02, d, 0, s));
       return;
     }
@@ -774,7 +791,7 @@ struct SparcEmitter : Emitter {
   // single operations, doubles on V8 by their high half and a move of the low one
   void funary(u32 opfs, const MInst& m) {
     u32 d = fr(m.r[0]), a = fr(m.r[1]);
-    if (m.imm || v9) {
+    if (m.imm || isa9) {
       b32(fpop(0x34, opfs + !m.imm, d, 0, a));
       return;
     }
@@ -805,13 +822,12 @@ struct SparcEmitter : Emitter {
     case MULX: alu(0x09, m); break;
     case UDIVX: alu(0x0d, m); break;
     case SDIVX: alu(0x2d, m); break;
-    // %y is the upper dividend word; it is written three instructions ahead
+    // %y is the upper dividend word; V7 and V8 write it three instructions ahead
     case UDIV:
     case SDIV:
       b32(m.op == SDIV ? f3(2, 0, 0x30, m.r[3], G0) : f3(2, 0, 0x30, G0, G0));
-      b32(NOP);
-      b32(NOP);
-      b32(NOP);
+      for (u32 k = 0; k < (isa9 ? 0u : 3u); k++)
+        b32(NOP);
       b32(f3(2, d, m.op == SDIV ? 0x0f : 0x0e, a, b));
       break;
     case MULHU:
@@ -844,7 +860,7 @@ struct SparcEmitter : Emitter {
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
       u32 c = (u32)m.imm;
-      if (v9) {
+      if (isa9) {
         b32(f3i(2, d, 0x02, G0, 0));
         movcc(d, c, 1, true);
         break;
@@ -956,7 +972,7 @@ struct SparcEmitter : Emitter {
     // V8 needs an instruction between fcmp and the branch on its result
     case FCMP:
       b32(fpop(0x35, m.imm ? 0x51 : 0x52, 0, fr(d), fr(a)));
-      if (!v9)
+      if (!isa9)
         b32(NOP);
       break;
     case FITO: b32(fpop(0x34, m.imm ? 0xc4 : 0xc8, fr(d), 0, fr(a))); break;
@@ -974,7 +990,7 @@ struct SparcEmitter : Emitter {
       b32(f3(2, O0, 0x04, G0, O0));
       break;
     // V9 flushw; V8 Linux's ST_FLUSH_WINDOWS trap (ta 3)
-    case FLUSHW: b32(v9 ? 0x81580000 : 0x91d02003); break;
+    case FLUSHW: b32(isa9 ? 0x81580000 : 0x91d02003); break;
     case SAVE:
       if (fits13(m.imm)) {
         b32(f3i(2, SP, 0x3c, SP, m.imm));

@@ -138,9 +138,22 @@ qemu_cpu_ext() {
 qemu_cpu_host() {
 	case $1 in i386) echo coreduo ;; sparc64) ;; *) qemu_cpu $1 ;; esac
 }
+# a runner of a third field in cpu_models and vector_variants (32-bit SPARC
+# V8+): $QEMU_SPARC32PLUS, by default qemu 11.1.4 with the bshuffle fix and
+# its sparc32plus gdb descriptions where it exists (README), else the system's
+runner_named() {
+	case $1 in
+	qemu-sparc32plus)
+		q=${QEMU_SPARC32PLUS:-objs/qemu-sparc32plus/qemu-sparc32plus}
+		[ -x "$q" ] || command -v "$q" > /dev/null || q=qemu-sparc32plus
+		echo "$q" ;;
+	*) echo "$1" ;;
+	esac
+}
 
 # the CPU models of a target (--cpu, scheduled code with the extensions
-# they imply) and the qemu CPU that has those (none: the target's); qemu
+# they imply), the qemu CPU that has those (none: the target's) and
+# optionally the runner if not the target's; qemu
 # has no Pentium Pro, the Pentium II has its cmov; Opteron_G4 is Bulldozer;
 # no Cell either, the 970 has its AltiVec and fsqrt without isel; without
 # ALL one mainstream model per instruction set (x86-64: the Atom, which
@@ -153,7 +166,7 @@ cpu_models() {
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
 		arm) echo "armv7/cortex-a9" ;;
-		sparc) echo "ultrasparc3/Fujitsu-MB86904" ;;
+		sparc) echo "ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 		esac
 		return
@@ -168,7 +181,7 @@ cpu_models() {
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
 	arm) echo "armv7/cortex-a9" ;;
-	sparc) echo "ultrasparc3/Fujitsu-MB86904" ;;
+	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 	esac
 }
@@ -184,8 +197,9 @@ has_pic() {
 	case $1 in i386|ppc|sparc|sparc64|m68k|sh4|hppa|i860|ia64|mips|mipsel|mips64|mips64el) return 0 ;; *) return 1 ;; esac
 }
 # the ext mode's extensions: all that qemu runs (sparc64: no CBcond, which
-# qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv)
-ext_all() { case $1 in sparc64) echo vis3 ;; *) echo all ;; esac; }
+# qemu lacks; niagara4 and +cbcond are only compiled, tests/opt/cbcond.rv;
+# sparc: V8 on the MB86904, V8+ in the cpu mode and the vector variants)
+ext_all() { case $1 in sparc) echo v8 ;; sparc64) echo vis3 ;; *) echo all ;; esac; }
 has_ext() {
 	case $1 in rv64|arm64|ppc|ppc64|ppc64be|x86-64|i386|arm|alpha|mips|mipsel|mips64|mips64el|sparc|sparc64) return 0 ;; *) return 1 ;; esac
 }
@@ -205,6 +219,8 @@ vector_variants() {
 	i386) echo "mmx/pentium2 3dnow/athlon sse/pentium3 sse2/coreduo" ;;
 	# NEON alone on the baseline's Cortex-A8
 	arm) echo "neon/cortex-a8" ;;
+	# 32-bit SPARC as V8+ (qemu-sparc32plus, a third field: the runner)
+	sparc) echo "vis/TI-UltraSparc-II,-vis2/qemu-sparc32plus vis3/Sun-UltraSparc-T2,+vis3/qemu-sparc32plus" ;;
 	esac
 }
 
@@ -542,12 +558,14 @@ part_cpu() {
 	[ "$OPT" = -O0 ] && return
 	for var in $(cpu_models $TARGET); do
 		pass=0 fail=0
-		MODE=cpu-${var%%/*} cpu=${var#*/}
+		MODE=cpu-${var%%/*} cpu=${var#*/} run0=$RUN
+		case $cpu in */*) [ "$RUN" = tests/remote.sh ] || RUN=$(runner_named ${cpu#*/}); cpu=${cpu%%/*} ;; esac
 		[ -n "$cpu" ] && export QEMU_CPU=$cpu
 		run_all
 		cpu=$(qemu_cpu $TARGET)
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; else unset QEMU_CPU; fi
 		summary "$TARGET $OPT cpu ${MODE#cpu-}$how"
+		RUN=$run0
 	done
 }
 
@@ -566,6 +584,7 @@ part_ext() {
 	[ "$RUN" = tests/remote.sh ] || for var in $(vector_variants $TARGET); do
 		k=$((k+1))
 		EXTS=${var%%/*} cpu=${var#*/} run0=$RUN
+		case $cpu in */*) RUN=$(runner_named ${cpu#*/}); cpu=${cpu%%/*} ;; esac
 		# a CPU model needs qemu, also for the host
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
