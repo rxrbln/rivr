@@ -84,14 +84,36 @@ struct Expander {
     return c;
   }
 
-  // x << s | x >> (-s mod w) on the low w bits, counts stay below w
+  // x << s | x >> (-s mod w) on the low w bits, counts stay below w. A
+  // value rotated twice or more in the block on a word of twice its width
+  // or more: the doubled value d = x << w | x once, each rotation the low
+  // w bits of d >> s (a rotation is a funnel shift of x with itself: LLVM's
+  // fshr(x, x, s); Hacker's Delight, 2nd ed., "Rotate Shifts")
+  struct Doubled {
+    Inst *x, *d;
+    u32 wb;
+  };
+  Vec<Doubled> doubled;  // of the block
   Inst* rotate(Inst* i) {
-    u32 wb = (u32)i->imm;
-    Inst* x = wb < W ? w(Op::And, i->args[0], k((i64)mask(wb))) : i->args[0];
+    u32 wb = (u32)i->imm, n = 0;
+    Inst* x0 = i->args[0];
     Inst* s = w(Op::And, i->args[1], k(wb - 1));
     Inst* r = w(Op::And, w(Op::Neg, s), k(wb - 1));
     if (i->op == Op::RotR)
       std::swap(s, r);
+    for (Inst* u : x0->users)
+      n += !u->dead && u->bb == cur && (u->op == Op::RotL || u->op == Op::RotR) && u->args[0] == x0 && u->imm == wb;
+    Inst* d = nullptr;
+    for (Doubled& e : doubled)
+      d = e.x == x0 && e.wb == wb ? e.d : d;
+    if (d || (2 * wb <= W && n >= 2)) {
+      if (!d) {
+        d = w(Op::Or, w(Op::Shl, x0, k(wb)), w(Op::And, x0, k((i64)mask(wb))));
+        doubled.push(Doubled{x0, d, wb});
+      }
+      return w(Op::And, w(Op::ShrL, d, r), k((i64)mask(wb)));
+    }
+    Inst* x = wb < W ? w(Op::And, x0, k((i64)mask(wb))) : x0;
     Inst* v = w(Op::Or, w(Op::Shl, x, s), w(Op::ShrL, x, r));
     return wb < W ? w(Op::And, v, k((i64)mask(wb))) : v;
   }
@@ -717,6 +739,7 @@ struct Expander {
     for (Block* b : f->blocks) {
       cur = b;
       out.clear();
+      doubled.clear();
       for (u32 j = 0; j < b->insts.n; j++) {
         Inst* i = b->insts[j];
         if (i->dead)

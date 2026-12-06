@@ -3615,7 +3615,11 @@ struct Opt {
     case Op::Neg:
     case Op::Phi:
       return du;
-    case Op::Shl: return k ? W : du;
+    // result bits below du of x << c read x's bits below du - c
+    case Op::Shl:
+      if (k)
+        return W;
+      return isC(u->args[1]) && (u64)u->args[1]->imm < W ? (du > (u32)u->args[1]->imm ? du - (u32)u->args[1]->imm : 0) : du;
     // result bits below du of x >> c read x's bits below c + du (ShrA
     // copies x's sign bit only past the word)
     case Op::ShrL:

@@ -1946,7 +1946,17 @@ Working end to end on all targets:
   rotates, byte reversal in registers or only in loads and stores,
   misaligned access). After optimization, on every function and at every
   level, one target-independent pass replaces the rest. Rotates become
-  shifts with counts below the width, and byte swaps become shifts and masks. A
+  shifts with counts below the width; a value rotated twice or more in a
+  block on a word at least twice its width is doubled once, d = x << w |
+  x, and each rotation is the low w bits of d >> s (a rotation is the
+  funnel shift of x with itself, LLVM's `fshr(x, x, s)`; Hacker's
+  Delight, 2nd ed., "Rotate Shifts"): one shift per rotation instead of
+  two and an `or`. The demanded bits of a constant left shift are the
+  user's less the count (LLVM's `SimplifyDemandedBits`), so the low-word
+  masks of the rotations go. SHA-256's Σ0/Σ1 take 8 instructions instead
+  of 11 on sparc64 (no 32-bit rotate), its σ0/σ1 7 instead of 9; qemu
+  instructions of SHA-256: sparc64 -5.2%, MIPS64 -5.7%, Alpha -4.2%,
+  RV64 without Zbb -4.0%, nothing else changes. Byte swaps become shifts and masks. A
   misaligned access becomes byte accesses, with a byte swap folded into
   their order (a signed load's top byte signed). Misaligned are the
   combined accesses and, on targets without misaligned access, every
