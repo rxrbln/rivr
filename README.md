@@ -672,9 +672,9 @@ Working end to end on all targets:
     +3.0/+1.7/+10.3/+9.3%, SciMark sparse +4.2%, composite +1.3%; UTF-8
     ascii and valid-a +10%, but count -28% and lead -9%; the image
     planar-y +6%, adds -16%, thresh -8%; CoreMark, Richards, adler32 and
-    nn unchanged. The losses are byte loops of 16-byte steps, a prefetch
-    per iteration for four per line; the `atom` model leaves it out until
-    the pass issues one per line.
+    nn unchanged. The vector loops of count, lead and thresh step 64
+    bytes (four copies), one prefetch per line already: why they lose is
+    not measured yet. The `atom` model leaves it out.
   - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
     store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
     register offset); a prefetch cannot cause a synchronous exception
