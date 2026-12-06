@@ -681,10 +681,49 @@ struct Sel : ISel {
     put(j);
   }
 
+  // n for a constant of n low ones (2^n - 1), else 0
+  static u32 lowOnes(Inst* c) {
+    if (!isC(c) || c->ty != IT_W || !c->imm)
+      return 0;
+    u64 v = (u64)c->imm;
+    return v & (v + 1) ? 0 : 64 - (u32)__builtin_clzll(v);
+  }
+  // V9: the low word of x zero extended (ZExt 32 or a mask), else null
+  Inst* low32(Inst* x) {
+    if (!v9)
+      return nullptr;
+    if (x->op == ::Op::ZExt && x->imm == 32)
+      return x->args[0];
+    if (x->op == ::Op::And)
+      for (u32 j = 0; j < 2; j++)
+        if (lowOnes(x->args[1 - j]) == 32)
+          return x->args[j];
+    return nullptr;
+  }
+  // and-not, or-not, xor-not (andn, orn, xnor): the operand under a Not
+  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+    Inst* y = b->op == ::Op::Not ? b->args[0] : nullptr;
+    if (!y && a->op == ::Op::Not) {
+      y = a->args[0];
+      std::swap(a, b);
+    }
+    if (!y)
+      return false;
+    u32 ra = reg(a), ry = reg(y);
+    put(mR(op, v(d), ra, ry));
+    return true;
+  }
+
   void shift(Inst* i, Inst* a, Inst* b) {
     int k = (int)i->op - (int)::Op::Shl;
     u32 bits = v9 ? 64 : 32;
     u16 op = (u16)((v9 ? SLLX : SLL) + k);
+    // V9 srl shifts the low word, zero extended: of x's low word itself
+    Inst* x = i->op == ::Op::ShrL && isC(b) && b->imm >= 1 && b->imm <= 31 ? low32(a) : nullptr;
+    if (x) {
+      put(mI(SRL, v(i), reg(x), b->imm));
+      return;
+    }
     if (isC(b)) {
       u32 s = (u32)(b->imm & (bits - 1));
       if (!s)
@@ -1060,9 +1099,20 @@ struct Sel : ISel {
       put(mR(SUB, v(i), reg(a), p));
       break;
     }
-    case ::Op::And: alu(AND, v(i), a, b, true); break;
-    case ::Op::Or: alu(OR, v(i), a, b, true); break;
-    case ::Op::Xor: alu(XOR, v(i), a, b, true); break;
+    case ::Op::And:
+      if (Inst* x = low32(i))
+        put(mI(SRL, v(i), reg(x), 0));
+      else if (!logicNot(ANDN, i, a, b))
+        alu(AND, v(i), a, b, true);
+      break;
+    case ::Op::Or:
+      if (!logicNot(ORN, i, a, b))
+        alu(OR, v(i), a, b, true);
+      break;
+    case ::Op::Xor:
+      if (!logicNot(XNOR, i, a, b))
+        alu(XOR, v(i), a, b, true);
+      break;
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i, a, b); break;

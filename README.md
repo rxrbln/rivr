@@ -3324,7 +3324,12 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   instructions ahead, multiply-high by `umul` and `rd %y`; V9
   `mulx`/`udivx`/`sdivx`, the high doubleword of a product from four
   32-bit products (VIS 3: `umulxhi`). No rotates, byte swaps or misaligned accesses (the
-  generic expansion). Compares: V8 values from the carry (`addx`/`subx`):
+  generic expansion). `andn`/`orn`/`xnor` for an operand under a Not; V9
+  `srl` of the low word for a 32-bit mask or a zero extension (`srl x, 0`)
+  and for one shifted right by 1 to 31 (`srl x, c`, as RISC-V's `srliw`):
+  SHA-256's rotates without the 0xffffffff mask and its register, qemu
+  instructions sparc64 SHA-256 -1.8%, vector -0.9%, sparc vector -1.9%,
+  image -0.5%. Compares: V8 values from the carry (`addx`/`subx`):
   equality, unsigned order, signed order with the sign bits flipped, a
   sign test of 0 the sign bit; V9 `movcc` on icc, xcc
   and fcc0, also for selects (`FT_SELECT`) and 32-bit compares on icc
