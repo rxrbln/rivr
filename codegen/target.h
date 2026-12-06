@@ -367,6 +367,7 @@ struct Target : TargetCost {
   bool bigEndian = false;
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
+  bool spreadRegs = false;    // a scheduled in-order model: the allocator picks the least recently used register
   bool is64 = true;           // ELF class and pointer size
   bool word16 = false;        // words and pointers of 16 bits (AVR), in an ELF32
   u32 wordBits() const { return word16 ? 16 : is64 ? 64
@@ -415,6 +416,7 @@ struct Target : TargetCost {
   u8 mulDigits = 0;                         // IRModule::mulDigits
   u8 mulImm = 0;                            // IRModule::mulImm
   u64 shAdd = 0;                            // IRModule::shAdd
+  u8 shAddCls = OC_ALU;                     // the OpClass of shAdd's instructions
   bool balance = false;                     // IRModule::balance
   u32 prefetchAhead = 0, prefetchLine = 0;  // IRModule's
   u8 cloop = 0;                             // IRModule::cloop

@@ -150,6 +150,7 @@ cpu_models() {
 		i386) echo "i686/pentium2" ;;
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
+		arm) echo "armv7/cortex-a9" ;;
 		esac
 		return
 	fi
@@ -162,6 +163,7 @@ cpu_models() {
 	mips|mipsel) echo "r4000/ r10000/" ;;
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
+	arm) echo "armv7/cortex-a9" ;;
 	esac
 }
 

@@ -3941,6 +3941,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2 |
+  | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
   | `generic`, `rva23` | rv64 | rva23: c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | profiles, not scheduled | RVA23 Profiles 1.0 |
 
   Key values: i486 ALU 1, shift 2, `imul` 13-42, `idiv` 43, the FPU
@@ -3970,7 +3971,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   address 5 (AGI 3), `mullw` 9, `mulld` 15, `divw` 32, `divd` 64
   unpipelined and holding the issue (GCC reserves every unit), FP 10 one
   per cycle, `fdiv` 74 (`fsqrt` 84) holding the FPU only, VMX simple and
-  permute 4, complex 10, float 12. `--cpu +EXT` adds to the implied
+  permute 4, complex 10, float 12; `armv7` (the Cortex-A9, whose integer
+  core renames registers but whose FPU and NEON unit issue in order) two
+  ALU pipes (ALU 1, an operand shifted by the ALU 2, extensions 2),
+  `mul`/`mla` 4 every 2 cycles and `umull` 5 every 3 in P0's slot, loads 4,
+  loads, stores, VFP and NEON on one issue unit (GCC's exclusion set),
+  `vadd` 4, `vmul.f64` 6 every 2 cycles (`.f32` 5), `vdiv.f64` 25 issuing
+  20 cycles (`.f32` 15 and 10), NEON integer 3-4 (model 4), multiply 7,
+  float 5-6 (model 6), Q forms 2 issue cycles. `--cpu +EXT` adds to the implied
   extensions (`--cpu bulldozer --cpu +sse4.1` keeps AVX).
 - 64-bit PowerPC: the baseline is the 64-bit PowerPC of ISA 2.01 (POWER4)
   without its optional `fsqrt`, the common part of POWER4 and the e5500,
@@ -4069,6 +4077,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   288 to 207, 603 204 to 161, 7400 154 to 122, Atom 1053 to 989; their
   instructions without `--cpu`: MIPS 287 to 263, RISC-V 275 to 260,
   PowerPC 64 252 to 239.
+  The steps cost the class of the target's add with a shifted operand
+  (`Target::shAddCls`): on ARM that is the shifted ALU operation (2
+  cycles on the Cortex-A9, not 1), so `armv7` takes two digits, not four,
+  and multiplies `77 * r`, `150 * g` and `29 * b` with `mul` and `mla`
+  (scalar planar-y 97 to 121 Mpixel/s; first fit before the model 107).
 - Division by constants on targets that divide: the shift or multiply-high
   sequence replaces the divide unless the model's latencies along the
   sequence (ALU, shift, multiply) reach its divide latency; without
@@ -4076,11 +4089,15 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `div` and `idiv` for divisors that are not powers of two (`mul` 42
   against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory
-  access, address operands, implicit resources); x86, PowerPC and MIPS
-  have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
+  access, address operands, implicit resources); x86, PowerPC, MIPS and
+  32-bit ARM have it. Implicit resources beyond `operands()`: x86 EFLAGS (also
   i386's `movzx`/`movsx` of a register without a byte form, which encode
   as `and` or shifts), PowerPC CR0 (compares, `andi.`, `setcr`, `isel`,
-  `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`). Anything a backend
+  `bc`), MIPS FCC0 (`c.cond`, `movt`, `bc1t`/`bc1f`), ARM's flags
+  (compares, `vcmp` with its `vmrs`; conditional moves, `setcc` and
+  branches read them) and `umull`'s scratch low word (`r12`, or `lr`).
+  VFP moves, negations and conversions are FP adds, between the register
+  files too (the TRM: 1-4 cycles). Anything a backend
   does not classify, calls, transfers, system calls, AVX-512 mask
   operations, `vzeroupper`, `emms`, the x87 control word are barriers.
   MIPS HI and LO are register operands (`mult` and `div` write both,
@@ -4210,8 +4227,47 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   the overlap saves 1.0%, 0.8%, 2.3%, 0.8% and 5.2% (image's `blur3x3`
   169 → 147, `sobel` 177 → 141 cycles). With the hazard edges scimark
   has 159 `nop`s instead of 233 (152 with the one op).
+- Register choice for in-order models (`Target::spreadRegs`, set by a
+  scheduled in-order `--cpu` model): the post-pass scheduler cannot move a
+  definition above earlier readers of its register, and the allocator's
+  first fit hands the register just freed to the next value (an unrolled
+  loop's copies all in `d1` and `d2` on ARM). Of the registers free for
+  the whole interval and costing no save (caller saved ones, callee saved
+  and scratch registers already in use), the allocator takes the least
+  recently used one: GCC's round-robin choice of `regrename.cc` (its
+  `tick`), here by the last use before the interval, a register last read
+  by the defining instruction itself counting as unused. Copy related
+  vregs keep the first fit, which their partners tend to share (spreading
+  them added copies: ppc 603 SciMark 84 to 126 `fmr`, 97 to 137 `mr`).
+  The copy hints now accept a partner's register by the class's
+  allocation order, not the register's own class: x86 vector vregs
+  (`RC_VEC` in the `RC_FP` registers) never took their partner's `xmm`,
+  which first fit hid (with the spreading, i386 `--cpu atom` image had 404
+  `movdqa` instead of 104; without `--cpu` x86-64 image is 64 bytes smaller).
+  The models' estimates (`--sched-stats` after scheduling, blocks summed)
+  of sha256, coremark, linpack, scimark, image and richards, first fit
+  → least recently used: x86-64 `atom` 487 → 456, 2151 → 2081, 3623 →
+  3607, 12664 → 12341, 1787 → 1501, 291 → 287; i386 `i486` 676 → 633,
+  5613 → 5578, 10103 → 9954, 49670 → 50277, 962 → 943, 418; i386 `atom`
+  643 → 530, 2855 → 2732, 5042 → 4784, 17667 → 17304, 1964 → 1660, 375
+  → 372; ppc `603` 513, 2958 → 2928, 2290 → 2188, 12145 → 11771, 447 →
+  446, 497 → 490; ppc `7400` 620 → 601, 2235 → 2160, 1903 → 1803, 10073
+  → 9590, 1080 → 1007, 500 → 495; mips `r4000` 765 → 680, 3162 → 3091,
+  3450 → 3120, 15104 → 14176, 551 → 544, 554 → 550; ppc64be `cell` 1178 →
+  989, 4143 → 3905, 4131 → 3875, 20097 → 19167, 2540 → 2155, 589 → 529;
+  `power6` 650 → 583, 2475 → 2306, 2246 → 2111, 10306 → 9886, 1593 →
+  1365, 333 → 306; arm `armv7` 645 → 552, 2641 → 2472, 3077 → 2720,
+  12736 → 11937, 451 → 437, 553 → 543. The code sizes stay within 3%.
+  On the Cortex-A9 (one core pinned, `-O2` against `-O2 --cpu armv7`,
+  the scalar builds): SHA-256 37.0 → 40.2 MB/s (gcc 43.9), Dhrystone
+  10931 → 11175 DMIPS, CoreMark 4835 → 5072, LINPACK 100-u 183 → 265
+  and 500-u 102 → 121 MFLOPS, SciMark composite 178 → 205 (FFT 156 →
+  235), Richards 254.4 → 249.7 ms, image planar-y 107 → 121 and ycbcr
+  43 → 47 Mpixel/s, Adler-32 256 → 293 MB/s (the first kernel 415 →
+  404), with NEON UTF-8 valid-m 83 → 98 MB/s (`vecXfer` 11).
 - Tests: `make test` runs the programs once more for one mainstream model
-  per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`), `make
+  per instruction set (i386 `i686`, ppc `7400`, ppc64be `970`, arm `armv7`
+  under qemu's `cortex-a9`), `make
   test-all` once per model of each target (`cpu MODEL` lines, under the qemu CPU with the implied extensions:
   `pentium2` for i686, `n270` for i386 atom, `Opteron_G4` for i386
   bulldozer, `603`, `7400`, `power5+` for ppc64be power4, `970`, `power7` for ppc64be power6 (qemu has no POWER6), `e5500`, `e6500`, `970` for ppc64be cell, `power8`;
@@ -4219,7 +4275,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `tests/sched/*.rv` check the order of a block and the model's estimate
   (a load's delay filled on the R4000, a multiplication started first on
   the 603 and Atom, independent work between the R4000's `mult` and
-  `mflo` and in a hazard's place).
+  `mflo` and in a hazard's place, a multiply between the Cortex-A9's load
+  and its use in a register the multiply does not write).
 - Limitations: one cost per class (square roots as divisions, x87 stores
   as stores, the 603's SRU adds not modeled); an operation with a memory
   operand costs a load plus its class; whether Atom's divisions let other

@@ -1,0 +1,11 @@
+// sched: arm armv7
+// the Cortex-A9's load delivers after 4 cycles, its multiply after 4: the
+// multiply goes between the load and its use; the load's result takes a
+// register the multiply does not write (the least recently used one)
+// plain: ldr add mul eor
+// order: ldr mul add eor
+// cycles: 10 -> 6
+pub fn i32 k(*i32 p, i32 a, i32 b) {
+    i32 x = p[0] + 1;
+    x ^ (a * b)
+}

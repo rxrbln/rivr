@@ -36,9 +36,9 @@ struct CpuModel {
   // (immediate products the multiply's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI ? of(OC_MUL)
                                                                              : cost[OC_ALU]; }
-  // the most signed digits of a constant product worth shifts and adds
-  // against the multiply of class c
-  u8 mulDigits(u8 c = OC_MUL) const;
+  // the most signed digits of a constant product worth shifts and adds (of
+  // class step) against the multiply of class c
+  u8 mulDigits(u8 c = OC_MUL, u8 step = OC_ALU) const;
 };
 
 // the model of that name for target T, null (with why) if there is none

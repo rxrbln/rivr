@@ -416,6 +416,35 @@ static const OpCost bd[OC_COUNT] = {
     {6, 1, 1, BD_P0 | BD_P1},
 };
 
+// ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
+// NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
+// the integer core by GCC's cortex-a9.md (ARM's): two ALU pipes, the
+// multiplier in P0's slot, loads 4, loads, stores, VFP and NEON issue
+// multiplexed (one unit); vmul.f64 issues over 2 cycles, vdiv.f64 over 20
+enum { A9_P0 = 1,
+       A9_P1 = 2,
+       A9_LS = 4,
+       A9_BR = 8 };
+static const OpCost a9[OC_COUNT] = {
+    {},
+    {1, 1, 1, A9_P0 | A9_P1},
+    {2, 1, 1, A9_P0 | A9_P1},
+    {4, 2, 1, A9_P0},
+    {5, 3, 1, A9_P0},
+    {},
+    {},
+    {4, 1, 1, A9_LS},
+    {4, 1, 1, A9_LS},
+    {1, 1, 1, A9_LS},
+    {1, 1, 1, A9_BR},
+    {4, 1, 1, A9_LS},
+    {6, 2, 1, A9_LS},
+    {25, 20, 1, A9_LS},
+    {4, 1, 1, A9_LS},
+    {7, 2, 1, A9_LS},
+    {6, 2, 1, A9_LS},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -431,7 +460,8 @@ static const OpCost bd[OC_COUNT] = {
 // 248966, its Atom chapter), measured on the Z550: a daxpy vector loop 18.2
 // cycles per element with movdqu, 10.6 with movapd, 13.6 scalar: vecAlign 16.
 // A word from vector lanes ends in bsf, 16 cycles on the Atom (Agner Fog's
-// tables): vecXfer 16.
+// tables): vecXfer 16. The Cortex-A9's NEON results reach the integer core
+// 11 cycles late (NEON MPE TRM, DDI 0409G, table 3-10): vecXfer 11.
 // i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3; Bulldozer to AVX, no AVX2 and no 3DNow!
 // (Agner Fog, microarchitecture, 21.9); the 7400 AltiVec; RVA23U64 makes C, B
@@ -463,6 +493,7 @@ static const CpuModel models[] = {
     {"r4000", "mips mipsel", "", false, 1, 0, false, r4k, 0, 0, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0},
+    {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0},
 };
@@ -495,11 +526,11 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose chain is shorter than the multiplier's latency and, as
 // independent products overlap, takes fewer ALU cycles than its occupancy
-u8 CpuModel::mulDigits(u8 c) const {
+u8 CpuModel::mulDigits(u8 c, u8 step) const {
   if (!cost)
     return 0;
   // the word multiply: 64-bit targets multiply 32-bit values with it too
-  const OpCost &a = of(OC_ALU), &m = of(c);
+  const OpCost &a = of(step), &m = of(c);
   u32 units = (u32)__builtin_popcount(a.units), mu = (u32)__builtin_popcount(m.units);
   if (units > width)
     units = width;
