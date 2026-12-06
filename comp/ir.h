@@ -475,10 +475,11 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 // p) for c in [updLo, updHi], where both are 0 post-increments and
 // pre-decrements by the access size only (m68k, SH-4); postReg and preReg
 // the same forms stepping by a register; fpIndex: only accesses of floats
-// take an index (MIPS IV lwxc1, ldxc1, swxc1, sdxc1)
+// take an index (MIPS IV lwxc1, ldxc1, swxc1, sdxc1); fpStep: those of
+// floats step by their size only, by no register (ARM's vldmia, vldmdb)
 struct AddrModes {
   u8 shifts[7] = {};
-  bool indexDisp = false, fpIndex = false;
+  bool indexDisp = false, fpIndex = false, fpStep = false;
   i32 dispLo = -32768, dispHi = 32767;
   u8 post = 0, pre = 0, postReg = 0, preReg = 0;
   i16 updLo = 0, updHi = 0;
@@ -500,17 +501,17 @@ struct AddrModes {
   u32 shiftsOf(u32 size, u8 ty) const { return fpIndex && !isFloatTy(ty) ? 0 : shifts[log2(size)]; }
   bool dispFits(i64 d) const { return d >= dispLo && d <= dispHi; }
   // an update form of an access of size bytes stepping by c
-  bool update(u32 size, bool store, i64 c, bool pre_) const {
+  bool update(u32 size, bool store, i64 c, bool pre_, bool fp = false) const {
     u32 k = log2(size);
     if (k > 3 || !((pre_ ? pre : post) >> (k + (store ? 4 : 0)) & 1))
       return false;
-    if (!updLo && !updHi)
+    if ((!updLo && !updHi) || (fp && fpStep))
       return c == (pre_ ? -(i64)size : (i64)size);
     return c && c >= updLo && c <= updHi;
   }
-  bool updateReg(u32 size, bool store, bool pre_) const {
+  bool updateReg(u32 size, bool store, bool pre_, bool fp = false) const {
     u32 k = log2(size);
-    return k <= 3 && ((pre_ ? preReg : postReg) >> (k + (store ? 4 : 0)) & 1);
+    return k <= 3 && !(fp && fpStep) && ((pre_ ? preReg : postReg) >> (k + (store ? 4 : 0)) & 1);
   }
 };
 

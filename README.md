@@ -2118,7 +2118,9 @@ Working end to end on all targets:
   that fit; `updateOk` refines them):
   - AArch64: `ldr x, [p], #c` and `ldr x, [p, #c]!` (9 bits, all sizes).
   - 32-bit ARM: `ldr r, [p], #c` and `[p, #c]!` of words, bytes and
-    halfwords (8 bits; `vldr` has none).
+    halfwords (8 bits); floats `vldmia p!, {d}` and `vldmdb p!, {d}`
+    (`vstm`) of one register, stepping by its size only
+    (`AddrModes::fpStep`).
   - PowerPC: `lwzu`, `lbzu`, `lhzu`, `lhau`, `ldu`, `lfsu`, `lfdu` and the
     stores (pre, 16 bits; `ldu`/`stdu` at multiples of 4, no `lwa` form).
   - m68k: `(an)+` and `-(an)` of an address register by the size.
@@ -2905,6 +2907,20 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
 - Division: none in ARMv7-A, so word division and remainders call the
   generic helpers; `--cpu +idiv` uses `sdiv`/`udiv` and `mls`,
   `vfpv4` takes `vfma` for `fma` (both on qemu's Cortex-A15).
+- Multiply-accumulate: a float sum or difference with a product only it
+  uses (in its block) is VFPv3's `vmla`, `vmls` or `vnmls` (`x + a * b`,
+  `x - a * b`, `a * b - x`), which round the product like `vmul` and
+  `vadd` (ARM DDI 0406C A8.8.337), so the bits stay those of the
+  separate operations and no contraction is involved; NEON integer and
+  `f32` lanes likewise `vmla` and `vmls`. The accumulator is the
+  destination, copied from x first (coalesced where x dies). On the
+  Cortex-A9 (`--cpu armv7`, with the update forms and the spread
+  accumulators below): LINPACK 100 223 → 283 MFLOPS, 100-u 265 → 299,
+  SciMark composite 205 → 225 (LU 217 → 269, FFT 235 → 228), NEON image
+  blend 98 → 136 and planar-y 174 → 201 Mpixel/s, NEON Adler-32 382 →
+  428 MB/s; without `vmla` but with the spreading LINPACK 100 249 and
+  100-u 250, with `vmla` and first-fit accumulators (all in `d1`) 222
+  and 222.
 - Frame: `push {r4-r11 used, lr}` (`lr` with every frame, so it is free as
   scratch in the body and the epilogue's `pop {..., pc}` returns),
   `vpush` per run of used `d8-d15`, then `sub sp` for slots and outgoing
@@ -4276,10 +4292,25 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   the whole interval and costing no save (caller saved ones, callee saved
   and scratch registers already in use), the allocator takes the least
   recently used one: GCC's round-robin choice of `regrename.cc` (its
-  `tick`), here by the last use before the interval, a register last read
-  by the defining instruction itself counting as unused. Copy related
+  `tick`), here by the last use before the interval; a register last read
+  by the defining instruction itself has no anti dependence and is taken
+  first (x86 then keeps `add` instead of `lea`). Copy related
   vregs keep the first fit, which their partners tend to share (spreading
-  them added copies: ppc 603 SciMark 84 to 126 `fmr`, 97 to 137 `mr`).
+  them added copies: ppc 603 SciMark 84 to 126 `fmr`, 97 to 137 `mr`),
+  except a float or vector vreg whose partners are all in its block and
+  not allocated yet (two-address forms: ARM's `vmla` accumulator copied
+  from the loaded value, x86 SSE operations): first fit put every
+  unrolled copy of LINPACK's `y[i] += a * x[i]` into `d1` on ARM, and the
+  partner takes the spread register through its hint. Integer vregs keep
+  the first fit there: on i386 the spread copies cost moves (SHA-256 16
+  more `movl`, 5% larger). On the Atom (i386 `--cpu atom`) the SSE code
+  gains: UTF-8 count 2228 → 2542 MB/s, lead 513 → 691, latin1 383 → 413,
+  image rgba-y 104 → 116 and planar-y 276 → 294 Mpixel/s (adds 749 →
+  730); SHA-256, CoreMark and the scalar kernels unchanged.
+  The x87 registers keep the first fit: the stackifier turns them into
+  stack positions, and spread ones cost `fxch` and 80-bit spills (i386
+  `--cpu i486` LINPACK's `fxch`, `fldt` and `fstpt` 171 → 258, executed
+  instructions under qemu 21.3 → 23.9 million; kept: 172 and 21.9).
   The copy hints now accept a partner's register by the class's
   allocation order, not the register's own class: x86 vector vregs
   (`RC_VEC` in the `RC_FP` registers) never took their partner's `xmm`,
@@ -4525,7 +4556,9 @@ machine (`uname -m`) run there instead of under qemu or on the host (an
 x86-64 machine from an x86-64 host), over one shared ssh connection
 (`tests/remote.sh`, each executable in its own temporary directory);
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
-FX-6100). The vector length variants need qemu CPU models and are
+FX-6100). `REMOTE_LOCK=FILE` (a file on that machine) runs each
+program under `flock` between other users' timed runs on a shared
+machine. The vector length variants need qemu CPU models and are
 skipped; gdb and the JIT stay on the host.
 
 The run tests repeat in more modes:
@@ -5424,7 +5457,8 @@ by `scimarkk.h`), in SciMark's MFLOPS (the Cortex-A720 and K3 rows from
 (Apache-2.0, kept in the file): the linked list find, reverse and merge
 sort with function pointer comparators, the 16-bit matrix operations, the
 number recognizing state machine, the CRCs, and `iterate` with static
-memory, C's `for` loops as `for` (the matrix kernels count and index
+memory (pointer aligned in both ports: the list at its start holds
+pointers, SPARC V9 traps on misaligned ones), C's `for` loops as `for` (the matrix kernels count and index
 with `usize` instead of C's `ee_u32`: 6.7% fewer instructions on RISC-V,
 without zero extensions, the same on 32-bit targets). C's integer
 promotions are written out (16-bit values computed at

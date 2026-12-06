@@ -533,6 +533,20 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   for (u32 r = 0; r < NPHYS; r++)
     fixed[r].finish();
 
+  // the block of position p; intervals within one block
+  auto blockOf = [&](u32 p) {
+    u32 lo = 0, hi = nb;
+    while (lo + 1 < hi) {
+      u32 mid = (lo + hi) / 2;
+      if (2 * first[mid] <= p)
+        lo = mid;
+      else
+        hi = mid;
+    }
+    return lo;
+  };
+  auto local = [&](const Ranges& r) { return blockOf(r.start()) == blockOf(r.end()); };
+
   // copy partners by vreg (CSR)
   Vec<u32> hintAt, hints;
   hintAt.resize(nv + 1);
@@ -755,8 +769,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       // in-order models: the least recently used of those that need no save
       // (no callee saved or scratch register not in use yet), so scheduling
       // meets fewer anti dependences (GCC's regrename.cc round-robin); copy
-      // related vregs keep the first fit, which their partners may share
-      bool spread = T.spreadRegs && hintAt[x] == hintAt[x + 1];
+      // related vregs keep the first fit, which their partners may share,
+      // unless float or vector ones all in one block and x first (two-address
+      // copies); not the x87 stack, whose stackifier reorders by fxch instead
+      bool spread = T.spreadRegs && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
+      for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
+        spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
+                 blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
       for (u32 pass = avoid ? 0 : 1; pass < 2 && pick < 0; pass++) {
         i32 lru = -1;
         u32 at = 0;

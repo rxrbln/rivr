@@ -11,7 +11,9 @@ ssh_() {
 [ "$1" = -e ] && { ssh_ "printf '\\001\\000' | od -An -tu2" | grep -q 256 && echo be || echo le; exit; }
 # -c: the CPU capabilities SPARC Linux lists (cpucaps of /proc/cpuinfo)
 [ "$1" = -c ] && { ssh_ "sed -n 's/^cpucaps[^:]*: *//p' /proc/cpuinfo"; exit; }
-# the program's arguments are plain words, the remote shell splits them
+# the program's arguments are plain words, the remote shell splits them;
+# REMOTE_LOCK (a file there) runs each program under flock, between other
+# users' timed runs on a machine they share
 exe=$1
 shift
-ssh_ 'd=$(mktemp -d ~/.rivr-XXXXXX) || exit 125; cat > $d/x && chmod +x $d/x && (cd $d && ./x '"$*"'); r=$?; rm -rf $d; exit $r' < "$exe"
+ssh_ 'd=$(mktemp -d ~/.rivr-XXXXXX) || exit 125; cat > $d/x && chmod +x $d/x && (cd $d && '"${REMOTE_LOCK:+flock $REMOTE_LOCK} "'./x '"$*"'); r=$?; rm -rf $d; exit $r' < "$exe"

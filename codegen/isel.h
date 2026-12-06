@@ -202,8 +202,8 @@ struct ISel {
     bool pre = false;
   };
   virtual bool updateOk(Inst* m, Inst* u, i64 c, bool pre) {
-    bool st = m->op == Op::Store;
-    return isC(u->args[1]) ? M.addr.update(m->size, st, c, pre) : M.addr.updateReg(m->size, st, pre);
+    bool st = m->op == Op::Store, fp = isFloatTy(st ? m->args[1]->ty : m->ty);
+    return isC(u->args[1]) ? M.addr.update(m->size, st, c, pre, fp) : M.addr.updateReg(m->size, st, pre, fp);
   }
   // u = p + step, the step a constant or a register other than p from another block
   bool stepAdd(Inst* u) {

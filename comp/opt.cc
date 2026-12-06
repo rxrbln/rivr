@@ -5146,7 +5146,7 @@ struct Opt {
           continue;
         bool inner = realUsers(r) == 1;
         for (Inst* u : r->users)
-          inner &= u->op == Op::DbgValue || u->dead || u->op == Op::Add && u->ty == IT_W && u->bb == b;
+          inner &= u->op == Op::DbgValue || u->dead || (u->op == Op::Add && u->ty == IT_W && u->bb == b);
         u32 depth = 0, levels = 0;
         items.clear();
         if (!inner)
@@ -5582,10 +5582,10 @@ struct Opt {
       if (m->bb != X || m->op == Op::Prefetch)
         continue;
       u32 j = indexOf(X, m);
-      bool st = m->op == Op::Store;
-      if ((reg ? am.updateReg(m->size, st, false) : am.update(m->size, st, cs, false)) && (post < 0 || j > at))
+      bool st = m->op == Op::Store, fp = isFloatTy((st ? m->args[1] : m)->ty);
+      if ((reg ? am.updateReg(m->size, st, false, fp) : am.update(m->size, st, cs, false, fp)) && (post < 0 || j > at))
         post = (i32)k, at = j;
-      if ((reg ? am.updateReg(m->size, st, true) : am.update(m->size, st, cs, true)) && (pre < 0 || j < best))
+      if ((reg ? am.updateReg(m->size, st, true, fp) : am.update(m->size, st, cs, true, fp)) && (pre < 0 || j < best))
         pre = (i32)k, best = j;
     }
     if (reg && !inX)
@@ -7294,7 +7294,7 @@ struct Opt {
         dominators();
       if (!loopAt(H, lp) || !countable(lp))
         continue;
-      Block *L = lp.latches[0], *P = lp.P;
+      Block* P = lp.P;
       Vec<u8>& in = lp.in;
       // the test: the branch of a block on each iteration's path (one that
       // dominates the latch) staying while i + 1 < n; other exits of the

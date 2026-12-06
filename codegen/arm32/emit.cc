@@ -64,6 +64,9 @@ static const char* names[OP_COUNT] = {
     "vmul",
     "vdiv",
     "vfma",
+    "vmla",
+    "vmls",
+    "vnmls",
     "vneg",
     "vabs",
     "vsqrt",
@@ -87,6 +90,10 @@ static const char* names[OP_COUNT] = {
     "vadd.f32",
     "vsub.f32",
     "vmul.f32",
+    "vmla.i",
+    "vmls.i",
+    "vmla.f32",
+    "vmls.f32",
     "vmvn",
     "vneg.s",
     "vneg.f32",
@@ -180,10 +187,13 @@ ARM32::ARM32() {
   addr.shifts[1] = 1;
   addr.dispLo = -255;
   addr.dispHi = 255;
-  // post- and pre-indexed ldr, ldrb, ldrh, ...: 8 bits (12 for words and bytes)
-  addr.post = addr.pre = addr.postReg = addr.preReg = 0x77;
+  // post- and pre-indexed ldr, ldrb, ldrh, ...: 8 bits (12 for words and
+  // bytes); floats: vldmia/vstmia rn! and vldmdb/vstmdb rn! of one register
+  addr.post = addr.pre = 0xff;
+  addr.postReg = addr.preReg = 0x77;
   addr.updLo = -255;
   addr.updHi = 255;
+  addr.fpStep = true;
   // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch
   for (u32 r = 0; r <= 11; r++) {
     ri.order[RC_INT].push(r);
@@ -440,7 +450,10 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     s.defs.push(FLAGS);
     break;
   case VMUL:
-  case VFMA: s.cls = OC_FMUL; break;
+  case VFMA:
+  case VMLA:
+  case VMLS:
+  case VNMLS: s.cls = OC_FMUL; break;
   case VDIV:
   case VSQRT: s.cls = OC_FDIV; break;
   case NADD:
@@ -463,10 +476,14 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NMOVN:
   case NFOLD:
   case NSHRN: s.cls = OC_VALU; break;
-  case NMUL: s.cls = OC_VMUL; break;
+  case NMUL:
+  case NMLA:
+  case NMLS: s.cls = OC_VMUL; break;
   case NFADD:
   case NFSUB:
   case NFMUL:
+  case NFMLA:
+  case NFMLS:
   case NFNEG: s.cls = OC_VFP; break;
   default: break;
   }
@@ -807,8 +824,13 @@ struct A32Emitter : Emitter {
     li(x, (u32)o);
     w(AL, 0x01000090 | 1u << 23 | bits | n << 16 | t << 12 | x);
   }
-  // vldr, vstr: word multiples up to 1020
+  // vldr, vstr: word multiples up to 1020; the update forms vldmia rn!
+  // and vldmdb rn! (vstm) of one register
   void memV(const MInst& m, u32 bits, u32 n, i64 o) {
+    if (m.aux & (AUX_POST | AUX_PRE)) {
+      w(AL, (m.aux & AUX_PRE ? 0x0D200A00u : 0x0CA00A00u) | bits | n << 16 | (bits & 0x100 ? 2 : 1));
+      return;
+    }
     u32 u = o >= 0, a = (u32)(o >= 0 ? o : -o);
     if (a <= 1020 && !(a & 3)) {
       w(AL, 0x0D000A00 | u << 23 | bits | n << 16 | a >> 2);
@@ -843,7 +865,7 @@ struct A32Emitter : Emitter {
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     // an update form's store: the value after the base
-    if ((m.aux & (AUX_POST | AUX_PRE)) && (m.op == STR || m.op == STRB || m.op == STRH))
+    if ((m.aux & (AUX_POST | AUX_PRE)) && (m.op == STR || m.op == STRB || m.op == STRH || m.op == VSTRS || m.op == VSTRD))
       a = m.r[2];
     switch (m.op) {
     case ANDR:
@@ -905,6 +927,9 @@ struct A32Emitter : Emitter {
     case VMUL: vdp(0x0E200A00, m.imm, d, a, b); break;
     case VDIV: vdp(0x0E800A00, m.imm, d, a, b); break;
     case VFMA: vdp(0x0EA00A00, m.imm, d, a, b); break;
+    case VMLA: vdp(0x0E000A00, m.imm, d, a, b); break;
+    case VMLS: vdp(0x0E000A40, m.imm, d, a, b); break;
+    case VNMLS: vdp(0x0E100A00, m.imm, d, a, b); break;
     case VNEG: vdp(0x0EB10A40, m.imm, d, D0, a); break;
     case VABS: vdp(0x0EB00AC0, m.imm, d, D0, a); break;
     case VSQRT: vdp(0x0EB10AC0, m.imm, d, D0, a); break;
@@ -954,6 +979,10 @@ struct A32Emitter : Emitter {
     case NFADD: nq(0xF2000D00, d, a, b); break;
     case NFSUB: nq(0xF2200D00, d, a, b); break;
     case NFMUL: nq(0xF3000D10, d, a, b); break;
+    case NMLA:
+    case NMLS: nq((m.op == NMLA ? 0xF2000900 : 0xF3000900) | (u32)m.imm << 20, d, a, b); break;
+    case NFMLA: nq(0xF2000D10, d, a, b); break;
+    case NFMLS: nq(0xF2200D10, d, a, b); break;
     case NMVN: nq(0xF3B00580, d, Q0, a); break;
     case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
     case NFNEG: nq(0xF3B90780, d, Q0, a); break;
