@@ -506,10 +506,17 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       work.push(g);
     }
   };
+  u32 nexport = 0;
   if (lib)
     for (u32 gi = 0; gi < M.globals.n; gi++)
-      if (M.globals[gi].exported)
+      if (M.globals[gi].exported) {
         use(gi);
+        nexport++;
+      }
+  // the MIPS GOT: its reserved words and the words of all exported data after them
+  if (o.got >= 0)
+    for (u32 gi = (u32)o.got; gi <= (u32)o.got + nexport; gi++)
+      use(gi);
   for (const Reloc& r : o.relocs)
     if (r.skind == RS_DATA)
       use(r.sym);
