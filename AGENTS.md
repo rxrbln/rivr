@@ -94,6 +94,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
   V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
   (`Target::schedModel`; `--cpu generic` schedules nothing).
+- MIPS keeps no default model: the speculative out-of-order `r10000` (its
+  scheduling and loop placement) applies only with `--cpu r10000`; the first
+  MIPS IV CPUs were in-order.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,

@@ -17,7 +17,7 @@ case $(tests/remote.sh -m) in
 aarch64) T=arm64 ;; x86_64) T=x86-64 ;; i?86) T=i386 ;; riscv64) T=rv64 ;; ppc64le) T=ppc64 ;; ppc64) T=ppc64be ;; ppc) T=ppc ;; ia64) T=ia64 ;; armv7*|armv8l) T=arm ;;
 mips64) T=mips64; [ "$(tests/remote.sh -e)" = le ] && T=mips64el ;;
 mips) T=mips; [ "$(tests/remote.sh -e)" = le ] && T=mipsel ;;
-sparc64) T=sparc64 ;; sparc) T=sparc ;;
+sparc64) T=sparc64 ;; sparc) T=sparc ;; alpha) T=alpha ;;
 *) echo "remote.sh: unknown machine of $REMOTE" >&2; exit 1 ;;
 esac
 # TARGET: another target the machine runs (sparc on sparc64), C by $CC -m32
