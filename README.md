@@ -2235,7 +2235,46 @@ Working end to end on all targets:
   64-bit targets a 32-bit form is offered too, telling whether the
   result's upper half may be zero or x's. Backends say which forms they
   encode (`insertOk`: source bits at y's bit 0 or elsewhere, constants);
-  without it a target's code is unchanged.
+  without it a target's code is unchanged. `tests/opt/bitins.rv` has 24
+  cases (1-bit fields at bit 0 and at the top, width minus one, signed,
+  32-bit forms of 64-bit values). Over tests, tests/opt, tests/tools and
+  the kernel suites at `-O2`, without the library's share per program:
+  - AArch64 `bfi`/`bfxil` (`bfm`; W forms where the upper half is zero,
+    also for an extension the insertion's only user; a field of y
+    elsewhere `ubfx` first; a constant one where `orr` takes no logical
+    immediate of it): 61 insertions, 160 bytes less code (3 programs);
+    every case of the test is one `bfm` (two with a `ubfx`).
+  - PowerPC `rlwimi` (any field of y's low word, rotated; on 64-bit
+    keeping x's upper half, else after a `clrldi`) and `rldimi` (y's low
+    bits into a doubleword field); a constant field from `li` where `andi.`
+    or `rlwinm` and `ori` would not do: `ppc` 104 insertions, 592 bytes
+    less (11 programs; the library's 64-bit division steps 3 more),
+    `ppc64` 85 and 860 bytes, `ppc64be` 80 and 856 bytes.
+  - PA-RISC `dep` (PA 2.0 `depd`) of y's low bits, a field elsewhere
+    `extru` first; `depi`/`depdi` of a constant field the sign-extended
+    5-bit immediate gives, else `dep` of a loaded one where the `or`
+    would load it too: `hppa` 97 insertions, 508 bytes less (11
+    programs; the library 16 bytes), `hppa64` 71 and 520 bytes.
+    Not run on PA-RISC hardware yet (qemu only).
+  - m68k `bfins` (68020) of y's low bits, a field elsewhere `bfextu`
+    first; constants stay `andi.l`/`ori.l` (as many instructions). With
+    `bfextu`/`bfexts` for the extractions of `ISel::bitField` that took a
+    shift and a mask or two shifts: 77 insertions and 252 extractions,
+    2154 bytes less (36 programs; the library 106 bytes). Cycle counts of
+    the bit field instructions against the shifts and masks are not
+    measured on a 68020/68030 yet.
+  - ARMv7 `bfi` of y's low bits, a field elsewhere `ubfx` first; a
+    constant field where `orr` takes no modified immediate of it; `bfc`
+    for masks of one field of zeros no immediate takes: 432 bytes less
+    (30 programs; 64 of the `bfi` are the library's 32-bit division
+    steps, `bfi` there as short as `ubfx` and `orr` with a shifted
+    operand).
+  - IA-64 `dep` (fields up to 16 bits, three-operand), a field elsewhere
+    `extr.u` first: 29 insertions, 656 bytes less (6 programs). The
+    `dep` of a 1-bit immediate (`I14`, fields of all zeros or ones up to
+    64 bits) is not used yet.
+  x86 (BMI2 `pdep` scatters bits, no field insert) and RISC-V (no insert
+  in the base ISA or the Zb* extensions used) have none.
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
@@ -3064,7 +3103,9 @@ encoding, VFPv3-D16, hard-float EABI, little endian):
   `ISel::bitField`: `(x >> s) & (2^w - 1)`, an extension of `x >> s`,
   `(x << l) >> r`; also AArch64's `ubfm`/`sbfm`; CoreMark's
   `matrix_mul_matrix_bitextract` loop 17 to 15 instructions on `arm`,
-  16 to 14 on `arm64`), shift counts masked to 5
+  16 to 14 on `arm64`), `bfi` for bit field insertions (`ISel::bitInsert`),
+  `bfc` for a mask of one field of zeros that neither `and` nor `bic` takes
+  as an immediate, shift counts masked to 5
   bits unless known to be below 32. Addresses: `[rn, #+-imm12]` and
   `[rn, rm, lsl #s]` for words and bytes, `[rn, #+-imm8]` and `[rn, rm]`
   for halfwords and signed bytes, `vldr`/`vstr` with word offsets up to
@@ -3693,7 +3734,10 @@ without a test toolchain here, no JIT):
   `divsl.l`/`divul.l` (`Dr:Dq`), `MulHU` by `mulu.l` (`Dh:Dl`), constant
   shifts above 8 by `swap` and steps of 8, byte swaps by `rol.w #8`,
   `swap`, compares into `bcc` (`.b`, `.w`, `.l` relaxed), `scc`, `extb.l`,
-  `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`.
+  `neg.l` for values, jump tables `lea (bd,pc)` and `jmp (An,Dn.l)`,
+  the 68020 bit field instructions `bfins` for insertions
+  (`ISel::bitInsert`) and `bfextu`/`bfexts` for extractions
+  (`ISel::bitField`) where a shift and a mask or two shifts would do.
 - 64-bit sums carry in X (`FT_CARRY`): the low word `add.l`/`sub.l`
   (`<ea>`, register, `addq`/`addi.l` exactly, never `subq` for a negative
   constant, whose X is the borrow) into a data register (such a sum is
@@ -3807,6 +3851,7 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
 - Selection: `ldo` for additions of 14-bit constants, `sh1add`-`sh3add`
   for shifted sums, `zdep`/`extru`/`extrs` for shifts by constants and
   extensions, `extru` and `depi` for masks of one field of ones or zeros,
+  `dep`/`depi` (`depd`/`depdi`) for bit field insertions (`ISel::bitInsert`),
   `shd` for rotates, the shift amount register (`mtsar`, `vshd`, `zvdep`,
   `vextrs`) for shifts by registers, byte swaps by `shd` and `dep`
   (`FT_BSWAP`), compare and branch with registers, r0 and 5-bit

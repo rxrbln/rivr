@@ -104,6 +104,8 @@ static const char* names[] = {
     "rotld",
     "rotlwi",
     "rotldi",
+    "rlwimi",
+    "rldimi",
     "lhbrx",
     "lwbrx",
     "ldbrx",
@@ -499,6 +501,8 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case ROTLD:
   case ROTLWI:
   case ROTLDI:
+  case RLWIMI:
+  case RLDIMI:
     s.cls = OC_SHIFT;
     break;
   case MULLI: s.cls = OC_MULI; break;
@@ -1064,6 +1068,8 @@ struct PpcEmitter : Emitter {
     case ROTLD: b32(30u << 26 | a << 21 | d << 16 | b << 11 | 8u << 1); break;
     case ROTLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31)); break;
     case ROTLDI: b32(rld(0, a, d, (u32)m.imm, 0)); break;
+    case RLWIMI: b32(20u << 26 | b << 21 | d << 16 | ((u32)m.imm & 31) << 11 | ((u32)m.imm >> 8 & 31) << 6 | ((u32)m.imm >> 16 & 31) << 1); break;
+    case RLDIMI: b32(rld(3, b, d, (u32)m.imm & 63, (u32)m.imm >> 8 & 63)); break;
     // indexed with RA = 0: the address register is RB
     case LHBRX:
     case LWBRX:

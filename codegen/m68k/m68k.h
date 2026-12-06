@@ -69,6 +69,10 @@ enum Op : u16 {
   ASRI,
   ROLI,
   RORI,  // d, d, imm 1..31
+  // 68020 bit fields, imm = offset from bit 31 | width << 8
+  BFINS,   // d, d, s: s's low bits into d's field
+  BFEXTU,  // d, s
+  BFEXTS,
   DIVSL,
   DIVUL,  // r, q, q, s: remainder and quotient of q / s
   MULUL,  // h, l, l, s: the 64-bit unsigned product l * s

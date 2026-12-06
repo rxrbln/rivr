@@ -50,6 +50,7 @@ enum Op : u16 {
   // rd, rn, imm = immr | imms << 8
   UBFM,
   SBFM,
+  BFM,   // rd, rd, rn, imm = immr | imms << 8: bfi, bfxil
   EXTR,  // rd, rn, imm = rotate right count | 32-bit << 8, as extr rd, rn, rn
   REV,
   REVW,

@@ -120,6 +120,10 @@ enum Op : u16 {
   ROTLD,  // d, a, b (rlwnm, rldcl), rotlw zero extends
   ROTLWI,
   ROTLDI,  // d, a, imm (rlwinm, rldicl)
+  // d, d, s, imm = sh | mb << 8 | me << 16 (rlwimi), sh | mb << 8 (rldimi):
+  // s rotated left by sh into d under the mask
+  RLWIMI,
+  RLDIMI,
   LHBRX,
   LWBRX,
   LDBRX,  // d, address: byte-reversed loads

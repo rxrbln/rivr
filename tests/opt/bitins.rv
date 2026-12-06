@@ -1,0 +1,131 @@
+// bit-field insertion: (x & ~(m << s)) | ((y & m) << s) and its variants
+// (y already shifted, the field at bit 0 or at the top, extracted from
+// elsewhere in y, a constant, the merge x ^ ((x ^ y) & m), disjoint xor
+// and add) become one insert where the target has it (AArch64 bfi/bfxil,
+// PowerPC rlwimi/rldimi, PA-RISC dep/depi, m68k bfins, ARMv7 bfi); on
+// AArch64 every function is one bfm (a field of y elsewhere extracted first)
+// ir-target: arm64
+// asm-count: 24 bfm	x0 <- x0, x
+// asm: bfm	x0 <- x0, x1, 796
+// asm: bfm	x0 <- x0, x1, 7960
+// asm: bfm	x0 <- x0, x9, 1820
+// asm: bfm	x0 <- x0, x9, 828
+const usize N = 4;
+
+[N]u32 a32 = [0x89abcdef, 0x7fffffff, 0x80000001, 0xffffffff];
+[N]u32 b32 = [0x13579bdf, 0xfffffffe, 0x00000000, 0x2468ace0];
+[N]u64 a64 = [0x0123456789abcdef, 0x8000000000000001, 0xfedcba9876543210, 0xffffffffffffffff];
+[N]u64 b64 = [0xfedcba9876543210, 0x0000000000000000, 0x7fffffffffffffff, 0x0f1e2d3c4b5a6978];
+
+pub fn u32 mid32(u32 x, u32 y) {
+    (x & ~(0xf << 4)) | ((y & 0xf) << 4)
+}
+
+pub fn u32 shifted32(u32 x, u32 y) {
+    (x & ~0x3ff000) | ((y << 12) & 0x3ff000)
+}
+
+pub fn u32 low32(u32 x, u32 y) {
+    (x & 0xffffff00) | (y & 0xff)
+}
+
+pub fn u32 top32(u32 x, u32 y) {
+    (x & 0x00ffffff) | (y << 24)
+}
+
+pub fn u32 bit0(u32 x, u32 y) {
+    (x & ~1) | (y & 1)
+}
+
+pub fn u32 bit31(u32 x, u32 y) {
+    (x & 0x7fffffff) | (y << 31)
+}
+
+pub fn u32 wide31(u32 x, u32 y) {
+    (x & 1) | (y << 1)
+}
+
+pub fn u32 placed32(u32 x, u32 y) {
+    (x & ~0xff00) | (y & 0xff00)
+}
+
+pub fn u32 merge32(u32 x, u32 y) {
+    x ^ ((x ^ y) & 0x0ff0)
+}
+
+pub fn u32 high32(u32 x, u32 y) {
+    (x & 0xffffff00) | (y >> 24)
+}
+
+pub fn u32 byte32(u32 x, u8 y) {
+    (x & ~0xff00) | (y as u32 << 8)
+}
+
+pub fn u32 xor32(u32 x, u32 y) {
+    (x & ~0x7e0) ^ ((y & 0x3f) << 5)
+}
+
+pub fn u32 add32(u32 x, u32 y) {
+    (x & ~0x7e0) + ((y & 0x3f) << 5)
+}
+
+pub fn u32 konst32(u32 x) {
+    (x & ~0x7c00) | (0x15 << 10)
+}
+
+pub fn i32 signed32(i32 x, i32 y) {
+    (x & ~(0x3f << 3)) | ((y & 0x3f) << 3)
+}
+
+pub fn u64 mid64(u64 x, u64 y) {
+    (x & 0xffffffff00000fff) | ((y & 0xfffff) << 12)
+}
+
+pub fn u64 top64(u64 x, u64 y) {
+    (x & 0x0000ffffffffffff) | ((y & 0xffff) << 48)
+}
+
+pub fn u64 bit63(u64 x, u64 y) {
+    (x & ~(1 << 63)) | (y << 63)
+}
+
+pub fn u64 wide63(u64 x, u64 y) {
+    (x & (1 << 63)) | (y & 0x7fffffffffffffff)
+}
+
+pub fn u64 half64(u64 x, u64 y) {
+    (x & 0xffffffff) | (y << 32)
+}
+
+pub fn u64 from64(u64 x, u64 y) {
+    (x & 0xffff0000ffffffff) | (((y >> 8) & 0xffff) << 32)
+}
+
+pub fn u64 konst64(u64 x) {
+    (x & ~0xf0) | 0x50
+}
+
+pub fn u64 low32of64(u64 x, u64 y) {
+    (x & 0xffffff0f) | ((y & 0xf) << 4)
+}
+
+pub fn i64 signed64(i64 x, i64 y) {
+    (x & ~(0xffff << 20)) | ((y & 0xffff) << 20)
+}
+
+pub fn isize main() {
+    for (usize i = 0; i < N; i += 1) {
+        u32 x = a32[i], y = b32[i];
+        u64 p = a64[i], q = b64[i];
+        printf("%x %x %x %x %x %x %x\n", mid32(x, y), shifted32(x, y), low32(x, y), top32(x, y),
+            bit0(x, y), bit31(x, y), wide31(x, y));
+        printf("%x %x %x %x %x %x %x %x\n", placed32(x, y), merge32(x, y), high32(x, y),
+            byte32(x, y as u8), xor32(x, y), add32(x, y), konst32(x),
+            signed32(x as i32, y as i32) as u32);
+        printf("%x %x %x %x %x\n", mid64(p, q), top64(p, q), bit63(p, q), wide63(p, q),
+            half64(p, q));
+        printf("%x %x %x %x\n", from64(p, q), konst64(p), low32of64(p, q),
+            signed64(p as i64, q as i64) as u64);
+    }
+    0
+}

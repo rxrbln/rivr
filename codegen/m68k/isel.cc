@@ -786,9 +786,50 @@ struct Sel : ISel {
       put(mMV(v(i), D0));
   }
 
+  // bfins of y's low bits, a field of y elsewhere extracted first (bfextu);
+  // constants stay andi and ori, as short
+  bool insertOk(const Insert& r) override { return r.y; }
+  // the field of x at lsb into the data register d
+  void bfext(u32 d, u32 x, u32 lsb, u32 w, bool sgn) {
+    MInst m = m1(sgn ? BFEXTS : BFEXTU, d, x);
+    m.imm = (32 - lsb - w) | w << 8;
+    put(m);
+  }
+  // a data register for i, moved to an address register i is in
+  u32 dataV(Inst* i) { return rc(v(i)) == RC_INT ? v(i) : newV(RC_INT); }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = dr(r.y), d = dataV(i);
+    if (r.off) {
+      u32 t = newV(RC_INT);
+      bfext(t, s, r.off, r.width, false);
+      s = t;
+    }
+    copyTo(d, r.x);
+    MInst m = m2(BFINS, d, s);
+    m.imm = (32 - r.lsb - r.width) | r.width << 8;
+    put(m);
+    if (d != v(i))
+      put(mov(v(i), d));
+  }
+
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
+      return;
+    }
+    // bfextu and bfexts where a shift and a mask or two shifts would extract
+    Inst* x;
+    u32 lsb, w;
+    bool sgn;
+    if (bitField(i, 32, x, lsb, w, sgn) && inReg(x) && lsb + w < 32 && (lsb || (sgn && w != 8 && w != 16))) {
+      u32 d = dataV(i);
+      bfext(d, dr(x), lsb, w, sgn);
+      if (d != v(i))
+        put(mov(v(i), d));
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:

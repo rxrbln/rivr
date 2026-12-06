@@ -30,6 +30,7 @@ static const char* names[OP_COUNT] = {
     "eori",
     "ubfm",
     "sbfm",
+    "bfm",
     "extr",
     "rev",
     "revw",
@@ -601,6 +602,7 @@ struct A64Emitter : Emitter {
                                                                            : 0x93400000) |
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    case BFM: b32((m.aux ? 0x33000000 : 0xB3400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case MADD:
     case MSUB:
       b32(((m.op == MSUB ? 0x9B008000u : 0x9B000000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 |

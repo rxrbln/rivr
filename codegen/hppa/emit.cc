@@ -35,6 +35,8 @@ static const char* names[] = {
     "extrs",
     "depi0",
     "depi1",
+    "dep",
+    "depi",
     "rotri",
     "shlv",
     "shrlv",
@@ -618,6 +620,8 @@ static bool oneWord(const MInst& m, bool w64) {
   case HSHL:
   case HSHR:
   case PERMH:
+  case DEP:
+  case DEPI:
   case P_MV:
   case P_FMV:
     return true;
@@ -954,6 +958,12 @@ struct HppaEmitter : Emitter {
         b32(copy(a, d));
       b32(w64 ? depdi(true, m.op == DEPI1 ? -1 : 0, d, pos, len) : depi(true, m.op == DEPI1 ? -1 : 0, d, pos, len));
       break;
+    case DEP: b32(w64 ? depd(true, b, d, pos, len) : dep(true, b, d, pos, len)); break;
+    case DEPI: {
+      i64 k = (i64)((m.imm >> 16 & 31) ^ 16) - 16;
+      b32(w64 ? depdi(true, k, d, pos, len) : depi(true, k, d, pos, len));
+      break;
+    }
     case ROTRI:
       if (m.imm >> 8) {
         b32(shrpd(a, a, pos, d));

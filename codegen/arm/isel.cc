@@ -264,6 +264,31 @@ struct Sel : ISel {
       put(mI(SBFM, v(i), v(i), 31 << 8));
   }
 
+  // bfi and bfxil (bfm), the W forms clearing the upper half; a field of y
+  // elsewhere is extracted first (ubfx), a constant one inserted only where
+  // no logical immediate takes it
+  bool insertOk(const Insert& r) override {
+    return (r.bits == 64 || r.up0) && (r.y || logImm((u64)r.k << r.lsb, false) < 0);
+  }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = r.y ? reg(r.y) : XZR, off = r.off, n = r.bits;
+    if (!r.y && r.k) {
+      s = newV();
+      li(cb->insts, s, r.k);
+    }
+    if (off && r.lsb) {
+      u32 t = newV();
+      put(mI(UBFM, t, s, off | (off + r.width - 1) << 8));
+      s = t;
+      off = 0;
+    }
+    put(mov(v(i), reg(r.x)));
+    MInst m = mR(BFM, v(i), v(i), s);
+    m.imm = off ? off | (off + r.width - 1) << 8 : ((n - r.lsb) & (n - 1)) | (r.width - 1) << 8;
+    m.aux = n == 32;
+    put(m);
+  }
+
   // W register forms clear the upper half
   ::Op ext32() override { return ::Op::ZExt; }
   bool w32(MInst& m, bool last) override {
@@ -300,6 +325,17 @@ struct Sel : ISel {
       m.aux = 1;
       return true;
     }
+    // bfi of a field below bit 32 (immr 64 - lsb), bfxil of one
+    case BFM: {
+      u32 r = m.imm & 63, s = m.imm >> 8 & 63;
+      if (!m.aux && (s < r ? 64 - r + s >= 32 : s >= 32))
+        return false;
+      if (!m.aux && s < r)
+        m.imm = (r - 32) | s << 8;
+      m.aux = 1;
+      return true;
+    }
+    case P_MV: return !last;
     default: return false;
     }
   }
@@ -1134,6 +1170,10 @@ struct Sel : ISel {
     // ubfx and sbfx: ubfm and sbfm of immr lsb, imms lsb + width - 1
     if (bitField(i, 64, x, lsb, w, sgn)) {
       put(mI(sgn ? SBFM : UBFM, v(i), reg(x), lsb | (lsb + w - 1) << 8));
+      return;
+    }
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
       return;
     }
     switch (i->op) {

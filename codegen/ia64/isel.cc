@@ -763,6 +763,10 @@ struct Sel : ISel {
     }
   }
 
+  // dep of y's low bits (fields of up to 16 bits), a field of y elsewhere
+  // extracted first (extr.u)
+  bool insertOk(const Insert& r) override { return r.bits == 64 && r.y && r.width <= 16; }
+
   void inst(Inst* i) override {
     if (isVecTy(i->ty) || i->op == ::Op::VStore) {
       vinst(i);
@@ -770,6 +774,18 @@ struct Sel : ISel {
     }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (const Insert* r = insertAt(i)) {
+      u32 s = reg(r->y);
+      if (r->off) {
+        u32 t = newV();
+        put(mI(EXTRU, t, s, r->off | r->width << 8));
+        s = t;
+      }
+      MInst m = mR(DEP, v(i), s, reg(r->x));
+      m.imm = r->lsb | r->width << 8;
+      put(m);
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:

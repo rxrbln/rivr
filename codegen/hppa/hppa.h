@@ -56,6 +56,8 @@ enum Op : u16 {
   EXTRS,  // d, a, imm = pos | len << 8: the field ending at big-endian bit pos
   DEPI0,
   DEPI1,  // d, a, imm = pos | len << 8: a with the field cleared or set
+  DEP,    // d, d, a, imm = pos | len << 8: a's low len bits into d's field
+  DEPI,   // d, d, imm = pos | len << 8 | i5 << 16: the 5-bit immediate's
   ROTRI,  // d, a, imm = count | 64 << 8 for doublewords: shd a, a, imm
   SHLV,
   SHRLV,

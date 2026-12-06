@@ -463,6 +463,28 @@ struct Sel : ISel {
     }
     return false;
   }
+  // rlwimi rotates any field of y's low word into x's (on 64-bit keeping
+  // x's upper half, else cleared first), rldimi y's low bits into a field
+  // of the doubleword; a constant one from li where and and ori would not
+  // do as well
+  bool insertOk(const Insert& r) override {
+    u64 K = (u64)r.k << r.lsb;
+    if ((r.bits == 64 && r.off) || (r.bits == 32 && !w32 && !r.upx && !r.up0))
+      return false;
+    return r.y || (fits16(r.k) && (!fitsU16((i64)K) || (r.lsb && r.lsb + r.width < r.bits)));
+  }
+  void insert(Inst* i, const Insert& r) {
+    u32 s = r.y ? reg(r.y) : newV();
+    if (!r.y)
+      li(cb->insts, s, r.k);
+    if (r.bits == 32 && !w32 && !r.upx)
+      put(mI(CLRLDI, v(i), reg(r.x), 32));
+    else
+      put(mov(v(i), reg(r.x)));
+    MInst m = mR(r.bits == 64 ? RLDIMI : RLWIMI, v(i), v(i), s);
+    m.imm = r.bits == 64 ? r.lsb | (64 - r.lsb - r.width) << 8 : ((r.lsb - r.off) & 31) | (32 - r.lsb - r.width) << 8 | (31 - r.lsb) << 16;
+    put(m);
+  }
   // d = a & the run of len ones from bit n: rlwinm in the low word, rldicl or rldicr
   static MInst maskRot(u32 d, u32 a, u32 n, u32 len) {
     if (n + len <= 32)
@@ -1486,6 +1508,10 @@ struct Sel : ISel {
     }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (const Insert* r = insertAt(i)) {
+      insert(i, *r);
+      return;
+    }
     switch (i->op) {
     case ::Op::Const:
     case ::Op::Slot:
