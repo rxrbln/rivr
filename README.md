@@ -2235,7 +2235,15 @@ Working end to end on all targets:
   64-bit targets a 32-bit form is offered too, telling whether the
   result's upper half may be zero or x's. Backends say which forms they
   encode (`insertOk`: source bits at y's bit 0 or elsewhere, constants);
-  without it a target's code is unchanged.
+  without it a target's code is unchanged. `tests/opt/bitins.rv` has 24
+  cases (1-bit fields at bit 0 and at the top, width minus one, signed,
+  32-bit forms of 64-bit values). Over tests, tests/opt, tests/tools and
+  the kernel suites at `-O2`, without the library's share per program:
+  - AArch64 `bfi`/`bfxil` (`bfm`; W forms where the upper half is zero,
+    also for an extension the insertion's only user; a field of y
+    elsewhere `ubfx` first; a constant one where `orr` takes no logical
+    immediate of it): 61 insertions, 160 bytes less code (3 programs);
+    every case of the test is one `bfm` (two with a `ubfx`).
 - Shared drivers for instruction selection (phi copies, compare and branch
   fusion, 32-bit forms, address modes, memory operands) and emission
   (branch relaxation by encoding, delay slot filling)
