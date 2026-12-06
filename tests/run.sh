@@ -171,7 +171,7 @@ has_ext() {
 # other vector lengths and other vector units
 vector_variants() {
 	case $1 in
-	rv64) echo "all/rv64,v=true,zvbb=true,vlen=256 all/rv64,v=true,zvbb=true,vlen=1024" ;;
+	rv64) echo "all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,vlen=256 all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,vlen=1024" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom ssse3/Conroe sse4.1/Penryn avx/SandyBridge" ;;
 	# AltiVec without VSX: the 970, POWER7 for little endian
