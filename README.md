@@ -5029,15 +5029,28 @@ bit for bit: contracted and plain `f32` sums and libm's `expf` and `tanhf`
 differ in the last `f32` bits, which can round to a neighbouring `f16`.
 Where the C compiler lacks `_Float16` (32-bit and 64-bit PowerPC, gcc
 before 12, tcc) a compile probe leaves the C rows out (`n/a`) and rivr's
-rows run. rivr has no `f16` vector lanes yet. Ryzen 9 9950X3D, gcc 16.1,
-rivr's software `f16` (`PIN=6`):
+rows run. None of the five loops vectorizes: the products are ordered
+`f32` sums (fixed width units would reassociate them; RVV's ordered
+`vfredosum` lost on the X100, see the vectorizer), ReLU needs float lane
+compares, GELU and softmax call `tanhf` and `expf`; gcc keeps the
+products scalar too. Ryzen 9 9950X3D, gcc 16.1 (`PIN=6`; `f16c` implies
+`avx`, `avx2` implies `f16c`; without F16C the soft conversions):
 
 | | matvec | matmul | relu | gelu | softmax |
 |---|---:|---:|---:|---:|---:|
-| rivr `-O2` scalar | 954 | 1004 | 1102 | 91 | 56 |
-| rivr `-O2` AVX2 | 877 | 910 | 927 | 113 | 65 |
-| C `-O2` (libgcc conversions) | 317 | 313 | 301 | 49 | 15 |
-| C `-O3 -march=native` (F16C conversions, vectorized) | 4905 | 5991 | 2790 | 226 | 170 |
+| rivr `-O2` scalar (soft conversions) | 939 | 996 | 1095 | 150 | 128 |
+| rivr `-O2 --target-ext f16c` | 4012 | 4734 | 2462 | 195 | 253 |
+| rivr `-O2 --target-ext avx2` | 3284 | 4429 | 2500 | 238 | 251 |
+| C `-O2` (libgcc conversions) | 316 | 312 | 299 | 49 | 15 |
+| C `-O3 -march=native` (F16C conversions) | 4883 | 5968 | 2777 | 223 | 169 |
+
+The AVX2 row's products lose to F16C alone by the fused accumulator
+(`vfmadd231ss` 4 cycles a step against `vaddss` 2 on Zen 5): without a
+CPU model contraction fuses it (a model of higher FMA than add latency
+keeps it apart). SpacemiT X100 (`--cpu rva23 --target-ext zfh,zvfh`; gcc's
+`-O2` lacks Zfh, only its `-march=native` row is at rivr's level):
+matvec 1428, matmul 1441, relu 210 against gcc `-march=native` 878, 873,
+2913 MFLOPS / Melem/s.
 
 ### rivr, gcc, clang and tcc
 
