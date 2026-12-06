@@ -60,6 +60,8 @@ enum Ext32 : u32 { EXT_SSE = 1u << 7,
                    EXT_CMOV = 1u << 9 };
 // F16C half precision conversions (with AVX: Ivy Bridge, Bulldozer)
 const u32 EXT_F16C = 1u << 10;
+// scalar extensions beside the vector units: BMI1, BMI2 and LZCNT (ABM)
+const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT;
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -271,6 +273,30 @@ enum Op : u16 {
   TESTI,  // a, imm: the flags of a & imm
   SBB,    // d, d, b: d - b - CF
   ADC,    // d, d, b: d + b + CF
+  // the 386 bit instructions on registers, the bit number modulo the operand
+  // width: BT a, n / BTI a, imm (CF = the bit), BTS, BTR, BTC d, d, n and
+  // BTSI, BTRI, BTCI d, d, imm (set, clear, invert it); aux = 1 for 32 bits
+  BT,
+  BTI,
+  BTS,
+  BTR,
+  BTC,
+  BTSI,
+  BTRI,
+  BTCI,
+  // BMI1, BMI2 (VEX.LZ: three operands, no two-address copy) and LZCNT; aux
+  // = 1 for 32 bits: ANDN d, a, b (~a & b); BLSR, BLSMSK, BLSI d, s (s & (s -
+  // 1), s ^ (s - 1), s & -s); SHLX, SHRX, SARX d, s, n; RORX d, s, imm; LZCNT
+  // d, s (BZHI above)
+  ANDN,
+  BLSR,
+  BLSMSK,
+  BLSI,
+  SHLX,
+  SHRX,
+  SARX,
+  RORX,
+  LZCNT,
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
   // (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
   PREFETCH,

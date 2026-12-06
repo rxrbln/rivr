@@ -1,0 +1,212 @@
+// the lowest set bit cleared, isolated and its mask (x86 BMI1 blsr, blsi,
+// blsmsk, also as a test), and with a not (andn), the low n bits (BMI2 bzhi
+// for n below the word), shifts by any count (shlx, shrx, sarx) and
+// constant rotates (rorx): 64, 32-bit and signed values against references
+// by loops and by variable counts
+// modes: soft cpu ext
+fn u64 mix(u64 h, u64 v) {
+    (h ^ v) * 0x100_0000_01b3
+}
+
+fn u64 lclr(u64 x) {
+    x & (x - 1)
+}
+
+fn u64 liso(u64 x) {
+    x & (0 - x)
+}
+
+fn u64 lmsk(u64 x) {
+    x ^ (x - 1)
+}
+
+fn u32 lclr32(u32 x) {
+    x & (x - 1)
+}
+
+fn u32 liso32(u32 x) {
+    x & (0 - x)
+}
+
+fn u32 lmsk32(u32 x) {
+    x ^ (x - 1)
+}
+
+fn i32 lclri(i32 x) {
+    x & (x - 1)
+}
+
+fn i32 lisoi(i32 x) {
+    x & -x
+}
+
+fn i32 lmski(i32 x) {
+    x ^ (x - 1)
+}
+
+fn bool pow2(u64 x) {
+    x & (x - 1) == 0
+}
+
+fn bool pow2u(u32 x) {
+    x & (x - 1) == 0
+}
+
+fn i64 pow2b(u64 x) {
+    if (x & (0 - x) != 0)
+        return 3;
+    5
+}
+
+fn u64 andn(u64 x, u64 y) {
+    x & ~y
+}
+
+fn u32 andn32(u32 x, u32 y) {
+    ~y & x
+}
+
+fn u64 low(u64 x, u64 n) {
+    x & ((1 << (n & 63)) - 1)
+}
+
+fn u32 low32(u32 x, u32 n) {
+    x & ((1 << (n & 31)) - 1)
+}
+
+fn u64 shl(u64 x, u64 n) {
+    x << n
+}
+
+fn u64 shr(u64 x, u64 n) {
+    x >> n
+}
+
+fn i64 sar(i64 x, u64 n) {
+    x >> n
+}
+
+fn u32 shl32(u32 x, u32 n) {
+    x << n
+}
+
+fn u32 shr32(u32 x, u32 n) {
+    x >> n
+}
+
+fn i32 sar32(i32 x, i32 n) {
+    x >> n
+}
+
+fn u64 rots(u64 x) {
+    mix(mix(mix(mix(x <<< 1, x <<< 13), x >>> 31), x <<< 32), x >>> 63)
+}
+
+fn u64 rots32(u32 x) {
+    mix(mix(mix((x <<< 1) as u64, (x >>> 7) as u64), (x <<< 31) as u64), (x >>> 16) as u64)
+}
+
+// the lowest set bit of x by a loop, 0 for 0
+fn u64 lowest(u64 x, u64 bits) {
+    for (u64 k = 0; k < bits; k += 1)
+        if ((x >> k) & 1 != 0)
+            return 1 << k;
+    0
+}
+
+fn u64 ones(u64 n) {
+    u64 m = 0;
+    for (u64 k = 0; k < n; k += 1)
+        m = (m << 1) | 1;
+    m
+}
+
+// x shifted by one bit n times
+fn u64 rshl(u64 x, u64 n) {
+    for (u64 k = 0; k < n; k += 1)
+        x = x << 1;
+    x
+}
+
+fn u64 rshr(u64 x, u64 n) {
+    for (u64 k = 0; k < n; k += 1)
+        x = x >> 1;
+    x
+}
+
+fn i64 rsar(i64 x, u64 n) {
+    for (u64 k = 0; k < n; k += 1)
+        x = x >> 1;
+    x
+}
+
+fn u64 rrot(u64 x, u64 k) {
+    (x << k) | (x >> (64 - k))
+}
+
+fn u64 rrot32(u64 x, u64 k) {
+    ((x << k) | (x >> (32 - k))) & 0xffff_ffff
+}
+
+// 1 through a call, so the references' counts stay unknown
+fn u64 unity() {
+    1
+}
+
+fn main() {
+    fn u64() unit = unity;
+    u64 u = unit();
+    i64 bad = 0;
+    u64 h = 0;
+    u64 st = 0x2545_f491_4f6c_dd1d;
+    for (isize k = 0; k < 1000; k += 1) {
+        st ^= st << 13;
+        st ^= st >> 7;
+        st ^= st << 17;
+        // sparse values too, and 0 and the sign bits
+        u64 x = if (k % 4 == 0) st >> (k % 67) as u64 else st;
+        if (k % 97 == 5)
+            x = 1 << 63;
+        u64 y = x & 0xffff_ffff, b = lowest(x, 64), b32 = lowest(y, 32);
+        if (lclr(x) != x - b || liso(x) != b || lmsk(x) != (if (b == 0) ~0 else b | (b - 1)))
+            bad += 1;
+        if (lclr32(x as u32) as u64 != y - b32 || liso32(x as u32) as u64 != b32)
+            bad += 1;
+        if (lmsk32(x as u32) as u64 != (if (b32 == 0) 0xffff_ffff else b32 | (b32 - 1)))
+            bad += 1;
+        i32 xi = x as i32;
+        if (lclri(xi) != (y - b32) as u32 as i32 || lisoi(xi) != b32 as u32 as i32 ||
+                lmski(xi) != (if (b32 == 0) -1 else (b32 | (b32 - 1)) as u32 as i32))
+            bad += 1;
+        if (pow2(x) != (x == b) || pow2u(x as u32) != (y == b32) ||
+                pow2b(x) != (if (b != 0) 3 else 5))
+            bad += 1;
+        u64 z = st * 0x9e37_79b9_7f4a_7c15;
+        if (andn(x, z) != x & (z ^ ~0) || andn32(x as u32, z as u32) as u64 !=
+                y & (z ^ 0xffff_ffff))
+            bad += 1;
+        u64 n = k as u64 % 128;
+        if (low(x, n) != x & ones(n % 64) || low32(x as u32, n as u32) as u64 != y & ones(n % 32))
+            bad += 1;
+        if (shl(x, n) != rshl(x, n % 64) || shr(x, n) != rshr(x, n % 64) ||
+                sar(x as i64, n) != rsar(x as i64, n % 64))
+            bad += 1;
+        // 32-bit values: counts below 32 (the IR's word modulo differs by target)
+        u64 m = n % 32;
+        if (shl32(x as u32, m as u32) as u64 != rshl(y, m) & 0xffff_ffff ||
+                shr32(x as u32, m as u32) as u64 != rshr(y, m))
+            bad += 1;
+        if (sar32(xi, m as i32) as i64 != rsar(xi as i64, m))
+            bad += 1;
+        if (rots(x) != mix(mix(mix(mix(rrot(x, u), rrot(x, 13 * u)), rrot(x, 33 * u)),
+                rrot(x, 32 * u)), rrot(x, u)))
+            bad += 1;
+        if (rots32(x as u32) != mix(mix(mix(rrot32(y, u), rrot32(y, 25 * u)), rrot32(y, 31 * u)),
+                rrot32(y, 16 * u)))
+            bad += 1;
+        h = mix(h, lclr(x) ^ lmsk32(x as u32) as u64 ^ andn(x, z) ^ low(z, n) ^ shr(z, n) ^
+            rots(x));
+    }
+    printf("%d\n", bad);
+    printf("%d\n", h as i64);
+}

@@ -1,0 +1,88 @@
+// exit: 28
+// x86-64 single bits: bts, btr, btc for a bit number in a register, also of
+// 32-bit values (a zero extension after a set bit, none after a cleared one),
+// bt and jc or setc for tests, constant bits from 31 on whose masks take no
+// imm32; (x >> n) & 1 as a value stays shr and and (as GCC: no shorter)
+// ir-target: x86-64
+// asm-count: 2 bts	rax <- rax, rsi
+// asm-count: 2 btr	rax <- rax, rsi
+// asm: btc	rax <- rax, rsi
+// asm-count: 2 bt	rdi, rsi
+// asm: btsi	rax <- rax, 40
+// asm: btri	rax <- rax, 63
+// asm: btci	rax <- rax, 31
+// asm-count: 2 setcc	rax, 2
+// asm: mov32	rax <- rax
+// asm-count: 1 shr	r
+// asm-not: shl	r
+pub fn u64 set(u64 x, u64 n) {
+    x | (1 << n)
+}
+
+pub fn u64 clr(u64 x, u64 n) {
+    x & ~(1 << n)
+}
+
+pub fn u64 inv(u64 x, u64 n) {
+    x ^ (1 << n)
+}
+
+pub fn bool tst(u64 x, u64 n) {
+    x & (1 << n) != 0
+}
+
+pub fn i64 branch(u64 x, u64 n) {
+    if (((x >> n) & 1) == 0)
+        return 5;
+    7
+}
+
+pub fn u64 ext(u64 x, u64 n) {
+    (x >> n) & 1
+}
+
+pub fn u32 set32(u32 x, u32 n) {
+    x | (1 << n)
+}
+
+pub fn u32 clr32(u32 x, u32 n) {
+    x & ~(1 << n)
+}
+
+pub fn bool tst32(u32 x, u32 n) {
+    x & (1 << n) != 0
+}
+
+pub fn u64 k40(u64 x) {
+    x | (1 << 40)
+}
+
+pub fn u64 k63(u64 x) {
+    x & ~(1 << 63)
+}
+
+pub fn u64 k31(u64 x) {
+    x ^ (1 << 31)
+}
+
+fn u64 id(u64 x) return x;
+
+fn isize main() {
+    u64 x = id(0x8000_0000_0000_0a50), n = id(4);
+    i64 r = 0;
+    if (set(x, n) == 0x8000_0000_0000_0a50)
+        r += 1;
+    if (clr(x, n) == 0x8000_0000_0000_0a40)
+        r += 2;
+    if (inv(x, n + 1) == 0x8000_0000_0000_0a70)
+        r += 4;
+    if (tst(x, n) && !tst(x, n + 1))
+        r += 8;
+    r += branch(x, n) + branch(x, 0) + ext(x, 63) as i64;
+    u32 m = (n + 27) as u32;
+    if (set32(0, m) == 0x8000_0000 && clr32(0xffff_ffff, m) == 0x7fff_ffff && tst32(0x8000_0000, m))
+        r += 1;
+    if (k40(x) >> 40 == 0x80_0001 && k63(x) == 0xa50 && k31(x) == 0x8000_0000_8000_0a50)
+        r -= 1;
+    r as isize
+}

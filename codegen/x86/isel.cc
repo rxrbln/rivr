@@ -425,8 +425,12 @@ struct Sel : ISel {
       return pairCmp(c);
     Inst *a = c->args[0], *b = c->args[1];
     u8 cc = cond(c->op);
-    // (x & y) == 0 as test x, y
+    // (x & y) == 0 as test x, y; a single bit as bt or test
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
+      if (const Bit* r = bitAt(t)) {
+        u8 s = bitTest(*r);
+        return c->op == ::Op::Ne ? s : s ^ 1;
+      }
       Inst *x = t->args[0], *y = t->args[1];
       if (cImm(x))
         std::swap(x, y);
@@ -672,8 +676,13 @@ struct Sel : ISel {
       return !r.index || (!r.shift && !r.disp && r.slot < 0);
     }
     case ::Op::Sub: return b == l;
+    // andn takes no load (an and of a not)
+    case ::Op::And: {
+      Inst* y;
+      bool w;
+      return !cImm(x) && !notOf(u, y, w);
+    }
     case ::Op::Mul:
-    case ::Op::And:
     case ::Op::Or:
     case ::Op::Xor: return !cImm(x);
     default: return false;
@@ -1087,6 +1096,143 @@ struct Sel : ISel {
     if (((u64)k & low) != low)
       put(m2i(ANDI, v(i), k));
     return true;
+  }
+  // shift count b without what keeps its bits modulo the word
+  Inst* count(Inst* b) {
+    Inst* n = bitNum(b);
+    return inReg(n) ? n : b;
+  }
+  bool bmi() const { return T->ext & EXT_BMI; }
+  bool bmi2() const { return T->ext & EXT_BMI2; }
+  // y & ~z or y & zext32(~z) (that of 32 bits): z, else null
+  Inst* notOf(Inst* i, Inst*& y, bool& w32) {
+    if (!bmi() || i->op != ::Op::And)
+      return nullptr;
+    for (u32 j = 0; j < 2; j++) {
+      Inst* n = i->args[j];
+      y = i->args[1 - j];
+      w32 = !m32 && n->op == ::Op::ZExt && n->imm == 32;
+      if (w32)
+        n = n->args[0];
+      if (n->op == ::Op::Not && n->ty == IT_W && !isC(y))
+        return n->args[0];
+    }
+    return nullptr;
+  }
+  // BMI1's andn: no copy, no not
+  bool andn(Inst* i) {
+    Inst* y;
+    bool w32;
+    Inst* z = notOf(i, y, w32);
+    if (!z || !inReg(y) || !inReg(z))
+      return false;
+    // of 32 bits the low half of y
+    if (w32 && y->op == ::Op::ZExt && y->imm == 32 && inReg(y->args[0]))
+      y = y->args[0];
+    MInst m = mRR(ANDN, v(i), reg(z));
+    m.nu = 2;
+    m.r[2] = reg(y);
+    m.aux = w32;
+    put(m);
+    return true;
+  }
+  // x & ((1 << n) - 1) by BMI2's bzhi for n below the word (from 64 on bzhi
+  // keeps every bit, the IR's shift by n % 64 none), of 32 bits for a mask
+  // zero-extended from them
+  bool bzhi(Inst* i) {
+    u32 W = M.wordBits;
+    if (!bmi2() || i->op != ::Op::And)
+      return false;
+    for (u32 j = 0; j < 2; j++) {
+      Inst *mk = i->args[j], *x = i->args[1 - j];
+      bool w32 = !m32 && mk->op == ::Op::ZExt && mk->imm == 32;
+      if (w32)
+        mk = mk->args[0];
+      if (mk->op != ::Op::Add || !isC(mk->args[1]) || ((u64)mk->args[1]->imm & lowOnes(W)) != lowOnes(W))
+        continue;
+      Inst* s = mk->args[0];
+      if (s->op != ::Op::Shl || !isC(s->args[0]) || s->args[0]->imm != 1)
+        continue;
+      Inst* n = s->args[1];
+      if (!n->zeroAbove || n->zeroAbove > (u32)__builtin_ctz(W) || isC(x) || !inReg(x) || !inReg(n))
+        continue;
+      if (w32 && x->op == ::Op::ZExt && x->imm == 32 && inReg(x->args[0]))
+        x = x->args[0];
+      MInst m = mRR(BZHI, v(i), reg(x));
+      m.nu = 2;
+      m.r[2] = reg(n);
+      m.aux = w32;
+      put(m);
+      return true;
+    }
+    return false;
+  }
+  // --- single bits by the 386's bt, bts, btr and btc on registers, whose bit
+  // number is taken modulo the operand width as the IR's shifts take it; a
+  // constant bit only where its mask takes no imm32 (GCC's *btsq_imm: never
+  // faster than and, or, xor with an immediate), (x >> k) & 1 tested by test
+  // x, 2^k; not on the i486 and Pentium Pro (GCC's X86_TUNE_USE_BT) ---
+  // BMI1's blsr, blsi, blsmsk for the lowest set bit
+  bool bitOk(Inst* i, const Bit& r) override {
+    if (r.kind >= Bit::LCLR)
+      return bmi() && (!r.ext || (r.ext == 32 && !m32));
+    if (r.kind == Bit::EXT && !r.n)
+      return r.cond;
+    if (r.n)
+      return !T->slowBitOps && (r.kind != Bit::EXT || r.cond);
+    return !m32 && r.k >= 31 && (r.kind == Bit::TEST || !low32(i));
+  }
+  // the lowest set bit operation r into d, of 32 bits for r.ext
+  void lowBitOp(u32 d, const Bit& r) {
+    MInst m = mRR(r.kind == Bit::LCLR ? BLSR : r.kind == Bit::LISO ? BLSI
+                                                                   : BLSMSK,
+                  d, reg(r.x));
+    m.aux = r.ext == 32;
+    put(m);
+  }
+  // the flags of bit r of x: CF by bt, ZF by test for a bit an imm32 takes
+  // or by blsr, blsi, blsmsk; the condition of a set bit (a non-zero result)
+  u8 bitTest(const Bit& r) {
+    if (r.kind >= Bit::LCLR) {
+      lowBitOp(newV(), r);
+      cb->insts.back().flags |= MF_VOL;  // for its flags
+      return CNE;
+    }
+    u32 rx = reg(r.x);
+    MInst m = mP(r.n ? BT : r.k < 32 ? TESTI
+                                     : BTI);
+    m.nu = 1;
+    m.r[0] = rx;
+    if (r.n)
+      m.r[m.nu++] = reg(r.n);
+    else
+      m.imm = m.op == TESTI ? (i64)1 << r.k : r.k;
+    put(m);
+    return m.op == TESTI ? CNE : CB;
+  }
+  // i = x with the bit set, cleared or inverted (extended from r.ext bits),
+  // or the bit itself
+  void bitOp(Inst* i, const Bit& r) {
+    if (r.kind >= Bit::LCLR) {
+      lowBitOp(v(i), r);
+      if (r.sgn && !(i->lowBits && i->lowBits <= 32))
+        put(mRR(MOVSXDR, v(i), v(i)));
+      return;
+    }
+    if (r.kind == Bit::EXT || r.kind == Bit::TEST) {
+      setFlag(i, bitTest(r));
+      return;
+    }
+    u32 rx = reg(r.x), rn = r.n ? reg(r.n) : 0;
+    put(mMV(v(i), rx));
+    put(r.n ? m2((u16)(BTS + r.kind), v(i), rn) : m2i((u16)(BTSI + r.kind), v(i), r.k));
+    if (!r.ext)
+      return;
+    u16 op = r.sgn ? (r.ext == 8 ? MOVSX8R : r.ext == 16 ? MOVSX16R
+                                                         : MOVSXDR)
+                   : (r.ext == 8 ? MOVZX8R : r.ext == 16 ? MOVZX16R
+                                                         : MOV32R);
+    put(mRR(op, v(i), v(i)));
   }
   bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
   // the flags of float compare c (ucomis) and the condition of its result
@@ -2001,18 +2147,24 @@ struct Sel : ISel {
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
     case ::Op::And:
-      if (!aluMem(ANDM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!andn(i) && !bzhi(i) && !aluMem(ANDM, i, a, b, true))
         alu(AND, ANDI, i, a, b, true);
       break;
     case ::Op::Or:
-      if (pairOf(i, pr)) {
+      if (const Bit* r = bitAt(i)) {
+        bitOp(i, *r);
+      } else if (pairOf(i, pr)) {
         if (!folded[i->id])
           setFlag(i, pairCmp(i));
       } else if (!aluMem(ORM, i, a, b, true))
         alu(OR, ORI, i, a, b, true);
       break;
     case ::Op::Xor:
-      if (!aluMem(XORM, i, a, b, true))
+      if (const Bit* r = bitAt(i))
+        bitOp(i, *r);
+      else if (!aluMem(XORM, i, a, b, true))
         alu(XOR, XORI, i, a, b, true);
       break;
     case ::Op::Shl:
@@ -2023,8 +2175,14 @@ struct Sel : ISel {
       if (isC(b)) {
         put(mMV(v(i), ra));
         put(m2i((u16)(SHLI + k), v(i), b->imm & (M.wordBits - 1)));
+      } else if (bmi2()) {
+        // BMI2: three operands, the count in any register
+        MInst m = mRR((u16)(SHLX + k), v(i), ra);
+        m.nu = 2;
+        m.r[2] = reg(count(b));
+        put(m);
       } else {
-        u32 rb = reg(b);
+        u32 rb = reg(count(b));
         put(mMV(v(i), ra));
         put(mMV(RCX, rb));
         MInst m;
@@ -2042,6 +2200,14 @@ struct Sel : ISel {
       // the 32-bit forms clear the upper half, as RotL/RotR define
       int k = (int)i->op - (int)::Op::RotL;
       u32 ra = reg(a);
+      // BMI2: rorx, no copy, no flags
+      if (isC(b) && bmi2() && (i->imm == 32 || i->imm == 64)) {
+        u32 s = (u32)b->imm & (u32)(i->imm - 1);
+        MInst m = mRRi(RORX, v(i), ra, k ? s : (u32)(i->imm - s) & (u32)(i->imm - 1));
+        m.aux = i->imm == 32;
+        put(m);
+        break;
+      }
       put(mMV(v(i), ra));
       MInst m;
       if (isC(b)) {
@@ -2056,6 +2222,23 @@ struct Sel : ISel {
       }
       m.aux = i->imm == 32;
       put(m);
+      break;
+    }
+    // LZCNT (ABM); 8 and 16 bits zero-extended, less the bits above them
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      MInst m = mRR(LZCNT, v(i), x);
+      m.aux = n <= 32;
+      if (n < 32) {
+        m.r[1] = newV();
+        put(mRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x));
+      }
+      put(m);
+      if (n < 32) {
+        MInst s = m2i(SUBI, v(i), 32 - n);
+        s.aux = 1;
+        put(s);
+      }
       break;
     }
     case ::Op::Bswap: {

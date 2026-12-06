@@ -1,0 +1,105 @@
+// exit: 42
+// x86-64 with BMI1, BMI2 and LZCNT: blsr, blsi, blsmsk (32-bit forms for u32,
+// a sign extension after them for i32, blsr's flags for a test), andn without
+// copy or not, bzhi for a bit count below 64, shlx, shrx, sarx with the count
+// in any register, rorx for constant rotates, lzcnt for clz
+// ir-target: x86-64
+// ir-flags: --cpu +bmi+bmi2+lzcnt
+// asm-count: 3 blsr	r
+// asm: blsi	rax <- rdi
+// asm: blsmsk	rax <- rdi
+// asm: movsxd	rax <- rax
+// asm-count: 2 andn	rax <- rsi, rdi
+// asm: bzhi	rax <- rdi, rsi
+// asm: shlx	rax <- rdi, rsi
+// asm: shrx	rax <- rdi, rsi
+// asm: sarx	rax <- rdi, rsi
+// asm: rorx	rax <- rdi, 51
+// asm: rorx	rax <- rdi, 7
+// asm-count: 3 lzcnt	r
+// asm-not: not	r
+// asm-not: shl	r
+pub fn u64 lclr(u64 x) {
+    x & (x - 1)
+}
+
+pub fn u64 liso(u64 x) {
+    x & (0 - x)
+}
+
+pub fn u32 lmsk32(u32 x) {
+    x ^ (x - 1)
+}
+
+pub fn i32 lclri(i32 x) {
+    x & (x - 1)
+}
+
+pub fn bool pow2(u64 x) {
+    x & (x - 1) == 0
+}
+
+pub fn u64 andn(u64 x, u64 y) {
+    x & ~y
+}
+
+pub fn u32 andn32(u32 x, u32 y) {
+    x & ~y
+}
+
+pub fn u64 low(u64 x, u64 n) {
+    x & ((1 << (n & 63)) - 1)
+}
+
+pub fn u64 shl(u64 x, u64 n) {
+    x << n
+}
+
+pub fn u64 shr(u64 x, u64 n) {
+    x >> n
+}
+
+pub fn i64 sar(i64 x, u64 n) {
+    x >> n
+}
+
+pub fn u64 rot(u64 x) {
+    x <<< 13
+}
+
+pub fn u32 rot32(u32 x) {
+    x >>> 7
+}
+
+pub fn u64 clz64(u64 x) {
+    clz(x)
+}
+
+pub fn u32 clz32(u32 x) {
+    clz(x)
+}
+
+pub fn u16 clz16(u16 x) {
+    clz(x)
+}
+
+fn u64 id(u64 x) return x;
+
+fn isize main() {
+    u64 x = id(0x8000_0000_0000_0a50), n = id(68);
+    i64 r = 0;
+    if (lclr(x) == 0x8000_0000_0000_0a40 && liso(x) == 0x10 && lmsk32(0) == 0xffff_ffff)
+        r += 1;
+    if (lclri(0x8000_0000 as i32) == 0 && lclri(-4) == -8 && pow2(0x400) && !pow2(x))
+        r += 2;
+    if (andn(x, 0xff) == 0x8000_0000_0000_0a00 && andn32(0xf0f0, 0xff) == 0xf000)
+        r += 4;
+    if (low(x, n) == 0 && low(x, 12) == 0xa50 && shl(3, n) == 48 &&
+            shr(x, n) == 0x0800_0000_0000_00a5)
+        r += 8;
+    if (sar(x as i64, n - 5) == -1 && rot(x) == 0x0000_0000_014a_1000 && rot32(0x80) == 1)
+        r += 16;
+    if (clz64(x >> 4) == 4 && clz32(0) == 32 && clz16(0x00f0) == 8)
+        r += 11;
+    r as isize
+}

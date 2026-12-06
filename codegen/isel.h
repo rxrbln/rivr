@@ -27,7 +27,8 @@ struct ISel {
   // mask its compare with 0 tests, 7 a part of a condition its user
   // computes (prepare), 8 a not its logical user takes or a logical
   // operation its not inverts, 9 a mask, shift or extension its bit field
-  // insertion takes
+  // insertion takes, 10 a shift, not, mask or extension its single bit
+  // operation takes
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
@@ -36,7 +37,8 @@ struct ISel {
               F_AND = 6,
               F_PART = 7,
               F_NOT = 8,
-              F_INS = 9 };
+              F_INS = 9,
+              F_BIT = 10 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;
@@ -393,7 +395,7 @@ struct ISel {
       return;
     for (Inst* i : b->insts) {
       Insert r;
-      if (i->dead || folded[i->id] || !bitInsert(i, r))
+      if (i->dead || folded[i->id] || bitIdx[i->id] || !bitInsert(i, r))
         continue;
       ins.push(r);
       insAt[i->id] = ins.n;
@@ -402,6 +404,181 @@ struct ISel {
     }
   }
   const Insert* insertAt(Inst* i) { return insAt[i->id] ? &ins[insAt[i->id] - 1] : nullptr; }
+
+  // --- single bits (-O1): x with bit n set, cleared or inverted (x | (1 << n),
+  // x & ~(1 << n), x ^ (1 << n)), bit n of x ((x >> n) & 1, logical or
+  // arithmetic shift), and x & (1 << n) that only a compare with 0 reads
+  // (TEST: bit n in its place is the same to it); n modulo the word as the
+  // IR's shifts take it, or a constant bit k. With 1 << n extended from ext
+  // bits (32-bit values on 64-bit words), and x extended so too, the result
+  // is that extension of the word operation's (ext 0 where it is not needed);
+  // cond: i's only user compares it with 0. bitOk takes the forms the target
+  // encodes; the shifts, nots and extensions only they read are not computed
+  // (F_BIT). LCLR, LISO, LMSK: x & (x - 1), x & -x, x ^ (x - 1) (the lowest
+  // set bit cleared, isolated, the mask up to it), of ext bits with x and
+  // x - 1 or -x extended alike (sext or zext of the narrow operation) ---
+  struct Bit {
+    enum Kind : u8 { SET,
+                     CLR,
+                     INV,
+                     EXT,
+                     TEST,
+                     LCLR,
+                     LISO,
+                     LMSK };
+    Inst *x = nullptr, *n = nullptr;
+    u32 k = 0;
+    u8 kind = SET, ext = 0;
+    bool sgn = false, cond = false;
+  };
+  virtual bool bitOk(Inst* i, const Bit&) { return false; }
+  // n without the extensions and masks that keep the bits of a word's bit number
+  Inst* bitNum(Inst* n) {
+    u32 W = M.wordBits, lg = __builtin_ctz(W);
+    for (;;)
+      if ((n->op == Op::ZExt || n->op == Op::SExt) && (u32)n->imm >= lg)
+        n = n->args[0];
+      else if (n->op == Op::And && isC(n->args[1]) && ((u64)n->args[1]->imm & (W - 1)) == W - 1)
+        n = n->args[0];
+      else
+        return n;
+  }
+  // b = 1 << n (~(1 << n) with inv), perhaps extended from w bits: n, else null
+  static Inst* oneShl(Inst* b, bool inv, u32& w, bool& sgn) {
+    w = 0;
+    if (b->op == Op::ZExt || b->op == Op::SExt) {
+      w = (u32)b->imm;
+      sgn = b->op == Op::SExt;
+      b = b->args[0];
+    }
+    if (inv && b->op != Op::Not)
+      return nullptr;
+    if (inv)
+      b = b->args[0];
+    return b->op == Op::Shl && isC(b->args[0]) && b->args[0]->imm == 1 ? b->args[1] : nullptr;
+  }
+  // the lowest set bit operations
+  bool lowBit(Inst* i, Inst* x, Inst* b, bool c32, Bit& r) {
+    u64 all = lowOnes(M.wordBits);
+    if ((x->op == Op::ZExt || x->op == Op::SExt) && b->op == x->op && b->imm == x->imm) {
+      r.ext = (u8)x->imm;
+      r.sgn = x->op == Op::SExt;
+      x = x->args[0];
+      b = b->args[0];
+    }
+    bool dec = b->op == Op::Add && b->args[0] == x && isC(b->args[1]) && ((u64)b->args[1]->imm & all) == all;
+    bool neg = (b->op == Op::Sub && isK0(b->args[0]) && b->args[1] == x) || (b->op == Op::Neg && b->args[0] == x);
+    if (i->op == Op::And && (dec || neg))
+      r.kind = dec ? Bit::LCLR : Bit::LISO;
+    else if (i->op == Op::Xor && dec)
+      r.kind = Bit::LMSK;
+    else
+      return false;
+    r.x = x;
+    // a 32-bit compare with 0 tests the low half
+    if (r.cond && c32 && !r.ext) {
+      r.ext = 32;
+      r.sgn = false;
+    }
+    return true;
+  }
+  bool singleBit(Inst* i, Bit& r) {
+    if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::And))
+      return false;
+    u32 W = M.wordBits;
+    u64 all = lowOnes(W);
+    Inst* c = realUsers(i) == 1 ? realUser(i) : nullptr;
+    bool cond = i->op == Op::And && c && (c->op == Op::Eq || c->op == Op::Ne) && (isK0(c->args[0]) || isK0(c->args[1]));
+    bool c32 = cond && c->imm == 32;
+    for (u32 j = 0; j < 2; j++) {
+      Inst *x = i->args[j], *b = i->args[1 - j];
+      r = Bit();
+      r.x = x;
+      r.cond = cond;
+      if (lowBit(i, x, b, c32, r))
+        return true;
+      r = Bit();
+      r.x = x;
+      r.cond = cond;
+      // (x >> n) & 1; a constant n below an extension's width reads x's bit
+      if (i->op == Op::And && isC(b) && ((u64)b->imm & all) == 1 && (x->op == Op::ShrL || x->op == Op::ShrA)) {
+        r.kind = Bit::EXT;
+        r.x = x->args[0];
+        if (!isC(x->args[1])) {
+          r.n = bitNum(x->args[1]);
+          return true;
+        }
+        r.k = (u32)x->args[1]->imm & (W - 1);
+        while ((r.x->op == Op::ZExt || r.x->op == Op::SExt) && r.k < r.x->imm)
+          r.x = r.x->args[0];
+        return true;
+      }
+      if (isC(b) && !isFloatTy(b->ty)) {
+        u64 v = (u64)b->imm & all, nv = ~v & all;
+        if (i->op != Op::And && isPow2(v))
+          r.kind = i->op == Op::Or ? Bit::SET : Bit::INV;
+        else if (i->op == Op::And && isPow2(nv))
+          r.kind = Bit::CLR;
+        else if (i->op == Op::And && cond && isPow2(v) && (!c32 || v >> 32 == 0))
+          r.kind = Bit::TEST;
+        else
+          continue;
+        r.k = log2u(r.kind == Bit::CLR ? nv : v);
+        return true;
+      }
+      u32 w;
+      bool sgn = false;
+      Inst* n = oneShl(b, i->op == Op::And, w, sgn);
+      if (n)
+        r.kind = i->op == Op::Or ? Bit::SET : i->op == Op::Xor ? Bit::INV
+                                                               : Bit::CLR;
+      else if (cond && !c32 && (n = oneShl(b, false, w, sgn)))
+        r.kind = Bit::TEST;
+      else
+        continue;
+      r.n = bitNum(n);
+      // op(ext(x), ext(1 << n)) is ext(op(x, 1 << n)); zero-extended x has
+      // nothing to clear or test above w bits
+      if (w) {
+        bool same = sgn ? x->op == Op::SExt && x->imm <= w : x->zeroAbove && x->zeroAbove <= w;
+        if (w >= W || !same || (sgn && r.kind == Bit::TEST))
+          continue;
+        r.ext = (u8)(sgn || (r.kind != Bit::CLR && r.kind != Bit::TEST) ? w : 0);
+        r.sgn = sgn;
+        if (i->lowBits && i->lowBits <= w)
+          r.ext = 0;
+      }
+      return true;
+    }
+    return false;
+  }
+  // the single bit operations of block b, decided before its selection
+  Vec<Bit> bits;
+  Vec<u32> bitIdx;  // by instruction: 1 + its operation in bits
+  void absorbBit(Inst* p, Inst* i, const Bit& r) {
+    if (p == r.x || p == r.n || isC(p) || p->bb != i->bb || realUsers(p) != 1 || folded[p->id])
+      return;
+    folded[p->id] = F_BIT;
+    for (Inst* a : p->args)
+      absorbBit(a, i, r);
+  }
+  void singleBits(Block* b) {
+    if (!M.level)
+      return;
+    for (Inst* i : b->insts) {
+      Bit r;
+      if (i->dead || (folded[i->id] && folded[i->id] != F_AND) || !singleBit(i, r) || !inReg(r.x) || (r.n && !inReg(r.n)))
+        continue;
+      // an and its compare tests (F_AND) is a test of the bit there
+      if ((folded[i->id] == F_AND && r.kind != Bit::EXT && r.kind != Bit::TEST && (r.kind < Bit::LCLR || !r.cond)) || !bitOk(i, r))
+        continue;
+      bits.push(r);
+      bitIdx[i->id] = bits.n;
+      for (Inst* a : i->args)
+        absorbBit(a, i, r);
+    }
+  }
+  const Bit* bitAt(Inst* i) { return bitIdx[i->id] ? &bits[bitIdx[i->id] - 1] : nullptr; }
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
   static bool uses(Inst* x, Inst* v) {
     for (Inst* a : x->args)
@@ -866,7 +1043,7 @@ struct ISel {
       if (s->op != Op::Store || s->vol)
         continue;
       Inst* u = s->args[1];
-      if (u->bb != b || folded[u->id] || realUsers(u) != 1 || takenApart(u) || condUser(u))
+      if (u->bb != b || folded[u->id] || bitIdx[u->id] || realUsers(u) != 1 || takenApart(u) || condUser(u))
         continue;
       for (Inst* l : u->args)
         if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
@@ -880,7 +1057,7 @@ struct ISel {
       if (!single(l, b) || folded[l->id])
         continue;
       Inst* u = realUser(l);
-      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || takenApart(u) || condUser(u))
+      if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || bitIdx[u->id] || takenApart(u) || condUser(u))
         continue;
       bool other = false;
       for (Inst* a : u->args)
@@ -1167,6 +1344,7 @@ struct ISel {
     at.resize(f.nextId);
     updStep.resize(f.nextId);
     insAt.resize(f.nextId);
+    bitIdx.resize(f.nextId);
     if (foldsData) {
       gMark.resize(M.globals.n);
       gMark.fill(0);
@@ -1202,6 +1380,7 @@ struct ISel {
       }
       fmaOperands(b);
       notOperands(b);
+      singleBits(b);
       memOperands(b);
       updates(b);
       insertions(b);

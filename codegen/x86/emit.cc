@@ -202,6 +202,23 @@ static const char* names[] = {
     "testi",
     "sbb",
     "adc",
+    "bt",
+    "bti",
+    "bts",
+    "btr",
+    "btc",
+    "btsi",
+    "btri",
+    "btci",
+    "andn",
+    "blsr",
+    "blsmsk",
+    "blsi",
+    "shlx",
+    "shrx",
+    "sarx",
+    "rorx",
+    "lzcnt",
     "prefetch",
     "mov",
     "la",
@@ -454,9 +471,27 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case TESTI:
   case BSF:
   case BZHI:
+  case BT:
+  case BTI:
+  case BTS:
+  case BTR:
+  case BTC:
+  case BTSI:
+  case BTRI:
+  case BTCI:
+  case ANDN:
+  case BLSR:
+  case BLSMSK:
+  case BLSI:
+  case LZCNT:
     s.cls = OC_ALU;
     s.defs.push(FLAGS);
     break;
+  // BMI2 shifts and rotates leave the flags
+  case SHLX:
+  case SHRX:
+  case SARX:
+  case RORX: s.cls = OC_SHIFT; break;
   case SHL:
   case SHR:
   case SAR:
@@ -769,6 +804,18 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
 // AVX2 (256 bits, broadcasts), MMX (64 bits in mm registers) and 3DNow!
 // (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
+  // BMI1 (andn, blsr, blsi, blsmsk), BMI2 (bzhi, shlx, shrx, sarx, rorx)
+  // and LZCNT (ABM) beside the vector units; i386's "all" (the Core Duo's
+  // units) has none
+  u32 sc = name == "bmi" ? EXT_BMI : name == "bmi2"      ? EXT_BMI2
+                                 : name == "lzcnt"       ? EXT_LZCNT
+                                 : name == "all" && !m32 ? EXT_SCALAR
+                                                         : 0;
+  ext |= sc;
+  if (ext & EXT_LZCNT)
+    features |= FT_CLZ;
+  if (sc && name != "all")
+    return true;
   prefetch |= name == "all" || name == "prefetch";
   bool ok = name == "prefetch" || (m32 ? enableExt32(name) : enableExt64(name));
   // the -O3 prefetching: SSE's prefetcht0 (x86-64's baseline), 3DNow!'s
@@ -794,7 +841,7 @@ bool X86::enableExt64(std::string_view name) {
   }
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
-    ext = (ext & (EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
+    ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
     if (ext & EXT_SSE41)
       features |= FT_FROUND;  // roundsd, roundss
     return true;
@@ -804,7 +851,7 @@ bool X86::enableExt64(std::string_view name) {
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
     features |= FT_FMA | FT_FROUND;
-    ext = EXT_AVX512;
+    ext = (ext & EXT_SCALAR) | EXT_AVX512;
     vec.bytes = 64;
     vec.partial = true;
     vec.regs = 24;
@@ -818,7 +865,7 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "avx2") {
     // FMA3 came with AVX2 (Haswell, Excavator)
     features |= FT_FMA | FT_FROUND;
-    ext = EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
+    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE41 | EXT_SSSE3;
     vec.bytes = 32;
     vec.caps[3] |= VC_LT;
     vec.caps[4] |= VC_FMA;
@@ -826,7 +873,7 @@ bool X86::enableExt64(std::string_view name) {
     return true;
   }
   if (name == "mmx" || name == "3dnow") {
-    ext = name == "mmx" ? EXT_MMX : EXT_3DNOW;
+    ext = (ext & EXT_SCALAR) | (name == "mmx" ? EXT_MMX : EXT_3DNOW);
     features &= ~FT_FROUND;
     vec.bytes = 8;
     vec.regs = 8;
@@ -1213,6 +1260,15 @@ struct X64Emitter : Emitter {
     else
       rr(pp, w, {0x0F, opc}, reg, rmr);
   }
+  // a VEX.LZ instruction on general registers: pp 0, 66, F3, F2 as 0-3, map 2
+  // (0F38) or 3 (0F3A), W1 for 64 bits (none in 32-bit mode), vvvv 0 for none
+  void vexg(u32 pp, u32 map, bool w, u8 opc, u32 reg, u32 vvvv, u32 rm) {
+    b8(0xC4);
+    b8((~reg >> 3 & 1) << 7 | 1u << 6 | (~rm >> 3 & 1) << 5 | map);
+    b8((w && !m32 ? 1u : 0u) << 7 | (~vvvv & 15) << 3 | pp);
+    b8(opc);
+    modrr(reg, rm);
+  }
   void aluImm(u32 ext, u32 r, i64 imm, bool w = true) {
     rex(w, 0, r);
     if (fits8(imm)) {
@@ -1412,7 +1468,7 @@ struct X64Emitter : Emitter {
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= RORI) || (m.op >= FADD && m.op <= FXOR) ||
-         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM)) &&
+         (m.op >= PADDB && m.op <= PSRLQ && !(m.aux & (X_VEX | X_EVEX))) || m.op == CMOVCC || (m.op >= ADDM && m.op <= FMAXM) || (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
     // memory operands: the base after the registers, none for RIP relative
@@ -1501,6 +1557,21 @@ struct X64Emitter : Emitter {
     case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
     case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
     case ADC: rr(0, !m.aux, {0x13}, r0, r2); break;
+    // 0F A3 /r, 0F BA /4 ib; bts, btr, btc AB, B3, BB and /5, /6, /7
+    case BT: rr(0, !m.aux, {0x0F, 0xA3}, r1, r0); break;
+    case BTI:
+      rr(0, !m.aux, {0x0F, 0xBA}, 4, r0);
+      b8((u32)m.imm);
+      break;
+    case BTS:
+    case BTR:
+    case BTC: rr(0, !m.aux, {0x0F, (u8)(0xAB + 8 * (m.op - BTS))}, r2, r0); break;
+    case BTSI:
+    case BTRI:
+    case BTCI:
+      rr(0, !m.aux, {0x0F, 0xBA}, 5 + m.op - BTSI, r0);
+      b8((u32)m.imm);
+      break;
     case IMUL3:
       rex(!m.aux, r0, r1);
       if (fits8(m.imm)) {
@@ -1895,14 +1966,28 @@ struct X64Emitter : Emitter {
       break;
     }
     case CMOVCC: rr(0, true, {0x0F, (u8)(0x40 + m.imm)}, r0, r2); break;
-    // VEX.LZ.0F38.W1 F5: d = s with bits n and up cleared
-    case BZHI:
-      b8(0xC4);
-      b8((~r0 >> 3 & 1) << 7 | 1u << 6 | (~r1 >> 3 & 1) << 5 | 2);
-      b8(1u << 7 | (~r2 & 15) << 3);
-      b8(0xF5);
-      modrr(r0, r1);
+    // BMI1, BMI2 (VEX.LZ.0F38 or 0F3A, W1 for 64 bits; Intel SDM vol. 2, AMD
+    // APM vol. 3): andn F2 /r (vvvv the inverted operand), blsr, blsmsk, blsi
+    // F3 /1, /2, /3 (vvvv the destination), bzhi F5, shlx 66, sarx
+    // F3, shrx F2 F7 (vvvv the index or count), rorx F2.0F3A F0 ib
+    case ANDN: vexg(0, 2, !m.aux, 0xF2, r0, r1, r2); break;
+    case BLSR:
+    case BLSMSK:
+    case BLSI: vexg(0, 2, !m.aux, 0xF3, 1 + m.op - BLSR, r0, r1); break;
+    case BZHI: vexg(0, 2, !m.aux, 0xF5, r0, r2, r1); break;
+    case SHLX:
+    case SHRX:
+    case SARX:
+      vexg(m.op == SHLX ? 1 : m.op == SHRX ? 3
+                                           : 2,
+           2, !m.aux, 0xF7, r0, r2, r1);
       break;
+    case RORX:
+      vexg(3, 3, !m.aux, 0xF0, r0, 0, r1);
+      b8((u32)m.imm);
+      break;
+    // F3 0F BD /r
+    case LZCNT: rr(0xF3, !m.aux, {0x0F, 0xBD}, r0, r1); break;
     // VEX.L0.F2.0F.W1 92: kmovq k1, r64
     case KMOVK1:
       b8(0xC4);
