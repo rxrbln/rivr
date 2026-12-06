@@ -656,7 +656,7 @@ struct Expander {
     case Op::Bitcast: {
       if (has(FT_FMOVE))
         return nullptr;
-      u32 n = (isFloatTy(i->ty) ? i->ty : a->ty) == IT_F32 ? 4 : 8;
+      u32 n = floatBits(isFloatTy(i->ty) ? i->ty : a->ty) / 8;
       Inst* s = raw(Op::Slot, nullptr, nullptr);
       s->imm = f->slots.n;
       f->slots.push(Slot{n, n});
@@ -777,6 +777,10 @@ bool swapStores(Inst* s) {
 }
 
 bool expandCalls(const IRModule& m, const Inst* i) {
+  // f16 without conversion instructions: the soft prelude's (comp/half.cc)
+  bool half = i->ty == IT_F16 || (i->args.n && i->args[0]->ty == IT_F16);
+  if (half && !(m.features & (FT_F16 | FT_F16CVT)) && i->op >= Op::FAdd && i->op <= Op::FMA)
+    return true;
   switch (i->op) {
   case Op::Mul: return i->ty == IT_W && !(m.features & FT_MUL);
   case Op::FSqrt: return !(m.features & FT_FSQRT);
@@ -791,6 +795,7 @@ bool expandCalls(const IRModule& m, const Inst* i) {
 }
 
 void expand(IRModule& m, IRFunc* f) {
+  expandHalf(m, f);
   lowerSwitches(m, f);
   Expander e(m, f);
   e.run();

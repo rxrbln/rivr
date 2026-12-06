@@ -524,3 +524,57 @@ std::string preludeFloat(bool sqrt, bool fma) {
   }
   return s;
 }
+
+// IEEE 754-2019 binary16 conversions (libgcc's names) of targets without
+// f16 conversion instructions, the f16 values their bits in words
+const char* preludeHalf = R"RIVR(
+fn f32 __extendhfsf2(u32 h) {
+    u32 s = (h & 0x8000) << 16, a = h & 0x7fff;
+    if (a >= 0x7c00)
+        return bitcast(s | 0x7f80_0000 | (a & 0x3ff) << 13);
+    if (a >= 0x400)
+        return bitcast(s | (a << 13) + 0x3800_0000);
+    // subnormal: exact, 2^-24 units
+    f32 v = a as f32 * 0.000000059604644775390625;
+    if (s != 0) -v else v
+}
+
+// rounded to nearest even once
+fn u32 __truncsfhf2(f32 x) {
+    u32 b = bitcast(x);
+    u32 s = b >> 16 & 0x8000, a = b & 0x7fff_ffff;
+    if (a > 0x7f80_0000)
+        return s | 0x7e00 | (a >> 13 & 0x3ff);
+    // from 65520 on infinite
+    if (a >= 0x477f_f000)
+        return s | 0x7c00;
+    // normal from 2^-14: rebiased, 13 bits rounded off (a carry moves into the exponent)
+    if (a >= 0x3880_0000) {
+        u32 r = a - 0x3800_0000;
+        return s | (r + 0xfff + (r >> 13 & 1)) >> 13;
+    }
+    // subnormal: m * 2^(e - 150) in 2^-24 units, 2^-25 and less round to zero
+    if (a <= 0x3300_0000)
+        return s;
+    u32 e = a >> 23, m = a & 0x7f_ffff | 0x80_0000;
+    u32 sh = 126 - e;
+    u32 q = m >> sh, rem = m & ((1 << sh) - 1), half = 1 << (sh - 1);
+    if (rem > half || (rem == half && (q & 1) != 0))
+        q += 1;
+    s | q
+}
+
+// f64 rounded to odd into f32, then to f16: correct as f32 has p + 2 bits
+// (Boldo and Melquiond 2008, "Emulation of FMA and correctly rounded sums")
+fn u32 __truncdfhf2(f64 x) {
+    f32 r = x as f32;
+    u32 b = bitcast(r);
+    if (x == x && r as f64 != x && (b & 1) == 0) {
+        if (abs(r as f64) > abs(x))
+            b -= 1;
+        else
+            b += 1;
+    }
+    __truncsfhf2(bitcast(b))
+}
+)RIVR";

@@ -86,6 +86,8 @@ enum Op : u16 {
   STRD,  // FP loads and stores
   LDRQ,
   STRQ,  // 128-bit vector loads and stores
+  LDRHF,
+  STRHF,  // FP half loads and stores
   // scalar FP, imm = type field (0 S, 1 D, 3 H); conversions add flags
   FADD,
   FSUB,

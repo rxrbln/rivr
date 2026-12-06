@@ -1,7 +1,7 @@
 // rivr - SSA IR utilities: use lists, cleanup, printing
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-#include "ir.h"
+#include "fold.h"
 
 static const char* opNames[] = {
     "const",
@@ -117,6 +117,8 @@ const char* featureName(u32 bit) {
   case FT_PREFETCH: return "prefetch";
   case FT_CLZ: return "clz";
   case FT_DIV32: return "div32";
+  case FT_F16: return "f16";
+  case FT_F16CVT: return "f16cvt";
   case FT_FDIV: return "fdiv";
   default: return "?";
   }
@@ -571,7 +573,9 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
             u32 u = (u32)i->imm;
             memcpy(&fl, &u, 4);
             fprintf(out, " %.9g", fl);
-          } else
+          } else if (i->ty == IT_F16)
+            fprintf(out, " %.5g", decodeFloat(IT_F16, i->imm));
+          else
             fprintf(out, " %lld", (long long)i->imm);
           break;
         case Op::IToF:

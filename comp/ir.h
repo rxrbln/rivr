@@ -394,10 +394,12 @@ enum Feature : u32 {
   FT_PREFETCH = 1u << 16,   // Prefetch of address streams in loops
   FT_CLZ = 1u << 17,        // leading zero counts (Clz)
   FT_DIV32 = 1u << 18,      // division of the low 32 bits of 64-bit words (imm 32), with FT_DIV
-  FT_ALL = (1u << 19) - 1,
+  FT_F16 = 1u << 19,        // IEEE binary16 arithmetic (RISC-V Zfh, ARMv8.2 FP16), with FT_F16CVT
+  FT_F16CVT = 1u << 20,     // binary16 in float registers: loads, stores, moves, conversions
+  FT_ALL = (1u << 21) - 1,
   // float division instructions, not optional: without them (IA-64) the
   // target's helpers divide
-  FT_FDIV = 1u << 19,
+  FT_FDIV = 1u << 21,
 };
 const char* featureName(u32 bit);
 
@@ -626,6 +628,8 @@ void legalize(IRModule& m, IRFunc* f);
 void vectorize(IRModule& m, IRFunc* f);
 // replaces operations the target lacks with generic sequences or helper calls
 void expand(IRModule& m, IRFunc* f);
+// binary16 operations the target lacks: in f32, rounded back (comp/half.cc)
+void expandHalf(IRModule& m, IRFunc* f);
 // whether the generic expansion may turn i into a call of a runtime helper
 bool expandCalls(const IRModule& m, const Inst* i);
 void tidyExpanded(IRModule& m, IRFunc* f, u32 level);

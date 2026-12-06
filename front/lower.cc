@@ -238,7 +238,7 @@ struct Lower {
   static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
   bool mainVoid = false;
   Inst* fconst(double v, u8 ty) { return fcnst((u64)encodeFloat(ty, v), ty); }
-  static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F32 || c->ty == IT_F64); }
+  static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F16 || c->ty == IT_F32 || c->ty == IT_F64); }
   Inst* fbin(Op op, Inst* a, Inst* b) {
     u8 ty = a->ty;
     i64 r;
@@ -250,7 +250,7 @@ struct Lower {
   }
   Inst* fneg(Inst* a) {
     if (foldable(a))
-      return fcnst((u64)a->imm ^ (a->ty == IT_F32 ? 0x80000000ull : 0x8000000000000000ull), a->ty);
+      return fcnst((u64)a->imm ^ 1ull << (floatBits(a->ty) - 1), a->ty);
     if (a->op == Op::FNeg)
       return a->args[0];
     Inst* i = emit(Op::FNeg, a);
@@ -428,8 +428,12 @@ struct Lower {
     return vn(i);
   }
   bool rvU32(Type* t) { return M.abiExt == ABI_EXT_SEXT32 && t->isInt() && !t->sign && t->bits == 32 && M.wordBits == 64; }
+  static bool half(Type* t) { return t->isFloat() && t->bits == 16; }
   // a narrow argument or result in the calling convention's form to rivr's
+  // (f16 passes as its bits in a word)
   Inst* fromAbi(Inst* v, Type* t) {
+    if (half(t))
+      return conv(Op::Bitcast, v, IT_F16, false);
     if (rvU32(t))
       return ext(Op::ZExt, v, 32);
     if (M.abiExt != ABI_EXT_NONE)
@@ -438,7 +442,11 @@ struct Lower {
       return ext(Op::ZExt, v, 8);
     return norm(v, t);
   }
-  Inst* toAbi(Inst* v, Type* t) { return rvU32(t) ? ext(Op::SExt, v, 32) : v; }
+  Inst* toAbi(Inst* v, Type* t) {
+    if (half(t))
+      return conv(Op::Bitcast, v, IT_W, false);
+    return rvU32(t) ? ext(Op::SExt, v, 32) : v;
+  }
 
   void edge(Block* from, Block* to) {
     from->succs.push(to);
@@ -684,7 +692,8 @@ struct Lower {
       for (u64 k = 0; k < t->len; k++)
         abiLeaves(t->elem, base + (u32)(k * t->elem->size()), a, depth + 1, in | 1);
       break;
-    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), AK_FLOAT, own, in}); break;
+    // f16 passes as its bits (no C ABI for _Float16 yet)
+    case Type::Float: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->bits == 16 ? (u8)AK_UINT : (u8)AK_FLOAT, own, in}); break;
     case Type::Int: out.push(AbiLeaf{base, (u8)(t->bits / 8), t->sign ? (u8)AK_INT : (u8)AK_UINT, own, in}); break;
     case Type::Bool: out.push(AbiLeaf{base, 1, AK_UINT, own, in}); break;
     case Type::Ptr:
@@ -695,7 +704,8 @@ struct Lower {
   // the conventions classify aggregates of up to 64 bytes by their fields
   void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) {
-      a.ty = t->kind == Type::Void ? (u8)IT_VOID : ity(t);
+      a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
+                                                                                 : ity(t);
       a.ptr = t->kind == Type::Ptr || t->kind == Type::Fn;
       a.size = t->kind == Type::Void ? 0 : (u32)t->size();
       return;
@@ -1204,6 +1214,11 @@ struct Lower {
         return fconst(fval(v), ity(to));
       return conv(Op::FConv, v, ity(to), true);
     }
+    // f16 through f32 is exact (integers from 65520 on are infinite), where
+    // the target has no f16 conversion or the integer is wider than a word
+    bool half = (to->isFloat() && to->bits == 16) || (from->isFloat() && from->bits == 16);
+    if (half && !isC(v) && (!(M.features & FT_F16) || ity(to->isFloat() ? from : to) != IT_W))
+      return fcast(fcast(v, from, types.tf32), types.tf32, to);
     if (to->isFloat()) {
       // unsigned conversion when the value fills its register
       bool uns = from->isInt() && !from->sign && from->bits >= M.wordBits;
@@ -1302,9 +1317,9 @@ struct Lower {
     memSync();
     mem.clear();
     if (ret->kind != Type::Struct) {
-      c->ty = ity(ret);
+      c->ty = half(ret) ? (u8)IT_W : ity(ret);
       // rivr callees return narrow results normalized, except RV64 u32
-      return rvU32(ret) ? fromAbi(c, ret) : c;
+      return rvU32(ret) || half(ret) ? fromAbi(c, ret) : c;
     }
     if (s.sret) {
       c->ty = s.retPtr ? (u8)IT_W : (u8)IT_VOID;
@@ -1912,7 +1927,7 @@ struct Lower {
         a->sign = v->ty->sign;
         a->size = (u8)(v->ty->bits / 8);
       }
-      if (a->ty != ity(v->ty))
+      if (a->ty != ity(v->ty) && !half(v->ty))
         a = bits(a, ity(v->ty), p.pieces[0].size);
       a = fromAbi(a, v->ty);
       if (v->mem) {

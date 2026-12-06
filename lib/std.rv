@@ -617,7 +617,7 @@ pub inline fn format<>(*Sink s, bool fixed, *u8 f, ...args) {
                 build_error(c, "printf: an integer takes %d, %i, %u, %x, %X, %o or %c");
                 s.bad(c);
             }
-        case f32, f64:
+        case f16, f32, f64:
             if float_conv(c) {
                 s.float_(a as f64, c, sp.flags, sp.width, sp.prec);
             } else {

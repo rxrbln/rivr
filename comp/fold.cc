@@ -17,7 +17,40 @@ i64 foldRot(Op op, i64 a, i64 n, u32 w) {
   return s ? (i64)(((x << s) | (x >> (w - s))) & m) : (i64)x;
 }
 
+// IEEE 754-2019 binary16: v rounded once to nearest even (11 bits,
+// subnormals from 2^-24, from 65520 on infinity), NaN payloads kept
+static u64 toHalf(double v) {
+  u64 b;
+  memcpy(&b, &v, 8);
+  u64 s = b >> 48 & 0x8000;
+  double a = fabs(v);
+  if (a != a)
+    return s | 0x7e00 | (b >> 42 & 0x3ff);
+  if (a >= 65520.0)
+    return s | 0x7c00;
+  if (a == 0)
+    return s;
+  int e;
+  frexp(a, &e);
+  int q = e - 11 < -24 ? -24 : e - 11;
+  // the significand in units of the last place q; a carry to 2^11 moves into the exponent
+  return s | (((u64)(q + 24) << 10) + (u64)nearbyint(ldexp(a, -q)));
+}
+static double fromHalf(u64 h) {
+  u64 e = h >> 10 & 31, m = h & 0x3ff;
+  if (e == 31) {
+    u64 b = (h & 0x8000) << 48 | 0x7ff0000000000000ull | m << 42;
+    double d;
+    memcpy(&d, &b, 8);
+    return d;
+  }
+  double v = e ? ldexp((double)(m | 0x400), (int)e - 25) : ldexp((double)m, -24);
+  return h & 0x8000 ? -v : v;
+}
+
 double decodeFloat(u8 ty, i64 bits) {
+  if (ty == IT_F16)
+    return fromHalf((u64)bits);
   if (ty == IT_F32) {
     float f;
     u32 u = (u32)bits;
@@ -30,6 +63,8 @@ double decodeFloat(u8 ty, i64 bits) {
 }
 
 i64 encodeFloat(u8 ty, double v) {
+  if (ty == IT_F16)
+    return (i64)toHalf(v);
   if (ty == IT_F32) {
     float f = (float)v;
     u32 u;
@@ -140,7 +175,9 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
   }
 }
 
-// at the precision of the operands, f32 arithmetic is done in float
+// at the precision of the operands, f32 arithmetic is done in float; f16
+// too, rounded once more: exact for + - * / as float has at least 2p + 2
+// bits (Figueroa 1995, Roux 2014: double rounding is innocuous)
 template <class F>
 static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
   switch (op) {
@@ -157,7 +194,7 @@ static bool foldF(Op op, F x, F y, u8 ty, i64& r) {
 }
 
 bool foldBinary(Op op, u8 ty, i64 a, i64 b, u32 wordBits, i64& r, u32 cmpBits) {
-  if (ty == IT_F32)
+  if (ty == IT_F32 || ty == IT_F16)
     return foldF<float>(op, (float)decodeFloat(ty, a), (float)decodeFloat(ty, b), ty, r);
   if (ty == IT_F64)
     return foldF<double>(op, decodeFloat(ty, a), decodeFloat(ty, b), ty, r);
@@ -198,24 +235,26 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
     return true;
   }
   case Op::FNeg:
-    if (ty != IT_F32 && ty != IT_F64)
+    if (!isFloatTy(ty) || ty == IT_F128)
       return false;
-    r = a ^ (ty == IT_F32 ? 0x80000000ll : INT64_MIN);
+    r = a ^ (i64)(1ull << (floatBits(ty) - 1));
     return true;
   // floats keep their bits in the constant, words their canonical form
   case Op::Bitcast:
     if (isFloatTy(ty))
-      r = ty == IT_F32 ? (i64)(u32)a : a;
+      r = ty == IT_F32 ? (i64)(u32)a : ty == IT_F16 ? (i64)(u16)a
+                                                    : a;
     else
-      r = srcTy == IT_F32 ? canonTy((i64)(u32)a, ty, wordBits) : a;
+      r = srcTy == IT_F32 ? canonTy((i64)(u32)a, ty, wordBits) : srcTy == IT_F16 ? (i64)(u16)a
+                                                                                 : a;
     return true;
   case Op::FConv:
-    if ((ty != IT_F32 && ty != IT_F64) || (srcTy != IT_F32 && srcTy != IT_F64))
+    if (!isFloatTy(ty) || ty == IT_F128 || !isFloatTy(srcTy) || srcTy == IT_F128)
       return false;
     r = encodeFloat(ty, decodeFloat(srcTy, a));
     return true;
   case Op::IToF: {
-    if (ty != IT_F32 && ty != IT_F64)
+    if (!isFloatTy(ty) || ty == IT_F128)
       return false;
     // the word holds an unsigned value of its own width
     u64 u = (u64)extConst(a, sb, false);
@@ -225,12 +264,13 @@ bool foldUnary(Op op, u8 ty, u8 srcTy, i64 a, i64 imm, bool sign, u32 wordBits, 
       memcpy(&b, &f, 4);
       r = b;
     } else {
+      // f16: exact through double below 2^53, larger ones are infinite
       r = encodeFloat(ty, sign ? (double)a : (double)u);
     }
     return true;
   }
   case Op::FToI: {
-    if (srcTy != IT_F32 && srcTy != IT_F64)
+    if (!isFloatTy(srcTy) || srcTy == IT_F128)
       return false;
     double v = decodeFloat(srcTy, a);
     u32 bits = intBits(ty, wordBits);

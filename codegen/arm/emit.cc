@@ -63,6 +63,8 @@ static const char* names[OP_COUNT] = {
     "strd",
     "ldrq",
     "strq",
+    "ldrhf",
+    "strhf",
     "fadd",
     "fsub",
     "fmul",
@@ -219,11 +221,13 @@ static const struct {
     {0xFD000000, 8},
     {0x3DC00000, 16},
     {0x3D800000, 16},
+    {0x7D400000, 2},
+    {0x7D000000, 2},
 };
 
 // 5-bit register field: XZR and SP are 31, v0..v31 live at 64..95
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
-static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ; }
+static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STRHF; }
 
 ARM::ARM() {
   name = "arm64";
@@ -234,7 +238,7 @@ ARM::ARM() {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -368,6 +372,11 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // SVE: scalable, partial vectors under the governing predicate p0, lane
 // compares and first-faulting loads; SVE2 adds rotates (sri, xar)
 bool ARM::enableExt(std::string_view name) {
+  // ARMv8.2-A half-precision arithmetic (Arm ARM, FEAT_FP16)
+  if (name == "all" || name == "fp16")
+    features |= FT_F16;
+  if (name == "fp16")
+    return true;
   bool sve2 = name == "all" || name == "sve2";
   if (!sve2 && name != "sve")
     return false;
@@ -641,6 +650,8 @@ struct A64Emitter : Emitter {
     case STRD:
     case LDRQ:
     case STRQ:
+    case LDRHF:
+    case STRHF:
       ldst(m);
       break;
     // NEON, Q = 1
@@ -862,9 +873,10 @@ struct A64Emitter : Emitter {
       b32(base[m.op - SCVTF] | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    // single precision moves use W/S, everything else X/D
-    case FMOV_FX: b32(((m.imm & 3) == 0 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case FMOV_XF: b32(((m.imm & 3) == 0 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    // single and half precision moves use W/S (writes of S and H clear the
+    // register above them), double X/D
+    case FMOV_FX: b32(((m.imm & 3) != 1 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case FMOV_XF: b32(((m.imm & 3) != 1 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case P_FMV: b32(0x1E604000 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FMOVI: b32(0x1E201000 | (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 0xff) << 13 | E(m.r[0])); break;
     case BCC:

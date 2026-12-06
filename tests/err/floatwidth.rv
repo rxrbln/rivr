@@ -1,6 +1,4 @@
-// error: type 'f16' is not supported yet
 // error: type 'f128' is not supported yet
 fn main() {
-    f16 a;
     f128 b;
 }
