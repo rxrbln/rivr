@@ -6,6 +6,10 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+// the byte values, and the size of reads
+const u32 BYTES = 256;
+const i64 BLOCK = 1 << 16;
+
 // an error as GNU tr's, exit status 1
 fn fail<>(*u8 fmt, ...args) {
     fprintf(2, "tr: ");
@@ -59,7 +63,7 @@ fn u8, isize escaped(Str s, isize i) {
         u32 v = 0;
         isize j = i + 1;
         while j < s.n && j < i + 4 && s.p[j] >= '0' && s.p[j] <= '7' &&
-                v * 8 + (s.p[j] - '0') as u32 < 256 {
+                v * 8 + (s.p[j] - '0') as u32 < BYTES {
             v = v * 8 + (s.p[j] - '0') as u32;
             j += 1;
         }
@@ -92,7 +96,7 @@ fn expand(Str s, *Vec<u8> out) {
             isize e = rest.find_byte(':', 0);
             if e >= 0 && e + 1 < rest.n && rest.p[e + 1] == ']' {
                 Str name = rest.slice(0, e);
-                for (u32 c = 0; c < 256; c += 1)
+                for (u32 c = 0; c < BYTES; c += 1)
                     if (in_class(name, c as u8))
                         out.push(c as u8);
                 i += e + 4;
@@ -159,18 +163,18 @@ fn isize main(isize argc, **u8 argv) {
     }
     // the complement: every byte not in STRING1, in increasing order
     if complement {
-        [256]bool in;
+        [BYTES]bool in;
         for (isize i = 0; i < s1.len(); i += 1)
             in[s1.data()[i] as isize] = true;
         s1.truncate(0);
-        for (u32 c = 0; c < 256; c += 1)
+        for (u32 c = 0; c < BYTES; c += 1)
             if (!in[c as isize])
                 s1.push(c as u8);
     }
 
-    [256]u8 map;
-    [256]bool del, sq;
-    for (u32 c = 0; c < 256; c += 1)
+    [BYTES]u8 map;
+    [BYTES]bool del, sq;
+    for (u32 c = 0; c < BYTES; c += 1)
         map[c as isize] = c as u8;
     if delete {
         for (isize i = 0; i < s1.len(); i += 1)
@@ -190,10 +194,10 @@ fn isize main(isize argc, **u8 argv) {
     }
 
     Writer w(1);
-    *u8 buf = alloc(1 << 16), out = alloc(1 << 16);
+    *u8 buf = alloc(BLOCK), out = alloc(BLOCK);
     i32 last = -1;
     while true {
-        i64 k = read(0, buf, 1 << 16);
+        i64 k = read(0, buf, BLOCK);
         if k < 0 {
             fprintf(2, "tr: read error: %s\n", strerror(k));
             return 1;

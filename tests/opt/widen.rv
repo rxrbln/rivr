@@ -68,25 +68,27 @@ fn isize unity() {
     1
 }
 
+const isize N = 100, NB = 200;
+
 fn isize main() {
-    [100]u8 a8;
-    [100]u8 b8;
-    [100]u8 m8;
-    [100]i8 s8;
-    [100]u16 a16;
-    [100]u16 b16;
-    [100]i32 a32;
-    [100]u32 u32s;
-    [100]u64 a64;
-    [100]u16 c16;
-    [100]u8 c8;
-    [100]i32 c32;
-    [100]u32 w32;
-    [100]i16 e16;
-    [100]i64 c64;
+    [N]u8 a8;
+    [N]u8 b8;
+    [N]u8 m8;
+    [N]i8 s8;
+    [N]u16 a16;
+    [N]u16 b16;
+    [N]i32 a32;
+    [N]u32 u32s;
+    [N]u64 a64;
+    [N]u16 c16;
+    [N]u8 c8;
+    [N]i32 c32;
+    [N]u32 w32;
+    [N]i16 e16;
+    [N]i64 c64;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 100; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         b8[i] = (i * 101 + 200) as u8;
         m8[i] = (i * 13) as u8;
@@ -108,7 +110,7 @@ fn isize main() {
     fn (*u8, *u8, *u8, isize) kst = stencil;
     isize bad = 0;
     // every length up to 99: the vector loops, their remainders, none
-    for (isize n = 0; n < 100; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         kl(&c16[0], &a8[0], n);
         ks(&c32[0], &s8[0], n);
         kb(&c8[0], &a8[0], &b8[0], &m8[0], n);
@@ -150,9 +152,9 @@ fn isize main() {
         }
     }
     // in place: the u16 output overlaps its u8 input, scalar order
-    [200]u8 buf;
-    [200]u8 ref;
-    for (isize i = 0; i < 200; i += 1) {
+    [NB]u8 buf;
+    [NB]u8 ref;
+    for (isize i = 0; i < NB; i += 1) {
         buf[i] = (i * 7 + 1) as u8;
         ref[i] = buf[i];
     }
@@ -162,7 +164,7 @@ fn isize main() {
         isize i = (j * one) / one;
         ro[i] = ref[50 + i] as u16;
     }
-    for (isize i = 0; i < 200; i += 1)
+    for (isize i = 0; i < NB; i += 1)
         if (buf[i] != ref[i])
             bad += 1;
     bad

@@ -10,9 +10,11 @@
 // ir-count: 2 loadu64
 // ir-count: 2 loadu32
 // modes: soft ext
+const isize NB = 24;
+
 struct M {
     u64 w;
-    [24]u8 b;
+    [NB]u8 b;
 }
 
 M m;
@@ -34,7 +36,7 @@ fn store(u32 v) {
 }
 
 fn isize main() {
-    for (isize k = 0; k < 24; k += 1)
+    for (isize k = 0; k < NB; k += 1)
         m.b[k] = 0x81;
     i64 r = 0;
     if (signed16() == -32383)

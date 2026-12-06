@@ -35,8 +35,10 @@ fn isize unity() {
     1
 }
 
+const isize N = 9000;
+
 fn isize main() {
-    [9000]u8 a;
+    [N]u8 a;
     fn isize() unit = unity;
     isize one = unit();
     fn isize(*u8, isize) kc = count;
@@ -44,10 +46,10 @@ fn isize main() {
     fn u32(*u8, isize) kl = low;
     isize bad = 0;
     for (isize fill = 0; fill < 2; fill += 1) {
-        for (isize i = 0; i < 9000; i += 1)
+        for (isize i = 0; i < N; i += 1)
             a[i] = if (fill == 0) 0x7f else (i * 37 + 11) as u8;
         isize n = 0;
-        while n < 9000 {
+        while n < N {
             isize c = 0, l = 0;
             i64 t = -5;
             for (isize j = 0; j < n; j += 1) {

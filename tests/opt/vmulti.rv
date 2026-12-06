@@ -149,13 +149,15 @@ fn rows_ref(*u16 m, isize w, isize h, isize one) {
     }
 }
 
+const isize N = 160, NR = 400;
+
 fn isize main() {
-    [160]u8 x8;
-    [160]u8 y8;
-    [160]u32 x32;
-    [160]u32 y32;
-    [400]u16 x16;
-    [400]u16 y16;
+    [N]u8 x8;
+    [N]u8 y8;
+    [N]u32 x32;
+    [N]u32 y32;
+    [NR]u16 x16;
+    [NR]u16 y16;
     fn isize() unit = unity;
     isize one = unit();
     fn (*u8, *u8, isize) k2 = two;
@@ -169,12 +171,12 @@ fn isize main() {
         // distinct ranges, then overlapping ones: b an element or two after
         // a, or the same array as a
         for (isize v = 0; v < 3; v += 1) {
-            for (isize j = 0; j < 160; j += 1) {
+            for (isize j = 0; j < N; j += 1) {
                 isize i = (j * one) / one;
                 x8[i] = (i * 37 + n) as u8;
                 y8[i] = x8[i];
             }
-            for (isize j = 0; j < 160; j += 1) {
+            for (isize j = 0; j < N; j += 1) {
                 isize i = (j * one) / one;
                 x32[i] = (i as u32 + n as u32) * 0x9e3779b1;
                 y32[i] = x32[i];
@@ -194,25 +196,25 @@ fn isize main() {
                 bad += 1;
             if (ka(&x8[0], &x8[ob], key | 1, n) != after_ref(&y8[0], &y8[ob], key | 1, n, one))
                 bad += 1;
-            for (isize j = 0; j < 160; j += 1) {
+            for (isize j = 0; j < N; j += 1) {
                 isize i = (j * one) / one;
                 if (x8[i] != y8[i])
                     bad += 1;
             }
-            for (isize j = 0; j < 160; j += 1) {
+            for (isize j = 0; j < N; j += 1) {
                 isize i = (j * one) / one;
                 if (x32[i] != y32[i])
                     bad += 1;
             }
         }
-        for (isize j = 0; j < 400; j += 1) {
+        for (isize j = 0; j < NR; j += 1) {
             isize i = (j * one) / one;
             x16[i] = (i * 2131 + n) as u16;
             y16[i] = x16[i];
         }
-        kr(&x16[0], n, 400 / (n + 1));
-        rows_ref(&y16[0], n, 400 / (n + 1), one);
-        for (isize j = 0; j < 400; j += 1) {
+        kr(&x16[0], n, NR / (n + 1));
+        rows_ref(&y16[0], n, NR / (n + 1), one);
+        for (isize j = 0; j < NR; j += 1) {
             isize i = (j * one) / one;
             if (x16[i] != y16[i])
                 bad += 1;

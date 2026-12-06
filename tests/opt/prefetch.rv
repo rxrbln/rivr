@@ -6,8 +6,10 @@
 // written one, and a pointer stream whose lead offset is no multiple of 32
 // ir: prefetch0
 // ir: prefetch1
-[4000]i64 a;
-[4000]i64 b;
+const isize N = 4000;
+
+[N]i64 a;
+[N]i64 b;
 
 fn i64 sum(*i64 p, isize n) {
     i64 s = 0;
@@ -31,9 +33,9 @@ fn i64 walk(*i64 p, *i64 e) {
 }
 
 fn isize main() {
-    for (isize i = 0; i < 4000; i += 1)
+    for (isize i = 0; i < N; i += 1)
         a[i] = i as i64;
-    scale(&b[0], &a[0], 4000);
-    i64 r = sum(&b[0], 4000) - 594000 + walk(&a[0], &a[3995]) - 1594804 + 42;
+    scale(&b[0], &a[0], N);
+    i64 r = sum(&b[0], N) - 594000 + walk(&a[0], &a[N - 5]) - 1594804 + 42;
     r as isize
 }

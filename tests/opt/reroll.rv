@@ -104,16 +104,18 @@ fn f64 term(f64 a, f64 b) {
     return a * b;
 }
 
+const isize N = 70;
+
 fn isize main() {
     fn f64(f64, f64) t = term;
-    [70]f64 x;
-    [70]f64 y;
-    [70]f64 r;
-    [70]f64 z;
-    [70]i64 w;
+    [N]f64 x;
+    [N]f64 y;
+    [N]f64 r;
+    [N]f64 z;
+    [N]i64 w;
     isize bad = 0;
     for (isize n = 0; n < 60; n += 1) {
-        for (isize i = 0; i < 70; i += 1) {
+        for (isize i = 0; i < N; i += 1) {
             x[i] = (i * 13 % 97) as f64 - 40.0;
             y[i] = (i * 7 % 31) as f64 * 0.125;
             r[i] = y[i];
@@ -129,7 +131,7 @@ fn isize main() {
             bad += (z[i] != t(0.25, x[i])) as isize;
             p += t(x[i], r[i]);
         }
-        for (isize i = n; i < 70; i += 1)
+        for (isize i = n; i < N; i += 1)
             bad += (y[i] != r[i] || z[i] != x[i]) as isize;
         bad += (ddot(n, &x[0], &r[0]) != p) as isize;
         isize e3 = (n + 2) / 3 * 3, e2 = (n + 1) / 2 * 2;

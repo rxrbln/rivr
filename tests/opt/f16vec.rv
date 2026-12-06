@@ -69,21 +69,23 @@ fn f16 half(f32 x) {
     return x as f16;
 }
 
+const isize N = 131;
+
 fn isize main() {
     fn f32(f16) cw = wide;
     fn f16(f32) ch = half;
-    [131]f16 a;
-    [131]f16 b;
-    [131]f16 c;
-    [131]f32 x;
-    [131]f32 y;
-    for (isize i = 0; i < 131; i += 1) {
+    [N]f16 a;
+    [N]f16 b;
+    [N]f16 c;
+    [N]f32 x;
+    [N]f32 y;
+    for (isize i = 0; i < N; i += 1) {
         a[i] = ch((i * 37 % 101) as f32 * 0.0625 - 3.0);
         b[i] = ch((i * 11 % 53) as f32 * 0.375 + 0.001);
         x[i] = (i * 7) as f32 * 0.3;
     }
     isize bad = 0;
-    for (isize n = 0; n < 131; n += 13) {
+    for (isize n = 0; n < N; n += 13) {
         f32 s = 0;
         for (isize i = 0; i < n; i += 1)
             s += cw(a[i]) * cw(b[i]);

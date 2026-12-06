@@ -156,18 +156,20 @@ fn i64 diff(*u8 a, *u8 b, isize n) {
     d
 }
 
+const isize N = 400, NX = 800;
+
 fn isize main() {
-    [400]u8 a8;
-    [400]i8 s8;
-    [400]i16 a16;
-    [400]u16 u16s;
-    [400]u32 a32;
-    [400]u64 a64;
-    [800]u8 x;
-    [800]u8 r;
+    [N]u8 a8;
+    [N]i8 s8;
+    [N]i16 a16;
+    [N]u16 u16s;
+    [N]u32 a32;
+    [N]u64 a64;
+    [NX]u8 x;
+    [NX]u8 r;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 400; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         s8[i] = (i * 29 - 50) as i8;
         a16[i] = (i * 2131 - 20000) as i16;
@@ -203,7 +205,7 @@ fn isize main() {
     for (isize n = 0; n < 100; n += 1) {
         for (isize i0 = 0; i0 < 4; i0 += 3) {
             for (isize k = 0; k < 19; k += 1) {
-                for (isize i = 0; i < 800; i += 1) {
+                for (isize i = 0; i < NX; i += 1) {
                     x[i] = (i * 5 + k) as u8;
                     r[i] = x[i];
                 }
@@ -365,7 +367,7 @@ fn isize main() {
                         r[400 + i0 + 2 * i + 1] = v + 1;
                     }
                 }
-                bad += diff(&x[0], &r[0], 800) as isize;
+                bad += diff(&x[0], &r[0], NX) as isize;
             }
         }
     }

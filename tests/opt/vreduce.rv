@@ -77,14 +77,16 @@ fn isize unity() {
     1
 }
 
+const isize N = 300;
+
 fn isize main() {
-    [300]u8 a8;
-    [300]u16 a16;
-    [300]i64 a64;
-    [300]i32 a32;
+    [N]u8 a8;
+    [N]u16 a16;
+    [N]i64 a64;
+    [N]i32 a32;
     fn isize() unit = unity;
     isize one = unit();
-    for (isize i = 0; i < 300; i += 1) {
+    for (isize i = 0; i < N; i += 1) {
         a8[i] = (i * 37 + 11) as u8;
         a16[i] = (i * 2131 + 7) as u16;
         a64[i] = (i as i64 - 50) * 0x1234567890123;
@@ -99,7 +101,7 @@ fn isize main() {
     fn u32(*u8, isize) kw = weighted;
     fn i64(*i32, isize) kr = ramp;
     isize bad = 0;
-    for (isize n = 0; n < 300; n += 1) {
+    for (isize n = 0; n < N; n += 1) {
         isize c = 0;
         u32 s = 0xfffffff0;
         u8 s8 = 7;

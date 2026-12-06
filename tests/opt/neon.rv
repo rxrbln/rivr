@@ -62,19 +62,21 @@ fn isize find32(*u32 p, isize n, u32 x) {
     i
 }
 
+const isize N = 100;
+
 fn isize main() {
-    [100]i8 a8;
-    [100]i8 b8;
-    [100]i8 c8;
-    [100]u16 a16;
-    [100]u16 b16;
-    [100]u16 c16;
-    [100]u32 a32;
-    [100]u32 c32;
-    [100]f32 af;
-    [100]f32 cf;
+    [N]i8 a8;
+    [N]i8 b8;
+    [N]i8 c8;
+    [N]u16 a16;
+    [N]u16 b16;
+    [N]u16 c16;
+    [N]u32 a32;
+    [N]u32 c32;
+    [N]f32 af;
+    [N]f32 cf;
     i64 i = 0;
-    while i < 100 {
+    while i < N as i64 {
         a8[i] = (i * 7 + 3) as i8;
         b8[i] = (i * 13) as i8;
         a16[i] = (i * 1001) as u16;
@@ -88,13 +90,13 @@ fn isize main() {
     fn (*u16, *u16, *u16, isize) k16 = mul16;
     fn (*u32, *u32, isize) k32 = rot32;
     fn (*f32, *f32, f32, isize) kf = scale;
-    k8(&c8[0], &a8[0], &b8[0], 99);
-    k16(&c16[0], &a16[0], &b16[0], 99);
-    k32(&c32[0], &a32[0], 99);
+    k8(&c8[0], &a8[0], &b8[0], N - 1);
+    k16(&c16[0], &a16[0], &b16[0], N - 1);
+    k32(&c32[0], &a32[0], N - 1);
     kf(&cf[0], &af[0], 3.0, 99);
     i = 0;
     i64 bad = 0;
-    while i < 99 {
+    while i < (N - 1) as i64 {
         i8 x8 = (a8[i] + b8[i]) ^ -a8[i];
         u16 x16 = a16[i] * b16[i] - (a16[i] >> 3);
         u32 x32 = (a32[i] <<< 7) ^ ((a32[i] as i32 >> 2) as u32);
@@ -104,13 +106,13 @@ fn isize main() {
     }
     fn isize(*u16, isize, u16) f16 = find16;
     fn isize(*u32, isize, u32) f32 = find32;
-    [100]u32 same;
+    [N]u32 same;
     i = 0;
-    while i < 100 {
+    while i < N as i64 {
         same[i] = if (i == 70) 1 else 5;
         i += 1;
     }
-    bad += (f16(&a16[0], 100, a16[63]) - 63) as i64 + (f16(&a16[0], 41, a16[63]) - 41) as i64;
-    bad += (f32(&same[0], 100, 5) - 70) as i64 + (f32(&same[0], 33, 5) - 33) as i64;
-    (bad + (find(&a8[0], 100, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64) as isize
+    bad += (f16(&a16[0], N, a16[63]) - 63) as i64 + (f16(&a16[0], 41, a16[63]) - 41) as i64;
+    bad += (f32(&same[0], N, 5) - 70) as i64 + (f32(&same[0], 33, 5) - 33) as i64;
+    (bad + (find(&a8[0], N, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64) as isize
 }
