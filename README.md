@@ -676,9 +676,20 @@ Working end to end on all targets:
     +3.0/+1.7/+10.3/+9.3%, SciMark sparse +4.2%, composite +1.3%; UTF-8
     ascii and valid-a +10%, but count -28% and lead -9%; the image
     planar-y +6%, adds -16%, thresh -8%; CoreMark, Richards, adler32 and
-    nn unchanged. The losses are byte loops of 16-byte steps, a prefetch
-    per iteration for four per line; the `atom` model leaves it out until
-    the pass issues one per line.
+    nn unchanged. The vector loops of count, lead and thresh step 64
+    bytes (four copies), one prefetch per line already. Hardware counters
+    (perf, a harness of utf8_count and adds) show why: prefetcht0 silences
+    the Atom's hardware prefetchers (their L2 requests -99%), and 256
+    bytes ahead the in-order core keeps fewer bus requests outstanding
+    (count 4.05 to 2.44 per cycle, 41% more cycles). 512 bytes ahead
+    (`CpuModel::ahead`, Mowry et al.'s distance; the models give no
+    memory latency, so in bytes) recovers them (3.50): one run against
+    `--cpu atom` at 256/512/1024 bytes, kernels geomean -0.3/+1.9/+1.6%;
+    at 512 UTF-8 count +27%, ascii +14%, valid-a +37%, LINPACK
+    +1.5/0/+9.7/+9.2%, sparse +4.2%, image planar-y +6%, but adds -22%,
+    thresh -16% and lead -8% at every distance (byte store streams). So
+    the `atom` model implies prefetching 512 bytes ahead, for x86-64 too
+    (the same core; unmeasured, the Z550 runs i386 only).
   - AArch64 (`--cpu +prefetch`): `prfm pldl1keep`, `pstl1keep` for a
     store stream, in the load forms (scaled 12-bit, unscaled 9-bit,
     register offset); a prefetch cannot cause a synchronous exception
@@ -4577,7 +4588,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   |-------|---------|---------|-------|--------|
   | `i486` | i386 | (baseline) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
-  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
+  | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3; vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
