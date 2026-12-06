@@ -618,6 +618,9 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
 void irCleanup(IRFunc* f);
+// unreachable blocks lose their edges out (also cycles of them), so walks
+// over predecessors see only reachable blocks
+void cutUnreachable(IRFunc* f);
 // whether the address of x (a Slot or Global) may reach other code: all
 // values derived from it by adding integers must be addresses of loads and
 // stores into it, or compared; with uses, the escaping uses are collected instead

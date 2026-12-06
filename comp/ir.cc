@@ -404,8 +404,8 @@ static void killInst(Inst* i) {
   i->dead = true;
 }
 
-void irCleanup(IRFunc* f) {
-  // reachability from entry (also of edges passes change directly)
+// Block::reachable from the entry
+static void markReachable(IRFunc* f) {
   for (Block* b : f->blocks)
     b->reachable = false;
   Vec<Block*> work;
@@ -420,6 +420,19 @@ void irCleanup(IRFunc* f) {
         work.push(s);
       }
   }
+}
+
+void cutUnreachable(IRFunc* f) {
+  markReachable(f);
+  for (Block* b : f->blocks)
+    if (!b->reachable)
+      while (b->succs.n)
+        removeEdge(b, b->succs[0]);
+}
+
+void irCleanup(IRFunc* f) {
+  // reachability from entry (also of edges passes change directly)
+  markReachable(f);
   // without unreachable blocks and unchanged operands and uses since the
   // last cleanup (irEpoch, blocks, ids) there is nothing to remove
   bool all = true;

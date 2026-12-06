@@ -1,0 +1,61 @@
+// Jump threading that moves every predecessor of a block away leaves it
+// and what only it reached unreachable: a later SSA repair in the same
+// sweep (a dominating block threaded after it, as the loop's 'p' test
+// whose constant the inlined tail shares) must not walk into them, and
+// uses in blocks left unreachable take any value (the sed port's subst)
+[64]u8 src;
+isize ci, cend;
+
+fn i32 inch() {
+    if (ci >= cend)
+        return -1;
+    ci += 1;
+    src[ci - 1] as i32
+}
+
+fn isize tail(isize x, isize n) {
+    isize k = 2;
+    if (x > n)
+        k = 1;
+    isize r = 0;
+    if (k == 1)
+        r = x * 3;
+    else
+        r = n - x;
+    r + 112
+}
+
+fn isize opts(*u8 s, isize n) {
+    ci = 0;
+    cend = 0;
+    while s[cend] != 0 {
+        src[cend] = s[cend];
+        cend += 1;
+    }
+    isize g, p;
+    while true {
+        i32 f = inch();
+        if (f == 'g')
+            g += 1;
+        else if (f == 'p')
+            p += 1;
+        else if (f == -1 || f == ';')
+            break;
+    }
+    tail(g, n) * 100 + p
+}
+
+fn isize both(isize a, isize b) {
+    isize k = 3;
+    if (a > b)
+        k = 1;
+    isize x = a * 7 + k;
+    if (k < 5)
+        return x;
+    x * 2 + 1
+}
+
+fn main() {
+    printf("%d %d %d\n", opts("gpxg;", 1), opts("ppq", 4), opts("", -2));
+    printf("%d %d %d\n", both(3, 1), both(1, 3), both(-4, -4));
+}
