@@ -921,8 +921,15 @@ struct Lower {
         if (s->e)
           encode(s->e, v->ty, v->id, 0);
       }
-      if (M.debug)
-        M.dbgGlobals.push(DbgGlobal{v->name, dbgType(v->ty), v->loc, v->id});
+      if (M.debug) {
+        DbgGlobal d{v->name, dbgType(v->ty), v->loc, v->id};
+        Expr* c = v->value;
+        if (c && (c->k == EK::Int || c->k == EK::Float || c->k == EK::Bool)) {
+          d.constSize = (u8)g.size;
+          d.value = c->neg ? 0 - c->ival : c->ival;
+        }
+        M.dbgGlobals.push(d);
+      }
     }
   }
   // a value of t into memory at a (aligned to al); of a literal the values

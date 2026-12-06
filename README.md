@@ -429,8 +429,13 @@ Working end to end on all targets:
 - Functions that `main` cannot reach are not emitted, and a program's
   data that neither its code nor the data it keeps refers to is left out
   (the unused constants and string literals of the library: hello is 8.6 KB
-  instead of 13.6 KB); objects and shared libraries keep all their data,
-  other code may refer to it.
+  instead of 13.6 KB); objects and shared libraries keep the data they
+  export (`pub`, other code may refer to it) and what that and their code
+  refer to, so a named constant used by value takes no bytes (the kernel
+  suites' objects at `-O2` and `-O3`, x86-64 and `ppc`: adler32 8 to 16
+  bytes less data, coremark 44, richards 88 to 96, nn16 288, scimark 300
+  to 304; `.text` unchanged). Debug information describes a constant left
+  out by its value (`DW_AT_const_value`), so gdb still prints it.
 - Harvard targets (`Target::dataVA`, AVR): the data runs in its own
   address space, its image is loaded after the text in the code memory
   (`harvardLayout`, the segment's `p_paddr`), and startup code reaches the

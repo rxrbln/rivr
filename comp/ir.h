@@ -384,6 +384,8 @@ struct DbgGlobal {
   u32 type;
   Loc loc;
   u32 global;
+  u8 constSize = 0;  // a named constant: its value's bytes, for data left out
+  u64 value = 0;
 };
 
 // how the calling convention passes integers narrower than a word: upper

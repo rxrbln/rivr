@@ -518,12 +518,14 @@ part_plain() {
 		fi
 	fi
 	if [ -x $OUT/debug ] && [ -z "$RUN" ] && command -v gdb > /dev/null; then
-		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" $OUT/debug > $OUT/debug.gdb 2>&1
+		gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" -ex "ptype y" -ex "print STEP" $OUT/debug > $OUT/debug.gdb 2>&1
 		# outer's x was in a caller saved register, it must not show inner's value
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug.gdb && grep -q "#1 .* outer .*debug.rv:9" $OUT/debug.gdb \
 			&& grep -q "#2 .* main .*debug.rv:13" $OUT/debug.gdb && ! grep -q "outer (x=[^3<]" $OUT/debug.gdb \
-			&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb; then pass=$((pass+1)); else
-			echo "FAIL $TARGET $OPT debug (gdb)"; grep "^#\|^y\|^type" $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
+			&& grep -q "^y = 9$" $OUT/debug.gdb && grep -q "^type = i64$" $OUT/debug.gdb && grep -q '^\$1 = 2$' $OUT/debug.gdb; then
+			pass=$((pass+1))
+		else
+			echo "FAIL $TARGET $OPT debug (gdb)"; grep '^#\|^y\|^type\|^\$' $OUT/debug.gdb | sed 's/^/  /'; fail=$((fail+1))
 		fi
 	fi
 	summary "$TARGET $OPT$how"
