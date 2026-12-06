@@ -62,10 +62,13 @@ struct Sel : ISel {
   i64 cv(Inst* c) const { return w64 ? c->imm : (i64)(i32)c->imm; }
   bool cI(Inst* c) const { return isC(c) && !isFloatTy(c->ty); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s) {
+  // FPR copies in the value's format: mov.d of a single is unpredictable (the R12000 loses it)
+  MInst mov(u32 d, u32 s, bool single = false) {
     MInst m = mMV(d, s);
-    if (fp(d))
+    if (fp(d)) {
       m.op = P_FMV;
+      m.imm = single;
+    }
     return m;
   }
 
@@ -174,7 +177,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(cb->insts, dst, cv(a), w64);
     else
-      put(mov(dst, reg(a)));
+      put(mov(dst, reg(a), a->ty == IT_F32));
   }
 
   // HI and LO of the block's last multiply or divide hold op of a, b (lo:
@@ -548,7 +551,7 @@ struct Sel : ISel {
           fatal("internal: a double for an integer register pair");
         put(mI(fp(r) ? MTC1 : MFC1, r, av[k], 0));
       } else {
-        put(mov(r, av[k]));
+        put(mov(r, av[k], i->args[k + first]->ty == IT_F32));
       }
       c.aux |= argBit(r);
     }
@@ -562,7 +565,7 @@ struct Sel : ISel {
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && i->users.n)
-      put(mov(v(i), resReg(g.rets[0])));
+      put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
   }
 
   // o32 passes the fifth and sixth argument at 16(sp) and 20(sp); the
@@ -658,7 +661,7 @@ struct Sel : ISel {
         put(mI(DMTC1, fb, x, 0));
         put(mI(CVT, cb2, fb, to | FMT_L << 8));
         put(mR(SLT, c, x, ZERO));
-        put(mov(v(i), cb2));
+        put(mov(v(i), cb2, to == FMT_S));
         MInst m = mR(FMOVN, v(i), da, c);
         m.nu = 3;
         m.r[3] = v(i);
@@ -782,7 +785,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l)));
+        put(mov(v(i), argReg(l), i->ty == IT_F32));
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
@@ -790,7 +793,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
+    case ::Op::CallRes: put(mov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32)); break;
     case ::Op::Sp: put(mov(v(i), SP)); break;
     case ::Op::FAdd:
     case ::Op::FSub:
@@ -824,7 +827,7 @@ struct Sel : ISel {
         put(mI(a->ty == IT_F32 ? MFC1 : DMFC1, v(i), reg(a), 0));
       }
       break;
-    case ::Op::Phi: put(mov(v(i), tmp(i))); break;
+    case ::Op::Phi: put(mov(v(i), tmp(i), i->ty == IT_F32)); break;
     case ::Op::Add: rri(ADDU, ADDIU, i, a, b, true, false); break;
     case ::Op::Sub:
       if (cI(b) && fits16(-cv(b))) {
@@ -918,7 +921,7 @@ struct Sel : ISel {
       bool nz = true;
       u32 t = folded[a->id] ? condReg(a, nz) : reg(a);
       u32 rx = reg(b), ry = reg(i->args[2]), d = v(i);
-      put(mov(d, ry));
+      put(mov(d, ry, i->ty == IT_F32));
       MInst m = mR(nz ? MOVN : MOVZ, d, rx, t);
       m.nu = 3;
       m.r[3] = d;

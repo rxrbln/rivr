@@ -889,7 +889,7 @@ struct MipsEmitter : Emitter {
       break;
     }
     case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;
-    case P_FMV: b32(cop1(FMT_D, 0, fpr(m.r[1]), fpr(m.r[0]), 6)); break;
+    case P_FMV: b32(cop1(m.imm ? FMT_S : FMT_D, 0, fpr(m.r[1]), fpr(m.r[0]), 6)); break;
     case P_LA:
     case P_LAF:
     case P_LAB: {
