@@ -100,6 +100,10 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - MIPS keeps no default model: the speculative out-of-order `r10000` (its
   scheduling and loop placement) applies only with `--cpu r10000`; the first
   MIPS IV CPUs were in-order.
+- RISC-V gets no models of individual CPUs (there are too many): `generic`
+  is an in-order dual-issue core and rv64's default schedule without
+  `--cpu` (costs only, no extensions), `rva23` an out-of-order four-wide
+  core with the RVA23U64 extensions.
 - SIMD: generic vector detection (the loop vectorizer) and vector IR,
   designed for modern scalable vectors (RISC-V V, Arm SVE) first, and
   mapped as well to fixed width units wherever they exist: x86 MMX,
