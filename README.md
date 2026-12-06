@@ -3729,7 +3729,8 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   (`-shared`) addresses come from the PC, which the i860 reads only through
   `call`: `call .+8`, `orh` of the adjusted high half of S - r1 in its
   delay slot, `adds` of the low half, `addu r1` (the port's `@pc@ha`/`@pc@l`,
-  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls), globals are
+  `R_860_HAPC`/`LOPC` in objects; r1 is saved as for calls, the
+  shrink-wrapped frame covers their blocks: `Target::writesRA`), globals are
   accessed through such an address. `ld.x`, `fld` and `fst`
   take base + index registers (`FT_INDEXED` through the shared address
   modes; `st.x` has no register form); the index is unscaled, so scaled
