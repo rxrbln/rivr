@@ -490,6 +490,32 @@ Working end to end on all targets:
   `tests/bench/qemu-insns.sh`) 32-bit ARM -8.3%, RISC-V -8.6%, AArch64
   -3.8%, x86-64 -1.9%; Adler-32 ARM and RISC-V -5.6%; UTF-8 ARM +0.4%
   (a decoder loop of 1 to 3 iterations pays the pointer's start).
+  Exit values (LLVM IndVarSimplify's `rewriteLoopExitValues`, from a
+  pointer instead of a trip count): where i or its step x is used after
+  the loop (search loops returning the index, `utf8_ascii`,
+  `utf8_valid`), uses on exit edges (phis whose edge leaves the loop) or
+  outside it become `(q - b) >> s` of a chosen pointer `q = b + (i << s)`
+  (its step `q + (c << s)` where that dominates the use, x as that plus
+  c), computed after the loop, so i dies and the test replacement
+  applies; exact for `s = 0`, for `s > 0` under the same one-object
+  assumption as there. The choice counts the kept base as a register.
+  Without update forms a pointer whose accesses' block does not reach the
+  exit test (a rotated loop testing in its header) is stepped right after
+  i's step instead, so the test can move to it, and addresses after that
+  step take the stepped pointer (displacement less `c << s`; the old one
+  dies there). MIPS64 `utf8_ascii` 8 to 6 instructions per byte (gcc's),
+  PowerPC 5 to 4 (`lbzu`, CTR); executed instructions (qemu) MIPS64 utf8
+  -7.1%, Adler-32 -1.7%, LINPACK -1.5%; RISC-V utf8 -4.1%, LINPACK -1.5%;
+  PowerPC utf8 -4.4%, SHA-256 +0.8% (byte loops of four iterations pay
+  the exit value); AArch64 Adler-32 -3.5%; x86-64 (indexed modes, the
+  index form stays) unchanged but CoreMark -0.3%, image +0.1%. Kernel
+  text MIPS64 -28 bytes, x86-64 -228, i386 -993, PowerPC +172, AArch64
+  +128, SPARC64 +148 (exit values and pointer starts around the loops).
+  On the R12000 (O2, 400 MHz) `utf8_ascii` runs at 139 MB/s (gcc 16.2
+  -O2: 142, before 119) where its branch target lies at word 0, 1 or 2 of
+  an aligned 16-byte fetch group, 97 at word 3 (the 6-instruction body
+  spans three fetch groups; measured by moving the loop), its place in
+  the benchmark.
 - Linear function test replacement (Cocke and Kennedy, "An algorithm for
   reduction of operator strength", CACM 1977; LLVM's IndVarSimplify
   `linearFunctionTestReplace`): a counter only stepped by +-1 and tested
