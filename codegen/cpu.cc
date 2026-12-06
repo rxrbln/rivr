@@ -5,7 +5,7 @@
 #include "codegen/cpu.h"
 
 // Costs by OpClass: NONE, ALU, SHIFT, MUL, MUL64, DIV, DIV64, LOAD, FLOAD,
-// STORE, BRANCH, FADD, FMUL, FDIV, VALU, VMUL, VFP. A documented range
+// STORE, BRANCH, FADD, FMUL, FDIV, VALU, VMUL, VFP, MULI, LOADEXT. A documented range
 // takes its upper end; {} where the CPU has no such unit.
 
 // Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1
@@ -445,6 +445,40 @@ static const OpCost a9[OC_COUNT] = {
     {6, 2, 1, A9_LS},
 };
 
+// UltraSPARC III (IIIi, IV): GCC's ultra3.md (Sun's UltraSPARC III Cu
+// User's Manual was not at hand): groups of four, two symmetric ALUs, the MS
+// pipe for loads, stores and the multiplier, a branch pipe, FP add and FP
+// multiply pipes; lduw and ldx deliver after 2 cycles, other integer loads
+// after 3; imul 7 cycles and single-issue groups over the next 4, divides
+// alike (ultrasparc3_costs: idiv 40, idivX 71 plus issue); VIS FGA 3, FGM 4
+enum { U3_A0 = 1,
+       U3_A1 = 2,
+       U3_MS = 4,
+       U3_BR = 8,
+       U3_FPA = 16,
+       U3_FPM = 32 };
+static const OpCost us3[OC_COUNT] = {
+    {},
+    {1, 1, 1, U3_A0 | U3_A1},
+    {1, 1, 1, U3_A0 | U3_A1},
+    {7, 1, 5, U3_MS},
+    {7, 1, 5, U3_MS},
+    {40, 1, 38, U3_MS},
+    {72, 1, 70, U3_MS},
+    {2, 1, 1, U3_MS},
+    {2, 1, 1, U3_MS},
+    {1, 1, 1, U3_MS},
+    {1, 1, 1, U3_BR},
+    {4, 1, 1, U3_FPA},
+    {4, 1, 1, U3_FPM},
+    {20, 18, 1, U3_FPM},
+    {3, 1, 1, U3_FPA},
+    {4, 1, 1, U3_FPM},
+    {},
+    {},
+    {3, 1, 1, U3_MS},
+};
+
 // Loop alignment only where the model's documentation gives it: the
 // Pentium Pro's loop entries at 16 bytes when less than 8 bytes away
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
@@ -494,6 +528,8 @@ static const CpuModel models[] = {
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
     {"r10000", "mips64 mips64el", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0},
     {"armv7", "arm", "", false, 2, 0, false, a9, 0, 0, 0, false, false, 11},
+    {"ultrasparc3", "sparc", "", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
+    {"ultrasparc3", "sparc64", "vis2", false, 4, 0, false, us3, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", false, 1, 0, false, nullptr, 0, 0, 0, false, false, 0},
 };
@@ -526,17 +562,19 @@ const CpuModel* cpuModel(std::string_view name, std::string_view target, std::st
 // d signed digits take d shifts and d - 1 adds, a chain d deep: the most
 // digits whose chain is shorter than the multiplier's latency and, as
 // independent products overlap, takes fewer ALU cycles than its occupancy
+// (or the cycles it holds the issue stage)
 u8 CpuModel::mulDigits(u8 c, u8 step) const {
   if (!cost)
     return 0;
   // the word multiply: 64-bit targets multiply 32-bit values with it too
   const OpCost &a = of(step), &m = of(c);
   u32 units = (u32)__builtin_popcount(a.units), mu = (u32)__builtin_popcount(m.units);
+  u32 mocc = m.occ > m.iss ? m.occ : m.iss;
   if (units > width)
     units = width;
   u8 best = 0;
   for (u32 d = 1; d <= 4; d++)
-    if (d * a.lat < m.lat && (2 * d - 1) * a.occ * mu < units * m.occ)
+    if (d * a.lat < m.lat && (2 * d - 1) * a.occ * mu < units * mocc)
       best = (u8)d;
   return best;
 }

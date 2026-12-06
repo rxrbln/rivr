@@ -151,6 +151,8 @@ cpu_models() {
 		ppc) echo "7400/7400" ;;
 		ppc64be) echo "970/970" ;;
 		arm) echo "armv7/cortex-a9" ;;
+		sparc) echo "ultrasparc3/" ;;
+		sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 		esac
 		return
 	fi
@@ -164,6 +166,8 @@ cpu_models() {
 	mips64|mips64el) echo "r10000/" ;;
 	rv64) echo "rva23/" ;;
 	arm) echo "armv7/cortex-a9" ;;
+	sparc) echo "ultrasparc3/" ;;
+	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
 	esac
 }
 

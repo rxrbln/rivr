@@ -686,6 +686,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
   double cost[NPHYS];
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used;
+    bool windowUsed = false;
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : ord((u8)c))
         inOrd[c].set(r);
@@ -792,7 +793,8 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
             // (after the registers never used)
             if (u + 1 == pos)
               u = 1;
-            if ((used.has(r) || !(ri.calleeSaved.has(r) || r == ri.scratch[c][0] || r == ri.scratch[c][1])) && (lru < 0 || u < at)) {
+            bool save = ri.calleeSaved.has(r) || (f.window.has(r) && !windowUsed) || r == ri.scratch[c][0] || r == ri.scratch[c][1];
+            if ((used.has(r) || !save) && (lru < 0 || u < at)) {
               lru = (i32)r;
               at = u;
             }
@@ -844,6 +846,7 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       }
       assign[x] = pick;
       used.set((u32)pick);
+      windowUsed |= f.window.has((u32)pick);
       active.push(x);
     }
     // a temporary without a register: the class reserves its scratch registers
