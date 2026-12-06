@@ -611,9 +611,11 @@ struct M68kEmitter : Emitter {
     b16(0xF200 | ea(s));
     b16(0x6000 | 5u << 10 | reg(d) << 7);
     ext(s);  // fmove.d d, slot
+    // the slow path also for the exponent field 1: the double of the tie
+    // (2^53 - 1) 2^-1075 is 2^-1022 (t is integral for normal q)
     b16(0xE8C0 | ea(s));
-    b16(1u << 6 | 11);
-    ext(s);                    // bftst slot{1:11}: exponent
+    b16(1u << 6 | 10);
+    ext(s);                    // bftst slot{1:10}: exponent above 1
     u32 normal = fwd(0x6600);  // bne.w
     fgen(0x3A, FP0, d);        // ftst d
     u32 zero = fwd(0xF281);    // fbeq.w

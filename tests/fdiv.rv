@@ -99,4 +99,17 @@ fn main() {
         mix(b64(c * d));
     }
     printf("%d\n", h as i64);
+    // the largest tie, (2^53 - 1) 2^-1075: its 53-bit result's double is normal
+    h = 0;
+    for (isize n = 0; n < 200; n += 1) {
+        f64 k = 9007199254740991.0;
+        f64 b = gen(&r, 1000, 1100);
+        f64 a = k * b * s1 * s2;
+        mix(b64(a / b));
+        f64 d = gen(&r, 900, 970);
+        f64 c = k / d * s1 * s2;
+        mix(b64(c * d));
+    }
+    mix(b64(f64of(0x000fffffffffffff) / f64of(0x3fefffffffffffff)));
+    printf("%d\n", h as i64);
 }
