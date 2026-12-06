@@ -4870,10 +4870,11 @@ struct Opt {
         return j;
     return b->insts.n;
   }
-  // only addresses of accesses (fp: of floats), or of constant offsets from it
+  // only addresses of accesses (fp: of floats) and prefetches, or of
+  // constant offsets from it
   static bool addressOnly(Inst* a, bool fp = false) {
     for (Inst* u : a->users) {
-      if (u->op == Op::DbgValue)
+      if (u->op == Op::DbgValue || u->op == Op::Prefetch)
         continue;
       bool fl = isFloatTy((u->op == Op::Store ? u->args[1] : u)->ty);
       if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == a && !(u->args.n > 1 && u->args[1] == a) && (fl || !fp))
@@ -5283,7 +5284,7 @@ struct Opt {
   }
   void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
     for (Inst* u : a->users)
-      if (u->op == Op::Load || u->op == Op::Store)
+      if (u->op == Op::Load || u->op == Op::Store || u->op == Op::Prefetch)
         out.push(Acc{u, d, plain});
       else if (u->op == Op::Add)
         accessesAt(u, d + u->args[1]->imm, false, out);
@@ -5294,7 +5295,8 @@ struct Opt {
     const AddrModes& am = M.addr;
     bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
     for (Acc& a : g.acc) {
-      u32 sh = indexed ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
+      // prefetches without an index form
+      u32 sh = indexed && a.m->op != Op::Prefetch ? am.shiftsOf(a.m->size, (a.m->op == Op::Store ? a.m->args[1] : a.m)->ty) : 0;
       if (!(sh & 1))
         none = true;
       else if (g.s >= 8 || !(sh >> g.s & 1))
@@ -5324,7 +5326,7 @@ struct Opt {
     for (u32 k = 0; k < g.acc.n; k++) {
       Inst* m = g.acc[k].m;
       inX &= m->bb == X;
-      if (m->bb != X)
+      if (m->bb != X || m->op == Op::Prefetch)
         continue;
       u32 j = indexOf(X, m);
       bool st = m->op == Op::Store;
