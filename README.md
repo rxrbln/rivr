@@ -4411,7 +4411,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   boundary. The default layout had put `utf8_ascii` at word 15. Text
   with `--cpu r10000`: kernels n64 +0.34% (96584 to 96916 bytes), o32
   +0.41%; other targets and models unchanged. MIPS gained `nops()` for
-  it (it had none: no MIPS padding before).
+  it (it had none: no MIPS padding before). Kernels with `-O2 --cpu
+  r10000`, before and after in one O2 run (gcc 16.2 -O2 from the run
+  before): n64 UTF-8 ascii 84 to 112 MB/s (gcc 103), count 99 to 108,
+  valid-a 110 to 112, valid-m 37 to 39, Adler-32 bytes 137 to 146,
+  CoreMark 1646 to 1675 iter/s (+1.8%), Richards 998.7 to 970.2 ms
+  (-2.9%); image, LINPACK, SciMark (composite 135 both) and nn16 within
+  the noise (identical code varies by up to 4% within a run); o32 (gcc
+  -mabi=32) UTF-8 ascii 78 to 107 (gcc 99), valid-a 98 to 107.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit
