@@ -5572,6 +5572,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   needs the loaded bytes in three registers). Other models and targets
   are byte-identical (all test programs and kernels at `-O2`, every
   target and model).
+  A result has its own latency (`SchedInfo::defCls`: by def of
+  `operands()`, the class whose latency it has): an update form's new
+  base is its add's (the 970 cracks it into the access and an add, 970FX
+  User's Manual 6.1), PowerPC's update forms and 32-bit ARM's written back
+  bases; before, the base had the load's latency (4 instead of 2 on the
+  970). Code changes for `ppc64`/`ppc64be` (default, `power4`, `970`,
+  `power6`, `cell`), `ppc` (`603`, `7400`) and `arm` (`armv7`), the other
+  targets and models are byte-identical. Adler-32's byte loop stays as it
+  was: the order the in-order schedule had (the third `lbz` in slot 0 of
+  the second group instead of slot 2) gains nothing in the model (23
+  cycles either way), so the loss to 1050 MB/s is not explained by the
+  base's latency.
 - RISC-V costs from primary sources instead of GCC's machine
   descriptions: `generic` from the U74 Core Complex Manual, `rva23` from
   the X100 measured by `tests/bench/rvlat.cc` (K3, CPU 5; above). With

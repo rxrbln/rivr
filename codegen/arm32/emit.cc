@@ -351,6 +351,12 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     s.base = (i8)((st ? 0 : 1) + upd);
     s.bytes = upd ? 0 : bytes;
     s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+    // the written back base is an add's result (loads define the value first)
+    if (upd) {
+      if (!st)
+        s.defCls.push(OC_NONE);
+      s.defCls.push(OC_ALU);
+    }
   };
   bool shifted = m.imm >> 2 & 31;
   switch (m.op) {

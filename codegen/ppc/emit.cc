@@ -627,6 +627,12 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   // of large displacements
   bool acc = s.load || s.store || m.op == STDU || m.op == STWU;
   bool upd = acc && ((m.aux & (AUX_UPD | AUX_UREG)) || m.op == STDU || m.op == STWU);
+  // an update form's new base is its add's result (loads define the value first)
+  if (upd && (s.load || s.store)) {
+    if (s.load)
+      s.defCls.push(OC_NONE);
+    s.defCls.push(OC_ALU);
+  }
   bool far = acc && !upd && !m.index && !(m.flags & MF_DATA) && !fits16(m.imm);
   bool xst = (m.op == STB || m.op == STH || m.op == STW || m.op == STD) && (m.index || far);
   if (m.flags & MF_DATA)
