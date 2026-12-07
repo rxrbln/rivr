@@ -6875,6 +6875,7 @@ machine, master 3bade7e (after the CoreMark instruction count work): rivr
 | Dhrystone DMIPS | 277.9 | 180.5 | | |
 | CoreMark workloads (iter/s) | 342 | 424 | 0.81x | 432 |
 | Richards ms after block placement and tail calls (915770f) | 2545.2 | 2108.3 | 0.83x | 2090.3 |
+| Richards ms after tail duplication and Wu-Larus probabilities (586e15f) | 2363.2 | 2106.2 | 0.89x | 2089.9 |
 
 All suites that fit its memory (51 MB with zram), master 6691291 (block
 placement and tail calls), rivr `--cpu i586` against gcc `-march=pentium`,
