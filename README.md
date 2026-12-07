@@ -7250,6 +7250,13 @@ default `-march=nocona`), best of 2:
 SHA-256 loses here (0.86x) where it wins on the 125U (1.06x) and Zen 5;
 Richards' AVX2 build (65.0 ms) is slower than the scalar one (53.5 ms)
 with the same scalar code paths, not analyzed.
+Again on master 2169544 (the byte permutes, inactive on AVX2 under its
+8-register budget), rivr's rows only, pinned to CPU 3 (sibling CPU 1
+idle): SHA-256 123.7 MB/s, Dhrystone 41487 DMIPS, CoreMark 16777 / 17389
+(scalar / AVX2), Richards 55.4 / 60.9 ms, SciMark 1510 / 1940, LINPACK
+500-u 2409 / 3968, image ycbcr 276 / 267, sobel 230 / 221; within the
+machine's run-to-run spread of the code unchanged there (up to about 10%
+on a passively cooled tablet: SciMark's scalar LU 2523 to 2812).
 
 ### UTF-8 kernels
 
