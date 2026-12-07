@@ -1082,7 +1082,10 @@ Working end to end on all targets:
   `x + c`, `x - c`, `-c` of an unsigned compare by the carry of its `subfc`
   (`addze`, `subfe`), CA a scheduler resource the algebraic shifts set
   too; float compares branch (`a <= b`: neither `gt` nor unordered) and
-  select by `isel`. SPARC V8: signed `<` and `<=` and a constant first by
+  select by `isel`; a float compare's value reads its CR field by
+  `mfocrf` on ppc64 (ISA 2.01; on the G5 2 cycles after the compare where
+  `mfcr` takes 5, measured; SciMark MC at the 970 level 53 to 68
+  MFLOPS), `mfcr` on 32-bit. SPARC V8: signed `<` and `<=` and a constant first by
   the carry with the sign bits flipped (Hacker's Delight 2-12), the sign
   bit for 0, no branch.
 
@@ -1112,7 +1115,13 @@ Working end to end on all targets:
 - `-O1` optimizes the SSA IR to a fixpoint: constant folding and algebraic
   simplification (shared with lowering), constant branch folding, merging
   of straight-line blocks, forwarding of jumps through empty blocks,
-  dominator-based common subexpression elimination, jump threading,
+  dominator-based common subexpression elimination (also of the phis of
+  one block with equal operands: the runtime unroller's exit left two
+  for one sum, and the sum's register a copy on each path, two `fmr`
+  of a 6-cycle FPU latency per row of SciMark's `sparse_matmult`, G5
+  `--cpu 970` 526 to 584 MFLOPS; instructions of the tests and kernels
+  x86-64, AArch64, RISC-V, ppc64be -0.03 to -0.04%, ppc -0.1%), jump
+  threading,
   demanded bits (an `and` with a constant demands only the mask's bits, a
   right shift by c of d bits only c + d; an extension or mask that keeps
   every bit its users read goes, a single user reading only such bits
@@ -2506,7 +2515,10 @@ Working end to end on all targets:
   column `B[k * N + j]` steps by `2 * N`, 32-bit ARM `ldrsh r, [p], #2`,
   `ldrsh r, [q], rs`, `mla`, `add`, `cmp`, `blo` (gcc's `ldrsh`, `ldrh
   [r10], r8`, 9 in all); PowerPC `lhau`, `lhaux`, `mullw`, `add`, `bdnz`.
-  Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
+  The other accesses at the step u take u as their base (`ISel::address`),
+  not `p + r` again, which kept p live beside u and cost copies: SciMark's
+  FFT butterfly on PowerPC 22 to 18 instructions (four `mr` fewer), G5
+  `--cpu 970` 604 to 636 MFLOPS; other targets unchanged. Not yet: IA-64's `ld8 r = [p], r2` (its bundling and renaming know
   immediate post-increments only).
 - Global addresses (AArch64, RISC-V 64; `ISel::dataStretch`, the
   backends state `dataFold` and `dataNear`): an access at a global plus a
@@ -4758,7 +4770,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
   | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; the POWER4 Redbook (SG24-7041) 2.3.8, 2.3.9, 3.1.7; load-use penalties from the 970FX User's Manual 1.2.1.1; multiply, divide and branch latencies without public source |
-  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; its VMX unit's 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): simple 2, complex 5, float 8 (the 2 without public source) |
+  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5; list scheduled as in order (measured) | the POWER4 costs; its VMX unit's 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): simple 2, complex 5, float 8 (the 2 without public source) |
   | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units; no public source checked (Le et al., IBM J. Res. Dev. 51(6), 2007, is not freely available) |
   | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec or ISA 2.06 conversions; ldbrx unknown); 64-byte lines for the prefetching | out-of-order, 2 | the e5500 Core Reference Manual needs an NXP account (not read): the e6500's table 10-4, whose units the E6500RM's table 1-3 lists unchanged from the e5500 but mfocrf; Freescale's e5500 white paper (64BTTCHNLGYWP) |
   | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt; its ldbrx, E6500RM table 3-12, not implied); 64-byte lines for the prefetching | out-of-order, 2 | e6500 Core Reference Manual (E6500RM rev. 0), tables 3-1 and 10-4 |
@@ -5081,6 +5093,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (-2.9%); image, LINPACK, SciMark (composite 135 both) and nn16 within
   the noise (identical code varies by up to 4% within a run); o32 (gcc
   -mabi=32) UTF-8 ascii 78 to 107 (gcc 99), valid-a 98 to 107.
+  Set for `power4` and `970` too, fetch and fetchBlock 32: "Fetches are
+  aligned on 8-word blocks", eight instructions a cycle (970FX User's
+  Manual 1.7, 6.1; IBM SG24-7041 2.3.2). On the G5 at `-O2 --cpu 970`
+  (one run each): Richards 204.3 to 177.4 ms, UTF-8 valid-a 607 to 774
+  MB/s, SciMark LU 1073 to 1142 and MC 68 to 87 MFLOPS, but FFT 654 to 603
+  (the same code 16 bytes further on, its time moved into the short
+  bit-reversal loop the model places in one block either way;
+  unexplained), others within the noise; kernel text +1.3%.
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit
@@ -6129,6 +6149,22 @@ kernels), `make bench REMOTE=... PIN=1 BENCH_OPT="-O2 --cpu 970"`:
 | image blur / Sobel, AltiVec (Mpixel/s) | 136 / 76 | 619 / 516 | 790 / 603 (`-O3`) |
 | image planar-y / blend, AltiVec | 812 / 299 | 916 / 391 | 925 / 848 (`-O3`) |
 | Adler-32 sums, AltiVec (MB/s) | 831 | 927 | 335 |
+
+The 970 issues out of order, but forms its dispatch groups of five in
+order, and a load that runs before an older store to its bytes, or shares
+its group, flushes the group (about 20 cycles; 970FX User's Manual 1.7,
+6.1 and 6.2). Unscheduled (as out-of-order models are), LINPACK's
+unrolled `daxpy` loaded each `dy[i + 1]` after the store of `dy[i]`;
+gcc's own `-O2` code with only that order changed in its assembly fell
+from 1636 to 1224 MFLOPS (100-u). The `970` model is list scheduled as
+in order since (its registers spread). At `-O2 --cpu 970`, one run each:
+LINPACK 100-u 1133 to 1449 MFLOPS (gcc 1636), 500-u 616 to 651, SHA-256
+83.6 to 87.9 MB/s, Adler-32 bytes 1058 to 1160, UTF-8 count 599 to 633,
+image scalar planar-y 167 to 238 and blend 178 to 206, AltiVec blur 616
+to 703, SciMark sparse 584 to 618, CoreMark 7187 to 7324; but SciMark FFT
+636 to 582 and MC 86 to 78, Adler-32 sums 534 to 486, image scalar
+rgba-y 234 to 220, Dhrystone -2.5% (three runs each, `setarch -R`).
+POWER4 shares the design and stays unscheduled until measured.
 
 ### IA-64
 

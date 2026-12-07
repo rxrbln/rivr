@@ -1335,12 +1335,39 @@ struct Opt {
   Vec<Entry> ents;
   Vec<i32> heads;
 
+  static bool samePhi(Inst* x, Inst* y) {
+    if (x->op != Op::Phi || x->bb != y->bb || x->ty != y->ty || x->args.n != y->args.n)
+      return false;
+    for (u32 k = 0; k < x->args.n; k++) {
+      Inst *a = x->args[k], *c = y->args[k];
+      if (a != c && !(isC(a) && isC(c) && a->ty == c->ty && a->imm == c->imm))
+        return false;
+    }
+    return true;
+  }
   // vector values stay in their block: they have no spill slots, and the
   // vectorizer counts their registers per block
   void cseBlock(Block* b) {
     u32 mark = ents.n;
     u32 mask = heads.n - 1;
     for (Inst* i : b->insts) {
+      // phis of one block with equal operands are one value
+      if (i->op == Op::Phi && !i->dead) {
+        u64 h = (u64)(uintptr_t)b * 0x9E3779B97F4A7C15ull;
+        for (Inst* a : i->args)
+          h = h * 31 + (isC(a) ? (u64)a->imm ^ a->ty : (u64)(uintptr_t)a);
+        Inst* found = nullptr;
+        for (i32 e = heads[h & mask]; e >= 0 && !found; e = ents[e].next)
+          if (ents[e].h == h && samePhi(ents[e].i, i))
+            found = ents[e].i;
+        if (found) {
+          replace(i, found);
+          continue;
+        }
+        ents.push(Entry{h, i, heads[h & mask]});
+        heads[h & mask] = (i32)ents.n - 1;
+        continue;
+      }
       if (!numberable(i))
         continue;
       u64 h = valueHash(i);
