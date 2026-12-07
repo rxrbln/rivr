@@ -1340,7 +1340,19 @@ Working end to end on all targets:
   calls or vector operations, of at most 16 operations, one latch and one
   exit at its test `i + s < n` (`s` a power of two), runs by four copies
   (two where the copies exceed 64 operations; `--unroll N`, 0 none) while
-  whole steps remain, then in a remainder loop. The trip count
+  whole steps remain, then in a remainder loop. An access whose address
+  scales the counter by an invariant (a column, `b[k * n]`) takes a
+  pointer of its own per copy, no constant offset from one: the factor is
+  halved while those pointers exceed the integer registers the loop
+  leaves (its invariants and most values live at once, as for the
+  address modes; Davidson and Jinturkar bound unrolling by register
+  pressure), and below two the loop stays rolled. CoreMark's matrix
+  multiplication on i386 unrolled took 33 instructions per four elements
+  with two pointers and the sum spilled, rolled it takes 8 per element
+  without setup and remainder (`--cpu i686` 8129 to 7877 million
+  instructions; under qemu the coremark test 2.6% fewer on i386, 0.2%
+  more on x86-64, where that loop unrolls by two instead of four;
+  `tests/opt/unrollregs.rv`). The trip count
   `((n - i0 - 1) >> log2 s) + 1` shifted by log2 of the factor counts
   the unrolled loop with its own counter, so count register targets make
   it a `bdnz`/`ar.lc` loop; without a guard `i0 < n` dominating the loop
@@ -6702,6 +6714,7 @@ recognition), the list `core_bench_list`, `core_list_mergesort`,
 | narrowed loads | 8237 | 3106 | 1719 | 1013 | 2357 |
 | i386 absolute jump tables | 8187 | 3106 | 1669 | 1013 | 2357 |
 | reloads before loops | 8129 | 3046 | 1669 | 1013 | 2359 |
+| unrolling bounded by registers | 7877 | 2795 | 1669 | 1013 | 2359 |
 
 An AMD K5 model 0 (SSA/5, 100 MHz, no `cmov`, 51 MB RAM) in the same
 machine: rivr `--cpu i586` against gcc `-march=i586` (neither has a K5
