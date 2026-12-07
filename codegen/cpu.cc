@@ -229,9 +229,12 @@ static const OpCost p10[OC_COUNT] = {
 };
 
 // POWER4: Tendler et al., "POWER4 System Microarchitecture", IBM J. Res.
-// Dev. 46(1), 2002 (two FX, LS and FP units, groups of five, dependent FX
-// ops a cycle apart, FP six cycles pipelined); loads, multiplication,
-// division and branches from GCC's power4.md (IBM's POWER4 Redbook); FX2 divides
+// Dev. 46(1), 2002, and the POWER4 Redbook (SG24-7041) 2.3.8, 2.3.9, 3.1.7:
+// two FX, LS and FP units, groups of five, multiplies unpipelined on both FX
+// units, divides on FX2, FP six cycles pipelined, fdiv and fsqrt unpipelined
+// (two fdiv in parallel average 15 cycles); dependent FX ops every other
+// cycle, load-use penalties 2 and 4 (FP) beyond it (970FX User's Manual
+// 1.2.1.1, 6.1); multiply, divide and branch latencies: no public source
 enum { P4_FX1 = 1,
        P4_FX2 = 2,
        P4_LS = 12,
@@ -257,8 +260,9 @@ static const OpCost p4[OC_COUNT] = {
     {},
 };
 
-// 970 (G5): the POWER4 core with a VMX unit (GCC's power4.md for both:
-// vector simple 2, complex 5, float 8)
+// 970 (G5): the POWER4 core with a VMX unit; its simple, complex and float
+// ops take 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): 2, 5 and 8,
+// the simple one's 2 itself without public source
 enum { G5_VX = 128 };
 static const OpCost g5[OC_COUNT] = {
     {},
@@ -280,10 +284,11 @@ static const OpCost g5[OC_COUNT] = {
     {8, 1, 1, G5_VX},
 };
 
-// POWER6: in order, two FX, LS and FP units and a branch unit, GCC's
-// power6.md: FX 1, loads 2 (floats 1), multiply 16 and divide 44 and 56
-// unpipelined (GCC holds both FX units), FP 6, divide 32; VMX on the FP
-// units, simple 3, complex and float 7
+// POWER6: in order, two FX, LS and FP units and a branch unit: FX 1, loads 2
+// (floats 1), multiply 16 and divide 44 and 56 unpipelined, holding both FX
+// units, FP 6, divide 32; VMX on the FP units, simple 3, complex and float 7.
+// No public source checked (Le et al., IBM J. Res. Dev. 51(6), 2007, is not
+// freely available)
 enum { P6_FX = 3,
        P6_LS = 12,
        P6_FP = 48,
@@ -308,8 +313,9 @@ static const OpCost p6s[OC_COUNT] = {
     {7, 1, 1, P6_FP},
 };
 
-// e5500: the e5500 Core Reference Manual (e5500RM rev. 1) as LLVM's
-// PPCScheduleE5500.td and GCC's e5500.md give it: two simple units, the
+// e5500: its manual (e5500RM) needs an NXP account and was not read; the
+// E6500RM (rev. 0) lists no change of the execution units from the e5500 but
+// mfocrf (table 1-3), so its table 10-4, upper ends: two simple units, the
 // complex one multiplies and divides, one LSU, FPU and branch unit, two per cycle
 enum { E55_SFX = 3,
        E55_CFX = 4,
@@ -336,8 +342,9 @@ static const OpCost e55[OC_COUNT] = {
     {},
 };
 
-// e6500: GCC's e6500.md, the e5500's units and an AltiVec unit (simple 1,
-// complex 4, float 6); 64-bit multiply 5 every 2, fdiv 35 not pipelined
+// e6500: the E6500RM (rev. 0) table 10-4, the e5500's units and an AltiVec
+// unit (simple 1, complex 4, float 6); mulld 4-7 every 2-4 (10.4.2.2; 5
+// every 2 here), fdiv 35 every 31 (35 here)
 enum { E65_VEC = 64 };
 static const OpCost e65[OC_COUNT] = {
     {},
@@ -359,11 +366,11 @@ static const OpCost e65[OC_COUNT] = {
     {6, 1, 1, E65_VEC},
 };
 
-// Cell BE PPE: GCC's cell.md (from IBM's PPU Book IV, DD3.0), one thread;
-// in-order, two per cycle; FXU multiply and divide unpipelined, stall issue
-// (all units reserved); fdiv holds only the FPU; FP 10, 1 per cycle (its
-// comment); a result as an address 5 cycles; VMX simple 4, complex 10, float 12;
-// mulli 6 cycles, unpipelined (cell-imul23), against mullw's 9
+// Cell BE PPE: the Cell BE Programming Handbook (v1.11, 2008), tables A-1
+// and A-8, A.5; one thread; in-order, two per cycle; FXU multiply and divide
+// unpipelined, stalling issue (mulli 6, mullw 9, mulld 15; divw 10-38, divd
+// 10-70: 32 and 64 here); fdiv 74 holds only the FPU; FP 10, 1 per cycle; a
+// load's result as an address 5 cycles; VMX simple 4, complex 9 (10 here), float 12
 enum { CE_FXU = 1,
        CE_LSU = 2,
        CE_BRU = 4,
@@ -512,9 +519,11 @@ static const OpCost x64g[OC_COUNT] = {
 
 // ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
 // NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
-// the integer core by GCC's cortex-a9.md (ARM's): two ALU pipes, the
-// multiplier in P0's slot, loads 4, loads, stores, VFP and NEON issue
-// multiplexed (one unit); vmul.f64 issues over 2 cycles, vdiv.f64 over 20
+// the integer core by the Cortex-A9 TRM (r4p1, ARM 100511) appendix B: ALU
+// 1, a shifted operand 2, mul 4 issuing over 2, smull 5 over 3, loads 3 and
+// 4 (bytes, halfwords); the pipes (two ALUs, the multiplier in P0's slot,
+// loads, stores, VFP and NEON issue as one unit): no public source;
+// vmul.f64 issues over 2 cycles, vdiv.f64 over 20
 enum { A9_P0 = 1,
        A9_P1 = 2,
        A9_LS = 4,
@@ -539,12 +548,12 @@ static const OpCost a9[OC_COUNT] = {
     {6, 2, 1, A9_LS},
 };
 
-// UltraSPARC III (IIIi, IV): GCC's ultra3.md (Sun's UltraSPARC III Cu
-// User's Manual was not at hand): groups of four, two symmetric ALUs, the MS
-// pipe for loads, stores and the multiplier, a branch pipe, FP add and FP
-// multiply pipes; lduw and ldx deliver after 2 cycles, other integer loads
-// after 3; imul 7 cycles and single-issue groups over the next 4, divides
-// alike (ultrasparc3_costs: idiv 40, idivX 71 plus issue); VIS FGA 3, FGM 4
+// UltraSPARC III (IIIi, IV): the UltraSPARC IIIi Processor User's Manual
+// (Sun, 2003), 3.1.2 and table 4-5: groups of four, two ALUs, the MS pipe
+// for loads, stores, multiplies and divides, a branch pipe, FP add and FP
+// multiply pipes; lduw and ldx deliver after 2 cycles, other loads after 3
+// (FP loads 2 here); mulx 6-9 blocking dispatch 5-8 (7 and 5 here), udiv 40,
+// udivx 71, blocking one less; fdivd 20; VIS FGA 3, FGM 4
 enum { U3_A0 = 1,
        U3_A1 = 2,
        U3_MS = 4,
@@ -573,10 +582,11 @@ static const OpCost us3[OC_COUNT] = {
     {3, 1, 1, U3_MS},
 };
 
-// SPARC T4: GCC's niagara4.md (Oracle's SPARC T4 Supplement was not at
-// hand): two per cycle and thread, out of order; integer on two slots,
-// multiply 12, divide 35, FP and most VIS 11 (logicals 3), fdivd 37 in
-// the second; loads 5 and stores in the load-store unit
+// SPARC T4: the SPARC T4 Supplement (Oracle, draft D0.4, 2012) A.3, table
+// A-1, and Oracle's T4 white paper (2012): two per cycle and thread, out of
+// order; integer on two slots, multiply 12, divide (sdivx 26-44, sdiv 41-60;
+// 35 here), FP and VIS 11, fdivd 37 in the second; loads 5 and stores in the
+// load-store unit
 enum { N4_S0 = 1,
        N4_S1 = 2,
        N4_LS = 4 };
@@ -600,12 +610,13 @@ static const OpCost n4[OC_COUNT] = {
     {},
 };
 
-// Alpha 21164 (EV5, EV56): four-issue in order to two integer pipes and
-// two FP pipes (E0, E1, FA, FM), integer pipeline of seven stages, FP of
-// ten; GCC's ev5.md: shifts, byte operations, stores and multiplies on E0,
-// branches on E1, loads 2 cycles; the multiplier not pipelined (mull 8
-// cycles holding it 4, mulq and umulh 12 and 8), the divider neither (divt
-// 22); FP add and multiply 4
+// Alpha 21164 (EV5, EV56): its Hardware Reference Manual (EC-QAEQD-TE,
+// 1996), 2.2 and tables 2-8, 2-9: four-issue in order to two integer pipes
+// and two FP pipes (E0, E1, FA, FM), integer pipeline of seven stages, FP of
+// nine; shifts, byte operations, stores and multiplies on E0, branches on
+// E1, loads 2 cycles; the multiplier not pipelined (mull 8 cycles holding it
+// 4, mulq 12 and umulh 14 holding it 8; 12 here), the divider neither (divt
+// 22 to 60; 22 here); FP add and multiply 4
 enum { EV5_E0 = 1,
        EV5_E1 = 2,
        EV5_FA = 4,
@@ -773,11 +784,14 @@ static const OpCost a64[OC_COUNT] = {
 // (Intel Architecture Optimization Manual, 242816-003, 1997, section 3.4.1);
 // Bulldozer's hot loops at 32 bytes, its fetch block (AMD Software
 // Optimization Guide for Family 15h, 47414 rev. 3.08, sections 1.6.4, 7.1.1);
-// i486 and Atom (Bonnell) by GCC's -falign-loops=16 for them (16.2,
-// x86-tune-costs.h, i486_cost and atom_cost), not measured. The Cell PPE
-// dispatches pairs from 8-byte aligned addresses (GCC's cell.md; its
-// rs6000.cc aligns Cell's loops to 8 "for dual issue"); its andi. measured
-// about 13 cycles, not pipelined (slowRecord). The R10000 fetches four
+// the Atom's (Bonnell) at 16 bytes: a loop takes 2 cycles without a 16-byte
+// boundary inside, 3-4 with one (Agner Fog, microarchitecture, 14.8); the
+// i486's at 16, its fetch line (the Intel486 Programmer's Reference Manual,
+// 1992, G.3, asks 16 only for call targets, 4 for jump targets), not
+// measured. The Cell PPE dispatches pairs only from 8-byte aligned addresses
+// (Cell BE Programming Handbook A.6.1); its record forms and sign-extending
+// loads are microcoded (tables A-3, A-4: andi. 11 cycles; measured about 13,
+// not pipelined): slowRecord, slowSextLoad. The R10000 fetches four
 // instructions a cycle at any alignment but not across a 16-word cache
 // block (R10000 Microprocessor User's Manual 1.1, 1.6, stage 1): fetch 16,
 // fetchBlock 64; measured on the R12000 (loops across a block 0.77x).
@@ -791,41 +805,44 @@ static const OpCost a64[OC_COUNT] = {
 // count -27%), 512 recovers them (+27%; kernels +1.9% overall): ahead 512,
 // prefetch. The Cortex-A9's NEON results reach the integer core
 // 11 cycles late (NEON MPE TRM, DDI 0409G, table 3-10): vecXfer 11.
-// The e5500's and e6500's L1 lines are 64 bytes (E6500RM; GCC's rs6000.cc
-// ppce5500_cost, ppce6500_cost): line 64.
+// The e5500's and e6500's L1 lines are 64 bytes (E6500RM 1.1 and table
+// 1-2): line 64.
 // The UltraSPARC III prefetches without MMU miss traps (JPS1 Commonality
 // 1.0.4, A.49, fcn 0-4): prefetch for ultrasparc3.
 // From the 21164 on, loads to $31 and $f31 are prefetches (Alpha
 // Architecture Handbook v4, table A-1): prefetch for ev5.
 // ev6: the 21264's AMASK (its manual, table 2-15: BWX, FIX, MVI, no CIX),
 // prefetches (2.6) and 64-byte Dcache blocks (2.1.5.2): line 64.
-// The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
-// X86_TUNE_USE_BT leaves them out): slowBitOps. On the Pentium bt takes 4
+// On the i486 bt takes 3 clocks, bts, btr and btc 6, against 1 for or and 2
+// for shl with an immediate (Intel486 Programmer's Reference Manual, 1992,
+// chapter 26): slowBitOps. The Pentium Pro's register forms are single
+// micro-ops as or and shl (Agner Fog's instruction tables), its slowBitOps
+// without a source. On the Pentium bt takes 4
 // clocks, bts, btr and btc 7-14, none pairable, against 1 for a shift or
 // logic operation (Agner Fog's instruction tables): slowBitOps.
 // i586 is the Pentium: no cmov, MMX only by +mmx; i686 is the Pentium Pro:
 // cmov, no MMX (that came with the Pentium II);
-// Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID,
-// GCC's PTA_BONNELL); Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog,
-// microarchitecture, 21.9), LZCNT (ABM) without BMI1 and BMI2 (GCC's
-// PTA_BDVER1; BMI1 came with Piledriver, BMI2 with Excavator: PTA_BDVER2,
-// PTA_BDVER4), and software prefetching at -O3
-// (GCC's x86-tune.def: X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL for K6,
-// K8, family 10h, Bulldozer and Bobcat, no Intel CPU or Zen); the 7400
+// Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID);
+// Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog, microarchitecture,
+// 21.9), LZCNT without BMI1 and BMI2 (AMD's Family 15h guide, 47414 rev.
+// 3.08, 2.1: BMI from models 10h, the Piledriver; 9.7: LZCNT), and software
+// prefetching at -O3 (47414 6.5); the 7400
 // AltiVec; RVA23U64 makes C, B (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and
 // Zvbb mandatory (RVA23 Profiles 1.0).
 // x86-64-v2, v3 and v4 are the System V x86-64 psABI's microarchitecture
 // levels as far as rivr has their extensions: v2 SSE4.1 and SSSE3, v3 AVX2
 // (with FMA), F16C, BMI1, BMI2, LZCNT, v4 AVX-512 (F, BW, DQ) and those;
 // no prefetching and no loop alignment, as plain x86-64.
-// POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
-// GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
-// (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
-// those and AltiVec (rs6000-cpus.def: 7400 mask, ISEL, MFCRF); the Cell PPE
-// fsqrt and AltiVec, as the 970 (7400 mask, GPOPT, MFCRF); POWER6 fsqrt and
-// its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
+// POWER4 has fsqrt (POWER4 Redbook 2.3.9; 970FX User's Manual 2.2.1.2), no
+// AltiVec or isel; the e5500 isel, no fsqrt or ISA 2.06 conversions (table
+// 3-1 of the e500mc manual, its 32-bit predecessor; its ldbrx unknown: the
+// e5500RM not read), the e6500 those and AltiVec (E6500RM table 3-1), and
+// ldbrx (table 3-12; not implied here); the Cell PPE fsqrt and AltiVec, as
+// the 970, ldbrx only microcoded (Cell BE Programming Handbook A.2, table
+// A-4); POWER6 fsqrt and its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
 // frin, friz, frip, frim (FPRND, ISA 2.02) only POWER6 and POWER8 of these
-// (rs6000-cpus.def: not power4, 970, cell, e5500, e6500). POWER10 implements
+// (not in the 970FX manual's ISA 2.01 or the Cell Handbook's table A-1;
+// unsupported in the E6500RM's table 3-1). POWER10 implements
 // Power ISA 3.1 (Hot Chips 32), whose AIX and Linux subsets require all of
 // these and VMX/VSX (ISA 3.1B, preface); its decode takes 8 (Thompto et al., ISCA 2021, II.B)
 // armv8.2 (the Cortex-A76 class) has FP16 arithmetic (the N1 guide's
