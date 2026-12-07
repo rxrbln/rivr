@@ -307,14 +307,14 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // ppc64: r12 holds the global entry's address and the high part of TOC-relative accesses
   ri.scratchFree[RC_INT] = w32 ? 3 : 1;
   ri.scratchFree[RC_FP] = 3;
-  // v0..v19 volatile, v20..v31 callee saved; v2..v19 for vectors
+  // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for vectors
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
     if (r < 20)
       ri.callerSaved.set(V0 + r);
     else
       ri.calleeSaved.set(V0 + r);
-    if (r >= 2 && r < 20) {
+    if (r >= 2) {
       ri.allocatable.set(V0 + r);
       ri.order[RC_VEC].push(V0 + r);
     }
@@ -620,8 +620,9 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LFD : w32 ? LWZ
-                                                : LD,
+  MInst m = mI(ri.cls[reg] == RC_VEC ? LVX : ri.cls[reg] == RC_FP ? LFD
+                                         : w32                    ? LWZ
+                                                                  : LD,
                reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -629,8 +630,9 @@ MInst PPC::spillLoad(u32 reg, u32 slot) {
 }
 
 MInst PPC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STFD : w32 ? STW
-                                                 : STD,
+  MInst m = mS(ri.cls[reg] == RC_VEC ? STVX : ri.cls[reg] == RC_FP ? STFD
+                                          : w32                    ? STW
+                                                                   : STD,
                R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
@@ -681,8 +683,10 @@ bool PPC::enableExt(std::string_view name) {
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
     return true;
   }
+  // AltiVec: v20..v31 saved by the callees (VSX not measured yet)
+  vec.regs = 28;
   vec.align = 16;
-  vec.realign = true;
+  vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
@@ -721,8 +725,10 @@ void PPC::finalize(MFunc& f) {
   Vec<std::pair<u32, i64>> saved;
   for (u32 r = 0; r < NPHYS; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      u32 sz = ri.cls[r] == RC_VEC ? 16 : 8;
+      off = alignUp(off, sz);
       saved.push(std::make_pair(r, off));
-      off += 8;
+      off += sz;
     }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
@@ -766,10 +772,10 @@ void PPC::finalize(MFunc& f) {
   }
   pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
   for (auto& s : saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STD, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
+    saveReg(pro, s.first, s.second, F, false);
   insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
-      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LD, s.first, R1, s.second), dwarfReg(s.first)));
+      saveReg(epi, s.first, s.second, F, true);
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {
       epi.push(mI(LD, R0, R1, 16));
@@ -779,6 +785,24 @@ void PPC::finalize(MFunc& f) {
       epi.push(cfiRestore(mt, LR_DWARF));
     }
   });
+}
+
+// a callee saved register at r1 + off of a frame of F bytes stored or
+// restored (vector registers by stvx and lvx, their offset in r0)
+void PPC::saveReg(Vec<MInst>& out, u32 r, i64 off, i64 F, bool restore) {
+  u8 c = ri.cls[r];
+  if (restore)
+    out.push(cfiRestore(mI(c == RC_VEC ? LVX : c == RC_FP ? LFD
+                                           : w32          ? LWZ
+                                                          : LD,
+                           r, R1, off),
+                        dwarfReg(r)));
+  else
+    out.push(cfiSave(mS(c == RC_VEC ? STVX : c == RC_FP ? STFD
+                                         : w32          ? STW
+                                                        : STD,
+                        R1, r, off),
+                     dwarfReg(r), off - F));
 }
 
 // r0..r31 are 0..31, f0..f31 32..63, the link register 65
@@ -804,10 +828,11 @@ void PPC::finalize32(MFunc& f) {
   for (u32 r = 0; r < NPHYS; r++) {
     if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
       continue;
-    bool fp = ri.cls[r] == RC_FP;
-    off = alignUp(off, fp ? 8 : 4);
+    u32 sz = ri.cls[r] == RC_VEC ? 16 : ri.cls[r] == RC_FP ? 8
+                                                           : 4;
+    off = alignUp(off, sz);
     saved.push(std::make_pair(r, off));
-    off += fp ? 8 : 4;
+    off += sz;
   }
   bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
   i64 F = leaf ? 0 : alignUp(off, 16);
@@ -843,10 +868,10 @@ void PPC::finalize32(MFunc& f) {
   }
   pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
   for (auto& s : saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STFD : STW, R1, s.first, s.second), dwarfReg(s.first), s.second - F));
+    saveReg(pro, s.first, s.second, F, false);
   insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
     for (auto& s : saved)
-      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LFD : LWZ, s.first, R1, s.second), dwarfReg(s.first)));
+      saveReg(epi, s.first, s.second, F, true);
     epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
     if (f.hasCalls) {
       epi.push(mI(LWZ, R0, R1, 4));
@@ -1255,6 +1280,15 @@ struct PpcEmitter : Emitter {
       bool st = m.op != LVX;
       u32 vt = (st ? a : d) & 31, base = st ? d : a;
       u32 ra = m.index ? base : 0, rb = m.index ? m.r[m.index] : base;
+      // a displacement (stack slots): base + r0
+      if (!m.index && m.imm) {
+        if (fits16(m.imm))
+          b32(dform(14, R0, 0, m.imm));
+        else
+          loadR0(m.imm);
+        ra = base;
+        rb = R0;
+      }
       b32(31u << 26 | vt << 21 | ra << 16 | rb << 11 | (u32)xo[m.op - LVX] << 1);
       break;
     }

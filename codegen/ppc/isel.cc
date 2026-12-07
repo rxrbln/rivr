@@ -1204,6 +1204,20 @@ struct Sel : ISel {
       x = t;
     }
   }
+  // VUnpack: part j's elements of x, one half per level (big endian the
+  // high one for a clear bit, little endian the low one)
+  void unpack(Inst* i, u32 x) {
+    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
+    for (u32 l = s; l < L; l++) {
+      bool bit = (u64)i->imm >> (L - 1 - l) & 1, hi = be != bit;
+      u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
+      if (i->sign)
+        put(mI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0));
+      else
+        put(mR((u16)((hi ? VMRGHB : VMRGLB) + l), t, z, x));
+      x = t;
+    }
+  }
   // a VLoad of narrower elements, their n bytes in lane order: POWER8 loads
   // them into a general register (big endian shifted to the top); AltiVec
   // permutes the aligned vectors of the first and the last byte (one if
@@ -1420,6 +1434,7 @@ struct Sel : ISel {
       put(mI(be ? LVSR : LVSL, v(i), n, 0));
       break;
     }
+    case ::Op::VUnpack: unpack(i, reg(a)); break;
     case ::Op::VRealign: {
       MInst m = mR(VPERM, v(i), reg(be ? a : b), reg(be ? b : a));
       m.nu = 3;
