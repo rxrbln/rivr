@@ -499,18 +499,18 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst ARM32::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_INT ? LDR : isSOdd(reg) ? VLDRS
-                                                         : VLDRD,
+MInst ARM32::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_INT ? LDR : isSOdd(reg) ? VLDRS
+                                                 : VLDRD,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst ARM32::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_INT ? STR : isSOdd(reg) ? VSTRS
-                                                         : VSTRD,
+MInst ARM32::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_INT ? STR : isSOdd(reg) ? VSTRS
+                                                 : VSTRD,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

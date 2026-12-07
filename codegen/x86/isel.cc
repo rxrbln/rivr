@@ -3013,26 +3013,28 @@ static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
 }
 
 void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
-  // vectors and floats share the xmm registers: vectors get xmm6-xmm13
-  // (ymm with AVX2), or mm0-mm7 with MMX
+  // vectors and floats share the xmm registers (ymm with AVX2, zmm with
+  // AVX-512 and zmm16-31 first): vectors from xmm6 up, floats from xmm5
+  // down; the spill scratch pair after them (RegInfo::scratchFree). MMX:
+  // mm0-mm5 and mm6, mm7. i386: xmm0-xmm5, scalar floats then on the x87
   bool vec = false;
   for (Block* b : f.blocks)
     for (Inst* i : b->insts)
       vec |= isVecTy(i->ty);
   if (vec && (ext & (EXT_MMX | EXT_3DNOW))) {
-    for (u32 r = 0; r < 8; r++)
+    for (u32 r = 0; r < 6; r++)
       mf.order[RC_VEC].push(MM0 + r);
+  } else if (vec && m32) {
+    for (u32 r = 0; r < 6; r++)
+      mf.order[RC_VEC].push(XMM0 + r);
   } else if (vec) {
-    // i386: all eight, scalar floats then on the x87; AVX-512 zmm16-31 too
-    u32 lo = m32 ? 0 : 6, hi = m32 ? 8 : 14;
     if (ext & EXT_AVX512)
       for (u32 r = 0; r < 16; r++)
         mf.order[RC_VEC].push(ZMM16 + r);
-    for (u32 r = lo; r < hi; r++)
-      mf.order[RC_VEC].push(XMM0 + r);
-    for (u32 r : ri.order[RC_FP])
-      if (!m32 && (r < XMM0 + lo || r >= XMM0 + hi))
-        mf.order[RC_FP].push(r);
+    for (u32 r = 0; r < 14; r++)
+      mf.order[RC_VEC].push(XMM0 + (r + 6) % 14);
+    for (u32 r = 14; r-- > 0;)
+      mf.order[RC_FP].push(XMM0 + (r + 6) % 14);
   }
   Sel s(m, f, mf);
   s.m32 = m32;

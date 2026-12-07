@@ -394,8 +394,8 @@ struct RISCV : Target {
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
   bool remat(const MInst& m) override {

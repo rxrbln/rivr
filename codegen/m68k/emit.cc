@@ -238,15 +238,15 @@ void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst M68K::spillLoad(u32 reg, u32 slot) {
-  MInst m = mLd(ri.cls[reg] == RC_FP ? FLDD : LD32, reg, SP, 0);
+MInst M68K::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mLd(cls == RC_FP ? FLDD : LD32, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst M68K::spillStore(u32 reg, u32 slot) {
-  MInst m = mSt(ri.cls[reg] == RC_FP ? FSTD : ST32, SP, reg, 0);
+MInst M68K::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mSt(cls == RC_FP ? FSTD : ST32, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;

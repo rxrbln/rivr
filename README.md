@@ -146,9 +146,30 @@ Working end to end on all targets:
   RegScavenger does; also where a scratch register shares storage with
   another operand's), and a copy to or from a spilled value becomes one
   load or store. Registers of classes that share storage
-  (`RegInfo::alias`: SH-4's quads and their pairs) block each other in
-  the scan, are not evicted across classes, and spill code of one class
-  keeps the other from allocating scratch registers sharing its own. A value whose only
+  (`RegInfo::alias`: SH-4's quads and their pairs; or the same registers
+  in two classes' orders: scalar floats and vectors in x86's `xmm` and
+  AArch64's `v` registers) block each other in the scan, are not evicted
+  across classes, and spill code of one class through its scratch
+  registers keeps the other from allocating those it shares. Vector values
+  spill like the others (Chaitin's spill everywhere; the spill hooks take
+  the value's class, as one register may hold either): to slots of the
+  unit's vector size (`Target::spillSize`, 8 to 64 bytes) aligned to it up
+  to the stack's alignment (`Target::spillAlign`), loaded and stored whole
+  by the backend's vector move. x86-64's System V stack is aligned to 16
+  bytes, so AVX2's and AVX-512's 32 and 64-byte slots are 16-byte aligned
+  and moved by `vmovdqu`/`vmovdqu64`, which take any alignment, instead of
+  realigning frames (which needs a frame pointer); 16-byte slots stay
+  aligned for legacy SSE's memory operands, into which x86 folds spilled
+  vector sources (`padd`, `psub`, `pand`, `por`, `pxor`, `pmullw`,
+  `pcmpeqd`, `addps` and the other float operations, `punpckl`, 3DNow!'s:
+  `X86::foldSpill`, the same as for scalars). AArch64 NEON spills `q`
+  registers by `ldr q`/`str q`; a vector stays out of `v8`-`v15` across
+  calls, which preserve only their low halves `d8`-`d15`
+  (`RegInfo::vecClobbered`, AAPCS64); PowerPC's AltiVec by `lvx`/`stvx`
+  through `v0` and `v1`. Scalable vectors (SVE, RISC-V V) have no slot of
+  a fixed size and do not spill yet; nor does 32-bit ARM's NEON
+  (`Target::vecSpills`). `--vec-regs N` sets the vectorizer's budget
+  beyond the registers to test vector spills (`tests/vecspill.rv`). A value whose only
   definition is a single-instruction constant load (on AArch64, RISC-V
   64 and 64-bit PowerPC also a global's address) is rematerialized
   instead (Briggs, Cooper and Torczon): no slot, the load again at each
@@ -222,11 +243,13 @@ Working end to end on all targets:
   for the reload forwarding (a latch inheriting its single
   predecessor's registers) measured no gain there or in the suites. Caller saved ones come before the first callee saved register, so leaf functions take them instead
   of saving one. Allocated where nothing outside the allocator writes
-  them: x86-64 `r10`/`r11`, `xmm14`/`xmm15`; AArch64 `x16`/`x17`,
-  `v30`/`v31`; RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`,
-  `FP5`/`FP6`, `xmm6`/`xmm7`; m68k `d6`/`d7`, `a5`/`a6`, `fp6`/`fp7`;
-  PowerPC `r11` and on 32-bit `r12` (ppc64: `r12` holds the global
-  entry's address and the high part of TOC-relative accesses), `f0`/`f31`;
+  them: x86-64 `r10`/`r11`, `xmm14`/`xmm15` (for floats and vectors;
+  MMX `mm6`/`mm7`); AArch64 `x16`/`x17`, `v30`/`v31` (NEON vectors too);
+  RISC-V `t0`/`t1`, `ft10`/`ft11`; i386 `esi`/`edi`, `FP5`/`FP6`,
+  `xmm6`/`xmm7` (floats and vectors; MMX `mm6`/`mm7`); m68k `d6`/`d7`,
+  `a5`/`a6`, `fp6`/`fp7`; PowerPC `r11` and on 32-bit `r12` (ppc64: `r12`
+  holds the global entry's address and the high part of TOC-relative
+  accesses), `f0`/`f31`, `v0`/`v1`;
   MIPS `t9` and, without PIC, `t8` (PIC long jumps keep `ra` in it), the
   float scratch pair; 32-bit ARM `lr` (a frame saves it then) and
   `d14`/`d15`, not `r12` (the emitter's temporary for unencodable
@@ -2142,8 +2165,10 @@ Working end to end on all targets:
     in both directions (before, `c[i] = 7; e[i] = d[i]` with `d = c + 1`
     read the stored 7s), an access between the stores of a merged location
     (its scalar order depends on the path) against any overlap.
-  - Vector values have no spill slots yet, so the vectorizer limits the
-    vector values live at once to the unit's registers. Where the splats
+  - The vectorizer limits the vector values live at once to the unit's
+    budget (`VecUnit::regs`); where vectors spill (x86, AArch64 NEON,
+    PowerPC; see the register allocator) it bounds the spills, elsewhere
+    (SVE, RISC-V V, 32-bit ARM's NEON) the code depends on it. Where the splats
     of invariants exceed them, those used least are made at each use
     instead of before the loop (rematerialized, Briggs, Cooper and Torczon
     1992; x86 and AArch64, `VecUnit::splatLocal`): AVX2 `rgba-y` and
@@ -2318,7 +2343,7 @@ Working end to end on all targets:
     0.1027 cycles per byte (1.12x; 20 gives the same); LINPACK and
     SciMark change register names only, the same cycles; 28 would spill
     scalar floats in SciMark's `lu_factor`. Every test program compiles
-    at each budget (vectors do not spill). EVEX forms with
+    at each budget. EVEX forms with
     compressed displacements, native `vprold`/`vprolq`, 64-bit
     multiplication and arithmetic shifts. After the full vectors, the
     remainder is one partial vector under `k1 = bzhi(-1, min(rem, lanes))`,

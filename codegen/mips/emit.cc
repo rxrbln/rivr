@@ -381,18 +381,18 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst MIPS::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDC1 : w64 ? LD
-                                                 : LW,
+MInst MIPS::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? LDC1 : w64 ? LD
+                                         : LW,
                reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst MIPS::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? SDC1 : w64 ? SD
-                                                 : SW,
+MInst MIPS::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? SDC1 : w64 ? SD
+                                         : SW,
                SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

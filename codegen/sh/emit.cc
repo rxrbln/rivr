@@ -258,20 +258,20 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 // FP spill slots hold a pair in memory order: a single (in fr2k, the
 // high word) at offset 4; quads their lanes in order
-MInst SH4::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(isFV(reg) ? VLD : isFO(reg)          ? FLDS
-                             : ri.cls[reg] == RC_FP ? FLDD
-                                                    : LDL,
+MInst SH4::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(isFV(reg) ? VLD : isFO(reg)  ? FLDS
+                             : cls == RC_FP ? FLDD
+                                            : LDL,
                reg, SP, isFO(reg) ? 4 : 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst SH4::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(isFV(reg) ? VST : isFO(reg)          ? FSTS
-                             : ri.cls[reg] == RC_FP ? FSTD
-                                                    : STL,
+MInst SH4::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(isFV(reg) ? VST : isFO(reg)  ? FSTS
+                             : cls == RC_FP ? FSTD
+                                            : STL,
                SP, reg, isFO(reg) ? 4 : 0);
   m.flags = MF_FRAME;
   m.sym = slot;

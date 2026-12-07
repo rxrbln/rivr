@@ -273,8 +273,8 @@ struct M68K : Target {
     return true;
   }
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {

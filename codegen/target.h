@@ -228,6 +228,7 @@ struct RegInfo {
   u8 scratchFree[RC_COUNT] = {};  // bit k: scratch[c][k] allocated in a class that needs no spill code
   RegSet sub[2];                  // subsets a vreg may be restricted to (MFunc::vsub; i386: byte registers)
   RegSet spread;                  // what the least recently used choice (Target::spreadRegs) takes first
+  RegSet vecClobbered;            // callee saved only in part (AArch64 v8-v15: d8-d15), no vector lives across calls in them
   u8 cls[NPHYS] = {};             // class of each physical register
   Vec<u32> alias[NPHYS];          // registers of other classes sharing storage (SH-4 quads and their pairs)
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
@@ -498,15 +499,20 @@ struct Target : TargetCost {
   // m branches and writes a register (i860's bla): a spill store after it
   // would run on the fall-through alone, so its defs keep their registers
   virtual bool branchDef(const MInst& m) { return false; }
-  virtual MInst spillLoad(u32 reg, u32 slot) = 0;
-  virtual MInst spillStore(u32 reg, u32 slot) = 0;
+  // reg holding a value of class cls (x86's xmm and AArch64's v registers
+  // hold scalar floats and vectors)
+  virtual MInst spillLoad(u32 reg, u32 slot, u8 cls) = 0;
+  virtual MInst spillStore(u32 reg, u32 slot, u8 cls) = 0;
   // a register copy d = s cheaper than a reload, for a slot s still holds
   virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
   // m reads its use r[j] from spill slot s instead (a memory operand form,
   // MF_FRAME); a def tied to r[j] then goes to the slot too (read-modify-write)
   virtual bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) { return false; }
   virtual u32 spillSize(u8 cls) { return 8; }
-  // vector registers of a fixed size spill (SH-4 quads), scalable ones not yet
+  // below the size where the stack is aligned less (x86's 32 and 64-byte
+  // vectors through unaligned moves)
+  virtual u32 spillAlign(u8 cls) { return spillSize(cls); }
+  // vector registers of a fixed size spill, scalable ones (SVE, RISC-V V) not yet
   virtual bool vecSpills() { return false; }
   virtual bool isCopy(const MInst& m, u32& d, u32& s) = 0;
   // m loads a constant into r[0] alone, so it may run again at each use

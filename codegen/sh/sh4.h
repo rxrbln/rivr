@@ -216,8 +216,8 @@ struct SH4 : Target {
   SH4();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_FP ? 8
                                                                             : 4; }
   bool vecSpills() override { return true; }

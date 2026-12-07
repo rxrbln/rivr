@@ -261,8 +261,8 @@ struct ARM32 : Target {
   void schedInfo(const MInst& m, SchedInfo& s) override;
   bool addImm(const MInst& m, u32& r, i64& k) override;
   bool dispFits(const MInst& m, i64 d) override;
-  MInst spillLoad(u32 reg, u32 slot) override;
-  MInst spillStore(u32 reg, u32 slot) override;
+  MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
+  MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   u32 spillSize(u8 cls) override { return cls == RC_INT ? 4 : 8; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }

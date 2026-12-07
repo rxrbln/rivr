@@ -616,8 +616,9 @@ part_ext() {
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
 		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes;
 		# opt/vfloat: float compares, min, max, conversions and sums in lanes;
-		# opt/vapprox: -ffast-math estimates of division and square root
-		for vt in vector vec16 vsearch utf8 realign opt/neon opt/vfloat opt/vapprox; do
+		# opt/vapprox: -ffast-math estimates of division and square root;
+		# vecspill: vector values spilled to the stack
+		for vt in vector vec16 vsearch utf8 realign vecspill opt/neon opt/vfloat opt/vapprox; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU

@@ -389,7 +389,7 @@ RISCV::RISCV() {
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
   features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
-  features |= FT_DIV32;                                                 // divw, divuw, remw, remuw
+  features |= FT_DIV32;                                                          // divw, divuw, remw, remuw
   addr.dispLo = -2048;
   addr.dispHi = 2047;
   elfAbs32 = 1;     // R_RISCV_32
@@ -637,15 +637,15 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst RISCV::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? FLD : LD, reg, SP, 0);
+MInst RISCV::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? FLD : LD, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst RISCV::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? FSD : SD, SP, reg, 0);
+MInst RISCV::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? FSD : SD, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;

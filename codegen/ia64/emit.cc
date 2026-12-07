@@ -301,16 +301,16 @@ void IA64::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   }
 }
 
-MInst IA64::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDFF : LD8, reg, SP, 0);
+MInst IA64::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? LDFF : LD8, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   m.aux = 2;
   return m;
 }
 
-MInst IA64::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STFSP : ST8, SP, reg, 0);
+MInst IA64::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? STFSP : ST8, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   m.aux = 2;

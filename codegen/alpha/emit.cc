@@ -342,15 +342,15 @@ void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
   }
 }
 
-MInst Alpha::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_FP ? LDT : LDQ, reg, SP, 0);
+MInst Alpha::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_FP ? LDT : LDQ, reg, SP, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst Alpha::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_FP ? STT : STQ, SP, reg, 0);
+MInst Alpha::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_FP ? STT : STQ, SP, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;

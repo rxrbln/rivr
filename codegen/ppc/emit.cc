@@ -310,7 +310,11 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   // ppc64: r12 holds the global entry's address and the high part of TOC-relative accesses
   ri.scratchFree[RC_INT] = w32 ? 3 : 1;
   ri.scratchFree[RC_FP] = 3;
-  // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for vectors
+  // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for
+  // vectors, v0 and v1 for their spill code
+  ri.scratch[RC_VEC][0] = V0;
+  ri.scratch[RC_VEC][1] = V0 + 1;
+  ri.scratchFree[RC_VEC] = 3;
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
     if (r < 20)
@@ -679,20 +683,20 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     s.slots++;
 }
 
-MInst PPC::spillLoad(u32 reg, u32 slot) {
-  MInst m = mI(ri.cls[reg] == RC_VEC ? LVX : ri.cls[reg] == RC_FP ? LFD
-                                         : w32                    ? LWZ
-                                                                  : LD,
+MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {
+  MInst m = mI(cls == RC_VEC ? LVX : cls == RC_FP ? LFD
+                                 : w32            ? LWZ
+                                                  : LD,
                reg, R1, 0);
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
 }
 
-MInst PPC::spillStore(u32 reg, u32 slot) {
-  MInst m = mS(ri.cls[reg] == RC_VEC ? STVX : ri.cls[reg] == RC_FP ? STFD
-                                          : w32                    ? STW
-                                                                   : STD,
+MInst PPC::spillStore(u32 reg, u32 slot, u8 cls) {
+  MInst m = mS(cls == RC_VEC ? STVX : cls == RC_FP ? STFD
+                                  : w32            ? STW
+                                                   : STD,
                R1, reg, 0);
   m.flags = MF_FRAME;
   m.sym = slot;

@@ -352,9 +352,9 @@ X86::X86(bool i386) {
     if (r < 14)
       ri.allocatable.set(XMM0 + r);
   }
-  ri.scratch[RC_FP][0] = XMM14;
-  ri.scratch[RC_FP][1] = XMM15;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
+  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM14;
+  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM15;
+  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
   for (u32 r = 0; r < 8; r++) {
     ri.cls[MM0 + r] = RC_VEC;
     ri.callerSaved.set(MM0 + r);
@@ -791,36 +791,57 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case JCC: s.uses.push(FLAGS); break;
   default: break;
   }
+  // a vector operation reading a spill slot
+  if (vecFold(m.op) && (m.aux & X_MEM))
+    mem(s.cls, true, false, 2, 0);
 }
 
-MInst X86::spillLoad(u32 reg, u32 slot) {
+MInst X86::spillLoad(u32 reg, u32 slot, u8 cls) {
   MInst m = mLd(LD64, reg, RSP, 0);
-  if (ri.cls[reg] == RC_FP) {
+  if (cls == RC_FP) {
     m.op = LDF;
     m.aux = !m32 || (ext & EXT_SSE2);
   }
-  if (ri.cls[reg] == RC_X87) {
+  if (cls == RC_X87) {
     m.op = XLD;
     m.aux = XK_F80;
   }
-  m.flags = MF_FRAME;
+  if (cls == RC_VEC) {
+    m.op = MOVDQU_LD;
+    m.aux = vecAux();
+  }
+  // i386: an MMX move clobbers the x87 registers too
+  m.flags = MF_FRAME | (m32 && cls == RC_VEC && (m.aux & X_MMX) ? (u32)MF_TGT : 0u);
   m.sym = slot;
   return m;
 }
 
-MInst X86::spillStore(u32 reg, u32 slot) {
+MInst X86::spillStore(u32 reg, u32 slot, u8 cls) {
   MInst m = mSt(ST64, RSP, reg, 0);
-  if (ri.cls[reg] == RC_FP) {
+  if (cls == RC_FP) {
     m.op = STF;
     m.aux = !m32 || (ext & EXT_SSE2);
   }
-  if (ri.cls[reg] == RC_X87) {
+  if (cls == RC_X87) {
     m.op = XST;
     m.aux = XK_F80;
   }
-  m.flags = MF_FRAME;
+  if (cls == RC_VEC) {
+    m.op = MOVDQU_ST;
+    m.aux = vecAux();
+  }
+  m.flags = MF_FRAME | (m32 && cls == RC_VEC && (m.aux & X_MMX) ? (u32)MF_TGT : 0u);
   m.sym = slot;
   return m;
+}
+
+u32 X86::vecAux() const {
+  if (ext & (EXT_MMX | EXT_3DNOW))
+    return X_MMX;
+  if (ext & EXT_AVX512)
+    return X_EVEX | 3u << X_LANE;
+  return ext & EXT_AVX2 ? (u32)X_VEX : ext & EXT_AVX ? X_VEX | X_V128
+                                                     : 0u;
 }
 
 // the memory operand forms of the ALU, compare and scalar SSE operations;
@@ -828,6 +849,18 @@ MInst X86::spillStore(u32 reg, u32 slot) {
 bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   if (m.flags || m.index)
     return false;
+  // vector operations d = a op s: s from the slot (whole vectors; 16-byte
+  // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
+  if (vecFold(m.op)) {
+    if (j != 2 || m.nu != 2 || (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
+      return false;
+    m.r[2] = RSP;
+    m.aux |= X_MEM;
+    m.flags = MF_FRAME;
+    m.sym = slot;
+    m.imm = 0;
+    return true;
+  }
   bool full = m32 || !m.aux;
   u8 msize = full && !m32 ? 8 : 4;
   MInst x;
@@ -956,6 +989,10 @@ bool X86::enableExt(std::string_view name) {
     features |= FT_PREFETCH;
   else
     features &= ~(u32)FT_PREFETCH;
+  // the vectors' spill scratch: mm6 and mm7 or the floats' xmm pair
+  bool mm = ext & (EXT_MMX | EXT_3DNOW);
+  for (u32 k = 0; k < countof(ri.scratch[RC_VEC]); k++)
+    ri.scratch[RC_VEC][k] = mm ? MM0 + 6 + k : ri.scratch[RC_FP][k];
   return ok;
 }
 
@@ -1932,7 +1969,7 @@ struct X64Emitter : Emitter {
       static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
                               0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
-      vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, false);
+      vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
       break;
     }
     // 3DNow!: 0F 0F modrm, then the operation (AMD 21928, table 2)
@@ -1946,7 +1983,7 @@ struct X64Emitter : Emitter {
     case PFCMPGT:
     case PFACC: {
       static const u8 op[] = {0x9E, 0x9A, 0xB4, 0x94, 0xA4, 0xB0, 0x90, 0xA0, 0xAE};
-      vx(m, 0, 1, 0x0F, r0, 0, r2, false);
+      vx(m, 0, 1, 0x0F, r0, 0, r2, m.aux & X_MEM, m.imm);
       b8(op[m.op - PFADD]);
       break;
     }

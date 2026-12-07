@@ -68,8 +68,9 @@ void X86::init32() {
     ri.callerSaved.set(MM0 + r);
     ri.allocatable.set(MM0 + r);
   }
-  ri.scratch[RC_FP][0] = XMM0 + 6;
-  ri.scratch[RC_FP][1] = XMM0 + 7;
+  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM0 + 6;
+  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM0 + 7;
+  ri.scratchFree[RC_VEC] = 3;
 }
 
 void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
