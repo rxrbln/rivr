@@ -6573,6 +6573,21 @@ IEEE). rivr's "vec" uses the extension's vector unit (none at the
 baseline); gcc's -O3 column is `-march=native` (AVX-512) and not
 comparable. Dhrystone by hand with 10^8 runs.
 
+On an AMD Am5x86-WB (133 MHz, 486 class with a 16 KB write-back cache,
+53 MB RAM, NFS root) the objects build here: rivr `--target i386`, the C++
+side by gcc 16.1 `-m32 -march=i486`; the machine linked them (its gcc 15.2,
+glibc 2.43, minutes for the driver alone), too slow for the compiles and
+too small for SHA-256's 64 MiB. Its static glibc and gcc runtime, copied
+to the host, let the host link the next runs.
+Richards, ms per 1000000 idle task runs (lower is better):
+
+| Am5x86-WB | Richards ms | vs gcc `-O2` |
+|-----------|------------:|-------------:|
+| rivr `-O2` | 6724.7 | 0.98x |
+| gcc `-O2` without vectorizing | 6134.5 | 1.07x |
+| gcc `-O2` | 6580.3 | 1.00x |
+| gcc `-O3 -march=i486` | 5880.5 | 1.12x |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
