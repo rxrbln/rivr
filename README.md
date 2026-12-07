@@ -6746,6 +6746,7 @@ machine, master 3bade7e (after the CoreMark instruction count work): rivr
 | SHA-256, 4 MiB (MB/s) | 3.0 | 3.4 | 0.88x | |
 | Dhrystone, 5000000 runs (Dhry/s) | 488219 | 317089 | 1.54x | |
 | Dhrystone DMIPS | 277.9 | 180.5 | | |
+| CoreMark workloads (iter/s) | 342 | 424 | 0.81x | 432 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
