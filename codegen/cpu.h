@@ -6,10 +6,12 @@
 #include "codegen/target.h"
 
 // an operation class's result latency, the cycles its unit stays busy, the
-// cycles it holds the issue stage, the units it issues to (one of the mask)
+// cycles it holds the issue stage, the units it issues to (one of the mask),
+// whether it issues alone in its cycle (not paired)
 struct OpCost {
   u8 lat, occ, iss;
   u16 units;
+  bool alone = false;
 };
 
 struct CpuModel {

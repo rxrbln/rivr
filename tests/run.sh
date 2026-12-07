@@ -190,8 +190,8 @@ cpu_models() {
 		return
 	fi
 	case $1 in
-	x86-64) echo "atom/ bulldozer/" ;;
-	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
+	x86-64) echo "atom/ bulldozer/ x86-64-v2/ x86-64-v3/ x86-64-v4/" ;;
+	i386) echo "i486/ i586/pentium i686/pentium2 atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
 	ppc) echo "603/603 7400/7400" ;;
 	ppc64) echo "power4/ e5500/ e6500/ cell/ power8/power8" ;;
 	ppc64be) echo "power4/power5+ 970/970 power6/power7 e5500/ e6500/e6500 cell/970 power8/power8" ;;
