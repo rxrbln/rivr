@@ -171,6 +171,7 @@ static const char* names[] = {
     "kmovq.g",
     "leab",
     "jmpr",
+    "jmpt",
     "add.m",
     "sub.m",
     "and.m",
@@ -1191,6 +1192,10 @@ struct X64Emitter : Emitter {
     }
   }
   u8 padByte() override { return 0xCC; }
+  void tableAbs(u32 off) override {
+    reloc(REL_ABS32, RS_FUNC, f.index, off);
+    b32(0);
+  }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
   void rex(bool w, u32 reg, u32 base, bool byteRegs = false, u32 index = 0) {
@@ -1792,6 +1797,13 @@ struct X64Emitter : Emitter {
       b8(0xFF);
       modrr(4, r0);
       break;
+    case JMPT:
+      b8(0xFF);
+      b8(0x24);
+      b8(0x80 | (r0 & 7) << 3 | 5);
+      reloc(REL_ABS32, RS_FUNC, f.index, boff[m.sym]);
+      b32(0);
+      break;
     case JCC: {
       i64 d = dest(m) - here;
       if (st == 0) {
@@ -2240,7 +2252,7 @@ const char* X86::regName(u32 r, char* buf) {
 }
 
 u8 X86::symKind(u16 op) {
-  if (op == P_J || op == JCC || op == LEAB)
+  if (op == P_J || op == JCC || op == LEAB || op == JMPT)
     return SYM_BLOCK;
   if (op == P_CALL || op == P_LAF || op == P_TAIL)
     return SYM_FUNC;

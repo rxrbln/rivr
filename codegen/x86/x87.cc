@@ -481,7 +481,7 @@ struct Stackifier {
         res.push(m);
         continue;
       }
-      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR)) {
+      if (!finished && (m.op == JCC || m.op == P_J || m.op == JMPR || m.op == JMPT)) {
         finishBlock(b);
         finished = true;
       }

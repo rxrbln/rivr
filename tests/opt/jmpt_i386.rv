@@ -1,0 +1,34 @@
+// i386 without a PC base: a jump table of absolute addresses, one jmp
+// *table(, i, 4) (with --pic the table of offsets stays, tests/switch.rv);
+// code() inlined twice
+// ir-target: i386
+// asm-count: 2 jmpt
+// asm-not: jmpr
+// modes: base obj
+fn i32 code(i32 x) {
+    switch x {
+    case 0:
+        return 3;
+    case 1, 4:
+        return 7;
+    case 2:
+        return 5;
+    case 3:
+        return 1;
+    case 5:
+        return 9;
+    case 6:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+fn main() {
+    i32 s = 0;
+    for (i32 x = -2; x < 9; x += 1) {
+        printf("%d ", code(x));
+        s = s * 3 + code(x);
+    }
+    printf("%d\n", s);
+}

@@ -239,6 +239,7 @@ enum Op : u16 {
   KMOVQG,    // general d = k2
   LEAB,
   JMPR,  // d = address of block sym (RIP relative) / jmp to s
+  JMPT,  // i386: jmp to entry s of the table of absolute addresses at block sym
   // memory operands (ISel::memSource), the base and index after the
   // registers as in the loads; aux = 1 for 32 bits, the precision
   ADDM,

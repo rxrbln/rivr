@@ -1213,7 +1213,8 @@ Working end to end on all targets:
   A table's index `x - lo` is computed once for its range check and the
   table, and is `x` itself for tables from 0.
   A jump table holds 32-bit offsets of the targets from the table, after
-  the function's code (no relocations, also in objects and the JIT); the
+  the function's code (no relocations, also in objects and the JIT; i386
+  without a PC base absolute addresses, see the i386 backend); the
   backends load the table address PC-relative (`lea`, `adr`,
   `auipc`/`addi`, `bcl`/`mflr`), the entry, and jump through a register.
   On 32-bit targets a 64-bit value switches on its high word, then on its
@@ -2989,7 +2990,12 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   encoder. The 32-bit mode drops REX prefixes (operations are 32 bits
   wide, `cqo` becomes `cdq`), addresses data and functions absolutely
   (`mov r, imm32`, `[disp32]`; `R_386_32`, calls `R_386_PC32`) instead of
-  RIP relative, and loads a jump table's address the same way. A global
+  RIP relative. A jump table without a PC base (not `--pic`) holds
+  absolute addresses (`R_386_32` of the function plus the target's
+  offset) and is one `jmp *table(, i, 4)` instead of `mov $table`, the
+  load of the offset, `add` and `jmp *reg` with two registers:
+  CoreMark's `core_state_transition` saves two callee-saved registers
+  less (50 million instructions less). A global
   indexed by a register is `[disp32 + index * scale]` (`K(,%esi,4)`)
   instead of the address in a register, which i386 has few of (not on
   x87 operations or accesses without another operand, whose index would
@@ -6684,6 +6690,7 @@ recognition), the list `core_bench_list`, `core_list_mergesort`,
 | `lea` padding | 8458 | 3114 | 1719 | 1160 | 2423 |
 | `test` of a condition's `and`, known widths | 8294 | 3106 | 1719 | 1013 | 2414 |
 | narrowed loads | 8237 | 3106 | 1719 | 1013 | 2357 |
+| i386 absolute jump tables | 8187 | 3106 | 1669 | 1013 | 2357 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
