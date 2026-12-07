@@ -1,0 +1,49 @@
+// A load whose users read only its low bytes reads those: the low end of
+// the word, at its start little endian, at its end big endian (CoreMark's
+// list search on (data16 & 0xff)) where that makes a mask redundant
+// ir: loadu8
+// ir: loadu16
+// ir: loadu32
+// ir-not: loads16
+
+struct Item {
+    i16 data16;
+    i16 idx;
+    u32 word;
+    u64 wide;
+}
+
+pub fn i32 low8(*Item p) {
+    p.data16 as i32 & 0xff
+}
+
+pub fn u32 low16(*Item p) {
+    p.word & 0xffff
+}
+
+pub fn u64 low32(*Item p) {
+    p.wide & 0xffffffff
+}
+
+// the byte search of a list: the low byte of each element's i16
+pub fn isize find(*Item a, isize n, i32 v) {
+    for (isize i = 0; i < n; i += 1)
+        if ((a[i].data16 as i32 & 0xff) == v)
+            return i;
+    -1
+}
+
+fn main() {
+    [4]Item a;
+    for (isize i = 0; i < 4; i += 1) {
+        a[i].data16 = (0x1234 + i * 0x2211) as i16;
+        a[i].idx = i as i16;
+        a[i].word = 0x89abcdef + i as u32;
+        a[i].wide = 0x0123456789abcdef + i as u64;
+    }
+    a[3].data16 = -2;
+    printf("%d %d %u %u\n", low8(&a[0]), low8(&a[3]), low16(&a[1]), low16(&a[2]));
+    printf("%u %u\n", low32(&a[0]) as u32, low32(&a[3]) as u32);
+    printf("%d %d %d %d\n", find(&a[0], 4, 0x34), find(&a[0], 4, 0x56), find(&a[0], 4, 0xfe),
+        find(&a[0], 4, 0x12));
+}

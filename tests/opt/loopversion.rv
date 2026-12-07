@@ -5,9 +5,10 @@
 // other accesses do not overlap it (one store16 after the copy, one in the
 // original loop); a location alias analysis separates from the loop's
 // other accesses is promoted in place, without a copy (one store64 per exit,
-// main's copy of find folds to one)
+// main's copy of find folds to one); x's loads and a[k]'s (its low half,
+// all the 16-bit sum reads) in both loops
 // ir-count: 2 store16
-// ir-count: 2 loadu16
+// ir-count: 4 loadu16
 // ir-count: 3 store64
 fn sum(*i16 x, *i32 a, usize n) {
     for (usize k = 0; k < n; k += 1)

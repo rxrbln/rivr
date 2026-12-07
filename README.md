@@ -1505,7 +1505,13 @@ Working end to end on all targets:
   `movslq`, `lhz` instead of `lha`). An extension of a load that already
   extends from no more bits is the load itself (an argument extended by
   the callee, after inlining, or a forwarded store); such loads keep their
-  extension until it is gone. Then loops are
+  extension until it is gone. A load whose users read fewer of its bytes,
+  among them a mask or zero extension that keeps all of those, reads only
+  them (the low end: at the start little endian, the end big endian; as
+  LLVM's `ReduceLoadWidth`), so the mask or extension goes: CoreMark's
+  list search on `data16 & 0xff` is `movzbl` instead of `movzwl` and `and
+  $0xff` (i386 57 million instructions less); loads an operation takes as
+  its memory operand (x86 `add m32`) keep their width. Then loops are
   vectorized (below), redundant loads are removed again, and byte accesses
   combine (below). The default is still `-O0`.
 - Early exit vectorization (`-O2`, `comp/vectorize.cc`, units with lane
@@ -6677,6 +6683,7 @@ recognition), the list `core_bench_list`, `core_list_mergesort`,
 | rivr before | 8849 | 3499 | 1719 | 1160 | 2428 |
 | `lea` padding | 8458 | 3114 | 1719 | 1160 | 2423 |
 | `test` of a condition's `and`, known widths | 8294 | 3106 | 1719 | 1013 | 2414 |
+| narrowed loads | 8237 | 3106 | 1719 | 1013 | 2357 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|

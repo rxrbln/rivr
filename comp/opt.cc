@@ -2949,11 +2949,30 @@ struct Opt {
     return w <= (u32)e->imm && (a->sign == (e->op == Op::SExt) || (!a->sign && w < (u32)e->imm));
   }
   // a load whose users read no more than its bytes zero extends, the plain
-  // form on every target; extensions it already does are removed first
+  // form on every target; extensions it already does are removed first. One
+  // whose users read fewer bytes reads only those (the low end of the word:
+  // at its start little endian, its end big endian; LLVM's ReduceLoadWidth)
   void narrowLoads() {
     for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::Load && i->sign && i->ty == IT_W && i->lowBits && i->lowBits <= i->size * 8u) {
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* i = b->insts[k];
+        if (i->dead || i->op != Op::Load || i->ty != IT_W || !i->lowBits)
+          continue;
+        u32 n = 1;
+        while (n * 8 < i->lowBits)
+          n *= 2;
+        if (!i->vol && n < i->size) {
+          if (M.bigEndian) {
+            Inst* a = make(Op::Add, i->args[0], constBefore(i, i->size - n, IT_W), b, i->loc);
+            k += 1;
+            insertAt(b, k++, a);
+            setArg(i, 0, a);
+          }
+          i->size = (u8)n;
+          i->sign = false;
+          changed = true;
+        }
+        if (i->sign && i->lowBits <= i->size * 8u) {
           bool ext = false;
           for (Inst* u : i->users)
             ext |= !u->dead && loadExtends(u);
@@ -2961,6 +2980,7 @@ struct Opt {
             i->sign = false;
           changed = true;
         }
+      }
   }
 
   // --- loop rotation ---
