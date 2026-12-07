@@ -150,6 +150,65 @@ struct Unroller {
     return iv->op == Op::Phi && iv->bb == H && iv->args[lk] == inc && step > 0 && step <= 0xffff && !(step & (step - 1));
   }
 
+  // x depends on the counter within the loop
+  bool varies(Inst* x, u32 depth = 0) {
+    if (x == iv)
+      return true;
+    if (!inLoop(x) || x->op == Op::Phi || x->op == Op::Load || depth > 8)
+      return false;
+    for (Inst* a : x->args)
+      if (varies(a, depth + 1))
+        return true;
+    return false;
+  }
+  // the terms of address a's sum, constants and constant factors dropped
+  void terms(Inst* a, Vec<Inst*>& out, u32 depth = 0) {
+    bool k = a->args.n == 2 && a->args[1]->op == Op::Const;
+    if (a->op == Op::Const)
+      return;
+    if (depth < 8 && (a->op == Op::Add || a->op == Op::Sub)) {
+      terms(a->args[0], out, depth + 1);
+      terms(a->args[1], out, depth + 1);
+    } else if (depth < 8 && k && (a->op == Op::Shl || a->op == Op::Mul))
+      terms(a->args[0], out, depth + 1);
+    else
+      out.push(a);
+  }
+  // the address streams that scale the counter by an invariant: each copy
+  // of the body takes a pointer of its own for them (no constant offset)
+  u32 streams() {
+    Vec<Vec<u32>> keys;
+    Vec<Inst*> ts;
+    for (Block* b : body)
+      for (Inst* x : b->insts) {
+        if (x->dead || (x->op != Op::Load && x->op != Op::Store))
+          continue;
+        ts.clear();
+        terms(x->args[0], ts);
+        bool scaled = false;
+        for (Inst* t : ts)
+          for (u32 j = 0; j < 2 && (t->op == Op::Mul || t->op == Op::Shl) && t->args[1]->op != Op::Const; j++)
+            scaled |= varies(t->args[j]) && !inLoop(t->args[j ^ 1]);
+        if (!scaled)
+          continue;
+        Vec<u32> key;
+        for (Inst* t : ts)
+          key.push(t->id);
+        msort(key, [](u32 p, u32 q) { return p < q; });
+        bool seen = false;
+        for (Vec<u32>& o : keys)
+          if (o.n == key.n) {
+            bool eq = true;
+            for (u32 j = 0; j < key.n; j++)
+              eq &= o[j] == key[j];
+            seen |= eq;
+          }
+        if (!seen)
+          keys.add() = std::move(key);
+      }
+    return keys.n;
+  }
+
   static bool same(Inst* a, Inst* b) { return a == b || (a->op == Op::Const && b->op == Op::Const && a->imm == b->imm); }
   // i0 < n holds on entry: a branch on it into H or a dominator of P
   bool guarded(Inst* i0) {
@@ -482,7 +541,8 @@ struct Unroller {
 }  // namespace
 
 // loops of at most UNROLL_BODY operations, by the factor halved while the
-// copies exceed UNROLL_OPS operations
+// copies exceed UNROLL_OPS operations or their pointers the registers left
+// (Davidson and Jinturkar: unrolling bounded by register pressure)
 const u32 UNROLL_BODY = 16, UNROLL_OPS = 64;
 
 bool unrollRuntime(IRModule& m, IRFunc* f) {
@@ -503,6 +563,13 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
     u32 K = m.unroll;
     while (K > 2 && K * u.ops > UNROLL_OPS)
       K /= 2;
+    if (u32 rs = u.streams()) {
+      i32 room = (i32)m.addr.intRegs - loopValues(f, u.in);
+      while (K >= 2 && (i32)((K - 1) * rs) > room)
+        K /= 2;
+      if (K < 2)
+        continue;
+    }
     u.transform(K);
     any = stale = true;
   }

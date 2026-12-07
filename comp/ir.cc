@@ -819,3 +819,68 @@ void removeEdge(Block* from, Block* to) {
       break;
     }
 }
+
+// the integer registers a loop takes (MaxLive, as GCC's ivopts weighs
+// register pressure): the invariants it reads, and the most values of the
+// loop live at once in one block (a value of another block from the
+// block's start, one used in another block to its end)
+static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
+i32 loopValues(IRFunc* f, const Vec<u8>& in) {
+  Vec<u8> seen;
+  Vec<i32> from, to, delta;
+  Vec<Inst*> vals;
+  seen.resize(f->nextId);
+  seen.fill(0);
+  from.resize(f->nextId);
+  to.resize(f->nextId);
+  i32 inv = 0, most = 0;
+  for (Block* b : f->blocks) {
+    if (!in[b->id])
+      continue;
+    vals.clear();
+    i32 n = (i32)b->insts.n;
+    auto touch = [&](Inst* v, i32 s, i32 e) {
+      if (seen[v->id] != 2) {
+        seen[v->id] = 2;
+        from[v->id] = s;
+        to[v->id] = e;
+        vals.push(v);
+      }
+      from[v->id] = s < from[v->id] ? s : from[v->id];
+      to[v->id] = e > to[v->id] ? e : to[v->id];
+    };
+    for (i32 k = 0; k < n; k++) {
+      Inst* i = b->insts[(u32)k];
+      if (i->dead || i->op == Op::DbgValue)
+        continue;
+      if (i->op != Op::Phi)
+        for (Inst* a : i->args) {
+          if (!intVal(a))
+            continue;
+          if (!in[a->bb->id])
+            inv += !seen[a->id] ? (seen[a->id] = 1) : 0;
+          else
+            touch(a, a->bb == b ? k : 0, k);
+        }
+      if (!intVal(i))
+        continue;
+      bool out = false;
+      for (Inst* u : i->users)
+        out |= !u->dead && (u->bb != b || u->op == Op::Phi);
+      touch(i, k, out ? n : k);
+    }
+    delta.resize((u32)n + 2);
+    delta.fill(0);
+    for (Inst* v : vals) {
+      seen[v->id] = 0;
+      delta[(u32)from[v->id]]++;
+      delta[(u32)to[v->id] + 1]--;
+    }
+    i32 live = 0;
+    for (i32 k = 0; k <= n; k++) {
+      live += delta[(u32)k];
+      most = live > most ? live : most;
+    }
+  }
+  return inv + most;
+}

@@ -677,6 +677,8 @@ bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv) {
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // the reachable blocks in reverse postorder, block ids unchanged
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
+// the integer registers a loop (its blocks marked in by id) takes
+i32 loopValues(IRFunc* f, const Vec<u8>& in);
 // removes one CFG edge and the matching phi operands
 void removeEdge(Block* from, Block* to);
 // moves one edge p -> from to p -> to at the same successor position (a
