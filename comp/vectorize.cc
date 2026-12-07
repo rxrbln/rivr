@@ -181,14 +181,26 @@ struct Vectorizer {
   // realignment (units with realign): the loads of arrays not congruent to the
   // peeled one read the aligned vectors around each (Eichenberger, Wu and
   // O'Brien, PLDI 2004), a step's last that of the next (s.prev, carried)
+  // unpacked streams (units with unpack) read whole vectors of narrower
+  // elements (ty), parts lanes each, used where a step has whole vectors
   struct Stream {
     Mem m;
     Inst *ctl, *prev, *phi, *init, *at, *v;
+    u8 ty;
+    u32 parts;
+    bool carry;
+    bool live = true;
   };
   Vec<Stream> streams;
+  u32 curCopies = 0;   // the vectors per step of the loop being emitted
+  Vec<Inst*> whole;    // by mem index: the unpacked load's whole vector of this step
   u32 nld = 0;         // the alignment checks of loads that may realign, from here on
   bool ral = false;    // the vector loops being emitted realign them
   bool ralOk = false;  // registers for their streams
+  // realigned loads need no congruence (until registers for them lack); the
+  // first ncarry streams carry their vector, the others load both each step
+  bool ralFree = true;
+  u32 ncarry = 0;
 
   Vectorizer(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
 
@@ -1516,7 +1528,7 @@ struct Vectorizer {
     // the first vector of every array aligned; full vectors keep it so. With equal steps,
     // arrays congruent modulo align (Larsen, Witchel and Amarasinghe, PACT 2002) peel to it;
     // two checked accesses of one array apart by no multiple of it never pass
-    auto checked = [&](u32 j) { return (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) && !realignable(j); };
+    auto checked = [&](u32 j) { return (grp[j] == ~0u || mem[j].disp == groups[grp[j]].start) && !(ralFree && realignable(j)); };
     for (u32 j = 0; U.align && !U.alignOpt && j < mem.n; j++)
       for (u32 k = 0; k < j; k++)
         if (checked(j) && checked(k) && same(mem[j], mem[k]) && mem[j].st == mem[k].st && (mem[j].disp - mem[k].disp) % (i64)U.align)
@@ -1794,17 +1806,26 @@ struct Vectorizer {
     // two for temporaries, an accumulator per reduction; units of dot
     // products only take the operands that die at VDot, accumulators are scalars
     u32 need = dotOnly() ? peak + splatsNeeded + ones : peak + splatsNeeded + 2 + reds.n + (flushAt ? 1 : 0);
-    // realignment: per stream its control and carried vector
-    u32 ns = 0;
+    // realignment: per stream its control, unpacked ones their whole vector,
+    // as many as fit their carried vector (Stream)
+    u32 ns = 0, nreg = 0;
     for (u32 j = 0; j < mem.n; j++) {
       bool first = realignable(j);
       for (u32 e = 0; e < j && first; e++)
         first = !realignable(e) || !sameAt(streamOf(e), streamOf(j));
       ns += first;
+      nreg += first ? (parts(j) > 1 ? 2 : 1) : 0;
     }
-    ralOk = ns && need + 2 * ns <= U.regs;
-    if (ralOk)
-      need += 2 * ns;
+    ralOk = ns && need + nreg <= U.regs;
+    if (ralOk) {
+      ncarry = U.regs - need - nreg < ns ? U.regs - need - nreg : ns;
+      need += nreg + ncarry;
+    } else if (ns) {
+      // the loads then need congruence
+      ralFree = false;
+      if (!checks(false, none))
+        return false;
+    }
     // interleaving c of the four copies: c - 1 more accumulators per
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
@@ -2033,12 +2054,17 @@ struct Vectorizer {
     return Mem{nullptr, g.base, g.start, g.sz, nullptr, g.st};
   }
   static bool sameAt(const Mem& a, const Mem& b) { return same(a, b) && a.disp == b.disp && a.sz == b.sz && a.st == b.st; }
-  // a load that realigns: whole vectors, one per step
+  // a load of narrower elements that unpacks whole vectors: their parts
+  u32 parts(u32 j) {
+    const Mem& m = mem[j];
+    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S ? S / m.sz : 1;
+  }
+  // a load that realigns: whole vectors, one per step (unpacked: per parts vectors)
   bool realignable(u32 j) {
     if (!U.realign || mem[j].op->op != Op::Load)
       return false;
     if (grp[j] == ~0u)
-      return mem[j].st == 1 && mem[j].sz == S;
+      return mem[j].st == 1 && (mem[j].sz == S || parts(j) > 1);
     const Group& g = groups[grp[j]];
     return !g.seg && g.st * g.sz == S;
   }
@@ -2052,25 +2078,32 @@ struct Vectorizer {
       for (const Stream& s : streams)
         dup |= sameAt(s.m, m);
       if (!dup)
-        streams.push(Stream{m, make(G, Op::VAlignCtl, IT_V8, addr(G, m, i)), nullptr, nullptr, nullptr, nullptr, nullptr});
+        streams.push(Stream{m, make(G, Op::VAlignCtl, IT_V8, addr(G, m, i)), nullptr, nullptr, nullptr, nullptr, nullptr,
+                            parts(j) > 1 ? laneType(m.sz) : lane, parts(j), streams.n < ncarry});
     }
   }
   // the vector at a of a load: aligned, or realigned by its stream from the
   // previous aligned vector and the one of its last byte (never a later one)
-  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl) {
+  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty) {
     Stream* s = nullptr;
     for (Stream& t : streams)
-      if (sameAt(t.m, m))
+      if (sameAt(t.m, m) && t.live)
         s = &t;
     if (!s)
-      return make(b, Op::VLoad, lane, a, vl);
+      return make(b, Op::VLoad, ty, a, vl);
     if (s->at == a)
       return s->v;
-    Inst* hi = make(b, Op::VLoad, lane, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
-    hi->size = (u8)S;
+    Inst* hi = make(b, Op::VLoad, ty, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
+    hi->size = (u8)laneBytes(ty);
     hi->aux = 3;
+    Inst* lo = s->prev;
+    if (!s->carry) {
+      lo = make(b, Op::VLoad, ty, a, vl);
+      lo->size = hi->size;
+      lo->aux = 3;
+    }
     s->at = a;
-    s->v = make(b, Op::VRealign, lane, s->prev, hi, s->ctl);
+    s->v = make(b, Op::VRealign, ty, lo, hi, s->ctl);
     s->prev = hi;
     return s->v;
   }
@@ -2123,7 +2156,7 @@ struct Vectorizer {
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
       if (x == g.first) {
-        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl);
+        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane);
         if (g.v->op == Op::VLoad) {
           g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
           g.v->imm = g.seg ? g.st : 0;
@@ -2250,12 +2283,32 @@ struct Vectorizer {
         } else if ((x->op == Op::Load || x->op == Op::Store) && grp[memIdx(x)] != ~0u) {
           member(b, x, idx, off, vl);
         } else if (x->op == Op::Load) {
-          const Mem& m = *find(x);
-          Inst* v = vload(b, m, addr(b, m, idx, off), vl);
+          u32 j = memIdx(x), np = parts(j);
+          const Mem& m = mem[j];
+          if (np > 1 && curCopies >= np && curCopies % np == 0) {
+            // unpacked: a whole vector at the first of np vectors, a part each
+            u32 part = (u32)(off / (U.bytes / S)) % np;
+            if (!part) {
+              Inst* w = vload(b, m, addr(b, m, idx, off), k(b, U.bytes / m.sz), laneType(m.sz));
+              if (w->op == Op::VLoad) {
+                w->size = (u8)m.sz;
+                w->aux = aligned(m);
+              }
+              whole[j] = w;
+            }
+            Inst* u = make(b, Op::VUnpack, lane, whole[j]);
+            u->imm = part;
+            u->size = (u8)m.sz;
+            u->sign = x->sign;
+            vmap[x->id] = u;
+            continue;
+          }
+          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl) : vload(b, m, addr(b, m, idx, off), vl, lane);
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
-            v->aux = aligned(m);
+            // a narrow load the realigning loops do not stream: misaligned
+            v->aux = ral && np > 1 && !sameAt(m, streamOf(peel)) ? 0 : aligned(m);
           }
           vmap[x->id] = v;
         } else if (x->op == Op::Store) {
@@ -2345,12 +2398,16 @@ struct Vectorizer {
     Block *b = block(), *exit = block(), *pre = streams.n ? block() : b;
     condbr(cur, whole ? fitsV(cur, i, lv) : fits(cur, i, copies * lanes), pre, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
+    curCopies = copies;
     for (Stream& s : streams) {
-      s.prev = s.phi = make(b, Op::Phi, lane);
-      s.init = make(pre, Op::VLoad, lane, addr(pre, s.m, i), k(pre, lanes));
-      s.init->size = (u8)S;
-      s.init->aux = 3;
+      s.live = s.parts == 1 || (copies >= s.parts && copies % s.parts == 0);
       s.at = nullptr;
+      if (!s.live || !s.carry)
+        continue;
+      s.prev = s.phi = make(b, Op::Phi, s.ty);
+      s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, U.bytes / laneBytes(s.ty)));
+      s.init->size = (u8)laneBytes(s.ty);
+      s.init->aux = 3;
     }
     if (pre != b)
       br(pre, b);
@@ -2450,10 +2507,11 @@ struct Vectorizer {
     condbr(latch, whole ? fitsV(latch, vi1, vl) : fits(latch, vi1, copies * lanes), b, exit);
     addArg(vi, i);
     addArg(vi, vi1);
-    for (Stream& s : streams) {
-      addArg(s.phi, s.init);
-      addArg(s.phi, s.prev);
-    }
+    for (Stream& s : streams)
+      if (s.live && s.carry) {
+        addArg(s.phi, s.init);
+        addArg(s.phi, s.prev);
+      }
     Inst* e = make(exit, Op::Phi, IT_W);
     addArg(e, i);
     addArg(e, vi1);
@@ -2536,6 +2594,7 @@ struct Vectorizer {
         vl->imm = S;
         for (Ind& d : inds)
           vmap[d.x->id] = d.cur;
+        curCopies = 0;
         body(t, i, 0, vl);
         br(t, exit);
         cur = exit;
@@ -2566,6 +2625,7 @@ struct Vectorizer {
   void transform() {
     loc = H->term()->loc;
     vmap.resize(f->nextId);
+    whole.resize(mem.n);
     splats.resize(f->nextId);
     masks.resize(f->nextId);
     inG.resize(f->nextId);

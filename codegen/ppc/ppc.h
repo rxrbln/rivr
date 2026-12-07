@@ -363,8 +363,11 @@ struct PPC : Target {
     bool imm = op == ::Op::Add ? v >= -32768 && v <= 32767 : (v >= 0 && v <= 0xffff && op != ::Op::Xor) || (op == ::Op::And && maskRun((u64)v, w32, n, len));
     return imm ? 0 : constCost(v);
   }
-  u32 spillSize(u8 cls) override { return cls == RC_INT && w32 ? 4 : 8; }
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_INT && w32 ? 4
+                                                                                    : 8; }
+  bool vecSpills() override { return true; }
   void finalize32(MFunc& f);
+  void saveReg(Vec<MInst>& out, u32 r, i64 off, i64 F, bool restore);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

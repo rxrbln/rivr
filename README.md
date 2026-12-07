@@ -1861,8 +1861,23 @@ Working end to end on all targets:
     each loop where it runs), so an aligned address takes the whole second
     vector and no block past an array's last byte is read; stores stay
     aligned and never touch bytes outside their array. Two registers per
-    stream count against the unit's; other stores not congruent keep the
-    scalar loop. A CPU model only prefers alignment, so there a second copy of the vector
+    stream count against the unit's; streams beyond them load both aligned
+    vectors each step (no carried vector, one register), and loads that
+    still do not fit need congruence like other accesses, so a stencil's
+    `x - 1`, `x`, `x + 1` then keeps the scalar loop. Narrower elements
+    widened into the lanes (bytes into 16-bit lanes) are realigned too
+    (VecUnit::unpack): in the loop of four vectors per step a stream reads
+    a whole vector of them per `lanes / elements` steps, and each step
+    takes its part by `VUnpack` (`vmrghb`/`vmrglb` with zero, `vupkhsb`/
+    `vupklsb` signed; as gcc's `-O3` code for these loops); the loop of one vector per step
+    reads them misaligned (two `lvx` and a `vperm` each). The AltiVec budget
+    is 28 of the 30 vector registers v2..v31 (v20..v31 callee saved, `stvx`
+    and `lvx` in the prologue and epilogue); vector registers spill to
+    16-byte stack slots on PowerPC. On the G5 the 3x3 blur rose from 136
+    (scalar, its rows never congruent) to 619 Mpixel/s and Sobel from 76 to
+    516 (gcc 16.1 `-O3 -mcpu=970` 790 and 603), planar-y 812 to 916,
+    blend 299 to 391, Adler-32's sums 831 to 927 MB/s. Other stores not
+    congruent keep the scalar loop. A CPU model only prefers alignment, so there a second copy of the vector
     loops with unaligned accesses runs instead, entered when the
     congruence check fails and the overlap checks pass; loops without a
     full-width access to align (bytes widened to 16-bit lanes, as image
@@ -6103,6 +6118,18 @@ SHA-256's round on `--cpu cell` is 37 instructions instead of 39 (gcc
 -mcpu=cell: 35), 5 dependent operations from `e` to the next `e`
 instead of 8.
 
+On a PowerMac G5 (PowerMac11,2, PPC970MP 2.5 GHz, ppc64be, CPU 1, T2
+gcc 16.1, whose default is `-mcpu=power4 -mtune=cell` without AltiVec,
+rivr's baseline), at the 970 level: rivr `-O2 --cpu 970` against gcc
+`-O2 -mcpu=970 -mtune=970 -maltivec` (its `-O3` rows for the vector
+kernels), `make bench REMOTE=... PIN=1 BENCH_OPT="-O2 --cpu 970"`:
+
+| G5, 970 level | before | after | gcc |
+|---|---:|---:|---:|
+| image blur / Sobel, AltiVec (Mpixel/s) | 136 / 76 | 619 / 516 | 790 / 603 (`-O3`) |
+| image planar-y / blend, AltiVec | 812 / 299 | 916 / 391 | 925 / 848 (`-O3`) |
+| Adler-32 sums, AltiVec (MB/s) | 831 | 927 | 335 |
+
 ### IA-64
 
 On an HP rx2660 (Itanium 2 9140M, 1.67 GHz, CPU 6, gcc 16.1 `-O2`),
@@ -8766,9 +8793,9 @@ project root and `comp/` (`-I. -Icomp`), for example `front/ast.h`,
 - Block layout follows creation order. The long-range conditional branch
   path exists in the encoder but no test reaches it yet. A reverse
   postorder layout should come next.
-- Vectors: no reductions, no mixed
-  lane widths in a loop, no vector spills, and no vector types in the
-  language yet.
+- Vectors: no reductions, no mixed lane widths in a loop, no vector
+  spills (but on SH-4 and PowerPC), and no vector types in the language
+  yet.
 - Intervals are not split: a value lives in one register or in its spill
   slot everywhere. Rotating loop-carried values (`b = a; c = b`) still
   cost one move each per iteration.

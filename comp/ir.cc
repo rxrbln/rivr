@@ -87,6 +87,7 @@ static const char* opNames[] = {
     "viota",
     "valignctl",
     "vrealign",
+    "vunpack",
     "prefetch",
     "vfield",
     "build_error",
@@ -615,6 +616,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           if (i->imm)
             fprintf(out, ".seg%lld", (long long)i->imm);
           break;
+        case Op::VUnpack:
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
         case Op::FMA:
           if (i->aux)
