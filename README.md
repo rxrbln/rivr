@@ -6902,6 +6902,15 @@ best of 2 (results in whole units, so small values are coarse):
 nn16 (rivr only, gcc lacks `_Float16` without SSE2): matvec 4, matmul 4
 MFLOPS, relu 3 Melem/s, gelu and softmax below 1 Melem/s.
 
+An IDT WinChip 2 (Centaur, 240 MHz, in order, MMX and 3DNow!, no `cmov`,
+115 MB RAM) in the same machine, master a61558b: rivr `--cpu i486` (its
+in-order single-issue model) against gcc `-march=winchip2` (the i486
+instruction set with MMX and 3DNow!, WinChip tuning), best of 2:
+
+| WinChip 2 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|-----------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 2443.3 | 2425.5 | 0.99x | 2402.2 |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
