@@ -6285,11 +6285,26 @@ to 86.2 MB/s (83.7; 81.6), UTF-8 count 637 to 623 and valid-a 771 to 770
 1155), composite 651 to
 731 (638; 641), CoreMark 7326 to 7347 (7164; 8099), Richards 173.4 to
 174.0 ms (204.4; 178.2), AltiVec Adler-32 sums 951 (827). The Adler-32
-byte loop lost its in-order interleave: the model gives an update
-form's new base the load's latency instead of its add's, so the loads
-after `lbzu` go later (a follow-up: a latency per result). MC and sparse
-are not explained (MC's loop moved by the padding no longer run before
-it).
+byte loop lost its in-order interleave (one `lbz` earlier), sparse is
+not explained.
+
+Then a loop without a free padding place pads before its head again
+(SciMark MC's loop had lost its placement), and a result has its own
+latency (update forms' bases the add's; CPU models above). One run
+(`-O2`, PIN=1) against the run before (gcc 16.1 `-O2` in parentheses):
+SciMark MC 63 to 75 MFLOPS (104), sparse 596 to 603, LU 1504 to 1537,
+composite 731 to 741 (641), LINPACK 100 1596 to 1623, 100-u 1487 to 1532
+(1554), 500-u 633 to 647, UTF-8 count AltiVec 4640 to 5313; Adler-32
+bytes 1050 to 1057 (the same loop; 948), sums 477 to 465, Dhrystone
+28.1 to 27.4 M/s (20.2; its timed code runs no nops), CoreMark 7347 to
+7227 (8078), SHA-256 86.2 to 86.4 MB/s, Richards 174.0 to 173.9 ms.
+MC against gcc: 158 cycles and 100 instructions a sample before the fix
+(perf, one run): the conversion of each `k` to a double through memory
+(`std`, then `lfd` of its bytes in the same dispatch group: a flush,
+manual 6.1) twice a sample, the selects of `k < 0` and the index wraps
+and the `under_curve` count through `fcmpu`, `cror`, `mfocrf` (gcc
+branches), `lwa` (cracked) for the indices, and the common
+`haveRange == 0` path out of line (two taken branches a call).
 
 ### IA-64
 
