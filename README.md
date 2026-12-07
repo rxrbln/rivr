@@ -4747,8 +4747,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
   | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
   | `ev6` | alpha | fix, mvi, prefetch (the 21264's AMASK, its manual's table 2-15; CIX came with the 21264A, `--cpu ev6+cix`) | out-of-order, 4 (U0, U1, L0, L1; FA, FM) | Alpha 21264/EV6 Hardware Reference Manual (Compaq DS-0027C-TE, 2002), 2.3 |
-  | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 (pipes A, B) | an in-order dual-issue core: GCC 16.2's `sifive-7.md` (the SiFive U74, GCC's dual-issue in-order RISC-V description) |
-  | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4 | an out-of-order core: GCC 16.2's `generic-ooo.md` and `generic-vector-ooo.md` (which issue six); RVA23 Profiles 1.0 |
+  | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 | the SiFive U74: U74 Core Complex Manual 21G3.02.00, 3.3 and table 6, appendix D tables 179 and 180 |
+  | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4; vector unit in order | the SpacemiT X100 (K3), measured there (`tests/bench/rvlat.cc`; no public timing documentation found); RVA23 Profiles 1.0 |
   | `armv8.2` | arm64 | fp16 (the Cortex-A76 class: FP16 arithmetic, the N1 guide's H-form operations) | out-of-order, 4 | the generic AArch64 out-of-order table: Arm's Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0, the A76's core), checked against the Neoverse N2's (PJDOC-466751330-18256 issue 5.0) |
   | `armv9` | arm64 | fp16, sve2 (with SVE: the Cortex-A710 class, the N2 guide's section 2) | out-of-order, 4 | the same generic table |
 
@@ -4834,23 +4834,31 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   blocks as the prefetch line (against `--cpu generic+fix+mvi+prefetch`
   31 of 125 programs and kernels change, text 1235632 to 1236252 bytes:
   constant products by 7-cycle `mulq` become longer `s4addq`, `s8addq`
-  chains); RISC-V `generic` (an in-order dual-issue
-  core, GCC's `sifive-7.md`) pipe A for loads, stores and FP-integer
-  moves, B for branches, multiplies, divides and FP, the ALU either: ALU
-  2 with a bypass of 1 to ALU, branch and store data users, folded as ALU
-  1 and an address one cycle later (AGI 1), loads 3 (their bypass of 1
-  to the ALU not folded, FP 2), `mul` 3, `div` 16 holding the divider 6
-  cycles, FP add, multiply and `fmadd` 7 (single 5), `fdiv`/`fsqrt` 56
-  (single 27) holding the FP divider 6, no vector unit; `rva23` (an
-  out-of-order core, GCC's `generic-ooo.md` and `generic-vector-ooo.md`,
-  four wide where GCC's issues six) four ALUs, `mul` 4 holding one for
-  two cycles, `div` 16, loads 4 (FP and vector 6), FP add and multiply
-  4, `fmadd` 6 (the FP multiply class, as backends class fused
-  multiply-adds), FP divides 16 (single 12), vector ALU 3, multiplies
-  and reductions 8 (the multi-cycle unit), float 6; out of order, so not
-  scheduled (its costs serve `mulDigits` and the latencies the optimizer
-  weighs); `armv8.2` and `armv9` share one generic AArch64 out-of-order
-  table (architecture levels differ only in the extensions they imply), from
+  chains); RISC-V `generic` (the U74, an in-order dual-issue core) pairs
+  two instructions with at most one memory access, branch, FP operation
+  and multiply or divide (the manual's dual-issue rules), ALU 1 and an
+  address one cycle later (AGI 1: not in the manual, unmeasured), loads 3
+  (the manual's bypass to most ALU users not folded), FP loads 2, `mul`
+  3 pipelined, `div` 6-68 by its operands (one quotient bit a cycle by
+  the manual's formula; modeled 68, its unit busy throughout), FP add,
+  multiply and `fmadd` 7 (single 5), `fdiv`/`fsqrt` 9-58 every 8-58
+  (single 9-36; modeled 58), conversions and compares 4 and moves 2
+  (in the FP add class's 7), no vector unit; `rva23` (the X100 of the SpacemiT K3, measured there by
+  `tests/bench/rvlat.cc`: cycles of dependent chains and independent
+  streams) four a cycle, three ALUs, `mulw` 2 and `mul` 3 one a cycle,
+  `div` 4 every 3 cycles (63-bit and 10-bit dividends alike), two loads
+  a cycle, 3, FP add 3, multiply 4 and `fmadd` 5 two a cycle, `fdiv.d` 19
+  every 18 (`.s` 11); the vector unit (VLEN 256) one operation a cycle in
+  order, loads among them (FP loads share their class), stores every 2
+  cycles, vector registers not renamed, ALU 3, multiplies 3-4 (with
+  reductions 5), float 4-5 (`vfdiv` e64 66, not modeled), a word to a
+  scalar register and back 12 (`vmv.x.s`, `vcpop.m`), `vsetvli`,
+  `vle8ff` and `csrr vl` 20; its scalar regions not scheduled (the costs
+  serve `mulDigits`, the latencies the optimizer weighs: a division or
+  remainder by a constant stays `div` or `rem`, 4 cycles), its vector
+  regions list scheduled (`vecInOrder`); no public timing documentation
+  of the X100 or of another RVA23 out-of-order core was found;
+  `armv8.2` and `armv9` share one generic AArch64 out-of-order table (architecture levels differ only in the extensions they imply), from
   Arm's Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707
   issue 4.0; the N1 is the Cortex-A76's core), section 3: two
   single-cycle integer pipes and a multi-cycle one (multiplies, divides,
@@ -5228,8 +5236,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   loop's copies all in `d1` and `d2` on ARM). Of the registers free for
   the whole interval and costing no save (caller saved ones, callee saved
   and scratch registers already in use), the allocator takes the least
-  recently used one: GCC's round-robin choice of `regrename.cc` (its
-  `tick`), here by the last use before the interval; a register last read
+  recently used one, a round robin over the free registers ordered by
+  their last use before the interval; a register last read
   by the defining instruction itself has no anti dependence and is taken
   first (x86 then keeps `add` instead of `lea`). Copy related
   vregs keep the first fit, which their partners tend to share (spreading
@@ -5388,6 +5396,39 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   731, adds 2004 to 2336, thresh 6696 to 10040, blur 387 to 618, Sobel 301
   to 476; the scalar rows, Dhrystone 1915, CoreMark 12573 and Richards
   within noise; other targets byte-identical.
+- RISC-V costs from primary sources instead of GCC's machine
+  descriptions: `generic` from the U74 Core Complex Manual, `rva23` from
+  the X100 measured by `tests/bench/rvlat.cc` (K3, CPU 5; above). With
+  `rva23` the scalar code changes through the optimizer only: a division
+  or remainder by a constant stays `div` or `rem` where its product took
+  longer (LINPACK's `n % 5` and `n % 4`, Adler-32's `% 65521` per block).
+  On the K3 (one run each, `--cpu rva23`) the geometric mean over the
+  kernel rows rose 0.44% (image blur 618 to 677, Sobel 476 to 503 Mpixel/s,
+  LINPACK 500-u vec 2490 to 2614 MFLOPS; Adler-32 bytes 1915 to 1897
+  MB/s, its loop now over one more 16-byte fetch block). `generic` is
+  rv64's default schedule (112 of 127 test programs and suites change):
+  at gcc's level on the out-of-order K3 the mean rose 0.31% (SciMark MC
+  286 to 314, LINPACK 500-u 2560-2581 to 2676-2709; image ycbcr scalar 189
+  to 178 by five instructions of its loop reordered, blur 690 to 664);
+  no U74 is at hand. Dhrystone on the K3 follows the stack's address
+  (ASLR): one binary took 1917 to 2125 ms over 12 runs, under `setarch -R`
+  1914 to 1951 (6 runs); its loop is byte-identical between master and
+  this branch at the same addresses, so single runs of 1913 against 2083
+  ms are that noise (LINPACK 500 scalar, unchanged code, 1726 to 1819).
+  Final, master against this branch (one run each, `-O2 --cpu rva23`):
+  geometric mean 1.068 over the kernel rows, UTF-8 count 3668 to 5333,
+  Adler-32 sums 1036 to 1397, image 895, 835, 181, 649, 2006, 6698, 387,
+  301 to 973, 1402, 228, 731, 2341, 10026, 677, 503, LINPACK 500-u vec 2491
+  to 2614, SciMark FFT 907 to 924, CoreMark 12559 to 12573, nn16 relu 265
+  to 270, Richards (identical code) 111.7-113.9 to 112.4-115.9 ms. At
+  gcc 16.1's level (`-O2 --cpu +zba+zbb+zbs+v` against gcc `-O2`, both
+  vectorizing): SHA-256 1.58x, Dhrystone 2.41x, UTF-8 3271, 5331, 15976,
+  8843, 3270, 207 MB/s (gcc 733, 733, 733, 1099, 1099, 256), Adler-32
+  1715 and 1446 (gcc 1097, 873), image 967, 1374, 217, 746, 2339, 10042,
+  664, 499 (gcc 432, 344, 181, 393, 548, 733, 268, 219), LINPACK 1454,
+  2009, 1704, 2676 (gcc 1265, 1559, 1358, 1875), SciMark composite 1112
+  (gcc 1003), CoreMark 11734 (gcc 14672), Richards 114.1 ms (g++ 97.2),
+  nn16 176, 185, 104, 22, 17 (gcc 65, 64, 46, 11, 8).
 - SPARC leaf functions (no calls) run in their caller's window: the
   least recently used choice of the in-order models takes the outs and
   locals there only once one of them is in use (`MFunc::window`, one
@@ -5398,7 +5439,14 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   instructions issue is not documented (modeled as their port busy); no
   register pressure aware pre-pass; RISC-V's `generic` folds the U74's
   bypasses into one latency per class (loads 3 also to ALU users, FP
-  moves, compares and conversions 7 as FP adds).
+  moves, compares and conversions 7 as FP adds); `rva23` models no
+  instruction fetch: the X100 fetches one aligned 16-byte block a cycle,
+  ending at a taken branch and passing one branch (probes as
+  `tests/bench/rvlat.cc`'s: a 6-instruction loop takes 2 or 3 cycles by its
+  placement); placing innermost loops for that (`CpuModel::fetch` and
+  branches per block, not merged) took UTF-8 valid-a scalar 549 to 1099
+  MB/s but cost Adler-32 bytes, SciMark sparse and nn16 matvec 4-5%
+  (geometric mean +0.65% over the kernel rows): open.
 
 ## Building and testing
 

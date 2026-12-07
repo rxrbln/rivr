@@ -1,7 +1,7 @@
 // sched: rv64 generic
-// the in-order dual-issue core's load (pipe A, 3 cycles) and multiply (B,
-// 3) issue together, the shift in their shadow; without --cpu rv64 is
-// scheduled for generic too
+// the in-order dual-issue core's load (3 cycles) and multiply (3) issue
+// together (a pair holds one memory access and one multiply), the shift in
+// their shadow; without --cpu rv64 is scheduled for generic too
 // plain: ld mul srai addi xor add
 // order: ld mul srai addi xor add
 // cycles: 8 -> 6

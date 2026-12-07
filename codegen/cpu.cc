@@ -632,66 +632,74 @@ static const OpCost ev6[OC_COUNT] = {
     {},
 };
 
-// RISC-V generic: an in-order dual-issue core, GCC's sifive-7.md (the U74):
-// pipe A loads, stores, B branches, multiplies, divides and FP, the ALU
-// either; ALU 2 with a bypass of 1 to ALU, branch and store data, so ALU 1
-// and 1 more as an address (agi); loads 3 to all (their bypass of 1 to the
-// ALU not folded); divider busy 6 cycles; FP 5/7 SF/DF, divide 27/56 with
-// its unit busy 6, conversions, compares and moves 3; no vector unit
-enum { U7_A = 1,
-       U7_B = 2,
-       U7_IDIV = 4,
-       U7_FDIV = 8 };
+// RISC-V generic: an in-order dual-issue core, the U74 (SiFive U74 Core
+// Complex Manual 21G3.02.00, 3.3 and table 6, appendix D tables 179-180): a
+// pair issues together with at most one memory access, branch, FP operation
+// and multiply or divide; ALU 1 (an address one cycle later, agi: not in the
+// manual, unmeasured); loads 3 (no delay to most ALU users: not folded), FP
+// loads 2; mul 3 pipelined; div 6-68 by the operands, one bit a cycle (its
+// unit busy throughout); FP add, multiply and fma 5/7 SF/DF, divide and
+// square root 9-58 repeating every 8-58, conversions and compares 4, moves 2
+enum { U7_X0 = 1,
+       U7_X1 = 2,
+       U7_MEM = 4,
+       U7_BR = 8,
+       U7_MD = 16,
+       U7_FP = 32,
+       U7_IDIV = 64,
+       U7_FDIV = 128 };
 static const OpCost rvio[OC_COUNT] = {
     {},
-    {1, 1, 1, U7_A | U7_B},
-    {1, 1, 1, U7_A | U7_B},
-    {3, 1, 1, U7_B},
-    {3, 1, 1, U7_B},
-    {16, 6, 1, U7_IDIV},
-    {16, 6, 1, U7_IDIV},
-    {3, 1, 1, U7_A},
-    {2, 1, 1, U7_A},
-    {1, 1, 1, U7_A},
-    {1, 1, 1, U7_B},
-    {7, 1, 1, U7_B},
-    {7, 1, 1, U7_B},
-    {56, 6, 1, U7_FDIV},
+    {1, 1, 1, U7_X0 | U7_X1},
+    {1, 1, 1, U7_X0 | U7_X1},
+    {3, 1, 1, U7_MD},
+    {3, 1, 1, U7_MD},
+    {68, 68, 1, U7_IDIV},
+    {68, 68, 1, U7_IDIV},
+    {3, 1, 1, U7_MEM},
+    {2, 1, 1, U7_MEM},
+    {1, 1, 1, U7_MEM},
+    {1, 1, 1, U7_BR},
+    {7, 1, 1, U7_FP},
+    {7, 1, 1, U7_FP},
+    {58, 58, 1, U7_FDIV},
     {},
     {},
     {},
 };
 
-// RISC-V rva23: an out-of-order core, GCC's generic-ooo.md and
-// generic-vector-ooo.md (which issue six: five integer and FP, one vector;
-// rivr's is four wide): four ALUs, multiply 4 over two cycles of one,
-// divide 16 holding the divider 4; loads 4, FP loads 6; FP add and
-// multiply 4, fma 6, divide 12/16 SF/DF, conversions and moves 3, transfers
-// 4; vector ALU 3, multiply 4, reductions 8 (the multi-cycle unit), float
-// add 4, multiply and fma 6, loads and stores 6, divide 16
-enum { OOO_IXU = 15,
-       OOO_FXU = 48,
-       OOO_DIV = 64,
-       OOO_VXU = 128,
-       OOO_VMC = 256 };
+// RISC-V rva23: an out-of-order core whose vector unit issues in order, the
+// SpacemiT X100 (K3), measured there (tests/bench/rvlat.cc; no public timing
+// manual): four a cycle, three ALUs 1; mulw 2, mul 3, one a cycle; div 4 every
+// 3 cycles; two loads a cycle, 3; FP add 3, multiply 4, fma 5, two a cycle;
+// fdiv.d 19 every 18 (fdiv.s 11); one vector operation a cycle, loads among
+// them (FP loads share the class), stores every 2 cycles; vector ALU 3,
+// multiply 3-4, reductions 5, float 4-5; vector registers not renamed
+enum { K3_ALU = 7,
+       K3_MUL = 8,
+       K3_DIV = 16,
+       K3_LSU = 96,
+       K3_FPU = 384,
+       K3_FDIV = 512,
+       K3_VEC = 1024 };
 static const OpCost rvooo[OC_COUNT] = {
     {},
-    {1, 1, 1, OOO_IXU},
-    {1, 1, 1, OOO_IXU},
-    {4, 2, 1, OOO_IXU},
-    {4, 2, 1, OOO_IXU},
-    {16, 4, 1, OOO_DIV},
-    {16, 4, 1, OOO_DIV},
-    {4, 1, 1, OOO_IXU},
-    {6, 1, 1, OOO_IXU | OOO_VXU},
-    {6, 1, 1, OOO_IXU | OOO_FXU | OOO_VXU},
-    {1, 1, 1, OOO_IXU},
-    {4, 1, 1, OOO_FXU},
-    {6, 1, 1, OOO_FXU},
-    {16, 4, 1, OOO_DIV | OOO_VMC},
-    {3, 1, 1, OOO_VXU},
-    {8, 1, 1, OOO_VXU | OOO_VMC},
-    {6, 1, 1, OOO_VXU},
+    {1, 1, 1, K3_ALU},
+    {1, 1, 1, K3_ALU},
+    {2, 1, 1, K3_MUL},
+    {3, 1, 1, K3_MUL},
+    {4, 3, 1, K3_DIV},
+    {4, 3, 1, K3_DIV},
+    {3, 1, 1, K3_LSU},
+    {3, 1, 1, K3_VEC},
+    {1, 1, 1, K3_LSU},
+    {1, 1, 1, K3_ALU},
+    {3, 1, 1, K3_FPU},
+    {5, 1, 1, K3_FPU},
+    {19, 18, 1, K3_FDIV},
+    {3, 1, 1, K3_VEC},
+    {5, 1, 1, K3_VEC},
+    {5, 1, 1, K3_VEC},
 };
 
 // AArch64 out of order, one table for the architecture levels: Arm's
