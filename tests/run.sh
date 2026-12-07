@@ -132,8 +132,10 @@ high_base() {
 # qemu-mips has no MIPS II CPU with an FPU, o32 runs on the 24Kf (MIPS32r2);
 # the 68020 for m68k (qemu's model has the 68881 FPU); the PA-7300LC for
 # PA-RISC 1.1, where PA 2.0 instructions fault; the SH7750R for SH-4 (not
-# the SH-4A of the SH7785); the 486 for i386 (no cmov, MMX or SSE), the
-# Core Duo (32-bit, SSE3) for its extensions; the e5500 for 64-bit PowerPC
+# the SH-4A of the SH7785); the 486 for i386 (no cmov, MMX or SSE),
+# Haswell without TSX for all its extensions (cmov, SSE2, BMI1, BMI2, LZCNT;
+# the first Intel CPU with the three; plain Haswell warns of TSX under TCG);
+# the e5500 for 64-bit PowerPC
 # big endian (no fsqrt, AltiVec or ISA 2.06 conversions; POWER5+ lacks isel),
 # POWER7 for little endian (the first qemu runs little endian), POWER8 for
 # their extensions; the MB86904 without V8's multiply and divide for 32-bit
@@ -145,7 +147,7 @@ qemu_cpu() {
 	case $1 in ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo coreduo ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
+	case $1 in ppc) echo 7400 ;; ppc64|ppc64be) echo power8 ;; arm) echo cortex-a15 ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3 ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
 }
 # rivr built for the target (make cross) may need more: the host's 32-bit
 # libraries (glibc, libstdc++) need more than the 486
@@ -189,8 +191,8 @@ cpu_models() {
 		return
 	fi
 	case $1 in
-	x86-64) echo "atom/ bulldozer/" ;;
-	i386) echo "i486/ i686/pentium2 atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
+	x86-64) echo "atom/ bulldozer/ x86-64-v2/ x86-64-v3/ x86-64-v4/" ;;
+	i386) echo "i486/ i586/pentium i686/pentium2 atom/n270 bulldozer/Opteron_G4,bmi1=on" ;;
 	ppc) echo "603/603 7400/7400" ;;
 	ppc64) echo "power4/ e5500/ e6500/ cell/ power8/power8" ;;
 	ppc64be) echo "power4/power5+ 970/970 power6/power7 e5500/ e6500/e6500 cell/970 power8/power8" ;;

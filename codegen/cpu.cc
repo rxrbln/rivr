@@ -33,6 +33,36 @@ static const OpCost i486[OC_COUNT] = {
     {},
 };
 
+// Pentium (P5, P54C): Agner Fog's instruction tables (Pentium and Pentium
+// MMX) and microarchitecture manual, chapter 4: U and V pipes, pairable in
+// either (ALU, loads, stores), in U only (shifts by an immediate), in V only
+// (jumps); multiply 9 and divide 46 not pairable, holding the issue; x87
+// operations not paired (but with fxch) on the FPU, fadd and fmul 3, fmul
+// every 2 cycles, fdiv 39 of which integer work overlaps 38, FP work 2;
+// MMX 1, multiplies 3, in either pipe
+enum { P5_U = 1,
+       P5_V = 2,
+       P5_FPU = 4 };
+static const OpCost p5[OC_COUNT] = {
+    {},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_U},
+    {9, 9, 9, P5_U, true},
+    {9, 9, 9, P5_U, true},
+    {46, 46, 46, P5_U, true},
+    {46, 46, 46, P5_U, true},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_FPU, true},
+    {1, 1, 1, P5_U | P5_V},
+    {1, 1, 1, P5_V},
+    {3, 1, 1, P5_FPU, true},
+    {3, 2, 1, P5_FPU, true},
+    {39, 37, 1, P5_FPU, true},
+    {1, 1, 1, P5_U | P5_V},
+    {3, 1, 1, P5_U | P5_V},
+    {},
+};
+
 // Pentium Pro: Intel Architecture MMX Technology Developer's Guide, table
 // 2-2 (P6-family execution units by port); division and branches from Agner
 // Fog's instruction tables (Pentium Pro, II and III)
@@ -416,6 +446,39 @@ static const OpCost bd[OC_COUNT] = {
     {6, 1, 1, BD_P0 | BD_P1},
 };
 
+// x86-64-v2, v3 and v4: one table for the out-of-order x86-64 cores from
+// Haswell to Zen 4, the upper ends of Agner Fog's instruction tables
+// (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables
+// 10.1, 10.2, 11.1, 11.2: ports, L1 latency 4): four ALUs, shifts and
+// branches on two, one multiplier (imul 3), idiv 30 every 30 (64 bits 103
+// every 81), two loads, one store; addsd 4, mulsd and fma 5, divsd 20
+// every 14, pmulld 10 every 2
+enum { X64_P0 = 1,
+       X64_P1 = 2,
+       X64_P5 = 4,
+       X64_P6 = 8,
+       X64_LD = 48,
+       X64_ST = 64 };
+static const OpCost x64g[OC_COUNT] = {
+    {},
+    {1, 1, 1, X64_P0 | X64_P1 | X64_P5 | X64_P6},
+    {1, 1, 1, X64_P0 | X64_P6},
+    {3, 1, 1, X64_P1},
+    {3, 1, 1, X64_P1},
+    {30, 30, 1, X64_P0},
+    {103, 81, 1, X64_P0},
+    {4, 1, 1, X64_LD},
+    {4, 1, 1, X64_LD},
+    {1, 1, 1, X64_ST},
+    {1, 1, 1, X64_P0 | X64_P6},
+    {4, 1, 1, X64_P0 | X64_P1},
+    {5, 1, 1, X64_P0 | X64_P1},
+    {20, 14, 1, X64_P0},
+    {1, 1, 1, X64_P0 | X64_P1 | X64_P5},
+    {10, 2, 1, X64_P0},
+    {5, 1, 1, X64_P0 | X64_P1},
+};
+
 // ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
 // NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
 // the integer core by GCC's cortex-a9.md (ARM's): two ALU pipes, the
@@ -698,8 +761,11 @@ static const OpCost a64[OC_COUNT] = {
 // ev6: the 21264's AMASK (its manual, table 2-15: BWX, FIX, MVI, no CIX),
 // prefetches (2.6) and 64-byte Dcache blocks (2.1.5.2): line 64.
 // The i486 and the Pentium Pro take no bt, bts, btr or btc (GCC's
-// X86_TUNE_USE_BT leaves them out): slowBitOps.
-// i686 is the Pentium Pro: cmov, no MMX (that came with the Pentium II);
+// X86_TUNE_USE_BT leaves them out): slowBitOps. On the Pentium bt takes 4
+// clocks, bts, btr and btc 7-14, none pairable, against 1 for a shift or
+// logic operation (Agner Fog's instruction tables): slowBitOps.
+// i586 is the Pentium: no cmov, MMX only by +mmx; i686 is the Pentium Pro:
+// cmov, no MMX (that came with the Pentium II);
 // Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID,
 // GCC's PTA_BONNELL); Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog,
 // microarchitecture, 21.9), LZCNT (ABM) without BMI1 and BMI2 (GCC's
@@ -709,6 +775,10 @@ static const OpCost a64[OC_COUNT] = {
 // K8, family 10h, Bulldozer and Bobcat, no Intel CPU or Zen); the 7400
 // AltiVec; RVA23U64 makes C, B (Zba, Zbb, Zbs), Zicbop, Zicclsm, Zfa, V and
 // Zvbb mandatory (RVA23 Profiles 1.0).
+// x86-64-v2, v3 and v4 are the System V x86-64 psABI's microarchitecture
+// levels as far as rivr has their extensions: v2 SSE4.1 and SSSE3, v3 AVX2
+// (with FMA), F16C, BMI1, BMI2, LZCNT, v4 AVX-512 (F, BW, DQ) and those;
+// no prefetching and no loop alignment, as plain x86-64.
 // POWER4 has fsqrt, no AltiVec or isel (GCC's rs6000-cpus.def: GPOPT,
 // GFXOPT, MFCRF); the e5500 isel, no fsqrt, ldbrx or ISA 2.06 conversions
 // (rs6000-cpus.def, qemu's e5500; the e500mc manual's table 3-1), the e6500
@@ -726,11 +796,15 @@ static const OpCost a64[OC_COUNT] = {
 // forwarded addend (both guides: 4 (2))
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"i586", "i386", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"bulldozer", "i386", "cmov,sse2,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"x86-64-v2", "x86-64", "sse4.1", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v3", "x86-64", "avx2,f16c,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v4", "x86-64", "avx512,bmi,bmi2,lzcnt", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     {"power4", "ppc64 ppc64be", "fsqrt", true, 5, 0, false, p4, 0, 0, 0, false, false, 0},

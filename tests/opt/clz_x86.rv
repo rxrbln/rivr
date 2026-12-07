@@ -1,0 +1,38 @@
+// exit: 42
+// clz on the x86-64 baseline by bsr: 0 of 32 and 64 bits by a cmov of 2n - 1
+// before the xor with n - 1, 16 bits shifted to the top over a sentinel bit;
+// no binary search
+// ir-target: x86-64
+// asm-count: 3 bsr	r
+// asm-count: 2 cmov	rax <- rax, r9, 4
+// asm: xori	rax <- rax, 63
+// asm: ori	rax <- rax, 32768
+// asm-not: lzcnt
+// asm-not: setcc
+// asm-not: shri
+// asm-count: 2 xori	rax <- rax, 31
+pub fn u64 clz64(u64 x) {
+    clz(x)
+}
+
+pub fn u32 clz32(u32 x) {
+    clz(x)
+}
+
+pub fn u16 clz16(u16 x) {
+    clz(x)
+}
+
+fn u64 id(u64 x) return x;
+
+fn isize main() {
+    u64 x = id(0x0000_0400_0000_0000);
+    isize r = 0;
+    if (clz32(x as u32) == 32 && clz32(1) == 31 && clz32(0x8000_0000) == 0)
+        r += 1;
+    if (clz64(x) == 21 && clz64(0) == 64 && clz64(x >> 40) == 61)
+        r += 2;
+    if (clz16(0) == 16 && clz16(0x00f0) == 8 && clz16(0x8000) == 0)
+        r += 39;
+    r
+}

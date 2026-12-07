@@ -1167,6 +1167,52 @@ struct Sel : ISel {
     }
     return false;
   }
+  // d = clz of the low n bits of x by the 386's bsr, whose destination is
+  // undefined for 0 (Intel SDM; AMD's leaves it): (n - 1) - bsr as an xor.
+  // Below 32 bits x shifted to the top over a sentinel bit (31 - n, n's
+  // index for 0); 0 of a word takes 2n - 1 by cmov (LLVM's ctlz), without
+  // cmov -1 by an or of -(x == 0) from sbb, n - 1 - -1 = n
+  void clzBsr(u32 d, u32 x, u32 n) {
+    MInst b = mRR(BSR, d, d);
+    b.aux = n <= 32;
+    if (n < 32) {
+      put(mMV(d, x));
+      MInst s = m2i(SHLI, d, 32 - n);
+      s.aux = 1;
+      put(s);
+      MInst o = m2i(ORI, d, 1 << (31 - n));
+      o.aux = 1;
+      put(o);
+      put(b);
+    } else if (!m32 || (unit & EXT_CMOV)) {
+      u32 k = newV();
+      put(mRI(k, 2 * n - 1));
+      b.r[1] = x;
+      put(b);
+      MInst c = m2(CMOVCC, d, k);
+      c.imm = CE;
+      put(c);
+    } else {
+      u32 k = newV();
+      MInst c = mP(CMPI);
+      c.nu = 1;
+      c.r[0] = x;
+      c.imm = 1;
+      put(c);
+      MInst s = mRR(SBBR, k, k);
+      s.nu = 0;
+      put(s);
+      b.r[1] = x;
+      put(b);
+      put(m2(OR, d, k));
+      put(mRR(NEG, d, d));
+      put(m2i(ADDI, d, n - 1));
+      return;
+    }
+    MInst r = m2i(XORI, d, n < 32 ? 31 : n - 1);
+    r.aux = 1;
+    put(r);
+  }
   // --- single bits by the 386's bt, bts, btr and btc on registers, whose bit
   // number is taken modulo the operand width as the IR's shifts take it; a
   // constant bit only where its mask takes no imm32 (GCC's *btsq_imm: never
@@ -2227,6 +2273,10 @@ struct Sel : ISel {
     // LZCNT (ABM); 8 and 16 bits zero-extended, less the bits above them
     case ::Op::Clz: {
       u32 n = (u32)i->imm, x = reg(a);
+      if (!(T->ext & EXT_LZCNT)) {
+        clzBsr(v(i), x, n);
+        break;
+      }
       MInst m = mRR(LZCNT, v(i), x);
       m.aux = n <= 32;
       if (n < 32) {

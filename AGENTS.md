@@ -97,6 +97,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   `armv7` (the Cortex-A9); SPARC `ultrasparc` (the III's costs),
   `ultrasparc3`, `niagara4` (the T4, with VIS 3 and CBcond; untested on
   hardware so far); Alpha `ev5` (the 21164 and 21164A), `ev6` (the 21264).
+  Generic levels (x86-64-v2..v4, armv8.2 and armv9) share one generic cost
+  table per architecture and differ only in the extensions they imply.
 - Without `--cpu`, `sparc` and `sparc64` are scheduled for the
   `ultrasparc3` model's costs (not its extensions: the baselines stay V7 and
   V9 with VIS 1) until UltraSPARC I and/or II are measured to differ
@@ -188,6 +190,12 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - No hardcoded capacity numbers: a fixed array's length appears once (its
   declaration or a named constant); loop bounds, offsets and lengths over it
   come from `countof(a)` (comp/util.h), `sizeof` or that constant.
+- Sources are the primary public documents: vendor manuals, ISA and ABI
+  specifications, published measurements (Agner Fog's tables). Never quote
+  GCC's or LLVM's sources for public knowledge and copy nothing from
+  them (rivr is GPL-2-only); their behaviour is named only where
+  compatibility with it is the point (an ABI only defined by an
+  implementation, a benchmark comparison).
 - Algorithms are implemented scientifically correct: the generic,
   scalable algorithm from the literature (and cited where it comes from),
   sound for every input, not a shortcut that only covers the cases at

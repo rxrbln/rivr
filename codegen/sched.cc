@@ -39,7 +39,8 @@ struct Node {
   i64 off;
   u32 lat, occ, iss;
   u16 units;
-  bool inc;  // an in-place add of incK to register incR
+  bool alone;  // issues alone in its cycle
+  bool inc;    // an in-place add of incK to register incR
   u32 incR;
   i64 incK;
   u32 before;  // inc: the def its use reads (NONE: before the region)
@@ -160,6 +161,7 @@ struct Sched {
         n.occ = c.occ;
         n.iss = c.iss;
         n.units = c.units;
+        n.alone = c.alone;
       }
     }
     first.push(nodes.n);
@@ -362,7 +364,7 @@ struct Sched {
       if (issueFree > at)
         at = issueFree;
       for (;; at++) {
-        if (at == t && slots >= C.width)
+        if (at == t && (slots >= C.width || (n.alone && slots)))
           continue;
         if (!n.units)
           break;
@@ -377,7 +379,7 @@ struct Sched {
       if (at != t)
         slots = 0;
       t = at;
-      slots++;
+      slots = n.alone ? C.width : slots + 1;
       if (n.iss > 1)
         issueFree = t + n.iss;
       if (t + (n.lat ? n.lat : 1) > end)
@@ -446,7 +448,7 @@ struct Sched {
       for (u32 c = 0; c < cand.n && slots < C.width; c++) {
         u32 k = cand[c], u = 0;
         Node& x = nodes[s + k];
-        if (ready[k] > t)
+        if (ready[k] > t || (x.alone && slots))
           continue;
         while (x.units && u < UNITS && !(x.units >> u & 1 && unitFree[u] <= t))
           u++;
@@ -470,7 +472,7 @@ struct Sched {
       order.push(k);
       if (bu < UNITS)
         unitFree[bu] = t + x.occ;
-      slots++;
+      slots = x.alone ? C.width : slots + 1;
       if (x.iss > 1)
         issueFree = t + x.iss;
       done[k] = 1;
