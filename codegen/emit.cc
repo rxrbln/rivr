@@ -322,6 +322,215 @@ void placeBlocks(MFunc& f, Target& T) {
   }
 }
 
+// the cost of block B's branches to the blocks to (B's successors past
+// blocks of only a jump) when block nx follows it, as placeBlocks'
+static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double scale) {
+  if (B.weight.n != B.succs.n || !to.n)
+    return 0;
+  if (to.n == 1)
+    return to[0] == nx ? 0 : 2 * B.weight[0] * scale;
+  if (to.n != 2 || to[0] == to[1])
+    return 0;
+  double a = B.weight[0] * scale, c = B.weight[1] * scale;
+  if (to[0] == nx)
+    return c;
+  if (to[1] == nx)
+    return a;
+  return a + c + (a < c ? a : c);
+}
+
+// Tail duplication after the placement (Mueller and Whalley, "Avoiding
+// unconditional jumps by code replication", PLDI 1992): a block's only
+// transfer, a jump to a block of at most TAIL_DUP instructions that does not
+// follow it and runs at least as often as the function is entered, becomes
+// a copy of that block placed after it where the costs of placeBlocks fall;
+// the copy takes the jump's share of the block's weights. Blocks nothing
+// reaches any more are dropped.
+const u32 TAIL_DUP = 4;
+void duplicateTails(MFunc& f, Target& T) {
+  u32 nb = f.blocks.n;
+  if (nb < 2)
+    return;
+  auto real = [](const MInst& m) { return !(m.flags & MF_DBG); };
+  auto toBlock = [&](const MInst& m) { return m.op != OP_TABLE && T.symKind(m.op) == SYM_BLOCK; };
+  Vec<u32> len;
+  Vec<i32> lastAt;
+  Vec<u8> skip, ok;
+  len.resize(nb);
+  lastAt.resize(nb);
+  skip.resize(nb);
+  ok.resize(nb);
+  for (u32 b = 0; b < nb; b++) {
+    const MBlock& B = f.blocks[b];
+    len[b] = 0;
+    lastAt[b] = -1;
+    ok[b] = b && !(f.frameAt.n && f.frameAt[b] == FA_SAVE);
+    for (u32 j = 0; j < B.insts.n; j++)
+      if (real(B.insts[j])) {
+        len[b]++;
+        lastAt[b] = (i32)j;
+        ok[b] &= B.insts[j].op != OP_TABLE && !(B.insts[j].flags & MF_HERE);
+      }
+    skip[b] = b && len[b] == 1 && B.succs.n == 1 && toBlock(B.insts[(u32)lastAt[b]]);
+    // every transfer explicit, the weights known
+    ok[b] &= len[b] && len[b] <= TAIL_DUP && !skip[b] && (!B.succs.n || (toBlock(B.insts[(u32)lastAt[b]]) && B.weight.n == B.succs.n));
+  }
+  auto fwd = [&](u32 s) {
+    for (u32 k = 0; k < nb && skip[s]; k++)
+      s = f.blocks[s].succs[0];
+    return s;
+  };
+  Vec<Vec<u32>> to;
+  Vec<double> in;
+  to.resize(nb);
+  in.resize(nb);
+  in.fill(0);
+  for (u32 b = 0; b < nb; b++) {
+    const MBlock& B = f.blocks[b];
+    for (u32 k = 0; k < B.succs.n; k++) {
+      u32 s = fwd(B.succs[k]);
+      to[b].push(s);
+      ok[b] &= s != b;
+      if (!skip[b] && B.weight.n == B.succs.n)
+        in[s] += B.weight[k];
+    }
+  }
+  // the block that follows b in the code
+  Vec<u32> nxt;
+  nxt.resize(nb);
+  for (u32 b = nb, x = nb; b-- > 0;) {
+    nxt[b] = x;
+    if (len[b] && !skip[b])
+      x = b;
+  }
+  // jumps estimated to run less often than the function is entered stay
+  double entry = 0;
+  for (double x : f.blocks[0].weight)
+    entry += x;
+  if (entry <= 0)
+    return;
+  Vec<i32> copyOf;
+  copyOf.resize(nb);
+  copyOf.fill(-1);
+  Vec<u8> src;
+  src.resize(nb);
+  src.fill(0);
+  Vec<MBlock> copies;
+  Vec<u32> copyFrom;
+  for (u32 p = 0; p < nb; p++) {
+    MBlock& P = f.blocks[p];
+    if (skip[p] || !len[p] || P.succs.n != 1 || P.weight.n != 1 || src[p] || !toBlock(P.insts[(u32)lastAt[p]]))
+      continue;
+    u32 s = to[p][0];
+    double w = P.weight[0];
+    if (s == nxt[p] || !ok[s] || copyOf[s] >= 0 || w < entry * (1 - 1e-6) || in[s] <= 0)
+      continue;
+    MBlock& S = f.blocks[s];
+    double share = w < in[s] ? w / in[s] : 1;
+    if (2 * w + branchCost(S, to[s], nxt[s], share) - branchCost(S, to[s], nxt[p], share) <= 0)
+      continue;
+    // the target's hazards where the code of p runs into the copy
+    bool hazard = false;
+    u32 da = 0;
+    for (u32 j = (u32)lastAt[p]; j-- > 0 && da < TAIL_DUP && !hazard;) {
+      if (!real(P.insts[j]))
+        continue;
+      u32 db = 0;
+      for (const MInst& m : S.insts)
+        if (real(m))
+          hazard |= T.hazard(&P.insts[j], &m) > da + db++;
+      da++;
+    }
+    if (hazard)
+      continue;
+    MBlock& C = copies.add();
+    for (const MInst& m : S.insts)
+      C.insts.push(m);
+    for (u32 k = 0; k < S.succs.n; k++) {
+      C.succs.push(S.succs[k]);
+      C.weight.push(S.weight[k] * share);
+      S.weight[k] *= 1 - share;
+    }
+    in[s] -= w;
+    copyOf[p] = (i32)copyFrom.n;
+    copyFrom.push(s);
+    src[s] = 1;
+  }
+  if (!copies.n)
+    return;
+  // blocks still reached: from the entry, by references and successors
+  Vec<u32> refs;
+  refs.resize(nb);
+  refs.fill(0);
+  refs[0] = 1;
+  auto count = [&](const MBlock& B) {
+    for (u32 s : B.succs)
+      refs[s]++;
+    for (const MInst& m : B.insts)
+      if (real(m) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK))
+        refs[m.sym]++;
+  };
+  for (u32 b = 0; b < nb; b++)
+    count(f.blocks[b]);
+  for (u32 p = 0; p < nb; p++)
+    if (copyOf[p] >= 0) {
+      const MBlock& P = f.blocks[p];
+      refs[P.succs[0]]--;
+      refs[P.insts[(u32)lastAt[p]].sym]--;
+    }
+  for (const MBlock& C : copies)
+    count(C);
+  Vec<u32> pos, cpos;
+  pos.resize(nb);
+  cpos.resize(copies.n);
+  Vec<u8> dead;
+  dead.resize(nb);
+  u32 n = 0;
+  for (u32 b = 0; b < nb; b++) {
+    dead[b] = b && !refs[b] && src[b];
+    pos[b] = n;
+    n += !dead[b];
+    if (copyOf[b] >= 0)
+      cpos[(u32)copyOf[b]] = n++;
+  }
+  Vec<MBlock> blocks;
+  blocks.resize(n);
+  Vec<u8> at;
+  for (u32 b = 0; b < nb; b++) {
+    if (!dead[b]) {
+      if (f.frameAt.n)
+        at.push(f.frameAt[b]);
+      blocks[pos[b]] = std::move(f.blocks[b]);
+    }
+    if (copyOf[b] >= 0) {
+      u32 c = (u32)copyOf[b];
+      if (f.frameAt.n)
+        at.push(f.frameAt[copyFrom[c]]);
+      blocks[cpos[c]] = std::move(copies[c]);
+    }
+  }
+  for (MBlock& B : blocks) {
+    for (u32& x : B.succs)
+      x = pos[x];
+    for (MInst& m : B.insts)
+      if (real(m) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK)) {
+        m.sym = pos[m.sym];
+        if (m.op == OP_TABLE)
+          m.aux = pos[m.aux];
+      }
+  }
+  for (u32 p = 0; p < nb; p++)
+    if (copyOf[p] >= 0) {
+      MBlock& P = blocks[pos[p]];
+      u32 c = cpos[(u32)copyOf[p]];
+      P.succs[0] = c;
+      P.insts[(u32)lastAt[p]].sym = c;
+    }
+  f.blocks = std::move(blocks);
+  if (f.frameAt.n)
+    f.frameAt = std::move(at);
+}
+
 // fetch cycles of n bytes from address a, w bytes a cycle within aligned
 // blocks of b bytes
 static u32 fetchCycles(u32 a, u32 n, u32 w, u32 b) {
@@ -396,18 +605,19 @@ void Emitter::run() {
         if (head[b])
           inner[h] = 0;
     }
-  // the fetch placement pads where no instruction runs the nops: before a
-  // block the code before does not fall into (a jump, no successors), for
-  // an innermost loop entered by falling through at the nearest such block
-  // before it (the code between moves along) or before the function (nb),
-  // one loop per place; a loop without one pads before its head (970FX
-  // User's Manual 6.2: branch targets at fetch block boundaries)
+  // the fetch placement and the loop alignment pad where no instruction
+  // runs the nops: before a block the code before does not fall into (a
+  // jump, no successors), for a loop entered by falling through at the
+  // nearest such block before it (the code between moves along) or before
+  // the function (nb), one loop per place; a loop without one pads before
+  // its head (970FX User's Manual 6.2: branch targets at fetch block
+  // boundaries)
   Vec<u32> host, carry;
   host.resize(nb);
   host.fill(~0u);
   carry.resize(nb + 1);
   carry.fill(0);
-  if (fw) {
+  if (fw || la || ll) {
     u32 gap = nb;
     bool falls = false, seen = false;
     Vec<u8> used;
@@ -422,7 +632,7 @@ void Emitter::run() {
         continue;
       if (seen && !falls)
         gap = b;
-      if (inner[b] && !used[gap]) {
+      if ((((fw || ll) && inner[b]) || (la && head[b] && b)) && !used[gap]) {
         used[gap] = 1;
         host[b] = gap;
       }
@@ -465,7 +675,7 @@ void Emitter::run() {
       u32 old = pad[b];
       pad[b] = 0;
       if (head[b] && b && la) {
-        u32 p = (la - pos % la) % la;
+        u32 p = (la - (base + pos) % la) % la;
         if (p <= lp)
           pad[b] = p;
       }
@@ -489,6 +699,15 @@ void Emitter::run() {
         }
       } else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
         pad[b] = ll - (base + pos) % ll;
+      // a head the code before falls into moves along by padding at its host
+      if (u32 g = host[b]; head[b] && g != b && g != ~0u && !(fw && inner[b])) {
+        u32 m = ll > la ? ll : la;
+        if (round < 8 && pad[b] % m) {
+          carry[g] = (carry[g] + pad[b]) % m;
+          changed = 1;
+        }
+        pad[b] = 0;
+      }
       if (inner[b] && pad[b] != old)
         changed = 1;
       if (u32 ba = blockAlign(b))

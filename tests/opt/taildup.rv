@@ -1,0 +1,48 @@
+// exit: 51
+// ir-target: x86-64
+// Tail duplication after the placement (Mueller and Whalley, PLDI 1992):
+// walk's loop test (a test and a branch) is copied into the path that
+// follows the link and would jump back to it (gcc's layout of Richards'
+// scheduler), so neither path through the loop jumps to the test: two
+// tests of n in walk and in each of main's two inlined copies
+// asm-count: 6 test	r8
+struct Node {
+    *Node next;
+    i32 state;
+    i64 val;
+}
+
+fn i64 work(*Node n) {
+    if (n.val > 1000)
+        return work(n.next) + 1;
+    n.val * 3
+}
+
+pub fn i64 walk(*Node n) {
+    i64 s = 0;
+    while n != null {
+        if n.state != 1 {
+            s += work(n);
+            n = n.next;
+        } else if n.state < 9 {
+            n = n.next;
+        } else {
+            return -1;
+        }
+    }
+    s
+}
+
+fn isize main() {
+    [4]Node ns;
+    for (isize i = 0; i < 4; i += 1) {
+        ns[i].next = if (i < 3) &ns[i + 1] else null;
+        ns[i].state = (i % 2) as i32;
+        ns[i].val = i as i64 * 3;
+    }
+    // 0 + 6 * 3, then 2 * 3 + 9 * 3
+    i64 r = walk(&ns[0]);
+    ns[3].state = 0;
+    ns[2].val = 2;
+    (r + walk(&ns[1])) as isize
+}
