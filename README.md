@@ -6736,6 +6736,17 @@ UTF-8 kernels on the K5 (MB/s, one run per build, `BENCH_RUNS=1`):
 | gcc `-O2` | 24 | 13 | 8 | 9 | 24 | 9 |
 | gcc `-O3` | 24 | 13 | 23 | 9 | 24 | 10 |
 
+An Intel Pentium (P54C, model 2, 200 MHz, no MMX, 51 MB RAM) in the same
+machine, master 3bade7e (after the CoreMark instruction count work): rivr
+`--cpu i586` against gcc `-march=pentium`, best of 2:
+
+| Pentium | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|---------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 2647.9 | 2113.6 | 0.80x | 2097.0 |
+| SHA-256, 4 MiB (MB/s) | 3.0 | 3.4 | 0.88x | |
+| Dhrystone, 5000000 runs (Dhry/s) | 488219 | 317089 | 1.54x | |
+| Dhrystone DMIPS | 277.9 | 180.5 | | |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
