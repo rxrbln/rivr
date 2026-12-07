@@ -486,6 +486,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       debugLocations(mf, T);
     if (opt.optLevel)
       placeBlocks(mf, T);
+    if (opt.optLevel >= 2 && !opt.optSize)
+      duplicateTails(mf, T);
     if (opt.dumpAsm)
       printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;

@@ -663,6 +663,9 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           fprintf(out, " b%u", i->tgt[0]->id);
         if (i->op == Op::CondBr)
           fprintf(out, ", b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
+        // the estimated probability of tgt[0] in permille
+        if ((i->op == Op::CondBr || i->op == Op::CountBr) && i->aux)
+          fprintf(out, " p%u", i->aux - 1);
         if (i->op == Op::CountBr)
           fprintf(out, " b%u, b%u", i->tgt[0]->id, i->tgt[1]->id);
         if (i->op == Op::Switch || i->op == Op::JumpTable)

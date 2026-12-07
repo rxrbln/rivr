@@ -571,3 +571,5 @@ bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
 void debugLocations(MFunc& f, Target& T);
 // loop rotation of the final block order (codegen/emit.cc)
 void placeBlocks(MFunc& f, Target& T);
+// tail duplication after it, where it saves jumps (codegen/emit.cc)
+void duplicateTails(MFunc& f, Target& T);

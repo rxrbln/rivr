@@ -1994,6 +1994,7 @@ struct Opt {
       c->ty = i->ty;
       c->size = i->size;
       c->sign = i->sign;
+      c->ptr = i->ptr;
       c->imm = i->imm;
       c->aux = i->aux;
       c->loc = i->loc;
@@ -2473,6 +2474,7 @@ struct Opt {
         y->size = x->size;
         y->sign = x->sign;
         y->vol = x->vol;
+        y->ptr = x->ptr;
         y->imm = x->imm;
         y->aux = x->aux;
         y->loc = x->loc;
@@ -3002,6 +3004,7 @@ struct Opt {
     c->size = i->size;
     c->sign = i->sign;
     c->vol = i->vol;
+    c->ptr = i->ptr;
     c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;
@@ -4978,14 +4981,16 @@ struct Opt {
 
   // --- block placement ---
 
-  // Static branch probabilities (Ball and Larus 1993, the first heuristic
-  // that applies, as LLVM's BranchProbabilityInfo): a successor that throws
-  // 1/2^20 (its unreachable heuristic); staying in the innermost loop 7/8; a
-  // successor that returns, or one that calls, 1/4 (the return and call
-  // heuristics); x == 0 and x < 0 false 5/8 (the zero heuristic); otherwise
-  // even. Block frequencies follow in reverse postorder, a loop header's
-  // times 8; an edge weighs its block's frequency times its probability.
-  // Chains are formed by Pettis and
+  // Static branch probabilities by Wu and Larus ("Static branch frequency
+  // and program profile analysis", MICRO 1994, Algorithm 1): a branch with
+  // back edges takes them 88% (the loop branch heuristic); a two-way branch
+  // combines all of Ball and Larus' heuristics ("Branch prediction for
+  // free", PLDI 1993) that apply, each predicting its successor with the
+  // hit rate measured there, by Dempster-Shafer; a successor that throws
+  // 1/2^20. Successors are seen as the machine code branches, past blocks of
+  // only a jump. Block frequencies follow in reverse postorder, a loop
+  // header's times 8; an edge weighs its block's frequency times its
+  // probability. Chains are formed by Pettis and
   // Hansen's bottom-up placement (1990): the heaviest edges first join the
   // tail of a chain to the head of another (not back edges, which stay the
   // branch at a loop's bottom; a loop chain from its testing header is
@@ -4993,6 +4998,8 @@ struct Opt {
   // next is the one the placed blocks reach by the heaviest edge.
   Vec<i32> innermost;   // by block id: its innermost loop, -1 none
   Vec<Vec<u8>> loopIn;  // per loop: its blocks
+  Vec<i32> loopOfHead;  // by block id: the loop it heads, -1 none
+  Vec<Vec<double>> prob;
   bool inLoop(i32 l, Block* b) { return l >= 0 && loopIn[(u32)l][b->id]; }
   static bool calls(Block* b) {
     for (Inst* i : b->insts)
@@ -5000,49 +5007,211 @@ struct Opt {
         return true;
     return false;
   }
+  static bool stores(Block* b) {
+    for (Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::Store || i->op == Op::VStore))
+        return true;
+    return false;
+  }
   static bool returns(Block* b) {
     Inst* t = b->term();
-    return t && t->op == Op::Ret;
+    return t && t->op == Op::Ret && t->imm != RET_NEVER;
   }
   static bool throws(Block* b) {
     Inst* t = b->term();
     return t && t->op == Op::Ret && t->imm == RET_NEVER;
   }
-  // the probability of b's branch to its successor k
-  double edgeProb(Block* b, u32 k) {
+  // the block a jump of only b passes control to, else null
+  static Block* jumpsTo(Block* b) {
     Inst* t = b->term();
-    u32 n = b->succs.n;
-    if (!t || (t->op != Op::CondBr && t->op != Op::CountBr) || n != 2 || b->succs[0] == b->succs[1])
-      return n ? 1.0 / n : 0;
-    Block *s = b->succs[k], *o = b->succs[1 - k];
+    return t && t->op == Op::Br ? t->tgt[0] : nullptr;
+  }
+  // b past blocks of only a jump
+  Block* through(Block* b) {
+    for (u32 k = 0; k < f->blocks.n; k++) {
+      Block* t = jumpsTo(b);
+      bool only = t != nullptr && t != b;
+      for (Inst* i : b->insts)
+        only &= i->op == Op::Br || i->op == Op::DbgValue;
+      if (!only)
+        break;
+      b = t;
+    }
+    return b;
+  }
+  // immediate postdominators (Cooper, Harvey and Kennedy, "A Simple, Fast
+  // Dominance Algorithm", 2001) on the reversed graph from a virtual exit
+  // (index nb) that the blocks without successors reach; -1 for blocks from
+  // which no exit is reached
+  Vec<i32> ipdom;
+  Vec<u32> pnum;
+  void postDominators() {
+    u32 nb = f->blocks.n;
+    ipdom.resize(nb + 1);
+    ipdom.fill(-1);
+    pnum.resize(nb + 1);
+    pnum.fill(0);
+    Vec<u32> exits, post;
+    for (Block* b : f->blocks)
+      if (order[b->id] >= 0 && !b->succs.n)
+        exits.push(b->id);
+    Vec<u8> seen;
+    seen.resize(nb + 1);
+    seen.fill(0);
+    Vec<std::pair<u32, u32>> st;
+    seen[nb] = 1;
+    st.push(std::make_pair(nb, 0u));
+    while (st.n) {
+      u32 x = st.back().first, k = st.back().second;
+      u32 cnt = x == nb ? exits.n : f->blocks[x]->preds.n;
+      if (k == cnt) {
+        pnum[x] = post.n;
+        post.push(x);
+        st.pop();
+        continue;
+      }
+      st.back().second++;
+      u32 y = x == nb ? exits[k] : f->blocks[x]->preds[k]->id;
+      if (!seen[y] && order[y] >= 0) {
+        seen[y] = 1;
+        st.push(std::make_pair(y, 0u));
+      }
+    }
+    auto meet = [&](i32 a, i32 b) {
+      while (a != b) {
+        while (pnum[(u32)a] < pnum[(u32)b])
+          a = ipdom[(u32)a];
+        while (pnum[(u32)b] < pnum[(u32)a])
+          b = ipdom[(u32)b];
+      }
+      return a;
+    };
+    ipdom[nb] = (i32)nb;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 j = post.n - 1; j-- > 0;) {
+        u32 x = post[j];
+        i32 d = -1;
+        if (!f->blocks[x]->succs.n)
+          d = (i32)nb;
+        for (Block* s : f->blocks[x]->succs)
+          if (ipdom[s->id] >= 0)
+            d = d < 0 ? (i32)s->id : meet(d, (i32)s->id);
+        if (d != ipdom[x]) {
+          ipdom[x] = d;
+          changed = true;
+        }
+      }
+    }
+  }
+  bool postdominates(Block* a, Block* b) {
+    u32 nb = f->blocks.n;
+    for (i32 x = ipdom[b->id]; x >= 0 && (u32)x != nb; x = ipdom[(u32)x])
+      if ((u32)x == a->id)
+        return true;
+    return false;
+  }
+  // the probability of two-way branch b to its successor succs[0]
+  double branchProb(Block* b) {
+    const double LBH = 0.88, PH = 0.60, CH = 0.78, OH = 0.84, LEH = 0.80, RH = 0.72, SH = 0.55, LHH = 0.75, GH = 0.62;
+    Inst* t = b->term();
+    Block *s = through(b->succs[0]), *o = through(b->succs[1]);
     bool st = throws(s), ot = throws(o);
     if (st != ot)
       return st ? 1.0 / (1 << 20) : 1 - 1.0 / (1 << 20);
-    i32 l = innermost[b->id];
-    bool si = inLoop(l, s), oi = inLoop(l, o);
-    if (si != oi)
-      return si ? 0.875 : 0.125;
-    bool sr = returns(s), orr = returns(o);
-    if (sr != orr)
-      return sr ? 0.25 : 0.75;
-    if (t->op == Op::CountBr)
-      return 0.5;
-    Inst* c = t->args[0];
-    u32 tk = t->tgt[0] == s ? 0 : 1;
-    if (isCmp(c->op) && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS)) {
+    bool sb = dominates(s, b), ob = dominates(o, b);
+    if (sb || ob)
+      return sb == ob ? 0.5 : sb ? LBH
+                                 : 1 - LBH;
+    double p = 0.5;
+    // evidence for s with probability q (Dempster-Shafer for two outcomes)
+    auto ds = [&](double q) { p = p * q / (p * q + (1 - p) * (1 - q)); };
+    // a property of exactly one successor predicts it taken (q) or not
+    auto one = [&](bool hs, bool ho, double q) {
+      if (hs != ho)
+        ds(hs ? q : 1 - q);
+    };
+    // the condition predicted to hold with probability q
+    bool sTrue = b->succs[0] == t->tgt[0];
+    auto holds = [&](bool h, double q) { ds(h == sTrue ? q : 1 - q); };
+    Inst* c = t->op == Op::CondBr ? t->args[0] : nullptr;
+    if (c && (c->op == Op::Eq || c->op == Op::Ne) && c->ptr)
+      holds(c->op == Op::Ne, PH);
+    // calls (the successor's, or of a block it passes control to and dominates)
+    auto call = [&](Block* x) {
+      Block* y = jumpsTo(x);
+      return (calls(x) || (y && dominates(x, y) && calls(y))) && !postdominates(x, b);
+    };
+    one(call(s), call(o), 1 - CH);
+    // integers less than or equal to zero, equal to a constant; floats equal
+    if (c && !c->ptr && (c->op == Op::Eq || c->op == Op::Ne || c->op == Op::LtS || c->op == Op::LeS)) {
       Inst *x = c->args[0], *y = c->args[1];
-      bool z = (isC(y) && !y->imm && !isFloatTy(y->ty)) || (c->op != Op::LtS && isC(x) && !x->imm && !isFloatTy(x->ty));
-      if (z) {
-        // the branch's condition holds unlikely for == 0 and < 0
-        double hold = c->op == Op::Ne ? 0.625 : 0.375;
-        return tk == 0 ? hold : 1 - hold;
-      }
+      bool zx = isC(x) && !x->imm && !isFloatTy(x->ty), zy = isC(y) && !y->imm && !isFloatTy(y->ty);
+      if (c->op == Op::Eq || c->op == Op::Ne) {
+        if ((isC(x) && !isFloatTy(x->ty)) || (isC(y) && !isFloatTy(y->ty)))
+          holds(c->op == Op::Ne, OH);
+      } else if (zy || zx)
+        holds(zx, OH);
+    } else if (c && (c->op == Op::FEq || c->op == Op::FNe))
+      holds(c->op == Op::FNe, OH);
+    i32 l = innermost[b->id];
+    bool sh = loopOfHead[s->id] >= 0, oh = loopOfHead[o->id] >= 0;
+    if (l >= 0 && !sh && !oh)
+      one(inLoop(l, s), inLoop(l, o), LEH);
+    auto ret = [&](Block* x) {
+      Block* y = jumpsTo(x);
+      return returns(x) || (y && returns(y));
+    };
+    one(ret(s), ret(o), 1 - RH);
+    auto store = [&](Block* x) { return stores(x) && !postdominates(x, b); };
+    one(store(s), store(o), 1 - SH);
+    // loop headers and preheaders
+    auto head = [&](Block* x) {
+      Block* y = jumpsTo(x);
+      return (loopOfHead[x->id] >= 0 || (y && loopOfHead[y->id] >= 0 && dominates(x, y))) && !postdominates(x, b);
+    };
+    one(head(s), head(o), LHH);
+    // the compared values used in a successor (guarded uses)
+    if (c) {
+      auto guard = [&](Block* x) {
+        if (postdominates(x, b))
+          return false;
+        auto used = [&](Inst* v) {
+          if (isC(v))
+            return false;
+          for (Inst* u : v->users)
+            if (u->bb == x && u->op != Op::Phi && u->op != Op::DbgValue)
+              return true;
+          return false;
+        };
+        if (!isCmp(c->op) && !isFCmp(c->op))
+          return used(c);
+        for (Inst* a : c->args)
+          if (used(a))
+            return true;
+        return false;
+      };
+      one(guard(s), guard(o), GH);
     }
-    bool sc = calls(s), oc = calls(o);
-    if (sc != oc)
-      return sc ? 0.25 : 0.75;
-    return 0.5;
+    return p;
   }
+  void branchProbs() {
+    prob.resize(f->blocks.n);
+    for (Block* b : rpo) {
+      Vec<double>& p = prob[b->id];
+      p.clear();
+      Inst* t = b->term();
+      u32 n = b->succs.n;
+      if (t && (t->op == Op::CondBr || t->op == Op::CountBr) && n == 2 && b->succs[0] != b->succs[1]) {
+        double q = branchProb(b);
+        p.push(q);
+        p.push(1 - q);
+      } else
+        for (u32 k = 0; k < n; k++)
+          p.push(1.0 / n);
+    }
+  }
+  double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
   // A value of a loop that only code after it uses moves to the latest
   // block dominating its uses, where that is in fewer loops (Click, "Global
   // code motion / global value numbering", PLDI 1995: scheduled late, in
@@ -5175,6 +5344,7 @@ struct Opt {
         d->imm = c->imm;
         d->size = c->size;
         d->sign = c->sign;
+        d->ptr = c->ptr;
         for (Inst* a : c->args)
           addArg(d, a);
         for (Inst* u : tests)
@@ -5233,7 +5403,6 @@ struct Opt {
     innermost.fill(-1);
     loopIn.clear();
     Vec<u32> size;
-    Vec<i32> loopOfHead;
     loopOfHead.resize(nb);
     loopOfHead.fill(-1);
     Vec<Block*> work;
@@ -5271,6 +5440,8 @@ struct Opt {
       for (u32 l = 0; l < loopIn.n; l++)
         if (loopIn[l][k] && (innermost[k] < 0 || size[l] < size[(u32)innermost[k]]))
           innermost[k] = (i32)l;
+    postDominators();
+    branchProbs();
     // frequencies in reverse postorder over the forward edges
     Vec<double> freq;
     freq.resize(nb);

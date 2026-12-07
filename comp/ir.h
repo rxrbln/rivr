@@ -219,6 +219,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
+  bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
   u32 id = 0;
   i64 imm = 0;
   u32 aux = 0;       // after legalization: Arg word k + 1 (low first), Call 1 = result in words

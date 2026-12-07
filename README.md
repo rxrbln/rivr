@@ -855,10 +855,37 @@ Working end to end on all targets:
   motion `.text` of the test programs even shrinks slightly (x86-64
   -0.05%, RISC-V 64 -0.09%: one copy for several edges).
 - Block placement (`-O1`, last before selection): static branch
-  probabilities by Ball and Larus' heuristics (1993; the first that
-  applies, as LLVM's BranchProbabilityInfo: staying in the innermost loop
-  7/8, a successor that returns or calls 1/4, `x == 0` and `x < 0` false
-  5/8), block frequencies from them (a loop header's times 8), and
+  probabilities by Wu and Larus ("Static branch frequency and program
+  profile analysis", MICRO 1994, Algorithm 1): a branch with a back edge
+  takes it 88% (the loop branch heuristic); a two-way branch otherwise
+  combines all of Ball and Larus' heuristics ("Branch prediction for
+  free", PLDI 1993) that apply, each predicting with the hit rate Wu and
+  Larus list, by Dempster-Shafer (`p q / (p q + (1 - p)(1 - q))`):
+  pointer 60% (pointers equal to null or to each other fail; the front
+  end marks pointer compares, `Inst::ptr`), call 78% (a successor that
+  calls, or passes control to a block it dominates that calls, is
+  avoided), opcode 84% (integers less than or equal to zero, or equal to a
+  constant, fail, as Wu and Larus state it; floats equal fail), loop exit
+  80% (a branch in a loop whose successors are no loop headers stays),
+  return 72% (a successor that returns, or jumps to a return, is
+  avoided), store 55%, loop header 75% (a successor that is a loop's
+  header or preheader is taken), guard 62% (a successor that uses a
+  compared value is taken). Call, store, loop header and guard apply to
+  successors that do not postdominate the branch (postdominators by
+  Cooper, Harvey and Kennedy's algorithm on the reversed graph);
+  successors are seen as the machine code branches, past blocks of only a
+  jump. A successor that throws stays 1/2^20. The IR listing shows each
+  branch's permille (`condbr %3, b3, b1 p160`; `tests/opt/branchprob.rv`).
+  Before, LLVM's subset in its order (the first that applied; no `x ==
+  c`, pointer, store, guard or loop header heuristics) estimated
+  Richards' `st == S_WAITPKT` even. qemu-insns at `-O2` against it: i386
+  Richards -0.85%, utf8 -0.52%, sha256 -0.44%, CoreMark +0.47%, the others
+  within 0.15%; x86-64 Richards -1.03%, vector -0.40%, CoreMark +0.39%
+  (`core_list_mergesort` +6.6%: `cmp(...) <= 0` predicted false, the
+  opcode heuristic), utf8 +0.67%, sha256 +0.24%; PowerPC Richards -0.71%,
+  CoreMark +0.84%, the others within 0.3%. Text i386 +0.43%, x86-64
+  -0.05%, PowerPC -0.16%. Block frequencies follow (a loop header's times
+  8), and
   Pettis and Hansen's bottom-up chains (1990): the heaviest edges join a
   chain's tail to another's head, back edges excepted; a loop's run from
   a header that tests for the exit to its latch is rotated, the header
@@ -883,9 +910,68 @@ Working end to end on all targets:
   869.0 million instructions (g++ 16.1 `-O2 -march=i586`: 11.4 million
   jumps, 819.4 million). The qemu-insns programs at `-O2`: i386 Richards
   -2.5%, vector -0.7%, mul32 -0.8%, linpack -0.2%, utf8 +0.4% (loop
-  alignment `lea` padding run where a loop is entered by falling in), the
+  alignment `lea` padding run where a loop is entered by falling in, moved
+  since: see loop alignment), the
   others within 0.2%; x86-64 Richards -3.4%, sha256 -1.1%, mul32 -1.6%,
   the others -0.3% to 0.
+- Tail duplication (`-O2`, not `-Os`; `duplicateTails` in
+  `codegen/emit.cc`, all targets, after the final placement; Mueller and
+  Whalley, "Avoiding unconditional jumps by code replication", PLDI
+  1992): a block whose only transfer is a jump to a block of at most 4
+  instructions (a compare and branch, a return sequence) that does not
+  follow it gets a copy of that block right after it, where the jump runs
+  at least as often as the function is entered (by the estimates) and
+  the Calder and Grunwald costs fall with the copy's branches seen from
+  its new place; the copy takes the jump's share of the block's edge
+  weights, an original nothing reaches any more is dropped. On machine
+  code after register allocation rather than on the IR: a copy needs no
+  SSA repair (new values and phis where its values meet) and whether a
+  jump stays is known only once the placement is done. Blocks with jump
+  table entries, `MF_HERE` addresses or a shrink-wrapped frame's save
+  point are not copied, and the target's hazards (MIPS) where the code
+  runs into the copy are checked; `-g` keeps the code (markers are no
+  instructions). Richards' scheduler loop gets gcc's layout: the link
+  path ends in a copy of the `tcb != null` test instead of a jump back to
+  it (`tests/opt/taildup.rv`). Richards, i386 `--cpu i586`, qemu, the
+  benchmark's runs, against g++ 16.1 `-O2 -march=i586 -fno-exceptions
+  -fno-rtti` (pentium, no extensions; its default and rivr's level):
+
+  | | before (915770f) | probabilities | and tail duplication | g++ -O2 |
+  |---|---:|---:|---:|---:|
+  | instructions | 831.6 M | 824.6 M | 811.3 M | 819.4 M |
+  | `jmp` | 23.6 M | 24.8 M | 11.5 M | 11.4 M |
+  | `call` / `ret` | 13.2 / 13.2 M | 13.2 / 13.2 M | 13.2 / 13.2 M | 13.2 / 13.2 M |
+
+  The probabilities alone leave the call path jumping to the shared test
+  (13.2 million), the duplication removes those jumps; what stays is the
+  `S_WAITPKT` path's jump to the call (4.7 million, as gcc's) and the
+  tasks'. qemu-insns at `-O2` against 915770f, the probabilities, the
+  duplication and the padding hosts (below) together, executed
+  instructions and `.text`:
+
+  | | i386 | x86-64 | PowerPC |
+  |---|---:|---:|---:|
+  | sha256 | -0.58% | -0.73% | -0.27% |
+  | dhrystone | -1.32% | -1.62% | -1.09% |
+  | coremark | +0.33% | -0.12% | +0.82% |
+  | richards | -2.44% | -2.96% | -2.03% |
+  | linpack | -0.15% | -0.34% | -0.03% |
+  | scimark | +0.11% | +0.05% | 0.00% |
+  | image | -0.08% | -0.04% | -0.03% |
+  | utf8 | -0.93% | +0.26% | -0.26% |
+  | adler32 | -0.17% | -0.32% | -0.24% |
+  | vector | -0.06% | -0.55% | -0.10% |
+  | mul32 | 0.00% | -0.34% | -0.06% |
+  | `.text` of all | +1.12% | +1.14% | +0.46% |
+
+  Of the text, the duplication adds i386 +0.49%, x86-64 +0.98%, PowerPC
+  +0.62%; the probabilities +0.43%, -0.05%, -0.16%; the moved padding
+  +0.20%, +0.21%, 0. Copying also for jumps that run less often than the
+  function is entered (any weight; measured before the padding hosts)
+  grew the programs' text by 0.6-5.2% instead of up to 3.8% (i386
+  CoreMark) for mixed results: i386 CoreMark +0.16% instead of +0.45%,
+  linpack +0.23% instead of -0.14%, x86-64 sha256 -0.73% instead of
+  -0.50%, Richards 9.5 instead of 11.5 million jumps (in its tasks).
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.
@@ -893,7 +979,8 @@ Working end to end on all targets:
   no IR passes, on IA-64 no if-conversion, pipelining or scheduling);
   `-O1` runs the optimizer without the transformations that copy code
   (vectorization, unrolling that grows, loop rotation, scalar promotion
-  with loop versioning, DFA path copies, IA-64 loop versioning); `-O2` (also `-O`) all of them; `-O3` doubles the
+  with loop versioning, DFA path copies, IA-64 loop versioning, tail
+  duplication); `-O2` (also `-O`) all of them; `-O3` doubles the
   budgets of complete unrolling (1200 instructions), inlining (callees up
   to a cost of 80) and IA-64 software pipelining (128 instructions),
   prefetches, and enables the i860's FP pipelining (MAME, without a cycle
@@ -5160,6 +5247,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   not at hand; i386 pads with one-byte `nop`s); none for the Pentium (`i586`: Agner Fog's
   chapter 4 gives none) and the x86-64 levels (as plain x86-64). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
   5 loses up to 32% (below), so the default stays unaligned.
+  A loop head the code before falls into takes its padding (this one and
+  the line rule's, `Emitter::loopLine`) where no instruction runs it, as
+  the fetch placement does: at the nearest place before it that nothing
+  falls into (after a jump or a return, or before the function), the
+  code between moving along, one loop per place; without one it pads
+  before its head as before. After the tail duplication had made a
+  preheader fall into a loop, x86-64 utf8 ran 5713 more padding `nopw`
+  (+1.07% instructions against 915770f); with the padding moved +0.26%,
+  CoreMark +0.47% to -0.12%, sha256 -0.50% to -0.73%; i386 (`--cpu`
+  none, the line rule) utf8 -0.56% to -0.93%, CoreMark +0.45% to +0.33%.
   Measured on the FX-6100 (`make bench`, `-O2` against `-O2 --cpu
   bulldozer`, rates from user cycles at a nominal 3.3 GHz, one round, as
   Turbo Core moved wall-clock rates by about 15%): scalar UTF-8 latin1
