@@ -6645,6 +6645,14 @@ hot code is 13.4 KB (`calc_func` 6.5 KB with the matrix and state
 benchmarks inlined) against gcc's 9.4 KB, beyond the Pentium Pro's 8 KB
 instruction cache; not yet measured with its counters.
 
+An AMD K5 model 0 (SSA/5, 100 MHz, no `cmov`, 51 MB RAM) in the same
+machine: rivr `--cpu i586` against gcc `-march=i586` (neither has a K5
+model; both schedule for the Pentium), best of 2:
+
+| AMD K5 | rivr `-O2` | gcc `-O2` | vs gcc | gcc `-O3` |
+|--------|-----------:|----------:|-------:|----------:|
+| Richards ms (lower is better) | 4565.8 | 3558.0 | 0.78x | 3553.9 |
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
