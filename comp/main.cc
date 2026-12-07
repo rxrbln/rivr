@@ -34,6 +34,10 @@ static void usage() {
           "                negated forms on targets with them, from -O2 on (default fast)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
           "                partial sums), from -O3 on (default there)\n"
+          "  -f[no-]fast-math  -fassociative-math (unless -fno-associative-math)\n"
+          "                and approximate division and square root: a last-bit\n"
+          "                difference, infinities, NaNs, denormals and the sign of\n"
+          "                zero not as IEEE (vector lanes of 3DNow!; default off)\n"
           "  -S            print assembly after register allocation\n"
           "  --dump-ir     print SSA IR\n"
           "  --dump-mir    print machine IR before register allocation\n"
@@ -200,6 +204,8 @@ int main(int argc, char** argv) {
       opt.contract = a == "-ffp-contract=fast";
     else if (a == "-fassociative-math" || a == "-fno-associative-math")
       opt.assoc = a == "-fassociative-math" ? 1 : 0;
+    else if (a == "-ffast-math" || a == "-fno-fast-math")
+      opt.fast = a == "-ffast-math";
     else if (diagOption(a))
       continue;
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')

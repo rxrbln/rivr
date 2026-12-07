@@ -601,7 +601,9 @@ struct Vectorizer {
     case Op::FSub:
     case Op::FNeg: return ft && (c & VC_FADD);
     case Op::FMul: return ft && ((c & VC_FMUL) || (dotOnly() && dotTerm(x)));
-    case Op::FDiv: return ft && (c & VC_FDIV);
+    // refined estimates only with -ffast-math (no square root otherwise)
+    case Op::FDiv: return ft && ((c & VC_FDIV) || (M.fast && (c & VC_FAPPROX)));
+    case Op::FSqrt: return ft && M.fast && (c & VC_FAPPROX);
     case Op::FMin:
     case Op::FMax: return ft && (c & VC_FMIN);
     // integer lanes of the float lanes' width: signed (VC_CVT), IToF of

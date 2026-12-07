@@ -493,6 +493,9 @@ enum VecCap : u32 {
   VC_FMIN = 1u << 18,  // FMin, FMax of float lanes
   // float lanes: IToF from and FToI (signed) to integer lanes of their width
   VC_CVT = 1u << 19,
+  // f32 lanes: FDiv and FSqrt by refined estimates, not correctly rounded
+  // (IRModule::fast)
+  VC_FAPPROX = 1u << 20,
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -589,6 +592,7 @@ struct IRModule {
   u8 level = 0;          // -O level
   bool contract = true;  // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
   bool assoc = true;     // -fassociative-math: float sums reassociated (-O2)
+  bool fast = false;     // -ffast-math: approximate division and square root (VC_FAPPROX)
   u32 wordBits = 64;     // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   bool bigEndian = false;
   u8 abiExt = 0;  // AbiExt of the target

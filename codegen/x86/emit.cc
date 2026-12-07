@@ -143,6 +143,12 @@ static const char* names[] = {
     "femms",
     "pi2fd",
     "pf2id",
+    "pfrcp",
+    "pfrsqrt",
+    "pswapd",
+    "pfrcpit1",
+    "pfrsqit1",
+    "pfrcpit2",
     "vprol",
     "pcmpeqb",
     "pcmpeqw",
@@ -623,6 +629,12 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PFACC:
   case PI2FD:
   case PF2ID:
+  case PFRCP:
+  case PFRSQRT:
+  case PSWAPD:
+  case PFRCPIT1:
+  case PFRSQIT1:
+  case PFRCPIT2:
     s.cls = OC_VFP;
     break;
   case PMULLW:
@@ -1940,9 +1952,22 @@ struct X64Emitter : Emitter {
     }
     case PI2FD:
     case PF2ID:
+    case PFRCP:
+    case PFRSQRT:
+    case PSWAPD: {
+      static const u8 op[] = {0x0D, 0x1D, 0x96, 0x97, 0xBB};
       vx(m, 0, 1, 0x0F, r0, 0, r1, false);
-      b8(m.op == PI2FD ? 0x0D : 0x1D);
+      b8(op[m.op - PI2FD]);
       break;
+    }
+    case PFRCPIT1:
+    case PFRSQIT1:
+    case PFRCPIT2: {
+      static const u8 op[] = {0xA6, 0xA7, 0xB6};
+      vx(m, 0, 1, 0x0F, r0, 0, r2, false);
+      b8(op[m.op - PFRCPIT1]);
+      break;
+    }
     case PSLLW:
     case PSRLW:
     case PSRAW:

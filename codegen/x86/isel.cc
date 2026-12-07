@@ -1573,6 +1573,59 @@ struct Sel : ISel {
   }
   // defined before a's last use (Neg), so it is another register
   u32 vecZero() override { return vconst(VZERO); }
+  // 3DNow!'s estimates of each lane (AMD 21928, chapter 2: pfrcp and pfrsqrt
+  // take the low lane): the high lane by pswapd (3dnowext, AMD 22466) or a
+  // shift, punpckldq joins them
+  u32 estimate(u16 op, u32 b) {
+    u32 e = newV(RC_VEC), h = newV(RC_VEC);
+    put(vm(mRR(op, e, b)));
+    if (unit & EXT_3DNOWEXT)
+      put(vm(mRR(PSWAPD, h, b)));
+    else
+      vshift(PSRLQ, h, b, 32);
+    put(vm(mRR(op, h, h)));
+    put(vm(m2(PUNPCKLDQ, e, h)));
+    return e;
+  }
+  // 1/b and 1/sqrt(b) to 24 bits by one Newton-Raphson step (AMD 21928,
+  // chapter 3 "Division and Square Root"): X1 = pfrcpit1(b, X0), pfrcpit2(X1,
+  // X0); X1 = pfmul(X0, X0), X2 = pfrsqit1(X1, b), pfrcpit2(X2, X0)
+  u32 recip(u32 b) {
+    u32 x0 = estimate(PFRCP, b), x1 = newV(RC_VEC);
+    vcopy(x1, b);
+    put(vm(m2(PFRCPIT1, x1, x0)));
+    put(vm(m2(PFRCPIT2, x1, x0)));
+    return x1;
+  }
+  u32 rsqrt(u32 b) {
+    u32 x0 = estimate(PFRSQRT, b), x1 = newV(RC_VEC);
+    vbin(PFMUL, x1, x0, x0);
+    put(vm(m2(PFRSQIT1, x1, b)));
+    put(vm(m2(PFRCPIT2, x1, x0)));
+    return x1;
+  }
+  // a vector square root whose only user divides by it: a reciprocal square root
+  bool rsqrtOf(Inst* x) {
+    if (x->op != ::Op::FSqrt || !isVecTy(x->ty) || realUsers(x) != 1)
+      return false;
+    for (Inst* u : x->users)
+      if (u->op == ::Op::FDiv && u->bb == x->bb && u->args[1] == x && u->args[0] != x)
+        return true;
+    return false;
+  }
+  // a splat of 1.0f: 3DNow!'s vector divisions (only estimates) need no product
+  static bool one(Inst* x) {
+    return x->op == ::Op::VSplat && x->args[0]->op == ::Op::Const && (u32)x->args[0]->imm == 0x3f800000u;
+  }
+  // a splat of 1.0f only 3DNow! divisions take as their dividend
+  bool unusedOne(Inst* x) {
+    if (!mmx() || !one(x))
+      return false;
+    for (Inst* u : x->users)
+      if (u->op != ::Op::DbgValue && !(u->op == ::Op::FDiv && u->args[0] == x && u->args[1] != x))
+        return false;
+    return true;
+  }
   bool loneNot(Inst* x) { return x->op == ::Op::Not && isVecTy(x->ty) && realUsers(x) == 1; }
   // a vector not whose only user is an and in its block: part of a pandn;
   // of an and of two such nots the first, the second is computed
@@ -1878,6 +1931,8 @@ struct Sel : ISel {
     case ::Op::VSplat: {
       // 3DNow! constants: their bits from an immediate, zero by pxor
       if (fl && mmx() && a->op == ::Op::Const) {
+        if (unusedOne(i))
+          break;
         if (!(u32)a->imm) {
           MInst z = mP(VZERO);
           z.nd = 1;
@@ -2100,6 +2155,29 @@ struct Sel : ISel {
       u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
       vshift(f64 ? PSLLQ : PSLLD, sm, o, f64 ? 63 : 31);
       vbin(PXOR, v(i), ra, sm);
+      break;
+    }
+    // 3DNow! estimates (-ffast-math): a * 1/b, x * 1/sqrt(x) (0 where x <= 0:
+    // IEEE estimates, as qemu's, are infinite for 0), a * 1/sqrt(x) of an
+    // FSqrt only this division takes, 1/b and 1/sqrt(x) without the product
+    case ::Op::FDiv:
+    case ::Op::FSqrt: {
+      if (!fl || f64 || !(unit & EXT_3DNOW))
+        fatal("internal: x86 vector '%s' of this lane type", opName(i->op));
+      if (rsqrtOf(i))
+        break;
+      if (i->op == ::Op::FSqrt) {
+        u32 rx = reg(a), p = newV(RC_VEC), z = vconst(VZERO);
+        vbin(PFMUL, p, rsqrt(rx), rx);
+        put(vm(m2(PFCMPGE, z, rx)));
+        vbin(PANDN, v(i), z, p);
+        break;
+      }
+      u32 r = rsqrtOf(b) ? rsqrt(reg(b->args[0])) : recip(reg(b));
+      if (one(a))
+        vcopy(v(i), r);
+      else
+        vbin(PFMUL, v(i), r, reg(a));
       break;
     }
     // 3DNow! f32 sums: pfacc adds the lanes (AMD 21928), lane 0 to the scalar through memory

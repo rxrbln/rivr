@@ -59,7 +59,7 @@ enum Ext : u32 { EXT_AVX2 = 1u << 0,
 const u32 EXT_3DNOWEXT = 1u << 14;
 // 3DNow!'s f32 lanes (AMD 21928): pi2fd truncates, so it converts integers
 // of 25 signed bits (at most 2^24 in magnitude) exactly
-const u32 VC_3DNOW = VC_FADD | VC_FMUL | VC_FMIN | VC_CMP | VC_LT | VC_LOGIC | VC_RED | VC_CVT;
+const u32 VC_3DNOW = VC_FADD | VC_FMUL | VC_FMIN | VC_CMP | VC_LT | VC_LOGIC | VC_RED | VC_CVT | VC_FAPPROX;
 const u8 CVT_3DNOW = 25;
 // i386: scalar floats in SSE registers (SSE f32, SSE2 also f64), P6 cmov
 enum Ext32 : u32 { EXT_SSE = 1u << 7,
@@ -209,8 +209,14 @@ enum Op : u16 {
   EMMS,
   FEMMS,  // after vector code
   PI2FD,
-  PF2ID,   // 3DNow!: d, s
-  VPROLI,  // AVX-512 rotate left: d, a, imm
+  PF2ID,
+  PFRCP,
+  PFRSQRT,  // 3DNow!: d, s (the estimates of s's low lane in both)
+  PSWAPD,   // 3dnowext: d, s
+  PFRCPIT1,
+  PFRSQIT1,
+  PFRCPIT2,  // 3DNow!: d, d, s
+  VPROLI,    // AVX-512 rotate left: d, a, imm
   PCMPEQB,
   PCMPEQW,       // like PCMPEQD
   PMOVMSKB,      // general d from the byte sign bits of s

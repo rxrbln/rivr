@@ -1,7 +1,8 @@
 // float lane operations of the vectorizer: min and max (also as the selects
 // that define them), compares as masks of branches, conversions between f32
 // and i32 lanes, sums combined in the unit; on 3DNow! (AMD 21928) pfmin,
-// pfmax, pfcmpgt, pfcmpge, pfcmpeq, pi2fd, pf2id and pfacc
+// pfmax, pfcmpgt, pfcmpge, pfcmpeq, pi2fd, pf2id and pfacc; division and
+// square root stay correctly rounded without -ffast-math (no estimates)
 // ir-target: i386
 // ir-flags: --cpu k6+3dnow -fassociative-math
 // asm: pfmin
@@ -12,6 +13,8 @@
 // asm: pi2fd
 // asm: pf2id
 // asm: pfacc
+// asm-not: pfrcp
+// asm-not: pfrsqrt
 // modes: ext
 fn vmin(*f32 c, *f32 a, *f32 b, isize n) {
     for (isize i = 0; i < n; i += 1)
@@ -60,6 +63,16 @@ fn ftoi(*i32 q, *f32 a, isize n) {
         q[i] = (a[i] * 3.0) as i32;
 }
 
+fn vdiv(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = a[i] / (b[i] + 3.0);
+}
+
+fn vsqrt(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = sqrt(a[i] + 3.0);
+}
+
 fn f32 sum(*f32 a, isize n) {
     f32 s = 0.0;
     for (isize i = 0; i < n; i += 1)
@@ -89,8 +102,8 @@ fn isize main() {
         p[i] = (i as u32 * 0x9e3779b1) as i32;
     }
     // through function values: the kernels' own vector loops
-    [6]fn (*f32, *f32, *f32, isize) k2 = [vmin, vmax, lt, le, eq, ne];
-    [6]*u8 names = ["min", "max", "lt", "le", "eq", "ne"];
+    [8]fn (*f32, *f32, *f32, isize) k2 = [vmin, vmax, lt, le, eq, ne, vdiv, vsqrt];
+    [8]*u8 names = ["min", "max", "lt", "le", "eq", "ne", "div", "sqrt"];
     for (isize k = 0; k < countof(k2); k += 1) {
         k2[k](&c[0], &a[0], &b[0], N);
         show(names[k], &c[0]);

@@ -792,6 +792,25 @@ Working end to end on all targets:
   `-O3` (gcc does not vectorize nn16's sums of converted f16 values), while
   rivr -O3 with AVX2 takes nn16's matvec from 3284 to 65669 MFLOPS (gcc
   4887) and matmul from 4424 to 36416 (gcc 5980).
+- Approximate floating-point math (`-ffast-math`, off by default at every
+  level including `-O3`; the name of GCC's flag for compatibility): it
+  implies `-fassociative-math` (unless `-fno-associative-math` is given)
+  and allows division and square root that are not correctly rounded (a
+  last-bit difference) and need not handle infinities, NaNs, denormals and
+  the sign of zero as IEEE does. A unit declares such lanes by `VC_FAPPROX`
+  (f32 lanes: `FDiv` and `FSqrt` by refined estimates); the vectorizer
+  takes them only with the module's `fast` flag, where the unit has no
+  exact division (`VC_FDIV`) or, for square roots, at all. So far 3DNow!
+  (see the x86 units); scalar division and square root stay correctly
+  rounded, and without `-ffast-math` the code is the same as before (i386
+  `--cpu k6+3dnow`, `+3dnowext` and x86-64 `+3dnow`, `+3dnowext` on the
+  test programs and benchmarks at `-O2` and `-O3`). Vector `FDiv`, `FSqrt`
+  and `FMA` are never turned into helper calls (`expand`): the unit's.
+  `tests/opt/vapprox.rv` compares the lanes with the correctly rounded
+  scalar results (within 2 ulps for the reciprocal and reciprocal square
+  root, 4 for the quotient and square root; under qemu, whose estimates
+  are the correctly rounded values, the largest difference is 1 ulp) and
+  checks `sqrt(0) = 0`; it runs in the vector variants.
 - Floating-point contraction (`-O2` on; GCC's default `-ffp-contract=fast`
   for GNU C, its `convert_mult_to_fma` in the `widening_mul` pass, which
   GCC runs from `-O2` on; `-ffp-contract=off` disables it, `on` is not
@@ -3273,12 +3292,26 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     stay scalar), `pf2id` for `FToI` (truncating; i386's words); `pfacc`
     for the final sum of `f32` partial sums. Constant splats load their
     bits by `mov` and `movd` (zero by `pxor`), other x87 scalars reach the
-    lanes through memory. Not used: `pfrcp`, `pfrcpit1`/`pfrcpit2`,
-    `pfrsqrt`/`pfrsqit1` (the refined reciprocal is the correctly rounded
-    one for about 99% of the arguments and 1 ulp off otherwise, the
-    reciprocal square root for 87%, and the quotient takes another
-    rounding, 21928 chapter 3: `FDiv` and `FSqrt` are correctly rounded,
-    so 3DNow! has no division or square root); `pfsubr` (a subtraction
+    lanes through memory. With `-ffast-math` (`VC_FAPPROX`) vector
+    `FDiv` and `FSqrt` by the estimates and one Newton-Raphson step of
+    21928's chapter 3 "Division and Square Root" (the refined reciprocal
+    is the correctly rounded one for about 99% of the arguments and 1 ulp
+    off otherwise, the reciprocal square root for 87%; the product takes
+    another rounding): `pfrcp` and `pfrsqrt` estimate the low lane only
+    (chapter 2: a scalar result in both halves), so the high lane is
+    moved down (`psrlq` by 32, with `3dnowext` `pswapd`), estimated, and
+    `punpckldq` joins the two, as the iteration steps need each lane's
+    own estimate; `a / b` is `a * X2` with `X1 = pfrcpit1(b, X0)`, `X2 =
+    pfrcpit2(X1, X0)`; `sqrt(x)` is `x * X3` with `X1 = pfmul(X0, X0)`,
+    `X2 = pfrsqit1(X1, x)`, `X3 = pfrcpit2(X2, X0)`, and 0 where `x <= 0`
+    (`pfcmpge` against zero, `pandn`): on the hardware `pfrsqrt(0)` is the
+    largest normal (table 18) and the product is 0, but an IEEE estimate
+    (qemu's, which computes `1/sqrt` exactly and treats the iteration steps
+    as moves; SSE's `rsqrtps` later) is infinite and the product NaN.
+    `1.0 / b` and `1.0 / sqrt(x)` take no product (the splat of 1.0 is
+    left out), `a / sqrt(x)` of a square root only this division uses is
+    `a` times the reciprocal square root. Without `-ffast-math` 3DNow! has
+    no vector division or square root (both are correctly rounded); `pfsubr` (a subtraction
     copies its minuend into the destination as the other two-address
     operations; the reversed form would save that copy only where the
     minuend stays live and the subtrahend dies, not selected yet);
@@ -3291,8 +3324,9 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
     unchanged.
   - `3dnowext` (K6-2+, K6-III+, Athlon; implies `3dnow`): AMD's five
     extensions (AMD Extensions to the 3DNow! and MMX Instruction Sets,
-    22466D), none used yet: the vectorizer permutes no lanes (`pswapd`),
-    its float sums need no differences of lanes (`pfnacc`, `pfpnacc`), and
+    22466D): `pswapd` moves the high lane down for the estimates of
+    `-ffast-math`; the others are not used yet: the vectorizer's float
+    sums need no differences of lanes (`pfnacc`, `pfpnacc`), and
     the IR has no conversions of 16-bit lanes (`pi2fw`, `pf2iw`: in 32-bit
     lanes `pi2fd` and `pf2id` convert the same values; folding a sign
     extension into `pi2fw` needs loads widened into 32-bit MMX lanes,

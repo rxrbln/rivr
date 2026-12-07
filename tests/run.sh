@@ -615,8 +615,9 @@ part_ext() {
 		if [ -n "$cpu" ]; then export QEMU_CPU=$cpu; [ -z "$RUN" ] && RUN=qemu-$(uname -m); fi
 		# opt/neon: an f32 scalar live across the vector loop (i386: MMX and x87);
 		# realign: AltiVec without VSX in both byte orders; vec16: halfword lanes;
-		# opt/vfloat: float compares, min, max, conversions and sums in lanes
-		for vt in vector vec16 vsearch utf8 realign opt/neon opt/vfloat; do
+		# opt/vfloat: float compares, min, max, conversions and sums in lanes;
+		# opt/vapprox: -ffast-math estimates of division and square root
+		for vt in vector vec16 vsearch utf8 realign opt/neon opt/vfloat opt/vapprox; do
 			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU
