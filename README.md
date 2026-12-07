@@ -80,7 +80,7 @@ Basically an ultra-minimal LLVM, built in layers:
 | `sparc64` | SPARC V9 with VIS 1, 64-bit big endian, register windows | SPARC V9 ABI (stack bias 2047), static ELF, objects |
 | `m68k` | Motorola 68020 with a 68881/68882 FPU, big endian | Linux m68k (gcc's), static ELF32 |
 | `hppa` | PA-RISC 1.1, big endian, optionally PA 2.0's fused multiply-add (`--cpu +fma`) and the multimedia halfword lanes MAX-1 and MAX-2 (`+max1`, `+max2`) | 32-bit Linux hppa runtime, static ELF32 (JIT not run: no PA-RISC host here) |
-| `hppa64` | PA-RISC 2.0 wide mode, big endian | 64-bit runtime (GCC's pa64), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
+| `hppa64` | PA-RISC 2.0 wide mode, big endian | HP's 64-bit runtime (as hppa64-linux), static ELF64, objects; **untested in wide mode**: no host or emulator runs it, checked in narrow mode (see below) |
 | `sh4` | SuperH SH-4 with its FPU, little endian | Linux SH (gcc's), static ELF32 |
 | `i860` | Intel i860XR, little endian, pipelined FP, dual-instruction mode, 2-lane vectors in FP pairs | Linux/i860 (the port's gcc), static ELF32, objects |
 | `avr` | 8-bit AVR, the ATmega2560 (avr6), 16-bit words in register pairs, freestanding (proof of concept) | avr-gcc's, static ELF32 with a startup stub, no floats yet |
@@ -666,10 +666,9 @@ Working end to end on all targets:
     -16%, LU -6 to -8%, composite -6 to -8%; UTF-8 ascii and valid-a -12%
     (vector builds); CoreMark -2%; the image thresholds +6 to +13%, nn16 0
     to +3%. 1024 bytes ahead instead of 256 lost alike (LINPACK -3 to
-    -12%, sparse -13 to -16%). GCC agrees: its
-    `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL` (x86-tune.def) enables
-    `-fprefetch-loop-arrays` at `-O3` for K6, K8, family 10h, Bulldozer
-    and Bobcat only, so the `bulldozer` model implies it. On the Atom Z550
+    -12%, sparse -13 to -16%). AMD's Family 15h guide recommends the
+    prefetch instructions for sequentially read data (47414 rev. 3.08,
+    6.5), so the `bulldozer` model implies it. On the Atom Z550
     (one run at a pinned 1.33 GHz, no PROCHOT; `-O3 --cpu atom+prefetch`
     against `--cpu atom`, both with SSE2 vectors; gcc's default is
     `-march=pentium-m`) it is mixed: LINPACK 100/100-u/500/500-u
@@ -713,7 +712,7 @@ Working end to end on all targets:
     DTLB miss would occur, no alignment interrupt). Lines of 32 bytes on
     `ppc` (603, 7400), 128 on `ppc64*` (POWER4 to POWER8, the 970FX
     manual 2.2.8.4), 64 with the `e5500` and `e6500` models
-    (`CpuModel::line`; GCC's rs6000.cc processor costs).
+    (`CpuModel::line`; E6500RM 1.1 and table 1-2).
   - SPARC V9 (`--cpu +prefetch` on sparc64 and on V8+ sparc, implied by
     `ultrasparc3`): `prefetch` fcn 0 (several reads) or 2 (several
     writes). It "shall not trap if it is applied to an illegal or
@@ -728,9 +727,9 @@ Working end to end on all targets:
     exception is never signaled for a load that specifies R31 as a
     destination" (3.1.2, F31 3.1.3), whatever the address and its
     alignment (the 21264 dismisses them in PALcode, 21264 HRM 2.6).
-    GCC's alpha.md says the EV5 executes them as normal loads that can
-    trap; Linux's `do_page_fault` skips such a load to `$31`/`$f31`
-    either way. 32-byte lines (the EV56, GCC's alpha.cc CPU table).
+    Linux's `do_page_fault` skips a faulting load to `$31`/`$f31`
+    either way. 32-byte lines (the 21164's Dcache blocks, 21164 HRM
+    2.1.6.1).
   - PA-RISC 2.0 (`--cpu +prefetch`, on 32-bit `hppa` a PA 2.0 extension
     as `fma`): `ldw` into r0 for a read stream, `ldd` into r0 for a
     written one, in all load address forms. All interruptions of a
@@ -1070,9 +1069,9 @@ Working end to end on all targets:
   `movz`/`movk` need two or more instructions for by `orr` from `xzr`
   where they are bitmask immediates; float constants as
   `fmov`'s 8-bit immediate (the Arm ARM's `VFPExpandImm`). PowerPC: a
-  compare's value without `mfcr` (4 cycles holding the e6500's SFX0, 34
-  unpipelined on the Cell PPE), as GCC's rs6000 back end builds it: `cmp`
-  and `isel` of 1 and 0 where the CPU has `isel` (e5500, e6500, POWER8);
+  compare's value without `mfcr` (5 cycles on the e6500's CFX, E6500RM
+  table 10-4; about 34 unpipelined on the Cell PPE, its Handbook's table
+  A-1): `cmp` and `isel` of 1 and 0 where the CPU has `isel` (e5500, e6500, POWER8);
   else `==` by `cntlzw`/`cntlzd` and a shift, `!=` by `addic` and `subfe`,
   unsigned `<` and `<=` by `subfc` and `subfe` (Hacker's Delight 2-12), `x
   < 0` and `x >= 0` by the sign bit, other signed orders by the sign bits
@@ -2324,7 +2323,8 @@ Working end to end on all targets:
   shift of a zero upper half (`li 0`, `oris`, `ori`).
   A compare of an `andi.` result with 0 in the same block, CR0 unchanged
   since, is dropped: the record form's CR0 (of a value from 0 to 0xffff)
-  answers every compare of it with 0 (GCC's dot forms by combine;
+  answers every compare of it with 0 (record forms, PowerPC Compiler
+  Writer's Guide 3.1.1.3;
   `ISel::recorded`, the `andi.` kept for its CR0).
   Without `isel`, `-(a < b)` of a low-word compare (and `x - c`, `x + c`
   of it, `-(a <= b)` by `nor`) is the sign mask of the extended operands'
@@ -2407,13 +2407,16 @@ Working end to end on all targets:
     operand), the test as `jc`/`jnc`, `setc`/`setnc` or `cmovc` on CF;
     `(x >> k) & 1` compared with 0 as `test x, 2^k` (`bt x, k` beyond bit
     31). Constant bits only where the mask takes no imm32, bits 31 to 63
-    of 64-bit values (`btsq $52`, `btrq $63`; GCC's `*btsq_imm`: "never
-    faster than the corresponding and/ior/xor operations when using
-    immediate operand"). `(x >> n) & 1` as a value stays `shr`, `and`, as
+    of 64-bit values (`btsq $52`, `btrq $63`; with an immediate `bts` is
+    never faster than `and`, `or`, `xor`, Agner Fog's instruction
+    tables). `(x >> n) & 1` as a value stays `shr`, `and`, as
     GCC's: `bt`, `setc`, `movzx` was 80 bytes and 68 instructions more
-    over the programs below. Not with `--cpu i486` or `i686`, whose
-    tuning GCC leaves without them (`X86_TUNE_USE_BT`: neither the i486,
-    the Pentium nor the Pentium Pro). Over tests, tests/opt, tests/tools
+    over the programs below. Not with `--cpu i486`, `i586` or `i686`
+    (`slowBitOps`): the i486's `bt` takes 3 clocks, `bts`, `btr`, `btc`
+    6, against 1 for `or` (Intel486 Programmer's Reference Manual, 1992,
+    chapter 26), the Pentium's 4 and 7-14, not pairable (Agner Fog); the
+    Pentium Pro's register forms are single micro-ops as `or` (Agner
+    Fog), its `slowBitOps` without a source. Over tests, tests/opt, tests/tools
     (executables) and the kernel suites (objects) at `-O2`, x86-64: 34
     programs change, 2023 bytes and 508 instructions less (189 `bts`, 53
     `btr`, 8 `btc`, 15 `bt`; most are the math library's bit 52 and sign
@@ -2682,9 +2685,9 @@ Working end to end on all targets:
     instructions less in 123 programs).
   - `lzcnt` (ABM): `Clz` as `lzcnt` of 64 or 32 bits, of 8 and 16
     bits `movzx`, `lzcnt`, `sub` (24 or 16); without it `bsr` (below).
-    The `bulldozer` model implies it (GCC's `PTA_BDVER1` has ABM
-    and LZCNT; BMI1 came with Piledriver, BMI2 with Excavator); the Atom
-    has none. Without ABM `lzcnt`'s encoding runs as `bsr`, so it must not
+    The `bulldozer` model implies it (AMD's Family 15h guide, 47414 rev.
+    3.08: LZCNT new in the family, 9.7; BMI from models 10h, the
+    Piledriver, 2.1); the Atom has none. Without ABM `lzcnt`'s encoding runs as `bsr`, so it must not
     be enabled for CPUs without it. qemu 11.1 decodes it only with BMI1
     (`decode_0FBD`), so the runner's i386 `bulldozer` mode runs qemu's
     `Opteron_G4` with `bmi1=on`.
@@ -3251,8 +3254,8 @@ IA-64 backend:
   ready there; loads count as late). Not renamed: post-increment bases
   (one field read and written), values across calls, rotating registers
   of functions with a pipelined loop.
-- Renaming against false dependences before pipelining and scheduling
-  (as GCC's `regrename`): in every block a value defined and read there,
+- Renaming against false dependences before pipelining and scheduling:
+  in every block a value defined and read there,
   dead after its last reader or redefined, takes the free scratch
   register referenced longest ago (`r8` to `r11`, `r14` to `r29`, `f8`
   to `f15`, `f32` and up outside counted loops), and in a counted loop
@@ -3436,13 +3439,13 @@ Alpha backend (`codegen/alpha/`):
   extension follows, `mull` also where its sign-extended 32-bit product is
   exact (users read only the low 32 bits, or the product fits 31). On the
   21164 the multiplier is not pipelined: `mull` takes 8 cycles and holds it
-  4, `mulq` 12 and 8 (GCC's `ev5.md`), so constant products of up to four
+  4, `mulq` 12 and 8 (21164 HRM table 2-9), so constant products of up to four
   signed digits become shift and add chains (`mulDigits` 4 from the `ev5`
   model, the default schedule; with `s4subq` and `s8subq`,
   `x * 77` is three instructions, as GCC's `s4subl` chains). Shifts left by
   1 to 3 are `addq x, x`, `s4addq x, zero` and `s8addq x, zero` as GCC's
   `ashldi3`: the 21164 issues shifts only to its E0 pipe, adds to E0 or E1
-  (GCC's `ev5.md`), and E0 also takes the stores and byte operations. A
+  (21164 HRM table 2-8), and E0 also takes the stores and byte operations. A
   select whose tested value is its false operand (`abs`) moves the other
   one under the inverse condition, so its result needs no copy.
 - IEEE: as GCC, by default float operations carry no trap qualifiers and
@@ -3456,7 +3459,7 @@ Alpha backend (`codegen/alpha/`):
   9% (no `trapb`, no copies past trapping operations); the test runner
   passes `-mieee`, as the expected outputs are IEEE results. With
   `-mieee` the trap shadow rules (Alpha Architecture Handbook 4.7.7.3) hold by a
-  pass after register allocation after GCC's `alpha_handle_trap_shadows`:
+  pass after register allocation:
   a `trapb` ends the shadow before a branch, call or system call, before
   an instruction that writes a register written or read in it, and before
   a store after a load; a trapping operation's sources stay live past it
@@ -3729,17 +3732,19 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   -5.3%/-14.0%, Adler-32 -3.9%/-8.5%, vector -3.4%/-6.1%, SciMark
   -3.0%/-3.0%, SHA-256 -2.1%/-2.6%, Dhrystone -2.1%/-1.7%.
 - Addresses: V8 `sethi %hi`/`or %lo` (`R_SPARC_HI22`/`LO10`), wrapping in
-  32 bits; V9 absolute in the form of GCC's `-mcmodel` for the load
-  address (`gcc/config/sparc/sparc.cc`, `sparc_emit_set_symbolic_const64`;
+  32 bits; V9 absolute in the 64-bit ABI's code models for the load
+  address (SPARC Compliance Definition 2.4.1, 3P-29 to 3P-31, figure
+  3.35b; named as GCC's `-mcmodel`;
   `Target::loadAddr`: the image base, objects at the system linker's
   default, the JIT anywhere): medlow below 4 GB `sethi %hi`/`or %lo`,
   medmid below 2^44 `sethi %h44`/`or %m44`/`sllx 12`/`or %l44`
   (`R_SPARC_H44`/`M44`/`L44`, the high base test mode), medany anywhere
   `sethi %hh`/`sethi %lm`/`or %hm`/`sllx 32`/`or`/`or %lo` with a
   temporary (`R_SPARC_HH22`/`LM22`/`HM10`/`LO10`, the JIT). `rd %pc`
-  flushes the UltraSPARC's pipeline (GCC's `sparc.md`: "extremely
-  expensive and incurs a complete instruction pipeline flush"; about 10
-  cycles measured on the IIIi), so only V9 `--pic` takes it: PC-relative
+  drains the UltraSPARC's pipeline (issue stalls at least 7 cycles until
+  all operations in flight are done, UltraSPARC IIIi User's Manual table
+  4-5, note 15; about 10 cycles measured on the IIIi), so only V9
+  `--pic` takes it: PC-relative
   within 2 GB, `rd %pc`, `sethi`/`or` of the offset
   (`R_SPARC_PC22`/`PC10`), `sra` to sign extend, `add`. Calls are `call`
   (`R_SPARC_WDISP30`), jump tables absolute (function plus offset), with
@@ -3761,7 +3766,7 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   filler, `nop`s at emission where nothing fills them), icc cleared, one
   step per multiplier bit and one that only shifts, then the word
   `(p << n) | (%y >> (32 - n))` for an n-bit multiplier (the V8 manual's
-  Appendix E `.umul`, libgcc's `lb1spc.S`), the high word `p >> (32 -
+  Appendix E `.umul`), the high word `p >> (32 -
   n)`; `mulscc` adds the multiplicand as signed, so its sign adds the
   multiplier to the unsigned high word (checked against a model of the
   manual's B.17 over 2 million operand pairs). n is the operand's known
@@ -3792,18 +3797,18 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   CPU, ELF `EM_SPARC32PLUS` (18) with `EF_SPARC_32PLUS` (0x100) and the
   VIS flags. Word selects by `movcc` on icc, comparisons into a register
   of signed order by `movcc`, of equality and unsigned order by the carry
-  (`addx`, `subx`, as V8 and GCC's `sltu`; also sparc64's 32-bit compares:
+  (`addx`, `subx`, as V8, Hacker's Delight 2-12; also sparc64's 32-bit compares:
   one instruction to `clr` and `movcc`'s two), `fcmp` without V8's
   `nop` before a float branch, `fmovd`/`fnegd`/`fabsd`, no `nop`s after
-  `wr %y` (V9 has no write delay, GCC's `divsi3_sp32`), `flushw`, and the
+  `wr %y` (V9 has no write delay, the V9 manual's A.63), `flushw`, and the
   VIS unit at the CPU's level as on sparc64 (a variable splat through a
   stack slot word by word). The registers keep 32-bit values: Linux
   preserves the upper halves only of `%g` and `%o` (`signal32.c`'s
   `siginfo_extra_v8plus_t`; the 32-bit window spill handlers, `ttable.h`
   `SPILL_2_GENERIC`, store `%l` and `%i` by `stwa`), so a value of 64
   bits lives only in `%g2`, `%g3` and `%o0`-`%o5` (`RegInfo::sub[1]`, the
-  vregs `MFunc::restrict`s; GCC's `h` constraint, `I64_REGS`, of
-  `muldi3_v8plus`), and V8+ spills whole registers (`stx`, `ldx`).
+  vregs `MFunc::restrict`s),
+  and V8+ spills whole registers (`stx`, `ldx`).
   64-bit products, quotients and remainders of variables (`FT_MULDIV64`:
   legalization keeps its calls of `__muldi3`, `__udivdi3`, `__divdi3`,
   `__umoddi3`, `__moddi3`, the backend selects them inline, the helpers
@@ -3814,8 +3819,8 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   ultrasparc3` against `+v8`, 5.12M iterations of a `u64` quotient plus
   a remainder): 0.56 s against 14.79 s (the generic helpers' bit loop)
   for operands of 64 bits, 0.55 s against 0.52 s where both are below
-  2^32 (the helpers' `udiv`; `udivx` takes 72 cycles to `udiv`'s 40,
-  GCC's `ultrasparc3_costs`), products 0.08 s against 0.16 s; so `udivx`
+  2^32 (the helpers' `udiv`; `udivx` takes 71 cycles to `udiv`'s 40,
+  UltraSPARC IIIi User's Manual table 4-5), products 0.08 s against 0.16 s; so `udivx`
   for every 64-bit division, without a test for narrow operands. Like
   V8's word division, a 64-bit division by zero traps (the generic
   helpers return all ones). Multiply-high stays `umul` and `rd %y`
@@ -3897,9 +3902,11 @@ SPARC backend (V8 `sparc`, V9 `sparc64`, one backend):
   `b<cc>`/`bp<cc>` with a `nop` in its slot, beyond that range an
   inverted branch over `ba,a` (the relaxed forms write icc and xcc, which
   the delay slot filler knows). The filler puts nothing after a CBcond
-  (no slot) and never moves one. A transfer right after a CBcond costs
-  the T4 a severe penalty (GCC's `emit_cbcond_nop`; OpenJDK's
-  JDK-8038297 for the T4), so the emitter follows a CBcond by a `nop`
+  (no slot) and never moves one. A CBcond should not follow another
+  transfer, a sequence of CBconds is separated by `nop`s (Oracle SPARC
+  Architecture 2011, CBcond programming note), and a transfer right
+  after a CBcond costs the T4 a severe penalty (OpenJDK's JDK-8038297),
+  so the emitter follows a CBcond by a `nop`
   where the next instruction in the layout is a transfer, a trap or the
   end of the function, after the delay slots are filled (a filled slot
   can bring a jump next to it). qemu (11.1) does not decode CBcond and
@@ -4005,7 +4012,8 @@ without a test toolchain here, no JIT):
   400 at the largest, which the default gets wrong in about 2500. Compares `fcmp` and `fbcc` with IEEE predicates (`fbolt`, `fbne`
   ...; the inverse predicate for the fall-through), `fintrz` and
   `fmove.l` for conversions, `u32` to float by adding 2^32 where negative.
-- Linux m68k ABI (gcc's `m68k/linux.h`): every argument on the stack in
+- Linux m68k ABI (as GCC implements it, the compatibility reference):
+  every argument on the stack in
   4-byte steps (narrow ones extended), 64-bit integers high word first,
   aggregates as their memory image, below 4 bytes right-justified; results
   in d0 (d0:d1 for 64 bits), pointers in a0 as well, floats in fp0;
@@ -4097,7 +4105,7 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   remainder (no `FT_DIV`) call the target's helpers `__udivsi3`,
   `__umodsi3`, `__divsi3` and `__modsi3`, whose bodies are 32 divide steps
   (`ds`, `addc`) as HP's millicode (`$$divU`, `$$remU`, `$$divI`,
-  `$$remI` in libgcc's `milli64.S`), not the generic shift loop. Float
+  `$$remI`), not the generic shift loop. Float
   negation multiplies by -1 (PA 1.1 has no `fneg`); integer and float
   values move between the register files through the frame marker's
   scratch doubleword at -16(sp), as GCC does (so 5-bit float
@@ -4191,8 +4199,8 @@ PA-RISC backend (`codegen/hppa/`, `--target hppa`: PA-RISC 1.1, the
   33061 such load/store forms, none different).
 
 PA 2.0 wide mode (`--target hppa64`, the same backend): the 64-bit
-runtime as GCC's `pa64` implements it for hppa64-linux (`gcc/config/pa`:
-`pa.cc`, `pa64-regs.h`, `pa64-linux.h`) and GDB's `hppa64_push_dummy_call`
+runtime of HP's 64-Bit Runtime Architecture for PA-RISC 2.0 (version 3.3,
+1997), as GCC implements it for hppa64-linux and GDB's `hppa64_push_dummy_call`
 describes it. Nothing here runs wide mode code (see the limitations).
 
 - Words are doublewords: `add`, `sub`, `shladd`, `ldo` are 64-bit on PA
@@ -4225,7 +4233,8 @@ describes it. Nothing here runs wide mode code (see the limitations).
   upper bits, its callees use `extrd,s`/`,u`; `ABI_EXT_NONE`), results
   come extended. Stack arguments: a block of at least the eight slots'
   64-byte home directly below the caller's 48-byte frame marker, slot k at
-  8k, the argument pointer r29 64 bytes into it (GCC's `call` expander);
+  8k, the argument pointer r29 64 bytes into it (the runtime document's
+  5.3: r29 points to arg8);
   the callee reads its stack parameters through r29 (`AP - 64 + 8k`).
   rivr sets r29 for calls with stack arguments and calls through function
   values (C may be varargs there).
@@ -4240,7 +4249,7 @@ describes it. Nothing here runs wide mode code (see the limitations).
   (GCC's `$PIC_pcrel$0` + 12, + 16), calls `b,l` with 22 bits
   (`R_PARISC_PCREL22F`, 8 MB), addresses in data `R_PARISC_DIR64`. No gp
   (r27) relative data: rivr code needs no gp, callers restore it
-  (`PIC_OFFSET_TABLE_REG_CALL_CLOBBERED`), so r27 and r31 are the spill
+  (64-Bit Runtime Architecture for PA-RISC 2.0, 4.1), so r27 and r31 are the spill
   scratch registers (r19 holds an argument).
 - Function values are pointers to 32-byte descriptors (two reserved
   doublewords, entry, gp; `Target::fdescEntry` 16), executables get
@@ -4317,7 +4326,7 @@ without a test toolchain here, the JIT on an SH-4 host):
   forward reach): placed by maximal instruction sizes, so relaxation only
   brings them closer, after an unconditional transfer while the pending
   entries still reach the next one, else in an island that a `bra` jumps
-  over (like gcc's ARM and SH minipools, `arm_reorg` and `sh_reorg`). Jump
+  over. Jump
   tables after the code are aligned to 4 bytes. With `--pic` (`-shared`)
   an address literal holds S minus its own address (`R_SH_REL32`; a
   block's offset directly): `mov.l` of it, `mova` of the same literal into
@@ -4398,7 +4407,8 @@ without a test toolchain here, the JIT on an SH-4 host):
   constants as `shll`/`shll2`/`shll8`/`shll16` (and right) where two
   suffice, else and for variable counts `shld`/`shad` by r0 (the count
   negated for right shifts), byte swaps by `swap.b`/`swap.w`.
-- Linux SH ABI (gcc's `sh.cc`): words in r4-r7, singles in fr4-fr11 with the
+- Linux SH ABI (as GCC implements it, the compatibility reference):
+  words in r4-r7, singles in fr4-fr11 with the
   halves of a pair swapped on little endian (the first single in fr5),
   doubles in dr4-dr10; an argument that does not fit whole into the
   registers left goes on the stack, later ones may still take them;
@@ -4594,7 +4604,7 @@ the port in `~/src/i860` (its GCC, musl and kernel):
   flip the sign bit through r31 (`fxfr`, `xorh`/`andnoth`, `ixfr`); word
   to double by 2^52 + x built from its words minus 2^52, `ftrunc` to
   words; `famov` between precisions; moves by `fiadd` with f0.
-- Linux/i860 ABI (gcc's `i860.c`, checked against its output): words in
+- Linux/i860 ABI (the i860 port's GCC, checked against its output): words in
   r16-r27, 64-bit pairs in the next two, unaligned; floats in the words
   f8-f15, doubles at an even one; an argument that does not fit takes the
   stack aligned to its size while later ones still count the class's
@@ -4722,31 +4732,31 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
-  | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (GCC's `X86_TUNE_USE_BT`) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
+  | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (3 and 6 clocks against 1 for `or`: the manual's chapter 26) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
-  | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
+  | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
-  | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: GCC's `PTA_BDVER1`); prefetch (GCC's `X86_TUNE_SOFTWARE_PREFETCHING_BENEFICIAL`) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.7, §7.1.1 |
+  | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |
   | `x86-64-v3` | x86-64 | avx2 (with avx, FMA), f16c, bmi, bmi2, lzcnt; MOVBE has no rivr extension (OSXSAVE is the operating system's) | out-of-order, 4 | the shared generic table |
   | `x86-64-v4` | x86-64 | avx512 (rivr's: F, BW, DQ on 64-byte vectors; CD and VL unused), f16c, bmi, bmi2, lzcnt | out-of-order, 4 | the shared generic table |
   | `603` | ppc | (baseline) | in-order, 2 + branch | MPC603e User's Manual ch. 6, tables 6-4 to 6-6 |
   | `7400` | ppc | altivec | in-order dispatch, 2 + branch | MPC7400 User's Manual ch. 6, tables 6-6 to 6-9 |
-  | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; GCC's `power4.md` (IBM's POWER4 Redbook) for loads, multiply, divide |
-  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; GCC's `power4.md` for its VMX unit (simple 2, complex 5, float 8) |
-  | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | GCC's `power6.md`: FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units |
-  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec, ldbrx or ISA 2.06 conversions); 64-byte lines for the prefetching | out-of-order, 2 | e5500 Core Reference Manual rev. 1 as LLVM's `PPCScheduleE5500.td` and GCC's `e5500.md` give it; Freescale's e5500 white paper (64BTTCHNLGYWP) |
-  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt); 64-byte lines for the prefetching | out-of-order, 2 | GCC's `e6500.md` |
-  | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX, ldbrx or ISA 2.06 conversions) | in-order, 2 | GCC's `cell.md` (Sony's, from IBM's PPU Book IV for DD3.0/3.1), `rs6000-cpus.def` |
+  | `power4` | ppc64, ppc64be | fsqrt (no AltiVec, isel or ISA 2.06) | out-of-order, groups of 5 | Tendler et al., "POWER4 System Microarchitecture", IBM J. Res. Dev. 46(1), 2002; the POWER4 Redbook (SG24-7041) 2.3.8, 2.3.9, 3.1.7; load-use penalties from the 970FX User's Manual 1.2.1.1; multiply, divide and branch latencies without public source |
+  | `970` | ppc64, ppc64be | fsqrt, altivec (the G5: POWER4 with VMX) | out-of-order, groups of 5 | the POWER4 costs; its VMX unit's 19, 22 and 25 stages (970FX User's Manual 1.2.1.1): simple 2, complex 5, float 8 (the 2 without public source) |
+  | `power6` | ppc64, ppc64be | fsqrt, altivec, fprnd (its VMX unit; GCC's `-mcpu=power6` leaves AltiVec off) | in-order, 5 | FX 1, loads 2, multiply 16 and divide 44/56 unpipelined, FP 6, divide 32, VMX on the FP units; no public source checked (Le et al., IBM J. Res. Dev. 51(6), 2007, is not freely available) |
+  | `e5500` | ppc64, ppc64be | isel (no fsqrt, AltiVec or ISA 2.06 conversions; ldbrx unknown); 64-byte lines for the prefetching | out-of-order, 2 | the e5500 Core Reference Manual needs an NXP account (not read): the e6500's table 10-4, whose units the E6500RM's table 1-3 lists unchanged from the e5500 but mfocrf; Freescale's e5500 white paper (64BTTCHNLGYWP) |
+  | `e6500` | ppc64, ppc64be | isel, altivec (the e5500's and AltiVec, no VSX or fsqrt; its ldbrx, E6500RM table 3-12, not implied); 64-byte lines for the prefetching | out-of-order, 2 | e6500 Core Reference Manual (E6500RM rev. 0), tables 3-1 and 10-4 |
+  | `cell` | ppc64, ppc64be | fsqrt, altivec (the 970's set: no isel, VSX or ISA 2.06 conversions; ldbrx only microcoded) | in-order, 2 | Cell BE Programming Handbook v1.11 (2008), appendix A: tables A-1, A-3, A-4, A-8, A.2, A.5, A.6.1 |
   | `power8` | ppc64, ppc64be | fsqrt, isel, fpcvt, ldbrx, vsx (with altivec), fprnd | out-of-order, 8 | POWER8 Processor User's Manual (SCM) v1.3, table 10-16 |
   | `power10` | ppc64, ppc64be | the POWER8 set (Power ISA 3.1, whose AIX and Linux compliancy subsets require VMX and VSX; ISA 3.0/3.1 instructions not emitted yet) | out-of-order, 8 | approximated until IBM's POWER10 Processor User's Manual: Hot Chips 32 (2020, Starke and Thompto), Thompto et al., ISCA 2021, REDP-5675 for POWER10's structure and load latency; the POWER9 Processor User's Manual v2.1 (OpenPOWER) for the rest |
   | `r4000` | mips, mipsel (MIPS III; below n64's MIPS IV) | (no MIPS32r2) | in-order, 1 | R4000 Microprocessor User's Manual 2nd ed., §3.3, tables 2-2 and 6-16 |
   | `r10000` | mips* | (MIPS IV; no `r2`), n64: pref | out-of-order, 4 | R10000 Microprocessor User's Manual v1.1, table 1-2; fetch blocks §1.6 |
-  | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, GCC's `cortex-a9.md` (ARM's) for the integer core |
-  | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4: GCC's `niagara4.md`; Oracle's SPARC T4 Supplement was not at hand; untested on hardware |
-  | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: GCC's `ultra3.md` and `ultrasparc3_costs` (`sparc.cc`); Sun's UltraSPARC III Cu User's Manual was not at hand |
+  | `armv7` | arm | (baseline; `--cpu armv7+neon` for the NEON unit) | in-order, 2 | the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1, NEON MPE TRM (DDI 0409G) ch. 3, Cortex-A9 TRM (r4p1, ARM 100511) appendix B for the integer core |
+  | `niagara4` | sparc, sparc64 | vis3 (with vis2), cbcond; sparc: V8+ | out-of-order, 2 per thread | the SPARC T4 Supplement (draft D0.4, 2012) A.3, table A-1; Oracle's T4 white paper (2012); untested on hardware |
+  | `ultrasparc3` | sparc, sparc64 | vis2, prefetch; sparc: V8+ | in-order, groups of 4 | the UltraSPARC III, IIIi and IV: the UltraSPARC IIIi Processor User's Manual (Sun, 2003), 3.1.2 and table 4-5 |
   | `ultrasparc` | sparc, sparc64 | vis (VIS 1); sparc: V8+ | in-order, groups of 4 | the UltraSPARC I and II with the III's costs (no table of their own) |
-  | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: the owner's description (four-issue, integer pipeline 7 stages, FP 10) and GCC's `ev5.md` |
+  | `ev5` | alpha | (baseline: the 21164A is the EV56), prefetch | in-order, 4 (E0, E1, FA, FM) | the 21164 and 21164A: Alpha 21164 Hardware Reference Manual (EC-QAEQD-TE, 1996), 2.2, tables 2-8 and 2-9 (four-issue, integer pipeline 7 stages, FP 9) |
   | `ev6` | alpha | fix, mvi, prefetch (the 21264's AMASK, its manual's table 2-15; CIX came with the 21264A, `--cpu ev6+cix`) | out-of-order, 4 (U0, U1, L0, L1; FA, FM) | Alpha 21264/EV6 Hardware Reference Manual (Compaq DS-0027C-TE, 2002), 2.3 |
   | `generic` | rv64 | (baseline; rv64's default schedule) | in-order, 2 | the SiFive U74: U74 Core Complex Manual 21G3.02.00, 3.3 and table 6, appendix D tables 179 and 180 |
   | `rva23` | rv64 | c, zba, zbb, zbs, zicond, zicbop, zicclsm, zfa, zfhmin, v, zvbb, zvfhmin (the RVA23U64 mandatory extensions rivr has; zicond: selects as czero.eqz, czero.nez and or) | out-of-order, 4; vector unit in order | the SpacemiT X100 (K3), measured there (`tests/bench/rvlat.cc`; no public timing documentation found); RVA23 Profiles 1.0 |
@@ -4788,17 +4798,17 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   and divide 4-16 (64 bits 4-26) in the complex unit, loads 3 (FP 4),
   FP 7, `fdiv` 35 every 31; e6500 the same units with 64-bit multiply 5
   every 2, `fdiv` 35 unpipelined and AltiVec simple 1, complex 4, float 6
-  (its `mfcr`, 4 cycles in SFX0, is not a class of its own); the Cell PPE
+  (its `mfcr`, 5 cycles in the CFX, is not a class of its own); the Cell PPE
   (one thread) issues two in order to one FXU, LSU, branch unit and two
   VSU pipes, ALU 2, loads 2 (FP 1-2, model 2), a result used as an
   address 5 (AGI 3), `mullw` 9, `mulld` 15, `divw` 32, `divd` 64
-  unpipelined and holding the issue (GCC reserves every unit), FP 10 one
+  unpipelined and holding the issue (Handbook table A-1), FP 10 one
   per cycle, `fdiv` 74 (`fsqrt` 84) holding the FPU only, VMX simple and
   permute 4, complex 10, float 12; `armv7` (the Cortex-A9, whose integer
   core renames registers but whose FPU and NEON unit issue in order) two
   ALU pipes (ALU 1, an operand shifted by the ALU 2, extensions 2),
   `mul`/`mla` 4 every 2 cycles and `umull` 5 every 3 in P0's slot, loads 4,
-  loads, stores, VFP and NEON on one issue unit (GCC's exclusion set),
+  loads, stores, VFP and NEON on one issue unit (no public source),
   `vadd` 4, `vmul.f64` 6 every 2 cycles (`.f32` 5), `vdiv.f64` 25 issuing
   20 cycles (`.f32` 15 and 10), NEON integer 3-4 (model 4), multiply 7,
   float 5-6 (model 6), Q forms 2 issue cycles; `ultrasparc3` groups of
@@ -4825,8 +4835,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   own, so a product does not block E0), FP add and multiply 4, `divt` 22
   on the divider; loads and stores not issuing together, the multiplier
   taking E0 again when it completes, `cmov`'s 2 cycles and the 21164's issue
-  from aligned groups of four (GCC's `alpha_align_insns` pads them with
-  `unop`) are not modeled; `ev6` (the 21264, out of order, so not
+  from aligned groups of four (the INT16 slotting, 21164 HRM 2.3.1;
+  padding by `unop`) are not modeled; `ev6` (the 21264, out of order, so not
   scheduled; not the default) four integer pipes in two clusters, U0 and
   U1 for shifts, byte operations and conditional branches (U1 the
   pipelined multiplier, 7 cycles for all products) and L0 and L1 for loads
@@ -4903,35 +4913,36 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   `fcfidus`, `fctiduz`), `ldbrx` (`ldbrx`/`stdbrx`), `fsqrt` and `fprnd`
   (ISA 2.02, POWER5+: `friz`, `frim`, `frip`, `frin` for `FRound`;
   `frin` rounds halves away from zero, so the mode to even stays the
-  expansion, `froundModes` 0x0f; FPRND in `rs6000-cpus.def` from power5+
-  on, not power4, 970, cell, e5500 or e6500); `all`
+  expansion, `froundModes` 0x0f; not in the 970FX manual's ISA 2.01, the
+  Cell Handbook's table A-1 or the e6500's, E6500RM table 3-1); `all`
   gives the POWER8 set, `--cpu power8` today's POWER8 code (byte-identical
-  to the former default). Sources for what the models have: GCC's
-  `rs6000-cpus.def` (power4: GPOPT, GFXOPT, MFCRF; e5500: POWERPC64,
-  GFXOPT, ISEL, so no `fsqrt`, `popcntd` group, `ldbrx` or new
-  conversions; `rs6000.h` ties `ldbrx` and `fcfidu`/`fcfids`/`fctiduz` to
-  POPCNTD), qemu's e5500 (`PPC_ISEL`, `POPCNTWD`, no `FLOAT_FSQRT`,
-  `DBRX` or `FP_CVT_ISA206`), the e500mc Core Reference Manual rev. 3,
-  table 3-1 (the e5500's 32-bit predecessor: `fsqrt`, `fcfid*`,
-  `fctid*`, `lfiwax` unsupported), and `fsqrt` trapping on a real e6500 (T4240); the e6500 adds AltiVec
-  (`rs6000-cpus.def`: the 7400 mask, ISEL, MFCRF; qemu's e6500). The
-  Cell PPE has `fsqrt` and AltiVec, the 970's set (`rs6000-cpus.def`:
-  the 7400 mask, GPOPT, MFCRF, POWERPC64; no ISEL or POPCNTD). Its known
-  costs the model's classes cannot carry: microcoded instructions (at
-  least 7 cycles from the ROM, not dual issued; `cell_micro` in GCC's
-  `rs6000.md`: shifts by a register, `lha`/`lwa`, record forms of
-  shifts and multiplies), `mfcr` 34 cycles unpipelined (compare results
-  as values, `SETCR`, are ALU ops here), a load after a store to the same
-  address (load-hit-store), dual issue of pairs at 8-byte aligned
-  addresses (`cell.md`; GCC aligns loops and jumps to 8 bytes; PowerPC has
-  no nop padding for `loopAlign` yet), `mtctr` to `bctr` 10, an FP compare
-  to its branch 6, the PPE's second thread.
-  The e5500 manual itself (e5500RM) needs an NXP account and was not
-  read. Without `fpcvt` the conversions are sequences of `fcfid` and
+  to the former default). Sources for what the models have: the POWER4
+  Redbook (2.3.9) and the 970FX User's Manual (2.2.1.2: ISA 2.01 with the
+  optional `fsqrt`, `fres`, `frsqrte`, `fsel`); the e500mc Core Reference
+  Manual rev. 3, table 3-1 (the e5500's 32-bit predecessor: `fsqrt`,
+  `fcfid*`, `fctid*`, `lfiwax` unsupported); the e6500 Core Reference
+  Manual (E6500RM rev. 0) table 3-1 (`fsqrt`, `fre`, the ISA 2.06
+  conversions and `frin` group unsupported; confirmed by `fsqrt` trapping
+  on a real e6500, T4240), table 3-12 (`ldbrx`, which the `e6500` model
+  does not imply yet) and table 1-3 (the e5500 to e6500 changes: AltiVec,
+  threads, caches, branch prediction, `mfocrf`); the e5500 manual itself
+  (e5500RM) needs an NXP account and was not read, so the e5500's `ldbrx`
+  is unknown. The Cell PPE has `fsqrt` and AltiVec, the 970's set, no
+  `isel`, `ldbrx` only microcoded (Cell BE Programming Handbook v1.11,
+  A.2, tables A-1 and A-4). Its known costs the model's classes cannot
+  carry: microcoded instructions (11 cycles to the first microword, not dual issued,
+  Handbook tables A-3 to A-5, A.5: shifts by a register, `lha`/`lwa`,
+  record forms of shifts, logic and multiplies), `mfcr` 34 cycles
+  unpipelined (compare results as values, `SETCR`, are ALU ops here), a
+  load after a store to the same address (load-hit-store, A.7.4), dual
+  issue only of pairs at 8-byte aligned addresses (A.6.1; PowerPC has no
+  nop padding for `loopAlign` yet), `mtctr` to `bctr` 10 and an FP
+  compare to its branch 6 (no public source), the PPE's second thread. Without `fpcvt` the conversions are sequences of `fcfid` and
   `fctidz`: u64 to float halved from 2^63 with the dropped bit as a
   sticky bit, converted, and doubled by `fmadd[s]` with the converted top
   bit (one rounding); a 64-bit integer to `f32` first rounded to odd at
-  bit 11 outside [-2^53, 2^53) (GCC's `floatdisf2_internal2`, branch free
+  bit 11 outside [-2^53, 2^53) (rounding to odd, Boldo and Melquiond,
+  IEEE Trans. Computers 57(4), 2008; branch free
   by masks), so `fcfid` is exact and `frsp` the only rounding; float to
   u64 by `fctidz` of x and of x - 2^63, the second plus 2^63 where the
   first saturated. `tests/fcvt.rv` checks the rounding boundaries.
@@ -5000,12 +5011,13 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   Architecture Optimization Manual 242816-003, section 3.4.1); Bulldozer
   32 and 31 (AMD's guide 47414 §1.6.4 and §7.1.1: hot loops and branch
   targets at 32 bytes, the fetch window; the FX-6100 experiment below,
-  F8); i486 and Atom 16 and 15, GCC's loop alignment for `-mtune=i486`
-  and `-mtune=bonnell` (`-falign-loops=16`, up to 15 bytes: GCC 16.2,
-  `gcc/config/i386/x86-tune-costs.h`, `i486_cost` and `atom_cost`;
-  `gcc -Q --help=optimizers` agrees; Agner Fog's manual gives no loop
-  alignment for either), not measured (no such hardware here; i386 pads
-  with one-byte `nop`s); none for the Pentium (`i586`: Agner Fog's
+  F8); Atom 16 and 15 (a loop takes 2 cycles without a 16-byte boundary
+  inside, 3-4 with one: Agner Fog's microarchitecture manual, 14.8);
+  i486 16 and 15, its 16-byte fetch line (the Intel486 Programmer's
+  Reference Manual, 1992, G.3, recommends 16 only for call targets and 4
+  for jump targets: up to 5 clocks for an instruction split across two
+  lines when not cached, 2 when cached); both not measured (the i486
+  not at hand; i386 pads with one-byte `nop`s); none for the Pentium (`i586`: Agner Fog's
   chapter 4 gives none) and the x86-64 levels (as plain x86-64). The FX-6100 gains up to 45% from 32-byte loop heads where the Zen
   5 loses up to 32% (below), so the default stays unaligned.
   Measured on the FX-6100 (`make bench`, `-O2` against `-O2 --cpu
@@ -5014,7 +5026,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   1.46x, valid ASCII 1.41x, lead 0.93x, LINPACK 100 1.29x, 500 1.35x,
   CoreMark +2%; the AVX builds UTF-8 count 1.10x, Sobel 1.05x, the rest
   within 4% (valid ASCII varies between 10.4k and 14.2k MB/s for the same
-  code). Agner Fog's 16 bytes (ch. 21.2; GCC's `bdver1` takes 16:11:8)
+  code). Agner Fog's 16 bytes (ch. 21.2)
   loses Adler-32 bytes (0.67x) and gains nothing on latin1. The model's
   constant products lose: scalar image rgba-y 0.55x and planar-y 0.60x,
   `77 * r` and `150 * g` as four signed digits each (`mulDigits` 4 from
@@ -5140,7 +5152,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   "Postpass Code Optimization of Pipeline Constraints", ACM TOPLAS 1983),
   so the estimate counts the `nop`s the hazard pass adds and independent
   work takes their place. It runs from `-O1`.
-- Dependence breaking (GCC's `find_inc` in sched-deps, Schmidt 2011): an
+- Dependence breaking: an
   access whose base comes from an in-place add of a constant
   (`Target::addImm`: PowerPC `addi r,r,k`, x86 `lea`/`add`/`sub`) may go
   before the add with the constant in its displacement, where the target
@@ -5152,12 +5164,12 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   with the microcoded `lwa` still in place it did not pay (117 to 112).
   The Atom within noise.
 - The Cell PPE (`--cpu cell`): sign-extending loads (`lwa`, `lha`, their
-  indexed forms) are microcoded (GCC's cell.md, `cell_micro`), measured
+  indexed forms) are microcoded (Cell BE Programming Handbook table A-4), measured
   in a dependent chain 8.3 ns against 1.5 ns for `lwz` and `extsw` (`lha`
   7.3 ns; variable shifts `sld` 5.8 ns against `sldi` 1.3 ns), so the
   model (`CpuModel::slowSextLoad`) selects the zero-extending load and an
   extension; loop heads align to 8 bytes, where the PPE dispatches its
-  pairs (GCC aligns Cell loops to 8 "for dual issue"). Against the
+  pairs (Handbook A.6.1). Against the
   previous Cell code: sparse 117 to 214 MFLOPS (gcc `-O2 -mcpu=cell`
   150), Monte Carlo 31 to 40 (gcc 36), LU 240 to 266, SciMark composite
   183 to 209, CoreMark 2475 to 2890 (gcc 2704), Dhrystone +18%; SHA-256
@@ -5176,8 +5188,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (gcc 2725); SciMark unchanged (scalar builds against gcc 16.2 `-O2`,
   whose default is `-mcpu=power4 -mtune=cell` without AltiVec).
   Products by 16-bit constants are `mulli` (6 cycles, unpipelined, against
-  `mullw`'s 9; GCC's cell.md `cell-imul23`, its `ppccell_cost` with
-  `mulsi_const` below `mulsi`): the model's `OC_MULI` class gives
+  `mullw`'s 9, Handbook table A-1):
+  the model's `OC_MULI` class gives
   `IRModule::mulImmDigits` 2 against `mulDigits` 4, so constants of three
   and more signed digits stay `mulli` where they fit (`Target::mulImm`).
   Image planar-y 56 to 68 Mpixel/s (gcc 67), rgba-y 56 to 60, ycbcr 31 to
@@ -5185,7 +5197,8 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   above: thresh 183 to 221 (gcc 221). Variable shifts (`sld`, `slw`,
   `sraw`, `rlwnm`, `rldcl`) measured about 14.6 cycles each, unpipelined
   (four independent ones in a `bdnz` loop 20.8 ns per iteration, the
-  empty loop 2.5 ns, four dependent `sldi` 3.8 ns; GCC's `cell_micro`); in the benchmark kernels they occur only in
+  empty loop 2.5 ns, four dependent `sldi` 3.8 ns; microcoded, Handbook
+  table A-3); in the benchmark kernels they occur only in
   `fmod`, `remquo`, `pow` and the random generator's seeding, none in a
   hot loop, so they stay. A taken `bdnz` loop measured 8 cycles per
   iteration (one or two `addi` free, four 10 cycles).
@@ -5710,7 +5723,7 @@ x86-64 machine from an x86-64 host), over one shared ssh connection
 `EXTS` names the extensions it has for the `ext` mode (`EXTS=avx` on an
 FX-6100, `EXTS=sse2,cmov` on the Atom Z550, which lacks `all`'s BMI1,
 BMI2 and LZCNT); for an Alpha it follows the `cpu model` of `/proc/cpuinfo` as
-GCC's CPU table (EV56: none, the `ext` mode is skipped; PCA56 MVI, EV6
+the models' extensions (EV56: none, the `ext` mode is skipped; PCA56 MVI, EV6
 FIX and MVI, EV67 on all three). `REMOTE_LOCK=FILE` (a file on that machine) runs each
 program under `flock` between other users' timed runs on a shared
 machine. The vector length variants need qemu CPU models and are
