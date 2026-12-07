@@ -1,6 +1,6 @@
 // rivr - benchmark of the UTF-8 kernels (lib/utf8.rv) against the
 // same loops in C (bench.h): checks that all agree on the data, then
-// prints MB/s, best of 5 runs over 64 MiB each; argv[1] is the rivr
+// prints MB/s, best of BENCH_RUNS runs over 64 MiB each; argv[1] is the rivr
 // build's name, with argv[2] "c" also the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -59,7 +59,7 @@ static void run(const struct Impl* m, int k) {
   }
 }
 
-// MB/s of kernel k of impl m, best of 5
+// MB/s of kernel k of impl m, best of BENCH_RUNS
 static double rate(const struct Impl* m, int k) {
   return (double)N * REPS / BEST(for (int r = 0; r < REPS; r++) run(m, k)) / 1e6;
 }

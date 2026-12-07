@@ -53,6 +53,6 @@ cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOTE_LOCK && flock 9 &&} d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
-	CC='$CC' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
-	CC='$CC' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
-	CC='$CC' CXX='$CXX' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"
+	CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
+	CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
+	CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

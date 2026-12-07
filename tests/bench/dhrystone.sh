@@ -1,6 +1,6 @@
 #!/bin/bash
 # rivr - Dhrystone 2.1: the rivr port against gcc and tcc (where installed),
-# best of three runs;
+# best of BENCH_RUNS (2) runs;
 # RIVR_EXE is a port built already (for another machine), PIN a CPU to run on
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
@@ -27,7 +27,7 @@ tcc=
 
 best() {
 	local b=0
-	for i in 1 2 3; do
+	for ((i = 0; i < ${BENCH_RUNS:-2}; i++)); do
 		local t0=$(date +%s%N)
 		$PIN_CMD $1 > $D/out || { echo "$1 failed" >&2; exit 1; }
 		local t=$(( $(date +%s%N) - t0 ))

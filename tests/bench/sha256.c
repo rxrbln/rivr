@@ -1,6 +1,7 @@
 // rivr - SHA-256 benchmark: lib/sha256.rv as an object against the
 // same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc);
-// checks first that all digests agree with the C reference
+// checks first that all digests agree with the C reference; argv[1] MiB of
+// data (64), argv[2] the best of so many passes (BENCH_RUNS, 2)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -9,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#ifndef BENCH_RUNS
+#define BENCH_RUNS 2
+#endif
 
 // rivr
 void sha256_init(uint32_t* h);
@@ -58,7 +63,7 @@ static double now(void) {
 
 int main(int argc, char** argv) {
   size_t size = (argc > 1 ? strtoull(argv[1], NULL, 0) : 64) << 20;
-  int reps = argc > 2 ? atoi(argv[2]) : 5;
+  int reps = argc > 2 ? atoi(argv[2]) : BENCH_RUNS;
   uint8_t* buf = (uint8_t*)malloc(size);
   if (!buf) { perror("malloc"); return 2; }
   uint64_t x = 0x9e3779b97f4a7c15ull;

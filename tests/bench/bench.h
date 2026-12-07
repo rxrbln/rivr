@@ -1,5 +1,5 @@
 // rivr - shared parts of the kernel benchmark drivers: the clock, the data
-// generator, the best of BENCH_RUNS (5) runs, and the C builds of the
+// generator, the best of BENCH_RUNS (2) runs, and the C builds of the
 // kernels (s_ -O2 without vectorization, o2_ -O2, o3_ -O3 -march=native,
 // o3f_ that with -fassociative-math (reassociated float sums as rivr -O3),
 // with BENCH_TCC t_ by tcc, none with BENCH_NOC, only o2_ and o3_ with
@@ -53,7 +53,7 @@ static volatile int64_t sink;
 
 // the best time of BENCH_RUNS runs of statement s, in seconds
 #ifndef BENCH_RUNS
-#define BENCH_RUNS 5
+#define BENCH_RUNS 2
 #endif
 #define BEST(s) ({ \
   double best_ = 1e30; \
