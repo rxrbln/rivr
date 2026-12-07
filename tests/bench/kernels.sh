@@ -33,16 +33,23 @@ native() {
 NATIVE=${NATIVE-$(native)}
 PIN_CMD=${PIN:+taskset -c $PIN}
 TCC=${TCC-$(command -v tcc)}
+# rivr-vec only where the vector unit of the baseline changes the code; on a
+# CPU without one (none in EXTS either) no unvectorized or reassociated C rows
+VEC=1
+if [ -z "$RIVR_OBJ_DIR" ]; then
+	T=$($RIVR --host-target)
+	case $T in x86-64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
+	tests/bench/novec.sh "$RIVR $OPT" "" && VEC=
+	[ -z "$VEC" ] && tests/bench/novec.sh "$RIVR $OPT" "$X" && BENCH_SCALAR=1
+fi
 for S in $SUITES; do
 	mkdir -p $D/$S
 	if [ -z "$RIVR_OBJ_DIR" ]; then
-		T=$($RIVR --host-target)
-		case $T in x86-64) X=${EXTS-avx2 avx512} ;; arm64) X=${EXTS-sve sve2} ;; rv64) X=${EXTS-v} ;; *) X=${EXTS-} ;; esac
 		# a suite's rivr sources: its flags line (libraries it needs) and itself
 		src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"
 		rm -f $D/$S/rivr-*.o
 		$RIVR $OPT --no-feature vec -c $src -o $D/$S/rivr-scalar.o || exit 1
-		$RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1
+		[ -z "$VEC" ] || $RIVR $OPT -c $src -o $D/$S/rivr-vec.o || exit 1
 		for e in $X; do $RIVR $OPT --cpu +$e -c $src -o $D/$S/rivr-$e.o || exit 1; done
 		tests/bench/libsyms.sh $S $D/$S/rivr-*.o || exit 1
 		objs=$D/$S
@@ -67,15 +74,16 @@ for S in $SUITES; do
 		fi
 	}
 	# nn16's C side needs _Float16 (gcc 12 on x86-64, AArch64, RISC-V): without it rivr's rows only
-	cobjs="$D/$S/c-s.o $D/$S/c-o2.o $D/$S/c-o3.o $D/$S/c-o3f.o" noc=
+	cobjs="$D/$S/c-o2.o $D/$S/c-o3.o" noc=
+	[ -n "$BENCH_SCALAR" ] && noc=-DBENCH_SCALAR || cobjs="$D/$S/c-s.o $cobjs $D/$S/c-o3f.o"
 	if [ $S = nn16 ] && ! echo '_Float16 x;' | $CC -c -x c - -o /dev/null > /dev/null 2>&1; then
 		cobjs= noc=-DBENCH_NOC
 	else
-		cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
+		[ -n "$BENCH_SCALAR" ] || cbuild "-O2 -fno-tree-vectorize -fno-tree-slp-vectorize" s || exit 1
 		cbuild -O2 o2 || exit 1
 		cbuild "-O3 $NATIVE" o3 || exit 1
 		# reassociated float sums, as rivr -O3 (GCC needs signed zeros and traps off for them)
-		cbuild "-O3 $NATIVE -fassociative-math -fno-signed-zeros -fno-trapping-math" o3f || exit 1
+		[ -n "$BENCH_SCALAR" ] || cbuild "-O3 $NATIVE -fassociative-math -fno-signed-zeros -fno-trapping-math" o3f || exit 1
 	fi
 	# tcc, where installed, for the C suites; without unwind tables (0.9.27-32b5977
 	# put the FDE offsets into .eh_frame, not the RELA addends, until T2's

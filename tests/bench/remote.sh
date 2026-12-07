@@ -33,11 +33,16 @@ sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;; esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
+# rivr-vec only where the vector unit of the baseline changes the code; on a
+# CPU without one (none in EXTS either) no unvectorized or reassociated C rows
+VEC=1 SCALAR=
+tests/bench/novec.sh "$RIVR --target $T $OPT" "" && VEC=
+[ -z "$VEC" ] && tests/bench/novec.sh "$RIVR --target $T $OPT" "$EXTS" && SCALAR=1
 for S in $SUITES; do
 	mkdir -p $D/kernels/$S
 	src="$(sed -n 's,^// needs: *,,p' lib/$S.rv) lib/$S.rv"
 	$RIVR --target $T $OPT --no-feature vec -c $src -o $D/kernels/$S/rivr-scalar.o || exit 1
-	$RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
+	[ -z "$VEC" ] || $RIVR --target $T $OPT -c $src -o $D/kernels/$S/rivr-vec.o || exit 1
 	for e in $EXTS; do $RIVR --target $T $OPT --cpu +$e -c $src -o $D/kernels/$S/rivr-$e.o || exit 1; done
 	tests/bench/libsyms.sh $S $D/kernels/$S/rivr-*.o || exit 1
 	cp tests/bench/$S.c $D/tests/bench/
@@ -50,4 +55,4 @@ echo "$T on $REMOTE${PIN:+, CPU $PIN}"
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOTE_LOCK && flock 9 &&} d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
 	CC='$CC' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
 	CC='$CC' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
-	CC='$CC' CXX='$CXX' ${NATIVE+NATIVE='$NATIVE'} RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"
+	CC='$CC' CXX='$CXX' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES; r=\$?; cd; rm -rf \$d; exit \$r"

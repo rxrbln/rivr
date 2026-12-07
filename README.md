@@ -6178,7 +6178,11 @@ benches on several machines run at once. `RIVR_ONLY=1` (also for `make bench` he
 only rivr's builds of the kernels and Dhrystone, for comparing compiler
 changes when the C rows of an earlier run on the same machine stand. `REMOTE_LOCK=FILE` (a file on that
 machine) runs the benchmarks there under `flock`, between other users of
-a single-core machine. On a Cortex-A720 (2.6 GHz,
+a single-core machine. A target without a vector unit at its baseline
+(`tests/bench/novec.sh`: `lib/utf8.rv` compiles alike with and without
+vectorizing) runs no rivr vector row; one with no vector unit in `EXTS`
+either, as the i486 or MIPS, also no unvectorized or reassociated C rows
+(`BENCH_SCALAR`): only rivr scalar against C `-O2` and `-O3`. On a Cortex-A720 (2.6 GHz,
 pinned, next to Cortex-A520 cores), gcc 15.2, clang 22.1:
 
 | SHA-256 | MB/s | ns/block | vs gcc | vs clang |
