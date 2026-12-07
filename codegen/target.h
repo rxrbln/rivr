@@ -178,6 +178,7 @@ struct MSlot {
   u32 size, align;
   i64 offset;
   bool taken = false;
+  bool temp = false;  // a value through memory within one block (shareTempSlots)
 };
 
 struct MFunc {
@@ -351,6 +352,7 @@ enum OpClass : u8 {
   OC_VFP,
   OC_MULI,     // a product by an immediate (PowerPC mulli); without a cost OC_MUL's
   OC_LOADEXT,  // a load that extends its narrow value (UltraSPARC III); without a cost OC_LOAD's
+  OC_FSTORE,   // an x87 store (the Pentium FPU's FST); without a cost OC_STORE's
   OC_COUNT
 };
 // implicit resources of Target::schedInfo (condition codes) are RES0 + k
@@ -567,6 +569,9 @@ struct CpuModel;
 // list scheduling of each block for in-order CPU model C (codegen/sched.cc),
 // false if C is none such; the model's cycle estimates before and after add to est
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est = nullptr);
+// temporary slots whose accesses do not overlap in their block shared, after
+// scheduling (codegen/sched.cc)
+void shareTempSlots(MFunc& f);
 // variable locations for debug info, after finalize
 void debugLocations(MFunc& f, Target& T);
 // loop rotation of the final block order (codegen/emit.cc)

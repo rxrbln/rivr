@@ -7,11 +7,13 @@
 
 // an operation class's result latency, the cycles its unit stays busy, the
 // cycles it holds the issue stage, the units it issues to (one of the mask),
-// whether it issues alone in its cycle (not paired)
+// whether it issues alone in its cycle (not paired), the cycles before
+// issue it reads its operands other than addresses
 struct OpCost {
   u8 lat, occ, iss;
   u16 units;
   bool alone = false;
+  u8 early = 0;
 };
 
 struct CpuModel {
@@ -57,9 +59,11 @@ struct CpuModel {
   // lhsDist instructions after it costs lhsCost cycles (a flush)
   u8 lhsDist = 0, lhsCost = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
-  // (immediate products the multiply's, extending loads the load's)
+  // (immediate products the multiply's, extending loads the load's, x87 stores
+  // the store's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)
                                                             : c == OC_LOADEXT ? of(OC_LOAD)
+                                                            : c == OC_FSTORE  ? of(OC_STORE)
                                                                               : cost[OC_ALU]; }
   // the most signed digits of a constant product worth shifts and adds (of
   // class step) against the multiply of class c

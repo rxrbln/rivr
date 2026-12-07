@@ -1,0 +1,95 @@
+// modes: base obj soft cpu jit
+// flags: -ffp-contract=off
+// Floating-point code with deep expressions, many live values, memory
+// operands on either side and results at the edges of double's range:
+// the i386 x87 stack, its spills and its exact rounding
+
+fn u64 bits(f64 x) return bitcast(x);
+
+// sixteen leaves, all live before the first sum
+fn f64 tree(*f64 a) {
+    return ((a[0] + a[1]) * (a[2] - a[3]) + (a[4] * a[5] - a[6] / a[7])) *
+        ((a[8] - a[9]) / (a[10] + a[11]) - (a[12] * a[13] + a[14] * a[15]));
+}
+
+// twelve accumulators live through a loop
+fn f64 accs(*f64 a, isize n) {
+    f64 s0 = 0.0, s1 = 1.0, s2 = 2.0, s3 = 3.0, s4 = 4.0, s5 = 5.0;
+    f64 s6 = 6.0, s7 = 7.0, s8 = 8.0, s9 = 9.0, s10 = 10.0, s11 = 11.0;
+    for (isize i = 0; i < n; i += 1) {
+        f64 x = a[i];
+        s0 += x;
+        s1 *= x;
+        s2 -= x;
+        s3 = s3 * 0.5 + x;
+        s4 += s0;
+        s5 = s5 / 2.0 - x;
+        s6 += x * x;
+        s7 = x - s7;
+        s8 += s1;
+        s9 = s9 * x - 1.0;
+        s10 += s2 * 0.25;
+        s11 = s11 / x;
+    }
+    return s0 + s1 * 2.0 + s2 * 3.0 + s3 * 4.0 + s4 * 5.0 + s5 * 6.0 + s6 * 7.0 + s7 * 8.0 +
+        s8 * 9.0 + s9 * 10.0 + s10 * 11.0 + s11 * 12.0;
+}
+
+// loads as either operand of the non-commutative operations
+fn memops(*f64 a, *f64 d, f64 x, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[4 * i] = a[i] - x;
+        d[4 * i + 1] = x - a[i];
+        d[4 * i + 2] = a[i] / x;
+        d[4 * i + 3] = x / a[i];
+    }
+}
+
+// a loop invariant factor; each sum rounded to double
+fn f64 scaled(*f64 a, f64 k, isize n) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] * k;
+    return s;
+}
+
+fn f64 mul(f64 a, f64 b) return a * b;
+fn f64 div(f64 a, f64 b) return a / b;
+fn f64 add(f64 a, f64 b) return a + b;
+fn f32 mul32(f32 a, f32 b) return a * b;
+
+fn main() {
+    [16]f64 a;
+    for (isize i = 0; i < 16; i += 1)
+        a[i] = (i + 1) as f64 * 0.75 - 3.0;
+    a[3] = 0.1;
+    printf("tree %x\n", bits(tree(&a[0])));
+    printf("accs %x\n", bits(accs(&a[0], 16)));
+
+    [64]f64 d;
+    memops(&a[0], &d[0], 0.3, 16);
+    u64 h = 0;
+    for (isize i = 0; i < 64; i += 1)
+        h = (h <<< 7) ^ bits(d[i]);
+    printf("memops %x\n", h);
+
+    // products beyond double's exponent range: infinity and subnormals
+    [4]f64 big = [1e300, 1e300, -1e300, 1e300];
+    printf("overflow %f\n", scaled(&big[0], 1e10, 2));
+    printf("cancel %f\n", scaled(&big[0], 1e10, 3));
+    printf("mul inf %x\n", bits(mul(1e200, 1e200)));
+    printf("mul sub %x\n", bits(mul(1e-200, 1e-120)));
+    printf("mul sub2 %x\n", bits(mul(3e-160, 7e-160)));
+    printf("div sub %x\n", bits(div(1e-300, 3e20)));
+    printf("div inf %x\n", bits(div(1e300, 1e-20)));
+    u32 m32 = bitcast(mul32(1e-30, 1e-15));
+    printf("mul32 %x\n", m32 as u64);
+
+    // each partial sum rounded: 2^53 + 1 is not a double
+    f64 s = 9007199254740992.0;
+    for (isize i = 0; i < 4; i += 1)
+        s = add(s, 1.0);
+    printf("round %f\n", s);
+    [3]f64 one = [1.0, 1.0, 1.0];
+    printf("sum %f\n", scaled(&one[0], 1.0, 3) + 9007199254740992.0);
+}

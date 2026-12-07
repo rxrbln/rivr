@@ -43,7 +43,7 @@ struct Node {
   u32 bver, idx, iver;  // base version, index register and version (NONE: none)
   u8 shift;
   i64 off;
-  u32 lat, occ, iss;
+  u32 lat, occ, iss, early;
   u16 units;
   bool alone;     // issues alone in its cycle
   u8 slots, grp;  // dispatch group slots and GroupFlag bits
@@ -188,6 +188,7 @@ struct Sched {
             maxImpl = regs[k] - RES0 + 1;
         n.occ = c.occ;
         n.iss = c.iss;
+        n.early = c.early;
         n.units = c.units;
         n.alone = c.alone;
         n.slots = si.slots;
@@ -350,7 +351,7 @@ struct Sched {
           if (a.before != NONE)
             edge(a.before, j, defLat(a.before, r) + C.agi);
         } else if (lastLive[r] != NONE)
-          edge(lastLive[r], j, defLat(lastLive[r], r) + (flag[k] ? C.agi : 0));
+          edge(lastLive[r], j, defLat(lastLive[r], r) + (flag[k] ? C.agi : n.early));
         evs.push(Ev{j, useHead[r]});
         useHead[r] = evs.n - 1;
       }
@@ -375,7 +376,7 @@ struct Sched {
         useHead[r] = deadHead[r] = NONE;
       }
     }
-    u32 sl = C.of(OC_STORE).lat;
+    u32 sl = C.of(OC_STORE).lat, fsl = C.of(OC_FSTORE).lat;
     mem.clear();
     lhs.clear();
     for (u32 j = s; j < e; j++) {
@@ -385,7 +386,8 @@ struct Sched {
       for (u32 i : mem) {
         Node& a = nodes[i];
         if ((a.store || b.store || (a.vol && b.vol)) && mayAlias(a, b)) {
-          edge(i, j, a.store ? sl : 0);
+          edge(i, j, !a.store ? 0 : a.cls == OC_FSTORE ? fsl
+                                                       : sl);
           if (C.group && a.store && b.load)
             lhs.push(Edge{i, j, 0});
         }
@@ -861,4 +863,63 @@ bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
   Sched s(f, T, C);
   s.run(est);
   return true;
+}
+
+// each value through memory has a temporary slot of its own, so the
+// scheduler sees no false dependences between them; afterwards the slots of
+// one block share by interval coloring in the final order (Chaitin's
+// interference of live ranges, here intervals in one block: first fit)
+void shareTempSlots(MFunc& f) {
+  u32 ns = f.slots.n;
+  Vec<i32> blk;
+  Vec<u32> last, map, busy;
+  blk.resize(ns);
+  blk.fill(-1);
+  last.resize(ns);
+  map.resize(ns);
+  busy.resize(ns);
+  bool any = false;
+  for (u32 b = 0; b < f.blocks.n; b++)
+    for (u32 k = 0; k < f.blocks[b].insts.n; k++) {
+      const MInst& m = f.blocks[b].insts[k];
+      if (!(m.flags & MF_FRAME) || (m.flags & MF_DBG) || m.sym >= ns || !f.slots[m.sym].temp)
+        continue;
+      // accessed in several blocks: its own
+      if (blk[m.sym] >= 0 && blk[m.sym] != (i32)b)
+        f.slots[m.sym].temp = false;
+      blk[m.sym] = (i32)b;
+      last[m.sym] = k;
+      any = true;
+    }
+  if (!any)
+    return;
+  Vec<u32> pool;  // the shared slots
+  for (u32 s = 0; s < ns; s++)
+    map[s] = ~0u;
+  for (u32 b = 0; b < f.blocks.n; b++) {
+    for (u32 p : pool)
+      busy[p] = 0;
+    for (u32 k = 0; k < f.blocks[b].insts.n; k++) {
+      MInst& m = f.blocks[b].insts[k];
+      if (!(m.flags & MF_FRAME) || (m.flags & MF_DBG) || m.sym >= ns || !f.slots[m.sym].temp)
+        continue;
+      u32 s = m.sym;
+      if (map[s] == ~0u) {
+        for (u32 p : pool)
+          if (map[s] == ~0u && busy[p] <= k && f.slots[p].size == f.slots[s].size && f.slots[p].align == f.slots[s].align)
+            map[s] = p;
+        if (map[s] == ~0u) {
+          map[s] = s;
+          pool.push(s);
+        }
+        busy[map[s]] = last[s] + 1;
+      }
+      m.sym = map[s];
+    }
+  }
+  for (u32 s = 0; s < ns; s++)
+    if (f.slots[s].temp && map[s] != s) {
+      f.slots[s].size = 0;
+      f.slots[s].align = 1;
+    }
 }

@@ -955,23 +955,22 @@ struct Sel : ISel {
     }
     put(mov(d, retReg(l)));
   }
-  // i386: a float between the x87 and an SSE register, through memory
-  u32 xslot = ~0u;
+  // i386: values through memory (a float between the x87 and an SSE
+  // register, rounding): a slot of the block, shared after scheduling
   u32 tmpSlot() {
-    if (xslot == ~0u) {
-      xslot = mf.slots.n;
-      mf.slots.push(MSlot{8, 8, 0});
-    }
-    return xslot;
+    mf.slots.push(MSlot{8, 8, 0});
+    mf.slots.back().temp = true;
+    return mf.slots.n - 1;
   }
-  MInst slotted(MInst m) {
+  MInst slotted(MInst m, u32 s) {
     m.flags = MF_FRAME;
-    m.sym = tmpSlot();
+    m.sym = s;
     return m;
   }
   void xfer(u32 d, u32 s, u8 ty) {
     u32 k = ty == IT_F32 ? XK_F32 : XK_F64, p = fprec(ty);
-    MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)STF, RSP, s, 0)), ld = slotted(mLd(x87(d) ? (u16)XLD : (u16)LDF, d, RSP, 0));
+    u32 ts = tmpSlot();
+    MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)STF, RSP, s, 0), ts), ld = slotted(mLd(x87(d) ? (u16)XLD : (u16)LDF, d, RSP, 0), ts);
     st.aux = x87(s) ? k : p;
     ld.aux = x87(d) ? k : p;
     put(st);
@@ -1884,7 +1883,8 @@ struct Sel : ISel {
       // i386: an x87 scalar into the low lane through memory
       if (fl && !mmx() && m32 && x87(x)) {
         u32 s = newV(RC_VEC);
-        MInst st = slotted(mSt(XST, RSP, x, 0)), ld = slotted(mLd(LDF, s, RSP, 0));
+        u32 ts = tmpSlot();
+        MInst st = slotted(mSt(XST, RSP, x, 0), ts), ld = slotted(mLd(LDF, s, RSP, 0), ts);
         st.aux = f64 ? XK_F64 : XK_F32;
         ld.aux = f64;
         put(st);
@@ -1898,10 +1898,11 @@ struct Sel : ISel {
       // 3DNow! floats: the bits of the scalar through a general register
       if (fl && m32 && x87(x)) {
         u32 g = newV();
-        MInst st = slotted(mSt(XST, RSP, x, 0));
+        u32 ts = tmpSlot();
+        MInst st = slotted(mSt(XST, RSP, x, 0), ts);
         st.aux = XK_F32;
         put(st);
-        put(slotted(mLd(LD32U, g, RSP, 0)));
+        put(slotted(mLd(LD32U, g, RSP, 0), ts));
         x = g;
       } else if (fl) {
         u32 g = newV();
@@ -2135,7 +2136,8 @@ struct Sel : ISel {
       // i386: x87 values through memory
       if (m32 && (cls(a) == RC_X87 || cls(i) == RC_X87)) {
         u32 s = reg(a);
-        MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)ST32, RSP, s, 0)), ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LD32U, v(i), RSP, 0));
+        u32 ts = tmpSlot();
+        MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)ST32, RSP, s, 0), ts), ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LD32U, v(i), RSP, 0), ts);
         st.aux = ld.aux = XK_F32;
         put(st);
         put(ld);
@@ -2557,6 +2559,25 @@ struct Sel : ISel {
     m.aux = XA_MUL;
     put(m);
   }
+  // d = a op b of values, or of registers ra, rb where a, b are null; a
+  // folded load is the memory operand, the right one or reversed
+  void xop(u32 d, Inst* a, u32 ra, Inst* b, u32 rb, u32 op) {
+    bool ma = a && memLoad(a), mb = b && memLoad(b);
+    if (ma || mb) {
+      Inst* l = ma ? a : b;
+      MInst m = mRR(XOPM, d, ma ? (b ? reg(b) : rb) : (a ? reg(a) : ra));
+      m.nu = 2;
+      m.aux = op | (ma ? (u32)XA_REV : 0u) | (l->ty == IT_F32 ? XK_F32 : XK_F64) << 4;
+      memAt(m, l, 2);
+      put(m);
+      return;
+    }
+    MInst m = mRR(XOP, d, a ? reg(a) : ra);
+    m.nu = 2;
+    m.r[2] = b ? reg(b) : rb;
+    m.aux = op;
+    put(m);
+  }
   // only stores of its format read i, which round it themselves
   static bool stored(Inst* i) {
     for (Inst* u : i->users)
@@ -2570,7 +2591,8 @@ struct Sel : ISel {
       put(mov(v(i), t));
       return;
     }
-    MInst st = slotted(mSt(XST, RSP, t, 0)), ld = slotted(mLd(XLD, v(i), RSP, 0));
+    u32 ts = tmpSlot();
+    MInst st = slotted(mSt(XST, RSP, t, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
     st.aux = ld.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
     put(st);
     put(ld);
@@ -2631,14 +2653,15 @@ struct Sel : ISel {
   // the integer word r through the slot as an x87 value (unsigned: as the
   // low half of a 64-bit integer)
   void ild(u32 d, u32 r, bool sign) {
-    put(slotted(mSt(ST32, RSP, r, 0)));
+    u32 ts = tmpSlot();
+    put(slotted(mSt(ST32, RSP, r, 0), ts));
     if (!sign) {
-      MInst h = slotted(mSt(STI32, RSP, 0, 4));
+      MInst h = slotted(mSt(STI32, RSP, 0, 4), ts);
       h.nu = 1;
       h.aux = 0;
       put(h);
     }
-    MInst ld = slotted(mLd(XLD, d, RSP, 0));
+    MInst ld = slotted(mLd(XLD, d, RSP, 0), ts);
     ld.aux = sign ? XK_I32 : XK_I64;
     put(ld);
   }
@@ -2690,34 +2713,18 @@ struct Sel : ISel {
       static const u32 ops[] = {XA_ADD, XA_SUB, XA_MUL, XA_DIV};
       bool sc = !f32 && (i->op == ::Op::FMul || i->op == ::Op::FDiv);
       u32 op = ops[(int)i->op - (int)::Op::FAdd], t = newV(RC_X87);
-      // a folded load is the memory operand, the right one or reversed
-      if (memLoad(a) || memLoad(b)) {
+      if (!sc)
+        xop(t, a, 0, b, 0, op);
+      else if (memLoad(a) || memLoad(b)) {
+        // the register operand scaled; a quotient's denominator scales up
         bool rev = memLoad(a);
-        Inst *x = rev ? b : a, *l = rev ? a : b;
-        u32 rx = reg(x);
-        // a quotient's denominator scales up instead
-        if (sc) {
-          u32 s = newV(RC_X87);
-          scale(s, rx, i->op == ::Op::FDiv && rev ? 15360 : -15360);
-          rx = s;
-        }
-        MInst m = mRR(XOPM, t, rx);
-        m.nu = 2;
-        m.aux = op | (rev ? (u32)XA_REV : 0u) | (f32 ? XK_F32 : XK_F64) << 4;
-        memAt(m, l, 2);
-        put(m);
+        u32 s = newV(RC_X87);
+        scale(s, reg(rev ? b : a), i->op == ::Op::FDiv && rev ? 15360 : -15360);
+        xop(t, rev ? a : nullptr, s, rev ? nullptr : b, s, op);
       } else {
-        u32 ra = reg(a), rb = reg(b);
-        if (sc) {
-          u32 s = newV(RC_X87);
-          scale(s, ra, -15360);
-          ra = s;
-        }
-        MInst m = mRR(XOP, t, ra);
-        m.nu = 2;
-        m.r[2] = rb;
-        m.aux = op;
-        put(m);
+        u32 s = newV(RC_X87);
+        scale(s, reg(a), -15360);
+        xop(t, nullptr, s, b, 0, op);
       }
       if (sc) {
         u32 s = newV(RC_X87);
@@ -2778,14 +2785,15 @@ struct Sel : ISel {
     case ::Op::FToI: {
       u32 ra = reg(a);
       ldcw(cwWord(pc, true));
-      MInst st = slotted(mSt(XST, RSP, ra, 0));
+      u32 ts = tmpSlot();
+      MInst st = slotted(mSt(XST, RSP, ra, 0), ts);
       st.aux = XK_I32;
       put(st);
       if (pc)
         ldcw(cwWord(pc, false));
       else
         cwAt(XLDCW);
-      put(slotted(mLd(LD32U, v(i), RSP, 0)));
+      put(slotted(mLd(LD32U, v(i), RSP, 0), ts));
       break;
     }
     case ::Op::FConv:

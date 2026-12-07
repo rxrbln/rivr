@@ -737,7 +737,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   // i386: x87 operations on virtual registers (the stackifier comes later)
   case XLD: mem(OC_FLOAD, true, false, 1, xkBytes[m.aux & 7]); break;
-  case XST: mem(OC_STORE, false, true, 0, xkBytes[m.aux & 7]); break;
+  case XST: mem(OC_FSTORE, false, true, 0, xkBytes[m.aux & 7]); break;
   case XOP:
     s.cls = (m.aux & 3) == XA_MUL ? OC_FMUL : (m.aux & 3) == XA_DIV ? OC_FDIV
                                                                     : OC_FADD;

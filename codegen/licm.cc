@@ -226,8 +226,18 @@ struct Licm {
           u8 cl = f.vclass[d - VREG0];
           for (u32 k : kept)
             dup |= x.nIn == 1 && sameOne(at(c), at(k));
-          x.ok = dup || (!(x.cost < 2 && calls && held) && (!held || most[cl] < room[cl]));
-          most[cl] += x.ok && held && !dup;
+          // an operand from before the loop that only moved code reads then
+          // leaves its register to the result
+          bool frees = false;
+          for (u32 u : us)
+            if (isVreg(u) && !self(u) && f.vclass[u - VREG0] == cl && !v[u - VREG0].nIn) {
+              u32 n = 0;
+              for (u32 w : us)
+                n += w == u;
+              frees |= v[u - VREG0].reads == v[u - VREG0].mreads + n;
+            }
+          x.ok = dup || (!(x.cost < 2 && calls && held) && (!held || frees || most[cl] < room[cl]));
+          most[cl] += x.ok && held && !dup && !frees;
           if (x.ok && held && !dup && x.nIn == 1)
             kept.push(c);
         }
