@@ -141,7 +141,7 @@ MIPS::MIPS(bool be, bool n64) : w64(n64) {
   // MIPS IV has conditional moves; misaligned words need lwl/lwr pairs.
   // madd.fmt rounds the product except on the R8000 (MIPS IV manual rev.
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
+  features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u32)(FT_SELECT | FT_DIV32 | FT_MADD | FT_INDEXED) : 0u);
   // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
   // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
   prefetchAhead = 256;

@@ -288,7 +288,7 @@ X86::X86(bool i386) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;

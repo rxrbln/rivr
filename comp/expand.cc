@@ -347,13 +347,18 @@ struct Expander {
     Inst* q = sign ? divSigned(a, ad) : divUnsigned(a, c);
     if (!rem)
       return negd ? w(Op::Neg, q) : q;
+    remQuot = has(FT_REM) ? nullptr : q;
     Inst* p = mulK(q, ad);
     return w(Op::Sub, a, p ? p : w(Op::Mul, q, k((i64)ad)));
   }
   // with a divide instruction: the sequence where its latency on the
-  // critical path, by the CPU model, is below the divide's (or no model)
+  // critical path, by the CPU model, is below the divide's (or no model);
+  // a remainder weighs its quotient alone where a divide needs the same
+  // product and difference after it (no FT_REM)
+  Inst* remQuot = nullptr;
   Inst* divFast(Inst* i) {
     u32 mark = out.n;
+    remQuot = nullptr;
     Inst* r = divConst(i);
     if (!r || !M.latDiv)
       return r;
@@ -371,7 +376,7 @@ struct Expander {
           if (out[t] == y && depth[t - mark] > in)
             in = depth[t - mark];
       depth[j - mark] = in + lat;
-      if (in + lat > d)
+      if (remQuot ? out[j] == remQuot : in + lat > d)
         d = in + lat;
     }
     if (d < M.latDiv)

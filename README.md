@@ -4959,7 +4959,11 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 - Division by constants on targets that divide: the shift or multiply-high
   sequence replaces the divide unless the model's latencies along the
   sequence (ALU, shift, multiply) reach its divide latency; without
-  `--cpu` always, as GCC and LLVM do on current cores. The i486 keeps
+  `--cpu` always, as GCC and LLVM do on current cores. A remainder weighs
+  its quotient's sequence alone where the divide's remainder takes the
+  same product and difference (AArch64, ARM, PowerPC, SPARC); where the
+  divide gives it (`FT_REM`: x86, MIPS, RISC-V, m68k) the whole sequence
+  is weighed. The i486 keeps
   `div` and `idiv` for divisors that are not powers of two (`mul` 42
   against `div` 43); every other model takes the sequence.
 - Backends classify their machine ops (`Target::schedInfo`: class, memory

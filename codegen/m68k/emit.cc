@@ -152,7 +152,7 @@ M68K::M68K() {
   // 68020: 32-bit products and quotients, 64-bit products, misaligned
   // accesses; the 68881 has fsqrt, no fused multiply-add; add and subtract
   // with the X bit
-  features = FT_MUL | FT_DIV | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY;
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;

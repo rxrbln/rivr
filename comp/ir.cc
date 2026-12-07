@@ -130,6 +130,7 @@ const char* featureName(u32 bit) {
   case FT_MULDIV64: return "muldiv64";
   case FT_FMAF: return "fmaf";
   case FT_FDIV: return "fdiv";
+  case FT_REM: return "rem";
   default: return "?";
   }
 }

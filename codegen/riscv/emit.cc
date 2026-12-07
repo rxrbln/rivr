@@ -388,7 +388,7 @@ RISCV::RISCV() {
   elfMachine = 243;  // EM_RISCV
   abiExt = ABI_EXT_SEXT32;
   cc = CC_LP64D;
-  features = FT_MUL | FT_DIV | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
+  features = FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FDIV;  // RV64GC; Zbb adds rotates and byte reversal
   features |= FT_DIV32;                                                 // divw, divuw, remw, remuw
   addr.dispLo = -2048;
   addr.dispHi = 2047;
