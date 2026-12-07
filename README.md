@@ -2981,7 +2981,10 @@ i386 backend (`codegen/x86/`, `--target i386`; the x86-64 backend in a
   have to be operand 0). With
   `--pic` (implied by `-shared`) they are relative to a PC base register
   that a call of `__x86.get_pc_thunk.REG` sets (see Shared objects). Alignment
-  padding is single-byte `nop`s (the long `nopl` came with the P6).
+  padding is `lea 0(%esi), %esi` in its 3, 4, 6 and 7-byte forms (2: `mov
+  %esi, %esi`), one instruction per 7 bytes: the long `nopl` came with the
+  P6 (SDM, NOP), and single-byte `nop`s were 5.5% of CoreMark's executed
+  instructions (485 of 8849 million), run where code falls into a loop.
 - The baseline is the i486: `bswap` for byte swaps, `xadd`/`cmpxchg`
   available; no `cmov`, so selects take the generic expansion.
   `--cpu +cmov` (P6) enables word selects by `cmov`.
@@ -6643,7 +6646,27 @@ glibc, one run per build (`BENCH_RUNS=1` for Richards):
 The same CoreMark binary reaches 0.95x of gcc on the Zen 5 host. rivr's
 hot code is 13.4 KB (`calc_func` 6.5 KB with the matrix and state
 benchmarks inlined) against gcc's 9.4 KB, beyond the Pentium Pro's 8 KB
-instruction cache; not yet measured with its counters.
+instruction cache. Its counters (one run each) put the loss into the
+instructions, not the fetch: 7.00 G cycles and 8.85 G instructions
+against gcc's 5.29 G and 6.83 G (IPC 1.26 and 1.29), 53 M against 14 M
+instruction fetch stall cycles, 64 M against 77 M mispredicted branches.
+
+Executed instructions of that CoreMark build (`tests/bench/coremark.c`
+with `BENCH_RUNS=1`, `--cpu i686` against gcc 16.1 `-O2
+-march=pentiumpro`, the same on the host as on the Pentium Pro; gcc's
+code also linked into rivr's slot for its profile), in millions, by
+area: rivr's `calc_func` holds the matrix and state benchmarks inlined
+(gcc's `matrix_*`, `core_bench_state`, `calc_func`), the CRC is gcc's
+`crc16`, `crcu16` and `crcu32` (gcc's `-foptimize-crc`, on at `-O2`,
+replaces CoreMark's bitwise loop by a table; rivr has no such
+recognition), the list `core_bench_list`, `core_list_mergesort`,
+`cmp_idx` and `cmp_complex`:
+
+| step | total | matrix + state | `core_state_transition` | CRC | list |
+|---|---:|---:|---:|---:|---:|
+| gcc `-O2` | 6832 | 2334 | 1519 | 821 | 2122 |
+| rivr before | 8849 | 3499 | 1719 | 1160 | 2428 |
+| `lea` padding | 8458 | 3114 | 1719 | 1160 | 2423 |
 
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|

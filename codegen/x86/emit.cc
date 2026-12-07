@@ -1169,10 +1169,16 @@ struct X64Emitter : Emitter {
   u32 loopLine() override { return 64; }
   // the SDM's recommended multi-byte nops
   void nops(u32 bytes) override {
-    // the i486 has no long nops
+    // 0F 1F needs the P6 family (SDM, NOP): on i386 lea of %esi with a zero
+    // displacement (2: mov %esi,%esi), one instruction of up to 7 bytes
     if (m32) {
-      while (bytes--)
-        b8(0x90);
+      static const u8 lea[NOP32_MAX][NOP32_MAX] = {{0x90}, {0x89, 0xF6}, {0x8D, 0x76, 0x00}, {0x8D, 0x74, 0x26, 0x00}, {0x90, 0x8D, 0x74, 0x26, 0x00}, {0x8D, 0xB6, 0x00, 0x00, 0x00, 0x00}, {0x8D, 0xB4, 0x26, 0x00, 0x00, 0x00, 0x00}};
+      while (bytes) {
+        u32 n = bytes < NOP32_MAX ? bytes : NOP32_MAX;
+        for (u32 k = 0; k < n; k++)
+          b8(lea[n - 1][k]);
+        bytes -= n;
+      }
       return;
     }
     static const u8 seq[NOP_MAX][NOP_MAX] = {
