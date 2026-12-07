@@ -7275,6 +7275,15 @@ The scalar code is even with gcc or ahead except the image sobel kernel
 or narrow in rivr (sobel 702 against gcc's 5054 Mpixel/s), and nn16's
 matrix kernels reach 0.68-0.75x of gcc's.
 
+Again after vector spill slots, the register-file budgets and the byte
+permutes (master b21fbf5; same conditions, gcc's rows of the same run),
+AVX2 against gcc `-O3 -march=native`, Mpixel/s: sobel 702 to 4048 (0.80x,
+gcc 5060), ycbcr 609 to 1621 (1.22x, gcc 1328), rgba-y 2928 to 4180
+(0.84x), planar-y 7617 to 11448 (0.92x); the SSE2 vector build's sobel
+712 to 2411. Adler-32 sums 13108 to 14646 MB/s. nn16's gelu and softmax
+dropped, 157 to 128 and 146 to 118 Melem/s (gcc 143 and 120 in both
+runs), matmul 2122 to 2045 MFLOPS: not analyzed yet.
+
 The same suite on a Surface Pro 2 with an Intel Core i5-4200U (Haswell,
 2 cores, 4 threads; pinned to CPU 2, sharing core 0 with CPU 0, the
 machine otherwise idle; on AC), master 2f8fecb, gcc 14.2 (T2 SDE,
