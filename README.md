@@ -371,20 +371,30 @@ Working end to end on all targets:
   One save point for the whole frame; IA-64 places its parts separately.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
-  becomes the epilogue and a jump to the callee (`insertFrame`'s tail
-  operation), where the callee takes its arguments in registers and a
+  (also through a block of only a phi and the return, the returns that
+  inlining merges) becomes the epilogue and a jump to the callee
+  (`insertFrame`'s tail operation), where the callee takes its arguments
+  in registers and a
   stack argument area no larger than the caller's own (o32's home of
   a0-a3), returns in the same registers, and no stack slot's address
-  escapes (only loads and stores at it). A call that never returns
+  escapes (only loads and stores at it). On x86 (`tailStack`) stack
+  arguments are stored over the function's own incoming ones, after all
+  argument values are in registers: i386 takes sibling calls too (not
+  with `--pic`, whose PLT calls want `ebx`, nor with x87 arguments or
+  results), `return qpkt(p)` in Richards' tasks a `jmp`. Richards i386
+  `--cpu i586` (qemu): 17.9 to 13.2 million calls and returns (g++ 16.1
+  `-O2 -march=i586` 13.2), 847.5 to 831.6 million instructions (g++
+  819.4); the other qemu-insns programs unchanged on i386 and x86-64.
+  Mutual recursion 100000 deep runs in a 64 KiB stack
+  (`tests/opt/sibcall_i386.rv`). A call that never returns
   (`throw`) stays a call, its caller in the backtrace; a sibling call
   leaves its caller out of backtraces, as in C. Backends describe the
   jump (`tailOk`, `tailCall`): x86-64 `jmp`, AArch64 `b`
   (`R_AARCH64_JUMP26`), RISC-V `auipc t1` and `jr t1`, PowerPC `b` (64-bit
   not to an exported function in objects and shared code, whose call
   stub saves r2), MIPS `j` (not with `--pic`, whose calls go through
-  t9); the other targets opt out for now (i386 passes its arguments on
-  the stack; IA-64's register stack and SPARC's windows need their own
-  forms). Richards' tasks run without a frame
+  t9), i386 `jmp`; the other targets opt out for now (IA-64's register
+  stack and SPARC's windows need their own forms). Richards' tasks run without a frame
   (`HandlerTask.run` set one up on the path that does not call, the save
   point raised above it). Richards' executed instructions (qemu): x86-64
   -2.6%, MIPS64 -3.1%, RISC-V and AArch64 -4.1%, PowerPC -4.3%, 64-bit

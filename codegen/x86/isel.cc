@@ -906,8 +906,20 @@ struct Sel : ISel {
     if (i->ty != IT_VOID && i->users.n)
       retCopy(v(i), g.rets[0], i->ty);
   }
-  // i386 opts out: its arguments are on the stack, results on the x87 stack
-  bool tailOk(Inst* i) override { return !m32; }
+  // i386: not position independent (calls through the PLT want ebx, which
+  // the epilogue restores), no x87 arguments or results
+  bool tailOk(Inst* i) override {
+    if (!m32)
+      return true;
+    const CallSig& g = callSig(i);
+    bool x87 = false;
+    for (const ArgLoc& l : g.locs)
+      x87 |= l.fp;
+    for (const ArgLoc& l : g.rets)
+      x87 |= l.fp;
+    return !T->pic && !x87;
+  }
+  bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
     const CallSig& g = callSig(i);
     Vec<u32> av;
@@ -915,7 +927,20 @@ struct Sel : ISel {
       av.push(reg(a));
     endVec();
     MInst c = mP(P_TAIL);
+    // stack arguments over the incoming ones, above the return address
+    for (u32 k = 0; k < av.n; k++)
+      if (g.locs[k].stack) {
+        MInst s = mSt(m32 ? ST32 : ST64, RSP, av[k], (m32 ? 4 : 8) + g.locs[k].off);
+        if (fp(av[k])) {
+          s.op = STF;
+          s.aux = fprec(i->args[k]->ty);
+        }
+        s.flags = MF_INARG;
+        put(s);
+      }
     for (u32 k = 0; k < av.n; k++) {
+      if (g.locs[k].stack)
+        continue;
       put(mov(argReg(g.locs[k]), av[k]));
       c.aux |= argBit(argReg(g.locs[k]));
     }
