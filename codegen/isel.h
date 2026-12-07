@@ -16,7 +16,8 @@ struct ISel {
   Vec<u32> tables;  // by block: the block of its jump table's entries
   MBlock* cb = nullptr;
 
-  ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {}
+  // address() reads folded, also from a backend's analysis before run()
+  ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) { folded.resize(fn.nextId); }
   virtual ~ISel() {}
 
   // folded[] codes: 1 a condition its branch or selects compute, 2 an
