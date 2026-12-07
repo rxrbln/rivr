@@ -57,7 +57,8 @@ struct Sched {
   Vec<u32> regs;    // resources (registers, RES0 + k after nvregs)
   Vec<u8> flag;     // per regs entry: a use as address, a dead def
   Vec<u64> liveOut;
-  Vec<u8> taken;  // by slot: an MF_FRAME operation that is no access makes its address
+  Vec<u64> liveEnd;  // at a region's end
+  Vec<u8> taken;     // by slot: an MF_FRAME operation that is no access makes its address
   // per resource, per region (stamped): the last live def, the uses since,
   // the dead defs since, the last def of any kind
   Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
@@ -70,6 +71,8 @@ struct Sched {
   };
   Vec<Edge> edges;
   Vec<Edge> brks;                   // add, access after it: the latency where the access stays after
+  Vec<Edge> carried;                // live-out def, the read of its register before any def (a recurrence)
+  Vec<Edge> exposed;                // register, its first read before any def in the region
   Vec<u32> mem;                     // the region's memory accesses
   const Vec<MInst>* blk = nullptr;  // the block being scheduled
 
@@ -287,6 +290,7 @@ struct Sched {
     edges.clear();
     brks.clear();
     evs.clear();
+    exposed.clear();
     for (u32 j = s; j < e; j++) {
       Node& n = nodes[j];
       if (n.mem == MK_BASE) {
@@ -300,6 +304,8 @@ struct Sched {
       for (u32 k = n.r0; k < n.r0 + n.nu; k++) {
         u32 r = regs[k];
         touch(r, region);
+        if (lastDef[r] == NONE && useHead[r] == NONE)
+          exposed.push(Edge{r, j, 0});
         if (n.inc && r == n.incR)
           n.before = lastLive[r];
         if (lastLive[r] != NONE && breakable(j, k)) {
@@ -428,6 +434,19 @@ struct Sched {
           h = es[x].lat + height[es[x].to];
       height[k] = h;
     }
+    // a recurrence: the def's latency and its read's path one pass ahead
+    if (carried.n) {
+      Vec<u32> h1;
+      for (u32 h : height)
+        h1.push(h);
+      for (const Edge& x : carried)
+        if (x.lat + h1[x.to - s] > height[x.from - s])
+          height[x.from - s] = x.lat + h1[x.to - s];
+      for (u32 k = n; k-- > 0;)
+        for (u32 x = succ0[k]; x < succ0[k + 1]; x++)
+          if (es[x].lat + height[es[x].to] > height[k])
+            height[k] = es[x].lat + height[es[x].to];
+    }
     order.clear();
     for (u32 k = 0; k < n; k++)
       order.push(k);
@@ -510,6 +529,35 @@ struct Sched {
       }
   }
 
+  // a region with vector operations
+  bool vector(u32 s, u32 e) {
+    for (u32 k = s; k < e; k++)
+      if (nodes[k].cls == OC_VALU || nodes[k].cls == OC_VMUL || nodes[k].cls == OC_VFP)
+        return true;
+    return false;
+  }
+
+  // out of order, a loop's next pass waits on the values carried into it
+  // rather than on its branch: live-out defs of registers the region reads first
+  void recurrences(u32 b, u32 e) {
+    carried.clear();
+    if (!C.ooo || !exposed.n)
+      return;
+    liveEnd.resize(words);
+    for (u32 w = 0; w < words; w++)
+      liveEnd[w] = liveOut[b * words + w];
+    for (u32 i = first[b + 1]; i-- > e;) {
+      Node& n = nodes[i];
+      for (u32 j = n.r0 + n.nu; j < n.r0 + n.nu + n.nd; j++)
+        liveEnd[regs[j] >> 6] &= ~(1ull << (regs[j] & 63));
+      for (u32 j = n.r0; j < n.r0 + n.nu; j++)
+        liveEnd[regs[j] >> 6] |= 1ull << (regs[j] & 63);
+    }
+    for (const Edge& x : exposed)
+      if (lastLive[x.from] != NONE && lastDef[x.from] == lastLive[x.from] && (liveEnd[x.from >> 6] >> (x.from & 63) & 1))
+        carried.push(Edge{lastLive[x.from], x.to, nodes[lastLive[x.from]].lat});
+  }
+
   void run(u64* est) {
     collect();
     if (C.fuse)
@@ -537,9 +585,10 @@ struct Sched {
         while (e < first[b + 1] && !nodes[e].barrier)
           e++;
         u32 before = 0, after = 0;
-        if (e - s > 1) {
+        if (e - s > 1 && (!C.ooo || vector(s, e))) {
           blk = &in;
           build(s, e, region++);
+          recurrences(b, e);
           listSchedule(s, e, order, before, after);
           for (u32 k : order)
             seq.push(s + k);
@@ -553,8 +602,11 @@ struct Sched {
               in[x.pos].imm += nodes[x.brk].incK;
           }
         } else {
-          seq.push(s);
-          before = after = nodes[s].lat;
+          for (u32 k = s; k < e; k++) {
+            seq.push(k);
+            before += nodes[k].lat;
+          }
+          after = before;
         }
         if (est) {
           est[0] += before;
@@ -577,10 +629,10 @@ struct Sched {
 
 }  // namespace
 
-// out-of-order models are not scheduled: on the out-of-order host it
-// gained nothing (README.md, CPU models)
+// out-of-order models are not scheduled (on the out-of-order host it
+// gained nothing, README.md, CPU models), but their in-order vector unit's regions
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
-  if (!C.cost || C.ooo)
+  if (!C.cost || (C.ooo && !C.vecInOrder))
     return false;
   Sched s(f, T, C);
   s.run(est);

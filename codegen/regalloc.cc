@@ -790,13 +790,13 @@ bool allocate(MFunc& f, Target& T, Split& sp) {
       if (!(x < f.vsub.n && f.vsub[x]))
         for (u32 k = 0; k < restricted.n && !avoid; k++)
           avoid = ix.intersect(live[restricted[k]]) != NONE;
-      // in-order models: the least recently used of those that need no save
-      // (no callee saved or scratch register not in use yet), so scheduling
-      // meets fewer anti dependences (GCC's regrename.cc round-robin); copy
+      // classes of Target::spreadRegs: the least recently used of those that
+      // need no save (no callee saved or scratch register not in use yet), so
+      // scheduling and in-order units meet fewer anti and output dependences; copy
       // related vregs keep the first fit, which their partners may share,
       // unless float or vector ones all in one block and x first (two-address
       // copies); not the x87 stack, whose stackifier reorders by fxch instead
-      bool spread = T.spreadRegs && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
+      bool spread = (T.spreadRegs >> c & 1) && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
       for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
         spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                  blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
