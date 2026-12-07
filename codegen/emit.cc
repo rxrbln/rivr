@@ -80,6 +80,248 @@ void Emitter::fallthrough() {
   }
 }
 
+// Block placement of the final code, after register allocation (whose
+// linear order, the IR layout, keeps a loop's header first). Costs as in
+// Calder and Grunwald (ASPLOS 1994), by the estimated edge frequencies
+// (MBlock::weight): a taken branch 1, a jump 2 (an instruction and a taken
+// branch), a fall-through 0. Chains by Pettis and Hansen's bottom-up
+// placement (PLDI 1990): the costliest forward edges first join the tail
+// of a chain to the head of another. Then a loop's run in a chain, from its
+// header on, has the header's part moved behind a latch where that costs
+// less (rotation: the latch falls into the header, the loop is entered by a
+// jump), innermost loops first, and chains join again. From the entry's
+// chain on, the next is the one the placed blocks reach by the heaviest
+// edge; jump tables stay last.
+void placeBlocks(MFunc& f, Target& T) {
+  u32 nb = f.blocks.n;
+  bool known = false;
+  for (MBlock& b : f.blocks)
+    known |= b.weight.n > 0;
+  if (!known || nb < 3)
+    return;
+  Vec<i32> idom;
+  Vec<Vec<u32>> preds, loops;
+  blockDominators(f, idom);
+  blockPreds(f, preds);
+  naturalLoops(idom, preds, loops);
+  auto w = [&](u32 b, u32 k) {
+    const MBlock& B = f.blocks[b];
+    return B.weight.n == B.succs.n ? B.weight[k] : 0.0;
+  };
+  // jump tables; blocks of only a jump, which emission bypasses (to: the
+  // successors past them)
+  Vec<u8> table, skip;
+  table.resize(nb);
+  skip.resize(nb);
+  for (u32 b = 0; b < nb; b++) {
+    u32 n = 0;
+    const MInst* last = nullptr;
+    for (const MInst& m : f.blocks[b].insts)
+      if (!(m.flags & MF_DBG)) {
+        table[b] |= m.op == OP_TABLE;
+        last = &m;
+        n++;
+      }
+    skip[b] = b && n == 1 && f.blocks[b].succs.n == 1 && last->op != OP_TABLE && T.symKind(last->op) == SYM_BLOCK;
+  }
+  Vec<Vec<u32>> to;
+  to.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs) {
+      for (u32 k = 0; k < nb && skip[s]; k++)
+        s = f.blocks[s].succs[0];
+      to[b].push(s);
+    }
+  struct Edge {
+    double w;
+    u32 from, to, seq;
+  };
+  Vec<Edge> es;
+  for (u32 b = 0; b < nb; b++)
+    for (u32 k = 0; k < to[b].n && !skip[b]; k++) {
+      u32 s = to[b][k];
+      if (s != b && s && !table[s] && !skip[s] && !blockDominates(idom, s, b))
+        es.push(Edge{w(b, k) * (to[b].n == 1 ? 2 : 1), b, s, es.n});
+    }
+  msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
+  // chains as linked blocks: next, prev, the chain's head and tail
+  Vec<i32> next, prev, head, tail;
+  next.resize(nb);
+  next.fill(-1);
+  prev.resize(nb);
+  prev.fill(-1);
+  head.resize(nb);
+  tail.resize(nb);
+  for (u32 k = 0; k < nb; k++)
+    head[k] = tail[k] = (i32)k;
+  auto setHead = [&](u32 from, i32 c) {
+    for (i32 x = (i32)from; x >= 0; x = next[(u32)x])
+      head[(u32)x] = c;
+  };
+  auto join = [&]() {
+    for (const Edge& e : es) {
+      u32 hu = (u32)head[e.from], hv = (u32)head[e.to];
+      if (hu == hv || (u32)tail[hu] != e.from || hv != e.to)
+        continue;
+      next[e.from] = (i32)e.to;
+      prev[e.to] = (i32)e.from;
+      tail[hu] = tail[hv];
+      setHead(e.to, (i32)hu);
+    }
+  };
+  join();
+  // the cost of block b's branches followed by block nx (-1: none yet; the
+  // heaviest successor heading another chain may join it later)
+  auto cost = [&](i32 b, i32 nx) {
+    if (b < 0)
+      return 0.0;
+    const Vec<u32>& S = to[(u32)b];
+    u32 n = S.n;
+    if (nx < 0) {
+      double bw = -1;
+      for (u32 k = 0; k < n; k++) {
+        u32 s = S[k];
+        if (s && !table[s] && head[s] == (i32)s && head[s] != head[(u32)b] && w((u32)b, k) > bw) {
+          bw = w((u32)b, k);
+          nx = (i32)s;
+        }
+      }
+    }
+    if (n == 1)
+      return (i32)S[0] == nx ? 0.0 : 2 * w((u32)b, 0);
+    if (n != 2 || S[0] == S[1])
+      return 0.0;
+    double a = w((u32)b, 0), c = w((u32)b, 1);
+    if ((i32)S[0] == nx)
+      return c;
+    if ((i32)S[1] == nx)
+      return a;
+    // a conditional branch to the likelier, a jump to the other
+    return a + c + (a < c ? a : c);
+  };
+  Vec<u32> byLoopSize, run;
+  for (u32 l = 0; l < loops.n; l++)
+    byLoopSize.push(l);
+  msort(byLoopSize, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
+  Vec<u8> in;
+  in.resize(nb);
+  bool rotated = false;
+  for (u32 l : byLoopSize) {
+    const Vec<u32>& body = loops[l];
+    u32 h = body[0];
+    if (!h || skip[h])
+      continue;
+    in.fill(0);
+    for (u32 b : body)
+      in[b] = 1;
+    run.clear();
+    for (i32 x = (i32)h; x >= 0 && in[(u32)x]; x = next[(u32)x])
+      run.push((u32)x);
+    // run[0 .. j-1] moves behind latch run[m]: p, run[j .. m], run[0 .. j-1], nx
+    i32 p = prev[h];
+    u32 bj = 0, bm = 0;
+    double best = 0;
+    for (u32 m = 1; m < run.n; m++) {
+      bool latch = false;
+      for (u32 x : to[run[m]])
+        latch |= x == h;
+      if (!latch)
+        continue;
+      i32 nx = next[run[m]];
+      for (u32 j = 1; j <= m; j++) {
+        i32 a = (i32)run[j - 1], b = (i32)run[j], r = (i32)run[m];
+        double d = cost(p, b) + cost(a, nx) + cost(r, (i32)h) - cost(p, (i32)h) - cost(a, b) - cost(r, nx);
+        if (d < best) {
+          best = d;
+          bj = j;
+          bm = m;
+        }
+      }
+    }
+    if (!bj)
+      continue;
+    u32 first = run[bj], last = run[bj - 1], r = run[bm];
+    i32 nx = next[r];
+    if (p >= 0)
+      next[(u32)p] = (i32)first;
+    prev[first] = p;
+    next[r] = (i32)h;
+    prev[h] = (i32)r;
+    next[last] = nx;
+    if (nx >= 0)
+      prev[(u32)nx] = (i32)last;
+    u32 c = (u32)head[h];
+    if (c == h) {
+      c = first;
+      setHead(first, (i32)c);
+    }
+    if (nx < 0)
+      tail[c] = (i32)last;
+    rotated = true;
+  }
+  if (rotated)
+    join();
+  // chains placed from the entry's, jump tables last
+  Vec<u8> placed;
+  placed.resize(nb);
+  Vec<u32> order;
+  for (u32 c = 0;;) {
+    for (i32 x = (i32)c; x >= 0; x = next[(u32)x]) {
+      placed[(u32)x] = 1;
+      order.push((u32)x);
+    }
+    i32 pick = -1;
+    double best = -1;
+    for (const Edge& e : es)
+      if (placed[e.from] && !placed[e.to] && head[e.to] == (i32)e.to && e.w > best) {
+        best = e.w;
+        pick = (i32)e.to;
+      }
+    for (u32 k = 0; k < nb && pick < 0; k++)
+      if (!placed[k] && !table[k] && !skip[k] && head[k] == (i32)k)
+        pick = (i32)k;
+    if (pick < 0)
+      break;
+    c = (u32)pick;
+  }
+  for (u32 k = 0; k < nb; k++)
+    if (skip[k])
+      order.push(k);
+  for (u32 k = 0; k < nb; k++)
+    if (table[k])
+      order.push(k);
+  if (order.n != nb)
+    return;
+  bool same = true;
+  for (u32 k = 0; k < nb; k++)
+    same &= order[k] == k;
+  if (same)
+    return;
+  // the blocks in their new order, block references renamed
+  Vec<u32> pos;
+  pos.resize(nb);
+  for (u32 k = 0; k < nb; k++)
+    pos[order[k]] = k;
+  Vec<MBlock> blocks;
+  blocks.resize(nb);
+  for (u32 k = 0; k < nb; k++)
+    blocks[k] = std::move(f.blocks[order[k]]);
+  f.blocks = std::move(blocks);
+  for (MBlock& b : f.blocks) {
+    for (u32& x : b.succs)
+      x = pos[x];
+    for (MInst& m : b.insts)
+      if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || T.symKind(m.op) == SYM_BLOCK))
+        m.sym = pos[m.sym];
+  }
+  if (f.frameAt.n) {
+    Vec<u8> at;
+    for (u32 k = 0; k < nb; k++)
+      at.push(f.frameAt[order[k]]);
+    f.frameAt = std::move(at);
+  }
+}
+
 // fetch cycles of n bytes from address a, w bytes a cycle within aligned
 // blocks of b bytes
 static u32 fetchCycles(u32 a, u32 n, u32 w, u32 b) {

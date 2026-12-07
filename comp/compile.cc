@@ -484,6 +484,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
     if (opt.debug)
       debugLocations(mf, T);
+    if (opt.optLevel)
+      placeBlocks(mf, T);
     if (opt.dumpAsm)
       printMFunc(T, M, mf, stdout);
     mf.size = opt.optSize;

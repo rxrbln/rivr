@@ -1,0 +1,20 @@
+// A word updated by a mask of its low bytes stays one read-modify-write
+// instruction, its load not narrowed (Richards' state &= NOTHOLDBIT)
+// ir-target: i386
+// asm-count: 1 and.mi
+// asm-not: ld16u
+
+struct Tcb {
+    i32 state;
+    i32 pri;
+}
+
+pub fn release(*Tcb t) {
+    t.state &= 0xfffb;
+}
+
+fn main() {
+    Tcb t = { .state = 0x1234f, .pri = 3 };
+    release(&t);
+    printf("%x %d\n", t.state, t.pri);
+}

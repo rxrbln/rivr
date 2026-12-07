@@ -241,7 +241,8 @@ struct Block {
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
-  bool rem = false;  // a remainder loop's block (vector, unrolled loops): not unrolled
+  bool rem = false;    // a remainder loop's block (vector, unrolled loops): not unrolled
+  Vec<double> weight;  // -O1 layout: each successor edge's estimated frequency
   Vec<Inst*> defs;
   Vec<std::pair<u32, Inst*>> incomplete;
   Inst* term() {

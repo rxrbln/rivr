@@ -371,20 +371,30 @@ Working end to end on all targets:
   One save point for the whole frame; IA-64 places its parts separately.
 - Sibling calls (`-O1`, `codegen/isel.h`; GCC's sibcall, LLVM's tail
   calls): a direct call whose result the function returns right after it
-  becomes the epilogue and a jump to the callee (`insertFrame`'s tail
-  operation), where the callee takes its arguments in registers and a
+  (also through a block of only a phi and the return, the returns that
+  inlining merges) becomes the epilogue and a jump to the callee
+  (`insertFrame`'s tail operation), where the callee takes its arguments
+  in registers and a
   stack argument area no larger than the caller's own (o32's home of
   a0-a3), returns in the same registers, and no stack slot's address
-  escapes (only loads and stores at it). A call that never returns
+  escapes (only loads and stores at it). On x86 (`tailStack`) stack
+  arguments are stored over the function's own incoming ones, after all
+  argument values are in registers: i386 takes sibling calls too (not
+  with `--pic`, whose PLT calls want `ebx`, nor with x87 arguments or
+  results), `return qpkt(p)` in Richards' tasks a `jmp`. Richards i386
+  `--cpu i586` (qemu): 17.9 to 13.2 million calls and returns (g++ 16.1
+  `-O2 -march=i586` 13.2), 847.5 to 831.6 million instructions (g++
+  819.4); the other qemu-insns programs unchanged on i386 and x86-64.
+  Mutual recursion 100000 deep runs in a 64 KiB stack
+  (`tests/opt/sibcall_i386.rv`). A call that never returns
   (`throw`) stays a call, its caller in the backtrace; a sibling call
   leaves its caller out of backtraces, as in C. Backends describe the
   jump (`tailOk`, `tailCall`): x86-64 `jmp`, AArch64 `b`
   (`R_AARCH64_JUMP26`), RISC-V `auipc t1` and `jr t1`, PowerPC `b` (64-bit
   not to an exported function in objects and shared code, whose call
   stub saves r2), MIPS `j` (not with `--pic`, whose calls go through
-  t9); the other targets opt out for now (i386 passes its arguments on
-  the stack; IA-64's register stack and SPARC's windows need their own
-  forms). Richards' tasks run without a frame
+  t9), i386 `jmp`; the other targets opt out for now (IA-64's register
+  stack and SPARC's windows need their own forms). Richards' tasks run without a frame
   (`HandlerTask.run` set one up on the path that does not call, the save
   point raised above it). Richards' executed instructions (qemu): x86-64
   -2.6%, MIPS64 -3.1%, RISC-V and AArch64 -4.1%, PowerPC -4.3%, 64-bit
@@ -856,6 +866,26 @@ Working end to end on all targets:
   chains are placed from the entry, the next the one reached by the
   heaviest edge. Richards takes 24% fewer taken branches, CoreMark gains
   3%.
+- Final block placement (`-O1`, `placeBlocks` in `codegen/emit.cc`, all
+  targets): after register allocation, whose linear scan keeps the IR
+  order (a loop's header first), the machine blocks are placed again by
+  the IR's edge frequencies (`MBlock::weight`) in Calder and Grunwald's
+  cost model ("Reducing Branch Costs via Branch Alignment", ASPLOS 1994):
+  a taken branch costs 1, a jump 2 (an instruction and a taken branch).
+  Pettis and Hansen's chains are formed again over the forward edges
+  (blocks of only a jump, which emission bypasses, left out); then, the
+  innermost loops first, a loop's run in a chain from its header on has
+  the header's part moved behind a latch where that costs less (the latch
+  falls into the header, the loop is entered by a jump, also for headers
+  that do not test for the exit), and the chains join again. Richards'
+  scheduler loop (i386 `--cpu i586`, qemu, the benchmark's 1000000 idle
+  task runs) takes 18.9 instead of 40.4 million jumps, 847.5 instead of
+  869.0 million instructions (g++ 16.1 `-O2 -march=i586`: 11.4 million
+  jumps, 819.4 million). The qemu-insns programs at `-O2`: i386 Richards
+  -2.5%, vector -0.7%, mul32 -0.8%, linpack -0.2%, utf8 +0.4% (loop
+  alignment `lea` padding run where a loop is entered by falling in), the
+  others within 0.2%; x86-64 Richards -3.4%, sha256 -1.1%, mul32 -1.6%,
+  the others -0.3% to 0.
 - Emission bypasses blocks of only a jump (branches go to its target,
   blocks nobody reaches disappear) before it drops jumps to the following
   block and inverts conditional branches over it.

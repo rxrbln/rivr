@@ -5304,16 +5304,20 @@ struct Opt {
       double w;
       u32 from, to, seq;
     };
+    // each edge's frequency, also for the machine code's placement (Block::weight)
     Vec<Edge> es;
-    for (Block* b : rpo)
+    for (Block* b : rpo) {
+      b->weight.clear();
       for (u32 k = 0; k < b->succs.n; k++) {
         Block* s = b->succs[k];
+        b->weight.push(freq[b->id] * edgeProb(b, k));
         // a back edge stays a branch: as a fallthrough it would put the
         // latch above its loop's head, and the exit edge would need a jump
         if (s == b || !s->id || dominates(s, b))
           continue;
-        es.push(Edge{freq[b->id] * edgeProb(b, k), b->id, s->id, es.n});
+        es.push(Edge{b->weight[k], b->id, s->id, es.n});
       }
+    }
     msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
     // chains as linked blocks: next, the chain's head and tail
     Vec<i32> next, head, tail;

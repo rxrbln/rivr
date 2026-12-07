@@ -1176,8 +1176,11 @@ struct ISel {
   // function's own, returns in the same registers, and no address of the frame escapes
   // (nothing the callee may reach dies with it); not a call that never
   // returns (throw), whose caller stays in backtraces. Targets take one by
-  // tailOk and tailCall: the argument copies and the jump, which ends the block.
+  // tailOk and tailCall: the argument copies and the jump, which ends the block;
+  // with tailStack also stack arguments, stored into the function's own
+  // incoming ones (all argument values in registers first)
   virtual bool tailOk(Inst* call) { return false; }
+  virtual bool tailStack() { return false; }
   virtual void tailCall(Inst* call) {}
   bool frameEscapes = false;
   static bool sameLoc(const ArgLoc& a, const ArgLoc& b) {
@@ -1199,9 +1202,28 @@ struct ISel {
     return false;
   }
   // the call in tail position b ends with, if a sibling call
+  // (or one branching to a block that only returns, the call's result
+  // through a phi: the returns merged, as inlining leaves them)
   Inst* sibling(Block* b) {
     Inst* t = b->term();
-    if (!M.level || frameEscapes || !t || t->op != Op::Ret || t->imm == RET_NEVER)
+    if (!M.level || frameEscapes || !t)
+      return nullptr;
+    Inst *ret = t, *val = t->args.n ? t->args[0] : nullptr;
+    if (t->op == Op::Br) {
+      Block* r = t->tgt[0];
+      ret = r->term();
+      if (!ret || ret->op != Op::Ret)
+        return nullptr;
+      val = ret->args.n ? ret->args[0] : nullptr;
+      for (Inst* i : r->insts)
+        if (!i->dead && i != ret && i->op != Op::DbgValue && (i != val || i->op != Op::Phi))
+          return nullptr;
+      if (val && val->bb == r)
+        for (u32 k = 0; k < r->preds.n; k++)
+          if (r->preds[k] == b)
+            val = val->args[k];
+    }
+    if (ret->op != Op::Ret || ret->imm == RET_NEVER)
       return nullptr;
     Inst* c = nullptr;
     for (u32 k = b->insts.n - 1; k-- > 0 && !c;)
@@ -1210,10 +1232,10 @@ struct ISel {
     if (!c || c->op != Op::Call)
       return nullptr;
     const CallSig& g = callSig(c);
-    bool res = (!t->args.n && c->ty == IT_VOID) ||
-               (t->args.n == 1 && t->args[0] == c && g.rets.n == 1 && f.abi.rets.n == 1 && sameLoc(g.rets[0], f.abi.rets[0]));
+    bool res = (!val && c->ty == IT_VOID) ||
+               (val == c && ret->args.n == 1 && g.rets.n == 1 && f.abi.rets.n == 1 && sameLoc(g.rets[0], f.abi.rets[0]));
     for (const ArgLoc& l : g.locs)
-      res &= !l.stack;
+      res &= !l.stack || tailStack();
     return res && g.argStack <= f.abi.argStack && !g.pop && !f.abi.pop && tailOk(c) ? c : nullptr;
   }
 
@@ -1393,9 +1415,14 @@ struct ISel {
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
         frameEscapes |= !i->dead && i->op == Op::Slot && escapes(i);
+    Vec<u8> tailEnd;
+    tailEnd.resize(f.blocks.n);
+    tailEnd.fill(0);
     for (Block* b : f.blocks) {
       cb = &mf.blocks[b->id];
       Inst* tail = sibling(b);
+      if (tail)
+        tailEnd[b->id] = 1;
       if (b->id == 0) {
         line = mf.line;
         file = mf.file;
@@ -1476,8 +1503,24 @@ struct ISel {
           for (u32 k = from; k < cb->insts.n; k++)
             cb->insts[k].flags |= MF_VOL;
       }
+      // a sibling call ends the function
       for (Block* s : b->succs)
-        cb->succs.push(s->id);
+        if (!tail)
+          cb->succs.push(s->id);
+      if (b->weight.n == b->succs.n && !tail)
+        for (double w : b->weight)
+          cb->weight.push(w);
+    }
+    // a return block that only sibling calls reached is left empty
+    for (Block* r : f.blocks) {
+      bool gone = r->preds.n > 0;
+      for (Block* p : r->preds)
+        gone &= tailEnd[p->id] != 0;
+      if (gone) {
+        mf.blocks[r->id].insts.clear();
+        mf.blocks[r->id].succs.clear();
+        mf.blocks[r->id].weight.clear();
+      }
     }
     // a value that never got a vreg is unavailable
     for (MBlock& mb : mf.blocks)

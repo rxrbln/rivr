@@ -1,0 +1,83 @@
+// ir-target: i386
+// i386 sibling calls take their stack arguments over the function's own
+// incoming ones: ping and pong recurse through each other 100000 deep with
+// three arguments, rot passes its arguments rotated (all read before the
+// first is written), half one word fewer; not few's call (more argument
+// words than its own), nor frame's (the address of its frame escapes),
+// mean's (an x87 result) or wide's (a result of two words); the tables
+// keep the functions main inlines
+// asm-count: 4 tail
+fn i32 ping(i32 n, i32 acc, i32 k) {
+    if (n == 0)
+        return acc;
+    pong(n - 1, acc + k, k ^ 3)
+}
+
+fn i32 pong(i32 n, i32 acc, i32 k) {
+    if (n == 0)
+        return -acc;
+    ping(n - 1, (acc * 7 + n) % 1000003, k)
+}
+
+fn i32 rot(i32 a, i32 b, i32 c, i32 n) {
+    if (n <= 0)
+        return a * 10000 + b * 100 + c;
+    rot(b, c, a, n - 1)
+}
+
+fn i32 half(i32 a, i32 b, i32 c, i32 d, i32 e) {
+    if (a < 2)
+        return b - c;
+    rot(d, e, b + c, a / 2)
+}
+
+fn i64 wide(i32 a, i64 b, i32 c) {
+    if (a <= 0)
+        return b + c as i64;
+    wide(a - 1, b * 3, c + 1)
+}
+
+fn i32 few(i32 a) {
+    if (a <= 0)
+        return 0;
+    ping(a, a, 2)
+}
+
+fn i32 sum(*i32 p, i32 n) {
+    if (n == 0)
+        return 0;
+    p[0] + sum(&p[1], n - 1)
+}
+
+fn i32 frame(i32 a) {
+    [3]i32 t;
+    t[0] = a;
+    t[1] = a * 2;
+    t[2] = a * 3;
+    sum(&t[0], countof(t))
+}
+
+fn f64 avg(f64 a, f64 b, i32 n) {
+    if (n <= 0)
+        return (a + b) / 2.0;
+    avg(a + 1.0, b, n - 1)
+}
+
+fn f64 mean(f64 a) {
+    if (a < 0.0)
+        return 0.0;
+    avg(a, a * 3.0, 2)
+}
+
+[2]fn i32(i32) ones = [few, frame];
+[1]fn i32(i32, i32, i32, i32, i32) fives = [half];
+[1]fn f64(f64) floats = [mean];
+
+fn main() {
+    printf("%d %d\n", ping(100000, 0, 1), pong(99999, 5, 2));
+    printf("%d %d %d\n", rot(1, 2, 3, 0), rot(1, 2, 3, 1), rot(1, 2, 3, 100001));
+    printf("%d %d\n", half(40, 3, 4, 5, 6), half(1, 3, 4, 5, 6));
+    printf("%d %d %d %d\n", wide(0, 5, 1), wide(5, 2, 3), few(0), few(9));
+    printf("%d %d %d\n", ones[0](3), ones[1](7), fives[0](41, 3, 4, 5, 6));
+    printf("%f %f\n", mean(2.5), floats[0](-1.0));
+}

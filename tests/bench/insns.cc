@@ -1,7 +1,7 @@
 // rivr - qemu TCG plugin: executed guest instructions, in total and per
-// function (profile=FILE: the address and count of each executed
-// translation block, which tests/bench/qemu-insns.sh maps to symbols). For
-// comparing builds of one target under qemu, not a clock.
+// function (profile=FILE: the address, executed instructions and length of
+// each executed translation block, which tests/bench/qemu-insns.sh maps to
+// symbols). For comparing builds of one target under qemu, not a clock.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <cstdint>
@@ -65,7 +65,7 @@ void atExit(qemu_plugin_id_t, void*) {
     return;
   for (Block* b : blocks)
     if (b->execs)
-      fprintf(f, "%016" PRIx64 " %" PRIu64 "\n", b->vaddr, b->n * b->execs);
+      fprintf(f, "%016" PRIx64 " %" PRIu64 " %" PRIu64 "\n", b->vaddr, b->n * b->execs, b->n);
   fclose(f);
 }
 
