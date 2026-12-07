@@ -273,6 +273,9 @@ PPC::PPC(bool be, bool word32) : w32(word32) {
   prefetchAhead = 256;
   cc = w32 ? CC_PPC32 : CC_ELFV2;
   baseAddr = 0x10000000;
+  // the 64-bit baseline (POWER4 level) scheduled for the 970 (README.md, CPU models)
+  if (!w32)
+    schedModel = "970";
   for (u32 r = 10; r >= 3; r--) {
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);

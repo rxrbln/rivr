@@ -105,6 +105,9 @@ settled: follow them, do not re-ask. README.md describes the current state.
   (`Target::schedModel`; `--cpu generic` schedules nothing).
 - Without `--cpu`, `alpha` is scheduled for the `ev5` model (its baseline,
   EV56, is a 21164A).
+- Without `--cpu`, `ppc64` and `ppc64be` are scheduled for the `970`
+  model's costs (not its extensions: the baseline stays the POWER4 level
+  without AltiVec).
 - MIPS keeps no default model: the speculative out-of-order `r10000` (its
   scheduling and loop placement) applies only with `--cpu r10000`; the first
   MIPS IV CPUs were in-order.

@@ -4760,7 +4760,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   of all targets byte-identical at `-O2`), except where a target names a
   model for its default schedule (`Target::schedModel`): `sparc` and
   `sparc64` are scheduled for `ultrasparc3`, `alpha` for `ev5`, `rv64` for
-  `generic` (below).
+  `generic`, `ppc64` and `ppc64be` for `970` (below).
 
   | model | targets | implies | issue | source |
   |-------|---------|---------|-------|--------|
@@ -5468,6 +5468,24 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   1378, thresh 6697 to 10040, blur 387 to 690, Sobel 301 to 492; UTF-8
   count 3668 to 5331, Adler-32 sums 1036 to 1446), Dhrystone 7%,
   Adler-32 bytes 11%, UTF-8 ascii and valid-a 7% slower.
+- The default schedule of `ppc64` and `ppc64be` (the owner's decision):
+  without `--cpu` they take the `970` model's costs, its scheduling,
+  register choice and fetch placement, but not its extensions (the
+  baseline stays the POWER4 level without AltiVec); `--cpu generic` gives
+  the unscheduled code. Only these two targets' code changes (listings of
+  all test programs of all targets at `-O2`). On the G5 (`make bench`
+  remote, `PIN=1`, one run; gcc 16.1 `-O2`, whose default is
+  `-mcpu=power4 -mtune=cell` without AltiVec, rivr's baseline), rivr `-O2`
+  from the unscheduled code at the start of this work (which also lacks
+  the `mfocrf`, phi numbering and update form steps of the commits before)
+  to the default schedule, gcc in parentheses: SHA-256 83.7 to 87.8 MB/s
+  (81.9), Dhrystone 28.5 to 27.0 M/s (20.0), UTF-8 count 596 to 632 and
+  valid-a 611 to 772 MB/s (481, 937), Adler-32 bytes 1057 to 1165, sums
+  537 to 488 (935, 334), image planar-y 168 to 239, blend 179 to 207,
+  rgba-y 233 to 220 Mpixel/s (215, 227, 208), LINPACK 100-u 1157 to 1482
+  and 500-u 621 to 635 MFLOPS (1553, 651), SciMark FFT 593 to 577, MC 61
+  to 76, sparse 527 to 621, composite 638 to 651 (623), CoreMark 7164 to
+  7326 (8088), Richards 204.4 to 173.4 ms (178.2).
 - An in-order vector unit beside an out-of-order core (`vecInOrder`, the
   X100's; the owner's request to make `--cpu rva23` fast on the K3):
   measured on the K3 (CPU 5, one run each, `perf stat` cycles), the
@@ -6169,7 +6187,30 @@ image scalar planar-y 167 to 238 and blend 178 to 206, AltiVec blur 616
 to 703, SciMark sparse 584 to 618, CoreMark 7187 to 7324; but SciMark FFT
 636 to 582 and MC 86 to 78, Adler-32 sums 534 to 486, image scalar
 rgba-y 234 to 220, Dhrystone -2.5% (three runs each, `setarch -R`).
-POWER4 shares the design and stays unscheduled until measured.
+`--cpu power4` shares the design and stays unscheduled until measured.
+
+A dispatch group model in the shared scheduler was measured and not kept;
+it is a follow-up (970FX User's Manual 6.1 and 6.2: in-order groups of
+five, load-hit-store flushes), so the 970 can be out of order again: the
+970 out of order, list scheduled with a dispatch group
+as the cycle (up to four operations and a branch; cracked update forms,
+`lwa`, X-form stores, `andi.`, divides and `addc`/`subfc` in two slots
+of one group, divides, `mtctr` and `cror` first in a group, `mfcr`
+alone; 970FX User's Manual 1.7, 2.2.7.3, 6.1), a load that may read an
+older store's bytes out of its group and four instructions after it
+(6.2). One run each at `-O2 --cpu 970` against the unscheduled code: as in
+order +2.6%, the group model +2.5% (geometric mean over all rows; -0.1%
+against in order), +1.6% without spread registers, binding slots 0 and 3
+to the first and 1 and 2 to the second FX, LS and FP queues (6.1) -0.2%.
+Measured on the G5 with small loops: `std` then `lfd` of its bytes 19.5
+cycles per iteration, with six instructions between 9.6, another
+doubleword 2.0; `mfcr` 5.75 against `mfocrf` 2.25; a load of a
+non-overlapping neighbour costs nothing before or after a store, also
+when the store's data comes late, but one 4096 or 8192 bytes away costs
+12 to 17 cycles (partially overlapping modulo 4096: 40): the store queue
+compares page offsets only. SciMark's FFT, whose `data[i]` and `data[j]`
+lie 4096 and 8192 bytes apart in its last stages, runs 11% slower per
+butterfly at 1024 points with spread registers (2% at 64).
 
 ### IA-64
 
