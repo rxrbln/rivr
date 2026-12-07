@@ -2018,7 +2018,12 @@ Working end to end on all targets:
     `vsel`; a 16-bit product feeding an add `vmladduhm` with that addend;
     AltiVec's 32-bit products `vmulouh` plus the cross products of
     `vmsumuhm` (the halves of b rotated) shifted up by 16 (POWER8:
-    `vmuluwm`). Loads of narrower integers (VC_WIDEN) take their n bytes
+    `vmuluwm`), only `vmulouh` where both operands' lanes stay below 2^16
+    (`ISel::laneMax`: narrower elements zero-extended, constants, and
+    sums, differences from a constant, products, masks and right shifts of
+    them): `blend` and `rgba_gray` 486 to 402 and 265 to 203 instructions
+    on `--cpu 970` (G5, AltiVec rows: blend 384 to 530, rgba-y 303 to 488
+    Mpixel/s, one run). Loads of narrower integers (VC_WIDEN) take their n bytes
     into the vector, POWER8 by a general register load and `mtvsrd`
     (shifted to the top on big endian), AltiVec by `vperm` of the aligned
     vectors of the first and the last byte with the control of `lvsl`

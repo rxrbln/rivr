@@ -1448,8 +1448,13 @@ struct Sel : ISel {
       break;
     }
     // 16-bit products a * b + 0; AltiVec 32-bit ones lo a * lo b (vmulouh)
-    // plus the cross products (vmsumuhm, b's halves rotated) shifted up by 16
+    // plus the cross products (vmsumuhm, b's halves rotated) shifted up by 16,
+    // none where both high halves are zero
     case ::Op::Mul: {
+      if (k == 2 && laneMax(a) <= 0xffff && laneMax(b) <= 0xffff) {
+        put(mR(VMULOUH, v(i), reg(a), reg(b)));
+        break;
+      }
       u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0), x = v(i), lo = 0, s = 0;
       if (k == 2) {
         u32 r = newV(RC_VEC);

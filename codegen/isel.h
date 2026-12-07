@@ -585,6 +585,38 @@ struct ISel {
   }
   const Bit* bitAt(Inst* i) { return bitIdx[i->id] ? &bits[bitIdx[i->id] - 1] : nullptr; }
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
+  // an upper bound of the unsigned lanes of integer vector x: narrower
+  // elements zero-extended, constants, and sums, differences and products of them
+  static u64 laneMax(Inst* x, u32 depth = 6) {
+    u32 bits = 8 * laneBytes(x->ty);
+    u64 all = bits >= 64 ? ~0ull : (1ull << bits) - 1, a, b;
+    if (!depth)
+      return all;
+    auto arg = [&](u32 k) { return laneMax(x->args[k], depth - 1); };
+    // a constant lane (~0: none)
+    auto con = [&](Inst* s) {
+      Inst* c = s->op == Op::VSplat ? s->args[0] : s;
+      return isC(c) ? (u64)c->imm & all : ~0ull;
+    };
+    switch (x->op) {
+    case Op::VLoad:
+    case Op::VUnpack:
+      return !x->sign && (x->op == Op::VUnpack || !x->imm) && x->size && x->size < laneBytes(x->ty) ? (1ull << 8 * x->size) - 1 : all;
+    case Op::VSplat: return con(x) <= all ? con(x) : all;
+    case Op::Add:
+      a = arg(0), b = arg(1);
+      return a <= all - b ? a + b : all;
+    case Op::Sub: return con(x->args[0]) <= all && arg(1) <= con(x->args[0]) ? con(x->args[0]) : all;
+    case Op::Mul:
+      a = arg(0), b = arg(1);
+      return a && b > all / a ? all : a * b;
+    case Op::And:
+      a = arg(0), b = arg(1);
+      return a < b ? a : b;
+    case Op::ShrL: return con(x->args[1]) < bits ? arg(0) >> con(x->args[1]) : all;
+    default: return all;
+    }
+  }
   static bool uses(Inst* x, Inst* v) {
     for (Inst* a : x->args)
       if (a == v)
