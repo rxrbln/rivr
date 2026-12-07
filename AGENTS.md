@@ -244,6 +244,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   them) before releases.
   Implement a feature completely before asking for real hardware tests;
   small steps need no hardware validation.
+- Hardware benchmarks: one run of the final state, compared with the
+  previous recorded numbers; no A/B pairs, repeats or variant sweeps.
 - Remote machines with several cores run work in parallel: a benchmark
   pinned to one core (`PIN=n`), test runs and profiling on the others
   (the rx2660: 2 sockets x 2 cores x 2 threads; pin a benchmark to a core
