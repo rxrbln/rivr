@@ -242,7 +242,8 @@ settled: follow them, do not re-ask. README.md describes the current state.
   and `ppc`, 32-bit big endian; for a 32-bit or big-endian target, x86-64;
   target-independent work: x86-64 and `ppc`), e.g. `TARGETS="x86-64 ppc"
   make test`; no byte-identity or compile-only sweeps over the other targets:
-  their regressions are found when they are used. The wider set (x86-64, AArch64, RISC-V 64, `ppc`)
+  their regressions are found when they are used. The wider set (x86-64,
+  AArch64, RISC-V 64, `ppc`)
   runs after major changes, the other targets (IA-64 under qemu among
   them) before releases.
   Implement a feature completely before asking for real hardware tests;
