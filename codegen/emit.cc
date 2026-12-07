@@ -154,9 +154,42 @@ void Emitter::run() {
         if (head[b])
           inner[h] = 0;
     }
+  // the fetch placement pads where no instruction runs the nops: before a
+  // block the code before does not fall into (a jump, no successors), for
+  // an innermost loop entered by falling through at the nearest such block
+  // before it (the code between moves along) or before the function (nb),
+  // one loop per place
+  Vec<u32> host, carry;
+  host.resize(nb);
+  host.fill(~0u);
+  carry.resize(nb + 1);
+  carry.fill(0);
+  if (fw) {
+    u32 gap = nb;
+    bool falls = false, seen = false;
+    Vec<u8> used;
+    used.resize(nb + 1);
+    used.fill(0);
+    for (u32 b = 0; b < nb; b++) {
+      const MInst* lastM = nullptr;
+      for (const MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG))
+          lastM = &m;
+      if (!lastM)
+        continue;
+      if (seen && !falls)
+        gap = b;
+      if (inner[b] && !used[gap]) {
+        used[gap] = 1;
+        host[b] = gap;
+      }
+      falls = lastM->op != OP_TABLE && !isJump(*lastM) && f.blocks[b].succs.n;
+      seen = true;
+    }
+  }
   u32 fa = f.size ? codeAlign() : funcAlign() > la ? funcAlign()
                                                    : la;
-  u32 base = (o.text.n + fa - 1) / fa * fa;
+  u32 base0 = (o.text.n + fa - 1) / fa * fa, base = base0;
   // span: an innermost loop's bytes; with a fetch model those fetched per
   // iteration, from the back edge's destination (from bytes past the head)
   // through its delay slot
@@ -183,6 +216,7 @@ void Emitter::run() {
   rel = &dummy;
   for (u32 round = 0, changed = 1; changed; round++) {
     u32 pos = 0, k = 0;
+    base = base0 + carry[nb];
     changed = 0;
     for (u32 b = 0; b < nb; b++) {
       u32 old = pad[b];
@@ -192,17 +226,24 @@ void Emitter::run() {
         if (p <= lp)
           pad[b] = p;
       }
+      pad[b] += carry[b];
       // the line placement settles in a few rounds, then stays
       if (inner[b] && round >= 8)
         pad[b] = old;
       else if (inner[b] && span[b] && fw) {
-        // the least padding to the fewest fetch cycles per iteration
-        u32 best = ~0u;
+        // the least padding to the fewest fetch cycles per iteration, at its host
+        u32 best = ~0u, q = 0;
         for (u32 p = 0; p < fb; p += codeAlign())
           if (u32 c = fetchCycles(base + pos + p + from[b], span[b], fw, fb); c < best) {
             best = c;
-            pad[b] = p;
+            q = p;
           }
+        if (host[b] == b)
+          pad[b] = q;
+        else if (host[b] != ~0u && q) {
+          carry[host[b]] = (carry[host[b]] + q) % fb;
+          changed = 1;
+        }
       } else if (inner[b] && span[b] && span[b] <= ll && (base + pos) % ll + span[b] > ll)
         pad[b] = ll - (base + pos) % ll;
       if (inner[b] && pad[b] != old)
@@ -251,8 +292,9 @@ void Emitter::run() {
   }
   while (o.text.n % fa)
     o.text.push(padByte());
-  u32 start = o.text.n;
   buf = &o.text;
+  nops(carry[nb]);
+  u32 start = o.text.n;
   rel = &o.relocs;
   ObjFunc& of = o.funcs[f.index];
   u32 lastLine = 0, lastFile = 0;

@@ -5106,6 +5106,16 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (the same code 16 bytes further on, its time moved into the short
   bit-reversal loop the model places in one block either way;
   unexplained), others within the noise; kernel text +1.3%.
+  The nops were run where code fell into a loop: Dhrystone on `ppc64be`
+  had 46, mostly on paths into loops of a few iterations and one in its
+  main loop. Fetch placement pads only where no instruction runs them
+  (`Emitter::run`): before a block the code before does not fall into
+  (it ends in a jump or has no successors); a loop entered by falling
+  through takes its padding at the nearest such block before it, or
+  before the function (the function's start moves), the code between
+  moving along; one loop per place, a loop without one stays where it is.
+  Dhrystone 46 to 13 nops, none run. Only `r10000`, `power4` and `970`
+  code changes (with `ppc64` and `ppc64be`'s default schedule).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit
