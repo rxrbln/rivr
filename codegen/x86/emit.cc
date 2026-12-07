@@ -170,6 +170,10 @@ static const char* names[] = {
     "pcmpgtd",
     "shufps",
     "vextracti128",
+    "vbroadcasti128",
+    "vinserti128",
+    "vextracti128.m",
+    "pshufb.m",
     "vcvtph2ps",
     "vcvtps2ph",
     "pcmpgtb",
@@ -714,6 +718,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     if (!(m.aux & X_MASK))
       mem(OC_FLOAD, true, false, 1, 0);
     break;
+  case VBCASTI128: mem(OC_FLOAD, true, false, 1, 16); break;
+  case VINSERTI128: mem(OC_FLOAD, true, false, 2, 16); break;
+  case VEXTRACTM: mem(OC_STORE, false, true, 0, 16); break;
+  case PSHUFBM: mem(OC_FLOAD, true, false, 2, 0); break;
   case MOVDQU_ST:
   case VPMOVT:
     if (!(m.aux & X_MASK))
@@ -971,6 +979,13 @@ bool X86::enableExt64(std::string_view name) {
     if (name == "f16c")
       return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
   }
+  // SSSE3's pshufb permutes the bytes of each 128-bit block (AVX-512:
+  // no stores of partial blocks)
+  if (name == "all" || name == "avx512" || name == "avx2" || name == "ssse3" || name == "sse4.1" || name == "avx") {
+    vec.perm = 16;
+    vec.permPart = name != "all" && name != "avx512";
+    vec.permMem = true;
+  }
   if (name == "ssse3" || name == "sse4.1" || name == "avx") {
     // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
     ext = (ext & (EXT_SCALAR | EXT_SSSE3 | EXT_SSE41 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "avx" ? (u32)EXT_AVX : 0u);
@@ -1017,6 +1032,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[4] = name == "mmx" ? 0 : (u32)VC_3DNOW;
     vec.caps[5] = 0;
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
+    vec.perm = 0;
     return true;
   }
   return false;
@@ -2075,6 +2091,28 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x39, r1, 0, r0, false);
       b8(1);
       break;
+    // SDM vol. 2: VEX.256.66.0F38.W0 5A, VEX.256.66.0F3A.W0 38 and 39 /r ib;
+    // EVEX.512 the same opcodes (Tuple4: disp8 by 16)
+    case VBCASTI128:
+    case VINSERTI128:
+    case VEXTRACTM: {
+      u32 blk = m.aux >> X_BLK & 3;
+      evexN = 16;
+      if (m.op == VBCASTI128)
+        vx(m, 0x66, 2, 0x5A, r0, 0, r1, true, m.imm);
+      else {
+        tail = 1;
+        if (m.op == VINSERTI128)
+          vx(m, 0x66, 3, 0x38, r0, r1, r2, true, m.imm);
+        else
+          vx(m, 0x66, 3, 0x39, r1, 0, r0, true, m.imm);
+      }
+      evexN = 64;
+      if (m.op != VBCASTI128)
+        b8(blk);
+      break;
+    }
+    case PSHUFBM: vx(m, 0x66, 2, 0x00, r0, r1, r2, true, m.imm); break;
     // F16C (SDM vol. 2: VEX.66.0F38.W0 13 /r, VEX.66.0F3A.W0 1D /r ib), the
     // halves in a memory operand of half the vector; imm8 4: MXCSR.RC
     case VCVTPH2PS:

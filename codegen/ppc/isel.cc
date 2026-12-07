@@ -90,10 +90,11 @@ struct Sel : ISel {
     nvec = vsx() ? NVEC - NVMXF : NVEC - NVSXF;
     foldsData = !w32;
     // POWER8 little endian: lane order matters to extending loads, truncating
-    // stores and VFirst, lanes in memory order then (lxvd2x and xxswapd, as GCC)
+    // stores, VFirst and byte permutes, lanes in memory order then (lxvd2x and
+    // xxswapd, as GCC)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
-        swapLE |= vsx() && !be && (i->op == ::Op::VFirst || narrow(i));
+        swapLE |= vsx() && !be && (i->op == ::Op::VFirst || i->op == ::Op::VPerm || narrow(i));
   }
   bool swapLE = false;
   static bool narrow(Inst* i) {
@@ -1283,6 +1284,57 @@ struct Sel : ISel {
     }
   }
 
+  // a load of a permute control, which only VPerm takes as such
+  static bool permCtl(Inst* c) {
+    bool any = false;
+    for (Inst* u : c->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      if (u->op != ::Op::VPerm || u->args[1] != c || u->args[0] == c || (u->args.n > 2 && u->args[2] == c))
+        return false;
+      any = true;
+    }
+    return any;
+  }
+  // VStore aux 4 of size bytes (POWER8): pieces of 8, 4, 2 and 1 bytes from
+  // the doubleword holding each (mfvsrd reads the first in big-endian
+  // numbering, which holds the bytes 0 to 7 on big endian, 8 to 15 reversed
+  // on little endian), shifted down
+  void partStore(Inst* i, Inst* a, u32 x) {
+    u32 ra = reg(a), sw = 0;
+    u32 g[2] = {};
+    for (u32 o = 0; o < i->size;) {
+      u32 n = i->size - o >= 8 ? 8 : i->size - o >= 4 ? 4
+                                 : i->size - o >= 2   ? 2
+                                                      : 1,
+          dw = o / 8, b = o % 8;
+      if (!g[dw]) {
+        u32 r = x;
+        if ((dw == 1) == be) {
+          if (!sw) {
+            sw = newV(RC_VEC);
+            MInst p = mR(XXPERMDI, sw, x, x);
+            p.imm = 2;
+            put(p);
+          }
+          r = sw;
+        }
+        g[dw] = newV();
+        put(mI(MFVSRD, g[dw], r, 0));
+      }
+      u32 v = g[dw], sh = 8 * (be ? 8 - b - n : b);
+      if (sh) {
+        v = newV();
+        put(mI(SRDI, v, g[dw], sh));
+      }
+      put(mS(n == 8 ? STD : n == 4 ? STW
+                        : n == 2   ? STH
+                                   : STB,
+             ra, v, o));
+      o += n;
+    }
+  }
+
   void vinst(Inst* i) {
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
@@ -1318,6 +1370,18 @@ struct Sel : ISel {
         extLoad(i, a);
         break;
       }
+      // little endian: a permute control complemented (vperm of swapped operands)
+      if (!be && permCtl(i)) {
+        u32 c = newV(RC_VEC);
+        MInst m = mI(LXVD2X, newV(RC_VEC), 0, 0);
+        vmem(m, a, 1);
+        put(m);
+        MInst s = mR(XXPERMDI, c, m.r[0], m.r[0]);
+        s.imm = 2;
+        put(s);
+        put(mR(VNOR, v(i), c, c));
+        break;
+      }
       MInst m = mI(!vsx() ? LVX : swapLE || d64 ? LXVD2X
                                                 : LXVW4X,
                    swapLE ? newV(RC_VEC) : v(i), 0, 0);
@@ -1333,6 +1397,10 @@ struct Sel : ISel {
     case ::Op::VStore: {
       if (narrow(i)) {
         truncStore(i, a, b);
+        break;
+      }
+      if (i->aux == 4 && i->size < 16) {
+        partStore(i, a, reg(b));
         break;
       }
       u32 x = reg(b);
@@ -1434,6 +1502,18 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VUnpack: unpack(i, reg(a)); break;
+    // vperm of a and zero by indexes into memory order; little endian (bytes
+    // reversed) of zero and a by the complemented control; or'ed with the third
+    case ::Op::VPerm: {
+      u32 z = vsplti(2, 0), d = i->args.n > 2 ? newV(RC_VEC) : v(i), ra = reg(a);
+      MInst m = mR(VPERM, d, be ? ra : z, be ? z : ra);
+      m.nu = 3;
+      m.r[3] = reg(b);
+      put(m);
+      if (i->args.n > 2)
+        put(mR(VOR, v(i), d, reg(i->args[2])));
+      break;
+    }
     case ::Op::VRealign: {
       MInst m = mR(VPERM, v(i), reg(be ? a : b), reg(be ? b : a));
       m.nu = 3;
