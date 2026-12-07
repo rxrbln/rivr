@@ -7172,6 +7172,36 @@ whole live range, which spills others in register-bound functions
 (SciMark's `random_next`, its Monte Carlo score 57 against 71 old on
 Bulldozer, 214 against 219 on Zen 5).
 
+### Intel Core Ultra 5 125U
+
+`make bench` (`tests/bench/remote.sh`, `EXTS=avx2`) on a ThinkPad with an
+Intel Core Ultra 5 125U (Meteor Lake; pinned to P-core 2, its sibling
+thread idle; on battery, governor `powersave`, a browser open), master
+2f8fecb, gcc 16.1 (T2), best of 2. Levels: gcc's default is
+`-march=nocona` (x86-64 with SSE3; rivr has no SSE3 level), rivr's the
+x86-64 baseline (SSE2); the vector rows rivr `+avx2` against gcc `-O3
+-march=native` (AVX2, FMA, AVX-VNNI; no AVX-512 on this CPU):
+
+| benchmark | rivr `-O2` | gcc `-O2` | vs gcc | rivr `+avx2` | gcc `-O3` native | vs gcc |
+|-----------|-----------:|----------:|-------:|-------------:|-----------------:|-------:|
+| SHA-256 (MB/s) | 350.1 | 329.1 | 1.06x | | | |
+| Dhrystone (DMIPS) | 110571 | 44061 | 2.51x | | | |
+| CoreMark workloads (iter/s) | 36147 | 37137 | 0.97x | 37293 | 38316 | 0.97x |
+| Richards (ms, lower is better) | 28.3 | 30.5 | 1.08x | 28.5 | 30.3 | 1.06x |
+| SciMark composite (MFLOPS) | 3686 | 3569 | 1.03x | 5271 | 5033 | 1.05x |
+| LINPACK 500-u (MFLOPS) | 6235 | 5940 | 1.05x | 15507 | 11917 | 1.30x |
+| UTF-8 valid ASCII (MB/s) | 4190 | 4187 | 1.00x | 79903 | 70180 | 1.14x |
+| Adler-32 sums (MB/s) | 3282 | 3430 | 0.96x | 13108 | 6342 | 2.07x |
+| image sobel (Mpixel/s) | 715 | 767 | 0.93x | 702 | 5054 | 0.14x |
+| image ycbcr (Mpixel/s) | 609 | 609 | 1.00x | 609 | 1324 | 0.46x |
+| image rgba-y (Mpixel/s) | 1342 | 1272 | 1.06x | 2928 | 4892 | 0.60x |
+| nn16 matmul (MFLOPS) | 471 | 265 | 1.78x | 2122 | 2848 | 0.75x |
+
+The scalar code is even with gcc or ahead except the image sobel kernel
+(0.93x); with AVX2 the image kernels sobel, ycbcr and rgba-y stay scalar
+or narrow in rivr (sobel 702 against gcc's 5054 Mpixel/s), and nn16's
+matrix kernels reach 0.68-0.75x of gcc's.
+
 ### UTF-8 kernels
 
 `lib/utf8.rv` holds UTF-8 kernels as plain loops: the ASCII prefix
