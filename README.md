@@ -5116,6 +5116,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   moving along; one loop per place, a loop without one stays where it is.
   Dhrystone 46 to 13 nops, none run. Only `r10000`, `power4` and `970`
   code changes (with `ppc64` and `ppc64be`'s default schedule).
+  A loop left without such a place lost its placement: SciMark's Monte
+  Carlo loop (4 million iterations a call) shares its place with the
+  zeroing loop of `Random R` before it (a remainder loop of at most three
+  iterations), which takes it first; the loop head moved to the last word
+  of a fetch block and MC fell from 76 to 63 MFLOPS on the G5 with the
+  loop's code otherwise the same (the fetch placement had raised it from
+  68 to 87 before). The manual asks for branch targets at 8-word
+  boundaries where feasible, at least at 4-word ones (970FX User's Manual
+  6.2): a loop without a free place pads before its head again, the nops
+  run once per entry into the loop. Dhrystone's timed code runs none (19
+  in its output code), the kernels 21 (CoreMark 12, 11 of them on the
+  paths into `calc_func`'s loops, SciMark 7, LINPACK 2).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit
@@ -5560,6 +5572,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   needs the loaded bytes in three registers). Other models and targets
   are byte-identical (all test programs and kernels at `-O2`, every
   target and model).
+  A result has its own latency (`SchedInfo::defCls`: by def of
+  `operands()`, the class whose latency it has): an update form's new
+  base is its add's (the 970 cracks it into the access and an add, 970FX
+  User's Manual 6.1), PowerPC's update forms and 32-bit ARM's written back
+  bases; before, the base had the load's latency (4 instead of 2 on the
+  970). Code changes for `ppc64`/`ppc64be` (default, `power4`, `970`,
+  `power6`, `cell`), `ppc` (`603`, `7400`) and `arm` (`armv7`), the other
+  targets and models are byte-identical. Adler-32's byte loop stays as it
+  was: the order the in-order schedule had (the third `lbz` in slot 0 of
+  the second group instead of slot 2) gains nothing in the model (23
+  cycles either way), so the loss to 1050 MB/s is not explained by the
+  base's latency.
 - RISC-V costs from primary sources instead of GCC's machine
   descriptions: `generic` from the U74 Core Complex Manual, `rva23` from
   the X100 measured by `tests/bench/rvlat.cc` (K3, CPU 5; above). With
@@ -6270,11 +6294,26 @@ to 86.2 MB/s (83.7; 81.6), UTF-8 count 637 to 623 and valid-a 771 to 770
 1155), composite 651 to
 731 (638; 641), CoreMark 7326 to 7347 (7164; 8099), Richards 173.4 to
 174.0 ms (204.4; 178.2), AltiVec Adler-32 sums 951 (827). The Adler-32
-byte loop lost its in-order interleave: the model gives an update
-form's new base the load's latency instead of its add's, so the loads
-after `lbzu` go later (a follow-up: a latency per result). MC and sparse
-are not explained (MC's loop moved by the padding no longer run before
-it).
+byte loop lost its in-order interleave (one `lbz` earlier), sparse is
+not explained.
+
+Then a loop without a free padding place pads before its head again
+(SciMark MC's loop had lost its placement), and a result has its own
+latency (update forms' bases the add's; CPU models above). One run
+(`-O2`, PIN=1) against the run before (gcc 16.1 `-O2` in parentheses):
+SciMark MC 63 to 75 MFLOPS (104), sparse 596 to 603, LU 1504 to 1537,
+composite 731 to 741 (641), LINPACK 100 1596 to 1623, 100-u 1487 to 1532
+(1554), 500-u 633 to 647, UTF-8 count AltiVec 4640 to 5313; Adler-32
+bytes 1050 to 1057 (the same loop; 948), sums 477 to 465, Dhrystone
+28.1 to 27.4 M/s (20.2; its timed code runs no nops), CoreMark 7347 to
+7227 (8078), SHA-256 86.2 to 86.4 MB/s, Richards 174.0 to 173.9 ms.
+MC against gcc: 158 cycles and 100 instructions a sample before the fix
+(perf, one run): the conversion of each `k` to a double through memory
+(`std`, then `lfd` of its bytes in the same dispatch group: a flush,
+manual 6.1) twice a sample, the selects of `k < 0` and the index wraps
+and the `under_curve` count through `fcmpu`, `cror`, `mfocrf` (gcc
+branches), `lwa` (cracked) for the indices, and the common
+`haveRange == 0` path out of line (two taken branches a call).
 
 ### IA-64
 

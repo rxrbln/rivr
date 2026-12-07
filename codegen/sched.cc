@@ -63,6 +63,7 @@ struct Sched {
   Vec<u32> first;   // the first node of each block, nodes.n at the end
   Vec<u32> regs;    // resources (registers, RES0 + k after nvregs)
   Vec<u8> flag;     // per regs entry: a use as address, a dead def
+  Vec<u32> rlat;    // per regs entry of a def: its latency
   Vec<u64> liveOut;
   Vec<u64> liveEnd;  // at a region's end
   Vec<u8> taken;     // by slot: an MF_FRAME operation that is no access makes its address
@@ -114,6 +115,7 @@ struct Sched {
         defs.clear();
         si.uses.clear();
         si.defs.clear();
+        si.defCls.clear();
         si.cls = OC_NONE;
         si.load = si.store = false;
         si.bytes = 0;
@@ -156,30 +158,34 @@ struct Sched {
         n.r0 = regs.n;
         n.nu = uses.n + si.uses.n;
         n.nd = defs.n + si.defs.n;
+        const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
+        n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
         for (u32 r : uses) {
           bool a = false;
           for (u32 x : addr)
             a |= x == r;
           regs.push(r);
           flag.push((u8)a);
+          rlat.push(0);
         }
         for (u32 r : si.uses) {
           regs.push(r);
           flag.push((u8)0);
+          rlat.push(0);
         }
-        for (u32 r : defs) {
-          regs.push(r);
+        for (u32 k = 0; k < defs.n; k++) {
+          regs.push(defs[k]);
           flag.push((u8)0);
+          rlat.push(k < si.defCls.n && si.defCls[k] != OC_NONE ? C.of(si.defCls[k]).lat : n.lat);
         }
         for (u32 r : si.defs) {
           regs.push(r);
           flag.push((u8)0);
+          rlat.push(n.lat);
         }
         for (u32 k = n.r0; k < regs.n; k++)
           if (regs[k] >= RES0 && regs[k] - RES0 + 1 > maxImpl)
             maxImpl = regs[k] - RES0 + 1;
-        const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
-        n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
         n.occ = c.occ;
         n.iss = c.iss;
         n.units = c.units;
@@ -254,6 +260,14 @@ struct Sched {
     }
   }
 
+  // the latency of node j's result in r
+  u32 defLat(u32 j, u32 r) const {
+    const Node& n = nodes[j];
+    for (u32 k = n.r0 + n.nu; k < n.r0 + n.nu + n.nd; k++)
+      if (regs[k] == r)
+        return rlat[k];
+    return n.lat;
+  }
   void touch(u32 r, u32 region) {
     if (stamp[r] == region)
       return;
@@ -332,11 +346,11 @@ struct Sched {
         if (lastLive[r] != NONE && breakable(j, k)) {
           Node& a = nodes[lastLive[r]];
           n.brk = lastLive[r];
-          brks.push(Edge{lastLive[r], j, a.lat + C.agi});
+          brks.push(Edge{lastLive[r], j, defLat(lastLive[r], r) + C.agi});
           if (a.before != NONE)
-            edge(a.before, j, nodes[a.before].lat + C.agi);
+            edge(a.before, j, defLat(a.before, r) + C.agi);
         } else if (lastLive[r] != NONE)
-          edge(lastLive[r], j, nodes[lastLive[r]].lat + (flag[k] ? C.agi : 0));
+          edge(lastLive[r], j, defLat(lastLive[r], r) + (flag[k] ? C.agi : 0));
         evs.push(Ev{j, useHead[r]});
         useHead[r] = evs.n - 1;
       }
@@ -354,8 +368,8 @@ struct Sched {
         for (u32 d = deadHead[r]; d != NONE; d = evs[d].next)
           edge(evs[d].node, j, 0);
         if (lastLive[r] != NONE) {
-          u32 pl = nodes[lastLive[r]].lat;
-          edge(lastLive[r], j, pl > n.lat ? pl - n.lat : 0);
+          u32 pl = defLat(lastLive[r], r);
+          edge(lastLive[r], j, pl > rlat[k] ? pl - rlat[k] : 0);
         }
         lastLive[r] = j;
         useHead[r] = deadHead[r] = NONE;
@@ -759,7 +773,7 @@ struct Sched {
     }
     for (const Edge& x : exposed)
       if (lastLive[x.from] != NONE && lastDef[x.from] == lastLive[x.from] && (liveEnd[x.from >> 6] >> (x.from & 63) & 1))
-        carried.push(Edge{lastLive[x.from], x.to, nodes[lastLive[x.from]].lat});
+        carried.push(Edge{lastLive[x.from], x.to, defLat(lastLive[x.from], x.from)});
   }
 
   void run(u64* est) {

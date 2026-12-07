@@ -358,7 +358,8 @@ const u32 RES0 = 1u << 30;
 // (bytes 0: unknown; base: the r[] index of its address register, -1 none),
 // the r[] indices it reads as addresses (bit mask), resources beyond
 // operands(); for dispatch groups (CpuModel::group) the slots it takes (its
-// instructions, cracked ones two) and GroupFlag bits
+// instructions, cracked ones two) and GroupFlag bits; by def of operands()
+// the class of its latency, OC_NONE (or none) cls (an update form's base: OC_ALU)
 struct SchedInfo {
   u8 cls = OC_NONE;
   bool load = false, store = false;
@@ -367,6 +368,7 @@ struct SchedInfo {
   u8 addr = 0;
   u8 slots = 1, group = 0;
   Vec<u32> uses, defs;
+  Vec<u8> defCls;
 };
 // GF_CRACK: its last two slots in one group; GF_FIRST: first in a group;
 // GF_ALONE: a group of its own (microcoded); GF_END: ends its group (a branch)

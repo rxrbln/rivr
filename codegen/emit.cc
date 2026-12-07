@@ -158,7 +158,8 @@ void Emitter::run() {
   // block the code before does not fall into (a jump, no successors), for
   // an innermost loop entered by falling through at the nearest such block
   // before it (the code between moves along) or before the function (nb),
-  // one loop per place
+  // one loop per place; a loop without one pads before its head (970FX
+  // User's Manual 6.2: branch targets at fetch block boundaries)
   Vec<u32> host, carry;
   host.resize(nb);
   host.fill(~0u);
@@ -238,9 +239,9 @@ void Emitter::run() {
             best = c;
             q = p;
           }
-        if (host[b] == b)
+        if (host[b] == b || host[b] == ~0u)
           pad[b] = q;
-        else if (host[b] != ~0u && q) {
+        else if (q) {
           carry[host[b]] = (carry[host[b]] + q) % fb;
           changed = 1;
         }
