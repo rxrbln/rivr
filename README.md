@@ -6779,6 +6779,31 @@ machine, master 3bade7e (after the CoreMark instruction count work): rivr
 | CoreMark workloads (iter/s) | 342 | 424 | 0.81x | 432 |
 | Richards ms after block placement and tail calls (915770f) | 2545.2 | 2108.3 | 0.83x | 2090.3 |
 
+All suites that fit its memory (51 MB with zram), master 6691291 (block
+placement and tail calls), rivr `--cpu i586` against gcc `-march=pentium`,
+best of 2 (results in whole units, so small values are coarse):
+
+| Pentium | rivr `-O2` | gcc `-O2` | vs gcc |
+|---------|-----------:|----------:|-------:|
+| SHA-256, 4 MiB (MB/s) | 3.0 | 3.4 | 0.90x |
+| Dhrystone, 5000000 runs (Dhry/s) | 536320 | 313330 | 1.71x |
+| CoreMark workloads (iter/s) | 336 | 422 | 0.80x |
+
+| Pentium (MB/s) | ascii | count | lead | latin1 | valid ASCII | valid mixed |
+|----------------|------:|------:|-----:|-------:|------------:|------------:|
+| rivr `-O2` | 19 | 13 | 15 | 16 | 19 | 9 |
+| gcc `-O2` | 31 | 19 | 16 | 16 | 27 | 13 |
+| gcc `-O3` | 31 | 19 | 37 | 16 | 31 | 14 |
+
+| Pentium (MFLOPS) | FFT | SOR | MC | sparse | LU | composite |
+|------------------|----:|----:|---:|-------:|---:|----------:|
+| rivr `-O2` (x87) | 3 | 13 | 5 | 7 | 8 | 7 |
+| gcc `-O2` | 4 | 32 | 7 | 10 | 12 | 13 |
+| gcc `-O3` | 4 | 33 | 7 | 10 | 12 | 13 |
+
+nn16 (rivr only, gcc lacks `_Float16` without SSE2): matvec 4, matmul 4
+MFLOPS, relu 3 Melem/s, gelu and softmax below 1 Melem/s.
+
 | benchmark | rivr x87 | gcc i486 | rivr SSE2 | rivr SSE2 vec | gcc pentium4 |
 |---|---:|---:|---:|---:|---:|
 | Dhrystone (DMIPS) | 133800 | 40570 | | | |
