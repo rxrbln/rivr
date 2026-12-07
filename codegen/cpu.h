@@ -46,6 +46,9 @@ struct CpuModel {
   // a fused multiply-add's latency through its addend where that is
   // forwarded late (0: the product class's)
   u8 fmaAcc = 0;
+  // out of order, but its vector unit issues in order without renaming:
+  // vector registers spread, regions with vector operations list scheduled
+  bool vecInOrder = false;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's)
   const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)

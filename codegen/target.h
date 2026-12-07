@@ -379,7 +379,7 @@ struct Target : TargetCost {
   bool slowSextLoad = false;  // CpuModel::slowSextLoad
   bool slowRecord = false;    // CpuModel::slowRecord
   bool slowBitOps = false;    // CpuModel::slowBitOps
-  bool spreadRegs = false;    // a scheduled in-order model: the allocator picks the least recently used register
+  u8 spreadRegs = 0;          // by RegClass bit: the allocator picks the least recently used register (scheduled in order)
   // the CPU model whose costs schedule code without --cpu (codegen/cpu.cc;
   // its extensions not implied), null: none
   const char* schedModel = nullptr;

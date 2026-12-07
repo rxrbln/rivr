@@ -365,7 +365,9 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   T.slowSextLoad = opt.cpu && opt.cpu->slowSextLoad;
   T.slowRecord = opt.cpu && opt.cpu->slowRecord;
   T.slowBitOps = opt.cpu && opt.cpu->slowBitOps;
-  T.spreadRegs = opt.cpu && opt.cpu->cost && !opt.cpu->ooo && opt.optLevel;
+  T.spreadRegs = 0;
+  if (opt.cpu && opt.cpu->cost && opt.optLevel)
+    T.spreadRegs = opt.cpu->ooo ? (opt.cpu->vecInOrder ? 1 << RC_VEC : 0) : 0xff;
   M.unroll = opt.unroll >= 0 ? (u8)opt.unroll : 4;
   M.mulDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MUL, T.shAddCls) : T.mulDigits;
   M.mulImmDigits = opt.cpu && opt.cpu->cost ? opt.cpu->mulDigits(OC_MULI, T.shAddCls) : M.mulDigits;

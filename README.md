@@ -4702,7 +4702,10 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
 `codegen/sched.cc`):
 - One table of models: the targets each applies to, the extensions it
   implies (through the target's `enableExt`, `--cpu +EXT` adds to them),
-  in-order or out-of-order, issue width, the cycles an address register
+  in-order or out-of-order (an out-of-order core whose vector unit issues
+  in order without renaming, `vecInOrder`: its regions with vector
+  operations are list scheduled, its vector registers spread; below),
+  issue width, the cycles an address register
   costs right after its definition (AGI), whether a branch's condition
   code writer stays before it, and per operation class (ALU, shift,
   multiply and divide of words and of 64 bits, load, FP/vector load,
@@ -5348,24 +5351,43 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   11732 (gcc 14593), Richards 116.0 ms (g++ 97.0), nn16 176, 185, 104,
   22, 17 (gcc 64, 62, 47, 11, 8); SHA-256 1.28x and Dhrystone 2.55x of
   gcc at rivr's baseline.
-  `--cpu rva23` stays unscheduled (out of order); its costs change the
-  code through the optimizer only: loop-carried FP sums stay `fmul` and
-  `fadd` (`fmadd` 6 against `fadd` 4), text -0.4%. On the K3 (baf9b72
-  without costs against them, one run each): SHA-256 492 and 493
-  ns/block, Dhrystone 1922 and 1918 ms, LINPACK scalar 1527, 1449, 1736,
-  1739 to 1534, 1470, 1753, 1761 and vector 1669 to 1693 (500), 2579 to
-  2627 (500-u), SciMark composite 1091 to 1102 (sparse 1095 to 1144),
-  image scalar adds 891 to 869, CoreMark 12561 to 12572, the rest
-  within 1%: kept. The same code scheduled as `generic` (`--cpu
-  generic+` the RVA23 extensions) runs the vector loops up to 1.8x
-  faster (image planar-y 835 to 1378, thresh 6697 to 10040, blur 387 to
-  690, Sobel 301 to 492; UTF-8 count 3668 to 5331, Adler-32 sums 1036 to
-  1446), scalar LINPACK 5-7% and SHA-256 5% faster, Dhrystone 7%,
-  Adler-32 bytes 11%, UTF-8 ascii and valid-a 7% and Richards 3% slower:
-  consistent with a vector unit that issues in order (the X100's is not
-  documented here); whether `rva23` schedules code is the owner's
-  decision. (These runs predate the two-instruction product budget:
-  `x * 10` and the like took `li` and `mul` there.)
+  `--cpu rva23` leaves the scalar code unscheduled (out of order); its
+  costs change it through the optimizer only: loop-carried FP sums stay
+  `fmul` and `fadd` (`fmadd` slower than `fadd`). The same code
+  scheduled as `generic` (`--cpu generic+` the RVA23 extensions, at
+  830c70e) ran the vector loops up to 1.8x faster (image planar-y 835 to
+  1378, thresh 6697 to 10040, blur 387 to 690, Sobel 301 to 492; UTF-8
+  count 3668 to 5331, Adler-32 sums 1036 to 1446), Dhrystone 7%,
+  Adler-32 bytes 11%, UTF-8 ascii and valid-a 7% slower.
+- An in-order vector unit beside an out-of-order core (`vecInOrder`, the
+  X100's; the owner's request to make `--cpu rva23` fast on the K3):
+  measured on the K3 (CPU 5, one run each, `perf stat` cycles), the
+  X100's vector unit issues in order and does not rename vector
+  registers (`tests/bench/rvlat.cc`: two dependent adds and four
+  independent ones take 8 cycles, out of order would be 6; a load and
+  its use 2 cycles a pair in distinct registers, 4 reusing them). So the
+  register choice decides: the least recently used vector register
+  alone (no scheduling) took image planar-y 835 to 1252, thresh 6675 to
+  8783, blur 387 to 526, UTF-8 count 3668 to 4956; list scheduling the
+  regions with vector operations on top 1402, 10037, 618 and 5333, with
+  the same instructions in 26% fewer cycles (image 7.31 to 5.43 G cycles,
+  4.50 G instructions both). Scheduling those regions with the registers
+  as they were (an earlier attempt) changed nothing (835, 6696, 387,
+  3668): the reused registers left no other order. Spreading the
+  integer registers too cost Dhrystone 3% and CoreMark 2% (the scalar
+  core renames): `Target::spreadRegs` takes register classes, the vector
+  class alone for `vecInOrder`. In these regions the next pass of a loop
+  waits on the values it carries, not on its predicted branch: for
+  out-of-order models a live-out def of a register the region reads
+  before defining it weighs its latency plus that read's path one pass
+  ahead (`Sched::recurrences`), so `csrr vl` after a fault-only-first
+  load stays ahead of the mask test (UTF-8 ascii and valid-a 3271 to
+  3509, unscheduled 3516). Against master (one run each, D2 and the
+  rvooo costs of then): UTF-8 count 5333, Adler-32 sums 1426, image
+  rgba-y 892 to 976, planar-y 835 to 1402, ycbcr 181 to 225, blend 649 to
+  731, adds 2004 to 2336, thresh 6696 to 10040, blur 387 to 618, Sobel 301
+  to 476; the scalar rows, Dhrystone 1915, CoreMark 12573 and Richards
+  within noise; other targets byte-identical.
 - SPARC leaf functions (no calls) run in their caller's window: the
   least recently used choice of the in-order models takes the outs and
   locals there only once one of them is in use (`MFunc::window`, one
