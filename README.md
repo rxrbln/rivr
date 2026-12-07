@@ -7282,7 +7282,10 @@ gcc 5060), ycbcr 609 to 1621 (1.22x, gcc 1328), rgba-y 2928 to 4180
 (0.84x), planar-y 7617 to 11448 (0.92x); the SSE2 vector build's sobel
 712 to 2411. Adler-32 sums 13108 to 14646 MB/s. nn16's gelu and softmax
 dropped, 157 to 128 and 146 to 118 Melem/s (gcc 143 and 120 in both
-runs), matmul 2122 to 2045 MFLOPS: not analyzed yet.
+runs), matmul 2122 to 2045 MFLOPS; not reproduced on AC power with the
+browser closed (same code, one run): gelu 157, softmax 146, matmul 2124,
+the other rows within 3% of the battery run (LINPACK 500-u's AVX2 row
+varied for gcc as for rivr: rivr 11238, gcc 14589).
 
 The same suite on a Surface Pro 2 with an Intel Core i5-4200U (Haswell,
 2 cores, 4 threads; pinned to CPU 2, sharing core 0 with CPU 0, the
