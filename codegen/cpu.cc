@@ -600,73 +600,39 @@ static const OpCost rvooo[OC_COUNT] = {
     {6, 1, 1, OOO_VXU},
 };
 
-// Armv8.2-A, the Cortex-A76 class: Arm's Neoverse N1 Software Optimization
-// Guide (the A76's core) as LLVM 23's AArch64SchedNeoverseN1.td gives it;
-// GCC's cortexa76 tuning has no latencies (cortex-a57.md); two single-cycle
-// integer pipes and one multi-cycle (multiply, divide, an add with lsl > 4,
-// bfi), two load-store, two FP/ASIMD pipes (V0 divides); umulh 5 over 4,
-// madd X-form 4 over 3, divide 12/20 over 5; loads 4, FP 5; fmul 3, fmadd 4
-// (its addend forwarded 2 cycles late), fdiv 10/15 over 7; ASIMD Q-form
-// multiply 5 as two V0 ops
-enum { A76_B = 1,
-       A76_S = 6,
-       A76_M = 8,
-       A76_L = 48,
-       A76_V0 = 64,
-       A76_V = 192 };
-static const OpCost a76[OC_COUNT] = {
+// AArch64 out of order, one table for the architecture levels: Arm's
+// Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0,
+// the Cortex-A76's core), section 3; the N2's (PJDOC-466751330-18256 issue
+// 5.0, the Cortex-A710's) differs in multiplies (2, umulh 3, two pipes);
+// two single-cycle integer pipes and a multi-cycle one (multiply, divide,
+// an add with lsl > 4, bfi), two load-store and two FP/ASIMD pipes (V0
+// divides); madd W 2, X 4 every 3, umulh 5 every 4, divide 5-12/5-20 not
+// pipelined; loads 4, FP and vector 5-6; fmul 3, fmadd 4 (its addend 2,
+// late forwarded), fdiv 7-15 every 7; ASIMD Q-form mul 5 every 2 on V0
+enum { A64_B = 1,
+       A64_S = 6,
+       A64_M = 8,
+       A64_L = 48,
+       A64_V0 = 64,
+       A64_V = 192 };
+static const OpCost a64[OC_COUNT] = {
     {},
-    {1, 1, 1, A76_S | A76_M},
-    {2, 1, 1, A76_M},
-    {2, 1, 1, A76_M},
-    {5, 4, 1, A76_M},
-    {12, 5, 1, A76_M},
-    {20, 5, 1, A76_M},
-    {4, 1, 1, A76_L},
-    {5, 1, 1, A76_L},
-    {1, 1, 1, A76_L},
-    {1, 1, 1, A76_B},
-    {2, 1, 1, A76_V},
-    {4, 1, 1, A76_V},
-    {15, 7, 1, A76_V0},
-    {2, 1, 1, A76_V},
-    {5, 2, 1, A76_V0},
-    {4, 1, 1, A76_V},
-};
-
-// Armv9.0-A, the Cortex-A710 class: Arm's Neoverse N2 Software Optimization
-// Guide (the A710's core) as LLVM 23's AArch64SchedNeoverseN2.td gives it;
-// GCC's neoversen2 tuning only issue rates; two branch, two single-cycle and
-// two multi-cycle integer pipes (M0 divides, not pipelined), three
-// load-store (two store), two FP/ASIMD/SVE pipes (V0 divides, not
-// pipelined); multiply 2, umulh 3, divide 12/20; loads 4, FP 6; fmul 3,
-// fmadd 4 (addend 2 cycles late), fdiv 10/15; vector multiply 4 on V0
-enum { N2_B = 3,
-       N2_S = 12,
-       N2_M0 = 16,
-       N2_M = 48,
-       N2_L = 448,
-       N2_LS = 192,
-       N2_V0 = 512,
-       N2_V = 1536 };
-static const OpCost n2[OC_COUNT] = {
-    {},
-    {1, 1, 1, N2_S | N2_M},
-    {2, 1, 1, N2_M},
-    {2, 1, 1, N2_M},
-    {3, 1, 1, N2_M},
-    {12, 12, 1, N2_M0},
-    {20, 20, 1, N2_M0},
-    {4, 1, 1, N2_L},
-    {6, 1, 1, N2_L},
-    {1, 1, 1, N2_LS},
-    {1, 1, 1, N2_B},
-    {2, 1, 1, N2_V},
-    {4, 1, 1, N2_V},
-    {15, 15, 1, N2_V0},
-    {2, 1, 1, N2_V},
-    {4, 1, 1, N2_V0},
-    {4, 1, 1, N2_V},
+    {1, 1, 1, A64_S | A64_M},
+    {2, 1, 1, A64_M},
+    {2, 1, 1, A64_M},
+    {5, 4, 1, A64_M},
+    {12, 12, 1, A64_M},
+    {20, 20, 1, A64_M},
+    {4, 1, 1, A64_L},
+    {6, 1, 1, A64_L},
+    {1, 1, 1, A64_L},
+    {1, 1, 1, A64_B},
+    {2, 1, 1, A64_V},
+    {4, 1, 1, A64_V},
+    {15, 7, 1, A64_V0},
+    {2, 1, 1, A64_V},
+    {5, 2, 1, A64_V0},
+    {4, 1, 1, A64_V},
 };
 
 // Loop alignment only where the model's documentation gives it: the
@@ -718,14 +684,13 @@ static const OpCost n2[OC_COUNT] = {
 // its VMX unit (GCC's -mcpu=power6 leaves AltiVec off: no win there); POWER8 ISA 2.07
 // frin, friz, frip, frim (FPRND, ISA 2.02) only POWER6 and POWER8 of these
 // (rs6000-cpus.def: not power4, 970, cell, e5500, e6500)
-// armv8.2 (the Cortex-A76 class) has FP16 arithmetic, optional in Armv8.2-A
-// (GCC's aarch64-cores.def: cortex-a76 F16, RCPC, DOTPROD), armv9 SVE2
-// (aarch64-arches.def: armv9-a V8_5A and SVE2; SVE brings F16 in
-// aarch64-option-extensions.def); neither prefetches (GCC's neoversen1 and
-// neoversen2 tunings: generic_armv9a_prefetch_tune, default_opt_level -1),
-// both fuse a compare with its branch (AARCH64_FUSE_CMP_BRANCH) and keep
-// the target's loop placement (measured on the Cortex-A720; GCC's 32:16
-// not); fmaAcc: the addend's late forwarding (the SWOGs' FMA ReadAdvance 2)
+// armv8.2 (the Cortex-A76 class) has FP16 arithmetic (the N1 guide's
+// H-form FP operations), armv9 (the Cortex-A710 class) SVE and SVE2 (the
+// N2 guide, section 2) and FP16; both 4 wide (the N1's dispatch of four
+// macro-ops, 4.1), no software prefetching (no source gives its benefit),
+// the target's 32-byte loop placement (the guides' 4.9: branch targets at
+// 32 bytes; measured on the Cortex-A720); fmaAcc: an fmadd's late
+// forwarded addend (both guides: 4 (2))
 static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
@@ -754,8 +719,8 @@ static const CpuModel models[] = {
     {"ev5", "alpha", "prefetch", false, 4, 0, false, ev5, 0, 0, 0, false, false, 0},
     {"generic", "rv64", "", false, 2, 1, false, rvio, 0, 0, 0, false, false, 0},
     {"rva23", "rv64", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0},
-    {"armv8.2", "arm64", "fp16", true, 3, 0, true, a76, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
-    {"armv9", "arm64", "fp16,sve2", true, 5, 0, true, n2, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
+    {"armv8.2", "arm64", "fp16", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
+    {"armv9", "arm64", "fp16,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
 };
 
 static bool inList(std::string_view list, std::string_view w) {
