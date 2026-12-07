@@ -826,6 +826,8 @@ static const OpCost a64[OC_COUNT] = {
 // logic operation (Agner Fog's instruction tables): slowBitOps.
 // i586 is the Pentium: no cmov, MMX only by +mmx; i686 is the Pentium Pro:
 // cmov, no MMX (that came with the Pentium II);
+// k6 is the K6: out of order, two x86 instructions decoded per clock (AMD
+// 21924C), MMX, no cmov (K6-2, K6-III: +3dnow); the Pentium Pro's costs, unmeasured
 // Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID);
 // Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog, microarchitecture,
 // 21.9), LZCNT without BMI1 and BMI2 (AMD's Family 15h guide, 47414 rev.
@@ -860,6 +862,7 @@ static const CpuModel models[] = {
     {"i486", "i386", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true},
     {"i586", "i386", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true},
     {"i686", "i386", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"k6", "i386", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"atom", "i386", "cmov,sse2,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"atom", "x86-64", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512},
     {"bulldozer", "i386", "cmov,sse2,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},

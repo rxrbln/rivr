@@ -56,7 +56,7 @@ static void usage() {
           "                x86-64, i386 (with sse or 3dnow), arm64, ppc*, sparc (V8+), sparc64,\n"
           "                alpha, hppa* (PA 2.0)\n"
           "                Models, with the extensions they imply and, from -O1 on,\n"
-          "                list scheduling for them: i386 i486, i686, atom, bulldozer;\n"
+          "                list scheduling for them: i386 i486, i686, k6, atom, bulldozer;\n"
           "                x86-64 atom, bulldozer; ppc 603, 7400; ppc64* power4, 970,\n"
           "                power6, e5500, e6500, cell, power8; mips, mipsel r4000; mips*\n"
           "                r10000; rv64 generic, rva23 (profiles, no scheduling); arm armv7;\n"

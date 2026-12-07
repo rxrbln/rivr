@@ -4962,6 +4962,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   | `i486` | i386 | (baseline); no `bt`, `bts`, `btr`, `btc` (3 and 6 clocks against 1 for `or`: the manual's chapter 26) | in-order, 1 | Intel486 Programmer's Reference Manual (1992), appendix E, tables 10.1 and 10.3 |
   | `i586` | i386 | (baseline: the Pentium has no cmov; MMX by `+mmx`, the Pentium MMX is no model of its own); no `bt` and its forms (`bt` 4 clocks, `bts`, `btr`, `btc` 7-14, none pairable, against 1 for shifts and logic: Agner Fog's tables) | in-order, 2 (U and V pipes) | Agner Fog's instruction tables (Pentium and Pentium MMX) and microarchitecture manual ch. 4 |
   | `i686` | i386 | cmov (the Pentium Pro; MMX came with the Pentium II); no `bt` and its forms (as i486, without a source: Agner Fog's tables give its register forms one micro-op, as `or`) | out-of-order, 3 | MMX Technology Developer's Guide table 2-2; Agner Fog's instruction tables |
+  | `k6` | i386 | mmx (the K6, no cmov; the K6-2 and K6-III with `+3dnow`); the Pentium Pro's costs (`i686`'s table, not measured) | out-of-order, 2 (two x86 instructions decoded per clock) | AMD-K6 Processor Code Optimization Application Note (21924C), chapter 3 |
   | `atom` | i386, x86-64 | i386: cmov, sse2; x86-64: ssse3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID); vector accesses peeled to 16-byte alignment (`movdqa`); prefetch, 512 bytes ahead (measured as i386 on the Z550; x86-64 follows it unmeasured) | in-order, 2 | Agner Fog's instruction tables (Atom) and microarchitecture manual ch. 14 |
   | `bulldozer` | i386, x86-64 | i386: cmov, sse2, lzcnt; x86-64: avx (with sse4.1, ssse3; no AVX2, no 3DNow!), lzcnt (ABM, without BMI1 and BMI2: 47414 §2.1, §9.7); prefetch (47414 §6.5) | out-of-order, 4 | Agner Fog's instruction tables (AMD Bulldozer, measured on an FX-6100) and microarchitecture manual ch. 21; AMD Software Optimization Guide for Family 15h (47414 rev. 3.08) §1.6.4, §2.1, §2.7, §6.5, §7.1.1, §9.7 |
   | `x86-64-v2` | x86-64 | sse4.1 (with ssse3); the level's CMPXCHG16B, LAHF/SAHF, POPCNT, SSE3 and SSE4.2 have no rivr extension (rivr emits none of them: no popcount operation, no 64-bit compare of vectors before AVX2) | out-of-order, 4 | the levels share one table for the out-of-order cores from Haswell to Zen 4: the upper ends of Agner Fog's instruction tables (Haswell, Skylake-X, Zen 1 to 4) and microarchitecture manual (tables 10.1, 10.2, 11.1, 11.2) |
@@ -5555,7 +5556,7 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   (6526 → 6240), linpack 3224 → 2916 (8296 → 7940), scimark 6068 → 5311
   (14929 → 13941), image 3822 → 3422 (8769 → 8530), richards 350 → 325
   (467 → 454); SHA-256's block function 218 → 171 (305 → 267) cycles.
-  The `i686` is out-of-order and not scheduled. No Pentium is at hand:
+  The `i686` and `k6` are out-of-order and not scheduled. No Pentium is at hand:
   the programs run under qemu's `pentium` in the cpu mode.
 - Register choice for in-order models (`Target::spreadRegs`, set by a
   scheduled in-order `--cpu` model): the post-pass scheduler cannot move a
@@ -6942,6 +6943,19 @@ K6 model; the Pentium's schedule) against gcc `-march=k6-3`, best of 2:
 | rivr `-O2` (x87) | 16 | 32 | 13 | 30 | 42 | 27 |
 | gcc `-O2` | 44 | 152 | 23 | 90 | 89 | 79 |
 | gcc `-O3` | 44 | 155 | 23 | 80 | 89 | 78 |
+
+The same K6-III with the `k6` model (out of order, not scheduled; then
+implying 3DNow!, as `--cpu k6+3dnow` now), master 063e161 (with the x87
+rounding slots, which change only SciMark here), one run of best of 2:
+
+| K6-III, `--cpu k6` | rivr `-O2` | gcc `-O2` | vs gcc |
+|--------------------|-----------:|----------:|-------:|
+| Richards ms (lower is better) | 640.7 | 602.7 | 0.94x |
+| SHA-256, 4 MiB (MB/s) | 9.2 | 9.5 | 0.98x |
+| Dhrystone, 5000000 runs (Dhry/s) | 7891281 | 1699850 | 4.64x |
+| CoreMark workloads (iter/s) | 1705 | 1858 | 0.92x |
+| UTF-8 ascii, count, lead, latin1, valid ASCII, valid mixed (MB/s) | 97, 69, 69, 40, 97, 35 | 127, 40, 49, 39, 127, 36 | |
+| SciMark FFT, SOR, MC, sparse, LU, composite (MFLOPS) | 16, 33, 12, 30, 50, 28 | 44, 152, 23, 89, 89, 79 | 0.35x |
 
 The x87 gap analysed without the hardware: `tests/bench/p5cycles.cc`, a
 qemu plugin modelling the P54C by Agner Fog's manual (chapter 4) and
