@@ -5116,6 +5116,18 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   moving along; one loop per place, a loop without one stays where it is.
   Dhrystone 46 to 13 nops, none run. Only `r10000`, `power4` and `970`
   code changes (with `ppc64` and `ppc64be`'s default schedule).
+  A loop left without such a place lost its placement: SciMark's Monte
+  Carlo loop (4 million iterations a call) shares its place with the
+  zeroing loop of `Random R` before it (a remainder loop of at most three
+  iterations), which takes it first; the loop head moved to the last word
+  of a fetch block and MC fell from 76 to 63 MFLOPS on the G5 with the
+  loop's code otherwise the same (the fetch placement had raised it from
+  68 to 87 before). The manual asks for branch targets at 8-word
+  boundaries where feasible, at least at 4-word ones (970FX User's Manual
+  6.2): a loop without a free place pads before its head again, the nops
+  run once per entry into the loop. Dhrystone's timed code runs none (19
+  in its output code), the kernels 21 (CoreMark 12, 11 of them on the
+  paths into `calc_func`'s loops, SciMark 7, LINPACK 2).
 - Constant products (`CpuModel::mulDigits`): d signed digits take d
   shifts and d - 1 adds, a chain d deep; a model takes the most digits (up
   to four) whose depth d stays below its 32-bit multiply latency (64-bit
